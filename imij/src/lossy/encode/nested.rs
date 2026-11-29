@@ -18,6 +18,7 @@ pub(super) struct EncodedDc {
     pub stripes: Vec<Vec<u8>>,
     pub explicit: Option<Coded>,
     pub dc_rows: usize,
+    #[cfg_attr(not(feature = "v3"), allow(dead_code))]
     pub coverage_head: Option<Vec<u8>>,
     pub coverage: Option<dc_coverage::Coverage>,
     pub dc_info: ImageInfo,

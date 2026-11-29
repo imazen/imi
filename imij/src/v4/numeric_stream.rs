@@ -470,14 +470,21 @@ impl NumericWork<'_> {
     pub fn rect(&self) -> Result<crate::planes::Rect, Error> {
         self.model.group_rect(self.id)
     }
-    pub(crate) fn decode_reference<C: Fn() -> bool + Sync>(
+    pub(crate) fn decode_reference_with_scratch<C: Fn() -> bool + Sync>(
         &self,
         output: &mut [u8],
         stride: usize,
         session: &DecodeSession<C>,
+        scratch: &mut crate::v1::NumericScratch,
     ) -> Result<crate::planes::Rect, Error> {
-        self.model
-            .decode_reference(self.id, self.entropy, output, stride, session)
+        self.model.decode_reference_with_scratch(
+            self.id,
+            self.entropy,
+            output,
+            stride,
+            session,
+            scratch,
+        )
     }
     pub fn decode_into<C: Fn() -> bool + Sync>(
         &self,
@@ -485,8 +492,24 @@ impl NumericWork<'_> {
         stride: usize,
         session: &DecodeSession<C>,
     ) -> Result<crate::planes::Rect, Error> {
-        self.model
-            .decode_group(self.id, self.entropy, output, stride, session)
+        let mut scratch = crate::v1::NumericScratch::default();
+        self.decode_into_with_scratch(output, stride, session, &mut scratch)
+    }
+    pub(crate) fn decode_into_with_scratch<C: Fn() -> bool + Sync>(
+        &self,
+        output: &mut [u8],
+        stride: usize,
+        session: &DecodeSession<C>,
+        scratch: &mut crate::v1::NumericScratch,
+    ) -> Result<crate::planes::Rect, Error> {
+        self.model.decode_group_with_scratch(
+            self.id,
+            self.entropy,
+            output,
+            stride,
+            session,
+            scratch,
+        )
     }
 }
 

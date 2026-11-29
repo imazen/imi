@@ -41,6 +41,7 @@ pub(super) mod select;
 
 /// Lossy head record id of superblocks (critical, empty payload; feature
 /// `superblocks`).
+#[cfg(feature = "v3")]
 pub(super) const H_SUPERBLOCKS: u64 = crate::registry::HEAD_SUPERBLOCKS;
 
 /// Merge roles in a unit's expanded map (one byte per parent).
@@ -130,6 +131,7 @@ pub(super) const BLOCKS: [&[(Shape, usize, usize)]; 8] = [
 
 /// The partition symbol of a group's roles (`PARTITIONS` index), `None`
 /// for roles no symbol has.
+#[cfg(any(feature = "v3", feature = "encode"))]
 pub(super) fn symbol_of(roles: [u8; 4]) -> Option<u8> {
     PARTITIONS.iter().position(|p| *p == roles).map(|s| s as u8)
 }
@@ -346,6 +348,7 @@ pub(super) fn llf_to_dcs(s: Shape, llf: [[f32; 2]; 2]) -> [[f32; 2]; 2] {
 
 /// A unit record's bytes after its partition map (`varint len`, then `len`
 /// bytes), for decoders that only entropy decode.
+#[cfg(feature = "v3")]
 pub(super) fn skip_map(bytes: &[u8]) -> Result<&[u8], Error> {
     let mut r = ByteReader::new(bytes);
     let n = r.var_usize()?;
@@ -356,6 +359,7 @@ pub(super) fn skip_map(bytes: &[u8]) -> Result<&[u8], Error> {
 /// Reads a unit record's partition map into `roles` (one merge role per
 /// parent of the `rows` x `cols` unit) and returns whether anything merges
 /// (`roles` is left empty otherwise) and the record's rest.
+#[cfg(feature = "v3")]
 pub(super) fn read_map<'a>(
     bytes: &'a [u8],
     rows: usize,
@@ -387,6 +391,7 @@ pub(super) fn read_map<'a>(
 /// per-plane counts: a plane carries a flag only when one of its slots
 /// 1..63 is nonzero. Returns (anything merges, anything splits, the
 /// record's rest).
+#[cfg(feature = "v3")]
 pub(super) fn read_joint_map<'a>(
     bytes: &'a [u8],
     (rows, cols): (usize, usize),

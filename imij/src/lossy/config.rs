@@ -180,8 +180,7 @@ impl BiasSums {
                 for g in 0..2 {
                     let n = self.count[c][band][g];
                     if n > 0 {
-                        bc[band][g] = ((self.sum[c][band][g] / n as f64) * 256.0)
-                            .round()
+                        bc[band][g] = libm::round((self.sum[c][band][g] / n as f64) * 256.0)
                             .clamp(-128.0, 127.0) as i8;
                     }
                 }
@@ -670,7 +669,7 @@ impl LossyConfig {
     /// Select transforms and sampling independently for each coded color plane.
     /// Alpha retains its original samples. Written as lossy head record 27,
     /// which needs the feature `channel_layouts` (the file declares it).
-    #[cfg(all(test, feature = "encode"))]
+    #[cfg(all(test, feature = "encode", feature = "v3"))]
     pub fn with_channel_layouts(mut self, layouts: [LossyChannelLayout; 3]) -> Self {
         self.channel_layouts = layouts;
         self
@@ -678,7 +677,7 @@ impl LossyConfig {
 
     /// Compact repeated rANS restart states without changing pixels, when
     /// that is smaller. Run-level rANS supports state compaction.
-    #[cfg(all(test, feature = "encode"))]
+    #[cfg(all(test, feature = "encode", feature = "v3"))]
     pub fn with_compact_streams(mut self, enabled: bool) -> Self {
         self.compact_streams = enabled;
         self
@@ -695,7 +694,7 @@ impl LossyConfig {
     }
 
     /// Sets [`Self::checksum`].
-    #[cfg(all(test, feature = "encode"))]
+    #[cfg(all(test, feature = "encode", feature = "v3"))]
     pub fn with_checksum(mut self, enabled: bool) -> Self {
         self.checksum = enabled;
         self
@@ -754,7 +753,7 @@ impl LossyConfig {
         self.effort = effort;
         self
     }
-    #[cfg(all(test, feature = "encode"))]
+    #[cfg(all(test, feature = "encode", feature = "v3"))]
     pub fn with_decode_speed(mut self, speed: crate::DecodeSpeed) -> Self {
         self.decode_speed = Some(speed);
         self.color = if speed == crate::DecodeSpeed::Fastest {

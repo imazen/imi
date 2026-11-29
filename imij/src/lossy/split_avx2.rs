@@ -5,64 +5,13 @@
 //! applies them.
 //! Bit-identical to the scalar `split_group`, which handles wider groups.
 
-use super::coef::{PK_GROUPS, ZIGZAG};
+use super::coef::PK_GROUPS;
 use super::rawbits;
+use super::split_tables::{DEP4, NEGM, ZZG, split_width1};
 use archmage::prelude::*;
 
-/// `DEP4[nzm << 4 | s]`: sign bits `s` deposited on the set bits of the
-/// 4-bit nonzero mask `nzm` (bit i of `s` -> i-th set bit).
-static DEP4: [u8; 256] = {
-    let mut t = [0u8; 256];
-    let mut i = 0;
-    while i < 256 {
-        let (m, sb) = (i >> 4, i & 15);
-        let (mut out, mut k, mut j) = (0u8, 0, 0);
-        while j < 4 {
-            if m & (1 << j) != 0 {
-                out |= (((sb >> k) & 1) << j) as u8;
-                k += 1;
-            }
-            j += 1;
-        }
-        t[i] = out;
-        i += 1;
-    }
-    t
-};
-
-/// All-ones lanes for the set bits of a 4-bit mask.
-static NEGM: [[i32; 4]; 16] = {
-    let mut t = [[0i32; 4]; 16];
-    let mut m = 0;
-    while m < 16 {
-        let mut j = 0;
-        while j < 4 {
-            t[m][j] = if m & (1 << j) != 0 { -1 } else { 0 };
-            j += 1;
-        }
-        m += 1;
-    }
-    t
-};
-
-/// Raster positions of group gi's coefficients (zigzag 1 + 4 gi + j).
-static ZZG: [[u8; 4]; PK_GROUPS] = {
-    let mut t = [[0u8; 4]; PK_GROUPS];
-    let mut g = 0;
-    while g < PK_GROUPS {
-        let mut j = 0;
-        while j < 4 {
-            let z = 1 + 4 * g + j;
-            t[g][j] = if z < 64 { ZIGZAG[z] } else { 0 };
-            j += 1;
-        }
-        g += 1;
-    }
-    t
-};
-
 /// Unpacks every block-channel; returns the final (magnitude, sign) bit
-/// offsets for the overrun check.
+/// offsets for the overrun check. Requires `q[..nbc * 64]` to be zeroed.
 #[arcane(import_intrinsics)]
 pub(crate) fn unpack(
     _t: X64V3Token,
@@ -85,6 +34,13 @@ pub(crate) fn unpack(
         let qb: &mut [i32; 64] = (&mut q[bc * 64..bc * 64 + 64]).try_into().unwrap();
         for gi in 0..n {
             let w = ws[gi] as u32;
+            if w == 0 {
+                continue;
+            }
+            if w == 1 {
+                (om, os) = split_width1(mag, sgn, gi, qb, om, os);
+                continue;
+            }
             let len = 4 - (gi == PK_GROUPS - 1) as u32;
             let field = len * w;
             if field > 32 {

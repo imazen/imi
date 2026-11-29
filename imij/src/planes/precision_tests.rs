@@ -2,6 +2,12 @@ use super::*;
 use crate::{EncodeConfig, ImageInfo, LossyColor, Metadata};
 use alloc::vec;
 
+const DIR_VERSION: u8 = if cfg!(feature = "v3") {
+    crate::parse::header::HEADER_VERSION
+} else {
+    4
+};
+
 fn lossless() -> crate::ImiEncoderConfig {
     crate::ImiEncoderConfig::default().with_effort(0.0)
 }
@@ -83,14 +89,7 @@ fn indexed(tile: &[u8], precision: u8, edit: fn(&[u8]) -> Vec<u8>) -> Vec<u8> {
     };
     wire::chunk(&mut file, &wire::DATA, tile).unwrap();
     let index = file.len() as u64;
-    let raw = edit(
-        &wire::encode(
-            &dir,
-            PlaneSetLimits::default(),
-            crate::parse::header::HEADER_VERSION,
-        )
-        .unwrap(),
-    );
+    let raw = edit(&wire::encode(&dir, PlaneSetLimits::default(), DIR_VERSION).unwrap());
     let packed = crate::metadata_pack::pack(&raw).unwrap();
     let index_len = wire::chunk_len(packed.len() as u64).unwrap();
     wire::chunk(&mut file, &wire::INDEX, &packed).unwrap();
@@ -125,7 +124,7 @@ fn directory_records_follow_the_record_rules() {
         Ok(())
     );
     assert_eq!(
-        open_indexed(&indexed(&tile, 16, |raw| [raw, &[99, 0]].concat())),
+        open_indexed(&indexed(&tile, 16, |raw| [raw, &[103, 0]].concat())),
         Err(Error::Unsupported("unknown plane directory record"))
     );
     assert_eq!(
@@ -267,12 +266,10 @@ fn mixed_rgba_precision_uses_one_backing_and_preserves_lossless_samples() {
     let packed = wire::payload(&file[offset as usize..][..size as usize], &wire::INDEX).unwrap();
     let limits = PlaneSetLimits::default();
     let raw = crate::metadata_pack::unpack(packed, limits.max_index_bytes).unwrap();
-    let mut dir = wire::decode(&raw, limits, offset, crate::parse::header::HEADER_VERSION).unwrap();
+    let mut dir = wire::decode(&raw, limits, offset, DIR_VERSION).unwrap();
     dir.planes[3].precision = 2;
-    let packed = crate::metadata_pack::pack(
-        &wire::encode(&dir, limits, crate::parse::header::HEADER_VERSION).unwrap(),
-    )
-    .unwrap();
+    let packed =
+        crate::metadata_pack::pack(&wire::encode(&dir, limits, DIR_VERSION).unwrap()).unwrap();
     let mut forged = file[..offset as usize].to_vec();
     let index_len = wire::chunk_len(packed.len() as u64).unwrap();
     wire::chunk(&mut forged, &wire::INDEX, &packed).unwrap();

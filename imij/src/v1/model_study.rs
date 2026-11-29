@@ -176,6 +176,7 @@ pub(crate) fn prepare(
         None,
         bank.map(|b| (b, true)),
         false,
+        false,
         &how_far::NoPulse,
         None,
         Some(&mut study),

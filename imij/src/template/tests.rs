@@ -325,3 +325,166 @@ fn typical_row_padding() {
     assert_eq!(rest, &[2]);
     assert!(split_rows(&[0b10, 0b11], 9).is_err());
 }
+
+#[test]
+fn select_shared_palette_covers_subset_over_256_total_colors() {
+    // 6 units sharing 40 colors + 2 disjoint units with 180 unique colors each
+    // (> 256 total colors across the image, so global palette is impossible).
+    let shared_colors: Vec<u64> = (0..40u64).map(|i| (i << 32) | (i << 16) | i).collect();
+    let mut pals: Vec<Option<(Option<Vec<u64>>, Vec<u8>, usize)>> = Vec::new();
+    for u in 0..6usize {
+        let entries = shared_colors.clone();
+        let idx: Vec<u8> = (0..256).map(|i| ((i + u) % 40) as u8).collect();
+        pals.push(Some((Some(entries), idx, 40)));
+    }
+    for u in 0..2usize {
+        let base = 1000 + (u as u64) * 300;
+        let entries: Vec<u64> = (0..180u64)
+            .map(|i| ((base + i) << 16) | (i & 0xFF))
+            .collect();
+        let idx: Vec<u8> = (0..256).map(|i| (i % 180) as u8).collect();
+        pals.push(Some((Some(entries), idx, 180)));
+    }
+    let before: Vec<Vec<u64>> = pals
+        .iter()
+        .map(|p| {
+            let (own, idx, _) = p.as_ref().unwrap();
+            let e = own.as_ref().unwrap();
+            idx.iter().map(|&i| e[i as usize]).collect()
+        })
+        .collect();
+
+    let shared = select_shared_palette(&mut pals, 3).expect("shared subset should save headers");
+    assert_eq!(shared.len(), 40);
+    // First 6 units should share the palette; last 2 keep their own.
+    for p in &pals[..6] {
+        assert!(p.as_ref().unwrap().0.is_none());
+    }
+    for p in &pals[6..] {
+        assert!(p.as_ref().unwrap().0.is_some());
+    }
+    // Every pixel color must be preserved identically after remapping.
+    for (u, p) in pals.iter().enumerate() {
+        let (own, idx, _) = p.as_ref().unwrap();
+        let table = own.as_deref().unwrap_or(&shared);
+        let after: Vec<u64> = idx.iter().map(|&i| table[i as usize]).collect();
+        assert_eq!(after, before[u], "unit {u} pixels changed");
+    }
+}
+
+#[test]
+fn reorder_by_escapes_keeps_index_zero_and_preserves_pixels() {
+    // Entry 0 is background, entry 1 is a single big block (few escapes),
+    // entries 2..12 appear in scattered noisy speckles (many escapes).
+    let (gw, rows) = (64usize, 16usize);
+    let mut entries: Vec<u64> = (0..12u64).map(|i| i * 0x01_0001_0001).collect();
+    let mut idx = vec![0u8; gw * rows];
+    // Big solid block of index 1 (very few escapes, high pixel count).
+    for y in 0..8 {
+        for x in 0..32 {
+            idx[y * gw + x] = 1;
+        }
+    }
+    // Scattered transitions into index 11 (highest escape count, lower pixel count).
+    let mut s = 0x1234_5678u64;
+    for y in 8..16 {
+        for x in 0..gw {
+            let r = rng(&mut s);
+            idx[y * gw + x] = if r.is_multiple_of(5) {
+                11
+            } else if r.is_multiple_of(13) {
+                (r % 10) as u8 + 2
+            } else {
+                0
+            };
+        }
+    }
+    let before: Vec<u64> = idx.iter().map(|&i| entries[i as usize]).collect();
+    let orig_bg = entries[0];
+    let orig_noisy = entries[11];
+
+    let mut pals = vec![Some((Some(entries), idx, 12))];
+    reorder_by_escapes(&mut pals, None, |_| (0, rows, 0, gw, gw.div_ceil(NL)), 1);
+
+    let (own, new_idx, _) = pals[0].as_ref().unwrap();
+    entries = own.clone().unwrap();
+    assert_eq!(entries[0], orig_bg, "background entry 0 must stay fixed");
+    assert_eq!(
+        entries[1], orig_noisy,
+        "most-escaped entry should move to index 1"
+    );
+    let after: Vec<u64> = new_idx.iter().map(|&i| entries[i as usize]).collect();
+    assert_eq!(after, before);
+}
+
+#[test]
+fn adaptive_geometry_and_shared_lut_cache_roundtrip() {
+    use crate::{Channels, ImageInfo, ImageRef, ImiEncoderConfig, Metadata, SampleType};
+
+    // Build a 160x128 RGB image where each 16-row band uses 140 distinct colors
+    // (disjoint across bands so every 64-row stripe has >256 colors, while every
+    // 16-row stripe has <=140 colors and alternating bands share a 140-color set).
+    let (w, h) = (160u32, 128u32);
+    let info = ImageInfo::new(w, h, Channels::Rgb, SampleType::U8);
+    let rb = info.row_bytes();
+    let mut px = vec![0u8; rb * h as usize];
+    for y in 0..h as usize {
+        let band = y / 16;
+        let palette_group = band % 2; // 2 shared groups of 140 colors = 280 total (>256)
+        for x in 0..w as usize {
+            let ci = if (x / 4 + y) % 5 == 0 {
+                (x * 7 + y * 13) % 140
+            } else {
+                0
+            };
+            let off = (y * w as usize + x) * 3;
+            px[off] = (palette_group * 120 + (ci % 120)) as u8;
+            px[off + 1] = ((ci * 3 + palette_group * 70) & 0xFF) as u8;
+            px[off + 2] = ((ci * 5 + palette_group * 40) & 0xFF) as u8;
+        }
+    }
+    let meta = Metadata::default();
+    let auto_enc = ImiEncoderConfig::lossless()
+        .with_effort(7.5)
+        .encode_samples(ImageRef::new(&px, rb, &info), &meta)
+        .unwrap();
+    let fixed_enc = ImiEncoderConfig::lossless()
+        .with_effort(7.5)
+        .tune_lossless(|t| t.stripe_rows = Some(64))
+        .encode_samples(ImageRef::new(&px, rb, &info), &meta)
+        .unwrap();
+
+    // Verify 0-bit exact decode at 1 thread and 4 threads for both.
+    for enc in [&auto_enc, &fixed_enc] {
+        for threads in [1, 4] {
+            let mut out = vec![0u8; px.len()];
+            crate::decode_into_threads(enc, &mut out, rb, threads).unwrap();
+            assert_eq!(out, px, "exact lossless mismatch at {threads}t");
+        }
+    }
+    assert!(
+        auto_enc.len() <= fixed_enc.len(),
+        "auto geometry ({}) should not regress vs fixed hs=64 ({})",
+        auto_enc.len(),
+        fixed_enc.len()
+    );
+
+    // Also test a distinct second global-palette image decoded sequentially to
+    // exercise `StripeCore`'s `TMPL_SHARED` LUT cache invalidation.
+    let mut px2 = vec![0u8; rb * h as usize];
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            let ci = (x / 3 + y / 2) % 32;
+            let off = (y * w as usize + x) * 3;
+            px2[off] = (200 - ci * 5) as u8;
+            px2[off + 1] = (ci * 7) as u8;
+            px2[off + 2] = (50 + ci * 4) as u8;
+        }
+    }
+    let enc2 = ImiEncoderConfig::lossless()
+        .with_effort(7.5)
+        .encode_samples(ImageRef::new(&px2, rb, &info), &meta)
+        .unwrap();
+    let (_, dec2) = crate::decode(&enc2).unwrap();
+    assert_eq!(dec2, px2);
+}

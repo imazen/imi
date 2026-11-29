@@ -13,8 +13,12 @@ use input::Input;
 
 use crate::container;
 use crate::parse::chunks::{self, Kind, Rules};
-use crate::parse::header::{Coding, SIGNATURE};
-use crate::parse::payload::{self, Head, HeadInput};
+#[cfg(feature = "v3")]
+use crate::parse::header::Coding;
+use crate::parse::header::SIGNATURE;
+use crate::parse::payload;
+#[cfg(feature = "v3")]
+use crate::parse::payload::{Head, HeadInput};
 use crate::{ByteReader, Error, ImageInfo, Limits, Metadata};
 
 /// Byte source with a per-read size limit, an input budget and an optional
@@ -38,6 +42,7 @@ pub(crate) struct Src<R> {
     end: Option<u64>,
     /// The unit records' grammar (SPEC 2.7) while a payload's records are
     /// read, with the head's hint.
+    #[cfg(feature = "v3")]
     walk: Option<crate::parse::records::Walk>,
     /// A check-tail payload (SPEC 2.7): its main record count while its
     /// records are read, then what its trailing unit index is checked
@@ -49,6 +54,7 @@ pub(crate) struct Src<R> {
     /// know the algorithm: the table must still name the same id.
     ck_unknown: Option<Option<u8>>,
     /// The header version the payload's record ids are read under.
+    #[cfg(feature = "v3")]
     version: u8,
 }
 
@@ -58,8 +64,10 @@ pub(crate) enum Tail {
     #[default]
     None,
     /// The head said check tail: keep this many spans.
+    #[cfg(feature = "v3")]
     Keep(usize),
     /// The payload ended: its spans, head bytes and payload bytes.
+    #[cfg(feature = "v3")]
     Kept {
         spans: Vec<u64>,
         head_len: u64,
@@ -523,10 +531,12 @@ impl<R: Input> Src<R> {
 
     /// Replaces `out` with the payload of the next main record, which must
     /// be `kind` (SPEC 2.7); its side record, if any, is read and skipped.
+    #[cfg(feature = "v3")]
     pub(crate) async fn record_async(&mut self, out: &mut Vec<u8>, kind: u64) -> Result<(), Error> {
         self.record_admitted_async(out, kind, &|_| Ok(())).await
     }
 
+    #[cfg(feature = "v3")]
     pub(crate) async fn record_admitted_async(
         &mut self,
         out: &mut Vec<u8>,
@@ -585,11 +595,12 @@ impl<R: Input> Src<R> {
 
     /// Starts a payload's records with the head's unit table hint, whose
     /// entries must fit the bytes left in a bounded payload.
-    #[cfg(any(feature = "native-jpeg", test))]
+    #[cfg(all(feature = "v3", any(feature = "native-jpeg", test)))]
     pub(crate) fn begin_records(&mut self, hint: Option<Vec<u64>>) -> Result<(), Error> {
         self.begin_records_with(hint, false)
     }
 
+    #[cfg(feature = "v3")]
     pub(crate) fn begin_records_with(
         &mut self,
         hint: Option<Vec<u64>>,
@@ -609,6 +620,7 @@ impl<R: Input> Src<R> {
 
     /// Ends a payload's records (the end of DATA): the hint must be used
     /// up. Returns the spans kept for a trailing unit index.
+    #[cfg(feature = "v3")]
     pub(crate) fn end_records(&mut self) -> Result<Option<Vec<u64>>, Error> {
         match self.walk.take() {
             Some(mut w) => w.finish().map(|()| w.take_spans()),
@@ -617,6 +629,7 @@ impl<R: Input> Src<R> {
     }
 
     /// Bytes left in a bounded `DATA` payload, or None when open.
+    #[cfg(feature = "v3")]
     pub(crate) fn remaining(&self) -> Option<u64> {
         self.end.map(|e| e.saturating_sub(self.pos))
     }
@@ -629,6 +642,7 @@ impl<R: Input> Src<R> {
     /// least one byte, so a bounded payload with fewer bytes left can never
     /// deliver `n` records and is rejected before `out` grows, while an open
     /// payload grows `out` only as records actually arrive.
+    #[cfg(feature = "v3")]
     pub(crate) async fn records_async(
         &mut self,
         out: &mut Vec<Vec<u8>>,
@@ -685,6 +699,7 @@ impl<R: Read> Src<R> {
     pub(crate) fn take(&mut self, n: u64, out: &mut Vec<u8>) -> Result<(), Error> {
         payload::ready(self.take_async(n, out))
     }
+    #[cfg(feature = "v3")]
     pub(crate) fn record_admitted(
         &mut self,
         out: &mut Vec<u8>,
@@ -699,6 +714,7 @@ impl<R: Read> Src<R> {
 /// `chunk_len`) against the spans of a check-tail payload (SPEC 2.7), as the
 /// slice parsers check it; nothing when the head did not say check tail or
 /// the footer does not name the chunk.
+#[cfg(feature = "v3")]
 fn check_index(tail: &Tail, payload: &[u8], chunk_len: u64) -> Result<(), Error> {
     use crate::parse::records;
     let Tail::Kept {
@@ -758,6 +774,7 @@ pub(crate) async fn checksum_chunk<R: Input>(
 /// compared, and a mismatch is reported in place of `e`. With the table
 /// still to come, `e` stands: the reader does not read on to it. Rows were
 /// delivered before `e` either way.
+#[cfg(feature = "v3")]
 async fn explain<R: Input>(src: &mut Src<R>, e: Error) -> Error {
     let explainable = crate::checksum::explainable(&e);
     let Some(ck) = src.ck.as_deref() else {
@@ -791,6 +808,7 @@ async fn skip<R: Input>(src: &mut Src<R>, mut n: u64) -> Result<(), Error> {
 /// The stream as the input of a payload head (`parse::payload`): the head
 /// parser reads exactly the head's bytes, so no reader-side copy of the
 /// head's layout finds where it ends.
+#[cfg(feature = "v3")]
 struct StreamHead<'s, R> {
     pending: Option<u8>,
     src: &'s mut Src<R>,
@@ -798,6 +816,7 @@ struct StreamHead<'s, R> {
     buf: Vec<u8>,
 }
 
+#[cfg(feature = "v3")]
 impl<'s, R: Input> StreamHead<'s, R> {
     fn new(src: &'s mut Src<R>) -> Self {
         StreamHead {
@@ -833,6 +852,7 @@ impl<'s, R: Input> StreamHead<'s, R> {
     }
 }
 
+#[cfg(feature = "v3")]
 impl<R: Input> payload::AsyncHeadInput for StreamHead<'_, R> {
     async fn peek_u8(&mut self) -> Result<u8, Error> {
         if self.pending.is_none() {
@@ -893,6 +913,7 @@ impl<R: Input> payload::AsyncHeadInput for StreamHead<'_, R> {
     }
 }
 
+#[cfg(feature = "v3")]
 impl<R: Read> HeadInput for StreamHead<'_, R> {
     fn peek_u8(&mut self) -> Result<u8, Error> {
         payload::ready(payload::AsyncHeadInput::peek_u8(self))
@@ -982,10 +1003,12 @@ pub(crate) fn decode_reader_rows_with<R: Read, A: crate::parse::limits::Admissio
         pos: 0,
         pulled: 0,
         end: None,
+        #[cfg(feature = "v3")]
         walk: None,
         tail: Tail::None,
         ck: None,
         ck_unknown: None,
+        #[cfg(feature = "v3")]
         version: crate::parse::header::HEADER_VERSION,
     };
     let result = payload::ready(read_file(&mut src, limits, admission, on_row));
@@ -1006,10 +1029,12 @@ pub(crate) async fn read_owned<R: Input, A: crate::parse::limits::Admission>(
         pos: 0,
         pulled: 0,
         end: None,
+        #[cfg(feature = "v3")]
         walk: None,
         tail: Tail::None,
         ck: None,
         ck_unknown: None,
+        #[cfg(feature = "v3")]
         version: crate::parse::header::HEADER_VERSION,
     };
     read_file(&mut src, &limits, &admission, &mut output).await
@@ -1039,7 +1064,10 @@ async fn read_file<R: Input, A: crate::parse::limits::Admission>(
     // `pre` holds file bytes 0.. so its addresses map to absolute offsets.
     crate::trace::window(&pre, 0);
     let hp = crate::parse::header::read_header_sized(&mut ByteReader::new(&pre))?;
-    src.version = hp.header.version;
+    #[cfg(feature = "v3")]
+    {
+        src.version = hp.header.version;
+    }
     let mixed_pages = hp.mixed_pages();
     let crate::parse::header::ParsedHeader {
         header,
@@ -1121,7 +1149,7 @@ async fn read_file<R: Input, A: crate::parse::limits::Admission>(
                     None => None,
                     Some(l) => Some(start.checked_add(l).ok_or(Error::TooLarge)?),
                 };
-                if header.version == 4 {
+                if !cfg!(feature = "v3") || header.version == 4 {
                     let mut checked_row = input::CheckedRows {
                         check: &mut pixel_check,
                         admission,
@@ -1135,67 +1163,79 @@ async fn read_file<R: Input, A: crate::parse::limits::Admission>(
                     crate::trace::exit(src.pos);
                     continue;
                 }
-                match header.coding {
-                    Coding::Lossless => crate::trace::tspan!("head", "2", "lossless head", src.pos),
-                    Coding::Lossy => crate::trace::tspan!("head", "2.8", "lossy head", src.pos),
-                }
-                let decoded: Result<(), Error> = async {
-                    // The head through the same parser the slice decoders use:
-                    // the stream supplies exactly the bytes it reads.
-                    let head = payload::read_head_async(
-                        &header,
-                        declared,
-                        &mut StreamHead::new(src),
-                        admission,
-                    )
-                    .await?;
-                    let head_len = src.pos - start;
-                    // A check-tail head: the spans are kept for the
-                    // trailing unit index, which comes after the rows.
-                    if head.reserve().is_some_and(|r| r.check_tail()) {
-                        let (map, stripes) = head.units();
-                        let n = map
-                            .count(stripes)
-                            .map_err(|_| Error::Corrupt("unit table length"))?;
-                        admission.hint(n.saturating_mul(8))?;
-                        src.tail = Tail::Keep(n);
-                    }
-                    let mut checked_row = input::CheckedRows {
-                        check: &mut pixel_check,
-                        admission,
-                        output: on_row,
-                    };
-                    match head {
-                        #[cfg(feature = "native-jpeg")]
-                        Head::Native(p) => {
-                            crate::jpeg::wire::read_native(src, *p, admission, &mut checked_row)
-                                .await?;
+                #[cfg(feature = "v3")]
+                {
+                    match header.coding {
+                        Coding::Lossless => {
+                            crate::trace::tspan!("head", "2", "lossless head", src.pos)
                         }
-                        Head::Lossless(p) => {
-                            crate::v1::read_lossless(src, p, admission, &mut checked_row).await?
-                        }
-                        Head::Lossy(p) => {
-                            crate::lossy::read_lossy(src, p, admission, &mut checked_row).await?
-                        }
+                        Coding::Lossy => crate::trace::tspan!("head", "2.8", "lossy head", src.pos),
                     }
-                    let spans = src.end_records()?;
-                    if len.is_some_and(|l| src.pos - start != l) {
-                        return Err(Error::Corrupt("trailing DATA bytes"));
-                    }
-                    if let Some(spans) = spans {
-                        src.tail = Tail::Kept {
-                            spans,
-                            head_len,
-                            data_len: src.pos - start,
+                    let decoded: Result<(), Error> = async {
+                        // The head through the same parser the slice decoders use:
+                        // the stream supplies exactly the bytes it reads.
+                        let head = payload::read_head_async(
+                            &header,
+                            declared,
+                            &mut StreamHead::new(src),
+                            admission,
+                        )
+                        .await?;
+                        let head_len = src.pos - start;
+                        // A check-tail head: the spans are kept for the
+                        // trailing unit index, which comes after the rows.
+                        if head.reserve().is_some_and(|r| r.check_tail()) {
+                            let (map, stripes) = head.units();
+                            let n = map
+                                .count(stripes)
+                                .map_err(|_| Error::Corrupt("unit table length"))?;
+                            admission.hint(n.saturating_mul(8))?;
+                            src.tail = Tail::Keep(n);
+                        }
+                        let mut checked_row = input::CheckedRows {
+                            check: &mut pixel_check,
+                            admission,
+                            output: on_row,
                         };
+                        match head {
+                            #[cfg(feature = "native-jpeg")]
+                            Head::Native(p) => {
+                                crate::jpeg::wire::read_native(
+                                    src,
+                                    *p,
+                                    admission,
+                                    &mut checked_row,
+                                )
+                                .await?;
+                            }
+                            Head::Lossless(p) => {
+                                crate::v1::read_lossless(src, p, admission, &mut checked_row)
+                                    .await?
+                            }
+                            Head::Lossy(p) => {
+                                crate::lossy::read_lossy(src, p, admission, &mut checked_row)
+                                    .await?
+                            }
+                        }
+                        let spans = src.end_records()?;
+                        if len.is_some_and(|l| src.pos - start != l) {
+                            return Err(Error::Corrupt("trailing DATA bytes"));
+                        }
+                        if let Some(spans) = spans {
+                            src.tail = Tail::Kept {
+                                spans,
+                                head_len,
+                                data_len: src.pos - start,
+                            };
+                        }
+                        Ok(())
                     }
-                    Ok(())
+                    .await;
+                    decoded?;
+                    src.end = None;
+                    crate::trace::exit(src.pos);
+                    continue;
                 }
-                .await;
-                decoded?;
-                src.end = None;
-                crate::trace::exit(src.pos);
-                continue;
             }
             // Every other chunk is bounded (the rules refuse open ones).
             let n = len.unwrap_or(0);
@@ -1256,13 +1296,18 @@ async fn read_file<R: Input, A: crate::parse::limits::Admission>(
             }
             if kind == Kind::UnitIndex {
                 let len = crate::parse::records::chunk_len_of(n);
-                index = Some(if header.version == 4 {
+                index = Some(if !cfg!(feature = "v3") || header.version == 4 {
                     match &src.tail {
                         Tail::V4(index) => index.check(&payload, len, admission),
                         _ => Err(Error::Corrupt("unexpected V4 trailing directory")),
                     }
                 } else {
-                    check_index(&src.tail, &payload, len)
+                    #[cfg(feature = "v3")]
+                    {
+                        check_index(&src.tail, &payload, len)
+                    }
+                    #[cfg(not(feature = "v3"))]
+                    unreachable!()
                 });
             }
             crate::trace::exit(src.pos);
@@ -1277,12 +1322,15 @@ async fn read_file<R: Input, A: crate::parse::limits::Admission>(
         index.take().unwrap_or(Ok(()))
     }
     .await;
+    #[cfg(feature = "v3")]
     if let Err(e) = walked {
-        if header.version == 4 {
-            return Err(e);
+        if header.version != 4 {
+            return Err(explain(src, e).await);
         }
-        return Err(explain(src, e).await);
+        return Err(e);
     }
+    #[cfg(not(feature = "v3"))]
+    walked?;
     if let Some(ck) = &src.ck {
         // Rows were already delivered; a short or extended file fails now.
         ck.finish()?;
@@ -1296,7 +1344,7 @@ async fn read_file<R: Input, A: crate::parse::limits::Admission>(
 
 /// Test the actual tables returned by a suspended head through production
 /// reconstruction, independently of the head endpoint/geometry comparison.
-#[cfg(all(test, feature = "encode"))]
+#[cfg(all(test, feature = "encode", feature = "v3"))]
 pub(crate) fn rows_from_fragmented_head(
     data: &[u8],
     head: Head,
@@ -1351,15 +1399,15 @@ pub(crate) fn rows_from_fragmented_head(
     output
 }
 
-#[cfg(all(test, feature = "encode"))]
+#[cfg(all(test, feature = "encode", feature = "v3"))]
 mod fragmented;
 
-#[cfg(all(test, feature = "encode"))]
+#[cfg(all(test, feature = "encode", feature = "v3"))]
 pub(crate) fn file_from_fragments(file: &[u8]) {
     fragmented::file_pixels(file);
 }
 
-#[cfg(all(test, feature = "encode"))]
+#[cfg(all(test, feature = "encode", feature = "v3"))]
 pub(crate) fn head_from_fragments(
     header: &crate::parse::header::Header,
     declared: crate::parse::header::Features,
@@ -1400,6 +1448,7 @@ mod tests {
     /// outcome through a slice ([`ByteReader`]) and through a stream
     /// ([`StreamHead`]), bounded by `DATA` or open to the end of input: real
     /// lossless and lossy heads, every truncation and single-byte changes.
+    #[cfg(feature = "v3")]
     #[test]
     fn head_input_slice_and_stream_agree() {
         use crate::parse::limits::Unrestricted;
@@ -1507,10 +1556,12 @@ mod tests {
             pos: 0,
             pulled: 0,
             end: Some(1),
+            #[cfg(feature = "v3")]
             walk: None,
             tail: Tail::None,
             ck: None,
             ck_unknown: None,
+            #[cfg(feature = "v3")]
             version: crate::parse::header::HEADER_VERSION,
         };
         let mut out = Vec::new();

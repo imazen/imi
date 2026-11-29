@@ -146,6 +146,14 @@ fn curated_encoded_seeds_retain_decode_coverage() {
             );
             continue;
         }
+        #[cfg(not(feature = "v3"))]
+        if data.get(9).is_some_and(|&v| v < 4) {
+            assert!(
+                matches!(imij::decode(&data), Err(imij::Error::Unsupported(_))),
+                "{name}: expected Unsupported without v3"
+            );
+            continue;
+        }
         if name.starts_with("seeds/47-") || name.starts_with("seeds/48-") {
             assert!(
                 matches!(imij::decode(&data), Err(imij::Error::Corrupt(_))),

@@ -80,6 +80,7 @@ impl NumericModel {
             profile.check_numeric(&parsed)?;
         }
         let checks = super::OwnedChecks::read_tail(&head[input.pos..], session)?;
+        #[cfg(feature = "v3")]
         if parsed.hint.is_some() || parsed.reserve.is_some() || parsed.unit_ordinals {
             return Err(Error::Corrupt("legacy numeric index record in V4 setup"));
         }
@@ -211,15 +212,35 @@ impl NumericModel {
         }
         let physical = width.div_ceil(p.lanes as u128) * 16;
         let slots = p.layout.slot_channel.len() as u128;
-        let state = crate::decoder_memory::lossless_state_bytes(
+        let sample = if p.narrow() { 2 } else { 4 };
+        let bpp = p.bpp() as u128;
+        let mut state = crate::decoder_memory::lossless_state_bytes(
             physical,
             slots,
-            if p.narrow() { 2 } else { 4 },
+            sample,
             rows,
             p.pal.is_some(),
-            p.bpp() as u128,
+            bpp,
             width,
         )?;
+        if p.pal.is_some() || p.template.is_some() {
+            // A reused entry buffer can grow geometrically when a later
+            // palette has more entries than the previous one.
+            state += slots * 256 * 16 * sample;
+        }
+        // The ordinary predictor buffers stay allocated across alternate
+        // unit kinds. Budget those buffers together with the alternate rows
+        // and with the shared template palette cache.
+        if p.template.is_some() {
+            state +=
+                crate::decoder_memory::template_state_bytes(slots, p.pal.is_some(), bpp, width)?
+                    + (physical + 5 * 16) * 12
+                    + slots * 256 * 8
+                    + 256 * bpp;
+        }
+        if p.bilevel.is_some() {
+            state += (physical + 3 * 16) * 12 + 2 * bpp;
+        }
         Ok((state + row, physical * rows * (slots + 1) + rows))
     }
 
@@ -263,6 +284,19 @@ impl NumericModel {
         stride: usize,
         session: &DecodeSession<C>,
     ) -> Result<crate::planes::Rect, Error> {
+        let mut scratch = crate::v1::NumericScratch::default();
+        self.decode_group_with_scratch(id, entropy, output, stride, session, &mut scratch)
+    }
+
+    pub(crate) fn decode_group_with_scratch<C: Fn() -> bool + Sync>(
+        &self,
+        id: u64,
+        entropy: &[u8],
+        output: &mut [u8],
+        stride: usize,
+        session: &DecodeSession<C>,
+        scratch: &mut crate::v1::NumericScratch,
+    ) -> Result<crate::planes::Rect, Error> {
         let rect = self.group_rect(id)?;
         let (entropy, expected) = self
             .checks
@@ -270,7 +304,7 @@ impl NumericModel {
             .map_or(Ok((entropy, &[][..])), |checks| {
                 checks.split(super::CheckScope::GroupPixels, entropy)
             })?;
-        self.decode_rectangle(rect, entropy, output, stride, session)?;
+        self.decode_rectangle_with_scratch(rect, entropy, output, stride, session, scratch)?;
         self.verify_group(id, rect, output, stride, expected, session)?;
         Ok(rect)
     }
@@ -286,16 +320,30 @@ impl NumericModel {
         stride: usize,
         session: &DecodeSession<C>,
     ) -> Result<(), Error> {
-        self.decode_rectangle_inner(rect, entropy, output, stride, session, false)
+        let mut scratch = crate::v1::NumericScratch::default();
+        self.decode_rectangle_with_scratch(rect, entropy, output, stride, session, &mut scratch)
     }
 
-    pub(crate) fn decode_reference<C: Fn() -> bool + Sync>(
+    pub(crate) fn decode_rectangle_with_scratch<C: Fn() -> bool + Sync>(
+        &self,
+        rect: crate::planes::Rect,
+        entropy: &[u8],
+        output: &mut [u8],
+        stride: usize,
+        session: &DecodeSession<C>,
+        scratch: &mut crate::v1::NumericScratch,
+    ) -> Result<(), Error> {
+        self.decode_rectangle_inner(rect, entropy, output, stride, session, false, scratch)
+    }
+
+    pub(crate) fn decode_reference_with_scratch<C: Fn() -> bool + Sync>(
         &self,
         id: u64,
         entropy: &[u8],
         output: &mut [u8],
         stride: usize,
         session: &DecodeSession<C>,
+        scratch: &mut crate::v1::NumericScratch,
     ) -> Result<crate::planes::Rect, Error> {
         let rect = self.group_rect(id)?;
         let (entropy, expected) = self
@@ -304,7 +352,7 @@ impl NumericModel {
             .map_or(Ok((entropy, &[][..])), |checks| {
                 checks.split(super::CheckScope::GroupPixels, entropy)
             })?;
-        self.decode_rectangle_inner(rect, entropy, output, stride, session, true)?;
+        self.decode_rectangle_inner(rect, entropy, output, stride, session, true, scratch)?;
         self.verify_group(id, rect, output, stride, expected, session)?;
         Ok(rect)
     }
@@ -347,6 +395,7 @@ impl NumericModel {
         stride: usize,
         session: &DecodeSession<C>,
         inter: bool,
+        numeric_scratch: &mut crate::v1::NumericScratch,
     ) -> Result<(), Error> {
         let p = &self.parsed;
         let group = (rect.x() as usize).checked_div(p.gcols).unwrap_or(0);
@@ -371,42 +420,51 @@ impl NumericModel {
         if stride < row_bytes || output.len() < required {
             return Err(Error::InvalidInput("V4 numeric output extent/stride"));
         }
-        let (scratch, work) = self.execution_cost(rect)?;
-        let _working = session.v4_working(scratch)?;
-        session.adapter_work(work - rows as u128)?;
-        let mut row = Vec::new();
-        row.try_reserve_exact(row_bytes)
-            .map_err(|_| Error::TooLarge)?;
-        row.resize(row_bytes, 0);
-        if inter {
-            return crate::v1::rectangle_into_reference(
-                p,
-                &self.output_map,
-                group,
-                rows,
-                entropy,
-                &mut row,
-                output,
-                stride,
-                &|| session.adapter_work(1),
-            );
+        let (mut scratch, work) = self.execution_cost(rect)?;
+        let inter = inter || p.inter;
+        if inter && !p.quick {
+            let physical = (width as u128).div_ceil(p.lanes as u128) * 16;
+            let slots = p.layout.slot_channel.len() as u128;
+            let sample = if p.narrow() { 2 } else { 4 };
+            scratch += physical * slots * sample * 2 + rows as u128;
         }
-        let mut y = 0;
-        crate::v1::rectangle_rows(
+        if p.quick {
+            *numeric_scratch = Default::default();
+            let _working = session.v4_working(scratch)?;
+            session.adapter_work(work - rows as u128)?;
+            let mut state = crate::quick::State::new_rectangle(p, width, rows, entropy)?;
+            for y in 0..rows {
+                session.adapter_work(1)?;
+                state.next(entropy, &mut output[y * stride..][..row_bytes])?;
+            }
+            return Ok(());
+        }
+        let shape = crate::v1::NumericShape {
+            width: rect.width(),
+            rows: rect.height(),
+            lanes: p.lanes as u8,
+            slots: p.layout.slot_channel.len() as u8,
+            bpp: p.bpp() as u8,
+            narrow: p.narrow(),
+            palette: p.pal.is_some(),
+            template: p.template.is_some(),
+            bilevel: p.bilevel.is_some(),
+            inter,
+        };
+        let core = numeric_scratch.prepare(shape, scratch, session)?;
+        session.adapter_work(work - rows as u128)?;
+        crate::v1::rectangle_into_strided_with_scratch(
             p,
             &self.output_map,
             group,
             rows,
             entropy,
-            &mut row,
-            |row| {
-                output[y * stride..y * stride + row_bytes].copy_from_slice(row);
-                y += 1;
-                Ok(())
-            },
+            output,
+            stride,
+            inter,
             &|| session.adapter_work(1),
-        )?;
-        Ok(())
+            core,
+        )
     }
 }
 

@@ -3,6 +3,7 @@
 #[cfg(feature = "std")]
 mod common;
 use imij::decode_resources::{DecodePolicy, DecodeSession};
+#[cfg(feature = "v3")]
 use imij::mapping::MapMode;
 use imij::planes::{Rect, SliceReader};
 use imij::region::RegionReader;
@@ -372,6 +373,7 @@ fn near_lossless_channels_keep_regular_maps() {
 /// The first channel map of a file's DATA payload (after presence, lanes,
 /// stripe rows and column groups).
 #[cfg(feature = "std")]
+#[cfg(feature = "v3")]
 fn first_map(file: &[u8]) -> usize {
     let (_, at, _) = common::chunks(file)
         .into_iter()
@@ -387,6 +389,7 @@ fn first_map(file: &[u8]) -> usize {
 }
 
 #[cfg(feature = "std")]
+#[cfg(feature = "v3")]
 #[test]
 fn malformed_value_tables_are_corrupt() {
     let _lock = encoder();

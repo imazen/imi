@@ -1,6 +1,7 @@
-//! Partition-map encoding, compact restart-state length checks, V3 container
+//! Partition-map encoding, compact restart-state length checks, V4/V3 container
 //! assembly, and seeded-vs-explicit file selection.
 
+#[cfg(feature = "v3")]
 use alloc::vec;
 use alloc::vec::Vec;
 use how_far::Pulse;
@@ -9,18 +10,46 @@ use super::nested::EncodedDc;
 use super::trellis_stage::AcCoding;
 #[cfg(all(feature = "lab", test))]
 use crate::ByteReader;
+#[cfg(feature = "v3")]
+use crate::lossy::layout;
 #[cfg(all(feature = "lab", test))]
 use crate::lossy::model_candidates;
 #[cfg(all(feature = "lab", feature = "std"))]
 use crate::lossy::prof;
 use crate::lossy::{
-    Coded, H_AQ, H_BIAS, H_DC32, H_EXACT, H_EXPLICIT, H_KEEP, H_LAYOUTS, H_TRANSFORM, InputKind,
-    LossyChannelLayout, LossyColor, LossyConfig, LossyEntropy, MATRIX_EXPLICIT, MATRIX_LAST_PRESET,
-    MapKind, QParams, StripeCoefs, coding_defaults, compact, dc_coverage, envelope, layout,
-    local_ans, model_refs, seed_bank, small, superblock,
+    Coded, H_BIAS, H_EXPLICIT, H_TRANSFORM, InputKind, LossyChannelLayout, LossyColor, LossyConfig,
+    LossyEntropy, MATRIX_EXPLICIT, MATRIX_LAST_PRESET, MapKind, QParams, StripeCoefs,
+    coding_defaults, compact, dc_coverage, envelope, exact, seed_bank,
 };
+#[cfg(feature = "v3")]
+use crate::lossy::{
+    H_AQ, H_DC32, H_EXACT, H_KEEP, H_LAYOUTS, local_ans, model_refs, small, superblock,
+};
+#[cfg(feature = "v3")]
+use crate::put_varint;
 use crate::rans::NL;
-use crate::{Error, ImageInfo, Metadata, put_varint};
+use crate::{Error, ImageInfo, Metadata};
+
+/// Output container target for whole-image lossy assembly.
+#[derive(Clone, Copy)]
+pub(super) enum AssemblyTarget {
+    V4 {
+        fresh_xyb_power: bool,
+        checksum: Option<crate::HashAlgorithm>,
+    },
+    #[cfg(feature = "v3")]
+    V3,
+}
+
+impl AssemblyTarget {
+    pub(super) fn is_v3(self) -> bool {
+        match self {
+            Self::V4 { .. } => false,
+            #[cfg(feature = "v3")]
+            Self::V3 => true,
+        }
+    }
+}
 
 /// Encoded per-unit partition maps (superblock merges, joint 4x4+merge maps,
 /// or scoped coding defaults).
@@ -28,6 +57,7 @@ pub(super) struct PartitionMaps {
     pub any_merge: bool,
     pub map_kind: MapKind,
     pub default_maps: Option<(Vec<u8>, Vec<Vec<u8>>)>,
+    #[cfg(feature = "v3")]
     pub sb_maps: Option<Vec<Vec<u8>>>,
 }
 
@@ -37,8 +67,9 @@ pub(super) fn build_partition_maps(
     cfg: &LossyConfig,
     layouts: [LossyChannelLayout; 3],
     sb_on: bool,
-    has_exact: bool,
-    skip_on: bool,
+    #[cfg_attr(not(feature = "v3"), allow(unused_variables))] has_exact: bool,
+    #[cfg_attr(not(feature = "v3"), allow(unused_variables))] skip_on: bool,
+    #[cfg_attr(not(feature = "v3"), allow(unused_variables))] build_v3_maps: bool,
 ) -> Result<PartitionMaps, Error> {
     let any_split = stripes.iter().any(|sc| sc.splits.iter().any(|&v| v != 0));
     let any_merge = sb_on && stripes.iter().any(|sc| sc.modes.iter().any(|&v| v != 0));
@@ -57,7 +88,10 @@ pub(super) fn build_partition_maps(
     } else {
         None
     };
-    let sb_maps: Option<Vec<Vec<u8>>> = if let Some((_, maps)) = &default_maps {
+    #[cfg(feature = "v3")]
+    let sb_maps: Option<Vec<Vec<u8>>> = if !build_v3_maps {
+        None
+    } else if let Some((_, maps)) = &default_maps {
         Some(maps.clone())
     } else {
         match map_kind {
@@ -106,6 +140,7 @@ pub(super) fn build_partition_maps(
         any_merge,
         map_kind,
         default_maps,
+        #[cfg(feature = "v3")]
         sb_maps,
     })
 }
@@ -115,7 +150,7 @@ pub(super) fn build_partition_maps(
 pub(super) fn ac_records_len(
     cfg: &LossyConfig,
     stripes: &[StripeCoefs],
-    pmaps: &PartitionMaps,
+    #[cfg_attr(not(feature = "v3"), allow(unused_variables))] pmaps: &PartitionMaps,
     adaptive_mask: u8,
     entropy: LossyEntropy,
     stripe_bytes: &[Vec<u8>],
@@ -135,8 +170,18 @@ pub(super) fn ac_records_len(
         && !cfg.model_references
         && !catalog;
     for (u, (bytes, sc)) in stripe_bytes.iter().zip(stripes).enumerate() {
-        let map_len = if let Some(maps) = &pmaps.sb_maps {
-            crate::varint_len(maps[u].len() as u64) + maps[u].len()
+        #[cfg(feature = "v3")]
+        let sb_map_len = pmaps
+            .sb_maps
+            .as_ref()
+            .map(|maps| crate::varint_len(maps[u].len() as u64) + maps[u].len());
+        #[cfg(not(feature = "v3"))]
+        let sb_map_len: Option<usize> = {
+            let _ = u;
+            None
+        };
+        let map_len = if let Some(len) = sb_map_len {
+            len
         } else if adaptive_mask == 0 || sc.modes.is_empty() {
             // No mode map is written (with superblocks on and nothing
             // merged, `modes` holds the selector's all-zero roles).
@@ -176,9 +221,10 @@ pub(super) struct AssemblyCtx<'a> {
     pub skip_on: bool,
     pub fits16: bool,
     pub dc_rows: usize,
+    #[cfg(feature = "v3")]
     pub coverage_head: Option<&'a [u8]>,
     pub coverage: Option<&'a dc_coverage::Coverage>,
-    pub exact: Option<&'a Coded>,
+    pub exact: Option<&'a exact::Encoded>,
     pub stripes: &'a [StripeCoefs],
     pub pmaps: &'a PartitionMaps,
     pub alt_stripes: Option<&'a [StripeCoefs]>,
@@ -201,8 +247,157 @@ impl<'a> AssemblyCtx<'a> {
 
 type Part<'p> = (&'p [u8], &'p [Vec<u8>]);
 
+/// Assembles one complete V4 lossy file candidate directly from AC, DC, and
+/// optional alpha parts under `seed_selection` without V3 framing or map
+/// re-decoding.
+#[allow(clippy::too_many_arguments)]
+fn assemble_v4_file(
+    ctx: &AssemblyCtx<'_>,
+    entropy: LossyEntropy,
+    uses_alt: bool,
+    tb: &[u8],
+    stripe_bytes: &[Vec<u8>],
+    dc_head: &[u8],
+    dc_stripes: &[Vec<u8>],
+    alpha: Option<(&[u8], &[Vec<u8>])>,
+    seed_selection: crate::seeds::Selection,
+    fresh_xyb_power: bool,
+    checksum: Option<crate::HashAlgorithm>,
+) -> Result<Vec<u8>, Error> {
+    use crate::parse::header::Feature;
+    use crate::parse::records::put_record;
+    let cfg = ctx.cfg;
+    let (stripes, pmaps) = ctx.coding_maps(uses_alt);
+    #[cfg(feature = "lab")]
+    if !cfg.coding_defaults
+        && pmaps.map_kind == MapKind::Joint
+        && cfg.lab.small.as_ref().is_some_and(|s| s.int)
+    {
+        return Err(Error::Unsupported("experimental integer small transforms"));
+    }
+    let compact_states = ac_records_len(
+        cfg,
+        stripes,
+        pmaps,
+        ctx.adaptive_mask,
+        entropy,
+        stripe_bytes,
+    )?
+    .1;
+    let mut retained = Vec::new();
+    if ctx.qp.matrix == MATRIX_EXPLICIT {
+        let mut rec = Vec::new();
+        envelope::write_explicit(&mut rec, ctx.qp.explicit.as_ref().expect("explicit tables"));
+        put_record(&mut retained, H_EXPLICIT, &rec);
+    }
+    if let Some(b) = &ctx.qp.bias {
+        let mut rec = Vec::new();
+        envelope::write_bias(&mut rec, b);
+        put_record(&mut retained, H_BIAS, &rec);
+    }
+    if let Some(t) = ctx.qp.transform {
+        let mut rec = Vec::new();
+        envelope::write_transform(&mut rec, t);
+        put_record(&mut retained, H_TRANSFORM, &rec);
+    }
+    #[cfg(all(feature = "lab", test))]
+    let tb = if !cfg.model_references
+        && cfg
+            .catalog_lab
+            .is_some_and(model_candidates::Settings::uses_envelope)
+    {
+        let mut bundle = ByteReader::new(tb);
+        let n = bundle.var_usize()?;
+        bundle.bytes(n)?
+    } else {
+        tb
+    };
+    let params = envelope::Params {
+        scale: ctx.scale,
+        qp: ctx.qp,
+        entropy,
+        compact: compact_states,
+        seed: seed_selection,
+        records: !retained.is_empty(),
+    };
+    let converted =
+        crate::lossy::v4::convert::assemble_v4_payload(crate::lossy::v4::convert::DirectV4Input {
+            info: ctx.info,
+            color: ctx.color,
+            kind: ctx.kind,
+            sb: ctx.sb,
+            gcols: ctx.gcols,
+            ng: ctx.ng,
+            params,
+            layouts: ctx.layouts,
+            adaptive_mask: ctx.adaptive_mask,
+            aq_on: ctx.aq_on,
+            skip_on: ctx.skip_on,
+            fits16: ctx.fits16,
+            dc_rows: ctx.dc_rows,
+            coverage: ctx.coverage,
+            exact: ctx.exact,
+            stripes,
+            any_merge: pmaps.any_merge,
+            map_kind: pmaps.map_kind,
+            default_maps: pmaps.default_maps.as_ref(),
+            tb,
+            stripe_bytes,
+            dc_head,
+            dc_stripes,
+            alpha,
+            fresh_xyb_power,
+            compact_states,
+            local_ans: cfg.local_ans_contexts,
+            model_references: cfg.model_references,
+            retained: &retained,
+        })?;
+    let mut c = cfg.clone();
+    c.color = ctx.color;
+    let mut features = ctx.nested_features;
+    if ctx.exact.is_some() {
+        features = features.with(Feature::ExactBlocks);
+    }
+    if !ctx.fits16 {
+        features = features.with(Feature::Samples32);
+    }
+    if ctx.layouts != [LossyChannelLayout::default(); 3] {
+        features = features.with(Feature::ChannelLayouts);
+    }
+    if (3..=MATRIX_LAST_PRESET).contains(&ctx.qp.matrix) {
+        features = features.with(Feature::DequantPresets);
+    }
+    if ctx.qp.matrix == MATRIX_EXPLICIT {
+        features = features.with(Feature::ExplicitTables);
+    }
+    if ctx.qp.bias.is_some() {
+        features = features.with(Feature::ReconBias);
+    }
+    if ctx.qp.transform.is_some() {
+        features = features.with(Feature::ColorTransform);
+    }
+    if pmaps.any_merge {
+        features = features.with(Feature::Superblocks);
+    }
+    if pmaps.map_kind == MapKind::Joint {
+        features = features.with(Feature::SmallTransforms);
+    }
+    crate::v4::emit::write_v4_image(
+        ctx.info,
+        ctx.meta,
+        crate::Coding::Lossy,
+        Some(ctx.color),
+        c.decode_speed(),
+        features,
+        converted,
+        &[],
+        checksum,
+    )
+}
+
 /// Assembles one complete V3 lossy file candidate from AC, DC, and optional
 /// alpha parts under `seed_selection`.
+#[cfg(feature = "v3")]
 #[allow(clippy::too_many_arguments)]
 fn assemble_v3_file(
     ctx: &AssemblyCtx<'_>,
@@ -218,6 +413,7 @@ fn assemble_v3_file(
     use crate::parse::records::{
         H_UNIT_ORDINALS, R_AC, R_ALPHA, R_DC, R_EXACT, main_framed_len, put_main_record, put_record,
     };
+    let exact_v3 = ctx.exact.map(exact::Encoded::v3_coded);
     let cfg = ctx.cfg;
     let (stripes, pmaps) = ctx.coding_maps(uses_alt);
     let compact_states = ac_records_len(
@@ -305,7 +501,7 @@ fn assemble_v3_file(
         } else {
             rec(R_AC, st);
         }
-        if let Some((_, er)) = ctx.exact {
+        if let Some((_, er)) = &exact_v3 {
             rec(R_EXACT, &er[u]);
         }
     }
@@ -431,7 +627,7 @@ fn assemble_v3_file(
         put_varint(&mut data, ah.len() as u64);
         data.extend_from_slice(ah);
     }
-    if let Some((eh, _)) = ctx.exact {
+    if let Some((eh, _)) = &exact_v3 {
         put_varint(&mut data, eh.len() as u64);
         data.extend_from_slice(eh);
     }
@@ -527,7 +723,52 @@ fn choose_part<'p>(main: Part<'p>, explicit: &'p Option<Coded>) -> (Part<'p>, bo
     }
 }
 
-/// Chooses the smaller of the seeded and explicit complete V3 files (ties go
+#[allow(clippy::too_many_arguments)]
+fn assemble_candidate(
+    ctx: &AssemblyCtx<'_>,
+    target: AssemblyTarget,
+    entropy: LossyEntropy,
+    uses_alt: bool,
+    tb: &[u8],
+    stripe_bytes: &[Vec<u8>],
+    dc_head: &[u8],
+    dc_stripes: &[Vec<u8>],
+    alpha: Option<(&[u8], &[Vec<u8>])>,
+    seed_selection: crate::seeds::Selection,
+) -> Result<Vec<u8>, Error> {
+    match target {
+        AssemblyTarget::V4 {
+            fresh_xyb_power,
+            checksum,
+        } => assemble_v4_file(
+            ctx,
+            entropy,
+            uses_alt,
+            tb,
+            stripe_bytes,
+            dc_head,
+            dc_stripes,
+            alpha,
+            seed_selection,
+            fresh_xyb_power,
+            checksum,
+        ),
+        #[cfg(feature = "v3")]
+        AssemblyTarget::V3 => assemble_v3_file(
+            ctx,
+            entropy,
+            uses_alt,
+            tb,
+            stripe_bytes,
+            dc_head,
+            dc_stripes,
+            alpha,
+            seed_selection,
+        ),
+    }
+}
+
+/// Chooses the smaller of the seeded and explicit complete files (ties go
 /// to explicit, matching `finish_lossy_frame` without seeds byte-for-byte).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn select_seeded_or_explicit(
@@ -537,6 +778,7 @@ pub(super) fn select_seeded_or_explicit(
     pick_explicit: usize,
     dc: &EncodedDc,
     alpha: Option<&(ImageInfo, Vec<u8>, Vec<Vec<u8>>, Option<Coded>)>,
+    target: AssemblyTarget,
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
     let ac_len = |c: &AcCoding, (tb, recs): Part<'_>| -> Result<u128, Error> {
@@ -567,8 +809,9 @@ pub(super) fn select_seeded_or_explicit(
                 .map_or((&h[..], &r[..]), |e| (&e.0[..], &e.1[..]))
         });
         let (t, r) = c.explicit();
-        assemble_v3_file(
+        assemble_candidate(
             ctx,
+            target,
             c.entropy,
             c.uses_alt,
             t,
@@ -595,8 +838,9 @@ pub(super) fn select_seeded_or_explicit(
     } else {
         crate::seeds::Selection::new(bank_id, scope)
     };
-    let file = assemble_v3_file(
+    let file = assemble_candidate(
         ctx,
+        target,
         ac.entropy,
         ac.uses_alt,
         ac_part.0,

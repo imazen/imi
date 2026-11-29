@@ -412,6 +412,7 @@ impl TilePlan {
             .map_err(|_| Error::Corrupt("V4 fetched dependency missing"))?;
         self.units[i].2.bind(bytes)
     }
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn group<'a, C: Fn() -> bool + Sync>(
         &self,
         id: u64,
@@ -419,6 +420,7 @@ impl TilePlan {
         session: &DecodeSession<C>,
         dc: &mut crate::lossy::v4::NumericDependency,
         exact: &mut crate::lossy::v4::NumericDependency,
+        numeric_scratch: &mut crate::v1::NumericScratch,
     ) -> Result<super::super::LossyWork<'a>, Error> {
         let unit = self.unit(1, id, bytes)?;
         let setup = unit.setup();
@@ -440,6 +442,7 @@ impl TilePlan {
             session,
             dc,
             exact,
+            numeric_scratch,
         )
     }
 }

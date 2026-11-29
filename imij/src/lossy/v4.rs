@@ -7,6 +7,7 @@ use crate::Error;
 use crate::decode_resources::DecodeSession;
 use crate::parse::limits::Admission;
 
+#[cfg(any(feature = "v3", feature = "encode"))]
 pub(crate) mod convert;
 #[cfg(all(feature = "encode", feature = "std"))]
 pub(crate) mod encode;
@@ -17,7 +18,7 @@ pub use models::LossyModels;
 pub(crate) use models::{Definition, Model, ModelResolver};
 pub(crate) use work::read_unit;
 mod work;
-pub(crate) use work::StoredLossyUnit;
+pub(crate) use work::{LossyAcScratch, StoredLossyUnit};
 pub use work::{LossyGroupInputs, LossyUnit};
 mod stream;
 pub use stream::{ExactPlan, LossyEvent, LossyGroupDecoder};
@@ -140,7 +141,9 @@ impl AcModel {
             height,
             u32::try_from(rows).map_err(|_| Error::TooLarge)?,
         );
-        let (q, _) = self.decode_quantized(&g, compact, entropy, q, eobs)?;
+        let mut wid = Vec::new();
+        let mut huf = super::huf::Scratch::default();
+        self.decode_quantized(&g, compact, entropy, &mut q, &mut eobs, &mut wid, &mut huf)?;
         for y in 0..rows {
             session.adapter_work(1)?;
             output[y * row_stride..y * row_stride + row]
@@ -151,14 +154,17 @@ impl AcModel {
 
     // The owner admits/reserves the coefficient and side buffers before this
     // shared call. Preserve original EOB/group counts for merged reconstruction.
+    #[allow(clippy::too_many_arguments)]
     fn decode_quantized(
         &self,
         g: &Geom,
         compact: bool,
         entropy: &[u8],
-        q: Vec<i32>,
-        eobs: Vec<u8>,
-    ) -> Result<(Vec<i32>, Vec<u8>), Error> {
+        q: &mut Vec<i32>,
+        eobs: &mut Vec<u8>,
+        wid: &mut Vec<u8>,
+        huf: &mut super::huf::Scratch,
+    ) -> Result<(), Error> {
         let unit = local_ans::Unit {
             shared: Some(&self.model),
             inline: None,
@@ -170,12 +176,12 @@ impl AcModel {
             rans: self.model.rans.as_ref(),
             huf: self.model.huf.as_ref(),
         };
-        let (q, eobs, consumed, available) =
-            decode_coefficient_unit(g, 0, &unit, root, Group::ALL, true, q, eobs)?;
+        let (consumed, available) =
+            decode_coefficient_unit(g, 0, &unit, root, Group::ALL, true, q, eobs, wid, huf)?;
         if consumed > available {
             return Err(Error::Corrupt("V4 coefficient lane overrun"));
         }
-        Ok((q, eobs))
+        Ok(())
     }
 }
 

@@ -13,10 +13,12 @@
 
 use alloc::vec::Vec;
 
+#[cfg(feature = "v3")]
+use crate::parse::header::Locator;
 use crate::parse::header::{
     Coding, DecodeSpeed, EXT_LOCATOR, F_ALL, F_ALPHA, F_BITS, F_CHANNELS, F_CICP, F_CODING,
-    F_FEATURES, F_ORIENT, F_SAMPLE, F_SPEED, Features, HEADER_VERSION, Header, Locator,
-    ParsedHeader, SIGNATURE, implied_features, read_header, read_header_sized,
+    F_FEATURES, F_ORIENT, F_SAMPLE, F_SPEED, Features, HEADER_VERSION, Header, ParsedHeader,
+    SIGNATURE, implied_features, read_header, read_header_sized,
 };
 use crate::{ByteReader, Channels, Cicp, Error, ImageInfo, SampleType, put_varint};
 
@@ -44,13 +46,13 @@ pub struct Chunk {
 
 use crate::parse::chunks::{
     ANIM, CLLI, CSUM, DATA, DWHI, EXIF, FRAM, GMAP, ICCP, Kind, MAX_PACKED_METADATA, MCMP, MDCV,
-    PRVW, Rules, XMP, is_critical,
+    PRVW, Rules, SDEF, UIDX, XMP, is_critical,
 };
 // The science records (`cALB`, `aXES`, `cORD`, `sMDT`, `cATG`, SPEC 1.5) are not
 // listed: the container carries them as ordinary ancillary chunks in
 // `Metadata::chunks`, and `science::ScienceRecords` reads and writes them.
 #[cfg_attr(not(any(feature = "encode", feature = "std")), allow(dead_code))]
-const KNOWN: [[u8; 4]; 19] = [
+const KNOWN: [[u8; 4]; 21] = [
     DATA,
     ICCP,
     EXIF,
@@ -64,6 +66,8 @@ const KNOWN: [[u8; 4]; 19] = [
     FRAM,
     MCMP,
     CSUM,
+    SDEF,
+    UIDX,
     *b"pDAT",
     *b"pIPG",
     *b"pREC",
@@ -116,7 +120,12 @@ pub(crate) fn write_head(
     color: Option<crate::LossyColor>,
     speed: DecodeSpeed,
 ) -> Result<(), Error> {
-    write_head_impl(
+    let version = if cfg!(feature = "v3") {
+        HEADER_VERSION
+    } else {
+        4
+    };
+    write_head_form(
         out,
         info,
         meta,
@@ -125,12 +134,14 @@ pub(crate) fn write_head(
         speed,
         Features::EMPTY,
         false,
+        version,
+        false,
     )
 }
 
 /// [`write_head`] for a file whose payload uses `features` (SPEC 0.1): they
 /// go in the header's feature mask, with the sample type's own feature.
-#[cfg(feature = "encode")]
+#[cfg(all(feature = "encode", feature = "v3"))]
 pub(crate) fn write_head_features(
     out: &mut Vec<u8>,
     info: &ImageInfo,
@@ -143,9 +154,34 @@ pub(crate) fn write_head_features(
     write_head_impl(out, info, meta, coding, color, speed, features, false)
 }
 
+/// [`write_head_features`] emitting header version 4 directly (dropping
+/// legacy-only syntax feature bits 26..32 absorbed by V4).
+#[cfg(feature = "encode")]
+pub(crate) fn write_head_v4_features(
+    out: &mut Vec<u8>,
+    info: &ImageInfo,
+    meta: &crate::Metadata,
+    coding: Coding,
+    color: Option<crate::LossyColor>,
+    speed: DecodeSpeed,
+    features: Features,
+) -> Result<(), Error> {
+    use crate::parse::header::Feature;
+    let features = features
+        .without(Feature::UnitOrdinals)
+        .without(Feature::LocalAnsContexts)
+        .without(Feature::SeedBankIds)
+        .without(Feature::CodingDefaults)
+        .without(Feature::ModelReferences)
+        .without(Feature::DcCoverage);
+    write_head_form(
+        out, info, meta, coding, color, speed, features, false, 4, false,
+    )
+}
+
 /// [`write_head`] in the full form: every header field written explicitly.
 /// Decoders accept it; encoders write the masked form.
-#[cfg(all(test, feature = "encode"))]
+#[cfg(all(test, feature = "encode", feature = "v3"))]
 pub(crate) fn write_full_head(
     out: &mut Vec<u8>,
     info: &ImageInfo,
@@ -154,10 +190,26 @@ pub(crate) fn write_full_head(
     color: Option<crate::LossyColor>,
     speed: DecodeSpeed,
 ) -> Result<(), Error> {
-    write_head_impl(out, info, meta, coding, color, speed, Features::EMPTY, true)
+    let version = if cfg!(feature = "v3") {
+        HEADER_VERSION
+    } else {
+        4
+    };
+    write_head_form(
+        out,
+        info,
+        meta,
+        coding,
+        color,
+        speed,
+        Features::EMPTY,
+        true,
+        version,
+        false,
+    )
 }
 
-#[cfg(feature = "encode")]
+#[cfg(all(feature = "encode", feature = "v3"))]
 fn write_head_impl(
     out: &mut Vec<u8>,
     info: &ImageInfo,
@@ -553,6 +605,7 @@ use crate::parse::chunks;
 /// mask). With `prefix`, a file that ends
 /// cleanly between chunks before `DATA` is accepted (previews of a partial
 /// download).
+#[cfg(feature = "v3")]
 pub(crate) fn parse<'a>(
     data: &'a [u8],
     prefix: bool,
@@ -570,6 +623,7 @@ pub(crate) fn parse<'a>(
 /// [`parse`] under an admission policy and checksum mode. With `prefix`,
 /// the pieces that lie wholly before `DATA` are checked when the table
 /// precedes them.
+#[cfg(feature = "v3")]
 pub(crate) fn parse_checked<'a>(
     data: &'a [u8],
     prefix: bool,
@@ -578,6 +632,21 @@ pub(crate) fn parse_checked<'a>(
     verify: Verify,
 ) -> Result<File<'a>, Error> {
     parse_checked_version::<false>(data, prefix, data_len, admission, verify, u64::MAX)
+}
+
+#[cfg(not(feature = "v3"))]
+pub(crate) fn parse_v4_prefix<'a>(data: &'a [u8], verify: Verify) -> Result<File<'a>, Error> {
+    let unused_open = |_: &Header, _: Features, _: &'a [u8]| -> Result<usize, Error> {
+        Err(Error::Corrupt("open DATA in prefix parse"))
+    };
+    parse_checked_version::<true>(
+        data,
+        true,
+        &unused_open,
+        &crate::parse::limits::Unrestricted,
+        verify,
+        u64::MAX,
+    )
 }
 
 pub(crate) fn parse_v4_checked<'a>(
@@ -600,15 +669,15 @@ fn parse_checked_version<'a, const V4: bool>(
 ) -> Result<File<'a>, Error> {
     admission.check()?;
     let mut r = ByteReader::new(data);
-    let hp = if V4 {
+    let hp = if V4 || !cfg!(feature = "v3") {
         crate::parse::header::read_header_v4(&mut r, max_header_bytes)?
     } else {
         read_header_sized(&mut r)?
     };
-    if V4 && admission.decodes() {
+    if V4 && !prefix && admission.decodes() {
         crate::parse::header::check_decodable(&hp.header, hp.declared)?;
     }
-    let is_v4 = hp.header.version == 4;
+    let is_v4 = V4 || !cfg!(feature = "v3") || hp.header.version == 4;
     let mixed_pages = hp.mixed_pages();
     let ParsedHeader {
         header,
@@ -749,16 +818,19 @@ fn parse_checked_version<'a, const V4: bool>(
         }
         Ok(())
     })();
+    #[cfg(feature = "v3")]
     if let Err(e) = walked {
         // V4 integrity verification belongs to its budgeted file driver.
         // Never perform an uncharged hash rescan after admission has failed.
-        if is_v4 {
-            return Err(e);
+        if !is_v4 {
+            return Err(crate::checksum::explain_in_memory(
+                data, announced, chunk, r.pos, e,
+            ));
         }
-        return Err(crate::checksum::explain_in_memory(
-            data, announced, chunk, r.pos, e,
-        ));
+        return Err(e);
     }
+    #[cfg(not(feature = "v3"))]
+    walked?;
     if is_v4 && index_seen && index.is_none() {
         return Err(Error::Corrupt("V4 directory is not the final chunk"));
     }
@@ -776,42 +848,49 @@ fn parse_checked_version<'a, const V4: bool>(
     } else {
         rules.finish()
     };
+    #[cfg(feature = "v3")]
     if let Err(e) = finished {
-        if is_v4 {
-            return Err(e);
+        if !is_v4 {
+            let end = if prefix { data_at } else { data.len() };
+            return Err(crate::checksum::explain_in_memory(
+                data, announced, chunk, end, e,
+            ));
         }
-        let end = if prefix { data_at } else { data.len() };
-        return Err(crate::checksum::explain_in_memory(
-            data, announced, chunk, end, e,
-        ));
+        return Err(e);
     }
+    #[cfg(not(feature = "v3"))]
+    finished?;
     // A trailing unit index is checked against the records as a hint is
     // (SPEC 2.7), by every route that parses the whole file.
     if let (Some((payload, len)), false) = (index, prefix) {
         let checked = admission.hint(payload.len()).and_then(|()| {
-            if is_v4 {
-                return crate::v4::file::check_tail_locator(payload, len).map(|_| ());
+            #[cfg(feature = "v3")]
+            if !is_v4 {
+                return crate::parse::payload::check_trailing_index(
+                    &header,
+                    declared,
+                    body.unwrap(),
+                    payload,
+                    len,
+                );
             }
-            crate::parse::payload::check_trailing_index(
-                &header,
-                declared,
-                body.unwrap(),
-                payload,
-                len,
-            )
+            crate::v4::file::check_tail_locator(payload, len).map(|_| ())
         });
+        #[cfg(feature = "v3")]
         if let Err(e) = checked {
-            if is_v4 {
-                return Err(e);
+            if !is_v4 {
+                return Err(crate::checksum::explain_in_memory(
+                    data,
+                    announced,
+                    chunk,
+                    data.len(),
+                    e,
+                ));
             }
-            return Err(crate::checksum::explain_in_memory(
-                data,
-                announced,
-                chunk,
-                data.len(),
-                e,
-            ));
+            return Err(e);
         }
+        #[cfg(not(feature = "v3"))]
+        checked?;
     }
     if matches!(pixelsum, crate::pixelsum::Table::Known(..)) {
         pixelsum.check_count(crate::pixelsum::image_count(anim)?)?;
@@ -1034,19 +1113,24 @@ pub(crate) fn insert_before_data(
 pub(crate) fn locate(file: Vec<u8>) -> Result<Vec<u8>, Error> {
     let mut r = ByteReader::new(&file);
     let hp = read_header_sized(&mut r)?;
-    if hp.header.version == 4 {
+    if !cfg!(feature = "v3") || hp.header.version == 4 {
         return with_extension(file, EXT_LOCATOR, None);
     }
-    let mut lens = Vec::new();
-    let (at, _) = chunks::walk_to_data(&mut r, |a, b| lens.push((b - a) as u64))?;
-    let payload_at = r.pos;
-    let end = crate::v1::head_end_with_hint(&hp.header, hp.declared, &file[payload_at..])?;
-    let prefix = end.map(|e| (payload_at - at + e) as u64);
-    let rec = prefix.map(|prefix| Locator {
-        prefix,
-        chunks: lens,
-    });
-    with_extension(file, EXT_LOCATOR, rec.map(|l| l.bytes()).as_deref())
+    #[cfg(feature = "v3")]
+    {
+        let mut lens = Vec::new();
+        let (at, _) = chunks::walk_to_data(&mut r, |a, b| lens.push((b - a) as u64))?;
+        let payload_at = r.pos;
+        let end = crate::v1::head_end_with_hint(&hp.header, hp.declared, &file[payload_at..])?;
+        let prefix = end.map(|e| (payload_at - at + e) as u64);
+        let rec = prefix.map(|prefix| Locator {
+            prefix,
+            chunks: lens,
+        });
+        with_extension(file, EXT_LOCATOR, rec.map(|l| l.bytes()).as_deref())
+    }
+    #[cfg(not(feature = "v3"))]
+    unreachable!()
 }
 
 /// Settles the unit table of a complete file's `DATA` payload (SPEC 2.7) as
@@ -1058,7 +1142,7 @@ pub(crate) fn locate(file: Vec<u8>) -> Result<Vec<u8>, Error> {
 /// are returned as they are, so the reference writers' files never change
 /// here. Writers call it before the DATA locator and the checksum, which
 /// cover the head.
-#[cfg(feature = "encode")]
+#[cfg(all(feature = "encode", feature = "v3"))]
 pub(crate) fn finish_unit_table(file: Vec<u8>) -> Result<Vec<u8>, Error> {
     use crate::parse::records::{RESERVE_TAIL, filled_reserve, index_chunk};
     use crate::v1::UnitTableForm;
@@ -1151,7 +1235,7 @@ pub(crate) fn with_extension(file: Vec<u8>, id: u64, rec: Option<&[u8]>) -> Resu
     Ok(out)
 }
 
-#[cfg(all(test, feature = "encode"))]
+#[cfg(all(test, feature = "encode", feature = "v3"))]
 mod tests {
     use super::*;
     use crate::LossyColor;
@@ -1234,15 +1318,20 @@ mod tests {
         write_full_head(&mut full, &info, &meta, args.0, args.1, args.2).unwrap();
         write_head(&mut masked, &info, &meta, args.0, args.1, args.2).unwrap();
         assert_eq!(&full[..8], b"IMIJ\r\n\x87\n");
-        // Version 3; present 0x1ff; features 0; coding, sample, channels,
-        // orientation, speed, CICP, bits, alpha mode; width, height.
+        let ver = if cfg!(feature = "v3") {
+            HEADER_VERSION
+        } else {
+            4
+        };
+        // Version 3 (or 4 when v3 disabled); present 0x1ff; features 0; coding,
+        // sample, channels, orientation, speed, CICP, bits, alpha mode; width, height.
         assert_eq!(
             full,
             envelope(&[
-                3, 0xff, 0x03, 0, 0, 0, 3, 1, 1, 1, 13, 0, 1, 8, 8, 8, 0, 64, 32
+                ver, 0xff, 0x03, 0, 0, 0, 3, 1, 1, 1, 13, 0, 1, 8, 8, 8, 0, 64, 32
             ])
         );
-        assert_eq!(masked, envelope(&[3, 0, 64, 32]));
+        assert_eq!(masked, envelope(&[ver, 0, 64, 32]));
         assert_eq!(header(&full).unwrap(), header(&masked).unwrap());
 
         // Lossy YCoCg RGBA: channels and coding differ from their defaults.
@@ -1259,7 +1348,7 @@ mod tests {
         )
         .unwrap();
         // present = coding | channels; coding 2, channels 4.
-        assert_eq!(masked, envelope(&[3, 0x09, 2, 4, 64, 32]));
+        assert_eq!(masked, envelope(&[ver, 0x09, 2, 4, 64, 32]));
         let h = header(&masked).unwrap();
         assert_eq!((h.coding, h.lossy_color), (Coding::Lossy, c));
     }
@@ -1415,10 +1504,12 @@ mod tests {
 
     #[test]
     fn rejects_truncation_reserved_fields_and_bad_values() {
+        let ver = if cfg!(feature = "v3") { 3 } else { 4 };
+        let ver2 = if cfg!(feature = "v3") { 2 } else { 4 };
         // Full form: features 0, lossy YCoCg, U16, RGBA, orientation 8,
         // Fastest, PQ, 10/10/10/16 bits, premultiplied, 1x4.
         let valid = [
-            3, 0xff, 0x03, 0, 2, 1, 4, 8, 3, 9, 16, 0, 1, 10, 10, 10, 16, 1, 1, 4,
+            ver, 0xff, 0x03, 0, 2, 1, 4, 8, 3, 9, 16, 0, 1, 10, 10, 10, 16, 1, 1, 4,
         ];
         assert!(header(&envelope(&valid)).is_ok());
         for len in 0..valid.len() {
@@ -1444,13 +1535,13 @@ mod tests {
             }
         }
         // Float samples declare all their bits (present = sample | bits).
-        let float = [2, 0x82, 0x01, 2, 15, 15, 15, 1, 1];
+        let float = [ver2, 0x82, 0x01, 2, 15, 15, 15, 1, 1];
         assert!(header(&envelope(&float)).is_err());
-        let mut oversized = vec![2, 0];
+        let mut oversized = vec![ver2, 0];
         put_varint(&mut oversized, u64::from(u32::MAX) + 1);
         oversized.push(1);
         assert!(header(&envelope(&oversized)).is_err());
-        let mut overflow = vec![2, (F_SAMPLE | F_CHANNELS) as u8, SampleType::F32 as u8];
+        let mut overflow = vec![ver2, (F_SAMPLE | F_CHANNELS) as u8, SampleType::F32 as u8];
         overflow.push(Channels::Rgba as u8);
         put_varint(&mut overflow, u64::from(u32::MAX));
         put_varint(&mut overflow, u64::from(u32::MAX));
@@ -1459,8 +1550,9 @@ mod tests {
 
     #[test]
     fn extensions_and_unknown_speed() {
+        let ver2 = if cfg!(feature = "v3") { 2 } else { 4 };
         // Even (ignorable) extensions are skipped, in increasing id order.
-        let base = [2, F_SPEED as u8, 255, 64, 32];
+        let base = [ver2, F_SPEED as u8, 255, 64, 32];
         let mut ok = base.to_vec();
         ok.extend_from_slice(&[2, 3, 7, 7, 7, 4, 0]);
         let h = header(&envelope(&ok)).unwrap();

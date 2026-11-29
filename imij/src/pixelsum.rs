@@ -408,7 +408,11 @@ pub fn add_pixel_checksum_with(mut file: Vec<u8>, algo: HashAlgorithm) -> Result
     let session = crate::decode_resources::DecodeSession::new(
         crate::decode_resources::DecodePolicy::default().with_output_limits(crate::Limits::NONE),
     );
+    #[cfg(feature = "v3")]
     let v4 = crate::parse::header::header_version(&file)? == 4;
+    #[cfg(not(feature = "v3"))]
+    let v4 = true;
+    #[cfg(feature = "v3")]
     let f = if v4 {
         crate::v4::file::parse_file(&file, &session)?
     } else {
@@ -418,6 +422,8 @@ pub fn add_pixel_checksum_with(mut file: Vec<u8>, algo: HashAlgorithm) -> Result
             crate::checksum::Verify::Now(1),
         )?
     };
+    #[cfg(not(feature = "v3"))]
+    let f = crate::v4::file::parse_file(&file, &session)?;
     if !matches!(f.pixelsum, Table::Absent) {
         return Err(Error::InvalidInput("file already has pSUM"));
     }
@@ -436,7 +442,10 @@ pub fn add_pixel_checksum_with(mut file: Vec<u8>, algo: HashAlgorithm) -> Result
         let n = match len {
             Some(n) => usize::try_from(n).map_err(|_| Error::TooLarge)?,
             None if v4 => f.data.len(),
+            #[cfg(feature = "v3")]
             None => crate::v1::payload_len(&f.header, f.declared, &file[r.pos..])?,
+            #[cfg(not(feature = "v3"))]
+            None => unreachable!(),
         };
         r.bytes(n)?;
     }
@@ -838,18 +847,26 @@ mod tests {
         .unwrap();
         let file = add_pixel_checksum(file).unwrap();
         let before = zenhash::xxh3_64(&file);
-        let parsed = crate::v1::parse_file(
+        #[cfg(feature = "v3")]
+        let pixelsum = crate::v1::parse_file(
             &file,
             &crate::parse::limits::Unrestricted,
             crate::checksum::Verify::Now(1),
         )
-        .unwrap();
+        .unwrap()
+        .pixelsum;
+        #[cfg(not(feature = "v3"))]
+        let pixelsum = {
+            let session = crate::decode_resources::DecodeSession::new(
+                crate::decode_resources::DecodePolicy::default(),
+            );
+            crate::v4::file::parse_file(&file, &session)
+                .unwrap()
+                .pixelsum
+        };
         let (_, mut decoded) = crate::decode(&file).unwrap();
         decoded[17] ^= 1;
-        assert_eq!(
-            parsed.pixelsum.verify(0, &info, &decoded, 17),
-            Err(MISMATCH)
-        );
+        assert_eq!(pixelsum.verify(0, &info, &decoded, 17), Err(MISMATCH));
         assert_eq!(zenhash::xxh3_64(&file), before);
         assert_eq!(crate::decode(&file).unwrap().1, pixels);
     }

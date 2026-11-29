@@ -23,6 +23,11 @@ pub(super) trait PassIo {
     fn stop(&self) -> &dyn how_far::Stop {
         &how_far::NoPulse
     }
+    /// True when output goes to the direct V4 writer (so AC payloads omit V3
+    /// transform-map prefixes).
+    fn is_v4(&self) -> bool {
+        false
+    }
     /// Source rows of block rows `[by0, by1)` into `band` (resized) for
     /// `pass`; returns their first row.
     async fn rows(
@@ -47,7 +52,7 @@ pub(super) trait PassIo {
 }
 
 /// [`PassIo`] over blocking callbacks.
-#[cfg(all(test, feature = "encode"))]
+#[cfg(all(test, feature = "encode", feature = "v3"))]
 pub(super) struct Callbacks<'a, F, S, L, E> {
     pub(super) rows: &'a mut F,
     pub(super) store: S,
@@ -55,7 +60,7 @@ pub(super) struct Callbacks<'a, F, S, L, E> {
     pub(super) emit: E,
 }
 
-#[cfg(all(test, feature = "encode"))]
+#[cfg(all(test, feature = "encode", feature = "v3"))]
 impl<F, S, L, E> PassIo for Callbacks<'_, F, S, L, E>
 where
     F: FnMut(u8, usize, usize, &mut Vec<u8>) -> Result<usize, Error>,
@@ -84,17 +89,17 @@ where
 }
 
 /// A [`Callbacks`] hook a pass does not use.
-#[cfg(all(test, feature = "encode"))]
+#[cfg(all(test, feature = "encode", feature = "v3"))]
 pub(super) fn no_store(_: Spooled, _: &[u8]) -> Result<(), Error> {
     Err(Error::Corrupt(
         "bounded lossy: store outside the nested pass",
     ))
 }
-#[cfg(all(test, feature = "encode"))]
+#[cfg(all(test, feature = "encode", feature = "v3"))]
 pub(super) fn no_load(_: Spooled, _: usize, _: &mut Vec<u8>) -> Result<(), Error> {
     Err(Error::Corrupt("bounded lossy: load outside pass 2"))
 }
-#[cfg(all(test, feature = "encode"))]
+#[cfg(all(test, feature = "encode", feature = "v3"))]
 pub(super) fn no_emit(_: u64, _: &[u8]) -> Result<(), Error> {
     Err(Error::Corrupt("bounded lossy: record outside pass 2"))
 }
@@ -347,12 +352,13 @@ impl Maps {
         self.split
     }
     /// The AC records lead with merge maps (head record 21).
+    #[cfg(feature = "v3")]
     pub(super) fn merges_only(self) -> bool {
         self.merge && !self.split
     }
 }
 
-#[cfg(all(test, feature = "encode"))]
+#[cfg(all(test, feature = "encode", feature = "v3"))]
 pub(super) fn fetcher<'a>(
     p: &'a Plan,
     rows: &'a mut dyn FnMut(u8, usize, &mut [u8]) -> Result<(), Error>,
@@ -1606,39 +1612,50 @@ pub(super) async fn pass2<I: PassIo>(
                     io.emit(crate::parse::records::R_ALPHA, a).await?;
                 }
                 let mut out = Vec::new();
-                // With any merge or split, every unit's record leads with its
-                // map, as `encode_lossy_frame` writes them.
-                let maps = prep.merges.as_ref().map(|m| m.1).unwrap_or_default();
-                if cfg.coding_defaults {
-                    let settings = coding_defaults::encode_inline(&u)?;
-                    put_varint(&mut out, settings.len() as u64);
-                    out.extend_from_slice(&settings);
-                } else if maps.merges_only() {
-                    let map = superblock::map::encode(&u.modes, u.nby, u.bw);
-                    put_varint(&mut out, map.len() as u64);
-                    out.extend_from_slice(&map);
-                } else if maps.joint() {
-                    // Exact parents (wire code 1) carry no flags.
-                    let bypass = |b: usize| codes && u.aq.get(b).copied() == Some(1);
-                    let n = u.nby * u.bw;
-                    let modes = if u.modes.is_empty() {
-                        vec![0u8; n]
-                    } else {
-                        u.modes.clone()
-                    };
-                    // Flags only where the final coefficients have AC.
-                    let ac = superblock::ac_bits(&u.q, n);
-                    let splits: Vec<u8> = (0..n)
-                        .map(|b| u.splits.get(b).copied().unwrap_or(0) & ac[b])
-                        .collect();
-                    let map =
-                        superblock::map::encode_joint(&modes, &splits, &ac, (u.nby, u.bw), &bypass);
-                    put_varint(&mut out, map.len() as u64);
-                    out.extend_from_slice(&map);
-                } else if p.adaptive_mask != 0 {
-                    // Adaptive layouts: the unit's transform choices.
-                    layout::write_modes(&mut out, &u.modes);
+                // With any merge or split, every V3 unit's record leads with
+                // its map, as `encode_lossy_frame` writes them. Direct V4
+                // writers serialize decisions from `StripeCoefs` directly.
+                #[cfg(feature = "v3")]
+                if !io.is_v4() {
+                    let maps = prep.merges.as_ref().map(|m| m.1).unwrap_or_default();
+                    if cfg.coding_defaults {
+                        let settings = coding_defaults::encode_inline(&u)?;
+                        put_varint(&mut out, settings.len() as u64);
+                        out.extend_from_slice(&settings);
+                    } else if maps.merges_only() {
+                        let map = superblock::map::encode(&u.modes, u.nby, u.bw);
+                        put_varint(&mut out, map.len() as u64);
+                        out.extend_from_slice(&map);
+                    } else if maps.joint() {
+                        // Exact parents (wire code 1) carry no flags.
+                        let bypass = |b: usize| codes && u.aq.get(b).copied() == Some(1);
+                        let n = u.nby * u.bw;
+                        let modes = if u.modes.is_empty() {
+                            vec![0u8; n]
+                        } else {
+                            u.modes.clone()
+                        };
+                        // Flags only where the final coefficients have AC.
+                        let ac = superblock::ac_bits(&u.q, n);
+                        let splits: Vec<u8> = (0..n)
+                            .map(|b| u.splits.get(b).copied().unwrap_or(0) & ac[b])
+                            .collect();
+                        let map = superblock::map::encode_joint(
+                            &modes,
+                            &splits,
+                            &ac,
+                            (u.nby, u.bw),
+                            &bypass,
+                        );
+                        put_varint(&mut out, map.len() as u64);
+                        out.extend_from_slice(&map);
+                    } else if p.adaptive_mask != 0 {
+                        // Adaptive layouts: the unit's transform choices.
+                        layout::write_modes(&mut out, &u.modes);
+                    }
                 }
+                #[cfg(not(feature = "v3"))]
+                debug_assert!(io.is_v4());
                 match (&prep.ac, &encoder_rl) {
                     (Ac::Rl(_), Some(encoder)) => {
                         let mut lanes: [Vec<Sym>; NL] = core::array::from_fn(|_| Vec::new());
@@ -1716,6 +1733,7 @@ pub(super) async fn pass2<I: PassIo>(
 
 /// The `DATA` payload head (everything before the first main record), with
 /// `records` as its head record list, and where that list starts in it.
+#[cfg(feature = "v3")]
 pub(super) fn data_head(p: &Plan, prep: &Prepared, records: &[u8]) -> (Vec<u8>, usize) {
     let mut data = Vec::new();
     data.push(p.sb as u8);
@@ -1754,14 +1772,8 @@ pub(super) fn data_head(p: &Plan, prep: &Prepared, records: &[u8]) -> (Vec<u8>, 
     (data, at)
 }
 
-/// The file header for this payload (everything before `DATA`).
-pub(super) fn file_header(
-    info: &ImageInfo,
-    meta: &Metadata,
-    cfg: &LossyConfig,
-    p: &Plan,
-    prep: &Prepared,
-) -> Result<Vec<u8>, Error> {
+/// The feature bits required by this payload (both V3 and V4).
+pub(super) fn file_features(cfg: &LossyConfig, p: &Plan, prep: &Prepared) -> crate::Features {
     use crate::parse::header::Feature;
     let mut features = crate::v1::head_features(&prep.dc_info, &prep.dc_head);
     if let (Some(ai), Some((_, head))) = (&p.alpha, &prep.alpha) {
@@ -1795,6 +1807,19 @@ pub(super) fn file_header(
     if (3..=MATRIX_LAST_PRESET).contains(&p.qp.matrix) {
         features = features.with(Feature::DequantPresets);
     }
+    features
+}
+
+/// The file header for this payload (everything before `DATA`).
+#[cfg(feature = "v3")]
+pub(super) fn file_header(
+    info: &ImageInfo,
+    meta: &Metadata,
+    cfg: &LossyConfig,
+    p: &Plan,
+    prep: &Prepared,
+) -> Result<Vec<u8>, Error> {
+    let features = file_features(cfg, p, prep);
     let mut c = cfg.clone();
     c.color = p.color;
     let mut out = Vec::new();
@@ -1810,7 +1835,7 @@ pub(super) fn file_header(
     Ok(out)
 }
 
-#[cfg(all(test, feature = "encode"))]
+#[cfg(all(test, feature = "encode", feature = "v3"))]
 pub(crate) fn encode_lossy_bounded(
     info: &ImageInfo,
     meta: &Metadata,

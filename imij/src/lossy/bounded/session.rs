@@ -359,6 +359,7 @@ pub(crate) struct Session {
 
 #[cfg(feature = "std")]
 impl Session {
+    #[cfg(feature = "v3")]
     pub(crate) fn new(
         info: ImageInfo,
         meta: Metadata,
@@ -399,6 +400,7 @@ impl Session {
         SessionPlan::budgeted(info, meta, cfg, max_index_bytes, max_working_bytes, limits)?.start()
     }
 
+    #[cfg(feature = "v3")]
     pub(super) fn prepared(
         info: ImageInfo,
         meta: Metadata,

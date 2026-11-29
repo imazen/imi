@@ -1,5 +1,6 @@
 //! Checked offsets into an immutable owned compressed input.
 use crate::Error;
+#[cfg(feature = "v3")]
 use alloc::vec::Vec;
 use core::ops::Range;
 
@@ -19,6 +20,7 @@ pub(crate) fn span(source: &[u8], bytes: &[u8]) -> Result<Range<usize>, Error> {
     Ok(start..end)
 }
 
+#[cfg(feature = "v3")]
 pub(crate) fn spans(
     source: &[u8],
     records: &[&[u8]],

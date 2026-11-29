@@ -60,13 +60,20 @@ impl Plane {
         work: &LossyUnit<'_>,
         rect: Rect,
         session: &DecodeSession<C>,
+        scratch: &mut crate::v1::NumericScratch,
     ) -> Result<Self, Error> {
         let geometry = work
             .setup()
             .numeric_geometry(u64::from(work.role()))
             .ok_or(Error::Corrupt("V4 numeric geometry missing"))?;
         let mut plane = Self::empty(&geometry.info, rect, session)?;
-        work.decode_numeric_into(rect, &mut plane.pixels, plane.stride, session)?;
+        work.decode_numeric_into_with_scratch(
+            rect,
+            &mut plane.pixels,
+            plane.stride,
+            session,
+            scratch,
+        )?;
         Ok(plane)
     }
 
@@ -99,7 +106,18 @@ impl LossyWork<'_> {
         stride: usize,
         session: &DecodeSession<C>,
     ) -> Result<Rect, Error> {
-        self.decode_with_reference(output, stride, None, session)
+        let mut scratch = super::LossyAcScratch::default();
+        self.decode_with_reference_with_scratch(output, stride, None, session, &mut scratch)
+    }
+
+    pub(crate) fn decode_into_with_scratch<C: Fn() -> bool + Sync>(
+        &self,
+        output: &mut [u8],
+        stride: usize,
+        session: &DecodeSession<C>,
+        scratch: &mut super::LossyAcScratch,
+    ) -> Result<Rect, Error> {
+        self.decode_with_reference_with_scratch(output, stride, None, session, scratch)
     }
 
     /// An optional reference is a group-local native view, with this group's
@@ -110,6 +128,18 @@ impl LossyWork<'_> {
         stride: usize,
         reference: Option<ImageRef<'_>>,
         session: &DecodeSession<C>,
+    ) -> Result<Rect, Error> {
+        let mut scratch = super::LossyAcScratch::default();
+        self.decode_with_reference_with_scratch(output, stride, reference, session, &mut scratch)
+    }
+
+    pub(crate) fn decode_with_reference_with_scratch<C: Fn() -> bool + Sync>(
+        &self,
+        output: &mut [u8],
+        stride: usize,
+        reference: Option<ImageRef<'_>>,
+        session: &DecodeSession<C>,
+        scratch: &mut super::LossyAcScratch,
     ) -> Result<Rect, Error> {
         let rect = self.rect()?;
         let (_, expected) = self.unit.setup().dc_for_group(self.unit.id())?;
@@ -125,7 +155,7 @@ impl LossyWork<'_> {
         let mut info = self.dc.info.clone();
         info.width = rect.width().div_ceil(8);
         info.height = rect.height().div_ceil(8);
-        self.unit.decode_into(
+        self.unit.decode_into_with_scratch(
             LossyGroupInputs {
                 dc: ImageRef::new(&self.dc.pixels[offset..], self.dc.stride, &info),
                 alpha: self.alpha.as_ref().map(|p| p.view()),
@@ -135,6 +165,7 @@ impl LossyWork<'_> {
             output,
             stride,
             session,
+            scratch,
         )
     }
 }
@@ -184,11 +215,12 @@ impl NumericDependency {
         source: &LossyUnit<'_>,
         rect: Rect,
         session: &DecodeSession<C>,
+        scratch: &mut crate::v1::NumericScratch,
     ) -> Result<Arc<Plane>, Error> {
         if self.id != Some(source.id()) {
             self.pixels = None;
             self.id = None;
-            self.pixels = Some(Arc::new(Plane::decode(source, rect, session)?));
+            self.pixels = Some(Arc::new(Plane::decode(source, rect, session, scratch)?));
             self.id = Some(source.id());
         }
         Ok(Arc::clone(
@@ -215,19 +247,20 @@ pub(crate) fn prepare_group<'a, C: Fn() -> bool + Sync>(
     session: &DecodeSession<C>,
     dc_cache: &mut NumericDependency,
     exact_cache: &mut NumericDependency,
+    scratch: &mut crate::v1::NumericScratch,
 ) -> Result<LossyWork<'a>, Error> {
     let setup = unit.shared_setup();
     let (dc_id, rect) = setup.dc_for_group(unit.id())?;
     if unit.role() != 1 || dc.role() != 0 || dc.id() != dc_id {
         return Err(Error::Corrupt("V4 addressed DC identity"));
     }
-    let dc = dc_cache.get(&dc, rect, session)?;
+    let dc = dc_cache.get(&dc, rect, session, scratch)?;
     let alpha = alpha
         .map(|source| {
             if source.role() != 2 || source.id() != unit.id() {
                 return Err(Error::Corrupt("V4 addressed alpha identity"));
             }
-            Plane::decode(&source, setup.group_rect(unit.id())?, session).map(Arc::new)
+            Plane::decode(&source, setup.group_rect(unit.id())?, session, scratch).map(Arc::new)
         })
         .transpose()?;
     let blocks = exact.map_or(Ok(0..0), |(plan, ordinal)| plan.group_blocks(ordinal))?;
@@ -261,7 +294,7 @@ pub(crate) fn prepare_group<'a, C: Fn() -> bool + Sync>(
                 if source.role() != 3 || source.id() != id {
                     return Err(Error::Corrupt("V4 addressed exact identity"));
                 }
-                let source = exact_cache.get(&source, plan.stripe_rect(id)?, session)?;
+                let source = exact_cache.get(&source, plan.stripe_rect(id)?, session, scratch)?;
                 Assembler::<C>::copy_exact(&mut pending, plan, id, &source)?;
             }
         }
@@ -297,6 +330,7 @@ pub(crate) struct Assembler<'a, 's, C> {
     plan: Option<Arc<ExactPlan>>,
     ordinal: u64,
     pending: Option<Pending<'a>>,
+    numeric_scratch: crate::v1::NumericScratch,
     session: &'s DecodeSession<C>,
 }
 
@@ -311,6 +345,7 @@ pub(crate) struct AssemblerState {
     plan: Option<Arc<ExactPlan>>,
     ordinal: u64,
     pending: Option<Pending<'static>>,
+    numeric_scratch: crate::v1::NumericScratch,
 }
 #[cfg(feature = "std")]
 impl AssemblerState {
@@ -328,6 +363,7 @@ impl AssemblerState {
             plan: self.plan,
             ordinal: self.ordinal,
             pending: self.pending,
+            numeric_scratch: self.numeric_scratch,
             session,
         }
     }
@@ -358,6 +394,7 @@ impl<'a, 's, C: Fn() -> bool + Sync> Assembler<'a, 's, C> {
             plan: self.plan,
             ordinal: self.ordinal,
             pending,
+            numeric_scratch: self.numeric_scratch,
         })
     }
     pub(crate) fn new(setup: Arc<LossySetup>, session: &'s DecodeSession<C>) -> Self {
@@ -371,6 +408,7 @@ impl<'a, 's, C: Fn() -> bool + Sync> Assembler<'a, 's, C> {
             plan: None,
             ordinal: 0,
             pending: None,
+            numeric_scratch: crate::v1::NumericScratch::default(),
             session,
         }
     }
@@ -478,13 +516,19 @@ impl<'a, 's, C: Fn() -> bool + Sync> Assembler<'a, 's, C> {
                     let slot = self.slot(work.id())?;
                     self.dc[slot] = None;
                     let (_, rect) = self.setup.dc_for_group(work.id())?;
-                    self.dc[slot] = Some(Arc::new(Plane::decode(&work, rect, self.session)?));
+                    self.dc[slot] = Some(Arc::new(Plane::decode(
+                        &work,
+                        rect,
+                        self.session,
+                        &mut self.numeric_scratch,
+                    )?));
                 }
                 2 => {
                     self.alpha = Some(Arc::new(Plane::decode(
                         &work,
                         self.setup.group_rect(work.id())?,
                         self.session,
+                        &mut self.numeric_scratch,
                     )?))
                 }
                 1 => {
@@ -544,6 +588,7 @@ impl<'a, 's, C: Fn() -> bool + Sync> Assembler<'a, 's, C> {
                         &work,
                         plan.stripe_rect(work.id())?,
                         self.session,
+                        &mut self.numeric_scratch,
                     )?);
                     Self::copy_exact(pending, plan, work.id(), &pixels)?;
                     pending.carried.start += 1;

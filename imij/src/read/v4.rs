@@ -451,6 +451,7 @@ pub(super) async fn rows<R: Input, A: Admission>(
     let mut front_entries = front.as_ref().map(Directory::entries_reader);
     let mut front_count = 0;
     let mut bands = BTreeMap::new();
+    let mut scratch = crate::v4::decode::DecodeScratch::default();
     let mut next_row = 0u32;
     let mut tiles = 0u64;
     loop {
@@ -507,9 +508,15 @@ pub(super) async fn rows<R: Input, A: Admission>(
                     &mut band.pixels[x..],
                     header.info.row_bytes(),
                     &session,
+                    &mut scratch,
                 )
             } else {
-                work.decode(&mut band.pixels[x..], header.info.row_bytes(), &session)
+                work.decode(
+                    &mut band.pixels[x..],
+                    header.info.row_bytes(),
+                    &session,
+                    &mut scratch,
+                )
             };
             let result = result.and_then(|_| {
                 state.hash_band(&header.info, layout, work.id(), rect, band, &session)

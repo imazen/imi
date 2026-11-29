@@ -1,10 +1,14 @@
 //! Channel geometry and borrowed per-parent transform selectors.
+#[cfg(any(feature = "v3", feature = "encode"))]
+use super::NCH;
 #[cfg(feature = "encode")]
 use super::ZIGZAG;
-use super::{ByteReader, Error, NCH, subblock::Layout};
-#[cfg(all(test, feature = "encode"))]
+use super::subblock::Layout;
+#[cfg(feature = "v3")]
+use super::{ByteReader, Error};
+#[cfg(all(test, feature = "encode", feature = "v3"))]
 use alloc::vec;
-#[cfg(feature = "encode")]
+#[cfg(all(feature = "encode", feature = "v3"))]
 use alloc::vec::Vec;
 
 /// Largest transform within an 8×8 parent, after optional subsampling.
@@ -52,6 +56,7 @@ impl LossyChannelLayout {
     pub const fn sampling(self) -> ChannelSampling {
         self.sampling
     }
+    #[cfg(any(feature = "v3", feature = "encode"))]
     pub(super) fn adaptive(self) -> bool {
         self.transform == LossyTransform::Adaptive4
     }
@@ -76,10 +81,11 @@ impl LossyChannelLayout {
         };
         Layout { sx, sy, log_block }
     }
-    #[cfg(feature = "encode")]
+    #[cfg(all(feature = "encode", feature = "v3"))]
     pub(super) fn byte(self) -> u8 {
         self.layout(false).byte() | ((self.adaptive() as u8) << 4)
     }
+    #[cfg(feature = "v3")]
     pub(super) fn from_byte(b: u8) -> Result<Self, Error> {
         let l = Layout::from_byte(b & !16)?;
         if b & 16 != 0 && l.log_block != 3 {
@@ -105,6 +111,7 @@ impl LossyChannelLayout {
     }
 }
 
+#[cfg(any(feature = "v3", feature = "encode"))]
 pub(super) fn adaptive_mask(layouts: &[LossyChannelLayout; NCH]) -> u8 {
     layouts
         .iter()
@@ -116,23 +123,30 @@ pub(super) fn adaptive_mask(layouts: &[LossyChannelLayout; NCH]) -> u8 {
 #[derive(Clone, Copy)]
 pub(super) enum ModeMap<'a> {
     Constant(u8),
+    #[cfg(feature = "v3")]
     Packed(&'a [u8]),
+    #[cfg(not(feature = "v3"))]
+    #[allow(dead_code)]
+    _Marker(core::marker::PhantomData<&'a ()>),
 }
 impl ModeMap<'_> {
-    pub(super) fn get(self, b: usize) -> u8 {
+    pub(super) fn get(self, _b: usize) -> u8 {
         match self {
             Self::Constant(v) => v,
+            #[cfg(feature = "v3")]
             Self::Packed(p) => {
-                let bit = b * 3;
+                let bit = _b * 3;
                 let word =
                     p[bit / 8] as u16 | ((p.get(bit / 8 + 1).copied().unwrap_or(0) as u16) << 8);
                 ((word >> (bit % 8)) & 7) as u8
             }
+            #[cfg(not(feature = "v3"))]
+            Self::_Marker(_) => 0,
         }
     }
 }
 
-#[cfg(feature = "encode")]
+#[cfg(all(feature = "encode", feature = "v3"))]
 pub(super) fn write_modes(out: &mut Vec<u8>, modes: &[u8]) {
     let first = modes[0];
     if modes.iter().all(|&m| m == first) {
@@ -152,6 +166,7 @@ pub(super) fn write_modes(out: &mut Vec<u8>, modes: &[u8]) {
     }
 }
 
+#[cfg(feature = "v3")]
 pub(super) fn read_modes<'a>(
     bytes: &'a [u8],
     blocks: usize,
@@ -309,7 +324,7 @@ pub(super) fn cost(
     error + 0.08 * bits as f64
 }
 
-#[cfg(all(test, feature = "encode"))]
+#[cfg(all(test, feature = "encode", feature = "v3"))]
 mod tests {
     use super::*;
     #[test]

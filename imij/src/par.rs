@@ -49,7 +49,10 @@ pub(crate) fn par_fold<I: Sync, T: Send>(
 /// threads, so there the same calls run on the rayon Web Worker pool the
 /// caller initialized (wasm-bindgen-rayon). A `rayon` build for browser WASM
 /// must initialize that pool before any decode.
-#[cfg(feature = "std")]
+#[cfg(all(
+    feature = "std",
+    any(feature = "v3", not(target_arch = "wasm32"), feature = "rayon")
+))]
 pub(crate) fn scoped<F: Fn() + Send + Sync>(threads: usize, f: F) {
     #[cfg(all(feature = "rayon", target_arch = "wasm32", target_os = "unknown"))]
     rayon::scope(|sc| {
@@ -68,7 +71,10 @@ pub(crate) fn scoped<F: Fn() + Send + Sync>(threads: usize, f: F) {
 /// Quick units are inexpensive enough that repeatedly creating OS threads can
 /// dominate their decode. Reuse the caller's Rayon pool when available; keep
 /// the existing scoped-thread fallback for builds without a pool host.
-#[cfg(feature = "std")]
+#[cfg(all(
+    feature = "std",
+    any(feature = "v3", not(target_arch = "wasm32"), feature = "rayon")
+))]
 pub(crate) fn scoped_reuse<F: Fn() + Send + Sync>(threads: usize, reuse: bool, f: F) {
     #[cfg(feature = "rayon")]
     if reuse {
@@ -85,7 +91,7 @@ pub(crate) fn scoped_reuse<F: Fn() + Send + Sync>(threads: usize, reuse: bool, f
 
 /// Consume disjoint, already partitioned work without per-item ownership locks.
 /// The caller bounds the number of bands by the requested workers.
-#[cfg(feature = "std")]
+#[cfg(all(feature = "v3", feature = "std"))]
 pub(crate) fn bands<I: Send>(items: Vec<I>, f: impl Fn(I) + Send + Sync) {
     if items.len() <= 1 {
         for item in items {

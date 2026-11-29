@@ -1,8 +1,12 @@
 //! Encoded-domain migration. Entropy payloads and decoded-raster digests are opaque.
-#[cfg(test)]
+#[cfg(feature = "v3")]
+use crate::container;
+#[cfg(all(test, feature = "v3"))]
 use crate::parse::chunks;
-use crate::parse::{header, limits::Structure, records};
-use crate::{ByteReader, Error, HashAlgorithm, container};
+#[cfg(feature = "v3")]
+use crate::parse::limits::Structure;
+use crate::parse::{header, records};
+use crate::{ByteReader, Error, HashAlgorithm};
 use alloc::vec::Vec;
 
 /// Admission bounds for one encoded image and its nested images during upgrade.
@@ -81,6 +85,7 @@ pub(crate) fn record(
     append(out, &head, limits)?;
     append(out, bytes, limits)
 }
+#[cfg(feature = "v3")]
 pub(crate) fn parse(file: &[u8]) -> Result<container::File<'_>, Error> {
     container::parse_checked(
         file,
@@ -90,11 +95,11 @@ pub(crate) fn parse(file: &[u8]) -> Result<container::File<'_>, Error> {
         crate::checksum::Verify::Now(1),
     )
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "v3"))]
 pub(crate) fn rewrite(file: &[u8], limits: &UpgradeLimits, depth: usize) -> Result<Vec<u8>, Error> {
     rewrite_inner(file, limits, depth, true)
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "v3"))]
 pub(crate) fn rewrite_primary(
     file: &[u8],
     limits: &UpgradeLimits,
@@ -102,7 +107,7 @@ pub(crate) fn rewrite_primary(
 ) -> Result<Vec<u8>, Error> {
     rewrite_inner(file, limits, depth, false)
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "v3"))]
 fn rewrite_inner(
     file: &[u8],
     limits: &UpgradeLimits,
@@ -227,7 +232,7 @@ fn rewrite_inner(
     parse(&out)?;
     Ok(out)
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "v3"))]
 fn data(body: &[u8], hp: &header::ParsedHeader, limits: &UpgradeLimits) -> Result<Vec<u8>, Error> {
     let mut r = ByteReader::new(body);
     let mut head = crate::parse::payload::read_head(&hp.header, hp.declared, &mut r, &Structure)?;
@@ -258,7 +263,7 @@ fn data(body: &[u8], hp: &header::ParsedHeader, limits: &UpgradeLimits) -> Resul
     }
     Ok(out)
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "v3"))]
 fn frame(body: &[u8], version: u8, limits: &UpgradeLimits, depth: usize) -> Result<Vec<u8>, Error> {
     frame_with(body, version, limits, depth, &rewrite)
 }
@@ -333,7 +338,7 @@ pub(crate) fn frame_with(
     }
     Ok(out)
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "v3"))]
 fn gain_map(body: &[u8], limits: &UpgradeLimits, depth: usize) -> Result<Vec<u8>, Error> {
     gain_map_with(body, limits, depth, &rewrite)
 }
@@ -371,7 +376,7 @@ pub(crate) fn gain_map_with(
     Ok(out)
 }
 
-#[cfg(all(test, feature = "encode"))]
+#[cfg(all(test, feature = "encode", feature = "v3"))]
 mod tests {
     use super::*;
     use alloc::vec;

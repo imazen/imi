@@ -269,6 +269,8 @@ impl<R: ReadAt> Reader<R> {
         // Explicit large tiles remain legal and are fetched individually.
         const MAX_MERGED_TILE_BYTES: u64 = 1 << 20;
         let mut first_tile = 0;
+        let mut scratch = decode::DecodeScratch::default();
+        let mut plan_numeric = crate::v1::NumericScratch::default();
         while first_tile < tiles.len() {
             session.adapter_work(0)?;
             self.file.evict_models();
@@ -341,6 +343,7 @@ impl<R: ReadAt> Reader<R> {
                     session,
                     progress.as_ref(),
                     Some(crop),
+                    &mut scratch,
                 )
             };
             for &(_, tile) in &tiles[first_tile..end_tile] {
@@ -363,9 +366,14 @@ impl<R: ReadAt> Reader<R> {
                     let mut exact = crate::lossy::v4::NumericDependency::default();
                     for group in self.file.layout().groups(tile)? {
                         if selected(group.id) {
-                            emit(GroupWork::Lossy(
-                                plan.group(group.id, bytes, session, &mut dc, &mut exact)?,
-                            ))?;
+                            emit(GroupWork::Lossy(plan.group(
+                                group.id,
+                                bytes,
+                                session,
+                                &mut dc,
+                                &mut exact,
+                                &mut plan_numeric,
+                            )?))?;
                         }
                     }
                 }

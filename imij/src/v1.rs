@@ -2,11 +2,14 @@
 
 #[cfg(all(test, feature = "lab", feature = "std"))]
 pub(crate) mod model_study;
+#[cfg(feature = "v3")]
 mod owned_rows;
+#[cfg(feature = "v3")]
 pub(crate) use owned_rows::{OwnedLossless, owned_extra_bytes};
 
 use alloc::vec;
 use alloc::vec::Vec;
+#[cfg(any(feature = "v3", feature = "encode"))]
 use how_far::Pulse;
 #[cfg(feature = "encode")]
 use how_far::{Complete, PhaseSpec, ProgressExt, Stages, Total};
@@ -47,12 +50,14 @@ pub(crate) const H_RECORDS: u64 = 1 << 1;
 /// follows `present`). Conforming decoders find the bit undefined
 /// (`Unsupported`).
 pub(crate) const H_LAB_BANK: u64 = 1 << 2;
-#[cfg(feature = "encode")]
-use crate::parse::records::put_record;
 /// Lossless head record ids (SPEC 2): the unit table hint and the
 /// near-lossless bounds.
-pub(crate) use crate::parse::records::{H_UNIT_ORDINALS, H_UNIT_RESERVE, H_UNIT_TABLE, R_STRIPE};
+#[cfg(any(feature = "v3", feature = "encode"))]
+pub(crate) use crate::parse::records::R_STRIPE;
 #[cfg(feature = "encode")]
+use crate::parse::records::put_record;
+pub(crate) use crate::parse::records::{H_UNIT_ORDINALS, H_UNIT_RESERVE, H_UNIT_TABLE};
+#[cfg(all(feature = "encode", feature = "v3"))]
 use crate::parse::records::{main_framed_len, put_main_record};
 pub(crate) const H_NEAR: u64 = crate::registry::HEAD_NEAR;
 
@@ -370,7 +375,6 @@ pub(crate) fn lane_widths(w: usize, lw: usize) -> [u32; NL] {
 
 /// Test helper: the lossless coder without progress.
 #[cfg(all(test, feature = "encode"))]
-#[cfg(feature = "encode")]
 pub(crate) fn encode(
     pixels: &[u8],
     stride: usize,
@@ -378,10 +382,180 @@ pub(crate) fn encode(
     meta: &Metadata,
     cfg: &EncodeConfig,
 ) -> Result<Vec<u8>, Error> {
-    encode_with_progress(pixels, stride, info, meta, cfg, &how_far::NoPulse)
+    #[cfg(feature = "v3")]
+    {
+        encode_with_progress(pixels, stride, info, meta, cfg, &how_far::NoPulse)
+    }
+    #[cfg(not(feature = "v3"))]
+    {
+        encode_v4_with_progress(pixels, stride, info, meta, cfg, &how_far::NoPulse)
+    }
 }
 
 #[cfg(feature = "encode")]
+pub(crate) fn encode_v4_with_progress(
+    pixels: &[u8],
+    stride: usize,
+    info: &ImageInfo,
+    meta: &Metadata,
+    cfg: &EncodeConfig,
+    pulse: &dyn Pulse,
+) -> Result<Vec<u8>, Error> {
+    pulse.check().map_err(|_| Error::Cancelled)?;
+    Stages::new(
+        pulse,
+        &[
+            PhaseSpec::new("lossless payload", 1, Total::Unknown),
+            PhaseSpec::new("unit index", 1, Total::Unknown),
+            PhaseSpec::new("locator", 1, Total::Unknown),
+            PhaseSpec::new("file checksum", 1, Total::Unknown),
+        ],
+    )
+    .complete_with(|stages| {
+        let out =
+            stages.run(|p| encode_v4_frame_inner(pixels, stride, info, meta, cfg, None, &[], p))?;
+        stages.run(|p| {
+            p.check().map_err(|_| Error::Cancelled)?;
+            Ok(())
+        })?;
+        stages.run(|p| {
+            p.check().map_err(|_| Error::Cancelled)?;
+            Ok(())
+        })?;
+        if !cfg.checksum {
+            stages.skip();
+            pulse.check().map_err(|_| Error::Cancelled)?;
+            return Ok(out);
+        }
+        stages.run(|p| {
+            p.check().map_err(|_| Error::Cancelled)?;
+            let out = crate::checksum::finish_file(out, cfg.checksum.then_some(cfg.hash))?;
+            p.check().map_err(|_| Error::Cancelled)?;
+            Ok(out)
+        })
+    })
+}
+
+#[cfg(feature = "encode")]
+pub(crate) fn encode_v4_frame(
+    pixels: &[u8],
+    stride: usize,
+    info: &ImageInfo,
+    meta: &Metadata,
+    cfg: &EncodeConfig,
+    reference: Option<(&[u8], usize)>,
+) -> Result<Vec<u8>, Error> {
+    encode_v4_frame_inner(
+        pixels,
+        stride,
+        info,
+        meta,
+        cfg,
+        reference,
+        &[],
+        &how_far::NoPulse,
+    )
+}
+
+#[cfg(all(feature = "encode", not(feature = "v3")))]
+pub(crate) fn encode_v4_frame_with_progress(
+    pixels: &[u8],
+    stride: usize,
+    info: &ImageInfo,
+    meta: &Metadata,
+    cfg: &EncodeConfig,
+    reference: Option<(&[u8], usize)>,
+    pulse: &dyn Pulse,
+) -> Result<Vec<u8>, Error> {
+    encode_v4_frame_inner(pixels, stride, info, meta, cfg, reference, &[], pulse)
+}
+
+#[cfg(feature = "encode")]
+#[allow(clippy::too_many_arguments)]
+fn encode_v4_frame_inner(
+    pixels: &[u8],
+    stride: usize,
+    info: &ImageInfo,
+    meta: &Metadata,
+    cfg: &EncodeConfig,
+    reference: Option<(&[u8], usize)>,
+    previews: &[Vec<u8>],
+    pulse: &dyn Pulse,
+) -> Result<Vec<u8>, Error> {
+    pulse.check().map_err(|_| Error::Cancelled)?;
+    #[cfg(feature = "lab")]
+    crate::seeds::validate_id(cfg.seed_bank)?;
+    #[cfg(feature = "lab")]
+    let seeds = (reference.is_none())
+        .then(|| crate::seeds::bank(cfg.seed_bank))
+        .flatten()
+        .map(|b| (b, cfg.seed_exact));
+    #[cfg(not(feature = "lab"))]
+    let seeds = None;
+    let (head, stripes, explicit) = encode_parts_ref_with_progress(
+        pixels,
+        stride,
+        info,
+        cfg,
+        reference,
+        seeds,
+        true,
+        false,
+        pulse,
+        None,
+        #[cfg(all(test, feature = "lab", feature = "std"))]
+        None,
+    )?;
+    let emit = |head: Vec<u8>, stripes: Vec<Vec<u8>>| -> Result<Vec<u8>, Error> {
+        let features = head_features(info, &head).union(stripes_features(&stripes));
+        crate::v4::emit::encode_numeric_v4_file(
+            info, meta, &head, &stripes, features, previews, None, pulse,
+        )
+    };
+    let out = emit(head, stripes)?;
+    match explicit {
+        Some((h, s)) => {
+            let alt = emit(h, s)?;
+            Ok(if out.len() < alt.len() { out } else { alt })
+        }
+        None => Ok(out),
+    }
+}
+
+#[cfg(feature = "encode")]
+pub(crate) fn encode_v4_with_previews(
+    pixels: &[u8],
+    stride: usize,
+    info: &ImageInfo,
+    meta: &Metadata,
+    cfg: &EncodeConfig,
+    previews: &[crate::ImageRef<'_>],
+) -> Result<Vec<u8>, Error> {
+    let mut nested = Vec::with_capacity(previews.len());
+    for p in previews {
+        nested.push(encode_v4_frame(
+            p.pixels,
+            p.stride,
+            p.info,
+            &Metadata::default(),
+            cfg,
+            None,
+        )?);
+    }
+    let out = encode_v4_frame_inner(
+        pixels,
+        stride,
+        info,
+        meta,
+        cfg,
+        None,
+        &nested,
+        &how_far::NoPulse,
+    )?;
+    crate::checksum::finish_file(out, cfg.checksum.then_some(cfg.hash))
+}
+
+#[cfg(all(feature = "encode", feature = "v3"))]
 pub(crate) fn encode_with_progress(
     pixels: &[u8],
     stride: usize,
@@ -432,7 +606,7 @@ pub(crate) fn encode_with_progress(
 /// [`encode`] of an inter frame (or any nested image: never a checksum): `reference` (pixels, stride; the image's
 /// size and format) is what the decoder's buffer holds (the previous
 /// frame's pixels under the frame's rectangle).
-#[cfg(feature = "encode")]
+#[cfg(all(feature = "encode", feature = "v3"))]
 pub(crate) fn encode_frame(
     pixels: &[u8],
     stride: usize,
@@ -452,7 +626,7 @@ pub(crate) fn encode_frame(
     )
 }
 
-#[cfg(feature = "encode")]
+#[cfg(all(feature = "encode", feature = "v3"))]
 pub(crate) fn encode_frame_with_progress(
     pixels: &[u8],
     stride: usize,
@@ -482,6 +656,7 @@ pub(crate) fn encode_frame_with_progress(
         cfg,
         reference,
         seeds,
+        true,
         true,
         pulse,
         None,
@@ -704,7 +879,7 @@ fn stripe_palette(
     Some((entries, plane))
 }
 
-#[cfg(any(all(test, feature = "encode"), feature = "lab"))]
+#[cfg(all(feature = "v3", any(all(test, feature = "encode"), feature = "lab")))]
 #[cfg(feature = "encode")]
 pub(crate) fn encode_parts(
     pixels: &[u8],
@@ -745,6 +920,7 @@ pub(crate) fn encode_parts_seeded_with_progress(
         None,
         seeds,
         false,
+        false,
         pulse,
         None,
         #[cfg(all(test, feature = "lab", feature = "std"))]
@@ -770,6 +946,7 @@ pub(crate) fn encode_dc_rectangles(
         cfg,
         None,
         seeds,
+        false,
         false,
         pulse,
         Some(rectangles),
@@ -834,11 +1011,185 @@ pub(crate) fn encode_parts_ref(
         reference,
         seeds,
         standalone,
+        standalone,
         &how_far::NoPulse,
         None,
         #[cfg(all(test, feature = "lab", feature = "std"))]
         None,
     )
+}
+
+/// Palette-eligibility summary of one candidate `(stripe_rows, column_groups)`
+/// geometry for adaptive screenshot geometry selection.
+#[cfg(feature = "encode")]
+struct GeoProbe {
+    pal_px: usize,
+    pal_transitions: usize,
+    total_units: usize,
+    pal_entries_sum: usize,
+}
+
+/// Scans `slot_planes` (`w * h`, `<= 4` slots of `<= 16` bits) to count how
+/// many units/pixels/horizontal-transitions fit in `<= 256` distinct colors
+/// under `(hs, gcols)`. Aborts any unit immediately past 256 unique colors so
+/// photographic images return in well under a millisecond.
+#[cfg(feature = "encode")]
+fn probe_palette_geometry(
+    slot_planes: &[&[u32]],
+    w: usize,
+    h: usize,
+    hs: usize,
+    gcols: usize,
+) -> GeoProbe {
+    const T: usize = 1024;
+    let mut keys = [0u64; T];
+    let mut stamps = [0u32; T];
+    let mut stamp = 0u32;
+    let ng = if gcols == 0 { 1 } else { w.div_ceil(gcols) };
+    let nstripes = h.div_ceil(hs);
+    let mut pal_px = 0usize;
+    let mut pal_transitions = 0usize;
+    let mut pal_entries_sum = 0usize;
+    let key = |i: usize| {
+        slot_planes
+            .iter()
+            .fold(0u64, |k, p| (k << 16) | p[i] as u64)
+    };
+
+    for si in 0..nstripes {
+        let y0 = si * hs;
+        let y1 = (y0 + hs).min(h);
+        for gi in 0..ng {
+            let x0 = if ng == 1 { 0 } else { gi * gcols };
+            let x1 = if ng == 1 { w } else { (x0 + gcols).min(w) };
+            stamp = stamp.wrapping_add(1);
+            if stamp == 0 {
+                stamps.fill(0);
+                stamp = 1;
+            }
+            let mut n = 0usize;
+            let mut transitions = 0usize;
+            let mut ok = true;
+            'unit: for y in y0..y1 {
+                let row = y * w;
+                let mut last: Option<u64> = None;
+                for x in x0..x1 {
+                    let k = key(row + x);
+                    if last == Some(k) {
+                        continue;
+                    }
+                    last = Some(k);
+                    transitions += 1;
+                    let mut hidx = (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 54) as usize;
+                    loop {
+                        if stamps[hidx] != stamp {
+                            n += 1;
+                            if n > 256 {
+                                ok = false;
+                                break 'unit;
+                            }
+                            stamps[hidx] = stamp;
+                            keys[hidx] = k;
+                            break;
+                        }
+                        if keys[hidx] == k {
+                            break;
+                        }
+                        hidx = (hidx + 1) & (T - 1);
+                    }
+                }
+            }
+            if ok {
+                pal_px += (y1 - y0) * (x1 - x0);
+                pal_transitions += transitions;
+                pal_entries_sum += n;
+            }
+        }
+    }
+    GeoProbe {
+        pal_px,
+        pal_transitions,
+        total_units: nstripes * ng,
+        pal_entries_sum,
+    }
+}
+
+/// Picks at most one alternate `(hs, gcols)` geometry that is estimated to
+/// unlock substantial `<= 256`-color palette/template coverage over `(hs0, g0)`
+/// on mixed screenshot/UI images, returning `None` on photos and already-
+/// global-palette images.
+#[cfg(feature = "encode")]
+fn select_adaptive_geometry(
+    slot_planes: &[&[u32]],
+    w: usize,
+    h: usize,
+    hs0: usize,
+    g0: usize,
+    entry_bytes: usize,
+) -> Option<(usize, usize)> {
+    let total_px = w.checked_mul(h)?;
+    if total_px == 0 || h <= 16 {
+        return None;
+    }
+    let base = probe_palette_geometry(slot_planes, w, h, hs0, g0);
+    // Already almost entirely palette-eligible at default geometry (e.g.
+    // global-palette screenshots and clean plots).
+    if base.pal_px as u128 * 100 >= total_px as u128 * 95 {
+        return None;
+    }
+    let half_w = ((w / 2) + 15) & !15;
+    let try_half = g0 == 0 && w >= 640 && half_w < w;
+
+    // Fast photo reject: if neither hs=16 nor 2-column groups unlock any
+    // palette units, skip probing intermediate heights.
+    let mut cands: Vec<(usize, usize)> = Vec::with_capacity(4);
+    if hs0 > 16 {
+        cands.push((16, g0));
+    }
+    if try_half {
+        cands.push((hs0, half_w));
+    }
+    if cands.is_empty() {
+        return None;
+    }
+    let mut probed: Vec<((usize, usize), GeoProbe)> = Vec::with_capacity(4);
+    let mut any_pal = base.pal_px > 0;
+    for &(chs, cg) in &cands {
+        let p = probe_palette_geometry(slot_planes, w, h, chs, cg);
+        if p.pal_px > 0 {
+            any_pal = true;
+        }
+        probed.push(((chs, cg), p));
+    }
+    if !any_pal {
+        return None;
+    }
+    if hs0 > 32 && h > 32 {
+        probed.push(((32, g0), probe_palette_geometry(slot_planes, w, h, 32, g0)));
+    }
+    if hs0 > 24 && h > 24 {
+        probed.push(((24, g0), probe_palette_geometry(slot_planes, w, h, 24, g0)));
+    }
+
+    // Score each candidate by estimated net byte savings: unlocked horizontal
+    // color transitions (where template coding beats rANS) minus extra unit
+    // framing/state overhead and net unshared palette header bytes.
+    let mut best: Option<((usize, usize), f64)> = None;
+    for ((chs, cg), p) in probed {
+        // Require at least +10% of image pixels newly unlocked into <=256 colors.
+        if p.pal_px <= base.pal_px.saturating_add(total_px / 10) {
+            continue;
+        }
+        let unlocked_tr = p.pal_transitions.saturating_sub(base.pal_transitions) as f64;
+        let extra_units = p.total_units.saturating_sub(base.total_units) as f64;
+        let extra_pal_hdr =
+            p.pal_entries_sum.saturating_sub(base.pal_entries_sum) as f64 * entry_bytes as f64;
+        let score = unlocked_tr * 0.50 - extra_units * 220.0 - extra_pal_hdr * 0.65;
+        if score > 0.0 && best.is_none_or(|b| score > b.1) {
+            best = Some(((chs, cg), score));
+        }
+    }
+    best.map(|(geo, _)| geo)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -851,9 +1202,10 @@ fn encode_parts_ref_with_progress(
     reference: Option<(&[u8], usize)>,
     seeds: Option<(&'static crate::seeds::Bank, bool)>,
     standalone: bool,
+    #[cfg_attr(not(feature = "v3"), allow(unused_variables))] legacy_unit_table: bool,
     pulse: &dyn Pulse,
     rectangles: Option<&[(usize, usize, usize)]>,
-    #[cfg(all(test, feature = "lab", feature = "std"))] model_study: Option<
+    #[cfg(all(test, feature = "lab", feature = "std"))] mut model_study: Option<
         &mut model_study::NativeStudy,
     >,
 ) -> Result<Parts, Error> {
@@ -889,6 +1241,26 @@ fn encode_parts_ref_with_progress(
     } else {
         cfg.decor_mask & 0x0f
     };
+    #[cfg(feature = "lab")]
+    let no_guide = cfg.guide.is_none();
+    #[cfg(not(feature = "lab"))]
+    let no_guide = true;
+    #[cfg(all(test, feature = "lab", feature = "std"))]
+    let no_study = model_study.is_none();
+    #[cfg(not(all(test, feature = "lab", feature = "std")))]
+    let no_study = true;
+    let auto_geo = cfg.stripe_rows.is_none()
+        && cfg.column_groups.is_none()
+        && cfg.decoder_memory_limit.is_none()
+        && standalone
+        && reference.is_none()
+        && rectangles.is_none()
+        && cfg.palette
+        && !near_requested
+        && info.sample.bytes() <= 2
+        && cfg.effort >= 5.0
+        && no_guide
+        && no_study;
     let ecfg = AnalysisConfig {
         stripe_rows: Some(hs),
         lanes,
@@ -897,11 +1269,12 @@ fn encode_parts_ref_with_progress(
         threads: cfg.threads,
         #[cfg(feature = "lab")]
         guide: cfg.guide.clone(),
-        // Column groups and inter frames analyse their own units; the
-        // extended tier still needs the full residuals for its context
-        // shifts.
-        maps_only: (group_cols(cfg, info.width as usize) != 0 || reference.is_some())
-            && info.sample.bytes() < 4,
+        // Column groups, inter frames, and adaptive-geometry probes analyse
+        // their own units; the extended tier still needs full residuals for
+        // its context shifts.
+        maps_only: auto_geo
+            || ((group_cols(cfg, info.width as usize) != 0 || reference.is_some())
+                && info.sample.bytes() < 4),
         max_error: cfg.max_error,
         float_shift: cfg.float_shift,
         value_tables: standalone && cfg.value_tables && value_tables_allowed(),
@@ -931,8 +1304,7 @@ fn encode_parts_ref_with_progress(
             let pulse = pulse.live();
             use how_far::Stop;
             pulse.check().map_err(|_| Error::Cancelled)?;
-            let hs = hs as usize;
-            let nstripes = h.div_ceil(hs);
+            let default_hs = hs as usize;
             let layout = &layout;
             let ns = layout.slot_channel.len();
             if let Some((rp, rs)) = reference {
@@ -943,99 +1315,138 @@ fn encode_parts_ref_with_progress(
                     return Err(Error::InvalidInput("reference buffer too small"));
                 }
             }
-            // Column groups: units (stripe, group) in stripe-major order; without
-            // groups one unit per stripe over the whole width.
-            let gcols = group_cols(cfg, w);
+            let default_gcols = group_cols(cfg, w);
             #[cfg(feature = "lab")]
-            if gcols != 0 && cfg.guide.is_some() {
+            if default_gcols != 0 && cfg.guide.is_some() {
                 return Err(Error::InvalidInput("guide planes with column groups"));
             }
-            let ng = if gcols == 0 { 1 } else { w.div_ceil(gcols) };
-            let units = rectangles.map_or(nstripes * ng, <[_]>::len);
-            let bounds = |u: usize| {
-                rectangles.map_or_else(
-                    || (u / ng * hs, ((u / ng + 1) * hs).min(h), u % ng),
-                    |v| v[u],
-                )
-            };
-            // (first column, width, lane width) of group gi.
-            let geo = |gi: usize| -> (usize, usize, usize) {
-                if ng == 1 {
-                    (0, w, lw)
-                } else {
-                    let x0 = gi * gcols;
-                    let gw = gcols.min(w - x0);
-                    (x0, gw, gw.div_ceil(lanes as usize))
-                }
-            };
-
-            // Token schemes per slot.
-            let mut tcs = Vec::with_capacity(ns);
-            for s in 0..ns {
-                let depth = layout.slot_bits[s];
-                let mut k = if depth <= 8 { cfg.k_low } else { cfg.k_high };
-                let m = cfg.m.min(4);
-                while k > 0 && TokenCfg::v1(k, m, depth).alphabet() > 256 {
-                    k -= 1;
-                }
-                let tc = TokenCfg::v1(k, m, depth);
-                if tc.alphabet() > 256 {
-                    return Err(Error::InvalidInput("token alphabet too large"));
-                }
-                tcs.push(tc);
-            }
-            let cross_of = |s: usize| cfg.ctx_cross && s >= 1 && s < layout.color_slots;
-            // Extended tier: shift context sums so 32-bit residual magnitudes land
-            // in the 16 context classes (median sum ~ class 8). Baseline: 0.
-            let shifts: Vec<u32> = (0..ns)
-                .map(|s| {
-                    if layout.slot_bits[s] <= 16 {
-                        return 0;
-                    }
-                    let mut hist = [0u64; 34];
-                    for &u in analysis_res[s].iter().step_by(7) {
-                        // Bit length of a typical context sum (~2u), at most 33.
-                        hist[(64 - (2 * u as u64).leading_zeros()) as usize] += 1;
-                    }
-                    let total: u64 = hist.iter().sum();
-                    let mut acc = 0;
-                    let mut med = 0;
-                    for (b, &c) in hist.iter().enumerate() {
-                        acc += c;
-                        if 2 * acc >= total {
-                            med = b as u32;
-                            break;
-                        }
-                    }
-                    med.saturating_sub(8).min(31)
-                })
-                .collect();
-
-            // Palette stripes: at most 256 colors, slot depths <= 16, and at most
-            // four slots (the encoder packs a color into 64 bits).
-            let pal_ok =
-                cfg.palette && (2..=4).contains(&ns) && layout.slot_bits.iter().all(|&b| b <= 16);
-            let pal_tc = {
-                let m = cfg.m.min(4);
-                let mut k = cfg.k_low;
-                while k > 0 && TokenCfg::v1(k, m, 8).alphabet() > 256 {
-                    k -= 1;
-                }
-                TokenCfg::v1(k, m, 8)
-            };
-            let pal_lay = pal_layout();
-            let slot_planes: Vec<&[u32]> = layout
-                .slot_channel
-                .iter()
-                .map(|&c| analysis_planes[c].as_slice())
-                .collect();
             let entry_bytes: usize = layout
                 .slot_bits
                 .iter()
                 .map(|&b| if b <= 8 { 1 } else { 2 })
                 .sum();
-            let pal_hist =
-                |plane: &[u32], row_stride: usize, lw: usize, widths: &[u32; NL], rows: usize| {
+            let slot_planes: Vec<&[u32]> = layout
+                .slot_channel
+                .iter()
+                .map(|&c| analysis_planes[c].as_slice())
+                .collect();
+            let alt_geo: Option<(usize, usize)> = if auto_geo
+                && ns <= 4
+                && layout.slot_bits.iter().all(|&b| b <= 16)
+            {
+                select_adaptive_geometry(&slot_planes, w, h, default_hs, default_gcols, entry_bytes)
+            } else {
+                None
+            };
+
+            #[cfg_attr(not(all(test, feature = "lab", feature = "std")), allow(unused_mut))]
+            let mut encode_one = |hs: usize,
+                                  gcols: usize,
+                                  pre_res: Vec<Vec<u32>>,
+                                  pre_decor: Vec<u8>,
+                                  pre_adapt: Vec<Option<crate::adapt_color::AdaptWeights>>,
+                                  pre_pred: Vec<u8>|
+             -> Result<Parts, Error> {
+                pulse.check().map_err(|_| Error::Cancelled)?;
+                let (analysis_res, stripe_decor, stripe_adapt, row_pred) = if pre_res.is_empty()
+                    && rectangles.is_none()
+                    && gcols == 0
+                    && reference.is_none()
+                {
+                    encode::analyze_stripes(
+                        layout,
+                        &analysis_planes,
+                        w,
+                        h,
+                        hs,
+                        lw,
+                        &ecfg,
+                        pulse.unwrap_or(&how_far::NoPulse),
+                    )?
+                } else {
+                    (pre_res, pre_decor, pre_adapt, pre_pred)
+                };
+                let nstripes = h.div_ceil(hs);
+                let ng = if gcols == 0 { 1 } else { w.div_ceil(gcols) };
+                let units = rectangles.map_or(nstripes * ng, <[_]>::len);
+                let bounds = |u: usize| {
+                    rectangles.map_or_else(
+                        || (u / ng * hs, ((u / ng + 1) * hs).min(h), u % ng),
+                        |v| v[u],
+                    )
+                };
+                // (first column, width, lane width) of group gi.
+                let geo = |gi: usize| -> (usize, usize, usize) {
+                    if ng == 1 {
+                        (0, w, lw)
+                    } else {
+                        let x0 = gi * gcols;
+                        let gw = gcols.min(w - x0);
+                        (x0, gw, gw.div_ceil(lanes as usize))
+                    }
+                };
+
+                // Token schemes per slot.
+                let mut tcs = Vec::with_capacity(ns);
+                for s in 0..ns {
+                    let depth = layout.slot_bits[s];
+                    let mut k = if depth <= 8 { cfg.k_low } else { cfg.k_high };
+                    let m = cfg.m.min(4);
+                    while k > 0 && TokenCfg::v1(k, m, depth).alphabet() > 256 {
+                        k -= 1;
+                    }
+                    let tc = TokenCfg::v1(k, m, depth);
+                    if tc.alphabet() > 256 {
+                        return Err(Error::InvalidInput("token alphabet too large"));
+                    }
+                    tcs.push(tc);
+                }
+                let cross_of = |s: usize| cfg.ctx_cross && s >= 1 && s < layout.color_slots;
+                // Extended tier: shift context sums so 32-bit residual magnitudes land
+                // in the 16 context classes (median sum ~ class 8). Baseline: 0.
+                let shifts: Vec<u32> = (0..ns)
+                    .map(|s| {
+                        if layout.slot_bits[s] <= 16 {
+                            return 0;
+                        }
+                        let mut hist = [0u64; 34];
+                        for &u in analysis_res[s].iter().step_by(7) {
+                            // Bit length of a typical context sum (~2u), at most 33.
+                            hist[(64 - (2 * u as u64).leading_zeros()) as usize] += 1;
+                        }
+                        let total: u64 = hist.iter().sum();
+                        let mut acc = 0;
+                        let mut med = 0;
+                        for (b, &c) in hist.iter().enumerate() {
+                            acc += c;
+                            if 2 * acc >= total {
+                                med = b as u32;
+                                break;
+                            }
+                        }
+                        med.saturating_sub(8).min(31)
+                    })
+                    .collect();
+
+                // Palette stripes: at most 256 colors, slot depths <= 16, and at most
+                // four slots (the encoder packs a color into 64 bits).
+                let pal_ok = cfg.palette
+                    && (2..=4).contains(&ns)
+                    && layout.slot_bits.iter().all(|&b| b <= 16);
+                let pal_tc = {
+                    let m = cfg.m.min(4);
+                    let mut k = cfg.k_low;
+                    while k > 0 && TokenCfg::v1(k, m, 8).alphabet() > 256 {
+                        k -= 1;
+                    }
+                    TokenCfg::v1(k, m, 8)
+                };
+                let pal_lay = pal_layout();
+                let pal_hist = |plane: &[u32],
+                                row_stride: usize,
+                                lw: usize,
+                                widths: &[u32; NL],
+                                rows: usize| {
                     let mut hist = vec![vec![0u64; pal_tc.alphabet() as usize]; CTX_CLASSES];
                     for l in 0..NL {
                         rans::lane_hist_rows(
@@ -1055,477 +1466,496 @@ fn encode_parts_ref_with_progress(
                     hist
                 };
 
-            // Pass 1 (parallel over units): row-major local planes (only when
-            // cropping column groups / inter frames; whole-width units reuse
-            // `a.res` in place without duplicating it via `step_major`) + class
-            // histograms, decorrelation mode and row predictors.
-            let unit_ids: Vec<usize> = (0..units).collect();
-            #[allow(clippy::type_complexity)]
-            let pass1: Vec<(
-                Option<Vec<Vec<u32>>>,
-                Vec<Vec<Vec<u64>>>,
-                Option<(PalStripe, Vec<Vec<u64>>)>,
-                u8,
-                Option<crate::adapt_color::AdaptWeights>,
-                Vec<u8>,
-            )> = crate::par::par_map(unit_ids, cfg.threads, |_, u| -> Result<_, Error> {
-                pulse.check().map_err(|_| Error::Cancelled)?;
-                let si = u / ng;
-                let (y0, y1, gi) = bounds(u);
-                let rows = y1 - y0;
-                let (x0, gw, lw) = geo(gi);
-                let widths = lane_widths(gw, lw);
-                // Slot planes and residuals of the unit: the full-image analysis
-                // (rows y0..y1 of planes `pw` wide), or for column groups the
-                // group's columns cropped and analysed here (rows 0..rows).
-                let (local, decor, adapt, preds) =
-                    if rectangles.is_none() && ng == 1 && reference.is_none() {
-                        (
-                            None,
-                            stripe_decor[si],
-                            stripe_adapt[si],
-                            row_pred[y0..y1].to_vec(),
-                        )
-                    } else {
-                        let lp_owned: Option<Vec<Vec<u32>>> = if ng == 1 {
-                            None
-                        } else {
-                            Some(
-                                slot_planes
-                                    .iter()
-                                    .map(|p| {
-                                        (y0..y1)
-                                            .flat_map(|y| {
-                                                p[y * w + x0..y * w + x0 + gw].iter().copied()
-                                            })
-                                            .collect()
-                                    })
-                                    .collect(),
+                // Pass 1 (parallel over units): row-major local planes (only when
+                // cropping column groups / inter frames; whole-width units reuse
+                // `a.res` in place without duplicating it via `step_major`) + class
+                // histograms, decorrelation mode and row predictors.
+                let unit_ids: Vec<usize> = (0..units).collect();
+                #[allow(clippy::type_complexity)]
+                let pass1: Vec<(
+                    Option<Vec<Vec<u32>>>,
+                    Vec<Vec<Vec<u64>>>,
+                    Option<(PalStripe, Vec<Vec<u64>>)>,
+                    u8,
+                    Option<crate::adapt_color::AdaptWeights>,
+                    Vec<u8>,
+                )> = crate::par::par_map(unit_ids, cfg.threads, |_, u| -> Result<_, Error> {
+                    pulse.check().map_err(|_| Error::Cancelled)?;
+                    let si = u / ng;
+                    let (y0, y1, gi) = bounds(u);
+                    let rows = y1 - y0;
+                    let (x0, gw, lw) = geo(gi);
+                    let widths = lane_widths(gw, lw);
+                    // Slot planes and residuals of the unit: the full-image analysis
+                    // (rows y0..y1 of planes `pw` wide), or for column groups the
+                    // group's columns cropped and analysed here (rows 0..rows).
+                    let (local, decor, adapt, preds) =
+                        if rectangles.is_none() && ng == 1 && reference.is_none() {
+                            (
+                                None,
+                                stripe_decor[si],
+                                stripe_adapt[si],
+                                row_pred[y0..y1].to_vec(),
                             )
-                        };
-                        let lpr: Vec<&[u32]> = match &lp_owned {
-                            Some(lp) => lp.iter().map(|v| v.as_slice()).collect(),
-                            None => slot_planes.iter().map(|p| &p[y0 * w..y1 * w]).collect(),
-                        };
-                        let mut lr = vec![vec![0u32; gw * rows]; ns];
-                        let mut views: Vec<&mut [u32]> =
-                            lr.iter_mut().map(|v| v.as_mut_slice()).collect();
-                        let gl: Option<Vec<Vec<u32>>> = reference
-                            .map(|(rp, rs)| -> Result<Vec<Vec<u32>>, Error> {
-                                let nch = info.channels.count();
-                                let bps = info.sample.bytes();
-                                layout
-                                    .slot_channel
-                                    .iter()
-                                    .map(|&c| {
-                                        let m = &layout.maps[c];
-                                        let mut v = Vec::new();
-                                        v.try_reserve_exact(gw * rows)
-                                            .map_err(|_| Error::TooLarge)?;
-                                        for y in y0..y1 {
-                                            pulse.check().map_err(|_| Error::Cancelled)?;
-                                            let row = &rp[y * rs..];
-                                            for x in x0..x0 + gw {
-                                                v.push(coded_ref(
-                                                    m,
-                                                    layout.table(c),
-                                                    info.sample,
-                                                    read_sample(row, x * nch + c, bps),
-                                                ));
-                                            }
-                                        }
-                                        Ok(v)
-                                    })
-                                    .collect()
-                            })
-                            .transpose()?;
-                        let glr: Option<Vec<&[u32]>> = gl
-                            .as_ref()
-                            .map(|g| g.iter().map(|v| v.as_slice()).collect());
-                        let (d, ad, pr) = if layout.is_near() {
-                            let (d, pr) = crate::near::analyze_stripe_near(
-                                layout, &lpr, gw, lw, 0, rows, &ecfg, &mut views,
-                            );
-                            (d, None, pr)
                         } else {
-                            encode::analyze_stripe_with_adapt(
-                                layout,
-                                &lpr,
+                            let lp_owned: Option<Vec<Vec<u32>>> = if ng == 1 {
+                                None
+                            } else {
+                                Some(
+                                    slot_planes
+                                        .iter()
+                                        .map(|p| {
+                                            (y0..y1)
+                                                .flat_map(|y| {
+                                                    p[y * w + x0..y * w + x0 + gw].iter().copied()
+                                                })
+                                                .collect()
+                                        })
+                                        .collect(),
+                                )
+                            };
+                            let lpr: Vec<&[u32]> = match &lp_owned {
+                                Some(lp) => lp.iter().map(|v| v.as_slice()).collect(),
+                                None => slot_planes.iter().map(|p| &p[y0 * w..y1 * w]).collect(),
+                            };
+                            let mut lr = vec![vec![0u32; gw * rows]; ns];
+                            let mut views: Vec<&mut [u32]> =
+                                lr.iter_mut().map(|v| v.as_mut_slice()).collect();
+                            let gl: Option<Vec<Vec<u32>>> = reference
+                                .map(|(rp, rs)| -> Result<Vec<Vec<u32>>, Error> {
+                                    let nch = info.channels.count();
+                                    let bps = info.sample.bytes();
+                                    layout
+                                        .slot_channel
+                                        .iter()
+                                        .map(|&c| {
+                                            let m = &layout.maps[c];
+                                            let mut v = Vec::new();
+                                            v.try_reserve_exact(gw * rows)
+                                                .map_err(|_| Error::TooLarge)?;
+                                            for y in y0..y1 {
+                                                pulse.check().map_err(|_| Error::Cancelled)?;
+                                                let row = &rp[y * rs..];
+                                                for x in x0..x0 + gw {
+                                                    v.push(coded_ref(
+                                                        m,
+                                                        layout.table(c),
+                                                        info.sample,
+                                                        read_sample(row, x * nch + c, bps),
+                                                    ));
+                                                }
+                                            }
+                                            Ok(v)
+                                        })
+                                        .collect()
+                                })
+                                .transpose()?;
+                            let glr: Option<Vec<&[u32]>> = gl
+                                .as_ref()
+                                .map(|g| g.iter().map(|v| v.as_slice()).collect());
+                            let (d, ad, pr) = if layout.is_near() {
+                                let (d, pr) = crate::near::analyze_stripe_near(
+                                    layout, &lpr, gw, lw, 0, rows, &ecfg, &mut views,
+                                );
+                                (d, None, pr)
+                            } else {
+                                encode::analyze_stripe_with_adapt(
+                                    layout,
+                                    &lpr,
+                                    gw,
+                                    lw,
+                                    0,
+                                    rows,
+                                    &ecfg,
+                                    &mut views,
+                                    glr.as_deref(),
+                                )?
+                            };
+                            (Some((lp_owned, lr)), d, ad, pr)
+                        };
+                    let (pw, py0) = if local.is_none() { (w, y0) } else { (gw, 0) };
+                    let planes_u: Vec<&[u32]> = match &local {
+                        Some((Some(lp), _)) => lp.iter().map(|v| v.as_slice()).collect(),
+                        Some((None, _)) => slot_planes.iter().map(|p| &p[y0 * w..y1 * w]).collect(),
+                        None => slot_planes.clone(),
+                    };
+                    let res_u: Vec<&[u32]> = match &local {
+                        Some((_, lr)) => lr.iter().map(|v| v.as_slice()).collect(),
+                        None => analysis_res.iter().map(|v| v.as_slice()).collect(),
+                    };
+                    let pal = if pal_ok {
+                        stripe_palette(&planes_u, pw, py0, py0 + rows).and_then(|(entries, idx)| {
+                            let mut res = vec![0u32; rows * gw];
+                            let (_, preds) = encode::analyze_stripe_fast(
+                                &pal_lay,
+                                &[&idx],
                                 gw,
                                 lw,
                                 0,
                                 rows,
                                 &ecfg,
-                                &mut views,
-                                glr.as_deref(),
-                            )?
-                        };
-                        (Some((lp_owned, lr)), d, ad, pr)
-                    };
-                let (pw, py0) = if local.is_none() { (w, y0) } else { (gw, 0) };
-                let planes_u: Vec<&[u32]> = match &local {
-                    Some((Some(lp), _)) => lp.iter().map(|v| v.as_slice()).collect(),
-                    Some((None, _)) => slot_planes.iter().map(|p| &p[y0 * w..y1 * w]).collect(),
-                    None => slot_planes.clone(),
-                };
-                let res_u: Vec<&[u32]> = match &local {
-                    Some((_, lr)) => lr.iter().map(|v| v.as_slice()).collect(),
-                    None => analysis_res.iter().map(|v| v.as_slice()).collect(),
-                };
-                let pal = if pal_ok {
-                    stripe_palette(&planes_u, pw, py0, py0 + rows).and_then(|(entries, idx)| {
-                        let mut res = vec![0u32; rows * gw];
-                        let (_, preds) = encode::analyze_stripe_fast(
-                            &pal_lay,
-                            &[&idx],
-                            gw,
-                            lw,
-                            0,
-                            rows,
-                            &ecfg,
-                            &mut [&mut res],
-                            None,
-                        );
-                        let adapt_hdr =
-                            adapt.map_or(0.0, |aw| 8.0 * aw.byte_len(active_lanes(&widths)) as f64);
-                        let normal: f64 = (0..ns)
-                            .map(|s| est_bits(&res_u[s][py0 * pw..(py0 + rows) * pw]))
-                            .sum::<f64>()
-                            + adapt_hdr;
-                        let pal = est_bits(&res) + 8.0 * (entries.len() * entry_bytes + 1) as f64;
-                        (pal < normal).then_some(PalStripe {
-                            entries,
-                            preds,
-                            plane: res,
+                                &mut [&mut res],
+                                None,
+                            );
+                            let adapt_hdr = adapt
+                                .map_or(0.0, |aw| 8.0 * aw.byte_len(active_lanes(&widths)) as f64);
+                            let normal: f64 = (0..ns)
+                                .map(|s| est_bits(&res_u[s][py0 * pw..(py0 + rows) * pw]))
+                                .sum::<f64>()
+                                + adapt_hdr;
+                            let pal =
+                                est_bits(&res) + 8.0 * (entries.len() * entry_bytes + 1) as f64;
+                            (pal < normal).then_some(PalStripe {
+                                entries,
+                                preds,
+                                plane: res,
+                            })
                         })
-                    })
-                } else {
-                    None
-                };
-                if let Some(ps) = pal {
-                    let hist = pal_hist(&ps.plane, gw, lw, &widths, rows);
-                    pulse.check().map_err(|_| Error::Cancelled)?;
-                    return Ok((None, Vec::new(), Some((ps, hist)), decor, None, preds));
-                }
-                let mut hists = Vec::with_capacity(ns);
-                let cross_slice = &res_u[0][py0 * pw..];
-                for s in 0..ns {
-                    let asz = tcs[s].alphabet() as usize;
-                    let mut hist = vec![vec![0u64; asz]; CTX_CLASSES];
-                    let cr = if cross_of(s) { Some(cross_slice) } else { None };
-                    let slice = &res_u[s][py0 * pw..];
-                    for l in 0..NL {
-                        rans::lane_hist_rows(
-                            slice,
-                            pw,
-                            cr,
-                            lw,
-                            rows,
-                            widths[l] as usize,
-                            l,
-                            &tcs[s],
-                            cfg.run_min,
-                            shifts[s],
-                            &mut hist,
-                        );
+                    } else {
+                        None
+                    };
+                    if let Some(ps) = pal {
+                        let hist = pal_hist(&ps.plane, gw, lw, &widths, rows);
+                        pulse.check().map_err(|_| Error::Cancelled)?;
+                        return Ok((None, Vec::new(), Some((ps, hist)), decor, None, preds));
                     }
-                    hists.push(hist);
-                }
-                let local_res = local.map(|(_, lr)| lr);
-                pulse.check().map_err(|_| Error::Cancelled)?;
-                Ok((local_res, hists, None, decor, adapt, preds))
-            })
-            .into_iter()
-            .collect::<Result<_, _>>()?;
+                    let mut hists = Vec::with_capacity(ns);
+                    let cross_slice = &res_u[0][py0 * pw..];
+                    for s in 0..ns {
+                        let asz = tcs[s].alphabet() as usize;
+                        let mut hist = vec![vec![0u64; asz]; CTX_CLASSES];
+                        let cr = if cross_of(s) { Some(cross_slice) } else { None };
+                        let slice = &res_u[s][py0 * pw..];
+                        for l in 0..NL {
+                            rans::lane_hist_rows(
+                                slice,
+                                pw,
+                                cr,
+                                lw,
+                                rows,
+                                widths[l] as usize,
+                                l,
+                                &tcs[s],
+                                cfg.run_min,
+                                shifts[s],
+                                &mut hist,
+                            );
+                        }
+                        hists.push(hist);
+                    }
+                    let local_res = local.map(|(_, lr)| lr);
+                    pulse.check().map_err(|_| Error::Cancelled)?;
+                    Ok((local_res, hists, None, decor, adapt, preds))
+                })
+                .into_iter()
+                .collect::<Result<_, _>>()?;
 
-            #[cfg(all(test, feature = "lab", feature = "std"))]
-            let study_counts = model_study.as_ref().map(|_| {
-                pass1
-                    .iter()
-                    .map(|p| model_study::UnitCounts {
-                        slots: p.1.clone(),
-                        palette: p.2.as_ref().map(|p| p.1.clone()),
-                    })
-                    .collect::<Vec<_>>()
-            });
-            // Models. With a seed bank, each also returns its seed candidates:
-            // (context, seed, estimated bits saved).
-            let bank = seeds.map(|s| s.0);
-            let mut sets: Vec<([u8; 3], crate::seeds::KindSet)> = Vec::new();
-            if let Some(bank) = bank {
-                for tc in tcs.iter().chain([&pal_tc]) {
-                    let key = [tc.k as u8, tc.m as u8, tc.depth as u8];
-                    if sets.iter().all(|s| s.0 != key) {
-                        let alpha = tc.alphabet() as usize;
-                        let kind = crate::seeds::Kind::Lossless;
-                        if let Some(set) = crate::seeds::kind_set(bank, kind, key, alpha) {
-                            sets.push((key, set));
+                #[cfg(all(test, feature = "lab", feature = "std"))]
+                let study_counts = model_study.as_ref().map(|_| {
+                    pass1
+                        .iter()
+                        .map(|p| model_study::UnitCounts {
+                            slots: p.1.clone(),
+                            palette: p.2.as_ref().map(|p| p.1.clone()),
+                        })
+                        .collect::<Vec<_>>()
+                });
+                // Models. With a seed bank, each also returns its seed candidates:
+                // (context, seed, estimated bits saved).
+                let bank = seeds.map(|s| s.0);
+                let mut sets: Vec<([u8; 3], crate::seeds::KindSet)> = Vec::new();
+                if let Some(bank) = bank {
+                    for tc in tcs.iter().chain([&pal_tc]) {
+                        let key = [tc.k as u8, tc.m as u8, tc.depth as u8];
+                        if sets.iter().all(|s| s.0 != key) {
+                            let alpha = tc.alphabet() as usize;
+                            let kind = crate::seeds::Kind::Lossless;
+                            if let Some(set) = crate::seeds::kind_set(bank, kind, key, alpha) {
+                                sets.push((key, set));
+                            }
                         }
                     }
                 }
-            }
-            type Cand = (usize, u8, f64, crate::seeds::Expanded);
-            let build = |tc: TokenCfg,
-                         hist: &[Vec<u64>],
-                         cross: bool,
-                         ctx_shift: u32|
-             -> (Model, Vec<Cand>) {
-                let asz = tc.alphabet() as usize;
-                let (map18, groups) = choose_ctx_map(hist, cfg.max_ctx.clamp(1, NCTX), 12);
-                let mut ctx_map = [0u8; CLASSES];
-                ctx_map.copy_from_slice(&map18[..CLASSES]);
-                let key = [tc.k as u8, tc.m as u8, tc.depth as u8];
-                let set = sets.iter().find(|s| s.0 == key).map(|s| &s.1);
-                let mut cand = Vec::new();
-                let mut freq = vec![vec![0u32; asz]; NCTX];
-                let mut weights = vec![vec![0u32; asz]; NCTX];
-                let mut prec = vec![1u32; NCTX];
-                for c in 0..NCTX {
-                    let g = groups.get(c);
-                    if g.is_none_or(|g| g.iter().all(|&v| v == 0)) {
-                        freq[c][0] = rans::M;
-                        weights[c][0] = 1;
-                        continue;
-                    }
-                    let (mut wt, mut f, p) = rans::choose_table(g.unwrap());
-                    rans::enforce_run_cap(&tc, &mut wt);
-                    if let Some(f2) = rans::weights_to_freq(&wt) {
-                        f = f2;
-                    }
-                    if c <= ctx_map.iter().copied().max().unwrap_or(0) as usize {
-                        crate::seeds::record_table(
-                            crate::seeds::Kind::Lossless,
-                            key,
-                            g.unwrap(),
-                            || {
-                                (
-                                    rans::weights_cost(&wt, p),
-                                    crate::seeds::rans_data_bits(g.unwrap(), &f).unwrap_or(0.0),
-                                )
-                            },
-                        );
-                        if let Some(set) = set {
-                            let explicit = rans::weights_cost(&wt, p) as f64
-                                + crate::seeds::rans_data_bits(g.unwrap(), &f).unwrap_or(f64::MAX);
-                            if let Some((i, bits)) = set.best(g.unwrap()) {
-                                let seeded = bits + set.seeds.index_bits() as f64;
-                                if seeded < explicit {
-                                    cand.push((c, i as u8, explicit - seeded, set.table(i)));
+                type Cand = (usize, u8, f64, crate::seeds::Expanded);
+                let build = |tc: TokenCfg,
+                             hist: &[Vec<u64>],
+                             cross: bool,
+                             ctx_shift: u32|
+                 -> (Model, Vec<Cand>) {
+                    let asz = tc.alphabet() as usize;
+                    let (map18, groups) = choose_ctx_map(hist, cfg.max_ctx.clamp(1, NCTX), 12);
+                    let mut ctx_map = [0u8; CLASSES];
+                    ctx_map.copy_from_slice(&map18[..CLASSES]);
+                    let key = [tc.k as u8, tc.m as u8, tc.depth as u8];
+                    let set = sets.iter().find(|s| s.0 == key).map(|s| &s.1);
+                    let mut cand = Vec::new();
+                    let mut freq = vec![vec![0u32; asz]; NCTX];
+                    let mut weights = vec![vec![0u32; asz]; NCTX];
+                    let mut prec = vec![1u32; NCTX];
+                    for c in 0..NCTX {
+                        let g = groups.get(c);
+                        if g.is_none_or(|g| g.iter().all(|&v| v == 0)) {
+                            freq[c][0] = rans::M;
+                            weights[c][0] = 1;
+                            continue;
+                        }
+                        let (mut wt, mut f, p) = rans::choose_table(g.unwrap());
+                        rans::enforce_run_cap(&tc, &mut wt);
+                        if let Some(f2) = rans::weights_to_freq(&wt) {
+                            f = f2;
+                        }
+                        if c <= ctx_map.iter().copied().max().unwrap_or(0) as usize {
+                            crate::seeds::record_table(
+                                crate::seeds::Kind::Lossless,
+                                key,
+                                g.unwrap(),
+                                || {
+                                    (
+                                        rans::weights_cost(&wt, p),
+                                        crate::seeds::rans_data_bits(g.unwrap(), &f).unwrap_or(0.0),
+                                    )
+                                },
+                            );
+                            if let Some(set) = set {
+                                let explicit = rans::weights_cost(&wt, p) as f64
+                                    + crate::seeds::rans_data_bits(g.unwrap(), &f)
+                                        .unwrap_or(f64::MAX);
+                                if let Some((i, bits)) = set.best(g.unwrap()) {
+                                    let seeded = bits + set.seeds.index_bits() as f64;
+                                    if seeded < explicit {
+                                        cand.push((c, i as u8, explicit - seeded, set.table(i)));
+                                    }
                                 }
                             }
                         }
+                        freq[c] = f;
+                        weights[c] = wt;
+                        prec[c] = p;
                     }
-                    freq[c] = f;
-                    weights[c] = wt;
-                    prec[c] = p;
-                }
-                let model = Model {
-                    tc,
-                    ctx_map,
-                    freq,
-                    weights,
-                    prec,
-                    cross,
-                    ctx_shift,
-                    seeds: [None; NCTX],
+                    let model = Model {
+                        tc,
+                        ctx_map,
+                        freq,
+                        weights,
+                        prec,
+                        cross,
+                        ctx_shift,
+                        seeds: [None; NCTX],
+                    };
+                    (model, cand)
                 };
-                (model, cand)
-            };
-            let sum_hists = |asz: usize, it: &mut dyn Iterator<Item = &Vec<Vec<u64>>>| {
-                let mut hist = vec![vec![0u64; asz]; CTX_CLASSES];
-                for hs_ in it {
-                    for (c, row) in hs_.iter().enumerate() {
-                        for (t, &v) in row.iter().enumerate() {
-                            hist[c][t] += v;
-                        }
-                    }
-                }
-                hist
-            };
-            let mut models: Vec<(Model, Vec<Cand>)> = Vec::with_capacity(ns);
-            for s in 0..ns {
-                pulse.check().map_err(|_| Error::Cancelled)?;
-                let tc = tcs[s];
-                let hist = sum_hists(
-                    tc.alphabet() as usize,
-                    &mut pass1.iter().filter(|p| p.2.is_none()).map(|p| &p.1[s]),
-                );
-                models.push(build(tc, &hist, cross_of(s), shifts[s]));
-            }
-            if pass1.iter().any(|p| p.2.is_some()) {
-                let hist = sum_hists(
-                    pal_tc.alphabet() as usize,
-                    &mut pass1.iter().filter_map(|p| p.2.as_ref().map(|x| &x.1)),
-                );
-                models.push(build(pal_tc, &hist, false, 0));
-            }
-            // Seeds replace tables only when the head saves enough overall
-            // (selector bits included).
-            let tables: usize = models
-                .iter()
-                .map(|(m, _)| m.ctx_map.iter().copied().max().unwrap_or(0) as usize + 1)
-                .sum();
-            let gain: f64 = models
-                .iter()
-                .flat_map(|(_, c)| c.iter().map(|x| x.2))
-                .sum::<f64>()
-                - tables as f64;
-            let seeded = bank.filter(|_| gain >= crate::seeds::MIN_GAIN_BITS);
-            // Explicit models, and the seeded ones when seeds are used.
-            let explicit: Vec<Model> = models.iter().map(|(m, _)| m.clone()).collect();
-            let seeded_models: Option<Vec<Model>> = seeded.map(|b| {
-                models
-                    .into_iter()
-                    .map(|(mut m, cand)| {
-                        // Candidates exist only for token schemes the bank has.
-                        let _ = b;
-                        for (c, i, g, e) in cand {
-                            crate::seeds::record_seed(
-                                crate::seeds::Kind::Lossless,
-                                m.seed_key(),
-                                i,
-                                g,
-                            );
-                            m.freq[c] = e.freq;
-                            m.weights[c] = e.weights;
-                            m.prec[c] = e.prec;
-                            m.seeds[c] = Some(i);
-                        }
-                        m
-                    })
-                    .collect()
-            });
-
-            // Near-lossless bounds only matter when a unit codes slots: palette
-            // stripes are exact, so an image of palette stripes is written as plain
-            // lossless (version 1, no Scientific profile).
-            let near_used = layout.is_near() && pass1.iter().any(|p| p.2.is_none());
-
-            // Pass 2 (parallel over stripes): code streams.
-            #[allow(clippy::type_complexity)]
-            let planes: Vec<(
-                Option<Vec<Vec<u32>>>,
-                Option<PalStripe>,
-                u8,
-                Option<crate::adapt_color::AdaptWeights>,
-                Vec<u8>,
-            )> = pass1
-                .into_iter()
-                .map(|p| (p.0, p.2.map(|x| x.0), p.3, p.4, p.5))
-                .collect();
-            // Stripes and payload head coded with `all` (slot models, then the
-            // palette model when present), tables behind selectors with `bank`.
-            // Bilevel stripes (SPEC 2.10) for a lone 1-bit slot, and bilevel palette
-            // stripes for two colors: `code` keeps each unit that is smaller when the
-            // units' gain pays for the table.
-            let key = |i: usize| slot_planes.iter().fold(0u64, |k, p| k << 16 | p[i] as u64);
-            let two = || {
-                let (mut c, mut n) = ([key(0), 0], [0usize; 2]);
-                for i in 0..w * h {
-                    let k = key(i);
-                    let j = (k != c[0]) as usize;
-                    if j == 1 && n[1] > 0 && k != c[1] {
-                        return None;
-                    }
-                    (c[j], n[j]) = (k, n[j] + 1);
-                }
-                if n[1] > n[0] {
-                    c.swap(0, 1);
-                }
-                // Stripe head: layout byte, two entries (SPEC 2.5), then the stream.
-                let mut head = vec![crate::bilevel::PAL, 1];
-                for (e, s) in c.iter().flat_map(|&e| (0..ns).map(move |s| (e, s))) {
-                    let v = e >> (16 * (ns - 1 - s)) & 0xFFFF;
-                    match layout.slot_bits[s] <= 8 {
-                        true => head.push(v as u8),
-                        false => head.extend_from_slice(&(v as u16).to_le_bytes()),
-                    }
-                }
-                let plane = (0..w * h).map(|i| (key(i) != c[0]) as u32).collect();
-                (n[1] > 0).then_some((alloc::borrow::Cow::Owned(plane), head))
-            };
-            pulse.check().map_err(|_| Error::Cancelled)?;
-            let unit = |u: usize| {
-                let (y0, y1, gi) = bounds(u);
-                let (x0, gw, lw) = geo(gi);
-                (y0, y1 - y0, x0, gw, lw)
-            };
-            let bilevel = standalone
-                .then(|| match layout.slot_bits[..] == [1] {
-                    true => Some((alloc::borrow::Cow::Borrowed(slot_planes[0]), Vec::new())),
-                    false => pal_ok.then(two).flatten(),
-                })
-                .flatten()
-                .map(|(plane, head)| {
-                    let units = (0..units).map(unit).collect();
-                    let (rec, mut st) = crate::bilevel::encode(&plane, w, units, cfg.threads);
-                    for s in st.iter_mut().filter(|_| !head.is_empty()) {
-                        s.splice(..1, head.iter().copied());
-                    }
-                    (rec, st)
-                });
-            pulse.check().map_err(|_| Error::Cancelled)?;
-            // Template palette stripes (SPEC 2.14) for units of at most 256
-            // slot tuples, with tables shared by those units: `code` keeps
-            // each that is smaller when the units' gain pays for the tables.
-            let template = (standalone
-                && cfg.palette
-                && !layout.is_near()
-                && ns <= 4
-                && layout.slot_bits.iter().all(|&b| b <= 16))
-            .then(|| {
-                // The image's tuples when there are at most 256 (the shared
-                // entries), and each unit's indices: into the shared entries,
-                // or its own when it has at most two of a larger shared set
-                // (the two-entry rule) or there are no shared entries.
-                let global = crate::template::unit_palette(&slot_planes, w, &(0, h, 0, w, 0));
-                type Indices = (Option<Vec<u64>>, Vec<u8>, usize);
-                let pals: Vec<Option<Indices>> =
-                    crate::par::par_map((0..units).collect(), cfg.threads, |_, u: usize| {
-                        let un = unit(u);
-                        let Some((ge, gi)) = &global else {
-                            let (e, idx) = crate::template::unit_palette(&slot_planes, w, &un)?;
-                            let n = e.len();
-                            return Some((Some(e), idx, n));
-                        };
-                        let (y0, rows, x0, gw, _) = un;
-                        let mut idx: Vec<u8> = (y0..y0 + rows)
-                            .flat_map(|y| gi[y * w + x0..y * w + x0 + gw].iter().copied())
-                            .collect();
-                        let own = crate::template::local_entries(ge, &mut idx);
-                        Some(match own {
-                            Some(e) => {
-                                let n = e.len();
-                                (Some(e), idx, n)
+                let sum_hists = |asz: usize, it: &mut dyn Iterator<Item = &Vec<Vec<u64>>>| {
+                    let mut hist = vec![vec![0u64; asz]; CTX_CLASSES];
+                    for hs_ in it {
+                        for (c, row) in hs_.iter().enumerate() {
+                            for (t, &v) in row.iter().enumerate() {
+                                hist[c][t] += v;
                             }
-                            None => (None, idx, ge.len()),
-                        })
-                    });
-                let inputs: Vec<crate::template::UnitIndices<'_>> = pals
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(u, p)| {
-                        p.as_ref().map(|(_, idx, n)| crate::template::UnitIndices {
-                            unit: unit(u),
-                            idx,
-                            n: *n,
-                        })
-                    })
-                    .collect();
-                if inputs.is_empty() {
-                    return None;
+                        }
+                    }
+                    hist
+                };
+                let mut models: Vec<(Model, Vec<Cand>)> = Vec::with_capacity(ns);
+                for s in 0..ns {
+                    pulse.check().map_err(|_| Error::Cancelled)?;
+                    let tc = tcs[s];
+                    let hist = sum_hists(
+                        tc.alphabet() as usize,
+                        &mut pass1.iter().filter(|p| p.2.is_none()).map(|p| &p.1[s]),
+                    );
+                    models.push(build(tc, &hist, cross_of(s), shifts[s]));
                 }
-                let shared = global
-                    .as_ref()
-                    .filter(|_| pals.iter().flatten().any(|p| p.0.is_none()))
-                    .map(|(e, _)| (e.as_slice(), layout.slot_bits.as_slice()));
-                let (rec, streams) = crate::template::encode(&inputs, shared, cfg.threads);
-                let mut streams = streams.into_iter();
-                let units: Vec<Option<Vec<u8>>> = pals
+                if pass1.iter().any(|p| p.2.is_some()) {
+                    let hist = sum_hists(
+                        pal_tc.alphabet() as usize,
+                        &mut pass1.iter().filter_map(|p| p.2.as_ref().map(|x| &x.1)),
+                    );
+                    models.push(build(pal_tc, &hist, false, 0));
+                }
+                // Seeds replace tables only when the head saves enough overall
+                // (selector bits included).
+                let tables: usize = models
                     .iter()
-                    .map(|p| {
-                        let (own, _, _) = p.as_ref()?;
-                        // Layout byte, own entries (SPEC 2.5), rows and stream.
+                    .map(|(m, _)| m.ctx_map.iter().copied().max().unwrap_or(0) as usize + 1)
+                    .sum();
+                let gain: f64 = models
+                    .iter()
+                    .flat_map(|(_, c)| c.iter().map(|x| x.2))
+                    .sum::<f64>()
+                    - tables as f64;
+                let seeded = bank.filter(|_| gain >= crate::seeds::MIN_GAIN_BITS);
+                // Explicit models, and the seeded ones when seeds are used.
+                let explicit: Vec<Model> = models.iter().map(|(m, _)| m.clone()).collect();
+                let seeded_models: Option<Vec<Model>> = seeded.map(|b| {
+                    models
+                        .into_iter()
+                        .map(|(mut m, cand)| {
+                            // Candidates exist only for token schemes the bank has.
+                            let _ = b;
+                            for (c, i, g, e) in cand {
+                                crate::seeds::record_seed(
+                                    crate::seeds::Kind::Lossless,
+                                    m.seed_key(),
+                                    i,
+                                    g,
+                                );
+                                m.freq[c] = e.freq;
+                                m.weights[c] = e.weights;
+                                m.prec[c] = e.prec;
+                                m.seeds[c] = Some(i);
+                            }
+                            m
+                        })
+                        .collect()
+                });
+
+                // Near-lossless bounds only matter when a unit codes slots: palette
+                // stripes are exact, so an image of palette stripes is written as plain
+                // lossless (version 1, no Scientific profile).
+                let near_used = layout.is_near() && pass1.iter().any(|p| p.2.is_none());
+
+                // Stripes and payload head coded with `all` (slot models, then the
+                // palette model when present), tables behind selectors with `bank`.
+                // Bilevel stripes (SPEC 2.10) for a lone 1-bit slot, and bilevel palette
+                // stripes for two colors: `code` keeps each unit that is smaller when the
+                // units' gain pays for the table.
+                let key = |i: usize| slot_planes.iter().fold(0u64, |k, p| k << 16 | p[i] as u64);
+                let two = || {
+                    let (mut c, mut n) = ([key(0), 0], [0usize; 2]);
+                    for i in 0..w * h {
+                        let k = key(i);
+                        let j = (k != c[0]) as usize;
+                        if j == 1 && n[1] > 0 && k != c[1] {
+                            return None;
+                        }
+                        (c[j], n[j]) = (k, n[j] + 1);
+                    }
+                    if n[1] > n[0] {
+                        c.swap(0, 1);
+                    }
+                    // Stripe head: layout byte, two entries (SPEC 2.5), then the stream.
+                    let mut head = vec![crate::bilevel::PAL, 1];
+                    for (e, s) in c.iter().flat_map(|&e| (0..ns).map(move |s| (e, s))) {
+                        let v = e >> (16 * (ns - 1 - s)) & 0xFFFF;
+                        match layout.slot_bits[s] <= 8 {
+                            true => head.push(v as u8),
+                            false => head.extend_from_slice(&(v as u16).to_le_bytes()),
+                        }
+                    }
+                    let plane = (0..w * h).map(|i| (key(i) != c[0]) as u32).collect();
+                    (n[1] > 0).then_some((alloc::borrow::Cow::Owned(plane), head))
+                };
+                pulse.check().map_err(|_| Error::Cancelled)?;
+                let unit = |u: usize| {
+                    let (y0, y1, gi) = bounds(u);
+                    let (x0, gw, lw) = geo(gi);
+                    (y0, y1 - y0, x0, gw, lw)
+                };
+                let bilevel = standalone
+                    .then(|| match layout.slot_bits[..] == [1] {
+                        true => Some((alloc::borrow::Cow::Borrowed(slot_planes[0]), Vec::new())),
+                        false => pal_ok.then(two).flatten(),
+                    })
+                    .flatten()
+                    .map(|(plane, head)| {
+                        let units = (0..units).map(unit).collect();
+                        let (rec, mut st) = crate::bilevel::encode(&plane, w, units, cfg.threads);
+                        for s in st.iter_mut().filter(|_| !head.is_empty()) {
+                            s.splice(..1, head.iter().copied());
+                        }
+                        (rec, st)
+                    });
+                pulse.check().map_err(|_| Error::Cancelled)?;
+                // Template palette stripes (SPEC 2.14) for units of at most 256
+                // slot tuples, with tables shared by those units: `code` keeps
+                // each that is smaller when the units' gain pays for the tables.
+                type TemplateIndices = (Option<Vec<u64>>, Vec<u8>, usize);
+                let template_prep: Option<(Vec<Option<TemplateIndices>>, Option<Vec<u64>>)> =
+                    (standalone
+                        && cfg.palette
+                        && !layout.is_near()
+                        && ns <= 4
+                        && layout.slot_bits.iter().all(|&b| b <= 16))
+                    .then(|| {
+                        // The image's tuples when there are at most 256 (the shared
+                        // entries), and each unit's indices: into the shared entries,
+                        // or its own when it has at most two of a larger shared set
+                        // (the two-entry rule) or there are no shared entries.
+                        let global =
+                            crate::template::unit_palette(&slot_planes, w, &(0, h, 0, w, 0));
+                        let mut pals: Vec<Option<TemplateIndices>> = crate::par::par_map(
+                            (0..units).collect(),
+                            cfg.threads,
+                            |_, u: usize| {
+                                let un = unit(u);
+                                let Some((ge, gi)) = &global else {
+                                    let (e, idx) =
+                                        crate::template::unit_palette(&slot_planes, w, &un)?;
+                                    let n = e.len();
+                                    return Some((Some(e), idx, n));
+                                };
+                                let (y0, rows, x0, gw, _) = un;
+                                let mut idx: Vec<u8> = (y0..y0 + rows)
+                                    .flat_map(|y| gi[y * w + x0..y * w + x0 + gw].iter().copied())
+                                    .collect();
+                                let own = crate::template::local_entries(ge, &mut idx);
+                                Some(match own {
+                                    Some(e) => {
+                                        let n = e.len();
+                                        (Some(e), idx, n)
+                                    }
+                                    None => (None, idx, ge.len()),
+                                })
+                            },
+                        );
+                        if !pals.iter().any(Option::is_some) {
+                            return None;
+                        }
+                        let mut shared_entries: Option<Vec<u64>> = match global {
+                            Some((ge, _)) => {
+                                pals.iter().flatten().any(|p| p.0.is_none()).then_some(ge)
+                            }
+                            None => crate::template::select_shared_palette(&mut pals, entry_bytes),
+                        };
+                        crate::template::reorder_by_escapes(
+                            &mut pals,
+                            shared_entries.as_mut(),
+                            unit,
+                            cfg.threads,
+                        );
+                        Some((pals, shared_entries))
+                    })
+                    .flatten();
+                let build_template = |pals: &[Option<TemplateIndices>],
+                                      shared_entries: Option<&[u64]>,
+                                      mask: Option<&[bool]>|
+                 -> (Vec<u8>, Vec<Option<Vec<u8>>>) {
+                    let mut active_indices = Vec::new();
+                    let mut inputs = Vec::new();
+                    let mut any_shared = false;
+                    for (u, p) in pals.iter().enumerate() {
+                        if mask.is_some_and(|m| !m[u]) {
+                            continue;
+                        }
+                        if let Some((own, idx, n)) = p {
+                            if own.is_none() {
+                                any_shared = true;
+                            }
+                            active_indices.push(u);
+                            inputs.push(crate::template::UnitIndices {
+                                unit: unit(u),
+                                idx,
+                                n: *n,
+                            });
+                        }
+                    }
+                    let shared = shared_entries
+                        .filter(|_| any_shared)
+                        .map(|e| (e, layout.slot_bits.as_slice()));
+                    let (rec, streams) = crate::template::encode(&inputs, shared, cfg.threads);
+                    let mut out: Vec<Option<Vec<u8>>> = vec![None; pals.len()];
+                    for (u, st) in active_indices.into_iter().zip(streams) {
+                        let (own, _, _) = pals[u].as_ref().unwrap();
                         let mut sb = vec![crate::template::SHARED];
                         if let Some(entries) = own {
                             sb = vec![crate::template::STRIPE, (entries.len() - 1) as u8];
@@ -1540,20 +1970,35 @@ fn encode_parts_ref_with_progress(
                                 }
                             }
                         }
-                        sb.extend_from_slice(&streams.next().unwrap());
-                        Some(sb)
+                        sb.extend_from_slice(&st);
+                        out[u] = Some(sb);
+                    }
+                    (rec, out)
+                };
+                let template: Option<(Vec<u8>, Vec<Option<Vec<u8>>>)> = template_prep
+                    .as_ref()
+                    .map(|(pals, sh)| build_template(pals, sh.as_deref(), None));
+                // Keep the original histograms only if competing units can
+                // replace rANS and leave the surviving slot models to refit.
+                let can_refit = bilevel.is_some()
+                    || template
+                        .as_ref()
+                        .is_some_and(|(_, units)| units.iter().any(Option::is_some));
+                let mut pass1_hists = Vec::new();
+                let planes: Vec<_> = pass1
+                    .into_iter()
+                    .map(|(res, hist, palette, decor, adapt, preds)| {
+                        if can_refit {
+                            pass1_hists.push(hist);
+                        }
+                        (res, palette.map(|(stripe, _)| stripe), decor, adapt, preds)
                     })
                     .collect();
-                Some((rec, units))
-            })
-            .flatten();
-            drop(slot_planes);
-            drop(analysis_planes);
-            pulse.check().map_err(|_| Error::Cancelled)?;
-            let code =
-                |all: &[Model],
-                 bank: Option<&'static crate::seeds::Bank>,
-                 #[cfg(all(test, feature = "lab", feature = "std"))] only_unit: Option<usize>|
+                pulse.check().map_err(|_| Error::Cancelled)?;
+                let code = |all: &[Model],
+                            bank: Option<&'static crate::seeds::Bank>,
+                            #[cfg(all(test, feature = "lab", feature = "std"))]
+                            only_unit: Option<usize>|
                  -> Result<_, Error> {
                     pulse.check().map_err(|_| Error::Cancelled)?;
                     let (models, pal_model) = all.split_at(ns.min(all.len()));
@@ -1693,15 +2138,224 @@ fn encode_parts_ref_with_progress(
                     let (use_bl, use_tp) =
                         choose_tables(&mut stripe_bytes, bilevel.as_ref(), template.as_ref());
                     let bl = bilevel.as_ref().filter(|_| use_bl);
-                    let tp = template.as_ref().filter(|_| use_tp);
+                    let mut tp_rec_owned: Option<Vec<u8>> = None;
+                    #[cfg(all(test, feature = "lab", feature = "std"))]
+                    let full_image = only_unit.is_none();
+                    #[cfg(not(all(test, feature = "lab", feature = "std")))]
+                    let full_image = true;
+                    if full_image
+                        && use_tp
+                        && let Some((pals, sh)) = &template_prep
+                        && let Some((old_rec, _)) = &template
+                    {
+                        let tp_mask: Vec<bool> = stripe_bytes
+                            .iter()
+                            .map(|sb| {
+                                matches!(
+                                    sb.first().copied(),
+                                    Some(crate::template::STRIPE | crate::template::SHARED)
+                                )
+                            })
+                            .collect();
+                        let chosen = tp_mask.iter().filter(|&&b| b).count();
+                        let eligible = pals.iter().filter(|p| p.is_some()).count();
+                        if chosen > 0 && chosen < eligible {
+                            let (new_rec, new_units) =
+                                build_template(pals, sh.as_deref(), Some(&tp_mask));
+                            let old_bytes: usize = old_rec.len()
+                                + tp_mask
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(_, m)| **m)
+                                    .map(|(u, _)| stripe_bytes[u].len())
+                                    .sum::<usize>();
+                            let new_bytes: usize = new_rec.len()
+                                + tp_mask
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(_, m)| **m)
+                                    .map(|(u, _)| new_units[u].as_ref().unwrap().len())
+                                    .sum::<usize>();
+                            if new_bytes < old_bytes {
+                                for (u, &m) in tp_mask.iter().enumerate() {
+                                    if m {
+                                        stripe_bytes[u] = new_units[u].as_ref().unwrap().clone();
+                                    }
+                                }
+                                tp_rec_owned = Some(new_rec);
+                            }
+                        }
+                    }
+                    let tp_rec: Option<&[u8]> = if !use_tp {
+                        None
+                    } else if let Some(rec) = tp_rec_owned.as_deref() {
+                        Some(rec)
+                    } else {
+                        template.as_ref().map(|(rec, _)| rec.as_slice())
+                    };
+                    let effective_pal_model: Option<&Model> = if full_image {
+                        pal_model.filter(|_| {
+                            stripe_bytes
+                                .iter()
+                                .any(|sb| sb.first() == Some(&PAL_STRIPE))
+                        })
+                    } else {
+                        pal_model
+                    };
+                    let mut refit_models_owned: Option<Vec<Model>> = None;
+                    if full_image && bank.is_none() {
+                        let rans_units: Vec<usize> = stripe_bytes
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(u, sb)| {
+                                sb.first()
+                                    .is_some_and(|&d| d <= crate::adapt_color::DECOR_ADAPT_PIX)
+                                    .then_some(u)
+                            })
+                            .collect();
+                        if rans_units.is_empty() {
+                            // No final unit uses slot rANS models; write minimal
+                            // valid 1-symbol tables instead of unused tables.
+                            let minimal: Vec<Model> = models
+                                .iter()
+                                .map(|m| {
+                                    let asz = m.tc.alphabet() as usize;
+                                    let mut freq = vec![vec![0u32; asz]; NCTX];
+                                    let mut weights = vec![vec![0u32; asz]; NCTX];
+                                    for c in 0..NCTX {
+                                        freq[c][0] = rans::M;
+                                        weights[c][0] = 1;
+                                    }
+                                    Model {
+                                        tc: m.tc,
+                                        ctx_map: [0u8; CLASSES],
+                                        freq,
+                                        weights,
+                                        prec: vec![1u32; NCTX],
+                                        cross: false,
+                                        ctx_shift: 0,
+                                        seeds: [None; NCTX],
+                                    }
+                                })
+                                .collect();
+                            refit_models_owned = Some(minimal);
+                        } else {
+                            let initial_rans = planes.iter().filter(|p| p.1.is_none()).count();
+                            if can_refit && rans_units.len() < initial_rans {
+                                // Refit slot models to only the surviving rANS units.
+                                let new_models: Vec<Model> = (0..ns)
+                                    .map(|s| {
+                                        let tc = tcs[s];
+                                        let hist = sum_hists(
+                                            tc.alphabet() as usize,
+                                            &mut rans_units.iter().map(|&u| &pass1_hists[u][s]),
+                                        );
+                                        build(tc, &hist, cross_of(s), shifts[s]).0
+                                    })
+                                    .collect();
+                                let new_tables: Vec<_> = new_models
+                                    .iter()
+                                    .map(|m| rans::EncodeTables::new(&m.freq, &m.ctx_map))
+                                    .collect();
+                                let recoded: Vec<(usize, Vec<u8>)> =
+                                    crate::par::par_map(rans_units.clone(), cfg.threads, |_, u| {
+                                        let (local_res, _, decor, adapt, preds) = &planes[u];
+                                        let (y0, y1, gi) = bounds(u);
+                                        let rows = y1 - y0;
+                                        let (_, gw, lw) = geo(gi);
+                                        let widths = lane_widths(gw, lw);
+                                        let mut sb = Vec::new();
+                                        let mut lanes_syms: [Vec<Sym>; NL] = Default::default();
+                                        let mut rans_scratch = rans::RansScratch::default();
+                                        sb.push(*decor);
+                                        if let Some(aw) = adapt {
+                                            aw.write_to(&mut sb, active_lanes(&widths));
+                                        }
+                                        for pair in preds.chunks(2) {
+                                            sb.push(
+                                                pair[0] | (pair.get(1).copied().unwrap_or(0) << 4),
+                                            );
+                                        }
+                                        let (row_stride, slot0) = match local_res {
+                                            Some(lr) => (gw, lr[0].as_slice()),
+                                            None => (w, &analysis_res[0][y0 * w..]),
+                                        };
+                                        let mut streams = Vec::with_capacity(ns);
+                                        for s in 0..ns {
+                                            let md = &new_models[s];
+                                            let cr = if md.cross { Some(slot0) } else { None };
+                                            let slice = match local_res {
+                                                Some(lr) => lr[s].as_slice(),
+                                                None => &analysis_res[s][y0 * w..],
+                                            };
+                                            for (l, v) in lanes_syms.iter_mut().enumerate() {
+                                                v.clear();
+                                                rans::lane_symbols_rows(
+                                                    slice,
+                                                    row_stride,
+                                                    cr,
+                                                    lw,
+                                                    rows,
+                                                    widths[l] as usize,
+                                                    l,
+                                                    &md.tc,
+                                                    cfg.run_min,
+                                                    md.ctx_shift,
+                                                    v,
+                                                );
+                                            }
+                                            let mut st = Vec::new();
+                                            rans::encode_lanes_tables_scratch(
+                                                &new_tables[s],
+                                                &lanes_syms,
+                                                active_lanes(&widths),
+                                                &mut st,
+                                                &mut rans_scratch,
+                                            );
+                                            streams.push(st);
+                                        }
+                                        for st in &streams {
+                                            put_varint(&mut sb, st.len() as u64);
+                                        }
+                                        for st in &streams {
+                                            sb.extend_from_slice(st);
+                                        }
+                                        (u, sb)
+                                    });
+                                let model_bytes = |ms: &[Model]| -> usize {
+                                    let mut tmp = BitWriter::new();
+                                    for md in ms {
+                                        md.write(&mut tmp, None);
+                                    }
+                                    tmp.finish().len()
+                                };
+                                let old_total: usize = model_bytes(models)
+                                    + rans_units
+                                        .iter()
+                                        .map(|&u| stripe_bytes[u].len())
+                                        .sum::<usize>();
+                                let new_total: usize = model_bytes(&new_models)
+                                    + recoded.iter().map(|(_, sb)| sb.len()).sum::<usize>();
+                                if new_total < old_total {
+                                    for (u, sb) in recoded {
+                                        stripe_bytes[u] = sb;
+                                    }
+                                    refit_models_owned = Some(new_models);
+                                }
+                            }
+                        }
+                    }
+                    let written_models: &[Model] = refit_models_owned.as_deref().unwrap_or(models);
                     // Payload head (SPEC 2): presence, geometry, channel maps,
                     // models, then the head records: the unit table hint (a file's own
                     // payload of two or more units), the near-lossless bounds, the
                     // bilevel table and the template tables.
                     let head_bank = bank.filter(|_| standalone);
-                    let ordinals = standalone && cfg.unit_ordinals;
+                    #[cfg(feature = "v3")]
+                    let ordinals = legacy_unit_table && standalone && cfg.unit_ordinals;
                     let mut records = Vec::new();
-                    if standalone {
+                    #[cfg(feature = "v3")]
+                    if legacy_unit_table && standalone {
                         let spans: Vec<u64> = stripe_bytes
                             .iter()
                             .enumerate()
@@ -1721,15 +2375,16 @@ fn encode_parts_ref_with_progress(
                     if let Some((rec, _)) = bl {
                         put_record(&mut records, crate::bilevel::RECORD, rec);
                     }
-                    if let Some((rec, _)) = tp {
+                    if let Some(rec) = tp_rec {
                         put_record(&mut records, crate::template::RECORD, rec);
                     }
+                    #[cfg(feature = "v3")]
                     if ordinals {
                         put_record(&mut records, H_UNIT_ORDINALS, &[]);
                     }
                     let mut data = Vec::new();
                     let present = [
-                        (pal_model.is_some(), H_PALETTE),
+                        (effective_pal_model.is_some(), H_PALETTE),
                         (!records.is_empty(), H_RECORDS),
                         (head_bank.is_some(), H_LAB_BANK),
                     ]
@@ -1756,12 +2411,12 @@ fn encode_parts_ref_with_progress(
                         put_value_table(&mut data, table);
                     }
                     let mut bw = BitWriter::new();
-                    for md in models.iter().chain(pal_model) {
+                    for md in written_models.iter().chain(effective_pal_model) {
                         md.write(&mut bw, bank);
                     }
                     crate::seeds::record_group(255, || {
                         let (mut table_bits, mut tables) = (0, 0);
-                        for md in models.iter().chain(pal_model) {
+                        for md in written_models.iter().chain(effective_pal_model) {
                             let used = md.ctx_map.iter().copied().max().unwrap_or(0) as usize + 1;
                             for c in 0..used {
                                 table_bits += rans::weights_cost(&md.weights[c], md.prec[c]);
@@ -1780,66 +2435,115 @@ fn encode_parts_ref_with_progress(
                     pulse.check().map_err(|_| Error::Cancelled)?;
                     Ok((data, stripe_bytes))
                 };
-            #[cfg(all(test, feature = "lab", feature = "std"))]
-            if let Some(study) = model_study {
-                study.collect(
-                    study_counts.as_ref().expect("requested counts"),
-                    &explicit,
-                    ns,
-                    bank,
-                    |slot, hist| {
-                        let tc = if slot < ns { tcs[slot] } else { pal_tc };
-                        build(
-                            tc,
-                            hist,
-                            slot < ns && cross_of(slot),
-                            if slot < ns { shifts[slot] } else { 0 },
-                        )
-                    },
-                    code,
-                )?;
-                if let Some(models) = seeded_models.as_ref() {
-                    study.definitions.push(model_study::Definition::new(
-                        model_study::Training::Global,
-                        seeded.expect("seeded models").id,
-                        code(models, seeded, None)?,
-                    ));
-                }
-            }
-            Ok(match seeded_models {
-                Some(m) => {
-                    let (head, stripes) = code(
-                        &m,
-                        seeded,
-                        #[cfg(all(test, feature = "lab", feature = "std"))]
-                        None,
-                    )?;
-                    let exact = seeds.is_none_or(|s| s.1);
-                    (
-                        head,
-                        stripes,
-                        exact
-                            .then(|| {
-                                code(
-                                    &explicit,
-                                    None,
-                                    #[cfg(all(test, feature = "lab", feature = "std"))]
-                                    None,
-                                )
-                            })
-                            .transpose()?,
-                    )
-                }
-                None => {
-                    let (head, stripes) = code(
+                #[cfg(all(test, feature = "lab", feature = "std"))]
+                if let Some(study) = model_study.as_deref_mut() {
+                    study.collect(
+                        study_counts.as_ref().expect("requested counts"),
                         &explicit,
-                        None,
-                        #[cfg(all(test, feature = "lab", feature = "std"))]
-                        None,
+                        ns,
+                        bank,
+                        |slot, hist| {
+                            let tc = if slot < ns { tcs[slot] } else { pal_tc };
+                            build(
+                                tc,
+                                hist,
+                                slot < ns && cross_of(slot),
+                                if slot < ns { shifts[slot] } else { 0 },
+                            )
+                        },
+                        code,
                     )?;
-                    (head, stripes, None)
+                    if let Some(models) = seeded_models.as_ref() {
+                        study.definitions.push(model_study::Definition::new(
+                            model_study::Training::Global,
+                            seeded.expect("seeded models").id,
+                            code(models, seeded, None)?,
+                        ));
+                    }
                 }
-            })
+                Ok(match seeded_models {
+                    Some(m) => {
+                        let (head, stripes) = code(
+                            &m,
+                            seeded,
+                            #[cfg(all(test, feature = "lab", feature = "std"))]
+                            None,
+                        )?;
+                        let exact = seeds.is_none_or(|s| s.1);
+                        (
+                            head,
+                            stripes,
+                            exact
+                                .then(|| {
+                                    code(
+                                        &explicit,
+                                        None,
+                                        #[cfg(all(test, feature = "lab", feature = "std"))]
+                                        None,
+                                    )
+                                })
+                                .transpose()?,
+                        )
+                    }
+                    None => {
+                        let (head, stripes) = code(
+                            &explicit,
+                            None,
+                            #[cfg(all(test, feature = "lab", feature = "std"))]
+                            None,
+                        )?;
+                        (head, stripes, None)
+                    }
+                })
+            };
+            let base = encode_one(
+                default_hs,
+                default_gcols,
+                analysis_res,
+                stripe_decor,
+                stripe_adapt,
+                row_pred,
+            )?;
+            let best = if let Some((alt_hs, alt_gcols)) = alt_geo {
+                let alt = encode_one(
+                    alt_hs,
+                    alt_gcols,
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                )?;
+                // Account for V4 per-unit framing, XXH3-128 object digest and
+                // directory entry (~28 bytes per unit) when comparing layouts.
+                let wire_bytes = |head: &[u8], stripes: &[Vec<u8>]| {
+                    head.len() as u128
+                        + stripes
+                            .iter()
+                            .map(|stripe| stripe.len() as u128)
+                            .sum::<u128>()
+                        + stripes.len() as u128 * 28
+                };
+                let wire_est = |p: &Parts| {
+                    let main = wire_bytes(&p.0, &p.1);
+                    match &p.2 {
+                        Some((head, stripes)) => main.min(wire_bytes(head, stripes)),
+                        None => main,
+                    }
+                };
+                // Only switch away from default geometry when the alternate
+                // saves at least 2% total bytes, preserving decode speed on
+                // marginal differences.
+                if wire_est(&alt) * 100 < wire_est(&base) * 98 {
+                    alt
+                } else {
+                    base
+                }
+            } else {
+                base
+            };
+            drop(slot_planes);
+            drop(analysis_planes);
+            Ok(best)
         })
     })
 }
@@ -1849,7 +2553,8 @@ fn encode_parts_ref_with_progress(
 /// `PRVW` chunk placed before `DATA`, so it can be read from a prefix of the
 /// file and decoded without touching the full image. Decoders that do not
 /// care skip it.
-#[cfg(feature = "encode")]
+#[cfg(all(test, feature = "encode", feature = "v3"))]
+#[allow(dead_code)]
 pub fn encode_with_previews(
     pixels: &[u8],
     stride: usize,
@@ -1884,13 +2589,21 @@ pub fn encode_with_previews(
 /// decode with [`decode`] / [`StreamDecoder`]. Only the bytes before the
 /// main `DATA` chunk are read, and `data` may be just that prefix.
 pub fn previews(data: &[u8]) -> Result<Vec<&[u8]>, Error> {
-    Ok(crate::container::parse(data, true, &payload_len)?.previews)
+    #[cfg(feature = "v3")]
+    {
+        Ok(crate::container::parse(data, true, &payload_len)?.previews)
+    }
+    #[cfg(not(feature = "v3"))]
+    {
+        Ok(crate::container::parse_v4_prefix(data, crate::checksum::Verify::Now(1))?.previews)
+    }
 }
 
 // ---- decoding -------------------------------------------------------------------
 
 pub(crate) struct Parsed<'a> {
     pub quick: bool,
+    #[cfg(feature = "v3")]
     pub unit_rectangles: Option<alloc::sync::Arc<Vec<(usize, usize, usize)>>>,
     pub quick_bits: bool,
     pub info: ImageInfo,
@@ -1904,10 +2617,13 @@ pub(crate) struct Parsed<'a> {
     /// The unit table hint (head record 10, or a filled reservation, SPEC
     /// 2.7): the bytes of each unit's record span, when the head carries
     /// one. A reader that walks the records checks them against it.
+    #[cfg(feature = "v3")]
     pub hint: Option<Vec<u64>>,
     /// The unit table reservation (head record 12), if any.
+    #[cfg(feature = "v3")]
     pub reserve: Option<crate::parse::records::Reserve>,
     /// Whether main unit records carry 0-based ordinals (head record 37, SPEC 2.7).
+    #[cfg(feature = "v3")]
     pub unit_ordinals: bool,
     /// Inter frame: the output buffer holds the previous frame, and rows may
     /// predict from it (predictors 7..=9). Set by the caller, not the file.
@@ -1922,14 +2638,18 @@ pub(crate) struct Parsed<'a> {
     /// Template palette stripes' tables (head record 35, SPEC 2.14).
     pub template: Option<alloc::boxed::Box<crate::template::Table>>,
     /// Records of the units (stripe, column group), stripe-major.
+    #[cfg(feature = "v3")]
     pub stripes: Vec<&'a [u8]>,
     /// Length field and body of head records, relative to this head's start.
     /// Rewriters use the actual parser boundary rather than another grammar walk.
+    #[cfg(feature = "v3")]
     pub head_records_span: Option<core::ops::Range<usize>>,
     /// LAB: display names of the slots, resolved while the head is parsed
     /// (nested lossy images name their planes only then).
     #[cfg(all(feature = "lab", feature = "std"))]
     pub slot_names: Vec<alloc::string::String>,
+    #[cfg(not(feature = "v3"))]
+    _lifetime: core::marker::PhantomData<&'a ()>,
 }
 
 /// The index channel of palette stripes: its model, a one-slot 8-bit
@@ -1959,6 +2679,7 @@ pub(crate) const PAL_STRIPE: u8 = 0x80;
 /// writers write the hint; tests and the lab choose another form per thread
 /// (`lab::set_unit_table_form`), as the writers that cannot hold a payload
 /// whole would write it. Widths are bytes per reserved entry, 1 to 8.
+#[cfg(feature = "v3")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(not(all(test, feature = "encode")), allow(dead_code))]
 pub enum UnitTableForm {
@@ -1981,9 +2702,12 @@ pub enum UnitTableForm {
     ReservedTail(u8),
 }
 
-#[cfg(any(
-    all(all(test, feature = "encode"), feature = "std"),
-    all(feature = "lab", feature = "std")
+#[cfg(all(
+    feature = "v3",
+    any(
+        all(all(test, feature = "encode"), feature = "std"),
+        all(feature = "lab", feature = "std")
+    )
 ))]
 std::thread_local! {
     /// Tests and LAB: this thread's unit table form.
@@ -1993,13 +2717,13 @@ std::thread_local! {
 
 /// Tests: runs `f` with this thread writing payloads without the unit table
 /// hint (readers then walk the records).
-#[cfg(all(test, feature = "std", feature = "encode"))]
+#[cfg(all(test, feature = "std", feature = "encode", feature = "v3"))]
 pub(crate) fn without_hint<T>(f: impl FnOnce() -> T) -> T {
     with_unit_table(UnitTableForm::None, f)
 }
 
 /// Tests: runs `f` with this thread writing the unit table as `form`.
-#[cfg(all(test, feature = "std", feature = "encode"))]
+#[cfg(all(test, feature = "std", feature = "encode", feature = "v3"))]
 pub(crate) fn with_unit_table<T>(form: UnitTableForm, f: impl FnOnce() -> T) -> T {
     let old = UNIT_TABLE.with(|c| c.replace(form));
     let r = f();
@@ -2009,7 +2733,7 @@ pub(crate) fn with_unit_table<T>(form: UnitTableForm, f: impl FnOnce() -> T) -> 
 
 /// This thread's unit table form: the hint, unless a test or the lab chose
 /// another.
-#[cfg(feature = "encode")]
+#[cfg(all(feature = "encode", feature = "v3"))]
 pub(crate) fn unit_table_form() -> UnitTableForm {
     #[cfg(any(
         all(all(test, feature = "encode"), feature = "std"),
@@ -2025,7 +2749,7 @@ pub(crate) fn unit_table_form() -> UnitTableForm {
 /// units (`units`), or head record 12 (check tail, a reservation that
 /// starts as check tail and [`crate::container::finish_unit_table`] fills,
 /// or an empty one).
-#[cfg(feature = "encode")]
+#[cfg(all(feature = "encode", feature = "v3"))]
 pub(crate) fn put_unit_table(records: &mut Vec<u8>, units: usize, spans: &[u64]) {
     use crate::parse::records::{H_UNIT_RESERVE, RESERVE_TAIL};
     match unit_table_form() {
@@ -2052,6 +2776,7 @@ pub(crate) fn put_unit_table(records: &mut Vec<u8>, units: usize, spans: &[u64])
 
 /// Length of an open `DATA` payload (it delimits itself) in a file whose
 /// header declares the features `d`.
+#[cfg(feature = "v3")]
 pub(crate) fn payload_len(
     h: &crate::Header,
     d: crate::parse::header::Features,
@@ -2061,6 +2786,7 @@ pub(crate) fn payload_len(
 }
 
 /// [`payload_len`] under an admission policy.
+#[cfg(feature = "v3")]
 pub(crate) fn payload_len_checked(
     h: &crate::Header,
     d: crate::parse::header::Features,
@@ -2096,6 +2822,7 @@ pub(crate) fn payload_len_checked(
 /// first unit record: what the DATA locator's `prefix` counts, SPEC 1.0)
 /// when the head carries the unit table hint or a unit table reservation
 /// (head records 10 and 12, SPEC 2.7), else `None`.
+#[cfg(feature = "v3")]
 pub(crate) fn head_end_with_hint(
     h: &crate::Header,
     d: crate::parse::header::Features,
@@ -2148,22 +2875,32 @@ pub(crate) fn parse_header_lossy_checked<'a>(
     Error,
 > {
     // Inspection can report the metadata of files requiring a wider decoder.
-    let version = crate::parse::header::header_version(data)?;
-    let f = if !cfg!(feature = "v3") || version == 4 {
-        crate::v4::admitted::parse_structure(
-            data,
-            admission,
-            verify != crate::checksum::Verify::Off,
-        )?
-    } else {
-        parse_container(data, admission, verify)?
+    #[cfg(feature = "v3")]
+    let f = {
+        let version = crate::parse::header::header_version(data)?;
+        if version == 4 {
+            crate::v4::admitted::parse_structure(
+                data,
+                admission,
+                verify != crate::checksum::Verify::Off,
+            )?
+        } else {
+            parse_container(data, admission, verify)?
+        }
     };
+    #[cfg(not(feature = "v3"))]
+    let f = crate::v4::admitted::parse_structure(
+        data,
+        admission,
+        verify != crate::checksum::Verify::Off,
+    )?;
     let meta = f.metadata()?;
     Ok((f.header.info, meta, f.data, f.declared))
 }
 
 /// The container of a whole file to decode: [`parse_container`] after
 /// [`crate::parse::header::check_decodable`] on its header.
+#[cfg(feature = "v3")]
 pub(crate) fn parse_file<'a>(
     data: &'a [u8],
     admission: &impl crate::parse::limits::Admission,
@@ -2181,6 +2918,7 @@ pub(crate) fn parse_file<'a>(
 
 /// The container of a whole file, checked for a `DATA` coding that matches
 /// the header; `verify` as in [`crate::container::parse_checked`].
+#[cfg(feature = "v3")]
 fn parse_container<'a>(
     data: &'a [u8],
     admission: &impl crate::parse::limits::Admission,
@@ -2195,19 +2933,27 @@ fn parse_container<'a>(
 /// The file header (no metadata copies). Reads a prefix and checks no file
 /// checksum.
 pub fn header(data: &[u8]) -> Result<crate::Header, Error> {
-    Ok(crate::container::parse_checked(
-        data,
-        true,
-        &payload_len,
-        &crate::parse::limits::Unrestricted,
-        crate::checksum::Verify::Off,
-    )?
-    .header)
+    #[cfg(feature = "v3")]
+    {
+        Ok(crate::container::parse_checked(
+            data,
+            true,
+            &payload_len,
+            &crate::parse::limits::Unrestricted,
+            crate::checksum::Verify::Off,
+        )?
+        .header)
+    }
+    #[cfg(not(feature = "v3"))]
+    {
+        Ok(crate::container::parse_v4_prefix(data, crate::checksum::Verify::Off)?.header)
+    }
 }
 
 impl Parsed<'_> {
     /// Move the owned head after the caller has retained its record spans.
     /// Borrowed unit records are intentionally discarded.
+    #[cfg(feature = "v3")]
     pub(crate) fn without_records(self) -> Parsed<'static> {
         Parsed {
             quick: self.quick,
@@ -2278,7 +3024,7 @@ impl Parsed<'_> {
 
 /// Header and lossless payload of a file (lab tools and tests; decoders split
 /// the body once with [`split_body`]).
-#[cfg(any(all(test, feature = "encode"), feature = "lab"))]
+#[cfg(all(feature = "v3", any(all(test, feature = "encode"), feature = "lab")))]
 pub(crate) fn parse(data: &[u8]) -> Result<Parsed<'_>, Error> {
     let f = parse_file(
         data,
@@ -2288,6 +3034,7 @@ pub(crate) fn parse(data: &[u8]) -> Result<Parsed<'_>, Error> {
     parse_complete_body(f.header.info, f.header.version, f.declared, f.data)
 }
 
+#[cfg(feature = "v3")]
 fn parse_complete_body(
     info: ImageInfo,
     version: u8,
@@ -2297,6 +3044,7 @@ fn parse_complete_body(
     parse_complete_body_checked(info, version, d, body, &crate::parse::limits::Unrestricted)
 }
 
+#[cfg(feature = "v3")]
 pub(crate) fn parse_complete_body_checked<'a>(
     info: ImageInfo,
     version: u8,
@@ -2311,6 +3059,7 @@ pub(crate) fn parse_complete_body_checked<'a>(
     Ok(parsed)
 }
 
+#[cfg(feature = "v3")]
 fn parse_body_checked<'a>(
     info: ImageInfo,
     version: u8,
@@ -2361,16 +3110,24 @@ pub(crate) fn parse_head_checked(
     admission: &dyn crate::parse::limits::Admission,
     d: crate::parse::header::Features,
 ) -> Result<Parsed<'static>, Error> {
-    crate::parse::payload::ready(parse_head_inner(
-        info,
-        &mut crate::parse::payload::ReadyInput(r),
-        admission,
-        None,
-        d,
-        false,
-    ))
+    #[cfg(feature = "v3")]
+    {
+        crate::parse::payload::ready(parse_head_inner(
+            info,
+            &mut crate::parse::payload::ReadyInput(r),
+            admission,
+            None,
+            d,
+            false,
+        ))
+    }
+    #[cfg(not(feature = "v3"))]
+    {
+        parse_head_inner_sync(info, r, admission, None, d, false)
+    }
 }
 
+#[cfg(feature = "v3")]
 pub(crate) async fn parse_head_async(
     info: ImageInfo,
     r: &mut impl crate::parse::payload::AsyncHeadInput,
@@ -2398,18 +3155,509 @@ pub(crate) fn parse_head_nested(
         .without(Feature::FloatShift)
         .without(Feature::ValueTables)
         .without(Feature::AdaptiveColor);
-    crate::parse::payload::ready(parse_head_inner(
-        info,
-        &mut crate::parse::payload::ReadyInput(r),
-        admission,
-        bank,
-        d,
-        true,
-    ))
+    #[cfg(feature = "v3")]
+    {
+        crate::parse::payload::ready(parse_head_inner(
+            info,
+            &mut crate::parse::payload::ReadyInput(r),
+            admission,
+            bank,
+            d,
+            true,
+        ))
+    }
+    #[cfg(not(feature = "v3"))]
+    {
+        parse_head_inner_sync(info, r, admission, bank, d, true)
+    }
+}
+
+macro_rules! head_io {
+    (sync, $e:expr) => {
+        $e?
+    };
+    (async, $e:expr) => {
+        $e.await?
+    };
+}
+
+macro_rules! head_model_bytes {
+    (sync, $r:expr, $mlen:expr) => {
+        $r.bytes($mlen)?
+    };
+    (async, $r:expr, $mlen:expr) => {
+        crate::trace::tfba!("entropy models (bit-packed)", $r, $mlen)
+    };
+}
+
+macro_rules! head_value_table {
+    (sync, $r:expr, $count:expr, $depth:expr, $admission:expr, $info:expr, $cc:expr) => {
+        read_value_table_sync($r, $count, $depth, $admission, $info, $cc)?
+    };
+    (async, $r:expr, $count:expr, $depth:expr, $admission:expr, $info:expr, $cc:expr) => {
+        alloc::boxed::Box::pin(read_value_table($r, $count, $depth, $admission, $info, $cc)).await?
+    };
+}
+
+macro_rules! parse_head_body {
+    ($mode:ident, $info:expr, $r:expr, $admission:expr, $bank:expr, $declared:expr, $nested:expr) => {{
+        use crate::parse::header::Feature;
+        #[cfg(all(feature = "lab", feature = "std"))]
+        use crate::trace::describe as d;
+        use crate::trace::{tf, tfd};
+        let info = $info;
+        let r = $r;
+        let admission = $admission;
+        let bank = $bank;
+        let declared = $declared;
+        let nested = $nested;
+        admission.model()?;
+        #[cfg(feature = "v3")]
+        let head_start = r.pos();
+        let present = tfd!("head fields", r, head_io!($mode, r.varint()), |v: &u64| {
+            d::lossless_present(*v)
+        });
+        // A field this decoder does not know has no known length.
+        let known = H_PALETTE
+            | H_RECORDS
+            | H_QUICK
+            | H_QUICK_BITS
+            | if cfg!(feature = "lab") { H_LAB_BANK } else { 0 };
+        if present & !known != 0 {
+            return Err(Error::Unsupported("unknown lossless head field"));
+        }
+        let quick = present & H_QUICK != 0;
+        let quick_bits = present & H_QUICK_BITS != 0;
+        if quick_bits && !quick {
+            return Err(Error::Corrupt("quick bit smarts without quick pixels"));
+        }
+        if quick_bits && !declared.allows(Feature::QuickBitSmarts) {
+            return Err(Error::Corrupt("quick bit smarts without feature"));
+        }
+        if quick && !declared.allows(Feature::QuickPixels) {
+            return Err(Error::Corrupt(
+                "quick pixels without the feature quick_pixels",
+            ));
+        }
+        if quick && (present & (H_PALETTE | H_LAB_BANK) != 0 || bank.is_some()) {
+            return Err(Error::Corrupt("quick pixels with palette or seed bank"));
+        }
+        let has_pal = present & H_PALETTE != 0;
+        // Lab: the experimental standalone-seeds format names its bank (a
+        // nested head takes it from the lossy envelope instead).
+        #[cfg(feature = "lab")]
+        let bank = if present & H_LAB_BANK != 0 {
+            if bank.is_some() {
+                return Err(Error::Corrupt("seed bank named twice"));
+            }
+            let id = tf!("seed bank (lab)", r, head_io!($mode, r.varint()));
+            Some(crate::seeds::bank(id).ok_or(Error::Unsupported("unknown seed bank"))?)
+        } else {
+            bank
+        };
+        let lanes = tfd!("lanes", r, head_io!($mode, r.u8()), |v: &u8| {
+            alloc::format!(
+                "{v} interleaved rANS lanes: each group splits into {v} column bands decoded in lockstep"
+            )
+        }) as usize;
+        if !(1..=NL).contains(&lanes) || (quick && lanes != 1) {
+            return Err(Error::Corrupt("bad lane count"));
+        }
+        let hs = tfd!("stripe height", r, head_io!($mode, r.var_usize()), |v: &usize| {
+            alloc::format!("{v} pixel rows per stripe (stripes decode independently)")
+        });
+        if hs == 0 {
+            return Err(Error::Corrupt("bad stripe height"));
+        }
+        let gcols = tfd!("column group width", r, head_io!($mode, r.varint()), |v: &u64| {
+            if *v == 0 {
+                "0 = none: one group spans the width".into()
+            } else {
+                alloc::format!("{v} pixels per column group")
+            }
+        });
+        if gcols >= info.width as u64 {
+            return Err(Error::Corrupt("bad column group width"));
+        }
+        let gcols = gcols as usize;
+        let nch = info.channels.count();
+        // Coded channels: the container channels, or for 64-bit samples their
+        // hi words, then their lo words (SPEC 2.1), each `depth` bits wide.
+        let words = info.sample.words();
+        let depth = info.sample.word_depth();
+        let extended = info.sample.bytes() >= 4;
+        // Wide nested DC models need the same capability as wide public samples.
+        // Narrow nested codec planes keep their existing sample admission.
+        if (!nested || extended) && admission.decodes() {
+            info.sample.check_decode_support()?;
+        }
+        let mut maps = Vec::with_capacity(nch * words);
+        // Value tables by coded channel; allocated only when a map has one.
+        let mut tables: Vec<Vec<u32>> = Vec::new();
+        for cc in 0..nch * words {
+            if quick {
+                maps.push(ChannelMap::identity(depth));
+                continue;
+            }
+            let (c, word) = (cc % nch, cc / nch);
+            let mode = MapMode::from_u8(tfd!(
+                "channel map mode",
+                r,
+                head_io!($mode, r.u8()),
+                |v: &u8| { alloc::format!("{}: {v} = {}", coded_label(&info, cc), d::map_mode(*v)) }
+            ))
+            .ok_or(Error::Corrupt("bad map mode"))?;
+            if mode == MapMode::FloatShift && !declared.allows(Feature::FloatShift) {
+                return Err(Error::Corrupt("float map without the feature float_shift"));
+            }
+            if mode == MapMode::Offset && !declared.allows(Feature::OffsetMap) {
+                return Err(Error::Corrupt("offset map without the feature offset_map"));
+            }
+            if mode == MapMode::Table && !declared.allows(Feature::ValueTables) {
+                return Err(Error::Corrupt(
+                    "value table without the feature value_tables",
+                ));
+            }
+            let bits = tfd!("channel map bits", r, head_io!($mode, r.u8()), |v: &u8| {
+                alloc::format!(
+                    "{}: {v} significant bits in a {depth}-bit container",
+                    coded_label(&info, cc)
+                )
+            });
+            let value = if extended {
+                tf!("channel map value", r, head_io!($mode, r.u32()))
+            } else {
+                tf!("channel map value", r, head_io!($mode, r.u16())) as u32
+            };
+            let is_alpha = info.channels.has_alpha() && c == nch - 1;
+            let ok = bits as u32 <= depth
+                && match mode {
+                    MapMode::Lsb => true,
+                    // Alpha, and the lo word of any 64-bit channel.
+                    MapMode::Const => is_alpha || word == 1,
+                    MapMode::Shift => bits > 0,
+                    MapMode::Replicate | MapMode::Scale => bits > 0 && (!extended || bits <= 16),
+                    MapMode::F16InF32 => info.sample == SampleType::F32 && bits == 16,
+                    MapMode::UnormF32 => info.sample == SampleType::F32 && (1..=16).contains(&bits),
+                    MapMode::Offset => extended,
+                    MapMode::FloatShift => {
+                        matches!(info.sample, SampleType::F16 | SampleType::F32)
+                            && bits >= 1
+                            && (bits as u32) < depth
+                    }
+                    // `value` is the entry count minus one; `bits` indexes them.
+                    MapMode::Table => {
+                        let count = value as u64 + 1;
+                        count <= crate::mapping::MAX_TABLE as u64
+                            && count <= 1u64 << depth
+                            && bits == crate::mapping::table_bits(count as usize)
+                    }
+                };
+            if !ok {
+                return Err(Error::Corrupt("bad channel map"));
+            }
+            if mode == MapMode::Table {
+                // Boxed in async mode: the head parser's own state does not grow by the
+                // table reader's.
+                let table = head_value_table!(
+                    $mode,
+                    r,
+                    value as usize + 1,
+                    depth,
+                    admission,
+                    &info,
+                    cc
+                );
+                tables.resize_with(cc, Vec::new);
+                tables.push(table);
+            }
+            maps.push(ChannelMap { mode, bits, value });
+        }
+        if !tables.is_empty() {
+            tables.resize_with(nch * words, Vec::new);
+        }
+        // The near-lossless bounds come in a head record after the models; they
+        // change neither the slots' bits nor what admission charges.
+        let mut layout = Layout::new(info.channels, maps);
+        if !tables.is_empty() {
+            layout = layout.with_tables(tables);
+        }
+        let ns = layout.slot_channel.len();
+        if quick {
+            admission.quick(&info, hs, gcols, quick_bits)?;
+        } else {
+            admission.lossless(&info, &layout, lanes, hs, gcols, has_pal)?;
+        }
+        let mlen = if quick {
+            0
+        } else {
+            tf!("model bytes", r, head_io!($mode, r.var_usize()))
+        };
+        let mb = head_model_bytes!($mode, r, mlen);
+        let mut br = BitReader::new(mb);
+        let mut models = Vec::with_capacity(ns);
+        for s in 0..if quick { 0 } else { ns } {
+            admission.check()?;
+            let md = Model::read(&mut br, layout.slot_bits[s], bank)?;
+            if md.cross && !(s >= 1 && s < layout.color_slots) {
+                return Err(Error::Corrupt("bad cross flag"));
+            }
+            models.push(md.dec_model());
+        }
+        let pal = if has_pal {
+            let md = Model::read(&mut br, 8, bank)?;
+            if md.cross {
+                return Err(Error::Corrupt("bad cross flag"));
+            }
+            let layout = pal_layout();
+            let om = OutMap::new(
+                &ImageInfo::new(
+                    info.width,
+                    info.height,
+                    crate::Channels::Gray,
+                    SampleType::U8,
+                ),
+                &layout,
+            );
+            Some(Pal {
+                model: md.dec_model(),
+                layout,
+                om,
+            })
+        } else {
+            None
+        };
+        if br.overrun() {
+            return Err(Error::Corrupt("truncated models"));
+        }
+        // Head records (SPEC 2): the unit table hint (one entry per unit, its
+        // count known from the geometry before the record is decoded) and the
+        // near-lossless bounds.
+        #[cfg(feature = "v3")]
+        let units = {
+            let groups = if gcols == 0 {
+                1
+            } else {
+                (info.width as usize).div_ceil(gcols)
+            };
+            (info.height as usize).div_ceil(hs).checked_mul(groups)
+        };
+        #[cfg(feature = "v3")]
+        let mut hint = None;
+        #[cfg(feature = "v3")]
+        let mut reserve = None;
+        #[cfg(feature = "v3")]
+        let mut unit_ordinals = false;
+        #[cfg(feature = "near-lossless")]
+        let mut near = None;
+        let mut bilevel = None;
+        let mut template = None;
+        #[cfg(feature = "v3")]
+        let mut head_records_span = None;
+        if present & H_RECORDS != 0 {
+            #[cfg(feature = "v3")]
+            let records_start =
+                usize::try_from(r.pos() - head_start).map_err(|_| Error::TooLarge)?;
+            let n = tf!("head record bytes", r, head_io!($mode, r.var_usize()));
+            #[cfg(feature = "v3")]
+            let list_at = r.pos();
+            #[cfg(feature = "v3")]
+            {
+                let list_end = usize::try_from(r.pos() - head_start)
+                    .map_err(|_| Error::TooLarge)?
+                    .checked_add(n)
+                    .ok_or(Error::TooLarge)?;
+                head_records_span = Some(records_start..list_end);
+            }
+            let list = head_io!($mode, r.bytes(n));
+            #[cfg(all(feature = "lab", feature = "std"))]
+            crate::trace::head_records(list, false);
+            crate::parse::records::head_records_at(list, |id, rec, _at| match id {
+                H_UNIT_TABLE | H_UNIT_RESERVE if nested => {
+                    Err(Error::Corrupt("unit table in a nested image head"))
+                }
+                #[cfg(feature = "v3")]
+                H_UNIT_TABLE => {
+                    let n = units.ok_or(Error::Corrupt("unit table length"))?;
+                    hint = Some(crate::parse::records::hint_entries(rec, n)?);
+                    Ok(())
+                }
+                #[cfg(feature = "v3")]
+                H_UNIT_RESERVE => {
+                    if hint.is_some() {
+                        return Err(Error::Corrupt("unit table twice"));
+                    }
+                    let n = units.ok_or(Error::Corrupt("unit table length"))?;
+                    let (state, filled) = crate::parse::records::reserve_entries(rec, n)?;
+                    hint = filled;
+                    reserve = Some(crate::parse::records::Reserve {
+                        state,
+                        at: list_at + _at as u64,
+                        len: rec.len(),
+                    });
+                    Ok(())
+                }
+                #[cfg(not(feature = "v3"))]
+                H_UNIT_TABLE | H_UNIT_RESERVE => {
+                    Err(Error::Corrupt("legacy numeric index record in V4 setup"))
+                }
+                H_NEAR => {
+                    if !declared.allows(Feature::NearLossless) {
+                        return Err(Error::Corrupt(
+                            "near-lossless payload without the feature near_lossless",
+                        ));
+                    }
+                    #[cfg(feature = "near-lossless")]
+                    {
+                        near = Some(near_bounds(&info, &layout, rec)?);
+                        Ok(())
+                    }
+                    #[cfg(not(feature = "near-lossless"))]
+                    Err(Error::Unsupported("feature near_lossless"))
+                }
+                crate::bilevel::RECORD => {
+                    if !declared.allows(Feature::Bilevel) {
+                        return Err(Error::Corrupt("bilevel table without the feature bilevel"));
+                    }
+                    if nested {
+                        return Err(Error::Corrupt("bilevel table in a nested image head"));
+                    }
+                    bilevel = Some(alloc::boxed::Box::new(crate::bilevel::Table::read(rec)?));
+                    Ok(())
+                }
+                crate::template::RECORD => {
+                    if !declared.allows(Feature::TemplatePalettes) {
+                        return Err(Error::Corrupt(
+                            "template tables without the feature template_palettes",
+                        ));
+                    }
+                    if nested {
+                        return Err(Error::Corrupt("template tables in a nested image head"));
+                    }
+                    if quick {
+                        return Err(Error::Corrupt(
+                            "quick pixels with transformed sample coding",
+                        ));
+                    }
+                    admission.template(&info, &layout, lanes, hs, gcols, has_pal)?;
+                    template = Some(crate::template::Table::read(rec, &layout.slot_bits)?);
+                    Ok(())
+                }
+                H_UNIT_ORDINALS => {
+                    if !declared.allows(Feature::UnitOrdinals) {
+                        return Err(Error::Corrupt(
+                            "unit ordinals without the feature unit_ordinals",
+                        ));
+                    }
+                    if nested {
+                        return Err(Error::Corrupt("unit ordinals in a nested image head"));
+                    }
+                    if !rec.is_empty() {
+                        return Err(Error::Corrupt("unit ordinals record length"));
+                    }
+                    #[cfg(feature = "v3")]
+                    {
+                        unit_ordinals = true;
+                        Ok(())
+                    }
+                    #[cfg(not(feature = "v3"))]
+                    Err(Error::Corrupt("legacy numeric index record in V4 setup"))
+                }
+                _ if id & 1 == 0 => Ok(()),
+                _ => Err(Error::Unsupported("unknown lossless head record")),
+            })?;
+        }
+        if quick && bilevel.is_some() {
+            return Err(Error::Corrupt(
+                "quick pixels with transformed sample coding",
+            ));
+        }
+        #[cfg(feature = "near-lossless")]
+        if let Some(near) = near {
+            if quick {
+                return Err(Error::Corrupt(
+                    "quick pixels with transformed sample coding",
+                ));
+            }
+            layout = layout.with_near(&near);
+        }
+        let w = info.width as usize;
+        let lw = w.div_ceil(lanes);
+        #[cfg(all(feature = "lab", feature = "std"))]
+        if crate::trace::on() {
+            let slots: alloc::vec::Vec<alloc::string::String> = layout
+                .slot_channel
+                .iter()
+                .zip(&layout.slot_bits)
+                .map(|(&c, b)| alloc::format!("{} {b}-bit", coded_label(&info, c)))
+                .collect();
+            crate::trace::note(
+                "coded slots",
+                alloc::format!(
+                    "{} (slot order G, R, B, then A{}; residuals are coded per slot at the channel's \
+                     significant bits, then expanded to the {:?} container by the channel maps)",
+                    slots.join(", "),
+                    if info.sample.words() == 2 {
+                        ", hi words then lo words"
+                    } else {
+                        ""
+                    },
+                    info.sample
+                ),
+            );
+            crate::trace::note(
+                "color decorrelation",
+                alloc::string::String::from(if layout.decor_ok {
+                    "allowed: each stripe picks a reversible integer mode (R - G, B - G etc.), no YCoCg-R"
+                } else {
+                    "not allowed (color slots differ in depth, or gray)"
+                }),
+            );
+        }
+        #[cfg(all(feature = "lab", feature = "std"))]
+        let slot_names = layout
+            .slot_channel
+            .iter()
+            .map(|&c| coded_label(&info, c))
+            .collect();
+        Ok(Parsed {
+            #[cfg(feature = "v3")]
+            unit_rectangles: None,
+            quick,
+            quick_bits,
+            info,
+            layout,
+            lw,
+            hs,
+            lanes,
+            gcols,
+            #[cfg(feature = "v3")]
+            hint,
+            #[cfg(feature = "v3")]
+            reserve,
+            #[cfg(feature = "v3")]
+            unit_ordinals,
+            inter: false,
+            adaptive_color_allowed: declared.allows(Feature::AdaptiveColor),
+            models,
+            #[cfg(all(feature = "lab", feature = "std"))]
+            slot_names,
+            pal,
+            bilevel,
+            template,
+            #[cfg(feature = "v3")]
+            stripes: Vec::new(),
+            #[cfg(feature = "v3")]
+            head_records_span,
+            #[cfg(not(feature = "v3"))]
+            _lifetime: core::marker::PhantomData,
+        })
+    }};
 }
 
 /// The lossless head parser under the declared features `declared`;
 /// `nested`: the head of a lossy payload's nested image.
+#[cfg(feature = "v3")]
 async fn parse_head_inner<A: crate::parse::limits::Admission + ?Sized>(
     info: ImageInfo,
     r: &mut impl crate::parse::payload::AsyncHeadInput,
@@ -2418,417 +3666,20 @@ async fn parse_head_inner<A: crate::parse::limits::Admission + ?Sized>(
     declared: crate::parse::header::Features,
     nested: bool,
 ) -> Result<Parsed<'static>, Error> {
-    use crate::parse::header::Feature;
-    #[cfg(all(feature = "lab", feature = "std"))]
-    use crate::trace::describe as d;
-    use crate::trace::{tf, tfd};
-    admission.model()?;
-    let head_start = r.pos();
-    let present = tfd!("head fields", r, r.varint().await?, |v: &u64| {
-        d::lossless_present(*v)
-    });
-    // A field this decoder does not know has no known length.
-    let known = H_PALETTE
-        | H_RECORDS
-        | H_QUICK
-        | H_QUICK_BITS
-        | if cfg!(feature = "lab") { H_LAB_BANK } else { 0 };
-    if present & !known != 0 {
-        return Err(Error::Unsupported("unknown lossless head field"));
-    }
-    let quick = present & H_QUICK != 0;
-    let quick_bits = present & H_QUICK_BITS != 0;
-    if quick_bits && !quick {
-        return Err(Error::Corrupt("quick bit smarts without quick pixels"));
-    }
-    if quick_bits && !declared.allows(Feature::QuickBitSmarts) {
-        return Err(Error::Corrupt("quick bit smarts without feature"));
-    }
-    if quick && !declared.allows(Feature::QuickPixels) {
-        return Err(Error::Corrupt(
-            "quick pixels without the feature quick_pixels",
-        ));
-    }
-    if quick && (present & (H_PALETTE | H_LAB_BANK) != 0 || bank.is_some()) {
-        return Err(Error::Corrupt("quick pixels with palette or seed bank"));
-    }
-    let has_pal = present & H_PALETTE != 0;
-    // Lab: the experimental standalone-seeds format names its bank (a
-    // nested head takes it from the lossy envelope instead).
-    #[cfg(feature = "lab")]
-    let bank = if present & H_LAB_BANK != 0 {
-        if bank.is_some() {
-            return Err(Error::Corrupt("seed bank named twice"));
-        }
-        let id = tf!("seed bank (lab)", r, r.varint().await?);
-        Some(crate::seeds::bank(id).ok_or(Error::Unsupported("unknown seed bank"))?)
-    } else {
-        bank
-    };
-    let lanes = tfd!("lanes", r, r.u8().await?, |v: &u8| {
-        alloc::format!(
-            "{v} interleaved rANS lanes: each group splits into {v} column bands decoded in lockstep"
-        )
-    }) as usize;
-    if !(1..=NL).contains(&lanes) || (quick && lanes != 1) {
-        return Err(Error::Corrupt("bad lane count"));
-    }
-    let hs = tfd!("stripe height", r, r.var_usize().await?, |v: &usize| {
-        alloc::format!("{v} pixel rows per stripe (stripes decode independently)")
-    });
-    if hs == 0 {
-        return Err(Error::Corrupt("bad stripe height"));
-    }
-    let gcols = tfd!("column group width", r, r.varint().await?, |v: &u64| {
-        if *v == 0 {
-            "0 = none: one group spans the width".into()
-        } else {
-            alloc::format!("{v} pixels per column group")
-        }
-    });
-    if gcols >= info.width as u64 {
-        return Err(Error::Corrupt("bad column group width"));
-    }
-    let gcols = gcols as usize;
-    let nch = info.channels.count();
-    // Coded channels: the container channels, or for 64-bit samples their
-    // hi words, then their lo words (SPEC 2.1), each `depth` bits wide.
-    let words = info.sample.words();
-    let depth = info.sample.word_depth();
-    let extended = info.sample.bytes() >= 4;
-    // Wide nested DC models need the same capability as wide public samples.
-    // Narrow nested codec planes keep their existing sample admission.
-    if (!nested || extended) && admission.decodes() {
-        info.sample.check_decode_support()?;
-    }
-    let mut maps = Vec::with_capacity(nch * words);
-    // Value tables by coded channel; allocated only when a map has one.
-    let mut tables: Vec<Vec<u32>> = Vec::new();
-    for cc in 0..nch * words {
-        if quick {
-            maps.push(ChannelMap::identity(depth));
-            continue;
-        }
-        let (c, word) = (cc % nch, cc / nch);
-        let mode = MapMode::from_u8(tfd!("channel map mode", r, r.u8().await?, |v: &u8| {
-            alloc::format!("{}: {v} = {}", coded_label(&info, cc), d::map_mode(*v))
-        }))
-        .ok_or(Error::Corrupt("bad map mode"))?;
-        if mode == MapMode::FloatShift && !declared.allows(Feature::FloatShift) {
-            return Err(Error::Corrupt("float map without the feature float_shift"));
-        }
-        if mode == MapMode::Offset && !declared.allows(Feature::OffsetMap) {
-            return Err(Error::Corrupt("offset map without the feature offset_map"));
-        }
-        if mode == MapMode::Table && !declared.allows(Feature::ValueTables) {
-            return Err(Error::Corrupt(
-                "value table without the feature value_tables",
-            ));
-        }
-        let bits = tfd!("channel map bits", r, r.u8().await?, |v: &u8| {
-            alloc::format!(
-                "{}: {v} significant bits in a {depth}-bit container",
-                coded_label(&info, cc)
-            )
-        });
-        let value = if extended {
-            tf!("channel map value", r, r.u32().await?)
-        } else {
-            tf!("channel map value", r, r.u16().await?) as u32
-        };
-        let is_alpha = info.channels.has_alpha() && c == nch - 1;
-        let ok = bits as u32 <= depth
-            && match mode {
-                MapMode::Lsb => true,
-                // Alpha, and the lo word of any 64-bit channel.
-                MapMode::Const => is_alpha || word == 1,
-                MapMode::Shift => bits > 0,
-                MapMode::Replicate | MapMode::Scale => bits > 0 && (!extended || bits <= 16),
-                MapMode::F16InF32 => info.sample == SampleType::F32 && bits == 16,
-                MapMode::UnormF32 => info.sample == SampleType::F32 && (1..=16).contains(&bits),
-                MapMode::Offset => extended,
-                MapMode::FloatShift => {
-                    matches!(info.sample, SampleType::F16 | SampleType::F32)
-                        && bits >= 1
-                        && (bits as u32) < depth
-                }
-                // `value` is the entry count minus one; `bits` indexes them.
-                MapMode::Table => {
-                    let count = value as u64 + 1;
-                    count <= crate::mapping::MAX_TABLE as u64
-                        && count <= 1u64 << depth
-                        && bits == crate::mapping::table_bits(count as usize)
-                }
-            };
-        if !ok {
-            return Err(Error::Corrupt("bad channel map"));
-        }
-        if mode == MapMode::Table {
-            // Boxed: the head parser's own state does not grow by the
-            // table reader's.
-            let table = alloc::boxed::Box::pin(read_value_table(
-                r,
-                value as usize + 1,
-                depth,
-                admission,
-                &info,
-                cc,
-            ))
-            .await?;
-            tables.resize_with(cc, Vec::new);
-            tables.push(table);
-        }
-        maps.push(ChannelMap { mode, bits, value });
-    }
-    if !tables.is_empty() {
-        tables.resize_with(nch * words, Vec::new);
-    }
-    // The near-lossless bounds come in a head record after the models; they
-    // change neither the slots' bits nor what admission charges.
-    let mut layout = Layout::new(info.channels, maps);
-    if !tables.is_empty() {
-        layout = layout.with_tables(tables);
-    }
-    let ns = layout.slot_channel.len();
-    if quick {
-        admission.quick(&info, hs, gcols, quick_bits)?;
-    } else {
-        admission.lossless(&info, &layout, lanes, hs, gcols, has_pal)?;
-    }
-    let mlen = if quick {
-        0
-    } else {
-        tf!("model bytes", r, r.var_usize().await?)
-    };
-    let mb = crate::trace::tfba!("entropy models (bit-packed)", r, mlen);
-    let mut br = BitReader::new(mb);
-    let mut models = Vec::with_capacity(ns);
-    for s in 0..if quick { 0 } else { ns } {
-        admission.check()?;
-        let md = Model::read(&mut br, layout.slot_bits[s], bank)?;
-        if md.cross && !(s >= 1 && s < layout.color_slots) {
-            return Err(Error::Corrupt("bad cross flag"));
-        }
-        models.push(md.dec_model());
-    }
-    let pal = if has_pal {
-        let md = Model::read(&mut br, 8, bank)?;
-        if md.cross {
-            return Err(Error::Corrupt("bad cross flag"));
-        }
-        let layout = pal_layout();
-        let om = OutMap::new(
-            &ImageInfo::new(
-                info.width,
-                info.height,
-                crate::Channels::Gray,
-                SampleType::U8,
-            ),
-            &layout,
-        );
-        Some(Pal {
-            model: md.dec_model(),
-            layout,
-            om,
-        })
-    } else {
-        None
-    };
-    if br.overrun() {
-        return Err(Error::Corrupt("truncated models"));
-    }
-    // Head records (SPEC 2): the unit table hint (one entry per unit, its
-    // count known from the geometry before the record is decoded) and the
-    // near-lossless bounds.
-    let units = {
-        let groups = if gcols == 0 {
-            1
-        } else {
-            (info.width as usize).div_ceil(gcols)
-        };
-        (info.height as usize).div_ceil(hs).checked_mul(groups)
-    };
-    let mut hint = None;
-    let mut reserve = None;
-    let mut unit_ordinals = false;
-    #[cfg(feature = "near-lossless")]
-    let mut near = None;
-    let mut bilevel = None;
-    let mut template = None;
-    let mut head_records_span = None;
-    if present & H_RECORDS != 0 {
-        let records_start = usize::try_from(r.pos() - head_start).map_err(|_| Error::TooLarge)?;
-        let n = tf!("head record bytes", r, r.var_usize().await?);
-        let list_at = r.pos();
-        let list_end = usize::try_from(r.pos() - head_start)
-            .map_err(|_| Error::TooLarge)?
-            .checked_add(n)
-            .ok_or(Error::TooLarge)?;
-        head_records_span = Some(records_start..list_end);
-        let list = r.bytes(n).await?;
-        #[cfg(all(feature = "lab", feature = "std"))]
-        crate::trace::head_records(list, false);
-        crate::parse::records::head_records_at(list, |id, rec, at| match id {
-            H_UNIT_TABLE | H_UNIT_RESERVE if nested => {
-                Err(Error::Corrupt("unit table in a nested image head"))
-            }
-            H_UNIT_TABLE => {
-                let n = units.ok_or(Error::Corrupt("unit table length"))?;
-                hint = Some(crate::parse::records::hint_entries(rec, n)?);
-                Ok(())
-            }
-            H_UNIT_RESERVE => {
-                if hint.is_some() {
-                    return Err(Error::Corrupt("unit table twice"));
-                }
-                let n = units.ok_or(Error::Corrupt("unit table length"))?;
-                let (state, filled) = crate::parse::records::reserve_entries(rec, n)?;
-                hint = filled;
-                reserve = Some(crate::parse::records::Reserve {
-                    state,
-                    at: list_at + at as u64,
-                    len: rec.len(),
-                });
-                Ok(())
-            }
-            H_NEAR => {
-                if !declared.allows(Feature::NearLossless) {
-                    return Err(Error::Corrupt(
-                        "near-lossless payload without the feature near_lossless",
-                    ));
-                }
-                #[cfg(feature = "near-lossless")]
-                {
-                    near = Some(near_bounds(&info, &layout, rec)?);
-                    Ok(())
-                }
-                #[cfg(not(feature = "near-lossless"))]
-                Err(Error::Unsupported("feature near_lossless"))
-            }
-            crate::bilevel::RECORD => {
-                if !declared.allows(Feature::Bilevel) {
-                    return Err(Error::Corrupt("bilevel table without the feature bilevel"));
-                }
-                if nested {
-                    return Err(Error::Corrupt("bilevel table in a nested image head"));
-                }
-                bilevel = Some(alloc::boxed::Box::new(crate::bilevel::Table::read(rec)?));
-                Ok(())
-            }
-            crate::template::RECORD => {
-                if !declared.allows(Feature::TemplatePalettes) {
-                    return Err(Error::Corrupt(
-                        "template tables without the feature template_palettes",
-                    ));
-                }
-                if nested {
-                    return Err(Error::Corrupt("template tables in a nested image head"));
-                }
-                if quick {
-                    return Err(Error::Corrupt(
-                        "quick pixels with transformed sample coding",
-                    ));
-                }
-                admission.template(&info, &layout, lanes, hs, gcols, has_pal)?;
-                template = Some(crate::template::Table::read(rec, &layout.slot_bits)?);
-                Ok(())
-            }
-            H_UNIT_ORDINALS => {
-                if !declared.allows(Feature::UnitOrdinals) {
-                    return Err(Error::Corrupt(
-                        "unit ordinals without the feature unit_ordinals",
-                    ));
-                }
-                if nested {
-                    return Err(Error::Corrupt("unit ordinals in a nested image head"));
-                }
-                if !rec.is_empty() {
-                    return Err(Error::Corrupt("unit ordinals record length"));
-                }
-                unit_ordinals = true;
-                Ok(())
-            }
-            _ if id & 1 == 0 => Ok(()),
-            _ => Err(Error::Unsupported("unknown lossless head record")),
-        })?;
-    }
-    if quick && bilevel.is_some() {
-        return Err(Error::Corrupt(
-            "quick pixels with transformed sample coding",
-        ));
-    }
-    #[cfg(feature = "near-lossless")]
-    if let Some(near) = near {
-        if quick {
-            return Err(Error::Corrupt(
-                "quick pixels with transformed sample coding",
-            ));
-        }
-        layout = layout.with_near(&near);
-    }
-    let w = info.width as usize;
-    let lw = w.div_ceil(lanes);
-    #[cfg(all(feature = "lab", feature = "std"))]
-    if crate::trace::on() {
-        let slots: alloc::vec::Vec<alloc::string::String> = layout
-            .slot_channel
-            .iter()
-            .zip(&layout.slot_bits)
-            .map(|(&c, b)| alloc::format!("{} {b}-bit", coded_label(&info, c)))
-            .collect();
-        crate::trace::note(
-            "coded slots",
-            alloc::format!(
-                "{} (slot order G, R, B, then A{}; residuals are coded per slot at the channel's \
-                 significant bits, then expanded to the {:?} container by the channel maps)",
-                slots.join(", "),
-                if info.sample.words() == 2 {
-                    ", hi words then lo words"
-                } else {
-                    ""
-                },
-                info.sample
-            ),
-        );
-        crate::trace::note(
-            "color decorrelation",
-            alloc::string::String::from(if layout.decor_ok {
-                "allowed: each stripe picks a reversible integer mode (R - G, B - G etc.), no YCoCg-R"
-            } else {
-                "not allowed (color slots differ in depth, or gray)"
-            }),
-        );
-    }
-    #[cfg(all(feature = "lab", feature = "std"))]
-    let slot_names = layout
-        .slot_channel
-        .iter()
-        .map(|&c| coded_label(&info, c))
-        .collect();
-    Ok(Parsed {
-        unit_rectangles: None,
-        quick,
-        quick_bits,
-        info,
-        layout,
-        lw,
-        hs,
-        lanes,
-        gcols,
-        hint,
-        reserve,
-        unit_ordinals,
-        inter: false,
-        adaptive_color_allowed: declared.allows(Feature::AdaptiveColor),
-        models,
-        #[cfg(all(feature = "lab", feature = "std"))]
-        slot_names,
-        pal,
-        bilevel,
-        template,
-        stripes: Vec::new(),
-        head_records_span,
-    })
+    parse_head_body!(async, info, r, admission, bank, declared, nested)
+}
+
+#[cfg(not(feature = "v3"))]
+#[inline(never)]
+fn parse_head_inner_sync(
+    info: ImageInfo,
+    r: &mut impl crate::parse::payload::HeadInput,
+    admission: &dyn crate::parse::limits::Admission,
+    bank: Option<&'static crate::seeds::Bank>,
+    declared: crate::parse::header::Features,
+    nested: bool,
+) -> Result<Parsed<'static>, Error> {
+    parse_head_body!(sync, info, r, admission, bank, declared, nested)
 }
 
 /// The near-lossless bounds record (SPEC 2, head record 19): one bound
@@ -2864,9 +3715,58 @@ fn near_bounds(info: &ImageInfo, layout: &Layout, rec: &[u8]) -> Result<Vec<u32>
     Ok(near)
 }
 
+macro_rules! read_value_table_body {
+    ($mode:ident, $r:expr, $count:expr, $depth:expr, $admission:expr, $info:expr, $cc:expr) => {{
+        let r = $r;
+        let count = $count;
+        let depth = $depth;
+        let admission = $admission;
+        let info = $info;
+        let cc = $cc;
+        admission.value_table(count)?;
+        let mut table = Vec::new();
+        table
+            .try_reserve_exact(count)
+            .map_err(|_| Error::TooLarge)?;
+        #[cfg(all(feature = "lab", feature = "std"))]
+        let start = r.mark();
+        let limit = 1u64 << depth;
+        let mut next = 0u64;
+        for i in 0..count {
+            let e = next
+                .checked_add(head_io!($mode, r.varint()))
+                .filter(|&e| e < limit)
+                .ok_or(Error::Corrupt("value table entry out of range"))?;
+            table.push(e as u32);
+            next = e + 1;
+            if i % 4096 == 4095 {
+                admission.check()?;
+            }
+        }
+        #[cfg(all(feature = "lab", feature = "std"))]
+        if crate::trace::on() {
+            crate::trace::field_addr(
+                "value table",
+                crate::trace::shown(alloc::format!(
+                    "{}: {count} ordered values {} ..= {}",
+                    coded_label(info, cc),
+                    table[0],
+                    table[count - 1]
+                )),
+                start,
+                r.mark(),
+            );
+        }
+        #[cfg(not(all(feature = "lab", feature = "std")))]
+        let _ = (info, cc);
+        Ok(table)
+    }};
+}
+
 /// A value table (map mode 9, SPEC 2.1) of `count` ascending ordered
 /// values below `2^depth`: each a varint, the distance from the smallest
 /// value it may take (0 for the first entry, its predecessor plus one after).
+#[cfg(feature = "v3")]
 async fn read_value_table<A: crate::parse::limits::Admission + ?Sized>(
     r: &mut impl crate::parse::payload::AsyncHeadInput,
     count: usize,
@@ -2875,43 +3775,19 @@ async fn read_value_table<A: crate::parse::limits::Admission + ?Sized>(
     info: &ImageInfo,
     cc: usize,
 ) -> Result<Vec<u32>, Error> {
-    admission.value_table(count)?;
-    let mut table = Vec::new();
-    table
-        .try_reserve_exact(count)
-        .map_err(|_| Error::TooLarge)?;
-    #[cfg(all(feature = "lab", feature = "std"))]
-    let start = r.mark();
-    let limit = 1u64 << depth;
-    let mut next = 0u64;
-    for i in 0..count {
-        let e = next
-            .checked_add(r.varint().await?)
-            .filter(|&e| e < limit)
-            .ok_or(Error::Corrupt("value table entry out of range"))?;
-        table.push(e as u32);
-        next = e + 1;
-        if i % 4096 == 4095 {
-            admission.check()?;
-        }
-    }
-    #[cfg(all(feature = "lab", feature = "std"))]
-    if crate::trace::on() {
-        crate::trace::field_addr(
-            "value table",
-            crate::trace::shown(alloc::format!(
-                "{}: {count} ordered values {} ..= {}",
-                coded_label(info, cc),
-                table[0],
-                table[count - 1]
-            )),
-            start,
-            r.mark(),
-        );
-    }
-    #[cfg(not(all(feature = "lab", feature = "std")))]
-    let _ = (info, cc);
-    Ok(table)
+    read_value_table_body!(async, r, count, depth, admission, info, cc)
+}
+
+#[cfg(not(feature = "v3"))]
+fn read_value_table_sync(
+    r: &mut impl crate::parse::payload::HeadInput,
+    count: usize,
+    depth: u32,
+    admission: &dyn crate::parse::limits::Admission,
+    info: &ImageInfo,
+    cc: usize,
+) -> Result<Vec<u32>, Error> {
+    read_value_table_body!(sync, r, count, depth, admission, info, cc)
 }
 
 /// Writes a value table (see [`read_value_table`]).
@@ -3511,14 +4387,16 @@ pub(crate) fn write_output_row<S: crate::px::Px>(
         if !force_scalar()
             && let Some(t) = archmage::X64V3Token::summon()
         {
+            let refs: [&[u16]; MAX_SLOTS] =
+                core::array::from_fn(|s| cur16.get(s).map_or(&[][..], |row| row.as_slice()));
+            let cs = &refs[..cur16.len()];
             if let Some((kinds, sign)) = &om.simd8 {
-                let cs: Vec<&[u16]> = cur16.iter().map(|v| v.as_slice()).collect();
                 #[cfg(feature = "avx512")]
                 if !force_avx2()
                     && let Some(t4) = archmage::X64V4xToken::summon()
                     && crate::recon::out_v4x::write_row8(
                         t4,
-                        &cs,
+                        cs,
                         &om.slot_of,
                         kinds,
                         om.luts16(),
@@ -3534,7 +4412,7 @@ pub(crate) fn write_output_row<S: crate::px::Px>(
                 if om.tables16.is_some() {
                     crate::recon::out_avx2::write_row8::<true>(
                         t,
-                        &cs,
+                        cs,
                         &om.slot_of,
                         kinds,
                         om.luts16(),
@@ -3546,7 +4424,7 @@ pub(crate) fn write_output_row<S: crate::px::Px>(
                 } else {
                     crate::recon::out_avx2::write_row8::<false>(
                         t,
-                        &cs,
+                        cs,
                         &om.slot_of,
                         kinds,
                         &NO_TABLES16,
@@ -3559,14 +4437,13 @@ pub(crate) fn write_output_row<S: crate::px::Px>(
                 return;
             }
             if let Some((kinds, ord)) = &om.simd16 {
-                let cs: Vec<&[u16]> = cur16.iter().map(|v| v.as_slice()).collect();
                 #[cfg(feature = "avx512")]
                 if let Some(t16) = om.tables16.as_deref()
                     && !force_avx2()
                     && let Some(t4) = archmage::X64V4xToken::summon()
                     && crate::recon::out_v4x::write_row16(
                         t4,
-                        &cs,
+                        cs,
                         &om.slot_of,
                         kinds,
                         &t16.l16,
@@ -3583,7 +4460,7 @@ pub(crate) fn write_output_row<S: crate::px::Px>(
                 if om.tables16.is_some() {
                     crate::recon::out_avx2::write_row16::<true>(
                         t,
-                        &cs,
+                        cs,
                         &om.slot_of,
                         kinds,
                         om.luts16(),
@@ -3595,7 +4472,7 @@ pub(crate) fn write_output_row<S: crate::px::Px>(
                 } else {
                     crate::recon::out_avx2::write_row16::<false>(
                         t,
-                        &cs,
+                        cs,
                         &om.slot_of,
                         kinds,
                         &NO_TABLES16,
@@ -3616,14 +4493,24 @@ pub(crate) fn write_output_row<S: crate::px::Px>(
             && lw < (1 << 28)
             && let Some(t) = archmage::Wasm128Token::summon()
         {
-            let c16: Option<Vec<&[u16]>> =
-                S::rows16(cur).map(|r| r.iter().map(|v| v.as_slice()).collect());
-            let c32: Option<Vec<&[u32]>> =
-                S::rows32(cur).map(|r| r.iter().map(|v| v.as_slice()).collect());
+            let mut r16 = [&[][..]; MAX_SLOTS];
+            let c16 = S::rows16(cur).map(|r| {
+                for (d, v) in r16.iter_mut().zip(r.iter()) {
+                    *d = v.as_slice();
+                }
+                &r16[..r.len()]
+            });
+            let mut r32 = [&[][..]; MAX_SLOTS];
+            let c32 = S::rows32(cur).map(|r| {
+                for (d, v) in r32.iter_mut().zip(r.iter()) {
+                    *d = v.as_slice();
+                }
+                &r32[..r.len()]
+            });
             crate::wide::out_wasm128::write_row32(
                 t,
-                c16.as_deref(),
-                c32.as_deref(),
+                c16,
+                c32,
                 &om.slot_of,
                 kinds,
                 &om.luts,
@@ -3683,14 +4570,24 @@ pub(crate) fn write_output_row<S: crate::px::Px>(
             && lw < (1 << 28)
             && let Some(t) = archmage::X64V3Token::summon()
         {
-            let c16: Option<Vec<&[u16]>> =
-                S::rows16(cur).map(|r| r.iter().map(|v| v.as_slice()).collect());
-            let c32: Option<Vec<&[u32]>> =
-                S::rows32(cur).map(|r| r.iter().map(|v| v.as_slice()).collect());
+            let mut r16 = [&[][..]; MAX_SLOTS];
+            let c16 = S::rows16(cur).map(|r| {
+                for (d, v) in r16.iter_mut().zip(r.iter()) {
+                    *d = v.as_slice();
+                }
+                &r16[..r.len()]
+            });
+            let mut r32 = [&[][..]; MAX_SLOTS];
+            let c32 = S::rows32(cur).map(|r| {
+                for (d, v) in r32.iter_mut().zip(r.iter()) {
+                    *d = v.as_slice();
+                }
+                &r32[..r.len()]
+            });
             crate::wide::out_avx2::write_row32(
                 t,
-                c16.as_deref(),
-                c32.as_deref(),
+                c16,
+                c32,
                 &om.slot_of,
                 kinds,
                 &om.luts,
@@ -3709,14 +4606,24 @@ pub(crate) fn write_output_row<S: crate::px::Px>(
             && lw < (1 << 28)
             && let Some(t) = archmage::NeonToken::summon()
         {
-            let c16: Option<Vec<&[u16]>> =
-                S::rows16(cur).map(|r| r.iter().map(|v| v.as_slice()).collect());
-            let c32: Option<Vec<&[u32]>> =
-                S::rows32(cur).map(|r| r.iter().map(|v| v.as_slice()).collect());
+            let mut r16 = [&[][..]; MAX_SLOTS];
+            let c16 = S::rows16(cur).map(|r| {
+                for (d, v) in r16.iter_mut().zip(r.iter()) {
+                    *d = v.as_slice();
+                }
+                &r16[..r.len()]
+            });
+            let mut r32 = [&[][..]; MAX_SLOTS];
+            let c32 = S::rows32(cur).map(|r| {
+                for (d, v) in r32.iter_mut().zip(r.iter()) {
+                    *d = v.as_slice();
+                }
+                &r32[..r.len()]
+            });
             crate::wide::out_neon::write_row32(
                 t,
-                c16.as_deref(),
-                c32.as_deref(),
+                c16,
+                c32,
                 &om.slot_of,
                 kinds,
                 &om.luts,
@@ -3734,11 +4641,13 @@ pub(crate) fn write_output_row<S: crate::px::Px>(
         if !force_scalar()
             && let Some(t) = archmage::NeonToken::summon()
         {
-            let cs: Vec<&[u16]> = cur16.iter().map(|v| v.as_slice()).collect();
+            let refs: [&[u16]; MAX_SLOTS] =
+                core::array::from_fn(|s| cur16.get(s).map_or(&[][..], |row| row.as_slice()));
+            let cs = &refs[..cur16.len()];
             if let Some((kinds, sign)) = &om.simd8 {
                 crate::recon::out_neon::write_row8(
                     t,
-                    &cs,
+                    cs,
                     &om.slot_of,
                     kinds,
                     om.luts16(),
@@ -3752,7 +4661,7 @@ pub(crate) fn write_output_row<S: crate::px::Px>(
             if let Some((kinds, ord)) = &om.simd16 {
                 crate::recon::out_neon::write_row16(
                     t,
-                    &cs,
+                    cs,
                     &om.slot_of,
                     kinds,
                     om.luts16(),
@@ -4522,13 +5431,63 @@ fn recon_row_inter_simd<S: crate::px::Px>(
 }
 
 /// Resumable decoder state for one stripe: decodes one output row per call.
+#[cfg(feature = "v3")]
 pub(crate) struct StripeState<'a, S: crate::px::Px> {
     core: StripeCore<S>,
     words: Vec<Words<'a>>,
 }
 
+/// Reusable lossless stripe scratch shared across independent V4 units.
+pub(crate) type NumericScratch = crate::decode_resources::V4Scratch<NumericCore, NumericShape>;
+
+#[derive(PartialEq)]
+pub(crate) struct NumericShape {
+    pub(crate) width: u32,
+    pub(crate) rows: u32,
+    pub(crate) lanes: u8,
+    pub(crate) slots: u8,
+    pub(crate) bpp: u8,
+    pub(crate) narrow: bool,
+    pub(crate) palette: bool,
+    pub(crate) template: bool,
+    pub(crate) bilevel: bool,
+    pub(crate) inter: bool,
+}
+
+#[derive(Default)]
+pub(crate) enum NumericCore {
+    #[default]
+    Empty,
+    U16(StripeCore<u16>),
+    #[cfg(any(feature = "extended", feature = "encode"))]
+    U32(StripeCore<u32>),
+}
+
+impl NumericCore {
+    fn core16(&mut self) -> &mut StripeCore<u16> {
+        if !matches!(self, Self::U16(_)) {
+            *self = Self::U16(StripeCore::empty());
+        }
+        match self {
+            Self::U16(c) => c,
+            _ => unreachable!(),
+        }
+    }
+
+    #[cfg(any(feature = "extended", feature = "encode"))]
+    fn core32(&mut self) -> &mut StripeCore<u32> {
+        if !matches!(self, Self::U32(_)) {
+            *self = Self::U32(StripeCore::empty());
+        }
+        match self {
+            Self::U32(c) => c,
+            _ => unreachable!(),
+        }
+    }
+}
+
 /// Resumable arithmetic and row buffers, independent of compressed storage.
-struct StripeCore<S: crate::px::Px> {
+pub(crate) struct StripeCore<S: crate::px::Px> {
     rows: usize,
     row: usize,
     /// Lane width of the unit (its column group).
@@ -4553,6 +5512,12 @@ struct StripeCore<S: crate::px::Px> {
     bl: Option<crate::bilevel::Rows>,
     /// Template palette stripe (SPEC 2.14): its decoded index rows.
     tp: Option<crate::template::Rows>,
+    /// Cached output-pixel LUT for `template::SHARED` stripes so repeated
+    /// shared template units avoid rebuilding the 256-entry LUT.
+    shared_tbl: Vec<u8>,
+    shared_tbl_sig: (usize, usize, usize),
+    shared_tbl_maps: Vec<ChannelMap>,
+    shared_tbl_entries: Vec<Vec<u32>>,
     /// Per-lane adaptive pixel color weights (`decor = 4`, SPEC 2.4.1).
     adapt_pix: Option<crate::adapt_color::AdaptWeights>,
 }
@@ -4748,15 +5713,22 @@ fn expand_row<S: crate::px::Px, const B: usize>(
 
 /// Output pixel bytes of `n` coded slot tuples (`entries`: one row of `n`
 /// pixels in lane 0, step-major), 256 entries; unused ones repeat entry 0.
-fn lut<S: crate::px::Px>(om: &OutMap, entries: &[Vec<S>], n: usize, bpp: usize) -> Vec<u8> {
-    let mut tbl = vec![0u8; 256 * bpp];
+/// Reuses `tbl`'s allocation across units.
+fn lut_into<S: crate::px::Px>(
+    om: &OutMap,
+    entries: &[Vec<S>],
+    n: usize,
+    bpp: usize,
+    tbl: &mut Vec<u8>,
+) {
+    tbl.clear();
+    tbl.resize(256 * bpp, 0);
     let mut one = [0u32; NL];
     one[0] = n as u32;
     write_output_row(om, entries, &one, n, &mut tbl[..n * bpp]);
     for i in n..256 {
         tbl.copy_within(0..bpp, i * bpp);
     }
-    tbl
 }
 
 /// Writes one row of step-major indices through a [`lut`] table.
@@ -4782,6 +5754,29 @@ pub(crate) fn expand<S: crate::px::Px>(
     }
 }
 
+fn ensure_step_rows<S: crate::px::Px>(
+    buf: &mut Vec<Vec<S>>,
+    ns: usize,
+    step_row: usize,
+    zero: bool,
+) {
+    buf.truncate(ns);
+    while buf.len() < ns {
+        buf.push(Vec::new());
+    }
+    for row in buf.iter_mut() {
+        if zero {
+            row.clear();
+            row.resize(step_row, S::default());
+        } else if row.len() < step_row {
+            row.resize(step_row, S::default());
+        } else {
+            row.truncate(step_row);
+        }
+    }
+}
+
+#[cfg(feature = "v3")]
 impl<'a, S: crate::px::Px> StripeState<'a, S> {
     /// State of unit `u` (stripe `u / ngroups`, column group `u % ngroups`)
     /// from its record bytes.
@@ -4797,31 +5792,63 @@ impl<'a, S: crate::px::Px> StripeState<'a, S> {
         Self::from_shape(p, gi, y1 - y0, bytes)
     }
 
-    /// Geometry supplied by a checked coverage description, without a
-    /// positional unit array or uniform-height ordinal calculation.
-    pub(crate) fn new_span(
-        p: &Parsed<'_>,
-        gi: usize,
-        rows: usize,
-        bytes: &'a [u8],
-    ) -> Result<Self, Error> {
-        if gi >= p.ngroups() || rows == 0 || rows > p.hs || rows > p.info.height as usize {
-            return Err(Error::Corrupt("numeric span geometry"));
-        }
-        Self::from_shape(p, gi, rows, bytes)
-    }
-
     fn from_shape(p: &Parsed<'_>, gi: usize, rows: usize, bytes: &'a [u8]) -> Result<Self, Error> {
-        Self::from_shape_inter(p, gi, rows, bytes, p.inter)
+        let mut core = StripeCore::empty();
+        let (words, ns) = core.reinit_span_inter(p, gi, rows, bytes, p.inter)?;
+        Ok(Self {
+            core,
+            words: words.into_iter().take(ns).collect(),
+        })
     }
 
-    fn from_shape_inter(
+    pub(crate) fn next_row(
+        &mut self,
+        p: &Parsed<'_>,
+        om: &OutMap,
+        out: &mut [u8],
+    ) -> Result<(), Error> {
+        self.core.next_row(&self.words, p, om, out)
+    }
+}
+
+impl<S: crate::px::Px> StripeCore<S> {
+    fn empty() -> Self {
+        Self {
+            rows: 0,
+            row: 0,
+            lw: 0,
+            decor: 0,
+            preds: Vec::new(),
+            widths: [0; NL],
+            states: Vec::new(),
+            res_prev: Vec::new(),
+            res_cur: Vec::new(),
+            val_prev: Vec::new(),
+            val_cur: Vec::new(),
+            res_next0: Vec::new(),
+            ahead0: false,
+            pal: None,
+            refs: None,
+            bl: None,
+            tp: None,
+            shared_tbl: Vec::new(),
+            shared_tbl_sig: (0, 0, 0),
+            shared_tbl_maps: Vec::new(),
+            shared_tbl_entries: Vec::new(),
+            adapt_pix: None,
+        }
+    }
+
+    /// Reinitialize this scratch state for one unit span, reusing inner row
+    /// buffers across units without retaining references into `bytes`.
+    fn reinit_span_inter<'a>(
+        &mut self,
         p: &Parsed<'_>,
         gi: usize,
         rows: usize,
         bytes: &'a [u8],
         inter: bool,
-    ) -> Result<Self, Error> {
+    ) -> Result<([Words<'a>; MAX_SLOTS], usize), Error> {
         let (_, w, lw) = p.group(gi);
         let ns = p.layout.slot_channel.len();
         let widths = lane_widths(w, lw);
@@ -4829,10 +5856,16 @@ impl<'a, S: crate::px::Px> StripeState<'a, S> {
         let decor = crate::trace::tfd!("color decorrelation", r, r.u8()?, |v: &u8| {
             crate::trace::describe::decor(*v)
         });
+        let prev_pal = self.pal.take();
+        let prev_refs = self.refs.take();
+        let prev_bl = self.bl.take();
+        let prev_tp = self.tp.take();
+        self.adapt_pix = None;
         let mut pal = None;
         let mut adapt_pix = None;
         let bl_pal = decor == crate::bilevel::PAL;
         let tp = decor == crate::template::STRIPE || decor == crate::template::SHARED;
+        let mut tp_shared_hit = false;
         if decor == PAL_STRIPE || bl_pal || decor == crate::template::STRIPE {
             if decor == PAL_STRIPE && p.pal.is_none() {
                 return Err(Error::Corrupt("palette stripe without a palette model"));
@@ -4843,11 +5876,16 @@ impl<'a, S: crate::px::Px> StripeState<'a, S> {
             }
             #[cfg(all(feature = "lab", feature = "std"))]
             let pal_at = r.mark();
-            // The entries as one row of n pixels (a single lane), written
-            // through the regular output writer.
-            let mut lut = vec![vec![S::default(); n * NL]; ns];
+            let mut ps = prev_pal.unwrap_or(PalState {
+                entries: Vec::new(),
+                n: 0,
+                tbl: Vec::new(),
+                bpp: p.bpp(),
+                scratch: Vec::new(),
+            });
+            ensure_step_rows(&mut ps.entries, ns, n * NL, true);
             for i in 0..n {
-                for (sl, l) in lut.iter_mut().enumerate() {
+                for (sl, l) in ps.entries.iter_mut().enumerate() {
                     let bits = p.layout.slot_bits[sl];
                     let v = if bits <= 8 {
                         r.u8()? as u32
@@ -4871,13 +5909,13 @@ impl<'a, S: crate::px::Px> StripeState<'a, S> {
                     r.mark(),
                 );
             }
-            pal = Some(PalState {
-                entries: lut,
-                n,
-                tbl: Vec::new(),
-                bpp: p.bpp(),
-                scratch: vec![0u8; w],
-            });
+            ps.n = n;
+            ps.tbl.clear();
+            ps.bpp = p.bpp();
+            if decor == PAL_STRIPE {
+                ps.scratch.resize(w, 0);
+            }
+            pal = Some(ps);
         } else if decor == crate::template::SHARED {
             let t = p.template.as_ref().ok_or(Error::Corrupt(
                 "template palette stripe without template tables",
@@ -4886,23 +5924,33 @@ impl<'a, S: crate::px::Px> StripeState<'a, S> {
                 "shared template palette stripe without shared entries",
             ))?;
             let n = sh[0].len();
-            let entries = sh
-                .iter()
-                .map(|v| {
-                    let mut l = vec![S::default(); n * NL];
-                    for (i, &e) in v.iter().enumerate() {
-                        l[i * NL] = S::put(e);
-                    }
-                    l
-                })
-                .collect();
-            pal = Some(PalState {
-                entries,
-                n,
+            let sig = (p.info.channels as usize, p.info.sample as usize, p.bpp());
+            let mut ps = prev_pal.unwrap_or(PalState {
+                entries: Vec::new(),
+                n: 0,
                 tbl: Vec::new(),
                 bpp: p.bpp(),
                 scratch: Vec::new(),
             });
+            if !p.layout.has_tables()
+                && self.shared_tbl.len() == 256 * p.bpp()
+                && self.shared_tbl_sig == sig
+                && self.shared_tbl_maps == p.layout.maps
+                && self.shared_tbl_entries == *sh
+            {
+                tp_shared_hit = true;
+            } else {
+                ensure_step_rows(&mut ps.entries, sh.len(), n * NL, true);
+                for (l, v) in ps.entries.iter_mut().zip(sh.iter()) {
+                    for (i, &e) in v.iter().enumerate() {
+                        l[i * NL] = S::put(e);
+                    }
+                }
+            }
+            ps.n = n;
+            ps.tbl.clear();
+            ps.bpp = p.bpp();
+            pal = Some(ps);
         } else if decor == crate::adapt_color::DECOR_ADAPT_PIX {
             if !p.adaptive_color_allowed {
                 return Err(Error::Corrupt(
@@ -4931,6 +5979,7 @@ impl<'a, S: crate::px::Px> StripeState<'a, S> {
         {
             return Err(Error::Corrupt("bad decorrelation mode"));
         }
+        let mut words = [Words::EMPTY; MAX_SLOTS];
         if tp {
             if p.template.is_none() {
                 return Err(Error::Corrupt(
@@ -4964,33 +6013,41 @@ impl<'a, S: crate::px::Px> StripeState<'a, S> {
                 crate::trace::exit_addr(crate::trace::Mark::Addr(a + body.len()));
             }
             let (wd, x) = Words::from_bytes(rest, active_lanes(&widths))?;
-            return Ok(Self {
-                words: vec![wd],
-                core: StripeCore {
-                    rows,
-                    row: 0,
-                    lw,
-                    decor,
-                    preds: Vec::new(),
-                    widths,
-                    states: vec![LaneState {
-                        x,
-                        run: [0; NL],
-                        wp: 0,
-                    }],
-                    res_prev: Vec::new(),
-                    res_cur: Vec::new(),
-                    val_prev: Vec::new(),
-                    val_cur: Vec::new(),
-                    res_next0: Vec::new(),
-                    ahead0: false,
-                    pal,
-                    refs: None,
-                    bl: None,
-                    tp: Some(crate::template::Rows::new(lw, w, n, typical)),
-                    adapt_pix: None,
-                },
+            words[0] = wd;
+            self.rows = rows;
+            self.row = 0;
+            self.lw = lw;
+            self.decor = decor;
+            self.preds.clear();
+            self.widths = widths;
+            self.states.clear();
+            self.states.push(LaneState {
+                x,
+                run: [0; NL],
+                wp: 0,
             });
+            self.ahead0 = false;
+            self.pal = pal;
+            self.refs = None;
+            self.bl = None;
+            self.tp = Some(match prev_tp {
+                Some(mut rows_buf) => {
+                    rows_buf.reinit(lw, w, n, typical, false);
+                    if tp_shared_hit {
+                        rows_buf.tbl.extend_from_slice(&self.shared_tbl);
+                    }
+                    rows_buf
+                }
+                None => {
+                    let mut rows_buf = crate::template::Rows::new(lw, w, n, typical);
+                    if tp_shared_hit {
+                        rows_buf.tbl.extend_from_slice(&self.shared_tbl);
+                    }
+                    rows_buf
+                }
+            });
+            self.adapt_pix = None;
+            return Ok((words, 1));
         }
         if decor == crate::bilevel::STRIPE || bl_pal {
             if p.bilevel.is_none() || (!bl_pal && p.layout.slot_bits[..] != [1]) {
@@ -5016,45 +6073,45 @@ impl<'a, S: crate::px::Px> StripeState<'a, S> {
                 crate::trace::exit_addr(crate::trace::Mark::Addr(a + body.len()));
             }
             let (wd, x) = Words::from_bytes(body, active_lanes(&widths))?;
-            return Ok(Self {
-                words: vec![wd],
-                core: StripeCore {
-                    rows,
-                    row: 0,
-                    lw,
-                    decor,
-                    preds: Vec::new(),
-                    widths,
-                    states: vec![LaneState {
-                        x,
-                        run: [0; NL],
-                        wp: 0,
-                    }],
-                    res_prev: Vec::new(),
-                    res_cur: Vec::new(),
-                    val_prev: Vec::new(),
-                    val_cur: Vec::new(),
-                    res_next0: Vec::new(),
-                    ahead0: false,
-                    pal,
-                    refs: None,
-                    bl: Some(crate::bilevel::Rows::new(lw, w)),
-                    tp: None,
-                    adapt_pix: None,
-                },
+            words[0] = wd;
+            self.rows = rows;
+            self.row = 0;
+            self.lw = lw;
+            self.decor = decor;
+            self.preds.clear();
+            self.widths = widths;
+            self.states.clear();
+            self.states.push(LaneState {
+                x,
+                run: [0; NL],
+                wp: 0,
             });
+            self.ahead0 = false;
+            self.pal = pal;
+            self.refs = None;
+            self.bl = Some(match prev_bl {
+                Some(mut rows_buf) => {
+                    rows_buf.reinit(lw, w);
+                    rows_buf
+                }
+                None => crate::bilevel::Rows::new(lw, w),
+            });
+            self.tp = None;
+            self.adapt_pix = None;
+            return Ok((words, 1));
         }
         // A palette stripe codes one channel (the indices).
         let ns = if pal.is_some() { 1 } else { ns };
+        debug_assert!(ns <= MAX_SLOTS);
         let pb = crate::trace::tfd!(
             "row predictors",
             r,
             r.bytes(rows.div_ceil(2))?,
             |b: &&[u8]| { crate::trace::describe::predictors(b, rows) }
         );
-        let preds: Vec<u8> = (0..rows)
-            .map(|i| (pb[i / 2] >> (4 * (i % 2))) & 15)
-            .collect();
+        self.preds.clear();
+        self.preds
+            .extend((0..rows).map(|i| (pb[i / 2] >> (4 * (i % 2))) & 15));
         // Inter predictors read the previous frame as coded values of at
         // most 32 bits; 64-bit samples, near-lossless images, and adaptive
         // color stripes never use them (SPEC 4, 2.4.1, 2.6).
@@ -5068,32 +6125,39 @@ impl<'a, S: crate::px::Px> StripeState<'a, S> {
         } else {
             predict::NUM_PREDICTORS
         };
-        let first_ok = preds[0] == predict::P_W || (inter && preds[0] == predict::P_REF);
-        if preds.iter().any(|&q| q >= npred) || !first_ok {
+        let first_ok = self.preds[0] == predict::P_W || (inter && self.preds[0] == predict::P_REF);
+        if self.preds.iter().any(|&q| q >= npred) || !first_ok {
             return Err(Error::Corrupt("bad predictor"));
         }
-        let refs = (pal.is_none() && preds.iter().any(|&q| q >= predict::P_REF)).then(|| {
-            let need = (0..rows)
-                .map(|r| {
-                    // Predictors 8 and 9 read the reference row above
-                    // (8 at each lane's first column).
-                    preds[r] >= predict::P_REF
-                        || preds.get(r + 1).is_some_and(|&q| q >= predict::P_REF_W)
-                })
-                .collect();
-            RefRows {
-                cur: vec![vec![S::default(); lw * NL]; ns],
-                prev: vec![vec![S::default(); lw * NL]; ns],
-                need,
-            }
+        let step_row = lw * NL;
+        let need_zero = widths[NL - 1] as usize != lw;
+        let refs = (pal.is_none() && self.preds.iter().any(|&q| q >= predict::P_REF)).then(|| {
+            let mut rf = prev_refs.unwrap_or(RefRows {
+                cur: Vec::new(),
+                prev: Vec::new(),
+                need: Vec::new(),
+            });
+            ensure_step_rows(&mut rf.cur, ns, step_row, need_zero);
+            ensure_step_rows(&mut rf.prev, ns, step_row, need_zero);
+            rf.need.clear();
+            rf.need.extend((0..rows).map(|r| {
+                // Predictors 8 and 9 read the reference row above
+                // (8 at each lane's first column).
+                self.preds[r] >= predict::P_REF
+                    || self
+                        .preds
+                        .get(r + 1)
+                        .is_some_and(|&q| q >= predict::P_REF_W)
+            }));
+            rf
         });
-        let mut lens = Vec::with_capacity(ns);
-        for _ in 0..ns {
-            lens.push(crate::trace::tf!("slot stream length", r, r.var_usize()?));
+        let mut lens = [0usize; MAX_SLOTS];
+        for len in lens.iter_mut().take(ns) {
+            *len = crate::trace::tf!("slot stream length", r, r.var_usize()?);
         }
-        let mut words = Vec::with_capacity(ns);
-        let mut states = Vec::with_capacity(ns);
-        for (slot, &len) in lens.iter().enumerate() {
+        self.states.clear();
+        let active = active_lanes(&widths);
+        for (slot, &len) in lens.iter().take(ns).enumerate() {
             let b = r.bytes(len)?;
             #[cfg(all(feature = "lab", feature = "std"))]
             crate::trace::lane_stream(
@@ -5107,52 +6171,40 @@ impl<'a, S: crate::px::Px> StripeState<'a, S> {
                     )
                 },
                 b,
-                active_lanes(&widths),
+                active,
             );
-            #[cfg(not(all(feature = "lab", feature = "std")))]
-            let _ = slot;
-            let (wd, x) = Words::from_bytes(b, active_lanes(&widths))?;
-            words.push(wd);
-            states.push(LaneState {
+            let (wd, x) = Words::from_bytes(b, active)?;
+            words[slot] = wd;
+            self.states.push(LaneState {
                 x,
                 run: [0; NL],
                 wp: 0,
             });
         }
-        let step_row = lw * NL;
-        let buf = || -> Vec<Vec<S>> { vec![vec![S::default(); step_row]; ns] };
-        Ok(Self {
-            words,
-            core: StripeCore {
-                rows,
-                row: 0,
-                lw,
-                decor,
-                preds,
-                widths,
-                states,
-                res_prev: buf(),
-                res_cur: buf(),
-                val_prev: buf(),
-                val_cur: buf(),
-                res_next0: vec![S::default(); step_row],
-                ahead0: false,
-                pal,
-                refs,
-                bl: None,
-                tp: None,
-                adapt_pix,
-            },
-        })
-    }
-
-    pub(crate) fn next_row(
-        &mut self,
-        p: &Parsed<'_>,
-        om: &OutMap,
-        out: &mut [u8],
-    ) -> Result<(), Error> {
-        self.core.next_row(&self.words, p, om, out)
+        ensure_step_rows(&mut self.res_prev, ns, step_row, need_zero);
+        ensure_step_rows(&mut self.res_cur, ns, step_row, need_zero);
+        ensure_step_rows(&mut self.val_prev, ns, step_row, need_zero);
+        ensure_step_rows(&mut self.val_cur, ns, step_row, need_zero);
+        if need_zero {
+            self.res_next0.clear();
+            self.res_next0.resize(step_row, S::default());
+        } else if self.res_next0.len() < step_row {
+            self.res_next0.resize(step_row, S::default());
+        } else {
+            self.res_next0.truncate(step_row);
+        }
+        self.rows = rows;
+        self.row = 0;
+        self.lw = lw;
+        self.decor = decor;
+        self.widths = widths;
+        self.ahead0 = false;
+        self.pal = pal;
+        self.refs = refs;
+        self.bl = None;
+        self.tp = None;
+        self.adapt_pix = adapt_pix;
+        Ok((words, ns))
     }
 }
 
@@ -5169,12 +6221,14 @@ impl<S: crate::px::Px> StripeCore<S> {
             if bl.tbl.is_empty() {
                 // Output pixels of values 0 and 1: the stripe's palette
                 // entries or the coded values; `inv` swaps them.
-                let mut v = vec![S::default(); 2 * NL];
-                v[NL] = S::put(1);
-                bl.tbl = match &self.pal {
-                    Some(ps) => lut(om, &ps.entries, ps.n, ps.bpp),
-                    None => lut(om, &[v], 2, p.bpp()),
-                };
+                match &self.pal {
+                    Some(ps) => lut_into(om, &ps.entries, ps.n, ps.bpp, &mut bl.tbl),
+                    None => {
+                        let mut v = vec![S::default(); 2 * NL];
+                        v[NL] = S::put(1);
+                        lut_into(om, &[v], 2, p.bpp(), &mut bl.tbl);
+                    }
+                }
                 if t.inv {
                     let b = p.bpp();
                     let (e0, e1) = bl.tbl.split_at_mut(b);
@@ -5201,7 +6255,19 @@ impl<S: crate::px::Px> StripeCore<S> {
         if let (Some(tp), Some(t)) = (&mut self.tp, &p.template) {
             if tp.tbl.is_empty() {
                 let ps = self.pal.as_ref().unwrap();
-                tp.tbl = lut(om, &ps.entries, ps.n, ps.bpp);
+                lut_into(om, &ps.entries, ps.n, ps.bpp, &mut tp.tbl);
+                if self.decor == crate::template::SHARED
+                    && !p.layout.has_tables()
+                    && let Some(sh) = t.shared.as_ref()
+                {
+                    self.shared_tbl.clear();
+                    self.shared_tbl.extend_from_slice(&tp.tbl);
+                    self.shared_tbl_sig =
+                        (p.info.channels as usize, p.info.sample as usize, p.bpp());
+                    self.shared_tbl_maps.clear();
+                    self.shared_tbl_maps.extend_from_slice(&p.layout.maps);
+                    self.shared_tbl_entries.clone_from(sh);
+                }
             }
             tp.decode(
                 t,
@@ -5435,7 +6501,7 @@ impl<S: crate::px::Px> StripeCore<S> {
             );
         }
         if ps.tbl.is_empty() {
-            ps.tbl = lut(om, &ps.entries, ps.n, ps.bpp);
+            lut_into(om, &ps.entries, ps.n, ps.bpp, &mut ps.tbl);
         }
         expand(&ps.tbl, &self.val_cur[0], &self.widths, lw, out_row);
         core::mem::swap(&mut self.res_prev, &mut self.res_cur);
@@ -5464,6 +6530,7 @@ fn check_runs_ended(st: &LaneState) -> Result<(), Error> {
 /// row `i` of the unit (its column group's width), then a call once the row
 /// is written. One generic driver serves every lossless route; the sinks
 /// compile to plain slice arithmetic.
+#[cfg(feature = "v3")]
 pub(crate) trait UnitSink {
     /// The rows to decode of a unit of `rows` rows (all, by default).
     #[inline]
@@ -5481,12 +6548,14 @@ pub(crate) trait UnitSink {
 
 /// Rows `stride` bytes apart in `out`, `n` bytes each (the first is the
 /// unit's first row, starting at its column group's first column).
+#[cfg(feature = "v3")]
 pub(crate) struct Strided<'o> {
     pub out: &'o mut [u8],
     pub stride: usize,
     pub n: usize,
 }
 
+#[cfg(feature = "v3")]
 impl UnitSink for Strided<'_> {
     #[inline]
     fn row(&mut self, i: usize) -> &mut [u8] {
@@ -5495,10 +6564,10 @@ impl UnitSink for Strided<'_> {
 }
 
 /// The unit's rows as slices.
-#[cfg(feature = "std")]
+#[cfg(all(feature = "v3", feature = "std"))]
 struct Slices<'s, 'o>(&'s mut [&'o mut [u8]]);
 
-#[cfg(feature = "std")]
+#[cfg(all(feature = "v3", feature = "std"))]
 impl UnitSink for Slices<'_, '_> {
     #[inline]
     fn row(&mut self, i: usize) -> &mut [u8] {
@@ -5507,11 +6576,13 @@ impl UnitSink for Slices<'_, '_> {
 }
 
 /// One row buffer and a call after every row (streamed decoding).
+#[cfg(feature = "v3")]
 pub(crate) struct Each<'r, F> {
     pub row: &'r mut [u8],
     pub each: F,
 }
 
+#[cfg(feature = "v3")]
 impl<F: FnMut(&[u8]) -> Result<(), Error>> UnitSink for Each<'_, F> {
     #[inline]
     fn row(&mut self, _: usize) -> &mut [u8] {
@@ -5559,6 +6630,7 @@ impl UnitSink for Crop<'_, '_> {
 /// Decodes unit `u` (stripe, column group) from its record `bytes` into
 /// `sink`, choosing the sample width once (u16 when every coded channel
 /// fits 16 bits, else u32); `check` runs before every row (cancellation).
+#[cfg(feature = "v3")]
 pub(crate) fn decode_unit_rows<K: UnitSink>(
     p: &Parsed<'_>,
     om: &OutMap,
@@ -5602,6 +6674,7 @@ pub(crate) fn decode_unit_rows<K: UnitSink>(
 /// Decodes stripe `si` into `out`, whose first row is the stripe's first
 /// row: its column groups one after the other (each unit's state stays
 /// hot); `check` runs before every unit and row (cancellation).
+#[cfg(feature = "v3")]
 pub(crate) fn decode_stripe(
     p: &Parsed<'_>,
     si: usize,
@@ -5619,6 +6692,7 @@ pub(crate) fn decode_stripe(
 }
 
 /// Every unit's geometry, in unit order, for [`crate::progress::UnitProgress`].
+#[cfg(feature = "v3")]
 pub(crate) fn unit_shapes<'p>(
     p: &'p Parsed<'_>,
 ) -> impl ExactSizeIterator<Item = crate::progress::UnitShape> + 'p {
@@ -5641,7 +6715,7 @@ pub(crate) fn unit_shapes<'p>(
 
 /// [`decode_stripe`] (or the quick stripe copy) unit by unit, reporting each
 /// unit to `units`.
-#[cfg(feature = "std")]
+#[cfg(all(feature = "v3", feature = "std"))]
 fn decode_stripe_observed(
     p: &Parsed<'_>,
     si: usize,
@@ -5671,6 +6745,7 @@ fn decode_stripe_observed(
 }
 
 /// [`decode_parsed_into_checked`] reporting each unit to a live `pulse`.
+#[cfg(feature = "v3")]
 pub(crate) fn decode_parsed_into_observed(
     p: Parsed<'_>,
     out: &mut [u8],
@@ -5708,6 +6783,7 @@ pub(crate) fn decode_parsed_into_observed(
 /// Decodes unit `u` (stripe, column group) into `out` (rows of `stride`
 /// bytes; the first row is the unit's first row, the first column its
 /// group's first column).
+#[cfg(feature = "v3")]
 pub(crate) fn decode_unit_into_checked(
     p: &Parsed<'_>,
     u: usize,
@@ -5729,6 +6805,7 @@ pub(crate) fn decode_unit_into_checked(
 /// Decodes unit `u` from `bytes`, one row of its group's width at a time
 /// into `row`, calling `each` after every row; `check` runs before every
 /// row (cancellation).
+#[cfg(feature = "v3")]
 pub(crate) fn unit_rows(
     p: &Parsed<'_>,
     om: &OutMap,
@@ -5750,40 +6827,34 @@ pub(crate) fn unit_rows(
     decode_unit_rows(p, om, u, bytes, &mut sink, check)
 }
 
-/// Reconstruct a frame rectangle from its caller-owned previous pixels.
-/// Reference rows are captured before the corresponding destination changes.
+/// Decode an explicitly shaped numeric rectangle directly into strided output
+/// rows, reusing `scratch` across independent units. When `inter` is true,
+/// each output row already holds the previous frame's pixels and is read
+/// before being overwritten.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn rectangle_into_reference(
+pub(crate) fn rectangle_into_strided_with_scratch(
     p: &Parsed<'_>,
     om: &OutMap,
     group: usize,
     rows: usize,
     bytes: &[u8],
-    row: &mut [u8],
     output: &mut [u8],
     stride: usize,
+    inter: bool,
     check: &impl Fn() -> Result<(), Error>,
+    scratch: &mut NumericCore,
 ) -> Result<(), Error> {
     if group >= p.ngroups() || rows == 0 || rows > p.hs || rows > p.info.height as usize {
         return Err(Error::Corrupt("numeric rectangle geometry"));
     }
     let width = p.group(group).1;
-    let n = width.checked_mul(p.bpp()).ok_or(Error::TooLarge)?;
+    let row_bytes = width.checked_mul(p.bpp()).ok_or(Error::TooLarge)?;
     let extent = (rows - 1)
         .checked_mul(stride)
-        .and_then(|v| v.checked_add(n))
+        .and_then(|v| v.checked_add(row_bytes))
         .ok_or(Error::TooLarge)?;
-    if row.len() < n || stride < n || output.len() < extent {
-        return Err(Error::InvalidInput("numeric reference row extent"));
-    }
-    if p.quick {
-        let mut state = crate::quick::State::new_rectangle(p, width, rows, bytes)?;
-        for y in 0..rows {
-            check()?;
-            state.next(bytes, &mut row[..n])?;
-            output[y * stride..y * stride + n].copy_from_slice(&row[..n]);
-        }
-        return Ok(());
+    if stride < row_bytes || output.len() < extent {
+        return Err(Error::InvalidInput("numeric rectangle row extent"));
     }
     #[allow(clippy::too_many_arguments)]
     fn go<S: crate::px::Px>(
@@ -5791,95 +6862,61 @@ pub(crate) fn rectangle_into_reference(
         om: &OutMap,
         group: usize,
         rows: usize,
+        row_bytes: usize,
         bytes: &[u8],
-        row: &mut [u8],
         output: &mut [u8],
         stride: usize,
+        inter: bool,
         check: &impl Fn() -> Result<(), Error>,
+        core: &mut StripeCore<S>,
     ) -> Result<(), Error> {
-        let n = p
-            .group(group)
-            .1
-            .checked_mul(p.bpp())
-            .ok_or(Error::TooLarge)?;
-        let mut state = StripeState::<S>::from_shape_inter(p, group, rows, bytes, true)?;
+        let (words, ns) = core.reinit_span_inter(p, group, rows, bytes, inter || p.inter)?;
+        let words = &words[..ns];
         for y in 0..rows {
             check()?;
-            row[..n].copy_from_slice(&output[y * stride..y * stride + n]);
-            state.next_row(p, om, &mut row[..n])?;
-            output[y * stride..y * stride + n].copy_from_slice(&row[..n]);
+            core.next_row(words, p, om, &mut output[y * stride..][..row_bytes])?;
         }
         Ok(())
     }
     #[cfg(any(feature = "extended", feature = "encode"))]
     if !p.narrow() {
-        return go::<u32>(p, om, group, rows, bytes, row, output, stride, check);
+        return go::<u32>(
+            p,
+            om,
+            group,
+            rows,
+            row_bytes,
+            bytes,
+            output,
+            stride,
+            inter,
+            check,
+            scratch.core32(),
+        );
     }
-    go::<u16>(p, om, group, rows, bytes, row, output, stride, check)
-}
-
-/// Decode an explicitly shaped numeric rectangle. The caller validates its
-/// origin/coverage; every row uses the ordinary independent-unit arithmetic.
-pub(crate) fn rectangle_rows(
-    p: &Parsed<'_>,
-    om: &OutMap,
-    group: usize,
-    rows: usize,
-    bytes: &[u8],
-    row: &mut [u8],
-    mut each: impl FnMut(&[u8]) -> Result<(), Error>,
-    check: &impl Fn() -> Result<(), Error>,
-) -> Result<(), Error> {
-    if group >= p.ngroups() || rows == 0 || rows > p.hs || rows > p.info.height as usize {
-        return Err(Error::Corrupt("numeric rectangle geometry"));
-    }
-    let width = p.group(group).1;
-    let row_bytes = width.checked_mul(p.bpp()).ok_or(Error::TooLarge)?;
-    if row.len() < row_bytes {
-        return Err(Error::InvalidInput("numeric rectangle row extent"));
-    }
-    let row = &mut row[..row_bytes];
-    if p.quick {
-        let mut state = crate::quick::State::new_rectangle(p, width, rows, bytes)?;
-        for _ in 0..rows {
-            check()?;
-            state.next(bytes, row)?;
-            each(row)?;
-        }
-        return Ok(());
-    }
-    fn go<S: crate::px::Px>(
-        p: &Parsed<'_>,
-        om: &OutMap,
-        group: usize,
-        rows: usize,
-        bytes: &[u8],
-        row: &mut [u8],
-        mut each: impl FnMut(&[u8]) -> Result<(), Error>,
-        check: &impl Fn() -> Result<(), Error>,
-    ) -> Result<(), Error> {
-        let mut state = StripeState::<S>::new_span(p, group, rows, bytes)?;
-        for _ in 0..rows {
-            check()?;
-            state.next_row(p, om, row)?;
-            each(row)?;
-        }
-        Ok(())
-    }
-    #[cfg(any(feature = "extended", feature = "encode"))]
-    if !p.narrow() {
-        return go::<u32>(p, om, group, rows, bytes, row, each, check);
-    }
-    go::<u16>(p, om, group, rows, bytes, row, each, check)
+    go::<u16>(
+        p,
+        om,
+        group,
+        rows,
+        row_bytes,
+        bytes,
+        output,
+        stride,
+        inter,
+        check,
+        scratch.core16(),
+    )
 }
 
 /// Decodes unit `u` (stripe, column group) into `rows`, its row slices.
-#[cfg(feature = "std")]
+#[cfg(all(feature = "v3", feature = "std"))]
 fn decode_unit(p: &Parsed<'_>, u: usize, om: &OutMap, rows: &mut [&mut [u8]]) -> Result<(), Error> {
     decode_unit_rows(p, om, u, p.stripes[u], &mut Slices(rows), &|| Ok(()))
 }
 
 /// Stripe state in the storage width of the image.
+#[cfg(feature = "v3")]
 #[cfg_attr(
     not(any(feature = "extended", feature = "encode")),
     allow(
@@ -5899,8 +6936,10 @@ enum AnyStripe<'a> {
 /// Row-at-a-time decoder of one unit (stripe, column group). Lossy decoding
 /// uses it for a nested DC stripe, decoding each lossy stripe's DC rows when
 /// that stripe needs them.
+#[cfg(feature = "v3")]
 pub(crate) struct UnitRows<'a>(AnyStripe<'a>);
 
+#[cfg(feature = "v3")]
 impl<'a> UnitRows<'a> {
     pub(crate) fn new(p: &Parsed<'a>, u: usize) -> Result<Self, Error> {
         Self::new_with(p, u, p.stripes[u])
@@ -5951,10 +6990,12 @@ impl<'a> UnitRows<'a> {
 /// Row-at-a-time decoder of one stripe: its column groups' units side by
 /// side, each row decoded across all of them (streamed decoding, which
 /// delivers whole image rows).
+#[cfg(feature = "v3")]
 pub(crate) struct StripeRows<'a> {
     units: Vec<UnitRows<'a>>,
 }
 
+#[cfg(feature = "v3")]
 impl<'a> StripeRows<'a> {
     /// The stripe whose column groups' units are `unit(0..ngroups)`. The
     /// first unit parses before the table is reserved (exactly one entry
@@ -5999,11 +7040,13 @@ impl<'a> StripeRows<'a> {
 }
 
 /// Capacity of the simultaneously retained streaming group descriptors.
+#[cfg(feature = "v3")]
 pub(crate) fn stream_group_descriptor_bytes() -> usize {
     core::mem::size_of::<AnyStripe<'static>>()
 }
 
 /// The reader's retained stripe owner and temporary borrowed-to-offset table.
+#[cfg(feature = "v3")]
 pub(crate) fn stream_record_extra_bytes() -> usize {
     #[cfg(feature = "std")]
     {
@@ -6270,6 +7313,7 @@ impl<'a> StreamDecoder<'a> {
     }
 }
 
+#[cfg(feature = "v3")]
 pub(crate) struct LosslessStream<'a> {
     pub(crate) p: Parsed<'a>,
     om: OutMap,
@@ -6279,6 +7323,7 @@ pub(crate) struct LosslessStream<'a> {
     y: usize,
 }
 
+#[cfg(feature = "v3")]
 impl<'a> LosslessStream<'a> {
     /// Streams an already parsed image (a nested image of a lossy file).
     pub(crate) fn from_parsed(p: Parsed<'a>) -> Self {
@@ -6381,7 +7426,7 @@ impl<'a> LosslessStream<'a> {
 /// Reader decoding of a lossless `DATA` payload after its head `p` (read by
 /// `parse::payload::read_head`): one stripe's records at a time, each span
 /// checked against the unit table hint when the head has one.
-#[cfg(feature = "std")]
+#[cfg(all(feature = "v3", feature = "std"))]
 pub(crate) async fn read_lossless<
     R: crate::read::input::Input,
     A: crate::parse::limits::Admission,
@@ -6468,7 +7513,7 @@ fn trace_lossless_stripe(p: &Parsed<'_>, si: usize, at: u64) {
 
 /// The header, internal color, `DATA` body and declared features of a lossy
 /// file, or None for lossless.
-#[cfg(any(all(test, feature = "encode"), feature = "lab"))]
+#[cfg(all(feature = "v3", any(all(test, feature = "encode"), feature = "lab")))]
 pub(crate) fn lossy_body(
     data: &[u8],
 ) -> Result<
@@ -6499,7 +7544,7 @@ pub(crate) fn decode_into_inter(
     inherited: Option<&ImageInfo>,
     verify: bool,
 ) -> Result<ImageInfo, Error> {
-    if crate::parse::header::header_version(data)? == 4 {
+    if !cfg!(feature = "v3") || crate::parse::header::header_version(data)? == 4 {
         let mut limits = crate::Limits::NONE;
         limits.verify_checksum = verify;
         let admission = crate::parse::limits::Unrestricted;
@@ -6515,14 +7560,19 @@ pub(crate) fn decode_into_inter(
             &|| Ok(()),
         );
     }
-    let f = parse_file(
-        data,
-        &crate::parse::limits::Unrestricted,
-        crate::checksum::Verify::from_flag(verify, 1),
-    )?;
-    let info = decode_file_serial(&f, out, stride, inter, inherited)?;
-    f.pixelsum.verify(0, &info, out, stride)?;
-    Ok(info)
+    #[cfg(feature = "v3")]
+    {
+        let f = parse_file(
+            data,
+            &crate::parse::limits::Unrestricted,
+            crate::checksum::Verify::from_flag(verify, 1),
+        )?;
+        let info = decode_file_serial(&f, out, stride, inter, inherited)?;
+        f.pixelsum.verify(0, &info, out, stride)?;
+        Ok(info)
+    }
+    #[cfg(not(feature = "v3"))]
+    unreachable!()
 }
 
 /// Decodes the image of a parsed file (its checksum checked or skipped) as
@@ -6548,33 +7598,38 @@ pub(crate) fn decode_parsed_frame(
             &|| Ok(()),
         );
     }
-    #[cfg(feature = "std")]
-    let decoded = {
-        let info = f.header.info.clone();
-        let color = f.header.lossy_color;
-        decode_body_into_frame(
-            info,
-            f.header.version,
-            f.data,
-            color,
-            f.declared,
-            out,
-            stride,
-            threads,
-            inter,
-            inherited,
-            None,
-            None,
-        )
-    };
-    #[cfg(not(feature = "std"))]
-    let decoded = {
-        let _ = threads;
-        decode_file_serial(f, out, stride, inter, inherited)
-    };
-    let info = decoded?;
-    f.pixelsum.verify(0, &info, out, stride)?;
-    Ok(info)
+    #[cfg(feature = "v3")]
+    {
+        #[cfg(feature = "std")]
+        let decoded = {
+            let info = f.header.info.clone();
+            let color = f.header.lossy_color;
+            decode_body_into_frame(
+                info,
+                f.header.version,
+                f.data,
+                color,
+                f.declared,
+                out,
+                stride,
+                threads,
+                inter,
+                inherited,
+                None,
+                None,
+            )
+        };
+        #[cfg(not(feature = "std"))]
+        let decoded = {
+            let _ = threads;
+            decode_file_serial(f, out, stride, inter, inherited)
+        };
+        let info = decoded?;
+        f.pixelsum.verify(0, &info, out, stride)?;
+        Ok(info)
+    }
+    #[cfg(not(feature = "v3"))]
+    unreachable!()
 }
 
 /// [`decode_parsed_frame`] on one thread.
@@ -6592,61 +7647,73 @@ pub(crate) fn decode_parsed_frame_admitted(
             f, out, stride, 1, inter, inherited, admission, check,
         );
     }
-    check()?;
-    if matches!(f.pixelsum, crate::pixelsum::Table::Known(..)) {
-        admission.hint(core::mem::size_of::<crate::pixelsum::Raster>())?;
-        admission.pixel_checksum(&f.header.info)?;
-    }
-    let mut info = f.header.info.clone();
-    let decoded =
-        if crate::parse::payload::native_selected(f.header.lossy_color, f.declared, f.data)? {
-            #[cfg(not(feature = "native-jpeg"))]
-            {
-                return Err(Error::Unsupported("feature native_components"));
-            }
-            #[cfg(feature = "native-jpeg")]
-            {
-                let parsed = crate::jpeg::wire::parse(info, f.header.version, f.data, admission)?;
-                if parsed.payload_len != f.data.len() {
-                    return Err(Error::Corrupt("trailing DATA bytes"));
+    #[cfg(feature = "v3")]
+    {
+        check()?;
+        if matches!(f.pixelsum, crate::pixelsum::Table::Known(..)) {
+            admission.hint(core::mem::size_of::<crate::pixelsum::Raster>())?;
+            admission.pixel_checksum(&f.header.info)?;
+        }
+        let mut info = f.header.info.clone();
+        let decoded =
+            if crate::parse::payload::native_selected(f.header.lossy_color, f.declared, f.data)? {
+                #[cfg(not(feature = "native-jpeg"))]
+                {
+                    return Err(Error::Unsupported("feature native_components"));
                 }
-                crate::jpeg::wire::decode(parsed, out, stride, check)?
-            }
-        } else if let Some(color) = f.header.lossy_color {
-            if let Some(parent) = inherited {
-                info.cicp = parent.cicp;
-                info.alpha_mode = parent.alpha_mode;
-            }
-            let parsed = crate::lossy::parse_lossy_checked(
-                info,
-                f.header.version,
-                color,
-                f.declared,
-                f.data,
-                admission,
-            )?;
-            crate::lossy::decode_lossy_parsed_checked::<true>(
-                parsed,
-                out,
-                stride,
-                1,
-                &crate::Limits::NONE,
-                true,
-                inter,
-                check,
-            )?
-        } else {
-            let mut parsed =
-                parse_complete_body_checked(info, f.header.version, f.declared, f.data, admission)?;
-            parsed.inter = inter;
-            decode_parsed_into_checked(parsed, out, stride, check)?
-        };
-    f.pixelsum.verify_checked(0, &decoded, out, stride, check)?;
-    check()?;
-    Ok(decoded)
+                #[cfg(feature = "native-jpeg")]
+                {
+                    let parsed =
+                        crate::jpeg::wire::parse(info, f.header.version, f.data, admission)?;
+                    if parsed.payload_len != f.data.len() {
+                        return Err(Error::Corrupt("trailing DATA bytes"));
+                    }
+                    crate::jpeg::wire::decode(parsed, out, stride, check)?
+                }
+            } else if let Some(color) = f.header.lossy_color {
+                if let Some(parent) = inherited {
+                    info.cicp = parent.cicp;
+                    info.alpha_mode = parent.alpha_mode;
+                }
+                let parsed = crate::lossy::parse_lossy_checked(
+                    info,
+                    f.header.version,
+                    color,
+                    f.declared,
+                    f.data,
+                    admission,
+                )?;
+                crate::lossy::decode_lossy_parsed_checked::<true>(
+                    parsed,
+                    out,
+                    stride,
+                    1,
+                    &crate::Limits::NONE,
+                    true,
+                    inter,
+                    check,
+                )?
+            } else {
+                let mut parsed = parse_complete_body_checked(
+                    info,
+                    f.header.version,
+                    f.declared,
+                    f.data,
+                    admission,
+                )?;
+                parsed.inter = inter;
+                decode_parsed_into_checked(parsed, out, stride, check)?
+            };
+        f.pixelsum.verify_checked(0, &decoded, out, stride, check)?;
+        check()?;
+        Ok(decoded)
+    }
+    #[cfg(not(feature = "v3"))]
+    unreachable!()
 }
 
 /// Unrestricted serial frame reconstruction.
+#[cfg(feature = "v3")]
 fn decode_file_serial(
     f: &crate::container::File<'_>,
     out: &mut [u8],
@@ -6699,11 +7766,13 @@ fn decode_file_serial(
 }
 
 /// Reuse validated structure for both caller-owned and allocating output.
+#[cfg(feature = "v3")]
 fn decode_parsed_into(p: Parsed<'_>, out: &mut [u8], stride: usize) -> Result<ImageInfo, Error> {
     decode_parsed_into_checked(p, out, stride, &|| Ok(()))
 }
 
 /// Serial reconstruction shared by ordinary and admitted slice decoding.
+#[cfg(feature = "v3")]
 pub(crate) fn decode_parsed_into_checked(
     p: Parsed<'_>,
     out: &mut [u8],
@@ -6734,32 +7803,38 @@ pub fn decode_with_limits(
     data: &[u8],
     limits: &crate::Limits,
 ) -> Result<(ImageInfo, Vec<u8>), Error> {
-    if crate::parse::header::header_version(data)? == 4 {
+    if !cfg!(feature = "v3") || crate::parse::header::header_version(data)? == 4 {
         return crate::decode_resources::DecodeSession::new(
             crate::decode_resources::DecodePolicy::default().with_output_limits(*limits),
         )
         .decode(data);
     }
-    let f = parse_file(
-        data,
-        &crate::parse::limits::Limited(limits, crate::parse::limits::Unrestricted),
-        crate::checksum::Verify::from_flag(limits.verify_checksum, 1),
-    )?;
-    let (info, out) = decode_body_with_limits(
-        f.header.info.clone(),
-        f.header.version,
-        f.header.lossy_color,
-        f.declared,
-        f.data,
-        limits,
-    )?;
-    f.pixelsum.verify(0, &info, &out, info.row_bytes())?;
-    Ok((info, out))
+    #[cfg(feature = "v3")]
+    {
+        let f = parse_file(
+            data,
+            &crate::parse::limits::Limited(limits, crate::parse::limits::Unrestricted),
+            crate::checksum::Verify::from_flag(limits.verify_checksum, 1),
+        )?;
+        let (info, out) = decode_body_with_limits(
+            f.header.info.clone(),
+            f.header.version,
+            f.header.lossy_color,
+            f.declared,
+            f.data,
+            limits,
+        )?;
+        f.pixelsum.verify(0, &info, &out, info.row_bytes())?;
+        Ok((info, out))
+    }
+    #[cfg(not(feature = "v3"))]
+    unreachable!()
 }
 
 /// [`decode_with_limits`] of a `DATA` payload whose header was read (and
 /// checked against `limits`) by the caller: plane tiles, whose header and
 /// framing their tile profile checks.
+#[cfg(feature = "v3")]
 pub(crate) fn decode_body_with_limits(
     info: ImageInfo,
     version: u8,
@@ -6815,19 +7890,24 @@ pub fn decode_into_threads(
     stride: usize,
     threads: usize,
 ) -> Result<ImageInfo, Error> {
-    if crate::parse::header::header_version(data)? == 4 {
+    if !cfg!(feature = "v3") || crate::parse::header::header_version(data)? == 4 {
         return crate::v4::decode::threaded(data, out, stride, threads, &crate::Limits::NONE, None);
     }
-    decode_into_frame(
-        data,
-        out,
-        stride,
-        threads,
-        false,
-        None,
-        true,
-        &crate::parse::limits::Unrestricted,
-    )
+    #[cfg(feature = "v3")]
+    {
+        decode_into_frame(
+            data,
+            out,
+            stride,
+            threads,
+            false,
+            None,
+            true,
+            &crate::parse::limits::Unrestricted,
+        )
+    }
+    #[cfg(not(feature = "v3"))]
+    unreachable!()
 }
 
 /// [`decode_into_threads`] under `limits`, which also set whether a file
@@ -6840,25 +7920,30 @@ pub fn decode_into_threads_with_limits(
     threads: usize,
     limits: &crate::Limits,
 ) -> Result<ImageInfo, Error> {
-    if crate::parse::header::header_version(data)? == 4 {
+    if !cfg!(feature = "v3") || crate::parse::header::header_version(data)? == 4 {
         return crate::v4::decode::threaded(data, out, stride, threads, limits, None);
     }
-    decode_into_frame(
-        data,
-        out,
-        stride,
-        threads,
-        false,
-        None,
-        limits.verify_checksum,
-        &crate::parse::limits::Limited(limits, crate::parse::limits::Unrestricted),
-    )
+    #[cfg(feature = "v3")]
+    {
+        decode_into_frame(
+            data,
+            out,
+            stride,
+            threads,
+            false,
+            None,
+            limits.verify_checksum,
+            &crate::parse::limits::Limited(limits, crate::parse::limits::Unrestricted),
+        )
+    }
+    #[cfg(not(feature = "v3"))]
+    unreachable!()
 }
 
 /// How a multi-threaded decode checks a file checksum's pieces. The default
 /// is `Jit`; the others stay for LAB comparisons (`IMIJ_CSUM_SCHED`,
 /// benchmarks/csum_pieces_2026-10-07).
-#[cfg(feature = "std")]
+#[cfg(all(feature = "v3", feature = "std"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 // Only LAB builds construct the other variants.
 #[cfg_attr(not(feature = "lab"), allow(dead_code))]
@@ -6875,7 +7960,7 @@ pub(crate) enum Schedule {
     Jit,
 }
 
-#[cfg(feature = "std")]
+#[cfg(all(feature = "v3", feature = "std"))]
 fn schedule() -> Schedule {
     #[cfg(feature = "lab")]
     if let Some(s) = crate::lab::csum_schedule() {
@@ -6887,7 +7972,7 @@ fn schedule() -> Schedule {
 /// [`decode_into_threads`] with `inter`: the image is an inter frame and
 /// `out` holds the previous frame (rows may predict from it, lossy blocks
 /// may keep it).
-#[cfg(feature = "std")]
+#[cfg(all(feature = "v3", feature = "std"))]
 pub(crate) fn decode_into_frame(
     data: &[u8],
     out: &mut [u8],
@@ -6974,7 +8059,7 @@ pub(crate) fn decode_into_threads_observed(
 
 /// The checks of `pieces` beside a decode: a mismatch wins over the decode's
 /// own result, which it explains.
-#[cfg(feature = "std")]
+#[cfg(all(feature = "v3", feature = "std"))]
 fn with_pieces(
     checked: Result<(), Error>,
     decoded: Result<ImageInfo, Error>,
@@ -6985,7 +8070,7 @@ fn with_pieces(
 
 /// Full-width quick stripe for the non-cancellable threaded entry point.
 /// A raw unit is one bulk copy on tight output; padded rows keep their padding.
-#[cfg(feature = "std")]
+#[cfg(all(feature = "v3", feature = "std"))]
 fn quick_stripe_into(
     p: &Parsed<'_>,
     si: usize,
@@ -7013,7 +8098,7 @@ fn quick_stripe_into(
     decode_stripe(p, si, om, out, stride, &|| Ok(()))
 }
 
-#[cfg(feature = "std")]
+#[cfg(all(feature = "v3", feature = "std"))]
 #[allow(clippy::too_many_arguments)]
 fn decode_body_into_frame(
     mut info: ImageInfo,
@@ -7554,11 +8639,11 @@ mod near_parity_tests;
 #[path = "samples_writer_tests.rs"]
 mod samples_writer_tests;
 
-#[cfg(all(test, feature = "encode"))]
+#[cfg(all(test, feature = "encode", feature = "v3"))]
 #[path = "unit_driver_tests.rs"]
 mod unit_driver_tests;
 
-#[cfg(all(test, feature = "std", feature = "encode"))]
+#[cfg(all(test, feature = "std", feature = "encode", feature = "v3"))]
 #[path = "unit_table_tests.rs"]
 mod unit_table_tests;
 

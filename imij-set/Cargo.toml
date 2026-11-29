@@ -7,7 +7,7 @@ publish = false
 description = "Append-only paged archives of standalone IMI images and tiny blobs"
 
 [features]
-default = ["v3"]
+default = []
 blake3 = ["imij/blake3"]
 sha2 = ["imij/sha2"]
 v3 = ["imij/v3"]
@@ -24,5 +24,5 @@ zenhash = { git = "https://github.com/imazen/zenhash", rev = "ce2bbdf669b90513d3
 
 [dev-dependencies]
 # Archive tests and examples generate their own image fixtures.
-imij = { path = "../imij", default-features = false, features = ["std", "encode"] }
+imij = { path = "../imij", default-features = false, features = ["std", "encode", "extended"] }
 xxhash-rust = { version = "0.8.19", features = ["xxh3"] }

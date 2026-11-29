@@ -374,28 +374,51 @@ impl Plan {
     /// consumer can publish pixels. Only one full-width group band is retained;
     /// model/descriptor charges already belong to this plan. Dependency storage
     /// includes column caches, exact stripe overlap and the selected exact target.
-    fn execution_bounds(&self, input: &[u8]) -> Result<(u128, u128), Error> {
+    fn execution_bounds(&self, input: &[u8], check_groups: bool) -> Result<(u128, u128), Error> {
+        use super::{CheckScope, PixelChecks};
         use crate::lossy::v4::plane_capacity;
+        let tile_checks = self.tile_checks.as_ref().map_or(0, |checks| {
+            let list = checks.checks.get().list(CheckScope::TilePixels);
+            PixelChecks::SCRATCH_BYTES as u128
+                + u128::from(self.layout.tile_grid().0) * PixelChecks::heap_bytes(list) as u128
+        });
+        let group_check_bytes = |checks: Option<&Arc<super::OwnedChecks>>| {
+            checks.filter(|_| check_groups).map_or(0, |checks| {
+                let list = checks.get().list(CheckScope::GroupPixels);
+                if list.is_empty() {
+                    0
+                } else {
+                    PixelChecks::working_bytes(list) as u128
+                }
+            })
+        };
         let mut work = 0u128;
         let mut band = 0u128;
-        let mut scratch = 0u128;
-        let mut peak = 0u128;
+        let mut numeric_scratch = 0u128;
+        let mut ac_scratch = 0u128;
+        let mut group_checks = 0u128;
+        let mut band_peak = 0u128;
         let mut y = None;
         if let Some(numeric) = &self.numeric {
             for id in 0..numeric.entropy.len() {
                 let rect = numeric.model.group_rect(id as u64)?;
                 let (bytes, steps) = numeric.model.execution_cost(rect)?;
-                peak = peak.max(self.info.row_bytes() as u128 * u128::from(rect.height()) + bytes);
+                band_peak =
+                    band_peak.max(self.info.row_bytes() as u128 * u128::from(rect.height()));
+                numeric_scratch = numeric_scratch.max(bytes);
                 work += steps;
             }
-            return Ok((peak, work));
+            let group_checks = group_check_bytes(numeric.model.check_config());
+            return Ok((
+                band_peak + numeric_scratch + tile_checks + group_checks,
+                work,
+            ));
         }
         for group in &self.groups {
             let rect = group.rect()?;
             if y != Some(rect.y()) {
-                peak = peak.max(band + scratch);
+                band_peak = band_peak.max(band);
                 band = self.info.row_bytes() as u128 * u128::from(rect.height());
-                scratch = 0;
                 y = Some(rect.y());
             }
             {
@@ -420,7 +443,7 @@ impl Plan {
                     Rect::new(0, 0, dc_rect.width(), geometry.stripe_rows),
                 );
                 let (bytes, steps) = dc.numeric_execution_cost(dc_rect)?;
-                scratch = scratch.max(bytes);
+                numeric_scratch = numeric_scratch.max(bytes);
                 // Repeated references are a conservative work reservation;
                 // execution may reuse the immutable decoded DC cache.
                 work += steps;
@@ -432,7 +455,7 @@ impl Plan {
                         .ok_or(Error::Corrupt("V4 alpha geometry"))?;
                     band += plane_capacity(&geometry.info, rect);
                     let (bytes, steps) = source.numeric_execution_cost(rect)?;
-                    scratch = scratch.max(bytes);
+                    numeric_scratch = numeric_scratch.max(bytes);
                     work += steps;
                 }
                 if let Some(source) = exact {
@@ -463,18 +486,23 @@ impl Plan {
                                 .bind(input)?;
                             let rect = source.plan.stripe_rect(id)?;
                             let (bytes, steps) = stripe.numeric_execution_cost(rect)?;
-                            scratch = scratch.max(bytes);
+                            numeric_scratch = numeric_scratch.max(bytes);
                             work += steps;
                         }
                     }
                 }
                 let (bytes, steps) = unit.ac_execution_cost()?;
-                scratch = scratch.max(bytes);
+                ac_scratch = ac_scratch.max(bytes);
+                group_checks = group_checks.max(group_check_bytes(unit.setup().checks.as_ref()));
                 work += steps;
             }
         }
-        peak = peak.max(band + scratch);
-        Ok((peak, work))
+        // The last scratch of each kind stays live even when the other kind
+        // runs or a later band is allocated.
+        Ok((
+            band_peak.max(band) + numeric_scratch + ac_scratch + tile_checks + group_checks,
+            work,
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -487,6 +515,7 @@ impl Plan {
         session: &DecodeSession<C>,
         dc_cache: &mut NumericDependency,
         exact_cache: &mut NumericDependency,
+        scratch: &mut super::decode::DecodeScratch,
     ) -> Result<(), Error> {
         if let Some(numeric) = &self.numeric {
             let span = numeric
@@ -495,7 +524,7 @@ impl Plan {
                 .ok_or(Error::Corrupt("V4 planned group"))?;
             return numeric
                 .model
-                .decode_group(
+                .decode_group_with_scratch(
                     id as u64,
                     input
                         .get(span.clone())
@@ -503,6 +532,7 @@ impl Plan {
                     output,
                     stride,
                     session,
+                    &mut scratch.numeric,
                 )
                 .map(|_| ());
         }
@@ -535,8 +565,9 @@ impl Plan {
                 session,
                 dc_cache,
                 exact_cache,
+                &mut scratch.numeric,
             )?;
-            work.decode_into(output, stride, session)?;
+            work.decode_into_with_scratch(output, stride, session, &mut scratch.lossy)?;
         }
         Ok(())
     }
@@ -557,6 +588,7 @@ pub(crate) struct Rows<'a> {
     dc_cache: Vec<NumericDependency>,
     exact_cache: Vec<(Option<u64>, NumericDependency)>,
     tile_hashes: Vec<Option<super::RetainedPixelCheckState>>,
+    scratch: super::decode::DecodeScratch,
 }
 
 impl<'a> Rows<'a> {
@@ -612,7 +644,10 @@ impl<'a> Rows<'a> {
                 .map_err(|_| Error::TooLarge)?;
             tile_hashes.resize_with(tile_count, || None);
         }
-        let (peak, work) = plan.execution_bounds(&input)?;
+        let (peak, work) = plan.execution_bounds(
+            &input,
+            session.v4_pixel_checks(super::CheckScope::GroupPixels),
+        )?;
         drop(session.v4_working(peak)?);
         session.v4_reserve_work(work)?;
         let state_charge = scope.commit()?;
@@ -632,6 +667,7 @@ impl<'a> Rows<'a> {
                 dc_cache,
                 exact_cache,
                 tile_hashes,
+                scratch: super::decode::DecodeScratch::default(),
             },
             checksum,
             status,
@@ -668,7 +704,10 @@ impl<'a> Rows<'a> {
                     session
                         .v4_models()
                         .hint(count.checked_mul(1024).ok_or(Error::TooLarge)?)?;
-                    let (peak, _) = self.plan.execution_bounds(&self.input)?;
+                    let (peak, _) = self.plan.execution_bounds(
+                        &self.input,
+                        session.v4_pixel_checks(super::CheckScope::GroupPixels),
+                    )?;
                     drop(session.v4_working(peak)?);
                     let columns = self.plan.layout.group_grid().0 as usize;
                     let mut shapes = Vec::new();
@@ -721,9 +760,8 @@ impl<'a> Rows<'a> {
         if self.y == self.plan.info.height {
             return Ok(false);
         }
-        if self.band.is_empty() || self.y == self.band_y + self.band_rows {
-            self.band = Vec::new();
-            self.band_charge = V4Retained::default();
+        if self.band_rows == 0 || self.y == self.band_y + self.band_rows {
+            self.band_rows = 0;
             let session = self.budget.session(|| check().is_err());
             let result = (|| {
                 let rect = self.plan.rect(self.next_group)?;
@@ -733,13 +771,17 @@ impl<'a> Rows<'a> {
                 let bytes = row
                     .checked_mul(rect.height() as usize)
                     .ok_or(Error::TooLarge)?;
-                let scope = session.v4_model_scope();
-                session.v4_models().hint(bytes)?;
-                self.band =
-                    bytemuck::allocation::try_zeroed_vec(bytes).map_err(|_| Error::TooLarge)?;
-                self.band_charge = scope.commit()?;
+                if self.band.len() != bytes {
+                    self.band = Vec::new();
+                    self.band_charge = V4Retained::default();
+                    let scope = session.v4_model_scope();
+                    session.v4_models().hint(bytes)?;
+                    self.band =
+                        bytemuck::allocation::try_zeroed_vec(bytes).map_err(|_| Error::TooLarge)?;
+                    self.band_charge = scope.commit()?;
+                }
                 self.band_y = rect.y();
-                self.band_rows = rect.height();
+                let band_rows = rect.height();
                 for _ in 0..self.plan.layout.group_grid().0 {
                     let current = self.plan.rect(self.next_group)?;
                     if current.y() != rect.y() || current.height() != rect.height() {
@@ -766,6 +808,7 @@ impl<'a> Rows<'a> {
                         &session,
                         &mut self.dc_cache[column],
                         &mut exact.1,
+                        &mut self.scratch,
                     );
                     if let Some(progress) = progress {
                         progress.end(self.next_group, &decoded);
@@ -801,7 +844,7 @@ impl<'a> Rows<'a> {
                             &local,
                             &session,
                         )?;
-                        local.height = self.band_rows;
+                        local.height = band_rows;
                         let at = rect.x() as usize * self.plan.info.bytes_per_pixel();
                         let known = list.iter().filter(|c| c.algorithm().is_some()).count();
                         session.adapter_work(
@@ -814,7 +857,7 @@ impl<'a> Rows<'a> {
                             crate::ImageRef::new(&self.band[at..], row, &local),
                             || session.v4_models().check(),
                         )?;
-                        if self.band_y + self.band_rows == rect.y() + rect.height() {
+                        if self.band_y + band_rows == rect.y() + rect.height() {
                             let expected = self
                                 .input
                                 .get(checks.tags[tile.id as usize].clone())
@@ -825,6 +868,7 @@ impl<'a> Rows<'a> {
                         }
                     }
                 }
+                self.band_rows = band_rows;
                 Ok(())
             })();
             self.budget.update(&session);

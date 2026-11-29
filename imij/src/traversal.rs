@@ -3,7 +3,9 @@
 //! that entropy payloads reconstruct pixels.
 use crate::decode_resources::{DecodePolicy, DecodeSession};
 pub(crate) use crate::parse::positional::Cursor;
-use crate::parse::{chunks, header, payload::HeadInput, records};
+#[cfg(feature = "v3")]
+use crate::parse::records;
+use crate::parse::{chunks, header, payload::HeadInput};
 use crate::planes::ReadAt;
 use crate::{ByteReader, Error, Hasher};
 use alloc::vec::Vec;
@@ -92,6 +94,7 @@ pub(crate) fn scan(source: &mut dyn ReadAt, limits: ScanLimits) -> Result<Scan, 
     let header_bytes = r.vector(end, limits.head)?;
     let hp = header::read_header_sized(&mut ByteReader::new(&header_bytes))?;
     header::check_decodable(&hp.header, hp.declared)?;
+    #[cfg(feature = "v3")]
     records::head_records(&header_bytes[hp.ext_at..], |id, bytes| {
         if id == header::EXT_LOCATOR && header::Locator::parse(bytes).is_none() {
             return Err(Error::Corrupt("malformed DATA locator"));
@@ -113,6 +116,7 @@ pub(crate) fn scan(source: &mut dyn ReadAt, limits: ScanLimits) -> Result<Scan, 
     };
     let mut before_data = Vec::new();
     let mut used_metadata = 0usize;
+    #[cfg_attr(not(feature = "v3"), allow(unused_mut))]
     let mut session = DecodeSession::new(limits.decode);
     while r.pos < len {
         if result.chunks.len() >= limits.chunks {
@@ -133,7 +137,9 @@ pub(crate) fn scan(source: &mut dyn ReadAt, limits: ScanLimits) -> Result<Scan, 
                 .ok_or(Error::Corrupt("chunk past image range"))?,
             None => len,
         };
-        if kind == chunks::Kind::Data && result.header.header.version == 4 {
+        if kind == chunks::Kind::Data
+            && (!cfg!(feature = "v3") || result.header.header.version == 4)
+        {
             let (objects, head, units, spans) = crate::v4::traversal::Objects::scan(
                 &mut r,
                 &result.header,
@@ -146,70 +152,78 @@ pub(crate) fn scan(source: &mut dyn ReadAt, limits: ScanLimits) -> Result<Scan, 
             result.data_units = units;
             result.spans = spans;
         } else if kind == chunks::Kind::Data {
-            r.limit_head(limits.head as u64);
-            let mut head = session.inspect_payload_head(&result.header, &mut r)?;
-            #[cfg(feature = "native-jpeg")]
+            #[cfg(feature = "v3")]
             {
-                result.native = matches!(head, crate::parse::payload::Head::Native(_));
-            }
-            result.data_head = r.pos - body_start;
-            let (map, stripes) = head.units();
-            let count = map.count(stripes)?;
-            if count > limits.units {
-                return Err(Error::TooLarge);
-            }
-            let mut walk = records::Walk::with_ordinals(
-                result.header.header.version,
-                head.take_hint(),
-                head.unit_ordinals(),
-            );
-            walk.keep_spans(count)?;
-            drop(head);
-            r.clear_head_limit();
-            for stripe in 0..stripes {
-                for group in 0..map.groups() {
-                    let (kinds, nkinds) = map.kinds_at(stripe, group);
-                    for &expected in &kinds[..nkinds] {
-                        loop {
-                            let at = r.pos;
-                            let id = r.varint()?;
-                            let n = r.varint()?;
-                            let end = r
-                                .pos
-                                .checked_add(n)
-                                .filter(|&v| v <= body_end)
-                                .ok_or(Error::Corrupt("unit past DATA"))?;
-                            if result.data_units.len() >= limits.units.saturating_mul(2) {
-                                return Err(Error::TooLarge);
-                            }
-                            result
-                                .data_units
-                                .try_reserve(1)
-                                .map_err(|_| Error::TooLarge)?;
-                            result.data_units.push((at, id));
-                            let main = walk.head(at, end, id, expected)?;
-                            if main && walk.ordinals() && r.varint()? != (walk.used() - 1) as u64 {
-                                return Err(Error::Corrupt("unit record ordinal"));
-                            }
-                            r.skip_to(end)?;
-                            if main {
-                                break;
+                r.limit_head(limits.head as u64);
+                let mut head = session.inspect_payload_head(&result.header, &mut r)?;
+                #[cfg(feature = "native-jpeg")]
+                {
+                    result.native = matches!(head, crate::parse::payload::Head::Native(_));
+                }
+                result.data_head = r.pos - body_start;
+                let (map, stripes) = head.units();
+                let count = map.count(stripes)?;
+                if count > limits.units {
+                    return Err(Error::TooLarge);
+                }
+                let mut walk = records::Walk::with_ordinals(
+                    result.header.header.version,
+                    head.take_hint(),
+                    head.unit_ordinals(),
+                );
+                walk.keep_spans(count)?;
+                drop(head);
+                r.clear_head_limit();
+                for stripe in 0..stripes {
+                    for group in 0..map.groups() {
+                        let (kinds, nkinds) = map.kinds_at(stripe, group);
+                        for &expected in &kinds[..nkinds] {
+                            loop {
+                                let at = r.pos;
+                                let id = r.varint()?;
+                                let n = r.varint()?;
+                                let end = r
+                                    .pos
+                                    .checked_add(n)
+                                    .filter(|&v| v <= body_end)
+                                    .ok_or(Error::Corrupt("unit past DATA"))?;
+                                if result.data_units.len() >= limits.units.saturating_mul(2) {
+                                    return Err(Error::TooLarge);
+                                }
+                                result
+                                    .data_units
+                                    .try_reserve(1)
+                                    .map_err(|_| Error::TooLarge)?;
+                                result.data_units.push((at, id));
+                                let main = walk.head(at, end, id, expected)?;
+                                if main
+                                    && walk.ordinals()
+                                    && r.varint()? != (walk.used() - 1) as u64
+                                {
+                                    return Err(Error::Corrupt("unit record ordinal"));
+                                }
+                                r.skip_to(end)?;
+                                if main {
+                                    break;
+                                }
                             }
                         }
                     }
                 }
+                walk.finish()?;
+                result.spans = walk.take_spans().unwrap();
+                if size.is_some() && r.pos != body_end {
+                    return Err(Error::Corrupt("trailing DATA bytes"));
+                }
+                if let Some(locator) = &result.header.locator
+                    && (locator.prefix != body_start - start + result.data_head
+                        || locator.chunks != before_data)
+                {
+                    return Err(Error::Corrupt("DATA locator does not match chunks"));
+                }
             }
-            walk.finish()?;
-            result.spans = walk.take_spans().unwrap();
-            if size.is_some() && r.pos != body_end {
-                return Err(Error::Corrupt("trailing DATA bytes"));
-            }
-            if let Some(locator) = &result.header.locator
-                && (locator.prefix != body_start - start + result.data_head
-                    || locator.chunks != before_data)
-            {
-                return Err(Error::Corrupt("DATA locator does not match chunks"));
-            }
+            #[cfg(not(feature = "v3"))]
+            unreachable!();
         } else {
             if !rules.data_seen() {
                 before_data.try_reserve(1).map_err(|_| Error::TooLarge)?;
@@ -257,18 +271,25 @@ pub(crate) fn scan(source: &mut dyn ReadAt, limits: ScanLimits) -> Result<Scan, 
         };
         objects.check(tail.as_ref().map(|(b, n)| (b.as_slice(), *n)), &session)?;
     } else if let Some(index) = result.chunk(&chunks::UIDX) {
-        let bytes = result.bytes(r.source, index, limits.metadata)?;
-        let index_data = records::index_footer(&bytes, index.len())
-            .ok_or(Error::Corrupt("invalid unit index footer"))?;
-        let data = result.chunk(&chunks::DATA).unwrap();
-        let entries = records::index_entries(
-            index_data,
-            data.body.end - data.body.start,
-            result.data_head,
-            result.spans.len(),
-        )?;
-        if entries != result.spans {
-            return Err(records::MISMATCH);
+        #[cfg(feature = "v3")]
+        {
+            let bytes = result.bytes(r.source, index, limits.metadata)?;
+            let index_data = records::index_footer(&bytes, index.len())
+                .ok_or(Error::Corrupt("invalid unit index footer"))?;
+            let data = result.chunk(&chunks::DATA).unwrap();
+            let entries = records::index_entries(
+                index_data,
+                data.body.end - data.body.start,
+                result.data_head,
+                result.spans.len(),
+            )?;
+            if entries != result.spans {
+                return Err(records::MISMATCH);
+            }
+        }
+        #[cfg(not(feature = "v3"))]
+        {
+            let _ = index;
         }
     }
     // SPEC 2.7 explicitly permits an absent or nonfinal trailing index:

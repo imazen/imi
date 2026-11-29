@@ -38,6 +38,7 @@ pub fn meta() -> Metadata {
     }
 }
 
+#[cfg(feature = "v3")]
 pub fn lossless_sized(w: u32, h: u32, checksum: bool) -> Vec<u8> {
     let (info, px) = image(w, h, Channels::Rgb);
     let cfg = {
@@ -52,10 +53,12 @@ pub fn lossless_sized(w: u32, h: u32, checksum: bool) -> Vec<u8> {
         .unwrap()
 }
 
+#[cfg(feature = "v3")]
 pub fn lossless(checksum: bool) -> Vec<u8> {
     lossless_sized(13, 7, checksum)
 }
 
+#[cfg(feature = "v3")]
 pub fn lossy(checksum: bool) -> Vec<u8> {
     let (info, px) = image(24, 16, Channels::Rgba);
     let cfg = imij::ImiEncoderConfig::lossy(80.0).with_checksum(checksum);
@@ -386,6 +389,7 @@ pub fn rejected(f: &[u8], expected: Option<&Error>, what: &str) {
 }
 
 /// (name, file without checksum, file with checksum).
+#[cfg(feature = "v3")]
 pub fn files() -> Vec<(&'static str, Vec<u8>, Vec<u8>)> {
     vec![
         ("lossless", lossless(false), lossless(true)),

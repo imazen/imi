@@ -445,6 +445,9 @@ impl<X: StreamIo> PassIo for Drive<'_, X> {
     fn stop(&self) -> &dyn how_far::Stop {
         self.x.stop()
     }
+    fn is_v4(&self) -> bool {
+        self.v4.is_some()
+    }
     async fn rows(
         &mut self,
         pass: u8,
@@ -511,26 +514,36 @@ impl<X: StreamIo> PassIo for Drive<'_, X> {
             return self.drain_v4().await.map_err(|e| self.fail(e));
         }
 
-        use crate::parse::records::{framed_len, put_record};
-        let mut framed = Vec::new();
-        put_record(&mut framed, id, payload);
-        let mut entry = Vec::new();
-        put_varint(&mut entry, framed_len(id, payload.len()));
-        let r = async {
-            self.put(&framed).await?;
-            let index = self
-                .index
-                .as_mut()
-                .ok_or(Error::Corrupt("bounded emit order"))?;
-            index.append(self.x, &entry).await
+        #[cfg(not(feature = "v3"))]
+        {
+            let _ = (id, payload);
+            Err(Error::Unsupported(
+                "V3 bounded lossy output requires the v3 feature",
+            ))
         }
-        .await;
-        match r {
-            Ok(()) => {
-                self.data_len += framed.len() as u64;
-                Ok(())
+        #[cfg(feature = "v3")]
+        {
+            use crate::parse::records::{framed_len, put_record};
+            let mut framed = Vec::new();
+            put_record(&mut framed, id, payload);
+            let mut entry = Vec::new();
+            put_varint(&mut entry, framed_len(id, payload.len()));
+            let r = async {
+                self.put(&framed).await?;
+                let index = self
+                    .index
+                    .as_mut()
+                    .ok_or(Error::Corrupt("bounded emit order"))?;
+                index.append(self.x, &entry).await
             }
-            Err(e) => Err(self.fail(e)),
+            .await;
+            match r {
+                Ok(()) => {
+                    self.data_len += framed.len() as u64;
+                    Ok(())
+                }
+                Err(e) => Err(self.fail(e)),
+            }
         }
     }
     async fn emit_ac(&mut self, payload: &[u8], stripe: &StripeCoefs) -> Result<(), Error> {
@@ -678,7 +691,7 @@ pub(super) async fn encode_planned_stream_io<X: StreamIo>(
         capacity,
     } = index
     {
-        return encode_v4_stream_io(
+        return alloc::boxed::Box::pin(encode_v4_stream_io(
             p,
             info,
             meta,
@@ -689,9 +702,46 @@ pub(super) async fn encode_planned_stream_io<X: StreamIo>(
             max_index_bytes,
             directory,
             capacity,
-        )
+        ))
         .await;
     }
+    #[cfg(not(feature = "v3"))]
+    {
+        let _ = (index, preparation);
+        Err(Error::Unsupported("V3 bounded lossy output requires the v3 feature").into())
+    }
+    #[cfg(feature = "v3")]
+    {
+        alloc::boxed::Box::pin(encode_v3_stream_io(
+            p,
+            info,
+            meta,
+            cfg,
+            x,
+            index,
+            index_start,
+            checksum_start,
+            max_index_bytes,
+            preparation,
+        ))
+        .await
+    }
+}
+
+#[cfg(all(feature = "std", feature = "v3"))]
+#[allow(clippy::too_many_arguments)]
+async fn encode_v3_stream_io<X: StreamIo>(
+    p: Plan,
+    info: &ImageInfo,
+    meta: &Metadata,
+    cfg: &LossyConfig,
+    x: &mut X,
+    index: StreamIndex,
+    index_start: u64,
+    checksum_start: Option<u64>,
+    max_index_bytes: u64,
+    preparation: Preparation,
+) -> Result<u64, crate::stream_encode::StreamEncodeError> {
     use crate::parse::records::{
         H_UNIT_RESERVE, INDEX_FOOTER, RESERVE_FILLED, RESERVE_TAIL, UIDX, chunk_len_of, put_record,
     };
@@ -1086,7 +1136,10 @@ pub(super) async fn encode_v4_stream_io<X: StreamIo>(
     validate_stream_plan(
         &p,
         cfg,
-        StreamIndex::Trailing,
+        StreamIndex::V4 {
+            directory,
+            capacity,
+        },
         checksum_start,
         max_index_bytes,
     )?;
@@ -1166,9 +1219,8 @@ pub(super) async fn encode_v4_stream_io<X: StreamIo>(
         retained: &[],
         max_bytes: usize::MAX,
     })?;
-    let legacy_header = file_header(info, meta, cfg, &p, &prep)?;
-    let hp = crate::parse::header::read_header_sized(&mut ByteReader::new(&legacy_header))?;
-    let features = crate::Features::from_bits(hp.declared.bits() & !(0x3f << 26))
+    let raw_features = file_features(cfg, &p, &prep);
+    let features = crate::Features::from_bits(raw_features.bits() & !(0x3f << 26))
         .ok_or(Error::Corrupt("bounded V4 features"))?;
     let mut header = Vec::new();
     crate::container::write_group_head_features(

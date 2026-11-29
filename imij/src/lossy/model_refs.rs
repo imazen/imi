@@ -1,14 +1,18 @@
 //! Typed immutable definitions. Sharing never carries entropy/predictor state.
 use super::*;
+#[cfg(feature = "v3")]
 use alloc::{boxed::Box, sync::Arc};
 
+#[cfg(feature = "v3")]
 pub(super) const HEAD: u64 = crate::registry::HEAD_MODEL_REFERENCES;
 
+#[cfg(feature = "v3")]
 pub(super) enum Definition {
     Ac(Arc<local_ans::DecodedModel>),
     Dc(Arc<crate::v1::Parsed<'static>>),
 }
 
+#[cfg(feature = "v3")]
 pub(super) struct Models {
     catalog: Vec<(u64, Definition)>,
     reusable: Vec<(u64, Definition)>,
@@ -111,6 +115,7 @@ pub(super) fn prefix<'a>(
     Ok((selection, compact))
 }
 
+#[cfg(feature = "v3")]
 impl Models {
     pub fn read(
         bytes: &[u8],
@@ -526,7 +531,7 @@ impl<'a> Writer<'a> {
     }
 }
 
-#[cfg(all(test, feature = "encode"))]
+#[cfg(all(test, feature = "encode", feature = "v3"))]
 mod tests {
     use super::*;
 

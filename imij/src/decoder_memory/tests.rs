@@ -116,6 +116,7 @@ fn arithmetic_and_impossible_limits_do_not_wrap_or_allocate() {
 }
 
 #[test]
+#[cfg(feature = "v3")]
 fn row_admission_covers_observed_simultaneous_lossless_groups() {
     use crate::decode_resources::{DecodePolicy, DecodeSession};
     let info = ImageInfo::new(257, 7, Channels::Rgba, SampleType::U16);
@@ -159,6 +160,7 @@ fn row_admission_covers_observed_simultaneous_lossless_groups() {
 // AC/alpha records and outer quantization/color settings remain unchanged;
 // the new DC head carries explicit tables, so the seed byte loses its DC
 // scope. Walks the payload by SPEC 2.8/2.7.
+#[cfg(feature = "v3")]
 fn with_dc_stripe_height(file: &[u8], hs: u32) -> alloc::vec::Vec<u8> {
     use crate::parse::records::{R_AC, R_ALPHA, R_DC, put_record, read_record};
     fn nested<'a>(
@@ -322,6 +324,7 @@ fn with_dc_stripe_height(file: &[u8], hs: u32) -> alloc::vec::Vec<u8> {
     out
 }
 
+#[cfg(feature = "v3")]
 #[test]
 fn row_admission_observes_nested_groups_and_actual_legal_dc_stripe_height() {
     use crate::decode_resources::{DecodePolicy, DecodeSession};

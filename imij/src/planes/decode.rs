@@ -1220,6 +1220,7 @@ enum TilePayload<'a> {
 /// Check a plane tile's descriptor, framing and supported file checksum.
 #[cfg(any(feature = "std", feature = "encode"))]
 #[allow(clippy::too_many_arguments)]
+#[cfg(any(feature = "std", test))]
 pub(super) fn native_profile(
     data: &[u8],
     w: u32,

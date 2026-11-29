@@ -7,6 +7,7 @@
 //! input retains the same parser future: no grammar copy or repeated table
 //! parsing is needed to find the head's end.
 
+#[cfg(feature = "v3")]
 use crate::parse::header::{Coding, Header};
 use crate::{ByteReader, Error};
 
@@ -14,20 +15,28 @@ use crate::{ByteReader, Error};
 /// returns borrows the input until its next read.
 pub(crate) trait HeadInput {
     fn u8(&mut self) -> Result<u8, Error>;
+    #[cfg(feature = "v3")]
     fn peek_u8(&mut self) -> Result<u8, Error>;
     fn u16(&mut self) -> Result<u16, Error>;
     fn u32(&mut self) -> Result<u32, Error>;
     fn varint(&mut self) -> Result<u64, Error>;
     fn bytes(&mut self, n: usize) -> Result<&[u8], Error>;
     /// The position for the codestream trace (lab).
+    #[cfg(feature = "v3")]
     fn mark(&self) -> crate::trace::Mark;
     /// Bytes read so far (from the start of a slice; a stream's position).
+    #[cfg(feature = "v3")]
     fn pos(&self) -> u64;
+    #[cfg(not(feature = "v3"))]
+    fn var_usize(&mut self) -> Result<usize, Error> {
+        usize::try_from(self.varint()?).map_err(|_| Error::TooLarge)
+    }
 }
 
 /// Suspendable reads for the shared DATA-head grammar. `Pending` means only
 /// temporary input exhaustion; implementations report explicit EOF as an error.
 /// No executor or I/O runtime is required by the parser.
+#[cfg(feature = "v3")]
 pub(crate) trait AsyncHeadInput {
     async fn u8(&mut self) -> Result<u8, Error> {
         Ok(self.bytes(1).await?[0])
@@ -63,8 +72,10 @@ pub(crate) trait AsyncHeadInput {
 }
 
 /// Existing slice and blocking-reader inputs always complete in one poll.
+#[cfg(feature = "v3")]
 pub(crate) struct ReadyInput<'a, I>(pub(crate) &'a mut I);
 
+#[cfg(feature = "v3")]
 impl<I: HeadInput> AsyncHeadInput for ReadyInput<'_, I> {
     async fn u8(&mut self) -> Result<u8, Error> {
         self.0.u8()
@@ -94,6 +105,7 @@ impl<I: HeadInput> AsyncHeadInput for ReadyInput<'_, I> {
 
 /// Drive a parser or row driver instantiated with always-ready adapters. This does not block on
 /// `Pending` or restart the parser; such a result is an internal adapter bug.
+#[cfg(any(feature = "v3", feature = "std"))]
 pub(crate) fn ready<T>(future: impl core::future::Future<Output = T>) -> T {
     use core::task::{Context, Poll, Waker};
     match core::pin::pin!(future)
@@ -106,6 +118,7 @@ pub(crate) fn ready<T>(future: impl core::future::Future<Output = T>) -> T {
 }
 
 impl HeadInput for ByteReader<'_> {
+    #[cfg(feature = "v3")]
     fn peek_u8(&mut self) -> Result<u8, Error> {
         self.data
             .get(self.pos)
@@ -132,10 +145,12 @@ impl HeadInput for ByteReader<'_> {
     fn bytes(&mut self, n: usize) -> Result<&[u8], Error> {
         ByteReader::bytes(self, n)
     }
+    #[cfg(feature = "v3")]
     #[inline]
     fn mark(&self) -> crate::trace::Mark {
         ByteReader::mark(self)
     }
+    #[cfg(feature = "v3")]
     #[inline]
     fn pos(&self) -> u64 {
         self.pos as u64
@@ -145,6 +160,7 @@ impl HeadInput for ByteReader<'_> {
 /// A payload's head: the lossless head (models, geometry), or the lossy one
 /// (tables and the nested images' heads). No records yet. Boxed: the heads
 /// are large and pass through several calls before a driver takes them.
+#[cfg(feature = "v3")]
 pub(crate) enum Head {
     #[cfg(feature = "native-jpeg")]
     Native(alloc::boxed::Box<crate::jpeg::wire::NativeHead>),
@@ -152,6 +168,7 @@ pub(crate) enum Head {
     Lossy(alloc::boxed::Box<crate::lossy::LossyParsed<'static>>),
 }
 
+#[cfg(feature = "v3")]
 impl Head {
     /// Where its main records sit, and its stripe count (SPEC 2.7).
     pub(crate) fn units(&self) -> (crate::parse::records::UnitMap, usize) {
@@ -202,6 +219,7 @@ impl Head {
 /// coding selects the head grammar and carries the lossy internal color
 /// (SPEC 2.8: the payload repeats neither); `declared`: the header's
 /// feature mask.
+#[cfg(feature = "v3")]
 pub(crate) fn read_head<I: HeadInput>(
     header: &Header,
     declared: crate::parse::header::Features,
@@ -216,6 +234,7 @@ pub(crate) fn read_head<I: HeadInput>(
     ))
 }
 
+#[cfg(feature = "v3")]
 pub(crate) async fn read_head_async<I: AsyncHeadInput>(
     header: &Header,
     declared: crate::parse::header::Features,
@@ -258,6 +277,7 @@ pub(crate) async fn read_head_async<I: AsyncHeadInput>(
 /// `data`: when the head says check tail and the footer names the chunk,
 /// the index is checked as a hint is, against every record (`Corrupt` on a
 /// mismatch); otherwise there is no index and nothing is checked.
+#[cfg(feature = "v3")]
 pub(crate) fn check_trailing_index(
     header: &Header,
     declared: crate::parse::header::Features,
@@ -289,10 +309,11 @@ pub(crate) fn check_trailing_index(
     Ok(())
 }
 
-#[cfg(all(test, feature = "encode"))]
+#[cfg(all(test, feature = "encode", feature = "v3"))]
 pub(crate) mod fragmented_tests;
 
 /// Recognize the legacy local discriminator even in builds without its decoder.
+#[cfg(feature = "v3")]
 pub(crate) fn native_selected(
     color: Option<crate::LossyColor>,
     declared: crate::Features,

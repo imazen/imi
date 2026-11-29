@@ -64,7 +64,7 @@ pub(crate) fn shape(info: &ImageInfo, width: usize, height: usize) -> pixels::Sh
     }
 }
 
-#[cfg(feature = "encode")]
+#[cfg(all(feature = "encode", feature = "v3"))]
 pub(crate) fn encode_with_progress(
     pixels: &[u8],
     stride: usize,
@@ -92,8 +92,9 @@ pub(crate) fn encode_with_progress(
         })
     })
 }
+
 #[cfg(feature = "encode")]
-pub(crate) fn encode_frame(
+pub(crate) fn encode_v4_with_progress(
     pixels: &[u8],
     stride: usize,
     info: &ImageInfo,
@@ -101,6 +102,90 @@ pub(crate) fn encode_frame(
     cfg: &QuickConfig,
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
+    Stages::new(
+        pulse,
+        &[
+            PhaseSpec::new("quick units", 1, Total::Unknown),
+            PhaseSpec::new("index and checksum", 1, Total::Unknown),
+        ],
+    )
+    .complete_with(|stages| {
+        let (hs, gw, ng, units) = stages.run(|p| encode_units(pixels, stride, info, cfg, p))?;
+        stages.run(|p| {
+            emit_v4(
+                info,
+                meta,
+                cfg,
+                hs,
+                gw,
+                ng,
+                &units,
+                cfg.checksum.then_some(cfg.hash),
+                p,
+            )
+        })
+    })
+}
+
+#[cfg(all(feature = "encode", not(feature = "v3")))]
+pub(crate) fn encode_v4_frame(
+    pixels: &[u8],
+    stride: usize,
+    info: &ImageInfo,
+    meta: &Metadata,
+    cfg: &QuickConfig,
+    pulse: &dyn Pulse,
+) -> Result<Vec<u8>, Error> {
+    let (hs, gw, ng, units) = encode_units(pixels, stride, info, cfg, pulse)?;
+    emit_v4(info, meta, cfg, hs, gw, ng, &units, None, pulse)
+}
+
+#[cfg(feature = "encode")]
+#[allow(clippy::too_many_arguments)]
+fn emit_v4(
+    info: &ImageInfo,
+    meta: &Metadata,
+    cfg: &QuickConfig,
+    hs: usize,
+    gw: usize,
+    ng: usize,
+    units: &[Vec<u8>],
+    checksum: Option<crate::HashAlgorithm>,
+    pulse: &dyn Pulse,
+) -> Result<Vec<u8>, Error> {
+    let mut head = Vec::new();
+    crate::put_varint(
+        &mut head,
+        crate::v1::H_QUICK
+            | if cfg.bit_smarts != QuickBitSmarts::Off {
+                crate::v1::H_QUICK_BITS
+            } else {
+                0
+            },
+    );
+    head.push(1);
+    crate::put_varint(&mut head, hs as u64);
+    crate::put_varint(&mut head, if ng == 1 { 0 } else { gw as u64 });
+    crate::v4::emit::encode_numeric_v4_file(
+        info,
+        meta,
+        &head,
+        units,
+        features(cfg.bit_smarts),
+        &[],
+        checksum,
+        pulse,
+    )
+}
+
+#[cfg(feature = "encode")]
+fn encode_units(
+    pixels: &[u8],
+    stride: usize,
+    info: &ImageInfo,
+    cfg: &QuickConfig,
+    pulse: &dyn Pulse,
+) -> Result<(usize, usize, usize, Vec<Vec<u8>>), Error> {
     pulse.check().map_err(|_| Error::Cancelled)?;
     info.validate_precision()?;
     info.checked_buffer_len().ok_or(Error::TooLarge)?;
@@ -147,6 +232,20 @@ pub(crate) fn encode_frame(
     })
     .into_iter()
     .collect::<Result<Vec<_>, _>>()?;
+    Ok((hs, gw, ng, units))
+}
+
+#[cfg(all(feature = "encode", feature = "v3"))]
+pub(crate) fn encode_frame(
+    pixels: &[u8],
+    stride: usize,
+    info: &ImageInfo,
+    meta: &Metadata,
+    cfg: &QuickConfig,
+    pulse: &dyn Pulse,
+) -> Result<Vec<u8>, Error> {
+    let (hs, gw, ng, units) = encode_units(pixels, stride, info, cfg, pulse)?;
+    let count = units.len();
     let spans: Vec<_> = units
         .iter()
         .map(|u| crate::parse::records::framed_len(crate::v1::R_STRIPE, u.len()))
@@ -322,7 +421,7 @@ pub(crate) struct State {
     row: usize,
 }
 /// Validate and borrow a raw unit without constructing packet-cache state.
-#[cfg(feature = "std")]
+#[cfg(all(feature = "v3", feature = "std"))]
 pub(crate) fn raw<'a>(
     p: &crate::v1::Parsed<'_>,
     u: usize,
@@ -349,6 +448,7 @@ pub(crate) fn raw<'a>(
     Ok(Some(&bytes[1..]))
 }
 impl State {
+    #[cfg(feature = "v3")]
     pub(crate) fn new(p: &crate::v1::Parsed<'_>, u: usize, bytes: &[u8]) -> Result<Self, Error> {
         let y = (u / p.ngroups()).checked_mul(p.hs).ok_or(Error::TooLarge)?;
         if y >= p.info.height as usize {
@@ -416,10 +516,11 @@ impl State {
             row: 0,
         })
     }
-    #[cfg(all(test, feature = "encode"))]
+    #[cfg(all(test, feature = "encode", feature = "v3"))]
     pub(crate) fn working_bytes(&self) -> usize {
         core::mem::size_of::<Self>() + self.planes.as_ref().map_or(0, |p| p.heap_bytes())
     }
+    #[cfg(feature = "v3")]
     pub(crate) fn rows(&self) -> usize {
         self.shape.height
     }
@@ -493,7 +594,7 @@ pub(crate) fn working_bytes(
         .ok_or(Error::TooLarge)
 }
 
-#[cfg(all(test, feature = "encode"))]
+#[cfg(all(test, feature = "encode", feature = "v3"))]
 mod tests {
     use super::*;
     use crate::{Channels, SampleType, StreamDecoder};

@@ -1,5 +1,6 @@
 //! Allocating object assembly shared by encoded-domain migrations.
 
+#[cfg(any(feature = "v3", feature = "encode"))]
 use super::{
     DirectoryWriter, Entry, EntryKind, ObjectIntegrity, SetupContext, TileLayout, TileLimits,
     TileWriter,
@@ -7,12 +8,14 @@ use super::{
 use crate::Error;
 use alloc::vec::Vec;
 
+#[cfg(any(feature = "v3", feature = "encode"))]
 pub(crate) struct Converted {
     pub data: Vec<u8>,
     pub index: Vec<u8>,
     pub extra_features: crate::Features,
 }
 
+#[cfg(any(feature = "v3", feature = "encode"))]
 pub(crate) struct PayloadWriter {
     frames: TileWriter,
     directory: DirectoryWriter,
@@ -37,6 +40,7 @@ pub(crate) fn extend(output: &mut Vec<u8>, bytes: &[u8], max: usize) -> Result<(
     Ok(())
 }
 
+#[cfg(any(feature = "v3", feature = "encode"))]
 impl PayloadWriter {
     pub(crate) fn new(
         layout: TileLayout,
@@ -187,4 +191,146 @@ impl PayloadWriter {
             extra_features: crate::Features::EMPTY,
         })
     }
+}
+
+/// Assembles a complete V4 image container directly from a `Converted` V4
+/// payload, placing the directory at the front of `DATA`, writing optional
+/// `pRVW` chunks before `DATA`, and appending an optional `cSUM` checksum.
+#[cfg(feature = "encode")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_v4_image(
+    info: &crate::ImageInfo,
+    meta: &crate::Metadata,
+    coding: crate::Coding,
+    color: Option<crate::LossyColor>,
+    speed: crate::DecodeSpeed,
+    features: crate::Features,
+    converted: Converted,
+    previews: &[Vec<u8>],
+    checksum: Option<crate::HashAlgorithm>,
+) -> Result<Vec<u8>, Error> {
+    let limits = crate::UpgradeLimits {
+        max_encoded_bytes: usize::MAX,
+        ..Default::default()
+    };
+    let chunk_len = 4usize
+        .checked_add(crate::varint_len(converted.index.len() as u64 + 1))
+        .and_then(|n| n.checked_add(converted.index.len()))
+        .ok_or(Error::TooLarge)?;
+    let body = super::file::check_tail_locator(
+        &converted.index,
+        u64::try_from(chunk_len).map_err(|_| Error::TooLarge)?,
+    )?;
+    let data = super::reframe::front_payload(&converted.data, body, &limits)?;
+    let preview_bytes: usize = previews
+        .iter()
+        .try_fold(0usize, |acc, p| acc.checked_add(p.len())?.checked_add(16))
+        .ok_or(Error::TooLarge)?;
+    let mut out = Vec::new();
+    out.try_reserve(
+        data.len()
+            .checked_add(preview_bytes)
+            .and_then(|n| n.checked_add(256))
+            .ok_or(Error::TooLarge)?,
+    )
+    .map_err(|_| Error::TooLarge)?;
+    crate::container::write_head_v4_features(
+        &mut out,
+        info,
+        meta,
+        coding,
+        color,
+        speed,
+        features.union(converted.extra_features),
+    )?;
+    for preview in previews {
+        crate::container::put_chunk(&mut out, &crate::parse::chunks::PRVW, preview);
+    }
+    crate::container::put_data(&mut out, &data);
+    crate::checksum::finish_file(out, checksum)
+}
+
+/// Emits a standalone V4 numeric (lossless or quick) image directly from its
+/// model head (without legacy unit-table/ordinal head records) and unit
+/// payloads, without assembling or parsing a V3 container.
+#[cfg(feature = "encode")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_numeric_v4_file(
+    info: &crate::ImageInfo,
+    meta: &crate::Metadata,
+    head: &[u8],
+    stripes: &[Vec<u8>],
+    features: crate::Features,
+    previews: &[Vec<u8>],
+    checksum: Option<crate::HashAlgorithm>,
+    pulse: &dyn how_far::Pulse,
+) -> Result<Vec<u8>, Error> {
+    pulse.check().map_err(|_| Error::Cancelled)?;
+    let mut r = crate::ByteReader::new(head);
+    let present = r.varint()?;
+    if present & crate::v1::H_LAB_BANK != 0 {
+        return Err(Error::Unsupported("V4 standalone experimental model bank"));
+    }
+    let _lanes = r.u8()?;
+    let hs = r.var_usize()?;
+    let gcols = r.var_usize()?;
+    let ngroups = if gcols == 0 {
+        1
+    } else {
+        (info.width as usize).div_ceil(gcols)
+    };
+    let stripe_count = (info.height as usize).div_ceil(hs);
+    let tile_rows = 64usize.div_ceil(hs).max(1) as u32;
+    let layout = TileLayout::new(
+        ngroups as u32,
+        stripe_count as u32,
+        1,
+        tile_rows,
+        super::TileOrder::Raster,
+    )?;
+    let mut setup = Vec::new();
+    setup
+        .try_reserve_exact(head.len().checked_add(22).ok_or(Error::TooLarge)?)
+        .map_err(|_| Error::TooLarge)?;
+    for value in [1, u64::from(tile_rows), 0, 1] {
+        crate::put_varint(&mut setup, value);
+    }
+    extend(&mut setup, head, usize::MAX)?;
+    let context =
+        SetupContext::from_image_declaration(info, crate::Coding::Lossless, None, &setup)?;
+    let mut writer = PayloadWriter::new(
+        layout,
+        ObjectIntegrity::Objects,
+        context,
+        &setup,
+        usize::MAX,
+    )?;
+    for ordinal in 0..layout.tile_count() {
+        pulse.check().map_err(|_| Error::Cancelled)?;
+        let tile = layout.tile_at(ordinal)?;
+        writer.begin(tile.id, &[])?;
+        for group in layout.groups(tile.id)? {
+            let id = group.id;
+            let entropy = &stripes[usize::try_from(id).map_err(|_| Error::TooLarge)?];
+            let mut unit = Vec::new();
+            unit.try_reserve_exact(entropy.len().checked_add(10).ok_or(Error::TooLarge)?)
+                .map_err(|_| Error::TooLarge)?;
+            crate::put_varint(&mut unit, id);
+            extend(&mut unit, entropy, usize::MAX)?;
+            writer.object(crate::registry::UNIT_STRIPE, EntryKind::Unit, 0, id, &unit)?;
+        }
+        writer.end(tile.id)?;
+    }
+    let converted = writer.finish()?;
+    write_v4_image(
+        info,
+        meta,
+        crate::Coding::Lossless,
+        None,
+        crate::DecodeSpeed::Balanced,
+        features,
+        converted,
+        previews,
+        checksum,
+    )
 }

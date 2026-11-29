@@ -92,6 +92,7 @@ impl HeadInput for Cursor<'_> {
     fn u8(&mut self) -> Result<u8, Error> {
         Ok(self.bytes(1)?[0])
     }
+    #[cfg(feature = "v3")]
     fn peek_u8(&mut self) -> Result<u8, Error> {
         let b = self.u8()?;
         self.pos -= 1;
@@ -106,9 +107,11 @@ impl HeadInput for Cursor<'_> {
     fn varint(&mut self) -> Result<u64, Error> {
         crate::read_varint(|| self.u8())
     }
+    #[cfg(feature = "v3")]
     fn pos(&self) -> u64 {
         self.pos
     }
+    #[cfg(feature = "v3")]
     fn mark(&self) -> crate::trace::Mark {
         crate::trace::Mark::Abs(self.pos)
     }

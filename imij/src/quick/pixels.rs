@@ -300,7 +300,7 @@ macro_rules! dispatch {
 }
 
 // Retained correctness-only interleaving experiment; it is not the shipping kernel.
-#[cfg(all(test, feature = "std", feature = "encode"))]
+#[cfg(all(test, feature = "std", feature = "encode", feature = "v3"))]
 #[inline]
 fn packet<T: Lane, const C: usize>(
     input: &mut Cursor<'_>,
@@ -362,7 +362,7 @@ fn packet<T: Lane, const C: usize>(
 
 /// Alternate packets from two independent RGB8 units. Separate caches and
 /// cursors expose independent dependency chains without changing unit syntax.
-#[cfg(all(test, feature = "std", feature = "encode"))]
+#[cfg(all(test, feature = "std", feature = "encode", feature = "v3"))]
 pub(crate) fn pair_rgb8(a: &[u8], b: &[u8], ao: &mut [u8], bo: &mut [u8]) -> Result<()> {
     if !ao.len().is_multiple_of(3) || !bo.len().is_multiple_of(3) {
         return Err("output row");

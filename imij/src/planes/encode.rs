@@ -204,19 +204,25 @@ impl PlaneSetBuilder {
             crate::decode_resources::DecodePolicy::default()
                 .with_output_limits(crate::Limits::NONE),
         );
+        #[cfg(feature = "v3")]
         let f = if is_v4 {
             crate::v4::file::parse_file(primary, &session)?
         } else {
             crate::container::parse(primary, false, &crate::v1::payload_len)?
         };
+        #[cfg(not(feature = "v3"))]
+        let f = crate::v4::file::parse_file(primary, &session)?;
         // Reject orphan/interior plane chunks as well as a final locator
         // (the rules let plane chunks through). Walk only framing here;
         // opaque vendor payloads may contain these byte sequences and are
         // not searched or recursively interpreted.
         let mut scan = crate::ByteReader::new(primary);
         let crate::parse::header::ParsedHeader {
-            header, declared, ..
-        } = crate::parse::header::read_header_sized(&mut scan)?;
+            header,
+            #[cfg(feature = "v3")]
+            declared,
+            ..
+        } = crate::parse::header::read_versioned(&mut scan, u64::MAX)?;
         while scan.remaining() != 0 {
             let (tag, len) = crate::parse::chunks::read_head(&mut scan)?;
             if crate::parse::chunks::is_plane_chunk(&tag) {
@@ -229,7 +235,12 @@ impl PlaneSetBuilder {
                     if is_v4 {
                         f.data.len() as u64
                     } else {
-                        crate::v1::payload_len(&header, declared, &primary[scan.pos..])? as u64
+                        #[cfg(feature = "v3")]
+                        {
+                            crate::v1::payload_len(&header, declared, &primary[scan.pos..])? as u64
+                        }
+                        #[cfg(not(feature = "v3"))]
+                        unreachable!()
                     }
                 }
             };
@@ -246,9 +257,11 @@ impl PlaneSetBuilder {
             _ => append(&mut bytes, primary)?,
         }
         let checksum_at = if checksum {
-            let record =
-                crate::parse::header::read_header_sized(&mut crate::ByteReader::new(&bytes))?
-                    .checksum;
+            let record = crate::parse::header::read_versioned(
+                &mut crate::ByteReader::new(&bytes),
+                u64::MAX,
+            )?
+            .checksum;
             match record {
                 Some(c) => Some((
                     c.at,
@@ -488,21 +501,35 @@ impl PlaneSetBuilder {
                     // Tiles are nested files that admit only DATA: no
                     // checksum or DATA locator of their own.
                     let none = crate::Metadata::default();
-                    let file = match &lowered {
-                        Lowered::Lossless(c) => {
-                            crate::v1::encode_frame(&tile, row, &info, &none, c, None)?
-                        }
-                        Lowered::Lossy(c) => {
-                            crate::lossy::encode_lossy_frame(&tile, row, &info, &none, c, None)?
-                        }
-                        Lowered::Quick(_) => {
-                            return Err(Error::Unsupported("quick coder in plane levels"));
-                        }
-                    };
                     let file = if self.version == 4 {
-                        crate::v4::migrate::finish_encoded(file)?
+                        match &lowered {
+                            Lowered::Lossless(c) => {
+                                crate::v1::encode_v4_frame(&tile, row, &info, &none, c, None)?
+                            }
+                            Lowered::Lossy(c) => crate::lossy::encode_lossy_v4_frame(
+                                &tile, row, &info, &none, c, None,
+                            )?,
+                            Lowered::Quick(_) => {
+                                return Err(Error::Unsupported("quick coder in plane levels"));
+                            }
+                        }
                     } else {
-                        file
+                        #[cfg(feature = "v3")]
+                        {
+                            match &lowered {
+                                Lowered::Lossless(c) => {
+                                    crate::v1::encode_frame(&tile, row, &info, &none, c, None)?
+                                }
+                                Lowered::Lossy(c) => crate::lossy::encode_lossy_frame(
+                                    &tile, row, &info, &none, c, None,
+                                )?,
+                                Lowered::Quick(_) => {
+                                    return Err(Error::Unsupported("quick coder in plane levels"));
+                                }
+                            }
+                        }
+                        #[cfg(not(feature = "v3"))]
+                        return Err(Error::Unsupported("V3 plane tiles require the v3 feature"));
                     };
                     if file.len() as u64 > self.limits.max_record_bytes {
                         return Err(Error::TooLarge);
@@ -808,7 +835,7 @@ impl PlaneSetBuilder {
         // earlier extension than the locator) is found again, since the
         // header length may have changed.
         let record_at =
-            crate::parse::header::read_header_sized(&mut crate::ByteReader::new(&primary))?
+            crate::parse::header::read_versioned(&mut crate::ByteReader::new(&primary), u64::MAX)?
                 .checksum
                 .map(|c| c.at)
                 .unwrap_or(record_at);
@@ -849,7 +876,7 @@ fn level_kind(coding: &crate::ImiEncoderConfig) -> Result<Coding, Error> {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "v3"))]
 pub(crate) fn upgrade_image_planes(
     file: &[u8],
     parsed: crate::container::File<'_>,
@@ -942,7 +969,7 @@ pub(crate) fn upgrade_image_planes_with(
         if c.at + c.len > primary.len() {
             return Err(Error::Corrupt("plane checksum outside primary"));
         }
-        let hp = crate::parse::header::read_header_sized(&mut crate::ByteReader::new(file))?;
+        let hp = crate::parse::header::read_versioned(&mut crate::ByteReader::new(file), u64::MAX)?;
         let algo = hp
             .checksum
             .and_then(|c| c.announced.algorithm())
@@ -964,7 +991,8 @@ pub(crate) fn upgrade_image_planes_with(
             crate::registry::HEADER_CHECKSUM,
             Some(&[10, algo.wire()]),
         )?;
-        let hp = crate::parse::header::read_header_sized(&mut crate::ByteReader::new(&primary))?;
+        let hp =
+            crate::parse::header::read_versioned(&mut crate::ByteReader::new(&primary), u64::MAX)?;
         Some((
             hp.checksum
                 .ok_or(Error::Corrupt("missing checksum announcement"))?
@@ -1034,7 +1062,7 @@ pub(crate) fn upgrade_image_planes_with(
         page_records,
     }
     .finish()?;
-    if version == 4 {
+    if !cfg!(feature = "v3") || version == 4 {
         crate::v4::file::parse_file(
             &out,
             &crate::decode_resources::DecodeSession::new(
@@ -1043,12 +1071,13 @@ pub(crate) fn upgrade_image_planes_with(
             ),
         )?;
     } else {
+        #[cfg(feature = "v3")]
         crate::upgrade::parse(&out)?;
     }
     Ok(out)
 }
 
-#[cfg(all(test, feature = "encode"))]
+#[cfg(all(test, feature = "encode", feature = "v3"))]
 mod upgrade_tests {
     use super::*;
     #[test]
@@ -1092,7 +1121,7 @@ mod upgrade_tests {
     }
 }
 
-#[cfg(all(test, feature = "encode", feature = "std"))]
+#[cfg(all(test, feature = "encode", feature = "std", feature = "v3"))]
 mod v4 {
     use super::*;
     #[test]

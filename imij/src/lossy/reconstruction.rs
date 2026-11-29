@@ -20,6 +20,7 @@ pub(super) struct Reconstruction<'a> {
     pub mode: LossyEntropy,
 }
 
+#[cfg(feature = "v3")]
 impl LossyParsed<'_> {
     pub(super) fn reconstruction(&self) -> Reconstruction<'_> {
         Reconstruction {

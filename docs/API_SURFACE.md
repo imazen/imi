@@ -63,12 +63,17 @@ streaming writers. Without it, the image encoder modules, forward transforms,
 analysis and trellis are excluded from compilation. The common lossless layout
 now lives in a shared module rather than the encoder.
 
-The `v3` feature enables both V2 and V3 image readers, including region
-and row decoding. It is enabled by native defaults. Encoding currently
-also enables it because some V4 writers run the shared encoder through
-an internal V3-to-V4 conversion. With default features disabled, a
-decoder can select V4 only or opt into `v3`. The feature concerns image
-codestreams. It does not change imij-set archive layout or versions.
+The `v3` feature is opt-in and disabled by default. It enables V2 and V3 image
+readers (including region and row decoding), V3-emitting compatibility APIs
+(`ImiEncoderConfig::encode_legacy*`, `FrameEncoder::finish_legacy`, and the
+earlier V3 streaming/bounded writers), and V2/V3-to-V4 migration via
+`upgrade_image`. Whole-image, frame/sequence, plane-tile, and V4 streaming/bounded
+encoders emit V4 directly under `encode` without enabling `v3`, so default native
+and browser builds omit all pre-V4 code. Without `v3`, `upgrade_image` remains
+available and idempotent for V4 inputs, while V2/V3 inputs return
+`Error::Unsupported`. The `lab` and `native-jpeg` features enable `v3`. The
+feature concerns image codestreams; it does not change `imij-set` archive layout
+or versions.
 
 `ImageRef` is a shared, borrowed native-sample view and is available without
 `encode`. Its dimensions/interpretation and explicit byte stride also describe

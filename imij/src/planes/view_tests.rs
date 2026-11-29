@@ -224,14 +224,17 @@ fn native_views_bound_counts_resolve_ids_and_preserve_legacy_admission() {
     assert!(ImageDirectory::read(&extra, PlaneSetLimits::default()).is_err());
     let info = ImageInfo::new(7, 8, Channels::Gray, SampleType::U8);
     let source = pixels(&info, info.row_bytes());
-    let legacy = ImiEncoderConfig::lossless()
-        .encode_legacy_samples(ImageRef::packed(&source, &info), &Metadata::default())
-        .unwrap();
-    let mut builder = PlaneSetBuilder::new(&legacy).unwrap();
-    assert_eq!(
-        builder.set_image_directory(images.clone()),
-        Err(Error::InvalidInput("native image directory requires V4"))
-    );
+    #[cfg(feature = "v3")]
+    {
+        let legacy = ImiEncoderConfig::lossless()
+            .encode_legacy_samples(ImageRef::packed(&source, &info), &Metadata::default())
+            .unwrap();
+        let mut builder = PlaneSetBuilder::new(&legacy).unwrap();
+        assert_eq!(
+            builder.set_image_directory(images.clone()),
+            Err(Error::InvalidInput("native image directory requires V4"))
+        );
+    }
     let current = ImiEncoderConfig::lossless()
         .encode_samples(ImageRef::packed(&source, &info), &Metadata::default())
         .unwrap();

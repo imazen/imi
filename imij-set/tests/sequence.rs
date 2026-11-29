@@ -624,6 +624,7 @@ fn version_three_sequence_index_retains_its_nested_coordinates() {
     }
 }
 
+#[cfg(feature = "v3")]
 #[test]
 fn verified_indexed_reads_support_v3_file_checksums() {
     let info = ImageInfo::new(16, 16, Channels::Gray, SampleType::U8);

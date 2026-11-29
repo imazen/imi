@@ -489,6 +489,7 @@ fn owned_native_420_crosses_band_boundaries_with_both_coders() {
     }
 }
 
+#[cfg(feature = "v3")]
 #[test]
 fn offset_conversion_work_is_admitted_before_owned_rows() {
     // V3 borrowed parsing uses slices; its owned adapter converts their offsets.

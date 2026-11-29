@@ -49,36 +49,44 @@ pub(in crate::lossy) fn dc_values(
         return Ok(());
     }
     let lim = 1 << 22;
-    let mut raw = Vec::new();
-    raw.try_reserve_exact(px.len() / sample.bytes())
-        .map_err(|_| Error::TooLarge)?;
-    match sample {
-        SampleType::U16 => raw.extend(
-            px.as_chunks::<2>()
-                .0
-                .iter()
-                .map(|&c| u16::from_ne_bytes(c) as i32),
-        ),
-        _ => raw.extend(px.as_chunks::<4>().0.iter().map(|&c| i32::from_ne_bytes(c))),
-    }
-    let off = if sample == SampleType::U16 { 32768 } else { 0 };
     let n = if aq { 4 } else { 3 };
-    let blocks = raw.len() / n;
+    let samples = px.len() / sample.bytes();
+    let blocks = samples / n;
     out.try_reserve(blocks.checked_mul(3).ok_or(Error::TooLarge)?)
         .map_err(|_| Error::TooLarge)?;
     if aq {
         scales.try_reserve(blocks).map_err(|_| Error::TooLarge)?;
     }
-    for b in raw.chunks_exact(n) {
-        out.extend(b[..3].iter().map(|&v| (v - off).clamp(-lim, lim)));
+    let push_scale = |code: i32, scales: &mut Vec<f32>| -> Result<(), Error> {
         if exact {
-            scales.push(match b[3] {
+            scales.push(match code {
                 0 => 1.0,
                 1 => 0.0,
                 _ => return Err(Error::Corrupt("exact block code")),
             });
         } else if aq {
-            scales.push(b[3].clamp(0, 255) as f32 * (1.0 / 64.0));
+            scales.push(code.clamp(0, 255) as f32 * (1.0 / 64.0));
+        }
+        Ok(())
+    };
+    if sample == SampleType::U16 {
+        // U16 values minus 32768 are in -32768..=32767, always within [-lim, lim].
+        for b in px.as_chunks::<2>().0.chunks_exact(n) {
+            out.push(u16::from_ne_bytes(b[0]) as i32 - 32768);
+            out.push(u16::from_ne_bytes(b[1]) as i32 - 32768);
+            out.push(u16::from_ne_bytes(b[2]) as i32 - 32768);
+            if aq {
+                push_scale(u16::from_ne_bytes(b[3]) as i32, scales)?;
+            }
+        }
+    } else {
+        for b in px.as_chunks::<4>().0.chunks_exact(n) {
+            out.push(i32::from_ne_bytes(b[0]).clamp(-lim, lim));
+            out.push(i32::from_ne_bytes(b[1]).clamp(-lim, lim));
+            out.push(i32::from_ne_bytes(b[2]).clamp(-lim, lim));
+            if aq {
+                push_scale(i32::from_ne_bytes(b[3]), scales)?;
+            }
         }
     }
     Ok(())
@@ -128,6 +136,28 @@ pub(in crate::lossy) fn split_unpack(
                 }
                 None => false,
             });
+    #[cfg(target_arch = "aarch64")]
+    let done = done
+        || (simd
+            && !crate::v1::force_scalar()
+            && match <archmage::NeonToken as archmage::SimdToken>::summon() {
+                Some(t) => {
+                    (om, os) = split_neon::unpack(t, mag, sgn, nbc, counts, wid, q);
+                    true
+                }
+                None => false,
+            });
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    let done = done
+        || (simd
+            && !crate::v1::force_scalar()
+            && match <archmage::Wasm128Token as archmage::SimdToken>::summon() {
+                Some(t) => {
+                    (om, os) = split_wasm::unpack(t, mag, sgn, nbc, counts, wid, q);
+                    true
+                }
+                None => false,
+            });
     if !done {
         for (bc, qb) in q[..nbc * 64].as_chunks_mut::<64>().0.iter_mut().enumerate() {
             let n = (counts[bc] as usize).min(coef::PK_GROUPS);
@@ -144,7 +174,7 @@ pub(in crate::lossy) fn split_unpack(
 }
 
 /// One block-channel's `n` groups from bit offsets (`om`, `os`); returns
-/// the offsets after it.
+/// the offsets after it. Requires `qb` to start zeroed.
 #[inline(always)]
 pub(crate) fn split_unpack_bc(
     mag: &[u8],
@@ -156,7 +186,15 @@ pub(crate) fn split_unpack_bc(
     mut os: u64,
 ) -> (u64, u64) {
     for gi in 0..n {
-        (om, os) = split_group(mag, sgn, gi, ws[gi] as u32, qb, om, os);
+        let w = ws[gi] as u32;
+        if w == 0 {
+            continue;
+        }
+        if w == 1 {
+            (om, os) = split_tables::split_width1(mag, sgn, gi, qb, om, os);
+            continue;
+        }
+        (om, os) = split_group(mag, sgn, gi, w, qb, om, os);
     }
     (om, os)
 }
@@ -224,6 +262,7 @@ pub(in crate::lossy) struct Cursor {
 /// coefficients `[(block * 3 + ch) * 64 + raster]` (DC from `dc`) plus the
 /// EOB of each (block, ch). `q` has 64 and `eobs` 1 spare slots at the end
 /// (write targets for inactive SIMD lanes).
+#[cfg(feature = "v3")]
 #[allow(clippy::too_many_arguments)]
 pub(in crate::lossy) fn decode_stripe_coefs(
     p: &LossyParsed<'_>,
@@ -242,6 +281,7 @@ pub(in crate::lossy) fn decode_stripe_coefs(
 
 /// After the entropy decode of stripe `s`: clears the spare slots, checks
 /// for a stream overrun and fills in the DCs.
+#[cfg(feature = "v3")]
 pub(in crate::lossy) fn finish_coefs(
     p: &LossyParsed<'_>,
     g: &Geom,
@@ -273,6 +313,7 @@ pub(in crate::lossy) fn finish_coefs(
 /// `sc.q2`/`sc.eobs2`: through the two-stripe AVX-512 kernel (two
 /// independent dependency chains per loop), else one stripe after the
 /// other. Same coefficients either way.
+#[cfg(feature = "v3")]
 #[allow(clippy::too_many_arguments)]
 pub(in crate::lossy) fn decode_stripe_coefs2(
     p: &LossyParsed<'_>,
@@ -431,6 +472,7 @@ pub(in crate::lossy) fn decode_stripe_coefs2(
 
 /// Per-thread stripe buffers. Invariant between stripes: `q` is all zero
 /// (reconstruction zeroes each block after reading it).
+#[cfg(feature = "v3")]
 #[derive(Default)]
 pub(crate) struct Scratch {
     pub(in crate::lossy) q: Vec<i32>,
@@ -459,7 +501,7 @@ pub(crate) struct Scratch {
 
 /// Entropy decode of stripe `s` without the DC or the overrun check:
 /// (coefficients, EOBs, words consumed, words available).
-#[cfg(any(all(test, feature = "encode"), feature = "lab"))]
+#[cfg(all(feature = "v3", any(all(test, feature = "encode"), feature = "lab")))]
 #[allow(clippy::type_complexity)]
 pub(in crate::lossy) fn decode_stripe_raw(
     p: &LossyParsed<'_>,
@@ -472,6 +514,7 @@ pub(in crate::lossy) fn decode_stripe_raw(
     decode_stripe_raw_bytes(p, &p.g, s, p.stripes[s], grp, simd, q, eobs)
 }
 
+#[cfg(feature = "v3")]
 #[allow(clippy::type_complexity)]
 pub(in crate::lossy) fn decode_stripe_raw_bytes(
     p: &LossyParsed<'_>,
@@ -507,6 +550,7 @@ pub(in crate::lossy) fn decode_stripe_raw_bytes(
     Ok(result)
 }
 
+#[cfg(feature = "v3")]
 #[allow(clippy::type_complexity)]
 pub(in crate::lossy) fn decode_stripe_raw_inner(
     p: &LossyParsed<'_>,
@@ -515,11 +559,13 @@ pub(in crate::lossy) fn decode_stripe_raw_inner(
     bytes: &[u8],
     grp: Group,
     simd: bool,
-    q: Vec<i32>,
-    eobs: Vec<u8>,
+    mut q: Vec<i32>,
+    mut eobs: Vec<u8>,
 ) -> Result<(Vec<i32>, Vec<u8>, usize, usize), Error> {
     let unit = local_ans::unit(p, bytes)?;
-    decode_coefficient_unit(
+    let mut wid = Vec::new();
+    let mut hs = huf::Scratch::default();
+    let (wp, len) = decode_coefficient_unit(
         g,
         s,
         &unit,
@@ -530,9 +576,12 @@ pub(in crate::lossy) fn decode_stripe_raw_inner(
         },
         grp,
         simd,
-        q,
-        eobs,
-    )
+        &mut q,
+        &mut eobs,
+        &mut wid,
+        &mut hs,
+    )?;
+    Ok((q, eobs, wp, len))
 }
 
 /// Borrowed probability tables, independent of the surrounding wire grammar.
@@ -542,7 +591,7 @@ pub(in crate::lossy) struct AcModelView<'a> {
     pub(in crate::lossy) huf: Option<&'a (huf::HufTables, huf::Dec, huf::WidRows)>,
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 pub(in crate::lossy) fn decode_coefficient_unit(
     g: &Geom,
     s: usize,
@@ -550,9 +599,11 @@ pub(in crate::lossy) fn decode_coefficient_unit(
     root: AcModelView<'_>,
     grp: Group,
     simd: bool,
-    mut q: Vec<i32>,
-    mut eobs: Vec<u8>,
-) -> Result<(Vec<i32>, Vec<u8>, usize, usize), Error> {
+    q: &mut Vec<i32>,
+    eobs: &mut Vec<u8>,
+    wid: &mut Vec<u8>,
+    hs: &mut huf::Scratch,
+) -> Result<(usize, usize), Error> {
     let (by0, by1) = g.rows(s);
     let nby = by1 - by0;
     let bw = g.bw;
@@ -582,15 +633,16 @@ pub(in crate::lossy) fn decode_coefficient_unit(
         let mag = r.bytes(n)?;
         let sgn = r.bytes(r.remaining())?;
         let nb = nby * bw;
-        let mut wid = Vec::new();
-        resize_fallible(&mut wid, nb * NCH * coef::PK_GROUPS + coef::PK_GROUPS, 0)?;
-        let mut hs = huf::Scratch::default();
-        huf::decode_side(ht, d, rows, sec, nb, &mut eobs, &mut wid, &mut hs)?;
+        let wlen = nb * NCH * coef::PK_GROUPS + coef::PK_GROUPS;
+        if wid.len() < wlen {
+            resize_fallible(wid, wlen, 0)?;
+        }
+        huf::decode_side(ht, d, rows, sec, nb, eobs, wid, hs)?;
         t.add(4);
         let t = prof::start();
-        split_unpack(mag, sgn, nb, &eobs, &wid, &mut q, simd)?;
+        split_unpack(mag, sgn, nb, eobs, wid, q, simd)?;
         t.add(5);
-        return Ok((q, eobs, 0, 0));
+        return Ok((0, 0));
     }
     let tables = chosen_tables;
     let rans = chosen_rans.expect("ANS tables");
@@ -620,17 +672,17 @@ pub(in crate::lossy) fn decode_coefficient_unit(
                 active,
                 ch0,
                 nchu,
-                &mut q,
-                &mut eobs,
+                q,
+                eobs,
                 bk.as_deref(),
             );
-            return Ok((q, eobs, wp, words.len));
+            return Ok((wp, words.len));
         }
         if let Some(t) = archmage::X64V3Token::summon() {
             let wp = entropy_avx2::decode_stripe(
-                t, &words, x, &rans.cmap, &rans.dec, bw, nby, active, ch0, nchu, &mut q, &mut eobs,
+                t, &words, x, &rans.cmap, &rans.dec, bw, nby, active, ch0, nchu, q, eobs,
             );
-            return Ok((q, eobs, wp, words.len));
+            return Ok((wp, words.len));
         }
     }
     #[cfg(target_arch = "aarch64")]
@@ -649,19 +701,19 @@ pub(in crate::lossy) fn decode_coefficient_unit(
                 active,
                 ch0,
                 nchu,
-                &mut q,
-                &mut eobs,
+                q,
+                eobs,
                 bk.as_deref(),
             );
-            return Ok((q, eobs, wp, words.len));
+            return Ok((wp, words.len));
         }
     }
     #[cfg(target_arch = "wasm32")]
     if simd && !crate::v1::force_scalar() {
         let wp = entropy_portable::decode_stripe(
-            &words, x, &rans.cmap, &rans.dec, bw, nby, active, ch0, nchu, &mut q, &mut eobs,
+            &words, x, &rans.cmap, &rans.dec, bw, nby, active, ch0, nchu, q, eobs,
         );
-        return Ok((q, eobs, wp, words.len));
+        return Ok((wp, words.len));
     }
     let _ = simd;
     let mut wp = 0usize;
@@ -786,7 +838,7 @@ pub(in crate::lossy) fn decode_coefficient_unit(
             break;
         }
     }
-    Ok((q, eobs, wp, words.len))
+    Ok((wp, words.len))
 }
 
 /// [`aq_dequant`] without the copy when the block has no multiplier or
@@ -835,6 +887,7 @@ pub(in crate::lossy) fn fill_dc(q: &mut [i32], dc: &[i32], nby: usize, bw: usize
 /// Reconstructs stripe `s` from its record `bytes` into `out` (its first row is the stripe's first
 /// pixel row), with the SIMD kernels or the scalar reference. `dc` holds
 /// the stripe's rows of the DC image.
+#[cfg(feature = "v3")]
 #[allow(clippy::too_many_arguments)]
 pub(in crate::lossy) fn decode_stripe_bytes_mode<const BOUNDED: bool>(
     p: &LossyParsed<'_>,
@@ -877,6 +930,7 @@ pub(in crate::lossy) fn decode_stripe_bytes_mode<const BOUNDED: bool>(
 /// merged traversal when the unit's partition map merges anything, with
 /// small transforms the 4x4 planes its map splits. A corrupt map or merge
 /// clears `q` (the scratch invariant) before it returns the error.
+#[cfg(feature = "v3")]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(in crate::lossy) fn recon_unit<const BOUNDED: bool>(
     p: &LossyParsed<'_>,
@@ -1319,40 +1373,61 @@ pub(in crate::lossy) fn flat_run(
 /// trailing ones are cleared by the caller ([`runs_end`]).
 /// Block scale 0 skips reconstruction: keep blocks (code 0, inter frames)
 /// or exact blocks (code 1, written after the stripe).
+#[cfg(feature = "v3")]
 pub(in crate::lossy) fn code0_skips(p: &LossyParsed<'_>) -> bool {
     p.skip || p.exact.is_some()
 }
 
-pub(in crate::lossy) fn coded_runs(
+pub(in crate::lossy) struct CodedRuns<'a> {
     skip: bool,
-    aqr: &[f32],
+    aqr: &'a [f32],
     bw: usize,
     cw: usize,
-) -> Vec<(usize, usize)> {
-    let mut v = Vec::new();
-    if !skip {
-        for a in (0..bw).step_by(cw) {
-            v.push((a, (a + cw).min(bw)));
+    bx: usize,
+    leading: bool,
+}
+
+impl Iterator for CodedRuns<'_> {
+    type Item = (usize, usize);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        if !self.skip {
+            if self.bx >= self.bw {
+                return None;
+            }
+            let a = self.bx;
+            let b = (a + self.cw).min(self.bw);
+            self.bx = b;
+            return Some((a, b));
         }
-        return v;
-    }
-    let mut bx = 0;
-    while bx < bw {
-        if aqr[bx] == 0.0 {
-            bx += 1;
-            continue;
+        if self.leading {
+            self.leading = false;
+            return Some((0, 0));
         }
-        let a = bx;
-        while bx < bw && aqr[bx] != 0.0 && bx - a < cw {
-            bx += 1;
+        while self.bx < self.bw && self.aqr[self.bx] == 0.0 {
+            self.bx += 1;
         }
-        v.push((a, bx));
+        if self.bx >= self.bw {
+            return None;
+        }
+        let a = self.bx;
+        while self.bx < self.bw && self.aqr[self.bx] != 0.0 && self.bx - a < self.cw {
+            self.bx += 1;
+        }
+        Some((a, self.bx))
     }
-    if v.is_empty() || v[0].0 > 0 {
-        // Leading kept blocks: an empty run at 0 clears them.
-        v.insert(0, (0, 0));
+}
+
+pub(in crate::lossy) fn coded_runs(skip: bool, aqr: &[f32], bw: usize, cw: usize) -> CodedRuns<'_> {
+    CodedRuns {
+        skip,
+        aqr,
+        bw,
+        cw,
+        bx: 0,
+        leading: skip && (bw == 0 || aqr[0] == 0.0),
     }
-    v
 }
 
 /// End of the kept blocks after a run ending at `b`.
@@ -1371,6 +1446,7 @@ pub(in crate::lossy) fn runs_end(b: usize, aqr: &[f32], bw: usize) -> usize {
 /// decoding its DC stripe again (a DC stripe is ~1/64 of its lossy stripes'
 /// pixels). Zen 4, 12 threads: 32768x64 2.9-3.8x, 1440x900 and 11520x900
 /// +16-17%, tall images unchanged (benchmarks/lossy_dc_split_zen4_2026-10-03.md).
+#[cfg(feature = "v3")]
 pub(in crate::lossy) fn split_dc_groups(nstripes: usize, k: usize, threads: usize) -> usize {
     if k <= 1 || threads <= 1 {
         return k.max(1);
@@ -1406,11 +1482,11 @@ pub(in crate::lossy) fn split_dc_groups(nstripes: usize, k: usize, threads: usiz
 static DC_SPLIT_LAB: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
 /// DC values and AQ scales of one lossy stripe's rows of a nested DC stripe.
-#[cfg(feature = "std")]
+#[cfg(all(feature = "v3", feature = "std"))]
 pub(in crate::lossy) type DcChunk = (Vec<i32>, Vec<f32>);
 
 /// One lossy stripe's place in a shared DC stripe.
-#[cfg(feature = "std")]
+#[cfg(all(feature = "v3", feature = "std"))]
 pub(in crate::lossy) enum DcSlot {
     Pending,
     Ready(DcChunk),
@@ -1421,13 +1497,13 @@ pub(in crate::lossy) enum DcSlot {
 /// lossy stripes: decoded once, top to bottom, by the first worker that needs
 /// it; each lossy stripe's rows are published as soon as they are decoded and
 /// taken (moved out) by the one item that decodes that stripe.
-#[cfg(feature = "std")]
+#[cfg(all(feature = "v3", feature = "std"))]
 pub(in crate::lossy) struct DcUnit {
     pub(in crate::lossy) state: std::sync::Mutex<DcUnitState>,
     pub(in crate::lossy) ready: std::sync::Condvar,
 }
 
-#[cfg(feature = "std")]
+#[cfg(all(feature = "v3", feature = "std"))]
 pub(in crate::lossy) struct DcUnitState {
     pub(in crate::lossy) claimed: bool,
     pub(in crate::lossy) slots: Vec<DcSlot>,
@@ -1439,12 +1515,12 @@ pub(in crate::lossy) struct DcUnitState {
 /// item, which made many-thread decodes of tall DC stripes up to 6x slower
 /// (benchmarks/lossy_stripe_decode_2026-10-07). Shared, the items no longer
 /// follow DC groups and the DC decode overlaps the lossy stripes below it.
-#[cfg(feature = "std")]
+#[cfg(all(feature = "v3", feature = "std"))]
 pub(in crate::lossy) struct SharedDc {
     pub(in crate::lossy) units: Vec<DcUnit>,
 }
 
-#[cfg(feature = "std")]
+#[cfg(all(feature = "v3", feature = "std"))]
 impl SharedDc {
     /// `units` DC units of up to `k` lossy stripes each (`k` capped at the
     /// image's lossy stripes).
@@ -1546,10 +1622,10 @@ impl SharedDc {
 }
 
 /// Records an armed error as the unit's failure on drop and wakes waiters.
-#[cfg(feature = "std")]
+#[cfg(all(feature = "v3", feature = "std"))]
 pub(in crate::lossy) struct FailUnit<'a>(&'a DcUnit, Option<Error>);
 
-#[cfg(feature = "std")]
+#[cfg(all(feature = "v3", feature = "std"))]
 impl Drop for FailUnit<'_> {
     fn drop(&mut self) {
         if let Some(e) = self.1.take() {
@@ -1566,10 +1642,10 @@ impl Drop for FailUnit<'_> {
 /// path), 1 = shared DC units, decoded by the first item that needs one,
 /// 2 = shared DC units decoded by their own work items (`Item::Dc`), with
 /// the lossy items entropy decoding before they wait for DC rows.
-#[cfg(feature = "std")]
+#[cfg(all(feature = "v3", feature = "std"))]
 pub(in crate::lossy) const SHARED_DC: u8 = 2;
 
-#[cfg(feature = "std")]
+#[cfg(all(feature = "v3", feature = "std"))]
 pub(in crate::lossy) fn shared_dc_mode() -> u8 {
     #[cfg(any(all(test, feature = "encode"), feature = "lab"))]
     return SHARED_DC_LAB.load(core::sync::atomic::Ordering::Relaxed);
@@ -1577,17 +1653,25 @@ pub(in crate::lossy) fn shared_dc_mode() -> u8 {
     SHARED_DC
 }
 
-#[cfg(all(feature = "std", any(all(test, feature = "encode"), feature = "lab")))]
+#[cfg(all(
+    feature = "std",
+    feature = "v3",
+    any(all(test, feature = "encode"), feature = "lab")
+))]
 static SHARED_DC_LAB: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(SHARED_DC);
 
 // Decodes on this thread that shared DC units (tests check coverage).
-#[cfg(all(feature = "std", all(test, feature = "encode")))]
+#[cfg(all(feature = "std", feature = "v3", all(test, feature = "encode")))]
 std::thread_local! {
     pub(crate) static SHARED_DC_USED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
 /// LAB: DC scheduling mode (see `SHARED_DC`).
-#[cfg(all(feature = "std", any(all(test, feature = "encode"), feature = "lab")))]
+#[cfg(all(
+    feature = "std",
+    feature = "v3",
+    any(all(test, feature = "encode"), feature = "lab")
+))]
 pub(crate) fn set_shared_dc(mode: u8) {
     SHARED_DC_LAB.store(mode, core::sync::atomic::Ordering::Relaxed);
 }
@@ -1601,6 +1685,7 @@ pub(crate) fn set_dc_split(n: usize) {
 /// Single-stripe work items kept at the tail, per thread (pairs before
 /// them): the pairs' interleaved entropy decode is faster per stripe, the
 /// small tail items keep threads finishing together.
+#[cfg(feature = "v3")]
 pub(in crate::lossy) const TAIL_PER_THREAD: usize = 2;
 
 #[cfg(any(all(test, feature = "encode"), feature = "lab"))]
@@ -1613,6 +1698,7 @@ pub(crate) fn set_pairs(v: u8) {
 }
 
 /// Number of leading stripes decoded in pairs (rounded down to even).
+#[cfg(feature = "v3")]
 pub(in crate::lossy) fn paired_stripes(nstripes: usize, threads: usize) -> usize {
     #[cfg(any(all(test, feature = "encode"), feature = "lab"))]
     match PAIRS_LAB.load(core::sync::atomic::Ordering::Relaxed) {
@@ -1628,9 +1714,17 @@ pub(in crate::lossy) fn paired_stripes(nstripes: usize, threads: usize) -> usize
     nstripes.saturating_sub(tail) & !1
 }
 
-#[cfg(all(feature = "std", any(all(test, feature = "encode"), feature = "lab")))]
+#[cfg(all(
+    feature = "std",
+    feature = "v3",
+    any(all(test, feature = "encode"), feature = "lab")
+))]
 static KEEP_SCRATCH: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-#[cfg(all(feature = "std", any(all(test, feature = "encode"), feature = "lab")))]
+#[cfg(all(
+    feature = "std",
+    feature = "v3",
+    any(all(test, feature = "encode"), feature = "lab")
+))]
 static KEPT: std::sync::Mutex<Vec<Scratch>> = std::sync::Mutex::new(Vec::new());
 
 /// LAB: keep per-thread scratch buffers across decodes.
@@ -1968,584 +2062,607 @@ pub(crate) fn kernel_choice_str() -> Option<alloc::string::String> {
         .map(|_| alloc::format!("run-level {:?}", kernel_choice::choice().rl))
 }
 
-/// Decodes a lossy stream into `out` (rows of `stride` bytes).
-/// Decodes a frame; `inter`: `out` holds the previous
-/// frame, and blocks coded "keep" stay as they are.
-pub(crate) fn decode_lossy_frame(
-    info: ImageInfo,
-    version: u8,
-    color: LossyColor,
-    lossy: crate::parse::header::Features,
-    body: &[u8],
-    out: &mut [u8],
-    stride: usize,
-    threads: usize,
-    inter: bool,
-) -> Result<ImageInfo, Error> {
-    decode_lossy_impl(
-        info,
-        version,
-        color,
-        lossy,
-        body,
-        out,
-        stride,
-        threads,
-        &crate::Limits::DEFAULT,
-        true,
-        inter,
-    )
-}
+#[cfg(feature = "v3")]
+mod v3_decode_frame {
+    use super::*;
 
-/// `simd = false` runs the scalar reference (tests compare the two).
-#[allow(clippy::too_many_arguments)]
-pub(in crate::lossy) fn decode_lossy_impl(
-    info: ImageInfo,
-    version: u8,
-    color: LossyColor,
-    lossy: crate::parse::header::Features,
-    body: &[u8],
-    out: &mut [u8],
-    stride: usize,
-    threads: usize,
-    limits: &crate::Limits,
-    simd: bool,
-    inter: bool,
-) -> Result<ImageInfo, Error> {
-    let p = parse_lossy_as(info, version, color, lossy, body)?;
-    decode_lossy_parsed(p, out, stride, threads, limits, simd, inter)
-}
-
-/// Decode validated structure. Allocating callers parse before reserving the
-/// output, then reuse that state rather than rebuilding nested tables.
-pub(crate) fn decode_lossy_parsed(
-    p: LossyParsed<'_>,
-    out: &mut [u8],
-    stride: usize,
-    threads: usize,
-    limits: &crate::Limits,
-    simd: bool,
-    inter: bool,
-) -> Result<ImageInfo, Error> {
-    decode_lossy_parsed_checked::<false>(p, out, stride, threads, limits, simd, inter, &|| Ok(()))
-}
-
-/// A work item of a frame decode: the lossy stripes (index, output rows) of
-/// column group `.0`, or one shared DC unit (`SHARED_DC` mode 2).
-pub(in crate::lossy) enum Item<'a> {
-    Stripes(usize, Vec<(usize, Vec<&'a mut [u8]>)>),
-    #[cfg(feature = "std")]
-    Dc(usize),
-}
-
-pub(crate) fn decode_lossy_parsed_checked<const BOUNDED: bool>(
-    p: LossyParsed<'_>,
-    out: &mut [u8],
-    stride: usize,
-    threads: usize,
-    limits: &crate::Limits,
-    simd: bool,
-    inter: bool,
-    check: &(impl Fn() -> Result<(), Error> + Sync),
-) -> Result<ImageInfo, Error> {
-    decode_lossy_parsed_observed::<BOUNDED>(
-        p, out, stride, threads, limits, simd, inter, check, None,
-    )
-}
-
-/// [`decode_lossy_frame`] reporting each lossy unit (stripe, column group) to
-/// a live `pulse` ([`crate::progress`]).
-#[cfg(all(feature = "std", feature = "lab"))]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn decode_lossy_frame_observed(
-    info: ImageInfo,
-    version: u8,
-    color: LossyColor,
-    lossy: crate::parse::header::Features,
-    body: &[u8],
-    out: &mut [u8],
-    stride: usize,
-    threads: usize,
-    inter: bool,
-    pulse: &dyn how_far::Pulse,
-) -> Result<ImageInfo, Error> {
-    let p = parse_lossy_as(info, version, color, lossy, body)?;
-    decode_lossy_parsed_observed::<false>(
-        p,
-        out,
-        stride,
-        threads,
-        &crate::Limits::DEFAULT,
-        true,
-        inter,
-        &|| Ok(()),
-        Some(pulse),
-    )
-}
-
-/// [`decode_lossy_parsed_checked`] reporting each lossy unit to a live
-/// `pulse`: both stripes of a decoded pair start and finish together.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn decode_lossy_parsed_observed<const BOUNDED: bool>(
-    p: LossyParsed<'_>,
-    out: &mut [u8],
-    stride: usize,
-    threads: usize,
-    limits: &crate::Limits,
-    simd: bool,
-    inter: bool,
-    check: &(impl Fn() -> Result<(), Error> + Sync),
-    pulse: Option<&dyn how_far::Pulse>,
-) -> Result<ImageInfo, Error> {
-    check()?;
-    if p.skip && !inter {
-        return Err(Error::Corrupt(
-            "keep-reference blocks outside an inter frame",
-        ));
+    /// Decodes a lossy stream into `out` (rows of `stride` bytes).
+    /// Decodes a frame; `inter`: `out` holds the previous
+    /// frame, and blocks coded "keep" stay as they are.
+    pub(crate) fn decode_lossy_frame(
+        info: ImageInfo,
+        version: u8,
+        color: LossyColor,
+        lossy: crate::parse::header::Features,
+        body: &[u8],
+        out: &mut [u8],
+        stride: usize,
+        threads: usize,
+        inter: bool,
+    ) -> Result<ImageInfo, Error> {
+        decode_lossy_impl(
+            info,
+            version,
+            color,
+            lossy,
+            body,
+            out,
+            stride,
+            threads,
+            &crate::Limits::DEFAULT,
+            true,
+            inter,
+        )
     }
-    let extent = p
-        .info
-        .checked_stride_len(stride)
-        .ok_or(Error::InvalidInput("invalid output layout"))?;
-    if out.len() < extent {
-        return Err(Error::InvalidInput("output buffer too small"));
+
+    /// `simd = false` runs the scalar reference (tests compare the two).
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::lossy) fn decode_lossy_impl(
+        info: ImageInfo,
+        version: u8,
+        color: LossyColor,
+        lossy: crate::parse::header::Features,
+        body: &[u8],
+        out: &mut [u8],
+        stride: usize,
+        threads: usize,
+        limits: &crate::Limits,
+        simd: bool,
+        inter: bool,
+    ) -> Result<ImageInfo, Error> {
+        let p = parse_lossy_as(info, version, color, lossy, body)?;
+        decode_lossy_parsed(p, out, stride, threads, limits, simd, inter)
     }
-    let rb = p.info.row_bytes();
-    let rows = p.g.sb * 8;
-    let nstripes = p.g.stripes();
-    // Nested images (validated by `parse_lossy`): the DC image's stripes
-    // span k lossy stripes, the alpha image is striped like the lossy one.
-    let t = prof::start();
-    let dcp = p.dc.as_ref().unwrap();
-    let dc_om = crate::v1::OutMap::new(&dcp.info, &dcp.layout);
-    let k = dcp.hs / p.g.sb;
-    let alpha_img = p
-        .alpha
-        .as_ref()
-        .map(|ap| (ap, crate::v1::OutMap::new(&ap.info, &ap.layout)));
-    // Exact blocks: the nested image's output map and, with threads, its
-    // decoded stripes shared by the work items.
-    let exact_om = p
-        .exact
-        .as_ref()
-        .map(|e| crate::v1::OutMap::new(&e.img.info, &e.img.layout));
-    #[cfg(feature = "std")]
-    let exact_shared = p.exact.as_ref().map(exact::Shared::new).transpose()?;
-    #[cfg(not(feature = "std"))]
-    let exact_shared: Option<exact::Shared> = None;
-    let _ = limits;
-    t.add(0);
-    let rgb = p.info.channels == Channels::Rgb;
-    let bps = p.info.sample.bytes();
-    let pxb = rb / p.g.w;
-    // Row slices of every unit (stripe, column group).
-    let ng = p.ngroups();
-    let mut unit_rows: Vec<Vec<&mut [u8]>> = (0..nstripes * ng).map(|_| Vec::new()).collect();
-    for (y, row) in out[..extent].chunks_mut(stride).enumerate() {
-        let mut rest = &mut row[..rb];
-        for gi in 0..ng {
-            let gw = p.group(gi).1.w;
-            let (a, b) = rest.split_at_mut(gw * pxb);
-            unit_rows[(y / rows) * ng + gi].push(a);
-            rest = b;
+
+    /// Decode validated structure. Allocating callers parse before reserving the
+    /// output, then reuse that state rather than rebuilding nested tables.
+    pub(crate) fn decode_lossy_parsed(
+        p: LossyParsed<'_>,
+        out: &mut [u8],
+        stride: usize,
+        threads: usize,
+        limits: &crate::Limits,
+        simd: bool,
+        inter: bool,
+    ) -> Result<ImageInfo, Error> {
+        decode_lossy_parsed_checked::<false>(p, out, stride, threads, limits, simd, inter, &|| {
+            Ok(())
+        })
+    }
+
+    /// A work item of a frame decode: the lossy stripes (index, output rows) of
+    /// column group `.0`, or one shared DC unit (`SHARED_DC` mode 2).
+    pub(in crate::lossy) enum Item<'a> {
+        Stripes(usize, Vec<(usize, Vec<&'a mut [u8]>)>),
+        #[cfg(feature = "std")]
+        Dc(usize),
+    }
+
+    pub(crate) fn decode_lossy_parsed_checked<const BOUNDED: bool>(
+        p: LossyParsed<'_>,
+        out: &mut [u8],
+        stride: usize,
+        threads: usize,
+        limits: &crate::Limits,
+        simd: bool,
+        inter: bool,
+        check: &(impl Fn() -> Result<(), Error> + Sync),
+    ) -> Result<ImageInfo, Error> {
+        decode_lossy_parsed_observed::<BOUNDED>(
+            p, out, stride, threads, limits, simd, inter, check, None,
+        )
+    }
+
+    /// [`decode_lossy_frame`] reporting each lossy unit (stripe, column group) to
+    /// a live `pulse` ([`crate::progress`]).
+    #[cfg(all(feature = "std", feature = "lab"))]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn decode_lossy_frame_observed(
+        info: ImageInfo,
+        version: u8,
+        color: LossyColor,
+        lossy: crate::parse::header::Features,
+        body: &[u8],
+        out: &mut [u8],
+        stride: usize,
+        threads: usize,
+        inter: bool,
+        pulse: &dyn how_far::Pulse,
+    ) -> Result<ImageInfo, Error> {
+        let p = parse_lossy_as(info, version, color, lossy, body)?;
+        decode_lossy_parsed_observed::<false>(
+            p,
+            out,
+            stride,
+            threads,
+            &crate::Limits::DEFAULT,
+            true,
+            inter,
+            &|| Ok(()),
+            Some(pulse),
+        )
+    }
+
+    /// [`decode_lossy_parsed_checked`] reporting each lossy unit to a live
+    /// `pulse`: both stripes of a decoded pair start and finish together.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn decode_lossy_parsed_observed<const BOUNDED: bool>(
+        p: LossyParsed<'_>,
+        out: &mut [u8],
+        stride: usize,
+        threads: usize,
+        limits: &crate::Limits,
+        simd: bool,
+        inter: bool,
+        check: &(impl Fn() -> Result<(), Error> + Sync),
+        pulse: Option<&dyn how_far::Pulse>,
+    ) -> Result<ImageInfo, Error> {
+        check()?;
+        if p.skip && !inter {
+            return Err(Error::Corrupt(
+                "keep-reference blocks outside an inter frame",
+            ));
         }
-    }
-    // Work items per column group. One DC stripe per lossy stripe (k = 1):
-    // pairs of consecutive stripes whose entropy decodes run interleaved
-    // (`decode_stripe_coefs2`), then single stripes at the tail so the
-    // threads finish together. k > 1: the lossy stripes of one DC stripe
-    // (decoded once per item), taken in pairs, unless there are too few DC
-    // stripes per thread and `split_dc_groups` would split them over
-    // several items, each decoding the DC stripe again. Unbounded std
-    // decodes on more than one worker then share DC units instead: the
-    // k = 1 items, each stripe taking its DC rows from the shared unit,
-    // and (mode 2) each unit decoded by its own item queued just before the
-    // unit's first stripe. Without a split, sharing gains nothing and cost
-    // up to 2.5% (benchmarks/lossy_dc_schedule_2026-10-07).
-    // Threads per column group; one on hosts without threads, where split
-    // DC stripes would only be decoded again in turn.
-    let workers = crate::par::worker_count(threads, nstripes * ng);
-    // Reports each unit to a live pulse; otherwise one branch per pair.
-    let observed = pulse.and_then(|pulse| {
-        let (h, rows_per) = (p.info.height as usize, p.g.sb * 8);
-        let shapes = (0..nstripes * ng).map(|u| {
-            let (si, gi) = (u / ng, u % ng);
-            let (x, gg) = p.group(gi);
-            let y = si * rows_per;
-            crate::progress::UnitShape {
-                stripe: si,
-                group: gi,
-                groups: ng,
-                y,
-                rows: rows_per.min(h - y),
-                x,
-                cols: gg.w,
+        let extent = p
+            .info
+            .checked_stride_len(stride)
+            .ok_or(Error::InvalidInput("invalid output layout"))?;
+        if out.len() < extent {
+            return Err(Error::InvalidInput("output buffer too small"));
+        }
+        let rb = p.info.row_bytes();
+        let rows = p.g.sb * 8;
+        let nstripes = p.g.stripes();
+        // Nested images (validated by `parse_lossy`): the DC image's stripes
+        // span k lossy stripes, the alpha image is striped like the lossy one.
+        let t = prof::start();
+        let dcp = p.dc.as_ref().unwrap();
+        let dc_om = crate::v1::OutMap::new(&dcp.info, &dcp.layout);
+        let k = dcp.hs / p.g.sb;
+        let alpha_img = p
+            .alpha
+            .as_ref()
+            .map(|ap| (ap, crate::v1::OutMap::new(&ap.info, &ap.layout)));
+        // Exact blocks: the nested image's output map and, with threads, its
+        // decoded stripes shared by the work items.
+        let exact_om = p
+            .exact
+            .as_ref()
+            .map(|e| crate::v1::OutMap::new(&e.img.info, &e.img.layout));
+        #[cfg(feature = "std")]
+        let exact_shared = p.exact.as_ref().map(exact::Shared::new).transpose()?;
+        #[cfg(not(feature = "std"))]
+        let exact_shared: Option<exact::Shared> = None;
+        let _ = limits;
+        t.add(0);
+        let rgb = p.info.channels == Channels::Rgb;
+        let bps = p.info.sample.bytes();
+        let pxb = rb / p.g.w;
+        // Row slices of every unit (stripe, column group).
+        let ng = p.ngroups();
+        let mut unit_rows: Vec<Vec<&mut [u8]>> = (0..nstripes * ng).map(|_| Vec::new()).collect();
+        for (y, row) in out[..extent].chunks_mut(stride).enumerate() {
+            let mut rest = &mut row[..rb];
+            for gi in 0..ng {
+                let gw = p.group(gi).1.w;
+                let (a, b) = rest.split_at_mut(gw * pxb);
+                unit_rows[(y / rows) * ng + gi].push(a);
+                rest = b;
             }
+        }
+        // Work items per column group. One DC stripe per lossy stripe (k = 1):
+        // pairs of consecutive stripes whose entropy decodes run interleaved
+        // (`decode_stripe_coefs2`), then single stripes at the tail so the
+        // threads finish together. k > 1: the lossy stripes of one DC stripe
+        // (decoded once per item), taken in pairs, unless there are too few DC
+        // stripes per thread and `split_dc_groups` would split them over
+        // several items, each decoding the DC stripe again. Unbounded std
+        // decodes on more than one worker then share DC units instead: the
+        // k = 1 items, each stripe taking its DC rows from the shared unit,
+        // and (mode 2) each unit decoded by its own item queued just before the
+        // unit's first stripe. Without a split, sharing gains nothing and cost
+        // up to 2.5% (benchmarks/lossy_dc_schedule_2026-10-07).
+        // Threads per column group; one on hosts without threads, where split
+        // DC stripes would only be decoded again in turn.
+        let workers = crate::par::worker_count(threads, nstripes * ng);
+        // Reports each unit to a live pulse; otherwise one branch per pair.
+        let observed = pulse.and_then(|pulse| {
+            let (h, rows_per) = (p.info.height as usize, p.g.sb * 8);
+            let shapes = (0..nstripes * ng).map(|u| {
+                let (si, gi) = (u / ng, u % ng);
+                let (x, gg) = p.group(gi);
+                let y = si * rows_per;
+                crate::progress::UnitShape {
+                    stripe: si,
+                    group: gi,
+                    groups: ng,
+                    y,
+                    rows: rows_per.min(h - y),
+                    x,
+                    cols: gg.w,
+                }
+            });
+            crate::progress::UnitProgress::plan(pulse, shapes, workers)
         });
-        crate::progress::UnitProgress::plan(pulse, shapes, workers)
-    });
-    let observed = observed.as_ref();
-    let tg = if workers > 1 { threads.div_ceil(ng) } else { 1 };
-    #[cfg(feature = "std")]
-    let mode = if p.model_refs.is_none()
-        && p.dc_coverage.is_none()
-        && !BOUNDED
-        && k > 1
-        && workers > 1
-        && split_dc_groups(nstripes, k, tg) < k
-    {
-        shared_dc_mode()
-    } else {
-        0
-    };
-    #[cfg(feature = "std")]
-    let shared = if mode != 0 {
-        #[cfg(all(test, feature = "encode"))]
-        SHARED_DC_USED.with(|n| n.set(n.get() + 1));
-        // A DC stripe may declare more rows than the image has: slots only
-        // for the lossy stripes that exist.
-        Some(SharedDc::new(nstripes.div_ceil(k) * ng, k.min(nstripes))?)
-    } else {
-        None
-    };
-    #[cfg(feature = "std")]
-    let (k_items, late) = (if mode != 0 { 1 } else { k }, mode == 2);
-    #[cfg(not(feature = "std"))]
-    let k_items = k;
-    let paired = paired_stripes(nstripes, tg);
-    let per = split_dc_groups(nstripes, k_items, tg);
-    let mut items: Vec<Item<'_>> = Vec::new();
-    for gi in 0..ng {
-        let first = items.len();
-        for s in 0..nstripes {
-            let r = core::mem::take(&mut unit_rows[s * ng + gi]);
-            #[cfg(feature = "std")]
-            if late && s % k == 0 {
-                items.push(Item::Dc(s / k * ng + gi));
-            }
-            // The last item belongs to this group.
-            let own = items.len() > first;
-            if p.dc_coverage.is_some() {
+        let observed = observed.as_ref();
+        let tg = if workers > 1 { threads.div_ceil(ng) } else { 1 };
+        #[cfg(feature = "std")]
+        let mode = if p.model_refs.is_none()
+            && p.dc_coverage.is_none()
+            && !BOUNDED
+            && k > 1
+            && workers > 1
+            && split_dc_groups(nstripes, k, tg) < k
+        {
+            shared_dc_mode()
+        } else {
+            0
+        };
+        #[cfg(feature = "std")]
+        let shared = if mode != 0 {
+            #[cfg(all(test, feature = "encode"))]
+            SHARED_DC_USED.with(|n| n.set(n.get() + 1));
+            // A DC stripe may declare more rows than the image has: slots only
+            // for the lossy stripes that exist.
+            Some(SharedDc::new(nstripes.div_ceil(k) * ng, k.min(nstripes))?)
+        } else {
+            None
+        };
+        #[cfg(feature = "std")]
+        let (k_items, late) = (if mode != 0 { 1 } else { k }, mode == 2);
+        #[cfg(not(feature = "std"))]
+        let k_items = k;
+        let paired = paired_stripes(nstripes, tg);
+        let per = split_dc_groups(nstripes, k_items, tg);
+        let mut items: Vec<Item<'_>> = Vec::new();
+        for gi in 0..ng {
+            let first = items.len();
+            for s in 0..nstripes {
+                let r = core::mem::take(&mut unit_rows[s * ng + gi]);
+                #[cfg(feature = "std")]
+                if late && s % k == 0 {
+                    items.push(Item::Dc(s / k * ng + gi));
+                }
+                // The last item belongs to this group.
+                let own = items.len() > first;
+                if p.dc_coverage.is_some() {
+                    match items.last_mut() {
+                        Some(Item::Stripes(_, group))
+                            if own && p.dc_span(group[0].0, gi).unit == p.dc_span(s, gi).unit =>
+                        {
+                            group.push((s, r))
+                        }
+                        _ => items.push(Item::Stripes(gi, alloc::vec![(s, r)])),
+                    }
+                    continue;
+                }
                 match items.last_mut() {
-                    Some(Item::Stripes(_, group))
-                        if own && p.dc_span(group[0].0, gi).unit == p.dc_span(s, gi).unit =>
+                    Some(Item::Stripes(_, g))
+                        if own && k_items == 1 && s < paired && g.len() == 1 =>
                     {
-                        group.push((s, r))
+                        g.push((s, r))
+                    }
+                    Some(Item::Stripes(_, g))
+                        if own && k_items > 1 && s % k != 0 && g.len() < per =>
+                    {
+                        g.push((s, r))
                     }
                     _ => items.push(Item::Stripes(gi, alloc::vec![(s, r)])),
                 }
-                continue;
-            }
-            match items.last_mut() {
-                Some(Item::Stripes(_, g)) if own && k_items == 1 && s < paired && g.len() == 1 => {
-                    g.push((s, r))
-                }
-                Some(Item::Stripes(_, g)) if own && k_items > 1 && s % k != 0 && g.len() < per => {
-                    g.push((s, r))
-                }
-                _ => items.push(Item::Stripes(gi, alloc::vec![(s, r)])),
             }
         }
-    }
-    #[cfg(feature = "std")]
-    let pool = std::sync::Mutex::new(Vec::<Scratch>::new());
-    // LAB: scratch kept across decodes (page-fault experiment).
-    #[cfg(all(feature = "std", any(all(test, feature = "encode"), feature = "lab")))]
-    let pool = if !BOUNDED && KEEP_SCRATCH.load(core::sync::atomic::Ordering::Relaxed) {
-        &KEPT
-    } else {
-        &pool
-    };
-    // Decodes shared DC unit `u` (DC stripe `u / ng`, column group `u % ng`)
-    // top to bottom, publishing each lossy stripe's DC values as soon as its
-    // rows are decoded so that items below can start before the unit ends.
-    #[cfg(feature = "std")]
-    let produce = |sh: &SharedDc, u: usize, px: &mut Vec<u8>| -> Result<(), Error> {
-        let (d, gi) = (u / ng, u % ng);
-        let dr = p.group(gi).1.bw * dcp.bpp();
-        let mut rows = crate::v1::UnitRows::new(dcp, u)?;
-        for s in d * k..(d * k + k).min(nstripes) {
-            let nb = p.g.sb.min(p.g.bh - s * p.g.sb);
-            resize_fallible(px, nb * dr, 0)?;
-            for r in 0..nb {
-                check()?;
-                rows.next_row(dcp, &dc_om, &mut px[r * dr..][..dr])?;
-            }
-            let (mut dc, mut aq) = (Vec::new(), Vec::new());
-            dc_values(
-                dcp.info.sample,
-                p.aq,
-                p.exact.is_some(),
-                &px[..nb * dr],
-                &mut dc,
-                &mut aq,
-            )?;
-            sh.publish(u, s - d * k, (dc, aq));
-        }
-        Ok(())
-    };
-    let decode_item = |_, item: Item<'_>| {
-        check()?;
-        let mut exact_st = exact::ItemState::default();
         #[cfg(feature = "std")]
-        let mut sc = pool.lock().unwrap().pop().unwrap_or_default();
-        #[cfg(feature = "std")]
-        let (gi, mut group) = match item {
-            Item::Stripes(gi, group) => (gi, group),
-            Item::Dc(u) => {
-                let r = match &shared {
-                    Some(sh) => sh.produce_unit(u, |sh, u| produce(sh, u, &mut sc.dc_px)),
-                    None => Ok(()),
-                };
-                pool.lock().unwrap().push(sc);
-                return r;
-            }
+        let pool = std::sync::Mutex::new(Vec::<Scratch>::new());
+        // LAB: scratch kept across decodes (page-fault experiment).
+        #[cfg(all(feature = "std", any(all(test, feature = "encode"), feature = "lab")))]
+        let pool = if !BOUNDED && KEEP_SCRATCH.load(core::sync::atomic::Ordering::Relaxed) {
+            &KEPT
+        } else {
+            &pool
         };
-        #[cfg(not(feature = "std"))]
-        let Item::Stripes(gi, mut group) = item;
-        #[cfg(not(feature = "std"))]
-        let mut sc = Scratch::default();
-        let mut dcs = [
-            (core::mem::take(&mut sc.dc), core::mem::take(&mut sc.aq)),
-            (core::mem::take(&mut sc.dc2), core::mem::take(&mut sc.aq2)),
-        ];
-        // Per-item DC: the DC stripe being decoded (index, row decoder, next
-        // row); each lossy stripe decodes just its own rows when it needs
-        // them, so no whole DC stripe is ever buffered.
-        let mut cursor: Option<(
-            usize,
-            crate::v1::UnitRows<'_>,
-            usize,
-            Option<(
-                alloc::sync::Arc<crate::v1::Parsed<'static>>,
-                crate::v1::OutMap,
-            )>,
-        )> = None;
-        let gg = p.group(gi).1;
-        let r = (|| {
-            let bw = gg.bw;
-            for pair in group.chunks_mut(2) {
-                check()?;
-                if let Some(observed) = observed {
-                    for (j, (s, _)) in pair.iter().enumerate() {
-                        if let Err(e) = observed.begin(s * ng + gi) {
-                            // A stop at a unit's checkpoint fails the pair before
-                            // decoding; the units begun so far record it.
-                            for (s, _) in &pair[..=j] {
-                                observed.end(s * ng + gi, &Err(e.clone()));
-                            }
-                            return Err(e);
-                        }
-                    }
+        // Decodes shared DC unit `u` (DC stripe `u / ng`, column group `u % ng`)
+        // top to bottom, publishing each lossy stripe's DC values as soon as its
+        // rows are decoded so that items below can start before the unit ends.
+        #[cfg(feature = "std")]
+        let produce = |sh: &SharedDc, u: usize, px: &mut Vec<u8>| -> Result<(), Error> {
+            let (d, gi) = (u / ng, u % ng);
+            let dr = p.group(gi).1.bw * dcp.bpp();
+            let mut rows = crate::v1::UnitRows::new(dcp, u)?;
+            for s in d * k..(d * k + k).min(nstripes) {
+                let nb = p.g.sb.min(p.g.bh - s * p.g.sb);
+                resize_fallible(px, nb * dr, 0)?;
+                for r in 0..nb {
+                    check()?;
+                    rows.next_row(dcp, &dc_om, &mut px[r * dr..][..dr])?;
                 }
-                // DC values of each stripe of the pair into `dcs[j]`.
-                let t = prof::start();
-                for (j, (s, _)) in pair.iter().enumerate() {
-                    #[cfg(feature = "std")]
-                    if let Some(sh) = &shared {
-                        // Late: taken after the entropy decode below.
-                        if !late {
-                            let u = *s / k * ng + gi;
-                            dcs[j] = sh.take(u, *s % k, |sh, u| produce(sh, u, &mut sc.dc_px))?;
-                        }
-                        continue;
-                    }
-                    let span = p.dc_span(*s, gi);
-                    let d = span.unit;
-                    if cursor.as_ref().is_none_or(|c| c.0 != d) {
-                        let (model, body) = if let Some(models) = &p.model_refs {
-                            models.dc(dcp.stripes[d], dcp)?
-                        } else {
-                            (None, dcp.stripes[d])
-                        };
-                        let selected = model.as_deref().unwrap_or(dcp);
-                        let rows = crate::v1::UnitRows::new_with(selected, d, body)?;
-                        let alternate = model.map(|p| {
-                            let om = crate::v1::OutMap::new(&p.info, &p.layout);
-                            (p, om)
-                        });
-                        cursor = Some((d, rows, 0, alternate));
-                    }
-                    let Some((_, rows, next, alternate)) = cursor.as_mut() else {
-                        unreachable!()
-                    };
-                    let dr = bw * dcp.bpp();
-                    let nb = p.g.sb.min(p.g.bh - *s * p.g.sb);
-                    let first = (*s - span.start) * p.g.sb;
-                    if *next > first {
-                        return Err(Error::Corrupt("DC rows out of order"));
-                    }
-                    resize_fallible(&mut sc.dc_px, nb * dr, 0)?;
-                    // An item that starts inside a DC stripe (only when the
-                    // lab switch splits DC stripes without sharing) decodes
-                    // the rows above its first stripe and drops them.
-                    while *next < first + nb {
-                        check()?;
-                        let r = next.saturating_sub(first);
-                        let (model, om) = alternate
-                            .as_ref()
-                            .map_or((dcp, &dc_om), |(p, om)| (p.as_ref(), om));
-                        rows.next_row(model, om, &mut sc.dc_px[r * dr..][..dr])?;
-                        *next += 1;
-                    }
-                    let (dc, aq) = &mut dcs[j];
-                    dc.clear();
-                    aq.clear();
-                    dc_values(
-                        dcp.info.sample,
-                        p.aq,
-                        p.exact.is_some(),
-                        &sc.dc_px[..nb * dr],
-                        dc,
-                        aq,
-                    )?;
-                }
-                t.add(0);
-                let t = prof::start();
-                #[cfg(feature = "std")]
-                let skip = late && shared.is_some();
-                #[cfg(not(feature = "std"))]
-                let skip = false;
-                // Empty: the DCs are filled in after the entropy decode.
-                let dc_of = |j: usize| {
-                    if skip { &[][..] } else { &dcs[j].0[..] }
-                };
-                if pair.len() == 2 {
-                    let s = [pair[0].0, pair[1].0];
-                    let u = s.map(|s| s * ng + gi);
-                    decode_stripe_coefs2(&p, &gg, s, u, [dc_of(0), dc_of(1)], simd, &mut sc)?;
-                } else {
-                    let s = pair[0].0;
-                    decode_stripe_coefs(&p, &gg, s, s * ng + gi, dc_of(0), simd, &mut sc)?;
-                }
-                t.add(1);
-                // Late DC: wait for the shared unit's rows only now, so the
-                // entropy decode above overlaps the unit's decode.
-                #[cfg(feature = "std")]
-                if let Some(sh) = &shared
-                    && late
-                {
-                    let t = prof::start();
-                    for (j, (s, _)) in pair.iter().enumerate() {
-                        let u = *s / k * ng + gi;
-                        dcs[j] = sh.take(u, *s % k, |sh, u| produce(sh, u, &mut sc.dc_px))?;
-                        let (by0, by1) = gg.rows(*s);
-                        let q = if j == 0 { &mut sc.q } else { &mut sc.q2 };
-                        fill_dc(q, &dcs[j].0, by1 - by0, bw);
-                    }
-                    t.add(0);
-                }
-                let Scratch {
-                    q,
-                    eobs,
-                    q2,
-                    eobs2,
-                    planes,
-                    lin,
-                    alpha,
-                    tmp,
-                    roles,
-                    splits,
-                    ..
-                } = &mut sc;
-                for (j, (s, rws)) in pair.iter_mut().enumerate() {
-                    let s = *s;
-                    let (q, eobs) = if j == 0 {
-                        (&mut *q, &*eobs)
-                    } else {
-                        (&mut *q2, &*eobs2)
-                    };
-                    let aq = &dcs[j].1[..];
-                    let rec = p.stripes[s * ng + gi];
-                    let ws = (&mut *planes, &mut *lin, &mut *roles, &mut *splits);
-                    if rgb {
-                        recon_unit::<BOUNDED>(&p, &gg, s, rec, aq, rws, simd, q, eobs, ws)?;
-                        if let (Some(e), Some(om)) = (&p.exact, &exact_om) {
-                            let shared = exact_shared.as_ref();
-                            exact::apply_unit(
-                                e,
-                                exact::Nested::Decode { om, shared },
-                                &mut exact_st,
-                                e.range(s * ng + gi)?,
-                                s,
-                                &gg,
-                                aq,
-                                rws.as_mut_slice(),
-                                check,
-                            )?;
-                        }
-                    } else {
-                        let n = rws.len();
-                        let crb = gg.w * 3 * bps;
-                        let arb = gg.w * bps;
-                        resize_fallible(tmp, n.checked_mul(crb).ok_or(Error::TooLarge)?, 0)?;
-                        let mut trows: Vec<&mut [u8]> = tmp.chunks_mut(crb).collect();
-                        recon_unit::<BOUNDED>(&p, &gg, s, rec, aq, &mut trows, simd, q, eobs, ws)?;
-                        if let (Some(e), Some(om)) = (&p.exact, &exact_om) {
-                            let shared = exact_shared.as_ref();
-                            exact::apply_unit(
-                                e,
-                                exact::Nested::Decode { om, shared },
-                                &mut exact_st,
-                                e.range(s * ng + gi)?,
-                                s,
-                                &gg,
-                                aq,
-                                trows.as_mut_slice(),
-                                check,
-                            )?;
-                        }
-                        let a = match &alpha_img {
-                            Some((ap, om)) => {
-                                let mut a = core::mem::take(alpha);
-                                resize_fallible(
-                                    &mut a,
-                                    n.checked_mul(arb).ok_or(Error::TooLarge)?,
-                                    0,
-                                )?;
-                                crate::v1::decode_unit_into_checked(
-                                    ap,
-                                    s * ng + gi,
-                                    om,
-                                    &mut a,
-                                    arb,
-                                    check,
-                                )?;
-                                Some(a)
-                            }
-                            None => None,
-                        };
-                        pack_rows(&p.info, gg.w, tmp, a.as_deref(), rws);
-                        if let Some(a) = a {
-                            *alpha = a;
-                        }
-                    }
-                }
-                if let Some(observed) = observed {
-                    for (s, _) in pair.iter() {
-                        observed.end(s * ng + gi, &Ok(()));
-                    }
-                }
+                let (mut dc, mut aq) = (Vec::new(), Vec::new());
+                dc_values(
+                    dcp.info.sample,
+                    p.aq,
+                    p.exact.is_some(),
+                    &px[..nb * dr],
+                    &mut dc,
+                    &mut aq,
+                )?;
+                sh.publish(u, s - d * k, (dc, aq));
             }
             Ok(())
-        })();
-        let [(dc, aq), (dc2, aq2)] = dcs;
-        (sc.dc, sc.aq, sc.dc2, sc.aq2) = (dc, aq, dc2, aq2);
-        #[cfg(feature = "std")]
-        pool.lock().unwrap().push(sc);
-        r
-    };
-    if BOUNDED {
-        for (index, item) in items.into_iter().enumerate() {
-            decode_item(index, item)?;
+        };
+        let decode_item = |_, item: Item<'_>| {
+            check()?;
+            let mut exact_st = exact::ItemState::default();
+            #[cfg(feature = "std")]
+            let mut sc = pool.lock().unwrap().pop().unwrap_or_default();
+            #[cfg(feature = "std")]
+            let (gi, mut group) = match item {
+                Item::Stripes(gi, group) => (gi, group),
+                Item::Dc(u) => {
+                    let r = match &shared {
+                        Some(sh) => sh.produce_unit(u, |sh, u| produce(sh, u, &mut sc.dc_px)),
+                        None => Ok(()),
+                    };
+                    pool.lock().unwrap().push(sc);
+                    return r;
+                }
+            };
+            #[cfg(not(feature = "std"))]
+            let Item::Stripes(gi, mut group) = item;
+            #[cfg(not(feature = "std"))]
+            let mut sc = Scratch::default();
+            let mut dcs = [
+                (core::mem::take(&mut sc.dc), core::mem::take(&mut sc.aq)),
+                (core::mem::take(&mut sc.dc2), core::mem::take(&mut sc.aq2)),
+            ];
+            // Per-item DC: the DC stripe being decoded (index, row decoder, next
+            // row); each lossy stripe decodes just its own rows when it needs
+            // them, so no whole DC stripe is ever buffered.
+            let mut cursor: Option<(
+                usize,
+                crate::v1::UnitRows<'_>,
+                usize,
+                Option<(
+                    alloc::sync::Arc<crate::v1::Parsed<'static>>,
+                    crate::v1::OutMap,
+                )>,
+            )> = None;
+            let gg = p.group(gi).1;
+            let r = (|| {
+                let bw = gg.bw;
+                for pair in group.chunks_mut(2) {
+                    check()?;
+                    if let Some(observed) = observed {
+                        for (j, (s, _)) in pair.iter().enumerate() {
+                            if let Err(e) = observed.begin(s * ng + gi) {
+                                // A stop at a unit's checkpoint fails the pair before
+                                // decoding; the units begun so far record it.
+                                for (s, _) in &pair[..=j] {
+                                    observed.end(s * ng + gi, &Err(e.clone()));
+                                }
+                                return Err(e);
+                            }
+                        }
+                    }
+                    // DC values of each stripe of the pair into `dcs[j]`.
+                    let t = prof::start();
+                    for (j, (s, _)) in pair.iter().enumerate() {
+                        #[cfg(feature = "std")]
+                        if let Some(sh) = &shared {
+                            // Late: taken after the entropy decode below.
+                            if !late {
+                                let u = *s / k * ng + gi;
+                                dcs[j] =
+                                    sh.take(u, *s % k, |sh, u| produce(sh, u, &mut sc.dc_px))?;
+                            }
+                            continue;
+                        }
+                        let span = p.dc_span(*s, gi);
+                        let d = span.unit;
+                        if cursor.as_ref().is_none_or(|c| c.0 != d) {
+                            let (model, body) = if let Some(models) = &p.model_refs {
+                                models.dc(dcp.stripes[d], dcp)?
+                            } else {
+                                (None, dcp.stripes[d])
+                            };
+                            let selected = model.as_deref().unwrap_or(dcp);
+                            let rows = crate::v1::UnitRows::new_with(selected, d, body)?;
+                            let alternate = model.map(|p| {
+                                let om = crate::v1::OutMap::new(&p.info, &p.layout);
+                                (p, om)
+                            });
+                            cursor = Some((d, rows, 0, alternate));
+                        }
+                        let Some((_, rows, next, alternate)) = cursor.as_mut() else {
+                            unreachable!()
+                        };
+                        let dr = bw * dcp.bpp();
+                        let nb = p.g.sb.min(p.g.bh - *s * p.g.sb);
+                        let first = (*s - span.start) * p.g.sb;
+                        if *next > first {
+                            return Err(Error::Corrupt("DC rows out of order"));
+                        }
+                        resize_fallible(&mut sc.dc_px, nb * dr, 0)?;
+                        // An item that starts inside a DC stripe (only when the
+                        // lab switch splits DC stripes without sharing) decodes
+                        // the rows above its first stripe and drops them.
+                        while *next < first + nb {
+                            check()?;
+                            let r = next.saturating_sub(first);
+                            let (model, om) = alternate
+                                .as_ref()
+                                .map_or((dcp, &dc_om), |(p, om)| (p.as_ref(), om));
+                            rows.next_row(model, om, &mut sc.dc_px[r * dr..][..dr])?;
+                            *next += 1;
+                        }
+                        let (dc, aq) = &mut dcs[j];
+                        dc.clear();
+                        aq.clear();
+                        dc_values(
+                            dcp.info.sample,
+                            p.aq,
+                            p.exact.is_some(),
+                            &sc.dc_px[..nb * dr],
+                            dc,
+                            aq,
+                        )?;
+                    }
+                    t.add(0);
+                    let t = prof::start();
+                    #[cfg(feature = "std")]
+                    let skip = late && shared.is_some();
+                    #[cfg(not(feature = "std"))]
+                    let skip = false;
+                    // Empty: the DCs are filled in after the entropy decode.
+                    let dc_of = |j: usize| {
+                        if skip { &[][..] } else { &dcs[j].0[..] }
+                    };
+                    if pair.len() == 2 {
+                        let s = [pair[0].0, pair[1].0];
+                        let u = s.map(|s| s * ng + gi);
+                        decode_stripe_coefs2(&p, &gg, s, u, [dc_of(0), dc_of(1)], simd, &mut sc)?;
+                    } else {
+                        let s = pair[0].0;
+                        decode_stripe_coefs(&p, &gg, s, s * ng + gi, dc_of(0), simd, &mut sc)?;
+                    }
+                    t.add(1);
+                    // Late DC: wait for the shared unit's rows only now, so the
+                    // entropy decode above overlaps the unit's decode.
+                    #[cfg(feature = "std")]
+                    if let Some(sh) = &shared
+                        && late
+                    {
+                        let t = prof::start();
+                        for (j, (s, _)) in pair.iter().enumerate() {
+                            let u = *s / k * ng + gi;
+                            dcs[j] = sh.take(u, *s % k, |sh, u| produce(sh, u, &mut sc.dc_px))?;
+                            let (by0, by1) = gg.rows(*s);
+                            let q = if j == 0 { &mut sc.q } else { &mut sc.q2 };
+                            fill_dc(q, &dcs[j].0, by1 - by0, bw);
+                        }
+                        t.add(0);
+                    }
+                    let Scratch {
+                        q,
+                        eobs,
+                        q2,
+                        eobs2,
+                        planes,
+                        lin,
+                        alpha,
+                        tmp,
+                        roles,
+                        splits,
+                        ..
+                    } = &mut sc;
+                    for (j, (s, rws)) in pair.iter_mut().enumerate() {
+                        let s = *s;
+                        let (q, eobs) = if j == 0 {
+                            (&mut *q, &*eobs)
+                        } else {
+                            (&mut *q2, &*eobs2)
+                        };
+                        let aq = &dcs[j].1[..];
+                        let rec = p.stripes[s * ng + gi];
+                        let ws = (&mut *planes, &mut *lin, &mut *roles, &mut *splits);
+                        if rgb {
+                            recon_unit::<BOUNDED>(&p, &gg, s, rec, aq, rws, simd, q, eobs, ws)?;
+                            if let (Some(e), Some(om)) = (&p.exact, &exact_om) {
+                                let shared = exact_shared.as_ref();
+                                exact::apply_unit(
+                                    e,
+                                    exact::Nested::Decode { om, shared },
+                                    &mut exact_st,
+                                    e.range(s * ng + gi)?,
+                                    s,
+                                    &gg,
+                                    aq,
+                                    rws.as_mut_slice(),
+                                    check,
+                                )?;
+                            }
+                        } else {
+                            let n = rws.len();
+                            let crb = gg.w * 3 * bps;
+                            let arb = gg.w * bps;
+                            resize_fallible(tmp, n.checked_mul(crb).ok_or(Error::TooLarge)?, 0)?;
+                            let mut trows: Vec<&mut [u8]> = tmp.chunks_mut(crb).collect();
+                            recon_unit::<BOUNDED>(
+                                &p, &gg, s, rec, aq, &mut trows, simd, q, eobs, ws,
+                            )?;
+                            if let (Some(e), Some(om)) = (&p.exact, &exact_om) {
+                                let shared = exact_shared.as_ref();
+                                exact::apply_unit(
+                                    e,
+                                    exact::Nested::Decode { om, shared },
+                                    &mut exact_st,
+                                    e.range(s * ng + gi)?,
+                                    s,
+                                    &gg,
+                                    aq,
+                                    trows.as_mut_slice(),
+                                    check,
+                                )?;
+                            }
+                            let a = match &alpha_img {
+                                Some((ap, om)) => {
+                                    let mut a = core::mem::take(alpha);
+                                    resize_fallible(
+                                        &mut a,
+                                        n.checked_mul(arb).ok_or(Error::TooLarge)?,
+                                        0,
+                                    )?;
+                                    crate::v1::decode_unit_into_checked(
+                                        ap,
+                                        s * ng + gi,
+                                        om,
+                                        &mut a,
+                                        arb,
+                                        check,
+                                    )?;
+                                    Some(a)
+                                }
+                                None => None,
+                            };
+                            pack_rows(&p.info, gg.w, tmp, a.as_deref(), rws);
+                            if let Some(a) = a {
+                                *alpha = a;
+                            }
+                        }
+                    }
+                    if let Some(observed) = observed {
+                        for (s, _) in pair.iter() {
+                            observed.end(s * ng + gi, &Ok(()));
+                        }
+                    }
+                }
+                Ok(())
+            })();
+            let [(dc, aq), (dc2, aq2)] = dcs;
+            (sc.dc, sc.aq, sc.dc2, sc.aq2) = (dc, aq, dc2, aq2);
+            #[cfg(feature = "std")]
+            pool.lock().unwrap().push(sc);
+            r
+        };
+        if BOUNDED {
+            for (index, item) in items.into_iter().enumerate() {
+                decode_item(index, item)?;
+            }
+        } else {
+            for result in crate::par::par_map(items, threads, decode_item) {
+                result?;
+            }
         }
-    } else {
-        for result in crate::par::par_map(items, threads, decode_item) {
-            result?;
-        }
+        Ok(p.info)
     }
-    Ok(p.info)
 }
+#[cfg(all(feature = "v3", feature = "std", feature = "lab"))]
+pub(crate) use v3_decode_frame::decode_lossy_frame_observed;
+#[cfg(all(feature = "v3", test, feature = "encode"))]
+pub(in crate::lossy) use v3_decode_frame::decode_lossy_impl;
+#[cfg(feature = "v3")]
+pub(crate) use v3_decode_frame::{
+    decode_lossy_frame, decode_lossy_parsed, decode_lossy_parsed_checked,
+    decode_lossy_parsed_observed,
+};
 
 /// Shared transfer lookup allocation, separate from per-worker row scratch.
 pub(crate) fn decoder_transfer_table_bytes(info: &ImageInfo, color: LossyColor) -> u128 {
@@ -2557,5 +2674,224 @@ pub(crate) fn decoder_transfer_table_bytes(info: &ImageInfo, color: LossyColor) 
         (transfer::TABLE_N as u128 + 1) * core::mem::size_of::<f32>() as u128
     } else {
         0
+    }
+}
+
+#[cfg(test)]
+mod split_and_runs_tests {
+    use super::*;
+    use alloc::vec;
+
+    fn split_reference(
+        mag: &[u8],
+        sgn: &[u8],
+        nbc: usize,
+        counts: &[u8],
+        wid: &[u8],
+        q: &mut [i32],
+    ) -> (u64, u64) {
+        let (mut om, mut os) = (0u64, 0u64);
+        for (bc, qb) in q[..nbc * 64].as_chunks_mut::<64>().0.iter_mut().enumerate() {
+            let n = (counts[bc] as usize).min(coef::PK_GROUPS);
+            for gi in 0..n {
+                (om, os) = split_group(
+                    mag,
+                    sgn,
+                    gi,
+                    wid[bc * coef::PK_GROUPS + gi] as u32,
+                    qb,
+                    om,
+                    os,
+                );
+            }
+        }
+        (om, os)
+    }
+
+    #[test]
+    fn split_unpack_matches_reference_across_widths_alignments_and_tiers() {
+        let mut rng = 0x5EED_CAFE_1234_5678u64;
+        let mut next = || -> u64 {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+
+        // 1. Exhaustive width-1 patterns for both len=4 (gi<15) and len=3 (gi=15).
+        let nblocks = 128;
+        let nbc = nblocks * NCH;
+        let mut counts = vec![0u8; nbc];
+        let mut wid = vec![0u8; nbc * coef::PK_GROUPS];
+        let mut mag = vec![0u8; 32768];
+        let mut sgn = vec![0u8; 8192];
+        for b in &mut mag {
+            *b = next() as u8;
+        }
+        for b in &mut sgn {
+            *b = next() as u8;
+        }
+
+        // Cover every width 0..=22, every count 0..=17 (clamped to 16), and mixed streams.
+        for bc in 0..nbc {
+            let c = match bc % 20 {
+                0 => 0,
+                1 => 1,
+                2 => 16,
+                3 => 17,
+                k => (k % 16) as u8 + 1,
+            };
+            counts[bc] = c;
+            for gi in 0..coef::PK_GROUPS {
+                let w = match (bc, gi) {
+                    (b, _) if b < 23 => b as u8,
+                    (b, g) if b < 46 => ((b + g) % 23) as u8,
+                    (b, 15) => (b % 13) as u8,
+                    _ => match next() % 10 {
+                        0 | 1 => 0,
+                        2..=5 => 1,
+                        6 | 7 => (2 + next() % 7) as u8,
+                        8 => (9 + next() % 6) as u8,
+                        _ => (15 + next() % 8) as u8,
+                    },
+                };
+                wid[bc * coef::PK_GROUPS + gi] = w;
+            }
+        }
+
+        let mut expected = vec![0i32; nbc * 64];
+        let (exp_om, exp_os) = split_reference(&mag, &sgn, nbc, &counts, &wid, &mut expected);
+        // Exact bit-length buffers verify boundary handling too.
+        let mag_exact = &mag[..(exp_om as usize).div_ceil(8)];
+        let sgn_exact = &sgn[..(exp_os as usize).div_ceil(8)];
+
+        // Scalar fast path (w == 0 / w == 1 + split_group).
+        let mut q_scalar = vec![0i32; nbc * 64];
+        split_unpack(
+            mag_exact,
+            sgn_exact,
+            nblocks,
+            &counts,
+            &wid,
+            &mut q_scalar,
+            false,
+        )
+        .unwrap();
+        assert_eq!(q_scalar, expected, "scalar split_unpack mismatch");
+
+        // Active SIMD dispatch.
+        let mut q_simd = vec![0i32; nbc * 64];
+        split_unpack(
+            mag_exact,
+            sgn_exact,
+            nblocks,
+            &counts,
+            &wid,
+            &mut q_simd,
+            true,
+        )
+        .unwrap();
+        assert_eq!(q_simd, expected, "SIMD split_unpack mismatch");
+
+        // Verify DC slot qb[0] is never overwritten even on gi == 15.
+        for bc in 0..nbc {
+            assert_eq!(q_scalar[bc * 64], 0);
+            assert_eq!(q_simd[bc * 64], 0);
+        }
+
+        // Direct tier verification.
+        #[cfg(target_arch = "x86_64")]
+        if let Some(t) = <archmage::X64V3Token as archmage::SimdToken>::summon() {
+            let mut q_v3 = vec![0i32; nbc * 64];
+            let (om, os) =
+                split_avx2::unpack(t, mag_exact, sgn_exact, nbc, &counts, &wid, &mut q_v3);
+            assert_eq!((om, os), (exp_om, exp_os), "avx2 bit offsets");
+            assert_eq!(q_v3, expected, "avx2 split_unpack mismatch");
+        }
+        #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+        if let Some(t) = <archmage::X64V4xToken as archmage::SimdToken>::summon() {
+            let mut q_v4x = vec![0i32; nbc * 64];
+            let (om, os) =
+                split_avx512::unpack(t, mag_exact, sgn_exact, nbc, &counts, &wid, &mut q_v4x);
+            assert_eq!((om, os), (exp_om, exp_os), "avx512 bit offsets");
+            assert_eq!(q_v4x, expected, "avx512 split_unpack mismatch");
+        }
+        #[cfg(target_arch = "aarch64")]
+        if let Some(t) = <archmage::NeonToken as archmage::SimdToken>::summon() {
+            let mut q_neon = vec![0i32; nbc * 64];
+            let (om, os) =
+                split_neon::unpack(t, mag_exact, sgn_exact, nbc, &counts, &wid, &mut q_neon);
+            assert_eq!((om, os), (exp_om, exp_os), "neon bit offsets");
+            assert_eq!(q_neon, expected, "neon split_unpack mismatch");
+        }
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        if let Some(t) = <archmage::Wasm128Token as archmage::SimdToken>::summon() {
+            let mut q_wasm = vec![0i32; nbc * 64];
+            let (om, os) =
+                split_wasm::unpack(t, mag_exact, sgn_exact, nbc, &counts, &wid, &mut q_wasm);
+            assert_eq!((om, os), (exp_om, exp_os), "wasm128 bit offsets");
+            assert_eq!(q_wasm, expected, "wasm128 split_unpack mismatch");
+        }
+
+        // Overrun checks: truncating either stream by 1 byte must error.
+        if !mag_exact.is_empty() {
+            let mut q_err = vec![0i32; nbc * 64];
+            assert!(
+                split_unpack(
+                    &mag_exact[..mag_exact.len() - 1],
+                    sgn_exact,
+                    nblocks,
+                    &counts,
+                    &wid,
+                    &mut q_err,
+                    true,
+                )
+                .is_err()
+            );
+        }
+        if !sgn_exact.is_empty() {
+            let mut q_err = vec![0i32; nbc * 64];
+            assert!(
+                split_unpack(
+                    mag_exact,
+                    &sgn_exact[..sgn_exact.len() - 1],
+                    nblocks,
+                    &counts,
+                    &wid,
+                    &mut q_err,
+                    true,
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn coded_runs_iterator_matches_reference_cases() {
+        assert_eq!(coded_runs(false, &[], 0, 4).collect::<Vec<_>>(), vec![]);
+        assert_eq!(
+            coded_runs(false, &[], 10, 4).collect::<Vec<_>>(),
+            vec![(0, 4), (4, 8), (8, 10)]
+        );
+        assert_eq!(
+            coded_runs(true, &[], 0, 4).collect::<Vec<_>>(),
+            vec![(0, 0)]
+        );
+        assert_eq!(
+            coded_runs(true, &[0.0, 0.0, 0.0], 3, 4).collect::<Vec<_>>(),
+            vec![(0, 0)]
+        );
+        assert_eq!(
+            coded_runs(true, &[0.0, 1.0, 1.0, 0.0, 1.0], 5, 4).collect::<Vec<_>>(),
+            vec![(0, 0), (1, 3), (4, 5)]
+        );
+        assert_eq!(
+            coded_runs(true, &[1.0, 1.0, 0.0, 1.0], 4, 4).collect::<Vec<_>>(),
+            vec![(0, 2), (3, 4)]
+        );
+        assert_eq!(
+            coded_runs(true, &[1.0; 5], 5, 2).collect::<Vec<_>>(),
+            vec![(0, 2), (2, 4), (4, 5)]
+        );
     }
 }

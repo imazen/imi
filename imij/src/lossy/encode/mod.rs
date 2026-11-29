@@ -11,12 +11,12 @@ mod trellis_stage;
 use alloc::vec::Vec;
 use how_far::{Complete, PhaseSpec, ProgressExt, Pulse, Stages, Total};
 
-use super::{
-    Coded, Geom, InputKind, LossyChannelLayout, LossyColor, LossyConfig, QParams, RowPlanes,
-    StripeCoefs, aq_map, aq_on_cfg, layout, local_ans, lossy_group_cols, partition, trellis,
-};
 #[cfg(feature = "lab")]
 use super::{ColorTransform, MATRIX_EXPLICIT, MATRIX_LAST_PRESET, envelope, lab_dc_step};
+use super::{
+    Geom, InputKind, LossyChannelLayout, LossyColor, LossyConfig, QParams, RowPlanes, StripeCoefs,
+    aq_map, aq_on_cfg, exact, layout, local_ans, lossy_group_cols, partition, trellis,
+};
 #[cfg(any(feature = "lab", feature = "native-jpeg"))]
 use super::{NCH, coef};
 #[cfg(feature = "lab")]
@@ -32,9 +32,17 @@ pub(crate) fn encode_lossy(
     meta: &Metadata,
     cfg: &LossyConfig,
 ) -> Result<Vec<u8>, Error> {
-    encode_lossy_with_progress(pixels, stride, info, meta, cfg, &how_far::NoPulse)
+    #[cfg(feature = "v3")]
+    {
+        encode_lossy_with_progress(pixels, stride, info, meta, cfg, &how_far::NoPulse)
+    }
+    #[cfg(not(feature = "v3"))]
+    {
+        encode_lossy_v4_with_progress(pixels, stride, info, meta, cfg, &how_far::NoPulse)
+    }
 }
 
+#[cfg(feature = "v3")]
 pub(crate) fn encode_lossy_with_progress(
     pixels: &[u8],
     stride: usize,
@@ -82,11 +90,99 @@ pub(crate) fn encode_lossy_with_progress(
     })
 }
 
+/// Emits a complete standalone V4 lossy image directly without V3 framing or
+/// map re-decoding.
+pub(crate) fn encode_lossy_v4_with_progress(
+    pixels: &[u8],
+    stride: usize,
+    info: &ImageInfo,
+    meta: &Metadata,
+    cfg: &LossyConfig,
+    pulse: &dyn Pulse,
+) -> Result<Vec<u8>, Error> {
+    pulse.check().map_err(|_| Error::Cancelled)?;
+    Stages::new(
+        pulse,
+        &[
+            PhaseSpec::new("lossy payload", 1, Total::Unknown),
+            PhaseSpec::new("unit index", 1, Total::Unknown),
+            PhaseSpec::new("locator", 1, Total::Unknown),
+            PhaseSpec::new("file checksum", 1, Total::Unknown),
+        ],
+    )
+    .complete_with(|stages| {
+        let target = assemble::AssemblyTarget::V4 {
+            fresh_xyb_power: true,
+            checksum: None,
+        };
+        let out = stages
+            .run(|p| encode_lossy_frame_target(pixels, stride, info, meta, cfg, None, target, p))?;
+        stages.run(|p| {
+            p.check().map_err(|_| Error::Cancelled)?;
+            Ok(())
+        })?;
+        stages.run(|p| {
+            p.check().map_err(|_| Error::Cancelled)?;
+            Ok(())
+        })?;
+        if !cfg.checksum {
+            stages.skip();
+            pulse.check().map_err(|_| Error::Cancelled)?;
+            return Ok(out);
+        }
+        stages.run(|p| {
+            p.check().map_err(|_| Error::Cancelled)?;
+            let out = crate::checksum::finish_file(out, Some(cfg.hash))?;
+            p.check().map_err(|_| Error::Cancelled)?;
+            Ok(out)
+        })
+    })
+}
+
+/// Emits a nested V4 lossy frame or tile directly (no outer checksum, no fresh
+/// XYB power flag).
+pub(crate) fn encode_lossy_v4_frame(
+    pixels: &[u8],
+    stride: usize,
+    info: &ImageInfo,
+    meta: &Metadata,
+    cfg: &LossyConfig,
+    previous: Option<(&[u8], usize)>,
+) -> Result<Vec<u8>, Error> {
+    encode_lossy_v4_frame_with_progress(
+        pixels,
+        stride,
+        info,
+        meta,
+        cfg,
+        previous,
+        &how_far::NoPulse,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_lossy_v4_frame_with_progress(
+    pixels: &[u8],
+    stride: usize,
+    info: &ImageInfo,
+    meta: &Metadata,
+    cfg: &LossyConfig,
+    previous: Option<(&[u8], usize)>,
+    pulse: &dyn Pulse,
+) -> Result<Vec<u8>, Error> {
+    let target = assemble::AssemblyTarget::V4 {
+        fresh_xyb_power: false,
+        checksum: None,
+    };
+    encode_lossy_frame_target(pixels, stride, info, meta, cfg, previous, target, pulse)
+}
+
 /// [`encode_lossy`] of an inter frame (or any nested image: never a checksum):
 /// `previous` (pixels, stride; the image's size and format) is the previous
 /// frame's source under the frame. Blocks whose pixels equal it are coded
 /// "keep": the decoder's canvas already holds them as coded before (RGB
 /// layouts; ignored otherwise).
+#[cfg(feature = "v3")]
 pub(crate) fn encode_lossy_frame(
     pixels: &[u8],
     stride: usize,
@@ -98,6 +194,7 @@ pub(crate) fn encode_lossy_frame(
     encode_lossy_frame_with_progress(pixels, stride, info, meta, cfg, previous, &how_far::NoPulse)
 }
 
+#[cfg(feature = "v3")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_lossy_frame_with_progress(
     pixels: &[u8],
@@ -106,6 +203,29 @@ pub(crate) fn encode_lossy_frame_with_progress(
     meta: &Metadata,
     cfg: &LossyConfig,
     previous: Option<(&[u8], usize)>,
+    pulse: &dyn Pulse,
+) -> Result<Vec<u8>, Error> {
+    encode_lossy_frame_target(
+        pixels,
+        stride,
+        info,
+        meta,
+        cfg,
+        previous,
+        assemble::AssemblyTarget::V3,
+        pulse,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_lossy_frame_target(
+    pixels: &[u8],
+    stride: usize,
+    info: &ImageInfo,
+    meta: &Metadata,
+    cfg: &LossyConfig,
+    previous: Option<(&[u8], usize)>,
+    target: assemble::AssemblyTarget,
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
     pulse.check().map_err(|_| Error::Cancelled)?;
@@ -177,7 +297,7 @@ pub(crate) fn encode_lossy_frame_with_progress(
             filler.fill_block_row(by, planes, extremes);
         };
         stages.run(|pulse| {
-            finish_lossy_frame(
+            finish_lossy_frame_target(
                 info,
                 meta,
                 cfg,
@@ -200,6 +320,7 @@ pub(crate) fn encode_lossy_frame_with_progress(
                 &open_lambda_map,
                 setup.dc_fix.then_some(setup.white_code.is_some()),
                 stripes,
+                target,
                 pulse,
             )
         })
@@ -213,6 +334,7 @@ pub(crate) fn encode_lossy_frame_with_progress(
 /// both `None`): `rows` recomputes block-row planes for the stages that
 /// still need pixels (the AC trellis, lab RDOQ), all of which a
 /// coefficient-path `LossyConfig` keeps off.
+#[cfg(all(test, feature = "lab", feature = "encode"))]
 #[allow(clippy::too_many_arguments)]
 pub(in crate::lossy) fn finish_lossy_frame(
     info: &ImageInfo,
@@ -230,13 +352,68 @@ pub(in crate::lossy) fn finish_lossy_frame(
     steps: [[f32; 64]; 3],
     layouts: [LossyChannelLayout; 3],
     skip_on: bool,
-    exact: Option<Coded>,
+    exact: Option<exact::Encoded>,
     sb_on: bool,
     trellis: Option<(trellis::LossyTrellis, bool)>,
     trellis_aq: &[f32],
     open_lambda_map: &[f32],
     rdoq_dc: Option<bool>,
     stripes: Vec<StripeCoefs>,
+    pulse: &dyn Pulse,
+) -> Result<Vec<u8>, Error> {
+    finish_lossy_frame_target(
+        info,
+        meta,
+        cfg,
+        effort,
+        pixels,
+        rows,
+        g,
+        sb,
+        color,
+        kind,
+        scale,
+        qp,
+        steps,
+        layouts,
+        skip_on,
+        exact,
+        sb_on,
+        trellis,
+        trellis_aq,
+        open_lambda_map,
+        rdoq_dc,
+        stripes,
+        assemble::AssemblyTarget::V3,
+        pulse,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_lossy_frame_target(
+    info: &ImageInfo,
+    meta: &Metadata,
+    cfg: &LossyConfig,
+    effort: crate::effort::Effort,
+    pixels: Option<(&[u8], usize)>,
+    rows: Option<RowPlanes<'_>>,
+    g: &Geom,
+    sb: u32,
+    color: LossyColor,
+    kind: InputKind,
+    scale: [f32; 3],
+    qp: QParams,
+    steps: [[f32; 64]; 3],
+    layouts: [LossyChannelLayout; 3],
+    skip_on: bool,
+    exact: Option<exact::Encoded>,
+    sb_on: bool,
+    trellis: Option<(trellis::LossyTrellis, bool)>,
+    trellis_aq: &[f32],
+    open_lambda_map: &[f32],
+    rdoq_dc: Option<bool>,
+    stripes: Vec<StripeCoefs>,
+    target: assemble::AssemblyTarget,
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
     pulse.check().map_err(|_| Error::Cancelled)?;
@@ -389,7 +566,7 @@ pub(in crate::lossy) fn finish_lossy_frame(
         if resolved.separate_tier_coefficients && cfg.seed_bank != crate::seeds::DEFAULT_BANK {
             let mut reference = cfg.clone();
             reference.seed_bank = crate::seeds::DEFAULT_BANK;
-            let file = finish_lossy_frame(
+            let file = finish_lossy_frame_target(
                 info,
                 meta,
                 &reference,
@@ -412,6 +589,7 @@ pub(in crate::lossy) fn finish_lossy_frame(
                 open_lambda_map,
                 rdoq_dc,
                 stripes.clone(),
+                assemble::AssemblyTarget::V3,
                 &nested,
             )?;
             Some(crate::seeds::lossy_entropy_seed(&file)?.0)
@@ -481,14 +659,31 @@ pub(in crate::lossy) fn finish_lossy_frame(
         }
     }
 
-    let pmaps =
-        assemble::build_partition_maps(&stripes, cfg, layouts, sb_on, exact.is_some(), skip_on)?;
+    let pmaps = assemble::build_partition_maps(
+        &stripes,
+        cfg,
+        layouts,
+        sb_on,
+        exact.is_some(),
+        skip_on,
+        target.is_v3(),
+    )?;
     // When small-image tier selection ran a separate split-Huffman trellis on
     // `pass1`, build its own partition maps from `pass1`'s AC support mask so
     // joint 4x4 split flags stay synchronized with the decoded AC coefficients.
     let alt_pmaps = pass1
         .as_deref()
-        .map(|p| assemble::build_partition_maps(p, cfg, layouts, sb_on, exact.is_some(), skip_on))
+        .map(|p| {
+            assemble::build_partition_maps(
+                p,
+                cfg,
+                layouts,
+                sb_on,
+                exact.is_some(),
+                skip_on,
+                target.is_v3(),
+            )
+        })
         .transpose()?;
     let ctx = assemble::AssemblyCtx {
         info,
@@ -507,6 +702,7 @@ pub(in crate::lossy) fn finish_lossy_frame(
         skip_on,
         fits16: dc.fits16,
         dc_rows: dc.dc_rows,
+        #[cfg(feature = "v3")]
         coverage_head: dc.coverage_head.as_deref(),
         coverage: dc.coverage.as_ref(),
         exact: exact.as_ref(),
@@ -523,6 +719,7 @@ pub(in crate::lossy) fn finish_lossy_frame(
         pick_explicit,
         &dc,
         alpha.as_ref(),
+        target,
         pulse,
     )
 }
@@ -694,7 +891,7 @@ pub(in crate::lossy) fn finish_quantized_coefficients(
             }
         })
         .collect();
-    finish_lossy_frame(
+    finish_lossy_frame_target(
         info,
         meta,
         cfg,
@@ -717,6 +914,7 @@ pub(in crate::lossy) fn finish_quantized_coefficients(
         &[],
         None,
         stripes,
+        assemble::AssemblyTarget::V3,
         &how_far::NoPulse,
     )
 }

@@ -631,16 +631,13 @@ impl ImiEncoderConfig {
                 pulse,
             );
         }
-        let file = self.encode_native_samples_with_progress(image, meta, pulse)?;
-        pulse.check().map_err(|_| Error::Cancelled)?;
-        let file = crate::v4::migrate::finish_encoded_image(file)?;
-        pulse.check().map_err(|_| Error::Cancelled)?;
-        Ok(file)
+        self.encode_whole_v4(image.pixels, image.stride, image.info, meta, pulse)
     }
 
     /// Encode the retained V3 grammar for explicit compatibility or migration
     /// fixtures. Ordinary encodes emit V4. This preserves the native encoder's
     /// previous framing and entropy selection, including legacy unit indexes.
+    #[cfg(feature = "v3")]
     pub fn encode_legacy_samples(
         &self,
         image: ImageRef<'_>,
@@ -649,6 +646,7 @@ impl ImiEncoderConfig {
         self.encode_native_samples_with_progress(image, meta, &how_far::NoPulse)
     }
     /// Pixel-slice form of [`Self::encode_legacy_samples`].
+    #[cfg(feature = "v3")]
     pub fn encode_legacy(
         &self,
         pixels: &PixelSlice<'_>,
@@ -660,6 +658,7 @@ impl ImiEncoderConfig {
             &meta,
         )
     }
+    #[cfg(feature = "v3")]
     fn encode_native_samples_with_progress(
         &self,
         image: ImageRef<'_>,
@@ -695,7 +694,7 @@ impl ImiEncoderConfig {
                 "previews require whole-image lossless coding",
             ));
         }
-        crate::v1::encode_with_previews(
+        crate::v1::encode_v4_with_previews(
             image.pixels,
             image.stride,
             image.info,
@@ -703,10 +702,32 @@ impl ImiEncoderConfig {
             &self.lossless_config(),
             previews,
         )
-        .and_then(crate::v4::migrate::finish_encoded)
     }
 
-    /// The whole-image encode of the selected coder (row groups ignored).
+    /// The whole-image V4 encode of the selected coder (row groups ignored).
+    pub(crate) fn encode_whole_v4(
+        &self,
+        pixels: &[u8],
+        stride: usize,
+        info: &ImageInfo,
+        meta: &Metadata,
+        pulse: &dyn how_far::Pulse,
+    ) -> Result<Vec<u8>, Error> {
+        match self.lower() {
+            Lowered::Lossless(c) => {
+                crate::v1::encode_v4_with_progress(pixels, stride, info, meta, &c, pulse)
+            }
+            Lowered::Quick(c) => {
+                crate::quick::encode_v4_with_progress(pixels, stride, info, meta, &c, pulse)
+            }
+            Lowered::Lossy(c) => {
+                crate::lossy::encode_lossy_v4_with_progress(pixels, stride, info, meta, &c, pulse)
+            }
+        }
+    }
+
+    /// The whole-image V3 encode of the selected coder (row groups ignored).
+    #[cfg(feature = "v3")]
     pub(crate) fn encode_whole(
         &self,
         pixels: &[u8],

@@ -255,12 +255,6 @@ pub(crate) fn analyze_with_progress(
     let layout = Layout::new(info.channels, maps)
         .with_near(&near)
         .with_tables(tables);
-    let ns = layout.slot_channel.len();
-    let slot_planes: Vec<&[u32]> = layout
-        .slot_channel
-        .iter()
-        .map(|&c| planes[c].as_slice())
-        .collect();
 
     // 3. Stripes: predictor + decorrelation choice, residual planes.
     let hs = cfg
@@ -282,6 +276,61 @@ pub(crate) fn analyze_with_progress(
             row_pred: Vec::new(),
         });
     }
+    let (res, stripe_decor, stripe_adapt, row_pred) = analyze_stripes(
+        &layout,
+        &planes,
+        w,
+        h,
+        hs,
+        sw,
+        cfg,
+        pulse.unwrap_or(&how_far::NoPulse),
+    )?;
+    Ok(Analysis {
+        layout,
+        planes,
+        res,
+        w,
+        h,
+        hs,
+        sw,
+        stripe_decor,
+        stripe_adapt,
+        row_pred,
+    })
+}
+
+/// Runs stripe-level prediction/decorrelation analysis on already-mapped
+/// channel `planes` using stripe height `hs` and lane width `sw`.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn analyze_stripes(
+    layout: &Layout,
+    planes: &[Vec<u32>],
+    w: usize,
+    h: usize,
+    hs: usize,
+    sw: usize,
+    cfg: &AnalysisConfig,
+    pulse: &dyn Pulse,
+) -> Result<
+    (
+        Vec<Vec<u32>>,
+        Vec<u8>,
+        Vec<Option<crate::adapt_color::AdaptWeights>>,
+        Vec<u8>,
+    ),
+    Error,
+> {
+    let pulse = pulse.live();
+    use how_far::Stop;
+    pulse.check().map_err(|_| Error::Cancelled)?;
+    let plane_len = w.checked_mul(h).ok_or(Error::TooLarge)?;
+    let ns = layout.slot_channel.len();
+    let slot_planes: Vec<&[u32]> = layout
+        .slot_channel
+        .iter()
+        .map(|&c| planes[c].as_slice())
+        .collect();
     let nstripes = h.div_ceil(hs);
     let mut res = reserved(ns)?;
     for _ in 0..ns {
@@ -304,18 +353,34 @@ pub(crate) fn analyze_with_progress(
                 per[si].push(chunk);
             }
         }
-        let lay = &layout;
-        let sp = &slot_planes;
         let out = crate::par::par_map(per, cfg.threads, |si, mut views| -> Result<_, Error> {
             pulse.check().map_err(|_| Error::Cancelled)?;
             let y0 = si * hs;
             let y1 = (y0 + hs).min(h);
-            let result = if lay.is_near() {
-                let (d, pr) =
-                    crate::near::analyze_stripe_near(lay, sp, w, sw, y0, y1, cfg, &mut views);
+            let result = if layout.is_near() {
+                let (d, pr) = crate::near::analyze_stripe_near(
+                    layout,
+                    &slot_planes,
+                    w,
+                    sw,
+                    y0,
+                    y1,
+                    cfg,
+                    &mut views,
+                );
                 (d, None, pr)
             } else {
-                analyze_stripe_with_adapt(lay, sp, w, sw, y0, y1, cfg, &mut views, None)?
+                analyze_stripe_with_adapt(
+                    layout,
+                    &slot_planes,
+                    w,
+                    sw,
+                    y0,
+                    y1,
+                    cfg,
+                    &mut views,
+                    None,
+                )?
             };
             pulse.check().map_err(|_| Error::Cancelled)?;
             Ok(result)
@@ -329,18 +394,7 @@ pub(crate) fn analyze_with_progress(
         }
     }
     pulse.check().map_err(|_| Error::Cancelled)?;
-    Ok(Analysis {
-        layout,
-        planes,
-        res,
-        w,
-        h,
-        hs,
-        sw,
-        stripe_decor,
-        stripe_adapt,
-        row_pred,
-    })
+    Ok((res, stripe_decor, stripe_adapt, row_pred))
 }
 
 // Full-raster analysis storage must report allocation failure through the

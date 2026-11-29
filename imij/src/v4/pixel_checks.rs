@@ -94,7 +94,7 @@ impl<'a> PixelChecks<'a> {
         core::mem::size_of::<Self>() + Self::SCRATCH_BYTES + Self::heap_bytes(list)
     }
 
-    fn heap_bytes(_list: CheckList<'_>) -> usize {
+    pub(crate) fn heap_bytes(_list: CheckList<'_>) -> usize {
         #[cfg(feature = "blake3")]
         {
             let extra = _list

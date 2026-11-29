@@ -181,6 +181,13 @@ impl Admission for Budget {
     }
     #[cfg(feature = "native-jpeg")]
     forward! { native(header: &crate::jpeg::NativeHeader, rows: u16); native_buffer(bytes: usize); }
+    #[cfg(feature = "v3")]
+    forward! {
+        local_ans(units:u128);
+        lossy(info: &ImageInfo, rows: u8, group: usize, color: LossyColor, layouts: &[LossyChannelLayout; 3]);
+        dc(parsed: &crate::v1::Parsed<'_>);
+        exact(parsed: &crate::v1::Parsed<'_>);
+    }
     forward! {
         check();
         coding_profile(header: &crate::Header);
@@ -188,13 +195,9 @@ impl Admission for Budget {
         chunk_start();
 
         model();
-        local_ans(units:u128);
         ac_models(models:u128);
         lossless(info: &ImageInfo, layout: &crate::coding_layout::Layout, lanes: usize, rows: usize, group: usize, palette: bool);
         template(info: &ImageInfo, layout: &crate::coding_layout::Layout, lanes: usize, rows: usize, group: usize, palette: bool);
-        lossy(info: &ImageInfo, rows: u8, group: usize, color: LossyColor, layouts: &[LossyChannelLayout; 3]);
-        dc(parsed: &crate::v1::Parsed<'_>);
-        exact(parsed: &crate::v1::Parsed<'_>);
         hint(bytes: usize);
         value_table(entries: usize);
         pixel_checksum(info: &ImageInfo);

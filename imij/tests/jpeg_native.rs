@@ -117,8 +117,7 @@ fn set_version(file: &mut [u8], version: u8) {
     file[pos + 1] = version;
 }
 
-fn assert_v3_rejected(file: &[u8]) {
-    let expected = Error::Unsupported("native components retired in v3");
+fn assert_v3_rejected(file: &[u8], expected: Error) {
     assert_eq!(imij::header(file).unwrap_err(), expected);
     let mut scratch = std::io::Cursor::new(Vec::new());
     assert_eq!(
@@ -160,12 +159,25 @@ fn native_declaration_is_rejected_from_v3_before_payload_in_every_build() {
     // Minimal one-pixel Gray lossy header, feature 18, followed by no DATA.
     // Header admission must reject without needing any coefficient bytes.
     let mut file = b"IMIJ\r\n\x87\n".to_vec();
-    file.extend_from_slice(&[8, 3, 5, 0x80, 0x80, 0x10, 2, 1, 1]);
-    assert_v3_rejected(&file);
+    file.extend_from_slice(&[8, 4, 5, 0x80, 0x80, 0x10, 2, 1, 1]);
+    assert_v3_rejected(&file, Error::Unsupported("native components retired in v3"));
+    set_version(&mut file, 3);
+    assert_v3_rejected(
+        &file,
+        if cfg!(feature = "v3") {
+            Error::Unsupported("native components retired in v3")
+        } else {
+            Error::Unsupported("enable the v3 feature for V2/V3 images")
+        },
+    );
     set_version(&mut file, 2);
     assert_eq!(
         imij::upgrade_image(&file, &imij::UpgradeLimits::default()).unwrap_err(),
-        Error::Unsupported("native components cannot be upgraded")
+        if cfg!(feature = "v3") {
+            Error::Unsupported("native components cannot be upgraded")
+        } else {
+            Error::Unsupported("enable the v3 feature for V2/V3 images")
+        }
     );
     assert_eq!(
         imij::supported_features().contains(imij::Feature::NativeComponents),
@@ -174,6 +186,10 @@ fn native_declaration_is_rejected_from_v3_before_payload_in_every_build() {
     #[cfg(not(feature = "native-jpeg"))]
     assert_eq!(
         imij::decode(&file).unwrap_err(),
-        Error::Unsupported("feature native_components")
+        if cfg!(feature = "v3") {
+            Error::Unsupported("feature native_components")
+        } else {
+            Error::Unsupported("enable the v3 feature for V2/V3 images")
+        }
     );
 }

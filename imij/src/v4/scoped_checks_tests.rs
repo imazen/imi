@@ -84,6 +84,42 @@ fn fixture(
 }
 
 #[test]
+fn numeric_row_budget_includes_group_verification_alongside_scratch() {
+    let info = ImageInfo::new(513, 81, Channels::Rgb, SampleType::U8);
+    let pixels: Vec<_> = (0..info.checked_buffer_len().unwrap())
+        .map(|i| (i * 73 + i / 7 * 41) as u8)
+        .collect();
+    let bytes = manifest(1 << CheckScope::GroupPixels as u8);
+    let checks = Checks::read(&bytes, CheckLimits::default()).unwrap().0;
+    let encoded = encode_numeric_checked(
+        info.clone(),
+        &pixels,
+        info.row_bytes(),
+        &Metadata::default(),
+        &ImiEncoderConfig::lossless().with_row_groups(RowGroups::new(513, 64, 16 << 20)),
+        spatial(ObjectIntegrity::None),
+        checks,
+    )
+    .unwrap();
+
+    let mut probe = DecodeSession::new(DecodePolicy::default());
+    let state = probe.row_state(&encoded).unwrap();
+    let limit = state.usage().unwrap().peak_planned_working_bytes;
+    let mut output = vec![0xa7; pixels.len()];
+    let mut denied = DecodeSession::new(DecodePolicy::default().with_max_working_bytes(limit - 1));
+    assert!(matches!(
+        denied.decode_into(&encoded, &mut output, info.row_bytes()),
+        Err(Error::TooLarge)
+    ));
+    assert!(output.iter().all(|&byte| byte == 0xa7));
+    let mut tight = DecodeSession::new(DecodePolicy::default().with_max_working_bytes(limit));
+    tight
+        .decode_into(&encoded, &mut output, info.row_bytes())
+        .unwrap();
+    assert_eq!(output, pixels);
+}
+
+#[test]
 fn scoped_numeric_files_all_scopes_storage_bits_strides_and_worker_counts() {
     for sample in [
         SampleType::U8,

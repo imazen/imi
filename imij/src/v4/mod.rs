@@ -11,6 +11,7 @@ pub(crate) mod decode;
 pub(crate) mod emit;
 pub(crate) mod file;
 pub(crate) mod migrate;
+#[cfg(feature = "v3")]
 mod numeric_migrate;
 pub(crate) mod plan;
 pub use migrate::upgrade_image;
@@ -69,8 +70,10 @@ pub use file_write::{ChecksummedNumericFileEncoder, NumericFileEncoder};
 pub use read_at::NumericTileReader;
 #[cfg(feature = "encode")]
 pub(crate) use settings::JOINT_SETTINGS;
+#[cfg(any(feature = "v3", feature = "encode"))]
+pub(crate) use settings::RANGE_PARTITIONS;
+pub(crate) use settings::map_budget;
 pub use settings::{CellSettings, LossySettings};
-pub(crate) use settings::{RANGE_PARTITIONS, map_budget};
 
 #[cfg(all(test, feature = "encode"))]
 pub(crate) mod file_tests;
