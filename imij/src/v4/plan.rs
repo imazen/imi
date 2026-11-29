@@ -382,6 +382,16 @@ impl Plan {
             PixelChecks::SCRATCH_BYTES as u128
                 + u128::from(self.layout.tile_grid().0) * PixelChecks::heap_bytes(list) as u128
         });
+        let group_check_bytes = |checks: Option<&Arc<super::OwnedChecks>>| {
+            checks.filter(|_| check_groups).map_or(0, |checks| {
+                let list = checks.get().list(CheckScope::GroupPixels);
+                if list.is_empty() {
+                    0
+                } else {
+                    PixelChecks::working_bytes(list) as u128
+                }
+            })
+        };
         let mut work = 0u128;
         let mut band = 0u128;
         let mut numeric_scratch = 0u128;
@@ -398,7 +408,11 @@ impl Plan {
                 numeric_scratch = numeric_scratch.max(bytes);
                 work += steps;
             }
-            return Ok((band_peak + numeric_scratch + tile_checks, work));
+            let group_checks = group_check_bytes(numeric.model.check_config());
+            return Ok((
+                band_peak + numeric_scratch + tile_checks + group_checks,
+                work,
+            ));
         }
         for group in &self.groups {
             let rect = group.rect()?;
@@ -479,12 +493,7 @@ impl Plan {
                 }
                 let (bytes, steps) = unit.ac_execution_cost()?;
                 ac_scratch = ac_scratch.max(bytes);
-                if check_groups && let Some(checks) = &unit.setup().checks {
-                    let list = checks.get().list(CheckScope::GroupPixels);
-                    if !list.is_empty() {
-                        group_checks = group_checks.max(PixelChecks::working_bytes(list) as u128);
-                    }
-                }
+                group_checks = group_checks.max(group_check_bytes(unit.setup().checks.as_ref()));
                 work += steps;
             }
         }
