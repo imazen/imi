@@ -27,6 +27,44 @@ stage still matches the verified preview and that production still matches
 the recorded base. It verifies the canonical site after upload. Use
 `RELEASE/site` as the next release's base.
 
+### Faster Explorer decode, 2026-11-29
+
+Bundle `b221aeceacf5073e` (codec revision `27d88f1eadd47f9684fa7fa69efce33428b43633`)
+replaces the Explorer decoder and worker pipeline. The catalog, pyramids and
+warmup are unchanged.
+
+- **Wasm decoder:** inline `wasm128` lossless extra-bit decoding, a
+  register-resident RunLevel stripe decoder, paired-flat superblock color
+  runs, and direct-to-output exact tile reads.
+- **Worker pipeline:** `createImageBitmap` previews, reliable warmup with a
+  sibling-level fallback, and a stable auto worker count.
+
+Explorer `pkg-simd` is `363,051` bytes brotli (`+2.7 KB`).
+
+The release passed the following before publication:
+
+- The Explorer packages decoded six captured live views to SHA-256 identical
+  to native x86_64 and `IMIJ_SCALAR=1` in Chromium, Firefox and WebKit, with
+  both `simd` and `relaxed` packages.
+- The preview and canonical site each passed 1,390 resource and redirect
+  checks.
+- Chromium, Firefox and WebKit settled the overview and 1× views on the
+  canonical site with no console errors.
+
+Chromium on the preview against the outgoing production (MP/s):
+
+| View | Outgoing | Preview |
+|---|---:|---:|
+| Warm 1× `webmap`, Auto | `103.5` | `161.1` |
+| Warm overview, Auto | `64.9` | `91.3` |
+| 1× lossless, 8 workers | `172.2` | `199.1` |
+| Cold Pixel 7 `level-32` | `53.7` | `163.9` |
+
+Live `SHA256SUMS` SHA-256:
+`6449f1c7683d4532f12a23ccb509bb06dd016ce9cb3ee05920e22d68712a6284`.
+[Preview](https://023b575c.imi-8zh.pages.dev) ·
+[Production deployment](https://ab9baaa1.imi-8zh.pages.dev).
+
 ### Zoom/quality pill readout and per-view native pyramid compression, 2026-11-24
 
 Bundle `955eae1cb5e8923d` updates the bottom-right zoom readout (`#zoom`) and
