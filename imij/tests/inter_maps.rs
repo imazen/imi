@@ -173,8 +173,25 @@ fn f16_maps_change_between_inter_frames() {
         let exp = 13 + ((x / 8 + y / 8) % 4) as u16;
         sign << 15 | exp << 10 | (((x * 37 + y * 11) % 16) as u16) << 6
     };
-    let f1 = |x, y| f0(x, y) | ((x * 5 + y) % 64) as u16; // every bit
-    let f2 = |x, y| f0(x, y) & 0x7FFF; // positive, low bits zero: Shift
+    // Keep the changed rectangle below half the canvas so the frame writer
+    // takes its dependent path independently of the full-frame byte count.
+    let patch = |x, y| (8..56).contains(&x) && (8..24).contains(&y);
+    let f1 = |x, y| {
+        let value = f0(x, y);
+        if patch(x, y) {
+            value | ((x * 5 + y) % 64) as u16 // every bit
+        } else {
+            value
+        }
+    };
+    let f2 = |x, y| {
+        let value = f0(x, y);
+        if patch(x, y) {
+            value & 0x7FFF // positive, low bits zero: Shift
+        } else {
+            value
+        }
+    };
     let frames = [samples16(f0), samples16(f1), samples16(f2)];
     let got = round_trip(&info, &frames);
     // The encoder may select FloatShift or Table depending on which modes

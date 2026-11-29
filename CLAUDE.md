@@ -64,6 +64,11 @@ uploads one complete staged site: `just deploy-site`, `deploy-spec` and `deploy-
   release their scratch before returning each batch's allowance. The direct
   writer and tight row-budget regressions cover these contracts.
 
+- Fixed in the V3 inter-map fixture. The F16 animation changed the full
+  canvas, so a smaller intra candidate could win and bypass the intended
+  dependent-frame check. A 48 × 16 changed rectangle in the 64 × 32 canvas
+  selects the dependent path and retains the pixel, predictor and map assertions.
+
 - Fixed 2026-11-22 in Explorer HTTP admission. Overlapping viewport batches
   could multiply range workers, and superseded same-file views could leave
   their admissions queued. The viewport now shares one request budget across
