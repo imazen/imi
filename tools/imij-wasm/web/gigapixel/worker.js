@@ -31,14 +31,15 @@ function recordRegion(msg,tile,result,cacheHit,started){
 }
 
 let ViewProgress,RangeImage,RangePyramid,xxh3_128;
-const tuner=new WorkerTuner({initialWorkers:4}),histories=new SessionHistory();
+const initialTunerWorkers=Math.min(8,Math.max(4,Math.floor(((typeof navigator!=='undefined'&&navigator.hardwareConcurrency)||4)/2)));
+const tuner=new WorkerTuner({initialWorkers:initialTunerWorkers,stopBelowBest:true}),histories=new SessionHistory();
 const verify=new URLSearchParams(location.search).has('verify');
 const rayonMode=new URLSearchParams(location.search).has('rayon');
 const splitRegions=new URLSearchParams(location.search).has('splitRegions');
 const MiB=1024*1024,manifestUrl=new URL('../image/image.json',import.meta.url);
 let catalog,latest=0,phase,phaseId=0,lastProgress=0,pool,poolCount=0,coordinatorWasm,wasmReady;
 let startupSceneId,startupSource,startupViewport;
-let warming=null,warmupStarted=false,warmedSource=null,sealedLosslessReady=false;
+let warming=null,warmupStarted=false,warmedSource=null,warmedModule=false,sealedLosslessReady=false;
 const waitForStartupView=new URLSearchParams(location.search).has('startupView');
 const waitForStartupModule=new URLSearchParams(location.search).has('startupModule');
 const captureStartup=new URLSearchParams(location.search).has('captureStartup');
@@ -316,7 +317,11 @@ function prefetchStartup(){
   startupSource=key;
   if(key){
     void getSource(rep,false,{selection:`${scene.id}:${quality}`,viewId:0}).catch(()=>{});
-    if(quality!=='lossless')startNativeWarmup(rep);
+    if(quality!=='lossless'){
+      const hasWarmup=r=>{try{return r?.kind==='native'&&Boolean(nativeWarmup(r));}catch{return false;}};
+      const warmRep=hasWarmup(rep)?rep:Object.values(scene.representations[quality]||{}).find(hasWarmup);
+      if(warmRep)startNativeWarmup(warmRep);
+    }
   }
 }
 function startNativeWarmup(rep){
@@ -336,10 +341,10 @@ function startNativeWarmup(rep){
     worker.terminate();
     warming=null;
   };
-  const deadline=setTimeout(stop,3000);
+  const deadline=setTimeout(stop,1500);
   warming={stop,source:startupSource,representation:representationKey(rep)};
   worker.onmessage=({data})=>{
-    if(warming?.stop===stop&&data.ok)warmedSource=warming.source;
+    if(warming?.stop===stop&&data.ok){warmedSource=warming.source;warmedModule=true;}
     stop();
   };
   worker.onerror=event=>{
@@ -411,7 +416,6 @@ async function region(rep,record,tile,msg,encoded=null,nativeSpans){
     }else if(rep.kind==='native'){
       const ensure=spans=>broker.ensure(record.source,spans,()=>!stale(),{selection:`${msg.scene}:${msg.quality}`,viewId:msg.id});
       if(nativeSpans?.parts){
-        warming?.stop();
         result=await decodeNativeParts(rep,record,tile,base,nativeSpans.parts,stale);
       }else{
         let ranges=nativeSpans?.ranges;
@@ -420,7 +424,6 @@ async function region(rep,record,tile,msg,encoded=null,nativeSpans){
           await ensure(needed);
           ranges=copyRanges(record.source,needed);
         }
-        warming?.stop();
         result=await decodeNativeRegion(rep,record,tile,base,ranges,stale);
       }
       history.wasmMs+=result.ms;measurement.decodeSpans.push(...result.decodeSpans);measurement.meter.addSpans(result.decodeSpans);measurement.attempts++;
@@ -696,7 +699,7 @@ async function render(msg,downloads){
     trimDecoded();
   }
   const tunerMode=`${msg.quality}:${msg.level}:${msg.resolutionMode||'auto'}`;
-  if(msg.retune||(lastTunerMode&&lastTunerMode!==tunerMode))tuner.retune();
+  if(msg.retune)tuner.retune();
   lastTunerMode=tunerMode;
   const history=histories.begin(selection,msg.id),net=history.net;
   // A zoomed-out original can contain billions of source pixels. Retain only
@@ -764,7 +767,7 @@ async function render(msg,downloads){
       if(result.error)throw result.error;
       readAheadBatches=result.loads;
       viewSetup.inputCopyMs=result.inputCopyMs;
-      if(rep.kind==='native')viewSetup.wasmWarmup=warmedSource===sourceKey(rep);
+      if(rep.kind==='native')viewSetup.wasmWarmup=warmedModule||warmedSource===sourceKey(rep);
     }else{
       // Native indexed input and oversized tile groups: plan every neighboring
       // span before dispatch, in bounded cache-sized batches.

@@ -50,7 +50,7 @@ const REFILL_SHUFFLES: [[u8; 16]; 256] = {
 
 #[cfg(target_arch = "wasm32")]
 #[inline(always)]
-fn refill_wasm128(
+pub(crate) fn refill_wasm128(
     token: archmage::Wasm128Token,
     value: magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
     need: magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
@@ -450,72 +450,220 @@ fn decode_row_impl<const U32: bool>(
     st.wp = wp;
 }
 
-/// Cold extra-bits pull + emit for `decode_row_u16_wasm128` when at least one
-/// active lane has `nb > 0` (`u16` storage guarantees `nb <= 15`).
+/// Branchless per-half extra-bits pull + ordered swizzle refill for
+/// `decode_row_u16_wasm128` when at least one active lane in the half has
+/// `nb > 0` (`u16` storage guarantees `nb <= 15`, and `TokenCfg::v1`
+/// guarantees `rk == k`, `rm == m`, and `base = ((1 << m) | (tt & mask)) << nb`).
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-#[inline(never)]
+#[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn wasm128_extra_phase(
+fn pull_half_u16_wasm128(
     token: archmage::Wasm128Token,
-    tok: &[(u32, u32, bool)],
+    mpow: u32,
+    mmask: u32,
     words: &Words<'_>,
     wp: &mut usize,
-    amask: u32,
-    x0: &mut magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
-    x1: &mut magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
-    r0: &mut magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
-    r1: &mut magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
-    e0: magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
-    e1: magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
+    x: &mut magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
+    u: &mut magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
+    e: magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
+    act: magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
+    lim: magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
+) {
+    use core::arch::wasm32::*;
+    use magetypes::simd::generic::u32x8;
+    let zero = u32x8::zero_t(token);
+    let nb_act = (e & act).shr_logical_const::<28>();
+    let has_nb = nb_act.simd_ne(zero);
+    let xr = x.into_repr();
+    let ur = u.into_repr();
+    let nr = nb_act.into_repr();
+    #[inline(always)]
+    fn lane(xv: u32, uv: u32, n: u32, mpow: u32, mmask: u32) -> (i32, i32) {
+        let ex = xv & ((1u32 << n) - 1);
+        let nx = xv >> n;
+        let nu = if n != 0 {
+            ((mpow | (uv & mmask)) << n) | ex
+        } else {
+            uv
+        };
+        (nx as i32, nu as i32)
+    }
+    let (x0, u0) = lane(
+        u32x4_extract_lane::<0>(xr[0]),
+        u32x4_extract_lane::<0>(ur[0]),
+        u32x4_extract_lane::<0>(nr[0]),
+        mpow,
+        mmask,
+    );
+    let (x1, u1) = lane(
+        u32x4_extract_lane::<1>(xr[0]),
+        u32x4_extract_lane::<1>(ur[0]),
+        u32x4_extract_lane::<1>(nr[0]),
+        mpow,
+        mmask,
+    );
+    let (x2, u2) = lane(
+        u32x4_extract_lane::<2>(xr[0]),
+        u32x4_extract_lane::<2>(ur[0]),
+        u32x4_extract_lane::<2>(nr[0]),
+        mpow,
+        mmask,
+    );
+    let (x3, u3) = lane(
+        u32x4_extract_lane::<3>(xr[0]),
+        u32x4_extract_lane::<3>(ur[0]),
+        u32x4_extract_lane::<3>(nr[0]),
+        mpow,
+        mmask,
+    );
+    let (x4, u4) = lane(
+        u32x4_extract_lane::<0>(xr[1]),
+        u32x4_extract_lane::<0>(ur[1]),
+        u32x4_extract_lane::<0>(nr[1]),
+        mpow,
+        mmask,
+    );
+    let (x5, u5) = lane(
+        u32x4_extract_lane::<1>(xr[1]),
+        u32x4_extract_lane::<1>(ur[1]),
+        u32x4_extract_lane::<1>(nr[1]),
+        mpow,
+        mmask,
+    );
+    let (x6, u6) = lane(
+        u32x4_extract_lane::<2>(xr[1]),
+        u32x4_extract_lane::<2>(ur[1]),
+        u32x4_extract_lane::<2>(nr[1]),
+        mpow,
+        mmask,
+    );
+    let (x7, u7) = lane(
+        u32x4_extract_lane::<3>(xr[1]),
+        u32x4_extract_lane::<3>(ur[1]),
+        u32x4_extract_lane::<3>(nr[1]),
+        mpow,
+        mmask,
+    );
+    let nx = u32x8::from_repr_t(token, [i32x4(x0, x1, x2, x3), i32x4(x4, x5, x6, x7)]);
+    *x = refill_wasm128(token, nx, has_nb & nx.simd_lt(lim), words, wp);
+    *u = u32x8::from_repr_t(token, [i32x4(u0, u1, u2, u3), i32x4(u4, u5, u6, u7)]);
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn gather_u16_wasm128(
+    token: archmage::Wasm128Token,
+    row: usize,
+    px: usize,
+    prev_c: &[[u16; NL]],
+    cross_c: Option<&[[u16; NL]]>,
+    cmapv: core::arch::wasm32::v128,
+    dec: &[u32; crate::rans::TABLE],
+    w0: magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
+    w1: magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
+    x0: magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
+    x1: magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
 ) -> (
     magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
     magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
 ) {
-    use magetypes::simd::generic::u32x8;
-    let mut xa = [0u32; NL];
-    x0.store((&mut xa[..8]).try_into().unwrap());
-    x1.store((&mut xa[8..]).try_into().unwrap());
-    let mut ra = [0u32; NL];
-    r0.store((&mut ra[..8]).try_into().unwrap());
-    r1.store((&mut ra[8..]).try_into().unwrap());
-    let mut ea = [0u32; NL];
-    e0.store((&mut ea[..8]).try_into().unwrap());
-    e1.store((&mut ea[8..]).try_into().unwrap());
-    let mut wa = [0u32; NL];
-    let mut m = amask;
-    let mut p = *wp;
-    while m != 0 {
-        let l = m.trailing_zeros() as usize;
-        m &= m - 1;
-        let e = ea[l];
-        let nb = e >> 28;
-        let sym = ((e >> 20) & 255) as usize;
-        let mut extra = 0u32;
-        if nb > 0 {
-            extra = xa[l] & ((1u32 << nb) - 1);
-            xa[l] >>= nb;
-            if xa[l] < RANS_L {
-                xa[l] = (xa[l] << 16) | words.word(p) as u32;
-                p += 1;
-            }
-        }
-        let (base, _, is_run) = tok[sym];
-        let u = base.wrapping_add(extra);
-        if is_run {
-            ra[l] = u;
+    use crate::rans::TABLE;
+    use core::arch::wasm32::*;
+    use magetypes::simd::generic::{i32x8, u16x16, u32x8};
+
+    let zero = u32x8::zero_t(token);
+    let m10 = u32x8::splat_t(token, M - 1);
+    let c126 = i32x8::splat_t(token, 126);
+
+    let (mut s0, mut s1) = if row > 0 {
+        let n16 = u16x16::load_t(token, &prev_c[px]);
+        let (n0, n1) = (n16.widen_low(), n16.widen_high());
+        if px > 0 {
+            (w0 + n0, w1 + n1)
         } else {
-            wa[l] = u;
+            (n0 + n0, n1 + n1)
         }
+    } else if px > 0 {
+        (w0 + w0, w1 + w1)
+    } else {
+        (zero, zero)
+    };
+    if let Some(cr) = cross_c {
+        let c16 = u16x16::load_t(token, &cr[px]);
+        s0 += c16.widen_low();
+        s1 += c16.widen_high();
     }
-    *wp = p;
-    *x0 = u32x8::from_slice_t(token, &xa[..8]);
-    *x1 = u32x8::from_slice_t(token, &xa[8..]);
-    *r0 = u32x8::from_slice_t(token, &ra[..8]);
-    *r1 = u32x8::from_slice_t(token, &ra[8..]);
-    (
-        u32x8::from_slice_t(token, &wa[..8]),
-        u32x8::from_slice_t(token, &wa[8..]),
-    )
+    // `s` is in `0..=3*65535`: bit length - 126 is in `-126..=18`, so unsigned
+    // saturating narrow to u8 clamps negatives (`s == 0`) to 0, then `u8x16_min`
+    // clamps at 15.
+    let cls0 = (s0
+        .bitcast_i32x8()
+        .to_f32x8()
+        .bitcast_i32x8()
+        .shr_logical_const::<23>()
+        - c126)
+        .into_repr();
+    let cls1 = (s1
+        .bitcast_i32x8()
+        .to_f32x8()
+        .bitcast_i32x8()
+        .shr_logical_const::<23>()
+        - c126)
+        .into_repr();
+    let c_u8 = u8x16_min(
+        u8x16_narrow_i16x8(
+            i16x8_narrow_i32x4(cls0[0], cls0[1]),
+            i16x8_narrow_i32x4(cls1[0], cls1[1]),
+        ),
+        u8x16_splat(15),
+    );
+    let ctx_u8 = v128_and(i8x16_swizzle(cmapv, c_u8), u8x16_splat(3));
+    let x0m = (x0 & m10).into_repr();
+    let x1m = (x1 & m10).into_repr();
+    let idx0 = v128_or(
+        u16x8_shl(u16x8_extend_low_u8x16(ctx_u8), 10),
+        u16x8_narrow_i32x4(x0m[0], x0m[1]),
+    );
+    let idx1 = v128_or(
+        u16x8_shl(u16x8_extend_high_u8x16(ctx_u8), 10),
+        u16x8_narrow_i32x4(x1m[0], x1m[1]),
+    );
+    let e0 = u32x8::from_repr_t(
+        token,
+        [
+            i32x4(
+                dec[u16x8_extract_lane::<0>(idx0) as usize & (TABLE - 1)] as i32,
+                dec[u16x8_extract_lane::<1>(idx0) as usize & (TABLE - 1)] as i32,
+                dec[u16x8_extract_lane::<2>(idx0) as usize & (TABLE - 1)] as i32,
+                dec[u16x8_extract_lane::<3>(idx0) as usize & (TABLE - 1)] as i32,
+            ),
+            i32x4(
+                dec[u16x8_extract_lane::<4>(idx0) as usize & (TABLE - 1)] as i32,
+                dec[u16x8_extract_lane::<5>(idx0) as usize & (TABLE - 1)] as i32,
+                dec[u16x8_extract_lane::<6>(idx0) as usize & (TABLE - 1)] as i32,
+                dec[u16x8_extract_lane::<7>(idx0) as usize & (TABLE - 1)] as i32,
+            ),
+        ],
+    );
+    let e1 = u32x8::from_repr_t(
+        token,
+        [
+            i32x4(
+                dec[u16x8_extract_lane::<0>(idx1) as usize & (TABLE - 1)] as i32,
+                dec[u16x8_extract_lane::<1>(idx1) as usize & (TABLE - 1)] as i32,
+                dec[u16x8_extract_lane::<2>(idx1) as usize & (TABLE - 1)] as i32,
+                dec[u16x8_extract_lane::<3>(idx1) as usize & (TABLE - 1)] as i32,
+            ),
+            i32x4(
+                dec[u16x8_extract_lane::<4>(idx1) as usize & (TABLE - 1)] as i32,
+                dec[u16x8_extract_lane::<5>(idx1) as usize & (TABLE - 1)] as i32,
+                dec[u16x8_extract_lane::<6>(idx1) as usize & (TABLE - 1)] as i32,
+                dec[u16x8_extract_lane::<7>(idx1) as usize & (TABLE - 1)] as i32,
+            ),
+        ],
+    );
+    (e0, e1)
 }
 
 /// Register-resident wasm128 16-bit row decoder (strict + relaxed):
@@ -523,6 +671,7 @@ fn wasm128_extra_phase(
 /// - fast `px < min_w && run == 0` loop with zero per-pixel masks or `md.tok` loads;
 /// - multi-column skip when all active lanes are inside zero runs;
 /// - single `i8x16_swizzle` context-map lookup for all 16 lanes;
+/// - inline branchless per-half extra-bit pull + swizzle refill;
 /// - single-instruction `u16x8_narrow_i32x4` stores.
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 #[inline(never)]
@@ -539,9 +688,8 @@ fn decode_row_u16_wasm128(
     cross16: Option<&[u16]>,
     out16: &mut [u16],
 ) {
-    use crate::rans::TABLE;
     use core::arch::wasm32::*;
-    use magetypes::simd::generic::{i32x8, u8x16, u16x16, u32x8};
+    use magetypes::simd::generic::{u8x16, u16x16, u32x8};
 
     if lw == 0 {
         return;
@@ -556,20 +704,20 @@ fn decode_row_u16_wasm128(
 
     let lim = u32x8::splat_t(token, RANS_L);
     let zero = u32x8::zero_t(token);
+    let all_ones = u32x8::splat_t(token, u32::MAX);
     let one = u32x8::splat_t(token, 1);
     let m10 = u32x8::splat_t(token, M - 1);
+    let m255 = u32x8::splat_t(token, 255);
     let nb_mask = u32x8::splat_t(token, 0xF000_0000);
     let vt = u32x8::splat_t(token, md.vt);
     let vtm1 = u32x8::splat_t(token, md.vt - 1);
-    let c126 = i32x8::splat_t(token, 126);
-    let czero = i32x8::zero_t(token);
-    let c15 = i32x8::splat_t(token, 15);
+    let mpow = 1u32 << md.m;
+    let mmask = mpow - 1;
     let cmapv: v128 = u8x16::load_t(token, &md.ctx_map).into_repr();
     let wv0 = u32x8::from_slice_t(token, &widths[..8]);
     let wv1 = u32x8::from_slice_t(token, &widths[8..]);
     let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
     let dec = &md.dec;
-    let tok = &md.tok;
 
     let mut x0 = u32x8::from_slice_t(token, &st.x[..8]);
     let mut x1 = u32x8::from_slice_t(token, &st.x[8..]);
@@ -620,106 +768,38 @@ fn decode_row_u16_wasm128(
         .store(dst);
     }
 
-    let gather_step = |px: usize,
-                       w0: u32x8<archmage::Wasm128Token>,
-                       w1: u32x8<archmage::Wasm128Token>,
-                       x0: u32x8<archmage::Wasm128Token>,
-                       x1: u32x8<archmage::Wasm128Token>|
-     -> (u32x8<archmage::Wasm128Token>, u32x8<archmage::Wasm128Token>) {
-        let (mut s0, mut s1) = if row > 0 {
-            let n16 = u16x16::load_t(token, &prev_c[px]);
-            let (n0, n1) = (n16.widen_low(), n16.widen_high());
-            if px > 0 {
-                (w0 + n0, w1 + n1)
-            } else {
-                (n0 + n0, n1 + n1)
-            }
-        } else if px > 0 {
-            (w0 + w0, w1 + w1)
-        } else {
-            (zero, zero)
-        };
-        if let Some(cr) = cross_c {
-            let c16 = u16x16::load_t(token, &cr[px]);
-            s0 += c16.widen_low();
-            s1 += c16.widen_high();
-        }
-        let cls0 = (s0
-            .bitcast_i32x8()
-            .to_f32x8()
-            .bitcast_i32x8()
-            .shr_logical_const::<23>()
-            - c126)
-            .clamp(czero, c15)
-            .into_repr();
-        let cls1 = (s1
-            .bitcast_i32x8()
-            .to_f32x8()
-            .bitcast_i32x8()
-            .shr_logical_const::<23>()
-            - c126)
-            .clamp(czero, c15)
-            .into_repr();
-        let c_u8 = u8x16_narrow_i16x8(
-            i16x8_narrow_i32x4(cls0[0], cls0[1]),
-            i16x8_narrow_i32x4(cls1[0], cls1[1]),
-        );
-        let ctx_u8 = v128_and(i8x16_swizzle(cmapv, c_u8), u8x16_splat(3));
-        let x0m = (x0 & m10).into_repr();
-        let x1m = (x1 & m10).into_repr();
-        let idx0 = v128_or(
-            u16x8_shl(u16x8_extend_low_u8x16(ctx_u8), 10),
-            u16x8_narrow_i32x4(x0m[0], x0m[1]),
-        );
-        let idx1 = v128_or(
-            u16x8_shl(u16x8_extend_high_u8x16(ctx_u8), 10),
-            u16x8_narrow_i32x4(x1m[0], x1m[1]),
-        );
-        let g = |v: v128| {
-            u32x8::from_array_t(
-                token,
-                [
-                    dec[u16x8_extract_lane::<0>(v) as usize & (TABLE - 1)],
-                    dec[u16x8_extract_lane::<1>(v) as usize & (TABLE - 1)],
-                    dec[u16x8_extract_lane::<2>(v) as usize & (TABLE - 1)],
-                    dec[u16x8_extract_lane::<3>(v) as usize & (TABLE - 1)],
-                    dec[u16x8_extract_lane::<4>(v) as usize & (TABLE - 1)],
-                    dec[u16x8_extract_lane::<5>(v) as usize & (TABLE - 1)],
-                    dec[u16x8_extract_lane::<6>(v) as usize & (TABLE - 1)],
-                    dec[u16x8_extract_lane::<7>(v) as usize & (TABLE - 1)],
-                ],
-            )
-        };
-        (g(idx0), g(idx1))
-    };
-
     let mut px = 0usize;
     while px < min_w {
         if !any_nz2(r0, r1) {
             // Fast path: all 16 lanes in width and not in a run.
-            let (e0, e1) = gather_step(px, w0, w1, x0, x1);
+            let (e0, e1) =
+                gather_u16_wasm128(token, row, px, prev_c, cross_c, cmapv, dec, w0, w1, x0, x1);
             let nx0 = ((e0 & m10) + one) * x0.shr_logical_const::<10>()
                 + (e0.shr_logical_const::<10>() & m10);
             let nx1 = ((e1 & m10) + one) * x1.shr_logical_const::<10>()
                 + (e1.shr_logical_const::<10>() & m10);
             x0 = refill_wasm128(token, nx0, nx0.simd_lt(lim), words, &mut wp);
             x1 = refill_wasm128(token, nx1, nx1.simd_lt(lim), words, &mut wp);
-            if !any_nz((e0 | e1) & nb_mask) {
-                let sym0 = e0.shr_logical_const::<20>();
-                let sym1 = e1.shr_logical_const::<20>();
-                let ir0 = sym0.simd_gt(vtm1);
-                let ir1 = sym1.simd_gt(vtm1);
-                let u0 = sym0 - (ir0 & vt);
-                let u1 = sym1 - (ir1 & vt);
-                r0 = u0 & ir0;
-                r1 = u1 & ir1;
-                w0 = u0 & ir0.not();
-                w1 = u1 & ir1.not();
-            } else {
-                (w0, w1) = wasm128_extra_phase(
-                    token, tok, words, &mut wp, 0xFFFF, &mut x0, &mut x1, &mut r0, &mut r1, e0, e1,
+            let sym0 = e0.shr_logical_const::<20>() & m255;
+            let sym1 = e1.shr_logical_const::<20>() & m255;
+            let ir0 = sym0.simd_gt(vtm1);
+            let ir1 = sym1.simd_gt(vtm1);
+            let mut u0 = sym0 - (ir0 & vt);
+            let mut u1 = sym1 - (ir1 & vt);
+            if any_nz(e0 & nb_mask) {
+                pull_half_u16_wasm128(
+                    token, mpow, mmask, words, &mut wp, &mut x0, &mut u0, e0, all_ones, lim,
                 );
             }
+            if any_nz(e1 & nb_mask) {
+                pull_half_u16_wasm128(
+                    token, mpow, mmask, words, &mut wp, &mut x1, &mut u1, e1, all_ones, lim,
+                );
+            }
+            r0 = u0 & ir0;
+            r1 = u1 & ir1;
+            w0 = u0 & ir0.not();
+            w1 = u1 & ir1.not();
             store16(token, &mut out_c[px], w0, w1);
             px += 1;
         } else {
@@ -747,7 +827,8 @@ fn decode_row_u16_wasm128(
             r1 += ir1;
             let act0 = ir0.not();
             let act1 = ir1.not();
-            let (e0, e1) = gather_step(px, w0, w1, x0, x1);
+            let (e0, e1) =
+                gather_u16_wasm128(token, row, px, prev_c, cross_c, cmapv, dec, w0, w1, x0, x1);
             let nx0 = ((e0 & m10) + one) * x0.shr_logical_const::<10>()
                 + (e0.shr_logical_const::<10>() & m10);
             let nx1 = ((e1 & m10) + one) * x1.shr_logical_const::<10>()
@@ -756,22 +837,26 @@ fn decode_row_u16_wasm128(
             let xx1 = crate::wasm_relaxed::sel_u32x8_wasm128(token, act1, nx1, x1);
             x0 = refill_wasm128(token, xx0, act0 & xx0.simd_lt(lim), words, &mut wp);
             x1 = refill_wasm128(token, xx1, act1 & xx1.simd_lt(lim), words, &mut wp);
-            if !any_nz(((e0 & act0) | (e1 & act1)) & nb_mask) {
-                let sym0 = e0.shr_logical_const::<20>() & u32x8::splat_t(token, 255);
-                let sym1 = e1.shr_logical_const::<20>() & u32x8::splat_t(token, 255);
-                let rn0 = act0 & sym0.simd_gt(vtm1);
-                let rn1 = act1 & sym1.simd_gt(vtm1);
-                let u0 = sym0 - (rn0 & vt);
-                let u1 = sym1 - (rn1 & vt);
-                r0 = crate::wasm_relaxed::sel_u32x8_wasm128(token, rn0, u0, r0);
-                r1 = crate::wasm_relaxed::sel_u32x8_wasm128(token, rn1, u1, r1);
-                w0 = u0 & act0 & rn0.not();
-                w1 = u1 & act1 & rn1.not();
-            } else {
-                (w0, w1) = wasm128_extra_phase(
-                    token, tok, words, &mut wp, amask, &mut x0, &mut x1, &mut r0, &mut r1, e0, e1,
+            let sym0 = e0.shr_logical_const::<20>() & m255;
+            let sym1 = e1.shr_logical_const::<20>() & m255;
+            let rn0 = act0 & sym0.simd_gt(vtm1);
+            let rn1 = act1 & sym1.simd_gt(vtm1);
+            let mut u0 = sym0 - (rn0 & vt);
+            let mut u1 = sym1 - (rn1 & vt);
+            if any_nz((e0 & act0) & nb_mask) {
+                pull_half_u16_wasm128(
+                    token, mpow, mmask, words, &mut wp, &mut x0, &mut u0, e0, act0, lim,
                 );
             }
+            if any_nz((e1 & act1) & nb_mask) {
+                pull_half_u16_wasm128(
+                    token, mpow, mmask, words, &mut wp, &mut x1, &mut u1, e1, act1, lim,
+                );
+            }
+            r0 = crate::wasm_relaxed::sel_u32x8_wasm128(token, rn0, u0, r0);
+            r1 = crate::wasm_relaxed::sel_u32x8_wasm128(token, rn1, u1, r1);
+            w0 = u0 & act0 & rn0.not();
+            w1 = u1 & act1 & rn1.not();
             store16(token, &mut out_c[px], w0, w1);
             px += 1;
         }
@@ -807,7 +892,8 @@ fn decode_row_u16_wasm128(
         }
         r0 += inw0 & ir0;
         r1 += inw1 & ir1;
-        let (e0, e1) = gather_step(px, w0, w1, x0, x1);
+        let (e0, e1) =
+            gather_u16_wasm128(token, row, px, prev_c, cross_c, cmapv, dec, w0, w1, x0, x1);
         let nx0 = ((e0 & m10) + one) * x0.shr_logical_const::<10>()
             + (e0.shr_logical_const::<10>() & m10);
         let nx1 = ((e1 & m10) + one) * x1.shr_logical_const::<10>()
@@ -816,22 +902,26 @@ fn decode_row_u16_wasm128(
         let xx1 = crate::wasm_relaxed::sel_u32x8_wasm128(token, act1, nx1, x1);
         x0 = refill_wasm128(token, xx0, act0 & xx0.simd_lt(lim), words, &mut wp);
         x1 = refill_wasm128(token, xx1, act1 & xx1.simd_lt(lim), words, &mut wp);
-        if !any_nz(((e0 & act0) | (e1 & act1)) & nb_mask) {
-            let sym0 = e0.shr_logical_const::<20>() & u32x8::splat_t(token, 255);
-            let sym1 = e1.shr_logical_const::<20>() & u32x8::splat_t(token, 255);
-            let rn0 = act0 & sym0.simd_gt(vtm1);
-            let rn1 = act1 & sym1.simd_gt(vtm1);
-            let u0 = sym0 - (rn0 & vt);
-            let u1 = sym1 - (rn1 & vt);
-            r0 = crate::wasm_relaxed::sel_u32x8_wasm128(token, rn0, u0, r0);
-            r1 = crate::wasm_relaxed::sel_u32x8_wasm128(token, rn1, u1, r1);
-            w0 = u0 & act0 & rn0.not();
-            w1 = u1 & act1 & rn1.not();
-        } else {
-            (w0, w1) = wasm128_extra_phase(
-                token, tok, words, &mut wp, amask, &mut x0, &mut x1, &mut r0, &mut r1, e0, e1,
+        let sym0 = e0.shr_logical_const::<20>() & m255;
+        let sym1 = e1.shr_logical_const::<20>() & m255;
+        let rn0 = act0 & sym0.simd_gt(vtm1);
+        let rn1 = act1 & sym1.simd_gt(vtm1);
+        let mut u0 = sym0 - (rn0 & vt);
+        let mut u1 = sym1 - (rn1 & vt);
+        if any_nz((e0 & act0) & nb_mask) {
+            pull_half_u16_wasm128(
+                token, mpow, mmask, words, &mut wp, &mut x0, &mut u0, e0, act0, lim,
             );
         }
+        if any_nz((e1 & act1) & nb_mask) {
+            pull_half_u16_wasm128(
+                token, mpow, mmask, words, &mut wp, &mut x1, &mut u1, e1, act1, lim,
+            );
+        }
+        r0 = crate::wasm_relaxed::sel_u32x8_wasm128(token, rn0, u0, r0);
+        r1 = crate::wasm_relaxed::sel_u32x8_wasm128(token, rn1, u1, r1);
+        w0 = u0 & act0 & rn0.not();
+        w1 = u1 & act1 & rn1.not();
         store16(token, &mut out_c[px], w0, w1);
         px += 1;
     }
@@ -869,6 +959,8 @@ pub(crate) fn decode_row<S: Px>(
         {
             if md.vt > 0
                 && md.ctx_shift == 0
+                && md.m <= 4
+                && md.k == md.kr
                 && let Some(token) = archmage::Wasm128Token::summon()
             {
                 decode_row_u16_wasm128(

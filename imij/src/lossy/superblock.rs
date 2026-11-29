@@ -622,8 +622,11 @@ pub(super) fn recon_stripe<const BOUNDED: bool>(
     };
     let (a, b) = planes.split_at_mut(band);
     let (mut cur, mut nxt): (&mut [f32], &mut [f32]) = (a, b);
+    let track_flat = fused_simd && pb <= 32 && p.layouts == [LossyChannelLayout::default(); 3];
     for px0 in (0..g.bw).step_by(pb) {
         let px1 = (px0 + pb).min(g.bw);
+        let mut flat_cur = 0u32;
+        let mut flat_nxt = 0u32;
         for r in 0..by1 - by0 {
             let aqr = if aq.is_empty() {
                 &[][..]
@@ -672,7 +675,7 @@ pub(super) fn recon_stripe<const BOUNDED: bool>(
                     tm
                 };
                 if fused_simd {
-                    kernel::recon_run(
+                    let (ft, fb) = kernel::recon_run(
                         p.dq,
                         p.bias.as_deref(),
                         t,
@@ -691,6 +694,10 @@ pub(super) fn recon_stripe<const BOUNDED: bool>(
                         small,
                         clear_q,
                     );
+                    if track_flat {
+                        flat_cur |= ft;
+                        flat_nxt |= fb;
+                    }
                 } else {
                     // Unmerged spans through the 8x8 path, merged blocks at their
                     // top row through the merged kernel.
@@ -731,18 +738,137 @@ pub(super) fn recon_stripe<const BOUNDED: bool>(
                 }
                 tm.add(2);
                 let tm = prof::start();
-                let x0 = bx0 * 8;
-                let n = (bx1 * 8).min(g.w) - x0;
-                let rb = n * 3 * bps;
-                let xb = (bx0 - px0) * 8;
-                for y in 0..rows {
-                    let row = &mut out[y0 - by0 * 8 + y][x0 * 3 * bps..][..rb];
-                    let pl = |c: usize| &cur[(c * 8 + y) * ps + xb..];
-                    color_chunk_row(p, kind, wide, xyb16, simd, pl(0), pl(1), pl(2), lin, row, n);
+                let run_mask = if track_flat {
+                    let len = bx1 - bx0;
+                    let bits = if len == 32 {
+                        u32::MAX
+                    } else {
+                        ((1u32 << len) - 1) << (bx0 - px0)
+                    };
+                    // Require at least 4 flat blocks (and filter out isolated
+                    // 1-block flat spots via `m & ((m << 1) | (m >> 1))`) so
+                    // detailed rows pay zero sub-run split overhead while
+                    // smooth/flat superblock spans skip 64x redundant color work.
+                    let m = flat_cur & bits;
+                    let paired = m & ((m << 1) | (m >> 1));
+                    if paired.count_ones() >= 4 { paired } else { 0 }
+                } else {
+                    0
+                };
+                if run_mask == 0 {
+                    let x0 = bx0 * 8;
+                    let n = (bx1 * 8).min(g.w) - x0;
+                    let rb = n * 3 * bps;
+                    let xb = (bx0 - px0) * 8;
+                    for y in 0..rows {
+                        let row = &mut out[y0 - by0 * 8 + y][x0 * 3 * bps..][..rb];
+                        let pl = |c: usize| &cur[(c * 8 + y) * ps + xb..];
+                        color_chunk_row(
+                            p,
+                            kind,
+                            wide,
+                            xyb16,
+                            simd,
+                            pl(0),
+                            pl(1),
+                            pl(2),
+                            lin,
+                            row,
+                            n,
+                        );
+                    }
+                } else {
+                    let bpp = 3 * bps;
+                    let r0 = y0 - by0 * 8;
+                    let mut x = bx0;
+                    while x < bx1 {
+                        let is_flat = (run_mask & (1u32 << (x - px0))) != 0;
+                        let run_start = x;
+                        x += 1;
+                        while x < bx1 && ((run_mask & (1u32 << (x - px0))) != 0) == is_flat {
+                            x += 1;
+                        }
+                        let rx0 = run_start * 8;
+                        let rn = (x * 8).min(g.w) - rx0;
+                        let rrb = rn * bpp;
+                        if is_flat {
+                            let ng = x - run_start;
+                            let mut f0 = [0.0f32; 32];
+                            let mut f1 = [0.0f32; 32];
+                            let mut f2 = [0.0f32; 32];
+                            for i in 0..ng {
+                                let col = (run_start - px0 + i) * 8;
+                                f0[i] = cur[col];
+                                f1[i] = cur[8 * ps + col];
+                                f2[i] = cur[16 * ps + col];
+                            }
+                            let mut flat_px = [0u8; 32 * 12];
+                            color_chunk_row(
+                                p,
+                                kind,
+                                wide,
+                                xyb16,
+                                simd,
+                                &f0,
+                                &f1,
+                                &f2,
+                                lin,
+                                &mut flat_px[..ng * bpp],
+                                ng,
+                            );
+                            let dst0 = &mut out[r0][rx0 * bpp..][..rrb];
+                            if bpp == 3 {
+                                for i in 0..ng {
+                                    let px =
+                                        [flat_px[i * 3], flat_px[i * 3 + 1], flat_px[i * 3 + 2]];
+                                    let cols = (rn - i * 8).min(8);
+                                    for chunk in dst0[i * 24..][..cols * 3].as_chunks_mut::<3>().0 {
+                                        *chunk = px;
+                                    }
+                                }
+                            } else {
+                                for i in 0..ng {
+                                    let px = &flat_px[i * bpp..(i + 1) * bpp];
+                                    let cols = (rn - i * 8).min(8);
+                                    for chunk in
+                                        dst0[i * 8 * bpp..][..cols * bpp].chunks_exact_mut(bpp)
+                                    {
+                                        chunk.copy_from_slice(px);
+                                    }
+                                }
+                            }
+                            for y in 1..rows {
+                                let (pre, post) = out.split_at_mut(r0 + y);
+                                post[0][rx0 * bpp..][..rrb]
+                                    .copy_from_slice(&pre[r0][rx0 * bpp..][..rrb]);
+                            }
+                        } else {
+                            let rxb = (run_start - px0) * 8;
+                            for y in 0..rows {
+                                let row = &mut out[r0 + y][rx0 * bpp..][..rrb];
+                                let pl = |c: usize| &cur[(c * 8 + y) * ps + rxb..];
+                                color_chunk_row(
+                                    p,
+                                    kind,
+                                    wide,
+                                    xyb16,
+                                    simd,
+                                    pl(0),
+                                    pl(1),
+                                    pl(2),
+                                    lin,
+                                    row,
+                                    rn,
+                                );
+                            }
+                        }
+                    }
                 }
                 tm.add(3);
             }
             core::mem::swap(&mut cur, &mut nxt);
+            flat_cur = flat_nxt;
+            flat_nxt = 0;
         }
     }
 }
