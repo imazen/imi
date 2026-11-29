@@ -49,36 +49,44 @@ pub(in crate::lossy) fn dc_values(
         return Ok(());
     }
     let lim = 1 << 22;
-    let mut raw = Vec::new();
-    raw.try_reserve_exact(px.len() / sample.bytes())
-        .map_err(|_| Error::TooLarge)?;
-    match sample {
-        SampleType::U16 => raw.extend(
-            px.as_chunks::<2>()
-                .0
-                .iter()
-                .map(|&c| u16::from_ne_bytes(c) as i32),
-        ),
-        _ => raw.extend(px.as_chunks::<4>().0.iter().map(|&c| i32::from_ne_bytes(c))),
-    }
-    let off = if sample == SampleType::U16 { 32768 } else { 0 };
     let n = if aq { 4 } else { 3 };
-    let blocks = raw.len() / n;
+    let samples = px.len() / sample.bytes();
+    let blocks = samples / n;
     out.try_reserve(blocks.checked_mul(3).ok_or(Error::TooLarge)?)
         .map_err(|_| Error::TooLarge)?;
     if aq {
         scales.try_reserve(blocks).map_err(|_| Error::TooLarge)?;
     }
-    for b in raw.chunks_exact(n) {
-        out.extend(b[..3].iter().map(|&v| (v - off).clamp(-lim, lim)));
+    let push_scale = |code: i32, scales: &mut Vec<f32>| -> Result<(), Error> {
         if exact {
-            scales.push(match b[3] {
+            scales.push(match code {
                 0 => 1.0,
                 1 => 0.0,
                 _ => return Err(Error::Corrupt("exact block code")),
             });
         } else if aq {
-            scales.push(b[3].clamp(0, 255) as f32 * (1.0 / 64.0));
+            scales.push(code.clamp(0, 255) as f32 * (1.0 / 64.0));
+        }
+        Ok(())
+    };
+    if sample == SampleType::U16 {
+        // U16 values minus 32768 are in -32768..=32767, always within [-lim, lim].
+        for b in px.as_chunks::<2>().0.chunks_exact(n) {
+            out.push(u16::from_ne_bytes(b[0]) as i32 - 32768);
+            out.push(u16::from_ne_bytes(b[1]) as i32 - 32768);
+            out.push(u16::from_ne_bytes(b[2]) as i32 - 32768);
+            if aq {
+                push_scale(u16::from_ne_bytes(b[3]) as i32, scales)?;
+            }
+        }
+    } else {
+        for b in px.as_chunks::<4>().0.chunks_exact(n) {
+            out.push(i32::from_ne_bytes(b[0]).clamp(-lim, lim));
+            out.push(i32::from_ne_bytes(b[1]).clamp(-lim, lim));
+            out.push(i32::from_ne_bytes(b[2]).clamp(-lim, lim));
+            if aq {
+                push_scale(i32::from_ne_bytes(b[3]), scales)?;
+            }
         }
     }
     Ok(())
@@ -128,6 +136,28 @@ pub(in crate::lossy) fn split_unpack(
                 }
                 None => false,
             });
+    #[cfg(target_arch = "aarch64")]
+    let done = done
+        || (simd
+            && !crate::v1::force_scalar()
+            && match <archmage::NeonToken as archmage::SimdToken>::summon() {
+                Some(t) => {
+                    (om, os) = split_neon::unpack(t, mag, sgn, nbc, counts, wid, q);
+                    true
+                }
+                None => false,
+            });
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    let done = done
+        || (simd
+            && !crate::v1::force_scalar()
+            && match <archmage::Wasm128Token as archmage::SimdToken>::summon() {
+                Some(t) => {
+                    (om, os) = split_wasm::unpack(t, mag, sgn, nbc, counts, wid, q);
+                    true
+                }
+                None => false,
+            });
     if !done {
         for (bc, qb) in q[..nbc * 64].as_chunks_mut::<64>().0.iter_mut().enumerate() {
             let n = (counts[bc] as usize).min(coef::PK_GROUPS);
@@ -144,7 +174,7 @@ pub(in crate::lossy) fn split_unpack(
 }
 
 /// One block-channel's `n` groups from bit offsets (`om`, `os`); returns
-/// the offsets after it.
+/// the offsets after it. Requires `qb` to start zeroed.
 #[inline(always)]
 pub(crate) fn split_unpack_bc(
     mag: &[u8],
@@ -156,7 +186,15 @@ pub(crate) fn split_unpack_bc(
     mut os: u64,
 ) -> (u64, u64) {
     for gi in 0..n {
-        (om, os) = split_group(mag, sgn, gi, ws[gi] as u32, qb, om, os);
+        let w = ws[gi] as u32;
+        if w == 0 {
+            continue;
+        }
+        if w == 1 {
+            (om, os) = split_tables::split_width1(mag, sgn, gi, qb, om, os);
+            continue;
+        }
+        (om, os) = split_group(mag, sgn, gi, w, qb, om, os);
     }
     (om, os)
 }
@@ -521,11 +559,13 @@ pub(in crate::lossy) fn decode_stripe_raw_inner(
     bytes: &[u8],
     grp: Group,
     simd: bool,
-    q: Vec<i32>,
-    eobs: Vec<u8>,
+    mut q: Vec<i32>,
+    mut eobs: Vec<u8>,
 ) -> Result<(Vec<i32>, Vec<u8>, usize, usize), Error> {
     let unit = local_ans::unit(p, bytes)?;
-    decode_coefficient_unit(
+    let mut wid = Vec::new();
+    let mut hs = huf::Scratch::default();
+    let (wp, len) = decode_coefficient_unit(
         g,
         s,
         &unit,
@@ -536,9 +576,12 @@ pub(in crate::lossy) fn decode_stripe_raw_inner(
         },
         grp,
         simd,
-        q,
-        eobs,
-    )
+        &mut q,
+        &mut eobs,
+        &mut wid,
+        &mut hs,
+    )?;
+    Ok((q, eobs, wp, len))
 }
 
 /// Borrowed probability tables, independent of the surrounding wire grammar.
@@ -548,7 +591,7 @@ pub(in crate::lossy) struct AcModelView<'a> {
     pub(in crate::lossy) huf: Option<&'a (huf::HufTables, huf::Dec, huf::WidRows)>,
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 pub(in crate::lossy) fn decode_coefficient_unit(
     g: &Geom,
     s: usize,
@@ -556,9 +599,11 @@ pub(in crate::lossy) fn decode_coefficient_unit(
     root: AcModelView<'_>,
     grp: Group,
     simd: bool,
-    mut q: Vec<i32>,
-    mut eobs: Vec<u8>,
-) -> Result<(Vec<i32>, Vec<u8>, usize, usize), Error> {
+    q: &mut Vec<i32>,
+    eobs: &mut Vec<u8>,
+    wid: &mut Vec<u8>,
+    hs: &mut huf::Scratch,
+) -> Result<(usize, usize), Error> {
     let (by0, by1) = g.rows(s);
     let nby = by1 - by0;
     let bw = g.bw;
@@ -588,15 +633,16 @@ pub(in crate::lossy) fn decode_coefficient_unit(
         let mag = r.bytes(n)?;
         let sgn = r.bytes(r.remaining())?;
         let nb = nby * bw;
-        let mut wid = Vec::new();
-        resize_fallible(&mut wid, nb * NCH * coef::PK_GROUPS + coef::PK_GROUPS, 0)?;
-        let mut hs = huf::Scratch::default();
-        huf::decode_side(ht, d, rows, sec, nb, &mut eobs, &mut wid, &mut hs)?;
+        let wlen = nb * NCH * coef::PK_GROUPS + coef::PK_GROUPS;
+        if wid.len() < wlen {
+            resize_fallible(wid, wlen, 0)?;
+        }
+        huf::decode_side(ht, d, rows, sec, nb, eobs, wid, hs)?;
         t.add(4);
         let t = prof::start();
-        split_unpack(mag, sgn, nb, &eobs, &wid, &mut q, simd)?;
+        split_unpack(mag, sgn, nb, eobs, wid, q, simd)?;
         t.add(5);
-        return Ok((q, eobs, 0, 0));
+        return Ok((0, 0));
     }
     let tables = chosen_tables;
     let rans = chosen_rans.expect("ANS tables");
@@ -626,17 +672,17 @@ pub(in crate::lossy) fn decode_coefficient_unit(
                 active,
                 ch0,
                 nchu,
-                &mut q,
-                &mut eobs,
+                q,
+                eobs,
                 bk.as_deref(),
             );
-            return Ok((q, eobs, wp, words.len));
+            return Ok((wp, words.len));
         }
         if let Some(t) = archmage::X64V3Token::summon() {
             let wp = entropy_avx2::decode_stripe(
-                t, &words, x, &rans.cmap, &rans.dec, bw, nby, active, ch0, nchu, &mut q, &mut eobs,
+                t, &words, x, &rans.cmap, &rans.dec, bw, nby, active, ch0, nchu, q, eobs,
             );
-            return Ok((q, eobs, wp, words.len));
+            return Ok((wp, words.len));
         }
     }
     #[cfg(target_arch = "aarch64")]
@@ -655,19 +701,19 @@ pub(in crate::lossy) fn decode_coefficient_unit(
                 active,
                 ch0,
                 nchu,
-                &mut q,
-                &mut eobs,
+                q,
+                eobs,
                 bk.as_deref(),
             );
-            return Ok((q, eobs, wp, words.len));
+            return Ok((wp, words.len));
         }
     }
     #[cfg(target_arch = "wasm32")]
     if simd && !crate::v1::force_scalar() {
         let wp = entropy_portable::decode_stripe(
-            &words, x, &rans.cmap, &rans.dec, bw, nby, active, ch0, nchu, &mut q, &mut eobs,
+            &words, x, &rans.cmap, &rans.dec, bw, nby, active, ch0, nchu, q, eobs,
         );
-        return Ok((q, eobs, wp, words.len));
+        return Ok((wp, words.len));
     }
     let _ = simd;
     let mut wp = 0usize;
@@ -792,7 +838,7 @@ pub(in crate::lossy) fn decode_coefficient_unit(
             break;
         }
     }
-    Ok((q, eobs, wp, words.len))
+    Ok((wp, words.len))
 }
 
 /// [`aq_dequant`] without the copy when the block has no multiplier or
@@ -1332,36 +1378,56 @@ pub(in crate::lossy) fn code0_skips(p: &LossyParsed<'_>) -> bool {
     p.skip || p.exact.is_some()
 }
 
-pub(in crate::lossy) fn coded_runs(
+pub(in crate::lossy) struct CodedRuns<'a> {
     skip: bool,
-    aqr: &[f32],
+    aqr: &'a [f32],
     bw: usize,
     cw: usize,
-) -> Vec<(usize, usize)> {
-    let mut v = Vec::new();
-    if !skip {
-        for a in (0..bw).step_by(cw) {
-            v.push((a, (a + cw).min(bw)));
+    bx: usize,
+    leading: bool,
+}
+
+impl Iterator for CodedRuns<'_> {
+    type Item = (usize, usize);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        if !self.skip {
+            if self.bx >= self.bw {
+                return None;
+            }
+            let a = self.bx;
+            let b = (a + self.cw).min(self.bw);
+            self.bx = b;
+            return Some((a, b));
         }
-        return v;
-    }
-    let mut bx = 0;
-    while bx < bw {
-        if aqr[bx] == 0.0 {
-            bx += 1;
-            continue;
+        if self.leading {
+            self.leading = false;
+            return Some((0, 0));
         }
-        let a = bx;
-        while bx < bw && aqr[bx] != 0.0 && bx - a < cw {
-            bx += 1;
+        while self.bx < self.bw && self.aqr[self.bx] == 0.0 {
+            self.bx += 1;
         }
-        v.push((a, bx));
+        if self.bx >= self.bw {
+            return None;
+        }
+        let a = self.bx;
+        while self.bx < self.bw && self.aqr[self.bx] != 0.0 && self.bx - a < self.cw {
+            self.bx += 1;
+        }
+        Some((a, self.bx))
     }
-    if v.is_empty() || v[0].0 > 0 {
-        // Leading kept blocks: an empty run at 0 clears them.
-        v.insert(0, (0, 0));
+}
+
+pub(in crate::lossy) fn coded_runs(skip: bool, aqr: &[f32], bw: usize, cw: usize) -> CodedRuns<'_> {
+    CodedRuns {
+        skip,
+        aqr,
+        bw,
+        cw,
+        bx: 0,
+        leading: skip && (bw == 0 || aqr[0] == 0.0),
     }
-    v
 }
 
 /// End of the kept blocks after a run ending at `b`.
@@ -2608,5 +2674,224 @@ pub(crate) fn decoder_transfer_table_bytes(info: &ImageInfo, color: LossyColor) 
         (transfer::TABLE_N as u128 + 1) * core::mem::size_of::<f32>() as u128
     } else {
         0
+    }
+}
+
+#[cfg(test)]
+mod split_and_runs_tests {
+    use super::*;
+    use alloc::vec;
+
+    fn split_reference(
+        mag: &[u8],
+        sgn: &[u8],
+        nbc: usize,
+        counts: &[u8],
+        wid: &[u8],
+        q: &mut [i32],
+    ) -> (u64, u64) {
+        let (mut om, mut os) = (0u64, 0u64);
+        for (bc, qb) in q[..nbc * 64].as_chunks_mut::<64>().0.iter_mut().enumerate() {
+            let n = (counts[bc] as usize).min(coef::PK_GROUPS);
+            for gi in 0..n {
+                (om, os) = split_group(
+                    mag,
+                    sgn,
+                    gi,
+                    wid[bc * coef::PK_GROUPS + gi] as u32,
+                    qb,
+                    om,
+                    os,
+                );
+            }
+        }
+        (om, os)
+    }
+
+    #[test]
+    fn split_unpack_matches_reference_across_widths_alignments_and_tiers() {
+        let mut rng = 0x5EED_CAFE_1234_5678u64;
+        let mut next = || -> u64 {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+
+        // 1. Exhaustive width-1 patterns for both len=4 (gi<15) and len=3 (gi=15).
+        let nblocks = 128;
+        let nbc = nblocks * NCH;
+        let mut counts = vec![0u8; nbc];
+        let mut wid = vec![0u8; nbc * coef::PK_GROUPS];
+        let mut mag = vec![0u8; 32768];
+        let mut sgn = vec![0u8; 8192];
+        for b in &mut mag {
+            *b = next() as u8;
+        }
+        for b in &mut sgn {
+            *b = next() as u8;
+        }
+
+        // Cover every width 0..=22, every count 0..=17 (clamped to 16), and mixed streams.
+        for bc in 0..nbc {
+            let c = match bc % 20 {
+                0 => 0,
+                1 => 1,
+                2 => 16,
+                3 => 17,
+                k => (k % 16) as u8 + 1,
+            };
+            counts[bc] = c;
+            for gi in 0..coef::PK_GROUPS {
+                let w = match (bc, gi) {
+                    (b, _) if b < 23 => b as u8,
+                    (b, g) if b < 46 => ((b + g) % 23) as u8,
+                    (b, 15) => (b % 13) as u8,
+                    _ => match next() % 10 {
+                        0 | 1 => 0,
+                        2..=5 => 1,
+                        6 | 7 => (2 + next() % 7) as u8,
+                        8 => (9 + next() % 6) as u8,
+                        _ => (15 + next() % 8) as u8,
+                    },
+                };
+                wid[bc * coef::PK_GROUPS + gi] = w;
+            }
+        }
+
+        let mut expected = vec![0i32; nbc * 64];
+        let (exp_om, exp_os) = split_reference(&mag, &sgn, nbc, &counts, &wid, &mut expected);
+        // Exact bit-length buffers verify boundary handling too.
+        let mag_exact = &mag[..(exp_om as usize).div_ceil(8)];
+        let sgn_exact = &sgn[..(exp_os as usize).div_ceil(8)];
+
+        // Scalar fast path (w == 0 / w == 1 + split_group).
+        let mut q_scalar = vec![0i32; nbc * 64];
+        split_unpack(
+            mag_exact,
+            sgn_exact,
+            nblocks,
+            &counts,
+            &wid,
+            &mut q_scalar,
+            false,
+        )
+        .unwrap();
+        assert_eq!(q_scalar, expected, "scalar split_unpack mismatch");
+
+        // Active SIMD dispatch.
+        let mut q_simd = vec![0i32; nbc * 64];
+        split_unpack(
+            mag_exact,
+            sgn_exact,
+            nblocks,
+            &counts,
+            &wid,
+            &mut q_simd,
+            true,
+        )
+        .unwrap();
+        assert_eq!(q_simd, expected, "SIMD split_unpack mismatch");
+
+        // Verify DC slot qb[0] is never overwritten even on gi == 15.
+        for bc in 0..nbc {
+            assert_eq!(q_scalar[bc * 64], 0);
+            assert_eq!(q_simd[bc * 64], 0);
+        }
+
+        // Direct tier verification.
+        #[cfg(target_arch = "x86_64")]
+        if let Some(t) = <archmage::X64V3Token as archmage::SimdToken>::summon() {
+            let mut q_v3 = vec![0i32; nbc * 64];
+            let (om, os) =
+                split_avx2::unpack(t, mag_exact, sgn_exact, nbc, &counts, &wid, &mut q_v3);
+            assert_eq!((om, os), (exp_om, exp_os), "avx2 bit offsets");
+            assert_eq!(q_v3, expected, "avx2 split_unpack mismatch");
+        }
+        #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+        if let Some(t) = <archmage::X64V4xToken as archmage::SimdToken>::summon() {
+            let mut q_v4x = vec![0i32; nbc * 64];
+            let (om, os) =
+                split_avx512::unpack(t, mag_exact, sgn_exact, nbc, &counts, &wid, &mut q_v4x);
+            assert_eq!((om, os), (exp_om, exp_os), "avx512 bit offsets");
+            assert_eq!(q_v4x, expected, "avx512 split_unpack mismatch");
+        }
+        #[cfg(target_arch = "aarch64")]
+        if let Some(t) = <archmage::NeonToken as archmage::SimdToken>::summon() {
+            let mut q_neon = vec![0i32; nbc * 64];
+            let (om, os) =
+                split_neon::unpack(t, mag_exact, sgn_exact, nbc, &counts, &wid, &mut q_neon);
+            assert_eq!((om, os), (exp_om, exp_os), "neon bit offsets");
+            assert_eq!(q_neon, expected, "neon split_unpack mismatch");
+        }
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        if let Some(t) = <archmage::Wasm128Token as archmage::SimdToken>::summon() {
+            let mut q_wasm = vec![0i32; nbc * 64];
+            let (om, os) =
+                split_wasm::unpack(t, mag_exact, sgn_exact, nbc, &counts, &wid, &mut q_wasm);
+            assert_eq!((om, os), (exp_om, exp_os), "wasm128 bit offsets");
+            assert_eq!(q_wasm, expected, "wasm128 split_unpack mismatch");
+        }
+
+        // Overrun checks: truncating either stream by 1 byte must error.
+        if !mag_exact.is_empty() {
+            let mut q_err = vec![0i32; nbc * 64];
+            assert!(
+                split_unpack(
+                    &mag_exact[..mag_exact.len() - 1],
+                    sgn_exact,
+                    nblocks,
+                    &counts,
+                    &wid,
+                    &mut q_err,
+                    true,
+                )
+                .is_err()
+            );
+        }
+        if !sgn_exact.is_empty() {
+            let mut q_err = vec![0i32; nbc * 64];
+            assert!(
+                split_unpack(
+                    mag_exact,
+                    &sgn_exact[..sgn_exact.len() - 1],
+                    nblocks,
+                    &counts,
+                    &wid,
+                    &mut q_err,
+                    true,
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn coded_runs_iterator_matches_reference_cases() {
+        assert_eq!(coded_runs(false, &[], 0, 4).collect::<Vec<_>>(), vec![]);
+        assert_eq!(
+            coded_runs(false, &[], 10, 4).collect::<Vec<_>>(),
+            vec![(0, 4), (4, 8), (8, 10)]
+        );
+        assert_eq!(
+            coded_runs(true, &[], 0, 4).collect::<Vec<_>>(),
+            vec![(0, 0)]
+        );
+        assert_eq!(
+            coded_runs(true, &[0.0, 0.0, 0.0], 3, 4).collect::<Vec<_>>(),
+            vec![(0, 0)]
+        );
+        assert_eq!(
+            coded_runs(true, &[0.0, 1.0, 1.0, 0.0, 1.0], 5, 4).collect::<Vec<_>>(),
+            vec![(0, 0), (1, 3), (4, 5)]
+        );
+        assert_eq!(
+            coded_runs(true, &[1.0, 1.0, 0.0, 1.0], 4, 4).collect::<Vec<_>>(),
+            vec![(0, 2), (3, 4)]
+        );
+        assert_eq!(
+            coded_runs(true, &[1.0; 5], 5, 2).collect::<Vec<_>>(),
+            vec![(0, 2), (2, 4), (4, 5)]
+        );
     }
 }

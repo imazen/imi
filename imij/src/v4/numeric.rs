@@ -264,6 +264,19 @@ impl NumericModel {
         stride: usize,
         session: &DecodeSession<C>,
     ) -> Result<crate::planes::Rect, Error> {
+        let mut scratch = crate::v1::NumericScratch::default();
+        self.decode_group_with_scratch(id, entropy, output, stride, session, &mut scratch)
+    }
+
+    pub(crate) fn decode_group_with_scratch<C: Fn() -> bool + Sync>(
+        &self,
+        id: u64,
+        entropy: &[u8],
+        output: &mut [u8],
+        stride: usize,
+        session: &DecodeSession<C>,
+        scratch: &mut crate::v1::NumericScratch,
+    ) -> Result<crate::planes::Rect, Error> {
         let rect = self.group_rect(id)?;
         let (entropy, expected) = self
             .checks
@@ -271,7 +284,7 @@ impl NumericModel {
             .map_or(Ok((entropy, &[][..])), |checks| {
                 checks.split(super::CheckScope::GroupPixels, entropy)
             })?;
-        self.decode_rectangle(rect, entropy, output, stride, session)?;
+        self.decode_rectangle_with_scratch(rect, entropy, output, stride, session, scratch)?;
         self.verify_group(id, rect, output, stride, expected, session)?;
         Ok(rect)
     }
@@ -287,16 +300,30 @@ impl NumericModel {
         stride: usize,
         session: &DecodeSession<C>,
     ) -> Result<(), Error> {
-        self.decode_rectangle_inner(rect, entropy, output, stride, session, false)
+        let mut scratch = crate::v1::NumericScratch::default();
+        self.decode_rectangle_with_scratch(rect, entropy, output, stride, session, &mut scratch)
     }
 
-    pub(crate) fn decode_reference<C: Fn() -> bool + Sync>(
+    pub(crate) fn decode_rectangle_with_scratch<C: Fn() -> bool + Sync>(
+        &self,
+        rect: crate::planes::Rect,
+        entropy: &[u8],
+        output: &mut [u8],
+        stride: usize,
+        session: &DecodeSession<C>,
+        scratch: &mut crate::v1::NumericScratch,
+    ) -> Result<(), Error> {
+        self.decode_rectangle_inner(rect, entropy, output, stride, session, false, scratch)
+    }
+
+    pub(crate) fn decode_reference_with_scratch<C: Fn() -> bool + Sync>(
         &self,
         id: u64,
         entropy: &[u8],
         output: &mut [u8],
         stride: usize,
         session: &DecodeSession<C>,
+        scratch: &mut crate::v1::NumericScratch,
     ) -> Result<crate::planes::Rect, Error> {
         let rect = self.group_rect(id)?;
         let (entropy, expected) = self
@@ -305,7 +332,7 @@ impl NumericModel {
             .map_or(Ok((entropy, &[][..])), |checks| {
                 checks.split(super::CheckScope::GroupPixels, entropy)
             })?;
-        self.decode_rectangle_inner(rect, entropy, output, stride, session, true)?;
+        self.decode_rectangle_inner(rect, entropy, output, stride, session, true, scratch)?;
         self.verify_group(id, rect, output, stride, expected, session)?;
         Ok(rect)
     }
@@ -348,6 +375,7 @@ impl NumericModel {
         stride: usize,
         session: &DecodeSession<C>,
         inter: bool,
+        numeric_scratch: &mut crate::v1::NumericScratch,
     ) -> Result<(), Error> {
         let p = &self.parsed;
         let group = (rect.x() as usize).checked_div(p.gcols).unwrap_or(0);
@@ -375,39 +403,18 @@ impl NumericModel {
         let (scratch, work) = self.execution_cost(rect)?;
         let _working = session.v4_working(scratch)?;
         session.adapter_work(work - rows as u128)?;
-        let mut row = Vec::new();
-        row.try_reserve_exact(row_bytes)
-            .map_err(|_| Error::TooLarge)?;
-        row.resize(row_bytes, 0);
-        if inter {
-            return crate::v1::rectangle_into_reference(
-                p,
-                &self.output_map,
-                group,
-                rows,
-                entropy,
-                &mut row,
-                output,
-                stride,
-                &|| session.adapter_work(1),
-            );
-        }
-        let mut y = 0;
-        crate::v1::rectangle_rows(
+        crate::v1::rectangle_into_strided_with_scratch(
             p,
             &self.output_map,
             group,
             rows,
             entropy,
-            &mut row,
-            |row| {
-                output[y * stride..y * stride + row_bytes].copy_from_slice(row);
-                y += 1;
-                Ok(())
-            },
+            output,
+            stride,
+            inter,
             &|| session.adapter_work(1),
-        )?;
-        Ok(())
+            numeric_scratch,
+        )
     }
 }
 

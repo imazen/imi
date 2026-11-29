@@ -636,6 +636,21 @@ pub(crate) struct Rows {
 
 impl Rows {
     pub(crate) fn new(lw: usize, gw: usize, n: usize, typical: Vec<bool>) -> Rows {
+        let mut r = Rows {
+            b: [Vec::new(), Vec::new(), Vec::new()],
+            p2: 0,
+            p1: 0,
+            typical: Vec::new(),
+            row: 0,
+            n: 0,
+            plan: Vec::new(),
+            tbl: Vec::new(),
+        };
+        r.reinit(lw, gw, n, typical);
+        r
+    }
+
+    pub(crate) fn reinit(&mut self, lw: usize, gw: usize, n: usize, typical: Vec<bool>) {
         let len = (lw + 5) * NL;
         let src = |col: isize| -> u32 {
             if col < 0 || col as usize >= gw {
@@ -644,27 +659,31 @@ impl Rows {
                 ((col as usize % lw + 2) * NL + col as usize / lw) as u32
             }
         };
-        let mut plan = Vec::with_capacity(4 * NL);
+        self.plan.clear();
+        if self.plan.capacity() < 4 * NL {
+            self.plan.reserve(4 * NL - self.plan.len());
+        }
         for l in 0..NL {
             let lane0 = (l * lw) as isize;
             for k in 0..2 {
-                plan.push(((k * NL + l) as u32, src(lane0 - 2 + k as isize)));
-                plan.push((
+                self.plan
+                    .push(((k * NL + l) as u32, src(lane0 - 2 + k as isize)));
+                self.plan.push((
                     ((lw + 2 + k) * NL + l) as u32,
                     src(lane0 + lw as isize + k as isize),
                 ));
             }
         }
-        Rows {
-            b: [vec![0; len], vec![0; len], vec![0; len]],
-            p2: 0,
-            p1: 0,
-            typical,
-            row: 0,
-            n,
-            plan,
-            tbl: Vec::new(),
+        for row in &mut self.b {
+            row.clear();
+            row.resize(len, 0);
         }
+        self.p2 = 0;
+        self.p1 = 0;
+        self.typical = typical;
+        self.row = 0;
+        self.n = n;
+        self.tbl.clear();
     }
 
     /// Decodes the next row of the unit into `out` through `tbl`.

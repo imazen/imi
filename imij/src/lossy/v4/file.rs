@@ -260,6 +260,7 @@ impl<'a, 's, C: Fn() -> bool + Sync> LossyFile<'a, 's, C> {
         if matches!(pixelsum, crate::pixelsum::Table::Known(..)) {
             session.admission().pixel_checksum(&info)?;
         }
+        let mut scratch = super::LossyAcScratch::default();
         let result = self.visit_checked(|event| {
             let work = match event {
                 crate::v4::decode::ImageEvent::Group(crate::v4::decode::GroupWork::Lossy(work)) => {
@@ -289,7 +290,13 @@ impl<'a, 's, C: Fn() -> bool + Sync> LossyFile<'a, 's, C> {
                     &local,
                 )
             });
-            work.decode_with_reference(&mut output[at..], stride, reference, session)?;
+            work.decode_with_reference_with_scratch(
+                &mut output[at..],
+                stride,
+                reference,
+                session,
+                &mut scratch,
+            )?;
             Ok(())
         })?;
         pixelsum.verify_checked(0, &info, output, stride, || session.adapter_work(64 * 1024))?;

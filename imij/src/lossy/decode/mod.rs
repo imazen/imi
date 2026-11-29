@@ -45,5 +45,9 @@ pub(crate) use recon::{decode_lossy_frame_observed, set_keep_scratch};
 #[cfg(any(all(test, feature = "encode"), feature = "lab"))]
 pub(crate) use recon::{set_dc_split, set_pairs, set_recon_chunk};
 #[allow(unused_imports)]
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 pub(crate) use recon::{split_group, split_unpack_bc};

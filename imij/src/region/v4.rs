@@ -269,6 +269,10 @@ impl<R: ReadAt> Reader<R> {
         // Explicit large tiles remain legal and are fetched individually.
         const MAX_MERGED_TILE_BYTES: u64 = 1 << 20;
         let mut first_tile = 0;
+        let mut scratch = decode::DecodeScratch::default();
+        #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
+        let mut scratch_pool = Vec::new();
+        let mut plan_numeric = crate::v1::NumericScratch::default();
         while first_tile < tiles.len() {
             session.adapter_work(0)?;
             self.file.evict_models();
@@ -329,6 +333,7 @@ impl<R: ReadAt> Reader<R> {
                             progress.as_ref(),
                             Some(crop),
                             workers,
+                            &mut scratch_pool,
                         )?;
                     }
                     return Ok(());
@@ -341,6 +346,7 @@ impl<R: ReadAt> Reader<R> {
                     session,
                     progress.as_ref(),
                     Some(crop),
+                    &mut scratch,
                 )
             };
             for &(_, tile) in &tiles[first_tile..end_tile] {
@@ -363,9 +369,14 @@ impl<R: ReadAt> Reader<R> {
                     let mut exact = crate::lossy::v4::NumericDependency::default();
                     for group in self.file.layout().groups(tile)? {
                         if selected(group.id) {
-                            emit(GroupWork::Lossy(
-                                plan.group(group.id, bytes, session, &mut dc, &mut exact)?,
-                            ))?;
+                            emit(GroupWork::Lossy(plan.group(
+                                group.id,
+                                bytes,
+                                session,
+                                &mut dc,
+                                &mut exact,
+                                &mut plan_numeric,
+                            )?))?;
                         }
                     }
                 }
@@ -380,6 +391,7 @@ impl<R: ReadAt> Reader<R> {
                 progress.as_ref(),
                 Some(crop),
                 workers,
+                &mut scratch_pool,
             )?;
             for &(_, tile) in &tiles[first_tile..end_tile] {
                 let range = self.file.tile_range(tile, session)?;

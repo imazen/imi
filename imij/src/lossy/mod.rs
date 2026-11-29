@@ -129,6 +129,11 @@ mod simd;
 mod split_avx2;
 #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
 mod split_avx512;
+#[cfg(target_arch = "aarch64")]
+mod split_neon;
+mod split_tables;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod split_wasm;
 mod srgb_table;
 mod transfer;
 #[cfg(feature = "encode")]
@@ -1585,7 +1590,11 @@ pub(crate) use decode::{decode_lossy_region, region_unit_bytes};
 #[cfg(any(all(test, feature = "encode"), feature = "lab"))]
 pub(crate) use decode::{set_dc_split, set_pairs, set_recon_chunk};
 #[allow(unused_imports)]
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 pub(crate) use decode::{split_group, split_unpack_bc};
 
 #[cfg(all(test, feature = "encode"))]

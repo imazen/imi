@@ -83,6 +83,13 @@ fn copy_group(
     Ok(())
 }
 
+/// Reusable per-worker scratch shared across V4 lossless and lossy units.
+#[derive(Default)]
+pub(crate) struct DecodeScratch {
+    pub(crate) numeric: crate::v1::NumericScratch,
+    pub(crate) lossy: crate::lossy::v4::LossyAcScratch,
+}
+
 impl GroupWork<'_> {
     pub(crate) fn id(&self) -> u64 {
         match self {
@@ -101,10 +108,15 @@ impl GroupWork<'_> {
         output: &mut [u8],
         stride: usize,
         session: &DecodeSession<C>,
+        scratch: &mut DecodeScratch,
     ) -> Result<(), Error> {
         match self {
-            Self::Numeric(work) => work.decode_into(output, stride, session),
-            Self::Lossy(work) => work.decode_into(output, stride, session),
+            Self::Numeric(work) => {
+                work.decode_into_with_scratch(output, stride, session, &mut scratch.numeric)
+            }
+            Self::Lossy(work) => {
+                work.decode_into_with_scratch(output, stride, session, &mut scratch.lossy)
+            }
         }
         .map(|_| ())
     }
@@ -116,9 +128,12 @@ impl GroupWork<'_> {
         output: &mut [u8],
         stride: usize,
         session: &DecodeSession<C>,
+        scratch: &mut DecodeScratch,
     ) -> Result<(), Error> {
         match self {
-            Self::Numeric(work) => work.decode_reference(output, stride, session).map(|_| ()),
+            Self::Numeric(work) => work
+                .decode_reference_with_scratch(output, stride, session, &mut scratch.numeric)
+                .map(|_| ()),
             Self::Lossy(work) => {
                 let rect = work.rect()?;
                 let mut local = info.clone();
@@ -141,11 +156,12 @@ impl GroupWork<'_> {
                             .ok_or(Error::InvalidInput("V4 reference output extent"))?,
                     );
                 }
-                work.decode_with_reference(
+                work.decode_with_reference_with_scratch(
                     output,
                     stride,
                     Some(crate::ImageRef::packed(&reference, &local)),
                     session,
+                    &mut scratch.lossy,
                 )
                 .map(|_| ())
             }
@@ -363,6 +379,7 @@ pub(crate) fn run_file<C: Fn() -> bool + Sync>(
         pending
             .try_reserve_exact(window)
             .map_err(|_| Error::TooLarge)?;
+        let mut scratch_pool = Vec::new();
         let result = file.visit(|event| {
             let work = match event {
                 ImageEvent::Group(work) => work,
@@ -376,6 +393,7 @@ pub(crate) fn run_file<C: Fn() -> bool + Sync>(
                         progress.as_ref(),
                         None,
                         workers,
+                        &mut scratch_pool,
                     )?;
                     tile.verify(&info, output, stride, session)?;
                     return Ok(());
@@ -392,6 +410,7 @@ pub(crate) fn run_file<C: Fn() -> bool + Sync>(
                     progress.as_ref(),
                     None,
                     workers,
+                    &mut scratch_pool,
                 )?;
             }
             Ok(())
@@ -405,10 +424,13 @@ pub(crate) fn run_file<C: Fn() -> bool + Sync>(
             progress.as_ref(),
             None,
             workers,
+            &mut scratch_pool,
         )?;
+        drop(scratch_pool);
         drop(pending_memory);
         result
     } else {
+        let mut scratch = DecodeScratch::default();
         file.visit(|event| {
             let work = match event {
                 ImageEvent::Group(work) => work,
@@ -425,6 +447,7 @@ pub(crate) fn run_file<C: Fn() -> bool + Sync>(
                 session,
                 progress.as_ref(),
                 None,
+                &mut scratch,
             )
         })?
     };
@@ -432,29 +455,34 @@ pub(crate) fn run_file<C: Fn() -> bool + Sync>(
         not(feature = "std"),
         all(target_family = "wasm", not(feature = "rayon"))
     ))]
-    let result = file.visit(|event| {
-        let work = match event {
-            ImageEvent::Group(work) => work,
-            ImageEvent::Tile(tile) => {
-                tile.verify(&info, output, stride, session)?;
-                return Ok(());
-            }
-        };
-        decode_one(
-            work,
-            output,
-            stride,
-            &info,
-            session,
-            progress.as_ref(),
-            None,
-        )
-    })?;
+    let result = {
+        let mut scratch = DecodeScratch::default();
+        file.visit(|event| {
+            let work = match event {
+                ImageEvent::Group(work) => work,
+                ImageEvent::Tile(tile) => {
+                    tile.verify(&info, output, stride, session)?;
+                    return Ok(());
+                }
+            };
+            decode_one(
+                work,
+                output,
+                stride,
+                &info,
+                session,
+                progress.as_ref(),
+                None,
+                &mut scratch,
+            )
+        })?
+    };
     sum.verify_checked(0, &info, output, stride, || session.adapter_work(64 * 1024))?;
     drop(progress_memory);
     Ok(result)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn decode_one<C: Fn() -> bool + Sync>(
     work: GroupWork<'_>,
     output: &mut [u8],
@@ -463,6 +491,7 @@ pub(crate) fn decode_one<C: Fn() -> bool + Sync>(
     session: &DecodeSession<C>,
     progress: Option<&crate::progress::UnitProgress<'_>>,
     crop: Option<Crop>,
+    scratch: &mut DecodeScratch,
 ) -> Result<(), Error> {
     let rect = work.rect()?;
     let id = crop.map_or_else(
@@ -482,7 +511,7 @@ pub(crate) fn decode_one<C: Fn() -> bool + Sync>(
             let mut pixels = Vec::new();
             pixels.try_reserve_exact(len).map_err(|_| Error::TooLarge)?;
             pixels.resize(len, 0);
-            work.decode(&mut pixels, row, session)?;
+            work.decode(&mut pixels, row, session, scratch)?;
             copy_group(
                 rect,
                 &pixels,
@@ -497,7 +526,7 @@ pub(crate) fn decode_one<C: Fn() -> bool + Sync>(
                 .checked_mul(stride)
                 .and_then(|v| v.checked_add(rect.x() as usize * info.bytes_per_pixel()))
                 .ok_or(Error::TooLarge)?;
-            work.decode(&mut output[at..], stride, session)
+            work.decode(&mut output[at..], stride, session, scratch)
         }
     })();
     if let Some(progress) = progress {
@@ -530,6 +559,7 @@ pub(crate) fn group_window(workers: usize, groups: usize) -> usize {
 }
 
 #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
+#[allow(clippy::too_many_arguments)]
 fn flush_bands<C: Fn() -> bool + Sync>(
     pending: &mut Vec<GroupWork<'_>>,
     mut output: &mut [u8],
@@ -539,6 +569,7 @@ fn flush_bands<C: Fn() -> bool + Sync>(
     progress: Option<&crate::progress::UnitProgress<'_>>,
     crop: Option<Crop>,
     workers: usize,
+    scratch_pool: &mut Vec<DecodeScratch>,
 ) -> Result<bool, Error> {
     let target = crop.map_or(Rect::new(0, 0, info.width, info.height), |c| c.rect);
     let bottom = target.y() + target.height();
@@ -582,14 +613,38 @@ fn flush_bands<C: Fn() -> bool + Sync>(
 
     let cancel = session.v4_cancel();
     let budget = DecodeSession::<C>::v4_work_budget(policy);
-    let results = crate::par::par_map(bands, workers, |_, (work, band)| {
+    let queue = std::sync::Mutex::new(bands.into_iter().enumerate());
+    let failure = std::sync::Mutex::new(None::<(usize, Error)>);
+    let scratches = std::sync::Mutex::new(core::mem::take(scratch_pool));
+    let run = || {
         let worker = DecodeSession::v4_worker(policy, || cancel.is_some_and(|c| c()), &budget);
-        decode_group(&work, band, stride, &worker, progress, crop)
-    });
+        let mut scratch = scratches.lock().unwrap().pop().unwrap_or_default();
+        loop {
+            let Some((index, (work, band))) = queue.lock().unwrap().next() else {
+                break;
+            };
+            let result = decode_group(&work, band, stride, &worker, progress, crop, &mut scratch);
+            if let Err(error) = result {
+                let mut first = failure.lock().unwrap();
+                if first.as_ref().is_none_or(|(earlier, _)| index < *earlier) {
+                    *first = Some((index, error));
+                }
+            }
+        }
+        scratches.lock().unwrap().push(scratch);
+    };
+    if workers == 1 {
+        run();
+    } else {
+        crate::par::scoped_reuse(workers, true, run);
+    }
+    *scratch_pool = scratches.into_inner().unwrap();
     session.v4_charge_workers(&budget)?;
     drop(memory);
-    results.into_iter().collect::<Result<(), _>>()?;
-    Ok(true)
+    failure
+        .into_inner()
+        .unwrap()
+        .map_or(Ok(true), |(_, error)| Err(error))
 }
 
 #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
@@ -600,6 +655,7 @@ fn decode_group<C: Fn() -> bool + Sync>(
     session: &DecodeSession<C>,
     progress: Option<&crate::progress::UnitProgress<'_>>,
     crop: Option<Crop>,
+    scratch: &mut DecodeScratch,
 ) -> Result<(), Error> {
     let id = crop.map_or_else(
         || usize::try_from(work.id()).map_err(|_| Error::TooLarge),
@@ -608,7 +664,7 @@ fn decode_group<C: Fn() -> bool + Sync>(
     if let Some(progress) = progress {
         progress.begin(id)?;
     }
-    let result = work.decode(output, stride, session);
+    let result = work.decode(output, stride, session, scratch);
     if let Some(progress) = progress {
         progress.end(id, &result);
     }
@@ -616,6 +672,7 @@ fn decode_group<C: Fn() -> bool + Sync>(
 }
 
 #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn flush<C: Fn() -> bool + Sync>(
     pending: &mut Vec<GroupWork<'_>>,
     output: &mut [u8],
@@ -625,13 +682,22 @@ pub(crate) fn flush<C: Fn() -> bool + Sync>(
     progress: Option<&crate::progress::UnitProgress<'_>>,
     crop: Option<Crop>,
     workers: usize,
+    scratch_pool: &mut Vec<DecodeScratch>,
 ) -> Result<(), Error> {
     if pending.is_empty() {
         return Ok(());
     }
     let workers = workers.min(pending.len());
     if flush_bands(
-        pending, output, stride, info, session, progress, crop, workers,
+        pending,
+        output,
+        stride,
+        info,
+        session,
+        progress,
+        crop,
+        workers,
+        scratch_pool,
     )? {
         return Ok(());
     }
@@ -652,9 +718,11 @@ pub(crate) fn flush<C: Fn() -> bool + Sync>(
     let queue = std::sync::Mutex::new(pending.drain(..).enumerate());
     let output = std::sync::Mutex::new(output);
     let failure = std::sync::Mutex::new(None::<(usize, Error)>);
+    let scratches = std::sync::Mutex::new(core::mem::take(scratch_pool));
     let run = || {
         let worker = DecodeSession::v4_worker(policy, || cancel.is_some_and(|c| c()), &budget);
         let mut pixels = Vec::new();
+        let mut decode_scratch = scratches.lock().unwrap().pop().unwrap_or_default();
         loop {
             let Some((index, work)) = queue.lock().unwrap().next() else {
                 break;
@@ -668,7 +736,15 @@ pub(crate) fn flush<C: Fn() -> bool + Sync>(
                         .map_err(|_| Error::TooLarge)?;
                 }
                 let group = &mut pixels[..len];
-                decode_group(&work, group, row, &worker, progress, crop)?;
+                decode_group(
+                    &work,
+                    group,
+                    row,
+                    &worker,
+                    progress,
+                    crop,
+                    &mut decode_scratch,
+                )?;
                 copy_group(
                     rect,
                     group,
@@ -686,12 +762,14 @@ pub(crate) fn flush<C: Fn() -> bool + Sync>(
                 }
             }
         }
+        scratches.lock().unwrap().push(decode_scratch);
     };
     if workers == 1 {
         run();
     } else {
         crate::par::scoped_reuse(workers, true, run);
     }
+    *scratch_pool = scratches.into_inner().unwrap();
     session.v4_charge_workers(&budget)?;
     failure
         .into_inner()

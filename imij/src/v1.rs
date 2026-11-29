@@ -3865,14 +3865,16 @@ pub(crate) fn write_output_row<S: crate::px::Px>(
         if !force_scalar()
             && let Some(t) = archmage::X64V3Token::summon()
         {
+            let refs: [&[u16]; MAX_SLOTS] =
+                core::array::from_fn(|s| cur16.get(s).map_or(&[][..], |row| row.as_slice()));
+            let cs = &refs[..cur16.len()];
             if let Some((kinds, sign)) = &om.simd8 {
-                let cs: Vec<&[u16]> = cur16.iter().map(|v| v.as_slice()).collect();
                 #[cfg(feature = "avx512")]
                 if !force_avx2()
                     && let Some(t4) = archmage::X64V4xToken::summon()
                     && crate::recon::out_v4x::write_row8(
                         t4,
-                        &cs,
+                        cs,
                         &om.slot_of,
                         kinds,
                         om.luts16(),
@@ -3888,7 +3890,7 @@ pub(crate) fn write_output_row<S: crate::px::Px>(
                 if om.tables16.is_some() {
                     crate::recon::out_avx2::write_row8::<true>(
                         t,
-                        &cs,
+                        cs,
                         &om.slot_of,
                         kinds,
                         om.luts16(),
@@ -3900,7 +3902,7 @@ pub(crate) fn write_output_row<S: crate::px::Px>(
                 } else {
                     crate::recon::out_avx2::write_row8::<false>(
                         t,
-                        &cs,
+                        cs,
                         &om.slot_of,
                         kinds,
                         &NO_TABLES16,
@@ -3913,14 +3915,13 @@ pub(crate) fn write_output_row<S: crate::px::Px>(
                 return;
             }
             if let Some((kinds, ord)) = &om.simd16 {
-                let cs: Vec<&[u16]> = cur16.iter().map(|v| v.as_slice()).collect();
                 #[cfg(feature = "avx512")]
                 if let Some(t16) = om.tables16.as_deref()
                     && !force_avx2()
                     && let Some(t4) = archmage::X64V4xToken::summon()
                     && crate::recon::out_v4x::write_row16(
                         t4,
-                        &cs,
+                        cs,
                         &om.slot_of,
                         kinds,
                         &t16.l16,
@@ -3937,7 +3938,7 @@ pub(crate) fn write_output_row<S: crate::px::Px>(
                 if om.tables16.is_some() {
                     crate::recon::out_avx2::write_row16::<true>(
                         t,
-                        &cs,
+                        cs,
                         &om.slot_of,
                         kinds,
                         om.luts16(),
@@ -3949,7 +3950,7 @@ pub(crate) fn write_output_row<S: crate::px::Px>(
                 } else {
                     crate::recon::out_avx2::write_row16::<false>(
                         t,
-                        &cs,
+                        cs,
                         &om.slot_of,
                         kinds,
                         &NO_TABLES16,
@@ -3970,14 +3971,24 @@ pub(crate) fn write_output_row<S: crate::px::Px>(
             && lw < (1 << 28)
             && let Some(t) = archmage::Wasm128Token::summon()
         {
-            let c16: Option<Vec<&[u16]>> =
-                S::rows16(cur).map(|r| r.iter().map(|v| v.as_slice()).collect());
-            let c32: Option<Vec<&[u32]>> =
-                S::rows32(cur).map(|r| r.iter().map(|v| v.as_slice()).collect());
+            let mut r16 = [&[][..]; MAX_SLOTS];
+            let c16 = S::rows16(cur).map(|r| {
+                for (d, v) in r16.iter_mut().zip(r.iter()) {
+                    *d = v.as_slice();
+                }
+                &r16[..r.len()]
+            });
+            let mut r32 = [&[][..]; MAX_SLOTS];
+            let c32 = S::rows32(cur).map(|r| {
+                for (d, v) in r32.iter_mut().zip(r.iter()) {
+                    *d = v.as_slice();
+                }
+                &r32[..r.len()]
+            });
             crate::wide::out_wasm128::write_row32(
                 t,
-                c16.as_deref(),
-                c32.as_deref(),
+                c16,
+                c32,
                 &om.slot_of,
                 kinds,
                 &om.luts,
@@ -4037,14 +4048,24 @@ pub(crate) fn write_output_row<S: crate::px::Px>(
             && lw < (1 << 28)
             && let Some(t) = archmage::X64V3Token::summon()
         {
-            let c16: Option<Vec<&[u16]>> =
-                S::rows16(cur).map(|r| r.iter().map(|v| v.as_slice()).collect());
-            let c32: Option<Vec<&[u32]>> =
-                S::rows32(cur).map(|r| r.iter().map(|v| v.as_slice()).collect());
+            let mut r16 = [&[][..]; MAX_SLOTS];
+            let c16 = S::rows16(cur).map(|r| {
+                for (d, v) in r16.iter_mut().zip(r.iter()) {
+                    *d = v.as_slice();
+                }
+                &r16[..r.len()]
+            });
+            let mut r32 = [&[][..]; MAX_SLOTS];
+            let c32 = S::rows32(cur).map(|r| {
+                for (d, v) in r32.iter_mut().zip(r.iter()) {
+                    *d = v.as_slice();
+                }
+                &r32[..r.len()]
+            });
             crate::wide::out_avx2::write_row32(
                 t,
-                c16.as_deref(),
-                c32.as_deref(),
+                c16,
+                c32,
                 &om.slot_of,
                 kinds,
                 &om.luts,
@@ -4063,14 +4084,24 @@ pub(crate) fn write_output_row<S: crate::px::Px>(
             && lw < (1 << 28)
             && let Some(t) = archmage::NeonToken::summon()
         {
-            let c16: Option<Vec<&[u16]>> =
-                S::rows16(cur).map(|r| r.iter().map(|v| v.as_slice()).collect());
-            let c32: Option<Vec<&[u32]>> =
-                S::rows32(cur).map(|r| r.iter().map(|v| v.as_slice()).collect());
+            let mut r16 = [&[][..]; MAX_SLOTS];
+            let c16 = S::rows16(cur).map(|r| {
+                for (d, v) in r16.iter_mut().zip(r.iter()) {
+                    *d = v.as_slice();
+                }
+                &r16[..r.len()]
+            });
+            let mut r32 = [&[][..]; MAX_SLOTS];
+            let c32 = S::rows32(cur).map(|r| {
+                for (d, v) in r32.iter_mut().zip(r.iter()) {
+                    *d = v.as_slice();
+                }
+                &r32[..r.len()]
+            });
             crate::wide::out_neon::write_row32(
                 t,
-                c16.as_deref(),
-                c32.as_deref(),
+                c16,
+                c32,
                 &om.slot_of,
                 kinds,
                 &om.luts,
@@ -4088,11 +4119,13 @@ pub(crate) fn write_output_row<S: crate::px::Px>(
         if !force_scalar()
             && let Some(t) = archmage::NeonToken::summon()
         {
-            let cs: Vec<&[u16]> = cur16.iter().map(|v| v.as_slice()).collect();
+            let refs: [&[u16]; MAX_SLOTS] =
+                core::array::from_fn(|s| cur16.get(s).map_or(&[][..], |row| row.as_slice()));
+            let cs = &refs[..cur16.len()];
             if let Some((kinds, sign)) = &om.simd8 {
                 crate::recon::out_neon::write_row8(
                     t,
-                    &cs,
+                    cs,
                     &om.slot_of,
                     kinds,
                     om.luts16(),
@@ -4106,7 +4139,7 @@ pub(crate) fn write_output_row<S: crate::px::Px>(
             if let Some((kinds, ord)) = &om.simd16 {
                 crate::recon::out_neon::write_row16(
                     t,
-                    &cs,
+                    cs,
                     &om.slot_of,
                     kinds,
                     om.luts16(),
@@ -4876,13 +4909,47 @@ fn recon_row_inter_simd<S: crate::px::Px>(
 }
 
 /// Resumable decoder state for one stripe: decodes one output row per call.
+#[cfg(feature = "v3")]
 pub(crate) struct StripeState<'a, S: crate::px::Px> {
     core: StripeCore<S>,
     words: Vec<Words<'a>>,
 }
 
+/// Reusable lossless stripe scratch shared across independent V4 units.
+#[derive(Default)]
+pub(crate) enum NumericScratch {
+    #[default]
+    Empty,
+    U16(StripeCore<u16>),
+    #[cfg(any(feature = "extended", feature = "encode"))]
+    U32(StripeCore<u32>),
+}
+
+impl NumericScratch {
+    fn core16(&mut self) -> &mut StripeCore<u16> {
+        if !matches!(self, Self::U16(_)) {
+            *self = Self::U16(StripeCore::empty());
+        }
+        match self {
+            Self::U16(c) => c,
+            _ => unreachable!(),
+        }
+    }
+
+    #[cfg(any(feature = "extended", feature = "encode"))]
+    fn core32(&mut self) -> &mut StripeCore<u32> {
+        if !matches!(self, Self::U32(_)) {
+            *self = Self::U32(StripeCore::empty());
+        }
+        match self {
+            Self::U32(c) => c,
+            _ => unreachable!(),
+        }
+    }
+}
+
 /// Resumable arithmetic and row buffers, independent of compressed storage.
-struct StripeCore<S: crate::px::Px> {
+pub(crate) struct StripeCore<S: crate::px::Px> {
     rows: usize,
     row: usize,
     /// Lane width of the unit (its column group).
@@ -5136,10 +5203,32 @@ pub(crate) fn expand<S: crate::px::Px>(
     }
 }
 
+fn ensure_step_rows<S: crate::px::Px>(
+    buf: &mut Vec<Vec<S>>,
+    ns: usize,
+    step_row: usize,
+    zero: bool,
+) {
+    buf.truncate(ns);
+    while buf.len() < ns {
+        buf.push(Vec::new());
+    }
+    for row in buf.iter_mut() {
+        if zero {
+            row.clear();
+            row.resize(step_row, S::default());
+        } else if row.len() < step_row {
+            row.resize(step_row, S::default());
+        } else {
+            row.truncate(step_row);
+        }
+    }
+}
+
+#[cfg(feature = "v3")]
 impl<'a, S: crate::px::Px> StripeState<'a, S> {
     /// State of unit `u` (stripe `u / ngroups`, column group `u % ngroups`)
     /// from its record bytes.
-    #[cfg(feature = "v3")]
     pub(crate) fn new_with(p: &Parsed<'_>, u: usize, bytes: &'a [u8]) -> Result<Self, Error> {
         let ng = p.ngroups();
         let (y0, y1, gi) = p.unit_rectangles.as_ref().map_or_else(
@@ -5152,31 +5241,59 @@ impl<'a, S: crate::px::Px> StripeState<'a, S> {
         Self::from_shape(p, gi, y1 - y0, bytes)
     }
 
-    /// Geometry supplied by a checked coverage description, without a
-    /// positional unit array or uniform-height ordinal calculation.
-    pub(crate) fn new_span(
-        p: &Parsed<'_>,
-        gi: usize,
-        rows: usize,
-        bytes: &'a [u8],
-    ) -> Result<Self, Error> {
-        if gi >= p.ngroups() || rows == 0 || rows > p.hs || rows > p.info.height as usize {
-            return Err(Error::Corrupt("numeric span geometry"));
-        }
-        Self::from_shape(p, gi, rows, bytes)
-    }
-
     fn from_shape(p: &Parsed<'_>, gi: usize, rows: usize, bytes: &'a [u8]) -> Result<Self, Error> {
-        Self::from_shape_inter(p, gi, rows, bytes, p.inter)
+        let mut core = StripeCore::empty();
+        let (words, ns) = core.reinit_span_inter(p, gi, rows, bytes, p.inter)?;
+        Ok(Self {
+            core,
+            words: words.into_iter().take(ns).collect(),
+        })
     }
 
-    fn from_shape_inter(
+    pub(crate) fn next_row(
+        &mut self,
+        p: &Parsed<'_>,
+        om: &OutMap,
+        out: &mut [u8],
+    ) -> Result<(), Error> {
+        self.core.next_row(&self.words, p, om, out)
+    }
+}
+
+impl<S: crate::px::Px> StripeCore<S> {
+    fn empty() -> Self {
+        Self {
+            rows: 0,
+            row: 0,
+            lw: 0,
+            decor: 0,
+            preds: Vec::new(),
+            widths: [0; NL],
+            states: Vec::new(),
+            res_prev: Vec::new(),
+            res_cur: Vec::new(),
+            val_prev: Vec::new(),
+            val_cur: Vec::new(),
+            res_next0: Vec::new(),
+            ahead0: false,
+            pal: None,
+            refs: None,
+            bl: None,
+            tp: None,
+            adapt_pix: None,
+        }
+    }
+
+    /// Reinitialize this scratch state for one unit span, reusing inner row
+    /// buffers across units without retaining references into `bytes`.
+    fn reinit_span_inter<'a>(
+        &mut self,
         p: &Parsed<'_>,
         gi: usize,
         rows: usize,
         bytes: &'a [u8],
         inter: bool,
-    ) -> Result<Self, Error> {
+    ) -> Result<([Words<'a>; MAX_SLOTS], usize), Error> {
         let (_, w, lw) = p.group(gi);
         let ns = p.layout.slot_channel.len();
         let widths = lane_widths(w, lw);
@@ -5184,6 +5301,11 @@ impl<'a, S: crate::px::Px> StripeState<'a, S> {
         let decor = crate::trace::tfd!("color decorrelation", r, r.u8()?, |v: &u8| {
             crate::trace::describe::decor(*v)
         });
+        let prev_pal = self.pal.take();
+        let prev_refs = self.refs.take();
+        let prev_bl = self.bl.take();
+        let prev_tp = self.tp.take();
+        self.adapt_pix = None;
         let mut pal = None;
         let mut adapt_pix = None;
         let bl_pal = decor == crate::bilevel::PAL;
@@ -5198,11 +5320,16 @@ impl<'a, S: crate::px::Px> StripeState<'a, S> {
             }
             #[cfg(all(feature = "lab", feature = "std"))]
             let pal_at = r.mark();
-            // The entries as one row of n pixels (a single lane), written
-            // through the regular output writer.
-            let mut lut = vec![vec![S::default(); n * NL]; ns];
+            let mut ps = prev_pal.unwrap_or(PalState {
+                entries: Vec::new(),
+                n: 0,
+                tbl: Vec::new(),
+                bpp: p.bpp(),
+                scratch: Vec::new(),
+            });
+            ensure_step_rows(&mut ps.entries, ns, n * NL, true);
             for i in 0..n {
-                for (sl, l) in lut.iter_mut().enumerate() {
+                for (sl, l) in ps.entries.iter_mut().enumerate() {
                     let bits = p.layout.slot_bits[sl];
                     let v = if bits <= 8 {
                         r.u8()? as u32
@@ -5226,13 +5353,13 @@ impl<'a, S: crate::px::Px> StripeState<'a, S> {
                     r.mark(),
                 );
             }
-            pal = Some(PalState {
-                entries: lut,
-                n,
-                tbl: Vec::new(),
-                bpp: p.bpp(),
-                scratch: vec![0u8; w],
-            });
+            ps.n = n;
+            ps.tbl.clear();
+            ps.bpp = p.bpp();
+            if decor == PAL_STRIPE {
+                ps.scratch.resize(w, 0);
+            }
+            pal = Some(ps);
         } else if decor == crate::template::SHARED {
             let t = p.template.as_ref().ok_or(Error::Corrupt(
                 "template palette stripe without template tables",
@@ -5241,23 +5368,23 @@ impl<'a, S: crate::px::Px> StripeState<'a, S> {
                 "shared template palette stripe without shared entries",
             ))?;
             let n = sh[0].len();
-            let entries = sh
-                .iter()
-                .map(|v| {
-                    let mut l = vec![S::default(); n * NL];
-                    for (i, &e) in v.iter().enumerate() {
-                        l[i * NL] = S::put(e);
-                    }
-                    l
-                })
-                .collect();
-            pal = Some(PalState {
-                entries,
-                n,
+            let mut ps = prev_pal.unwrap_or(PalState {
+                entries: Vec::new(),
+                n: 0,
                 tbl: Vec::new(),
                 bpp: p.bpp(),
                 scratch: Vec::new(),
             });
+            ensure_step_rows(&mut ps.entries, sh.len(), n * NL, true);
+            for (l, v) in ps.entries.iter_mut().zip(sh.iter()) {
+                for (i, &e) in v.iter().enumerate() {
+                    l[i * NL] = S::put(e);
+                }
+            }
+            ps.n = n;
+            ps.tbl.clear();
+            ps.bpp = p.bpp();
+            pal = Some(ps);
         } else if decor == crate::adapt_color::DECOR_ADAPT_PIX {
             if !p.adaptive_color_allowed {
                 return Err(Error::Corrupt(
@@ -5286,6 +5413,7 @@ impl<'a, S: crate::px::Px> StripeState<'a, S> {
         {
             return Err(Error::Corrupt("bad decorrelation mode"));
         }
+        let mut words = [Words::EMPTY; MAX_SLOTS];
         if tp {
             if p.template.is_none() {
                 return Err(Error::Corrupt(
@@ -5319,33 +5447,32 @@ impl<'a, S: crate::px::Px> StripeState<'a, S> {
                 crate::trace::exit_addr(crate::trace::Mark::Addr(a + body.len()));
             }
             let (wd, x) = Words::from_bytes(rest, active_lanes(&widths))?;
-            return Ok(Self {
-                words: vec![wd],
-                core: StripeCore {
-                    rows,
-                    row: 0,
-                    lw,
-                    decor,
-                    preds: Vec::new(),
-                    widths,
-                    states: vec![LaneState {
-                        x,
-                        run: [0; NL],
-                        wp: 0,
-                    }],
-                    res_prev: Vec::new(),
-                    res_cur: Vec::new(),
-                    val_prev: Vec::new(),
-                    val_cur: Vec::new(),
-                    res_next0: Vec::new(),
-                    ahead0: false,
-                    pal,
-                    refs: None,
-                    bl: None,
-                    tp: Some(crate::template::Rows::new(lw, w, n, typical)),
-                    adapt_pix: None,
-                },
+            words[0] = wd;
+            self.rows = rows;
+            self.row = 0;
+            self.lw = lw;
+            self.decor = decor;
+            self.preds.clear();
+            self.widths = widths;
+            self.states.clear();
+            self.states.push(LaneState {
+                x,
+                run: [0; NL],
+                wp: 0,
             });
+            self.ahead0 = false;
+            self.pal = pal;
+            self.refs = None;
+            self.bl = None;
+            self.tp = Some(match prev_tp {
+                Some(mut rows_buf) => {
+                    rows_buf.reinit(lw, w, n, typical);
+                    rows_buf
+                }
+                None => crate::template::Rows::new(lw, w, n, typical),
+            });
+            self.adapt_pix = None;
+            return Ok((words, 1));
         }
         if decor == crate::bilevel::STRIPE || bl_pal {
             if p.bilevel.is_none() || (!bl_pal && p.layout.slot_bits[..] != [1]) {
@@ -5371,45 +5498,45 @@ impl<'a, S: crate::px::Px> StripeState<'a, S> {
                 crate::trace::exit_addr(crate::trace::Mark::Addr(a + body.len()));
             }
             let (wd, x) = Words::from_bytes(body, active_lanes(&widths))?;
-            return Ok(Self {
-                words: vec![wd],
-                core: StripeCore {
-                    rows,
-                    row: 0,
-                    lw,
-                    decor,
-                    preds: Vec::new(),
-                    widths,
-                    states: vec![LaneState {
-                        x,
-                        run: [0; NL],
-                        wp: 0,
-                    }],
-                    res_prev: Vec::new(),
-                    res_cur: Vec::new(),
-                    val_prev: Vec::new(),
-                    val_cur: Vec::new(),
-                    res_next0: Vec::new(),
-                    ahead0: false,
-                    pal,
-                    refs: None,
-                    bl: Some(crate::bilevel::Rows::new(lw, w)),
-                    tp: None,
-                    adapt_pix: None,
-                },
+            words[0] = wd;
+            self.rows = rows;
+            self.row = 0;
+            self.lw = lw;
+            self.decor = decor;
+            self.preds.clear();
+            self.widths = widths;
+            self.states.clear();
+            self.states.push(LaneState {
+                x,
+                run: [0; NL],
+                wp: 0,
             });
+            self.ahead0 = false;
+            self.pal = pal;
+            self.refs = None;
+            self.bl = Some(match prev_bl {
+                Some(mut rows_buf) => {
+                    rows_buf.reinit(lw, w);
+                    rows_buf
+                }
+                None => crate::bilevel::Rows::new(lw, w),
+            });
+            self.tp = None;
+            self.adapt_pix = None;
+            return Ok((words, 1));
         }
         // A palette stripe codes one channel (the indices).
         let ns = if pal.is_some() { 1 } else { ns };
+        debug_assert!(ns <= MAX_SLOTS);
         let pb = crate::trace::tfd!(
             "row predictors",
             r,
             r.bytes(rows.div_ceil(2))?,
             |b: &&[u8]| { crate::trace::describe::predictors(b, rows) }
         );
-        let preds: Vec<u8> = (0..rows)
-            .map(|i| (pb[i / 2] >> (4 * (i % 2))) & 15)
-            .collect();
+        self.preds.clear();
+        self.preds
+            .extend((0..rows).map(|i| (pb[i / 2] >> (4 * (i % 2))) & 15));
         // Inter predictors read the previous frame as coded values of at
         // most 32 bits; 64-bit samples, near-lossless images, and adaptive
         // color stripes never use them (SPEC 4, 2.4.1, 2.6).
@@ -5423,32 +5550,39 @@ impl<'a, S: crate::px::Px> StripeState<'a, S> {
         } else {
             predict::NUM_PREDICTORS
         };
-        let first_ok = preds[0] == predict::P_W || (inter && preds[0] == predict::P_REF);
-        if preds.iter().any(|&q| q >= npred) || !first_ok {
+        let first_ok = self.preds[0] == predict::P_W || (inter && self.preds[0] == predict::P_REF);
+        if self.preds.iter().any(|&q| q >= npred) || !first_ok {
             return Err(Error::Corrupt("bad predictor"));
         }
-        let refs = (pal.is_none() && preds.iter().any(|&q| q >= predict::P_REF)).then(|| {
-            let need = (0..rows)
-                .map(|r| {
-                    // Predictors 8 and 9 read the reference row above
-                    // (8 at each lane's first column).
-                    preds[r] >= predict::P_REF
-                        || preds.get(r + 1).is_some_and(|&q| q >= predict::P_REF_W)
-                })
-                .collect();
-            RefRows {
-                cur: vec![vec![S::default(); lw * NL]; ns],
-                prev: vec![vec![S::default(); lw * NL]; ns],
-                need,
-            }
+        let step_row = lw * NL;
+        let need_zero = widths[NL - 1] as usize != lw;
+        let refs = (pal.is_none() && self.preds.iter().any(|&q| q >= predict::P_REF)).then(|| {
+            let mut rf = prev_refs.unwrap_or(RefRows {
+                cur: Vec::new(),
+                prev: Vec::new(),
+                need: Vec::new(),
+            });
+            ensure_step_rows(&mut rf.cur, ns, step_row, need_zero);
+            ensure_step_rows(&mut rf.prev, ns, step_row, need_zero);
+            rf.need.clear();
+            rf.need.extend((0..rows).map(|r| {
+                // Predictors 8 and 9 read the reference row above
+                // (8 at each lane's first column).
+                self.preds[r] >= predict::P_REF
+                    || self
+                        .preds
+                        .get(r + 1)
+                        .is_some_and(|&q| q >= predict::P_REF_W)
+            }));
+            rf
         });
-        let mut lens = Vec::with_capacity(ns);
-        for _ in 0..ns {
-            lens.push(crate::trace::tf!("slot stream length", r, r.var_usize()?));
+        let mut lens = [0usize; MAX_SLOTS];
+        for len in lens.iter_mut().take(ns) {
+            *len = crate::trace::tf!("slot stream length", r, r.var_usize()?);
         }
-        let mut words = Vec::with_capacity(ns);
-        let mut states = Vec::with_capacity(ns);
-        for (slot, &len) in lens.iter().enumerate() {
+        self.states.clear();
+        let active = active_lanes(&widths);
+        for (slot, &len) in lens.iter().take(ns).enumerate() {
             let b = r.bytes(len)?;
             #[cfg(all(feature = "lab", feature = "std"))]
             crate::trace::lane_stream(
@@ -5462,52 +5596,40 @@ impl<'a, S: crate::px::Px> StripeState<'a, S> {
                     )
                 },
                 b,
-                active_lanes(&widths),
+                active,
             );
-            #[cfg(not(all(feature = "lab", feature = "std")))]
-            let _ = slot;
-            let (wd, x) = Words::from_bytes(b, active_lanes(&widths))?;
-            words.push(wd);
-            states.push(LaneState {
+            let (wd, x) = Words::from_bytes(b, active)?;
+            words[slot] = wd;
+            self.states.push(LaneState {
                 x,
                 run: [0; NL],
                 wp: 0,
             });
         }
-        let step_row = lw * NL;
-        let buf = || -> Vec<Vec<S>> { vec![vec![S::default(); step_row]; ns] };
-        Ok(Self {
-            words,
-            core: StripeCore {
-                rows,
-                row: 0,
-                lw,
-                decor,
-                preds,
-                widths,
-                states,
-                res_prev: buf(),
-                res_cur: buf(),
-                val_prev: buf(),
-                val_cur: buf(),
-                res_next0: vec![S::default(); step_row],
-                ahead0: false,
-                pal,
-                refs,
-                bl: None,
-                tp: None,
-                adapt_pix,
-            },
-        })
-    }
-
-    pub(crate) fn next_row(
-        &mut self,
-        p: &Parsed<'_>,
-        om: &OutMap,
-        out: &mut [u8],
-    ) -> Result<(), Error> {
-        self.core.next_row(&self.words, p, om, out)
+        ensure_step_rows(&mut self.res_prev, ns, step_row, need_zero);
+        ensure_step_rows(&mut self.res_cur, ns, step_row, need_zero);
+        ensure_step_rows(&mut self.val_prev, ns, step_row, need_zero);
+        ensure_step_rows(&mut self.val_cur, ns, step_row, need_zero);
+        if need_zero {
+            self.res_next0.clear();
+            self.res_next0.resize(step_row, S::default());
+        } else if self.res_next0.len() < step_row {
+            self.res_next0.resize(step_row, S::default());
+        } else {
+            self.res_next0.truncate(step_row);
+        }
+        self.rows = rows;
+        self.row = 0;
+        self.lw = lw;
+        self.decor = decor;
+        self.widths = widths;
+        self.ahead0 = false;
+        self.pal = pal;
+        self.refs = refs;
+        self.bl = None;
+        self.tp = None;
+        self.adapt_pix = adapt_pix;
+        Ok((words, ns))
     }
 }
 
@@ -6116,38 +6238,40 @@ pub(crate) fn unit_rows(
     decode_unit_rows(p, om, u, bytes, &mut sink, check)
 }
 
-/// Reconstruct a frame rectangle from its caller-owned previous pixels.
-/// Reference rows are captured before the corresponding destination changes.
+/// Decode an explicitly shaped numeric rectangle directly into strided output
+/// rows, reusing `scratch` across independent units. When `inter` is true,
+/// each output row already holds the previous frame's pixels and is read
+/// before being overwritten.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn rectangle_into_reference(
+pub(crate) fn rectangle_into_strided_with_scratch(
     p: &Parsed<'_>,
     om: &OutMap,
     group: usize,
     rows: usize,
     bytes: &[u8],
-    row: &mut [u8],
     output: &mut [u8],
     stride: usize,
+    inter: bool,
     check: &impl Fn() -> Result<(), Error>,
+    scratch: &mut NumericScratch,
 ) -> Result<(), Error> {
     if group >= p.ngroups() || rows == 0 || rows > p.hs || rows > p.info.height as usize {
         return Err(Error::Corrupt("numeric rectangle geometry"));
     }
     let width = p.group(group).1;
-    let n = width.checked_mul(p.bpp()).ok_or(Error::TooLarge)?;
+    let row_bytes = width.checked_mul(p.bpp()).ok_or(Error::TooLarge)?;
     let extent = (rows - 1)
         .checked_mul(stride)
-        .and_then(|v| v.checked_add(n))
+        .and_then(|v| v.checked_add(row_bytes))
         .ok_or(Error::TooLarge)?;
-    if row.len() < n || stride < n || output.len() < extent {
-        return Err(Error::InvalidInput("numeric reference row extent"));
+    if stride < row_bytes || output.len() < extent {
+        return Err(Error::InvalidInput("numeric rectangle row extent"));
     }
     if p.quick {
         let mut state = crate::quick::State::new_rectangle(p, width, rows, bytes)?;
         for y in 0..rows {
             check()?;
-            state.next(bytes, &mut row[..n])?;
-            output[y * stride..y * stride + n].copy_from_slice(&row[..n]);
+            state.next(bytes, &mut output[y * stride..][..row_bytes])?;
         }
         return Ok(());
     }
@@ -6157,86 +6281,51 @@ pub(crate) fn rectangle_into_reference(
         om: &OutMap,
         group: usize,
         rows: usize,
+        row_bytes: usize,
         bytes: &[u8],
-        row: &mut [u8],
         output: &mut [u8],
         stride: usize,
+        inter: bool,
         check: &impl Fn() -> Result<(), Error>,
+        core: &mut StripeCore<S>,
     ) -> Result<(), Error> {
-        let n = p
-            .group(group)
-            .1
-            .checked_mul(p.bpp())
-            .ok_or(Error::TooLarge)?;
-        let mut state = StripeState::<S>::from_shape_inter(p, group, rows, bytes, true)?;
+        let (words, ns) = core.reinit_span_inter(p, group, rows, bytes, inter || p.inter)?;
+        let words = &words[..ns];
         for y in 0..rows {
             check()?;
-            row[..n].copy_from_slice(&output[y * stride..y * stride + n]);
-            state.next_row(p, om, &mut row[..n])?;
-            output[y * stride..y * stride + n].copy_from_slice(&row[..n]);
+            core.next_row(words, p, om, &mut output[y * stride..][..row_bytes])?;
         }
         Ok(())
     }
     #[cfg(any(feature = "extended", feature = "encode"))]
     if !p.narrow() {
-        return go::<u32>(p, om, group, rows, bytes, row, output, stride, check);
+        return go::<u32>(
+            p,
+            om,
+            group,
+            rows,
+            row_bytes,
+            bytes,
+            output,
+            stride,
+            inter,
+            check,
+            scratch.core32(),
+        );
     }
-    go::<u16>(p, om, group, rows, bytes, row, output, stride, check)
-}
-
-/// Decode an explicitly shaped numeric rectangle. The caller validates its
-/// origin/coverage; every row uses the ordinary independent-unit arithmetic.
-pub(crate) fn rectangle_rows(
-    p: &Parsed<'_>,
-    om: &OutMap,
-    group: usize,
-    rows: usize,
-    bytes: &[u8],
-    row: &mut [u8],
-    mut each: impl FnMut(&[u8]) -> Result<(), Error>,
-    check: &impl Fn() -> Result<(), Error>,
-) -> Result<(), Error> {
-    if group >= p.ngroups() || rows == 0 || rows > p.hs || rows > p.info.height as usize {
-        return Err(Error::Corrupt("numeric rectangle geometry"));
-    }
-    let width = p.group(group).1;
-    let row_bytes = width.checked_mul(p.bpp()).ok_or(Error::TooLarge)?;
-    if row.len() < row_bytes {
-        return Err(Error::InvalidInput("numeric rectangle row extent"));
-    }
-    let row = &mut row[..row_bytes];
-    if p.quick {
-        let mut state = crate::quick::State::new_rectangle(p, width, rows, bytes)?;
-        for _ in 0..rows {
-            check()?;
-            state.next(bytes, row)?;
-            each(row)?;
-        }
-        return Ok(());
-    }
-    fn go<S: crate::px::Px>(
-        p: &Parsed<'_>,
-        om: &OutMap,
-        group: usize,
-        rows: usize,
-        bytes: &[u8],
-        row: &mut [u8],
-        mut each: impl FnMut(&[u8]) -> Result<(), Error>,
-        check: &impl Fn() -> Result<(), Error>,
-    ) -> Result<(), Error> {
-        let mut state = StripeState::<S>::new_span(p, group, rows, bytes)?;
-        for _ in 0..rows {
-            check()?;
-            state.next_row(p, om, row)?;
-            each(row)?;
-        }
-        Ok(())
-    }
-    #[cfg(any(feature = "extended", feature = "encode"))]
-    if !p.narrow() {
-        return go::<u32>(p, om, group, rows, bytes, row, each, check);
-    }
-    go::<u16>(p, om, group, rows, bytes, row, each, check)
+    go::<u16>(
+        p,
+        om,
+        group,
+        rows,
+        row_bytes,
+        bytes,
+        output,
+        stride,
+        inter,
+        check,
+        scratch.core16(),
+    )
 }
 
 /// Decodes unit `u` (stripe, column group) into `rows`, its row slices.

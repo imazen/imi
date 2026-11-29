@@ -1,8 +1,8 @@
 //! Independent V4 unit work. Tables are immutable; inputs/output are caller-owned.
 
 use alloc::{borrow::Cow, sync::Arc, vec::Vec};
-use bytemuck::allocation::try_zeroed_vec;
 
+use super::super::decode::recon::resize_fallible;
 use super::super::*;
 use super::LossySetup;
 use super::models::{LossyModels, Model};
@@ -194,11 +194,22 @@ fn view(input: ImageRef<'_>, expected: &ImageInfo, width: u32, height: u32) -> R
     Ok(())
 }
 
-fn reserved<T: Clone>(count: usize, value: T) -> Result<Vec<T>, Error> {
-    let mut out = Vec::new();
-    out.try_reserve_exact(count).map_err(|_| Error::TooLarge)?;
-    out.resize(count, value);
-    Ok(out)
+/// Reusable temporary buffers shared across independent V4 AC units.
+/// Invariant when `q_dirty` is false: `q` is all zero.
+#[derive(Default)]
+pub(crate) struct LossyAcScratch {
+    q: Vec<i32>,
+    q_dirty: bool,
+    eobs: Vec<u8>,
+    dc: Vec<i32>,
+    scales: Vec<f32>,
+    planes: Vec<f32>,
+    linear: Vec<f32>,
+    roles: Vec<u8>,
+    small_split: Vec<u8>,
+    staged: Vec<u8>,
+    wid: Vec<u8>,
+    huf: huf::Scratch,
 }
 
 impl LossyUnit<'_> {
@@ -373,6 +384,18 @@ impl LossyUnit<'_> {
         stride: usize,
         session: &DecodeSession<C>,
     ) -> Result<(), Error> {
+        let mut scratch = crate::v1::NumericScratch::default();
+        self.decode_numeric_into_with_scratch(rect, output, stride, session, &mut scratch)
+    }
+
+    pub(crate) fn decode_numeric_into_with_scratch<C: Fn() -> bool + Sync>(
+        &self,
+        rect: Rect,
+        output: &mut [u8],
+        stride: usize,
+        session: &DecodeSession<C>,
+        scratch: &mut crate::v1::NumericScratch,
+    ) -> Result<(), Error> {
         let Model::Numeric(model) = &self.model else {
             return Err(Error::InvalidInput("AC unit is not numeric"));
         };
@@ -408,7 +431,7 @@ impl LossyUnit<'_> {
         if rect != expected {
             return Err(Error::Corrupt("V4 numeric coverage rectangle"));
         }
-        model.decode_rectangle(rect, &self.entropy, output, stride, session)
+        model.decode_rectangle_with_scratch(rect, &self.entropy, output, stride, session, scratch)
     }
 
     /// Reconstruct one AC group using already decoded numeric dependencies.
@@ -420,8 +443,20 @@ impl LossyUnit<'_> {
         stride: usize,
         session: &DecodeSession<C>,
     ) -> Result<Rect, Error> {
+        let mut scratch = LossyAcScratch::default();
+        self.decode_into_with_scratch(input, output, stride, session, &mut scratch)
+    }
+
+    pub(crate) fn decode_into_with_scratch<C: Fn() -> bool + Sync>(
+        &self,
+        input: LossyGroupInputs<'_>,
+        output: &mut [u8],
+        stride: usize,
+        session: &DecodeSession<C>,
+        scratch: &mut LossyAcScratch,
+    ) -> Result<Rect, Error> {
         let (entropy, expected) = self.ac_entropy()?;
-        let rect = self.decode_ac(input, output, stride, session, entropy)?;
+        let rect = self.decode_ac(input, output, stride, session, entropy, scratch)?;
         if let Some(checks) = &self.setup.checks {
             let mut info = self.setup.info.clone();
             info.width = rect.width();
@@ -458,6 +493,7 @@ impl LossyUnit<'_> {
         stride: usize,
         session: &DecodeSession<C>,
         entropy: &[u8],
+        ac: &mut LossyAcScratch,
     ) -> Result<Rect, Error> {
         let Model::Ac(model) = &self.model else {
             return Err(Error::InvalidInput("numeric unit is not AC"));
@@ -505,24 +541,41 @@ impl LossyUnit<'_> {
         let _working = session.v4_working(scratch - map_bytes)?;
         session.adapter_work(work - self.settings_work() - map_work)?;
         let g = Geom::new(rect.width(), rect.height(), bh as u32);
-        let q = try_zeroed_vec(coefficients.checked_add(64).ok_or(Error::TooLarge)?)
+        let q_len = coefficients.checked_add(64).ok_or(Error::TooLarge)?;
+        if ac.q_dirty {
+            ac.q.fill(0);
+            ac.q_dirty = false;
+        }
+        if ac.q.len() < q_len {
+            resize_fallible(&mut ac.q, q_len, 0)?;
+        } else {
+            ac.q.truncate(q_len);
+        }
+        let eobs_len = blocks
+            .checked_mul(NCH)
+            .and_then(|n| n.checked_add(1))
+            .ok_or(Error::TooLarge)?;
+        ac.eobs.clear();
+        ac.eobs.try_reserve(eobs_len).map_err(|_| Error::TooLarge)?;
+        ac.q_dirty = true;
+        model.decode_quantized(
+            &g,
+            self.compact,
+            entropy,
+            &mut ac.q,
+            &mut ac.eobs,
+            &mut ac.wid,
+            &mut ac.huf,
+        )?;
+        // Inactive SIMD lanes may write into the 64 spare slots; clear them so
+        // `clear_q` leaves the full coefficient buffer all zero for the next unit.
+        ac.q[coefficients..].fill(0);
+        ac.dc.clear();
+        ac.scales.clear();
+        ac.dc
+            .try_reserve(blocks.checked_mul(3).ok_or(Error::TooLarge)?)
             .map_err(|_| Error::TooLarge)?;
-        let mut eobs = Vec::new();
-        eobs.try_reserve_exact(
-            blocks
-                .checked_mul(NCH)
-                .and_then(|n| n.checked_add(1))
-                .ok_or(Error::TooLarge)?,
-        )
-        .map_err(|_| Error::TooLarge)?;
-        let (mut q, eobs) = model.decode_quantized(&g, self.compact, entropy, q, eobs)?;
-        let mut dc = Vec::new();
-        let mut scales = Vec::new();
-        dc.try_reserve_exact(blocks.checked_mul(3).ok_or(Error::TooLarge)?)
-            .map_err(|_| Error::TooLarge)?;
-        scales
-            .try_reserve_exact(blocks)
-            .map_err(|_| Error::TooLarge)?;
+        ac.scales.try_reserve(blocks).map_err(|_| Error::TooLarge)?;
         let dc_row = bw * dc_info.channels.count() * dc_info.sample.bytes();
         for y in 0..bh {
             session.adapter_work(0)?;
@@ -531,13 +584,13 @@ impl LossyUnit<'_> {
                 p.control != 0,
                 p.control == 2,
                 &input.dc.pixels[y * input.dc.stride..][..dc_row],
-                &mut dc,
-                &mut scales,
+                &mut ac.dc,
+                &mut ac.scales,
             )?;
         }
         let skips = matches!(p.control, 2..=4);
         let exact_count = if p.control == 2 {
-            scales.iter().filter(|&&a| a == 0.0).count()
+            ac.scales.iter().filter(|&&a| a == 0.0).count()
         } else {
             0
         };
@@ -554,12 +607,86 @@ impl LossyUnit<'_> {
             );
             view(exact, &exact_info, exact_info.width, exact_info.height)?;
         }
-        if matches!(p.control, 3 | 4) && scales.contains(&0.0) && input.reference.is_none() {
+        if matches!(p.control, 3 | 4) && ac.scales.contains(&0.0) && input.reference.is_none() {
             return Err(Error::Corrupt("V4 kept pixels require a reference"));
         }
-        fill_dc(&mut q, &dc, bh, bw);
-        let mut planes = reserved(2 * NCH * 8 * 32, 0f32)?;
-        let mut linear = reserved(16 * 3, 0f32)?;
+        fill_dc(&mut ac.q, &ac.dc, bh, bw);
+        let min_planes = 2 * NCH * 8 * 32;
+        if ac.planes.len() < min_planes {
+            resize_fallible(&mut ac.planes, min_planes, 0f32)?;
+        }
+        let min_linear = 16 * 3;
+        if ac.linear.len() < min_linear {
+            resize_fallible(&mut ac.linear, min_linear, 0f32)?;
+        }
+        let kind = InputKind::of(&p.info).unwrap();
+        let settings =
+            p.settings
+                .prepare_unit(&self.settings, (bh as u32, bw as u32), p.declared, session)?;
+        let mut has_merge = false;
+        let mut has_small = false;
+        let mut has_subblock = false;
+        ac.roles.clear();
+        ac.small_split.clear();
+        let mut borrowed_small: &[u8] = &[];
+        if let Some((partitions, flags)) = settings.joint_maps() {
+            has_merge = expand_partitions(partitions, bh, bw, skips, &ac.scales, &mut ac.roles)?;
+            if flags.iter().any(|&f| f != 0) {
+                has_small = true;
+                borrowed_small = flags;
+            }
+        } else if let Some(partitions) = settings.range_partitions() {
+            has_merge = expand_partitions(partitions, bh, bw, skips, &ac.scales, &mut ac.roles)?;
+        } else if !settings.inherits_default() {
+            settings.visit(|cy, cx, state| {
+                let (x, y) = (cx as usize * 2, cy as usize * 2);
+                let (cw, ch) = (2.min(bw - x), 2.min(bh - y));
+                let part = state.partition();
+                let plans = state.plane_plans();
+                let codes = state.ac_codes();
+                if ac.scales.is_empty() && codes.iter().any(|&v| v != 0) {
+                    resize_fallible(&mut ac.scales, blocks, 1.0)?;
+                }
+                if part != 0 && !has_merge {
+                    has_merge = true;
+                    resize_fallible(&mut ac.roles, blocks, 0u8)?;
+                }
+                for yy in 0..ch {
+                    for xx in 0..cw {
+                        let j = yy * 2 + xx;
+                        let at = (y + yy) * bw + x + xx;
+                        let bypass = skips && ac.scales.get(at).copied() == Some(0.0);
+                        let code = codes[j];
+                        if code != 0 && !bypass {
+                            ac.scales[at] = f32::from(code) / 64.0;
+                        }
+                        if part != 0 {
+                            let role = superblock::PARTITIONS[part as usize][j];
+                            if role != 0 && bypass {
+                                return Err(Error::Corrupt("V4 merge with bypassed parent"));
+                            }
+                            ac.roles[at] = role;
+                        }
+                        for color in 0..NCH {
+                            let plan = plans[j * 3 + color];
+                            if plan == 1 {
+                                if !has_small {
+                                    has_small = true;
+                                    resize_fallible(&mut ac.small_split, blocks, 0u8)?;
+                                }
+                                ac.small_split[at] |= 1 << color;
+                            } else if plan >= 2 {
+                                has_subblock = true;
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        if has_merge {
+            superblock::validate(&ac.roles, &ac.scales, bw, skips)?;
+        }
         let render = Reconstruction {
             info: &p.info,
             color: p.color,
@@ -572,80 +699,9 @@ impl LossyUnit<'_> {
             layout_steps: &EMPTY_LAYOUT_STEPS,
             xfer16: &p.parameters.xfer16,
             code0_skips: skips,
-            clear_q: false,
+            clear_q: !has_subblock,
             mode: p.coder,
         };
-        let kind = InputKind::of(&p.info).unwrap();
-        let settings =
-            p.settings
-                .prepare_unit(&self.settings, (bh as u32, bw as u32), p.declared, session)?;
-        let mut has_merge = false;
-        let mut has_small = false;
-        let mut has_subblock = false;
-        let mut roles = Vec::new();
-        let mut small_split = Vec::new();
-        let mut borrowed_small: &[u8] = &[];
-        if let Some((partitions, flags)) = settings.joint_maps() {
-            has_merge = expand_partitions(partitions, bh, bw, skips, &scales, &mut roles)?;
-            if flags.iter().any(|&f| f != 0) {
-                has_small = true;
-                borrowed_small = flags;
-            }
-        } else if let Some(partitions) = settings.range_partitions() {
-            has_merge = expand_partitions(partitions, bh, bw, skips, &scales, &mut roles)?;
-        } else if !settings.inherits_default() {
-            settings.visit(|cy, cx, state| {
-                let (x, y) = (cx as usize * 2, cy as usize * 2);
-                let (cw, ch) = (2.min(bw - x), 2.min(bh - y));
-                let part = state.partition();
-                let plans = state.plane_plans();
-                let codes = state.ac_codes();
-                if scales.is_empty() && codes.iter().any(|&v| v != 0) {
-                    scales
-                        .try_reserve_exact(blocks)
-                        .map_err(|_| Error::TooLarge)?;
-                    scales.resize(blocks, 1.0);
-                }
-                if part != 0 && !has_merge {
-                    has_merge = true;
-                    roles = reserved(blocks, 0u8)?;
-                }
-                for yy in 0..ch {
-                    for xx in 0..cw {
-                        let j = yy * 2 + xx;
-                        let at = (y + yy) * bw + x + xx;
-                        let bypass = skips && scales.get(at).copied() == Some(0.0);
-                        let code = codes[j];
-                        if code != 0 && !bypass {
-                            scales[at] = f32::from(code) / 64.0;
-                        }
-                        if part != 0 {
-                            let role = superblock::PARTITIONS[part as usize][j];
-                            if role != 0 && bypass {
-                                return Err(Error::Corrupt("V4 merge with bypassed parent"));
-                            }
-                            roles[at] = role;
-                        }
-                        for color in 0..NCH {
-                            let plan = plans[j * 3 + color];
-                            if plan == 1 {
-                                if !has_small {
-                                    has_small = true;
-                                    small_split = reserved(blocks, 0u8)?;
-                                }
-                                small_split[at] |= 1 << color;
-                            } else if plan >= 2 {
-                                has_subblock = true;
-                            }
-                        }
-                    }
-                }
-                Ok(())
-            })?;
-        }
-        if has_merge {
-            superblock::validate(&roles, &scales, bw, skips)?;
-        }
         let merged_tables = if has_merge {
             Some(
                 p.parameters
@@ -659,7 +715,7 @@ impl LossyUnit<'_> {
         let small = if has_small {
             simd::Small {
                 split: if borrowed_small.is_empty() {
-                    &small_split
+                    &ac.small_split
                 } else {
                     borrowed_small
                 },
@@ -676,14 +732,19 @@ impl LossyUnit<'_> {
         let rgb_row = width * 3 * bps;
         // Direct RGB reconstruction writes every pixel and needs no staging copy
         // for ordinary 8x8, superblock merges, and 4x4 small transforms.
-        let mut staged = if !has_subblock && !skips && p.info.channels == Channels::Rgb {
-            None
+        let use_staged = has_subblock || skips || p.info.channels != Channels::Rgb;
+        if use_staged {
+            if has_subblock {
+                ac.staged.clear();
+                resize_fallible(&mut ac.staged, rgb_bytes, 0)?;
+            } else if ac.staged.len() < rgb_bytes {
+                resize_fallible(&mut ac.staged, rgb_bytes, 0)?;
+            }
+        }
+        let (rgb, rgb_stride) = if use_staged {
+            (&mut ac.staged[..rgb_bytes], rgb_row)
         } else {
-            Some(try_zeroed_vec(rgb_bytes).map_err(|_| Error::TooLarge)?)
-        };
-        let (rgb, rgb_stride) = match &mut staged {
-            Some(rgb) => (rgb.as_mut_slice(), rgb_row),
-            None => (&mut *output, stride),
+            (&mut *output, stride)
         };
         if !has_subblock {
             let mut rows = Vec::new();
@@ -700,14 +761,14 @@ impl LossyUnit<'_> {
                     tables,
                     &g,
                     0,
-                    &scales,
-                    &roles,
+                    &ac.scales,
+                    &ac.roles,
                     &mut rows,
                     true,
-                    &mut q,
-                    &eobs,
-                    &mut planes,
-                    &mut linear,
+                    &mut ac.q,
+                    &ac.eobs,
+                    &mut ac.planes,
+                    &mut ac.linear,
                     small,
                 );
             } else {
@@ -715,28 +776,30 @@ impl LossyUnit<'_> {
                     &render,
                     &g,
                     0,
-                    &scales,
+                    &ac.scales,
                     layout::ModeMap::Constant(0),
                     &mut rows,
                     true,
-                    &mut q,
-                    &eobs,
-                    &mut planes,
-                    &mut linear,
+                    &mut ac.q,
+                    &ac.eobs,
+                    &mut ac.planes,
+                    &mut ac.linear,
                     small,
                 );
             }
+            debug_assert!(ac.q.iter().all(|&v| v == 0));
+            ac.q_dirty = false;
         } else {
             session.adapter_work(self.settings_work() / 2)?;
             decode_ac_subblocks(
                 p,
                 &render,
                 &settings,
-                &q,
-                &eobs,
-                &scales,
-                &mut planes,
-                &mut linear,
+                &ac.q,
+                &ac.eobs,
+                &ac.scales,
+                &mut ac.planes[..min_planes],
+                &mut ac.linear[..min_linear],
                 rgb,
                 rgb_stride,
                 (width, height, bw, bh, bps),
@@ -744,14 +807,15 @@ impl LossyUnit<'_> {
                 kind,
             )?;
         }
-        let Some(mut rgb) = staged else {
+        if !use_staged {
             session.adapter_work(0)?;
             return Ok(rect);
-        };
+        }
+        let rgb = &mut ac.staged[..rgb_bytes];
         let mut exact_at = 0usize;
         for by in 0..bh {
             for bx in 0..bw {
-                if !skips || scales[by * bw + bx] != 0.0 {
+                if !skips || ac.scales[by * bw + bx] != 0.0 {
                     continue;
                 }
                 let (source, sx, sy) = if p.control == 2 {
@@ -803,7 +867,8 @@ fn expand_partitions(
         return Ok(false);
     }
     let blocks = bh.checked_mul(bw).ok_or(Error::TooLarge)?;
-    *roles = reserved(blocks, 0u8)?;
+    roles.clear();
+    resize_fallible(roles, blocks, 0u8)?;
     let cols = bw.div_ceil(2);
     for (i, &part) in partitions.iter().enumerate() {
         if part == 0 {

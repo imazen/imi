@@ -86,6 +86,7 @@ pub(crate) fn decode_frame(
         if !inter {
             super::decode::run_file(image, output, stride, &session, None, threads)?;
         } else {
+            let mut scratch = super::decode::DecodeScratch::default();
             image.visit(|event| {
                 let work = match event {
                     super::decode::ImageEvent::Group(work) => work,
@@ -99,7 +100,7 @@ pub(crate) fn decode_frame(
                     .checked_mul(stride)
                     .and_then(|n| n.checked_add(rect.x() as usize * info.bytes_per_pixel()))
                     .ok_or(Error::TooLarge)?;
-                work.decode_reference(&info, &mut output[at..], stride, &session)
+                work.decode_reference(&info, &mut output[at..], stride, &session, &mut scratch)
             })?;
         }
         // The frame driver handles whole-canvas checksums after compositing;

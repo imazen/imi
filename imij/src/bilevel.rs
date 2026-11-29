@@ -13,6 +13,7 @@
 //! newest bit, so the lookup for step `x + 1` needs only what is known when
 //! step `x` starts.
 
+#[cfg(any(feature = "encode", test))]
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -104,13 +105,25 @@ pub(crate) struct Rows {
 
 impl Rows {
     pub(crate) fn new(lw: usize, gw: usize) -> Rows {
-        let n = (lw + 3) * NL;
-        Rows {
-            b: [vec![0; n], vec![0; n], vec![0; n]],
+        let mut r = Rows {
+            b: [Vec::new(), Vec::new(), Vec::new()],
             cur: 0,
-            gw,
+            gw: 0,
             tbl: Vec::new(),
+        };
+        r.reinit(lw, gw);
+        r
+    }
+
+    pub(crate) fn reinit(&mut self, lw: usize, gw: usize) {
+        let n = (lw + 3) * NL;
+        for row in &mut self.b {
+            row.clear();
+            row.resize(n, 0);
         }
+        self.cur = 0;
+        self.gw = gw;
+        self.tbl.clear();
     }
 
     /// Decodes the next row of the unit into `out` through `tbl`.
