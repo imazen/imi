@@ -238,7 +238,7 @@ fn forged_float_precision_and_unknown_custom_transfer_are_rejected() {
         let mut file = b"IMIJ\r\n\x87\n".to_vec();
         file.extend_from_slice(&[
             8,
-            2,
+            if cfg!(feature = "v3") { 2 } else { 4 },
             0x8a,
             0x01,
             sample as u8,

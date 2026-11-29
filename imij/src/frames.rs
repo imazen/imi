@@ -421,13 +421,28 @@ fn encode_image_checked(
     pulse.check().map_err(|_| Error::Cancelled)?;
     // Frame 0 becomes the outer file and later frames nest in it: neither
     // carries a checksum of its own ([`FrameEncoder::finish`] appends one).
-    match coding {
-        Lowered::Quick(c) => crate::quick::encode_frame(px, stride, info, meta, c, pulse),
-        Lowered::Lossless(c) => {
-            crate::v1::encode_frame_with_progress(px, stride, info, meta, c, None, pulse)
+    #[cfg(feature = "v3")]
+    {
+        match coding {
+            Lowered::Quick(c) => crate::quick::encode_frame(px, stride, info, meta, c, pulse),
+            Lowered::Lossless(c) => {
+                crate::v1::encode_frame_with_progress(px, stride, info, meta, c, None, pulse)
+            }
+            Lowered::Lossy(c) => crate::lossy::encode_lossy_frame_with_progress(
+                px, stride, info, meta, c, None, pulse,
+            ),
         }
-        Lowered::Lossy(c) => {
-            crate::lossy::encode_lossy_frame_with_progress(px, stride, info, meta, c, None, pulse)
+    }
+    #[cfg(not(feature = "v3"))]
+    {
+        match coding {
+            Lowered::Quick(c) => crate::quick::encode_v4_frame(px, stride, info, meta, c, pulse),
+            Lowered::Lossless(c) => {
+                crate::v1::encode_v4_frame_with_progress(px, stride, info, meta, c, None, pulse)
+            }
+            Lowered::Lossy(c) => crate::lossy::encode_lossy_v4_frame_with_progress(
+                px, stride, info, meta, c, None, pulse,
+            ),
         }
     }
 }
@@ -754,6 +769,7 @@ impl FrameEncoder {
 
     /// Finish with the retained V3 collection grammar. Use this for compatibility
     /// fixtures and consumers that explicitly require V3; [`Self::finish`] emits V4.
+    #[cfg(feature = "v3")]
     pub fn finish_legacy(self) -> Result<Vec<u8>, Error> {
         self.finish_native_checked(&how_far::NoPulse)
     }
@@ -786,6 +802,7 @@ impl FrameEncoder {
             stop,
         )
     }
+    #[cfg(feature = "v3")]
     pub(crate) fn finish_native_checked(mut self, stop: &dyn Stop) -> Result<Vec<u8>, Error> {
         stop.check().map_err(|_| Error::Cancelled)?;
         self.prev_src = Vec::new();
@@ -941,26 +958,55 @@ fn encode_inter(
 ) -> Result<Vec<u8>, Error> {
     pulse.check().map_err(|_| Error::Cancelled)?;
     let none = Metadata::default();
-    match coding {
-        Lowered::Quick(c) => crate::quick::encode_frame(cur, cur_stride, info, &none, c, pulse),
-        Lowered::Lossless(c) => crate::v1::encode_frame_with_progress(
-            cur,
-            cur_stride,
-            info,
-            &none,
-            c,
-            Some((refr, refr_stride)),
-            pulse,
-        ),
-        Lowered::Lossy(c) => crate::lossy::encode_lossy_frame_with_progress(
-            cur,
-            cur_stride,
-            info,
-            &none,
-            c,
-            Some((refr, refr_stride)),
-            pulse,
-        ),
+    #[cfg(feature = "v3")]
+    {
+        match coding {
+            Lowered::Quick(c) => crate::quick::encode_frame(cur, cur_stride, info, &none, c, pulse),
+            Lowered::Lossless(c) => crate::v1::encode_frame_with_progress(
+                cur,
+                cur_stride,
+                info,
+                &none,
+                c,
+                Some((refr, refr_stride)),
+                pulse,
+            ),
+            Lowered::Lossy(c) => crate::lossy::encode_lossy_frame_with_progress(
+                cur,
+                cur_stride,
+                info,
+                &none,
+                c,
+                Some((refr, refr_stride)),
+                pulse,
+            ),
+        }
+    }
+    #[cfg(not(feature = "v3"))]
+    {
+        match coding {
+            Lowered::Quick(c) => {
+                crate::quick::encode_v4_frame(cur, cur_stride, info, &none, c, pulse)
+            }
+            Lowered::Lossless(c) => crate::v1::encode_v4_frame_with_progress(
+                cur,
+                cur_stride,
+                info,
+                &none,
+                c,
+                Some((refr, refr_stride)),
+                pulse,
+            ),
+            Lowered::Lossy(c) => crate::lossy::encode_lossy_v4_frame_with_progress(
+                cur,
+                cur_stride,
+                info,
+                &none,
+                c,
+                Some((refr, refr_stride)),
+                pulse,
+            ),
+        }
     }
 }
 
@@ -1006,7 +1052,10 @@ pub(crate) fn frame_control(payload: &[u8], version: u8) -> Result<FrameControl<
                 // The digest: an algorithm byte and that algorithm's width of
                 // bytes, or (header version 2 only) exactly eight bytes of
                 // XXH3-64, written before 2026-10-25.
+                #[cfg(feature = "v3")]
                 let legacy = version == crate::parse::header::HEADER_VERSION_2;
+                #[cfg(not(feature = "v3"))]
+                let legacy = false;
                 let hash = if legacy && rr.remaining() == 8 {
                     crate::Digest::from_bytes(crate::HashAlgorithm::Xxh3_64, rr.bytes(8)?)
                 } else {
@@ -1158,6 +1207,7 @@ impl<'a> FrameDecoder<'a> {
         // open controls and header fields are `Unsupported` here too (SPEC
         // 0.3, 1.3). Borrow only the controls and header: nested chunks,
         // checksums, limits and pixels are handled when the frame is read.
+        #[cfg(feature = "v3")]
         if f.header.version != 4 {
             admit_headers(&f, admission)?;
         }

@@ -1,14 +1,19 @@
 use imij::planes::SliceReader;
+#[cfg(feature = "v3")]
 use imij::{FrameDecoder, HashAlgorithm};
-use imij_set::{
-    EntryMetadata, Reader, SequenceIndexRef, Summary, UpgradeOptions, Value, Writer, upgrade,
-};
+#[cfg(feature = "v3")]
+use imij_set::{EntryMetadata, SequenceIndexRef, Value};
+use imij_set::{Reader, Summary, UpgradeOptions, Writer, upgrade};
 
+#[cfg(feature = "v3")]
 const OLD: &[u8] = include_bytes!("../../fuzz/seeds/30-seed-csum-mixed-pages.imi");
+#[cfg(feature = "v3")]
 const OTHER: &[u8] = include_bytes!("../../fuzz/seeds/21-seed-pages-u8.imi");
+#[cfg(feature = "v3")]
 fn legacy_index(image: &[u8], key: u64) -> (Vec<u8>, EntryMetadata) {
     legacy_index_version(image, key, 1)
 }
+#[cfg(feature = "v3")]
 fn legacy_index_version(image: &[u8], key: u64, version: u8) -> (Vec<u8>, EntryMetadata) {
     let native = FrameDecoder::new(image).unwrap();
     let hash = xxhash_rust::xxh3::xxh3_64;
@@ -56,6 +61,7 @@ fn legacy_index_version(image: &[u8], key: u64, version: u8) -> (Vec<u8>, EntryM
         .insert("imij.sequence-index".into(), Value::Bytes(reference));
     (blob, metadata)
 }
+#[cfg(feature = "v3")]
 fn archive(forward: bool) -> Vec<u8> {
     let index_key = if forward { 30 } else { 10 };
     let (index, metadata) = legacy_index(OLD, index_key);
@@ -96,6 +102,7 @@ fn archive(forward: bool) -> Vec<u8> {
     }
     writer.finish().unwrap().0
 }
+#[cfg(feature = "v3")]
 fn check(bytes: &[u8], original: &[u8]) {
     let mut reader = Reader::open(SliceReader::new(bytes)).unwrap();
     let entry = reader.get(20).unwrap().unwrap();
@@ -134,6 +141,7 @@ fn check(bytes: &[u8], original: &[u8]) {
     }
 }
 
+#[cfg(feature = "v3")]
 #[test]
 fn legacy_indexes_and_forward_references_rebind_to_upgraded_images() {
     for forward in [false, true] {
@@ -144,6 +152,7 @@ fn legacy_indexes_and_forward_references_rebind_to_upgraded_images() {
     }
 }
 
+#[cfg(feature = "v3")]
 #[test]
 fn every_generation_keeps_its_own_images_and_sequence_bindings() {
     let mut source = archive(false);
@@ -181,6 +190,7 @@ fn every_generation_keeps_its_own_images_and_sequence_bindings() {
     check(&output[..previous], OLD);
 }
 
+#[cfg(feature = "v3")]
 #[test]
 fn limits_and_damaged_bindings_fail_without_committing_an_upgrade() {
     let source = archive(false);
@@ -204,6 +214,7 @@ fn limits_and_damaged_bindings_fail_without_committing_an_upgrade() {
     assert!(output.is_empty());
 }
 
+#[cfg(feature = "v3")]
 #[test]
 fn nested_archives_upgrade_images_and_keep_opaque_blobs() {
     let inner = archive(false);
@@ -268,6 +279,7 @@ fn archive_upgrade_keeps_opaque_blobs_with_wrong_footer_markers() {
     }
 }
 
+#[cfg(feature = "v3")]
 #[test]
 fn transitional_v2_sequence_indexes_migrate() {
     let (index, metadata) = legacy_index_version(OLD, 10, 2);
@@ -299,6 +311,7 @@ fn transitional_v2_sequence_indexes_migrate() {
     check(&new, OLD);
 }
 
+#[cfg(feature = "v3")]
 #[test]
 fn upgrade_rejects_retired_native_images_instead_of_copying_them() {
     for version in [2, 3] {

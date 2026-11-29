@@ -377,24 +377,16 @@ impl Encoder {
             number(&mut body, self.next_group);
             let entropy = if role == 1 {
                 let stripe = stripe.ok_or(Error::Corrupt("missing bounded transform choices"))?;
-                let settings =
-                    super::convert::encoder_settings(stripe, &self.layouts, self.partitioned)?;
+                let settings = super::convert::encoder_settings_with_bypass(
+                    stripe,
+                    &self.layouts,
+                    self.partitioned,
+                    self.exact,
+                    false,
+                )?;
                 blob(&mut body, &settings);
-                if self.scoped {
-                    coding_defaults::Defaults::split(payload)?.1
-                } else if self.partitioned {
-                    superblock::skip_map(payload)?
-                } else {
-                    layout::read_modes(
-                        payload,
-                        stripe.nby * stripe.bw,
-                        self.layouts
-                            .iter()
-                            .enumerate()
-                            .fold(0, |mask, (c, l)| mask | (u8::from(l.adaptive()) << c)),
-                    )?
-                    .1
-                }
+                let _ = self.scoped;
+                payload
             } else {
                 payload
             };

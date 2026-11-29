@@ -1,6 +1,7 @@
 //! Declarative image/group/tile deltas; no entropy or transform arithmetic.
 use super::*;
 
+#[cfg(feature = "v3")]
 pub(super) const HEAD: u64 = crate::registry::HEAD_CODING_DEFAULTS;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -142,6 +143,7 @@ impl Defaults {
         Ok(parent.apply(self.sets[i].1))
     }
 
+    #[cfg(feature = "v3")]
     fn scope(&self, parent: State, r: &mut ByteReader<'_>) -> Result<State, Error> {
         match r.varint()? {
             0 => Ok(parent),
@@ -152,6 +154,7 @@ impl Defaults {
     }
 
     /// Prefix boundary is length-delimited, independent of tile geometry.
+    #[cfg(feature = "v3")]
     pub fn split(bytes: &[u8]) -> Result<(&[u8], &[u8]), Error> {
         let mut r = ByteReader::new(bytes);
         let n = r.var_usize()?;
@@ -159,6 +162,7 @@ impl Defaults {
         Ok((settings, &bytes[r.pos..]))
     }
 
+    #[cfg(feature = "v3")]
     pub fn expand(
         &self,
         bytes: &[u8],
@@ -208,6 +212,7 @@ impl Defaults {
         Ok(())
     }
 
+    #[cfg(feature = "v3")]
     pub fn maps(
         &self,
         p: &LossyParsed<'_>,
@@ -366,7 +371,7 @@ pub(super) fn encode(stripes: &[StripeCoefs]) -> Result<(Vec<u8>, Vec<Vec<u8>>),
 }
 
 /// Causal representation: current-unit deltas, with no future-image catalog.
-#[cfg(feature = "encode")]
+#[cfg(all(feature = "encode", feature = "v3"))]
 pub(super) fn encode_inline(stripe: &StripeCoefs) -> Result<Vec<u8>, Error> {
     let (head, settings) = encode(core::slice::from_ref(stripe))?;
     let defaults = Defaults::read(&head, &crate::parse::limits::Unrestricted)?;
@@ -402,7 +407,7 @@ pub(super) fn encode_inline(stripe: &StripeCoefs) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
-#[cfg(all(test, feature = "encode"))]
+#[cfg(all(test, feature = "encode", feature = "v3"))]
 mod tests {
     use super::*;
 

@@ -21,9 +21,7 @@ fn encoded(info: &ImageInfo, pixels: &[u8], stride: usize) -> Vec<u8> {
     let crate::config::Lowered::Lossless(config) = config else {
         panic!("lossless config")
     };
-    let bytes =
-        crate::v1::encode_frame(pixels, stride, info, &Metadata::default(), &config, None).unwrap();
-    crate::v4::migrate::finish_encoded(bytes).unwrap()
+    crate::v1::encode_v4_frame(pixels, stride, info, &Metadata::default(), &config, None).unwrap()
 }
 fn primary(checksum: bool) -> Vec<u8> {
     let info = ImageInfo::new(5, 4, Channels::Gray, SampleType::U8);

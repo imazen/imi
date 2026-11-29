@@ -8,11 +8,15 @@ enum RowStream<'a> {
     V4(alloc::boxed::Box<crate::v4::plan::Rows<'a>>),
     #[cfg(feature = "native-jpeg")]
     Native(crate::jpeg::wire::NativeStream<'a>),
+    #[cfg(feature = "v3")]
     Lossless(crate::v1::LosslessStream<'a>),
+    #[cfg(feature = "v3")]
     Lossy(crate::lossy::LossyStream<'a>),
     #[cfg(feature = "native-jpeg")]
     OwnedNative(crate::jpeg::wire::OwnedNative),
+    #[cfg(feature = "v3")]
     OwnedLossless(crate::v1::OwnedLossless),
+    #[cfg(feature = "v3")]
     OwnedLossy(crate::lossy::LossyStream<'static, crate::lossy::OwnedRecords>),
 }
 
@@ -31,66 +35,72 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         data: alloc::vec::Vec<u8>,
     ) -> Result<AdmittedRows<'static>, Error> {
         self.begin(&data)?;
-        if crate::parse::header::header_version(&data)? == 4 {
+        let version = crate::parse::header::header_version(&data)?;
+        if !cfg!(feature = "v3") || version == 4 {
             return self.v4_row_state(alloc::borrow::Cow::Owned(data));
         }
-        let admission = RequestAdmission {
-            session: self,
-            profile: ExecutionProfile::Rows,
-        };
-        let (parsed, table) = prepare(&data, &admission, self.policy.output.verify_checksum)?;
-        let extra = match &parsed {
-            #[cfg(feature = "native-jpeg")]
-            Prepared::Native(p) => {
-                p.bands.len() as u128 * core::mem::size_of::<core::ops::Range<usize>>() as u128
-            }
-            Prepared::Lossless(p) => crate::v1::owned_extra_bytes(p),
-            Prepared::Lossy(p) => crate::lossy::OwnedRecords::extra_bytes(p),
-        };
-        // During conversion both borrowed record vectors and offset vectors
-        // exist. Charge that peak before allocating, in addition to the common
-        // decoded row/stripe plan. Compressed input ownership is transferred,
-        // not copied; its capacity is covered by the adapter's input reservation.
-        self.memory(core::mem::size_of::<AdmittedRows<'static>>() as u128 + extra)?;
-        self.work(extra)?;
-        let info = parsed.info().clone();
-        let checksum = crate::pixelsum::RowCheck::new(table, &info)?;
-        let status = table.status();
-        self.check()?;
-        let stream = match parsed {
-            #[cfg(feature = "native-jpeg")]
-            Prepared::Native(p) => {
-                let spans = crate::owned::spans(&data, &p.bands, &|| self.check())?;
-                let crate::jpeg::wire::NativeParsed {
-                    head, payload_len, ..
-                } = p;
-                RowStream::OwnedNative(crate::jpeg::wire::OwnedNative::new(
-                    data,
-                    head,
-                    spans,
-                    payload_len,
-                )?)
-            }
-            Prepared::Lossless(p) => {
-                let spans = crate::owned::spans(&data, &p.stripes, &|| self.check())?;
-                let p = p.without_records();
-                RowStream::OwnedLossless(crate::v1::OwnedLossless::new(data, p, spans))
-            }
-            Prepared::Lossy(p) => {
-                let spans = crate::lossy::OwnedRecords::spans(&data, &p, &|| self.check())?;
-                let p = p.without_records();
-                RowStream::OwnedLossy(crate::lossy::LossyStream::from_owned(data, p, spans)?)
-            }
-        };
-        self.check()?;
-        Ok(AdmittedRows {
-            stream,
-            info,
-            checksum,
-            status,
-            y: 0,
-            failed: None,
-        })
+        #[cfg(feature = "v3")]
+        {
+            let admission = RequestAdmission {
+                session: self,
+                profile: ExecutionProfile::Rows,
+            };
+            let (parsed, table) = prepare(&data, &admission, self.policy.output.verify_checksum)?;
+            let extra = match &parsed {
+                #[cfg(feature = "native-jpeg")]
+                Prepared::Native(p) => {
+                    p.bands.len() as u128 * core::mem::size_of::<core::ops::Range<usize>>() as u128
+                }
+                Prepared::Lossless(p) => crate::v1::owned_extra_bytes(p),
+                Prepared::Lossy(p) => crate::lossy::OwnedRecords::extra_bytes(p),
+            };
+            // During conversion both borrowed record vectors and offset vectors
+            // exist. Charge that peak before allocating, in addition to the common
+            // decoded row/stripe plan. Compressed input ownership is transferred,
+            // not copied; its capacity is covered by the adapter's input reservation.
+            self.memory(core::mem::size_of::<AdmittedRows<'static>>() as u128 + extra)?;
+            self.work(extra)?;
+            let info = parsed.info().clone();
+            let checksum = crate::pixelsum::RowCheck::new(table, &info)?;
+            let status = table.status();
+            self.check()?;
+            let stream = match parsed {
+                #[cfg(feature = "native-jpeg")]
+                Prepared::Native(p) => {
+                    let spans = crate::owned::spans(&data, &p.bands, &|| self.check())?;
+                    let crate::jpeg::wire::NativeParsed {
+                        head, payload_len, ..
+                    } = p;
+                    RowStream::OwnedNative(crate::jpeg::wire::OwnedNative::new(
+                        data,
+                        head,
+                        spans,
+                        payload_len,
+                    )?)
+                }
+                Prepared::Lossless(p) => {
+                    let spans = crate::owned::spans(&data, &p.stripes, &|| self.check())?;
+                    let p = p.without_records();
+                    RowStream::OwnedLossless(crate::v1::OwnedLossless::new(data, p, spans))
+                }
+                Prepared::Lossy(p) => {
+                    let spans = crate::lossy::OwnedRecords::spans(&data, &p, &|| self.check())?;
+                    let p = p.without_records();
+                    RowStream::OwnedLossy(crate::lossy::LossyStream::from_owned(data, p, spans)?)
+                }
+            };
+            self.check()?;
+            Ok(AdmittedRows {
+                stream,
+                info,
+                checksum,
+                status,
+                y: 0,
+                failed: None,
+            })
+        }
+        #[cfg(not(feature = "v3"))]
+        unreachable!()
     }
 
     pub(super) fn v4_row_state<'a>(
@@ -112,33 +122,41 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
 
     pub(crate) fn row_state<'a>(&mut self, data: &'a [u8]) -> Result<AdmittedRows<'a>, Error> {
         self.begin(data)?;
-        if crate::parse::header::header_version(data)? == 4 {
+        let version = crate::parse::header::header_version(data)?;
+        if !cfg!(feature = "v3") || version == 4 {
             return self.v4_row_state(alloc::borrow::Cow::Borrowed(data));
         }
-        let admission = RequestAdmission {
-            session: self,
-            profile: ExecutionProfile::Rows,
-        };
-        let (parsed, table) = prepare(data, &admission, self.policy.output.verify_checksum)?;
-        self.memory(core::mem::size_of::<AdmittedRows<'_>>() as u128)?;
-        let info = parsed.info().clone();
-        let checksum = crate::pixelsum::RowCheck::new(table, &info)?;
-        self.check()?;
-        let stream = match parsed {
-            #[cfg(feature = "native-jpeg")]
-            Prepared::Native(p) => RowStream::Native(crate::jpeg::wire::NativeStream::new(p)?),
-            Prepared::Lossless(p) => RowStream::Lossless(crate::v1::LosslessStream::from_parsed(p)),
-            Prepared::Lossy(p) => RowStream::Lossy(crate::lossy::LossyStream::from_parsed(p)?),
-        };
-        self.check()?;
-        Ok(AdmittedRows {
-            stream,
-            info,
-            checksum,
-            status: table.status(),
-            y: 0,
-            failed: None,
-        })
+        #[cfg(feature = "v3")]
+        {
+            let admission = RequestAdmission {
+                session: self,
+                profile: ExecutionProfile::Rows,
+            };
+            let (parsed, table) = prepare(data, &admission, self.policy.output.verify_checksum)?;
+            self.memory(core::mem::size_of::<AdmittedRows<'_>>() as u128)?;
+            let info = parsed.info().clone();
+            let checksum = crate::pixelsum::RowCheck::new(table, &info)?;
+            self.check()?;
+            let stream = match parsed {
+                #[cfg(feature = "native-jpeg")]
+                Prepared::Native(p) => RowStream::Native(crate::jpeg::wire::NativeStream::new(p)?),
+                Prepared::Lossless(p) => {
+                    RowStream::Lossless(crate::v1::LosslessStream::from_parsed(p))
+                }
+                Prepared::Lossy(p) => RowStream::Lossy(crate::lossy::LossyStream::from_parsed(p)?),
+            };
+            self.check()?;
+            Ok(AdmittedRows {
+                stream,
+                info,
+                checksum,
+                status: table.status(),
+                y: 0,
+                failed: None,
+            })
+        }
+        #[cfg(not(feature = "v3"))]
+        unreachable!()
     }
 }
 
@@ -149,6 +167,7 @@ impl AdmittedRows<'_> {
     pub(crate) fn usage(&self) -> Option<DecodeUsage> {
         match &self.stream {
             RowStream::V4(rows) => Some(rows.usage()),
+            #[cfg(feature = "v3")]
             _ => None,
         }
     }
@@ -191,11 +210,15 @@ impl AdmittedRows<'_> {
             RowStream::V4(rows) => rows.next_row_checked(row, check),
             #[cfg(feature = "native-jpeg")]
             RowStream::Native(s) => s.next_row_checked(row, check),
+            #[cfg(feature = "v3")]
             RowStream::Lossless(s) => s.next_row_checked(row, check),
+            #[cfg(feature = "v3")]
             RowStream::Lossy(s) => s.next_row_checked(row, check),
             #[cfg(feature = "native-jpeg")]
             RowStream::OwnedNative(s) => s.next_row_checked(row, check),
+            #[cfg(feature = "v3")]
             RowStream::OwnedLossless(s) => s.next_row_checked(row, check),
+            #[cfg(feature = "v3")]
             RowStream::OwnedLossy(s) => s.next_row_checked(row, check),
         }?;
         if !produced {

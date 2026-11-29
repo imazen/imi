@@ -133,12 +133,11 @@ fn lossy_rows_match_native_models_defaults_and_bitmap_checksums() {
                     t.entropy = entropy;
                     t.stripe_block_rows = 2;
                 });
-            let native = config
-                .encode_legacy_samples(ImageRef::packed(&pixels, &info), &Metadata::default())
+            let file = config
+                .encode_samples(ImageRef::packed(&pixels, &info), &Metadata::default())
                 .unwrap();
-            let native = crate::pixelsum::add_pixel_checksum(native).unwrap();
-            let expected = crate::decode(&native).unwrap().1;
-            let file = upgrade_image(&native, &crate::UpgradeLimits::default()).unwrap();
+            let file = crate::pixelsum::add_pixel_checksum(file).unwrap();
+            let expected = crate::decode(&file).unwrap().1;
             check_rows(&file, &expected, &info);
             let mut session = DecodeSession::new(DecodePolicy::default());
             let mut state = session.owned_row_state(file).unwrap();
@@ -161,10 +160,9 @@ fn row_failure_is_sticky_and_work_usage_survives_suspension() {
     let config = ImiEncoderConfig::lossy(71.0)
         .with_column_groups(Some(24))
         .tune_lossy(|t| t.stripe_block_rows = 1);
-    let native = config
-        .encode_legacy_samples(ImageRef::packed(&pixels, &info), &Metadata::default())
+    let file = config
+        .encode_samples(ImageRef::packed(&pixels, &info), &Metadata::default())
         .unwrap();
-    let file = upgrade_image(&native, &crate::UpgradeLimits::default()).unwrap();
     let mut session = DecodeSession::new(DecodePolicy::default());
     let mut state = session.owned_row_state(file.clone()).unwrap();
     let before = state.usage().unwrap();
@@ -193,13 +191,12 @@ fn changed_bitmap_digest_fails_at_final_row_and_stays_failed() {
     let pixels: Vec<u8> = (0..info.checked_buffer_len().unwrap())
         .map(|i| (i * 73) as u8)
         .collect();
-    let native = ImiEncoderConfig::lossless()
-        .encode_legacy_samples(ImageRef::packed(&pixels, &info), &Metadata::default())
+    let file = ImiEncoderConfig::lossless()
+        .encode_samples(ImageRef::packed(&pixels, &info), &Metadata::default())
         .unwrap();
-    let native = crate::pixelsum::add_pixel_checksum(native).unwrap();
-    let mut file = upgrade_image(&native, &crate::UpgradeLimits::default()).unwrap();
+    let mut file = crate::pixelsum::add_pixel_checksum(file).unwrap();
     let mut reader = crate::ByteReader::new(&file);
-    crate::parse::header::read_header_sized(&mut reader).unwrap();
+    crate::parse::header::read_versioned(&mut reader, u64::MAX).unwrap();
     let at = loop {
         let (tag, length) = crate::parse::chunks::read_head(&mut reader).unwrap();
         let body = crate::parse::chunks::payload(&mut reader, length.unwrap()).unwrap();
@@ -250,11 +247,10 @@ fn common_row_decoder_preserves_v4_pixels_metadata_and_owned_thread_transfer() {
         } else {
             ImiEncoderConfig::lossless().with_row_groups(crate::RowGroups::new(9, 7, 8 << 20))
         };
-        let native = config
-            .encode_legacy_samples(ImageRef::packed(&pixels, &info), &metadata)
+        let file = config
+            .encode_samples(ImageRef::packed(&pixels, &info), &metadata)
             .unwrap();
-        let expected = crate::decode(&native).unwrap().1;
-        let file = upgrade_image(&native, &crate::UpgradeLimits::default()).unwrap();
+        let expected = crate::decode(&file).unwrap().1;
         let mut decoder = crate::codec::DecodeConfig::default()
             .job()
             .owned_row_decoder(file, &[PixelDescriptor::RGBA8_SRGB])

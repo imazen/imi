@@ -20,7 +20,9 @@ use core::sync::atomic::AtomicU64;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::parse::limits::Admission;
-use crate::{Error, ImageInfo, Limits, LossyChannelLayout, LossyColor};
+use crate::{Error, ImageInfo, Limits};
+#[cfg(feature = "v3")]
+use crate::{LossyChannelLayout, LossyColor};
 
 pub(crate) const DEFAULT_METADATA_BYTES: usize = 16 << 20;
 
@@ -565,6 +567,7 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         keep: impl Fn([u8; 4]) -> Result<bool, Error>,
     ) -> Result<Inspection, Error> {
         self.begin(data)?;
+        #[cfg(feature = "v3")]
         let f = if crate::parse::header::header_version(data)? == 4 {
             let _input = self.v4_precharged()?;
             crate::v4::file::parse_file(data, self)?
@@ -574,6 +577,12 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
                 &self.admission(),
                 crate::checksum::Verify::from_flag(self.policy.output.verify_checksum, 1),
             )?
+        };
+        #[cfg(not(feature = "v3"))]
+        let f = {
+            crate::parse::header::header_version(data)?;
+            let _input = self.v4_precharged()?;
+            crate::v4::file::parse_file(data, self)?
         };
         let (kind, loop_count, count, _) = crate::frames::sequence_control(&f)?;
         let mut meta = crate::Metadata {
@@ -608,26 +617,32 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
     /// Decode primary pixels into a new tightly packed, native-endian buffer.
     pub fn decode(&mut self, data: &[u8]) -> Result<(ImageInfo, Vec<u8>), Error> {
         self.begin(data)?;
-        if crate::parse::header::header_version(data)? == 4 {
+        let version = crate::parse::header::header_version(data)?;
+        if !cfg!(feature = "v3") || version == 4 {
             let _input = self.v4_precharged()?;
             return crate::v4::decode::allocating(data, self);
         }
-        let admission = RequestAdmission {
-            session: self,
-            profile: ExecutionProfile::Serial,
-        };
-        let parsed = prepare(data, &admission, self.policy.output.verify_checksum)?;
-        let info = parsed.0.info();
-        let size = info.checked_buffer_len().ok_or(Error::TooLarge)?;
-        let stride = info.row_bytes();
-        self.check()?;
-        let mut out = Vec::new();
-        out.try_reserve_exact(size).map_err(|_| Error::TooLarge)?;
-        out.resize(size, 0);
-        let table = parsed.1;
-        let info = parsed.0.decode(&mut out, stride, self.cancel.as_ref())?;
-        table.verify_checked(0, &info, &out, stride, || self.check())?;
-        Ok((info, out))
+        #[cfg(feature = "v3")]
+        {
+            let admission = RequestAdmission {
+                session: self,
+                profile: ExecutionProfile::Serial,
+            };
+            let parsed = prepare(data, &admission, self.policy.output.verify_checksum)?;
+            let info = parsed.0.info();
+            let size = info.checked_buffer_len().ok_or(Error::TooLarge)?;
+            let stride = info.row_bytes();
+            self.check()?;
+            let mut out = Vec::new();
+            out.try_reserve_exact(size).map_err(|_| Error::TooLarge)?;
+            out.resize(size, 0);
+            let table = parsed.1;
+            let info = parsed.0.decode(&mut out, stride, self.cancel.as_ref())?;
+            table.verify_checked(0, &info, &out, stride, || self.check())?;
+            Ok((info, out))
+        }
+        #[cfg(not(feature = "v3"))]
+        unreachable!()
     }
 
     /// Decode primary pixels into caller storage. Stride is in bytes. Budget
@@ -639,28 +654,34 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         stride: usize,
     ) -> Result<ImageInfo, Error> {
         self.begin(data)?;
-        if crate::parse::header::header_version(data)? == 4 {
+        let version = crate::parse::header::header_version(data)?;
+        if !cfg!(feature = "v3") || version == 4 {
             let _input = self.v4_precharged()?;
             return crate::v4::decode::into(data, out, stride, self).map(|(header, _)| header.info);
         }
-        let admission = RequestAdmission {
-            session: self,
-            profile: ExecutionProfile::Serial,
-        };
-        let parsed = prepare(data, &admission, self.policy.output.verify_checksum)?;
-        let extent = parsed
-            .0
-            .info()
-            .checked_stride_len(stride)
-            .ok_or(Error::InvalidInput("invalid output layout"))?;
-        if out.len() < extent {
-            return Err(Error::InvalidInput("output buffer too small"));
+        #[cfg(feature = "v3")]
+        {
+            let admission = RequestAdmission {
+                session: self,
+                profile: ExecutionProfile::Serial,
+            };
+            let parsed = prepare(data, &admission, self.policy.output.verify_checksum)?;
+            let extent = parsed
+                .0
+                .info()
+                .checked_stride_len(stride)
+                .ok_or(Error::InvalidInput("invalid output layout"))?;
+            if out.len() < extent {
+                return Err(Error::InvalidInput("output buffer too small"));
+            }
+            self.check()?;
+            let table = parsed.1;
+            let info = parsed.0.decode(out, stride, self.cancel.as_ref())?;
+            table.verify_checked(0, &info, out, stride, || self.check())?;
+            Ok(info)
         }
-        self.check()?;
-        let table = parsed.1;
-        let info = parsed.0.decode(out, stride, self.cancel.as_ref())?;
-        table.verify_checked(0, &info, out, stride, || self.check())?;
-        Ok(info)
+        #[cfg(not(feature = "v3"))]
+        unreachable!()
     }
 
     /// [`Self::decode_into`] reporting each lossless unit to a live `pulse`.
@@ -672,32 +693,38 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         pulse: &dyn how_far::Pulse,
     ) -> Result<ImageInfo, Error> {
         self.begin(data)?;
-        if crate::parse::header::header_version(data)? == 4 {
+        let version = crate::parse::header::header_version(data)?;
+        if !cfg!(feature = "v3") || version == 4 {
             pulse.check().map_err(|_| Error::Cancelled)?;
             let _input = self.v4_precharged()?;
             return crate::v4::decode::observed(data, out, stride, self, Some(pulse))
                 .map(|(header, _)| header.info);
         }
-        let admission = RequestAdmission {
-            session: self,
-            profile: ExecutionProfile::Serial,
-        };
-        let parsed = prepare(data, &admission, self.policy.output.verify_checksum)?;
-        let extent = parsed
-            .0
-            .info()
-            .checked_stride_len(stride)
-            .ok_or(Error::InvalidInput("invalid output layout"))?;
-        if out.len() < extent {
-            return Err(Error::InvalidInput("output buffer too small"));
+        #[cfg(feature = "v3")]
+        {
+            let admission = RequestAdmission {
+                session: self,
+                profile: ExecutionProfile::Serial,
+            };
+            let parsed = prepare(data, &admission, self.policy.output.verify_checksum)?;
+            let extent = parsed
+                .0
+                .info()
+                .checked_stride_len(stride)
+                .ok_or(Error::InvalidInput("invalid output layout"))?;
+            if out.len() < extent {
+                return Err(Error::InvalidInput("output buffer too small"));
+            }
+            self.check()?;
+            let table = parsed.1;
+            let info = parsed
+                .0
+                .decode_observed(out, stride, self.cancel.as_ref(), pulse)?;
+            table.verify_checked(0, &info, out, stride, || self.check())?;
+            Ok(info)
         }
-        self.check()?;
-        let table = parsed.1;
-        let info = parsed
-            .0
-            .decode_observed(out, stride, self.cancel.as_ref(), pulse)?;
-        table.verify_checked(0, &info, out, stride, || self.check())?;
-        Ok(info)
+        #[cfg(not(feature = "v3"))]
+        unreachable!()
     }
 
     /// Decode primary pixels one tightly packed native-endian row at a time.
@@ -717,7 +744,8 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         F: FnMut(&ImageInfo, u32, &[u8]) -> Result<(), Error>,
     {
         self.begin(data)?;
-        if crate::parse::header::header_version(data)? == 4 {
+        let version = crate::parse::header::header_version(data)?;
+        if !cfg!(feature = "v3") || version == 4 {
             let mut state = self.v4_row_state(alloc::borrow::Cow::Borrowed(data))?;
             let info = state.info().clone();
             let cancel = self.cancel.as_ref();
@@ -744,30 +772,35 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
             return result;
         }
 
-        let admission = RequestAdmission {
-            session: self,
-            profile: ExecutionProfile::Rows,
-        };
-        let parsed = prepare(data, &admission, self.policy.output.verify_checksum)?;
-        if row.len() < parsed.0.info().row_bytes() {
-            return Err(Error::InvalidInput("row buffer too small"));
-        }
-        self.check()?;
-        let mut pixel_check = crate::pixelsum::RowCheck::new(parsed.1, parsed.0.info())?;
-        let info = parsed.0.decode_rows(
-            row,
-            |info, y, row| {
-                if let Some(c) = &mut pixel_check {
-                    c.row_checked(row, || self.check())?;
-                }
-                on_row(info, y, row)
-            },
-            self.cancel.as_ref(),
-        )?;
-        if pixel_check.is_some() {
+        #[cfg(feature = "v3")]
+        {
+            let admission = RequestAdmission {
+                session: self,
+                profile: ExecutionProfile::Rows,
+            };
+            let parsed = prepare(data, &admission, self.policy.output.verify_checksum)?;
+            if row.len() < parsed.0.info().row_bytes() {
+                return Err(Error::InvalidInput("row buffer too small"));
+            }
             self.check()?;
+            let mut pixel_check = crate::pixelsum::RowCheck::new(parsed.1, parsed.0.info())?;
+            let info = parsed.0.decode_rows(
+                row,
+                |info, y, row| {
+                    if let Some(c) = &mut pixel_check {
+                        c.row_checked(row, || self.check())?;
+                    }
+                    on_row(info, y, row)
+                },
+                self.cancel.as_ref(),
+            )?;
+            if pixel_check.is_some() {
+                self.check()?;
+            }
+            Ok(info)
         }
-        Ok(info)
+        #[cfg(not(feature = "v3"))]
+        unreachable!()
     }
 
     /// Decode a file streamed from `reader`, one tightly packed native-endian
@@ -828,7 +861,7 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         Ok(out)
     }
 
-    #[cfg(feature = "std")]
+    #[cfg(all(feature = "std", feature = "v3"))]
     pub(crate) fn inspect_payload_head(
         &mut self,
         header: &crate::parse::header::ParsedHeader,
@@ -1158,12 +1191,16 @@ impl<C: Fn() -> bool + Sync> Admission for RequestAdmission<'_, C> {
         } else {
             1
         };
+        #[cfg(feature = "v3")]
+        let quick_descriptors = 2 * groups * crate::v1::stream_group_descriptor_bytes() as u128;
+        #[cfg(not(feature = "v3"))]
+        let quick_descriptors = 0u128;
         self.session.memory(
             states
                 * (crate::quick::state_bytes(info, gw, bits)?
                     + gw * info.bytes_per_pixel() as u128)
                 + 32 * units
-                + 2 * groups * crate::v1::stream_group_descriptor_bytes() as u128,
+                + quick_descriptors,
         )?;
         self.session.units(units)?;
         self.session.work(
@@ -1227,12 +1264,15 @@ impl<C: Fn() -> bool + Sync> Admission for RequestAdmission<'_, C> {
         } else {
             1
         };
+        #[cfg(feature = "v3")]
         let descriptors = if self.profile == ExecutionProfile::Rows {
             2 * groups * crate::v1::stream_group_descriptor_bytes() as u128
                 + crate::v1::stream_record_extra_bytes() as u128
         } else {
             0
         };
+        #[cfg(not(feature = "v3"))]
+        let descriptors = 0u128;
         self.session
             .memory(tables + states * state + descriptors + 32 * units)?;
         self.session.units(units)?;
@@ -1275,6 +1315,7 @@ impl<C: Fn() -> bool + Sync> Admission for RequestAdmission<'_, C> {
         self.session.work(w * h * 6 + 65536)
     }
 
+    #[cfg(feature = "v3")]
     fn local_ans(&self, units: u128) -> Result<(), Error> {
         // The serial full-image decoder may retain two independent
         // inline models while decoding a paired stripe. Row decoding uses
@@ -1291,6 +1332,7 @@ impl<C: Fn() -> bool + Sync> Admission for RequestAdmission<'_, C> {
             .work(models * crate::lossy::decoder_table_bytes())
     }
 
+    #[cfg(feature = "v3")]
     fn lossy(
         &self,
         info: &ImageInfo,
@@ -1350,6 +1392,7 @@ impl<C: Fn() -> bool + Sync> Admission for RequestAdmission<'_, C> {
         )
     }
 
+    #[cfg(feature = "v3")]
     fn dc(&self, parsed: &crate::v1::Parsed<'_>) -> Result<(), Error> {
         if self.profile == ExecutionProfile::Models {
             return self.check();
@@ -1399,6 +1442,7 @@ impl<C: Fn() -> bool + Sync> Admission for RequestAdmission<'_, C> {
         self.session.work(crate::pixelsum::hash_work(info)?)
     }
 
+    #[cfg(feature = "v3")]
     fn exact(&self, parsed: &crate::v1::Parsed<'_>) -> Result<(), Error> {
         if self.profile == ExecutionProfile::Models {
             return self.check();
@@ -1426,6 +1470,7 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
 
 // Fixed-size validated state stays on the stack, avoiding an extra allocation.
 // Its size does not depend on untrusted image dimensions or record counts.
+#[cfg(feature = "v3")]
 #[allow(clippy::large_enum_variant)]
 enum Prepared<'a> {
     #[cfg(feature = "native-jpeg")]
@@ -1434,6 +1479,7 @@ enum Prepared<'a> {
     Lossy(crate::lossy::LossyParsed<'a>),
 }
 
+#[cfg(feature = "v3")]
 fn prepare<'a>(
     data: &'a [u8],
     admission: &impl Admission,
@@ -1479,6 +1525,7 @@ fn prepare<'a>(
     }
 }
 
+#[cfg(feature = "v3")]
 impl Prepared<'_> {
     fn info(&self) -> &ImageInfo {
         match self {
@@ -1619,6 +1666,7 @@ impl Prepared<'_> {
     }
 }
 
+#[cfg(feature = "v3")]
 fn emit_rows<F>(
     info: ImageInfo,
     row: &mut [u8],

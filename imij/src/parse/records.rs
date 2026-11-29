@@ -28,11 +28,17 @@ use alloc::vec::Vec;
 use crate::{ByteReader, Error};
 
 /// Main record kinds (SPEC 2.7).
+#[cfg(any(feature = "v3", feature = "encode"))]
 pub(crate) const R_DC: u64 = crate::registry::UNIT_DC;
+#[cfg(any(feature = "v3", feature = "encode"))]
 pub(crate) const R_ALPHA: u64 = crate::registry::UNIT_ALPHA;
+#[cfg(any(feature = "v3", feature = "encode"))]
 pub(crate) const R_AC: u64 = crate::registry::UNIT_AC;
+#[cfg(any(feature = "v3", feature = "encode"))]
 pub(crate) const R_EXACT: u64 = crate::registry::UNIT_EXACT;
+#[cfg(feature = "v3")]
 pub(crate) const R_NATIVE: u64 = crate::registry::UNIT_NATIVE_COMPONENTS;
+#[cfg(any(feature = "v3", feature = "encode"))]
 pub(crate) const R_STRIPE: u64 = crate::registry::UNIT_STRIPE;
 /// Head record id of the unit table hint (both heads; even, ignorable).
 pub(crate) const H_UNIT_TABLE: u64 = crate::registry::HEAD_UNIT_TABLE;
@@ -43,16 +49,21 @@ pub(crate) const H_UNIT_RESERVE: u64 = crate::registry::HEAD_UNIT_RESERVE;
 pub(crate) const H_UNIT_ORDINALS: u64 = crate::registry::HEAD_UNIT_ORDINALS;
 /// Reservation states (SPEC 2.7): reserved and not filled, the spans in the
 /// trailing unit index, the spans in the record.
+#[cfg(feature = "v3")]
 pub(crate) const RESERVE_EMPTY: u8 = 0;
+#[cfg(any(feature = "v3", feature = "encode"))]
 pub(crate) const RESERVE_TAIL: u8 = 1;
+#[cfg(feature = "v3")]
 pub(crate) const RESERVE_FILLED: u8 = 2;
 /// Tag of the trailing unit index chunk (ancillary, public, unsafe to copy).
 pub(crate) const UIDX: [u8; 4] = *b"uIDX";
 /// Bytes of the trailing unit index's footer: `data_len` u64, `chunk_len`
 /// u64, the tag.
+#[cfg(feature = "v3")]
 pub(crate) const INDEX_FOOTER: usize = 20;
 
 /// The smallest record: a one-byte id and a zero length.
+#[cfg(feature = "v3")]
 const MIN_RECORD: u64 = 2;
 
 /// Appends a record: `id varint, len varint, payload` (SPEC 1).
@@ -64,7 +75,7 @@ pub(crate) fn put_record(out: &mut Vec<u8>, id: u64, payload: &[u8]) {
 
 /// Appends a main unit record, optionally prefixed with its 0-based ordinal
 /// (`HEAD_UNIT_ORDINALS`, SPEC 2.7).
-#[cfg(feature = "encode")]
+#[cfg(all(feature = "encode", feature = "v3"))]
 pub(crate) fn put_main_record(out: &mut Vec<u8>, id: u64, ordinal: Option<u64>, payload: &[u8]) {
     if let Some(ord) = ordinal {
         let len = crate::varint_len(ord) + payload.len();
@@ -79,18 +90,19 @@ pub(crate) fn put_main_record(out: &mut Vec<u8>, id: u64, ordinal: Option<u64>, 
 
 /// The whole bytes of a record of `len` payload bytes: its unit table hint
 /// entry when it has no side record.
-#[cfg(feature = "encode")]
+#[cfg(all(feature = "encode", feature = "v3"))]
 pub(crate) fn framed_len(id: u64, len: usize) -> u64 {
     (crate::varint_len(id) + crate::varint_len(len as u64) + len) as u64
 }
 
 /// The whole bytes of a main unit record with optional 0-based `ordinal`.
-#[cfg(feature = "encode")]
+#[cfg(all(feature = "encode", feature = "v3"))]
 pub(crate) fn main_framed_len(id: u64, ordinal: Option<u64>, len: usize) -> u64 {
     framed_len(id, len + ordinal.map_or(0, crate::varint_len))
 }
 
 /// Refuses `units` units in `bytes` bytes: every unit takes at least one.
+#[cfg(feature = "v3")]
 pub(crate) fn check_count(units: usize, bytes: u64) -> Result<(), Error> {
     if units as u64 > bytes {
         return Err(Error::Corrupt("stripe count exceeds data"));
@@ -133,664 +145,680 @@ pub(crate) fn head_records_at<'a>(
     Ok(())
 }
 
-/// The `records` entries of a unit table hint record (one per main record
-/// the head's geometry names): varints filling it exactly, each at least
-/// [`MIN_RECORD`]. The record's length is checked against the count before
-/// anything is allocated (an entry takes 1 to 10 bytes), so a hint costs
-/// memory in proportion to the geometry, never to its own length. Entries
-/// stay u64: every comparison with a span or a payload length happens
-/// before any pointer-width conversion, so 32- and 64-bit hosts reach the
-/// same outcome.
-pub(crate) fn hint_entries(rec: &[u8], records: usize) -> Result<Vec<u64>, Error> {
-    let (len, n) = (rec.len() as u64, records as u64);
-    if len < n || len > n.saturating_mul(10) {
-        return Err(Error::Corrupt("unit table length"));
-    }
-    let mut r = ByteReader::new(rec);
-    let mut out = Vec::new();
-    out.try_reserve_exact(records)
-        .map_err(|_| Error::TooLarge)?;
-    while r.remaining() != 0 {
-        let e = r.varint()?;
-        if e < MIN_RECORD {
-            return Err(Error::Corrupt("unit table entry"));
-        }
-        if out.len() == records {
-            return Err(Error::Corrupt("unit table length"));
-        }
-        out.push(e);
-    }
-    if out.len() != records {
-        return Err(Error::Corrupt("unit table length"));
-    }
-    Ok(out)
-}
-
-/// A head's unit table reservation (head record 12, SPEC 2.7): where its
-/// payload sits in the payload (a writer fills it in place) and its state.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Reserve {
-    pub state: u8,
-    /// Offset of the record's payload from the start of the `DATA` payload
-    /// (meaningful for heads read from a slice).
-    pub at: u64,
-    pub len: usize,
-}
-
-impl Reserve {
-    /// The spans are in the trailing unit index (SPEC 2.7).
-    pub(crate) fn check_tail(&self) -> bool {
-        self.state == RESERVE_TAIL
-    }
-}
-
-/// A unit table reservation record `rec` for `records` main records: its
-/// state, and the entries when it is filled (each `width` bytes, at least
-/// [`MIN_RECORD`]). A filled record's length is checked against the count
-/// before anything is allocated, in u64, so a reservation costs memory in
-/// proportion to the geometry and 32- and 64-bit hosts reach the same
-/// outcome. Padding after an empty or check-tail state is zero.
-pub(crate) fn reserve_entries(rec: &[u8], records: usize) -> Result<(u8, Option<Vec<u64>>), Error> {
-    let (&state, rest) = rec
-        .split_first()
-        .ok_or(Error::Corrupt("unit table length"))?;
-    match state {
-        RESERVE_EMPTY | RESERVE_TAIL => {
-            if rest.iter().any(|&b| b != 0) {
-                return Err(Error::Corrupt("unit table padding"));
-            }
-            Ok((state, None))
-        }
-        RESERVE_FILLED => {
-            let (&width, spans) = rest
-                .split_first()
-                .ok_or(Error::Corrupt("unit table length"))?;
-            if !(1..=8).contains(&width) {
-                return Err(Error::Corrupt("unit table width"));
-            }
-            if (records as u64).checked_mul(width as u64) != Some(spans.len() as u64) {
-                return Err(Error::Corrupt("unit table length"));
-            }
-            let mut out = Vec::new();
-            out.try_reserve_exact(records)
-                .map_err(|_| Error::TooLarge)?;
-            for e in spans.chunks_exact(width as usize) {
-                let mut le = [0u8; 8];
-                le[..e.len()].copy_from_slice(e);
-                let e = u64::from_le_bytes(le);
-                if e < MIN_RECORD {
-                    return Err(Error::Corrupt("unit table entry"));
-                }
-                out.push(e);
-            }
-            Ok((state, Some(out)))
-        }
-        _ => Err(Error::Corrupt("unit table state")),
-    }
-}
-
-/// A filled reservation's payload: state 2, `width`, then `spans` in
-/// `width` little-endian bytes each; `None` when a span does not fit.
-#[cfg(feature = "encode")]
-pub(crate) fn filled_reserve(spans: &[u64], width: u8) -> Option<Vec<u8>> {
-    let bits = 8 * width as u32;
-    if spans.iter().any(|&e| bits < 64 && e >> bits != 0) {
-        return None;
-    }
-    let mut out = Vec::with_capacity(2 + spans.len() * width as usize);
-    out.push(RESERVE_FILLED);
-    out.push(width);
-    for &e in spans {
-        out.extend_from_slice(&e.to_le_bytes()[..width as usize]);
-    }
-    Some(out)
-}
-
 /// Whole bytes of a chunk of `payload` bytes: tag, length field, payload.
 #[cfg(any(feature = "v3", feature = "std", test))]
 pub(crate) fn chunk_len_of(payload: u64) -> u64 {
     4 + crate::varint_len(payload + 1) as u64 + payload
 }
 
-/// The trailing unit index chunk (SPEC 2.7), whole, for `spans` of a `DATA`
-/// payload of `data_len` bytes.
-#[cfg(feature = "encode")]
-pub(crate) fn index_chunk(spans: &[u64], data_len: u64) -> Vec<u8> {
-    let mut payload = Vec::with_capacity(3 * spans.len() + INDEX_FOOTER);
-    for &e in spans {
-        crate::put_varint(&mut payload, e);
-    }
-    let n = payload.len() + INDEX_FOOTER;
-    let chunk_len = chunk_len_of(n as u64);
-    payload.extend_from_slice(&data_len.to_le_bytes());
-    payload.extend_from_slice(&chunk_len.to_le_bytes());
-    payload.extend_from_slice(&UIDX);
-    let mut out = Vec::with_capacity(chunk_len as usize);
-    out.extend_from_slice(&UIDX);
-    crate::put_varint(&mut out, n as u64 + 1);
-    out.extend_from_slice(&payload);
-    out
-}
+#[cfg(feature = "v3")]
+mod v3_records {
+    use super::*;
 
-/// A trailing unit index as found (SPEC 2.7): its entries' bytes and the
-/// `DATA` payload length it is bound to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Index<'a> {
-    pub entries: &'a [u8],
-    pub data_len: u64,
-}
-
-/// The index in the payload of a `uIDX` chunk whose whole length is
-/// `chunk_len` (tag, length field, payload): `None` when the footer does not
-/// name it (too short, another `chunk_len`, another closing tag), and the
-/// chunk is skipped.
-pub(crate) fn index_footer(payload: &[u8], chunk_len: u64) -> Option<Index<'_>> {
-    let at = payload.len().checked_sub(INDEX_FOOTER)?;
-    let (entries, f) = payload.split_at(at);
-    let le = |b: &[u8]| u64::from_le_bytes(b.try_into().unwrap());
-    (f[16..] == UIDX && le(&f[8..16]) == chunk_len).then(|| Index {
-        entries,
-        data_len: le(&f[..8]),
-    })
-}
-
-/// Checks a trailing unit index found after a payload of `data_len` bytes
-/// whose head is `head_len` bytes and names `records` main records: the
-/// binding, then the entries as [`hint_entries`] reads a hint, then their
-/// sum, which must be the bytes after the head. Returns the entries, which
-/// the caller compares with the records' spans.
-pub(crate) fn index_entries(
-    index: Index<'_>,
-    data_len: u64,
-    head_len: u64,
-    records: usize,
-) -> Result<Vec<u64>, Error> {
-    if index.data_len != data_len {
-        return Err(Error::Corrupt("unit index for another DATA"));
-    }
-    let entries = hint_entries(index.entries, records)?;
-    let sum = entries.iter().try_fold(0u64, |t, &e| t.checked_add(e));
-    if sum != data_len.checked_sub(head_len) {
-        return Err(MISMATCH);
-    }
-    Ok(entries)
-}
-
-/// The error of a unit table (hint, reservation or trailing index) whose
-/// spans are not the records'.
-pub(crate) const MISMATCH: Error = Error::Corrupt("unit table does not match the records");
-
-/// A hint's entries against the payload: one per main record (`records`),
-/// summing to at most `room` (the bytes after the head; `u64::MAX` for an
-/// open payload a stream reads). Returns the sum.
-pub(crate) fn check_hint(hint: &[u64], records: usize, room: u64) -> Result<u64, Error> {
-    if hint.len() != records {
-        return Err(Error::Corrupt("unit table length"));
-    }
-    hint.iter()
-        .try_fold(0u64, |t, &e| t.checked_add(e).filter(|&t| t <= room))
-        .ok_or(Error::Corrupt("unit table exceeds DATA"))
-}
-
-/// The unit-record grammar at one reader. The reader feeds it every
-/// record's head in file order; it tells the main record it expects from
-/// that record's side record (skipped), and with a hint checks each main
-/// record's span against its entry.
-pub(crate) struct Walk {
-    /// The header version the record ids are read under.
-    version: u8,
-    hint: Option<Vec<u64>>,
-    /// Hint entries used.
-    used: usize,
-    /// Start of the current span: the side record read before the main
-    /// record, if any.
-    side_at: Option<u64>,
-    /// Every span walked, kept for a trailing unit index that arrives after
-    /// the records (a forward reader of a check-tail payload, SPEC 2.7).
-    spans: Option<Vec<u64>>,
-    #[cfg(feature = "std")]
-    ordinals: bool,
-}
-
-impl Walk {
-    pub(crate) fn new(version: u8, hint: Option<Vec<u64>>) -> Walk {
-        Walk {
-            version,
-            hint,
-            used: 0,
-            side_at: None,
-            spans: None,
-            #[cfg(feature = "std")]
-            ordinals: false,
+    /// The `records` entries of a unit table hint record (one per main record
+    /// the head's geometry names): varints filling it exactly, each at least
+    /// [`MIN_RECORD`]. The record's length is checked against the count before
+    /// anything is allocated (an entry takes 1 to 10 bytes), so a hint costs
+    /// memory in proportion to the geometry, never to its own length. Entries
+    /// stay u64: every comparison with a span or a payload length happens
+    /// before any pointer-width conversion, so 32- and 64-bit hosts reach the
+    /// same outcome.
+    pub(crate) fn hint_entries(rec: &[u8], records: usize) -> Result<Vec<u64>, Error> {
+        let (len, n) = (rec.len() as u64, records as u64);
+        if len < n || len > n.saturating_mul(10) {
+            return Err(Error::Corrupt("unit table length"));
         }
-    }
-
-    #[cfg(feature = "std")]
-    pub(crate) fn with_ordinals(version: u8, hint: Option<Vec<u64>>, ordinals: bool) -> Walk {
-        Walk {
-            version,
-            hint,
-            used: 0,
-            side_at: None,
-            spans: None,
-            ordinals,
-        }
-    }
-
-    /// Main records walked so far.
-    #[cfg(feature = "std")]
-    pub(crate) fn used(&self) -> usize {
-        self.used
-    }
-
-    #[cfg(feature = "std")]
-    pub(crate) fn ordinals(&self) -> bool {
-        self.ordinals
-    }
-
-    /// Keeps the spans of the `records` main records it walks.
-    #[cfg(feature = "std")]
-    pub(crate) fn keep_spans(&mut self, records: usize) -> Result<(), Error> {
-        let mut v = Vec::new();
-        v.try_reserve_exact(records).map_err(|_| Error::TooLarge)?;
-        self.spans = Some(v);
-        Ok(())
-    }
-
-    /// The spans kept by [`Self::keep_spans`].
-    #[cfg(feature = "std")]
-    pub(crate) fn take_spans(&mut self) -> Option<Vec<u64>> {
-        self.spans.take()
-    }
-
-    /// The record `id` (as written, under this walk's header version)
-    /// spanning `at..end`, read where the main record `kind` is expected:
-    /// `Ok(true)` when it is that record, `Ok(false)` for its side record,
-    /// which the reader skips.
-    pub(crate) fn head(&mut self, at: u64, end: u64, id: u64, kind: u64) -> Result<bool, Error> {
-        let id = crate::registry::unit_id(self.version, id);
-        if id == kind {
-            let start = self.side_at.take().unwrap_or(at);
-            if let Some(h) = &self.hint {
-                let entry = *h
-                    .get(self.used)
-                    .ok_or(Error::Corrupt("unit table too short"))?;
-                if entry != end - start {
-                    return Err(MISMATCH);
-                }
-            }
-            self.used += 1;
-            if let Some(v) = &mut self.spans {
-                v.try_reserve(1).map_err(|_| Error::TooLarge)?;
-                v.push(end - start);
-            }
-            return Ok(true);
-        }
-        if id == crate::registry::side_of(kind) && self.side_at.is_none() {
-            self.side_at = Some(at);
-            return Ok(false);
-        }
-        Err(
-            if id & 1 == 0 || [R_DC, R_ALPHA, R_AC, R_EXACT, R_STRIPE, R_NATIVE].contains(&id) {
-                Error::Corrupt("unit records out of order")
-            } else {
-                Error::Unsupported("unknown unit record")
-            },
-        )
-    }
-
-    /// After the last main record: the hint must be used up.
-    pub(crate) fn finish(&self) -> Result<(), Error> {
-        if self.hint.as_ref().is_some_and(|h| h.len() != self.used) {
-            return Err(Error::Corrupt("unit table too long"));
-        }
-        Ok(())
-    }
-}
-
-/// The next record of `r`: its id and payload, bounded by the reader's end.
-pub(crate) fn read_record<'a>(r: &mut ByteReader<'a>) -> Result<(u64, &'a [u8]), Error> {
-    let id = r.varint()?;
-    let n = r.varint()?;
-    // In u64: a length past the payload is the same error on every host.
-    if n > r.remaining() as u64 {
-        return Err(Error::Corrupt("record past end of DATA"));
-    }
-    Ok((id, r.bytes(n as usize)?))
-}
-
-/// The records of an in-memory payload, in record order, through one
-/// [`Walk`].
-pub(crate) struct Split<'r, 'a> {
-    r: &'r mut ByteReader<'a>,
-    walk: Walk,
-    ordinals: bool,
-}
-
-impl<'r, 'a> Split<'r, 'a> {
-    /// The records after a head (`r` just past it) of `units` units, with
-    /// the head's hint, whose spans must fit the bytes left (as every route
-    /// checks before reading a record).
-    #[cfg(any(feature = "native-jpeg", test))]
-    pub(crate) fn new(
-        r: &'r mut ByteReader<'a>,
-        version: u8,
-        hint: Option<Vec<u64>>,
-        units: usize,
-    ) -> Result<Self, Error> {
-        Self::with_ordinals(r, version, hint, units, false)
-    }
-
-    pub(crate) fn with_ordinals(
-        r: &'r mut ByteReader<'a>,
-        version: u8,
-        hint: Option<Vec<u64>>,
-        units: usize,
-        ordinals: bool,
-    ) -> Result<Self, Error> {
-        check_count(units, r.remaining() as u64)?;
-        if let Some(h) = &hint {
-            check_hint(h, h.len(), r.remaining() as u64)?;
-        }
-        Ok(Split {
-            r,
-            walk: Walk::new(version, hint),
-            ordinals,
-        })
-    }
-
-    /// The payload of the next main record, which must be `kind`.
-    pub(crate) fn next(&mut self, kind: u64) -> Result<&'a [u8], Error> {
-        loop {
-            let at = self.r.pos as u64;
-            let (id, payload) = read_record(self.r)?;
-            if self.walk.head(at, self.r.pos as u64, id, kind)? {
-                if self.ordinals {
-                    let mut pr = ByteReader::new(payload);
-                    let ord = pr.varint()?;
-                    if ord != (self.walk.used - 1) as u64 {
-                        return Err(Error::Corrupt("unit record ordinal"));
-                    }
-                    return Ok(&payload[pr.pos..]);
-                }
-                return Ok(payload);
-            }
-        }
-    }
-
-    /// After the last main record.
-    pub(crate) fn finish(&self) -> Result<(), Error> {
-        self.walk.finish()
-    }
-}
-
-/// The payloads of the main records `kinds` that fill `bytes` exactly (a
-/// unit, or one span, the region reader fetched by itself).
-#[cfg(any(feature = "native-jpeg", test))]
-pub(crate) fn split_span<'b>(
-    bytes: &'b [u8],
-    version: u8,
-    kinds: &[u64],
-    out: &mut [&'b [u8]],
-) -> Result<(), Error> {
-    split_span_indexed(bytes, version, kinds, None, out)
-}
-
-/// Splits a unit span, also checking that each main record starts with its
-/// expected 0-based ordinal `first_ordinal + i` when `first_ordinal` is
-/// `Some`.
-#[cfg(any(feature = "v3", test))]
-pub(crate) fn split_span_indexed<'b>(
-    bytes: &'b [u8],
-    version: u8,
-    kinds: &[u64],
-    first_ordinal: Option<usize>,
-    out: &mut [&'b [u8]],
-) -> Result<(), Error> {
-    let mut r = ByteReader::new(bytes);
-    let mut walk = Walk::new(version, None);
-    for (i, (o, &kind)) in out.iter_mut().zip(kinds).enumerate() {
-        *o = loop {
-            let at = r.pos as u64;
-            let (id, payload) = read_record(&mut r)?;
-            if walk.head(at, r.pos as u64, id, kind)? {
-                if let Some(base) = first_ordinal {
-                    let mut pr = ByteReader::new(payload);
-                    let ord = pr.varint()?;
-                    if ord != (base + i) as u64 {
-                        return Err(Error::Corrupt("unit record ordinal"));
-                    }
-                    break &payload[pr.pos..];
-                }
-                break payload;
-            }
-        };
-    }
-    if r.remaining() != 0 {
-        return Err(Error::Corrupt("records do not fill their unit"));
-    }
-    Ok(())
-}
-
-/// Where each unit's main records sit in record order (SPEC 2.7): per
-/// unit, in unit order (stripe-major, then column group), the DC record of
-/// a lossy unit whose stripe starts a DC stripe, its alpha record (lossy
-/// with alpha), its own record, then its exact record (lossy with exact
-/// blocks). Closed form: no table of unit starts.
-#[derive(Clone, Debug)]
-pub(crate) struct UnitMap {
-    coverage: Option<alloc::sync::Arc<crate::lossy::dc_coverage::Coverage>>,
-    groups: usize,
-    native: bool,
-    /// Lossy stripes per DC stripe (0: lossless, no DC records).
-    k: usize,
-    alpha: bool,
-    exact: bool,
-}
-
-impl UnitMap {
-    #[cfg(feature = "std")]
-    pub(crate) fn groups(&self) -> usize {
-        self.groups
-    }
-
-    pub(crate) fn lossless(groups: usize) -> UnitMap {
-        UnitMap {
-            coverage: None,
-            groups,
-            native: false,
-            k: 0,
-            alpha: false,
-            exact: false,
-        }
-    }
-
-    pub(crate) fn lossy(groups: usize, k: usize, alpha: bool, exact: bool) -> UnitMap {
-        UnitMap {
-            coverage: None,
-            groups,
-            native: false,
-            k: k.max(1),
-            alpha,
-            exact,
-        }
-    }
-
-    #[cfg(feature = "native-jpeg")]
-    pub(crate) fn native() -> Self {
-        Self {
-            native: true,
-            ..Self::lossless(1)
-        }
-    }
-
-    pub(crate) fn with_coverage(
-        mut self,
-        coverage: Option<alloc::sync::Arc<crate::lossy::dc_coverage::Coverage>>,
-    ) -> Self {
-        self.coverage = coverage;
-        self
-    }
-
-    pub(crate) fn starts_dc_at(&self, s: usize, g: usize) -> bool {
-        self.coverage
-            .as_ref()
-            .map_or_else(|| self.starts_dc(s), |c| c.span(s, g).start == s)
-    }
-
-    pub(crate) fn kinds_at(&self, s: usize, g: usize) -> ([u64; 4], usize) {
-        if self.coverage.is_none() {
-            return self.kinds(s);
-        }
-        let mut kinds = [0; 4];
-        let mut n = 0;
-        for (on, kind) in [
-            (self.starts_dc_at(s, g), R_DC),
-            (self.alpha, R_ALPHA),
-            (true, R_AC),
-            (self.exact, R_EXACT),
-        ] {
-            if on {
-                kinds[n] = kind;
-                n += 1;
-            }
-        }
-        (kinds, n)
-    }
-
-    #[cfg(all(feature = "lab", feature = "std"))]
-    pub(crate) fn per_unit_at(&self, s: usize, g: usize) -> usize {
-        1 + self.extra() + usize::from(self.starts_dc_at(s, g))
-    }
-
-    /// Whether stripe `s` starts a DC stripe (its units carry DC records).
-    pub(crate) fn starts_dc(&self, s: usize) -> bool {
-        self.k != 0 && s.is_multiple_of(self.k)
-    }
-
-    /// Records every unit has besides its own: alpha and exact.
-    fn extra(&self) -> usize {
-        usize::from(self.alpha) + usize::from(self.exact)
-    }
-
-    /// Main records of a unit in stripe `s`.
-    pub(crate) fn per_unit(&self, s: usize) -> usize {
-        1 + self.extra() + usize::from(self.starts_dc(s))
-    }
-
-    /// The main record kinds of a unit in stripe `s`, in record order.
-    pub(crate) fn kinds(&self, s: usize) -> ([u64; 4], usize) {
-        if self.k == 0 {
-            return ([if self.native { R_NATIVE } else { R_STRIPE }, 0, 0, 0], 1);
-        }
-        let mut k = [0; 4];
-        let mut n = 0;
-        for (on, kind) in [
-            (self.starts_dc(s), R_DC),
-            (self.alpha, R_ALPHA),
-            (true, R_AC),
-            (self.exact, R_EXACT),
-        ] {
-            if on {
-                k[n] = kind;
-                n += 1;
-            }
-        }
-        (k, n)
-    }
-
-    /// Index of unit `u`'s first record (`u` up to the unit count, whose
-    /// record count [`Self::count`] checked: this cannot overflow).
-    pub(crate) fn first(&self, u: usize) -> usize {
-        let (s, g) = (u / self.groups, u % self.groups);
-        if let Some(c) = &self.coverage {
-            return u * (1 + self.extra()) + c.before(s, g);
-        }
-        (s * (1 + self.extra()) + self.dc_stripes(s)) * self.groups + g * self.per_unit(s)
-    }
-
-    /// DC stripes that start before stripe `s`.
-    fn dc_stripes(&self, s: usize) -> usize {
-        if self.k == 0 { 0 } else { s.div_ceil(self.k) }
-    }
-
-    /// Main records of a payload of `stripes` stripes.
-    pub(crate) fn count(&self, stripes: usize) -> Result<usize, Error> {
-        if let Some(c) = &self.coverage {
-            return stripes
-                .checked_mul(self.groups)
-                .and_then(|v| v.checked_mul(1 + self.extra()))
-                .and_then(|v| v.checked_add(c.rectangles.len()))
-                .ok_or(Error::TooLarge);
-        }
-        stripes
-            .checked_mul(1 + self.extra())
-            .and_then(|n| n.checked_add(self.dc_stripes(stripes)))
-            .and_then(|n| n.checked_mul(self.groups))
-            .ok_or(Error::TooLarge)
-    }
-
-    /// Walks every main record of a payload of `stripes` stripes after its
-    /// head (`r` just past it; the records must fill it), as every route
-    /// reads them, with `hint` compared span by span. Returns each main
-    /// record's span (its side record and itself).
-    #[cfg(any(feature = "native-jpeg", test))]
-    pub(crate) fn spans(
-        &self,
-        r: &mut ByteReader<'_>,
-        version: u8,
-        stripes: usize,
-        hint: Option<Vec<u64>>,
-    ) -> Result<Vec<u64>, Error> {
-        self.spans_with_ordinals(r, version, stripes, hint, false)
-    }
-
-    pub(crate) fn spans_with_ordinals(
-        &self,
-        r: &mut ByteReader<'_>,
-        version: u8,
-        stripes: usize,
-        hint: Option<Vec<u64>>,
-        ordinals: bool,
-    ) -> Result<Vec<u64>, Error> {
-        let units = stripes.checked_mul(self.groups).ok_or(Error::TooLarge)?;
-        check_count(units, r.remaining() as u64)?;
-        if let Some(h) = &hint {
-            check_hint(h, h.len(), r.remaining() as u64)?;
-        }
-        let mut walk = Walk::new(version, hint);
+        let mut r = ByteReader::new(rec);
         let mut out = Vec::new();
-        out.try_reserve_exact(self.count(stripes)?)
+        out.try_reserve_exact(records)
             .map_err(|_| Error::TooLarge)?;
-        for u in 0..units {
-            let (kinds, n) = self.kinds_at(u / self.groups, u % self.groups);
-            for &kind in &kinds[..n] {
-                let start = r.pos;
-                loop {
-                    let at = r.pos as u64;
-                    let (id, payload) = read_record(r)?;
-                    if walk.head(at, r.pos as u64, id, kind)? {
-                        if ordinals {
-                            let mut pr = ByteReader::new(payload);
-                            if pr.varint()? != (walk.used - 1) as u64 {
-                                return Err(Error::Corrupt("unit record ordinal"));
-                            }
-                        }
-                        break;
-                    }
-                }
-                out.push((r.pos - start) as u64);
+        while r.remaining() != 0 {
+            let e = r.varint()?;
+            if e < MIN_RECORD {
+                return Err(Error::Corrupt("unit table entry"));
             }
+            if out.len() == records {
+                return Err(Error::Corrupt("unit table length"));
+            }
+            out.push(e);
         }
-        walk.finish()?;
-        if r.remaining() != 0 {
-            return Err(Error::Corrupt("trailing DATA bytes"));
+        if out.len() != records {
+            return Err(Error::Corrupt("unit table length"));
         }
         Ok(out)
     }
-}
 
-#[cfg(all(test, feature = "encode"))]
+    /// A head's unit table reservation (head record 12, SPEC 2.7): where its
+    /// payload sits in the payload (a writer fills it in place) and its state.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) struct Reserve {
+        pub state: u8,
+        /// Offset of the record's payload from the start of the `DATA` payload
+        /// (meaningful for heads read from a slice).
+        pub at: u64,
+        pub len: usize,
+    }
+
+    impl Reserve {
+        /// The spans are in the trailing unit index (SPEC 2.7).
+        pub(crate) fn check_tail(&self) -> bool {
+            self.state == RESERVE_TAIL
+        }
+    }
+
+    /// A unit table reservation record `rec` for `records` main records: its
+    /// state, and the entries when it is filled (each `width` bytes, at least
+    /// [`MIN_RECORD`]). A filled record's length is checked against the count
+    /// before anything is allocated, in u64, so a reservation costs memory in
+    /// proportion to the geometry and 32- and 64-bit hosts reach the same
+    /// outcome. Padding after an empty or check-tail state is zero.
+    pub(crate) fn reserve_entries(
+        rec: &[u8],
+        records: usize,
+    ) -> Result<(u8, Option<Vec<u64>>), Error> {
+        let (&state, rest) = rec
+            .split_first()
+            .ok_or(Error::Corrupt("unit table length"))?;
+        match state {
+            RESERVE_EMPTY | RESERVE_TAIL => {
+                if rest.iter().any(|&b| b != 0) {
+                    return Err(Error::Corrupt("unit table padding"));
+                }
+                Ok((state, None))
+            }
+            RESERVE_FILLED => {
+                let (&width, spans) = rest
+                    .split_first()
+                    .ok_or(Error::Corrupt("unit table length"))?;
+                if !(1..=8).contains(&width) {
+                    return Err(Error::Corrupt("unit table width"));
+                }
+                if (records as u64).checked_mul(width as u64) != Some(spans.len() as u64) {
+                    return Err(Error::Corrupt("unit table length"));
+                }
+                let mut out = Vec::new();
+                out.try_reserve_exact(records)
+                    .map_err(|_| Error::TooLarge)?;
+                for e in spans.chunks_exact(width as usize) {
+                    let mut le = [0u8; 8];
+                    le[..e.len()].copy_from_slice(e);
+                    let e = u64::from_le_bytes(le);
+                    if e < MIN_RECORD {
+                        return Err(Error::Corrupt("unit table entry"));
+                    }
+                    out.push(e);
+                }
+                Ok((state, Some(out)))
+            }
+            _ => Err(Error::Corrupt("unit table state")),
+        }
+    }
+
+    /// A filled reservation's payload: state 2, `width`, then `spans` in
+    /// `width` little-endian bytes each; `None` when a span does not fit.
+    #[cfg(feature = "encode")]
+    pub(crate) fn filled_reserve(spans: &[u64], width: u8) -> Option<Vec<u8>> {
+        let bits = 8 * width as u32;
+        if spans.iter().any(|&e| bits < 64 && e >> bits != 0) {
+            return None;
+        }
+        let mut out = Vec::with_capacity(2 + spans.len() * width as usize);
+        out.push(RESERVE_FILLED);
+        out.push(width);
+        for &e in spans {
+            out.extend_from_slice(&e.to_le_bytes()[..width as usize]);
+        }
+        Some(out)
+    }
+
+    /// The trailing unit index chunk (SPEC 2.7), whole, for `spans` of a `DATA`
+    /// payload of `data_len` bytes.
+    #[cfg(feature = "encode")]
+    pub(crate) fn index_chunk(spans: &[u64], data_len: u64) -> Vec<u8> {
+        let mut payload = Vec::with_capacity(3 * spans.len() + INDEX_FOOTER);
+        for &e in spans {
+            crate::put_varint(&mut payload, e);
+        }
+        let n = payload.len() + INDEX_FOOTER;
+        let chunk_len = chunk_len_of(n as u64);
+        payload.extend_from_slice(&data_len.to_le_bytes());
+        payload.extend_from_slice(&chunk_len.to_le_bytes());
+        payload.extend_from_slice(&UIDX);
+        let mut out = Vec::with_capacity(chunk_len as usize);
+        out.extend_from_slice(&UIDX);
+        crate::put_varint(&mut out, n as u64 + 1);
+        out.extend_from_slice(&payload);
+        out
+    }
+
+    /// A trailing unit index as found (SPEC 2.7): its entries' bytes and the
+    /// `DATA` payload length it is bound to.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) struct Index<'a> {
+        pub entries: &'a [u8],
+        pub data_len: u64,
+    }
+
+    /// The index in the payload of a `uIDX` chunk whose whole length is
+    /// `chunk_len` (tag, length field, payload): `None` when the footer does not
+    /// name it (too short, another `chunk_len`, another closing tag), and the
+    /// chunk is skipped.
+    pub(crate) fn index_footer(payload: &[u8], chunk_len: u64) -> Option<Index<'_>> {
+        let at = payload.len().checked_sub(INDEX_FOOTER)?;
+        let (entries, f) = payload.split_at(at);
+        let le = |b: &[u8]| u64::from_le_bytes(b.try_into().unwrap());
+        (f[16..] == UIDX && le(&f[8..16]) == chunk_len).then(|| Index {
+            entries,
+            data_len: le(&f[..8]),
+        })
+    }
+
+    /// Checks a trailing unit index found after a payload of `data_len` bytes
+    /// whose head is `head_len` bytes and names `records` main records: the
+    /// binding, then the entries as [`hint_entries`] reads a hint, then their
+    /// sum, which must be the bytes after the head. Returns the entries, which
+    /// the caller compares with the records' spans.
+    pub(crate) fn index_entries(
+        index: Index<'_>,
+        data_len: u64,
+        head_len: u64,
+        records: usize,
+    ) -> Result<Vec<u64>, Error> {
+        if index.data_len != data_len {
+            return Err(Error::Corrupt("unit index for another DATA"));
+        }
+        let entries = hint_entries(index.entries, records)?;
+        let sum = entries.iter().try_fold(0u64, |t, &e| t.checked_add(e));
+        if sum != data_len.checked_sub(head_len) {
+            return Err(MISMATCH);
+        }
+        Ok(entries)
+    }
+
+    /// The error of a unit table (hint, reservation or trailing index) whose
+    /// spans are not the records'.
+    pub(crate) const MISMATCH: Error = Error::Corrupt("unit table does not match the records");
+
+    /// A hint's entries against the payload: one per main record (`records`),
+    /// summing to at most `room` (the bytes after the head; `u64::MAX` for an
+    /// open payload a stream reads). Returns the sum.
+    pub(crate) fn check_hint(hint: &[u64], records: usize, room: u64) -> Result<u64, Error> {
+        if hint.len() != records {
+            return Err(Error::Corrupt("unit table length"));
+        }
+        hint.iter()
+            .try_fold(0u64, |t, &e| t.checked_add(e).filter(|&t| t <= room))
+            .ok_or(Error::Corrupt("unit table exceeds DATA"))
+    }
+
+    /// The unit-record grammar at one reader. The reader feeds it every
+    /// record's head in file order; it tells the main record it expects from
+    /// that record's side record (skipped), and with a hint checks each main
+    /// record's span against its entry.
+    pub(crate) struct Walk {
+        /// The header version the record ids are read under.
+        version: u8,
+        hint: Option<Vec<u64>>,
+        /// Hint entries used.
+        used: usize,
+        /// Start of the current span: the side record read before the main
+        /// record, if any.
+        side_at: Option<u64>,
+        /// Every span walked, kept for a trailing unit index that arrives after
+        /// the records (a forward reader of a check-tail payload, SPEC 2.7).
+        spans: Option<Vec<u64>>,
+        #[cfg(feature = "std")]
+        ordinals: bool,
+    }
+
+    impl Walk {
+        pub(crate) fn new(version: u8, hint: Option<Vec<u64>>) -> Walk {
+            Walk {
+                version,
+                hint,
+                used: 0,
+                side_at: None,
+                spans: None,
+                #[cfg(feature = "std")]
+                ordinals: false,
+            }
+        }
+
+        #[cfg(feature = "std")]
+        pub(crate) fn with_ordinals(version: u8, hint: Option<Vec<u64>>, ordinals: bool) -> Walk {
+            Walk {
+                version,
+                hint,
+                used: 0,
+                side_at: None,
+                spans: None,
+                ordinals,
+            }
+        }
+
+        /// Main records walked so far.
+        #[cfg(feature = "std")]
+        pub(crate) fn used(&self) -> usize {
+            self.used
+        }
+
+        #[cfg(feature = "std")]
+        pub(crate) fn ordinals(&self) -> bool {
+            self.ordinals
+        }
+
+        /// Keeps the spans of the `records` main records it walks.
+        #[cfg(feature = "std")]
+        pub(crate) fn keep_spans(&mut self, records: usize) -> Result<(), Error> {
+            let mut v = Vec::new();
+            v.try_reserve_exact(records).map_err(|_| Error::TooLarge)?;
+            self.spans = Some(v);
+            Ok(())
+        }
+
+        /// The spans kept by [`Self::keep_spans`].
+        #[cfg(feature = "std")]
+        pub(crate) fn take_spans(&mut self) -> Option<Vec<u64>> {
+            self.spans.take()
+        }
+
+        /// The record `id` (as written, under this walk's header version)
+        /// spanning `at..end`, read where the main record `kind` is expected:
+        /// `Ok(true)` when it is that record, `Ok(false)` for its side record,
+        /// which the reader skips.
+        pub(crate) fn head(
+            &mut self,
+            at: u64,
+            end: u64,
+            id: u64,
+            kind: u64,
+        ) -> Result<bool, Error> {
+            let id = crate::registry::unit_id(self.version, id);
+            if id == kind {
+                let start = self.side_at.take().unwrap_or(at);
+                if let Some(h) = &self.hint {
+                    let entry = *h
+                        .get(self.used)
+                        .ok_or(Error::Corrupt("unit table too short"))?;
+                    if entry != end - start {
+                        return Err(MISMATCH);
+                    }
+                }
+                self.used += 1;
+                if let Some(v) = &mut self.spans {
+                    v.try_reserve(1).map_err(|_| Error::TooLarge)?;
+                    v.push(end - start);
+                }
+                return Ok(true);
+            }
+            if id == crate::registry::side_of(kind) && self.side_at.is_none() {
+                self.side_at = Some(at);
+                return Ok(false);
+            }
+            Err(
+                if id & 1 == 0 || [R_DC, R_ALPHA, R_AC, R_EXACT, R_STRIPE, R_NATIVE].contains(&id) {
+                    Error::Corrupt("unit records out of order")
+                } else {
+                    Error::Unsupported("unknown unit record")
+                },
+            )
+        }
+
+        /// After the last main record: the hint must be used up.
+        pub(crate) fn finish(&self) -> Result<(), Error> {
+            if self.hint.as_ref().is_some_and(|h| h.len() != self.used) {
+                return Err(Error::Corrupt("unit table too long"));
+            }
+            Ok(())
+        }
+    }
+
+    /// The next record of `r`: its id and payload, bounded by the reader's end.
+    pub(crate) fn read_record<'a>(r: &mut ByteReader<'a>) -> Result<(u64, &'a [u8]), Error> {
+        let id = r.varint()?;
+        let n = r.varint()?;
+        // In u64: a length past the payload is the same error on every host.
+        if n > r.remaining() as u64 {
+            return Err(Error::Corrupt("record past end of DATA"));
+        }
+        Ok((id, r.bytes(n as usize)?))
+    }
+
+    /// The records of an in-memory payload, in record order, through one
+    /// [`Walk`].
+    pub(crate) struct Split<'r, 'a> {
+        r: &'r mut ByteReader<'a>,
+        walk: Walk,
+        ordinals: bool,
+    }
+
+    impl<'r, 'a> Split<'r, 'a> {
+        /// The records after a head (`r` just past it) of `units` units, with
+        /// the head's hint, whose spans must fit the bytes left (as every route
+        /// checks before reading a record).
+        #[cfg(any(feature = "native-jpeg", test))]
+        pub(crate) fn new(
+            r: &'r mut ByteReader<'a>,
+            version: u8,
+            hint: Option<Vec<u64>>,
+            units: usize,
+        ) -> Result<Self, Error> {
+            Self::with_ordinals(r, version, hint, units, false)
+        }
+
+        pub(crate) fn with_ordinals(
+            r: &'r mut ByteReader<'a>,
+            version: u8,
+            hint: Option<Vec<u64>>,
+            units: usize,
+            ordinals: bool,
+        ) -> Result<Self, Error> {
+            check_count(units, r.remaining() as u64)?;
+            if let Some(h) = &hint {
+                check_hint(h, h.len(), r.remaining() as u64)?;
+            }
+            Ok(Split {
+                r,
+                walk: Walk::new(version, hint),
+                ordinals,
+            })
+        }
+
+        /// The payload of the next main record, which must be `kind`.
+        pub(crate) fn next(&mut self, kind: u64) -> Result<&'a [u8], Error> {
+            loop {
+                let at = self.r.pos as u64;
+                let (id, payload) = read_record(self.r)?;
+                if self.walk.head(at, self.r.pos as u64, id, kind)? {
+                    if self.ordinals {
+                        let mut pr = ByteReader::new(payload);
+                        let ord = pr.varint()?;
+                        if ord != (self.walk.used - 1) as u64 {
+                            return Err(Error::Corrupt("unit record ordinal"));
+                        }
+                        return Ok(&payload[pr.pos..]);
+                    }
+                    return Ok(payload);
+                }
+            }
+        }
+
+        /// After the last main record.
+        pub(crate) fn finish(&self) -> Result<(), Error> {
+            self.walk.finish()
+        }
+    }
+
+    /// The payloads of the main records `kinds` that fill `bytes` exactly (a
+    /// unit, or one span, the region reader fetched by itself).
+    #[cfg(any(feature = "native-jpeg", test))]
+    pub(crate) fn split_span<'b>(
+        bytes: &'b [u8],
+        version: u8,
+        kinds: &[u64],
+        out: &mut [&'b [u8]],
+    ) -> Result<(), Error> {
+        split_span_indexed(bytes, version, kinds, None, out)
+    }
+
+    /// Splits a unit span, also checking that each main record starts with its
+    /// expected 0-based ordinal `first_ordinal + i` when `first_ordinal` is
+    /// `Some`.
+    #[cfg(any(feature = "v3", test))]
+    pub(crate) fn split_span_indexed<'b>(
+        bytes: &'b [u8],
+        version: u8,
+        kinds: &[u64],
+        first_ordinal: Option<usize>,
+        out: &mut [&'b [u8]],
+    ) -> Result<(), Error> {
+        let mut r = ByteReader::new(bytes);
+        let mut walk = Walk::new(version, None);
+        for (i, (o, &kind)) in out.iter_mut().zip(kinds).enumerate() {
+            *o = loop {
+                let at = r.pos as u64;
+                let (id, payload) = read_record(&mut r)?;
+                if walk.head(at, r.pos as u64, id, kind)? {
+                    if let Some(base) = first_ordinal {
+                        let mut pr = ByteReader::new(payload);
+                        let ord = pr.varint()?;
+                        if ord != (base + i) as u64 {
+                            return Err(Error::Corrupt("unit record ordinal"));
+                        }
+                        break &payload[pr.pos..];
+                    }
+                    break payload;
+                }
+            };
+        }
+        if r.remaining() != 0 {
+            return Err(Error::Corrupt("records do not fill their unit"));
+        }
+        Ok(())
+    }
+
+    /// Where each unit's main records sit in record order (SPEC 2.7): per
+    /// unit, in unit order (stripe-major, then column group), the DC record of
+    /// a lossy unit whose stripe starts a DC stripe, its alpha record (lossy
+    /// with alpha), its own record, then its exact record (lossy with exact
+    /// blocks). Closed form: no table of unit starts.
+    #[derive(Clone, Debug)]
+    pub(crate) struct UnitMap {
+        coverage: Option<alloc::sync::Arc<crate::lossy::dc_coverage::Coverage>>,
+        groups: usize,
+        native: bool,
+        /// Lossy stripes per DC stripe (0: lossless, no DC records).
+        k: usize,
+        alpha: bool,
+        exact: bool,
+    }
+
+    impl UnitMap {
+        #[cfg(feature = "std")]
+        pub(crate) fn groups(&self) -> usize {
+            self.groups
+        }
+
+        pub(crate) fn lossless(groups: usize) -> UnitMap {
+            UnitMap {
+                coverage: None,
+                groups,
+                native: false,
+                k: 0,
+                alpha: false,
+                exact: false,
+            }
+        }
+
+        pub(crate) fn lossy(groups: usize, k: usize, alpha: bool, exact: bool) -> UnitMap {
+            UnitMap {
+                coverage: None,
+                groups,
+                native: false,
+                k: k.max(1),
+                alpha,
+                exact,
+            }
+        }
+
+        #[cfg(feature = "native-jpeg")]
+        pub(crate) fn native() -> Self {
+            Self {
+                native: true,
+                ..Self::lossless(1)
+            }
+        }
+
+        pub(crate) fn with_coverage(
+            mut self,
+            coverage: Option<alloc::sync::Arc<crate::lossy::dc_coverage::Coverage>>,
+        ) -> Self {
+            self.coverage = coverage;
+            self
+        }
+
+        pub(crate) fn starts_dc_at(&self, s: usize, g: usize) -> bool {
+            self.coverage
+                .as_ref()
+                .map_or_else(|| self.starts_dc(s), |c| c.span(s, g).start == s)
+        }
+
+        pub(crate) fn kinds_at(&self, s: usize, g: usize) -> ([u64; 4], usize) {
+            if self.coverage.is_none() {
+                return self.kinds(s);
+            }
+            let mut kinds = [0; 4];
+            let mut n = 0;
+            for (on, kind) in [
+                (self.starts_dc_at(s, g), R_DC),
+                (self.alpha, R_ALPHA),
+                (true, R_AC),
+                (self.exact, R_EXACT),
+            ] {
+                if on {
+                    kinds[n] = kind;
+                    n += 1;
+                }
+            }
+            (kinds, n)
+        }
+
+        #[cfg(all(feature = "lab", feature = "std"))]
+        pub(crate) fn per_unit_at(&self, s: usize, g: usize) -> usize {
+            1 + self.extra() + usize::from(self.starts_dc_at(s, g))
+        }
+
+        /// Whether stripe `s` starts a DC stripe (its units carry DC records).
+        pub(crate) fn starts_dc(&self, s: usize) -> bool {
+            self.k != 0 && s.is_multiple_of(self.k)
+        }
+
+        /// Records every unit has besides its own: alpha and exact.
+        fn extra(&self) -> usize {
+            usize::from(self.alpha) + usize::from(self.exact)
+        }
+
+        /// Main records of a unit in stripe `s`.
+        pub(crate) fn per_unit(&self, s: usize) -> usize {
+            1 + self.extra() + usize::from(self.starts_dc(s))
+        }
+
+        /// The main record kinds of a unit in stripe `s`, in record order.
+        pub(crate) fn kinds(&self, s: usize) -> ([u64; 4], usize) {
+            if self.k == 0 {
+                return ([if self.native { R_NATIVE } else { R_STRIPE }, 0, 0, 0], 1);
+            }
+            let mut k = [0; 4];
+            let mut n = 0;
+            for (on, kind) in [
+                (self.starts_dc(s), R_DC),
+                (self.alpha, R_ALPHA),
+                (true, R_AC),
+                (self.exact, R_EXACT),
+            ] {
+                if on {
+                    k[n] = kind;
+                    n += 1;
+                }
+            }
+            (k, n)
+        }
+
+        /// Index of unit `u`'s first record (`u` up to the unit count, whose
+        /// record count [`Self::count`] checked: this cannot overflow).
+        pub(crate) fn first(&self, u: usize) -> usize {
+            let (s, g) = (u / self.groups, u % self.groups);
+            if let Some(c) = &self.coverage {
+                return u * (1 + self.extra()) + c.before(s, g);
+            }
+            (s * (1 + self.extra()) + self.dc_stripes(s)) * self.groups + g * self.per_unit(s)
+        }
+
+        /// DC stripes that start before stripe `s`.
+        fn dc_stripes(&self, s: usize) -> usize {
+            if self.k == 0 { 0 } else { s.div_ceil(self.k) }
+        }
+
+        /// Main records of a payload of `stripes` stripes.
+        pub(crate) fn count(&self, stripes: usize) -> Result<usize, Error> {
+            if let Some(c) = &self.coverage {
+                return stripes
+                    .checked_mul(self.groups)
+                    .and_then(|v| v.checked_mul(1 + self.extra()))
+                    .and_then(|v| v.checked_add(c.rectangles.len()))
+                    .ok_or(Error::TooLarge);
+            }
+            stripes
+                .checked_mul(1 + self.extra())
+                .and_then(|n| n.checked_add(self.dc_stripes(stripes)))
+                .and_then(|n| n.checked_mul(self.groups))
+                .ok_or(Error::TooLarge)
+        }
+
+        /// Walks every main record of a payload of `stripes` stripes after its
+        /// head (`r` just past it; the records must fill it), as every route
+        /// reads them, with `hint` compared span by span. Returns each main
+        /// record's span (its side record and itself).
+        #[cfg(any(feature = "native-jpeg", test))]
+        pub(crate) fn spans(
+            &self,
+            r: &mut ByteReader<'_>,
+            version: u8,
+            stripes: usize,
+            hint: Option<Vec<u64>>,
+        ) -> Result<Vec<u64>, Error> {
+            self.spans_with_ordinals(r, version, stripes, hint, false)
+        }
+
+        pub(crate) fn spans_with_ordinals(
+            &self,
+            r: &mut ByteReader<'_>,
+            version: u8,
+            stripes: usize,
+            hint: Option<Vec<u64>>,
+            ordinals: bool,
+        ) -> Result<Vec<u64>, Error> {
+            let units = stripes.checked_mul(self.groups).ok_or(Error::TooLarge)?;
+            check_count(units, r.remaining() as u64)?;
+            if let Some(h) = &hint {
+                check_hint(h, h.len(), r.remaining() as u64)?;
+            }
+            let mut walk = Walk::new(version, hint);
+            let mut out = Vec::new();
+            out.try_reserve_exact(self.count(stripes)?)
+                .map_err(|_| Error::TooLarge)?;
+            for u in 0..units {
+                let (kinds, n) = self.kinds_at(u / self.groups, u % self.groups);
+                for &kind in &kinds[..n] {
+                    let start = r.pos;
+                    loop {
+                        let at = r.pos as u64;
+                        let (id, payload) = read_record(r)?;
+                        if walk.head(at, r.pos as u64, id, kind)? {
+                            if ordinals {
+                                let mut pr = ByteReader::new(payload);
+                                if pr.varint()? != (walk.used - 1) as u64 {
+                                    return Err(Error::Corrupt("unit record ordinal"));
+                                }
+                            }
+                            break;
+                        }
+                    }
+                    out.push((r.pos - start) as u64);
+                }
+            }
+            walk.finish()?;
+            if r.remaining() != 0 {
+                return Err(Error::Corrupt("trailing DATA bytes"));
+            }
+            Ok(out)
+        }
+    }
+}
+#[cfg(feature = "v3")]
+pub(crate) use v3_records::*;
+
+#[cfg(all(test, feature = "encode", feature = "v3"))]
 mod tests {
     use super::*;
     use crate::put_varint;

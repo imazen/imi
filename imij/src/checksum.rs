@@ -44,6 +44,7 @@ pub(crate) enum Verify {
 }
 
 impl Verify {
+    #[cfg(feature = "v3")]
     pub(crate) fn from_flag(verify: bool, threads: usize) -> Verify {
         if verify {
             Verify::Now(threads)
@@ -69,7 +70,10 @@ impl Announced {
     /// `version` is the header's: the one-byte form was written only under
     /// header version 2.
     pub(crate) fn parse(rec: &[u8], version: u8) -> Announced {
+        #[cfg(not(feature = "v3"))]
+        let _ = version;
         match rec {
+            #[cfg(feature = "v3")]
             [k] if version == crate::parse::header::HEADER_VERSION_2
                 && (MIN_PIECE_LOG2..=MAX_PIECE_LOG2).contains(k) =>
             {
@@ -571,6 +575,7 @@ impl Pieces<'_> {
     }
 
     /// Pieces that overlap covered range `r`.
+    #[cfg(feature = "v3")]
     pub(crate) fn overlapping(&self, r: Range<u64>) -> Range<u64> {
         if r.start >= r.end {
             return 0..0;
@@ -666,6 +671,7 @@ pub(crate) fn explain_fetched(
 /// table yet), `end` the file offset read up to. The pieces holding bytes
 /// before `end` are checked (only those the file holds whole), and a
 /// mismatch is reported in place of `e`. Error path only.
+#[cfg(feature = "v3")]
 pub(crate) fn explain_in_memory(
     data: &[u8],
     announced: Option<Announced>,
@@ -1042,11 +1048,16 @@ mod tests {
             let mut extensions = vec![0, 3, 7, 7, 7];
             let insert_offset = extensions.len();
             // Opaque even ids above the checksum's (4 is the DATA locator,
-            // which writers rewrite).
-            crate::put_varint(&mut extensions, 6);
+            // which writers rewrite; 6 is V4 float guarantees).
+            let (id_a, id_b) = if cfg!(feature = "v3") {
+                (6, 8)
+            } else {
+                (8, 10)
+            };
+            crate::put_varint(&mut extensions, id_a);
             crate::put_varint(&mut extensions, payload_len);
             extensions.extend(core::iter::repeat_n(0xA5, payload_len as usize));
-            extensions.extend_from_slice(&[8, 0]);
+            extensions.extend_from_slice(&[id_b, 0]);
             crate::put_varint(&mut extensions, 128);
             extensions.extend_from_slice(&[3, 0x41, 0x42, 0x43]);
             let mut source = original[..8].to_vec();
@@ -1241,9 +1252,12 @@ mod tests {
         assert_eq!(p.inside(1..2048), 1..2);
         assert_eq!(p.inside(1..2047), 1..1);
         assert_eq!(p.inside(4000..5000), 4..5);
-        assert_eq!(p.overlapping(1..2047), 0..2);
-        assert_eq!(p.overlapping(1024..1025), 1..2);
-        assert_eq!(p.overlapping(5..5), 0..0);
+        #[cfg(feature = "v3")]
+        {
+            assert_eq!(p.overlapping(1..2047), 0..2);
+            assert_eq!(p.overlapping(1024..1025), 1..2);
+            assert_eq!(p.overlapping(5..5), 0..0);
+        }
         assert_eq!(p.covered.offset(10), 10);
         assert_eq!(p.covered.offset(10 + clen), 10);
     }

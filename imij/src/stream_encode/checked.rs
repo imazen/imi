@@ -1,7 +1,11 @@
 //! Streaming file checksums followed by the trailing unit index.
+use super::StreamEncodeError;
 use super::spool::Spool;
-use super::{GroupEncodeConfig, GroupRect, IndexedGroupEncoder, StreamEncodeError};
-use crate::{Error, ImageInfo, Metadata};
+#[cfg(feature = "v3")]
+use super::{GroupEncodeConfig, GroupRect, IndexedGroupEncoder};
+use crate::Error;
+#[cfg(feature = "v3")]
+use crate::{ImageInfo, Metadata};
 use std::io::{Read, Seek, Write};
 
 /// Memory, index-scratch and checksum-scratch budgets for checked group output.
@@ -47,10 +51,12 @@ impl ChecksummedGroupConfig {
 /// partial output on error. Invalid input extents may be corrected and retried.
 /// A decoder streaming a trailing checksum may emit rows before verification;
 /// callers must check its final result.
+#[cfg(feature = "v3")]
 pub struct ChecksummedGroupEncoder<W, I, C> {
     encoder: IndexedGroupEncoder<W, I>,
     checksum: Pieces<C>,
 }
+#[cfg(feature = "v3")]
 impl<W: Write, I: Read + Write + Seek, C: Read + Write + Seek> ChecksummedGroupEncoder<W, I, C> {
     /// Admit group working storage and index capacity before output. Checksum
     /// scratch is capped incrementally because compressed size is unknown.
@@ -176,6 +182,7 @@ impl<S: Read + Write + Seek> Pieces<S> {
         }
         Ok(())
     }
+    #[cfg(feature = "v3")]
     fn write_table(&mut self, writer: &mut impl Write) -> Result<(), StreamEncodeError> {
         self.write_table_with(|bytes| {
             writer.write_all(bytes)?;

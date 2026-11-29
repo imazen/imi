@@ -53,6 +53,7 @@ fn chunks<const VALIDATE: bool>(
             let body = match len {
                 Some(n) => chunks::payload(&mut reader, n)?,
                 None => {
+                    #[cfg(feature = "v3")]
                     let size = if header.version == 4 {
                         crate::v4::file::open_data_len(
                             &header,
@@ -63,6 +64,13 @@ fn chunks<const VALIDATE: bool>(
                     } else {
                         crate::v1::payload_len(&header, declared, &file[reader.pos..])?
                     };
+                    #[cfg(not(feature = "v3"))]
+                    let size = crate::v4::file::open_data_len(
+                        &header,
+                        declared,
+                        &file[reader.pos..],
+                        &v4_session,
+                    )?;
                     reader.bytes(size)?
                 }
             };
@@ -93,14 +101,17 @@ fn chunks<const VALIDATE: bool>(
         rules.finish()
     })();
     if let Err(e) = walked {
-        if header.version == 4 {
-            return Err(e);
+        #[cfg(feature = "v3")]
+        if header.version != 4 {
+            let announced = announced.map(|a| a.announced);
+            let end = reader.pos;
+            return Err(crate::checksum::explain_in_memory(
+                file, announced, checksum, end, e,
+            ));
         }
-        let announced = announced.map(|a| a.announced);
-        let end = reader.pos;
-        return Err(crate::checksum::explain_in_memory(
-            file, announced, checksum, end, e,
-        ));
+        #[cfg(not(feature = "v3"))]
+        let _ = announced;
+        return Err(e);
     }
     Ok((head_end, checksum))
 }

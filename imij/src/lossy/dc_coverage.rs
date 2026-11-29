@@ -1,6 +1,7 @@
 //! Consecutive AC-stripe coverage. Storage follows spans, never ID magnitude.
 use super::*;
 
+#[cfg(feature = "v3")]
 pub(super) const HEAD: u64 = crate::registry::HEAD_DC_COVERAGE;
 
 #[derive(Clone, Copy, Debug)]
@@ -110,6 +111,7 @@ mod tests {
 pub(crate) struct Coverage {
     lists: Vec<Vec<Span>>,
     pub rectangles: alloc::sync::Arc<Vec<(usize, usize, usize)>>,
+    #[cfg_attr(not(feature = "v3"), allow(dead_code))]
     sb: usize,
 }
 
@@ -238,6 +240,7 @@ impl Coverage {
         span
     }
 
+    #[cfg(feature = "v3")]
     pub fn before(&self, stripe: usize, group: usize) -> usize {
         self.rectangles.partition_point(|&(start, _, g)| {
             let s = start; // rectangles use block rows; callers use before_blocks.

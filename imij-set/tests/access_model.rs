@@ -682,6 +682,7 @@ fn recorded_interaction_classes_preserve_pixels_across_group_geometry() {
     }
 }
 
+#[cfg(feature = "v3")]
 #[test]
 fn unit_ordinals_reduce_cold_region_open_requests_and_flat_morton_pyramid_catalog_roundtrips() {
     let info = ImageInfo::new(769, 513, Channels::Rgb, SampleType::U8);

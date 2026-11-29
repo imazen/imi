@@ -20,6 +20,7 @@
 
 use super::{PARTITIONS, map_groups};
 use crate::Error;
+#[cfg(any(feature = "v3", feature = "encode"))]
 use alloc::vec::Vec;
 
 const PROB_BITS: u32 = 12;
@@ -43,6 +44,7 @@ impl Model {
         }
     }
 
+    #[cfg(any(feature = "v3", feature = "encode"))]
     #[inline(always)]
     fn write_symbol(&mut self, e: &mut Encoder, ctx: usize, symbol: u8) {
         e.bit(&mut self.any[ctx], symbol != 0);
@@ -73,6 +75,7 @@ impl Model {
 }
 
 /// Context class of a neighbouring group's symbol.
+#[cfg(feature = "v3")]
 #[inline]
 fn class(sym: Option<u8>) -> usize {
     match sym {
@@ -84,11 +87,13 @@ fn class(sym: Option<u8>) -> usize {
 
 /// Symbols of a unit's groups, by group row and column (`None`: no group or
 /// not coded yet).
+#[cfg(feature = "v3")]
 struct Grid {
     cols: usize,
     sym: Vec<u8>,
 }
 
+#[cfg(feature = "v3")]
 impl Grid {
     const NONE: u8 = 0xff;
 
@@ -113,6 +118,7 @@ impl Grid {
     }
 }
 
+#[cfg(any(feature = "v3", feature = "encode"))]
 pub(super) struct Encoder {
     low: u64,
     range: u32,
@@ -121,6 +127,7 @@ pub(super) struct Encoder {
     out: Vec<u8>,
 }
 
+#[cfg(any(feature = "v3", feature = "encode"))]
 impl Encoder {
     pub(super) fn new() -> Self {
         Self {
@@ -169,7 +176,7 @@ impl Encoder {
     /// Ends the stream: the code value in [low, low + range) with the most
     /// trailing zero bits, five flush bytes, the leading carry byte (always
     /// 0) and trailing zero bytes dropped.
-    #[cfg(feature = "encode")]
+    #[cfg(all(feature = "encode", feature = "v3"))]
     pub(super) fn finish(mut self) -> Vec<u8> {
         let hi = self.low + self.range as u64;
         for k in (0..=32).rev() {
@@ -245,6 +252,7 @@ impl<'a> Decoder<'a> {
     }
 
     /// Bytes of the map the decoding never read.
+    #[cfg(feature = "v3")]
     fn unread(&self) -> usize {
         self.bytes.len().saturating_sub(self.pos)
     }
@@ -252,7 +260,7 @@ impl<'a> Decoder<'a> {
 
 /// The group symbol of `roles` (one byte per parent of a `rows` x `cols`
 /// unit) at group (r, x).
-#[cfg(feature = "encode")]
+#[cfg(all(feature = "encode", feature = "v3"))]
 fn group_symbol(roles: &[u8], cols: usize, r: usize, x: usize, has: [bool; 4]) -> u8 {
     let at = [(0, 0), (0, 1), (1, 0), (1, 1)];
     let g: [u8; 4] = core::array::from_fn(|i| {
@@ -268,7 +276,7 @@ fn group_symbol(roles: &[u8], cols: usize, r: usize, x: usize, has: [bool; 4]) -
 /// Codes a unit's map: `roles` holds one merge role per parent of the
 /// `rows` x `cols` unit, every merge aligned and inside the unit. Returns
 /// the map's bytes, empty when nothing merges.
-#[cfg(feature = "encode")]
+#[cfg(all(feature = "encode", feature = "v3"))]
 pub(crate) fn encode(roles: &[u8], rows: usize, cols: usize) -> Vec<u8> {
     debug_assert_eq!(roles.len(), rows * cols);
     if roles.iter().all(|&r| r == 0) {
@@ -291,6 +299,7 @@ pub(crate) fn encode(roles: &[u8], rows: usize, cols: usize) -> Vec<u8> {
 /// parent of the `rows` x `cols` unit, all zero on entry). Corrupt: a unit
 /// without groups, tree value 7, a merge past the unit, a map that merges
 /// nothing, or map bytes the decoding never reads.
+#[cfg(feature = "v3")]
 pub(crate) fn decode(
     bytes: &[u8],
     rows: usize,
@@ -314,6 +323,7 @@ pub(crate) fn decode(
 /// The partition symbols of a map (its first section, SPEC 2.9.2) into
 /// `roles`; whether any group merges. Inlined so the range coder's state
 /// stays in registers, as in one function.
+#[cfg(feature = "v3")]
 #[inline(always)]
 fn symbols(
     d: &mut Decoder<'_>,
@@ -356,6 +366,7 @@ fn v4_context(index: usize, col: usize, columns: usize, symbol: impl Fn(usize) -
     usize::from(left.min(2)) * 3 + usize::from(up.min(2))
 }
 
+#[cfg(any(feature = "v3", feature = "encode"))]
 pub(crate) fn encode_v4_partitions(
     rows: usize,
     cols: usize,
@@ -379,6 +390,7 @@ pub(crate) fn encode_v4_partitions(
     Ok(encoder.flush())
 }
 
+#[cfg(any(feature = "v3", feature = "encode"))]
 pub(super) fn write_v4_partition_symbols(
     encoder: &mut Encoder,
     rows: usize,
@@ -453,12 +465,14 @@ pub(super) fn read_v4_partition_symbols(
 
 /// Number of split-flag contexts: plane (3) x left (3) x up (3) x the
 /// parent's luma flag (2).
+#[cfg(feature = "v3")]
 const SPLIT_CTX: usize = 54;
 
 /// The split-flag context of plane `plane` with the left and upper
 /// parents' classes (0 or 1: their flag in this plane, 0 without one; 2:
 /// absent, merged or bypassed) and the parent's luma flag (0 for luma
 /// itself).
+#[cfg(feature = "v3")]
 #[inline]
 fn split_ctx(plane: usize, left: usize, up: usize, luma: usize) -> usize {
     ((plane * 3 + left) * 3 + up) * 2 + luma
@@ -467,11 +481,13 @@ fn split_ctx(plane: usize, left: usize, up: usize, luma: usize) -> usize {
 /// Which parents of a unit carry flags: merged ones (a role) and bypassed
 /// ones (`bypass(b)`: exact or kept) carry none; the others one per plane
 /// with AC.
+#[cfg(feature = "v3")]
 struct Flagged<'a> {
     roles: &'a [u8],
     bypass: &'a dyn Fn(usize) -> bool,
 }
 
+#[cfg(feature = "v3")]
 impl Flagged<'_> {
     #[inline]
     fn none(&self, b: usize) -> bool {
@@ -497,7 +513,7 @@ impl Flagged<'_> {
 /// plane without AC decodes the same either way and has no flag). `splits`
 /// bits of planes without AC must be 0. Returns the map's bytes, empty when
 /// nothing merges or splits.
-#[cfg(feature = "encode")]
+#[cfg(all(feature = "encode", feature = "v3"))]
 pub(crate) fn encode_joint(
     roles: &[u8],
     splits: &[u8],
@@ -566,6 +582,7 @@ pub(crate) fn encode_joint(
 /// entry), flags as [`encode_joint`] codes them (`ac`, `bypass`). Returns
 /// whether any group merges. Corrupt: as [`decode`], or a map that neither
 /// merges nor splits.
+#[cfg(feature = "v3")]
 pub(crate) fn decode_joint(
     bytes: &[u8],
     (rows, cols): (usize, usize),
@@ -632,7 +649,7 @@ pub(crate) fn decode_joint(
     Ok(merged)
 }
 
-#[cfg(all(test, feature = "encode"))]
+#[cfg(all(test, feature = "encode", feature = "v3"))]
 mod tests {
     use super::*;
 

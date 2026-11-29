@@ -32,8 +32,10 @@ jobs:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Test (default)
+      - name: Test (default, V4-only)
         run: cargo test --release -p imij
+      - name: Test (opt-in v3 compatibility and migration)
+        run: cargo test --release -p imij --features v3
       - name: Test (native reader access model)
         run: cargo test --release -p imij-set --test access_model
       - name: Test (scalar reference decoder)
@@ -109,7 +111,11 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
-      - name: Clippy
+      - name: Clippy (default, V4-only)
         run: cargo clippy -p imij --all-targets -- -D warnings
+      - name: Clippy (opt-in v3)
+        run: cargo clippy -p imij --features v3 --all-targets -- -D warnings
+      - name: Clippy (imij-set)
+        run: cargo clippy -p imij-set --all-targets -- -D warnings
       - name: Fmt
-        run: cargo fmt -p imij -- --check
+        run: cargo fmt -p imij -p imij-set -- --check

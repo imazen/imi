@@ -150,6 +150,7 @@ fn encode_settings(
     Ok(out)
 }
 
+#[cfg(feature = "v3")]
 fn fixed_plans(p: &LossyParsed<'_>) -> Cell {
     fixed_layout_plans(&p.layouts)
 }
@@ -171,14 +172,18 @@ fn fixed_layout_plans(layouts: &[LossyChannelLayout; 3]) -> Cell {
 /// Serialize already-selected encoder decisions. This boundary neither reads
 /// compressed AC tokens nor expands a decoder model. The existing band encoder
 /// supplies its final coefficient/partition view before releasing that band.
-#[cfg(all(feature = "encode", feature = "std"))]
-pub(in crate::lossy) fn encoder_settings(
+#[cfg(feature = "encode")]
+pub(in crate::lossy) fn encoder_settings_with_bypass(
     stripe: &StripeCoefs,
     layouts: &[LossyChannelLayout; 3],
     partitioned: bool,
+    has_exact: bool,
+    skip_on: bool,
 ) -> Result<Vec<u8>, Error> {
     let base = fixed_layout_plans(layouts);
-    if !partitioned && stripe.splits.is_empty() && !layouts.iter().any(|layout| layout.adaptive()) {
+    let any_split = stripe.splits.iter().any(|&bits| bits != 0);
+    let adaptive = layouts.iter().any(|layout| layout.adaptive());
+    if !partitioned && !any_split && !adaptive {
         return Ok(Vec::new());
     }
 
@@ -191,12 +196,9 @@ pub(in crate::lossy) fn encoder_settings(
     cells
         .try_reserve_exact(count)
         .map_err(|_| Error::TooLarge)?;
-    // Native joint maps omit a split where the final channel has no AC.
-    let ac = stripe
-        .splits
-        .iter()
-        .any(|&bits| bits != 0)
-        .then(|| superblock::ac_bits(&stripe.q, stripe.nby * stripe.bw));
+    // Native joint maps omit a split where the final channel has no AC or the
+    // parent block is bypassed (exact or kept).
+    let ac = any_split.then(|| superblock::ac_bits(&stripe.q, stripe.nby * stripe.bw));
     for cy in (0..stripe.nby).step_by(2) {
         for cx in (0..stripe.bw).step_by(2) {
             let mut cell = base;
@@ -209,12 +211,17 @@ pub(in crate::lossy) fn encoder_settings(
                     if partitioned {
                         merge[j] = mode;
                     }
+                    let bypassed = {
+                        let c = stripe.aq.get(b).copied();
+                        (has_exact && c == Some(1)) || (skip_on && c == Some(0))
+                    };
                     for (c, layout) in layouts.iter().enumerate() {
-                        let split = stripe.splits.get(b).copied().unwrap_or(0)
-                            & ac.as_ref().map_or(0, |values| values[b])
-                            & (1 << c)
-                            != 0;
-                        let shape = layout.layout(!partitioned && mode & (1 << c) != 0);
+                        let split = !bypassed
+                            && stripe.splits.get(b).copied().unwrap_or(0)
+                                & ac.as_ref().map_or(0, |values| values[b])
+                                & (1 << c)
+                                != 0;
+                        let shape = layout.layout(adaptive && !partitioned && mode & (1 << c) != 0);
                         cell.plans[j * 3 + c] = if split {
                             1
                         } else if shape == subblock::Layout::FULL8 {
@@ -233,7 +240,7 @@ pub(in crate::lossy) fn encoder_settings(
     encode(&cells, &base, stripe.nby, stripe.bw)
 }
 
-#[cfg(all(feature = "encode", feature = "std"))]
+#[cfg(feature = "encode")]
 pub(in crate::lossy) fn encoder_image_settings(layouts: &[LossyChannelLayout; 3]) -> Vec<u8> {
     let mut output = Vec::new();
     number(&mut output, 0);
@@ -271,53 +278,62 @@ fn legacy_delta(out: &mut Vec<u8>, d: coding_defaults::Delta) {
     }
 }
 
-fn settings_capacity(p: &LossyParsed<'_>) -> Result<usize, Error> {
-    p.coding_defaults
-        .as_ref()
-        .map_or(0, |d| d.sets().len())
+fn defaults_capacity(defaults: &coding_defaults::Defaults) -> Result<usize, Error> {
+    defaults
+        .sets()
+        .len()
         .checked_mul(36)
         .and_then(|n| n.checked_add(64))
         .ok_or(Error::TooLarge)
 }
-fn image_settings(p: &LossyParsed<'_>) -> Result<(Vec<u8>, Cell), Error> {
+
+fn image_settings_from_defaults(
+    defaults: &coding_defaults::Defaults,
+) -> Result<(Vec<u8>, Cell), Error> {
     let mut out = Vec::new();
-    out.try_reserve_exact(settings_capacity(p)?)
+    out.try_reserve_exact(defaults_capacity(defaults)?)
         .map_err(|_| Error::TooLarge)?;
-    let base = if let Some(defaults) = &p.coding_defaults {
-        number(&mut out, defaults.sets().len() as u64);
-        for &(id, d) in defaults.sets() {
-            number(&mut out, id);
-            legacy_delta(&mut out, d);
-        }
-        let state = defaults.image();
-        let mut base = Cell {
-            partition: state.partition,
-            ac: state.scale,
-            ..Cell::default()
-        };
-        for (i, plan) in base.plans.iter_mut().enumerate() {
-            *plan = (state.small >> i & 1) as u8;
-        }
-        base
-    } else {
-        number(&mut out, 0);
-        fixed_plans(p)
+    number(&mut out, defaults.sets().len() as u64);
+    for &(id, d) in defaults.sets() {
+        number(&mut out, id);
+        legacy_delta(&mut out, d);
+    }
+    let state = defaults.image();
+    let mut base = Cell {
+        partition: state.partition,
+        ac: state.scale,
+        ..Cell::default()
     };
+    for (i, plan) in base.plans.iter_mut().enumerate() {
+        *plan = (state.small >> i & 1) as u8;
+    }
     delta(&mut out, &Cell::default(), &base);
     Ok((out, base))
 }
 
-fn scoped_settings(
-    p: &LossyParsed<'_>,
-    s: usize,
-    gi: usize,
-    bytes: &[u8],
+#[cfg(feature = "v3")]
+fn settings_capacity(p: &LossyParsed<'_>) -> Result<usize, Error> {
+    p.coding_defaults.as_ref().map_or(Ok(64), defaults_capacity)
+}
+#[cfg(feature = "v3")]
+fn image_settings(p: &LossyParsed<'_>) -> Result<(Vec<u8>, Cell), Error> {
+    if let Some(defaults) = &p.coding_defaults {
+        return image_settings_from_defaults(defaults);
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(64).map_err(|_| Error::TooLarge)?;
+    number(&mut out, 0);
+    let base = fixed_plans(p);
+    delta(&mut out, &Cell::default(), &base);
+    Ok((out, base))
+}
+
+fn scoped_settings_body(
+    defaults: &coding_defaults::Defaults,
+    rows: usize,
+    cols: usize,
+    settings: &[u8],
 ) -> Result<Vec<u8>, Error> {
-    let defaults = p
-        .coding_defaults
-        .as_ref()
-        .ok_or(Error::Corrupt("missing native scoped defaults"))?;
-    let (settings, _) = coding_defaults::Defaults::split(bytes)?;
     if settings.is_empty() {
         return Ok(Vec::new());
     }
@@ -363,11 +379,9 @@ fn scoped_settings(
     }
     selection(&mut r, &mut out, defaults)?;
     let count = r.var_usize()?;
-    let (_, g) = p.group(gi);
-    let (a, b) = g.rows(s);
-    let cells = (b - a)
+    let cells = rows
         .div_ceil(2)
-        .checked_mul(g.bw.div_ceil(2))
+        .checked_mul(cols.div_ceil(2))
         .ok_or(Error::TooLarge)?;
     if count > cells || count > r.remaining() / 2 {
         return Err(Error::Corrupt("native scoped override count"));
@@ -393,7 +407,25 @@ fn scoped_settings(
     Ok(out)
 }
 
+#[cfg(feature = "v3")]
+fn scoped_settings(
+    p: &LossyParsed<'_>,
+    s: usize,
+    gi: usize,
+    bytes: &[u8],
+) -> Result<Vec<u8>, Error> {
+    let defaults = p
+        .coding_defaults
+        .as_ref()
+        .ok_or(Error::Corrupt("missing native scoped defaults"))?;
+    let (settings, _) = coding_defaults::Defaults::split(bytes)?;
+    let (_, g) = p.group(gi);
+    let (a, b) = g.rows(s);
+    scoped_settings_body(defaults, b - a, g.bw, settings)
+}
+
 /// Resolve only the old unit's DC control rectangle, not an image-sized map.
+#[cfg(feature = "v3")]
 pub(super) fn scales(p: &LossyParsed<'_>, s: usize, gi: usize) -> Result<Vec<f32>, Error> {
     if !p.aq {
         return Ok(Vec::new());
@@ -440,6 +472,7 @@ pub(super) fn scales(p: &LossyParsed<'_>, s: usize, gi: usize) -> Result<Vec<f32
 
 /// Flatten legacy syntax into independent V4 transform-cell settings. All
 /// quantized coefficients, numeric controls and entropy bodies stay unchanged.
+#[cfg(feature = "v3")]
 fn settings(
     p: &LossyParsed<'_>,
     s: usize,
@@ -536,6 +569,16 @@ struct SourceModels<'a> {
 }
 
 impl<'a> SourceModels<'a> {
+    #[cfg(feature = "encode")]
+    fn empty(coder: LossyEntropy) -> Self {
+        Self {
+            catalog: BTreeMap::new(),
+            introduced: BTreeMap::new(),
+            banks: BTreeSet::new(),
+            coder,
+        }
+    }
+    #[cfg(feature = "v3")]
     fn new(records: &'a [u8], coder: LossyEntropy) -> Result<Self, Error> {
         let mut result = Self {
             catalog: BTreeMap::new(),
@@ -760,6 +803,7 @@ pub(in crate::lossy) fn quantizer(
 /// Convert an admitted native V2/V3 lossy payload without inverse transforms
 /// or requantization. One spatial tile preserves the original DC/exact packing.
 /// The outer rewriter owns metadata, nested files, locators and file checksums.
+#[cfg(feature = "v3")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn payload<C: Fn() -> bool + Sync>(
     info: ImageInfo,
@@ -1082,6 +1126,357 @@ pub(crate) fn payload<C: Fn() -> bool + Sync>(
     Ok(converted)
 }
 
+/// Inputs for direct whole-image V4 lossy payload assembly (no V3 container or
+/// re-parsing).
+#[cfg(feature = "encode")]
+pub(in crate::lossy) struct DirectV4Input<'a> {
+    pub info: &'a ImageInfo,
+    pub color: LossyColor,
+    pub kind: InputKind,
+    pub sb: u32,
+    pub gcols: usize,
+    pub ng: usize,
+    pub params: envelope::Params,
+    pub layouts: [LossyChannelLayout; 3],
+    pub adaptive_mask: u8,
+    pub aq_on: bool,
+    pub skip_on: bool,
+    pub fits16: bool,
+    pub dc_rows: usize,
+    pub coverage: Option<&'a dc_coverage::Coverage>,
+    pub exact: Option<&'a exact::Encoded>,
+    pub stripes: &'a [StripeCoefs],
+    pub any_merge: bool,
+    pub map_kind: MapKind,
+    pub default_maps: Option<&'a (Vec<u8>, Vec<Vec<u8>>)>,
+    pub tb: &'a [u8],
+    pub stripe_bytes: &'a [Vec<u8>],
+    pub dc_head: &'a [u8],
+    pub dc_stripes: &'a [Vec<u8>],
+    pub alpha: Option<(&'a [u8], &'a [Vec<u8>])>,
+    pub fresh_xyb_power: bool,
+    pub compact_states: bool,
+    pub local_ans: bool,
+    pub model_references: bool,
+    pub retained: &'a [u8],
+}
+
+#[cfg(feature = "encode")]
+fn numeric_lanes(head: &[u8]) -> Result<u8, Error> {
+    let mut r = ByteReader::new(head);
+    let _fields = r.varint()?;
+    r.u8()
+}
+
+/// Assemble a complete V4 lossy payload directly from encoder-owned models,
+/// coefficients, and entropy buffers without V3 framing or map re-decoding.
+#[cfg(feature = "encode")]
+pub(in crate::lossy) fn assemble_v4_payload(input: DirectV4Input<'_>) -> Result<Converted, Error> {
+    let stripe_count = input.stripe_bytes.len() / input.ng;
+    let mut model_writer = if input.model_references {
+        Some(model_refs::Writer::new(
+            input.tb,
+            input.params.entropy,
+            if input.params.seed.scope & crate::seeds::SCOPE_AC != 0 {
+                input.params.seed.bank
+            } else {
+                0
+            },
+        )?)
+    } else {
+        None
+    };
+    let ac_root = model_writer.as_ref().map_or(input.tb, |w| w.root);
+    let mut sources = SourceModels::empty(input.params.entropy);
+    for scope in [
+        crate::seeds::SCOPE_AC,
+        crate::seeds::SCOPE_DC,
+        crate::seeds::SCOPE_ALPHA,
+    ] {
+        if let Some(bank) = input.params.seed.scoped(scope) {
+            sources.banks.insert(bank.id);
+        }
+    }
+    let k = input.dc_rows / input.sb as usize;
+    let mut ac_ref_bytes: Vec<Vec<u8>> = Vec::new();
+    if let Some(writer) = &mut model_writer {
+        ac_ref_bytes
+            .try_reserve_exact(input.stripe_bytes.len())
+            .map_err(|_| Error::TooLarge)?;
+        let mut ordinal = 0u64;
+        for (u, st) in input.stripe_bytes.iter().enumerate() {
+            let (s, gi) = (u / input.ng, u % input.ng);
+            let has_dc = if let Some(cov) = input.coverage {
+                cov.span(s, gi).start == s
+            } else {
+                s % k == 0
+            };
+            if has_dc {
+                ordinal += 1;
+            }
+            if input.alpha.is_some() {
+                ordinal += 1;
+            }
+            let native = writer.ac(st, ordinal)?;
+            sources.scan(1, &native)?;
+            ac_ref_bytes.push(native);
+            ordinal += 1;
+            if input.exact.is_some() {
+                ordinal += 1;
+            }
+        }
+    }
+    sources.banks.remove(&0);
+    let layout = TileLayout::new(
+        input.ng as u32,
+        stripe_count as u32,
+        input.ng as u32,
+        stripe_count as u32,
+        TileOrder::Raster,
+    )?;
+    let mut setup = Vec::new();
+    setup
+        .try_reserve_exact(
+            input
+                .retained
+                .len()
+                .checked_add(256)
+                .ok_or(Error::TooLarge)?,
+        )
+        .map_err(|_| Error::TooLarge)?;
+    for value in [
+        input.sb as u64,
+        input.gcols as u64,
+        input.ng as u64,
+        stripe_count as u64,
+        0,
+        1,
+        input.params.entropy as u64,
+    ] {
+        number(&mut setup, value);
+    }
+    blob(
+        &mut setup,
+        &quantizer(
+            &input.params,
+            input.color,
+            input.kind,
+            input.fresh_xyb_power && !input.skip_on && xyb_power::supports(input.info, input.color),
+        ),
+    );
+    let control = if input.exact.is_some() {
+        2
+    } else if input.skip_on {
+        if input.aq_on { 4 } else { 3 }
+    } else {
+        u64::from(input.aq_on)
+    };
+    number(&mut setup, control);
+    number(&mut setup, u64::from(!input.fits16));
+    let defaults = input
+        .default_maps
+        .map(|(head, _)| coding_defaults::Defaults::read(head, &crate::parse::limits::Unrestricted))
+        .transpose()?;
+    let img_settings = if let Some(defaults) = &defaults {
+        image_settings_from_defaults(defaults)?.0
+    } else {
+        encoder_image_settings(&input.layouts)
+    };
+    blob(&mut setup, &img_settings);
+    let mut coverage = Vec::new();
+    if let Some(cov) = input.coverage {
+        number(&mut coverage, 1);
+        number(&mut coverage, input.ng as u64);
+        for gi in 0..input.ng {
+            let mut spans = Vec::new();
+            let mut stripe = 0;
+            while stripe < stripe_count {
+                let span = cov.span(stripe, gi);
+                spans.push(span.end - span.start);
+                stripe = span.end;
+            }
+            number(&mut coverage, spans.len() as u64);
+            for count in spans {
+                number(&mut coverage, count as u64);
+            }
+        }
+    } else {
+        number(&mut coverage, 0);
+        number(&mut coverage, k as u64);
+    }
+    blob(&mut setup, &coverage);
+    number(&mut setup, sources.banks.len() as u64);
+    for &bank in &sources.banks {
+        number(&mut setup, bank);
+    }
+    let dc_lanes = numeric_lanes(input.dc_head)?;
+    let alpha_lanes = input.alpha.map(|(h, _)| numeric_lanes(h)).transpose()?;
+    let exact_lanes = input
+        .exact
+        .map(|e| numeric_lanes(&e.nested_head))
+        .transpose()?;
+    number(
+        &mut setup,
+        1 + u64::from(alpha_lanes.is_some()) + u64::from(exact_lanes.is_some()),
+    );
+    number(&mut setup, 0);
+    number(&mut setup, u64::from(dc_lanes));
+    if let Some(lanes) = alpha_lanes {
+        number(&mut setup, 2);
+        number(&mut setup, u64::from(lanes));
+    }
+    if let (Some(exact), Some(lanes)) = (input.exact, exact_lanes) {
+        for value in [
+            3,
+            u64::from(lanes),
+            exact.row_blocks as u64,
+            exact.stripe_rows as u64,
+        ] {
+            number(&mut setup, value);
+        }
+    }
+    blob(&mut setup, input.retained);
+    let context = SetupContext::from_image_declaration(
+        input.info,
+        crate::Coding::Lossy,
+        Some(input.color),
+        &setup,
+    )?;
+    let mut writer = PayloadWriter::new(
+        layout,
+        ObjectIntegrity::Objects,
+        context,
+        &setup,
+        usize::MAX,
+    )?;
+    let mut models = OutputModels::new();
+    for (role, scope, head) in [
+        (0, crate::seeds::SCOPE_DC, Some(input.dc_head)),
+        (1, crate::seeds::SCOPE_AC, Some(ac_root)),
+        (2, crate::seeds::SCOPE_ALPHA, input.alpha.map(|(h, _)| h)),
+        (3, 0, input.exact.map(|e| e.nested_head.as_slice())),
+    ] {
+        if let Some(bytes) = head {
+            models.define(
+                &mut writer,
+                SourceModel {
+                    role,
+                    bank: input.params.seed.scoped(scope).map_or(0, |bank| bank.id),
+                    bytes,
+                },
+                None,
+            )?;
+        }
+    }
+    let mut counts = Vec::new();
+    let mut plan = Vec::new();
+    if let Some(exact) = input.exact {
+        for &count in &exact.counts {
+            number(&mut counts, count as u64);
+        }
+        blob(&mut plan, &counts);
+    }
+    writer.begin(0, &plan)?;
+    let mut ordinal = 0u64;
+    let mut exact_start = 0usize;
+    for (u, st) in input.stripe_bytes.iter().enumerate() {
+        let (s, gi) = (u / input.ng, u % input.ng);
+        let dc_unit = if let Some(cov) = input.coverage {
+            let span = cov.span(s, gi);
+            (span.start == s).then_some(span.unit)
+        } else {
+            (s % k == 0).then_some(s / k * input.ng + gi)
+        };
+        if let Some(unit) = dc_unit {
+            let target = (s * input.ng + gi) as u64;
+            let mut body = Vec::new();
+            number(&mut body, target);
+            number(&mut body, 0);
+            blobless(&mut body, &input.dc_stripes[unit], usize::MAX)?;
+            writer.object(51, EntryKind::Unit, 0, target, &body)?;
+            ordinal += 1;
+        }
+        if let Some((_, a)) = input.alpha {
+            let mut body = Vec::new();
+            number(&mut body, u as u64);
+            number(&mut body, 0);
+            blobless(&mut body, &a[u], usize::MAX)?;
+            writer.object(53, EntryKind::Unit, 2, u as u64, &body)?;
+            ordinal += 1;
+        }
+        let packed;
+        let (model, transient, compact, entropy) = if input.model_references {
+            sources.select(1, ordinal, &ac_ref_bytes[u])?
+        } else if input.local_ans {
+            let (model, compact, bytes) = local_ans::split(st)?;
+            (
+                model.map(|bytes| SourceModel {
+                    role: 1,
+                    bank: 0,
+                    bytes,
+                }),
+                true,
+                compact,
+                bytes,
+            )
+        } else if input.compact_states {
+            packed = compact::pack(st, input.stripes[u].bw.min(NL))?;
+            (None, false, true, &packed[..])
+        } else {
+            (None, false, false, &st[..])
+        };
+        let selected = model.map_or(Ok(0), |model| {
+            models.define(&mut writer, model, transient.then_some(u as u64))
+        })?;
+        let settings = if let (Some(defaults), Some((_, maps))) = (&defaults, input.default_maps) {
+            scoped_settings_body(
+                defaults,
+                input.stripes[u].nby,
+                input.stripes[u].bw,
+                &maps[u],
+            )?
+        } else if input.map_kind == MapKind::None && input.adaptive_mask == 0 {
+            Vec::new()
+        } else {
+            encoder_settings_with_bypass(
+                &input.stripes[u],
+                &input.layouts,
+                input.any_merge,
+                input.exact.is_some(),
+                input.skip_on,
+            )?
+        };
+        let mut body = Vec::new();
+        number(&mut body, u as u64);
+        blob(&mut body, &settings);
+        number(&mut body, selected);
+        if input.params.entropy == LossyEntropy::RunLevel {
+            number(&mut body, u64::from(compact));
+        }
+        blobless(&mut body, entropy, usize::MAX)?;
+        writer.object(55, EntryKind::Unit, 1, u as u64, &body)?;
+        ordinal += 1;
+        if let Some(exact) = input.exact {
+            let count = exact.counts[u];
+            for stripe in exact.carried_by(exact_start, count) {
+                let mut body = Vec::new();
+                number(&mut body, stripe as u64);
+                number(&mut body, 0);
+                blobless(&mut body, &exact.nested_stripes[stripe], usize::MAX)?;
+                writer.object(57, EntryKind::Unit, 3, stripe as u64, &body)?;
+            }
+            exact_start += count;
+            ordinal += 1;
+        }
+    }
+    writer.end(0)?;
+    let mut converted = writer.finish()?;
+    if sources.banks.contains(&1) {
+        converted.extra_features = converted.extra_features.with(crate::Feature::SeedBank1);
+    }
+    Ok(converted)
+}
+
 fn blobless(out: &mut Vec<u8>, bytes: &[u8], max: usize) -> Result<(), Error> {
     crate::v4::emit::extend(out, bytes, max)
 }
@@ -1292,6 +1687,7 @@ mod settings_tests {
         }
     }
 
+    #[cfg(feature = "v3")]
     #[test]
     fn zero_id_inheritance_and_explicit_clears_keep_native_scoped_meaning() {
         let info = ImageInfo::new(32, 16, Channels::Rgb, SampleType::U8);

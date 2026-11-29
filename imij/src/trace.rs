@@ -886,13 +886,14 @@ macro_rules! tfba {
     }};
 }
 
-#[cfg(not(all(feature = "lab", feature = "std")))]
+#[cfg(all(feature = "v3", not(all(feature = "lab", feature = "std"))))]
 macro_rules! tfba {
     ($name:expr, $r:expr, $n:expr) => {
         $r.bytes($n).await?
     };
 }
 
+#[cfg(feature = "v3")]
 pub(crate) use tfba;
 
 /// [`tf!`] with a meaning: `$desc(&value) -> String` renders the field.

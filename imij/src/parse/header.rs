@@ -6,7 +6,9 @@
 
 use alloc::vec::Vec;
 
-use crate::{ByteReader, Channels, Cicp, Error, ImageInfo, SampleType, put_varint};
+#[cfg(feature = "v3")]
+use crate::put_varint;
+use crate::{ByteReader, Channels, Cicp, Error, ImageInfo, SampleType};
 
 /// `IMI` CR LF 0x87 LF: CR LF catches line-ending conversion, the high-bit
 /// byte catches 7-bit transports, and the final LF catches LF to CR LF.
@@ -761,7 +763,7 @@ pub(crate) struct ParsedHeader {
     pub ext_at: usize,
     /// The DATA locator (header record 4) when present and well formed. It
     /// is a claim: readers check it against the chunks (SPEC 1.0).
-    #[cfg_attr(not(any(feature = "v3", feature = "std")), allow(dead_code))]
+    #[cfg(feature = "v3")]
     pub locator: Option<Locator>,
     /// The file checksum record (header record 2, SPEC 1.4), if any.
     pub checksum: Option<ChecksumRecord>,
@@ -828,7 +830,14 @@ pub(crate) fn read_header_prefix<'a>(
     r: &mut ByteReader<'a>,
     max_header_bytes: u64,
 ) -> Result<HeaderPrefix<'a>, Error> {
-    read_header_prefix_for::<false>(r, max_header_bytes)
+    #[cfg(feature = "v3")]
+    {
+        read_header_prefix_for::<false>(r, max_header_bytes)
+    }
+    #[cfg(not(feature = "v3"))]
+    {
+        read_header_prefix_for::<true>(r, max_header_bytes)
+    }
 }
 
 fn read_header_prefix_for<'a, const V4: bool>(
@@ -852,7 +861,7 @@ fn read_header_prefix_for<'a, const V4: bool>(
     let head_at = r.pos;
     let mut h = ByteReader::new(r.bytes_len(n)?);
     let version = tfd!("header version", h, h.u8()?, |v: &u8| d::header_version(*v));
-    if V4 {
+    if V4 && cfg!(feature = "v3") {
         if version != 4 {
             return Err(Error::Unsupported("expected header version 4"));
         }
@@ -898,15 +907,22 @@ pub(crate) fn read_versioned(
     r: &mut ByteReader<'_>,
     max_header_bytes: u64,
 ) -> Result<ParsedHeader, Error> {
-    if !cfg!(feature = "v3") || header_version(&r.data[r.pos..]).ok() == Some(4) {
-        read_header_v4(r, max_header_bytes)
-    } else {
-        read_header_sized(r)
+    #[cfg(feature = "v3")]
+    if header_version(&r.data[r.pos..]).ok() != Some(4) {
+        return read_header_sized(r);
     }
+    read_header_v4(r, max_header_bytes)
 }
 
 pub(crate) fn read_header_sized(r: &mut ByteReader<'_>) -> Result<ParsedHeader, Error> {
-    read_header_sized_for::<false>(r, u64::MAX)
+    #[cfg(feature = "v3")]
+    {
+        read_header_sized_for::<false>(r, u64::MAX)
+    }
+    #[cfg(not(feature = "v3"))]
+    {
+        read_header_v4(r, u64::MAX)
+    }
 }
 
 pub(crate) fn read_header_v4(
@@ -931,7 +947,7 @@ fn read_header_sized_for<const V4: bool>(
         len: n,
         head_at,
         body: mut h,
-    } = if V4 {
+    } = if V4 || !cfg!(feature = "v3") {
         read_header_prefix_for::<true>(r, max_header_bytes)?
     } else {
         read_header_prefix(r, max_header_bytes)?
@@ -1056,6 +1072,7 @@ fn read_header_sized_for<const V4: bool>(
     // know changes how the file must be read.
     let mut last: Option<u64> = None;
     let ext_at = head_at + h.pos;
+    #[cfg(feature = "v3")]
     let mut locator = None;
     let mut checksum = None;
     let mut float_guarantees = crate::float_guarantees::EMPTY;
@@ -1080,6 +1097,7 @@ fn read_header_sized_for<const V4: bool>(
             float_guarantees = crate::float_guarantees::parse(record, sample, channels.count())?;
             continue;
         }
+        #[cfg(feature = "v3")]
         if id == EXT_LOCATOR {
             locator = Locator::parse(tf!("DATA locator", h, h.bytes_len(len)?));
             continue;
@@ -1172,6 +1190,7 @@ fn read_header_sized_for<const V4: bool>(
         mask,
         len: n as usize,
         ext_at,
+        #[cfg(feature = "v3")]
         locator,
         checksum,
     })
@@ -1182,12 +1201,14 @@ fn read_header_sized_for<const V4: bool>(
 /// tag to the end of its head (where the first unit record starts).
 /// Ignorable: a reader uses it only after
 /// checking it against the chunks it names.
+#[cfg(feature = "v3")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Locator {
     pub prefix: u64,
     pub chunks: Vec<u64>,
 }
 
+#[cfg(feature = "v3")]
 impl Locator {
     pub(crate) fn bytes(&self) -> Vec<u8> {
         let mut b = Vec::with_capacity(4 + 3 * self.chunks.len());
@@ -1236,7 +1257,14 @@ pub(crate) fn check_decodable(h: &Header, declared: Features) -> Result<(), Erro
 #[cfg(all(test, feature = "encode"))]
 mod tests {
     use super::*;
+    use crate::put_varint;
     use crate::{Channels, EncodeConfig, LossyConfig, Metadata};
+
+    const TEST_VERSION: u8 = if cfg!(feature = "v3") {
+        HEADER_VERSION
+    } else {
+        4
+    };
 
     #[test]
     fn feature_ids_and_sets() {
@@ -1491,6 +1519,7 @@ mod tests {
         assert_eq!(version(Profile::Lossy, 9).features(), None);
     }
 
+    #[cfg(feature = "v3")]
     #[test]
     fn locator_round_trips_and_refuses_damage() {
         for l in [
@@ -1579,7 +1608,7 @@ mod tests {
 
     /// [`header_bytes`] with the feature mask's bytes as given.
     fn header_bytes_raw(present: u64, mask: &[u8], fields: &[u8]) -> Vec<u8> {
-        let mut body = vec![HEADER_VERSION];
+        let mut body = vec![TEST_VERSION];
         put_varint(&mut body, present);
         if present & F_FEATURES != 0 {
             body.extend_from_slice(mask);
@@ -1629,7 +1658,11 @@ mod tests {
         // bounds the mask (a continuation past it is truncated).
         let parse = |f: &[u8]| read_header_sized(&mut ByteReader::new(f)).map(|p| p.declared);
         for mask in [
-            [ff(9), vec![0x02]].concat(),
+            if cfg!(feature = "v3") {
+                [ff(9), vec![0x02]].concat()
+            } else {
+                [vec![0x80; 9], vec![0x02]].concat()
+            },
             [vec![0x80; 10], vec![0x01]].concat(),
             [vec![0x80; 100_000], vec![0x01]].concat(),
         ] {
@@ -1641,7 +1674,7 @@ mod tests {
             );
         }
         let mut f = SIGNATURE.to_vec();
-        f.extend_from_slice(&[5, HEADER_VERSION, F_FEATURES as u8, 0x80, 0x80, 0x80]);
+        f.extend_from_slice(&[5, TEST_VERSION, F_FEATURES as u8, 0x80, 0x80, 0x80]);
         assert_eq!(parse(&f).err(), Some(Error::Corrupt("truncated")));
         f = header_bytes_raw(F_FEATURES, &[0x82, 0x80, 0x00], &[]);
         assert_eq!(parse(&f).err(), Some(Error::Corrupt("non-minimal varint")));

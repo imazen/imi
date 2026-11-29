@@ -6,7 +6,9 @@
 //! is wrong with it; a [`crate::decode_resources::DecodeSession`] adds its
 //! cumulative budgets.
 
-use crate::{Error, ImageInfo, Limits, LossyChannelLayout, LossyColor};
+use crate::{Error, ImageInfo, Limits};
+#[cfg(feature = "v3")]
+use crate::{LossyChannelLayout, LossyColor};
 
 /// Refuses an image over `limits` (pixels, decoded bytes).
 pub(crate) fn check_limits(info: &ImageInfo, limits: &Limits) -> Result<(), Error> {
@@ -113,6 +115,7 @@ pub(crate) trait Admission {
     ) -> Result<(), Error> {
         Ok(())
     }
+    #[cfg(feature = "v3")]
     #[inline]
     fn lossy(
         &self,
@@ -124,6 +127,7 @@ pub(crate) trait Admission {
     ) -> Result<(), Error> {
         Ok(())
     }
+    #[cfg(feature = "v3")]
     #[inline]
     fn local_ans(&self, _units: u128) -> Result<(), Error> {
         Ok(())
@@ -132,9 +136,11 @@ pub(crate) trait Admission {
         Ok(())
     }
     /// Additional new-wire metadata/tables, for source-specific admission.
+    #[cfg(any(feature = "v3", feature = "encode"))]
     fn wire_extra_bytes(&self, _bytes: u128) -> Result<(), Error> {
         Ok(())
     }
+    #[cfg(feature = "v3")]
     #[inline]
     fn dc(&self, _parsed: &crate::v1::Parsed<'_>) -> Result<(), Error> {
         Ok(())
@@ -154,6 +160,7 @@ pub(crate) trait Admission {
         Ok(())
     }
     /// The nested exact-block image of a lossy file (its head).
+    #[cfg(feature = "v3")]
     #[inline]
     fn exact(&self, _parsed: &crate::v1::Parsed<'_>) -> Result<(), Error> {
         Ok(())
@@ -251,6 +258,7 @@ impl<A: Admission> Admission for Limited<'_, A> {
     ) -> Result<(), Error> {
         self.1.template(info, layout, lanes, rows, group, palette)
     }
+    #[cfg(feature = "v3")]
     #[inline]
     fn lossy(
         &self,
@@ -262,6 +270,7 @@ impl<A: Admission> Admission for Limited<'_, A> {
     ) -> Result<(), Error> {
         self.1.lossy(info, rows, group, color, layouts)
     }
+    #[cfg(feature = "v3")]
     #[inline]
     fn local_ans(&self, units: u128) -> Result<(), Error> {
         self.1.local_ans(units)
@@ -269,13 +278,16 @@ impl<A: Admission> Admission for Limited<'_, A> {
     fn ac_models(&self, models: u128) -> Result<(), Error> {
         self.1.ac_models(models)
     }
+    #[cfg(any(feature = "v3", feature = "encode"))]
     fn wire_extra_bytes(&self, bytes: u128) -> Result<(), Error> {
         self.1.wire_extra_bytes(bytes)
     }
+    #[cfg(feature = "v3")]
     #[inline]
     fn dc(&self, parsed: &crate::v1::Parsed<'_>) -> Result<(), Error> {
         self.1.dc(parsed)
     }
+    #[cfg(feature = "v3")]
     #[inline]
     fn exact(&self, parsed: &crate::v1::Parsed<'_>) -> Result<(), Error> {
         self.1.exact(parsed)
@@ -381,6 +393,7 @@ mod tests {
         fn model(&self) -> Result<(), Error> {
             self.hit()
         }
+        #[cfg(feature = "v3")]
         fn dc(&self, _: &crate::v1::Parsed<'_>) -> Result<(), Error> {
             self.hit()
         }

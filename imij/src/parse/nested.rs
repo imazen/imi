@@ -2,7 +2,7 @@
 //! (frames and pages after the first). One policy parses them all (SPEC
 //! 1.4 "Nested files").
 
-use crate::container::{self, File};
+use crate::container::File;
 use crate::parse::limits::Unrestricted;
 use crate::{Error, Limits};
 
@@ -22,26 +22,34 @@ impl NestedPolicy {
         file: &'a [u8],
         admission: &impl crate::parse::limits::Admission,
     ) -> Result<File<'a>, Error> {
-        if crate::parse::header::header_version(file).ok() == Some(4) {
-            return crate::v4::admitted::parse(file, admission, self.verify, self.limits);
+        #[cfg(not(feature = "v3"))]
+        {
+            crate::parse::header::header_version(file)?;
+            crate::v4::admitted::parse(file, admission, self.verify, self.limits)
         }
-        if let Some(limits) = &self.limits {
-            let header = crate::parse::header::read_versioned(
-                &mut crate::ByteReader::new(file),
-                admission.v4_resume().header_limit(),
-            )?;
-            crate::parse::limits::check_limits(&header.header.info, limits)?;
+        #[cfg(feature = "v3")]
+        {
+            if crate::parse::header::header_version(file).ok() == Some(4) {
+                return crate::v4::admitted::parse(file, admission, self.verify, self.limits);
+            }
+            if let Some(limits) = &self.limits {
+                let header = crate::parse::header::read_versioned(
+                    &mut crate::ByteReader::new(file),
+                    admission.v4_resume().header_limit(),
+                )?;
+                crate::parse::limits::check_limits(&header.header.info, limits)?;
+            }
+            let length = |h: &crate::Header, d, body: &'a [u8]| {
+                crate::v1::payload_len_checked(h, d, body, admission)
+            };
+            crate::container::parse_checked(
+                file,
+                false,
+                &length,
+                admission,
+                crate::checksum::Verify::from_flag(self.verify, 1),
+            )
         }
-        let length = |h: &crate::Header, d, body: &'a [u8]| {
-            crate::v1::payload_len_checked(h, d, body, admission)
-        };
-        container::parse_checked(
-            file,
-            false,
-            &length,
-            admission,
-            crate::checksum::Verify::from_flag(self.verify, 1),
-        )
     }
 
     pub(crate) fn parse_decodable_admitted<'a>(
@@ -71,9 +79,10 @@ impl NestedPolicy {
     }
 }
 
-#[cfg(all(test, feature = "encode"))]
+#[cfg(all(test, feature = "encode", feature = "v3"))]
 mod tests {
     use super::*;
+    use crate::container;
     use crate::{Channels, EncodeConfig, ImageInfo, Metadata, SampleType};
 
     fn file(checksum: bool) -> alloc::vec::Vec<u8> {

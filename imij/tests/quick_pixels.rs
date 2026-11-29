@@ -186,7 +186,7 @@ fn contiguous_bands_keep_partial_rows_and_checksum_schedules() {
     }
 }
 
-#[cfg(feature = "std")]
+#[cfg(all(feature = "std", feature = "v3"))]
 #[test]
 fn large_raw_bands_keep_partial_stripes_padding_and_checksums() {
     let info = ImageInfo::new(1025, 8209, Channels::Gray, SampleType::F32);
@@ -363,7 +363,7 @@ fn animation_crops_empty_frames_and_pages_keep_exact_canvas() {
     }
 }
 
-#[cfg(feature = "std")]
+#[cfg(all(feature = "std", feature = "v3"))]
 #[test]
 fn indexed_append_keeps_old_units_and_matches_fresh_file() {
     for policy in [
@@ -745,7 +745,7 @@ fn bit_smart_reader_denies_specific_preprocessing_work_before_data() {
     assert_eq!(callbacks, 0);
 }
 
-#[cfg(feature = "std")]
+#[cfg(all(feature = "std", feature = "v3"))]
 #[test]
 fn bit_smart_discovered_height_matches_fixed_indexed_bytes() {
     use imij::stream_encode::{GrowingHeightGroupEncoder, IndexedGroupEncoder};

@@ -91,6 +91,7 @@ impl BoundedLossyConfig {
 /// pass) and is checked at every band; a stop returns `Error::Cancelled`.
 /// Discard partial output after any error.
 #[allow(clippy::too_many_arguments)]
+#[cfg(feature = "v3")]
 pub fn encode_lossy_bounded<R, W, S>(
     source: &mut R,
     writer: W,
@@ -296,6 +297,7 @@ impl BoundedLossyPlan {
     /// Validate native settings, geometry, reservation width and the minimum
     /// index budget before allocating native execution state. Moves metadata
     /// without cloning its payloads; does not inspect a source or output backend.
+    #[cfg(feature = "v3")]
     pub fn new(
         info: ImageInfo,
         metadata: Metadata,
@@ -406,6 +408,7 @@ pub struct BoundedLossySession {
 
 impl BoundedLossySession {
     /// Plans the encode; refuses what [`encode_lossy_bounded`] refuses.
+    #[cfg(feature = "v3")]
     pub fn new(
         info: ImageInfo,
         metadata: &Metadata,

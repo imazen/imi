@@ -8,19 +8,30 @@ use num_traits::Float as _;
 use super::*;
 
 /// Presence bits (SPEC 2.8).
+#[cfg(feature = "v3")]
 const P_SEED: u64 = 1;
+#[cfg(feature = "v3")]
 const P_ENTROPY: u64 = 1 << 1;
+#[cfg(feature = "v3")]
 const P_MATRIX: u64 = 1 << 2;
+#[cfg(feature = "v3")]
 const P_DC: u64 = 1 << 3;
 /// A head record list follows the entropy tables.
+#[cfg(feature = "v3")]
 const P_RECORDS: u64 = 1 << 4;
 /// Ordinary rANS restart states (compact states are the default).
+#[cfg(feature = "v3")]
 const P_FULL_STATES: u64 = 1 << 5;
+#[cfg(feature = "v3")]
 const P_FLOOR: u64 = 1 << 6;
+#[cfg(feature = "v3")]
 const P_SCALE: u64 = 1 << 7;
+#[cfg(feature = "v3")]
 const P_MUL: u64 = 1 << 8;
 /// Full-width bank identifier and independent scope varint.
+#[cfg(feature = "v3")]
 const P_SEED_ID: u64 = 1 << 9;
+#[cfg(feature = "v3")]
 const P_ALL: u64 = (1 << 10) - 1;
 
 /// Base matrix ids of the Lossy 0.4 dequantization (feature
@@ -50,7 +61,7 @@ fn floats(out: &mut Vec<u8>, values: &[f32]) {
         out.extend_from_slice(&v.to_le_bytes());
     }
 }
-#[cfg(feature = "encode")]
+#[cfg(all(feature = "encode", feature = "v3"))]
 fn same(a: &[f32], b: &[f32]) -> bool {
     a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
 }
@@ -68,11 +79,13 @@ fn read_f32(r: &mut impl crate::parse::payload::HeadInput) -> Result<f32, Error>
     Ok(f32::from_le_bytes(r.bytes(4)?.try_into().unwrap()))
 }
 
+#[cfg(feature = "v3")]
 async fn read_f32_async(r: &mut impl crate::parse::payload::AsyncHeadInput) -> Result<f32, Error> {
     Ok(f32::from_le_bytes(r.bytes(4).await?.try_into().unwrap()))
 }
 
 /// The head's parameters.
+#[cfg(any(feature = "v3", feature = "encode"))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Params {
     pub scale: [f32; 3],
@@ -87,7 +100,7 @@ pub(super) struct Params {
 
 /// Writes the presence mask, the quantizer scale and the fields that differ
 /// from their defaults.
-#[cfg(feature = "encode")]
+#[cfg(all(feature = "encode", feature = "v3"))]
 pub(super) fn write(out: &mut Vec<u8>, color: LossyColor, kind: InputKind, p: &Params) {
     let qp = &p.qp;
     let base = QParams::from_quality(90.0, color, qp.matrix);
@@ -135,6 +148,144 @@ pub(super) fn write(out: &mut Vec<u8>, color: LossyColor, kind: InputKind, p: &P
     }
 }
 
+#[cfg(feature = "v3")]
+macro_rules! parse_envelope_body {
+    ($r:expr, $color:expr, $kind:expr, $declared:expr, $decodes:expr, $read_f32:ident $(, $($aw:tt)+)?) => {{
+        use crate::parse::header::Feature;
+        let present = $r.varint()$($($aw)+)??;
+        // A field this decoder does not know has no known length.
+        if present & !P_ALL != 0 {
+            return Err(Error::Unsupported("unknown lossy head field"));
+        }
+        let qscale = $read_f32($r)$($($aw)+)??;
+        let seed = if present & P_SEED != 0 {
+            if present & P_SEED_ID != 0 {
+                return Err(Error::Corrupt("conflicting seed bank fields"));
+            }
+            if !$declared.allows(Feature::SeedBank1) {
+                return Err(Error::Corrupt(
+                    "seed tables without the feature seed_bank_1",
+                ));
+            }
+            let s = $r.u8()$($($aw)+)??;
+            // Bank ids are 1..=15; at least one blob carries selectors.
+            if s & 0x80 != 0 || s & 0x70 == 0 || s & 15 == 0 {
+                return Err(Error::Corrupt("bad seed byte"));
+            }
+            // Bank 1 is the feature declared above. Another bank comes with
+            // its own feature id, which a decoder that lacks it refuses at the
+            // header, so here it is gated syntax without its feature (lab
+            // builds also read their experimental banks).
+            if crate::seeds::bank(u64::from(s & 15)).is_none() {
+                return Err(Error::Corrupt("seed bank without its feature"));
+            }
+            crate::seeds::Selection::legacy(s)
+        } else {
+            crate::seeds::Selection::NONE
+        };
+        let entropy = if present & P_ENTROPY != 0 {
+            match $r.u8()$($($aw)+)?? {
+                // Packed (1) and Split (2) are retired (SPEC 2.8): reserved.
+                1 | 2 => return Err(Error::Unsupported("retired entropy mode")),
+                // An entropy mode a later version may define.
+                v => LossyEntropy::from_u8(v).ok_or(Error::Unsupported("unknown entropy mode"))?,
+            }
+        } else {
+            LossyEntropy::RunLevel
+        };
+        let matrix = if present & P_MATRIX != 0 {
+            let m = $r.u8()$($($aw)+)??;
+            let gate = match m {
+                0..=2 => None,
+                m if MATRIX_PRESETS.contains(&m) => Some(Feature::DequantPresets),
+                MATRIX_EXPLICIT => Some(Feature::ExplicitTables),
+                _ => return Err(Error::Unsupported("unknown quantization matrix")),
+            };
+            match gate {
+                Some(f) if !$declared.allows(f) => {
+                    return Err(Error::Corrupt("quantization matrix without its feature"));
+                }
+                // A structure parse (writers finding where the head ends):
+                // the matrix is not decoded.
+                Some(_) if !$decodes => default_matrix($color),
+                Some(_) => m,
+                None => m,
+            }
+        } else {
+            default_matrix($color)
+        };
+        let dc = if present & P_DC != 0 {
+            let d = [$r.u8()$($($aw)+)??, $r.u8()$($($aw)+)??, $r.u8()$($($aw)+)??];
+            if d.contains(&0) {
+                return Err(Error::Corrupt("zero DC step multiplier"));
+            }
+            d
+        } else {
+            default_dc_step($color)
+        };
+        let floor = if present & P_FLOOR != 0 {
+            $read_f32($r)$($($aw)+)??
+        } else {
+            1.0
+        };
+        let mut scale = defaults($color, $kind);
+        if present & P_SCALE != 0 {
+            for s in &mut scale {
+                *s = $read_f32($r)$($($aw)+)??;
+            }
+        }
+        let mul = if present & P_MUL != 0 {
+            [
+                $read_f32($r)$($($aw)+)??,
+                $read_f32($r)$($($aw)+)??,
+                $read_f32($r)$($($aw)+)??,
+            ]
+        } else {
+            QParams::from_quality(90.0, $color, matrix).mul
+        };
+        let seed = if present & P_SEED_ID != 0 {
+            if !$declared.allows(Feature::SeedBankIds) {
+                return Err(Error::Corrupt("seed bank id without its feature"));
+            }
+            let id = $r.varint()$($($aw)+)??;
+            let scope = $r.varint()$($($aw)+)??;
+            if scope & !7 != 0 {
+                return Err(Error::Unsupported("unknown seed table scope"));
+            }
+            if id == 0 || scope == 0 {
+                return Err(Error::Corrupt("bad seed bank selection"));
+            }
+            if crate::seeds::bank(id).is_none() {
+                return Err(Error::Unsupported("unknown seed bank"));
+            }
+            crate::seeds::Selection::new(id, (scope as u8) << 4)
+        } else {
+            seed
+        };
+        let compact = present & P_FULL_STATES == 0;
+        if compact && entropy != LossyEntropy::RunLevel {
+            return Err(Error::Corrupt("compact states with incompatible entropy"));
+        }
+        Ok(Params {
+            scale,
+            qp: QParams {
+                scale: qscale,
+                floor,
+                mul,
+                matrix,
+                dc,
+                explicit: None,
+                bias: None,
+                transform: None,
+            },
+            entropy,
+            compact,
+            seed,
+            records: present & P_RECORDS != 0,
+        })
+    }};
+}
+
 /// Reads the parameters of a file whose header declares `declared`: the
 /// seed byte needs `seed_bank_1`; matrix ids 3, 4 and 5 `dequant_presets`,
 /// 63 `explicit_tables` (gated syntax without its feature is `Corrupt`).
@@ -142,6 +293,7 @@ pub(super) fn write(out: &mut Vec<u8>, color: LossyColor, kind: InputKind, p: &P
 /// features are implemented); a structure parse (writers finding where the
 /// head ends) accepts the declared syntax and keeps a placeholder (the
 /// values are not used).
+#[cfg(feature = "v3")]
 pub(super) fn read(
     r: &mut impl crate::parse::payload::HeadInput,
     color: LossyColor,
@@ -149,15 +301,10 @@ pub(super) fn read(
     declared: crate::parse::header::Features,
     decodes: bool,
 ) -> Result<Params, Error> {
-    crate::parse::payload::ready(read_async(
-        &mut crate::parse::payload::ReadyInput(r),
-        color,
-        kind,
-        declared,
-        decodes,
-    ))
+    parse_envelope_body!(r, color, kind, declared, decodes, read_f32)
 }
 
+#[cfg(feature = "v3")]
 pub(super) async fn read_async(
     r: &mut impl crate::parse::payload::AsyncHeadInput,
     color: LossyColor,
@@ -165,138 +312,7 @@ pub(super) async fn read_async(
     declared: crate::parse::header::Features,
     decodes: bool,
 ) -> Result<Params, Error> {
-    use crate::parse::header::Feature;
-    let present = r.varint().await?;
-    // A field this decoder does not know has no known length.
-    if present & !P_ALL != 0 {
-        return Err(Error::Unsupported("unknown lossy head field"));
-    }
-    let qscale = read_f32_async(r).await?;
-    let seed = if present & P_SEED != 0 {
-        if present & P_SEED_ID != 0 {
-            return Err(Error::Corrupt("conflicting seed bank fields"));
-        }
-        if !declared.allows(Feature::SeedBank1) {
-            return Err(Error::Corrupt(
-                "seed tables without the feature seed_bank_1",
-            ));
-        }
-        let s = r.u8().await?;
-        // Bank ids are 1..=15; at least one blob carries selectors.
-        if s & 0x80 != 0 || s & 0x70 == 0 || s & 15 == 0 {
-            return Err(Error::Corrupt("bad seed byte"));
-        }
-        // Bank 1 is the feature declared above. Another bank comes with
-        // its own feature id, which a decoder that lacks it refuses at the
-        // header, so here it is gated syntax without its feature (lab
-        // builds also read their experimental banks).
-        if crate::seeds::bank(u64::from(s & 15)).is_none() {
-            return Err(Error::Corrupt("seed bank without its feature"));
-        }
-        crate::seeds::Selection::legacy(s)
-    } else {
-        crate::seeds::Selection::NONE
-    };
-    let entropy = if present & P_ENTROPY != 0 {
-        match r.u8().await? {
-            // Packed (1) and Split (2) are retired (SPEC 2.8): reserved.
-            1 | 2 => return Err(Error::Unsupported("retired entropy mode")),
-            // An entropy mode a later version may define.
-            v => LossyEntropy::from_u8(v).ok_or(Error::Unsupported("unknown entropy mode"))?,
-        }
-    } else {
-        LossyEntropy::RunLevel
-    };
-    let matrix = if present & P_MATRIX != 0 {
-        let m = r.u8().await?;
-        let gate = match m {
-            0..=2 => None,
-            m if MATRIX_PRESETS.contains(&m) => Some(Feature::DequantPresets),
-            MATRIX_EXPLICIT => Some(Feature::ExplicitTables),
-            _ => return Err(Error::Unsupported("unknown quantization matrix")),
-        };
-        match gate {
-            Some(f) if !declared.allows(f) => {
-                return Err(Error::Corrupt("quantization matrix without its feature"));
-            }
-            // A structure parse (writers finding where the head ends):
-            // the matrix is not decoded.
-            Some(_) if !decodes => default_matrix(color),
-            Some(_) => m,
-            None => m,
-        }
-    } else {
-        default_matrix(color)
-    };
-    let dc = if present & P_DC != 0 {
-        let d = [r.u8().await?, r.u8().await?, r.u8().await?];
-        if d.contains(&0) {
-            return Err(Error::Corrupt("zero DC step multiplier"));
-        }
-        d
-    } else {
-        default_dc_step(color)
-    };
-    let floor = if present & P_FLOOR != 0 {
-        read_f32_async(r).await?
-    } else {
-        1.0
-    };
-    let mut scale = defaults(color, kind);
-    if present & P_SCALE != 0 {
-        for s in &mut scale {
-            *s = read_f32_async(r).await?;
-        }
-    }
-    let mul = if present & P_MUL != 0 {
-        [
-            read_f32_async(r).await?,
-            read_f32_async(r).await?,
-            read_f32_async(r).await?,
-        ]
-    } else {
-        QParams::from_quality(90.0, color, matrix).mul
-    };
-    let seed = if present & P_SEED_ID != 0 {
-        if !declared.allows(Feature::SeedBankIds) {
-            return Err(Error::Corrupt("seed bank id without its feature"));
-        }
-        let id = r.varint().await?;
-        let scope = r.varint().await?;
-        if scope & !7 != 0 {
-            return Err(Error::Unsupported("unknown seed table scope"));
-        }
-        if id == 0 || scope == 0 {
-            return Err(Error::Corrupt("bad seed bank selection"));
-        }
-        if crate::seeds::bank(id).is_none() {
-            return Err(Error::Unsupported("unknown seed bank"));
-        }
-        crate::seeds::Selection::new(id, (scope as u8) << 4)
-    } else {
-        seed
-    };
-    let compact = present & P_FULL_STATES == 0;
-    if compact && entropy != LossyEntropy::RunLevel {
-        return Err(Error::Corrupt("compact states with incompatible entropy"));
-    }
-    Ok(Params {
-        scale,
-        qp: QParams {
-            scale: qscale,
-            floor,
-            mul,
-            matrix,
-            dc,
-            explicit: None,
-            bias: None,
-            transform: None,
-        },
-        entropy,
-        compact,
-        seed,
-        records: present & P_RECORDS != 0,
-    })
+    parse_envelope_body!(r, color, kind, declared, decodes, read_f32_async, .await)
 }
 
 /// Explicit base tables (Lossy 0.4, matrix [`MATRIX_EXPLICIT`]): a header
@@ -481,7 +497,7 @@ pub(super) fn read_transform(r: &mut ByteReader<'_>) -> Result<ColorTransform, E
     })
 }
 
-#[cfg(all(test, feature = "encode"))]
+#[cfg(all(test, feature = "encode", feature = "v3"))]
 mod tests {
     use super::*;
     use crate::parse::header::{Feature, Features};

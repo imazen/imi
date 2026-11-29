@@ -174,6 +174,7 @@ impl SequenceEncoder {
                 Lowered::Quick(_) => false,
             };
             if eligible {
+                #[cfg(feature = "v3")]
                 let encoded = match coding {
                     Lowered::Quick(_) => {
                         unreachable!("quick units do not use reference predictors")
@@ -187,6 +188,28 @@ impl SequenceEncoder {
                         Some((reference.pixels, reference.stride)),
                     ),
                     Lowered::Lossy(c) => crate::lossy::encode_lossy_frame(
+                        item.pixels,
+                        item.stride,
+                        item.info,
+                        meta,
+                        c,
+                        Some((reference.pixels, reference.stride)),
+                    ),
+                };
+                #[cfg(not(feature = "v3"))]
+                let encoded = match coding {
+                    Lowered::Quick(_) => {
+                        unreachable!("quick units do not use reference predictors")
+                    }
+                    Lowered::Lossless(c) => crate::v1::encode_v4_frame(
+                        item.pixels,
+                        item.stride,
+                        item.info,
+                        meta,
+                        c,
+                        Some((reference.pixels, reference.stride)),
+                    ),
+                    Lowered::Lossy(c) => crate::lossy::encode_lossy_v4_frame(
                         item.pixels,
                         item.stride,
                         item.info,
@@ -297,6 +320,7 @@ impl SequenceEncoder {
 
     /// Finish with the retained V3 item grammar for explicit compatibility
     /// consumers. [`Self::finish`] emits V4.
+    #[cfg(feature = "v3")]
     pub fn finish_legacy(self) -> Result<Vec<u8>, Error> {
         if !self.defaults.is_empty() {
             return Err(Error::Unsupported("sequence defaults require V4"));
@@ -304,6 +328,7 @@ impl SequenceEncoder {
         self.finish_container()
     }
 
+    #[cfg(feature = "v3")]
     fn finish_container(self) -> Result<Vec<u8>, Error> {
         let (first, duration) = self.first.ok_or(Error::InvalidInput("no frames"))?;
         let first = container::require_features(first, self.features)?;
@@ -530,7 +555,14 @@ mod tests {
         let mut out =
             container::insert_before_data(&first, &[(ANIM, &[4, 0, 2, 0, 1, 0])]).unwrap();
         container::put_chunk(&mut out, &FRAM, &payload);
-        container::finish_unit_table(out).unwrap()
+        #[cfg(feature = "v3")]
+        {
+            container::finish_unit_table(out).unwrap()
+        }
+        #[cfg(not(feature = "v3"))]
+        {
+            out
+        }
     }
     #[test]
     fn reference_controls_are_admitted_before_any_image() {

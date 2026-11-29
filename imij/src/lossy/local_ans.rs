@@ -7,6 +7,7 @@
 use super::*;
 use alloc::boxed::Box;
 
+#[cfg(feature = "v3")]
 pub(super) const HEAD: u64 = crate::registry::HEAD_LOCAL_ANS;
 pub(super) const MAX_TABLE_BYTES: usize = 64 * 1024;
 
@@ -79,6 +80,7 @@ impl<'a> Unit<'a> {
 
 /// Resolve a unit's model outside the scalar/SIMD entropy loop. Global files
 /// borrow their existing tables; only an inline definition constructs tables.
+#[cfg(feature = "v3")]
 #[inline]
 pub(super) fn unit<'a>(p: &'a LossyParsed<'_>, bytes: &'a [u8]) -> Result<Unit<'a>, Error> {
     if let Some(models) = &p.model_refs {
@@ -112,6 +114,7 @@ pub(super) fn unit<'a>(p: &'a LossyParsed<'_>, bytes: &'a [u8]) -> Result<Unit<'
     })
 }
 
+#[cfg(any(feature = "v3", feature = "encode"))]
 pub(super) fn split(bytes: &[u8]) -> Result<(Option<&[u8]>, bool, &[u8]), Error> {
     let mut r = ByteReader::new(bytes);
     let control = r.varint()?;
@@ -128,6 +131,7 @@ pub(super) fn split(bytes: &[u8]) -> Result<(Option<&[u8]>, bool, &[u8]), Error>
     ))
 }
 
+#[cfg(feature = "v3")]
 pub(super) fn read(bytes: &[u8]) -> Result<Tables, Error> {
     let mut bits = BitReader::new(bytes);
     let tables = Tables::read(&mut bits, LossyEntropy::RunLevel, None)?;
@@ -273,7 +277,7 @@ pub(super) fn encode(
     Ok(best)
 }
 
-#[cfg(all(test, feature = "encode"))]
+#[cfg(all(test, feature = "encode", feature = "v3"))]
 mod tests {
     use super::*;
     use crate::planes::{Rect, SliceReader};

@@ -35,7 +35,9 @@ pub(crate) mod block_lab;
 pub(crate) mod bounded;
 #[cfg(feature = "lab")]
 pub mod chroma_lab;
+#[cfg(any(feature = "v3", feature = "encode"))]
 mod coding_defaults;
+#[cfg_attr(not(feature = "v3"), allow(dead_code))]
 pub(crate) mod coef;
 pub(crate) mod color;
 #[cfg(target_arch = "x86_64")]
@@ -43,6 +45,7 @@ mod color_v3;
 #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
 mod color_v4x;
 mod compact;
+#[cfg(any(feature = "v3", feature = "encode"))]
 pub(crate) mod dc_coverage;
 pub(crate) mod dct;
 pub(crate) mod dering;
@@ -54,12 +57,15 @@ mod entropy_avx2;
 mod entropy_avx512;
 #[cfg(target_arch = "aarch64")]
 mod entropy_neon;
+#[cfg(any(feature = "v3", feature = "encode"))]
 pub(crate) mod exact;
 mod local_ans;
 #[cfg(feature = "encode")]
 mod model_candidates;
+#[cfg(any(feature = "v3", feature = "encode"))]
 mod model_refs;
 mod reconstruction;
+#[cfg(feature = "v3")]
 pub(crate) mod rows;
 mod xyb_power;
 use reconstruction::Reconstruction;
@@ -67,9 +73,10 @@ pub(crate) mod v4;
 #[cfg(feature = "std")]
 #[cfg(feature = "encode")]
 pub(crate) use bounded::bounded_working_bytes;
+#[cfg(feature = "v3")]
 pub(crate) use rows::{LossyStream, OwnedRecords};
 mod superblock;
-#[cfg(feature = "std")]
+#[cfg(all(feature = "std", feature = "v3"))]
 pub(crate) use rows::read_lossy;
 pub(crate) use superblock::map::{decode_v4_partitions, joint as joint_settings};
 // Callers are gated on wasm32 (the portable kernels' target); `test` also
@@ -86,6 +93,7 @@ mod layout;
 mod small;
 #[cfg(feature = "lab")]
 pub(crate) mod small_lab;
+#[cfg_attr(not(any(feature = "v3", feature = "encode")), allow(dead_code))]
 mod subblock;
 pub use layout::{ChannelSampling, LossyChannelLayout, LossyTransform};
 #[cfg(feature = "lab")]
@@ -134,14 +142,18 @@ pub(crate) use config::{LossyConfig, adaptive_enabled, adaptive_mode};
 pub(crate) use encode::encode_lossy;
 #[cfg(all(feature = "lab", feature = "encode"))]
 pub(crate) use encode::encode_lossy_coefs;
+#[cfg(all(feature = "encode", not(feature = "v3")))]
+pub(crate) use encode::encode_lossy_v4_frame_with_progress;
 #[cfg(all(test, feature = "lab", feature = "encode"))]
 use encode::finish_lossy_frame;
 #[cfg(all(feature = "encode", feature = "native-jpeg"))]
 use encode::finish_quantized_coefficients;
-#[cfg(feature = "encode")]
+#[cfg(all(feature = "encode", feature = "v3"))]
 pub(crate) use encode::{
     encode_lossy_frame, encode_lossy_frame_with_progress, encode_lossy_with_progress,
 };
+#[cfg(feature = "encode")]
+pub(crate) use encode::{encode_lossy_v4_frame, encode_lossy_v4_with_progress};
 #[cfg(all(test, feature = "encode"))]
 use entropy_encode::ans_tables;
 #[cfg(feature = "encode")]
@@ -163,7 +175,7 @@ use num_traits::Float as _;
 use alloc::vec;
 use alloc::vec::Vec;
 
-#[cfg(feature = "encode")]
+#[cfg(all(feature = "encode", any(feature = "v3", feature = "std")))]
 use crate::Metadata;
 use crate::bits::BitReader;
 #[cfg(feature = "encode")]
@@ -184,12 +196,16 @@ use how_far::Pulse;
 
 /// Lossy head record ids (SPEC 2.8); id 10 is the unit table hint.
 /// Exact blocks (feature `exact_blocks`): block code 1 = exact block.
+#[cfg(feature = "v3")]
 const H_EXACT: u64 = crate::registry::HEAD_EXACT;
 /// AQ: the DC image's fourth channel holds AC step multipliers a/64.
+#[cfg(feature = "v3")]
 const H_AQ: u64 = crate::registry::HEAD_AQ;
 /// Keep blocks (inter frames): block code 0 keeps the reference block.
+#[cfg(feature = "v3")]
 const H_KEEP: u64 = crate::registry::HEAD_KEEP;
 /// The DC image's samples are i32 instead of u16.
+#[cfg(feature = "v3")]
 const H_DC32: u64 = crate::registry::HEAD_DC32;
 /// Lossy 0.4 explicit quantization tables (feature `explicit_tables`).
 const H_EXPLICIT: u64 = crate::registry::HEAD_EXPLICIT;
@@ -198,6 +214,7 @@ const H_BIAS: u64 = crate::registry::HEAD_BIAS;
 /// Lossy 0.4 color transform (feature `color_transform`).
 const H_TRANSFORM: u64 = crate::registry::HEAD_TRANSFORM;
 /// Per-plane channel layouts (transform size, sampling).
+#[cfg(feature = "v3")]
 const H_LAYOUTS: u64 = crate::registry::HEAD_LAYOUTS;
 
 pub(crate) use envelope::MATRIX_EXPLICIT;
@@ -512,6 +529,7 @@ impl Geom {
             sb: sb as usize,
         }
     }
+    #[cfg(any(feature = "v3", feature = "encode"))]
     fn stripes(&self) -> usize {
         self.bh.div_ceil(self.sb)
     }
@@ -756,7 +774,7 @@ pub(crate) fn small_stats_lab(data: &[u8]) -> Result<[u64; 7], Error> {
 
 /// LAB: the nested DC image of a lossy file (its info, packed samples and
 /// stripe height), for side-information studies and coefficient-parity tests.
-#[cfg(any(test, feature = "lab"))]
+#[cfg(all(feature = "v3", any(test, feature = "lab")))]
 #[cfg(feature = "encode")]
 pub(crate) fn dc_image_lab(data: &[u8]) -> Result<(ImageInfo, Vec<u8>, u32), Error> {
     #[cfg(feature = "lab")]
@@ -1181,7 +1199,7 @@ pub(crate) fn lossy_group_cols(cfg: &LossyConfig, w: usize) -> usize {
 
 /// Retain legacy packed-bank robustness/resource fixtures while the default
 /// writer uses the general varint field. Entropy payloads are unchanged.
-#[cfg(test)]
+#[cfg(all(test, feature = "v3"))]
 pub(crate) fn legacy_seed_fixture(file: &[u8]) -> Vec<u8> {
     let (info, color, body, declared) = crate::v1::lossy_body(file).unwrap().unwrap();
     let header = crate::v1::header(file).unwrap();
@@ -1506,6 +1524,8 @@ pub(crate) fn linear_rgb_lab(matrix: &[[f32; 4]; 3], values: [f32; 3]) -> [u8; 3
 mod decode;
 #[cfg(feature = "lab")]
 pub(crate) use decode::IDCT_FMA;
+#[cfg(any(feature = "v3", feature = "encode"))]
+pub(crate) use decode::MapKind;
 #[allow(unused_imports)]
 #[cfg(any(feature = "v3", feature = "lab"))]
 pub(crate) use decode::RegionGeometry;
@@ -1516,36 +1536,47 @@ pub(crate) use decode::force_gather;
 #[cfg(all(target_arch = "x86_64", feature = "lab"))]
 pub(crate) use decode::kernel_choice_str;
 use decode::parse::RansTables;
-#[cfg(feature = "lab")]
+#[cfg(all(feature = "lab", feature = "std"))]
 use decode::parse::trace_lossy_group;
-#[cfg(any(all(test, feature = "encode"), feature = "lab"))]
+#[cfg(all(feature = "v3", any(all(test, feature = "encode"), feature = "lab")))]
 pub(crate) use decode::parse_lossy;
+#[cfg(feature = "v3")]
 #[allow(unused_imports)]
 pub(crate) use decode::parse_lossy_head_checked;
-#[cfg(all(test, feature = "encode"))]
+#[cfg(all(test, feature = "encode", feature = "v3"))]
 use decode::recon::decode_lossy_impl;
 #[cfg(feature = "lab")]
 use decode::recon::decode_stripe_coefs;
-#[cfg(any(all(test, feature = "encode"), feature = "lab"))]
+#[cfg(all(feature = "v3", any(all(test, feature = "encode"), feature = "lab")))]
 use decode::recon::decode_stripe_raw;
 #[cfg(feature = "native-jpeg")]
 use decode::recon::finish_coefs;
 use decode::recon::{
-    AcModelView, RECON_CHUNK, code0_skips, color_chunk_row, dc_values, decode_coefficient_unit,
-    decode_stripe_bytes_mode, decode_stripe_raw_bytes, fill_dc, flat_run, pack_rows,
-    recon_chunk_blocks, recon_stripe_mode, resize_fallible,
+    AcModelView, RECON_CHUNK, color_chunk_row, dc_values, decode_coefficient_unit, fill_dc,
+    flat_run, pack_rows, recon_chunk_blocks, recon_stripe_mode,
 };
-#[cfg(all(test, feature = "std", feature = "encode"))]
+#[cfg(all(test, feature = "std", feature = "encode", feature = "v3"))]
 use decode::recon::{SHARED_DC, SHARED_DC_USED};
+#[cfg(feature = "v3")]
+use decode::recon::{
+    code0_skips, decode_stripe_bytes_mode, decode_stripe_raw_bytes, resize_fallible,
+};
 #[cfg(all(test, feature = "encode", feature = "lab", feature = "std"))]
 pub(crate) use decode::scoped_recon_chunk_override;
-#[cfg(all(feature = "std", any(all(test, feature = "encode"), feature = "lab")))]
+#[cfg(all(
+    feature = "std",
+    feature = "v3",
+    any(all(test, feature = "encode"), feature = "lab")
+))]
 pub(crate) use decode::set_shared_dc;
+#[cfg(feature = "v3")]
 pub(crate) use decode::{
-    LossyParsed, MapKind, Scratch, aq_dequant, decode_lossy_frame, decode_lossy_parsed,
-    decode_lossy_parsed_checked, decode_lossy_parsed_observed, decoder_recon_bytes,
-    decoder_table_bytes, decoder_transfer_table_bytes, parse_lossy_as, parse_lossy_checked,
-    parse_lossy_head_async, payload_len_checked, prof,
+    LossyParsed, Scratch, decode_lossy_frame, decode_lossy_parsed, decode_lossy_parsed_checked,
+    decode_lossy_parsed_observed, parse_lossy_as, parse_lossy_checked, parse_lossy_head_async,
+    payload_len_checked,
+};
+pub(crate) use decode::{
+    aq_dequant, decoder_recon_bytes, decoder_table_bytes, decoder_transfer_table_bytes, prof,
 };
 #[cfg(all(feature = "std", feature = "lab"))]
 pub(crate) use decode::{decode_lossy_frame_observed, set_keep_scratch};

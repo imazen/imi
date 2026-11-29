@@ -188,7 +188,7 @@ fn witness(info: &ImageInfo) -> (Vec<u8>, Vec<Vec<u8>>, Vec<u8>, usize) {
         assert_eq!(r.remaining(), 0);
         encoder.consume_output(encoder.output().len()).unwrap();
     }
-    encoder.finish().unwrap();
+    assert!(encoder.is_finished());
     (head, groups, pixels, stride)
 }
 

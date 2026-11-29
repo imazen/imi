@@ -261,12 +261,11 @@ fn region_bitmap_checksums_crop_limits_and_late_failure_retain_their_scope() {
             }
             .with_column_groups(Some(16))
             .with_checksum(checksum);
-            let native = config
-                .encode_legacy_samples(crate::ImageRef::packed(&pixels, &info), &Default::default())
+            let file = config
+                .encode_samples(crate::ImageRef::packed(&pixels, &info), &Default::default())
                 .unwrap();
-            let native = crate::pixelsum::add_pixel_checksum(native).unwrap();
-            let file = upgrade_image(&native, &crate::UpgradeLimits::default()).unwrap();
-            let expected = crate::decode(&native).unwrap().1;
+            let file = crate::pixelsum::add_pixel_checksum(file).unwrap();
+            let expected = crate::decode(&file).unwrap().1;
             let limits = crate::Limits {
                 max_pixels: 100,
                 max_bytes: 64 << 20,
@@ -374,14 +373,13 @@ fn observed_regions_stop_before_io_and_preserve_unwritten_output() {
         .map(|i| (i * 73) as u8)
         .collect();
     for lossy in [false, true] {
-        let native = if lossy {
+        let file = if lossy {
             ImiEncoderConfig::lossy(73.0)
         } else {
             ImiEncoderConfig::lossless()
         }
-        .encode_legacy_samples(crate::ImageRef::packed(&pixels, &info), &Default::default())
+        .encode_samples(crate::ImageRef::packed(&pixels, &info), &Default::default())
         .unwrap();
-        let file = upgrade_image(&native, &crate::UpgradeLimits::default()).unwrap();
         let mut reader = crate::region::RegionReader::open(SliceReader::new(&file)).unwrap();
         let pulse = how_far::StopOnly::new(Stopped);
         let before = reader.read_stats();
@@ -407,7 +405,7 @@ fn observed_regions_stop_before_io_and_preserve_unwritten_output() {
                 info.row_bytes(),
             )
             .unwrap();
-        assert_eq!(output, crate::decode(&native).unwrap().1);
+        assert_eq!(output, crate::decode(&file).unwrap().1);
     }
 }
 
@@ -420,8 +418,12 @@ fn unindexed_and_indexed_regions_share_pixels_models_and_late_checksums() {
     for coding in 0..4 {
         for checksum in [false, true] {
             let config = match coding {
-                0 => ImiEncoderConfig::lossless().with_row_groups(RowGroups::new(9, 7, 8 << 20)),
-                1 => ImiEncoderConfig::quick().with_row_groups(RowGroups::new(9, 7, 8 << 20)),
+                0 => ImiEncoderConfig::lossless()
+                    .with_column_groups(Some(9))
+                    .tune_lossless(|t| t.stripe_rows = Some(7)),
+                1 => ImiEncoderConfig::quick()
+                    .with_column_groups(Some(9))
+                    .tune_lossless(|t| t.stripe_rows = Some(7)),
                 _ => ImiEncoderConfig::lossy(73.0)
                     .with_column_groups(Some(16))
                     .tune_lossy(|t| {
@@ -435,12 +437,11 @@ fn unindexed_and_indexed_regions_share_pixels_models_and_late_checksums() {
                     }),
             }
             .with_checksum(checksum);
-            let native = config
-                .encode_legacy_samples(crate::ImageRef::packed(&source, &info), &Default::default())
+            let base = config
+                .encode_samples(crate::ImageRef::packed(&source, &info), &Default::default())
                 .unwrap();
-            let native = crate::pixelsum::add_pixel_checksum(native).unwrap();
-            let expected = crate::decode(&native).unwrap().1;
-            let base = upgrade_image(&native, &crate::UpgradeLimits::default()).unwrap();
+            let base = crate::pixelsum::add_pixel_checksum(base).unwrap();
+            let expected = crate::decode(&base).unwrap().1;
             for placement in [
                 DirectoryPlacement::None,
                 DirectoryPlacement::Front,

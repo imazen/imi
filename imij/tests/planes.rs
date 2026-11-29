@@ -39,6 +39,7 @@ fn scalar_file() -> (Vec<u8>, PlaneId, Vec<u8>) {
     (b.finish().unwrap(), id, pixels)
 }
 
+#[cfg(feature = "v3")]
 #[test]
 fn adding_planes_to_v2_primaries_keeps_the_directory_in_version_two() {
     for primary in [

@@ -285,12 +285,16 @@ use crate::bits::BitWriter;
 mod costs;
 
 /// Seed-byte scope bits.
+#[cfg(any(feature = "v3", feature = "encode"))]
 pub(crate) const SCOPE_AC: u8 = 1 << 4;
+#[cfg(any(feature = "v3", feature = "encode"))]
 pub(crate) const SCOPE_DC: u8 = 1 << 5;
+#[cfg(any(feature = "v3", feature = "encode"))]
 pub(crate) const SCOPE_ALPHA: u8 = 1 << 6;
 
 /// File seed selection. The identifier is separate from table-scope flags.
 /// Legacy packed fields remain readable/remuxable; new encoders use varints.
+#[cfg(any(feature = "v3", feature = "encode"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Selection {
     pub bank: u64,
@@ -298,6 +302,7 @@ pub(crate) struct Selection {
     pub legacy: bool,
 }
 
+#[cfg(any(feature = "v3", feature = "encode"))]
 impl Selection {
     pub const NONE: Self = Self {
         bank: 0,
@@ -313,6 +318,7 @@ impl Selection {
         }
     }
 
+    #[cfg(feature = "v3")]
     pub const fn legacy(byte: u8) -> Self {
         Self {
             bank: (byte & 15) as u64,
@@ -321,7 +327,7 @@ impl Selection {
         }
     }
 
-    #[cfg(feature = "encode")]
+    #[cfg(all(feature = "encode", feature = "v3"))]
     pub const fn is_some(self) -> bool {
         self.scope != 0
     }

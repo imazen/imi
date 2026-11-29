@@ -7,6 +7,7 @@ use crate::Error;
 use crate::decode_resources::DecodeSession;
 use crate::parse::limits::Admission;
 
+#[cfg(any(feature = "v3", feature = "encode"))]
 pub(crate) mod convert;
 #[cfg(all(feature = "encode", feature = "std"))]
 pub(crate) mod encode;

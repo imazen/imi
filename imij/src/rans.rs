@@ -1153,6 +1153,7 @@ pub(crate) struct Words<'a> {
 }
 
 impl<'a> Words<'a> {
+    #[cfg(feature = "v3")]
     pub(crate) fn span(&self, source: &[u8]) -> Result<core::ops::Range<usize>, Error> {
         crate::owned::span(source, self.body)
     }

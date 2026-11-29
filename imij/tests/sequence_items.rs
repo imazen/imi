@@ -20,7 +20,15 @@ fn indexed_frame_prefix_requires_a_supported_outer_version() {
     // whose bytes are fetched separately from this prefix.
     let prefix = b"fRAM\x07\x00\x00\x00\x01\x00";
     for version in [2, 3, 4] {
-        imij::check_indexed_frame_prefix(prefix, version, 1, 1, None).unwrap();
+        let res = imij::check_indexed_frame_prefix(prefix, version, 1, 1, None);
+        if version == 4 || cfg!(feature = "v3") {
+            res.unwrap();
+        } else {
+            assert_eq!(
+                res,
+                Err(Error::Unsupported("enable the v3 feature for V2/V3 images")),
+            );
+        }
     }
     for version in [0, 1, 5, 255] {
         assert_eq!(

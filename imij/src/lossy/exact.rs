@@ -16,6 +16,7 @@
 //! Measurements: benchmarks/lossless_over_lossy_2026-10-07 (the feature),
 //! benchmarks/exact_blocks_per_unit_2026-10-11 (the locator).
 
+#[cfg(feature = "v3")]
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -27,551 +28,560 @@ use super::coef::Tables;
 use super::coef::{self, ZIGZAG, ac_ctx, eob_ctx, rl_token};
 #[cfg(feature = "encode")]
 use super::{Group, NCH, StripeCoefs};
+#[cfg(feature = "v3")]
+use crate::ByteReader;
+use crate::Error;
 #[cfg(feature = "encode")]
 use crate::rans::M;
 #[cfg(feature = "encode")]
 use crate::rans::NL;
-use crate::{ByteReader, Error};
 
 /// Most blocks per packed row of the nested image.
 pub(crate) const ROW_BLOCKS: usize = 64;
 
-/// Where a nested stripe sits: the unit whose exact record carries it, its
-/// offset in that record and its size.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct StripeAt {
-    pub(crate) unit: usize,
-    pub(crate) offset: usize,
-    pub(crate) len: usize,
-}
+#[cfg(feature = "v3")]
+mod v3_exact {
+    use super::*;
 
-/// Exact blocks of a parsed lossy file.
-pub(crate) struct Exact<'a> {
-    /// The nested lossless RGB8 block-list image; its stripes are collected
-    /// from the unit records.
-    pub(crate) img: crate::v1::Parsed<'a>,
-    /// Per unit, in decode order: first list entry and exact block count
-    /// (from the head).
-    pub(crate) ranges: Vec<(usize, usize)>,
-    /// Per nested stripe: where it sits (from the head).
-    pub(crate) stripes_at: Vec<StripeAt>,
-    /// Per unit, in decode order: its exact record (in-memory files).
-    pub(crate) records: Vec<&'a [u8]>,
-}
+    /// Where a nested stripe sits: the unit whose exact record carries it, its
+    /// offset in that record and its size.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) struct StripeAt {
+        pub(crate) unit: usize,
+        pub(crate) offset: usize,
+        pub(crate) len: usize,
+    }
 
-impl Exact<'static> {
-    /// Parses the exact head of a payload of `units` units, unit `u` having
-    /// `unit_blocks(u)` blocks: varint B (blocks per packed row), one varint
-    /// per unit (its exact blocks), the nested image's lossless head, one
-    /// varint per nested stripe (its bytes); nothing after.
-    pub(crate) fn parse_head(
-        r: &mut ByteReader<'_>,
-        bw: usize,
-        units: usize,
-        unit_blocks: impl Fn(usize) -> usize,
-        admission: &impl crate::parse::limits::Admission,
-    ) -> Result<Self, Error> {
-        let b = r.var_usize()?;
-        if b == 0 || b > bw.min(ROW_BLOCKS) {
-            return Err(Error::Corrupt("exact blocks geometry"));
-        }
-        // Every count takes at least a byte: bound the list before reserving.
-        if units > r.remaining() {
-            return Err(Error::Corrupt("exact block counts exceed the head"));
-        }
-        let mut ranges = Vec::new();
-        ranges
-            .try_reserve_exact(units)
-            .map_err(|_| Error::TooLarge)?;
-        let mut blocks = 0usize;
-        for u in 0..units {
-            let n = r.var_usize()?;
-            if n > unit_blocks(u) {
-                return Err(Error::Corrupt("exact block count"));
+    /// Exact blocks of a parsed lossy file.
+    pub(crate) struct Exact<'a> {
+        /// The nested lossless RGB8 block-list image; its stripes are collected
+        /// from the unit records.
+        pub(crate) img: crate::v1::Parsed<'a>,
+        /// Per unit, in decode order: first list entry and exact block count
+        /// (from the head).
+        pub(crate) ranges: Vec<(usize, usize)>,
+        /// Per nested stripe: where it sits (from the head).
+        pub(crate) stripes_at: Vec<StripeAt>,
+        /// Per unit, in decode order: its exact record (in-memory files).
+        pub(crate) records: Vec<&'a [u8]>,
+    }
+
+    impl Exact<'static> {
+        /// Parses the exact head of a payload of `units` units, unit `u` having
+        /// `unit_blocks(u)` blocks: varint B (blocks per packed row), one varint
+        /// per unit (its exact blocks), the nested image's lossless head, one
+        /// varint per nested stripe (its bytes); nothing after.
+        pub(crate) fn parse_head(
+            r: &mut ByteReader<'_>,
+            bw: usize,
+            units: usize,
+            unit_blocks: impl Fn(usize) -> usize,
+            admission: &impl crate::parse::limits::Admission,
+        ) -> Result<Self, Error> {
+            let b = r.var_usize()?;
+            if b == 0 || b > bw.min(ROW_BLOCKS) {
+                return Err(Error::Corrupt("exact blocks geometry"));
             }
-            ranges.push((blocks, n));
-            blocks += n;
-        }
-        if blocks == 0 {
-            return Err(Error::Corrupt("exact blocks geometry"));
-        }
-        let info = crate::ImageInfo::new(
-            (b * 8) as u32,
-            u32::try_from(blocks.div_ceil(b) * 8)
-                .map_err(|_| Error::Corrupt("exact blocks geometry"))?,
-            crate::Channels::Rgb,
-            crate::SampleType::U8,
-        );
-        // A nested image of a lossy payload (SPEC 2.8): never near-lossless
-        // or the float map, never a unit table of its own; an RGB8 image
-        // uses no feature.
-        let img = crate::v1::parse_head_nested(
-            info,
-            r,
-            admission,
-            None,
-            crate::parse::header::Features::EMPTY,
-        )?;
-        if img.gcols != 0 || img.hs % 8 != 0 {
-            return Err(Error::Corrupt("exact blocks head"));
-        }
-        admission.exact(&img)?;
-        let mut e = Self {
-            img,
-            ranges,
-            stripes_at: Vec::new(),
-            records: Vec::new(),
-        };
-        let n = e.nested_stripes();
-        if n > r.remaining() {
-            return Err(Error::Corrupt("exact stripe sizes exceed the head"));
-        }
-        e.stripes_at
-            .try_reserve_exact(n)
-            .map_err(|_| Error::TooLarge)?;
-        let per = e.per_stripe();
-        // Stripe t starts at list entry t * per, in the unit holding it, after
-        // the stripes that start earlier in that unit.
-        let mut u = 0;
-        let mut offset = 0usize;
-        for t in 0..n {
-            while e.ranges[u].0 + e.ranges[u].1 <= t * per {
-                u += 1;
-                offset = 0;
+            // Every count takes at least a byte: bound the list before reserving.
+            if units > r.remaining() {
+                return Err(Error::Corrupt("exact block counts exceed the head"));
             }
-            let len = r.var_usize()?;
-            e.stripes_at.push(StripeAt {
-                unit: u,
-                offset,
-                len,
-            });
-            offset = offset
-                .checked_add(len)
-                .ok_or(Error::Corrupt("exact stripe sizes"))?;
+            let mut ranges = Vec::new();
+            ranges
+                .try_reserve_exact(units)
+                .map_err(|_| Error::TooLarge)?;
+            let mut blocks = 0usize;
+            for u in 0..units {
+                let n = r.var_usize()?;
+                if n > unit_blocks(u) {
+                    return Err(Error::Corrupt("exact block count"));
+                }
+                ranges.push((blocks, n));
+                blocks += n;
+            }
+            if blocks == 0 {
+                return Err(Error::Corrupt("exact blocks geometry"));
+            }
+            let info = crate::ImageInfo::new(
+                (b * 8) as u32,
+                u32::try_from(blocks.div_ceil(b) * 8)
+                    .map_err(|_| Error::Corrupt("exact blocks geometry"))?,
+                crate::Channels::Rgb,
+                crate::SampleType::U8,
+            );
+            // A nested image of a lossy payload (SPEC 2.8): never near-lossless
+            // or the float map, never a unit table of its own; an RGB8 image
+            // uses no feature.
+            let img = crate::v1::parse_head_nested(
+                info,
+                r,
+                admission,
+                None,
+                crate::parse::header::Features::EMPTY,
+            )?;
+            if img.gcols != 0 || img.hs % 8 != 0 {
+                return Err(Error::Corrupt("exact blocks head"));
+            }
+            admission.exact(&img)?;
+            let mut e = Self {
+                img,
+                ranges,
+                stripes_at: Vec::new(),
+                records: Vec::new(),
+            };
+            let n = e.nested_stripes();
+            if n > r.remaining() {
+                return Err(Error::Corrupt("exact stripe sizes exceed the head"));
+            }
+            e.stripes_at
+                .try_reserve_exact(n)
+                .map_err(|_| Error::TooLarge)?;
+            let per = e.per_stripe();
+            // Stripe t starts at list entry t * per, in the unit holding it, after
+            // the stripes that start earlier in that unit.
+            let mut u = 0;
+            let mut offset = 0usize;
+            for t in 0..n {
+                while e.ranges[u].0 + e.ranges[u].1 <= t * per {
+                    u += 1;
+                    offset = 0;
+                }
+                let len = r.var_usize()?;
+                e.stripes_at.push(StripeAt {
+                    unit: u,
+                    offset,
+                    len,
+                });
+                offset = offset
+                    .checked_add(len)
+                    .ok_or(Error::Corrupt("exact stripe sizes"))?;
+            }
+            if r.remaining() != 0 {
+                return Err(Error::Corrupt("exact blocks head"));
+            }
+            Ok(e)
         }
-        if r.remaining() != 0 {
-            return Err(Error::Corrupt("exact blocks head"));
+    }
+
+    impl<'a> Exact<'a> {
+        /// Move the owned head after the caller has retained its record spans.
+        /// Borrowed unit records are intentionally discarded.
+        pub(crate) fn without_records(self) -> Exact<'static> {
+            Exact {
+                img: self.img.without_records(),
+                ranges: self.ranges,
+                stripes_at: self.stripes_at,
+                records: Vec::new(),
+            }
         }
-        Ok(e)
-    }
-}
 
-impl<'a> Exact<'a> {
-    /// Move the owned head after the caller has retained its record spans.
-    /// Borrowed unit records are intentionally discarded.
-    pub(crate) fn without_records(self) -> Exact<'static> {
-        Exact {
-            img: self.img.without_records(),
-            ranges: self.ranges,
-            stripes_at: self.stripes_at,
-            records: Vec::new(),
+        /// Blocks per packed row.
+        pub(crate) fn row_blocks(&self) -> usize {
+            self.img.info.width as usize / 8
+        }
+
+        /// Blocks per nested stripe.
+        pub(crate) fn per_stripe(&self) -> usize {
+            self.img.hs / 8 * self.row_blocks()
+        }
+
+        /// Nested stripes of the image.
+        pub(crate) fn nested_stripes(&self) -> usize {
+            (self.img.info.height as usize).div_ceil(self.img.hs)
+        }
+
+        /// Nested stripes holding list entries `start .. start + n`.
+        pub(crate) fn stripes_of(&self, (start, n): (usize, usize)) -> Range<usize> {
+            if n == 0 {
+                return 0..0;
+            }
+            let per = self.per_stripe();
+            start / per..(start + n - 1) / per + 1
+        }
+
+        /// Nested stripes whose first block is one of unit `u`'s: the ones its
+        /// exact record carries, in order.
+        pub(crate) fn carried_by(&self, u: usize) -> Range<usize> {
+            let (start, n) = self.ranges[u];
+            let per = self.per_stripe();
+            start.div_ceil(per)..(start + n).div_ceil(per)
+        }
+
+        /// Bytes of one decoded nested stripe.
+        pub(crate) fn stripe_bytes(&self) -> usize {
+            self.img.hs * self.row_blocks() * 24
+        }
+
+        /// Region decoding: the working memory a work item holds for the exact
+        /// blocks of a unit of `unit_blocks` blocks: one decoded nested stripe,
+        /// the unit's block positions and the nested decoder's state.
+        #[cfg(feature = "v3")]
+        pub(crate) fn item_bytes(&self, unit_blocks: u128) -> Result<u128, Error> {
+            let state = u128::from(crate::v1::region_unit_bytes(&self.img, 0, 1)?);
+            Ok(self.stripe_bytes() as u128 + 8 * unit_blocks + state)
+        }
+
+        /// Splits unit `u`'s exact record into the nested stripes it carries
+        /// (pushed to `out` with their indexes); the record must be exactly
+        /// those stripes' bytes, as the head sizes them.
+        pub(crate) fn split_record<'r>(
+            &self,
+            rec: &'r [u8],
+            u: usize,
+            out: &mut Vec<(usize, &'r [u8])>,
+        ) -> Result<(), Error> {
+            let mut at = 0usize;
+            for t in self.carried_by(u) {
+                let s = self.stripes_at[t];
+                let bytes = at
+                    .checked_add(s.len)
+                    .and_then(|end| rec.get(at..end))
+                    .ok_or(Error::Corrupt("exact record"))?;
+                out.try_reserve(1).map_err(|_| Error::TooLarge)?;
+                out.push((t, bytes));
+                at += s.len;
+            }
+            if at != rec.len() {
+                return Err(Error::Corrupt("exact record"));
+            }
+            Ok(())
+        }
+
+        /// Reads unit `records.len()`'s record (in-memory files).
+        pub(crate) fn push_record(&mut self, rec: &'a [u8]) -> Result<(), Error> {
+            let u = self.records.len();
+            if u >= self.ranges.len() {
+                return Err(Error::Corrupt("exact record"));
+            }
+            let mut parts = Vec::new();
+            self.split_record(rec, u, &mut parts)?;
+            self.img
+                .stripes
+                .try_reserve(parts.len())
+                .map_err(|_| Error::TooLarge)?;
+            self.img.stripes.extend(parts.into_iter().map(|(_, b)| b));
+            self.records.try_reserve(1).map_err(|_| Error::TooLarge)?;
+            self.records.push(rec);
+            Ok(())
+        }
+
+        /// After the last record: every unit's record and nested stripe arrived.
+        pub(crate) fn finish(&self) -> Result<(), Error> {
+            if self.records.len() != self.ranges.len()
+                || self.img.stripes.len() != self.nested_stripes()
+            {
+                return Err(Error::Corrupt("exact blocks missing"));
+            }
+            Ok(())
+        }
+
+        /// Decodes nested stripe `t` (its bytes in `img.stripes`).
+        pub(crate) fn decode_stripe(
+            &self,
+            om: &crate::v1::OutMap,
+            t: usize,
+            check: &impl Fn() -> Result<(), Error>,
+        ) -> Result<Vec<u8>, Error> {
+            if t >= self.img.stripes.len() {
+                return Err(Error::Corrupt("exact blocks missing"));
+            }
+            let mut px = alloc_zeroed(self.stripe_bytes())?;
+            crate::v1::decode_unit_into_checked(
+                &self.img,
+                t,
+                om,
+                &mut px,
+                self.row_blocks() * 24,
+                check,
+            )?;
+            Ok(px)
+        }
+
+        /// Decodes nested stripe `t` from its record bytes (forward reading:
+        /// stripes decode as their records arrive).
+        pub(crate) fn decode_stripe_bytes(
+            &self,
+            om: &crate::v1::OutMap,
+            t: usize,
+            bytes: &[u8],
+            check: &impl Fn() -> Result<(), Error>,
+        ) -> Result<Vec<u8>, Error> {
+            let mut px = alloc_zeroed(self.stripe_bytes())?;
+            let mut sink = crate::v1::Strided {
+                out: &mut px,
+                stride: self.row_blocks() * 24,
+                n: self.row_blocks() * 24,
+            };
+            crate::v1::decode_unit_rows(&self.img, om, t, bytes, &mut sink, check)?;
+            Ok(px)
+        }
+
+        /// Unit `u`'s list entries: first entry and count.
+        pub(crate) fn range(&self, u: usize) -> Result<(usize, usize), Error> {
+            self.ranges
+                .get(u)
+                .copied()
+                .ok_or(Error::Corrupt("exact record"))
+        }
+
+        /// Writes the list entries held by nested stripe `t` (decoded pixels
+        /// `px`) that belong to a unit (first entry `start`, block positions
+        /// `pos`) into its RGB8 rows, `gw` pixels wide.
+        pub(crate) fn write<R: RowsMut + ?Sized>(
+            &self,
+            t: usize,
+            px: &[u8],
+            start: usize,
+            pos: &[(u32, u32)],
+            gw: usize,
+            rows: &mut R,
+        ) {
+            let (b, per) = (self.row_blocks(), self.per_stripe());
+            let rb = b * 24;
+            let lo = start.max(t * per);
+            let hi = (start + pos.len()).min((t + 1) * per);
+            for i in lo..hi {
+                let (r, bx) = pos[i - start];
+                let local = i - t * per;
+                let (ox, oy) = ((local % b) * 8, (local / b) * 8);
+                let x0 = bx as usize * 8;
+                let n = ((x0 + 8).min(gw) - x0) * 3;
+                for dy in 0..8 {
+                    let Some(row) = rows.row(r as usize * 8 + dy) else {
+                        break;
+                    };
+                    row[x0 * 3..][..n].copy_from_slice(&px[(oy + dy) * rb + ox * 3..][..n]);
+                }
+            }
         }
     }
 
-    /// Blocks per packed row.
-    pub(crate) fn row_blocks(&self) -> usize {
-        self.img.info.width as usize / 8
+    fn alloc_zeroed(n: usize) -> Result<Vec<u8>, Error> {
+        let mut v = Vec::new();
+        v.try_reserve_exact(n).map_err(|_| Error::TooLarge)?;
+        v.resize(n, 0);
+        Ok(v)
     }
 
-    /// Blocks per nested stripe.
-    pub(crate) fn per_stripe(&self) -> usize {
-        self.img.hs / 8 * self.row_blocks()
+    /// Mutable RGB8 rows of one unit (its column group), top to bottom.
+    pub(crate) trait RowsMut {
+        /// Row `y` of the unit from its first pixel, or None past its last row.
+        fn row(&mut self, y: usize) -> Option<&mut [u8]>;
     }
 
-    /// Nested stripes of the image.
-    pub(crate) fn nested_stripes(&self) -> usize {
-        (self.img.info.height as usize).div_ceil(self.img.hs)
-    }
-
-    /// Nested stripes holding list entries `start .. start + n`.
-    pub(crate) fn stripes_of(&self, (start, n): (usize, usize)) -> Range<usize> {
-        if n == 0 {
-            return 0..0;
+    impl RowsMut for [&mut [u8]] {
+        fn row(&mut self, y: usize) -> Option<&mut [u8]> {
+            self.get_mut(y).map(|r| &mut **r)
         }
-        let per = self.per_stripe();
-        start / per..(start + n - 1) / per + 1
     }
 
-    /// Nested stripes whose first block is one of unit `u`'s: the ones its
-    /// exact record carries, in order.
-    pub(crate) fn carried_by(&self, u: usize) -> Range<usize> {
-        let (start, n) = self.ranges[u];
-        let per = self.per_stripe();
-        start.div_ceil(per)..(start + n).div_ceil(per)
+    /// Rows in one buffer: row y at `y * stride + off`.
+    pub(crate) struct Strided<'b> {
+        pub(crate) buf: &'b mut [u8],
+        pub(crate) stride: usize,
+        pub(crate) off: usize,
+        pub(crate) rows: usize,
     }
 
-    /// Bytes of one decoded nested stripe.
-    pub(crate) fn stripe_bytes(&self) -> usize {
-        self.img.hs * self.row_blocks() * 24
+    impl RowsMut for Strided<'_> {
+        fn row(&mut self, y: usize) -> Option<&mut [u8]> {
+            if y >= self.rows {
+                return None;
+            }
+            self.buf.get_mut(y * self.stride + self.off..)
+        }
     }
 
-    /// Region decoding: the working memory a work item holds for the exact
-    /// blocks of a unit of `unit_blocks` blocks: one decoded nested stripe,
-    /// the unit's block positions and the nested decoder's state.
-    #[cfg(feature = "v3")]
-    pub(crate) fn item_bytes(&self, unit_blocks: u128) -> Result<u128, Error> {
-        let state = u128::from(crate::v1::region_unit_bytes(&self.img, 0, 1)?);
-        Ok(self.stripe_bytes() as u128 + 8 * unit_blocks + state)
-    }
-
-    /// Splits unit `u`'s exact record into the nested stripes it carries
-    /// (pushed to `out` with their indexes); the record must be exactly
-    /// those stripes' bytes, as the head sizes them.
-    pub(crate) fn split_record<'r>(
-        &self,
-        rec: &'r [u8],
-        u: usize,
-        out: &mut Vec<(usize, &'r [u8])>,
+    /// The exact blocks of a unit of `nby` block rows of `gbw` blocks, in list
+    /// order, as (block row, block column), from its block scales (`aq`, 0 =
+    /// exact). The record's count `n` must match.
+    pub(crate) fn positions(
+        aq: &[f32],
+        nby: usize,
+        gbw: usize,
+        n: usize,
+        out: &mut Vec<(u32, u32)>,
     ) -> Result<(), Error> {
-        let mut at = 0usize;
-        for t in self.carried_by(u) {
-            let s = self.stripes_at[t];
-            let bytes = at
-                .checked_add(s.len)
-                .and_then(|end| rec.get(at..end))
-                .ok_or(Error::Corrupt("exact record"))?;
-            out.try_reserve(1).map_err(|_| Error::TooLarge)?;
-            out.push((t, bytes));
-            at += s.len;
+        out.clear();
+        let aq = aq
+            .get(..nby * gbw)
+            .ok_or(Error::Corrupt("exact block codes"))?;
+        out.try_reserve(n).map_err(|_| Error::TooLarge)?;
+        for (b, &s) in aq.iter().enumerate() {
+            if s == 0.0 {
+                if out.len() == n {
+                    return Err(Error::Corrupt("exact blocks and records disagree"));
+                }
+                out.push(((b / gbw) as u32, (b % gbw) as u32));
+            }
         }
-        if at != rec.len() {
-            return Err(Error::Corrupt("exact record"));
+        if out.len() != n {
+            return Err(Error::Corrupt("exact blocks and records disagree"));
         }
         Ok(())
     }
 
-    /// Reads unit `records.len()`'s record (in-memory files).
-    pub(crate) fn push_record(&mut self, rec: &'a [u8]) -> Result<(), Error> {
-        let u = self.records.len();
-        if u >= self.ranges.len() {
-            return Err(Error::Corrupt("exact record"));
-        }
-        let mut parts = Vec::new();
-        self.split_record(rec, u, &mut parts)?;
-        self.img
-            .stripes
-            .try_reserve(parts.len())
-            .map_err(|_| Error::TooLarge)?;
-        self.img.stripes.extend(parts.into_iter().map(|(_, b)| b));
-        self.records.try_reserve(1).map_err(|_| Error::TooLarge)?;
-        self.records.push(rec);
-        Ok(())
+    /// The nested stripes of one whole-image decode, shared by its work items:
+    /// each is decoded once, by the first item that needs it, and dropped after
+    /// the last unit that reads it.
+    #[cfg(feature = "std")]
+    pub(crate) struct Shared {
+        slots: Vec<std::sync::Mutex<(usize, Option<Arc<Vec<u8>>>)>>,
     }
 
-    /// After the last record: every unit's record and nested stripe arrived.
-    pub(crate) fn finish(&self) -> Result<(), Error> {
-        if self.records.len() != self.ranges.len()
-            || self.img.stripes.len() != self.nested_stripes()
-        {
-            return Err(Error::Corrupt("exact blocks missing"));
-        }
-        Ok(())
-    }
-
-    /// Decodes nested stripe `t` (its bytes in `img.stripes`).
-    pub(crate) fn decode_stripe(
-        &self,
-        om: &crate::v1::OutMap,
-        t: usize,
-        check: &impl Fn() -> Result<(), Error>,
-    ) -> Result<Vec<u8>, Error> {
-        if t >= self.img.stripes.len() {
-            return Err(Error::Corrupt("exact blocks missing"));
-        }
-        let mut px = alloc_zeroed(self.stripe_bytes())?;
-        crate::v1::decode_unit_into_checked(
-            &self.img,
-            t,
-            om,
-            &mut px,
-            self.row_blocks() * 24,
-            check,
-        )?;
-        Ok(px)
-    }
-
-    /// Decodes nested stripe `t` from its record bytes (forward reading:
-    /// stripes decode as their records arrive).
-    pub(crate) fn decode_stripe_bytes(
-        &self,
-        om: &crate::v1::OutMap,
-        t: usize,
-        bytes: &[u8],
-        check: &impl Fn() -> Result<(), Error>,
-    ) -> Result<Vec<u8>, Error> {
-        let mut px = alloc_zeroed(self.stripe_bytes())?;
-        let mut sink = crate::v1::Strided {
-            out: &mut px,
-            stride: self.row_blocks() * 24,
-            n: self.row_blocks() * 24,
-        };
-        crate::v1::decode_unit_rows(&self.img, om, t, bytes, &mut sink, check)?;
-        Ok(px)
-    }
-
-    /// Unit `u`'s list entries: first entry and count.
-    pub(crate) fn range(&self, u: usize) -> Result<(usize, usize), Error> {
-        self.ranges
-            .get(u)
-            .copied()
-            .ok_or(Error::Corrupt("exact record"))
-    }
-
-    /// Writes the list entries held by nested stripe `t` (decoded pixels
-    /// `px`) that belong to a unit (first entry `start`, block positions
-    /// `pos`) into its RGB8 rows, `gw` pixels wide.
-    pub(crate) fn write<R: RowsMut + ?Sized>(
-        &self,
-        t: usize,
-        px: &[u8],
-        start: usize,
-        pos: &[(u32, u32)],
-        gw: usize,
-        rows: &mut R,
-    ) {
-        let (b, per) = (self.row_blocks(), self.per_stripe());
-        let rb = b * 24;
-        let lo = start.max(t * per);
-        let hi = (start + pos.len()).min((t + 1) * per);
-        for i in lo..hi {
-            let (r, bx) = pos[i - start];
-            let local = i - t * per;
-            let (ox, oy) = ((local % b) * 8, (local / b) * 8);
-            let x0 = bx as usize * 8;
-            let n = ((x0 + 8).min(gw) - x0) * 3;
-            for dy in 0..8 {
-                let Some(row) = rows.row(r as usize * 8 + dy) else {
-                    break;
-                };
-                row[x0 * 3..][..n].copy_from_slice(&px[(oy + dy) * rb + ox * 3..][..n]);
+    #[cfg(feature = "std")]
+    impl Shared {
+        pub(crate) fn new(e: &Exact<'_>) -> Result<Self, Error> {
+            let n = e.nested_stripes();
+            let mut users = Vec::new();
+            users.try_reserve_exact(n).map_err(|_| Error::TooLarge)?;
+            users.resize(n, 0usize);
+            for &r in &e.ranges {
+                for t in e.stripes_of(r) {
+                    *users
+                        .get_mut(t)
+                        .ok_or(Error::Corrupt("exact blocks missing"))? += 1;
+                }
             }
+            let mut slots = Vec::new();
+            slots.try_reserve_exact(n).map_err(|_| Error::TooLarge)?;
+            slots.extend(users.into_iter().map(|u| std::sync::Mutex::new((u, None))));
+            Ok(Self { slots })
         }
-    }
-}
 
-fn alloc_zeroed(n: usize) -> Result<Vec<u8>, Error> {
-    let mut v = Vec::new();
-    v.try_reserve_exact(n).map_err(|_| Error::TooLarge)?;
-    v.resize(n, 0);
-    Ok(v)
-}
-
-/// Mutable RGB8 rows of one unit (its column group), top to bottom.
-pub(crate) trait RowsMut {
-    /// Row `y` of the unit from its first pixel, or None past its last row.
-    fn row(&mut self, y: usize) -> Option<&mut [u8]>;
-}
-
-impl RowsMut for [&mut [u8]] {
-    fn row(&mut self, y: usize) -> Option<&mut [u8]> {
-        self.get_mut(y).map(|r| &mut **r)
-    }
-}
-
-/// Rows in one buffer: row y at `y * stride + off`.
-pub(crate) struct Strided<'b> {
-    pub(crate) buf: &'b mut [u8],
-    pub(crate) stride: usize,
-    pub(crate) off: usize,
-    pub(crate) rows: usize,
-}
-
-impl RowsMut for Strided<'_> {
-    fn row(&mut self, y: usize) -> Option<&mut [u8]> {
-        if y >= self.rows {
-            return None;
-        }
-        self.buf.get_mut(y * self.stride + self.off..)
-    }
-}
-
-/// The exact blocks of a unit of `nby` block rows of `gbw` blocks, in list
-/// order, as (block row, block column), from its block scales (`aq`, 0 =
-/// exact). The record's count `n` must match.
-pub(crate) fn positions(
-    aq: &[f32],
-    nby: usize,
-    gbw: usize,
-    n: usize,
-    out: &mut Vec<(u32, u32)>,
-) -> Result<(), Error> {
-    out.clear();
-    let aq = aq
-        .get(..nby * gbw)
-        .ok_or(Error::Corrupt("exact block codes"))?;
-    out.try_reserve(n).map_err(|_| Error::TooLarge)?;
-    for (b, &s) in aq.iter().enumerate() {
-        if s == 0.0 {
-            if out.len() == n {
-                return Err(Error::Corrupt("exact blocks and records disagree"));
-            }
-            out.push(((b / gbw) as u32, (b % gbw) as u32));
-        }
-    }
-    if out.len() != n {
-        return Err(Error::Corrupt("exact blocks and records disagree"));
-    }
-    Ok(())
-}
-
-/// The nested stripes of one whole-image decode, shared by its work items:
-/// each is decoded once, by the first item that needs it, and dropped after
-/// the last unit that reads it.
-#[cfg(feature = "std")]
-pub(crate) struct Shared {
-    slots: Vec<std::sync::Mutex<(usize, Option<Arc<Vec<u8>>>)>>,
-}
-
-#[cfg(feature = "std")]
-impl Shared {
-    pub(crate) fn new(e: &Exact<'_>) -> Result<Self, Error> {
-        let n = e.nested_stripes();
-        let mut users = Vec::new();
-        users.try_reserve_exact(n).map_err(|_| Error::TooLarge)?;
-        users.resize(n, 0usize);
-        for &r in &e.ranges {
-            for t in e.stripes_of(r) {
-                *users
-                    .get_mut(t)
-                    .ok_or(Error::Corrupt("exact blocks missing"))? += 1;
-            }
-        }
-        let mut slots = Vec::new();
-        slots.try_reserve_exact(n).map_err(|_| Error::TooLarge)?;
-        slots.extend(users.into_iter().map(|u| std::sync::Mutex::new((u, None))));
-        Ok(Self { slots })
-    }
-
-    fn get(
-        &self,
-        e: &Exact<'_>,
-        om: &crate::v1::OutMap,
-        t: usize,
-        check: &impl Fn() -> Result<(), Error>,
-    ) -> Result<Arc<Vec<u8>>, Error> {
-        let slot = self
-            .slots
-            .get(t)
-            .ok_or(Error::Corrupt("exact blocks missing"))?;
-        // Held while decoding: other items needing the stripe wait for it.
-        let mut g = slot.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(px) = &g.1 {
-            return Ok(px.clone());
-        }
-        let px = Arc::new(e.decode_stripe(om, t, check)?);
-        g.1 = Some(px.clone());
-        Ok(px)
-    }
-
-    fn release(&self, t: usize) {
-        if let Some(slot) = self.slots.get(t) {
+        fn get(
+            &self,
+            e: &Exact<'_>,
+            om: &crate::v1::OutMap,
+            t: usize,
+            check: &impl Fn() -> Result<(), Error>,
+        ) -> Result<Arc<Vec<u8>>, Error> {
+            let slot = self
+                .slots
+                .get(t)
+                .ok_or(Error::Corrupt("exact blocks missing"))?;
+            // Held while decoding: other items needing the stripe wait for it.
             let mut g = slot.lock().unwrap_or_else(|p| p.into_inner());
-            g.0 = g.0.saturating_sub(1);
-            if g.0 == 0 {
-                g.1 = None;
+            if let Some(px) = &g.1 {
+                return Ok(px.clone());
+            }
+            let px = Arc::new(e.decode_stripe(om, t, check)?);
+            g.1 = Some(px.clone());
+            Ok(px)
+        }
+
+        fn release(&self, t: usize) {
+            if let Some(slot) = self.slots.get(t) {
+                let mut g = slot.lock().unwrap_or_else(|p| p.into_inner());
+                g.0 = g.0.saturating_sub(1);
+                if g.0 == 0 {
+                    g.1 = None;
+                }
             }
         }
     }
-}
 
-/// Without threads every work item decodes the nested stripes it needs.
-#[cfg(not(feature = "std"))]
-pub(crate) struct Shared;
+    /// Without threads every work item decodes the nested stripes it needs.
+    #[cfg(not(feature = "std"))]
+    pub(crate) struct Shared;
 
-/// Per work item: exact block positions and the nested stripe used last.
-#[derive(Default)]
-pub(crate) struct ItemState {
-    pos: Vec<(u32, u32)>,
-    cur: Option<(usize, Arc<Vec<u8>>)>,
-}
+    /// Per work item: exact block positions and the nested stripe used last.
+    #[derive(Default)]
+    pub(crate) struct ItemState {
+        pos: Vec<(u32, u32)>,
+        cur: Option<(usize, Arc<Vec<u8>>)>,
+    }
 
-/// Where [`apply_unit`] finds a unit's decoded nested stripes.
-#[derive(Clone, Copy)]
-pub(crate) enum Nested<'s> {
-    /// Decoded from the parsed image's stripes on first use: once per
-    /// decode with `shared`, else once per work item.
-    Decode {
-        om: &'s crate::v1::OutMap,
-        shared: Option<&'s Shared>,
-    },
-    /// Decoded as their records arrived (forward reading), by index.
-    Held(&'s [(usize, Vec<u8>)]),
-    /// Their bytes by index (a region read, which fetches only the stripes
-    /// its units need), decoded on first use once per work item.
-    #[cfg(feature = "v3")]
-    Bytes {
-        om: &'s crate::v1::OutMap,
-        stripes: &'s [(usize, &'s [u8])],
-    },
-}
+    /// Where [`apply_unit`] finds a unit's decoded nested stripes.
+    #[derive(Clone, Copy)]
+    pub(crate) enum Nested<'s> {
+        /// Decoded from the parsed image's stripes on first use: once per
+        /// decode with `shared`, else once per work item.
+        Decode {
+            om: &'s crate::v1::OutMap,
+            shared: Option<&'s Shared>,
+        },
+        /// Decoded as their records arrived (forward reading), by index.
+        Held(&'s [(usize, Vec<u8>)]),
+        /// Their bytes by index (a region read, which fetches only the stripes
+        /// its units need), decoded on first use once per work item.
+        #[cfg(feature = "v3")]
+        Bytes {
+            om: &'s crate::v1::OutMap,
+            stripes: &'s [(usize, &'s [u8])],
+        },
+    }
 
-/// Writes the exact blocks of a unit (list entries `range`: first entry and
-/// count; stripe `s` of a column group with geometry `gg`, block scales
-/// `aq`) into its reconstructed RGB8 rows.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn apply_unit<R: RowsMut + ?Sized>(
-    e: &Exact<'_>,
-    nested: Nested<'_>,
-    st: &mut ItemState,
-    range: (usize, usize),
-    s: usize,
-    gg: &Geom,
-    aq: &[f32],
-    rows: &mut R,
-    check: &impl Fn() -> Result<(), Error>,
-) -> Result<(), Error> {
-    let (by0, by1) = gg.rows(s);
-    positions(aq, by1 - by0, gg.bw, range.1, &mut st.pos)?;
-    for t in e.stripes_of(range) {
-        let (om, shared) = match nested {
-            Nested::Held(held) => {
-                let (_, px) = held
-                    .iter()
-                    .find(|(c, _)| *c == t)
-                    .ok_or(Error::Corrupt("exact blocks missing"))?;
-                e.write(t, px, range.0, &st.pos, gg.w, rows);
-                continue;
-            }
-            #[cfg(feature = "v3")]
-            Nested::Bytes { om, stripes } => {
-                if !matches!(&st.cur, Some((c, _)) if *c == t) {
-                    let (_, bytes) = stripes
+    /// Writes the exact blocks of a unit (list entries `range`: first entry and
+    /// count; stripe `s` of a column group with geometry `gg`, block scales
+    /// `aq`) into its reconstructed RGB8 rows.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn apply_unit<R: RowsMut + ?Sized>(
+        e: &Exact<'_>,
+        nested: Nested<'_>,
+        st: &mut ItemState,
+        range: (usize, usize),
+        s: usize,
+        gg: &Geom,
+        aq: &[f32],
+        rows: &mut R,
+        check: &impl Fn() -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let (by0, by1) = gg.rows(s);
+        positions(aq, by1 - by0, gg.bw, range.1, &mut st.pos)?;
+        for t in e.stripes_of(range) {
+            let (om, shared) = match nested {
+                Nested::Held(held) => {
+                    let (_, px) = held
                         .iter()
                         .find(|(c, _)| *c == t)
                         .ok_or(Error::Corrupt("exact blocks missing"))?;
-                    st.cur = Some((t, Arc::new(e.decode_stripe_bytes(om, t, bytes, check)?)));
+                    e.write(t, px, range.0, &st.pos, gg.w, rows);
+                    continue;
                 }
-                let px = st.cur.as_ref().map(|c| c.1.clone()).unwrap();
-                e.write(t, &px, range.0, &st.pos, gg.w, rows);
-                continue;
+                #[cfg(feature = "v3")]
+                Nested::Bytes { om, stripes } => {
+                    if !matches!(&st.cur, Some((c, _)) if *c == t) {
+                        let (_, bytes) = stripes
+                            .iter()
+                            .find(|(c, _)| *c == t)
+                            .ok_or(Error::Corrupt("exact blocks missing"))?;
+                        st.cur = Some((t, Arc::new(e.decode_stripe_bytes(om, t, bytes, check)?)));
+                    }
+                    let px = st.cur.as_ref().map(|c| c.1.clone()).unwrap();
+                    e.write(t, &px, range.0, &st.pos, gg.w, rows);
+                    continue;
+                }
+                Nested::Decode { om, shared } => (om, shared),
+            };
+            let px = match &st.cur {
+                Some((c, px)) if *c == t => px.clone(),
+                _ => {
+                    #[cfg(feature = "std")]
+                    let px = match shared {
+                        Some(sh) => sh.get(e, om, t, check)?,
+                        None => Arc::new(e.decode_stripe(om, t, check)?),
+                    };
+                    #[cfg(not(feature = "std"))]
+                    let px = {
+                        let _ = shared;
+                        Arc::new(e.decode_stripe(om, t, check)?)
+                    };
+                    st.cur = Some((t, px.clone()));
+                    px
+                }
+            };
+            e.write(t, &px, range.0, &st.pos, gg.w, rows);
+            #[cfg(feature = "std")]
+            if let Some(sh) = shared {
+                sh.release(t);
             }
-            Nested::Decode { om, shared } => (om, shared),
-        };
-        let px = match &st.cur {
-            Some((c, px)) if *c == t => px.clone(),
-            _ => {
-                #[cfg(feature = "std")]
-                let px = match shared {
-                    Some(sh) => sh.get(e, om, t, check)?,
-                    None => Arc::new(e.decode_stripe(om, t, check)?),
-                };
-                #[cfg(not(feature = "std"))]
-                let px = {
-                    let _ = shared;
-                    Arc::new(e.decode_stripe(om, t, check)?)
-                };
-                st.cur = Some((t, px.clone()));
-                px
-            }
-        };
-        e.write(t, &px, range.0, &st.pos, gg.w, rows);
-        #[cfg(feature = "std")]
-        if let Some(sh) = shared {
-            sh.release(t);
         }
+        Ok(())
     }
-    Ok(())
 }
+#[cfg(feature = "v3")]
+pub(crate) use v3_exact::*;
 
 // ---- encoder ------------------------------------------------------------------
 
@@ -716,7 +726,7 @@ pub(super) fn select_with(
 /// pixels (`bpp` bytes each): G, R - G, B - G, MED prediction inside the
 /// block (as in the packed nested image, where neighbours are unrelated),
 /// -log2 p under the image's residual histograms (add-one smoothing).
-#[cfg(all(test, feature = "encode"))]
+#[cfg(all(test, feature = "encode", feature = "v3"))]
 pub(crate) fn proxy_bits(px: &[u8], stride: usize, bpp: usize, w: usize, h: usize) -> Vec<f32> {
     let cost = proxy_costs(px, stride, bpp, w, h, 1);
     let mut out = alloc::vec![0.0f32; w.div_ceil(8) * h.div_ceil(8)];
@@ -1107,6 +1117,59 @@ pub(super) fn mark_from(stripes: &mut [StripeCoefs], mask: &[bool], by0: usize) 
 /// pixels (`bpp` bytes each), in unit order (`sb` block rows per stripe,
 /// column groups of `gcols` pixels, 0 = none): returns the exact head (with
 /// every unit's count and every nested stripe's size) and one record per
+/// Encoded exact-block payload ready for either direct V4 or legacy V3 assembly.
+#[cfg(feature = "encode")]
+#[derive(Clone)]
+pub(crate) struct Encoded {
+    pub(crate) row_blocks: usize,
+    pub(crate) stripe_rows: usize,
+    pub(crate) counts: Vec<usize>,
+    pub(crate) nested_head: Vec<u8>,
+    pub(crate) nested_stripes: Vec<Vec<u8>>,
+}
+
+#[cfg(feature = "encode")]
+impl Encoded {
+    pub(crate) fn per_stripe(&self) -> usize {
+        self.stripe_rows / 8 * self.row_blocks
+    }
+
+    pub(crate) fn carried_by(&self, start: usize, count: usize) -> Range<usize> {
+        let per = self.per_stripe();
+        start.div_ceil(per)..(start + count).div_ceil(per)
+    }
+
+    #[cfg(feature = "v3")]
+    pub(crate) fn v3_coded(&self) -> (Vec<u8>, Vec<Vec<u8>>) {
+        let mut recs: Vec<Vec<u8>> = alloc::vec![Vec::new(); self.counts.len()];
+        if self.nested_stripes.is_empty() {
+            return (Vec::new(), recs);
+        }
+        let per = self.per_stripe();
+        let mut hd = Vec::with_capacity(
+            self.nested_head.len() + 2 * self.counts.len() + 3 * self.nested_stripes.len() + 2,
+        );
+        crate::put_varint(&mut hd, self.row_blocks as u64);
+        for &n in &self.counts {
+            crate::put_varint(&mut hd, n as u64);
+        }
+        hd.extend_from_slice(&self.nested_head);
+        for part in &self.nested_stripes {
+            crate::put_varint(&mut hd, part.len() as u64);
+        }
+        let mut parts = self.nested_stripes.iter().enumerate().peekable();
+        let mut start = 0;
+        for (rec, &n) in recs.iter_mut().zip(&self.counts) {
+            while let Some((_, part)) = parts.next_if(|(t, _)| t * per < start + n) {
+                rec.extend_from_slice(part);
+            }
+            start += n;
+        }
+        debug_assert!(parts.next().is_none());
+        (hd, recs)
+    }
+}
+
 /// unit (see the module docs). Partial edge blocks repeat
 /// the image edge; the last packed row is zero padded.
 #[allow(clippy::too_many_arguments)]
@@ -1121,7 +1184,7 @@ pub(super) fn encode(
     stripe_rows: usize,
     effort: f32,
     threads: usize,
-) -> Result<(Vec<u8>, Vec<Vec<u8>>), Error> {
+) -> Result<Encoded, Error> {
     let (w, h, bw, bh, sb) = (geom.w, geom.h, geom.bw, geom.bh, geom.sb);
     let gb = if gcols == 0 { bw } else { gcols / 8 };
     let ng = bw.div_ceil(gb);
@@ -1142,11 +1205,16 @@ pub(super) fn encode(
             counts.push(list.len() - before);
         }
     }
-    let mut recs: Vec<Vec<u8>> = alloc::vec![Vec::new(); nst * ng];
-    if list.is_empty() {
-        return Ok((Vec::new(), recs));
-    }
     let b = bw.min(ROW_BLOCKS);
+    if list.is_empty() {
+        return Ok(Encoded {
+            row_blocks: b,
+            stripe_rows,
+            counts,
+            nested_head: Vec::new(),
+            nested_stripes: Vec::new(),
+        });
+    }
     let (pw, ph) = (8 * b, 8 * list.len().div_ceil(b));
     let mut img = alloc::vec![0u8; pw * ph * 3];
     for (i, &(bx, by)) in list.iter().enumerate() {
@@ -1177,31 +1245,16 @@ pub(super) fn encode(
     let (head, parts, _) = crate::seeds::with_role(crate::seeds::Role::Exact, || {
         crate::v1::encode_parts_seeded(&img, pw * 3, &info, &cfg, None)
     })?;
-    // The head: B, every unit's count, the nested head, every stripe's
-    // size. A unit's record: the stripes whose first block is one of its own.
-    let per = stripe_rows / 8 * b;
-    let mut hd = Vec::with_capacity(head.len() + 2 * counts.len() + 3 * parts.len() + 2);
-    crate::put_varint(&mut hd, b as u64);
-    for &n in &counts {
-        crate::put_varint(&mut hd, n as u64);
-    }
-    hd.extend_from_slice(&head);
-    for part in &parts {
-        crate::put_varint(&mut hd, part.len() as u64);
-    }
-    let mut parts = parts.into_iter().enumerate().peekable();
-    let mut start = 0;
-    for (rec, &n) in recs.iter_mut().zip(&counts) {
-        while let Some((_, part)) = parts.next_if(|(t, _)| t * per < start + n) {
-            rec.extend_from_slice(&part);
-        }
-        start += n;
-    }
-    debug_assert!(parts.next().is_none());
-    Ok((hd, recs))
+    Ok(Encoded {
+        row_blocks: b,
+        stripe_rows,
+        counts,
+        nested_head: head,
+        nested_stripes: parts,
+    })
 }
 
-#[cfg(all(test, feature = "encode"))]
+#[cfg(all(test, feature = "encode", feature = "v3"))]
 mod tests {
     use super::*;
     use crate::parse::limits::Unrestricted;

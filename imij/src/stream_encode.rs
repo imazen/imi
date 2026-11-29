@@ -13,36 +13,40 @@
 //! band scratch to feed taller groups. Source, index-scratch and writer
 //! buffering remain explicit caller responsibilities.
 
-#[cfg(feature = "std")]
+#[cfg(all(feature = "std", feature = "v3"))]
 mod append;
 #[cfg(feature = "std")]
 pub(crate) mod checked;
-#[cfg(feature = "std")]
+#[cfg(all(feature = "std", feature = "v3"))]
 mod forward;
-#[cfg(feature = "std")]
+#[cfg(all(feature = "std", feature = "v3"))]
 mod growing;
-#[cfg(feature = "std")]
+#[cfg(all(feature = "std", feature = "v3"))]
 mod indexed;
 #[cfg(feature = "std")]
 pub(crate) mod lossy;
 #[cfg(feature = "std")]
 pub(crate) mod spool;
-#[cfg(feature = "std")]
+#[cfg(all(feature = "std", feature = "v3"))]
 pub use append::AppendRowsEncoder;
 #[cfg(feature = "std")]
-pub use checked::{ChecksummedGroupConfig, ChecksummedGroupEncoder};
-#[cfg(feature = "std")]
+pub use checked::ChecksummedGroupConfig;
+#[cfg(all(feature = "std", feature = "v3"))]
+pub use checked::ChecksummedGroupEncoder;
+#[cfg(all(feature = "std", feature = "v3"))]
 pub use forward::{
     ForwardBandConfig, ForwardRowConfig, encode_forward_bands_indexed, encode_forward_rows_indexed,
 };
-#[cfg(feature = "std")]
+#[cfg(all(feature = "std", feature = "v3"))]
 pub use growing::GrowingHeightGroupEncoder;
-#[cfg(feature = "std")]
+#[cfg(all(feature = "std", feature = "v3"))]
 pub use indexed::IndexedGroupEncoder;
+#[cfg(all(feature = "std", feature = "v3"))]
+pub use lossy::encode_lossy_bounded;
 #[cfg(feature = "std")]
 pub use lossy::{
     BoundedLossyConfig, BoundedLossyPasses, BoundedLossyPlan, BoundedLossySession,
-    BoundedLossyStep, BoundedStream, LossyUnitIndex, encode_lossy_bounded,
+    BoundedLossyStep, BoundedStream, LossyUnitIndex,
 };
 
 pub use crate::v4::GroupEncodeSession;
@@ -177,6 +181,7 @@ pub(crate) fn encode_row_groups(
     crate::checksum::finish_file(out, cfg.checksum_algorithm())
 }
 
+#[cfg(feature = "v3")]
 pub(crate) fn encode_legacy_row_groups(
     pixels: &[u8],
     stride: usize,
@@ -296,24 +301,33 @@ mod row_group_adapter_tests {
                 .with_checksum(true)
                 .with_hash_algorithm(algorithm);
             let encoded = cfg
-                .encode_legacy_samples(
+                .encode_samples(
                     crate::ImageRef::new(&pixels, 65, &info),
                     &Metadata::default(),
                 )
                 .unwrap();
-            let parsed =
-                crate::parse::header::read_header_sized(&mut crate::ByteReader::new(&encoded))
-                    .unwrap();
+            let parsed = crate::parse::header::read_versioned(
+                &mut crate::ByteReader::new(&encoded),
+                u64::MAX,
+            )
+            .unwrap();
             assert_eq!(
                 parsed.checksum.unwrap().announced.algorithm(),
                 Some(algorithm)
             );
             assert_eq!(crate::decode(&encoded).unwrap().1, pixels);
-            let mut changed = encoded;
-            *changed.last_mut().unwrap() ^= 1;
+            let data_at = crate::container::data_at(&encoded).unwrap();
+            let mut changed_csum = encoded.clone();
+            changed_csum[data_at - 1] ^= 1;
             assert!(matches!(
-                crate::decode(&changed),
+                crate::decode(&changed_csum),
                 Err(Error::Corrupt("file checksum mismatch"))
+            ));
+            let mut changed_tail = encoded;
+            *changed_tail.last_mut().unwrap() ^= 1;
+            assert!(matches!(
+                crate::decode(&changed_tail),
+                Err(Error::Corrupt(_))
             ));
         }
     }
@@ -411,6 +425,7 @@ pub(crate) struct NativeGroupEncodeSession {
 }
 
 impl NativeGroupEncodeSession {
+    #[cfg(feature = "v3")]
     pub(crate) fn with_groups(
         info: ImageInfo,
         meta: &Metadata,
@@ -539,6 +554,7 @@ impl NativeGroupEncodeSession {
         Ok(())
     }
 
+    #[cfg(feature = "v3")]
     fn new_inner(
         info: ImageInfo,
         meta: &Metadata,
@@ -1133,6 +1149,7 @@ impl NativeGroupEncodeSession {
     }
 
     /// Require every group and all output to have been consumed.
+    #[cfg(feature = "v3")]
     pub fn finish(self) -> Result<(), Error> {
         if !self.is_finished() {
             return Err(Error::InvalidInput("incomplete group image"));

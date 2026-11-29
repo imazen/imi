@@ -199,6 +199,7 @@ fn reference_predictors_all_depths_and_decorrelations() {
 
 /// Short final lanes leave empty lanes whose start lies past the output row.
 #[test]
+#[cfg(feature = "v3")]
 fn reference_rows_with_empty_trailing_lanes() {
     for w in [1usize, 15, 17, 232, 257, 320] {
         let info = ImageInfo::new(w as u32, 1, crate::Channels::Gray, SampleType::U16);
@@ -239,6 +240,7 @@ fn reference_rows_with_empty_trailing_lanes() {
 }
 
 #[test]
+#[cfg(feature = "v3")]
 fn rgb8_reference_rows_with_empty_trailing_lanes() {
     for w in [1usize, 15, 17, 232, 257, 320] {
         let info = ImageInfo::new(w as u32, 1, crate::Channels::Rgb, SampleType::U8);

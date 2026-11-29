@@ -305,6 +305,7 @@ fn encoder_closed_loop_equals_decoder_output() {
     }
 }
 
+#[cfg(feature = "v3")]
 #[test]
 fn scientific_heads_need_the_declaration_and_nested_heads_never_take_it() {
     let unrestricted = &crate::parse::limits::Unrestricted;
@@ -362,6 +363,7 @@ fn scientific_heads_need_the_declaration_and_nested_heads_never_take_it() {
     }
 }
 
+#[cfg(feature = "v3")]
 #[test]
 fn version_two_heads_need_a_sample_type_with_bounds() {
     // Near-lossless heads of u8 and u16 files read as i8, i16 or 64-bit

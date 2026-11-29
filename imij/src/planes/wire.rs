@@ -825,6 +825,13 @@ mod tests {
             offset,
         )
     }
+    const DIR_VERSION: u8 = if cfg!(feature = "v3") {
+        crate::parse::header::HEADER_VERSION
+    } else {
+        4
+    };
+
+    #[cfg(feature = "v3")]
     #[test]
     fn directory_ids_follow_enclosing_header_version() {
         let (dir, end) = directory(8, 8, 4, 4);
@@ -891,12 +898,12 @@ mod tests {
         d.planes.push(duplicate);
         assert!(validate(&d, limits, end).is_err());
         d.planes.pop();
-        let mut encoded = encode(&d, limits, crate::parse::header::HEADER_VERSION).unwrap();
+        let mut encoded = encode(&d, limits, DIR_VERSION).unwrap();
         encoded.push(0);
-        assert!(decode(&encoded, limits, end, crate::parse::header::HEADER_VERSION).is_err());
+        assert!(decode(&encoded, limits, end, DIR_VERSION).is_err());
         encoded.truncate(20);
         encoded[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert!(decode(&encoded, limits, end, crate::parse::header::HEADER_VERSION).is_err());
+        assert!(decode(&encoded, limits, end, DIR_VERSION).is_err());
     }
     #[test]
     fn logical_200mp_geometry_requires_only_small_tile_index() {
@@ -940,21 +947,8 @@ mod tests {
                 "shared color components require distinct planes"
             ))
         ));
-        let malformed = encode(
-            &d,
-            PlaneSetLimits::default(),
-            crate::parse::header::HEADER_VERSION,
-        )
-        .unwrap();
-        assert!(
-            decode(
-                &malformed,
-                PlaneSetLimits::default(),
-                end,
-                crate::parse::header::HEADER_VERSION
-            )
-            .is_err()
-        );
+        let malformed = encode(&d, PlaneSetLimits::default(), DIR_VERSION).unwrap();
+        assert!(decode(&malformed, PlaneSetLimits::default(), end, DIR_VERSION).is_err());
         let third = d.planes[1].levels.pop().unwrap();
         let mut p = d.planes[1].clone();
         p.name = "component-2".into();

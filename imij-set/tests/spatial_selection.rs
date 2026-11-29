@@ -40,6 +40,7 @@ fn fixture(
 }
 
 // Retained V3 ordinal-comparison controls; ordinary fixtures above use V4.
+#[cfg(feature = "v3")]
 fn fixture_with_ordinals(
     channels: Channels,
     sample: SampleType,
@@ -96,7 +97,12 @@ fn fixture_options(
                     .tune_lossless(|t| t.stripe_rows = Some(8));
                 let image = imij::ImageRef::new(&pixels, stride, &tile_info);
                 let bytes = if legacy {
-                    encoder.encode_legacy_samples(image, &Default::default())
+                    #[cfg(feature = "v3")]
+                    {
+                        encoder.encode_legacy_samples(image, &Default::default())
+                    }
+                    #[cfg(not(feature = "v3"))]
+                    unreachable!("legacy fixture requires v3 feature")
                 } else {
                     encoder.encode_samples(image, &Default::default())
                 }
@@ -603,6 +609,7 @@ fn corrupted_tile_header_is_not_published_by_either_delivery_path() {
     }
 }
 
+#[cfg(feature = "v3")]
 #[test]
 fn ordinal_enabled_regions_keep_pixels_and_reduce_dependent_discovery() {
     let mut baseline_rounds = std::collections::BTreeMap::new();

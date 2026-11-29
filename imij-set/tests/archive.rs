@@ -1307,6 +1307,7 @@ fn full_upgrade_read_failure_does_not_report_partial_history_as_success() {
     assert_eq!(partial.read_entry_bounded(&entry, 3).unwrap(), b"old");
 }
 
+#[cfg(feature = "v3")]
 #[test]
 fn full_upgrade_migrates_an_image_inside_a_v1_archive() {
     let image = include_bytes!("../../fuzz/seeds/24-seed-csum-lossless.imi");

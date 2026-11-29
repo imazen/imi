@@ -4,18 +4,22 @@
 pub(super) mod parse;
 pub(super) mod recon;
 
+#[cfg(any(feature = "v3", feature = "encode"))]
+pub(crate) use parse::MapKind;
 #[cfg(any(feature = "v3", feature = "lab"))]
 pub(crate) use parse::RegionGeometry;
-#[cfg(any(all(test, feature = "encode"), feature = "lab"))]
+#[cfg(all(feature = "v3", any(all(test, feature = "encode"), feature = "lab")))]
 pub(crate) use parse::parse_lossy;
-pub(crate) use parse::{
-    LossyParsed, MapKind, decoder_recon_bytes, decoder_table_bytes, parse_lossy_as,
-    parse_lossy_checked, parse_lossy_head_async, parse_lossy_head_checked, payload_len_checked,
-};
 #[cfg(feature = "v3")]
-pub(crate) use parse::{decode_lossy_region, region_unit_bytes};
+pub(crate) use parse::{
+    LossyParsed, decode_lossy_region, parse_lossy_as, parse_lossy_checked, parse_lossy_head_async,
+    parse_lossy_head_checked, payload_len_checked, region_unit_bytes,
+};
+pub(crate) use parse::{decoder_recon_bytes, decoder_table_bytes};
 #[cfg(feature = "lab")]
 pub(crate) use recon::IDCT_FMA;
+#[cfg(feature = "v3")]
+pub(crate) use recon::Scratch;
 #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
 pub(crate) use recon::aq_dequant_in;
 #[cfg(all(target_arch = "x86_64", any(test, feature = "lab")))]
@@ -24,11 +28,17 @@ pub(crate) use recon::force_gather;
 pub(crate) use recon::kernel_choice_str;
 #[cfg(all(test, feature = "encode", feature = "lab", feature = "std"))]
 pub(crate) use recon::scoped_recon_chunk_override;
-#[cfg(all(feature = "std", any(all(test, feature = "encode"), feature = "lab")))]
+#[cfg(all(
+    feature = "std",
+    feature = "v3",
+    any(all(test, feature = "encode"), feature = "lab")
+))]
 pub(crate) use recon::set_shared_dc;
+pub(crate) use recon::{aq_dequant, decoder_transfer_table_bytes, prof};
+#[cfg(feature = "v3")]
 pub(crate) use recon::{
-    Scratch, aq_dequant, decode_lossy_frame, decode_lossy_parsed, decode_lossy_parsed_checked,
-    decode_lossy_parsed_observed, decoder_transfer_table_bytes, prof,
+    decode_lossy_frame, decode_lossy_parsed, decode_lossy_parsed_checked,
+    decode_lossy_parsed_observed,
 };
 #[cfg(all(feature = "std", feature = "lab"))]
 pub(crate) use recon::{decode_lossy_frame_observed, set_keep_scratch};

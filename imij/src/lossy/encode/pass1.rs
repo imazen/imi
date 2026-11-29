@@ -11,8 +11,8 @@ use crate::lossy::block_lab;
 #[cfg(feature = "lab")]
 use crate::lossy::lf_pred_lab;
 use crate::lossy::{
-    BiasSums, Coded, LossyChannelLayout, LossyConfig, NCH, StripeCoefs, aq_on_cfg, dc_row,
-    enc_simd, exact, layout, lossy_group_cols, subblock, transfer,
+    BiasSums, LossyChannelLayout, LossyConfig, NCH, StripeCoefs, aq_on_cfg, dc_row, enc_simd,
+    exact, layout, lossy_group_cols, subblock, transfer,
 };
 use crate::{Error, ImageInfo};
 
@@ -249,7 +249,7 @@ pub(super) fn select_exact_blocks(
     info: &ImageInfo,
     cfg: &LossyConfig,
     setup: &FrameSetup,
-) -> Result<(Vec<StripeCoefs>, Option<Coded>), Error> {
+) -> Result<(Vec<StripeCoefs>, Option<exact::Encoded>), Error> {
     let eligible =
         !aq_on_cfg(cfg) && !setup.skip_on && setup.layouts == [LossyChannelLayout::default(); 3];
     let exact = match exact::policy(cfg, info, eligible) {

@@ -18,14 +18,9 @@ pub fn upgrade_image(file: &[u8], limits: &UpgradeLimits) -> Result<Vec<u8>, Err
 // Only used with bytes produced by this encoder. Public migration retains its
 // input/parser limits. Encoding already admitted source and configuration; a
 // decoder's default byte/model limits must not become new encoder restrictions.
-#[cfg(feature = "encode")]
+#[cfg(feature = "lab")]
 pub(crate) fn finish_encoded(file: Vec<u8>) -> Result<Vec<u8>, Error> {
     finish_produced(file, false)
-}
-
-#[cfg(feature = "encode")]
-pub(crate) fn finish_encoded_image(file: Vec<u8>) -> Result<Vec<u8>, Error> {
-    finish_produced(file, true)
 }
 
 /// Finalizes a newly encoded sequence (animation or pages) directly into V4
@@ -39,35 +34,52 @@ pub(crate) fn finish_encoded_image(file: Vec<u8>) -> Result<Vec<u8>, Error> {
 #[cfg(feature = "encode")]
 pub(crate) fn finish_sequence(
     first: Vec<u8>,
-    mut frames: Vec<Vec<u8>>,
+    #[cfg_attr(not(feature = "v3"), allow(unused_mut))] mut frames: Vec<Vec<u8>>,
     before_data: &[([u8; 4], &[u8])],
     extra_features: crate::Features,
     checksum: Option<crate::HashAlgorithm>,
     stop: &dyn how_far::Stop,
 ) -> Result<Vec<u8>, Error> {
     stop.check().map_err(|_| Error::Cancelled)?;
-    let limits = UpgradeLimits {
-        max_encoded_bytes: usize::MAX,
-        ..Default::default()
-    };
     let source = header::read_versioned(&mut ByteReader::new(&first), u64::MAX)?;
     let version = source.header.version;
     let mut needed = extra_features;
-    for frame in &mut frames {
-        stop.check().map_err(|_| Error::Cancelled)?;
-        let nested = crate::upgrade::frame_with(frame, version, &limits, 0, &|f, l, d| {
-            rewrite_inner(f, l, d, true, true, false)
-        })?;
-        if let Some(image) = crate::frames::frame_file(&nested, 4)? {
-            let h = header::read_versioned(&mut ByteReader::new(image), u64::MAX)?;
-            needed = needed.union(h.declared);
+    let first_v4 = if version == 4 {
+        for frame in &frames {
+            stop.check().map_err(|_| Error::Cancelled)?;
+            if let Some(image) = crate::frames::frame_file(frame, 4)? {
+                let h = header::read_versioned(&mut ByteReader::new(image), u64::MAX)?;
+                needed = needed.union(h.declared);
+            }
         }
-        *frame = nested;
-    }
-    stop.check().map_err(|_| Error::Cancelled)?;
-    let first = crate::container::finish_unit_table(first)?;
-    let first_v4 = rewrite_inner(&first, &limits, 0, true, true, false)?;
-    drop(first);
+        first
+    } else {
+        #[cfg(feature = "v3")]
+        {
+            let limits = UpgradeLimits {
+                max_encoded_bytes: usize::MAX,
+                ..Default::default()
+            };
+            for frame in &mut frames {
+                stop.check().map_err(|_| Error::Cancelled)?;
+                let nested = crate::upgrade::frame_with(frame, version, &limits, 0, &|f, l, d| {
+                    rewrite_inner(f, l, d, true, true, false)
+                })?;
+                if let Some(image) = crate::frames::frame_file(&nested, 4)? {
+                    let h = header::read_versioned(&mut ByteReader::new(image), u64::MAX)?;
+                    needed = needed.union(h.declared);
+                }
+                *frame = nested;
+            }
+            stop.check().map_err(|_| Error::Cancelled)?;
+            let first = crate::container::finish_unit_table(first)?;
+            let first_v4 = rewrite_inner(&first, &limits, 0, true, true, false)?;
+            drop(first);
+            first_v4
+        }
+        #[cfg(not(feature = "v3"))]
+        return Err(Error::Unsupported("V3 sequences require the v3 feature"));
+    };
     let first_v4 = crate::container::require_features(first_v4, needed)?;
     let mut out = crate::container::insert_before_data(&first_v4, before_data)?;
     drop(first_v4);
@@ -94,7 +106,7 @@ pub(crate) fn finish_sequence(
     Ok(out)
 }
 
-#[cfg(feature = "encode")]
+#[cfg(feature = "lab")]
 fn finish_produced(file: Vec<u8>, fresh_xyb_power: bool) -> Result<Vec<u8>, Error> {
     let limits = UpgradeLimits {
         max_encoded_bytes: usize::MAX,
@@ -127,7 +139,7 @@ fn rewrite_inner(
     depth: usize,
     allow_planes: bool,
     producer: bool,
-    fresh_xyb_power: bool,
+    #[cfg_attr(not(feature = "v3"), allow(unused_variables))] fresh_xyb_power: bool,
 ) -> Result<Vec<u8>, Error> {
     if file.len() > limits.max_encoded_bytes || depth > limits.max_depth {
         return Err(Error::TooLarge);
@@ -144,11 +156,14 @@ fn rewrite_inner(
             .with_output_limits(crate::Limits::NONE)
             .for_structure()
     });
+    #[cfg(feature = "v3")]
     let parsed = if version == 4 {
         super::file::parse_file(file, &session)?
     } else {
         crate::upgrade::parse(file)?
     };
+    #[cfg(not(feature = "v3"))]
+    let parsed = super::file::parse_file(file, &session)?;
     crate::frames::admit_headers(&parsed, &Structure)?;
     let mut scan = ByteReader::new(file);
     header::read_versioned(&mut scan, u64::MAX)?;
@@ -181,7 +196,7 @@ fn rewrite_inner(
         }
     }
     let summed = crate::container::ChecksumChunk::rewritable(parsed.checksum)?;
-    let (mut data, mut tail, mut needed) = if version == 4 {
+    let (mut data, mut tail, mut needed) = if !cfg!(feature = "v3") || version == 4 {
         // A retained directory is not itself proof of physical framing. Walk
         // models/tile schedules without reconstructing pixel entropy.
         let limits = super::TileLimits {
@@ -205,34 +220,39 @@ fn rewrite_inner(
             crate::Features::EMPTY,
         )
     } else {
-        let converted = match parsed.header.coding {
-            crate::Coding::Lossless => super::numeric_migrate::payload(
-                parsed.header.info.clone(),
-                version,
-                parsed.declared,
-                parsed.data,
-                limits.max_encoded_bytes,
-                &session,
-            )?,
-            crate::Coding::Lossy => crate::lossy::v4::convert::payload(
-                parsed.header.info.clone(),
-                version,
-                parsed
-                    .header
-                    .lossy_color
-                    .ok_or(Error::Corrupt("missing lossy color"))?,
-                parsed.declared,
-                parsed.data,
-                limits.max_encoded_bytes,
-                fresh_xyb_power && matches!(parsed.pixelsum, crate::pixelsum::Table::Absent),
-                &session,
-            )?,
-        };
-        (
-            Cow::Owned(converted.data),
-            Some(Cow::Owned(converted.index)),
-            converted.extra_features,
-        )
+        #[cfg(feature = "v3")]
+        {
+            let converted = match parsed.header.coding {
+                crate::Coding::Lossless => super::numeric_migrate::payload(
+                    parsed.header.info.clone(),
+                    version,
+                    parsed.declared,
+                    parsed.data,
+                    limits.max_encoded_bytes,
+                    &session,
+                )?,
+                crate::Coding::Lossy => crate::lossy::v4::convert::payload(
+                    parsed.header.info.clone(),
+                    version,
+                    parsed
+                        .header
+                        .lossy_color
+                        .ok_or(Error::Corrupt("missing lossy color"))?,
+                    parsed.declared,
+                    parsed.data,
+                    limits.max_encoded_bytes,
+                    fresh_xyb_power && matches!(parsed.pixelsum, crate::pixelsum::Table::Absent),
+                    &session,
+                )?,
+            };
+            (
+                Cow::Owned(converted.data),
+                Some(Cow::Owned(converted.index)),
+                converted.extra_features,
+            )
+        }
+        #[cfg(not(feature = "v3"))]
+        unreachable!()
     };
     // Completed images know the primary directory before publication.
     // Keep it beside primary setup so selecting an early item does not seek
@@ -381,7 +401,9 @@ fn rewrite_inner(
 #[cfg(all(test, feature = "encode"))]
 mod tests {
     use super::*;
-    use crate::{Channels, ImageInfo, ImageRef, ImiEncoderConfig, Metadata, SampleType};
+    #[cfg(feature = "v3")]
+    use crate::ImageRef;
+    use crate::{Channels, ImageInfo, ImiEncoderConfig, Metadata, SampleType};
     use alloc::vec;
     #[test]
     fn completed_sequences_put_the_primary_directory_before_pixels() {
@@ -432,6 +454,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "v3")]
     #[test]
     fn previews_and_gain_maps_rewrite_without_losing_metadata_or_pixel_bits() {
         let nested = include_bytes!("../../../fuzz/seeds/24-seed-csum-lossless.imi").to_vec();
@@ -484,6 +507,7 @@ mod tests {
         assert_eq!(upgrade_image(&combined, &limits), Err(Error::TooLarge));
     }
 
+    #[cfg(feature = "v3")]
     #[test]
     fn numeric_migration_preserves_all_native_sample_bits_and_strided_padding() {
         for sample in [

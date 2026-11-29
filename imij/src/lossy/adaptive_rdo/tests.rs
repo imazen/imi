@@ -426,7 +426,7 @@ fn adaptive_rdo_observes_cancellation() {
             limit,
         };
         let pulse = how_far::WithStop::borrowed(&how_far::NoPulse, &stop);
-        let out = crate::lossy::encode_lossy_with_progress(
+        let out = crate::lossy::encode_lossy_v4_with_progress(
             &px,
             info.row_bytes(),
             &info,
@@ -649,6 +649,7 @@ fn dc_rdo_skips_palette_stripes_and_locks_flat_blocks() {
 /// bounded streaming `encode_lossy_bounded` across fixed-8x8 and adaptive
 /// tiers at efforts 9.0, 9.5, and 10.0 (covering both `!split_dc()` and
 /// `split_dc()` DC stripe geometries, plus `q=25` and `q=75`).
+#[cfg(feature = "v3")]
 #[test]
 fn bounded_and_whole_image_parity_with_dc_rdo_and_lambda_aq() {
     use crate::DecodeSpeed as D;
