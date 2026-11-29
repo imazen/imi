@@ -5454,7 +5454,14 @@ pub(crate) struct NumericShape {
     pub(crate) inter: bool,
 }
 
+/// Reused for the decoder's lifetime, so its inline size does not matter;
+/// boxing would add an allocation and an indirection to every unit. The lint
+/// fires only when the `U32` variant is compiled out.
 #[derive(Default)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "long-lived reusable scratch; keep the stripe core inline"
+)]
 pub(crate) enum NumericCore {
     #[default]
     Empty,
