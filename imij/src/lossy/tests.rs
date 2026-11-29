@@ -2082,6 +2082,18 @@ fn recon_chunks_agree() {
         for cfg in configs {
             let enc =
                 encode_lossy(data, info.row_bytes(), &info, &Metadata::default(), &cfg).unwrap();
+            if !cfg!(any(feature = "v3", feature = "extended")) && sample == SampleType::F32 {
+                // The V4-only test routes use public decoder admission.
+                // Encoding remains available in the baseline decoder build.
+                let (whole, stream) = both(&enc);
+                for decoded in [whole, stream] {
+                    assert!(matches!(
+                        decoded,
+                        Err(Error::Unsupported("32-bit samples (extended tier)"))
+                    ));
+                }
+                continue;
+            }
             super::set_recon_chunk(usize::MAX);
             let (whole, _) = both(&enc);
             let whole = whole.unwrap();
