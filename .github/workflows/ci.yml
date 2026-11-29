@@ -110,6 +110,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - name: Clippy (default, V4-only)
         run: cargo clippy -p imij --all-targets -- -D warnings
@@ -117,5 +118,7 @@ jobs:
         run: cargo clippy -p imij --features v3 --all-targets -- -D warnings
       - name: Clippy (imij-set)
         run: cargo clippy -p imij-set --all-targets -- -D warnings
+      - name: Clippy (no_std, baseline wasm32)
+        run: cargo clippy -p imij --lib --no-default-features --target wasm32-unknown-unknown -- -D warnings
       - name: Fmt
         run: cargo fmt -p imij -p imij-set -- --check
