@@ -262,6 +262,465 @@ fn decode_stripe_impl(
     wp
 }
 
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(always)]
+fn any_nz_u32x8(a: magetypes::simd::generic::u32x8<archmage::Wasm128Token>) -> bool {
+    let r = a.into_repr();
+    core::arch::wasm32::v128_any_true(core::arch::wasm32::v128_or(r[0], r[1]))
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(always)]
+fn gather_dec_wasm128(
+    token: archmage::Wasm128Token,
+    raw: magetypes::simd::generic::i32x8<archmage::Wasm128Token>,
+    x: magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
+    cmap: &[u8; NRAW_PAD],
+    dec: &[u32; MAX_TABLES << LOG_M],
+) -> magetypes::simd::generic::u32x8<archmage::Wasm128Token> {
+    use core::arch::wasm32::*;
+    use magetypes::simd::generic::u32x8;
+    let rr = raw.into_repr();
+    let xr = x.into_repr();
+    const DM: usize = (MAX_TABLES << LOG_M) - 1;
+    const CM: usize = NRAW_PAD - 1;
+    #[inline(always)]
+    fn lane_dec(cmap: &[u8; NRAW_PAD], dec: &[u32; MAX_TABLES << LOG_M], r: u32, xv: u32) -> i32 {
+        let tb = cmap[r as usize & CM] as usize;
+        dec[((tb << LOG_M) | (xv & 1023) as usize) & DM] as i32
+    }
+    let lo = i32x4(
+        lane_dec(
+            cmap,
+            dec,
+            u32x4_extract_lane::<0>(rr[0]),
+            u32x4_extract_lane::<0>(xr[0]),
+        ),
+        lane_dec(
+            cmap,
+            dec,
+            u32x4_extract_lane::<1>(rr[0]),
+            u32x4_extract_lane::<1>(xr[0]),
+        ),
+        lane_dec(
+            cmap,
+            dec,
+            u32x4_extract_lane::<2>(rr[0]),
+            u32x4_extract_lane::<2>(xr[0]),
+        ),
+        lane_dec(
+            cmap,
+            dec,
+            u32x4_extract_lane::<3>(rr[0]),
+            u32x4_extract_lane::<3>(xr[0]),
+        ),
+    );
+    let hi = i32x4(
+        lane_dec(
+            cmap,
+            dec,
+            u32x4_extract_lane::<0>(rr[1]),
+            u32x4_extract_lane::<0>(xr[1]),
+        ),
+        lane_dec(
+            cmap,
+            dec,
+            u32x4_extract_lane::<1>(rr[1]),
+            u32x4_extract_lane::<1>(xr[1]),
+        ),
+        lane_dec(
+            cmap,
+            dec,
+            u32x4_extract_lane::<2>(rr[1]),
+            u32x4_extract_lane::<2>(xr[1]),
+        ),
+        lane_dec(
+            cmap,
+            dec,
+            u32x4_extract_lane::<3>(rr[1]),
+            u32x4_extract_lane::<3>(xr[1]),
+        ),
+    );
+    u32x8::from_repr_t(token, [lo, hi])
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn pull_extra_low_wasm128(
+    token: archmage::Wasm128Token,
+    words: &Words<'_>,
+    wp: &mut usize,
+    x: &mut magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
+    nb_v: magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
+    lim: magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
+) -> magetypes::simd::generic::u32x8<archmage::Wasm128Token> {
+    use core::arch::wasm32::*;
+    use magetypes::simd::generic::u32x8;
+    let zero = u32x8::zero_t(token);
+    let one = u32x8::splat_t(token, 1);
+    let has_nb = nb_v.simd_ne(zero);
+    // Fast path: every active lane has nb <= 1 (EOB, ZRL, or |v| <= 5).
+    if !any_nz_u32x8(nb_v & u32x8::splat_t(token, !1u32)) {
+        let ex = *x & one & has_nb;
+        let sx =
+            crate::wasm_relaxed::sel_u32x8_wasm128(token, has_nb, x.shr_logical_const::<1>(), *x);
+        *x = crate::rans_portable::refill_wasm128(token, sx, has_nb & sx.simd_lt(lim), words, wp);
+        return ex;
+    }
+    // Branchless direct lane extract/pack (zero stack array spills).
+    let xr = x.into_repr();
+    let nr = nb_v.min(u32x8::splat_t(token, 16)).into_repr();
+    #[inline(always)]
+    fn lane(xv: u32, n: u32) -> (i32, i32) {
+        let ex = xv & ((1u32 << n) - 1);
+        let nx = xv >> n;
+        (nx as i32, ex as i32)
+    }
+    let (x0, e0) = lane(
+        u32x4_extract_lane::<0>(xr[0]),
+        u32x4_extract_lane::<0>(nr[0]),
+    );
+    let (x1, e1) = lane(
+        u32x4_extract_lane::<1>(xr[0]),
+        u32x4_extract_lane::<1>(nr[0]),
+    );
+    let (x2, e2) = lane(
+        u32x4_extract_lane::<2>(xr[0]),
+        u32x4_extract_lane::<2>(nr[0]),
+    );
+    let (x3, e3) = lane(
+        u32x4_extract_lane::<3>(xr[0]),
+        u32x4_extract_lane::<3>(nr[0]),
+    );
+    let (x4, e4) = lane(
+        u32x4_extract_lane::<0>(xr[1]),
+        u32x4_extract_lane::<0>(nr[1]),
+    );
+    let (x5, e5) = lane(
+        u32x4_extract_lane::<1>(xr[1]),
+        u32x4_extract_lane::<1>(nr[1]),
+    );
+    let (x6, e6) = lane(
+        u32x4_extract_lane::<2>(xr[1]),
+        u32x4_extract_lane::<2>(nr[1]),
+    );
+    let (x7, e7) = lane(
+        u32x4_extract_lane::<3>(xr[1]),
+        u32x4_extract_lane::<3>(nr[1]),
+    );
+    let nx = u32x8::from_repr_t(token, [i32x4(x0, x1, x2, x3), i32x4(x4, x5, x6, x7)]);
+    *x = crate::rans_portable::refill_wasm128(token, nx, has_nb & nx.simd_lt(lim), words, wp);
+    u32x8::from_repr_t(token, [i32x4(e0, e1, e2, e3), i32x4(e4, e5, e6, e7)])
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn pull_extra_hi_wasm128(
+    token: archmage::Wasm128Token,
+    words: &Words<'_>,
+    wp: &mut usize,
+    x: &mut magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
+    ex: &mut magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
+    nb_v: magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
+    lim: magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
+) {
+    use magetypes::simd::generic::u32x8;
+    let sixteen = u32x8::splat_t(token, 16);
+    let hi_mask = nb_v.simd_gt(sixteen);
+    let mut m = hi_mask.bitmask();
+    if m == 0 {
+        return;
+    }
+    let mut xa = x.to_array();
+    let mut exa = ex.to_array();
+    let nba = nb_v.to_array();
+    while m != 0 {
+        let i = m.trailing_zeros() as usize;
+        m &= m - 1;
+        let n = nba[i] - 16;
+        exa[i] |= (xa[i] & mask_of(n)) << 16;
+        xa[i] >>= n;
+    }
+    let nx = u32x8::from_array_t(token, xa);
+    *x = crate::rans_portable::refill_wasm128(token, nx, hi_mask & nx.simd_lt(lim), words, wp);
+    *ex = u32x8::from_array_t(token, exa);
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn token_half_wasm128(
+    token: archmage::Wasm128Token,
+    st: magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
+    lh: magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
+    x: &mut magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
+    ch0_i: magetypes::simd::generic::i32x8<archmage::Wasm128Token>,
+    cmap: &[u8; NRAW_PAD],
+    dec: &[u32; MAX_TABLES << LOG_M],
+    words: &Words<'_>,
+    wp: &mut usize,
+) -> (
+    magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
+    magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
+) {
+    use magetypes::simd::generic::{i32x8, u32x8};
+    let zero = u32x8::zero_t(token);
+    if !any_nz_u32x8(lh) {
+        return (zero, zero);
+    }
+    let izero = i32x8::zero_t(token);
+    let ione = i32x8::splat_t(token, 1);
+    let im255 = i32x8::splat_t(token, 255);
+    let c126 = i32x8::splat_t(token, 126);
+    let c127_i = i32x8::splat_t(token, 127);
+    let rcm_i = i32x8::splat_t(token, REM_CLASSES as i32 - 1);
+    let eob_ctx_v = i32x8::splat_t(token, EOB_CTX as i32);
+    let one = u32x8::splat_t(token, 1);
+    let c1023 = u32x8::splat_t(token, 1023);
+    let lim = u32x8::splat_t(token, RANS_L);
+
+    let sti = st.bitcast_i32x8();
+    let k = sti & im255;
+    let eob = sti.shr_logical_const::<8>() & im255;
+    let ch = (sti.shr_logical_const::<16>() & im255) + ch0_i;
+    let luma = sti.shr_logical_const::<24>();
+    let is_eob = k.simd_eq(izero);
+    let luma_bl = (luma.to_f32x8().bitcast_i32x8().shr_logical_const::<23>() - c126).max(izero);
+    let rawe = ch.shl_const::<3>() + luma_bl;
+    let rem1 = (eob - k + ione).max(ione);
+    let rc = (rem1.to_f32x8().bitcast_i32x8().shr_logical_const::<23>() - c127_i).min(rcm_i);
+    let ck = ch * i32x8::splat_t(token, 63) + k - ione;
+    let rawa = ck * i32x8::splat_t(token, 6) + eob_ctx_v + rc;
+    let raw =
+        crate::wasm_relaxed::sel_i32x8_wasm128(token, is_eob, rawe, rawa) & lh.bitcast_i32x8();
+    let ev = gather_dec_wasm128(token, raw, *x, cmap, dec);
+    let nb = (ev & lh).shr_logical_const::<27>();
+    let f = (ev & c1023) + one;
+    let bias = ev.shr_logical_const::<10>() & c1023;
+    let nx = f * x.shr_logical_const::<10>() + bias;
+    let xx = crate::wasm_relaxed::sel_u32x8_wasm128(token, lh, nx, *x);
+    *x = crate::rans_portable::refill_wasm128(token, xx, lh & xx.simd_lt(lim), words, wp);
+    (ev, nb)
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn apply_half_wasm128(
+    token: archmage::Wasm128Token,
+    lane_base: u32,
+    st: &mut magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
+    live: &mut magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
+    ev: magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
+    extra: magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
+    bx: &mut [u32; 8],
+    bi: &mut [u32; 8],
+    bi_nch: &mut [u32; 8],
+    bw_u32: u32,
+    end_bi: u32,
+    nch: u32,
+    q: &mut [i32],
+    eobs: &mut [u8],
+) {
+    use magetypes::simd::generic::u32x8;
+    let lh = *live;
+    if !any_nz_u32x8(lh) {
+        return;
+    }
+    let zero = u32x8::zero_t(token);
+    let one = u32x8::splat_t(token, 1);
+    let m255 = u32x8::splat_t(token, 255);
+    let c127 = u32x8::splat_t(token, 127);
+    let zrl = u32x8::splat_t(token, ZRL);
+    let four = u32x8::splat_t(token, 4);
+    let nchv = u32x8::splat_t(token, nch);
+
+    let sth = *st;
+    let k = sth & m255;
+    let eob = sth.shr_logical_const::<8>() & m255;
+    let ch = sth.shr_logical_const::<16>() & m255;
+    let luma = sth.shr_logical_const::<24>();
+    let sym = ev.shr_logical_const::<20>() & c127;
+    let is_eob = k.simd_eq(zero);
+    let is_zrl = sym.simd_eq(zrl);
+    let adv =
+        crate::wasm_relaxed::sel_u32x8_wasm128(token, is_zrl, four, sym.shr_logical_const::<5>());
+    let p = k + adv;
+    let not_eob = is_eob.not();
+    let past = p.simd_gt(eob);
+    let coef_lane = lh & not_eob & (is_zrl | past).not();
+    let eob_lane = lh & is_eob;
+    let mut mc = coef_lane.bitmask();
+    let mut me = eob_lane.bitmask();
+    if mc | me != 0 {
+        let cha = ch.to_array();
+        let sa = sym.to_array();
+        if mc != 0 {
+            let pa = p.to_array();
+            let exa = extra.to_array();
+            while mc != 0 {
+                let i = mc.trailing_zeros() as usize;
+                mc &= mc - 1;
+                let bc = (bi_nch[i] + cha[i]) as usize;
+                q[(bc << 6) + ZIGZAG[pa[i] as usize & 63] as usize] = rl_value(sa[i] & 31, exa[i]);
+            }
+        }
+        while me != 0 {
+            let i = me.trailing_zeros() as usize;
+            me &= me - 1;
+            let bc = (bi_nch[i] + cha[i]) as usize;
+            eobs[bc] = sa[i] as u8;
+        }
+    }
+    let neob = crate::wasm_relaxed::sel_u32x8_wasm128(token, eob_lane, sym, eob);
+    let nluma =
+        crate::wasm_relaxed::sel_u32x8_wasm128(token, eob_lane & ch.simd_eq(zero), sym, luma);
+    let end_ac = crate::wasm_relaxed::sel_u32x8_wasm128(token, is_zrl, past, p.simd_ge(eob));
+    let next_ch = lh & ((is_eob & sym.simd_eq(zero)) | (not_eob & end_ac));
+    let kac = crate::wasm_relaxed::sel_u32x8_wasm128(token, is_zrl, p, p + one);
+    let eob_k = crate::wasm_relaxed::sel_u32x8_wasm128(token, is_eob, one, kac);
+    let nk = crate::wasm_relaxed::sel_u32x8_wasm128(token, lh, eob_k & next_ch.not(), k);
+    let nchn = ch - next_ch;
+    let wrap = nchn.simd_eq(nchv);
+    let nchn = nchn & wrap.not();
+    *st = nk | neob.shl_const::<8>() | nchn.shl_const::<16>() | nluma.shl_const::<24>();
+    let mut wm = wrap.bitmask();
+    if wm != 0 {
+        let mut la = lh.to_array();
+        while wm != 0 {
+            let i = wm.trailing_zeros() as usize;
+            wm &= wm - 1;
+            let lane = lane_base + i as u32;
+            let nbx = bx[i] + NL as u32;
+            let nbi = bi[i] + NL as u32;
+            if nbx >= bw_u32 {
+                let rs = bi[i] - bx[i] + bw_u32 + lane;
+                bx[i] = lane;
+                bi[i] = rs;
+                bi_nch[i] = rs * nch;
+                if rs >= end_bi {
+                    la[i] = 0;
+                }
+            } else {
+                bx[i] = nbx;
+                bi[i] = nbi;
+                bi_nch[i] = nbi * nch;
+            }
+        }
+        *live = u32x8::from_array_t(token, la);
+    }
+}
+
+/// Compact register-resident wasm128 run-level stripe decoder:
+/// - keeps both 8-lane halves (`xv0/1`, `st0/1`, `live0/1`) in explicit locals;
+/// - uses `refill_wasm128` byte-swizzle for both token and extra-bit refills;
+/// - handles `nb <= 1` in pure SIMD and `nb >= 2` via direct lane extract/pack;
+/// - gates `nb > 16` and channel-wrap block advance on cold branches.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn decode_stripe_wasm128(
+    token: archmage::Wasm128Token,
+    words: &Words<'_>,
+    x0: [u32; NL],
+    cmap: &[u8; NRAW_PAD],
+    dec: &[u32; MAX_TABLES << LOG_M],
+    bw: usize,
+    nby: usize,
+    active: usize,
+    ch0: u32,
+    nch: u32,
+    q: &mut [i32],
+    eobs: &mut [u8],
+) -> usize {
+    use magetypes::simd::generic::{i32x8, u32x8};
+
+    let zero = u32x8::zero_t(token);
+    let lim = u32x8::splat_t(token, RANS_L);
+    let ch0_i = i32x8::splat_t(token, ch0 as i32);
+    let sixteen = u32x8::splat_t(token, 16);
+
+    let active_v = u32x8::splat_t(token, active as u32);
+    let l0 = u32x8::from_array_t(token, [0, 1, 2, 3, 4, 5, 6, 7]);
+    let l1 = u32x8::from_array_t(token, [8, 9, 10, 11, 12, 13, 14, 15]);
+    let mut xv0 = u32x8::from_slice_t(token, &x0[..8]);
+    let mut xv1 = u32x8::from_slice_t(token, &x0[8..]);
+    let mut st0 = zero;
+    let mut st1 = zero;
+    let mut bx0 = [0u32, 1, 2, 3, 4, 5, 6, 7];
+    let mut bx1 = [8u32, 9, 10, 11, 12, 13, 14, 15];
+    let mut bi0 = [0u32, 1, 2, 3, 4, 5, 6, 7];
+    let mut bi1 = [8u32, 9, 10, 11, 12, 13, 14, 15];
+    let mut bi_nch0: [u32; 8] = core::array::from_fn(|i| i as u32 * nch);
+    let mut bi_nch1: [u32; 8] = core::array::from_fn(|i| (8 + i) as u32 * nch);
+    let mut live0 = if nby == 0 { zero } else { l0.simd_lt(active_v) };
+    let mut live1 = if nby == 0 { zero } else { l1.simd_lt(active_v) };
+    let end_bi = (nby * bw) as u32;
+    let bw_u32 = bw as u32;
+    let mut wp = 0usize;
+
+    while any_nz_u32x8(live0 | live1) {
+        let (e0, nb0) = token_half_wasm128(
+            token, st0, live0, &mut xv0, ch0_i, cmap, dec, words, &mut wp,
+        );
+        let (e1, nb1) = token_half_wasm128(
+            token, st1, live1, &mut xv1, ch0_i, cmap, dec, words, &mut wp,
+        );
+        let mut ex0 = zero;
+        let mut ex1 = zero;
+        if any_nz_u32x8(nb0 | nb1) {
+            if any_nz_u32x8(nb0) {
+                ex0 = pull_extra_low_wasm128(token, words, &mut wp, &mut xv0, nb0, lim);
+            }
+            if any_nz_u32x8(nb1) {
+                ex1 = pull_extra_low_wasm128(token, words, &mut wp, &mut xv1, nb1, lim);
+            }
+            if any_nz_u32x8(nb0.simd_gt(sixteen) | nb1.simd_gt(sixteen)) {
+                pull_extra_hi_wasm128(token, words, &mut wp, &mut xv0, &mut ex0, nb0, lim);
+                pull_extra_hi_wasm128(token, words, &mut wp, &mut xv1, &mut ex1, nb1, lim);
+            }
+        }
+        apply_half_wasm128(
+            token,
+            0,
+            &mut st0,
+            &mut live0,
+            e0,
+            ex0,
+            &mut bx0,
+            &mut bi0,
+            &mut bi_nch0,
+            bw_u32,
+            end_bi,
+            nch,
+            q,
+            eobs,
+        );
+        apply_half_wasm128(
+            token,
+            8,
+            &mut st1,
+            &mut live1,
+            e1,
+            ex1,
+            &mut bx1,
+            &mut bi1,
+            &mut bi_nch1,
+            bw_u32,
+            end_bi,
+            nch,
+            q,
+            eobs,
+        );
+        if wp > words.len {
+            break;
+        }
+    }
+    wp
+}
+
 /// Decodes the stripe's lane streams into `q` (raster order) / `eobs`,
 /// zeroed by the caller, with 64 / 1 spare slots at the end. Returns the
 /// number of words consumed. Same contract as `entropy_neon::decode_stripe`
@@ -280,6 +739,12 @@ pub(crate) fn decode_stripe(
     q: &mut [i32],
     eobs: &mut [u8],
 ) -> usize {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    if let Some(token) = archmage::Wasm128Token::summon() {
+        return decode_stripe_wasm128(
+            token, words, x0, cmap, dec, bw, nby, active, ch0, nch, q, eobs,
+        );
+    }
     incant!(
         decode_stripe_impl(words, x0, cmap, dec, bw, nby, active, ch0, nch, q, eobs),
         [wasm128, scalar]

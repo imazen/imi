@@ -13,6 +13,7 @@ pub struct PlaneSetReader<R: ReadAt> {
     remaining_read_bytes: Option<u64>,
     pub(super) page_cache: Option<(usize, Vec<Record>)>,
     pub(super) page_read_bytes: u64,
+    pixels_scratch: Vec<u8>,
 }
 impl<R: ReadAt> PlaneSetReader<R> {
     /// A `cSUM` file checksum sits in the primary, before its `DATA` chunk;
@@ -82,6 +83,7 @@ impl<R: ReadAt> PlaneSetReader<R> {
             remaining_read_bytes: None,
             page_cache: None,
             page_read_bytes: 0,
+            pixels_scratch: Vec::new(),
         };
         r.read_at(offset, &mut packed)?;
         let payload = wire::payload(&packed, &wire::INDEX)?;
@@ -406,9 +408,13 @@ impl<R: ReadAt> PlaneSetReader<R> {
         stride: usize,
         color: bool,
     ) -> Result<(), Error> {
-        self.with_read_request(|reader| {
+        let res = self.with_read_request(|reader| {
             reader.decode_components_inner(components, rect, out, stride, color)
-        })
+        });
+        if self.pixels_scratch.capacity() > (16 << 20) {
+            self.pixels_scratch = Vec::new();
+        }
+        res
     }
 
     fn decode_components_inner(
@@ -557,7 +563,6 @@ impl<R: ReadAt> PlaneSetReader<R> {
         );
         let precision = self.backing_precision(l.record_start, channels)?;
         let mut batch = Vec::new();
-        let mut pixels_scratch = Vec::new();
         let mut batch_at = 0;
         let mut batch_end = 0;
         for ty in y0..=y1 {
@@ -645,27 +650,56 @@ impl<R: ReadAt> PlaneSetReader<R> {
                 let legacy_pixels;
                 let (info, pixels) = match payload {
                     TilePayload::V4(file) => {
+                        // Fast path: exact tile-aligned color decode without
+                        // scoped pixel checks writes directly into `out`,
+                        // avoiding a full-tile scratch zeroing + copy.
+                        if !verify_pixels
+                            && color
+                            && x == rect.x
+                            && y == rect.y
+                            && w == rect.width
+                            && h == rect.height
+                        {
+                            let info = crate::v4::decode::parsed_into(
+                                data,
+                                file,
+                                out,
+                                stride,
+                                &session,
+                                self.limits.decode_workers,
+                            )?;
+                            if info.width != w
+                                || info.height != h
+                                || info.channels != channels
+                                || info.sample != sample
+                            {
+                                return Err(Error::Corrupt("decoded plane tile geometry"));
+                            }
+                            continue;
+                        }
                         // Publish cropped rows only after the entire tile has passed its
-                        // pixel checks. Reuse the bounded tile raster across this ROI.
-                        if pixels_scratch.capacity() == 0 {
-                            pixels_scratch = bytemuck::allocation::try_zeroed_vec(n)
+                        // pixel checks. Reuse the bounded tile raster across ROIs.
+                        if self.pixels_scratch.capacity() == 0 {
+                            self.pixels_scratch = bytemuck::allocation::try_zeroed_vec(n)
                                 .map_err(|_| Error::TooLarge)?;
-                        } else {
-                            pixels_scratch
-                                .try_reserve_exact(n.saturating_sub(pixels_scratch.len()))
+                        } else if self.pixels_scratch.len() < n {
+                            self.pixels_scratch
+                                .try_reserve_exact(n - self.pixels_scratch.len())
                                 .map_err(|_| Error::TooLarge)?;
-                            pixels_scratch.resize(n, 0);
+                            self.pixels_scratch.resize(n, 0);
+                        } else if self.pixels_scratch.len() > n {
+                            self.pixels_scratch.truncate(n);
                         }
                         let row = sample_bytes(w, 1, sample)? * channels.count();
                         let info = crate::v4::decode::parsed_into(
                             data,
                             file,
-                            &mut pixels_scratch,
+                            &mut self.pixels_scratch[..n],
                             row,
                             &session,
                             self.limits.decode_workers,
                         )?;
-                        (info, pixels_scratch.as_slice())
+                        (info, &self.pixels_scratch[..n])
                     }
                     #[cfg(feature = "v3")]
                     TilePayload::Legacy(body) => {

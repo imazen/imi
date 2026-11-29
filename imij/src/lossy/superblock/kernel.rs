@@ -1105,6 +1105,9 @@ fn recon_unmerged_block<T: F32x8Convert>(
 
 /// Reconstructs one coded run `bx0..bx1` of block row `r` with merged and
 /// unmerged (8x8 / 4x4) blocks under a single SIMD dispatch and one `Kc`.
+/// Returns `(flat_top, flat_bot)` bitmasks over columns `0..(bx1 - px0)` (for
+/// panels of at most 32 blocks) marking 8x8 columns whose 64 pixels in `top`
+/// (and `bot` for 16-tall merges) are all equal to their `(0, 0)` sample.
 #[magetypes(define(f32x8, i32x8), v4(cfg(avx512)), v3, neon, wasm128, scalar)]
 #[allow(clippy::too_many_arguments)]
 fn recon_run_impl(
@@ -1127,9 +1130,12 @@ fn recon_run_impl(
     stride: usize,
     small: super::super::simd::Small<'_>,
     clear_q: bool,
-) {
+) -> (u32, u32) {
     let k = Kc::new(token);
     let k4 = super::super::small::Masks::new(token);
+    let track_flat = bx1 - px0 <= 32;
+    let mut flat_top = 0u32;
+    let mut flat_bot = 0u32;
     let mut x = bx0;
     while x < bx1 {
         let Some(sh) = Shape::from_role(rl[x]) else {
@@ -1137,6 +1143,12 @@ fn recon_run_impl(
                 token, &k, &k4, t, mode, q, eobs, r, bw, x, px0, dq8, aqr, bias, top, stride,
                 small, clear_q,
             );
+            if track_flat {
+                let b = (r * bw + x) * NCH;
+                if eobs[b] == 0 && eobs[b + 1] == 0 && eobs[b + 2] == 0 {
+                    flat_top |= 1u32 << (x - px0);
+                }
+            }
             x += 1;
             continue;
         };
@@ -1145,10 +1157,12 @@ fn recon_run_impl(
             let a = aqr.get(x).copied().unwrap_or(1.0);
             let aqv = f32x8::splat_t(token, a);
             let off = (x - px0) * 8;
+            let mut all_flat = track_flat;
             match sh {
                 Shape::S16x16 => {
                     for ch in 0..NCH {
                         let s = make_src_ch::<2, 2>(t, mode, ch, q, eobs, (r, x, bw), a);
+                        all_flat &= s.flat;
                         incant!(
                             group_channel_16x16(
                                 token,
@@ -1166,10 +1180,16 @@ fn recon_run_impl(
                             ) without token
                         );
                     }
+                    if all_flat {
+                        let bits = 0b11u32 << (x - px0);
+                        flat_top |= bits;
+                        flat_bot |= bits;
+                    }
                 }
                 Shape::S16x8 => {
                     for ch in 0..NCH {
                         let s = make_src_ch::<2, 1>(t, mode, ch, q, eobs, (r, x, bw), a);
+                        all_flat &= s.flat;
                         incant!(
                             group_channel_16x8(
                                 token,
@@ -1186,10 +1206,14 @@ fn recon_run_impl(
                             ) without token
                         );
                     }
+                    if all_flat {
+                        flat_top |= 0b11u32 << (x - px0);
+                    }
                 }
                 Shape::S8x16 => {
                     for ch in 0..NCH {
                         let s = make_src_ch::<1, 2>(t, mode, ch, q, eobs, (r, x, bw), a);
+                        all_flat &= s.flat;
                         incant!(
                             group_channel_8x16(
                                 token,
@@ -1207,11 +1231,17 @@ fn recon_run_impl(
                             ) without token
                         );
                     }
+                    if all_flat {
+                        let bits = 1u32 << (x - px0);
+                        flat_top |= bits;
+                        flat_bot |= bits;
+                    }
                 }
             }
         }
         x += sh.pw();
     }
+    (flat_top, flat_bot)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1233,7 +1263,7 @@ pub(crate) fn recon_run(
     stride: usize,
     small: super::super::simd::Small<'_>,
     clear_q: bool,
-) {
+) -> (u32, u32) {
     if crate::v1::force_scalar() {
         return recon_run_impl_scalar(
             ScalarToken,

@@ -56,3 +56,29 @@ test('Auto explores sixteen when hardware and actual work permit it, retaining t
  assert.equal(tuner.choose('small-window',3,31).workers,3);
  assert.equal(tuner.choose('four-reported-cores',64,3).workers,3);
 });
+
+test('stopBelowBest skips smaller worker counts once stepping down slows throughput, while still learning serial winners',()=>{
+ const fast=new WorkerTuner({initialWorkers:8,stopBelowBest:true});
+ const seenFast=[];
+ for(let i=0;i<10;i++){
+  const plan=fast.choose('parallel-view',6,16);seenFast.push(plan.workers);
+  fast.observe('parallel-view',plan.workers,1e6,60/plan.workers,true);
+ }
+ assert.deepEqual([...new Set(seenFast)],[6,4]);
+ assert.equal(fast.choose('parallel-view',6,16).workers,6);
+ // Periodic revisits sample pruned lower counts and let a newly faster count win.
+ const revisited=new Set();
+ for(let i=0;i<240;i++){
+  const plan=fast.choose('parallel-view',6,16);
+  if(plan.learning)revisited.add(plan.workers);
+  fast.observe('parallel-view',plan.workers,1e6,plan.workers===2?2:60/plan.workers,true);
+ }
+ assert(revisited.has(2),'revisit samples pruned lower candidate 2');
+ assert.equal(fast.choose('parallel-view',6,16).workers,2);
+ const serial=new WorkerTuner({initialWorkers:8,stopBelowBest:true});
+ for(let i=0;i<12;i++){
+  const plan=serial.choose('serial-view',6,16);
+  serial.observe('serial-view',plan.workers,1e6,plan.workers*10,true);
+ }
+ assert.equal(serial.choose('serial-view',6,16).workers,1);
+});

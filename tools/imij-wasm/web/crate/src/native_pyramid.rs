@@ -5,9 +5,12 @@ use imij::v4::CodingProfile;
 use js_sys::{Array, Function, Object, Uint8Array};
 use wasm_bindgen::prelude::*;
 
+const MAX_RETAINED_SCRATCH: usize = 16 << 20;
+
 #[wasm_bindgen]
 pub struct RangePyramid {
     reader: PlaneSetReader<BrowserReadAt>,
+    pixels: Vec<u8>,
 }
 
 #[wasm_bindgen]
@@ -74,7 +77,10 @@ impl RangePyramid {
                 "native browser pyramid requires independent record checks",
             ));
         }
-        Ok(Self { reader })
+        Ok(Self {
+            reader,
+            pixels: Vec::new(),
+        })
     }
 
     pub fn views(&mut self) -> Result<Array, JsError> {
@@ -172,11 +178,28 @@ impl RangePyramid {
             return Err(JsError::new("native range viewer requires RGB8"));
         }
         let stride = width as usize * 3;
-        let mut pixels =
-            super::buffers::filled(stride * height as usize, 0).map_err(super::js_err)?;
-        self.reader
-            .decode_view_region(id, rect, &mut pixels, stride)
-            .map_err(super::js_err)?;
-        Ok(Uint8Array::from(pixels.as_slice()))
+        let len = stride
+            .checked_mul(height as usize)
+            .ok_or_else(|| JsError::new("region byte extent overflow"))?;
+        if self.pixels.len() < len {
+            self.pixels
+                .try_reserve_exact(len - self.pixels.len())
+                .map_err(|_| super::js_err(imij::Error::TooLarge))?;
+            self.pixels.resize(len, 0);
+        }
+        let decoded = self
+            .reader
+            .decode_view_region(id, rect, &mut self.pixels[..len], stride);
+        if let Err(err) = decoded {
+            if self.pixels.capacity() > MAX_RETAINED_SCRATCH {
+                self.pixels = Vec::new();
+            }
+            return Err(super::js_err(err));
+        }
+        let out = Uint8Array::from(&self.pixels[..len]);
+        if self.pixels.capacity() > MAX_RETAINED_SCRATCH {
+            self.pixels = Vec::new();
+        }
+        Ok(out)
     }
 }

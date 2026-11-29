@@ -7,6 +7,49 @@ const params=new URLSearchParams(location.search);
 const variant=params.get('variant')||'simd';
 const threads=variant.includes('threads')?Number(params.get('threads')||1):1;
 let wasm,RangeImage,RangePyramid,decode,decodeSealedTile;const contexts=new Map();
+const littleEndian=new Uint8Array(Uint32Array.of(1).buffer)[0]===1;
+const MAX_SCRATCH_BYTES=16*1024*1024;
+let rgbaScratch=null,rgbaScratch32=null,sourceCanvas=null,sourceContext=null,displayCanvas=null,displayContext=null;
+const BITMAP_OPTS={colorSpaceConversion:'none',premultiplyAlpha:'none'};
+function expandRgbToRgba(rgb,pixels){
+  const bytes=pixels*4;
+  let rgba,rgba32;
+  if(bytes<=MAX_SCRATCH_BYTES){
+    if(!rgbaScratch||rgbaScratch.byteLength<bytes){
+      rgbaScratch=new Uint8ClampedArray(bytes);
+      rgbaScratch32=new Uint32Array(rgbaScratch.buffer);
+    }
+    rgba=rgbaScratch.byteLength===bytes?rgbaScratch:rgbaScratch.subarray(0,bytes);
+    rgba32=rgbaScratch32;
+  }else{
+    rgba=new Uint8ClampedArray(bytes);
+    rgba32=new Uint32Array(rgba.buffer);
+  }
+  if(littleEndian){
+    const len=rgb.length;
+    let i=0,j=0;
+    const end=len-12;
+    for(;i<=end;i+=12,j+=4){
+      rgba32[j]=0xff000000|(rgb[i+2]<<16)|(rgb[i+1]<<8)|rgb[i];
+      rgba32[j+1]=0xff000000|(rgb[i+5]<<16)|(rgb[i+4]<<8)|rgb[i+3];
+      rgba32[j+2]=0xff000000|(rgb[i+8]<<16)|(rgb[i+7]<<8)|rgb[i+6];
+      rgba32[j+3]=0xff000000|(rgb[i+11]<<16)|(rgb[i+10]<<8)|rgb[i+9];
+    }
+    for(;i<len;i+=3,j++)rgba32[j]=0xff000000|(rgb[i+2]<<16)|(rgb[i+1]<<8)|rgb[i];
+  }else{
+    for(let i=0,j=0;i<rgb.length;i+=3,j+=4){rgba[j]=rgb[i];rgba[j+1]=rgb[i+1];rgba[j+2]=rgb[i+2];rgba[j+3]=255;}
+  }
+  return rgba;
+}
+function canvasContext(existing,existingCtx,width,height){
+  if(!existing){
+    const canvas=new OffscreenCanvas(width,height);
+    return [canvas,canvas.getContext('2d',{alpha:false})];
+  }
+  if(existing.width!==width)existing.width=width;
+  if(existing.height!==height)existing.height=height;
+  return [existing,existingCtx];
+}
 const ready=(async()=>{
   if(!['simd','relaxed','threads','relaxed-threads'].includes(variant))throw Error('Unknown Explorer package');
   if(variant.includes('threads')&&!crossOriginIsolated)throw Error('Rayon mode requires cross-origin isolation');
@@ -78,15 +121,21 @@ async function run({id,job}){
   if(rgb){
     if(job.expectedHash||job.verify){const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',rgb)),v=>v.toString(16).padStart(2,'0')).join('');pixelHash=hash;if(job.expectedHash&&hash!==job.expectedHash)throw Error('native/browser decoded tile mismatch');}
     if(job.displayWidth){
-    const started=performance.now(),rgba=new Uint8ClampedArray(job.width*job.height*4);
-    for(let i=0,j=0;i<rgb.length;i+=3,j+=4){rgba[j]=rgb[i];rgba[j+1]=rgb[i+1];rgba[j+2]=rgb[i+2];rgba[j+3]=255;}
+    const started=performance.now(),rgba=expandRgbToRgba(rgb,job.width*job.height);
     expandMs=performance.now()-started;
-    // Return each preview directly from this bounded worker job; canvas handles
-    // display resampling without an asynchronous bitmap-resize promise.
-    const source=new OffscreenCanvas(job.width,job.height),sourceContext=source.getContext('2d',{alpha:false});
-    sourceContext.putImageData(new ImageData(rgba,job.width,job.height),0,0);
-    if(job.displayWidth===job.width&&job.displayHeight===job.height)bitmap=source.transferToImageBitmap();
-    else {const display=new OffscreenCanvas(job.displayWidth,job.displayHeight),context=display.getContext('2d',{alpha:false});context.imageSmoothingQuality='high';context.drawImage(source,0,0,job.displayWidth,job.displayHeight);bitmap=display.transferToImageBitmap();}
+    // Avoid OffscreenCanvas GPU-process IPC contention across parallel workers:
+    // createImageBitmap decodes/resizes ImageData directly without a 2D canvas.
+    const imageData=new ImageData(rgba,job.width,job.height);
+    if(typeof createImageBitmap==='function'){
+      bitmap=job.displayWidth===job.width&&job.displayHeight===job.height
+        ?await createImageBitmap(imageData,BITMAP_OPTS)
+        :await createImageBitmap(imageData,{...BITMAP_OPTS,resizeWidth:job.displayWidth,resizeHeight:job.displayHeight,resizeQuality:'high'});
+    }else{
+      [sourceCanvas,sourceContext]=canvasContext(sourceCanvas,sourceContext,job.width,job.height);
+      sourceContext.putImageData(imageData,0,0);
+      if(job.displayWidth===job.width&&job.displayHeight===job.height)bitmap=sourceCanvas.transferToImageBitmap();
+      else {[displayCanvas,displayContext]=canvasContext(displayCanvas,displayContext,job.displayWidth,job.displayHeight);displayContext.imageSmoothingQuality='high';displayContext.drawImage(sourceCanvas,0,0,job.displayWidth,job.displayHeight);bitmap=displayCanvas.transferToImageBitmap();}
+    }
     resizeMs=performance.now()-started;
     }
   }

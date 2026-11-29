@@ -20,6 +20,7 @@ pub(super) fn layout(info: &ImageInfo, padding: usize) -> Result<(usize, usize),
     Ok((stride, size))
 }
 
+#[cfg_attr(not(feature = "full"), allow(dead_code))]
 pub(super) fn filled(size: usize, value: u8) -> Result<Vec<u8>, Error> {
     let mut out = Vec::new();
     out.try_reserve_exact(size).map_err(|_| Error::TooLarge)?;

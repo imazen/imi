@@ -1,7 +1,7 @@
 import {explorerWasm} from './wasm-package.js';
 
 async function readFixture(profile){
-  const response=await fetch(profile.url,{priority:'low'});
+  const response=await fetch(profile.url);
   if(!response.ok||!response.body)throw Error('Native warmup HTTP response');
   const out=new Uint8Array(profile.bytes),reader=response.body.getReader();
   let offset=0;
@@ -41,8 +41,9 @@ self.onmessage=async ({data:{variant,profile,length,viewId,verify}})=>{
     },undefined,1,verify);
     try{
       const view=BigInt(viewId);
-      // Repeated calls exercise tier-up before the first visible regions arrive.
-      for(let i=0;i<16;i++)reader.decodeRegion(view,...profile.rect);
+      // 2 calls (~30 ms cold on a 512x256 tile) trigger V8 TurboFan tier-up
+      // before first visible ranges arrive without stalling edge-cached loads.
+      for(let i=0;i<2;i++)reader.decodeRegion(view,...profile.rect);
     }finally{reader.free();}
     postMessage({ok:true});
   }catch{postMessage({ok:false});}
