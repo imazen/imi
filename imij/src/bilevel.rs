@@ -325,11 +325,26 @@ pub(crate) fn encode(
             (0, _) => 0,
             _ => (((c0 << LOG_M) + t / 2) / t).clamp(1, M as u64 - 1) as u32,
         };
-        bw.put((t > 0) as u32, 1);
-        if t > 0 {
+        // Omitting the probability (flag = 0) defaults to M/2 (1 bit per symbol).
+        // Only emit the 11-bit probability when it saves bits overall.
+        let emit = if t == 0 {
+            false
+        } else {
+            let mut coded = 11.0;
+            if c0 > 0 {
+                coded += c0 as f64 * (LOG_M as f64 - crate::mathx::log2(q as f64));
+            }
+            if c1 > 0 {
+                coded += c1 as f64 * (LOG_M as f64 - crate::mathx::log2((M - q) as f64));
+            }
+            coded < t as f64
+        };
+        let p = if emit { q } else { M / 2 };
+        bw.put(emit as u32, 1);
+        if emit {
             bw.put(q, 11);
         }
-        freq.push(vec![q, M - q]);
+        freq.push(vec![p, M - p]);
     }
     let tables = rans::EncodeTables::direct(&freq);
     let streams = crate::par::par_map(units, threads, |_, u| {

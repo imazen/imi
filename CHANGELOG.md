@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+- Gate all pre-V4 (V1/V2/V3) decode, encode, and migration code behind an
+  opt-in `v3` Cargo feature (off by default in `imij` and `imij-set`) and emit
+  V4 directly without legacy round-trips, shrinking Wasm Brotli-11 bundles by
+  7–19% with zero V4 decode regression.
+- Reuse V4 decoder scratch across stripes and bands (lossy AC buffers, lossless
+  `StripeCore` row/palette buffers, `TMPL_SHARED` output LUT caching, and
+  zero-allocation `write_output_row` / `dc_values` / `CodedRuns`), and add
+  portable ARM64 NEON and Wasm SIMD128 `split_unpack` kernels with `w == 0` /
+  `w == 1` fast paths (`-8.9%` to `-23.1%` Callgrind `Ir`, `-13.1%` to `-26.6%`
+  estimated cycles on lossy V4 decode).
+- Improve V4 wire-compatible lossless screenshot compression with rate-optimal
+  template/bilevel binary-context pruning, Phase-6 escape-frequency palette
+  entry ordering, multi-seed greedy shared template palettes for `>256`-color
+  images, dead-model pruning and surviving-unit model refitting, and fast
+  content-adaptive `(stripe_rows, column_groups)` selection (`-10.4%` across
+  the 20-image web screenshot cohort, up to `-40.4%` on dense text pages, with
+  zero regressions on photos and zero wire-format changes).
 - Enforce checked V4 coding profiles (`v4::CodingProfile`: `narrow-still`,
   `fixed-8x8-photo`, `exact-numeric`, `complete-v4`) across native slice,
   indexed ROI, caller-fed, plane-tile, `validate --v4-profile`, and browser

@@ -392,28 +392,382 @@ fn expand(v: u32, b: u32) -> u32 {
     if b == 11 { v } else { v << (10 - b) }
 }
 
+/// Rate-optimal decision for one binary context `(c0, c1)` at `b` bits:
+/// returns `(total_bits, emit_flag, prob_in_1_over_M)`. Omitting the probability
+/// (`flag = 0`) defaults to `M / 2` (1 bit per symbol, 0 extra header bits).
+#[cfg(feature = "encode")]
+fn ctx_cost(c0: u64, c1: u64, b: u32) -> (f64, bool, u32) {
+    let t = c0 + c1;
+    if t == 0 {
+        return (1.0, false, M / 2);
+    }
+    let default_bits = 1.0 + t as f64;
+    let v = quant(c0, c1, b);
+    let p = expand(v, b);
+    let lg = |x: u32| crate::mathx::log2(x as f64);
+    let mut coded = 1.0 + b as f64;
+    if c0 > 0 {
+        coded += c0 as f64 * (LOG_M as f64 - lg(p));
+    }
+    if c1 > 0 {
+        coded += c1 as f64 * (LOG_M as f64 - lg(M - p));
+    }
+    if coded < default_bits {
+        (coded, true, p)
+    } else {
+        (default_bits, false, M / 2)
+    }
+}
+
 /// Estimated bits of the record's probabilities and the binary symbols
 /// they code, at `b` bits.
 #[cfg(feature = "encode")]
 fn table_cost(counts: &[[u64; 2]], b: u32) -> f64 {
-    let lg = |p: u32| crate::mathx::log2(p as f64);
-    counts
+    counts.iter().map(|&[c0, c1]| ctx_cost(c0, c1, b).0).sum()
+}
+
+/// Multi-seed greedy shared template palette for images with more than 256
+/// total colors: picks a `<= 256`-color subset of the `>= 3`-entry units that
+/// maximizes net palette-header bytes saved, rewrites covered units to index
+/// that shared table, and returns the shared entries (`None` when sharing does
+/// not save bytes).
+#[cfg(feature = "encode")]
+pub(crate) fn select_shared_palette(
+    pals: &mut [Option<(Option<Vec<u64>>, Vec<u8>, usize)>],
+    entry_bytes: usize,
+) -> Option<Vec<u64>> {
+    // Only units with 3..=256 own entries benefit from sharing; 1-2 entry units
+    // keep their own tiny header so they stay on the fast two-entry path.
+    let elig: Vec<usize> = pals
         .iter()
-        .map(|&[c0, c1]| {
-            if c0 + c1 == 0 {
-                return 1.0;
-            }
-            let p = expand(quant(c0, c1, b), b);
-            let mut bits = 1.0 + b as f64;
-            if c0 > 0 {
-                bits += c0 as f64 * (LOG_M as f64 - lg(p));
-            }
-            if c1 > 0 {
-                bits += c1 as f64 * (LOG_M as f64 - lg(M - p));
-            }
-            bits
+        .enumerate()
+        .filter_map(|(u, p)| {
+            let (Some(e), _, _) = p.as_ref()? else {
+                return None;
+            };
+            (e.len() >= 3).then_some(u)
         })
-        .sum()
+        .collect();
+    if elig.len() < 2 {
+        return None;
+    }
+
+    // Build sorted unique color dictionary across eligible units.
+    let total_entries: usize = elig
+        .iter()
+        .map(|&u| pals[u].as_ref().unwrap().0.as_ref().unwrap().len())
+        .sum();
+    let mut dict = Vec::with_capacity(total_entries);
+    for &u in &elig {
+        dict.extend_from_slice(pals[u].as_ref().unwrap().0.as_ref().unwrap());
+    }
+    dict.sort_unstable();
+    dict.dedup();
+    let num_colors = dict.len();
+
+    // Fast path: union of all eligible units already fits in 256 colors.
+    let (best_cov, best_colors): (Vec<bool>, Vec<usize>) = if num_colors <= 256 {
+        let saved_hdr: isize = elig
+            .iter()
+            .map(|&u| {
+                (entry_bytes * pals[u].as_ref().unwrap().0.as_ref().unwrap().len() + 1) as isize
+            })
+            .sum();
+        let cost_hdr = (entry_bytes * num_colors + 2) as isize;
+        if saved_hdr <= cost_hdr {
+            return None;
+        }
+        (vec![true; elig.len()], (0..num_colors).collect())
+    } else {
+        // Bound bitset memory to 512 KiB (65_536 u64s); cap candidates to the
+        // largest-palette units if an image has an unusually large color union.
+        let words = num_colors.div_ceil(64);
+        if words > 2048 || elig.len().saturating_mul(words) > 65_536 {
+            return None;
+        }
+        let n = elig.len();
+        let mut bits: Vec<Vec<u64>> = Vec::with_capacity(n);
+        let mut lens: Vec<usize> = Vec::with_capacity(n);
+        for &u in &elig {
+            let e = pals[u].as_ref().unwrap().0.as_ref().unwrap();
+            let mut b = vec![0u64; words];
+            for &c in e {
+                let id = dict.binary_search(&c).unwrap();
+                b[id >> 6] |= 1u64 << (id & 63);
+            }
+            bits.push(b);
+            lens.push(e.len());
+        }
+        // Up to 24 largest distinct units as greedy seeds.
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_unstable_by_key(|&i| (core::cmp::Reverse(lens[i]), i));
+        let mut seeds: Vec<usize> = Vec::with_capacity(24);
+        for i in order {
+            if seeds.len() >= 24 {
+                break;
+            }
+            if !seeds.iter().any(|&s| bits[s] == bits[i]) {
+                seeds.push(i);
+            }
+        }
+        let mut best_net = 0isize;
+        let mut best_cov_count = 0usize;
+        let mut best_cov = vec![false; n];
+        let mut best_set = vec![0u64; words];
+
+        for seed in seeds {
+            let mut cur_set = bits[seed].clone();
+            let mut cur_size = lens[seed];
+            let mut cov = vec![false; n];
+            cov[seed] = true;
+            let mut cov_count = 1usize;
+            let mut saved_hdr = (entry_bytes * lens[seed] + 1) as isize;
+            // Absorb subsets already covered by seed.
+            for j in 0..n {
+                if !cov[j]
+                    && bits[j]
+                        .iter()
+                        .zip(&cur_set)
+                        .all(|(&bj, &cs)| (bj & !cs) == 0)
+                {
+                    cov[j] = true;
+                    cov_count += 1;
+                    saved_hdr += (entry_bytes * lens[j] + 1) as isize;
+                }
+            }
+            let check_best = |net: isize,
+                              cc: usize,
+                              best_net: &mut isize,
+                              best_cc: &mut usize,
+                              best_cov: &mut Vec<bool>,
+                              best_set: &mut Vec<u64>,
+                              cov: &[bool],
+                              cur_set: &[u64]| {
+                if cc >= 2 && net > *best_net {
+                    *best_net = net;
+                    *best_cc = cc;
+                    best_cov.copy_from_slice(cov);
+                    best_set.copy_from_slice(cur_set);
+                }
+            };
+            check_best(
+                saved_hdr - (entry_bytes * cur_size + 2) as isize,
+                cov_count,
+                &mut best_net,
+                &mut best_cov_count,
+                &mut best_cov,
+                &mut best_set,
+                &cov,
+                &cur_set,
+            );
+            loop {
+                let mut pick: Option<(usize, usize, f64)> = None;
+                for j in 0..n {
+                    if cov[j] {
+                        continue;
+                    }
+                    let add: usize = bits[j]
+                        .iter()
+                        .zip(&cur_set)
+                        .map(|(&bj, &cs)| (bj & !cs).count_ones() as usize)
+                        .sum();
+                    if add >= lens[j] || cur_size + add > 256 {
+                        continue;
+                    }
+                    let score = (entry_bytes * lens[j] + 1) as f64 / (add as f64 + 0.1);
+                    if pick.is_none_or(|p| score > p.2) {
+                        pick = Some((j, add, score));
+                    }
+                }
+                let Some((j, add, _)) = pick else { break };
+                for (cs, &bj) in cur_set.iter_mut().zip(&bits[j]) {
+                    *cs |= bj;
+                }
+                cur_size += add;
+                cov[j] = true;
+                cov_count += 1;
+                saved_hdr += (entry_bytes * lens[j] + 1) as isize;
+                for k in 0..n {
+                    if !cov[k]
+                        && bits[k]
+                            .iter()
+                            .zip(&cur_set)
+                            .all(|(&bk, &cs)| (bk & !cs) == 0)
+                    {
+                        cov[k] = true;
+                        cov_count += 1;
+                        saved_hdr += (entry_bytes * lens[k] + 1) as isize;
+                    }
+                }
+                check_best(
+                    saved_hdr - (entry_bytes * cur_size + 2) as isize,
+                    cov_count,
+                    &mut best_net,
+                    &mut best_cov_count,
+                    &mut best_cov,
+                    &mut best_set,
+                    &cov,
+                    &cur_set,
+                );
+            }
+        }
+        if best_net <= 0 || best_cov_count < 2 {
+            return None;
+        }
+        let mut colors = Vec::with_capacity(256);
+        for (wi, &word) in best_set.iter().enumerate() {
+            let mut m = word;
+            while m != 0 {
+                let tz = m.trailing_zeros() as usize;
+                colors.push(wi * 64 + tz);
+                m &= m - 1;
+            }
+        }
+        (best_cov, colors)
+    };
+
+    // Rank chosen shared colors by descending total pixel count across covered
+    // units so entry 0 is the dominant background color.
+    let mut id_to_pos = vec![u16::MAX; num_colors];
+    for (pos, &cid) in best_colors.iter().enumerate() {
+        id_to_pos[cid] = pos as u16;
+    }
+    let mut px_counts = vec![0u64; best_colors.len()];
+    for (ei, &u) in elig.iter().enumerate() {
+        if !best_cov[ei] {
+            continue;
+        }
+        let (Some(entries), idx, _) = pals[u].as_ref().unwrap() else {
+            continue;
+        };
+        let mut local_cnt = [0u64; 256];
+        for &v in idx {
+            local_cnt[v as usize] += 1;
+        }
+        for (li, &c) in entries.iter().enumerate() {
+            let cid = dict.binary_search(&c).unwrap();
+            let pos = id_to_pos[cid] as usize;
+            px_counts[pos] += local_cnt[li];
+        }
+    }
+    let mut rank: Vec<usize> = (0..best_colors.len()).collect();
+    rank.sort_unstable_by_key(|&pos| (core::cmp::Reverse(px_counts[pos]), dict[best_colors[pos]]));
+    let shared: Vec<u64> = rank.iter().map(|&pos| dict[best_colors[pos]]).collect();
+    let mut cid_to_shared = vec![0u8; num_colors];
+    for (si, &pos) in rank.iter().enumerate() {
+        cid_to_shared[best_colors[pos]] = si as u8;
+    }
+
+    // Rewrite covered units to reference the shared palette.
+    let sn = shared.len();
+    for (ei, &u) in elig.iter().enumerate() {
+        if !best_cov[ei] {
+            continue;
+        }
+        let (own, idx, n) = pals[u].as_mut().unwrap();
+        let entries = own.take().unwrap();
+        let mut remap = [0u8; 256];
+        for (li, &c) in entries.iter().enumerate() {
+            let cid = dict.binary_search(&c).unwrap();
+            remap[li] = cid_to_shared[cid];
+        }
+        for v in idx.iter_mut() {
+            *v = remap[*v as usize];
+        }
+        *n = sn;
+    }
+    Some(shared)
+}
+
+/// Reorders palette entries `1..n` (leaving background entry `0` fixed) in
+/// descending Phase-6 escape frequency so the single global escape rANS table
+/// concentrates probability mass in low symbol indices.
+///
+/// Permuting `1..n` with `0` fixed leaves `typical_rows`, border halos,
+/// Phase-0 equality/background contexts, and Phases 1-5 candidate checks
+/// bit-for-bit invariant; only escape symbols are relabeled.
+#[cfg(feature = "encode")]
+pub(crate) fn reorder_by_escapes(
+    pals: &mut [Option<(Option<Vec<u64>>, Vec<u8>, usize)>],
+    shared: Option<&mut Vec<u64>>,
+    unit_geo: impl Fn(usize) -> Unit + Sync,
+    threads: usize,
+) {
+    let items: Vec<usize> = pals
+        .iter()
+        .enumerate()
+        .filter_map(|(u, p)| p.as_ref().filter(|x| x.2 >= 3).map(|_| u))
+        .collect();
+    if items.is_empty() {
+        return;
+    }
+    let pals_ref: &[Option<(Option<Vec<u64>>, Vec<u8>, usize)>] = pals;
+    let esc_counts: Vec<(usize, [u64; 256])> = crate::par::par_map(items, threads, |_, u| {
+        let (_, idx, n) = pals_ref[u].as_ref().unwrap();
+        let un = unit_geo(u);
+        let typical = typical_rows(idx, un.3, un.1);
+        let pad = padded(idx, un.3, un.1);
+        let mut esc = [0u64; 256];
+        for l in 0..NL {
+            walk_lane(&pad, &un, *n, &typical, l, |_, ph, _, s| {
+                if ph == 6 {
+                    esc[s as usize] += 1;
+                }
+            });
+        }
+        (u, esc)
+    });
+
+    let mut shared_esc = [0u64; 256];
+    let mut any_shared = false;
+    for (u, esc) in esc_counts {
+        let (own, idx, n) = pals[u].as_mut().unwrap();
+        if let Some(entries) = own.as_mut() {
+            let n = *n;
+            let mut order: Vec<usize> = (1..n).collect();
+            order.sort_unstable_by_key(|&i| (core::cmp::Reverse(esc[i]), i));
+            if order.iter().enumerate().any(|(j, &i)| i != j + 1) {
+                let old = entries.clone();
+                let mut remap = [0u8; 256];
+                for (j, &i) in order.iter().enumerate() {
+                    entries[j + 1] = old[i];
+                    remap[i] = (j + 1) as u8;
+                }
+                for v in idx.iter_mut() {
+                    *v = remap[*v as usize];
+                }
+            }
+        } else {
+            any_shared = true;
+            for (se, &c) in shared_esc.iter_mut().zip(&esc) {
+                *se += c;
+            }
+        }
+    }
+
+    if any_shared
+        && let Some(sh) = shared
+        && sh.len() >= 3
+    {
+        let n = sh.len();
+        let mut order: Vec<usize> = (1..n).collect();
+        order.sort_unstable_by_key(|&i| (core::cmp::Reverse(shared_esc[i]), i));
+        if order.iter().enumerate().any(|(j, &i)| i != j + 1) {
+            let old = sh.clone();
+            let mut remap = [0u8; 256];
+            for (j, &i) in order.iter().enumerate() {
+                sh[j + 1] = old[i];
+                remap[i] = (j + 1) as u8;
+            }
+            for p in pals.iter_mut().flatten() {
+                if p.0.is_none() {
+                    for v in p.1.iter_mut() {
+                        *v = remap[*v as usize];
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// An encoder unit's input: its index plane (`gw` per row, most frequent
@@ -493,14 +847,12 @@ pub(crate) fn encode(
     let mut put = |c: &[[u64; 2]]| -> Vec<u32> {
         c.iter()
             .map(|&[c0, c1]| {
-                let v = quant(c0, c1, prec);
-                bw.put((c0 + c1 > 0) as u32, 1);
-                if c0 + c1 > 0 {
-                    bw.put(v, prec);
-                    expand(v, prec)
-                } else {
-                    M / 2
+                let (_, emit, p) = ctx_cost(c0, c1, prec);
+                bw.put(emit as u32, 1);
+                if emit {
+                    bw.put(quant(c0, c1, prec), prec);
                 }
+                p
             })
             .collect()
     };
@@ -628,6 +980,9 @@ pub(crate) struct Rows {
     row: usize,
     /// Entry count.
     n: usize,
+    /// Cached geometry for `plan`.
+    lw: usize,
+    gw: usize,
     /// Halo steps: `(destination, source)`, `u32::MAX` for outside (0).
     plan: Vec<(u32, u32)>,
     /// Output pixel bytes per index (256 entries; built on the first row).
@@ -643,47 +998,66 @@ impl Rows {
             typical: Vec::new(),
             row: 0,
             n: 0,
+            lw: 0,
+            gw: 0,
             plan: Vec::new(),
             tbl: Vec::new(),
         };
-        r.reinit(lw, gw, n, typical);
+        r.reinit(lw, gw, n, typical, false);
         r
     }
 
-    pub(crate) fn reinit(&mut self, lw: usize, gw: usize, n: usize, typical: Vec<bool>) {
+    pub(crate) fn reinit(
+        &mut self,
+        lw: usize,
+        gw: usize,
+        n: usize,
+        typical: Vec<bool>,
+        keep_tbl: bool,
+    ) {
         let len = (lw + 5) * NL;
-        let src = |col: isize| -> u32 {
-            if col < 0 || col as usize >= gw {
-                u32::MAX
-            } else {
-                ((col as usize % lw + 2) * NL + col as usize / lw) as u32
+        if self.lw != lw || self.gw != gw || self.plan.is_empty() {
+            let src = |col: isize| -> u32 {
+                if col < 0 || col as usize >= gw {
+                    u32::MAX
+                } else {
+                    ((col as usize % lw + 2) * NL + col as usize / lw) as u32
+                }
+            };
+            self.plan.clear();
+            if self.plan.capacity() < 4 * NL {
+                self.plan.reserve(4 * NL - self.plan.len());
             }
-        };
-        self.plan.clear();
-        if self.plan.capacity() < 4 * NL {
-            self.plan.reserve(4 * NL - self.plan.len());
-        }
-        for l in 0..NL {
-            let lane0 = (l * lw) as isize;
-            for k in 0..2 {
-                self.plan
-                    .push(((k * NL + l) as u32, src(lane0 - 2 + k as isize)));
-                self.plan.push((
-                    ((lw + 2 + k) * NL + l) as u32,
-                    src(lane0 + lw as isize + k as isize),
-                ));
+            for l in 0..NL {
+                let lane0 = (l * lw) as isize;
+                for k in 0..2 {
+                    self.plan
+                        .push(((k * NL + l) as u32, src(lane0 - 2 + k as isize)));
+                    self.plan.push((
+                        ((lw + 2 + k) * NL + l) as u32,
+                        src(lane0 + lw as isize + k as isize),
+                    ));
+                }
             }
+            self.lw = lw;
+            self.gw = gw;
         }
         for row in &mut self.b {
-            row.clear();
-            row.resize(len, 0);
+            if row.len() == len {
+                row.fill(0);
+            } else {
+                row.clear();
+                row.resize(len, 0);
+            }
         }
         self.p2 = 0;
         self.p1 = 0;
         self.typical = typical;
         self.row = 0;
         self.n = n;
-        self.tbl.clear();
+        if !keep_tbl {
+            self.tbl.clear();
+        }
     }
 
     /// Decodes the next row of the unit into `out` through `tbl`.

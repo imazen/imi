@@ -1019,6 +1019,179 @@ pub(crate) fn encode_parts_ref(
     )
 }
 
+/// Palette-eligibility summary of one candidate `(stripe_rows, column_groups)`
+/// geometry for adaptive screenshot geometry selection.
+#[cfg(feature = "encode")]
+struct GeoProbe {
+    pal_px: usize,
+    pal_transitions: usize,
+    total_units: usize,
+    pal_entries_sum: usize,
+}
+
+/// Scans `slot_planes` (`w * h`, `<= 4` slots of `<= 16` bits) to count how
+/// many units/pixels/horizontal-transitions fit in `<= 256` distinct colors
+/// under `(hs, gcols)`. Aborts any unit immediately past 256 unique colors so
+/// photographic images return in well under a millisecond.
+#[cfg(feature = "encode")]
+fn probe_palette_geometry(
+    slot_planes: &[&[u32]],
+    w: usize,
+    h: usize,
+    hs: usize,
+    gcols: usize,
+) -> GeoProbe {
+    const T: usize = 1024;
+    let mut keys = [0u64; T];
+    let mut stamps = [0u32; T];
+    let mut stamp = 0u32;
+    let ng = if gcols == 0 { 1 } else { w.div_ceil(gcols) };
+    let nstripes = h.div_ceil(hs);
+    let mut pal_px = 0usize;
+    let mut pal_transitions = 0usize;
+    let mut pal_entries_sum = 0usize;
+    let key = |i: usize| {
+        slot_planes
+            .iter()
+            .fold(0u64, |k, p| (k << 16) | p[i] as u64)
+    };
+
+    for si in 0..nstripes {
+        let y0 = si * hs;
+        let y1 = (y0 + hs).min(h);
+        for gi in 0..ng {
+            let x0 = if ng == 1 { 0 } else { gi * gcols };
+            let x1 = if ng == 1 { w } else { (x0 + gcols).min(w) };
+            stamp = stamp.wrapping_add(1);
+            if stamp == 0 {
+                stamps.fill(0);
+                stamp = 1;
+            }
+            let mut n = 0usize;
+            let mut transitions = 0usize;
+            let mut ok = true;
+            'unit: for y in y0..y1 {
+                let row = y * w;
+                let mut last: Option<u64> = None;
+                for x in x0..x1 {
+                    let k = key(row + x);
+                    if last == Some(k) {
+                        continue;
+                    }
+                    last = Some(k);
+                    transitions += 1;
+                    let mut hidx = (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 54) as usize;
+                    loop {
+                        if stamps[hidx] != stamp {
+                            n += 1;
+                            if n > 256 {
+                                ok = false;
+                                break 'unit;
+                            }
+                            stamps[hidx] = stamp;
+                            keys[hidx] = k;
+                            break;
+                        }
+                        if keys[hidx] == k {
+                            break;
+                        }
+                        hidx = (hidx + 1) & (T - 1);
+                    }
+                }
+            }
+            if ok {
+                pal_px += (y1 - y0) * (x1 - x0);
+                pal_transitions += transitions;
+                pal_entries_sum += n;
+            }
+        }
+    }
+    GeoProbe {
+        pal_px,
+        pal_transitions,
+        total_units: nstripes * ng,
+        pal_entries_sum,
+    }
+}
+
+/// Picks at most one alternate `(hs, gcols)` geometry that is estimated to
+/// unlock substantial `<= 256`-color palette/template coverage over `(hs0, g0)`
+/// on mixed screenshot/UI images, returning `None` on photos and already-
+/// global-palette images.
+#[cfg(feature = "encode")]
+fn select_adaptive_geometry(
+    slot_planes: &[&[u32]],
+    w: usize,
+    h: usize,
+    hs0: usize,
+    g0: usize,
+    entry_bytes: usize,
+) -> Option<(usize, usize)> {
+    let total_px = w.checked_mul(h)?;
+    if total_px == 0 || h <= 16 {
+        return None;
+    }
+    let base = probe_palette_geometry(slot_planes, w, h, hs0, g0);
+    // Already almost entirely palette-eligible at default geometry (e.g.
+    // global-palette screenshots and clean plots).
+    if base.pal_px * 100 >= total_px * 95 {
+        return None;
+    }
+    let half_w = ((w / 2) + 15) & !15;
+    let try_half = g0 == 0 && w >= 640 && half_w < w;
+
+    // Fast photo reject: if neither hs=16 nor 2-column groups unlock any
+    // palette units, skip probing intermediate heights.
+    let mut cands: Vec<(usize, usize)> = Vec::with_capacity(4);
+    if hs0 > 16 {
+        cands.push((16, g0));
+    }
+    if try_half {
+        cands.push((hs0, half_w));
+    }
+    if cands.is_empty() {
+        return None;
+    }
+    let mut probed: Vec<((usize, usize), GeoProbe)> = Vec::with_capacity(4);
+    let mut any_pal = base.pal_px > 0;
+    for &(chs, cg) in &cands {
+        let p = probe_palette_geometry(slot_planes, w, h, chs, cg);
+        if p.pal_px > 0 {
+            any_pal = true;
+        }
+        probed.push(((chs, cg), p));
+    }
+    if !any_pal {
+        return None;
+    }
+    if hs0 > 32 && h > 32 {
+        probed.push(((32, g0), probe_palette_geometry(slot_planes, w, h, 32, g0)));
+    }
+    if hs0 > 24 && h > 24 {
+        probed.push(((24, g0), probe_palette_geometry(slot_planes, w, h, 24, g0)));
+    }
+
+    // Score each candidate by estimated net byte savings: unlocked horizontal
+    // color transitions (where template coding beats rANS) minus extra unit
+    // framing/state overhead and net unshared palette header bytes.
+    let mut best: Option<((usize, usize), f64)> = None;
+    for ((chs, cg), p) in probed {
+        // Require at least +10% of image pixels newly unlocked into <=256 colors.
+        if p.pal_px <= base.pal_px + total_px / 10 {
+            continue;
+        }
+        let unlocked_tr = p.pal_transitions.saturating_sub(base.pal_transitions) as f64;
+        let extra_units = p.total_units.saturating_sub(base.total_units) as f64;
+        let extra_pal_hdr =
+            (p.pal_entries_sum.saturating_sub(base.pal_entries_sum) * entry_bytes) as f64;
+        let score = unlocked_tr * 0.50 - extra_units * 220.0 - extra_pal_hdr * 0.65;
+        if score > 0.0 && best.is_none_or(|b| score > b.1) {
+            best = Some(((chs, cg), score));
+        }
+    }
+    best.map(|(geo, _)| geo)
+}
+
 #[allow(clippy::too_many_arguments)]
 #[cfg(feature = "encode")]
 fn encode_parts_ref_with_progress(
@@ -1032,7 +1205,7 @@ fn encode_parts_ref_with_progress(
     #[cfg_attr(not(feature = "v3"), allow(unused_variables))] legacy_unit_table: bool,
     pulse: &dyn Pulse,
     rectangles: Option<&[(usize, usize, usize)]>,
-    #[cfg(all(test, feature = "lab", feature = "std"))] model_study: Option<
+    #[cfg(all(test, feature = "lab", feature = "std"))] mut model_study: Option<
         &mut model_study::NativeStudy,
     >,
 ) -> Result<Parts, Error> {
@@ -1068,6 +1241,26 @@ fn encode_parts_ref_with_progress(
     } else {
         cfg.decor_mask & 0x0f
     };
+    #[cfg(feature = "lab")]
+    let no_guide = cfg.guide.is_none();
+    #[cfg(not(feature = "lab"))]
+    let no_guide = true;
+    #[cfg(all(test, feature = "lab", feature = "std"))]
+    let no_study = model_study.is_none();
+    #[cfg(not(all(test, feature = "lab", feature = "std")))]
+    let no_study = true;
+    let auto_geo = cfg.stripe_rows.is_none()
+        && cfg.column_groups.is_none()
+        && cfg.decoder_memory_limit.is_none()
+        && standalone
+        && reference.is_none()
+        && rectangles.is_none()
+        && cfg.palette
+        && !near_requested
+        && info.sample.bytes() <= 2
+        && cfg.effort >= 5.0
+        && no_guide
+        && no_study;
     let ecfg = AnalysisConfig {
         stripe_rows: Some(hs),
         lanes,
@@ -1076,11 +1269,12 @@ fn encode_parts_ref_with_progress(
         threads: cfg.threads,
         #[cfg(feature = "lab")]
         guide: cfg.guide.clone(),
-        // Column groups and inter frames analyse their own units; the
-        // extended tier still needs the full residuals for its context
-        // shifts.
-        maps_only: (group_cols(cfg, info.width as usize) != 0 || reference.is_some())
-            && info.sample.bytes() < 4,
+        // Column groups, inter frames, and adaptive-geometry probes analyse
+        // their own units; the extended tier still needs full residuals for
+        // its context shifts.
+        maps_only: auto_geo
+            || ((group_cols(cfg, info.width as usize) != 0 || reference.is_some())
+                && info.sample.bytes() < 4),
         max_error: cfg.max_error,
         float_shift: cfg.float_shift,
         value_tables: standalone && cfg.value_tables && value_tables_allowed(),
@@ -1110,8 +1304,7 @@ fn encode_parts_ref_with_progress(
             let pulse = pulse.live();
             use how_far::Stop;
             pulse.check().map_err(|_| Error::Cancelled)?;
-            let hs = hs as usize;
-            let nstripes = h.div_ceil(hs);
+            let default_hs = hs as usize;
             let layout = &layout;
             let ns = layout.slot_channel.len();
             if let Some((rp, rs)) = reference {
@@ -1122,99 +1315,138 @@ fn encode_parts_ref_with_progress(
                     return Err(Error::InvalidInput("reference buffer too small"));
                 }
             }
-            // Column groups: units (stripe, group) in stripe-major order; without
-            // groups one unit per stripe over the whole width.
-            let gcols = group_cols(cfg, w);
+            let default_gcols = group_cols(cfg, w);
             #[cfg(feature = "lab")]
-            if gcols != 0 && cfg.guide.is_some() {
+            if default_gcols != 0 && cfg.guide.is_some() {
                 return Err(Error::InvalidInput("guide planes with column groups"));
             }
-            let ng = if gcols == 0 { 1 } else { w.div_ceil(gcols) };
-            let units = rectangles.map_or(nstripes * ng, <[_]>::len);
-            let bounds = |u: usize| {
-                rectangles.map_or_else(
-                    || (u / ng * hs, ((u / ng + 1) * hs).min(h), u % ng),
-                    |v| v[u],
-                )
-            };
-            // (first column, width, lane width) of group gi.
-            let geo = |gi: usize| -> (usize, usize, usize) {
-                if ng == 1 {
-                    (0, w, lw)
-                } else {
-                    let x0 = gi * gcols;
-                    let gw = gcols.min(w - x0);
-                    (x0, gw, gw.div_ceil(lanes as usize))
-                }
-            };
-
-            // Token schemes per slot.
-            let mut tcs = Vec::with_capacity(ns);
-            for s in 0..ns {
-                let depth = layout.slot_bits[s];
-                let mut k = if depth <= 8 { cfg.k_low } else { cfg.k_high };
-                let m = cfg.m.min(4);
-                while k > 0 && TokenCfg::v1(k, m, depth).alphabet() > 256 {
-                    k -= 1;
-                }
-                let tc = TokenCfg::v1(k, m, depth);
-                if tc.alphabet() > 256 {
-                    return Err(Error::InvalidInput("token alphabet too large"));
-                }
-                tcs.push(tc);
-            }
-            let cross_of = |s: usize| cfg.ctx_cross && s >= 1 && s < layout.color_slots;
-            // Extended tier: shift context sums so 32-bit residual magnitudes land
-            // in the 16 context classes (median sum ~ class 8). Baseline: 0.
-            let shifts: Vec<u32> = (0..ns)
-                .map(|s| {
-                    if layout.slot_bits[s] <= 16 {
-                        return 0;
-                    }
-                    let mut hist = [0u64; 34];
-                    for &u in analysis_res[s].iter().step_by(7) {
-                        // Bit length of a typical context sum (~2u), at most 33.
-                        hist[(64 - (2 * u as u64).leading_zeros()) as usize] += 1;
-                    }
-                    let total: u64 = hist.iter().sum();
-                    let mut acc = 0;
-                    let mut med = 0;
-                    for (b, &c) in hist.iter().enumerate() {
-                        acc += c;
-                        if 2 * acc >= total {
-                            med = b as u32;
-                            break;
-                        }
-                    }
-                    med.saturating_sub(8).min(31)
-                })
-                .collect();
-
-            // Palette stripes: at most 256 colors, slot depths <= 16, and at most
-            // four slots (the encoder packs a color into 64 bits).
-            let pal_ok =
-                cfg.palette && (2..=4).contains(&ns) && layout.slot_bits.iter().all(|&b| b <= 16);
-            let pal_tc = {
-                let m = cfg.m.min(4);
-                let mut k = cfg.k_low;
-                while k > 0 && TokenCfg::v1(k, m, 8).alphabet() > 256 {
-                    k -= 1;
-                }
-                TokenCfg::v1(k, m, 8)
-            };
-            let pal_lay = pal_layout();
-            let slot_planes: Vec<&[u32]> = layout
-                .slot_channel
-                .iter()
-                .map(|&c| analysis_planes[c].as_slice())
-                .collect();
             let entry_bytes: usize = layout
                 .slot_bits
                 .iter()
                 .map(|&b| if b <= 8 { 1 } else { 2 })
                 .sum();
-            let pal_hist =
-                |plane: &[u32], row_stride: usize, lw: usize, widths: &[u32; NL], rows: usize| {
+            let slot_planes: Vec<&[u32]> = layout
+                .slot_channel
+                .iter()
+                .map(|&c| analysis_planes[c].as_slice())
+                .collect();
+            let alt_geo: Option<(usize, usize)> = if auto_geo
+                && ns <= 4
+                && layout.slot_bits.iter().all(|&b| b <= 16)
+            {
+                select_adaptive_geometry(&slot_planes, w, h, default_hs, default_gcols, entry_bytes)
+            } else {
+                None
+            };
+
+            #[cfg_attr(not(all(test, feature = "lab", feature = "std")), allow(unused_mut))]
+            let mut encode_one = |hs: usize,
+                                  gcols: usize,
+                                  pre_res: Vec<Vec<u32>>,
+                                  pre_decor: Vec<u8>,
+                                  pre_adapt: Vec<Option<crate::adapt_color::AdaptWeights>>,
+                                  pre_pred: Vec<u8>|
+             -> Result<Parts, Error> {
+                pulse.check().map_err(|_| Error::Cancelled)?;
+                let (analysis_res, stripe_decor, stripe_adapt, row_pred) = if pre_res.is_empty()
+                    && rectangles.is_none()
+                    && gcols == 0
+                    && reference.is_none()
+                {
+                    encode::analyze_stripes(
+                        layout,
+                        &analysis_planes,
+                        w,
+                        h,
+                        hs,
+                        lw,
+                        &ecfg,
+                        pulse.unwrap_or(&how_far::NoPulse),
+                    )?
+                } else {
+                    (pre_res, pre_decor, pre_adapt, pre_pred)
+                };
+                let nstripes = h.div_ceil(hs);
+                let ng = if gcols == 0 { 1 } else { w.div_ceil(gcols) };
+                let units = rectangles.map_or(nstripes * ng, <[_]>::len);
+                let bounds = |u: usize| {
+                    rectangles.map_or_else(
+                        || (u / ng * hs, ((u / ng + 1) * hs).min(h), u % ng),
+                        |v| v[u],
+                    )
+                };
+                // (first column, width, lane width) of group gi.
+                let geo = |gi: usize| -> (usize, usize, usize) {
+                    if ng == 1 {
+                        (0, w, lw)
+                    } else {
+                        let x0 = gi * gcols;
+                        let gw = gcols.min(w - x0);
+                        (x0, gw, gw.div_ceil(lanes as usize))
+                    }
+                };
+
+                // Token schemes per slot.
+                let mut tcs = Vec::with_capacity(ns);
+                for s in 0..ns {
+                    let depth = layout.slot_bits[s];
+                    let mut k = if depth <= 8 { cfg.k_low } else { cfg.k_high };
+                    let m = cfg.m.min(4);
+                    while k > 0 && TokenCfg::v1(k, m, depth).alphabet() > 256 {
+                        k -= 1;
+                    }
+                    let tc = TokenCfg::v1(k, m, depth);
+                    if tc.alphabet() > 256 {
+                        return Err(Error::InvalidInput("token alphabet too large"));
+                    }
+                    tcs.push(tc);
+                }
+                let cross_of = |s: usize| cfg.ctx_cross && s >= 1 && s < layout.color_slots;
+                // Extended tier: shift context sums so 32-bit residual magnitudes land
+                // in the 16 context classes (median sum ~ class 8). Baseline: 0.
+                let shifts: Vec<u32> = (0..ns)
+                    .map(|s| {
+                        if layout.slot_bits[s] <= 16 {
+                            return 0;
+                        }
+                        let mut hist = [0u64; 34];
+                        for &u in analysis_res[s].iter().step_by(7) {
+                            // Bit length of a typical context sum (~2u), at most 33.
+                            hist[(64 - (2 * u as u64).leading_zeros()) as usize] += 1;
+                        }
+                        let total: u64 = hist.iter().sum();
+                        let mut acc = 0;
+                        let mut med = 0;
+                        for (b, &c) in hist.iter().enumerate() {
+                            acc += c;
+                            if 2 * acc >= total {
+                                med = b as u32;
+                                break;
+                            }
+                        }
+                        med.saturating_sub(8).min(31)
+                    })
+                    .collect();
+
+                // Palette stripes: at most 256 colors, slot depths <= 16, and at most
+                // four slots (the encoder packs a color into 64 bits).
+                let pal_ok = cfg.palette
+                    && (2..=4).contains(&ns)
+                    && layout.slot_bits.iter().all(|&b| b <= 16);
+                let pal_tc = {
+                    let m = cfg.m.min(4);
+                    let mut k = cfg.k_low;
+                    while k > 0 && TokenCfg::v1(k, m, 8).alphabet() > 256 {
+                        k -= 1;
+                    }
+                    TokenCfg::v1(k, m, 8)
+                };
+                let pal_lay = pal_layout();
+                let pal_hist = |plane: &[u32],
+                                row_stride: usize,
+                                lw: usize,
+                                widths: &[u32; NL],
+                                rows: usize| {
                     let mut hist = vec![vec![0u64; pal_tc.alphabet() as usize]; CTX_CLASSES];
                     for l in 0..NL {
                         rans::lane_hist_rows(
@@ -1234,477 +1466,512 @@ fn encode_parts_ref_with_progress(
                     hist
                 };
 
-            // Pass 1 (parallel over units): row-major local planes (only when
-            // cropping column groups / inter frames; whole-width units reuse
-            // `a.res` in place without duplicating it via `step_major`) + class
-            // histograms, decorrelation mode and row predictors.
-            let unit_ids: Vec<usize> = (0..units).collect();
-            #[allow(clippy::type_complexity)]
-            let pass1: Vec<(
-                Option<Vec<Vec<u32>>>,
-                Vec<Vec<Vec<u64>>>,
-                Option<(PalStripe, Vec<Vec<u64>>)>,
-                u8,
-                Option<crate::adapt_color::AdaptWeights>,
-                Vec<u8>,
-            )> = crate::par::par_map(unit_ids, cfg.threads, |_, u| -> Result<_, Error> {
-                pulse.check().map_err(|_| Error::Cancelled)?;
-                let si = u / ng;
-                let (y0, y1, gi) = bounds(u);
-                let rows = y1 - y0;
-                let (x0, gw, lw) = geo(gi);
-                let widths = lane_widths(gw, lw);
-                // Slot planes and residuals of the unit: the full-image analysis
-                // (rows y0..y1 of planes `pw` wide), or for column groups the
-                // group's columns cropped and analysed here (rows 0..rows).
-                let (local, decor, adapt, preds) =
-                    if rectangles.is_none() && ng == 1 && reference.is_none() {
-                        (
-                            None,
-                            stripe_decor[si],
-                            stripe_adapt[si],
-                            row_pred[y0..y1].to_vec(),
-                        )
-                    } else {
-                        let lp_owned: Option<Vec<Vec<u32>>> = if ng == 1 {
-                            None
-                        } else {
-                            Some(
-                                slot_planes
-                                    .iter()
-                                    .map(|p| {
-                                        (y0..y1)
-                                            .flat_map(|y| {
-                                                p[y * w + x0..y * w + x0 + gw].iter().copied()
-                                            })
-                                            .collect()
-                                    })
-                                    .collect(),
+                // Pass 1 (parallel over units): row-major local planes (only when
+                // cropping column groups / inter frames; whole-width units reuse
+                // `a.res` in place without duplicating it via `step_major`) + class
+                // histograms, decorrelation mode and row predictors.
+                let unit_ids: Vec<usize> = (0..units).collect();
+                #[allow(clippy::type_complexity)]
+                let pass1: Vec<(
+                    Option<Vec<Vec<u32>>>,
+                    Vec<Vec<Vec<u64>>>,
+                    Option<(PalStripe, Vec<Vec<u64>>)>,
+                    u8,
+                    Option<crate::adapt_color::AdaptWeights>,
+                    Vec<u8>,
+                )> = crate::par::par_map(unit_ids, cfg.threads, |_, u| -> Result<_, Error> {
+                    pulse.check().map_err(|_| Error::Cancelled)?;
+                    let si = u / ng;
+                    let (y0, y1, gi) = bounds(u);
+                    let rows = y1 - y0;
+                    let (x0, gw, lw) = geo(gi);
+                    let widths = lane_widths(gw, lw);
+                    // Slot planes and residuals of the unit: the full-image analysis
+                    // (rows y0..y1 of planes `pw` wide), or for column groups the
+                    // group's columns cropped and analysed here (rows 0..rows).
+                    let (local, decor, adapt, preds) =
+                        if rectangles.is_none() && ng == 1 && reference.is_none() {
+                            (
+                                None,
+                                stripe_decor[si],
+                                stripe_adapt[si],
+                                row_pred[y0..y1].to_vec(),
                             )
-                        };
-                        let lpr: Vec<&[u32]> = match &lp_owned {
-                            Some(lp) => lp.iter().map(|v| v.as_slice()).collect(),
-                            None => slot_planes.iter().map(|p| &p[y0 * w..y1 * w]).collect(),
-                        };
-                        let mut lr = vec![vec![0u32; gw * rows]; ns];
-                        let mut views: Vec<&mut [u32]> =
-                            lr.iter_mut().map(|v| v.as_mut_slice()).collect();
-                        let gl: Option<Vec<Vec<u32>>> = reference
-                            .map(|(rp, rs)| -> Result<Vec<Vec<u32>>, Error> {
-                                let nch = info.channels.count();
-                                let bps = info.sample.bytes();
-                                layout
-                                    .slot_channel
-                                    .iter()
-                                    .map(|&c| {
-                                        let m = &layout.maps[c];
-                                        let mut v = Vec::new();
-                                        v.try_reserve_exact(gw * rows)
-                                            .map_err(|_| Error::TooLarge)?;
-                                        for y in y0..y1 {
-                                            pulse.check().map_err(|_| Error::Cancelled)?;
-                                            let row = &rp[y * rs..];
-                                            for x in x0..x0 + gw {
-                                                v.push(coded_ref(
-                                                    m,
-                                                    layout.table(c),
-                                                    info.sample,
-                                                    read_sample(row, x * nch + c, bps),
-                                                ));
-                                            }
-                                        }
-                                        Ok(v)
-                                    })
-                                    .collect()
-                            })
-                            .transpose()?;
-                        let glr: Option<Vec<&[u32]>> = gl
-                            .as_ref()
-                            .map(|g| g.iter().map(|v| v.as_slice()).collect());
-                        let (d, ad, pr) = if layout.is_near() {
-                            let (d, pr) = crate::near::analyze_stripe_near(
-                                layout, &lpr, gw, lw, 0, rows, &ecfg, &mut views,
-                            );
-                            (d, None, pr)
                         } else {
-                            encode::analyze_stripe_with_adapt(
-                                layout,
-                                &lpr,
+                            let lp_owned: Option<Vec<Vec<u32>>> = if ng == 1 {
+                                None
+                            } else {
+                                Some(
+                                    slot_planes
+                                        .iter()
+                                        .map(|p| {
+                                            (y0..y1)
+                                                .flat_map(|y| {
+                                                    p[y * w + x0..y * w + x0 + gw].iter().copied()
+                                                })
+                                                .collect()
+                                        })
+                                        .collect(),
+                                )
+                            };
+                            let lpr: Vec<&[u32]> = match &lp_owned {
+                                Some(lp) => lp.iter().map(|v| v.as_slice()).collect(),
+                                None => slot_planes.iter().map(|p| &p[y0 * w..y1 * w]).collect(),
+                            };
+                            let mut lr = vec![vec![0u32; gw * rows]; ns];
+                            let mut views: Vec<&mut [u32]> =
+                                lr.iter_mut().map(|v| v.as_mut_slice()).collect();
+                            let gl: Option<Vec<Vec<u32>>> = reference
+                                .map(|(rp, rs)| -> Result<Vec<Vec<u32>>, Error> {
+                                    let nch = info.channels.count();
+                                    let bps = info.sample.bytes();
+                                    layout
+                                        .slot_channel
+                                        .iter()
+                                        .map(|&c| {
+                                            let m = &layout.maps[c];
+                                            let mut v = Vec::new();
+                                            v.try_reserve_exact(gw * rows)
+                                                .map_err(|_| Error::TooLarge)?;
+                                            for y in y0..y1 {
+                                                pulse.check().map_err(|_| Error::Cancelled)?;
+                                                let row = &rp[y * rs..];
+                                                for x in x0..x0 + gw {
+                                                    v.push(coded_ref(
+                                                        m,
+                                                        layout.table(c),
+                                                        info.sample,
+                                                        read_sample(row, x * nch + c, bps),
+                                                    ));
+                                                }
+                                            }
+                                            Ok(v)
+                                        })
+                                        .collect()
+                                })
+                                .transpose()?;
+                            let glr: Option<Vec<&[u32]>> = gl
+                                .as_ref()
+                                .map(|g| g.iter().map(|v| v.as_slice()).collect());
+                            let (d, ad, pr) = if layout.is_near() {
+                                let (d, pr) = crate::near::analyze_stripe_near(
+                                    layout, &lpr, gw, lw, 0, rows, &ecfg, &mut views,
+                                );
+                                (d, None, pr)
+                            } else {
+                                encode::analyze_stripe_with_adapt(
+                                    layout,
+                                    &lpr,
+                                    gw,
+                                    lw,
+                                    0,
+                                    rows,
+                                    &ecfg,
+                                    &mut views,
+                                    glr.as_deref(),
+                                )?
+                            };
+                            (Some((lp_owned, lr)), d, ad, pr)
+                        };
+                    let (pw, py0) = if local.is_none() { (w, y0) } else { (gw, 0) };
+                    let planes_u: Vec<&[u32]> = match &local {
+                        Some((Some(lp), _)) => lp.iter().map(|v| v.as_slice()).collect(),
+                        Some((None, _)) => slot_planes.iter().map(|p| &p[y0 * w..y1 * w]).collect(),
+                        None => slot_planes.clone(),
+                    };
+                    let res_u: Vec<&[u32]> = match &local {
+                        Some((_, lr)) => lr.iter().map(|v| v.as_slice()).collect(),
+                        None => analysis_res.iter().map(|v| v.as_slice()).collect(),
+                    };
+                    let pal = if pal_ok {
+                        stripe_palette(&planes_u, pw, py0, py0 + rows).and_then(|(entries, idx)| {
+                            let mut res = vec![0u32; rows * gw];
+                            let (_, preds) = encode::analyze_stripe_fast(
+                                &pal_lay,
+                                &[&idx],
                                 gw,
                                 lw,
                                 0,
                                 rows,
                                 &ecfg,
-                                &mut views,
-                                glr.as_deref(),
-                            )?
-                        };
-                        (Some((lp_owned, lr)), d, ad, pr)
-                    };
-                let (pw, py0) = if local.is_none() { (w, y0) } else { (gw, 0) };
-                let planes_u: Vec<&[u32]> = match &local {
-                    Some((Some(lp), _)) => lp.iter().map(|v| v.as_slice()).collect(),
-                    Some((None, _)) => slot_planes.iter().map(|p| &p[y0 * w..y1 * w]).collect(),
-                    None => slot_planes.clone(),
-                };
-                let res_u: Vec<&[u32]> = match &local {
-                    Some((_, lr)) => lr.iter().map(|v| v.as_slice()).collect(),
-                    None => analysis_res.iter().map(|v| v.as_slice()).collect(),
-                };
-                let pal = if pal_ok {
-                    stripe_palette(&planes_u, pw, py0, py0 + rows).and_then(|(entries, idx)| {
-                        let mut res = vec![0u32; rows * gw];
-                        let (_, preds) = encode::analyze_stripe_fast(
-                            &pal_lay,
-                            &[&idx],
-                            gw,
-                            lw,
-                            0,
-                            rows,
-                            &ecfg,
-                            &mut [&mut res],
-                            None,
-                        );
-                        let adapt_hdr =
-                            adapt.map_or(0.0, |aw| 8.0 * aw.byte_len(active_lanes(&widths)) as f64);
-                        let normal: f64 = (0..ns)
-                            .map(|s| est_bits(&res_u[s][py0 * pw..(py0 + rows) * pw]))
-                            .sum::<f64>()
-                            + adapt_hdr;
-                        let pal = est_bits(&res) + 8.0 * (entries.len() * entry_bytes + 1) as f64;
-                        (pal < normal).then_some(PalStripe {
-                            entries,
-                            preds,
-                            plane: res,
+                                &mut [&mut res],
+                                None,
+                            );
+                            let adapt_hdr = adapt
+                                .map_or(0.0, |aw| 8.0 * aw.byte_len(active_lanes(&widths)) as f64);
+                            let normal: f64 = (0..ns)
+                                .map(|s| est_bits(&res_u[s][py0 * pw..(py0 + rows) * pw]))
+                                .sum::<f64>()
+                                + adapt_hdr;
+                            let pal =
+                                est_bits(&res) + 8.0 * (entries.len() * entry_bytes + 1) as f64;
+                            (pal < normal).then_some(PalStripe {
+                                entries,
+                                preds,
+                                plane: res,
+                            })
                         })
-                    })
-                } else {
-                    None
-                };
-                if let Some(ps) = pal {
-                    let hist = pal_hist(&ps.plane, gw, lw, &widths, rows);
-                    pulse.check().map_err(|_| Error::Cancelled)?;
-                    return Ok((None, Vec::new(), Some((ps, hist)), decor, None, preds));
-                }
-                let mut hists = Vec::with_capacity(ns);
-                let cross_slice = &res_u[0][py0 * pw..];
-                for s in 0..ns {
-                    let asz = tcs[s].alphabet() as usize;
-                    let mut hist = vec![vec![0u64; asz]; CTX_CLASSES];
-                    let cr = if cross_of(s) { Some(cross_slice) } else { None };
-                    let slice = &res_u[s][py0 * pw..];
-                    for l in 0..NL {
-                        rans::lane_hist_rows(
-                            slice,
-                            pw,
-                            cr,
-                            lw,
-                            rows,
-                            widths[l] as usize,
-                            l,
-                            &tcs[s],
-                            cfg.run_min,
-                            shifts[s],
-                            &mut hist,
-                        );
+                    } else {
+                        None
+                    };
+                    if let Some(ps) = pal {
+                        let hist = pal_hist(&ps.plane, gw, lw, &widths, rows);
+                        pulse.check().map_err(|_| Error::Cancelled)?;
+                        return Ok((None, Vec::new(), Some((ps, hist)), decor, None, preds));
                     }
-                    hists.push(hist);
-                }
-                let local_res = local.map(|(_, lr)| lr);
-                pulse.check().map_err(|_| Error::Cancelled)?;
-                Ok((local_res, hists, None, decor, adapt, preds))
-            })
-            .into_iter()
-            .collect::<Result<_, _>>()?;
+                    let mut hists = Vec::with_capacity(ns);
+                    let cross_slice = &res_u[0][py0 * pw..];
+                    for s in 0..ns {
+                        let asz = tcs[s].alphabet() as usize;
+                        let mut hist = vec![vec![0u64; asz]; CTX_CLASSES];
+                        let cr = if cross_of(s) { Some(cross_slice) } else { None };
+                        let slice = &res_u[s][py0 * pw..];
+                        for l in 0..NL {
+                            rans::lane_hist_rows(
+                                slice,
+                                pw,
+                                cr,
+                                lw,
+                                rows,
+                                widths[l] as usize,
+                                l,
+                                &tcs[s],
+                                cfg.run_min,
+                                shifts[s],
+                                &mut hist,
+                            );
+                        }
+                        hists.push(hist);
+                    }
+                    let local_res = local.map(|(_, lr)| lr);
+                    pulse.check().map_err(|_| Error::Cancelled)?;
+                    Ok((local_res, hists, None, decor, adapt, preds))
+                })
+                .into_iter()
+                .collect::<Result<_, _>>()?;
 
-            #[cfg(all(test, feature = "lab", feature = "std"))]
-            let study_counts = model_study.as_ref().map(|_| {
-                pass1
-                    .iter()
-                    .map(|p| model_study::UnitCounts {
-                        slots: p.1.clone(),
-                        palette: p.2.as_ref().map(|p| p.1.clone()),
-                    })
-                    .collect::<Vec<_>>()
-            });
-            // Models. With a seed bank, each also returns its seed candidates:
-            // (context, seed, estimated bits saved).
-            let bank = seeds.map(|s| s.0);
-            let mut sets: Vec<([u8; 3], crate::seeds::KindSet)> = Vec::new();
-            if let Some(bank) = bank {
-                for tc in tcs.iter().chain([&pal_tc]) {
-                    let key = [tc.k as u8, tc.m as u8, tc.depth as u8];
-                    if sets.iter().all(|s| s.0 != key) {
-                        let alpha = tc.alphabet() as usize;
-                        let kind = crate::seeds::Kind::Lossless;
-                        if let Some(set) = crate::seeds::kind_set(bank, kind, key, alpha) {
-                            sets.push((key, set));
+                #[cfg(all(test, feature = "lab", feature = "std"))]
+                let study_counts = model_study.as_ref().map(|_| {
+                    pass1
+                        .iter()
+                        .map(|p| model_study::UnitCounts {
+                            slots: p.1.clone(),
+                            palette: p.2.as_ref().map(|p| p.1.clone()),
+                        })
+                        .collect::<Vec<_>>()
+                });
+                // Models. With a seed bank, each also returns its seed candidates:
+                // (context, seed, estimated bits saved).
+                let bank = seeds.map(|s| s.0);
+                let mut sets: Vec<([u8; 3], crate::seeds::KindSet)> = Vec::new();
+                if let Some(bank) = bank {
+                    for tc in tcs.iter().chain([&pal_tc]) {
+                        let key = [tc.k as u8, tc.m as u8, tc.depth as u8];
+                        if sets.iter().all(|s| s.0 != key) {
+                            let alpha = tc.alphabet() as usize;
+                            let kind = crate::seeds::Kind::Lossless;
+                            if let Some(set) = crate::seeds::kind_set(bank, kind, key, alpha) {
+                                sets.push((key, set));
+                            }
                         }
                     }
                 }
-            }
-            type Cand = (usize, u8, f64, crate::seeds::Expanded);
-            let build = |tc: TokenCfg,
-                         hist: &[Vec<u64>],
-                         cross: bool,
-                         ctx_shift: u32|
-             -> (Model, Vec<Cand>) {
-                let asz = tc.alphabet() as usize;
-                let (map18, groups) = choose_ctx_map(hist, cfg.max_ctx.clamp(1, NCTX), 12);
-                let mut ctx_map = [0u8; CLASSES];
-                ctx_map.copy_from_slice(&map18[..CLASSES]);
-                let key = [tc.k as u8, tc.m as u8, tc.depth as u8];
-                let set = sets.iter().find(|s| s.0 == key).map(|s| &s.1);
-                let mut cand = Vec::new();
-                let mut freq = vec![vec![0u32; asz]; NCTX];
-                let mut weights = vec![vec![0u32; asz]; NCTX];
-                let mut prec = vec![1u32; NCTX];
-                for c in 0..NCTX {
-                    let g = groups.get(c);
-                    if g.is_none_or(|g| g.iter().all(|&v| v == 0)) {
-                        freq[c][0] = rans::M;
-                        weights[c][0] = 1;
-                        continue;
-                    }
-                    let (mut wt, mut f, p) = rans::choose_table(g.unwrap());
-                    rans::enforce_run_cap(&tc, &mut wt);
-                    if let Some(f2) = rans::weights_to_freq(&wt) {
-                        f = f2;
-                    }
-                    if c <= ctx_map.iter().copied().max().unwrap_or(0) as usize {
-                        crate::seeds::record_table(
-                            crate::seeds::Kind::Lossless,
-                            key,
-                            g.unwrap(),
-                            || {
-                                (
-                                    rans::weights_cost(&wt, p),
-                                    crate::seeds::rans_data_bits(g.unwrap(), &f).unwrap_or(0.0),
-                                )
-                            },
-                        );
-                        if let Some(set) = set {
-                            let explicit = rans::weights_cost(&wt, p) as f64
-                                + crate::seeds::rans_data_bits(g.unwrap(), &f).unwrap_or(f64::MAX);
-                            if let Some((i, bits)) = set.best(g.unwrap()) {
-                                let seeded = bits + set.seeds.index_bits() as f64;
-                                if seeded < explicit {
-                                    cand.push((c, i as u8, explicit - seeded, set.table(i)));
+                type Cand = (usize, u8, f64, crate::seeds::Expanded);
+                let build = |tc: TokenCfg,
+                             hist: &[Vec<u64>],
+                             cross: bool,
+                             ctx_shift: u32|
+                 -> (Model, Vec<Cand>) {
+                    let asz = tc.alphabet() as usize;
+                    let (map18, groups) = choose_ctx_map(hist, cfg.max_ctx.clamp(1, NCTX), 12);
+                    let mut ctx_map = [0u8; CLASSES];
+                    ctx_map.copy_from_slice(&map18[..CLASSES]);
+                    let key = [tc.k as u8, tc.m as u8, tc.depth as u8];
+                    let set = sets.iter().find(|s| s.0 == key).map(|s| &s.1);
+                    let mut cand = Vec::new();
+                    let mut freq = vec![vec![0u32; asz]; NCTX];
+                    let mut weights = vec![vec![0u32; asz]; NCTX];
+                    let mut prec = vec![1u32; NCTX];
+                    for c in 0..NCTX {
+                        let g = groups.get(c);
+                        if g.is_none_or(|g| g.iter().all(|&v| v == 0)) {
+                            freq[c][0] = rans::M;
+                            weights[c][0] = 1;
+                            continue;
+                        }
+                        let (mut wt, mut f, p) = rans::choose_table(g.unwrap());
+                        rans::enforce_run_cap(&tc, &mut wt);
+                        if let Some(f2) = rans::weights_to_freq(&wt) {
+                            f = f2;
+                        }
+                        if c <= ctx_map.iter().copied().max().unwrap_or(0) as usize {
+                            crate::seeds::record_table(
+                                crate::seeds::Kind::Lossless,
+                                key,
+                                g.unwrap(),
+                                || {
+                                    (
+                                        rans::weights_cost(&wt, p),
+                                        crate::seeds::rans_data_bits(g.unwrap(), &f).unwrap_or(0.0),
+                                    )
+                                },
+                            );
+                            if let Some(set) = set {
+                                let explicit = rans::weights_cost(&wt, p) as f64
+                                    + crate::seeds::rans_data_bits(g.unwrap(), &f)
+                                        .unwrap_or(f64::MAX);
+                                if let Some((i, bits)) = set.best(g.unwrap()) {
+                                    let seeded = bits + set.seeds.index_bits() as f64;
+                                    if seeded < explicit {
+                                        cand.push((c, i as u8, explicit - seeded, set.table(i)));
+                                    }
                                 }
                             }
                         }
+                        freq[c] = f;
+                        weights[c] = wt;
+                        prec[c] = p;
                     }
-                    freq[c] = f;
-                    weights[c] = wt;
-                    prec[c] = p;
-                }
-                let model = Model {
-                    tc,
-                    ctx_map,
-                    freq,
-                    weights,
-                    prec,
-                    cross,
-                    ctx_shift,
-                    seeds: [None; NCTX],
+                    let model = Model {
+                        tc,
+                        ctx_map,
+                        freq,
+                        weights,
+                        prec,
+                        cross,
+                        ctx_shift,
+                        seeds: [None; NCTX],
+                    };
+                    (model, cand)
                 };
-                (model, cand)
-            };
-            let sum_hists = |asz: usize, it: &mut dyn Iterator<Item = &Vec<Vec<u64>>>| {
-                let mut hist = vec![vec![0u64; asz]; CTX_CLASSES];
-                for hs_ in it {
-                    for (c, row) in hs_.iter().enumerate() {
-                        for (t, &v) in row.iter().enumerate() {
-                            hist[c][t] += v;
-                        }
-                    }
-                }
-                hist
-            };
-            let mut models: Vec<(Model, Vec<Cand>)> = Vec::with_capacity(ns);
-            for s in 0..ns {
-                pulse.check().map_err(|_| Error::Cancelled)?;
-                let tc = tcs[s];
-                let hist = sum_hists(
-                    tc.alphabet() as usize,
-                    &mut pass1.iter().filter(|p| p.2.is_none()).map(|p| &p.1[s]),
-                );
-                models.push(build(tc, &hist, cross_of(s), shifts[s]));
-            }
-            if pass1.iter().any(|p| p.2.is_some()) {
-                let hist = sum_hists(
-                    pal_tc.alphabet() as usize,
-                    &mut pass1.iter().filter_map(|p| p.2.as_ref().map(|x| &x.1)),
-                );
-                models.push(build(pal_tc, &hist, false, 0));
-            }
-            // Seeds replace tables only when the head saves enough overall
-            // (selector bits included).
-            let tables: usize = models
-                .iter()
-                .map(|(m, _)| m.ctx_map.iter().copied().max().unwrap_or(0) as usize + 1)
-                .sum();
-            let gain: f64 = models
-                .iter()
-                .flat_map(|(_, c)| c.iter().map(|x| x.2))
-                .sum::<f64>()
-                - tables as f64;
-            let seeded = bank.filter(|_| gain >= crate::seeds::MIN_GAIN_BITS);
-            // Explicit models, and the seeded ones when seeds are used.
-            let explicit: Vec<Model> = models.iter().map(|(m, _)| m.clone()).collect();
-            let seeded_models: Option<Vec<Model>> = seeded.map(|b| {
-                models
-                    .into_iter()
-                    .map(|(mut m, cand)| {
-                        // Candidates exist only for token schemes the bank has.
-                        let _ = b;
-                        for (c, i, g, e) in cand {
-                            crate::seeds::record_seed(
-                                crate::seeds::Kind::Lossless,
-                                m.seed_key(),
-                                i,
-                                g,
-                            );
-                            m.freq[c] = e.freq;
-                            m.weights[c] = e.weights;
-                            m.prec[c] = e.prec;
-                            m.seeds[c] = Some(i);
-                        }
-                        m
-                    })
-                    .collect()
-            });
-
-            // Near-lossless bounds only matter when a unit codes slots: palette
-            // stripes are exact, so an image of palette stripes is written as plain
-            // lossless (version 1, no Scientific profile).
-            let near_used = layout.is_near() && pass1.iter().any(|p| p.2.is_none());
-
-            // Pass 2 (parallel over stripes): code streams.
-            #[allow(clippy::type_complexity)]
-            let planes: Vec<(
-                Option<Vec<Vec<u32>>>,
-                Option<PalStripe>,
-                u8,
-                Option<crate::adapt_color::AdaptWeights>,
-                Vec<u8>,
-            )> = pass1
-                .into_iter()
-                .map(|p| (p.0, p.2.map(|x| x.0), p.3, p.4, p.5))
-                .collect();
-            // Stripes and payload head coded with `all` (slot models, then the
-            // palette model when present), tables behind selectors with `bank`.
-            // Bilevel stripes (SPEC 2.10) for a lone 1-bit slot, and bilevel palette
-            // stripes for two colors: `code` keeps each unit that is smaller when the
-            // units' gain pays for the table.
-            let key = |i: usize| slot_planes.iter().fold(0u64, |k, p| k << 16 | p[i] as u64);
-            let two = || {
-                let (mut c, mut n) = ([key(0), 0], [0usize; 2]);
-                for i in 0..w * h {
-                    let k = key(i);
-                    let j = (k != c[0]) as usize;
-                    if j == 1 && n[1] > 0 && k != c[1] {
-                        return None;
-                    }
-                    (c[j], n[j]) = (k, n[j] + 1);
-                }
-                if n[1] > n[0] {
-                    c.swap(0, 1);
-                }
-                // Stripe head: layout byte, two entries (SPEC 2.5), then the stream.
-                let mut head = vec![crate::bilevel::PAL, 1];
-                for (e, s) in c.iter().flat_map(|&e| (0..ns).map(move |s| (e, s))) {
-                    let v = e >> (16 * (ns - 1 - s)) & 0xFFFF;
-                    match layout.slot_bits[s] <= 8 {
-                        true => head.push(v as u8),
-                        false => head.extend_from_slice(&(v as u16).to_le_bytes()),
-                    }
-                }
-                let plane = (0..w * h).map(|i| (key(i) != c[0]) as u32).collect();
-                (n[1] > 0).then_some((alloc::borrow::Cow::Owned(plane), head))
-            };
-            pulse.check().map_err(|_| Error::Cancelled)?;
-            let unit = |u: usize| {
-                let (y0, y1, gi) = bounds(u);
-                let (x0, gw, lw) = geo(gi);
-                (y0, y1 - y0, x0, gw, lw)
-            };
-            let bilevel = standalone
-                .then(|| match layout.slot_bits[..] == [1] {
-                    true => Some((alloc::borrow::Cow::Borrowed(slot_planes[0]), Vec::new())),
-                    false => pal_ok.then(two).flatten(),
-                })
-                .flatten()
-                .map(|(plane, head)| {
-                    let units = (0..units).map(unit).collect();
-                    let (rec, mut st) = crate::bilevel::encode(&plane, w, units, cfg.threads);
-                    for s in st.iter_mut().filter(|_| !head.is_empty()) {
-                        s.splice(..1, head.iter().copied());
-                    }
-                    (rec, st)
-                });
-            pulse.check().map_err(|_| Error::Cancelled)?;
-            // Template palette stripes (SPEC 2.14) for units of at most 256
-            // slot tuples, with tables shared by those units: `code` keeps
-            // each that is smaller when the units' gain pays for the tables.
-            let template = (standalone
-                && cfg.palette
-                && !layout.is_near()
-                && ns <= 4
-                && layout.slot_bits.iter().all(|&b| b <= 16))
-            .then(|| {
-                // The image's tuples when there are at most 256 (the shared
-                // entries), and each unit's indices: into the shared entries,
-                // or its own when it has at most two of a larger shared set
-                // (the two-entry rule) or there are no shared entries.
-                let global = crate::template::unit_palette(&slot_planes, w, &(0, h, 0, w, 0));
-                type Indices = (Option<Vec<u64>>, Vec<u8>, usize);
-                let pals: Vec<Option<Indices>> =
-                    crate::par::par_map((0..units).collect(), cfg.threads, |_, u: usize| {
-                        let un = unit(u);
-                        let Some((ge, gi)) = &global else {
-                            let (e, idx) = crate::template::unit_palette(&slot_planes, w, &un)?;
-                            let n = e.len();
-                            return Some((Some(e), idx, n));
-                        };
-                        let (y0, rows, x0, gw, _) = un;
-                        let mut idx: Vec<u8> = (y0..y0 + rows)
-                            .flat_map(|y| gi[y * w + x0..y * w + x0 + gw].iter().copied())
-                            .collect();
-                        let own = crate::template::local_entries(ge, &mut idx);
-                        Some(match own {
-                            Some(e) => {
-                                let n = e.len();
-                                (Some(e), idx, n)
+                let sum_hists = |asz: usize, it: &mut dyn Iterator<Item = &Vec<Vec<u64>>>| {
+                    let mut hist = vec![vec![0u64; asz]; CTX_CLASSES];
+                    for hs_ in it {
+                        for (c, row) in hs_.iter().enumerate() {
+                            for (t, &v) in row.iter().enumerate() {
+                                hist[c][t] += v;
                             }
-                            None => (None, idx, ge.len()),
-                        })
-                    });
-                let inputs: Vec<crate::template::UnitIndices<'_>> = pals
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(u, p)| {
-                        p.as_ref().map(|(_, idx, n)| crate::template::UnitIndices {
-                            unit: unit(u),
-                            idx,
-                            n: *n,
-                        })
-                    })
-                    .collect();
-                if inputs.is_empty() {
-                    return None;
+                        }
+                    }
+                    hist
+                };
+                let mut models: Vec<(Model, Vec<Cand>)> = Vec::with_capacity(ns);
+                for s in 0..ns {
+                    pulse.check().map_err(|_| Error::Cancelled)?;
+                    let tc = tcs[s];
+                    let hist = sum_hists(
+                        tc.alphabet() as usize,
+                        &mut pass1.iter().filter(|p| p.2.is_none()).map(|p| &p.1[s]),
+                    );
+                    models.push(build(tc, &hist, cross_of(s), shifts[s]));
                 }
-                let shared = global
-                    .as_ref()
-                    .filter(|_| pals.iter().flatten().any(|p| p.0.is_none()))
-                    .map(|(e, _)| (e.as_slice(), layout.slot_bits.as_slice()));
-                let (rec, streams) = crate::template::encode(&inputs, shared, cfg.threads);
-                let mut streams = streams.into_iter();
-                let units: Vec<Option<Vec<u8>>> = pals
+                if pass1.iter().any(|p| p.2.is_some()) {
+                    let hist = sum_hists(
+                        pal_tc.alphabet() as usize,
+                        &mut pass1.iter().filter_map(|p| p.2.as_ref().map(|x| &x.1)),
+                    );
+                    models.push(build(pal_tc, &hist, false, 0));
+                }
+                // Seeds replace tables only when the head saves enough overall
+                // (selector bits included).
+                let tables: usize = models
                     .iter()
-                    .map(|p| {
-                        let (own, _, _) = p.as_ref()?;
-                        // Layout byte, own entries (SPEC 2.5), rows and stream.
+                    .map(|(m, _)| m.ctx_map.iter().copied().max().unwrap_or(0) as usize + 1)
+                    .sum();
+                let gain: f64 = models
+                    .iter()
+                    .flat_map(|(_, c)| c.iter().map(|x| x.2))
+                    .sum::<f64>()
+                    - tables as f64;
+                let seeded = bank.filter(|_| gain >= crate::seeds::MIN_GAIN_BITS);
+                // Explicit models, and the seeded ones when seeds are used.
+                let explicit: Vec<Model> = models.iter().map(|(m, _)| m.clone()).collect();
+                let seeded_models: Option<Vec<Model>> = seeded.map(|b| {
+                    models
+                        .into_iter()
+                        .map(|(mut m, cand)| {
+                            // Candidates exist only for token schemes the bank has.
+                            let _ = b;
+                            for (c, i, g, e) in cand {
+                                crate::seeds::record_seed(
+                                    crate::seeds::Kind::Lossless,
+                                    m.seed_key(),
+                                    i,
+                                    g,
+                                );
+                                m.freq[c] = e.freq;
+                                m.weights[c] = e.weights;
+                                m.prec[c] = e.prec;
+                                m.seeds[c] = Some(i);
+                            }
+                            m
+                        })
+                        .collect()
+                });
+
+                // Near-lossless bounds only matter when a unit codes slots: palette
+                // stripes are exact, so an image of palette stripes is written as plain
+                // lossless (version 1, no Scientific profile).
+                let near_used = layout.is_near() && pass1.iter().any(|p| p.2.is_none());
+
+                // Pass 2 (parallel over stripes): code streams.
+                // Keep per-unit rANS histograms so `code` can refit surviving rANS
+                // slot models when bilevel/template stripes replace some units.
+                let pass1_hists: Vec<Vec<Vec<Vec<u64>>>> =
+                    pass1.iter().map(|p| p.1.clone()).collect();
+                #[allow(clippy::type_complexity)]
+                let planes: Vec<(
+                    Option<Vec<Vec<u32>>>,
+                    Option<PalStripe>,
+                    u8,
+                    Option<crate::adapt_color::AdaptWeights>,
+                    Vec<u8>,
+                )> = pass1
+                    .into_iter()
+                    .map(|p| (p.0, p.2.map(|x| x.0), p.3, p.4, p.5))
+                    .collect();
+                // Stripes and payload head coded with `all` (slot models, then the
+                // palette model when present), tables behind selectors with `bank`.
+                // Bilevel stripes (SPEC 2.10) for a lone 1-bit slot, and bilevel palette
+                // stripes for two colors: `code` keeps each unit that is smaller when the
+                // units' gain pays for the table.
+                let key = |i: usize| slot_planes.iter().fold(0u64, |k, p| k << 16 | p[i] as u64);
+                let two = || {
+                    let (mut c, mut n) = ([key(0), 0], [0usize; 2]);
+                    for i in 0..w * h {
+                        let k = key(i);
+                        let j = (k != c[0]) as usize;
+                        if j == 1 && n[1] > 0 && k != c[1] {
+                            return None;
+                        }
+                        (c[j], n[j]) = (k, n[j] + 1);
+                    }
+                    if n[1] > n[0] {
+                        c.swap(0, 1);
+                    }
+                    // Stripe head: layout byte, two entries (SPEC 2.5), then the stream.
+                    let mut head = vec![crate::bilevel::PAL, 1];
+                    for (e, s) in c.iter().flat_map(|&e| (0..ns).map(move |s| (e, s))) {
+                        let v = e >> (16 * (ns - 1 - s)) & 0xFFFF;
+                        match layout.slot_bits[s] <= 8 {
+                            true => head.push(v as u8),
+                            false => head.extend_from_slice(&(v as u16).to_le_bytes()),
+                        }
+                    }
+                    let plane = (0..w * h).map(|i| (key(i) != c[0]) as u32).collect();
+                    (n[1] > 0).then_some((alloc::borrow::Cow::Owned(plane), head))
+                };
+                pulse.check().map_err(|_| Error::Cancelled)?;
+                let unit = |u: usize| {
+                    let (y0, y1, gi) = bounds(u);
+                    let (x0, gw, lw) = geo(gi);
+                    (y0, y1 - y0, x0, gw, lw)
+                };
+                let bilevel = standalone
+                    .then(|| match layout.slot_bits[..] == [1] {
+                        true => Some((alloc::borrow::Cow::Borrowed(slot_planes[0]), Vec::new())),
+                        false => pal_ok.then(two).flatten(),
+                    })
+                    .flatten()
+                    .map(|(plane, head)| {
+                        let units = (0..units).map(unit).collect();
+                        let (rec, mut st) = crate::bilevel::encode(&plane, w, units, cfg.threads);
+                        for s in st.iter_mut().filter(|_| !head.is_empty()) {
+                            s.splice(..1, head.iter().copied());
+                        }
+                        (rec, st)
+                    });
+                pulse.check().map_err(|_| Error::Cancelled)?;
+                // Template palette stripes (SPEC 2.14) for units of at most 256
+                // slot tuples, with tables shared by those units: `code` keeps
+                // each that is smaller when the units' gain pays for the tables.
+                type TemplateIndices = (Option<Vec<u64>>, Vec<u8>, usize);
+                let template_prep: Option<(Vec<Option<TemplateIndices>>, Option<Vec<u64>>)> =
+                    (standalone
+                        && cfg.palette
+                        && !layout.is_near()
+                        && ns <= 4
+                        && layout.slot_bits.iter().all(|&b| b <= 16))
+                    .then(|| {
+                        // The image's tuples when there are at most 256 (the shared
+                        // entries), and each unit's indices: into the shared entries,
+                        // or its own when it has at most two of a larger shared set
+                        // (the two-entry rule) or there are no shared entries.
+                        let global =
+                            crate::template::unit_palette(&slot_planes, w, &(0, h, 0, w, 0));
+                        let mut pals: Vec<Option<TemplateIndices>> = crate::par::par_map(
+                            (0..units).collect(),
+                            cfg.threads,
+                            |_, u: usize| {
+                                let un = unit(u);
+                                let Some((ge, gi)) = &global else {
+                                    let (e, idx) =
+                                        crate::template::unit_palette(&slot_planes, w, &un)?;
+                                    let n = e.len();
+                                    return Some((Some(e), idx, n));
+                                };
+                                let (y0, rows, x0, gw, _) = un;
+                                let mut idx: Vec<u8> = (y0..y0 + rows)
+                                    .flat_map(|y| gi[y * w + x0..y * w + x0 + gw].iter().copied())
+                                    .collect();
+                                let own = crate::template::local_entries(ge, &mut idx);
+                                Some(match own {
+                                    Some(e) => {
+                                        let n = e.len();
+                                        (Some(e), idx, n)
+                                    }
+                                    None => (None, idx, ge.len()),
+                                })
+                            },
+                        );
+                        if !pals.iter().any(Option::is_some) {
+                            return None;
+                        }
+                        let mut shared_entries: Option<Vec<u64>> = match global {
+                            Some((ge, _)) => {
+                                pals.iter().flatten().any(|p| p.0.is_none()).then_some(ge)
+                            }
+                            None => crate::template::select_shared_palette(&mut pals, entry_bytes),
+                        };
+                        crate::template::reorder_by_escapes(
+                            &mut pals,
+                            shared_entries.as_mut(),
+                            unit,
+                            cfg.threads,
+                        );
+                        Some((pals, shared_entries))
+                    })
+                    .flatten();
+                let build_template = |pals: &[Option<TemplateIndices>],
+                                      shared_entries: Option<&[u64]>,
+                                      mask: Option<&[bool]>|
+                 -> (Vec<u8>, Vec<Option<Vec<u8>>>) {
+                    let mut active_indices = Vec::new();
+                    let mut inputs = Vec::new();
+                    let mut any_shared = false;
+                    for (u, p) in pals.iter().enumerate() {
+                        if mask.is_some_and(|m| !m[u]) {
+                            continue;
+                        }
+                        if let Some((own, idx, n)) = p {
+                            if own.is_none() {
+                                any_shared = true;
+                            }
+                            active_indices.push(u);
+                            inputs.push(crate::template::UnitIndices {
+                                unit: unit(u),
+                                idx,
+                                n: *n,
+                            });
+                        }
+                    }
+                    let shared = shared_entries
+                        .filter(|_| any_shared)
+                        .map(|e| (e, layout.slot_bits.as_slice()));
+                    let (rec, streams) = crate::template::encode(&inputs, shared, cfg.threads);
+                    let mut out: Vec<Option<Vec<u8>>> = vec![None; pals.len()];
+                    for (u, st) in active_indices.into_iter().zip(streams) {
+                        let (own, _, _) = pals[u].as_ref().unwrap();
                         let mut sb = vec![crate::template::SHARED];
                         if let Some(entries) = own {
                             sb = vec![crate::template::STRIPE, (entries.len() - 1) as u8];
@@ -1719,20 +1986,19 @@ fn encode_parts_ref_with_progress(
                                 }
                             }
                         }
-                        sb.extend_from_slice(&streams.next().unwrap());
-                        Some(sb)
-                    })
-                    .collect();
-                Some((rec, units))
-            })
-            .flatten();
-            drop(slot_planes);
-            drop(analysis_planes);
-            pulse.check().map_err(|_| Error::Cancelled)?;
-            let code =
-                |all: &[Model],
-                 bank: Option<&'static crate::seeds::Bank>,
-                 #[cfg(all(test, feature = "lab", feature = "std"))] only_unit: Option<usize>|
+                        sb.extend_from_slice(&st);
+                        out[u] = Some(sb);
+                    }
+                    (rec, out)
+                };
+                let template: Option<(Vec<u8>, Vec<Option<Vec<u8>>>)> = template_prep
+                    .as_ref()
+                    .map(|(pals, sh)| build_template(pals, sh.as_deref(), None));
+                pulse.check().map_err(|_| Error::Cancelled)?;
+                let code = |all: &[Model],
+                            bank: Option<&'static crate::seeds::Bank>,
+                            #[cfg(all(test, feature = "lab", feature = "std"))]
+                            only_unit: Option<usize>|
                  -> Result<_, Error> {
                     pulse.check().map_err(|_| Error::Cancelled)?;
                     let (models, pal_model) = all.split_at(ns.min(all.len()));
@@ -1872,7 +2138,214 @@ fn encode_parts_ref_with_progress(
                     let (use_bl, use_tp) =
                         choose_tables(&mut stripe_bytes, bilevel.as_ref(), template.as_ref());
                     let bl = bilevel.as_ref().filter(|_| use_bl);
-                    let tp = template.as_ref().filter(|_| use_tp);
+                    let mut tp_rec_owned: Option<Vec<u8>> = None;
+                    #[cfg(all(test, feature = "lab", feature = "std"))]
+                    let full_image = only_unit.is_none();
+                    #[cfg(not(all(test, feature = "lab", feature = "std")))]
+                    let full_image = true;
+                    if full_image
+                        && use_tp
+                        && let Some((pals, sh)) = &template_prep
+                        && let Some((old_rec, _)) = &template
+                    {
+                        let tp_mask: Vec<bool> = stripe_bytes
+                            .iter()
+                            .map(|sb| {
+                                matches!(
+                                    sb.first().copied(),
+                                    Some(crate::template::STRIPE | crate::template::SHARED)
+                                )
+                            })
+                            .collect();
+                        let chosen = tp_mask.iter().filter(|&&b| b).count();
+                        let eligible = pals.iter().filter(|p| p.is_some()).count();
+                        if chosen > 0 && chosen < eligible {
+                            let (new_rec, new_units) =
+                                build_template(pals, sh.as_deref(), Some(&tp_mask));
+                            let old_bytes: usize = old_rec.len()
+                                + tp_mask
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(_, m)| **m)
+                                    .map(|(u, _)| stripe_bytes[u].len())
+                                    .sum::<usize>();
+                            let new_bytes: usize = new_rec.len()
+                                + tp_mask
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(_, m)| **m)
+                                    .map(|(u, _)| new_units[u].as_ref().unwrap().len())
+                                    .sum::<usize>();
+                            if new_bytes < old_bytes {
+                                for (u, &m) in tp_mask.iter().enumerate() {
+                                    if m {
+                                        stripe_bytes[u] = new_units[u].as_ref().unwrap().clone();
+                                    }
+                                }
+                                tp_rec_owned = Some(new_rec);
+                            }
+                        }
+                    }
+                    let tp_rec: Option<&[u8]> = if !use_tp {
+                        None
+                    } else if let Some(rec) = tp_rec_owned.as_deref() {
+                        Some(rec)
+                    } else {
+                        template.as_ref().map(|(rec, _)| rec.as_slice())
+                    };
+                    let effective_pal_model: Option<&Model> = if full_image {
+                        pal_model.filter(|_| {
+                            stripe_bytes
+                                .iter()
+                                .any(|sb| sb.first() == Some(&PAL_STRIPE))
+                        })
+                    } else {
+                        pal_model
+                    };
+                    let mut refit_models_owned: Option<Vec<Model>> = None;
+                    if full_image && bank.is_none() {
+                        let rans_units: Vec<usize> = stripe_bytes
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(u, sb)| {
+                                sb.first()
+                                    .is_some_and(|&d| d <= crate::adapt_color::DECOR_ADAPT_PIX)
+                                    .then_some(u)
+                            })
+                            .collect();
+                        if rans_units.is_empty() {
+                            // No final unit uses slot rANS models; write minimal
+                            // valid 1-symbol tables instead of unused tables.
+                            let minimal: Vec<Model> = models
+                                .iter()
+                                .map(|m| {
+                                    let asz = m.tc.alphabet() as usize;
+                                    let mut freq = vec![vec![0u32; asz]; NCTX];
+                                    let mut weights = vec![vec![0u32; asz]; NCTX];
+                                    for c in 0..NCTX {
+                                        freq[c][0] = rans::M;
+                                        weights[c][0] = 1;
+                                    }
+                                    Model {
+                                        tc: m.tc,
+                                        ctx_map: [0u8; CLASSES],
+                                        freq,
+                                        weights,
+                                        prec: vec![1u32; NCTX],
+                                        cross: false,
+                                        ctx_shift: 0,
+                                        seeds: [None; NCTX],
+                                    }
+                                })
+                                .collect();
+                            refit_models_owned = Some(minimal);
+                        } else {
+                            let initial_rans = planes.iter().filter(|p| p.1.is_none()).count();
+                            if rans_units.len() < initial_rans {
+                                // Refit slot models to only the surviving rANS units.
+                                let new_models: Vec<Model> = (0..ns)
+                                    .map(|s| {
+                                        let tc = tcs[s];
+                                        let hist = sum_hists(
+                                            tc.alphabet() as usize,
+                                            &mut rans_units.iter().map(|&u| &pass1_hists[u][s]),
+                                        );
+                                        build(tc, &hist, cross_of(s), shifts[s]).0
+                                    })
+                                    .collect();
+                                let new_tables: Vec<_> = new_models
+                                    .iter()
+                                    .map(|m| rans::EncodeTables::new(&m.freq, &m.ctx_map))
+                                    .collect();
+                                let recoded: Vec<(usize, Vec<u8>)> =
+                                    crate::par::par_map(rans_units.clone(), cfg.threads, |_, u| {
+                                        let (local_res, _, decor, adapt, preds) = &planes[u];
+                                        let (y0, y1, gi) = bounds(u);
+                                        let rows = y1 - y0;
+                                        let (_, gw, lw) = geo(gi);
+                                        let widths = lane_widths(gw, lw);
+                                        let mut sb = Vec::new();
+                                        let mut lanes_syms: [Vec<Sym>; NL] = Default::default();
+                                        let mut rans_scratch = rans::RansScratch::default();
+                                        sb.push(*decor);
+                                        if let Some(aw) = adapt {
+                                            aw.write_to(&mut sb, active_lanes(&widths));
+                                        }
+                                        for pair in preds.chunks(2) {
+                                            sb.push(
+                                                pair[0] | (pair.get(1).copied().unwrap_or(0) << 4),
+                                            );
+                                        }
+                                        let (row_stride, slot0) = match local_res {
+                                            Some(lr) => (gw, lr[0].as_slice()),
+                                            None => (w, &analysis_res[0][y0 * w..]),
+                                        };
+                                        let mut streams = Vec::with_capacity(ns);
+                                        for s in 0..ns {
+                                            let md = &new_models[s];
+                                            let cr = if md.cross { Some(slot0) } else { None };
+                                            let slice = match local_res {
+                                                Some(lr) => lr[s].as_slice(),
+                                                None => &analysis_res[s][y0 * w..],
+                                            };
+                                            for (l, v) in lanes_syms.iter_mut().enumerate() {
+                                                v.clear();
+                                                rans::lane_symbols_rows(
+                                                    slice,
+                                                    row_stride,
+                                                    cr,
+                                                    lw,
+                                                    rows,
+                                                    widths[l] as usize,
+                                                    l,
+                                                    &md.tc,
+                                                    cfg.run_min,
+                                                    md.ctx_shift,
+                                                    v,
+                                                );
+                                            }
+                                            let mut st = Vec::new();
+                                            rans::encode_lanes_tables_scratch(
+                                                &new_tables[s],
+                                                &lanes_syms,
+                                                active_lanes(&widths),
+                                                &mut st,
+                                                &mut rans_scratch,
+                                            );
+                                            streams.push(st);
+                                        }
+                                        for st in &streams {
+                                            put_varint(&mut sb, st.len() as u64);
+                                        }
+                                        for st in &streams {
+                                            sb.extend_from_slice(st);
+                                        }
+                                        (u, sb)
+                                    });
+                                let model_bytes = |ms: &[Model]| -> usize {
+                                    let mut tmp = BitWriter::new();
+                                    for md in ms {
+                                        md.write(&mut tmp, None);
+                                    }
+                                    tmp.finish().len()
+                                };
+                                let old_total: usize = model_bytes(models)
+                                    + rans_units
+                                        .iter()
+                                        .map(|&u| stripe_bytes[u].len())
+                                        .sum::<usize>();
+                                let new_total: usize = model_bytes(&new_models)
+                                    + recoded.iter().map(|(_, sb)| sb.len()).sum::<usize>();
+                                if new_total < old_total {
+                                    for (u, sb) in recoded {
+                                        stripe_bytes[u] = sb;
+                                    }
+                                    refit_models_owned = Some(new_models);
+                                }
+                            }
+                        }
+                    }
+                    let written_models: &[Model] = refit_models_owned.as_deref().unwrap_or(models);
                     // Payload head (SPEC 2): presence, geometry, channel maps,
                     // models, then the head records: the unit table hint (a file's own
                     // payload of two or more units), the near-lossless bounds, the
@@ -1902,7 +2375,7 @@ fn encode_parts_ref_with_progress(
                     if let Some((rec, _)) = bl {
                         put_record(&mut records, crate::bilevel::RECORD, rec);
                     }
-                    if let Some((rec, _)) = tp {
+                    if let Some(rec) = tp_rec {
                         put_record(&mut records, crate::template::RECORD, rec);
                     }
                     #[cfg(feature = "v3")]
@@ -1911,7 +2384,7 @@ fn encode_parts_ref_with_progress(
                     }
                     let mut data = Vec::new();
                     let present = [
-                        (pal_model.is_some(), H_PALETTE),
+                        (effective_pal_model.is_some(), H_PALETTE),
                         (!records.is_empty(), H_RECORDS),
                         (head_bank.is_some(), H_LAB_BANK),
                     ]
@@ -1938,12 +2411,12 @@ fn encode_parts_ref_with_progress(
                         put_value_table(&mut data, table);
                     }
                     let mut bw = BitWriter::new();
-                    for md in models.iter().chain(pal_model) {
+                    for md in written_models.iter().chain(effective_pal_model) {
                         md.write(&mut bw, bank);
                     }
                     crate::seeds::record_group(255, || {
                         let (mut table_bits, mut tables) = (0, 0);
-                        for md in models.iter().chain(pal_model) {
+                        for md in written_models.iter().chain(effective_pal_model) {
                             let used = md.ctx_map.iter().copied().max().unwrap_or(0) as usize + 1;
                             for c in 0..used {
                                 table_bits += rans::weights_cost(&md.weights[c], md.prec[c]);
@@ -1962,66 +2435,109 @@ fn encode_parts_ref_with_progress(
                     pulse.check().map_err(|_| Error::Cancelled)?;
                     Ok((data, stripe_bytes))
                 };
-            #[cfg(all(test, feature = "lab", feature = "std"))]
-            if let Some(study) = model_study {
-                study.collect(
-                    study_counts.as_ref().expect("requested counts"),
-                    &explicit,
-                    ns,
-                    bank,
-                    |slot, hist| {
-                        let tc = if slot < ns { tcs[slot] } else { pal_tc };
-                        build(
-                            tc,
-                            hist,
-                            slot < ns && cross_of(slot),
-                            if slot < ns { shifts[slot] } else { 0 },
-                        )
-                    },
-                    code,
-                )?;
-                if let Some(models) = seeded_models.as_ref() {
-                    study.definitions.push(model_study::Definition::new(
-                        model_study::Training::Global,
-                        seeded.expect("seeded models").id,
-                        code(models, seeded, None)?,
-                    ));
-                }
-            }
-            Ok(match seeded_models {
-                Some(m) => {
-                    let (head, stripes) = code(
-                        &m,
-                        seeded,
-                        #[cfg(all(test, feature = "lab", feature = "std"))]
-                        None,
-                    )?;
-                    let exact = seeds.is_none_or(|s| s.1);
-                    (
-                        head,
-                        stripes,
-                        exact
-                            .then(|| {
-                                code(
-                                    &explicit,
-                                    None,
-                                    #[cfg(all(test, feature = "lab", feature = "std"))]
-                                    None,
-                                )
-                            })
-                            .transpose()?,
-                    )
-                }
-                None => {
-                    let (head, stripes) = code(
+                #[cfg(all(test, feature = "lab", feature = "std"))]
+                if let Some(study) = model_study.as_deref_mut() {
+                    study.collect(
+                        study_counts.as_ref().expect("requested counts"),
                         &explicit,
-                        None,
-                        #[cfg(all(test, feature = "lab", feature = "std"))]
-                        None,
+                        ns,
+                        bank,
+                        |slot, hist| {
+                            let tc = if slot < ns { tcs[slot] } else { pal_tc };
+                            build(
+                                tc,
+                                hist,
+                                slot < ns && cross_of(slot),
+                                if slot < ns { shifts[slot] } else { 0 },
+                            )
+                        },
+                        code,
                     )?;
-                    (head, stripes, None)
+                    if let Some(models) = seeded_models.as_ref() {
+                        study.definitions.push(model_study::Definition::new(
+                            model_study::Training::Global,
+                            seeded.expect("seeded models").id,
+                            code(models, seeded, None)?,
+                        ));
+                    }
                 }
-            })
+                Ok(match seeded_models {
+                    Some(m) => {
+                        let (head, stripes) = code(
+                            &m,
+                            seeded,
+                            #[cfg(all(test, feature = "lab", feature = "std"))]
+                            None,
+                        )?;
+                        let exact = seeds.is_none_or(|s| s.1);
+                        (
+                            head,
+                            stripes,
+                            exact
+                                .then(|| {
+                                    code(
+                                        &explicit,
+                                        None,
+                                        #[cfg(all(test, feature = "lab", feature = "std"))]
+                                        None,
+                                    )
+                                })
+                                .transpose()?,
+                        )
+                    }
+                    None => {
+                        let (head, stripes) = code(
+                            &explicit,
+                            None,
+                            #[cfg(all(test, feature = "lab", feature = "std"))]
+                            None,
+                        )?;
+                        (head, stripes, None)
+                    }
+                })
+            };
+            let base = encode_one(
+                default_hs,
+                default_gcols,
+                analysis_res,
+                stripe_decor,
+                stripe_adapt,
+                row_pred,
+            )?;
+            let best = if let Some((alt_hs, alt_gcols)) = alt_geo {
+                let alt = encode_one(
+                    alt_hs,
+                    alt_gcols,
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                )?;
+                // Account for V4 per-unit framing, XXH3-128 object digest and
+                // directory entry (~28 bytes per unit) when comparing layouts.
+                let wire_est = |p: &Parts| -> usize {
+                    let main = p.0.len() + p.1.iter().map(Vec::len).sum::<usize>() + p.1.len() * 28;
+                    match &p.2 {
+                        Some((h, s)) => {
+                            main.min(h.len() + s.iter().map(Vec::len).sum::<usize>() + s.len() * 28)
+                        }
+                        None => main,
+                    }
+                };
+                // Only switch away from default geometry when the alternate
+                // saves at least 2% total bytes, preserving decode speed on
+                // marginal differences.
+                if wire_est(&alt) * 100 < wire_est(&base) * 98 {
+                    alt
+                } else {
+                    base
+                }
+            } else {
+                base
+            };
+            drop(slot_planes);
+            drop(analysis_planes);
+            Ok(best)
         })
     })
 }
@@ -4974,6 +5490,12 @@ pub(crate) struct StripeCore<S: crate::px::Px> {
     bl: Option<crate::bilevel::Rows>,
     /// Template palette stripe (SPEC 2.14): its decoded index rows.
     tp: Option<crate::template::Rows>,
+    /// Cached output-pixel LUT for `template::SHARED` stripes so repeated
+    /// shared template units avoid rebuilding the 256-entry LUT.
+    shared_tbl: Vec<u8>,
+    shared_tbl_sig: (usize, usize, usize),
+    shared_tbl_maps: Vec<ChannelMap>,
+    shared_tbl_entries: Vec<Vec<u32>>,
     /// Per-lane adaptive pixel color weights (`decor = 4`, SPEC 2.4.1).
     adapt_pix: Option<crate::adapt_color::AdaptWeights>,
 }
@@ -5169,15 +5691,22 @@ fn expand_row<S: crate::px::Px, const B: usize>(
 
 /// Output pixel bytes of `n` coded slot tuples (`entries`: one row of `n`
 /// pixels in lane 0, step-major), 256 entries; unused ones repeat entry 0.
-fn lut<S: crate::px::Px>(om: &OutMap, entries: &[Vec<S>], n: usize, bpp: usize) -> Vec<u8> {
-    let mut tbl = vec![0u8; 256 * bpp];
+/// Reuses `tbl`'s allocation across units.
+fn lut_into<S: crate::px::Px>(
+    om: &OutMap,
+    entries: &[Vec<S>],
+    n: usize,
+    bpp: usize,
+    tbl: &mut Vec<u8>,
+) {
+    tbl.clear();
+    tbl.resize(256 * bpp, 0);
     let mut one = [0u32; NL];
     one[0] = n as u32;
     write_output_row(om, entries, &one, n, &mut tbl[..n * bpp]);
     for i in n..256 {
         tbl.copy_within(0..bpp, i * bpp);
     }
-    tbl
 }
 
 /// Writes one row of step-major indices through a [`lut`] table.
@@ -5280,6 +5809,10 @@ impl<S: crate::px::Px> StripeCore<S> {
             refs: None,
             bl: None,
             tp: None,
+            shared_tbl: Vec::new(),
+            shared_tbl_sig: (0, 0, 0),
+            shared_tbl_maps: Vec::new(),
+            shared_tbl_entries: Vec::new(),
             adapt_pix: None,
         }
     }
@@ -5310,6 +5843,7 @@ impl<S: crate::px::Px> StripeCore<S> {
         let mut adapt_pix = None;
         let bl_pal = decor == crate::bilevel::PAL;
         let tp = decor == crate::template::STRIPE || decor == crate::template::SHARED;
+        let mut tp_shared_hit = false;
         if decor == PAL_STRIPE || bl_pal || decor == crate::template::STRIPE {
             if decor == PAL_STRIPE && p.pal.is_none() {
                 return Err(Error::Corrupt("palette stripe without a palette model"));
@@ -5368,6 +5902,7 @@ impl<S: crate::px::Px> StripeCore<S> {
                 "shared template palette stripe without shared entries",
             ))?;
             let n = sh[0].len();
+            let sig = (p.info.channels as usize, p.info.sample as usize, p.bpp());
             let mut ps = prev_pal.unwrap_or(PalState {
                 entries: Vec::new(),
                 n: 0,
@@ -5375,10 +5910,19 @@ impl<S: crate::px::Px> StripeCore<S> {
                 bpp: p.bpp(),
                 scratch: Vec::new(),
             });
-            ensure_step_rows(&mut ps.entries, sh.len(), n * NL, true);
-            for (l, v) in ps.entries.iter_mut().zip(sh.iter()) {
-                for (i, &e) in v.iter().enumerate() {
-                    l[i * NL] = S::put(e);
+            if !p.layout.has_tables()
+                && self.shared_tbl.len() == 256 * p.bpp()
+                && self.shared_tbl_sig == sig
+                && self.shared_tbl_maps == p.layout.maps
+                && self.shared_tbl_entries == *sh
+            {
+                tp_shared_hit = true;
+            } else {
+                ensure_step_rows(&mut ps.entries, sh.len(), n * NL, true);
+                for (l, v) in ps.entries.iter_mut().zip(sh.iter()) {
+                    for (i, &e) in v.iter().enumerate() {
+                        l[i * NL] = S::put(e);
+                    }
                 }
             }
             ps.n = n;
@@ -5466,10 +6010,19 @@ impl<S: crate::px::Px> StripeCore<S> {
             self.bl = None;
             self.tp = Some(match prev_tp {
                 Some(mut rows_buf) => {
-                    rows_buf.reinit(lw, w, n, typical);
+                    rows_buf.reinit(lw, w, n, typical, false);
+                    if tp_shared_hit {
+                        rows_buf.tbl.extend_from_slice(&self.shared_tbl);
+                    }
                     rows_buf
                 }
-                None => crate::template::Rows::new(lw, w, n, typical),
+                None => {
+                    let mut rows_buf = crate::template::Rows::new(lw, w, n, typical);
+                    if tp_shared_hit {
+                        rows_buf.tbl.extend_from_slice(&self.shared_tbl);
+                    }
+                    rows_buf
+                }
             });
             self.adapt_pix = None;
             return Ok((words, 1));
@@ -5646,12 +6199,14 @@ impl<S: crate::px::Px> StripeCore<S> {
             if bl.tbl.is_empty() {
                 // Output pixels of values 0 and 1: the stripe's palette
                 // entries or the coded values; `inv` swaps them.
-                let mut v = vec![S::default(); 2 * NL];
-                v[NL] = S::put(1);
-                bl.tbl = match &self.pal {
-                    Some(ps) => lut(om, &ps.entries, ps.n, ps.bpp),
-                    None => lut(om, &[v], 2, p.bpp()),
-                };
+                match &self.pal {
+                    Some(ps) => lut_into(om, &ps.entries, ps.n, ps.bpp, &mut bl.tbl),
+                    None => {
+                        let mut v = vec![S::default(); 2 * NL];
+                        v[NL] = S::put(1);
+                        lut_into(om, &[v], 2, p.bpp(), &mut bl.tbl);
+                    }
+                }
                 if t.inv {
                     let b = p.bpp();
                     let (e0, e1) = bl.tbl.split_at_mut(b);
@@ -5678,7 +6233,19 @@ impl<S: crate::px::Px> StripeCore<S> {
         if let (Some(tp), Some(t)) = (&mut self.tp, &p.template) {
             if tp.tbl.is_empty() {
                 let ps = self.pal.as_ref().unwrap();
-                tp.tbl = lut(om, &ps.entries, ps.n, ps.bpp);
+                lut_into(om, &ps.entries, ps.n, ps.bpp, &mut tp.tbl);
+                if self.decor == crate::template::SHARED
+                    && !p.layout.has_tables()
+                    && let Some(sh) = t.shared.as_ref()
+                {
+                    self.shared_tbl.clear();
+                    self.shared_tbl.extend_from_slice(&tp.tbl);
+                    self.shared_tbl_sig =
+                        (p.info.channels as usize, p.info.sample as usize, p.bpp());
+                    self.shared_tbl_maps.clear();
+                    self.shared_tbl_maps.extend_from_slice(&p.layout.maps);
+                    self.shared_tbl_entries.clone_from(sh);
+                }
             }
             tp.decode(
                 t,
@@ -5912,7 +6479,7 @@ impl<S: crate::px::Px> StripeCore<S> {
             );
         }
         if ps.tbl.is_empty() {
-            ps.tbl = lut(om, &ps.entries, ps.n, ps.bpp);
+            lut_into(om, &ps.entries, ps.n, ps.bpp, &mut ps.tbl);
         }
         expand(&ps.tbl, &self.val_cur[0], &self.widths, lw, out_row);
         core::mem::swap(&mut self.res_prev, &mut self.res_cur);
