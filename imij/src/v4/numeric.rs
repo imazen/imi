@@ -212,15 +212,35 @@ impl NumericModel {
         }
         let physical = width.div_ceil(p.lanes as u128) * 16;
         let slots = p.layout.slot_channel.len() as u128;
-        let state = crate::decoder_memory::lossless_state_bytes(
+        let sample = if p.narrow() { 2 } else { 4 };
+        let bpp = p.bpp() as u128;
+        let mut state = crate::decoder_memory::lossless_state_bytes(
             physical,
             slots,
-            if p.narrow() { 2 } else { 4 },
+            sample,
             rows,
             p.pal.is_some(),
-            p.bpp() as u128,
+            bpp,
             width,
         )?;
+        if p.pal.is_some() || p.template.is_some() {
+            // A reused entry buffer can grow geometrically when a later
+            // palette has more entries than the previous one.
+            state += slots * 256 * 16 * sample;
+        }
+        // The ordinary predictor buffers stay allocated across alternate
+        // unit kinds. Budget those buffers together with the alternate rows
+        // and with the shared template palette cache.
+        if p.template.is_some() {
+            state +=
+                crate::decoder_memory::template_state_bytes(slots, p.pal.is_some(), bpp, width)?
+                    + (physical + 5 * 16) * 12
+                    + slots * 256 * 8
+                    + 256 * bpp;
+        }
+        if p.bilevel.is_some() {
+            state += (physical + 3 * 16) * 12 + 2 * bpp;
+        }
         Ok((state + row, physical * rows * (slots + 1) + rows))
     }
 
@@ -400,8 +420,38 @@ impl NumericModel {
         if stride < row_bytes || output.len() < required {
             return Err(Error::InvalidInput("V4 numeric output extent/stride"));
         }
-        let (scratch, work) = self.execution_cost(rect)?;
-        let _working = session.v4_working(scratch)?;
+        let (mut scratch, work) = self.execution_cost(rect)?;
+        let inter = inter || p.inter;
+        if inter && !p.quick {
+            let physical = (width as u128).div_ceil(p.lanes as u128) * 16;
+            let slots = p.layout.slot_channel.len() as u128;
+            let sample = if p.narrow() { 2 } else { 4 };
+            scratch += physical * slots * sample * 2 + rows as u128;
+        }
+        if p.quick {
+            *numeric_scratch = Default::default();
+            let _working = session.v4_working(scratch)?;
+            session.adapter_work(work - rows as u128)?;
+            let mut state = crate::quick::State::new_rectangle(p, width, rows, entropy)?;
+            for y in 0..rows {
+                session.adapter_work(1)?;
+                state.next(entropy, &mut output[y * stride..][..row_bytes])?;
+            }
+            return Ok(());
+        }
+        let shape = crate::v1::NumericShape {
+            width: rect.width(),
+            rows: rect.height(),
+            lanes: p.lanes as u8,
+            slots: p.layout.slot_channel.len() as u8,
+            bpp: p.bpp() as u8,
+            narrow: p.narrow(),
+            palette: p.pal.is_some(),
+            template: p.template.is_some(),
+            bilevel: p.bilevel.is_some(),
+            inter,
+        };
+        let core = numeric_scratch.prepare(shape, scratch, session)?;
         session.adapter_work(work - rows as u128)?;
         crate::v1::rectangle_into_strided_with_scratch(
             p,
@@ -413,7 +463,7 @@ impl NumericModel {
             stride,
             inter,
             &|| session.adapter_work(1),
-            numeric_scratch,
+            core,
         )
     }
 }

@@ -1134,7 +1134,7 @@ fn select_adaptive_geometry(
     let base = probe_palette_geometry(slot_planes, w, h, hs0, g0);
     // Already almost entirely palette-eligible at default geometry (e.g.
     // global-palette screenshots and clean plots).
-    if base.pal_px * 100 >= total_px * 95 {
+    if base.pal_px as u128 * 100 >= total_px as u128 * 95 {
         return None;
     }
     let half_w = ((w / 2) + 15) & !15;
@@ -1177,13 +1177,13 @@ fn select_adaptive_geometry(
     let mut best: Option<((usize, usize), f64)> = None;
     for ((chs, cg), p) in probed {
         // Require at least +10% of image pixels newly unlocked into <=256 colors.
-        if p.pal_px <= base.pal_px + total_px / 10 {
+        if p.pal_px <= base.pal_px.saturating_add(total_px / 10) {
             continue;
         }
         let unlocked_tr = p.pal_transitions.saturating_sub(base.pal_transitions) as f64;
         let extra_units = p.total_units.saturating_sub(base.total_units) as f64;
         let extra_pal_hdr =
-            (p.pal_entries_sum.saturating_sub(base.pal_entries_sum) * entry_bytes) as f64;
+            p.pal_entries_sum.saturating_sub(base.pal_entries_sum) as f64 * entry_bytes as f64;
         let score = unlocked_tr * 0.50 - extra_units * 220.0 - extra_pal_hdr * 0.65;
         if score > 0.0 && best.is_none_or(|b| score > b.1) {
             best = Some(((chs, cg), score));
@@ -1814,22 +1814,6 @@ fn encode_parts_ref_with_progress(
                 // lossless (version 1, no Scientific profile).
                 let near_used = layout.is_near() && pass1.iter().any(|p| p.2.is_none());
 
-                // Pass 2 (parallel over stripes): code streams.
-                // Keep per-unit rANS histograms so `code` can refit surviving rANS
-                // slot models when bilevel/template stripes replace some units.
-                let pass1_hists: Vec<Vec<Vec<Vec<u64>>>> =
-                    pass1.iter().map(|p| p.1.clone()).collect();
-                #[allow(clippy::type_complexity)]
-                let planes: Vec<(
-                    Option<Vec<Vec<u32>>>,
-                    Option<PalStripe>,
-                    u8,
-                    Option<crate::adapt_color::AdaptWeights>,
-                    Vec<u8>,
-                )> = pass1
-                    .into_iter()
-                    .map(|p| (p.0, p.2.map(|x| x.0), p.3, p.4, p.5))
-                    .collect();
                 // Stripes and payload head coded with `all` (slot models, then the
                 // palette model when present), tables behind selectors with `bank`.
                 // Bilevel stripes (SPEC 2.10) for a lone 1-bit slot, and bilevel palette
@@ -1994,6 +1978,22 @@ fn encode_parts_ref_with_progress(
                 let template: Option<(Vec<u8>, Vec<Option<Vec<u8>>>)> = template_prep
                     .as_ref()
                     .map(|(pals, sh)| build_template(pals, sh.as_deref(), None));
+                // Keep the original histograms only if competing units can
+                // replace rANS and leave the surviving slot models to refit.
+                let can_refit = bilevel.is_some()
+                    || template
+                        .as_ref()
+                        .is_some_and(|(_, units)| units.iter().any(Option::is_some));
+                let mut pass1_hists = Vec::new();
+                let planes: Vec<_> = pass1
+                    .into_iter()
+                    .map(|(res, hist, palette, decor, adapt, preds)| {
+                        if can_refit {
+                            pass1_hists.push(hist);
+                        }
+                        (res, palette.map(|(stripe, _)| stripe), decor, adapt, preds)
+                    })
+                    .collect();
                 pulse.check().map_err(|_| Error::Cancelled)?;
                 let code = |all: &[Model],
                             bank: Option<&'static crate::seeds::Bank>,
@@ -2241,7 +2241,7 @@ fn encode_parts_ref_with_progress(
                             refit_models_owned = Some(minimal);
                         } else {
                             let initial_rans = planes.iter().filter(|p| p.1.is_none()).count();
-                            if rans_units.len() < initial_rans {
+                            if can_refit && rans_units.len() < initial_rans {
                                 // Refit slot models to only the surviving rANS units.
                                 let new_models: Vec<Model> = (0..ns)
                                     .map(|s| {
@@ -2515,12 +2515,18 @@ fn encode_parts_ref_with_progress(
                 )?;
                 // Account for V4 per-unit framing, XXH3-128 object digest and
                 // directory entry (~28 bytes per unit) when comparing layouts.
-                let wire_est = |p: &Parts| -> usize {
-                    let main = p.0.len() + p.1.iter().map(Vec::len).sum::<usize>() + p.1.len() * 28;
+                let wire_bytes = |head: &[u8], stripes: &[Vec<u8>]| {
+                    head.len() as u128
+                        + stripes
+                            .iter()
+                            .map(|stripe| stripe.len() as u128)
+                            .sum::<u128>()
+                        + stripes.len() as u128 * 28
+                };
+                let wire_est = |p: &Parts| {
+                    let main = wire_bytes(&p.0, &p.1);
                     match &p.2 {
-                        Some((h, s)) => {
-                            main.min(h.len() + s.iter().map(Vec::len).sum::<usize>() + s.len() * 28)
-                        }
+                        Some((head, stripes)) => main.min(wire_bytes(head, stripes)),
                         None => main,
                     }
                 };
@@ -5432,8 +5438,24 @@ pub(crate) struct StripeState<'a, S: crate::px::Px> {
 }
 
 /// Reusable lossless stripe scratch shared across independent V4 units.
+pub(crate) type NumericScratch = crate::decode_resources::V4Scratch<NumericCore, NumericShape>;
+
+#[derive(PartialEq)]
+pub(crate) struct NumericShape {
+    pub(crate) width: u32,
+    pub(crate) rows: u32,
+    pub(crate) lanes: u8,
+    pub(crate) slots: u8,
+    pub(crate) bpp: u8,
+    pub(crate) narrow: bool,
+    pub(crate) palette: bool,
+    pub(crate) template: bool,
+    pub(crate) bilevel: bool,
+    pub(crate) inter: bool,
+}
+
 #[derive(Default)]
-pub(crate) enum NumericScratch {
+pub(crate) enum NumericCore {
     #[default]
     Empty,
     U16(StripeCore<u16>),
@@ -5441,7 +5463,7 @@ pub(crate) enum NumericScratch {
     U32(StripeCore<u32>),
 }
 
-impl NumericScratch {
+impl NumericCore {
     fn core16(&mut self) -> &mut StripeCore<u16> {
         if !matches!(self, Self::U16(_)) {
             *self = Self::U16(StripeCore::empty());
@@ -6820,7 +6842,7 @@ pub(crate) fn rectangle_into_strided_with_scratch(
     stride: usize,
     inter: bool,
     check: &impl Fn() -> Result<(), Error>,
-    scratch: &mut NumericScratch,
+    scratch: &mut NumericCore,
 ) -> Result<(), Error> {
     if group >= p.ngroups() || rows == 0 || rows > p.hs || rows > p.info.height as usize {
         return Err(Error::Corrupt("numeric rectangle geometry"));
@@ -6833,14 +6855,6 @@ pub(crate) fn rectangle_into_strided_with_scratch(
         .ok_or(Error::TooLarge)?;
     if stride < row_bytes || output.len() < extent {
         return Err(Error::InvalidInput("numeric rectangle row extent"));
-    }
-    if p.quick {
-        let mut state = crate::quick::State::new_rectangle(p, width, rows, bytes)?;
-        for y in 0..rows {
-            check()?;
-            state.next(bytes, &mut output[y * stride..][..row_bytes])?;
-        }
-        return Ok(());
     }
     #[allow(clippy::too_many_arguments)]
     fn go<S: crate::px::Px>(

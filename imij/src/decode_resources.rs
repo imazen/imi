@@ -1044,6 +1044,39 @@ impl Drop for V4Retained {
     }
 }
 
+/// Reusable storage and its working-capacity reservation. The caller's shape
+/// must cover every buffer that can stay allocated across calls for that key.
+pub(crate) struct V4Scratch<T, K> {
+    value: T,
+    live: Option<(K, V4Retained)>,
+}
+
+impl<T: Default, K> Default for V4Scratch<T, K> {
+    fn default() -> Self {
+        Self {
+            value: T::default(),
+            live: None,
+        }
+    }
+}
+
+impl<T: Default, K: PartialEq> V4Scratch<T, K> {
+    pub(crate) fn prepare<C: Fn() -> bool + Sync>(
+        &mut self,
+        key: K,
+        bytes: u128,
+        session: &DecodeSession<C>,
+    ) -> Result<&mut T, Error> {
+        if !self.live.as_ref().is_some_and(|(old, _)| *old == key) {
+            // Drop old buffers before refunding their charge or admitting a
+            // different shape. Even on a failed decode all live buffers stay charged.
+            *self = Self::default();
+            self.live = Some((key, session.v4_working(bytes)?.retain()?));
+        }
+        Ok(&mut self.value)
+    }
+}
+
 /// Parsing scopes turn their admitted owned capacities into a movable charge.
 /// Failed parses refund live capacity; actual input/work counters remain used.
 pub(crate) struct V4ModelScope<'s, C> {

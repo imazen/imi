@@ -1,5 +1,31 @@
 //! The writer/upgrade surface is independent of optional decode sample kernels.
 use imij::{Channels, ImageInfo, ImageRef, ImiEncoderConfig, Metadata, SampleType};
+
+#[test]
+fn standalone_v4_rejects_structural_chunks_in_metadata() {
+    let info = ImageInfo::new(16, 16, Channels::Rgb, SampleType::U8);
+    let pixels = vec![53; info.checked_buffer_len().unwrap()];
+    let image = ImageRef::packed(&pixels, &info);
+    for tag in [*b"uIDX", *b"sDEF"] {
+        let meta = Metadata {
+            chunks: vec![imij::Chunk { tag, data: vec![] }],
+            ..Metadata::default()
+        };
+        for checksum in [false, true] {
+            for config in [
+                ImiEncoderConfig::lossless(),
+                ImiEncoderConfig::quick(),
+                ImiEncoderConfig::lossy(80.0),
+            ] {
+                let result = config.with_checksum(checksum).encode_samples(image, &meta);
+                assert!(
+                    matches!(result, Err(imij::Error::InvalidInput(_))),
+                    "{tag:?}: {result:?}"
+                );
+            }
+        }
+    }
+}
 #[test]
 fn all_native_numeric_types_encode_and_migrate_without_extended_decoder() {
     for sample in [

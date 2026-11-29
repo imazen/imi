@@ -99,6 +99,11 @@ are not charged again merely because their ownership moves into a stream.
 Existing conservative serial allowances remain; a row request may need a higher
 working cap than serial slice reconstruction of the same file.
 
+V4 charges reusable numeric and AC scratch for as long as its buffers stay
+allocated. Complete-input row decoding admits both alongside the band and its
+dependencies before publishing rows. Parallel V4 decoders reuse scratch within
+each worker's batch allowance and release it before returning that allowance.
+
 Cancellation is checked at row and group boundaries, including nested rows,
 and immediately before each callback. No incomplete row reaches the callback.
 A later entropy failure or cancellation can partially alter the caller scratch

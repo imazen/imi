@@ -270,8 +270,6 @@ impl<R: ReadAt> Reader<R> {
         const MAX_MERGED_TILE_BYTES: u64 = 1 << 20;
         let mut first_tile = 0;
         let mut scratch = decode::DecodeScratch::default();
-        #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
-        let mut scratch_pool = Vec::new();
         let mut plan_numeric = crate::v1::NumericScratch::default();
         while first_tile < tiles.len() {
             session.adapter_work(0)?;
@@ -333,7 +331,6 @@ impl<R: ReadAt> Reader<R> {
                             progress.as_ref(),
                             Some(crop),
                             workers,
-                            &mut scratch_pool,
                         )?;
                     }
                     return Ok(());
@@ -391,7 +388,6 @@ impl<R: ReadAt> Reader<R> {
                 progress.as_ref(),
                 Some(crop),
                 workers,
-                &mut scratch_pool,
             )?;
             for &(_, tile) in &tiles[first_tile..end_tile] {
                 let range = self.file.tile_range(tile, session)?;

@@ -46,13 +46,13 @@ pub struct Chunk {
 
 use crate::parse::chunks::{
     ANIM, CLLI, CSUM, DATA, DWHI, EXIF, FRAM, GMAP, ICCP, Kind, MAX_PACKED_METADATA, MCMP, MDCV,
-    PRVW, Rules, XMP, is_critical,
+    PRVW, Rules, SDEF, UIDX, XMP, is_critical,
 };
 // The science records (`cALB`, `aXES`, `cORD`, `sMDT`, `cATG`, SPEC 1.5) are not
 // listed: the container carries them as ordinary ancillary chunks in
 // `Metadata::chunks`, and `science::ScienceRecords` reads and writes them.
 #[cfg_attr(not(any(feature = "encode", feature = "std")), allow(dead_code))]
-const KNOWN: [[u8; 4]; 19] = [
+const KNOWN: [[u8; 4]; 21] = [
     DATA,
     ICCP,
     EXIF,
@@ -66,6 +66,8 @@ const KNOWN: [[u8; 4]; 19] = [
     FRAM,
     MCMP,
     CSUM,
+    SDEF,
+    UIDX,
     *b"pDAT",
     *b"pIPG",
     *b"pREC",

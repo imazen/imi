@@ -6,7 +6,7 @@ use super::super::decode::recon::resize_fallible;
 use super::super::*;
 use super::LossySetup;
 use super::models::{LossyModels, Model};
-use crate::decode_resources::DecodeSession;
+use crate::decode_resources::{DecodeSession, V4Scratch};
 #[cfg(feature = "std")]
 use crate::parse::limits::Admission;
 use crate::planes::Rect;
@@ -195,9 +195,11 @@ fn view(input: ImageRef<'_>, expected: &ImageInfo, width: u32, height: u32) -> R
 }
 
 /// Reusable temporary buffers shared across independent V4 AC units.
+pub(crate) type LossyAcScratch = V4Scratch<AcBuffers, (u32, u32, usize)>;
+
 /// Invariant when `q_dirty` is false: `q` is all zero.
 #[derive(Default)]
-pub(crate) struct LossyAcScratch {
+pub(crate) struct AcBuffers {
     q: Vec<i32>,
     q_dirty: bool,
     eobs: Vec<u8>,
@@ -538,7 +540,11 @@ impl LossyUnit<'_> {
             .ok_or(Error::TooLarge)?;
         let (scratch, work) = self.ac_execution_cost()?;
         let (map_bytes, map_work) = self.map_budget(rect);
-        let _working = session.v4_working(scratch - map_bytes)?;
+        let ac = ac.prepare(
+            (rect.width(), rect.height(), bps),
+            scratch - map_bytes,
+            session,
+        )?;
         session.adapter_work(work - self.settings_work() - map_work)?;
         let g = Geom::new(rect.width(), rect.height(), bh as u32);
         let q_len = coefficients.checked_add(64).ok_or(Error::TooLarge)?;

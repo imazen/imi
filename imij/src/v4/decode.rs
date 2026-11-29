@@ -379,7 +379,6 @@ pub(crate) fn run_file<C: Fn() -> bool + Sync>(
         pending
             .try_reserve_exact(window)
             .map_err(|_| Error::TooLarge)?;
-        let mut scratch_pool = Vec::new();
         let result = file.visit(|event| {
             let work = match event {
                 ImageEvent::Group(work) => work,
@@ -393,7 +392,6 @@ pub(crate) fn run_file<C: Fn() -> bool + Sync>(
                         progress.as_ref(),
                         None,
                         workers,
-                        &mut scratch_pool,
                     )?;
                     tile.verify(&info, output, stride, session)?;
                     return Ok(());
@@ -410,7 +408,6 @@ pub(crate) fn run_file<C: Fn() -> bool + Sync>(
                     progress.as_ref(),
                     None,
                     workers,
-                    &mut scratch_pool,
                 )?;
             }
             Ok(())
@@ -424,9 +421,7 @@ pub(crate) fn run_file<C: Fn() -> bool + Sync>(
             progress.as_ref(),
             None,
             workers,
-            &mut scratch_pool,
         )?;
-        drop(scratch_pool);
         drop(pending_memory);
         result
     } else {
@@ -569,7 +564,6 @@ fn flush_bands<C: Fn() -> bool + Sync>(
     progress: Option<&crate::progress::UnitProgress<'_>>,
     crop: Option<Crop>,
     workers: usize,
-    scratch_pool: &mut Vec<DecodeScratch>,
 ) -> Result<bool, Error> {
     let target = crop.map_or(Rect::new(0, 0, info.width, info.height), |c| c.rect);
     let bottom = target.y() + target.height();
@@ -615,10 +609,11 @@ fn flush_bands<C: Fn() -> bool + Sync>(
     let budget = DecodeSession::<C>::v4_work_budget(policy);
     let queue = std::sync::Mutex::new(bands.into_iter().enumerate());
     let failure = std::sync::Mutex::new(None::<(usize, Error)>);
-    let scratches = std::sync::Mutex::new(core::mem::take(scratch_pool));
     let run = || {
         let worker = DecodeSession::v4_worker(policy, || cancel.is_some_and(|c| c()), &budget);
-        let mut scratch = scratches.lock().unwrap().pop().unwrap_or_default();
+        // Scratch can be reused across jobs in this reservation. Drop it
+        // before returning the batch allowance to the parent session.
+        let mut scratch = DecodeScratch::default();
         loop {
             let Some((index, (work, band))) = queue.lock().unwrap().next() else {
                 break;
@@ -631,14 +626,12 @@ fn flush_bands<C: Fn() -> bool + Sync>(
                 }
             }
         }
-        scratches.lock().unwrap().push(scratch);
     };
     if workers == 1 {
         run();
     } else {
         crate::par::scoped_reuse(workers, true, run);
     }
-    *scratch_pool = scratches.into_inner().unwrap();
     session.v4_charge_workers(&budget)?;
     drop(memory);
     failure
@@ -682,22 +675,13 @@ pub(crate) fn flush<C: Fn() -> bool + Sync>(
     progress: Option<&crate::progress::UnitProgress<'_>>,
     crop: Option<Crop>,
     workers: usize,
-    scratch_pool: &mut Vec<DecodeScratch>,
 ) -> Result<(), Error> {
     if pending.is_empty() {
         return Ok(());
     }
     let workers = workers.min(pending.len());
     if flush_bands(
-        pending,
-        output,
-        stride,
-        info,
-        session,
-        progress,
-        crop,
-        workers,
-        scratch_pool,
+        pending, output, stride, info, session, progress, crop, workers,
     )? {
         return Ok(());
     }
@@ -718,11 +702,11 @@ pub(crate) fn flush<C: Fn() -> bool + Sync>(
     let queue = std::sync::Mutex::new(pending.drain(..).enumerate());
     let output = std::sync::Mutex::new(output);
     let failure = std::sync::Mutex::new(None::<(usize, Error)>);
-    let scratches = std::sync::Mutex::new(core::mem::take(scratch_pool));
     let run = || {
         let worker = DecodeSession::v4_worker(policy, || cancel.is_some_and(|c| c()), &budget);
+        // Both the crop buffer and decode scratch belong to this batch.
         let mut pixels = Vec::new();
-        let mut decode_scratch = scratches.lock().unwrap().pop().unwrap_or_default();
+        let mut decode_scratch = DecodeScratch::default();
         loop {
             let Some((index, work)) = queue.lock().unwrap().next() else {
                 break;
@@ -762,14 +746,12 @@ pub(crate) fn flush<C: Fn() -> bool + Sync>(
                 }
             }
         }
-        scratches.lock().unwrap().push(decode_scratch);
     };
     if workers == 1 {
         run();
     } else {
         crate::par::scoped_reuse(workers, true, run);
     }
-    *scratch_pool = scratches.into_inner().unwrap();
     session.v4_charge_workers(&budget)?;
     failure
         .into_inner()
