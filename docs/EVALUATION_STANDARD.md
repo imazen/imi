@@ -80,6 +80,10 @@ Use a covering design (all pairs at least) over these axes when the full product
 
 ## 3. Decode speed is the headline
 
+- For the lossless LZ and WebP technique study, keep matched inputs at
+  512 × 512, 1000 × 1000, 2000 × 2000 and 4000 × 3000. Retain the
+  1, 2, 4 and 8 worker results for independently decodable units and the
+  one-thread result for whole-image WebP.
 - **Threads 1, 2, 4 and 8** for every decode-speed claim, on **r7900x (Zen 4)** and **mac (native ARM; record the measured CPU)**; add Neoverse N1
   (n1) for anything touching the two-stripe path or ARM kernels. Hold `local-scratch/imij-host.lock` on r7900x and mac
   for every timing and compute job; never time on r5900xt.
