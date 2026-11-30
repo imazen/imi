@@ -1268,3 +1268,4 @@ fn lossy_of(cfg: &crate::ImiEncoderConfig) -> Result<crate::LossyConfig, crate::
         )),
     }
 }
+pub use crate::quick::lz::{LzDistance, LzOptions, encode_lossless_lz};

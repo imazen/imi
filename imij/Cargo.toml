@@ -668,3 +668,7 @@ required-features = ["encode", "v3"]
 [[test]]
 name = "bounded_lossy_plan_alloc"
 required-features = ["encode", "v3"]
+
+[[example]]
+name = "lossless_lz_study"
+required-features = ["lab", "std"]

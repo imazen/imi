@@ -1,0 +1,957 @@
+//! Experimental RGB8 LZ groups using IMI's V4 numeric file and group driver.
+//! The private lab head bit selects this grammar. It has no stable wire ID.
+
+mod entropy;
+
+use alloc::collections::BTreeMap;
+use alloc::vec;
+use alloc::vec::Vec;
+use how_far::NoPulse;
+
+use crate::bits::{BitReader, BitWriter};
+use crate::predict::{self, P_MED, P_N, P_PAETH, P_W};
+use crate::{ByteReader, Channels, Error, ImageRef, Metadata, SampleType, put_varint};
+
+use entropy::{Histogram, Symbol, TABLES_PER_GROUP};
+
+const LIMIT: usize = 1 << 18;
+const TILE: usize = 32;
+const LOCAL: usize = 72;
+const MODE: u8 = 3;
+const CACHE_SIZE: usize = 64;
+const UNUSED: u32 = u32::MAX;
+
+const LITERAL: u8 = 0;
+const MATCH: u8 = 1;
+const CACHE: u8 = 2;
+const LENGTH_TABLE: usize = 4;
+const DISTANCE_TABLE: usize = 5;
+const CACHE_TABLE: usize = 6;
+
+const PALETTE: u8 = 1;
+const COLOR_CACHE: u8 = 2;
+const PREDICT: u8 = 4;
+const GREEN: u8 = 8;
+const CROSS: u8 = 16;
+const SPATIAL: u8 = 32;
+
+/// Match distance representation for the experimental RGB8 encoder.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum LzDistance {
+    /// Emit literals and, if enabled, color cache hits.
+    #[default]
+    Off,
+    /// Code the backward distance in raster order.
+    Linear,
+    /// Assign the shortest symbols to nearby two-dimensional offsets.
+    TwoDimensional,
+}
+
+/// Independent switches for the experimental V4 RGB8 LZ encoder.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LzOptions {
+    pub distance: LzDistance,
+    pub cache: bool,
+    pub palette: bool,
+    pub prediction: bool,
+    pub subtract_green: bool,
+    pub cross_color: bool,
+    pub spatial_models: bool,
+    pub ans: bool,
+}
+
+impl LzOptions {
+    fn flags(self) -> u8 {
+        (u8::from(self.palette) * PALETTE)
+            | (u8::from(self.cache) * COLOR_CACHE)
+            | (u8::from(self.prediction) * PREDICT)
+            | (u8::from(self.subtract_green) * GREEN)
+            | (u8::from(self.cross_color) * CROSS)
+            | (u8::from(self.spatial_models) * SPATIAL)
+    }
+}
+
+/// Write a complete V4 laboratory image. The ordinary V4 lossless reader
+/// schedules the groups and decodes them when built with the lab feature.
+pub fn encode_lossless_lz(
+    image: ImageRef<'_>,
+    meta: &Metadata,
+    rows: u32,
+    threads: usize,
+    options: LzOptions,
+) -> Result<Vec<u8>, Error> {
+    let info = image.info;
+    if info.channels != Channels::Rgb || info.sample != SampleType::U8 {
+        return Err(Error::InvalidInput("experimental LZ expects RGB8"));
+    }
+    info.validate_precision()?;
+    let width = info.width as usize;
+    let height = info.height as usize;
+    let rows = (rows as usize).min(height);
+    execution_cost(width as u128, rows as u128)?;
+    let extent = info
+        .checked_stride_len(image.stride)
+        .ok_or(Error::InvalidInput("experimental LZ image layout"))?;
+    if image.pixels.len() < extent {
+        return Err(Error::InvalidInput("experimental LZ source extent"));
+    }
+    let mut jobs = Vec::new();
+    jobs.try_reserve_exact(height.div_ceil(rows))
+        .map_err(|_| Error::TooLarge)?;
+    jobs.extend((0..height).step_by(rows));
+    let units = crate::par::par_map(jobs, threads, |_, start| {
+        let group_rows = rows.min(height - start);
+        let mut pixels = Vec::new();
+        pixels
+            .try_reserve_exact(group_rows * width)
+            .map_err(|_| Error::TooLarge)?;
+        for y in start..start + group_rows {
+            let start = y * image.stride;
+            pixels.extend(
+                image.pixels[start..start + width * 3]
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(pack),
+            );
+        }
+        encode_group(&pixels, width, options)
+    })
+    .into_iter()
+    .collect::<Result<Vec<_>, _>>()?;
+    let mut head = Vec::new();
+    put_varint(&mut head, crate::v1::H_QUICK | crate::v1::H_QUICK_LZ_LAB);
+    head.push(1);
+    put_varint(&mut head, rows as u64);
+    put_varint(&mut head, 0);
+    crate::v4::emit::encode_numeric_v4_file(
+        info,
+        meta,
+        &head,
+        &units,
+        crate::quick::features(crate::QuickBitSmarts::Off),
+        &[],
+        None,
+        &NoPulse,
+    )
+}
+
+pub(crate) fn execution_cost(width: u128, rows: u128) -> Result<(u128, u128), Error> {
+    let pixels = width.checked_mul(rows).ok_or(Error::TooLarge)?;
+    if pixels == 0 || pixels > LIMIT as u128 {
+        return Err(Error::TooLarge);
+    }
+    // Transformed u32 history, fixed maximum entropy lookup/scratch and
+    // one row for the caller's strided-output and selected-access routes.
+    Ok((
+        4 * pixels + 256 * 1024 + width * 3,
+        32 * pixels + 64 * 1024 + 2 * rows,
+    ))
+}
+
+#[inline]
+fn pack([r, g, b]: [u8; 3]) -> u32 {
+    u32::from_le_bytes([r, g, b, 0])
+}
+
+#[inline]
+fn unpack(c: u32) -> [u8; 3] {
+    let [r, g, b, _] = c.to_le_bytes();
+    [r, g, b]
+}
+
+#[derive(Clone, Copy, Default)]
+struct Color {
+    green: bool,
+    // Fixed point (Q4), applied to green and to the transformed red.
+    cross: [i8; 3],
+}
+
+#[inline]
+fn mix(factor: i8, value: u8) -> u8 {
+    ((i16::from(factor) * i16::from(value)) >> 4) as u8
+}
+
+impl Color {
+    #[inline]
+    fn forward(self, c: u32) -> u32 {
+        let [mut r, g, mut b] = unpack(c);
+        if self.green {
+            r = r.wrapping_sub(g);
+            b = b.wrapping_sub(g);
+        }
+        r = r.wrapping_sub(mix(self.cross[0], g));
+        b = b
+            .wrapping_sub(mix(self.cross[1], g))
+            .wrapping_sub(mix(self.cross[2], r));
+        pack([r, g, b])
+    }
+
+    #[inline]
+    fn inverse(self, c: u32) -> [u8; 3] {
+        let [r, g, b] = unpack(c);
+        let mut b = b
+            .wrapping_add(mix(self.cross[2], r))
+            .wrapping_add(mix(self.cross[1], g));
+        let mut r = r.wrapping_add(mix(self.cross[0], g));
+        if self.green {
+            r = r.wrapping_add(g);
+            b = b.wrapping_add(g);
+        }
+        [r, g, b]
+    }
+}
+
+fn color_model(pixels: &[u32], options: LzOptions) -> Color {
+    let mut model = Color {
+        green: options.subtract_green,
+        cross: [0; 3],
+    };
+    if options.cross_color {
+        for (parameter, channel) in [(0, 0), (1, 2), (2, 2)] {
+            let mut best = (u64::MAX, 0);
+            for factor in [0, -16, -8, -4, 4, 8, 16, 24, 32] {
+                model.cross[parameter] = factor;
+                let score = pixels
+                    .windows(2)
+                    .step_by(17)
+                    .map(|pair| {
+                        let a = unpack(model.forward(pair[0]))[channel];
+                        let b = unpack(model.forward(pair[1]))[channel];
+                        u64::from(a.wrapping_sub(b).cast_signed().unsigned_abs())
+                    })
+                    .sum();
+                if score < best.0 {
+                    best = (score, factor);
+                }
+            }
+            model.cross[parameter] = best.1;
+        }
+    }
+    model
+}
+
+fn make_palette(pixels: &[u32]) -> Option<(Vec<u32>, Vec<u32>)> {
+    let mut entries = BTreeMap::new();
+    for &pixel in pixels {
+        entries.entry(pixel).or_insert(0u32);
+        if entries.len() > 256 {
+            return None;
+        }
+    }
+    let mut palette = Vec::with_capacity(entries.len());
+    for (&color, index) in &mut entries {
+        *index = palette.len() as u32;
+        palette.push(color);
+    }
+    let indices = pixels.iter().map(|c| entries[c]).collect();
+    Some((palette, indices))
+}
+
+#[derive(Clone, Copy)]
+struct Cell {
+    predictor: u8,
+    table: usize,
+}
+
+#[inline]
+fn cell(map: &[u8], x: usize, y: usize, columns: usize) -> Cell {
+    let value = if map.is_empty() {
+        0
+    } else {
+        map[(y / TILE) * columns + x / TILE]
+    };
+    Cell {
+        predictor: value & 7,
+        table: (value as usize >> 3) * TABLES_PER_GROUP,
+    }
+}
+
+#[inline]
+fn prediction(pixels: &[u32], i: usize, x: usize, y: usize, width: usize, mode: u8) -> [u8; 3] {
+    if mode == 0 {
+        return [0; 3];
+    }
+    if y == 0 {
+        return if x == 0 {
+            [0; 3]
+        } else {
+            unpack(pixels[i - 1])
+        };
+    }
+    let n = unpack(pixels[i - width]);
+    if x == 0 {
+        return n;
+    }
+    let w = unpack(pixels[i - 1]);
+    if mode == P_W + 1 {
+        return w;
+    }
+    let nw = unpack(pixels[i - width - 1]);
+    core::array::from_fn(|c| {
+        predict::predict(mode - 1, w[c] as u32, n[c] as u32, nw[c] as u32, 0, 255) as u8
+    })
+}
+
+fn cell_map(pixels: &[u32], width: usize, flags: u8, channels: usize) -> Vec<u8> {
+    if flags & (PREDICT | SPATIAL) == 0 {
+        return Vec::new();
+    }
+    let height = pixels.len() / width;
+    let mut scores = Vec::with_capacity(width.div_ceil(TILE) * height.div_ceil(TILE));
+    for sy in (0..height).step_by(TILE) {
+        for sx in (0..width).step_by(TILE) {
+            let modes = [P_W + 1, P_N + 1, P_MED + 1, P_PAETH + 1];
+            let mut best = (u32::MAX, 0);
+            let candidates = if flags & PREDICT == 0 {
+                &[][..]
+            } else {
+                &modes[..]
+            };
+            for mode in core::iter::once(0).chain(candidates.iter().copied()) {
+                let mut score = 0;
+                for y in (sy..(sy + TILE).min(height)).step_by(2) {
+                    for x in (sx..(sx + TILE).min(width)).step_by(2) {
+                        let i = y * width + x;
+                        let expected = prediction(pixels, i, x, y, width, mode);
+                        for (a, b) in unpack(pixels[i]).into_iter().zip(expected).take(channels) {
+                            let mag = a.wrapping_sub(b).cast_signed().unsigned_abs() as u32;
+                            score += (1 + mag).ilog2();
+                        }
+                    }
+                }
+                if score < best.0 {
+                    best = (score, mode);
+                }
+            }
+            scores.push(best);
+        }
+    }
+    let threshold = if flags & SPATIAL != 0 {
+        let mut ordered: Vec<_> = scores.iter().map(|&(cost, _)| cost).collect();
+        let middle = ordered.len() / 2;
+        Some(*ordered.select_nth_unstable(middle).1)
+    } else {
+        None
+    };
+    scores
+        .into_iter()
+        .map(|(cost, mode)| mode | (u8::from(threshold.is_some_and(|limit| cost > limit)) << 3))
+        .collect()
+}
+
+fn offsets(width: usize) -> [usize; LOCAL] {
+    let mut distances = [0; LOCAL];
+    let mut n = 0;
+    for radius in 1..=8usize {
+        for dy in 0..=radius {
+            let dx = radius - dy;
+            let center = dy * width;
+            distances[n] = center + dx;
+            n += 1;
+            if dx != 0 && dy != 0 {
+                distances[n] = center.saturating_sub(dx);
+                n += 1;
+            }
+        }
+    }
+    debug_assert_eq!(n, LOCAL);
+    distances
+}
+
+#[inline]
+fn prefix(value: usize) -> (u8, u32, u32) {
+    if value < 8 {
+        return (value as u8, 0, 0);
+    }
+    let bits = value.ilog2() - 1;
+    let top = (value >> bits) - 2;
+    let token = 8 + 2 * (bits - 2) + top as u32;
+    (token as u8, (value & ((1 << bits) - 1)) as u32, bits)
+}
+
+#[inline]
+fn suffix(token: u8, extra: &mut BitReader<'_>) -> Result<usize, Error> {
+    if token < 8 {
+        return Ok(token as usize);
+    }
+    let tail = u32::from(token - 8);
+    let bits = tail / 2 + 2;
+    if bits > LIMIT.ilog2() {
+        return Err(Error::Corrupt("experimental LZ prefix range"));
+    }
+    Ok((((2 + (tail & 1)) as usize) << bits) | extra.read_refill(bits) as usize)
+}
+
+#[inline]
+fn color_hash(value: u32) -> usize {
+    (value.wrapping_mul(0x1e35_a7bd) >> 26) as usize
+}
+
+#[inline]
+fn hash_match(input: &[u32], offset: usize) -> usize {
+    let h = input[offset] ^ input[offset + 1].rotate_left(9) ^ input[offset + 2].rotate_left(18);
+    (h.wrapping_mul(0x9e37_79b1) >> 15) as usize
+}
+
+fn pixel_add(residual: [u8; 3], expected: [u8; 3]) -> u32 {
+    pack(core::array::from_fn(|c| {
+        residual[c].wrapping_add(expected[c])
+    }))
+}
+
+struct Search {
+    previous: Vec<u32>,
+    near: Vec<u8>,
+    width: usize,
+}
+
+impl Search {
+    fn new(pixels: &[u32], width: usize, mode: LzDistance) -> Self {
+        let mut previous = Vec::new();
+        let mut near = Vec::new();
+        if mode != LzDistance::Off {
+            let mut heads = vec![UNUSED; 1 << 17];
+            previous.resize(pixels.len().saturating_sub(2), UNUSED);
+            for (i, link) in previous.iter_mut().enumerate() {
+                let bucket = &mut heads[hash_match(pixels, i)];
+                *link = core::mem::replace(bucket, i as u32);
+            }
+        }
+        if mode == LzDistance::TwoDimensional {
+            near.resize(8 * width + 9, u8::MAX);
+            for (i, d) in offsets(width).into_iter().enumerate().rev() {
+                near[d] = i as u8;
+            }
+        }
+        Self {
+            previous,
+            near,
+            width,
+        }
+    }
+
+    #[inline]
+    fn distance(&self, distance: usize) -> usize {
+        if self.near.is_empty() {
+            distance - 1
+        } else if let Some(&code) = self.near.get(distance).filter(|&&v| v != u8::MAX) {
+            code as usize
+        } else {
+            distance - 1 + LOCAL
+        }
+    }
+
+    fn best(
+        &self,
+        pixels: &[u32],
+        at: usize,
+        table: usize,
+        literal_price: f64,
+        prices: &Prices,
+    ) -> (usize, usize, f64) {
+        let Some(&head) = self.previous.get(at) else {
+            return (0, 0, 0.0);
+        };
+        let max = pixels.len() - at;
+        let copy_price = prices.get(table, MATCH);
+        let mut best = (0, 0, 0.0);
+        let mut probe = |prev: usize| {
+            let distance = at - prev;
+            let n = common_prefix(&pixels[prev..][..max], &pixels[at..]);
+            if n >= 3 {
+                let code = self.distance(distance);
+                let (l, _, le) = prefix(n - 3);
+                let (d, _, de) = prefix(code);
+                let gain = n as f64 * literal_price
+                    - copy_price
+                    - prices.get(table + LENGTH_TABLE, l)
+                    - prices.get(table + DISTANCE_TABLE, d)
+                    - f64::from(le + de);
+                if gain > best.2 {
+                    best = (n, code, gain);
+                }
+            }
+            n == max
+        };
+        for d in [1, self.width.saturating_sub(1), self.width, self.width + 1] {
+            if d != 0 && d <= at && probe(at - d) {
+                return best;
+            }
+        }
+        let mut link = head;
+        for _ in 0..8 {
+            if link == UNUSED || probe(link as usize) {
+                break;
+            }
+            link = self.previous[link as usize];
+        }
+        best
+    }
+}
+
+#[inline]
+fn common_prefix(a: &[u32], b: &[u32]) -> usize {
+    let chunk = a.as_chunks::<8>().0.iter().zip(b.as_chunks::<8>().0);
+    let n = chunk.take_while(|(x, y)| x == y).count() * 8;
+    n + a[n..]
+        .iter()
+        .zip(&b[n..])
+        .take_while(|(x, y)| x == y)
+        .count()
+}
+
+struct Prices {
+    by_symbol: Vec<[f64; 256]>,
+    by_literal: [f64; 2],
+}
+
+impl Prices {
+    fn initial(indexed: bool) -> Self {
+        Self {
+            by_symbol: Vec::new(),
+            by_literal: [if indexed { 5.0 } else { 12.0 }; 2],
+        }
+    }
+
+    fn learned(hist: &[Histogram], channels: usize) -> Self {
+        let by_symbol: Vec<[f64; 256]> = hist
+            .iter()
+            .map(|h| {
+                let total = h.iter().sum::<u64>() as f64;
+                h.map(|n| crate::mathx::log2((total + 64.0) / (n as f64 + 0.25)))
+            })
+            .collect();
+        let mut by_literal = [0.; 2];
+        for (group, h) in hist.as_chunks::<TABLES_PER_GROUP>().0.iter().enumerate() {
+            let first = group * TABLES_PER_GROUP;
+            let mut average = by_symbol[first][LITERAL as usize];
+            for c in 1..=channels {
+                let n = h[c].iter().sum::<u64>().max(1) as f64;
+                average += h[c]
+                    .iter()
+                    .zip(&by_symbol[first + c])
+                    .map(|(&count, &price)| count as f64 * price / n)
+                    .sum::<f64>();
+            }
+            by_literal[group] = average.max(0.5);
+        }
+        Self {
+            by_symbol,
+            by_literal,
+        }
+    }
+
+    #[inline]
+    fn get(&self, table: usize, symbol: u8) -> f64 {
+        self.by_symbol.get(table).map_or_else(
+            || {
+                if table.is_multiple_of(TABLES_PER_GROUP) {
+                    2.0
+                } else {
+                    6.0
+                }
+            },
+            |p| p[symbol as usize],
+        )
+    }
+}
+
+fn schedule(
+    pixels: &[u32],
+    width: usize,
+    flags: u8,
+    channels: usize,
+    map: &[u8],
+    search: &Search,
+    prices: &Prices,
+) -> (Vec<Symbol>, Vec<u8>) {
+    let mut symbols = Vec::new();
+    let mut extra = BitWriter::new();
+    let mut cache = [UNUSED; CACHE_SIZE];
+    let columns = width.div_ceil(TILE);
+    let use_cache = flags & COLOR_CACHE != 0;
+    let mut at = 0;
+    while at < pixels.len() {
+        let x = at % width;
+        let y = at / width;
+        let current = cell(map, x, y, columns);
+        let table = current.table;
+        let value = pixels[at];
+        let hash = color_hash(value);
+        let expected = prediction(pixels, at, x, y, width, current.predictor);
+        let residual = unpack(value);
+        let residual = core::array::from_fn::<_, 3, _>(|c| residual[c].wrapping_sub(expected[c]));
+        let (len, code, _) = search.best(
+            pixels,
+            at,
+            table,
+            prices.by_literal[table / TABLES_PER_GROUP],
+            prices,
+        );
+        let mut emit = |kind, value| {
+            symbols.push(Symbol {
+                table: table + kind,
+                value,
+            })
+        };
+        if len != 0 {
+            emit(0, MATCH);
+            let (length, l_bits, l_count) = prefix(len - 3);
+            let (dist, d_bits, d_count) = prefix(code);
+            emit(LENGTH_TABLE, length);
+            emit(DISTANCE_TABLE, dist);
+            extra.put(l_bits, l_count);
+            extra.put(d_bits, d_count);
+            if use_cache {
+                for &p in &pixels[at..at + len] {
+                    cache[color_hash(p)] = p;
+                }
+            }
+            at += len;
+        } else {
+            let literal_cost = prices.get(table, LITERAL)
+                + residual[..channels]
+                    .iter()
+                    .enumerate()
+                    .map(|(c, &r)| prices.get(table + c + 1, r))
+                    .sum::<f64>();
+            let cache_cost = prices.get(table, CACHE) + prices.get(table + CACHE_TABLE, hash as u8);
+            if use_cache && cache[hash] == value && cache_cost < literal_cost {
+                emit(0, CACHE);
+                emit(CACHE_TABLE, hash as u8);
+            } else {
+                emit(0, LITERAL);
+                for (c, &r) in residual[..channels].iter().enumerate() {
+                    emit(c + 1, r);
+                }
+                if use_cache {
+                    cache[hash] = value;
+                }
+            }
+            at += 1;
+        }
+    }
+    (symbols, extra.finish())
+}
+
+fn entropy_candidate(
+    head: &[u8],
+    symbols: &[Symbol],
+    extra: &[u8],
+    hist: &[Histogram],
+    options: LzOptions,
+) -> Vec<u8> {
+    let mut out = head.to_vec();
+    put_varint(&mut out, extra.len() as u64);
+    out.extend_from_slice(extra);
+    entropy::write(&mut out, symbols, hist, options.ans);
+    out
+}
+
+fn encode_variant(
+    pixels: &[u32],
+    width: usize,
+    palette: &[u32],
+    options: LzOptions,
+    model: Color,
+) -> Vec<u8> {
+    let mut flags = options.flags();
+    if palette.is_empty() {
+        flags &= !PALETTE;
+    } else {
+        flags &= !(GREEN | CROSS);
+    }
+    let channels = if palette.is_empty() { 3 } else { 1 };
+    let map = cell_map(pixels, width, flags, channels);
+    let tables = TABLES_PER_GROUP * if options.spatial_models { 2 } else { 1 };
+    let search = Search::new(pixels, width, options.distance);
+    let mut head = vec![
+        MODE,
+        flags,
+        options.distance as u8 | (u8::from(options.ans) << 2),
+    ];
+    if flags & CROSS != 0 {
+        head.extend(model.cross.map(i8::cast_unsigned));
+    }
+    if !palette.is_empty() {
+        head.push((palette.len() - 1) as u8);
+        for &pixel in palette {
+            head.extend(unpack(pixel));
+        }
+    }
+    head.extend_from_slice(&map);
+    let initial_prices = Prices::initial(channels == 1);
+    let (symbols, extra) = schedule(
+        pixels,
+        width,
+        flags,
+        channels,
+        &map,
+        &search,
+        &initial_prices,
+    );
+    let hist = entropy::counts(&symbols, tables);
+    let mut out = entropy_candidate(&head, &symbols, &extra, &hist, options);
+    if flags & COLOR_CACHE != 0 || options.distance != LzDistance::Off {
+        let prices = Prices::learned(&hist, channels);
+        let (syms, extra) = schedule(pixels, width, flags, channels, &map, &search, &prices);
+        let hist = entropy::counts(&syms, tables);
+        let candidate = entropy_candidate(&head, &syms, &extra, &hist, options);
+        if candidate.len() < out.len() {
+            out = candidate;
+        }
+    }
+    out
+}
+
+fn encode_group(pixels: &[u32], width: usize, options: LzOptions) -> Result<Vec<u8>, Error> {
+    let model = color_model(pixels, options);
+    let transformed;
+    let input = if options.subtract_green || options.cross_color {
+        transformed = pixels.iter().map(|&p| model.forward(p)).collect::<Vec<_>>();
+        transformed.as_slice()
+    } else {
+        pixels
+    };
+    let mut compressed = encode_variant(input, width, &[], options, model);
+    if options.palette
+        && let Some((palette, indices)) = make_palette(pixels)
+    {
+        let candidate = encode_variant(&indices, width, &palette, options, Color::default());
+        if candidate.len() < compressed.len() {
+            compressed = candidate;
+        }
+    }
+    Ok(compressed)
+}
+
+struct Group<'a> {
+    width: usize,
+    height: usize,
+    flags: u8,
+    distance: LzDistance,
+    palette: [u32; 256],
+    palette_len: usize,
+    model: Color,
+    cells: &'a [u8],
+    extra: BitReader<'a>,
+    extra_len: usize,
+    coder: entropy::Reader<'a>,
+}
+
+impl<'a> Group<'a> {
+    fn new(width: usize, height: usize, bytes: &'a [u8]) -> Result<Self, Error> {
+        let mut r = ByteReader::new(bytes);
+        if r.u8()? != MODE {
+            return Err(Error::Corrupt("experimental LZ group mode"));
+        }
+        let flags = r.u8()?;
+        let coding = r.u8()?;
+        if flags & !63 != 0
+            || coding & !7 != 0
+            || flags & PALETTE != 0 && flags & (GREEN | CROSS) != 0
+        {
+            return Err(Error::Corrupt("experimental LZ group options"));
+        }
+        let distance = match coding & 3 {
+            0 => LzDistance::Off,
+            1 => LzDistance::Linear,
+            2 => LzDistance::TwoDimensional,
+            _ => return Err(Error::Corrupt("experimental LZ distance mode")),
+        };
+        let mut model = Color {
+            green: flags & GREEN != 0,
+            cross: [0; 3],
+        };
+        if flags & CROSS != 0 {
+            model.cross = r.bytes(3)?.as_chunks::<3>().0[0].map(u8::cast_signed);
+        }
+        let mut palette = [0; 256];
+        let mut palette_len = 0;
+        if flags & PALETTE != 0 {
+            palette_len = r.u8()? as usize + 1;
+            for (color, values) in palette
+                .iter_mut()
+                .zip(r.bytes(3 * palette_len)?.as_chunks::<3>().0)
+            {
+                *color = pack(*values);
+            }
+        }
+        let cells = if flags & (PREDICT | SPATIAL) == 0 {
+            &[][..]
+        } else {
+            let cells = r.bytes(width.div_ceil(TILE) * height.div_ceil(TILE))?;
+            let max_predictor = if flags & PREDICT == 0 {
+                0
+            } else {
+                predict::NUM_PREDICTORS
+            };
+            let max_group = u8::from(flags & SPATIAL != 0);
+            if cells
+                .iter()
+                .any(|&c| c & 7 > max_predictor || c >> 3 > max_group)
+            {
+                return Err(Error::Corrupt("experimental LZ spatial map"));
+            }
+            cells
+        };
+        let extra_len = r.var_usize()?;
+        let extra = BitReader::new(r.bytes(extra_len)?);
+        let tables = TABLES_PER_GROUP * if flags & SPATIAL != 0 { 2 } else { 1 };
+        let coder = entropy::Reader::new(&mut r, tables, coding & 4 != 0)?;
+        if r.remaining() != 0 {
+            return Err(Error::Corrupt("experimental LZ group trailing bytes"));
+        }
+        Ok(Self {
+            width,
+            height,
+            flags,
+            distance,
+            palette,
+            palette_len,
+            model,
+            cells,
+            extra,
+            extra_len,
+            coder,
+        })
+    }
+
+    fn reconstruct(
+        mut self,
+        output: &mut [u8],
+        stride: usize,
+        history: &mut Vec<u32>,
+        mut check_row: impl FnMut() -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let end = self.width * self.height;
+        history.clear();
+        history
+            .try_reserve_exact(end)
+            .map_err(|_| Error::TooLarge)?;
+        let mut cache = [UNUSED; CACHE_SIZE];
+        let use_cache = self.flags & COLOR_CACHE != 0;
+        let columns = self.width.div_ceil(TILE);
+        let local = if self.distance == LzDistance::TwoDimensional {
+            offsets(self.width)
+        } else {
+            [0; LOCAL]
+        };
+        let mut until_check = 0;
+        while history.len() < end {
+            let at = history.len();
+            if at >= until_check {
+                check_row()?;
+                until_check = at + self.width;
+            }
+            let (x, y) = if self.cells.is_empty() {
+                (0, 0)
+            } else {
+                (at % self.width, at / self.width)
+            };
+            let current = cell(self.cells, x, y, columns);
+            let table = current.table;
+            match self.coder.read(table)? {
+                LITERAL => {
+                    let mut residual = [0; 3];
+                    let channels = if self.palette_len == 0 { 3 } else { 1 };
+                    for (c, r) in residual[..channels].iter_mut().enumerate() {
+                        *r = self.coder.read(table + c + 1)?;
+                    }
+                    let expected = prediction(history, at, x, y, self.width, current.predictor);
+                    let value = pixel_add(residual, expected);
+                    if self.palette_len != 0 && value as usize >= self.palette_len {
+                        return Err(Error::Corrupt("experimental LZ palette index"));
+                    }
+                    history.push(value);
+                    if use_cache {
+                        cache[color_hash(value)] = value;
+                    }
+                }
+                CACHE if use_cache => {
+                    let code = self.coder.read(table + CACHE_TABLE)? as usize;
+                    let value = cache
+                        .get(code)
+                        .copied()
+                        .filter(|&v| v != UNUSED)
+                        .ok_or(Error::Corrupt("experimental LZ cache reference"))?;
+                    history.push(value);
+                }
+                MATCH if self.distance != LzDistance::Off => {
+                    let len = suffix(self.coder.read(table + LENGTH_TABLE)?, &mut self.extra)? + 3;
+                    let code = suffix(self.coder.read(table + DISTANCE_TABLE)?, &mut self.extra)?;
+                    let distance = if self.distance == LzDistance::Linear {
+                        code + 1
+                    } else if code < LOCAL {
+                        local[code]
+                    } else {
+                        code - LOCAL + 1
+                    };
+                    if distance == 0 || distance > at || len > end - at || self.extra.overrun() {
+                        return Err(Error::Corrupt("experimental LZ match extent"));
+                    }
+                    let src = at - distance;
+                    let take = len.min(distance);
+                    history.extend_from_within(src..src + take);
+                    let mut copied = take;
+                    while copied < len {
+                        let next = copied.min(len - copied);
+                        history.extend_from_within(at..at + next);
+                        copied += next;
+                    }
+                    if use_cache {
+                        for &value in &history[at + len - take..at + len] {
+                            cache[color_hash(value)] = value;
+                        }
+                    }
+                }
+                _ => return Err(Error::Corrupt("experimental LZ token")),
+            }
+        }
+        self.coder.finish()?;
+        entropy::finish_bits(&mut self.extra, self.extra_len)?;
+        let row = self.width * 3;
+        for (y, colors) in history.chunks_exact(self.width).enumerate() {
+            check_row()?;
+            let line = &mut output[y * stride..][..row];
+            let target = line.as_chunks_mut::<3>().0;
+            if self.palette_len != 0 {
+                for (dst, &index) in target.iter_mut().zip(colors) {
+                    *dst = unpack(self.palette[index as usize]);
+                }
+            } else if self.flags & (GREEN | CROSS) == 0 {
+                for (dst, &color) in target.iter_mut().zip(colors) {
+                    *dst = unpack(color);
+                }
+            } else if self.flags & CROSS == 0 {
+                for (dst, &color) in target.iter_mut().zip(colors) {
+                    let [r, g, b] = unpack(color);
+                    *dst = [r.wrapping_add(g), g, b.wrapping_add(g)];
+                }
+            } else {
+                for (dst, &color) in target.iter_mut().zip(colors) {
+                    *dst = self.model.inverse(color);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn decode(
+    width: usize,
+    height: usize,
+    bytes: &[u8],
+    output: &mut [u8],
+    stride: usize,
+    history: &mut Vec<u32>,
+    check_row: impl FnMut() -> Result<(), Error>,
+) -> Result<(), Error> {
+    Group::new(width, height, bytes)?.reconstruct(output, stride, history, check_row)
+}
+
+#[cfg(test)]
+mod tests;

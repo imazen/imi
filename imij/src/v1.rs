@@ -45,6 +45,8 @@ use crate::{ByteReader, Error, ImageInfo, Metadata, SampleType};
 pub(crate) const H_PALETTE: u64 = 1;
 pub(crate) const H_QUICK: u64 = 1 << 3;
 pub(crate) const H_QUICK_BITS: u64 = 1 << 4;
+#[cfg(feature = "lab")]
+pub(crate) const H_QUICK_LZ_LAB: u64 = 1 << 5;
 pub(crate) const H_RECORDS: u64 = 1 << 1;
 /// Lab builds only: the head names its standalone-seeds bank (a bank byte
 /// follows `present`). Conforming decoders find the bit undefined
@@ -2606,6 +2608,8 @@ pub(crate) struct Parsed<'a> {
     #[cfg(feature = "v3")]
     pub unit_rectangles: Option<alloc::sync::Arc<Vec<(usize, usize, usize)>>>,
     pub quick_bits: bool,
+    #[cfg(feature = "lab")]
+    pub quick_lz_lab: bool,
     pub info: ImageInfo,
     pub layout: Layout,
     pub lw: usize,
@@ -2959,6 +2963,8 @@ impl Parsed<'_> {
             quick: self.quick,
             unit_rectangles: self.unit_rectangles,
             quick_bits: self.quick_bits,
+            #[cfg(feature = "lab")]
+            quick_lz_lab: self.quick_lz_lab,
             info: self.info,
             layout: self.layout,
             lw: self.lw,
@@ -3223,11 +3229,21 @@ macro_rules! parse_head_body {
             | H_QUICK
             | H_QUICK_BITS
             | if cfg!(feature = "lab") { H_LAB_BANK } else { 0 };
+        #[cfg(feature = "lab")]
+        let known = known | H_QUICK_LZ_LAB;
         if present & !known != 0 {
             return Err(Error::Unsupported("unknown lossless head field"));
         }
         let quick = present & H_QUICK != 0;
         let quick_bits = present & H_QUICK_BITS != 0;
+        #[cfg(feature = "lab")]
+        let quick_lz_lab = present & H_QUICK_LZ_LAB != 0;
+        #[cfg(feature = "lab")]
+        if quick_lz_lab && (!quick || quick_bits || nested
+            || info.sample != SampleType::U8 || info.channels != crate::Channels::Rgb)
+        {
+            return Err(Error::Corrupt("experimental LZ requires independent RGB8 quick groups"));
+        }
         if quick_bits && !quick {
             return Err(Error::Corrupt("quick bit smarts without quick pixels"));
         }
@@ -3625,6 +3641,8 @@ macro_rules! parse_head_body {
             unit_rectangles: None,
             quick,
             quick_bits,
+            #[cfg(feature = "lab")]
+            quick_lz_lab,
             info,
             layout,
             lw,
@@ -5452,6 +5470,8 @@ pub(crate) struct NumericShape {
     pub(crate) template: bool,
     pub(crate) bilevel: bool,
     pub(crate) inter: bool,
+    #[cfg(feature = "lab")]
+    pub(crate) lz_lab: bool,
 }
 
 /// Reused for the decoder's lifetime, so its inline size does not matter;
@@ -5466,11 +5486,24 @@ pub(crate) enum NumericCore {
     #[default]
     Empty,
     U16(StripeCore<u16>),
+    #[cfg(feature = "lab")]
+    LzLab(Vec<u32>),
     #[cfg(any(feature = "extended", feature = "encode"))]
     U32(StripeCore<u32>),
 }
 
 impl NumericCore {
+    #[cfg(feature = "lab")]
+    pub(crate) fn lz_history(&mut self) -> &mut Vec<u32> {
+        if !matches!(self, Self::LzLab(_)) {
+            *self = Self::LzLab(Vec::new());
+        }
+        match self {
+            Self::LzLab(history) => history,
+            _ => unreachable!(),
+        }
+    }
+
     fn core16(&mut self) -> &mut StripeCore<u16> {
         if !matches!(self, Self::U16(_)) {
             *self = Self::U16(StripeCore::empty());

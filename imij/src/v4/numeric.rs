@@ -198,6 +198,10 @@ impl NumericModel {
         let width = u128::from(rect.width());
         let rows = u128::from(rect.height());
         let row = width * p.bpp() as u128;
+        #[cfg(feature = "lab")]
+        if p.quick_lz_lab {
+            return crate::quick::lz::execution_cost(width, rows);
+        }
         if p.quick {
             let work = width * rows * (1 + p.bpp() as u128)
                 + if p.quick_bits {
@@ -428,7 +432,17 @@ impl NumericModel {
             let sample = if p.narrow() { 2 } else { 4 };
             scratch += physical * slots * sample * 2 + rows as u128;
         }
-        if p.quick {
+        let lz_lab = {
+            #[cfg(feature = "lab")]
+            {
+                p.quick_lz_lab
+            }
+            #[cfg(not(feature = "lab"))]
+            {
+                false
+            }
+        };
+        if p.quick && !lz_lab {
             *numeric_scratch = Default::default();
             let _working = session.v4_working(scratch)?;
             session.adapter_work(work - rows as u128)?;
@@ -450,8 +464,26 @@ impl NumericModel {
             template: p.template.is_some(),
             bilevel: p.bilevel.is_some(),
             inter,
+            #[cfg(feature = "lab")]
+            lz_lab,
         };
+        if lz_lab && inter {
+            return Err(Error::Unsupported("experimental LZ reference groups"));
+        }
         let core = numeric_scratch.prepare(shape, scratch, session)?;
+        #[cfg(feature = "lab")]
+        if lz_lab {
+            session.adapter_work(work - 2 * rows as u128)?;
+            return crate::quick::lz::decode(
+                width,
+                rows,
+                entropy,
+                output,
+                stride,
+                core.lz_history(),
+                || session.adapter_work(1),
+            );
+        }
         session.adapter_work(work - rows as u128)?;
         crate::v1::rectangle_into_strided_with_scratch(
             p,
