@@ -20,6 +20,7 @@ const GREEN: u8 = 8;
 const CROSS: u8 = 16;
 const SPATIAL: u8 = 32;
 const ALL: u8 = CACHE | PALETTE | PRED | GREEN | CROSS | SPATIAL;
+const ROUNDS: usize = 24;
 
 fn cases() -> impl Iterator<Item = (String, LzOptions)> {
     use LzDistance::{Linear, Off, TwoDimensional as Spatial};
@@ -151,8 +152,9 @@ fn measure(
         suite.group(format!("{threads}t"), |group| {
             group
                 .config()
-                .min_rounds(24)
-                .max_rounds(24)
+                .min_rounds(ROUNDS)
+                .max_rounds(ROUNDS)
+                .max_time(Duration::from_secs(600))
                 .auto_rounds(false)
                 .warmup_time(Duration::from_millis(8))
                 .sample_target_ns(2_000_000)
@@ -178,6 +180,13 @@ fn measure(
     });
     report.save(result).unwrap();
     assert!(!report.incomplete && !report.unreliable);
+    assert_eq!(report.comparisons.len(), 1);
+    let comparison = &report.comparisons[0];
+    assert_eq!(
+        comparison.completed_rounds, ROUNDS,
+        "incomplete timing group"
+    );
+    assert!(comparison.benchmarks.iter().all(|b| b.summary.n == ROUNDS));
 }
 
 fn main() {
