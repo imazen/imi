@@ -8,6 +8,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[cfg(feature = "lab-zstd")]
+use imij::lab::encode_lossless_lz_zstd;
 use imij::lab::{LzDistance, LzOptions, encode_lossless_lz};
 use imij::{Channels, ImageInfo, ImageRef, ImiEncoderConfig, Metadata, SampleType};
 use xxhash_rust::xxh3::xxh3_128;
@@ -50,20 +52,46 @@ fn cases() -> impl Iterator<Item = (String, LzOptions)> {
     .flat_map(|(name, distance, mask)| {
         [false, true].into_iter().map(move |ans| {
             let label = if ans { "ans" } else { "huff" };
-            (
-                format!("{label}-{name}"),
-                LzOptions {
-                    distance,
-                    cache: mask & CACHE != 0,
-                    palette: mask & PALETTE != 0,
-                    prediction: mask & PRED != 0,
-                    subtract_green: mask & GREEN != 0,
-                    cross_color: mask & CROSS != 0,
-                    spatial_models: mask & SPATIAL != 0,
-                    ans,
-                },
-            )
+            (format!("{label}-{name}"), options(distance, mask, ans))
         })
+    })
+}
+
+fn options(distance: LzDistance, mask: u8, ans: bool) -> LzOptions {
+    LzOptions {
+        distance,
+        cache: mask & CACHE != 0,
+        palette: mask & PALETTE != 0,
+        prediction: mask & PRED != 0,
+        subtract_green: mask & GREEN != 0,
+        cross_color: mask & CROSS != 0,
+        spatial_models: mask & SPATIAL != 0,
+        ans,
+    }
+}
+
+#[cfg(feature = "lab-zstd")]
+fn zstd_cases() -> impl Iterator<Item = (String, LzOptions, i32)> {
+    use LzDistance::{Linear, Off, TwoDimensional as Spatial};
+    [
+        ("planes", Off, 0, 1),
+        ("planes", Off, 0, 15),
+        ("green", Off, GREEN, 1),
+        ("pred", Off, ALL ^ CACHE, 15),
+        ("linear", Linear, ALL, 1),
+        ("linear", Linear, ALL, 15),
+        ("2d", Spatial, ALL, 1),
+        ("2d", Spatial, ALL, 15),
+        ("2d-no-cache", Spatial, ALL ^ CACHE, 15),
+        ("2d-cross", Spatial, CROSS, 15),
+    ]
+    .into_iter()
+    .map(|(name, distance, mask, level)| {
+        (
+            format!("zstd-{name}-l{level}"),
+            options(distance, mask, false),
+            level,
+        )
     })
 }
 
@@ -121,6 +149,27 @@ fn prepare(source_dir: &Path, directory: &Path, threads: usize) {
     }
 }
 
+#[cfg(feature = "lab-zstd")]
+fn prepare_zstd(source_dir: &Path, directory: &Path, threads: usize) {
+    let (info, pixels) = source(source_dir);
+    fs::create_dir_all(directory).unwrap();
+    let image = ImageRef::packed(&pixels, &info);
+    let meta = Metadata::default();
+    let rows = (256 * 1024 / info.row_bytes()).max(1) as u32;
+    let mut output = vec![0; pixels.len()];
+    let pixel_digest = xxh3_128(&pixels);
+    for (name, options, level) in zstd_cases() {
+        let bytes = encode_lossless_lz_zstd(image, &meta, rows, threads, options, level).unwrap();
+        verify(&info, &pixels, &bytes, threads, &mut output);
+        fs::write(directory.join(&name), &bytes).unwrap();
+        println!(
+            "{name}\t{}\t{:032x}\t{pixel_digest:032x}",
+            bytes.len(),
+            xxh3_128(&bytes)
+        );
+    }
+}
+
 fn measure(
     source_dir: &Path,
     directory: &Path,
@@ -134,6 +183,10 @@ fn measure(
         ("imi-aa".to_string(), "imi".to_string()),
     ];
     names.extend(cases().map(|(name, _)| (name.clone(), name)));
+    #[cfg(feature = "lab-zstd")]
+    if selected.iter().any(|name| name.starts_with("zstd-")) {
+        names.extend(zstd_cases().map(|(name, _, _)| (name.clone(), name)));
+    }
     names.retain(|(name, _)| {
         name.starts_with("imi") || selected.is_empty() || selected.contains(name)
     });
@@ -155,6 +208,7 @@ fn measure(
                 .min_rounds(ROUNDS)
                 .max_rounds(ROUNDS)
                 .max_time(Duration::from_secs(600))
+                .max_wall_time(Duration::from_secs(600))
                 .auto_rounds(false)
                 .warmup_time(Duration::from_millis(8))
                 .sample_target_ns(2_000_000)
@@ -195,9 +249,11 @@ fn main() {
     let threads = args[4].parse().unwrap();
     match args[1].as_str() {
         "prepare" => prepare(path(2), path(3), threads),
+        #[cfg(feature = "lab-zstd")]
+        "prepare-zstd" => prepare_zstd(path(2), path(3), threads),
         "measure" => measure(path(2), path(3), threads, path(5), &args[6..]),
         _ => panic!(
-            "prepare <source-dir> <variants-dir> <threads> or measure <source-dir> <variants-dir> <threads> <result.json> [variants...]"
+            "prepare[-zstd] <source-dir> <variants-dir> <threads> or measure <source-dir> <variants-dir> <threads> <result.json> [variants...]"
         ),
     }
 }

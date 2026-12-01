@@ -2,6 +2,8 @@
 //! The private lab head bit selects this grammar. It has no stable wire ID.
 
 mod entropy;
+#[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
+mod zstd_group;
 
 use alloc::collections::BTreeMap;
 use alloc::vec;
@@ -34,6 +36,7 @@ const PREDICT: u8 = 4;
 const GREEN: u8 = 8;
 const CROSS: u8 = 16;
 const SPATIAL: u8 = 32;
+const ZSTD: u8 = 8;
 
 /// Match distance representation for the experimental RGB8 encoder.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -61,6 +64,27 @@ pub struct LzOptions {
     pub ans: bool,
 }
 
+#[derive(Clone, Copy)]
+enum Coder {
+    Native {
+        ans: bool,
+    },
+    #[cfg(feature = "lab-zstd")]
+    Zstd {
+        level: i32,
+    },
+}
+
+impl Coder {
+    fn tag(self) -> u8 {
+        match self {
+            Self::Native { ans } => u8::from(ans) << 2,
+            #[cfg(feature = "lab-zstd")]
+            Self::Zstd { .. } => ZSTD,
+        }
+    }
+}
+
 impl LzOptions {
     fn flags(self) -> u8 {
         (u8::from(self.palette) * PALETTE)
@@ -81,6 +105,37 @@ pub fn encode_lossless_lz(
     threads: usize,
     options: LzOptions,
 ) -> Result<Vec<u8>, Error> {
+    encode_file(
+        image,
+        meta,
+        rows,
+        threads,
+        options,
+        Coder::Native { ans: options.ans },
+    )
+}
+
+/// Write a complete laboratory image with Zstd-compressed group symbol streams.
+#[cfg(feature = "lab-zstd")]
+pub fn encode_lossless_lz_zstd(
+    image: ImageRef<'_>,
+    meta: &Metadata,
+    rows: u32,
+    threads: usize,
+    options: LzOptions,
+    level: i32,
+) -> Result<Vec<u8>, Error> {
+    encode_file(image, meta, rows, threads, options, Coder::Zstd { level })
+}
+
+fn encode_file(
+    image: ImageRef<'_>,
+    meta: &Metadata,
+    rows: u32,
+    threads: usize,
+    options: LzOptions,
+    coder: Coder,
+) -> Result<Vec<u8>, Error> {
     let info = image.info;
     if info.channels != Channels::Rgb || info.sample != SampleType::U8 {
         return Err(Error::InvalidInput("experimental LZ expects RGB8"));
@@ -89,7 +144,8 @@ pub fn encode_lossless_lz(
     let width = info.width as usize;
     let height = info.height as usize;
     let rows = (rows as usize).min(height);
-    execution_cost(width as u128, rows as u128)?;
+    let zstd = coder.tag() == ZSTD;
+    execution_cost(width as u128, rows as u128, zstd)?;
     let extent = info
         .checked_stride_len(image.stride)
         .ok_or(Error::InvalidInput("experimental LZ image layout"))?;
@@ -117,12 +173,16 @@ pub fn encode_lossless_lz(
                     .map(pack),
             );
         }
-        encode_group(&pixels, width, options)
+        encode_group_with(&pixels, width, options, coder)
     })
     .into_iter()
     .collect::<Result<Vec<_>, _>>()?;
     let mut head = Vec::new();
-    put_varint(&mut head, crate::v1::H_QUICK | crate::v1::H_QUICK_LZ_LAB);
+    let mut present = crate::v1::H_QUICK | crate::v1::H_QUICK_LZ_LAB;
+    if zstd {
+        present |= crate::v1::H_QUICK_LZ_ZSTD_LAB;
+    }
+    put_varint(&mut head, present);
     head.push(1);
     put_varint(&mut head, rows as u64);
     put_varint(&mut head, 0);
@@ -138,17 +198,22 @@ pub fn encode_lossless_lz(
     )
 }
 
-pub(crate) fn execution_cost(width: u128, rows: u128) -> Result<(u128, u128), Error> {
+pub(crate) fn execution_cost(width: u128, rows: u128, zstd: bool) -> Result<(u128, u128), Error> {
     let pixels = width.checked_mul(rows).ok_or(Error::TooLarge)?;
     if pixels == 0 || pixels > LIMIT as u128 {
         return Err(Error::TooLarge);
     }
     // Transformed u32 history, fixed maximum entropy lookup/scratch and
     // one row for the caller's strided-output and selected-access routes.
-    Ok((
-        4 * pixels + 256 * 1024 + width * 3,
-        32 * pixels + 64 * 1024 + 2 * rows,
-    ))
+    let mut bytes = 4 * pixels + 256 * 1024 + width * 3;
+    let mut work = 32 * pixels + 64 * 1024 + 2 * rows;
+    if zstd {
+        // Expanded symbols, decoder context, and the portable decoder's ring,
+        // literals and sequence workspace. The packet caps the frame window.
+        bytes += 4 * pixels + 6 * 1024 * 1024;
+        work += 32 * pixels + 128 * 1024;
+    }
+    Ok((bytes, work))
 }
 
 #[inline]
@@ -642,13 +707,20 @@ fn entropy_candidate(
     symbols: &[Symbol],
     extra: &[u8],
     hist: &[Histogram],
-    options: LzOptions,
-) -> Vec<u8> {
+    coder: Coder,
+) -> Result<Vec<u8>, Error> {
     let mut out = head.to_vec();
     put_varint(&mut out, extra.len() as u64);
     out.extend_from_slice(extra);
-    entropy::write(&mut out, symbols, hist, options.ans);
-    out
+    match coder {
+        Coder::Native { ans } => entropy::write(&mut out, symbols, hist, ans),
+        #[cfg(feature = "lab-zstd")]
+        Coder::Zstd { level } => {
+            let literals = head[2] & 3 == 0 && head[1] & COLOR_CACHE == 0;
+            zstd_group::write(&mut out, symbols, hist, literals, level)?;
+        }
+    }
+    Ok(out)
 }
 
 fn encode_variant(
@@ -657,7 +729,8 @@ fn encode_variant(
     palette: &[u32],
     options: LzOptions,
     model: Color,
-) -> Vec<u8> {
+    coder: Coder,
+) -> Result<Vec<u8>, Error> {
     let mut flags = options.flags();
     if palette.is_empty() {
         flags &= !PALETTE;
@@ -668,11 +741,7 @@ fn encode_variant(
     let map = cell_map(pixels, width, flags, channels);
     let tables = TABLES_PER_GROUP * if options.spatial_models { 2 } else { 1 };
     let search = Search::new(pixels, width, options.distance);
-    let mut head = vec![
-        MODE,
-        flags,
-        options.distance as u8 | (u8::from(options.ans) << 2),
-    ];
+    let mut head = vec![MODE, flags, options.distance as u8 | coder.tag()];
     if flags & CROSS != 0 {
         head.extend(model.cross.map(i8::cast_unsigned));
     }
@@ -694,20 +763,30 @@ fn encode_variant(
         &initial_prices,
     );
     let hist = entropy::counts(&symbols, tables);
-    let mut out = entropy_candidate(&head, &symbols, &extra, &hist, options);
+    let mut out = entropy_candidate(&head, &symbols, &extra, &hist, coder)?;
     if flags & COLOR_CACHE != 0 || options.distance != LzDistance::Off {
         let prices = Prices::learned(&hist, channels);
         let (syms, extra) = schedule(pixels, width, flags, channels, &map, &search, &prices);
         let hist = entropy::counts(&syms, tables);
-        let candidate = entropy_candidate(&head, &syms, &extra, &hist, options);
+        let candidate = entropy_candidate(&head, &syms, &extra, &hist, coder)?;
         if candidate.len() < out.len() {
             out = candidate;
         }
     }
-    out
+    Ok(out)
 }
 
+#[cfg(test)]
 fn encode_group(pixels: &[u32], width: usize, options: LzOptions) -> Result<Vec<u8>, Error> {
+    encode_group_with(pixels, width, options, Coder::Native { ans: options.ans })
+}
+
+fn encode_group_with(
+    pixels: &[u32],
+    width: usize,
+    options: LzOptions,
+    coder: Coder,
+) -> Result<Vec<u8>, Error> {
     let model = color_model(pixels, options);
     let transformed;
     let input = if options.subtract_green || options.cross_color {
@@ -716,16 +795,48 @@ fn encode_group(pixels: &[u32], width: usize, options: LzOptions) -> Result<Vec<
     } else {
         pixels
     };
-    let mut compressed = encode_variant(input, width, &[], options, model);
+    let mut compressed = encode_variant(input, width, &[], options, model, coder)?;
     if options.palette
         && let Some((palette, indices)) = make_palette(pixels)
     {
-        let candidate = encode_variant(&indices, width, &palette, options, Color::default());
+        let candidate =
+            encode_variant(&indices, width, &palette, options, Color::default(), coder)?;
         if candidate.len() < compressed.len() {
             compressed = candidate;
         }
     }
     Ok(compressed)
+}
+
+#[derive(Default)]
+pub(crate) struct Scratch {
+    history: Vec<u32>,
+    #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
+    zstd: zstd_group::Scratch,
+}
+
+enum Reader<'a> {
+    Native(entropy::Reader<'a>),
+    #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
+    Zstd(zstd_group::Reader<'a>),
+}
+
+impl Reader<'_> {
+    fn read(&mut self, table: usize) -> Result<u8, Error> {
+        match self {
+            Self::Native(r) => r.read(table),
+            #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
+            Self::Zstd(r) => r.read(table),
+        }
+    }
+
+    fn finish(&mut self) -> Result<(), Error> {
+        match self {
+            Self::Native(r) => r.finish(),
+            #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
+            Self::Zstd(r) => r.finish(),
+        }
+    }
 }
 
 struct Group<'a> {
@@ -739,11 +850,19 @@ struct Group<'a> {
     cells: &'a [u8],
     extra: BitReader<'a>,
     extra_len: usize,
-    coder: entropy::Reader<'a>,
+    coder: Reader<'a>,
+    literals: bool,
 }
 
 impl<'a> Group<'a> {
-    fn new(width: usize, height: usize, bytes: &'a [u8]) -> Result<Self, Error> {
+    fn new(
+        width: usize,
+        height: usize,
+        bytes: &'a [u8],
+        zstd: bool,
+        #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
+        scratch: &'a mut zstd_group::Scratch,
+    ) -> Result<Self, Error> {
         let mut r = ByteReader::new(bytes);
         if r.u8()? != MODE {
             return Err(Error::Corrupt("experimental LZ group mode"));
@@ -751,7 +870,9 @@ impl<'a> Group<'a> {
         let flags = r.u8()?;
         let coding = r.u8()?;
         if flags & !63 != 0
-            || coding & !7 != 0
+            || coding & !15 != 0
+            || (coding & ZSTD != 0) != zstd
+            || zstd && coding & 4 != 0
             || flags & PALETTE != 0 && flags & (GREEN | CROSS) != 0
         {
             return Err(Error::Corrupt("experimental LZ group options"));
@@ -801,7 +922,16 @@ impl<'a> Group<'a> {
         let extra_len = r.var_usize()?;
         let extra = BitReader::new(r.bytes(extra_len)?);
         let tables = TABLES_PER_GROUP * if flags & SPATIAL != 0 { 2 } else { 1 };
-        let coder = entropy::Reader::new(&mut r, tables, coding & 4 != 0)?;
+        let coder = if zstd {
+            #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
+            {
+                Reader::Zstd(scratch.read(&mut r, tables, width * height)?)
+            }
+            #[cfg(not(any(feature = "lab-zstd", feature = "lab-zenzstd")))]
+            return Err(Error::Unsupported("experimental LZ Zstd groups"));
+        } else {
+            Reader::Native(entropy::Reader::new(&mut r, tables, coding & 4 != 0)?)
+        };
         if r.remaining() != 0 {
             return Err(Error::Corrupt("experimental LZ group trailing bytes"));
         }
@@ -817,6 +947,7 @@ impl<'a> Group<'a> {
             extra,
             extra_len,
             coder,
+            literals: zstd && distance == LzDistance::Off && flags & COLOR_CACHE == 0,
         })
     }
 
@@ -828,6 +959,43 @@ impl<'a> Group<'a> {
         mut check_row: impl FnMut() -> Result<(), Error>,
     ) -> Result<(), Error> {
         let end = self.width * self.height;
+        #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
+        if self.literals
+            && self.cells.is_empty()
+            && self.palette_len == 0
+            && let Reader::Zstd(coder) = &mut self.coder
+        {
+            let red = coder.take_plane(1, end)?;
+            let green = coder.take_plane(2, end)?;
+            let blue = coder.take_plane(3, end)?;
+            coder.finish()?;
+            entropy::finish_bits(&mut self.extra, self.extra_len)?;
+            let width = self.width;
+            let row_bytes = width * 3;
+            for y in 0..self.height {
+                check_row()?;
+                let start = y * width;
+                let colors = red[start..start + width]
+                    .iter()
+                    .zip(&green[start..start + width])
+                    .zip(&blue[start..start + width]);
+                let pixels = output[y * stride..][..row_bytes].as_chunks_mut::<3>().0;
+                if self.flags & CROSS != 0 {
+                    for (dst, ((&r, &g), &b)) in pixels.iter_mut().zip(colors) {
+                        *dst = self.model.inverse(pack([r, g, b]));
+                    }
+                } else if self.flags & GREEN != 0 {
+                    for (dst, ((&r, &g), &b)) in pixels.iter_mut().zip(colors) {
+                        *dst = [r.wrapping_add(g), g, b.wrapping_add(g)];
+                    }
+                } else {
+                    for (dst, ((&r, &g), &b)) in pixels.iter_mut().zip(colors) {
+                        *dst = [r, g, b];
+                    }
+                }
+            }
+            return Ok(());
+        }
         history.clear();
         history
             .try_reserve_exact(end)
@@ -854,7 +1022,12 @@ impl<'a> Group<'a> {
             };
             let current = cell(self.cells, x, y, columns);
             let table = current.table;
-            match self.coder.read(table)? {
+            let token = if self.literals {
+                LITERAL
+            } else {
+                self.coder.read(table)?
+            };
+            match token {
                 LITERAL => {
                     let mut residual = [0; 3];
                     let channels = if self.palette_len == 0 { 3 } else { 1 };
@@ -942,15 +1115,23 @@ impl<'a> Group<'a> {
 }
 
 pub(crate) fn decode(
-    width: usize,
-    height: usize,
+    (width, height): (usize, usize),
     bytes: &[u8],
     output: &mut [u8],
     stride: usize,
-    history: &mut Vec<u32>,
+    zstd: bool,
+    scratch: &mut Scratch,
     check_row: impl FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
-    Group::new(width, height, bytes)?.reconstruct(output, stride, history, check_row)
+    Group::new(
+        width,
+        height,
+        bytes,
+        zstd,
+        #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
+        &mut scratch.zstd,
+    )?
+    .reconstruct(output, stride, &mut scratch.history, check_row)
 }
 
 #[cfg(test)]

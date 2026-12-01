@@ -200,7 +200,7 @@ impl NumericModel {
         let row = width * p.bpp() as u128;
         #[cfg(feature = "lab")]
         if p.quick_lz_lab {
-            return crate::quick::lz::execution_cost(width, rows);
+            return crate::quick::lz::execution_cost(width, rows, p.quick_lz_zstd_lab);
         }
         if p.quick {
             let work = width * rows * (1 + p.bpp() as u128)
@@ -475,12 +475,12 @@ impl NumericModel {
         if lz_lab {
             session.adapter_work(work - 2 * rows as u128)?;
             return crate::quick::lz::decode(
-                width,
-                rows,
+                (width, rows),
                 entropy,
                 output,
                 stride,
-                core.lz_history(),
+                p.quick_lz_zstd_lab,
+                core.lz_scratch(),
                 || session.adapter_work(1),
             );
         }

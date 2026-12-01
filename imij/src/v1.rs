@@ -47,6 +47,8 @@ pub(crate) const H_QUICK: u64 = 1 << 3;
 pub(crate) const H_QUICK_BITS: u64 = 1 << 4;
 #[cfg(feature = "lab")]
 pub(crate) const H_QUICK_LZ_LAB: u64 = 1 << 5;
+#[cfg(feature = "lab")]
+pub(crate) const H_QUICK_LZ_ZSTD_LAB: u64 = 1 << 6;
 pub(crate) const H_RECORDS: u64 = 1 << 1;
 /// Lab builds only: the head names its standalone-seeds bank (a bank byte
 /// follows `present`). Conforming decoders find the bit undefined
@@ -2610,6 +2612,8 @@ pub(crate) struct Parsed<'a> {
     pub quick_bits: bool,
     #[cfg(feature = "lab")]
     pub quick_lz_lab: bool,
+    #[cfg(feature = "lab")]
+    pub quick_lz_zstd_lab: bool,
     pub info: ImageInfo,
     pub layout: Layout,
     pub lw: usize,
@@ -2965,6 +2969,8 @@ impl Parsed<'_> {
             quick_bits: self.quick_bits,
             #[cfg(feature = "lab")]
             quick_lz_lab: self.quick_lz_lab,
+            #[cfg(feature = "lab")]
+            quick_lz_zstd_lab: self.quick_lz_zstd_lab,
             info: self.info,
             layout: self.layout,
             lw: self.lw,
@@ -3230,7 +3236,7 @@ macro_rules! parse_head_body {
             | H_QUICK_BITS
             | if cfg!(feature = "lab") { H_LAB_BANK } else { 0 };
         #[cfg(feature = "lab")]
-        let known = known | H_QUICK_LZ_LAB;
+        let known = known | H_QUICK_LZ_LAB | H_QUICK_LZ_ZSTD_LAB;
         if present & !known != 0 {
             return Err(Error::Unsupported("unknown lossless head field"));
         }
@@ -3238,6 +3244,17 @@ macro_rules! parse_head_body {
         let quick_bits = present & H_QUICK_BITS != 0;
         #[cfg(feature = "lab")]
         let quick_lz_lab = present & H_QUICK_LZ_LAB != 0;
+        #[cfg(feature = "lab")]
+        let quick_lz_zstd_lab = present & H_QUICK_LZ_ZSTD_LAB != 0;
+        #[cfg(feature = "lab")]
+        if quick_lz_zstd_lab {
+            if !cfg!(any(feature = "lab-zstd", feature = "lab-zenzstd")) {
+                return Err(Error::Unsupported("experimental LZ Zstd groups"));
+            }
+            if !quick_lz_lab {
+                return Err(Error::Corrupt("experimental LZ Zstd without LZ groups"));
+            }
+        }
         #[cfg(feature = "lab")]
         if quick_lz_lab && (!quick || quick_bits || nested
             || info.sample != SampleType::U8 || info.channels != crate::Channels::Rgb)
@@ -3643,6 +3660,8 @@ macro_rules! parse_head_body {
             quick_bits,
             #[cfg(feature = "lab")]
             quick_lz_lab,
+            #[cfg(feature = "lab")]
+            quick_lz_zstd_lab,
             info,
             layout,
             lw,
@@ -5487,19 +5506,19 @@ pub(crate) enum NumericCore {
     Empty,
     U16(StripeCore<u16>),
     #[cfg(feature = "lab")]
-    LzLab(Vec<u32>),
+    LzLab(crate::quick::lz::Scratch),
     #[cfg(any(feature = "extended", feature = "encode"))]
     U32(StripeCore<u32>),
 }
 
 impl NumericCore {
     #[cfg(feature = "lab")]
-    pub(crate) fn lz_history(&mut self) -> &mut Vec<u32> {
+    pub(crate) fn lz_scratch(&mut self) -> &mut crate::quick::lz::Scratch {
         if !matches!(self, Self::LzLab(_)) {
-            *self = Self::LzLab(Vec::new());
+            *self = Self::LzLab(Default::default());
         }
         match self {
-            Self::LzLab(history) => history,
+            Self::LzLab(scratch) => scratch,
             _ => unreachable!(),
         }
     }

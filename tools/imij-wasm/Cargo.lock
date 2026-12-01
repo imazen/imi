@@ -160,6 +160,7 @@ dependencies = [
  "zencodec 0.2.0",
  "zenhash 0.1.0 (git+https://github.com/imazen/zenhash?rev=ce2bbdf669b90513d30d8dd86ad764ee3de68c6e)",
  "zenpixels 0.3.1",
+ "zenzstd",
 ]
 
 [[package]]
@@ -485,4 +486,13 @@ dependencies = [
  "num-traits",
  "rgb",
  "thiserror",
+]
+
+[[package]]
+name = "zenzstd"
+version = "0.1.0"
+source = "git+https://github.com/imazen/zenzstd?rev=21ba0c294900ef8d346eaa7255a489d84fdce8f3#21ba0c294900ef8d346eaa7255a489d84fdce8f3"
+dependencies = [
+ "archmage",
+ "magetypes",
 ]

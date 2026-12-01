@@ -58,12 +58,12 @@ fn every_feature_permutation_reconstructs_strided_pixels() {
                     let bytes = encode_group(&pixels, width, variant).unwrap();
                     actual.fill(255);
                     decode(
-                        width,
-                        height,
+                        (width, height),
                         &bytes,
                         &mut actual,
                         stride,
-                        &mut Vec::new(),
+                        false,
+                        &mut Scratch::default(),
                         || Ok(()),
                     )
                     .unwrap_or_else(|e| panic!("{variant:?} indexed={indexed}: {e}"));
@@ -84,12 +84,12 @@ fn truncated_groups_and_trailing_bytes_are_rejected_before_output() {
         for prefix in 0..bytes.len() {
             assert!(
                 decode(
-                    11,
-                    5,
+                    (11, 5),
                     &bytes[..prefix],
                     &mut out,
                     33,
-                    &mut Vec::new(),
+                    false,
+                    &mut Scratch::default(),
                     || Ok(())
                 )
                 .is_err()
@@ -98,7 +98,18 @@ fn truncated_groups_and_trailing_bytes_are_rejected_before_output() {
         }
         let mut extra = bytes;
         extra.push(0);
-        assert!(decode(11, 5, &extra, &mut out, 33, &mut Vec::new(), || Ok(())).is_err());
+        assert!(
+            decode(
+                (11, 5),
+                &extra,
+                &mut out,
+                33,
+                false,
+                &mut Scratch::default(),
+                || Ok(())
+            )
+            .is_err()
+        );
         assert_eq!(out, [255; 165]);
     }
 }
@@ -116,12 +127,12 @@ fn narrow_overlapping_matches_preserve_cache_state() {
                 encode_group(&pixels, width, options(63, LzDistance::TwoDimensional, ans)).unwrap();
             let mut actual = vec![0; wanted.len()];
             decode(
-                width,
-                height,
+                (width, height),
                 &bytes,
                 &mut actual,
                 width * 3,
-                &mut Vec::new(),
+                false,
+                &mut Scratch::default(),
                 || Ok(()),
             )
             .unwrap();
@@ -137,13 +148,20 @@ fn ordinary_v4_full_and_selected_group_decoders() {
     let samples = pixels(width, height, false);
     let rgb: Vec<u8> = samples.iter().flat_map(|&v| unpack(v)).collect();
     let info = crate::ImageInfo::new(width as u32, height as u32, Channels::Rgb, SampleType::U8);
-    for ans in [false, true] {
-        let file = encode_lossless_lz(
+    let coders = [
+        Coder::Native { ans: false },
+        Coder::Native { ans: true },
+        #[cfg(feature = "lab-zstd")]
+        Coder::Zstd { level: 15 },
+    ];
+    for coder in coders {
+        let file = encode_file(
             ImageRef::packed(&rgb, &info),
             &Metadata::default(),
             12,
             2,
-            options(63, LzDistance::TwoDimensional, ans),
+            options(63, LzDistance::TwoDimensional, false),
+            coder,
         )
         .unwrap();
         let (_, full) = crate::decode(&file).unwrap();
@@ -165,5 +183,117 @@ fn ordinary_v4_full_and_selected_group_decoders() {
                 assert_eq!(line, &want[9..60]);
             }
         }
+    }
+}
+
+#[cfg(feature = "lab-zstd")]
+#[test]
+fn zstd_group_combinations_and_malformed_extents() {
+    let (width, height) = (37, 33);
+    let stride = width * 3 + 5;
+    let mut scratch = Scratch::default();
+    for indexed in [false, true] {
+        let pixels = pixels(width, height, indexed);
+        let mut expected = vec![255; stride * height];
+        for (row, source) in expected.chunks_exact_mut(stride).zip(pixels.chunks(width)) {
+            for (out, &color) in row[..width * 3]
+                .as_chunks_mut::<3>()
+                .0
+                .iter_mut()
+                .zip(source)
+            {
+                *out = unpack(color);
+            }
+        }
+        for distance in [
+            LzDistance::Off,
+            LzDistance::Linear,
+            LzDistance::TwoDimensional,
+        ] {
+            for mask in 0..64 {
+                let options = options(mask, distance, false);
+                let bytes =
+                    encode_group_with(&pixels, width, options, Coder::Zstd { level: 1 }).unwrap();
+                let mut actual = vec![255; expected.len()];
+                decode(
+                    (width, height),
+                    &bytes,
+                    &mut actual,
+                    stride,
+                    true,
+                    &mut scratch,
+                    || Ok(()),
+                )
+                .unwrap();
+                assert_eq!(actual, expected, "{options:?}, indexed={indexed}");
+            }
+        }
+    }
+    let pixels = pixels(width, height, false);
+    let mut bytes = encode_group_with(
+        &pixels,
+        width,
+        options(63, LzDistance::TwoDimensional, false),
+        Coder::Zstd { level: 15 },
+    )
+    .unwrap();
+    let mut out = vec![255; stride * height];
+    let mut reject = |bytes: &[u8], advertised| {
+        assert!(
+            decode(
+                (width, height),
+                bytes,
+                &mut out,
+                stride,
+                advertised,
+                &mut scratch,
+                || Ok(())
+            )
+            .is_err()
+        );
+        assert!(out.iter().all(|&byte| byte == 255));
+    };
+    reject(&bytes, false);
+    for prefix in 0..bytes.len() {
+        reject(&bytes[..prefix], true);
+    }
+    bytes.push(0);
+    reject(&bytes, true);
+}
+
+#[cfg(feature = "lab-zstd")]
+#[test]
+fn zstd_accepts_the_maximum_group_geometry() {
+    let width = 1024;
+    let height = LIMIT / width;
+    let mut state = 1u64;
+    let colors: Vec<_> = (0..LIMIT)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u32 & 0xffffff
+        })
+        .collect();
+    let bytes = encode_group_with(
+        &colors,
+        width,
+        options(0, LzDistance::Linear, false),
+        Coder::Zstd { level: 1 },
+    )
+    .unwrap();
+    let mut output = vec![0; LIMIT * 3];
+    decode(
+        (width, height),
+        &bytes,
+        &mut output,
+        width * 3,
+        true,
+        &mut Scratch::default(),
+        || Ok(()),
+    )
+    .unwrap();
+    for (&color, actual) in colors.iter().zip(output.as_chunks::<3>().0) {
+        assert_eq!(unpack(color), *actual);
     }
 }
