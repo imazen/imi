@@ -2,6 +2,10 @@
 //! The private lab head bit selects this grammar. It has no stable wire ID.
 
 mod entropy;
+#[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
+mod filter_zstd;
+#[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
+pub use filter_zstd::ZstdFilter;
 #[cfg(feature = "lab-zstd")]
 mod study;
 #[cfg(feature = "lab-zstd")]
@@ -130,6 +134,75 @@ pub fn encode_lossless_lz_zstd(
     level: i32,
 ) -> Result<Vec<u8>, Error> {
     encode_file(image, meta, rows, threads, options, Coder::Zstd { level })
+}
+
+/// Write a complete laboratory image using direct reversible filters over
+/// single-segment Zstd group frames (`FILTER_MODE = 4`).
+#[cfg(feature = "lab-zstd")]
+pub fn encode_lossless_zstd_filter(
+    image: ImageRef<'_>,
+    meta: &Metadata,
+    rows: u32,
+    threads: usize,
+    filter: ZstdFilter,
+    level: i32,
+) -> Result<Vec<u8>, Error> {
+    let info = image.info;
+    if info.channels != Channels::Rgb || info.sample != SampleType::U8 {
+        return Err(Error::InvalidInput("experimental LZ expects RGB8"));
+    }
+    info.validate_precision()?;
+    let width = info.width as usize;
+    let height = info.height as usize;
+    let rows = (rows as usize).min(height);
+    execution_cost(width as u128, rows as u128, true)?;
+    let extent = info
+        .checked_stride_len(image.stride)
+        .ok_or(Error::InvalidInput("experimental LZ image layout"))?;
+    if image.pixels.len() < extent {
+        return Err(Error::InvalidInput("experimental LZ source extent"));
+    }
+    let mut jobs = Vec::new();
+    jobs.try_reserve_exact(height.div_ceil(rows))
+        .map_err(|_| Error::TooLarge)?;
+    jobs.extend((0..height).step_by(rows));
+    let units = crate::par::par_map(jobs, threads, |_, start| {
+        let group_rows = rows.min(height - start);
+        let mut pixels = Vec::new();
+        pixels
+            .try_reserve_exact(group_rows * width)
+            .map_err(|_| Error::TooLarge)?;
+        for y in start..start + group_rows {
+            let start = y * image.stride;
+            pixels.extend(
+                image.pixels[start..start + width * 3]
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(pack),
+            );
+        }
+        filter_zstd::encode_group(&pixels, width, filter, level)
+    })
+    .into_iter()
+    .collect::<Result<Vec<_>, _>>()?;
+    let mut head = Vec::new();
+    let present = crate::v1::H_QUICK | crate::v1::H_QUICK_LZ_LAB | crate::v1::H_QUICK_LZ_ZSTD_LAB;
+    put_varint(&mut head, present);
+    head.push(1);
+    put_varint(&mut head, rows as u64);
+    put_varint(&mut head, 0);
+    crate::v4::emit::encode_numeric_v4_file(
+        info,
+        meta,
+        &head,
+        &units,
+        crate::quick::features(crate::QuickBitSmarts::Off),
+        &[],
+        None,
+        &NoPulse,
+    )
 }
 
 fn encode_file(
@@ -1178,6 +1251,17 @@ pub(crate) fn decode(
     scratch: &mut Scratch,
     check_row: impl FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
+    #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
+    if zstd && bytes.first() == Some(&filter_zstd::FILTER_MODE) {
+        return filter_zstd::decode(
+            (width, height),
+            bytes,
+            output,
+            stride,
+            &mut scratch.zstd,
+            check_row,
+        );
+    }
     Group::new(
         width,
         height,

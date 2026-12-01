@@ -43,11 +43,16 @@ pub(super) fn write(
             positions[table] += 1;
         }
     }
+    compress_raw(out, &data, level)
+}
+
+#[cfg(feature = "lab-zstd")]
+pub(super) fn compress_raw(out: &mut Vec<u8>, data: &[u8], level: i32) -> Result<(), Error> {
     let mut encoder = zstd::bulk::Compressor::new(level).map_err(|_| Error::TooLarge)?;
     encoder
         .set_parameter(zstd::zstd_safe::CParameter::WindowLog(21))
         .map_err(|_| Error::InvalidInput("experimental LZ Zstd window"))?;
-    let frame = encoder.compress(&data).map_err(|_| Error::TooLarge)?;
+    let frame = encoder.compress(data).map_err(|_| Error::TooLarge)?;
     frame_size(&frame, data.len(), data.len())?;
     out.extend_from_slice(&frame);
     Ok(())
@@ -114,9 +119,25 @@ impl Scratch {
         pixels: usize,
     ) -> Result<Reader<'_>, Error> {
         let frame = input.bytes(input.remaining())?;
-        // A pixel emits at most a token and three residual bytes. Every table
-        // length consumes at most three bytes within the group pixel cap.
-        let size = frame_size(frame, tables, 4 * pixels + 3 * tables)?;
+        let data = self.decompress_bounded(frame, tables, 4 * pixels + 3 * tables)?;
+        Reader::new(data, tables, pixels)
+    }
+
+    pub(super) fn decompress_exact(
+        &mut self,
+        frame: &[u8],
+        expected: usize,
+    ) -> Result<&mut [u8], Error> {
+        self.decompress_bounded(frame, expected, expected)
+    }
+
+    fn decompress_bounded(
+        &mut self,
+        frame: &[u8],
+        lower: usize,
+        upper: usize,
+    ) -> Result<&mut [u8], Error> {
+        let size = frame_size(frame, lower, upper)?;
         self.data
             .try_reserve_exact(size.saturating_sub(self.data.len()))
             .map_err(|_| Error::TooLarge)?;
@@ -141,7 +162,7 @@ impl Scratch {
         if actual != size {
             return Err(BAD_FRAME);
         }
-        Reader::new(&self.data, tables, pixels)
+        Ok(&mut self.data[..size])
     }
 }
 

@@ -10,7 +10,8 @@ use std::time::Duration;
 
 #[cfg(feature = "lab-zstd")]
 use imij::lab::{
-    LosslessLzProbe, LosslessLzProbeArm, LosslessLzProbeScratch, encode_lossless_lz_zstd,
+    LosslessLzProbe, LosslessLzProbeArm, LosslessLzProbeScratch, ZstdFilter,
+    encode_lossless_lz_zstd, encode_lossless_zstd_filter,
 };
 use imij::lab::{LzDistance, LzOptions, encode_lossless_lz};
 use imij::{Channels, ImageInfo, ImageRef, ImiEncoderConfig, Metadata, SampleType};
@@ -97,6 +98,35 @@ fn zstd_cases() -> impl Iterator<Item = (String, LzOptions, i32)> {
     })
 }
 
+#[cfg(feature = "lab-zstd")]
+fn zstd_filter_cases() -> impl Iterator<Item = (String, ZstdFilter, i32)> {
+    use ZstdFilter::*;
+    [
+        ("raw", RawPlanes, 1),
+        ("raw", RawPlanes, 15),
+        ("pal-byte", PaletteByte, 1),
+        ("pal-byte", PaletteByte, 15),
+        ("pal-pack", PalettePacked, 1),
+        ("pal-pack", PalettePacked, 15),
+        ("pal-xor", PaletteRowXor, 15),
+        ("up", UpPlanes, 1),
+        ("up", UpPlanes, 15),
+        ("up-all", UpAllPlanes, 15),
+        ("sg", SubtractGreenPlanes, 1),
+        ("sg", SubtractGreenPlanes, 15),
+        ("sg-up", SubtractGreenUpPlanes, 1),
+        ("sg-up", SubtractGreenUpPlanes, 15),
+        ("sg-sub", SubtractGreenSubPlanes, 1),
+        ("sg-sub", SubtractGreenSubPlanes, 15),
+        ("all3-nosub", AutoNoSub, 1),
+        ("all3-nosub", AutoNoSub, 15),
+        ("all3", AutoAll, 1),
+        ("all3", AutoAll, 15),
+    ]
+    .into_iter()
+    .map(|(name, filter, level)| (format!("zf-{name}-l{level}"), filter, level))
+}
+
 fn source(path: &Path) -> (ImageInfo, Vec<u8>) {
     let dimensions = fs::read_to_string(path.join("size")).unwrap();
     let mut dimensions = dimensions
@@ -176,6 +206,39 @@ fn prepare_zstd(source_dir: &Path, directory: &Path, threads: usize) {
     }
 }
 
+#[cfg(feature = "lab-zstd")]
+fn prepare_filters(source_dir: &Path, directory: &Path, threads: usize, selected: &[String]) {
+    let (info, pixels) = source(source_dir);
+    fs::create_dir_all(directory).unwrap();
+    let image = ImageRef::packed(&pixels, &info);
+    let meta = Metadata::default();
+    let rows = (256 * 1024 / info.row_bytes()).max(1) as u32;
+    let mut output = vec![0; pixels.len()];
+    let pixel_digest = xxh3_128(&pixels);
+    let mut record = |name: &str, bytes: Vec<u8>| {
+        verify(&info, &pixels, &bytes, threads, &mut output);
+        fs::write(directory.join(name), &bytes).unwrap();
+        println!(
+            "{name}\t{}\t{:032x}\t{pixel_digest:032x}",
+            bytes.len(),
+            xxh3_128(&bytes)
+        );
+    };
+    if selected.is_empty() || selected.iter().any(|name| name == "imi") {
+        let baseline = ImiEncoderConfig::lossless()
+            .with_effort(7.5)
+            .with_threads(threads);
+        record("imi", baseline.encode_samples(image, &meta).unwrap());
+    }
+    for (name, filter, level) in zstd_filter_cases() {
+        if selected.is_empty() || selected.contains(&name) {
+            let bytes =
+                encode_lossless_zstd_filter(image, &meta, rows, threads, filter, level).unwrap();
+            record(&name, bytes);
+        }
+    }
+}
+
 fn measure(
     source_dir: &Path,
     directory: &Path,
@@ -192,6 +255,10 @@ fn measure(
     #[cfg(feature = "lab-zstd")]
     if selected.iter().any(|name| name.starts_with("zstd-")) {
         names.extend(zstd_cases().map(|(name, _, _)| (name.clone(), name)));
+    }
+    #[cfg(feature = "lab-zstd")]
+    if selected.iter().any(|name| name.starts_with("zf-")) {
+        names.extend(zstd_filter_cases().map(|(name, _, _)| (name.clone(), name)));
     }
     names.retain(|(name, _)| {
         name.starts_with("imi") || selected.is_empty() || selected.contains(name)
@@ -351,6 +418,7 @@ fn measure_encode(source_dir: &Path, result: &Path, selected: &[String]) {
         Ordinary,
         Native(LzOptions),
         Zstd(LzOptions, i32),
+        ZstdFilter(ZstdFilter, i32),
     }
     let info = Arc::new(info);
     let pixels = Arc::new(pixels);
@@ -371,9 +439,12 @@ fn measure_encode(source_dir: &Path, result: &Path, selected: &[String]) {
                     Encoding::Ordinary
                 } else if let Some((_, options)) = cases().find(|(id, _)| id == name) {
                     Encoding::Native(options)
-                } else {
-                    let (_, options, level) = zstd_cases().find(|(id, ..)| id == name).unwrap();
+                } else if let Some((_, options, level)) = zstd_cases().find(|(id, ..)| id == name) {
                     Encoding::Zstd(options, level)
+                } else {
+                    let (_, filter, level) =
+                        zstd_filter_cases().find(|(id, ..)| id == name).unwrap();
+                    Encoding::ZstdFilter(filter, level)
                 };
                 let info = Arc::clone(&info);
                 let pixels = Arc::clone(&pixels);
@@ -394,6 +465,9 @@ fn measure_encode(source_dir: &Path, result: &Path, selected: &[String]) {
                                 Encoding::Zstd(options, level) => {
                                     encode_lossless_lz_zstd(image, &meta, rows, 1, options, level)
                                 }
+                                Encoding::ZstdFilter(filter, level) => encode_lossless_zstd_filter(
+                                    image, &meta, rows, 1, filter, level,
+                                ),
                             }
                             .unwrap(),
                         )
@@ -417,6 +491,8 @@ fn main() {
         "prepare" => prepare(path(2), path(3), threads, &args[5..]),
         #[cfg(feature = "lab-zstd")]
         "prepare-zstd" => prepare_zstd(path(2), path(3), threads),
+        #[cfg(feature = "lab-zstd")]
+        "prepare-filters" => prepare_filters(path(2), path(3), threads, &args[5..]),
         #[cfg(feature = "lab-zstd")]
         "freeze" => {
             assert_eq!(threads, 1);

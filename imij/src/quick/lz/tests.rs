@@ -297,3 +297,253 @@ fn zstd_accepts_the_maximum_group_geometry() {
         assert_eq!(unpack(color), *actual);
     }
 }
+
+#[cfg(feature = "lab-zstd")]
+#[test]
+fn zstd_filters_roundtrip_all_modes_palettes_widths_and_strides() {
+    let filters = [
+        ZstdFilter::RawPlanes,
+        ZstdFilter::PaletteByte,
+        ZstdFilter::PalettePacked,
+        ZstdFilter::PaletteRowXor,
+        ZstdFilter::UpPlanes,
+        ZstdFilter::UpAllPlanes,
+        ZstdFilter::SubtractGreenPlanes,
+        ZstdFilter::SubtractGreenUpPlanes,
+        ZstdFilter::SubtractGreenSubPlanes,
+        ZstdFilter::AutoNoSub,
+        ZstdFilter::AutoAll,
+    ];
+    let mut scratch = Scratch::default();
+    for (width, height) in [(1, 1), (7, 9), (15, 11), (16, 8), (17, 13), (37, 33)] {
+        let stride = width * 3 + 5;
+        for color_cap in [1usize, 2, 3, 4, 5, 16, 17, 256, 500] {
+            let mut src = Vec::with_capacity(width * height);
+            for y in 0..height {
+                for x in 0..width {
+                    // Mix repeated rows, solid spans, and varying colors so both
+                    // None and Up/XOR branches exercise on real rows.
+                    let key = if y % 4 == 2 {
+                        (y - 1) * 31 + x
+                    } else if y % 4 == 3 {
+                        0
+                    } else {
+                        (x * 7 + y * 13 + (x / 5) * 3) % color_cap
+                    };
+                    let idx = key % color_cap;
+                    let r = ((idx * 37 + 11) & 255) as u8;
+                    let g = ((idx * 73 + 29) & 255) as u8;
+                    let b = ((idx * 131 + 53) & 255) as u8;
+                    src.push(pack([r, g, b]));
+                }
+            }
+            let mut expected = vec![0xa5; stride * height];
+            for (row, pixels) in expected.chunks_exact_mut(stride).zip(src.chunks(width)) {
+                for (dst, &c) in row[..width * 3]
+                    .as_chunks_mut::<3>()
+                    .0
+                    .iter_mut()
+                    .zip(pixels)
+                {
+                    *dst = unpack(c);
+                }
+            }
+            for filter in filters {
+                let bytes = filter_zstd::encode_group(&src, width, filter, 1).unwrap();
+                let mut actual = vec![0xa5; expected.len()];
+                decode(
+                    (width, height),
+                    &bytes,
+                    &mut actual,
+                    stride,
+                    true,
+                    &mut scratch,
+                    || Ok(()),
+                )
+                .unwrap_or_else(|e| panic!("{filter:?} {width}x{height} cap={color_cap}: {e}"));
+                assert_eq!(
+                    actual, expected,
+                    "{filter:?} {width}x{height} cap={color_cap}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(feature = "lab-zstd")]
+#[test]
+fn zstd_filters_reject_malformed_groups_before_output() {
+    let (width, height) = (19, 13);
+    let stride = width * 3 + 3;
+    let src = pixels(width, height, true);
+    let mut scratch = Scratch::default();
+    let mut out = vec![0xcc; stride * height];
+    for filter in [
+        ZstdFilter::RawPlanes,
+        ZstdFilter::PaletteByte,
+        ZstdFilter::PalettePacked,
+        ZstdFilter::PaletteRowXor,
+        ZstdFilter::UpPlanes,
+        ZstdFilter::SubtractGreenUpPlanes,
+        ZstdFilter::SubtractGreenSubPlanes,
+    ] {
+        let mut bytes = filter_zstd::encode_group(&src, width, filter, 1).unwrap();
+        // Wrong zstd flag.
+        assert!(
+            decode(
+                (width, height),
+                &bytes,
+                &mut out,
+                stride,
+                false,
+                &mut scratch,
+                || Ok(())
+            )
+            .is_err()
+        );
+        assert!(out.iter().all(|&b| b == 0xcc));
+        // Truncated prefixes.
+        for prefix in 0..bytes.len() {
+            assert!(
+                decode(
+                    (width, height),
+                    &bytes[..prefix],
+                    &mut out,
+                    stride,
+                    true,
+                    &mut scratch,
+                    || Ok(())
+                )
+                .is_err(),
+                "{filter:?} prefix={prefix}"
+            );
+            assert!(out.iter().all(|&b| b == 0xcc));
+        }
+        // Trailing byte.
+        bytes.push(0);
+        assert!(
+            decode(
+                (width, height),
+                &bytes,
+                &mut out,
+                stride,
+                true,
+                &mut scratch,
+                || Ok(())
+            )
+            .is_err()
+        );
+        assert!(out.iter().all(|&b| b == 0xcc));
+    }
+    // Unknown kind byte.
+    assert!(
+        decode(
+            (width, height),
+            &[4, 99],
+            &mut out,
+            stride,
+            true,
+            &mut scratch,
+            || Ok(())
+        )
+        .is_err()
+    );
+    assert!(out.iter().all(|&b| b == 0xcc));
+}
+
+#[cfg(feature = "lab-zstd")]
+#[test]
+fn zstd_filters_v4_full_threaded_and_region_decode() {
+    let (width, height) = (79, 143);
+    let samples = pixels(width, height, false);
+    let rgb: Vec<u8> = samples.iter().flat_map(|&v| unpack(v)).collect();
+    let info = crate::ImageInfo::new(width as u32, height as u32, Channels::Rgb, SampleType::U8);
+    for filter in [
+        ZstdFilter::PalettePacked,
+        ZstdFilter::UpPlanes,
+        ZstdFilter::SubtractGreenUpPlanes,
+        ZstdFilter::SubtractGreenSubPlanes,
+        ZstdFilter::AutoAll,
+    ] {
+        let file = encode_lossless_zstd_filter(
+            ImageRef::packed(&rgb, &info),
+            &Metadata::default(),
+            17,
+            2,
+            filter,
+            1,
+        )
+        .unwrap();
+        let (_, full) = crate::decode(&file).unwrap();
+        assert_eq!(full, rgb, "{filter:?}");
+        #[cfg(feature = "std")]
+        {
+            let mut out = vec![0; rgb.len()];
+            crate::decode_into_threads(&file, &mut out, width * 3, 4).unwrap();
+            assert_eq!(out, rgb, "{filter:?}");
+            let crop = crate::planes::Rect::new(3, 25, 19, 23);
+            let mut region_out = [0; 19 * 23 * 3];
+            let mut reader =
+                crate::region::RegionReader::open(crate::planes::SliceReader::new(&file)).unwrap();
+            reader.decode_region(crop, &mut region_out, 19 * 3).unwrap();
+            for (line, want) in region_out
+                .chunks_exact(57)
+                .zip(rgb.chunks_exact(width * 3).skip(25))
+            {
+                assert_eq!(line, &want[9..66], "{filter:?}");
+            }
+        }
+    }
+}
+
+#[cfg(feature = "lab-zstd")]
+#[test]
+fn zstd_filters_simd_and_scalar_tiers_match_bit_for_bit() {
+    use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
+
+    let (width, height) = (53, 29);
+    let stride = width * 3 + 7;
+    let src_indexed = pixels(width, height, true);
+    let src_rich = pixels(width, height, false);
+    let cases = [
+        (ZstdFilter::RawPlanes, &src_rich),
+        (ZstdFilter::PaletteByte, &src_indexed),
+        (ZstdFilter::PalettePacked, &src_indexed),
+        (ZstdFilter::PaletteRowXor, &src_indexed),
+        (ZstdFilter::UpPlanes, &src_rich),
+        (ZstdFilter::SubtractGreenPlanes, &src_rich),
+        (ZstdFilter::SubtractGreenUpPlanes, &src_rich),
+        (ZstdFilter::SubtractGreenSubPlanes, &src_rich),
+    ];
+    let encoded: Vec<_> = cases
+        .iter()
+        .map(|&(filter, src)| {
+            let bytes = filter_zstd::encode_group(src, width, filter, 1).unwrap();
+            let mut expected = vec![0x5a; stride * height];
+            for (row, line) in expected.chunks_exact_mut(stride).zip(src.chunks(width)) {
+                for (dst, &c) in row[..width * 3].as_chunks_mut::<3>().0.iter_mut().zip(line) {
+                    *dst = unpack(c);
+                }
+            }
+            (filter, bytes, expected)
+        })
+        .collect();
+    let report = for_each_token_permutation(CompileTimePolicy::Warn, |perm| {
+        let mut scratch = Scratch::default();
+        for (filter, bytes, expected) in &encoded {
+            let mut actual = vec![0x5a; stride * height];
+            decode(
+                (width, height),
+                bytes,
+                &mut actual,
+                stride,
+                true,
+                &mut scratch,
+                || Ok(()),
+            )
+            .unwrap_or_else(|e| panic!("{filter:?} {perm}: {e}"));
+            assert_eq!(&actual, expected, "{filter:?} {perm}");
+        }
+    });
+    assert!(report.permutations_run >= 1);
+}
