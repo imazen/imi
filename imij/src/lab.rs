@@ -1270,4 +1270,6 @@ fn lossy_of(cfg: &crate::ImiEncoderConfig) -> Result<crate::LossyConfig, crate::
 }
 #[cfg(feature = "lab-zstd")]
 pub use crate::quick::lz::encode_lossless_lz_zstd;
+#[cfg(feature = "lab-zstd")]
+pub use crate::quick::lz::{LosslessLzProbe, LosslessLzProbeArm, LosslessLzProbeScratch};
 pub use crate::quick::lz::{LzDistance, LzOptions, encode_lossless_lz};

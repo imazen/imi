@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[cfg(feature = "lab-zstd")]
-use imij::lab::encode_lossless_lz_zstd;
+use imij::lab::{
+    LosslessLzProbe, LosslessLzProbeArm, LosslessLzProbeScratch, encode_lossless_lz_zstd,
+};
 use imij::lab::{LzDistance, LzOptions, encode_lossless_lz};
 use imij::{Channels, ImageInfo, ImageRef, ImiEncoderConfig, Metadata, SampleType};
 use xxhash_rust::xxh3::xxh3_128;
@@ -119,7 +121,7 @@ fn verify(info: &ImageInfo, pixels: &[u8], bytes: &[u8], threads: usize, out: &m
     assert_eq!(out, pixels);
 }
 
-fn prepare(source_dir: &Path, directory: &Path, threads: usize) {
+fn prepare(source_dir: &Path, directory: &Path, threads: usize, selected: &[String]) {
     let (info, pixels) = source(source_dir);
     fs::create_dir_all(directory).unwrap();
     let meta = Metadata::default();
@@ -140,12 +142,16 @@ fn prepare(source_dir: &Path, directory: &Path, threads: usize) {
     let baseline = ImiEncoderConfig::lossless()
         .with_effort(7.5)
         .with_threads(threads);
-    record("imi", baseline.encode_samples(image, &meta).unwrap());
+    if selected.is_empty() || selected.iter().any(|name| name == "imi") {
+        record("imi", baseline.encode_samples(image, &meta).unwrap());
+    }
     for (name, options) in cases() {
-        record(
-            &name,
-            encode_lossless_lz(image, &meta, rows, threads, options).unwrap(),
-        );
+        if selected.is_empty() || selected.contains(&name) {
+            record(
+                &name,
+                encode_lossless_lz(image, &meta, rows, threads, options).unwrap(),
+            );
+        }
     }
 }
 
@@ -243,17 +249,194 @@ fn measure(
     assert!(comparison.benchmarks.iter().all(|b| b.summary.n == ROUNDS));
 }
 
+#[cfg(feature = "lab-zstd")]
+fn freeze(source_dir: &Path, result: &Path) {
+    use LosslessLzProbeArm::{Ans, Huffman, LinearZstd15, Zstd1, Zstd15};
+    let (info, pixels) = source(source_dir);
+    let rows = (256 * 1024 / info.row_bytes()).max(1);
+    let probe = LosslessLzProbe::freeze(
+        ImageRef::packed(&pixels, &info),
+        rows,
+        options(LzDistance::TwoDimensional, ALL, false),
+    )
+    .unwrap();
+    let coders = [
+        ("huff", Huffman),
+        ("ans", Ans),
+        ("zstd-l1", Zstd1),
+        ("zstd-l15", Zstd15),
+        ("linear-zstd-l15", LinearZstd15),
+    ];
+    let mut output = vec![0; pixels.len()];
+    let mut scratch = LosslessLzProbeScratch::default();
+    for (name, arm) in coders {
+        probe.recover(arm, &mut scratch, true).unwrap();
+        for replay in [false, true] {
+            output.fill(0xbd);
+            probe
+                .reconstruct(arm, replay, &mut scratch, &mut output)
+                .unwrap();
+            assert_eq!(output, pixels, "{name} replay={replay}");
+        }
+        let (bytes, digest) = probe.identity(arm);
+        println!("{name}\t{bytes}\t{digest:032x}\t{:032x}", xxh3_128(&pixels));
+    }
+    let probe = Arc::new(probe);
+    let extent = output.len();
+    let report = zenbench::run_gated(GateConfig::disabled(), |suite| {
+        suite.group("frozen-1t", |group| {
+            group
+                .config()
+                .min_rounds(ROUNDS)
+                .max_rounds(ROUNDS)
+                .auto_rounds(false)
+                .max_time(Duration::from_secs(600))
+                .max_wall_time(Duration::from_secs(600))
+                .min_sample_ns(0)
+                .sample_target_ns(2_000_000)
+                .warmup_time(Duration::from_millis(8))
+                .cache_firewall(false);
+            for (name, arm) in coders {
+                let probe = Arc::clone(&probe);
+                group.bench(format!("recover-{name}"), move |b| {
+                    let mut scratch = LosslessLzProbeScratch::default();
+                    b.iter(|| probe.recover(arm, black_box(&mut scratch), false).unwrap());
+                });
+            }
+            for (name, arm, replay) in [
+                ("replay-2d", Zstd15, true),
+                ("replay-2d-aa", Zstd15, true),
+                ("replay-linear", LinearZstd15, true),
+                ("decode-2d", Zstd15, false),
+                ("decode-linear", LinearZstd15, false),
+            ] {
+                let probe = Arc::clone(&probe);
+                group.bench(name, move |b| {
+                    let mut scratch = LosslessLzProbeScratch::default();
+                    let mut output = vec![0; extent];
+                    b.iter(|| {
+                        probe
+                            .reconstruct(arm, replay, &mut scratch, black_box(&mut output))
+                            .unwrap();
+                        black_box(&output);
+                    });
+                });
+            }
+        });
+    });
+    report.save(result).unwrap();
+    assert!(!report.incomplete && !report.unreliable);
+    let comparison = &report.comparisons[0];
+    assert_eq!(comparison.completed_rounds, ROUNDS);
+    assert!(comparison.benchmarks.iter().all(|b| b.summary.n == ROUNDS));
+}
+
+fn profile(source_dir: &Path, directory: &Path, threads: usize, variant: &str, iterations: usize) {
+    let (info, pixels) = source(source_dir);
+    let bytes = fs::read(directory.join(variant)).unwrap();
+    let stride = info.row_bytes();
+    let mut out = vec![0; pixels.len()];
+    verify(&info, &pixels, &bytes, threads, &mut out);
+    for _ in 0..iterations {
+        imij::decode_into_threads(black_box(&bytes), black_box(&mut out), stride, threads).unwrap();
+        black_box(&out);
+    }
+}
+
+#[cfg(feature = "lab-zstd")]
+fn measure_encode(source_dir: &Path, result: &Path, selected: &[String]) {
+    let (info, pixels) = source(source_dir);
+    let rows = (256 * 1024 / info.row_bytes()).max(1) as u32;
+    enum Encoding {
+        Ordinary,
+        Native(LzOptions),
+        Zstd(LzOptions, i32),
+    }
+    let info = Arc::new(info);
+    let pixels = Arc::new(pixels);
+    let report = zenbench::run_gated(GateConfig::disabled(), |suite| {
+        suite.group("encode-1t", |group| {
+            group
+                .config()
+                .min_rounds(3)
+                .max_rounds(3)
+                .auto_rounds(false)
+                .max_time(Duration::from_secs(600))
+                .max_wall_time(Duration::from_secs(600))
+                .sample_target_ns(2_000_000)
+                .min_sample_ns(0)
+                .cache_firewall(false);
+            for name in selected {
+                let encoding = if name == "imi" {
+                    Encoding::Ordinary
+                } else if let Some((_, options)) = cases().find(|(id, _)| id == name) {
+                    Encoding::Native(options)
+                } else {
+                    let (_, options, level) = zstd_cases().find(|(id, ..)| id == name).unwrap();
+                    Encoding::Zstd(options, level)
+                };
+                let info = Arc::clone(&info);
+                let pixels = Arc::clone(&pixels);
+                group.bench(name.clone(), move |b| {
+                    let image = ImageRef::packed(&pixels, &info);
+                    let meta = Metadata::default();
+                    let baseline = ImiEncoderConfig::lossless()
+                        .with_effort(7.5)
+                        .with_threads(1);
+                    b.iter(|| {
+                        let image = black_box(image);
+                        black_box(
+                            match encoding {
+                                Encoding::Ordinary => baseline.encode_samples(image, &meta),
+                                Encoding::Native(options) => {
+                                    encode_lossless_lz(image, &meta, rows, 1, options)
+                                }
+                                Encoding::Zstd(options, level) => {
+                                    encode_lossless_lz_zstd(image, &meta, rows, 1, options, level)
+                                }
+                            }
+                            .unwrap(),
+                        )
+                    });
+                });
+            }
+        });
+    });
+    report.save(result).unwrap();
+    assert!(!report.incomplete && !report.unreliable);
+    let comparison = &report.comparisons[0];
+    assert_eq!(comparison.completed_rounds, 3);
+    assert!(comparison.benchmarks.iter().all(|b| b.summary.n == 3));
+}
+
 fn main() {
     let args: Vec<_> = std::env::args().collect();
     let path = |i: usize| Path::new(&args[i]);
     let threads = args[4].parse().unwrap();
     match args[1].as_str() {
-        "prepare" => prepare(path(2), path(3), threads),
+        "prepare" => prepare(path(2), path(3), threads, &args[5..]),
         #[cfg(feature = "lab-zstd")]
         "prepare-zstd" => prepare_zstd(path(2), path(3), threads),
+        #[cfg(feature = "lab-zstd")]
+        "freeze" => {
+            assert_eq!(threads, 1);
+            freeze(path(2), path(5));
+        }
+        "profile" => profile(
+            path(2),
+            path(3),
+            threads,
+            &args[5],
+            args[6].parse().unwrap(),
+        ),
         "measure" => measure(path(2), path(3), threads, path(5), &args[6..]),
+        #[cfg(feature = "lab-zstd")]
+        "measure-encode" => {
+            assert_eq!(threads, 1);
+            measure_encode(path(2), path(5), &args[6..]);
+        }
         _ => panic!(
-            "prepare[-zstd] <source-dir> <variants-dir> <threads> or measure <source-dir> <variants-dir> <threads> <result.json> [variants...]"
+            "prepare[-zstd] <source-dir> <variants-dir> <threads> [variants...] or measure <source-dir> <variants-dir> <threads> <result.json> [variants...]"
         ),
     }
 }

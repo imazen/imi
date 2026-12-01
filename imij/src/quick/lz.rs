@@ -2,6 +2,10 @@
 //! The private lab head bit selects this grammar. It has no stable wire ID.
 
 mod entropy;
+#[cfg(feature = "lab-zstd")]
+mod study;
+#[cfg(feature = "lab-zstd")]
+pub use study::{LosslessLzProbe, LosslessLzProbeArm, LosslessLzProbeScratch};
 #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
 mod zstd_group;
 
@@ -723,14 +727,21 @@ fn entropy_candidate(
     Ok(out)
 }
 
-fn encode_variant(
+struct GroupPlan {
+    head: Vec<u8>,
+    map: Vec<u8>,
+    channels: usize,
+    tables: usize,
+}
+
+fn group_plan(
     pixels: &[u32],
     width: usize,
     palette: &[u32],
     options: LzOptions,
     model: Color,
     coder: Coder,
-) -> Result<Vec<u8>, Error> {
+) -> GroupPlan {
     let mut flags = options.flags();
     if palette.is_empty() {
         flags &= !PALETTE;
@@ -740,7 +751,6 @@ fn encode_variant(
     let channels = if palette.is_empty() { 3 } else { 1 };
     let map = cell_map(pixels, width, flags, channels);
     let tables = TABLES_PER_GROUP * if options.spatial_models { 2 } else { 1 };
-    let search = Search::new(pixels, width, options.distance);
     let mut head = vec![MODE, flags, options.distance as u8 | coder.tag()];
     if flags & CROSS != 0 {
         head.extend(model.cross.map(i8::cast_unsigned));
@@ -752,6 +762,30 @@ fn encode_variant(
         }
     }
     head.extend_from_slice(&map);
+    GroupPlan {
+        head,
+        map,
+        channels,
+        tables,
+    }
+}
+
+fn encode_variant(
+    pixels: &[u32],
+    width: usize,
+    palette: &[u32],
+    options: LzOptions,
+    model: Color,
+    coder: Coder,
+) -> Result<Vec<u8>, Error> {
+    let GroupPlan {
+        head,
+        map,
+        channels,
+        tables,
+    } = group_plan(pixels, width, palette, options, model, coder);
+    let search = Search::new(pixels, width, options.distance);
+    let flags = head[1];
     let initial_prices = Prices::initial(channels == 1);
     let (symbols, extra) = schedule(
         pixels,
@@ -819,6 +853,8 @@ enum Reader<'a> {
     Native(entropy::Reader<'a>),
     #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
     Zstd(zstd_group::Reader<'a>),
+    #[cfg(feature = "lab-zstd")]
+    Replay(core::slice::Iter<'a, Symbol>),
 }
 
 impl Reader<'_> {
@@ -827,6 +863,12 @@ impl Reader<'_> {
             Self::Native(r) => r.read(table),
             #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
             Self::Zstd(r) => r.read(table),
+            #[cfg(feature = "lab-zstd")]
+            Self::Replay(r) => r
+                .next()
+                .filter(|symbol| symbol.table == table)
+                .map(|symbol| symbol.value)
+                .ok_or(Error::Corrupt("experimental LZ replay symbol")),
         }
     }
 
@@ -835,6 +877,10 @@ impl Reader<'_> {
             Self::Native(r) => r.finish(),
             #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
             Self::Zstd(r) => r.finish(),
+            #[cfg(feature = "lab-zstd")]
+            Self::Replay(r) if r.len() == 0 => Ok(()),
+            #[cfg(feature = "lab-zstd")]
+            Self::Replay(_) => Err(Error::Corrupt("experimental LZ replay extent")),
         }
     }
 }
@@ -862,6 +908,24 @@ impl<'a> Group<'a> {
         zstd: bool,
         #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
         scratch: &'a mut zstd_group::Scratch,
+    ) -> Result<Self, Error> {
+        Self::new_with_reader(width, height, bytes, zstd, |r, tables, ans| {
+            if zstd {
+                #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
+                return Ok(Reader::Zstd(scratch.read(r, tables, width * height)?));
+                #[cfg(not(any(feature = "lab-zstd", feature = "lab-zenzstd")))]
+                return Err(Error::Unsupported("experimental LZ Zstd groups"));
+            }
+            Ok(Reader::Native(entropy::Reader::new(r, tables, ans)?))
+        })
+    }
+
+    fn new_with_reader(
+        width: usize,
+        height: usize,
+        bytes: &'a [u8],
+        zstd: bool,
+        read: impl FnOnce(&mut ByteReader<'a>, usize, bool) -> Result<Reader<'a>, Error>,
     ) -> Result<Self, Error> {
         let mut r = ByteReader::new(bytes);
         if r.u8()? != MODE {
@@ -922,16 +986,7 @@ impl<'a> Group<'a> {
         let extra_len = r.var_usize()?;
         let extra = BitReader::new(r.bytes(extra_len)?);
         let tables = TABLES_PER_GROUP * if flags & SPATIAL != 0 { 2 } else { 1 };
-        let coder = if zstd {
-            #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
-            {
-                Reader::Zstd(scratch.read(&mut r, tables, width * height)?)
-            }
-            #[cfg(not(any(feature = "lab-zstd", feature = "lab-zenzstd")))]
-            return Err(Error::Unsupported("experimental LZ Zstd groups"));
-        } else {
-            Reader::Native(entropy::Reader::new(&mut r, tables, coding & 4 != 0)?)
-        };
+        let coder = read(&mut r, tables, coding & 4 != 0)?;
         if r.remaining() != 0 {
             return Err(Error::Corrupt("experimental LZ group trailing bytes"));
         }
