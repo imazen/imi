@@ -47,15 +47,38 @@ pub(super) fn write(
 }
 
 #[cfg(feature = "lab-zstd")]
+pub(super) struct GroupCompressor {
+    encoder: zstd::bulk::Compressor<'static>,
+}
+
+#[cfg(feature = "lab-zstd")]
+impl GroupCompressor {
+    pub(super) fn new(level: i32) -> Result<Self, Error> {
+        let mut encoder = zstd::bulk::Compressor::new(level).map_err(|_| Error::TooLarge)?;
+        encoder
+            .set_parameter(zstd::zstd_safe::CParameter::WindowLog(21))
+            .map_err(|_| Error::InvalidInput("experimental LZ Zstd window"))?;
+        Ok(Self { encoder })
+    }
+
+    pub(super) fn compress(&mut self, out: &mut Vec<u8>, data: &[u8]) -> Result<(), Error> {
+        let frame = self.encoder.compress(data).map_err(|_| Error::TooLarge)?;
+        frame_size(&frame, data.len(), data.len())?;
+        out.extend_from_slice(&frame);
+        Ok(())
+    }
+
+    pub(super) fn compressed_len(&mut self, data: &[u8]) -> Result<usize, Error> {
+        let frame = self.encoder.compress(data).map_err(|_| Error::TooLarge)?;
+        frame_size(&frame, data.len(), data.len())?;
+        Ok(frame.len())
+    }
+}
+
+#[cfg(feature = "lab-zstd")]
 pub(super) fn compress_raw(out: &mut Vec<u8>, data: &[u8], level: i32) -> Result<(), Error> {
-    let mut encoder = zstd::bulk::Compressor::new(level).map_err(|_| Error::TooLarge)?;
-    encoder
-        .set_parameter(zstd::zstd_safe::CParameter::WindowLog(21))
-        .map_err(|_| Error::InvalidInput("experimental LZ Zstd window"))?;
-    let frame = encoder.compress(data).map_err(|_| Error::TooLarge)?;
-    frame_size(&frame, data.len(), data.len())?;
-    out.extend_from_slice(&frame);
-    Ok(())
+    let mut comp = GroupCompressor::new(level)?;
+    comp.compress(out, data)
 }
 
 fn frame_size(frame: &[u8], lower: usize, upper: usize) -> Result<usize, Error> {
@@ -103,8 +126,9 @@ fn frame_size(frame: &[u8], lower: usize, upper: usize) -> Result<usize, Error> 
 }
 
 #[derive(Default)]
-pub(super) struct Scratch {
+pub(crate) struct Scratch {
     data: Vec<u8>,
+    row_ring: Vec<u8>,
     #[cfg(not(feature = "lab-zenzstd"))]
     decoder: Option<zstd::bulk::Decompressor<'static>>,
     #[cfg(feature = "lab-zenzstd")]
@@ -129,6 +153,44 @@ impl Scratch {
         expected: usize,
     ) -> Result<&mut [u8], Error> {
         self.decompress_bounded(frame, expected, expected)
+    }
+
+    pub(super) fn decompress_exact_with_ring(
+        &mut self,
+        frame: &[u8],
+        expected: usize,
+        ring_len: usize,
+    ) -> Result<(&mut [u8], &mut [u8]), Error> {
+        let size = frame_size(frame, expected, expected)?;
+        self.data
+            .try_reserve_exact(size.saturating_sub(self.data.len()))
+            .map_err(|_| Error::TooLarge)?;
+        self.data.resize(size, 0);
+        self.row_ring
+            .try_reserve_exact(ring_len.saturating_sub(self.row_ring.len()))
+            .map_err(|_| Error::TooLarge)?;
+        self.row_ring.resize(ring_len, 0);
+        #[cfg(not(feature = "lab-zenzstd"))]
+        let actual = {
+            if self.decoder.is_none() {
+                self.decoder = Some(zstd::bulk::Decompressor::new().map_err(|_| Error::TooLarge)?);
+            }
+            self.decoder
+                .as_mut()
+                .unwrap()
+                .decompress_to_buffer(frame, &mut self.data[..])
+                .map_err(|_| BAD_FRAME)?
+        };
+        #[cfg(feature = "lab-zenzstd")]
+        let actual = self
+            .decoder
+            .get_or_insert_with(zenzstd::decoding::FrameDecoder::new)
+            .decode_all(frame, &mut self.data[..])
+            .map_err(|_| BAD_FRAME)?;
+        if actual != size {
+            return Err(BAD_FRAME);
+        }
+        Ok((&mut self.data[..size], &mut self.row_ring[..ring_len]))
     }
 
     fn decompress_bounded(

@@ -147,7 +147,7 @@ impl LosslessLzProbe {
     pub fn freeze(image: ImageRef<'_>, rows: usize, options: LzOptions) -> Result<Self, Error> {
         let (width, height) = (image.info.width as usize, image.info.height as usize);
         let rows = rows.min(height);
-        execution_cost(width as u128, rows as u128, true)?;
+        execution_cost(width as u128, rows as u128, 3, true)?;
         if options.distance != LzDistance::TwoDimensional
             || image.info.channels != Channels::Rgb
             || image.info.sample != SampleType::U8

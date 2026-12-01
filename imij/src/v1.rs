@@ -49,6 +49,8 @@ pub(crate) const H_QUICK_BITS: u64 = 1 << 4;
 pub(crate) const H_QUICK_LZ_LAB: u64 = 1 << 5;
 #[cfg(feature = "lab")]
 pub(crate) const H_QUICK_LZ_ZSTD_LAB: u64 = 1 << 6;
+#[cfg(feature = "lab")]
+pub(crate) const H_HYBRID_ZSTD_LAB: u64 = 1 << 7;
 pub(crate) const H_RECORDS: u64 = 1 << 1;
 /// Lab builds only: the head names its standalone-seeds bank (a bank byte
 /// follows `present`). Conforming decoders find the bit undefined
@@ -523,6 +525,43 @@ fn encode_v4_frame_inner(
             Ok(if out.len() < alt.len() { out } else { alt })
         }
         None => Ok(out),
+    }
+}
+
+#[cfg(feature = "lab-zstd")]
+pub(crate) fn encode_v4_parts_for_hybrid(
+    pixels: &[u8],
+    stride: usize,
+    info: &ImageInfo,
+    cfg: &EncodeConfig,
+) -> Result<(Vec<u8>, Vec<Vec<u8>>), Error> {
+    crate::seeds::validate_id(cfg.seed_bank)?;
+    let seeds = crate::seeds::bank(cfg.seed_bank).map(|b| (b, cfg.seed_exact));
+    let (head, stripes, explicit) = encode_parts_ref_with_progress(
+        pixels,
+        stride,
+        info,
+        cfg,
+        None,
+        seeds,
+        true,
+        false,
+        &how_far::NoPulse,
+        None,
+        #[cfg(all(test, feature = "lab", feature = "std"))]
+        None,
+    )?;
+    match explicit {
+        Some((h, s)) => {
+            let len_a: usize = head.len() + stripes.iter().map(Vec::len).sum::<usize>();
+            let len_b: usize = h.len() + s.iter().map(Vec::len).sum::<usize>();
+            Ok(if len_b < len_a {
+                (h, s)
+            } else {
+                (head, stripes)
+            })
+        }
+        None => Ok((head, stripes)),
     }
 }
 
@@ -2614,6 +2653,8 @@ pub(crate) struct Parsed<'a> {
     pub quick_lz_lab: bool,
     #[cfg(feature = "lab")]
     pub quick_lz_zstd_lab: bool,
+    #[cfg(feature = "lab")]
+    pub hybrid_zstd_lab: bool,
     pub info: ImageInfo,
     pub layout: Layout,
     pub lw: usize,
@@ -2971,6 +3012,8 @@ impl Parsed<'_> {
             quick_lz_lab: self.quick_lz_lab,
             #[cfg(feature = "lab")]
             quick_lz_zstd_lab: self.quick_lz_zstd_lab,
+            #[cfg(feature = "lab")]
+            hybrid_zstd_lab: self.hybrid_zstd_lab,
             info: self.info,
             layout: self.layout,
             lw: self.lw,
@@ -3236,7 +3279,7 @@ macro_rules! parse_head_body {
             | H_QUICK_BITS
             | if cfg!(feature = "lab") { H_LAB_BANK } else { 0 };
         #[cfg(feature = "lab")]
-        let known = known | H_QUICK_LZ_LAB | H_QUICK_LZ_ZSTD_LAB;
+        let known = known | H_QUICK_LZ_LAB | H_QUICK_LZ_ZSTD_LAB | H_HYBRID_ZSTD_LAB;
         if present & !known != 0 {
             return Err(Error::Unsupported("unknown lossless head field"));
         }
@@ -3247,6 +3290,8 @@ macro_rules! parse_head_body {
         #[cfg(feature = "lab")]
         let quick_lz_zstd_lab = present & H_QUICK_LZ_ZSTD_LAB != 0;
         #[cfg(feature = "lab")]
+        let hybrid_zstd_lab = present & H_HYBRID_ZSTD_LAB != 0;
+        #[cfg(feature = "lab")]
         if quick_lz_zstd_lab {
             if !cfg!(any(feature = "lab-zstd", feature = "lab-zenzstd")) {
                 return Err(Error::Unsupported("experimental LZ Zstd groups"));
@@ -3256,10 +3301,39 @@ macro_rules! parse_head_body {
             }
         }
         #[cfg(feature = "lab")]
-        if quick_lz_lab && (!quick || quick_bits || nested
-            || info.sample != SampleType::U8 || info.channels != crate::Channels::Rgb)
-        {
-            return Err(Error::Corrupt("experimental LZ requires independent RGB8 quick groups"));
+        if hybrid_zstd_lab {
+            if !cfg!(any(feature = "lab-zstd", feature = "lab-zenzstd")) {
+                return Err(Error::Unsupported("experimental hybrid Zstd groups"));
+            }
+            let fmt_ok = matches!(
+                info.channels,
+                crate::Channels::Gray | crate::Channels::Rgb | crate::Channels::Rgba
+            ) && matches!(
+                info.sample,
+                SampleType::U8 | SampleType::U16 | SampleType::F16
+            );
+            if quick || quick_lz_lab || quick_lz_zstd_lab || nested || !fmt_ok {
+                return Err(Error::Corrupt(
+                    "hybrid Zstd requires independent standard lossless Gray/RGB/RGBA U8/U16/F16",
+                ));
+            }
+        }
+        #[cfg(feature = "lab")]
+        if quick_lz_lab {
+            let fmt_ok = if quick_lz_zstd_lab {
+                matches!(
+                    info.channels,
+                    crate::Channels::Gray | crate::Channels::Rgb | crate::Channels::Rgba
+                ) && matches!(
+                    info.sample,
+                    SampleType::U8 | SampleType::U16 | SampleType::F16
+                )
+            } else {
+                info.sample == SampleType::U8 && info.channels == crate::Channels::Rgb
+            };
+            if !quick || quick_bits || nested || !fmt_ok {
+                return Err(Error::Corrupt("experimental LZ requires independent quick groups"));
+            }
         }
         if quick_bits && !quick {
             return Err(Error::Corrupt("quick bit smarts without quick pixels"));
@@ -3662,6 +3736,8 @@ macro_rules! parse_head_body {
             quick_lz_lab,
             #[cfg(feature = "lab")]
             quick_lz_zstd_lab,
+            #[cfg(feature = "lab")]
+            hybrid_zstd_lab,
             info,
             layout,
             lw,
@@ -5491,17 +5567,16 @@ pub(crate) struct NumericShape {
     pub(crate) inter: bool,
     #[cfg(feature = "lab")]
     pub(crate) lz_lab: bool,
+    #[cfg(feature = "lab")]
+    pub(crate) hybrid_zstd: bool,
 }
 
-/// Reused for the decoder's lifetime, so its inline size does not matter;
-/// boxing would add an allocation and an indirection to every unit. The lint
-/// fires only when the `U32` variant is compiled out.
 #[derive(Default)]
 #[allow(
     clippy::large_enum_variant,
     reason = "long-lived reusable scratch; keep the stripe core inline"
 )]
-pub(crate) enum NumericCore {
+enum NumericCoreKind {
     #[default]
     Empty,
     U16(StripeCore<u16>),
@@ -5511,35 +5586,49 @@ pub(crate) enum NumericCore {
     U32(StripeCore<u32>),
 }
 
+/// Reused for the decoder's lifetime, so its inline size does not matter;
+/// boxing would add an allocation and an indirection to every unit.
+#[derive(Default)]
+pub(crate) struct NumericCore {
+    inner: NumericCoreKind,
+    #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
+    hybrid_zstd: crate::quick::lz::FilterScratch,
+}
+
 impl NumericCore {
     #[cfg(feature = "lab")]
     pub(crate) fn lz_scratch(&mut self) -> &mut crate::quick::lz::Scratch {
-        if !matches!(self, Self::LzLab(_)) {
-            *self = Self::LzLab(Default::default());
+        if !matches!(self.inner, NumericCoreKind::LzLab(_)) {
+            self.inner = NumericCoreKind::LzLab(Default::default());
         }
-        match self {
-            Self::LzLab(scratch) => scratch,
+        match &mut self.inner {
+            NumericCoreKind::LzLab(scratch) => scratch,
             _ => unreachable!(),
         }
     }
 
+    #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
+    pub(crate) fn hybrid_zstd_scratch(&mut self) -> &mut crate::quick::lz::FilterScratch {
+        &mut self.hybrid_zstd
+    }
+
     fn core16(&mut self) -> &mut StripeCore<u16> {
-        if !matches!(self, Self::U16(_)) {
-            *self = Self::U16(StripeCore::empty());
+        if !matches!(self.inner, NumericCoreKind::U16(_)) {
+            self.inner = NumericCoreKind::U16(StripeCore::empty());
         }
-        match self {
-            Self::U16(c) => c,
+        match &mut self.inner {
+            NumericCoreKind::U16(c) => c,
             _ => unreachable!(),
         }
     }
 
     #[cfg(any(feature = "extended", feature = "encode"))]
     fn core32(&mut self) -> &mut StripeCore<u32> {
-        if !matches!(self, Self::U32(_)) {
-            *self = Self::U32(StripeCore::empty());
+        if !matches!(self.inner, NumericCoreKind::U32(_)) {
+            self.inner = NumericCoreKind::U32(StripeCore::empty());
         }
-        match self {
-            Self::U32(c) => c,
+        match &mut self.inner {
+            NumericCoreKind::U32(c) => c,
             _ => unreachable!(),
         }
     }

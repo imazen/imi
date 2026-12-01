@@ -200,7 +200,12 @@ impl NumericModel {
         let row = width * p.bpp() as u128;
         #[cfg(feature = "lab")]
         if p.quick_lz_lab {
-            return crate::quick::lz::execution_cost(width, rows, p.quick_lz_zstd_lab);
+            return crate::quick::lz::execution_cost(
+                width,
+                rows,
+                p.bpp() as u128,
+                p.quick_lz_zstd_lab,
+            );
         }
         if p.quick {
             let work = width * rows * (1 + p.bpp() as u128)
@@ -245,7 +250,18 @@ impl NumericModel {
         if p.bilevel.is_some() {
             state += (physical + 3 * 16) * 12 + 2 * bpp;
         }
-        Ok((state + row, physical * rows * (slots + 1) + rows))
+        #[cfg_attr(not(feature = "lab"), allow(unused_mut))]
+        let mut total_bytes = state + row;
+        #[cfg_attr(not(feature = "lab"), allow(unused_mut))]
+        let mut total_work = physical * rows * (slots + 1) + rows;
+        #[cfg(feature = "lab")]
+        if p.hybrid_zstd_lab && width.saturating_mul(rows) <= crate::quick::lz::FILTER_LIMIT as u128
+        {
+            let (z_bytes, z_work) = crate::quick::lz::filter_execution_cost(width, rows, bpp)?;
+            total_bytes = total_bytes.checked_add(z_bytes).ok_or(Error::TooLarge)?;
+            total_work = total_work.max(z_work);
+        }
+        Ok((total_bytes, total_work))
     }
 
     /// Geometry-derived group count; no allocation depends on this count.
@@ -442,6 +458,16 @@ impl NumericModel {
                 false
             }
         };
+        let hybrid_zstd = {
+            #[cfg(feature = "lab")]
+            {
+                p.hybrid_zstd_lab
+            }
+            #[cfg(not(feature = "lab"))]
+            {
+                false
+            }
+        };
         if p.quick && !lz_lab {
             *numeric_scratch = Default::default();
             let _working = session.v4_working(scratch)?;
@@ -466,8 +492,10 @@ impl NumericModel {
             inter,
             #[cfg(feature = "lab")]
             lz_lab,
+            #[cfg(feature = "lab")]
+            hybrid_zstd,
         };
-        if lz_lab && inter {
+        if (lz_lab || hybrid_zstd) && inter {
             return Err(Error::Unsupported("experimental LZ reference groups"));
         }
         let core = numeric_scratch.prepare(shape, scratch, session)?;
@@ -476,6 +504,8 @@ impl NumericModel {
             session.adapter_work(work - 2 * rows as u128)?;
             return crate::quick::lz::decode(
                 (width, rows),
+                p.info.channels,
+                p.info.sample,
                 entropy,
                 output,
                 stride,
@@ -483,6 +513,40 @@ impl NumericModel {
                 core.lz_scratch(),
                 || session.adapter_work(1),
             );
+        }
+        #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
+        if hybrid_zstd {
+            match entropy.first() {
+                Some(&crate::quick::lz::FILTER_MODE) => {
+                    session.adapter_work(work - rows as u128)?;
+                    return crate::quick::lz::decode_filter_group(
+                        (width, rows),
+                        p.info.channels,
+                        p.info.sample,
+                        entropy,
+                        output,
+                        stride,
+                        core.hybrid_zstd_scratch(),
+                        || session.adapter_work(1),
+                    );
+                }
+                Some(&0) => {
+                    session.adapter_work(work - rows as u128)?;
+                    return crate::v1::rectangle_into_strided_with_scratch(
+                        p,
+                        &self.output_map,
+                        group,
+                        rows,
+                        &entropy[1..],
+                        output,
+                        stride,
+                        inter,
+                        &|| session.adapter_work(1),
+                        core,
+                    );
+                }
+                _ => return Err(Error::Corrupt("hybrid V4 lossless group tag")),
+            }
         }
         session.adapter_work(work - rows as u128)?;
         crate::v1::rectangle_into_strided_with_scratch(

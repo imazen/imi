@@ -1274,4 +1274,6 @@ pub use crate::quick::lz::ZstdFilter;
 pub use crate::quick::lz::{LosslessLzProbe, LosslessLzProbeArm, LosslessLzProbeScratch};
 pub use crate::quick::lz::{LzDistance, LzOptions, encode_lossless_lz};
 #[cfg(feature = "lab-zstd")]
-pub use crate::quick::lz::{encode_lossless_lz_zstd, encode_lossless_zstd_filter};
+pub use crate::quick::lz::{
+    encode_lossless_hybrid_zstd, encode_lossless_lz_zstd, encode_lossless_zstd_filter,
+};

@@ -1,23 +1,27 @@
-//! Direct reversible RGB8 filters over single-segment Zstd group frames.
+//! Direct reversible lossless filters over single-segment Zstd group frames.
 //!
-//! Shares the private V4 LZ-Zstd lab head bit with `MODE = 3` (`lz.rs`), using
-//! group mode byte `FILTER_MODE = 4` so existing `MODE = 3` files stay byte-for-byte
-//! unchanged while direct-Zstd filters avoid per-pixel match replay and history
-//! buffers.
+//! Uses group mode byte `FILTER_MODE = 4` so existing `MODE = 3` (`lz.rs`) files
+//! remain byte-for-byte unchanged while direct-Zstd filters avoid per-pixel LZ
+//! match replay and history buffers. Supports RGB8, Gray8, RGBA8, and U16/F16
+//! with fused 1-row L1 ring-buffer multi-ISA SIMD reconstruction.
 
 #[cfg(feature = "lab-zstd")]
 use alloc::vec;
 #[cfg(feature = "lab-zstd")]
 use alloc::vec::Vec;
 
-use archmage::prelude::*;
-
+use super::filter_simd::{
+    self, PAL_NONE, PAL_SUB, PAL_UP, PAL_XOR_UP, ROW_GRAD, ROW_NONE, ROW_SUB, ROW_UP,
+    unpack_cross_coeffs,
+};
+#[cfg(feature = "lab-zstd")]
+use super::filter_simd::{pack_cross_coeffs, shift_add_g, shift_add_r};
 use super::zstd_group;
-use crate::recon::RGB8_SHUF;
-use crate::{ByteReader, Error};
+use crate::{ByteReader, Channels, Error, SampleType};
 
-pub(super) const FILTER_MODE: u8 = 4;
+pub(crate) const FILTER_MODE: u8 = 4;
 
+// Original RGB8 filter kinds (0..=7, wire-compatible).
 const KIND_RAW_PLANES: u8 = 0;
 const KIND_PALETTE_BYTE: u8 = 1;
 const KIND_PALETTE_PACKED: u8 = 2;
@@ -27,9 +31,28 @@ const KIND_SG_PLANES: u8 = 5;
 const KIND_SG_UP_PLANES: u8 = 6;
 const KIND_SG_SUB_PLANES: u8 = 7;
 
+// V2 cutting-edge RGB8 filter kinds (8..=13).
+const KIND_SG_GRAD_PLANES: u8 = 8;
+const KIND_SG_ROWMIX_PLANES: u8 = 9;
+const KIND_CROSS_ROWMIX_PLANES: u8 = 10;
+const KIND_PACKED_ROWMIX: u8 = 11;
+const KIND_ROW_INTERLEAVED_ROWMIX: u8 = 12;
+const KIND_PALETTE_ROW_MIX: u8 = 13;
+
+// Extended pixel-format filter kinds (14..=17).
+const KIND_GRAY8_ROWMIX: u8 = 14;
+const KIND_GRAY8_RAW: u8 = 15;
+const KIND_RGBA8_FILTER: u8 = 16;
+const KIND_WIDE16_SPLIT: u8 = 17;
+
+const RGBA_SUB_OPAQUE_RGB: u8 = 0;
+const RGBA_SUB_PALETTE: u8 = 1;
+const RGBA_SUB_4PLANE_ROWMIX: u8 = 2;
+const RGBA_SUB_PACKED_ROWMIX: u8 = 3;
+
 const BAD_FILTER: Error = Error::Corrupt("experimental LZ Zstd filter group");
 
-/// Reversible direct-Zstd preprocessing strategy for V4 RGB8 lab groups.
+/// Reversible direct-Zstd preprocessing strategy for V4 lab groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ZstdFilter {
     /// Unfiltered planar `[R][G][B]` -> Zstd (control).
@@ -43,6 +66,9 @@ pub enum ZstdFilter {
     /// Exact per-group palette (<=256 colors) with 1-byte indices and per-row
     /// `{None, XOR-Up}` -> Zstd; falls back to `RawPlanes` when >256 colors.
     PaletteRowXor,
+    /// Luminance-sorted palette (<=256 colors) with 1-byte indices and per-row
+    /// `{None, XOR-Up, Sub, Up}` -> Zstd; falls back to `RawPlanes` when >256 colors.
+    PaletteSortedRowMix,
     /// Per-row `{None, Up}` vertical difference on `[R][G][B]` planes -> Zstd.
     UpPlanes,
     /// Unconditional row-wise `Up` vertical difference on `[R][G][B]` planes -> Zstd.
@@ -53,11 +79,25 @@ pub enum ZstdFilter {
     SubtractGreenUpPlanes,
     /// Modular Subtract-Green + horizontal left-delta (`Sub`, Zpng-style) -> Zstd.
     SubtractGreenSubPlanes,
-    /// Per-group smallest among all zero-horizontal-dependency filters
-    /// (`RawPlanes`, `Palette*`, `UpPlanes`, `SubtractGreenPlanes`, `SubtractGreenUpPlanes`).
+    /// Modular Subtract-Green + separable 2D `Grad` (`W + N - NW` mod 256) -> Zstd.
+    SubtractGreenGradPlanes,
+    /// Modular Subtract-Green + per-row `{None, Sub, Up, Grad}` -> Zstd.
+    SubtractGreenRowMixPlanes,
+    /// Group-fitted Q2 shift-add cross-color + per-row `{None, Sub, Up, Grad}` -> Zstd.
+    CrossColorRowMixPlanes,
+    /// Packed interleaved RGB + optional SG + per-row `{None, Sub3, Up, Grad3}` -> Zstd.
+    PackedRowMix,
+    /// Row-interleaved `[p0_row][p1_row][p2_row]` + optional SG + per-row `{None, Sub, Up, Grad}` -> Zstd.
+    RowInterleavedRowMix,
+    /// V1 per-group smallest among all zero-horizontal-dependency filters.
     AutoNoSub,
-    /// Per-group smallest among all filters including `SubtractGreenSubPlanes`.
+    /// V1 per-group smallest among all V1 filters including `SubtractGreenSubPlanes`.
     AutoAll,
+    /// V2 brute-force per-group smallest across all V1 + V2 filters at target level.
+    AutoV2All,
+    /// V2 fast 2-stage selector: screens candidates at Zstd L1 with a reused CCtx,
+    /// then compresses only the winning candidate at target level.
+    AutoV2Fast,
 }
 
 #[inline]
@@ -86,6 +126,49 @@ fn validate_row_mask(mask: &[u8], height: usize) -> Result<(), Error> {
 }
 
 #[inline]
+fn row_modes2_bytes(height: usize) -> usize {
+    height.div_ceil(4)
+}
+
+#[inline]
+fn row_mode2(modes: &[u8], y: usize) -> u8 {
+    (modes[y >> 2] >> ((y & 3) * 2)) & 3
+}
+
+#[cfg(feature = "lab-zstd")]
+#[inline]
+fn set_row_mode2(modes: &mut [u8], y: usize, mode: u8) {
+    modes[y >> 2] |= (mode & 3) << ((y & 3) * 2);
+}
+
+#[inline]
+fn validate_row_modes2(modes: &[u8], height: usize, palette_mode: bool) -> Result<(), Error> {
+    if modes.is_empty() {
+        return Err(BAD_FILTER);
+    }
+    let m0 = row_mode2(modes, 0);
+    if palette_mode {
+        // Row 0 cannot use vertical modes (PAL_XOR_UP = 1 or PAL_UP = 3).
+        if m0 == PAL_XOR_UP || m0 == PAL_UP {
+            return Err(BAD_FILTER);
+        }
+    } else {
+        // Row 0 cannot use vertical modes (ROW_UP = 2 or ROW_GRAD = 3).
+        if m0 == ROW_UP || m0 == ROW_GRAD {
+            return Err(BAD_FILTER);
+        }
+    }
+    let rem = height & 3;
+    if rem != 0 {
+        let unused = !((1u8 << (rem * 2)) - 1);
+        if (modes[modes.len() - 1] & unused) != 0 {
+            return Err(BAD_FILTER);
+        }
+    }
+    Ok(())
+}
+
+#[inline]
 fn packed_bpp(palette_len: usize) -> usize {
     match palette_len {
         1 => 0,
@@ -107,12 +190,92 @@ fn packed_row_bytes(width: usize, bpp: usize) -> usize {
     }
 }
 
-// ---- Encoder ----------------------------------------------------------------
+// =============================================================================
+// Encoder
+// =============================================================================
+
+#[cfg(feature = "lab-zstd")]
+struct Candidate {
+    header: Vec<u8>,
+    body: Vec<u8>,
+}
+
+#[cfg(feature = "lab-zstd")]
+impl Candidate {
+    fn emit_with(&self, comp: &mut zstd_group::GroupCompressor) -> Result<Vec<u8>, Error> {
+        if self.body.is_empty() {
+            return Ok(self.header.clone());
+        }
+        let mut out = Vec::with_capacity(self.header.len() + self.body.len() / 2 + 64);
+        out.extend_from_slice(&self.header);
+        comp.compress(&mut out, &self.body)?;
+        Ok(out)
+    }
+
+    fn emit(&self, level: i32) -> Result<Vec<u8>, Error> {
+        if self.body.is_empty() {
+            return Ok(self.header.clone());
+        }
+        let mut comp = zstd_group::GroupCompressor::new(level)?;
+        self.emit_with(&mut comp)
+    }
+}
+
+#[cfg(feature = "lab-zstd")]
+fn select_best_candidate(
+    candidates: &[Candidate],
+    level: i32,
+    two_stage: bool,
+) -> Result<Vec<u8>, Error> {
+    debug_assert!(!candidates.is_empty());
+    // Instant shortcut: solid 0-byte payload (e.g. 1-color palette) always wins.
+    if let Some(solid) = candidates.iter().find(|c| c.body.is_empty()) {
+        return Ok(solid.header.clone());
+    }
+    if candidates.len() == 1 {
+        return candidates[0].emit(level);
+    }
+    if two_stage {
+        let screen_level = level.min(1);
+        let mut fast = zstd_group::GroupCompressor::new(screen_level)?;
+        let mut best_idx = 0usize;
+        let mut best_len = usize::MAX;
+        let mut best_packet: Option<Vec<u8>> = None;
+        for (idx, cand) in candidates.iter().enumerate() {
+            if level <= 1 {
+                let pkt = cand.emit_with(&mut fast)?;
+                if pkt.len() < best_len {
+                    best_len = pkt.len();
+                    best_idx = idx;
+                    best_packet = Some(pkt);
+                }
+            } else {
+                let total = cand.header.len() + fast.compressed_len(&cand.body)?;
+                if total < best_len {
+                    best_len = total;
+                    best_idx = idx;
+                }
+            }
+        }
+        if let Some(pkt) = best_packet {
+            return Ok(pkt);
+        }
+        candidates[best_idx].emit(level)
+    } else {
+        let mut comp = zstd_group::GroupCompressor::new(level)?;
+        let mut best = candidates[0].emit_with(&mut comp)?;
+        for cand in &candidates[1..] {
+            let pkt = cand.emit_with(&mut comp)?;
+            if pkt.len() < best.len() {
+                best = pkt;
+            }
+        }
+        Ok(best)
+    }
+}
 
 #[cfg(feature = "lab-zstd")]
 fn make_palette_first_seen(pixels: &[u32]) -> Option<(Vec<[u8; 3]>, Vec<u8>)> {
-    // Open-addressed 512-slot table on packed RGB24 (top byte is always 0,
-    // so u32::MAX is a disjoint empty sentinel).
     let mut keys = [u32::MAX; 512];
     let mut vals = [0u8; 512];
     let mut palette = Vec::new();
@@ -145,6 +308,69 @@ fn make_palette_first_seen(pixels: &[u32]) -> Option<(Vec<[u8; 3]>, Vec<u8>)> {
 }
 
 #[cfg(feature = "lab-zstd")]
+fn sort_palette_luminance(palette: &[[u8; 3]], indices: &[u8]) -> (Vec<[u8; 3]>, Vec<u8>) {
+    let n = palette.len();
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_unstable_by_key(|&i| {
+        let [r, g, b] = palette[i];
+        let luma = 77u32 * u32::from(r) + 150 * u32::from(g) + 29 * u32::from(b);
+        (luma, g, r, b)
+    });
+    let mut sorted = Vec::with_capacity(n);
+    let mut remap = [0u8; 256];
+    for (new_idx, &old_idx) in order.iter().enumerate() {
+        sorted.push(palette[old_idx]);
+        remap[old_idx] = new_idx as u8;
+    }
+    let remapped = indices.iter().map(|&idx| remap[idx as usize]).collect();
+    (sorted, remapped)
+}
+
+#[cfg(feature = "lab-zstd")]
+fn make_rgba_palette(
+    rows_bytes: &[u8],
+    width: usize,
+    height: usize,
+    stride: usize,
+) -> Option<(Vec<[u8; 4]>, Vec<u8>)> {
+    // Open-addressed 512-slot table storing `(key, idx)` with a `used` bitset
+    // (since all 2^32 RGBA values including u32::MAX are valid).
+    let mut keys = [0u32; 512];
+    let mut used = [false; 512];
+    let mut vals = [0u8; 512];
+    let mut palette = Vec::new();
+    let mut indices = Vec::new();
+    indices.try_reserve_exact(width * height).ok()?;
+    for y in 0..height {
+        let row = &rows_bytes[y * stride..][..width * 4];
+        for &px in row.as_chunks::<4>().0 {
+            let p = u32::from_le_bytes(px);
+            let mut slot = ((p.wrapping_mul(0x9e37_79b1)) >> 23) as usize & 511;
+            loop {
+                if !used[slot] {
+                    if palette.len() >= 256 {
+                        return None;
+                    }
+                    let idx = palette.len() as u8;
+                    used[slot] = true;
+                    keys[slot] = p;
+                    vals[slot] = idx;
+                    palette.push(px);
+                    indices.push(idx);
+                    break;
+                }
+                if keys[slot] == p {
+                    indices.push(vals[slot]);
+                    break;
+                }
+                slot = (slot + 1) & 511;
+            }
+        }
+    }
+    Some((palette, indices))
+}
+
+#[cfg(feature = "lab-zstd")]
 #[inline]
 fn horizontal_roughness(row: &[u8]) -> u64 {
     let Some((&first, rest)) = row.split_first() else {
@@ -160,6 +386,28 @@ fn horizontal_roughness(row: &[u8]) -> u64 {
         }
     }
     score
+}
+
+/// Fast per-row residual energy proxy for `{None, Sub, Up, Grad}` row-mode selection.
+///
+/// Combines signed magnitude (`|x|`) with a transition bonus so flat runs
+/// (which Zstd collapses into RLE / long matches) beat noisy small residuals.
+#[cfg(feature = "lab-zstd")]
+#[inline]
+fn residual_cost(row: &[u8]) -> u64 {
+    let Some((&first, rest)) = row.split_first() else {
+        return 0;
+    };
+    let mut prev = first;
+    let mut cost = u64::from(first.cast_signed().unsigned_abs());
+    for &b in rest {
+        cost += u64::from(b.cast_signed().unsigned_abs());
+        if b != prev {
+            cost += 3;
+            prev = b;
+        }
+    }
+    cost
 }
 
 #[cfg(feature = "lab-zstd")]
@@ -210,24 +458,97 @@ fn split_sg_planes(pixels: &[u32]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 }
 
 #[cfg(feature = "lab-zstd")]
-fn encode_three_planes_raw(
-    kind: u8,
-    p0: &[u8],
-    p1: &[u8],
-    p2: &[u8],
-    level: i32,
-) -> Result<Vec<u8>, Error> {
-    let mut raw = Vec::with_capacity(p0.len() * 3);
-    raw.extend_from_slice(p0);
-    raw.extend_from_slice(p1);
-    raw.extend_from_slice(p2);
-    let mut out = vec![FILTER_MODE, kind];
-    zstd_group::compress_raw(&mut out, &raw, level)?;
-    Ok(out)
+fn split_cross_planes(pixels: &[u32], c_rg: u8, c_bg: u8, c_br: u8) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let n = pixels.len();
+    let mut g = Vec::with_capacity(n);
+    let mut dr = Vec::with_capacity(n);
+    let mut db = Vec::with_capacity(n);
+    for &p in pixels {
+        let [rv, gv, bv, _] = p.to_le_bytes();
+        g.push(gv);
+        dr.push(rv.wrapping_sub(shift_add_g(gv, c_rg)));
+        db.push(
+            bv.wrapping_sub(shift_add_g(gv, c_bg))
+                .wrapping_sub(shift_add_r(rv, c_br)),
+        );
+    }
+    (g, dr, db)
+}
+
+/// Fit reversible Q2 cross-color slopes `(c_rg, c_bg, c_br)` by minimizing
+/// horizontal left-delta energy on a fast subsample of the group.
+#[cfg(feature = "lab-zstd")]
+fn fit_cross_coeffs(pixels: &[u32], width: usize) -> (u8, u8, u8) {
+    let n = pixels.len();
+    if n < 64 {
+        return (4, 4, 0);
+    }
+    let step = (n / 2048).max(1);
+    let mut best_rg = 4u8;
+    let mut best_rg_cost = u64::MAX;
+    for c_rg in 0u8..8 {
+        let mut cost = 0u64;
+        let mut i = 1;
+        while i < n {
+            if i % width != 0 {
+                let [r, g, _, _] = pixels[i].to_le_bytes();
+                let [pr, pg, _, _] = pixels[i - 1].to_le_bytes();
+                let d0 = r.wrapping_sub(shift_add_g(g, c_rg));
+                let d1 = pr.wrapping_sub(shift_add_g(pg, c_rg));
+                cost += u64::from(d0.wrapping_sub(d1).cast_signed().unsigned_abs());
+            }
+            i += step;
+        }
+        if cost < best_rg_cost {
+            best_rg_cost = cost;
+            best_rg = c_rg;
+        }
+    }
+    let mut best_bg = 4u8;
+    let mut best_br = 0u8;
+    let mut best_b_cost = u64::MAX;
+    for c_bg in 0u8..8 {
+        for c_br in 0u8..4 {
+            let mut cost = 0u64;
+            let mut i = 1;
+            while i < n {
+                if i % width != 0 {
+                    let [r, g, b, _] = pixels[i].to_le_bytes();
+                    let [pr, pg, pb, _] = pixels[i - 1].to_le_bytes();
+                    let d0 = b
+                        .wrapping_sub(shift_add_g(g, c_bg))
+                        .wrapping_sub(shift_add_r(r, c_br));
+                    let d1 = pb
+                        .wrapping_sub(shift_add_g(pg, c_bg))
+                        .wrapping_sub(shift_add_r(pr, c_br));
+                    cost += u64::from(d0.wrapping_sub(d1).cast_signed().unsigned_abs());
+                }
+                i += step;
+            }
+            if cost < best_b_cost {
+                best_b_cost = cost;
+                best_bg = c_bg;
+                best_br = c_br;
+            }
+        }
+    }
+    (best_rg, best_bg, best_br)
 }
 
 #[cfg(feature = "lab-zstd")]
-fn encode_three_planes_up(
+fn build_three_planes_raw(kind: u8, p0: &[u8], p1: &[u8], p2: &[u8]) -> Candidate {
+    let mut body = Vec::with_capacity(p0.len() * 3);
+    body.extend_from_slice(p0);
+    body.extend_from_slice(p1);
+    body.extend_from_slice(p2);
+    Candidate {
+        header: vec![FILTER_MODE, kind],
+        body,
+    }
+}
+
+#[cfg(feature = "lab-zstd")]
+fn build_three_planes_up(
     kind: u8,
     p0: &[u8],
     p1: &[u8],
@@ -235,16 +556,14 @@ fn encode_three_planes_up(
     width: usize,
     height: usize,
     force_all_up: bool,
-    level: i32,
-) -> Result<Vec<u8>, Error> {
+) -> Candidate {
     let mask_len = row_mask_bytes(height);
     let n = width * height;
-    let mut raw = vec![0u8; mask_len + n * 3];
-    let (mask, planes) = raw.split_at_mut(mask_len);
+    let mut body = vec![0u8; mask_len + n * 3];
+    let (mask, planes) = body.split_at_mut(mask_len);
     let (o0, rest) = planes.split_at_mut(n);
     let (o1, o2) = rest.split_at_mut(n);
 
-    // Row 0 is always None.
     o0[..width].copy_from_slice(&p0[..width]);
     o1[..width].copy_from_slice(&p1[..width]);
     o2[..width].copy_from_slice(&p2[..width]);
@@ -289,24 +608,24 @@ fn encode_three_planes_up(
         }
     }
 
-    let mut out = vec![FILTER_MODE, kind];
-    zstd_group::compress_raw(&mut out, &raw, level)?;
-    Ok(out)
+    Candidate {
+        header: vec![FILTER_MODE, kind],
+        body,
+    }
 }
 
 #[cfg(feature = "lab-zstd")]
-fn encode_three_planes_sub(
+fn build_three_planes_sub(
     kind: u8,
     p0: &[u8],
     p1: &[u8],
     p2: &[u8],
     width: usize,
     height: usize,
-    level: i32,
-) -> Result<Vec<u8>, Error> {
+) -> Candidate {
     let n = width * height;
-    let mut raw = vec![0u8; n * 3];
-    let (o0, rest) = raw.split_at_mut(n);
+    let mut body = vec![0u8; n * 3];
+    let (o0, rest) = body.split_at_mut(n);
     let (o1, o2) = rest.split_at_mut(n);
     for (src, dst) in [(p0, o0), (p1, o1), (p2, o2)] {
         for (sr, dr) in src.chunks_exact(width).zip(dst.chunks_exact_mut(width)) {
@@ -317,46 +636,284 @@ fn encode_three_planes_sub(
             }
         }
     }
-    let mut out = vec![FILTER_MODE, kind];
-    zstd_group::compress_raw(&mut out, &raw, level)?;
-    Ok(out)
+    Candidate {
+        header: vec![FILTER_MODE, kind],
+        body,
+    }
 }
 
 #[cfg(feature = "lab-zstd")]
-fn write_palette_header(out: &mut Vec<u8>, kind: u8, palette: &[[u8; 3]]) {
+fn build_three_planes_grad(
+    kind: u8,
+    p0: &[u8],
+    p1: &[u8],
+    p2: &[u8],
+    width: usize,
+    height: usize,
+) -> Candidate {
+    let n = width * height;
+    let mut body = vec![0u8; n * 3];
+    let (o0, rest) = body.split_at_mut(n);
+    let (o1, o2) = rest.split_at_mut(n);
+    for (src, dst) in [(p0, o0), (p1, o1), (p2, o2)] {
+        // Row 0: Sub
+        let mut prev = 0u8;
+        for x in 0..width {
+            let s = src[x];
+            dst[x] = s.wrapping_sub(prev);
+            prev = s;
+        }
+        // Rows 1..H: Grad = Sub(Up(x)) = cur[x] - prev[x] - (cur[x-1] - prev[x-1])
+        for y in 1..height {
+            let cur = y * width;
+            let up = cur - width;
+            let mut prev_up = 0u8;
+            for x in 0..width {
+                let u = src[cur + x].wrapping_sub(src[up + x]);
+                dst[cur + x] = u.wrapping_sub(prev_up);
+                prev_up = u;
+            }
+        }
+    }
+    Candidate {
+        header: vec![FILTER_MODE, kind],
+        body,
+    }
+}
+
+#[cfg(feature = "lab-zstd")]
+fn filter_row_plane(mode: u8, cur: &[u8], prev: Option<&[u8]>, dst: &mut [u8]) {
+    match mode {
+        ROW_NONE => dst.copy_from_slice(cur),
+        ROW_SUB => {
+            let mut p = 0u8;
+            for (&s, d) in cur.iter().zip(dst.iter_mut()) {
+                *d = s.wrapping_sub(p);
+                p = s;
+            }
+        }
+        ROW_UP => {
+            let prev = prev.unwrap();
+            for ((&s, &pr), d) in cur.iter().zip(prev).zip(dst.iter_mut()) {
+                *d = s.wrapping_sub(pr);
+            }
+        }
+        _ => {
+            let prev = prev.unwrap();
+            let mut prev_u = 0u8;
+            for ((&s, &pr), d) in cur.iter().zip(prev).zip(dst.iter_mut()) {
+                let u = s.wrapping_sub(pr);
+                *d = u.wrapping_sub(prev_u);
+                prev_u = u;
+            }
+        }
+    }
+}
+
+#[cfg(feature = "lab-zstd")]
+#[allow(clippy::too_many_arguments)]
+fn build_three_planes_rowmix(
+    header: Vec<u8>,
+    p0: &[u8],
+    p1: &[u8],
+    p2: &[u8],
+    width: usize,
+    height: usize,
+    row_interleaved: bool,
+) -> Candidate {
+    let modes_len = row_modes2_bytes(height);
+    let n = width * height;
+    let mut body = vec![0u8; modes_len + n * 3];
+    let (modes, payload) = body.split_at_mut(modes_len);
+
+    let mut sub0 = vec![0u8; width];
+    let mut sub1 = vec![0u8; width];
+    let mut sub2 = vec![0u8; width];
+    let mut up0 = vec![0u8; width];
+    let mut up1 = vec![0u8; width];
+    let mut up2 = vec![0u8; width];
+    let mut grd0 = vec![0u8; width];
+    let mut grd1 = vec![0u8; width];
+    let mut grd2 = vec![0u8; width];
+
+    for y in 0..height {
+        let cur = y * width;
+        let r0 = &p0[cur..cur + width];
+        let r1 = &p1[cur..cur + width];
+        let r2 = &p2[cur..cur + width];
+        filter_row_plane(ROW_SUB, r0, None, &mut sub0);
+        filter_row_plane(ROW_SUB, r1, None, &mut sub1);
+        filter_row_plane(ROW_SUB, r2, None, &mut sub2);
+
+        let c_none = residual_cost(r0) + residual_cost(r1) + residual_cost(r2);
+        let c_sub = residual_cost(&sub0) + residual_cost(&sub1) + residual_cost(&sub2);
+        let mut best_mode = if c_sub < c_none { ROW_SUB } else { ROW_NONE };
+        let mut best_cost = c_none.min(c_sub);
+
+        if y > 0 {
+            let prev = cur - width;
+            let pr0 = &p0[prev..prev + width];
+            let pr1 = &p1[prev..prev + width];
+            let pr2 = &p2[prev..prev + width];
+            filter_row_plane(ROW_UP, r0, Some(pr0), &mut up0);
+            filter_row_plane(ROW_UP, r1, Some(pr1), &mut up1);
+            filter_row_plane(ROW_UP, r2, Some(pr2), &mut up2);
+            let c_up = residual_cost(&up0) + residual_cost(&up1) + residual_cost(&up2);
+            if c_up < best_cost {
+                best_cost = c_up;
+                best_mode = ROW_UP;
+            }
+            filter_row_plane(ROW_GRAD, r0, Some(pr0), &mut grd0);
+            filter_row_plane(ROW_GRAD, r1, Some(pr1), &mut grd1);
+            filter_row_plane(ROW_GRAD, r2, Some(pr2), &mut grd2);
+            let c_grd = residual_cost(&grd0) + residual_cost(&grd1) + residual_cost(&grd2);
+            if c_grd < best_cost {
+                best_mode = ROW_GRAD;
+            }
+        }
+        set_row_mode2(modes, y, best_mode);
+        let (b0, b1, b2): (&[u8], &[u8], &[u8]) = match best_mode {
+            ROW_NONE => (r0, r1, r2),
+            ROW_SUB => (&sub0, &sub1, &sub2),
+            ROW_UP => (&up0, &up1, &up2),
+            _ => (&grd0, &grd1, &grd2),
+        };
+        if row_interleaved {
+            let base = y * width * 3;
+            payload[base..base + width].copy_from_slice(b0);
+            payload[base + width..base + width * 2].copy_from_slice(b1);
+            payload[base + width * 2..base + width * 3].copy_from_slice(b2);
+        } else {
+            payload[cur..cur + width].copy_from_slice(b0);
+            payload[n + cur..n + cur + width].copy_from_slice(b1);
+            payload[2 * n + cur..2 * n + cur + width].copy_from_slice(b2);
+        }
+    }
+
+    Candidate { header, body }
+}
+
+#[cfg(feature = "lab-zstd")]
+fn build_packed_rgb_rowmix(pixels: &[u32], width: usize, height: usize, sg: bool) -> Candidate {
+    let row_bytes = width * 3;
+    let mut raw_rows = vec![0u8; height * row_bytes];
+    for (p, dst) in pixels.iter().zip(raw_rows.as_chunks_mut::<3>().0) {
+        let [r, g, b, _] = p.to_le_bytes();
+        *dst = if sg {
+            [r.wrapping_sub(g), g, b.wrapping_sub(g)]
+        } else {
+            [r, g, b]
+        };
+    }
+    build_packed_bytes_rowmix(
+        vec![FILTER_MODE, KIND_PACKED_ROWMIX, u8::from(sg)],
+        &raw_rows,
+        width,
+        height,
+        3,
+    )
+}
+
+#[cfg(feature = "lab-zstd")]
+fn build_packed_bytes_rowmix(
+    header: Vec<u8>,
+    packed: &[u8],
+    width: usize,
+    height: usize,
+    bpp: usize,
+) -> Candidate {
+    let row_bytes = width * bpp;
+    let modes_len = row_modes2_bytes(height);
+    let mut body = vec![0u8; modes_len + height * row_bytes];
+    let (modes, out) = body.split_at_mut(modes_len);
+
+    let mut sub_row = vec![0u8; row_bytes];
+    let mut up_row = vec![0u8; row_bytes];
+    let mut grd_row = vec![0u8; row_bytes];
+
+    for y in 0..height {
+        let off = y * row_bytes;
+        let cur = &packed[off..off + row_bytes];
+        for i in 0..row_bytes {
+            let left = if i >= bpp { cur[i - bpp] } else { 0 };
+            sub_row[i] = cur[i].wrapping_sub(left);
+        }
+        let c_none = residual_cost(cur);
+        let c_sub = residual_cost(&sub_row);
+        let mut best_mode = if c_sub < c_none { ROW_SUB } else { ROW_NONE };
+        let mut best_cost = c_none.min(c_sub);
+        if y > 0 {
+            let prev = &packed[off - row_bytes..off];
+            for i in 0..row_bytes {
+                up_row[i] = cur[i].wrapping_sub(prev[i]);
+            }
+            let c_up = residual_cost(&up_row);
+            if c_up < best_cost {
+                best_cost = c_up;
+                best_mode = ROW_UP;
+            }
+            for i in 0..row_bytes {
+                let left_u = if i >= bpp { up_row[i - bpp] } else { 0 };
+                grd_row[i] = up_row[i].wrapping_sub(left_u);
+            }
+            let c_grd = residual_cost(&grd_row);
+            if c_grd < best_cost {
+                best_mode = ROW_GRAD;
+            }
+        }
+        set_row_mode2(modes, y, best_mode);
+        let chosen = match best_mode {
+            ROW_NONE => cur,
+            ROW_SUB => &sub_row,
+            ROW_UP => &up_row,
+            _ => &grd_row,
+        };
+        out[off..off + row_bytes].copy_from_slice(chosen);
+    }
+
+    Candidate { header, body }
+}
+
+#[cfg(feature = "lab-zstd")]
+fn make_palette_header(kind: u8, palette: &[[u8; 3]]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(3 + palette.len() * 3);
     out.push(FILTER_MODE);
     out.push(kind);
     out.push((palette.len() - 1) as u8);
     for &[r, g, b] in palette {
         out.extend_from_slice(&[r, g, b]);
     }
+    out
 }
 
 #[cfg(feature = "lab-zstd")]
-fn encode_palette_byte(palette: &[[u8; 3]], indices: &[u8], level: i32) -> Result<Vec<u8>, Error> {
-    let mut out = Vec::with_capacity(3 + palette.len() * 3 + 64);
-    write_palette_header(&mut out, KIND_PALETTE_BYTE, palette);
-    zstd_group::compress_raw(&mut out, indices, level)?;
-    Ok(out)
+fn build_palette_byte(palette: &[[u8; 3]], indices: &[u8]) -> Candidate {
+    Candidate {
+        header: make_palette_header(KIND_PALETTE_BYTE, palette),
+        body: indices.to_vec(),
+    }
 }
 
 #[cfg(feature = "lab-zstd")]
-fn encode_palette_packed(
+fn build_palette_packed(
     palette: &[[u8; 3]],
     indices: &[u8],
     width: usize,
     height: usize,
-    level: i32,
-) -> Result<Vec<u8>, Error> {
-    let mut out = Vec::with_capacity(3 + palette.len() * 3 + 64);
-    write_palette_header(&mut out, KIND_PALETTE_PACKED, palette);
+) -> Candidate {
+    let header = make_palette_header(KIND_PALETTE_PACKED, palette);
     let bpp = packed_bpp(palette.len());
     if bpp == 0 {
-        return Ok(out);
+        return Candidate {
+            header,
+            body: Vec::new(),
+        };
     }
     if bpp == 8 {
-        zstd_group::compress_raw(&mut out, indices, level)?;
-        return Ok(out);
+        return Candidate {
+            header,
+            body: indices.to_vec(),
+        };
     }
     let row_bytes = packed_row_bytes(width, bpp);
     let mut packed = vec![0u8; row_bytes * height];
@@ -393,22 +950,23 @@ fn encode_palette_packed(
             _ => unreachable!(),
         }
     }
-    zstd_group::compress_raw(&mut out, &packed, level)?;
-    Ok(out)
+    Candidate {
+        header,
+        body: packed,
+    }
 }
 
 #[cfg(feature = "lab-zstd")]
-fn encode_palette_row_xor(
+fn build_palette_row_xor(
     palette: &[[u8; 3]],
     indices: &[u8],
     width: usize,
     height: usize,
-    level: i32,
-) -> Result<Vec<u8>, Error> {
+) -> Candidate {
     let mask_len = row_mask_bytes(height);
-    let mut raw = vec![0u8; mask_len + indices.len()];
-    let (mask, body) = raw.split_at_mut(mask_len);
-    body[..width].copy_from_slice(&indices[..width]);
+    let mut body = vec![0u8; mask_len + indices.len()];
+    let (mask, out) = body.split_at_mut(mask_len);
+    out[..width].copy_from_slice(&indices[..width]);
     let mut xrow = vec![0u8; width];
     for y in 1..height {
         let cur = y * width;
@@ -427,15 +985,83 @@ fn encode_palette_row_xor(
         let rr = horizontal_runs(sr);
         if xr < rr || (xr == rr && x_zeros > r_zeros) {
             mask[y >> 3] |= 1u8 << (y & 7);
-            body[cur..cur + width].copy_from_slice(&xrow);
+            out[cur..cur + width].copy_from_slice(&xrow);
         } else {
-            body[cur..cur + width].copy_from_slice(sr);
+            out[cur..cur + width].copy_from_slice(sr);
         }
     }
-    let mut out = Vec::with_capacity(3 + palette.len() * 3 + 64);
-    write_palette_header(&mut out, KIND_PALETTE_ROW_XOR, palette);
-    zstd_group::compress_raw(&mut out, &raw, level)?;
-    Ok(out)
+    Candidate {
+        header: make_palette_header(KIND_PALETTE_ROW_XOR, palette),
+        body,
+    }
+}
+
+#[cfg(feature = "lab-zstd")]
+fn build_palette_row_mix_body(indices: &[u8], width: usize, height: usize) -> Vec<u8> {
+    let modes_len = row_modes2_bytes(height);
+    let mut body = vec![0u8; modes_len + indices.len()];
+    let (modes, out) = body.split_at_mut(modes_len);
+    let mut sub_row = vec![0u8; width];
+    let mut xor_row = vec![0u8; width];
+    let mut up_row = vec![0u8; width];
+
+    for y in 0..height {
+        let cur = y * width;
+        let sr = &indices[cur..cur + width];
+        let mut p = 0u8;
+        for x in 0..width {
+            sub_row[x] = sr[x].wrapping_sub(p);
+            p = sr[x];
+        }
+        let c_none = residual_cost(sr);
+        let c_sub = residual_cost(&sub_row);
+        let mut best_mode = if c_sub < c_none { PAL_SUB } else { PAL_NONE };
+        let mut best_cost = c_none.min(c_sub);
+        if y > 0 {
+            let pr = &indices[cur - width..cur];
+            for x in 0..width {
+                xor_row[x] = sr[x] ^ pr[x];
+                up_row[x] = sr[x].wrapping_sub(pr[x]);
+            }
+            let c_xor = residual_cost(&xor_row);
+            if c_xor < best_cost {
+                best_cost = c_xor;
+                best_mode = PAL_XOR_UP;
+            }
+            let c_up = residual_cost(&up_row);
+            if c_up < best_cost {
+                best_mode = PAL_UP;
+            }
+        }
+        set_row_mode2(modes, y, best_mode);
+        let chosen = match best_mode {
+            PAL_NONE => sr,
+            PAL_XOR_UP => &xor_row,
+            PAL_SUB => &sub_row,
+            _ => &up_row,
+        };
+        out[cur..cur + width].copy_from_slice(chosen);
+    }
+    body
+}
+
+#[cfg(feature = "lab-zstd")]
+fn build_palette_row_mix(
+    palette: &[[u8; 3]],
+    indices: &[u8],
+    width: usize,
+    height: usize,
+) -> Candidate {
+    let (sorted, remapped) = sort_palette_luminance(palette, indices);
+    let header = make_palette_header(KIND_PALETTE_ROW_MIX, &sorted);
+    if sorted.len() == 1 {
+        return Candidate {
+            header,
+            body: Vec::new(),
+        };
+    }
+    let body = build_palette_row_mix_body(&remapped, width, height);
+    Candidate { header, body }
 }
 
 #[cfg(feature = "lab-zstd")]
@@ -449,75 +1075,141 @@ pub(super) fn encode_group(
     match filter {
         ZstdFilter::RawPlanes => {
             let (r, g, b) = split_rgb_planes(pixels);
-            encode_three_planes_raw(KIND_RAW_PLANES, &r, &g, &b, level)
+            build_three_planes_raw(KIND_RAW_PLANES, &r, &g, &b).emit(level)
         }
         ZstdFilter::PaletteByte => {
             if let Some((palette, indices)) = make_palette_first_seen(pixels) {
-                encode_palette_byte(&palette, &indices, level)
+                build_palette_byte(&palette, &indices).emit(level)
             } else {
                 let (r, g, b) = split_rgb_planes(pixels);
-                encode_three_planes_raw(KIND_RAW_PLANES, &r, &g, &b, level)
+                build_three_planes_raw(KIND_RAW_PLANES, &r, &g, &b).emit(level)
             }
         }
         ZstdFilter::PalettePacked => {
             if let Some((palette, indices)) = make_palette_first_seen(pixels) {
-                encode_palette_packed(&palette, &indices, width, height, level)
+                build_palette_packed(&palette, &indices, width, height).emit(level)
             } else {
                 let (r, g, b) = split_rgb_planes(pixels);
-                encode_three_planes_raw(KIND_RAW_PLANES, &r, &g, &b, level)
+                build_three_planes_raw(KIND_RAW_PLANES, &r, &g, &b).emit(level)
             }
         }
         ZstdFilter::PaletteRowXor => {
             if let Some((palette, indices)) = make_palette_first_seen(pixels) {
-                encode_palette_row_xor(&palette, &indices, width, height, level)
+                build_palette_row_xor(&palette, &indices, width, height).emit(level)
             } else {
                 let (r, g, b) = split_rgb_planes(pixels);
-                encode_three_planes_raw(KIND_RAW_PLANES, &r, &g, &b, level)
+                build_three_planes_raw(KIND_RAW_PLANES, &r, &g, &b).emit(level)
+            }
+        }
+        ZstdFilter::PaletteSortedRowMix => {
+            if let Some((palette, indices)) = make_palette_first_seen(pixels) {
+                build_palette_row_mix(&palette, &indices, width, height).emit(level)
+            } else {
+                let (r, g, b) = split_rgb_planes(pixels);
+                build_three_planes_raw(KIND_RAW_PLANES, &r, &g, &b).emit(level)
             }
         }
         ZstdFilter::UpPlanes => {
             let (r, g, b) = split_rgb_planes(pixels);
-            encode_three_planes_up(KIND_UP_PLANES, &r, &g, &b, width, height, false, level)
+            build_three_planes_up(KIND_UP_PLANES, &r, &g, &b, width, height, false).emit(level)
         }
         ZstdFilter::UpAllPlanes => {
             let (r, g, b) = split_rgb_planes(pixels);
-            encode_three_planes_up(KIND_UP_PLANES, &r, &g, &b, width, height, true, level)
+            build_three_planes_up(KIND_UP_PLANES, &r, &g, &b, width, height, true).emit(level)
         }
         ZstdFilter::SubtractGreenPlanes => {
             let (g, dr, db) = split_sg_planes(pixels);
-            encode_three_planes_raw(KIND_SG_PLANES, &g, &dr, &db, level)
+            build_three_planes_raw(KIND_SG_PLANES, &g, &dr, &db).emit(level)
         }
         ZstdFilter::SubtractGreenUpPlanes => {
             let (g, dr, db) = split_sg_planes(pixels);
-            encode_three_planes_up(KIND_SG_UP_PLANES, &g, &dr, &db, width, height, false, level)
+            build_three_planes_up(KIND_SG_UP_PLANES, &g, &dr, &db, width, height, false).emit(level)
         }
         ZstdFilter::SubtractGreenSubPlanes => {
             let (g, dr, db) = split_sg_planes(pixels);
-            encode_three_planes_sub(KIND_SG_SUB_PLANES, &g, &dr, &db, width, height, level)
+            build_three_planes_sub(KIND_SG_SUB_PLANES, &g, &dr, &db, width, height).emit(level)
+        }
+        ZstdFilter::SubtractGreenGradPlanes => {
+            let (g, dr, db) = split_sg_planes(pixels);
+            build_three_planes_grad(KIND_SG_GRAD_PLANES, &g, &dr, &db, width, height).emit(level)
+        }
+        ZstdFilter::SubtractGreenRowMixPlanes => {
+            let (g, dr, db) = split_sg_planes(pixels);
+            build_three_planes_rowmix(
+                vec![FILTER_MODE, KIND_SG_ROWMIX_PLANES],
+                &g,
+                &dr,
+                &db,
+                width,
+                height,
+                false,
+            )
+            .emit(level)
+        }
+        ZstdFilter::CrossColorRowMixPlanes => {
+            let (c_rg, c_bg, c_br) = fit_cross_coeffs(pixels, width);
+            let coeffs = pack_cross_coeffs(c_rg, c_bg, c_br);
+            let (p0, p1, p2) = if coeffs == 0 {
+                split_rgb_planes(pixels)
+            } else {
+                split_cross_planes(pixels, c_rg, c_bg, c_br)
+            };
+            build_three_planes_rowmix(
+                vec![FILTER_MODE, KIND_CROSS_ROWMIX_PLANES, coeffs],
+                &p0,
+                &p1,
+                &p2,
+                width,
+                height,
+                false,
+            )
+            .emit(level)
+        }
+        ZstdFilter::PackedRowMix => {
+            let c0 = build_packed_rgb_rowmix(pixels, width, height, false);
+            let c1 = build_packed_rgb_rowmix(pixels, width, height, true);
+            select_best_candidate(&[c0, c1], level, false)
+        }
+        ZstdFilter::RowInterleavedRowMix => {
+            let (r, g, b) = split_rgb_planes(pixels);
+            let (sg, sdr, sdb) = split_sg_planes(pixels);
+            let c0 = build_three_planes_rowmix(
+                vec![FILTER_MODE, KIND_ROW_INTERLEAVED_ROWMIX, 0],
+                &r,
+                &g,
+                &b,
+                width,
+                height,
+                true,
+            );
+            let c1 = build_three_planes_rowmix(
+                vec![FILTER_MODE, KIND_ROW_INTERLEAVED_ROWMIX, 1],
+                &sg,
+                &sdr,
+                &sdb,
+                width,
+                height,
+                true,
+            );
+            select_best_candidate(&[c0, c1], level, false)
         }
         ZstdFilter::AutoNoSub | ZstdFilter::AutoAll => {
             let include_sub = filter == ZstdFilter::AutoAll;
-            let (r, g, b) = split_rgb_planes(pixels);
-            let mut best = encode_three_planes_raw(KIND_RAW_PLANES, &r, &g, &b, level)?;
-            let mut try_cand = |cand: Vec<u8>| {
-                if cand.len() < best.len() {
-                    best = cand;
-                }
-            };
+            let mut cands = Vec::with_capacity(9);
             if let Some((palette, indices)) = make_palette_first_seen(pixels) {
-                try_cand(encode_palette_packed(
-                    &palette, &indices, width, height, level,
-                )?);
-                if palette.len() > 1 {
-                    if packed_bpp(palette.len()) < 8 {
-                        try_cand(encode_palette_byte(&palette, &indices, level)?);
-                    }
-                    try_cand(encode_palette_row_xor(
-                        &palette, &indices, width, height, level,
-                    )?);
+                let packed = build_palette_packed(&palette, &indices, width, height);
+                if packed.body.is_empty() {
+                    return Ok(packed.header);
                 }
+                cands.push(packed);
+                if packed_bpp(palette.len()) < 8 {
+                    cands.push(build_palette_byte(&palette, &indices));
+                }
+                cands.push(build_palette_row_xor(&palette, &indices, width, height));
             }
-            try_cand(encode_three_planes_up(
+            let (r, g, b) = split_rgb_planes(pixels);
+            cands.push(build_three_planes_raw(KIND_RAW_PLANES, &r, &g, &b));
+            cands.push(build_three_planes_up(
                 KIND_UP_PLANES,
                 &r,
                 &g,
@@ -525,17 +1217,10 @@ pub(super) fn encode_group(
                 width,
                 height,
                 false,
-                level,
-            )?);
+            ));
             let (sg, sdr, sdb) = split_sg_planes(pixels);
-            try_cand(encode_three_planes_raw(
-                KIND_SG_PLANES,
-                &sg,
-                &sdr,
-                &sdb,
-                level,
-            )?);
-            try_cand(encode_three_planes_up(
+            cands.push(build_three_planes_raw(KIND_SG_PLANES, &sg, &sdr, &sdb));
+            cands.push(build_three_planes_up(
                 KIND_SG_UP_PLANES,
                 &sg,
                 &sdr,
@@ -543,252 +1228,522 @@ pub(super) fn encode_group(
                 width,
                 height,
                 false,
-                level,
-            )?);
+            ));
             if include_sub {
-                try_cand(encode_three_planes_sub(
+                cands.push(build_three_planes_sub(
                     KIND_SG_SUB_PLANES,
                     &sg,
                     &sdr,
                     &sdb,
                     width,
                     height,
-                    level,
-                )?);
+                ));
             }
-            Ok(best)
+            select_best_candidate(&cands, level, false)
+        }
+        ZstdFilter::AutoV2All | ZstdFilter::AutoV2Fast => {
+            let two_stage = filter == ZstdFilter::AutoV2Fast;
+            let mut cands = Vec::with_capacity(14);
+            if let Some((palette, indices)) = make_palette_first_seen(pixels) {
+                let packed = build_palette_packed(&palette, &indices, width, height);
+                if packed.body.is_empty() {
+                    return Ok(packed.header);
+                }
+                cands.push(packed);
+                if packed_bpp(palette.len()) < 8 {
+                    cands.push(build_palette_byte(&palette, &indices));
+                }
+                cands.push(build_palette_row_xor(&palette, &indices, width, height));
+                cands.push(build_palette_row_mix(&palette, &indices, width, height));
+            }
+            let (r, g, b) = split_rgb_planes(pixels);
+            let (sg, sdr, sdb) = split_sg_planes(pixels);
+
+            // Planar controls + V1 winners + V2 2D Grad & RowMix
+            cands.push(build_three_planes_raw(KIND_RAW_PLANES, &r, &g, &b));
+            cands.push(build_three_planes_sub(
+                KIND_SG_SUB_PLANES,
+                &sg,
+                &sdr,
+                &sdb,
+                width,
+                height,
+            ));
+            cands.push(build_three_planes_grad(
+                KIND_SG_GRAD_PLANES,
+                &sg,
+                &sdr,
+                &sdb,
+                width,
+                height,
+            ));
+            cands.push(build_three_planes_rowmix(
+                vec![FILTER_MODE, KIND_SG_ROWMIX_PLANES],
+                &sg,
+                &sdr,
+                &sdb,
+                width,
+                height,
+                false,
+            ));
+            // Plain RGB RowMix (coeffs = 0)
+            cands.push(build_three_planes_rowmix(
+                vec![FILTER_MODE, KIND_CROSS_ROWMIX_PLANES, 0],
+                &r,
+                &g,
+                &b,
+                width,
+                height,
+                false,
+            ));
+            // Fitted cross-color RowMix when distinct from RGB and SG
+            let (c_rg, c_bg, c_br) = fit_cross_coeffs(pixels, width);
+            let coeffs = pack_cross_coeffs(c_rg, c_bg, c_br);
+            if coeffs != 0 && coeffs != pack_cross_coeffs(4, 4, 0) {
+                let (cg, cdr, cdb) = split_cross_planes(pixels, c_rg, c_bg, c_br);
+                cands.push(build_three_planes_rowmix(
+                    vec![FILTER_MODE, KIND_CROSS_ROWMIX_PLANES, coeffs],
+                    &cg,
+                    &cdr,
+                    &cdb,
+                    width,
+                    height,
+                    false,
+                ));
+            }
+            // UI/plot layouts: packed interleaved RGB & row-interleaved RGB
+            cands.push(build_packed_rgb_rowmix(pixels, width, height, false));
+            cands.push(build_packed_rgb_rowmix(pixels, width, height, true));
+            cands.push(build_three_planes_rowmix(
+                vec![FILTER_MODE, KIND_ROW_INTERLEAVED_ROWMIX, 0],
+                &r,
+                &g,
+                &b,
+                width,
+                height,
+                true,
+            ));
+            cands.push(build_three_planes_rowmix(
+                vec![FILTER_MODE, KIND_ROW_INTERLEAVED_ROWMIX, 1],
+                &sg,
+                &sdr,
+                &sdb,
+                width,
+                height,
+                true,
+            ));
+            select_best_candidate(&cands, level, two_stage)
         }
     }
 }
 
-// ---- SIMD x86-64-v3 reconstruction kernels ----------------------------------
+#[cfg(feature = "lab-zstd")]
+fn build_gray8_rowmix(pixels: &[u8], width: usize, height: usize, stride: usize) -> Candidate {
+    let modes_len = row_modes2_bytes(height);
+    let mut body = vec![0u8; modes_len + width * height];
+    let (modes, out) = body.split_at_mut(modes_len);
+    let mut sub_row = vec![0u8; width];
+    let mut up_row = vec![0u8; width];
+    let mut grd_row = vec![0u8; width];
 
-#[rite(import_intrinsics)]
-fn store_rgb16(_t: X64V3Token, r: __m128i, g: __m128i, b: __m128i, dst: &mut [u8; 48]) {
-    let (d0, rest) = dst.split_at_mut(16);
-    let (d1, d2) = rest.split_at_mut(16);
-    for (part, d) in [d0, d1, d2].into_iter().enumerate() {
-        let tb = &RGB8_SHUF[part];
-        let v = _mm_or_si128(
-            _mm_or_si128(
-                _mm_shuffle_epi8(r, _mm_loadu_si128(&tb[0])),
-                _mm_shuffle_epi8(g, _mm_loadu_si128(&tb[1])),
-            ),
-            _mm_shuffle_epi8(b, _mm_loadu_si128(&tb[2])),
-        );
-        let d: &mut [u8; 16] = d.try_into().unwrap();
-        _mm_storeu_si128(d, v);
+    for y in 0..height {
+        let cur = &pixels[y * stride..][..width];
+        filter_row_plane(ROW_SUB, cur, None, &mut sub_row);
+        let c_none = residual_cost(cur);
+        let c_sub = residual_cost(&sub_row);
+        let mut best_mode = if c_sub < c_none { ROW_SUB } else { ROW_NONE };
+        let mut best_cost = c_none.min(c_sub);
+        if y > 0 {
+            let prev = &pixels[(y - 1) * stride..][..width];
+            filter_row_plane(ROW_UP, cur, Some(prev), &mut up_row);
+            let c_up = residual_cost(&up_row);
+            if c_up < best_cost {
+                best_cost = c_up;
+                best_mode = ROW_UP;
+            }
+            filter_row_plane(ROW_GRAD, cur, Some(prev), &mut grd_row);
+            let c_grd = residual_cost(&grd_row);
+            if c_grd < best_cost {
+                best_mode = ROW_GRAD;
+            }
+        }
+        set_row_mode2(modes, y, best_mode);
+        let chosen = match best_mode {
+            ROW_NONE => cur,
+            ROW_SUB => &sub_row,
+            ROW_UP => &up_row,
+            _ => &grd_row,
+        };
+        out[y * width..(y + 1) * width].copy_from_slice(chosen);
+    }
+    Candidate {
+        header: vec![FILTER_MODE, KIND_GRAY8_ROWMIX],
+        body,
     }
 }
 
-#[arcane(import_intrinsics)]
-fn add_row_v3(_t: X64V3Token, cur: &mut [u8], prev: &[u8]) {
-    let (c32, ct) = cur.as_chunks_mut::<32>();
-    let (p32, pt) = prev.as_chunks::<32>();
-    for (c, p) in c32.iter_mut().zip(p32) {
-        let v = _mm256_add_epi8(_mm256_loadu_si256(c), _mm256_loadu_si256(p));
-        _mm256_storeu_si256(c, v);
+#[cfg(feature = "lab-zstd")]
+fn build_wide16_split(
+    pixels: &[u8],
+    width: usize,
+    height: usize,
+    stride: usize,
+    channels: usize,
+    sg16: bool,
+) -> Candidate {
+    let n = width * height;
+    let nplanes = channels * 2;
+    let mut planes = vec![vec![0u8; n]; nplanes];
+    let row_bytes = width * channels * 2;
+    for y in 0..height {
+        let row = &pixels[y * stride..][..row_bytes];
+        let base = y * width;
+        for x in 0..width {
+            let p = x * channels * 2;
+            if sg16 && channels >= 3 {
+                let r = u16::from_le_bytes([row[p], row[p + 1]]);
+                let g = u16::from_le_bytes([row[p + 2], row[p + 3]]);
+                let b = u16::from_le_bytes([row[p + 4], row[p + 5]]);
+                let dr = r.wrapping_sub(g);
+                let db = b.wrapping_sub(g);
+                // Store [G, dR, dB, (A)] as [MSB, LSB] per channel
+                let [gl, gh] = g.to_le_bytes();
+                let [rl, rh] = dr.to_le_bytes();
+                let [bl, bh] = db.to_le_bytes();
+                planes[0][base + x] = gh;
+                planes[1][base + x] = gl;
+                planes[2][base + x] = rh;
+                planes[3][base + x] = rl;
+                planes[4][base + x] = bh;
+                planes[5][base + x] = bl;
+                if channels == 4 {
+                    planes[6][base + x] = row[p + 7];
+                    planes[7][base + x] = row[p + 6];
+                }
+            } else {
+                for c in 0..channels {
+                    planes[c * 2][base + x] = row[p + c * 2 + 1]; // MSB
+                    planes[c * 2 + 1][base + x] = row[p + c * 2]; // LSB
+                }
+            }
+        }
     }
-    for (c, &p) in ct.iter_mut().zip(pt) {
-        *c = c.wrapping_add(p);
+
+    let modes_len = row_modes2_bytes(height);
+    let mut body = vec![0u8; modes_len + nplanes * n];
+    let (modes, out) = body.split_at_mut(modes_len);
+    let mut sub_tmp = vec![vec![0u8; width]; nplanes];
+    let mut up_tmp = vec![vec![0u8; width]; nplanes];
+    let mut grd_tmp = vec![vec![0u8; width]; nplanes];
+
+    for y in 0..height {
+        let off = y * width;
+        let mut c_none = 0u64;
+        let mut c_sub = 0u64;
+        for pl in 0..nplanes {
+            let cur = &planes[pl][off..off + width];
+            filter_row_plane(ROW_SUB, cur, None, &mut sub_tmp[pl]);
+            c_none += residual_cost(cur);
+            c_sub += residual_cost(&sub_tmp[pl]);
+        }
+        let mut best_mode = if c_sub < c_none { ROW_SUB } else { ROW_NONE };
+        let mut best_cost = c_none.min(c_sub);
+        if y > 0 {
+            let mut c_up = 0u64;
+            let mut c_grd = 0u64;
+            for pl in 0..nplanes {
+                let cur = &planes[pl][off..off + width];
+                let prev = &planes[pl][off - width..off];
+                filter_row_plane(ROW_UP, cur, Some(prev), &mut up_tmp[pl]);
+                filter_row_plane(ROW_GRAD, cur, Some(prev), &mut grd_tmp[pl]);
+                c_up += residual_cost(&up_tmp[pl]);
+                c_grd += residual_cost(&grd_tmp[pl]);
+            }
+            if c_up < best_cost {
+                best_cost = c_up;
+                best_mode = ROW_UP;
+            }
+            if c_grd < best_cost {
+                best_mode = ROW_GRAD;
+            }
+        }
+        set_row_mode2(modes, y, best_mode);
+        for pl in 0..nplanes {
+            let chosen = match best_mode {
+                ROW_NONE => &planes[pl][off..off + width],
+                ROW_SUB => &sub_tmp[pl],
+                ROW_UP => &up_tmp[pl],
+                _ => &grd_tmp[pl],
+            };
+            out[pl * n + off..pl * n + off + width].copy_from_slice(chosen);
+        }
+    }
+
+    Candidate {
+        header: vec![FILTER_MODE, KIND_WIDE16_SPLIT, u8::from(sg16)],
+        body,
     }
 }
 
-#[arcane(import_intrinsics)]
-fn xor_row_v3(_t: X64V3Token, cur: &mut [u8], prev: &[u8]) {
-    let (c32, ct) = cur.as_chunks_mut::<32>();
-    let (p32, pt) = prev.as_chunks::<32>();
-    for (c, p) in c32.iter_mut().zip(p32) {
-        let v = _mm256_xor_si256(_mm256_loadu_si256(c), _mm256_loadu_si256(p));
-        _mm256_storeu_si256(c, v);
-    }
-    for (c, &p) in ct.iter_mut().zip(pt) {
-        *c ^= p;
-    }
-}
-
-#[arcane(import_intrinsics)]
-fn write_rgb_row_v3(t: X64V3Token, r: &[u8], g: &[u8], b: &[u8], dst: &mut [u8]) {
-    let (r16, rt) = r.as_chunks::<16>();
-    let (g16, gt) = g.as_chunks::<16>();
-    let (b16, bt) = b.as_chunks::<16>();
-    let (d48, dt) = dst.as_chunks_mut::<48>();
-    for (((rc, gc), bc), dc) in r16.iter().zip(g16).zip(b16).zip(d48) {
-        store_rgb16(
-            t,
-            _mm_loadu_si128(rc),
-            _mm_loadu_si128(gc),
-            _mm_loadu_si128(bc),
-            dc,
-        );
-    }
-    for (((&rv, &gv), &bv), d) in rt
-        .iter()
-        .zip(gt)
-        .zip(bt)
-        .zip(dt.as_chunks_mut::<3>().0.iter_mut())
-    {
-        *d = [rv, gv, bv];
-    }
-}
-
-#[arcane(import_intrinsics)]
-fn write_sg_row_v3(t: X64V3Token, g: &[u8], dr: &[u8], db: &[u8], dst: &mut [u8]) {
-    let (g16, gt) = g.as_chunks::<16>();
-    let (r16, rt) = dr.as_chunks::<16>();
-    let (b16, bt) = db.as_chunks::<16>();
-    let (d48, dt) = dst.as_chunks_mut::<48>();
-    for (((gc, rc), bc), dc) in g16.iter().zip(r16).zip(b16).zip(d48) {
-        let gv = _mm_loadu_si128(gc);
-        let rv = _mm_add_epi8(_mm_loadu_si128(rc), gv);
-        let bv = _mm_add_epi8(_mm_loadu_si128(bc), gv);
-        store_rgb16(t, rv, gv, bv, dc);
-    }
-    for (((&gv, &rv), &bv), d) in gt
-        .iter()
-        .zip(rt)
-        .zip(bt)
-        .zip(dt.as_chunks_mut::<3>().0.iter_mut())
-    {
-        *d = [rv.wrapping_add(gv), gv, bv.wrapping_add(gv)];
-    }
-}
-
-#[rite(import_intrinsics)]
-fn prefix_sum16(_t: X64V3Token, v: __m128i, carry: &mut __m128i, bcast15: __m128i) -> __m128i {
-    let v = _mm_add_epi8(v, _mm_bslli_si128::<1>(v));
-    let v = _mm_add_epi8(v, _mm_bslli_si128::<2>(v));
-    let v = _mm_add_epi8(v, _mm_bslli_si128::<4>(v));
-    let v = _mm_add_epi8(v, _mm_bslli_si128::<8>(v));
-    let out = _mm_add_epi8(v, *carry);
-    *carry = _mm_shuffle_epi8(out, bcast15);
-    out
-}
-
-#[arcane(import_intrinsics)]
-fn write_sg_sub_row_v3(t: X64V3Token, g_sub: &[u8], dr_sub: &[u8], db_sub: &[u8], dst: &mut [u8]) {
-    let (g16, gt) = g_sub.as_chunks::<16>();
-    let (r16, rt) = dr_sub.as_chunks::<16>();
-    let (b16, bt) = db_sub.as_chunks::<16>();
-    let (d48, dt) = dst.as_chunks_mut::<48>();
-    let mut cg = _mm_setzero_si128();
-    let mut cr = _mm_setzero_si128();
-    let mut cb = _mm_setzero_si128();
-    let bcast15 = _mm_set1_epi8(15);
-    for (((gc, rc), bc), dc) in g16.iter().zip(r16).zip(b16).zip(d48) {
-        let gv = prefix_sum16(t, _mm_loadu_si128(gc), &mut cg, bcast15);
-        let drv = prefix_sum16(t, _mm_loadu_si128(rc), &mut cr, bcast15);
-        let dbv = prefix_sum16(t, _mm_loadu_si128(bc), &mut cb, bcast15);
-        let rv = _mm_add_epi8(drv, gv);
-        let bv = _mm_add_epi8(dbv, gv);
-        store_rgb16(t, rv, gv, bv, dc);
-    }
-    let mut ag = _mm_cvtsi128_si32(cg) as u8;
-    let mut ar = _mm_cvtsi128_si32(cr) as u8;
-    let mut ab = _mm_cvtsi128_si32(cb) as u8;
-    for (((&gs, &rs), &bs), d) in gt
-        .iter()
-        .zip(rt)
-        .zip(bt)
-        .zip(dt.as_chunks_mut::<3>().0.iter_mut())
-    {
-        ag = ag.wrapping_add(gs);
-        ar = ar.wrapping_add(rs);
-        ab = ab.wrapping_add(bs);
-        *d = [ar.wrapping_add(ag), ag, ab.wrapping_add(ag)];
-    }
-}
-
-// ---- Scalar fallbacks & row dispatch ----------------------------------------
-
-#[inline]
-fn add_row(cur: &mut [u8], prev: &[u8]) {
-    #[cfg(target_arch = "x86_64")]
-    if let Some(t) = X64V3Token::summon() {
-        add_row_v3(t, cur, prev);
-        return;
-    }
-    for (c, &p) in cur.iter_mut().zip(prev) {
-        *c = c.wrapping_add(p);
-    }
-}
-
-#[inline]
-fn xor_row(cur: &mut [u8], prev: &[u8]) {
-    #[cfg(target_arch = "x86_64")]
-    if let Some(t) = X64V3Token::summon() {
-        xor_row_v3(t, cur, prev);
-        return;
-    }
-    for (c, &p) in cur.iter_mut().zip(prev) {
-        *c ^= p;
-    }
-}
-
-#[inline]
-fn write_rgb_row(r: &[u8], g: &[u8], b: &[u8], dst: &mut [u8]) {
-    #[cfg(target_arch = "x86_64")]
-    if let Some(t) = X64V3Token::summon() {
-        write_rgb_row_v3(t, r, g, b, dst);
-        return;
-    }
-    for (((&rv, &gv), &bv), d) in r
-        .iter()
-        .zip(g)
-        .zip(b)
-        .zip(dst.as_chunks_mut::<3>().0.iter_mut())
-    {
-        *d = [rv, gv, bv];
-    }
-}
-
-#[inline]
-fn write_sg_row(g: &[u8], dr: &[u8], db: &[u8], dst: &mut [u8]) {
-    #[cfg(target_arch = "x86_64")]
-    if let Some(t) = X64V3Token::summon() {
-        write_sg_row_v3(t, g, dr, db, dst);
-        return;
-    }
-    for (((&gv, &rv), &bv), d) in g
-        .iter()
-        .zip(dr)
-        .zip(db)
-        .zip(dst.as_chunks_mut::<3>().0.iter_mut())
-    {
-        *d = [rv.wrapping_add(gv), gv, bv.wrapping_add(gv)];
+/// Encode a single group rectangle for any supported pixel format
+/// (`Gray8`, `Rgb8`, `Rgba8`, `U16`, `F16`).
+#[cfg(feature = "lab-zstd")]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn encode_group_rect(
+    pixels: &[u8],
+    stride: usize,
+    width: usize,
+    height: usize,
+    channels: Channels,
+    sample: SampleType,
+    filter: ZstdFilter,
+    level: i32,
+) -> Result<Vec<u8>, Error> {
+    let two_stage = filter == ZstdFilter::AutoV2Fast;
+    match (channels, sample) {
+        (Channels::Rgb, SampleType::U8) => {
+            let mut packed = Vec::new();
+            packed
+                .try_reserve_exact(width * height)
+                .map_err(|_| Error::TooLarge)?;
+            for y in 0..height {
+                let row = &pixels[y * stride..][..width * 3];
+                for &[r, g, b] in row.as_chunks::<3>().0 {
+                    packed.push(u32::from_le_bytes([r, g, b, 0]));
+                }
+            }
+            encode_group(&packed, width, filter, level)
+        }
+        (Channels::Gray, SampleType::U8) => {
+            let mut raw = Vec::with_capacity(width * height);
+            for y in 0..height {
+                raw.extend_from_slice(&pixels[y * stride..][..width]);
+            }
+            let c_raw = Candidate {
+                header: vec![FILTER_MODE, KIND_GRAY8_RAW],
+                body: raw,
+            };
+            if filter == ZstdFilter::RawPlanes {
+                return c_raw.emit(level);
+            }
+            let c_mix = build_gray8_rowmix(pixels, width, height, stride);
+            select_best_candidate(&[c_raw, c_mix], level, two_stage)
+        }
+        (Channels::Rgba, SampleType::U8) => {
+            // Fast path: check if alpha is uniformly opaque (255).
+            let mut all_opaque = true;
+            'check: for y in 0..height {
+                let row = &pixels[y * stride..][..width * 4];
+                for &px in row.as_chunks::<4>().0 {
+                    if px[3] != 255 {
+                        all_opaque = false;
+                        break 'check;
+                    }
+                }
+            }
+            if all_opaque {
+                let mut packed = Vec::new();
+                packed
+                    .try_reserve_exact(width * height)
+                    .map_err(|_| Error::TooLarge)?;
+                for y in 0..height {
+                    let row = &pixels[y * stride..][..width * 4];
+                    for &[r, g, b, _] in row.as_chunks::<4>().0 {
+                        packed.push(u32::from_le_bytes([r, g, b, 0]));
+                    }
+                }
+                let rgb_unit = encode_group(&packed, width, filter, level)?;
+                // Strip leading FILTER_MODE from embedded RGB unit and wrap in KIND_RGBA8_FILTER.
+                let mut out = Vec::with_capacity(2 + rgb_unit.len());
+                out.push(FILTER_MODE);
+                out.push(KIND_RGBA8_FILTER);
+                out.push(RGBA_SUB_OPAQUE_RGB);
+                out.extend_from_slice(&rgb_unit[1..]);
+                return Ok(out);
+            }
+            let mut cands = Vec::with_capacity(5);
+            if let Some((palette, indices)) = make_rgba_palette(pixels, width, height, stride) {
+                let mut header = Vec::with_capacity(4 + palette.len() * 4);
+                header.push(FILTER_MODE);
+                header.push(KIND_RGBA8_FILTER);
+                header.push(RGBA_SUB_PALETTE);
+                header.push((palette.len() - 1) as u8);
+                for &c in &palette {
+                    header.extend_from_slice(&c);
+                }
+                if palette.len() == 1 {
+                    return Ok(header);
+                }
+                let body = build_palette_row_mix_body(&indices, width, height);
+                cands.push(Candidate { header, body });
+            }
+            // 4-plane SG + RowMix and 4-plane plain RGBA + RowMix
+            let n = width * height;
+            let mut pg = Vec::with_capacity(n);
+            let mut pdr = Vec::with_capacity(n);
+            let mut pdb = Vec::with_capacity(n);
+            let mut pa = Vec::with_capacity(n);
+            let mut packed_raw = Vec::with_capacity(n * 4);
+            let mut packed_sg = Vec::with_capacity(n * 4);
+            for y in 0..height {
+                let row = &pixels[y * stride..][..width * 4];
+                for &[r, g, b, a] in row.as_chunks::<4>().0 {
+                    let dr = r.wrapping_sub(g);
+                    let db = b.wrapping_sub(g);
+                    pg.push(g);
+                    pdr.push(dr);
+                    pdb.push(db);
+                    pa.push(a);
+                    packed_raw.extend_from_slice(&[r, g, b, a]);
+                    packed_sg.extend_from_slice(&[dr, g, db, a]);
+                }
+            }
+            cands.push(build_four_planes_rowmix(
+                vec![FILTER_MODE, KIND_RGBA8_FILTER, RGBA_SUB_4PLANE_ROWMIX, 1],
+                &pg,
+                &pdr,
+                &pdb,
+                &pa,
+                width,
+                height,
+            ));
+            cands.push(build_packed_bytes_rowmix(
+                vec![FILTER_MODE, KIND_RGBA8_FILTER, RGBA_SUB_PACKED_ROWMIX, 0],
+                &packed_raw,
+                width,
+                height,
+                4,
+            ));
+            cands.push(build_packed_bytes_rowmix(
+                vec![FILTER_MODE, KIND_RGBA8_FILTER, RGBA_SUB_PACKED_ROWMIX, 1],
+                &packed_sg,
+                width,
+                height,
+                4,
+            ));
+            select_best_candidate(&cands, level, two_stage)
+        }
+        (
+            ch @ (Channels::Gray | Channels::Rgb | Channels::Rgba),
+            SampleType::U16 | SampleType::F16,
+        ) => {
+            let nch = ch.count();
+            let c_raw = build_wide16_split(pixels, width, height, stride, nch, false);
+            if sample == SampleType::U16 && nch >= 3 {
+                let c_sg = build_wide16_split(pixels, width, height, stride, nch, true);
+                select_best_candidate(&[c_raw, c_sg], level, two_stage)
+            } else {
+                c_raw.emit(level)
+            }
+        }
+        _ => Err(Error::InvalidInput("unsupported direct-Zstd pixel format")),
     }
 }
 
-#[inline]
-fn write_sg_sub_row(g_sub: &[u8], dr_sub: &[u8], db_sub: &[u8], dst: &mut [u8]) {
-    #[cfg(target_arch = "x86_64")]
-    if let Some(t) = X64V3Token::summon() {
-        write_sg_sub_row_v3(t, g_sub, dr_sub, db_sub, dst);
-        return;
+#[cfg(feature = "lab-zstd")]
+#[allow(clippy::too_many_arguments)]
+fn build_four_planes_rowmix(
+    header: Vec<u8>,
+    p0: &[u8],
+    p1: &[u8],
+    p2: &[u8],
+    p3: &[u8],
+    width: usize,
+    height: usize,
+) -> Candidate {
+    let modes_len = row_modes2_bytes(height);
+    let n = width * height;
+    let mut body = vec![0u8; modes_len + n * 4];
+    let (modes, out) = body.split_at_mut(modes_len);
+    let planes = [p0, p1, p2, p3];
+    let mut sub = [
+        vec![0u8; width],
+        vec![0u8; width],
+        vec![0u8; width],
+        vec![0u8; width],
+    ];
+    let mut up = [
+        vec![0u8; width],
+        vec![0u8; width],
+        vec![0u8; width],
+        vec![0u8; width],
+    ];
+    let mut grd = [
+        vec![0u8; width],
+        vec![0u8; width],
+        vec![0u8; width],
+        vec![0u8; width],
+    ];
+
+    for y in 0..height {
+        let cur = y * width;
+        let mut c_none = 0u64;
+        let mut c_sub = 0u64;
+        for pl in 0..4 {
+            let r = &planes[pl][cur..cur + width];
+            filter_row_plane(ROW_SUB, r, None, &mut sub[pl]);
+            c_none += residual_cost(r);
+            c_sub += residual_cost(&sub[pl]);
+        }
+        let mut best_mode = if c_sub < c_none { ROW_SUB } else { ROW_NONE };
+        let mut best_cost = c_none.min(c_sub);
+        if y > 0 {
+            let mut c_up = 0u64;
+            let mut c_grd = 0u64;
+            for pl in 0..4 {
+                let r = &planes[pl][cur..cur + width];
+                let pr = &planes[pl][cur - width..cur];
+                filter_row_plane(ROW_UP, r, Some(pr), &mut up[pl]);
+                filter_row_plane(ROW_GRAD, r, Some(pr), &mut grd[pl]);
+                c_up += residual_cost(&up[pl]);
+                c_grd += residual_cost(&grd[pl]);
+            }
+            if c_up < best_cost {
+                best_cost = c_up;
+                best_mode = ROW_UP;
+            }
+            if c_grd < best_cost {
+                best_mode = ROW_GRAD;
+            }
+        }
+        set_row_mode2(modes, y, best_mode);
+        for pl in 0..4 {
+            let chosen = match best_mode {
+                ROW_NONE => &planes[pl][cur..cur + width],
+                ROW_SUB => &sub[pl],
+                ROW_UP => &up[pl],
+                _ => &grd[pl],
+            };
+            out[pl * n + cur..pl * n + cur + width].copy_from_slice(chosen);
+        }
     }
-    let (mut ag, mut ar, mut ab) = (0u8, 0u8, 0u8);
-    for (((&gs, &rs), &bs), d) in g_sub
-        .iter()
-        .zip(dr_sub)
-        .zip(db_sub)
-        .zip(dst.as_chunks_mut::<3>().0.iter_mut())
-    {
-        ag = ag.wrapping_add(gs);
-        ar = ar.wrapping_add(rs);
-        ab = ab.wrapping_add(bs);
-        *d = [ar.wrapping_add(ag), ag, ab.wrapping_add(ag)];
-    }
+    Candidate { header, body }
 }
 
-// ---- Decoder ----------------------------------------------------------------
+// =============================================================================
+// Decoder
+// =============================================================================
 
-fn parse_palette(r: &mut ByteReader<'_>) -> Result<([[u8; 3]; 256], usize), Error> {
+fn parse_palette3(r: &mut ByteReader<'_>) -> Result<([[u8; 3]; 256], usize), Error> {
     let palette_len = r.u8()? as usize + 1;
     let raw = r.bytes(palette_len * 3)?;
     let mut palette = [[0u8; 3]; 256];
     for (dst, &src) in palette[..palette_len]
         .iter_mut()
         .zip(raw.as_chunks::<3>().0)
+    {
+        *dst = src;
+    }
+    Ok((palette, palette_len))
+}
+
+fn parse_palette4(r: &mut ByteReader<'_>) -> Result<([[u8; 4]; 256], usize), Error> {
+    let palette_len = r.u8()? as usize + 1;
+    let raw = r.bytes(palette_len * 4)?;
+    let mut palette = [[0u8; 4]; 256];
+    for (dst, &src) in palette[..palette_len]
+        .iter_mut()
+        .zip(raw.as_chunks::<4>().0)
     {
         *dst = src;
     }
@@ -873,7 +1828,7 @@ fn validate_packed_indices(
     Ok(())
 }
 
-fn write_palette_byte_rows(
+fn write_palette3_byte_rows(
     indices: &[u8],
     palette: &[[u8; 3]; 256],
     width: usize,
@@ -894,7 +1849,28 @@ fn write_palette_byte_rows(
     Ok(())
 }
 
-fn write_palette_packed_rows(
+fn write_palette4_byte_rows(
+    indices: &[u8],
+    palette: &[[u8; 4]; 256],
+    width: usize,
+    height: usize,
+    output: &mut [u8],
+    stride: usize,
+    mut check_row: impl FnMut() -> Result<(), Error>,
+) -> Result<(), Error> {
+    let row_bytes = width * 4;
+    for y in 0..height {
+        check_row()?;
+        let src = &indices[y * width..][..width];
+        let dst = output[y * stride..][..row_bytes].as_chunks_mut::<4>().0;
+        for (d, &idx) in dst.iter_mut().zip(src) {
+            *d = palette[idx as usize];
+        }
+    }
+    Ok(())
+}
+
+fn write_palette3_packed_rows(
     packed: &[u8],
     palette: &[[u8; 3]; 256],
     bpp: usize,
@@ -986,73 +1962,76 @@ fn write_palette_packed_rows(
                 }
             }
         }
-        _ => write_palette_byte_rows(packed, palette, width, height, output, stride, check_row)?,
+        _ => write_palette3_byte_rows(packed, palette, width, height, output, stride, check_row)?,
     }
     Ok(())
 }
 
-pub(super) fn decode(
+fn reconstruct_palette_row_mix(modes: &[u8], indices: &mut [u8], width: usize, height: usize) {
+    for y in 0..height {
+        let mode = row_mode2(modes, y);
+        let start = y * width;
+        match mode {
+            PAL_NONE => {}
+            PAL_SUB => filter_simd::sub_row_inplace(&mut indices[start..start + width]),
+            PAL_XOR_UP => {
+                let (prev, cur) = indices[start - width..start + width].split_at_mut(width);
+                filter_simd::xor_row(cur, prev);
+            }
+            _ => {
+                let (prev, cur) = indices[start - width..start + width].split_at_mut(width);
+                filter_simd::add_row(cur, prev);
+            }
+        }
+    }
+}
+
+/// Decode an RGB8 `FILTER_MODE` body starting right after the leading `FILTER_MODE` byte.
+fn decode_rgb8_body(
+    kind: u8,
+    r: &mut ByteReader<'_>,
     (width, height): (usize, usize),
-    bytes: &[u8],
     output: &mut [u8],
     stride: usize,
     scratch: &mut zstd_group::Scratch,
     mut check_row: impl FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let mut r = ByteReader::new(bytes);
-    if r.u8()? != FILTER_MODE {
-        return Err(BAD_FILTER);
-    }
-    let kind = r.u8()?;
     let pixels = width * height;
     let out_row_bytes = width * 3;
     match kind {
-        KIND_RAW_PLANES => {
+        KIND_RAW_PLANES | KIND_SG_PLANES | KIND_SG_SUB_PLANES => {
             let frame = r.bytes(r.remaining())?;
             let data = scratch.decompress_exact(frame, pixels * 3)?;
-            let (pr, rest) = data.split_at(pixels);
-            let (pg, pb) = rest.split_at(pixels);
+            let (p0, rest) = data.split_at(pixels);
+            let (p1, p2) = rest.split_at(pixels);
+            let mode = if kind == KIND_SG_SUB_PLANES {
+                ROW_SUB
+            } else {
+                ROW_NONE
+            };
+            let (c_rg, c_bg) = if kind == KIND_RAW_PLANES {
+                (0, 0)
+            } else {
+                (4, 4)
+            };
+            let mut empty0 = [];
+            let mut empty1 = [];
+            let mut empty2 = [];
             for y in 0..height {
                 check_row()?;
                 let start = y * width;
-                write_rgb_row(
-                    &pr[start..start + width],
-                    &pg[start..start + width],
-                    &pb[start..start + width],
-                    &mut output[y * stride..][..out_row_bytes],
-                );
-            }
-            Ok(())
-        }
-        KIND_SG_PLANES => {
-            let frame = r.bytes(r.remaining())?;
-            let data = scratch.decompress_exact(frame, pixels * 3)?;
-            let (pg, rest) = data.split_at(pixels);
-            let (pdr, pdb) = rest.split_at(pixels);
-            for y in 0..height {
-                check_row()?;
-                let start = y * width;
-                write_sg_row(
-                    &pg[start..start + width],
-                    &pdr[start..start + width],
-                    &pdb[start..start + width],
-                    &mut output[y * stride..][..out_row_bytes],
-                );
-            }
-            Ok(())
-        }
-        KIND_SG_SUB_PLANES => {
-            let frame = r.bytes(r.remaining())?;
-            let data = scratch.decompress_exact(frame, pixels * 3)?;
-            let (pg, rest) = data.split_at(pixels);
-            let (pdr, pdb) = rest.split_at(pixels);
-            for y in 0..height {
-                check_row()?;
-                let start = y * width;
-                write_sg_sub_row(
-                    &pg[start..start + width],
-                    &pdr[start..start + width],
-                    &pdb[start..start + width],
+                filter_simd::rowmix_3plane(
+                    mode,
+                    c_rg,
+                    c_bg,
+                    0,
+                    false,
+                    &p0[start..start + width],
+                    &p1[start..start + width],
+                    &p2[start..start + width],
+                    &mut empty0,
+                    &mut empty1,
+                    &mut empty2,
                     &mut output[y * stride..][..out_row_bytes],
                 );
             }
@@ -1061,57 +2040,186 @@ pub(super) fn decode(
         KIND_UP_PLANES | KIND_SG_UP_PLANES => {
             let mask_len = row_mask_bytes(height);
             let frame = r.bytes(r.remaining())?;
-            let data = scratch.decompress_exact(frame, mask_len + pixels * 3)?;
-            let (mask, planes) = data.split_at_mut(mask_len);
+            let (data, ring) =
+                scratch.decompress_exact_with_ring(frame, mask_len + pixels * 3, width * 3)?;
+            let (mask, planes) = data.split_at(mask_len);
             validate_row_mask(mask, height)?;
-            let (p0, rest) = planes.split_at_mut(pixels);
-            let (p1, p2) = rest.split_at_mut(pixels);
-            let sg = kind == KIND_SG_UP_PLANES;
+            let (p0, rest) = planes.split_at(pixels);
+            let (p1, p2) = rest.split_at(pixels);
+            let (prev0, rrest) = ring.split_at_mut(width);
+            let (prev1, prev2) = rrest.split_at_mut(width);
+            let (c_rg, c_bg) = if kind == KIND_SG_UP_PLANES {
+                (4, 4)
+            } else {
+                (0, 0)
+            };
             for y in 0..height {
                 check_row()?;
                 let start = y * width;
-                if y > 0 && row_bit(mask, y) {
-                    let (prev0, cur0) = p0[start - width..start + width].split_at_mut(width);
-                    let (prev1, cur1) = p1[start - width..start + width].split_at_mut(width);
-                    let (prev2, cur2) = p2[start - width..start + width].split_at_mut(width);
-                    add_row(cur0, prev0);
-                    add_row(cur1, prev1);
-                    add_row(cur2, prev2);
-                }
-                let dst = &mut output[y * stride..][..out_row_bytes];
-                if sg {
-                    write_sg_row(
-                        &p0[start..start + width],
-                        &p1[start..start + width],
-                        &p2[start..start + width],
-                        dst,
-                    );
+                let mode = if y > 0 && row_bit(mask, y) {
+                    ROW_UP
                 } else {
-                    write_rgb_row(
-                        &p0[start..start + width],
-                        &p1[start..start + width],
-                        &p2[start..start + width],
-                        dst,
-                    );
-                }
+                    ROW_NONE
+                };
+                filter_simd::rowmix_3plane(
+                    mode,
+                    c_rg,
+                    c_bg,
+                    0,
+                    true,
+                    &p0[start..start + width],
+                    &p1[start..start + width],
+                    &p2[start..start + width],
+                    prev0,
+                    prev1,
+                    prev2,
+                    &mut output[y * stride..][..out_row_bytes],
+                );
+            }
+            Ok(())
+        }
+        KIND_SG_GRAD_PLANES => {
+            let frame = r.bytes(r.remaining())?;
+            let (data, ring) = scratch.decompress_exact_with_ring(frame, pixels * 3, width * 3)?;
+            let (p0, rest) = data.split_at(pixels);
+            let (p1, p2) = rest.split_at(pixels);
+            let (prev0, rrest) = ring.split_at_mut(width);
+            let (prev1, prev2) = rrest.split_at_mut(width);
+            for y in 0..height {
+                check_row()?;
+                let start = y * width;
+                let mode = if y == 0 { ROW_SUB } else { ROW_GRAD };
+                filter_simd::rowmix_3plane(
+                    mode,
+                    4,
+                    4,
+                    0,
+                    true,
+                    &p0[start..start + width],
+                    &p1[start..start + width],
+                    &p2[start..start + width],
+                    prev0,
+                    prev1,
+                    prev2,
+                    &mut output[y * stride..][..out_row_bytes],
+                );
+            }
+            Ok(())
+        }
+        KIND_SG_ROWMIX_PLANES | KIND_CROSS_ROWMIX_PLANES => {
+            let (c_rg, c_bg, c_br) = if kind == KIND_SG_ROWMIX_PLANES {
+                (4, 4, 0)
+            } else {
+                unpack_cross_coeffs(r.u8()?)
+            };
+            let modes_len = row_modes2_bytes(height);
+            let frame = r.bytes(r.remaining())?;
+            let (data, ring) =
+                scratch.decompress_exact_with_ring(frame, modes_len + pixels * 3, width * 3)?;
+            let (modes, planes) = data.split_at(modes_len);
+            validate_row_modes2(modes, height, false)?;
+            let (p0, rest) = planes.split_at(pixels);
+            let (p1, p2) = rest.split_at(pixels);
+            let (prev0, rrest) = ring.split_at_mut(width);
+            let (prev1, prev2) = rrest.split_at_mut(width);
+            for y in 0..height {
+                check_row()?;
+                let start = y * width;
+                let mode = row_mode2(modes, y);
+                filter_simd::rowmix_3plane(
+                    mode,
+                    c_rg,
+                    c_bg,
+                    c_br,
+                    true,
+                    &p0[start..start + width],
+                    &p1[start..start + width],
+                    &p2[start..start + width],
+                    prev0,
+                    prev1,
+                    prev2,
+                    &mut output[y * stride..][..out_row_bytes],
+                );
+            }
+            Ok(())
+        }
+        KIND_ROW_INTERLEAVED_ROWMIX => {
+            let flags = r.u8()?;
+            if flags & !1 != 0 {
+                return Err(BAD_FILTER);
+            }
+            let (c_rg, c_bg) = if flags & 1 != 0 { (4, 4) } else { (0, 0) };
+            let modes_len = row_modes2_bytes(height);
+            let frame = r.bytes(r.remaining())?;
+            let (data, ring) =
+                scratch.decompress_exact_with_ring(frame, modes_len + pixels * 3, width * 3)?;
+            let (modes, payload) = data.split_at(modes_len);
+            validate_row_modes2(modes, height, false)?;
+            let (prev0, rrest) = ring.split_at_mut(width);
+            let (prev1, prev2) = rrest.split_at_mut(width);
+            for y in 0..height {
+                check_row()?;
+                let base = y * width * 3;
+                let mode = row_mode2(modes, y);
+                filter_simd::rowmix_3plane(
+                    mode,
+                    c_rg,
+                    c_bg,
+                    0,
+                    true,
+                    &payload[base..base + width],
+                    &payload[base + width..base + width * 2],
+                    &payload[base + width * 2..base + width * 3],
+                    prev0,
+                    prev1,
+                    prev2,
+                    &mut output[y * stride..][..out_row_bytes],
+                );
+            }
+            Ok(())
+        }
+        KIND_PACKED_ROWMIX => {
+            let flags = r.u8()?;
+            if flags & !1 != 0 {
+                return Err(BAD_FILTER);
+            }
+            let sg = flags & 1 != 0;
+            let modes_len = row_modes2_bytes(height);
+            let frame = r.bytes(r.remaining())?;
+            let (data, ring) =
+                scratch.decompress_exact_with_ring(frame, modes_len + pixels * 3, out_row_bytes)?;
+            let (modes, payload) = data.split_at(modes_len);
+            validate_row_modes2(modes, height, false)?;
+            for y in 0..height {
+                check_row()?;
+                let base = y * out_row_bytes;
+                let mode = row_mode2(modes, y);
+                filter_simd::packed_rowmix_row(
+                    mode,
+                    3,
+                    sg,
+                    &payload[base..base + out_row_bytes],
+                    ring,
+                    &mut output[y * stride..][..out_row_bytes],
+                );
             }
             Ok(())
         }
         KIND_PALETTE_BYTE => {
-            let (palette, palette_len) = parse_palette(&mut r)?;
+            let (palette, palette_len) = parse_palette3(r)?;
             let frame = r.bytes(r.remaining())?;
             let indices = scratch.decompress_exact(frame, pixels)?;
             check_indices(indices, palette_len)?;
-            write_palette_byte_rows(indices, &palette, width, height, output, stride, check_row)
+            write_palette3_byte_rows(indices, &palette, width, height, output, stride, check_row)
         }
         KIND_PALETTE_PACKED => {
-            let (palette, palette_len) = parse_palette(&mut r)?;
+            let (palette, palette_len) = parse_palette3(r)?;
             let bpp = packed_bpp(palette_len);
             if bpp == 0 {
                 if r.remaining() != 0 {
                     return Err(BAD_FILTER);
                 }
-                return write_palette_packed_rows(
+                return write_palette3_packed_rows(
                     &[],
                     &palette,
                     0,
@@ -1126,12 +2234,12 @@ pub(super) fn decode(
             let expected = packed_row_bytes(width, bpp) * height;
             let packed = scratch.decompress_exact(frame, expected)?;
             validate_packed_indices(packed, width, bpp, palette_len)?;
-            write_palette_packed_rows(
+            write_palette3_packed_rows(
                 packed, &palette, bpp, width, height, output, stride, check_row,
             )
         }
         KIND_PALETTE_ROW_XOR => {
-            let (palette, palette_len) = parse_palette(&mut r)?;
+            let (palette, palette_len) = parse_palette3(r)?;
             let mask_len = row_mask_bytes(height);
             let frame = r.bytes(r.remaining())?;
             let data = scratch.decompress_exact(frame, mask_len + pixels)?;
@@ -1141,11 +2249,293 @@ pub(super) fn decode(
                 if row_bit(mask, y) {
                     let start = y * width;
                     let (prev, cur) = indices[start - width..start + width].split_at_mut(width);
-                    xor_row(cur, prev);
+                    filter_simd::xor_row(cur, prev);
                 }
             }
             check_indices(indices, palette_len)?;
-            write_palette_byte_rows(indices, &palette, width, height, output, stride, check_row)
+            write_palette3_byte_rows(indices, &palette, width, height, output, stride, check_row)
+        }
+        KIND_PALETTE_ROW_MIX => {
+            let (palette, palette_len) = parse_palette3(r)?;
+            if palette_len == 1 {
+                if r.remaining() != 0 {
+                    return Err(BAD_FILTER);
+                }
+                return write_palette3_packed_rows(
+                    &[],
+                    &palette,
+                    0,
+                    width,
+                    height,
+                    output,
+                    stride,
+                    check_row,
+                );
+            }
+            let modes_len = row_modes2_bytes(height);
+            let frame = r.bytes(r.remaining())?;
+            let data = scratch.decompress_exact(frame, modes_len + pixels)?;
+            let (modes, indices) = data.split_at_mut(modes_len);
+            validate_row_modes2(modes, height, true)?;
+            reconstruct_palette_row_mix(modes, indices, width, height);
+            check_indices(indices, palette_len)?;
+            write_palette3_byte_rows(indices, &palette, width, height, output, stride, check_row)
+        }
+        _ => Err(BAD_FILTER),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn decode(
+    (width, height): (usize, usize),
+    channels: Channels,
+    sample: SampleType,
+    bytes: &[u8],
+    output: &mut [u8],
+    stride: usize,
+    scratch: &mut zstd_group::Scratch,
+    mut check_row: impl FnMut() -> Result<(), Error>,
+) -> Result<(), Error> {
+    let mut r = ByteReader::new(bytes);
+    if r.u8()? != FILTER_MODE {
+        return Err(BAD_FILTER);
+    }
+    let kind = r.u8()?;
+    let pixels = width * height;
+    match (channels, sample) {
+        (Channels::Rgb, SampleType::U8) => decode_rgb8_body(
+            kind,
+            &mut r,
+            (width, height),
+            output,
+            stride,
+            scratch,
+            check_row,
+        ),
+        (Channels::Gray, SampleType::U8) => match kind {
+            KIND_GRAY8_RAW => {
+                let frame = r.bytes(r.remaining())?;
+                let data = scratch.decompress_exact(frame, pixels)?;
+                for y in 0..height {
+                    check_row()?;
+                    output[y * stride..][..width].copy_from_slice(&data[y * width..][..width]);
+                }
+                Ok(())
+            }
+            KIND_GRAY8_ROWMIX => {
+                let modes_len = row_modes2_bytes(height);
+                let frame = r.bytes(r.remaining())?;
+                let (data, ring) =
+                    scratch.decompress_exact_with_ring(frame, modes_len + pixels, width)?;
+                let (modes, payload) = data.split_at(modes_len);
+                validate_row_modes2(modes, height, false)?;
+                for y in 0..height {
+                    check_row()?;
+                    let mode = row_mode2(modes, y);
+                    filter_simd::rowmix_1plane(
+                        mode,
+                        &payload[y * width..][..width],
+                        ring,
+                        &mut output[y * stride..][..width],
+                    );
+                }
+                Ok(())
+            }
+            _ => Err(BAD_FILTER),
+        },
+        (Channels::Rgba, SampleType::U8) => {
+            if kind != KIND_RGBA8_FILTER {
+                return Err(BAD_FILTER);
+            }
+            let subkind = r.u8()?;
+            match subkind {
+                RGBA_SUB_OPAQUE_RGB => {
+                    let rgb_kind = r.u8()?;
+                    decode_rgb8_body(
+                        rgb_kind,
+                        &mut r,
+                        (width, height),
+                        output,
+                        stride,
+                        scratch,
+                        check_row,
+                    )?;
+                    for y in 0..height {
+                        filter_simd::expand_rgb_to_rgba255_inplace(
+                            &mut output[y * stride..][..width * 4],
+                            width,
+                        );
+                    }
+                    Ok(())
+                }
+                RGBA_SUB_PALETTE => {
+                    let (palette, palette_len) = parse_palette4(&mut r)?;
+                    if palette_len == 1 {
+                        if r.remaining() != 0 {
+                            return Err(BAD_FILTER);
+                        }
+                        let c = palette[0];
+                        for y in 0..height {
+                            check_row()?;
+                            output[y * stride..][..width * 4]
+                                .as_chunks_mut::<4>()
+                                .0
+                                .fill(c);
+                        }
+                        return Ok(());
+                    }
+                    let modes_len = row_modes2_bytes(height);
+                    let frame = r.bytes(r.remaining())?;
+                    let data = scratch.decompress_exact(frame, modes_len + pixels)?;
+                    let (modes, indices) = data.split_at_mut(modes_len);
+                    validate_row_modes2(modes, height, true)?;
+                    reconstruct_palette_row_mix(modes, indices, width, height);
+                    check_indices(indices, palette_len)?;
+                    write_palette4_byte_rows(
+                        indices, &palette, width, height, output, stride, check_row,
+                    )
+                }
+                RGBA_SUB_4PLANE_ROWMIX => {
+                    let flags = r.u8()?;
+                    if flags & !1 != 0 {
+                        return Err(BAD_FILTER);
+                    }
+                    let sg = flags & 1 != 0;
+                    let modes_len = row_modes2_bytes(height);
+                    let frame = r.bytes(r.remaining())?;
+                    let (data, ring) = scratch.decompress_exact_with_ring(
+                        frame,
+                        modes_len + pixels * 4,
+                        width * 4,
+                    )?;
+                    let (modes, planes) = data.split_at(modes_len);
+                    validate_row_modes2(modes, height, false)?;
+                    let (p0, r1) = planes.split_at(pixels);
+                    let (p1, r2) = r1.split_at(pixels);
+                    let (p2, p3) = r2.split_at(pixels);
+                    let (prev0, rr1) = ring.split_at_mut(width);
+                    let (prev1, rr2) = rr1.split_at_mut(width);
+                    let (prev2, prev3) = rr2.split_at_mut(width);
+                    for y in 0..height {
+                        check_row()?;
+                        let start = y * width;
+                        let mode = row_mode2(modes, y);
+                        filter_simd::rowmix_4plane_sg(
+                            mode,
+                            sg,
+                            &p0[start..start + width],
+                            &p1[start..start + width],
+                            &p2[start..start + width],
+                            &p3[start..start + width],
+                            prev0,
+                            prev1,
+                            prev2,
+                            prev3,
+                            &mut output[y * stride..][..width * 4],
+                        );
+                    }
+                    Ok(())
+                }
+                RGBA_SUB_PACKED_ROWMIX => {
+                    let flags = r.u8()?;
+                    if flags & !1 != 0 {
+                        return Err(BAD_FILTER);
+                    }
+                    let sg = flags & 1 != 0;
+                    let out_row_bytes = width * 4;
+                    let modes_len = row_modes2_bytes(height);
+                    let frame = r.bytes(r.remaining())?;
+                    let (data, ring) = scratch.decompress_exact_with_ring(
+                        frame,
+                        modes_len + pixels * 4,
+                        out_row_bytes,
+                    )?;
+                    let (modes, payload) = data.split_at(modes_len);
+                    validate_row_modes2(modes, height, false)?;
+                    for y in 0..height {
+                        check_row()?;
+                        let base = y * out_row_bytes;
+                        let mode = row_mode2(modes, y);
+                        filter_simd::packed_rowmix_row(
+                            mode,
+                            4,
+                            sg,
+                            &payload[base..base + out_row_bytes],
+                            ring,
+                            &mut output[y * stride..][..out_row_bytes],
+                        );
+                    }
+                    Ok(())
+                }
+                _ => Err(BAD_FILTER),
+            }
+        }
+        (
+            ch @ (Channels::Gray | Channels::Rgb | Channels::Rgba),
+            SampleType::U16 | SampleType::F16,
+        ) => {
+            if kind != KIND_WIDE16_SPLIT {
+                return Err(BAD_FILTER);
+            }
+            let flags = r.u8()?;
+            let nch = ch.count();
+            if flags & !1 != 0 || (flags & 1 != 0 && nch < 3) {
+                return Err(BAD_FILTER);
+            }
+            let sg16 = flags & 1 != 0;
+            let nplanes = nch * 2;
+            let modes_len = row_modes2_bytes(height);
+            let frame = r.bytes(r.remaining())?;
+            let (data, ring) = scratch.decompress_exact_with_ring(
+                frame,
+                modes_len + pixels * nplanes,
+                width * nplanes,
+            )?;
+            let (modes, payload) = data.split_at(modes_len);
+            validate_row_modes2(modes, height, false)?;
+            let row_bytes = width * nplanes;
+            let mut empty = [];
+            for y in 0..height {
+                check_row()?;
+                let mode = row_mode2(modes, y);
+                let off = y * width;
+                for pl in 0..nplanes {
+                    let src = &payload[pl * pixels + off..][..width];
+                    let prev = &mut ring[pl * width..][..width];
+                    filter_simd::rowmix_1plane(mode, src, prev, &mut empty);
+                }
+                let dst = &mut output[y * stride..][..row_bytes];
+                if sg16 {
+                    for x in 0..width {
+                        let g = u16::from_le_bytes([ring[width + x], ring[x]]);
+                        let dr = u16::from_le_bytes([ring[3 * width + x], ring[2 * width + x]]);
+                        let db = u16::from_le_bytes([ring[5 * width + x], ring[4 * width + x]]);
+                        let r = dr.wrapping_add(g).to_le_bytes();
+                        let gb = g.to_le_bytes();
+                        let b = db.wrapping_add(g).to_le_bytes();
+                        let p = x * nplanes;
+                        dst[p] = r[0];
+                        dst[p + 1] = r[1];
+                        dst[p + 2] = gb[0];
+                        dst[p + 3] = gb[1];
+                        dst[p + 4] = b[0];
+                        dst[p + 5] = b[1];
+                        if nch == 4 {
+                            dst[p + 6] = ring[7 * width + x];
+                            dst[p + 7] = ring[6 * width + x];
+                        }
+                    }
+                } else {
+                    for x in 0..width {
+                        let p = x * nplanes;
+                        for c in 0..nch {
+                            dst[p + c * 2] = ring[(c * 2 + 1) * width + x]; // LSB
+                            dst[p + c * 2 + 1] = ring[(c * 2) * width + x]; // MSB
+                        }
+                    }
+                }
+            }
+            Ok(())
         }
         _ => Err(BAD_FILTER),
     }

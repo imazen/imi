@@ -11,7 +11,7 @@ use std::time::Duration;
 #[cfg(feature = "lab-zstd")]
 use imij::lab::{
     LosslessLzProbe, LosslessLzProbeArm, LosslessLzProbeScratch, ZstdFilter,
-    encode_lossless_lz_zstd, encode_lossless_zstd_filter,
+    encode_lossless_hybrid_zstd, encode_lossless_lz_zstd, encode_lossless_zstd_filter,
 };
 use imij::lab::{LzDistance, LzOptions, encode_lossless_lz};
 use imij::{Channels, ImageInfo, ImageRef, ImiEncoderConfig, Metadata, SampleType};
@@ -109,6 +109,7 @@ fn zstd_filter_cases() -> impl Iterator<Item = (String, ZstdFilter, i32)> {
         ("pal-pack", PalettePacked, 1),
         ("pal-pack", PalettePacked, 15),
         ("pal-xor", PaletteRowXor, 15),
+        ("pal-mix", PaletteSortedRowMix, 15),
         ("up", UpPlanes, 1),
         ("up", UpPlanes, 15),
         ("up-all", UpAllPlanes, 15),
@@ -118,13 +119,50 @@ fn zstd_filter_cases() -> impl Iterator<Item = (String, ZstdFilter, i32)> {
         ("sg-up", SubtractGreenUpPlanes, 15),
         ("sg-sub", SubtractGreenSubPlanes, 1),
         ("sg-sub", SubtractGreenSubPlanes, 15),
+        ("sg-grad", SubtractGreenGradPlanes, 1),
+        ("sg-grad", SubtractGreenGradPlanes, 15),
+        ("sg-rowmix", SubtractGreenRowMixPlanes, 1),
+        ("sg-rowmix", SubtractGreenRowMixPlanes, 15),
+        ("cross-rowmix", CrossColorRowMixPlanes, 15),
+        ("packed", PackedRowMix, 15),
+        ("rowint", RowInterleavedRowMix, 15),
         ("all3-nosub", AutoNoSub, 1),
         ("all3-nosub", AutoNoSub, 15),
         ("all3", AutoAll, 1),
         ("all3", AutoAll, 15),
+        ("v2-all", AutoV2All, 1),
+        ("v2-all", AutoV2All, 3),
+        ("v2-all", AutoV2All, 6),
+        ("v2-all", AutoV2All, 15),
+        ("v2-fast", AutoV2Fast, 1),
+        ("v2-fast", AutoV2Fast, 3),
+        ("v2-fast", AutoV2Fast, 6),
+        ("v2-fast", AutoV2Fast, 15),
     ]
     .into_iter()
     .map(|(name, filter, level)| (format!("zf-{name}-l{level}"), filter, level))
+}
+
+#[cfg(feature = "lab-zstd")]
+fn hybrid_cases() -> impl Iterator<Item = (String, ZstdFilter, i32, u32)> {
+    use ZstdFilter::*;
+    [
+        ("hybrid-v2-all-l15", AutoV2All, 15, 1000u32),
+        ("hybrid-v2-fast-l15", AutoV2Fast, 15, 1000),
+        ("hybrid-v2-fast-l6", AutoV2Fast, 6, 1000),
+        ("hybrid-v2-fast-l3", AutoV2Fast, 3, 1000),
+        ("hybrid-v2-b102-l15", AutoV2Fast, 15, 1020),
+    ]
+    .into_iter()
+    .map(|(name, filter, level, bias)| (name.to_string(), filter, level, bias))
+}
+
+fn study_group_rows(info: &ImageInfo) -> u32 {
+    let kib: usize = std::env::var("IMIJ_STUDY_GROUP_KIB")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(256);
+    (kib * 1024 / info.row_bytes()).max(1) as u32
 }
 
 fn source(path: &Path) -> (ImageInfo, Vec<u8>) {
@@ -212,7 +250,7 @@ fn prepare_filters(source_dir: &Path, directory: &Path, threads: usize, selected
     fs::create_dir_all(directory).unwrap();
     let image = ImageRef::packed(&pixels, &info);
     let meta = Metadata::default();
-    let rows = (256 * 1024 / info.row_bytes()).max(1) as u32;
+    let rows = study_group_rows(&info);
     let mut output = vec![0; pixels.len()];
     let pixel_digest = xxh3_128(&pixels);
     let mut record = |name: &str, bytes: Vec<u8>| {
@@ -224,16 +262,24 @@ fn prepare_filters(source_dir: &Path, directory: &Path, threads: usize, selected
             xxh3_128(&bytes)
         );
     };
+    let baseline = ImiEncoderConfig::lossless()
+        .with_effort(7.5)
+        .with_threads(threads);
     if selected.is_empty() || selected.iter().any(|name| name == "imi") {
-        let baseline = ImiEncoderConfig::lossless()
-            .with_effort(7.5)
-            .with_threads(threads);
         record("imi", baseline.encode_samples(image, &meta).unwrap());
     }
     for (name, filter, level) in zstd_filter_cases() {
         if selected.is_empty() || selected.contains(&name) {
             let bytes =
                 encode_lossless_zstd_filter(image, &meta, rows, threads, filter, level).unwrap();
+            record(&name, bytes);
+        }
+    }
+    for (name, filter, level, bias) in hybrid_cases() {
+        if selected.is_empty() || selected.contains(&name) {
+            let bytes =
+                encode_lossless_hybrid_zstd(image, &meta, &baseline, threads, filter, level, bias)
+                    .unwrap();
             record(&name, bytes);
         }
     }
@@ -259,6 +305,16 @@ fn measure(
     #[cfg(feature = "lab-zstd")]
     if selected.iter().any(|name| name.starts_with("zf-")) {
         names.extend(zstd_filter_cases().map(|(name, _, _)| (name.clone(), name)));
+    }
+    #[cfg(feature = "lab-zstd")]
+    if selected.iter().any(|name| name.starts_with("hybrid-")) {
+        names.extend(hybrid_cases().map(|(name, _, _, _)| (name.clone(), name)));
+    }
+    // Also allow measuring any custom packet filename passed in `selected` (e.g. group-size sweeps).
+    for s in selected {
+        if !names.iter().any(|(n, _)| n == s) && directory.join(s).is_file() {
+            names.push((s.clone(), s.clone()));
+        }
     }
     names.retain(|(name, _)| {
         name.starts_with("imi") || selected.is_empty() || selected.contains(name)
@@ -413,12 +469,13 @@ fn profile(source_dir: &Path, directory: &Path, threads: usize, variant: &str, i
 #[cfg(feature = "lab-zstd")]
 fn measure_encode(source_dir: &Path, result: &Path, selected: &[String]) {
     let (info, pixels) = source(source_dir);
-    let rows = (256 * 1024 / info.row_bytes()).max(1) as u32;
+    let rows = study_group_rows(&info);
     enum Encoding {
         Ordinary,
         Native(LzOptions),
         Zstd(LzOptions, i32),
         ZstdFilter(ZstdFilter, i32),
+        Hybrid(ZstdFilter, i32, u32),
     }
     let info = Arc::new(info);
     let pixels = Arc::new(pixels);
@@ -441,6 +498,10 @@ fn measure_encode(source_dir: &Path, result: &Path, selected: &[String]) {
                     Encoding::Native(options)
                 } else if let Some((_, options, level)) = zstd_cases().find(|(id, ..)| id == name) {
                     Encoding::Zstd(options, level)
+                } else if let Some((_, filter, level, bias)) =
+                    hybrid_cases().find(|(id, ..)| id == name)
+                {
+                    Encoding::Hybrid(filter, level, bias)
                 } else {
                     let (_, filter, level) =
                         zstd_filter_cases().find(|(id, ..)| id == name).unwrap();
@@ -468,6 +529,11 @@ fn measure_encode(source_dir: &Path, result: &Path, selected: &[String]) {
                                 Encoding::ZstdFilter(filter, level) => encode_lossless_zstd_filter(
                                     image, &meta, rows, 1, filter, level,
                                 ),
+                                Encoding::Hybrid(filter, level, bias) => {
+                                    encode_lossless_hybrid_zstd(
+                                        image, &meta, &baseline, 1, filter, level, bias,
+                                    )
+                                }
                             }
                             .unwrap(),
                         )

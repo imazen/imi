@@ -3,7 +3,11 @@
 
 mod entropy;
 #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
+mod filter_simd;
+#[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
 mod filter_zstd;
+#[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
+pub(crate) use filter_zstd::FILTER_MODE;
 #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
 pub use filter_zstd::ZstdFilter;
 #[cfg(feature = "lab-zstd")]
@@ -12,6 +16,8 @@ mod study;
 pub use study::{LosslessLzProbe, LosslessLzProbeArm, LosslessLzProbeScratch};
 #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
 mod zstd_group;
+#[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
+pub(crate) use zstd_group::Scratch as FilterScratch;
 
 use alloc::collections::BTreeMap;
 use alloc::vec;
@@ -25,6 +31,7 @@ use crate::{ByteReader, Channels, Error, ImageRef, Metadata, SampleType, put_var
 use entropy::{Histogram, Symbol, TABLES_PER_GROUP};
 
 const LIMIT: usize = 1 << 18;
+pub(crate) const FILTER_LIMIT: usize = 1 << 19;
 const TILE: usize = 32;
 const LOCAL: usize = 72;
 const MODE: u8 = 3;
@@ -136,8 +143,16 @@ pub fn encode_lossless_lz_zstd(
     encode_file(image, meta, rows, threads, options, Coder::Zstd { level })
 }
 
+#[cfg(feature = "lab-zstd")]
+pub(crate) fn supports_filter_format(channels: Channels, sample: SampleType) -> bool {
+    matches!(channels, Channels::Gray | Channels::Rgb | Channels::Rgba)
+        && matches!(sample, SampleType::U8 | SampleType::U16 | SampleType::F16)
+}
+
 /// Write a complete laboratory image using direct reversible filters over
 /// single-segment Zstd group frames (`FILTER_MODE = 4`).
+///
+/// Supports `Gray8`, `Rgb8`, `Rgba8`, and 16-bit `U16`/`F16` (`Gray`, `Rgb`, `Rgba`).
 #[cfg(feature = "lab-zstd")]
 pub fn encode_lossless_zstd_filter(
     image: ImageRef<'_>,
@@ -148,14 +163,17 @@ pub fn encode_lossless_zstd_filter(
     level: i32,
 ) -> Result<Vec<u8>, Error> {
     let info = image.info;
-    if info.channels != Channels::Rgb || info.sample != SampleType::U8 {
-        return Err(Error::InvalidInput("experimental LZ expects RGB8"));
+    if !supports_filter_format(info.channels, info.sample) {
+        return Err(Error::InvalidInput(
+            "direct-Zstd filter expects Gray/Rgb/Rgba in U8/U16/F16",
+        ));
     }
     info.validate_precision()?;
     let width = info.width as usize;
     let height = info.height as usize;
     let rows = (rows as usize).min(height);
-    execution_cost(width as u128, rows as u128, true)?;
+    let bpp = info.channels.count() * info.sample.bytes();
+    execution_cost(width as u128, rows as u128, bpp as u128, true)?;
     let extent = info
         .checked_stride_len(image.stride)
         .ok_or(Error::InvalidInput("experimental LZ image layout"))?;
@@ -168,22 +186,16 @@ pub fn encode_lossless_zstd_filter(
     jobs.extend((0..height).step_by(rows));
     let units = crate::par::par_map(jobs, threads, |_, start| {
         let group_rows = rows.min(height - start);
-        let mut pixels = Vec::new();
-        pixels
-            .try_reserve_exact(group_rows * width)
-            .map_err(|_| Error::TooLarge)?;
-        for y in start..start + group_rows {
-            let start = y * image.stride;
-            pixels.extend(
-                image.pixels[start..start + width * 3]
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .copied()
-                    .map(pack),
-            );
-        }
-        filter_zstd::encode_group(&pixels, width, filter, level)
+        filter_zstd::encode_group_rect(
+            &image.pixels[start * image.stride..],
+            image.stride,
+            width,
+            group_rows,
+            info.channels,
+            info.sample,
+            filter,
+            level,
+        )
     })
     .into_iter()
     .collect::<Result<Vec<_>, _>>()?;
@@ -199,6 +211,171 @@ pub fn encode_lossless_zstd_filter(
         &head,
         &units,
         crate::quick::features(crate::QuickBitSmarts::Off),
+        &[],
+        None,
+        &NoPulse,
+    )
+}
+
+/// Write a complete hybrid V4 lossless image where each group independently
+/// selects between ordinary IMI lossless coding and direct reversible Zstd
+/// filtering (`FILTER_MODE = 4`).
+///
+/// `zstd_bias_permille` controls the size threshold for picking Zstd over IMI:
+/// `1000` picks strictly smaller bytes; e.g. `1020` prefers Zstd whenever its
+/// group payload is within +2% of the ordinary IMI group.
+#[cfg(feature = "lab-zstd")]
+#[allow(clippy::too_many_arguments)]
+pub fn encode_lossless_hybrid_zstd(
+    image: ImageRef<'_>,
+    meta: &Metadata,
+    imi_cfg: &crate::ImiEncoderConfig,
+    threads: usize,
+    filter: ZstdFilter,
+    level: i32,
+    zstd_bias_permille: u32,
+) -> Result<Vec<u8>, Error> {
+    let imi_cfg = match imi_cfg.lower() {
+        crate::config::Lowered::Lossless(c) => c,
+        _ => {
+            return Err(Error::InvalidInput(
+                "hybrid Zstd V4 requires a lossless ImiEncoderConfig",
+            ));
+        }
+    };
+    let info = image.info;
+    if !supports_filter_format(info.channels, info.sample) {
+        return Err(Error::InvalidInput(
+            "hybrid Zstd V4 expects Gray/Rgb/Rgba in U8/U16/F16",
+        ));
+    }
+    info.validate_precision()?;
+    let extent = info
+        .checked_stride_len(image.stride)
+        .ok_or(Error::InvalidInput("hybrid Zstd V4 image layout"))?;
+    if image.pixels.len() < extent {
+        return Err(Error::InvalidInput("hybrid Zstd V4 source extent"));
+    }
+    let (raw_head, imi_units) =
+        crate::v1::encode_v4_parts_for_hybrid(image.pixels, image.stride, info, &imi_cfg)?;
+    let mut r = ByteReader::new(&raw_head);
+    let present = r.varint()?;
+    if present & (crate::v1::H_QUICK | crate::v1::H_LAB_BANK) != 0 {
+        return Err(Error::InvalidInput(
+            "hybrid Zstd V4 requires standard non-quick lossless config",
+        ));
+    }
+    let head_tail = &raw_head[r.pos..];
+    let mut tr = ByteReader::new(head_tail);
+    let _lanes = tr.u8()?;
+    let hs = tr.var_usize()?;
+    let gcols = tr.var_usize()?;
+    let width = info.width as usize;
+    let height = info.height as usize;
+    let ngroups = if gcols == 0 { 1 } else { width.div_ceil(gcols) };
+    let bpp = info.channels.count() * info.sample.bytes();
+    let jobs: Vec<(usize, Vec<u8>)> = imi_units.into_iter().enumerate().collect();
+    let bias = u64::from(zstd_bias_permille.max(1));
+    let selected = crate::par::par_map(jobs, threads, |_, (id, imi_unit)| {
+        let gx = id % ngroups;
+        let gy = id / ngroups;
+        let x0 = if gcols == 0 { 0 } else { gx * gcols };
+        let gw = if gcols == 0 {
+            width
+        } else {
+            gcols.min(width - x0)
+        };
+        let y0 = gy * hs;
+        let gh = hs.min(height - y0);
+        let imi_len = 1 + imi_unit.len();
+        let zstd_unit = if gw * gh <= FILTER_LIMIT {
+            Some(filter_zstd::encode_group_rect(
+                &image.pixels[y0 * image.stride + x0 * bpp..],
+                image.stride,
+                gw,
+                gh,
+                info.channels,
+                info.sample,
+                filter,
+                level,
+            )?)
+        } else {
+            None
+        };
+        if let Some(zstd_unit) = zstd_unit {
+            if (zstd_unit.len() as u64) * 1000 <= (imi_len as u64) * bias {
+                return Ok::<_, Error>((zstd_unit.clone(), false, Some(zstd_unit)));
+            }
+            let mut tagged = Vec::with_capacity(imi_len);
+            tagged.push(0u8);
+            tagged.extend_from_slice(&imi_unit);
+            return Ok((tagged, true, Some(zstd_unit)));
+        }
+        let mut tagged = Vec::with_capacity(imi_len);
+        tagged.push(0u8);
+        tagged.extend_from_slice(&imi_unit);
+        Ok((tagged, true, None))
+    })
+    .into_iter()
+    .collect::<Result<Vec<_>, _>>()?;
+
+    let mut imi_only = Vec::new();
+    let mut units = Vec::with_capacity(selected.len());
+    let mut all_zstd: Option<Vec<Vec<u8>>> =
+        (gcols == 0).then(|| Vec::with_capacity(selected.len()));
+    for (unit, is_imi, zstd_opt) in selected {
+        if is_imi {
+            imi_only.push(unit[1..].to_vec());
+        }
+        units.push(unit);
+        if let Some(ref mut list) = all_zstd {
+            if let Some(zu) = zstd_opt {
+                list.push(zu);
+            } else {
+                all_zstd = None;
+            }
+        }
+    }
+
+    let mut hybrid_head = Vec::with_capacity(raw_head.len() + 2);
+    put_varint(&mut hybrid_head, present | crate::v1::H_HYBRID_ZSTD_LAB);
+    hybrid_head.extend_from_slice(head_tail);
+
+    // When omitting the unused rANS model header makes a pure direct-Zstd V4
+    // file strictly smaller (common on small 512px plots/UI), emit the compact
+    // direct-Zstd header instead of paying the unused IMI model head.
+    if let Some(zstd_units) = all_zstd {
+        let mut compact_head = Vec::new();
+        let compact_present =
+            crate::v1::H_QUICK | crate::v1::H_QUICK_LZ_LAB | crate::v1::H_QUICK_LZ_ZSTD_LAB;
+        put_varint(&mut compact_head, compact_present);
+        compact_head.push(1);
+        put_varint(&mut compact_head, hs as u64);
+        put_varint(&mut compact_head, 0);
+        let hybrid_est = hybrid_head.len() + units.iter().map(Vec::len).sum::<usize>();
+        let compact_est = compact_head.len() + zstd_units.iter().map(Vec::len).sum::<usize>();
+        if (compact_est as u64) * 1000 <= (hybrid_est as u64) * bias {
+            return crate::v4::emit::encode_numeric_v4_file(
+                info,
+                meta,
+                &compact_head,
+                &zstd_units,
+                crate::quick::features(crate::QuickBitSmarts::Off),
+                &[],
+                None,
+                &NoPulse,
+            );
+        }
+    }
+
+    let features =
+        crate::v1::head_features(info, &raw_head).union(crate::v1::stripes_features(&imi_only));
+    crate::v4::emit::encode_numeric_v4_file(
+        info,
+        meta,
+        &hybrid_head,
+        &units,
+        features,
         &[],
         None,
         &NoPulse,
@@ -222,7 +399,7 @@ fn encode_file(
     let height = info.height as usize;
     let rows = (rows as usize).min(height);
     let zstd = coder.tag() == ZSTD;
-    execution_cost(width as u128, rows as u128, zstd)?;
+    execution_cost(width as u128, rows as u128, 3, zstd)?;
     let extent = info
         .checked_stride_len(image.stride)
         .ok_or(Error::InvalidInput("experimental LZ image layout"))?;
@@ -275,21 +452,43 @@ fn encode_file(
     )
 }
 
-pub(crate) fn execution_cost(width: u128, rows: u128, zstd: bool) -> Result<(u128, u128), Error> {
+pub(crate) fn execution_cost(
+    width: u128,
+    rows: u128,
+    bpp: u128,
+    zstd: bool,
+) -> Result<(u128, u128), Error> {
     let pixels = width.checked_mul(rows).ok_or(Error::TooLarge)?;
-    if pixels == 0 || pixels > LIMIT as u128 {
+    let max_pixels = if zstd { FILTER_LIMIT } else { LIMIT } as u128;
+    if pixels == 0 || pixels > max_pixels {
         return Err(Error::TooLarge);
     }
-    // Transformed u32 history, fixed maximum entropy lookup/scratch and
-    // one row for the caller's strided-output and selected-access routes.
-    let mut bytes = 4 * pixels + 256 * 1024 + width * 3;
+    let raw = pixels.checked_mul(bpp.max(3)).ok_or(Error::TooLarge)?;
+    // Transformed u32 history (MODE=3) or decompressed planes + L1 ring buffer
+    // (FILTER_MODE=4), plus fixed entropy scratch and strided output row.
+    let mut bytes = 4 * pixels + 256 * 1024 + width * bpp * 2;
     let mut work = 32 * pixels + 64 * 1024 + 2 * rows;
     if zstd {
-        // Expanded symbols, decoder context, and the portable decoder's ring,
-        // literals and sequence workspace. The packet caps the frame window.
-        bytes += 4 * pixels + 6 * 1024 * 1024;
-        work += 32 * pixels + 128 * 1024;
+        // Expanded symbols/planes, decoder context, and the portable decoder's
+        // ring, literals and sequence workspace. The packet caps the frame window.
+        bytes += raw.max(4 * pixels) + 6 * 1024 * 1024;
+        work += 12 * raw + 128 * 1024;
     }
+    Ok((bytes, work))
+}
+
+pub(crate) fn filter_execution_cost(
+    width: u128,
+    rows: u128,
+    bpp: u128,
+) -> Result<(u128, u128), Error> {
+    let pixels = width.checked_mul(rows).ok_or(Error::TooLarge)?;
+    if pixels == 0 || pixels > FILTER_LIMIT as u128 {
+        return Err(Error::TooLarge);
+    }
+    let raw = pixels.checked_mul(bpp).ok_or(Error::TooLarge)?;
+    let bytes = raw + width * bpp * 2 + 6 * 1024 * 1024;
+    let work = 12 * raw + 128 * 1024 + rows;
     Ok((bytes, work))
 }
 
@@ -1242,8 +1441,38 @@ impl<'a> Group<'a> {
     }
 }
 
+#[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decode_filter_group(
+    (width, height): (usize, usize),
+    channels: Channels,
+    sample: SampleType,
+    bytes: &[u8],
+    output: &mut [u8],
+    stride: usize,
+    scratch: &mut FilterScratch,
+    check_row: impl FnMut() -> Result<(), Error>,
+) -> Result<(), Error> {
+    if width.saturating_mul(height) > FILTER_LIMIT {
+        return Err(Error::TooLarge);
+    }
+    filter_zstd::decode(
+        (width, height),
+        channels,
+        sample,
+        bytes,
+        output,
+        stride,
+        scratch,
+        check_row,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn decode(
     (width, height): (usize, usize),
+    channels: Channels,
+    sample: SampleType,
     bytes: &[u8],
     output: &mut [u8],
     stride: usize,
@@ -1255,12 +1484,17 @@ pub(crate) fn decode(
     if zstd && bytes.first() == Some(&filter_zstd::FILTER_MODE) {
         return filter_zstd::decode(
             (width, height),
+            channels,
+            sample,
             bytes,
             output,
             stride,
             &mut scratch.zstd,
             check_row,
         );
+    }
+    if channels != Channels::Rgb || sample != SampleType::U8 || width * height > LIMIT {
+        return Err(Error::Corrupt("experimental LZ mode 3 requires RGB8"));
     }
     Group::new(
         width,
