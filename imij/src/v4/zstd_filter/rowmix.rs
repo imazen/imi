@@ -529,7 +529,7 @@ pub(super) fn decode_rgb8_body(
     stride: usize,
     scratch: &mut ZstdFilterScratch,
     shared: Option<&SharedZstdContext>,
-    mut check_row: impl FnMut() -> Result<(), Error>,
+    check_row: &mut dyn FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
     let pixels = width * height;
     let out_row_bytes = width * 3;

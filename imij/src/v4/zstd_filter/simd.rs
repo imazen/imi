@@ -182,7 +182,6 @@ pub(super) fn sub_row_inplace(cur: &mut [u8]) {
     }
 }
 
-#[inline]
 pub(super) fn rowmix_1plane(mode: u8, src: &[u8], prev: &mut [u8], dst: &mut [u8]) {
     #[cfg(target_arch = "x86_64")]
     if let Some(t) = X64V3Token::summon() {
@@ -240,7 +239,6 @@ pub(super) fn rowmix_1plane(mode: u8, src: &[u8], prev: &mut [u8], dst: &mut [u8
     }
 }
 
-#[inline]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn rowmix_3plane(
     mode: u8,
@@ -367,7 +365,6 @@ pub(super) fn rowmix_3plane(
     }
 }
 
-#[inline]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn rowmix_4plane_sg(
     mode: u8,
@@ -439,7 +436,6 @@ pub(super) fn rowmix_4plane_sg(
     }
 }
 /// Reconstruct one packed interleaved RGB (`bpp = 3`) or RGBA (`bpp = 4`) row.
-#[inline]
 pub(super) fn packed_rowmix_row(
     mode: u8,
     bpp: usize,
@@ -591,7 +587,6 @@ pub(super) fn packed_rowmix_row(
 }
 
 /// Reconstruct one 3-plane row supporting all 7 predictors (`None/Sub/Up/Grad/Paeth/MED/Avg`).
-#[inline]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn rowmix6_3plane(
     mode: u8,
@@ -646,7 +641,6 @@ pub(super) fn rowmix6_3plane(
 }
 
 /// Reconstruct one packed RGB (`bpp = 3`) row supporting all 7 predictors (`None..Avg`).
-#[inline]
 pub(super) fn packed_rowmix6_rgb(mode: u8, sg: bool, src: &[u8], prev: &mut [u8], dst: &mut [u8]) {
     if mode <= ROW_GRAD {
         packed_rowmix_row(mode, 3, sg, src, prev, dst);
@@ -692,7 +686,6 @@ pub(super) fn packed_rowmix6_rgb(mode: u8, sg: bool, src: &[u8], prev: &mut [u8]
 }
 
 /// Expand `row[..width * 3]` RGB8 pixels into `row[..width * 4]` RGBA8 with opaque alpha `255`.
-#[inline]
 pub(super) fn expand_rgb_to_rgba255_inplace(row: &mut [u8], width: usize) {
     #[cfg(target_arch = "x86_64")]
     if let Some(t) = X64V3Token::summon() {

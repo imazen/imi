@@ -537,7 +537,7 @@ impl NumericModel {
                 output,
                 stride,
                 core.rans_v2_scratch(),
-                || session.adapter_work(1),
+                &mut || session.adapter_work(1),
             ),
             super::GROUP_TAG_ZSTD if zstd => super::zstd_filter::decode_filter_group(
                 (width, rows),
@@ -548,7 +548,7 @@ impl NumericModel {
                 stride,
                 core.zstd_filter_scratch(),
                 p.zstd_shared.as_deref(),
-                || session.adapter_work(1),
+                &mut || session.adapter_work(1),
             ),
             _ => Err(Error::Corrupt("V4 lossless group tag")),
         }

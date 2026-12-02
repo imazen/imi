@@ -560,7 +560,6 @@ fn unpredict_rgba_dispatch(
 // Full Stripe Decoder
 // =============================================================================
 
-#[inline(always)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn decode_stripe(
     hdr: &RansV2Header,
@@ -570,7 +569,7 @@ pub(crate) fn decode_stripe(
     output: &mut [u8],
     stride: usize,
     scratch: &mut RansV2Scratch,
-    mut check_row: impl FnMut() -> Result<(), Error>,
+    check_row: &mut dyn FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
     let nch = channels.count();
     if hdr.models.len() != nch

@@ -26,7 +26,7 @@ fn filtered_roundtrip(
             stride,
             &mut ZstdFilterScratch::default(),
             None,
-            || Ok(()),
+            &mut || Ok(()),
         )
         .unwrap_or_else(|error| panic!("filter {:?} on {permutation}: {error}", candidate.header));
         for (actual, want) in dst

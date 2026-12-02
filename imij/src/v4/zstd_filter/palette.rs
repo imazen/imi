@@ -376,7 +376,7 @@ fn write_palette3_byte_rows(
     height: usize,
     output: &mut [u8],
     stride: usize,
-    mut check_row: impl FnMut() -> Result<(), Error>,
+    check_row: &mut dyn FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
     let row_bytes = width * 3;
     for y in 0..height {
@@ -397,7 +397,7 @@ fn write_palette4_byte_rows(
     height: usize,
     output: &mut [u8],
     stride: usize,
-    mut check_row: impl FnMut() -> Result<(), Error>,
+    check_row: &mut dyn FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
     let row_bytes = width * 4;
     for y in 0..height {
@@ -419,7 +419,7 @@ fn write_palette3_packed_rows(
     height: usize,
     output: &mut [u8],
     stride: usize,
-    mut check_row: impl FnMut() -> Result<(), Error>,
+    check_row: &mut dyn FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
     let out_row_bytes = width * 3;
     match bpp {
@@ -536,7 +536,7 @@ pub(super) fn decode_rgb_palette(
     stride: usize,
     scratch: &mut ZstdFilterScratch,
     shared: Option<&SharedZstdContext>,
-    check_row: impl FnMut() -> Result<(), Error>,
+    check_row: &mut dyn FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
     let pixels = width * height;
     match kind {
@@ -604,7 +604,7 @@ pub(super) fn decode_rgba_palette(
     stride: usize,
     scratch: &mut ZstdFilterScratch,
     shared: Option<&SharedZstdContext>,
-    mut check_row: impl FnMut() -> Result<(), Error>,
+    check_row: &mut dyn FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
     let pixels = width * height;
 

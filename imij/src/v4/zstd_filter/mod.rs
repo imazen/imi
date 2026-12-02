@@ -151,7 +151,7 @@ pub(crate) fn decode_filter_group(
     stride: usize,
     scratch: &mut ZstdFilterScratch,
     shared: Option<&SharedZstdContext>,
-    check_row: impl FnMut() -> Result<(), Error>,
+    check_row: &mut dyn FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
     let bpp = channels.count() * sample.bytes();
     if !group_fits(width, rows, bpp) {

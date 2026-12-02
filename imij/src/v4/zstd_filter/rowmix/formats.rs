@@ -196,7 +196,7 @@ pub(in crate::v4::zstd_filter) fn decode_other(
     stride: usize,
     scratch: &mut ZstdFilterScratch,
     shared: Option<&SharedZstdContext>,
-    mut check_row: impl FnMut() -> Result<(), Error>,
+    check_row: &mut dyn FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
     let pixels = width * height;
     match (channels, sample) {

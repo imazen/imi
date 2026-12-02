@@ -447,7 +447,7 @@ pub(super) fn decode_block2d(
     stride: usize,
     scratch: &mut ZstdFilterScratch,
     shared: Option<&SharedZstdContext>,
-    mut check_row: impl FnMut() -> Result<(), Error>,
+    check_row: &mut dyn FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
     if width < BW || height < BH || width > 32767 || height > 32767 {
         return Err(BAD_BLOCK2D);
