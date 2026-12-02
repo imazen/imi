@@ -28,10 +28,17 @@ mod index;
 mod layout;
 mod numeric;
 mod numeric_stream;
-#[cfg(feature = "lab")]
 pub(crate) mod rans_v2;
-#[cfg(feature = "lab")]
+#[cfg(feature = "encode")]
+pub(crate) mod tier1;
 pub(crate) mod zstd_filter;
+
+/// Multi-coder V4 lossless group tags (`3..=255` reserved).
+/// Single-coder files (Baseline-only, pure compact rANS V2, or pure compact Zstd)
+/// omit this 1-byte tag completely.
+pub(crate) const GROUP_TAG_BASELINE: u8 = 0;
+pub(crate) const GROUP_TAG_RANS_V2: u8 = 1;
+pub(crate) const GROUP_TAG_ZSTD: u8 = 2;
 pub use checks::{CheckDescriptor, CheckLimits, CheckList, CheckResult, CheckScope, Checks};
 pub(crate) use checks::{OwnedChecks, TilePixelCheck, tile_pixel_rect};
 mod object;

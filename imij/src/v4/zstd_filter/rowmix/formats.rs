@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(feature = "encode")]
 pub(in crate::v4::zstd_filter) fn build_wide16_split(
     pixels: &[u8],
     width: usize,
@@ -100,11 +101,12 @@ pub(in crate::v4::zstd_filter) fn build_wide16_split(
     }
 
     Candidate {
-        header: vec![FILTER_MODE, KIND_WIDE16_SPLIT, u8::from(sg16)],
+        header: vec![KIND_WIDE16_SPLIT, u8::from(sg16)],
         body,
     }
 }
 
+#[cfg(feature = "encode")]
 #[allow(clippy::too_many_arguments)]
 pub(in crate::v4::zstd_filter) fn build_four_planes_rowmix(
     header: Vec<u8>,

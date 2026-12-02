@@ -59,6 +59,8 @@ fn low_effort_matches_qualified_masks_and_retains_higher_efforts() {
                 cfg = cfg.with_effort(effort);
                 cfg = cfg.tune_lossless(|t| {
                     t.stripe_rows = Some(3);
+                    t.allow_rans_v2 = false;
+                    t.allow_zstd_groups = false;
                 });
                 cfg = cfg.with_column_groups(Some(32));
                 cfg

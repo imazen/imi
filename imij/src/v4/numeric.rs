@@ -198,11 +198,9 @@ impl NumericModel {
         let width = u128::from(rect.width());
         let rows = u128::from(rect.height());
         let row = width * p.bpp() as u128;
-        #[cfg(feature = "lab")]
         if p.quick && p.rans_v2.is_some() {
             let (mut bytes, mut work) =
                 super::rans_v2::execution_cost(width, rows, p.bpp() as u128)?;
-            #[cfg(feature = "lab")]
             if p.zstd_groups
                 && super::zstd_filter::group_fits(
                     rect.width() as usize,
@@ -216,7 +214,6 @@ impl NumericModel {
             }
             return Ok((bytes, work));
         }
-        #[cfg(feature = "lab")]
         if p.quick && p.zstd_groups {
             return super::zstd_filter::execution_cost(width, rows, p.bpp() as u128);
         }
@@ -263,17 +260,13 @@ impl NumericModel {
         if p.bilevel.is_some() {
             state += (physical + 3 * 16) * 12 + 2 * bpp;
         }
-        #[cfg_attr(not(feature = "lab"), allow(unused_mut))]
         let mut total_bytes = state + row;
-        #[cfg_attr(not(feature = "lab"), allow(unused_mut))]
         let mut total_work = physical * rows * (slots + 1) + rows;
-        #[cfg(feature = "lab")]
         if p.rans_v2.is_some() {
             let (r_bytes, r_work) = super::rans_v2::execution_cost(width, rows, bpp)?;
             total_bytes = total_bytes.checked_add(r_bytes).ok_or(Error::TooLarge)?;
             total_work = total_work.max(r_work);
         }
-        #[cfg(feature = "lab")]
         if p.zstd_groups
             && super::zstd_filter::group_fits(
                 rect.width() as usize,
@@ -472,14 +465,9 @@ impl NumericModel {
             let sample = if p.narrow() { 2 } else { 4 };
             scratch += physical * slots * sample * 2 + rows as u128;
         }
-        #[cfg(feature = "lab")]
         let zstd = p.zstd_groups;
-        #[cfg(not(feature = "lab"))]
-        let zstd = false;
-        #[cfg(feature = "lab")]
         let rans = p.rans_v2.is_some();
-        #[cfg(not(feature = "lab"))]
-        let rans = false;
+        let has_base = !p.quick;
         if p.quick && !zstd && !rans {
             *numeric_scratch = Default::default();
             let _working = session.v4_working(scratch)?;
@@ -502,9 +490,7 @@ impl NumericModel {
             template: p.template.is_some(),
             bilevel: p.bilevel.is_some(),
             inter,
-            #[cfg(feature = "lab")]
             zstd_groups: zstd,
-            #[cfg(feature = "lab")]
             rans_v2: rans,
         };
         if (zstd || rans) && inter {
@@ -512,60 +498,60 @@ impl NumericModel {
         }
         let core = numeric_scratch.prepare(shape, scratch, session)?;
         session.adapter_work(work - rows as u128)?;
-        #[cfg(feature = "lab")]
-        if zstd && entropy.first() == Some(&super::zstd_filter::FILTER_MODE) {
-            return super::zstd_filter::decode_filter_group(
+        let coder_count = usize::from(has_base) + usize::from(rans) + usize::from(zstd);
+        let (tag, body) = if coder_count == 1 {
+            let single_tag = if zstd {
+                super::GROUP_TAG_ZSTD
+            } else if rans {
+                super::GROUP_TAG_RANS_V2
+            } else {
+                super::GROUP_TAG_BASELINE
+            };
+            (single_tag, entropy)
+        } else {
+            let Some((&tag, body)) = entropy.split_first() else {
+                return Err(Error::Corrupt("V4 lossless group tag"));
+            };
+            (tag, body)
+        };
+        match tag {
+            super::GROUP_TAG_BASELINE if has_base => {
+                crate::v1::rectangle_into_strided_with_scratch(
+                    p,
+                    &self.output_map,
+                    group,
+                    rows,
+                    body,
+                    output,
+                    stride,
+                    inter,
+                    &|| session.adapter_work(1),
+                    core,
+                )
+            }
+            super::GROUP_TAG_RANS_V2 if rans => super::rans_v2::decode_stripe(
+                p.rans_v2.as_ref().unwrap(),
+                (width, rows),
+                p.info.channels,
+                body,
+                output,
+                stride,
+                core.rans_v2_scratch(),
+                || session.adapter_work(1),
+            ),
+            super::GROUP_TAG_ZSTD if zstd => super::zstd_filter::decode_filter_group(
                 (width, rows),
                 p.info.channels,
                 p.info.sample,
-                entropy,
+                body,
                 output,
                 stride,
                 core.zstd_filter_scratch(),
                 p.zstd_shared.as_deref(),
                 || session.adapter_work(1),
-            );
+            ),
+            _ => Err(Error::Corrupt("V4 lossless group tag")),
         }
-        #[cfg(feature = "lab")]
-        if let Some(header) = &p.rans_v2 {
-            let tag = u8::from(!p.quick);
-            if p.quick || entropy.first() == Some(&tag) {
-                return super::rans_v2::decode_stripe(
-                    header,
-                    (width, rows),
-                    p.info.channels,
-                    entropy,
-                    tag,
-                    output,
-                    stride,
-                    core.rans_v2_scratch(),
-                    || session.adapter_work(1),
-                );
-            }
-        }
-        let entropy = if zstd || rans {
-            let Some((&0, baseline)) = entropy.split_first() else {
-                return Err(Error::Corrupt("hybrid V4 lossless group tag"));
-            };
-            if p.quick {
-                return Err(Error::Corrupt("V4 compact Zstd group tag"));
-            }
-            baseline
-        } else {
-            entropy
-        };
-        crate::v1::rectangle_into_strided_with_scratch(
-            p,
-            &self.output_map,
-            group,
-            rows,
-            entropy,
-            output,
-            stride,
-            inter,
-            &|| session.adapter_work(1),
-            core,
-        )
     }
 }
 

@@ -1,7 +1,10 @@
+#[cfg(feature = "encode")]
 use super::rowmix::{residual_cost, set_row_mode2};
 use super::rowmix::{row_mode2, row_modes2_bytes, validate_row_modes2};
 use super::*;
-use simd::{PAL_NONE, PAL_SUB, PAL_UP, PAL_XOR_UP};
+#[cfg(feature = "encode")]
+use simd::PAL_UP;
+use simd::{PAL_NONE, PAL_SUB, PAL_XOR_UP};
 
 #[inline]
 fn packed_bpp(palette_len: usize) -> usize {
@@ -25,6 +28,7 @@ fn packed_row_bytes(width: usize, bpp: usize) -> usize {
     }
 }
 
+#[cfg(feature = "encode")]
 pub(super) fn make_palette_first_seen(pixels: &[u32]) -> Option<(Vec<[u8; 3]>, Vec<u8>)> {
     let mut keys = [u32::MAX; 512];
     let mut vals = [0u8; 512];
@@ -57,6 +61,7 @@ pub(super) fn make_palette_first_seen(pixels: &[u32]) -> Option<(Vec<[u8; 3]>, V
     Some((palette, indices))
 }
 
+#[cfg(feature = "encode")]
 fn sort_palette_luminance(palette: &[[u8; 3]], indices: &[u8]) -> (Vec<[u8; 3]>, Vec<u8>) {
     let n = palette.len();
     let mut order: Vec<usize> = (0..n).collect();
@@ -75,6 +80,7 @@ fn sort_palette_luminance(palette: &[[u8; 3]], indices: &[u8]) -> (Vec<[u8; 3]>,
     (sorted, remapped)
 }
 
+#[cfg(feature = "encode")]
 pub(super) fn make_rgba_palette(
     rows_bytes: &[u8],
     width: usize,
@@ -118,9 +124,9 @@ pub(super) fn make_rgba_palette(
     Some((palette, indices))
 }
 
+#[cfg(feature = "encode")]
 fn make_palette_header(kind: u8, palette: &[[u8; 3]]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(3 + palette.len() * 3);
-    out.push(FILTER_MODE);
+    let mut out = Vec::with_capacity(2 + palette.len() * 3);
     out.push(kind);
     out.push((palette.len() - 1) as u8);
     for &[r, g, b] in palette {
@@ -129,6 +135,7 @@ fn make_palette_header(kind: u8, palette: &[[u8; 3]]) -> Vec<u8> {
     out
 }
 
+#[cfg(feature = "encode")]
 pub(super) fn build_palette_packed(
     palette: &[[u8; 3]],
     indices: &[u8],
@@ -190,6 +197,7 @@ pub(super) fn build_palette_packed(
     }
 }
 
+#[cfg(feature = "encode")]
 pub(super) fn build_palette_row_mix_body(indices: &[u8], width: usize, height: usize) -> Vec<u8> {
     let modes_len = row_modes2_bytes(height);
     let mut body = vec![0u8; modes_len + indices.len()];
@@ -238,6 +246,7 @@ pub(super) fn build_palette_row_mix_body(indices: &[u8], width: usize, height: u
     body
 }
 
+#[cfg(feature = "encode")]
 pub(super) fn build_palette_row_mix(
     palette: &[[u8; 3]],
     indices: &[u8],

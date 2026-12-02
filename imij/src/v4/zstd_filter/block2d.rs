@@ -6,7 +6,9 @@
 //! filters, while keeping decode block-granular (1 op per 64 pixels) with
 //! zero per-pixel LZ match replay and zero extra history buffer.
 
+#[cfg(feature = "encode")]
 use alloc::vec;
+#[cfg(feature = "encode")]
 use alloc::vec::Vec;
 
 use super::{SharedZstdContext, ZstdFilterScratch};
@@ -18,6 +20,7 @@ const BH: usize = 8;
 const OP_SOLID: u8 = 0;
 const OP_COPY2D: u8 = 1;
 const OP_COPY2D_RES: u8 = 2;
+#[cfg(feature = "encode")]
 const OP_LITERAL: u8 = 3;
 
 const BAD_BLOCK2D: Error = Error::Corrupt("V4 Zstd Block2D group");
@@ -27,6 +30,7 @@ fn block_op(ops: &[u8], idx: usize) -> u8 {
     (ops[idx >> 2] >> ((idx & 3) * 2)) & 3
 }
 
+#[cfg(feature = "encode")]
 #[inline(always)]
 fn set_block_op(ops: &mut [u8], idx: usize, op: u8) {
     ops[idx >> 2] |= (op & 3) << ((idx & 3) * 2);
@@ -48,6 +52,7 @@ fn validate_ops_tail(ops: &[u8], nblocks: usize) -> Result<(), Error> {
 // Encoder
 // =============================================================================
 
+#[cfg(feature = "encode")]
 #[inline]
 fn hash_row8(pixels: &[u32]) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
@@ -58,6 +63,7 @@ fn hash_row8(pixels: &[u32]) -> u64 {
     h
 }
 
+#[cfg(feature = "encode")]
 #[inline]
 fn row8_is_solid(pixels: &[u32]) -> bool {
     let p0 = pixels[0];
@@ -70,6 +76,7 @@ fn row8_is_solid(pixels: &[u32]) -> bool {
         && pixels[7] == p0
 }
 
+#[cfg(feature = "encode")]
 #[inline]
 fn block8_exact_eq(
     pixels: &[u32],
@@ -89,6 +96,7 @@ fn block8_exact_eq(
     true
 }
 
+#[cfg(feature = "encode")]
 #[inline]
 fn block8_silhouette(pixels: &[u32], width: usize, x0: usize, y0: usize) -> u64 {
     let mut min_g = 255u8;
@@ -114,6 +122,7 @@ fn block8_silhouette(pixels: &[u32], width: usize, x0: usize, y0: usize) -> u64 
     mask
 }
 
+#[cfg(feature = "encode")]
 #[inline]
 fn block8_residual_sad(
     pixels: &[u32],
@@ -141,6 +150,7 @@ fn block8_residual_sad(
     sad
 }
 
+#[cfg(feature = "encode")]
 #[inline]
 fn block8_lit_sad(pixels: &[u32], width: usize, x0: usize, y0: usize) -> u32 {
     let mut sad = 0u32;
@@ -168,6 +178,7 @@ fn block8_lit_sad(pixels: &[u32], width: usize, x0: usize, y0: usize) -> u32 {
 ///
 /// Returns `None` if dimensions are smaller than `8×8` or if the group has
 /// too few solid/copied blocks for 2D block copy to beat scanline filters.
+#[cfg(feature = "encode")]
 pub(super) fn build_block2d_body(pixels: &[u32], width: usize, height: usize) -> Option<Vec<u8>> {
     if width < BW || height < BH || width > 32767 || height > 32767 {
         return None;

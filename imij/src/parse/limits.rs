@@ -79,7 +79,6 @@ pub(crate) trait Admission {
     fn model(&self) -> Result<(), Error> {
         Ok(())
     }
-    #[cfg(feature = "lab")]
     fn v4_model_bytes(&self, _bytes: u128) -> Result<(), Error> {
         Ok(())
     }

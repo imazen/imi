@@ -415,6 +415,8 @@ fn palette_stripes_roundtrip() {
                     });
                     cfg = cfg.tune_lossless(|t| {
                         t.value_tables = false;
+                        t.allow_rans_v2 = false;
+                        t.allow_zstd_groups = false;
                     });
                     cfg
                 };

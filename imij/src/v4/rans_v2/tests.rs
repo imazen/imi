@@ -259,7 +259,7 @@ fn hybrid_v4_3way_mixes_imi_palette_rans_v2_and_zstd() {
     let (_, auto_got) = crate::decode(&auto_file).unwrap();
     assert_eq!(auto_got, rgb);
 
-    // 2. Explicit 3-way file containing all 3 stripe tags (0, 1, 4) in one container
+    // 2. Explicit 3-way file containing all 3 stripe tags (0, 1, 2) in one container
     let imi_enc = crate::ImiEncoderConfig::lossless()
         .with_effort(7.5)
         .with_threads(2);
@@ -290,15 +290,16 @@ fn hybrid_v4_3way_mixes_imi_palette_rans_v2_and_zstd() {
         match i % 3 {
             0 => {
                 imi_only.push(imi_units[i].clone());
-                let mut u = Vec::with_capacity(1 + imi_units[i].len());
-                u.push(0u8);
-                u.extend_from_slice(&imi_units[i]);
-                units.push(u);
+                units.push(crate::v4::zstd_filter::prefix_tag(
+                    crate::v4::GROUP_TAG_BASELINE,
+                    &imi_units[i],
+                ));
             }
             1 => {
-                let mut u = rans_units[i].clone();
-                u[0] = 1u8;
-                units.push(u);
+                units.push(crate::v4::zstd_filter::prefix_tag(
+                    crate::v4::GROUP_TAG_RANS_V2,
+                    &rans_units[i],
+                ));
             }
             _ => {
                 let (_, zu) = crate::v4::zstd_filter::select_group_candidate_rect(
@@ -313,7 +314,10 @@ fn hybrid_v4_3way_mixes_imi_palette_rans_v2_and_zstd() {
                     &NoPulse,
                 )
                 .unwrap();
-                units.push(zu);
+                units.push(crate::v4::zstd_filter::prefix_tag(
+                    crate::v4::GROUP_TAG_ZSTD,
+                    &zu,
+                ));
             }
         }
     }
@@ -323,7 +327,7 @@ fn hybrid_v4_3way_mixes_imi_palette_rans_v2_and_zstd() {
     head.extend_from_slice(head_tail);
     head.extend_from_slice(&rans_hdr);
     let features =
-        crate::v1::head_features(&info, &raw_head).union(crate::v1::stripes_features(&imi_only));
+        crate::v1::head_features(&info, &head).union(crate::v1::stripes_features(&imi_only));
     let forced_3way = crate::v4::emit::encode_numeric_v4_file(
         &info,
         &Metadata::default(),
@@ -335,6 +339,9 @@ fn hybrid_v4_3way_mixes_imi_palette_rans_v2_and_zstd() {
         &NoPulse,
     )
     .unwrap();
+    let hdr = crate::header(&forced_3way).unwrap();
+    assert!(hdr.features.contains(crate::Feature::RansV2));
+    assert!(hdr.features.contains(crate::Feature::ZstdGroups));
 
     let report = for_each_token_permutation(CompileTimePolicy::Warn, |perm| {
         let (_, got) = crate::decode(&forced_3way)
@@ -366,21 +373,23 @@ fn hybrid_v4_3way_mixes_imi_palette_rans_v2_and_zstd() {
         }
     }
 
-    // Negative test: invalid group tag byte (2) must fail cleanly.
-    let mut bad_units = units.clone();
-    bad_units[1][0] = 2u8;
-    let bad_file = crate::v4::emit::encode_numeric_v4_file(
-        &info,
-        &Metadata::default(),
-        &head,
-        &bad_units,
-        features,
-        &[],
-        None,
-        &NoPulse,
-    )
-    .unwrap();
-    assert!(crate::decode(&bad_file).is_err());
+    // Negative test: reserved group tag byte (3..=255) must fail cleanly.
+    for reserved in [3u8, 4, 255] {
+        let mut bad_units = units.clone();
+        bad_units[1][0] = reserved;
+        let bad_file = crate::v4::emit::encode_numeric_v4_file(
+            &info,
+            &Metadata::default(),
+            &head,
+            &bad_units,
+            features,
+            &[],
+            None,
+            &NoPulse,
+        )
+        .unwrap();
+        assert!(crate::decode(&bad_file).is_err(), "tag {reserved}");
+    }
 }
 
 #[test]
@@ -472,13 +481,12 @@ fn unpredict_row_simd_matches_scalar_all_predictors_and_edges() {
 #[test]
 fn channel_presets_keep_the_intended_decode_table_sizes() {
     for channels in [Channels::Gray, Channels::Rgb, Channels::Rgba] {
-        let rgba = channels == Channels::Rgba;
         let balanced = RansV2Config::balanced_for(channels);
         let max = RansV2Config::max_ratio_for(channels);
         let bytes = |cfg: RansV2Config| usize::from(cfg.nctx) * (4 << cfg.log_m);
-        assert_eq!(bytes(balanced), if rgba { 8 << 10 } else { 16 << 10 });
-        assert_eq!(balanced.rans_gain_permille, if rgba { 16 } else { 10 });
-        assert_eq!(bytes(max), if rgba { 16 << 10 } else { 32 << 10 });
+        assert_eq!(bytes(balanced), 16 << 10);
+        assert_eq!(balanced.rans_gain_permille, 8);
+        assert_eq!(bytes(max), 32 << 10);
         assert_eq!(max.rans_gain_permille, 0);
     }
 }
@@ -506,6 +514,10 @@ fn full_hybrid_cannot_exceed_untagged_baseline() {
         let info = ImageInfo::new(w as u32, h as u32, Channels::Rgba, SampleType::U8);
         let img = ImageRef::new(&padded, stride, &info);
         let baseline = crate::ImiEncoderConfig::lossless()
+            .tune_lossless(|t| {
+                t.allow_rans_v2 = false;
+                t.allow_zstd_groups = false;
+            })
             .encode_samples(img, &meta)
             .unwrap();
         for config in [

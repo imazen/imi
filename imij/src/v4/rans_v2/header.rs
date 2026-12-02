@@ -94,6 +94,9 @@ pub(crate) struct RansV2Header {
 
 impl RansV2Header {
     /// Bound expanded decode tables, their tokens and one bucket's build scratch.
+    ///
+    /// Reserved flag codes fail closed so future extensions (`log_m = 10`,
+    /// `nctx = 32`, and 16-bit `U16`/`F16` samples) remain wire-extensible.
     pub(crate) fn working_bytes(bytes: &[u8], slots: usize) -> Result<u128, Error> {
         let flags = *bytes.first().ok_or(BAD_RANS_V2)?;
         let log_m = match flags & 3 {
@@ -107,6 +110,9 @@ impl RansV2Header {
             2 => 16,
             _ => return Err(BAD_RANS_V2),
         };
+        if ((flags >> 4) & 3) == 3 {
+            return Err(BAD_RANS_V2);
+        }
         let buckets = u128::from((flags >> 6) + 1);
         let table = (contexts << log_m) * 4;
         Ok(slots as u128 * buckets * (table + 2048) + contexts * 1024 + 4096)

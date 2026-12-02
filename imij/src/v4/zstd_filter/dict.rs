@@ -8,6 +8,11 @@ const BAD_FRAME: Error = Error::Corrupt("V4 Zstd filter frame");
 const BAD_SHARED: Error = Error::Corrupt("V4 Zstd filter dictionary");
 const MAX_BLOCK: usize = 128 * 1024;
 pub(crate) const MAX_SHARED_DICT_BYTES: usize = 64 * 1024;
+/// Maximum serialized `SharedZstdContext` payload (flags byte + varint length + dict).
+pub(crate) const MAX_SHARED_BLOB_BYTES: usize = MAX_SHARED_DICT_BYTES + 16;
+/// `SharedZstdContext` flag bit 0: formatted RFC 8878 Zstd dictionary follows.
+/// Bit 1 (`0x02`) is reserved for an optional global palette extension.
+const SHARED_FLAG_ZSTD_DICT: u8 = 0x01;
 
 pub(crate) struct SharedZstdContext {
     bytes: Vec<u8>,
@@ -15,36 +20,67 @@ pub(crate) struct SharedZstdContext {
 }
 
 impl SharedZstdContext {
+    /// Parse a V4 shared Zstd context blob (`flags: u8`, followed by
+    /// `varint(dict_len)` + formatted RFC 8878 dictionary when `0x01` is set).
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, Error> {
-        if !(8..=MAX_SHARED_DICT_BYTES).contains(&bytes.len())
-            || bytes[..4] != [0x37, 0xa4, 0x30, 0xec]
-        {
+        let mut r = ByteReader::new(bytes);
+        let flags = r.u8()?;
+        if flags == 0 || (flags & !SHARED_FLAG_ZSTD_DICT) != 0 {
+            return Err(BAD_SHARED);
+        }
+        let dict_len = r.var_usize()?;
+        if !(8..=MAX_SHARED_DICT_BYTES).contains(&dict_len) {
+            return Err(BAD_SHARED);
+        }
+        let dict = r.bytes(dict_len)?;
+        if r.remaining() != 0 || dict[..4] != [0x37, 0xa4, 0x30, 0xec] {
             return Err(BAD_SHARED);
         }
         // Validate the formatted Zstd dictionary eagerly so corrupt headers
         // fail at open() instead of mid-decode.
         let mut validator = zenzstd::decoding::FrameDecoder::new();
-        validator.add_dict_bytes(bytes).map_err(|_| BAD_SHARED)?;
+        validator.add_dict_bytes(dict).map_err(|_| BAD_SHARED)?;
         let mut owned = Vec::new();
         owned
-            .try_reserve_exact(bytes.len())
+            .try_reserve_exact(dict.len())
             .map_err(|_| Error::TooLarge)?;
-        owned.extend_from_slice(bytes);
+        owned.extend_from_slice(dict);
         Ok(Self {
             bytes: owned,
-            dict_tag: zenhash::xxh3_128(bytes),
+            dict_tag: zenhash::xxh3_128(dict),
         })
+    }
+
+    /// Encode a framed V4 `SharedZstdContext` head field (`varint(blob.len())` +
+    /// `flags = 0x01` + `varint(dict.len())` + formatted RFC 8878 dictionary).
+    #[cfg(feature = "encode")]
+    pub(crate) fn encode_dict_field(dict: &[u8]) -> Result<Vec<u8>, Error> {
+        if !(8..=MAX_SHARED_DICT_BYTES).contains(&dict.len())
+            || dict[..4] != [0x37, 0xa4, 0x30, 0xec]
+        {
+            return Err(BAD_SHARED);
+        }
+        let inner_len = 1 + crate::varint_len(dict.len() as u64) + dict.len();
+        let mut out = Vec::with_capacity(crate::varint_len(inner_len as u64) + inner_len);
+        crate::put_varint(&mut out, inner_len as u64);
+        out.push(SHARED_FLAG_ZSTD_DICT);
+        crate::put_varint(&mut out, dict.len() as u64);
+        out.extend_from_slice(dict);
+        Ok(out)
     }
 }
 
+#[cfg(feature = "encode")]
 use zenzstd::encoding::{self, CompressionLevel, EncoderDictionary};
 
+#[cfg(feature = "encode")]
 pub(super) struct GroupCompressor {
     level: CompressionLevel,
     dictionary: Option<EncoderDictionary>,
     frame: Vec<u8>,
 }
 
+#[cfg(feature = "encode")]
 impl GroupCompressor {
     pub(super) fn new(level: i32) -> Self {
         Self {
@@ -93,6 +129,7 @@ impl GroupCompressor {
 /// single-segment, checksum-free frame with exact `Frame_Content_Size = raw_len`.
 /// Safely handles optional `Content_Checksum_flag` (4-byte trailer) if another
 /// crate in the build graph unifies `zenzstd/hash`.
+#[cfg(feature = "encode")]
 pub(super) fn rewrite_single_segment(
     raw_frame: &[u8],
     raw_len: usize,
@@ -147,6 +184,7 @@ pub(super) fn rewrite_single_segment(
     Ok((header, fcs_offset + fcs_len, blocks))
 }
 
+#[cfg(feature = "encode")]
 pub(super) fn train_dictionary(samples: &[&[u8]], max_size: usize) -> Option<Vec<u8>> {
     let dict =
         zenzstd::dict::train_from_samples(samples, max_size.min(MAX_SHARED_DICT_BYTES)).ok()?;

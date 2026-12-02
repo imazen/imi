@@ -18,14 +18,18 @@ use alloc::vec::Vec;
 
 #[cfg(test)]
 use crate::ImageInfo;
+#[cfg(feature = "encode")]
+use crate::SampleType;
 use crate::adapt_color::{AdaptWeights, DECOR_ADAPT_PIX};
 use crate::predict::{self, P_AVG_WN, P_AVG_WNE, P_GRAD, P_MED, P_N, P_PAETH, P_W, unzigzag};
 use crate::rans::{NL, RANS_L, Words};
 use crate::tokens::TokenCfg;
-use crate::{ByteReader, Channels, Error, SampleType};
+use crate::{ByteReader, Channels, Error};
 
+#[cfg(all(feature = "encode", any(feature = "lab", test)))]
+use crate::Metadata;
 #[cfg(feature = "encode")]
-use crate::{ImageRef, Metadata, put_varint};
+use crate::{ImageRef, put_varint};
 #[cfg(all(test, feature = "encode"))]
 use how_far::NoPulse;
 #[cfg(feature = "encode")]
@@ -34,7 +38,9 @@ use how_far::Pulse;
 const BAD_RANS_V2: Error = Error::Corrupt("experimental rANS context stream");
 
 pub(crate) const RAW_CLASSES: usize = 64;
+#[cfg(feature = "encode")]
 pub(crate) const MAX_BUCKETS: usize = 4;
+#[cfg(feature = "encode")]
 pub(crate) const RUN_MIN: u32 = 4;
 pub(crate) const RUN_CAP: u32 = 1 << 15;
 
@@ -45,6 +51,7 @@ const P_PLANAR3: u8 = 9;
 const NUM_PREDS: u8 = 10;
 
 /// Configuration for the experimental L1-tight rANS context encoder.
+#[cfg(feature = "encode")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RansV2Config {
     /// Probability table log2 scale: `8` (`M=256`, `1 KiB/ctx`) or `9` (`M=512`, `2 KiB/ctx`).
@@ -63,6 +70,7 @@ pub struct RansV2Config {
     pub rans_gain_permille: u16,
 }
 
+#[cfg(feature = "encode")]
 impl RansV2Config {
     /// Half-L1 preset (`8 KiB/slot`, `24 KiB` for all 3 RGB slots — fits in 32 KiB L1d).
     pub const fn l1_compact() -> Self {
@@ -76,28 +84,25 @@ impl RansV2Config {
         }
     }
 
-    /// Balanced preset with an 8 KiB table per RGBA slot and 16 KiB otherwise.
-    pub const fn balanced_for(channels: Channels) -> Self {
-        let rgba = matches!(channels, Channels::Rgba);
+    /// Balanced preset (`16 KiB/slot`, `log_m = 9`, `nctx = 8`, `8‰` stripe margin)
+    /// across all supported U8 channel layouts (Gray, RGB, RGBA).
+    pub const fn balanced_for(_channels: Channels) -> Self {
         Self {
-            log_m: if rgba { 8 } else { 9 },
+            log_m: 9,
             nctx: 8,
             k_low: 4,
             buckets: 4,
             stripe_rows: 64,
-            rans_gain_permille: if rgba { 16 } else { 10 },
+            rans_gain_permille: 8,
         }
     }
 
-    /// Maximum-ratio preset with 16 KiB per RGBA slot and 32 KiB otherwise.
+    /// Maximum-ratio preset (`32 KiB/slot`, `log_m = 9`, `nctx = 16`, `0‰` stripe margin)
+    /// across all supported U8 channel layouts (Gray, RGB, RGBA).
     pub const fn max_ratio_for(channels: Channels) -> Self {
         Self {
             log_m: 9,
-            nctx: if matches!(channels, Channels::Rgba) {
-                8
-            } else {
-                16
-            },
+            nctx: 16,
             rans_gain_permille: 0,
             ..Self::balanced_for(channels)
         }
@@ -116,6 +121,7 @@ impl RansV2Config {
     }
 }
 
+#[cfg(feature = "encode")]
 impl Default for RansV2Config {
     fn default() -> Self {
         Self::balanced_for(Channels::Rgb)
@@ -267,7 +273,7 @@ pub(crate) fn execution_cost(width: u128, rows: u128, bpp: u128) -> Result<(u128
         return Err(Error::TooLarge);
     }
     let lw = width.div_ceil(NL as u128);
-    let state = lw * (NL as u128) * 16 * bpp + rows * bpp + 128 * 1024;
+    let state = lw * (NL as u128) * 16 * bpp + rows * bpp + 4096;
     let work = pixels * (bpp + 4) + rows;
     Ok((state, work))
 }
@@ -289,6 +295,8 @@ mod x86_pixels;
 
 pub(crate) use decode::decode_stripe;
 #[cfg(feature = "encode")]
+pub(crate) use encode::encode_parts_rects;
+#[cfg(all(feature = "encode", any(feature = "lab", test)))]
 pub use encode::{encode_lossless_hybrid_rans_v2_zstd, encode_lossless_rans_v2};
 use header::DecModelV2;
 pub(crate) use header::{MAX_HEADER_BYTES, RansV2Header};

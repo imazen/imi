@@ -57,7 +57,15 @@ fn all_native_numeric_types_encode_and_migrate_without_extended_decoder() {
                     .unwrap();
                 assert_eq!(imij::header(&legacy).unwrap().version, 3);
                 let migrated = imij::upgrade_image(&legacy, &Default::default()).unwrap();
-                assert_eq!(output, migrated);
+                let baseline_cfg = config.clone().tune_lossless(|t| {
+                    t.allow_rans_v2 = false;
+                    t.allow_zstd_groups = false;
+                });
+                let baseline_v4 = baseline_cfg
+                    .encode_samples(image, &Metadata::default())
+                    .unwrap();
+                assert_eq!(baseline_v4, migrated);
+                assert!(output.len() <= baseline_v4.len());
             }
             assert_eq!(
                 imij::upgrade_image(&output, &Default::default()).unwrap(),

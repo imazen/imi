@@ -135,6 +135,30 @@ pub(super) fn lossless_bytes(
     } else {
         0
     };
+    // Tier-1 V4 lossless alternatives (rANS V2 analysis/events and bounded Zstd
+    // filter candidate buffers + optional shared dictionary training scratch).
+    let (rans_plan, zstd_plan, _) = crate::v4::tier1::plan(
+        info,
+        cfg,
+        lanes as usize,
+        (if group == w { 0 } else { group }) as usize,
+    );
+    let bpp = info.bytes_per_pixel() as u128;
+    let tier1_rans = if rans_plan.is_some() {
+        pixels * (slots * 2)
+            + stripes * slots * 64 * 128 * 8
+            + workers * unit_pixels * 16 * 8
+            + slots * 4 * 64 * 1024
+    } else {
+        0
+    };
+    let tier1_zstd = if zstd_plan.is_some() {
+        let group_cap =
+            (unit_pixels * bpp).min(crate::v4::zstd_filter::MAX_ZSTD_GROUP_RAW_BYTES as u128);
+        workers * (group_cap * 3 + 256 * 1024) + units * group_cap + 64 * 1024
+    } else {
+        0
+    };
     // Include the smallest legal checksum piece, also selectable by lab.
     let file = file
         + file.div_ceil(1 << crate::checksum::MIN_PIECE_LOG2)
@@ -153,6 +177,8 @@ pub(super) fn lossless_bytes(
         + precision
         + tables
         + template
+        + tier1_rans
+        + tier1_zstd
         + file * 4
         + metadata_bytes * 2)
         * 4;

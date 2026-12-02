@@ -148,7 +148,21 @@ fn declaration_never_silently_discards_storage_bits() {
     let pixels: Vec<u8> = (0..64u16)
         .flat_map(|v| (v | 0xf000).to_ne_bytes())
         .collect();
+    let default_file = imij::ImiEncoderConfig::default()
+        .encode_samples(
+            imij::ImageRef::new(&pixels, info.row_bytes(), &info),
+            &Metadata::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        imij::decode(&default_file).unwrap(),
+        (info.clone(), pixels.clone())
+    );
     let file = imij::ImiEncoderConfig::default()
+        .tune_lossless(|t| {
+            t.allow_rans_v2 = false;
+            t.allow_zstd_groups = false;
+        })
         .encode_samples(
             imij::ImageRef::new(&pixels, info.row_bytes(), &info),
             &Metadata::default(),

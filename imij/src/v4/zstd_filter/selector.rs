@@ -34,7 +34,7 @@ pub(super) fn build_block2d_candidate(
     height: usize,
 ) -> Option<Candidate> {
     let body = block2d::build_block2d_body(pixels, width, height)?;
-    let mut header = vec![FILTER_MODE, KIND_BLOCK2D];
+    let mut header = vec![KIND_BLOCK2D];
     put_varint(&mut header, body.len() as u64);
     Some(Candidate { header, body })
 }
@@ -103,7 +103,7 @@ fn select_group_rgb8(
         height,
     ));
     candidates.push(build_three_planes_rowmix(
-        vec![FILTER_MODE, KIND_SG_ROWMIX_PLANES],
+        vec![KIND_SG_ROWMIX_PLANES],
         &g,
         &dr,
         &db,
@@ -173,7 +173,7 @@ pub(crate) fn select_group_candidate_rect(
                 raw.extend_from_slice(&pixels[y * stride..][..width]);
             }
             let c_raw = Candidate {
-                header: vec![FILTER_MODE, KIND_GRAY8, GRAY_SUB_RAW],
+                header: vec![KIND_GRAY8, GRAY_SUB_RAW],
                 body: raw,
             };
             let c_mix = build_gray8_rowmix(pixels, width, height, stride);
@@ -206,22 +206,19 @@ pub(crate) fn select_group_candidate_rect(
                 let (mut rgb_cand, rgb_unit) =
                     select_group_rgb8(&packed, width, profile, level, pulse)?;
                 let mut header = Vec::with_capacity(2 + rgb_cand.header.len());
-                header.push(FILTER_MODE);
                 header.push(KIND_RGBA8);
                 header.push(RGBA_SUB_OPAQUE_RGB);
-                header.extend_from_slice(&rgb_cand.header[1..]);
+                header.extend_from_slice(&rgb_cand.header);
                 rgb_cand.header = header;
                 let mut out = Vec::with_capacity(2 + rgb_unit.len());
-                out.push(FILTER_MODE);
                 out.push(KIND_RGBA8);
                 out.push(RGBA_SUB_OPAQUE_RGB);
-                out.extend_from_slice(&rgb_unit[1..]);
+                out.extend_from_slice(&rgb_unit);
                 return Ok((rgb_cand, out));
             }
             let mut cands = Vec::with_capacity(5);
             if let Some((palette, indices)) = make_rgba_palette(pixels, width, height, stride) {
-                let mut header = Vec::with_capacity(4 + palette.len() * 4);
-                header.push(FILTER_MODE);
+                let mut header = Vec::with_capacity(3 + palette.len() * 4);
                 header.push(KIND_RGBA8);
                 header.push(RGBA_SUB_PALETTE);
                 header.push((palette.len() - 1) as u8);
@@ -263,7 +260,7 @@ pub(crate) fn select_group_candidate_rect(
                 }
             }
             cands.push(build_four_planes_rowmix(
-                vec![FILTER_MODE, KIND_RGBA8, RGBA_SUB_4PLANE_ROWMIX, 1],
+                vec![KIND_RGBA8, RGBA_SUB_4PLANE_ROWMIX, 1],
                 &pg,
                 &pdr,
                 &pdb,
@@ -272,14 +269,14 @@ pub(crate) fn select_group_candidate_rect(
                 height,
             ));
             cands.push(build_packed_bytes_rowmix(
-                vec![FILTER_MODE, KIND_RGBA8, RGBA_SUB_PACKED_ROWMIX, 0],
+                vec![KIND_RGBA8, RGBA_SUB_PACKED_ROWMIX, 0],
                 &packed_raw,
                 width,
                 height,
                 4,
             ));
             cands.push(build_packed_bytes_rowmix(
-                vec![FILTER_MODE, KIND_RGBA8, RGBA_SUB_PACKED_ROWMIX, 1],
+                vec![KIND_RGBA8, RGBA_SUB_PACKED_ROWMIX, 1],
                 &packed_sg,
                 width,
                 height,

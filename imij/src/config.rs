@@ -213,10 +213,10 @@ impl ImiEncoderConfig {
         self
     }
 
-    /// Decode-complexity tier of the lossy stream (smallest file to fastest
-    /// decode). `None` (default) lets the encoder pick per image (fixed 8x8
-    /// XYB blocks).
+    /// Decode-complexity tier (smallest file to fastest decode). `None`
+    /// (default) lets the encoder derive the tier from `effort`.
     ///
+    /// For lossy XYB/YCoCg encoding:
     /// - [`DecodeSpeed::Compact`]: smallest files — classic superblocks below
     ///   effort `9.0` and full adaptive superblock + 4x4 partitions from
     ///   effort `9.0` onward (8-bit images with longer side `>= 128 px`).
@@ -225,9 +225,20 @@ impl ImiEncoderConfig {
     /// - [`DecodeSpeed::Fastest`]: skips XYB in favor of YCoCg for maximum
     ///   decode speed.
     ///
-    /// Setting a tier fixes the color coding (`Fastest` codes YCoCg, the
-    /// others XYB) regardless of [`LossyTuning::color`]. The lossless coders
-    /// have one decode path and ignore it.
+    /// Setting a tier fixes the lossy color coding (`Fastest` codes YCoCg, the
+    /// others XYB) regardless of [`LossyTuning::color`].
+    ///
+    /// For V4 lossless encoding:
+    /// - [`DecodeSpeed::Fastest`]: fast SIMD Zstd filter groups (`L1..=L3`) and
+    ///   Baseline V4 (skips rANS V2 and shared dictionaries).
+    /// - [`DecodeSpeed::Fast`]: compact 3-way hybrid (`l1_compact` rANS V2,
+    ///   fast SIMD Zstd `L4..=L6`, Baseline V4).
+    /// - [`DecodeSpeed::Balanced`]: balanced 3-way hybrid (`log_m = 9`, `8`
+    ///   contexts, full Zstd `L12..=L15` + shared dictionary, Baseline V4).
+    /// - [`DecodeSpeed::Compact`]: maximum-ratio 3-way hybrid (`log_m = 9`,
+    ///   `16` contexts, full Zstd `L16..=L19` + shared dictionary, Baseline V4).
+    ///
+    /// The quick coder ignores this setting.
     pub fn with_decode_speed(mut self, speed: impl Into<Option<DecodeSpeed>>) -> Self {
         self.decode_speed = speed.into();
         self
@@ -471,6 +482,7 @@ impl ImiEncoderConfig {
             None => crate::v1::EncodeConfig::default(),
         };
         cfg.effort = self.effort;
+        cfg.decode_speed = self.decode_speed;
         cfg.threads = self.threads.unwrap_or(1);
         cfg.checksum = self.checksum;
         cfg.hash = self.hash;
@@ -830,6 +842,10 @@ pub struct LosslessTuning {
     pub float_shift: bool,
     /// Try value-table coding for sparse sample alphabets.
     pub value_tables: bool,
+    /// Allow V4 L1-tight 16-lane rANS V2 lossless groups (`FEATURE_RANS_V2`).
+    pub allow_rans_v2: bool,
+    /// Allow V4 bounded single-segment Zstd filter groups (`FEATURE_ZSTD_GROUPS`).
+    pub allow_zstd_groups: bool,
     #[cfg(feature = "lab")]
     #[doc(hidden)]
     pub guide: Option<alloc::sync::Arc<Vec<Vec<u16>>>>,
@@ -861,6 +877,8 @@ impl Default for LosslessTuning {
             max_error: d.max_error,
             float_shift: d.float_shift,
             value_tables: d.value_tables,
+            allow_rans_v2: d.allow_rans_v2,
+            allow_zstd_groups: d.allow_zstd_groups,
             #[cfg(feature = "lab")]
             guide: d.guide,
             #[cfg(feature = "lab")]
@@ -901,6 +919,16 @@ impl LosslessTuning {
         self.decor_mask = mask;
         self
     }
+    /// Allow or disallow V4 L1-tight 16-lane rANS V2 lossless groups.
+    pub fn with_allow_rans_v2(mut self, enabled: bool) -> Self {
+        self.allow_rans_v2 = enabled;
+        self
+    }
+    /// Allow or disallow V4 bounded single-segment Zstd filter groups.
+    pub fn with_allow_zstd_groups(mut self, enabled: bool) -> Self {
+        self.allow_zstd_groups = enabled;
+        self
+    }
 
     pub(crate) fn lowered(&self) -> crate::v1::EncodeConfig {
         let t = self.clone();
@@ -919,6 +947,8 @@ impl LosslessTuning {
             max_error: t.max_error,
             float_shift: t.float_shift,
             value_tables: t.value_tables,
+            allow_rans_v2: t.allow_rans_v2,
+            allow_zstd_groups: t.allow_zstd_groups,
             #[cfg(feature = "lab")]
             guide: t.guide,
             #[cfg(feature = "lab")]

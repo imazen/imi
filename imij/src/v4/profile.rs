@@ -293,6 +293,8 @@ mod tests {
             .tune_lossless(|t| {
                 t.decor_mask = 1 << 4;
                 t.palette = false;
+                t.allow_rans_v2 = false;
+                t.allow_zstd_groups = false;
             });
         let adapt_file = encode(&info, &pixels, &adapt_cfg);
         assert!(

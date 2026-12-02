@@ -140,7 +140,12 @@ fn previews_are_nested_and_covered_by_the_outer_table() {
         info: &pinfo,
     }];
     let encode_with = |checksum| {
-        let cfg = imij::ImiEncoderConfig::default().with_checksum(checksum);
+        let cfg = imij::ImiEncoderConfig::default()
+            .with_checksum(checksum)
+            .tune_lossless(|t| {
+                t.allow_rans_v2 = false;
+                t.allow_zstd_groups = false;
+            });
         cfg.encode_samples_with_previews(
             imij::ImageRef::new(&px, info.row_bytes(), &info),
             &Metadata::default(),

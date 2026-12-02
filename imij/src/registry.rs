@@ -73,6 +73,9 @@ feature_ids! {
     FEATURE_MODEL_REFERENCES = 30, "model_references";
     FEATURE_DC_COVERAGE = 31, "dc_coverage";
     FEATURE_ADAPTIVE_COLOR = 32, "adaptive_color";
+    FEATURE_RANS_V2 = 33, "rans_v2";
+    FEATURE_ZSTD_GROUPS = 34, "zstd_groups";
+    FEATURE_ZSTD_DICT = 35, "zstd_dict";
 }
 
 record_ids! {

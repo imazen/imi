@@ -102,12 +102,15 @@ simpler decoders.
 | 30 | `model_references` | typed root, catalog or first-use model selection | critical lossy head record 43 and DC/AC model selectors (2.16) |
 | 31 | `dc_coverage` | nonuniform consecutive DC coverage | critical lossy head record 45 and derived DC record ordering (2.17) |
 | 32 | `adaptive_color` | a lossless payload has adaptive pixel-color stripes | stripe layout byte 4 and its per-lane weight bitstream (2.4.1) |
+| 33 | `rans_v2` | a V4 lossless payload uses L1-tight 16-lane rANS V2 groups | V4 lossless head presence bit 7, rANS V2 model header and group coder tag 1 |
+| 34 | `zstd_groups` | a V4 lossless payload uses bounded single-segment Zstd filter groups | V4 lossless head presence bit 5 and group coder tag 2 |
+| 35 | `zstd_dict` | a V4 lossless payload carries a shared Zstd context blob | V4 lossless head presence bit 6 and its flagged dictionary blob |
 
 * **Gated syntax requires its feature.** In a file whose feature set lacks
   a feature, its gated syntax is `Corrupt`; a decoder without the feature
   has already failed with `Unsupported` at the header. A decoder checks this
   where it reads the syntax, against its own file's feature set.
-* **Unknown feature bits** (ids 33 and up,
+* **Unknown feature bits** (ids 36 and up,
   wherever they sit in a mask of any length): `Unsupported` until implemented.
 * **Over-declaring is allowed**: a file may declare a feature it does not
   use, an implied one included.

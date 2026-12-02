@@ -204,6 +204,11 @@ fn lossless_state(s: Shape, channels: u128, depth: u32, lanes: u32, palette: boo
 }
 
 #[cfg(feature = "encode")]
+pub(crate) fn lossless_bytes_for(info: &ImageInfo, cfg: &EncodeConfig, threads: usize) -> u128 {
+    lossless_bytes(info, cfg, threads)
+}
+
+#[cfg(feature = "encode")]
 fn lossless_bytes(info: &ImageInfo, cfg: &EncodeConfig, threads: usize) -> u128 {
     let group = crate::v1::group_cols(cfg, info.width as usize) as u32;
     let rows = cfg

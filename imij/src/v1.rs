@@ -45,14 +45,10 @@ use crate::{ByteReader, Error, ImageInfo, Metadata, SampleType};
 pub(crate) const H_PALETTE: u64 = 1;
 pub(crate) const H_QUICK: u64 = 1 << 3;
 pub(crate) const H_QUICK_BITS: u64 = 1 << 4;
-// Bits 5–8 selected retired lab syntax. The dense filter table uses a
-// new presence bit so obsolete groups cannot be decoded under new IDs.
-#[cfg(feature = "lab")]
-pub(crate) const H_RANS_V2: u64 = 1 << 9;
-#[cfg(feature = "lab")]
-pub(crate) const H_ZSTD_GROUPS: u64 = 1 << 10;
-#[cfg(feature = "lab")]
-pub(crate) const H_ZSTD_DICT: u64 = 1 << 11;
+/// V4 lossless setup presence bits for Tier-1 lossless alternatives.
+pub(crate) const H_ZSTD_GROUPS: u64 = 1 << 5;
+pub(crate) const H_ZSTD_DICT: u64 = 1 << 6;
+pub(crate) const H_RANS_V2: u64 = 1 << 7;
 pub(crate) const H_RECORDS: u64 = 1 << 1;
 /// Lab builds only: the head names its standalone-seeds bank (a bank byte
 /// follows `present`). Conforming decoders find the bit undefined
@@ -87,12 +83,25 @@ pub(crate) fn head_features(info: &ImageInfo, head: &[u8]) -> crate::parse::head
     let walk = || -> Result<Features, Error> {
         let mut r = ByteReader::new(head);
         let present = r.varint()?;
+        let mut tier1 = Features::EMPTY;
+        if present & H_RANS_V2 != 0 {
+            tier1 = tier1.with(Feature::RansV2);
+        }
+        if present & H_ZSTD_GROUPS != 0 {
+            tier1 = tier1.with(Feature::ZstdGroups);
+        }
+        if present & H_ZSTD_DICT != 0 {
+            tier1 = tier1.with(Feature::ZstdDict);
+        }
         if present & H_QUICK != 0 {
-            return Ok(crate::quick::features(if present & H_QUICK_BITS == 0 {
-                crate::QuickBitSmarts::Off
-            } else {
-                crate::QuickBitSmarts::Packed
-            }));
+            if tier1.is_empty() {
+                return Ok(crate::quick::features(if present & H_QUICK_BITS == 0 {
+                    crate::QuickBitSmarts::Off
+                } else {
+                    crate::QuickBitSmarts::Packed
+                }));
+            }
+            return Ok(tier1);
         }
         if present & H_LAB_BANK != 0 {
             r.varint()?;
@@ -142,7 +151,7 @@ pub(crate) fn head_features(info: &ImageInfo, head: &[u8]) -> crate::parse::head
                 }
             }
         }
-        Ok(f)
+        Ok(f.union(tier1))
     };
     walk().expect("the encoder's own head")
 }
@@ -232,6 +241,12 @@ pub(crate) struct EncodeConfig {
     /// region readers verify records locally without reading every record
     /// head at open. Off by default.
     pub unit_ordinals: bool,
+    /// Allow V4 L1-tight 16-lane rANS V2 lossless groups. Default true.
+    pub allow_rans_v2: bool,
+    /// Allow V4 bounded single-segment Zstd filter groups. Default true.
+    pub allow_zstd_groups: bool,
+    /// Optional decode-speed tier for V4 lossless coding (`None` derives from `effort`).
+    pub decode_speed: Option<crate::DecodeSpeed>,
     /// LAB: full-width bank ID for experimental standalone seed tables.
     /// Zero disables seeds; `seed_exact` controls explicit comparison.
     /// This remains a lab-only format, not a normative profile feature.
@@ -269,6 +284,9 @@ impl Default for EncodeConfig {
             checksum: false,
             hash: crate::HashAlgorithm::DEFAULT,
             unit_ordinals: false,
+            allow_rans_v2: true,
+            allow_zstd_groups: true,
+            decode_speed: None,
             #[cfg(feature = "lab")]
             guide: None,
             #[cfg(feature = "lab")]
@@ -520,17 +538,34 @@ fn encode_v4_frame_inner(
             info, meta, &head, &stripes, features, previews, None, pulse,
         )
     };
-    let out = emit(head, stripes)?;
-    match explicit {
+    let (base_head, base_stripes) = match explicit {
         Some((h, s)) => {
-            let alt = emit(h, s)?;
-            Ok(if out.len() < alt.len() { out } else { alt })
+            let out_a = emit(head.clone(), stripes.clone())?;
+            let out_b = emit(h.clone(), s.clone())?;
+            if out_b.len() < out_a.len() {
+                (h, s)
+            } else {
+                (head, stripes)
+            }
         }
-        None => Ok(out),
+        None => (head, stripes),
+    };
+    if reference.is_none() && (cfg.allow_rans_v2 || cfg.allow_zstd_groups) {
+        let baseline =
+            crate::v4::zstd_filter::BaselineGroups::from_parts(info, base_head, base_stripes)?;
+        return crate::v4::tier1::select_for_config(
+            crate::ImageRef::new(pixels, stride, info),
+            meta,
+            cfg,
+            &baseline,
+            previews,
+            pulse,
+        );
     }
+    emit(base_head, base_stripes)
 }
 
-#[cfg(feature = "lab")]
+#[cfg(all(feature = "encode", any(feature = "lab", test)))]
 pub(crate) fn encode_v4_parts_for_hybrid(
     pixels: &[u8],
     stride: usize,
@@ -538,8 +573,12 @@ pub(crate) fn encode_v4_parts_for_hybrid(
     cfg: &EncodeConfig,
     pulse: &dyn Pulse,
 ) -> Result<(Vec<u8>, Vec<Vec<u8>>), Error> {
+    #[cfg(feature = "lab")]
     crate::seeds::validate_id(cfg.seed_bank)?;
+    #[cfg(feature = "lab")]
     let seeds = crate::seeds::bank(cfg.seed_bank).map(|b| (b, cfg.seed_exact));
+    #[cfg(not(feature = "lab"))]
+    let seeds = None;
     let (head, stripes, explicit) = encode_parts_ref_with_progress(
         pixels,
         stride,
@@ -2652,11 +2691,8 @@ pub(crate) struct Parsed<'a> {
     #[cfg(feature = "v3")]
     pub unit_rectangles: Option<alloc::sync::Arc<Vec<(usize, usize, usize)>>>,
     pub quick_bits: bool,
-    #[cfg(feature = "lab")]
     pub zstd_groups: bool,
-    #[cfg(feature = "lab")]
     pub zstd_shared: Option<alloc::sync::Arc<crate::v4::zstd_filter::SharedZstdContext>>,
-    #[cfg(feature = "lab")]
     pub rans_v2: Option<alloc::sync::Arc<crate::v4::rans_v2::RansV2Header>>,
     pub info: ImageInfo,
     pub layout: Layout,
@@ -3011,11 +3047,8 @@ impl Parsed<'_> {
             quick: self.quick,
             unit_rectangles: self.unit_rectangles,
             quick_bits: self.quick_bits,
-            #[cfg(feature = "lab")]
             zstd_groups: self.zstd_groups,
-            #[cfg(feature = "lab")]
             zstd_shared: self.zstd_shared,
-            #[cfg(feature = "lab")]
             rans_v2: self.rans_v2,
             info: self.info,
             layout: self.layout,
@@ -3224,7 +3257,10 @@ pub(crate) fn parse_head_nested(
         .without(Feature::NearLossless)
         .without(Feature::FloatShift)
         .without(Feature::ValueTables)
-        .without(Feature::AdaptiveColor);
+        .without(Feature::AdaptiveColor)
+        .without(Feature::RansV2)
+        .without(Feature::ZstdGroups)
+        .without(Feature::ZstdDict);
     #[cfg(feature = "v3")]
     {
         crate::parse::payload::ready(parse_head_inner(
@@ -3293,32 +3329,44 @@ macro_rules! parse_head_body {
             | H_RECORDS
             | H_QUICK
             | H_QUICK_BITS
-            | if cfg!(feature = "lab") { H_LAB_BANK } else { 0 };
-        #[cfg(feature = "lab")]
-        let known = known | if $v4 { H_RANS_V2 | H_ZSTD_GROUPS | H_ZSTD_DICT } else { 0 };
+            | if cfg!(feature = "lab") { H_LAB_BANK } else { 0 }
+            | if $v4 { H_RANS_V2 | H_ZSTD_GROUPS | H_ZSTD_DICT } else { 0 };
         if present & !known != 0 {
             return Err(Error::Unsupported("unknown lossless head field"));
         }
         let quick = present & H_QUICK != 0;
         let quick_bits = present & H_QUICK_BITS != 0;
-        #[cfg(feature = "lab")]
         let rans_flag = present & H_RANS_V2 != 0;
-        #[cfg(feature = "lab")]
         let zstd_groups = present & H_ZSTD_GROUPS != 0;
-        #[cfg(feature = "lab")]
         let zstd_dict = present & H_ZSTD_DICT != 0;
 
-        #[cfg(feature = "lab")]
-        if rans_flag
-            && (quick_bits || nested || info.sample != SampleType::U8
-                || !matches!(info.channels, crate::Channels::Gray | crate::Channels::Rgb | crate::Channels::Rgba))
-        {
-            return Err(Error::Corrupt("rANS V2 requires independent Gray8/RGB8/RGBA8"));
+        if rans_flag {
+            if !declared.allows(Feature::RansV2) {
+                return Err(Error::Corrupt("rANS V2 without the feature rans_v2"));
+            }
+            if quick_bits
+                || nested
+                || info.sample != SampleType::U8
+                || !matches!(
+                    info.channels,
+                    crate::Channels::Gray | crate::Channels::Rgb | crate::Channels::Rgba
+                )
+            {
+                return Err(Error::Corrupt("rANS V2 requires independent Gray8/RGB8/RGBA8"));
+            }
         }
 
-        #[cfg(feature = "lab")]
+        if zstd_dict && !declared.allows(Feature::ZstdDict) {
+            return Err(Error::Corrupt("V4 Zstd dictionary without the feature zstd_dict"));
+        }
+        if zstd_groups && !declared.allows(Feature::ZstdGroups) {
+            return Err(Error::Corrupt("V4 Zstd groups without the feature zstd_groups"));
+        }
         if (zstd_dict && !zstd_groups)
-            || (zstd_groups && (quick_bits || nested || !crate::v4::zstd_filter::supports_filter_format(info.channels, info.sample)))
+            || (zstd_groups
+                && (quick_bits
+                    || nested
+                    || !crate::v4::zstd_filter::supports_filter_format(info.channels, info.sample)))
         {
             return Err(Error::Corrupt("V4 Zstd groups need an independent numeric model"));
         }
@@ -3328,7 +3376,7 @@ macro_rules! parse_head_body {
         if quick_bits && !declared.allows(Feature::QuickBitSmarts) {
             return Err(Error::Corrupt("quick bit smarts without feature"));
         }
-        if quick && !declared.allows(Feature::QuickPixels) {
+        if quick && !rans_flag && !zstd_groups && !declared.allows(Feature::QuickPixels) {
             return Err(Error::Corrupt(
                 "quick pixels without the feature quick_pixels",
             ));
@@ -3714,11 +3762,10 @@ macro_rules! parse_head_body {
             .iter()
             .map(|&c| coded_label(&info, c))
             .collect();
-        #[cfg(feature = "lab")]
         let rans_v2 = if rans_flag {
             let n = tf!("rans ctx bytes", r, head_io!($mode, r.var_usize()));
             if n == 0 || n > crate::v4::rans_v2::MAX_HEADER_BYTES {
-                return Err(Error::Corrupt("experimental rANS context header length"));
+                return Err(Error::Corrupt("rANS V2 header length"));
             }
             let raw = head_io!($mode, r.bytes(n));
             let mut sr = ByteReader::new(raw);
@@ -3726,23 +3773,22 @@ macro_rules! parse_head_body {
             admission.v4_model_bytes(crate::v4::rans_v2::RansV2Header::working_bytes(raw, slots)?)?;
             let hdr = crate::v4::rans_v2::RansV2Header::parse(&mut sr, slots)?;
             if sr.remaining() != 0 {
-                return Err(Error::Corrupt(
-                    "experimental rANS context header trailing bytes",
-                ));
+                return Err(Error::Corrupt("rANS V2 header trailing bytes"));
             }
             Some(alloc::sync::Arc::new(hdr))
         } else {
             None
         };
-        #[cfg(feature = "lab")]
         let zstd_shared = if zstd_dict {
             let n = tf!("zstd dictionary length", r, head_io!($mode, r.var_usize()));
-            if !(8..=crate::v4::zstd_filter::MAX_SHARED_DICT_BYTES).contains(&n) {
+            if !(1..=crate::v4::zstd_filter::MAX_SHARED_BLOB_BYTES).contains(&n) {
                 return Err(Error::Corrupt("V4 Zstd dictionary length"));
             }
             let raw = head_io!($mode, r.bytes(n));
             admission.v4_model_bytes(n as u128 + 128)?;
-            Some(alloc::sync::Arc::new(crate::v4::zstd_filter::SharedZstdContext::parse(raw)?))
+            Some(alloc::sync::Arc::new(
+                crate::v4::zstd_filter::SharedZstdContext::parse(raw)?,
+            ))
         } else {
             None
         };
@@ -3751,11 +3797,8 @@ macro_rules! parse_head_body {
             unit_rectangles: None,
             quick,
             quick_bits,
-            #[cfg(feature = "lab")]
             zstd_groups,
-            #[cfg(feature = "lab")]
             zstd_shared,
-            #[cfg(feature = "lab")]
             rans_v2,
             info,
             layout,
@@ -5586,9 +5629,7 @@ pub(crate) struct NumericShape {
     pub(crate) template: bool,
     pub(crate) bilevel: bool,
     pub(crate) inter: bool,
-    #[cfg(feature = "lab")]
     pub(crate) zstd_groups: bool,
-    #[cfg(feature = "lab")]
     pub(crate) rans_v2: bool,
 }
 
@@ -5610,19 +5651,15 @@ enum NumericCoreKind {
 #[derive(Default)]
 pub(crate) struct NumericCore {
     inner: NumericCoreKind,
-    #[cfg(feature = "lab")]
     rans_v2: crate::v4::rans_v2::RansV2Scratch,
-    #[cfg(feature = "lab")]
     hybrid_zstd: crate::v4::zstd_filter::ZstdFilterScratch,
 }
 
 impl NumericCore {
-    #[cfg(feature = "lab")]
     pub(crate) fn rans_v2_scratch(&mut self) -> &mut crate::v4::rans_v2::RansV2Scratch {
         &mut self.rans_v2
     }
 
-    #[cfg(feature = "lab")]
     pub(crate) fn zstd_filter_scratch(&mut self) -> &mut crate::v4::zstd_filter::ZstdFilterScratch {
         &mut self.hybrid_zstd
     }

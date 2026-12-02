@@ -1,11 +1,15 @@
 use super::*;
 use simd::{PAL_UP, PAL_XOR_UP, ROW_AVG, ROW_GRAD, ROW_NONE, ROW_SUB, ROW_UP};
+#[cfg(feature = "encode")]
 use simd::{ROW_MED, ROW_PAETH, avg_u8, med_u8, paeth_u8};
 
 mod formats;
+#[cfg(feature = "encode")]
 mod rowmix6;
 pub(super) use formats::decode_other;
+#[cfg(feature = "encode")]
 pub(super) use formats::{build_four_planes_rowmix, build_wide16_split};
+#[cfg(feature = "encode")]
 pub(super) use rowmix6::{build_packed_rgb_rowmix6, build_three_planes_rowmix6};
 
 #[inline]
@@ -18,6 +22,7 @@ fn row_mode4(modes: &[u8], y: usize) -> u8 {
     (modes[y >> 1] >> ((y & 1) * 4)) & 0x0f
 }
 
+#[cfg(feature = "encode")]
 #[inline]
 fn set_row_mode4(modes: &mut [u8], y: usize, mode: u8) {
     modes[y >> 1] |= (mode & 0x0f) << ((y & 1) * 4);
@@ -53,6 +58,7 @@ pub(super) fn row_mode2(modes: &[u8], y: usize) -> u8 {
     (modes[y >> 2] >> ((y & 3) * 2)) & 3
 }
 
+#[cfg(feature = "encode")]
 #[inline]
 pub(super) fn set_row_mode2(modes: &mut [u8], y: usize, mode: u8) {
     modes[y >> 2] |= (mode & 3) << ((y & 3) * 2);
@@ -89,6 +95,7 @@ pub(super) fn validate_row_modes2(
     Ok(())
 }
 
+#[cfg(feature = "encode")]
 #[inline]
 pub(super) fn residual_cost(row: &[u8]) -> u64 {
     let Some((&first, rest)) = row.split_first() else {
@@ -106,6 +113,7 @@ pub(super) fn residual_cost(row: &[u8]) -> u64 {
     cost
 }
 
+#[cfg(feature = "encode")]
 pub(super) fn split_rgb_planes(pixels: &[u32]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let n = pixels.len();
     let mut r = Vec::with_capacity(n);
@@ -120,6 +128,7 @@ pub(super) fn split_rgb_planes(pixels: &[u32]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     (r, g, b)
 }
 
+#[cfg(feature = "encode")]
 pub(super) fn split_sg_planes(pixels: &[u32]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let n = pixels.len();
     let mut g = Vec::with_capacity(n);
@@ -134,17 +143,19 @@ pub(super) fn split_sg_planes(pixels: &[u32]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     (g, dr, db)
 }
 
+#[cfg(feature = "encode")]
 pub(super) fn build_three_planes_raw(kind: u8, p0: &[u8], p1: &[u8], p2: &[u8]) -> Candidate {
     let mut body = Vec::with_capacity(p0.len() * 3);
     body.extend_from_slice(p0);
     body.extend_from_slice(p1);
     body.extend_from_slice(p2);
     Candidate {
-        header: vec![FILTER_MODE, kind],
+        header: vec![kind],
         body,
     }
 }
 
+#[cfg(feature = "encode")]
 pub(super) fn build_three_planes_sub(
     kind: u8,
     p0: &[u8],
@@ -167,11 +178,12 @@ pub(super) fn build_three_planes_sub(
         }
     }
     Candidate {
-        header: vec![FILTER_MODE, kind],
+        header: vec![kind],
         body,
     }
 }
 
+#[cfg(feature = "encode")]
 fn filter_row_plane(mode: u8, cur: &[u8], prev: Option<&[u8]>, dst: &mut [u8]) {
     match mode {
         ROW_NONE => dst.copy_from_slice(cur),
@@ -227,6 +239,7 @@ fn filter_row_plane(mode: u8, cur: &[u8], prev: Option<&[u8]>, dst: &mut [u8]) {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(feature = "encode")]
 pub(super) fn build_three_planes_rowmix(
     header: Vec<u8>,
     p0: &[u8],
@@ -300,6 +313,7 @@ pub(super) fn build_three_planes_rowmix(
     Candidate { header, body }
 }
 
+#[cfg(feature = "encode")]
 pub(super) fn build_packed_rgb_none(
     pixels: &[u32],
     width: usize,
@@ -322,11 +336,12 @@ pub(super) fn build_packed_rgb_none(
         }
     }
     Candidate {
-        header: vec![FILTER_MODE, KIND_PACKED_ROWMIX, u8::from(sg)],
+        header: vec![KIND_PACKED_ROWMIX, u8::from(sg)],
         body,
     }
 }
 
+#[cfg(feature = "encode")]
 pub(super) fn build_packed_rgb_up(
     pixels: &[u32],
     width: usize,
@@ -365,11 +380,12 @@ pub(super) fn build_packed_rgb_up(
         core::mem::swap(&mut prev, &mut cur);
     }
     Candidate {
-        header: vec![FILTER_MODE, KIND_PACKED_ROWMIX, u8::from(sg)],
+        header: vec![KIND_PACKED_ROWMIX, u8::from(sg)],
         body,
     }
 }
 
+#[cfg(feature = "encode")]
 pub(super) fn build_packed_rgb_rowmix(
     pixels: &[u32],
     width: usize,
@@ -387,7 +403,7 @@ pub(super) fn build_packed_rgb_rowmix(
         };
     }
     build_packed_bytes_rowmix(
-        vec![FILTER_MODE, KIND_PACKED_ROWMIX, u8::from(sg)],
+        vec![KIND_PACKED_ROWMIX, u8::from(sg)],
         &raw_rows,
         width,
         height,
@@ -395,6 +411,7 @@ pub(super) fn build_packed_rgb_rowmix(
     )
 }
 
+#[cfg(feature = "encode")]
 pub(super) fn build_packed_bytes_rowmix(
     header: Vec<u8>,
     packed: &[u8],
@@ -454,6 +471,7 @@ pub(super) fn build_packed_bytes_rowmix(
     Candidate { header, body }
 }
 
+#[cfg(feature = "encode")]
 pub(super) fn build_gray8_rowmix(
     pixels: &[u8],
     width: usize,
@@ -498,7 +516,7 @@ pub(super) fn build_gray8_rowmix(
         out[y * width..(y + 1) * width].copy_from_slice(chosen);
     }
     Candidate {
-        header: vec![FILTER_MODE, KIND_GRAY8, GRAY_SUB_ROWMIX],
+        header: vec![KIND_GRAY8, GRAY_SUB_ROWMIX],
         body,
     }
 }

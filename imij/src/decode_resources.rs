@@ -1205,7 +1205,6 @@ impl<C: Fn() -> bool + Sync> Admission for RequestAdmission<'_, C> {
         self.session.memory(16 * 1024)
     }
 
-    #[cfg(feature = "lab")]
     fn v4_model_bytes(&self, bytes: u128) -> Result<(), Error> {
         self.session.work(bytes)?;
         self.session.memory(bytes)

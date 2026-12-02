@@ -228,6 +228,8 @@ fn physical_lane_padding_is_charged_separately_from_output() {
         let mut cfg = imij::ImiEncoderConfig::default();
         cfg = cfg.tune_lossless(|t| {
             t.palette = false;
+            t.allow_rans_v2 = false;
+            t.allow_zstd_groups = false;
         });
         cfg = cfg.with_column_groups(Some(0));
         cfg

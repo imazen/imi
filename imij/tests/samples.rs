@@ -393,8 +393,12 @@ fn signed_ramps_cost_like_unsigned() {
                 put(&mut u, ust, (v + half) as u64);
             }
         }
-        let a = enc(&info, &s, &imij::ImiEncoderConfig::default());
-        let b = enc(&uinfo, &u, &imij::ImiEncoderConfig::default());
+        let cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| {
+            t.allow_rans_v2 = false;
+            t.allow_zstd_groups = false;
+        });
+        let a = enc(&info, &s, &cfg);
+        let b = enc(&uinfo, &u, &cfg);
         check(&a, &info, &s);
         // The signed file adds its 5-byte required-profiles record, and i8
         // writes its sample byte (u8 is the header default).

@@ -584,7 +584,19 @@ fn sealed_plane_primary_attests_only_primary_and_index_remux_is_refused() {
 fn sessions_admit_hash_bytes_before_pixels_and_cancel_before_success() {
     use core::sync::atomic::{AtomicUsize, Ordering};
     let (info, source) = image(257, 5, Channels::Rgba);
-    let file = add_pixel_checksum(plain(&info, &source, false)).unwrap();
+    let base = imij::ImiEncoderConfig::default()
+        .with_column_groups(Some(32))
+        .tune_lossless(|t| {
+            t.stripe_rows = Some(16);
+            t.allow_rans_v2 = false;
+            t.allow_zstd_groups = false;
+        })
+        .encode_samples(
+            imij::ImageRef::new(&source, info.row_bytes(), &info),
+            &Metadata::default(),
+        )
+        .unwrap();
+    let file = add_pixel_checksum(base).unwrap();
     let mut future = file.clone();
     let at = payload(&future).start;
     future[at] = 2;

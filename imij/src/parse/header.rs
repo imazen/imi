@@ -205,11 +205,17 @@ pub enum Feature {
     DcCoverage = crate::registry::FEATURE_DC_COVERAGE as isize,
     /// Per-lane adaptive pixel color transform in lossless stripes (SPEC 2.4.1).
     AdaptiveColor = crate::registry::FEATURE_ADAPTIVE_COLOR as isize,
+    /// V4 L1-tight 16-lane rANS V2 lossless groups.
+    RansV2 = crate::registry::FEATURE_RANS_V2 as isize,
+    /// V4 bounded single-segment Zstd filter groups.
+    ZstdGroups = crate::registry::FEATURE_ZSTD_GROUPS as isize,
+    /// V4 shared Zstd context / formatted dictionary blob.
+    ZstdDict = crate::registry::FEATURE_ZSTD_DICT as isize,
 }
 
 /// Number of implemented feature ids; higher bits (including reservations)
 /// are unsupported until their syntax is implemented.
-const FEATURE_COUNT: u32 = 33;
+const FEATURE_COUNT: u32 = 36;
 /// Every assigned feature's bit.
 const FEATURES_ALL: u64 = (1 << FEATURE_COUNT) - 1;
 
@@ -249,6 +255,9 @@ impl Feature {
         Feature::ModelReferences,
         Feature::DcCoverage,
         Feature::AdaptiveColor,
+        Feature::RansV2,
+        Feature::ZstdGroups,
+        Feature::ZstdDict,
     ];
 
     /// The feature id: its bit in the header's feature mask.
@@ -292,6 +301,9 @@ impl Feature {
             Feature::DcCoverage => "dc_coverage",
             Feature::ModelReferences => "model_references",
             Feature::AdaptiveColor => "adaptive_color",
+            Feature::RansV2 => "rans_v2",
+            Feature::ZstdGroups => "zstd_groups",
+            Feature::ZstdDict => "zstd_dict",
         }
     }
 
@@ -331,6 +343,9 @@ impl Feature {
             Feature::DcCoverage => "feature dc_coverage (Lossy 0.7)",
             Feature::ModelReferences => "feature model_references (Lossy 0.7)",
             Feature::AdaptiveColor => "feature adaptive_color",
+            Feature::RansV2 => "feature rans_v2",
+            Feature::ZstdGroups => "feature zstd_groups",
+            Feature::ZstdDict => "feature zstd_dict",
         })
     }
 
@@ -1324,7 +1339,19 @@ mod tests {
             Features::from_bits(1 << 32),
             Some(Features::EMPTY.with(Feature::AdaptiveColor))
         );
-        assert_eq!(Features::from_bits(1 << 33), None);
+        assert_eq!(
+            Features::from_bits(1 << 33),
+            Some(Features::EMPTY.with(Feature::RansV2))
+        );
+        assert_eq!(
+            Features::from_bits(1 << 34),
+            Some(Features::EMPTY.with(Feature::ZstdGroups))
+        );
+        assert_eq!(
+            Features::from_bits(1 << 35),
+            Some(Features::EMPTY.with(Feature::ZstdDict))
+        );
+        assert_eq!(Features::from_bits(1 << 36), None);
         assert_eq!(Features::from_bits(u64::MAX), None);
         let f = Features::EMPTY
             .with(Feature::SeedBank1)
@@ -1509,7 +1536,10 @@ mod tests {
                 .with(Feature::QuickPixels)
                 .with(Feature::QuickBitSmarts)
                 .with(Feature::UnitOrdinals)
-                .with(Feature::AdaptiveColor),
+                .with(Feature::AdaptiveColor)
+                .with(Feature::RansV2)
+                .with(Feature::ZstdGroups)
+                .with(Feature::ZstdDict),
             Features::from_bits(FEATURES_ALL).unwrap()
         );
         assert_eq!(

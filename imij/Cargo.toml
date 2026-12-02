@@ -23,7 +23,7 @@ lab = ["encode", "v3"]
 extended = []
 # Bounded numeric residuals. Exact-only readers can omit the reconstruction kernels.
 near-lossless = []
-std = ["archmage/std", "magetypes/std", "zenhash/std", "zenpixels/std", "zenzstd/std", "zenzstd/simd"]
+std = ["archmage/std", "magetypes/std", "zenhash/std", "zenpixels/std", "zenzstd/std"]
 # Encoder and lossy-decode work on the current Rayon pool (global or
 # caller-installed). The lossless decode driver still uses scoped native threads.
 rayon = ["std", "dep:rayon"]
@@ -46,7 +46,7 @@ zencodec = { version = "0.2.0", git = "https://github.com/imazen/zencodec", rev 
 zenpixels = { version = "0.3.1", git = "https://github.com/imazen/zenpixels", rev = "3286169c7ef5b1e66ac841c3d8204eb54e390f8c", default-features = false }
 magetypes = { version = "0.9.33", default-features = false, features = ["avx512"] }
 rayon = { version = "1.12.0", optional = true }
-zenzstd = { git = "https://github.com/imazen/zenzstd", rev = "6cfad090fc4d83f9f118cb431590b7a352c5738f", default-features = false }
+zenzstd = { git = "https://github.com/imazen/zenzstd", rev = "6cfad090fc4d83f9f118cb431590b7a352c5738f", default-features = false, features = ["simd"] }
 # XXH3 for the optional `cSUM` file checksum. Git pin until zenhash 0.1.0 is on
 # crates.io; switch to the crates.io release before any imij publish.
 zenhash = { git = "https://github.com/imazen/zenhash", rev = "ce2bbdf669b90513d30d8dd86ad764ee3de68c6e", default-features = false }
@@ -564,6 +564,10 @@ required-features = ["encode", "lab"]
 
 [[test]]
 name = "v1_roundtrip"
+required-features = ["encode"]
+
+[[test]]
+name = "tier1_lossless"
 required-features = ["encode"]
 
 [[test]]

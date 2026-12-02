@@ -2,26 +2,36 @@
 
 mod block2d;
 mod dict;
+#[cfg(feature = "encode")]
 mod encode;
 mod palette;
 mod rowmix;
+#[cfg(feature = "encode")]
 mod selector;
 mod simd;
-#[cfg(test)]
+#[cfg(all(test, feature = "encode"))]
 mod tests;
 
 use crate::{ByteReader, Channels, Error, SampleType};
+#[cfg(feature = "encode")]
 use crate::{ImageRef, Metadata, put_varint};
+#[cfg(feature = "encode")]
 use alloc::{vec, vec::Vec};
+#[cfg(feature = "encode")]
 use how_far::Pulse;
 
-pub(crate) use dict::{MAX_SHARED_DICT_BYTES, SharedZstdContext, ZstdFilterScratch};
-pub(crate) use encode::{BaselineGroups, attach_dictionary, emit_compact, encode_coarse};
+pub(crate) use dict::{MAX_SHARED_BLOB_BYTES, SharedZstdContext, ZstdFilterScratch};
+#[cfg(feature = "encode")]
+pub(crate) use encode::{
+    BaselineGroups, attach_dictionary, emit_compact, encode_direct, prefix_tag,
+};
+#[cfg(all(feature = "encode", any(feature = "lab", test)))]
 pub use encode::{encode_lossless_hybrid_zstd, encode_lossless_zstd_filter};
+#[cfg(feature = "encode")]
 use selector::Candidate;
+#[cfg(feature = "encode")]
 pub(crate) use selector::select_group_candidate_rect;
 
-pub(crate) const FILTER_MODE: u8 = 4;
 const FILTER_LIMIT: usize = 524_288;
 pub(crate) const MAX_ZSTD_GROUP_RAW_BYTES: usize = (2 << 20) - 4096;
 
@@ -48,6 +58,7 @@ const RGBA_SUB_PACKED_ROWMIX: u8 = 3;
 const BAD_FILTER: Error = Error::Corrupt("V4 Zstd filter group");
 
 /// Select reversible filters for a bounded V4 group.
+#[cfg(feature = "encode")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum ZstdFilterProfile {
@@ -57,6 +68,7 @@ pub enum ZstdFilterProfile {
     Full,
 }
 
+#[cfg(feature = "encode")]
 fn check_cancel(pulse: &dyn Pulse) -> Result<(), Error> {
     pulse.check().map_err(|_| Error::Cancelled)
 }
@@ -66,7 +78,8 @@ pub(crate) fn supports_filter_format(channels: Channels, sample: SampleType) -> 
         && matches!(sample, SampleType::U8 | SampleType::U16 | SampleType::F16)
 }
 
-fn max_group_rows(width: usize, bpp: usize) -> usize {
+#[cfg(feature = "encode")]
+pub(crate) fn max_group_rows(width: usize, bpp: usize) -> usize {
     if width == 0 {
         return 0;
     }
@@ -104,8 +117,8 @@ pub(crate) fn execution_cost(width: u128, rows: u128, bpp: u128) -> Result<(u128
     // operation and offset streams, also bounded by the single-frame cap.
     let filtered = (raw + raw.div_ceil(2) + 16 * rows).min(MAX_ZSTD_GROUP_RAW_BYTES as u128);
     Ok((
-        filtered + width * bpp * 2 + 6 * 1024 * 1024,
-        12 * filtered + 128 * 1024 + rows,
+        3 * filtered + width * bpp * 2 + 32 * 1024,
+        12 * filtered + 128 + rows,
     ))
 }
 
@@ -138,18 +151,14 @@ pub(crate) fn decode_filter_group(
     stride: usize,
     scratch: &mut ZstdFilterScratch,
     shared: Option<&SharedZstdContext>,
-    mut check_row: impl FnMut() -> Result<(), Error>,
+    check_row: impl FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
     let bpp = channels.count() * sample.bytes();
     if !group_fits(width, rows, bpp) {
         return Err(Error::TooLarge);
     }
     check_extent(width, rows, bpp, stride, output.len())?;
-    check_row()?;
     let mut reader = ByteReader::new(bytes);
-    if reader.u8()? != FILTER_MODE {
-        return Err(BAD_FILTER);
-    }
     let kind = reader.u8()?;
     if (channels, sample) == (Channels::Rgb, SampleType::U8) {
         rowmix::decode_rgb8_body(

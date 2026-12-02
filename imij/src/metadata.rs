@@ -313,17 +313,30 @@ mod tests {
     #[test]
     fn open_data_and_trailing_metadata_keep_pixel_framing_exact() {
         let baseline = image(&Metadata::default());
+        let hdr = crate::header(&baseline).unwrap();
         let (info, _, data) = crate::v1::parse_header(&baseline).unwrap();
         let mut original = Vec::new();
-        container::write_head(
-            &mut original,
-            &info,
-            &Metadata::default(),
-            Coding::Lossless,
-            None,
-            DecodeSpeed::Balanced,
-        )
-        .unwrap();
+        let head_res = if hdr.features.is_empty() {
+            container::write_head(
+                &mut original,
+                &info,
+                &Metadata::default(),
+                Coding::Lossless,
+                None,
+                DecodeSpeed::Balanced,
+            )
+        } else {
+            container::write_head_v4_features(
+                &mut original,
+                &info,
+                &Metadata::default(),
+                Coding::Lossless,
+                None,
+                DecodeSpeed::Balanced,
+                hdr.features,
+            )
+        };
+        head_res.unwrap();
         original.extend_from_slice(&crate::parse::chunks::DATA);
         original.push(0);
         original.extend_from_slice(data);

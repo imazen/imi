@@ -396,7 +396,6 @@ pub(crate) fn decode_stripe(
     (width, rows): (usize, usize),
     channels: Channels,
     bytes: &[u8],
-    expected_tag: u8,
     output: &mut [u8],
     stride: usize,
     scratch: &mut RansV2Scratch,
@@ -419,9 +418,6 @@ pub(crate) fn decode_stripe(
     }
     let (lw, widths, active) = lane_widths(width);
     let mut r = ByteReader::new(bytes);
-    if r.u8()? != expected_tag {
-        return Err(BAD_RANS_V2);
-    }
     let bucket_sel = r.u8()?;
     let mut b_idx = [0usize; 4];
     for s in 0..nch {

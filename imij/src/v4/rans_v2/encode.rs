@@ -215,7 +215,7 @@ fn cluster_contexts(
     (ctx_map, freqs)
 }
 
-pub(super) fn encode_parts_rects(
+pub(crate) fn encode_parts_rects(
     image: ImageRef<'_>,
     cfg: RansV2Config,
     rects: &[(usize, usize, usize, usize)],
@@ -385,6 +385,7 @@ pub(super) fn encode_parts_rects(
     Ok((header_blob, units))
 }
 
+#[cfg(any(feature = "lab", test))]
 pub(super) fn encode_parts(
     image: ImageRef<'_>,
     cfg: RansV2Config,
@@ -408,9 +409,9 @@ pub(super) fn encode_parts(
     Ok((header_blob, units, stripe_rows))
 }
 
-/// Write a complete V4 laboratory image using L1-tight 16-lane rANS V2 context
-/// modeling (`H_RANS_V2`).
-#[cfg(feature = "encode")]
+/// Write a complete V4 image using L1-tight 16-lane rANS V2 context
+/// modeling (`H_RANS_V2`, 0-byte group tag).
+#[cfg(all(feature = "encode", any(feature = "lab", test)))]
 pub fn encode_lossless_rans_v2(
     image: ImageRef<'_>,
     meta: &Metadata,
@@ -426,28 +427,29 @@ pub fn encode_lossless_rans_v2(
     put_varint(&mut head, stripe_rows as u64);
     put_varint(&mut head, 0);
     head.extend_from_slice(&header_blob);
+    let features = crate::v1::head_features(image.info, &head);
     crate::v4::emit::encode_numeric_v4_file(
         image.info,
         meta,
         &head,
         &units,
-        crate::quick::features(crate::QuickBitSmarts::Off),
+        features,
         &[],
         None,
         pulse,
     )
 }
 
-/// Write a complete 3-way hybrid V4 laboratory image combining:
+/// Write a complete 3-way hybrid V4 image combining:
 /// 1. Standard IMI V4 lossless stripes (palette, template, bilevel, 2D-pred)
 /// 2. L1-tight 16-lane rANS V2 context modeling (`H_RANS_V2`)
-/// 3. V3 direct-Zstd groups (`H_ZSTD_GROUPS` + optional `H_ZSTD_DICT`)
+/// 3. Direct-Zstd filter groups (`H_ZSTD_GROUPS` + optional `H_ZSTD_DICT`)
 ///    plus whole-image single/coarse direct-Zstd fallback.
 ///
 /// Automatically prunes unused model headers and picks the strictly smallest
 /// valid V4 container across 3-way, 2-way (rANS V2 + Zstd), 2-way (IMI + Zstd),
-/// and single/coarse direct-Zstd candidates.
-#[cfg(feature = "encode")]
+/// compact single-coder, and single/coarse direct-Zstd candidates.
+#[cfg(all(feature = "encode", any(feature = "lab", test)))]
 #[allow(clippy::too_many_arguments)]
 pub fn encode_lossless_hybrid_rans_v2_zstd(
     image: ImageRef<'_>,
@@ -475,305 +477,21 @@ pub fn encode_lossless_hybrid_rans_v2_zstd(
     if image.pixels.len() < extent || info.width == 0 || info.height == 0 {
         return Err(Error::InvalidInput("rANS V2 source extent"));
     }
-    use crate::v4::zstd_filter::{self, BaselineGroups};
-    let nch = info.channels.count();
     let lowered = crate::ImiEncoderConfig::lossless()
         .with_threads(threads)
         .lossless_config();
-    let baseline = BaselineGroups::new(image, &lowered, pulse)?;
-    let baseline_v4 = baseline.emit(info, meta, None, pulse)?;
-    let base_present = baseline.present;
-    let head_tail = &baseline.head[baseline.body_start..];
-    let imi_units = &baseline.units;
-    let hs = baseline.rows;
-    let gcols = baseline.columns;
-    let total_groups = imi_units.len();
-    let (rans_hdr_blob, rans_units) =
-        encode_parts_rects(image, cfg, &baseline.rects, threads, pulse)?;
-
-    let zstd_opts = crate::par::par_map(baseline.rects.clone(), threads, |_, (x, y, w, h)| {
-        check_cancel(pulse)?;
-        if !zstd_filter::group_fits(w, h, nch) {
-            return Ok(None);
-        }
-        zstd_filter::select_group_candidate_rect(
-            &image.pixels[y * image.stride + x * nch..],
-            image.stride,
-            w,
-            h,
-            info.channels,
-            info.sample,
-            filter,
-            level,
-            pulse,
-        )
-        .map(Some)
-    })
-    .into_iter()
-    .collect::<Result<Vec<_>, Error>>()?;
-
-    let build_shared_zstd = |units: &mut [Vec<u8>], ids: &[usize]| {
-        let candidates: Vec<_> = ids
-            .iter()
-            .map(|&id| (id, &zstd_opts[id].as_ref().unwrap().0))
-            .collect();
-        zstd_filter::attach_dictionary(units, &candidates, level, threads, pulse)
-    };
-
-    // Helper: emit compact 2-way (rANS V2 + Zstd, H_QUICK | H_RANS_V2) file.
-    let emit_rans_zstd_quick = || -> Result<(Vec<u8>, usize), Error> {
-        let mut units = Vec::with_capacity(total_groups);
-        let mut z_indices = Vec::new();
-        for id in 0..total_groups {
-            check_cancel(pulse)?;
-            let ru = &rans_units[id];
-            if let Some((_, zu)) = &zstd_opts[id]
-                && zu.len() < ru.len()
-            {
-                z_indices.push(id);
-                units.push(zu.clone());
-                continue;
-            }
-            units.push(ru.clone());
-        }
-        let z_wins = z_indices.len();
-        let shared_blob = build_shared_zstd(&mut units, &z_indices)?;
-        if z_wins == total_groups && gcols == 0 {
-            return Ok((
-                zstd_filter::emit_compact(
-                    info,
-                    meta,
-                    hs,
-                    &units,
-                    shared_blob.as_deref(),
-                    None,
-                    pulse,
-                )?,
-                z_wins,
-            ));
-        }
-        let mut present = crate::v1::H_QUICK | crate::v1::H_RANS_V2;
-        if z_wins > 0 {
-            present |= crate::v1::H_ZSTD_GROUPS;
-        }
-        if shared_blob.is_some() {
-            present |= crate::v1::H_ZSTD_DICT;
-        }
-        let mut head =
-            Vec::with_capacity(16 + rans_hdr_blob.len() + shared_blob.as_ref().map_or(0, Vec::len));
-        put_varint(&mut head, present);
-        head.push(1);
-        put_varint(&mut head, hs as u64);
-        put_varint(&mut head, gcols as u64);
-        head.extend_from_slice(&rans_hdr_blob);
-        if let Some(ref sb) = shared_blob {
-            head.extend_from_slice(sb);
-        }
-        let file = crate::v4::emit::encode_numeric_v4_file(
-            info,
-            meta,
-            &head,
-            &units,
-            crate::quick::features(crate::QuickBitSmarts::Off),
-            &[],
-            None,
-            pulse,
-        )?;
-        Ok((file, z_wins))
-    };
-
-    // Emit a two-way file with baseline IMI and Zstd groups.
-    let emit_imi_zstd = || -> Result<Option<(Vec<u8>, usize)>, Error> {
-        let mut z_indices = Vec::new();
-        let mut picks_zstd = vec![false; total_groups];
-        for id in 0..total_groups {
-            check_cancel(pulse)?;
-            let imi_len = 1 + imi_units[id].len();
-            if let Some((_, zu)) = &zstd_opts[id]
-                && zu.len() < imi_len
-            {
-                picks_zstd[id] = true;
-                z_indices.push(id);
-            }
-        }
-        if z_indices.is_empty() {
-            return Ok(None);
-        }
-        let mut units = Vec::with_capacity(total_groups);
-        let mut imi_only = Vec::new();
-        for id in 0..total_groups {
-            check_cancel(pulse)?;
-            if picks_zstd[id] {
-                units.push(zstd_opts[id].as_ref().unwrap().1.clone());
-            } else {
-                imi_only.push(imi_units[id].clone());
-                let mut tagged = Vec::with_capacity(1 + imi_units[id].len());
-                tagged.push(0u8);
-                tagged.extend_from_slice(&imi_units[id]);
-                units.push(tagged);
-            }
-        }
-        let shared_blob = build_shared_zstd(&mut units, &z_indices)?;
-        let file = if z_indices.len() == total_groups && gcols == 0 {
-            zstd_filter::emit_compact(info, meta, hs, &units, shared_blob.as_deref(), None, pulse)?
-        } else {
-            let mut present = base_present | crate::v1::H_ZSTD_GROUPS;
-            if shared_blob.is_some() {
-                present |= crate::v1::H_ZSTD_DICT;
-            }
-            let mut head = Vec::with_capacity(
-                baseline.head.len() + 2 + shared_blob.as_ref().map_or(0, Vec::len),
-            );
-            put_varint(&mut head, present);
-            head.extend_from_slice(head_tail);
-            if let Some(ref sb) = shared_blob {
-                head.extend_from_slice(sb);
-            }
-            crate::v4::emit::encode_numeric_v4_file(
-                info,
-                meta,
-                &head,
-                &units,
-                baseline.features(info, &imi_only),
-                &[],
-                None,
-                pulse,
-            )?
-        };
-        Ok((file.len() < baseline_v4.len()).then_some((file, z_indices.len())))
-    };
-
-    // Three-way selection uses tag 0 for baseline, tag 1 for rANS, and tag 4 for Zstd.
-    // When `cfg.rans_gain_permille > 0`, rANS V2 must beat baseline IMI by at least that margin
-    // so marginal stripes keep baseline IMI's faster decode path.
-    let gain_scale = 1000u128 - u128::from(cfg.rans_gain_permille);
-    let mut best: Option<Vec<u8>> = None;
-    let mut best_has_rans = false;
-    let mut zstd_wins_best = 0usize;
-    let rans_wins = {
-        let mut imi_w = 0usize;
-        let mut rans_w = 0usize;
-        let mut z_indices = Vec::new();
-        let mut choice = vec![0u8; total_groups]; // 0=IMI, 1=rANS V2, 4=Zstd
-        for id in 0..total_groups {
-            check_cancel(pulse)?;
-            let imi_len = 1 + imi_units[id].len();
-            let rans_len = rans_units[id].len();
-            let zstd_len = zstd_opts[id].as_ref().map_or(usize::MAX, |(_, u)| u.len());
-            let rans_beats_imi = (rans_len as u128) * 1000 <= (imi_len as u128) * gain_scale;
-            if zstd_len <= rans_len && zstd_len <= imi_len {
-                choice[id] = zstd_filter::FILTER_MODE;
-                z_indices.push(id);
-            } else if rans_beats_imi {
-                choice[id] = 1;
-                rans_w += 1;
-            } else {
-                choice[id] = 0;
-                imi_w += 1;
-            }
-        }
-        let z_w = z_indices.len();
-        if imi_w > 0 && rans_w > 0 {
-            let mut units = Vec::with_capacity(total_groups);
-            let mut imi_only = Vec::new();
-            for id in 0..total_groups {
-                check_cancel(pulse)?;
-                match choice[id] {
-                    0 => {
-                        imi_only.push(imi_units[id].clone());
-                        let mut tagged = Vec::with_capacity(1 + imi_units[id].len());
-                        tagged.push(0u8);
-                        tagged.extend_from_slice(&imi_units[id]);
-                        units.push(tagged);
-                    }
-                    1 => {
-                        let mut ru = rans_units[id].clone();
-                        ru[0] = 1u8;
-                        units.push(ru);
-                    }
-                    _ => units.push(zstd_opts[id].as_ref().unwrap().1.clone()),
-                }
-            }
-            let shared_blob = build_shared_zstd(&mut units, &z_indices)?;
-            let mut present = base_present | crate::v1::H_RANS_V2;
-            if z_w > 0 {
-                present |= crate::v1::H_ZSTD_GROUPS;
-            }
-            if shared_blob.is_some() {
-                present |= crate::v1::H_ZSTD_DICT;
-            }
-            let mut head = Vec::with_capacity(
-                baseline.head.len()
-                    + 2
-                    + rans_hdr_blob.len()
-                    + shared_blob.as_ref().map_or(0, Vec::len),
-            );
-            put_varint(&mut head, present);
-            head.extend_from_slice(head_tail);
-            head.extend_from_slice(&rans_hdr_blob);
-            if let Some(ref sb) = shared_blob {
-                head.extend_from_slice(sb);
-            }
-            let features = baseline.features(info, &imi_only);
-            let file = crate::v4::emit::encode_numeric_v4_file(
-                info,
-                meta,
-                &head,
-                &units,
-                features,
-                &[],
-                None,
-                pulse,
-            )?;
-            if file.len() < baseline_v4.len() {
-                best = Some(file);
-                best_has_rans = true;
-                zstd_wins_best = z_w;
-            }
-        }
-        rans_w
-    };
-
-    // Compact rANS and Zstd omit the baseline model only when an rANS
-    // group survives. The complete candidate must beat the untagged baseline.
-    if rans_wins > 0 {
-        let (candidate, zstd_wins) = emit_rans_zstd_quick()?;
-        if candidate.len() < baseline_v4.len()
-            && best.as_ref().is_none_or(|current| {
-                candidate.len() as u128 * 1000 < current.len() as u128 * gain_scale
-            })
-        {
-            best = Some(candidate);
-            best_has_rans = true;
-            zstd_wins_best = zstd_wins;
-        }
-    }
-
-    if let Some((candidate, zstd_wins)) = emit_imi_zstd()?
-        && best.as_ref().is_none_or(|current| {
-            if best_has_rans {
-                current.len() as u128 * 1000 > candidate.len() as u128 * gain_scale
-            } else {
-                candidate.len() < current.len()
-            }
-        })
-    {
-        best = Some(candidate);
-        zstd_wins_best = zstd_wins;
-    }
-
-    let best = best.unwrap_or(baseline_v4);
-    Ok(zstd_filter::encode_coarse(
+    let baseline = crate::v4::zstd_filter::BaselineGroups::new(image, &lowered, pulse)?;
+    crate::v4::tier1::select_from_baseline(
         image,
         meta,
         &baseline,
-        zstd_wins_best,
+        Some(cfg),
+        Some((filter, level, true)),
+        true,
         threads,
-        filter,
-        level,
+        None,
+        &[],
         None,
         pulse,
-    )?
-    .filter(|file| file.len() < best.len())
-    .unwrap_or(best))
+    )
 }

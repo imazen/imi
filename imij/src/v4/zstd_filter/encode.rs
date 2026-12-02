@@ -1,12 +1,24 @@
 use super::*;
-use crate::v1::{EncodeConfig, H_LAB_BANK, H_QUICK, H_ZSTD_DICT, H_ZSTD_GROUPS};
+#[cfg(any(feature = "lab", test))]
+use crate::v1::EncodeConfig;
+use crate::v1::{H_LAB_BANK, H_QUICK, H_ZSTD_DICT, H_ZSTD_GROUPS};
+#[cfg(any(feature = "lab", test))]
+use crate::v4::{GROUP_TAG_BASELINE, GROUP_TAG_ZSTD};
 
 type GroupRect = (usize, usize, usize, usize);
+
+pub(crate) fn prefix_tag(tag: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(1 + body.len());
+    out.push(tag);
+    out.extend_from_slice(body);
+    out
+}
 
 pub(crate) struct BaselineGroups {
     pub(crate) present: u64,
     pub(crate) head: Vec<u8>,
     pub(crate) body_start: usize,
+    pub(crate) lanes: usize,
     pub(crate) rows: usize,
     pub(crate) columns: usize,
     pub(crate) units: Vec<Vec<u8>>,
@@ -14,18 +26,11 @@ pub(crate) struct BaselineGroups {
 }
 
 impl BaselineGroups {
-    pub(crate) fn new(
-        image: ImageRef<'_>,
-        config: &EncodeConfig,
-        pulse: &dyn Pulse,
+    pub(crate) fn from_parts(
+        info: &crate::ImageInfo,
+        head: Vec<u8>,
+        units: Vec<Vec<u8>>,
     ) -> Result<Self, Error> {
-        let (head, units) = crate::v1::encode_v4_parts_for_hybrid(
-            image.pixels,
-            image.stride,
-            image.info,
-            config,
-            pulse,
-        )?;
         let mut reader = ByteReader::new(&head);
         let present = reader.varint()?;
         if present & (H_QUICK | H_LAB_BANK) != 0 {
@@ -34,11 +39,11 @@ impl BaselineGroups {
             ));
         }
         let body_start = reader.pos;
-        reader.u8()?;
+        let lanes = reader.u8()? as usize;
         let rows = reader.var_usize()?;
         let columns = reader.var_usize()?;
-        let width = image.info.width as usize;
-        let height = image.info.height as usize;
+        let width = info.width as usize;
+        let height = info.height as usize;
         let group_width = if columns == 0 { width } else { columns };
         let groups_across = width.div_ceil(group_width);
         let rects = (0..units.len())
@@ -52,11 +57,28 @@ impl BaselineGroups {
             present,
             head,
             body_start,
+            lanes,
             rows,
             columns,
             units,
             rects,
         })
+    }
+
+    #[cfg(any(feature = "lab", test))]
+    pub(crate) fn new(
+        image: ImageRef<'_>,
+        config: &EncodeConfig,
+        pulse: &dyn Pulse,
+    ) -> Result<Self, Error> {
+        let (head, units) = crate::v1::encode_v4_parts_for_hybrid(
+            image.pixels,
+            image.stride,
+            image.info,
+            config,
+            pulse,
+        )?;
+        Self::from_parts(image.info, head, units)
     }
 
     pub(crate) fn features(&self, info: &crate::ImageInfo, units: &[Vec<u8>]) -> crate::Features {
@@ -67,6 +89,7 @@ impl BaselineGroups {
         &self,
         info: &crate::ImageInfo,
         meta: &Metadata,
+        previews: &[Vec<u8>],
         checksum: Option<crate::HashAlgorithm>,
         pulse: &dyn Pulse,
     ) -> Result<Vec<u8>, Error> {
@@ -76,18 +99,24 @@ impl BaselineGroups {
             &self.head,
             &self.units,
             self.features(info, &self.units),
-            &[],
+            previews,
             checksum,
             pulse,
         )
     }
 }
 
+/// Train and attach a shared formatted RFC 8878 Zstd dictionary when it saves
+/// at least 64 net bytes over plain per-group Zstd frames.
+///
+/// `group_tag`: `None` for pure compact Zstd (0-byte tag), or
+/// `Some(GROUP_TAG_ZSTD)` for multi-coder hybrid containers (1-byte tag).
 pub(crate) fn attach_dictionary(
     units: &mut [Vec<u8>],
     candidates: &[(usize, &Candidate)],
     level: i32,
     threads: usize,
+    group_tag: Option<u8>,
     pulse: &dyn Pulse,
 ) -> Result<Option<Vec<u8>>, Error> {
     let non_empty: Vec<&[u8]> = candidates
@@ -122,6 +151,7 @@ pub(crate) fn attach_dictionary(
         return Ok(None);
     };
     check_cancel(pulse)?;
+    let framed = SharedZstdContext::encode_dict_field(&dictionary)?;
     let chunk = candidates.len().div_ceil(threads.max(1)).max(1);
     let jobs: Vec<_> = candidates.chunks(chunk).collect();
     let packets = crate::par::par_map(jobs, threads, |_, group| {
@@ -130,7 +160,12 @@ pub(crate) fn attach_dictionary(
             .iter()
             .map(|(id, candidate)| {
                 check_cancel(pulse)?;
-                Ok((*id, candidate.emit_with(&mut compressor)?))
+                let pkt = candidate.emit_with(&mut compressor)?;
+                let pkt = match group_tag {
+                    Some(tag) => prefix_tag(tag, &pkt),
+                    None => pkt,
+                };
+                Ok((*id, pkt))
             })
             .collect::<Result<Vec<_>, Error>>()
     })
@@ -142,16 +177,13 @@ pub(crate) fn attach_dictionary(
         .flatten()
         .map(|(_, packet)| packet.len())
         .sum();
-    let dictionary_cost = dictionary.len() + crate::varint_len(dictionary.len() as u64);
+    let dictionary_cost = framed.len();
     if compressed + dictionary_cost + 64 > plain {
         return Ok(None);
     }
     for (id, packet) in packets.into_iter().flatten() {
         units[id] = packet;
     }
-    let mut framed = Vec::with_capacity(dictionary_cost);
-    put_varint(&mut framed, dictionary.len() as u64);
-    framed.extend_from_slice(&dictionary);
     Ok(Some(framed))
 }
 
@@ -160,8 +192,10 @@ pub(crate) fn emit_compact(
     info: &crate::ImageInfo,
     meta: &Metadata,
     rows: usize,
+    columns: usize,
     units: &[Vec<u8>],
     dictionary: Option<&[u8]>,
+    previews: &[Vec<u8>],
     checksum: Option<crate::HashAlgorithm>,
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
@@ -170,19 +204,13 @@ pub(crate) fn emit_compact(
     put_varint(&mut head, present);
     head.push(1);
     put_varint(&mut head, rows as u64);
-    put_varint(&mut head, 0);
+    put_varint(&mut head, columns as u64);
     if let Some(dictionary) = dictionary {
         head.extend_from_slice(dictionary);
     }
+    let features = crate::v1::head_features(info, &head);
     super::super::emit::encode_numeric_v4_file(
-        info,
-        meta,
-        &head,
-        units,
-        crate::quick::features(crate::QuickBitSmarts::Off),
-        &[],
-        checksum,
-        pulse,
+        info, meta, &head, units, features, previews, checksum, pulse,
     )
 }
 
@@ -204,6 +232,7 @@ fn validate_source(image: ImageRef<'_>) -> Result<(), Error> {
 }
 
 /// Write a V4 image using bounded independent Zstd filter groups.
+#[cfg(any(feature = "lab", test))]
 pub fn encode_lossless_zstd_filter(
     image: ImageRef<'_>,
     meta: &Metadata,
@@ -213,17 +242,30 @@ pub fn encode_lossless_zstd_filter(
     level: i32,
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
-    encode_direct(image, meta, rows, threads, profile, level, None, pulse)
+    encode_direct(
+        image,
+        meta,
+        rows,
+        threads,
+        profile,
+        level,
+        true,
+        &[],
+        None,
+        pulse,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
-fn encode_direct(
+pub(crate) fn encode_direct(
     image: ImageRef<'_>,
     meta: &Metadata,
     rows: u32,
     threads: usize,
     profile: ZstdFilterProfile,
     level: i32,
+    allow_dict: bool,
+    previews: &[Vec<u8>],
     checksum: Option<crate::HashAlgorithm>,
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
@@ -256,20 +298,27 @@ fn encode_direct(
     .into_iter()
     .collect::<Result<Vec<_>, _>>()?;
     let (candidates, mut units): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
-    let indexed: Vec<_> = candidates.iter().enumerate().collect();
-    let dictionary = attach_dictionary(&mut units, &indexed, level, threads, pulse)?;
+    let dictionary = if allow_dict {
+        let indexed: Vec<_> = candidates.iter().enumerate().collect();
+        attach_dictionary(&mut units, &indexed, level, threads, None, pulse)?
+    } else {
+        None
+    };
     emit_compact(
         image.info,
         meta,
         rows,
+        0,
         &units,
         dictionary.as_deref(),
+        previews,
         checksum,
         pulse,
     )
 }
 
 /// Compare the complete row-group hybrid with its untagged baseline.
+#[cfg(any(feature = "lab", test))]
 #[allow(clippy::too_many_arguments)]
 pub fn encode_lossless_hybrid_zstd(
     image: ImageRef<'_>,
@@ -290,7 +339,7 @@ pub fn encode_lossless_hybrid_zstd(
     };
     let checksum = config.checksum.then_some(config.hash);
     let baseline = BaselineGroups::new(image, &config, pulse)?;
-    let baseline_v4 = baseline.emit(image.info, meta, checksum, pulse)?;
+    let baseline_v4 = baseline.emit(image.info, meta, &[], checksum, pulse)?;
     let bpp = image.info.bytes_per_pixel();
     let bias = u128::from(zstd_bias_permille.max(1));
     let selected = crate::par::par_map(baseline.rects.clone(), threads, |id, (x, y, w, h)| {
@@ -310,66 +359,85 @@ pub fn encode_lossless_hybrid_zstd(
             pulse,
         )?;
         Ok(
-            ((unit.len() as u128) * 1000 <= (1 + baseline.units[id].len()) as u128 * bias)
+            ((unit.len() as u128) * 1000 <= (baseline.units[id].len() as u128) * bias)
                 .then_some((candidate, unit)),
         )
     })
     .into_iter()
     .collect::<Result<Vec<_>, Error>>()?;
-    let mut candidates = Vec::new();
-    let mut imi_units = Vec::new();
-    let mut units = Vec::with_capacity(selected.len());
-    for (id, selected) in selected.into_iter().enumerate() {
-        check_cancel(pulse)?;
-        if let Some((candidate, unit)) = selected {
-            candidates.push((id, candidate));
-            units.push(unit);
-        } else {
-            let unit = &baseline.units[id];
-            imi_units.push(unit.clone());
-            let mut tagged = Vec::with_capacity(1 + unit.len());
-            tagged.push(0);
-            tagged.extend_from_slice(unit);
-            units.push(tagged);
-        }
-    }
-    let zstd_wins = candidates.len();
+    let zstd_wins = selected.iter().filter(|s| s.is_some()).count();
     let best = if zstd_wins == 0 {
         baseline_v4
-    } else {
+    } else if zstd_wins == selected.len() {
+        let mut candidates = Vec::with_capacity(selected.len());
+        let mut units = Vec::with_capacity(selected.len());
+        for (id, item) in selected.into_iter().enumerate() {
+            let (candidate, unit) = item.unwrap();
+            candidates.push((id, candidate));
+            units.push(unit);
+        }
         let indexed: Vec<_> = candidates.iter().map(|(id, c)| (*id, c)).collect();
-        let dictionary = attach_dictionary(&mut units, &indexed, level, threads, pulse)?;
-        let hybrid_file = if zstd_wins == units.len() && baseline.columns == 0 {
-            emit_compact(
-                image.info,
-                meta,
-                baseline.rows,
-                &units,
-                dictionary.as_deref(),
-                checksum,
-                pulse,
-            )?
+        let dictionary = attach_dictionary(&mut units, &indexed, level, threads, None, pulse)?;
+        let compact = emit_compact(
+            image.info,
+            meta,
+            baseline.rows,
+            baseline.columns,
+            &units,
+            dictionary.as_deref(),
+            &[],
+            checksum,
+            pulse,
+        )?;
+        if compact.len() < baseline_v4.len() {
+            compact
         } else {
-            let mut head = Vec::new();
-            let present = baseline.present
-                | H_ZSTD_GROUPS
-                | if dictionary.is_some() { H_ZSTD_DICT } else { 0 };
-            put_varint(&mut head, present);
-            head.extend_from_slice(&baseline.head[baseline.body_start..]);
-            if let Some(dictionary) = &dictionary {
-                head.extend_from_slice(dictionary);
+            baseline_v4
+        }
+    } else {
+        let mut candidates = Vec::new();
+        let mut imi_units = Vec::new();
+        let mut units = Vec::with_capacity(selected.len());
+        for (id, item) in selected.into_iter().enumerate() {
+            check_cancel(pulse)?;
+            if let Some((candidate, unit)) = item {
+                candidates.push((id, candidate));
+                units.push(prefix_tag(GROUP_TAG_ZSTD, &unit));
+            } else {
+                let unit = &baseline.units[id];
+                imi_units.push(unit.clone());
+                units.push(prefix_tag(GROUP_TAG_BASELINE, unit));
             }
-            super::super::emit::encode_numeric_v4_file(
-                image.info,
-                meta,
-                &head,
-                &units,
-                baseline.features(image.info, &imi_units),
-                &[],
-                checksum,
-                pulse,
-            )?
-        };
+        }
+        let indexed: Vec<_> = candidates.iter().map(|(id, c)| (*id, c)).collect();
+        let dictionary = attach_dictionary(
+            &mut units,
+            &indexed,
+            level,
+            threads,
+            Some(GROUP_TAG_ZSTD),
+            pulse,
+        )?;
+        let mut head = Vec::new();
+        let present =
+            baseline.present | H_ZSTD_GROUPS | if dictionary.is_some() { H_ZSTD_DICT } else { 0 };
+        put_varint(&mut head, present);
+        head.extend_from_slice(&baseline.head[baseline.body_start..]);
+        if let Some(dictionary) = &dictionary {
+            head.extend_from_slice(dictionary);
+        }
+        let features = crate::v1::head_features(image.info, &head)
+            .union(crate::v1::stripes_features(&imi_units));
+        let hybrid_file = super::super::emit::encode_numeric_v4_file(
+            image.info,
+            meta,
+            &head,
+            &units,
+            features,
+            &[],
+            checksum,
+            pulse,
+        )?;
         if hybrid_file.len() < baseline_v4.len() {
             hybrid_file
         } else {
@@ -377,12 +445,23 @@ pub fn encode_lossless_hybrid_zstd(
         }
     };
     Ok(encode_coarse(
-        image, meta, &baseline, zstd_wins, threads, profile, level, checksum, pulse,
+        image,
+        meta,
+        &baseline,
+        zstd_wins,
+        threads,
+        profile,
+        level,
+        true,
+        &[],
+        checksum,
+        pulse,
     )?
     .filter(|file| file.len() < best.len())
     .unwrap_or(best))
 }
 
+#[cfg(any(feature = "lab", test))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_coarse(
     image: ImageRef<'_>,
@@ -392,6 +471,8 @@ pub(crate) fn encode_coarse(
     threads: usize,
     profile: ZstdFilterProfile,
     level: i32,
+    allow_dict: bool,
+    previews: &[Vec<u8>],
     checksum: Option<crate::HashAlgorithm>,
     pulse: &dyn Pulse,
 ) -> Result<Option<Vec<u8>>, Error> {
@@ -401,7 +482,7 @@ pub(crate) fn encode_coarse(
     if !group_fits(width, 1, bpp) {
         return Ok(None);
     }
-    let max_rows = max_group_rows(width, bpp);
+    let max_rows = max_group_rows(width, bpp).min(512);
     let rows = if height <= max_rows {
         height
     } else if zstd_wins.saturating_mul(4) >= baseline.units.len() {
@@ -424,6 +505,8 @@ pub(crate) fn encode_coarse(
         threads,
         profile,
         level,
+        allow_dict,
+        previews,
         checksum,
         pulse,
     )

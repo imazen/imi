@@ -63,6 +63,8 @@ fn encode_forced_adapt(px: &[u8], info: &ImageInfo, column_groups: Option<u32>) 
             t.decor_mask = 1 << 4;
             t.palette = false;
             t.stripe_rows = Some(16);
+            t.allow_rans_v2 = false;
+            t.allow_zstd_groups = false;
         });
     if let Some(g) = column_groups {
         cfg = cfg.with_column_groups(Some(g));
@@ -222,6 +224,10 @@ fn adaptive_color_effort_gating_and_no_over_declaration() {
     // Effort < 7.0 must not emit adaptive_color.
     let low = ImiEncoderConfig::default()
         .with_effort(5.0)
+        .tune_lossless(|t| {
+            t.allow_rans_v2 = false;
+            t.allow_zstd_groups = false;
+        })
         .encode_samples(
             ImageRef::new(&px, info.row_bytes(), &info),
             &Metadata::default(),
@@ -238,7 +244,11 @@ fn adaptive_color_effort_gating_and_no_over_declaration() {
     // Explicit decor_mask = 0x0f must not emit adaptive_color.
     let fixed = ImiEncoderConfig::default()
         .with_effort(10.0)
-        .tune_lossless(|t| t.decor_mask = 0x0f)
+        .tune_lossless(|t| {
+            t.decor_mask = 0x0f;
+            t.allow_rans_v2 = false;
+            t.allow_zstd_groups = false;
+        })
         .encode_samples(
             ImageRef::new(&px, info.row_bytes(), &info),
             &Metadata::default(),
@@ -255,6 +265,10 @@ fn adaptive_color_effort_gating_and_no_over_declaration() {
     // Default effort 7.5 on correlated pattern beats fixed modes and declares feature 32.
     let auto = ImiEncoderConfig::default()
         .with_effort(7.5)
+        .tune_lossless(|t| {
+            t.allow_rans_v2 = false;
+            t.allow_zstd_groups = false;
+        })
         .encode_samples(
             ImageRef::new(&px, info.row_bytes(), &info),
             &Metadata::default(),
@@ -353,6 +367,8 @@ fn adaptive_color_corrupt_wire_inputs_are_rejected() {
             t.decor_mask = 1 << 4;
             t.palette = false;
             t.stripe_rows = Some(8);
+            t.allow_rans_v2 = false;
+            t.allow_zstd_groups = false;
         });
     #[cfg(feature = "v3")]
     {

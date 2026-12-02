@@ -37,7 +37,10 @@ fn registered_bank_registers_once_and_seeds_standalone_lossless() {
         })
         .collect();
     let info = ImageInfo::new(w, h, Channels::Rgb, SampleType::U8);
-    let off = imij::ImiEncoderConfig::default();
+    let off = imij::ImiEncoderConfig::default().tune_lossless(|t| {
+        t.allow_rans_v2 = false;
+        t.allow_zstd_groups = false;
+    });
     let mut on = off.clone();
     on = on.tune_lossless(|t| {
         t.seed_bank = u64::from(ID);
@@ -147,7 +150,10 @@ fn full_width_bank_ids_roundtrip_without_masking_or_policy_bits() {
                 }
             }
         }
-        let off = imij::ImiEncoderConfig::lossless();
+        let off = imij::ImiEncoderConfig::lossless().tune_lossless(|t| {
+            t.allow_rans_v2 = false;
+            t.allow_zstd_groups = false;
+        });
         let on = off.clone().tune_lossless(|t| t.seed_bank = id);
         let a = off
             .encode_samples(

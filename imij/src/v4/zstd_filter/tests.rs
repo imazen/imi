@@ -68,21 +68,14 @@ fn all_twelve_wire_kinds_match_source_on_every_available_tier() {
         build_palette_packed(&palette, &indices, w, h),
         build_palette_row_mix(&palette, &indices, w, h),
         build_three_planes_sub(KIND_SG_SUB_PLANES, &sg, &dr, &db, w, h),
-        build_three_planes_rowmix(
-            vec![FILTER_MODE, KIND_SG_ROWMIX_PLANES],
-            &sg,
-            &dr,
-            &db,
-            w,
-            h,
-        ),
+        build_three_planes_rowmix(vec![KIND_SG_ROWMIX_PLANES], &sg, &dr, &db, w, h),
         build_packed_rgb_rowmix(&words, w, h, true),
         build_three_planes_rowmix6(&sg, &dr, &db, w, h),
         build_packed_rgb_rowmix6(&words, w, h, true),
         selector::build_block2d_candidate(&words, w, h).unwrap(),
     ];
     for (kind, candidate) in rgb_candidates.iter().enumerate() {
-        assert_eq!(candidate.header[1], kind as u8);
+        assert_eq!(candidate.header[0], kind as u8);
         filtered_roundtrip(candidate, Channels::Rgb, SampleType::U8, w, h, &rgb);
     }
     for sg in [false, true] {
@@ -109,12 +102,12 @@ fn all_twelve_wire_kinds_match_source_on_every_available_tier() {
     let gray = r;
     for candidate in [
         Candidate {
-            header: vec![FILTER_MODE, KIND_GRAY8, GRAY_SUB_RAW],
+            header: vec![KIND_GRAY8, GRAY_SUB_RAW],
             body: gray.clone(),
         },
         build_gray8_rowmix(&gray, w, h, w),
     ] {
-        assert_eq!(candidate.header[1], 9);
+        assert_eq!(candidate.header[0], 9);
         filtered_roundtrip(&candidate, Channels::Gray, SampleType::U8, w, h, &gray);
     }
     let rgba: Vec<_> = rgb
@@ -130,19 +123,14 @@ fn all_twelve_wire_kinds_match_source_on_every_available_tier() {
         .0
         .iter_mut()
         .for_each(|pixel| pixel[3] = 255);
-    let mut opaque_header = vec![FILTER_MODE, KIND_RGBA8, RGBA_SUB_OPAQUE_RGB];
-    opaque_header.extend_from_slice(&rgb_candidates[0].header[1..]);
+    let mut opaque_header = vec![KIND_RGBA8, RGBA_SUB_OPAQUE_RGB];
+    opaque_header.extend_from_slice(&rgb_candidates[0].header);
     let opaque_candidate = Candidate {
         header: opaque_header,
         body: rgb_candidates[0].body.clone(),
     };
     let (palette, indices) = make_rgba_palette(&rgba, w, h, w * 4).unwrap();
-    let mut header = vec![
-        FILTER_MODE,
-        KIND_RGBA8,
-        RGBA_SUB_PALETTE,
-        (palette.len() - 1) as u8,
-    ];
+    let mut header = vec![KIND_RGBA8, RGBA_SUB_PALETTE, (palette.len() - 1) as u8];
     header.extend(palette.into_iter().flatten());
     let rgba_palette = Candidate {
         header,
@@ -154,7 +142,7 @@ fn all_twelve_wire_kinds_match_source_on_every_available_tier() {
         (
             2,
             build_four_planes_rowmix(
-                vec![FILTER_MODE, KIND_RGBA8, RGBA_SUB_4PLANE_ROWMIX, 1],
+                vec![KIND_RGBA8, RGBA_SUB_4PLANE_ROWMIX, 1],
                 &sg,
                 &dr,
                 &db,
@@ -166,17 +154,11 @@ fn all_twelve_wire_kinds_match_source_on_every_available_tier() {
         ),
         (
             3,
-            build_packed_bytes_rowmix(
-                vec![FILTER_MODE, KIND_RGBA8, RGBA_SUB_PACKED_ROWMIX, 0],
-                &rgba,
-                w,
-                h,
-                4,
-            ),
+            build_packed_bytes_rowmix(vec![KIND_RGBA8, RGBA_SUB_PACKED_ROWMIX, 0], &rgba, w, h, 4),
             &rgba,
         ),
     ] {
-        assert_eq!(&candidate.header[1..3], &[10, subkind]);
+        assert_eq!(&candidate.header[..2], &[10, subkind]);
         filtered_roundtrip(&candidate, Channels::Rgba, SampleType::U8, w, h, expected);
     }
     let wide: Vec<_> = rgba
@@ -185,7 +167,7 @@ fn all_twelve_wire_kinds_match_source_on_every_available_tier() {
         .collect();
     for sg in [false, true] {
         let candidate = build_wide16_split(&wide, w, h, w * 8, 4, sg);
-        assert_eq!(candidate.header[1], 11);
+        assert_eq!(candidate.header[0], 11);
         filtered_roundtrip(&candidate, Channels::Rgba, SampleType::U16, w, h, &wide);
         filtered_roundtrip(&candidate, Channels::Rgba, SampleType::F16, w, h, &wide);
     }
@@ -202,7 +184,11 @@ fn pure_rust_frames_roundtrip_at_size_field_boundaries_with_and_without_dictiona
         .collect();
     let samples: Vec<_> = training.iter().map(Vec::as_slice).collect();
     let dictionary = dict::train_dictionary(&samples, 2048).expect("train formatted dictionary");
-    let shared = SharedZstdContext::parse(&dictionary).unwrap();
+    let field = SharedZstdContext::encode_dict_field(&dictionary).unwrap();
+    let mut fr = ByteReader::new(&field);
+    let inner_len = fr.var_usize().unwrap();
+    let blob = fr.bytes(inner_len).unwrap();
+    let shared = SharedZstdContext::parse(blob).unwrap();
     let mut scratch = ZstdFilterScratch::default();
     for shared in [None, Some(&shared)] {
         let mut compressor = if shared.is_some() {
@@ -280,7 +266,10 @@ fn rgba_f16_512_square_splits_by_bytes_and_keeps_padded_bits() {
             assert_eq!(output, padded);
         }
     }
-    let cfg = crate::ImiEncoderConfig::lossless();
+    let cfg = crate::ImiEncoderConfig::lossless().tune_lossless(|t| {
+        t.allow_rans_v2 = false;
+        t.allow_zstd_groups = false;
+    });
     let baseline = cfg.encode_samples(image, &meta).unwrap();
     let hybrid = encode_lossless_hybrid_zstd(
         image,
@@ -312,7 +301,12 @@ fn wide_hybrid_keeps_the_untagged_baseline_when_zstd_loses() {
         .collect();
     let image = ImageRef::packed(&pixels, &info);
     let meta = Metadata::default();
-    let config = crate::ImiEncoderConfig::lossless().with_checksum(true);
+    let config = crate::ImiEncoderConfig::lossless()
+        .with_checksum(true)
+        .tune_lossless(|t| {
+            t.allow_rans_v2 = false;
+            t.allow_zstd_groups = false;
+        });
     let baseline = config.encode_samples(image, &meta).unwrap();
     let (_, zstd) = select_group_candidate_rect(
         &pixels,
@@ -329,14 +323,16 @@ fn wide_hybrid_keeps_the_untagged_baseline_when_zstd_loses() {
     let lossless = config.lossless_config();
     let groups = BaselineGroups::new(image, &lossless, &NoPulse).unwrap();
     assert_eq!(groups.units.len(), 1);
-    let base_len = 1 + groups.units[0].len();
+    let base_len = groups.units[0].len();
     assert!(zstd.len() * 1000 > base_len && zstd.len() <= base_len * 10);
     let compact = emit_compact(
         &info,
         &meta,
         rows as usize,
+        0,
         &[zstd],
         None,
+        &[],
         Some(lossless.hash),
         &NoPulse,
     )
@@ -375,14 +371,27 @@ fn pure_rust_frames_roundtrip_all_levels_and_edge_headers() {
     let samples: Vec<_> = training.iter().map(Vec::as_slice).collect();
     let dictionary = dict::train_dictionary(&samples, 16_384).expect("train formatted dictionary");
     assert!(dictionary.len() > 4096);
-    let shared = SharedZstdContext::parse(&dictionary).unwrap();
+    let field = SharedZstdContext::encode_dict_field(&dictionary).unwrap();
+    let mut fr = ByteReader::new(&field);
+    let inner_len = fr.var_usize().unwrap();
+    let blob = fr.bytes(inner_len).unwrap();
+    let shared = SharedZstdContext::parse(blob).unwrap();
 
-    // Corrupt dictionary body must be rejected eagerly at parse() time.
-    let mut bad_dict = dictionary.clone();
-    for b in &mut bad_dict[8..32] {
+    // Flag prefix must reject flags == 0, reserved bits (e.g. 0x02 global palette),
+    // trailing bytes, and corrupt dictionary bodies eagerly at parse() time.
+    for bad_blob in [
+        vec![0x00u8],
+        vec![0x02u8, 0x00],
+        vec![0x03u8, 0x00],
+        [blob, &[0x00]].concat(),
+    ] {
+        assert!(SharedZstdContext::parse(&bad_blob).is_err());
+    }
+    let mut bad_blob = blob.to_vec();
+    for b in &mut bad_blob[4..28] {
         *b ^= 0xff;
     }
-    assert!(SharedZstdContext::parse(&bad_dict).is_err());
+    assert!(SharedZstdContext::parse(&bad_blob).is_err());
 
     let mut scratch = ZstdFilterScratch::default();
     let sizes = [
@@ -524,20 +533,43 @@ fn rgba_packed_rowmix_and_opaque_expand_match_scalar_across_tiers() {
 }
 
 #[test]
-fn retired_lab_head_bits_are_rejected() {
-    for obsolete in [1 << 5, 1 << 6, 1 << 7, 1 << 8] {
+fn unknown_v4_head_bits_and_missing_tier1_features_are_rejected() {
+    let info = crate::ImageInfo::new(8, 8, Channels::Rgb, SampleType::U8);
+    for unknown in [1 << 8, 1 << 9, 1 << 10, 1 << 11] {
         let mut head = Vec::new();
-        put_varint(&mut head, obsolete);
-        let info = crate::ImageInfo::new(8, 8, Channels::Rgb, SampleType::U8);
+        put_varint(&mut head, unknown);
         assert!(matches!(
             crate::v1::parse_head_root(
-                info,
+                info.clone(),
                 &mut ByteReader::new(&head),
                 &crate::parse::limits::Structure,
                 crate::supported_features(),
                 true,
             ),
             Err(Error::Unsupported("unknown lossless head field")),
+        ));
+    }
+    // Missing outer feature bits must reject Tier-1 V4 heads as Corrupt.
+    for (bit, missing) in [
+        (crate::v1::H_RANS_V2, crate::Feature::RansV2),
+        (crate::v1::H_ZSTD_GROUPS, crate::Feature::ZstdGroups),
+        (
+            crate::v1::H_ZSTD_GROUPS | crate::v1::H_ZSTD_DICT,
+            crate::Feature::ZstdDict,
+        ),
+    ] {
+        let mut head = Vec::new();
+        put_varint(&mut head, crate::v1::H_QUICK | bit);
+        let declared = crate::supported_features().without(missing);
+        assert!(matches!(
+            crate::v1::parse_head_root(
+                info.clone(),
+                &mut ByteReader::new(&head),
+                &crate::parse::limits::Structure,
+                declared,
+                true,
+            ),
+            Err(Error::Corrupt(_)),
         ));
     }
 }

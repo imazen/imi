@@ -15,7 +15,6 @@ pub(super) fn encode_stripe_payload(
     let tc = token_cfg(cfg.k_low);
 
     let mut out = Vec::with_capacity(rows * width);
-    out.push(0u8); // tag = 0 (rANS V2)
     let mut bsel = 0u8;
     for (s, &b) in bucket_idx.iter().enumerate().take(nch) {
         bsel |= ((b as u8) & 3) << (2 * s);
