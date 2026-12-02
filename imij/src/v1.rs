@@ -51,6 +51,8 @@ pub(crate) const H_QUICK_LZ_LAB: u64 = 1 << 5;
 pub(crate) const H_QUICK_LZ_ZSTD_LAB: u64 = 1 << 6;
 #[cfg(feature = "lab")]
 pub(crate) const H_HYBRID_ZSTD_LAB: u64 = 1 << 7;
+#[cfg(feature = "lab")]
+pub(crate) const H_ZSTD_DICT_LAB: u64 = 1 << 8;
 pub(crate) const H_RECORDS: u64 = 1 << 1;
 /// Lab builds only: the head names its standalone-seeds bank (a bank byte
 /// follows `present`). Conforming decoders find the bit undefined
@@ -2655,6 +2657,8 @@ pub(crate) struct Parsed<'a> {
     pub quick_lz_zstd_lab: bool,
     #[cfg(feature = "lab")]
     pub hybrid_zstd_lab: bool,
+    #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
+    pub zstd_shared: Option<alloc::sync::Arc<crate::quick::lz::SharedZstdContext>>,
     pub info: ImageInfo,
     pub layout: Layout,
     pub lw: usize,
@@ -3014,6 +3018,8 @@ impl Parsed<'_> {
             quick_lz_zstd_lab: self.quick_lz_zstd_lab,
             #[cfg(feature = "lab")]
             hybrid_zstd_lab: self.hybrid_zstd_lab,
+            #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
+            zstd_shared: self.zstd_shared,
             info: self.info,
             layout: self.layout,
             lw: self.lw,
@@ -3279,7 +3285,8 @@ macro_rules! parse_head_body {
             | H_QUICK_BITS
             | if cfg!(feature = "lab") { H_LAB_BANK } else { 0 };
         #[cfg(feature = "lab")]
-        let known = known | H_QUICK_LZ_LAB | H_QUICK_LZ_ZSTD_LAB | H_HYBRID_ZSTD_LAB;
+        let known =
+            known | H_QUICK_LZ_LAB | H_QUICK_LZ_ZSTD_LAB | H_HYBRID_ZSTD_LAB | H_ZSTD_DICT_LAB;
         if present & !known != 0 {
             return Err(Error::Unsupported("unknown lossless head field"));
         }
@@ -3291,6 +3298,19 @@ macro_rules! parse_head_body {
         let quick_lz_zstd_lab = present & H_QUICK_LZ_ZSTD_LAB != 0;
         #[cfg(feature = "lab")]
         let hybrid_zstd_lab = present & H_HYBRID_ZSTD_LAB != 0;
+        #[cfg(feature = "lab")]
+        let zstd_dict_lab = present & H_ZSTD_DICT_LAB != 0;
+        #[cfg(feature = "lab")]
+        if zstd_dict_lab {
+            if !cfg!(any(feature = "lab-zstd", feature = "lab-zenzstd")) {
+                return Err(Error::Unsupported("experimental Zstd shared context"));
+            }
+            if !(quick_lz_zstd_lab || hybrid_zstd_lab) || nested {
+                return Err(Error::Corrupt(
+                    "experimental Zstd shared context without Zstd groups",
+                ));
+            }
+        }
         #[cfg(feature = "lab")]
         if quick_lz_zstd_lab {
             if !cfg!(any(feature = "lab-zstd", feature = "lab-zenzstd")) {
@@ -3727,6 +3747,24 @@ macro_rules! parse_head_body {
             .iter()
             .map(|&c| coded_label(&info, c))
             .collect();
+        #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
+        let zstd_shared = if zstd_dict_lab {
+            let n = tf!("zstd shared bytes", r, head_io!($mode, r.var_usize()));
+            if n == 0 || n > crate::quick::lz::MAX_SHARED_CONTEXT_BYTES {
+                return Err(Error::Corrupt("experimental Zstd shared context length"));
+            }
+            let raw = head_io!($mode, r.bytes(n));
+            let mut sr = ByteReader::new(raw);
+            let ctx = crate::quick::lz::SharedZstdContext::parse(&mut sr)?;
+            if sr.remaining() != 0 {
+                return Err(Error::Corrupt(
+                    "experimental Zstd shared context trailing bytes",
+                ));
+            }
+            Some(alloc::sync::Arc::new(ctx))
+        } else {
+            None
+        };
         Ok(Parsed {
             #[cfg(feature = "v3")]
             unit_rectangles: None,
@@ -3738,6 +3776,8 @@ macro_rules! parse_head_body {
             quick_lz_zstd_lab,
             #[cfg(feature = "lab")]
             hybrid_zstd_lab,
+            #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
+            zstd_shared,
             info,
             layout,
             lw,

@@ -511,6 +511,8 @@ impl NumericModel {
                 stride,
                 p.quick_lz_zstd_lab,
                 core.lz_scratch(),
+                #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
+                p.zstd_shared.as_deref(),
                 || session.adapter_work(1),
             );
         }
@@ -527,6 +529,7 @@ impl NumericModel {
                         output,
                         stride,
                         core.hybrid_zstd_scratch(),
+                        p.zstd_shared.as_deref(),
                         || session.adapter_work(1),
                     );
                 }

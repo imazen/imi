@@ -8,11 +8,50 @@ use archmage::prelude::*;
 
 use crate::recon::RGB8_SHUF;
 
-/// Per-row filter modes for 2-bit row selectors.
+/// Per-row filter modes for 2-bit and 4-bit row selectors.
 pub(super) const ROW_NONE: u8 = 0;
 pub(super) const ROW_SUB: u8 = 1;
 pub(super) const ROW_UP: u8 = 2;
 pub(super) const ROW_GRAD: u8 = 3;
+pub(super) const ROW_PAETH: u8 = 4;
+pub(super) const ROW_MED: u8 = 5;
+pub(super) const ROW_AVG: u8 = 6;
+
+#[inline(always)]
+pub(super) fn paeth_u8(a: u8, b: u8, c: u8) -> u8 {
+    let a = i32::from(a);
+    let b = i32::from(b);
+    let c = i32::from(c);
+    let p = a + b - c;
+    let pa = (p - a).abs();
+    let pb = (p - b).abs();
+    let pc = (p - c).abs();
+    if pa <= pb && pa <= pc {
+        a as u8
+    } else if pb <= pc {
+        b as u8
+    } else {
+        c as u8
+    }
+}
+
+#[inline(always)]
+pub(super) fn med_u8(a: u8, b: u8, c: u8) -> u8 {
+    let lo = a.min(b);
+    let hi = a.max(b);
+    if c >= hi {
+        lo
+    } else if c <= lo {
+        hi
+    } else {
+        a.wrapping_add(b).wrapping_sub(c)
+    }
+}
+
+#[inline(always)]
+pub(super) fn avg_u8(a: u8, b: u8) -> u8 {
+    ((u16::from(a) + u16::from(b)) >> 1) as u8
+}
 
 /// Per-row filter modes for sorted palette index streams.
 pub(super) const PAL_NONE: u8 = 0;
@@ -2212,6 +2251,250 @@ pub(super) fn rowmix_4plane_sg(
     }
 }
 
+#[arcane(import_intrinsics)]
+fn packed_rgb3_rowmix_v3(
+    _t: X64V3Token,
+    mode: u8,
+    sg: bool,
+    src: &[u8],
+    prev: &mut [u8],
+    dst: &mut [u8],
+) {
+    let row_bytes = src.len();
+    let bcast3 = _mm_loadu_si128(&[9i8, 10, 11, 9, 10, 11, 9, 10, 11, 9, 10, 11, 9, 10, 11, 9]);
+    let g_spread = _mm_loadu_si128(&[1i8, -1, 1, 4, -1, 4, 7, -1, 7, 10, -1, 10, -1, -1, -1, -1]);
+    let mut carry = _mm_setzero_si128();
+    let mut i = 0usize;
+    let mut tmp = [0u8; 16];
+    while i + 16 <= row_bytes {
+        let s_arr: &[u8; 16] = src[i..i + 16].try_into().unwrap();
+        let mut v = _mm_loadu_si128(s_arr);
+        if mode == ROW_SUB || mode == ROW_GRAD {
+            v = _mm_add_epi8(v, _mm_bslli_si128::<3>(v));
+            v = _mm_add_epi8(v, _mm_bslli_si128::<6>(v));
+            v = _mm_add_epi8(v, carry);
+            carry = _mm_shuffle_epi8(v, bcast3);
+        }
+        if mode == ROW_UP || mode == ROW_GRAD {
+            let p_arr: &[u8; 16] = prev[i..i + 16].try_into().unwrap();
+            v = _mm_add_epi8(v, _mm_loadu_si128(p_arr));
+        }
+        _mm_storeu_si128(&mut tmp, v);
+        prev[i..i + 12].copy_from_slice(&tmp[..12]);
+        if sg {
+            let out = _mm_add_epi8(v, _mm_shuffle_epi8(v, g_spread));
+            _mm_storeu_si128(&mut tmp, out);
+        }
+        dst[i..i + 12].copy_from_slice(&tmp[..12]);
+        i += 12;
+    }
+    _mm_storeu_si128(&mut tmp, carry);
+    let mut acc = [tmp[0], tmp[1], tmp[2]];
+    for ((s, p), d) in src[i..]
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(prev[i..].as_chunks_mut::<3>().0.iter_mut())
+        .zip(dst[i..].as_chunks_mut::<3>().0.iter_mut())
+    {
+        let v = match mode {
+            ROW_NONE => *s,
+            ROW_SUB => {
+                acc[0] = acc[0].wrapping_add(s[0]);
+                acc[1] = acc[1].wrapping_add(s[1]);
+                acc[2] = acc[2].wrapping_add(s[2]);
+                acc
+            }
+            ROW_UP => [
+                s[0].wrapping_add(p[0]),
+                s[1].wrapping_add(p[1]),
+                s[2].wrapping_add(p[2]),
+            ],
+            _ => {
+                acc[0] = acc[0].wrapping_add(s[0]);
+                acc[1] = acc[1].wrapping_add(s[1]);
+                acc[2] = acc[2].wrapping_add(s[2]);
+                [
+                    acc[0].wrapping_add(p[0]),
+                    acc[1].wrapping_add(p[1]),
+                    acc[2].wrapping_add(p[2]),
+                ]
+            }
+        };
+        *p = v;
+        *d = if sg {
+            [v[0].wrapping_add(v[1]), v[1], v[2].wrapping_add(v[1])]
+        } else {
+            v
+        };
+    }
+}
+
+#[arcane(import_intrinsics)]
+fn packed_rgb3_rowmix_neon(
+    _t: NeonToken,
+    mode: u8,
+    sg: bool,
+    src: &[u8],
+    prev: &mut [u8],
+    dst: &mut [u8],
+) {
+    let row_bytes = src.len();
+    let zero = vdupq_n_u8(0);
+    let bcast3 = vld1q_u8(&[9u8, 10, 11, 9, 10, 11, 9, 10, 11, 9, 10, 11, 9, 10, 11, 9]);
+    let g_spread = vld1q_u8(&[
+        1u8, 255, 1, 4, 255, 4, 7, 255, 7, 10, 255, 10, 255, 255, 255, 255,
+    ]);
+    let mut carry = zero;
+    let mut i = 0usize;
+    let mut tmp = [0u8; 16];
+    while i + 16 <= row_bytes {
+        let s_arr: &[u8; 16] = src[i..i + 16].try_into().unwrap();
+        let mut v = vld1q_u8(s_arr);
+        if mode == ROW_SUB || mode == ROW_GRAD {
+            v = vaddq_u8(v, vextq_u8::<13>(zero, v));
+            v = vaddq_u8(v, vextq_u8::<10>(zero, v));
+            v = vaddq_u8(v, carry);
+            carry = vqtbl1q_u8(v, bcast3);
+        }
+        if mode == ROW_UP || mode == ROW_GRAD {
+            let p_arr: &[u8; 16] = prev[i..i + 16].try_into().unwrap();
+            v = vaddq_u8(v, vld1q_u8(p_arr));
+        }
+        vst1q_u8(&mut tmp, v);
+        prev[i..i + 12].copy_from_slice(&tmp[..12]);
+        if sg {
+            let out = vaddq_u8(v, vqtbl1q_u8(v, g_spread));
+            vst1q_u8(&mut tmp, out);
+        }
+        dst[i..i + 12].copy_from_slice(&tmp[..12]);
+        i += 12;
+    }
+    vst1q_u8(&mut tmp, carry);
+    let mut acc = [tmp[0], tmp[1], tmp[2]];
+    for ((s, p), d) in src[i..]
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(prev[i..].as_chunks_mut::<3>().0.iter_mut())
+        .zip(dst[i..].as_chunks_mut::<3>().0.iter_mut())
+    {
+        let v = match mode {
+            ROW_NONE => *s,
+            ROW_SUB => {
+                acc[0] = acc[0].wrapping_add(s[0]);
+                acc[1] = acc[1].wrapping_add(s[1]);
+                acc[2] = acc[2].wrapping_add(s[2]);
+                acc
+            }
+            ROW_UP => [
+                s[0].wrapping_add(p[0]),
+                s[1].wrapping_add(p[1]),
+                s[2].wrapping_add(p[2]),
+            ],
+            _ => {
+                acc[0] = acc[0].wrapping_add(s[0]);
+                acc[1] = acc[1].wrapping_add(s[1]);
+                acc[2] = acc[2].wrapping_add(s[2]);
+                [
+                    acc[0].wrapping_add(p[0]),
+                    acc[1].wrapping_add(p[1]),
+                    acc[2].wrapping_add(p[2]),
+                ]
+            }
+        };
+        *p = v;
+        *d = if sg {
+            [v[0].wrapping_add(v[1]), v[1], v[2].wrapping_add(v[1])]
+        } else {
+            v
+        };
+    }
+}
+
+#[arcane(import_intrinsics)]
+fn packed_rgb3_rowmix_wasm(
+    _t: Wasm128Token,
+    mode: u8,
+    sg: bool,
+    src: &[u8],
+    prev: &mut [u8],
+    dst: &mut [u8],
+) {
+    let row_bytes = src.len();
+    let sh3 = v128_load(&[255u8, 255, 255, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    let sh6 = v128_load(&[255u8, 255, 255, 255, 255, 255, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    let bcast3 = v128_load(&[9u8, 10, 11, 9, 10, 11, 9, 10, 11, 9, 10, 11, 9, 10, 11, 9]);
+    let g_spread = v128_load(&[
+        1u8, 255, 1, 4, 255, 4, 7, 255, 7, 10, 255, 10, 255, 255, 255, 255,
+    ]);
+    let mut carry = u8x16_splat(0);
+    let mut i = 0usize;
+    let mut tmp = [0u8; 16];
+    while i + 16 <= row_bytes {
+        let s_arr: &[u8; 16] = src[i..i + 16].try_into().unwrap();
+        let mut v = v128_load(s_arr);
+        if mode == ROW_SUB || mode == ROW_GRAD {
+            v = i8x16_add(v, i8x16_swizzle(v, sh3));
+            v = i8x16_add(v, i8x16_swizzle(v, sh6));
+            v = i8x16_add(v, carry);
+            carry = i8x16_swizzle(v, bcast3);
+        }
+        if mode == ROW_UP || mode == ROW_GRAD {
+            let p_arr: &[u8; 16] = prev[i..i + 16].try_into().unwrap();
+            v = i8x16_add(v, v128_load(p_arr));
+        }
+        v128_store(&mut tmp, v);
+        prev[i..i + 12].copy_from_slice(&tmp[..12]);
+        if sg {
+            let out = i8x16_add(v, i8x16_swizzle(v, g_spread));
+            v128_store(&mut tmp, out);
+        }
+        dst[i..i + 12].copy_from_slice(&tmp[..12]);
+        i += 12;
+    }
+    v128_store(&mut tmp, carry);
+    let mut acc = [tmp[0], tmp[1], tmp[2]];
+    for ((s, p), d) in src[i..]
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(prev[i..].as_chunks_mut::<3>().0.iter_mut())
+        .zip(dst[i..].as_chunks_mut::<3>().0.iter_mut())
+    {
+        let v = match mode {
+            ROW_NONE => *s,
+            ROW_SUB => {
+                acc[0] = acc[0].wrapping_add(s[0]);
+                acc[1] = acc[1].wrapping_add(s[1]);
+                acc[2] = acc[2].wrapping_add(s[2]);
+                acc
+            }
+            ROW_UP => [
+                s[0].wrapping_add(p[0]),
+                s[1].wrapping_add(p[1]),
+                s[2].wrapping_add(p[2]),
+            ],
+            _ => {
+                acc[0] = acc[0].wrapping_add(s[0]);
+                acc[1] = acc[1].wrapping_add(s[1]);
+                acc[2] = acc[2].wrapping_add(s[2]);
+                [
+                    acc[0].wrapping_add(p[0]),
+                    acc[1].wrapping_add(p[1]),
+                    acc[2].wrapping_add(p[2]),
+                ]
+            }
+        };
+        *p = v;
+        *d = if sg {
+            [v[0].wrapping_add(v[1]), v[1], v[2].wrapping_add(v[1])]
+        } else {
+            v
+        };
+    }
+}
+
 /// Reconstruct one packed interleaved RGB (`bpp = 3`) or RGBA (`bpp = 4`) row.
 #[inline]
 pub(super) fn packed_rowmix_row(
@@ -2237,6 +2520,21 @@ pub(super) fn packed_rowmix_row(
         }
     }
     if bpp == 3 {
+        #[cfg(target_arch = "x86_64")]
+        if let Some(t) = X64V3Token::summon() {
+            packed_rgb3_rowmix_v3(t, mode, sg, src, prev, dst);
+            return;
+        }
+        #[cfg(target_arch = "aarch64")]
+        if let Some(t) = NeonToken::summon() {
+            packed_rgb3_rowmix_neon(t, mode, sg, src, prev, dst);
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(t) = Wasm128Token::summon() {
+            packed_rgb3_rowmix_wasm(t, mode, sg, src, prev, dst);
+            return;
+        }
         let mut acc = [0u8; 3];
         for ((s, p), d) in src
             .as_chunks::<3>()
@@ -2321,6 +2619,110 @@ pub(super) fn packed_rowmix_row(
                 v
             };
         }
+    }
+}
+
+/// Reconstruct one 3-plane row supporting all 7 predictors (`None/Sub/Up/Grad/Paeth/MED/Avg`).
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn rowmix6_3plane(
+    mode: u8,
+    sg: bool,
+    s0: &[u8],
+    s1: &[u8],
+    s2: &[u8],
+    prev0: &mut [u8],
+    prev1: &mut [u8],
+    prev2: &mut [u8],
+    dst: &mut [u8],
+) {
+    if mode <= ROW_GRAD {
+        let (c_rg, c_bg) = if sg { (4, 4) } else { (0, 0) };
+        rowmix_3plane(
+            mode, c_rg, c_bg, 0, true, s0, s1, s2, prev0, prev1, prev2, dst,
+        );
+        return;
+    }
+    let (mut w0, mut w1, mut w2) = (0u8, 0u8, 0u8);
+    let (mut nw0, mut nw1, mut nw2) = (0u8, 0u8, 0u8);
+    for (i, d) in dst.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+        let (n0, n1, n2) = (prev0[i], prev1[i], prev2[i]);
+        let (p0, p1, p2) = match mode {
+            ROW_PAETH => (
+                paeth_u8(w0, n0, nw0),
+                paeth_u8(w1, n1, nw1),
+                paeth_u8(w2, n2, nw2),
+            ),
+            ROW_MED => (
+                med_u8(w0, n0, nw0),
+                med_u8(w1, n1, nw1),
+                med_u8(w2, n2, nw2),
+            ),
+            _ => (avg_u8(w0, n0), avg_u8(w1, n1), avg_u8(w2, n2)),
+        };
+        let v0 = s0[i].wrapping_add(p0);
+        let v1 = s1[i].wrapping_add(p1);
+        let v2 = s2[i].wrapping_add(p2);
+        nw0 = n0;
+        nw1 = n1;
+        nw2 = n2;
+        w0 = v0;
+        w1 = v1;
+        w2 = v2;
+        prev0[i] = v0;
+        prev1[i] = v1;
+        prev2[i] = v2;
+        *d = if sg {
+            [v1.wrapping_add(v0), v0, v2.wrapping_add(v0)]
+        } else {
+            [v0, v1, v2]
+        };
+    }
+}
+
+/// Reconstruct one packed RGB (`bpp = 3`) row supporting all 7 predictors (`None..Avg`).
+#[inline]
+pub(super) fn packed_rowmix6_rgb(mode: u8, sg: bool, src: &[u8], prev: &mut [u8], dst: &mut [u8]) {
+    if mode <= ROW_GRAD {
+        packed_rowmix_row(mode, 3, sg, src, prev, dst);
+        return;
+    }
+    let mut w = [0u8; 3];
+    let mut nw = [0u8; 3];
+    for ((s, p), d) in src
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(prev.as_chunks_mut::<3>().0.iter_mut())
+        .zip(dst.as_chunks_mut::<3>().0.iter_mut())
+    {
+        let n = *p;
+        let pred = match mode {
+            ROW_PAETH => [
+                paeth_u8(w[0], n[0], nw[0]),
+                paeth_u8(w[1], n[1], nw[1]),
+                paeth_u8(w[2], n[2], nw[2]),
+            ],
+            ROW_MED => [
+                med_u8(w[0], n[0], nw[0]),
+                med_u8(w[1], n[1], nw[1]),
+                med_u8(w[2], n[2], nw[2]),
+            ],
+            _ => [avg_u8(w[0], n[0]), avg_u8(w[1], n[1]), avg_u8(w[2], n[2])],
+        };
+        let v = [
+            s[0].wrapping_add(pred[0]),
+            s[1].wrapping_add(pred[1]),
+            s[2].wrapping_add(pred[2]),
+        ];
+        nw = n;
+        w = v;
+        *p = v;
+        *d = if sg {
+            [v[0].wrapping_add(v[1]), v[1], v[2].wrapping_add(v[1])]
+        } else {
+            v
+        };
     }
 }
 

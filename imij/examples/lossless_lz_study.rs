@@ -138,6 +138,11 @@ fn zstd_filter_cases() -> impl Iterator<Item = (String, ZstdFilter, i32)> {
         ("v2-fast", AutoV2Fast, 3),
         ("v2-fast", AutoV2Fast, 6),
         ("v2-fast", AutoV2Fast, 15),
+        ("paeth", PaethRowMix, 15),
+        ("block2d", Block2D, 15),
+        ("v3-all", AutoV3All, 15),
+        ("v3-fast", AutoV3Fast, 6),
+        ("v3-fast", AutoV3Fast, 15),
     ]
     .into_iter()
     .map(|(name, filter, level)| (format!("zf-{name}-l{level}"), filter, level))
@@ -152,6 +157,10 @@ fn hybrid_cases() -> impl Iterator<Item = (String, ZstdFilter, i32, u32)> {
         ("hybrid-v2-fast-l6", AutoV2Fast, 6, 1000),
         ("hybrid-v2-fast-l3", AutoV2Fast, 3, 1000),
         ("hybrid-v2-b102-l15", AutoV2Fast, 15, 1020),
+        ("hybrid-v3-all-l15", AutoV3All, 15, 1000),
+        ("hybrid-v3-fast-l15", AutoV3Fast, 15, 1000),
+        ("hybrid-v3-fast-l6", AutoV3Fast, 6, 1000),
+        ("hybrid-v3-b102-l15", AutoV3Fast, 15, 1020),
     ]
     .into_iter()
     .map(|(name, filter, level, bias)| (name.to_string(), filter, level, bias))

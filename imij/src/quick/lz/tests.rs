@@ -19,6 +19,8 @@ fn decode_rgb8(
         stride,
         zstd,
         scratch,
+        #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
+        None,
         check_row,
     )
 }
@@ -340,10 +342,14 @@ fn zstd_filters_roundtrip_all_modes_palettes_widths_and_strides() {
         ZstdFilter::CrossColorRowMixPlanes,
         ZstdFilter::PackedRowMix,
         ZstdFilter::RowInterleavedRowMix,
+        ZstdFilter::PaethRowMix,
+        ZstdFilter::Block2D,
         ZstdFilter::AutoNoSub,
         ZstdFilter::AutoAll,
         ZstdFilter::AutoV2All,
         ZstdFilter::AutoV2Fast,
+        ZstdFilter::AutoV3All,
+        ZstdFilter::AutoV3Fast,
     ];
     let mut scratch = Scratch::default();
     for (width, height) in [(1, 1), (7, 9), (15, 11), (16, 8), (17, 13), (37, 33)] {
@@ -421,6 +427,8 @@ fn zstd_filters_reject_malformed_groups_before_output() {
         ZstdFilter::CrossColorRowMixPlanes,
         ZstdFilter::PackedRowMix,
         ZstdFilter::RowInterleavedRowMix,
+        ZstdFilter::PaethRowMix,
+        ZstdFilter::Block2D,
     ] {
         let mut bytes = filter_zstd::encode_group(&src, width, filter, 1).unwrap();
         assert!(
@@ -500,8 +508,12 @@ fn zstd_filters_v4_full_threaded_and_region_decode() {
         ZstdFilter::CrossColorRowMixPlanes,
         ZstdFilter::PackedRowMix,
         ZstdFilter::RowInterleavedRowMix,
+        ZstdFilter::PaethRowMix,
+        ZstdFilter::Block2D,
         ZstdFilter::AutoV2All,
         ZstdFilter::AutoV2Fast,
+        ZstdFilter::AutoV3All,
+        ZstdFilter::AutoV3Fast,
     ] {
         let file = encode_lossless_zstd_filter(
             ImageRef::packed(&rgb, &info),
@@ -558,6 +570,8 @@ fn zstd_filters_simd_and_scalar_tiers_match_bit_for_bit() {
         (ZstdFilter::CrossColorRowMixPlanes, &src_rich),
         (ZstdFilter::PackedRowMix, &src_rich),
         (ZstdFilter::RowInterleavedRowMix, &src_rich),
+        (ZstdFilter::PaethRowMix, &src_rich),
+        (ZstdFilter::Block2D, &src_indexed),
     ];
     let encoded: Vec<_> = cases
         .iter()
@@ -786,5 +800,156 @@ fn hybrid_imi_zstd_v4_full_threaded_and_region_decode() {
         {
             assert_eq!(line, &want[11 * 3..(11 + 37) * 3]);
         }
+    }
+}
+
+#[cfg(feature = "lab-zstd")]
+#[test]
+fn zstd_v3_shared_dict_global_palette_and_block2d_roundtrip() {
+    // 1. Repeated glyph/UI 2D-block image: exercises OP_SOLID, OP_COPY2D,
+    //    OP_COPY2D_RES (slightly tinted glyph), and OP_LITERAL.
+    let (gw, gh) = (160, 128);
+    let mut glyph_rgb = vec![248u8; gw * gh * 3];
+    for row_blk in 0..8 {
+        for col_blk in 0..10 {
+            let ox = col_blk * 15 + (row_blk % 3); // intentionally non-8-aligned!
+            let oy = row_blk * 15 + 2;
+            let tint = if (row_blk + col_blk) % 5 == 0 {
+                12u8
+            } else {
+                0u8
+            };
+            for dy in 0..8 {
+                for dx in 0..8 {
+                    let is_ink =
+                        dx == 1 || dy == 1 || (dx == 5 && dy > 2) || (dy == 5 && dx > 1 && dx < 6);
+                    if is_ink && ox + dx < gw && oy + dy < gh {
+                        let p = ((oy + dy) * gw + (ox + dx)) * 3;
+                        glyph_rgb[p] = 24 + tint;
+                        glyph_rgb[p + 1] = 28 + tint;
+                        glyph_rgb[p + 2] = 36 + tint;
+                    }
+                }
+            }
+        }
+    }
+    let g_info = crate::ImageInfo::new(gw as u32, gh as u32, Channels::Rgb, SampleType::U8);
+    let b2d_file = encode_lossless_zstd_filter(
+        ImageRef::packed(&glyph_rgb, &g_info),
+        &Metadata::default(),
+        gh as u32,
+        2,
+        ZstdFilter::Block2D,
+        6,
+    )
+    .unwrap();
+    let (_, got_glyph) = crate::decode(&b2d_file).unwrap();
+    assert_eq!(got_glyph, glyph_rgb, "Block2D exact roundtrip");
+
+    // 2. Multi-group indexed image (<= 256 colors, 16 groups): exercises
+    //    GlobalPalette + H_ZSTD_DICT_LAB shared dictionary across full,
+    //    multi-threaded, and RegionReader decode.
+    let (pw, ph) = (192, 512);
+    let mut pal_rgb = Vec::with_capacity(pw * ph * 3);
+    for y in 0..ph {
+        for x in 0..pw {
+            let color = if (y / 32) == 3 {
+                // Entire 4th group solid -> exercises KIND_GLOBAL_PALETTE_ROW_MIX sub=0
+                [240, 240, 240]
+            } else {
+                let idx = ((x / 3 + (y % 32) * 5 + (x % 7)) % 180) as u8;
+                [
+                    idx.wrapping_mul(37).wrapping_add(11),
+                    idx.wrapping_mul(73).wrapping_add(29),
+                    idx.wrapping_mul(131).wrapping_add(53),
+                ]
+            };
+            pal_rgb.extend_from_slice(&color);
+        }
+    }
+    let p_info = crate::ImageInfo::new(pw as u32, ph as u32, Channels::Rgb, SampleType::U8);
+    let v3_file = encode_lossless_zstd_filter(
+        ImageRef::packed(&pal_rgb, &p_info),
+        &Metadata::default(),
+        32,
+        2,
+        ZstdFilter::AutoV3Fast,
+        6,
+    )
+    .unwrap();
+    let (_, got_pal) = crate::decode(&v3_file).unwrap();
+    assert_eq!(got_pal, pal_rgb, "AutoV3Fast shared palette/dict full");
+
+    // 3. Hybrid AutoV3Fast on both small (<= FILTER_LIMIT, single-group fallback)
+    //    and multi-group mixed UI + noise.
+    let imi_cfg = crate::ImiEncoderConfig::lossless().with_effort(5.0);
+    let hybrid_small = encode_lossless_hybrid_zstd(
+        ImageRef::packed(&glyph_rgb, &g_info),
+        &Metadata::default(),
+        &imi_cfg,
+        2,
+        ZstdFilter::AutoV3Fast,
+        6,
+        1000,
+    )
+    .unwrap();
+    let (_, got_hs) = crate::decode(&hybrid_small).unwrap();
+    assert_eq!(got_hs, glyph_rgb, "hybrid AutoV3Fast single-group fallback");
+
+    let hybrid_pal = encode_lossless_hybrid_zstd(
+        ImageRef::packed(&pal_rgb, &p_info),
+        &Metadata::default(),
+        &imi_cfg,
+        2,
+        ZstdFilter::AutoV3Fast,
+        6,
+        1000,
+    )
+    .unwrap();
+    let (_, got_hp) = crate::decode(&hybrid_pal).unwrap();
+    assert_eq!(got_hp, pal_rgb, "hybrid AutoV3Fast multi-group");
+
+    #[cfg(feature = "std")]
+    {
+        for (label, file, expected, w) in [
+            ("v3_pal", &v3_file, &pal_rgb, pw),
+            ("hybrid_pal", &hybrid_pal, &pal_rgb, pw),
+        ] {
+            for threads in [1, 2, 4] {
+                let mut out = vec![0xaa; expected.len()];
+                crate::decode_into_threads(file, &mut out, w * 3, threads).unwrap();
+                assert_eq!(&out, expected, "{label} threads={threads}");
+            }
+            let crop = crate::planes::Rect::new(13, 88, 41, 45);
+            let mut region_out = vec![0; 41 * 45 * 3];
+            let mut reader =
+                crate::region::RegionReader::open(crate::planes::SliceReader::new(file)).unwrap();
+            reader.decode_region(crop, &mut region_out, 41 * 3).unwrap();
+            for (line, want) in region_out
+                .chunks_exact(41 * 3)
+                .zip(expected.chunks_exact(w * 3).skip(88))
+            {
+                assert_eq!(line, &want[13 * 3..(13 + 41) * 3], "{label} region");
+            }
+        }
+    }
+
+    // 4. Malformed-before-output checks for KIND_GLOBAL_PALETTE_ROW_MIX without shared context
+    //    and KIND_BLOCK2D_ZSTD invalid dimensions/payload.
+    let mut scratch = Scratch::default();
+    let mut out = vec![0xdd; 16 * 16 * 3];
+    for bad in [
+        &[4u8, 21, 0, 0][..], // global palette without shared context
+        &[4u8, 20, 0][..],    // block2d truncated frame
+        &[4u8, 18, 0][..],    // rowmix6 truncated frame
+        &[4u8, 19, 2, 0][..], // packed_rowmix6 invalid flags
+    ] {
+        assert!(
+            decode_rgb8((16, 16), bad, &mut out, 16 * 3, true, &mut scratch, || Ok(
+                ()
+            ))
+            .is_err()
+        );
+        assert!(out.iter().all(|&b| b == 0xdd));
     }
 }

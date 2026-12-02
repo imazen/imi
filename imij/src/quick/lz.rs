@@ -1,6 +1,8 @@
 //! Experimental RGB8 LZ groups using IMI's V4 numeric file and group driver.
 //! The private lab head bit selects this grammar. It has no stable wire ID.
 
+#[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
+mod block2d;
 mod entropy;
 #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
 mod filter_simd;
@@ -17,7 +19,9 @@ pub use study::{LosslessLzProbe, LosslessLzProbeArm, LosslessLzProbeScratch};
 #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
 mod zstd_group;
 #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
-pub(crate) use zstd_group::Scratch as FilterScratch;
+pub(crate) use zstd_group::{Scratch as FilterScratch, SharedZstdContext};
+#[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
+pub(crate) const MAX_SHARED_CONTEXT_BYTES: usize = zstd_group::MAX_SHARED_DICT_BYTES + 2048;
 
 use alloc::collections::BTreeMap;
 use alloc::vec;
@@ -149,6 +153,113 @@ pub(crate) fn supports_filter_format(channels: Channels, sample: SampleType) -> 
         && matches!(sample, SampleType::U8 | SampleType::U16 | SampleType::F16)
 }
 
+#[cfg(feature = "lab-zstd")]
+fn encode_shared_context_blob(
+    palette: Option<&[[u8; 3]]>,
+    dict_bytes: Option<&[u8]>,
+    level: i32,
+) -> Result<Vec<u8>, Error> {
+    let mut payload = Vec::new();
+    SharedZstdContext::encode(&mut payload, palette, dict_bytes, level)?;
+    let mut framed = Vec::with_capacity(payload.len() + 8);
+    put_varint(&mut framed, payload.len() as u64);
+    framed.extend_from_slice(&payload);
+    Ok(framed)
+}
+
+#[cfg(feature = "lab-zstd")]
+fn try_train_shared_dict(
+    candidates: &[&filter_zstd::Candidate],
+    plain_units_bytes: usize,
+    palette: Option<&[[u8; 3]]>,
+    level: i32,
+    threads: usize,
+) -> Result<Option<(Vec<u8>, Vec<Vec<u8>>)>, Error> {
+    let mut non_empty: Vec<&[u8]> = Vec::new();
+    let mut total_body = 0usize;
+    for c in candidates {
+        if c.body.len() >= 128 {
+            non_empty.push(&c.body);
+            total_body += c.body.len();
+        }
+    }
+    if non_empty.len() < 4 || total_body < 8 * 1024 {
+        return Ok(None);
+    }
+
+    // Collect up to 192 evenly spaced chunks (256..=2048 B each) across all
+    // non-empty groups so ZDICT_trainFromBuffer sees representative patterns.
+    let chunk_len = (total_body / 128).clamp(256, 2048);
+    let max_samples = 192usize;
+    let per_group = (max_samples / non_empty.len()).max(1);
+    let mut samples: Vec<&[u8]> = Vec::with_capacity(max_samples);
+    for &body in &non_empty {
+        if samples.len() >= max_samples {
+            break;
+        }
+        if body.len() <= chunk_len {
+            samples.push(body);
+            continue;
+        }
+        let max_off = body.len() - chunk_len;
+        if per_group == 1 {
+            samples.push(&body[..chunk_len]);
+        } else {
+            let step = (max_off / (per_group - 1)).max(1);
+            for k in 0..per_group {
+                if samples.len() >= max_samples {
+                    break;
+                }
+                let off = (k * step).min(max_off);
+                samples.push(&body[off..off + chunk_len]);
+            }
+        }
+    }
+    let dict_size = (total_body / 8).clamp(2048, 32 * 1024);
+    let Some(dict) = zstd_group::train_dictionary(&samples, dict_size) else {
+        return Ok(None);
+    };
+
+    // Re-compress all candidates with the shared dictionary in parallel.
+    let workers = threads.max(1).min(candidates.len()).max(1);
+    let chunk_sz = candidates.len().div_ceil(workers);
+    let ranges: Vec<(usize, usize)> = (0..candidates.len())
+        .step_by(chunk_sz)
+        .map(|s| (s, (s + chunk_sz).min(candidates.len())))
+        .collect();
+    let dict_ref = dict.as_slice();
+    let chunks = crate::par::par_map(ranges, threads, |_, (start, end)| {
+        let mut comp = zstd_group::GroupCompressor::with_dictionary(level, dict_ref)?;
+        let mut out = Vec::with_capacity(end - start);
+        for c in &candidates[start..end] {
+            out.push(c.emit_with(&mut comp)?);
+        }
+        Ok::<_, Error>(out)
+    })
+    .into_iter()
+    .collect::<Result<Vec<_>, _>>()?;
+    let mut dict_units = Vec::with_capacity(candidates.len());
+    let mut dict_units_bytes = 0usize;
+    for mut chunk in chunks {
+        for u in &chunk {
+            dict_units_bytes += u.len();
+        }
+        dict_units.append(&mut chunk);
+    }
+
+    let base_shared_len = if let Some(pal) = palette {
+        encode_shared_context_blob(Some(pal), None, level)?.len()
+    } else {
+        0
+    };
+    let dict_shared_len = encode_shared_context_blob(palette, Some(&dict), level)?.len();
+    if dict_shared_len + dict_units_bytes + 64 <= base_shared_len + plain_units_bytes {
+        Ok(Some((dict, dict_units)))
+    } else {
+        Ok(None)
+    }
+}
+
 /// Write a complete laboratory image using direct reversible filters over
 /// single-segment Zstd group frames (`FILTER_MODE = 4`).
 ///
@@ -184,9 +295,19 @@ pub fn encode_lossless_zstd_filter(
     jobs.try_reserve_exact(height.div_ceil(rows))
         .map_err(|_| Error::TooLarge)?;
     jobs.extend((0..height).step_by(rows));
-    let units = crate::par::par_map(jobs, threads, |_, start| {
+    let global_pal = if filter.uses_v3_shared()
+        && jobs.len() > 1
+        && info.channels == Channels::Rgb
+        && info.sample == SampleType::U8
+    {
+        filter_zstd::GlobalPalette::find(image.pixels, image.stride, width, height)
+    } else {
+        None
+    };
+    let global_pal_ref = global_pal.as_ref();
+    let pairs = crate::par::par_map(jobs, threads, |_, start| {
         let group_rows = rows.min(height - start);
-        filter_zstd::encode_group_rect(
+        filter_zstd::select_group_candidate_rect(
             &image.pixels[start * image.stride..],
             image.stride,
             width,
@@ -195,16 +316,55 @@ pub fn encode_lossless_zstd_filter(
             info.sample,
             filter,
             level,
+            global_pal_ref,
         )
     })
     .into_iter()
     .collect::<Result<Vec<_>, _>>()?;
+
+    let used_pal = global_pal
+        .as_ref()
+        .filter(|_| {
+            pairs
+                .iter()
+                .any(|(_, u)| filter_zstd::uses_global_palette(u))
+        })
+        .map(|p| p.colors.as_slice());
+
+    let plain_bytes: usize = pairs.iter().map(|(_, u)| u.len()).sum();
+    let (dict_bytes, units) = if filter.uses_v3_shared() {
+        let cand_refs: Vec<&filter_zstd::Candidate> = pairs.iter().map(|(c, _)| c).collect();
+        if let Some((dict, dict_units)) =
+            try_train_shared_dict(&cand_refs, plain_bytes, used_pal, level, threads)?
+        {
+            (Some(dict), dict_units)
+        } else {
+            (None, pairs.into_iter().map(|(_, u)| u).collect())
+        }
+    } else {
+        (None, pairs.into_iter().map(|(_, u)| u).collect())
+    };
+
     let mut head = Vec::new();
-    let present = crate::v1::H_QUICK | crate::v1::H_QUICK_LZ_LAB | crate::v1::H_QUICK_LZ_ZSTD_LAB;
+    let mut present =
+        crate::v1::H_QUICK | crate::v1::H_QUICK_LZ_LAB | crate::v1::H_QUICK_LZ_ZSTD_LAB;
+    let shared_blob = if used_pal.is_some() || dict_bytes.is_some() {
+        present |= crate::v1::H_ZSTD_DICT_LAB;
+        Some(encode_shared_context_blob(
+            used_pal,
+            dict_bytes.as_deref(),
+            level,
+        )?)
+    } else {
+        None
+    };
     put_varint(&mut head, present);
     head.push(1);
     put_varint(&mut head, rows as u64);
     put_varint(&mut head, 0);
+    if let Some(blob) = shared_blob {
+        head.extend_from_slice(&blob);
+    }
     crate::v4::emit::encode_numeric_v4_file(
         info,
         meta,
@@ -274,6 +434,17 @@ pub fn encode_lossless_hybrid_zstd(
     let height = info.height as usize;
     let ngroups = if gcols == 0 { 1 } else { width.div_ceil(gcols) };
     let bpp = info.channels.count() * info.sample.bytes();
+    let total_groups = imi_units.len();
+    let global_pal = if filter.uses_v3_shared()
+        && total_groups > 1
+        && info.channels == Channels::Rgb
+        && info.sample == SampleType::U8
+    {
+        filter_zstd::GlobalPalette::find(image.pixels, image.stride, width, height)
+    } else {
+        None
+    };
+    let global_pal_ref = global_pal.as_ref();
     let jobs: Vec<(usize, Vec<u8>)> = imi_units.into_iter().enumerate().collect();
     let bias = u64::from(zstd_bias_permille.max(1));
     let selected = crate::par::par_map(jobs, threads, |_, (id, imi_unit)| {
@@ -288,8 +459,8 @@ pub fn encode_lossless_hybrid_zstd(
         let y0 = gy * hs;
         let gh = hs.min(height - y0);
         let imi_len = 1 + imi_unit.len();
-        let zstd_unit = if gw * gh <= FILTER_LIMIT {
-            Some(filter_zstd::encode_group_rect(
+        let zstd_pair = if gw * gh <= FILTER_LIMIT {
+            Some(filter_zstd::select_group_candidate_rect(
                 &image.pixels[y0 * image.stride + x0 * bpp..],
                 image.stride,
                 gw,
@@ -298,18 +469,19 @@ pub fn encode_lossless_hybrid_zstd(
                 info.sample,
                 filter,
                 level,
+                global_pal_ref,
             )?)
         } else {
             None
         };
-        if let Some(zstd_unit) = zstd_unit {
+        if let Some((cand, zstd_unit)) = zstd_pair {
             if (zstd_unit.len() as u64) * 1000 <= (imi_len as u64) * bias {
-                return Ok::<_, Error>((zstd_unit.clone(), false, Some(zstd_unit)));
+                return Ok::<_, Error>((zstd_unit.clone(), false, Some((cand, zstd_unit))));
             }
             let mut tagged = Vec::with_capacity(imi_len);
             tagged.push(0u8);
             tagged.extend_from_slice(&imi_unit);
-            return Ok((tagged, true, Some(zstd_unit)));
+            return Ok((tagged, true, Some((cand, zstd_unit))));
         }
         let mut tagged = Vec::with_capacity(imi_len);
         tagged.push(0u8);
@@ -321,65 +493,196 @@ pub fn encode_lossless_hybrid_zstd(
 
     let mut imi_only = Vec::new();
     let mut units = Vec::with_capacity(selected.len());
-    let mut all_zstd: Option<Vec<Vec<u8>>> =
+    let mut zstd_winner_indices = Vec::new();
+    let mut zstd_winner_cands = Vec::new();
+    let mut zstd_winner_bytes = 0usize;
+    let mut all_zstd: Option<Vec<(filter_zstd::Candidate, Vec<u8>)>> =
         (gcols == 0).then(|| Vec::with_capacity(selected.len()));
-    for (unit, is_imi, zstd_opt) in selected {
+    for (idx, (unit, is_imi, zstd_opt)) in selected.into_iter().enumerate() {
         if is_imi {
             imi_only.push(unit[1..].to_vec());
+        } else {
+            zstd_winner_indices.push(idx);
+            zstd_winner_bytes += unit.len();
         }
         units.push(unit);
-        if let Some(ref mut list) = all_zstd {
-            if let Some(zu) = zstd_opt {
-                list.push(zu);
-            } else {
+        match (is_imi, zstd_opt) {
+            (false, Some((cand, zu))) => {
+                if let Some(ref mut list) = all_zstd {
+                    list.push((cand.clone(), zu));
+                }
+                zstd_winner_cands.push(cand);
+            }
+            (true, Some((cand, zu))) => {
+                if let Some(ref mut list) = all_zstd {
+                    list.push((cand, zu));
+                }
+            }
+            (_, None) => {
                 all_zstd = None;
             }
         }
     }
 
-    let mut hybrid_head = Vec::with_capacity(raw_head.len() + 2);
-    put_varint(&mut hybrid_head, present | crate::v1::H_HYBRID_ZSTD_LAB);
-    hybrid_head.extend_from_slice(head_tail);
+    let zstd_wins = zstd_winner_indices.len();
+    let used_pal_hybrid = global_pal
+        .as_ref()
+        .filter(|_| units.iter().any(|u| filter_zstd::uses_global_palette(u)))
+        .map(|p| p.colors.as_slice());
 
-    // When omitting the unused rANS model header makes a pure direct-Zstd V4
-    // file strictly smaller (common on small 512px plots/UI), emit the compact
-    // direct-Zstd header instead of paying the unused IMI model head.
-    if let Some(zstd_units) = all_zstd {
-        let mut compact_head = Vec::new();
-        let compact_present =
-            crate::v1::H_QUICK | crate::v1::H_QUICK_LZ_LAB | crate::v1::H_QUICK_LZ_ZSTD_LAB;
-        put_varint(&mut compact_head, compact_present);
-        compact_head.push(1);
-        put_varint(&mut compact_head, hs as u64);
-        put_varint(&mut compact_head, 0);
-        let hybrid_est = hybrid_head.len() + units.iter().map(Vec::len).sum::<usize>();
-        let compact_est = compact_head.len() + zstd_units.iter().map(Vec::len).sum::<usize>();
-        if (compact_est as u64) * 1000 <= (hybrid_est as u64) * bias {
-            return crate::v4::emit::encode_numeric_v4_file(
-                info,
-                meta,
-                &compact_head,
-                &zstd_units,
-                crate::quick::features(crate::QuickBitSmarts::Off),
-                &[],
-                None,
-                &NoPulse,
-            );
+    let mut hybrid_dict: Option<Vec<u8>> = None;
+    if filter.uses_v3_shared() && zstd_winner_cands.len() >= 4 {
+        let cand_refs: Vec<&filter_zstd::Candidate> = zstd_winner_cands.iter().collect();
+        if let Some((dict, dict_units)) = try_train_shared_dict(
+            &cand_refs,
+            zstd_winner_bytes,
+            used_pal_hybrid,
+            level,
+            threads,
+        )? {
+            for (slot, new_u) in zstd_winner_indices.iter().zip(dict_units) {
+                units[*slot] = new_u;
+            }
+            hybrid_dict = Some(dict);
         }
     }
 
-    let features =
-        crate::v1::head_features(info, &raw_head).union(crate::v1::stripes_features(&imi_only));
-    crate::v4::emit::encode_numeric_v4_file(
-        info,
-        meta,
-        &hybrid_head,
-        &units,
-        features,
-        &[],
-        None,
-        &NoPulse,
-    )
+    let mut hybrid_present = present | crate::v1::H_HYBRID_ZSTD_LAB;
+    let hybrid_shared_blob = if used_pal_hybrid.is_some() || hybrid_dict.is_some() {
+        hybrid_present |= crate::v1::H_ZSTD_DICT_LAB;
+        Some(encode_shared_context_blob(
+            used_pal_hybrid,
+            hybrid_dict.as_deref(),
+            level,
+        )?)
+    } else {
+        None
+    };
+    let mut hybrid_head =
+        Vec::with_capacity(raw_head.len() + 2 + hybrid_shared_blob.as_ref().map_or(0, Vec::len));
+    put_varint(&mut hybrid_head, hybrid_present);
+    hybrid_head.extend_from_slice(head_tail);
+    if let Some(ref blob) = hybrid_shared_blob {
+        hybrid_head.extend_from_slice(blob);
+    }
+
+    // Build best candidate between mixed hybrid and same-geometry compact pure-Zstd.
+    let mut best_file = {
+        let mut emit_compact = None;
+        if let Some(zstd_pairs) = all_zstd {
+            let used_pal_c = global_pal
+                .as_ref()
+                .filter(|_| {
+                    zstd_pairs
+                        .iter()
+                        .any(|(_, u)| filter_zstd::uses_global_palette(u))
+                })
+                .map(|p| p.colors.as_slice());
+            let plain_c_bytes: usize = zstd_pairs.iter().map(|(_, u)| u.len()).sum();
+            let (dict_c, zstd_units) = if filter.uses_v3_shared() && zstd_pairs.len() >= 4 {
+                let cand_refs: Vec<&filter_zstd::Candidate> =
+                    zstd_pairs.iter().map(|(c, _)| c).collect();
+                if let Some((dict, du)) =
+                    try_train_shared_dict(&cand_refs, plain_c_bytes, used_pal_c, level, threads)?
+                {
+                    (Some(dict), du)
+                } else {
+                    (None, zstd_pairs.into_iter().map(|(_, u)| u).collect())
+                }
+            } else {
+                (None, zstd_pairs.into_iter().map(|(_, u)| u).collect())
+            };
+            let mut compact_present =
+                crate::v1::H_QUICK | crate::v1::H_QUICK_LZ_LAB | crate::v1::H_QUICK_LZ_ZSTD_LAB;
+            let compact_shared = if used_pal_c.is_some() || dict_c.is_some() {
+                compact_present |= crate::v1::H_ZSTD_DICT_LAB;
+                Some(encode_shared_context_blob(
+                    used_pal_c,
+                    dict_c.as_deref(),
+                    level,
+                )?)
+            } else {
+                None
+            };
+            let mut compact_head = Vec::new();
+            put_varint(&mut compact_head, compact_present);
+            compact_head.push(1);
+            put_varint(&mut compact_head, hs as u64);
+            put_varint(&mut compact_head, 0);
+            if let Some(ref blob) = compact_shared {
+                compact_head.extend_from_slice(blob);
+            }
+            let hybrid_est = hybrid_head.len() + units.iter().map(Vec::len).sum::<usize>();
+            let compact_est = compact_head.len() + zstd_units.iter().map(Vec::len).sum::<usize>();
+            if (compact_est as u64) * 1000 <= (hybrid_est as u64) * bias {
+                emit_compact = Some(crate::v4::emit::encode_numeric_v4_file(
+                    info,
+                    meta,
+                    &compact_head,
+                    &zstd_units,
+                    crate::quick::features(crate::QuickBitSmarts::Off),
+                    &[],
+                    None,
+                    &NoPulse,
+                )?);
+            }
+        }
+        if let Some(compact_file) = emit_compact {
+            compact_file
+        } else {
+            let features = crate::v1::head_features(info, &raw_head)
+                .union(crate::v1::stripes_features(&imi_only));
+            crate::v4::emit::encode_numeric_v4_file(
+                info,
+                meta,
+                &hybrid_head,
+                &units,
+                features,
+                &[],
+                None,
+                &NoPulse,
+            )?
+        }
+    };
+
+    // Whole-image single-group fallback (when pixels <= FILTER_LIMIT) and
+    // coarser direct-Zstd group fallback (when multi-group images benefit from
+    // larger Zstd / Block2D / GlobalPalette windows than IMI's stripe height).
+    let pixels = width.saturating_mul(height);
+    if pixels <= FILTER_LIMIT && (height > hs || gcols != 0) {
+        let single_file =
+            encode_lossless_zstd_filter(image, meta, height as u32, threads, filter, level)?;
+        if (single_file.len() as u64) * 1000 <= (best_file.len() as u64) * bias {
+            best_file = single_file;
+        }
+    } else if filter.uses_v3_shared()
+        && pixels > FILTER_LIMIT
+        && (zstd_wins * 4 >= total_groups || global_pal.is_some())
+    {
+        let coarse_rows = if global_pal.is_some() || pixels <= 4_194_304 {
+            (FILTER_LIMIT / width).max(1).min(height)
+        } else {
+            (262_144 / width)
+                .max(1)
+                .min(FILTER_LIMIT / width)
+                .min(height)
+        };
+        if coarse_rows != hs || gcols != 0 {
+            let coarse_file = encode_lossless_zstd_filter(
+                image,
+                meta,
+                coarse_rows as u32,
+                threads,
+                filter,
+                level,
+            )?;
+            if (coarse_file.len() as u64) * 1000 <= (best_file.len() as u64) * bias {
+                best_file = coarse_file;
+            }
+        }
+    }
+
+    Ok(best_file)
 }
 
 fn encode_file(
@@ -1451,6 +1754,7 @@ pub(crate) fn decode_filter_group(
     output: &mut [u8],
     stride: usize,
     scratch: &mut FilterScratch,
+    shared: Option<&SharedZstdContext>,
     check_row: impl FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
     if width.saturating_mul(height) > FILTER_LIMIT {
@@ -1464,6 +1768,7 @@ pub(crate) fn decode_filter_group(
         output,
         stride,
         scratch,
+        shared,
         check_row,
     )
 }
@@ -1478,6 +1783,7 @@ pub(crate) fn decode(
     stride: usize,
     zstd: bool,
     scratch: &mut Scratch,
+    #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))] shared: Option<&SharedZstdContext>,
     check_row: impl FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
     #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
@@ -1490,6 +1796,7 @@ pub(crate) fn decode(
             output,
             stride,
             &mut scratch.zstd,
+            shared,
             check_row,
         );
     }
