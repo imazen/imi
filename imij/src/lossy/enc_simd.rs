@@ -349,33 +349,42 @@ fn color_rows_impl(
     let tm: Option<[[f32x8; 4]; 3]> = transform.map(|t| {
         core::array::from_fn(|r| core::array::from_fn(|c| f32x8::splat_t(token, t[r][c])))
     });
-    let n = p0.len().min(p1.len()).min(p2.len()) / 8;
-    for i in 0..n {
-        let r = i * 8..i * 8 + 8;
-        let a = f32x8::load_t(token, p0[r.clone()].try_into().unwrap());
-        let b = f32x8::load_t(token, p1[r.clone()].try_into().unwrap());
-        let c = f32x8::load_t(token, p2[r.clone()].try_into().unwrap());
+    let (p0, _) = p0.as_chunks_mut::<8>();
+    let (p1, _) = p1.as_chunks_mut::<8>();
+    let (p2, _) = p2.as_chunks_mut::<8>();
+    for ((p0, p1), p2) in p0.iter_mut().zip(p1).zip(p2) {
+        let a = f32x8::load_t(token, p0);
+        let b = f32x8::load_t(token, p1);
+        let c = f32x8::load_t(token, p2);
         let (o0, o1, o2) = if let Some(tm) = &tm {
             let t: [f32x8; 3] =
                 core::array::from_fn(|j| tm[j][0] * a + tm[j][1] * b + tm[j][2] * c + tm[j][3]);
             (t[0] * s0, t[1] * s1, t[2] * s2)
         } else if xyb {
-            let lms: [f32x8; 3] = core::array::from_fn(|k| {
-                let v = m[k][0] * a + m[k][1] * b + m[k][2] * c + ob;
-                v.max(zero).cbrt_midp() - cb
-            });
-            let x = (lms[0] - lms[1]) * half;
-            let y = (lms[0] + lms[1]) * half;
-            (y * s0, x * s1, (lms[2] - y) * s2)
+            let l = (m[0][0] * a + m[0][1] * b + m[0][2] * c + ob)
+                .max(zero)
+                .cbrt_midp()
+                - cb;
+            let middle = (m[1][0] * a + m[1][1] * b + m[1][2] * c + ob)
+                .max(zero)
+                .cbrt_midp()
+                - cb;
+            let s = (m[2][0] * a + m[2][1] * b + m[2][2] * c + ob)
+                .max(zero)
+                .cbrt_midp()
+                - cb;
+            let x = (l - middle) * half;
+            let y = (l + middle) * half;
+            (y * s0, x * s1, (s - y) * s2)
         } else {
             let co = a - c;
             let t = c + co * half;
             let cg = b - t;
             ((t + cg * half) * s0, co * s1, cg * s2)
         };
-        o0.store((&mut p0[r.clone()]).try_into().unwrap());
-        o1.store((&mut p1[r.clone()]).try_into().unwrap());
-        o2.store((&mut p2[r]).try_into().unwrap());
+        o0.store(p0);
+        o1.store(p1);
+        o2.store(p2);
     }
 }
 
