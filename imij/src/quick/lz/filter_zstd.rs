@@ -123,7 +123,7 @@ pub enum ZstdFilter {
 
 impl ZstdFilter {
     #[cfg(feature = "lab-zstd")]
-    pub(super) fn uses_v3_shared(self) -> bool {
+    pub(crate) fn uses_v3_shared(self) -> bool {
         matches!(self, Self::AutoV3All | Self::AutoV3Fast | Self::Block2D)
     }
 }
@@ -260,7 +260,7 @@ fn packed_row_bytes(width: usize, bpp: usize) -> usize {
 
 #[cfg(feature = "lab-zstd")]
 #[derive(Clone)]
-pub(super) struct Candidate {
+pub(crate) struct Candidate {
     pub(super) header: Vec<u8>,
     pub(super) body: Vec<u8>,
 }
@@ -291,8 +291,8 @@ impl Candidate {
 
 /// Whole-image luminance-sorted RGB8 palette (`<= 256` colors) with O(1) lookup.
 #[cfg(feature = "lab-zstd")]
-pub(super) struct GlobalPalette {
-    pub(super) colors: Vec<[u8; 3]>,
+pub(crate) struct GlobalPalette {
+    pub(crate) colors: Vec<[u8; 3]>,
     keys: [u32; 512],
     vals: [u8; 512],
 }

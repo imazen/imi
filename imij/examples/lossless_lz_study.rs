@@ -10,8 +10,9 @@ use std::time::Duration;
 
 #[cfg(feature = "lab-zstd")]
 use imij::lab::{
-    LosslessLzProbe, LosslessLzProbeArm, LosslessLzProbeScratch, ZstdFilter,
-    encode_lossless_hybrid_zstd, encode_lossless_lz_zstd, encode_lossless_zstd_filter,
+    LosslessLzProbe, LosslessLzProbeArm, LosslessLzProbeScratch, RansCtxConfig, ZstdFilter,
+    encode_lossless_hybrid_rans_ctx_zstd, encode_lossless_hybrid_zstd, encode_lossless_lz_zstd,
+    encode_lossless_rans_ctx, encode_lossless_zstd_filter,
 };
 use imij::lab::{LzDistance, LzOptions, encode_lossless_lz};
 use imij::{Channels, ImageInfo, ImageRef, ImiEncoderConfig, Metadata, SampleType};
@@ -166,6 +167,32 @@ fn hybrid_cases() -> impl Iterator<Item = (String, ZstdFilter, i32, u32)> {
     .map(|(name, filter, level, bias)| (name.to_string(), filter, level, bias))
 }
 
+#[cfg(feature = "lab-zstd")]
+fn rans_ctx_cases() -> impl Iterator<Item = (String, RansCtxConfig, Option<(ZstdFilter, i32)>)> {
+    [
+        ("rans-v2-compact", RansCtxConfig::l1_compact(), None),
+        ("rans-v2-balanced", RansCtxConfig::l1_balanced(), None),
+        ("rans-v2-max", RansCtxConfig::max_ratio(), None),
+        (
+            "hybrid-v4-compact-l15",
+            RansCtxConfig::l1_compact(),
+            Some((ZstdFilter::AutoV3Fast, 15)),
+        ),
+        (
+            "hybrid-v4-balanced-l15",
+            RansCtxConfig::l1_balanced(),
+            Some((ZstdFilter::AutoV3Fast, 15)),
+        ),
+        (
+            "hybrid-v4-max-l15",
+            RansCtxConfig::max_ratio(),
+            Some((ZstdFilter::AutoV3Fast, 15)),
+        ),
+    ]
+    .into_iter()
+    .map(|(name, cfg, z)| (name.to_string(), cfg, z))
+}
+
 fn study_group_rows(info: &ImageInfo) -> u32 {
     let kib: usize = std::env::var("IMIJ_STUDY_GROUP_KIB")
         .ok()
@@ -289,6 +316,18 @@ fn prepare_filters(source_dir: &Path, directory: &Path, threads: usize, selected
             let bytes =
                 encode_lossless_hybrid_zstd(image, &meta, &baseline, threads, filter, level, bias)
                     .unwrap();
+            record(&name, bytes);
+        }
+    }
+    for (name, cfg, zopt) in rans_ctx_cases() {
+        if selected.is_empty() || selected.contains(&name) {
+            let bytes = match zopt {
+                None => encode_lossless_rans_ctx(image, &meta, cfg, threads).unwrap(),
+                Some((filter, level)) => {
+                    encode_lossless_hybrid_rans_ctx_zstd(image, &meta, cfg, threads, filter, level)
+                        .unwrap()
+                }
+            };
             record(&name, bytes);
         }
     }

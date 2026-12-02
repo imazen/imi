@@ -154,6 +154,59 @@ pub(crate) fn supports_filter_format(channels: Channels, sample: SampleType) -> 
 }
 
 #[cfg(feature = "lab-zstd")]
+pub(crate) fn encode_shared_context_blob_for_hybrid(
+    palette: Option<&[[u8; 3]]>,
+    dict_bytes: Option<&[u8]>,
+    level: i32,
+) -> Result<Vec<u8>, Error> {
+    encode_shared_context_blob(palette, dict_bytes, level)
+}
+
+#[cfg(feature = "lab-zstd")]
+pub(crate) fn find_global_palette(
+    pixels: &[u8],
+    stride: usize,
+    width: usize,
+    height: usize,
+) -> Option<filter_zstd::GlobalPalette> {
+    filter_zstd::GlobalPalette::find(pixels, stride, width, height)
+}
+
+#[cfg(feature = "lab-zstd")]
+pub(crate) fn unit_uses_global_palette(unit: &[u8]) -> bool {
+    filter_zstd::uses_global_palette(unit)
+}
+
+#[cfg(feature = "lab-zstd")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn select_group_candidate_for_hybrid(
+    pixels: &[u8],
+    stride: usize,
+    width: usize,
+    height: usize,
+    channels: Channels,
+    sample: SampleType,
+    filter: ZstdFilter,
+    level: i32,
+    global_pal: Option<&filter_zstd::GlobalPalette>,
+) -> Result<(filter_zstd::Candidate, Vec<u8>), Error> {
+    filter_zstd::select_group_candidate_rect(
+        pixels, stride, width, height, channels, sample, filter, level, global_pal,
+    )
+}
+
+#[cfg(feature = "lab-zstd")]
+pub(crate) fn try_train_shared_dict_for_hybrid(
+    candidates: &[&filter_zstd::Candidate],
+    plain_units_bytes: usize,
+    palette: Option<&[[u8; 3]]>,
+    level: i32,
+    threads: usize,
+) -> Result<Option<(Vec<u8>, Vec<Vec<u8>>)>, Error> {
+    try_train_shared_dict(candidates, plain_units_bytes, palette, level, threads)
+}
+
+#[cfg(feature = "lab-zstd")]
 fn encode_shared_context_blob(
     palette: Option<&[[u8; 3]]>,
     dict_bytes: Option<&[u8]>,

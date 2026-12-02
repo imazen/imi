@@ -1277,3 +1277,8 @@ pub use crate::quick::lz::{LzDistance, LzOptions, encode_lossless_lz};
 pub use crate::quick::lz::{
     encode_lossless_hybrid_zstd, encode_lossless_lz_zstd, encode_lossless_zstd_filter,
 };
+pub use crate::rans_ctx_lab::RansCtxConfig;
+#[cfg(all(feature = "encode", feature = "lab-zstd"))]
+pub use crate::rans_ctx_lab::encode_lossless_hybrid_rans_ctx_zstd;
+#[cfg(feature = "encode")]
+pub use crate::rans_ctx_lab::encode_lossless_rans_ctx;

@@ -53,6 +53,8 @@ pub(crate) const H_QUICK_LZ_ZSTD_LAB: u64 = 1 << 6;
 pub(crate) const H_HYBRID_ZSTD_LAB: u64 = 1 << 7;
 #[cfg(feature = "lab")]
 pub(crate) const H_ZSTD_DICT_LAB: u64 = 1 << 8;
+#[cfg(feature = "lab")]
+pub(crate) const H_RANS_CTX_LAB: u64 = 1 << 9;
 pub(crate) const H_RECORDS: u64 = 1 << 1;
 /// Lab builds only: the head names its standalone-seeds bank (a bank byte
 /// follows `present`). Conforming decoders find the bit undefined
@@ -2659,6 +2661,8 @@ pub(crate) struct Parsed<'a> {
     pub hybrid_zstd_lab: bool,
     #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
     pub zstd_shared: Option<alloc::sync::Arc<crate::quick::lz::SharedZstdContext>>,
+    #[cfg(feature = "lab")]
+    pub rans_ctx_lab: Option<alloc::sync::Arc<crate::rans_ctx_lab::RansCtxHeader>>,
     pub info: ImageInfo,
     pub layout: Layout,
     pub lw: usize,
@@ -3020,6 +3024,8 @@ impl Parsed<'_> {
             hybrid_zstd_lab: self.hybrid_zstd_lab,
             #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
             zstd_shared: self.zstd_shared,
+            #[cfg(feature = "lab")]
+            rans_ctx_lab: self.rans_ctx_lab,
             info: self.info,
             layout: self.layout,
             lw: self.lw,
@@ -3285,8 +3291,12 @@ macro_rules! parse_head_body {
             | H_QUICK_BITS
             | if cfg!(feature = "lab") { H_LAB_BANK } else { 0 };
         #[cfg(feature = "lab")]
-        let known =
-            known | H_QUICK_LZ_LAB | H_QUICK_LZ_ZSTD_LAB | H_HYBRID_ZSTD_LAB | H_ZSTD_DICT_LAB;
+        let known = known
+            | H_QUICK_LZ_LAB
+            | H_QUICK_LZ_ZSTD_LAB
+            | H_HYBRID_ZSTD_LAB
+            | H_ZSTD_DICT_LAB
+            | H_RANS_CTX_LAB;
         if present & !known != 0 {
             return Err(Error::Unsupported("unknown lossless head field"));
         }
@@ -3300,6 +3310,20 @@ macro_rules! parse_head_body {
         let hybrid_zstd_lab = present & H_HYBRID_ZSTD_LAB != 0;
         #[cfg(feature = "lab")]
         let zstd_dict_lab = present & H_ZSTD_DICT_LAB != 0;
+        #[cfg(feature = "lab")]
+        let rans_ctx_flag = present & H_RANS_CTX_LAB != 0;
+        #[cfg(feature = "lab")]
+        if rans_ctx_flag {
+            let fmt_ok = matches!(
+                info.channels,
+                crate::Channels::Gray | crate::Channels::Rgb | crate::Channels::Rgba
+            ) && info.sample == SampleType::U8;
+            if !quick || quick_bits || quick_lz_lab || quick_lz_zstd_lab || nested || !fmt_ok {
+                return Err(Error::Corrupt(
+                    "experimental rANS context requires independent quick Gray8/RGB8/RGBA8",
+                ));
+            }
+        }
         #[cfg(feature = "lab")]
         if zstd_dict_lab {
             if !cfg!(any(feature = "lab-zstd", feature = "lab-zenzstd")) {
@@ -3332,9 +3356,9 @@ macro_rules! parse_head_body {
                 info.sample,
                 SampleType::U8 | SampleType::U16 | SampleType::F16
             );
-            if quick || quick_lz_lab || quick_lz_zstd_lab || nested || !fmt_ok {
+            if (quick && !rans_ctx_flag) || quick_lz_lab || quick_lz_zstd_lab || nested || !fmt_ok {
                 return Err(Error::Corrupt(
-                    "hybrid Zstd requires independent standard lossless Gray/RGB/RGBA U8/U16/F16",
+                    "hybrid Zstd requires independent lossless Gray/RGB/RGBA U8/U16/F16",
                 ));
             }
         }
@@ -3747,6 +3771,24 @@ macro_rules! parse_head_body {
             .iter()
             .map(|&c| coded_label(&info, c))
             .collect();
+        #[cfg(feature = "lab")]
+        let rans_ctx_lab = if rans_ctx_flag {
+            let n = tf!("rans ctx bytes", r, head_io!($mode, r.var_usize()));
+            if n == 0 || n > crate::rans_ctx_lab::MAX_HEADER_BYTES {
+                return Err(Error::Corrupt("experimental rANS context header length"));
+            }
+            let raw = head_io!($mode, r.bytes(n));
+            let mut sr = ByteReader::new(raw);
+            let hdr = crate::rans_ctx_lab::RansCtxHeader::parse(&mut sr, info.channels.count())?;
+            if sr.remaining() != 0 {
+                return Err(Error::Corrupt(
+                    "experimental rANS context header trailing bytes",
+                ));
+            }
+            Some(alloc::sync::Arc::new(hdr))
+        } else {
+            None
+        };
         #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
         let zstd_shared = if zstd_dict_lab {
             let n = tf!("zstd shared bytes", r, head_io!($mode, r.var_usize()));
@@ -3778,6 +3820,8 @@ macro_rules! parse_head_body {
             hybrid_zstd_lab,
             #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
             zstd_shared,
+            #[cfg(feature = "lab")]
+            rans_ctx_lab,
             info,
             layout,
             lw,
@@ -5609,6 +5653,8 @@ pub(crate) struct NumericShape {
     pub(crate) lz_lab: bool,
     #[cfg(feature = "lab")]
     pub(crate) hybrid_zstd: bool,
+    #[cfg(feature = "lab")]
+    pub(crate) rans_ctx_lab: bool,
 }
 
 #[derive(Default)]
@@ -5622,6 +5668,8 @@ enum NumericCoreKind {
     U16(StripeCore<u16>),
     #[cfg(feature = "lab")]
     LzLab(crate::quick::lz::Scratch),
+    #[cfg(feature = "lab")]
+    RansCtxLab(crate::rans_ctx_lab::RansCtxScratch),
     #[cfg(any(feature = "extended", feature = "encode"))]
     U32(StripeCore<u32>),
 }
@@ -5643,6 +5691,17 @@ impl NumericCore {
         }
         match &mut self.inner {
             NumericCoreKind::LzLab(scratch) => scratch,
+            _ => unreachable!(),
+        }
+    }
+
+    #[cfg(feature = "lab")]
+    pub(crate) fn rans_ctx_scratch(&mut self) -> &mut crate::rans_ctx_lab::RansCtxScratch {
+        if !matches!(self.inner, NumericCoreKind::RansCtxLab(_)) {
+            self.inner = NumericCoreKind::RansCtxLab(Default::default());
+        }
+        match &mut self.inner {
+            NumericCoreKind::RansCtxLab(scratch) => scratch,
             _ => unreachable!(),
         }
     }
