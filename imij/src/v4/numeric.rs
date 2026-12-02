@@ -199,7 +199,7 @@ impl NumericModel {
         let rows = u128::from(rect.height());
         let row = width * p.bpp() as u128;
         #[cfg(feature = "lab")]
-        if p.rans_ctx_lab.is_some() {
+        if p.quick && p.rans_ctx_lab.is_some() {
             let (mut bytes, mut work) =
                 crate::rans_ctx_lab::execution_cost(width, rows, p.bpp() as u128)?;
             if p.hybrid_zstd_lab
@@ -268,6 +268,12 @@ impl NumericModel {
         let mut total_bytes = state + row;
         #[cfg_attr(not(feature = "lab"), allow(unused_mut))]
         let mut total_work = physical * rows * (slots + 1) + rows;
+        #[cfg(feature = "lab")]
+        if p.rans_ctx_lab.is_some() {
+            let (r_bytes, r_work) = crate::rans_ctx_lab::execution_cost(width, rows, bpp)?;
+            total_bytes = total_bytes.checked_add(r_bytes).ok_or(Error::TooLarge)?;
+            total_work = total_work.max(r_work);
+        }
         #[cfg(feature = "lab")]
         if p.hybrid_zstd_lab && width.saturating_mul(rows) <= crate::quick::lz::FILTER_LIMIT as u128
         {
@@ -527,32 +533,82 @@ impl NumericModel {
         let core = numeric_scratch.prepare(shape, scratch, session)?;
         #[cfg(feature = "lab")]
         if let Some(ref hdr) = p.rans_ctx_lab {
-            #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
-            if hybrid_zstd && entropy.first() == Some(&crate::quick::lz::FILTER_MODE) {
+            if p.quick {
+                #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
+                if hybrid_zstd && entropy.first() == Some(&crate::quick::lz::FILTER_MODE) {
+                    session.adapter_work(work - rows as u128)?;
+                    return crate::quick::lz::decode_filter_group(
+                        (width, rows),
+                        p.info.channels,
+                        p.info.sample,
+                        entropy,
+                        output,
+                        stride,
+                        core.hybrid_zstd_scratch(),
+                        p.zstd_shared.as_deref(),
+                        || session.adapter_work(1),
+                    );
+                }
                 session.adapter_work(work - rows as u128)?;
-                return crate::quick::lz::decode_filter_group(
+                return crate::rans_ctx_lab::decode_stripe(
+                    hdr,
                     (width, rows),
                     p.info.channels,
-                    p.info.sample,
                     entropy,
+                    0,
                     output,
                     stride,
-                    core.hybrid_zstd_scratch(),
-                    p.zstd_shared.as_deref(),
+                    core.rans_ctx_scratch(),
                     || session.adapter_work(1),
                 );
             }
-            session.adapter_work(work - rows as u128)?;
-            return crate::rans_ctx_lab::decode_stripe(
-                hdr,
-                (width, rows),
-                p.info.channels,
-                entropy,
-                output,
-                stride,
-                core.rans_ctx_scratch(),
-                || session.adapter_work(1),
-            );
+            match entropy.first() {
+                #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
+                Some(&crate::quick::lz::FILTER_MODE) if hybrid_zstd => {
+                    session.adapter_work(work - rows as u128)?;
+                    return crate::quick::lz::decode_filter_group(
+                        (width, rows),
+                        p.info.channels,
+                        p.info.sample,
+                        entropy,
+                        output,
+                        stride,
+                        core.hybrid_zstd_scratch(),
+                        p.zstd_shared.as_deref(),
+                        || session.adapter_work(1),
+                    );
+                }
+                Some(&1) => {
+                    session.adapter_work(work - rows as u128)?;
+                    return crate::rans_ctx_lab::decode_stripe(
+                        hdr,
+                        (width, rows),
+                        p.info.channels,
+                        entropy,
+                        1,
+                        output,
+                        stride,
+                        core.rans_ctx_scratch(),
+                        || session.adapter_work(1),
+                    );
+                }
+                Some(&0) => {
+                    session.adapter_work(work - rows as u128)?;
+                    return crate::v1::rectangle_into_strided_with_scratch(
+                        p,
+                        &self.output_map,
+                        group,
+                        rows,
+                        &entropy[1..],
+                        output,
+                        stride,
+                        inter,
+                        &|| session.adapter_work(1),
+                        core,
+                    );
+                }
+                _ => return Err(Error::Corrupt("hybrid V4 lossless group tag")),
+            }
         }
         #[cfg(feature = "lab")]
         if lz_lab {

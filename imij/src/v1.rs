@@ -3318,9 +3318,9 @@ macro_rules! parse_head_body {
                 info.channels,
                 crate::Channels::Gray | crate::Channels::Rgb | crate::Channels::Rgba
             ) && info.sample == SampleType::U8;
-            if !quick || quick_bits || quick_lz_lab || quick_lz_zstd_lab || nested || !fmt_ok {
+            if quick_bits || quick_lz_lab || quick_lz_zstd_lab || nested || !fmt_ok {
                 return Err(Error::Corrupt(
-                    "experimental rANS context requires independent quick Gray8/RGB8/RGBA8",
+                    "experimental rANS context requires independent Gray8/RGB8/RGBA8",
                 ));
             }
         }
@@ -5668,8 +5668,6 @@ enum NumericCoreKind {
     U16(StripeCore<u16>),
     #[cfg(feature = "lab")]
     LzLab(crate::quick::lz::Scratch),
-    #[cfg(feature = "lab")]
-    RansCtxLab(crate::rans_ctx_lab::RansCtxScratch),
     #[cfg(any(feature = "extended", feature = "encode"))]
     U32(StripeCore<u32>),
 }
@@ -5679,6 +5677,8 @@ enum NumericCoreKind {
 #[derive(Default)]
 pub(crate) struct NumericCore {
     inner: NumericCoreKind,
+    #[cfg(feature = "lab")]
+    rans_ctx: crate::rans_ctx_lab::RansCtxScratch,
     #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
     hybrid_zstd: crate::quick::lz::FilterScratch,
 }
@@ -5697,13 +5697,7 @@ impl NumericCore {
 
     #[cfg(feature = "lab")]
     pub(crate) fn rans_ctx_scratch(&mut self) -> &mut crate::rans_ctx_lab::RansCtxScratch {
-        if !matches!(self.inner, NumericCoreKind::RansCtxLab(_)) {
-            self.inner = NumericCoreKind::RansCtxLab(Default::default());
-        }
-        match &mut self.inner {
-            NumericCoreKind::RansCtxLab(scratch) => scratch,
-            _ => unreachable!(),
-        }
+        &mut self.rans_ctx
     }
 
     #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]

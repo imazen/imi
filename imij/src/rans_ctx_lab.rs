@@ -2192,6 +2192,7 @@ pub(crate) fn decode_stripe(
     (width, rows): (usize, usize),
     channels: Channels,
     bytes: &[u8],
+    expected_tag: u8,
     output: &mut [u8],
     stride: usize,
     scratch: &mut RansCtxScratch,
@@ -2205,7 +2206,7 @@ pub(crate) fn decode_stripe(
     }
     let (lw, widths, active) = lane_widths(width);
     let mut r = ByteReader::new(bytes);
-    if r.u8()? != 0 {
+    if r.u8()? != expected_tag {
         return Err(BAD_RANS_CTX);
     }
     let bucket_sel = r.u8()?;
@@ -3445,11 +3446,12 @@ mod enc {
         out
     }
 
-    pub(super) fn encode_parts(
+    pub(super) fn encode_parts_rects(
         image: ImageRef<'_>,
         cfg: RansCtxConfig,
+        rects: &[(usize, usize, usize, usize)],
         threads: usize,
-    ) -> Result<(Vec<u8>, Vec<Vec<u8>>, usize), Error> {
+    ) -> Result<(Vec<u8>, Vec<Vec<u8>>), Error> {
         cfg.validate()?;
         let info = image.info;
         if !matches!(
@@ -3466,26 +3468,14 @@ mod enc {
         if image.pixels.len() < extent {
             return Err(Error::InvalidInput("RansCtxLab source extent"));
         }
-        let width = info.width as usize;
-        let height = info.height as usize;
         let nch = info.channels.count();
-        let stripe_rows = if cfg.stripe_rows == 0 {
-            64
-        } else {
-            cfg.stripe_rows as usize
-        }
-        .min(height)
-        .max(1);
-
-        let jobs: Vec<usize> = (0..height).step_by(stripe_rows).collect();
-        let n_stripes = jobs.len();
-        let analyzed = crate::par::par_map(jobs.clone(), threads, |_, y0| {
-            let rows = stripe_rows.min(height - y0);
+        let n_stripes = rects.len();
+        let analyzed = crate::par::par_map(rects.to_vec(), threads, |_, (x0, y0, gw, gh)| {
             analyze_stripe(
-                &image.pixels[y0 * image.stride..],
+                &image.pixels[y0 * image.stride + x0 * nch..],
                 image.stride,
-                width,
-                rows,
+                gw,
+                gh,
                 info.channels,
                 cfg,
             )
@@ -3600,12 +3590,11 @@ mod enc {
         let sb_ref = &stripe_buckets;
         let stripe_ids: Vec<usize> = (0..n_stripes).collect();
         let units = crate::par::par_map(stripe_ids, threads, |_, si| {
-            let y0 = si * stripe_rows;
-            let rows = stripe_rows.min(height - y0);
+            let (_, _, gw, gh) = rects[si];
             encode_stripe_payload(
                 &analyzed_ref[si],
-                width,
-                rows,
+                gw,
+                gh,
                 nch,
                 eff_cfg,
                 &sb_ref[si],
@@ -3613,6 +3602,28 @@ mod enc {
             )
         });
 
+        Ok((header_blob, units))
+    }
+
+    pub(super) fn encode_parts(
+        image: ImageRef<'_>,
+        cfg: RansCtxConfig,
+        threads: usize,
+    ) -> Result<(Vec<u8>, Vec<Vec<u8>>, usize), Error> {
+        let width = image.info.width as usize;
+        let height = image.info.height as usize;
+        let stripe_rows = if cfg.stripe_rows == 0 {
+            64
+        } else {
+            cfg.stripe_rows as usize
+        }
+        .min(height)
+        .max(1);
+        let rects: Vec<(usize, usize, usize, usize)> = (0..height)
+            .step_by(stripe_rows)
+            .map(|y0| (0, y0, width, stripe_rows.min(height - y0)))
+            .collect();
+        let (header_blob, units) = encode_parts_rects(image, cfg, &rects, threads)?;
         Ok((header_blob, units, stripe_rows))
     }
 }
@@ -3646,10 +3657,15 @@ pub fn encode_lossless_rans_ctx(
     )
 }
 
-/// Write a complete hybrid V4 laboratory image combining L1-tight rANS V2
-/// context modeling (`H_RANS_CTX_LAB`) with V3 direct-Zstd groups
-/// (`H_HYBRID_ZSTD_LAB` + optional `H_ZSTD_DICT_LAB`) plus single/coarse
-/// whole-file direct-Zstd fallback.
+/// Write a complete 3-way hybrid V4 laboratory image combining:
+/// 1. Standard IMI V4 lossless stripes (palette, template, bilevel, 2D-pred)
+/// 2. L1-tight 16-lane rANS V2 context modeling (`H_RANS_CTX_LAB`)
+/// 3. V3 direct-Zstd groups (`H_HYBRID_ZSTD_LAB` + optional `H_ZSTD_DICT_LAB`)
+///    plus whole-image single/coarse direct-Zstd fallback.
+///
+/// Automatically prunes unused model headers and picks the strictly smallest
+/// valid V4 container across 3-way, 2-way (rANS V2 + Zstd), 2-way (IMI + Zstd),
+/// and single/coarse direct-Zstd candidates.
 #[cfg(all(feature = "encode", feature = "lab-zstd"))]
 #[allow(clippy::too_many_arguments)]
 pub fn encode_lossless_hybrid_rans_ctx_zstd(
@@ -3660,12 +3676,66 @@ pub fn encode_lossless_hybrid_rans_ctx_zstd(
     filter: crate::quick::lz::ZstdFilter,
     level: i32,
 ) -> Result<Vec<u8>, Error> {
-    let (header_blob, rans_units, stripe_rows) = enc::encode_parts(image, cfg, threads)?;
+    cfg.validate()?;
     let info = image.info;
+    if !matches!(
+        info.channels,
+        Channels::Gray | Channels::Rgb | Channels::Rgba
+    ) || info.sample != SampleType::U8
+    {
+        return Err(Error::InvalidInput("RansCtxLab expects Gray8/Rgb8/Rgba8"));
+    }
+    info.validate_precision()?;
+    let extent = info
+        .checked_stride_len(image.stride)
+        .ok_or(Error::InvalidInput("RansCtxLab image layout"))?;
+    if image.pixels.len() < extent {
+        return Err(Error::InvalidInput("RansCtxLab source extent"));
+    }
     let width = info.width as usize;
     let height = info.height as usize;
-    let total_groups = rans_units.len();
+    let nch = info.channels.count();
 
+    // 1. Standard baseline IMI V4 lossless parts (gives palette/template/bilevel stripes + grid).
+    let imi_enc_cfg = crate::ImiEncoderConfig::lossless()
+        .with_effort(7.5)
+        .with_threads(threads);
+    let lowered = match imi_enc_cfg.lower() {
+        crate::config::Lowered::Lossless(c) => c,
+        _ => unreachable!(),
+    };
+    let (raw_head, imi_units) =
+        crate::v1::encode_v4_parts_for_hybrid(image.pixels, image.stride, info, &lowered)?;
+    let mut hr = ByteReader::new(&raw_head);
+    let base_present = hr.varint()?;
+    let head_tail = &raw_head[hr.pos..];
+    let mut tr = ByteReader::new(head_tail);
+    let _lanes = tr.u8()?;
+    let hs = tr.var_usize()?;
+    let gcols = tr.var_usize()?;
+    let ngroups = if gcols == 0 { 1 } else { width.div_ceil(gcols) };
+    let total_groups = imi_units.len();
+
+    let rects: Vec<(usize, usize, usize, usize)> = (0..total_groups)
+        .map(|id| {
+            let gx = id % ngroups;
+            let gy = id / ngroups;
+            let x0 = if gcols == 0 { 0 } else { gx * gcols };
+            let gw = if gcols == 0 {
+                width
+            } else {
+                gcols.min(width - x0)
+            };
+            let y0 = gy * hs;
+            let gh = hs.min(height - y0);
+            (x0, y0, gw, gh)
+        })
+        .collect();
+
+    // 2. L1-tight rANS V2 on the exact same group grid.
+    let (rans_hdr_blob, rans_units) = enc::encode_parts_rects(image, cfg, &rects, threads)?;
+
+    // 3. V3 direct-Zstd candidates on the exact same group grid.
     let global_pal = if filter.uses_v3_shared()
         && total_groups > 1
         && info.channels == Channels::Rgb
@@ -3676,110 +3746,287 @@ pub fn encode_lossless_hybrid_rans_ctx_zstd(
         None
     };
     let global_pal_ref = global_pal.as_ref();
-    let jobs: Vec<(usize, Vec<u8>)> = rans_units.into_iter().enumerate().collect();
-    let selected = crate::par::par_map(jobs, threads, |_, (si, rans_u)| {
-        let y0 = si * stripe_rows;
-        let rows = stripe_rows.min(height - y0);
-        if width * rows <= crate::quick::lz::FILTER_LIMIT {
-            let (cand, z_u) = crate::quick::lz::select_group_candidate_for_hybrid(
-                &image.pixels[y0 * image.stride..],
+    let zstd_opts = crate::par::par_map(rects.clone(), threads, |_, (x0, y0, gw, gh)| {
+        if gw * gh <= crate::quick::lz::FILTER_LIMIT {
+            Ok::<_, Error>(Some(crate::quick::lz::select_group_candidate_for_hybrid(
+                &image.pixels[y0 * image.stride + x0 * nch..],
                 image.stride,
-                width,
-                rows,
+                gw,
+                gh,
                 info.channels,
                 info.sample,
                 filter,
                 level,
                 global_pal_ref,
-            )?;
-            if z_u.len() < rans_u.len() {
-                return Ok::<_, Error>((z_u, false, Some(cand)));
-            }
+            )?))
+        } else {
+            Ok(None)
         }
-        Ok((rans_u, true, None))
     })
     .into_iter()
     .collect::<Result<Vec<_>, _>>()?;
 
-    let mut units = Vec::with_capacity(selected.len());
-    let mut zstd_winner_indices = Vec::new();
-    let mut zstd_winner_cands = Vec::new();
-    let mut zstd_winner_bytes = 0usize;
-    for (idx, (u, is_rans, cand_opt)) in selected.into_iter().enumerate() {
-        if !is_rans {
-            zstd_winner_indices.push(idx);
-            zstd_winner_bytes += u.len();
-            if let Some(c) = cand_opt {
-                zstd_winner_cands.push(c);
-            }
-        }
-        units.push(u);
-    }
-
-    let zstd_wins = zstd_winner_indices.len();
-    let used_pal = global_pal
-        .as_ref()
-        .filter(|_| {
-            units
+    // Helper: optionally train shared Zstd dict + encode shared context blob for winning Zstd units.
+    let build_shared_zstd = |units: &mut [Vec<u8>],
+                             z_indices: &[usize],
+                             z_bytes: usize|
+     -> Result<Option<Vec<u8>>, Error> {
+        let used_pal = global_pal
+            .as_ref()
+            .filter(|_| {
+                units
+                    .iter()
+                    .any(|u| crate::quick::lz::unit_uses_global_palette(u))
+            })
+            .map(|p| p.colors.as_slice());
+        let mut dict_bytes: Option<Vec<u8>> = None;
+        if filter.uses_v3_shared() && z_indices.len() >= 4 {
+            let cand_refs: Vec<_> = z_indices
                 .iter()
-                .any(|u| crate::quick::lz::unit_uses_global_palette(u))
-        })
-        .map(|p| p.colors.as_slice());
-
-    let mut dict_bytes: Option<Vec<u8>> = None;
-    if filter.uses_v3_shared() && zstd_winner_cands.len() >= 4 {
-        let cand_refs: Vec<_> = zstd_winner_cands.iter().collect();
-        if let Some((dict, dict_units)) = crate::quick::lz::try_train_shared_dict_for_hybrid(
-            &cand_refs,
-            zstd_winner_bytes,
-            used_pal,
-            level,
-            threads,
-        )? {
-            for (slot, new_u) in zstd_winner_indices.iter().zip(dict_units) {
-                units[*slot] = new_u;
+                .filter_map(|&idx| zstd_opts[idx].as_ref().map(|(c, _)| c))
+                .collect();
+            if cand_refs.len() == z_indices.len()
+                && let Some((dict, dict_units)) =
+                    crate::quick::lz::try_train_shared_dict_for_hybrid(
+                        &cand_refs, z_bytes, used_pal, level, threads,
+                    )?
+            {
+                for (&slot, new_u) in z_indices.iter().zip(dict_units) {
+                    units[slot] = new_u;
+                }
+                dict_bytes = Some(dict);
             }
-            dict_bytes = Some(dict);
         }
-    }
-
-    let mut present = crate::v1::H_QUICK | crate::v1::H_RANS_CTX_LAB;
-    if zstd_wins > 0 {
-        present |= crate::v1::H_HYBRID_ZSTD_LAB;
-    }
-    let shared_blob = if used_pal.is_some() || dict_bytes.is_some() {
-        present |= crate::v1::H_ZSTD_DICT_LAB;
-        Some(crate::quick::lz::encode_shared_context_blob_for_hybrid(
-            used_pal,
-            dict_bytes.as_deref(),
-            level,
-        )?)
-    } else {
-        None
+        if used_pal.is_some() || dict_bytes.is_some() {
+            Ok(Some(
+                crate::quick::lz::encode_shared_context_blob_for_hybrid(
+                    used_pal,
+                    dict_bytes.as_deref(),
+                    level,
+                )?,
+            ))
+        } else {
+            Ok(None)
+        }
     };
 
-    let mut head =
-        Vec::with_capacity(16 + header_blob.len() + shared_blob.as_ref().map_or(0, Vec::len));
-    put_varint(&mut head, present);
-    head.push(1);
-    put_varint(&mut head, stripe_rows as u64);
-    put_varint(&mut head, 0);
-    head.extend_from_slice(&header_blob);
-    if let Some(ref sb) = shared_blob {
-        head.extend_from_slice(sb);
-    }
-    let mut best_file = crate::v4::emit::encode_numeric_v4_file(
-        info,
-        meta,
-        &head,
-        &units,
-        crate::quick::features(crate::QuickBitSmarts::Off),
-        &[],
-        None,
-        &NoPulse,
-    )?;
+    // Helper: emit compact 2-way (rANS V2 + Zstd, H_QUICK | H_RANS_CTX_LAB) file.
+    let emit_rans_zstd_quick = || -> Result<(Vec<u8>, usize), Error> {
+        let mut units = Vec::with_capacity(total_groups);
+        let mut z_indices = Vec::new();
+        let mut z_bytes = 0usize;
+        for id in 0..total_groups {
+            let ru = &rans_units[id];
+            if let Some((_, zu)) = &zstd_opts[id]
+                && zu.len() < ru.len()
+            {
+                z_indices.push(id);
+                z_bytes += zu.len();
+                units.push(zu.clone());
+                continue;
+            }
+            units.push(ru.clone());
+        }
+        let z_wins = z_indices.len();
+        let shared_blob = build_shared_zstd(&mut units, &z_indices, z_bytes)?;
+        let mut present = crate::v1::H_QUICK | crate::v1::H_RANS_CTX_LAB;
+        if z_wins > 0 {
+            present |= crate::v1::H_HYBRID_ZSTD_LAB;
+        }
+        if shared_blob.is_some() {
+            present |= crate::v1::H_ZSTD_DICT_LAB;
+        }
+        let mut head =
+            Vec::with_capacity(16 + rans_hdr_blob.len() + shared_blob.as_ref().map_or(0, Vec::len));
+        put_varint(&mut head, present);
+        head.push(1);
+        put_varint(&mut head, hs as u64);
+        put_varint(&mut head, gcols as u64);
+        head.extend_from_slice(&rans_hdr_blob);
+        if let Some(ref sb) = shared_blob {
+            head.extend_from_slice(sb);
+        }
+        let file = crate::v4::emit::encode_numeric_v4_file(
+            info,
+            meta,
+            &head,
+            &units,
+            crate::quick::features(crate::QuickBitSmarts::Off),
+            &[],
+            None,
+            &NoPulse,
+        )?;
+        Ok((file, z_wins))
+    };
 
-    // Whole-image single-group or coarse direct-Zstd fallback when pure Zstd wins!
+    // Helper: emit 2-way V3 (Baseline IMI + Zstd, no rANS V2 header).
+    let emit_imi_zstd = || -> Result<Vec<u8>, Error> {
+        let mut z_indices = Vec::new();
+        let mut z_bytes = 0usize;
+        let mut picks_zstd = vec![false; total_groups];
+        for id in 0..total_groups {
+            let imi_len = 1 + imi_units[id].len();
+            if let Some((_, zu)) = &zstd_opts[id]
+                && zu.len() < imi_len
+            {
+                picks_zstd[id] = true;
+                z_indices.push(id);
+                z_bytes += zu.len();
+            }
+        }
+        if z_indices.is_empty() {
+            let features = crate::v1::head_features(info, &raw_head)
+                .union(crate::v1::stripes_features(&imi_units));
+            return crate::v4::emit::encode_numeric_v4_file(
+                info,
+                meta,
+                &raw_head,
+                &imi_units,
+                features,
+                &[],
+                None,
+                &NoPulse,
+            );
+        }
+        let mut units = Vec::with_capacity(total_groups);
+        let mut imi_only = Vec::new();
+        for id in 0..total_groups {
+            if picks_zstd[id] {
+                units.push(zstd_opts[id].as_ref().unwrap().1.clone());
+            } else {
+                imi_only.push(imi_units[id].clone());
+                let mut tagged = Vec::with_capacity(1 + imi_units[id].len());
+                tagged.push(0u8);
+                tagged.extend_from_slice(&imi_units[id]);
+                units.push(tagged);
+            }
+        }
+        let shared_blob = build_shared_zstd(&mut units, &z_indices, z_bytes)?;
+        let mut present = base_present | crate::v1::H_HYBRID_ZSTD_LAB;
+        if shared_blob.is_some() {
+            present |= crate::v1::H_ZSTD_DICT_LAB;
+        }
+        let mut head =
+            Vec::with_capacity(raw_head.len() + 2 + shared_blob.as_ref().map_or(0, Vec::len));
+        put_varint(&mut head, present);
+        head.extend_from_slice(head_tail);
+        if let Some(ref sb) = shared_blob {
+            head.extend_from_slice(sb);
+        }
+        let features =
+            crate::v1::head_features(info, &raw_head).union(crate::v1::stripes_features(&imi_only));
+        crate::v4::emit::encode_numeric_v4_file(
+            info,
+            meta,
+            &head,
+            &units,
+            features,
+            &[],
+            None,
+            &NoPulse,
+        )
+    };
+
+    // Candidate A: 3-way per-group selection (Baseline IMI tag=0, rANS V2 tag=1, V3 Zstd tag=4).
+    let mut best_file: Option<Vec<u8>> = None;
+    let mut zstd_wins_best = 0usize;
+    let (imi_wins, rans_wins, z_wins_3way) = {
+        let mut imi_w = 0usize;
+        let mut rans_w = 0usize;
+        let mut z_indices = Vec::new();
+        let mut z_bytes = 0usize;
+        let mut choice = vec![0u8; total_groups]; // 0=IMI, 1=rANS V2, 4=Zstd
+        for id in 0..total_groups {
+            let imi_len = 1 + imi_units[id].len();
+            let rans_len = rans_units[id].len();
+            let zstd_len = zstd_opts[id].as_ref().map_or(usize::MAX, |(_, u)| u.len());
+            if zstd_len <= rans_len && zstd_len <= imi_len {
+                choice[id] = crate::quick::lz::FILTER_MODE;
+                z_indices.push(id);
+                z_bytes += zstd_len;
+            } else if rans_len <= imi_len {
+                choice[id] = 1;
+                rans_w += 1;
+            } else {
+                choice[id] = 0;
+                imi_w += 1;
+            }
+        }
+        let z_w = z_indices.len();
+        if imi_w > 0 && rans_w > 0 {
+            let mut units = Vec::with_capacity(total_groups);
+            let mut imi_only = Vec::new();
+            for id in 0..total_groups {
+                match choice[id] {
+                    0 => {
+                        imi_only.push(imi_units[id].clone());
+                        let mut tagged = Vec::with_capacity(1 + imi_units[id].len());
+                        tagged.push(0u8);
+                        tagged.extend_from_slice(&imi_units[id]);
+                        units.push(tagged);
+                    }
+                    1 => {
+                        let mut ru = rans_units[id].clone();
+                        ru[0] = 1u8;
+                        units.push(ru);
+                    }
+                    _ => units.push(zstd_opts[id].as_ref().unwrap().1.clone()),
+                }
+            }
+            let shared_blob = build_shared_zstd(&mut units, &z_indices, z_bytes)?;
+            let mut present = base_present | crate::v1::H_RANS_CTX_LAB;
+            if z_w > 0 {
+                present |= crate::v1::H_HYBRID_ZSTD_LAB;
+            }
+            if shared_blob.is_some() {
+                present |= crate::v1::H_ZSTD_DICT_LAB;
+            }
+            let mut head = Vec::with_capacity(
+                raw_head.len() + 2 + rans_hdr_blob.len() + shared_blob.as_ref().map_or(0, Vec::len),
+            );
+            put_varint(&mut head, present);
+            head.extend_from_slice(head_tail);
+            head.extend_from_slice(&rans_hdr_blob);
+            if let Some(ref sb) = shared_blob {
+                head.extend_from_slice(sb);
+            }
+            let features = crate::v1::head_features(info, &raw_head)
+                .union(crate::v1::stripes_features(&imi_only));
+            best_file = Some(crate::v4::emit::encode_numeric_v4_file(
+                info,
+                meta,
+                &head,
+                &units,
+                features,
+                &[],
+                None,
+                &NoPulse,
+            )?);
+            zstd_wins_best = z_w;
+        }
+        (imi_w, rans_w, z_w)
+    };
+
+    // Candidate B: 2-way Compact (rANS V2 + Zstd, zero baseline IMI head overhead).
+    if rans_wins > 0 || best_file.is_none() {
+        let (cand_b, z_b) = emit_rans_zstd_quick()?;
+        if best_file.as_ref().is_none_or(|b| cand_b.len() < b.len()) {
+            best_file = Some(cand_b);
+            zstd_wins_best = z_b.max(z_wins_3way);
+        }
+    }
+
+    // Candidate C: 2-way V3 (Baseline IMI + Zstd, zero rANS V2 head overhead).
+    if imi_wins > 0 || best_file.is_none() {
+        let cand_c = emit_imi_zstd()?;
+        if best_file.as_ref().is_none_or(|b| cand_c.len() < b.len()) {
+            best_file = Some(cand_c);
+        }
+    }
+
+    let mut best_file = best_file.unwrap();
+
+    // Candidate D: Whole-image single-group or coarse direct-Zstd fallback.
     let pixels = width.saturating_mul(height);
     if pixels <= crate::quick::lz::FILTER_LIMIT {
         let single = crate::quick::lz::encode_lossless_zstd_filter(
@@ -3793,7 +4040,9 @@ pub fn encode_lossless_hybrid_rans_ctx_zstd(
         if single.len() < best_file.len() {
             best_file = single;
         }
-    } else if filter.uses_v3_shared() && (zstd_wins * 4 >= total_groups || global_pal.is_some()) {
+    } else if filter.uses_v3_shared()
+        && (zstd_wins_best * 4 >= total_groups || global_pal.is_some())
+    {
         let coarse_rows = if global_pal.is_some() || pixels <= 4_194_304 {
             (crate::quick::lz::FILTER_LIMIT / width).max(1).min(height)
         } else {
@@ -4046,5 +4295,154 @@ mod tests {
         corrupt[last] ^= 0xff;
         corrupt[last - 3] ^= 0x55;
         assert!(crate::decode(&corrupt).is_err());
+    }
+
+    #[cfg(feature = "lab-zstd")]
+    #[test]
+    fn hybrid_v4_3way_mixes_imi_palette_rans_v2_and_zstd() {
+        use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
+
+        // 256x192 RGB8: 3 stripes of 64 rows -> force stripe 0 = Baseline IMI (tag 0),
+        // stripe 1 = rANS V2 (tag 1), stripe 2 = V3 direct-Zstd (tag 4 = FILTER_MODE)!
+        let (w, h) = (256usize, 192usize);
+        let rgb = synthetic_rgb(w, h);
+        let info = ImageInfo::new(w as u32, h as u32, Channels::Rgb, SampleType::U8);
+        let img = ImageRef::packed(&rgb, &info);
+
+        // 1. Auto 3-way encoder roundtrip + threaded + RegionReader
+        let auto_file = encode_lossless_hybrid_rans_ctx_zstd(
+            img,
+            &Metadata::default(),
+            RansCtxConfig::l1_balanced(),
+            2,
+            crate::quick::lz::ZstdFilter::AutoV3Fast,
+            6,
+        )
+        .unwrap();
+        let (_, auto_got) = crate::decode(&auto_file).unwrap();
+        assert_eq!(auto_got, rgb);
+
+        // 2. Explicit 3-way file containing all 3 stripe tags (0, 1, 4) in one container
+        let imi_enc = crate::ImiEncoderConfig::lossless()
+            .with_effort(7.5)
+            .with_threads(2);
+        let lowered = match imi_enc.lower() {
+            crate::config::Lowered::Lossless(c) => c,
+            _ => unreachable!(),
+        };
+        let (raw_head, imi_units) =
+            crate::v1::encode_v4_parts_for_hybrid(&rgb, w * 3, &info, &lowered).unwrap();
+        let mut hr = ByteReader::new(&raw_head);
+        let base_present = hr.varint().unwrap();
+        let head_tail = &raw_head[hr.pos..];
+        let mut tr = ByteReader::new(head_tail);
+        let _lanes = tr.u8().unwrap();
+        let hs = tr.var_usize().unwrap();
+        let gcols = tr.var_usize().unwrap();
+        assert_eq!(gcols, 0);
+        let rects: Vec<(usize, usize, usize, usize)> = (0..imi_units.len())
+            .map(|gy| (0, gy * hs, w, hs.min(h - gy * hs)))
+            .collect();
+        assert!(rects.len() >= 3, "need >= 3 stripes to test all 3 tags");
+        let (rans_hdr, rans_units) =
+            enc::encode_parts_rects(img, RansCtxConfig::l1_compact(), &rects, 2).unwrap();
+
+        let mut units = Vec::with_capacity(rects.len());
+        let mut imi_only = Vec::new();
+        for (i, &(x0, y0, gw, gh)) in rects.iter().enumerate() {
+            match i % 3 {
+                0 => {
+                    imi_only.push(imi_units[i].clone());
+                    let mut u = Vec::with_capacity(1 + imi_units[i].len());
+                    u.push(0u8);
+                    u.extend_from_slice(&imi_units[i]);
+                    units.push(u);
+                }
+                1 => {
+                    let mut u = rans_units[i].clone();
+                    u[0] = 1u8;
+                    units.push(u);
+                }
+                _ => {
+                    let (_, zu) = crate::quick::lz::select_group_candidate_for_hybrid(
+                        &rgb[y0 * (w * 3) + x0 * 3..],
+                        w * 3,
+                        gw,
+                        gh,
+                        Channels::Rgb,
+                        SampleType::U8,
+                        crate::quick::lz::ZstdFilter::AutoV3Fast,
+                        6,
+                        None,
+                    )
+                    .unwrap();
+                    units.push(zu);
+                }
+            }
+        }
+        let present = base_present | crate::v1::H_RANS_CTX_LAB | crate::v1::H_HYBRID_ZSTD_LAB;
+        let mut head = Vec::new();
+        put_varint(&mut head, present);
+        head.extend_from_slice(head_tail);
+        head.extend_from_slice(&rans_hdr);
+        let features = crate::v1::head_features(&info, &raw_head)
+            .union(crate::v1::stripes_features(&imi_only));
+        let forced_3way = crate::v4::emit::encode_numeric_v4_file(
+            &info,
+            &Metadata::default(),
+            &head,
+            &units,
+            features,
+            &[],
+            None,
+            &NoPulse,
+        )
+        .unwrap();
+
+        let report = for_each_token_permutation(CompileTimePolicy::Warn, |perm| {
+            let (_, got) = crate::decode(&forced_3way)
+                .unwrap_or_else(|e| panic!("3-way decode failed on {perm}: {e}"));
+            assert_eq!(got, rgb, "3-way pixel mismatch on {perm}");
+        });
+        assert!(report.permutations_run >= 1);
+
+        #[cfg(feature = "std")]
+        {
+            let mut out = vec![0xcc; rgb.len()];
+            crate::decode_into_threads(&forced_3way, &mut out, w * 3, 4).unwrap();
+            assert_eq!(out, rgb);
+
+            // Region decode spanning all 3 stripe types (IMI + rANS V2 + Zstd)!
+            let crop = crate::planes::Rect::new(13, 20, 120, 150);
+            let mut region = vec![0u8; 120 * 150 * 3];
+            let mut reader =
+                crate::region::RegionReader::open(crate::planes::SliceReader::new(&forced_3way))
+                    .unwrap();
+            reader.decode_region(crop, &mut region, 120 * 3).unwrap();
+            for (line, want) in region
+                .as_chunks::<{ 120 * 3 }>()
+                .0
+                .iter()
+                .zip(rgb.as_chunks::<{ 256 * 3 }>().0.iter().skip(20))
+            {
+                assert_eq!(&line[..], &want[13 * 3..(13 + 120) * 3]);
+            }
+        }
+
+        // Negative test: invalid group tag byte (2) must fail cleanly.
+        let mut bad_units = units.clone();
+        bad_units[1][0] = 2u8;
+        let bad_file = crate::v4::emit::encode_numeric_v4_file(
+            &info,
+            &Metadata::default(),
+            &head,
+            &bad_units,
+            features,
+            &[],
+            None,
+            &NoPulse,
+        )
+        .unwrap();
+        assert!(crate::decode(&bad_file).is_err());
     }
 }
