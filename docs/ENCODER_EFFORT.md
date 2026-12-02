@@ -50,6 +50,45 @@ is encoder policy, not stream syntax, and allows future finer work controls.
 | 9.5 | 6 | 3 | 7 | 15 | by coded size, up to the budget | 1-pass plain / 2-pass adaptive | 2-pass merged-block trellis + two-pass empirical pilot + open & closed-loop seam AQ + DC RDO (no `trellis_select`) |
 | 10 | 7 | 4 | 8 | 16 | by coded size, up to the budget | 2-pass RL/SH trellis + open & closed-loop seam AQ + 2D-MED DC RDO | adds per-candidate `trellis_select` (maximum compression) |
 
+### Tier-1 lossless V4 policy (`effort`, `DecodeSpeed`, and `LosslessTuning`)
+
+V4 lossless selection (`imij/src/v4/tier1.rs`) layers two additional reversible
+group coders — L1-tight 16-lane rANS V2 (`Feature::RansV2`) and bounded
+single-segment Zstd filter groups (`Feature::ZstdGroups` / `Feature::ZstdDict`) —
+on top of Baseline V4 numeric coding. When `ImiEncoderConfig::with_decode_speed`
+is unset (`None`), `effort` chooses the decode-speed tier:
+
+- `effort < 2.0` → `DecodeSpeed::Fastest`
+- `2.0 <= effort < 5.0` → `DecodeSpeed::Fast`
+- `5.0 <= effort < 8.5` → `DecodeSpeed::Balanced` (default `effort = 7.5`)
+- `effort >= 8.5` → `DecodeSpeed::Compact`
+
+An explicit `with_decode_speed(...)` fixes the tier directly while `effort`
+still selects the Zstd compression level within that tier:
+
+| Tier | rANS V2 (`U8` Gray/RGB/RGBA) | Zstd filter profile & levels (`U8`/`U16`/`F16`) | Shared Zstd dict |
+|---|---|---|---|
+| `Fastest` | off | `FastSimd`, L1 (`<0.5`) / L2 (`<1.5`) / L3 | off |
+| `Fast` | `log_m=8, nctx=8, k_low=3, 0‰` (`8 KiB/slot`) | `FastSimd`, L4 (`<3.0`) / L5 (`<4.0`) / L6 | off |
+| `Balanced` | `log_m=9, nctx=8, k_low=4, 8‰` (`16 KiB/slot`) | `Full`, L12 (`<6.0`) / L13 (`<7.0`) / L14 (`<8.0`) / L15 | on |
+| `Compact` | `log_m=9, nctx=16, k_low=4, 0‰` (`32 KiB/slot`) | `Full`, L16 (`<9.0`) / L17 (`<9.5`) / L18 (`<10.0`) / L19 | on |
+
+`LosslessTuning::allow_rans_v2` and `LosslessTuning::allow_zstd_groups` (both
+`true` by default; builder setters `with_allow_rans_v2` and
+`with_allow_zstd_groups`) independently enable or disable each Tier-1 coder.
+Eligibility guards keep Baseline V4 active unchanged whenever required:
+
+- `RansV2` applies only to exact (`max_error == [0; 4]`) `U8` Gray/RGB/RGBA
+  stills/keyframes with 16 lanes and no column groups (`column_groups == None`).
+- `ZstdGroups` applies to exact `U8`/`U16`/`F16` Gray/RGB/RGBA stills/keyframes;
+  coarse multi-stripe Zstd grouping runs only when both `stripe_rows` and
+  `column_groups` are `None` (height capped at `min(max_group_rows, 512)`).
+- Inter-frame deltas, near-lossless (`max_error != 0`), and `DecoderMemoryLimit`
+  budgets that exclude a Tier-1 candidate fall back automatically without error.
+- Final selection always compares complete encoded file bytes against the
+  untagged Baseline V4 file, so Tier-1 never increases file size over Baseline V4
+  at matching effort.
+
 ### Centralized lossy policy & `DecodeSpeed::Compact`
 
 Lossy effort thresholds are centralized in `imij/src/effort.rs` (`LossyEffortPlan`, derived once from `Effort::lossy_plan(AdaptiveMode)`). All lossy stages (`lossy/encode/`, `lossy/superblock/select/`, `lossy/trellis/`, `lossy/adaptive_rdo/`, and `lossy/bounded/`) consume this plan directly:

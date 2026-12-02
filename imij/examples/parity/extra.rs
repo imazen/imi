@@ -254,6 +254,7 @@ pub(super) fn generate(dir: &Path) {
         }
     }
     bilevel(&mut f);
+    tier1::append(&mut f);
     f.finish();
 }
 

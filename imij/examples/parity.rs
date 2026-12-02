@@ -21,6 +21,9 @@ mod small;
 #[cfg(feature = "lab")]
 #[path = "parity/superblocks.rs"]
 mod superblocks;
+#[cfg(feature = "encode")]
+#[path = "parity/tier1.rs"]
+mod tier1;
 
 #[cfg(feature = "encode")]
 const CHANNELS: [Channels; 4] = [
@@ -416,6 +419,8 @@ fn main() {
         "generate-quick" => quick::generate(dir),
         #[cfg(feature = "encode")]
         "generate-quick-bits" => quick::generate_bits(dir),
+        #[cfg(feature = "encode")]
+        "generate-tier1" => tier1::generate(dir),
         #[cfg(feature = "lab")]
         "generate-superblocks" => superblocks::generate(dir),
         #[cfg(feature = "lab")]
@@ -434,7 +439,7 @@ fn main() {
             false,
         ),
         _ => panic!(
-            "usage: parity generate[-extra|-superblocks|-small] DIR | parity check[-upgrade|-validate] DIR [THREADS]"
+            "usage: parity generate[-extra|-tier1|-superblocks|-small] DIR | parity check[-upgrade|-validate] DIR [THREADS]"
         ),
     }
 }

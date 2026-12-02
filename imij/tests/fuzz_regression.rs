@@ -287,3 +287,650 @@ fn tier_hashes_match_default() {
         }
     }
 }
+
+#[cfg(feature = "encode")]
+mod tier1_fuzz {
+    use super::*;
+    use imij::decode_resources::{DecodePolicy, DecodeSession};
+    use imij::{
+        Channels, DecoderMemoryLimit, Error, Feature, ImageInfo, ImageRef, ImiEncoderConfig,
+        Limits, Metadata, SampleType, decode, decode_with_limits, header,
+    };
+
+    fn read_varint(bytes: &[u8], pos: &mut usize) -> Option<u64> {
+        let mut out = 0u64;
+        let mut shift = 0u32;
+        loop {
+            let b = *bytes.get(*pos)?;
+            *pos += 1;
+            out |= u64::from(b & 0x7f) << shift;
+            if b & 0x80 == 0 {
+                return Some(out);
+            }
+            shift += 7;
+            if shift >= 64 {
+                return None;
+            }
+        }
+    }
+
+    fn push_varint(out: &mut Vec<u8>, mut v: u64) {
+        loop {
+            let mut b = (v & 0x7f) as u8;
+            v >>= 7;
+            if v != 0 {
+                b |= 0x80;
+            }
+            out.push(b);
+            if v == 0 {
+                break;
+            }
+        }
+    }
+
+    /// Locate the `DATA` chunk payload range `(chunk_start, payload_start, payload_end)`
+    /// inside an encoded V4 file.
+    fn find_data_chunk(file: &[u8]) -> (usize, usize, usize) {
+        // Walk from byte 0 scanning for the bounded `DATA` chunk marker after the V4 header.
+        let mut i = 10usize;
+        while i + 5 <= file.len() {
+            if &file[i..i + 4] == b"DATA" {
+                let mut p = i + 4;
+                if let Some(len_plus_1) = read_varint(file, &mut p)
+                    && len_plus_1 > 0
+                {
+                    let len = (len_plus_1 - 1) as usize;
+                    if p + len <= file.len() {
+                        return (i, p, p + len);
+                    }
+                }
+            }
+            i += 1;
+        }
+        panic!("V4 DATA chunk not found");
+    }
+
+    /// Rewrite the `DATA` chunk payload with a new byte vector (updating `length+1`)
+    /// and drop any trailing `uIDX` chunk so mutations reach model/group parsing directly.
+    fn replace_data_payload(file: &[u8], new_payload: &[u8]) -> Vec<u8> {
+        let (chunk_start, _, _) = find_data_chunk(file);
+        let mut out = Vec::with_capacity(chunk_start + 16 + new_payload.len());
+        out.extend_from_slice(&file[..chunk_start]);
+        out.extend_from_slice(b"DATA");
+        push_varint(&mut out, (new_payload.len() as u64) + 1);
+        out.extend_from_slice(new_payload);
+        out
+    }
+
+    /// Parse a V4 `DATA` payload into `(setup_bytes, objects)` where each object is
+    /// `(kind, body_including_optional_trailer)`.
+    fn split_v4_data(data_payload: &[u8]) -> (Vec<u8>, Vec<(u64, Vec<u8>)>) {
+        let mut p = 0usize;
+        let setup_len = read_varint(data_payload, &mut p).expect("setup len") as usize;
+        let setup = data_payload[p..p + setup_len].to_vec();
+        p += setup_len;
+        // Directory prefix: `0` = None, `1` = Tail, `2` = Front.
+        let dir_tag = read_varint(data_payload, &mut p).expect("dir placement");
+        match dir_tag {
+            0 | 1 => {}
+            2 => {
+                let cap = read_varint(data_payload, &mut p).expect("front dir len") as usize;
+                p += cap;
+            }
+            other => panic!("unexpected V4 directory prefix tag {other}"),
+        }
+        let mut objects = Vec::new();
+        while p < data_payload.len() {
+            let kind = read_varint(data_payload, &mut p).expect("object kind");
+            let len = read_varint(data_payload, &mut p).expect("object len") as usize;
+            let body = data_payload[p..p + len].to_vec();
+            p += len;
+            objects.push((kind, body));
+        }
+        (setup, objects)
+    }
+
+    /// Reassemble a V4 `DATA` payload with `DirectoryPlacement::None` (`0`) and
+    /// updated `TILE_END` byte extents so setup/group mutations reach the Tier-1 parsers directly.
+    fn assemble_v4_data(setup: &[u8], objects: &[(u64, Vec<u8>)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        push_varint(&mut out, setup.len() as u64);
+        out.extend_from_slice(setup);
+        push_varint(&mut out, 0); // DirectoryPlacement::None
+        let objs_base = out.len();
+        let mut tile_start = 0usize;
+        let mut tile_children = 0u64;
+        for (kind, body) in objects {
+            let cur_off = out.len() - objs_base;
+            if *kind == 65 {
+                tile_start = cur_off;
+                tile_children = 0;
+                push_varint(&mut out, *kind);
+                push_varint(&mut out, body.len() as u64);
+                out.extend_from_slice(body);
+            } else if *kind == 67 {
+                let mut p = 0usize;
+                let tile_id = read_varint(body, &mut p).unwrap();
+                let mut new_end = Vec::new();
+                push_varint(&mut new_end, tile_id);
+                push_varint(&mut new_end, (cur_off - tile_start) as u64);
+                push_varint(&mut new_end, tile_children);
+                push_varint(&mut out, *kind);
+                push_varint(&mut out, new_end.len() as u64);
+                out.extend_from_slice(&new_end);
+            } else {
+                tile_children += 1;
+                push_varint(&mut out, *kind);
+                push_varint(&mut out, body.len() as u64);
+                out.extend_from_slice(body);
+            }
+        }
+        out
+    }
+
+    /// Parse the 4 V4 setup prefix varints `[tile_cols, tile_rows, order, integrity]`
+    /// and return `(integrity_pos, integrity_val, head_start)`.
+    fn setup_head_start(setup: &[u8]) -> (usize, u64, usize) {
+        let mut p = 0usize;
+        let _tc = read_varint(setup, &mut p).unwrap();
+        let _tr = read_varint(setup, &mut p).unwrap();
+        let _ord = read_varint(setup, &mut p).unwrap();
+        let integrity_pos = p;
+        let integrity = read_varint(setup, &mut p).unwrap();
+        (integrity_pos, integrity, p)
+    }
+
+    fn photo_u8(w: usize, h: usize, nch: usize, alpha_bands: bool) -> Vec<u8> {
+        let mut s = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = || -> u32 {
+            s ^= s >> 12;
+            s ^= s << 25;
+            s ^= s >> 27;
+            (s.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 32) as u32
+        };
+        let mut field = vec![0i32; w * h];
+        for y in 0..h {
+            let fy = y as f32 / h as f32;
+            for x in 0..w {
+                let fx = x as f32 / w as f32;
+                let base = 128.0
+                    + 55.0 * (fx * 5.3 + fy * 3.7).sin()
+                    + 35.0 * (fx * 11.1 - fy * 8.9).cos();
+                let env = (0.5 + 0.5 * ((fx * 4.0).sin() * (fy * 3.0).cos())).powi(2);
+                let u1 = (next() & 255) as f32 / 256.0;
+                let u2 = (next() & 255) as f32 / 256.0;
+                let lap = (u1 * u1 - u2 * u2) * (1.5 + 36.0 * env);
+                field[y * w + x] = (base + lap).round().clamp(16.0, 240.0) as i32;
+            }
+        }
+        let mut px = Vec::with_capacity(w * h * nch);
+        for y in 0..h {
+            let fy = y as f32 / h as f32;
+            for x in 0..w {
+                let g = field[y * w + x];
+                if nch == 1 {
+                    px.push(g as u8);
+                } else {
+                    let fx = x as f32 / w as f32;
+                    let u1 = ((next() & 63) as i32) - ((next() & 63) as i32);
+                    let u2 = ((next() & 63) as i32) - ((next() & 63) as i32);
+                    let env = if (x / 64 + y / 64) % 2 == 0 { 1 } else { 8 };
+                    let r = (g + (28.0 * (fx * 3.1 + fy * 2.3).cos()) as i32 + (u1 * env) / 32)
+                        .clamp(0, 255) as u8;
+                    let b = (g - (24.0 * (fx * 2.7 - fy * 4.1).sin()) as i32 + (u2 * env) / 32)
+                        .clamp(0, 255) as u8;
+                    if nch == 3 {
+                        px.extend_from_slice(&[r, g as u8, b]);
+                    } else if alpha_bands && (x < 64 || x + 64 >= w) && (64..192).contains(&y) {
+                        px.extend_from_slice(&[0, 0, 0, 0]);
+                    } else {
+                        let a = if !alpha_bands || y < 32 {
+                            255
+                        } else {
+                            ((g + ((x * 3 + y * 5) & 31) as i32) & 255) as u8
+                        };
+                        px.extend_from_slice(&[r, g as u8, b, a]);
+                    }
+                }
+            }
+        }
+        px
+    }
+
+    fn ui_u8(w: usize, h: usize, nch: usize, opaque: bool) -> Vec<u8> {
+        let mut px = Vec::with_capacity(w * h * nch);
+        for y in 0..h {
+            for x in 0..w {
+                let panel = ((x / 32) + (y / 24)) % 4;
+                let border = x % 32 == 0 || y % 24 == 0;
+                let glyph = (x % 32 >= 6 && x % 32 <= 22)
+                    && (y % 24 >= 6 && y % 24 <= 16)
+                    && (((x ^ y) & 3) == 0);
+                let rgba = if border {
+                    [30, 34, 42, 255]
+                } else if glyph {
+                    [245, 245, 250, 255]
+                } else {
+                    match panel {
+                        0 => [24, 28, 36, 255],
+                        1 => [36, 44, 58, if opaque { 255 } else { 220 }],
+                        2 => [18, 92, 168, if opaque { 255 } else { 240 }],
+                        _ => [240, 242, 246, 255],
+                    }
+                };
+                match nch {
+                    1 => px.push(rgba[1]),
+                    3 => px.extend_from_slice(&rgba[..3]),
+                    _ => px.extend_from_slice(&rgba),
+                }
+            }
+        }
+        px
+    }
+
+    fn repeating_stripes_rgb8(w: usize, h: usize) -> Vec<u8> {
+        let tile_h = 16usize;
+        let mut tile = vec![0u8; w * tile_h * 3];
+        let mut s = 0x517c_c1b7_2722_0a95_u64;
+        for p in tile.as_chunks_mut::<3>().0 {
+            s ^= s >> 12;
+            s ^= s << 25;
+            s ^= s >> 27;
+            let v = s.wrapping_mul(0x2545_f491_4f6c_dd1d);
+            p[0] = (v >> 48) as u8;
+            p[1] = (v >> 40) as u8;
+            p[2] = (v >> 32) as u8;
+        }
+        let mut px = Vec::with_capacity(w * h * 3);
+        for y in 0..h {
+            let stripe = y / tile_h;
+            let ly = y % tile_h;
+            let shift = (stripe * 7) % w;
+            for x in 0..w {
+                let sx = (x + shift) % w;
+                let off = (ly * w + sx) * 3;
+                px.extend_from_slice(&tile[off..off + 3]);
+            }
+        }
+        px
+    }
+
+    fn replay_all_decode_fuzz_cores(data: &[u8]) {
+        header_impl::run(data);
+        decode_impl::run(data);
+        region_impl::run(data);
+        frames_impl::run(data);
+        checksum_impl::run(data);
+        differential_impl::run(data);
+    }
+
+    #[test]
+    fn tier1_lossless_roundtrip_and_differential_fuzz_routes() {
+        let meta = Metadata::default();
+        let def = ImiEncoderConfig::lossless();
+
+        // 1. RansV2 (RGB8, RGBA8 with alpha zero-runs, Gray8)
+        let p_rgb = photo_u8(512, 256, 3, false);
+        let p_rgb_info = ImageInfo::new(512, 256, Channels::Rgb, SampleType::U8);
+        let f_rans_rgb = def
+            .encode_samples(ImageRef::packed(&p_rgb, &p_rgb_info), &meta)
+            .unwrap();
+        assert!(
+            header(&f_rans_rgb)
+                .unwrap()
+                .features
+                .contains(Feature::RansV2)
+        );
+
+        let p_rgba = photo_u8(512, 256, 4, true);
+        let p_rgba_info = ImageInfo::new(512, 256, Channels::Rgba, SampleType::U8);
+        let f_rans_rgba = def
+            .encode_samples(ImageRef::packed(&p_rgba, &p_rgba_info), &meta)
+            .unwrap();
+        assert!(
+            header(&f_rans_rgba)
+                .unwrap()
+                .features
+                .contains(Feature::RansV2)
+        );
+
+        let p_gray = photo_u8(512, 512, 1, false);
+        let p_gray_info = ImageInfo::new(512, 512, Channels::Gray, SampleType::U8);
+        let f_rans_gray = def
+            .encode_samples(ImageRef::packed(&p_gray, &p_gray_info), &meta)
+            .unwrap();
+        assert!(
+            header(&f_rans_gray)
+                .unwrap()
+                .features
+                .contains(Feature::RansV2)
+        );
+
+        // 2. ZstdGroups (RGBA8 opaque + alpha, Gray8, U16, F16)
+        let u_rgba = ui_u8(193, 129, 4, false);
+        let u_rgba_info = ImageInfo::new(193, 129, Channels::Rgba, SampleType::U8);
+        let f_zstd_rgba = def
+            .encode_samples(ImageRef::packed(&u_rgba, &u_rgba_info), &meta)
+            .unwrap();
+        assert!(
+            header(&f_zstd_rgba)
+                .unwrap()
+                .features
+                .contains(Feature::ZstdGroups)
+        );
+
+        let u_op = ui_u8(193, 129, 4, true);
+        let f_zstd_op = def
+            .encode_samples(ImageRef::packed(&u_op, &u_rgba_info), &meta)
+            .unwrap();
+        assert!(
+            header(&f_zstd_op)
+                .unwrap()
+                .features
+                .contains(Feature::ZstdGroups)
+        );
+
+        let u16_info = ImageInfo::new(129, 97, Channels::Rgb, SampleType::U16);
+        let mut u16_px = Vec::with_capacity(129 * 97 * 6);
+        for y in 0..97u16 {
+            for x in 0..129u16 {
+                let base = ((x / 16 + y / 16) & 7) * 6000 + (x & 15) * 17;
+                for c in 0..3u16 {
+                    u16_px.extend_from_slice(&base.wrapping_add(c * 131).to_le_bytes());
+                }
+            }
+        }
+        let f_zstd_u16 = def
+            .encode_samples(ImageRef::packed(&u16_px, &u16_info), &meta)
+            .unwrap();
+        assert!(
+            header(&f_zstd_u16)
+                .unwrap()
+                .features
+                .contains(Feature::ZstdGroups)
+        );
+
+        // 3. SharedZstdContext (`Feature::ZstdDict`)
+        let dict_info = ImageInfo::new(256, 256, Channels::Rgb, SampleType::U8);
+        let dict_px = repeating_stripes_rgb8(256, 256);
+        let f_dict = ImiEncoderConfig::lossless()
+            .tune_lossless(|t| t.stripe_rows = Some(16))
+            .encode_samples(ImageRef::packed(&dict_px, &dict_info), &meta)
+            .unwrap();
+        assert!(
+            header(&f_dict)
+                .unwrap()
+                .features
+                .contains(Feature::ZstdDict)
+        );
+
+        // 4. 512x512 Rgba/F16 (byte-cap split regression)
+        let f16_info = ImageInfo::new(512, 512, Channels::Rgba, SampleType::F16);
+        let mut f16_px = Vec::with_capacity(512 * 512 * 8);
+        for y in 0..512usize {
+            for x in 0..512usize {
+                let v = (0x3800u16).wrapping_add((((x / 8) ^ (y / 8)) as u16) << 4);
+                for c in 0..4u16 {
+                    f16_px.extend_from_slice(&v.wrapping_add(c).to_le_bytes());
+                }
+            }
+        }
+        let f_f16_512 = def
+            .encode_samples(ImageRef::packed(&f16_px, &f16_info), &meta)
+            .unwrap();
+        assert_eq!(decode(&f_f16_512).unwrap().1, f16_px);
+
+        // 5. Multi-coder hybrid (RansV2 + ZstdGroups with 1-byte group tags)
+        let hyb_info = ImageInfo::new(512, 256, Channels::Rgb, SampleType::U8);
+        let mut hyb_px = photo_u8(512, 128, 3, false);
+        hyb_px.extend_from_slice(&ui_u8(512, 128, 3, true));
+        let f_hyb = ImiEncoderConfig::lossless()
+            .tune_lossless(|t| t.stripe_rows = Some(64))
+            .encode_samples(ImageRef::packed(&hyb_px, &hyb_info), &meta)
+            .unwrap();
+        let hfeats = header(&f_hyb).unwrap().features;
+        assert!(hfeats.contains(Feature::RansV2) && hfeats.contains(Feature::ZstdGroups));
+
+        for (label, file, expected) in [
+            ("rans_rgb", &f_rans_rgb, &p_rgb),
+            ("rans_rgba", &f_rans_rgba, &p_rgba),
+            ("rans_gray", &f_rans_gray, &p_gray),
+            ("zstd_rgba", &f_zstd_rgba, &u_rgba),
+            ("zstd_opaque", &f_zstd_op, &u_op),
+            ("zstd_u16", &f_zstd_u16, &u16_px),
+            ("zstd_dict", &f_dict, &dict_px),
+            ("hybrid", &f_hyb, &hyb_px),
+        ] {
+            assert_eq!(decode(file).unwrap().1, *expected, "{label}");
+            replay_all_decode_fuzz_cores(file);
+        }
+        // 512x512 Rgba/F16 is 2 MiB raw (> fuzz common MAX_BYTES), still exercise cores without panic.
+        replay_all_decode_fuzz_cores(&f_f16_512);
+    }
+
+    #[test]
+    fn tier1_malformed_headers_and_reserved_tags_fail_closed_under_tight_limits() {
+        let meta = Metadata::default();
+
+        // Build real RansV2, ZstdDict, and multi-coder hybrid streams to mutate surgically.
+        let p_info = ImageInfo::new(512, 256, Channels::Rgb, SampleType::U8);
+        let p_px = photo_u8(512, 256, 3, false);
+        let f_rans = ImiEncoderConfig::lossless()
+            .tune_lossless(|t| t.allow_zstd_groups = false)
+            .encode_samples(ImageRef::packed(&p_px, &p_info), &meta)
+            .unwrap();
+        assert!(header(&f_rans).unwrap().features.contains(Feature::RansV2));
+
+        let d_info = ImageInfo::new(256, 256, Channels::Rgb, SampleType::U8);
+        let d_px = repeating_stripes_rgb8(256, 256);
+        let f_dict = ImiEncoderConfig::lossless()
+            .tune_lossless(|t| {
+                t.allow_rans_v2 = false;
+                t.stripe_rows = Some(16);
+            })
+            .encode_samples(ImageRef::packed(&d_px, &d_info), &meta)
+            .unwrap();
+        assert!(
+            header(&f_dict)
+                .unwrap()
+                .features
+                .contains(Feature::ZstdDict)
+        );
+
+        let h_info = ImageInfo::new(512, 256, Channels::Rgb, SampleType::U8);
+        let mut h_px = photo_u8(512, 128, 3, false);
+        h_px.extend_from_slice(&ui_u8(512, 128, 3, true));
+        let f_hyb = ImiEncoderConfig::lossless()
+            .tune_lossless(|t| t.stripe_rows = Some(64))
+            .encode_samples(ImageRef::packed(&h_px, &h_info), &meta)
+            .unwrap();
+        let hf = header(&f_hyb).unwrap().features;
+        assert!(hf.contains(Feature::RansV2) && hf.contains(Feature::ZstdGroups));
+
+        // A. Malformed & truncated RansV2Header (reserved log_m=2/3, nctx=3, k_low=3).
+        {
+            let (_, ps, pe) = find_data_chunk(&f_rans);
+            let (setup, objects) = split_v4_data(&f_rans[ps..pe]);
+            let (_, _, mut q) = setup_head_start(&setup);
+            let present = read_varint(&setup, &mut q).unwrap();
+            assert_eq!(
+                present,
+                (1 << 3) | (1 << 7),
+                "expected compact RansV2 present mask 0x88, got 0x{present:x}"
+            );
+            q += 1; // lanes u8
+            let _hs = read_varint(&setup, &mut q).unwrap();
+            let _gc = read_varint(&setup, &mut q).unwrap();
+            let rans_len_pos = q;
+            let rans_len = read_varint(&setup, &mut q).unwrap() as usize;
+            let rans_flags_pos = q;
+            assert!(rans_len > 4 && rans_flags_pos + rans_len <= setup.len());
+
+            // Reserved flag bit combinations in byte 0 of RansV2Header must fail closed.
+            for bad_vf in [
+                (setup[rans_flags_pos] & !0x03) | 0x02, // reserved log_m = 2 (future log_m=10)
+                (setup[rans_flags_pos] & !0x03) | 0x03, // reserved log_m = 3
+                (setup[rans_flags_pos] & !0x0c) | 0x0c, // reserved nctx = 3 (future nctx=32)
+                (setup[rans_flags_pos] & !0x30) | 0x30, // reserved k_low = 3 (future 16-bit)
+            ] {
+                let mut bad_setup = setup.clone();
+                bad_setup[rans_flags_pos] = bad_vf;
+                let mutated =
+                    replace_data_payload(&f_rans, &assemble_v4_data(&bad_setup, &objects));
+                assert!(
+                    matches!(decode(&mutated), Err(Error::Corrupt(_))),
+                    "expected Corrupt for RansV2Header flags=0x{bad_vf:02x}"
+                );
+                replay_all_decode_fuzz_cores(&mutated);
+            }
+
+            // Truncated RansV2Header inside V4 setup must fail closed without panic.
+            for trunc in [0usize, 1, 2, 16, rans_len / 2, rans_len - 1] {
+                let mut bad_setup = setup[..rans_len_pos].to_vec();
+                push_varint(&mut bad_setup, trunc as u64);
+                bad_setup.extend_from_slice(&setup[rans_flags_pos..rans_flags_pos + trunc]);
+                let mutated =
+                    replace_data_payload(&f_rans, &assemble_v4_data(&bad_setup, &objects));
+                assert!(
+                    decode(&mutated).is_err(),
+                    "truncated RansV2Header len={trunc}"
+                );
+                replay_all_decode_fuzz_cores(&mutated);
+            }
+        }
+
+        // B. Malformed & truncated SharedZstdContext (`flags` reserved 0x00, 0x02, 0x03, 0xff).
+        {
+            let (_, ps, pe) = find_data_chunk(&f_dict);
+            let (setup, objects) = split_v4_data(&f_dict[ps..pe]);
+            let (_, _, mut q) = setup_head_start(&setup);
+            let present = read_varint(&setup, &mut q).unwrap();
+            assert_eq!(
+                present,
+                (1 << 3) | (1 << 5) | (1 << 6),
+                "expected compact ZstdDict present mask 0x68, got 0x{present:x}"
+            );
+            q += 1; // lanes u8
+            let _hs = read_varint(&setup, &mut q).unwrap();
+            let _gc = read_varint(&setup, &mut q).unwrap();
+            let shared_len_pos = q;
+            let shared_len = read_varint(&setup, &mut q).unwrap() as usize;
+            let shared_flags_pos = q;
+            assert!(shared_len > 16 && shared_flags_pos + shared_len <= setup.len());
+
+            for bad_flag in [0x00u8, 0x02, 0x03, 0x80, 0xff] {
+                let mut bad_setup = setup.clone();
+                bad_setup[shared_flags_pos] = bad_flag;
+                let mutated =
+                    replace_data_payload(&f_dict, &assemble_v4_data(&bad_setup, &objects));
+                assert!(
+                    matches!(decode(&mutated), Err(Error::Corrupt(_))),
+                    "expected Corrupt for SharedZstdContext flags=0x{bad_flag:02x}"
+                );
+                replay_all_decode_fuzz_cores(&mutated);
+            }
+
+            for trunc in [0usize, 1, 2, 8, shared_len / 2] {
+                let mut bad_setup = setup[..shared_len_pos].to_vec();
+                push_varint(&mut bad_setup, trunc as u64);
+                bad_setup.extend_from_slice(&setup[shared_flags_pos..shared_flags_pos + trunc]);
+                let mutated =
+                    replace_data_payload(&f_dict, &assemble_v4_data(&bad_setup, &objects));
+                assert!(
+                    decode(&mutated).is_err(),
+                    "truncated SharedZstdContext len={trunc}"
+                );
+                replay_all_decode_fuzz_cores(&mutated);
+            }
+        }
+
+        // C. Reserved multi-coder group tags 3..=255 in hybrid UNIT_STRIPE objects must fail closed.
+        {
+            let (_, ps, pe) = find_data_chunk(&f_hyb);
+            let (mut setup, mut objects) = split_v4_data(&f_hyb[ps..pe]);
+            // Strip per-object XXH3-128 trailers (`integrity = 0`) so tag mutation reaches
+            // `decode_rectangle_inner`'s group-tag match rather than failing on digest mismatch.
+            let (integrity_pos, integrity, _) = setup_head_start(&setup);
+            if integrity != 0 {
+                setup[integrity_pos] = 0;
+                for (_, body) in &mut objects {
+                    let new_len = body.len().saturating_sub(16);
+                    body.truncate(new_len);
+                }
+            }
+            // Confirm the unmutated `integrity = 0` reassembly still decodes cleanly!
+            let clean_hyb = replace_data_payload(&f_hyb, &assemble_v4_data(&setup, &objects));
+            assert_eq!(decode(&clean_hyb).unwrap().1, h_px);
+
+            let unit_idx = objects
+                .iter()
+                .position(|(k, _)| *k == 59)
+                .expect("UNIT_STRIPE");
+            let ubody = &objects[unit_idx].1;
+            let mut q = 0usize;
+            let _unit_id = read_varint(ubody, &mut q).unwrap();
+            assert!(
+                q < ubody.len(),
+                "expected 1-byte group tag in multi-coder hybrid unit"
+            );
+            assert!(ubody[q] <= 2, "valid tag should be 0/1/2, got {}", ubody[q]);
+
+            for reserved_tag in [3u8, 4, 15, 127, 255] {
+                let mut bad_objs = objects.clone();
+                bad_objs[unit_idx].1[q] = reserved_tag;
+                let mutated = replace_data_payload(&f_hyb, &assemble_v4_data(&setup, &bad_objs));
+                assert!(
+                    matches!(
+                        decode(&mutated),
+                        Err(Error::Corrupt("V4 lossless group tag"))
+                    ),
+                    "expected Corrupt(\"V4 lossless group tag\") for reserved tag {reserved_tag}"
+                );
+                replay_all_decode_fuzz_cores(&mutated);
+            }
+        }
+
+        // D. Truncated files at outer & inner boundaries + tight DecoderMemoryLimit / DecodePolicy.
+        for file in [&f_rans, &f_dict, &f_hyb] {
+            for frac in [
+                0usize,
+                10,
+                32,
+                file.len() / 4,
+                file.len() / 2,
+                file.len() - 1,
+            ] {
+                let cut = &file[..frac.min(file.len())];
+                assert!(decode(cut).is_err());
+                replay_all_decode_fuzz_cores(cut);
+            }
+            // Tight output and working-memory limits must refuse before allocating full decode tables/scratch.
+            let mut tight_limits = Limits::DEFAULT;
+            tight_limits.max_bytes = 8 * 1024;
+            assert!(
+                matches!(
+                    decode_with_limits(file, &tight_limits),
+                    Err(Error::TooLarge)
+                ),
+                "expected TooLarge under 8 KiB max_bytes"
+            );
+            let mut tight_session =
+                DecodeSession::new(DecodePolicy::default().with_max_working_bytes(8 * 1024));
+            assert!(
+                matches!(tight_session.decode(file), Err(Error::TooLarge)),
+                "expected TooLarge under 8 KiB max_working_bytes"
+            );
+        }
+
+        // Encoder rejects an impossible DecoderMemoryLimit cleanly and honors a tight feasible budget.
+        let impossible = ImiEncoderConfig::lossless()
+            .with_decoder_memory_limit(DecoderMemoryLimit::new(64 * 1024).with_threads(1))
+            .encode_samples(ImageRef::packed(&p_px, &p_info), &meta);
+        assert!(matches!(impossible, Err(Error::InvalidInput(_))));
+        let bounded = ImiEncoderConfig::lossless()
+            .with_decoder_memory_limit(DecoderMemoryLimit::new(512 * 1024).with_threads(1))
+            .encode_samples(ImageRef::packed(&p_px, &p_info), &meta)
+            .unwrap();
+        assert_eq!(decode(&bounded).unwrap().1, p_px);
+    }
+}

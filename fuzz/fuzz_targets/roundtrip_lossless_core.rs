@@ -10,7 +10,10 @@
 include!("common_core.rs");
 
 use imij::decode_resources::DecodeSession;
-use imij::{Channels, ImageInfo, Metadata, ImageRef, SampleType, StreamDecoder, decode_with_limits, previews};
+use imij::{
+    Channels, DecodeSpeed, ImageInfo, ImageRef, Metadata, SampleType, StreamDecoder,
+    decode_with_limits, previews,
+};
 
 const SAMPLES: [SampleType; 11] = [
     SampleType::U8,
@@ -57,21 +60,71 @@ impl<'a> Case<'a> {
 fn pixels(w: u32, h: u32, bpp: usize, data: &[u8], seed: u8) -> Vec<u8> {
     let n = w as usize * h as usize * bpp;
     let mut v: Vec<u8> = Vec::with_capacity(n);
-    for i in 0..n {
-        let d = if data.is_empty() {
-            seed
-        } else {
-            data[i % data.len()]
-        };
-        // Mostly pseudo-random bytes with some copied neighbours, so the
-        // encoder sees both full alphabets and runs.
-        let b = if i >= 2 * bpp && i % 3 == 0 {
-            v[i - 2 * bpp].wrapping_add(1)
-        } else {
-            d.wrapping_mul(31)
-                .wrapping_add((i as u8).wrapping_add(seed))
-        };
-        v.push(b);
+    // Rotate between pseudo-random neighbor-copied bytes, UI-like panels (hits
+    // ZstdFilter / palette / rowmix), and repeating stripes (hits SharedZstdContext).
+    match seed & 3 {
+        1 => {
+            for y in 0..h as usize {
+                for x in 0..w as usize {
+                    let panel = ((x / 8) ^ (y / 6)) as u8;
+                    let base = data
+                        .get((panel as usize) % data.len().max(1))
+                        .copied()
+                        .unwrap_or(seed);
+                    for c in 0..bpp {
+                        let byte = if x % 8 == 0 || y % 6 == 0 {
+                            base ^ 0x55
+                        } else {
+                            base.wrapping_add((c as u8).wrapping_mul(29))
+                        };
+                        v.push(byte);
+                    }
+                }
+            }
+        }
+        2 => {
+            let tile_h = (h as usize).clamp(1, 8);
+            let rb = w as usize * bpp;
+            for y in 0..h as usize {
+                if y < tile_h {
+                    for i in 0..rb {
+                        let d = data
+                            .get((y * rb + i) % data.len().max(1))
+                            .copied()
+                            .unwrap_or(seed);
+                        v.push(
+                            d.wrapping_mul(31)
+                                .wrapping_add((i as u8).wrapping_add(seed)),
+                        );
+                    }
+                } else {
+                    let src_y = y % tile_h;
+                    let start = src_y * rb;
+                    for i in 0..rb {
+                        let b = v[start + i];
+                        v.push(b);
+                    }
+                }
+            }
+        }
+        _ => {
+            for i in 0..n {
+                let d = if data.is_empty() {
+                    seed
+                } else {
+                    data[i % data.len()]
+                };
+                // Mostly pseudo-random bytes with some copied neighbours, so the
+                // encoder sees both full alphabets and runs.
+                let b = if i >= 2 * bpp && i % 3 == 0 {
+                    v[i - 2 * bpp].wrapping_add(1)
+                } else {
+                    d.wrapping_mul(31)
+                        .wrapping_add((i as u8).wrapping_add(seed))
+                };
+                v.push(b);
+            }
+        }
     }
     v
 }
@@ -193,18 +246,35 @@ pub fn run(input: &[u8]) {
     let cfg = {
         let mut cfg = imij::ImiEncoderConfig::default();
         cfg = cfg.with_effort(EFFORTS[((case.flags >> 5) & 3) as usize]);
-        cfg = cfg.tune_lossless(|t| { t.palette = case.flags & (1 << 7) != 0; });
+        cfg = match (case.seed >> 2) % 5 {
+            1 => cfg.with_decode_speed(DecodeSpeed::Fastest),
+            2 => cfg.with_decode_speed(DecodeSpeed::Fast),
+            3 => cfg.with_decode_speed(DecodeSpeed::Balanced),
+            4 => cfg.with_decode_speed(DecodeSpeed::Compact),
+            _ => cfg,
+        };
+        cfg = cfg.tune_lossless(|t| {
+            t.palette = case.flags & (1 << 7) != 0;
+            // Keep default Tier-1 enabled on 75% of fuzz cases; toggle individually on 25%.
+            let tier1_mode = (case.seed >> 5) & 3;
+            t.allow_rans_v2 = tier1_mode != 1;
+            t.allow_zstd_groups = tier1_mode != 2;
+        });
         cfg = cfg.with_checksum(case.flags & (1 << 8) != 0);
-        cfg = cfg.tune_lossless(|t| { t.lanes = if case.flags & (1 << 9) != 0 {
-            Some(1)
-        } else {
-            None
-        }; });
-        cfg = cfg.tune_lossless(|t| { t.stripe_rows = if case.flags & (1 << 10) != 0 {
-            Some(1 + ((case.flags >> 11) as u32) % 16)
-        } else {
-            None
-        }; });
+        cfg = cfg.tune_lossless(|t| {
+            t.lanes = if case.flags & (1 << 9) != 0 {
+                Some(1)
+            } else {
+                None
+            };
+        });
+        cfg = cfg.tune_lossless(|t| {
+            t.stripe_rows = if case.flags & (1 << 10) != 0 {
+                Some(1 + ((case.flags >> 11) as u32) % 16)
+            } else {
+                None
+            };
+        });
         cfg = cfg.with_column_groups(if case.flags & (1 << 3) != 0 {
             Some(0)
         } else if case.flags & (1 << 4) != 0 {
@@ -220,7 +290,8 @@ pub fn run(input: &[u8]) {
         cfg
     };
 
-    let encoded = cfg.encode_samples(imij::ImageRef::new(&px, rb, &info), &Metadata::default())
+    let encoded = cfg
+        .encode_samples(imij::ImageRef::new(&px, rb, &info), &Metadata::default())
         .expect("lossless encode of a generated small image");
     let limits = decode_limits();
     let (dinfo, dpx) =
@@ -254,8 +325,13 @@ pub fn run(input: &[u8]) {
             stride: p2.row_bytes(),
             info: &p2,
         };
-        let with_previews = cfg.encode_samples_with_previews(imij::ImageRef::new(&px, rb, &info), &Metadata::default(), core::slice::from_ref(&preview))
-        .expect("encode with a preview layer");
+        let with_previews = cfg
+            .encode_samples_with_previews(
+                imij::ImageRef::new(&px, rb, &info),
+                &Metadata::default(),
+                core::slice::from_ref(&preview),
+            )
+            .expect("encode with a preview layer");
         let (_, main_px) =
             decode_with_limits(&with_previews, &limits).expect("decode with a preview layer");
         assert_eq!(main_px, px, "previewed file changed the main image");

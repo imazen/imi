@@ -1,5 +1,29 @@
 # Production V4 implementation
 
+## Tier-1 lossless V4 integration — 2026-12-02
+
+Tier-1 lossless V4 adds two reversible numeric group coders alongside Baseline V4
+numeric coding under official wire feature bits and bounded pre-parse admission:
+
+- **Wire feature registry (`SPEC.md`, `imij/src/registry.rs`, `tools/imij-oracle/src/registry.rs`):**
+  - `FEATURE_RANS_V2 = 33` (`"rans_v2"`) — L1-cache-tight 16-lane rANS V2 (`H_RANS_V2 = 1 << 7`).
+  - `FEATURE_ZSTD_GROUPS = 34` (`"zstd_groups"`) — bounded single-segment Zstd filter groups (`H_ZSTD_GROUPS = 1 << 5`).
+  - `FEATURE_ZSTD_DICT = 35` (`"zstd_dict"`) — optional shared Zstd dictionary context (`H_ZSTD_DICT = 1 << 6`).
+  - `FEATURE_COUNT = 36`; unknown feature bits (`>= 36`) and unknown numeric setup-head bits fail closed.
+- **Unified group-tag framing (`imij/src/v4/numeric.rs`, `imij/src/v4/tier1.rs`):**
+  - Single-coder streams (Baseline-only, pure compact rANS V2, or pure compact Zstd) omit per-group tags (**0-byte tag**).
+  - Multi-coder hybrid streams prefix each group payload with a **1-byte tag**: `0 = Baseline V4`, `1 = RansV2`, `2 = ZstdFilter`, and **`3..=255` reserved** (rejected fail-closed for future lossless extensions).
+- **Wire headroom (fail-closed reserved encodings):**
+  - `SharedZstdContext` (`H_ZSTD_DICT`) begins with a 1-byte `flags` prefix: bit `0x01` = formatted Zstd dictionary bytes (eagerly validated on parse via `zenzstd`), bit `0x02` reserved for a future global palette; unknown flags or trailing bytes are rejected.
+  - `RansV2Header` (`H_RANS_V2`) packs `log_m` (`0 => 8`, `1 => 9`; `2..=3` reserved for future `log_m = 10`), `nctx` (`0 => 4`, `1 => 8`, `2 => 16`; `3` reserved for future `nctx = 32`), `k_low` (`0 => 3`, `1 => 4`, `2 => 5`; `3` reserved for future 16-bit `U16`/`F16` samples), and `buckets` (`1..=4`). Reserved codes fail closed during both `working_bytes` admission and full parse.
+- **Bounded single-segment Zstd filters (`imij/src/v4/zstd_filter/`):**
+  - 12 dense wire filter kinds `0..=11`: `0` RawPlanes, `1` PalettePacked (`0/1/2/4/8` bpp), `2` PaletteRowMix, `3` SgSubPlanes, `4` SgRowMixPlanes, `5` PackedRowMix, `6` SgRowMix6Planes, `7` PackedRowMix6, `8` Block2D, `9` Gray8 (`0` Raw, `1` RowMix), `10` Rgba8 (`0` OpaqueRgb, `1` Palette, `2` FourPlaneRowMix, `3` PackedRowMix), and `11` Wide16Split (`U16`/`F16` byte-plane split).
+  - Every group is bounded by both `FILTER_LIMIT = 524,288` pixels and `MAX_ZSTD_GROUP_RAW_BYTES = 2,093,056` bytes (`2 MiB - 4 KiB`) inside a single-segment RFC 8878 Zstd frame (decoded unconditionally via pure-Rust `zenzstd` with `features = ["simd"]`). Coarse Zstd grouping caps height at `min(max_group_rows, 512)` to preserve streaming memory bounds on tall skinny images.
+- **Admission, cancellation, SIMD parity & WASM128 footprint:**
+  - Pre-parse RAM admission accounts for `RansV2Header::working_bytes`, `MAX_SHARED_BLOB_BYTES`, `rans_v2::execution_cost`, and `zstd_filter::execution_cost`; encoders honor `DecoderMemoryLimit` and `how-far` cancellation (`<= 20 ms`).
+  - All hot decode kernels (`rans_v2` 4-ch RGBA8/RGB8/Gray8 and `zstd_filter` rowmix/expand) run under `#![forbid(unsafe_code)]` and `#![no_std] + alloc` across AVX-512 (`X64V4xToken` / `X64V4Token`), AVX2 (`X64V3Token`), ARM64 NEON (`NeonToken`), and WASM128 (`Wasm128Token`).
+  - Row progress callbacks use `&mut dyn FnMut() -> Result<(), Error>` so `wasm32-wasip1 +simd128` decode-only `parity.wasm` (`--no-default-features --features std,extended`, stripped) stays at `2,778,105 B` (`+201.6 KiB` over the `2,571,632 B` pre-Tier-1 baseline).
+
 ## Main integration — 2026-11-20
 
 The integrated code is `16f31026`. Resumed archive listings apply the same

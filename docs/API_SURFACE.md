@@ -98,6 +98,20 @@ The `extended` feature enables decoding of signed samples, 32-bit and
 F16 are baseline. A public F32 sample declaration implies the existing
 wire capability `samples_32`, even with narrower coded channel maps.
 
+Tier-1 lossless V4 coding (`Feature::RansV2`, `Feature::ZstdGroups`,
+`Feature::ZstdDict`) is unconditional in all decoder builds (including
+`no_std + alloc` and `--no-default-features --features std,extended`), backed by
+pure-Rust `zenzstd` (`features = ["simd"]`) and safe 4-ISA SIMD. On the encoder
+side (gated by `encode`), `LosslessTuning` exposes `allow_rans_v2` and
+`allow_zstd_groups` (both `true` by default) along with builder setters
+`LosslessTuning::with_allow_rans_v2` and `LosslessTuning::with_allow_zstd_groups`
+(see [encoder effort](ENCODER_EFFORT.md#tier-1-lossless-v4-policy-effort-decodespeed-and-losslesstuning)).
+Row-progress callbacks in `v4::rans_v2` and `v4::zstd_filter` use dynamic
+dispatch (`&mut dyn FnMut() -> Result<(), Error>`) to avoid generic decoder
+duplication across admission wrappers, keeping the stripped `wasm32-wasip1
++simd128` decode-only `parity.wasm` (`--no-default-features --features std,extended`)
+at `2,778,105 B` (`+201.6 KiB` over the `2,571,632 B` pre-Tier-1 baseline).
+
 Decoding legal file modes, metadata parsing, checksums, inverse transforms,
 region/plane reads and image upgrades do not require `encode`. Strict validation
 and I/O adapters keep their existing `std` requirement. Shared container writers
