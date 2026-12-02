@@ -12,4 +12,4 @@ publish = false
 [dev-dependencies]
 # Only the conformance test uses the reference writer; the oracle decoder
 # and command-line tool retain an empty normal dependency graph.
-imij = { path = "../../imij", version = "0.0.1" }
+imij = { path = "../../imij", version = "0.0.1", features = ["v3"] }
