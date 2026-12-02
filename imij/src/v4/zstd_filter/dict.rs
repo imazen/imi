@@ -21,6 +21,10 @@ impl SharedZstdContext {
         {
             return Err(BAD_SHARED);
         }
+        // Validate the formatted Zstd dictionary eagerly so corrupt headers
+        // fail at open() instead of mid-decode.
+        let mut validator = zenzstd::decoding::FrameDecoder::new();
+        validator.add_dict_bytes(bytes).map_err(|_| BAD_SHARED)?;
         let mut owned = Vec::new();
         owned
             .try_reserve_exact(bytes.len())
@@ -81,38 +85,66 @@ impl GroupCompressor {
         } else {
             encoding::compress(data, &mut self.frame, self.level);
         }
-
-        // The streaming encoder emits a window descriptor and omits content
-        // size. This slice contains a whole frame, so its content size bounds
-        // every back-reference to frame data. Preserve the dictionary ID and
-        // block bytes while writing the bounded single-segment header.
-        let mut reader = ByteReader::new(&self.frame);
-        if reader.u32()? != 0xfd2fb528 {
-            return Err(BAD_FRAME);
-        }
-        let flags = reader.u8()?;
-        if flags & !3 != 0 {
-            return Err(BAD_FRAME);
-        }
-        reader.u8()?; // Window descriptor.
-        let dict_id = reader.bytes(dictionary_id_bytes(flags))?;
-        let blocks = reader.bytes(reader.remaining())?;
-        let size = data.len() as u32;
-        let (fcs_flag, fcs, fcs_len) = if size < 256 {
-            (0, size, 1)
-        } else if size < 65_792 {
-            (1, size - 256, 2)
-        } else {
-            (2, size, 4)
-        };
-        let mut header = [0; 13];
-        header[..4].copy_from_slice(&0xfd2fb528u32.to_le_bytes());
-        header[4] = flags | 0x20 | (fcs_flag << 6);
-        let fcs_offset = 5 + dict_id.len();
-        header[5..fcs_offset].copy_from_slice(dict_id);
-        header[fcs_offset..fcs_offset + fcs_len].copy_from_slice(&fcs.to_le_bytes()[..fcs_len]);
-        Ok((header, fcs_offset + fcs_len, blocks))
+        rewrite_single_segment(&self.frame, data.len())
     }
+}
+
+/// Rewrite any valid RFC 8878 Zstd frame emitted by `zenzstd` into a canonical
+/// single-segment, checksum-free frame with exact `Frame_Content_Size = raw_len`.
+/// Safely handles optional `Content_Checksum_flag` (4-byte trailer) if another
+/// crate in the build graph unifies `zenzstd/hash`.
+pub(super) fn rewrite_single_segment(
+    raw_frame: &[u8],
+    raw_len: usize,
+) -> Result<([u8; 13], usize, &[u8]), Error> {
+    if raw_len == 0 || raw_len > MAX_ZSTD_GROUP_RAW_BYTES {
+        return Err(Error::TooLarge);
+    }
+    let mut reader = ByteReader::new(raw_frame);
+    if reader.u32()? != 0xfd2fb528 {
+        return Err(BAD_FRAME);
+    }
+    let flags = reader.u8()?;
+    if (flags & 0x08) != 0 {
+        return Err(BAD_FRAME);
+    }
+    let single = (flags & 0x20) != 0;
+    if !single {
+        reader.u8()?; // Window descriptor.
+    }
+    let dict_id = reader.bytes(dictionary_id_bytes(flags))?;
+    let orig_fcs_len = match flags >> 6 {
+        0 => usize::from(single),
+        1 => 2,
+        2 => 4,
+        _ => 8,
+    };
+    if orig_fcs_len != 0 {
+        reader.bytes(orig_fcs_len)?;
+    }
+    let has_checksum = (flags & 0x04) != 0;
+    let rest = reader.bytes(reader.remaining())?;
+    let blocks = if has_checksum {
+        rest.get(..rest.len().checked_sub(4).ok_or(BAD_FRAME)?)
+            .ok_or(BAD_FRAME)?
+    } else {
+        rest
+    };
+    let size = raw_len as u32;
+    let (fcs_flag, fcs, fcs_len) = if size < 256 {
+        (0, size, 1)
+    } else if size < 65_792 {
+        (1, size - 256, 2)
+    } else {
+        (2, size, 4)
+    };
+    let mut header = [0; 13];
+    header[..4].copy_from_slice(&0xfd2fb528u32.to_le_bytes());
+    header[4] = (flags & 0x03) | 0x20 | (fcs_flag << 6);
+    let fcs_offset = 5 + dict_id.len();
+    header[5..fcs_offset].copy_from_slice(dict_id);
+    header[fcs_offset..fcs_offset + fcs_len].copy_from_slice(&fcs.to_le_bytes()[..fcs_len]);
+    Ok((header, fcs_offset + fcs_len, blocks))
 }
 
 pub(super) fn train_dictionary(samples: &[&[u8]], max_size: usize) -> Option<Vec<u8>> {
@@ -156,12 +188,13 @@ fn frame_size(frame: &[u8], lower: usize, upper: usize, allow_dict: bool) -> Res
     if frame.len() > size + size / 256 + 96 {
         return Err(BAD_FRAME);
     }
+    let max_block = size.min(MAX_BLOCK);
     loop {
         let [lo, mid, hi] = r.bytes(3)?.try_into().unwrap();
         let header = u32::from_le_bytes([lo, mid, hi, 0]);
         let span = (header >> 3) as usize;
         let kind = (header >> 1) & 3;
-        if span > MAX_BLOCK || kind == 3 {
+        if span > max_block || kind == 3 {
             return Err(BAD_FRAME);
         }
         r.bytes(if kind == 1 { 1 } else { span })?;

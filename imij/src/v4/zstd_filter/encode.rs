@@ -334,49 +334,53 @@ pub fn encode_lossless_hybrid_zstd(
         }
     }
     let zstd_wins = candidates.len();
-    if zstd_wins == 0 {
-        return Ok(baseline_v4);
-    }
-    let indexed: Vec<_> = candidates.iter().map(|(id, c)| (*id, c)).collect();
-    let dictionary = attach_dictionary(&mut units, &indexed, level, threads, pulse)?;
-    let hybrid_file = if zstd_wins == units.len() && baseline.columns == 0 {
-        emit_compact(
-            image.info,
-            meta,
-            baseline.rows,
-            &units,
-            dictionary.as_deref(),
-            checksum,
-            pulse,
-        )?
+    let best = if zstd_wins == 0 {
+        baseline_v4
     } else {
-        let mut head = Vec::new();
-        let present =
-            baseline.present | H_ZSTD_GROUPS | if dictionary.is_some() { H_ZSTD_DICT } else { 0 };
-        put_varint(&mut head, present);
-        head.extend_from_slice(&baseline.head[baseline.body_start..]);
-        if let Some(dictionary) = &dictionary {
-            head.extend_from_slice(dictionary);
+        let indexed: Vec<_> = candidates.iter().map(|(id, c)| (*id, c)).collect();
+        let dictionary = attach_dictionary(&mut units, &indexed, level, threads, pulse)?;
+        let hybrid_file = if zstd_wins == units.len() && baseline.columns == 0 {
+            emit_compact(
+                image.info,
+                meta,
+                baseline.rows,
+                &units,
+                dictionary.as_deref(),
+                checksum,
+                pulse,
+            )?
+        } else {
+            let mut head = Vec::new();
+            let present = baseline.present
+                | H_ZSTD_GROUPS
+                | if dictionary.is_some() { H_ZSTD_DICT } else { 0 };
+            put_varint(&mut head, present);
+            head.extend_from_slice(&baseline.head[baseline.body_start..]);
+            if let Some(dictionary) = &dictionary {
+                head.extend_from_slice(dictionary);
+            }
+            super::super::emit::encode_numeric_v4_file(
+                image.info,
+                meta,
+                &head,
+                &units,
+                baseline.features(image.info, &imi_units),
+                &[],
+                checksum,
+                pulse,
+            )?
+        };
+        if hybrid_file.len() < baseline_v4.len() {
+            hybrid_file
+        } else {
+            baseline_v4
         }
-        super::super::emit::encode_numeric_v4_file(
-            image.info,
-            meta,
-            &head,
-            &units,
-            baseline.features(image.info, &imi_units),
-            &[],
-            checksum,
-            pulse,
-        )?
     };
-    if hybrid_file.len() >= baseline_v4.len() {
-        return Ok(baseline_v4);
-    }
     Ok(encode_coarse(
         image, meta, &baseline, zstd_wins, threads, profile, level, checksum, pulse,
     )?
-    .filter(|file| file.len() < hybrid_file.len())
-    .unwrap_or(hybrid_file))
+    .filter(|file| file.len() < best.len())
+    .unwrap_or(best))
 }
 
 #[allow(clippy::too_many_arguments)]

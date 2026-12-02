@@ -527,3 +527,114 @@ pub(super) fn packed_rgb3_rowmix_wasm(
         };
     }
 }
+
+#[arcane(import_intrinsics)]
+pub(super) fn packed_rgba4_rowmix_wasm(
+    _t: Wasm128Token,
+    mode: u8,
+    sg: bool,
+    src: &[u8],
+    prev: &mut [u8],
+    dst: &mut [u8],
+) {
+    let sh4 = v128_load(&[255u8, 255, 255, 255, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    let sh8 = v128_load(&[
+        255u8, 255, 255, 255, 255, 255, 255, 255, 0, 1, 2, 3, 4, 5, 6, 7,
+    ]);
+    let g_spread = v128_load(&[
+        1u8, 255, 1, 255, 5, 255, 5, 255, 9, 255, 9, 255, 13, 255, 13, 255,
+    ]);
+    let mut carry = u8x16_splat(0);
+    let (s_chunks, s_rem) = src.as_chunks::<16>();
+    let (p_chunks, p_rem) = prev.as_chunks_mut::<16>();
+    let (d_chunks, d_rem) = dst.as_chunks_mut::<16>();
+    for ((sc, pc), dc) in s_chunks.iter().zip(p_chunks).zip(d_chunks) {
+        let mut v = v128_load(sc);
+        if mode == ROW_SUB || mode == ROW_GRAD {
+            v = i8x16_add(v, i8x16_swizzle(v, sh4));
+            v = i8x16_add(v, i8x16_swizzle(v, sh8));
+            v = i8x16_add(v, carry);
+            carry = u32x4_shuffle::<3, 3, 3, 3>(v, v);
+        }
+        if mode == ROW_UP || mode == ROW_GRAD {
+            v = i8x16_add(v, v128_load(pc));
+        }
+        v128_store(pc, v);
+        let out = if sg {
+            i8x16_add(v, i8x16_swizzle(v, g_spread))
+        } else {
+            v
+        };
+        v128_store(dc, out);
+    }
+    let mut tmp = [0u8; 16];
+    v128_store(&mut tmp, carry);
+    let mut acc = [tmp[0], tmp[1], tmp[2], tmp[3]];
+    for ((s, p), d) in s_rem
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(p_rem.as_chunks_mut::<4>().0.iter_mut())
+        .zip(d_rem.as_chunks_mut::<4>().0.iter_mut())
+    {
+        let v = match mode {
+            ROW_NONE => *s,
+            ROW_SUB => {
+                acc[0] = acc[0].wrapping_add(s[0]);
+                acc[1] = acc[1].wrapping_add(s[1]);
+                acc[2] = acc[2].wrapping_add(s[2]);
+                acc[3] = acc[3].wrapping_add(s[3]);
+                acc
+            }
+            ROW_UP => [
+                s[0].wrapping_add(p[0]),
+                s[1].wrapping_add(p[1]),
+                s[2].wrapping_add(p[2]),
+                s[3].wrapping_add(p[3]),
+            ],
+            _ => {
+                acc[0] = acc[0].wrapping_add(s[0]);
+                acc[1] = acc[1].wrapping_add(s[1]);
+                acc[2] = acc[2].wrapping_add(s[2]);
+                acc[3] = acc[3].wrapping_add(s[3]);
+                [
+                    acc[0].wrapping_add(p[0]),
+                    acc[1].wrapping_add(p[1]),
+                    acc[2].wrapping_add(p[2]),
+                    acc[3].wrapping_add(p[3]),
+                ]
+            }
+        };
+        *p = v;
+        *d = if sg {
+            [v[0].wrapping_add(v[1]), v[1], v[2].wrapping_add(v[1]), v[3]]
+        } else {
+            v
+        };
+    }
+}
+
+#[arcane(import_intrinsics)]
+pub(super) fn expand_rgb_to_rgba255_wasm(_t: Wasm128Token, row: &mut [u8], width: usize) {
+    let shuf = v128_load(&[0u8, 1, 2, 255, 3, 4, 5, 255, 6, 7, 8, 255, 9, 10, 11, 255]);
+    let alpha = u32x4_splat(0xFF00_0000);
+    let mut x = width;
+    while x >= 4 {
+        x -= 4;
+        let s = x * 3;
+        let d = x * 4;
+        let src: &[u8; 16] = row[s..s + 16].try_into().unwrap();
+        let out = v128_or(i8x16_swizzle(v128_load(src), shuf), alpha);
+        let dst: &mut [u8; 16] = (&mut row[d..d + 16]).try_into().unwrap();
+        v128_store(dst, out);
+    }
+    for i in (0..x).rev() {
+        let s = i * 3;
+        let d = i * 4;
+        let [r, g, b] = [row[s], row[s + 1], row[s + 2]];
+        row[d] = r;
+        row[d + 1] = g;
+        row[d + 2] = b;
+        row[d + 3] = 255;
+    }
+}

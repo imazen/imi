@@ -614,27 +614,32 @@ pub fn encode_lossless_hybrid_rans_v2_zstd(
             }
         }
         let shared_blob = build_shared_zstd(&mut units, &z_indices)?;
-        let mut present = base_present | crate::v1::H_ZSTD_GROUPS;
-        if shared_blob.is_some() {
-            present |= crate::v1::H_ZSTD_DICT;
-        }
-        let mut head =
-            Vec::with_capacity(baseline.head.len() + 2 + shared_blob.as_ref().map_or(0, Vec::len));
-        put_varint(&mut head, present);
-        head.extend_from_slice(head_tail);
-        if let Some(ref sb) = shared_blob {
-            head.extend_from_slice(sb);
-        }
-        let file = crate::v4::emit::encode_numeric_v4_file(
-            info,
-            meta,
-            &head,
-            &units,
-            baseline.features(info, &imi_only),
-            &[],
-            None,
-            pulse,
-        )?;
+        let file = if z_indices.len() == total_groups && gcols == 0 {
+            zstd_filter::emit_compact(info, meta, hs, &units, shared_blob.as_deref(), None, pulse)?
+        } else {
+            let mut present = base_present | crate::v1::H_ZSTD_GROUPS;
+            if shared_blob.is_some() {
+                present |= crate::v1::H_ZSTD_DICT;
+            }
+            let mut head = Vec::with_capacity(
+                baseline.head.len() + 2 + shared_blob.as_ref().map_or(0, Vec::len),
+            );
+            put_varint(&mut head, present);
+            head.extend_from_slice(head_tail);
+            if let Some(ref sb) = shared_blob {
+                head.extend_from_slice(sb);
+            }
+            crate::v4::emit::encode_numeric_v4_file(
+                info,
+                meta,
+                &head,
+                &units,
+                baseline.features(info, &imi_only),
+                &[],
+                None,
+                pulse,
+            )?
+        };
         Ok((file.len() < baseline_v4.len()).then_some((file, z_indices.len())))
     };
 

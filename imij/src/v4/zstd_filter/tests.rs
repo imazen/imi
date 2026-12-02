@@ -364,6 +364,166 @@ fn wide_hybrid_keeps_the_untagged_baseline_when_zstd_loses() {
 }
 
 #[test]
+fn pure_rust_frames_roundtrip_all_levels_and_edge_headers() {
+    let training: Vec<Vec<u8>> = (0..32)
+        .map(|offset| {
+            (0..1024)
+                .map(|i| ((i + offset * 7) * 19 % 251) as u8 ^ ((i / 16 + offset) & 31) as u8)
+                .collect()
+        })
+        .collect();
+    let samples: Vec<_> = training.iter().map(Vec::as_slice).collect();
+    let dictionary = dict::train_dictionary(&samples, 16_384).expect("train formatted dictionary");
+    assert!(dictionary.len() > 4096);
+    let shared = SharedZstdContext::parse(&dictionary).unwrap();
+
+    // Corrupt dictionary body must be rejected eagerly at parse() time.
+    let mut bad_dict = dictionary.clone();
+    for b in &mut bad_dict[8..32] {
+        *b ^= 0xff;
+    }
+    assert!(SharedZstdContext::parse(&bad_dict).is_err());
+
+    let mut scratch = ZstdFilterScratch::default();
+    let sizes = [
+        1usize, 2, 17, 128, 255, 256, 512, 1024, 4096, 65_791, 65_792, 131_072, 262_144,
+    ];
+    for level in [1, 3, 6, 12, 19] {
+        for use_dict in [false, true] {
+            let mut compressor = if use_dict {
+                dict::GroupCompressor::with_dictionary(level, &dictionary).unwrap()
+            } else {
+                dict::GroupCompressor::new(level)
+            };
+            let ctx = use_dict.then_some(&shared);
+            for &size in &sizes {
+                let mut source = Vec::with_capacity(size);
+                let mut idx = 0usize;
+                while source.len() < size {
+                    let chunk = &training[idx % training.len()];
+                    let take = chunk.len().min(size - source.len());
+                    source.extend_from_slice(&chunk[..take]);
+                    idx += 1;
+                }
+                let mut frame = Vec::new();
+                compressor.compress(&mut frame, &source).unwrap();
+                assert_eq!(
+                    scratch.decompress_exact(&frame, size, ctx).unwrap(),
+                    source.as_slice(),
+                    "L{level} dict={use_dict} size={size}"
+                );
+            }
+        }
+    }
+
+    // Verify `rewrite_single_segment` strips `Content_Checksum_flag` + 4-byte
+    // trailer cleanly (guards against Cargo `zenzstd/hash` feature unification).
+    let mut c = dict::GroupCompressor::new(3);
+    let mut canonical = Vec::new();
+    c.compress(&mut canonical, &training[0]).unwrap();
+    let mut with_checksum = canonical.clone();
+    with_checksum[4] |= 0x04;
+    with_checksum.extend_from_slice(&0x1234_5678u32.to_le_bytes());
+    let (hdr, hlen, blocks) =
+        dict::rewrite_single_segment(&with_checksum, training[0].len()).unwrap();
+    let mut stripped = Vec::new();
+    stripped.extend_from_slice(&hdr[..hlen]);
+    stripped.extend_from_slice(blocks);
+    assert_eq!(stripped, canonical);
+    assert_eq!(
+        scratch
+            .decompress_exact(&stripped, training[0].len(), None)
+            .unwrap(),
+        training[0].as_slice()
+    );
+}
+
+#[test]
+fn rgba_packed_rowmix_and_opaque_expand_match_scalar_across_tiers() {
+    for width in [0usize, 1, 2, 3, 4, 5, 7, 8, 9, 16, 17, 67] {
+        let rgb: Vec<u8> = (0..width * 3).map(|i| (i * 37 + 11) as u8).collect();
+        let expected: Vec<u8> = rgb
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|&[r, g, b]| [r, g, b, 255])
+            .collect();
+        let report = for_each_token_permutation(CompileTimePolicy::Warn, |perm| {
+            let mut buf = vec![0x5a; width * 4 + 7];
+            buf[..width * 3].copy_from_slice(&rgb);
+            simd::expand_rgb_to_rgba255_inplace(&mut buf, width);
+            assert_eq!(&buf[..width * 4], expected.as_slice(), "w={width} {perm}");
+            assert_eq!(&buf[width * 4..], &[0x5a; 7]);
+        });
+        assert!(report.permutations_run >= 1);
+    }
+
+    for width in [1usize, 3, 4, 5, 17, 67] {
+        let len = width * 4;
+        let src: Vec<u8> = (0..len).map(|i| (i * 29 + 5) as u8).collect();
+        let prev_init: Vec<u8> = (0..len).map(|i| (i * 17 + 3) as u8).collect();
+        for mode in [simd::ROW_NONE, simd::ROW_SUB, simd::ROW_UP, simd::ROW_GRAD] {
+            for sg in [false, true] {
+                let mut ref_prev = prev_init.clone();
+                let mut ref_dst = vec![0u8; len];
+                let mut acc = [0u8; 4];
+                for ((s, p), d) in src
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(ref_prev.as_chunks_mut::<4>().0.iter_mut())
+                    .zip(ref_dst.as_chunks_mut::<4>().0.iter_mut())
+                {
+                    let v = match mode {
+                        simd::ROW_NONE => *s,
+                        simd::ROW_SUB => {
+                            for k in 0..4 {
+                                acc[k] = acc[k].wrapping_add(s[k]);
+                            }
+                            acc
+                        }
+                        simd::ROW_UP => [
+                            s[0].wrapping_add(p[0]),
+                            s[1].wrapping_add(p[1]),
+                            s[2].wrapping_add(p[2]),
+                            s[3].wrapping_add(p[3]),
+                        ],
+                        _ => {
+                            for k in 0..4 {
+                                acc[k] = acc[k].wrapping_add(s[k]);
+                            }
+                            [
+                                acc[0].wrapping_add(p[0]),
+                                acc[1].wrapping_add(p[1]),
+                                acc[2].wrapping_add(p[2]),
+                                acc[3].wrapping_add(p[3]),
+                            ]
+                        }
+                    };
+                    *p = v;
+                    *d = if sg {
+                        [v[0].wrapping_add(v[1]), v[1], v[2].wrapping_add(v[1]), v[3]]
+                    } else {
+                        v
+                    };
+                }
+                let report = for_each_token_permutation(CompileTimePolicy::Warn, |perm| {
+                    let mut got_prev = prev_init.clone();
+                    let mut got_dst = vec![0u8; len];
+                    simd::packed_rowmix_row(mode, 4, sg, &src, &mut got_prev, &mut got_dst);
+                    assert_eq!(
+                        got_prev, ref_prev,
+                        "prev w={width} mode={mode} sg={sg} {perm}"
+                    );
+                    assert_eq!(got_dst, ref_dst, "dst w={width} mode={mode} sg={sg} {perm}");
+                });
+                assert!(report.permutations_run >= 1);
+            }
+        }
+    }
+}
+
+#[test]
 fn retired_lab_head_bits_are_rejected() {
     for obsolete in [1 << 5, 1 << 6, 1 << 7, 1 << 8] {
         let mut head = Vec::new();

@@ -546,3 +546,117 @@ macro_rules! packed_rgb3_kernel {
 packed_rgb3_kernel!(packed_rgb3_rowmix_v3, X64V3Token);
 #[cfg(feature = "avx512")]
 packed_rgb3_kernel!(packed_rgb3_rowmix_v4, X64V4Token);
+
+macro_rules! packed_rgba4_kernel {
+    ($name:ident, $token:ident) => {
+        #[arcane(import_intrinsics)]
+        pub(super) fn $name(
+            _t: $token,
+            mode: u8,
+            sg: bool,
+            src: &[u8],
+            prev: &mut [u8],
+            dst: &mut [u8],
+        ) {
+            let g_spread =
+                _mm_loadu_si128(&[1i8, -1, 1, -1, 5, -1, 5, -1, 9, -1, 9, -1, 13, -1, 13, -1]);
+            let mut carry = _mm_setzero_si128();
+            let (s_chunks, s_rem) = src.as_chunks::<16>();
+            let (p_chunks, p_rem) = prev.as_chunks_mut::<16>();
+            let (d_chunks, d_rem) = dst.as_chunks_mut::<16>();
+            for ((sc, pc), dc) in s_chunks.iter().zip(p_chunks).zip(d_chunks) {
+                let mut v = _mm_loadu_si128(sc);
+                if mode == ROW_SUB || mode == ROW_GRAD {
+                    v = _mm_add_epi8(v, _mm_bslli_si128::<4>(v));
+                    v = _mm_add_epi8(v, _mm_bslli_si128::<8>(v));
+                    v = _mm_add_epi8(v, carry);
+                    carry = _mm_shuffle_epi32::<0xFF>(v);
+                }
+                if mode == ROW_UP || mode == ROW_GRAD {
+                    v = _mm_add_epi8(v, _mm_loadu_si128(pc));
+                }
+                _mm_storeu_si128(pc, v);
+                let out = if sg {
+                    _mm_add_epi8(v, _mm_shuffle_epi8(v, g_spread))
+                } else {
+                    v
+                };
+                _mm_storeu_si128(dc, out);
+            }
+            let mut tmp = [0u8; 16];
+            _mm_storeu_si128(&mut tmp, carry);
+            let mut acc = [tmp[0], tmp[1], tmp[2], tmp[3]];
+            for ((s, p), d) in s_rem
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(p_rem.as_chunks_mut::<4>().0.iter_mut())
+                .zip(d_rem.as_chunks_mut::<4>().0.iter_mut())
+            {
+                let v = match mode {
+                    ROW_NONE => *s,
+                    ROW_SUB => {
+                        acc[0] = acc[0].wrapping_add(s[0]);
+                        acc[1] = acc[1].wrapping_add(s[1]);
+                        acc[2] = acc[2].wrapping_add(s[2]);
+                        acc[3] = acc[3].wrapping_add(s[3]);
+                        acc
+                    }
+                    ROW_UP => [
+                        s[0].wrapping_add(p[0]),
+                        s[1].wrapping_add(p[1]),
+                        s[2].wrapping_add(p[2]),
+                        s[3].wrapping_add(p[3]),
+                    ],
+                    _ => {
+                        acc[0] = acc[0].wrapping_add(s[0]);
+                        acc[1] = acc[1].wrapping_add(s[1]);
+                        acc[2] = acc[2].wrapping_add(s[2]);
+                        acc[3] = acc[3].wrapping_add(s[3]);
+                        [
+                            acc[0].wrapping_add(p[0]),
+                            acc[1].wrapping_add(p[1]),
+                            acc[2].wrapping_add(p[2]),
+                            acc[3].wrapping_add(p[3]),
+                        ]
+                    }
+                };
+                *p = v;
+                *d = if sg {
+                    [v[0].wrapping_add(v[1]), v[1], v[2].wrapping_add(v[1]), v[3]]
+                } else {
+                    v
+                };
+            }
+        }
+    };
+}
+
+packed_rgba4_kernel!(packed_rgba4_rowmix_v3, X64V3Token);
+#[cfg(feature = "avx512")]
+packed_rgba4_kernel!(packed_rgba4_rowmix_v4, X64V4Token);
+
+#[arcane(import_intrinsics)]
+pub(super) fn expand_rgb_to_rgba255_v3(_t: X64V3Token, row: &mut [u8], width: usize) {
+    let shuf = _mm_loadu_si128(&[0i8, 1, 2, -1, 3, 4, 5, -1, 6, 7, 8, -1, 9, 10, 11, -1]);
+    let alpha = _mm_set1_epi32(0xFF00_0000u32 as i32);
+    let mut x = width;
+    while x >= 4 {
+        x -= 4;
+        let s = x * 3;
+        let d = x * 4;
+        let src: &[u8; 16] = row[s..s + 16].try_into().unwrap();
+        let out = _mm_or_si128(_mm_shuffle_epi8(_mm_loadu_si128(src), shuf), alpha);
+        let dst: &mut [u8; 16] = (&mut row[d..d + 16]).try_into().unwrap();
+        _mm_storeu_si128(dst, out);
+    }
+    for i in (0..x).rev() {
+        let s = i * 3;
+        let d = i * 4;
+        let [r, g, b] = [row[s], row[s + 1], row[s + 2]];
+        row[d] = r;
+        row[d + 1] = g;
+        row[d + 2] = b;
+        row[d + 3] = 255;
+    }
+}

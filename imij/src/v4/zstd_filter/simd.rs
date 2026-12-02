@@ -524,6 +524,26 @@ pub(super) fn packed_rowmix_row(
             };
         }
     } else {
+        #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+        if let Some(t) = X64V4Token::summon() {
+            packed_rgba4_rowmix_v4(t, mode, sg, src, prev, dst);
+            return;
+        }
+        #[cfg(target_arch = "x86_64")]
+        if let Some(t) = X64V3Token::summon() {
+            packed_rgba4_rowmix_v3(t, mode, sg, src, prev, dst);
+            return;
+        }
+        #[cfg(target_arch = "aarch64")]
+        if let Some(t) = NeonToken::summon() {
+            packed_rgba4_rowmix_neon(t, mode, sg, src, prev, dst);
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(t) = Wasm128Token::summon() {
+            packed_rgba4_rowmix_wasm(t, mode, sg, src, prev, dst);
+            return;
+        }
         let mut acc = [0u8; 4];
         for ((s, p), d) in src
             .as_chunks::<4>()
@@ -674,6 +694,21 @@ pub(super) fn packed_rowmix6_rgb(mode: u8, sg: bool, src: &[u8], prev: &mut [u8]
 /// Expand `row[..width * 3]` RGB8 pixels into `row[..width * 4]` RGBA8 with opaque alpha `255`.
 #[inline]
 pub(super) fn expand_rgb_to_rgba255_inplace(row: &mut [u8], width: usize) {
+    #[cfg(target_arch = "x86_64")]
+    if let Some(t) = X64V3Token::summon() {
+        expand_rgb_to_rgba255_v3(t, row, width);
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if let Some(t) = NeonToken::summon() {
+        expand_rgb_to_rgba255_neon(t, row, width);
+        return;
+    }
+    #[cfg(target_arch = "wasm32")]
+    if let Some(t) = Wasm128Token::summon() {
+        expand_rgb_to_rgba255_wasm(t, row, width);
+        return;
+    }
     for x in (0..width).rev() {
         let s = x * 3;
         let d = x * 4;
