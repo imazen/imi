@@ -484,6 +484,163 @@ fn decode_row3_avx512<const LOG_M: u32, const TBL_LEN: usize>(
     finish512(t, &c, sc);
 }
 
+/// 4-way phase-interleaved AVX-512 row decoder for RGBA8: slots 1 (`R'`), 2 (`B'`),
+/// 0 of row `r + 1` (`next-G`), and 3 (`A`) — overlapping ALL 4 512-bit hardware gathers.
+/// When slot 3 (`d`, Alpha) enters an all-lane zero run, it skips its run via `step_slow`
+/// without kicking `[R', B', next-G]` out of 3-way overlapped gather lockstep.
+#[arcane(import_intrinsics)]
+#[allow(clippy::too_many_arguments)]
+fn decode_row4_avx512<const LOG_M: u32, const TBL_LEN: usize>(
+    t: X64V4xToken,
+    md: [&DecModelV2; 4],
+    dec: [&[u32; TBL_LEN]; 4],
+    words: [&Words<'_>; 4],
+    st: [&mut LaneStateV2; 4],
+    widths: &[u32; NL],
+    lw: usize,
+    rows: [usize; 4],
+    prev: [&[[u8; NL]]; 4],
+    cross: [Option<&[[u8; NL]]>; 4],
+    out: [&mut [[u8; NL]]; 4],
+) {
+    let (t3, t4) = (t.v3(), t.v4());
+    let widv = ld32(t4, widths);
+    let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
+    let inner_w = min_w.min(lw).saturating_sub(1);
+    let [sa, sb, sc, sd] = st;
+    let [oa, ob, oc, od] = out;
+    let mut a = inst512(t, md[0], dec[0], words[0], sa, prev[0], cross[0], rows[0]);
+    let mut b = inst512(t, md[1], dec[1], words[1], sb, prev[1], cross[1], rows[1]);
+    let mut c = inst512(t, md[2], dec[2], words[2], sc, prev[2], cross[2], rows[2]);
+    let mut d = inst512(t, md[3], dec[3], words[3], sd, prev[3], cross[3], rows[3]);
+    if a.xi < lw {
+        step_slow::<LOG_M, TBL_LEN>(t, &mut a, widv, lw, oa);
+    }
+    if b.xi < lw {
+        step_slow::<LOG_M, TBL_LEN>(t, &mut b, widv, lw, ob);
+    }
+    if c.xi < lw {
+        step_slow::<LOG_M, TBL_LEN>(t, &mut c, widv, lw, oc);
+    }
+    if d.xi < lw {
+        step_slow::<LOG_M, TBL_LEN>(t, &mut d, widv, lw, od);
+    }
+    while a.xi < inner_w && b.xi < inner_w && c.xi < inner_w {
+        if d.xi < inner_w && _mm512_test_epi32_mask(d.run, d.run) == 0xFFFF {
+            step_slow::<LOG_M, TBL_LEN>(t, &mut d, widv, lw, od);
+            continue;
+        }
+        let abc_active = _mm512_test_epi32_mask(a.run, a.run) != 0xFFFF
+            && _mm512_test_epi32_mask(b.run, b.run) != 0xFFFF
+            && _mm512_test_epi32_mask(c.run, c.run) != 0xFFFF;
+        if abc_active {
+            if d.xi < inner_w {
+                avx512_prep_idx!(t, t3, a, act_a, idx_a, LOG_M);
+                avx512_prep_idx!(t, t3, b, act_b, idx_b, LOG_M);
+                avx512_prep_idx!(t, t3, c, act_c, idx_c, LOG_M);
+                avx512_prep_idx!(t, t3, d, act_d, idx_d, LOG_M);
+                let ea = gather_dec512(t4, a.dec, idx_a);
+                let eb = gather_dec512(t4, b.dec, idx_b);
+                let ec = gather_dec512(t4, c.dec, idx_c);
+                let ed = gather_dec512(t4, d.dec, idx_d);
+                avx512_finish_step!(t4, a, act_a, ea, oa, LOG_M);
+                avx512_finish_step!(t4, b, act_b, eb, ob, LOG_M);
+                avx512_finish_step!(t4, c, act_c, ec, oc, LOG_M);
+                avx512_finish_step!(t4, d, act_d, ed, od, LOG_M);
+            } else {
+                avx512_prep_idx!(t, t3, a, act_a, idx_a, LOG_M);
+                avx512_prep_idx!(t, t3, b, act_b, idx_b, LOG_M);
+                avx512_prep_idx!(t, t3, c, act_c, idx_c, LOG_M);
+                let ea = gather_dec512(t4, a.dec, idx_a);
+                let eb = gather_dec512(t4, b.dec, idx_b);
+                let ec = gather_dec512(t4, c.dec, idx_c);
+                avx512_finish_step!(t4, a, act_a, ea, oa, LOG_M);
+                avx512_finish_step!(t4, b, act_b, eb, ob, LOG_M);
+                avx512_finish_step!(t4, c, act_c, ec, oc, LOG_M);
+            }
+        } else {
+            avx512_step_inner!(t, t3, t4, a, widv, lw, oa, LOG_M, TBL_LEN);
+            avx512_step_inner!(t, t3, t4, b, widv, lw, ob, LOG_M, TBL_LEN);
+            avx512_step_inner!(t, t3, t4, c, widv, lw, oc, LOG_M, TBL_LEN);
+            if d.xi < inner_w {
+                avx512_step_inner!(t, t3, t4, d, widv, lw, od, LOG_M, TBL_LEN);
+            }
+        }
+    }
+    while a.xi < inner_w {
+        avx512_step_inner!(t, t3, t4, a, widv, lw, oa, LOG_M, TBL_LEN);
+    }
+    while b.xi < inner_w {
+        avx512_step_inner!(t, t3, t4, b, widv, lw, ob, LOG_M, TBL_LEN);
+    }
+    while c.xi < inner_w {
+        avx512_step_inner!(t, t3, t4, c, widv, lw, oc, LOG_M, TBL_LEN);
+    }
+    while d.xi < inner_w {
+        avx512_step_inner!(t, t3, t4, d, widv, lw, od, LOG_M, TBL_LEN);
+    }
+    while a.xi < lw {
+        step_slow::<LOG_M, TBL_LEN>(t, &mut a, widv, lw, oa);
+    }
+    while b.xi < lw {
+        step_slow::<LOG_M, TBL_LEN>(t, &mut b, widv, lw, ob);
+    }
+    while c.xi < lw {
+        step_slow::<LOG_M, TBL_LEN>(t, &mut c, widv, lw, oc);
+    }
+    while d.xi < lw {
+        step_slow::<LOG_M, TBL_LEN>(t, &mut d, widv, lw, od);
+    }
+    finish512(t, &a, sa);
+    finish512(t, &b, sb);
+    finish512(t, &c, sc);
+    finish512(t, &d, sd);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn decode_row4_avx512_dispatch(
+    t: X64V4xToken,
+    md: [&DecModelV2; 4],
+    words: [&Words<'_>; 4],
+    st: [&mut LaneStateV2; 4],
+    widths: &[u32; NL],
+    lw: usize,
+    rows: [usize; 4],
+    prev: [&[[u8; NL]]; 4],
+    cross: [Option<&[[u8; NL]]>; 4],
+    out: [&mut [[u8; NL]]; 4],
+) {
+    macro_rules! go4 {
+        ($lm:expr, $len:expr) => {{
+            let d0: &[u32; $len] = md[0].dec.as_ref().try_into().unwrap();
+            let d1: &[u32; $len] = md[1].dec.as_ref().try_into().unwrap();
+            let d2: &[u32; $len] = md[2].dec.as_ref().try_into().unwrap();
+            let d3: &[u32; $len] = md[3].dec.as_ref().try_into().unwrap();
+            decode_row4_avx512::<$lm, $len>(
+                t,
+                md,
+                [d0, d1, d2, d3],
+                words,
+                st,
+                widths,
+                lw,
+                rows,
+                prev,
+                cross,
+                out,
+            );
+        }};
+    }
+    match (md[0].log_m, md[0].dec.len()) {
+        (8, 1024) => go4!(8, 1024),
+        (8, 2048) => go4!(8, 2048),
+        (8, 4096) => go4!(8, 4096),
+        (9, 2048) => go4!(9, 2048),
+        (9, 4096) => go4!(9, 4096),
+        _ => go4!(9, 8192),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn decode_row3_avx512_dispatch(
     t: X64V4xToken,

@@ -202,3 +202,254 @@ pub(super) fn unpredict_row_wasm(
         }),
     }
 }
+
+#[rite(import_intrinsics)]
+#[inline(always)]
+fn adapt_lift_wasm(
+    _t: Wasm128Token,
+    g8: v128,
+    r8: v128,
+    b8: v128,
+    gr: [v128; 2],
+    gb: [v128; 2],
+    rb: [v128; 2],
+) -> (v128, v128) {
+    let c128 = i16x8_splat(128);
+    let mff = i16x8_splat(0x00FF);
+    let g_lo = u16x8_extend_low_u8x16(g8);
+    let g_hi = u16x8_extend_high_u8x16(g8);
+    let r_lo = u16x8_extend_low_u8x16(r8);
+    let r_hi = u16x8_extend_high_u8x16(r8);
+    let b_lo = u16x8_extend_low_u8x16(b8);
+    let b_hi = u16x8_extend_high_u8x16(b8);
+
+    let gs_lo = i16x8_sub(g_lo, c128);
+    let gs_hi = i16x8_sub(g_hi, c128);
+    let rv_lo = v128_and(i16x8_add(r_lo, i16x8_shr(i16x8_mul(gr[0], gs_lo), 5)), mff);
+    let rv_hi = v128_and(i16x8_add(r_hi, i16x8_shr(i16x8_mul(gr[1], gs_hi), 5)), mff);
+    let rs_lo = i16x8_sub(rv_lo, c128);
+    let rs_hi = i16x8_sub(rv_hi, c128);
+    let pb_lo = i16x8_shr(
+        i16x8_add(i16x8_mul(gb[0], gs_lo), i16x8_mul(rb[0], rs_lo)),
+        5,
+    );
+    let pb_hi = i16x8_shr(
+        i16x8_add(i16x8_mul(gb[1], gs_hi), i16x8_mul(rb[1], rs_hi)),
+        5,
+    );
+    let bv_lo = v128_and(i16x8_add(b_lo, pb_lo), mff);
+    let bv_hi = v128_and(i16x8_add(b_hi, pb_hi), mff);
+    (
+        u8x16_narrow_i16x8(rv_lo, rv_hi),
+        u8x16_narrow_i16x8(bv_lo, bv_hi),
+    )
+}
+
+#[rite(import_intrinsics)]
+#[inline(always)]
+fn store_rgb16_wasm(
+    _t: Wasm128Token,
+    r: v128,
+    g: v128,
+    b: v128,
+    shuf: &[[v128; 3]; 3],
+    dst: &mut [u8],
+) {
+    let dst: &mut [u8; 48] = (&mut dst[..48]).try_into().unwrap();
+    let (d0, rest) = dst.split_at_mut(16);
+    let (d1, d2) = rest.split_at_mut(16);
+    for (part, d) in [d0, d1, d2].into_iter().enumerate() {
+        let tb = &shuf[part];
+        let v = v128_or(
+            v128_or(i8x16_swizzle(r, tb[0]), i8x16_swizzle(g, tb[1])),
+            i8x16_swizzle(b, tb[2]),
+        );
+        let d: &mut [u8; 16] = d.try_into().unwrap();
+        v128_store(d, v);
+    }
+}
+
+#[rite(import_intrinsics)]
+#[inline(always)]
+fn store_rgba16_wasm(_t: Wasm128Token, r: v128, g: v128, b: v128, a: v128, dst: &mut [u8]) {
+    let rg0 = i8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(r, g);
+    let rg1 = i8x16_shuffle::<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(r, g);
+    let ba0 = i8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(b, a);
+    let ba1 = i8x16_shuffle::<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(b, a);
+    v128_store(
+        <&mut [u8; 16]>::try_from(&mut dst[0..16]).unwrap(),
+        i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(rg0, ba0),
+    );
+    v128_store(
+        <&mut [u8; 16]>::try_from(&mut dst[16..32]).unwrap(),
+        i16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(rg0, ba0),
+    );
+    v128_store(
+        <&mut [u8; 16]>::try_from(&mut dst[32..48]).unwrap(),
+        i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(rg1, ba1),
+    );
+    v128_store(
+        <&mut [u8; 16]>::try_from(&mut dst[48..64]).unwrap(),
+        i16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(rg1, ba1),
+    );
+}
+
+/// Fused native 8-bit WASM128 inverse color transform + 16x16 byte transpose + row writer.
+#[arcane(import_intrinsics)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn write_row_wasm<const NCH: usize>(
+    t: Wasm128Token,
+    pix_cur: &[Vec<[u8; NL]>; 4],
+    decor: u8,
+    adapt: Option<&AdaptWeights>,
+    widths: &[u32; NL],
+    lw: usize,
+    out_row: &mut [u8],
+) {
+    use magetypes::simd::u8x16;
+    let z = u8x16::zero_t(t);
+    let z16 = i16x8_splat(0);
+    let (gr, gb, rb) = if let Some(aw) = adapt {
+        (
+            [
+                v128_load(<&[i16; 8]>::try_from(&aw.gr[..8]).unwrap()),
+                v128_load(<&[i16; 8]>::try_from(&aw.gr[8..]).unwrap()),
+            ],
+            [
+                v128_load(<&[i16; 8]>::try_from(&aw.gb[..8]).unwrap()),
+                v128_load(<&[i16; 8]>::try_from(&aw.gb[8..]).unwrap()),
+            ],
+            [
+                v128_load(<&[i16; 8]>::try_from(&aw.rb[..8]).unwrap()),
+                v128_load(<&[i16; 8]>::try_from(&aw.rb[8..]).unwrap()),
+            ],
+        )
+    } else {
+        ([z16; 2], [z16; 2], [z16; 2])
+    };
+    let shuf: [[v128; 3]; 3] = core::array::from_fn(|part| {
+        core::array::from_fn(|ch| v128_load(&crate::recon::RGB8_SHUF[part][ch]))
+    });
+    let blocks = lw.div_ceil(16);
+    let mut tmp = [0u8; 64];
+    for bk in 0..blocks {
+        let x0 = bk * 16;
+        let n = 16.min(lw - x0);
+        if NCH == 1 {
+            let mut g_rows = [z; 16];
+            for i in 0..n {
+                g_rows[i] = u8x16::from_raw_t(t, v128_load(&pix_cur[0][x0 + i]));
+            }
+            let lg = crate::recon::out_wasm128::transpose16_u8(t, &g_rows);
+            for l in 0..NL {
+                let wl = widths[l] as usize;
+                if wl <= x0 {
+                    continue;
+                }
+                let cnt = 16.min(wl - x0);
+                let px = l * lw + x0;
+                if cnt == 16 {
+                    let d: &mut [u8; 16] = (&mut out_row[px..px + 16]).try_into().unwrap();
+                    v128_store(d, lg[l].raw());
+                } else {
+                    let t16: &mut [u8; 16] = (&mut tmp[..16]).try_into().unwrap();
+                    v128_store(t16, lg[l].raw());
+                    out_row[px..px + cnt].copy_from_slice(&tmp[..cnt]);
+                }
+            }
+            continue;
+        }
+        let mut r_rows = [z; 16];
+        let mut g_rows = [z; 16];
+        let mut b_rows = [z; 16];
+        let mut a_rows = [z; 16];
+        if adapt.is_some() {
+            for i in 0..n {
+                let x = x0 + i;
+                let g8 = v128_load(&pix_cur[0][x]);
+                let ri = v128_load(&pix_cur[1][x]);
+                let bi = v128_load(&pix_cur[2][x]);
+                let (r8, b8) = adapt_lift_wasm(t, g8, ri, bi, gr, gb, rb);
+                r_rows[i] = u8x16::from_raw_t(t, r8);
+                g_rows[i] = u8x16::from_raw_t(t, g8);
+                b_rows[i] = u8x16::from_raw_t(t, b8);
+                if NCH == 4 {
+                    a_rows[i] = u8x16::from_raw_t(t, v128_load(&pix_cur[3][x]));
+                }
+            }
+        } else if decor == 1 {
+            for i in 0..n {
+                let x = x0 + i;
+                let g8 = v128_load(&pix_cur[0][x]);
+                let r8 = u8x16_add(v128_load(&pix_cur[1][x]), g8);
+                let b8 = u8x16_add(v128_load(&pix_cur[2][x]), g8);
+                r_rows[i] = u8x16::from_raw_t(t, r8);
+                g_rows[i] = u8x16::from_raw_t(t, g8);
+                b_rows[i] = u8x16::from_raw_t(t, b8);
+                if NCH == 4 {
+                    a_rows[i] = u8x16::from_raw_t(t, v128_load(&pix_cur[3][x]));
+                }
+            }
+        } else {
+            for i in 0..n {
+                let x = x0 + i;
+                g_rows[i] = u8x16::from_raw_t(t, v128_load(&pix_cur[0][x]));
+                r_rows[i] = u8x16::from_raw_t(t, v128_load(&pix_cur[1][x]));
+                b_rows[i] = u8x16::from_raw_t(t, v128_load(&pix_cur[2][x]));
+                if NCH == 4 {
+                    a_rows[i] = u8x16::from_raw_t(t, v128_load(&pix_cur[3][x]));
+                }
+            }
+        }
+        let lr = crate::recon::out_wasm128::transpose16_u8(t, &r_rows);
+        let lg = crate::recon::out_wasm128::transpose16_u8(t, &g_rows);
+        let lb = crate::recon::out_wasm128::transpose16_u8(t, &b_rows);
+        let la = if NCH == 4 {
+            crate::recon::out_wasm128::transpose16_u8(t, &a_rows)
+        } else {
+            [z; 16]
+        };
+        for l in 0..NL {
+            let wl = widths[l] as usize;
+            if wl <= x0 {
+                continue;
+            }
+            let cnt = 16.min(wl - x0);
+            let px = l * lw + x0;
+            if NCH == 4 {
+                if cnt == 16 {
+                    store_rgba16_wasm(
+                        t,
+                        lr[l].raw(),
+                        lg[l].raw(),
+                        lb[l].raw(),
+                        la[l].raw(),
+                        &mut out_row[px * 4..],
+                    );
+                } else {
+                    store_rgba16_wasm(
+                        t,
+                        lr[l].raw(),
+                        lg[l].raw(),
+                        lb[l].raw(),
+                        la[l].raw(),
+                        &mut tmp,
+                    );
+                    out_row[px * 4..(px + cnt) * 4].copy_from_slice(&tmp[..cnt * 4]);
+                }
+            } else if cnt == 16 {
+                store_rgb16_wasm(
+                    t,
+                    lr[l].raw(),
+                    lg[l].raw(),
+                    lb[l].raw(),
+                    &shuf,
+                    &mut out_row[px * 3..],
+                );
+            } else {
+                store_rgb16_wasm(t, lr[l].raw(), lg[l].raw(), lb[l].raw(), &shuf, &mut tmp);
+                out_row[px * 3..(px + cnt) * 3].copy_from_slice(&tmp[..cnt * 3]);
+            }
+        }
+    }
+}

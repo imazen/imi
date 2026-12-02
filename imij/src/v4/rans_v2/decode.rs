@@ -385,6 +385,177 @@ pub(super) fn unpredict_rgb_dispatch(
     unpredict_row_dispatch(preds[2], lw, row, widths, res[2], prev_pix[2], c2);
 }
 
+/// Reconstruct all 4 RGBA channels (`[G, R', B', A]`) together, interleaving matching
+/// predictors (`K = 4`, `3 + 1`, `2 + 2`, `2 + 1 + 1`) on x86_64 AVX2 to hide serial
+/// pixel-prediction dependency latency.
+#[allow(clippy::too_many_arguments)]
+fn unpredict_rgba_dispatch(
+    preds: [u8; 4],
+    lw: usize,
+    row: usize,
+    widths: &[u32; NL],
+    res: [&[[u8; NL]]; 4],
+    prev_pix: [&[[u8; NL]]; 4],
+    cur_pix: [&mut [[u8; NL]]; 4],
+) {
+    let [c0, c1, c2, c3] = cur_pix;
+    #[cfg(target_arch = "x86_64")]
+    {
+        use archmage::SimdToken;
+        if let Some(t) = archmage::X64V3Token::summon() {
+            if row == 0 || (preds[0] == preds[1] && preds[1] == preds[2] && preds[2] == preds[3]) {
+                x86_pixels::unpredict_row_k_avx2::<4>(
+                    t,
+                    preds[0],
+                    lw,
+                    row,
+                    widths,
+                    res,
+                    prev_pix,
+                    [c0, c1, c2, c3],
+                );
+                return;
+            }
+            // Group 3 matching channels + 1 odd channel out.
+            if preds[0] == preds[1] && preds[1] == preds[2] {
+                x86_pixels::unpredict_row_k_avx2::<3>(
+                    t,
+                    preds[0],
+                    lw,
+                    row,
+                    widths,
+                    [res[0], res[1], res[2]],
+                    [prev_pix[0], prev_pix[1], prev_pix[2]],
+                    [c0, c1, c2],
+                );
+                x86_pixels::unpredict_row_avx2(
+                    t,
+                    preds[3],
+                    lw,
+                    row,
+                    widths,
+                    res[3],
+                    prev_pix[3],
+                    c3,
+                );
+                return;
+            }
+            if preds[0] == preds[1] && preds[1] == preds[3] {
+                x86_pixels::unpredict_row_k_avx2::<3>(
+                    t,
+                    preds[0],
+                    lw,
+                    row,
+                    widths,
+                    [res[0], res[1], res[3]],
+                    [prev_pix[0], prev_pix[1], prev_pix[3]],
+                    [c0, c1, c3],
+                );
+                x86_pixels::unpredict_row_avx2(
+                    t,
+                    preds[2],
+                    lw,
+                    row,
+                    widths,
+                    res[2],
+                    prev_pix[2],
+                    c2,
+                );
+                return;
+            }
+            if preds[0] == preds[2] && preds[2] == preds[3] {
+                x86_pixels::unpredict_row_k_avx2::<3>(
+                    t,
+                    preds[0],
+                    lw,
+                    row,
+                    widths,
+                    [res[0], res[2], res[3]],
+                    [prev_pix[0], prev_pix[2], prev_pix[3]],
+                    [c0, c2, c3],
+                );
+                x86_pixels::unpredict_row_avx2(
+                    t,
+                    preds[1],
+                    lw,
+                    row,
+                    widths,
+                    res[1],
+                    prev_pix[1],
+                    c1,
+                );
+                return;
+            }
+            if preds[1] == preds[2] && preds[2] == preds[3] {
+                x86_pixels::unpredict_row_k_avx2::<3>(
+                    t,
+                    preds[1],
+                    lw,
+                    row,
+                    widths,
+                    [res[1], res[2], res[3]],
+                    [prev_pix[1], prev_pix[2], prev_pix[3]],
+                    [c1, c2, c3],
+                );
+                x86_pixels::unpredict_row_avx2(
+                    t,
+                    preds[0],
+                    lw,
+                    row,
+                    widths,
+                    res[0],
+                    prev_pix[0],
+                    c0,
+                );
+                return;
+            }
+            // Group 2+2 or 2+1+1 matching pairs across all 4 channels.
+            let mut cur_opt = [Some(c0), Some(c1), Some(c2), Some(c3)];
+            let mut done = [false; 4];
+            for i in 0..4 {
+                if done[i] {
+                    continue;
+                }
+                if let Some(j) = (i + 1..4).find(|&j| !done[j] && preds[j] == preds[i]) {
+                    done[i] = true;
+                    done[j] = true;
+                    let ci = cur_opt[i].take().unwrap();
+                    let cj = cur_opt[j].take().unwrap();
+                    x86_pixels::unpredict_row_k_avx2::<2>(
+                        t,
+                        preds[i],
+                        lw,
+                        row,
+                        widths,
+                        [res[i], res[j]],
+                        [prev_pix[i], prev_pix[j]],
+                        [ci, cj],
+                    );
+                }
+            }
+            for i in 0..4 {
+                if let Some(ci) = cur_opt[i].take() {
+                    x86_pixels::unpredict_row_avx2(
+                        t,
+                        preds[i],
+                        lw,
+                        row,
+                        widths,
+                        res[i],
+                        prev_pix[i],
+                        ci,
+                    );
+                }
+            }
+            return;
+        }
+    }
+    unpredict_row_dispatch(preds[0], lw, row, widths, res[0], prev_pix[0], c0);
+    unpredict_row_dispatch(preds[1], lw, row, widths, res[1], prev_pix[1], c1);
+    unpredict_row_dispatch(preds[2], lw, row, widths, res[2], prev_pix[2], c2);
+    unpredict_row_dispatch(preds[3], lw, row, widths, res[3], prev_pix[3], c3);
+}
+
 // =============================================================================
 // Full Stripe Decoder
 // =============================================================================
@@ -519,8 +690,7 @@ pub(crate) fn decode_stripe(
 
     for dy in 0..rows {
         check_row()?;
-        // Slot 0 (G / Gray) first so slots 1 & 2 can use it as cross-channel context.
-        if !use_row3 {
+        if nch == 1 {
             decode_row_dispatch(
                 &hdr.models[0][b_idx[0]],
                 &words[0],
@@ -532,8 +702,6 @@ pub(crate) fn decode_stripe(
                 None,
                 &mut scratch.res_cur[0],
             );
-        }
-        if nch == 1 {
             unpredict_row_dispatch(
                 scratch.preds[0][dy],
                 lw,
@@ -543,7 +711,21 @@ pub(crate) fn decode_stripe(
                 &scratch.pix_prev[0],
                 &mut scratch.pix_cur[0],
             );
-        } else {
+        } else if nch == 3 {
+            // Slot 0 (G) first so slots 1 & 2 can use it as cross-channel context.
+            if !use_row3 {
+                decode_row_dispatch(
+                    &hdr.models[0][b_idx[0]],
+                    &words[0],
+                    &mut states[0],
+                    &widths,
+                    lw,
+                    dy,
+                    &scratch.res_prev[0],
+                    None,
+                    &mut scratch.res_cur[0],
+                );
+            }
             #[cfg(target_arch = "x86_64")]
             if let Some(t512) = avx512_tok
                 && dy + 1 < rows
@@ -620,26 +802,241 @@ pub(crate) fn decode_stripe(
                 ],
                 [pc0, pc1, pc2],
             );
-            if nch == 4 {
-                decode_row_dispatch(
-                    &hdr.models[3][b_idx[3]],
-                    &words[3],
-                    &mut states[3],
+        } else {
+            // 4-channel RGBA8: whole-row zero-run Alpha fastpath + 4-way AVX-512 / 2x2 AVX2 decode
+            // + 4-way interleaved spatial reconstruction.
+            let alpha_all_zero = (0..active).all(|l| states[3].run[l] >= widths[l]);
+            if alpha_all_zero {
+                for l in 0..active {
+                    states[3].run[l] -= widths[l];
+                }
+                scratch.res_cur[3][..lw].fill([0u8; NL]);
+            }
+            #[cfg(target_arch = "x86_64")]
+            if let Some(t512) = avx512_tok {
+                let [rc0, rc1, rc2, rc3] = &mut scratch.res_cur;
+                let [st0, st1, st2, st3] = &mut states;
+                if dy + 1 < rows {
+                    if !alpha_all_zero {
+                        avx512::decode_row4_avx512_dispatch(
+                            t512,
+                            [
+                                &hdr.models[1][b_idx[1]],
+                                &hdr.models[2][b_idx[2]],
+                                &hdr.models[0][b_idx[0]],
+                                &hdr.models[3][b_idx[3]],
+                            ],
+                            [&words[1], &words[2], &words[0], &words[3]],
+                            [st1, st2, st0, st3],
+                            &widths,
+                            lw,
+                            [dy, dy, dy + 1, dy],
+                            [
+                                &scratch.res_prev[1],
+                                &scratch.res_prev[2],
+                                rc0,
+                                &scratch.res_prev[3],
+                            ],
+                            [Some(rc0), Some(rc0), None, None],
+                            [rc1, rc2, &mut scratch.res_next0, rc3],
+                        );
+                    } else {
+                        avx512::decode_row3_avx512_dispatch(
+                            t512,
+                            [
+                                &hdr.models[1][b_idx[1]],
+                                &hdr.models[2][b_idx[2]],
+                                &hdr.models[0][b_idx[0]],
+                            ],
+                            [&words[1], &words[2], &words[0]],
+                            [st1, st2, st0],
+                            &widths,
+                            lw,
+                            [dy, dy, dy + 1],
+                            [&scratch.res_prev[1], &scratch.res_prev[2], rc0],
+                            [Some(rc0), Some(rc0), None],
+                            [rc1, rc2, &mut scratch.res_next0],
+                        );
+                    }
+                } else if !alpha_all_zero {
+                    avx512::decode_row3_avx512_dispatch(
+                        t512,
+                        [
+                            &hdr.models[1][b_idx[1]],
+                            &hdr.models[2][b_idx[2]],
+                            &hdr.models[3][b_idx[3]],
+                        ],
+                        [&words[1], &words[2], &words[3]],
+                        [st1, st2, st3],
+                        &widths,
+                        lw,
+                        [dy, dy, dy],
+                        [
+                            &scratch.res_prev[1],
+                            &scratch.res_prev[2],
+                            &scratch.res_prev[3],
+                        ],
+                        [Some(rc0), Some(rc0), None],
+                        [rc1, rc2, rc3],
+                    );
+                } else {
+                    avx512::decode_row2_avx512_dispatch(
+                        t512,
+                        [&hdr.models[1][b_idx[1]], &hdr.models[2][b_idx[2]]],
+                        [&words[1], &words[2]],
+                        [st1, st2],
+                        &widths,
+                        lw,
+                        dy,
+                        [&scratch.res_prev[1], &scratch.res_prev[2]],
+                        Some(rc0),
+                        [rc1, rc2],
+                    );
+                }
+            } else {
+                // Non-AVX-512 (AVX2 / scalar): pair [G, A] (both cross=None), then [R', B'].
+                if !alpha_all_zero {
+                    let [rc0, _, _, rc3] = &mut scratch.res_cur;
+                    let [st0, _, _, st3] = &mut states;
+                    decode_row2_dispatch(
+                        [&hdr.models[0][b_idx[0]], &hdr.models[3][b_idx[3]]],
+                        [&words[0], &words[3]],
+                        [st0, st3],
+                        &widths,
+                        lw,
+                        dy,
+                        [&scratch.res_prev[0], &scratch.res_prev[3]],
+                        None,
+                        [rc0, rc3],
+                    );
+                } else {
+                    decode_row_dispatch(
+                        &hdr.models[0][b_idx[0]],
+                        &words[0],
+                        &mut states[0],
+                        &widths,
+                        lw,
+                        dy,
+                        &scratch.res_prev[0],
+                        None,
+                        &mut scratch.res_cur[0],
+                    );
+                }
+                let [rc0, rc1, rc2, _] = &mut scratch.res_cur;
+                let [_, st1, st2, _] = &mut states;
+                decode_row2_dispatch(
+                    [&hdr.models[1][b_idx[1]], &hdr.models[2][b_idx[2]]],
+                    [&words[1], &words[2]],
+                    [st1, st2],
                     &widths,
                     lw,
                     dy,
-                    &scratch.res_prev[3],
-                    None,
-                    &mut scratch.res_cur[3],
+                    [&scratch.res_prev[1], &scratch.res_prev[2]],
+                    Some(rc0),
+                    [rc1, rc2],
                 );
-                unpredict_row_dispatch(
-                    scratch.preds[3][dy],
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            {
+                if !alpha_all_zero {
+                    let [rc0, _, _, rc3] = &mut scratch.res_cur;
+                    let [st0, _, _, st3] = &mut states;
+                    decode_row2_dispatch(
+                        [&hdr.models[0][b_idx[0]], &hdr.models[3][b_idx[3]]],
+                        [&words[0], &words[3]],
+                        [st0, st3],
+                        &widths,
+                        lw,
+                        dy,
+                        [&scratch.res_prev[0], &scratch.res_prev[3]],
+                        None,
+                        [rc0, rc3],
+                    );
+                } else {
+                    decode_row_dispatch(
+                        &hdr.models[0][b_idx[0]],
+                        &words[0],
+                        &mut states[0],
+                        &widths,
+                        lw,
+                        dy,
+                        &scratch.res_prev[0],
+                        None,
+                        &mut scratch.res_cur[0],
+                    );
+                }
+                let [rc0, rc1, rc2, _] = &mut scratch.res_cur;
+                let [_, st1, st2, _] = &mut states;
+                decode_row2_dispatch(
+                    [&hdr.models[1][b_idx[1]], &hdr.models[2][b_idx[2]]],
+                    [&words[1], &words[2]],
+                    [st1, st2],
+                    &widths,
+                    lw,
+                    dy,
+                    [&scratch.res_prev[1], &scratch.res_prev[2]],
+                    Some(rc0),
+                    [rc1, rc2],
+                );
+            }
+
+            let alpha_pred = scratch.preds[3][dy];
+            if alpha_all_zero && (dy == 0 || alpha_pred == P_N || alpha_pred == P_W) {
+                let [pc0, pc1, pc2, pc3] = &mut scratch.pix_cur;
+                unpredict_rgb_dispatch(
+                    [
+                        scratch.preds[0][dy],
+                        scratch.preds[1][dy],
+                        scratch.preds[2][dy],
+                    ],
                     lw,
                     dy,
                     &widths,
-                    &scratch.res_cur[3],
-                    &scratch.pix_prev[3],
-                    &mut scratch.pix_cur[3],
+                    [
+                        &scratch.res_cur[0],
+                        &scratch.res_cur[1],
+                        &scratch.res_cur[2],
+                    ],
+                    [
+                        &scratch.pix_prev[0],
+                        &scratch.pix_prev[1],
+                        &scratch.pix_prev[2],
+                    ],
+                    [pc0, pc1, pc2],
+                );
+                if dy == 0 {
+                    pc3[..lw].fill([0u8; NL]);
+                } else if alpha_pred == P_N {
+                    pc3[..lw].copy_from_slice(&scratch.pix_prev[3][..lw]);
+                } else {
+                    let first = scratch.pix_prev[3][0];
+                    pc3[..lw].fill(first);
+                }
+            } else {
+                let [pc0, pc1, pc2, pc3] = &mut scratch.pix_cur;
+                unpredict_rgba_dispatch(
+                    [
+                        scratch.preds[0][dy],
+                        scratch.preds[1][dy],
+                        scratch.preds[2][dy],
+                        alpha_pred,
+                    ],
+                    lw,
+                    dy,
+                    &widths,
+                    [
+                        &scratch.res_cur[0],
+                        &scratch.res_cur[1],
+                        &scratch.res_cur[2],
+                        &scratch.res_cur[3],
+                    ],
+                    [
+                        &scratch.pix_prev[0],
+                        &scratch.pix_prev[1],
+                        &scratch.pix_prev[2],
+                        &scratch.pix_prev[3],
+                    ],
+                    [pc0, pc1, pc2, pc3],
                 );
             }
         }
@@ -647,38 +1044,137 @@ pub(crate) fn decode_stripe(
         // Write de-interleaved + inverse-color-lifted output row.
         let dst = &mut output[dy * stride..][..width * nch];
         #[cfg(target_arch = "x86_64")]
-        let wrote_fast = if matches!(channels, Channels::Rgb | Channels::Rgba) {
+        let wrote_fast = {
             use archmage::SimdToken;
             if let Some(t) = archmage::X64V3Token::summon() {
-                if channels == Channels::Rgb {
-                    x86_pixels::write_row_rgb_avx2::<3>(
-                        t,
-                        &scratch.pix_cur,
-                        decor,
-                        adapt.as_ref(),
-                        &widths,
-                        lw,
-                        dst,
-                    );
-                } else {
-                    x86_pixels::write_row_rgb_avx2::<4>(
-                        t,
-                        &scratch.pix_cur,
-                        decor,
-                        adapt.as_ref(),
-                        &widths,
-                        lw,
-                        dst,
-                    );
+                match channels {
+                    Channels::Gray => {
+                        x86_pixels::write_row_gray_avx2(t, &scratch.pix_cur[0], &widths, lw, dst);
+                    }
+                    Channels::Rgb => {
+                        x86_pixels::write_row_rgb_avx2::<3>(
+                            t,
+                            &scratch.pix_cur,
+                            decor,
+                            adapt.as_ref(),
+                            &widths,
+                            lw,
+                            dst,
+                        );
+                    }
+                    Channels::Rgba => {
+                        x86_pixels::write_row_rgb_avx2::<4>(
+                            t,
+                            &scratch.pix_cur,
+                            decor,
+                            adapt.as_ref(),
+                            &widths,
+                            lw,
+                            dst,
+                        );
+                    }
+                    _ => return Err(BAD_RANS_V2),
                 }
                 true
             } else {
                 false
             }
-        } else {
-            false
         };
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(target_arch = "aarch64")]
+        let wrote_fast = {
+            use archmage::SimdToken;
+            if let Some(t) = archmage::NeonToken::summon() {
+                match channels {
+                    Channels::Gray => {
+                        neon::write_row_neon::<1>(
+                            t,
+                            &scratch.pix_cur,
+                            decor,
+                            adapt.as_ref(),
+                            &widths,
+                            lw,
+                            dst,
+                        );
+                    }
+                    Channels::Rgb => {
+                        neon::write_row_neon::<3>(
+                            t,
+                            &scratch.pix_cur,
+                            decor,
+                            adapt.as_ref(),
+                            &widths,
+                            lw,
+                            dst,
+                        );
+                    }
+                    Channels::Rgba => {
+                        neon::write_row_neon::<4>(
+                            t,
+                            &scratch.pix_cur,
+                            decor,
+                            adapt.as_ref(),
+                            &widths,
+                            lw,
+                            dst,
+                        );
+                    }
+                    _ => return Err(BAD_RANS_V2),
+                }
+                true
+            } else {
+                false
+            }
+        };
+        #[cfg(target_arch = "wasm32")]
+        let wrote_fast = {
+            use archmage::SimdToken;
+            if let Some(t) = archmage::Wasm128Token::summon() {
+                match channels {
+                    Channels::Gray => {
+                        wasm::write_row_wasm::<1>(
+                            t,
+                            &scratch.pix_cur,
+                            decor,
+                            adapt.as_ref(),
+                            &widths,
+                            lw,
+                            dst,
+                        );
+                    }
+                    Channels::Rgb => {
+                        wasm::write_row_wasm::<3>(
+                            t,
+                            &scratch.pix_cur,
+                            decor,
+                            adapt.as_ref(),
+                            &widths,
+                            lw,
+                            dst,
+                        );
+                    }
+                    Channels::Rgba => {
+                        wasm::write_row_wasm::<4>(
+                            t,
+                            &scratch.pix_cur,
+                            decor,
+                            adapt.as_ref(),
+                            &widths,
+                            lw,
+                            dst,
+                        );
+                    }
+                    _ => return Err(BAD_RANS_V2),
+                }
+                true
+            } else {
+                false
+            }
+        };
+        #[cfg(not(any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "wasm32"
+        )))]
         let wrote_fast = false;
         if !wrote_fast {
             match channels {

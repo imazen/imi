@@ -4,6 +4,15 @@ use archmage::prelude::*;
 static LUT_BL_LO: [u8; 16] = [0, 1, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4];
 static LUT_BL_HI: [u8; 16] = [0, 5, 6, 6, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7];
 
+/// Pre-shifted by `<< 3` (`0, 8, 16, 24, 32, 40, 48, 56`) so `bitlen_clamped7_sh3_u8`
+/// accepts any raw saturated `u8` in `0..=255` directly without clamping to 64 or
+/// shifting left by 3. When bit 7 is set (`128..=255`), `pshufb(LO, a8)` returns 0
+/// while `hi_n = (a8 >> 4) & 15` (`8..=15`) returns 56, so `max(0, 56) = 56`.
+static LUT_BL_LO_SH3: [u8; 16] = [0, 8, 16, 16, 24, 24, 24, 24, 32, 32, 32, 32, 32, 32, 32, 32];
+static LUT_BL_HI_SH3: [u8; 16] = [
+    0, 40, 48, 48, 56, 56, 56, 56, 56, 56, 56, 56, 56, 56, 56, 56,
+];
+
 struct K2 {
     cmap: [[u8; 16]; 4],
     vt: __m256i,
@@ -37,26 +46,43 @@ fn st32(_t: X64V3Token, a: &mut [u32], v: __m256i) {
     _mm256_storeu_si256(r, v);
 }
 
-/// 16-lane `bitlen(act).min(7)` directly in 128-bit SSE from `u16x16` `act` (0..=1530).
-/// Zero float conversion, 6 instructions total for all 16 lanes!
+/// 16-lane `bitlen(a8).min(7)` directly in 128-bit SSE from `u8x16` clamped to `<= 64`.
 #[rite(import_intrinsics)]
 #[inline(always)]
-pub(super) fn bitlen_clamped7_u16(_t: X64V3Token, act16: __m256i) -> __m128i {
-    let clamped = _mm256_min_epu16(act16, _mm256_set1_epi16(64));
-    let a8 = _mm_packus_epi16(
-        _mm256_castsi256_si128(clamped),
-        _mm256_extracti128_si256::<1>(clamped),
-    );
+fn bitlen_clamped7_u8(_t: X64V3Token, a8: __m128i) -> __m128i {
     let lo = _mm_shuffle_epi8(_mm_loadu_si128(&LUT_BL_LO), a8);
     let hi_n = _mm_and_si128(_mm_srli_epi16::<4>(a8), _mm_set1_epi8(15));
     let hi = _mm_shuffle_epi8(_mm_loadu_si128(&LUT_BL_HI), hi_n);
     _mm_max_epu8(lo, hi)
 }
 
-/// 16-lane 64-entry LUT directly from `raw8` (`0..=63` per byte) -> `(ctx0, ctx1)`.
+/// 16-lane `bitlen(a8).min(7) << 3` directly from any raw `u8x16` (`0..=255`).
 #[rite(import_intrinsics)]
 #[inline(always)]
-fn lut64_from_u8(_t: X64V3Token, cmap: &[[u8; 16]; 4], raw8: __m128i) -> (__m256i, __m256i) {
+fn bitlen_clamped7_sh3_u8(_t: X64V3Token, a8: __m128i) -> __m128i {
+    let lo = _mm_shuffle_epi8(_mm_loadu_si128(&LUT_BL_LO_SH3), a8);
+    let hi_n = _mm_and_si128(_mm_srli_epi16::<4>(a8), _mm_set1_epi8(15));
+    let hi = _mm_shuffle_epi8(_mm_loadu_si128(&LUT_BL_HI_SH3), hi_n);
+    _mm_max_epu8(lo, hi)
+}
+
+/// 16-lane `bitlen(act).min(7)` directly in 128-bit SSE from `u16x16` `act` (0..=1530).
+/// Zero float conversion, 6 instructions total for all 16 lanes!
+#[rite(import_intrinsics)]
+#[inline(always)]
+pub(super) fn bitlen_clamped7_u16(t: X64V3Token, act16: __m256i) -> __m128i {
+    let clamped = _mm256_min_epu16(act16, _mm256_set1_epi16(64));
+    let a8 = _mm_packus_epi16(
+        _mm256_castsi256_si128(clamped),
+        _mm256_extracti128_si256::<1>(clamped),
+    );
+    bitlen_clamped7_u8(t, a8)
+}
+
+/// 16-lane 64-entry LUT directly from `raw8` (`0..=63` per byte) -> 16 context bytes.
+#[rite(import_intrinsics)]
+#[inline(always)]
+fn lut64_u8(_t: X64V3Token, cmap: &[[u8; 16]; 4], raw8: __m128i) -> __m128i {
     let lo_idx = _mm_and_si128(raw8, _mm_set1_epi8(15));
     let q0 = _mm_shuffle_epi8(_mm_loadu_si128(&cmap[0]), lo_idx);
     let q1 = _mm_shuffle_epi8(_mm_loadu_si128(&cmap[1]), lo_idx);
@@ -67,11 +93,38 @@ fn lut64_from_u8(_t: X64V3Token, cmap: &[[u8; 16]; 4], raw8: __m128i) -> (__m256
     let b5 = _mm_slli_epi16::<2>(raw8);
     let q01 = _mm_blendv_epi8(q0, q1, b4);
     let q23 = _mm_blendv_epi8(q2, q3, b4);
-    let res = _mm_blendv_epi8(q01, q23, b5);
+    _mm_blendv_epi8(q01, q23, b5)
+}
+
+/// 16-lane 64-entry LUT directly from `raw8` (`0..=63` per byte) -> `(ctx0, ctx1)`.
+#[rite(import_intrinsics)]
+#[inline(always)]
+fn lut64_from_u8(t: X64V3Token, cmap: &[[u8; 16]; 4], raw8: __m128i) -> (__m256i, __m256i) {
+    let res = lut64_u8(t, cmap, raw8);
     (
         _mm256_cvtepu8_epi32(res),
         _mm256_cvtepu8_epi32(_mm_srli_si128::<8>(res)),
     )
+}
+
+/// Bounds-check-free packed `[u64; 4]` 8-lane software gather (`TBL_LEN` is power of 2).
+#[rite(import_intrinsics)]
+#[inline(always)]
+fn gather8_avx2<const TBL_LEN: usize>(
+    _t: X64V3Token,
+    dec: &[u32; TBL_LEN],
+    ix: __m256i,
+) -> __m256i {
+    let mut ia = [0u64; 4];
+    _mm256_storeu_si256(&mut ia, ix);
+    let mut ev = [0u64; 4];
+    for j in 0..4 {
+        let p = ia[j];
+        let lo = dec[(p as usize) & (TBL_LEN - 1)] as u64;
+        let hi = dec[((p >> 32) as usize) & (TBL_LEN - 1)] as u64;
+        ev[j] = lo | (hi << 32);
+    }
+    _mm256_loadu_si256(&ev)
 }
 
 /// Bounds-check-free packed `[u64; 8]` 16-lane software gather (`TBL_LEN` is power of 2).
@@ -284,8 +337,51 @@ fn finish2<const TBL_LEN: usize>(t: X64V3Token, i: &Inst2<'_, '_, TBL_LEN>, st: 
     st.wp = i.wp;
 }
 
+/// Interior `Grid3Res` raw class (`0..=63` per byte in `__m128i`) for `row > 0`
+/// (`x >= 1` and `x + 1 < widths[l]` for all 16 lanes), specialized on `HAS_CROSS`.
+#[rite(import_intrinsics)]
+#[inline(always)]
+fn grid3res_inner_row_gt0_u8<const HAS_CROSS: bool>(
+    t: X64V3Token,
+    x: usize,
+    w8: __m128i,
+    prev: &[[u8; NL]],
+    cross: Option<&[[u8; NL]]>,
+) -> __m128i {
+    let c1_8 = _mm_set1_epi8(1);
+    let c2_8 = _mm_set1_epi8(2);
+    let c4_8 = _mm_set1_epi8(4);
+
+    let un8 = _mm_loadu_si128(&prev[x]);
+    let unw8 = _mm_loadu_si128(&prev[x - 1]);
+    let une8 = _mm_loadu_si128(&prev[x + 1]);
+    let bs_sat = _mm_adds_epu8(w8, un8);
+    let diag_sat = _mm_adds_epu8(unw8, une8);
+    let act_sat = _mm_adds_epu8(_mm_adds_epu8(bs_sat, bs_sat), diag_sat);
+    let act_sh3 = bitlen_clamped7_sh3_u8(t, act_sat);
+    let cr4 = if HAS_CROSS {
+        let sign8 = _mm_set1_epi8(0x80u8 as i8);
+        let c2_bias8 = _mm_set1_epi8((2u8 ^ 0x80) as i8);
+        let c8 = _mm_loadu_si128(&cross.unwrap()[x]);
+        let gt2 = _mm_cmpgt_epi8(_mm_xor_si128(c8, sign8), c2_bias8);
+        _mm_and_si128(gt2, c4_8)
+    } else {
+        let diag16 = _mm256_add_epi16(_mm256_cvtepu8_epi16(unw8), _mm256_cvtepu8_epi16(une8));
+        let bs16 = _mm256_add_epi16(_mm256_cvtepu8_epi16(w8), _mm256_cvtepu8_epi16(un8));
+        let gt16 = _mm256_cmpgt_epi16(diag16, _mm256_add_epi16(bs16, _mm256_set1_epi16(2)));
+        let gt8 = _mm_packs_epi16(
+            _mm256_castsi256_si128(gt16),
+            _mm256_extracti128_si256::<1>(gt16),
+        );
+        _mm_and_si128(gt8, c4_8)
+    };
+    let sw2 = _mm_and_si128(_mm_add_epi8(w8, w8), c2_8);
+    let sn1 = _mm_and_si128(un8, c1_8);
+    _mm_or_si128(_mm_or_si128(act_sh3, cr4), _mm_or_si128(sw2, sn1))
+}
+
 /// Compute 16-lane `Grid3Res` raw class (`0..=63` per byte in `__m128i`) for interior columns
-/// (`x >= 1` and `x + 1 < widths[l]` for all 16 lanes).
+/// (`x >= 1` and `x + 1 < widths[l]` for all 16 lanes). Shared with AVX-512 path.
 #[rite(import_intrinsics)]
 #[inline(always)]
 pub(super) fn grid3res_inner_u8(
@@ -296,42 +392,21 @@ pub(super) fn grid3res_inner_u8(
     prev: &[[u8; NL]],
     cross: Option<&[[u8; NL]]>,
 ) -> __m128i {
-    let c1_8 = _mm_set1_epi8(1);
-    let c2_8 = _mm_set1_epi8(2);
-    let c4_8 = _mm_set1_epi8(4);
-    let sign8 = _mm_set1_epi8(0x80u8 as i8);
-    let c2_bias8 = _mm_set1_epi8((2u8 ^ 0x80) as i8);
-
     if row > 0 {
-        let un8 = _mm_loadu_si128(&prev[x]);
-        let unw16 = _mm256_cvtepu8_epi16(_mm_loadu_si128(&prev[x - 1]));
-        let une16 = _mm256_cvtepu8_epi16(_mm_loadu_si128(&prev[x + 1]));
-        let diag16 = _mm256_add_epi16(unw16, une16);
-        let bs16 = _mm256_add_epi16(_mm256_cvtepu8_epi16(w8), _mm256_cvtepu8_epi16(un8));
-        let act16 = _mm256_add_epi16(_mm256_slli_epi16::<1>(bs16), diag16);
-        let act8 = bitlen_clamped7_u16(t, act16);
-        let cr4 = if let Some(cr) = cross {
-            let c8 = _mm_loadu_si128(&cr[x]);
-            let gt2 = _mm_cmpgt_epi8(_mm_xor_si128(c8, sign8), c2_bias8);
-            _mm_and_si128(gt2, c4_8)
+        if cross.is_some() {
+            grid3res_inner_row_gt0_u8::<true>(t, x, w8, prev, cross)
         } else {
-            let gt16 = _mm256_cmpgt_epi16(diag16, _mm256_add_epi16(bs16, _mm256_set1_epi16(2)));
-            let gt8 = _mm_packs_epi16(
-                _mm256_castsi256_si128(gt16),
-                _mm256_extracti128_si256::<1>(gt16),
-            );
-            _mm_and_si128(gt8, c4_8)
-        };
-        let sw2 = _mm_and_si128(_mm_add_epi8(w8, w8), c2_8);
-        let sn1 = _mm_and_si128(un8, c1_8);
-        _mm_or_si128(
-            _mm_or_si128(_mm_slli_epi16::<3>(act8), cr4),
-            _mm_or_si128(sw2, sn1),
-        )
+            grid3res_inner_row_gt0_u8::<false>(t, x, w8, prev, None)
+        }
     } else {
-        let act16 = _mm256_slli_epi16::<2>(_mm256_cvtepu8_epi16(w8));
-        let act8 = bitlen_clamped7_u16(t, act16);
+        let c2_8 = _mm_set1_epi8(2);
+        let c4_8 = _mm_set1_epi8(4);
+        let bs2 = _mm_adds_epu8(w8, w8);
+        let act_sat = _mm_adds_epu8(bs2, bs2);
+        let act_sh3 = bitlen_clamped7_sh3_u8(t, act_sat);
         let cr4 = if let Some(cr) = cross {
+            let sign8 = _mm_set1_epi8(0x80u8 as i8);
+            let c2_bias8 = _mm_set1_epi8((2u8 ^ 0x80) as i8);
             let c8 = _mm_loadu_si128(&cr[x]);
             let gt2 = _mm_cmpgt_epi8(_mm_xor_si128(c8, sign8), c2_bias8);
             _mm_and_si128(gt2, c4_8)
@@ -339,11 +414,11 @@ pub(super) fn grid3res_inner_u8(
             _mm_setzero_si128()
         };
         let sw2 = _mm_and_si128(_mm_add_epi8(w8, w8), c2_8);
-        _mm_or_si128(_mm_or_si128(_mm_slli_epi16::<3>(act8), cr4), sw2)
+        _mm_or_si128(_mm_or_si128(act_sh3, cr4), sw2)
     }
 }
 
-/// General step for edge columns (`x == 0`, `x >= min_w - 1`) or all-run skip.
+/// General step for edge columns (`x == 0`, `x >= min_w - 1`), `row == 0`, or all-run skip.
 #[rite(import_intrinsics)]
 fn step_slow<const LOG_M: i32, const TBL_LEN: usize>(
     t: X64V3Token,
@@ -461,30 +536,61 @@ fn step_slow<const LOG_M: i32, const TBL_LEN: usize>(
         _mm_or_si128(sw2, sn1),
     );
 
-    let (ctx0, ctx1) = lut64_from_u8(t, &i.k.cmap, raw8);
-    let idx0 = _mm256_or_si256(
-        _mm256_slli_epi32::<LOG_M>(ctx0),
-        _mm256_and_si256(i.x0, m_mask),
-    );
-    let idx1 = _mm256_or_si256(
-        _mm256_slli_epi32::<LOG_M>(ctx1),
-        _mm256_and_si256(i.x1, m_mask),
-    );
-    let (e0, e1) = gather16_avx2::<TBL_LEN>(t, i.dec, idx0, idx1);
-    token_update::<LOG_M>(t, e0, a0, i.w, &mut i.wp, &mut i.x0);
-    token_update::<LOG_M>(t, e1, a1, i.w, &mut i.wp, &mut i.x1);
-
-    let hi = _mm256_or_si256(_mm256_and_si256(e0, a0), _mm256_and_si256(e1, a1));
-    let (w0, w1) = if _mm256_testz_si256(hi, hi_mask) != 0 {
-        (
-            no_extra(t, &i.k, &mut i.r0, a0, e0),
-            no_extra(t, &i.k, &mut i.r1, a1, e1),
-        )
+    let (w0, w1) = if bm0 == 0xFF {
+        let ctx = lut64_u8(t, &i.k.cmap, raw8);
+        let ctx1 = _mm256_cvtepu8_epi32(_mm_srli_si128::<8>(ctx));
+        let idx1 = _mm256_or_si256(
+            _mm256_slli_epi32::<LOG_M>(ctx1),
+            _mm256_and_si256(i.x1, m_mask),
+        );
+        let e1 = gather8_avx2::<TBL_LEN>(t, i.dec, idx1);
+        token_update::<LOG_M>(t, e1, a1, i.w, &mut i.wp, &mut i.x1);
+        let v1 = if _mm256_testz_si256(_mm256_and_si256(e1, a1), hi_mask) != 0 {
+            no_extra(t, &i.k, &mut i.r1, a1, e1)
+        } else {
+            extra_phase(t, &i.k, i.w, &mut i.wp, &mut i.x1, &mut i.r1, a1, e1)
+        };
+        (zero, v1)
+    } else if bm1 == 0xFF {
+        let ctx = lut64_u8(t, &i.k.cmap, raw8);
+        let ctx0 = _mm256_cvtepu8_epi32(ctx);
+        let idx0 = _mm256_or_si256(
+            _mm256_slli_epi32::<LOG_M>(ctx0),
+            _mm256_and_si256(i.x0, m_mask),
+        );
+        let e0 = gather8_avx2::<TBL_LEN>(t, i.dec, idx0);
+        token_update::<LOG_M>(t, e0, a0, i.w, &mut i.wp, &mut i.x0);
+        let v0 = if _mm256_testz_si256(_mm256_and_si256(e0, a0), hi_mask) != 0 {
+            no_extra(t, &i.k, &mut i.r0, a0, e0)
+        } else {
+            extra_phase(t, &i.k, i.w, &mut i.wp, &mut i.x0, &mut i.r0, a0, e0)
+        };
+        (v0, zero)
     } else {
-        (
-            extra_phase(t, &i.k, i.w, &mut i.wp, &mut i.x0, &mut i.r0, a0, e0),
-            extra_phase(t, &i.k, i.w, &mut i.wp, &mut i.x1, &mut i.r1, a1, e1),
-        )
+        let (ctx0, ctx1) = lut64_from_u8(t, &i.k.cmap, raw8);
+        let idx0 = _mm256_or_si256(
+            _mm256_slli_epi32::<LOG_M>(ctx0),
+            _mm256_and_si256(i.x0, m_mask),
+        );
+        let idx1 = _mm256_or_si256(
+            _mm256_slli_epi32::<LOG_M>(ctx1),
+            _mm256_and_si256(i.x1, m_mask),
+        );
+        let (e0, e1) = gather16_avx2::<TBL_LEN>(t, i.dec, idx0, idx1);
+        token_update::<LOG_M>(t, e0, a0, i.w, &mut i.wp, &mut i.x0);
+        token_update::<LOG_M>(t, e1, a1, i.w, &mut i.wp, &mut i.x1);
+        let hi = _mm256_or_si256(_mm256_and_si256(e0, a0), _mm256_and_si256(e1, a1));
+        if _mm256_testz_si256(hi, hi_mask) != 0 {
+            (
+                no_extra(t, &i.k, &mut i.r0, a0, e0),
+                no_extra(t, &i.k, &mut i.r1, a1, e1),
+            )
+        } else {
+            (
+                extra_phase(t, &i.k, i.w, &mut i.wp, &mut i.x0, &mut i.r0, a0, e0),
+                extra_phase(t, &i.k, i.w, &mut i.wp, &mut i.x1, &mut i.r1, a1, e1),
+            )
+        }
     };
     let w8 = pack16_u8(t, w0, w1);
     _mm_storeu_si128(&mut out[x], w8);
@@ -492,10 +598,11 @@ fn step_slow<const LOG_M: i32, const TBL_LEN: usize>(
     i.xi = x + 1;
 }
 
-/// Hot-loop macro for interior columns (`1 <= x < min_w - 1`):
+/// Hot-loop macro for interior columns (`row > 0`, `1 <= x < min_w - 1`):
 /// all 16 lanes are guaranteed in-width AND have valid `prev[x-1]` and `prev[x+1]`.
+/// Includes fast 8-lane half-skip (`bm0 == 0xFF` / `bm1 == 0xFF`) without breaking 2-way lockstep.
 macro_rules! avx2_step_inner {
-    ($t:expr, $inst:expr, $wid0:expr, $wid1:expr, $lw:expr, $out_c:expr, $log_m:expr, $tbl_len:expr) => {{
+    ($t:expr, $inst:expr, $wid0:expr, $wid1:expr, $lw:expr, $out_c:expr, $log_m:expr, $tbl_len:expr, $has_cross:expr) => {{
         let zero = _mm256_setzero_si256();
         let ones = _mm256_set1_epi32(-1);
         let m_mask = _mm256_set1_epi32(((1u32 << $log_m) - 1) as i32);
@@ -503,7 +610,8 @@ macro_rules! avx2_step_inner {
         let or_r = _mm256_or_si256($inst.r0, $inst.r1);
         if _mm256_testz_si256(or_r, or_r) != 0 {
             let x = $inst.xi;
-            let raw8 = grid3res_inner_u8($t, $inst.row, x, $inst.w8, $inst.prev, $inst.cross);
+            let raw8 =
+                grid3res_inner_row_gt0_u8::<$has_cross>($t, x, $inst.w8, $inst.prev, $inst.cross);
             let (ctx0, ctx1) = lut64_from_u8($t, &$inst.k.cmap, raw8);
             let i0 = _mm256_or_si256(
                 _mm256_slli_epi32::<$log_m>(ctx0),
@@ -551,45 +659,34 @@ macro_rules! avx2_step_inner {
         } else {
             let in_r0 = _mm256_cmpgt_epi32($inst.r0, zero);
             let in_r1 = _mm256_cmpgt_epi32($inst.r1, zero);
-            if _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_and_si256(in_r0, in_r1))) == 0xFF {
+            let bm0 = _mm256_movemask_ps(_mm256_castsi256_ps(in_r0));
+            let bm1 = _mm256_movemask_ps(_mm256_castsi256_ps(in_r1));
+            if (bm0 & bm1) == 0xFF {
                 step_slow::<$log_m, $tbl_len>($t, &mut $inst, $wid0, $wid1, $lw, $out_c);
             } else {
                 $inst.r0 = _mm256_add_epi32($inst.r0, in_r0);
                 $inst.r1 = _mm256_add_epi32($inst.r1, in_r1);
-                let a0 = _mm256_xor_si256(in_r0, ones);
-                let a1 = _mm256_xor_si256(in_r1, ones);
                 let x = $inst.xi;
-                let raw8 = grid3res_inner_u8($t, $inst.row, x, $inst.w8, $inst.prev, $inst.cross);
-                let (ctx0, ctx1) = lut64_from_u8($t, &$inst.k.cmap, raw8);
-                let i0 = _mm256_or_si256(
-                    _mm256_slli_epi32::<$log_m>(ctx0),
-                    _mm256_and_si256($inst.x0, m_mask),
+                let raw8 = grid3res_inner_row_gt0_u8::<$has_cross>(
+                    $t,
+                    x,
+                    $inst.w8,
+                    $inst.prev,
+                    $inst.cross,
                 );
-                let i1 = _mm256_or_si256(
-                    _mm256_slli_epi32::<$log_m>(ctx1),
-                    _mm256_and_si256($inst.x1, m_mask),
-                );
-                let (e0, e1) = gather16_avx2::<$tbl_len>($t, $inst.dec, i0, i1);
-                token_update::<$log_m>($t, e0, a0, $inst.w, &mut $inst.wp, &mut $inst.x0);
-                token_update::<$log_m>($t, e1, a1, $inst.w, &mut $inst.wp, &mut $inst.x1);
-                let hi = _mm256_or_si256(_mm256_and_si256(e0, a0), _mm256_and_si256(e1, a1));
-                let (w0, w1) = if _mm256_testz_si256(hi, hi_mask) != 0 {
-                    (
-                        no_extra($t, &$inst.k, &mut $inst.r0, a0, e0),
-                        no_extra($t, &$inst.k, &mut $inst.r1, a1, e1),
-                    )
-                } else {
-                    (
-                        extra_phase(
-                            $t,
-                            &$inst.k,
-                            $inst.w,
-                            &mut $inst.wp,
-                            &mut $inst.x0,
-                            &mut $inst.r0,
-                            a0,
-                            e0,
-                        ),
+                let (w0, w1) = if bm0 == 0xFF {
+                    let a1 = _mm256_xor_si256(in_r1, ones);
+                    let ctx = lut64_u8($t, &$inst.k.cmap, raw8);
+                    let ctx1 = _mm256_cvtepu8_epi32(_mm_srli_si128::<8>(ctx));
+                    let i1 = _mm256_or_si256(
+                        _mm256_slli_epi32::<$log_m>(ctx1),
+                        _mm256_and_si256($inst.x1, m_mask),
+                    );
+                    let e1 = gather8_avx2::<$tbl_len>($t, $inst.dec, i1);
+                    token_update::<$log_m>($t, e1, a1, $inst.w, &mut $inst.wp, &mut $inst.x1);
+                    let v1 = if _mm256_testz_si256(_mm256_and_si256(e1, a1), hi_mask) != 0 {
+                        no_extra($t, &$inst.k, &mut $inst.r1, a1, e1)
+                    } else {
                         extra_phase(
                             $t,
                             &$inst.k,
@@ -599,8 +696,79 @@ macro_rules! avx2_step_inner {
                             &mut $inst.r1,
                             a1,
                             e1,
-                        ),
-                    )
+                        )
+                    };
+                    (zero, v1)
+                } else if bm1 == 0xFF {
+                    let a0 = _mm256_xor_si256(in_r0, ones);
+                    let ctx = lut64_u8($t, &$inst.k.cmap, raw8);
+                    let ctx0 = _mm256_cvtepu8_epi32(ctx);
+                    let i0 = _mm256_or_si256(
+                        _mm256_slli_epi32::<$log_m>(ctx0),
+                        _mm256_and_si256($inst.x0, m_mask),
+                    );
+                    let e0 = gather8_avx2::<$tbl_len>($t, $inst.dec, i0);
+                    token_update::<$log_m>($t, e0, a0, $inst.w, &mut $inst.wp, &mut $inst.x0);
+                    let v0 = if _mm256_testz_si256(_mm256_and_si256(e0, a0), hi_mask) != 0 {
+                        no_extra($t, &$inst.k, &mut $inst.r0, a0, e0)
+                    } else {
+                        extra_phase(
+                            $t,
+                            &$inst.k,
+                            $inst.w,
+                            &mut $inst.wp,
+                            &mut $inst.x0,
+                            &mut $inst.r0,
+                            a0,
+                            e0,
+                        )
+                    };
+                    (v0, zero)
+                } else {
+                    let a0 = _mm256_xor_si256(in_r0, ones);
+                    let a1 = _mm256_xor_si256(in_r1, ones);
+                    let (ctx0, ctx1) = lut64_from_u8($t, &$inst.k.cmap, raw8);
+                    let i0 = _mm256_or_si256(
+                        _mm256_slli_epi32::<$log_m>(ctx0),
+                        _mm256_and_si256($inst.x0, m_mask),
+                    );
+                    let i1 = _mm256_or_si256(
+                        _mm256_slli_epi32::<$log_m>(ctx1),
+                        _mm256_and_si256($inst.x1, m_mask),
+                    );
+                    let (e0, e1) = gather16_avx2::<$tbl_len>($t, $inst.dec, i0, i1);
+                    token_update::<$log_m>($t, e0, a0, $inst.w, &mut $inst.wp, &mut $inst.x0);
+                    token_update::<$log_m>($t, e1, a1, $inst.w, &mut $inst.wp, &mut $inst.x1);
+                    let hi = _mm256_or_si256(_mm256_and_si256(e0, a0), _mm256_and_si256(e1, a1));
+                    if _mm256_testz_si256(hi, hi_mask) != 0 {
+                        (
+                            no_extra($t, &$inst.k, &mut $inst.r0, a0, e0),
+                            no_extra($t, &$inst.k, &mut $inst.r1, a1, e1),
+                        )
+                    } else {
+                        (
+                            extra_phase(
+                                $t,
+                                &$inst.k,
+                                $inst.w,
+                                &mut $inst.wp,
+                                &mut $inst.x0,
+                                &mut $inst.r0,
+                                a0,
+                                e0,
+                            ),
+                            extra_phase(
+                                $t,
+                                &$inst.k,
+                                $inst.w,
+                                &mut $inst.wp,
+                                &mut $inst.x1,
+                                &mut $inst.r1,
+                                a1,
+                                e1,
+                            ),
+                        )
+                    }
                 };
                 let w8 = pack16_u8($t, w0, w1);
                 _mm_storeu_si128(&mut $out_c[x], w8);
@@ -613,7 +781,7 @@ macro_rules! avx2_step_inner {
 
 #[arcane(import_intrinsics)]
 #[allow(clippy::too_many_arguments)]
-fn decode_row_avx2<const LOG_M: i32, const TBL_LEN: usize>(
+fn decode_row_avx2<const LOG_M: i32, const TBL_LEN: usize, const HAS_CROSS: bool>(
     t: X64V3Token,
     md: &DecModelV2,
     dec: &[u32; TBL_LEN],
@@ -627,14 +795,21 @@ fn decode_row_avx2<const LOG_M: i32, const TBL_LEN: usize>(
     out: &mut [[u8; NL]],
 ) {
     let (wid0, wid1) = (ld32(t, &widths[..8]), ld32(t, &widths[8..]));
+    let mut a = inst2(t, md, dec, words, st, prev, cross, row);
+    if row == 0 {
+        while a.xi < lw {
+            step_slow::<LOG_M, TBL_LEN>(t, &mut a, wid0, wid1, lw, out);
+        }
+        finish2(t, &a, st);
+        return;
+    }
     let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
     let inner_w = min_w.min(lw).saturating_sub(1);
-    let mut a = inst2(t, md, dec, words, st, prev, cross, row);
     if a.xi < lw {
         step_slow::<LOG_M, TBL_LEN>(t, &mut a, wid0, wid1, lw, out);
     }
     while a.xi < inner_w {
-        avx2_step_inner!(t, a, wid0, wid1, lw, out, LOG_M, TBL_LEN);
+        avx2_step_inner!(t, a, wid0, wid1, lw, out, LOG_M, TBL_LEN, HAS_CROSS);
     }
     while a.xi < lw {
         step_slow::<LOG_M, TBL_LEN>(t, &mut a, wid0, wid1, lw, out);
@@ -642,10 +817,10 @@ fn decode_row_avx2<const LOG_M: i32, const TBL_LEN: usize>(
     finish2(t, &a, st);
 }
 
-/// Lockstep 2-slot AVX2 row decoder (R' and B' sharing `cross = Some(G)`).
+/// Lockstep 2-slot AVX2 row decoder (R' and B' sharing `cross = Some(G)`, or G and A).
 #[arcane(import_intrinsics)]
 #[allow(clippy::too_many_arguments)]
-fn decode_row2_avx2<const LOG_M: i32, const TBL_LEN: usize>(
+fn decode_row2_avx2<const LOG_M: i32, const TBL_LEN: usize, const HAS_CROSS: bool>(
     t: X64V3Token,
     md: [&DecModelV2; 2],
     dec: [&[u32; TBL_LEN]; 2],
@@ -659,12 +834,23 @@ fn decode_row2_avx2<const LOG_M: i32, const TBL_LEN: usize>(
     out: [&mut [[u8; NL]]; 2],
 ) {
     let (wid0, wid1) = (ld32(t, &widths[..8]), ld32(t, &widths[8..]));
-    let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
-    let inner_w = min_w.min(lw).saturating_sub(1);
     let [sa, sb] = st;
     let [oa, ob] = out;
     let mut a = inst2(t, md[0], dec[0], words[0], sa, prev[0], cross, row);
     let mut b = inst2(t, md[1], dec[1], words[1], sb, prev[1], cross, row);
+    if row == 0 {
+        while a.xi < lw {
+            step_slow::<LOG_M, TBL_LEN>(t, &mut a, wid0, wid1, lw, oa);
+        }
+        while b.xi < lw {
+            step_slow::<LOG_M, TBL_LEN>(t, &mut b, wid0, wid1, lw, ob);
+        }
+        finish2(t, &a, sa);
+        finish2(t, &b, sb);
+        return;
+    }
+    let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
+    let inner_w = min_w.min(lw).saturating_sub(1);
     if a.xi < lw {
         step_slow::<LOG_M, TBL_LEN>(t, &mut a, wid0, wid1, lw, oa);
     }
@@ -672,14 +858,14 @@ fn decode_row2_avx2<const LOG_M: i32, const TBL_LEN: usize>(
         step_slow::<LOG_M, TBL_LEN>(t, &mut b, wid0, wid1, lw, ob);
     }
     while a.xi < inner_w && b.xi < inner_w {
-        avx2_step_inner!(t, a, wid0, wid1, lw, oa, LOG_M, TBL_LEN);
-        avx2_step_inner!(t, b, wid0, wid1, lw, ob, LOG_M, TBL_LEN);
+        avx2_step_inner!(t, a, wid0, wid1, lw, oa, LOG_M, TBL_LEN, HAS_CROSS);
+        avx2_step_inner!(t, b, wid0, wid1, lw, ob, LOG_M, TBL_LEN, HAS_CROSS);
     }
     while a.xi < inner_w {
-        avx2_step_inner!(t, a, wid0, wid1, lw, oa, LOG_M, TBL_LEN);
+        avx2_step_inner!(t, a, wid0, wid1, lw, oa, LOG_M, TBL_LEN, HAS_CROSS);
     }
     while b.xi < inner_w {
-        avx2_step_inner!(t, b, wid0, wid1, lw, ob, LOG_M, TBL_LEN);
+        avx2_step_inner!(t, b, wid0, wid1, lw, ob, LOG_M, TBL_LEN, HAS_CROSS);
     }
     while a.xi < lw {
         step_slow::<LOG_M, TBL_LEN>(t, &mut a, wid0, wid1, lw, oa);
@@ -707,7 +893,15 @@ pub(super) fn decode_row_avx2_dispatch(
     macro_rules! go {
         ($lm:expr, $len:expr) => {{
             let dec: &[u32; $len] = md.dec.as_ref().try_into().unwrap();
-            decode_row_avx2::<$lm, $len>(t, md, dec, words, st, widths, lw, row, prev, cross, out);
+            if cross.is_some() {
+                decode_row_avx2::<$lm, $len, true>(
+                    t, md, dec, words, st, widths, lw, row, prev, cross, out,
+                );
+            } else {
+                decode_row_avx2::<$lm, $len, false>(
+                    t, md, dec, words, st, widths, lw, row, prev, None, out,
+                );
+            }
         }};
     }
     match (md.log_m, md.dec.len()) {
@@ -737,19 +931,35 @@ pub(super) fn decode_row2_avx2_dispatch(
         ($lm:expr, $len:expr) => {{
             let d0: &[u32; $len] = md[0].dec.as_ref().try_into().unwrap();
             let d1: &[u32; $len] = md[1].dec.as_ref().try_into().unwrap();
-            decode_row2_avx2::<$lm, $len>(
-                t,
-                md,
-                [d0, d1],
-                words,
-                st,
-                widths,
-                lw,
-                row,
-                prev,
-                cross,
-                out,
-            );
+            if cross.is_some() {
+                decode_row2_avx2::<$lm, $len, true>(
+                    t,
+                    md,
+                    [d0, d1],
+                    words,
+                    st,
+                    widths,
+                    lw,
+                    row,
+                    prev,
+                    cross,
+                    out,
+                );
+            } else {
+                decode_row2_avx2::<$lm, $len, false>(
+                    t,
+                    md,
+                    [d0, d1],
+                    words,
+                    st,
+                    widths,
+                    lw,
+                    row,
+                    prev,
+                    None,
+                    out,
+                );
+            }
         }};
     }
     match (md[0].log_m, md[0].dec.len()) {

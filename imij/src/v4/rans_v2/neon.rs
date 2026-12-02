@@ -182,3 +182,270 @@ pub(super) fn unpredict_row_neon(
         }),
     }
 }
+
+#[rite(import_intrinsics)]
+#[inline(always)]
+fn adapt_lift_neon(
+    _t: NeonToken,
+    g8: uint8x16_t,
+    r8: uint8x16_t,
+    b8: uint8x16_t,
+    gr: [int16x8_t; 2],
+    gb: [int16x8_t; 2],
+    rb: [int16x8_t; 2],
+) -> (uint8x16_t, uint8x16_t) {
+    let c128 = vdupq_n_s16(128);
+    let mff = vdupq_n_s16(0x00FF);
+    let g_lo = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(g8)));
+    let g_hi = vreinterpretq_s16_u16(vmovl_high_u8(g8));
+    let r_lo = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(r8)));
+    let r_hi = vreinterpretq_s16_u16(vmovl_high_u8(r8));
+    let b_lo = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(b8)));
+    let b_hi = vreinterpretq_s16_u16(vmovl_high_u8(b8));
+
+    let gs_lo = vsubq_s16(g_lo, c128);
+    let gs_hi = vsubq_s16(g_hi, c128);
+    let rv_lo = vandq_s16(
+        vaddq_s16(r_lo, vshrq_n_s16::<5>(vmulq_s16(gr[0], gs_lo))),
+        mff,
+    );
+    let rv_hi = vandq_s16(
+        vaddq_s16(r_hi, vshrq_n_s16::<5>(vmulq_s16(gr[1], gs_hi))),
+        mff,
+    );
+    let rs_lo = vsubq_s16(rv_lo, c128);
+    let rs_hi = vsubq_s16(rv_hi, c128);
+    let pb_lo = vshrq_n_s16::<5>(vaddq_s16(vmulq_s16(gb[0], gs_lo), vmulq_s16(rb[0], rs_lo)));
+    let pb_hi = vshrq_n_s16::<5>(vaddq_s16(vmulq_s16(gb[1], gs_hi), vmulq_s16(rb[1], rs_hi)));
+    let bv_lo = vandq_s16(vaddq_s16(b_lo, pb_lo), mff);
+    let bv_hi = vandq_s16(vaddq_s16(b_hi, pb_hi), mff);
+
+    let r_out = vcombine_u8(
+        vmovn_u16(vreinterpretq_u16_s16(rv_lo)),
+        vmovn_u16(vreinterpretq_u16_s16(rv_hi)),
+    );
+    let b_out = vcombine_u8(
+        vmovn_u16(vreinterpretq_u16_s16(bv_lo)),
+        vmovn_u16(vreinterpretq_u16_s16(bv_hi)),
+    );
+    (r_out, b_out)
+}
+
+#[rite(import_intrinsics)]
+#[inline(always)]
+fn store_rgb16_neon(
+    _t: NeonToken,
+    r: uint8x16_t,
+    g: uint8x16_t,
+    b: uint8x16_t,
+    shuf: &[[uint8x16_t; 3]; 3],
+    dst: &mut [u8],
+) {
+    let dst: &mut [u8; 48] = (&mut dst[..48]).try_into().unwrap();
+    let (d0, rest) = dst.split_at_mut(16);
+    let (d1, d2) = rest.split_at_mut(16);
+    for (part, d) in [d0, d1, d2].into_iter().enumerate() {
+        let tb = &shuf[part];
+        let v = vorrq_u8(
+            vorrq_u8(vqtbl1q_u8(r, tb[0]), vqtbl1q_u8(g, tb[1])),
+            vqtbl1q_u8(b, tb[2]),
+        );
+        let d: &mut [u8; 16] = d.try_into().unwrap();
+        vst1q_u8(d, v);
+    }
+}
+
+#[rite(import_intrinsics)]
+#[inline(always)]
+fn store_rgba16_neon(
+    _t: NeonToken,
+    r: uint8x16_t,
+    g: uint8x16_t,
+    b: uint8x16_t,
+    a: uint8x16_t,
+    dst: &mut [u8],
+) {
+    let rg0 = vreinterpretq_u16_u8(vzip1q_u8(r, g));
+    let rg1 = vreinterpretq_u16_u8(vzip2q_u8(r, g));
+    let ba0 = vreinterpretq_u16_u8(vzip1q_u8(b, a));
+    let ba1 = vreinterpretq_u16_u8(vzip2q_u8(b, a));
+    vst1q_u8(
+        (&mut dst[0..16]).try_into().unwrap(),
+        vreinterpretq_u8_u16(vzip1q_u16(rg0, ba0)),
+    );
+    vst1q_u8(
+        (&mut dst[16..32]).try_into().unwrap(),
+        vreinterpretq_u8_u16(vzip2q_u16(rg0, ba0)),
+    );
+    vst1q_u8(
+        (&mut dst[32..48]).try_into().unwrap(),
+        vreinterpretq_u8_u16(vzip1q_u16(rg1, ba1)),
+    );
+    vst1q_u8(
+        (&mut dst[48..64]).try_into().unwrap(),
+        vreinterpretq_u8_u16(vzip2q_u16(rg1, ba1)),
+    );
+}
+
+/// Fused native 8-bit NEON inverse color transform + 16x16 byte transpose + row writer.
+#[arcane(import_intrinsics)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn write_row_neon<const NCH: usize>(
+    t: NeonToken,
+    pix_cur: &[Vec<[u8; NL]>; 4],
+    decor: u8,
+    adapt: Option<&AdaptWeights>,
+    widths: &[u32; NL],
+    lw: usize,
+    out_row: &mut [u8],
+) {
+    use magetypes::simd::u8x16;
+    let z = u8x16::zero_t(t);
+    let z16 = vdupq_n_s16(0);
+    let (gr, gb, rb) = if let Some(aw) = adapt {
+        (
+            [
+                vld1q_s16(<&[i16; 8]>::try_from(&aw.gr[..8]).unwrap()),
+                vld1q_s16(<&[i16; 8]>::try_from(&aw.gr[8..]).unwrap()),
+            ],
+            [
+                vld1q_s16(<&[i16; 8]>::try_from(&aw.gb[..8]).unwrap()),
+                vld1q_s16(<&[i16; 8]>::try_from(&aw.gb[8..]).unwrap()),
+            ],
+            [
+                vld1q_s16(<&[i16; 8]>::try_from(&aw.rb[..8]).unwrap()),
+                vld1q_s16(<&[i16; 8]>::try_from(&aw.rb[8..]).unwrap()),
+            ],
+        )
+    } else {
+        ([z16; 2], [z16; 2], [z16; 2])
+    };
+    let shuf: [[uint8x16_t; 3]; 3] = core::array::from_fn(|part| {
+        core::array::from_fn(|ch| {
+            let bytes: [u8; 16] = crate::recon::RGB8_SHUF[part][ch].map(|b| b as u8);
+            vld1q_u8(&bytes)
+        })
+    });
+    let blocks = lw.div_ceil(16);
+    let mut tmp = [0u8; 64];
+    for bk in 0..blocks {
+        let x0 = bk * 16;
+        let n = 16.min(lw - x0);
+        if NCH == 1 {
+            let mut g_rows = [z; 16];
+            for i in 0..n {
+                g_rows[i] = u8x16::from_raw_t(t, vld1q_u8(&pix_cur[0][x0 + i]));
+            }
+            let lg = crate::recon::out_neon::transpose16_u8(t, &g_rows);
+            for l in 0..NL {
+                let wl = widths[l] as usize;
+                if wl <= x0 {
+                    continue;
+                }
+                let cnt = 16.min(wl - x0);
+                let px = l * lw + x0;
+                if cnt == 16 {
+                    let d: &mut [u8; 16] = (&mut out_row[px..px + 16]).try_into().unwrap();
+                    vst1q_u8(d, lg[l].raw());
+                } else {
+                    let t16: &mut [u8; 16] = (&mut tmp[..16]).try_into().unwrap();
+                    vst1q_u8(t16, lg[l].raw());
+                    out_row[px..px + cnt].copy_from_slice(&tmp[..cnt]);
+                }
+            }
+            continue;
+        }
+        let mut r_rows = [z; 16];
+        let mut g_rows = [z; 16];
+        let mut b_rows = [z; 16];
+        let mut a_rows = [z; 16];
+        if adapt.is_some() {
+            for i in 0..n {
+                let x = x0 + i;
+                let g8 = vld1q_u8(&pix_cur[0][x]);
+                let ri = vld1q_u8(&pix_cur[1][x]);
+                let bi = vld1q_u8(&pix_cur[2][x]);
+                let (r8, b8) = adapt_lift_neon(t, g8, ri, bi, gr, gb, rb);
+                r_rows[i] = u8x16::from_raw_t(t, r8);
+                g_rows[i] = u8x16::from_raw_t(t, g8);
+                b_rows[i] = u8x16::from_raw_t(t, b8);
+                if NCH == 4 {
+                    a_rows[i] = u8x16::from_raw_t(t, vld1q_u8(&pix_cur[3][x]));
+                }
+            }
+        } else if decor == 1 {
+            for i in 0..n {
+                let x = x0 + i;
+                let g8 = vld1q_u8(&pix_cur[0][x]);
+                let r8 = vaddq_u8(vld1q_u8(&pix_cur[1][x]), g8);
+                let b8 = vaddq_u8(vld1q_u8(&pix_cur[2][x]), g8);
+                r_rows[i] = u8x16::from_raw_t(t, r8);
+                g_rows[i] = u8x16::from_raw_t(t, g8);
+                b_rows[i] = u8x16::from_raw_t(t, b8);
+                if NCH == 4 {
+                    a_rows[i] = u8x16::from_raw_t(t, vld1q_u8(&pix_cur[3][x]));
+                }
+            }
+        } else {
+            for i in 0..n {
+                let x = x0 + i;
+                g_rows[i] = u8x16::from_raw_t(t, vld1q_u8(&pix_cur[0][x]));
+                r_rows[i] = u8x16::from_raw_t(t, vld1q_u8(&pix_cur[1][x]));
+                b_rows[i] = u8x16::from_raw_t(t, vld1q_u8(&pix_cur[2][x]));
+                if NCH == 4 {
+                    a_rows[i] = u8x16::from_raw_t(t, vld1q_u8(&pix_cur[3][x]));
+                }
+            }
+        }
+        let lr = crate::recon::out_neon::transpose16_u8(t, &r_rows);
+        let lg = crate::recon::out_neon::transpose16_u8(t, &g_rows);
+        let lb = crate::recon::out_neon::transpose16_u8(t, &b_rows);
+        let la = if NCH == 4 {
+            crate::recon::out_neon::transpose16_u8(t, &a_rows)
+        } else {
+            [z; 16]
+        };
+        for l in 0..NL {
+            let wl = widths[l] as usize;
+            if wl <= x0 {
+                continue;
+            }
+            let cnt = 16.min(wl - x0);
+            let px = l * lw + x0;
+            if NCH == 4 {
+                if cnt == 16 {
+                    store_rgba16_neon(
+                        t,
+                        lr[l].raw(),
+                        lg[l].raw(),
+                        lb[l].raw(),
+                        la[l].raw(),
+                        &mut out_row[px * 4..],
+                    );
+                } else {
+                    store_rgba16_neon(
+                        t,
+                        lr[l].raw(),
+                        lg[l].raw(),
+                        lb[l].raw(),
+                        la[l].raw(),
+                        &mut tmp,
+                    );
+                    out_row[px * 4..(px + cnt) * 4].copy_from_slice(&tmp[..cnt * 4]);
+                }
+            } else if cnt == 16 {
+                store_rgb16_neon(
+                    t,
+                    lr[l].raw(),
+                    lg[l].raw(),
+                    lb[l].raw(),
+                    &shuf,
+                    &mut out_row[px * 3..],
+                );
+            } else {
+                store_rgb16_neon(t, lr[l].raw(), lg[l].raw(), lb[l].raw(), &shuf, &mut tmp);
+                out_row[px * 3..(px + cnt) * 3].copy_from_slice(&tmp[..cnt * 3]);
+            }
+        }
+    }
+}

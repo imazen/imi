@@ -554,3 +554,102 @@ fn full_hybrid_cannot_exceed_untagged_baseline() {
         }
     }
 }
+
+#[test]
+fn rgba_zero_run_and_all_decor_modes_match_across_simd_permutations() {
+    let meta = Metadata::default();
+    let cfg = RansV2Config {
+        stripe_rows: 32,
+        ..RansV2Config::balanced_for(Channels::Rgba)
+    };
+    for &(w, h) in &[
+        (1usize, 1usize),
+        (15, 2),
+        (16, 17),
+        (17, 19),
+        (31, 33),
+        (65, 65),
+        (257, 70),
+    ] {
+        // RGBA8 with alternating constant-opaque (alpha_all_zero) bands,
+        // constant-transparent bands, and semi-transparent alpha edges.
+        let mut rgba = Vec::with_capacity(w * h * 4);
+        let mut s = (w as u32 * 997) ^ (h as u32 * 313) ^ 0x045d_9f3b_u32;
+        for y in 0..h {
+            let band = (y / 8) % 4;
+            for x in 0..w {
+                s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let g = ((x * 3 + y * 5 + ((s >> 26) as usize & 7)) & 255) as u8;
+                let r = g.wrapping_add(((x ^ y) & 15) as u8);
+                let b = g.wrapping_sub(((x + y * 2) & 15) as u8);
+                let a = match band {
+                    0 => 255,
+                    1 => 0,
+                    2 => {
+                        if x < w / 3 || x > (2 * w) / 3 {
+                            255
+                        } else {
+                            ((x * 7 + y * 11 + ((s >> 24) as usize & 31)) & 255) as u8
+                        }
+                    }
+                    _ => ((s >> 24) & 255) as u8,
+                };
+                rgba.extend_from_slice(&[r, g, b, a]);
+            }
+        }
+        let info = ImageInfo::new(w as u32, h as u32, Channels::Rgba, SampleType::U8);
+        let file =
+            encode_lossless_rans_v2(ImageRef::new(&rgba, w * 4, &info), &meta, cfg, 1, &NoPulse)
+                .unwrap();
+
+        let gray: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|p| p[1]).collect();
+        let ginfo = ImageInfo::new(w as u32, h as u32, Channels::Gray, SampleType::U8);
+        let gfile = encode_lossless_rans_v2(
+            ImageRef::new(&gray, w, &ginfo),
+            &meta,
+            RansV2Config::balanced_for(Channels::Gray),
+            1,
+            &NoPulse,
+        )
+        .unwrap();
+
+        let rgb: Vec<u8> = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2]])
+            .collect();
+        let rinfo = ImageInfo::new(w as u32, h as u32, Channels::Rgb, SampleType::U8);
+        let rfile = encode_lossless_rans_v2(
+            ImageRef::new(&rgb, w * 3, &rinfo),
+            &meta,
+            RansV2Config::balanced_for(Channels::Rgb),
+            1,
+            &NoPulse,
+        )
+        .unwrap();
+
+        let _report = archmage::testing::for_each_token_permutation(
+            archmage::testing::CompileTimePolicy::Warn,
+            |perm| {
+                let (_, dec_rgba) = crate::decode(&file).unwrap();
+                assert_eq!(dec_rgba, rgba, "rgba {w}x{h} perm={perm:?}");
+                let (_, dec_rgb) = crate::decode(&rfile).unwrap();
+                assert_eq!(dec_rgb, rgb, "rgb {w}x{h} perm={perm:?}");
+                let (_, dec_gray) = crate::decode(&gfile).unwrap();
+                assert_eq!(dec_gray, gray, "gray {w}x{h} perm={perm:?}");
+
+                let pstride = w * 4 + 17;
+                let mut padded = vec![0x55u8; pstride * h];
+                crate::decode_into(&file, &mut padded, pstride).unwrap();
+                for y in 0..h {
+                    assert_eq!(
+                        &padded[y * pstride..y * pstride + w * 4],
+                        &rgba[y * w * 4..(y + 1) * w * 4],
+                        "rgba padded {w}x{h} y={y} perm={perm:?}"
+                    );
+                }
+            },
+        );
+    }
+}

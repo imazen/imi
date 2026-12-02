@@ -428,7 +428,184 @@ pub(super) fn unpredict_row_k_avx2<const K: usize>(
     }
 }
 
-/// Fused AVX2 inverse color transform + 16x16 transpose + RGB/RGBA output writer.
+/// 16x16 byte transpose on one 128-bit channel (`out[l][x] = r[x][l]`).
+#[rite(import_intrinsics)]
+#[inline(always)]
+fn transpose16_u8_sse(_t: X64V3Token, r: &[__m128i; 16]) -> [__m128i; 16] {
+    let z = _mm_setzero_si128();
+    let mut s1 = [z; 16];
+    for i in 0..8 {
+        let a = r[2 * i];
+        let b = r[2 * i + 1];
+        s1[i] = _mm_unpacklo_epi8(a, b);
+        s1[8 + i] = _mm_unpackhi_epi8(a, b);
+    }
+    let mut s2 = [z; 16];
+    for h in [0usize, 8] {
+        for i in 0..4 {
+            let a = s1[h + 2 * i];
+            let b = s1[h + 2 * i + 1];
+            s2[h + i] = _mm_unpacklo_epi16(a, b);
+            s2[h + 4 + i] = _mm_unpackhi_epi16(a, b);
+        }
+    }
+    let mut s3 = [z; 16];
+    for q in [0usize, 4, 8, 12] {
+        for i in 0..2 {
+            let a = s2[q + 2 * i];
+            let b = s2[q + 2 * i + 1];
+            s3[q + i] = _mm_unpacklo_epi32(a, b);
+            s3[q + 2 + i] = _mm_unpackhi_epi32(a, b);
+        }
+    }
+    let mut out = [z; 16];
+    for p in (0..16).step_by(2) {
+        let a = s3[p];
+        let b = s3[p + 1];
+        out[p] = _mm_unpacklo_epi64(a, b);
+        out[p + 1] = _mm_unpackhi_epi64(a, b);
+    }
+    out
+}
+
+/// Simultaneous 16x16 byte transpose of TWO 128-bit channels packed into the
+/// low and high 128-bit lanes of each `__m256i` (all AVX2 unpacks are in-lane).
+#[rite(import_intrinsics)]
+#[inline(always)]
+fn transpose16_u8_pair_avx2(_t: X64V3Token, r: &[__m256i; 16]) -> [__m256i; 16] {
+    let z = _mm256_setzero_si256();
+    let mut s1 = [z; 16];
+    for i in 0..8 {
+        let a = r[2 * i];
+        let b = r[2 * i + 1];
+        s1[i] = _mm256_unpacklo_epi8(a, b);
+        s1[8 + i] = _mm256_unpackhi_epi8(a, b);
+    }
+    let mut s2 = [z; 16];
+    for h in [0usize, 8] {
+        for i in 0..4 {
+            let a = s1[h + 2 * i];
+            let b = s1[h + 2 * i + 1];
+            s2[h + i] = _mm256_unpacklo_epi16(a, b);
+            s2[h + 4 + i] = _mm256_unpackhi_epi16(a, b);
+        }
+    }
+    let mut s3 = [z; 16];
+    for q in [0usize, 4, 8, 12] {
+        for i in 0..2 {
+            let a = s2[q + 2 * i];
+            let b = s2[q + 2 * i + 1];
+            s3[q + i] = _mm256_unpacklo_epi32(a, b);
+            s3[q + 2 + i] = _mm256_unpackhi_epi32(a, b);
+        }
+    }
+    let mut out = [z; 16];
+    for p in (0..16).step_by(2) {
+        let a = s3[p];
+        let b = s3[p + 1];
+        out[p] = _mm256_unpacklo_epi64(a, b);
+        out[p + 1] = _mm256_unpackhi_epi64(a, b);
+    }
+    out
+}
+
+#[rite(import_intrinsics)]
+#[inline(always)]
+fn pack_u16x16_to_u8(_t: X64V3Token, v: __m256i) -> __m128i {
+    _mm_packus_epi16(_mm256_castsi256_si128(v), _mm256_extracti128_si256::<1>(v))
+}
+
+#[rite(import_intrinsics)]
+#[inline(always)]
+fn store_rgb16_u8(
+    _t: X64V3Token,
+    r: __m128i,
+    g: __m128i,
+    b: __m128i,
+    shuf: &[[__m128i; 3]; 3],
+    dst: &mut [u8],
+) {
+    let dst: &mut [u8; 48] = (&mut dst[..48]).try_into().unwrap();
+    let (d0, rest) = dst.split_at_mut(16);
+    let (d1, d2) = rest.split_at_mut(16);
+    for (part, d) in [d0, d1, d2].into_iter().enumerate() {
+        let tb = &shuf[part];
+        let v = _mm_or_si128(
+            _mm_or_si128(_mm_shuffle_epi8(r, tb[0]), _mm_shuffle_epi8(g, tb[1])),
+            _mm_shuffle_epi8(b, tb[2]),
+        );
+        let d: &mut [u8; 16] = d.try_into().unwrap();
+        _mm_storeu_si128(d, v);
+    }
+}
+
+#[rite(import_intrinsics)]
+#[inline(always)]
+fn store_rgba16_paired(_t: X64V3Token, rb: __m256i, ga: __m256i, dst: &mut [u8]) {
+    let lo = _mm256_unpacklo_epi8(rb, ga);
+    let hi = _mm256_unpackhi_epi8(rb, ga);
+    let rg0 = _mm256_castsi256_si128(lo);
+    let ba0 = _mm256_extracti128_si256::<1>(lo);
+    let rg1 = _mm256_castsi256_si128(hi);
+    let ba1 = _mm256_extracti128_si256::<1>(hi);
+    _mm_storeu_si128(
+        <&mut [u8; 16]>::try_from(&mut dst[0..16]).unwrap(),
+        _mm_unpacklo_epi16(rg0, ba0),
+    );
+    _mm_storeu_si128(
+        <&mut [u8; 16]>::try_from(&mut dst[16..32]).unwrap(),
+        _mm_unpackhi_epi16(rg0, ba0),
+    );
+    _mm_storeu_si128(
+        <&mut [u8; 16]>::try_from(&mut dst[32..48]).unwrap(),
+        _mm_unpacklo_epi16(rg1, ba1),
+    );
+    _mm_storeu_si128(
+        <&mut [u8; 16]>::try_from(&mut dst[48..64]).unwrap(),
+        _mm_unpackhi_epi16(rg1, ba1),
+    );
+}
+
+/// Native 8-bit AVX2 16x16 transpose + Gray8 row writer.
+#[arcane(import_intrinsics)]
+pub(super) fn write_row_gray_avx2(
+    t: X64V3Token,
+    pix_cur: &[[u8; NL]],
+    widths: &[u32; NL],
+    lw: usize,
+    out_row: &mut [u8],
+) {
+    let zero8 = _mm_setzero_si128();
+    let blocks = lw.div_ceil(16);
+    let mut tmp = [0u8; 16];
+    for bk in 0..blocks {
+        let x0 = bk * 16;
+        let n = 16.min(lw - x0);
+        let mut g_rows = [zero8; 16];
+        for i in 0..n {
+            g_rows[i] = _mm_loadu_si128(&pix_cur[x0 + i]);
+        }
+        let lanes = transpose16_u8_sse(t, &g_rows);
+        for l in 0..NL {
+            let wl = widths[l] as usize;
+            if wl <= x0 {
+                continue;
+            }
+            let cnt = 16.min(wl - x0);
+            let px = l * lw + x0;
+            if cnt == 16 {
+                let d: &mut [u8; 16] = (&mut out_row[px..px + 16]).try_into().unwrap();
+                _mm_storeu_si128(d, lanes[l]);
+            } else {
+                _mm_storeu_si128(&mut tmp, lanes[l]);
+                out_row[px..px + cnt].copy_from_slice(&tmp[..cnt]);
+            }
+        }
+    }
+}
+
+/// Fused native 8-bit AVX2 inverse color transform + paired in-lane 16x16 transpose
+/// + RGB/RGBA output writer (zero 16-bit widening for `decor` 0/1 and zero `pack8`).
 #[arcane(import_intrinsics)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn write_row_rgb_avx2<const NCH: usize>(
@@ -441,6 +618,7 @@ pub(super) fn write_row_rgb_avx2<const NCH: usize>(
     out_row: &mut [u8],
 ) {
     let zero = _mm256_setzero_si256();
+    let zero8 = _mm_setzero_si128();
     let c128 = _mm256_set1_epi16(128);
     let mask_ff = _mm256_set1_epi16(0x00FF);
     let (v_gr, v_gb, v_rb) = if let Some(aw) = adapt {
@@ -452,90 +630,144 @@ pub(super) fn write_row_rgb_avx2<const NCH: usize>(
     } else {
         (zero, zero, zero)
     };
+    let shuf: [[__m128i; 3]; 3] = core::array::from_fn(|part| {
+        core::array::from_fn(|ch| _mm_loadu_si128(&crate::recon::RGB8_SHUF[part][ch]))
+    });
     let blocks = lw.div_ceil(16);
     let mut tmp = [0u8; 64];
-    for bk in 0..blocks {
-        let x0 = bk * 16;
-        let n = 16.min(lw - x0);
-        let mut r_rows = [zero; 16];
-        let mut g_rows = [zero; 16];
-        let mut b_rows = [zero; 16];
-        let mut a_rows = [zero; 16];
 
-        if adapt.is_some() {
-            for i in 0..n {
-                let x = x0 + i;
-                let gv = _mm256_cvtepu8_epi16(_mm_loadu_si128(&pix_cur[0][x]));
-                let ri = _mm256_cvtepu8_epi16(_mm_loadu_si128(&pix_cur[1][x]));
-                let bi = _mm256_cvtepu8_epi16(_mm_loadu_si128(&pix_cur[2][x]));
-                let gs = _mm256_sub_epi16(gv, c128);
-                let pr = _mm256_srai_epi16::<5>(_mm256_mullo_epi16(v_gr, gs));
-                let rv = _mm256_and_si256(_mm256_add_epi16(ri, pr), mask_ff);
-                let rs = _mm256_sub_epi16(rv, c128);
-                let pb = _mm256_srai_epi16::<5>(_mm256_add_epi16(
-                    _mm256_mullo_epi16(v_gb, gs),
-                    _mm256_mullo_epi16(v_rb, rs),
-                ));
-                let bv = _mm256_and_si256(_mm256_add_epi16(bi, pb), mask_ff);
-                r_rows[i] = rv;
-                g_rows[i] = gv;
-                b_rows[i] = bv;
-                if NCH == 4 {
-                    a_rows[i] = _mm256_cvtepu8_epi16(_mm_loadu_si128(&pix_cur[3][x]));
+    if NCH == 4 {
+        for bk in 0..blocks {
+            let x0 = bk * 16;
+            let n = 16.min(lw - x0);
+            let mut rb_rows = [zero; 16];
+            let mut ga_rows = [zero; 16];
+            if adapt.is_some() {
+                for i in 0..n {
+                    let x = x0 + i;
+                    let g8 = _mm_loadu_si128(&pix_cur[0][x]);
+                    let gv = _mm256_cvtepu8_epi16(g8);
+                    let ri = _mm256_cvtepu8_epi16(_mm_loadu_si128(&pix_cur[1][x]));
+                    let bi = _mm256_cvtepu8_epi16(_mm_loadu_si128(&pix_cur[2][x]));
+                    let a8 = _mm_loadu_si128(&pix_cur[3][x]);
+                    let gs = _mm256_sub_epi16(gv, c128);
+                    let pr = _mm256_srai_epi16::<5>(_mm256_mullo_epi16(v_gr, gs));
+                    let rv = _mm256_and_si256(_mm256_add_epi16(ri, pr), mask_ff);
+                    let rs = _mm256_sub_epi16(rv, c128);
+                    let pb = _mm256_srai_epi16::<5>(_mm256_add_epi16(
+                        _mm256_mullo_epi16(v_gb, gs),
+                        _mm256_mullo_epi16(v_rb, rs),
+                    ));
+                    let bv = _mm256_and_si256(_mm256_add_epi16(bi, pb), mask_ff);
+                    let r8 = pack_u16x16_to_u8(t, rv);
+                    let b8 = pack_u16x16_to_u8(t, bv);
+                    rb_rows[i] = _mm256_set_m128i(b8, r8);
+                    ga_rows[i] = _mm256_set_m128i(a8, g8);
+                }
+            } else if decor == 1 {
+                for i in 0..n {
+                    let x = x0 + i;
+                    let g8 = _mm_loadu_si128(&pix_cur[0][x]);
+                    let r8 = _mm_add_epi8(_mm_loadu_si128(&pix_cur[1][x]), g8);
+                    let b8 = _mm_add_epi8(_mm_loadu_si128(&pix_cur[2][x]), g8);
+                    let a8 = _mm_loadu_si128(&pix_cur[3][x]);
+                    rb_rows[i] = _mm256_set_m128i(b8, r8);
+                    ga_rows[i] = _mm256_set_m128i(a8, g8);
+                }
+            } else {
+                for i in 0..n {
+                    let x = x0 + i;
+                    let g8 = _mm_loadu_si128(&pix_cur[0][x]);
+                    let r8 = _mm_loadu_si128(&pix_cur[1][x]);
+                    let b8 = _mm_loadu_si128(&pix_cur[2][x]);
+                    let a8 = _mm_loadu_si128(&pix_cur[3][x]);
+                    rb_rows[i] = _mm256_set_m128i(b8, r8);
+                    ga_rows[i] = _mm256_set_m128i(a8, g8);
                 }
             }
-        } else if decor == 1 {
-            for i in 0..n {
-                let x = x0 + i;
-                let gv = _mm256_cvtepu8_epi16(_mm_loadu_si128(&pix_cur[0][x]));
-                let ri = _mm256_cvtepu8_epi16(_mm_loadu_si128(&pix_cur[1][x]));
-                let bi = _mm256_cvtepu8_epi16(_mm_loadu_si128(&pix_cur[2][x]));
-                r_rows[i] = _mm256_and_si256(_mm256_add_epi16(ri, gv), mask_ff);
-                g_rows[i] = gv;
-                b_rows[i] = _mm256_and_si256(_mm256_add_epi16(bi, gv), mask_ff);
-                if NCH == 4 {
-                    a_rows[i] = _mm256_cvtepu8_epi16(_mm_loadu_si128(&pix_cur[3][x]));
+
+            let lanes_rb = transpose16_u8_pair_avx2(t, &rb_rows);
+            let lanes_ga = transpose16_u8_pair_avx2(t, &ga_rows);
+            for l in 0..NL {
+                let wl = widths[l] as usize;
+                if wl <= x0 {
+                    continue;
                 }
-            }
-        } else {
-            for i in 0..n {
-                let x = x0 + i;
-                g_rows[i] = _mm256_cvtepu8_epi16(_mm_loadu_si128(&pix_cur[0][x]));
-                r_rows[i] = _mm256_cvtepu8_epi16(_mm_loadu_si128(&pix_cur[1][x]));
-                b_rows[i] = _mm256_cvtepu8_epi16(_mm_loadu_si128(&pix_cur[2][x]));
-                if NCH == 4 {
-                    a_rows[i] = _mm256_cvtepu8_epi16(_mm_loadu_si128(&pix_cur[3][x]));
+                let cnt = 16.min(wl - x0);
+                let px = l * lw + x0;
+                if cnt == 16 {
+                    store_rgba16_paired(t, lanes_rb[l], lanes_ga[l], &mut out_row[px * 4..]);
+                } else {
+                    store_rgba16_paired(t, lanes_rb[l], lanes_ga[l], &mut tmp);
+                    out_row[px * 4..(px + cnt) * 4].copy_from_slice(&tmp[..cnt * 4]);
                 }
             }
         }
-
-        let lanes_r = crate::recon::out_avx2::transpose16(t, &r_rows);
-        let lanes_g = crate::recon::out_avx2::transpose16(t, &g_rows);
-        let lanes_b = crate::recon::out_avx2::transpose16(t, &b_rows);
-        let lanes_a = if NCH == 4 {
-            crate::recon::out_avx2::transpose16(t, &a_rows)
-        } else {
-            [zero; 16]
-        };
-
-        for l in 0..NL {
-            let wl = widths[l] as usize;
-            if wl <= x0 {
-                continue;
-            }
-            let cnt = 16.min(wl - x0);
-            let ch = [lanes_r[l], lanes_g[l], lanes_b[l], lanes_a[l]];
-            let px = l * lw + x0;
-            if cnt == 16 {
-                crate::recon::out_avx2::write8(
-                    t,
-                    &ch,
-                    NCH,
-                    &mut out_row[px * NCH..px * NCH + 16 * NCH],
-                );
+    } else {
+        for bk in 0..blocks {
+            let x0 = bk * 16;
+            let n = 16.min(lw - x0);
+            let mut rg_rows = [zero; 16];
+            let mut b_rows = [zero8; 16];
+            if adapt.is_some() {
+                for i in 0..n {
+                    let x = x0 + i;
+                    let g8 = _mm_loadu_si128(&pix_cur[0][x]);
+                    let gv = _mm256_cvtepu8_epi16(g8);
+                    let ri = _mm256_cvtepu8_epi16(_mm_loadu_si128(&pix_cur[1][x]));
+                    let bi = _mm256_cvtepu8_epi16(_mm_loadu_si128(&pix_cur[2][x]));
+                    let gs = _mm256_sub_epi16(gv, c128);
+                    let pr = _mm256_srai_epi16::<5>(_mm256_mullo_epi16(v_gr, gs));
+                    let rv = _mm256_and_si256(_mm256_add_epi16(ri, pr), mask_ff);
+                    let rs = _mm256_sub_epi16(rv, c128);
+                    let pb = _mm256_srai_epi16::<5>(_mm256_add_epi16(
+                        _mm256_mullo_epi16(v_gb, gs),
+                        _mm256_mullo_epi16(v_rb, rs),
+                    ));
+                    let bv = _mm256_and_si256(_mm256_add_epi16(bi, pb), mask_ff);
+                    let r8 = pack_u16x16_to_u8(t, rv);
+                    let b8 = pack_u16x16_to_u8(t, bv);
+                    rg_rows[i] = _mm256_set_m128i(g8, r8);
+                    b_rows[i] = b8;
+                }
+            } else if decor == 1 {
+                for i in 0..n {
+                    let x = x0 + i;
+                    let g8 = _mm_loadu_si128(&pix_cur[0][x]);
+                    let r8 = _mm_add_epi8(_mm_loadu_si128(&pix_cur[1][x]), g8);
+                    let b8 = _mm_add_epi8(_mm_loadu_si128(&pix_cur[2][x]), g8);
+                    rg_rows[i] = _mm256_set_m128i(g8, r8);
+                    b_rows[i] = b8;
+                }
             } else {
-                crate::recon::out_avx2::write8(t, &ch, NCH, &mut tmp[..16 * NCH]);
-                out_row[px * NCH..(px + cnt) * NCH].copy_from_slice(&tmp[..cnt * NCH]);
+                for i in 0..n {
+                    let x = x0 + i;
+                    let g8 = _mm_loadu_si128(&pix_cur[0][x]);
+                    let r8 = _mm_loadu_si128(&pix_cur[1][x]);
+                    let b8 = _mm_loadu_si128(&pix_cur[2][x]);
+                    rg_rows[i] = _mm256_set_m128i(g8, r8);
+                    b_rows[i] = b8;
+                }
+            }
+
+            let lanes_rg = transpose16_u8_pair_avx2(t, &rg_rows);
+            let lanes_b = transpose16_u8_sse(t, &b_rows);
+            for l in 0..NL {
+                let wl = widths[l] as usize;
+                if wl <= x0 {
+                    continue;
+                }
+                let cnt = 16.min(wl - x0);
+                let r = _mm256_castsi256_si128(lanes_rg[l]);
+                let g = _mm256_extracti128_si256::<1>(lanes_rg[l]);
+                let b = lanes_b[l];
+                let px = l * lw + x0;
+                if cnt == 16 {
+                    store_rgb16_u8(t, r, g, b, &shuf, &mut out_row[px * 3..]);
+                } else {
+                    store_rgb16_u8(t, r, g, b, &shuf, &mut tmp);
+                    out_row[px * 3..(px + cnt) * 3].copy_from_slice(&tmp[..cnt * 3]);
+                }
             }
         }
     }
