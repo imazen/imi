@@ -1,6 +1,4 @@
 //! Exact sample-word packet units. The container supplies geometry and sample meaning.
-#[cfg(feature = "lab")]
-pub(crate) mod lz;
 pub(crate) mod pixels;
 mod planes;
 #[cfg(feature = "encode")]

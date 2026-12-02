@@ -28,6 +28,10 @@ mod index;
 mod layout;
 mod numeric;
 mod numeric_stream;
+#[cfg(feature = "lab")]
+pub(crate) mod rans_v2;
+#[cfg(feature = "lab")]
+pub(crate) mod zstd_filter;
 pub use checks::{CheckDescriptor, CheckLimits, CheckList, CheckResult, CheckScope, Checks};
 pub(crate) use checks::{OwnedChecks, TilePixelCheck, tile_pixel_rect};
 mod object;

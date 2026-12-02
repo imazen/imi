@@ -19,14 +19,11 @@ v3 = []
 default = ["encode", "std", "extended", "avx512", "rayon"]
 # Entropy-coder experiments used by imij-bench (not part of the format).
 lab = ["encode", "v3"]
-# Native group-compression experiment; kept out of the default and lab graphs.
-lab-zstd = ["lab", "std", "dep:zstd"]
-lab-zenzstd = ["lab", "dep:zenzstd"]
 # Signed integers and 32-/64-bit sample coding. Baseline decodes U8, U16 and F16.
 extended = []
 # Bounded numeric residuals. Exact-only readers can omit the reconstruction kernels.
 near-lossless = []
-std = ["archmage/std", "magetypes/std", "zenhash/std", "zenpixels/std", "zenzstd?/std"]
+std = ["archmage/std", "magetypes/std", "zenhash/std", "zenpixels/std", "zenzstd/std", "zenzstd/simd"]
 # Encoder and lossy-decode work on the current Rayon pool (global or
 # caller-installed). The lossless decode driver still uses scoped native threads.
 rayon = ["std", "dep:rayon"]
@@ -49,8 +46,7 @@ zencodec = { version = "0.2.0", git = "https://github.com/imazen/zencodec", rev 
 zenpixels = { version = "0.3.1", git = "https://github.com/imazen/zenpixels", rev = "3286169c7ef5b1e66ac841c3d8204eb54e390f8c", default-features = false }
 magetypes = { version = "0.9.33", default-features = false, features = ["avx512"] }
 rayon = { version = "1.12.0", optional = true }
-zstd = { version = "=0.14.5", default-features = false, features = ["zdict_builder"], optional = true }
-zenzstd = { git = "https://github.com/imazen/zenzstd", rev = "40ae522b1ad39b03d1f287fe9b7d5be615df1816", default-features = false, features = ["simd", "fuzz_exports"], optional = true }
+zenzstd = { git = "https://github.com/imazen/zenzstd", rev = "6cfad090fc4d83f9f118cb431590b7a352c5738f", default-features = false }
 # XXH3 for the optional `cSUM` file checksum. Git pin until zenhash 0.1.0 is on
 # crates.io; switch to the crates.io release before any imij publish.
 zenhash = { git = "https://github.com/imazen/zenhash", rev = "ce2bbdf669b90513d30d8dd86ad764ee3de68c6e", default-features = false }
@@ -673,7 +669,3 @@ required-features = ["encode", "v3"]
 [[test]]
 name = "bounded_lossy_plan_alloc"
 required-features = ["encode", "v3"]
-
-[[example]]
-name = "lossless_lz_study"
-required-features = ["lab", "std"]

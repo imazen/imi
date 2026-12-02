@@ -1268,17 +1268,10 @@ fn lossy_of(cfg: &crate::ImiEncoderConfig) -> Result<crate::LossyConfig, crate::
         )),
     }
 }
-#[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
-pub use crate::quick::lz::ZstdFilter;
-#[cfg(feature = "lab-zstd")]
-pub use crate::quick::lz::{LosslessLzProbe, LosslessLzProbeArm, LosslessLzProbeScratch};
-pub use crate::quick::lz::{LzDistance, LzOptions, encode_lossless_lz};
-#[cfg(feature = "lab-zstd")]
-pub use crate::quick::lz::{
-    encode_lossless_hybrid_zstd, encode_lossless_lz_zstd, encode_lossless_zstd_filter,
-};
-pub use crate::rans_ctx_lab::RansCtxConfig;
-#[cfg(all(feature = "encode", feature = "lab-zstd"))]
-pub use crate::rans_ctx_lab::encode_lossless_hybrid_rans_ctx_zstd;
+pub use crate::v4::rans_v2::RansV2Config;
+pub use crate::v4::rans_v2::encode_lossless_hybrid_rans_v2_zstd;
 #[cfg(feature = "encode")]
-pub use crate::rans_ctx_lab::encode_lossless_rans_ctx;
+pub use crate::v4::rans_v2::encode_lossless_rans_v2;
+pub use crate::v4::zstd_filter::{
+    ZstdFilterProfile, encode_lossless_hybrid_zstd, encode_lossless_zstd_filter,
+};

@@ -79,6 +79,10 @@ pub(crate) trait Admission {
     fn model(&self) -> Result<(), Error> {
         Ok(())
     }
+    #[cfg(feature = "lab")]
+    fn v4_model_bytes(&self, _bytes: u128) -> Result<(), Error> {
+        Ok(())
+    }
     fn quick(
         &self,
         _info: &ImageInfo,
@@ -231,6 +235,10 @@ impl<A: Admission> Admission for Limited<'_, A> {
     #[inline]
     fn model(&self) -> Result<(), Error> {
         self.1.model()
+    }
+    #[cfg(feature = "lab")]
+    fn v4_model_bytes(&self, bytes: u128) -> Result<(), Error> {
+        self.1.v4_model_bytes(bytes)
     }
     #[inline]
     fn quick(&self, info: &ImageInfo, rows: usize, group: usize, bits: bool) -> Result<(), Error> {

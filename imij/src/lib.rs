@@ -156,8 +156,6 @@ pub mod lab_rans;
 #[cfg(feature = "lab")]
 #[doc(hidden)]
 pub mod lab_rice;
-#[cfg(feature = "lab")]
-pub(crate) mod rans_ctx_lab;
 
 use alloc::vec::Vec;
 

@@ -1,0 +1,383 @@
+use super::*;
+use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
+use how_far::NoPulse;
+use palette::*;
+use rowmix::*;
+
+fn filtered_roundtrip(
+    candidate: &Candidate,
+    channels: Channels,
+    sample: SampleType,
+    width: usize,
+    height: usize,
+    expected: &[u8],
+) {
+    let packet = candidate.emit(1).unwrap();
+    let row_bytes = width * channels.count() * sample.bytes();
+    let stride = row_bytes + 13;
+    let report = for_each_token_permutation(CompileTimePolicy::Warn, |permutation| {
+        let mut dst = vec![0xab; stride * height];
+        decode_filter_group(
+            (width, height),
+            channels,
+            sample,
+            &packet,
+            &mut dst,
+            stride,
+            &mut ZstdFilterScratch::default(),
+            None,
+            || Ok(()),
+        )
+        .unwrap_or_else(|error| panic!("filter {:?} on {permutation}: {error}", candidate.header));
+        for (actual, want) in dst
+            .chunks_exact(stride)
+            .zip(expected.chunks_exact(row_bytes))
+        {
+            assert_eq!(
+                &actual[..row_bytes],
+                want,
+                "filter {:?} on {permutation}",
+                candidate.header
+            );
+            assert_eq!(&actual[row_bytes..], &[0xab; 13]);
+        }
+    });
+    assert!(report.permutations_run >= 1);
+}
+
+#[test]
+fn all_twelve_wire_kinds_match_source_on_every_available_tier() {
+    let (w, h) = (67, 35);
+    let rgb: Vec<u8> = (0..w * h)
+        .flat_map(|i| {
+            let c = ((i / w / 8) * 3 + (i % w / 8)) as u8;
+            [c.wrapping_mul(111), c, c.wrapping_mul(53)]
+        })
+        .collect();
+    let words: Vec<u32> = rgb
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|&[r, g, b]| u32::from_le_bytes([r, g, b, 0]))
+        .collect();
+    let (r, g, b) = split_rgb_planes(&words);
+    let (sg, dr, db) = split_sg_planes(&words);
+    let (palette, indices) = make_palette_first_seen(&words).unwrap();
+    let rgb_candidates = [
+        build_three_planes_raw(KIND_RAW_PLANES, &r, &g, &b),
+        build_palette_packed(&palette, &indices, w, h),
+        build_palette_row_mix(&palette, &indices, w, h),
+        build_three_planes_sub(KIND_SG_SUB_PLANES, &sg, &dr, &db, w, h),
+        build_three_planes_rowmix(
+            vec![FILTER_MODE, KIND_SG_ROWMIX_PLANES],
+            &sg,
+            &dr,
+            &db,
+            w,
+            h,
+        ),
+        build_packed_rgb_rowmix(&words, w, h, true),
+        build_three_planes_rowmix6(&sg, &dr, &db, w, h),
+        build_packed_rgb_rowmix6(&words, w, h, true),
+        selector::build_block2d_candidate(&words, w, h).unwrap(),
+    ];
+    for (kind, candidate) in rgb_candidates.iter().enumerate() {
+        assert_eq!(candidate.header[1], kind as u8);
+        filtered_roundtrip(candidate, Channels::Rgb, SampleType::U8, w, h, &rgb);
+    }
+    for sg in [false, true] {
+        for candidate in [
+            build_packed_rgb_none(&words, w, h, sg),
+            build_packed_rgb_up(&words, w, h, sg),
+            build_packed_rgb_rowmix(&words, w, h, sg),
+            build_packed_rgb_rowmix6(&words, w, h, sg),
+        ] {
+            filtered_roundtrip(&candidate, Channels::Rgb, SampleType::U8, w, h, &rgb);
+        }
+    }
+    // Exercise all packed palette widths, including solid and odd row tails.
+    for size in [1, 2, 3, 9, 17, 256] {
+        let palette: Vec<_> = (0..size)
+            .map(|i| [i as u8, 33, 254 - (i as u8).min(254)])
+            .collect();
+        let indices: Vec<_> = (0..w * h).map(|i| (i % size) as u8).collect();
+        let rgb: Vec<_> = indices.iter().flat_map(|&i| palette[i as usize]).collect();
+        let candidate = build_palette_packed(&palette, &indices, w, h);
+        filtered_roundtrip(&candidate, Channels::Rgb, SampleType::U8, w, h, &rgb);
+    }
+
+    let gray = r;
+    for candidate in [
+        Candidate {
+            header: vec![FILTER_MODE, KIND_GRAY8, GRAY_SUB_RAW],
+            body: gray.clone(),
+        },
+        build_gray8_rowmix(&gray, w, h, w),
+    ] {
+        assert_eq!(candidate.header[1], 9);
+        filtered_roundtrip(&candidate, Channels::Gray, SampleType::U8, w, h, &gray);
+    }
+    let rgba: Vec<_> = rgb
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(&gray)
+        .flat_map(|(&[r, g, b], &a)| [r, g, b, a])
+        .collect();
+    let mut opaque = rgba.clone();
+    opaque
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .for_each(|pixel| pixel[3] = 255);
+    let mut opaque_header = vec![FILTER_MODE, KIND_RGBA8, RGBA_SUB_OPAQUE_RGB];
+    opaque_header.extend_from_slice(&rgb_candidates[0].header[1..]);
+    let opaque_candidate = Candidate {
+        header: opaque_header,
+        body: rgb_candidates[0].body.clone(),
+    };
+    let (palette, indices) = make_rgba_palette(&rgba, w, h, w * 4).unwrap();
+    let mut header = vec![
+        FILTER_MODE,
+        KIND_RGBA8,
+        RGBA_SUB_PALETTE,
+        (palette.len() - 1) as u8,
+    ];
+    header.extend(palette.into_iter().flatten());
+    let rgba_palette = Candidate {
+        header,
+        body: build_palette_row_mix_body(&indices, w, h),
+    };
+    for (subkind, candidate, expected) in [
+        (0, opaque_candidate, &opaque),
+        (1, rgba_palette, &rgba),
+        (
+            2,
+            build_four_planes_rowmix(
+                vec![FILTER_MODE, KIND_RGBA8, RGBA_SUB_4PLANE_ROWMIX, 1],
+                &sg,
+                &dr,
+                &db,
+                &gray,
+                w,
+                h,
+            ),
+            &rgba,
+        ),
+        (
+            3,
+            build_packed_bytes_rowmix(
+                vec![FILTER_MODE, KIND_RGBA8, RGBA_SUB_PACKED_ROWMIX, 0],
+                &rgba,
+                w,
+                h,
+                4,
+            ),
+            &rgba,
+        ),
+    ] {
+        assert_eq!(&candidate.header[1..3], &[10, subkind]);
+        filtered_roundtrip(&candidate, Channels::Rgba, SampleType::U8, w, h, expected);
+    }
+    let wide: Vec<_> = rgba
+        .iter()
+        .flat_map(|&v| (u16::from(v) * 257).to_ne_bytes())
+        .collect();
+    for sg in [false, true] {
+        let candidate = build_wide16_split(&wide, w, h, w * 8, 4, sg);
+        assert_eq!(candidate.header[1], 11);
+        filtered_roundtrip(&candidate, Channels::Rgba, SampleType::U16, w, h, &wide);
+        filtered_roundtrip(&candidate, Channels::Rgba, SampleType::F16, w, h, &wide);
+    }
+}
+
+#[test]
+fn pure_rust_frames_roundtrip_at_size_field_boundaries_with_and_without_dictionary() {
+    let training: Vec<Vec<u8>> = (0..24)
+        .map(|offset| {
+            (0..512)
+                .map(|i| ((i + offset) * 19 % 251) as u8 ^ ((i + offset) / 24) as u8)
+                .collect()
+        })
+        .collect();
+    let samples: Vec<_> = training.iter().map(Vec::as_slice).collect();
+    let dictionary = dict::train_dictionary(&samples, 2048).expect("train formatted dictionary");
+    let shared = SharedZstdContext::parse(&dictionary).unwrap();
+    let mut scratch = ZstdFilterScratch::default();
+    for shared in [None, Some(&shared)] {
+        let mut compressor = if shared.is_some() {
+            dict::GroupCompressor::with_dictionary(1, &dictionary).unwrap()
+        } else {
+            dict::GroupCompressor::new(1)
+        };
+        for size in [255, 256, 65_791, 65_792] {
+            let source: Vec<_> = training[0].iter().copied().cycle().take(size).collect();
+            let mut frame = Vec::new();
+            compressor.compress(&mut frame, &source).unwrap();
+            assert_eq!(frame[4] & 3 != 0, shared.is_some());
+            assert_eq!(
+                scratch.decompress_exact(&frame, size, shared).unwrap(),
+                source
+            );
+            if shared.is_some() {
+                assert!(scratch.decompress_exact(&frame, size, None).is_err());
+            }
+        }
+    }
+}
+
+#[test]
+fn rgba_f16_512_square_splits_by_bytes_and_keeps_padded_bits() {
+    let (w, h) = (512, 512);
+    let row_bytes = w * 8;
+    let stride = row_bytes + 17;
+    let mut padded = vec![0xab; (h - 1) * stride + row_bytes];
+    let mut expected = Vec::with_capacity(row_bytes * h);
+    for y in 0..h {
+        let row = &mut padded[y * stride..][..row_bytes];
+        for (x, word) in row.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let raw = (x as u16).wrapping_mul(11) ^ ((y / 4) as u16 * 109);
+            *word = raw.to_ne_bytes();
+        }
+        expected.extend_from_slice(row);
+    }
+
+    let info = crate::ImageInfo::new(w as u32, h as u32, Channels::Rgba, SampleType::F16);
+    let image = ImageRef::new(&padded, stride, &info);
+    let meta = Metadata::default();
+    assert_eq!(max_group_rows(w, 8), 509);
+    assert!(!group_fits(w, h, 8));
+    assert!(group_fits(w, 509, 8));
+    for profile in [ZstdFilterProfile::FastSimd, ZstdFilterProfile::Full] {
+        let file =
+            encode_lossless_zstd_filter(image, &meta, h as u32, 2, profile, 1, &NoPulse).unwrap();
+        assert_eq!(crate::decode(&file).unwrap().1, expected);
+        let session = crate::decode_resources::DecodeSession::new(
+            crate::decode_resources::DecodePolicy::default(),
+        );
+        let numeric = super::super::NumericFile::open(
+            &file,
+            super::super::TileLimits {
+                max_object_bytes: 4 << 20,
+                max_tile_bytes: 8 << 20,
+            },
+            &session,
+        )
+        .unwrap();
+        let mut groups = Vec::new();
+        numeric
+            .visit_groups(|group| {
+                groups.push(group.rect()?.height());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(groups, [509, 3]);
+
+        #[cfg(feature = "std")]
+        {
+            let mut output = vec![0xab; padded.len()];
+            crate::decode_into_threads(&file, &mut output, stride, 2).unwrap();
+            assert_eq!(output, padded);
+        }
+    }
+    let cfg = crate::ImiEncoderConfig::lossless();
+    let baseline = cfg.encode_samples(image, &meta).unwrap();
+    let hybrid = encode_lossless_hybrid_zstd(
+        image,
+        &meta,
+        &cfg,
+        2,
+        ZstdFilterProfile::Full,
+        1,
+        1000,
+        &NoPulse,
+    )
+    .unwrap();
+    assert!(hybrid.len() <= baseline.len());
+    assert_eq!(crate::decode(&hybrid).unwrap().1, expected);
+}
+
+#[test]
+fn wide_hybrid_keeps_the_untagged_baseline_when_zstd_loses() {
+    let (width, rows) = (128, 32);
+    let info = crate::ImageInfo::new(width, rows, Channels::Gray, SampleType::U16);
+    let mut rng = 1u32;
+    let pixels: Vec<_> = (0..width * rows)
+        .flat_map(|_| {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            ((rng as u16 & 63) * 521).to_ne_bytes()
+        })
+        .collect();
+    let image = ImageRef::packed(&pixels, &info);
+    let meta = Metadata::default();
+    let config = crate::ImiEncoderConfig::lossless().with_checksum(true);
+    let baseline = config.encode_samples(image, &meta).unwrap();
+    let (_, zstd) = select_group_candidate_rect(
+        &pixels,
+        image.stride,
+        width as usize,
+        rows as usize,
+        Channels::Gray,
+        SampleType::U16,
+        ZstdFilterProfile::FastSimd,
+        1,
+        &NoPulse,
+    )
+    .unwrap();
+    let lossless = config.lossless_config();
+    let groups = BaselineGroups::new(image, &lossless, &NoPulse).unwrap();
+    assert_eq!(groups.units.len(), 1);
+    let base_len = 1 + groups.units[0].len();
+    assert!(zstd.len() * 1000 > base_len && zstd.len() <= base_len * 10);
+    let compact = emit_compact(
+        &info,
+        &meta,
+        rows as usize,
+        &[zstd],
+        None,
+        Some(lossless.hash),
+        &NoPulse,
+    )
+    .unwrap();
+    assert!(
+        compact.len() >= baseline.len(),
+        "expected larger complete Zstd file ({} vs {})",
+        compact.len(),
+        baseline.len()
+    );
+    for bias in [1, 10_000] {
+        let actual = encode_lossless_hybrid_zstd(
+            image,
+            &meta,
+            &config,
+            1,
+            ZstdFilterProfile::FastSimd,
+            1,
+            bias,
+            &NoPulse,
+        )
+        .unwrap();
+        assert_eq!(actual, baseline, "bias {bias}");
+    }
+}
+
+#[test]
+fn retired_lab_head_bits_are_rejected() {
+    for obsolete in [1 << 5, 1 << 6, 1 << 7, 1 << 8] {
+        let mut head = Vec::new();
+        put_varint(&mut head, obsolete);
+        let info = crate::ImageInfo::new(8, 8, Channels::Rgb, SampleType::U8);
+        assert!(matches!(
+            crate::v1::parse_head_root(
+                info,
+                &mut ByteReader::new(&head),
+                &crate::parse::limits::Structure,
+                crate::supported_features(),
+                true,
+            ),
+            Err(Error::Unsupported("unknown lossless head field")),
+        ));
+    }
+}

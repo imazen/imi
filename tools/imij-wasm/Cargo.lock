@@ -491,7 +491,7 @@ dependencies = [
 [[package]]
 name = "zenzstd"
 version = "0.1.0"
-source = "git+https://github.com/imazen/zenzstd?rev=21ba0c294900ef8d346eaa7255a489d84fdce8f3#21ba0c294900ef8d346eaa7255a489d84fdce8f3"
+source = "git+https://github.com/imazen/zenzstd?rev=6cfad090fc4d83f9f118cb431590b7a352c5738f#6cfad090fc4d83f9f118cb431590b7a352c5738f"
 dependencies = [
  "archmage",
  "magetypes",

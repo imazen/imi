@@ -45,16 +45,14 @@ use crate::{ByteReader, Error, ImageInfo, Metadata, SampleType};
 pub(crate) const H_PALETTE: u64 = 1;
 pub(crate) const H_QUICK: u64 = 1 << 3;
 pub(crate) const H_QUICK_BITS: u64 = 1 << 4;
+// Bits 5–8 selected retired lab syntax. The dense filter table uses a
+// new presence bit so obsolete groups cannot be decoded under new IDs.
 #[cfg(feature = "lab")]
-pub(crate) const H_QUICK_LZ_LAB: u64 = 1 << 5;
+pub(crate) const H_RANS_V2: u64 = 1 << 9;
 #[cfg(feature = "lab")]
-pub(crate) const H_QUICK_LZ_ZSTD_LAB: u64 = 1 << 6;
+pub(crate) const H_ZSTD_GROUPS: u64 = 1 << 10;
 #[cfg(feature = "lab")]
-pub(crate) const H_HYBRID_ZSTD_LAB: u64 = 1 << 7;
-#[cfg(feature = "lab")]
-pub(crate) const H_ZSTD_DICT_LAB: u64 = 1 << 8;
-#[cfg(feature = "lab")]
-pub(crate) const H_RANS_CTX_LAB: u64 = 1 << 9;
+pub(crate) const H_ZSTD_DICT: u64 = 1 << 11;
 pub(crate) const H_RECORDS: u64 = 1 << 1;
 /// Lab builds only: the head names its standalone-seeds bank (a bank byte
 /// follows `present`). Conforming decoders find the bit undefined
@@ -532,12 +530,13 @@ fn encode_v4_frame_inner(
     }
 }
 
-#[cfg(feature = "lab-zstd")]
+#[cfg(feature = "lab")]
 pub(crate) fn encode_v4_parts_for_hybrid(
     pixels: &[u8],
     stride: usize,
     info: &ImageInfo,
     cfg: &EncodeConfig,
+    pulse: &dyn Pulse,
 ) -> Result<(Vec<u8>, Vec<Vec<u8>>), Error> {
     crate::seeds::validate_id(cfg.seed_bank)?;
     let seeds = crate::seeds::bank(cfg.seed_bank).map(|b| (b, cfg.seed_exact));
@@ -550,7 +549,7 @@ pub(crate) fn encode_v4_parts_for_hybrid(
         seeds,
         true,
         false,
-        &how_far::NoPulse,
+        pulse,
         None,
         #[cfg(all(test, feature = "lab", feature = "std"))]
         None,
@@ -2654,15 +2653,11 @@ pub(crate) struct Parsed<'a> {
     pub unit_rectangles: Option<alloc::sync::Arc<Vec<(usize, usize, usize)>>>,
     pub quick_bits: bool,
     #[cfg(feature = "lab")]
-    pub quick_lz_lab: bool,
+    pub zstd_groups: bool,
     #[cfg(feature = "lab")]
-    pub quick_lz_zstd_lab: bool,
+    pub zstd_shared: Option<alloc::sync::Arc<crate::v4::zstd_filter::SharedZstdContext>>,
     #[cfg(feature = "lab")]
-    pub hybrid_zstd_lab: bool,
-    #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
-    pub zstd_shared: Option<alloc::sync::Arc<crate::quick::lz::SharedZstdContext>>,
-    #[cfg(feature = "lab")]
-    pub rans_ctx_lab: Option<alloc::sync::Arc<crate::rans_ctx_lab::RansCtxHeader>>,
+    pub rans_v2: Option<alloc::sync::Arc<crate::v4::rans_v2::RansV2Header>>,
     pub info: ImageInfo,
     pub layout: Layout,
     pub lw: usize,
@@ -3017,15 +3012,11 @@ impl Parsed<'_> {
             unit_rectangles: self.unit_rectangles,
             quick_bits: self.quick_bits,
             #[cfg(feature = "lab")]
-            quick_lz_lab: self.quick_lz_lab,
+            zstd_groups: self.zstd_groups,
             #[cfg(feature = "lab")]
-            quick_lz_zstd_lab: self.quick_lz_zstd_lab,
-            #[cfg(feature = "lab")]
-            hybrid_zstd_lab: self.hybrid_zstd_lab,
-            #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
             zstd_shared: self.zstd_shared,
             #[cfg(feature = "lab")]
-            rans_ctx_lab: self.rans_ctx_lab,
+            rans_v2: self.rans_v2,
             info: self.info,
             layout: self.layout,
             lw: self.lw,
@@ -3171,11 +3162,22 @@ fn parse_body_checked<'a>(
 /// `d`: the file's declared features: the near-lossless bounds record needs
 /// `near_lossless`, the float map `float_shift`, the offset map
 /// `offset_map` (SPEC 0.1).
+#[cfg(any(feature = "v3", test))]
 pub(crate) fn parse_head_checked(
     info: ImageInfo,
     r: &mut impl crate::parse::payload::HeadInput,
     admission: &dyn crate::parse::limits::Admission,
     d: crate::parse::header::Features,
+) -> Result<Parsed<'static>, Error> {
+    parse_head_root(info, r, admission, d, false)
+}
+
+pub(crate) fn parse_head_root(
+    info: ImageInfo,
+    r: &mut impl crate::parse::payload::HeadInput,
+    admission: &dyn crate::parse::limits::Admission,
+    d: crate::parse::header::Features,
+    v4: bool,
 ) -> Result<Parsed<'static>, Error> {
     #[cfg(feature = "v3")]
     {
@@ -3186,11 +3188,12 @@ pub(crate) fn parse_head_checked(
             None,
             d,
             false,
+            v4,
         ))
     }
     #[cfg(not(feature = "v3"))]
     {
-        parse_head_inner_sync(info, r, admission, None, d, false)
+        parse_head_inner_sync(info, r, admission, None, d, false, v4)
     }
 }
 
@@ -3201,7 +3204,7 @@ pub(crate) async fn parse_head_async(
     admission: &impl crate::parse::limits::Admission,
     declared: crate::parse::header::Features,
 ) -> Result<Parsed<'static>, Error> {
-    parse_head_inner(info, r, admission, None, declared, false).await
+    parse_head_inner(info, r, admission, None, declared, false, false).await
 }
 
 /// The head of a nested image of a lossy payload (DC, alpha, exact
@@ -3231,11 +3234,12 @@ pub(crate) fn parse_head_nested(
             bank,
             d,
             true,
+            false,
         ))
     }
     #[cfg(not(feature = "v3"))]
     {
-        parse_head_inner_sync(info, r, admission, bank, d, true)
+        parse_head_inner_sync(info, r, admission, bank, d, true, false)
     }
 }
 
@@ -3267,7 +3271,7 @@ macro_rules! head_value_table {
 }
 
 macro_rules! parse_head_body {
-    ($mode:ident, $info:expr, $r:expr, $admission:expr, $bank:expr, $declared:expr, $nested:expr) => {{
+    ($mode:ident, $info:expr, $r:expr, $admission:expr, $bank:expr,  $declared:expr, $nested:expr, $v4:expr) => {{
         use crate::parse::header::Feature;
         #[cfg(all(feature = "lab", feature = "std"))]
         use crate::trace::describe as d;
@@ -3291,93 +3295,32 @@ macro_rules! parse_head_body {
             | H_QUICK_BITS
             | if cfg!(feature = "lab") { H_LAB_BANK } else { 0 };
         #[cfg(feature = "lab")]
-        let known = known
-            | H_QUICK_LZ_LAB
-            | H_QUICK_LZ_ZSTD_LAB
-            | H_HYBRID_ZSTD_LAB
-            | H_ZSTD_DICT_LAB
-            | H_RANS_CTX_LAB;
+        let known = known | if $v4 { H_RANS_V2 | H_ZSTD_GROUPS | H_ZSTD_DICT } else { 0 };
         if present & !known != 0 {
             return Err(Error::Unsupported("unknown lossless head field"));
         }
         let quick = present & H_QUICK != 0;
         let quick_bits = present & H_QUICK_BITS != 0;
         #[cfg(feature = "lab")]
-        let quick_lz_lab = present & H_QUICK_LZ_LAB != 0;
+        let rans_flag = present & H_RANS_V2 != 0;
         #[cfg(feature = "lab")]
-        let quick_lz_zstd_lab = present & H_QUICK_LZ_ZSTD_LAB != 0;
+        let zstd_groups = present & H_ZSTD_GROUPS != 0;
         #[cfg(feature = "lab")]
-        let hybrid_zstd_lab = present & H_HYBRID_ZSTD_LAB != 0;
+        let zstd_dict = present & H_ZSTD_DICT != 0;
+
         #[cfg(feature = "lab")]
-        let zstd_dict_lab = present & H_ZSTD_DICT_LAB != 0;
-        #[cfg(feature = "lab")]
-        let rans_ctx_flag = present & H_RANS_CTX_LAB != 0;
-        #[cfg(feature = "lab")]
-        if rans_ctx_flag {
-            let fmt_ok = matches!(
-                info.channels,
-                crate::Channels::Gray | crate::Channels::Rgb | crate::Channels::Rgba
-            ) && info.sample == SampleType::U8;
-            if quick_bits || quick_lz_lab || quick_lz_zstd_lab || nested || !fmt_ok {
-                return Err(Error::Corrupt(
-                    "experimental rANS context requires independent Gray8/RGB8/RGBA8",
-                ));
-            }
+        if rans_flag
+            && (quick_bits || nested || info.sample != SampleType::U8
+                || !matches!(info.channels, crate::Channels::Gray | crate::Channels::Rgb | crate::Channels::Rgba))
+        {
+            return Err(Error::Corrupt("rANS V2 requires independent Gray8/RGB8/RGBA8"));
         }
+
         #[cfg(feature = "lab")]
-        if zstd_dict_lab {
-            if !cfg!(any(feature = "lab-zstd", feature = "lab-zenzstd")) {
-                return Err(Error::Unsupported("experimental Zstd shared context"));
-            }
-            if !(quick_lz_zstd_lab || hybrid_zstd_lab) || nested {
-                return Err(Error::Corrupt(
-                    "experimental Zstd shared context without Zstd groups",
-                ));
-            }
-        }
-        #[cfg(feature = "lab")]
-        if quick_lz_zstd_lab {
-            if !cfg!(any(feature = "lab-zstd", feature = "lab-zenzstd")) {
-                return Err(Error::Unsupported("experimental LZ Zstd groups"));
-            }
-            if !quick_lz_lab {
-                return Err(Error::Corrupt("experimental LZ Zstd without LZ groups"));
-            }
-        }
-        #[cfg(feature = "lab")]
-        if hybrid_zstd_lab {
-            if !cfg!(any(feature = "lab-zstd", feature = "lab-zenzstd")) {
-                return Err(Error::Unsupported("experimental hybrid Zstd groups"));
-            }
-            let fmt_ok = matches!(
-                info.channels,
-                crate::Channels::Gray | crate::Channels::Rgb | crate::Channels::Rgba
-            ) && matches!(
-                info.sample,
-                SampleType::U8 | SampleType::U16 | SampleType::F16
-            );
-            if (quick && !rans_ctx_flag) || quick_lz_lab || quick_lz_zstd_lab || nested || !fmt_ok {
-                return Err(Error::Corrupt(
-                    "hybrid Zstd requires independent lossless Gray/RGB/RGBA U8/U16/F16",
-                ));
-            }
-        }
-        #[cfg(feature = "lab")]
-        if quick_lz_lab {
-            let fmt_ok = if quick_lz_zstd_lab {
-                matches!(
-                    info.channels,
-                    crate::Channels::Gray | crate::Channels::Rgb | crate::Channels::Rgba
-                ) && matches!(
-                    info.sample,
-                    SampleType::U8 | SampleType::U16 | SampleType::F16
-                )
-            } else {
-                info.sample == SampleType::U8 && info.channels == crate::Channels::Rgb
-            };
-            if !quick || quick_bits || nested || !fmt_ok {
-                return Err(Error::Corrupt("experimental LZ requires independent quick groups"));
-            }
+        if (zstd_dict && !zstd_groups)
+            || (zstd_groups && (quick_bits || nested || !crate::v4::zstd_filter::supports_filter_format(info.channels, info.sample)))
+        {
+            return Err(Error::Corrupt("V4 Zstd groups need an independent numeric model"));
         }
         if quick_bits && !quick {
             return Err(Error::Corrupt("quick bit smarts without quick pixels"));
@@ -3772,14 +3715,16 @@ macro_rules! parse_head_body {
             .map(|&c| coded_label(&info, c))
             .collect();
         #[cfg(feature = "lab")]
-        let rans_ctx_lab = if rans_ctx_flag {
+        let rans_v2 = if rans_flag {
             let n = tf!("rans ctx bytes", r, head_io!($mode, r.var_usize()));
-            if n == 0 || n > crate::rans_ctx_lab::MAX_HEADER_BYTES {
+            if n == 0 || n > crate::v4::rans_v2::MAX_HEADER_BYTES {
                 return Err(Error::Corrupt("experimental rANS context header length"));
             }
             let raw = head_io!($mode, r.bytes(n));
             let mut sr = ByteReader::new(raw);
-            let hdr = crate::rans_ctx_lab::RansCtxHeader::parse(&mut sr, info.channels.count())?;
+            let slots = info.channels.count();
+            admission.v4_model_bytes(crate::v4::rans_v2::RansV2Header::working_bytes(raw, slots)?)?;
+            let hdr = crate::v4::rans_v2::RansV2Header::parse(&mut sr, slots)?;
             if sr.remaining() != 0 {
                 return Err(Error::Corrupt(
                     "experimental rANS context header trailing bytes",
@@ -3789,21 +3734,15 @@ macro_rules! parse_head_body {
         } else {
             None
         };
-        #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
-        let zstd_shared = if zstd_dict_lab {
-            let n = tf!("zstd shared bytes", r, head_io!($mode, r.var_usize()));
-            if n == 0 || n > crate::quick::lz::MAX_SHARED_CONTEXT_BYTES {
-                return Err(Error::Corrupt("experimental Zstd shared context length"));
+        #[cfg(feature = "lab")]
+        let zstd_shared = if zstd_dict {
+            let n = tf!("zstd dictionary length", r, head_io!($mode, r.var_usize()));
+            if !(8..=crate::v4::zstd_filter::MAX_SHARED_DICT_BYTES).contains(&n) {
+                return Err(Error::Corrupt("V4 Zstd dictionary length"));
             }
             let raw = head_io!($mode, r.bytes(n));
-            let mut sr = ByteReader::new(raw);
-            let ctx = crate::quick::lz::SharedZstdContext::parse(&mut sr)?;
-            if sr.remaining() != 0 {
-                return Err(Error::Corrupt(
-                    "experimental Zstd shared context trailing bytes",
-                ));
-            }
-            Some(alloc::sync::Arc::new(ctx))
+            admission.v4_model_bytes(n as u128 + 128)?;
+            Some(alloc::sync::Arc::new(crate::v4::zstd_filter::SharedZstdContext::parse(raw)?))
         } else {
             None
         };
@@ -3813,15 +3752,11 @@ macro_rules! parse_head_body {
             quick,
             quick_bits,
             #[cfg(feature = "lab")]
-            quick_lz_lab,
+            zstd_groups,
             #[cfg(feature = "lab")]
-            quick_lz_zstd_lab,
-            #[cfg(feature = "lab")]
-            hybrid_zstd_lab,
-            #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
             zstd_shared,
             #[cfg(feature = "lab")]
-            rans_ctx_lab,
+            rans_v2,
             info,
             layout,
             lw,
@@ -3862,8 +3797,9 @@ async fn parse_head_inner<A: crate::parse::limits::Admission + ?Sized>(
     bank: Option<&'static crate::seeds::Bank>,
     declared: crate::parse::header::Features,
     nested: bool,
+    _v4: bool,
 ) -> Result<Parsed<'static>, Error> {
-    parse_head_body!(async, info, r, admission, bank, declared, nested)
+    parse_head_body!(async, info, r, admission, bank, declared, nested, _v4)
 }
 
 #[cfg(not(feature = "v3"))]
@@ -3875,8 +3811,9 @@ fn parse_head_inner_sync(
     bank: Option<&'static crate::seeds::Bank>,
     declared: crate::parse::header::Features,
     nested: bool,
+    _v4: bool,
 ) -> Result<Parsed<'static>, Error> {
-    parse_head_body!(sync, info, r, admission, bank, declared, nested)
+    parse_head_body!(sync, info, r, admission, bank, declared, nested, _v4)
 }
 
 /// The near-lossless bounds record (SPEC 2, head record 19): one bound
@@ -5650,11 +5587,9 @@ pub(crate) struct NumericShape {
     pub(crate) bilevel: bool,
     pub(crate) inter: bool,
     #[cfg(feature = "lab")]
-    pub(crate) lz_lab: bool,
+    pub(crate) zstd_groups: bool,
     #[cfg(feature = "lab")]
-    pub(crate) hybrid_zstd: bool,
-    #[cfg(feature = "lab")]
-    pub(crate) rans_ctx_lab: bool,
+    pub(crate) rans_v2: bool,
 }
 
 #[derive(Default)]
@@ -5666,8 +5601,6 @@ enum NumericCoreKind {
     #[default]
     Empty,
     U16(StripeCore<u16>),
-    #[cfg(feature = "lab")]
-    LzLab(crate::quick::lz::Scratch),
     #[cfg(any(feature = "extended", feature = "encode"))]
     U32(StripeCore<u32>),
 }
@@ -5678,30 +5611,19 @@ enum NumericCoreKind {
 pub(crate) struct NumericCore {
     inner: NumericCoreKind,
     #[cfg(feature = "lab")]
-    rans_ctx: crate::rans_ctx_lab::RansCtxScratch,
-    #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
-    hybrid_zstd: crate::quick::lz::FilterScratch,
+    rans_v2: crate::v4::rans_v2::RansV2Scratch,
+    #[cfg(feature = "lab")]
+    hybrid_zstd: crate::v4::zstd_filter::ZstdFilterScratch,
 }
 
 impl NumericCore {
     #[cfg(feature = "lab")]
-    pub(crate) fn lz_scratch(&mut self) -> &mut crate::quick::lz::Scratch {
-        if !matches!(self.inner, NumericCoreKind::LzLab(_)) {
-            self.inner = NumericCoreKind::LzLab(Default::default());
-        }
-        match &mut self.inner {
-            NumericCoreKind::LzLab(scratch) => scratch,
-            _ => unreachable!(),
-        }
+    pub(crate) fn rans_v2_scratch(&mut self) -> &mut crate::v4::rans_v2::RansV2Scratch {
+        &mut self.rans_v2
     }
 
     #[cfg(feature = "lab")]
-    pub(crate) fn rans_ctx_scratch(&mut self) -> &mut crate::rans_ctx_lab::RansCtxScratch {
-        &mut self.rans_ctx
-    }
-
-    #[cfg(any(feature = "lab-zstd", feature = "lab-zenzstd"))]
-    pub(crate) fn hybrid_zstd_scratch(&mut self) -> &mut crate::quick::lz::FilterScratch {
+    pub(crate) fn zstd_filter_scratch(&mut self) -> &mut crate::v4::zstd_filter::ZstdFilterScratch {
         &mut self.hybrid_zstd
     }
 

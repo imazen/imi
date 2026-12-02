@@ -758,7 +758,16 @@ pub(crate) mod describe {
             p.push("lab: the head names its seed bank");
         }
         if v & 8 != 0 {
-            p.push("quick pixels: no maps or entropy models");
+            p.push("compact numeric head: no ordinary maps or entropy models");
+        }
+        if v & crate::v1::H_RANS_V2 != 0 {
+            p.push("rANS V2 model follows");
+        }
+        if v & crate::v1::H_ZSTD_GROUPS != 0 {
+            p.push("bounded Zstd filter groups");
+        }
+        if v & crate::v1::H_ZSTD_DICT != 0 {
+            p.push("shared Zstd dictionary bytes follow");
         }
         if p.is_empty() {
             format!("{v:#x}: no palette stripes, no head records")

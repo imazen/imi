@@ -1,0 +1,262 @@
+//! Bounded single-segment Zstd frames and raw shared dictionary bytes.
+
+use super::MAX_ZSTD_GROUP_RAW_BYTES;
+use crate::{ByteReader, Error};
+use alloc::vec::Vec;
+
+const BAD_FRAME: Error = Error::Corrupt("V4 Zstd filter frame");
+const BAD_SHARED: Error = Error::Corrupt("V4 Zstd filter dictionary");
+const MAX_BLOCK: usize = 128 * 1024;
+pub(crate) const MAX_SHARED_DICT_BYTES: usize = 64 * 1024;
+
+pub(crate) struct SharedZstdContext {
+    bytes: Vec<u8>,
+    dict_tag: u128,
+}
+
+impl SharedZstdContext {
+    pub(crate) fn parse(bytes: &[u8]) -> Result<Self, Error> {
+        if !(8..=MAX_SHARED_DICT_BYTES).contains(&bytes.len())
+            || bytes[..4] != [0x37, 0xa4, 0x30, 0xec]
+        {
+            return Err(BAD_SHARED);
+        }
+        let mut owned = Vec::new();
+        owned
+            .try_reserve_exact(bytes.len())
+            .map_err(|_| Error::TooLarge)?;
+        owned.extend_from_slice(bytes);
+        Ok(Self {
+            bytes: owned,
+            dict_tag: zenhash::xxh3_128(bytes),
+        })
+    }
+}
+
+use zenzstd::encoding::{self, CompressionLevel, EncoderDictionary};
+
+pub(super) struct GroupCompressor {
+    level: CompressionLevel,
+    dictionary: Option<EncoderDictionary>,
+    frame: Vec<u8>,
+}
+
+impl GroupCompressor {
+    pub(super) fn new(level: i32) -> Self {
+        Self {
+            level: CompressionLevel::Level(level),
+            dictionary: None,
+            frame: Vec::new(),
+        }
+    }
+
+    pub(super) fn with_dictionary(level: i32, dict: &[u8]) -> Result<Self, Error> {
+        let mut compressor = Self::new(level);
+        compressor.dictionary =
+            Some(EncoderDictionary::from_formatted(dict).map_err(|_| BAD_SHARED)?);
+        Ok(compressor)
+    }
+
+    pub(super) fn compress(&mut self, out: &mut Vec<u8>, data: &[u8]) -> Result<(), Error> {
+        let (header, len, blocks) = self.single_segment(data)?;
+        out.try_reserve(len + blocks.len())
+            .map_err(|_| Error::TooLarge)?;
+        out.extend_from_slice(&header[..len]);
+        out.extend_from_slice(blocks);
+        Ok(())
+    }
+
+    pub(super) fn compressed_len(&mut self, data: &[u8]) -> Result<usize, Error> {
+        let (_, len, blocks) = self.single_segment(data)?;
+        Ok(len + blocks.len())
+    }
+
+    fn single_segment(&mut self, data: &[u8]) -> Result<([u8; 13], usize, &[u8]), Error> {
+        if data.is_empty() || data.len() > MAX_ZSTD_GROUP_RAW_BYTES {
+            return Err(Error::TooLarge);
+        }
+        self.frame.clear();
+        if let Some(dict) = &self.dictionary {
+            encoding::compress_with_dict(data, &mut self.frame, self.level, dict);
+        } else {
+            encoding::compress(data, &mut self.frame, self.level);
+        }
+
+        // The streaming encoder emits a window descriptor and omits content
+        // size. This slice contains a whole frame, so its content size bounds
+        // every back-reference to frame data. Preserve the dictionary ID and
+        // block bytes while writing the bounded single-segment header.
+        let mut reader = ByteReader::new(&self.frame);
+        if reader.u32()? != 0xfd2fb528 {
+            return Err(BAD_FRAME);
+        }
+        let flags = reader.u8()?;
+        if flags & !3 != 0 {
+            return Err(BAD_FRAME);
+        }
+        reader.u8()?; // Window descriptor.
+        let dict_id = reader.bytes(dictionary_id_bytes(flags))?;
+        let blocks = reader.bytes(reader.remaining())?;
+        let size = data.len() as u32;
+        let (fcs_flag, fcs, fcs_len) = if size < 256 {
+            (0, size, 1)
+        } else if size < 65_792 {
+            (1, size - 256, 2)
+        } else {
+            (2, size, 4)
+        };
+        let mut header = [0; 13];
+        header[..4].copy_from_slice(&0xfd2fb528u32.to_le_bytes());
+        header[4] = flags | 0x20 | (fcs_flag << 6);
+        let fcs_offset = 5 + dict_id.len();
+        header[5..fcs_offset].copy_from_slice(dict_id);
+        header[fcs_offset..fcs_offset + fcs_len].copy_from_slice(&fcs.to_le_bytes()[..fcs_len]);
+        Ok((header, fcs_offset + fcs_len, blocks))
+    }
+}
+
+pub(super) fn train_dictionary(samples: &[&[u8]], max_size: usize) -> Option<Vec<u8>> {
+    let dict =
+        zenzstd::dict::train_from_samples(samples, max_size.min(MAX_SHARED_DICT_BYTES)).ok()?;
+    (dict.len() <= MAX_SHARED_DICT_BYTES).then_some(dict)
+}
+
+fn dictionary_id_bytes(descriptor: u8) -> usize {
+    match descriptor & 3 {
+        0 => 0,
+        1 => 1,
+        2 => 2,
+        _ => 4,
+    }
+}
+
+fn frame_size(frame: &[u8], lower: usize, upper: usize, allow_dict: bool) -> Result<usize, Error> {
+    // Single segment makes the frame's content size its entire window. Zero
+    // checksum bits restrict the lab grammar to one frame without a checksum.
+    let mut r = ByteReader::new(frame);
+    if r.u32()? != 0xfd2fb528 {
+        return Err(BAD_FRAME);
+    }
+    let descriptor = r.u8()?;
+    let dict_id_flag = descriptor & 3;
+    if (descriptor & 0x3c) != 0x20 || (!allow_dict && dict_id_flag != 0) {
+        return Err(BAD_FRAME);
+    }
+    r.bytes(dictionary_id_bytes(descriptor))?;
+    let size = match descriptor >> 6 {
+        0 => u64::from(r.u8()?),
+        1 => u64::from(r.u16()?) + 256,
+        2 => u64::from(r.u32()?),
+        _ => u64::from_le_bytes(r.bytes(8)?.try_into().unwrap()),
+    };
+    if size < lower as u64 || size > upper as u64 || size > MAX_ZSTD_GROUP_RAW_BYTES as u64 {
+        return Err(BAD_FRAME);
+    }
+    let size = size as usize;
+    if frame.len() > size + size / 256 + 96 {
+        return Err(BAD_FRAME);
+    }
+    loop {
+        let [lo, mid, hi] = r.bytes(3)?.try_into().unwrap();
+        let header = u32::from_le_bytes([lo, mid, hi, 0]);
+        let span = (header >> 3) as usize;
+        let kind = (header >> 1) & 3;
+        if span > MAX_BLOCK || kind == 3 {
+            return Err(BAD_FRAME);
+        }
+        r.bytes(if kind == 1 { 1 } else { span })?;
+        if header & 1 != 0 {
+            break;
+        }
+    }
+    if r.remaining() != 0 {
+        return Err(BAD_FRAME);
+    }
+    Ok(size)
+}
+
+#[derive(Default)]
+pub(crate) struct ZstdFilterScratch {
+    data: Vec<u8>,
+    row_ring: Vec<u8>,
+    decoder: Option<zenzstd::decoding::FrameDecoder>,
+    dict_decoder: Option<(u128, zenzstd::decoding::FrameDecoder)>,
+}
+
+impl ZstdFilterScratch {
+    pub(super) fn decompress_exact(
+        &mut self,
+        frame: &[u8],
+        expected: usize,
+        shared: Option<&SharedZstdContext>,
+    ) -> Result<&mut [u8], Error> {
+        self.decompress_bounded(frame, expected, expected, shared)
+    }
+
+    pub(super) fn decompress_exact_with_ring(
+        &mut self,
+        frame: &[u8],
+        expected: usize,
+        ring_len: usize,
+        shared: Option<&SharedZstdContext>,
+    ) -> Result<(&mut [u8], &mut [u8]), Error> {
+        let allow_dict = shared.is_some();
+        let size = frame_size(frame, expected, expected, allow_dict)?;
+        self.data
+            .try_reserve_exact(size.saturating_sub(self.data.len()))
+            .map_err(|_| Error::TooLarge)?;
+        self.data.resize(size, 0);
+        self.row_ring
+            .try_reserve_exact(ring_len.saturating_sub(self.row_ring.len()))
+            .map_err(|_| Error::TooLarge)?;
+        self.row_ring.resize(ring_len, 0);
+        self.row_ring.fill(0);
+        let actual = self.decompress_into_data(frame, shared)?;
+        if actual != size {
+            return Err(BAD_FRAME);
+        }
+        Ok((&mut self.data[..size], &mut self.row_ring[..ring_len]))
+    }
+
+    fn decompress_bounded(
+        &mut self,
+        frame: &[u8],
+        lower: usize,
+        upper: usize,
+        shared: Option<&SharedZstdContext>,
+    ) -> Result<&mut [u8], Error> {
+        let allow_dict = shared.is_some();
+        let size = frame_size(frame, lower, upper, allow_dict)?;
+        self.data
+            .try_reserve_exact(size.saturating_sub(self.data.len()))
+            .map_err(|_| Error::TooLarge)?;
+        self.data.resize(size, 0);
+        let actual = self.decompress_into_data(frame, shared)?;
+        if actual != size {
+            return Err(BAD_FRAME);
+        }
+        Ok(&mut self.data[..size])
+    }
+
+    fn decompress_into_data(
+        &mut self,
+        frame: &[u8],
+        shared: Option<&SharedZstdContext>,
+    ) -> Result<usize, Error> {
+        let decoder = if frame[4] & 3 == 0 {
+            self.decoder
+                .get_or_insert_with(zenzstd::decoding::FrameDecoder::new)
+        } else {
+            let ctx = shared.ok_or(BAD_FRAME)?;
+            if !matches!(&self.dict_decoder, Some((tag, _)) if *tag == ctx.dict_tag) {
+                let mut decoder = zenzstd::decoding::FrameDecoder::new();
+                decoder.add_dict_bytes(&ctx.bytes).map_err(|_| BAD_SHARED)?;
+                self.dict_decoder = Some((ctx.dict_tag, decoder));
+            }
+            &mut self.dict_decoder.as_mut().unwrap().1
+        };
+        decoder
+            .decode_all(frame, &mut self.data[..])
+            .map_err(|_| BAD_FRAME)
+    }
+}

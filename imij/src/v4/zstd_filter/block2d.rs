@@ -1,4 +1,4 @@
-//! 2D pixel-aligned `8×8` block/glyph copy filter (`KIND_BLOCK2D_ZSTD = 20`)
+//! 2D pixel-aligned `8×8` block/glyph copy filter (`KIND_BLOCK2D = 8`)
 //! over a single-segment Zstd group frame.
 //!
 //! Targets clean rendered text (`document`), repeated UI icons/chrome
@@ -6,12 +6,10 @@
 //! filters, while keeping decode block-granular (1 op per 64 pixels) with
 //! zero per-pixel LZ match replay and zero extra history buffer.
 
-#[cfg(feature = "lab-zstd")]
 use alloc::vec;
-#[cfg(feature = "lab-zstd")]
 use alloc::vec::Vec;
 
-use super::zstd_group::{self, SharedZstdContext};
+use super::{SharedZstdContext, ZstdFilterScratch};
 use crate::{ByteReader, Error};
 
 const BW: usize = 8;
@@ -20,17 +18,15 @@ const BH: usize = 8;
 const OP_SOLID: u8 = 0;
 const OP_COPY2D: u8 = 1;
 const OP_COPY2D_RES: u8 = 2;
-#[cfg(feature = "lab-zstd")]
 const OP_LITERAL: u8 = 3;
 
-const BAD_BLOCK2D: Error = Error::Corrupt("experimental LZ Zstd block2d group");
+const BAD_BLOCK2D: Error = Error::Corrupt("V4 Zstd Block2D group");
 
 #[inline(always)]
 fn block_op(ops: &[u8], idx: usize) -> u8 {
     (ops[idx >> 2] >> ((idx & 3) * 2)) & 3
 }
 
-#[cfg(feature = "lab-zstd")]
 #[inline(always)]
 fn set_block_op(ops: &mut [u8], idx: usize, op: u8) {
     ops[idx >> 2] |= (op & 3) << ((idx & 3) * 2);
@@ -52,7 +48,6 @@ fn validate_ops_tail(ops: &[u8], nblocks: usize) -> Result<(), Error> {
 // Encoder
 // =============================================================================
 
-#[cfg(feature = "lab-zstd")]
 #[inline]
 fn hash_row8(pixels: &[u32]) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
@@ -63,7 +58,6 @@ fn hash_row8(pixels: &[u32]) -> u64 {
     h
 }
 
-#[cfg(feature = "lab-zstd")]
 #[inline]
 fn row8_is_solid(pixels: &[u32]) -> bool {
     let p0 = pixels[0];
@@ -76,7 +70,6 @@ fn row8_is_solid(pixels: &[u32]) -> bool {
         && pixels[7] == p0
 }
 
-#[cfg(feature = "lab-zstd")]
 #[inline]
 fn block8_exact_eq(
     pixels: &[u32],
@@ -96,7 +89,6 @@ fn block8_exact_eq(
     true
 }
 
-#[cfg(feature = "lab-zstd")]
 #[inline]
 fn block8_silhouette(pixels: &[u32], width: usize, x0: usize, y0: usize) -> u64 {
     let mut min_g = 255u8;
@@ -122,7 +114,6 @@ fn block8_silhouette(pixels: &[u32], width: usize, x0: usize, y0: usize) -> u64 
     mask
 }
 
-#[cfg(feature = "lab-zstd")]
 #[inline]
 fn block8_residual_sad(
     pixels: &[u32],
@@ -150,7 +141,6 @@ fn block8_residual_sad(
     sad
 }
 
-#[cfg(feature = "lab-zstd")]
 #[inline]
 fn block8_lit_sad(pixels: &[u32], width: usize, x0: usize, y0: usize) -> u32 {
     let mut sad = 0u32;
@@ -174,11 +164,10 @@ fn block8_lit_sad(pixels: &[u32], width: usize, x0: usize, y0: usize) -> u32 {
     sad
 }
 
-/// Build the uncompressed body for `KIND_BLOCK2D_ZSTD` (RGB8 group).
+/// Build the uncompressed body for `KIND_BLOCK2D` (RGB8 group).
 ///
 /// Returns `None` if dimensions are smaller than `8×8` or if the group has
 /// too few solid/copied blocks for 2D block copy to beat scanline filters.
-#[cfg(feature = "lab-zstd")]
 pub(super) fn build_block2d_body(pixels: &[u32], width: usize, height: usize) -> Option<Vec<u8>> {
     if width < BW || height < BH || width > 32767 || height > 32767 {
         return None;
@@ -445,7 +434,7 @@ pub(super) fn decode_block2d(
     (width, height): (usize, usize),
     output: &mut [u8],
     stride: usize,
-    scratch: &mut zstd_group::Scratch,
+    scratch: &mut ZstdFilterScratch,
     shared: Option<&SharedZstdContext>,
     mut check_row: impl FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
