@@ -58,7 +58,7 @@ allocation-counter = "0.8.1"
 # as the zencodec dependency.
 zencodec-testkit = { git = "https://github.com/imazen/zencodec", rev = "119f31336e3d9a32aa7d78290cfc17035b78f050" }
 how-far-along = { version = "0.1.0", git = "https://github.com/imazen/how-far", rev = "571bf1a2fc92e5b99c3777f8ff81bafab7666a75" }
-fast-ssim2 = { version = "0.8.2", features = ["imgref"] }
+fast-ssim2 = { version = "0.9.1", features = ["imgref"] }
 # Independent XXH3 implementation: the reference the `cSUM` digests are checked against.
 xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
 imgref = "1.12.3"
