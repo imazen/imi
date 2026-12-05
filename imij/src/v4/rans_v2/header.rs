@@ -2,15 +2,64 @@ use super::*;
 use alloc::boxed::Box;
 
 pub(crate) const MAX_HEADER_BYTES: usize = 256 * 1024;
+pub(crate) const TBL_LEN_M8: usize = 16 << 8;
+pub(crate) const TBL_LEN_M9: usize = 16 << 9;
+
+/// Fixed-capacity flat rANS V2 decode table (`16 << log_m` entries).
+///
+/// One compile-time table length per `log_m` (`4096` for `LOG_M = 8`, `8192`
+/// for `LOG_M = 9`) lets SIMD gathers index without bounds checks and without
+/// stamping out `3×` duplicate kernels for `nctx ∈ {4, 8, 16}`. Trailing slots
+/// beyond `nctx << log_m` are never indexed by validated `ctx_map` entries, so
+/// the active L1d cache working set remains `nctx << log_m` entries.
+pub(crate) enum DecTableV2 {
+    M8(Box<[u32; TBL_LEN_M8]>),
+    M9(Box<[u32; TBL_LEN_M9]>),
+}
+
+impl DecTableV2 {
+    #[inline]
+    pub(crate) fn as_slice(&self) -> &[u32] {
+        match self {
+            Self::M8(t) => t.as_slice(),
+            Self::M9(t) => t.as_slice(),
+        }
+    }
+
+    #[inline]
+    fn as_mut_slice(&mut self) -> &mut [u32] {
+        match self {
+            Self::M8(t) => t.as_mut_slice(),
+            Self::M9(t) => t.as_mut_slice(),
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[inline]
+    pub(crate) fn as_m8(&self) -> &[u32; TBL_LEN_M8] {
+        match self {
+            Self::M8(t) => t,
+            Self::M9(_) => unreachable!("all models in a RansV2Header share log_m"),
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[inline]
+    pub(crate) fn as_m9(&self) -> &[u32; TBL_LEN_M9] {
+        match self {
+            Self::M9(t) => t,
+            Self::M8(_) => unreachable!("all models in a RansV2Header share log_m"),
+        }
+    }
+}
 
 /// Decoded single-bucket rANS model for one slot.
 pub(crate) struct DecModelV2 {
     pub(crate) ctx_map: [u8; RAW_CLASSES],
-    /// Flat decode table of length `nctx << log_m` (power of two).
+    /// Flat decode table of length `16 << log_m` (power of two).
     /// Entry: `(freq - 1) | (bias << 10) | (sym << 20) | (nb << 28)`.
-    pub(crate) dec: Box<[u32]>,
+    pub(crate) dec: DecTableV2,
     pub(crate) tok: Vec<(u32, u32, bool)>,
-    pub(crate) log_m: u8,
     #[cfg(target_arch = "x86_64")]
     pub(crate) k_low: u8,
     #[cfg(target_arch = "x86_64")]
@@ -42,7 +91,19 @@ impl DecModelV2 {
                 tok.push((base, nb, true));
             }
         }
-        let mut dec = vec![0u32; nctx << log_m].into_boxed_slice();
+        let mut dec = match log_m {
+            8 => {
+                let raw = bytemuck::allocation::try_zeroed_slice_box::<u32>(TBL_LEN_M8)
+                    .map_err(|_| Error::TooLarge)?;
+                DecTableV2::M8(raw.try_into().ok().ok_or(BAD_RANS_V2)?)
+            }
+            _ => {
+                let raw = bytemuck::allocation::try_zeroed_slice_box::<u32>(TBL_LEN_M9)
+                    .map_err(|_| Error::TooLarge)?;
+                DecTableV2::M9(raw.try_into().ok().ok_or(BAD_RANS_V2)?)
+            }
+        };
+        let dec_slice = dec.as_mut_slice();
         for (c, f_row) in freqs.iter().enumerate() {
             if f_row.len() != asz {
                 return Err(BAD_RANS_V2);
@@ -58,7 +119,7 @@ impl DecModelV2 {
                 let nb = tok[s].1.min(15);
                 let base_idx = (c << log_m) + sum as usize;
                 for bias in 0..f {
-                    dec[base_idx + bias as usize] =
+                    dec_slice[base_idx + bias as usize] =
                         (f - 1) | (bias << 10) | ((s as u32) << 20) | (nb << 28);
                 }
                 sum += f;
@@ -76,7 +137,6 @@ impl DecModelV2 {
             ctx_map,
             dec,
             tok,
-            log_m,
             #[cfg(target_arch = "x86_64")]
             k_low,
             #[cfg(target_arch = "x86_64")]
@@ -114,8 +174,12 @@ impl RansV2Header {
             return Err(BAD_RANS_V2);
         }
         let buckets = u128::from((flags >> 6) + 1);
-        let table = (contexts << log_m) * 4;
-        Ok(slots as u128 * buckets * (table + 2048) + contexts * 1024 + 4096)
+        Ok(Self::model_bytes(log_m, contexts, buckets, slots as u128))
+    }
+
+    pub(crate) fn model_bytes(log_m: u8, contexts: u128, buckets: u128, slots: u128) -> u128 {
+        let table = (16u128 << log_m) * 4;
+        slots * buckets * (table + 2048) + contexts * 1024 + 4096
     }
 
     pub(crate) fn parse(r: &mut ByteReader<'_>, nch: usize) -> Result<Self, Error> {

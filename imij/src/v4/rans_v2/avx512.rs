@@ -106,6 +106,8 @@ fn finish512<const TBL_LEN: usize>(
 
 /// General step for edge columns (`xi == 0`, `xi >= inner_w`) or all-run skip.
 #[rite(import_intrinsics)]
+#[cold]
+#[inline(never)]
 fn step_slow<const LOG_M: u32, const TBL_LEN: usize>(
     t: X64V4xToken,
     i: &mut Inst512<'_, '_, TBL_LEN>,
@@ -313,6 +315,79 @@ macro_rules! avx512_step_inner {
     }};
 }
 
+/// Out-of-line single-slot interior step used on rare all-lane run transitions in
+/// multi-slot lockstep loops.
+#[rite(import_intrinsics)]
+#[cold]
+#[inline(never)]
+fn step_inner_one_avx512<const LOG_M: u32, const TBL_LEN: usize>(
+    t: X64V4xToken,
+    i: &mut Inst512<'_, '_, TBL_LEN>,
+    widv: __m512i,
+    lw: usize,
+    out: &mut [[u8; NL]],
+) {
+    let (t3, t4) = (t.v3(), t.v4());
+    avx512_step_inner!(t, t3, t4, *i, widv, lw, out, LOG_M, TBL_LEN);
+}
+
+/// Out-of-line single-slot interior loop (`xi < inner_w`), shared by `decode_row_avx512`
+/// and the post-lockstep drain loops of 2/3/4-way decoders.
+#[rite(import_intrinsics)]
+#[inline(never)]
+fn drain_inner_avx512<const LOG_M: u32, const TBL_LEN: usize>(
+    t: X64V4xToken,
+    a: &mut Inst512<'_, '_, TBL_LEN>,
+    widv: __m512i,
+    lw: usize,
+    inner_w: usize,
+    out: &mut [[u8; NL]],
+) {
+    let (t3, t4) = (t.v3(), t.v4());
+    while a.xi < inner_w {
+        avx512_step_inner!(t, t3, t4, *a, widv, lw, out, LOG_M, TBL_LEN);
+    }
+}
+
+/// Out-of-line 3-way overlapped gather interior loop, shared by `decode_row3_avx512`
+/// and `decode_row4_avx512` (when alpha finishes early via all-lane run skips).
+#[rite(import_intrinsics)]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn decode_row3_inner_avx512<const LOG_M: u32, const TBL_LEN: usize>(
+    t: X64V4xToken,
+    a: &mut Inst512<'_, '_, TBL_LEN>,
+    b: &mut Inst512<'_, '_, TBL_LEN>,
+    c: &mut Inst512<'_, '_, TBL_LEN>,
+    widv: __m512i,
+    lw: usize,
+    inner_w: usize,
+    out: [&mut [[u8; NL]]; 3],
+) {
+    let (t3, t4) = (t.v3(), t.v4());
+    let [oa, ob, oc] = out;
+    while a.xi < inner_w && b.xi < inner_w && c.xi < inner_w {
+        if _mm512_test_epi32_mask(a.run, a.run) != 0xFFFF
+            && _mm512_test_epi32_mask(b.run, b.run) != 0xFFFF
+            && _mm512_test_epi32_mask(c.run, c.run) != 0xFFFF
+        {
+            avx512_prep_idx!(t, t3, *a, act_a, idx_a, LOG_M);
+            avx512_prep_idx!(t, t3, *b, act_b, idx_b, LOG_M);
+            avx512_prep_idx!(t, t3, *c, act_c, idx_c, LOG_M);
+            let ea = gather_dec512(t4, a.dec, idx_a);
+            let eb = gather_dec512(t4, b.dec, idx_b);
+            let ec = gather_dec512(t4, c.dec, idx_c);
+            avx512_finish_step!(t4, *a, act_a, ea, oa, LOG_M);
+            avx512_finish_step!(t4, *b, act_b, eb, ob, LOG_M);
+            avx512_finish_step!(t4, *c, act_c, ec, oc, LOG_M);
+        } else {
+            step_inner_one_avx512::<LOG_M, TBL_LEN>(t, a, widv, lw, oa);
+            step_inner_one_avx512::<LOG_M, TBL_LEN>(t, b, widv, lw, ob);
+            step_inner_one_avx512::<LOG_M, TBL_LEN>(t, c, widv, lw, oc);
+        }
+    }
+}
+
 #[arcane(import_intrinsics)]
 #[allow(clippy::too_many_arguments)]
 fn decode_row_avx512<const LOG_M: u32, const TBL_LEN: usize>(
@@ -328,7 +403,7 @@ fn decode_row_avx512<const LOG_M: u32, const TBL_LEN: usize>(
     cross: Option<&[[u8; NL]]>,
     out: &mut [[u8; NL]],
 ) {
-    let (t3, t4) = (t.v3(), t.v4());
+    let t4 = t.v4();
     let widv = ld32(t4, widths);
     let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
     let inner_w = min_w.min(lw).saturating_sub(1);
@@ -336,8 +411,8 @@ fn decode_row_avx512<const LOG_M: u32, const TBL_LEN: usize>(
     if a.xi < lw {
         step_slow::<LOG_M, TBL_LEN>(t, &mut a, widv, lw, out);
     }
-    while a.xi < inner_w {
-        avx512_step_inner!(t, t3, t4, a, widv, lw, out, LOG_M, TBL_LEN);
+    if a.xi < inner_w {
+        drain_inner_avx512::<LOG_M, TBL_LEN>(t, &mut a, widv, lw, inner_w, out);
     }
     while a.xi < lw {
         step_slow::<LOG_M, TBL_LEN>(t, &mut a, widv, lw, out);
@@ -386,15 +461,15 @@ fn decode_row2_avx512<const LOG_M: u32, const TBL_LEN: usize>(
             avx512_finish_step!(t4, a, act_a, ea, oa, LOG_M);
             avx512_finish_step!(t4, b, act_b, eb, ob, LOG_M);
         } else {
-            avx512_step_inner!(t, t3, t4, a, widv, lw, oa, LOG_M, TBL_LEN);
-            avx512_step_inner!(t, t3, t4, b, widv, lw, ob, LOG_M, TBL_LEN);
+            step_inner_one_avx512::<LOG_M, TBL_LEN>(t, &mut a, widv, lw, oa);
+            step_inner_one_avx512::<LOG_M, TBL_LEN>(t, &mut b, widv, lw, ob);
         }
     }
-    while a.xi < inner_w {
-        avx512_step_inner!(t, t3, t4, a, widv, lw, oa, LOG_M, TBL_LEN);
+    if a.xi < inner_w {
+        drain_inner_avx512::<LOG_M, TBL_LEN>(t, &mut a, widv, lw, inner_w, oa);
     }
-    while b.xi < inner_w {
-        avx512_step_inner!(t, t3, t4, b, widv, lw, ob, LOG_M, TBL_LEN);
+    if b.xi < inner_w {
+        drain_inner_avx512::<LOG_M, TBL_LEN>(t, &mut b, widv, lw, inner_w, ob);
     }
     while a.xi < lw {
         step_slow::<LOG_M, TBL_LEN>(t, &mut a, widv, lw, oa);
@@ -423,7 +498,7 @@ fn decode_row3_avx512<const LOG_M: u32, const TBL_LEN: usize>(
     cross: [Option<&[[u8; NL]]>; 3],
     out: [&mut [[u8; NL]]; 3],
 ) {
-    let (t3, t4) = (t.v3(), t.v4());
+    let t4 = t.v4();
     let widv = ld32(t4, widths);
     let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
     let inner_w = min_w.min(lw).saturating_sub(1);
@@ -441,34 +516,26 @@ fn decode_row3_avx512<const LOG_M: u32, const TBL_LEN: usize>(
     if c.xi < lw {
         step_slow::<LOG_M, TBL_LEN>(t, &mut c, widv, lw, oc);
     }
-    while a.xi < inner_w && b.xi < inner_w && c.xi < inner_w {
-        if _mm512_test_epi32_mask(a.run, a.run) != 0xFFFF
-            && _mm512_test_epi32_mask(b.run, b.run) != 0xFFFF
-            && _mm512_test_epi32_mask(c.run, c.run) != 0xFFFF
-        {
-            avx512_prep_idx!(t, t3, a, act_a, idx_a, LOG_M);
-            avx512_prep_idx!(t, t3, b, act_b, idx_b, LOG_M);
-            avx512_prep_idx!(t, t3, c, act_c, idx_c, LOG_M);
-            let ea = gather_dec512(t4, a.dec, idx_a);
-            let eb = gather_dec512(t4, b.dec, idx_b);
-            let ec = gather_dec512(t4, c.dec, idx_c);
-            avx512_finish_step!(t4, a, act_a, ea, oa, LOG_M);
-            avx512_finish_step!(t4, b, act_b, eb, ob, LOG_M);
-            avx512_finish_step!(t4, c, act_c, ec, oc, LOG_M);
-        } else {
-            avx512_step_inner!(t, t3, t4, a, widv, lw, oa, LOG_M, TBL_LEN);
-            avx512_step_inner!(t, t3, t4, b, widv, lw, ob, LOG_M, TBL_LEN);
-            avx512_step_inner!(t, t3, t4, c, widv, lw, oc, LOG_M, TBL_LEN);
-        }
+    if a.xi < inner_w && b.xi < inner_w && c.xi < inner_w {
+        decode_row3_inner_avx512::<LOG_M, TBL_LEN>(
+            t,
+            &mut a,
+            &mut b,
+            &mut c,
+            widv,
+            lw,
+            inner_w,
+            [oa, ob, oc],
+        );
     }
-    while a.xi < inner_w {
-        avx512_step_inner!(t, t3, t4, a, widv, lw, oa, LOG_M, TBL_LEN);
+    if a.xi < inner_w {
+        drain_inner_avx512::<LOG_M, TBL_LEN>(t, &mut a, widv, lw, inner_w, oa);
     }
-    while b.xi < inner_w {
-        avx512_step_inner!(t, t3, t4, b, widv, lw, ob, LOG_M, TBL_LEN);
+    if b.xi < inner_w {
+        drain_inner_avx512::<LOG_M, TBL_LEN>(t, &mut b, widv, lw, inner_w, ob);
     }
-    while c.xi < inner_w {
-        avx512_step_inner!(t, t3, t4, c, widv, lw, oc, LOG_M, TBL_LEN);
+    if c.xi < inner_w {
+        drain_inner_avx512::<LOG_M, TBL_LEN>(t, &mut c, widv, lw, inner_w, oc);
     }
     while a.xi < lw {
         step_slow::<LOG_M, TBL_LEN>(t, &mut a, widv, lw, oa);
@@ -525,59 +592,57 @@ fn decode_row4_avx512<const LOG_M: u32, const TBL_LEN: usize>(
     if d.xi < lw {
         step_slow::<LOG_M, TBL_LEN>(t, &mut d, widv, lw, od);
     }
-    while a.xi < inner_w && b.xi < inner_w && c.xi < inner_w {
-        if d.xi < inner_w && _mm512_test_epi32_mask(d.run, d.run) == 0xFFFF {
+    while a.xi < inner_w && b.xi < inner_w && c.xi < inner_w && d.xi < inner_w {
+        if _mm512_test_epi32_mask(d.run, d.run) == 0xFFFF {
             step_slow::<LOG_M, TBL_LEN>(t, &mut d, widv, lw, od);
             continue;
         }
-        let abc_active = _mm512_test_epi32_mask(a.run, a.run) != 0xFFFF
+        if _mm512_test_epi32_mask(a.run, a.run) != 0xFFFF
             && _mm512_test_epi32_mask(b.run, b.run) != 0xFFFF
-            && _mm512_test_epi32_mask(c.run, c.run) != 0xFFFF;
-        if abc_active {
-            if d.xi < inner_w {
-                avx512_prep_idx!(t, t3, a, act_a, idx_a, LOG_M);
-                avx512_prep_idx!(t, t3, b, act_b, idx_b, LOG_M);
-                avx512_prep_idx!(t, t3, c, act_c, idx_c, LOG_M);
-                avx512_prep_idx!(t, t3, d, act_d, idx_d, LOG_M);
-                let ea = gather_dec512(t4, a.dec, idx_a);
-                let eb = gather_dec512(t4, b.dec, idx_b);
-                let ec = gather_dec512(t4, c.dec, idx_c);
-                let ed = gather_dec512(t4, d.dec, idx_d);
-                avx512_finish_step!(t4, a, act_a, ea, oa, LOG_M);
-                avx512_finish_step!(t4, b, act_b, eb, ob, LOG_M);
-                avx512_finish_step!(t4, c, act_c, ec, oc, LOG_M);
-                avx512_finish_step!(t4, d, act_d, ed, od, LOG_M);
-            } else {
-                avx512_prep_idx!(t, t3, a, act_a, idx_a, LOG_M);
-                avx512_prep_idx!(t, t3, b, act_b, idx_b, LOG_M);
-                avx512_prep_idx!(t, t3, c, act_c, idx_c, LOG_M);
-                let ea = gather_dec512(t4, a.dec, idx_a);
-                let eb = gather_dec512(t4, b.dec, idx_b);
-                let ec = gather_dec512(t4, c.dec, idx_c);
-                avx512_finish_step!(t4, a, act_a, ea, oa, LOG_M);
-                avx512_finish_step!(t4, b, act_b, eb, ob, LOG_M);
-                avx512_finish_step!(t4, c, act_c, ec, oc, LOG_M);
-            }
+            && _mm512_test_epi32_mask(c.run, c.run) != 0xFFFF
+        {
+            avx512_prep_idx!(t, t3, a, act_a, idx_a, LOG_M);
+            avx512_prep_idx!(t, t3, b, act_b, idx_b, LOG_M);
+            avx512_prep_idx!(t, t3, c, act_c, idx_c, LOG_M);
+            avx512_prep_idx!(t, t3, d, act_d, idx_d, LOG_M);
+            let ea = gather_dec512(t4, a.dec, idx_a);
+            let eb = gather_dec512(t4, b.dec, idx_b);
+            let ec = gather_dec512(t4, c.dec, idx_c);
+            let ed = gather_dec512(t4, d.dec, idx_d);
+            avx512_finish_step!(t4, a, act_a, ea, oa, LOG_M);
+            avx512_finish_step!(t4, b, act_b, eb, ob, LOG_M);
+            avx512_finish_step!(t4, c, act_c, ec, oc, LOG_M);
+            avx512_finish_step!(t4, d, act_d, ed, od, LOG_M);
         } else {
-            avx512_step_inner!(t, t3, t4, a, widv, lw, oa, LOG_M, TBL_LEN);
-            avx512_step_inner!(t, t3, t4, b, widv, lw, ob, LOG_M, TBL_LEN);
-            avx512_step_inner!(t, t3, t4, c, widv, lw, oc, LOG_M, TBL_LEN);
-            if d.xi < inner_w {
-                avx512_step_inner!(t, t3, t4, d, widv, lw, od, LOG_M, TBL_LEN);
-            }
+            step_inner_one_avx512::<LOG_M, TBL_LEN>(t, &mut a, widv, lw, oa);
+            step_inner_one_avx512::<LOG_M, TBL_LEN>(t, &mut b, widv, lw, ob);
+            step_inner_one_avx512::<LOG_M, TBL_LEN>(t, &mut c, widv, lw, oc);
+            step_inner_one_avx512::<LOG_M, TBL_LEN>(t, &mut d, widv, lw, od);
         }
     }
-    while a.xi < inner_w {
-        avx512_step_inner!(t, t3, t4, a, widv, lw, oa, LOG_M, TBL_LEN);
+    if a.xi < inner_w && b.xi < inner_w && c.xi < inner_w {
+        decode_row3_inner_avx512::<LOG_M, TBL_LEN>(
+            t,
+            &mut a,
+            &mut b,
+            &mut c,
+            widv,
+            lw,
+            inner_w,
+            [oa, ob, oc],
+        );
     }
-    while b.xi < inner_w {
-        avx512_step_inner!(t, t3, t4, b, widv, lw, ob, LOG_M, TBL_LEN);
+    if a.xi < inner_w {
+        drain_inner_avx512::<LOG_M, TBL_LEN>(t, &mut a, widv, lw, inner_w, oa);
     }
-    while c.xi < inner_w {
-        avx512_step_inner!(t, t3, t4, c, widv, lw, oc, LOG_M, TBL_LEN);
+    if b.xi < inner_w {
+        drain_inner_avx512::<LOG_M, TBL_LEN>(t, &mut b, widv, lw, inner_w, ob);
     }
-    while d.xi < inner_w {
-        avx512_step_inner!(t, t3, t4, d, widv, lw, od, LOG_M, TBL_LEN);
+    if c.xi < inner_w {
+        drain_inner_avx512::<LOG_M, TBL_LEN>(t, &mut c, widv, lw, inner_w, oc);
+    }
+    if d.xi < inner_w {
+        drain_inner_avx512::<LOG_M, TBL_LEN>(t, &mut d, widv, lw, inner_w, od);
     }
     while a.xi < lw {
         step_slow::<LOG_M, TBL_LEN>(t, &mut a, widv, lw, oa);
@@ -610,34 +675,19 @@ pub(super) fn decode_row4_avx512_dispatch(
     cross: [Option<&[[u8; NL]]>; 4],
     out: [&mut [[u8; NL]]; 4],
 ) {
-    macro_rules! go4 {
-        ($lm:expr, $len:expr) => {{
-            let d0: &[u32; $len] = md[0].dec.as_ref().try_into().unwrap();
-            let d1: &[u32; $len] = md[1].dec.as_ref().try_into().unwrap();
-            let d2: &[u32; $len] = md[2].dec.as_ref().try_into().unwrap();
-            let d3: &[u32; $len] = md[3].dec.as_ref().try_into().unwrap();
-            decode_row4_avx512::<$lm, $len>(
-                t,
-                md,
-                [d0, d1, d2, d3],
-                words,
-                st,
-                widths,
-                lw,
-                rows,
-                prev,
-                cross,
-                out,
+    match &md[0].dec {
+        DecTableV2::M8(d0) => {
+            let dec = [d0, md[1].dec.as_m8(), md[2].dec.as_m8(), md[3].dec.as_m8()];
+            decode_row4_avx512::<8, TBL_LEN_M8>(
+                t, md, dec, words, st, widths, lw, rows, prev, cross, out,
             );
-        }};
-    }
-    match (md[0].log_m, md[0].dec.len()) {
-        (8, 1024) => go4!(8, 1024),
-        (8, 2048) => go4!(8, 2048),
-        (8, 4096) => go4!(8, 4096),
-        (9, 2048) => go4!(9, 2048),
-        (9, 4096) => go4!(9, 4096),
-        _ => go4!(9, 8192),
+        }
+        DecTableV2::M9(d0) => {
+            let dec = [d0, md[1].dec.as_m9(), md[2].dec.as_m9(), md[3].dec.as_m9()];
+            decode_row4_avx512::<9, TBL_LEN_M9>(
+                t, md, dec, words, st, widths, lw, rows, prev, cross, out,
+            );
+        }
     }
 }
 
@@ -654,33 +704,19 @@ pub(super) fn decode_row3_avx512_dispatch(
     cross: [Option<&[[u8; NL]]>; 3],
     out: [&mut [[u8; NL]]; 3],
 ) {
-    macro_rules! go3 {
-        ($lm:expr, $len:expr) => {{
-            let d0: &[u32; $len] = md[0].dec.as_ref().try_into().unwrap();
-            let d1: &[u32; $len] = md[1].dec.as_ref().try_into().unwrap();
-            let d2: &[u32; $len] = md[2].dec.as_ref().try_into().unwrap();
-            decode_row3_avx512::<$lm, $len>(
-                t,
-                md,
-                [d0, d1, d2],
-                words,
-                st,
-                widths,
-                lw,
-                rows,
-                prev,
-                cross,
-                out,
+    match &md[0].dec {
+        DecTableV2::M8(d0) => {
+            let dec = [d0, md[1].dec.as_m8(), md[2].dec.as_m8()];
+            decode_row3_avx512::<8, TBL_LEN_M8>(
+                t, md, dec, words, st, widths, lw, rows, prev, cross, out,
             );
-        }};
-    }
-    match (md[0].log_m, md[0].dec.len()) {
-        (8, 1024) => go3!(8, 1024),
-        (8, 2048) => go3!(8, 2048),
-        (8, 4096) => go3!(8, 4096),
-        (9, 2048) => go3!(9, 2048),
-        (9, 4096) => go3!(9, 4096),
-        _ => go3!(9, 8192),
+        }
+        DecTableV2::M9(d0) => {
+            let dec = [d0, md[1].dec.as_m9(), md[2].dec.as_m9()];
+            decode_row3_avx512::<9, TBL_LEN_M9>(
+                t, md, dec, words, st, widths, lw, rows, prev, cross, out,
+            );
+        }
     }
 }
 
@@ -697,21 +733,17 @@ pub(super) fn decode_row_avx512_dispatch(
     cross: Option<&[[u8; NL]]>,
     out: &mut [[u8; NL]],
 ) {
-    macro_rules! go {
-        ($lm:expr, $len:expr) => {{
-            let dec: &[u32; $len] = md.dec.as_ref().try_into().unwrap();
-            decode_row_avx512::<$lm, $len>(
+    match &md.dec {
+        DecTableV2::M8(dec) => {
+            decode_row_avx512::<8, TBL_LEN_M8>(
                 t, md, dec, words, st, widths, lw, row, prev, cross, out,
             );
-        }};
-    }
-    match (md.log_m, md.dec.len()) {
-        (8, 1024) => go!(8, 1024),
-        (8, 2048) => go!(8, 2048),
-        (8, 4096) => go!(8, 4096),
-        (9, 2048) => go!(9, 2048),
-        (9, 4096) => go!(9, 4096),
-        _ => go!(9, 8192),
+        }
+        DecTableV2::M9(dec) => {
+            decode_row_avx512::<9, TBL_LEN_M9>(
+                t, md, dec, words, st, widths, lw, row, prev, cross, out,
+            );
+        }
     }
 }
 
@@ -728,31 +760,18 @@ pub(super) fn decode_row2_avx512_dispatch(
     cross: Option<&[[u8; NL]]>,
     out: [&mut [[u8; NL]]; 2],
 ) {
-    macro_rules! go2 {
-        ($lm:expr, $len:expr) => {{
-            let d0: &[u32; $len] = md[0].dec.as_ref().try_into().unwrap();
-            let d1: &[u32; $len] = md[1].dec.as_ref().try_into().unwrap();
-            decode_row2_avx512::<$lm, $len>(
-                t,
-                md,
-                [d0, d1],
-                words,
-                st,
-                widths,
-                lw,
-                row,
-                prev,
-                cross,
-                out,
+    match &md[0].dec {
+        DecTableV2::M8(d0) => {
+            let dec = [d0, md[1].dec.as_m8()];
+            decode_row2_avx512::<8, TBL_LEN_M8>(
+                t, md, dec, words, st, widths, lw, row, prev, cross, out,
             );
-        }};
-    }
-    match (md[0].log_m, md[0].dec.len()) {
-        (8, 1024) => go2!(8, 1024),
-        (8, 2048) => go2!(8, 2048),
-        (8, 4096) => go2!(8, 4096),
-        (9, 2048) => go2!(9, 2048),
-        (9, 4096) => go2!(9, 4096),
-        _ => go2!(9, 8192),
+        }
+        DecTableV2::M9(d0) => {
+            let dec = [d0, md[1].dec.as_m9()];
+            decode_row2_avx512::<9, TBL_LEN_M9>(
+                t, md, dec, words, st, widths, lw, row, prev, cross, out,
+            );
+        }
     }
 }

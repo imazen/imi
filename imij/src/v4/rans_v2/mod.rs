@@ -16,7 +16,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "encode"))]
 use crate::ImageInfo;
 #[cfg(feature = "encode")]
 use crate::SampleType;
@@ -278,7 +278,7 @@ pub(crate) fn execution_cost(width: u128, rows: u128, bpp: u128) -> Result<(u128
     Ok((state, work))
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", feature = "avx512"))]
 mod avx512;
 mod decode;
 #[cfg(feature = "encode")]
@@ -286,7 +286,7 @@ mod encode;
 mod header;
 #[cfg(target_arch = "aarch64")]
 mod neon;
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 mod wasm;
 #[cfg(target_arch = "x86_64")]
 mod x86;
@@ -298,8 +298,10 @@ pub(crate) use decode::decode_stripe;
 pub(crate) use encode::encode_parts_rects;
 #[cfg(all(feature = "encode", any(feature = "lab", test)))]
 pub use encode::{encode_lossless_hybrid_rans_v2_zstd, encode_lossless_rans_v2};
-use header::DecModelV2;
+use header::{DecModelV2, DecTableV2};
 pub(crate) use header::{MAX_HEADER_BYTES, RansV2Header};
+#[cfg(target_arch = "x86_64")]
+use header::{TBL_LEN_M8, TBL_LEN_M9};
 
 #[cfg(all(test, feature = "encode"))]
 mod tests;

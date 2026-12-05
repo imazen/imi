@@ -55,10 +55,12 @@ fn candidate_decoder_bytes(
         shared = shared.checked_add(base_est)?;
     }
     if let Some(rcfg) = rans_cfg {
-        let slots = info.channels.count() as u128;
-        let table = (u128::from(rcfg.nctx) << rcfg.log_m) * 4;
-        let model =
-            slots * u128::from(rcfg.buckets) * (table + 2048) + u128::from(rcfg.nctx) * 1024 + 4096;
+        let model = rans_v2::RansV2Header::model_bytes(
+            rcfg.log_m,
+            u128::from(rcfg.nctx),
+            u128::from(rcfg.buckets),
+            info.channels.count() as u128,
+        );
         let (r_state, _) = rans_v2::execution_cost(gw, gh, bpp).ok()?;
         shared = shared.checked_add(model)?;
         worker_state = worker_state.checked_add(r_state)?;
