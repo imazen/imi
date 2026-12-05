@@ -8,9 +8,6 @@
 //! the calibration a `cALB` record carries; the samples themselves are plain
 //! integers that any IMI decoder reads.
 
-#[cfg(not(feature = "std"))]
-use num_traits::Float as _;
-
 use alloc::vec::Vec;
 
 use crate::{Error, SampleType};
@@ -41,6 +38,17 @@ pub struct FloatQuantization {
     /// Sample type of the integers: `U16` when every stored value fits, else
     /// `U32` (Extended profile).
     pub sample: SampleType,
+}
+
+fn round_code_value(value: f64) -> f64 {
+    #[cfg(feature = "std")]
+    {
+        value.round()
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        num_traits::Float::round(value)
+    }
 }
 
 /// Safety margins on the grid step, tried in order: the step is shrunk by
@@ -119,7 +127,7 @@ impl FloatQuantization {
                 ));
             }
             // An overflowing span gives an infinite count and fails here.
-            let top = ((hi - lo) / step).round() + base as f64 + near as f64;
+            let top = round_code_value((hi - lo) / step) + base as f64 + near as f64;
             if !top.is_finite() || top > u32::MAX as f64 {
                 return Err(Error::InvalidInput(
                     "the values span more than 2^32 grid steps at this max_error",
@@ -183,7 +191,7 @@ impl FloatQuantization {
                     "max_error too small: the grid step underflows to zero",
                 ));
             }
-            let top = ((max - min) / step).round() + base as f64 + near as f64;
+            let top = round_code_value((max - min) / step) + base as f64 + near as f64;
             if !top.is_finite() || top > u32::MAX as f64 {
                 return Err(Error::InvalidInput(
                     "the values span more than 2^32 grid steps at this max_error",
@@ -310,7 +318,7 @@ impl FloatQuantization {
         };
         let lowest = base as i64;
         let near = self.near as i64;
-        let q_f = ((x - self.offset) / self.slope).round();
+        let q_f = round_code_value((x - self.offset) / self.slope);
         if !q_f.is_finite() || q_f < -1.0 || q_f > (cap + 1) as f64 {
             return None;
         }
@@ -363,7 +371,7 @@ impl FloatQuantization {
                 0
             } else {
                 // At most the checked step count (< 2^32): no i64 overflow.
-                let q = ((x - lo) / self.slope).round() as i64 + base as i64;
+                let q = round_code_value((x - lo) / self.slope) as i64 + base as i64;
                 let lowest = base as i64;
                 let Some(s) = [q, q - 1, q + 1]
                     .into_iter()
