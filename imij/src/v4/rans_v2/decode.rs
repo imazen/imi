@@ -21,7 +21,8 @@ fn decode_row_scalar<const LOG_M: u32>(
     out: &mut [[u8; NL]],
 ) {
     let m_mask = (1u32 << LOG_M) - 1;
-    let tbl_mask = md.dec.len() - 1;
+    let dec = md.dec.as_slice();
+    let tbl_mask = dec.len() - 1;
     let has_cross = cross.is_some();
     let mut sym_l = [0u32; NL];
     let mut extra = [0u32; NL];
@@ -92,7 +93,7 @@ fn decode_row_scalar<const LOG_M: u32>(
             let raw = grid3res_raw_ctx(uw, un, unw, une, u_cr, has_cross, x, row);
             let ctx = md.ctx_map[raw] as usize;
             let xs = st.x[l];
-            let e = md.dec[((ctx << LOG_M) | (xs & m_mask) as usize) & tbl_mask];
+            let e = dec[((ctx << LOG_M) | (xs & m_mask) as usize) & tbl_mask];
             let mut nx = ((e & 1023) + 1) * (xs >> LOG_M) + ((e >> 10) & 1023);
             renorm_one(&mut nx, &mut st.wp, words);
             st.x[l] = nx;
@@ -188,21 +189,29 @@ fn decode_row_dispatch(
     cross: Option<&[[u8; NL]]>,
     out: &mut [[u8; NL]],
 ) {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
     {
         use archmage::SimdToken;
         if let Some(t) = archmage::X64V4xToken::summon() {
             avx512::decode_row_avx512_dispatch(t, md, words, st, widths, lw, row, prev, cross, out);
             return;
         }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        use archmage::SimdToken;
         if let Some(t) = archmage::X64V3Token::summon() {
             x86::decode_row_avx2_dispatch(t, md, words, st, widths, lw, row, prev, cross, out);
             return;
         }
     }
-    match md.log_m {
-        8 => decode_row_scalar::<8>(md, words, st, widths, lw, row, prev, cross, out),
-        _ => decode_row_scalar::<9>(md, words, st, widths, lw, row, prev, cross, out),
+    match md.dec {
+        DecTableV2::M8(_) => {
+            decode_row_scalar::<8>(md, words, st, widths, lw, row, prev, cross, out)
+        }
+        DecTableV2::M9(_) => {
+            decode_row_scalar::<9>(md, words, st, widths, lw, row, prev, cross, out)
+        }
     }
 }
 
@@ -218,7 +227,7 @@ fn decode_row2_dispatch(
     cross: Option<&[[u8; NL]]>,
     out: [&mut [[u8; NL]]; 2],
 ) {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
     {
         use archmage::SimdToken;
         if let Some(t) = archmage::X64V4xToken::summon() {
@@ -227,6 +236,10 @@ fn decode_row2_dispatch(
             );
             return;
         }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        use archmage::SimdToken;
         if let Some(t) = archmage::X64V3Token::summon() {
             x86::decode_row2_avx2_dispatch(t, md, words, st, widths, lw, row, prev, cross, out);
             return;
@@ -264,7 +277,7 @@ pub(super) fn unpredict_row_dispatch(
             return;
         }
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     {
         use archmage::SimdToken;
         if let Some(t) = archmage::Wasm128Token::summon() {
@@ -661,16 +674,16 @@ pub(crate) fn decode_stripe(
         Words::from_body(word_slices[3])?,
     ];
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
     let avx512_tok = if nch >= 3 {
         use archmage::SimdToken;
         archmage::X64V4xToken::summon()
     } else {
         None
     };
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
     let use_row3 = avx512_tok.is_some();
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(not(all(target_arch = "x86_64", feature = "avx512")))]
     let use_row3 = false;
 
     if use_row3 {
@@ -725,8 +738,8 @@ pub(crate) fn decode_stripe(
                     &mut scratch.res_cur[0],
                 );
             }
-            #[cfg(target_arch = "x86_64")]
-            if let Some(t512) = avx512_tok
+            #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+            let decoded_row3 = if let Some(t512) = avx512_tok
                 && dy + 1 < rows
             {
                 let [rc0, rc1, rc2, _] = &mut scratch.res_cur;
@@ -747,24 +760,14 @@ pub(crate) fn decode_stripe(
                     [Some(rc0), Some(rc0), None],
                     [rc1, rc2, &mut scratch.res_next0],
                 );
+                true
             } else {
+                false
+            };
+            #[cfg(not(all(target_arch = "x86_64", feature = "avx512")))]
+            let decoded_row3 = false;
+            if !decoded_row3 {
                 // Lockstep 2-slot decode for R' (slot 1) and B' (slot 2) sharing cross = slot 0!
-                let [rc0, rc1, rc2, _] = &mut scratch.res_cur;
-                let [_, st1, st2, _] = &mut states;
-                decode_row2_dispatch(
-                    [&hdr.models[1][b_idx[1]], &hdr.models[2][b_idx[2]]],
-                    [&words[1], &words[2]],
-                    [st1, st2],
-                    &widths,
-                    lw,
-                    dy,
-                    [&scratch.res_prev[1], &scratch.res_prev[2]],
-                    Some(rc0),
-                    [rc1, rc2],
-                );
-            }
-            #[cfg(not(target_arch = "x86_64"))]
-            {
                 let [rc0, rc1, rc2, _] = &mut scratch.res_cur;
                 let [_, st1, st2, _] = &mut states;
                 decode_row2_dispatch(
@@ -811,8 +814,8 @@ pub(crate) fn decode_stripe(
                 }
                 scratch.res_cur[3][..lw].fill([0u8; NL]);
             }
-            #[cfg(target_arch = "x86_64")]
-            if let Some(t512) = avx512_tok {
+            #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+            let decoded_avx512 = if let Some(t512) = avx512_tok {
                 let [rc0, rc1, rc2, rc3] = &mut scratch.res_cur;
                 let [st0, st1, st2, st3] = &mut states;
                 if dy + 1 < rows {
@@ -892,51 +895,14 @@ pub(crate) fn decode_stripe(
                         [rc1, rc2],
                     );
                 }
+                true
             } else {
+                false
+            };
+            #[cfg(not(all(target_arch = "x86_64", feature = "avx512")))]
+            let decoded_avx512 = false;
+            if !decoded_avx512 {
                 // Non-AVX-512 (AVX2 / scalar): pair [G, A] (both cross=None), then [R', B'].
-                if !alpha_all_zero {
-                    let [rc0, _, _, rc3] = &mut scratch.res_cur;
-                    let [st0, _, _, st3] = &mut states;
-                    decode_row2_dispatch(
-                        [&hdr.models[0][b_idx[0]], &hdr.models[3][b_idx[3]]],
-                        [&words[0], &words[3]],
-                        [st0, st3],
-                        &widths,
-                        lw,
-                        dy,
-                        [&scratch.res_prev[0], &scratch.res_prev[3]],
-                        None,
-                        [rc0, rc3],
-                    );
-                } else {
-                    decode_row_dispatch(
-                        &hdr.models[0][b_idx[0]],
-                        &words[0],
-                        &mut states[0],
-                        &widths,
-                        lw,
-                        dy,
-                        &scratch.res_prev[0],
-                        None,
-                        &mut scratch.res_cur[0],
-                    );
-                }
-                let [rc0, rc1, rc2, _] = &mut scratch.res_cur;
-                let [_, st1, st2, _] = &mut states;
-                decode_row2_dispatch(
-                    [&hdr.models[1][b_idx[1]], &hdr.models[2][b_idx[2]]],
-                    [&words[1], &words[2]],
-                    [st1, st2],
-                    &widths,
-                    lw,
-                    dy,
-                    [&scratch.res_prev[1], &scratch.res_prev[2]],
-                    Some(rc0),
-                    [rc1, rc2],
-                );
-            }
-            #[cfg(not(target_arch = "x86_64"))]
-            {
                 if !alpha_all_zero {
                     let [rc0, _, _, rc3] = &mut scratch.res_cur;
                     let [st0, _, _, st3] = &mut states;
@@ -1124,7 +1090,7 @@ pub(crate) fn decode_stripe(
                 false
             }
         };
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
         let wrote_fast = {
             use archmage::SimdToken;
             if let Some(t) = archmage::Wasm128Token::summon() {
@@ -1172,7 +1138,7 @@ pub(crate) fn decode_stripe(
         #[cfg(not(any(
             target_arch = "x86_64",
             target_arch = "aarch64",
-            target_arch = "wasm32"
+            all(target_arch = "wasm32", target_feature = "simd128")
         )))]
         let wrote_fast = false;
         if !wrote_fast {

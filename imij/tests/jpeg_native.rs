@@ -63,7 +63,7 @@ fn native_syntax_requires_its_feature_on_every_route() {
         .unwrap();
     // Reuse the current-header mutation helper without changing its v3 contract.
     set_version(&mut file, 3);
-    assert_v3_rejected(&file);
+    assert_v3_rejected(&file, Error::Unsupported("native components retired in v3"));
     let mut bad = common::with_feature_mask(&file, Some(common::feature_mask(&file) & !(1 << 18)));
     set_version(&mut bad, 2);
     assert_eq!(
