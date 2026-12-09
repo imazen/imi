@@ -62,35 +62,31 @@ pub(super) fn pull(
     let one = _mm256_set1_epi32(1);
     let bits = _mm256_and_si256(*x, _mm256_sub_epi32(_mm256_sllv_epi32(one, n), one));
     let has = _mm256_cmpgt_epi32(n, zero);
-    let xx = _mm256_blendv_epi8(*x, _mm256_srlv_epi32(*x, n), has);
+    let xx = _mm256_srlv_epi32(*x, n);
     let need = _mm256_and_si256(has, _mm256_cmpeq_epi32(_mm256_srli_epi32::<16>(xx), zero));
     *x = refill(t, xx, need, w, wp);
     bits
 }
 
-/// Context + table lookup + rANS symbol update of one half (a macro so it
-/// expands inside the `#[arcane]` caller). Evaluates to the table entries.
-macro_rules! symbol {
-    ($t:ident, $h:expr, $cmap:ident, $dec:ident, $w:ident, $wp:ident, $ch0:ident) => {{
+/// Phase 1a: context + table lookup + rANS update of one half (no `wp` dependency).
+macro_rules! sym_gather {
+    ($t:ident, $h:expr, $cmap:ident, $dec:ident, $ch0:ident) => {{
         let t = $t;
-        let h: &mut Half = $h;
-        let (cmap, dec, w, wp) = ($cmap, $dec, $w, &mut $wp);
+        let h: &Half = $h;
+        let (cmap, dec) = ($cmap, $dec);
         let zero = _mm256_setzero_si256();
         let one = _mm256_set1_epi32(1);
         let k = field::<0>(t, h.st);
         let eob = field::<8>(t, h.st);
-        // Absolute channel (contexts) = group's first channel + relative.
         let ch = _mm256_add_epi32(field::<16>(t, h.st), $ch0);
         let luma = _mm256_srli_epi32::<24>(h.st);
         let is_eob = _mm256_cmpeq_epi32(k, zero);
         let rawe = _mm256_add_epi32(_mm256_slli_epi32::<3>(ch), bitlen(t, luma));
-        // floor(log2(eob - k + 1)) capped = bitlen(eob - k + 1) - 1.
         let rem1 = _mm256_add_epi32(_mm256_sub_epi32(eob, k), one);
         let rc = _mm256_min_epi32(
             _mm256_sub_epi32(bitlen(t, rem1), one),
             _mm256_set1_epi32(REM_CLASSES as i32 - 1),
         );
-        // EOB_CTX + (ch * 63 + k - 1) * 6 + rc, with ch * 63 = ch * 64 - ch.
         let ck = _mm256_sub_epi32(
             _mm256_add_epi32(_mm256_sub_epi32(_mm256_slli_epi32::<6>(ch), ch), k),
             one,
@@ -99,7 +95,6 @@ macro_rules! symbol {
         let ck6 = _mm256_add_epi32(_mm256_slli_epi32::<2>(ck), _mm256_slli_epi32::<1>(ck));
         let rawa = _mm256_add_epi32(_mm256_add_epi32(ck6, _mm256_set1_epi32(EOB_CTX as i32)), rc);
         let raw = _mm256_and_si256(_mm256_blendv_epi8(rawa, rawe, is_eob), h.live);
-        // Software gather of the table entries.
         let ra = st8(t, raw);
         let xa = st8(t, h.x);
         let ev: [u32; 8] = core::array::from_fn(|i| {
@@ -107,7 +102,6 @@ macro_rules! symbol {
             dec[((tb << LOG_M) | (xa[i] & 1023) as usize) & ((MAX_TABLES << LOG_M) - 1)]
         });
         let e = _mm256_loadu_si256(&ev);
-        // rANS update and renormalization.
         let f = _mm256_add_epi32(_mm256_and_si256(e, _mm256_set1_epi32(1023)), one);
         let bias = _mm256_and_si256(_mm256_srli_epi32::<10>(e), _mm256_set1_epi32(1023));
         let nx = _mm256_add_epi32(_mm256_mullo_epi32(f, _mm256_srli_epi32::<10>(h.x)), bias);
@@ -116,8 +110,7 @@ macro_rules! symbol {
             h.live,
             _mm256_cmpeq_epi32(_mm256_srli_epi32::<16>(xx), zero),
         );
-        h.x = refill(t, xx, need, w, wp);
-        e
+        (e, xx, need)
     }};
 }
 
@@ -265,9 +258,12 @@ pub(crate) fn decode_stripe(
         if _mm256_testz_si256(any, any) != 0 {
             break;
         }
-        let e0 = symbol!(t, &mut hs[0], cmap, dec, words, wp, ch0v);
-        let e1 = symbol!(t, &mut hs[1], cmap, dec, words, wp, ch0v);
-        // Extra bits (zero for inactive lanes): low part, then high part.
+        // Phase 1a: gather both halves before sequential `wp` refills.
+        let (e0, xx0, need0) = sym_gather!(t, &hs[0], cmap, dec, ch0v);
+        let (e1, xx1, need1) = sym_gather!(t, &hs[1], cmap, dec, ch0v);
+        hs[0].x = refill(t, xx0, need0, words, &mut wp);
+        hs[1].x = refill(t, xx1, need1, words, &mut wp);
+        // Extra bits (zero for inactive lanes): branchless low part, rare >16-bit high part.
         let nb0 = _mm256_and_si256(_mm256_srli_epi32::<27>(e0), hs[0].live);
         let nb1 = _mm256_and_si256(_mm256_srli_epi32::<27>(e1), hs[1].live);
         let mut x0 = zero;
@@ -275,12 +271,15 @@ pub(crate) fn decode_stripe(
         let anynb = _mm256_or_si256(nb0, nb1);
         if _mm256_testz_si256(anynb, anynb) == 0 {
             let s16 = _mm256_set1_epi32(16);
-            x0 = pull(t, &mut hs[0].x, _mm256_min_epi32(nb0, s16), words, &mut wp);
-            x1 = pull(t, &mut hs[1].x, _mm256_min_epi32(nb1, s16), words, &mut wp);
-            let h0 = _mm256_max_epi32(_mm256_sub_epi32(nb0, s16), zero);
-            let h1 = _mm256_max_epi32(_mm256_sub_epi32(nb1, s16), zero);
-            let anyhi = _mm256_or_si256(h0, h1);
-            if _mm256_testz_si256(anyhi, anyhi) == 0 {
+            let max_nb = _mm256_max_epi32(nb0, nb1);
+            if _mm256_testz_si256(_mm256_cmpgt_epi32(max_nb, s16), _mm256_set1_epi32(-1)) != 0 {
+                x0 = pull(t, &mut hs[0].x, nb0, words, &mut wp);
+                x1 = pull(t, &mut hs[1].x, nb1, words, &mut wp);
+            } else {
+                x0 = pull(t, &mut hs[0].x, _mm256_min_epi32(nb0, s16), words, &mut wp);
+                x1 = pull(t, &mut hs[1].x, _mm256_min_epi32(nb1, s16), words, &mut wp);
+                let h0 = _mm256_max_epi32(_mm256_sub_epi32(nb0, s16), zero);
+                let h1 = _mm256_max_epi32(_mm256_sub_epi32(nb1, s16), zero);
                 let b0 = pull(t, &mut hs[0].x, h0, words, &mut wp);
                 let b1 = pull(t, &mut hs[1].x, h1, words, &mut wp);
                 x0 = _mm256_or_si256(x0, _mm256_slli_epi32::<16>(b0));

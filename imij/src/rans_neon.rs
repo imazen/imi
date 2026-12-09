@@ -5,7 +5,7 @@
 //! for the decode-table gather. Refill and pull idioms match
 //! `lossy::entropy_neon`.
 
-use crate::rans::{DecModel, LaneState, NL, TABLE, Words};
+use crate::rans::{DecModel, LaneState, NL, RANS_L, TABLE, Words};
 use archmage::prelude::*;
 
 /// Refill permutation per 4-lane need mask: byte indices moving the r-th
@@ -45,6 +45,8 @@ struct K {
     dlim_r: uint32x4_t,
     mpow: uint32x4_t,
     mmask: uint32x4_t,
+    m1248: uint32x4_t,
+    rans_l: uint32x4_t,
 }
 
 /// One row decode in flight: lane state and west terms as four quarters.
@@ -101,26 +103,25 @@ fn st16_all(_t: NeonToken, dst: &mut [u16; NL], v: [uint32x4_t; 4]) {
 /// Lane mask as 4 bits.
 #[rite(import_intrinsics)]
 #[inline(always)]
-fn bits4(t: NeonToken, m: uint32x4_t) -> usize {
-    vaddvq_u32(vandq_u32(m, ld4(t, &[1, 2, 4, 8]))) as usize
+fn bits4(_t: NeonToken, m: uint32x4_t, m1248: uint32x4_t) -> usize {
+    vaddvq_u32(vandq_u32(m, m1248)) as usize
 }
 
-/// Ordered masked refill of one quarter: lanes needing a word pull
-/// `w.word(wp + rank)` in ascending lane order, `wp` advanced by the
-/// count. Same ordering as the scalar loop.
+/// Branchless ordered masked refill of one quarter: lanes needing a word pull
+/// `w.word(wp + rank)` in ascending lane order, `wp` advanced by the count.
+/// Same ordering as the scalar loop; `Words::chunk` tail-clamps overruns so
+/// avoiding an `if m == 0` guard eliminates ~50/50 branch mispredictions.
 #[rite(import_intrinsics)]
 #[inline(always)]
 fn refill(
     t: NeonToken,
     x: uint32x4_t,
     need: uint32x4_t,
+    m1248: uint32x4_t,
     w: &Words<'_>,
     wp: &mut usize,
 ) -> uint32x4_t {
-    let m = bits4(t, need);
-    if m == 0 {
-        return x;
-    }
+    let m = bits4(t, need, m1248);
     let c = w.chunk(*wp);
     let b8: &[u8; 8] = c[..8].try_into().unwrap();
     let words = vmovl_u16(vreinterpret_u16_u8(vld1_u8(b8)));
@@ -171,23 +172,27 @@ fn idx_all(
     core::array::from_fn(|g| vorrq_u32(vshlq_n_u32::<10>(ctx[g]), vandq_u32(x[g], c1023)))
 }
 
+/// Gathers 4 decode entries for one quarter via direct register lane extracts
+/// (no stack `st4` store-forwarding stall).
+#[rite(import_intrinsics)]
+#[inline(always)]
+fn gather_quarter(t: NeonToken, dec: &[u32; TABLE], idx: uint32x4_t) -> uint32x4_t {
+    ld4(
+        t,
+        &[
+            dec[vgetq_lane_u32::<0>(idx) as usize & (TABLE - 1)],
+            dec[vgetq_lane_u32::<1>(idx) as usize & (TABLE - 1)],
+            dec[vgetq_lane_u32::<2>(idx) as usize & (TABLE - 1)],
+            dec[vgetq_lane_u32::<3>(idx) as usize & (TABLE - 1)],
+        ],
+    )
+}
+
 /// Gathers 16 decode entries across four quarters.
 #[rite(import_intrinsics)]
 #[inline(always)]
 fn gather_all(t: NeonToken, dec: &[u32; TABLE], idx: &[uint32x4_t; 4]) -> [uint32x4_t; 4] {
-    core::array::from_fn(|g| {
-        let mut ia = [0u32; 4];
-        st4(t, &mut ia, idx[g]);
-        ld4(
-            t,
-            &[
-                dec[ia[0] as usize & (TABLE - 1)],
-                dec[ia[1] as usize & (TABLE - 1)],
-                dec[ia[2] as usize & (TABLE - 1)],
-                dec[ia[3] as usize & (TABLE - 1)],
-            ],
-        )
-    })
+    core::array::from_fn(|g| gather_quarter(t, dec, idx[g]))
 }
 
 /// rANS state advance for one quarter (masked).
@@ -195,39 +200,76 @@ fn gather_all(t: NeonToken, dec: &[u32; TABLE], idx: &[uint32x4_t; 4]) -> [uint3
 #[inline(always)]
 fn token_update(
     t: NeonToken,
+    k: &K,
     e: uint32x4_t,
     act: uint32x4_t,
     w: &Words<'_>,
     wp: &mut usize,
     x: &mut uint32x4_t,
 ) {
-    let zero = vdupq_n_u32(0);
     let c1023 = vdupq_n_u32(1023);
     let f = vaddq_u32(vandq_u32(e, c1023), vdupq_n_u32(1));
     let bias = vandq_u32(vshrq_n_u32::<10>(e), c1023);
     let nx = vaddq_u32(vmulq_u32(f, vshrq_n_u32::<10>(*x)), bias);
     let xx = vbslq_u32(act, nx, *x);
-    let need = vandq_u32(act, vceqq_u32(vshrq_n_u32::<16>(xx), zero));
-    *x = refill(t, xx, need, w, wp);
+    let need = vandq_u32(act, vcltq_u32(xx, k.rans_l));
+    *x = refill(t, xx, need, k.m1248, w, wp);
 }
 
-/// rANS state advance for one quarter when all 4 lanes are active.
+/// rANS state advance across all four quarters (masked): computes `xx` and
+/// `need` in parallel before sequential `wp` refills.
 #[rite(import_intrinsics)]
 #[inline(always)]
-fn token_update_all(
+fn token_update4(
     t: NeonToken,
-    e: uint32x4_t,
+    k: &K,
+    e: &[uint32x4_t; 4],
+    act: &[uint32x4_t; 4],
     w: &Words<'_>,
     wp: &mut usize,
-    x: &mut uint32x4_t,
+    x: &mut [uint32x4_t; 4],
 ) {
-    let zero = vdupq_n_u32(0);
     let c1023 = vdupq_n_u32(1023);
-    let f = vaddq_u32(vandq_u32(e, c1023), vdupq_n_u32(1));
-    let bias = vandq_u32(vshrq_n_u32::<10>(e), c1023);
-    let nx = vaddq_u32(vmulq_u32(f, vshrq_n_u32::<10>(*x)), bias);
-    let need = vceqq_u32(vshrq_n_u32::<16>(nx), zero);
-    *x = refill(t, nx, need, w, wp);
+    let one = vdupq_n_u32(1);
+    let mut xx = [x[0]; 4];
+    let mut need = [x[0]; 4];
+    for g in 0..4 {
+        let f = vaddq_u32(vandq_u32(e[g], c1023), one);
+        let bias = vandq_u32(vshrq_n_u32::<10>(e[g]), c1023);
+        let nx = vaddq_u32(vmulq_u32(f, vshrq_n_u32::<10>(x[g])), bias);
+        xx[g] = vbslq_u32(act[g], nx, x[g]);
+        need[g] = vandq_u32(act[g], vcltq_u32(xx[g], k.rans_l));
+    }
+    for g in 0..4 {
+        x[g] = refill(t, xx[g], need[g], k.m1248, w, wp);
+    }
+}
+
+/// rANS state advance across all four quarters when all 16 lanes are active:
+/// computes `nx` and `need` in parallel before sequential `wp` refills.
+#[rite(import_intrinsics)]
+#[inline(always)]
+fn token_update_all4(
+    t: NeonToken,
+    k: &K,
+    e: &[uint32x4_t; 4],
+    w: &Words<'_>,
+    wp: &mut usize,
+    x: &mut [uint32x4_t; 4],
+) {
+    let c1023 = vdupq_n_u32(1023);
+    let one = vdupq_n_u32(1);
+    let mut nx = [x[0]; 4];
+    let mut need = [x[0]; 4];
+    for g in 0..4 {
+        let f = vaddq_u32(vandq_u32(e[g], c1023), one);
+        let bias = vandq_u32(vshrq_n_u32::<10>(e[g]), c1023);
+        nx[g] = vaddq_u32(vmulq_u32(f, vshrq_n_u32::<10>(x[g])), bias);
+        need[g] = vcltq_u32(nx[g], k.rans_l);
+    }
+    for g in 0..4 {
+        x[g] = refill(t, nx[g], need[g], k.m1248, w, wp);
+    }
 }
 
 /// Extra-bits phase + emit for one quarter (masked).
@@ -244,7 +286,6 @@ fn extra_phase(
     act: uint32x4_t,
     e: uint32x4_t,
 ) -> uint32x4_t {
-    let zero = vdupq_n_u32(0);
     let one = vdupq_n_u32(1);
     let nb = vshrq_n_u32::<28>(e);
     let sym = vandq_u32(vshrq_n_u32::<20>(e), vdupq_n_u32(255));
@@ -253,8 +294,8 @@ fn extra_phase(
         vsubq_u32(vshlq_u32(one, vreinterpretq_s32_u32(nb)), one),
     );
     let xx = vbslq_u32(act, shr(t, *x, nb), *x);
-    let need = vandq_u32(act, vceqq_u32(vshrq_n_u32::<16>(xx), zero));
-    *x = refill(t, xx, need, w, wp);
+    let need = vandq_u32(act, vcltq_u32(xx, k.rans_l));
+    *x = refill(t, xx, need, k.m1248, w, wp);
     let is_run = vcgtq_s32(vreinterpretq_s32_u32(sym), vreinterpretq_s32_u32(k.vtm1));
     let tt = vsubq_u32(sym, vandq_u32(is_run, k.vt));
     let dlim = vbslq_u32(is_run, k.dlim_r, k.dlim_v);
@@ -270,42 +311,102 @@ fn extra_phase(
     vbicq_u32(vandq_u32(act, u), run_now)
 }
 
-/// Extra-bits phase + emit for one quarter when all 4 lanes are active (`run` was 0).
+/// Extra-bits phase + emit across all four quarters (masked).
 #[rite(import_intrinsics)]
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn extra_phase_all(
+fn extra_phase4(
     t: NeonToken,
     k: &K,
     w: &Words<'_>,
     wp: &mut usize,
-    x: &mut uint32x4_t,
-    run: &mut uint32x4_t,
-    e: uint32x4_t,
-) -> uint32x4_t {
-    let zero = vdupq_n_u32(0);
+    x: &mut [uint32x4_t; 4],
+    run: &mut [uint32x4_t; 4],
+    act: &[uint32x4_t; 4],
+    e: &[uint32x4_t; 4],
+) -> [uint32x4_t; 4] {
     let one = vdupq_n_u32(1);
-    let nb = vshrq_n_u32::<28>(e);
-    let sym = vandq_u32(vshrq_n_u32::<20>(e), vdupq_n_u32(255));
-    let ebits = vandq_u32(
-        *x,
-        vsubq_u32(vshlq_u32(one, vreinterpretq_s32_u32(nb)), one),
-    );
-    let xx = shr(t, *x, nb);
-    let need = vceqq_u32(vshrq_n_u32::<16>(xx), zero);
-    *x = refill(t, xx, need, w, wp);
-    let is_run = vcgtq_s32(vreinterpretq_s32_u32(sym), vreinterpretq_s32_u32(k.vtm1));
-    let tt = vsubq_u32(sym, vandq_u32(is_run, k.vt));
-    let dlim = vbslq_u32(is_run, k.dlim_r, k.dlim_v);
-    let direct = vcgtq_s32(vreinterpretq_s32_u32(dlim), vreinterpretq_s32_u32(tt));
-    let hb = vshlq_u32(
-        vorrq_u32(k.mpow, vandq_u32(tt, k.mmask)),
-        vreinterpretq_s32_u32(nb),
-    );
-    let base = vbslq_u32(direct, tt, hb);
-    let u = vaddq_u32(base, ebits);
-    *run = vandq_u32(is_run, u);
-    vbicq_u32(u, is_run)
+    let mut nb = [one; 4];
+    let mut ebits = [one; 4];
+    let mut xx = [one; 4];
+    let mut need = [one; 4];
+    for g in 0..4 {
+        nb[g] = vshrq_n_u32::<28>(e[g]);
+        ebits[g] = vandq_u32(
+            x[g],
+            vsubq_u32(vshlq_u32(one, vreinterpretq_s32_u32(nb[g])), one),
+        );
+        xx[g] = vbslq_u32(act[g], shr(t, x[g], nb[g]), x[g]);
+        need[g] = vandq_u32(act[g], vcltq_u32(xx[g], k.rans_l));
+    }
+    for g in 0..4 {
+        x[g] = refill(t, xx[g], need[g], k.m1248, w, wp);
+    }
+    let m255 = vdupq_n_u32(255);
+    core::array::from_fn(|g| {
+        let sym = vandq_u32(vshrq_n_u32::<20>(e[g]), m255);
+        let is_run = vcgtq_s32(vreinterpretq_s32_u32(sym), vreinterpretq_s32_u32(k.vtm1));
+        let tt = vsubq_u32(sym, vandq_u32(is_run, k.vt));
+        let dlim = vbslq_u32(is_run, k.dlim_r, k.dlim_v);
+        let direct = vcgtq_s32(vreinterpretq_s32_u32(dlim), vreinterpretq_s32_u32(tt));
+        let hb = vshlq_u32(
+            vorrq_u32(k.mpow, vandq_u32(tt, k.mmask)),
+            vreinterpretq_s32_u32(nb[g]),
+        );
+        let base = vbslq_u32(direct, tt, hb);
+        let u = vaddq_u32(base, ebits[g]);
+        let run_now = vandq_u32(act[g], is_run);
+        run[g] = vbslq_u32(run_now, u, run[g]);
+        vbicq_u32(vandq_u32(act[g], u), run_now)
+    })
+}
+
+/// Extra-bits phase + emit across all four quarters when all 16 lanes are active.
+#[rite(import_intrinsics)]
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn extra_phase_all4(
+    t: NeonToken,
+    k: &K,
+    w: &Words<'_>,
+    wp: &mut usize,
+    x: &mut [uint32x4_t; 4],
+    run: &mut [uint32x4_t; 4],
+    e: &[uint32x4_t; 4],
+) -> [uint32x4_t; 4] {
+    let one = vdupq_n_u32(1);
+    let mut nb = [one; 4];
+    let mut ebits = [one; 4];
+    let mut xx = [one; 4];
+    let mut need = [one; 4];
+    for g in 0..4 {
+        nb[g] = vshrq_n_u32::<28>(e[g]);
+        ebits[g] = vandq_u32(
+            x[g],
+            vsubq_u32(vshlq_u32(one, vreinterpretq_s32_u32(nb[g])), one),
+        );
+        xx[g] = shr(t, x[g], nb[g]);
+        need[g] = vcltq_u32(xx[g], k.rans_l);
+    }
+    for g in 0..4 {
+        x[g] = refill(t, xx[g], need[g], k.m1248, w, wp);
+    }
+    let m255 = vdupq_n_u32(255);
+    core::array::from_fn(|g| {
+        let sym = vandq_u32(vshrq_n_u32::<20>(e[g]), m255);
+        let is_run = vcgtq_s32(vreinterpretq_s32_u32(sym), vreinterpretq_s32_u32(k.vtm1));
+        let tt = vsubq_u32(sym, vandq_u32(is_run, k.vt));
+        let dlim = vbslq_u32(is_run, k.dlim_r, k.dlim_v);
+        let direct = vcgtq_s32(vreinterpretq_s32_u32(dlim), vreinterpretq_s32_u32(tt));
+        let hb = vshlq_u32(
+            vorrq_u32(k.mpow, vandq_u32(tt, k.mmask)),
+            vreinterpretq_s32_u32(nb[g]),
+        );
+        let base = vbslq_u32(direct, tt, hb);
+        let u = vaddq_u32(base, ebits[g]);
+        run[g] = vandq_u32(is_run, u);
+        vbicq_u32(u, is_run)
+    })
 }
 
 /// Emit when no active lane has extra bits (masked).
@@ -423,23 +524,12 @@ fn step_slow(
     for g in 0..4 {
         live[g] = vmaxvq_u32(act[g]) != 0;
         if live[g] {
-            let mut ia = [0u32; 4];
-            st4(t, &mut ia, idx[g]);
-            let dec = i.dec;
-            e[g] = ld4(
-                t,
-                &[
-                    dec[ia[0] as usize & (TABLE - 1)],
-                    dec[ia[1] as usize & (TABLE - 1)],
-                    dec[ia[2] as usize & (TABLE - 1)],
-                    dec[ia[3] as usize & (TABLE - 1)],
-                ],
-            );
+            e[g] = gather_quarter(t, i.dec, idx[g]);
         }
     }
     for g in 0..4 {
         if live[g] {
-            token_update(t, e[g], act[g], i.w, &mut i.wp, &mut i.x[g]);
+            token_update(t, &i.k, e[g], act[g], i.w, &mut i.wp, &mut i.x[g]);
         }
     }
     let nbmask = vdupq_n_u32(0xF000_0000);
@@ -490,9 +580,7 @@ macro_rules! neon_step_inw {
             let s = context_sum($t, &$i, x);
             let idx = idx_all($t, $i.k.cmapv, &$i.x, &s);
             let e = gather_all($t, $i.dec, &idx);
-            for g in 0..4 {
-                token_update_all($t, e[g], $i.w, &mut $i.wp, &mut $i.x[g]);
-            }
+            token_update_all4($t, &$i.k, &e, $i.w, &mut $i.wp, &mut $i.x);
             let any_nb = vandq_u32(
                 vorrq_u32(vorrq_u32(e[0], e[1]), vorrq_u32(e[2], e[3])),
                 vdupq_n_u32(0xF000_0000),
@@ -500,17 +588,7 @@ macro_rules! neon_step_inw {
             let u: [uint32x4_t; 4] = if vmaxvq_u32(any_nb) == 0 {
                 core::array::from_fn(|g| no_extra_all($t, &$i.k, &mut $i.run[g], e[g]))
             } else {
-                core::array::from_fn(|g| {
-                    extra_phase_all(
-                        $t,
-                        &$i.k,
-                        $i.w,
-                        &mut $i.wp,
-                        &mut $i.x[g],
-                        &mut $i.run[g],
-                        e[g],
-                    )
-                })
+                extra_phase_all4($t, &$i.k, $i.w, &mut $i.wp, &mut $i.x, &mut $i.run, &e)
             };
             st16_all($t, &mut $out[x], u);
             $i.west = u;
@@ -532,9 +610,7 @@ macro_rules! neon_step_inw {
                 }
                 let idx = idx_all($t, $i.k.cmapv, &$i.x, &s);
                 let e = gather_all($t, $i.dec, &idx);
-                for g in 0..4 {
-                    token_update($t, e[g], act[g], $i.w, &mut $i.wp, &mut $i.x[g]);
-                }
+                token_update4($t, &$i.k, &e, &act, $i.w, &mut $i.wp, &mut $i.x);
                 let any_nb = vandq_u32(
                     vorrq_u32(
                         vorrq_u32(vandq_u32(e[0], act[0]), vandq_u32(e[1], act[1])),
@@ -545,18 +621,16 @@ macro_rules! neon_step_inw {
                 let u: [uint32x4_t; 4] = if vmaxvq_u32(any_nb) == 0 {
                     core::array::from_fn(|g| no_extra($t, &$i.k, &mut $i.run[g], act[g], e[g]))
                 } else {
-                    core::array::from_fn(|g| {
-                        extra_phase(
-                            $t,
-                            &$i.k,
-                            $i.w,
-                            &mut $i.wp,
-                            &mut $i.x[g],
-                            &mut $i.run[g],
-                            act[g],
-                            e[g],
-                        )
-                    })
+                    extra_phase4(
+                        $t,
+                        &$i.k,
+                        $i.w,
+                        &mut $i.wp,
+                        &mut $i.x,
+                        &mut $i.run,
+                        &act,
+                        &e,
+                    )
                 };
                 st16_all($t, &mut $out[x], u);
                 $i.west = u;
@@ -587,6 +661,8 @@ fn inst<'a, 'w>(
             dlim_r: vdupq_n_u32(1 << md.kr),
             mpow: vdupq_n_u32(1 << md.m),
             mmask: vdupq_n_u32((1 << md.m) - 1),
+            m1248: vld1q_u32(&[1, 2, 4, 8]),
+            rans_l: vdupq_n_u32(RANS_L),
         },
         dec: &md.dec,
         w,

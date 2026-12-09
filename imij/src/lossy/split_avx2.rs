@@ -10,10 +10,10 @@ use super::rawbits;
 use super::split_tables::{DEP4, NEGM, ZZG, split_width1};
 use archmage::prelude::*;
 
-/// Unpacks every block-channel; returns the final (magnitude, sign) bit
-/// offsets for the overrun check. Requires `q[..nbc * 64]` to be zeroed.
+/// Unpacks a range of block-channels starting at `(om, os)`; returns updated
+/// `(magnitude, sign)` bit offsets for the overrun check. Requires `q[..nbc * 64]` to be zeroed.
 #[arcane(import_intrinsics)]
-pub(crate) fn unpack(
+pub(crate) fn unpack_range(
     _t: X64V3Token,
     mag: &[u8],
     sgn: &[u8],
@@ -21,10 +21,12 @@ pub(crate) fn unpack(
     counts: &[u8],
     wid: &[u8],
     q: &mut [i32],
+    om: u64,
+    os: u64,
 ) -> (u64, u64) {
     let jmul = _mm_set_epi32(3, 2, 1, 0);
     let zero = _mm_setzero_si128();
-    let (mut om, mut os) = (0u64, 0u64);
+    let (mut om, mut os) = (om, os);
     for bc in 0..nbc {
         let n = (counts[bc] as usize).min(PK_GROUPS);
         if n == 0 {
@@ -71,4 +73,19 @@ pub(crate) fn unpack(
         }
     }
     (om, os)
+}
+
+/// Unpacks every block-channel; returns the final (magnitude, sign) bit
+/// offsets for the overrun check. Requires `q[..nbc * 64]` to be zeroed.
+#[cfg(test)]
+pub(crate) fn unpack(
+    t: X64V3Token,
+    mag: &[u8],
+    sgn: &[u8],
+    nbc: usize,
+    counts: &[u8],
+    wid: &[u8],
+    q: &mut [i32],
+) -> (u64, u64) {
+    unpack_range(t, mag, sgn, nbc, counts, wid, q, 0, 0)
 }

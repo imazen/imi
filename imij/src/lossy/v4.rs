@@ -183,6 +183,27 @@ impl AcModel {
         }
         Ok(())
     }
+
+    /// Decodes only the Split-Huffman side streams (`eobs` and `wid`), returning
+    /// the raw `(mag, sgn)` bitstreams so callers can fuse coefficient unpacking
+    /// with L1-resident IDCT reconstruction without touching a stripe-wide `q`.
+    fn decode_split_side<'a>(
+        &self,
+        g: &Geom,
+        compact: bool,
+        entropy: &'a [u8],
+        eobs: &mut Vec<u8>,
+        wid: &mut Vec<u8>,
+        huf: &mut super::huf::Scratch,
+    ) -> Result<Option<(&'a [u8], &'a [u8])>, Error> {
+        let Some(huf_model) = self.model.huf.as_ref() else {
+            return Ok(None);
+        };
+        if compact {
+            return Err(Error::Corrupt("compact restart on V4 Huffman unit"));
+        }
+        super::decode_split_side(g, 0, entropy, huf_model, eobs, wid, huf).map(Some)
+    }
 }
 
 #[cfg(all(test, feature = "lab", feature = "encode"))]
