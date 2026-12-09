@@ -32,7 +32,6 @@ pub(super) static DEP4: [u8; 256] = {
 /// All-ones lanes for the set bits of a 4-bit mask.
 #[cfg(any(
     target_arch = "x86_64",
-    target_arch = "aarch64",
     all(target_arch = "wasm32", target_feature = "simd128")
 ))]
 pub(super) static NEGM: [[i32; 4]; 16] = {

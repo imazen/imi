@@ -198,10 +198,12 @@ fn view(input: ImageRef<'_>, expected: &ImageInfo, width: u32, height: u32) -> R
 pub(crate) type LossyAcScratch = V4Scratch<AcBuffers, (u32, u32, usize)>;
 
 /// Invariant when `q_dirty` is false: `q` is all zero.
+/// Invariant: `q_chunk` is always all zero between calls.
 #[derive(Default)]
 pub(crate) struct AcBuffers {
     q: Vec<i32>,
     q_dirty: bool,
+    q_chunk: Vec<i32>,
     eobs: Vec<u8>,
     dc: Vec<i32>,
     scales: Vec<f32>,
@@ -548,34 +550,44 @@ impl LossyUnit<'_> {
         session.adapter_work(work - self.settings_work() - map_work)?;
         let g = Geom::new(rect.width(), rect.height(), bh as u32);
         let q_len = coefficients.checked_add(64).ok_or(Error::TooLarge)?;
-        if ac.q_dirty {
-            ac.q.fill(0);
-            ac.q_dirty = false;
-        }
-        if ac.q.len() < q_len {
-            resize_fallible(&mut ac.q, q_len, 0)?;
-        } else {
-            ac.q.truncate(q_len);
-        }
         let eobs_len = blocks
             .checked_mul(NCH)
             .and_then(|n| n.checked_add(1))
             .ok_or(Error::TooLarge)?;
         ac.eobs.clear();
         ac.eobs.try_reserve(eobs_len).map_err(|_| Error::TooLarge)?;
-        ac.q_dirty = true;
-        model.decode_quantized(
+        let split_streams = model.decode_split_side(
             &g,
             self.compact,
             entropy,
-            &mut ac.q,
             &mut ac.eobs,
             &mut ac.wid,
             &mut ac.huf,
         )?;
-        // Inactive SIMD lanes may write into the 64 spare slots; clear them so
-        // `clear_q` leaves the full coefficient buffer all zero for the next unit.
-        ac.q[coefficients..].fill(0);
+        if split_streams.is_none() {
+            if ac.q_dirty {
+                ac.q.fill(0);
+                ac.q_dirty = false;
+            }
+            if ac.q.len() < q_len {
+                resize_fallible(&mut ac.q, q_len, 0)?;
+            } else {
+                ac.q.truncate(q_len);
+            }
+            ac.q_dirty = true;
+            model.decode_quantized(
+                &g,
+                self.compact,
+                entropy,
+                &mut ac.q,
+                &mut ac.eobs,
+                &mut ac.wid,
+                &mut ac.huf,
+            )?;
+            // Inactive SIMD lanes may write into the 64 spare slots; clear them so
+            // `clear_q` leaves the full coefficient buffer all zero for the next unit.
+            ac.q[coefficients..].fill(0);
+        }
         ac.dc.clear();
         ac.scales.clear();
         ac.dc
@@ -616,7 +628,6 @@ impl LossyUnit<'_> {
         if matches!(p.control, 3 | 4) && ac.scales.contains(&0.0) && input.reference.is_none() {
             return Err(Error::Corrupt("V4 kept pixels require a reference"));
         }
-        fill_dc(&mut ac.q, &ac.dc, bh, bw);
         let min_planes = 2 * NCH * 8 * 32;
         if ac.planes.len() < min_planes {
             resize_fallible(&mut ac.planes, min_planes, 0f32)?;
@@ -693,6 +704,26 @@ impl LossyUnit<'_> {
         if has_merge {
             superblock::validate(&ac.roles, &ac.scales, bw, skips)?;
         }
+        let use_split_fused =
+            split_streams.is_some() && !has_merge && !has_small && !has_subblock && !skips;
+        if !use_split_fused {
+            if let Some((mag, sgn)) = split_streams {
+                if ac.q_dirty {
+                    ac.q.fill(0);
+                    ac.q_dirty = false;
+                }
+                if ac.q.len() < q_len {
+                    resize_fallible(&mut ac.q, q_len, 0)?;
+                } else {
+                    ac.q.truncate(q_len);
+                }
+                ac.q_dirty = true;
+                let t = prof::start();
+                split_unpack(mag, sgn, blocks, &ac.eobs, &ac.wid, &mut ac.q, true)?;
+                t.add(5);
+            }
+            fill_dc(&mut ac.q, &ac.dc, bh, bw);
+        }
         let render = Reconstruction {
             info: &p.info,
             color: p.color,
@@ -761,7 +792,25 @@ impl LossyUnit<'_> {
                     .take(height)
                     .map(|row| &mut row[..rgb_row]),
             );
-            if let Some(tables) = merged_tables {
+            if use_split_fused {
+                let (mag, sgn) = split_streams.unwrap();
+                recon_stripe_split_fused(
+                    &render,
+                    &g,
+                    0,
+                    mag,
+                    sgn,
+                    &ac.dc,
+                    &ac.scales,
+                    &mut rows,
+                    true,
+                    &mut ac.q_chunk,
+                    &ac.eobs,
+                    &ac.wid,
+                    &mut ac.planes,
+                    &mut ac.linear,
+                )?;
+            } else if let Some(tables) = merged_tables {
                 superblock::recon_stripe::<true>(
                     &render,
                     tables,
@@ -777,6 +826,8 @@ impl LossyUnit<'_> {
                     &mut ac.linear,
                     small,
                 );
+                debug_assert!(ac.q.iter().all(|&v| v == 0));
+                ac.q_dirty = false;
             } else {
                 recon_stripe_mode::<true>(
                     &render,
@@ -792,9 +843,9 @@ impl LossyUnit<'_> {
                     &mut ac.linear,
                     small,
                 );
+                debug_assert!(ac.q.iter().all(|&v| v == 0));
+                ac.q_dirty = false;
             }
-            debug_assert!(ac.q.iter().all(|&v| v == 0));
-            ac.q_dirty = false;
         } else {
             session.adapter_work(self.settings_work() / 2)?;
             decode_ac_subblocks(

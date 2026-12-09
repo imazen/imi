@@ -1557,8 +1557,9 @@ use decode::recon::decode_stripe_raw;
 #[cfg(feature = "native-jpeg")]
 use decode::recon::finish_coefs;
 use decode::recon::{
-    AcModelView, RECON_CHUNK, color_chunk_row, dc_values, decode_coefficient_unit, fill_dc,
-    flat_run, pack_rows, recon_chunk_blocks, recon_stripe_mode,
+    AcModelView, RECON_CHUNK, color_chunk_row, dc_values, decode_coefficient_unit,
+    decode_split_side, fill_dc, flat_run, pack_rows, recon_chunk_blocks, recon_stripe_mode,
+    recon_stripe_split_fused, split_unpack,
 };
 #[cfg(all(test, feature = "std", feature = "encode", feature = "v3"))]
 use decode::recon::{SHARED_DC, SHARED_DC_USED};
