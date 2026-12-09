@@ -33,6 +33,9 @@ Exactness: **0/22 XXH3-128 pixel digest mismatches** across baseline vs optimize
    - Replaced `st4` stack spills with direct register lane extracts (`vgetq_lane_u32`) while keeping stores 100% branchless.
    - **Removed the 50/50 mispredicting `if m == 0` guard in NEON `refill()`** (matching `entropy_avx512.rs`'s branchless refill via `Words::chunk` tail clamping): alone cut 12 MP `RunLevel` decode by an extra ~5 ms on Apple M6.
    - Total Apple M6 `RunLevel` full-decode speedup: **-10.8% to -21.6%** at 1t (**-9.0% to -14.4%** at 8t) — ~36% faster rANS kernel.
+5. **`rans_neon.rs` (`aarch64` NEON lossless rANS v1 / numeric planes):**
+   - Ported the same branchless NEON `refill()` (removing the ~50/50 mispredicting `if m == 0` guard, hoisting `m1248` and `RANS_L` into `K`), replaced `st4` stack spills in `gather_all`/`step_slow` with direct `vgetq_lane_u32` extracts, and pipelined 4-quarter `token_update4`/`extra_phase4` compute ahead of sequential `wp` refills.
+   - Cut full V4 lossless rANS-v1 decode on Apple M6 by **-26.3% to -26.8%** on 4 MP/12 MP RGB8 (`photo-4000` 8t: `14.71 -> 11.35 ms`, **1,058 MP/s**) and **-24.9% to -34.3%** on RGB16 (`photo-2000-rgb16` 1t: `41.75 -> 27.45 ms`), with zero pixel drift.
 
 ### Tried & Reverted (Negative Microarchitectural Findings)
 
@@ -92,6 +95,20 @@ Exactness: **0/22 XXH3-128 pixel digest mismatches** across baseline vs optimize
 | `photo-512-xyb-rans-q90` | 3.21 -> 2.83 ms (-11.9%) | 0.45 -> 0.46 ms (+1.7%) | — |
 | `map-512-xyb-splithuf-q90` | 1.81 -> 2.05 ms (+13.1%) | 0.40 -> 0.40 ms (-1.7%) | 0.09 -> 0.09 ms (+7.9%) |
 | `map-512-xyb-rans-q90` | 2.80 -> 2.51 ms (-10.5%) | 0.40 -> 0.44 ms (+11.3%) | — |
+
+### Full V4 Lossless rANS-v1 Decode Results — Apple M6 (`rans_neon.rs`)
+
+Timing boundary: **full V4 baseline lossless pixel decode** (`allow_rans_v2 = false`, `allow_zstd_groups = false`, `effort = 5.0`), 0-bit exact pixel roundtrip at 1t and 8t.
+
+| Case | 1t Base -> Opt (Δ) | 8t Base -> Opt (Δ) | 1t / 8t Opt MP/s |
+|---|---:|---:|---:|
+| `photo-4000-rgb8` | 81.16 -> 59.82 ms (**-26.3%**) | 14.71 -> 11.35 ms (**-22.8%**) | 200.6 / 1,057.5 |
+| `photo-2000-rgb8` | 26.11 -> 19.11 ms (**-26.8%**) | 5.37 -> 5.00 ms (**-7.0%**) | 209.3 / 800.2 |
+| `photo-2000-rgb16` | 41.75 -> 27.45 ms (**-34.3%**) | 7.79 -> 6.00 ms (**-23.1%**) | 145.7 / 667.2 |
+| `photo-512-rgb8` | 3.30 -> 2.93 ms (**-10.9%**) | 0.92 -> 0.86 ms (**-7.3%**) | 89.3 / 306.5 |
+| `photo-512-rgb16` | 4.22 -> 3.17 ms (**-24.9%**) | 1.50 -> 1.30 ms (**-13.2%**) | 82.7 / 201.2 |
+| `map-512-rgb8` | 3.16 -> 3.09 ms (-2.2%) | 0.93 -> 0.90 ms (-3.0%) | 84.9 / 291.2 |
+| `screen-512-rgb8` | 0.82 -> 0.82 ms (-0.1%) | 0.50 -> 0.50 ms (-0.1%) | 319.4 / 520.8 |
 
 ---
 
