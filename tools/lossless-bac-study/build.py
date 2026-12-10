@@ -88,7 +88,7 @@ serde_json = "=1.0.157"
 zenbench = "=0.1.12"
 zenflate = "=0.6.0"
 zenhash = {{ version = "=0.1.0", features = ["xxh3"] }}
-zenzstd = "=0.2.0"
+zenzstd = "=0.2.1"
 
 [profile.release]
 lto = "thin"

@@ -1124,8 +1124,9 @@ pub fn run_phase_d_img(corpus_root: &Path, out_json: &Path) -> Result<(), BoxErr
             "ref-L13",
             ImgTierCodec::Ref(reference_codec::CompressionMode::EntropyOptimal),
         ),
-        // zenzstd / zenflate / lz4_flex / qoi
-        // skipped zenzstd-m3 due to verified zenzstd 0.2.0 negative-level corruption bug
+        // zenzstd 0.2.1 / zenflate / lz4_flex / qoi
+        ("zenzstd-m5", ImgTierCodec::ZenZstd(-5)),
+        ("zenzstd-m3", ImgTierCodec::ZenZstd(-3)),
         ("zenzstd-1", ImgTierCodec::ZenZstd(1)),
         ("zenzstd-3", ImgTierCodec::ZenZstd(3)),
         ("zenzstd-9", ImgTierCodec::ZenZstd(9)),
@@ -1175,6 +1176,23 @@ pub fn run_phase_d_img(corpus_root: &Path, out_json: &Path) -> Result<(), BoxErr
         "ui-terminal",
         "ai-illus",
     ];
+    let arm_filter: Option<Vec<String>> = std::env::var("PHASE_D_ONLY")
+        .ok()
+        .map(|v| {
+            v.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .filter(|v| !v.is_empty());
+    let rgb8_arm_list: Vec<(&str, ImgTierCodec)> = match &arm_filter {
+        Some(prefixes) => rgb8_arm_list
+            .into_iter()
+            .filter(|(name, _)| prefixes.iter().any(|p| name.starts_with(p)))
+            .collect(),
+        None => rgb8_arm_list,
+    };
+
     let rgb8_arms = bench_image_suite(
         "rgb8",
         &rgb8_imgs,
@@ -1240,7 +1258,8 @@ pub fn run_phase_d_img(corpus_root: &Path, out_json: &Path) -> Result<(), BoxErr
             "ref-L13",
             ImgTierCodec::Ref(reference_codec::CompressionMode::EntropyOptimal),
         ),
-        // skipped zenzstd-m3 due to verified zenzstd 0.2.0 negative-level corruption bug
+        // zenzstd 0.2.1 (negative fast levels fixed)
+        ("zenzstd-m3", ImgTierCodec::ZenZstd(-3)),
         ("zenzstd-1", ImgTierCodec::ZenZstd(1)),
         ("zenzstd-3", ImgTierCodec::ZenZstd(3)),
         ("zenflate-1", ImgTierCodec::ZenFlate(1)),
@@ -1268,6 +1287,14 @@ pub fn run_phase_d_img(corpus_root: &Path, out_json: &Path) -> Result<(), BoxErr
             },
         ),
     ];
+
+    let rgb16_arm_list: Vec<(&str, ImgTierCodec)> = match &arm_filter {
+        Some(prefixes) => rgb16_arm_list
+            .into_iter()
+            .filter(|(name, _)| prefixes.iter().any(|p| name.starts_with(p)))
+            .collect(),
+        None => rgb16_arm_list,
+    };
 
     let rgb16_arms = bench_image_suite(
         "rgb16",

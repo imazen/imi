@@ -443,7 +443,8 @@ fn sci_arms_list() -> Vec<(&'static str, SciCodec)> {
             "ref-L13",
             SciCodec::Ref(reference_codec::CompressionMode::EntropyOptimal),
         ),
-        // zenzstd (skipping Level(-5) due to verified zenzstd 0.2.0 encoder bug on sci-xray-16b)
+        // zenzstd 0.2.1 (negative fast levels fixed!)
+        ("zenzstd-m5", SciCodec::ZenZstd(-5)),
         ("zenzstd-m3", SciCodec::ZenZstd(-3)),
         ("zenzstd-m1", SciCodec::ZenZstd(-1)),
         ("zenzstd-1", SciCodec::ZenZstd(1)),
@@ -695,7 +696,7 @@ pub fn run_phase_d_sci(corpus_root: &Path, out_json: &Path) -> Result<(), BoxErr
         .filter(|f| sweep_ids.contains(&f.0.as_str()))
         .map(|f| Arc::clone(&f.2))
         .collect();
-    let sweep_codecs: [(&str, SciCodec); 12] = [
+    let sweep_codecs: [(&str, SciCodec); 13] = [
         ("minlz-c-1", SciCodec::Minlz(minlz::Level::Fastest)),
         ("minlz-c-3", SciCodec::Minlz(minlz::Level::Smallest)),
         (
@@ -718,6 +719,7 @@ pub fn run_phase_d_sci(corpus_root: &Path, out_json: &Path) -> Result<(), BoxErr
             "ref-L13",
             SciCodec::Ref(reference_codec::CompressionMode::EntropyOptimal),
         ),
+        ("zenzstd-m3", SciCodec::ZenZstd(-3)),
         ("zenzstd-3", SciCodec::ZenZstd(3)),
         ("lz4-flex", SciCodec::Lz4Flex),
     ];
