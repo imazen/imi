@@ -100,7 +100,7 @@ fn bench_ms<F: FnMut() -> u64 + Send + 'static>(
 // ============================================================================
 
 #[derive(Default)]
-struct Planar16Scratch {
+pub(crate) struct Planar16Scratch {
     prev_g: Vec<u16>,
     prev_rg: Vec<u16>,
     prev_bg: Vec<u16>,
@@ -108,7 +108,7 @@ struct Planar16Scratch {
 
 /// Encodes packed LE RGB16 (`w * rows * 6` bytes) into 6 byte planes:
 /// `[dg_hi, dr_hi, db_hi, dg_lo, dr_lo, db_lo]` with exact wrapping 16-bit north delta.
-fn planar16_green_delta_encode(rgb16: &[u8], w: usize, rows: usize, out: &mut Vec<u8>) {
+pub(crate) fn planar16_green_delta_encode(rgb16: &[u8], w: usize, rows: usize, out: &mut Vec<u8>) {
     let n = w * rows;
     assert_eq!(rgb16.len(), n * 6);
     out.resize(n * 6, 0);
@@ -151,7 +151,7 @@ fn planar16_green_delta_encode(rgb16: &[u8], w: usize, rows: usize, out: &mut Ve
 }
 
 /// Decodes 6 byte planes `[dg_hi, dr_hi, db_hi, dg_lo, dr_lo, db_lo]` back to packed LE RGB16.
-fn planar16_green_delta_decode(
+pub(crate) fn planar16_green_delta_decode(
     planes: &[u8],
     w: usize,
     rows: usize,

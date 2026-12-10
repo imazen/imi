@@ -778,6 +778,28 @@ fn main() -> Result<(), BoxErr> {
                 PathBuf::from(args.get(3).ok_or("usage: phase-c WITNESS_ROOT OUT_JSON")?);
             lossless_bac_study::phase_c::run_phase_c(&wroot, &out_json)
         }
+        "phase-d-img" => {
+            let croot = PathBuf::from(
+                args.get(2)
+                    .ok_or("usage: phase-d-img CORPUS_ROOT OUT_JSON")?,
+            );
+            let out_json = PathBuf::from(
+                args.get(3)
+                    .ok_or("usage: phase-d-img CORPUS_ROOT OUT_JSON")?,
+            );
+            lossless_bac_study::phase_d::run_phase_d_img(&croot, &out_json)
+        }
+        "phase-d-sci" => {
+            let croot = PathBuf::from(
+                args.get(2)
+                    .ok_or("usage: phase-d-sci CORPUS_ROOT OUT_JSON")?,
+            );
+            let out_json = PathBuf::from(
+                args.get(3)
+                    .ok_or("usage: phase-d-sci CORPUS_ROOT OUT_JSON")?,
+            );
+            lossless_bac_study::phase_d_sci::run_phase_d_sci(&croot, &out_json)
+        }
         other => Err(format!("unknown mode: {other}").into()),
     }
 }

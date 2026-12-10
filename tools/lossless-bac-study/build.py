@@ -77,13 +77,16 @@ path = "src/main.rs"
 archmage = {{ version = "=0.9.33", features = ["avx512"] }}
 bytemuck = "=1.25.2"
 {imij_dep}
+lz4_flex = "=0.14.2"
 {minlz_dep}
+png = "=0.18.1"
 qoi = "=0.4.1"
 rayon = "=1.12.0"
 {ref_dep}
 serde = {{ version = "=1.0.230", features = ["derive"] }}
 serde_json = "=1.0.157"
 zenbench = "=0.1.12"
+zenflate = "=0.6.0"
 zenhash = {{ version = "=0.1.0", features = ["xxh3"] }}
 zenzstd = "=0.2.0"
 
