@@ -205,6 +205,16 @@ fn decode_row_dispatch(
             return;
         }
     }
+    #[cfg(target_arch = "aarch64")]
+    {
+        use archmage::SimdToken;
+        if let Some(t) = archmage::NeonToken::summon() {
+            neon_rans::decode_row_neon_dispatch(
+                t, md, words, st, widths, lw, row, prev, cross, out,
+            );
+            return;
+        }
+    }
     match md.dec {
         DecTableV2::M8(_) => {
             decode_row_scalar::<8>(md, words, st, widths, lw, row, prev, cross, out)
@@ -242,6 +252,16 @@ fn decode_row2_dispatch(
         use archmage::SimdToken;
         if let Some(t) = archmage::X64V3Token::summon() {
             x86::decode_row2_avx2_dispatch(t, md, words, st, widths, lw, row, prev, cross, out);
+            return;
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        use archmage::SimdToken;
+        if let Some(t) = archmage::NeonToken::summon() {
+            neon_rans::decode_row2_neon_dispatch(
+                t, md, words, st, widths, lw, row, prev, cross, out,
+            );
             return;
         }
     }
@@ -390,6 +410,71 @@ pub(super) fn unpredict_rgb_dispatch(
             x86_pixels::unpredict_row_avx2(t, preds[0], lw, row, widths, res[0], prev_pix[0], c0);
             x86_pixels::unpredict_row_avx2(t, preds[1], lw, row, widths, res[1], prev_pix[1], c1);
             x86_pixels::unpredict_row_avx2(t, preds[2], lw, row, widths, res[2], prev_pix[2], c2);
+            return;
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        use archmage::SimdToken;
+        if let Some(t) = archmage::NeonToken::summon() {
+            if row == 0 || (preds[0] == preds[1] && preds[1] == preds[2]) {
+                neon::unpredict_row_k_neon::<3>(
+                    t,
+                    preds[0],
+                    lw,
+                    row,
+                    widths,
+                    res,
+                    prev_pix,
+                    [c0, c1, c2],
+                );
+                return;
+            }
+            if preds[1] == preds[2] {
+                neon::unpredict_row_neon(t, preds[0], lw, row, widths, res[0], prev_pix[0], c0);
+                neon::unpredict_row_k_neon::<2>(
+                    t,
+                    preds[1],
+                    lw,
+                    row,
+                    widths,
+                    [res[1], res[2]],
+                    [prev_pix[1], prev_pix[2]],
+                    [c1, c2],
+                );
+                return;
+            }
+            if preds[0] == preds[1] {
+                neon::unpredict_row_k_neon::<2>(
+                    t,
+                    preds[0],
+                    lw,
+                    row,
+                    widths,
+                    [res[0], res[1]],
+                    [prev_pix[0], prev_pix[1]],
+                    [c0, c1],
+                );
+                neon::unpredict_row_neon(t, preds[2], lw, row, widths, res[2], prev_pix[2], c2);
+                return;
+            }
+            if preds[0] == preds[2] {
+                neon::unpredict_row_k_neon::<2>(
+                    t,
+                    preds[0],
+                    lw,
+                    row,
+                    widths,
+                    [res[0], res[2]],
+                    [prev_pix[0], prev_pix[2]],
+                    [c0, c2],
+                );
+                neon::unpredict_row_neon(t, preds[1], lw, row, widths, res[1], prev_pix[1], c1);
+                return;
+            }
+            neon::unpredict_row_neon(t, preds[0], lw, row, widths, res[0], prev_pix[0], c0);
+            neon::unpredict_row_neon(t, preds[1], lw, row, widths, res[1], prev_pix[1], c1);
+            neon::unpredict_row_neon(t, preds[2], lw, row, widths, res[2], prev_pix[2], c2);
             return;
         }
     }
@@ -563,6 +648,110 @@ fn unpredict_rgba_dispatch(
             return;
         }
     }
+    #[cfg(target_arch = "aarch64")]
+    {
+        use archmage::SimdToken;
+        if let Some(t) = archmage::NeonToken::summon() {
+            if row == 0 || (preds[0] == preds[1] && preds[1] == preds[2] && preds[2] == preds[3]) {
+                neon::unpredict_row_k_neon::<4>(
+                    t,
+                    preds[0],
+                    lw,
+                    row,
+                    widths,
+                    res,
+                    prev_pix,
+                    [c0, c1, c2, c3],
+                );
+                return;
+            }
+            if preds[0] == preds[1] && preds[1] == preds[2] {
+                neon::unpredict_row_k_neon::<3>(
+                    t,
+                    preds[0],
+                    lw,
+                    row,
+                    widths,
+                    [res[0], res[1], res[2]],
+                    [prev_pix[0], prev_pix[1], prev_pix[2]],
+                    [c0, c1, c2],
+                );
+                neon::unpredict_row_neon(t, preds[3], lw, row, widths, res[3], prev_pix[3], c3);
+                return;
+            }
+            if preds[0] == preds[1] && preds[1] == preds[3] {
+                neon::unpredict_row_k_neon::<3>(
+                    t,
+                    preds[0],
+                    lw,
+                    row,
+                    widths,
+                    [res[0], res[1], res[3]],
+                    [prev_pix[0], prev_pix[1], prev_pix[3]],
+                    [c0, c1, c3],
+                );
+                neon::unpredict_row_neon(t, preds[2], lw, row, widths, res[2], prev_pix[2], c2);
+                return;
+            }
+            if preds[0] == preds[2] && preds[2] == preds[3] {
+                neon::unpredict_row_k_neon::<3>(
+                    t,
+                    preds[0],
+                    lw,
+                    row,
+                    widths,
+                    [res[0], res[2], res[3]],
+                    [prev_pix[0], prev_pix[2], prev_pix[3]],
+                    [c0, c2, c3],
+                );
+                neon::unpredict_row_neon(t, preds[1], lw, row, widths, res[1], prev_pix[1], c1);
+                return;
+            }
+            if preds[1] == preds[2] && preds[2] == preds[3] {
+                neon::unpredict_row_k_neon::<3>(
+                    t,
+                    preds[1],
+                    lw,
+                    row,
+                    widths,
+                    [res[1], res[2], res[3]],
+                    [prev_pix[1], prev_pix[2], prev_pix[3]],
+                    [c1, c2, c3],
+                );
+                neon::unpredict_row_neon(t, preds[0], lw, row, widths, res[0], prev_pix[0], c0);
+                return;
+            }
+            let mut cur_opt = [Some(c0), Some(c1), Some(c2), Some(c3)];
+            let mut done = [false; 4];
+            for i in 0..4 {
+                if done[i] {
+                    continue;
+                }
+                if let Some(j) = (i + 1..4).find(|&j| !done[j] && preds[j] == preds[i]) {
+                    done[i] = true;
+                    done[j] = true;
+                    let ci = cur_opt[i].take().unwrap();
+                    let cj = cur_opt[j].take().unwrap();
+                    neon::unpredict_row_k_neon::<2>(
+                        t,
+                        preds[i],
+                        lw,
+                        row,
+                        widths,
+                        [res[i], res[j]],
+                        [prev_pix[i], prev_pix[j]],
+                        [ci, cj],
+                    );
+                }
+            }
+            for i in 0..4 {
+                if let Some(ci) = cur_opt[i].take() {
+                    neon::unpredict_row_neon(t, preds[i], lw, row, widths, res[i], prev_pix[i], ci);
+                }
+            }
+            return;
+        }
+    }
     unpredict_row_dispatch(preds[0], lw, row, widths, res[0], prev_pix[0], c0);
     unpredict_row_dispatch(preds[1], lw, row, widths, res[1], prev_pix[1], c1);
     unpredict_row_dispatch(preds[2], lw, row, widths, res[2], prev_pix[2], c2);
@@ -681,9 +870,21 @@ pub(crate) fn decode_stripe(
     } else {
         None
     };
+    #[cfg(target_arch = "aarch64")]
+    let neon_row3_tok = if nch == 3 {
+        use archmage::SimdToken;
+        archmage::NeonToken::summon()
+    } else {
+        None
+    };
     #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
     let use_row3 = avx512_tok.is_some();
-    #[cfg(not(all(target_arch = "x86_64", feature = "avx512")))]
+    #[cfg(target_arch = "aarch64")]
+    let use_row3 = neon_row3_tok.is_some();
+    #[cfg(not(any(
+        all(target_arch = "x86_64", feature = "avx512"),
+        target_arch = "aarch64"
+    )))]
     let use_row3 = false;
 
     if use_row3 {
@@ -764,7 +965,36 @@ pub(crate) fn decode_stripe(
             } else {
                 false
             };
-            #[cfg(not(all(target_arch = "x86_64", feature = "avx512")))]
+            #[cfg(target_arch = "aarch64")]
+            let decoded_row3 = if let Some(tneon) = neon_row3_tok
+                && dy + 1 < rows
+            {
+                let [rc0, rc1, rc2, _] = &mut scratch.res_cur;
+                let [st0, st1, st2, _] = &mut states;
+                neon_rans::decode_row3_neon_dispatch(
+                    tneon,
+                    [
+                        &hdr.models[1][b_idx[1]],
+                        &hdr.models[2][b_idx[2]],
+                        &hdr.models[0][b_idx[0]],
+                    ],
+                    [&words[1], &words[2], &words[0]],
+                    [st1, st2, st0],
+                    &widths,
+                    lw,
+                    [dy, dy, dy + 1],
+                    [&scratch.res_prev[1], &scratch.res_prev[2], rc0],
+                    [Some(rc0), Some(rc0), None],
+                    [rc1, rc2, &mut scratch.res_next0],
+                );
+                true
+            } else {
+                false
+            };
+            #[cfg(not(any(
+                all(target_arch = "x86_64", feature = "avx512"),
+                target_arch = "aarch64"
+            )))]
             let decoded_row3 = false;
             if !decoded_row3 {
                 // Lockstep 2-slot decode for R' (slot 1) and B' (slot 2) sharing cross = slot 0!

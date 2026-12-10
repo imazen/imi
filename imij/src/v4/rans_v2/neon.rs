@@ -183,6 +183,186 @@ pub(super) fn unpredict_row_neon(
     }
 }
 
+/// Multi-channel (`K = 2`, `3`, or `4`) lockstep NEON spatial reconstruction for
+/// channels sharing the same `pred_id` on a row. Interleaves `K` independent
+/// `w -> cur` serial dependency chains to hide loop-carried latency on
+/// `P_CLAMPED_GRAD` / `P_MED` / `P_PAETH`.
+#[attune(wrap, import_intrinsics)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn unpredict_row_k_neon<const K: usize>(
+    t: NeonToken,
+    pred_id: u8,
+    lw: usize,
+    row: usize,
+    widths: &[u32; NL],
+    res: [&[[u8; NL]]; K],
+    prev_pix: [&[[u8; NL]]; K],
+    cur_pix: [&mut [[u8; NL]]; K],
+) {
+    if row == 0 {
+        let mut w = [vdupq_n_u8(0); K];
+        for x in 0..lw {
+            for c in 0..K {
+                let dz = unzigzag16_neon(t, vld1q_u8(&res[c][x]));
+                w[c] = vaddq_u8(w[c], dz);
+                vst1q_u8(&mut cur_pix[c][x], w[c]);
+            }
+        }
+        return;
+    }
+
+    let mut w: [uint8x16_t; K] = core::array::from_fn(|c| vld1q_u8(&prev_pix[c][0]));
+    let mut nw = w;
+    let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
+    let inner_w = min_w.min(lw).saturating_sub(1);
+    let [w0, w1, w2, w3] = bytemuck::cast_ref::<[u32; NL], [[u32; 4]; 4]>(widths);
+    let wid = [vld1q_u32(w0), vld1q_u32(w1), vld1q_u32(w2), vld1q_u32(w3)];
+
+    macro_rules! ne_mask_edge {
+        ($x:expr) => {{
+            let next_col = vdupq_n_u32(($x + 1) as u32);
+            let m0 = vcgtq_u32(wid[0], next_col);
+            let m1 = vcgtq_u32(wid[1], next_col);
+            let m2 = vcgtq_u32(wid[2], next_col);
+            let m3 = vcgtq_u32(wid[3], next_col);
+            let p01 = vcombine_u16(vmovn_u32(m0), vmovn_u32(m1));
+            let p23 = vcombine_u16(vmovn_u32(m2), vmovn_u32(m3));
+            vcombine_u8(vmovn_u16(p01), vmovn_u16(p23))
+        }};
+    }
+
+    macro_rules! loop_no_ne_k {
+        (|$w:ident, $n:ident, $nw:ident| $pred:expr) => {{
+            for x in 0..lw {
+                for c in 0..K {
+                    let $n = vld1q_u8(&prev_pix[c][x]);
+                    let $w = w[c];
+                    let $nw = nw[c];
+                    let p = $pred;
+                    let dz = unzigzag16_neon(t, vld1q_u8(&res[c][x]));
+                    let cur = vaddq_u8(p, dz);
+                    vst1q_u8(&mut cur_pix[c][x], cur);
+                    w[c] = cur;
+                    nw[c] = $n;
+                }
+            }
+        }};
+    }
+
+    macro_rules! loop_with_ne_k {
+        (|$w:ident, $n:ident, $nw:ident, $ne:ident| $pred:expr) => {{
+            for x in 0..inner_w {
+                for c in 0..K {
+                    let $n = vld1q_u8(&prev_pix[c][x]);
+                    let $ne = vld1q_u8(&prev_pix[c][x + 1]);
+                    let $w = w[c];
+                    let $nw = nw[c];
+                    let p = $pred;
+                    let dz = unzigzag16_neon(t, vld1q_u8(&res[c][x]));
+                    let cur = vaddq_u8(p, dz);
+                    vst1q_u8(&mut cur_pix[c][x], cur);
+                    w[c] = cur;
+                    nw[c] = $n;
+                }
+            }
+            for x in inner_w..lw {
+                let x_next = (x + 1).min(lw - 1);
+                let m8 = ne_mask_edge!(x);
+                for c in 0..K {
+                    let $n = vld1q_u8(&prev_pix[c][x]);
+                    let ne_raw = vld1q_u8(&prev_pix[c][x_next]);
+                    let $ne = vbslq_u8(m8, ne_raw, $n);
+                    let $w = w[c];
+                    let $nw = nw[c];
+                    let p = $pred;
+                    let dz = unzigzag16_neon(t, vld1q_u8(&res[c][x]));
+                    let cur = vaddq_u8(p, dz);
+                    vst1q_u8(&mut cur_pix[c][x], cur);
+                    w[c] = cur;
+                    nw[c] = $n;
+                }
+            }
+        }};
+    }
+
+    match pred_id {
+        P_W => loop_no_ne_k!(|w, n, nw| {
+            let _ = (n, nw);
+            w
+        }),
+        P_N => loop_no_ne_k!(|w, n, nw| {
+            let _ = (w, nw);
+            n
+        }),
+        P_AVG_WN => loop_no_ne_k!(|w, n, nw| {
+            let _ = nw;
+            vhaddq_u8(w, n)
+        }),
+        P_MED => loop_no_ne_k!(|w, n, nw| {
+            let lo = vminq_u8(w, n);
+            let hi = vmaxq_u8(w, n);
+            let grad = vsubq_u8(vaddq_u8(w, n), nw);
+            let ge_hi = vcgeq_u8(nw, hi);
+            let le_lo = vcleq_u8(nw, lo);
+            vbslq_u8(ge_hi, lo, vbslq_u8(le_lo, hi, grad))
+        }),
+        P_GRAD => loop_no_ne_k!(|w, n, nw| vsubq_u8(vaddq_u8(w, n), nw)),
+        P_PAETH => loop_no_ne_k!(|w, n, nw| {
+            let lo = paeth8_half_neon(t, vget_low_u8(w), vget_low_u8(n), vget_low_u8(nw));
+            let hi = paeth8_half_neon(t, vget_high_u8(w), vget_high_u8(n), vget_high_u8(nw));
+            vcombine_u8(lo, hi)
+        }),
+        P_AVG_WNE => loop_with_ne_k!(|w, n, nw, ne| {
+            let _ = (n, nw);
+            vhaddq_u8(w, ne)
+        }),
+        P_CLAMPED_GRAD => {
+            let zs8 = vdupq_n_s8(0);
+            loop_with_ne_k!(|w, n, nw, ne| {
+                let dn = vreinterpretq_s8_u8(vsubq_u8(n, w));
+                let dnw = vreinterpretq_s8_u8(vsubq_u8(nw, w));
+                let dne = vreinterpretq_s8_u8(vsubq_u8(ne, w));
+                let dg = vqsubq_s8(dn, dnw);
+                let lo = vminq_s8(vminq_s8(zs8, dn), dne);
+                let hi = vmaxq_s8(vmaxq_s8(zs8, dn), dne);
+                let cl = vminq_s8(vmaxq_s8(dg, lo), hi);
+                vaddq_u8(w, vreinterpretq_u8_s8(cl))
+            });
+        }
+        P_AVG_NNE => loop_with_ne_k!(|w, n, nw, ne| {
+            let _ = (w, nw);
+            let d = vreinterpretq_s8_u8(vsubq_u8(ne, n));
+            let h = vshrq_n_s8::<1>(d);
+            vaddq_u8(n, vreinterpretq_u8_s8(h))
+        }),
+        P_PLANAR3 => {
+            let c2 = vdupq_n_s16(2);
+            loop_no_ne_k!(|w, n, nw| {
+                let dn = vreinterpretq_s8_u8(vsubq_u8(n, w));
+                let dnw = vreinterpretq_s8_u8(vsubq_u8(nw, w));
+                let dn_lo = vmovl_s8(vget_low_s8(dn));
+                let dn_hi = vmovl_high_s8(dn);
+                let dnw_lo = vmovl_s8(vget_low_s8(dnw));
+                let dnw_hi = vmovl_high_s8(dnw);
+                let q_lo = vshrq_n_s16::<2>(vaddq_s16(
+                    vaddq_s16(dn_lo, vshlq_n_s16::<1>(vsubq_s16(dn_lo, dnw_lo))),
+                    c2,
+                ));
+                let q_hi = vshrq_n_s16::<2>(vaddq_s16(
+                    vaddq_s16(dn_hi, vshlq_n_s16::<1>(vsubq_s16(dn_hi, dnw_hi))),
+                    c2,
+                ));
+                let q = vcombine_s8(vmovn_s16(q_lo), vmovn_s16(q_hi));
+                vaddq_u8(w, vreinterpretq_u8_s8(q))
+            });
+        }
+        _ => loop_no_ne_k!(|w, n, nw| {
+            let _ = (n, nw);
+            w
+        }),
+    }
+}
+
 #[rite(import_intrinsics)]
 #[inline(always)]
 fn adapt_lift_neon(

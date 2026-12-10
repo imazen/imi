@@ -286,6 +286,8 @@ mod encode;
 mod header;
 #[cfg(target_arch = "aarch64")]
 mod neon;
+#[cfg(target_arch = "aarch64")]
+mod neon_rans;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 mod wasm;
 #[cfg(target_arch = "x86_64")]
@@ -300,7 +302,7 @@ pub(crate) use encode::encode_parts_rects;
 pub use encode::{encode_lossless_hybrid_rans_v2_zstd, encode_lossless_rans_v2};
 use header::{DecModelV2, DecTableV2};
 pub(crate) use header::{MAX_HEADER_BYTES, RansV2Header};
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 use header::{TBL_LEN_M8, TBL_LEN_M9};
 
 #[cfg(all(test, feature = "encode"))]

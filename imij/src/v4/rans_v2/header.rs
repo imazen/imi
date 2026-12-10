@@ -34,7 +34,7 @@ impl DecTableV2 {
         }
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[inline]
     pub(crate) fn as_m8(&self) -> &[u32; TBL_LEN_M8] {
         match self {
@@ -43,7 +43,7 @@ impl DecTableV2 {
         }
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[inline]
     pub(crate) fn as_m9(&self) -> &[u32; TBL_LEN_M9] {
         match self {
@@ -60,9 +60,9 @@ pub(crate) struct DecModelV2 {
     /// Entry: `(freq - 1) | (bias << 10) | (sym << 20) | (nb << 28)`.
     pub(crate) dec: DecTableV2,
     pub(crate) tok: Vec<(u32, u32, bool)>,
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     pub(crate) k_low: u8,
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     pub(crate) vt: u32,
 }
 
@@ -137,9 +137,9 @@ impl DecModelV2 {
             ctx_map,
             dec,
             tok,
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
             k_low,
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
             vt: vt as u32,
         })
     }
