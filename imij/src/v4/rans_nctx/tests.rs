@@ -420,7 +420,7 @@ fn mixed_writer_keeps_the_smaller_body_in_each_group() {
     let mut pixels = image(width, 2 * rows, 3);
     let tile = image(19, 8, 3);
     for (y, row) in pixels[..rows * stride].chunks_exact_mut(stride).enumerate() {
-        for (x, pixel) in row.chunks_exact_mut(3).enumerate() {
+        for (x, pixel) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
             let offset = (y % 8 * 19 + x % 19) * 3;
             pixel.copy_from_slice(&tile[offset..offset + 3]);
         }
