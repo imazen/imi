@@ -769,6 +769,9 @@ pub(crate) mod describe {
         if v & crate::v1::H_ZSTD_DICT != 0 {
             p.push("shared Zstd dictionary bytes follow");
         }
+        if v & crate::v1::H_FAST_LZ != 0 {
+            p.push("bounded Planar Green-Delta fast-LZ groups");
+        }
         if p.is_empty() {
             format!("{v:#x}: no palette stripes, no head records")
         } else {

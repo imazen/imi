@@ -1,0 +1,1509 @@
+//! Reversible Planar Green-Delta (PGD) V4 numeric groups backed by pure-safe
+//! `misa77` (`Light`, `Heavy`, and `Entropy`) compression (`Feature::FastLz`).
+//!
+//! Designed for ultra-fast multi-GB/s pure-safe (`#![forbid(unsafe_code)]`)
+//! decoding across x86-64 (AVX2/AVX-512), AArch64 (NEON), and WASM128, with
+//! zero-allocation `misa77` Light/Heavy decompression and bounded per-group
+//! scratch (`<= ~2 MiB` raw group cap + `<= ~1 MiB` Entropy decode scratch).
+
+#[cfg(feature = "encode")]
+use alloc::vec;
+use alloc::vec::Vec;
+use archmage::prelude::*;
+
+#[cfg(feature = "encode")]
+use crate::v1::{EncodeConfig, H_FAST_LZ, H_QUICK};
+use crate::{Channels, Error, SampleType};
+#[cfg(feature = "encode")]
+use crate::{ImageInfo, ImageRef, Metadata, put_varint};
+#[cfg(feature = "encode")]
+use how_far::Pulse;
+
+const FILTER_LIMIT: usize = 524_288;
+pub(crate) const MAX_FAST_LZ_GROUP_RAW_BYTES: usize = (2 << 20) - 4096;
+/// Conservative upper bound on `misa77::Decompressor` working memory for Entropy
+/// streams (Light and Heavy use 0 B).
+const MISA77_MAX_DECOMPRESS_SCRATCH: u128 = 1_150_000;
+
+const FILTER_RAW: u8 = 0;
+const FILTER_PGD_RGB8: u8 = 1;
+const FILTER_PGD_RGBA8: u8 = 2;
+const FILTER_VDELTA_GRAY8: u8 = 3;
+const FILTER_PGD_RGB16: u8 = 4;
+const FILTER_PGD_RGBA16: u8 = 5;
+const FILTER_SPLIT16_GRAY: u8 = 6;
+
+const BAD_FAST_LZ: Error = Error::Corrupt("V4 fast-LZ group");
+
+/// Fast-LZ lossless compression tier for V4 `Feature::FastLz` groups.
+///
+/// Selects the speed/ratio operating point for bounded Planar Green-Delta
+/// groups backed by pure-safe `misa77`:
+/// - `UltraFast` / `Light` / `Heavy`: zero-allocation LZ decode (~2.0–3.5 GP/s 1t).
+/// - `CompactFast` / `Compact`: entropy-coded LZ+Huffman decode (~1.0–1.6 GP/s 1t).
+#[cfg(feature = "encode")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum FastLzPreset {
+    /// Fastest encode (~200–240 MP/s 1t) and multi-GB/s zero-alloc decode (Light L1).
+    UltraFast,
+    /// Balanced encode (~76–83 MP/s 1t) and peak zero-alloc decode (Light L3).
+    Light,
+    /// Tighter zero-alloc LZ codebook decode (Heavy L6).
+    Heavy,
+    /// Fast-encode entropy-coded PGD (~24–35 MP/s enc, ~1.05–1.41 GP/s dec; Entropy L11).
+    CompactFast,
+    /// Tightest fast-decode entropy-coded PGD (~6.07 bpp RGB8, ~1.20–1.57 GP/s dec; Entropy L13).
+    Compact,
+}
+
+#[cfg(feature = "encode")]
+impl FastLzPreset {
+    const fn compression_mode(self) -> misa77::CompressionMode {
+        match self {
+            Self::UltraFast => misa77::CompressionMode::LightFast,
+            Self::Light => misa77::CompressionMode::LightBalanced,
+            Self::Heavy => misa77::CompressionMode::HeavyOptimal,
+            Self::CompactFast => misa77::CompressionMode::EntropyFast,
+            Self::Compact => misa77::CompressionMode::EntropyOptimal,
+        }
+    }
+}
+
+#[cfg(feature = "encode")]
+struct PulseStop<'a>(&'a dyn Pulse);
+
+#[cfg(feature = "encode")]
+impl misa77::Stop for PulseStop<'_> {
+    fn check(&self) -> Result<(), misa77::StopReason> {
+        self.0.check()
+    }
+}
+
+/// Reusable per-worker scratch for `Feature::FastLz` group decoding.
+pub(crate) struct FastLzScratch {
+    decompressor: misa77::Decompressor,
+    raw: Vec<u8>,
+    prev8: Vec<u8>,
+    prev16: Vec<u16>,
+}
+
+impl Default for FastLzScratch {
+    fn default() -> Self {
+        Self {
+            decompressor: misa77::Decompressor::new()
+                .with_max_output_size(Some(MAX_FAST_LZ_GROUP_RAW_BYTES)),
+            raw: Vec::new(),
+            prev8: Vec::new(),
+            prev16: Vec::new(),
+        }
+    }
+}
+
+pub(crate) fn supports_format(channels: Channels, sample: SampleType) -> bool {
+    matches!(channels, Channels::Gray | Channels::Rgb | Channels::Rgba)
+        && matches!(sample, SampleType::U8 | SampleType::U16 | SampleType::F16)
+}
+
+#[cfg(feature = "encode")]
+pub(crate) fn max_group_rows(width: usize, bpp: usize) -> usize {
+    if width == 0 || bpp == 0 {
+        return 0;
+    }
+    width.checked_mul(bpp).map_or(0, |row_bytes| {
+        (MAX_FAST_LZ_GROUP_RAW_BYTES / row_bytes)
+            .min(FILTER_LIMIT / width)
+            .max(1)
+    })
+}
+
+pub(crate) fn group_fits(width: usize, rows: usize, bpp: usize) -> bool {
+    width != 0
+        && rows != 0
+        && width.checked_mul(rows).is_some_and(|n| n <= FILTER_LIMIT)
+        && width
+            .checked_mul(bpp)
+            .and_then(|n| n.checked_mul(rows))
+            .is_some_and(|n| n <= MAX_FAST_LZ_GROUP_RAW_BYTES)
+}
+
+pub(crate) fn execution_cost(width: u128, rows: u128, bpp: u128) -> Result<(u128, u128), Error> {
+    let fits = usize::try_from(width)
+        .ok()
+        .zip(usize::try_from(rows).ok())
+        .zip(usize::try_from(bpp).ok())
+        .is_some_and(|((w, h), b)| group_fits(w, h, b));
+    if !fits {
+        return Err(Error::TooLarge);
+    }
+    let raw = width * rows * bpp;
+    let bytes = raw + width * bpp * 2 + MISA77_MAX_DECOMPRESS_SCRATCH;
+    let work = 6 * raw + rows + 64;
+    Ok((bytes, work))
+}
+
+fn check_extent(
+    width: usize,
+    rows: usize,
+    bpp: usize,
+    stride: usize,
+    len: usize,
+) -> Result<(), Error> {
+    let row = width.checked_mul(bpp).ok_or(Error::TooLarge)?;
+    let extent = rows
+        .checked_sub(1)
+        .and_then(|n| n.checked_mul(stride))
+        .and_then(|n| n.checked_add(row))
+        .ok_or(Error::TooLarge)?;
+    if stride < row || len < extent {
+        return Err(Error::InvalidInput("V4 fast-LZ raster extent"));
+    }
+    Ok(())
+}
+
+// =============================================================================
+// Reversible Planar Green-Delta Forward Filters (Encode)
+// =============================================================================
+
+#[cfg(feature = "encode")]
+fn encode_group_filtered(
+    pixels: &[u8],
+    stride: usize,
+    width: usize,
+    rows: usize,
+    channels: Channels,
+    sample: SampleType,
+    out: &mut Vec<u8>,
+) -> u8 {
+    let n = width * rows;
+    let bpp = channels.count() * sample.bytes();
+    out.resize(n * bpp, 0);
+
+    match (channels, sample) {
+        (Channels::Rgb, SampleType::U8) => {
+            let (gp, rest) = out.split_at_mut(n);
+            let (rp, bp) = rest.split_at_mut(n);
+            let mut prev_g = vec![0u8; width];
+            let mut prev_dr = vec![0u8; width];
+            let mut prev_db = vec![0u8; width];
+            for y in 0..rows {
+                let row = &pixels[y * stride..][..width * 3];
+                let rg = &mut gp[y * width..(y + 1) * width];
+                let rr = &mut rp[y * width..(y + 1) * width];
+                let rb = &mut bp[y * width..(y + 1) * width];
+                for (x, &[r, g, b]) in row.as_chunks::<3>().0.iter().enumerate() {
+                    let dr = r.wrapping_sub(g);
+                    let db = b.wrapping_sub(g);
+                    rg[x] = g.wrapping_sub(prev_g[x]);
+                    rr[x] = dr.wrapping_sub(prev_dr[x]);
+                    rb[x] = db.wrapping_sub(prev_db[x]);
+                    prev_g[x] = g;
+                    prev_dr[x] = dr;
+                    prev_db[x] = db;
+                }
+            }
+            FILTER_PGD_RGB8
+        }
+        (Channels::Rgba, SampleType::U8) => {
+            let (gp, rest) = out.split_at_mut(n);
+            let (rp, rest) = rest.split_at_mut(n);
+            let (bp, ap) = rest.split_at_mut(n);
+            let mut prev_g = vec![0u8; width];
+            let mut prev_dr = vec![0u8; width];
+            let mut prev_db = vec![0u8; width];
+            let mut prev_a = vec![0u8; width];
+            for y in 0..rows {
+                let row = &pixels[y * stride..][..width * 4];
+                let rg = &mut gp[y * width..(y + 1) * width];
+                let rr = &mut rp[y * width..(y + 1) * width];
+                let rb = &mut bp[y * width..(y + 1) * width];
+                let ra = &mut ap[y * width..(y + 1) * width];
+                for (x, &[r, g, b, a]) in row.as_chunks::<4>().0.iter().enumerate() {
+                    let dr = r.wrapping_sub(g);
+                    let db = b.wrapping_sub(g);
+                    rg[x] = g.wrapping_sub(prev_g[x]);
+                    rr[x] = dr.wrapping_sub(prev_dr[x]);
+                    rb[x] = db.wrapping_sub(prev_db[x]);
+                    ra[x] = a.wrapping_sub(prev_a[x]);
+                    prev_g[x] = g;
+                    prev_dr[x] = dr;
+                    prev_db[x] = db;
+                    prev_a[x] = a;
+                }
+            }
+            FILTER_PGD_RGBA8
+        }
+        (Channels::Gray, SampleType::U8) => {
+            let mut prev = vec![0u8; width];
+            for y in 0..rows {
+                let row = &pixels[y * stride..][..width];
+                let dst = &mut out[y * width..(y + 1) * width];
+                for x in 0..width {
+                    let v = row[x];
+                    dst[x] = v.wrapping_sub(prev[x]);
+                    prev[x] = v;
+                }
+            }
+            FILTER_VDELTA_GRAY8
+        }
+        (Channels::Rgb, SampleType::U16 | SampleType::F16) => {
+            let (p_gh, rest) = out.split_at_mut(n);
+            let (p_rh, rest) = rest.split_at_mut(n);
+            let (p_bh, rest) = rest.split_at_mut(n);
+            let (p_gl, rest) = rest.split_at_mut(n);
+            let (p_rl, p_bl) = rest.split_at_mut(n);
+            let mut prev_g = vec![0u16; width];
+            let mut prev_rg = vec![0u16; width];
+            let mut prev_bg = vec![0u16; width];
+            for y in 0..rows {
+                let row = &pixels[y * stride..][..width * 6];
+                let base = y * width;
+                for (x, b) in row.as_chunks::<6>().0.iter().enumerate() {
+                    let r = u16::from_le_bytes([b[0], b[1]]);
+                    let g = u16::from_le_bytes([b[2], b[3]]);
+                    let bl = u16::from_le_bytes([b[4], b[5]]);
+                    let rg = r.wrapping_sub(g);
+                    let bg = bl.wrapping_sub(g);
+                    let dg = g.wrapping_sub(prev_g[x]);
+                    let dr = rg.wrapping_sub(prev_rg[x]);
+                    let db = bg.wrapping_sub(prev_bg[x]);
+                    prev_g[x] = g;
+                    prev_rg[x] = rg;
+                    prev_bg[x] = bg;
+                    let idx = base + x;
+                    p_gh[idx] = (dg >> 8) as u8;
+                    p_gl[idx] = dg as u8;
+                    p_rh[idx] = (dr >> 8) as u8;
+                    p_rl[idx] = dr as u8;
+                    p_bh[idx] = (db >> 8) as u8;
+                    p_bl[idx] = db as u8;
+                }
+            }
+            FILTER_PGD_RGB16
+        }
+        (Channels::Rgba, SampleType::U16 | SampleType::F16) => {
+            let (p_gh, rest) = out.split_at_mut(n);
+            let (p_rh, rest) = rest.split_at_mut(n);
+            let (p_bh, rest) = rest.split_at_mut(n);
+            let (p_ah, rest) = rest.split_at_mut(n);
+            let (p_gl, rest) = rest.split_at_mut(n);
+            let (p_rl, rest) = rest.split_at_mut(n);
+            let (p_bl, p_al) = rest.split_at_mut(n);
+            let mut prev_g = vec![0u16; width];
+            let mut prev_rg = vec![0u16; width];
+            let mut prev_bg = vec![0u16; width];
+            let mut prev_a = vec![0u16; width];
+            for y in 0..rows {
+                let row = &pixels[y * stride..][..width * 8];
+                let base = y * width;
+                for (x, b) in row.as_chunks::<8>().0.iter().enumerate() {
+                    let r = u16::from_le_bytes([b[0], b[1]]);
+                    let g = u16::from_le_bytes([b[2], b[3]]);
+                    let bl = u16::from_le_bytes([b[4], b[5]]);
+                    let a = u16::from_le_bytes([b[6], b[7]]);
+                    let rg = r.wrapping_sub(g);
+                    let bg = bl.wrapping_sub(g);
+                    let dg = g.wrapping_sub(prev_g[x]);
+                    let dr = rg.wrapping_sub(prev_rg[x]);
+                    let db = bg.wrapping_sub(prev_bg[x]);
+                    let da = a.wrapping_sub(prev_a[x]);
+                    prev_g[x] = g;
+                    prev_rg[x] = rg;
+                    prev_bg[x] = bg;
+                    prev_a[x] = a;
+                    let idx = base + x;
+                    p_gh[idx] = (dg >> 8) as u8;
+                    p_gl[idx] = dg as u8;
+                    p_rh[idx] = (dr >> 8) as u8;
+                    p_rl[idx] = dr as u8;
+                    p_bh[idx] = (db >> 8) as u8;
+                    p_bl[idx] = db as u8;
+                    p_ah[idx] = (da >> 8) as u8;
+                    p_al[idx] = da as u8;
+                }
+            }
+            FILTER_PGD_RGBA16
+        }
+        (Channels::Gray, SampleType::U16 | SampleType::F16) => {
+            let (p_hi, p_lo) = out.split_at_mut(n);
+            let mut prev = vec![0u16; width];
+            for y in 0..rows {
+                let row = &pixels[y * stride..][..width * 2];
+                let base = y * width;
+                for (x, b) in row.as_chunks::<2>().0.iter().enumerate() {
+                    let v = u16::from_le_bytes([b[0], b[1]]);
+                    let d = v.wrapping_sub(prev[x]);
+                    prev[x] = v;
+                    p_hi[base + x] = (d >> 8) as u8;
+                    p_lo[base + x] = d as u8;
+                }
+            }
+            FILTER_SPLIT16_GRAY
+        }
+        _ => {
+            for y in 0..rows {
+                let row = &pixels[y * stride..][..width * bpp];
+                out[y * width * bpp..(y + 1) * width * bpp].copy_from_slice(row);
+            }
+            FILTER_RAW
+        }
+    }
+}
+
+// =============================================================================
+// Fused Single-Pass SIMD Inverse Planar Green-Delta Filters (Decode)
+// =============================================================================
+
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little")
+))]
+/// 16-pixel planar (R, G, B) -> 48-byte packed RGB8 shuffle masks (`0x80` = zero byte).
+/// Works identically for AVX2 `pshufb` and NEON `vqtbl1q_u8` (`>= 16` outputs 0).
+const SHUF_R0: [u8; 16] = [
+    0, 0x80, 0x80, 1, 0x80, 0x80, 2, 0x80, 0x80, 3, 0x80, 0x80, 4, 0x80, 0x80, 5,
+];
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little")
+))]
+const SHUF_G0: [u8; 16] = [
+    0x80, 0, 0x80, 0x80, 1, 0x80, 0x80, 2, 0x80, 0x80, 3, 0x80, 0x80, 4, 0x80, 0x80,
+];
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little")
+))]
+const SHUF_B0: [u8; 16] = [
+    0x80, 0x80, 0, 0x80, 0x80, 1, 0x80, 0x80, 2, 0x80, 0x80, 3, 0x80, 0x80, 4, 0x80,
+];
+
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little")
+))]
+const SHUF_R1: [u8; 16] = [
+    0x80, 0x80, 6, 0x80, 0x80, 7, 0x80, 0x80, 8, 0x80, 0x80, 9, 0x80, 0x80, 10, 0x80,
+];
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little")
+))]
+const SHUF_G1: [u8; 16] = [
+    5, 0x80, 0x80, 6, 0x80, 0x80, 7, 0x80, 0x80, 8, 0x80, 0x80, 9, 0x80, 0x80, 10,
+];
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little")
+))]
+const SHUF_B1: [u8; 16] = [
+    0x80, 5, 0x80, 0x80, 6, 0x80, 0x80, 7, 0x80, 0x80, 8, 0x80, 0x80, 9, 0x80, 0x80,
+];
+
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little")
+))]
+const SHUF_R2: [u8; 16] = [
+    0x80, 11, 0x80, 0x80, 12, 0x80, 0x80, 13, 0x80, 0x80, 14, 0x80, 0x80, 15, 0x80, 0x80,
+];
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little")
+))]
+const SHUF_G2: [u8; 16] = [
+    0x80, 0x80, 11, 0x80, 0x80, 12, 0x80, 0x80, 13, 0x80, 0x80, 14, 0x80, 0x80, 15, 0x80,
+];
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little")
+))]
+const SHUF_B2: [u8; 16] = [
+    10, 0x80, 0x80, 11, 0x80, 0x80, 12, 0x80, 0x80, 13, 0x80, 0x80, 14, 0x80, 0x80, 15,
+];
+
+#[attune(wrap, import_intrinsics)]
+fn pgd_rgb8_row_v3(
+    _t: X64V3Token,
+    g_row: &[u8],
+    r_row: &[u8],
+    b_row: &[u8],
+    pg: &mut [u8],
+    pr: &mut [u8],
+    pb: &mut [u8],
+    out: &mut [u8],
+) {
+    let w = g_row.len();
+    let dup256 = |m: &[u8; 16]| -> __m256i {
+        let a = _mm_loadu_si128(m);
+        _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(a), a)
+    };
+    let (mr0, mg0, mb0) = (dup256(&SHUF_R0), dup256(&SHUF_G0), dup256(&SHUF_B0));
+    let (mr1, mg1, mb1) = (dup256(&SHUF_R1), dup256(&SHUF_G1), dup256(&SHUF_B1));
+    let (mr2, mg2, mb2) = (dup256(&SHUF_R2), dup256(&SHUF_G2), dup256(&SHUF_B2));
+
+    let mut x = 0usize;
+    while x + 32 <= w {
+        let g_in: &[u8; 32] = g_row[x..x + 32].try_into().unwrap();
+        let r_in: &[u8; 32] = r_row[x..x + 32].try_into().unwrap();
+        let b_in: &[u8; 32] = b_row[x..x + 32].try_into().unwrap();
+        let pg_s: &mut [u8; 32] = (&mut pg[x..x + 32]).try_into().unwrap();
+        let pr_s: &mut [u8; 32] = (&mut pr[x..x + 32]).try_into().unwrap();
+        let pb_s: &mut [u8; 32] = (&mut pb[x..x + 32]).try_into().unwrap();
+
+        let gv = _mm256_add_epi8(_mm256_loadu_si256(pg_s), _mm256_loadu_si256(g_in));
+        let drv = _mm256_add_epi8(_mm256_loadu_si256(pr_s), _mm256_loadu_si256(r_in));
+        let dbv = _mm256_add_epi8(_mm256_loadu_si256(pb_s), _mm256_loadu_si256(b_in));
+        _mm256_storeu_si256(pg_s, gv);
+        _mm256_storeu_si256(pr_s, drv);
+        _mm256_storeu_si256(pb_s, dbv);
+
+        let rv = _mm256_add_epi8(drv, gv);
+        let bv = _mm256_add_epi8(dbv, gv);
+
+        let o0 = _mm256_or_si256(
+            _mm256_or_si256(_mm256_shuffle_epi8(rv, mr0), _mm256_shuffle_epi8(gv, mg0)),
+            _mm256_shuffle_epi8(bv, mb0),
+        );
+        let o1 = _mm256_or_si256(
+            _mm256_or_si256(_mm256_shuffle_epi8(rv, mr1), _mm256_shuffle_epi8(gv, mg1)),
+            _mm256_shuffle_epi8(bv, mb1),
+        );
+        let o2 = _mm256_or_si256(
+            _mm256_or_si256(_mm256_shuffle_epi8(rv, mr2), _mm256_shuffle_epi8(gv, mg2)),
+            _mm256_shuffle_epi8(bv, mb2),
+        );
+
+        let ob = x * 3;
+        let dst96: &mut [u8; 96] = (&mut out[ob..ob + 96]).try_into().unwrap();
+        _mm_storeu_si128::<[u8; 16]>(
+            (&mut dst96[0..16]).try_into().unwrap(),
+            _mm256_castsi256_si128(o0),
+        );
+        _mm_storeu_si128::<[u8; 16]>(
+            (&mut dst96[16..32]).try_into().unwrap(),
+            _mm256_castsi256_si128(o1),
+        );
+        _mm_storeu_si128::<[u8; 16]>(
+            (&mut dst96[32..48]).try_into().unwrap(),
+            _mm256_castsi256_si128(o2),
+        );
+        _mm_storeu_si128::<[u8; 16]>(
+            (&mut dst96[48..64]).try_into().unwrap(),
+            _mm256_extracti128_si256::<1>(o0),
+        );
+        _mm_storeu_si128::<[u8; 16]>(
+            (&mut dst96[64..80]).try_into().unwrap(),
+            _mm256_extracti128_si256::<1>(o1),
+        );
+        _mm_storeu_si128::<[u8; 16]>(
+            (&mut dst96[80..96]).try_into().unwrap(),
+            _mm256_extracti128_si256::<1>(o2),
+        );
+        x += 32;
+    }
+    while x < w {
+        let g = pg[x].wrapping_add(g_row[x]);
+        let dr = pr[x].wrapping_add(r_row[x]);
+        let db = pb[x].wrapping_add(b_row[x]);
+        pg[x] = g;
+        pr[x] = dr;
+        pb[x] = db;
+        out[3 * x] = dr.wrapping_add(g);
+        out[3 * x + 1] = g;
+        out[3 * x + 2] = db.wrapping_add(g);
+        x += 1;
+    }
+}
+
+#[attune(wrap, import_intrinsics)]
+fn pgd_rgb8_row_neon(
+    _t: NeonToken,
+    g_row: &[u8],
+    r_row: &[u8],
+    b_row: &[u8],
+    pg: &mut [u8],
+    pr: &mut [u8],
+    pb: &mut [u8],
+    out: &mut [u8],
+) {
+    let w = g_row.len();
+    let (mr0, mg0, mb0) = (vld1q_u8(&SHUF_R0), vld1q_u8(&SHUF_G0), vld1q_u8(&SHUF_B0));
+    let (mr1, mg1, mb1) = (vld1q_u8(&SHUF_R1), vld1q_u8(&SHUF_G1), vld1q_u8(&SHUF_B1));
+    let (mr2, mg2, mb2) = (vld1q_u8(&SHUF_R2), vld1q_u8(&SHUF_G2), vld1q_u8(&SHUF_B2));
+
+    let mut x = 0usize;
+    while x + 16 <= w {
+        let g_in: &[u8; 16] = g_row[x..x + 16].try_into().unwrap();
+        let r_in: &[u8; 16] = r_row[x..x + 16].try_into().unwrap();
+        let b_in: &[u8; 16] = b_row[x..x + 16].try_into().unwrap();
+        let pg_s: &mut [u8; 16] = (&mut pg[x..x + 16]).try_into().unwrap();
+        let pr_s: &mut [u8; 16] = (&mut pr[x..x + 16]).try_into().unwrap();
+        let pb_s: &mut [u8; 16] = (&mut pb[x..x + 16]).try_into().unwrap();
+
+        let gv = vaddq_u8(vld1q_u8(pg_s), vld1q_u8(g_in));
+        let drv = vaddq_u8(vld1q_u8(pr_s), vld1q_u8(r_in));
+        let dbv = vaddq_u8(vld1q_u8(pb_s), vld1q_u8(b_in));
+        vst1q_u8(pg_s, gv);
+        vst1q_u8(pr_s, drv);
+        vst1q_u8(pb_s, dbv);
+
+        let rv = vaddq_u8(drv, gv);
+        let bv = vaddq_u8(dbv, gv);
+
+        let o0 = vorrq_u8(
+            vorrq_u8(vqtbl1q_u8(rv, mr0), vqtbl1q_u8(gv, mg0)),
+            vqtbl1q_u8(bv, mb0),
+        );
+        let o1 = vorrq_u8(
+            vorrq_u8(vqtbl1q_u8(rv, mr1), vqtbl1q_u8(gv, mg1)),
+            vqtbl1q_u8(bv, mb1),
+        );
+        let o2 = vorrq_u8(
+            vorrq_u8(vqtbl1q_u8(rv, mr2), vqtbl1q_u8(gv, mg2)),
+            vqtbl1q_u8(bv, mb2),
+        );
+
+        let ob = x * 3;
+        vst1q_u8((&mut out[ob..ob + 16]).try_into().unwrap(), o0);
+        vst1q_u8((&mut out[ob + 16..ob + 32]).try_into().unwrap(), o1);
+        vst1q_u8((&mut out[ob + 32..ob + 48]).try_into().unwrap(), o2);
+        x += 16;
+    }
+    while x < w {
+        let g = pg[x].wrapping_add(g_row[x]);
+        let dr = pr[x].wrapping_add(r_row[x]);
+        let db = pb[x].wrapping_add(b_row[x]);
+        pg[x] = g;
+        pr[x] = dr;
+        pb[x] = db;
+        out[3 * x] = dr.wrapping_add(g);
+        out[3 * x + 1] = g;
+        out[3 * x + 2] = db.wrapping_add(g);
+        x += 1;
+    }
+}
+
+#[attune(wrap, import_intrinsics)]
+fn pgd_rgba8_row_v3(
+    _t: X64V3Token,
+    g_row: &[u8],
+    r_row: &[u8],
+    b_row: &[u8],
+    a_row: &[u8],
+    pg: &mut [u8],
+    pr: &mut [u8],
+    pb: &mut [u8],
+    pa: &mut [u8],
+    out: &mut [u8],
+) {
+    let w = g_row.len();
+    let mut x = 0usize;
+    while x + 16 <= w {
+        let g_in: &[u8; 16] = g_row[x..x + 16].try_into().unwrap();
+        let r_in: &[u8; 16] = r_row[x..x + 16].try_into().unwrap();
+        let b_in: &[u8; 16] = b_row[x..x + 16].try_into().unwrap();
+        let a_in: &[u8; 16] = a_row[x..x + 16].try_into().unwrap();
+        let pg_s: &mut [u8; 16] = (&mut pg[x..x + 16]).try_into().unwrap();
+        let pr_s: &mut [u8; 16] = (&mut pr[x..x + 16]).try_into().unwrap();
+        let pb_s: &mut [u8; 16] = (&mut pb[x..x + 16]).try_into().unwrap();
+        let pa_s: &mut [u8; 16] = (&mut pa[x..x + 16]).try_into().unwrap();
+
+        let gv = _mm_add_epi8(_mm_loadu_si128(pg_s), _mm_loadu_si128(g_in));
+        let drv = _mm_add_epi8(_mm_loadu_si128(pr_s), _mm_loadu_si128(r_in));
+        let dbv = _mm_add_epi8(_mm_loadu_si128(pb_s), _mm_loadu_si128(b_in));
+        let av = _mm_add_epi8(_mm_loadu_si128(pa_s), _mm_loadu_si128(a_in));
+        _mm_storeu_si128(pg_s, gv);
+        _mm_storeu_si128(pr_s, drv);
+        _mm_storeu_si128(pb_s, dbv);
+        _mm_storeu_si128(pa_s, av);
+
+        let rv = _mm_add_epi8(drv, gv);
+        let bv = _mm_add_epi8(dbv, gv);
+        let rg_lo = _mm_unpacklo_epi8(rv, gv);
+        let rg_hi = _mm_unpackhi_epi8(rv, gv);
+        let ba_lo = _mm_unpacklo_epi8(bv, av);
+        let ba_hi = _mm_unpackhi_epi8(bv, av);
+
+        let ob = x * 4;
+        _mm_storeu_si128::<[u8; 16]>(
+            (&mut out[ob..ob + 16]).try_into().unwrap(),
+            _mm_unpacklo_epi16(rg_lo, ba_lo),
+        );
+        _mm_storeu_si128::<[u8; 16]>(
+            (&mut out[ob + 16..ob + 32]).try_into().unwrap(),
+            _mm_unpackhi_epi16(rg_lo, ba_lo),
+        );
+        _mm_storeu_si128::<[u8; 16]>(
+            (&mut out[ob + 32..ob + 48]).try_into().unwrap(),
+            _mm_unpacklo_epi16(rg_hi, ba_hi),
+        );
+        _mm_storeu_si128::<[u8; 16]>(
+            (&mut out[ob + 48..ob + 64]).try_into().unwrap(),
+            _mm_unpackhi_epi16(rg_hi, ba_hi),
+        );
+        x += 16;
+    }
+    while x < w {
+        let g = pg[x].wrapping_add(g_row[x]);
+        let dr = pr[x].wrapping_add(r_row[x]);
+        let db = pb[x].wrapping_add(b_row[x]);
+        let a = pa[x].wrapping_add(a_row[x]);
+        pg[x] = g;
+        pr[x] = dr;
+        pb[x] = db;
+        pa[x] = a;
+        out[4 * x] = dr.wrapping_add(g);
+        out[4 * x + 1] = g;
+        out[4 * x + 2] = db.wrapping_add(g);
+        out[4 * x + 3] = a;
+        x += 1;
+    }
+}
+
+#[attune(wrap, import_intrinsics)]
+fn pgd_rgba8_row_neon(
+    _t: NeonToken,
+    g_row: &[u8],
+    r_row: &[u8],
+    b_row: &[u8],
+    a_row: &[u8],
+    pg: &mut [u8],
+    pr: &mut [u8],
+    pb: &mut [u8],
+    pa: &mut [u8],
+    out: &mut [u8],
+) {
+    let w = g_row.len();
+    let mut x = 0usize;
+    while x + 16 <= w {
+        let g_in: &[u8; 16] = g_row[x..x + 16].try_into().unwrap();
+        let r_in: &[u8; 16] = r_row[x..x + 16].try_into().unwrap();
+        let b_in: &[u8; 16] = b_row[x..x + 16].try_into().unwrap();
+        let a_in: &[u8; 16] = a_row[x..x + 16].try_into().unwrap();
+        let pg_s: &mut [u8; 16] = (&mut pg[x..x + 16]).try_into().unwrap();
+        let pr_s: &mut [u8; 16] = (&mut pr[x..x + 16]).try_into().unwrap();
+        let pb_s: &mut [u8; 16] = (&mut pb[x..x + 16]).try_into().unwrap();
+        let pa_s: &mut [u8; 16] = (&mut pa[x..x + 16]).try_into().unwrap();
+
+        let gv = vaddq_u8(vld1q_u8(pg_s), vld1q_u8(g_in));
+        let drv = vaddq_u8(vld1q_u8(pr_s), vld1q_u8(r_in));
+        let dbv = vaddq_u8(vld1q_u8(pb_s), vld1q_u8(b_in));
+        let av = vaddq_u8(vld1q_u8(pa_s), vld1q_u8(a_in));
+        vst1q_u8(pg_s, gv);
+        vst1q_u8(pr_s, drv);
+        vst1q_u8(pb_s, dbv);
+        vst1q_u8(pa_s, av);
+
+        let rv = vaddq_u8(drv, gv);
+        let bv = vaddq_u8(dbv, gv);
+        let rg0 = vreinterpretq_u16_u8(vzip1q_u8(rv, gv));
+        let rg1 = vreinterpretq_u16_u8(vzip2q_u8(rv, gv));
+        let ba0 = vreinterpretq_u16_u8(vzip1q_u8(bv, av));
+        let ba1 = vreinterpretq_u16_u8(vzip2q_u8(bv, av));
+
+        let ob = x * 4;
+        vst1q_u8(
+            (&mut out[ob..ob + 16]).try_into().unwrap(),
+            vreinterpretq_u8_u16(vzip1q_u16(rg0, ba0)),
+        );
+        vst1q_u8(
+            (&mut out[ob + 16..ob + 32]).try_into().unwrap(),
+            vreinterpretq_u8_u16(vzip2q_u16(rg0, ba0)),
+        );
+        vst1q_u8(
+            (&mut out[ob + 32..ob + 48]).try_into().unwrap(),
+            vreinterpretq_u8_u16(vzip1q_u16(rg1, ba1)),
+        );
+        vst1q_u8(
+            (&mut out[ob + 48..ob + 64]).try_into().unwrap(),
+            vreinterpretq_u8_u16(vzip2q_u16(rg1, ba1)),
+        );
+        x += 16;
+    }
+    while x < w {
+        let g = pg[x].wrapping_add(g_row[x]);
+        let dr = pr[x].wrapping_add(r_row[x]);
+        let db = pb[x].wrapping_add(b_row[x]);
+        let a = pa[x].wrapping_add(a_row[x]);
+        pg[x] = g;
+        pr[x] = dr;
+        pb[x] = db;
+        pa[x] = a;
+        out[4 * x] = dr.wrapping_add(g);
+        out[4 * x + 1] = g;
+        out[4 * x + 2] = db.wrapping_add(g);
+        out[4 * x + 3] = a;
+        x += 1;
+    }
+}
+
+#[attune(wrap, import_intrinsics)]
+fn vdelta_gray8_row_v3(_t: X64V3Token, src: &[u8], prev: &mut [u8], out: &mut [u8]) {
+    let w = src.len();
+    let mut x = 0usize;
+    while x + 32 <= w {
+        let s: &[u8; 32] = src[x..x + 32].try_into().unwrap();
+        let p: &mut [u8; 32] = (&mut prev[x..x + 32]).try_into().unwrap();
+        let d: &mut [u8; 32] = (&mut out[x..x + 32]).try_into().unwrap();
+        let v = _mm256_add_epi8(_mm256_loadu_si256(p), _mm256_loadu_si256(s));
+        _mm256_storeu_si256(p, v);
+        _mm256_storeu_si256(d, v);
+        x += 32;
+    }
+    while x < w {
+        let v = prev[x].wrapping_add(src[x]);
+        prev[x] = v;
+        out[x] = v;
+        x += 1;
+    }
+}
+
+#[attune(wrap, import_intrinsics)]
+fn vdelta_gray8_row_neon(_t: NeonToken, src: &[u8], prev: &mut [u8], out: &mut [u8]) {
+    let w = src.len();
+    let mut x = 0usize;
+    while x + 16 <= w {
+        let s: &[u8; 16] = src[x..x + 16].try_into().unwrap();
+        let p: &mut [u8; 16] = (&mut prev[x..x + 16]).try_into().unwrap();
+        let d: &mut [u8; 16] = (&mut out[x..x + 16]).try_into().unwrap();
+        let v = vaddq_u8(vld1q_u8(p), vld1q_u8(s));
+        vst1q_u8(p, v);
+        vst1q_u8(d, v);
+        x += 16;
+    }
+    while x < w {
+        let v = prev[x].wrapping_add(src[x]);
+        prev[x] = v;
+        out[x] = v;
+        x += 1;
+    }
+}
+
+fn decode_pgd_rgb8(
+    planes: &[u8],
+    width: usize,
+    rows: usize,
+    output: &mut [u8],
+    stride: usize,
+    prev8: &mut Vec<u8>,
+    check_row: &mut dyn FnMut() -> Result<(), Error>,
+) -> Result<(), Error> {
+    let n = width * rows;
+    let gp = &planes[..n];
+    let rp = &planes[n..2 * n];
+    let bp = &planes[2 * n..3 * n];
+    prev8.resize(width * 3, 0);
+    prev8[..width * 3].fill(0);
+    let (pg, rest) = prev8[..width * 3].split_at_mut(width);
+    let (pr, pb) = rest.split_at_mut(width);
+
+    #[cfg(target_arch = "x86_64")]
+    let v3 = archmage::X64V3Token::summon();
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    let neon = archmage::NeonToken::summon();
+
+    for y in 0..rows {
+        check_row()?;
+        let g_row = &gp[y * width..(y + 1) * width];
+        let r_row = &rp[y * width..(y + 1) * width];
+        let b_row = &bp[y * width..(y + 1) * width];
+        let out = &mut output[y * stride..][..width * 3];
+
+        #[cfg(target_arch = "x86_64")]
+        if let Some(tok) = v3 {
+            pgd_rgb8_row_v3(tok, g_row, r_row, b_row, pg, pr, pb, out);
+            continue;
+        }
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+        if let Some(tok) = neon {
+            pgd_rgb8_row_neon(tok, g_row, r_row, b_row, pg, pr, pb, out);
+            continue;
+        }
+        for x in 0..width {
+            let g = pg[x].wrapping_add(g_row[x]);
+            let dr = pr[x].wrapping_add(r_row[x]);
+            let db = pb[x].wrapping_add(b_row[x]);
+            pg[x] = g;
+            pr[x] = dr;
+            pb[x] = db;
+            out[3 * x] = dr.wrapping_add(g);
+            out[3 * x + 1] = g;
+            out[3 * x + 2] = db.wrapping_add(g);
+        }
+    }
+    Ok(())
+}
+
+fn decode_pgd_rgba8(
+    planes: &[u8],
+    width: usize,
+    rows: usize,
+    output: &mut [u8],
+    stride: usize,
+    prev8: &mut Vec<u8>,
+    check_row: &mut dyn FnMut() -> Result<(), Error>,
+) -> Result<(), Error> {
+    let n = width * rows;
+    let gp = &planes[..n];
+    let rp = &planes[n..2 * n];
+    let bp = &planes[2 * n..3 * n];
+    let ap = &planes[3 * n..4 * n];
+    prev8.resize(width * 4, 0);
+    prev8[..width * 4].fill(0);
+    let (pg, rest) = prev8[..width * 4].split_at_mut(width);
+    let (pr, rest) = rest.split_at_mut(width);
+    let (pb, pa) = rest.split_at_mut(width);
+
+    #[cfg(target_arch = "x86_64")]
+    let v3 = archmage::X64V3Token::summon();
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    let neon = archmage::NeonToken::summon();
+
+    for y in 0..rows {
+        check_row()?;
+        let g_row = &gp[y * width..(y + 1) * width];
+        let r_row = &rp[y * width..(y + 1) * width];
+        let b_row = &bp[y * width..(y + 1) * width];
+        let a_row = &ap[y * width..(y + 1) * width];
+        let out = &mut output[y * stride..][..width * 4];
+
+        #[cfg(target_arch = "x86_64")]
+        if let Some(tok) = v3 {
+            pgd_rgba8_row_v3(tok, g_row, r_row, b_row, a_row, pg, pr, pb, pa, out);
+            continue;
+        }
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+        if let Some(tok) = neon {
+            pgd_rgba8_row_neon(tok, g_row, r_row, b_row, a_row, pg, pr, pb, pa, out);
+            continue;
+        }
+        for x in 0..width {
+            let g = pg[x].wrapping_add(g_row[x]);
+            let dr = pr[x].wrapping_add(r_row[x]);
+            let db = pb[x].wrapping_add(b_row[x]);
+            let a = pa[x].wrapping_add(a_row[x]);
+            pg[x] = g;
+            pr[x] = dr;
+            pb[x] = db;
+            pa[x] = a;
+            out[4 * x] = dr.wrapping_add(g);
+            out[4 * x + 1] = g;
+            out[4 * x + 2] = db.wrapping_add(g);
+            out[4 * x + 3] = a;
+        }
+    }
+    Ok(())
+}
+
+fn decode_vdelta_gray8(
+    planes: &[u8],
+    width: usize,
+    rows: usize,
+    output: &mut [u8],
+    stride: usize,
+    prev8: &mut Vec<u8>,
+    check_row: &mut dyn FnMut() -> Result<(), Error>,
+) -> Result<(), Error> {
+    prev8.resize(width, 0);
+    let prev = &mut prev8[..width];
+    prev.fill(0);
+
+    #[cfg(target_arch = "x86_64")]
+    let v3 = archmage::X64V3Token::summon();
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    let neon = archmage::NeonToken::summon();
+
+    for y in 0..rows {
+        check_row()?;
+        let src = &planes[y * width..(y + 1) * width];
+        let out = &mut output[y * stride..][..width];
+
+        #[cfg(target_arch = "x86_64")]
+        if let Some(tok) = v3 {
+            vdelta_gray8_row_v3(tok, src, prev, out);
+            continue;
+        }
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+        if let Some(tok) = neon {
+            vdelta_gray8_row_neon(tok, src, prev, out);
+            continue;
+        }
+        for x in 0..width {
+            let v = prev[x].wrapping_add(src[x]);
+            prev[x] = v;
+            out[x] = v;
+        }
+    }
+    Ok(())
+}
+
+fn decode_pgd_rgb16(
+    planes: &[u8],
+    width: usize,
+    rows: usize,
+    output: &mut [u8],
+    stride: usize,
+    prev16: &mut Vec<u16>,
+    check_row: &mut dyn FnMut() -> Result<(), Error>,
+) -> Result<(), Error> {
+    let n = width * rows;
+    let p_gh = &planes[..n];
+    let p_rh = &planes[n..2 * n];
+    let p_bh = &planes[2 * n..3 * n];
+    let p_gl = &planes[3 * n..4 * n];
+    let p_rl = &planes[4 * n..5 * n];
+    let p_bl = &planes[5 * n..6 * n];
+    prev16.resize(width * 3, 0);
+    prev16[..width * 3].fill(0);
+    let (pg, rest) = prev16[..width * 3].split_at_mut(width);
+    let (pr, pb) = rest.split_at_mut(width);
+
+    for y in 0..rows {
+        check_row()?;
+        let base = y * width;
+        let gh = &p_gh[base..base + width];
+        let rh = &p_rh[base..base + width];
+        let bh = &p_bh[base..base + width];
+        let gl = &p_gl[base..base + width];
+        let rl = &p_rl[base..base + width];
+        let bl = &p_bl[base..base + width];
+        let out_row = &mut output[y * stride..][..width * 6];
+        for (x, dst) in out_row.as_chunks_mut::<6>().0.iter_mut().enumerate() {
+            let g = pg[x].wrapping_add(u16::from_le_bytes([gl[x], gh[x]]));
+            let rg = pr[x].wrapping_add(u16::from_le_bytes([rl[x], rh[x]]));
+            let bg = pb[x].wrapping_add(u16::from_le_bytes([bl[x], bh[x]]));
+            pg[x] = g;
+            pr[x] = rg;
+            pb[x] = bg;
+            let r = rg.wrapping_add(g).to_le_bytes();
+            let gb = g.to_le_bytes();
+            let b = bg.wrapping_add(g).to_le_bytes();
+            dst[0] = r[0];
+            dst[1] = r[1];
+            dst[2] = gb[0];
+            dst[3] = gb[1];
+            dst[4] = b[0];
+            dst[5] = b[1];
+        }
+    }
+    Ok(())
+}
+
+fn decode_pgd_rgba16(
+    planes: &[u8],
+    width: usize,
+    rows: usize,
+    output: &mut [u8],
+    stride: usize,
+    prev16: &mut Vec<u16>,
+    check_row: &mut dyn FnMut() -> Result<(), Error>,
+) -> Result<(), Error> {
+    let n = width * rows;
+    let p_gh = &planes[..n];
+    let p_rh = &planes[n..2 * n];
+    let p_bh = &planes[2 * n..3 * n];
+    let p_ah = &planes[3 * n..4 * n];
+    let p_gl = &planes[4 * n..5 * n];
+    let p_rl = &planes[5 * n..6 * n];
+    let p_bl = &planes[6 * n..7 * n];
+    let p_al = &planes[7 * n..8 * n];
+    prev16.resize(width * 4, 0);
+    prev16[..width * 4].fill(0);
+    let (pg, rest) = prev16[..width * 4].split_at_mut(width);
+    let (pr, rest) = rest.split_at_mut(width);
+    let (pb, pa) = rest.split_at_mut(width);
+
+    for y in 0..rows {
+        check_row()?;
+        let base = y * width;
+        let gh = &p_gh[base..base + width];
+        let rh = &p_rh[base..base + width];
+        let bh = &p_bh[base..base + width];
+        let ah = &p_ah[base..base + width];
+        let gl = &p_gl[base..base + width];
+        let rl = &p_rl[base..base + width];
+        let bl = &p_bl[base..base + width];
+        let al = &p_al[base..base + width];
+        let out_row = &mut output[y * stride..][..width * 8];
+        for (x, dst) in out_row.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+            let g = pg[x].wrapping_add(u16::from_le_bytes([gl[x], gh[x]]));
+            let rg = pr[x].wrapping_add(u16::from_le_bytes([rl[x], rh[x]]));
+            let bg = pb[x].wrapping_add(u16::from_le_bytes([bl[x], bh[x]]));
+            let a = pa[x].wrapping_add(u16::from_le_bytes([al[x], ah[x]]));
+            pg[x] = g;
+            pr[x] = rg;
+            pb[x] = bg;
+            pa[x] = a;
+            let r = rg.wrapping_add(g).to_le_bytes();
+            let gb = g.to_le_bytes();
+            let b = bg.wrapping_add(g).to_le_bytes();
+            let ab = a.to_le_bytes();
+            dst[0] = r[0];
+            dst[1] = r[1];
+            dst[2] = gb[0];
+            dst[3] = gb[1];
+            dst[4] = b[0];
+            dst[5] = b[1];
+            dst[6] = ab[0];
+            dst[7] = ab[1];
+        }
+    }
+    Ok(())
+}
+
+fn decode_split16_gray(
+    planes: &[u8],
+    width: usize,
+    rows: usize,
+    output: &mut [u8],
+    stride: usize,
+    prev16: &mut Vec<u16>,
+    check_row: &mut dyn FnMut() -> Result<(), Error>,
+) -> Result<(), Error> {
+    let n = width * rows;
+    let p_hi = &planes[..n];
+    let p_lo = &planes[n..2 * n];
+    prev16.resize(width, 0);
+    let prev = &mut prev16[..width];
+    prev.fill(0);
+
+    for y in 0..rows {
+        check_row()?;
+        let base = y * width;
+        let hi = &p_hi[base..base + width];
+        let lo = &p_lo[base..base + width];
+        let out_row = &mut output[y * stride..][..width * 2];
+        for (x, dst) in out_row.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let v = prev[x].wrapping_add(u16::from_le_bytes([lo[x], hi[x]]));
+            prev[x] = v;
+            let b = v.to_le_bytes();
+            dst[0] = b[0];
+            dst[1] = b[1];
+        }
+    }
+    Ok(())
+}
+
+// =============================================================================
+// Group Decoder Entry Point
+// =============================================================================
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decode_group(
+    (width, rows): (usize, usize),
+    channels: Channels,
+    sample: SampleType,
+    bytes: &[u8],
+    output: &mut [u8],
+    stride: usize,
+    scratch: &mut FastLzScratch,
+    check_row: &mut dyn FnMut() -> Result<(), Error>,
+) -> Result<(), Error> {
+    let bpp = channels.count() * sample.bytes();
+    if !supports_format(channels, sample) || !group_fits(width, rows, bpp) {
+        return Err(Error::TooLarge);
+    }
+    check_extent(width, rows, bpp, stride, output.len())?;
+
+    let Some((&filter, payload)) = bytes.split_first() else {
+        return Err(BAD_FAST_LZ);
+    };
+    let expected = width
+        .checked_mul(rows)
+        .and_then(|n| n.checked_mul(bpp))
+        .ok_or(Error::TooLarge)?;
+
+    // Reject filter kinds that do not match the image's channel/sample geometry.
+    let valid_filter = match filter {
+        FILTER_RAW => true,
+        FILTER_PGD_RGB8 => (channels, sample) == (Channels::Rgb, SampleType::U8),
+        FILTER_PGD_RGBA8 => (channels, sample) == (Channels::Rgba, SampleType::U8),
+        FILTER_VDELTA_GRAY8 => (channels, sample) == (Channels::Gray, SampleType::U8),
+        FILTER_PGD_RGB16 => {
+            channels == Channels::Rgb && matches!(sample, SampleType::U16 | SampleType::F16)
+        }
+        FILTER_PGD_RGBA16 => {
+            channels == Channels::Rgba && matches!(sample, SampleType::U16 | SampleType::F16)
+        }
+        FILTER_SPLIT16_GRAY => {
+            channels == Channels::Gray && matches!(sample, SampleType::U16 | SampleType::F16)
+        }
+        _ => false,
+    };
+    if !valid_filter {
+        return Err(BAD_FAST_LZ);
+    }
+
+    if scratch.raw.len() < expected {
+        scratch
+            .raw
+            .try_reserve(expected - scratch.raw.len())
+            .map_err(|_| Error::TooLarge)?;
+        scratch.raw.resize(expected, 0);
+    }
+    let raw = &mut scratch.raw[..expected];
+
+    let outcome = scratch
+        .decompressor
+        .decompress(payload, raw, misa77::Unstoppable)
+        .map_err(|_| BAD_FAST_LZ)?;
+    if outcome.output_written != expected || outcome.input_consumed != payload.len() {
+        return Err(BAD_FAST_LZ);
+    }
+
+    match filter {
+        FILTER_RAW => {
+            let row_bytes = width * bpp;
+            for y in 0..rows {
+                check_row()?;
+                output[y * stride..][..row_bytes]
+                    .copy_from_slice(&raw[y * row_bytes..(y + 1) * row_bytes]);
+            }
+            Ok(())
+        }
+        FILTER_PGD_RGB8 => decode_pgd_rgb8(
+            raw,
+            width,
+            rows,
+            output,
+            stride,
+            &mut scratch.prev8,
+            check_row,
+        ),
+        FILTER_PGD_RGBA8 => decode_pgd_rgba8(
+            raw,
+            width,
+            rows,
+            output,
+            stride,
+            &mut scratch.prev8,
+            check_row,
+        ),
+        FILTER_VDELTA_GRAY8 => decode_vdelta_gray8(
+            raw,
+            width,
+            rows,
+            output,
+            stride,
+            &mut scratch.prev8,
+            check_row,
+        ),
+        FILTER_PGD_RGB16 => decode_pgd_rgb16(
+            raw,
+            width,
+            rows,
+            output,
+            stride,
+            &mut scratch.prev16,
+            check_row,
+        ),
+        FILTER_PGD_RGBA16 => decode_pgd_rgba16(
+            raw,
+            width,
+            rows,
+            output,
+            stride,
+            &mut scratch.prev16,
+            check_row,
+        ),
+        FILTER_SPLIT16_GRAY => decode_split16_gray(
+            raw,
+            width,
+            rows,
+            output,
+            stride,
+            &mut scratch.prev16,
+            check_row,
+        ),
+        _ => Err(BAD_FAST_LZ),
+    }
+}
+
+// =============================================================================
+// Direct Pure-FastLz V4 Encoder (0-byte group tag, zero baseline overhead)
+// =============================================================================
+
+#[cfg(feature = "encode")]
+fn fits_memory_limit(
+    info: &ImageInfo,
+    rows: usize,
+    columns: usize,
+    limit: Option<crate::DecoderMemoryLimit>,
+) -> bool {
+    let Some(limit) = limit else {
+        return true;
+    };
+    let w = u128::from(info.width);
+    let h = u128::from(info.height);
+    let gw = if columns == 0 {
+        w
+    } else {
+        (columns as u128).min(w)
+    };
+    let gh = (rows as u128).max(1).min(h);
+    let units = h.div_ceil(gh) * w.div_ceil(gw);
+    let workers = (limit.threads.max(1) as u128).min(units);
+    let bpp = info.bytes_per_pixel() as u128;
+    let Ok((worker_state, _)) = execution_cost(gw, gh, bpp) else {
+        return false;
+    };
+    let scheduling = 64 * h * w.div_ceil(gw) + 512 * units;
+    let total = 32 * units + workers.saturating_mul(worker_state) + scheduling;
+    total <= u128::from(limit.max_bytes)
+}
+
+#[cfg(feature = "encode")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_direct(
+    image: ImageRef<'_>,
+    meta: &Metadata,
+    cfg: &EncodeConfig,
+    preset: FastLzPreset,
+    previews: &[Vec<u8>],
+    checksum: Option<crate::HashAlgorithm>,
+    pulse: &dyn Pulse,
+) -> Result<Vec<u8>, Error> {
+    pulse.check().map_err(|_| Error::Cancelled)?;
+    let info = image.info;
+    if !supports_format(info.channels, info.sample) || info.width == 0 || info.height == 0 {
+        return Err(Error::InvalidInput(
+            "V4 fast-LZ expects nonempty Gray/RGB/RGBA U8/U16/F16",
+        ));
+    }
+    info.validate_precision()?;
+    let bpp = info.bytes_per_pixel();
+    let width = info.width as usize;
+    let height = info.height as usize;
+    check_extent(width, height, bpp, image.stride, image.pixels.len())?;
+
+    let gcols = cfg
+        .column_groups
+        .map(|c| c as usize)
+        .filter(|&c| c > 0 && c < width)
+        .unwrap_or(0);
+    let group_w = if gcols == 0 { width } else { gcols };
+    let max_rows = max_group_rows(group_w, bpp);
+    if max_rows == 0 {
+        return Err(Error::TooLarge);
+    }
+
+    let mut stripe_rows = cfg
+        .stripe_rows
+        .map(|r| (r as usize).max(1))
+        .unwrap_or_else(|| if height <= 512 { 64 } else { 128 })
+        .min(max_rows)
+        .min(height);
+
+    // Shrink stripe height automatically when a DecoderMemoryLimit is tight.
+    if let Some(limit) = cfg.decoder_memory_limit {
+        while stripe_rows > 1 && !fits_memory_limit(info, stripe_rows, gcols, Some(limit)) {
+            stripe_rows /= 2;
+        }
+        if !fits_memory_limit(info, stripe_rows, gcols, Some(limit)) {
+            return Err(Error::InvalidInput(
+                "V4 fast-LZ exceeds decoder memory limit",
+            ));
+        }
+    }
+
+    let groups_across = width.div_ceil(group_w);
+    let stripes_down = height.div_ceil(stripe_rows);
+    let total_groups = groups_across * stripes_down;
+    let rects: Vec<(usize, usize, usize, usize)> = (0..total_groups)
+        .map(|id| {
+            let x = (id % groups_across) * group_w;
+            let y = (id / groups_across) * stripe_rows;
+            (x, y, group_w.min(width - x), stripe_rows.min(height - y))
+        })
+        .collect();
+
+    let mode = preset.compression_mode();
+    let threads = cfg.threads.max(1);
+    let chunk = rects.len().div_ceil(threads).max(1);
+    let jobs: Vec<_> = rects.chunks(chunk).collect();
+
+    let encoded_chunks = crate::par::par_map(jobs, threads, |_, slice| {
+        let mut comp = misa77::Compressor::new().with_mode(mode);
+        let mut filtered = Vec::new();
+        let mut out_units = Vec::with_capacity(slice.len());
+        let stop = PulseStop(pulse);
+        for &(x, y, w, h) in slice {
+            pulse.check().map_err(|_| Error::Cancelled)?;
+            let filter = encode_group_filtered(
+                &image.pixels[y * image.stride + x * bpp..],
+                image.stride,
+                w,
+                h,
+                info.channels,
+                info.sample,
+                &mut filtered,
+            );
+            let bound = comp.bound(filtered.len());
+            let mut pkt = Vec::new();
+            pkt.try_reserve_exact(1 + bound)
+                .map_err(|_| Error::TooLarge)?;
+            pkt.resize(1 + bound, 0);
+            pkt[0] = filter;
+            let n = comp
+                .compress(&filtered, &mut pkt[1..], &stop)
+                .map_err(|e| match e {
+                    misa77::CompressionError::Stopped(_) => Error::Cancelled,
+                    misa77::CompressionError::AllocationFailed
+                    | misa77::CompressionError::InputTooLarge => Error::TooLarge,
+                    _ => Error::InvalidInput("V4 fast-LZ compression failed"),
+                })?;
+            pkt.truncate(1 + n);
+            out_units.push(pkt);
+        }
+        Ok::<Vec<Vec<u8>>, Error>(out_units)
+    })
+    .into_iter()
+    .collect::<Result<Vec<_>, _>>()?;
+
+    let units: Vec<Vec<u8>> = encoded_chunks.into_iter().flatten().collect();
+
+    let mut head = Vec::with_capacity(16);
+    put_varint(&mut head, H_QUICK | H_FAST_LZ);
+    head.push(1);
+    put_varint(&mut head, stripe_rows as u64);
+    put_varint(&mut head, gcols as u64);
+    let features = crate::v1::head_features(info, &head);
+    super::emit::encode_numeric_v4_file(
+        info, meta, &head, &units, features, previews, checksum, pulse,
+    )
+}
+
+#[cfg(all(test, feature = "encode"))]
+mod tests {
+    use super::*;
+    use crate::{ImiEncoderConfig, decode, decode_into_threads, header};
+
+    fn sample_rgb8(w: usize, h: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(w * h * 3);
+        let mut s = 0x1234_5678_9abc_def0u64;
+        for y in 0..h {
+            for x in 0..w {
+                s ^= s >> 12;
+                s ^= s << 25;
+                s ^= s >> 27;
+                let v = s.wrapping_mul(0x2545_f491_4f6c_dd1d);
+                let g = ((x * 3 + y * 5) as u8).wrapping_add((v & 7) as u8);
+                let r = g.wrapping_add(((x / 4) as u8).wrapping_add(((v >> 8) & 3) as u8));
+                let b = g.wrapping_sub(((y / 4) as u8).wrapping_add(((v >> 16) & 3) as u8));
+                out.extend_from_slice(&[r, g, b]);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn fast_lz_presets_formats_and_malformed_refusal() {
+        let presets = [
+            FastLzPreset::UltraFast,
+            FastLzPreset::Light,
+            FastLzPreset::Heavy,
+            FastLzPreset::CompactFast,
+            FastLzPreset::Compact,
+        ];
+        let mut cases = Vec::new();
+
+        // Odd and wide widths across all presets on RGB8.
+        for &(w, h) in &[(7usize, 9usize), (67, 139)] {
+            let px = sample_rgb8(w, h);
+            let info = ImageInfo::new(w as u32, h as u32, Channels::Rgb, SampleType::U8);
+            for &preset in &presets {
+                let cfg = ImiEncoderConfig::lossless().tune_lossless(|t| t.fast_lz = Some(preset));
+                let file = cfg
+                    .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
+                    .unwrap();
+                assert!(
+                    header(&file)
+                        .unwrap()
+                        .features
+                        .contains(crate::Feature::FastLz)
+                );
+                cases.push((info.clone(), px.clone(), file));
+            }
+        }
+
+        // Gray8, RGBA8, Gray16, RGB16, RGBA16, RGB F16.
+        for (ch, st) in [
+            (Channels::Gray, SampleType::U8),
+            (Channels::Rgba, SampleType::U8),
+            (Channels::Gray, SampleType::U16),
+            (Channels::Rgb, SampleType::U16),
+            (Channels::Rgba, SampleType::U16),
+            (Channels::Rgb, SampleType::F16),
+        ] {
+            let (w, h) = (73usize, 59usize);
+            let info = ImageInfo::new(w as u32, h as u32, ch, st);
+            let bpp = info.bytes_per_pixel();
+            let px: Vec<u8> = (0..w * h * bpp)
+                .map(|i| ((i / bpp) * 7 + (i % bpp) * 29 + (i / (w * bpp)) * 11) as u8)
+                .collect();
+            let cfg = ImiEncoderConfig::lossless()
+                .tune_lossless(|t| t.fast_lz = Some(FastLzPreset::CompactFast));
+            let file = cfg
+                .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
+                .unwrap();
+            assert!(
+                header(&file)
+                    .unwrap()
+                    .features
+                    .contains(crate::Feature::FastLz)
+            );
+            cases.push((info, px, file));
+        }
+
+        // Roundtrip every format and preset (cross-ISA token permutation runs in
+        // tests/tier1_lossless.rs to avoid racing process-wide token toggles in --lib).
+        for (info, expected, file) in &cases {
+            let (got_info, got) = decode(file).unwrap_or_else(|e| panic!("{info:?}: {e}"));
+            assert_eq!(&got_info, info);
+            assert_eq!(&got, expected, "{info:?}");
+        }
+
+        // Strided multi-threaded decode + RegionReader + StreamDecoder + malformed refusal.
+        let (ref info, ref expected, ref file) = cases[7];
+        let rb = info.row_bytes();
+        let pad_stride = rb + 19;
+        let mut padded = vec![0x5au8; pad_stride * info.height as usize];
+        decode_into_threads(file, &mut padded, pad_stride, 4).unwrap();
+        for y in 0..info.height as usize {
+            assert_eq!(
+                &padded[y * pad_stride..y * pad_stride + rb],
+                &expected[y * rb..(y + 1) * rb]
+            );
+            assert!(
+                padded[y * pad_stride + rb..(y + 1) * pad_stride]
+                    .iter()
+                    .all(|&b| b == 0x5a)
+            );
+        }
+
+        // RegionReader crop
+        let mut region =
+            crate::region::RegionReader::open(crate::planes::SliceReader::new(file)).unwrap();
+        let crop = crate::planes::Rect::new(11, 20, 37, 45);
+        let mut rout = vec![0u8; 37 * 45 * 3];
+        region.decode_region(crop, &mut rout, 37 * 3).unwrap();
+        for dy in 0..45usize {
+            let src = ((20 + dy) * info.width as usize + 11) * 3;
+            assert_eq!(
+                &rout[dy * 37 * 3..(dy + 1) * 37 * 3],
+                &expected[src..src + 37 * 3]
+            );
+        }
+
+        // Truncated & corrupted streams must refuse cleanly without panicking.
+        for cut in [0, 8, 24, file.len() / 2, file.len() - 1] {
+            assert!(decode(&file[..cut]).is_err());
+        }
+        let mut corrupt = file.clone();
+        let n = corrupt.len();
+        corrupt[n - 1] ^= 0xff;
+        corrupt[n - 5] ^= 0x55;
+        assert!(decode(&corrupt).is_err());
+    }
+}

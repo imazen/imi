@@ -38,6 +38,8 @@ pub use config::LossyLab;
 #[cfg(feature = "encode")]
 pub use config::{Coder, ImiEncoderConfig, LosslessTuning, LossyTuning, RowGroups};
 pub use hash::{Digest, HashAlgorithm, Hasher};
+#[cfg(feature = "encode")]
+pub use v4::FastLzPreset;
 mod image_ref;
 pub use image_ref::ImageRef;
 mod color_origin;

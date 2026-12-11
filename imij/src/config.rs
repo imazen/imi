@@ -846,6 +846,10 @@ pub struct LosslessTuning {
     pub allow_rans_v2: bool,
     /// Allow V4 bounded single-segment Zstd filter groups (`FEATURE_ZSTD_GROUPS`).
     pub allow_zstd_groups: bool,
+    /// Optional V4 fast-LZ tier (`FEATURE_FAST_LZ`: bounded Planar Green-Delta + `misa77`).
+    /// When set on exact lossless U8/U16/F16 Gray/RGB/RGBA images, emits a compact
+    /// 0-byte-tag fast-LZ V4 stream directly without baseline rANS analysis.
+    pub fast_lz: Option<crate::v4::FastLzPreset>,
     #[cfg(feature = "lab")]
     #[doc(hidden)]
     pub guide: Option<alloc::sync::Arc<Vec<Vec<u16>>>>,
@@ -879,6 +883,7 @@ impl Default for LosslessTuning {
             value_tables: d.value_tables,
             allow_rans_v2: d.allow_rans_v2,
             allow_zstd_groups: d.allow_zstd_groups,
+            fast_lz: d.fast_lz,
             #[cfg(feature = "lab")]
             guide: d.guide,
             #[cfg(feature = "lab")]
@@ -929,6 +934,11 @@ impl LosslessTuning {
         self.allow_zstd_groups = enabled;
         self
     }
+    /// Select a V4 fast-LZ lossless preset (`None` disables fast-LZ).
+    pub fn with_fast_lz(mut self, preset: Option<crate::v4::FastLzPreset>) -> Self {
+        self.fast_lz = preset;
+        self
+    }
 
     pub(crate) fn lowered(&self) -> crate::v1::EncodeConfig {
         let t = self.clone();
@@ -949,6 +959,7 @@ impl LosslessTuning {
             value_tables: t.value_tables,
             allow_rans_v2: t.allow_rans_v2,
             allow_zstd_groups: t.allow_zstd_groups,
+            fast_lz: t.fast_lz,
             #[cfg(feature = "lab")]
             guide: t.guide,
             #[cfg(feature = "lab")]

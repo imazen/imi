@@ -49,6 +49,7 @@ pub(crate) const H_QUICK_BITS: u64 = 1 << 4;
 pub(crate) const H_ZSTD_GROUPS: u64 = 1 << 5;
 pub(crate) const H_ZSTD_DICT: u64 = 1 << 6;
 pub(crate) const H_RANS_V2: u64 = 1 << 7;
+pub(crate) const H_FAST_LZ: u64 = 1 << 8;
 pub(crate) const H_RECORDS: u64 = 1 << 1;
 /// Lab builds only: the head names its standalone-seeds bank (a bank byte
 /// follows `present`). Conforming decoders find the bit undefined
@@ -92,6 +93,9 @@ pub(crate) fn head_features(info: &ImageInfo, head: &[u8]) -> crate::parse::head
         }
         if present & H_ZSTD_DICT != 0 {
             tier1 = tier1.with(Feature::ZstdDict);
+        }
+        if present & H_FAST_LZ != 0 {
+            tier1 = tier1.with(Feature::FastLz);
         }
         if present & H_QUICK != 0 {
             if tier1.is_empty() {
@@ -245,6 +249,8 @@ pub(crate) struct EncodeConfig {
     pub allow_rans_v2: bool,
     /// Allow V4 bounded single-segment Zstd filter groups. Default true.
     pub allow_zstd_groups: bool,
+    /// Optional V4 fast-LZ lossless tier (`Feature::FastLz`). Default `None`.
+    pub fast_lz: Option<crate::v4::FastLzPreset>,
     /// Optional decode-speed tier for V4 lossless coding (`None` derives from `effort`).
     pub decode_speed: Option<crate::DecodeSpeed>,
     /// LAB: full-width bank ID for experimental standalone seed tables.
@@ -286,6 +292,7 @@ impl Default for EncodeConfig {
             unit_ordinals: false,
             allow_rans_v2: true,
             allow_zstd_groups: true,
+            fast_lz: None,
             decode_speed: None,
             #[cfg(feature = "lab")]
             guide: None,
@@ -509,6 +516,21 @@ fn encode_v4_frame_inner(
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
     pulse.check().map_err(|_| Error::Cancelled)?;
+    if reference.is_none()
+        && cfg.max_error == [0; 4]
+        && let Some(preset) = cfg.fast_lz
+        && crate::v4::fast_lz::supports_format(info.channels, info.sample)
+    {
+        return crate::v4::fast_lz::encode_direct(
+            crate::ImageRef::new(pixels, stride, info),
+            meta,
+            cfg,
+            preset,
+            previews,
+            None,
+            pulse,
+        );
+    }
     #[cfg(feature = "lab")]
     crate::seeds::validate_id(cfg.seed_bank)?;
     #[cfg(feature = "lab")]
@@ -2692,6 +2714,7 @@ pub(crate) struct Parsed<'a> {
     pub unit_rectangles: Option<alloc::sync::Arc<Vec<(usize, usize, usize)>>>,
     pub quick_bits: bool,
     pub zstd_groups: bool,
+    pub fast_lz_groups: bool,
     pub zstd_shared: Option<alloc::sync::Arc<crate::v4::zstd_filter::SharedZstdContext>>,
     pub rans_v2: Option<alloc::sync::Arc<crate::v4::rans_v2::RansV2Header>>,
     pub info: ImageInfo,
@@ -3048,6 +3071,7 @@ impl Parsed<'_> {
             unit_rectangles: self.unit_rectangles,
             quick_bits: self.quick_bits,
             zstd_groups: self.zstd_groups,
+            fast_lz_groups: self.fast_lz_groups,
             zstd_shared: self.zstd_shared,
             rans_v2: self.rans_v2,
             info: self.info,
@@ -3260,7 +3284,8 @@ pub(crate) fn parse_head_nested(
         .without(Feature::AdaptiveColor)
         .without(Feature::RansV2)
         .without(Feature::ZstdGroups)
-        .without(Feature::ZstdDict);
+        .without(Feature::ZstdDict)
+        .without(Feature::FastLz);
     #[cfg(feature = "v3")]
     {
         crate::parse::payload::ready(parse_head_inner(
@@ -3330,7 +3355,7 @@ macro_rules! parse_head_body {
             | H_QUICK
             | H_QUICK_BITS
             | if cfg!(feature = "lab") { H_LAB_BANK } else { 0 }
-            | if $v4 { H_RANS_V2 | H_ZSTD_GROUPS | H_ZSTD_DICT } else { 0 };
+            | if $v4 { H_RANS_V2 | H_ZSTD_GROUPS | H_ZSTD_DICT | H_FAST_LZ } else { 0 };
         if present & !known != 0 {
             return Err(Error::Unsupported("unknown lossless head field"));
         }
@@ -3339,6 +3364,7 @@ macro_rules! parse_head_body {
         let rans_flag = present & H_RANS_V2 != 0;
         let zstd_groups = present & H_ZSTD_GROUPS != 0;
         let zstd_dict = present & H_ZSTD_DICT != 0;
+        let fast_lz_groups = present & H_FAST_LZ != 0;
 
         if rans_flag {
             if !declared.allows(Feature::RansV2) {
@@ -3370,13 +3396,28 @@ macro_rules! parse_head_body {
         {
             return Err(Error::Corrupt("V4 Zstd groups need an independent numeric model"));
         }
+        if fast_lz_groups && !declared.allows(Feature::FastLz) {
+            return Err(Error::Corrupt("V4 fast-LZ groups without the feature fast_lz"));
+        }
+        if fast_lz_groups
+            && (quick_bits
+                || nested
+                || !crate::v4::fast_lz::supports_format(info.channels, info.sample))
+        {
+            return Err(Error::Corrupt("V4 fast-LZ groups need an independent numeric model"));
+        }
         if quick_bits && !quick {
             return Err(Error::Corrupt("quick bit smarts without quick pixels"));
         }
         if quick_bits && !declared.allows(Feature::QuickBitSmarts) {
             return Err(Error::Corrupt("quick bit smarts without feature"));
         }
-        if quick && !rans_flag && !zstd_groups && !declared.allows(Feature::QuickPixels) {
+        if quick
+            && !rans_flag
+            && !zstd_groups
+            && !fast_lz_groups
+            && !declared.allows(Feature::QuickPixels)
+        {
             return Err(Error::Corrupt(
                 "quick pixels without the feature quick_pixels",
             ));
@@ -3798,6 +3839,7 @@ macro_rules! parse_head_body {
             quick,
             quick_bits,
             zstd_groups,
+            fast_lz_groups,
             zstd_shared,
             rans_v2,
             info,
@@ -5631,6 +5673,7 @@ pub(crate) struct NumericShape {
     pub(crate) inter: bool,
     pub(crate) zstd_groups: bool,
     pub(crate) rans_v2: bool,
+    pub(crate) fast_lz_groups: bool,
 }
 
 #[derive(Default)]
@@ -5653,6 +5696,7 @@ pub(crate) struct NumericCore {
     inner: NumericCoreKind,
     rans_v2: crate::v4::rans_v2::RansV2Scratch,
     hybrid_zstd: crate::v4::zstd_filter::ZstdFilterScratch,
+    fast_lz: crate::v4::fast_lz::FastLzScratch,
 }
 
 impl NumericCore {
@@ -5662,6 +5706,10 @@ impl NumericCore {
 
     pub(crate) fn zstd_filter_scratch(&mut self) -> &mut crate::v4::zstd_filter::ZstdFilterScratch {
         &mut self.hybrid_zstd
+    }
+
+    pub(crate) fn fast_lz_scratch(&mut self) -> &mut crate::v4::fast_lz::FastLzScratch {
+        &mut self.fast_lz
     }
 
     fn core16(&mut self) -> &mut StripeCore<u16> {

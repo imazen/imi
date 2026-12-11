@@ -198,6 +198,9 @@ impl NumericModel {
         let width = u128::from(rect.width());
         let rows = u128::from(rect.height());
         let row = width * p.bpp() as u128;
+        if p.quick && p.fast_lz_groups && !p.zstd_groups && p.rans_v2.is_none() {
+            return super::fast_lz::execution_cost(width, rows, p.bpp() as u128);
+        }
         if p.quick && p.rans_v2.is_some() {
             let (mut bytes, mut work) =
                 super::rans_v2::execution_cost(width, rows, p.bpp() as u128)?;
@@ -212,10 +215,34 @@ impl NumericModel {
                 bytes = bytes.checked_add(zb).ok_or(Error::TooLarge)?;
                 work = work.max(zw);
             }
+            if p.fast_lz_groups
+                && super::fast_lz::group_fits(
+                    rect.width() as usize,
+                    rect.height() as usize,
+                    p.bpp(),
+                )
+            {
+                let (fb, fw) = super::fast_lz::execution_cost(width, rows, p.bpp() as u128)?;
+                bytes = bytes.checked_add(fb).ok_or(Error::TooLarge)?;
+                work = work.max(fw);
+            }
             return Ok((bytes, work));
         }
         if p.quick && p.zstd_groups {
-            return super::zstd_filter::execution_cost(width, rows, p.bpp() as u128);
+            let (mut bytes, mut work) =
+                super::zstd_filter::execution_cost(width, rows, p.bpp() as u128)?;
+            if p.fast_lz_groups
+                && super::fast_lz::group_fits(
+                    rect.width() as usize,
+                    rect.height() as usize,
+                    p.bpp(),
+                )
+            {
+                let (fb, fw) = super::fast_lz::execution_cost(width, rows, p.bpp() as u128)?;
+                bytes = bytes.checked_add(fb).ok_or(Error::TooLarge)?;
+                work = work.max(fw);
+            }
+            return Ok((bytes, work));
         }
         if p.quick {
             let work = width * rows * (1 + p.bpp() as u128)
@@ -277,6 +304,13 @@ impl NumericModel {
             let (z_bytes, z_work) = super::zstd_filter::execution_cost(width, rows, bpp)?;
             total_bytes = total_bytes.checked_add(z_bytes).ok_or(Error::TooLarge)?;
             total_work = total_work.max(z_work);
+        }
+        if p.fast_lz_groups
+            && super::fast_lz::group_fits(rect.width() as usize, rect.height() as usize, p.bpp())
+        {
+            let (f_bytes, f_work) = super::fast_lz::execution_cost(width, rows, bpp)?;
+            total_bytes = total_bytes.checked_add(f_bytes).ok_or(Error::TooLarge)?;
+            total_work = total_work.max(f_work);
         }
         Ok((total_bytes, total_work))
     }
@@ -467,8 +501,9 @@ impl NumericModel {
         }
         let zstd = p.zstd_groups;
         let rans = p.rans_v2.is_some();
+        let fast_lz = p.fast_lz_groups;
         let has_base = !p.quick;
-        if p.quick && !zstd && !rans {
+        if p.quick && !zstd && !rans && !fast_lz {
             *numeric_scratch = Default::default();
             let _working = session.v4_working(scratch)?;
             session.adapter_work(work - rows as u128)?;
@@ -492,15 +527,19 @@ impl NumericModel {
             inter,
             zstd_groups: zstd,
             rans_v2: rans,
+            fast_lz_groups: fast_lz,
         };
-        if (zstd || rans) && inter {
+        if (zstd || rans || fast_lz) && inter {
             return Err(Error::Unsupported("V4 alternate reference groups"));
         }
         let core = numeric_scratch.prepare(shape, scratch, session)?;
         session.adapter_work(work - rows as u128)?;
-        let coder_count = usize::from(has_base) + usize::from(rans) + usize::from(zstd);
+        let coder_count =
+            usize::from(has_base) + usize::from(rans) + usize::from(zstd) + usize::from(fast_lz);
         let (tag, body) = if coder_count == 1 {
-            let single_tag = if zstd {
+            let single_tag = if fast_lz {
+                super::GROUP_TAG_FAST_LZ
+            } else if zstd {
                 super::GROUP_TAG_ZSTD
             } else if rans {
                 super::GROUP_TAG_RANS_V2
@@ -548,6 +587,16 @@ impl NumericModel {
                 stride,
                 core.zstd_filter_scratch(),
                 p.zstd_shared.as_deref(),
+                &mut || session.adapter_work(1),
+            ),
+            super::GROUP_TAG_FAST_LZ if fast_lz => super::fast_lz::decode_group(
+                (width, rows),
+                p.info.channels,
+                p.info.sample,
+                body,
+                output,
+                stride,
+                core.fast_lz_scratch(),
                 &mut || session.adapter_work(1),
             ),
             _ => Err(Error::Corrupt("V4 lossless group tag")),

@@ -492,3 +492,147 @@ fn tier1_lossless_encode_cancels_within_20ms() {
         cfg.encode_samples_with_progress(ImageRef::packed(&px, &info), &Metadata::default(), &tree);
     assert_eq!(pre, Err(Error::Cancelled));
 }
+
+#[test]
+fn fast_lz_v4_tiers_roundtrip_profiles_limits_previews_and_cancel() {
+    use imij::FastLzPreset;
+
+    let info = ImageInfo::new(256, 192, Channels::Rgb, SampleType::U8);
+    let px = photo_rgb(256, 192);
+    let meta = Metadata {
+        exif: Some(b"Exif\0\0fastlz-test".to_vec()),
+        icc: Some(vec![1, 2, 3, 4]),
+        ..Default::default()
+    };
+    let p_info = ImageInfo::new(64, 48, Channels::Rgb, SampleType::U8);
+    let p_px = photo_rgb(64, 48);
+
+    for preset in [
+        FastLzPreset::UltraFast,
+        FastLzPreset::Light,
+        FastLzPreset::Heavy,
+        FastLzPreset::CompactFast,
+        FastLzPreset::Compact,
+    ] {
+        let cfg = ImiEncoderConfig::lossless()
+            .with_checksum(true)
+            .with_threads(4)
+            .tune_lossless(|t| t.fast_lz = Some(preset));
+        let file = cfg
+            .encode_samples_with_previews(
+                ImageRef::packed(&px, &info),
+                &meta,
+                &[ImageRef::packed(&p_px, &p_info)],
+            )
+            .unwrap();
+        let hdr = header(&file).unwrap();
+        assert!(
+            hdr.features.contains(Feature::FastLz),
+            "{preset:?} missing Feature::FastLz"
+        );
+        verify_all_routes(&file, &info, &px);
+        let pr = previews(&file).unwrap();
+        assert_eq!(pr.len(), 1);
+        assert_eq!(decode(pr[0]).unwrap().1, p_px);
+
+        assert_eq!(
+            decode_with_profile(&file, CodingProfile::NarrowStill)
+                .unwrap()
+                .1,
+            px
+        );
+        assert_eq!(
+            decode_with_profile(&file, CodingProfile::ExactNumeric)
+                .unwrap()
+                .1,
+            px
+        );
+        assert_eq!(
+            decode_with_profile(&file, CodingProfile::Complete)
+                .unwrap()
+                .1,
+            px
+        );
+        assert!(matches!(
+            decode_with_profile(&file, CodingProfile::Fixed8x8Photo),
+            Err(Error::Unsupported(_))
+        ));
+    }
+
+    // Tight DecoderMemoryLimit auto-shrinks stripe height cleanly and decodes exact.
+    let bounded = ImiEncoderConfig::lossless()
+        .with_decoder_memory_limit(DecoderMemoryLimit::new(2 << 20).with_threads(1))
+        .tune_lossless(|t| t.fast_lz = Some(FastLzPreset::CompactFast))
+        .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
+        .unwrap();
+    verify_all_routes(&bounded, &info, &px);
+
+    // Cross-ISA SIMD token permutation parity across RGB8, RGBA8, and Gray8.
+    {
+        use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
+        let mut perm_cases = vec![(px.clone(), bounded.clone())];
+        for (ch, st) in [
+            (Channels::Gray, SampleType::U8),
+            (Channels::Rgba, SampleType::U8),
+        ] {
+            let pinfo = ImageInfo::new(73, 59, ch, st);
+            let bpp = pinfo.bytes_per_pixel();
+            let ppx: Vec<u8> = (0..73 * 59 * bpp)
+                .map(|i| ((i / bpp) * 7 + (i % bpp) * 19) as u8)
+                .collect();
+            let pfile = ImiEncoderConfig::lossless()
+                .tune_lossless(|t| t.fast_lz = Some(FastLzPreset::CompactFast))
+                .encode_samples(ImageRef::packed(&ppx, &pinfo), &Metadata::default())
+                .unwrap();
+            perm_cases.push((ppx, pfile));
+        }
+        let report = for_each_token_permutation(CompileTimePolicy::Warn, |perm| {
+            for (expected, file) in &perm_cases {
+                assert_eq!(
+                    &decode(file).unwrap().1,
+                    expected,
+                    "FastLz mismatch on {perm}"
+                );
+            }
+        });
+        assert!(report.permutations_run >= 1);
+    }
+
+    // Cooperative cancellation honors <= 20 ms during FastLz Compact encode.
+    let big_info = ImageInfo::new(512, 512, Channels::Rgb, SampleType::U8);
+    let big_px = photo_rgb(512, 512);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let checks = Arc::new(AtomicUsize::new(0));
+    let stop = FlagStop {
+        cancelled: Arc::clone(&cancelled),
+        checks: Arc::clone(&checks),
+    };
+    let cancel_flag = Arc::clone(&cancelled);
+    let poll_count = Arc::clone(&checks);
+    let stopper = std::thread::spawn(move || {
+        while poll_count.load(Ordering::Relaxed) < 4 {
+            std::thread::yield_now();
+        }
+        let fired = std::time::Instant::now();
+        cancel_flag.store(true, Ordering::Release);
+        fired
+    });
+    let pulse = StopOnly::new(stop);
+    let cfg = ImiEncoderConfig::lossless()
+        .with_threads(1)
+        .tune_lossless(|t| t.fast_lz = Some(FastLzPreset::Compact));
+    let res = cfg.encode_samples_with_progress(
+        ImageRef::packed(&big_px, &big_info),
+        &Metadata::default(),
+        &pulse,
+    );
+    let done = std::time::Instant::now();
+    let fired = stopper.join().unwrap();
+    assert_eq!(res, Err(Error::Cancelled));
+    let latency = done.saturating_duration_since(fired);
+    assert!(
+        latency <= std::time::Duration::from_millis(20),
+        "FastLz cancel took {:?} (> 20 ms)",
+        latency
+    );
+}

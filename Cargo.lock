@@ -490,6 +490,7 @@ dependencies = [
  "imgref",
  "libm",
  "magetypes",
+ "misa77",
  "num-traits",
  "rayon",
  "serde_json",
@@ -583,6 +584,18 @@ checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
 dependencies = [
  "adler2",
  "simd-adler32",
+]
+
+[[package]]
+name = "misa77"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f5c454a6ad5bc6558d05409fb3752f8b9adddf98afd8501286bef129c6f961fe"
+dependencies = [
+ "archmage",
+ "bytemuck",
+ "enough",
+ "magetypes",
 ]
 
 [[package]]

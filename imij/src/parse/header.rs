@@ -211,11 +211,13 @@ pub enum Feature {
     ZstdGroups = crate::registry::FEATURE_ZSTD_GROUPS as isize,
     /// V4 shared Zstd context / formatted dictionary blob.
     ZstdDict = crate::registry::FEATURE_ZSTD_DICT as isize,
+    /// V4 bounded Planar Green-Delta fast-LZ lossless groups.
+    FastLz = crate::registry::FEATURE_FAST_LZ as isize,
 }
 
 /// Number of implemented feature ids; higher bits (including reservations)
 /// are unsupported until their syntax is implemented.
-const FEATURE_COUNT: u32 = 36;
+const FEATURE_COUNT: u32 = 37;
 /// Every assigned feature's bit.
 const FEATURES_ALL: u64 = (1 << FEATURE_COUNT) - 1;
 
@@ -258,6 +260,7 @@ impl Feature {
         Feature::RansV2,
         Feature::ZstdGroups,
         Feature::ZstdDict,
+        Feature::FastLz,
     ];
 
     /// The feature id: its bit in the header's feature mask.
@@ -304,6 +307,7 @@ impl Feature {
             Feature::RansV2 => "rans_v2",
             Feature::ZstdGroups => "zstd_groups",
             Feature::ZstdDict => "zstd_dict",
+            Feature::FastLz => "fast_lz",
         }
     }
 
@@ -346,6 +350,7 @@ impl Feature {
             Feature::RansV2 => "feature rans_v2",
             Feature::ZstdGroups => "feature zstd_groups",
             Feature::ZstdDict => "feature zstd_dict",
+            Feature::FastLz => "feature fast_lz",
         })
     }
 
@@ -1351,7 +1356,11 @@ mod tests {
             Features::from_bits(1 << 35),
             Some(Features::EMPTY.with(Feature::ZstdDict))
         );
-        assert_eq!(Features::from_bits(1 << 36), None);
+        assert_eq!(
+            Features::from_bits(1 << 36),
+            Some(Features::EMPTY.with(Feature::FastLz))
+        );
+        assert_eq!(Features::from_bits(1 << 37), None);
         assert_eq!(Features::from_bits(u64::MAX), None);
         let f = Features::EMPTY
             .with(Feature::SeedBank1)
@@ -1539,7 +1548,8 @@ mod tests {
                 .with(Feature::AdaptiveColor)
                 .with(Feature::RansV2)
                 .with(Feature::ZstdGroups)
-                .with(Feature::ZstdDict),
+                .with(Feature::ZstdDict)
+                .with(Feature::FastLz),
             Features::from_bits(FEATURES_ALL).unwrap()
         );
         assert_eq!(

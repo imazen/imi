@@ -188,7 +188,11 @@ enum ImgTierCodec {
     ZenFlate(u32),
     Lz4Flex,
     Qoi32,
-    ImiV4 { effort: f32, rans_v1_only: bool },
+    ImiV4 {
+        effort: f32,
+        rans_v1_only: bool,
+        fast_lz: Option<imij::FastLzPreset>,
+    },
 }
 
 impl ImgTierCodec {
@@ -226,7 +230,13 @@ impl ImgTierCodec {
             ImgTierCodec::ZenFlate(_) => "zenflate",
             ImgTierCodec::Lz4Flex => "lz4-flex",
             ImgTierCodec::Qoi32 => "qoi",
-            ImgTierCodec::ImiV4 { .. } => "imi-v4",
+            ImgTierCodec::ImiV4 { fast_lz, .. } => {
+                if fast_lz.is_some() {
+                    "imi-v4-fastlz"
+                } else {
+                    "imi-v4"
+                }
+            }
         }
     }
 
@@ -242,7 +252,13 @@ impl ImgTierCodec {
             )
             | ImgTierCodec::ZenZstd(6..=22)
             | ImgTierCodec::ZenFlate(6..=30) => true,
-            ImgTierCodec::ImiV4 { effort, .. } => effort >= 5.0,
+            ImgTierCodec::ImiV4 {
+                effort, fast_lz, ..
+            } => match fast_lz {
+                Some(imij::FastLzPreset::Heavy | imij::FastLzPreset::Compact) => true,
+                Some(_) => false,
+                None => effort >= 5.0,
+            },
             _ => false,
         }
     }
@@ -475,6 +491,7 @@ fn encode_image_all(
         ImgTierCodec::ImiV4 {
             effort,
             rans_v1_only,
+            fast_lz,
         } => {
             let info = ImageInfo::new(
                 w as u32,
@@ -486,8 +503,12 @@ fn encode_image_all(
                     SampleType::U8
                 },
             );
-            let mut cfg = ImiEncoderConfig::lossless().with_effort(effort);
-            if rans_v1_only {
+            let mut cfg = ImiEncoderConfig::lossless()
+                .with_effort(effort)
+                .with_threads(pool.current_num_threads());
+            if let Some(preset) = fast_lz {
+                cfg = cfg.tune_lossless(|t| t.fast_lz = Some(preset));
+            } else if rans_v1_only {
                 cfg = cfg.tune_lossless(|t| {
                     t.allow_rans_v2 = false;
                     t.allow_zstd_groups = false;
@@ -1134,12 +1155,13 @@ pub fn run_phase_d_img(corpus_root: &Path, out_json: &Path) -> Result<(), BoxErr
         ("zenflate-6", ImgTierCodec::ZenFlate(6)),
         ("lz4-flex", ImgTierCodec::Lz4Flex),
         ("qoi-32r", ImgTierCodec::Qoi32),
-        // End-to-end IMI V4 baselines
+        // End-to-end IMI V4 baselines + integrated FastLz V4 tiers
         (
             "v4-default-e1",
             ImgTierCodec::ImiV4 {
                 effort: 1.0,
                 rans_v1_only: false,
+                fast_lz: None,
             },
         ),
         (
@@ -1147,6 +1169,7 @@ pub fn run_phase_d_img(corpus_root: &Path, out_json: &Path) -> Result<(), BoxErr
             ImgTierCodec::ImiV4 {
                 effort: 5.0,
                 rans_v1_only: true,
+                fast_lz: None,
             },
         ),
         (
@@ -1154,6 +1177,47 @@ pub fn run_phase_d_img(corpus_root: &Path, out_json: &Path) -> Result<(), BoxErr
             ImgTierCodec::ImiV4 {
                 effort: 5.0,
                 rans_v1_only: false,
+                fast_lz: None,
+            },
+        ),
+        (
+            "v4-fastlz-ultrafast",
+            ImgTierCodec::ImiV4 {
+                effort: 1.0,
+                rans_v1_only: false,
+                fast_lz: Some(imij::FastLzPreset::UltraFast),
+            },
+        ),
+        (
+            "v4-fastlz-light",
+            ImgTierCodec::ImiV4 {
+                effort: 3.0,
+                rans_v1_only: false,
+                fast_lz: Some(imij::FastLzPreset::Light),
+            },
+        ),
+        (
+            "v4-fastlz-heavy",
+            ImgTierCodec::ImiV4 {
+                effort: 6.0,
+                rans_v1_only: false,
+                fast_lz: Some(imij::FastLzPreset::Heavy),
+            },
+        ),
+        (
+            "v4-fastlz-compact-fast",
+            ImgTierCodec::ImiV4 {
+                effort: 5.0,
+                rans_v1_only: false,
+                fast_lz: Some(imij::FastLzPreset::CompactFast),
+            },
+        ),
+        (
+            "v4-fastlz-compact",
+            ImgTierCodec::ImiV4 {
+                effort: 8.0,
+                rans_v1_only: false,
+                fast_lz: Some(imij::FastLzPreset::Compact),
             },
         ),
     ];
@@ -1270,6 +1334,7 @@ pub fn run_phase_d_img(corpus_root: &Path, out_json: &Path) -> Result<(), BoxErr
             ImgTierCodec::ImiV4 {
                 effort: 1.0,
                 rans_v1_only: false,
+                fast_lz: None,
             },
         ),
         (
@@ -1277,6 +1342,7 @@ pub fn run_phase_d_img(corpus_root: &Path, out_json: &Path) -> Result<(), BoxErr
             ImgTierCodec::ImiV4 {
                 effort: 5.0,
                 rans_v1_only: true,
+                fast_lz: None,
             },
         ),
         (
@@ -1284,6 +1350,47 @@ pub fn run_phase_d_img(corpus_root: &Path, out_json: &Path) -> Result<(), BoxErr
             ImgTierCodec::ImiV4 {
                 effort: 5.0,
                 rans_v1_only: false,
+                fast_lz: None,
+            },
+        ),
+        (
+            "v4-fastlz-ultrafast",
+            ImgTierCodec::ImiV4 {
+                effort: 1.0,
+                rans_v1_only: false,
+                fast_lz: Some(imij::FastLzPreset::UltraFast),
+            },
+        ),
+        (
+            "v4-fastlz-light",
+            ImgTierCodec::ImiV4 {
+                effort: 3.0,
+                rans_v1_only: false,
+                fast_lz: Some(imij::FastLzPreset::Light),
+            },
+        ),
+        (
+            "v4-fastlz-heavy",
+            ImgTierCodec::ImiV4 {
+                effort: 6.0,
+                rans_v1_only: false,
+                fast_lz: Some(imij::FastLzPreset::Heavy),
+            },
+        ),
+        (
+            "v4-fastlz-compact-fast",
+            ImgTierCodec::ImiV4 {
+                effort: 5.0,
+                rans_v1_only: false,
+                fast_lz: Some(imij::FastLzPreset::CompactFast),
+            },
+        ),
+        (
+            "v4-fastlz-compact",
+            ImgTierCodec::ImiV4 {
+                effort: 8.0,
+                rans_v1_only: false,
+                fast_lz: Some(imij::FastLzPreset::Compact),
             },
         ),
     ];

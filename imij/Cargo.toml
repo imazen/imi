@@ -9,7 +9,7 @@ publish = false
 
 [features]
 # Encoding is optional. Whole-image writers emit V4 directly.
-encode = ["near-lossless"]
+encode = ["near-lossless", "misa77/compress"]
 blake3 = ["dep:blake3"]
 sha2 = ["dep:sha2"]
 # Historical v2 native-component experiment. Never accepted by v3 or upgrades.
@@ -23,13 +23,13 @@ lab = ["encode", "v3"]
 extended = []
 # Bounded numeric residuals. Exact-only readers can omit the reconstruction kernels.
 near-lossless = []
-std = ["archmage/std", "magetypes/std", "zenhash/std", "zenpixels/std", "zenzstd/std"]
+std = ["archmage/std", "magetypes/std", "misa77/std", "zenhash/std", "zenpixels/std", "zenzstd/std"]
 # Encoder and lossy-decode work on the current Rayon pool (global or
 # caller-installed). The lossless decode driver still uses scoped native threads.
 rayon = ["std", "dep:rayon"]
 # AVX-512 (v4x) variants of the magetypes kernels and of zenhash's XXH3 accumulator;
 # dispatch is still by runtime detection.
-avx512 = ["zenhash/avx512"]
+avx512 = ["misa77/avx512", "zenhash/avx512"]
 
 [dependencies]
 blake3 = { version = "1.8.7", default-features = false, optional = true, features = ["pure"] }
@@ -45,6 +45,7 @@ archmage = { version = "0.9.33", default-features = false, features = ["avx512"]
 zencodec = { version = "0.2.0", git = "https://github.com/imazen/zencodec", rev = "119f31336e3d9a32aa7d78290cfc17035b78f050", default-features = false }
 zenpixels = { version = "0.3.1", git = "https://github.com/imazen/zenpixels", rev = "3286169c7ef5b1e66ac841c3d8204eb54e390f8c", default-features = false }
 magetypes = { version = "0.9.33", default-features = false, features = ["avx512"] }
+misa77 = { version = "0.1.2", default-features = false, features = ["alloc", "simd"] }
 rayon = { version = "1.12.0", optional = true }
 zenzstd = { git = "https://github.com/imazen/zenzstd", rev = "6cfad090fc4d83f9f118cb431590b7a352c5738f", default-features = false, features = ["simd"] }
 # XXH3 for the optional `cSUM` file checksum. Git pin until zenhash 0.1.0 is on

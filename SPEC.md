@@ -105,6 +105,7 @@ simpler decoders.
 | 33 | `rans_v2` | a V4 lossless payload uses L1-tight 16-lane rANS V2 groups | V4 lossless head presence bit 7, rANS V2 model header and group coder tag 1 |
 | 34 | `zstd_groups` | a V4 lossless payload uses bounded single-segment Zstd filter groups | V4 lossless head presence bit 5 and group coder tag 2 |
 | 35 | `zstd_dict` | a V4 lossless payload carries a shared Zstd context blob | V4 lossless head presence bit 6 and its flagged dictionary blob |
+| 36 | `fast_lz` | a V4 lossless payload uses bounded Planar Green-Delta fast-LZ groups | V4 lossless head presence bit 8 and group coder tag 3 |
 
 * **Gated syntax requires its feature.** In a file whose feature set lacks
   a feature, its gated syntax is `Corrupt`; a decoder without the feature
