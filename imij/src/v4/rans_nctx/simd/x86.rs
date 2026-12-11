@@ -12,8 +12,9 @@ fn refill8(_t: X64V3Token, state: __m256i, coded: &mut Coded<'_>) -> Result<__m2
     if mask == 0 {
         return Ok(state);
     }
-    let words = coded.pop_block::<16>(mask.count_ones() as usize)?;
-    let packed = _mm_shuffle_epi8(_mm_loadu_si128(&words), _mm_loadu_si128(&EXPAND8[mask]));
+    let mut tail = core::mem::MaybeUninit::uninit();
+    let words = coded.pop_block::<16>(mask.count_ones() as usize, &mut tail)?;
+    let packed = _mm_shuffle_epi8(_mm_loadu_si128(words), _mm_loadu_si128(&EXPAND8[mask]));
     Ok(_mm256_blendv_epi8(
         state,
         _mm256_or_si256(
@@ -142,8 +143,9 @@ fn refill16(_t: X64V4Token, state: __m512i, coded: &mut Coded<'_>) -> Result<__m
     if mask == 0 {
         return Ok(state);
     }
-    let words = coded.pop_block::<32>(mask.count_ones() as usize)?;
-    let w = _mm512_maskz_expand_epi32(mask, _mm512_cvtepu16_epi32(_mm256_loadu_si256(&words)));
+    let mut tail = core::mem::MaybeUninit::uninit();
+    let words = coded.pop_block::<32>(mask.count_ones() as usize, &mut tail)?;
+    let w = _mm512_maskz_expand_epi32(mask, _mm512_cvtepu16_epi32(_mm256_loadu_si256(words)));
     Ok(_mm512_mask_mov_epi32(
         state,
         mask,

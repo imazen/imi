@@ -23,8 +23,9 @@ fn refill16(
     let counts = (pairs & 0x3333_3333) + ((pairs >> 2) & 0x3333_3333);
     let running_bytes = (counts * 2).wrapping_mul(0x0101_0101).to_le_bytes();
     let masks = masks.to_le_bytes();
-    let block = coded.pop_block::<32>(usize::from(running_bytes[3]) / 2)?;
-    let [lo, hi] = bytemuck::cast_ref::<_, [[u8; 16]; 2]>(&block);
+    let mut tail = core::mem::MaybeUninit::uninit();
+    let block = coded.pop_block::<32>(usize::from(running_bytes[3]) / 2, &mut tail)?;
+    let [lo, hi] = bytemuck::cast_ref::<_, [[u8; 16]; 2]>(block);
     let bytes = uint8x16x2_t(vld1q_u8(lo), vld1q_u8(hi));
     Ok(core::array::from_fn(|q| {
         let shuffle = vaddq_u8(

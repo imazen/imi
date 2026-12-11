@@ -1558,7 +1558,8 @@ mod tests {
                 .with(Feature::RansV2)
                 .with(Feature::ZstdGroups)
                 .with(Feature::ZstdDict)
-                .with(Feature::FastLz),
+                .with(Feature::FastLz)
+                .with(Feature::RansNctx),
             Features::from_bits(FEATURES_ALL).unwrap()
         );
         assert_eq!(

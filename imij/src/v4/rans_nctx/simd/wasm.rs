@@ -8,8 +8,9 @@ fn refill4(_t: Wasm128Token, state: v128, coded: &mut Coded<'_>) -> Result<v128,
     if mask == 0 {
         return Ok(state);
     }
-    let words = coded.pop_block::<8>(mask.count_ones() as usize)?;
-    let words = u64x2(u64::from_le_bytes(words), 0);
+    let mut tail = core::mem::MaybeUninit::uninit();
+    let words = coded.pop_block::<8>(mask.count_ones() as usize, &mut tail)?;
+    let words = u64x2(u64::from_le_bytes(*words), 0);
     let shuffle = u128::from_le_bytes(EXPAND4[mask]);
     let shuffle = bytemuck::cast::<u128, [u64; 2]>(shuffle);
     let w = u8x16_swizzle(words, u64x2(shuffle[0], shuffle[1]));

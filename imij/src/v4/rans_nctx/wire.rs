@@ -9,7 +9,7 @@ pub(super) struct Coded<'a> {
     words: &'a [u8],
 }
 
-impl Coded<'_> {
+impl<'w> Coded<'w> {
     #[inline]
     pub fn pop(&mut self) -> Result<u32, Error> {
         let (word, tail) = self.words.split_first_chunk::<2>().ok_or(BAD)?;
@@ -22,15 +22,21 @@ impl Coded<'_> {
         target_arch = "aarch64",
         all(target_arch = "wasm32", target_feature = "simd128"),
     ))]
-    #[inline]
-    pub fn pop_block<const N: usize>(&mut self, count: usize) -> Result<[u8; N], Error> {
+    #[inline(always)]
+    pub fn pop_block<'tail, const N: usize>(
+        &mut self,
+        count: usize,
+        tail: &'tail mut core::mem::MaybeUninit<[u8; N]>,
+    ) -> Result<&'tail [u8; N], Error>
+    where
+        'w: 'tail,
+    {
         let bytes = count * 2;
-        if self.words.len() >= N {
-            let block = *self.words.first_chunk::<N>().unwrap();
+        if let Some(block) = self.words.first_chunk::<N>() {
             self.words = &self.words[bytes..];
             return Ok(block);
         }
-        self.pop_tail(bytes)
+        self.pop_tail(bytes, tail)
     }
 
     #[cfg(any(
@@ -39,12 +45,17 @@ impl Coded<'_> {
         all(target_arch = "wasm32", target_feature = "simd128"),
     ))]
     #[cold]
-    fn pop_tail<const N: usize>(&mut self, bytes: usize) -> Result<[u8; N], Error> {
+    #[inline(never)]
+    fn pop_tail<'tail, const N: usize>(
+        &mut self,
+        bytes: usize,
+        tail: &'tail mut core::mem::MaybeUninit<[u8; N]>,
+    ) -> Result<&'tail [u8; N], Error> {
         let (prefix, rest) = self.words.split_at_checked(bytes).ok_or(BAD)?;
         let mut block = [0; N];
         block[..bytes].copy_from_slice(prefix);
         self.words = rest;
-        Ok(block)
+        Ok(tail.write(block))
     }
 
     pub fn finish(&self) -> Result<(), Error> {
