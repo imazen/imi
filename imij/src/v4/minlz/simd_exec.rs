@@ -101,6 +101,7 @@ impl Tier {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(not(target_arch = "x86_64"), allow(unused_variables))]
     pub(super) fn exec_flat(
         self,
         dst: &mut [u8],

@@ -31,6 +31,7 @@ mod layout;
 pub(crate) mod minlz;
 mod numeric;
 mod numeric_stream;
+pub(crate) mod planar_pred;
 #[cfg(feature = "encode")]
 pub use fast_lz::FastLzPreset;
 pub(crate) mod rans_nctx;

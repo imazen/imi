@@ -24,6 +24,15 @@ pub(crate) const MAX_FAST_LZ_GROUP_RAW_BYTES: usize = (2 << 20) - 4096;
 /// Conservative upper bound on `misa77::Decompressor` working memory for Entropy
 /// streams (Light and Heavy use 0 B).
 const MISA77_MAX_DECOMPRESS_SCRATCH: u128 = 1_150_000;
+/// Conservative fixed `minlz::Decoder` SIMD-block working memory (token,
+/// literal-length, offset and escape streams, PivCo banks, ops and tables);
+/// the literal buffer adds at most the group raw size on top.
+const MINLZ_FIXED_DECOMPRESS_SCRATCH: u128 = 800_000;
+
+/// Group codec byte: misa77 stream.
+const CODEC_MISA77: u8 = 0;
+/// Group codec byte: one MinLZ v1.1 block.
+const CODEC_MINLZ: u8 = 1;
 
 const FILTER_RAW: u8 = 0;
 const FILTER_PGD_RGB8: u8 = 1;
@@ -32,6 +41,13 @@ const FILTER_VDELTA_GRAY8: u8 = 3;
 const FILTER_PGD_RGB16: u8 = 4;
 const FILTER_PGD_RGBA16: u8 = 5;
 const FILTER_SPLIT16_GRAY: u8 = 6;
+// Planar per-row predictor filters (`planar_pred`): packed predictor ids, then planes.
+const FILTER_PLANAR_RGB8: u8 = 7;
+const FILTER_PLANAR_RGBA8: u8 = 8;
+const FILTER_PLANAR_GRAY8: u8 = 9;
+const FILTER_PLANAR_RGB16: u8 = 10;
+const FILTER_PLANAR_RGBA16: u8 = 11;
+const FILTER_PLANAR_GRAY16: u8 = 12;
 
 const BAD_FAST_LZ: Error = Error::Corrupt("V4 fast-LZ group");
 
@@ -68,6 +84,12 @@ impl FastLzPreset {
             Self::Compact => misa77::CompressionMode::EntropyOptimal,
         }
     }
+
+    /// Whether groups use the planar per-row predictor filters (smaller for
+    /// every codec measured) rather than Planar Green-Delta.
+    const fn planar_filters(self) -> bool {
+        true
+    }
 }
 
 #[cfg(feature = "encode")]
@@ -83,6 +105,7 @@ impl misa77::Stop for PulseStop<'_> {
 /// Reusable per-worker scratch for `Feature::FastLz` group decoding.
 pub(crate) struct FastLzScratch {
     decompressor: misa77::Decompressor,
+    minlz: super::minlz::Decoder,
     raw: Vec<u8>,
     prev8: Vec<u8>,
     prev16: Vec<u16>,
@@ -93,6 +116,7 @@ impl Default for FastLzScratch {
         Self {
             decompressor: misa77::Decompressor::new()
                 .with_max_output_size(Some(MAX_FAST_LZ_GROUP_RAW_BYTES)),
+            minlz: super::minlz::Decoder::new(),
             raw: Vec::new(),
             prev8: Vec::new(),
             prev16: Vec::new(),
@@ -111,7 +135,8 @@ pub(crate) fn max_group_rows(width: usize, bpp: usize) -> usize {
         return 0;
     }
     width.checked_mul(bpp).map_or(0, |row_bytes| {
-        (MAX_FAST_LZ_GROUP_RAW_BYTES / row_bytes)
+        // `+ 1`: planar-predictor filters add at most one predictor byte per row.
+        (MAX_FAST_LZ_GROUP_RAW_BYTES / (row_bytes + 1))
             .min(FILTER_LIMIT / width)
             .max(1)
     })
@@ -124,6 +149,7 @@ pub(crate) fn group_fits(width: usize, rows: usize, bpp: usize) -> bool {
         && width
             .checked_mul(bpp)
             .and_then(|n| n.checked_mul(rows))
+            .and_then(|n| n.checked_add(rows))
             .is_some_and(|n| n <= MAX_FAST_LZ_GROUP_RAW_BYTES)
 }
 
@@ -136,8 +162,10 @@ pub(crate) fn execution_cost(width: u128, rows: u128, bpp: u128) -> Result<(u128
     if !fits {
         return Err(Error::TooLarge);
     }
-    let raw = width * rows * bpp;
-    let bytes = raw + width * bpp * 2 + MISA77_MAX_DECOMPRESS_SCRATCH;
+    let raw = width * rows * bpp + rows;
+    // The codec byte is read after admission, so admit the larger codec scratch.
+    let codec_scratch = MISA77_MAX_DECOMPRESS_SCRATCH.max(MINLZ_FIXED_DECOMPRESS_SCRATCH + raw);
+    let bytes = raw + width * bpp * 2 + codec_scratch;
     let work = 6 * raw + rows + 64;
     Ok((bytes, work))
 }
@@ -164,6 +192,28 @@ fn check_extent(
 // =============================================================================
 // Reversible Planar Green-Delta Forward Filters (Encode)
 // =============================================================================
+
+#[cfg(feature = "encode")]
+fn encode_group_planar(
+    pixels: &[u8],
+    stride: usize,
+    width: usize,
+    rows: usize,
+    channels: Channels,
+    sample: SampleType,
+    out: &mut Vec<u8>,
+) -> u8 {
+    let sb = sample.bytes();
+    super::planar_pred::encode_group(pixels, stride, width, rows, channels.count(), sb, out);
+    match (channels, sb) {
+        (Channels::Rgb, 1) => FILTER_PLANAR_RGB8,
+        (Channels::Rgba, 1) => FILTER_PLANAR_RGBA8,
+        (Channels::Gray, 1) => FILTER_PLANAR_GRAY8,
+        (Channels::Rgb, _) => FILTER_PLANAR_RGB16,
+        (Channels::Rgba, _) => FILTER_PLANAR_RGBA16,
+        _ => FILTER_PLANAR_GRAY16,
+    }
+}
 
 #[cfg(feature = "encode")]
 fn encode_group_filtered(
@@ -360,21 +410,21 @@ fn encode_group_filtered(
 ))]
 /// 16-pixel planar (R, G, B) -> 48-byte packed RGB8 shuffle masks (`0x80` = zero byte).
 /// Works identically for AVX2 `pshufb` and NEON `vqtbl1q_u8` (`>= 16` outputs 0).
-const SHUF_R0: [u8; 16] = [
+pub(crate) const SHUF_R0: [u8; 16] = [
     0, 0x80, 0x80, 1, 0x80, 0x80, 2, 0x80, 0x80, 3, 0x80, 0x80, 4, 0x80, 0x80, 5,
 ];
 #[cfg(any(
     target_arch = "x86_64",
     all(target_arch = "aarch64", target_endian = "little")
 ))]
-const SHUF_G0: [u8; 16] = [
+pub(crate) const SHUF_G0: [u8; 16] = [
     0x80, 0, 0x80, 0x80, 1, 0x80, 0x80, 2, 0x80, 0x80, 3, 0x80, 0x80, 4, 0x80, 0x80,
 ];
 #[cfg(any(
     target_arch = "x86_64",
     all(target_arch = "aarch64", target_endian = "little")
 ))]
-const SHUF_B0: [u8; 16] = [
+pub(crate) const SHUF_B0: [u8; 16] = [
     0x80, 0x80, 0, 0x80, 0x80, 1, 0x80, 0x80, 2, 0x80, 0x80, 3, 0x80, 0x80, 4, 0x80,
 ];
 
@@ -382,21 +432,21 @@ const SHUF_B0: [u8; 16] = [
     target_arch = "x86_64",
     all(target_arch = "aarch64", target_endian = "little")
 ))]
-const SHUF_R1: [u8; 16] = [
+pub(crate) const SHUF_R1: [u8; 16] = [
     0x80, 0x80, 6, 0x80, 0x80, 7, 0x80, 0x80, 8, 0x80, 0x80, 9, 0x80, 0x80, 10, 0x80,
 ];
 #[cfg(any(
     target_arch = "x86_64",
     all(target_arch = "aarch64", target_endian = "little")
 ))]
-const SHUF_G1: [u8; 16] = [
+pub(crate) const SHUF_G1: [u8; 16] = [
     5, 0x80, 0x80, 6, 0x80, 0x80, 7, 0x80, 0x80, 8, 0x80, 0x80, 9, 0x80, 0x80, 10,
 ];
 #[cfg(any(
     target_arch = "x86_64",
     all(target_arch = "aarch64", target_endian = "little")
 ))]
-const SHUF_B1: [u8; 16] = [
+pub(crate) const SHUF_B1: [u8; 16] = [
     0x80, 5, 0x80, 0x80, 6, 0x80, 0x80, 7, 0x80, 0x80, 8, 0x80, 0x80, 9, 0x80, 0x80,
 ];
 
@@ -404,21 +454,21 @@ const SHUF_B1: [u8; 16] = [
     target_arch = "x86_64",
     all(target_arch = "aarch64", target_endian = "little")
 ))]
-const SHUF_R2: [u8; 16] = [
+pub(crate) const SHUF_R2: [u8; 16] = [
     0x80, 11, 0x80, 0x80, 12, 0x80, 0x80, 13, 0x80, 0x80, 14, 0x80, 0x80, 15, 0x80, 0x80,
 ];
 #[cfg(any(
     target_arch = "x86_64",
     all(target_arch = "aarch64", target_endian = "little")
 ))]
-const SHUF_G2: [u8; 16] = [
+pub(crate) const SHUF_G2: [u8; 16] = [
     0x80, 0x80, 11, 0x80, 0x80, 12, 0x80, 0x80, 13, 0x80, 0x80, 14, 0x80, 0x80, 15, 0x80,
 ];
 #[cfg(any(
     target_arch = "x86_64",
     all(target_arch = "aarch64", target_endian = "little")
 ))]
-const SHUF_B2: [u8; 16] = [
+pub(crate) const SHUF_B2: [u8; 16] = [
     10, 0x80, 0x80, 11, 0x80, 0x80, 12, 0x80, 0x80, 13, 0x80, 0x80, 14, 0x80, 0x80, 15,
 ];
 
@@ -1106,29 +1156,42 @@ pub(crate) fn decode_group(
     }
     check_extent(width, rows, bpp, stride, output.len())?;
 
-    let Some((&filter, payload)) = bytes.split_first() else {
+    let Some((&filter, rest)) = bytes.split_first() else {
         return Err(BAD_FAST_LZ);
     };
-    let expected = width
+    let Some((&codec, payload)) = rest.split_first() else {
+        return Err(BAD_FAST_LZ);
+    };
+    if codec != CODEC_MISA77 && codec != CODEC_MINLZ {
+        return Err(BAD_FAST_LZ);
+    }
+    let pixel_bytes = width
         .checked_mul(rows)
         .and_then(|n| n.checked_mul(bpp))
         .ok_or(Error::TooLarge)?;
+    let planar = (FILTER_PLANAR_RGB8..=FILTER_PLANAR_GRAY16).contains(&filter);
+    let expected = if planar {
+        pixel_bytes + super::planar_pred::pred_bytes(channels.count(), rows)
+    } else {
+        pixel_bytes
+    };
 
     // Reject filter kinds that do not match the image's channel/sample geometry.
+    let is16 = matches!(sample, SampleType::U16 | SampleType::F16);
     let valid_filter = match filter {
         FILTER_RAW => true,
-        FILTER_PGD_RGB8 => (channels, sample) == (Channels::Rgb, SampleType::U8),
-        FILTER_PGD_RGBA8 => (channels, sample) == (Channels::Rgba, SampleType::U8),
-        FILTER_VDELTA_GRAY8 => (channels, sample) == (Channels::Gray, SampleType::U8),
-        FILTER_PGD_RGB16 => {
-            channels == Channels::Rgb && matches!(sample, SampleType::U16 | SampleType::F16)
+        FILTER_PGD_RGB8 | FILTER_PLANAR_RGB8 => {
+            (channels, sample) == (Channels::Rgb, SampleType::U8)
         }
-        FILTER_PGD_RGBA16 => {
-            channels == Channels::Rgba && matches!(sample, SampleType::U16 | SampleType::F16)
+        FILTER_PGD_RGBA8 | FILTER_PLANAR_RGBA8 => {
+            (channels, sample) == (Channels::Rgba, SampleType::U8)
         }
-        FILTER_SPLIT16_GRAY => {
-            channels == Channels::Gray && matches!(sample, SampleType::U16 | SampleType::F16)
+        FILTER_VDELTA_GRAY8 | FILTER_PLANAR_GRAY8 => {
+            (channels, sample) == (Channels::Gray, SampleType::U8)
         }
+        FILTER_PGD_RGB16 | FILTER_PLANAR_RGB16 => channels == Channels::Rgb && is16,
+        FILTER_PGD_RGBA16 | FILTER_PLANAR_RGBA16 => channels == Channels::Rgba && is16,
+        FILTER_SPLIT16_GRAY | FILTER_PLANAR_GRAY16 => channels == Channels::Gray && is16,
         _ => false,
     };
     if !valid_filter {
@@ -1144,12 +1207,39 @@ pub(crate) fn decode_group(
     }
     let raw = &mut scratch.raw[..expected];
 
-    let outcome = scratch
-        .decompressor
-        .decompress(payload, raw, misa77::Unstoppable)
-        .map_err(|_| BAD_FAST_LZ)?;
-    if outcome.output_written != expected || outcome.input_consumed != payload.len() {
-        return Err(BAD_FAST_LZ);
+    if codec == CODEC_MISA77 {
+        let outcome = scratch
+            .decompressor
+            .decompress(payload, raw, misa77::Unstoppable)
+            .map_err(|_| BAD_FAST_LZ)?;
+        if outcome.output_written != expected || outcome.input_consumed != payload.len() {
+            return Err(BAD_FAST_LZ);
+        }
+    } else {
+        // Exactly one MinLZ v1.1 block whose decoded size is the group's raw size.
+        let written = scratch
+            .minlz
+            .decode_into(raw, payload)
+            .map_err(|_| BAD_FAST_LZ)?;
+        if written != expected {
+            return Err(BAD_FAST_LZ);
+        }
+    }
+
+    if planar {
+        return super::planar_pred::decode_group(
+            raw,
+            width,
+            rows,
+            channels.count(),
+            sample.bytes(),
+            output,
+            stride,
+            &mut scratch.prev8,
+            &mut scratch.prev16,
+            check_row,
+            BAD_FAST_LZ,
+        );
     }
 
     match filter {
@@ -1324,36 +1414,50 @@ pub(crate) fn encode_direct(
     let jobs: Vec<_> = rects.chunks(chunk).collect();
 
     let encoded_chunks = crate::par::par_map(jobs, threads, |_, slice| {
+        let planar_filters = preset.planar_filters();
         let mut comp = misa77::Compressor::new().with_mode(mode);
         let mut filtered = Vec::new();
         let mut out_units = Vec::with_capacity(slice.len());
         let stop = PulseStop(pulse);
         for &(x, y, w, h) in slice {
             pulse.check().map_err(|_| Error::Cancelled)?;
-            let filter = encode_group_filtered(
-                &image.pixels[y * image.stride + x * bpp..],
-                image.stride,
-                w,
-                h,
-                info.channels,
-                info.sample,
-                &mut filtered,
-            );
+            let filter = if planar_filters {
+                encode_group_planar(
+                    &image.pixels[y * image.stride + x * bpp..],
+                    image.stride,
+                    w,
+                    h,
+                    info.channels,
+                    info.sample,
+                    &mut filtered,
+                )
+            } else {
+                encode_group_filtered(
+                    &image.pixels[y * image.stride + x * bpp..],
+                    image.stride,
+                    w,
+                    h,
+                    info.channels,
+                    info.sample,
+                    &mut filtered,
+                )
+            };
             let bound = comp.bound(filtered.len());
             let mut pkt = Vec::new();
-            pkt.try_reserve_exact(1 + bound)
+            pkt.try_reserve_exact(2 + bound)
                 .map_err(|_| Error::TooLarge)?;
-            pkt.resize(1 + bound, 0);
+            pkt.resize(2 + bound, 0);
             pkt[0] = filter;
+            pkt[1] = CODEC_MISA77;
             let n = comp
-                .compress(&filtered, &mut pkt[1..], &stop)
+                .compress(&filtered, &mut pkt[2..], &stop)
                 .map_err(|e| match e {
                     misa77::CompressionError::Stopped(_) => Error::Cancelled,
                     misa77::CompressionError::AllocationFailed
                     | misa77::CompressionError::InputTooLarge => Error::TooLarge,
                     _ => Error::InvalidInput("V4 fast-LZ compression failed"),
                 })?;
-            pkt.truncate(1 + n);
+            pkt.truncate(2 + n);
             out_units.push(pkt);
         }
         Ok::<Vec<Vec<u8>>, Error>(out_units)
@@ -1395,6 +1499,74 @@ mod tests {
             }
         }
         out
+    }
+
+    fn decode_raw_group(
+        w: usize,
+        h: usize,
+        channels: Channels,
+        sample: SampleType,
+        bytes: &[u8],
+    ) -> Result<Vec<u8>, Error> {
+        let bpp = channels.count() * sample.bytes();
+        let mut out = vec![0u8; w * h * bpp];
+        let mut scratch = FastLzScratch::default();
+        decode_group(
+            (w, h),
+            channels,
+            sample,
+            bytes,
+            &mut out,
+            w * bpp,
+            &mut scratch,
+            &mut || Ok(()),
+        )?;
+        Ok(out)
+    }
+
+    #[test]
+    fn fast_lz_minlz_literal_block_and_codec_byte_refusal() {
+        let (w, h) = (5usize, 3usize);
+        let px: Vec<u8> = (0..w * h * 3).map(|i| (i * 37 + 11) as u8).collect();
+        // filter RAW, codec MinLZ, MinLZ literal block: magic 0, uvarint 0, raw bytes.
+        let mut group = vec![FILTER_RAW, CODEC_MINLZ, 0, 0];
+        group.extend_from_slice(&px);
+        let got = decode_raw_group(w, h, Channels::Rgb, SampleType::U8, &group).unwrap();
+        assert_eq!(got, px);
+
+        // Short and long literal payloads are refused.
+        let short = &group[..group.len() - 1];
+        assert!(decode_raw_group(w, h, Channels::Rgb, SampleType::U8, short).is_err());
+        let mut long = group.clone();
+        long.push(0);
+        assert!(decode_raw_group(w, h, Channels::Rgb, SampleType::U8, &long).is_err());
+
+        // Unknown codec bytes and missing codec byte are refused.
+        for codec in [2u8, 3, 0x7f, 0xff] {
+            let mut bad = group.clone();
+            bad[1] = codec;
+            assert!(decode_raw_group(w, h, Channels::Rgb, SampleType::U8, &bad).is_err());
+        }
+        assert!(decode_raw_group(w, h, Channels::Rgb, SampleType::U8, &[FILTER_RAW]).is_err());
+        assert!(decode_raw_group(w, h, Channels::Rgb, SampleType::U8, &[]).is_err());
+
+        // A misa77 payload behind the MinLZ codec byte is refused, and vice versa.
+        let mut comp = misa77::Compressor::new().with_mode(misa77::CompressionMode::LightFast);
+        let mut m77 = vec![0u8; comp.bound(px.len())];
+        let n = comp.compress(&px, &mut m77, misa77::Unstoppable).unwrap();
+        m77.truncate(n);
+        let mut ok = vec![FILTER_RAW, CODEC_MISA77];
+        ok.extend_from_slice(&m77);
+        assert_eq!(
+            decode_raw_group(w, h, Channels::Rgb, SampleType::U8, &ok).unwrap(),
+            px
+        );
+        let mut swapped = ok.clone();
+        swapped[1] = CODEC_MINLZ;
+        assert!(decode_raw_group(w, h, Channels::Rgb, SampleType::U8, &swapped).is_err());
+        let mut swapped = group.clone();
+        swapped[1] = CODEC_MISA77;
+        assert!(decode_raw_group(w, h, Channels::Rgb, SampleType::U8, &swapped).is_err());
     }
 
     #[test]
