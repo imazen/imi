@@ -77,6 +77,7 @@ feature_ids! {
     FEATURE_ZSTD_GROUPS = 34, "zstd_groups";
     FEATURE_ZSTD_DICT = 35, "zstd_dict";
     FEATURE_FAST_LZ = 36, "fast_lz";
+    FEATURE_RANS_NCTX = 37, "rans_nctx";
 }
 
 record_ids! {

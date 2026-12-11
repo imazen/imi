@@ -850,6 +850,10 @@ pub struct LosslessTuning {
     /// When set on exact lossless U8/U16/F16 Gray/RGB/RGBA images, emits a compact
     /// 0-byte-tag fast-LZ V4 stream directly without baseline rANS analysis.
     pub fast_lz: Option<crate::v4::FastLzPreset>,
+    /// Use V4 north-context rANS for exact Gray, RGB and RGBA U8/U16/F16 images.
+    pub rans_nctx: bool,
+    /// Try per-lane adaptive color lifting on North-context RGB8 and RGBA8 groups.
+    pub rans_nctx_adaptive_color: bool,
     #[cfg(feature = "lab")]
     #[doc(hidden)]
     pub guide: Option<alloc::sync::Arc<Vec<Vec<u16>>>>,
@@ -884,6 +888,8 @@ impl Default for LosslessTuning {
             allow_rans_v2: d.allow_rans_v2,
             allow_zstd_groups: d.allow_zstd_groups,
             fast_lz: d.fast_lz,
+            rans_nctx: d.rans_nctx,
+            rans_nctx_adaptive_color: d.rans_nctx_adaptive_color,
             #[cfg(feature = "lab")]
             guide: d.guide,
             #[cfg(feature = "lab")]
@@ -940,6 +946,18 @@ impl LosslessTuning {
         self
     }
 
+    /// Select V4 north-context rANS for supported exact samples.
+    pub fn with_rans_nctx(mut self, enabled: bool) -> Self {
+        self.rans_nctx = enabled;
+        self
+    }
+
+    /// Compare adaptive color lifting with SubGreen for each North-context RGB8 or RGBA8 group.
+    pub fn with_rans_nctx_adaptive_color(mut self, enabled: bool) -> Self {
+        self.rans_nctx_adaptive_color = enabled;
+        self
+    }
+
     pub(crate) fn lowered(&self) -> crate::v1::EncodeConfig {
         let t = self.clone();
         crate::v1::EncodeConfig {
@@ -960,6 +978,8 @@ impl LosslessTuning {
             allow_rans_v2: t.allow_rans_v2,
             allow_zstd_groups: t.allow_zstd_groups,
             fast_lz: t.fast_lz,
+            rans_nctx: t.rans_nctx,
+            rans_nctx_adaptive_color: t.rans_nctx_adaptive_color,
             #[cfg(feature = "lab")]
             guide: t.guide,
             #[cfg(feature = "lab")]

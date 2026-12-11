@@ -213,11 +213,13 @@ pub enum Feature {
     ZstdDict = crate::registry::FEATURE_ZSTD_DICT as isize,
     /// V4 bounded Planar Green-Delta fast-LZ lossless groups.
     FastLz = crate::registry::FEATURE_FAST_LZ as isize,
+    /// V4 16-lane rANS lossless groups with north-row activity contexts.
+    RansNctx = crate::registry::FEATURE_RANS_NCTX as isize,
 }
 
 /// Number of implemented feature ids; higher bits (including reservations)
 /// are unsupported until their syntax is implemented.
-const FEATURE_COUNT: u32 = 37;
+const FEATURE_COUNT: u32 = 38;
 /// Every assigned feature's bit.
 const FEATURES_ALL: u64 = (1 << FEATURE_COUNT) - 1;
 
@@ -261,6 +263,7 @@ impl Feature {
         Feature::ZstdGroups,
         Feature::ZstdDict,
         Feature::FastLz,
+        Feature::RansNctx,
     ];
 
     /// The feature id: its bit in the header's feature mask.
@@ -308,6 +311,7 @@ impl Feature {
             Feature::ZstdGroups => "zstd_groups",
             Feature::ZstdDict => "zstd_dict",
             Feature::FastLz => "fast_lz",
+            Feature::RansNctx => "rans_nctx",
         }
     }
 
@@ -351,6 +355,7 @@ impl Feature {
             Feature::ZstdGroups => "feature zstd_groups",
             Feature::ZstdDict => "feature zstd_dict",
             Feature::FastLz => "feature fast_lz",
+            Feature::RansNctx => "feature rans_nctx",
         })
     }
 
@@ -1360,7 +1365,11 @@ mod tests {
             Features::from_bits(1 << 36),
             Some(Features::EMPTY.with(Feature::FastLz))
         );
-        assert_eq!(Features::from_bits(1 << 37), None);
+        assert_eq!(
+            Features::from_bits(1 << 37),
+            Some(Features::EMPTY.with(Feature::RansNctx))
+        );
+        assert_eq!(Features::from_bits(1 << 38), None);
         assert_eq!(Features::from_bits(u64::MAX), None);
         let f = Features::EMPTY
             .with(Feature::SeedBank1)
