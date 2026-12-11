@@ -295,11 +295,7 @@ fn strided_input_region_and_row_routes() {
 
 #[test]
 fn numeric_file_decodes_fast_lz_and_north_context_groups_together() {
-    use crate::checksum::Verify;
-    use crate::decode_resources::{DecodePolicy, DecodeSession};
-    use crate::v4::{
-        GROUP_TAG_FAST_LZ, GROUP_TAG_RANS_NCTX, NumericEvent, NumericGroupDecoder, TileLimits,
-    };
+    use crate::v4::{GROUP_TAG_FAST_LZ, GROUP_TAG_RANS_NCTX};
     use how_far::NoPulse;
 
     let (width, rows) = (53, 7);
@@ -322,29 +318,7 @@ fn numeric_file_decodes_fast_lz_and_north_context_groups_together() {
             &Metadata::default(),
         )
         .unwrap();
-    let session = DecodeSession::new(DecodePolicy::default());
-    let parsed = crate::container::parse_v4_checked(
-        &fast_file,
-        &|h, f, d| crate::v4::file::open_data_len(h, f, d, &session),
-        &crate::parse::limits::Unrestricted,
-        Verify::Off,
-        u64::MAX,
-    )
-    .unwrap();
-    let limits = TileLimits {
-        max_object_bytes: u64::MAX,
-        max_tile_bytes: u64::MAX,
-    };
-    let (mut decoder, mut at) =
-        NumericGroupDecoder::new(small, parsed.declared, parsed.data, limits, &session).unwrap();
-    let fast_body = loop {
-        let event = decoder.read(&parsed.data[at..]).unwrap();
-        at += event.entry().entry.record_len as usize;
-        if let NumericEvent::Group(group) = event {
-            let (_, _, span) = group.store(parsed.data).unwrap();
-            break &parsed.data[span];
-        }
-    };
+    let [fast_body] = group_bodies(&fast_file).try_into().unwrap();
 
     let mut north = vec![GROUP_TAG_RANS_NCTX];
     north.extend(
@@ -395,4 +369,110 @@ fn numeric_file_decodes_fast_lz_and_north_context_groups_together() {
     north[0] = 5;
     let bad_tag = write(north, fast);
     assert!(matches!(crate::decode(&bad_tag), Err(Error::Corrupt(_))));
+}
+
+fn group_bodies(file: &[u8]) -> Vec<&[u8]> {
+    use crate::checksum::Verify;
+    use crate::decode_resources::{DecodePolicy, DecodeSession};
+    use crate::v4::{NumericEvent, NumericGroupDecoder, TileLimits};
+
+    let session = DecodeSession::new(DecodePolicy::default());
+    let parsed = crate::container::parse_v4_checked(
+        file,
+        &|h, f, d| crate::v4::file::open_data_len(h, f, d, &session),
+        &crate::parse::limits::Unrestricted,
+        Verify::Off,
+        u64::MAX,
+    )
+    .unwrap();
+    let limits = TileLimits {
+        max_object_bytes: u64::MAX,
+        max_tile_bytes: u64::MAX,
+    };
+    let (mut decoder, mut at) = NumericGroupDecoder::new(
+        parsed.header.info,
+        parsed.declared,
+        parsed.data,
+        limits,
+        &session,
+    )
+    .unwrap();
+    let mut out = Vec::new();
+    while at < parsed.data.len() {
+        let event = decoder.read(&parsed.data[at..]).unwrap();
+        at += event.entry().entry.record_len as usize;
+        if let NumericEvent::Group(group) = event {
+            let (_, id, span) = group.store(parsed.data).unwrap();
+            out.push((id, &parsed.data[span]));
+        }
+    }
+    decoder.finish_structure().unwrap();
+    out.sort_by_key(|&(id, _)| id);
+    out.into_iter().map(|(_, body)| body).collect()
+}
+
+#[test]
+fn mixed_writer_keeps_the_smaller_body_in_each_group() {
+    use crate::v4::{FastLzPreset, GROUP_TAG_FAST_LZ, GROUP_TAG_RANS_NCTX};
+
+    let (width, rows) = (128, 128);
+    let stride = width * 3;
+    let mut pixels = image(width, 2 * rows, 3);
+    let tile = image(19, 8, 3);
+    for (y, row) in pixels[..rows * stride].chunks_exact_mut(stride).enumerate() {
+        for (x, pixel) in row.chunks_exact_mut(3).enumerate() {
+            let offset = (y % 8 * 19 + x % 19) * 3;
+            pixel.copy_from_slice(&tile[offset..offset + 3]);
+        }
+    }
+    for (i, value) in pixels[rows * stride..].iter_mut().enumerate() {
+        let (x, y) = ((i / 3) % width, i / stride);
+        *value = ((x + 2 * y) as u8).wrapping_add(*value & 3);
+    }
+    let info = ImageInfo::new(
+        width as u32,
+        (2 * rows) as u32,
+        Channels::Rgb,
+        SampleType::U8,
+    );
+    let img = ImageRef::packed(&pixels, &info);
+    let cfg = |north: bool, fast: bool| {
+        ImiEncoderConfig::lossless()
+            .with_threads(4)
+            .with_decoder_memory_limit(crate::DecoderMemoryLimit::new(2 << 20).with_threads(1))
+            .tune_lossless(|t| {
+                t.rans_nctx = north;
+                t.fast_lz = fast.then_some(FastLzPreset::UltraFast);
+                t.stripe_rows = Some(rows as u32);
+            })
+    };
+    let encode_file = |north, fast| {
+        cfg(north, fast)
+            .encode_samples(img, &Metadata::default())
+            .unwrap()
+    };
+    let pure_fast = encode_file(false, true);
+    let pure_rans = encode_file(true, false);
+    let mixed = encode_file(true, true);
+    let fast = group_bodies(&pure_fast);
+    let north = group_bodies(&pure_rans);
+    let actual = group_bodies(&mixed);
+    assert_eq!((fast.len(), north.len(), actual.len()), (2, 2, 2));
+    let mut tags = Vec::new();
+    for ((fast, north), got) in fast.into_iter().zip(north).zip(actual) {
+        let (tag, body) = if north.len() < fast.len() {
+            (GROUP_TAG_RANS_NCTX, north)
+        } else {
+            (GROUP_TAG_FAST_LZ, fast)
+        };
+        assert_eq!((got[0], &got[1..]), (tag, body));
+        tags.push(tag);
+    }
+    assert_eq!(tags, [GROUP_TAG_FAST_LZ, GROUP_TAG_RANS_NCTX]);
+    let header = crate::header(&mixed).unwrap();
+    assert!(header.features.contains(crate::Feature::RansNctx));
+    assert!(header.features.contains(crate::Feature::FastLz));
+    let mut output = vec![0; pixels.len()];
+    crate::decode_into_threads(&mixed, &mut output, stride, 8).unwrap();
+    assert_eq!(output, pixels);
 }

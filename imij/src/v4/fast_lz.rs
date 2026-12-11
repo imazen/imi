@@ -12,7 +12,9 @@ use alloc::vec::Vec;
 use archmage::prelude::*;
 
 #[cfg(feature = "encode")]
-use crate::v1::{EncodeConfig, H_FAST_LZ, H_QUICK};
+use super::{GROUP_TAG_FAST_LZ, GROUP_TAG_RANS_NCTX, rans_nctx};
+#[cfg(feature = "encode")]
+use crate::v1::{EncodeConfig, H_FAST_LZ, H_QUICK, H_RANS_NCTX};
 use crate::{Channels, Error, SampleType};
 #[cfg(feature = "encode")]
 use crate::{ImageInfo, ImageRef, Metadata, put_varint};
@@ -1320,6 +1322,7 @@ fn fits_memory_limit(
     rows: usize,
     columns: usize,
     limit: Option<crate::DecoderMemoryLimit>,
+    mixed: bool,
 ) -> bool {
     let Some(limit) = limit else {
         return true;
@@ -1335,9 +1338,18 @@ fn fits_memory_limit(
     let units = h.div_ceil(gh) * w.div_ceil(gw);
     let workers = (limit.threads.max(1) as u128).min(units);
     let bpp = info.bytes_per_pixel() as u128;
-    let Ok((worker_state, _)) = execution_cost(gw, gh, bpp) else {
+    let Ok((mut worker_state, _)) = execution_cost(gw, gh, bpp) else {
         return false;
     };
+    if mixed {
+        let Ok((rans_bytes, _)) =
+            rans_nctx::execution_cost(gw, gh, info.channels.count(), info.sample.bytes())
+        else {
+            return false;
+        };
+        // A worker retains both scratch buffers when it alternates group tags.
+        worker_state += rans_bytes;
+    }
     let scheduling = 64 * h * w.div_ceil(gw) + 512 * units;
     let total = 32 * units + workers.saturating_mul(worker_state) + scheduling;
     total <= u128::from(limit.max_bytes)
@@ -1367,13 +1379,24 @@ pub(crate) fn encode_direct(
     let height = info.height as usize;
     check_extent(width, height, bpp, image.stride, image.pixels.len())?;
 
-    let gcols = cfg
+    let mixed = cfg.rans_nctx;
+    let adaptive_color = mixed
+        && cfg.rans_nctx_adaptive_color
+        && info.sample == SampleType::U8
+        && info.channels.count() >= 3;
+    let mut group_w = cfg
         .column_groups
         .map(|c| c as usize)
         .filter(|&c| c > 0 && c < width)
-        .unwrap_or(0);
-    let group_w = if gcols == 0 { width } else { gcols };
-    let max_rows = max_group_rows(group_w, bpp);
+        .unwrap_or(width);
+    if mixed {
+        group_w = group_w.min(rans_nctx::MAX_GROUP_WIDTH);
+    }
+    let gcols = if group_w == width { 0 } else { group_w };
+    let mut max_rows = max_group_rows(group_w, bpp);
+    if mixed {
+        max_rows = max_rows.min(rans_nctx::max_group_rows(group_w, info.channels.count()));
+    }
     if max_rows == 0 {
         return Err(Error::TooLarge);
     }
@@ -1387,10 +1410,10 @@ pub(crate) fn encode_direct(
 
     // Shrink stripe height automatically when a DecoderMemoryLimit is tight.
     if let Some(limit) = cfg.decoder_memory_limit {
-        while stripe_rows > 1 && !fits_memory_limit(info, stripe_rows, gcols, Some(limit)) {
+        while stripe_rows > 1 && !fits_memory_limit(info, stripe_rows, gcols, Some(limit), mixed) {
             stripe_rows /= 2;
         }
-        if !fits_memory_limit(info, stripe_rows, gcols, Some(limit)) {
+        if !fits_memory_limit(info, stripe_rows, gcols, Some(limit), mixed) {
             return Err(Error::InvalidInput(
                 "V4 fast-LZ exceeds decoder memory limit",
             ));
@@ -1419,11 +1442,14 @@ pub(crate) fn encode_direct(
         let mut filtered = Vec::new();
         let mut out_units = Vec::with_capacity(slice.len());
         let stop = PulseStop(pulse);
+        let tag_len = usize::from(mixed);
+        let prefix = tag_len + 2;
         for &(x, y, w, h) in slice {
             pulse.check().map_err(|_| Error::Cancelled)?;
+            let pixels = &image.pixels[y * image.stride + x * bpp..];
             let filter = if planar_filters {
                 encode_group_planar(
-                    &image.pixels[y * image.stride + x * bpp..],
+                    pixels,
                     image.stride,
                     w,
                     h,
@@ -1433,7 +1459,7 @@ pub(crate) fn encode_direct(
                 )
             } else {
                 encode_group_filtered(
-                    &image.pixels[y * image.stride + x * bpp..],
+                    pixels,
                     image.stride,
                     w,
                     h,
@@ -1444,20 +1470,41 @@ pub(crate) fn encode_direct(
             };
             let bound = comp.bound(filtered.len());
             let mut pkt = Vec::new();
-            pkt.try_reserve_exact(2 + bound)
+            pkt.try_reserve_exact(prefix + bound)
                 .map_err(|_| Error::TooLarge)?;
-            pkt.resize(2 + bound, 0);
-            pkt[0] = filter;
-            pkt[1] = CODEC_MISA77;
+            pkt.resize(prefix + bound, 0);
+            if mixed {
+                pkt[0] = GROUP_TAG_FAST_LZ;
+            }
+            pkt[tag_len] = filter;
+            pkt[tag_len + 1] = CODEC_MISA77;
             let n = comp
-                .compress(&filtered, &mut pkt[2..], &stop)
+                .compress(&filtered, &mut pkt[prefix..], &stop)
                 .map_err(|e| match e {
                     misa77::CompressionError::Stopped(_) => Error::Cancelled,
                     misa77::CompressionError::AllocationFailed
                     | misa77::CompressionError::InputTooLarge => Error::TooLarge,
                     _ => Error::InvalidInput("V4 fast-LZ compression failed"),
                 })?;
-            pkt.truncate(2 + n);
+            pkt.truncate(prefix + n);
+            if mixed {
+                let mut rans = rans_nctx::encode_group(
+                    pixels,
+                    image.stride,
+                    (w, h),
+                    info.channels,
+                    info.sample,
+                    adaptive_color,
+                    pulse,
+                )?;
+                // Both candidates pay one tag byte. Preserve the Fast LZ
+                // choice on ties for deterministic lower-cost decoding.
+                if rans.len() < pkt.len() - tag_len {
+                    rans.try_reserve(1).map_err(|_| Error::TooLarge)?;
+                    rans.insert(0, GROUP_TAG_RANS_NCTX);
+                    pkt = rans;
+                }
+            }
             out_units.push(pkt);
         }
         Ok::<Vec<Vec<u8>>, Error>(out_units)
@@ -1468,11 +1515,15 @@ pub(crate) fn encode_direct(
     let units: Vec<Vec<u8>> = encoded_chunks.into_iter().flatten().collect();
 
     let mut head = Vec::with_capacity(16);
-    put_varint(&mut head, H_QUICK | H_FAST_LZ);
+    let present = H_QUICK | H_FAST_LZ | if mixed { H_RANS_NCTX } else { 0 };
+    put_varint(&mut head, present);
     head.push(1);
     put_varint(&mut head, stripe_rows as u64);
     put_varint(&mut head, gcols as u64);
-    let features = crate::v1::head_features(info, &head);
+    let mut features = crate::v1::head_features(info, &head);
+    if adaptive_color {
+        features = features.with(crate::Feature::AdaptiveColor);
+    }
     super::emit::encode_numeric_v4_file(
         info, meta, &head, &units, features, previews, checksum, pulse,
     )

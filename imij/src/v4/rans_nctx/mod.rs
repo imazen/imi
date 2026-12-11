@@ -14,7 +14,6 @@ pub(crate) use decode::{Scratch, decode_group};
 #[cfg(feature = "encode")]
 pub(crate) use encode::encode_direct;
 #[cfg(feature = "encode")]
-#[allow(unused_imports, reason = "shared with the fast-LZ writer")]
 pub(crate) use encode::encode_group;
 
 const LANES: usize = 16;
@@ -25,12 +24,18 @@ const TABLE_SIZE: usize = CONTEXTS * SCALE;
 const LOWER: u32 = 1 << 16;
 const BAD: Error = Error::Corrupt("V4 north-context rANS group");
 const MAX_PADDED_SAMPLES: u128 = 2 << 20;
-const MAX_GROUP_WIDTH: u128 = 32_768;
+pub(super) const MAX_GROUP_WIDTH: usize = 32_768;
 const SUB_GREEN: u8 = 1;
 
 pub(crate) fn supports_format(channels: Channels, sample: SampleType) -> bool {
     matches!(channels, Channels::Gray | Channels::Rgb | Channels::Rgba)
         && matches!(sample, SampleType::U8 | SampleType::U16 | SampleType::F16)
+}
+
+#[cfg(feature = "encode")]
+pub(super) fn max_group_rows(width: usize, channels: usize) -> usize {
+    let padded = width.div_ceil(LANES) * LANES;
+    MAX_PADDED_SAMPLES as usize / (padded * channels)
 }
 
 // One row of residuals, context indices and two predictor rows per slot.
@@ -44,7 +49,7 @@ pub(crate) fn execution_cost(
     let padded = width.div_ceil(LANES as u128) * LANES as u128;
     let slots = channels as u128;
     let samples = padded * rows * slots;
-    if width == 0 || width > MAX_GROUP_WIDTH || rows == 0 || samples > MAX_PADDED_SAMPLES {
+    if width == 0 || width > MAX_GROUP_WIDTH as u128 || rows == 0 || samples > MAX_PADDED_SAMPLES {
         return Err(BAD);
     }
     let tables = slots * (TABLE_SIZE as u128);

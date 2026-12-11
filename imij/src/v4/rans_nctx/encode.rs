@@ -31,20 +31,18 @@ pub(crate) fn encode_direct(
     if width == 0 || image.stride < row_bytes || image.pixels.len() < extent {
         return Err(Error::InvalidInput("V4 north-context rANS image extent"));
     }
-    let max_columns = MAX_GROUP_WIDTH as usize;
     let group_w = cfg
         .column_groups
         .map_or(width, |w| (w as usize).max(1))
         .min(width)
-        .min(max_columns);
-    let padded = group_w.div_ceil(LANES) * LANES * channels;
+        .min(MAX_GROUP_WIDTH);
     let mut rows = cfg
         .stripe_rows
         .map_or(if height <= 512 { 64 } else { 128 }, |r| {
             (r as usize).max(1)
         })
         .min(height)
-        .min(MAX_PADDED_SAMPLES as usize / padded);
+        .min(max_group_rows(group_w, channels));
     let across = width.div_ceil(group_w);
     if let Some(limit) = cfg.decoder_memory_limit {
         loop {

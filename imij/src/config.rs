@@ -851,6 +851,8 @@ pub struct LosslessTuning {
     /// 0-byte-tag fast-LZ V4 stream directly without baseline rANS analysis.
     pub fast_lz: Option<crate::v4::FastLzPreset>,
     /// Use V4 north-context rANS for exact Gray, RGB and RGBA U8/U16/F16 images.
+    ///
+    /// With a Fast LZ preset, the writer chooses the smaller body in each group.
     pub rans_nctx: bool,
     /// Try per-lane adaptive color lifting on North-context RGB8 and RGBA8 groups.
     pub rans_nctx_adaptive_color: bool,
