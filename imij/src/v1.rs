@@ -4676,6 +4676,28 @@ pub(crate) fn write_output_row<S: crate::px::Px>(
                 {
                     return;
                 }
+                #[cfg(feature = "avx512")]
+                if om.tables16.is_none()
+                    && kinds.len() == 3
+                    && matches!(*ord, crate::recon::Ord16::Plain)
+                    && matches!(
+                        (kinds[0], kinds[1], kinds[2]),
+                        (
+                            crate::recon::OutKind::Ident,
+                            crate::recon::OutKind::Ident,
+                            crate::recon::OutKind::Ident,
+                        )
+                    )
+                    && let (Some(s0), Some(s1), Some(s2)) =
+                        (om.slot_of[0], om.slot_of[1], om.slot_of[2])
+                    && !force_avx2()
+                    && let Some(t4) = archmage::X64V4Token::summon()
+                {
+                    crate::recon::out_v4x::write_row16_rgb_plain(
+                        t4, cs[s0], cs[s1], cs[s2], widths, lw, out_row,
+                    );
+                    return;
+                }
                 if om.tables16.is_some() {
                     crate::recon::out_avx2::write_row16::<true>(
                         t,

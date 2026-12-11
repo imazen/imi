@@ -381,6 +381,19 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
     }
 
     #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
+    pub(crate) fn v4_available_working(&self) -> u64 {
+        let retained = self
+            .retained
+            .borrow()
+            .as_ref()
+            .map_or(0, |n| n.load(Ordering::Relaxed)) as u64;
+        self.policy
+            .working
+            .min(isize::MAX as u64)
+            .saturating_sub(self.working.get())
+            .saturating_sub(retained)
+    }
+
     pub(crate) fn v4_worker_policy(
         &self,
         buffers: u128,

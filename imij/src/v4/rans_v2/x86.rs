@@ -59,7 +59,7 @@ fn bitlen_clamped7_u8(_t: X64V3Token, a8: __m128i) -> __m128i {
 /// 16-lane `bitlen(a8).min(7) << 3` directly from any raw `u8x16` (`0..=255`).
 #[rite(import_intrinsics)]
 #[inline(always)]
-fn bitlen_clamped7_sh3_u8(_t: X64V3Token, a8: __m128i) -> __m128i {
+pub(super) fn bitlen_clamped7_sh3_u8(_t: X64V3Token, a8: __m128i) -> __m128i {
     let lo = _mm_shuffle_epi8(_mm_loadu_si128(&LUT_BL_LO_SH3), a8);
     let hi_n = _mm_and_si128(_mm_srli_epi16::<4>(a8), _mm_set1_epi8(15));
     let hi = _mm_shuffle_epi8(_mm_loadu_si128(&LUT_BL_HI_SH3), hi_n);
@@ -383,7 +383,7 @@ fn grid3res_inner_row_gt0_u8(
 /// Const-specialized wrapper of `grid3res_inner_row_gt0_u8` for hot lockstep loops.
 #[rite(import_intrinsics)]
 #[inline(always)]
-fn grid3res_inner_row_gt0_const<const HAS_CROSS: bool>(
+pub(super) fn grid3res_inner_row_gt0_const<const HAS_CROSS: bool>(
     t: X64V3Token,
     x: usize,
     w8: __m128i,

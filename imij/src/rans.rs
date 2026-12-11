@@ -1199,10 +1199,17 @@ impl<'a> Words<'a> {
     /// 16 words (32 bytes, little-endian) starting at word `wp`.
     #[inline(always)]
     pub(crate) fn chunk(&self, wp: usize) -> &[u8; 32] {
-        let off = wp.saturating_mul(2);
-        if let Some(c) = self.body.get(off..).and_then(|s| s.first_chunk::<32>()) {
+        if let Some(off) = wp.checked_mul(2)
+            && let Some(c) = self.body.get(off..).and_then(|s| s.first_chunk::<32>())
+        {
             return c;
         }
+        self.chunk_tail(wp)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn chunk_tail(&self, wp: usize) -> &[u8; 32] {
         // Tail covers words [tail_start, tail_start + 64); clamp corrupt overruns.
         let o = wp.saturating_sub(self.tail_start).min(48);
         self.tail[2 * o..2 * o + 32].try_into().unwrap()
@@ -2126,6 +2133,8 @@ pub(crate) mod avx512 {
 
     /// General step when some lane is in a run or past its width.
     #[rite(import_intrinsics)]
+    #[cold]
+    #[inline(never)]
     fn step_slow(
         t: X64V4Token,
         i: &mut Inst<'_, '_>,
@@ -2408,6 +2417,227 @@ pub(crate) mod avx512 {
         finish(t, &b, sb);
     }
 
+    /// Out-of-line single-slot step used on rare run transitions inside lockstep loops,
+    /// keeping `Inst` out of memory in the hot all-active path.
+    #[rite(import_intrinsics)]
+    #[cold]
+    #[inline(never)]
+    fn step_inw_one(
+        t: X64V4Token,
+        i: &mut Inst<'_, '_>,
+        widv: __m512i,
+        lw: usize,
+        out: &mut [[u16; NL]],
+    ) {
+        avx512_step_inw!(t, *i, widv, lw, out);
+    }
+
+    /// Register-promoted, const-cross-specialized 3-way interior loop (`row > 0`, `xi >= 1`,
+    /// `xi < min_w`). All hot per-slot state lives in local variables (registers), avoiding
+    /// `&mut Inst` stack spills; all-active steps skip `act` masking completely.
+    #[attune(v4, import_intrinsics)]
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn decode_row3_inner<const CA: bool, const CB: bool, const CC: bool>(
+        t: X64V4Token,
+        a: &mut Inst<'_, '_>,
+        b: &mut Inst<'_, '_>,
+        c: &mut Inst<'_, '_>,
+        widv: __m512i,
+        lw: usize,
+        min_w: usize,
+        oa_c: &mut [[u16; NL]],
+        ob_c: &mut [[u16; NL]],
+        oc_c: &mut [[u16; NL]],
+    ) {
+        let one = _mm512_set1_epi32(1);
+        let c1023 = _mm512_set1_epi32(1023);
+        let c255 = _mm512_set1_epi32(255);
+        let c15 = _mm512_set1_epi32(15);
+        let c32 = _mm512_set1_epi32(32);
+        let lim = _mm512_set1_epi32(RANS_L as i32);
+        let extra_mask = _mm512_set1_epi32(0xF000_0000u32 as i32);
+
+        let (a_dec, b_dec, c_dec) = (a.dec, b.dec, c.dec);
+        let (a_w, b_w, c_w) = (a.w, b.w, c.w);
+        let (a_prev, b_prev, c_prev) = (a.prev, b.prev, c.prev);
+        let a_cr = if CA { a.cross.unwrap() } else { a_prev };
+        let b_cr = if CB { b.cross.unwrap() } else { b_prev };
+        let c_cr = if CC { c.cross.unwrap() } else { c_prev };
+        let (a_cmap, b_cmap, c_cmap) = (a.cmapv, b.cmapv, c.cmapv);
+        let (a_vt, b_vt, c_vt) = (a.vt, b.vt, c.vt);
+        let (a_dv, b_dv, c_dv) = (a.dlim_v, b.dlim_v, c.dlim_v);
+        let (a_dr, b_dr, c_dr) = (a.dlim_r, b.dlim_r, c.dlim_r);
+        let (a_mp, b_mp, c_mp) = (a.mpow, b.mpow, c.mpow);
+        let (a_mm, b_mm, c_mm) = (a.mmask, b.mmask, c.mmask);
+
+        let (mut ax, mut bx, mut cx) = (a.x, b.x, c.x);
+        let (mut ar, mut br, mut cr_r) = (a.run, b.run, c.run);
+        let (mut auw, mut buw, mut cuw) = (a.uw, b.uw, c.uw);
+        let (mut awp, mut bwp, mut cwp) = (a.wp, b.wp, c.wp);
+        let (mut axi, mut bxi, mut cxi) = (a.xi, b.xi, c.xi);
+
+        macro_rules! prep_masked {
+            ($has_cr:expr, $prev:expr, $cr:expr, $cmap:expr, $xi:expr, $uw:expr, $x:expr, $r:ident, $running:expr, $act:ident, $idx:ident) => {
+                let $act: __mmask16 = !$running;
+                if $running != 0 {
+                    $r = _mm512_mask_sub_epi32($r, $running, $r, one);
+                }
+                let n = _mm512_cvtepu16_epi32(_mm256_loadu_si256(&$prev[$xi]));
+                let mut sum = _mm512_add_epi32($uw, n);
+                if $has_cr {
+                    sum =
+                        _mm512_add_epi32(sum, _mm512_cvtepu16_epi32(_mm256_loadu_si256(&$cr[$xi])));
+                }
+                let cls = _mm512_min_epu32(_mm512_sub_epi32(c32, _mm512_lzcnt_epi32(sum)), c15);
+                let ctx = _mm512_permutexvar_epi32(cls, $cmap);
+                let $idx =
+                    _mm512_or_si512(_mm512_slli_epi32::<10>(ctx), _mm512_and_si512($x, c1023));
+            };
+        }
+
+        macro_rules! finish_masked {
+            (
+                $e:expr, $act:expr, $x:ident, $r:ident, $uw:ident, $wp:ident, $xi:ident,
+                $w:expr, $vt:expr, $dv:expr, $dr:expr, $mp:expr, $mm:expr, $out:expr
+            ) => {{
+                let f = _mm512_add_epi32(_mm512_and_si512($e, c1023), one);
+                let bias = _mm512_and_si512(_mm512_srli_epi32::<10>($e), c1023);
+                let nx = _mm512_add_epi32(_mm512_mullo_epi32(f, _mm512_srli_epi32::<10>($x)), bias);
+                let mut x = _mm512_mask_mov_epi32($x, $act, nx);
+                let need = _mm512_mask_cmplt_epu32_mask($act, x, lim);
+                {
+                    let wv = $w.chunk($wp);
+                    let v = _mm512_maskz_expand_epi32(
+                        need,
+                        _mm512_cvtepu16_epi32(_mm256_loadu_si256(wv)),
+                    );
+                    $wp += need.count_ones() as usize;
+                    x = _mm512_mask_mov_epi32(x, need, _mm512_or_si512(_mm512_slli_epi32::<16>(x), v));
+                }
+                let has_extra: __mmask16 = _mm512_mask_test_epi32_mask($act, $e, extra_mask);
+                let val = if has_extra == 0 {
+                    let sym = _mm512_srli_epi32::<20>($e);
+                    let run_now: __mmask16 = _mm512_mask_cmpge_epu32_mask($act, sym, $vt);
+                    let u = _mm512_mask_sub_epi32(sym, run_now, sym, $vt);
+                    $r = _mm512_mask_mov_epi32($r, run_now, u);
+                    _mm512_maskz_mov_epi32($act & !run_now, u)
+                } else {
+                    let nb = _mm512_srli_epi32::<28>($e);
+                    let sym = _mm512_and_si512(_mm512_srli_epi32::<20>($e), c255);
+                    let ebits = _mm512_and_si512(x, _mm512_sub_epi32(_mm512_sllv_epi32(one, nb), one));
+                    x = _mm512_mask_mov_epi32(x, $act, _mm512_srlv_epi32(x, nb));
+                    let need = _mm512_mask_cmplt_epu32_mask($act, x, lim);
+                    {
+                        let wv = $w.chunk($wp);
+                        let v = _mm512_maskz_expand_epi32(
+                            need,
+                            _mm512_cvtepu16_epi32(_mm256_loadu_si256(wv)),
+                        );
+                        $wp += need.count_ones() as usize;
+                        x = _mm512_mask_mov_epi32(
+                            x,
+                            need,
+                            _mm512_or_si512(_mm512_slli_epi32::<16>(x), v),
+                        );
+                    }
+                    let run_now: __mmask16 = _mm512_mask_cmpge_epu32_mask($act, sym, $vt);
+                    let tt = _mm512_mask_sub_epi32(sym, run_now, sym, $vt);
+                    let dlim = _mm512_mask_mov_epi32($dv, run_now, $dr);
+                    let direct: __mmask16 = _mm512_cmplt_epu32_mask(tt, dlim);
+                    let hb = _mm512_sllv_epi32(_mm512_or_si512($mp, _mm512_and_si512(tt, $mm)), nb);
+                    let base = _mm512_mask_mov_epi32(hb, direct, tt);
+                    let u = _mm512_add_epi32(base, ebits);
+                    $r = _mm512_mask_mov_epi32($r, run_now, u);
+                    _mm512_maskz_mov_epi32($act & !run_now, u)
+                };
+                $x = x;
+                $uw = val;
+                _mm256_storeu_si256(&mut $out[$xi], _mm512_cvtepi32_epi16(val));
+                $xi += 1;
+            }};
+        }
+
+        while axi < min_w && bxi < min_w && cxi < min_w {
+            let run_a = _mm512_test_epi32_mask(ar, ar);
+            let run_b = _mm512_test_epi32_mask(br, br);
+            let run_c = _mm512_test_epi32_mask(cr_r, cr_r);
+            if run_a != 0xFFFF && run_b != 0xFFFF && run_c != 0xFFFF {
+                prep_masked!(
+                    CA, a_prev, a_cr, a_cmap, axi, auw, ax, ar, run_a, act_a, idx_a
+                );
+                prep_masked!(
+                    CB, b_prev, b_cr, b_cmap, bxi, buw, bx, br, run_b, act_b, idx_b
+                );
+                prep_masked!(
+                    CC, c_prev, c_cr, c_cmap, cxi, cuw, cx, cr_r, run_c, act_c, idx_c
+                );
+                let ea = gather_dec(t, a_dec, idx_a);
+                let eb = gather_dec(t, b_dec, idx_b);
+                let ec = gather_dec(t, c_dec, idx_c);
+                finish_masked!(
+                    ea, act_a, ax, ar, auw, awp, axi, a_w, a_vt, a_dv, a_dr, a_mp, a_mm, oa_c
+                );
+                finish_masked!(
+                    eb, act_b, bx, br, buw, bwp, bxi, b_w, b_vt, b_dv, b_dr, b_mp, b_mm, ob_c
+                );
+                finish_masked!(
+                    ec, act_c, cx, cr_r, cuw, cwp, cxi, c_w, c_vt, c_dv, c_dr, c_mp, c_mm, oc_c
+                );
+            } else {
+                a.x = ax;
+                a.run = ar;
+                a.uw = auw;
+                a.wp = awp;
+                a.xi = axi;
+                b.x = bx;
+                b.run = br;
+                b.uw = buw;
+                b.wp = bwp;
+                b.xi = bxi;
+                c.x = cx;
+                c.run = cr_r;
+                c.uw = cuw;
+                c.wp = cwp;
+                c.xi = cxi;
+                step_inw_one(t, a, widv, lw, oa_c);
+                step_inw_one(t, b, widv, lw, ob_c);
+                step_inw_one(t, c, widv, lw, oc_c);
+                ax = a.x;
+                ar = a.run;
+                auw = a.uw;
+                awp = a.wp;
+                axi = a.xi;
+                bx = b.x;
+                br = b.run;
+                buw = b.uw;
+                bwp = b.wp;
+                bxi = b.xi;
+                cx = c.x;
+                cr_r = c.run;
+                cuw = c.uw;
+                cwp = c.wp;
+                cxi = c.xi;
+            }
+        }
+
+        a.x = ax;
+        a.run = ar;
+        a.uw = auw;
+        a.wp = awp;
+        a.xi = axi;
+        b.x = bx;
+        b.run = br;
+        b.uw = buw;
+        b.wp = bwp;
+        b.xi = bxi;
+        c.x = cx;
+        c.run = cr_r;
+        c.uw = cuw;
+        c.wp = cwp;
+        c.xi = cxi;
+    }
+
     /// Three independent row decodes stepped together (slots 1 and 2 of a
     /// row with slot 0 of the next row) with 3-way phase interleaving
     /// (prep all 3 indices -> issue all 3 gathers -> update all 3 states)
@@ -2443,34 +2673,80 @@ pub(crate) mod avx512 {
         let mut a = inst(t, md[0], words[0], sa, pa_c, ca_c, rows[0]);
         let mut b = inst(t, md[1], words[1], sb, pb_c, cb_c, rows[1]);
         let mut c = inst(t, md[2], words[2], sc, pc_c, cc_c, rows[2]);
-        while a.xi < min_w && b.xi < min_w && c.xi < min_w {
-            if _mm512_test_epi32_mask(a.run, a.run) != 0xFFFF
-                && _mm512_test_epi32_mask(b.run, b.run) != 0xFFFF
-                && _mm512_test_epi32_mask(c.run, c.run) != 0xFFFF
-            {
-                avx512_prep_idx!(a, act_a, idx_a);
-                avx512_prep_idx!(b, act_b, idx_b);
-                avx512_prep_idx!(c, act_c, idx_c);
-                let ea = gather_dec(t, a.dec, idx_a);
-                let eb = gather_dec(t, b.dec, idx_b);
-                let ec = gather_dec(t, c.dec, idx_c);
-                avx512_finish_step!(a, act_a, ea, oa_c);
-                avx512_finish_step!(b, act_b, eb, ob_c);
-                avx512_finish_step!(c, act_c, ec, oc_c);
-            } else {
-                avx512_step_inw!(t, a, widv, lw, oa_c);
-                avx512_step_inw!(t, b, widv, lw, ob_c);
-                avx512_step_inw!(t, c, widv, lw, oc_c);
+
+        // Peel column 0 so the interior loop guarantees xi >= 1.
+        if a.xi < lw {
+            step_slow(t, &mut a, widv, lw, oa_c);
+        }
+        if b.xi < lw {
+            step_slow(t, &mut b, widv, lw, ob_c);
+        }
+        if c.xi < lw {
+            step_slow(t, &mut c, widv, lw, oc_c);
+        }
+
+        if rows[0] > 0 && rows[1] > 0 && rows[2] > 0 && a.xi < min_w && b.xi < min_w && c.xi < min_w
+        {
+            match (ca_c.is_some(), cb_c.is_some(), cc_c.is_some()) {
+                (true, true, false) => decode_row3_inner::<true, true, false>(
+                    t, &mut a, &mut b, &mut c, widv, lw, min_w, oa_c, ob_c, oc_c,
+                ),
+                (false, false, false) => decode_row3_inner::<false, false, false>(
+                    t, &mut a, &mut b, &mut c, widv, lw, min_w, oa_c, ob_c, oc_c,
+                ),
+                _ => {
+                    while a.xi < min_w && b.xi < min_w && c.xi < min_w {
+                        if _mm512_test_epi32_mask(a.run, a.run) != 0xFFFF
+                            && _mm512_test_epi32_mask(b.run, b.run) != 0xFFFF
+                            && _mm512_test_epi32_mask(c.run, c.run) != 0xFFFF
+                        {
+                            avx512_prep_idx!(a, act_a, idx_a);
+                            avx512_prep_idx!(b, act_b, idx_b);
+                            avx512_prep_idx!(c, act_c, idx_c);
+                            let ea = gather_dec(t, a.dec, idx_a);
+                            let eb = gather_dec(t, b.dec, idx_b);
+                            let ec = gather_dec(t, c.dec, idx_c);
+                            avx512_finish_step!(a, act_a, ea, oa_c);
+                            avx512_finish_step!(b, act_b, eb, ob_c);
+                            avx512_finish_step!(c, act_c, ec, oc_c);
+                        } else {
+                            step_inw_one(t, &mut a, widv, lw, oa_c);
+                            step_inw_one(t, &mut b, widv, lw, ob_c);
+                            step_inw_one(t, &mut c, widv, lw, oc_c);
+                        }
+                    }
+                }
+            }
+        } else {
+            while a.xi < min_w && b.xi < min_w && c.xi < min_w {
+                if _mm512_test_epi32_mask(a.run, a.run) != 0xFFFF
+                    && _mm512_test_epi32_mask(b.run, b.run) != 0xFFFF
+                    && _mm512_test_epi32_mask(c.run, c.run) != 0xFFFF
+                {
+                    avx512_prep_idx!(a, act_a, idx_a);
+                    avx512_prep_idx!(b, act_b, idx_b);
+                    avx512_prep_idx!(c, act_c, idx_c);
+                    let ea = gather_dec(t, a.dec, idx_a);
+                    let eb = gather_dec(t, b.dec, idx_b);
+                    let ec = gather_dec(t, c.dec, idx_c);
+                    avx512_finish_step!(a, act_a, ea, oa_c);
+                    avx512_finish_step!(b, act_b, eb, ob_c);
+                    avx512_finish_step!(c, act_c, ec, oc_c);
+                } else {
+                    step_inw_one(t, &mut a, widv, lw, oa_c);
+                    step_inw_one(t, &mut b, widv, lw, ob_c);
+                    step_inw_one(t, &mut c, widv, lw, oc_c);
+                }
             }
         }
         while a.xi < min_w {
-            avx512_step_inw!(t, a, widv, lw, oa_c);
+            step_inw_one(t, &mut a, widv, lw, oa_c);
         }
         while b.xi < min_w {
-            avx512_step_inw!(t, b, widv, lw, ob_c);
+            step_inw_one(t, &mut b, widv, lw, ob_c);
         }
         while c.xi < min_w {
-            avx512_step_inw!(t, c, widv, lw, oc_c);
+            step_inw_one(t, &mut c, widv, lw, oc_c);
         }
         while a.xi < lw {
             step_slow(t, &mut a, widv, lw, oa_c);

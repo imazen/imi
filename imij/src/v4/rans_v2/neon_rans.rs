@@ -872,22 +872,10 @@ fn decode_row2_neon<const LOG_M: i32, const TBL_LEN: usize, const HAS_CROSS: boo
     if b.xi < lw {
         step_slow::<LOG_M, TBL_LEN>(t, &mut b, &wid, lw, ob);
     }
-    while a.xi < inner_w && b.xi < inner_w {
-        let or_a = vorrq_u32(vorrq_u32(a.r[0], a.r[1]), vorrq_u32(a.r[2], a.r[3]));
-        let or_b = vorrq_u32(vorrq_u32(b.r[0], b.r[1]), vorrq_u32(b.r[2], b.r[3]));
-        if is_all_zero_u32(t, vorrq_u32(or_a, or_b)) {
-            let raw_a = grid3res_inner_row_gt0_const::<HAS_CROSS>(t, a.xi, a.w8, a.prev, a.cross);
-            let raw_b = grid3res_inner_row_gt0_const::<HAS_CROSS>(t, b.xi, b.w8, b.prev, b.cross);
-            let idx_a = idx_all::<LOG_M>(t, a.k.cmap, raw_a, &a.x);
-            let idx_b = idx_all::<LOG_M>(t, b.k.cmap, raw_b, &b.x);
-            let ea = gather_all::<TBL_LEN>(t, a.dec, &idx_a);
-            let eb = gather_all::<TBL_LEN>(t, b.dec, &idx_b);
-            finish_all4::<LOG_M, TBL_LEN>(t, &mut a, &ea, oa);
-            finish_all4::<LOG_M, TBL_LEN>(t, &mut b, &eb, ob);
-        } else {
-            step_inner_one_neon::<LOG_M, TBL_LEN>(t, &mut a, &wid, lw, oa);
-            step_inner_one_neon::<LOG_M, TBL_LEN>(t, &mut b, &wid, lw, ob);
-        }
+    if a.xi < inner_w && b.xi < inner_w {
+        drain_pair_neon::<LOG_M, TBL_LEN, HAS_CROSS, HAS_CROSS>(
+            t, &mut a, &mut b, &wid, lw, inner_w, oa, ob,
+        );
     }
     if a.xi < inner_w {
         drain_inner_neon::<LOG_M, TBL_LEN>(t, &mut a, &wid, lw, inner_w, oa);
@@ -903,6 +891,110 @@ fn decode_row2_neon<const LOG_M: i32, const TBL_LEN: usize, const HAS_CROSS: boo
     }
     finish_neon(t, &a, sa);
     finish_neon(t, &b, sb);
+}
+
+/// Finish a masked interior step given gathered `e[0..4]` and active mask `act[0..4]`.
+#[attune(neon, import_intrinsics)]
+fn finish_masked4<const LOG_M: i32, const TBL_LEN: usize>(
+    t: NeonToken,
+    inst: &mut InstNeon<'_, '_, TBL_LEN>,
+    act: &[uint32x4_t; 4],
+    e: &[uint32x4_t; 4],
+    out: &mut [[u8; NL]],
+) {
+    let x = inst.xi;
+    token_update_masked4::<LOG_M>(t, &inst.k, e, act, inst.w, &mut inst.wp, &mut inst.x);
+    let hi = vorrq_u32(
+        vorrq_u32(vandq_u32(e[0], act[0]), vandq_u32(e[1], act[1])),
+        vorrq_u32(vandq_u32(e[2], act[2]), vandq_u32(e[3], act[3])),
+    );
+    let w = if no_extra_bits(t, hi) {
+        no_extra_masked4(t, &inst.k, &mut inst.r, act, e)
+    } else {
+        extra_phase_masked4(
+            t,
+            &inst.k,
+            inst.w,
+            &mut inst.wp,
+            &mut inst.x,
+            &mut inst.r,
+            act,
+            e,
+        )
+    };
+    let w8 = pack16_u8(t, w);
+    vst1q_u8(&mut out[x], w8);
+    inst.w8 = w8;
+    inst.xi = x + 1;
+}
+
+/// Returns true iff all 16 lanes of `r` are strictly positive (`> 0`).
+#[attune(neon, import_intrinsics)]
+fn all_in_run_v2(_t: NeonToken, r: &[uint32x4_t; 4]) -> bool {
+    let zero = vdupq_n_u32(0);
+    let a = vandq_u32(
+        vandq_u32(vcgtq_u32(r[0], zero), vcgtq_u32(r[1], zero)),
+        vandq_u32(vcgtq_u32(r[2], zero), vcgtq_u32(r[3], zero)),
+    );
+    vminvq_u32(a) != 0
+}
+
+/// Decrements active run counters and returns `act[0..4]` (`!in_run`).
+#[attune(neon, import_intrinsics)]
+fn step_run_mask_v2(_t: NeonToken, r: &mut [uint32x4_t; 4]) -> [uint32x4_t; 4] {
+    let zero = vdupq_n_u32(0);
+    let mut act = [zero; 4];
+    for g in 0..4 {
+        let in_r = vcgtq_u32(r[g], zero);
+        r[g] = vaddq_u32(r[g], in_r);
+        act[g] = vmvnq_u32(in_r);
+    }
+    act
+}
+
+/// 2-way lockstep interior drain (`row > 0`, `xi < inner_w`) preserving overlapped
+/// 32-lane gathers when 1 of 3 channels finishes early via all-lane run skips.
+#[attune(neon, import_intrinsics)]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn drain_pair_neon<const LOG_M: i32, const TBL_LEN: usize, const CA: bool, const CB: bool>(
+    t: NeonToken,
+    a: &mut InstNeon<'_, '_, TBL_LEN>,
+    b: &mut InstNeon<'_, '_, TBL_LEN>,
+    wid: &[uint32x4_t; 4],
+    lw: usize,
+    inner_w: usize,
+    oa: &mut [[u8; NL]],
+    ob: &mut [[u8; NL]],
+) {
+    while a.xi < inner_w && b.xi < inner_w {
+        let or_a = vorrq_u32(vorrq_u32(a.r[0], a.r[1]), vorrq_u32(a.r[2], a.r[3]));
+        let or_b = vorrq_u32(vorrq_u32(b.r[0], b.r[1]), vorrq_u32(b.r[2], b.r[3]));
+        if is_all_zero_u32(t, vorrq_u32(or_a, or_b)) {
+            let raw_a = grid3res_inner_row_gt0_const::<CA>(t, a.xi, a.w8, a.prev, a.cross);
+            let raw_b = grid3res_inner_row_gt0_const::<CB>(t, b.xi, b.w8, b.prev, b.cross);
+            let idx_a = idx_all::<LOG_M>(t, a.k.cmap, raw_a, &a.x);
+            let idx_b = idx_all::<LOG_M>(t, b.k.cmap, raw_b, &b.x);
+            let ea = gather_all::<TBL_LEN>(t, a.dec, &idx_a);
+            let eb = gather_all::<TBL_LEN>(t, b.dec, &idx_b);
+            finish_all4::<LOG_M, TBL_LEN>(t, a, &ea, oa);
+            finish_all4::<LOG_M, TBL_LEN>(t, b, &eb, ob);
+        } else if !all_in_run_v2(t, &a.r) && !all_in_run_v2(t, &b.r) {
+            let act_a = step_run_mask_v2(t, &mut a.r);
+            let act_b = step_run_mask_v2(t, &mut b.r);
+            let raw_a = grid3res_inner_row_gt0_const::<CA>(t, a.xi, a.w8, a.prev, a.cross);
+            let raw_b = grid3res_inner_row_gt0_const::<CB>(t, b.xi, b.w8, b.prev, b.cross);
+            let idx_a = idx_all::<LOG_M>(t, a.k.cmap, raw_a, &a.x);
+            let idx_b = idx_all::<LOG_M>(t, b.k.cmap, raw_b, &b.x);
+            let ea = gather_all::<TBL_LEN>(t, a.dec, &idx_a);
+            let eb = gather_all::<TBL_LEN>(t, b.dec, &idx_b);
+            finish_masked4::<LOG_M, TBL_LEN>(t, a, &act_a, &ea, oa);
+            finish_masked4::<LOG_M, TBL_LEN>(t, b, &act_b, &eb, ob);
+        } else {
+            step_inner_one_neon::<LOG_M, TBL_LEN>(t, a, wid, lw, oa);
+            step_inner_one_neon::<LOG_M, TBL_LEN>(t, b, wid, lw, ob);
+        }
+    }
 }
 
 /// Phase-interleaved 3-slot NEON row decoder: decodes `[R'(dy), B'(dy), G(dy+1)]`
@@ -986,11 +1078,41 @@ fn decode_row3_neon<const LOG_M: i32, const TBL_LEN: usize>(
             finish_all4::<LOG_M, TBL_LEN>(t, &mut a, &ea, oa);
             finish_all4::<LOG_M, TBL_LEN>(t, &mut b, &eb, ob);
             finish_all4::<LOG_M, TBL_LEN>(t, &mut c, &ec, oc);
+        } else if !all_in_run_v2(t, &a.r) && !all_in_run_v2(t, &b.r) && !all_in_run_v2(t, &c.r) {
+            // Keep 3-way overlapped gathers when only a subset of lanes are in runs.
+            let act_a = step_run_mask_v2(t, &mut a.r);
+            let act_b = step_run_mask_v2(t, &mut b.r);
+            let act_c = step_run_mask_v2(t, &mut c.r);
+            let raw_a = grid3res_inner_row_gt0_const::<true>(t, a.xi, a.w8, a.prev, a.cross);
+            let raw_b = grid3res_inner_row_gt0_const::<true>(t, b.xi, b.w8, b.prev, b.cross);
+            let raw_c = grid3res_inner_row_gt0_const::<false>(t, c.xi, c.w8, c.prev, None);
+            let idx_a = idx_all::<LOG_M>(t, a.k.cmap, raw_a, &a.x);
+            let idx_b = idx_all::<LOG_M>(t, b.k.cmap, raw_b, &b.x);
+            let idx_c = idx_all::<LOG_M>(t, c.k.cmap, raw_c, &c.x);
+            let ea = gather_all::<TBL_LEN>(t, a.dec, &idx_a);
+            let eb = gather_all::<TBL_LEN>(t, b.dec, &idx_b);
+            let ec = gather_all::<TBL_LEN>(t, c.dec, &idx_c);
+            finish_masked4::<LOG_M, TBL_LEN>(t, &mut a, &act_a, &ea, oa);
+            finish_masked4::<LOG_M, TBL_LEN>(t, &mut b, &act_b, &eb, ob);
+            finish_masked4::<LOG_M, TBL_LEN>(t, &mut c, &act_c, &ec, oc);
         } else {
             step_inner_one_neon::<LOG_M, TBL_LEN>(t, &mut a, &wid, lw, oa);
             step_inner_one_neon::<LOG_M, TBL_LEN>(t, &mut b, &wid, lw, ob);
             step_inner_one_neon::<LOG_M, TBL_LEN>(t, &mut c, &wid, lw, oc);
         }
+    }
+    if a.xi < inner_w && b.xi < inner_w {
+        drain_pair_neon::<LOG_M, TBL_LEN, true, true>(t, &mut a, &mut b, &wid, lw, inner_w, oa, ob);
+    }
+    if a.xi < inner_w && c.xi < inner_w {
+        drain_pair_neon::<LOG_M, TBL_LEN, true, false>(
+            t, &mut a, &mut c, &wid, lw, inner_w, oa, oc,
+        );
+    }
+    if b.xi < inner_w && c.xi < inner_w {
+        drain_pair_neon::<LOG_M, TBL_LEN, true, false>(
+            t, &mut b, &mut c, &wid, lw, inner_w, ob, oc,
+        );
     }
     if a.xi < inner_w {
         drain_inner_neon::<LOG_M, TBL_LEN>(t, &mut a, &wid, lw, inner_w, oa);

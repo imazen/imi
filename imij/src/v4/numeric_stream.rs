@@ -450,6 +450,7 @@ pub struct NumericWork<'a> {
     pub entry: LocatedEntry,
     /// Local object integrity only; a tile/file may still fail later validation.
     pub integrity_verified: bool,
+    deferred_digest: Option<super::object::DeferredDigest<'a>>,
 }
 
 impl NumericWork<'_> {
@@ -477,6 +478,9 @@ impl NumericWork<'_> {
         session: &DecodeSession<C>,
         scratch: &mut crate::v1::NumericScratch,
     ) -> Result<crate::planes::Rect, Error> {
+        if let Some(ref digest) = self.deferred_digest {
+            digest.verify(session)?;
+        }
         self.model.decode_reference_with_scratch(
             self.id,
             self.entropy,
@@ -502,6 +506,9 @@ impl NumericWork<'_> {
         session: &DecodeSession<C>,
         scratch: &mut crate::v1::NumericScratch,
     ) -> Result<crate::planes::Rect, Error> {
+        if let Some(ref digest) = self.deferred_digest {
+            digest.verify(session)?;
+        }
         self.model.decode_group_with_scratch(
             self.id,
             self.entropy,
@@ -755,18 +762,31 @@ impl<'s, C: Fn() -> bool + Sync> NumericGroupDecoder<'s, C> {
     /// Read exactly one available complete object and produce a group task
     /// independently of future groups. A semantic failure poisons this stream.
     pub fn read<'a>(&mut self, input: &'a [u8]) -> Result<NumericEvent<'a>, Error> {
+        self.read_maybe_deferred(input, false)
+    }
+
+    pub(crate) fn read_maybe_deferred<'a>(
+        &mut self,
+        input: &'a [u8],
+        defer_unit_digest: bool,
+    ) -> Result<NumericEvent<'a>, Error> {
         if self.failed {
             return Err(Error::Corrupt("failed V4 numeric stream"));
         }
-        let result = self.read_inner(input);
+        let result = self.read_inner(input, defer_unit_digest);
         if result.is_err() {
             self.failed = true;
         }
         result
     }
 
-    fn read_inner<'a>(&mut self, input: &'a [u8]) -> Result<NumericEvent<'a>, Error> {
-        match self.frames.read(input)? {
+    fn read_inner<'a>(
+        &mut self,
+        input: &'a [u8],
+        defer_unit_digest: bool,
+    ) -> Result<NumericEvent<'a>, Error> {
+        let (event, deferred_digest) = self.frames.read_maybe_deferred(input, defer_unit_digest)?;
+        match event {
             TileEvent::Begin { extent, exact_plan } => {
                 if !exact_plan.is_empty() {
                     return Err(Error::Corrupt("exact plan on numeric tile"));
@@ -832,6 +852,7 @@ impl<'s, C: Fn() -> bool + Sync> NumericGroupDecoder<'s, C> {
                     entropy: &object.body[body.pos..],
                     entry: located(extent, EntryKind::Unit, id),
                     integrity_verified: object.integrity_verified,
+                    deferred_digest,
                 }))
             }
             TileEvent::End {

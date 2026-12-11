@@ -373,7 +373,15 @@ impl<'a, 's, C: Fn() -> bool + Sync> NumericFile<'a, 's, C> {
     }
 
     pub(crate) fn visit_events(
+        self,
+        event: impl FnMut(NumericEvent<'a>) -> Result<(), Error>,
+    ) -> Result<(Header, Metadata), Error> {
+        self.visit_events_inner(false, event)
+    }
+
+    fn visit_events_inner(
         mut self,
+        defer_unit_digest: bool,
         mut event: impl FnMut(NumericEvent<'a>) -> Result<(), Error>,
     ) -> Result<(Header, Metadata), Error> {
         let metadata = self.file.metadata()?;
@@ -393,7 +401,9 @@ impl<'a, 's, C: Fn() -> bool + Sync> NumericFile<'a, 's, C> {
                 } else {
                     &self.objects[offset..]
                 };
-                let next = self.decoder.read(available)?;
+                let next = self
+                    .decoder
+                    .read_maybe_deferred(available, defer_unit_digest)?;
                 let observed = next.entry();
                 if expected.is_some_and(|expected| expected != observed) {
                     return Err(Error::Corrupt("V4 physical/directory mismatch"));
@@ -435,13 +445,29 @@ impl<'a, 's, C: Fn() -> bool + Sync> NumericFile<'a, 's, C> {
 
     pub(crate) fn visit_checked(
         self,
+        visit: impl FnMut(super::decode::ImageEvent<'a>) -> Result<(), Error>,
+    ) -> Result<(Header, Metadata), Error> {
+        self.visit_checked_inner(false, visit)
+    }
+
+    #[cfg(feature = "std")]
+    pub(crate) fn visit_checked_parallel(
+        self,
+        visit: impl FnMut(super::decode::ImageEvent<'a>) -> Result<(), Error>,
+    ) -> Result<(Header, Metadata), Error> {
+        self.visit_checked_inner(true, visit)
+    }
+
+    fn visit_checked_inner(
+        self,
+        defer_unit_digest: bool,
         mut visit: impl FnMut(super::decode::ImageEvent<'a>) -> Result<(), Error>,
     ) -> Result<(Header, Metadata), Error> {
         let checks = self.check_config().cloned();
         let layout = self.layout();
         let model = self.decoder.shared_model();
         let verify_tile = self.session.v4_pixel_checks(super::CheckScope::TilePixels);
-        self.visit_events(|event| {
+        self.visit_events_inner(defer_unit_digest, |event| {
             match event {
                 NumericEvent::Group(work) => visit(super::decode::ImageEvent::Group(
                     super::decode::GroupWork::Numeric(work),

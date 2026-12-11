@@ -62,9 +62,10 @@ pub(crate) fn scoped<F: Fn() + Send + Sync>(threads: usize, f: F) {
     });
     #[cfg(not(all(feature = "rayon", target_arch = "wasm32", target_os = "unknown")))]
     std::thread::scope(|sc| {
-        for _ in 0..threads {
+        for _ in 1..threads {
             sc.spawn(&f);
         }
+        f();
     });
 }
 
@@ -76,12 +77,17 @@ pub(crate) fn scoped<F: Fn() + Send + Sync>(threads: usize, f: F) {
     any(feature = "v3", not(target_arch = "wasm32"), feature = "rayon")
 ))]
 pub(crate) fn scoped_reuse<F: Fn() + Send + Sync>(threads: usize, reuse: bool, f: F) {
+    if threads <= 1 {
+        f();
+        return;
+    }
     #[cfg(feature = "rayon")]
     if reuse {
         rayon::scope(|scope| {
-            for _ in 0..threads {
+            for _ in 1..threads {
                 scope.spawn(|_| f());
             }
+            f();
         });
         return;
     }

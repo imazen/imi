@@ -628,7 +628,7 @@ pub(crate) mod out_avx2 {
     /// Transposes 16 step vectors (16 lanes each) into 16 lane vectors.
     #[rite(import_intrinsics)]
     pub(crate) fn transpose16(_t: X64V3Token, r: &[__m256i; 16]) -> [__m256i; 16] {
-        let mut d = [_mm256_setzero_si256(); 16];
+        let mut d = [_mm256_undefined_si256(); 16];
         for half in 0..2 {
             let a = &r[half * 8..half * 8 + 8];
             let b0 = _mm256_unpacklo_epi16(a[0], a[1]);
@@ -658,7 +658,7 @@ pub(crate) mod out_avx2 {
             o[7] = _mm256_unpackhi_epi64(c3, c7);
         }
         // d[j] (rows 0-7) and d[8+j] (rows 8-15): low half = lane j, high = lane 8+j.
-        let mut out = [_mm256_setzero_si256(); 16];
+        let mut out = [_mm256_undefined_si256(); 16];
         for j in 0..8 {
             out[j] = _mm256_permute2x128_si256::<0x20>(d[j], d[8 + j]);
             out[8 + j] = _mm256_permute2x128_si256::<0x31>(d[j], d[8 + j]);
@@ -699,10 +699,61 @@ pub(crate) mod out_avx2 {
         }
     }
 
-    /// Writes 16 pixels of 16-bit samples (native little-endian).
+    #[rite(import_intrinsics)]
+    #[inline(always)]
+    fn rgb16_shuf256(_t: X64V3Token) -> [[__m256i; 3]; 3] {
+        core::array::from_fn(|part| {
+            core::array::from_fn(|ch| {
+                _mm256_broadcastsi128_si256(_mm_loadu_si128(&RGB16_SHUF[part][ch]))
+            })
+        })
+    }
+
+    /// Direct 256-bit AVX2 RGB16 interleave + store for 16 pixels (96 bytes),
+    /// shuffling both 8-pixel 128-bit lanes simultaneously with zero stack copy.
+    #[rite(import_intrinsics)]
+    #[inline(always)]
+    fn store_rgb16_direct(
+        _t: X64V3Token,
+        r: __m256i,
+        g: __m256i,
+        b: __m256i,
+        sh: &[[__m256i; 3]; 3],
+        dst: &mut [u8],
+    ) {
+        let dst: &mut [u8; 96] = (&mut dst[..96]).try_into().unwrap();
+        let (lo_half, hi_half) = dst.split_at_mut(48);
+        let (lo0, lo_rest) = lo_half.split_at_mut(16);
+        let (lo1, lo2) = lo_rest.split_at_mut(16);
+        let (hi0, hi_rest) = hi_half.split_at_mut(16);
+        let (hi1, hi2) = hi_rest.split_at_mut(16);
+        let lo_parts: [&mut [u8; 16]; 3] = [
+            lo0.try_into().unwrap(),
+            lo1.try_into().unwrap(),
+            lo2.try_into().unwrap(),
+        ];
+        let hi_parts: [&mut [u8; 16]; 3] = [
+            hi0.try_into().unwrap(),
+            hi1.try_into().unwrap(),
+            hi2.try_into().unwrap(),
+        ];
+        for part in 0..3 {
+            let v = _mm256_or_si256(
+                _mm256_or_si256(
+                    _mm256_shuffle_epi8(r, sh[part][0]),
+                    _mm256_shuffle_epi8(g, sh[part][1]),
+                ),
+                _mm256_shuffle_epi8(b, sh[part][2]),
+            );
+            _mm_storeu_si128(lo_parts[part], _mm256_castsi256_si128(v));
+            _mm_storeu_si128(hi_parts[part], _mm256_extracti128_si256::<1>(v));
+        }
+    }
+
+    /// Writes 16 pixels of 16-bit samples directly to `dst` (native little-endian).
     #[rite(import_intrinsics)]
     pub(crate) fn write16(
-        _t: X64V3Token,
+        t: X64V3Token,
         ch: &[__m256i; 4],
         nch: usize,
         ord: Ord16,
@@ -726,50 +777,20 @@ pub(crate) mod out_avx2 {
                 }
             }
         }
-        let mut out = [0u8; 128];
         match nch {
-            1 => _mm256_storeu_si256(<&mut [u8; 32]>::try_from(&mut out[..32]).unwrap(), c[0]),
+            1 => _mm256_storeu_si256(<&mut [u8; 32]>::try_from(&mut dst[..32]).unwrap(), c[0]),
             2 => {
                 let lo = _mm256_unpacklo_epi16(c[0], c[1]);
                 let hi = _mm256_unpackhi_epi16(c[0], c[1]);
                 // Fix 128-bit lane order: px 0-3 | 8-11 in lo, 4-7 | 12-15 in hi.
                 let a = _mm256_permute2x128_si256::<0x20>(lo, hi);
                 let b = _mm256_permute2x128_si256::<0x31>(lo, hi);
-                _mm256_storeu_si256(<&mut [u8; 32]>::try_from(&mut out[..32]).unwrap(), a);
-                _mm256_storeu_si256(<&mut [u8; 32]>::try_from(&mut out[32..64]).unwrap(), b);
+                _mm256_storeu_si256(<&mut [u8; 32]>::try_from(&mut dst[..32]).unwrap(), a);
+                _mm256_storeu_si256(<&mut [u8; 32]>::try_from(&mut dst[32..64]).unwrap(), b);
             }
             3 => {
-                // Per 8-pixel half: 3 x 16 output bytes from r, g, b (u16 each).
-                for half in 0..2 {
-                    let (r, g, b) = if half == 0 {
-                        (
-                            _mm256_castsi256_si128(c[0]),
-                            _mm256_castsi256_si128(c[1]),
-                            _mm256_castsi256_si128(c[2]),
-                        )
-                    } else {
-                        (
-                            _mm256_extracti128_si256::<1>(c[0]),
-                            _mm256_extracti128_si256::<1>(c[1]),
-                            _mm256_extracti128_si256::<1>(c[2]),
-                        )
-                    };
-                    for part in 0..3 {
-                        let tb = &RGB16_SHUF[part];
-                        let v = _mm_or_si128(
-                            _mm_or_si128(
-                                _mm_shuffle_epi8(r, _mm_loadu_si128(&tb[0])),
-                                _mm_shuffle_epi8(g, _mm_loadu_si128(&tb[1])),
-                            ),
-                            _mm_shuffle_epi8(b, _mm_loadu_si128(&tb[2])),
-                        );
-                        let o = half * 48 + part * 16;
-                        _mm_storeu_si128(
-                            <&mut [u8; 16]>::try_from(&mut out[o..o + 16]).unwrap(),
-                            v,
-                        );
-                    }
-                }
+                let sh = rgb16_shuf256(t);
+                store_rgb16_direct(t, c[0], c[1], c[2], &sh, dst);
             }
             _ => {
                 let rg_lo = _mm256_unpacklo_epi16(c[0], c[1]);
@@ -788,13 +809,12 @@ pub(crate) mod out_avx2 {
                 ];
                 for (i, p) in parts.iter().enumerate() {
                     _mm256_storeu_si256(
-                        <&mut [u8; 32]>::try_from(&mut out[i * 32..i * 32 + 32]).unwrap(),
+                        <&mut [u8; 32]>::try_from(&mut dst[i * 32..i * 32 + 32]).unwrap(),
                         *p,
                     );
                 }
             }
         }
-        dst[..32 * nch].copy_from_slice(&out[..32 * nch]);
     }
 
     /// Reads one row of single-channel 16-bit samples back into step-major
@@ -840,25 +860,140 @@ pub(crate) mod out_avx2 {
         let nch = kinds.len();
         let blocks = lw.div_ceil(16);
         let mut tmp = [0u8; 128];
+
+        // Specialized zero-overhead fast path for direct 3-channel 16-bit RGB
+        // (no LUTs, plain u16 order, identity channel maps): hoists 256-bit
+        // shuffle masks once per row, avoids 4-channel undef/zero arrays, and
+        // writes 16 pixels directly to `out_row`.
+        if !LUT
+            && nch == 3
+            && matches!(ord, Ord16::Plain)
+            && matches!(
+                (kinds[0], kinds[1], kinds[2]),
+                (OutKind::Ident, OutKind::Ident, OutKind::Ident)
+            )
+            && let (Some(s0), Some(s1), Some(s2)) = (slot_of[0], slot_of[1], slot_of[2])
+        {
+            let sh = rgb16_shuf256(t);
+            let c0 = cur[s0];
+            let c1 = cur[s1];
+            let c2 = cur[s2];
+            let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
+            let full_blocks = lw / 16;
+            for bk in 0..full_blocks {
+                let x0 = bk * 16;
+                let sl0 = &c0[x0 * NL..(x0 + 16) * NL];
+                let sl1 = &c1[x0 * NL..(x0 + 16) * NL];
+                let sl2 = &c2[x0 * NL..(x0 + 16) * NL];
+                let rows0: [__m256i; 16] =
+                    core::array::from_fn(|i| ld(t, &sl0[i * NL..i * NL + NL]));
+                let rows1: [__m256i; 16] =
+                    core::array::from_fn(|i| ld(t, &sl1[i * NL..i * NL + NL]));
+                let rows2: [__m256i; 16] =
+                    core::array::from_fn(|i| ld(t, &sl2[i * NL..i * NL + NL]));
+                let lr = transpose16(t, &rows0);
+                let lg = transpose16(t, &rows1);
+                let lb = transpose16(t, &rows2);
+                if x0 + 16 <= min_w {
+                    for l in 0..NL {
+                        let px = l * lw + x0;
+                        store_rgb16_direct(
+                            t,
+                            lr[l],
+                            lg[l],
+                            lb[l],
+                            &sh,
+                            &mut out_row[px * 6..px * 6 + 96],
+                        );
+                    }
+                } else {
+                    for l in 0..NL {
+                        let wl = widths[l] as usize;
+                        if wl <= x0 {
+                            continue;
+                        }
+                        let cnt = 16.min(wl - x0);
+                        let px = l * lw + x0;
+                        if cnt == 16 {
+                            store_rgb16_direct(
+                                t,
+                                lr[l],
+                                lg[l],
+                                lb[l],
+                                &sh,
+                                &mut out_row[px * 6..px * 6 + 96],
+                            );
+                        } else {
+                            store_rgb16_direct(t, lr[l], lg[l], lb[l], &sh, &mut tmp[..96]);
+                            out_row[px * 6..(px + cnt) * 6].copy_from_slice(&tmp[..cnt * 6]);
+                        }
+                    }
+                }
+            }
+            if full_blocks < blocks {
+                let x0 = full_blocks * 16;
+                let n = lw - x0;
+                let z = _mm256_setzero_si256();
+                let mut rows0 = [z; 16];
+                let mut rows1 = [z; 16];
+                let mut rows2 = [z; 16];
+                let sl0 = &c0[x0 * NL..(x0 + n) * NL];
+                let sl1 = &c1[x0 * NL..(x0 + n) * NL];
+                let sl2 = &c2[x0 * NL..(x0 + n) * NL];
+                for i in 0..n {
+                    let off = i * NL;
+                    rows0[i] = ld(t, &sl0[off..off + NL]);
+                    rows1[i] = ld(t, &sl1[off..off + NL]);
+                    rows2[i] = ld(t, &sl2[off..off + NL]);
+                }
+                let lr = transpose16(t, &rows0);
+                let lg = transpose16(t, &rows1);
+                let lb = transpose16(t, &rows2);
+                for l in 0..NL {
+                    let wl = widths[l] as usize;
+                    if wl <= x0 {
+                        continue;
+                    }
+                    let cnt = 16.min(wl - x0);
+                    let px = l * lw + x0;
+                    if cnt == 16 {
+                        store_rgb16_direct(
+                            t,
+                            lr[l],
+                            lg[l],
+                            lb[l],
+                            &sh,
+                            &mut out_row[px * 6..px * 6 + 96],
+                        );
+                    } else {
+                        store_rgb16_direct(t, lr[l], lg[l], lb[l], &sh, &mut tmp[..96]);
+                        out_row[px * 6..(px + cnt) * 6].copy_from_slice(&tmp[..cnt * 6]);
+                    }
+                }
+            }
+            return;
+        }
+
         let mut mapped = [0u16; 16 * NL];
         for bk in 0..blocks {
             let x0 = bk * 16;
             let n = 16.min(lw - x0);
-            let mut lanes: [[__m256i; 16]; 4] = [[_mm256_setzero_si256(); 16]; 4];
+            let mut lanes: [[__m256i; 16]; 4] = [[_mm256_undefined_si256(); 16]; 4];
             for c in 0..nch {
                 let Some(s) = slot_of[c] else { continue };
-                let mut rows = [_mm256_setzero_si256(); 16];
+                let mut rows = [_mm256_undefined_si256(); 16];
                 // `LUT`: the row has a table channel. Without one this
                 // compiles to the plain loads.
                 if !LUT || luts[c].is_empty() {
+                    let sl = &cur[s][x0 * NL..(x0 + n) * NL];
                     for (i, r) in rows.iter_mut().enumerate().take(n) {
-                        *r = ld(t, &cur[s][(x0 + i) * NL..]);
+                        *r = ld(t, &sl[i * NL..i * NL + NL]);
                     }
                 } else {
                     let src =
                         super::block_src(&cur[s][x0 * NL..(x0 + n) * NL], &luts[c], &mut mapped);
                     for (i, r) in rows.iter_mut().enumerate().take(n) {
-                        *r = ld(t, &src[i * NL..]);
+                        *r = ld(t, &src[i * NL..i * NL + NL]);
                     }
                 }
                 lanes[c] = transpose16(t, &rows);
@@ -1462,6 +1597,271 @@ pub(crate) mod out_v4x {
             let r = _mm512_mask_blend_epi16(m, lo_r, hi_r);
             d[0] = _mm512_castsi512_si256(r);
             d[1] = _mm512_extracti64x4_epi64::<1>(r);
+        }
+    }
+
+    /// Paired 16×16 `u16` transpose in 8 ZMM registers (32 vector ops, zero stack spills).
+    /// Input `a[k]` holds `[step 2k (16 lanes), step 2k+1 (16 lanes)]`.
+    /// Output `out[j]` (`j = 0..8`) holds `[lane j (steps 0..16), lane j+8 (steps 0..16)]`.
+    #[attune(v4, import_intrinsics)]
+    fn transpose16_u16_zmm(_t: X64V4Token, a: [__m512i; 8], perm: __m512i) -> [__m512i; 8] {
+        let t0 = _mm512_unpacklo_epi16(a[0], a[1]);
+        let t1 = _mm512_unpackhi_epi16(a[0], a[1]);
+        let t2 = _mm512_unpacklo_epi16(a[2], a[3]);
+        let t3 = _mm512_unpackhi_epi16(a[2], a[3]);
+        let t4 = _mm512_unpacklo_epi16(a[4], a[5]);
+        let t5 = _mm512_unpackhi_epi16(a[4], a[5]);
+        let t6 = _mm512_unpacklo_epi16(a[6], a[7]);
+        let t7 = _mm512_unpackhi_epi16(a[6], a[7]);
+
+        let u0 = _mm512_unpacklo_epi32(t0, t2);
+        let u1 = _mm512_unpackhi_epi32(t0, t2);
+        let u2 = _mm512_unpacklo_epi32(t1, t3);
+        let u3 = _mm512_unpackhi_epi32(t1, t3);
+        let u4 = _mm512_unpacklo_epi32(t4, t6);
+        let u5 = _mm512_unpackhi_epi32(t4, t6);
+        let u6 = _mm512_unpacklo_epi32(t5, t7);
+        let u7 = _mm512_unpackhi_epi32(t5, t7);
+
+        let c0 = _mm512_unpacklo_epi64(u0, u4);
+        let c1 = _mm512_unpackhi_epi64(u0, u4);
+        let c2 = _mm512_unpacklo_epi64(u1, u5);
+        let c3 = _mm512_unpackhi_epi64(u1, u5);
+        let c4 = _mm512_unpacklo_epi64(u2, u6);
+        let c5 = _mm512_unpackhi_epi64(u2, u6);
+        let c6 = _mm512_unpacklo_epi64(u3, u7);
+        let c7 = _mm512_unpackhi_epi64(u3, u7);
+
+        [
+            _mm512_permutexvar_epi16(perm, c0),
+            _mm512_permutexvar_epi16(perm, c1),
+            _mm512_permutexvar_epi16(perm, c2),
+            _mm512_permutexvar_epi16(perm, c3),
+            _mm512_permutexvar_epi16(perm, c4),
+            _mm512_permutexvar_epi16(perm, c5),
+            _mm512_permutexvar_epi16(perm, c6),
+            _mm512_permutexvar_epi16(perm, c7),
+        ]
+    }
+
+    const PERM_EVEN_ODD_U16: [u16; 32] = [
+        0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23, 8, 24, 9, 25, 10, 26, 11, 27, 12,
+        28, 13, 29, 14, 30, 15, 31,
+    ];
+
+    const fn rgb16_vpermt2w_lo(b_base: u16) -> [u16; 32] {
+        let mut t = [0u16; 32];
+        let mut k = 0;
+        while k < 32 {
+            let p = (k / 3) as u16;
+            t[k] = match k % 3 {
+                0 => p,
+                1 => 16 + p,
+                _ => b_base + p,
+            };
+            k += 1;
+        }
+        t
+    }
+
+    const fn rgb16_vpermt2w_hi(b_base: u16) -> [u16; 32] {
+        let mut t = [0u16; 32];
+        let mut j = 0;
+        while j < 16 {
+            let k = 32 + j;
+            let p = (k / 3) as u16;
+            t[j] = match k % 3 {
+                0 => p,
+                1 => 16 + p,
+                _ => b_base + p,
+            };
+            j += 1;
+        }
+        t
+    }
+
+    static RGB16_LO_LOW: [u16; 32] = rgb16_vpermt2w_lo(32);
+    static RGB16_HI_LOW: [u16; 32] = rgb16_vpermt2w_hi(32);
+    static RGB16_LO_HIGH: [u16; 32] = rgb16_vpermt2w_lo(48);
+    static RGB16_HI_HIGH: [u16; 32] = rgb16_vpermt2w_hi(48);
+
+    /// AVX-512BW direct 3-channel plain `u16` RGB row writer (zero LUTs, `Ord16::Plain`,
+    /// identity channel maps). Uses 8-ZMM register-resident 16×16 `u16` transpose +
+    /// 2-instruction `vpermt2w` RGB16 interleave (96 bytes per lane in 1×64B + 1×32B store).
+    #[attune(wrap, import_intrinsics)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn write_row16_rgb_plain(
+        t: X64V4Token,
+        c0: &[u16],
+        c1: &[u16],
+        c2: &[u16],
+        widths: &[u32; NL],
+        lw: usize,
+        out_row: &mut [u8],
+    ) {
+        let perm = _mm512_loadu_si512(&PERM_EVEN_ODD_U16);
+        let idx_lo_0 = _mm512_loadu_si512(&RGB16_LO_LOW);
+        let idx_hi_0 = _mm512_loadu_si512(&RGB16_HI_LOW);
+        let idx_lo_1 = _mm512_loadu_si512(&RGB16_LO_HIGH);
+        let idx_hi_1 = _mm512_loadu_si512(&RGB16_HI_HIGH);
+
+        let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
+        let blocks = lw.div_ceil(16);
+        let full_blocks = lw / 16;
+        let mut tmp = [0u8; 96];
+
+        macro_rules! store_lane_pair {
+            ($j:expr, $x0:expr, $all_full:expr, $lr:expr, $lg:expr, $lb:expr) => {{
+                let r_pair = $lr[$j];
+                let g_pair = $lg[$j];
+                let b_pair = $lb[$j];
+                let l0 = $j;
+                let l1 = $j + 8;
+
+                // Lane j (low 256 bits of r_pair, g_pair, b_pair)
+                let rg0 = _mm512_shuffle_i64x2::<0x44>(r_pair, g_pair);
+                let o0_lo = _mm512_permutex2var_epi16(rg0, idx_lo_0, b_pair);
+                let o0_hi =
+                    _mm512_castsi512_si256(_mm512_permutex2var_epi16(rg0, idx_hi_0, b_pair));
+                if $all_full {
+                    let px = l0 * lw + $x0;
+                    let dst = &mut out_row[px * 6..px * 6 + 96];
+                    _mm512_storeu_si512(<&mut [u8; 64]>::try_from(&mut dst[..64]).unwrap(), o0_lo);
+                    _mm256_storeu_si256(
+                        <&mut [u8; 32]>::try_from(&mut dst[64..96]).unwrap(),
+                        o0_hi,
+                    );
+                } else {
+                    let wl = widths[l0] as usize;
+                    if wl > $x0 {
+                        let cnt = 16.min(wl - $x0);
+                        let px = l0 * lw + $x0;
+                        if cnt == 16 {
+                            let dst = &mut out_row[px * 6..px * 6 + 96];
+                            _mm512_storeu_si512(
+                                <&mut [u8; 64]>::try_from(&mut dst[..64]).unwrap(),
+                                o0_lo,
+                            );
+                            _mm256_storeu_si256(
+                                <&mut [u8; 32]>::try_from(&mut dst[64..96]).unwrap(),
+                                o0_hi,
+                            );
+                        } else {
+                            _mm512_storeu_si512(
+                                <&mut [u8; 64]>::try_from(&mut tmp[..64]).unwrap(),
+                                o0_lo,
+                            );
+                            _mm256_storeu_si256(
+                                <&mut [u8; 32]>::try_from(&mut tmp[64..96]).unwrap(),
+                                o0_hi,
+                            );
+                            out_row[px * 6..(px + cnt) * 6].copy_from_slice(&tmp[..cnt * 6]);
+                        }
+                    }
+                }
+
+                // Lane j + 8 (high 256 bits of r_pair, g_pair, b_pair)
+                let rg1 = _mm512_shuffle_i64x2::<0xEE>(r_pair, g_pair);
+                let o1_lo = _mm512_permutex2var_epi16(rg1, idx_lo_1, b_pair);
+                let o1_hi =
+                    _mm512_castsi512_si256(_mm512_permutex2var_epi16(rg1, idx_hi_1, b_pair));
+                if $all_full {
+                    let px = l1 * lw + $x0;
+                    let dst = &mut out_row[px * 6..px * 6 + 96];
+                    _mm512_storeu_si512(<&mut [u8; 64]>::try_from(&mut dst[..64]).unwrap(), o1_lo);
+                    _mm256_storeu_si256(
+                        <&mut [u8; 32]>::try_from(&mut dst[64..96]).unwrap(),
+                        o1_hi,
+                    );
+                } else {
+                    let wl = widths[l1] as usize;
+                    if wl > $x0 {
+                        let cnt = 16.min(wl - $x0);
+                        let px = l1 * lw + $x0;
+                        if cnt == 16 {
+                            let dst = &mut out_row[px * 6..px * 6 + 96];
+                            _mm512_storeu_si512(
+                                <&mut [u8; 64]>::try_from(&mut dst[..64]).unwrap(),
+                                o1_lo,
+                            );
+                            _mm256_storeu_si256(
+                                <&mut [u8; 32]>::try_from(&mut dst[64..96]).unwrap(),
+                                o1_hi,
+                            );
+                        } else {
+                            _mm512_storeu_si512(
+                                <&mut [u8; 64]>::try_from(&mut tmp[..64]).unwrap(),
+                                o1_lo,
+                            );
+                            _mm256_storeu_si256(
+                                <&mut [u8; 32]>::try_from(&mut tmp[64..96]).unwrap(),
+                                o1_hi,
+                            );
+                            out_row[px * 6..(px + cnt) * 6].copy_from_slice(&tmp[..cnt * 6]);
+                        }
+                    }
+                }
+            }};
+        }
+
+        for bk in 0..full_blocks {
+            let x0 = bk * 16;
+            let lr = {
+                let sl0 = &c0[x0 * NL..(x0 + 16) * NL];
+                let a0: [__m512i; 8] = core::array::from_fn(|k| {
+                    _mm512_loadu_si512(<&[u16; 32]>::try_from(&sl0[k * 32..k * 32 + 32]).unwrap())
+                });
+                transpose16_u16_zmm(t, a0, perm)
+            };
+            let lg = {
+                let sl1 = &c1[x0 * NL..(x0 + 16) * NL];
+                let a1: [__m512i; 8] = core::array::from_fn(|k| {
+                    _mm512_loadu_si512(<&[u16; 32]>::try_from(&sl1[k * 32..k * 32 + 32]).unwrap())
+                });
+                transpose16_u16_zmm(t, a1, perm)
+            };
+            let lb = {
+                let sl2 = &c2[x0 * NL..(x0 + 16) * NL];
+                let a2: [__m512i; 8] = core::array::from_fn(|k| {
+                    _mm512_loadu_si512(<&[u16; 32]>::try_from(&sl2[k * 32..k * 32 + 32]).unwrap())
+                });
+                transpose16_u16_zmm(t, a2, perm)
+            };
+            if x0 + 16 <= min_w {
+                for j in 0..8 {
+                    store_lane_pair!(j, x0, true, lr, lg, lb);
+                }
+            } else {
+                for j in 0..8 {
+                    store_lane_pair!(j, x0, false, lr, lg, lb);
+                }
+            }
+        }
+
+        if full_blocks < blocks {
+            let x0 = full_blocks * 16;
+            let n = lw - x0;
+            let mut pad0 = [0u16; 256];
+            let mut pad1 = [0u16; 256];
+            let mut pad2 = [0u16; 256];
+            pad0[..n * NL].copy_from_slice(&c0[x0 * NL..(x0 + n) * NL]);
+            pad1[..n * NL].copy_from_slice(&c1[x0 * NL..(x0 + n) * NL]);
+            pad2[..n * NL].copy_from_slice(&c2[x0 * NL..(x0 + n) * NL]);
+            let a0: [__m512i; 8] = core::array::from_fn(|k| {
+                _mm512_loadu_si512(<&[u16; 32]>::try_from(&pad0[k * 32..k * 32 + 32]).unwrap())
+            });
+            let a1: [__m512i; 8] = core::array::from_fn(|k| {
+                _mm512_loadu_si512(<&[u16; 32]>::try_from(&pad1[k * 32..k * 32 + 32]).unwrap())
+            });
+            let a2: [__m512i; 8] = core::array::from_fn(|k| {
+                _mm512_loadu_si512(<&[u16; 32]>::try_from(&pad2[k * 32..k * 32 + 32]).unwrap())
+            });
+            let lr = transpose16_u16_zmm(t, a0, perm);
+            let lg = transpose16_u16_zmm(t, a1, perm);
+            let lb = transpose16_u16_zmm(t, a2, perm);
+            for j in 0..8 {
+                store_lane_pair!(j, x0, false, lr, lg, lb);
+            }
         }
     }
 
@@ -2654,7 +3054,7 @@ pub(crate) mod out_neon {
 
     /// Writes one row of 16-bit (u16, f16 or i16) output; same bytes as
     /// `out_avx2::write_row16`.
-    #[arcane]
+    #[attune(wrap, import_intrinsics)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn write_row16(
         t: NeonToken,
@@ -2672,6 +3072,79 @@ pub(crate) mod out_neon {
         let t16: [[uint8x16_t; 3]; 3] =
             core::array::from_fn(|p| core::array::from_fn(|c| v8(t, RGB16_SHUF[p][c])));
         let blocks = lw.div_ceil(16);
+
+        // Fast path: direct 3-channel plain u16 RGB with identity maps and no LUTs.
+        if nch == 3
+            && matches!(ord, Ord16::Plain)
+            && matches!(
+                (kinds[0], kinds[1], kinds[2]),
+                (OutKind::Ident, OutKind::Ident, OutKind::Ident)
+            )
+            && luts[0].is_empty()
+            && luts[1].is_empty()
+            && luts[2].is_empty()
+            && let (Some(s0), Some(s1), Some(s2)) = (slot_of[0], slot_of[1], slot_of[2])
+        {
+            let c0 = cur[s0];
+            let c1 = cur[s1];
+            let c2 = cur[s2];
+            let mut tmp = [0u8; 96];
+            for bk in 0..blocks {
+                let x0 = bk * 16;
+                let n = 16.min(lw - x0);
+                let mut rows0 = [zero; 16];
+                let mut rows1 = [zero; 16];
+                let mut rows2 = [zero; 16];
+                let sl0 = &c0[x0 * NL..(x0 + n) * NL];
+                let sl1 = &c1[x0 * NL..(x0 + n) * NL];
+                let sl2 = &c2[x0 * NL..(x0 + n) * NL];
+                for i in 0..n {
+                    let off = i * NL;
+                    rows0[i] = u16x16::from_slice_t(t, &sl0[off..off + NL]);
+                    rows1[i] = u16x16::from_slice_t(t, &sl1[off..off + NL]);
+                    rows2[i] = u16x16::from_slice_t(t, &sl2[off..off + NL]);
+                }
+                let lr = transpose16(t, &rows0);
+                let lg = transpose16(t, &rows1);
+                let lb = transpose16(t, &rows2);
+                for l in 0..NL {
+                    let wl = widths[l] as usize;
+                    if wl <= x0 {
+                        continue;
+                    }
+                    let cnt = 16.min(wl - x0);
+                    let r = lr[l].into_repr();
+                    let g = lg[l].into_repr();
+                    let b = lb[l].into_repr();
+                    let px = l * lw + x0;
+                    let store96 = |dst: &mut [u8; 96]| {
+                        let (lo_h, hi_h) = dst.split_at_mut(48);
+                        for (h, half_dst) in [lo_h, hi_h].into_iter().enumerate() {
+                            let r8 = vreinterpretq_u8_u16(r[h]);
+                            let g8 = vreinterpretq_u8_u16(g[h]);
+                            let b8 = vreinterpretq_u8_u16(b[h]);
+                            let (d0, rest) = half_dst.split_at_mut(16);
+                            let (d1, d2) = rest.split_at_mut(16);
+                            for (p, d) in [d0, d1, d2].into_iter().enumerate() {
+                                let v = vorrq_u8(
+                                    vorrq_u8(vqtbl1q_u8(r8, t16[p][0]), vqtbl1q_u8(g8, t16[p][1])),
+                                    vqtbl1q_u8(b8, t16[p][2]),
+                                );
+                                vst1q_u8(d.try_into().unwrap(), v);
+                            }
+                        }
+                    };
+                    if cnt == 16 {
+                        store96((&mut out_row[px * 6..px * 6 + 96]).try_into().unwrap());
+                    } else {
+                        store96(&mut tmp);
+                        out_row[px * 6..(px + cnt) * 6].copy_from_slice(&tmp[..cnt * 6]);
+                    }
+                }
+            }
+            return;
+        }
+
         let mut mapped = [0u16; 16 * NL];
         for bk in 0..blocks {
             let x0 = bk * 16;

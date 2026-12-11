@@ -524,17 +524,30 @@ impl<'s, C: Fn() -> bool + Sync> TileReader<'s, C> {
     /// stream cannot be resumed; temporary input exhaustion belongs to the feed
     /// adapter and must not call this complete-object operation.
     pub fn read<'a>(&mut self, input: &'a [u8]) -> Result<TileEvent<'a>, Error> {
+        self.read_maybe_deferred(input, false)
+            .map(|(event, _)| event)
+    }
+
+    pub(crate) fn read_maybe_deferred<'a>(
+        &mut self,
+        input: &'a [u8],
+        defer_unit_digest: bool,
+    ) -> Result<(TileEvent<'a>, Option<super::object::DeferredDigest<'a>>), Error> {
         if self.failed {
             return Err(Error::Corrupt("failed V4 tile stream"));
         }
-        let result = self.read_inner(input);
+        let result = self.read_inner(input, defer_unit_digest);
         if result.is_err() {
             self.failed = true;
         }
         result
     }
 
-    fn read_inner<'a>(&mut self, input: &'a [u8]) -> Result<TileEvent<'a>, Error> {
+    fn read_inner<'a>(
+        &mut self,
+        input: &'a [u8],
+        defer_unit_digest: bool,
+    ) -> Result<(TileEvent<'a>, Option<super::object::DeferredDigest<'a>>), Error> {
         // Deny an oversized declared tile extent before hashing its body.
         if let Some(tile) = &self.open {
             let mut prefix = ByteReader::new(input);
@@ -548,11 +561,9 @@ impl<'s, C: Fn() -> bool + Sync> TileReader<'s, C> {
                 return Err(Error::TooLarge);
             }
         }
-        let object = if self.input_admitted {
-            self.objects.read_admitted(input)?
-        } else {
-            self.objects.read(input)?
-        };
+        let (object, deferred) =
+            self.objects
+                .read_maybe_deferred(input, self.input_admitted, defer_unit_digest)?;
         let end = self
             .offset
             .checked_add(object.encoded_len as u64)
@@ -652,7 +663,7 @@ impl<'s, C: Fn() -> bool + Sync> TileReader<'s, C> {
             }
         };
         self.offset = end;
-        Ok(event)
+        Ok((event, deferred))
     }
 
     fn hash_bytes(&mut self, bytes: &[u8]) -> Result<(), Error> {

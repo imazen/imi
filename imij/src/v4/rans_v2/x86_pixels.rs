@@ -633,73 +633,116 @@ pub(super) fn write_row_rgb_avx2<const NCH: usize>(
     let shuf: [[__m128i; 3]; 3] = core::array::from_fn(|part| {
         core::array::from_fn(|ch| _mm_loadu_si128(&crate::recon::RGB8_SHUF[part][ch]))
     });
+    let g_all = &pix_cur[0][..lw];
+    let r_all = &pix_cur[1][..lw];
+    let b_all = &pix_cur[2][..lw];
+    let a_all = if NCH == 4 { &pix_cur[3][..lw] } else { g_all };
+    let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
     let blocks = lw.div_ceil(16);
+    let full_blocks = lw / 16;
     let mut tmp = [0u8; 64];
 
     if NCH == 4 {
         for bk in 0..blocks {
             let x0 = bk * 16;
             let n = 16.min(lw - x0);
-            let mut rb_rows = [zero; 16];
-            let mut ga_rows = [zero; 16];
-            if adapt.is_some() {
-                for i in 0..n {
-                    let x = x0 + i;
-                    let g8 = _mm_loadu_si128(&pix_cur[0][x]);
-                    let gv = _mm256_cvtepu8_epi16(g8);
-                    let ri = _mm256_cvtepu8_epi16(_mm_loadu_si128(&pix_cur[1][x]));
-                    let bi = _mm256_cvtepu8_epi16(_mm_loadu_si128(&pix_cur[2][x]));
-                    let a8 = _mm_loadu_si128(&pix_cur[3][x]);
-                    let gs = _mm256_sub_epi16(gv, c128);
-                    let pr = _mm256_srai_epi16::<5>(_mm256_mullo_epi16(v_gr, gs));
-                    let rv = _mm256_and_si256(_mm256_add_epi16(ri, pr), mask_ff);
-                    let rs = _mm256_sub_epi16(rv, c128);
-                    let pb = _mm256_srai_epi16::<5>(_mm256_add_epi16(
-                        _mm256_mullo_epi16(v_gb, gs),
-                        _mm256_mullo_epi16(v_rb, rs),
-                    ));
-                    let bv = _mm256_and_si256(_mm256_add_epi16(bi, pb), mask_ff);
-                    let r8 = pack_u16x16_to_u8(t, rv);
-                    let b8 = pack_u16x16_to_u8(t, bv);
-                    rb_rows[i] = _mm256_set_m128i(b8, r8);
-                    ga_rows[i] = _mm256_set_m128i(a8, g8);
-                }
-            } else if decor == 1 {
-                for i in 0..n {
-                    let x = x0 + i;
-                    let g8 = _mm_loadu_si128(&pix_cur[0][x]);
-                    let r8 = _mm_add_epi8(_mm_loadu_si128(&pix_cur[1][x]), g8);
-                    let b8 = _mm_add_epi8(_mm_loadu_si128(&pix_cur[2][x]), g8);
-                    let a8 = _mm_loadu_si128(&pix_cur[3][x]);
-                    rb_rows[i] = _mm256_set_m128i(b8, r8);
-                    ga_rows[i] = _mm256_set_m128i(a8, g8);
+            let gs_sl = &g_all[x0..x0 + n];
+            let rs_sl = &r_all[x0..x0 + n];
+            let bs_sl = &b_all[x0..x0 + n];
+            let as_sl = &a_all[x0..x0 + n];
+            let (rb_rows, ga_rows) = if bk < full_blocks && adapt.is_none() {
+                if decor == 1 {
+                    let mut rb = [zero; 16];
+                    let mut ga = [zero; 16];
+                    for i in 0..16 {
+                        let g8 = _mm_loadu_si128(&gs_sl[i]);
+                        let r8 = _mm_add_epi8(_mm_loadu_si128(&rs_sl[i]), g8);
+                        let b8 = _mm_add_epi8(_mm_loadu_si128(&bs_sl[i]), g8);
+                        let a8 = _mm_loadu_si128(&as_sl[i]);
+                        rb[i] = _mm256_set_m128i(b8, r8);
+                        ga[i] = _mm256_set_m128i(a8, g8);
+                    }
+                    (rb, ga)
+                } else {
+                    let mut rb = [zero; 16];
+                    let mut ga = [zero; 16];
+                    for i in 0..16 {
+                        let g8 = _mm_loadu_si128(&gs_sl[i]);
+                        let r8 = _mm_loadu_si128(&rs_sl[i]);
+                        let b8 = _mm_loadu_si128(&bs_sl[i]);
+                        let a8 = _mm_loadu_si128(&as_sl[i]);
+                        rb[i] = _mm256_set_m128i(b8, r8);
+                        ga[i] = _mm256_set_m128i(a8, g8);
+                    }
+                    (rb, ga)
                 }
             } else {
-                for i in 0..n {
-                    let x = x0 + i;
-                    let g8 = _mm_loadu_si128(&pix_cur[0][x]);
-                    let r8 = _mm_loadu_si128(&pix_cur[1][x]);
-                    let b8 = _mm_loadu_si128(&pix_cur[2][x]);
-                    let a8 = _mm_loadu_si128(&pix_cur[3][x]);
-                    rb_rows[i] = _mm256_set_m128i(b8, r8);
-                    ga_rows[i] = _mm256_set_m128i(a8, g8);
+                let mut rb_rows = [zero; 16];
+                let mut ga_rows = [zero; 16];
+                if adapt.is_some() {
+                    for i in 0..n {
+                        let g8 = _mm_loadu_si128(&gs_sl[i]);
+                        let gv = _mm256_cvtepu8_epi16(g8);
+                        let ri = _mm256_cvtepu8_epi16(_mm_loadu_si128(&rs_sl[i]));
+                        let bi = _mm256_cvtepu8_epi16(_mm_loadu_si128(&bs_sl[i]));
+                        let a8 = _mm_loadu_si128(&as_sl[i]);
+                        let gs = _mm256_sub_epi16(gv, c128);
+                        let pr = _mm256_srai_epi16::<5>(_mm256_mullo_epi16(v_gr, gs));
+                        let rv = _mm256_and_si256(_mm256_add_epi16(ri, pr), mask_ff);
+                        let rs = _mm256_sub_epi16(rv, c128);
+                        let pb = _mm256_srai_epi16::<5>(_mm256_add_epi16(
+                            _mm256_mullo_epi16(v_gb, gs),
+                            _mm256_mullo_epi16(v_rb, rs),
+                        ));
+                        let bv = _mm256_and_si256(_mm256_add_epi16(bi, pb), mask_ff);
+                        let r8 = pack_u16x16_to_u8(t, rv);
+                        let b8 = pack_u16x16_to_u8(t, bv);
+                        rb_rows[i] = _mm256_set_m128i(b8, r8);
+                        ga_rows[i] = _mm256_set_m128i(a8, g8);
+                    }
+                } else if decor == 1 {
+                    for i in 0..n {
+                        let g8 = _mm_loadu_si128(&gs_sl[i]);
+                        let r8 = _mm_add_epi8(_mm_loadu_si128(&rs_sl[i]), g8);
+                        let b8 = _mm_add_epi8(_mm_loadu_si128(&bs_sl[i]), g8);
+                        let a8 = _mm_loadu_si128(&as_sl[i]);
+                        rb_rows[i] = _mm256_set_m128i(b8, r8);
+                        ga_rows[i] = _mm256_set_m128i(a8, g8);
+                    }
+                } else {
+                    for i in 0..n {
+                        let g8 = _mm_loadu_si128(&gs_sl[i]);
+                        let r8 = _mm_loadu_si128(&rs_sl[i]);
+                        let b8 = _mm_loadu_si128(&bs_sl[i]);
+                        let a8 = _mm_loadu_si128(&as_sl[i]);
+                        rb_rows[i] = _mm256_set_m128i(b8, r8);
+                        ga_rows[i] = _mm256_set_m128i(a8, g8);
+                    }
                 }
-            }
+                (rb_rows, ga_rows)
+            };
 
             let lanes_rb = transpose16_u8_pair_avx2(t, &rb_rows);
             let lanes_ga = transpose16_u8_pair_avx2(t, &ga_rows);
-            for l in 0..NL {
-                let wl = widths[l] as usize;
-                if wl <= x0 {
-                    continue;
-                }
-                let cnt = 16.min(wl - x0);
-                let px = l * lw + x0;
-                if cnt == 16 {
+            if x0 + 16 <= min_w {
+                for l in 0..NL {
+                    let px = l * lw + x0;
                     store_rgba16_paired(t, lanes_rb[l], lanes_ga[l], &mut out_row[px * 4..]);
-                } else {
-                    store_rgba16_paired(t, lanes_rb[l], lanes_ga[l], &mut tmp);
-                    out_row[px * 4..(px + cnt) * 4].copy_from_slice(&tmp[..cnt * 4]);
+                }
+            } else {
+                for l in 0..NL {
+                    let wl = widths[l] as usize;
+                    if wl <= x0 {
+                        continue;
+                    }
+                    let cnt = 16.min(wl - x0);
+                    let px = l * lw + x0;
+                    if cnt == 16 {
+                        store_rgba16_paired(t, lanes_rb[l], lanes_ga[l], &mut out_row[px * 4..]);
+                    } else {
+                        store_rgba16_paired(t, lanes_rb[l], lanes_ga[l], &mut tmp);
+                        out_row[px * 4..(px + cnt) * 4].copy_from_slice(&tmp[..cnt * 4]);
+                    }
                 }
             }
         }
@@ -707,68 +750,412 @@ pub(super) fn write_row_rgb_avx2<const NCH: usize>(
         for bk in 0..blocks {
             let x0 = bk * 16;
             let n = 16.min(lw - x0);
-            let mut rg_rows = [zero; 16];
-            let mut b_rows = [zero8; 16];
-            if adapt.is_some() {
-                for i in 0..n {
-                    let x = x0 + i;
-                    let g8 = _mm_loadu_si128(&pix_cur[0][x]);
-                    let gv = _mm256_cvtepu8_epi16(g8);
-                    let ri = _mm256_cvtepu8_epi16(_mm_loadu_si128(&pix_cur[1][x]));
-                    let bi = _mm256_cvtepu8_epi16(_mm_loadu_si128(&pix_cur[2][x]));
-                    let gs = _mm256_sub_epi16(gv, c128);
-                    let pr = _mm256_srai_epi16::<5>(_mm256_mullo_epi16(v_gr, gs));
-                    let rv = _mm256_and_si256(_mm256_add_epi16(ri, pr), mask_ff);
-                    let rs = _mm256_sub_epi16(rv, c128);
-                    let pb = _mm256_srai_epi16::<5>(_mm256_add_epi16(
-                        _mm256_mullo_epi16(v_gb, gs),
-                        _mm256_mullo_epi16(v_rb, rs),
-                    ));
-                    let bv = _mm256_and_si256(_mm256_add_epi16(bi, pb), mask_ff);
-                    let r8 = pack_u16x16_to_u8(t, rv);
-                    let b8 = pack_u16x16_to_u8(t, bv);
-                    rg_rows[i] = _mm256_set_m128i(g8, r8);
-                    b_rows[i] = b8;
-                }
-            } else if decor == 1 {
-                for i in 0..n {
-                    let x = x0 + i;
-                    let g8 = _mm_loadu_si128(&pix_cur[0][x]);
-                    let r8 = _mm_add_epi8(_mm_loadu_si128(&pix_cur[1][x]), g8);
-                    let b8 = _mm_add_epi8(_mm_loadu_si128(&pix_cur[2][x]), g8);
-                    rg_rows[i] = _mm256_set_m128i(g8, r8);
-                    b_rows[i] = b8;
+            let gs_sl = &g_all[x0..x0 + n];
+            let rs_sl = &r_all[x0..x0 + n];
+            let bs_sl = &b_all[x0..x0 + n];
+            let (rg_rows, b_rows) = if bk < full_blocks && adapt.is_none() {
+                if decor == 1 {
+                    let mut rg = [zero; 16];
+                    let mut bb = [zero8; 16];
+                    for i in 0..16 {
+                        let g8 = _mm_loadu_si128(&gs_sl[i]);
+                        let r8 = _mm_add_epi8(_mm_loadu_si128(&rs_sl[i]), g8);
+                        let b8 = _mm_add_epi8(_mm_loadu_si128(&bs_sl[i]), g8);
+                        rg[i] = _mm256_set_m128i(g8, r8);
+                        bb[i] = b8;
+                    }
+                    (rg, bb)
+                } else {
+                    let mut rg = [zero; 16];
+                    let mut bb = [zero8; 16];
+                    for i in 0..16 {
+                        let g8 = _mm_loadu_si128(&gs_sl[i]);
+                        let r8 = _mm_loadu_si128(&rs_sl[i]);
+                        let b8 = _mm_loadu_si128(&bs_sl[i]);
+                        rg[i] = _mm256_set_m128i(g8, r8);
+                        bb[i] = b8;
+                    }
+                    (rg, bb)
                 }
             } else {
-                for i in 0..n {
-                    let x = x0 + i;
-                    let g8 = _mm_loadu_si128(&pix_cur[0][x]);
-                    let r8 = _mm_loadu_si128(&pix_cur[1][x]);
-                    let b8 = _mm_loadu_si128(&pix_cur[2][x]);
-                    rg_rows[i] = _mm256_set_m128i(g8, r8);
-                    b_rows[i] = b8;
+                let mut rg_rows = [zero; 16];
+                let mut b_rows = [zero8; 16];
+                if adapt.is_some() {
+                    for i in 0..n {
+                        let g8 = _mm_loadu_si128(&gs_sl[i]);
+                        let gv = _mm256_cvtepu8_epi16(g8);
+                        let ri = _mm256_cvtepu8_epi16(_mm_loadu_si128(&rs_sl[i]));
+                        let bi = _mm256_cvtepu8_epi16(_mm_loadu_si128(&bs_sl[i]));
+                        let gs = _mm256_sub_epi16(gv, c128);
+                        let pr = _mm256_srai_epi16::<5>(_mm256_mullo_epi16(v_gr, gs));
+                        let rv = _mm256_and_si256(_mm256_add_epi16(ri, pr), mask_ff);
+                        let rs = _mm256_sub_epi16(rv, c128);
+                        let pb = _mm256_srai_epi16::<5>(_mm256_add_epi16(
+                            _mm256_mullo_epi16(v_gb, gs),
+                            _mm256_mullo_epi16(v_rb, rs),
+                        ));
+                        let bv = _mm256_and_si256(_mm256_add_epi16(bi, pb), mask_ff);
+                        let r8 = pack_u16x16_to_u8(t, rv);
+                        let b8 = pack_u16x16_to_u8(t, bv);
+                        rg_rows[i] = _mm256_set_m128i(g8, r8);
+                        b_rows[i] = b8;
+                    }
+                } else if decor == 1 {
+                    for i in 0..n {
+                        let g8 = _mm_loadu_si128(&gs_sl[i]);
+                        let r8 = _mm_add_epi8(_mm_loadu_si128(&rs_sl[i]), g8);
+                        let b8 = _mm_add_epi8(_mm_loadu_si128(&bs_sl[i]), g8);
+                        rg_rows[i] = _mm256_set_m128i(g8, r8);
+                        b_rows[i] = b8;
+                    }
+                } else {
+                    for i in 0..n {
+                        let g8 = _mm_loadu_si128(&gs_sl[i]);
+                        let r8 = _mm_loadu_si128(&rs_sl[i]);
+                        let b8 = _mm_loadu_si128(&bs_sl[i]);
+                        rg_rows[i] = _mm256_set_m128i(g8, r8);
+                        b_rows[i] = b8;
+                    }
                 }
-            }
+                (rg_rows, b_rows)
+            };
 
             let lanes_rg = transpose16_u8_pair_avx2(t, &rg_rows);
             let lanes_b = transpose16_u8_sse(t, &b_rows);
-            for l in 0..NL {
-                let wl = widths[l] as usize;
-                if wl <= x0 {
-                    continue;
-                }
-                let cnt = 16.min(wl - x0);
-                let r = _mm256_castsi256_si128(lanes_rg[l]);
-                let g = _mm256_extracti128_si256::<1>(lanes_rg[l]);
-                let b = lanes_b[l];
-                let px = l * lw + x0;
-                if cnt == 16 {
+            if x0 + 16 <= min_w {
+                for l in 0..NL {
+                    let r = _mm256_castsi256_si128(lanes_rg[l]);
+                    let g = _mm256_extracti128_si256::<1>(lanes_rg[l]);
+                    let b = lanes_b[l];
+                    let px = l * lw + x0;
                     store_rgb16_u8(t, r, g, b, &shuf, &mut out_row[px * 3..]);
-                } else {
-                    store_rgb16_u8(t, r, g, b, &shuf, &mut tmp);
-                    out_row[px * 3..(px + cnt) * 3].copy_from_slice(&tmp[..cnt * 3]);
+                }
+            } else {
+                for l in 0..NL {
+                    let wl = widths[l] as usize;
+                    if wl <= x0 {
+                        continue;
+                    }
+                    let cnt = 16.min(wl - x0);
+                    let r = _mm256_castsi256_si128(lanes_rg[l]);
+                    let g = _mm256_extracti128_si256::<1>(lanes_rg[l]);
+                    let b = lanes_b[l];
+                    let px = l * lw + x0;
+                    if cnt == 16 {
+                        store_rgb16_u8(t, r, g, b, &shuf, &mut out_row[px * 3..]);
+                    } else {
+                        store_rgb16_u8(t, r, g, b, &shuf, &mut tmp);
+                        out_row[px * 3..(px + cnt) * 3].copy_from_slice(&tmp[..cnt * 3]);
+                    }
                 }
             }
         }
     }
+}
+
+/// AVX-512 VBMI (`X64V4xToken`) native 8-bit RGB/RGBA inverse color transform +
+/// 12-instruction `vpermt2b` 16×16 transpose + 2-instruction `vpermt2b` interleave.
+/// Handles `decor == 0` (None), `decor == 1` (SubGreen), and `DECOR_ADAPT_PIX` (`adapt`).
+#[cfg(feature = "avx512")]
+#[attune(wrap, import_intrinsics)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn write_row_rgb_v4x<const NCH: usize>(
+    _t: X64V4xToken,
+    pix_cur: &[Vec<[u8; NL]>; 4],
+    decor: u8,
+    adapt: Option<&AdaptWeights>,
+    widths: &[u32; NL],
+    lw: usize,
+    out_row: &mut [u8],
+) -> bool {
+    const fn tr(m: usize, hi: bool) -> [u8; 64] {
+        let mut t = [0u8; 64];
+        let mut p = 0;
+        while p < 64 {
+            let (l, s): (usize, usize) = (p / 16, p % 16);
+            let s = if hi { s.wrapping_sub(8) } else { s };
+            if s < 8 {
+                t[p] = ((s / 4) * 64 + (s % 4) * 16 + 4 * m + l) as u8;
+            }
+            p += 1;
+        }
+        t
+    }
+    static TR_LO: [[u8; 64]; 4] = [tr(0, false), tr(1, false), tr(2, false), tr(3, false)];
+    static TR_HI: [[u8; 64]; 4] = [tr(0, true), tr(1, true), tr(2, true), tr(3, true)];
+    const HI_MASK: u64 = 0xFF00_FF00_FF00_FF00;
+
+    const fn rgb1(l: usize) -> [u8; 64] {
+        let mut t = [0u8; 64];
+        let mut p = 0;
+        while p < 48 {
+            let (s, c) = (p / 3, p % 3);
+            t[p] = match c {
+                0 => (l * 16 + s) as u8,
+                1 => (64 + l * 16 + s) as u8,
+                _ => 0,
+            };
+            p += 1;
+        }
+        t
+    }
+    const fn rgb2(l: usize) -> [u8; 64] {
+        let mut t = [0u8; 64];
+        let mut p = 0;
+        while p < 64 {
+            t[p] = if p < 48 && p % 3 == 2 {
+                (64 + l * 16 + p / 3) as u8
+            } else {
+                p as u8
+            };
+            p += 1;
+        }
+        t
+    }
+    static RGB1: [[u8; 64]; 4] = [rgb1(0), rgb1(1), rgb1(2), rgb1(3)];
+    static RGB2: [[u8; 64]; 4] = [rgb2(0), rgb2(1), rgb2(2), rgb2(3)];
+
+    const fn rgba(l: usize) -> [u8; 64] {
+        let mut t = [0u8; 64];
+        let mut p = 0;
+        while p < 64 {
+            let (s, c) = (p / 4, p % 4);
+            t[p] = ((c % 2) * 64 + l * 16 + s) as u8;
+            p += 1;
+        }
+        t
+    }
+    static RGBA: [[u8; 64]; 4] = [rgba(0), rgba(1), rgba(2), rgba(3)];
+    const BA_MASK: u64 = 0xCCCC_CCCC_CCCC_CCCC;
+
+    let tr_lo: [__m512i; 4] = core::array::from_fn(|m| _mm512_loadu_si512(&TR_LO[m]));
+    let tr_hi: [__m512i; 4] = core::array::from_fn(|m| _mm512_loadu_si512(&TR_HI[m]));
+
+    let g_all = &pix_cur[0][..lw];
+    let r_all = &pix_cur[1][..lw];
+    let b_all = &pix_cur[2][..lw];
+    let a_all = if NCH == 4 { &pix_cur[3][..lw] } else { g_all };
+    let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
+    let blocks = lw.div_ceil(16);
+    let full_blocks = lw / 16;
+    let mut tmp = [0u8; 64];
+
+    macro_rules! transpose4 {
+        ($a:expr) => {{
+            core::array::from_fn::<__m512i, 4, _>(|m| {
+                let lo = _mm512_permutex2var_epi8($a[0], tr_lo[m], $a[1]);
+                let hi = _mm512_permutex2var_epi8($a[2], tr_hi[m], $a[3]);
+                _mm512_mask_blend_epi8(HI_MASK, lo, hi)
+            })
+        }};
+    }
+
+    macro_rules! emit_block {
+        ($x0:expr, $lt_r:expr, $lt_g:expr, $lt_b:expr, $lt_a:expr) => {{
+            if NCH == 3 {
+                let rgb1_v: [__m512i; 4] = core::array::from_fn(|l| _mm512_loadu_si512(&RGB1[l]));
+                let rgb2_v: [__m512i; 4] = core::array::from_fn(|l| _mm512_loadu_si512(&RGB2[l]));
+                if $x0 + 22 <= min_w {
+                    for l in 0..NL {
+                        let (m, li) = (l / 4, l % 4);
+                        let u = _mm512_permutex2var_epi8($lt_r[m], rgb1_v[li], $lt_g[m]);
+                        let v = _mm512_permutex2var_epi8(u, rgb2_v[li], $lt_b[m]);
+                        let px = l * lw + $x0;
+                        let o: &mut [u8; 64] =
+                            (&mut out_row[px * 3..px * 3 + 64]).try_into().unwrap();
+                        _mm512_storeu_si512(o, v);
+                    }
+                } else {
+                    for l in 0..NL {
+                        let wl = widths[l] as usize;
+                        if wl <= $x0 {
+                            continue;
+                        }
+                        let cnt = 16.min(wl - $x0);
+                        let (m, li) = (l / 4, l % 4);
+                        let u = _mm512_permutex2var_epi8($lt_r[m], rgb1_v[li], $lt_g[m]);
+                        let v = _mm512_permutex2var_epi8(u, rgb2_v[li], $lt_b[m]);
+                        let px = l * lw + $x0;
+                        if cnt == 16 && wl >= $x0 + 22 {
+                            let o: &mut [u8; 64] =
+                                (&mut out_row[px * 3..px * 3 + 64]).try_into().unwrap();
+                            _mm512_storeu_si512(o, v);
+                        } else if cnt == 16 {
+                            _mm512_storeu_si512(&mut tmp, v);
+                            let o: &mut [u8; 48] =
+                                (&mut out_row[px * 3..px * 3 + 48]).try_into().unwrap();
+                            *o = tmp[..48].try_into().unwrap();
+                        } else {
+                            let bytes = cnt * 3;
+                            _mm512_storeu_si512(&mut tmp, v);
+                            out_row[px * 3..px * 3 + bytes].copy_from_slice(&tmp[..bytes]);
+                        }
+                    }
+                }
+            } else {
+                let rgba_v: [__m512i; 4] = core::array::from_fn(|l| _mm512_loadu_si512(&RGBA[l]));
+                if $x0 + 16 <= min_w {
+                    for l in 0..NL {
+                        let (m, li) = (l / 4, l % 4);
+                        let idx = rgba_v[li];
+                        let rg = _mm512_permutex2var_epi8($lt_r[m], idx, $lt_g[m]);
+                        let ba = _mm512_permutex2var_epi8($lt_b[m], idx, $lt_a[m]);
+                        let v = _mm512_mask_blend_epi8(BA_MASK, rg, ba);
+                        let px = l * lw + $x0;
+                        let o: &mut [u8; 64] =
+                            (&mut out_row[px * 4..px * 4 + 64]).try_into().unwrap();
+                        _mm512_storeu_si512(o, v);
+                    }
+                } else {
+                    for l in 0..NL {
+                        let wl = widths[l] as usize;
+                        if wl <= $x0 {
+                            continue;
+                        }
+                        let cnt = 16.min(wl - $x0);
+                        let (m, li) = (l / 4, l % 4);
+                        let idx = rgba_v[li];
+                        let rg = _mm512_permutex2var_epi8($lt_r[m], idx, $lt_g[m]);
+                        let ba = _mm512_permutex2var_epi8($lt_b[m], idx, $lt_a[m]);
+                        let v = _mm512_mask_blend_epi8(BA_MASK, rg, ba);
+                        let px = l * lw + $x0;
+                        if cnt == 16 {
+                            let o: &mut [u8; 64] =
+                                (&mut out_row[px * 4..px * 4 + 64]).try_into().unwrap();
+                            _mm512_storeu_si512(o, v);
+                        } else {
+                            let bytes = cnt * 4;
+                            _mm512_storeu_si512(&mut tmp, v);
+                            out_row[px * 4..px * 4 + bytes].copy_from_slice(&tmp[..bytes]);
+                        }
+                    }
+                }
+            }
+        }};
+    }
+
+    let z512 = _mm512_setzero_si512();
+    let c128_512 = _mm512_set1_epi16(128);
+    let mff_512 = _mm512_set1_epi16(0x00FF);
+    let (v_gr512, v_gb512, v_rb512) = if let Some(aw) = adapt {
+        let gr = _mm256_loadu_si256(&aw.gr);
+        let gb = _mm256_loadu_si256(&aw.gb);
+        let rb = _mm256_loadu_si256(&aw.rb);
+        (
+            _mm512_inserti64x4::<1>(_mm512_castsi256_si512(gr), gr),
+            _mm512_inserti64x4::<1>(_mm512_castsi256_si512(gb), gb),
+            _mm512_inserti64x4::<1>(_mm512_castsi256_si512(rb), rb),
+        )
+    } else {
+        (z512, z512, z512)
+    };
+
+    macro_rules! adapt_pair32 {
+        ($g32:expr, $r32:expr, $b32:expr) => {{
+            let gv = _mm512_cvtepu8_epi16($g32);
+            let ri = _mm512_cvtepu8_epi16($r32);
+            let bi = _mm512_cvtepu8_epi16($b32);
+            let gs = _mm512_sub_epi16(gv, c128_512);
+            let pr = _mm512_srai_epi16::<5>(_mm512_mullo_epi16(v_gr512, gs));
+            let rv = _mm512_and_si512(_mm512_add_epi16(ri, pr), mff_512);
+            let rs = _mm512_sub_epi16(rv, c128_512);
+            let pb = _mm512_srai_epi16::<5>(_mm512_add_epi16(
+                _mm512_mullo_epi16(v_gb512, gs),
+                _mm512_mullo_epi16(v_rb512, rs),
+            ));
+            let bv = _mm512_and_si512(_mm512_add_epi16(bi, pb), mff_512);
+            (_mm512_cvtepi16_epi8(rv), _mm512_cvtepi16_epi8(bv))
+        }};
+    }
+
+    macro_rules! load_lift4 {
+        ($g_b:expr, $r_b:expr, $b_b:expr) => {{
+            let ag: [__m512i; 4] = core::array::from_fn(|k| _mm512_loadu_si512(&$g_b[k]));
+            let (ar, ab): ([__m512i; 4], [__m512i; 4]) = if adapt.is_some() {
+                let mut ar = [z512; 4];
+                let mut ab = [z512; 4];
+                for k in 0..4 {
+                    let g_lo = _mm512_castsi512_si256(ag[k]);
+                    let g_hi = _mm512_extracti64x4_epi64::<1>(ag[k]);
+                    let r_full = _mm512_loadu_si512(&$r_b[k]);
+                    let b_full = _mm512_loadu_si512(&$b_b[k]);
+                    let (rl, bl) = adapt_pair32!(
+                        g_lo,
+                        _mm512_castsi512_si256(r_full),
+                        _mm512_castsi512_si256(b_full)
+                    );
+                    let (rh, bh) = adapt_pair32!(
+                        g_hi,
+                        _mm512_extracti64x4_epi64::<1>(r_full),
+                        _mm512_extracti64x4_epi64::<1>(b_full)
+                    );
+                    ar[k] = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(rl), rh);
+                    ab[k] = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(bl), bh);
+                }
+                (ar, ab)
+            } else if decor == 1 {
+                (
+                    core::array::from_fn(|k| _mm512_add_epi8(_mm512_loadu_si512(&$r_b[k]), ag[k])),
+                    core::array::from_fn(|k| _mm512_add_epi8(_mm512_loadu_si512(&$b_b[k]), ag[k])),
+                )
+            } else {
+                (
+                    core::array::from_fn(|k| _mm512_loadu_si512(&$r_b[k])),
+                    core::array::from_fn(|k| _mm512_loadu_si512(&$b_b[k])),
+                )
+            };
+            (ag, ar, ab)
+        }};
+    }
+
+    for bk in 0..full_blocks {
+        let x0 = bk * 16;
+        let g_b: &[[u8; 64]] = bytemuck::cast_slice(&g_all[x0..x0 + 16]);
+        let r_b: &[[u8; 64]] = bytemuck::cast_slice(&r_all[x0..x0 + 16]);
+        let b_b: &[[u8; 64]] = bytemuck::cast_slice(&b_all[x0..x0 + 16]);
+        let (ag, ar, ab) = load_lift4!(g_b, r_b, b_b);
+        let lt_g = transpose4!(ag);
+        let lt_r = transpose4!(ar);
+        let lt_b = transpose4!(ab);
+        let lt_a = if NCH == 4 {
+            let a_b: &[[u8; 64]] = bytemuck::cast_slice(&a_all[x0..x0 + 16]);
+            let aa: [__m512i; 4] = core::array::from_fn(|k| _mm512_loadu_si512(&a_b[k]));
+            transpose4!(aa)
+        } else {
+            [z512; 4]
+        };
+        emit_block!(x0, lt_r, lt_g, lt_b, lt_a);
+    }
+
+    if full_blocks < blocks {
+        let x0 = full_blocks * 16;
+        let n = lw - x0;
+        let mut pg = [[0u8; NL]; 16];
+        let mut pr = [[0u8; NL]; 16];
+        let mut pb = [[0u8; NL]; 16];
+        let mut pa = [[0u8; NL]; 16];
+        pg[..n].copy_from_slice(&g_all[x0..x0 + n]);
+        pr[..n].copy_from_slice(&r_all[x0..x0 + n]);
+        pb[..n].copy_from_slice(&b_all[x0..x0 + n]);
+        if NCH == 4 {
+            pa[..n].copy_from_slice(&a_all[x0..x0 + n]);
+        }
+        let g_b: &[[u8; 64]] = bytemuck::cast_slice(&pg);
+        let r_b: &[[u8; 64]] = bytemuck::cast_slice(&pr);
+        let b_b: &[[u8; 64]] = bytemuck::cast_slice(&pb);
+        let (ag, ar, ab) = load_lift4!(g_b, r_b, b_b);
+        let lt_g = transpose4!(ag);
+        let lt_r = transpose4!(ar);
+        let lt_b = transpose4!(ab);
+        let lt_a = if NCH == 4 {
+            let a_b: &[[u8; 64]] = bytemuck::cast_slice(&pa);
+            let aa: [__m512i; 4] = core::array::from_fn(|k| _mm512_loadu_si512(&a_b[k]));
+            transpose4!(aa)
+        } else {
+            [z512; 4]
+        };
+        emit_block!(x0, lt_r, lt_g, lt_b, lt_a);
+    }
+
+    true
 }

@@ -468,7 +468,7 @@ fn store_rgba16_neon(
 }
 
 /// Fused native 8-bit NEON inverse color transform + 16x16 byte transpose + row writer.
-#[arcane(import_intrinsics)]
+#[attune(wrap, import_intrinsics)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn write_row_neon<const NCH: usize>(
     t: NeonToken,
@@ -506,77 +506,129 @@ pub(super) fn write_row_neon<const NCH: usize>(
             vld1q_u8(&bytes)
         })
     });
+    let g_all = &pix_cur[0][..lw];
+    let r_all = if NCH >= 3 { &pix_cur[1][..lw] } else { g_all };
+    let b_all = if NCH >= 3 { &pix_cur[2][..lw] } else { g_all };
+    let a_all = if NCH == 4 { &pix_cur[3][..lw] } else { g_all };
+    let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
     let blocks = lw.div_ceil(16);
+    let full_blocks = lw / 16;
     let mut tmp = [0u8; 64];
+
     for bk in 0..blocks {
         let x0 = bk * 16;
         let n = 16.min(lw - x0);
         if NCH == 1 {
-            let mut g_rows = [z; 16];
-            for i in 0..n {
-                g_rows[i] = u8x16::from_raw_t(t, vld1q_u8(&pix_cur[0][x0 + i]));
-            }
-            let lg = crate::recon::out_neon::transpose16_u8(t, &g_rows);
-            for l in 0..NL {
-                let wl = widths[l] as usize;
-                if wl <= x0 {
-                    continue;
+            let g_sl = &g_all[x0..x0 + n];
+            let g_rows: [u8x16; 16] = if bk < full_blocks {
+                core::array::from_fn(|i| u8x16::from_raw_t(t, vld1q_u8(&g_sl[i])))
+            } else {
+                let mut rows = [z; 16];
+                for i in 0..n {
+                    rows[i] = u8x16::from_raw_t(t, vld1q_u8(&g_sl[i]));
                 }
-                let cnt = 16.min(wl - x0);
-                let px = l * lw + x0;
-                if cnt == 16 {
+                rows
+            };
+            let lg = crate::recon::out_neon::transpose16_u8(t, &g_rows);
+            if x0 + 16 <= min_w {
+                for l in 0..NL {
+                    let px = l * lw + x0;
                     let d: &mut [u8; 16] = (&mut out_row[px..px + 16]).try_into().unwrap();
                     vst1q_u8(d, lg[l].raw());
-                } else {
-                    let t16: &mut [u8; 16] = (&mut tmp[..16]).try_into().unwrap();
-                    vst1q_u8(t16, lg[l].raw());
-                    out_row[px..px + cnt].copy_from_slice(&tmp[..cnt]);
+                }
+            } else {
+                for l in 0..NL {
+                    let wl = widths[l] as usize;
+                    if wl <= x0 {
+                        continue;
+                    }
+                    let cnt = 16.min(wl - x0);
+                    let px = l * lw + x0;
+                    if cnt == 16 {
+                        let d: &mut [u8; 16] = (&mut out_row[px..px + 16]).try_into().unwrap();
+                        vst1q_u8(d, lg[l].raw());
+                    } else {
+                        let t16: &mut [u8; 16] = (&mut tmp[..16]).try_into().unwrap();
+                        vst1q_u8(t16, lg[l].raw());
+                        out_row[px..px + cnt].copy_from_slice(&tmp[..cnt]);
+                    }
                 }
             }
             continue;
         }
-        let mut r_rows = [z; 16];
-        let mut g_rows = [z; 16];
-        let mut b_rows = [z; 16];
-        let mut a_rows = [z; 16];
-        if adapt.is_some() {
-            for i in 0..n {
-                let x = x0 + i;
-                let g8 = vld1q_u8(&pix_cur[0][x]);
-                let ri = vld1q_u8(&pix_cur[1][x]);
-                let bi = vld1q_u8(&pix_cur[2][x]);
-                let (r8, b8) = adapt_lift_neon(t, g8, ri, bi, gr, gb, rb);
-                r_rows[i] = u8x16::from_raw_t(t, r8);
-                g_rows[i] = u8x16::from_raw_t(t, g8);
-                b_rows[i] = u8x16::from_raw_t(t, b8);
-                if NCH == 4 {
-                    a_rows[i] = u8x16::from_raw_t(t, vld1q_u8(&pix_cur[3][x]));
-                }
-            }
-        } else if decor == 1 {
-            for i in 0..n {
-                let x = x0 + i;
-                let g8 = vld1q_u8(&pix_cur[0][x]);
-                let r8 = vaddq_u8(vld1q_u8(&pix_cur[1][x]), g8);
-                let b8 = vaddq_u8(vld1q_u8(&pix_cur[2][x]), g8);
-                r_rows[i] = u8x16::from_raw_t(t, r8);
-                g_rows[i] = u8x16::from_raw_t(t, g8);
-                b_rows[i] = u8x16::from_raw_t(t, b8);
-                if NCH == 4 {
-                    a_rows[i] = u8x16::from_raw_t(t, vld1q_u8(&pix_cur[3][x]));
-                }
-            }
+
+        let g_sl = &g_all[x0..x0 + n];
+        let r_sl = &r_all[x0..x0 + n];
+        let b_sl = &b_all[x0..x0 + n];
+        let a_sl = &a_all[x0..x0 + n];
+
+        let (r_rows, g_rows, b_rows, a_rows) = if bk < full_blocks && adapt.is_none() {
+            let g_r: [u8x16; 16] =
+                core::array::from_fn(|i| u8x16::from_raw_t(t, vld1q_u8(&g_sl[i])));
+            let (r_r, b_r) = if decor == 1 {
+                (
+                    core::array::from_fn(|i| {
+                        u8x16::from_raw_t(t, vaddq_u8(vld1q_u8(&r_sl[i]), g_r[i].raw()))
+                    }),
+                    core::array::from_fn(|i| {
+                        u8x16::from_raw_t(t, vaddq_u8(vld1q_u8(&b_sl[i]), g_r[i].raw()))
+                    }),
+                )
+            } else {
+                (
+                    core::array::from_fn(|i| u8x16::from_raw_t(t, vld1q_u8(&r_sl[i]))),
+                    core::array::from_fn(|i| u8x16::from_raw_t(t, vld1q_u8(&b_sl[i]))),
+                )
+            };
+            let a_r: [u8x16; 16] = if NCH == 4 {
+                core::array::from_fn(|i| u8x16::from_raw_t(t, vld1q_u8(&a_sl[i])))
+            } else {
+                [z; 16]
+            };
+            (r_r, g_r, b_r, a_r)
         } else {
-            for i in 0..n {
-                let x = x0 + i;
-                g_rows[i] = u8x16::from_raw_t(t, vld1q_u8(&pix_cur[0][x]));
-                r_rows[i] = u8x16::from_raw_t(t, vld1q_u8(&pix_cur[1][x]));
-                b_rows[i] = u8x16::from_raw_t(t, vld1q_u8(&pix_cur[2][x]));
-                if NCH == 4 {
-                    a_rows[i] = u8x16::from_raw_t(t, vld1q_u8(&pix_cur[3][x]));
+            let mut r_rows = [z; 16];
+            let mut g_rows = [z; 16];
+            let mut b_rows = [z; 16];
+            let mut a_rows = [z; 16];
+            if adapt.is_some() {
+                for i in 0..n {
+                    let g8 = vld1q_u8(&g_sl[i]);
+                    let ri = vld1q_u8(&r_sl[i]);
+                    let bi = vld1q_u8(&b_sl[i]);
+                    let (r8, b8) = adapt_lift_neon(t, g8, ri, bi, gr, gb, rb);
+                    r_rows[i] = u8x16::from_raw_t(t, r8);
+                    g_rows[i] = u8x16::from_raw_t(t, g8);
+                    b_rows[i] = u8x16::from_raw_t(t, b8);
+                    if NCH == 4 {
+                        a_rows[i] = u8x16::from_raw_t(t, vld1q_u8(&a_sl[i]));
+                    }
+                }
+            } else if decor == 1 {
+                for i in 0..n {
+                    let g8 = vld1q_u8(&g_sl[i]);
+                    let r8 = vaddq_u8(vld1q_u8(&r_sl[i]), g8);
+                    let b8 = vaddq_u8(vld1q_u8(&b_sl[i]), g8);
+                    r_rows[i] = u8x16::from_raw_t(t, r8);
+                    g_rows[i] = u8x16::from_raw_t(t, g8);
+                    b_rows[i] = u8x16::from_raw_t(t, b8);
+                    if NCH == 4 {
+                        a_rows[i] = u8x16::from_raw_t(t, vld1q_u8(&a_sl[i]));
+                    }
+                }
+            } else {
+                for i in 0..n {
+                    g_rows[i] = u8x16::from_raw_t(t, vld1q_u8(&g_sl[i]));
+                    r_rows[i] = u8x16::from_raw_t(t, vld1q_u8(&r_sl[i]));
+                    b_rows[i] = u8x16::from_raw_t(t, vld1q_u8(&b_sl[i]));
+                    if NCH == 4 {
+                        a_rows[i] = u8x16::from_raw_t(t, vld1q_u8(&a_sl[i]));
+                    }
                 }
             }
-        }
+            (r_rows, g_rows, b_rows, a_rows)
+        };
+
         let lr = crate::recon::out_neon::transpose16_u8(t, &r_rows);
         let lg = crate::recon::out_neon::transpose16_u8(t, &g_rows);
         let lb = crate::recon::out_neon::transpose16_u8(t, &b_rows);
@@ -585,15 +637,10 @@ pub(super) fn write_row_neon<const NCH: usize>(
         } else {
             [z; 16]
         };
-        for l in 0..NL {
-            let wl = widths[l] as usize;
-            if wl <= x0 {
-                continue;
-            }
-            let cnt = 16.min(wl - x0);
-            let px = l * lw + x0;
-            if NCH == 4 {
-                if cnt == 16 {
+        if x0 + 16 <= min_w {
+            for l in 0..NL {
+                let px = l * lw + x0;
+                if NCH == 4 {
                     store_rgba16_neon(
                         t,
                         lr[l].raw(),
@@ -603,28 +650,58 @@ pub(super) fn write_row_neon<const NCH: usize>(
                         &mut out_row[px * 4..],
                     );
                 } else {
-                    store_rgba16_neon(
+                    store_rgb16_neon(
                         t,
                         lr[l].raw(),
                         lg[l].raw(),
                         lb[l].raw(),
-                        la[l].raw(),
-                        &mut tmp,
+                        &shuf,
+                        &mut out_row[px * 3..],
                     );
-                    out_row[px * 4..(px + cnt) * 4].copy_from_slice(&tmp[..cnt * 4]);
                 }
-            } else if cnt == 16 {
-                store_rgb16_neon(
-                    t,
-                    lr[l].raw(),
-                    lg[l].raw(),
-                    lb[l].raw(),
-                    &shuf,
-                    &mut out_row[px * 3..],
-                );
-            } else {
-                store_rgb16_neon(t, lr[l].raw(), lg[l].raw(), lb[l].raw(), &shuf, &mut tmp);
-                out_row[px * 3..(px + cnt) * 3].copy_from_slice(&tmp[..cnt * 3]);
+            }
+        } else {
+            for l in 0..NL {
+                let wl = widths[l] as usize;
+                if wl <= x0 {
+                    continue;
+                }
+                let cnt = 16.min(wl - x0);
+                let px = l * lw + x0;
+                if NCH == 4 {
+                    if cnt == 16 {
+                        store_rgba16_neon(
+                            t,
+                            lr[l].raw(),
+                            lg[l].raw(),
+                            lb[l].raw(),
+                            la[l].raw(),
+                            &mut out_row[px * 4..],
+                        );
+                    } else {
+                        store_rgba16_neon(
+                            t,
+                            lr[l].raw(),
+                            lg[l].raw(),
+                            lb[l].raw(),
+                            la[l].raw(),
+                            &mut tmp,
+                        );
+                        out_row[px * 4..(px + cnt) * 4].copy_from_slice(&tmp[..cnt * 4]);
+                    }
+                } else if cnt == 16 {
+                    store_rgb16_neon(
+                        t,
+                        lr[l].raw(),
+                        lg[l].raw(),
+                        lb[l].raw(),
+                        &shuf,
+                        &mut out_row[px * 3..],
+                    );
+                } else {
+                    store_rgb16_neon(t, lr[l].raw(), lg[l].raw(), lb[l].raw(), &shuf, &mut tmp);
+                    out_row[px * 3..(px + cnt) * 3].copy_from_slice(&tmp[..cnt * 3]);
+                }
             }
         }
     }

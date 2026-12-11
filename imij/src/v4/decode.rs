@@ -227,6 +227,16 @@ impl<'a, 's, C: Fn() -> bool + Sync> ImageFile<'a, 's, C> {
             Self::Lossy(file) => file.visit_checked(&mut callback),
         }
     }
+    #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
+    pub(crate) fn visit_parallel(
+        self,
+        mut callback: impl FnMut(ImageEvent<'a>) -> Result<(), Error>,
+    ) -> Result<(Header, Metadata), Error> {
+        match self {
+            Self::Numeric(file) => file.visit_checked_parallel(&mut callback),
+            Self::Lossy(file) => file.visit_checked(&mut callback),
+        }
+    }
 }
 
 fn observing(pulse: Option<&dyn Pulse>) -> bool {
@@ -372,14 +382,22 @@ pub(crate) fn run_file<C: Fn() -> bool + Sync>(
     };
     #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
     let result = if workers > 1 {
-        let window = group_window(workers, count);
+        let base_window = group_window(workers, count);
+        let wide_window = workers.saturating_mul(32).min(count);
+        let window = if wide_window > base_window
+            && session.v4_available_working() >= (wide_window as u64).saturating_mul(4096)
+        {
+            wide_window
+        } else {
+            base_window
+        };
         let pending_memory =
             session.v4_working(window as u128 * core::mem::size_of::<GroupWork<'_>>() as u128)?;
         let mut pending = Vec::new();
         pending
             .try_reserve_exact(window)
             .map_err(|_| Error::TooLarge)?;
-        let result = file.visit(|event| {
+        let result = file.visit_parallel(|event| {
             let work = match event {
                 ImageEvent::Group(work) => work,
                 ImageEvent::Tile(tile) => {
@@ -567,6 +585,10 @@ fn flush_bands<C: Fn() -> bool + Sync>(
 ) -> Result<bool, Error> {
     let target = crop.map_or(Rect::new(0, 0, info.width, info.height), |c| c.rect);
     let bottom = target.y() + target.height();
+    let right = target.x() + target.width();
+
+    // Fast path 1: monotonic full-width horizontal stripes (1 group per band).
+    let mut full_width = true;
     let mut next_y = target.y();
     for work in pending.iter() {
         let rect = work.rect()?;
@@ -576,9 +598,132 @@ fn flush_bands<C: Fn() -> bool + Sync>(
             || rect.y() < next_y
             || rect.y() + rect.height() > bottom
         {
-            return Ok(false);
+            full_width = false;
+            break;
         }
         next_y = rect.y() + rect.height();
+    }
+
+    if full_width {
+        let count = pending.len();
+        let (policy, reserved) = session.v4_worker_policy(count as u128 * 512, workers)?;
+        let memory = session.v4_working(u128::from(reserved))?;
+        let mut bands = Vec::new();
+        bands
+            .try_reserve_exact(count)
+            .map_err(|_| Error::TooLarge)?;
+        let mut offset = 0;
+        let row = target.width() as usize * info.bytes_per_pixel();
+        for work in pending.drain(..) {
+            let rect = work.rect()?;
+            let start = (rect.y() - target.y()) as usize * stride;
+            let len = (rect.height() as usize - 1) * stride + row;
+            let rest = output
+                .get_mut(start - offset..)
+                .ok_or(Error::InvalidInput("V4 output stride/extent"))?;
+            let (band, tail) = rest
+                .split_at_mut_checked(len)
+                .ok_or(Error::InvalidInput("V4 output stride/extent"))?;
+            bands.push((work, band));
+            output = tail;
+            offset = start + len;
+        }
+
+        let cancel = session.v4_cancel();
+        let budget = DecodeSession::<C>::v4_work_budget(policy);
+        let queue = std::sync::Mutex::new(bands.into_iter().enumerate());
+        let failure = std::sync::Mutex::new(None::<(usize, Error)>);
+        let run = || {
+            let worker = DecodeSession::v4_worker(policy, || cancel.is_some_and(|c| c()), &budget);
+            // Scratch can be reused across jobs in this reservation. Drop it
+            // before returning the batch allowance to the parent session.
+            let mut scratch = DecodeScratch::default();
+            loop {
+                let Some((index, (work, band))) = queue
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .next()
+                else {
+                    break;
+                };
+                let result =
+                    decode_group(&work, band, stride, &worker, progress, crop, &mut scratch);
+                if let Err(error) = result {
+                    let mut first = failure
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if first.as_ref().is_none_or(|(earlier, _)| index < *earlier) {
+                        *first = Some((index, error));
+                    }
+                }
+            }
+        };
+        if workers == 1 {
+            run();
+        } else {
+            crate::par::scoped_reuse(workers, true, run);
+        }
+        session.v4_charge_workers(&budget)?;
+        drop(memory);
+        return failure
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .map_or(Ok(true), |(_, error)| Err(error));
+    }
+
+    // Fast path 2: uncropped column-group images grouped into disjoint vertical
+    // row-bands. Each band owns a disjoint `&mut [u8]` slice so workers decode
+    // every column group directly into `output` with zero temp buffer, zero
+    // output Mutex, and zero memcpy.
+    if crop.is_some() {
+        return Ok(false);
+    }
+    let bpp = info.bytes_per_pixel();
+    // Validate and collect row-band spans `(band_y, band_h, group_count)`.
+    let mut spans: Vec<(u32, u32, usize)> = Vec::new();
+    let mut cur_y = 0u32;
+    let mut cur_h = 0u32;
+    let mut cur_x_end = 0u32;
+    let mut cur_n = 0usize;
+    let mut prev_bottom = target.y();
+    for work in pending.iter() {
+        let rect = work.rect()?;
+        if rect.width() == 0
+            || rect.height() == 0
+            || rect.x() < target.x()
+            || rect.x() + rect.width() > right
+            || rect.y() < target.y()
+            || rect.y() + rect.height() > bottom
+        {
+            return Ok(false);
+        }
+        if cur_n > 0 && rect.y() == cur_y && rect.height() == cur_h {
+            if rect.x() < cur_x_end {
+                return Ok(false);
+            }
+            cur_x_end = rect.x() + rect.width();
+            cur_n += 1;
+        } else {
+            if cur_n > 0 {
+                spans.push((cur_y, cur_h, cur_n));
+                prev_bottom = cur_y + cur_h;
+            }
+            if rect.y() < prev_bottom {
+                return Ok(false);
+            }
+            cur_y = rect.y();
+            cur_h = rect.height();
+            cur_x_end = rect.x() + rect.width();
+            cur_n = 1;
+        }
+    }
+    if cur_n > 0 {
+        spans.push((cur_y, cur_h, cur_n));
+    }
+    // Only use row-band parallelism when there are enough vertical bands to
+    // keep workers busy (avoid serializing wide 1-stripe panoramic images).
+    if spans.len() < workers {
+        return Ok(false);
     }
 
     let count = pending.len();
@@ -586,43 +731,65 @@ fn flush_bands<C: Fn() -> bool + Sync>(
     let memory = session.v4_working(u128::from(reserved))?;
     let mut bands = Vec::new();
     bands
-        .try_reserve_exact(count)
+        .try_reserve_exact(spans.len())
         .map_err(|_| Error::TooLarge)?;
-    let mut offset = 0;
-    let row = target.width() as usize * info.bytes_per_pixel();
-    for work in pending.drain(..) {
-        let rect = work.rect()?;
-        let start = (rect.y() - target.y()) as usize * stride;
-        let len = (rect.height() as usize - 1) * stride + row;
+    let mut offset = 0usize;
+    let row = target.width() as usize * bpp;
+    let mut drain = pending.drain(..).enumerate();
+    for (by, bh, gn) in spans {
+        let start = (by - target.y()) as usize * stride;
+        let len = (bh as usize - 1) * stride + row;
         let rest = output
             .get_mut(start - offset..)
             .ok_or(Error::InvalidInput("V4 output stride/extent"))?;
         let (band, tail) = rest
             .split_at_mut_checked(len)
             .ok_or(Error::InvalidInput("V4 output stride/extent"))?;
-        bands.push((work, band));
+        let mut items = Vec::with_capacity(gn);
+        for _ in 0..gn {
+            let (idx, work) = drain.next().unwrap();
+            let rect = work.rect()?;
+            let x_off = (rect.x() - target.x()) as usize * bpp;
+            items.push((idx, x_off, work));
+        }
+        bands.push((items, band));
         output = tail;
         offset = start + len;
     }
 
     let cancel = session.v4_cancel();
     let budget = DecodeSession::<C>::v4_work_budget(policy);
-    let queue = std::sync::Mutex::new(bands.into_iter().enumerate());
+    let queue = std::sync::Mutex::new(bands.into_iter());
     let failure = std::sync::Mutex::new(None::<(usize, Error)>);
     let run = || {
         let worker = DecodeSession::v4_worker(policy, || cancel.is_some_and(|c| c()), &budget);
-        // Scratch can be reused across jobs in this reservation. Drop it
-        // before returning the batch allowance to the parent session.
         let mut scratch = DecodeScratch::default();
         loop {
-            let Some((index, (work, band))) = queue.lock().unwrap().next() else {
+            let Some((items, band)) = queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .next()
+            else {
                 break;
             };
-            let result = decode_group(&work, band, stride, &worker, progress, crop, &mut scratch);
-            if let Err(error) = result {
-                let mut first = failure.lock().unwrap();
-                if first.as_ref().is_none_or(|(earlier, _)| index < *earlier) {
-                    *first = Some((index, error));
+            for (index, x_off, work) in items {
+                let result = decode_group(
+                    &work,
+                    &mut band[x_off..],
+                    stride,
+                    &worker,
+                    progress,
+                    None,
+                    &mut scratch,
+                );
+                if let Err(error) = result {
+                    let mut first = failure
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if first.as_ref().is_none_or(|(earlier, _)| index < *earlier) {
+                        *first = Some((index, error));
+                    }
+                    break;
                 }
             }
         }
@@ -636,7 +803,7 @@ fn flush_bands<C: Fn() -> bool + Sync>(
     drop(memory);
     failure
         .into_inner()
-        .unwrap()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .map_or(Ok(true), |(_, error)| Err(error))
 }
 

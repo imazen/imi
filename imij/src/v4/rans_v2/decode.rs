@@ -1241,7 +1241,36 @@ pub(crate) fn decode_stripe(
         #[cfg(target_arch = "x86_64")]
         let wrote_fast = {
             use archmage::SimdToken;
-            if let Some(t) = archmage::X64V3Token::summon() {
+            let mut done = false;
+            #[cfg(feature = "avx512")]
+            if matches!(channels, Channels::Rgb | Channels::Rgba)
+                && let Some(t4x) = archmage::X64V4xToken::summon()
+            {
+                done = match channels {
+                    Channels::Rgb => x86_pixels::write_row_rgb_v4x::<3>(
+                        t4x,
+                        &scratch.pix_cur,
+                        decor,
+                        adapt.as_ref(),
+                        &widths,
+                        lw,
+                        dst,
+                    ),
+                    Channels::Rgba => x86_pixels::write_row_rgb_v4x::<4>(
+                        t4x,
+                        &scratch.pix_cur,
+                        decor,
+                        adapt.as_ref(),
+                        &widths,
+                        lw,
+                        dst,
+                    ),
+                    _ => false,
+                };
+            }
+            if done {
+                true
+            } else if let Some(t) = archmage::X64V3Token::summon() {
                 match channels {
                     Channels::Gray => {
                         x86_pixels::write_row_gray_avx2(t, &scratch.pix_cur[0], &widths, lw, dst);

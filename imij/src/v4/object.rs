@@ -153,6 +153,32 @@ impl SetupContext {
     }
 }
 
+/// Deferred per-object XXH3-128 integrity check verified on a worker thread
+/// before decoding that object's entropy.
+#[derive(Clone, Copy)]
+pub(crate) struct DeferredDigest<'a> {
+    context: SetupContext,
+    payload: &'a [u8],
+    expected: &'a [u8],
+}
+
+impl DeferredDigest<'_> {
+    pub(crate) fn verify<C: Fn() -> bool + Sync>(
+        &self,
+        session: &DecodeSession<C>,
+    ) -> Result<(), Error> {
+        let mut hash = self.context.object_hash();
+        for chunk in self.payload.chunks(HASH_CHUNK) {
+            session.adapter_work(chunk.len() as u128)?;
+            hash.update(chunk);
+        }
+        if hash.finish().as_bytes() != self.expected {
+            return Err(Error::Corrupt("V4 object checksum mismatch"));
+        }
+        Ok(())
+    }
+}
+
 /// A framed object view. Its type-specific grammar remains the caller's job.
 #[derive(Clone, Copy, Debug)]
 pub struct Object<'a> {
@@ -214,14 +240,28 @@ impl<'s, C: Fn() -> bool + Sync> ObjectReader<'s, C> {
     /// adapter must distinguish temporary input exhaustion before calling this
     /// complete-object operation. No count-dependent allocation is performed.
     pub fn read<'a>(&self, data: &'a [u8]) -> Result<Object<'a>, Error> {
-        self.read_inner(data, false)
+        self.read_inner(data, false, false).map(|(obj, _)| obj)
     }
 
     pub(super) fn read_admitted<'a>(&self, data: &'a [u8]) -> Result<Object<'a>, Error> {
-        self.read_inner(data, true)
+        self.read_inner(data, true, false).map(|(obj, _)| obj)
     }
 
-    fn read_inner<'a>(&self, data: &'a [u8], admitted: bool) -> Result<Object<'a>, Error> {
+    pub(super) fn read_maybe_deferred<'a>(
+        &self,
+        data: &'a [u8],
+        admitted: bool,
+        defer_unit_digest: bool,
+    ) -> Result<(Object<'a>, Option<DeferredDigest<'a>>), Error> {
+        self.read_inner(data, admitted, defer_unit_digest)
+    }
+
+    fn read_inner<'a>(
+        &self,
+        data: &'a [u8],
+        admitted: bool,
+        defer_unit_digest: bool,
+    ) -> Result<(Object<'a>, Option<DeferredDigest<'a>>), Error> {
         self.session.adapter_work(1)?;
         let mut r = ByteReader::new(data);
         crate::trace::trace_enter_addr("record", "V4:6.1", "V4 framed object", r.mark());
@@ -271,16 +311,31 @@ impl<'s, C: Fn() -> bool + Sync> ObjectReader<'s, C> {
             self.session.v4_object(total, unit)?;
         }
         let payload_end = total - digest_bytes;
-        if digest_bytes != 0 {
-            let mut hash = self.context.object_hash();
-            for chunk in data[..payload_end].chunks(HASH_CHUNK) {
-                self.session.adapter_work(chunk.len() as u128)?;
-                hash.update(chunk);
+        let deferred_digest = if digest_bytes != 0 {
+            if defer_unit_digest
+                && self.mode == ObjectIntegrity::Objects
+                && self.checks.is_none()
+                && unit
+            {
+                Some(DeferredDigest {
+                    context: self.context,
+                    payload: &data[..payload_end],
+                    expected: &data[payload_end..total],
+                })
+            } else {
+                let mut hash = self.context.object_hash();
+                for chunk in data[..payload_end].chunks(HASH_CHUNK) {
+                    self.session.adapter_work(chunk.len() as u128)?;
+                    hash.update(chunk);
+                }
+                if hash.finish().as_bytes() != &data[payload_end..total] {
+                    return Err(Error::Corrupt("V4 object checksum mismatch"));
+                }
+                None
             }
-            if hash.finish().as_bytes() != &data[payload_end..total] {
-                return Err(Error::Corrupt("V4 object checksum mismatch"));
-            }
-        }
+        } else {
+            None
+        };
         crate::trace::tnote!(
             "local integrity",
             if digest_bytes == 0 {
@@ -306,12 +361,15 @@ impl<'s, C: Fn() -> bool + Sync> ObjectReader<'s, C> {
                 self.session,
             )?;
         }
-        Ok(Object {
-            kind,
-            body: &body[..length - digest_bytes - encoded_check_bytes],
-            encoded_len: total,
-            integrity_verified: digest_bytes != 0,
-        })
+        Ok((
+            Object {
+                kind,
+                body: &body[..length - digest_bytes - encoded_check_bytes],
+                encoded_len: total,
+                integrity_verified: digest_bytes != 0 && deferred_digest.is_none(),
+            },
+            deferred_digest,
+        ))
     }
 }
 
