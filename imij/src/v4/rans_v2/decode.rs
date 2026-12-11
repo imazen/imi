@@ -1241,6 +1241,7 @@ pub(crate) fn decode_stripe(
         #[cfg(target_arch = "x86_64")]
         let wrote_fast = {
             use archmage::SimdToken;
+            #[cfg_attr(not(feature = "avx512"), allow(unused_mut))]
             let mut done = false;
             #[cfg(feature = "avx512")]
             if matches!(channels, Channels::Rgb | Channels::Rgba)
