@@ -122,15 +122,24 @@ pub fn decode_checked(dec: &mut FastLzGroup, g: Geom, group: &[u8]) -> Outcome {
 /// Decodes `group` on every token permutation and with a dirty scratch;
 /// all must agree. Returns the outcome.
 pub fn decode_all(g: Geom, group: &[u8]) -> Outcome {
+    decode_tiers(g, group, true)
+}
+
+/// [`decode_all`], with the token permutations only when `tiers` (the
+/// throughput variant `fast_lz_group_fast` skips them; the default target
+/// and the stable replay always run them).
+pub fn decode_tiers(g: Geom, group: &[u8], tiers: bool) -> Outcome {
     let first = decode_checked(&mut FastLzGroup::new(), g, group);
-    let report = for_each_token_permutation(CompileTimePolicy::Warn, |perm| {
-        let got = decode_checked(&mut FastLzGroup::new(), g, group);
-        assert!(
-            got == first,
-            "fast-LZ group differs on {perm}: {got:?} vs {first:?}"
-        );
-    });
-    assert!(report.permutations_run >= 1);
+    if tiers {
+        let report = for_each_token_permutation(CompileTimePolicy::Warn, |perm| {
+            let got = decode_checked(&mut FastLzGroup::new(), g, group);
+            assert!(
+                got == first,
+                "fast-LZ group differs on {perm}: {got:?} vs {first:?}"
+            );
+        });
+        assert!(report.permutations_run >= 1);
+    }
 
     // Dirty scratch: a different-geometry group first, then this one.
     let mut dec = FastLzGroup::new();
@@ -164,6 +173,11 @@ pub fn mutate(buf: &mut Vec<u8>, pos: u32, op: u8) {
 }
 
 pub fn run(data: &[u8], compress: Compress<'_>) {
+    run_with(data, compress, true);
+}
+
+/// [`run`], with token permutations only when `tiers`.
+pub fn run_with(data: &[u8], compress: Compress<'_>, tiers: bool) {
     if data.len() < 8 {
         return;
     }
@@ -220,7 +234,7 @@ pub fn run(data: &[u8], compress: Compress<'_>) {
         mutate(&mut group, u32::from_le_bytes([m[0], m[1], m[2], 0]), m[3]);
     }
 
-    let got = decode_all(g, &group);
+    let got = decode_tiers(g, &group, tiers);
     if encoded && nmut == 0 && filter_valid(filter, ch, st) && codec <= 1 {
         let px = got.unwrap_or_else(|e| panic!("valid fast-LZ group refused: {e}"));
         if filter == 0 {

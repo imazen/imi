@@ -750,3 +750,109 @@ fn fast_lz_group_bytes_full_sweep() {
     let tally = group_sweep(&cases, true);
     eprintln!("full fast-LZ group-byte sweep: {tally:?}");
 }
+
+/// MinLZ-codec files: the committed `fuzz/seeds/61-seed-v4-fastlz-minlz-*`
+/// images (groups re-encoded as MinLZ classic and SIMD blocks by the upstream
+/// encoder; object integrity None, so mutations reach the MinLZ decoder).
+/// Every truncation, every group-byte bit flip (sampled for large groups),
+/// all 256 codec and filter bytes: no panic, all routes agree, `Ok` has the
+/// declared geometry. A missing seed directory fails (no graceful skip).
+#[test]
+fn fast_lz_minlz_seed_files_corruption() {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fuzz/seeds");
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("61-seed-v4-fastlz-minlz-"))
+        })
+        .collect();
+    files.sort();
+    assert!(
+        files.len() >= 20,
+        "too few MinLZ seed files: {}",
+        files.len()
+    );
+    let full = full();
+    let mut tally = Tally::default();
+    for path in files {
+        let file = std::fs::read(&path).unwrap();
+        let label = path.file_name().unwrap().to_string_lossy().into_owned();
+        let (info, px) = routes(&file).unwrap_or_else(|e| panic!("{label}: {e:?}"));
+        let case = Case {
+            label: label.clone(),
+            info,
+            px,
+            file: file.clone(),
+            checksum: false,
+        };
+        // Every cut of small files (or full sweep); 192 seeded cuts otherwise.
+        let cuts: Vec<usize> = if full || file.len() <= 1536 {
+            (0..file.len()).collect()
+        } else {
+            let mut rng = Rng(0xc07 ^ file.len() as u64);
+            (0..192).map(|_| rng.next() as usize % file.len()).collect()
+        };
+        for cut in cuts {
+            judge(&case, &format!("truncate {cut}"), &file[..cut], &mut tally);
+        }
+        // Group bytes, edited through the bare reassembly (setup already
+        // integrity None).
+        let (_, ps, pe) = data_chunk(&file);
+        let (setup, objs) = split(&file[ps..pe]);
+        for (i, (kind, body)) in objs.iter().enumerate() {
+            if *kind != UNIT_STRIPE {
+                continue;
+            }
+            let mut q = 0;
+            read_varint(body, &mut q).unwrap();
+            let rebuild = |b: &[u8]| {
+                let mut o = objs.clone();
+                o[i].1 = b.to_vec();
+                with_bare_payload(&file, &assemble(&setup, &o))
+            };
+            assert_eq!(body[q + 1], 1, "{label}: expected codec 1");
+            let bits = (body.len() - q) * 8;
+            let picks: Vec<usize> = if full || bits <= 8 * 96 {
+                (0..bits).collect()
+            } else {
+                let mut rng = Rng(0x1717 ^ bits as u64);
+                (0..384).map(|_| rng.next() as usize % bits).collect()
+            };
+            let mut m = body.clone();
+            for bit in picks {
+                let at = q + bit / 8;
+                m[at] ^= 1 << (bit % 8);
+                judge(
+                    &case,
+                    &format!("unit {i} flip {bit}"),
+                    &rebuild(&m),
+                    &mut tally,
+                );
+                m[at] ^= 1 << (bit % 8);
+            }
+            let values: Vec<u8> = if full {
+                (0..=255).collect()
+            } else {
+                vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 0x7f, 0x80, 0xfe, 0xff]
+            };
+            for &v in &values {
+                for slot in [q, q + 1] {
+                    let mut m = body.clone();
+                    m[slot] = v;
+                    judge(
+                        &case,
+                        &format!("unit {i} byte {slot}={v}"),
+                        &rebuild(&m),
+                        &mut tally,
+                    );
+                }
+            }
+        }
+    }
+    eprintln!("MinLZ-codec file sweep: {tally:?}");
+    assert!(tally.err > 0 && tally.changed > 0, "{tally:?}");
+}

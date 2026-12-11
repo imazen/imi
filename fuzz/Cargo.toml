@@ -118,3 +118,9 @@ name = "fast_lz_group"
 path = "fuzz_targets/fast_lz_group.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "fast_lz_group_fast"
+path = "fuzz_targets/fast_lz_group_fast.rs"
+test = false
+doc = false
