@@ -77,6 +77,8 @@ pub(crate) const FEATURE_ZSTD_GROUPS: u8 = 34;
 pub(crate) const FEATURE_ZSTD_DICT: u8 = 35;
 // feature|fast_lz
 pub(crate) const FEATURE_FAST_LZ: u8 = 36;
+// feature|rans_nctx
+pub(crate) const FEATURE_RANS_NCTX: u8 = 37;
 // record|header|file checksum announcement|ignorable|none
 pub(crate) const HEADER_CHECKSUM: u64 = 2;
 // record|header|DATA locator|ignorable|none
