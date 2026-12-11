@@ -1,0 +1,16 @@
+IMI vendored MinLZ block codec (imij/src/v4/minlz)
+
+This directory contains a pure-safe Rust implementation of the MinLZ v1.1
+block format and the PivCo Huffman block format used by MinLZ SIMD blocks.
+
+Portions are translated from minlz-rs (https://github.com/minio/minlz-rs,
+revision 9b77da205298da13908227deef36f4a798e0b416),
+Copyright 2026 MinIO Inc., licensed under the Apache License, Version 2.0.
+
+The PivCo-Huffman block format originates with Marcin Zukowski's PivCo
+implementation, licensed under the Apache License, Version 2.0.
+
+A copy of the Apache License, Version 2.0 is in LICENSE-APACHE in this
+directory. Modifications: rewritten without `unsafe`, adapted to `no_std` +
+`alloc`, bounded for IMI group admission, and integrated with archmage SIMD
+dispatch.
