@@ -1,0 +1,359 @@
+//! Raw MinLZ block and fast-LZ group corruption through the doc-hidden
+//! `imij::__fuzz` hooks (feature `__fuzz`):
+//!
+//! `cargo test -p imij --features __fuzz --test lz_corruption_hooks`
+//!
+//! - replays the committed seeds and regression artifacts of the
+//!   `minlz_block` and `fast_lz_group` fuzz targets through the same cores
+//!   the nightly fuzz bins run (`fuzz/fuzz_targets/*_core.rs`), including
+//!   every archmage token permutation;
+//! - deterministic MinLZ block sweeps (truncation at every byte, every bit
+//!   flip, extreme varints) over every committed MinLZ seed block: each must
+//!   be refused or decode, never panic or write outside its output, and
+//!   every tier must agree;
+//! - fast-LZ groups of every format × filter × misa77 mode, with raw-size
+//!   payload checks and exact admission accounting via `allocation_counter`.
+#![forbid(unsafe_code)]
+
+use std::fs;
+use std::path::PathBuf;
+
+mod block {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fuzz/fuzz_targets/minlz_block_core.rs"
+    ));
+}
+mod group {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fuzz/fuzz_targets/fast_lz_group_core.rs"
+    ));
+}
+
+use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
+use imij::__fuzz::{FastLzGroup, minlz};
+use imij::{Channels, SampleType};
+
+/// Files of `fuzz/<dir>/<target>/`, sorted; a missing directory is an error
+/// (no graceful skips).
+fn files(dir: &str, target: &str) -> Vec<(String, Vec<u8>)> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../fuzz")
+        .join(dir)
+        .join(target);
+    let mut out: Vec<_> = fs::read_dir(&path)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()) && e.file_name() != "README.md")
+        .map(|e| {
+            let name = format!("{dir}/{target}/{}", e.file_name().to_string_lossy());
+            (name, fs::read(e.path()).unwrap())
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn tier_outcomes(data: &[u8]) -> Option<Result<Vec<u8>, ()>> {
+    let first = block::decode_once(data);
+    let report = for_each_token_permutation(CompileTimePolicy::Warn, |perm| {
+        let got = block::decode_once(data);
+        assert!(
+            got == first,
+            "MinLZ tier {} ({perm}) differs",
+            minlz::active_tier()
+        );
+    });
+    assert!(report.permutations_run >= 1);
+    first
+}
+
+#[test]
+fn minlz_block_seeds_and_regressions_replay() {
+    let mut n = 0;
+    for dir in ["seeds", "regression"] {
+        for (name, data) in files(dir, "minlz_block") {
+            block::run(&data);
+            tier_outcomes(&data);
+            eprintln!("ok: {name}");
+            n += 1;
+        }
+    }
+    assert!(n > 0, "no minlz_block seeds committed");
+}
+
+#[test]
+fn fast_lz_group_seeds_and_regressions_replay() {
+    let mut n = 0;
+    for dir in ["seeds", "regression"] {
+        for (name, data) in files(dir, "fast_lz_group") {
+            // misa77 only in the stable build; MinLZ-encode inputs replay as
+            // raw-stream inputs are skipped by the core (no compressor).
+            group::run(&data, &group::compress_misa77);
+            eprintln!("ok: {name}");
+            n += 1;
+        }
+    }
+    assert!(n > 0, "no fast_lz_group seeds committed");
+}
+
+/// Committed MinLZ seed blocks that decode (valid encoder output of every
+/// upstream level).
+fn valid_blocks() -> Vec<(String, Vec<u8>, Vec<u8>)> {
+    files("seeds", "minlz_block")
+        .into_iter()
+        .filter_map(|(name, b)| match block::decode_once(&b) {
+            Some(Ok(px)) => Some((name, b, px)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn check_mutant(m: &[u8]) {
+    // `run` asserts the write bounds and route agreement on its own.
+    block::run(m);
+}
+
+#[test]
+fn minlz_blocks_truncation_bitflip_and_trailing_bytes() {
+    let blocks = valid_blocks();
+    assert!(
+        blocks.len() >= 8,
+        "too few valid MinLZ seed blocks: {}",
+        blocks.len()
+    );
+    let full = std::env::var("IMIJ_LZ_SWEEP").is_ok_and(|v| v == "full");
+    let (mut err, mut same, mut other) = (0usize, 0usize, 0usize);
+    // One reused decoder (as a group worker holds it) for every mutant; the
+    // full multi-route `run` contract on every 32nd mutant.
+    let mut dec = minlz::Decoder::new();
+    let mut k = 0usize;
+    for (name, b, px) in &blocks {
+        let mut tally = |m: &[u8]| {
+            k += 1;
+            if k % 32 == 0 {
+                check_mutant(m);
+            }
+            match block::decode_exact(&mut dec, m) {
+                Some(Ok(got)) if &got == px => same += 1,
+                Some(Ok(_)) => other += 1,
+                _ => err += 1,
+            }
+        };
+        // Every truncation; a truncated block can never reproduce the
+        // original (exact consumption), except the trivial empty literal.
+        for cut in 0..b.len() {
+            let m = &b[..cut];
+            if let Some(Ok(got)) = block::decode_once(m) {
+                assert!(
+                    got != *px || px.is_empty(),
+                    "{name}: truncation at {cut} still decoded the original"
+                );
+            }
+            tally(m);
+        }
+        // Bit flips: all for small blocks (or full sweep), sampled otherwise.
+        let bits = b.len() * 8;
+        let picks: Vec<usize> = if full || bits <= 8 * 384 {
+            (0..bits).collect()
+        } else {
+            let mut s = 0x9e37_79b9u64 ^ bits as u64;
+            (0..1024)
+                .map(|_| {
+                    s ^= s << 13;
+                    s ^= s >> 7;
+                    s ^= s << 17;
+                    s as usize % bits
+                })
+                .collect()
+        };
+        let mut m = b.clone();
+        for bit in picks {
+            m[bit / 8] ^= 1 << (bit % 8);
+            tally(&m);
+            m[bit / 8] ^= 1 << (bit % 8);
+        }
+        // Trailing bytes: the block format requires exact consumption.
+        for tail in [&[0u8][..], &[0xff], &[0; 64]] {
+            let mut m = b.clone();
+            m.extend_from_slice(tail);
+            tally(&m);
+        }
+        eprintln!("{name}: {} bytes", b.len());
+    }
+    eprintln!("MinLZ block sweep: {err} refused, {same} neutral, {other} other output");
+    assert!(err > 0);
+}
+
+#[test]
+fn minlz_extreme_header_varints() {
+    let mut cases: Vec<Vec<u8>> = Vec::new();
+    let varint = |mut v: u64| {
+        let mut o = Vec::new();
+        loop {
+            let b = (v & 0x7f) as u8;
+            v >>= 7;
+            if v == 0 {
+                o.push(b);
+                return o;
+            }
+            o.push(b | 0x80);
+        }
+    };
+    for v in [
+        0u64,
+        1,
+        63,
+        64,
+        (8 << 20) - 1,
+        8 << 20,
+        (8 << 20) + 1,
+        (1 << 24) - 1,
+        1 << 24,
+        (1 << 24) | 1,
+        (1 << 24) | (8 << 20),
+        (1 << 24) | ((1 << 24) - 1),
+        2 << 24,
+        u32::MAX as u64,
+        u32::MAX as u64 + 1,
+        u64::MAX,
+    ] {
+        for body in [&[][..], &[0u8], &[0u8; 80], &[0xffu8; 80]] {
+            let mut b = vec![0u8];
+            b.extend_from_slice(&varint(v));
+            b.extend_from_slice(body);
+            cases.push(b);
+        }
+    }
+    // Overlong and unterminated varints.
+    cases.push([&[0u8][..], &[0x80; 10], &[0]].concat());
+    cases.push([&[0u8][..], &[0xff; 9], &[0x02]].concat());
+    cases.push([&[0u8][..], &[0x80; 20]].concat());
+    for c in &cases {
+        check_mutant(c);
+        tier_outcomes(c);
+        // The block header admits at most 8 MiB.
+        if let Ok(n) = minlz::decoded_len(c) {
+            assert!(n <= minlz::MAX_BLOCK_SIZE);
+        }
+    }
+}
+
+/// Every format × filter × misa77 mode × geometry: valid groups decode on
+/// every tier, filter 0 reproduces the raw rows, and every truncation of
+/// the group is refused.
+#[test]
+fn fast_lz_groups_every_format_filter_and_mode() {
+    let geoms = [(1usize, 1usize), (2, 3), (7, 9), (67, 5), (33, 1), (1, 9)];
+    let mut n = 0;
+    for &(ch, st) in &group::FORMATS {
+        for filter in 0..=7u8 {
+            for codec in [0u8, 1, 2] {
+                for (k, &(w, rows)) in geoms.iter().enumerate() {
+                    let g = group::Geom {
+                        width: w,
+                        rows,
+                        ch,
+                        st,
+                        pad: k % 3,
+                    };
+                    let raw_len = g.row_bytes() * rows;
+                    let raw: Vec<u8> = (0..raw_len).map(|i| (i * 13 + i / 7) as u8).collect();
+                    let mode = (k + filter as usize) as u8;
+                    let stream = if codec == 1 {
+                        // MinLZ literal block: magic, uvarint 0, raw bytes.
+                        [&[0u8, 0][..], &raw].concat()
+                    } else {
+                        group::compress_misa77(0, mode, &raw).unwrap()
+                    };
+                    let bytes = [&[filter, codec][..], &stream].concat();
+                    let got = group::decode_all(g, &bytes);
+                    let valid = group::filter_valid(filter, ch, st) && codec <= 1;
+                    assert_eq!(
+                        got.is_ok(),
+                        valid,
+                        "{ch:?}/{st:?} filter {filter} codec {codec}: {got:?}"
+                    );
+                    if valid && filter == 0 {
+                        assert_eq!(got.unwrap(), raw);
+                    }
+                    if valid {
+                        for cut in 0..bytes.len() {
+                            let r = group::decode_all(g, &bytes[..cut]);
+                            assert!(
+                                r.is_err(),
+                                "{ch:?}/{st:?} f{filter} c{codec}: cut {cut} accepted"
+                            );
+                        }
+                    }
+                    n += 1;
+                }
+            }
+        }
+    }
+    eprintln!("{n} fast-LZ groups checked");
+}
+
+/// Group decode allocations on the calling thread stay within the admitted
+/// working bytes (`execution_cost`), for both codecs, the largest group
+/// geometry and a reused scratch (which must not allocate again).
+#[test]
+fn fast_lz_group_allocations_stay_within_admission() {
+    use allocation_counter::measure;
+    let cases = [
+        (Channels::Rgb, SampleType::U8, 1024usize, 64usize),
+        (Channels::Rgba, SampleType::U16, 257, 255),
+        (Channels::Gray, SampleType::U8, 4096, 127),
+        // Largest admitted groups: pixel cap (524,288) and raw cap (~2 MiB).
+        (Channels::Rgb, SampleType::U8, 1023, 512),
+        (Channels::Rgba, SampleType::U16, 512, 511),
+    ];
+    for (ch, st, w, rows) in cases {
+        let g = group::Geom {
+            width: w,
+            rows,
+            ch,
+            st,
+            pad: 0,
+        };
+        let raw_len = g.row_bytes() * rows;
+        assert!(raw_len <= FastLzGroup::MAX_RAW_BYTES, "{raw_len}");
+        let bpp = (ch.count() * st.bytes()) as u64;
+        let (admitted, _) =
+            FastLzGroup::execution_cost(w as u64, rows as u64, bpp).expect("admitted geometry");
+        let raw: Vec<u8> = (0..raw_len).map(|i| ((i * 7) ^ (i >> 9)) as u8).collect();
+        let filter = group::natural_filter(ch, st);
+        for (codec, stream) in [
+            (0u8, group::compress_misa77(0, 4, &raw).unwrap()),
+            (0u8, group::compress_misa77(0, 0, &raw).unwrap()),
+            (1u8, [&[0u8, 0][..], &raw].concat()),
+        ] {
+            let bytes = [&[filter, codec][..], &stream].concat();
+            let mut out = vec![0u8; raw_len];
+            let mut dec = FastLzGroup::new();
+            let mut res = None;
+            let first = measure(|| {
+                res = Some(dec.decode(w, rows, ch, st, &bytes, &mut out, g.row_bytes()));
+            });
+            res.unwrap().unwrap();
+            assert!(
+                u128::from(first.bytes_max) <= admitted,
+                "{ch:?}/{st:?} {w}x{rows} codec {codec}: peak {} B > admitted {admitted} B",
+                first.bytes_max
+            );
+            let again = measure(|| {
+                dec.decode(w, rows, ch, st, &bytes, &mut out, g.row_bytes())
+                    .unwrap();
+            });
+            assert_eq!(
+                again.count_total, 0,
+                "{ch:?}/{st:?} codec {codec}: reused scratch allocated: {again:?}"
+            );
+            eprintln!(
+                "{ch:?}/{st:?} {w}x{rows} codec {codec}: peak {} B of {admitted} B admitted",
+                first.bytes_max
+            );
+        }
+    }
+}
