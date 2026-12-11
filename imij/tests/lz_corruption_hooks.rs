@@ -357,3 +357,59 @@ fn fast_lz_group_allocations_stay_within_admission() {
         }
     }
 }
+
+/// MinLZ SIMD-block groups (the committed upstream seed blocks, wrapped as
+/// Gray8 `n × 1` raw-filter groups): the decoder's SIMD scratch (token,
+/// offset and escape streams, literal buffer, PivCo banks) must stay within
+/// the admitted working bytes, and a reused scratch must not allocate.
+#[test]
+fn fast_lz_minlz_simd_group_allocations_stay_within_admission() {
+    use allocation_counter::measure;
+    let mut simd = 0;
+    for (name, b, px) in valid_blocks() {
+        let n = px.len();
+        let is_simd = b.len() > 4 && {
+            let (mut v, mut i) = (0u64, 1usize);
+            loop {
+                let c = b[i];
+                v |= u64::from(c & 0x7f) << (7 * (i - 1));
+                i += 1;
+                if c < 0x80 || i > 10 {
+                    break v >= 1 << 24;
+                }
+            }
+        };
+        if n == 0 || n > 524_288 || !is_simd {
+            continue;
+        }
+        simd += 1;
+        let (admitted, _) = FastLzGroup::execution_cost(n as u64, 1, 1).unwrap();
+        let bytes = [&[0u8, 1][..], &b].concat();
+        let mut out = vec![0u8; n];
+        let mut dec = FastLzGroup::new();
+        let mut res = None;
+        let first = measure(|| {
+            res = Some(dec.decode(n, 1, Channels::Gray, SampleType::U8, &bytes, &mut out, n));
+        });
+        res.unwrap().unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(out, px, "{name}");
+        assert!(
+            u128::from(first.bytes_max) <= admitted,
+            "{name}: SIMD group peak {} B > admitted {admitted} B",
+            first.bytes_max
+        );
+        let again = measure(|| {
+            dec.decode(n, 1, Channels::Gray, SampleType::U8, &bytes, &mut out, n)
+                .unwrap();
+        });
+        assert_eq!(
+            again.count_total, 0,
+            "{name}: reused SIMD scratch allocated"
+        );
+        eprintln!(
+            "{name}: {n} B SIMD group peak {} B of {admitted} B admitted",
+            first.bytes_max
+        );
+    }
+    assert!(simd >= 4, "too few SIMD seed blocks: {simd}");
+}
