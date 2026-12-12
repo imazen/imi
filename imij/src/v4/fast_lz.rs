@@ -87,10 +87,13 @@ impl FastLzPreset {
         }
     }
 
-    /// Whether groups use the planar per-row predictor filters (smaller for
-    /// every codec measured) rather than Planar Green-Delta.
+    /// Whether groups use the planar per-row predictor filters rather than
+    /// Planar Green-Delta. Encoder policy, not wire: on the 29-image RGB8 /
+    /// 6-image RGB16 corpus, planar filters make the entropy presets
+    /// 2.3-3.4% smaller at equal decode speed, but change the zero-alloc
+    /// presets' RGB8 size by only -0.5..+0.1% while decoding 4-11% slower.
     const fn planar_filters(self) -> bool {
-        true
+        matches!(self, Self::CompactFast | Self::Compact)
     }
 }
 
