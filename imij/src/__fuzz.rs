@@ -75,3 +75,47 @@ impl FastLzGroup {
     /// The largest raw (unfiltered) group the decoder admits.
     pub const MAX_RAW_BYTES: usize = crate::v4::fast_lz::MAX_FAST_LZ_GROUP_RAW_BYTES;
 }
+
+/// PivCo Huffman blocks (the literal coder inside MinLZ SIMD blocks):
+/// tables from code lengths, the encoder, and the decoder at a forced tier.
+pub mod pivco {
+    use crate::v4::minlz::pivco::{Decoder, Encoder, build_lengths};
+    pub use crate::v4::minlz::pivco::{Error, MAX_BLOCK_SIZE, MAX_CODE_LEN, Table, Tier};
+    use alloc::vec::Vec;
+
+    /// A table from 256 code lengths (`Err` unless a complete prefix code).
+    pub fn table(lens: &[u8; 256]) -> Result<Table, Error> {
+        let mut t = Table::default();
+        t.set_lengths(lens)?;
+        Ok(t)
+    }
+
+    /// Length-limited Huffman code lengths for a histogram (`false` when none).
+    pub fn huffman_lengths(hist: &[u64; 256], lens: &mut [u8; 256]) -> bool {
+        build_lengths(hist, lens)
+    }
+
+    /// Encodes `src` (1..=65535 bytes) with `t`.
+    pub fn encode(src: &[u8], t: &Table) -> Result<Vec<u8>, Error> {
+        Encoder::default().encode_vec(src, t)
+    }
+
+    /// Decodes `src` into exactly `dst.len()` symbols at `tier`.
+    pub fn decode(dst: &mut [u8], src: &[u8], t: &Table, tier: Tier) -> Result<(), Error> {
+        Decoder::with_tier(tier).decode(dst, src, t)
+    }
+
+    /// Every tier this build can name (unavailable ones fall back to scalar).
+    pub fn tiers() -> Vec<Tier> {
+        alloc::vec![
+            Tier::Auto,
+            Tier::Scalar,
+            #[cfg(target_arch = "x86_64")]
+            Tier::Avx2,
+            #[cfg(target_arch = "x86_64")]
+            Tier::Avx512,
+            #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+            Tier::Neon,
+        ]
+    }
+}

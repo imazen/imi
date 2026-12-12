@@ -24,6 +24,12 @@ mod block {
         "/../fuzz/fuzz_targets/minlz_block_core.rs"
     ));
 }
+mod pivco_impl {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fuzz/fuzz_targets/pivco_core.rs"
+    ));
+}
 mod group {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -96,6 +102,19 @@ fn fast_lz_group_seeds_and_regressions_replay() {
         }
     }
     assert!(n > 0, "no fast_lz_group seeds committed");
+}
+
+#[test]
+fn pivco_seeds_and_regressions_replay_on_every_tier() {
+    let mut n = 0;
+    for dir in ["seeds", "regression"] {
+        for (name, data) in files(dir, "pivco") {
+            pivco_impl::run(&data);
+            eprintln!("ok: {name}");
+            n += 1;
+        }
+    }
+    assert!(n > 0, "no pivco seeds committed");
 }
 
 /// Committed MinLZ seed blocks that decode (valid encoder output of every

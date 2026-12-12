@@ -124,3 +124,9 @@ name = "fast_lz_group_fast"
 path = "fuzz_targets/fast_lz_group_fast.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "pivco"
+path = "fuzz_targets/pivco.rs"
+test = false
+doc = false
