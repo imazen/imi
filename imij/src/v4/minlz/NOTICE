@@ -10,6 +10,11 @@ Copyright 2026 MinIO Inc., licensed under the Apache License, Version 2.0.
 The PivCo-Huffman block format originates with Marcin Zukowski's PivCo
 implementation, licensed under the Apache License, Version 2.0.
 
+The AVX-512 byte histogram translation in pivco/simd_x86.rs is derived from
+minlz-rs's port of Harold Aptroot's AVX-512 histogram, Copyright (c) 2026
+Harold Aptroot, licensed under the MIT License. A copy is in LICENSE-histogram
+in this directory.
+
 A copy of the Apache License, Version 2.0 is in LICENSE-APACHE in this
 directory. Modifications: rewritten without `unsafe`, adapted to `no_std` +
 `alloc`, bounded for IMI group admission, and integrated with archmage SIMD
