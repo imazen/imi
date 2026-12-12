@@ -392,6 +392,118 @@ fn rans_nctx_groups_every_format_width_and_cut() {
     assert!(groups == 216 && refused > 0);
 }
 
+/// Admission edges of North-context groups: width 1..=32,768 and at most
+/// 2 MiB padded samples (16-lane padding × rows × channels), exactly at
+/// and one past each limit; unsupported formats, short strides and short
+/// outputs are refused before any body byte is read. (The fuzz target's
+/// geometry stays far inside these limits, so the rejections need this.)
+#[test]
+fn rans_nctx_group_admission_edges() {
+    use imij::__fuzz::RansNctxGroup;
+    let cost = RansNctxGroup::execution_cost;
+    // (width, rows, channels, admitted)
+    let edges = [
+        (0u64, 1u64, 1usize, false),
+        (1, 0, 1, false),
+        (32_768, 64, 1, true),
+        (32_768, 65, 1, false),
+        (32_769, 1, 1, false),
+        (512, 1024, 4, true),
+        (512, 1025, 4, false),
+        // 17 columns pad to 32: 32 × 21,845 × 3 = 2,097,120 ≤ 2 MiB.
+        (17, 21_845, 3, true),
+        (17, 21_846, 3, false),
+        (u64::MAX, u64::MAX, 4, false),
+    ];
+    for (w, rows, ch, ok) in edges {
+        for bps in [1, 2] {
+            assert_eq!(
+                cost(w, rows, ch, bps).is_ok(),
+                ok,
+                "{w}x{rows} ch{ch} bps{bps}"
+            );
+        }
+    }
+    let body = [0u8, 0, 1, 7];
+    let mut dec = RansNctxGroup::new();
+    // Refused geometry with an output large enough for it.
+    for (w, rows) in [(32_768usize, 65usize), (32_769, 1)] {
+        let mut out = vec![0x5au8; w * rows];
+        let r = dec.decode(
+            w,
+            rows,
+            Channels::Gray,
+            SampleType::U8,
+            false,
+            &body,
+            &mut out,
+            w,
+        );
+        assert!(r.is_err(), "{w}x{rows} admitted");
+        assert!(out.iter().all(|&b| b == 0x5a), "{w}x{rows}: output written");
+    }
+    // Unsupported formats.
+    for (ch, st) in [
+        (Channels::GrayAlpha, SampleType::U8),
+        (Channels::Cmyk, SampleType::U8),
+        (Channels::Rgb, SampleType::U32),
+        (Channels::Rgb, SampleType::I32),
+        (Channels::Gray, SampleType::F32),
+    ] {
+        let mut out = vec![0u8; 64];
+        assert!(
+            dec.decode(1, 1, ch, st, true, &body, &mut out, 16).is_err(),
+            "{ch:?}/{st:?} admitted"
+        );
+    }
+    // The valid 1×1 constant group, then short stride / short output.
+    let mut out = vec![0u8; 1];
+    assert_eq!(
+        dec.decode(
+            1,
+            1,
+            Channels::Gray,
+            SampleType::U8,
+            false,
+            &body,
+            &mut out,
+            1
+        ),
+        Ok(1)
+    );
+    assert_eq!(out, [7]);
+    let mut out = vec![0u8; 64];
+    assert!(
+        dec.decode(
+            4,
+            2,
+            Channels::Gray,
+            SampleType::U8,
+            false,
+            &body,
+            &mut out,
+            3
+        )
+        .is_err(),
+        "stride below row bytes"
+    );
+    let mut out = vec![0u8; 4 + 4 - 1];
+    assert!(
+        dec.decode(
+            4,
+            2,
+            Channels::Gray,
+            SampleType::U8,
+            false,
+            &body,
+            &mut out,
+            4
+        )
+        .is_err(),
+        "output one byte short"
+    );
+}
+
 /// Decoding the largest admitted North-context groups allocates no more
 /// than the decoder's admitted working bytes, and a reused scratch does not
 /// allocate again.
