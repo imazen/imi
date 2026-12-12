@@ -107,7 +107,7 @@ pub fn run(data: &[u8]) {
     if nmut == 0 {
         return;
     }
-    for m in muts.chunks_exact(3) {
+    for m in muts.as_chunks::<3>().0 {
         let pos = u16::from_le_bytes([m[0], m[1]]) as usize;
         let op = m[2];
         if enc.is_empty() {

@@ -65,13 +65,13 @@ fn main() {
         let info = ImageInfo::new(w, h, ch, st);
         let mut px = pixels(&info);
         if st == SampleType::F16 {
-            for v in px.chunks_exact_mut(2) {
+            for v in px.as_chunks_mut::<2>().0 {
                 v[1] = 0x38 | (v[1] & 0x03);
             }
         }
         let base = ImiEncoderConfig::lossless()
             .tune_lossless(|t| {
-                t.fast_lz = Some(if fi % 2 == 0 {
+                t.fast_lz = Some(if fi.is_multiple_of(2) {
                     FastLzPreset::Light
                 } else {
                     FastLzPreset::CompactFast

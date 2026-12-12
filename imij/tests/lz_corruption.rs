@@ -67,7 +67,7 @@ fn pixels(info: &ImageInfo, seed: u64) -> Vec<u8> {
     let mut out = Vec::with_capacity(info.checked_buffer_len().unwrap());
     for y in 0..h {
         for x in 0..w {
-            let flat = (x / 8 + y / 4) % 3 == 0;
+            let flat = (x / 8 + y / 4).is_multiple_of(3);
             for c in 0..nch {
                 let base = (x * 3 + y * 5 + c * 40) as u32;
                 let noise = if flat { 0 } else { (rng.next() & 7) as u32 };

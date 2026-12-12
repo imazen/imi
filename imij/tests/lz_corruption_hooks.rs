@@ -193,7 +193,7 @@ fn fast_lz_roundtrip_every_format_preset_and_variant() {
                         }
                         let level = (preset + variant) % 5;
                         let flags = (variant << 1)
-                            | u8::from(preset % 2 == 0)
+                            | u8::from(preset.is_multiple_of(2))
                             | (level << 4)
                             | if pattern == 1 { 0x80 } else { 0 };
                         let mut data =
@@ -359,7 +359,7 @@ fn rans_nctx_groups_every_format_width_and_cut() {
                     let got = nctx::decode_tiers(g, &body, small);
                     assert_eq!(got.as_ref().ok(), Some(&px), "{ch:?}/{st:?} {w}x{rows}");
                     groups += 1;
-                    if (fi + w + rows) % 3 != 0 {
+                    if !(fi + w + rows).is_multiple_of(3) {
                         continue;
                     }
                     for cut in 0..body.len() {
@@ -378,7 +378,7 @@ fn rans_nctx_groups_every_format_width_and_cut() {
                     for bit in picks {
                         let mut m = body.clone();
                         m[bit / 8] ^= 1 << (bit % 8);
-                        match nctx::decode_tiers(g, &m, small && bit % 8 == 0) {
+                        match nctx::decode_tiers(g, &m, small && bit.is_multiple_of(8)) {
                             Err(_) => refused += 1,
                             Ok(_) => other += 1,
                         }
@@ -474,7 +474,7 @@ fn minlz_blocks_truncation_bitflip_and_trailing_bytes() {
     for (name, b, px) in &blocks {
         let mut tally = |m: &[u8]| {
             k += 1;
-            if k % 32 == 0 {
+            if k.is_multiple_of(32) {
                 check_mutant(m);
             }
             match block::decode_exact(&mut dec, m) {

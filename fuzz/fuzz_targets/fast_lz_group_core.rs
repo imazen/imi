@@ -78,7 +78,7 @@ pub fn planar_prefix(planes: usize, rows: usize, seed: &[u8]) -> Vec<u8> {
     let mut out = vec![0u8; n.div_ceil(4)];
     for i in 0..n {
         let mut id = seed.get(i % seed.len().max(1)).copied().unwrap_or(0) >> (i % 3) & 3;
-        if i % rows == 0 {
+        if i.is_multiple_of(rows) {
             id &= 1;
         }
         out[i >> 2] |= id << ((i & 3) * 2);
@@ -272,7 +272,7 @@ pub fn run_with(data: &[u8], compress: Compress<'_>, tiers: bool) {
     } else {
         group.extend_from_slice(body);
     }
-    for m in muts.chunks_exact(4) {
+    for m in muts.as_chunks::<4>().0 {
         mutate(&mut group, u32::from_le_bytes([m[0], m[1], m[2], 0]), m[3]);
     }
 

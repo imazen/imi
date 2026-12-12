@@ -72,7 +72,7 @@ pub fn run(data: &[u8]) {
     if count == 0 {
         return;
     }
-    for m in muts.chunks_exact(4) {
+    for m in muts.as_chunks::<4>().0 {
         let pos = u32::from_le_bytes([m[0], m[1], m[2], 0]);
         mutate(&mut block, pos, m[3]);
     }

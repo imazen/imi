@@ -3,6 +3,8 @@
 
 use libfuzzer_sys::fuzz_target;
 
+// Shared with the stable replay; not every item is used by this bin.
+#[allow(dead_code)]
 mod group {
     include!("fast_lz_group_core.rs");
 }
