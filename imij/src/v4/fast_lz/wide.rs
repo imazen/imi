@@ -18,8 +18,8 @@ use super::registry::FilterScratch;
 use crate::{Channels, Error, SampleType};
 
 #[cfg(feature = "encode")]
-use super::super::planar_pred::{PRED_GRAD, PRED_N, PRED_NONE};
-use super::super::planar_pred::{PRED_W, pred_at, pred_bytes, validate_preds};
+use super::super::planar_pred::{PRED_GRAD, PRED_N, PRED_NONE, PRED_W};
+use super::super::planar_pred::{pred_at, pred_bytes, validate_preds};
 
 const BAD_WIDE: Error = Error::Corrupt("V4 fast-LZ wide filter");
 
@@ -27,20 +27,32 @@ trait WideWord: Copy {
     const BYTES: usize;
     const ZERO: Self;
     fn read_le(src: &[u8]) -> Self;
-    fn write_le(self, dst: &mut [u8]);
     #[cfg(feature = "encode")]
     fn le_bytes(self) -> [u8; 8];
+    #[cfg(feature = "encode")]
     fn add(self, rhs: Self) -> Self;
     #[cfg(feature = "encode")]
     fn sub(self, rhs: Self) -> Self;
     #[cfg(feature = "encode")]
     fn zigzag(self) -> Self;
-    fn unzigzag(self) -> Self;
     #[cfg(feature = "encode")]
     fn signed_abs(self) -> u128;
     #[cfg(feature = "encode")]
     fn ordered(self, sample: SampleType) -> Self;
-    fn unordered(self, sample: SampleType) -> Self;
+    fn planar_row<const CH: usize>(
+        mode: u8,
+        res: &[Self],
+        prev: &mut [Self],
+        dst: &mut [u8],
+        sample: SampleType,
+    );
+    fn ordered_row<const CH: usize>(
+        res: &[Self],
+        prev: &mut [Self],
+        dst: &mut [u8],
+        sample: SampleType,
+        first_row: bool,
+    );
 }
 
 impl WideWord for u32 {
@@ -51,16 +63,13 @@ impl WideWord for u32 {
     fn read_le(src: &[u8]) -> Self {
         Self::from_le_bytes(src[..4].try_into().expect("u32 word"))
     }
-    #[inline]
-    fn write_le(self, dst: &mut [u8]) {
-        dst[..4].copy_from_slice(&self.to_le_bytes());
-    }
     #[cfg(feature = "encode")]
     #[inline]
     fn le_bytes(self) -> [u8; 8] {
         let b = self.to_le_bytes();
         [b[0], b[1], b[2], b[3], 0, 0, 0, 0]
     }
+    #[cfg(feature = "encode")]
     #[inline]
     fn add(self, rhs: Self) -> Self {
         self.wrapping_add(rhs)
@@ -75,10 +84,6 @@ impl WideWord for u32 {
     fn zigzag(self) -> Self {
         let s = self as i32;
         ((s << 1) ^ (s >> 31)) as u32
-    }
-    #[inline]
-    fn unzigzag(self) -> Self {
-        (self >> 1) ^ 0u32.wrapping_sub(self & 1)
     }
     #[cfg(feature = "encode")]
     #[inline]
@@ -102,19 +107,28 @@ impl WideWord for u32 {
         }
     }
     #[inline]
-    fn unordered(self, sample: SampleType) -> Self {
-        match sample {
-            SampleType::U32 => self,
-            SampleType::I32 => self ^ 0x8000_0000,
-            SampleType::F32 => {
-                if self & 0x8000_0000 != 0 {
-                    self & 0x7fff_ffff
-                } else {
-                    !self
-                }
-            }
-            _ => unreachable!("u32 wide filter sample"),
-        }
+    fn planar_row<const CH: usize>(
+        mode: u8,
+        res: &[Self],
+        prev: &mut [Self],
+        dst: &mut [u8],
+        sample: SampleType,
+    ) {
+        let width = res.len() / CH;
+        let rows: [&[u32]; CH] = core::array::from_fn(|cp| &res[cp * width..(cp + 1) * width]);
+        super::wide_row::planar_row32::<CH>(mode, rows, prev, dst, sample);
+    }
+    #[inline]
+    fn ordered_row<const CH: usize>(
+        res: &[Self],
+        prev: &mut [Self],
+        dst: &mut [u8],
+        sample: SampleType,
+        first_row: bool,
+    ) {
+        let width = res.len() / CH;
+        let rows: [&[u32]; CH] = core::array::from_fn(|cp| &res[cp * width..(cp + 1) * width]);
+        super::wide_row::ordered_row32::<CH>(rows, prev, dst, sample, first_row);
     }
 }
 
@@ -126,15 +140,12 @@ impl WideWord for u64 {
     fn read_le(src: &[u8]) -> Self {
         Self::from_le_bytes(src[..8].try_into().expect("u64 word"))
     }
-    #[inline]
-    fn write_le(self, dst: &mut [u8]) {
-        dst[..8].copy_from_slice(&self.to_le_bytes());
-    }
     #[cfg(feature = "encode")]
     #[inline]
     fn le_bytes(self) -> [u8; 8] {
         self.to_le_bytes()
     }
+    #[cfg(feature = "encode")]
     #[inline]
     fn add(self, rhs: Self) -> Self {
         self.wrapping_add(rhs)
@@ -149,10 +160,6 @@ impl WideWord for u64 {
     fn zigzag(self) -> Self {
         let s = self as i64;
         ((s << 1) ^ (s >> 63)) as u64
-    }
-    #[inline]
-    fn unzigzag(self) -> Self {
-        (self >> 1) ^ 0u64.wrapping_sub(self & 1)
     }
     #[cfg(feature = "encode")]
     #[inline]
@@ -176,19 +183,28 @@ impl WideWord for u64 {
         }
     }
     #[inline]
-    fn unordered(self, sample: SampleType) -> Self {
-        match sample {
-            SampleType::U64 => self,
-            SampleType::I64 => self ^ 0x8000_0000_0000_0000,
-            SampleType::F64 => {
-                if self & 0x8000_0000_0000_0000 != 0 {
-                    self & 0x7fff_ffff_ffff_ffff
-                } else {
-                    !self
-                }
-            }
-            _ => unreachable!("u64 wide filter sample"),
-        }
+    fn planar_row<const CH: usize>(
+        mode: u8,
+        res: &[Self],
+        prev: &mut [Self],
+        dst: &mut [u8],
+        sample: SampleType,
+    ) {
+        let width = res.len() / CH;
+        let rows: [&[u64]; CH] = core::array::from_fn(|cp| &res[cp * width..(cp + 1) * width]);
+        super::wide_row::planar_row64::<CH>(mode, rows, prev, dst, sample);
+    }
+    #[inline]
+    fn ordered_row<const CH: usize>(
+        res: &[Self],
+        prev: &mut [Self],
+        dst: &mut [u8],
+        sample: SampleType,
+        first_row: bool,
+    ) {
+        let width = res.len() / CH;
+        let rows: [&[u64]; CH] = core::array::from_fn(|cp| &res[cp * width..(cp + 1) * width]);
+        super::wide_row::ordered_row64::<CH>(rows, prev, dst, sample, first_row);
     }
 }
 
@@ -388,71 +404,6 @@ fn unshuffle_row<W: WideWord>(
     }
 }
 
-/// Scalar inverse of one ordered residual row. `mode` uses the planar-predictor
-/// bit layout: bit 0 requests the prefix recurrence and bit 1 adds north.
-fn inverse_row_wide<W: WideWord>(
-    residuals: &[W],
-    mode: u8,
-    prev: &mut [W],
-    out_row: &mut [u8],
-    channels: usize,
-    channel: usize,
-    sample: SampleType,
-) {
-    let prefix = mode & 1 != 0;
-    let use_north = mode & 2 != 0;
-    let mut acc = W::ZERO;
-    for x in 0..residuals.len() {
-        // Read north before replacing this element. Grad uses the algebraic
-        // `prefix(residual) + north` form, so no northwest lookup is needed.
-        let n = prev[x];
-        let d = residuals[x].unzigzag();
-        let mut v = if prefix {
-            acc = acc.add(d);
-            acc
-        } else {
-            d
-        };
-        if use_north {
-            v = v.add(n);
-        }
-        prev[x] = v;
-        let bits = v.unordered(sample);
-        let pos = (x * channels + channel) * W::BYTES;
-        bits.write_le(&mut out_row[pos..]);
-    }
-}
-
-/// Scalar inverse of the fixed ordered W-delta row (north on column zero).
-fn inverse_ordered_row_wide<W: WideWord>(
-    residuals: &[W],
-    prev: &mut [W],
-    out_row: &mut [u8],
-    channels: usize,
-    channel: usize,
-    sample: SampleType,
-    first_row: bool,
-) {
-    let mut acc = W::ZERO;
-    for x in 0..residuals.len() {
-        let n = prev[x];
-        let d = residuals[x].unzigzag();
-        let pred = if x == 0 && !first_row {
-            n
-        } else if x == 0 {
-            W::ZERO
-        } else {
-            acc
-        };
-        acc = pred.add(d);
-        let v = acc;
-        prev[x] = v;
-        let bits = v.unordered(sample);
-        let pos = (x * channels + channel) * W::BYTES;
-        bits.write_le(&mut out_row[pos..]);
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn inverse_wide<W: WideWord>(
     raw: &[u8],
@@ -497,14 +448,20 @@ fn inverse_wide<W: WideWord>(
         check_row()?;
         unshuffle_row::<W>(body, width, y, ch, nwords, residuals_scratch);
         let out_row = &mut output[y * stride..][..width * ch * W::BYTES];
-        for c in 0..ch {
-            let residuals = &residuals_scratch[c * width..(c + 1) * width];
-            let mode = if planar { pred_at(packed, y) } else { PRED_W };
-            let prev_row = &mut prev_scratch[c * width..(c + 1) * width];
-            if planar {
-                inverse_row_wide(residuals, mode, prev_row, out_row, ch, c, sample);
-            } else {
-                inverse_ordered_row_wide(residuals, prev_row, out_row, ch, c, sample, y == 0);
+        if planar {
+            let mode = pred_at(packed, y);
+            match ch {
+                1 => W::planar_row::<1>(mode, residuals_scratch, prev_scratch, out_row, sample),
+                3 => W::planar_row::<3>(mode, residuals_scratch, prev_scratch, out_row, sample),
+                4 => W::planar_row::<4>(mode, residuals_scratch, prev_scratch, out_row, sample),
+                _ => unreachable!("wide filter channel count"),
+            }
+        } else {
+            match ch {
+                1 => W::ordered_row::<1>(residuals_scratch, prev_scratch, out_row, sample, y == 0),
+                3 => W::ordered_row::<3>(residuals_scratch, prev_scratch, out_row, sample, y == 0),
+                4 => W::ordered_row::<4>(residuals_scratch, prev_scratch, out_row, sample, y == 0),
+                _ => unreachable!("wide filter channel count"),
             }
         }
     }

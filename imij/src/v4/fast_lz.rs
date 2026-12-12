@@ -67,6 +67,7 @@ const FILTER_PLANAR64_GRAY: u8 = 24;
 
 pub(crate) mod registry;
 mod wide;
+mod wide_row;
 
 const BAD_FAST_LZ: Error = Error::Corrupt("V4 fast-LZ group");
 
