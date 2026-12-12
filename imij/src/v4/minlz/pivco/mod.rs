@@ -11,6 +11,8 @@ mod huffman;
 mod scalar;
 #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
 mod simd_neon;
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+mod simd_neon_encode;
 #[cfg(target_arch = "x86_64")]
 mod simd_x86;
 mod table;
@@ -105,6 +107,7 @@ pub enum Error {
     BlockSize,
     SymbolNotInTable,
     InvalidTable,
+    Alloc,
 }
 
 impl fmt::Display for Error {
@@ -114,6 +117,7 @@ impl fmt::Display for Error {
             Error::BlockSize => f.write_str("pivco: block size must be 1..=65535"),
             Error::SymbolNotInTable => f.write_str("pivco: symbol not in table"),
             Error::InvalidTable => f.write_str("pivco: table not built"),
+            Error::Alloc => f.write_str("pivco: scratch allocation failed"),
         }
     }
 }

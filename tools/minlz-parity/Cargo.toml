@@ -1,0 +1,25 @@
+[package]
+name = "minlz-parity"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+imij = { path = "../../imij", features = ["std", "encode"] }
+minlz = { package = "minio-minlz", git = "https://github.com/minio/minlz-rs.git", rev = "9b77da205298da13908227deef36f4a798e0b416", features = ["unstable-internals"] }
+archmage = { version = "=0.9.33", features = ["testable_dispatch"] }
+png = "=0.18.1"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+xxhash-rust = { version = "=0.8.19", features = ["xxh3"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[patch.crates-io]
+zencodec = { git = "https://github.com/imazen/zencodec", rev = "119f31336e3d9a32aa7d78290cfc17035b78f050" }
+zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "3286169c7ef5b1e66ac841c3d8204eb54e390f8c" }
+how-far = { git = "https://github.com/imazen/how-far", rev = "571bf1a2fc92e5b99c3777f8ff81bafab7666a75" }

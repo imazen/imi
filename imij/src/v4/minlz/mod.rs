@@ -11,6 +11,7 @@
 //! are out of scope.
 
 mod classic;
+pub(crate) mod encode;
 pub(crate) mod pivco;
 mod simd_decode;
 mod simd_exec;
@@ -406,5 +407,65 @@ impl Decoder {
                 Ok(size)
             }
         }
+    }
+}
+
+/// Hidden parity-test hook implemented as an associated constructor on the
+/// public Fast-LZ preset type. Keeping the trait in this crate-private module
+/// makes it unnameable downstream while still letting the oracle call its
+/// methods on the returned trait object; this avoids exposing the unreleased
+/// encoder as supported public API.
+#[cfg(feature = "encode")]
+#[doc(hidden)]
+pub trait MinlzParityHook {
+    fn minlz_encode_block(
+        &mut self,
+        dst: &mut Vec<u8>,
+        src: &[u8],
+        level: i32,
+    ) -> Result<(), crate::Error>;
+    fn minlz_decode_block(&mut self, dst: &mut Vec<u8>, src: &[u8]) -> Result<(), crate::Error>;
+}
+
+#[cfg(feature = "encode")]
+struct MinlzParityHookImpl {
+    encoder: encode::Encoder,
+    decoder: Decoder,
+}
+
+#[cfg(feature = "encode")]
+impl MinlzParityHook for MinlzParityHookImpl {
+    fn minlz_encode_block(
+        &mut self,
+        dst: &mut Vec<u8>,
+        src: &[u8],
+        level: i32,
+    ) -> Result<(), crate::Error> {
+        let level = match level {
+            -1 => encode::Level::SuperFast,
+            1 => encode::Level::Fastest,
+            4 => encode::Level::SuperFastSimd,
+            5 => encode::Level::FastestSimd,
+            _ => return Err(crate::Error::InvalidInput("unsupported MinLZ parity level")),
+        };
+        self.encoder.encode_block_no_cancel(dst, src, level)
+    }
+
+    fn minlz_decode_block(&mut self, dst: &mut Vec<u8>, src: &[u8]) -> Result<(), crate::Error> {
+        self.decoder
+            .decode(dst, src)
+            .map_err(|_| crate::Error::Corrupt("safe MinLZ decode failed"))
+    }
+}
+
+#[cfg(feature = "encode")]
+impl crate::v4::FastLzPreset {
+    /// Returns the hidden MinLZ parity-test hook. Not a supported API.
+    #[doc(hidden)]
+    pub fn minlz_parity_hook() -> Box<dyn MinlzParityHook> {
+        Box::new(MinlzParityHookImpl {
+            encoder: encode::Encoder::new(),
+            decoder: Decoder::new(),
+        })
     }
 }
