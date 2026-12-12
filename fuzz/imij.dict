@@ -149,3 +149,18 @@
 "\x00\x80\x80\x84\x08"
 "\x00\xe0\xa7\x92\x08"
 "\x00\x80\x80\xc0\x08"
+
+# V4 North-context rANS (feature 37, head presence bit 9, group tag 4).
+nctx_feature37="\x80\x80\x80\x80\x80\x04"
+nctx_head_quick_nctx="\x88\x04"
+nctx_head_quick_fastlz_nctx="\x88\x06"
+nctx_group_tag="\x04"
+nctx_const_gray="\x00\x00\x01"
+nctx_coded_ctx0="\x02\x01"
+nctx_coded_all_ctx="\x02\x0f"
+nctx_freq_512="\x80\x04"
+nctx_zero_skip="\x00\xff"
+nctx_state_65536="\x00\x00\x01\x00"
+nctx_zero_words="\x00\x00\x00\x00"
+nctx_subgreen="\x01"
+nctx_adaptive="\x04"

@@ -40,6 +40,12 @@ mod group {
         "/../fuzz/fuzz_targets/fast_lz_group_core.rs"
     ));
 }
+mod nctx {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fuzz/fuzz_targets/rans_nctx_group_core.rs"
+    ));
+}
 #[allow(dead_code)]
 mod surgery {
     include!(concat!(
@@ -147,7 +153,8 @@ fn fast_lz_roundtrip_seeds_and_regressions_replay() {
     assert!(n > 0, "no fast_lz_roundtrip seeds committed");
 }
 
-/// Every format × preset × file variant, on random, smooth and (F16)
+/// Every format × preset × coder (fast-LZ, North-context rANS, both, both
+/// with adaptive color) × file variant, on random, smooth and (F16)
 /// special-value pixels and three geometries, round-trips exactly on every
 /// decode route (misa77 re-coding; MinLZ re-coding runs in the fuzz target).
 #[test]
@@ -175,7 +182,11 @@ fn fast_lz_roundtrip_every_format_preset_and_variant() {
         for fmt in 0..rt::FORMATS.len() as u8 {
             let f16 = rt::FORMATS[fmt as usize].1 == SampleType::F16;
             for preset in 0..5u8 {
-                for variant in 0..4u8 {
+                for (coder, variant) in (0..4u8)
+                    .flat_map(|c| (0..4u8).map(move |v| (c, v)))
+                    // Group surgery variants (1, 2) apply to fast-LZ only.
+                    .filter(|&(c, v)| c == 0 || v == 0 || v == 3)
+                {
                     for pattern in 0..3u8 {
                         if pattern == 2 && !f16 {
                             continue;
@@ -187,7 +198,8 @@ fn fast_lz_roundtrip_every_format_preset_and_variant() {
                             | if pattern == 1 { 0x80 } else { 0 };
                         let mut data =
                             vec![((w - 1) & 0xff) as u8, ((w - 1) >> 8) as u8, h - 1, fmt];
-                        data.extend_from_slice(&[preset, stripe, cols, flags]);
+                        let flags = flags | if coder == 1 && pattern == 1 { 8 } else { 0 };
+                        data.extend_from_slice(&[preset + 5 * coder, stripe, cols, flags]);
                         match pattern {
                             2 => data.extend(SPECIAL.iter().flat_map(|v| v.to_le_bytes())),
                             _ => data.extend(random(97)),
@@ -200,8 +212,8 @@ fn fast_lz_roundtrip_every_format_preset_and_variant() {
             }
         }
     }
-    eprintln!("fast-LZ round trips: {runs}");
-    assert!(runs >= 400);
+    eprintln!("fast-LZ / North-context round trips: {runs}");
+    assert!(runs >= 1000);
 }
 
 /// The round-trip oracle is not vacuous: a source that differs from the
@@ -236,6 +248,196 @@ fn fast_lz_roundtrip_oracle_reports_a_one_bit_difference() {
         msg.contains("first differing row 4"),
         "unexpected report: {msg}"
     );
+}
+
+#[test]
+fn rans_nctx_group_seeds_and_regressions_replay() {
+    let mut n = 0;
+    for dir in ["seeds", "regression"] {
+        for (name, data) in files(dir, "rans_nctx_group") {
+            nctx::run(&data);
+            eprintln!("ok: {name}");
+            n += 1;
+        }
+    }
+    assert!(n > 0, "no rans_nctx_group seeds committed");
+}
+
+/// The small decoder vectors of the North-context wire grammar
+/// (`v4-nctx-tier/spec-draft.md`), on every tier.
+#[test]
+fn rans_nctx_spec_vectors() {
+    use imij::__fuzz::RansNctxGroup;
+    let g = nctx::Geom {
+        width: 1,
+        rows: 1,
+        ch: Channels::Gray,
+        st: SampleType::U8,
+        adaptive_allowed: false,
+        pad: 0,
+    };
+    // Constant mode: predictor 0, transform 0, mode 1, residual 19.
+    assert_eq!(nctx::decode_tiers(g, &[0, 0, 1, 0x13], true), Ok(vec![19]));
+    // Coded mode: context mask 1, symbol 0 at frequency 512, sixteen
+    // states of 65,536, zero words.
+    let mut coded = vec![0, 0, 2, 1, 0x80, 4, 0, 0xff];
+    for _ in 0..16 {
+        coded.extend_from_slice(&[0, 0, 1, 0]);
+    }
+    coded.extend_from_slice(&[0, 0, 0, 0]);
+    assert_eq!(nctx::decode_tiers(g, &coded, true), Ok(vec![0]));
+    // A changed initial state still decodes 0 but fails terminal validation.
+    let mut bad = coded.clone();
+    bad[8] = 1;
+    assert!(nctx::decode_tiers(g, &bad, true).is_err());
+    // Every truncation and one trailing byte are refused.
+    for cut in 0..coded.len() {
+        assert!(
+            nctx::decode_tiers(g, &coded[..cut], false).is_err(),
+            "cut {cut}"
+        );
+    }
+    coded.push(0);
+    assert!(nctx::decode_tiers(g, &coded, false).is_err());
+    // Reserved mode, predictor and transform ids.
+    for body in [
+        [0, 0, 3, 0x13],
+        [5, 0, 1, 0x13],
+        [0, 1, 1, 0x13],
+        [0, 4, 1, 0x13],
+    ] {
+        assert!(nctx::decode_tiers(g, &body, false).is_err(), "{body:?}");
+    }
+    let _ = RansNctxGroup::new();
+}
+
+/// Writer bodies for every format, lane count and adaptive setting decode
+/// exactly on every tier; every truncation is refused and every bit flip
+/// (sampled for long bodies) is refused or decodes identically on all tiers.
+#[test]
+fn rans_nctx_groups_every_format_width_and_cut() {
+    use imij::__fuzz::RansNctxGroup;
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let (mut groups, mut refused, mut other) = (0, 0, 0);
+    for (fi, &(ch, st)) in nctx::FORMATS.iter().enumerate() {
+        // 1 lane, 15/16/17 columns around the lane count, padded steps.
+        for (w, rows) in [
+            (1usize, 1usize),
+            (15, 3),
+            (16, 2),
+            (17, 5),
+            (67, 9),
+            (300, 2),
+        ] {
+            for adaptive in [false, true] {
+                for smooth in [false, true] {
+                    let g = nctx::Geom {
+                        width: w,
+                        rows,
+                        ch,
+                        st,
+                        adaptive_allowed: adaptive,
+                        pad: 3,
+                    };
+                    let mut px: Vec<u8> = (0..g.row_bytes() * rows).map(|_| next() as u8).collect();
+                    if smooth {
+                        let mut acc = 0u8;
+                        for b in &mut px {
+                            acc = acc.wrapping_add(*b & 7);
+                            *b = acc;
+                        }
+                    }
+                    let body = RansNctxGroup::encode(&px, g.row_bytes(), w, rows, ch, st, adaptive)
+                        .unwrap_or_else(|e| panic!("{ch:?}/{st:?} {w}x{rows}: {e:?}"));
+                    let small = body.len() <= 512;
+                    let got = nctx::decode_tiers(g, &body, small);
+                    assert_eq!(got.as_ref().ok(), Some(&px), "{ch:?}/{st:?} {w}x{rows}");
+                    groups += 1;
+                    if (fi + w + rows) % 3 != 0 {
+                        continue;
+                    }
+                    for cut in 0..body.len() {
+                        assert!(
+                            nctx::decode_checked(&mut RansNctxGroup::new(), g, &body[..cut])
+                                .is_err(),
+                            "{ch:?}/{st:?} {w}x{rows}: cut {cut} accepted"
+                        );
+                    }
+                    let bits = body.len() * 8;
+                    let picks: Vec<usize> = if bits <= 2048 {
+                        (0..bits).collect()
+                    } else {
+                        (0..512).map(|_| next() as usize % bits).collect()
+                    };
+                    for bit in picks {
+                        let mut m = body.clone();
+                        m[bit / 8] ^= 1 << (bit % 8);
+                        match nctx::decode_tiers(g, &m, small && bit % 8 == 0) {
+                            Err(_) => refused += 1,
+                            Ok(_) => other += 1,
+                        }
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("North-context groups: {groups}; bit flips refused {refused}, decoded {other}");
+    // 9 formats × 6 geometries × adaptive × smooth.
+    assert!(groups == 216 && refused > 0);
+}
+
+/// Decoding the largest admitted North-context groups allocates no more
+/// than the decoder's admitted working bytes, and a reused scratch does not
+/// allocate again.
+#[test]
+fn rans_nctx_group_allocations_stay_within_admission() {
+    use allocation_counter::measure;
+    use imij::__fuzz::RansNctxGroup;
+    // 16*s*h*channels <= 2 MiB padded samples; width <= 32768.
+    let cases = [
+        (Channels::Rgb, SampleType::U8, 1024usize, 64usize),
+        (Channels::Rgba, SampleType::U16, 257, 255),
+        (Channels::Gray, SampleType::U8, 32_768, 64),
+        (Channels::Rgba, SampleType::F16, 512, 1024),
+        (Channels::Rgb, SampleType::U16, 1000, 693),
+    ];
+    for (ch, st, w, rows) in cases {
+        let (admitted, _) =
+            RansNctxGroup::execution_cost(w as u64, rows as u64, ch.count(), st.bytes())
+                .unwrap_or_else(|e| panic!("{ch:?}/{st:?} {w}x{rows} not admitted: {e:?}"));
+        let rb = w * ch.count() * st.bytes();
+        let px: Vec<u8> = (0..rb * rows)
+            .map(|i| ((i * 31) ^ (i >> 7)) as u8)
+            .collect();
+        let body = RansNctxGroup::encode(&px, rb, w, rows, ch, st, false).unwrap();
+        let mut out = vec![0u8; rb * rows];
+        let mut dec = RansNctxGroup::new();
+        let first = measure(|| {
+            dec.decode(w, rows, ch, st, false, &body, &mut out, rb)
+                .unwrap();
+        });
+        assert!(out == px, "{ch:?}/{st:?} {w}x{rows} pixels");
+        let again = measure(|| {
+            dec.decode(w, rows, ch, st, false, &body, &mut out, rb)
+                .unwrap();
+        });
+        eprintln!(
+            "nctx {ch:?}/{st:?} {w}x{rows}: peak {} / admitted {admitted}; reuse {}",
+            first.bytes_max, again.count_total
+        );
+        assert!(
+            u128::from(first.bytes_max) <= admitted,
+            "{ch:?}/{st:?} {w}x{rows}: peak {} > admitted {admitted}",
+            first.bytes_max
+        );
+        assert_eq!(again.count_total, 0, "reused scratch allocated");
+    }
 }
 
 /// Committed MinLZ seed blocks that decode (valid encoder output of every
@@ -380,15 +582,16 @@ fn minlz_extreme_header_varints() {
     }
 }
 
-/// Every format × filter × misa77 mode × geometry: valid groups decode on
-/// every tier, filter 0 reproduces the raw rows, and every truncation of
-/// the group is refused.
+/// Every format × filter (0 raw, 1–6 Planar Green-Delta, 7–12 planar
+/// per-row predictors, 13–15 unassigned) × codec × geometry: valid groups
+/// decode on every tier, filter 0 reproduces the raw rows, and every
+/// truncation of the group is refused.
 #[test]
 fn fast_lz_groups_every_format_filter_and_mode() {
     let geoms = [(1usize, 1usize), (2, 3), (7, 9), (67, 5), (33, 1), (1, 9)];
     let mut n = 0;
     for &(ch, st) in &group::FORMATS {
-        for filter in 0..=7u8 {
+        for filter in 0..=15u8 {
             for codec in [0u8, 1, 2] {
                 for (k, &(w, rows)) in geoms.iter().enumerate() {
                     let g = group::Geom {
@@ -398,8 +601,14 @@ fn fast_lz_groups_every_format_filter_and_mode() {
                         st,
                         pad: k % 3,
                     };
-                    let raw_len = g.row_bytes() * rows;
-                    let raw: Vec<u8> = (0..raw_len).map(|i| (i * 13 + i / 7) as u8).collect();
+                    let px_len = g.row_bytes() * rows;
+                    let mut raw = if (7..=12).contains(&filter) {
+                        group::planar_prefix(ch.count(), rows, &[k as u8 * 37 + filter, 0xb5])
+                    } else {
+                        Vec::new()
+                    };
+                    raw.extend((0..px_len).map(|i| (i * 13 + i / 7) as u8));
+                    assert_eq!(raw.len(), group::raw_group_len(&g, filter));
                     let mode = (k + filter as usize) as u8;
                     let stream = if codec == 1 {
                         // MinLZ literal block: magic, uvarint 0, raw bytes.
@@ -447,7 +656,9 @@ fn fast_lz_group_allocations_stay_within_admission() {
         (Channels::Gray, SampleType::U8, 4096, 127),
         // Largest admitted groups: pixel cap (524,288) and raw cap (~2 MiB).
         (Channels::Rgb, SampleType::U8, 1023, 512),
-        (Channels::Rgba, SampleType::U16, 512, 511),
+        // 510 rows: planar filters reserve one predictor byte per row
+        // (lead f1d6832 / max_group_rows), so 511 rows is no longer admitted.
+        (Channels::Rgba, SampleType::U16, 512, 510),
     ];
     for (ch, st, w, rows) in cases {
         let g = group::Geom {

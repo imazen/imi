@@ -1,21 +1,25 @@
-// `fast_lz_roundtrip` target: fuzzed pixels through imij's fast-LZ encoder
-// and back through every decode route, compared by XXH3-128 digest.
+// `fast_lz_roundtrip` target: fuzzed pixels through imij's fast-LZ and
+// North-context rANS writers and back through every decode route, compared
+// by XXH3-128 digest.
 //
 // Input: `w0 w1 · h · format · preset · stripe · cols · flags · pixel bytes`
 // - geometry: width 1..=320, height 1..=96, one of the nine fast-LZ formats
 //   (Gray/RGB/RGBA × U8/U16/F16, F16 with arbitrary bit patterns including
 //   NaN/Inf/subnormals: lossless must keep the bits);
-// - `preset` % 5 selects the misa77 preset, `stripe` 0 = encoder default
+// - `preset` % 5 selects the misa77 preset and `preset / 5 % 4` the coder:
+//   0 fast-LZ only, 1 North-context rANS only (feature 37), 2 both (the
+//   writer keeps the smaller body per group, tag 3 / tag 4), 3 both with
+//   adaptive color lifting on RGB8/RGBA8; `stripe` 0 = encoder default
 //   else 1..=64 rows, `cols` 0 = automatic column groups, 1 = none, else a
 //   column-group width;
 // - `flags` bit 0: file checksum (variant 0 only); bits 1..=2 the variant:
 //   0 = as encoded (per-object digests, misa77, natural filter),
-//   1 = every group's filtered bytes re-coded by the caller's `compress`
+//   1 = (fast-LZ only) every group's filtered bytes re-coded by the caller's `compress`
 //       with codec bit 3 (1 = MinLZ in fuzz builds) at level bits 4..=6,
 //       integrity None,
-//   2 = every group replaced by its raw source rows (filter 0), coded the
+//   2 = (fast-LZ only) every group replaced by its raw source rows (filter 0), coded the
 //       same way (column groups off),
-//   3 = as 0 without file checksum;
+//   3 = as 0 without file checksum; for coder 1 bit 3 adds adaptive color;
 //   bit 7: integrate the pixel bytes (running sum) so filters see smooth
 //   content.
 // - the pixel bytes are cycled to the image size.
@@ -176,11 +180,17 @@ pub fn run_with(data: &[u8], compress: Compress<'_>, tiers: bool) {
     let height = 1 + u32::from(data[2]) % 96;
     let (ch, st) = FORMATS[data[3] as usize % FORMATS.len()];
     let preset = PRESETS[data[4] as usize % PRESETS.len()];
+    let coder = (data[4] / 5) % 4;
     let stripe = data[5];
     let cols = data[6];
     let flags = data[7];
     let body = &data[8..];
-    let variant = (flags >> 1) & 3;
+    // Group surgery parses tagless fast-LZ bodies only.
+    let variant = match (flags >> 1) & 3 {
+        1 | 2 if coder != 0 => 0,
+        v => v,
+    };
+    let adaptive = coder == 3 || (coder == 1 && flags & 8 != 0);
     let checksum = flags & 1 != 0 && matches!(variant, 0);
 
     let info = ImageInfo::new(width, height, ch, st);
@@ -207,11 +217,15 @@ pub fn run_with(data: &[u8], compress: Compress<'_>, tiers: bool) {
         .with_checksum(checksum)
         .with_column_groups(col_groups)
         .tune_lossless(|t| {
-            t.fast_lz = Some(preset);
+            t.fast_lz = (coder != 1).then_some(preset);
+            t.rans_nctx = coder != 0;
+            t.rans_nctx_adaptive_color = adaptive;
             t.stripe_rows = (stripe != 0).then(|| 1 + u32::from(stripe) % 64);
         })
         .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
-        .unwrap_or_else(|e| panic!("fast-LZ encode refused a valid {ch:?}/{st:?} image: {e:?}"));
+        .unwrap_or_else(|e| {
+            panic!("coder {coder} encode refused a valid {ch:?}/{st:?} image: {e:?}")
+        });
 
     let want = xxh3_128(&px);
     let codec = (flags >> 3) & 1;
@@ -233,10 +247,23 @@ pub fn run_with(data: &[u8], compress: Compress<'_>, tiers: bool) {
         }
         2 => {
             let rb = info.row_bytes();
+            let planes = ch.count();
             let mut y = 0usize;
             let mut ok = true;
-            let f = super::surgery::recode(&file, |_, raw| {
-                let rows = raw.len() / rb;
+            let f = super::surgery::recode(&file, |filter, raw| {
+                // Planar filters (7..=12) prefix one 2-bit id per plane row.
+                let rows = (1..=height as usize - y)
+                    .find(|&r| {
+                        let pred = if (7..=12).contains(&filter) {
+                            (planes * r).div_ceil(4)
+                        } else {
+                            0
+                        };
+                        r * rb + pred == raw.len()
+                    })
+                    .unwrap_or_else(|| {
+                        panic!("group of {} raw bytes fits no row count", raw.len())
+                    });
                 let src = &px[y * rb..(y + rows) * rb];
                 y += rows;
                 match compress(codec, level, src) {

@@ -4,11 +4,13 @@
 //
 // Input: `w0 w1 · rows · format · filter · codec · flags · nmut · nmut × (pos u24le · op u8) · body`
 // - geometry: width 1..=600, rows 1..=64, format one of Gray/RGB/RGBA ×
-//   U8/U16/F16, a filter id 0..=7 (7 is unassigned) and a codec byte
-//   (mostly 0 misa77 / 1 MinLZ, sometimes another value);
+//   U8/U16/F16, a filter id 0..=15 (0 raw, 1..=6 Planar Green-Delta, 7..=12
+//   planar per-row predictors, 13.. unassigned; biased toward the format's
+//   own) and a codec byte (mostly 0 misa77 / 1 MinLZ, sometimes another);
 // - `flags` bit 0 clear: `body` is the compressed stream itself;
 // - `flags` bit 0 set: `body` is cycled into the exact raw (filtered) group
-//   size and compressed by the caller's `compress` (misa77 modes and, in
+//   size (planar filters: a valid packed predictor prefix built from the
+//   same bytes, then the residual planes) and compressed by the caller's `compress` (misa77 modes and, in
 //   fuzz builds, every upstream MinLZ level), then the mutations are
 //   applied. With no mutations, a valid filter and a known codec the group
 //   must decode, and filter 0 must reproduce the raw rows exactly.
@@ -47,9 +49,41 @@ pub fn natural_filter(ch: Channels, st: SampleType) -> u8 {
     }
 }
 
+/// The planar per-row predictor filter id for a format (7..=12).
+pub fn planar_filter(ch: Channels, st: SampleType) -> u8 {
+    natural_filter(ch, st) + 6
+}
+
 /// Whether the decoder accepts `filter` for this format.
 pub fn filter_valid(filter: u8, ch: Channels, st: SampleType) -> bool {
-    filter == 0 || filter == natural_filter(ch, st)
+    filter == 0 || filter == natural_filter(ch, st) || filter == planar_filter(ch, st)
+}
+
+/// Raw (filtered, uncompressed) group bytes for `filter`: planar filters
+/// carry one packed 2-bit predictor id per plane row first.
+pub fn raw_group_len(g: &Geom, filter: u8) -> usize {
+    let px = g.row_bytes() * g.rows;
+    if (7..=12).contains(&filter) {
+        px + (g.ch.count() * g.rows).div_ceil(4)
+    } else {
+        px
+    }
+}
+
+/// A valid planar predictor prefix from `seed` bytes: ids 0..=3 per plane
+/// row (plane-major, LSB first), no north-reading id (2, 3) on a plane's
+/// first row, zero padding bits.
+pub fn planar_prefix(planes: usize, rows: usize, seed: &[u8]) -> Vec<u8> {
+    let n = planes * rows;
+    let mut out = vec![0u8; n.div_ceil(4)];
+    for i in 0..n {
+        let mut id = seed.get(i % seed.len().max(1)).copied().unwrap_or(0) >> (i % 3) & 3;
+        if i % rows == 0 {
+            id &= 1;
+        }
+        out[i >> 2] |= id << ((i & 3) * 2);
+    }
+    out
 }
 
 /// Compression callback: `(codec, mode, raw) -> stream`. `None` when the
@@ -184,11 +218,12 @@ pub fn run_with(data: &[u8], compress: Compress<'_>, tiers: bool) {
     let width = 1 + (u16::from_le_bytes([data[0], data[1]]) as usize % 600);
     let rows = 1 + data[2] as usize % 64;
     let (ch, st) = FORMATS[data[3] as usize % FORMATS.len()];
-    // Bias toward the format's own filter and raw.
+    // Bias toward the format's own filters and raw.
     let filter = match data[4] % 8 {
-        0..=2 => natural_filter(ch, st),
+        0 | 1 => planar_filter(ch, st),
+        2 => natural_filter(ch, st),
         3 | 4 => 0,
-        v => v - 4 + (data[4] >> 6), // 1..=6, sometimes 7+
+        _ => (data[4] >> 3) % 16, // any id, 13..=15 unassigned
     };
     let codec = match data[5] % 8 {
         0..=2 => 0,
@@ -209,7 +244,7 @@ pub fn run_with(data: &[u8], compress: Compress<'_>, tiers: bool) {
         st,
         pad: (flags >> 4) as usize,
     };
-    let raw_len = g.row_bytes() * rows;
+    let raw_len = raw_group_len(&g, filter);
     if raw_len > FastLzGroup::MAX_RAW_BYTES || width * rows > 524_288 {
         return;
     }
@@ -218,11 +253,18 @@ pub fn run_with(data: &[u8], compress: Compress<'_>, tiers: bool) {
     let mut raw = Vec::new();
     let encoded = flags & 1 == 1;
     if encoded {
-        raw = if body.is_empty() {
-            vec![0; raw_len]
+        let px_len = g.row_bytes() * rows;
+        raw = if (7..=12).contains(&filter) {
+            planar_prefix(ch.count(), rows, body)
         } else {
-            body.iter().copied().cycle().take(raw_len).collect()
+            Vec::new()
         };
+        if body.is_empty() {
+            raw.resize(raw.len() + px_len, 0);
+        } else {
+            raw.extend(body.iter().copied().cycle().take(px_len));
+        }
+        debug_assert_eq!(raw.len(), raw_len);
         let Some(stream) = compress(codec, flags >> 1 & 7, &raw) else {
             return;
         };

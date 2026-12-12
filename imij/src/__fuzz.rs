@@ -119,3 +119,87 @@ pub mod pivco {
         ]
     }
 }
+
+/// One North-context rANS group decoder (group tag 4 / feature 37) with
+/// reusable scratch, as the numeric decode worker holds it.
+#[derive(Default)]
+pub struct RansNctxGroup {
+    scratch: crate::v4::rans_nctx::Scratch,
+}
+
+impl RansNctxGroup {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Decodes one group body (no tag byte) into `output` rows of `stride`
+    /// bytes. `adaptive_allowed` mirrors the file's `adaptive_color`
+    /// feature. Returns the number of row polls on success.
+    #[allow(clippy::too_many_arguments)]
+    pub fn decode(
+        &mut self,
+        width: usize,
+        rows: usize,
+        channels: Channels,
+        sample: SampleType,
+        adaptive_allowed: bool,
+        payload: &[u8],
+        output: &mut [u8],
+        stride: usize,
+    ) -> Result<usize, Error> {
+        let mut polls = 0usize;
+        crate::v4::rans_nctx::decode_group(
+            (width, rows),
+            channels,
+            sample,
+            payload,
+            output,
+            stride,
+            &mut self.scratch,
+            adaptive_allowed,
+            &mut || {
+                polls += 1;
+                Ok(())
+            },
+        )?;
+        Ok(polls)
+    }
+
+    /// `(working bytes, work units)` the decoder admits for a group.
+    pub fn execution_cost(
+        width: u64,
+        rows: u64,
+        channels: usize,
+        bytes_per_sample: usize,
+    ) -> Result<(u128, u128), Error> {
+        crate::v4::rans_nctx::execution_cost(
+            u128::from(width),
+            u128::from(rows),
+            channels,
+            bytes_per_sample,
+        )
+    }
+
+    /// The writer's exact group body (no tag byte) for `src` rows.
+    #[cfg(feature = "encode")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode(
+        src: &[u8],
+        stride: usize,
+        width: usize,
+        rows: usize,
+        channels: Channels,
+        sample: SampleType,
+        adaptive_color: bool,
+    ) -> Result<alloc::vec::Vec<u8>, Error> {
+        crate::v4::rans_nctx::encode_group(
+            src,
+            stride,
+            (width, rows),
+            channels,
+            sample,
+            adaptive_color,
+            &how_far::NoPulse,
+        )
+    }
+}

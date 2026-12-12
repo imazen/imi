@@ -856,3 +856,108 @@ fn fast_lz_minlz_seed_files_corruption() {
     eprintln!("MinLZ-codec file sweep: {tally:?}");
     assert!(tally.err > 0 && tally.changed > 0, "{tally:?}");
 }
+
+// ---------------------------------------------------------------------------
+// North-context rANS (feature 37, group tag 4) and mixed fast-LZ / North-context files
+// ---------------------------------------------------------------------------
+
+const ALL_FORMATS: [(Channels, SampleType); 9] = [
+    (Channels::Gray, SampleType::U8),
+    (Channels::Rgb, SampleType::U8),
+    (Channels::Rgba, SampleType::U8),
+    (Channels::Gray, SampleType::U16),
+    (Channels::Rgb, SampleType::U16),
+    (Channels::Rgba, SampleType::U16),
+    (Channels::Gray, SampleType::F16),
+    (Channels::Rgb, SampleType::F16),
+    (Channels::Rgba, SampleType::F16),
+];
+
+/// North-context files: every format × {North-context only, mixed with a
+/// fast-LZ preset, mixed with adaptive color}, odd geometries around the 16
+/// lanes (1–67 columns), stripes splitting the image, checksum on and off.
+/// Mixed files must carry the North-context feature (the writer may still
+/// keep fast-LZ for some groups).
+fn nctx_matrix(full: bool) -> Vec<Case> {
+    let geoms = [(1u32, 1u32), (15, 3), (17, 5), (33, 2), (67, 9), (16, 7)];
+    let mut cases = Vec::new();
+    for (fi, &(ch, st)) in ALL_FORMATS.iter().enumerate() {
+        for coder in 0..3usize {
+            let picks: Vec<(u32, u32)> = if full {
+                geoms.to_vec()
+            } else {
+                vec![geoms[(fi + coder) % geoms.len()]]
+            };
+            for (w, h) in picks {
+                let info = ImageInfo::new(w, h, ch, st);
+                let mut px = pixels(&info, (fi * 13 + coder) as u64 + u64::from(w * h));
+                if coder == 2 {
+                    // Smooth content so adaptive lifting and N/MED/gradient
+                    // predictors win somewhere.
+                    let mut acc = 0u8;
+                    for b in &mut px {
+                        acc = acc.wrapping_add(*b & 3);
+                        *b = acc;
+                    }
+                }
+                let preset = PRESETS[(fi + coder) % PRESETS.len()];
+                let stripe = 1 + ((fi + coder) as u32 % 4);
+                for checksum in [true, false] {
+                    let file = ImiEncoderConfig::lossless()
+                        .with_checksum(checksum)
+                        .tune_lossless(|t| {
+                            t.fast_lz = (coder != 0).then_some(preset);
+                            t.rans_nctx = true;
+                            t.rans_nctx_adaptive_color = coder == 2;
+                            t.stripe_rows = Some(stripe);
+                        })
+                        .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
+                        .unwrap_or_else(|e| panic!("{ch:?}/{st:?} {w}x{h} coder {coder}: {e:?}"));
+                    assert!(
+                        imij::header(&file)
+                            .unwrap()
+                            .features
+                            .contains(imij::Feature::RansNctx),
+                        "{ch:?}/{st:?} {w}x{h} coder {coder}: no North-context feature"
+                    );
+                    cases.push(Case {
+                        label: format!(
+                            "nctx {ch:?}/{st:?} {w}x{h} coder{coder} stripe{stripe} cs={checksum}"
+                        ),
+                        info: info.clone(),
+                        px: px.clone(),
+                        file,
+                        checksum,
+                    });
+                }
+            }
+        }
+    }
+    cases
+}
+
+#[test]
+fn rans_nctx_files_decode_exactly_and_fail_closed() {
+    let full = full();
+    let cases = nctx_matrix(full);
+    for case in &cases {
+        let (info, px) = routes(&case.file).unwrap_or_else(|e| panic!("{}: {e:?}", case.label));
+        assert_eq!((&info, &px), (&case.info, &case.px), "{}", case.label);
+    }
+    let tally = sweep(&cases, full);
+    eprintln!(
+        "North-context corruption sweep over {} files: {tally:?}",
+        cases.len()
+    );
+    assert!(tally.err > 0);
+    // Group bytes without digests: every cut, bit flips, both leading body
+    // bytes (mixed: tag and filter / first predictor byte) at all 256
+    // values, trailing bytes. All routes agree; checksummed copies are
+    // excluded (their digests reject everything).
+    let tally = group_sweep(&cases, full);
+    eprintln!("North-context group-byte sweep: {tally:?}");
+    assert!(
+        tally.err > 0 && tally.changed > 0,
+        "sweep did not reach the North-context decoder: {tally:?}"
+    );
+}
