@@ -106,12 +106,13 @@ simpler decoders.
 | 34 | `zstd_groups` | a V4 lossless payload uses bounded single-segment Zstd filter groups | V4 lossless head presence bit 5 and group coder tag 2 |
 | 35 | `zstd_dict` | a V4 lossless payload carries a shared Zstd context blob | V4 lossless head presence bit 6 and its flagged dictionary blob |
 | 36 | `fast_lz` | a V4 lossless payload uses bounded Planar Green-Delta fast-LZ groups | V4 lossless head presence bit 8 and group coder tag 3 |
+| 37 | `rans_nctx` | a V4 lossless payload enables North-context rANS groups | V4 lossless head presence bit 9 and group coder tag 4 ([V4 §2.1](SPEC_V4.md#21-numeric-and-quick-setup)) |
 
 * **Gated syntax requires its feature.** In a file whose feature set lacks
   a feature, its gated syntax is `Corrupt`; a decoder without the feature
   has already failed with `Unsupported` at the header. A decoder checks this
   where it reads the syntax, against its own file's feature set.
-* **Unknown feature bits** (ids 36 and up,
+* **Unknown feature bits** (ids 38 and up,
   wherever they sit in a mask of any length): `Unsupported` until implemented.
 * **Over-declaring is allowed**: a file may declare a feature it does not
   use, an implied one included.

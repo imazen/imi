@@ -12,7 +12,9 @@ use alloc::vec::Vec;
 use archmage::prelude::*;
 
 #[cfg(feature = "encode")]
-use crate::v1::{EncodeConfig, H_FAST_LZ, H_QUICK};
+use super::{GROUP_TAG_FAST_LZ, GROUP_TAG_RANS_NCTX, rans_nctx};
+#[cfg(feature = "encode")]
+use crate::v1::{EncodeConfig, H_FAST_LZ, H_QUICK, H_RANS_NCTX};
 use crate::{Channels, Error, SampleType};
 #[cfg(feature = "encode")]
 use crate::{ImageInfo, ImageRef, Metadata, put_varint};
@@ -41,6 +43,13 @@ const FILTER_VDELTA_GRAY8: u8 = 3;
 const FILTER_PGD_RGB16: u8 = 4;
 const FILTER_PGD_RGBA16: u8 = 5;
 const FILTER_SPLIT16_GRAY: u8 = 6;
+// Planar per-row predictor filters (`planar_pred`): packed predictor ids, then planes.
+const FILTER_PLANAR_RGB8: u8 = 7;
+const FILTER_PLANAR_RGBA8: u8 = 8;
+const FILTER_PLANAR_GRAY8: u8 = 9;
+const FILTER_PLANAR_RGB16: u8 = 10;
+const FILTER_PLANAR_RGBA16: u8 = 11;
+const FILTER_PLANAR_GRAY16: u8 = 12;
 
 const BAD_FAST_LZ: Error = Error::Corrupt("V4 fast-LZ group");
 
@@ -76,6 +85,12 @@ impl FastLzPreset {
             Self::CompactFast => misa77::CompressionMode::EntropyFast,
             Self::Compact => misa77::CompressionMode::EntropyOptimal,
         }
+    }
+
+    /// Whether groups use the planar per-row predictor filters (smaller for
+    /// every codec measured) rather than Planar Green-Delta.
+    const fn planar_filters(self) -> bool {
+        true
     }
 }
 
@@ -122,7 +137,8 @@ pub(crate) fn max_group_rows(width: usize, bpp: usize) -> usize {
         return 0;
     }
     width.checked_mul(bpp).map_or(0, |row_bytes| {
-        (MAX_FAST_LZ_GROUP_RAW_BYTES / row_bytes)
+        // `+ 1`: planar-predictor filters add at most one predictor byte per row.
+        (MAX_FAST_LZ_GROUP_RAW_BYTES / (row_bytes + 1))
             .min(FILTER_LIMIT / width)
             .max(1)
     })
@@ -135,6 +151,7 @@ pub(crate) fn group_fits(width: usize, rows: usize, bpp: usize) -> bool {
         && width
             .checked_mul(bpp)
             .and_then(|n| n.checked_mul(rows))
+            .and_then(|n| n.checked_add(rows))
             .is_some_and(|n| n <= MAX_FAST_LZ_GROUP_RAW_BYTES)
 }
 
@@ -147,7 +164,7 @@ pub(crate) fn execution_cost(width: u128, rows: u128, bpp: u128) -> Result<(u128
     if !fits {
         return Err(Error::TooLarge);
     }
-    let raw = width * rows * bpp;
+    let raw = width * rows * bpp + rows;
     // The codec byte is read after admission, so admit the larger codec scratch.
     let codec_scratch = MISA77_MAX_DECOMPRESS_SCRATCH.max(MINLZ_FIXED_DECOMPRESS_SCRATCH + raw);
     let bytes = raw + width * bpp * 2 + codec_scratch;
@@ -177,6 +194,28 @@ fn check_extent(
 // =============================================================================
 // Reversible Planar Green-Delta Forward Filters (Encode)
 // =============================================================================
+
+#[cfg(feature = "encode")]
+fn encode_group_planar(
+    pixels: &[u8],
+    stride: usize,
+    width: usize,
+    rows: usize,
+    channels: Channels,
+    sample: SampleType,
+    out: &mut Vec<u8>,
+) -> u8 {
+    let sb = sample.bytes();
+    super::planar_pred::encode_group(pixels, stride, width, rows, channels.count(), sb, out);
+    match (channels, sb) {
+        (Channels::Rgb, 1) => FILTER_PLANAR_RGB8,
+        (Channels::Rgba, 1) => FILTER_PLANAR_RGBA8,
+        (Channels::Gray, 1) => FILTER_PLANAR_GRAY8,
+        (Channels::Rgb, _) => FILTER_PLANAR_RGB16,
+        (Channels::Rgba, _) => FILTER_PLANAR_RGBA16,
+        _ => FILTER_PLANAR_GRAY16,
+    }
+}
 
 #[cfg(feature = "encode")]
 fn encode_group_filtered(
@@ -373,21 +412,21 @@ fn encode_group_filtered(
 ))]
 /// 16-pixel planar (R, G, B) -> 48-byte packed RGB8 shuffle masks (`0x80` = zero byte).
 /// Works identically for AVX2 `pshufb` and NEON `vqtbl1q_u8` (`>= 16` outputs 0).
-const SHUF_R0: [u8; 16] = [
+pub(crate) const SHUF_R0: [u8; 16] = [
     0, 0x80, 0x80, 1, 0x80, 0x80, 2, 0x80, 0x80, 3, 0x80, 0x80, 4, 0x80, 0x80, 5,
 ];
 #[cfg(any(
     target_arch = "x86_64",
     all(target_arch = "aarch64", target_endian = "little")
 ))]
-const SHUF_G0: [u8; 16] = [
+pub(crate) const SHUF_G0: [u8; 16] = [
     0x80, 0, 0x80, 0x80, 1, 0x80, 0x80, 2, 0x80, 0x80, 3, 0x80, 0x80, 4, 0x80, 0x80,
 ];
 #[cfg(any(
     target_arch = "x86_64",
     all(target_arch = "aarch64", target_endian = "little")
 ))]
-const SHUF_B0: [u8; 16] = [
+pub(crate) const SHUF_B0: [u8; 16] = [
     0x80, 0x80, 0, 0x80, 0x80, 1, 0x80, 0x80, 2, 0x80, 0x80, 3, 0x80, 0x80, 4, 0x80,
 ];
 
@@ -395,21 +434,21 @@ const SHUF_B0: [u8; 16] = [
     target_arch = "x86_64",
     all(target_arch = "aarch64", target_endian = "little")
 ))]
-const SHUF_R1: [u8; 16] = [
+pub(crate) const SHUF_R1: [u8; 16] = [
     0x80, 0x80, 6, 0x80, 0x80, 7, 0x80, 0x80, 8, 0x80, 0x80, 9, 0x80, 0x80, 10, 0x80,
 ];
 #[cfg(any(
     target_arch = "x86_64",
     all(target_arch = "aarch64", target_endian = "little")
 ))]
-const SHUF_G1: [u8; 16] = [
+pub(crate) const SHUF_G1: [u8; 16] = [
     5, 0x80, 0x80, 6, 0x80, 0x80, 7, 0x80, 0x80, 8, 0x80, 0x80, 9, 0x80, 0x80, 10,
 ];
 #[cfg(any(
     target_arch = "x86_64",
     all(target_arch = "aarch64", target_endian = "little")
 ))]
-const SHUF_B1: [u8; 16] = [
+pub(crate) const SHUF_B1: [u8; 16] = [
     0x80, 5, 0x80, 0x80, 6, 0x80, 0x80, 7, 0x80, 0x80, 8, 0x80, 0x80, 9, 0x80, 0x80,
 ];
 
@@ -417,21 +456,21 @@ const SHUF_B1: [u8; 16] = [
     target_arch = "x86_64",
     all(target_arch = "aarch64", target_endian = "little")
 ))]
-const SHUF_R2: [u8; 16] = [
+pub(crate) const SHUF_R2: [u8; 16] = [
     0x80, 11, 0x80, 0x80, 12, 0x80, 0x80, 13, 0x80, 0x80, 14, 0x80, 0x80, 15, 0x80, 0x80,
 ];
 #[cfg(any(
     target_arch = "x86_64",
     all(target_arch = "aarch64", target_endian = "little")
 ))]
-const SHUF_G2: [u8; 16] = [
+pub(crate) const SHUF_G2: [u8; 16] = [
     0x80, 0x80, 11, 0x80, 0x80, 12, 0x80, 0x80, 13, 0x80, 0x80, 14, 0x80, 0x80, 15, 0x80,
 ];
 #[cfg(any(
     target_arch = "x86_64",
     all(target_arch = "aarch64", target_endian = "little")
 ))]
-const SHUF_B2: [u8; 16] = [
+pub(crate) const SHUF_B2: [u8; 16] = [
     10, 0x80, 0x80, 11, 0x80, 0x80, 12, 0x80, 0x80, 13, 0x80, 0x80, 14, 0x80, 0x80, 15,
 ];
 
@@ -1128,26 +1167,33 @@ pub(crate) fn decode_group(
     if codec != CODEC_MISA77 && codec != CODEC_MINLZ {
         return Err(BAD_FAST_LZ);
     }
-    let expected = width
+    let pixel_bytes = width
         .checked_mul(rows)
         .and_then(|n| n.checked_mul(bpp))
         .ok_or(Error::TooLarge)?;
+    let planar = (FILTER_PLANAR_RGB8..=FILTER_PLANAR_GRAY16).contains(&filter);
+    let expected = if planar {
+        pixel_bytes + super::planar_pred::pred_bytes(channels.count(), rows)
+    } else {
+        pixel_bytes
+    };
 
     // Reject filter kinds that do not match the image's channel/sample geometry.
+    let is16 = matches!(sample, SampleType::U16 | SampleType::F16);
     let valid_filter = match filter {
         FILTER_RAW => true,
-        FILTER_PGD_RGB8 => (channels, sample) == (Channels::Rgb, SampleType::U8),
-        FILTER_PGD_RGBA8 => (channels, sample) == (Channels::Rgba, SampleType::U8),
-        FILTER_VDELTA_GRAY8 => (channels, sample) == (Channels::Gray, SampleType::U8),
-        FILTER_PGD_RGB16 => {
-            channels == Channels::Rgb && matches!(sample, SampleType::U16 | SampleType::F16)
+        FILTER_PGD_RGB8 | FILTER_PLANAR_RGB8 => {
+            (channels, sample) == (Channels::Rgb, SampleType::U8)
         }
-        FILTER_PGD_RGBA16 => {
-            channels == Channels::Rgba && matches!(sample, SampleType::U16 | SampleType::F16)
+        FILTER_PGD_RGBA8 | FILTER_PLANAR_RGBA8 => {
+            (channels, sample) == (Channels::Rgba, SampleType::U8)
         }
-        FILTER_SPLIT16_GRAY => {
-            channels == Channels::Gray && matches!(sample, SampleType::U16 | SampleType::F16)
+        FILTER_VDELTA_GRAY8 | FILTER_PLANAR_GRAY8 => {
+            (channels, sample) == (Channels::Gray, SampleType::U8)
         }
+        FILTER_PGD_RGB16 | FILTER_PLANAR_RGB16 => channels == Channels::Rgb && is16,
+        FILTER_PGD_RGBA16 | FILTER_PLANAR_RGBA16 => channels == Channels::Rgba && is16,
+        FILTER_SPLIT16_GRAY | FILTER_PLANAR_GRAY16 => channels == Channels::Gray && is16,
         _ => false,
     };
     if !valid_filter {
@@ -1180,6 +1226,22 @@ pub(crate) fn decode_group(
         if written != expected {
             return Err(BAD_FAST_LZ);
         }
+    }
+
+    if planar {
+        return super::planar_pred::decode_group(
+            raw,
+            width,
+            rows,
+            channels.count(),
+            sample.bytes(),
+            output,
+            stride,
+            &mut scratch.prev8,
+            &mut scratch.prev16,
+            check_row,
+            BAD_FAST_LZ,
+        );
     }
 
     match filter {
@@ -1260,6 +1322,7 @@ fn fits_memory_limit(
     rows: usize,
     columns: usize,
     limit: Option<crate::DecoderMemoryLimit>,
+    mixed: bool,
 ) -> bool {
     let Some(limit) = limit else {
         return true;
@@ -1275,9 +1338,18 @@ fn fits_memory_limit(
     let units = h.div_ceil(gh) * w.div_ceil(gw);
     let workers = (limit.threads.max(1) as u128).min(units);
     let bpp = info.bytes_per_pixel() as u128;
-    let Ok((worker_state, _)) = execution_cost(gw, gh, bpp) else {
+    let Ok((mut worker_state, _)) = execution_cost(gw, gh, bpp) else {
         return false;
     };
+    if mixed {
+        let Ok((rans_bytes, _)) =
+            rans_nctx::execution_cost(gw, gh, info.channels.count(), info.sample.bytes())
+        else {
+            return false;
+        };
+        // A worker retains both scratch buffers when it alternates group tags.
+        worker_state += rans_bytes;
+    }
     let scheduling = 64 * h * w.div_ceil(gw) + 512 * units;
     let total = 32 * units + workers.saturating_mul(worker_state) + scheduling;
     total <= u128::from(limit.max_bytes)
@@ -1307,13 +1379,24 @@ pub(crate) fn encode_direct(
     let height = info.height as usize;
     check_extent(width, height, bpp, image.stride, image.pixels.len())?;
 
-    let gcols = cfg
+    let mixed = cfg.rans_nctx;
+    let adaptive_color = mixed
+        && cfg.rans_nctx_adaptive_color
+        && info.sample == SampleType::U8
+        && info.channels.count() >= 3;
+    let mut group_w = cfg
         .column_groups
         .map(|c| c as usize)
         .filter(|&c| c > 0 && c < width)
-        .unwrap_or(0);
-    let group_w = if gcols == 0 { width } else { gcols };
-    let max_rows = max_group_rows(group_w, bpp);
+        .unwrap_or(width);
+    if mixed {
+        group_w = group_w.min(rans_nctx::MAX_GROUP_WIDTH);
+    }
+    let gcols = if group_w == width { 0 } else { group_w };
+    let mut max_rows = max_group_rows(group_w, bpp);
+    if mixed {
+        max_rows = max_rows.min(rans_nctx::max_group_rows(group_w, info.channels.count()));
+    }
     if max_rows == 0 {
         return Err(Error::TooLarge);
     }
@@ -1327,10 +1410,10 @@ pub(crate) fn encode_direct(
 
     // Shrink stripe height automatically when a DecoderMemoryLimit is tight.
     if let Some(limit) = cfg.decoder_memory_limit {
-        while stripe_rows > 1 && !fits_memory_limit(info, stripe_rows, gcols, Some(limit)) {
+        while stripe_rows > 1 && !fits_memory_limit(info, stripe_rows, gcols, Some(limit), mixed) {
             stripe_rows /= 2;
         }
-        if !fits_memory_limit(info, stripe_rows, gcols, Some(limit)) {
+        if !fits_memory_limit(info, stripe_rows, gcols, Some(limit), mixed) {
             return Err(Error::InvalidInput(
                 "V4 fast-LZ exceeds decoder memory limit",
             ));
@@ -1354,37 +1437,74 @@ pub(crate) fn encode_direct(
     let jobs: Vec<_> = rects.chunks(chunk).collect();
 
     let encoded_chunks = crate::par::par_map(jobs, threads, |_, slice| {
+        let planar_filters = preset.planar_filters();
         let mut comp = misa77::Compressor::new().with_mode(mode);
         let mut filtered = Vec::new();
         let mut out_units = Vec::with_capacity(slice.len());
         let stop = PulseStop(pulse);
+        let tag_len = usize::from(mixed);
+        let prefix = tag_len + 2;
         for &(x, y, w, h) in slice {
             pulse.check().map_err(|_| Error::Cancelled)?;
-            let filter = encode_group_filtered(
-                &image.pixels[y * image.stride + x * bpp..],
-                image.stride,
-                w,
-                h,
-                info.channels,
-                info.sample,
-                &mut filtered,
-            );
+            let pixels = &image.pixels[y * image.stride + x * bpp..];
+            let filter = if planar_filters {
+                encode_group_planar(
+                    pixels,
+                    image.stride,
+                    w,
+                    h,
+                    info.channels,
+                    info.sample,
+                    &mut filtered,
+                )
+            } else {
+                encode_group_filtered(
+                    pixels,
+                    image.stride,
+                    w,
+                    h,
+                    info.channels,
+                    info.sample,
+                    &mut filtered,
+                )
+            };
             let bound = comp.bound(filtered.len());
             let mut pkt = Vec::new();
-            pkt.try_reserve_exact(2 + bound)
+            pkt.try_reserve_exact(prefix + bound)
                 .map_err(|_| Error::TooLarge)?;
-            pkt.resize(2 + bound, 0);
-            pkt[0] = filter;
-            pkt[1] = CODEC_MISA77;
+            pkt.resize(prefix + bound, 0);
+            if mixed {
+                pkt[0] = GROUP_TAG_FAST_LZ;
+            }
+            pkt[tag_len] = filter;
+            pkt[tag_len + 1] = CODEC_MISA77;
             let n = comp
-                .compress(&filtered, &mut pkt[2..], &stop)
+                .compress(&filtered, &mut pkt[prefix..], &stop)
                 .map_err(|e| match e {
                     misa77::CompressionError::Stopped(_) => Error::Cancelled,
                     misa77::CompressionError::AllocationFailed
                     | misa77::CompressionError::InputTooLarge => Error::TooLarge,
                     _ => Error::InvalidInput("V4 fast-LZ compression failed"),
                 })?;
-            pkt.truncate(2 + n);
+            pkt.truncate(prefix + n);
+            if mixed {
+                let mut rans = rans_nctx::encode_group(
+                    pixels,
+                    image.stride,
+                    (w, h),
+                    info.channels,
+                    info.sample,
+                    adaptive_color,
+                    pulse,
+                )?;
+                // Both candidates pay one tag byte. Preserve the Fast LZ
+                // choice on ties for deterministic lower-cost decoding.
+                if rans.len() < pkt.len() - tag_len {
+                    rans.try_reserve(1).map_err(|_| Error::TooLarge)?;
+                    rans.insert(0, GROUP_TAG_RANS_NCTX);
+                    pkt = rans;
+                }
+            }
             out_units.push(pkt);
         }
         Ok::<Vec<Vec<u8>>, Error>(out_units)
@@ -1395,11 +1515,15 @@ pub(crate) fn encode_direct(
     let units: Vec<Vec<u8>> = encoded_chunks.into_iter().flatten().collect();
 
     let mut head = Vec::with_capacity(16);
-    put_varint(&mut head, H_QUICK | H_FAST_LZ);
+    let present = H_QUICK | H_FAST_LZ | if mixed { H_RANS_NCTX } else { 0 };
+    put_varint(&mut head, present);
     head.push(1);
     put_varint(&mut head, stripe_rows as u64);
     put_varint(&mut head, gcols as u64);
-    let features = crate::v1::head_features(info, &head);
+    let mut features = crate::v1::head_features(info, &head);
+    if adaptive_color {
+        features = features.with(crate::Feature::AdaptiveColor);
+    }
     super::emit::encode_numeric_v4_file(
         info, meta, &head, &units, features, previews, checksum, pulse,
     )

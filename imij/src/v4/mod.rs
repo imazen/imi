@@ -31,8 +31,10 @@ mod layout;
 pub(crate) mod minlz;
 mod numeric;
 mod numeric_stream;
+pub(crate) mod planar_pred;
 #[cfg(feature = "encode")]
 pub use fast_lz::FastLzPreset;
+pub(crate) mod rans_nctx;
 pub(crate) mod rans_v2;
 #[cfg(feature = "encode")]
 pub(crate) mod tier1;
@@ -45,6 +47,7 @@ pub(crate) const GROUP_TAG_BASELINE: u8 = 0;
 pub(crate) const GROUP_TAG_RANS_V2: u8 = 1;
 pub(crate) const GROUP_TAG_ZSTD: u8 = 2;
 pub(crate) const GROUP_TAG_FAST_LZ: u8 = 3;
+pub(crate) const GROUP_TAG_RANS_NCTX: u8 = 4;
 pub use checks::{CheckDescriptor, CheckLimits, CheckList, CheckResult, CheckScope, Checks};
 pub(crate) use checks::{OwnedChecks, TilePixelCheck, tile_pixel_rect};
 mod object;

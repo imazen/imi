@@ -1,0 +1,76 @@
+//! V4 independent 16-lane rANS groups with north-row activity contexts.
+
+use crate::{Channels, Error, SampleType};
+use alloc::vec::Vec;
+
+mod decode;
+#[cfg(feature = "encode")]
+mod encode;
+mod pixels;
+mod simd;
+mod wire;
+
+pub(crate) use decode::{Scratch, decode_group};
+#[cfg(feature = "encode")]
+pub(crate) use encode::encode_direct;
+#[cfg(feature = "encode")]
+pub(crate) use encode::encode_group;
+
+const LANES: usize = 16;
+const CONTEXTS: usize = 4;
+const SCALE_BITS: u32 = 9;
+const SCALE: usize = 1 << SCALE_BITS;
+const TABLE_SIZE: usize = CONTEXTS * SCALE;
+const LOWER: u32 = 1 << 16;
+const BAD: Error = Error::Corrupt("V4 north-context rANS group");
+const MAX_PADDED_SAMPLES: u128 = 2 << 20;
+pub(super) const MAX_GROUP_WIDTH: usize = 32_768;
+const SUB_GREEN: u8 = 1;
+
+pub(crate) fn supports_format(channels: Channels, sample: SampleType) -> bool {
+    matches!(channels, Channels::Gray | Channels::Rgb | Channels::Rgba)
+        && matches!(sample, SampleType::U8 | SampleType::U16 | SampleType::F16)
+}
+
+#[cfg(feature = "encode")]
+pub(super) fn max_group_rows(width: usize, channels: usize) -> usize {
+    let padded = width.div_ceil(LANES) * LANES;
+    MAX_PADDED_SAMPLES as usize / (padded * channels)
+}
+
+// One row of residuals, context indices and two predictor rows per slot.
+// The reusable lookup tables are independent of raster dimensions.
+pub(crate) fn execution_cost(
+    width: u128,
+    rows: u128,
+    channels: usize,
+    bps: usize,
+) -> Result<(u128, u128), Error> {
+    let padded = width.div_ceil(LANES as u128) * LANES as u128;
+    let slots = channels as u128;
+    let samples = padded * rows * slots;
+    if width == 0 || width > MAX_GROUP_WIDTH as u128 || rows == 0 || samples > MAX_PADDED_SAMPLES {
+        return Err(BAD);
+    }
+    let tables = slots * (TABLE_SIZE as u128);
+    let row_scratch = padded * slots * (3 * bps as u128 + 2);
+    let work = tables + samples * (2 + bps as u128) + rows;
+    Ok((4 * tables + row_scratch, work))
+}
+
+fn lane_widths(width: usize) -> (usize, [usize; LANES], usize) {
+    let steps = width.div_ceil(LANES);
+    let widths = core::array::from_fn(|lane| width.saturating_sub(lane * steps).min(steps));
+    (steps, widths, width.div_ceil(steps))
+}
+
+fn resize<T: Copy>(values: &mut Vec<T>, n: usize, value: T) -> Result<(), Error> {
+    values
+        .try_reserve_exact(n.saturating_sub(values.len()))
+        .map_err(|_| Error::TooLarge)?;
+    values.resize(n, value);
+    Ok(())
+}
+
+#[cfg(all(test, feature = "encode"))]
+mod tests;

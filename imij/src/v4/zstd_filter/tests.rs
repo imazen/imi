@@ -535,7 +535,7 @@ fn rgba_packed_rowmix_and_opaque_expand_match_scalar_across_tiers() {
 #[test]
 fn unknown_v4_head_bits_and_missing_tier1_features_are_rejected() {
     let info = crate::ImageInfo::new(8, 8, Channels::Rgb, SampleType::U8);
-    for unknown in [1 << 9, 1 << 10, 1 << 11, 1 << 12] {
+    for unknown in [1 << 10, 1 << 11, 1 << 12, 1 << 13] {
         let mut head = Vec::new();
         put_varint(&mut head, unknown);
         assert!(matches!(
@@ -558,9 +558,11 @@ fn unknown_v4_head_bits_and_missing_tier1_features_are_rejected() {
             crate::Feature::ZstdDict,
         ),
         (crate::v1::H_FAST_LZ, crate::Feature::FastLz),
+        (crate::v1::H_RANS_NCTX, crate::Feature::RansNctx),
     ] {
         let mut head = Vec::new();
         put_varint(&mut head, crate::v1::H_QUICK | bit);
+        head.extend_from_slice(&[1, 8, 0]); // One lane, eight rows, full width.
         let declared = crate::supported_features().without(missing);
         assert!(matches!(
             crate::v1::parse_head_root(

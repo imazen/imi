@@ -198,6 +198,26 @@ impl NumericModel {
         let width = u128::from(rect.width());
         let rows = u128::from(rect.height());
         let row = width * p.bpp() as u128;
+        if p.rans_nctx_groups {
+            let (mut bytes, mut work) = super::rans_nctx::execution_cost(
+                width,
+                rows,
+                p.info.channels.count(),
+                p.info.sample.bytes(),
+            )?;
+            if p.fast_lz_groups
+                && super::fast_lz::group_fits(
+                    rect.width() as usize,
+                    rect.height() as usize,
+                    p.bpp(),
+                )
+            {
+                let (fb, fw) = super::fast_lz::execution_cost(width, rows, p.bpp() as u128)?;
+                bytes = bytes.checked_add(fb).ok_or(Error::TooLarge)?;
+                work = work.max(fw);
+            }
+            return Ok((bytes, work));
+        }
         if p.quick && p.fast_lz_groups && !p.zstd_groups && p.rans_v2.is_none() {
             return super::fast_lz::execution_cost(width, rows, p.bpp() as u128);
         }
@@ -502,8 +522,9 @@ impl NumericModel {
         let zstd = p.zstd_groups;
         let rans = p.rans_v2.is_some();
         let fast_lz = p.fast_lz_groups;
+        let rans_nctx = p.rans_nctx_groups;
         let has_base = !p.quick;
-        if p.quick && !zstd && !rans && !fast_lz {
+        if p.quick && !zstd && !rans && !fast_lz && !rans_nctx {
             *numeric_scratch = Default::default();
             let _working = session.v4_working(scratch)?;
             session.adapter_work(work - rows as u128)?;
@@ -528,16 +549,22 @@ impl NumericModel {
             zstd_groups: zstd,
             rans_v2: rans,
             fast_lz_groups: fast_lz,
+            rans_nctx_groups: rans_nctx,
         };
-        if (zstd || rans || fast_lz) && inter {
+        if (zstd || rans || fast_lz || rans_nctx) && inter {
             return Err(Error::Unsupported("V4 alternate reference groups"));
         }
         let core = numeric_scratch.prepare(shape, scratch, session)?;
         session.adapter_work(work - rows as u128)?;
-        let coder_count =
-            usize::from(has_base) + usize::from(rans) + usize::from(zstd) + usize::from(fast_lz);
+        let coder_count = usize::from(has_base)
+            + usize::from(rans)
+            + usize::from(zstd)
+            + usize::from(fast_lz)
+            + usize::from(rans_nctx);
         let (tag, body) = if coder_count == 1 {
-            let single_tag = if fast_lz {
+            let single_tag = if rans_nctx {
+                super::GROUP_TAG_RANS_NCTX
+            } else if fast_lz {
                 super::GROUP_TAG_FAST_LZ
             } else if zstd {
                 super::GROUP_TAG_ZSTD
@@ -587,6 +614,17 @@ impl NumericModel {
                 stride,
                 core.zstd_filter_scratch(),
                 p.zstd_shared.as_deref(),
+                &mut || session.adapter_work(1),
+            ),
+            super::GROUP_TAG_RANS_NCTX if rans_nctx => super::rans_nctx::decode_group(
+                (width, rows),
+                p.info.channels,
+                p.info.sample,
+                body,
+                output,
+                stride,
+                core.rans_nctx_scratch(),
+                p.adaptive_color_allowed,
                 &mut || session.adapter_work(1),
             ),
             super::GROUP_TAG_FAST_LZ if fast_lz => super::fast_lz::decode_group(
