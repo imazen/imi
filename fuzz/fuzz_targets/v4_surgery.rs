@@ -112,6 +112,7 @@ pub fn recode(file: &[u8], mut f: impl FnMut(u8, &[u8]) -> (u8, Vec<u8>)) -> Vec
     setup[p] = 0;
     let mut buf = vec![0u8; 4 << 20];
     let mut dec = misa77::Decompressor::new();
+    let mut minlz = imij::__fuzz::minlz::Decoder::new();
     for (kind, body) in &mut objs {
         body.truncate(body.len() - 16);
         if *kind != 59 {
@@ -120,11 +121,15 @@ pub fn recode(file: &[u8], mut f: impl FnMut(u8, &[u8]) -> (u8, Vec<u8>)) -> Vec
         let mut q = 0;
         let id = read_varint(body, &mut q);
         let (filter, codec, stream) = (body[q], body[q + 1], &body[q + 2..]);
-        assert_eq!(codec, 0);
-        let out = dec
-            .decompress(stream, &mut buf, misa77::Unstoppable)
-            .unwrap();
-        let (c, s) = f(filter, &buf[..out.output_written]);
+        assert!(matches!(codec, 0 | 1), "unknown fast-LZ codec {codec}");
+        let raw_len = if codec == 0 {
+            dec.decompress(stream, &mut buf, misa77::Unstoppable)
+                .unwrap()
+                .output_written
+        } else {
+            minlz.decode_into(&mut buf, stream).unwrap()
+        };
+        let (c, s) = f(filter, &buf[..raw_len]);
         let mut nb = Vec::new();
         push_varint(&mut nb, id);
         nb.extend_from_slice(&[filter, c]);

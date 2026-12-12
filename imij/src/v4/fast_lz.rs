@@ -1576,7 +1576,10 @@ pub(crate) fn encode_direct(
                     })?;
                 pkt.truncate(prefix + n);
             } else {
-                pkt.try_reserve_exact(prefix + filtered.len() + 18)
+                let reserve = super::minlz::encode::encoded_reserve_len(filtered.len())
+                    .and_then(|n| prefix.checked_add(n))
+                    .ok_or(Error::TooLarge)?;
+                pkt.try_reserve_exact(reserve)
                     .map_err(|_| Error::TooLarge)?;
                 pkt.resize(prefix, 0);
                 if mixed {

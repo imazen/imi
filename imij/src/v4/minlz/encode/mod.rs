@@ -96,6 +96,11 @@ fn max_encoded_len(n: usize) -> Option<usize> {
     }
 }
 
+#[inline]
+pub(crate) fn encoded_reserve_len(n: usize) -> Option<usize> {
+    max_encoded_len(n)?.checked_add(ENCODE_SLACK)
+}
+
 /// Reusable safe MinLZ block encoder. Scratch and hash tables are allocated
 /// lazily on first use and then retained across calls.
 pub(crate) struct Encoder {
