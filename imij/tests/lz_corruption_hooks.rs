@@ -12,7 +12,11 @@
 //!   be refused or decode, never panic or write outside its output, and
 //!   every tier must agree;
 //! - fast-LZ groups of every format × filter × misa77 mode, with raw-size
-//!   payload checks and exact admission accounting via `allocation_counter`.
+//!   payload checks and exact admission accounting via `allocation_counter`;
+//! - fast-LZ round trips (`fast_lz_roundtrip` core): pixels of every format
+//!   (F16 NaN/Inf/subnormal bit patterns included) through every preset,
+//!   re-coded and raw-filter variants, must come back exactly on every
+//!   decode route, compared by XXH3-128 digest.
 #![forbid(unsafe_code)]
 
 use std::fs;
@@ -34,6 +38,19 @@ mod group {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../fuzz/fuzz_targets/fast_lz_group_core.rs"
+    ));
+}
+#[allow(dead_code)]
+mod surgery {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fuzz/fuzz_targets/v4_surgery.rs"
+    ));
+}
+mod rt {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fuzz/fuzz_targets/fast_lz_roundtrip_core.rs"
     ));
 }
 
@@ -115,6 +132,110 @@ fn pivco_seeds_and_regressions_replay_on_every_tier() {
         }
     }
     assert!(n > 0, "no pivco seeds committed");
+}
+
+#[test]
+fn fast_lz_roundtrip_seeds_and_regressions_replay() {
+    let mut n = 0;
+    for dir in ["seeds", "regression"] {
+        for (name, data) in files(dir, "fast_lz_roundtrip") {
+            rt::run(&data, &group::compress_misa77);
+            eprintln!("ok: {name}");
+            n += 1;
+        }
+    }
+    assert!(n > 0, "no fast_lz_roundtrip seeds committed");
+}
+
+/// Every format × preset × file variant, on random, smooth and (F16)
+/// special-value pixels and three geometries, round-trips exactly on every
+/// decode route (misa77 re-coding; MinLZ re-coding runs in the fuzz target).
+#[test]
+fn fast_lz_roundtrip_every_format_preset_and_variant() {
+    // F16 bit patterns: NaN (quiet, signalling, negative), +-Inf, -0,
+    // smallest/largest subnormal, largest finite, all ones.
+    const SPECIAL: [u16; 10] = [
+        0x7e00, 0x7c01, 0xfe00, 0x7c00, 0xfc00, 0x8000, 0x0001, 0x03ff, 0x7bff, 0xffff,
+    ];
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut random = |n: usize| -> Vec<u8> {
+        (0..n)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed as u8
+            })
+            .collect()
+    };
+    let mut runs = 0;
+    // (width, height, stripe byte, cols byte): one row; odd sizes with
+    // 3-row stripes and automatic column groups; column groups of 5.
+    for (w, h, stripe, cols) in [(1u16, 1u8, 0u8, 1u8), (37, 11, 3, 0), (70, 9, 0, 5)] {
+        for fmt in 0..rt::FORMATS.len() as u8 {
+            let f16 = rt::FORMATS[fmt as usize].1 == SampleType::F16;
+            for preset in 0..5u8 {
+                for variant in 0..4u8 {
+                    for pattern in 0..3u8 {
+                        if pattern == 2 && !f16 {
+                            continue;
+                        }
+                        let level = (preset + variant) % 5;
+                        let flags = (variant << 1)
+                            | u8::from(preset % 2 == 0)
+                            | (level << 4)
+                            | if pattern == 1 { 0x80 } else { 0 };
+                        let mut data =
+                            vec![((w - 1) & 0xff) as u8, ((w - 1) >> 8) as u8, h - 1, fmt];
+                        data.extend_from_slice(&[preset, stripe, cols, flags]);
+                        match pattern {
+                            2 => data.extend(SPECIAL.iter().flat_map(|v| v.to_le_bytes())),
+                            _ => data.extend(random(97)),
+                        }
+                        // Token permutations on the small geometries only.
+                        rt::run_with(&data, &group::compress_misa77, w < 64);
+                        runs += 1;
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("fast-LZ round trips: {runs}");
+    assert!(runs >= 400);
+}
+
+/// The round-trip oracle is not vacuous: a source that differs from the
+/// encoded pixels in one bit must be reported, with its row.
+#[test]
+fn fast_lz_roundtrip_oracle_reports_a_one_bit_difference() {
+    use imij::{FastLzPreset, ImageInfo, ImageRef, ImiEncoderConfig, Metadata};
+    let info = ImageInfo::new(19, 7, Channels::Rgb, SampleType::U16);
+    let px: Vec<u8> = (0..info.row_bytes() * 7)
+        .map(|i| (i * 7 % 251) as u8)
+        .collect();
+    let file = ImiEncoderConfig::lossless()
+        .tune_lossless(|t| t.fast_lz = Some(FastLzPreset::Light))
+        .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
+        .unwrap();
+    rt::check_routes(&file, &info, &px, xxhash_rust::xxh3::xxh3_128(&px), true);
+    let mut wrong = px.clone();
+    let at = info.row_bytes() * 4 + 3;
+    wrong[at] ^= 1;
+    let err = std::panic::catch_unwind(|| {
+        rt::check_routes(
+            &file,
+            &info,
+            &wrong,
+            xxhash_rust::xxh3::xxh3_128(&wrong),
+            false,
+        )
+    })
+    .expect_err("a one-bit source difference was not reported");
+    let msg = err.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert!(
+        msg.contains("first differing row 4"),
+        "unexpected report: {msg}"
+    );
 }
 
 /// Committed MinLZ seed blocks that decode (valid encoder output of every

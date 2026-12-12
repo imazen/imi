@@ -31,6 +31,11 @@ version = "0.1.2"
 default-features = false
 features = ["alloc", "simd", "compress"]
 
+# XXH3-128 route digests in fast_lz_roundtrip (same crate and version as imij).
+[dependencies.xxhash-rust]
+version = "0.8.19"
+features = ["xxh3"]
+
 # Upstream MinLZ decoder: differential oracle only (contains unsafe; never an
 # imij dependency).
 [dependencies.minio-minlz]
@@ -128,5 +133,11 @@ doc = false
 [[bin]]
 name = "pivco"
 path = "fuzz_targets/pivco.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fast_lz_roundtrip"
+path = "fuzz_targets/fast_lz_roundtrip.rs"
 test = false
 doc = false
