@@ -4,9 +4,10 @@
 //
 // Input: `w0 w1 · rows · format · filter · codec · flags · nmut · nmut × (pos u24le · op u8) · body`
 // - geometry: width 1..=600, rows 1..=64, format one of Gray/RGB/RGBA ×
-//   U8/U16/F16, a filter id 0..=15 (0 raw, 1..=6 Planar Green-Delta, 7..=12
-//   planar per-row predictors, 13.. unassigned; biased toward the format's
-//   own) and a codec byte (mostly 0 misa77 / 1 MinLZ, sometimes another);
+//   U8/U16/F16/U32/I32/F32/U64/I64/F64, a filter id 0..=24 (0 raw, 1..=6
+//   ordered 8/16-bit, 7..=12 planar 8/16-bit, 13..=24 wide ordered/planar,
+//   25.. unassigned; biased toward the format's own) and a codec byte
+//   (mostly 0 misa77 / 1 MinLZ, sometimes another);
 // - `flags` bit 0 clear: `body` is the compressed stream itself;
 // - `flags` bit 0 set: `body` is cycled into the exact raw (filtered) group
 //   size (planar filters: a valid packed predictor prefix built from the
@@ -25,7 +26,7 @@ use imij::__fuzz::FastLzGroup;
 use imij::{Channels, SampleType};
 
 /// Supported group formats.
-pub const FORMATS: [(Channels, SampleType); 9] = [
+pub const FORMATS: [(Channels, SampleType); 27] = [
     (Channels::Gray, SampleType::U8),
     (Channels::Rgb, SampleType::U8),
     (Channels::Rgba, SampleType::U8),
@@ -35,23 +36,67 @@ pub const FORMATS: [(Channels, SampleType); 9] = [
     (Channels::Gray, SampleType::F16),
     (Channels::Rgb, SampleType::F16),
     (Channels::Rgba, SampleType::F16),
+    (Channels::Gray, SampleType::U32),
+    (Channels::Rgb, SampleType::U32),
+    (Channels::Rgba, SampleType::U32),
+    (Channels::Gray, SampleType::I32),
+    (Channels::Rgb, SampleType::I32),
+    (Channels::Rgba, SampleType::I32),
+    (Channels::Gray, SampleType::F32),
+    (Channels::Rgb, SampleType::F32),
+    (Channels::Rgba, SampleType::F32),
+    (Channels::Gray, SampleType::U64),
+    (Channels::Rgb, SampleType::U64),
+    (Channels::Rgba, SampleType::U64),
+    (Channels::Gray, SampleType::I64),
+    (Channels::Rgb, SampleType::I64),
+    (Channels::Rgba, SampleType::I64),
+    (Channels::Gray, SampleType::F64),
+    (Channels::Rgb, SampleType::F64),
+    (Channels::Rgba, SampleType::F64),
 ];
 
-/// The filter id the encoder would use for a format (`None` = raw only).
+/// The ordered filter id the encoder uses for a format.
 pub fn natural_filter(ch: Channels, st: SampleType) -> u8 {
     match (ch, st) {
         (Channels::Rgb, SampleType::U8) => 1,
         (Channels::Rgba, SampleType::U8) => 2,
         (Channels::Gray, SampleType::U8) => 3,
-        (Channels::Rgb, _) => 4,
-        (Channels::Rgba, _) => 5,
-        _ => 6,
+        (Channels::Rgb, SampleType::U16 | SampleType::F16) => 4,
+        (Channels::Rgba, SampleType::U16 | SampleType::F16) => 5,
+        (Channels::Gray, SampleType::U16 | SampleType::F16) => 6,
+        (Channels::Rgb, SampleType::U32 | SampleType::I32 | SampleType::F32) => 13,
+        (Channels::Rgba, SampleType::U32 | SampleType::I32 | SampleType::F32) => 14,
+        (Channels::Gray, SampleType::U32 | SampleType::I32 | SampleType::F32) => 15,
+        (Channels::Rgb, SampleType::U64 | SampleType::I64 | SampleType::F64) => 19,
+        (Channels::Rgba, SampleType::U64 | SampleType::I64 | SampleType::F64) => 20,
+        (Channels::Gray, SampleType::U64 | SampleType::I64 | SampleType::F64) => 21,
+        _ => 0,
     }
 }
 
-/// The planar per-row predictor filter id for a format (7..=12).
+/// The planar per-row predictor filter id for a format.
 pub fn planar_filter(ch: Channels, st: SampleType) -> u8 {
-    natural_filter(ch, st) + 6
+    let n = natural_filter(ch, st);
+    match st.bytes() {
+        1 | 2 => n + 6,
+        4 | 8 => n + 3,
+        _ => 0,
+    }
+}
+
+pub fn is_planar_filter(filter: u8) -> bool {
+    (7..=12).contains(&filter) || (16..=18).contains(&filter) || (22..=24).contains(&filter)
+}
+
+/// Predictor-id streams in one planar filter group: one per channel for the
+/// frozen 8/16-bit filters, one shared stream for wide-word filters.
+pub fn predictor_planes(filter: u8, ch: Channels) -> usize {
+    if (7..=12).contains(&filter) {
+        ch.count()
+    } else {
+        1
+    }
 }
 
 /// Whether the decoder accepts `filter` for this format.
@@ -60,18 +105,19 @@ pub fn filter_valid(filter: u8, ch: Channels, st: SampleType) -> bool {
 }
 
 /// Raw (filtered, uncompressed) group bytes for `filter`: planar filters
-/// carry one packed 2-bit predictor id per plane row first.
+/// carry packed 2-bit predictor ids first (per-channel planes for frozen
+/// filters, one shared row stream for wide filters).
 pub fn raw_group_len(g: &Geom, filter: u8) -> usize {
     let px = g.row_bytes() * g.rows;
-    if (7..=12).contains(&filter) {
-        px + (g.ch.count() * g.rows).div_ceil(4)
+    if is_planar_filter(filter) {
+        px + (predictor_planes(filter, g.ch) * g.rows).div_ceil(4)
     } else {
         px
     }
 }
 
-/// A valid planar predictor prefix from `seed` bytes: ids 0..=3 per plane
-/// row (plane-major, LSB first), no north-reading id (2, 3) on a plane's
+/// A valid planar predictor prefix from `seed` bytes: ids 0..=3 per row
+/// plane (plane-major, LSB first), no north-reading id (2, 3) on a plane's
 /// first row, zero padding bits.
 pub fn planar_prefix(planes: usize, rows: usize, seed: &[u8]) -> Vec<u8> {
     let n = planes * rows;
@@ -223,7 +269,7 @@ pub fn run_with(data: &[u8], compress: Compress<'_>, tiers: bool) {
         0 | 1 => planar_filter(ch, st),
         2 => natural_filter(ch, st),
         3 | 4 => 0,
-        _ => (data[4] >> 3) % 16, // any id, 13..=15 unassigned
+        _ => (data[4] >> 3) % 32, // any id, 25..=31 unassigned
     };
     let codec = match data[5] % 8 {
         0..=2 => 0,
@@ -254,8 +300,8 @@ pub fn run_with(data: &[u8], compress: Compress<'_>, tiers: bool) {
     let encoded = flags & 1 == 1;
     if encoded {
         let px_len = g.row_bytes() * rows;
-        raw = if (7..=12).contains(&filter) {
-            planar_prefix(ch.count(), rows, body)
+        raw = if is_planar_filter(filter) {
+            planar_prefix(predictor_planes(filter, ch), rows, body)
         } else {
             Vec::new()
         };

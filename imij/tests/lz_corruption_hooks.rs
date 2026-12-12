@@ -153,10 +153,10 @@ fn fast_lz_roundtrip_seeds_and_regressions_replay() {
     assert!(n > 0, "no fast_lz_roundtrip seeds committed");
 }
 
-/// Every format × preset × coder (fast-LZ, North-context rANS, both, both
-/// with adaptive color) × file variant, on random, smooth and (F16)
-/// special-value pixels and three geometries, round-trips exactly on every
-/// decode route (misa77 re-coding; MinLZ re-coding runs in the fuzz target).
+/// Every format × preset × admitted coder (fast-LZ, North-context rANS, both,
+/// both with adaptive color where supported) × file variant, on random, smooth
+/// and (F16) special-value pixels and three geometries, round-trips exactly on
+/// every decode route (misa77 re-coding; MinLZ re-coding runs in the fuzz target).
 #[test]
 fn fast_lz_roundtrip_every_format_preset_and_variant() {
     // F16 bit patterns: NaN (quiet, signalling, negative), +-Inf, -0,
@@ -703,7 +703,7 @@ fn fast_lz_groups_every_format_filter_and_mode() {
     let geoms = [(1usize, 1usize), (2, 3), (7, 9), (67, 5), (33, 1), (1, 9)];
     let mut n = 0;
     for &(ch, st) in &group::FORMATS {
-        for filter in 0..=15u8 {
+        for filter in 0..=31u8 {
             for codec in [0u8, 1, 2] {
                 for (k, &(w, rows)) in geoms.iter().enumerate() {
                     let g = group::Geom {
@@ -714,8 +714,12 @@ fn fast_lz_groups_every_format_filter_and_mode() {
                         pad: k % 3,
                     };
                     let px_len = g.row_bytes() * rows;
-                    let mut raw = if (7..=12).contains(&filter) {
-                        group::planar_prefix(ch.count(), rows, &[k as u8 * 37 + filter, 0xb5])
+                    let mut raw = if group::is_planar_filter(filter) {
+                        group::planar_prefix(
+                            group::predictor_planes(filter, ch),
+                            rows,
+                            &[k as u8 * 37 + filter, 0xb5],
+                        )
                     } else {
                         Vec::new()
                     };
@@ -740,7 +744,21 @@ fn fast_lz_groups_every_format_filter_and_mode() {
                         assert_eq!(got.unwrap(), raw);
                     }
                     if valid {
+                        // Keep the exhaustive byte-cut sweep for the frozen
+                        // 8/16-bit formats. Wide groups are much larger; cover
+                        // their exactness at evenly spaced cuts plus the final
+                        // byte, while the fuzz target mutates arbitrary cuts.
+                        let wide = st.bytes() >= 4;
+                        let step = (bytes.len() / 8).max(1);
+                        let mut wide_cuts: Vec<usize> = (0..bytes.len()).step_by(step).collect();
+                        wide_cuts.push(bytes.len() - 1);
+                        wide_cuts.sort_unstable();
+                        wide_cuts.dedup();
+                        let cuts: &[usize] = if wide { &wide_cuts } else { &[] };
                         for cut in 0..bytes.len() {
+                            if wide && !cuts.contains(&cut) {
+                                continue;
+                            }
                             let r = group::decode_all(g, &bytes[..cut]);
                             assert!(
                                 r.is_err(),
@@ -771,6 +789,10 @@ fn fast_lz_group_allocations_stay_within_admission() {
         // 510 rows: planar filters reserve one predictor byte per row
         // (lead f1d6832 / max_group_rows), so 511 rows is no longer admitted.
         (Channels::Rgba, SampleType::U16, 512, 510),
+        // Wide rows exercise the row-local unshuffle residual plus predictor
+        // scratch charged by `execution_cost`.
+        (Channels::Rgb, SampleType::F32, 512, 340),
+        (Channels::Rgba, SampleType::F64, 256, 255),
     ];
     for (ch, st, w, rows) in cases {
         let g = group::Geom {

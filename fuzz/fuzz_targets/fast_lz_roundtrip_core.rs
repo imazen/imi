@@ -3,9 +3,9 @@
 // by XXH3-128 digest.
 //
 // Input: `w0 w1 · h · format · preset · stripe · cols · flags · pixel bytes`
-// - geometry: width 1..=320, height 1..=96, one of the nine fast-LZ formats
-//   (Gray/RGB/RGBA × U8/U16/F16, F16 with arbitrary bit patterns including
-//   NaN/Inf/subnormals: lossless must keep the bits);
+// - geometry: width 1..=320, height 1..=96, one of the 27 fast-LZ formats
+//   (Gray/RGB/RGBA × U8/U16/F16/U32/I32/F32/U64/I64/F64, with arbitrary
+//   float bit patterns including NaN/Inf/subnormals: lossless must keep the bits);
 // - `preset` % 8 selects the fast-LZ preset and `preset / 8 % 4` the coder:
 //   0 fast-LZ only, 1 North-context rANS only (feature 37), 2 both (the
 //   writer keeps the smaller body per group, tag 3 / tag 4), 3 both with
@@ -44,7 +44,7 @@ use xxhash_rust::xxh3::{Xxh3, xxh3_128};
 /// caller has no compressor for that codec.
 pub type Compress<'a> = &'a dyn Fn(u8, u8, &[u8]) -> Option<Vec<u8>>;
 
-pub const FORMATS: [(Channels, SampleType); 9] = [
+pub const FORMATS: [(Channels, SampleType); 27] = [
     (Channels::Gray, SampleType::U8),
     (Channels::Rgb, SampleType::U8),
     (Channels::Rgba, SampleType::U8),
@@ -54,6 +54,24 @@ pub const FORMATS: [(Channels, SampleType); 9] = [
     (Channels::Gray, SampleType::F16),
     (Channels::Rgb, SampleType::F16),
     (Channels::Rgba, SampleType::F16),
+    (Channels::Gray, SampleType::U32),
+    (Channels::Rgb, SampleType::U32),
+    (Channels::Rgba, SampleType::U32),
+    (Channels::Gray, SampleType::I32),
+    (Channels::Rgb, SampleType::I32),
+    (Channels::Rgba, SampleType::I32),
+    (Channels::Gray, SampleType::F32),
+    (Channels::Rgb, SampleType::F32),
+    (Channels::Rgba, SampleType::F32),
+    (Channels::Gray, SampleType::U64),
+    (Channels::Rgb, SampleType::U64),
+    (Channels::Rgba, SampleType::U64),
+    (Channels::Gray, SampleType::I64),
+    (Channels::Rgb, SampleType::I64),
+    (Channels::Rgba, SampleType::I64),
+    (Channels::Gray, SampleType::F64),
+    (Channels::Rgb, SampleType::F64),
+    (Channels::Rgba, SampleType::F64),
 ];
 
 const PRESETS: [FastLzPreset; 8] = [
@@ -188,6 +206,11 @@ pub fn run_with(data: &[u8], compress: Compress<'_>, tiers: bool) {
     let cols = data[6];
     let flags = data[7];
     let body = &data[8..];
+    // North-context rANS admits only the frozen 8/16-bit sample formats.
+    // Wide formats exercise the fast-LZ-only coder configuration.
+    if coder != 0 && !matches!(st, SampleType::U8 | SampleType::U16 | SampleType::F16) {
+        return;
+    }
     // Group surgery parses tagless fast-LZ bodies only.
     let variant = match (flags >> 1) & 3 {
         1 | 2 if coder != 0 => 0,
@@ -250,15 +273,14 @@ pub fn run_with(data: &[u8], compress: Compress<'_>, tiers: bool) {
         }
         2 => {
             let rb = info.row_bytes();
-            let planes = ch.count();
             let mut y = 0usize;
             let mut ok = true;
             let f = super::surgery::recode(&file, |filter, raw| {
-                // Planar filters (7..=12) prefix one 2-bit id per plane row.
+                // Planar filters prefix packed 2-bit row-predictor ids.
                 let rows = (1..=height as usize - y)
                     .find(|&r| {
-                        let pred = if (7..=12).contains(&filter) {
-                            (planes * r).div_ceil(4)
+                        let pred = if super::group::is_planar_filter(filter) {
+                            (super::group::predictor_planes(filter, ch) * r).div_ceil(4)
                         } else {
                             0
                         };

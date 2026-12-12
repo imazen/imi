@@ -50,8 +50,23 @@ const FILTER_PLANAR_GRAY8: u8 = 9;
 const FILTER_PLANAR_RGB16: u8 = 10;
 const FILTER_PLANAR_RGBA16: u8 = 11;
 const FILTER_PLANAR_GRAY16: u8 = 12;
+// Provisional wide-word filters: ordered delta, then planar per-row predictor,
+// with RGB/RGBA/Gray ordering matching the frozen 8/16-bit ids above.
+const FILTER_ORDERED32_RGB: u8 = 13;
+const FILTER_ORDERED32_RGBA: u8 = 14;
+const FILTER_ORDERED32_GRAY: u8 = 15;
+const FILTER_PLANAR32_RGB: u8 = 16;
+const FILTER_PLANAR32_RGBA: u8 = 17;
+const FILTER_PLANAR32_GRAY: u8 = 18;
+const FILTER_ORDERED64_RGB: u8 = 19;
+const FILTER_ORDERED64_RGBA: u8 = 20;
+const FILTER_ORDERED64_GRAY: u8 = 21;
+const FILTER_PLANAR64_RGB: u8 = 22;
+const FILTER_PLANAR64_RGBA: u8 = 23;
+const FILTER_PLANAR64_GRAY: u8 = 24;
 
 pub(crate) mod registry;
+mod wide;
 
 const BAD_FAST_LZ: Error = Error::Corrupt("V4 fast-LZ group");
 
@@ -1289,6 +1304,7 @@ pub(crate) fn decode_group(
         }
     }
 
+    scratch.filter.select_word_width(spec.word_width);
     (spec.inverse)(
         raw,
         width,
@@ -1360,7 +1376,7 @@ pub(crate) fn encode_direct(
     let info = image.info;
     if !supports_format(info.channels, info.sample) || info.width == 0 || info.height == 0 {
         return Err(Error::InvalidInput(
-            "V4 fast-LZ expects nonempty Gray/RGB/RGBA U8/U16/F16",
+            "V4 fast-LZ expects nonempty Gray/RGB/RGBA samples",
         ));
     }
     info.validate_precision()?;
@@ -1631,6 +1647,47 @@ mod tests {
         }
         assert!(!stream.next_row(&mut row).unwrap());
         assert_eq!(hash.digest128(), want, "row-stream pixel identity");
+    }
+
+    #[test]
+    fn fast_lz_wide_samples_roundtrip_ordered_and_planar_xxh3() {
+        let (w, h) = (37usize, 19usize);
+        let mut s = 0x9e37_79b9_7f4a_7c15u64;
+        for channels in [Channels::Gray, Channels::Rgb, Channels::Rgba] {
+            for sample in [
+                SampleType::U32,
+                SampleType::I32,
+                SampleType::F32,
+                SampleType::U64,
+                SampleType::I64,
+                SampleType::F64,
+            ] {
+                let bpp = channels.count() * sample.bytes();
+                let px: Vec<u8> = (0..w * h * bpp)
+                    .map(|_| {
+                        s ^= s >> 12;
+                        s ^= s << 25;
+                        s ^= s >> 27;
+                        (s >> 32) as u8
+                    })
+                    .collect();
+                let info = ImageInfo::new(w as u32, h as u32, channels, sample);
+                for preset in [FastLzPreset::MinlzSuperFast, FastLzPreset::CompactFast] {
+                    let cfg =
+                        ImiEncoderConfig::lossless().tune_lossless(|t| t.fast_lz = Some(preset));
+                    let file = cfg
+                        .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
+                        .unwrap_or_else(|e| panic!("{channels:?} {sample:?} {preset:?}: {e}"));
+                    assert!(
+                        header(&file)
+                            .unwrap()
+                            .features
+                            .contains(crate::Feature::FastLz)
+                    );
+                    assert_routes_xxh3(&file, &info, &px);
+                }
+            }
+        }
     }
 
     #[test]
