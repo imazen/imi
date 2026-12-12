@@ -51,6 +51,8 @@ const FILTER_PLANAR_RGB16: u8 = 10;
 const FILTER_PLANAR_RGBA16: u8 = 11;
 const FILTER_PLANAR_GRAY16: u8 = 12;
 
+pub(crate) mod registry;
+
 const BAD_FAST_LZ: Error = Error::Corrupt("V4 fast-LZ group");
 
 /// Fast-LZ lossless compression tier for V4 `Feature::FastLz` groups.
@@ -194,8 +196,7 @@ pub(crate) struct FastLzScratch {
     decompressor: misa77::Decompressor,
     minlz: super::minlz::Decoder,
     raw: Vec<u8>,
-    prev8: Vec<u8>,
-    prev16: Vec<u16>,
+    filter: registry::FilterScratch,
 }
 
 impl Default for FastLzScratch {
@@ -205,15 +206,15 @@ impl Default for FastLzScratch {
                 .with_max_output_size(Some(MAX_FAST_LZ_GROUP_RAW_BYTES)),
             minlz: super::minlz::Decoder::new(),
             raw: Vec::new(),
-            prev8: Vec::new(),
-            prev16: Vec::new(),
+            filter: registry::FilterScratch::default(),
         }
     }
 }
 
 pub(crate) fn supports_format(channels: Channels, sample: SampleType) -> bool {
-    matches!(channels, Channels::Gray | Channels::Rgb | Channels::Rgba)
-        && matches!(sample, SampleType::U8 | SampleType::U16 | SampleType::F16)
+    registry::FILTERS
+        .iter()
+        .any(|spec| spec.admits(channels, sample))
 }
 
 #[cfg(feature = "encode")]
@@ -1252,38 +1253,13 @@ pub(crate) fn decode_group(
     if codec != CODEC_MISA77 && codec != CODEC_MINLZ {
         return Err(BAD_FAST_LZ);
     }
-    let pixel_bytes = width
-        .checked_mul(rows)
-        .and_then(|n| n.checked_mul(bpp))
-        .ok_or(Error::TooLarge)?;
-    let planar = (FILTER_PLANAR_RGB8..=FILTER_PLANAR_GRAY16).contains(&filter);
-    let expected = if planar {
-        pixel_bytes + super::planar_pred::pred_bytes(channels.count(), rows)
-    } else {
-        pixel_bytes
+    let Some(spec) = registry::lookup(filter) else {
+        return Err(BAD_FAST_LZ);
     };
-
-    // Reject filter kinds that do not match the image's channel/sample geometry.
-    let is16 = matches!(sample, SampleType::U16 | SampleType::F16);
-    let valid_filter = match filter {
-        FILTER_RAW => true,
-        FILTER_PGD_RGB8 | FILTER_PLANAR_RGB8 => {
-            (channels, sample) == (Channels::Rgb, SampleType::U8)
-        }
-        FILTER_PGD_RGBA8 | FILTER_PLANAR_RGBA8 => {
-            (channels, sample) == (Channels::Rgba, SampleType::U8)
-        }
-        FILTER_VDELTA_GRAY8 | FILTER_PLANAR_GRAY8 => {
-            (channels, sample) == (Channels::Gray, SampleType::U8)
-        }
-        FILTER_PGD_RGB16 | FILTER_PLANAR_RGB16 => channels == Channels::Rgb && is16,
-        FILTER_PGD_RGBA16 | FILTER_PLANAR_RGBA16 => channels == Channels::Rgba && is16,
-        FILTER_SPLIT16_GRAY | FILTER_PLANAR_GRAY16 => channels == Channels::Gray && is16,
-        _ => false,
-    };
-    if !valid_filter {
+    if !spec.admits(channels, sample) {
         return Err(BAD_FAST_LZ);
     }
+    let expected = (spec.raw_len)(width, rows, channels, sample).ok_or(Error::TooLarge)?;
 
     if scratch.raw.len() < expected {
         scratch
@@ -1313,88 +1289,17 @@ pub(crate) fn decode_group(
         }
     }
 
-    if planar {
-        return super::planar_pred::decode_group(
-            raw,
-            width,
-            rows,
-            channels.count(),
-            sample.bytes(),
-            output,
-            stride,
-            &mut scratch.prev8,
-            &mut scratch.prev16,
-            check_row,
-            BAD_FAST_LZ,
-        );
-    }
-
-    match filter {
-        FILTER_RAW => {
-            let row_bytes = width * bpp;
-            for y in 0..rows {
-                check_row()?;
-                output[y * stride..][..row_bytes]
-                    .copy_from_slice(&raw[y * row_bytes..(y + 1) * row_bytes]);
-            }
-            Ok(())
-        }
-        FILTER_PGD_RGB8 => decode_pgd_rgb8(
-            raw,
-            width,
-            rows,
-            output,
-            stride,
-            &mut scratch.prev8,
-            check_row,
-        ),
-        FILTER_PGD_RGBA8 => decode_pgd_rgba8(
-            raw,
-            width,
-            rows,
-            output,
-            stride,
-            &mut scratch.prev8,
-            check_row,
-        ),
-        FILTER_VDELTA_GRAY8 => decode_vdelta_gray8(
-            raw,
-            width,
-            rows,
-            output,
-            stride,
-            &mut scratch.prev8,
-            check_row,
-        ),
-        FILTER_PGD_RGB16 => decode_pgd_rgb16(
-            raw,
-            width,
-            rows,
-            output,
-            stride,
-            &mut scratch.prev16,
-            check_row,
-        ),
-        FILTER_PGD_RGBA16 => decode_pgd_rgba16(
-            raw,
-            width,
-            rows,
-            output,
-            stride,
-            &mut scratch.prev16,
-            check_row,
-        ),
-        FILTER_SPLIT16_GRAY => decode_split16_gray(
-            raw,
-            width,
-            rows,
-            output,
-            stride,
-            &mut scratch.prev16,
-            check_row,
-        ),
-        _ => Err(BAD_FAST_LZ),
-    }
+    (spec.inverse)(
+        raw,
+        width,
+        rows,
+        channels,
+        sample,
+        output,
+        stride,
+        &mut scratch.filter,
+        check_row,
+    )
 }
 
 // =============================================================================
@@ -1534,27 +1439,18 @@ pub(crate) fn encode_direct(
         for &(x, y, w, h) in slice {
             pulse.check().map_err(|_| Error::Cancelled)?;
             let pixels = &image.pixels[y * image.stride + x * bpp..];
-            let filter = if planar_filters {
-                encode_group_planar(
-                    pixels,
-                    image.stride,
-                    w,
-                    h,
-                    info.channels,
-                    info.sample,
-                    &mut filtered,
-                )
-            } else {
-                encode_group_filtered(
-                    pixels,
-                    image.stride,
-                    w,
-                    h,
-                    info.channels,
-                    info.sample,
-                    &mut filtered,
-                )
-            };
+            let spec = registry::encode_spec(info.channels, info.sample, planar_filters)
+                .ok_or(Error::InvalidInput("V4 fast-LZ filter selection"))?;
+            (spec.forward)(
+                pixels,
+                image.stride,
+                w,
+                h,
+                info.channels,
+                info.sample,
+                &mut filtered,
+            )?;
+            let filter = spec.id;
             let mut pkt = Vec::new();
             if let Some(comp) = &mut comp {
                 let bound = comp.bound(filtered.len());
