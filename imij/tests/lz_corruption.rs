@@ -1,6 +1,6 @@
 //! Deterministic corruption suite for V4 fast-LZ (`Feature::FastLz`) files.
 //!
-//! A matrix of small encoded files (every misa77 preset, every format the
+//! A matrix of small encoded files (every fast-LZ preset, every format the
 //! tier accepts, odd widths and heights, plus a large-group case) is
 //! truncated at every byte, bit-flipped (every bit for small files, a seeded
 //! sample for larger ones), padded with trailing garbage, has its groups
@@ -26,12 +26,15 @@ use imij::{
     SampleType, StreamDecoder, decode_into_threads_with_limits, decode_with_limits,
 };
 
-const PRESETS: [FastLzPreset; 5] = [
+const PRESETS: [FastLzPreset; 8] = [
     FastLzPreset::UltraFast,
     FastLzPreset::Light,
     FastLzPreset::Heavy,
     FastLzPreset::CompactFast,
     FastLzPreset::Compact,
+    FastLzPreset::MinlzSuperFast,
+    FastLzPreset::MinlzFastestSimd,
+    FastLzPreset::MinlzAdaptive,
 ];
 
 const FORMATS: [(Channels, SampleType); 7] = [

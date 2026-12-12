@@ -1,10 +1,10 @@
-//! Reversible Planar Green-Delta (PGD) V4 numeric groups backed by pure-safe
-//! `misa77` (`Light`, `Heavy`, and `Entropy`) compression (`Feature::FastLz`).
+//! Reversible byte-filtered V4 numeric groups backed by pure-safe `misa77`
+//! (`Light`, `Heavy`, and `Entropy`) or MinLZ compression (`Feature::FastLz`).
 //!
 //! Designed for ultra-fast multi-GB/s pure-safe (`#![forbid(unsafe_code)]`)
 //! decoding across x86-64 (AVX2/AVX-512), AArch64 (NEON), and WASM128, with
 //! zero-allocation `misa77` Light/Heavy decompression and bounded per-group
-//! scratch (`<= ~2 MiB` raw group cap + `<= ~1 MiB` Entropy decode scratch).
+//! scratch (`<= ~2 MiB` raw group cap + codec scratch).
 
 #[cfg(feature = "encode")]
 use alloc::vec;
@@ -55,10 +55,11 @@ const BAD_FAST_LZ: Error = Error::Corrupt("V4 fast-LZ group");
 
 /// Fast-LZ lossless compression tier for V4 `Feature::FastLz` groups.
 ///
-/// Selects the speed/ratio operating point for bounded Planar Green-Delta
-/// groups backed by pure-safe `misa77`:
+/// Selects the speed/ratio operating point for bounded reversible byte-filtered
+/// groups backed by pure-safe `misa77` or MinLZ:
 /// - `UltraFast` / `Light` / `Heavy`: zero-allocation LZ decode (~2.0–3.5 GP/s 1t).
 /// - `CompactFast` / `Compact`: entropy-coded LZ+Huffman decode (~1.0–1.6 GP/s 1t).
+/// - `Minlz*`: portable MinLZ classic or SIMD block decode.
 #[cfg(feature = "encode")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
@@ -73,18 +74,41 @@ pub enum FastLzPreset {
     CompactFast,
     /// Tightest fast-decode entropy-coded PGD (~6.07 bpp RGB8, ~1.20–1.57 GP/s dec; Entropy L13).
     Compact,
+    /// MinLZ classic SuperFast blocks (level -1). This is the fastest MinLZ
+    /// encode tier and decodes through the same zero-copy block decoder as
+    /// every other codec-1 group.
+    MinlzSuperFast,
+    /// MinLZ SIMD Fastest blocks (level 5). PivCo/Huffman SIMD blocks are
+    /// smaller on large photographic strips but pay table setup on tiny strips.
+    MinlzFastestSimd,
+    /// Strip-adaptive MinLZ: classic SuperFast or SIMD Fastest per group using
+    /// the 2026-12-09 study's small-strip and savings thresholds.
+    MinlzAdaptive,
 }
 
 #[cfg(feature = "encode")]
 impl FastLzPreset {
-    const fn compression_mode(self) -> misa77::CompressionMode {
+    const fn compression_mode(self) -> Option<misa77::CompressionMode> {
         match self {
-            Self::UltraFast => misa77::CompressionMode::LightFast,
-            Self::Light => misa77::CompressionMode::LightBalanced,
-            Self::Heavy => misa77::CompressionMode::HeavyOptimal,
-            Self::CompactFast => misa77::CompressionMode::EntropyFast,
-            Self::Compact => misa77::CompressionMode::EntropyOptimal,
+            Self::UltraFast => Some(misa77::CompressionMode::LightFast),
+            Self::Light => Some(misa77::CompressionMode::LightBalanced),
+            Self::Heavy => Some(misa77::CompressionMode::HeavyOptimal),
+            Self::CompactFast => Some(misa77::CompressionMode::EntropyFast),
+            Self::Compact => Some(misa77::CompressionMode::EntropyOptimal),
+            _ => None,
         }
+    }
+
+    const fn minlz_level(self) -> Option<super::minlz::encode::Level> {
+        match self {
+            Self::MinlzSuperFast => Some(super::minlz::encode::Level::SuperFast),
+            Self::MinlzFastestSimd => Some(super::minlz::encode::Level::FastestSimd),
+            _ => None,
+        }
+    }
+
+    const fn minlz_adaptive(self) -> bool {
+        matches!(self, Self::MinlzAdaptive)
     }
 
     /// Whether groups use the planar per-row predictor filters rather than
@@ -105,6 +129,64 @@ impl misa77::Stop for PulseStop<'_> {
     fn check(&self) -> Result<(), misa77::StopReason> {
         self.0.check()
     }
+}
+
+#[cfg(feature = "encode")]
+fn encode_minlz_block(
+    encoder: &mut super::minlz::encode::Encoder,
+    dst: &mut Vec<u8>,
+    src: &[u8],
+    level: super::minlz::encode::Level,
+    pulse: &dyn Pulse,
+) -> Result<(), Error> {
+    encoder.encode_block(dst, src, level, || {
+        pulse.check().map_err(|_| Error::Cancelled)
+    })
+}
+
+/// Encode one strip-adaptive MinLZ block already prefixed by its fast-LZ group
+/// bytes. Returns whether the SIMD block replaced the classic candidate.
+#[cfg(feature = "encode")]
+fn encode_minlz_adaptive(
+    encoder: &mut super::minlz::encode::Encoder,
+    dst: &mut Vec<u8>,
+    simd_scratch: &mut Vec<u8>,
+    src: &[u8],
+    prefix: usize,
+    pulse: &dyn Pulse,
+) -> Result<bool, Error> {
+    // 2026-12-09 strip adaptation, mapped to the admitted fast levels: small or
+    // extremely compressible strips stay classic; SIMD must save 8% at >=16 KiB
+    // classic size or 25% below it.
+    encode_minlz_block(
+        encoder,
+        dst,
+        src,
+        super::minlz::encode::Level::SuperFast,
+        pulse,
+    )?;
+    let classic_len = dst.len() - prefix;
+    if src.len() < 32_768 || classic_len < 8_192 {
+        return Ok(false);
+    }
+    simd_scratch.clear();
+    encode_minlz_block(
+        encoder,
+        simd_scratch,
+        src,
+        super::minlz::encode::Level::FastestSimd,
+        pulse,
+    )?;
+    let use_simd = if classic_len >= 16_384 {
+        simd_scratch.len() * 100 < classic_len * 92
+    } else {
+        simd_scratch.len() * 100 < classic_len * 75
+    };
+    if use_simd {
+        dst.truncate(prefix);
+        dst.extend_from_slice(simd_scratch);
+    }
+    Ok(use_simd)
 }
 
 /// Reusable per-worker scratch for `Feature::FastLz` group decoding.
@@ -1441,7 +1523,9 @@ pub(crate) fn encode_direct(
 
     let encoded_chunks = crate::par::par_map(jobs, threads, |_, slice| {
         let planar_filters = preset.planar_filters();
-        let mut comp = misa77::Compressor::new().with_mode(mode);
+        let mut comp = mode.map(|mode| misa77::Compressor::new().with_mode(mode));
+        let mut minlz = super::minlz::encode::Encoder::new();
+        let mut minlz_simd = Vec::new();
         let mut filtered = Vec::new();
         let mut out_units = Vec::with_capacity(slice.len());
         let stop = PulseStop(pulse);
@@ -1471,25 +1555,50 @@ pub(crate) fn encode_direct(
                     &mut filtered,
                 )
             };
-            let bound = comp.bound(filtered.len());
             let mut pkt = Vec::new();
-            pkt.try_reserve_exact(prefix + bound)
-                .map_err(|_| Error::TooLarge)?;
-            pkt.resize(prefix + bound, 0);
-            if mixed {
-                pkt[0] = GROUP_TAG_FAST_LZ;
+            if let Some(comp) = &mut comp {
+                let bound = comp.bound(filtered.len());
+                pkt.try_reserve_exact(prefix + bound)
+                    .map_err(|_| Error::TooLarge)?;
+                pkt.resize(prefix + bound, 0);
+                if mixed {
+                    pkt[0] = GROUP_TAG_FAST_LZ;
+                }
+                pkt[tag_len] = filter;
+                pkt[tag_len + 1] = CODEC_MISA77;
+                let n = comp
+                    .compress(&filtered, &mut pkt[prefix..], &stop)
+                    .map_err(|e| match e {
+                        misa77::CompressionError::Stopped(_) => Error::Cancelled,
+                        misa77::CompressionError::AllocationFailed
+                        | misa77::CompressionError::InputTooLarge => Error::TooLarge,
+                        _ => Error::InvalidInput("V4 fast-LZ compression failed"),
+                    })?;
+                pkt.truncate(prefix + n);
+            } else {
+                pkt.try_reserve_exact(prefix + filtered.len() + 18)
+                    .map_err(|_| Error::TooLarge)?;
+                pkt.resize(prefix, 0);
+                if mixed {
+                    pkt[0] = GROUP_TAG_FAST_LZ;
+                }
+                pkt[tag_len] = filter;
+                pkt[tag_len + 1] = CODEC_MINLZ;
+                if let Some(level) = preset.minlz_level() {
+                    encode_minlz_block(&mut minlz, &mut pkt, &filtered, level, pulse)?;
+                } else if preset.minlz_adaptive() {
+                    encode_minlz_adaptive(
+                        &mut minlz,
+                        &mut pkt,
+                        &mut minlz_simd,
+                        &filtered,
+                        prefix,
+                        pulse,
+                    )?;
+                } else {
+                    return Err(Error::InvalidInput("V4 fast-LZ codec selection"));
+                }
             }
-            pkt[tag_len] = filter;
-            pkt[tag_len + 1] = CODEC_MISA77;
-            let n = comp
-                .compress(&filtered, &mut pkt[prefix..], &stop)
-                .map_err(|e| match e {
-                    misa77::CompressionError::Stopped(_) => Error::Cancelled,
-                    misa77::CompressionError::AllocationFailed
-                    | misa77::CompressionError::InputTooLarge => Error::TooLarge,
-                    _ => Error::InvalidInput("V4 fast-LZ compression failed"),
-                })?;
-            pkt.truncate(prefix + n);
             if mixed {
                 let mut rans = rans_nctx::encode_group(
                     pixels,
@@ -1535,7 +1644,12 @@ pub(crate) fn encode_direct(
 #[cfg(all(test, feature = "encode"))]
 mod tests {
     use super::*;
-    use crate::{ImiEncoderConfig, decode, decode_into_threads, header};
+    use crate::{
+        ImiEncoderConfig, StreamDecoder, decode, decode_into_threads,
+        decode_resources::{DecodePolicy, DecodeSession},
+        header,
+    };
+    use xxhash_rust::xxh3::{Xxh3, xxh3_128};
 
     fn sample_rgb8(w: usize, h: usize) -> Vec<u8> {
         let mut out = Vec::with_capacity(w * h * 3);
@@ -1576,6 +1690,118 @@ mod tests {
             &mut || Ok(()),
         )?;
         Ok(out)
+    }
+
+    fn assert_routes_xxh3(file: &[u8], info: &ImageInfo, expected: &[u8]) {
+        let want = xxh3_128(expected);
+        let rb = info.row_bytes();
+        let h = info.height as usize;
+
+        let (got_info, px) = decode(file).unwrap();
+        assert_eq!(&got_info, info);
+        assert_eq!(xxh3_128(&px), want, "serial pixel identity");
+
+        for threads in [1usize, 4] {
+            let stride = rb + 7;
+            let mut out = vec![0xa5u8; stride * h];
+            decode_into_threads(file, &mut out, stride, threads).unwrap();
+            let mut hash = Xxh3::new();
+            for y in 0..h {
+                let row = &out[y * stride..y * stride + rb];
+                hash.update(row);
+                assert!(
+                    out[y * stride + rb..(y + 1) * stride]
+                        .iter()
+                        .all(|&b| b == 0xa5)
+                );
+            }
+            assert_eq!(hash.digest128(), want, "{threads}-thread pixel identity");
+        }
+
+        let mut session = DecodeSession::new(DecodePolicy::default());
+        let (_, px) = session.decode(file).unwrap();
+        assert_eq!(xxh3_128(&px), want, "session pixel identity");
+        drop(px);
+
+        let mut stream = StreamDecoder::new(file).unwrap();
+        let mut row = vec![0u8; rb];
+        let mut hash = Xxh3::new();
+        for _ in 0..h {
+            assert!(stream.next_row(&mut row).unwrap());
+            hash.update(&row);
+        }
+        assert!(!stream.next_row(&mut row).unwrap());
+        assert_eq!(hash.digest128(), want, "row-stream pixel identity");
+    }
+
+    #[test]
+    fn fast_lz_minlz_presets_decode_every_route_xxh3() {
+        let (w, h) = (67usize, 43usize);
+        let px = sample_rgb8(w, h);
+        let info = ImageInfo::new(w as u32, h as u32, Channels::Rgb, SampleType::U8);
+        for preset in [
+            FastLzPreset::MinlzSuperFast,
+            FastLzPreset::MinlzFastestSimd,
+            FastLzPreset::MinlzAdaptive,
+        ] {
+            let cfg = ImiEncoderConfig::lossless().tune_lossless(|t| t.fast_lz = Some(preset));
+            let file = cfg
+                .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
+                .unwrap();
+            assert!(
+                header(&file)
+                    .unwrap()
+                    .features
+                    .contains(crate::Feature::FastLz)
+            );
+            assert_routes_xxh3(&file, &info, &px);
+        }
+    }
+
+    #[test]
+    fn fast_lz_minlz_adaptive_selects_simd_on_large_entropy_strip() {
+        let mut s = 0x9e37_79b9_7f4a_7c15u64;
+        let src: Vec<u8> = (0..65_536)
+            .map(|_| {
+                s ^= s >> 12;
+                s ^= s << 25;
+                s ^= s >> 27;
+                let v = (s >> 32) as u8;
+                // Skewed high-entropy literals: few LZ matches, but enough
+                // zero-order redundancy for a PivCo/Huffman SIMD block.
+                match v & 15 {
+                    0..=6 => v & 7,
+                    7..=10 => 32 + (v & 15),
+                    11..=13 => 96 + (v & 31),
+                    _ => 192 + (v & 63),
+                }
+            })
+            .collect();
+        let mut encoder = super::super::minlz::encode::Encoder::new();
+        let mut pkt = vec![FILTER_RAW, CODEC_MINLZ];
+        let prefix = pkt.len();
+        let mut simd = Vec::new();
+        let used = encode_minlz_adaptive(
+            &mut encoder,
+            &mut pkt,
+            &mut simd,
+            &src,
+            prefix,
+            &how_far::NoPulse,
+        )
+        .unwrap();
+        assert!(
+            used,
+            "adaptive MinLZ must exercise the SIMD branch: packet={}, classic-candidate-scratch={}",
+            pkt.len(),
+            simd.len()
+        );
+        assert_eq!(&pkt[..prefix], &[FILTER_RAW, CODEC_MINLZ]);
+        let mut out = vec![0u8; src.len()];
+        let mut decoder = super::super::minlz::Decoder::new();
+        let written = decoder.decode_into(&mut out, &pkt[prefix..]).unwrap();
+        assert_eq!(written, src.len());
+        assert_eq!(out, src);
     }
 
     #[test]
@@ -1631,6 +1857,9 @@ mod tests {
             FastLzPreset::Heavy,
             FastLzPreset::CompactFast,
             FastLzPreset::Compact,
+            FastLzPreset::MinlzSuperFast,
+            FastLzPreset::MinlzFastestSimd,
+            FastLzPreset::MinlzAdaptive,
         ];
         let mut cases = Vec::new();
 
@@ -1688,10 +1917,15 @@ mod tests {
             let (got_info, got) = decode(file).unwrap_or_else(|e| panic!("{info:?}: {e}"));
             assert_eq!(&got_info, info);
             assert_eq!(&got, expected, "{info:?}");
+            assert_eq!(
+                xxh3_128(got.as_slice()),
+                xxh3_128(expected),
+                "{info:?} XXH3-128"
+            );
         }
 
         // Strided multi-threaded decode + RegionReader + StreamDecoder + malformed refusal.
-        let (ref info, ref expected, ref file) = cases[7];
+        let (ref info, ref expected, ref file) = cases[presets.len()];
         let rb = info.row_bytes();
         let pad_stride = rb + 19;
         let mut padded = vec![0x5au8; pad_stride * info.height as usize];

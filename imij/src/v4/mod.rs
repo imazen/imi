@@ -27,7 +27,8 @@ mod file_write;
 mod header;
 mod index;
 mod layout;
-#[allow(dead_code, unused_imports)] // wired into fast_lz in the next commit
+#[allow(dead_code, unused_imports)]
+// retains encoder levels/helpers beyond the fast-LZ admitted presets
 pub(crate) mod minlz;
 mod numeric;
 mod numeric_stream;

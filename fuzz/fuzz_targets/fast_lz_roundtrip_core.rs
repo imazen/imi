@@ -6,7 +6,7 @@
 // - geometry: width 1..=320, height 1..=96, one of the nine fast-LZ formats
 //   (Gray/RGB/RGBA × U8/U16/F16, F16 with arbitrary bit patterns including
 //   NaN/Inf/subnormals: lossless must keep the bits);
-// - `preset` % 5 selects the misa77 preset and `preset / 5 % 4` the coder:
+// - `preset` % 8 selects the fast-LZ preset and `preset / 8 % 4` the coder:
 //   0 fast-LZ only, 1 North-context rANS only (feature 37), 2 both (the
 //   writer keeps the smaller body per group, tag 3 / tag 4), 3 both with
 //   adaptive color lifting on RGB8/RGBA8; `stripe` 0 = encoder default
@@ -56,12 +56,15 @@ pub const FORMATS: [(Channels, SampleType); 9] = [
     (Channels::Rgba, SampleType::F16),
 ];
 
-const PRESETS: [FastLzPreset; 5] = [
+const PRESETS: [FastLzPreset; 8] = [
     FastLzPreset::UltraFast,
     FastLzPreset::Light,
     FastLzPreset::Heavy,
     FastLzPreset::CompactFast,
     FastLzPreset::Compact,
+    FastLzPreset::MinlzSuperFast,
+    FastLzPreset::MinlzFastestSimd,
+    FastLzPreset::MinlzAdaptive,
 ];
 
 const PAD: u8 = 0x77;
@@ -180,7 +183,7 @@ pub fn run_with(data: &[u8], compress: Compress<'_>, tiers: bool) {
     let height = 1 + u32::from(data[2]) % 96;
     let (ch, st) = FORMATS[data[3] as usize % FORMATS.len()];
     let preset = PRESETS[data[4] as usize % PRESETS.len()];
-    let coder = (data[4] / 5) % 4;
+    let coder = (data[4] / 8) % 4;
     let stripe = data[5];
     let cols = data[6];
     let flags = data[7];

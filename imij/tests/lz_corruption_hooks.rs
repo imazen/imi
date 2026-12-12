@@ -181,7 +181,7 @@ fn fast_lz_roundtrip_every_format_preset_and_variant() {
     for (w, h, stripe, cols) in [(1u16, 1u8, 0u8, 1u8), (37, 11, 3, 0), (70, 9, 0, 5)] {
         for fmt in 0..rt::FORMATS.len() as u8 {
             let f16 = rt::FORMATS[fmt as usize].1 == SampleType::F16;
-            for preset in 0..5u8 {
+            for preset in 0..8u8 {
                 for (coder, variant) in (0..4u8)
                     .flat_map(|c| (0..4u8).map(move |v| (c, v)))
                     // Group surgery variants (1, 2) apply to fast-LZ only.
@@ -199,7 +199,7 @@ fn fast_lz_roundtrip_every_format_preset_and_variant() {
                         let mut data =
                             vec![((w - 1) & 0xff) as u8, ((w - 1) >> 8) as u8, h - 1, fmt];
                         let flags = flags | if coder == 1 && pattern == 1 { 8 } else { 0 };
-                        data.extend_from_slice(&[preset + 5 * coder, stripe, cols, flags]);
+                        data.extend_from_slice(&[preset + 8 * coder, stripe, cols, flags]);
                         match pattern {
                             2 => data.extend(SPECIAL.iter().flat_map(|v| v.to_le_bytes())),
                             _ => data.extend(random(97)),

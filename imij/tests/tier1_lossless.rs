@@ -513,6 +513,9 @@ fn fast_lz_v4_tiers_roundtrip_profiles_limits_previews_and_cancel() {
         FastLzPreset::Heavy,
         FastLzPreset::CompactFast,
         FastLzPreset::Compact,
+        FastLzPreset::MinlzSuperFast,
+        FastLzPreset::MinlzFastestSimd,
+        FastLzPreset::MinlzAdaptive,
     ] {
         let cfg = ImiEncoderConfig::lossless()
             .with_checksum(true)
