@@ -22,9 +22,11 @@
 ))]
 use archmage::prelude::*;
 
+#[cfg_attr(not(feature = "encode"), allow(dead_code))]
 pub(crate) const PRED_NONE: u8 = 0;
 #[cfg_attr(not(feature = "encode"), allow(dead_code))]
 pub(crate) const PRED_W: u8 = 1;
+#[cfg_attr(not(feature = "encode"), allow(dead_code))]
 pub(crate) const PRED_N: u8 = 2;
 #[cfg_attr(not(feature = "encode"), allow(dead_code))]
 pub(crate) const PRED_GRAD: u8 = 3;
@@ -81,168 +83,6 @@ const fn unzigzag16(z: u16) -> u16 {
 // =============================================================================
 // Inverse (decode): one plane row, in place over the previous row's values
 // =============================================================================
-
-/// Reconstructs one 8-bit plane row: `prev` holds the row above (zeros on the
-/// first row) and is overwritten with the reconstructed row.
-pub(crate) fn inverse_row_u8(res: &[u8], prev: &mut [u8], mode: u8) {
-    debug_assert_eq!(res.len(), prev.len());
-    match mode {
-        PRED_NONE => prev.copy_from_slice(res),
-        PRED_N => {
-            for (p, &r) in prev.iter_mut().zip(res) {
-                *p = p.wrapping_add(r);
-            }
-        }
-        _ => {
-            #[cfg(target_arch = "x86_64")]
-            if let Some(t) = X64V3Token::summon() {
-                return prefix_row_u8_v3(t, res, prev, has_north(mode));
-            }
-            #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
-            if let Some(t) = NeonToken::summon() {
-                return prefix_row_u8_neon(t, res, prev, has_north(mode));
-            }
-            #[cfg(target_arch = "wasm32")]
-            if let Some(t) = Wasm128Token::summon() {
-                return prefix_row_u8_wasm(t, res, prev, has_north(mode));
-            }
-            prefix_row_u8_scalar(res, prev, has_north(mode));
-        }
-    }
-}
-
-fn prefix_row_u8_scalar(res: &[u8], prev: &mut [u8], north: bool) {
-    let mut acc = 0u8;
-    if north {
-        for (p, &r) in prev.iter_mut().zip(res) {
-            acc = acc.wrapping_add(r);
-            *p = p.wrapping_add(acc);
-        }
-    } else {
-        for (p, &r) in prev.iter_mut().zip(res) {
-            acc = acc.wrapping_add(r);
-            *p = acc;
-        }
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-#[attune(wrap, import_intrinsics)]
-fn prefix_row_u8_v3(_t: X64V3Token, res: &[u8], prev: &mut [u8], north: bool) {
-    let last = _mm_set1_epi8(15);
-    let mut carry = _mm_setzero_si128();
-    let n = res.len();
-    let mut x = 0usize;
-    while x + 16 <= n {
-        let r: &[u8; 16] = res[x..x + 16].try_into().unwrap();
-        let mut v = _mm_loadu_si128(r);
-        v = _mm_add_epi8(v, _mm_slli_si128::<1>(v));
-        v = _mm_add_epi8(v, _mm_slli_si128::<2>(v));
-        v = _mm_add_epi8(v, _mm_slli_si128::<4>(v));
-        v = _mm_add_epi8(v, _mm_slli_si128::<8>(v));
-        v = _mm_add_epi8(v, carry);
-        carry = _mm_shuffle_epi8(v, last);
-        let p: &mut [u8; 16] = (&mut prev[x..x + 16]).try_into().unwrap();
-        let out = if north {
-            _mm_add_epi8(v, _mm_loadu_si128(p))
-        } else {
-            v
-        };
-        _mm_storeu_si128(p, out);
-        x += 16;
-    }
-    let mut acc = if x > 0 {
-        _mm_extract_epi8::<15>(carry) as u8
-    } else {
-        0
-    };
-    for i in x..n {
-        acc = acc.wrapping_add(res[i]);
-        prev[i] = if north {
-            prev[i].wrapping_add(acc)
-        } else {
-            acc
-        };
-    }
-}
-
-#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
-#[attune(wrap, import_intrinsics)]
-fn prefix_row_u8_neon(_t: NeonToken, res: &[u8], prev: &mut [u8], north: bool) {
-    let zero = vdupq_n_u8(0);
-    let mut carry = zero;
-    let n = res.len();
-    let mut x = 0usize;
-    while x + 16 <= n {
-        let r: &[u8; 16] = res[x..x + 16].try_into().unwrap();
-        let mut v = vld1q_u8(r);
-        v = vaddq_u8(v, vextq_u8::<15>(zero, v));
-        v = vaddq_u8(v, vextq_u8::<14>(zero, v));
-        v = vaddq_u8(v, vextq_u8::<12>(zero, v));
-        v = vaddq_u8(v, vextq_u8::<8>(zero, v));
-        v = vaddq_u8(v, carry);
-        carry = vdupq_laneq_u8::<15>(v);
-        let p: &mut [u8; 16] = (&mut prev[x..x + 16]).try_into().unwrap();
-        let out = if north { vaddq_u8(v, vld1q_u8(p)) } else { v };
-        vst1q_u8(p, out);
-        x += 16;
-    }
-    let mut acc = vgetq_lane_u8::<15>(carry);
-    for i in x..n {
-        acc = acc.wrapping_add(res[i]);
-        prev[i] = if north {
-            prev[i].wrapping_add(acc)
-        } else {
-            acc
-        };
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-#[attune(wrap, import_intrinsics)]
-fn prefix_row_u8_wasm(_t: Wasm128Token, res: &[u8], prev: &mut [u8], north: bool) {
-    let zero = u8x16_splat(0);
-    let mut carry = zero;
-    let n = res.len();
-    let mut x = 0usize;
-    while x + 16 <= n {
-        let r: &[u8; 16] = res[x..x + 16].try_into().unwrap();
-        let mut v = v128_load(r);
-        // Shift up by k bytes (zero fill): lanes i < k take from `zero`.
-        v = u8x16_add(
-            v,
-            i8x16_shuffle::<16, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14>(v, zero),
-        );
-        v = u8x16_add(
-            v,
-            i8x16_shuffle::<16, 16, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13>(v, zero),
-        );
-        v = u8x16_add(
-            v,
-            i8x16_shuffle::<16, 16, 16, 16, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11>(v, zero),
-        );
-        v = u8x16_add(
-            v,
-            i8x16_shuffle::<16, 16, 16, 16, 16, 16, 16, 16, 0, 1, 2, 3, 4, 5, 6, 7>(v, zero),
-        );
-        v = u8x16_add(v, carry);
-        carry =
-            i8x16_shuffle::<15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15>(v, v);
-        let p: &mut [u8; 16] = (&mut prev[x..x + 16]).try_into().unwrap();
-        let out = if north { u8x16_add(v, v128_load(p)) } else { v };
-        v128_store(p, out);
-        x += 16;
-    }
-    let mut acc = u8x16_extract_lane::<15>(carry);
-    for i in x..n {
-        acc = acc.wrapping_add(res[i]);
-        prev[i] = if north {
-            prev[i].wrapping_add(acc)
-        } else {
-            acc
-        };
-    }
-}
 
 /// Reconstructs one 16-bit plane row from its zigzag high/low residual bytes.
 pub(crate) fn inverse_row_u16(hi: &[u8], lo: &[u8], prev: &mut [u16], mode: u8) {
@@ -561,141 +401,309 @@ pub(crate) fn forward_row_u16(
 }
 
 // =============================================================================
-// Plane -> packed pixel interleave (decode)
+// Fused 8-bit row decode: per-plane inverse + color/interleave in one pass
 // =============================================================================
 
-/// `out[3x..3x+3] = [dr + g, g, db + g]` for one row.
-pub(crate) fn interleave_rgb8(g: &[u8], dr: &[u8], db: &[u8], out: &mut [u8]) {
+/// Reconstructs one 8-bit row of `P` plane rows in place over `prev`
+/// (`P * width` bytes, plane-major) and writes its packed pixels to `dst`:
+/// `[Y]`, `[dr + g, g, db + g]` or `[dr + g, g, db + g, a]`.
+fn planar_row_u8<const P: usize>(res: [&[u8]; P], modes: [u8; P], prev: &mut [u8], dst: &mut [u8]) {
     #[cfg(target_arch = "x86_64")]
     if let Some(t) = X64V3Token::summon() {
-        return interleave_rgb8_v3(t, g, dr, db, out);
+        return planar_row_u8_v3::<P>(t, res, modes, prev, dst);
     }
     #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
     if let Some(t) = NeonToken::summon() {
-        return interleave_rgb8_neon(t, g, dr, db, out);
+        return planar_row_u8_neon::<P>(t, res, modes, prev, dst);
     }
-    interleave_rgb8_scalar(g, dr, db, out, 0);
+    #[cfg(target_arch = "wasm32")]
+    if let Some(t) = Wasm128Token::summon() {
+        return planar_row_u8_wasm::<P>(t, res, modes, prev, dst);
+    }
+    planar_row_u8_tail::<P>(res, modes, prev, dst, 0, [0; P]);
 }
 
-fn interleave_rgb8_scalar(g: &[u8], dr: &[u8], db: &[u8], out: &mut [u8], from: usize) {
-    for x in from..g.len() {
-        let gv = g[x];
-        out[3 * x] = dr[x].wrapping_add(gv);
-        out[3 * x + 1] = gv;
-        out[3 * x + 2] = db[x].wrapping_add(gv);
+/// Scalar row decode from column `from`, continuing running sums `acc`.
+fn planar_row_u8_tail<const P: usize>(
+    res: [&[u8]; P],
+    modes: [u8; P],
+    prev: &mut [u8],
+    dst: &mut [u8],
+    from: usize,
+    acc: [u8; P],
+) {
+    let width = prev.len() / P;
+    let mut acc = acc;
+    for x in from..width {
+        let mut v = [0u8; P];
+        for p in 0..P {
+            let r = res[p][x];
+            let mut s = if has_prefix(modes[p]) {
+                acc[p] = acc[p].wrapping_add(r);
+                acc[p]
+            } else {
+                r
+            };
+            if has_north(modes[p]) {
+                s = s.wrapping_add(prev[p * width + x]);
+            }
+            prev[p * width + x] = s;
+            v[p] = s;
+        }
+        let px = &mut dst[x * P..x * P + P];
+        if P == 1 {
+            px[0] = v[0];
+        } else {
+            px[0] = v[1 % P].wrapping_add(v[0]);
+            px[1] = v[0];
+            px[2] = v[2 % P].wrapping_add(v[0]);
+            if P == 4 {
+                px[3] = v[3];
+            }
+        }
     }
 }
 
 #[cfg(target_arch = "x86_64")]
 #[attune(wrap, import_intrinsics)]
-fn interleave_rgb8_v3(_t: X64V3Token, g: &[u8], dr: &[u8], db: &[u8], out: &mut [u8]) {
+fn planar_row_u8_v3<const P: usize>(
+    _t: X64V3Token,
+    res: [&[u8]; P],
+    modes: [u8; P],
+    prev: &mut [u8],
+    dst: &mut [u8],
+) {
     use super::fast_lz::{
         SHUF_B0, SHUF_B1, SHUF_B2, SHUF_G0, SHUF_G1, SHUF_G2, SHUF_R0, SHUF_R1, SHUF_R2,
     };
-    let dup = |m: &[u8; 16]| -> __m256i {
-        let a = _mm_loadu_si128(m);
-        _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(a), a)
-    };
-    let (mr0, mg0, mb0) = (dup(&SHUF_R0), dup(&SHUF_G0), dup(&SHUF_B0));
-    let (mr1, mg1, mb1) = (dup(&SHUF_R1), dup(&SHUF_G1), dup(&SHUF_B1));
-    let (mr2, mg2, mb2) = (dup(&SHUF_R2), dup(&SHUF_G2), dup(&SHUF_B2));
-    let w = g.len();
+    let width = prev.len() / P;
+    let last = _mm_set1_epi8(15);
+    let mut carry = [_mm_setzero_si128(); P];
     let mut x = 0usize;
-    while x + 32 <= w {
-        let gv = _mm256_loadu_si256(<&[u8; 32]>::try_from(&g[x..x + 32]).unwrap());
-        let rv = _mm256_add_epi8(
-            _mm256_loadu_si256(<&[u8; 32]>::try_from(&dr[x..x + 32]).unwrap()),
-            gv,
-        );
-        let bv = _mm256_add_epi8(
-            _mm256_loadu_si256(<&[u8; 32]>::try_from(&db[x..x + 32]).unwrap()),
-            gv,
-        );
-        let o0 = _mm256_or_si256(
-            _mm256_or_si256(_mm256_shuffle_epi8(rv, mr0), _mm256_shuffle_epi8(gv, mg0)),
-            _mm256_shuffle_epi8(bv, mb0),
-        );
-        let o1 = _mm256_or_si256(
-            _mm256_or_si256(_mm256_shuffle_epi8(rv, mr1), _mm256_shuffle_epi8(gv, mg1)),
-            _mm256_shuffle_epi8(bv, mb1),
-        );
-        let o2 = _mm256_or_si256(
-            _mm256_or_si256(_mm256_shuffle_epi8(rv, mr2), _mm256_shuffle_epi8(gv, mg2)),
-            _mm256_shuffle_epi8(bv, mb2),
-        );
-        let d: &mut [u8; 96] = (&mut out[x * 3..x * 3 + 96]).try_into().unwrap();
-        let (d0, rest) = d.split_at_mut(16);
-        let (d1, rest) = rest.split_at_mut(16);
-        let (d2, rest) = rest.split_at_mut(16);
-        let (d3, rest) = rest.split_at_mut(16);
-        let (d4, d5) = rest.split_at_mut(16);
-        _mm_storeu_si128::<[u8; 16]>(d0.try_into().unwrap(), _mm256_castsi256_si128(o0));
-        _mm_storeu_si128::<[u8; 16]>(d1.try_into().unwrap(), _mm256_castsi256_si128(o1));
-        _mm_storeu_si128::<[u8; 16]>(d2.try_into().unwrap(), _mm256_castsi256_si128(o2));
-        _mm_storeu_si128::<[u8; 16]>(d3.try_into().unwrap(), _mm256_extracti128_si256::<1>(o0));
-        _mm_storeu_si128::<[u8; 16]>(d4.try_into().unwrap(), _mm256_extracti128_si256::<1>(o1));
-        _mm_storeu_si128::<[u8; 16]>(d5.try_into().unwrap(), _mm256_extracti128_si256::<1>(o2));
-        x += 32;
+    while x + 16 <= width {
+        let mut v = [_mm_setzero_si128(); P];
+        for p in 0..P {
+            let mut s = _mm_loadu_si128(<&[u8; 16]>::try_from(&res[p][x..x + 16]).unwrap());
+            if has_prefix(modes[p]) {
+                s = _mm_add_epi8(s, _mm_slli_si128::<1>(s));
+                s = _mm_add_epi8(s, _mm_slli_si128::<2>(s));
+                s = _mm_add_epi8(s, _mm_slli_si128::<4>(s));
+                s = _mm_add_epi8(s, _mm_slli_si128::<8>(s));
+                s = _mm_add_epi8(s, carry[p]);
+                carry[p] = _mm_shuffle_epi8(s, last);
+            }
+            let at = p * width + x;
+            let pv: &mut [u8; 16] = (&mut prev[at..at + 16]).try_into().unwrap();
+            if has_north(modes[p]) {
+                s = _mm_add_epi8(s, _mm_loadu_si128(&*pv));
+            }
+            _mm_storeu_si128(pv, s);
+            v[p] = s;
+        }
+        if P == 1 {
+            _mm_storeu_si128(
+                <&mut [u8; 16]>::try_from(&mut dst[x..x + 16]).unwrap(),
+                v[0],
+            );
+        } else {
+            let (g, rv, bv) = (
+                v[0],
+                _mm_add_epi8(v[1 % P], v[0]),
+                _mm_add_epi8(v[2 % P], v[0]),
+            );
+            if P == 3 {
+                let m = |r: &[u8; 16], gm: &[u8; 16], b: &[u8; 16]| {
+                    _mm_or_si128(
+                        _mm_or_si128(
+                            _mm_shuffle_epi8(rv, _mm_loadu_si128(r)),
+                            _mm_shuffle_epi8(g, _mm_loadu_si128(gm)),
+                        ),
+                        _mm_shuffle_epi8(bv, _mm_loadu_si128(b)),
+                    )
+                };
+                let o = [
+                    m(&SHUF_R0, &SHUF_G0, &SHUF_B0),
+                    m(&SHUF_R1, &SHUF_G1, &SHUF_B1),
+                    m(&SHUF_R2, &SHUF_G2, &SHUF_B2),
+                ];
+                let d: &mut [u8; 48] = (&mut dst[x * 3..x * 3 + 48]).try_into().unwrap();
+                for (chunk, o) in d.as_chunks_mut::<16>().0.iter_mut().zip(o) {
+                    _mm_storeu_si128(chunk, o);
+                }
+            } else {
+                let a = v[P - 1];
+                let (rg_lo, rg_hi) = (_mm_unpacklo_epi8(rv, g), _mm_unpackhi_epi8(rv, g));
+                let (ba_lo, ba_hi) = (_mm_unpacklo_epi8(bv, a), _mm_unpackhi_epi8(bv, a));
+                let o = [
+                    _mm_unpacklo_epi16(rg_lo, ba_lo),
+                    _mm_unpackhi_epi16(rg_lo, ba_lo),
+                    _mm_unpacklo_epi16(rg_hi, ba_hi),
+                    _mm_unpackhi_epi16(rg_hi, ba_hi),
+                ];
+                let d: &mut [u8; 64] = (&mut dst[x * 4..x * 4 + 64]).try_into().unwrap();
+                for (chunk, o) in d.as_chunks_mut::<16>().0.iter_mut().zip(o) {
+                    _mm_storeu_si128(chunk, o);
+                }
+            }
+        }
+        x += 16;
     }
-    interleave_rgb8_scalar(g, dr, db, out, x);
+    let mut acc = [0u8; P];
+    if x > 0 {
+        for p in 0..P {
+            acc[p] = _mm_extract_epi8::<15>(carry[p]) as u8;
+        }
+    }
+    planar_row_u8_tail::<P>(res, modes, prev, dst, x, acc);
 }
 
 #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
 #[attune(wrap, import_intrinsics)]
-fn interleave_rgb8_neon(_t: NeonToken, g: &[u8], dr: &[u8], db: &[u8], out: &mut [u8]) {
-    let w = g.len();
+fn planar_row_u8_neon<const P: usize>(
+    _t: NeonToken,
+    res: [&[u8]; P],
+    modes: [u8; P],
+    prev: &mut [u8],
+    dst: &mut [u8],
+) {
+    let width = prev.len() / P;
+    let zero = vdupq_n_u8(0);
+    let mut carry = [zero; P];
     let mut x = 0usize;
-    while x + 16 <= w {
-        let gv = vld1q_u8(<&[u8; 16]>::try_from(&g[x..x + 16]).unwrap());
-        let rv = vaddq_u8(vld1q_u8(<&[u8; 16]>::try_from(&dr[x..x + 16]).unwrap()), gv);
-        let bv = vaddq_u8(vld1q_u8(<&[u8; 16]>::try_from(&db[x..x + 16]).unwrap()), gv);
-        vst3q_u8(
-            <&mut [u8; 48]>::try_from(&mut out[x * 3..x * 3 + 48]).unwrap(),
-            uint8x16x3_t(rv, gv, bv),
-        );
+    while x + 16 <= width {
+        let mut v = [zero; P];
+        for p in 0..P {
+            let mut s = vld1q_u8(<&[u8; 16]>::try_from(&res[p][x..x + 16]).unwrap());
+            if has_prefix(modes[p]) {
+                s = vaddq_u8(s, vextq_u8::<15>(zero, s));
+                s = vaddq_u8(s, vextq_u8::<14>(zero, s));
+                s = vaddq_u8(s, vextq_u8::<12>(zero, s));
+                s = vaddq_u8(s, vextq_u8::<8>(zero, s));
+                s = vaddq_u8(s, carry[p]);
+                carry[p] = vdupq_laneq_u8::<15>(s);
+            }
+            let at = p * width + x;
+            let pv: &mut [u8; 16] = (&mut prev[at..at + 16]).try_into().unwrap();
+            if has_north(modes[p]) {
+                s = vaddq_u8(s, vld1q_u8(&*pv));
+            }
+            vst1q_u8(pv, s);
+            v[p] = s;
+        }
+        if P == 1 {
+            vst1q_u8(
+                <&mut [u8; 16]>::try_from(&mut dst[x..x + 16]).unwrap(),
+                v[0],
+            );
+        } else {
+            let (g, rv, bv) = (v[0], vaddq_u8(v[1 % P], v[0]), vaddq_u8(v[2 % P], v[0]));
+            if P == 3 {
+                vst3q_u8(
+                    <&mut [u8; 48]>::try_from(&mut dst[x * 3..x * 3 + 48]).unwrap(),
+                    uint8x16x3_t(rv, g, bv),
+                );
+            } else {
+                vst4q_u8(
+                    <&mut [u8; 64]>::try_from(&mut dst[x * 4..x * 4 + 64]).unwrap(),
+                    uint8x16x4_t(rv, g, bv, v[P - 1]),
+                );
+            }
+        }
         x += 16;
     }
-    interleave_rgb8_scalar(g, dr, db, out, x);
+    let mut acc = [0u8; P];
+    for p in 0..P {
+        acc[p] = vgetq_lane_u8::<15>(carry[p]);
+    }
+    planar_row_u8_tail::<P>(res, modes, prev, dst, x, acc);
 }
 
-/// `out[4x..4x+4] = [dr + g, g, db + g, a]` for one row.
-pub(crate) fn interleave_rgba8(g: &[u8], dr: &[u8], db: &[u8], a: &[u8], out: &mut [u8]) {
-    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
-    if let Some(t) = NeonToken::summon() {
-        return interleave_rgba8_neon(t, g, dr, db, a, out);
-    }
-    for x in 0..g.len() {
-        let gv = g[x];
-        out[4 * x] = dr[x].wrapping_add(gv);
-        out[4 * x + 1] = gv;
-        out[4 * x + 2] = db[x].wrapping_add(gv);
-        out[4 * x + 3] = a[x];
-    }
-}
-
-#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+#[cfg(target_arch = "wasm32")]
 #[attune(wrap, import_intrinsics)]
-fn interleave_rgba8_neon(_t: NeonToken, g: &[u8], dr: &[u8], db: &[u8], a: &[u8], out: &mut [u8]) {
-    let w = g.len();
+fn planar_row_u8_wasm<const P: usize>(
+    _t: Wasm128Token,
+    res: [&[u8]; P],
+    modes: [u8; P],
+    prev: &mut [u8],
+    dst: &mut [u8],
+) {
+    let width = prev.len() / P;
+    let zero = u8x16_splat(0);
+    let mut carry = [zero; P];
     let mut x = 0usize;
-    while x + 16 <= w {
-        let gv = vld1q_u8(<&[u8; 16]>::try_from(&g[x..x + 16]).unwrap());
-        let rv = vaddq_u8(vld1q_u8(<&[u8; 16]>::try_from(&dr[x..x + 16]).unwrap()), gv);
-        let bv = vaddq_u8(vld1q_u8(<&[u8; 16]>::try_from(&db[x..x + 16]).unwrap()), gv);
-        let av = vld1q_u8(<&[u8; 16]>::try_from(&a[x..x + 16]).unwrap());
-        vst4q_u8(
-            <&mut [u8; 64]>::try_from(&mut out[x * 4..x * 4 + 64]).unwrap(),
-            uint8x16x4_t(rv, gv, bv, av),
-        );
+    while x + 16 <= width {
+        let mut v = [[0u8; 16]; P];
+        for p in 0..P {
+            let mut s = v128_load(<&[u8; 16]>::try_from(&res[p][x..x + 16]).unwrap());
+            if has_prefix(modes[p]) {
+                // Shift up by k bytes (zero fill): lanes i < k take from `zero`.
+                s = u8x16_add(
+                    s,
+                    i8x16_shuffle::<16, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14>(s, zero),
+                );
+                s = u8x16_add(
+                    s,
+                    i8x16_shuffle::<16, 16, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13>(s, zero),
+                );
+                s = u8x16_add(
+                    s,
+                    i8x16_shuffle::<16, 16, 16, 16, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11>(s, zero),
+                );
+                s = u8x16_add(
+                    s,
+                    i8x16_shuffle::<16, 16, 16, 16, 16, 16, 16, 16, 0, 1, 2, 3, 4, 5, 6, 7>(
+                        s, zero,
+                    ),
+                );
+                s = u8x16_add(s, carry[p]);
+                carry[p] = i8x16_shuffle::<
+                    15,
+                    15,
+                    15,
+                    15,
+                    15,
+                    15,
+                    15,
+                    15,
+                    15,
+                    15,
+                    15,
+                    15,
+                    15,
+                    15,
+                    15,
+                    15,
+                >(s, s);
+            }
+            let at = p * width + x;
+            let pv: &mut [u8; 16] = (&mut prev[at..at + 16]).try_into().unwrap();
+            if has_north(modes[p]) {
+                s = u8x16_add(s, v128_load(&*pv));
+            }
+            v128_store(pv, s);
+            v128_store(&mut v[p], s);
+        }
+        let px = &mut dst[x * P..(x + 16) * P];
+        if P == 1 {
+            px.copy_from_slice(&v[0]);
+        } else {
+            for (i, d) in px.chunks_exact_mut(P).enumerate() {
+                let g = v[0][i];
+                d[0] = v[1 % P][i].wrapping_add(g);
+                d[1] = g;
+                d[2] = v[2 % P][i].wrapping_add(g);
+                if P == 4 {
+                    d[3] = v[P - 1][i];
+                }
+            }
+        }
         x += 16;
     }
-    for x in x..w {
-        let gv = g[x];
-        out[4 * x] = dr[x].wrapping_add(gv);
-        out[4 * x + 1] = gv;
-        out[4 * x + 2] = db[x].wrapping_add(gv);
-        out[4 * x + 3] = a[x];
+    let mut acc = [0u8; P];
+    for p in 0..P {
+        acc[p] = u8x16_extract_lane::<15>(carry[p]);
     }
+    planar_row_u8_tail::<P>(res, modes, prev, dst, x, acc);
 }
 
 // =============================================================================
@@ -740,25 +748,23 @@ pub(crate) fn decode_group(
         prev8.resize(width * planes, 0);
         for y in 0..rows {
             check_row()?;
-            for p in 0..planes {
-                let res = &body[p * n + y * width..][..width];
-                let mode = pred_at(packed, p * rows + y);
-                inverse_row_u8(res, &mut prev8[p * width..(p + 1) * width], mode);
-            }
+            let row = |p: usize| &body[p * n + y * width..][..width];
+            let mode = |p: usize| pred_at(packed, p * rows + y);
             let dst = &mut output[y * stride..][..width * channels];
             match channels {
-                1 => dst.copy_from_slice(&prev8[..width]),
-                3 => {
-                    let (g, rest) = prev8.split_at(width);
-                    let (dr, db) = rest.split_at(width);
-                    interleave_rgb8(g, dr, db, dst);
-                }
-                _ => {
-                    let (g, rest) = prev8.split_at(width);
-                    let (dr, rest) = rest.split_at(width);
-                    let (db, a) = rest.split_at(width);
-                    interleave_rgba8(g, dr, db, a, dst);
-                }
+                1 => planar_row_u8::<1>([row(0)], [mode(0)], prev8, dst),
+                3 => planar_row_u8::<3>(
+                    [row(0), row(1), row(2)],
+                    [mode(0), mode(1), mode(2)],
+                    prev8,
+                    dst,
+                ),
+                _ => planar_row_u8::<4>(
+                    [row(0), row(1), row(2), row(3)],
+                    [mode(0), mode(1), mode(2), mode(3)],
+                    prev8,
+                    dst,
+                ),
             }
         }
     } else {
@@ -866,6 +872,13 @@ mod tests {
     use super::*;
     use alloc::vec;
     use alloc::vec::Vec;
+
+    /// One-plane row inverse through the fused kernel.
+    fn inverse_row_u8(res: &[u8], prev: &mut [u8], mode: u8) {
+        let mut dst = vec![0u8; prev.len()];
+        planar_row_u8::<1>([res], [mode], prev, &mut dst);
+        assert_eq!(dst, prev);
+    }
 
     fn rng(seed: &mut u64) -> u64 {
         *seed ^= *seed << 13;
@@ -990,6 +1003,90 @@ mod tests {
                     let mut got = n.clone();
                     inverse_row_u16(&hi, &lo, &mut got, mode);
                     assert_eq!(got, want, "w={w} mode={mode} pattern={pattern}");
+                }
+            }
+        }
+    }
+
+    fn fused_case<const P: usize>(s: &mut u64, w: usize, modes: [u8; P]) {
+        let prev: Vec<u8> = (0..P * w).map(|_| rng(s) as u8).collect();
+        let res: Vec<Vec<u8>> = (0..P)
+            .map(|_| (0..w).map(|_| rng(s) as u8).collect())
+            .collect();
+        let rows: [&[u8]; P] = core::array::from_fn(|p| &res[p][..]);
+        let (mut want_prev, mut got_prev) = (prev.clone(), prev);
+        let (mut want, mut got) = (vec![0u8; w * P], vec![0u8; w * P]);
+        planar_row_u8_tail::<P>(rows, modes, &mut want_prev, &mut want, 0, [0; P]);
+        planar_row_u8::<P>(rows, modes, &mut got_prev, &mut got);
+        assert_eq!(got_prev, want_prev, "prev P={P} w={w} modes={modes:?}");
+        assert_eq!(got, want, "pixels P={P} w={w} modes={modes:?}");
+    }
+
+    /// The dispatched fused 8-bit row kernel equals the scalar definition for
+    /// every predictor combination and width, including partial 16-lane tails.
+    #[test]
+    fn u8_fused_row_matches_scalar_every_mode_and_width() {
+        let mut s = 0x5eed_1234_abcd_0001u64;
+        for w in (1..=67).chain([127, 128, 129, 255, 1000]) {
+            for m in 0..4u8 {
+                fused_case::<1>(&mut s, w, [m]);
+            }
+            for m in 0..64u8 {
+                fused_case::<3>(&mut s, w, [m & 3, (m >> 2) & 3, m >> 4]);
+            }
+            for m in 0..=255u8 {
+                fused_case::<4>(&mut s, w, [m & 3, (m >> 2) & 3, (m >> 4) & 3, m >> 6]);
+            }
+        }
+    }
+
+    /// The scalar fused definition equals an independent per-pixel
+    /// reconstruction from the predictor table.
+    #[test]
+    fn u8_fused_scalar_matches_predictor_definition() {
+        let mut s = 0x0dd5_eed5_0000_0042u64;
+        for w in [1usize, 5, 16, 33, 100] {
+            for m in 0..=255u8 {
+                let modes = [m & 3, (m >> 2) & 3, (m >> 4) & 3, m >> 6];
+                let north: Vec<u8> = (0..4 * w).map(|_| rng(&mut s) as u8).collect();
+                let res: Vec<Vec<u8>> = (0..4)
+                    .map(|_| (0..w).map(|_| rng(&mut s) as u8).collect())
+                    .collect();
+                let mut prev = north.clone();
+                let mut out = vec![0u8; 4 * w];
+                planar_row_u8_tail::<4>(
+                    [&res[0], &res[1], &res[2], &res[3]],
+                    modes,
+                    &mut prev,
+                    &mut out,
+                    0,
+                    [0; 4],
+                );
+                let mut want = vec![0u8; 4 * w];
+                for p in 0..4 {
+                    let n = &north[p * w..(p + 1) * w];
+                    for x in 0..w {
+                        let west = if x == 0 { 0 } else { want[p * w + x - 1] };
+                        let (nx, nw) = (n[x], if x == 0 { 0 } else { n[x - 1] });
+                        let pred = match modes[p] {
+                            0 => 0,
+                            1 => west,
+                            2 => nx,
+                            _ => west.wrapping_add(nx).wrapping_sub(nw),
+                        };
+                        want[p * w + x] = res[p][x].wrapping_add(pred);
+                    }
+                }
+                assert_eq!(prev, want, "planes w={w} modes={modes:?}");
+                for x in 0..w {
+                    let g = want[x];
+                    let px = [
+                        want[w + x].wrapping_add(g),
+                        g,
+                        want[2 * w + x].wrapping_add(g),
+                        want[3 * w + x],
+                    ];
+                    assert_eq!(out[4 * x..4 * x + 4], px, "pixel {x} w={w} modes={modes:?}");
                 }
             }
         }
