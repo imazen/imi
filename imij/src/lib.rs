@@ -122,6 +122,10 @@ mod test_sha256;
 #[allow(dead_code)]
 mod wasm_relaxed;
 // Seed tables: crate-private; the lab build exposes its training hooks.
+// Fuzz-only entry points (raw MinLZ blocks, fast-LZ groups); not an API.
+#[cfg(feature = "__fuzz")]
+#[doc(hidden)]
+pub mod __fuzz;
 #[cfg(feature = "lab")]
 #[doc(hidden)]
 pub mod seeds;

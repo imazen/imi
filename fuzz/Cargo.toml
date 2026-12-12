@@ -16,6 +16,38 @@ libfuzzer-sys = "0.4"
 
 [dependencies.imij]
 path = "../imij"
+features = ["__fuzz"]
+
+# Token permutations (process-wide tier disables) for in-process SIMD-tier
+# agreement; fuzz-only.
+[dependencies.archmage]
+version = "0.9.33"
+default-features = false
+features = ["std", "testable_dispatch"]
+
+# Same misa77 as imij, to build valid fast-LZ groups.
+[dependencies.misa77]
+version = "0.1.2"
+default-features = false
+features = ["alloc", "simd", "compress"]
+
+# XXH3-128 route digests in fast_lz_roundtrip (same crate and version as imij).
+[dependencies.xxhash-rust]
+version = "0.8.19"
+features = ["xxh3"]
+
+# Upstream MinLZ decoder: differential oracle only (contains unsafe; never an
+# imij dependency).
+[dependencies.minio-minlz]
+git = "https://github.com/minio/minlz-rs.git"
+rev = "9b77da205298da13908227deef36f4a798e0b416"
+features = ["reference"]
+
+# Same pins as the root workspace (standalone workspaces do not inherit them).
+[patch.crates-io]
+zencodec = { git = "https://github.com/imazen/zencodec", rev = "119f31336e3d9a32aa7d78290cfc17035b78f050" }
+zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "3286169c7ef5b1e66ac841c3d8204eb54e390f8c" }
+how-far = { git = "https://github.com/imazen/how-far", rev = "571bf1a2fc92e5b99c3777f8ff81bafab7666a75" }
 
 [profile.release]
 debug = 1
@@ -65,5 +97,53 @@ doc = false
 [[bin]]
 name = "differential"
 path = "fuzz_targets/differential.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "minlz_block"
+path = "fuzz_targets/minlz_block.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "minlz_differential"
+path = "fuzz_targets/minlz_differential.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "minlz_mutate"
+path = "fuzz_targets/minlz_mutate.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fast_lz_group"
+path = "fuzz_targets/fast_lz_group.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fast_lz_group_fast"
+path = "fuzz_targets/fast_lz_group_fast.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "pivco"
+path = "fuzz_targets/pivco.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fast_lz_roundtrip"
+path = "fuzz_targets/fast_lz_roundtrip.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "rans_nctx_group"
+path = "fuzz_targets/rans_nctx_group.rs"
 test = false
 doc = false

@@ -19,6 +19,9 @@ v3 = []
 default = ["encode", "std", "extended", "avx512", "rayon"]
 # Entropy-coder experiments used by imij-bench (not part of the format).
 lab = ["encode", "v3"]
+# Fuzz/corruption-test hooks (`imij::__fuzz`): raw MinLZ block and fast-LZ
+# group entry points. Doc-hidden, unstable, never in default features.
+__fuzz = []
 # Signed integers and 32-/64-bit sample coding. Baseline decodes U8, U16 and F16.
 extended = []
 # Bounded numeric residuals. Exact-only readers can omit the reconstruction kernels.
@@ -394,6 +397,14 @@ required-features = ["encode"]
 [[test]]
 name = "large_payloads"
 required-features = ["encode", "v3"]
+
+[[test]]
+name = "lz_corruption"
+required-features = ["encode"]
+
+[[test]]
+name = "lz_corruption_hooks"
+required-features = ["encode", "__fuzz"]
 
 [[test]]
 name = "lossy_presence"
