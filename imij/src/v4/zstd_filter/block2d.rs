@@ -51,27 +51,20 @@ fn validate_ops_tail(ops: &[u8], nblocks: usize) -> Result<(), Error> {
 // =============================================================================
 
 #[cfg(feature = "encode")]
-#[inline]
-fn hash_row8(pixels: &[u32]) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for &p in &pixels[..8] {
-        h ^= u64::from(p);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    h
-}
+const FIXED_NEAR_VECS: [(i32, i32); 5] = [(8, 0), (0, 8), (16, 0), (0, 16), (8, 8)];
 
 #[cfg(feature = "encode")]
 #[inline]
-fn row8_is_solid(pixels: &[u32]) -> bool {
-    let p0 = pixels[0];
-    pixels[1] == p0
-        && pixels[2] == p0
-        && pixels[3] == p0
-        && pixels[4] == p0
-        && pixels[5] == p0
-        && pixels[6] == p0
-        && pixels[7] == p0
+fn hash_block8(pixels: &[u32], width: usize, bx: usize, by: usize) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for r in 0..BH {
+        let row = &pixels[(by + r) * width + bx..][..BW];
+        for &p in row {
+            h ^= u64::from(p);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    h
 }
 
 #[cfg(feature = "encode")]
@@ -92,32 +85,6 @@ fn block8_exact_eq(
         }
     }
     true
-}
-
-#[cfg(feature = "encode")]
-#[inline]
-fn block8_silhouette(pixels: &[u32], width: usize, x0: usize, y0: usize) -> u64 {
-    let mut min_g = 255u8;
-    let mut max_g = 0u8;
-    for dy in 0..8 {
-        let row = &pixels[(y0 + dy) * width + x0..][..8];
-        for &p in row {
-            let g = (p >> 8) as u8;
-            min_g = min_g.min(g);
-            max_g = max_g.max(g);
-        }
-    }
-    let mid = ((u16::from(min_g) + u16::from(max_g)) >> 1) as u8;
-    let mut mask = 0u64;
-    for dy in 0..8 {
-        let row = &pixels[(y0 + dy) * width + x0..][..8];
-        for (dx, &p) in row.iter().enumerate() {
-            if ((p >> 8) as u8) <= mid {
-                mask |= 1u64 << (dy * 8 + dx);
-            }
-        }
-    }
-    mask
 }
 
 #[cfg(feature = "encode")]
@@ -173,6 +140,23 @@ fn block8_lit_sad(pixels: &[u32], width: usize, x0: usize, y0: usize) -> u32 {
 }
 
 #[cfg(feature = "encode")]
+#[inline]
+fn push_recent_vec(recent: &mut [(i32, i32); 4], len: &mut usize, v: (i32, i32)) {
+    if let Some(pos) = recent[..*len].iter().position(|&x| x == v) {
+        recent[..=pos].rotate_right(1);
+        return;
+    }
+    if *len < 4 {
+        recent[..=*len].rotate_right(1);
+        recent[0] = v;
+        *len += 1;
+    } else {
+        recent.rotate_right(1);
+        recent[0] = v;
+    }
+}
+
+#[cfg(feature = "encode")]
 fn try_vec_filled<T: Copy>(len: usize, value: T) -> Result<Vec<T>, Error> {
     let mut v = Vec::new();
     v.try_reserve_exact(len).map_err(|_| Error::TooLarge)?;
@@ -182,8 +166,11 @@ fn try_vec_filled<T: Copy>(len: usize, value: T) -> Result<Vec<T>, Error> {
 
 /// Build the uncompressed body for `KIND_BLOCK2D` (RGB8 group).
 ///
-/// Returns `Ok(None)` if dimensions are smaller than `8×8` or if the group has
-/// too few solid/copied blocks for 2D block copy to beat scanline filters.
+/// Indexes only grid-aligned `8×8` blocks by a direct 64-pixel hash for exact
+/// matches, and scores a short fixed + recent-4 vector list by SAD for
+/// residual copies. Returns `Ok(None)` if dimensions are smaller than `8×8` or
+/// if the group has too few solid/copied blocks for 2D block copy to beat
+/// scanline filters.
 #[cfg(feature = "encode")]
 pub(crate) fn try_build_block2d_body(
     pixels: &[u32],
@@ -198,31 +185,11 @@ pub(crate) fn try_build_block2d_body(
     let by_cnt = height.div_ceil(BH);
     let nblocks = bx_cnt.checked_mul(by_cnt).ok_or(Error::TooLarge)?;
 
-    // Precompute 8-pixel horizontal row hashes and solidity flags in O(W*H).
-    let w_lim = width - BW + 1;
-    let rlen = height.checked_mul(w_lim).ok_or(Error::TooLarge)?;
-    let mut rhash = try_vec_filled(rlen, 0u64)?;
-    let mut rsolid = try_vec_filled(rlen, false)?;
-    for y in 0..height {
-        let row = &pixels[y * width..(y + 1) * width];
-        let base = y * w_lim;
-        for x in 0..w_lim {
-            let s = &row[x..x + 8];
-            let solid = row8_is_solid(s);
-            rsolid[base + x] = solid;
-            rhash[base + x] = if solid { 0 } else { hash_row8(s) };
-        }
-    }
-
-    // 16K-bucket 4-way exact hash table + 8K-bucket 2-way silhouette table.
-    const EXACT_BITS: usize = 14;
+    // 8K-bucket 4-way exact hash table for grid-aligned 8x8 blocks (<= 8192 blocks/group).
+    const EXACT_BITS: usize = 13;
     const EXACT_MASK: usize = (1 << EXACT_BITS) - 1;
-    const NEAR_BITS: usize = 13;
-    const NEAR_MASK: usize = (1 << NEAR_BITS) - 1;
     let mut exact_ht = try_vec_filled(1 << EXACT_BITS, [(u16::MAX, u16::MAX); 4])?;
     let mut exact_pos = try_vec_filled(1 << EXACT_BITS, 0u8)?;
-    let mut near_ht = try_vec_filled(1 << NEAR_BITS, [(u16::MAX, u16::MAX); 2])?;
-    let mut near_pos = try_vec_filled(1 << NEAR_BITS, 0u8)?;
 
     let mut ops = try_vec_filled(nblocks.div_ceil(4), 0u8)?;
     let mut solid_g = Vec::new();
@@ -236,7 +203,8 @@ pub(crate) fn try_build_block2d_body(
     let mut lit_dr = Vec::new();
     let mut lit_db = Vec::new();
 
-    let mut indexed_row_limit = 0usize;
+    let mut recent_vecs = [(0i32, 0i32); 4];
+    let mut recent_len = 0usize;
     let mut hits = 0usize;
 
     let mut bidx = 0usize;
@@ -244,72 +212,12 @@ pub(crate) fn try_build_block2d_body(
         let by = by_i * BH;
         let bh = BH.min(height - by);
 
-        // Index all non-solid 8x8 windows strictly above `by` (so `src_y + 8 <= by`)
-        // that haven't been indexed yet.
-        while indexed_row_limit + BH <= by {
-            let sy = indexed_row_limit;
-            for sx in 0..w_lim {
-                // Skip completely solid 8x8 windows (handled by OP_SOLID).
-                let mut all_solid = true;
-                let mut h = 0x517c_c1b7_2722_0a95u64;
-                for r in 0..8 {
-                    let idx = (sy + r) * w_lim + sx;
-                    if !rsolid[idx] {
-                        all_solid = false;
-                    }
-                    h = h.rotate_left(7) ^ rhash[idx];
-                }
-                if all_solid && pixels[sy * width + sx] == pixels[(sy + 7) * width + sx] {
-                    continue;
-                }
-                let bucket = ((h ^ (h >> 23)) as usize) & EXACT_MASK;
-                let slot = (exact_pos[bucket] as usize) & 3;
-                exact_ht[bucket][slot] = (sx as u16, sy as u16);
-                exact_pos[bucket] = exact_pos[bucket].wrapping_add(1);
-                // Insert silhouette at 2px vertical / 2px horizontal cadence for fast near-match.
-                if (sy & 1) == 0 && (sx & 1) == 0 {
-                    let sil = block8_silhouette(pixels, width, sx, sy);
-                    let nb = (((sil ^ (sil >> 29)).wrapping_mul(0x9e37_79b9_7f4a_7c15)) >> 51)
-                        as usize
-                        & NEAR_MASK;
-                    let ns = (near_pos[nb] as usize) & 1;
-                    near_ht[nb][ns] = (sx as u16, sy as u16);
-                    near_pos[nb] = near_pos[nb].wrapping_add(1);
-                }
-            }
-            indexed_row_limit += 1;
-        }
-
-        // Track same-row causal index for `src_y == by && src_x + 8 <= bx`.
-        let mut same_row_x = 0usize;
-
         for bx_i in 0..bx_cnt {
             let bx = bx_i * BW;
             let bw = BW.min(width - bx);
+            let full_grid = bw == BW && bh == BH;
 
-            if bh == BH {
-                while same_row_x + BW <= bx {
-                    let sx = same_row_x;
-                    let mut all_solid = true;
-                    let mut h = 0x517c_c1b7_2722_0a95u64;
-                    for r in 0..8 {
-                        let idx = (by + r) * w_lim + sx;
-                        if !rsolid[idx] {
-                            all_solid = false;
-                        }
-                        h = h.rotate_left(7) ^ rhash[idx];
-                    }
-                    if !(all_solid && pixels[by * width + sx] == pixels[(by + 7) * width + sx]) {
-                        let bucket = ((h ^ (h >> 23)) as usize) & EXACT_MASK;
-                        let slot = (exact_pos[bucket] as usize) & 3;
-                        exact_ht[bucket][slot] = (sx as u16, by as u16);
-                        exact_pos[bucket] = exact_pos[bucket].wrapping_add(1);
-                    }
-                    same_row_x += 1;
-                }
-            }
-
-            // 1. Check solid block.
+            // 1. Emit solid blocks before any lookup; still index full grid blocks.
             let first = pixels[by * width + bx];
             let mut is_solid = true;
             'sol: for r in 0..bh {
@@ -330,19 +238,24 @@ pub(crate) fn try_build_block2d_body(
                 solid_g.push(g);
                 solid_dr.push(r.wrapping_sub(g));
                 solid_db.push(b.wrapping_sub(g));
+                if full_grid {
+                    let h = hash_block8(pixels, width, bx, by);
+                    let bucket = ((h ^ (h >> 23)) as usize) & EXACT_MASK;
+                    let slot = (exact_pos[bucket] as usize) & 3;
+                    exact_ht[bucket][slot] = (bx as u16, by as u16);
+                    exact_pos[bucket] = exact_pos[bucket].wrapping_add(1);
+                }
                 hits += 1;
                 bidx += 1;
                 continue;
             }
 
-            // 2. For full 8x8 blocks, try exact 2D match then near-match.
+            // 2. For full grid-aligned 8x8 blocks, try exact hash lookup then
+            //    fixed + recent-4 vector SAD scoring for residual copy.
             let mut found_exact: Option<(usize, usize)> = None;
             let mut found_near: Option<(usize, usize)> = None;
-            if bw == BW && bh == BH {
-                let mut h = 0x517c_c1b7_2722_0a95u64;
-                for r in 0..8 {
-                    h = h.rotate_left(7) ^ rhash[(by + r) * w_lim + bx];
-                }
+            if full_grid {
+                let h = hash_block8(pixels, width, bx, by);
                 let bucket = ((h ^ (h >> 23)) as usize) & EXACT_MASK;
                 for &(sx, sy) in &exact_ht[bucket] {
                     if sx == u16::MAX {
@@ -357,17 +270,25 @@ pub(crate) fn try_build_block2d_body(
                     }
                 }
                 if found_exact.is_none() {
-                    let sil = block8_silhouette(pixels, width, bx, by);
-                    let nb = (((sil ^ (sil >> 29)).wrapping_mul(0x9e37_79b9_7f4a_7c15)) >> 51)
-                        as usize
-                        & NEAR_MASK;
                     let lit_cost = block8_lit_sad(pixels, width, bx, by);
                     let mut best_sad = (lit_cost * 7) / 10;
-                    for &(sx, sy) in &near_ht[nb] {
-                        if sx == u16::MAX {
-                            continue;
+                    let mut score_vec = |vx: i32, vy: i32| {
+                        if vy < 0 {
+                            return;
                         }
-                        let (sx, sy) = (sx as usize, sy as usize);
+                        let dy = vy as usize;
+                        if dy > by {
+                            return;
+                        }
+                        let sx_i = bx as i32 - vx;
+                        if sx_i < 0 {
+                            return;
+                        }
+                        let sx = sx_i as usize;
+                        let sy = by - dy;
+                        if sx + BW > width || sy + BH > height {
+                            return;
+                        }
                         if sy + BH <= by || (sy == by && sx + BW <= bx) {
                             let sad = block8_residual_sad(pixels, width, sx, sy, bx, by);
                             if sad < best_sad {
@@ -375,14 +296,29 @@ pub(crate) fn try_build_block2d_body(
                                 found_near = Some((sx, sy));
                             }
                         }
+                    };
+                    for &(vx, vy) in &recent_vecs[..recent_len] {
+                        score_vec(vx, vy);
+                    }
+                    for &(vx, vy) in &FIXED_NEAR_VECS {
+                        if !recent_vecs[..recent_len].contains(&(vx, vy)) {
+                            score_vec(vx, vy);
+                        }
                     }
                 }
+                // Insert every full grid block after lookup so all lookups remain strictly causal.
+                let slot = (exact_pos[bucket] as usize) & 3;
+                exact_ht[bucket][slot] = (bx as u16, by as u16);
+                exact_pos[bucket] = exact_pos[bucket].wrapping_add(1);
             }
 
             if let Some((sx, sy)) = found_exact {
                 set_block_op(&mut ops, bidx, OP_COPY2D);
-                let dx = (bx as i32 - sx as i32) as i16;
-                let dy = (by - sy) as u16;
+                let dx_i = bx as i32 - sx as i32;
+                let dy_u = by - sy;
+                push_recent_vec(&mut recent_vecs, &mut recent_len, (dx_i, dy_u as i32));
+                let dx = dx_i as i16;
+                let dy = dy_u as u16;
                 let [dl, dh] = dx.to_le_bytes();
                 let [yl, yh] = dy.to_le_bytes();
                 dx_lo.try_reserve(1).map_err(|_| Error::TooLarge)?;
@@ -396,8 +332,11 @@ pub(crate) fn try_build_block2d_body(
                 hits += 1;
             } else if let Some((sx, sy)) = found_near {
                 set_block_op(&mut ops, bidx, OP_COPY2D_RES);
-                let dx = (bx as i32 - sx as i32) as i16;
-                let dy = (by - sy) as u16;
+                let dx_i = bx as i32 - sx as i32;
+                let dy_u = by - sy;
+                push_recent_vec(&mut recent_vecs, &mut recent_len, (dx_i, dy_u as i32));
+                let dx = dx_i as i16;
+                let dy = dy_u as u16;
                 let [dl, dh] = dx.to_le_bytes();
                 let [yl, yh] = dy.to_le_bytes();
                 dx_lo.try_reserve(1).map_err(|_| Error::TooLarge)?;
@@ -743,4 +682,200 @@ pub(crate) fn decode_block2d_data(
         }
     }
     Ok(())
+}
+
+#[cfg(all(test, feature = "encode"))]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    fn pack_u32(rgb: &[u8]) -> Vec<u32> {
+        rgb.as_chunks::<3>()
+            .0
+            .iter()
+            .map(|&[r, g, b]| u32::from_le_bytes([r, g, b, 0]))
+            .collect()
+    }
+
+    #[test]
+    fn grid_exact_solid_and_recent_fixed_near_copies_roundtrip() {
+        // 32x24 RGB8 = 4x3 grid of 8x8 blocks:
+        // Row 0: [solid, textured A, solid, textured A (exact grid copy dx=16,dy=0)]
+        // Row 1: [textured B, textured A + tiny delta (near copy via fixed (0,8)),
+        //         textured B + tiny delta (near copy via recent (16,0)), textured A (exact)]
+        // Row 2: [textured A (exact), textured B (exact), textured A + tiny delta (fixed (8,8)), solid]
+        let (w, h) = (32usize, 24usize);
+        let mut rgb = vec![0u8; w * h * 3];
+        let mut fill_block = |bx: usize, by: usize, f: &dyn Fn(usize, usize) -> [u8; 3]| {
+            for r in 0..8 {
+                for c in 0..8 {
+                    let off = ((by + r) * w + (bx + c)) * 3;
+                    rgb[off..off + 3].copy_from_slice(&f(c, r));
+                }
+            }
+        };
+        let tex_a = |c: usize, r: usize| {
+            [
+                ((c * 29 + r * 43 + 17) & 0xff) as u8,
+                ((c * 53 + r * 19 + 71) & 0xff) as u8,
+                ((c * 13 + r * 61 + 123) & 0xff) as u8,
+            ]
+        };
+        let tex_b = |c: usize, r: usize| {
+            [
+                ((c * 71 + r * 11 + 5) & 0xff) as u8,
+                ((c * 17 + r * 83 + 29) & 0xff) as u8,
+                ((c * 41 + r * 37 + 97) & 0xff) as u8,
+            ]
+        };
+        let tex_a_near = |c: usize, r: usize| {
+            let mut p = tex_a(c, r);
+            if c == 3 && r == 4 {
+                p[1] = p[1].wrapping_add(1);
+            }
+            p
+        };
+        let tex_b_near = |c: usize, r: usize| {
+            let mut p = tex_b(c, r);
+            if c == 5 && r == 2 {
+                p[0] = p[0].wrapping_add(1);
+            }
+            p
+        };
+        fill_block(0, 0, &|_, _| [10, 20, 30]);
+        fill_block(8, 0, &tex_a);
+        fill_block(16, 0, &|_, _| [10, 20, 30]);
+        fill_block(24, 0, &tex_a);
+
+        fill_block(0, 8, &tex_b);
+        fill_block(8, 8, &tex_a_near);
+        fill_block(16, 8, &tex_b_near);
+        fill_block(24, 8, &tex_a);
+
+        fill_block(0, 16, &tex_a);
+        fill_block(8, 16, &tex_b);
+        fill_block(16, 16, &tex_a_near);
+        fill_block(24, 16, &|_, _| [90, 80, 70]);
+
+        let px = pack_u32(&rgb);
+        let body = try_build_block2d_body(&px, w, h, true).unwrap().unwrap();
+        let ops_len = (4 * 3usize).div_ceil(4);
+        let ops = &body[..ops_len];
+        // Block 0 & 2: solid; block 3: exact copy (dx=16, dy=0); block 5: near copy (fixed (0,8));
+        // block 6: near copy via recent accepted vector (16, 0).
+        assert_eq!(block_op(ops, 0), OP_SOLID);
+        assert_eq!(block_op(ops, 2), OP_SOLID);
+        assert_eq!(block_op(ops, 3), OP_COPY2D);
+        assert_eq!(block_op(ops, 5), OP_COPY2D_RES);
+        assert_eq!(block_op(ops, 6), OP_COPY2D_RES);
+
+        let mut out = vec![0u8; rgb.len()];
+        decode_block2d_data(&body, w, h, &mut out, w * 3, &mut || Ok(())).unwrap();
+        assert_eq!(out, rgb);
+    }
+
+    #[test]
+    fn decoder_still_accepts_non_grid_aligned_old_encoder_vectors() {
+        // 16x16 (2x2 blocks): blocks 0 and 1 are literals, block 2 copies from
+        // non-grid offset (sx=3, sy=1 => dx=-3, dy=7? Wait: sy+8<=by requires sy=0,
+        // so use 24x24 where block (8,16) copies from (sx=3, sy=5) => dx=5, dy=11,
+        // and block (16,16) does OP_COPY2D_RES from (sx=19-?, say sx=11, sy=3) => dx=5, dy=13).
+        let (w, h) = (24usize, 24usize);
+        let mut expected = vec![0u8; w * h * 3];
+        // Fill first 2 block-rows (y=0..16) with arbitrary distinct pixels.
+        for y in 0..16 {
+            for x in 0..w {
+                let off = (y * w + x) * 3;
+                expected[off] = (x * 11 + y * 7 + 3) as u8;
+                expected[off + 1] = (x * 5 + y * 13 + 19) as u8;
+                expected[off + 2] = (x * 17 + y * 3 + 41) as u8;
+            }
+        }
+        // Block (0,16): solid [7, 11, 13]
+        for r in 0..8 {
+            for c in 0..8 {
+                let off = ((16 + r) * w + c) * 3;
+                expected[off..off + 3].copy_from_slice(&[7, 11, 13]);
+            }
+        }
+        // Block (8,16): exact copy from non-grid (sx=3, sy=5) => dx = 8 - 3 = 5, dy = 16 - 5 = 11
+        for r in 0..8 {
+            for c in 0..8 {
+                let s = ((5 + r) * w + (3 + c)) * 3;
+                let d = ((16 + r) * w + (8 + c)) * 3;
+                let px = [expected[s], expected[s + 1], expected[s + 2]];
+                expected[d..d + 3].copy_from_slice(&px);
+            }
+        }
+        // Block (16,16): residual copy from non-grid (sx=13, sy=3) => dx = 16 - 13 = 3, dy = 16 - 3 = 13,
+        // with residual +1 on green everywhere.
+        for r in 0..8 {
+            for c in 0..8 {
+                let s = ((3 + r) * w + (13 + c)) * 3;
+                let d = ((16 + r) * w + (16 + c)) * 3;
+                let px = [
+                    expected[s].wrapping_add(1),
+                    expected[s + 1].wrapping_add(1),
+                    expected[s + 2].wrapping_add(1),
+                ];
+                expected[d..d + 3].copy_from_slice(&px);
+            }
+        }
+
+        // Hand-assemble the kind-8 body (9 blocks => 3 ops bytes).
+        let mut ops = [0u8; 3];
+        for i in 0..6 {
+            set_block_op(&mut ops, i, OP_LITERAL);
+        }
+        set_block_op(&mut ops, 6, OP_SOLID);
+        set_block_op(&mut ops, 7, OP_COPY2D);
+        set_block_op(&mut ops, 8, OP_COPY2D_RES);
+
+        let mut body = Vec::new();
+        body.extend_from_slice(&ops);
+        // 1 solid: [7, 11, 13] -> g=11, dr=7-11=252, db=13-11=2
+        body.extend_from_slice(&[11u8, 7u8.wrapping_sub(11), 13u8.wrapping_sub(11)]);
+        // 2 copies: (dx=5, dy=11) and (dx=3, dy=13)
+        let dxs = [5i16, 3i16];
+        let dys = [11u16, 13u16];
+        for d in dxs {
+            body.push(d.to_le_bytes()[0]);
+        }
+        for d in dxs {
+            body.push(d.to_le_bytes()[1]);
+        }
+        for d in dys {
+            body.push(d.to_le_bytes()[0]);
+        }
+        for d in dys {
+            body.push(d.to_le_bytes()[1]);
+        }
+        // Literals for blocks 0..6, then residuals for block 8 (eg=1, er=0, eb=0).
+        let (mut lg, mut ldr, mut ldb) = (Vec::new(), Vec::new(), Vec::new());
+        for by_i in 0..2 {
+            for bx_i in 0..3 {
+                for r in 0..8 {
+                    for c in 0..8 {
+                        let off = ((by_i * 8 + r) * w + (bx_i * 8 + c)) * 3;
+                        let (rv, gv, bv) = (expected[off], expected[off + 1], expected[off + 2]);
+                        lg.push(gv);
+                        ldr.push(rv.wrapping_sub(gv));
+                        ldb.push(bv.wrapping_sub(gv));
+                    }
+                }
+            }
+        }
+        for _ in 0..64 {
+            lg.push(1);
+            ldr.push(0);
+            ldb.push(0);
+        }
+        body.extend_from_slice(&lg);
+        body.extend_from_slice(&ldr);
+        body.extend_from_slice(&ldb);
+
+        let mut out = vec![0u8; expected.len()];
+        decode_block2d_data(&body, w, h, &mut out, w * 3, &mut || Ok(())).unwrap();
+        assert_eq!(out, expected);
+    }
 }
