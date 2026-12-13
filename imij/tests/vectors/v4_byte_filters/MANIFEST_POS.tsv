@@ -1,0 +1,93 @@
+name	tag	filter	channels	sample	width	height	extended	multi_group	bytes	xxh3_128
+t1_k0_rgb8_raw_planes	T1	kind 0 RawPlanes	Rgb	U8	35	11	false	false	1213	f6f0802e16f728b635f6305969a733e0
+t1_k1_rgb8_pal_c1	T1	kind 1 PalettePacked C=1	Rgb	U8	19	7	false	false	49	9fa5f846fe243f81b0a421d7c977ced3
+t1_k1_rgb8_pal_c2	T1	kind 1 PalettePacked C=2	Rgb	U8	35	9	false	false	106	f517ce0f31ac5f1af00b0ca6bac0e2ac
+t1_k1_rgb8_pal_c3	T1	kind 1 PalettePacked C=3	Rgb	U8	35	9	false	false	145	b4863be2a63609817f813f1928e1d33f
+t1_k1_rgb8_pal_c5	T1	kind 1 PalettePacked C=5	Rgb	U8	35	9	false	false	235	39e01aee4619dfe682c86c83065ac55b
+t1_k1_rgb8_pal_c256	T1	kind 1 PalettePacked C=256	Rgb	U8	19	15	false	false	1112	66dce43d292991dd8083b50e63aaa52c
+t1_k2_rgb8_pal_rowmix_c1	T1	kind 2 PaletteRowMix C=1	Rgb	U8	17	7	false	false	49	29d17f3abc91da8191ef2e04579befa3
+t1_k2_rgb8_pal_rowmix	T1	kind 2 PaletteRowMix C=11 all M2 pal ops	Rgb	U8	35	11	false	false	365	17d00583326cf469598f5fb7c96fb0eb
+t1_k3_rgb8_sg_sub_planes	T1	kind 3 SgSubPlanes	Rgb	U8	35	11	false	false	1213	f6f0802e16f728b635f6305969a733e0
+t1_k4_rgb8_sg_rowmix_planes	T1	kind 4 SgRowMixPlanes M2	Rgb	U8	35	11	false	false	1216	f6f0802e16f728b635f6305969a733e0
+t1_k5_rgb8_packed_rowmix_nosg	T1	kind 5 PackedRowMix sg=0	Rgb	U8	35	11	false	false	1217	f6f0802e16f728b635f6305969a733e0
+t1_k5_rgb8_packed_rowmix_sg	T1	kind 5 PackedRowMix sg=1	Rgb	U8	35	11	false	false	1217	f6f0802e16f728b635f6305969a733e0
+t1_k6_rgb8_sg_rowmix6_planes	T1	kind 6 SgRowMix6Planes M4 0..=6	Rgb	U8	35	11	false	false	1219	f6f0802e16f728b635f6305969a733e0
+t1_k7_rgb8_packed_rowmix6_nosg	T1	kind 7 PackedRowMix6 sg=0 M4 0..=6	Rgb	U8	35	11	false	false	1189	f6f0802e16f728b635f6305969a733e0
+t1_k7_rgb8_packed_rowmix6_sg	T1	kind 7 PackedRowMix6 sg=1 M4 0..=6	Rgb	U8	35	11	false	false	1189	f6f0802e16f728b635f6305969a733e0
+t1_k8_s0_gray8_raw	T1	kind 8/0 Gray8 Raw	Gray	U8	35	11	false	false	445	2fcf6b803fba5d043e01ddb42f62f1ce
+t1_k8_s1_gray8_rowmix	T1	kind 8/1 Gray8 RowMix M2	Gray	U8	35	11	false	false	448	2fcf6b803fba5d043e01ddb42f62f1ce
+t1_k9_s0_rgba8_opaque_rgb	T1	kind 9/0 RGBA8 OpaqueRgb(kind 4)	Rgba	U8	35	11	false	false	1219	54400765b9a3609f52fb6d8a2d85fe3d
+t1_k9_s0_rgba8_opaque_c1	T1	kind 9/0 RGBA8 OpaqueRgb(kind 1 C=1)	Rgba	U8	17	7	false	false	52	f7a895fb335646744926fb726534bce5
+t1_k9_s1_rgba8_pal_c1	T1	kind 9/1 RGBA8 Palette C=1	Rgba	U8	17	7	false	false	52	3b4b8cee9b9b4d19374ebced9a7b4d16
+t1_k9_s1_rgba8_pal_rowmix	T1	kind 9/1 RGBA8 Palette C=9 rowmix	Rgba	U8	35	11	false	false	361	2e6bf0f9f15f5f6ef05671161b644e9f
+t1_k9_s2_rgba8_4plane_nosg	T1	kind 9/2 RGBA8 4PlaneRowMix sg=0	Rgba	U8	35	11	false	false	1604	2e7136ddd1f5c664e6b09f05726588aa
+t1_k9_s2_rgba8_4plane_sg	T1	kind 9/2 RGBA8 4PlaneRowMix sg=1	Rgba	U8	35	11	false	false	1604	2e7136ddd1f5c664e6b09f05726588aa
+t1_k9_s3_rgba8_packed_nosg	T1	kind 9/3 RGBA8 PackedRowMix sg=0	Rgba	U8	35	11	false	false	1604	2e7136ddd1f5c664e6b09f05726588aa
+t1_k9_s3_rgba8_packed_sg	T1	kind 9/3 RGBA8 PackedRowMix sg=1	Rgba	U8	35	11	false	false	1604	2e7136ddd1f5c664e6b09f05726588aa
+t1_k10_gray16	T1	kind 10 Wide16Split sg=0	Gray	U16	35	11	false	false	834	f3d3e5ab689a8653295466fa51a6dc84
+t1_k10_rgb16_nosg	T1	kind 10 Wide16Split sg=0	Rgb	U16	35	11	false	false	2373	2a0cf45e32b3bead109f6e8691a89a26
+t1_k10_rgb16_sg	T1	kind 10 Wide16Split sg=1	Rgb	U16	35	11	false	false	2373	2a0cf45e32b3bead109f6e8691a89a26
+t1_k10_rgba16_sg	T1	kind 10 Wide16Split sg=1	Rgba	U16	35	11	false	false	3144	c34b858b7e8a7572f7c064f8ed668c99
+t1_k10_rgba_f16_specials	T1	kind 10 Wide16Split sg=1	Rgba	F16	35	11	false	false	2116	2b5a5d0fc30d21c16acaa2daf7c13f8a
+t1_dict_mixed_frames	T1	H_ZSTD_DICT mixed (dict-ID + no-dict + explicit-0 ID)	Rgb	U8	35	24	false	true	4668	f8c5319ce9776aaee6ce948676b986be
+t1_zstd_blocks_raw_rle_two	T1	Zstd raw + RLE + 2-block FCS8 frames	Rgb	U8	35	24	false	true	1777	80cce043bf13efb588895cd2581c6b00
+t2_f0_raw_rgb8_misa_light	T2	filter 0 RAW (misa77 Light)	Rgb	U8	35	11	false	false	1211	f6f0802e16f728b635f6305969a733e0
+t2_f0_raw_gray16_minlz_lit	T2	filter 0 RAW (MinLZ Literal block)	Gray	U16	19	9	false	false	397	c069ff65e8017c92c3f6871413e9e05a
+t2_f0_raw_rgba_f32_misa	T2	filter 0 RAW (extended RGBA F32)	Rgba	F32	19	7	true	false	1448	785dce8116a11010ae090bc94d5e0b1a
+t2_f1_pgd_rgb8_misa_heavy	T2	filter 1 PGD_RGB8 (misa77 Heavy)	Rgb	U8	35	11	false	false	1223	f6f0802e16f728b635f6305969a733e0
+t2_f1_pgd_rgb8_minlz_classic	T2	filter 1 PGD_RGB8 (MinLZ Classic)	Rgb	U8	35	11	false	false	1208	f6f0802e16f728b635f6305969a733e0
+t2_f2_pgd_rgba8_misa	T2	filter 2 PGD_RGBA8	Rgba	U8	35	11	false	false	1608	2e7136ddd1f5c664e6b09f05726588aa
+t2_f3_vdelta_gray8_misa	T2	filter 3 VDELTA_GRAY8	Gray	U8	35	11	false	false	453	2fcf6b803fba5d043e01ddb42f62f1ce
+t2_f4_pgd_rgb16_u16	T2	filter 4 PGD_RGB16 U16	Rgb	U16	35	11	false	false	2378	b985a462c74afbb1518a2a92175319c5
+t2_f4_pgd_rgb16_f16	T2	filter 4 PGD_RGB16 F16 (MinLZ Classic)	Rgb	F16	35	11	false	false	1975	4f823d2e9f1c7b3a51ec2251195fc09a
+t2_f5_pgd_rgba16_u16	T2	filter 5 PGD_RGBA16 U16	Rgba	U16	35	11	false	false	3149	a2246b4cb87e8cde17d336a1b2beb7a7
+t2_f6_split16_gray_f16	T2	filter 6 SPLIT16_GRAY F16	Gray	F16	35	11	false	false	696	bc668c31a8a881b14d6b00d6a176eeb1
+t2_f7_planar_rgb8_misa_entropy	T2	filter 7 PLANAR_RGB8 (misa77 Entropy)	Rgb	U8	35	11	false	false	1224	f6f0802e16f728b635f6305969a733e0
+t2_f7_planar_rgb8_minlz_simd	T2	filter 7 PLANAR_RGB8 (MinLZ SIMD block)	Rgb	U8	128	96	false	false	8507	096bc64206b16b977214e4c27af30322
+t2_f8_planar_rgba8	T2	filter 8 PLANAR_RGBA8	Rgba	U8	35	11	false	false	1612	2e7136ddd1f5c664e6b09f05726588aa
+t2_f9_planar_gray8	T2	filter 9 PLANAR_GRAY8	Gray	U8	35	11	false	false	449	2fcf6b803fba5d043e01ddb42f62f1ce
+t2_f10_planar_rgb16_u16	T2	filter 10 PLANAR_RGB16 U16	Rgb	U16	35	11	false	false	2380	c9e57aa35382f77a5ea7b3cfb64ab265
+t2_f11_planar_rgba16_f16	T2	filter 11 PLANAR_RGBA16 F16 specials	Rgba	F16	35	11	false	false	2345	da9e8fbe06d4d22915c1ea8b2b46c03f
+t2_f12_planar_gray16_u16	T2	filter 12 PLANAR_GRAY16 U16	Gray	U16	35	11	false	false	835	27638cd72c170bdf3b36db2998d35211
+t2_f13_ordered_u32_gray	T2	filter 13 ORDERED_WIDE	Gray	U32	35	9	true	false	1130	5e838409dfee09f9599474af07a405be
+t2_f13_ordered_i32_grayalpha	T2	filter 13 ORDERED_WIDE	GrayAlpha	I32	19	9	true	false	1211	aa01a0a0b45acb892df7de0f91c6b8f3
+t2_f13_ordered_f32_rgb	T2	filter 13 ORDERED_WIDE	Rgb	F32	19	9	true	false	1642	b1dfab618cc8b5ae044a03622b4fdd1d
+t2_f13_ordered_u64_rgba	T2	filter 13 ORDERED_WIDE	Rgba	U64	11	7	true	false	1890	0e88cb91d92153ad876e07b1d508d22c
+t2_f13_ordered_i64_scalar	T2	filter 13 ORDERED_WIDE	Scalar	I64	19	7	true	false	915	f127bb40b2b72733c63eb23c210bcbc2
+t2_f13_ordered_f64_gray	T2	filter 13 ORDERED_WIDE	Gray	F64	19	7	true	false	705	7f37387f820a30abfdbb43d47845e1e4
+t2_f14_planar_u32_rgba	T2	filter 14 PLANAR_WIDE	Rgba	U32	19	9	true	false	2402	6e781d617365907746df6e1ea25cd1fb
+t2_f14_planar_i32_rgb	T2	filter 14 PLANAR_WIDE	Rgb	I32	19	9	true	false	1882	ac4223c171374341d732a0d4b964ca0d
+t2_f14_planar_f32_grayalpha	T2	filter 14 PLANAR_WIDE	GrayAlpha	F32	19	9	true	false	1046	d506f899eed806c5a326ab1550347fd5
+t2_f14_planar_u64_gray	T2	filter 14 PLANAR_WIDE	Gray	U64	19	9	true	false	1270	d09fd18ea42dbd112a4d8dd222a3e77c
+t2_f14_planar_i64_rgb	T2	filter 14 PLANAR_WIDE	Rgb	I64	11	9	true	false	2106	c86b6de9054eefdf98580f8fd68c7914
+t2_f14_planar_f64_rgba	T2	filter 14 PLANAR_WIDE	Rgba	F64	11	9	true	false	1373	85b21f0456de074bbcb7e5a7d0cc515e
+t2_f15_rowmix_rgb8	T2	filter 15 rowmix	Rgb	U8	35	11	false	false	1225	f6f0802e16f728b635f6305969a733e0
+t2_f15_rowmix_rgba8	T2	filter 15 rowmix	Rgba	U8	35	11	false	false	1611	2e7136ddd1f5c664e6b09f05726588aa
+t2_f16_rowmix_sg_rgb8	T2	filter 16 rowmix_sg	Rgb	U8	35	11	false	false	1225	f6f0802e16f728b635f6305969a733e0
+t2_f16_rowmix_sg_rgba8	T2	filter 16 rowmix_sg	Rgba	U8	35	11	false	false	1611	2e7136ddd1f5c664e6b09f05726588aa
+t2_f17_pal_rgb8_c1	T2	filter 17 ZSTD_PALETTE C=1	Rgb	U8	19	7	false	false	60	9fa5f846fe243f81b0a421d7c977ced3
+t2_f17_pal_rgb8_c2	T2	filter 17 ZSTD_PALETTE C=2	Rgb	U8	35	9	false	false	116	be40057f9c13e75b2f12964a09da8929
+t2_f17_pal_rgb8_c4	T2	filter 17 ZSTD_PALETTE C=4	Rgb	U8	35	9	false	false	159	a5ca332e8a0f9c7b983152b62edc6b36
+t2_f17_pal_rgb8_c16	T2	filter 17 ZSTD_PALETTE C=16	Rgb	U8	35	9	false	false	278	866e4700714e67cf5632aafdfa2016dd
+t2_f17_pal_rgb8_c20	T2	filter 17 ZSTD_PALETTE C=20	Rgb	U8	35	9	false	false	443	ecf22f0e46e5b64854dd9936043642f1
+t2_f18_planar_plain_ga_u8	T2	filter 18 PLANAR_PLAIN	GrayAlpha	U8	35	11	false	false	837	1ba6b657ad8cc389f9b416bbd2141fcc
+t2_f18_planar_plain_cmyk_u8	T2	filter 18 PLANAR_PLAIN	Cmyk	U8	35	11	false	false	1612	4f667f1bb136421f7bec22d8614d465c
+t2_f18_planar_plain_oklab_u16	T2	filter 18 PLANAR_PLAIN	Oklab	U16	35	11	false	false	2381	7ffe5f73b1793998cceebc64a72d14c6
+t2_f18_planar_plain_oklaba_f16	T2	filter 18 PLANAR_PLAIN	OklabAlpha	F16	35	11	false	false	2443	3743809d5273a7468d0732927f0517f3
+t2_f18_planar_plain_scalar_u16	T2	filter 18 PLANAR_PLAIN	Scalar	U16	35	11	false	false	835	1742c9570bdd6cad92cd46d5070c8024
+t2_f18_planar_plain_rgb_i8	T2	filter 18 PLANAR_PLAIN	Rgb	I8	35	11	true	false	1225	3403cda4fe033c76917a7782bffe218c
+t2_f18_planar_plain_rgba_i16	T2	filter 18 PLANAR_PLAIN	Rgba	I16	35	11	true	false	3153	5772031f1946b2a9d0c7e8dbcf305992
+t2_f19_raw_planes_ga_u8	T2	filter 19 ZSTD_RAW_PLANES (study-only)	GrayAlpha	U8	35	11	false	false	838	83260d703abb4380e7f18347cb035de0
+t2_f19_raw_planes_rgb_u8	T2	filter 19 ZSTD_RAW_PLANES (study-only)	Rgb	U8	35	11	false	false	1222	1e259f796319d4ff31ca1e4a49b38924
+t2_f19_raw_planes_cmyk_u8	T2	filter 19 ZSTD_RAW_PLANES (study-only)	Cmyk	U8	35	11	false	false	1608	4f5430fb4b71e96cd23efe2184a1fc57
+t2_f19_raw_planes_rgba_i8	T2	filter 19 ZSTD_RAW_PLANES (study-only)	Rgba	I8	35	11	true	false	1609	97a4115515c29390456a69a3974defb0
+t2_f20_opaque_rgba_wrap_planar	T2	filter 20 ZSTD_OPAQUE_RGBA_RGB(7) (study-only)	Rgba	U8	35	11	false	false	1233	54400765b9a3609f52fb6d8a2d85fe3d
+t2_f20_opaque_rgba_wrap_pal_c1	T2	filter 20 ZSTD_OPAQUE_RGBA_RGB(17 C=1) (study-only)	Rgba	U8	19	7	false	false	62	f5ad4978e681ff59efa965d0e65ea28a
+t2_f21_pal_rowmix_rgb8_c1	T2	filter 21 ZSTD_PALETTE_ROWMIX C=1	Rgb	U8	19	7	false	false	60	9fa5f846fe243f81b0a421d7c977ced3
+t2_f21_pal_rowmix_rgb8	T2	filter 21 ZSTD_PALETTE_ROWMIX C=12	Rgb	U8	35	11	false	false	492	a916acdfe7c344f66c64f3474b9415e5
+t2_f21_pal_rowmix_rgba8_c1	T2	filter 21 ZSTD_PALETTE_ROWMIX C=1	Rgba	U8	19	7	false	false	62	e459dbc21451ae673d6725cb40768e11
+t2_f21_pal_rowmix_rgba8	T2	filter 21 ZSTD_PALETTE_ROWMIX C=12	Rgba	U8	35	11	false	false	505	5103bb06cb9cd5060cf8750e8d52eaef
+t2_f22_span8_rgb8	T2	filter 22 SPAN8_SKIP RGB8 (misa77 Light)	Rgb	U8	133	13	false	false	1670	6979e0db5ba218f57f4888bfd590b70a
+t2_f22_span8_rgba8	T2	filter 22 SPAN8_SKIP RGBA8 (MinLZ Classic)	Rgba	U8	69	13	false	false	1135	fa469e31400995231b840c08da79c681
+hyb_t1_t2_multigroup	HYB	Tag 1 + Tag 2 multi-group (8 groups, 4 tiles)	Rgb	U8	70	48	false	true	10266	e3af53c4a03c9deac51e1c253611c44b
+hyb_t1_t2_single_tag_used	HYB	Tag 1 + Tag 2 setup using only tag 2 (explicit tag required)	Rgb	U8	35	16	false	true	1771	1215fe21303812d956b22d43bdb7333d
