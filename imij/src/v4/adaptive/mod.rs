@@ -14,10 +14,6 @@
 //!   `run == 0`, active and inactive `x == 65536`, no trailing bytes) on every
 //!   admitted profile.
 
-// Wired into V4 container bit 7 (`H_ADAPTIVE_MODELS`) in Step C.2 when
-// `ClusteredRes` replaces `H_RANS_V2`; remove this allow in Step C.2.
-#![allow(dead_code)]
-
 use alloc::vec::Vec;
 
 use crate::coding_layout::{Layout, MAX_SLOTS};
@@ -27,8 +23,9 @@ use crate::put_varint;
 use crate::rans::{CLASSES, NL};
 use crate::tokens::TokenCfg;
 use crate::v1::{NumericCore, OutMap};
-use crate::{ByteReader, Error, ImageInfo};
+use crate::{ByteReader, Channels, Error, ImageInfo, SampleType};
 
+pub(crate) mod cres;
 pub(crate) mod freq;
 pub(crate) mod nsum;
 
@@ -137,7 +134,9 @@ pub(crate) struct ModelHeader {
     pub(crate) rk: u8,
     pub(crate) rm: u8,
     pub(crate) ctx_shift: u8,
+    #[allow(dead_code)]
     pub(crate) thresh_mode: u8,
+    #[allow(dead_code)]
     pub(crate) thresholds: Option<[u32; 3]>,
 }
 
@@ -366,7 +365,7 @@ impl ModelHeader {
                     }
                 }
                 CtxModel::ClusteredRes => {
-                    let raw = r.bytes(32)?;
+                    let raw = r.bytes(cres::RAW_CLASSES / 2)?;
                     for &b in raw {
                         if (b & 0x0f) >= self.nctx || (b >> 4) >= self.nctx {
                             return Err(BAD_ADAPTIVE);
@@ -395,10 +394,18 @@ pub(crate) enum AdmittedProfile {
     /// `allow_runs=1`, `direct_u8=0`, `per_slot_predictors=0`, V1 token params,
     /// all coded depths `1..=32` (including split 64-bit).
     NeighbourSumStd,
+    /// `P_CRES_L8`: `ClusteredRes`, `log_m=8`, `nctx=8`, `Mod10`, `SetupImmutable`,
+    /// `allow_runs=1`, `direct_u8=0`, `per_slot_predictors=1`, exact identity U8
+    /// Gray/RGB/RGBA, `k in 3..=5, m=2, rk=k, rm=2`.
+    ClusteredResL8,
+    /// `P_CRES_L9`: `ClusteredRes`, `log_m=9`, `nctx in {8, 16}`, `Mod10`,
+    /// `SetupImmutable`, `allow_runs=1`, `direct_u8=0`, `per_slot_predictors=1`,
+    /// exact identity U8 Gray/RGB/RGBA, `k in 3..=5, m=2, rk=k, rm=2`.
+    ClusteredResL9,
 }
 
 impl AdmittedProfile {
-    fn admit(hdr: &ModelHeader, layout: &Layout) -> Option<Self> {
+    fn admit(hdr: &ModelHeader, info: &ImageInfo, layout: &Layout) -> Option<Self> {
         let max_depth = layout.slot_bits.iter().copied().max().unwrap_or(0);
         if hdr.ctx_model == CtxModel::NeighbourSum
             && hdr.log_m == 10
@@ -418,6 +425,56 @@ impl AdmittedProfile {
                 return Some(Self::NeighbourSumStd);
             }
         }
+        let cres_maps_ok = info.sample == SampleType::U8
+            && !layout.is_near()
+            && match info.channels {
+                Channels::Gray => {
+                    layout.maps.len() == 1
+                        && layout.slot_bits.len() == 1
+                        && layout.maps[0].is_identity(8)
+                        && layout.maps[0].bits == 8
+                }
+                Channels::Rgb => {
+                    layout.maps.len() == 3
+                        && layout.slot_bits.len() == 3
+                        && layout.maps.iter().all(|m| m.is_identity(8) && m.bits == 8)
+                }
+                Channels::Rgba => {
+                    layout.maps.len() == 4
+                        && layout.maps[..3]
+                            .iter()
+                            .all(|m| m.is_identity(8) && m.bits == 8)
+                        && ((layout.slot_bits.len() == 4
+                            && layout.maps[3].is_identity(8)
+                            && layout.maps[3].bits == 8)
+                            || (layout.slot_bits.len() == 3
+                                && layout.maps[3].mode == crate::mapping::MapMode::Const
+                                && layout.maps[3].bits == 0
+                                && layout.maps[3].value <= 255))
+                }
+                _ => false,
+            };
+        if hdr.ctx_model == CtxModel::ClusteredRes
+            && hdr.pred_set == PredSet::Mod10
+            && hdr.table_scope == TableScope::SetupImmutable
+            && hdr.allow_runs
+            && !hdr.direct_u8
+            && hdr.per_slot_predictors
+            && hdr.ctx_shift == 0
+            && matches!(hdr.k, 3..=5)
+            && hdr.m == 2
+            && hdr.rk == hdr.k
+            && hdr.rm == 2
+            && cres_maps_ok
+            && hdr.cross_channel == (layout.color_slots >= 3)
+        {
+            if hdr.log_m == 8 && hdr.nctx == 8 {
+                return Some(Self::ClusteredResL8);
+            }
+            if hdr.log_m == 9 && matches!(hdr.nctx, 8 | 16) {
+                return Some(Self::ClusteredResL9);
+            }
+        }
         None
     }
 }
@@ -425,6 +482,7 @@ impl AdmittedProfile {
 /// One decoded, admitted model inside [`AdaptiveModelTable`].
 pub(crate) enum AdaptiveModel {
     NeighbourSumStd(nsum::NsumModel),
+    ClusteredRes(cres::CresModel),
 }
 
 impl AdaptiveModel {
@@ -432,14 +490,22 @@ impl AdaptiveModel {
     pub(crate) fn ctx_model(&self) -> CtxModel {
         match self {
             Self::NeighbourSumStd(_) => CtxModel::NeighbourSum,
+            Self::ClusteredRes(_) => CtxModel::ClusteredRes,
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     #[inline]
     pub(crate) fn profile(&self) -> AdmittedProfile {
         match self {
             Self::NeighbourSumStd(_) => AdmittedProfile::NeighbourSumStd,
+            Self::ClusteredRes(md) => {
+                if md.slots[0].dec.is_m8() {
+                    AdmittedProfile::ClusteredResL8
+                } else {
+                    AdmittedProfile::ClusteredResL9
+                }
+            }
         }
     }
 
@@ -450,18 +516,18 @@ impl AdaptiveModel {
 }
 
 /// Immutable V4 Adaptive Model Table retained in setup (`H_ADAPTIVE_MODELS`).
-#[allow(dead_code)]
 pub(crate) struct AdaptiveModelTable {
     pub(crate) per_slot_select: bool,
+    #[allow(dead_code)]
     pub(crate) allow_const_slot: bool,
     pub(crate) models: Vec<AdaptiveModel>,
     pub(crate) wire_bytes: usize,
     pub(crate) expanded_lut_bytes: u128,
+    #[allow(dead_code)]
     pub(crate) retained_bytes: u128,
 }
 
 /// Pass-1 inspection result computed without allocating any LUTs.
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TablePlan {
     pub(crate) per_slot_select: bool,
@@ -469,6 +535,7 @@ pub(crate) struct TablePlan {
     pub(crate) model_count: usize,
     pub(crate) expanded_lut_bytes: u128,
     pub(crate) retained_bytes: u128,
+    #[allow(dead_code)]
     pub(crate) setup_work_units: u128,
 }
 
@@ -478,6 +545,7 @@ impl AdaptiveModelTable {
     /// LUT allocation.
     pub(crate) fn inspect_and_plan(
         raw: &[u8],
+        info: &ImageInfo,
         layout: &Layout,
         lanes: usize,
     ) -> Result<TablePlan, Error> {
@@ -514,11 +582,17 @@ impl AdaptiveModelTable {
             if expanded_lut_bytes > MAX_EXPANDED_LUT_BYTES {
                 return Err(Error::Corrupt("V4 adaptive setup LUT budget exceeded"));
             }
-            match AdmittedProfile::admit(&hdr, layout) {
+            match AdmittedProfile::admit(&hdr, info, layout) {
                 Some(AdmittedProfile::NeighbourSumStd) => {
                     nsum::validate_slot_tables(&mut r, layout, hdr.k, hdr.m)?;
                     retained_bytes = retained_bytes
                         .checked_add(nsum::retained_bytes(ns))
+                        .ok_or(Error::TooLarge)?;
+                }
+                Some(AdmittedProfile::ClusteredResL8 | AdmittedProfile::ClusteredResL9) => {
+                    cres::validate_slot_tables(&mut r, layout, hdr.log_m, hdr.nctx, hdr.k)?;
+                    retained_bytes = retained_bytes
+                        .checked_add(cres::retained_bytes(ns, hdr.log_m))
                         .ok_or(Error::TooLarge)?;
                 }
                 None => {
@@ -557,11 +631,12 @@ impl AdaptiveModelTable {
     /// LUT, then fallibly constructs all setup decode tables.
     pub(crate) fn parse<A: Admission + ?Sized>(
         raw: &[u8],
+        info: &ImageInfo,
         layout: &Layout,
         lanes: usize,
         admission: &A,
     ) -> Result<Self, Error> {
-        let plan = Self::inspect_and_plan(raw, layout, lanes)?;
+        let plan = Self::inspect_and_plan(raw, info, layout, lanes)?;
         admission.v4_model_bytes(plan.retained_bytes)?;
         admission.check()?;
 
@@ -577,7 +652,7 @@ impl AdaptiveModelTable {
         for _ in 0..plan.model_count {
             admission.check()?;
             let hdr = ModelHeader::parse(&mut r, layout, lanes)?;
-            let profile = AdmittedProfile::admit(&hdr, layout)
+            let profile = AdmittedProfile::admit(&hdr, info, layout)
                 .ok_or(Error::Unsupported("V4 adaptive model profile"))?;
             match profile {
                 AdmittedProfile::NeighbourSumStd => {
@@ -592,6 +667,10 @@ impl AdaptiveModelTable {
                         hdr.ctx_shift,
                     )?;
                     models.push(AdaptiveModel::NeighbourSumStd(md));
+                }
+                AdmittedProfile::ClusteredResL8 | AdmittedProfile::ClusteredResL9 => {
+                    let md = cres::parse_slot_tables(&mut r, layout, hdr.log_m, hdr.nctx, hdr.k)?;
+                    models.push(AdaptiveModel::ClusteredRes(md));
                 }
             }
         }
@@ -610,10 +689,62 @@ impl AdaptiveModelTable {
     }
 
     /// Setup work units per Section 5.3: `adaptive_table_len + 1 + lut_bytes / 1024`.
-    #[allow(dead_code)]
     #[inline]
     pub(crate) fn setup_work_units(&self) -> u128 {
         (self.wire_bytes as u128 + 1) + (self.expanded_lut_bytes / 1024)
+    }
+
+    #[inline]
+    pub(crate) fn has_nsum(&self) -> bool {
+        self.models
+            .iter()
+            .any(|m| matches!(m, AdaptiveModel::NeighbourSumStd(_)))
+    }
+
+    #[inline]
+    pub(crate) fn has_cres(&self) -> bool {
+        self.models
+            .iter()
+            .any(|m| matches!(m, AdaptiveModel::ClusteredRes(_)))
+    }
+
+    #[inline]
+    pub(crate) fn supports_inter(&self) -> bool {
+        self.models.iter().any(AdaptiveModel::supports_inter)
+    }
+
+    /// Peek past `model_select` to detect a Tag 0 special stripe (`PAL_STRIPE`,
+    /// `bilevel::STRIPE/PAL`, `template::STRIPE/SHARED` in `0x80..=0x84`).
+    ///
+    /// Special stripes must use canonical `model_id = 0` on all slots and
+    /// return `Ok(Some(body_from_decor))` for `v1::rectangle_into_strided_with_scratch`.
+    pub(crate) fn split_special_stripe<'a>(
+        &self,
+        num_slots: usize,
+        bytes: &'a [u8],
+    ) -> Result<Option<&'a [u8]>, Error> {
+        let mut r = ByteReader::new(bytes);
+        let slot_ids =
+            read_model_select(&mut r, self.models.len(), self.per_slot_select, num_slots)?;
+        let decor = *bytes
+            .get(r.pos)
+            .ok_or(Error::Corrupt("truncated V4 adaptive group"))?;
+        if matches!(
+            decor,
+            crate::v1::PAL_STRIPE
+                | crate::bilevel::STRIPE
+                | crate::bilevel::PAL
+                | crate::template::STRIPE
+                | crate::template::SHARED
+        ) {
+            if slot_ids[..num_slots].iter().any(|&id| id != 0) {
+                return Err(Error::Corrupt(
+                    "V4 adaptive special stripe requires model_id 0",
+                ));
+            }
+            return Ok(Some(&bytes[r.pos..]));
+        }
+        Ok(None)
     }
 
     /// Decode one kind-59 Adaptive rANS group (tag 0 body when `H_ADAPTIVE_MODELS == 1`).
@@ -657,20 +788,16 @@ impl AdaptiveModelTable {
 
         match first_family {
             CtxModel::NeighbourSum => {
-                let mut refs: [Option<&crate::rans::DecModel>; MAX_SLOTS] = [None; MAX_SLOTS];
-                for s in 0..ns {
+                let first_ref = match &self.models[usize::from(slot_ids[0])] {
+                    AdaptiveModel::NeighbourSumStd(md) => &md.slots[0],
+                    AdaptiveModel::ClusteredRes(_) => unreachable!("checked uniform family"),
+                };
+                let mut slot_models = [first_ref; MAX_SLOTS];
+                for (s, dst) in slot_models.iter_mut().enumerate().take(ns) {
                     match &self.models[usize::from(slot_ids[s])] {
-                        AdaptiveModel::NeighbourSumStd(md) => {
-                            refs[s] = Some(&md.slots[s]);
-                        }
+                        AdaptiveModel::NeighbourSumStd(md) => *dst = &md.slots[s],
+                        AdaptiveModel::ClusteredRes(_) => unreachable!("checked uniform family"),
                     }
-                }
-                let mut slot_models = Vec::new();
-                slot_models
-                    .try_reserve_exact(ns)
-                    .map_err(|_| Error::TooLarge)?;
-                for slot in refs.iter().take(ns) {
-                    slot_models.push(slot.unwrap());
                 }
                 nsum::decode_group_after_select(
                     &mut r,
@@ -679,7 +806,7 @@ impl AdaptiveModelTable {
                     om,
                     lanes,
                     adaptive_color_allowed,
-                    &slot_models,
+                    &slot_models[..ns],
                     (width, rows),
                     output,
                     stride,
@@ -688,9 +815,35 @@ impl AdaptiveModelTable {
                     core,
                 )
             }
-            CtxModel::ClusteredRes | CtxModel::NorthOnly => {
-                Err(Error::Unsupported("V4 adaptive model profile"))
+            CtxModel::ClusteredRes => {
+                if ns > 4 {
+                    return Err(BAD_ADAPTIVE);
+                }
+                let first_ref = match &self.models[usize::from(slot_ids[0])] {
+                    AdaptiveModel::ClusteredRes(md) => &md.slots[0],
+                    AdaptiveModel::NeighbourSumStd(_) => unreachable!("checked uniform family"),
+                };
+                let mut slot_models = [first_ref; 4];
+                for (s, dst) in slot_models.iter_mut().enumerate().take(ns) {
+                    match &self.models[usize::from(slot_ids[s])] {
+                        AdaptiveModel::ClusteredRes(md) => *dst = &md.slots[s],
+                        AdaptiveModel::NeighbourSumStd(_) => unreachable!("checked uniform family"),
+                    }
+                }
+                cres::decode_group_after_select(
+                    &mut r,
+                    info,
+                    layout,
+                    adaptive_color_allowed,
+                    &slot_models[..ns],
+                    (width, rows),
+                    output,
+                    stride,
+                    core.cres_scratch(),
+                    check_row,
+                )
             }
+            CtxModel::NorthOnly => Err(Error::Unsupported("V4 adaptive model profile")),
         }
     }
 }
@@ -800,9 +953,183 @@ pub(crate) fn write_model_select(
     Ok(())
 }
 
+/// Build a V4 standalone lossless setup head carrying `H_ADAPTIVE_MODELS`,
+/// identity U8 channel maps (with optional `MapMode::Const` on RGBA alpha),
+/// optional standalone `pal_model_bytes` (`H_PALETTE`), optional `records_bytes`
+/// (`H_RECORDS`), `adaptive_blob` (already prefixed with `adaptive_table_len`),
+/// and optional `zstd_shared` (`H_ZSTD_DICT`).
+#[cfg(feature = "encode")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_adaptive_u8_head(
+    info: &ImageInfo,
+    present: u64,
+    lanes: u8,
+    stripe_rows: usize,
+    columns: usize,
+    const_alpha: Option<u8>,
+    pal_model_bytes: Option<&[u8]>,
+    records_bytes: Option<&[u8]>,
+    adaptive_blob: &[u8],
+    zstd_shared: Option<&[u8]>,
+) -> Vec<u8> {
+    let nch = info.channels.count();
+    let mut head = Vec::with_capacity(
+        24 + nch * 4
+            + pal_model_bytes.map_or(0, <[u8]>::len)
+            + records_bytes.map_or(0, <[u8]>::len)
+            + adaptive_blob.len()
+            + zstd_shared.map_or(0, <[u8]>::len),
+    );
+    put_varint(&mut head, present);
+    head.push(lanes);
+    put_varint(&mut head, stripe_rows as u64);
+    put_varint(&mut head, columns as u64);
+    for c in 0..nch {
+        if c == 3
+            && info.channels == Channels::Rgba
+            && let Some(a) = const_alpha
+        {
+            head.push(crate::mapping::MapMode::Const as u8);
+            head.push(0);
+            head.extend_from_slice(&u16::from(a).to_le_bytes());
+        } else {
+            head.extend_from_slice(&[crate::mapping::MapMode::Lsb as u8, 8, 0, 0]);
+        }
+    }
+    if let Some(pmb) = pal_model_bytes {
+        put_varint(&mut head, pmb.len() as u64);
+        head.extend_from_slice(pmb);
+    }
+    if let Some(rec) = records_bytes {
+        put_varint(&mut head, rec.len() as u64);
+        head.extend_from_slice(rec);
+    }
+    head.extend_from_slice(adaptive_blob);
+    if let Some(sb) = zstd_shared {
+        head.extend_from_slice(sb);
+    }
+    head
+}
+
+/// Extracted U8 baseline head components ready to merge into a unified
+/// `H_ADAPTIVE_MODELS` setup head (preserving optional `MapMode::Const` alpha,
+/// `P_NSUM_STD` slot models, `H_PALETTE` index model, and `H_RECORDS` tables).
+#[cfg(feature = "encode")]
+pub(crate) struct BaselineU8Head {
+    pub(crate) layout: Layout,
+    pub(crate) const_alpha: Option<u8>,
+    pub(crate) nsum_models: Vec<crate::rans::Model>,
+    pub(crate) pal_model_bytes: Option<Vec<u8>>,
+    pub(crate) records_bytes: Option<Vec<u8>>,
+}
+
+/// Extract U8 baseline head components when the head uses 16 lanes, identity
+/// 8-bit color maps (optionally `MapMode::Const` on RGBA alpha), and no
+/// `H_QUICK` / `H_LAB_BANK` / `H_NEAR` bounds.
+#[cfg(feature = "encode")]
+pub(crate) fn extract_baseline_u8_head(
+    info: &ImageInfo,
+    baseline_head: &[u8],
+) -> Option<BaselineU8Head> {
+    use crate::mapping::{ChannelMap, MapMode};
+    if info.sample != SampleType::U8
+        || !matches!(
+            info.channels,
+            Channels::Gray | Channels::Rgb | Channels::Rgba
+        )
+    {
+        return None;
+    }
+    let mut r = ByteReader::new(baseline_head);
+    let present = r.varint().ok()?;
+    let allowed = crate::v1::H_PALETTE | crate::v1::H_RECORDS;
+    if present & !allowed != 0 {
+        return None;
+    }
+    let lanes = r.u8().ok()? as usize;
+    if lanes != NL {
+        return None;
+    }
+    let _hs = r.var_usize().ok()?;
+    let _gcols = r.var_usize().ok()?;
+    let nch = info.channels.count();
+    let mut maps = Vec::with_capacity(nch);
+    let mut const_alpha = None;
+    for c in 0..nch {
+        let mode = MapMode::from_u8(r.u8().ok()?)?;
+        let bits = r.u8().ok()?;
+        let val = u32::from(u16::from_le_bytes(r.bytes(2).ok()?.try_into().ok()?));
+        let cm = ChannelMap {
+            mode,
+            bits,
+            value: val,
+        };
+        if c == 3
+            && info.channels == Channels::Rgba
+            && mode == MapMode::Const
+            && bits == 0
+            && val <= 255
+        {
+            const_alpha = Some(val as u8);
+        } else if !cm.is_identity(8) || cm.bits != 8 {
+            return None;
+        }
+        maps.push(cm);
+    }
+    let mlen = r.var_usize().ok()?;
+    let mb = r.bytes(mlen).ok()?;
+    let records_bytes = if present & crate::v1::H_RECORDS != 0 {
+        let rlen = r.var_usize().ok()?;
+        let rbytes = r.bytes(rlen).ok()?;
+        let mut has_near = false;
+        crate::parse::records::head_records_at(rbytes, |id, _, _| {
+            if id == crate::v1::H_NEAR {
+                has_near = true;
+            }
+            Ok(())
+        })
+        .ok()?;
+        if has_near {
+            return None;
+        }
+        Some(rbytes.to_vec())
+    } else {
+        None
+    };
+    if r.remaining() != 0 {
+        return None;
+    }
+    let layout = Layout::new(info.channels, maps);
+    let ns = layout.slot_bits.len();
+    let mut br = crate::bits::BitReader::new(mb);
+    let mut nsum_models = Vec::with_capacity(ns);
+    for &bits in &layout.slot_bits {
+        let md = crate::rans::Model::read(&mut br, bits, None).ok()?;
+        nsum_models.push(md);
+    }
+    let pal_model_bytes = if present & crate::v1::H_PALETTE != 0 {
+        let pal_md = crate::rans::Model::read(&mut br, 8, None).ok()?;
+        let mut bw = crate::bits::BitWriter::new();
+        pal_md.write(&mut bw, None);
+        Some(bw.finish())
+    } else {
+        None
+    };
+    if br.overrun() {
+        return None;
+    }
+    Some(BaselineU8Head {
+        layout,
+        const_alpha,
+        nsum_models,
+        pal_model_bytes,
+        records_bytes,
+    })
+}
+
 /// Serialize a framed `adaptive_table` payload (WITHOUT outer `adaptive_table_len`
 /// varint) containing `models` (`P_NSUM_STD` definitions).
-#[cfg(feature = "encode")]
+#[cfg(all(test, feature = "encode"))]
 pub(crate) fn encode_nsum_table(
     layout: &Layout,
     model_sets: &[&[crate::rans::Model]],

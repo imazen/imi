@@ -550,19 +550,36 @@ fn unknown_v4_head_bits_and_missing_tier1_features_are_rejected() {
         ));
     }
     // Missing outer feature bits must reject Tier-1 V4 heads as Corrupt.
-    for (bit, missing) in [
-        (crate::v1::H_RANS_V2, crate::Feature::RansV2),
-        (crate::v1::H_ZSTD_GROUPS, crate::Feature::ZstdGroups),
+    for (present, lanes, missing) in [
         (
-            crate::v1::H_ZSTD_GROUPS | crate::v1::H_ZSTD_DICT,
+            crate::v1::H_ADAPTIVE_MODELS,
+            16u8,
+            crate::Feature::AdaptiveModels,
+        ),
+        (
+            crate::v1::H_QUICK | crate::v1::H_ZSTD_GROUPS,
+            1,
+            crate::Feature::ZstdGroups,
+        ),
+        (
+            crate::v1::H_QUICK | crate::v1::H_ZSTD_GROUPS | crate::v1::H_ZSTD_DICT,
+            1,
             crate::Feature::ZstdDict,
         ),
-        (crate::v1::H_FAST_LZ, crate::Feature::FastLz),
-        (crate::v1::H_RANS_NCTX, crate::Feature::RansNctx),
+        (
+            crate::v1::H_QUICK | crate::v1::H_FAST_LZ,
+            1,
+            crate::Feature::FastLz,
+        ),
+        (
+            crate::v1::H_QUICK | crate::v1::H_RANS_NCTX,
+            1,
+            crate::Feature::RansNctx,
+        ),
     ] {
         let mut head = Vec::new();
-        put_varint(&mut head, crate::v1::H_QUICK | bit);
-        head.extend_from_slice(&[1, 8, 0]); // One lane, eight rows, full width.
+        put_varint(&mut head, present);
+        head.extend_from_slice(&[lanes, 8, 0]); // lanes, eight rows, full width.
         let declared = crate::supported_features().without(missing);
         assert!(matches!(
             crate::v1::parse_head_root(

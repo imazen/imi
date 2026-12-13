@@ -69,8 +69,8 @@ pub(crate) const FEATURE_MODEL_REFERENCES: u8 = 30;
 pub(crate) const FEATURE_DC_COVERAGE: u8 = 31;
 // feature|adaptive_color
 pub(crate) const FEATURE_ADAPTIVE_COLOR: u8 = 32;
-// feature|rans_v2
-pub(crate) const FEATURE_RANS_V2: u8 = 33;
+// feature|adaptive_models
+pub(crate) const FEATURE_ADAPTIVE_MODELS: u8 = 33;
 // feature|zstd_groups
 pub(crate) const FEATURE_ZSTD_GROUPS: u8 = 34;
 // feature|zstd_dict

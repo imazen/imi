@@ -140,7 +140,8 @@ pub(crate) fn read_freq_table(
     }
 }
 
-/// Validate and skip one frequency table without allocating or populating a LUT.
+/// Validate and skip one frequency table without allocating or zeroing a scratch
+/// LUT buffer (keeps setup pass-1 header validation fast on small images).
 pub(crate) fn validate_freq_table(
     r: &mut ByteReader<'_>,
     alphabet_size: usize,
@@ -148,15 +149,92 @@ pub(crate) fn validate_freq_table(
     allow_unused: bool,
     run_cap_end: Option<usize>,
 ) -> Result<bool, Error> {
-    let mut scratch = [0u32; 256];
-    read_freq_table(
-        r,
-        alphabet_size,
-        m_total,
-        allow_unused,
-        run_cap_end,
-        &mut scratch,
-    )
+    if alphabet_size == 0 || alphabet_size > 256 {
+        return Err(BAD_FREQ);
+    }
+    let mode = r.u8()?;
+    match mode {
+        TBL_MODE_UNUSED => {
+            if !allow_unused {
+                return Err(BAD_FREQ);
+            }
+            Ok(false)
+        }
+        TBL_MODE_SINGLE => {
+            let sym = usize::from(r.u8()?);
+            if sym >= alphabet_size {
+                return Err(BAD_FREQ);
+            }
+            if run_cap_end.is_some_and(|limit| sym >= limit) {
+                return Err(Error::Corrupt("run token past the run cap"));
+            }
+            Ok(true)
+        }
+        TBL_MODE_SPARSE => {
+            let nz = r.var_usize()?;
+            if nz < 2 || nz > alphabet_size {
+                return Err(BAD_FREQ);
+            }
+            let mut sum = 0u32;
+            let mut prev_sym: Option<usize> = None;
+            for _ in 0..nz {
+                let sym = usize::from(r.u8()?);
+                if sym >= alphabet_size || prev_sym.is_some_and(|prev| sym <= prev) {
+                    return Err(BAD_FREQ);
+                }
+                prev_sym = Some(sym);
+                let f = r.varint()?;
+                if f == 0 || f > u64::from(m_total) {
+                    return Err(BAD_FREQ);
+                }
+                if run_cap_end.is_some_and(|limit| sym >= limit) {
+                    return Err(Error::Corrupt("run token past the run cap"));
+                }
+                sum = sum.checked_add(f as u32).ok_or(BAD_FREQ)?;
+            }
+            if sum != m_total {
+                return Err(BAD_FREQ);
+            }
+            Ok(true)
+        }
+        TBL_MODE_ZERORUN => {
+            let mut sym = 0usize;
+            let mut sum = 0u32;
+            while sym < alphabet_size {
+                let first = u32::from(r.u8()?);
+                if first == 0 {
+                    let run = usize::from(r.u8()?);
+                    if run == 0 || run > alphabet_size - sym {
+                        return Err(BAD_FREQ);
+                    }
+                    sym += run;
+                    continue;
+                }
+                let freq = if first < 128 {
+                    first
+                } else {
+                    let hi = u32::from(r.u8()?);
+                    if hi == 0 || hi > 8 {
+                        return Err(BAD_FREQ);
+                    }
+                    (first & 127) + (hi << 7)
+                };
+                if freq > m_total - sum {
+                    return Err(BAD_FREQ);
+                }
+                if run_cap_end.is_some_and(|limit| sym >= limit) {
+                    return Err(Error::Corrupt("run token past the run cap"));
+                }
+                sum += freq;
+                sym += 1;
+            }
+            if sum != m_total {
+                return Err(BAD_FREQ);
+            }
+            Ok(true)
+        }
+        _ => Err(BAD_FREQ),
+    }
 }
 
 /// Encode one context's exact normalized frequency table, picking the smallest

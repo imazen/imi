@@ -760,8 +760,8 @@ pub(crate) mod describe {
         if v & 8 != 0 {
             p.push("compact numeric head: no ordinary maps or entropy models");
         }
-        if v & crate::v1::H_RANS_V2 != 0 {
-            p.push("rANS V2 model follows");
+        if v & crate::v1::H_ADAPTIVE_MODELS != 0 {
+            p.push("V4 adaptive rANS model table follows");
         }
         if v & crate::v1::H_ZSTD_GROUPS != 0 {
             p.push("bounded Zstd filter groups");

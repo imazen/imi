@@ -1268,10 +1268,10 @@ fn lossy_of(cfg: &crate::ImiEncoderConfig) -> Result<crate::LossyConfig, crate::
         )),
     }
 }
-pub use crate::v4::rans_v2::RansV2Config;
-pub use crate::v4::rans_v2::encode_lossless_hybrid_rans_v2_zstd;
+pub use crate::v4::adaptive::cres::CresConfig as RansV2Config;
+pub use crate::v4::adaptive::cres::encode_lossless_hybrid_rans_v2_zstd;
 #[cfg(feature = "encode")]
-pub use crate::v4::rans_v2::encode_lossless_rans_v2;
+pub use crate::v4::adaptive::cres::encode_lossless_rans_v2;
 pub use crate::v4::zstd_filter::{
     ZstdFilterProfile, encode_lossless_hybrid_zstd, encode_lossless_zstd_filter,
 };

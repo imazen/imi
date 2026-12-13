@@ -37,17 +37,15 @@ pub(crate) mod planar_pred;
 #[cfg(feature = "encode")]
 pub use fast_lz::FastLzPreset;
 pub(crate) mod rans_nctx;
-pub(crate) mod rans_v2;
 #[cfg(feature = "encode")]
 pub(crate) mod tier1;
 pub(crate) mod zstd_filter;
 
-/// Multi-coder V4 lossless group tags (`4..=255` reserved).
-/// Single-coder files (Baseline-only, pure compact rANS V2, pure compact Zstd,
-/// or pure compact Fast-LZ) omit this 1-byte tag completely.
+/// Multi-coder V4 lossless group tags (`0 = Adaptive rANS`, `1 = Zstd`,
+/// `3 = Fast-LZ`, `4 = North-context rANS` until Step C.3 compacts Fast-LZ to `2`).
+/// Single-coder files omit this 1-byte tag completely.
 pub(crate) const GROUP_TAG_BASELINE: u8 = 0;
-pub(crate) const GROUP_TAG_RANS_V2: u8 = 1;
-pub(crate) const GROUP_TAG_ZSTD: u8 = 2;
+pub(crate) const GROUP_TAG_ZSTD: u8 = 1;
 pub(crate) const GROUP_TAG_FAST_LZ: u8 = 3;
 pub(crate) const GROUP_TAG_RANS_NCTX: u8 = 4;
 pub use checks::{CheckDescriptor, CheckLimits, CheckList, CheckResult, CheckScope, Checks};

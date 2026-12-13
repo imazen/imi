@@ -48,7 +48,7 @@ pub(crate) const H_QUICK_BITS: u64 = 1 << 4;
 /// V4 lossless setup presence bits for Tier-1 lossless alternatives.
 pub(crate) const H_ZSTD_GROUPS: u64 = 1 << 5;
 pub(crate) const H_ZSTD_DICT: u64 = 1 << 6;
-pub(crate) const H_RANS_V2: u64 = 1 << 7;
+pub(crate) const H_ADAPTIVE_MODELS: u64 = 1 << 7;
 pub(crate) const H_FAST_LZ: u64 = 1 << 8;
 pub(crate) const H_RANS_NCTX: u64 = 1 << 9;
 pub(crate) const H_RECORDS: u64 = 1 << 1;
@@ -86,8 +86,8 @@ pub(crate) fn head_features(info: &ImageInfo, head: &[u8]) -> crate::parse::head
         let mut r = ByteReader::new(head);
         let present = r.varint()?;
         let mut tier1 = Features::EMPTY;
-        if present & H_RANS_V2 != 0 {
-            tier1 = tier1.with(Feature::RansV2);
+        if present & H_ADAPTIVE_MODELS != 0 {
+            tier1 = tier1.with(Feature::AdaptiveModels);
         }
         if present & H_ZSTD_GROUPS != 0 {
             tier1 = tier1.with(Feature::ZstdGroups);
@@ -136,8 +136,10 @@ pub(crate) fn head_features(info: &ImageInfo, head: &[u8]) -> crate::parse::head
                 }
             }
         }
-        let n = r.var_usize()?;
-        r.bytes(n)?;
+        if present & H_ADAPTIVE_MODELS == 0 || present & H_PALETTE != 0 {
+            let n = r.var_usize()?;
+            r.bytes(n)?;
+        }
         if present & H_RECORDS != 0 {
             let n = r.var_usize()?;
             let mut rr = ByteReader::new(r.bytes(n)?);
@@ -2739,7 +2741,7 @@ pub(crate) struct Parsed<'a> {
     pub fast_lz_groups: bool,
     pub rans_nctx_groups: bool,
     pub zstd_shared: Option<alloc::sync::Arc<crate::v4::zstd_filter::SharedZstdContext>>,
-    pub rans_v2: Option<alloc::sync::Arc<crate::v4::rans_v2::RansV2Header>>,
+    pub adaptive_models: Option<alloc::sync::Arc<crate::v4::adaptive::AdaptiveModelTable>>,
     pub info: ImageInfo,
     pub layout: Layout,
     pub lw: usize,
@@ -3097,7 +3099,7 @@ impl Parsed<'_> {
             fast_lz_groups: self.fast_lz_groups,
             rans_nctx_groups: self.rans_nctx_groups,
             zstd_shared: self.zstd_shared,
-            rans_v2: self.rans_v2,
+            adaptive_models: self.adaptive_models,
             info: self.info,
             layout: self.layout,
             lw: self.lw,
@@ -3306,7 +3308,7 @@ pub(crate) fn parse_head_nested(
         .without(Feature::FloatShift)
         .without(Feature::ValueTables)
         .without(Feature::AdaptiveColor)
-        .without(Feature::RansV2)
+        .without(Feature::AdaptiveModels)
         .without(Feature::ZstdGroups)
         .without(Feature::ZstdDict)
         .without(Feature::FastLz);
@@ -3379,37 +3381,34 @@ macro_rules! parse_head_body {
             | H_QUICK
             | H_QUICK_BITS
             | if cfg!(feature = "lab") { H_LAB_BANK } else { 0 }
-            | if $v4 { H_RANS_V2 | H_ZSTD_GROUPS | H_ZSTD_DICT | H_FAST_LZ | H_RANS_NCTX } else { 0 };
+            | if $v4 { H_ADAPTIVE_MODELS | H_ZSTD_GROUPS | H_ZSTD_DICT | H_FAST_LZ | H_RANS_NCTX } else { 0 };
         if present & !known != 0 {
             return Err(Error::Unsupported("unknown lossless head field"));
         }
         let quick = present & H_QUICK != 0;
         let quick_bits = present & H_QUICK_BITS != 0;
-        let rans_flag = present & H_RANS_V2 != 0;
+        let adaptive_flag = present & H_ADAPTIVE_MODELS != 0;
         let zstd_groups = present & H_ZSTD_GROUPS != 0;
         let zstd_dict = present & H_ZSTD_DICT != 0;
         let fast_lz_groups = present & H_FAST_LZ != 0;
         let rans_nctx_groups = present & H_RANS_NCTX != 0;
         if rans_nctx_groups && (!declared.allows(Feature::RansNctx)
-            || !quick || quick_bits || nested || rans_flag || zstd_groups
+            || !quick || quick_bits || nested || adaptive_flag || zstd_groups
             || !crate::v4::rans_nctx::supports_format(info.channels, info.sample))
         {
             return Err(Error::Corrupt("invalid V4 north-context rANS head"));
         }
 
-        if rans_flag {
-            if !declared.allows(Feature::RansV2) {
-                return Err(Error::Corrupt("rANS V2 without the feature rans_v2"));
+        if adaptive_flag {
+            if !declared.allows(Feature::AdaptiveModels) {
+                return Err(Error::Corrupt(
+                    "V4 adaptive models without the feature adaptive_models",
+                ));
             }
-            if quick_bits
-                || nested
-                || info.sample != SampleType::U8
-                || !matches!(
-                    info.channels,
-                    crate::Channels::Gray | crate::Channels::Rgb | crate::Channels::Rgba
-                )
-            {
-                return Err(Error::Corrupt("rANS V2 requires independent Gray8/RGB8/RGBA8"));
+            if quick || quick_bits || nested || (present & H_LAB_BANK != 0) || bank.is_some() {
+                return Err(Error::Corrupt(
+                    "V4 adaptive models require independent non-quick lossless setup",
+                ));
             }
         }
 
@@ -3444,7 +3443,6 @@ macro_rules! parse_head_body {
             return Err(Error::Corrupt("quick bit smarts without feature"));
         }
         if quick
-            && !rans_flag
             && !zstd_groups
             && !fast_lz_groups
             && !rans_nctx_groups
@@ -3600,18 +3598,33 @@ macro_rules! parse_head_body {
         let ns = layout.slot_channel.len();
         if quick {
             admission.quick(&info, hs, gcols, quick_bits)?;
+        } else if adaptive_flag {
+            let lut: u128 = layout
+                .maps
+                .iter()
+                .map(|m| {
+                    OutMap::lut_entries(m, info.sample.word_depth()) as u128
+                        * core::mem::size_of::<u32>() as u128
+                })
+                .sum();
+            let pal_bytes = if has_pal { 24 * 1024 } else { 0 };
+            if lut + pal_bytes > 0 {
+                admission.v4_model_bytes(lut + pal_bytes)?;
+            }
         } else {
             admission.lossless(&info, &layout, lanes, hs, gcols, has_pal)?;
         }
-        let mlen = if quick {
+        let skip_v3_main = quick || adaptive_flag;
+        let skip_v3_blob = quick || (adaptive_flag && !has_pal);
+        let mlen = if skip_v3_blob {
             0
         } else {
             tf!("model bytes", r, head_io!($mode, r.var_usize()))
         };
         let mb = head_model_bytes!($mode, r, mlen);
         let mut br = BitReader::new(mb);
-        let mut models = Vec::with_capacity(ns);
-        for s in 0..if quick { 0 } else { ns } {
+        let mut models = Vec::with_capacity(if skip_v3_main { 0 } else { ns });
+        for s in 0..if skip_v3_main { 0 } else { ns } {
             admission.check()?;
             let md = Model::read(&mut br, layout.slot_bits[s], bank)?;
             if md.cross && !(s >= 1 && s < layout.color_slots) {
@@ -3835,20 +3848,20 @@ macro_rules! parse_head_body {
             .iter()
             .map(|&c| coded_label(&info, c))
             .collect();
-        let rans_v2 = if rans_flag {
-            let n = tf!("rans ctx bytes", r, head_io!($mode, r.var_usize()));
-            if n == 0 || n > crate::v4::rans_v2::MAX_HEADER_BYTES {
-                return Err(Error::Corrupt("rANS V2 header length"));
+        let adaptive_models = if adaptive_flag {
+            let n = tf!("adaptive models bytes", r, head_io!($mode, r.var_usize()));
+            if n == 0 || n > crate::v4::adaptive::MAX_ADAPTIVE_TABLE_BYTES {
+                return Err(Error::Corrupt("V4 adaptive model table length"));
             }
             let raw = head_io!($mode, r.bytes(n));
-            let mut sr = ByteReader::new(raw);
-            let slots = info.channels.count();
-            admission.v4_model_bytes(crate::v4::rans_v2::RansV2Header::working_bytes(raw, slots)?)?;
-            let hdr = crate::v4::rans_v2::RansV2Header::parse(&mut sr, slots)?;
-            if sr.remaining() != 0 {
-                return Err(Error::Corrupt("rANS V2 header trailing bytes"));
-            }
-            Some(alloc::sync::Arc::new(hdr))
+            let tbl = crate::v4::adaptive::AdaptiveModelTable::parse(
+                raw,
+                &info,
+                &layout,
+                lanes,
+                admission,
+            )?;
+            Some(alloc::sync::Arc::new(tbl))
         } else {
             None
         };
@@ -3874,7 +3887,7 @@ macro_rules! parse_head_body {
             fast_lz_groups,
             rans_nctx_groups,
             zstd_shared,
-            rans_v2,
+            adaptive_models,
             info,
             layout,
             lw,
@@ -5729,7 +5742,8 @@ pub(crate) struct NumericShape {
     pub(crate) bilevel: bool,
     pub(crate) inter: bool,
     pub(crate) zstd_groups: bool,
-    pub(crate) rans_v2: bool,
+    pub(crate) adaptive_nsum: bool,
+    pub(crate) adaptive_cres: bool,
     pub(crate) fast_lz_groups: bool,
     pub(crate) rans_nctx_groups: bool,
 }
@@ -5752,15 +5766,15 @@ enum NumericCoreKind {
 #[derive(Default)]
 pub(crate) struct NumericCore {
     inner: NumericCoreKind,
-    rans_v2: crate::v4::rans_v2::RansV2Scratch,
+    cres: crate::v4::adaptive::cres::CresScratch,
     hybrid_zstd: crate::v4::zstd_filter::ZstdFilterScratch,
     fast_lz: crate::v4::fast_lz::FastLzScratch,
     rans_nctx: crate::v4::rans_nctx::Scratch,
 }
 
 impl NumericCore {
-    pub(crate) fn rans_v2_scratch(&mut self) -> &mut crate::v4::rans_v2::RansV2Scratch {
-        &mut self.rans_v2
+    pub(crate) fn cres_scratch(&mut self) -> &mut crate::v4::adaptive::cres::CresScratch {
+        &mut self.cres
     }
 
     pub(crate) fn zstd_filter_scratch(&mut self) -> &mut crate::v4::zstd_filter::ZstdFilterScratch {
@@ -5799,7 +5813,7 @@ impl NumericCore {
     /// Decode one V4 `P_NSUM_STD` adaptive group directly into strided output
     /// rows using the shared Tag 0 SIMD/scalar kernels and strict terminal-state
     /// validation.
-    #[allow(dead_code, clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn decode_adaptive_nsum(
         &mut self,
         info: &ImageInfo,
@@ -6129,7 +6143,6 @@ pub(crate) fn expand<S: crate::px::Px>(
     }
 }
 
-#[allow(dead_code)]
 fn ensure_step_rows_fallible<S: crate::px::Px>(
     buf: &mut Vec<Vec<S>>,
     ns: usize,
@@ -6709,7 +6722,7 @@ impl<S: crate::px::Px> StripeCore<S> {
 
     /// Decode one `P_NSUM_STD` adaptive group directly into strided rows with
     /// fallible scratch allocation and mandatory strict terminal-state checks.
-    #[allow(dead_code, clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     fn decode_adaptive_nsum(
         &mut self,
         info: &ImageInfo,

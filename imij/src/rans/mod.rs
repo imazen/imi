@@ -171,7 +171,6 @@ pub(crate) struct DecModel {
 impl DecModel {
     /// Fallibly build a 4-context `LOG_M = 10` (`NeighbourSum`) decode model
     /// from already-validated normalized frequency tables (`sum == M` per ctx).
-    #[allow(dead_code)] // Wired into V4 setup bit 7 in Step C.2.
     pub(crate) fn from_freqs(
         tc: TokenCfg,
         ctx_map: [u8; CLASSES],

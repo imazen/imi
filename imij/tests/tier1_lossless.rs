@@ -1,4 +1,4 @@
-//! Integration tests for Tier-1 V4 lossless coding (`Feature::RansV2`,
+//! Integration tests for Tier-1 V4 lossless coding (`Feature::AdaptiveModels`,
 //! `Feature::ZstdGroups`, `Feature::ZstdDict`) through `ImiEncoderConfig`.
 
 use how_far::{Stop, StopOnly, StopReason};
@@ -194,7 +194,7 @@ fn default_lossless_selects_and_roundtrips_rans_v2_zstd_and_dict() {
         t.allow_zstd_groups = false;
     });
 
-    // 1. Photographic RGB8: default effort 7.5 activates Feature::RansV2 and beats Baseline V4.
+    // 1. Photographic RGB8: default effort 7.5 activates Feature::AdaptiveModels and beats Baseline V4.
     let p_info = ImageInfo::new(512, 256, Channels::Rgb, SampleType::U8);
     let p_px = photo_rgb(512, 256);
     let p_pad_stride = p_info.row_bytes() + 17;
@@ -215,12 +215,15 @@ fn default_lossless_selects_and_roundtrips_rans_v2_zstd_and_dict() {
     assert!(p_default.len() < p_base.len());
     let p_hdr = header(&p_default).unwrap();
     assert!(
-        p_hdr.features.contains(Feature::RansV2),
-        "expected RansV2 on photo_rgb, got {:?}",
+        p_hdr.features.contains(Feature::AdaptiveModels),
+        "expected AdaptiveModels on photo_rgb, got {:?}",
         p_hdr.features
     );
     assert!(
-        !header(&p_base).unwrap().features.contains(Feature::RansV2)
+        !header(&p_base)
+            .unwrap()
+            .features
+            .contains(Feature::AdaptiveModels)
             && !header(&p_base)
                 .unwrap()
                 .features
@@ -363,7 +366,12 @@ fn tier1_formats_decode_speeds_toggles_metadata_previews_and_memory_limits() {
         .tune_lossless(|t| t.allow_rans_v2 = false)
         .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
         .unwrap();
-    assert!(!header(&no_rans).unwrap().features.contains(Feature::RansV2));
+    assert!(
+        !header(&no_rans)
+            .unwrap()
+            .features
+            .contains(Feature::AdaptiveModels)
+    );
     assert_eq!(decode(&no_rans).unwrap().1, px);
 
     let ui_info = ImageInfo::new(128, 128, Channels::Rgba, SampleType::U8);

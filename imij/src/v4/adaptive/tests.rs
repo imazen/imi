@@ -787,12 +787,12 @@ fn adaptive_table_reserved_fields_unadmitted_profiles_and_active_caps() {
 
     // 1. Empty or > 256 KiB wire blob -> Corrupt.
     assert!(matches!(
-        AdaptiveModelTable::parse(&[], &layout4, 16, &Unrestricted),
+        AdaptiveModelTable::parse(&[], &rgba8, &layout4, 16, &Unrestricted),
         Err(Error::Corrupt(_))
     ));
     let oversized = vec![0u8; MAX_ADAPTIVE_TABLE_BYTES + 1];
     assert!(matches!(
-        AdaptiveModelTable::parse(&oversized, &layout4, 16, &Unrestricted),
+        AdaptiveModelTable::parse(&oversized, &rgba8, &layout4, 16, &Unrestricted),
         Err(Error::Corrupt(_))
     ));
 
@@ -801,7 +801,7 @@ fn adaptive_table_reserved_fields_unadmitted_profiles_and_active_caps() {
         let mut raw = vec![1u8 << bit, 1];
         raw.extend_from_slice(&valid_model);
         assert!(matches!(
-            AdaptiveModelTable::parse(&raw, &layout4, 16, &Unrestricted),
+            AdaptiveModelTable::parse(&raw, &rgba8, &layout4, 16, &Unrestricted),
             Err(Error::Corrupt(_))
         ));
     }
@@ -809,20 +809,20 @@ fn adaptive_table_reserved_fields_unadmitted_profiles_and_active_caps() {
         let mut raw = vec![TABLE_FLAG_ALLOW_CONST_SLOT, 1];
         raw.extend_from_slice(&valid_model);
         assert!(matches!(
-            AdaptiveModelTable::parse(&raw, &layout4, 16, &Unrestricted),
+            AdaptiveModelTable::parse(&raw, &rgba8, &layout4, 16, &Unrestricted),
             Err(Error::Unsupported(_))
         ));
     }
 
     // 3. model_count == 0 or > 16 -> Corrupt.
     assert!(matches!(
-        AdaptiveModelTable::parse(&[0, 0], &layout4, 16, &Unrestricted),
+        AdaptiveModelTable::parse(&[0, 0], &rgba8, &layout4, 16, &Unrestricted),
         Err(Error::Corrupt(_))
     ));
     let mut mc17 = vec![0, 17];
     mc17.extend_from_slice(&valid_model);
     assert!(matches!(
-        AdaptiveModelTable::parse(&mc17, &layout4, 16, &Unrestricted),
+        AdaptiveModelTable::parse(&mc17, &rgba8, &layout4, 16, &Unrestricted),
         Err(Error::Corrupt(_))
     ));
 
@@ -839,7 +839,7 @@ fn adaptive_table_reserved_fields_unadmitted_profiles_and_active_caps() {
         let raw = vec![0, 1, h0, h1, 5, 2, 5, 2];
         assert!(
             matches!(
-                AdaptiveModelTable::parse(&raw, &layout4, 16, &Unrestricted),
+                AdaptiveModelTable::parse(&raw, &rgba8, &layout4, 16, &Unrestricted),
                 Err(Error::Corrupt(_))
             ),
             "expected Corrupt for {label}"
@@ -864,7 +864,7 @@ fn adaptive_table_reserved_fields_unadmitted_profiles_and_active_caps() {
     let mut raw = vec![0, 1];
     raw.extend_from_slice(&cres_inline);
     assert!(matches!(
-        AdaptiveModelTable::parse(&raw, &layout4, 8, &Unrestricted),
+        AdaptiveModelTable::parse(&raw, &rgba8, &layout4, 8, &Unrestricted),
         Err(Error::Corrupt(_))
     ));
 
@@ -948,7 +948,7 @@ fn adaptive_table_reserved_fields_unadmitted_profiles_and_active_caps() {
         raw.extend_from_slice(&mdef);
         assert!(
             matches!(
-                AdaptiveModelTable::parse(&raw, &layout4, 16, &Unrestricted),
+                AdaptiveModelTable::parse(&raw, &rgba8, &layout4, 16, &Unrestricted),
                 Err(Error::Unsupported("V4 adaptive model profile"))
             ),
             "expected Unsupported for {label}"
@@ -978,7 +978,7 @@ fn adaptive_table_reserved_fields_unadmitted_profiles_and_active_caps() {
         }
         assert!(raw.len() <= MAX_ADAPTIVE_TABLE_BYTES);
         assert!(matches!(
-            AdaptiveModelTable::parse(&raw, &layout4, 16, &Unrestricted),
+            AdaptiveModelTable::parse(&raw, &rgba8, &layout4, 16, &Unrestricted),
             Err(Error::Corrupt("V4 adaptive setup LUT budget exceeded"))
         ));
     }
@@ -989,7 +989,7 @@ fn adaptive_table_reserved_fields_unadmitted_profiles_and_active_caps() {
         for _ in 0..16 {
             raw.extend_from_slice(&valid_model);
         }
-        let tbl = AdaptiveModelTable::parse(&raw, &layout4, 16, &Unrestricted).unwrap();
+        let tbl = AdaptiveModelTable::parse(&raw, &rgba8, &layout4, 16, &Unrestricted).unwrap();
         assert_eq!(tbl.models.len(), 16);
         assert_eq!(tbl.expanded_lut_bytes, 1_048_576);
     }
@@ -1001,7 +1001,7 @@ fn adaptive_table_reserved_fields_unadmitted_profiles_and_active_caps() {
         // 4 slots * 16 KiB = 64 KiB LUTs -> 8 KiB budget must fail with TooLarge.
         let session = DecodeSession::new(DecodePolicy::default().with_max_working_bytes(8 * 1024));
         assert!(matches!(
-            AdaptiveModelTable::parse(&raw, &layout4, 16, &session.v4_models()),
+            AdaptiveModelTable::parse(&raw, &rgba8, &layout4, 16, &session.v4_models()),
             Err(Error::TooLarge)
         ));
     }
@@ -1012,7 +1012,7 @@ fn adaptive_table_reserved_fields_unadmitted_profiles_and_active_caps() {
         raw.extend_from_slice(&valid_model);
         raw.push(0x00);
         assert!(matches!(
-            AdaptiveModelTable::parse(&raw, &layout4, 16, &Unrestricted),
+            AdaptiveModelTable::parse(&raw, &rgba8, &layout4, 16, &Unrestricted),
             Err(Error::Corrupt("V4 adaptive model table trailing bytes"))
         ));
     }
@@ -1054,7 +1054,8 @@ fn nsum_roundtrips_all_depths_layouts_odd_widths_decor_and_simd_perms() {
         let px = synth_pixels(&info, idx as u64 + 1);
         let (layout, lanes, table_raw, group_raw) =
             encode_nsum_case(&info, &px, None, None, 0b1_1111);
-        let table = AdaptiveModelTable::parse(&table_raw, &layout, lanes, &Unrestricted).unwrap();
+        let table =
+            AdaptiveModelTable::parse(&table_raw, &info, &layout, lanes, &Unrestricted).unwrap();
         let om = OutMap::new(&info, &layout);
         let stride = info.row_bytes() + 13;
         let mut out = vec![0xA5u8; stride * info.height as usize];
@@ -1102,8 +1103,8 @@ fn nsum_roundtrips_all_depths_layouts_odd_widths_decor_and_simd_perms() {
             let px = synth_pixels(&info, u64::from(width) * 100 + u64::from(lanes_opt));
             let (layout, lanes, table_raw, group_raw) =
                 encode_nsum_case(&info, &px, None, Some(lanes_opt), 0b0_1111);
-            let table =
-                AdaptiveModelTable::parse(&table_raw, &layout, lanes, &Unrestricted).unwrap();
+            let table = AdaptiveModelTable::parse(&table_raw, &info, &layout, lanes, &Unrestricted)
+                .unwrap();
             let om = OutMap::new(&info, &layout);
             let mut out = vec![0u8; px.len()];
             table
@@ -1177,7 +1178,8 @@ fn nsum_decor4_adaptive_color_inter_reference_and_multi_model_select() {
     let (layout, lanes, table_raw, group_raw) =
         encode_nsum_case(&info, &px, None, Some(16), 1 << 4);
     assert_eq!(group_raw[0], crate::adapt_color::DECOR_ADAPT_PIX);
-    let table = AdaptiveModelTable::parse(&table_raw, &layout, lanes, &Unrestricted).unwrap();
+    let table =
+        AdaptiveModelTable::parse(&table_raw, &info, &layout, lanes, &Unrestricted).unwrap();
     let om = OutMap::new(&info, &layout);
     let mut core = NumericCore::default();
     let mut out = vec![0u8; px.len()];
@@ -1231,7 +1233,7 @@ fn nsum_decor4_adaptive_color_inter_reference_and_multi_model_select() {
     let (layout_i, lanes_i, table_i_raw, group_i_raw) =
         encode_nsum_case(&small, &cur_px, Some(&ref_px), Some(16), 0b0_1111);
     let table_i =
-        AdaptiveModelTable::parse(&table_i_raw, &layout_i, lanes_i, &Unrestricted).unwrap();
+        AdaptiveModelTable::parse(&table_i_raw, &small, &layout_i, lanes_i, &Unrestricted).unwrap();
     let om_i = OutMap::new(&small, &layout_i);
     let mut canvas = ref_px.clone();
     table_i
@@ -1284,7 +1286,8 @@ fn nsum_decor4_adaptive_color_inter_reference_and_multi_model_select() {
             per_slot,
         )
         .unwrap();
-        let tbl = AdaptiveModelTable::parse(&tbl_raw, &layout_s, 16, &Unrestricted).unwrap();
+        let tbl =
+            AdaptiveModelTable::parse(&tbl_raw, &small, &layout_s, 16, &Unrestricted).unwrap();
         let ids: [u8; 3] = if per_slot { [2, 0, 1] } else { [2, 2, 2] };
         let mut g = Vec::new();
         write_model_select(3, per_slot, 3, &ids, &mut g).unwrap();
@@ -1338,7 +1341,8 @@ fn nsum_terminal_state_and_group_corruption_vectors_fail_closed() {
     let px = synth_pixels(&info, 12345);
     let (layout, lanes, table_raw, group_raw) =
         encode_nsum_case(&info, &px, None, Some(16), 0b0_0001);
-    let table = AdaptiveModelTable::parse(&table_raw, &layout, lanes, &Unrestricted).unwrap();
+    let table =
+        AdaptiveModelTable::parse(&table_raw, &info, &layout, lanes, &Unrestricted).unwrap();
     let om = OutMap::new(&info, &layout);
     let mut core = NumericCore::default();
     let mut out = vec![0u8; px.len()];
@@ -1379,7 +1383,8 @@ fn nsum_terminal_state_and_group_corruption_vectors_fail_closed() {
         let g_layout = identity_layout(&gray);
         let mut raw_tbl = vec![0u8, 1];
         raw_tbl.extend_from_slice(&dummy_nsum_model_def(&g_layout, 5, 2, false, 0));
-        let g_tbl = AdaptiveModelTable::parse(&raw_tbl, &g_layout, 16, &Unrestricted).unwrap();
+        let g_tbl =
+            AdaptiveModelTable::parse(&raw_tbl, &gray, &g_layout, 16, &Unrestricted).unwrap();
         let g_om = OutMap::new(&gray, &g_layout);
         // Valid all-zero singleton group: decor=0, 2 pred bytes (4 rows P_W), 16 states = 65536, word_count = 0.
         let mut g_valid = vec![0u8, 0, 0];
@@ -1509,5 +1514,871 @@ fn nsum_terminal_state_and_group_corruption_vectors_fail_closed() {
         );
         assert!(matches!(err, Err(Error::Cancelled)));
         assert_eq!(count.get(), 5);
+    }
+}
+
+#[test]
+fn cres_roundtrips_all_profiles_layouts_odd_widths_and_simd_perms() {
+    use crate::Metadata;
+    use cres::{CresConfig, encode_lossless_rans_v2};
+    use how_far::NoPulse;
+
+    let synth_photo = |w: usize, h: usize, nch: usize, opaque_alpha: bool| -> Vec<u8> {
+        let mut px = vec![0u8; w * h * nch];
+        let mut s = 0x9E37_79B9_7F4A_7C15u64 ^ ((w as u64) << 16) ^ (h as u64);
+        let mut next = || -> u64 {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s
+        };
+        for y in 0..h {
+            for x in 0..w {
+                let p = (y * w + x) * nch;
+                let g = (((x * 3 + y * 5) & 255) as u8).wrapping_add((next() & 7) as u8);
+                if nch == 1 {
+                    px[p] = g;
+                } else {
+                    let r = g.wrapping_add(19).wrapping_add((next() & 3) as u8);
+                    let b = g.wrapping_sub(13).wrapping_add((next() & 3) as u8);
+                    px[p] = r;
+                    px[p + 1] = g;
+                    px[p + 2] = b;
+                    if nch == 4 {
+                        px[p + 3] = if opaque_alpha && y < h / 2 {
+                            255
+                        } else if y < (h * 3) / 4 {
+                            0
+                        } else {
+                            ((x * 5 + y * 3) & 255) as u8
+                        };
+                    }
+                }
+            }
+        }
+        px
+    };
+
+    // All admitted P_CRES_L8 / P_CRES_L9 presets + single-bucket (0-byte model_select) + k_low=5.
+    let configs = [
+        CresConfig::l1_compact(),
+        CresConfig::balanced_for(Channels::Rgb),
+        CresConfig::max_ratio_for(Channels::Rgb),
+        CresConfig {
+            log_m: 8,
+            nctx: 8,
+            k_low: 5,
+            buckets: 1,
+            stripe_rows: 32,
+            rans_gain_permille: 0,
+        },
+        CresConfig {
+            log_m: 9,
+            nctx: 16,
+            k_low: 3,
+            buckets: 2,
+            stripe_rows: 32,
+            rans_gain_permille: 0,
+        },
+    ];
+
+    let mut files = Vec::new();
+    for (ci, &cfg) in configs.iter().enumerate() {
+        for &(ch, opaque) in &[
+            (Channels::Gray, false),
+            (Channels::Rgb, false),
+            (Channels::Rgba, true),
+            (Channels::Rgba, false),
+        ] {
+            let (w, h) = (129usize, 65usize);
+            let info = ImageInfo::new(w as u32, h as u32, ch, SampleType::U8);
+            let px = synth_photo(w, h, ch.count(), opaque);
+            let file = encode_lossless_rans_v2(
+                crate::ImageRef::packed(&px, &info),
+                &Metadata::default(),
+                cfg,
+                2,
+                &NoPulse,
+            )
+            .unwrap();
+            let hdr = crate::header(&file).unwrap();
+            assert!(hdr.features.contains(crate::Feature::AdaptiveModels));
+            let (got_info, got_px) = crate::decode(&file).unwrap();
+            assert_eq!(got_info, info);
+            assert_eq!(got_px, px, "cfg[{ci}] ch={ch:?} opaque={opaque}");
+            if ci <= 2 {
+                files.push((info, px, file));
+            }
+        }
+    }
+
+    // Odd widths (1, 15, 16, 17, 31, 33, 65) across Gray8, RGB8, RGBA8.
+    for width in [1usize, 15, 16, 17, 31, 33, 65] {
+        for ch in [Channels::Gray, Channels::Rgb, Channels::Rgba] {
+            let info = ImageInfo::new(width as u32, 19, ch, SampleType::U8);
+            let px = synth_photo(width, 19, ch.count(), true);
+            let file = encode_lossless_rans_v2(
+                crate::ImageRef::packed(&px, &info),
+                &Metadata::default(),
+                CresConfig::balanced_for(ch),
+                1,
+                &NoPulse,
+            )
+            .unwrap();
+            let (_, got) = crate::decode(&file).unwrap();
+            assert_eq!(got, px, "width={width} ch={ch:?}");
+        }
+    }
+
+    // Verify bit-identical decode across every SIMD token permutation & thread counts 1/2/4/8.
+    #[cfg(all(feature = "std", not(target_family = "wasm")))]
+    {
+        use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
+        let report = for_each_token_permutation(CompileTimePolicy::Warn, |perm| {
+            for (info, expected, file) in &files {
+                let (_, got) = crate::decode(file)
+                    .unwrap_or_else(|e| panic!("cres decode failed on {perm}: {e}"));
+                assert_eq!(&got, expected, "SIMD perm {perm} mismatch on {info:?}");
+            }
+        });
+        assert!(report.permutations_run >= 1);
+
+        for (info, expected, file) in &files {
+            for threads in [1usize, 2, 4, 8] {
+                let stride = info.row_bytes() + 11;
+                let mut out = vec![0x5Au8; stride * info.height as usize];
+                crate::decode_into_threads(file, &mut out, stride, threads).unwrap();
+                for y in 0..info.height as usize {
+                    assert_eq!(
+                        &out[y * stride..y * stride + info.row_bytes()],
+                        &expected[y * info.row_bytes()..(y + 1) * info.row_bytes()],
+                        "threads={threads} row={y}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn cres_unified_nsum_cres_zstd_hybrid_and_compacted_tags() {
+    use crate::Metadata;
+    use cres::CresConfig;
+    use how_far::NoPulse;
+
+    let (w, h) = (256usize, 192usize);
+    let info = ImageInfo::new(w as u32, h as u32, Channels::Rgb, SampleType::U8);
+    let rgb = synth_pixels(&info, 4242);
+    let img = crate::ImageRef::packed(&rgb, &info);
+
+    // 0. Auto hybrid helper roundtrip
+    let auto_file = cres::encode_lossless_hybrid_rans_v2_zstd(
+        img,
+        &Metadata::default(),
+        CresConfig::balanced_for(Channels::Rgb),
+        2,
+        crate::v4::zstd_filter::ZstdFilterProfile::Full,
+        6,
+        &NoPulse,
+    )
+    .unwrap();
+    assert_eq!(crate::decode(&auto_file).unwrap().1, rgb);
+
+    // Build baseline P_NSUM_STD models + P_CRES_L8 models + Zstd candidate for 3 stripes of 64 rows.
+    let lowered = crate::ImiEncoderConfig::lossless()
+        .with_effort(7.5)
+        .tune_lossless(|t| {
+            t.lanes = Some(16);
+            t.stripe_rows = Some(64);
+            t.palette = false;
+            t.allow_rans_v2 = false;
+            t.allow_zstd_groups = false;
+        })
+        .lossless_config();
+    let (raw_head, imi_units) =
+        crate::v1::encode_v4_parts_for_hybrid(&rgb, w * 3, &info, &lowered, &NoPulse).unwrap();
+    let bu8 = extract_baseline_u8_head(&info, &raw_head).expect("identity U8 baseline head");
+    let rects = vec![(0, 0, w, 64), (0, 64, w, 64), (0, 128, w, 64)];
+    let cres_enc =
+        cres::encode_parts_rects(img, CresConfig::l1_compact(), &rects, None, 2, &NoPulse).unwrap();
+
+    // Build ONE unified AdaptiveModelTable: model 0 = P_NSUM_STD, models 1..=nb = P_CRES_L8!
+    let nb = cres_enc.bucket_count();
+    let model_count = 1 + nb;
+    let mut table_body = Vec::new();
+    table_body.push(TABLE_FLAG_PER_SLOT_SELECT);
+    table_body.push(model_count as u8);
+    nsum::write_nsum_model_def(&bu8.layout, &bu8.nsum_models, &mut table_body).unwrap();
+    cres_enc
+        .write_model_defs(&mut table_body, &NoPulse)
+        .unwrap();
+    let mut adaptive_blob = Vec::new();
+    put_varint(&mut adaptive_blob, table_body.len() as u64);
+    adaptive_blob.extend_from_slice(&table_body);
+
+    // 1. Single-coder (0-byte tag) unified file mixing P_NSUM_STD (stripe 0) and P_CRES_L8 (stripes 1, 2)!
+    {
+        let u0 = nsum::repack_legacy_stripe_to_group(
+            &imi_units[0],
+            3,
+            w,
+            64,
+            16,
+            model_count,
+            true,
+            &[0, 0, 0],
+        )
+        .unwrap();
+        let u1 = cres_enc.group_unit(1, model_count, true, 1).unwrap();
+        let u2 = cres_enc.group_unit(2, model_count, true, 1).unwrap();
+        let head = build_adaptive_u8_head(
+            &info,
+            crate::v1::H_ADAPTIVE_MODELS,
+            16,
+            64,
+            0,
+            None,
+            None,
+            None,
+            &adaptive_blob,
+            None,
+        );
+        let mut feats = crate::v1::head_features(&info, &head);
+        if imi_units[0][0] == crate::adapt_color::DECOR_ADAPT_PIX
+            || cres_enc.used_adapt[1]
+            || cres_enc.used_adapt[2]
+        {
+            feats = feats.with(crate::Feature::AdaptiveColor);
+        }
+        let file = crate::v4::emit::encode_numeric_v4_file(
+            &info,
+            &Metadata::default(),
+            &head,
+            &[u0, u1, u2],
+            feats,
+            &[],
+            None,
+            &NoPulse,
+        )
+        .unwrap();
+        let hdr = crate::header(&file).unwrap();
+        assert!(hdr.features.contains(crate::Feature::AdaptiveModels));
+        assert!(!hdr.features.contains(crate::Feature::ZstdGroups));
+        assert_eq!(crate::decode(&file).unwrap().1, rgb);
+    }
+
+    // 2. Hybrid 2-coder file (compacted tags 0 = Adaptive [P_NSUM_STD + P_CRES_L8], 1 = Zstd)!
+    {
+        let u0 = nsum::repack_legacy_stripe_to_group(
+            &imi_units[0],
+            3,
+            w,
+            64,
+            16,
+            model_count,
+            true,
+            &[0, 0, 0],
+        )
+        .unwrap();
+        let u1 = cres_enc.group_unit(1, model_count, true, 1).unwrap();
+        let (_, z2) = crate::v4::zstd_filter::select_group_candidate_rect(
+            &rgb[128 * w * 3..],
+            w * 3,
+            w,
+            64,
+            Channels::Rgb,
+            SampleType::U8,
+            crate::v4::zstd_filter::ZstdFilterProfile::Full,
+            6,
+            &NoPulse,
+        )
+        .unwrap();
+        let units = vec![
+            crate::v4::zstd_filter::prefix_tag(crate::v4::GROUP_TAG_BASELINE, &u0),
+            crate::v4::zstd_filter::prefix_tag(crate::v4::GROUP_TAG_BASELINE, &u1),
+            crate::v4::zstd_filter::prefix_tag(crate::v4::GROUP_TAG_ZSTD, &z2),
+        ];
+        assert_eq!(crate::v4::GROUP_TAG_ZSTD, 1);
+        let head = build_adaptive_u8_head(
+            &info,
+            crate::v1::H_ADAPTIVE_MODELS | crate::v1::H_ZSTD_GROUPS,
+            16,
+            64,
+            0,
+            None,
+            None,
+            None,
+            &adaptive_blob,
+            None,
+        );
+        let mut feats = crate::v1::head_features(&info, &head);
+        if imi_units[0][0] == crate::adapt_color::DECOR_ADAPT_PIX || cres_enc.used_adapt[1] {
+            feats = feats.with(crate::Feature::AdaptiveColor);
+        }
+        let file = crate::v4::emit::encode_numeric_v4_file(
+            &info,
+            &Metadata::default(),
+            &head,
+            &units,
+            feats,
+            &[],
+            None,
+            &NoPulse,
+        )
+        .unwrap();
+        assert_eq!(crate::decode(&file).unwrap().1, rgb);
+
+        #[cfg(feature = "std")]
+        {
+            let crop = crate::planes::Rect::new(13, 20, 120, 150);
+            let mut region = vec![0u8; 120 * 150 * 3];
+            let mut reader =
+                crate::region::RegionReader::open(crate::planes::SliceReader::new(&file)).unwrap();
+            reader.decode_region(crop, &mut region, 120 * 3).unwrap();
+            for y in 0..150 {
+                let dst_row = &region[y * 120 * 3..(y + 1) * 120 * 3];
+                let src_off = (y + 20) * (w * 3) + 13 * 3;
+                assert_eq!(dst_row, &rgb[src_off..src_off + 120 * 3]);
+            }
+        }
+    }
+}
+
+#[test]
+fn cres_gating_unadmitted_profiles_inter_refusal_mixed_l8_l9_and_terminal_checks() {
+    use cres::CresConfig;
+    use how_far::NoPulse;
+
+    let rgb8 = ImageInfo::new(128, 32, Channels::Rgb, SampleType::U8);
+    let layout3 = identity_layout(&rgb8);
+
+    // 1. Unadmitted ClusteredRes configs/profiles fail closed:
+    //    (log_m=8, nctx=16), (log_m=8, nctx=4), (log_m=9, nctx=4), cross_channel=0 on RGB8, U16 depth>8.
+    assert!(
+        CresConfig {
+            log_m: 8,
+            nctx: 16,
+            ..CresConfig::l1_compact()
+        }
+        .validate()
+        .is_err()
+    );
+    assert!(
+        CresConfig {
+            log_m: 9,
+            nctx: 4,
+            ..CresConfig::balanced_for(Channels::Rgb)
+        }
+        .validate()
+        .is_err()
+    );
+    for (label, scale_code, nctx_code, cross) in [
+        ("L8 nctx=16", 0u8, 2u8, true),
+        ("L8 nctx=4", 0u8, 0u8, true),
+        ("L9 nctx=4", 1u8, 0u8, true),
+        ("L8 nctx=8 cross=0 on RGB", 0u8, 1u8, false),
+    ] {
+        let mdef = raw_model_def(
+            1,
+            scale_code,
+            1,
+            0,
+            nctx_code,
+            true,
+            cross,
+            false,
+            true,
+            &[4, 2, 4, 2],
+            &[],
+            &layout3,
+        );
+        let mut raw = vec![0u8, 1];
+        raw.extend_from_slice(&mdef);
+        assert!(
+            matches!(
+                AdaptiveModelTable::parse(&raw, &rgb8, &layout3, 16, &Unrestricted),
+                Err(Error::Unsupported("V4 adaptive model profile"))
+            ),
+            "expected Unsupported for {label}"
+        );
+    }
+    // Wide ClusteredRes (> 8b, U16) is unadmitted until measured in Step C.4 -> Unsupported!
+    {
+        let u16_info = ImageInfo::new(64, 32, Channels::Rgb, SampleType::U16);
+        let u16_layout = identity_layout(&u16_info);
+        let mdef = raw_model_def(
+            1,
+            1,
+            1,
+            0,
+            1,
+            true,
+            true,
+            false,
+            true,
+            &[4, 2, 4, 2],
+            &[0],
+            &u16_layout,
+        );
+        let mut raw = vec![0u8, 1];
+        raw.extend_from_slice(&mdef);
+        assert!(matches!(
+            AdaptiveModelTable::parse(&raw, &u16_info, &u16_layout, 16, &Unrestricted),
+            Err(Error::Unsupported("V4 adaptive model profile"))
+        ));
+    }
+
+    // 2. Correlated RGB8 image triggers decor == 4 (DECOR_ADAPT_PIX):
+    //    adaptive_color_allowed == false must fail with Corrupt; inter == true must fail with Unsupported.
+    let mut corr = Vec::with_capacity(128 * 32 * 3);
+    for y in 0..32u32 {
+        for x in 0..128u32 {
+            let g = (((x * 3 + y * 5) & 255) as u8).wrapping_add(((x ^ y) & 3) as u8);
+            let gs = i32::from(g) - 128;
+            let r = (128 + ((48 * gs) >> 5) + ((x + y) & 1) as i32).clamp(0, 255) as u8;
+            let rs = i32::from(r) - 128;
+            let b = (128 + ((8 * gs + 24 * rs) >> 5) + ((x ^ y) & 1) as i32).clamp(0, 255) as u8;
+            corr.extend_from_slice(&[r, g, b]);
+        }
+    }
+    let img = crate::ImageRef::packed(&corr, &rgb8);
+    let rects = vec![(0, 0, 128, 32)];
+    let enc_l8 = cres::encode_parts_rects(
+        img,
+        CresConfig {
+            buckets: 1,
+            ..CresConfig::l1_compact()
+        },
+        &rects,
+        None,
+        1,
+        &NoPulse,
+    )
+    .unwrap();
+    assert!(
+        enc_l8.used_adapt[0],
+        "expected correlated RGB8 to select decor=4"
+    );
+    let mut tbl_l8_body = vec![0u8, 1];
+    enc_l8.write_model_defs(&mut tbl_l8_body, &NoPulse).unwrap();
+    let tbl_l8 =
+        AdaptiveModelTable::parse(&tbl_l8_body, &rgb8, &layout3, 16, &Unrestricted).unwrap();
+    assert_eq!(tbl_l8.models[0].profile(), AdmittedProfile::ClusteredResL8);
+    assert!(!tbl_l8.supports_inter());
+    let grp_l8 = enc_l8.group_unit(0, 1, false, 0).unwrap();
+    let om3 = OutMap::new(&rgb8, &layout3);
+    let mut core = NumericCore::default();
+    let mut out = vec![0u8; corr.len()];
+    // Missing Feature::AdaptiveColor -> Corrupt!
+    assert!(matches!(
+        tbl_l8.decode_group(
+            &rgb8,
+            &layout3,
+            &om3,
+            16,
+            false,
+            (128, 32),
+            &grp_l8,
+            &mut out,
+            rgb8.row_bytes(),
+            false,
+            &|| Ok(()),
+            &mut core,
+        ),
+        Err(Error::Corrupt(
+            "adaptive color stripe without the feature adaptive_color"
+        ))
+    ));
+    // inter == true on P_CRES -> Unsupported!
+    assert!(matches!(
+        tbl_l8.decode_group(
+            &rgb8,
+            &layout3,
+            &om3,
+            16,
+            true,
+            (128, 32),
+            &grp_l8,
+            &mut out,
+            rgb8.row_bytes(),
+            true,
+            &|| Ok(()),
+            &mut core,
+        ),
+        Err(Error::Unsupported("V4 alternate reference groups"))
+    ));
+    // Valid decode with adaptive_color_allowed = true!
+    tbl_l8
+        .decode_group(
+            &rgb8,
+            &layout3,
+            &om3,
+            16,
+            true,
+            (128, 32),
+            &grp_l8,
+            &mut out,
+            rgb8.row_bytes(),
+            false,
+            &|| Ok(()),
+            &mut core,
+        )
+        .unwrap();
+    assert_eq!(out, corr);
+
+    // 3. Heterogeneous P_CRES_L8 (model 0) + P_CRES_L9 (model 1) selected in the SAME group
+    //    must decode cleanly without panicking (safe per-slot fallback).
+    let enc_l9 = cres::encode_parts_rects(
+        img,
+        CresConfig {
+            buckets: 1,
+            ..CresConfig::balanced_for(Channels::Rgb)
+        },
+        &rects,
+        None,
+        1,
+        &NoPulse,
+    )
+    .unwrap();
+    let mut mixed_body = vec![TABLE_FLAG_PER_SLOT_SELECT, 2];
+    enc_l8.write_model_defs(&mut mixed_body, &NoPulse).unwrap();
+    enc_l9.write_model_defs(&mut mixed_body, &NoPulse).unwrap();
+    let mixed_tbl =
+        AdaptiveModelTable::parse(&mixed_body, &rgb8, &layout3, 16, &Unrestricted).unwrap();
+    assert_eq!(
+        mixed_tbl.models[0].profile(),
+        AdmittedProfile::ClusteredResL8
+    );
+    assert_eq!(
+        mixed_tbl.models[1].profile(),
+        AdmittedProfile::ClusteredResL9
+    );
+    let mut g_l9 = Vec::new();
+    write_model_select(2, true, 3, &[1, 1, 1], &mut g_l9).unwrap();
+    g_l9.extend_from_slice(&enc_l9.bodies[0]);
+    out.fill(0);
+    mixed_tbl
+        .decode_group(
+            &rgb8,
+            &layout3,
+            &om3,
+            16,
+            true,
+            (128, 32),
+            &g_l9,
+            &mut out,
+            rgb8.row_bytes(),
+            false,
+            &|| Ok(()),
+            &mut core,
+        )
+        .unwrap();
+    assert_eq!(out, corr);
+    // Craft a real heterogeneous [0, 1, 0] group where slots 0 & 2 use L8 streams and slot 1 uses L9!
+    {
+        let mut r8 = ByteReader::new(&enc_l8.bodies[0]);
+        let mut r9 = ByteReader::new(&enc_l9.bodies[0]);
+        let d8 = r8.u8().unwrap();
+        let d9 = r9.u8().unwrap();
+        if d8 == d9 {
+            let aw8 = if d8 == crate::adapt_color::DECOR_ADAPT_PIX {
+                Some(crate::adapt_color::AdaptWeights::read_from(&mut r8, 16).unwrap())
+            } else {
+                None
+            };
+            let _aw9 = if d9 == crate::adapt_color::DECOR_ADAPT_PIX {
+                Some(crate::adapt_color::AdaptWeights::read_from(&mut r9, 16).unwrap())
+            } else {
+                None
+            };
+            let pred_bytes = 31usize.div_ceil(2);
+            let split_slots = |body: &[u8], r: &mut ByteReader<'_>| -> [Vec<u8>; 3] {
+                core::array::from_fn(|_| {
+                    let start = r.pos;
+                    let _ = r.bytes(pred_bytes).unwrap();
+                    let _ = r.bytes(16 * 4).unwrap();
+                    let nw = r.var_usize().unwrap();
+                    let _ = r.bytes(nw * 2).unwrap();
+                    body[start..r.pos].to_vec()
+                })
+            };
+            let s8 = split_slots(&enc_l8.bodies[0], &mut r8);
+            let s9 = split_slots(&enc_l9.bodies[0], &mut r9);
+            let mut hetero = Vec::new();
+            write_model_select(2, true, 3, &[0, 1, 0], &mut hetero).unwrap();
+            hetero.push(d8);
+            if let Some(ref aw) = aw8 {
+                aw.write_to(&mut hetero, 16);
+            }
+            hetero.extend_from_slice(&s8[0]);
+            hetero.extend_from_slice(&s9[1]);
+            hetero.extend_from_slice(&s8[2]);
+            out.fill(0);
+            mixed_tbl
+                .decode_group(
+                    &rgb8,
+                    &layout3,
+                    &om3,
+                    16,
+                    true,
+                    (128, 32),
+                    &hetero,
+                    &mut out,
+                    rgb8.row_bytes(),
+                    false,
+                    &|| Ok(()),
+                    &mut core,
+                )
+                .unwrap();
+            assert_eq!(out, corr);
+        }
+    }
+
+    // 4. Mixed-family slots (model 0 = P_NSUM_STD, model 1 = P_CRES_L8, slot_ids = [0, 1, 1]) -> Unsupported!
+    {
+        let mut fam_body = vec![TABLE_FLAG_PER_SLOT_SELECT, 2];
+        fam_body.extend_from_slice(&dummy_nsum_model_def(&layout3, 5, 2, true, 0));
+        enc_l8.write_model_defs(&mut fam_body, &NoPulse).unwrap();
+        let fam_tbl =
+            AdaptiveModelTable::parse(&fam_body, &rgb8, &layout3, 16, &Unrestricted).unwrap();
+        let mut bad_g = Vec::new();
+        write_model_select(2, true, 3, &[0, 1, 1], &mut bad_g).unwrap();
+        bad_g.extend_from_slice(&enc_l8.bodies[0]);
+        assert!(matches!(
+            fam_tbl.decode_group(
+                &rgb8,
+                &layout3,
+                &om3,
+                16,
+                true,
+                (128, 32),
+                &bad_g,
+                &mut out,
+                rgb8.row_bytes(),
+                false,
+                &|| Ok(()),
+                &mut core,
+            ),
+            Err(Error::Unsupported(
+                "V4 adaptive mixed-family slots in group"
+            ))
+        ));
+    }
+
+    // 5. P_CRES strict terminal-state validation (singleton 1-bit flip -> x != 65536, trailing byte, bad decor).
+    {
+        let gray = ImageInfo::new(16, 4, Channels::Gray, SampleType::U8);
+        let g_layout = identity_layout(&gray);
+        let mdef = raw_model_def(
+            1,
+            0,
+            1,
+            0,
+            1,
+            true,
+            false,
+            false,
+            true,
+            &[3, 2, 3, 2],
+            &[],
+            &g_layout,
+        );
+        let mut raw_tbl = vec![0u8, 1];
+        raw_tbl.extend_from_slice(&mdef);
+        let g_tbl =
+            AdaptiveModelTable::parse(&raw_tbl, &gray, &g_layout, 16, &Unrestricted).unwrap();
+        let g_om = OutMap::new(&gray, &g_layout);
+        // Valid all-zero singleton group: decor=0, 2 pred bytes (3 rows dy=1..4 -> 2 bytes, high nibble of byte 1 is 0),
+        // 16 LE u32 states = 65536, word_count = 0.
+        let mut g_valid = vec![0u8, 0, 0];
+        for _ in 0..16 {
+            g_valid.extend_from_slice(&65536u32.to_le_bytes());
+        }
+        g_valid.push(0); // word_count = 0
+        let mut g_out = vec![0xFFu8; 64];
+        g_tbl
+            .decode_group(
+                &gray,
+                &g_layout,
+                &g_om,
+                16,
+                false,
+                (16, 4),
+                &g_valid,
+                &mut g_out,
+                16,
+                false,
+                &|| Ok(()),
+                &mut core,
+            )
+            .unwrap();
+        assert!(g_out.iter().all(|&b| b == 0));
+
+        // 1-bit flip in lane 0 terminal state (65536 -> 65537) -> terminal state mismatch!
+        let mut g_bad_term = g_valid.clone();
+        g_bad_term[3] ^= 1;
+        assert!(matches!(
+            g_tbl.decode_group(
+                &gray,
+                &g_layout,
+                &g_om,
+                16,
+                false,
+                (16, 4),
+                &g_bad_term,
+                &mut g_out,
+                16,
+                false,
+                &|| Ok(()),
+                &mut core,
+            ),
+            Err(Error::Corrupt("V4 adaptive rANS terminal state mismatch"))
+        ));
+
+        // Nonzero unused high nibble in per-row predictors (rows=4 -> 3 nibbles, high nibble of byte 1 must be 0)!
+        let mut g_bad_nib = g_valid.clone();
+        g_bad_nib[2] |= 0x10;
+        assert!(matches!(
+            g_tbl.decode_group(
+                &gray,
+                &g_layout,
+                &g_om,
+                16,
+                false,
+                (16, 4),
+                &g_bad_nib,
+                &mut g_out,
+                16,
+                false,
+                &|| Ok(()),
+                &mut core,
+            ),
+            Err(Error::Corrupt("nonzero unused predictor nibble"))
+        ));
+
+        // Trailing word (word_count = 1, 2 zero bytes) -> word count mismatch!
+        let mut g_extra_word = g_valid.clone();
+        let last = g_extra_word.len() - 1;
+        g_extra_word[last] = 1;
+        g_extra_word.extend_from_slice(&[0, 0]);
+        assert!(matches!(
+            g_tbl.decode_group(
+                &gray,
+                &g_layout,
+                &g_om,
+                16,
+                false,
+                (16, 4),
+                &g_extra_word,
+                &mut g_out,
+                16,
+                false,
+                &|| Ok(()),
+                &mut core,
+            ),
+            Err(Error::Corrupt("V4 adaptive rANS word count mismatch"))
+        ));
+
+        // Trailing byte after slot -> group trailing bytes!
+        let mut g_trail = g_valid.clone();
+        g_trail.push(0);
+        assert!(matches!(
+            g_tbl.decode_group(
+                &gray,
+                &g_layout,
+                &g_om,
+                16,
+                false,
+                (16, 4),
+                &g_trail,
+                &mut g_out,
+                16,
+                false,
+                &|| Ok(()),
+                &mut core,
+            ),
+            Err(Error::Corrupt("V4 adaptive group trailing bytes"))
+        ));
+    }
+
+    // 6. H_ADAPTIVE_MODELS + H_QUICK or in V3 header must fail closed;
+    //    opaque-alpha MapMode::Const + H_PALETTE/template special stripes under
+    //    H_ADAPTIVE_MODELS must roundtrip cleanly and reject non-zero model_id on special stripes.
+    {
+        for (v4, present) in [
+            (false, crate::v1::H_ADAPTIVE_MODELS),
+            (true, crate::v1::H_QUICK | crate::v1::H_ADAPTIVE_MODELS),
+        ] {
+            let mut head = Vec::new();
+            put_varint(&mut head, present);
+            head.extend_from_slice(&[16, 32, 0]);
+            let res = crate::v1::parse_head_root(
+                rgb8.clone(),
+                &mut ByteReader::new(&head),
+                &crate::parse::limits::Structure,
+                crate::supported_features(),
+                v4,
+            );
+            assert!(
+                res.is_err(),
+                "expected error for v4={v4} present={present:#x}"
+            );
+        }
+
+        // Opaque-alpha RGBA8 with MapMode::Const(255) + mixed template-palette & P_CRES stripes.
+        let mix_info = ImageInfo::new(512, 128, Channels::Rgba, SampleType::U8);
+        let mut mix_px = vec![0u8; 512 * 128 * 4];
+        let mut s = 0x1234_5678_9abc_def0u64;
+        for y in 0..128usize {
+            for x in 0..512usize {
+                let p = (y * 512 + x) * 4;
+                if y < 64 {
+                    // Top stripe: photographic noise
+                    s ^= s << 13;
+                    s ^= s >> 7;
+                    s ^= s << 17;
+                    let g = (((x * 3 + y * 5) & 255) as u8).wrapping_add((s & 7) as u8);
+                    mix_px[p] = g.wrapping_add(11).wrapping_add(((s >> 8) & 3) as u8);
+                    mix_px[p + 1] = g;
+                    mix_px[p + 2] = g.wrapping_sub(9).wrapping_add(((s >> 12) & 3) as u8);
+                    mix_px[p + 3] = 255;
+                } else {
+                    // Bottom stripe: 4-color UI block (template/palette territory)
+                    let idx = ((x / 16) ^ (y / 8)) & 3;
+                    let c = match idx {
+                        0 => [240, 240, 240],
+                        1 => [30, 60, 120],
+                        2 => [200, 50, 40],
+                        _ => [20, 20, 20],
+                    };
+                    mix_px[p..p + 3].copy_from_slice(&c);
+                    mix_px[p + 3] = 255;
+                }
+            }
+        }
+        let mix_file = crate::ImiEncoderConfig::lossless()
+            .tune_lossless(|t| {
+                t.stripe_rows = Some(64);
+                t.allow_zstd_groups = false;
+            })
+            .encode_samples(
+                crate::ImageRef::packed(&mix_px, &mix_info),
+                &crate::Metadata::default(),
+            )
+            .unwrap();
+        let mhdr = crate::header(&mix_file).unwrap();
+        assert!(mhdr.features.contains(crate::Feature::AdaptiveModels));
+        assert_eq!(crate::decode(&mix_file).unwrap().1, mix_px);
+
+        // Special stripe with nonzero model_id must be rejected as Corrupt.
+        let mut bad_special = Vec::new();
+        write_model_select(2, true, 3, &[1, 0, 0], &mut bad_special).unwrap();
+        bad_special.push(crate::v1::PAL_STRIPE);
+        assert!(matches!(
+            mixed_tbl.split_special_stripe(3, &bad_special),
+            Err(Error::Corrupt(
+                "V4 adaptive special stripe requires model_id 0"
+            ))
+        ));
     }
 }

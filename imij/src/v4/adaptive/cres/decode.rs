@@ -173,32 +173,34 @@ fn decode_row2_dispatch(
     cross: Option<&[[u8; NL]]>,
     out: [&mut [[u8; NL]]; 2],
 ) {
-    #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
-    {
-        use archmage::SimdToken;
-        if let Some(t) = archmage::X64V4xToken::summon() {
-            avx512::decode_row2_avx512_dispatch(
-                t, md, words, st, widths, lw, row, prev, cross, out,
-            );
-            return;
+    if md[0].dec.is_m8() == md[1].dec.is_m8() {
+        #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+        {
+            use archmage::SimdToken;
+            if let Some(t) = archmage::X64V4xToken::summon() {
+                avx512::decode_row2_avx512_dispatch(
+                    t, md, words, st, widths, lw, row, prev, cross, out,
+                );
+                return;
+            }
         }
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        use archmage::SimdToken;
-        if let Some(t) = archmage::X64V3Token::summon() {
-            x86::decode_row2_avx2_dispatch(t, md, words, st, widths, lw, row, prev, cross, out);
-            return;
+        #[cfg(target_arch = "x86_64")]
+        {
+            use archmage::SimdToken;
+            if let Some(t) = archmage::X64V3Token::summon() {
+                x86::decode_row2_avx2_dispatch(t, md, words, st, widths, lw, row, prev, cross, out);
+                return;
+            }
         }
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        use archmage::SimdToken;
-        if let Some(t) = archmage::NeonToken::summon() {
-            neon_rans::decode_row2_neon_dispatch(
-                t, md, words, st, widths, lw, row, prev, cross, out,
-            );
-            return;
+        #[cfg(target_arch = "aarch64")]
+        {
+            use archmage::SimdToken;
+            if let Some(t) = archmage::NeonToken::summon() {
+                neon_rans::decode_row2_neon_dispatch(
+                    t, md, words, st, widths, lw, row, prev, cross, out,
+                );
+                return;
+            }
         }
     }
     let [sa, sb] = st;
@@ -208,60 +210,88 @@ fn decode_row2_dispatch(
 }
 
 // =============================================================================
-// Full Stripe Decoder
+// Full Group Decoder (Section 2.6 layout after `model_select`)
 // =============================================================================
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn decode_stripe(
-    hdr: &RansV2Header,
+pub(crate) fn decode_group_after_select(
+    r: &mut ByteReader<'_>,
+    info: &ImageInfo,
+    layout: &Layout,
+    adaptive_color_allowed: bool,
+    slot_models: &[&DecModelV2],
     (width, rows): (usize, usize),
-    channels: Channels,
-    bytes: &[u8],
     output: &mut [u8],
     stride: usize,
-    scratch: &mut RansV2Scratch,
-    check_row: &mut dyn FnMut() -> Result<(), Error>,
+    scratch: &mut CresScratch,
+    check_row: &impl Fn() -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let nch = channels.count();
-    if hdr.models.len() != nch
-        || !matches!(channels, Channels::Gray | Channels::Rgb | Channels::Rgba)
+    let channels = info.channels;
+    let out_ch = channels.count();
+    let ns = slot_models.len();
+    let const_alpha: Option<u8> = if channels == Channels::Rgba
+        && ns == 3
+        && layout.maps.len() == 4
+        && layout.maps[3].mode == crate::mapping::MapMode::Const
+        && layout.maps[3].value <= 255
     {
-        return Err(BAD_RANS_V2);
+        Some(layout.maps[3].value as u8)
+    } else {
+        None
+    };
+    let valid_shape = match channels {
+        Channels::Gray => ns == 1,
+        Channels::Rgb => ns == 3,
+        Channels::Rgba => ns == 4 || const_alpha.is_some(),
+        _ => false,
+    };
+    if !valid_shape || width == 0 || rows == 0 {
+        return Err(BAD_ADAPTIVE);
     }
-    let row_bytes = width.checked_mul(nch).ok_or(Error::TooLarge)?;
+    let row_bytes = width.checked_mul(out_ch).ok_or(Error::TooLarge)?;
     let extent = rows
         .checked_sub(1)
         .and_then(|n| n.checked_mul(stride))
         .and_then(|n| n.checked_add(row_bytes))
         .ok_or(Error::TooLarge)?;
-    if width == 0 || stride < row_bytes || output.len() < extent {
-        return Err(Error::InvalidInput("rANS V2 output extent/stride"));
+    if stride < row_bytes || output.len() < extent {
+        return Err(Error::InvalidInput("V4 adaptive output extent/stride"));
     }
     let (lw, widths, active) = lane_widths(width);
-    let mut r = ByteReader::new(bytes);
-    let bucket_sel = r.u8()?;
-    let mut b_idx = [0usize; 4];
-    for s in 0..nch {
-        let b = ((bucket_sel >> (2 * s)) & 3) as usize;
-        if b >= hdr.buckets as usize {
-            return Err(BAD_RANS_V2);
-        }
-        b_idx[s] = b;
-    }
+
+    // 2. decor & 3. optional adapt_weights
     let decor = r.u8()?;
     let adapt = match decor {
         0 => None,
-        1 if nch >= 3 => None,
-        DECOR_ADAPT_PIX if nch >= 3 => Some(AdaptWeights::read_from(&mut r, active)?),
-        _ => return Err(BAD_RANS_V2),
+        1 if ns >= 3 => None,
+        DECOR_ADAPT_PIX if ns >= 3 => {
+            if !adaptive_color_allowed {
+                return Err(Error::Corrupt(
+                    "adaptive color stripe without the feature adaptive_color",
+                ));
+            }
+            Some(AdaptWeights::read_from(r, active)?)
+        }
+        _ => return Err(Error::Corrupt("bad decorrelation mode")),
     };
 
-    scratch.prepare(nch, lw, rows);
+    scratch.prepare(out_ch, lw, rows)?;
+    if let Some(a) = const_alpha {
+        scratch.pix_cur[3][..lw].fill([a; NL]);
+    }
     let pred_bytes = rows.saturating_sub(1).div_ceil(2);
-    for s in 0..nch {
+
+    // 4. Per-slot (4a. predictors + 4c. rANS stream) per Section 2.6
+    let mut states: [LaneState; 4] = core::array::from_fn(|_| LaneState::new());
+    let mut word_slices: [&[u8]; 4] = [&[]; 4];
+    let mut n_words = [0usize; 4];
+    for s in 0..ns {
         scratch.preds[s][0] = P_W;
         if pred_bytes > 0 {
             let pb = r.bytes(pred_bytes)?;
+            if (rows - 1) & 1 != 0 && (pb[pred_bytes - 1] & 0xf0) != 0 {
+                return Err(Error::Corrupt("nonzero unused predictor nibble"));
+            }
             for dy in 1..rows {
                 let idx = dy - 1;
                 let nib = if idx & 1 == 0 {
@@ -269,36 +299,30 @@ pub(crate) fn decode_stripe(
                 } else {
                     pb[idx >> 1] >> 4
                 };
-                if nib >= NUM_PREDS {
-                    return Err(BAD_RANS_V2);
+                if !PredSet::Mod10.admits(nib, false) {
+                    return Err(Error::Corrupt("bad predictor"));
                 }
                 scratch.preds[s][dy] = nib;
             }
-            if (rows - 1) & 1 != 0 && (pb[pred_bytes - 1] & 0xf0) != 0 {
-                return Err(BAD_RANS_V2);
-            }
         }
-    }
-
-    let mut states: [LaneState; 4] = core::array::from_fn(|_| LaneState::new());
-    let mut word_slices: [&[u8]; 4] = [&[]; 4];
-    let mut n_words = [0usize; 4];
-    for s in 0..nch {
         let init_raw = r.bytes(active * 4)?;
         for l in 0..active {
             let v = u32::from_le_bytes(init_raw[l * 4..l * 4 + 4].try_into().unwrap());
             if v < RANS_L {
-                return Err(BAD_RANS_V2);
+                return Err(Error::Corrupt("bad initial state"));
             }
             states[s].x[l] = v;
         }
         let nw = r.var_usize()?;
-        let wb = r.bytes(nw.checked_mul(2).ok_or(BAD_RANS_V2)?)?;
+        let wb = r.bytes(
+            nw.checked_mul(2)
+                .ok_or(Error::Corrupt("V4 adaptive word count overflow"))?,
+        )?;
         word_slices[s] = wb;
         n_words[s] = nw;
     }
     if r.remaining() != 0 {
-        return Err(BAD_RANS_V2);
+        return Err(Error::Corrupt("V4 adaptive group trailing bytes"));
     }
 
     let words: [Words<'_>; 4] = [
@@ -308,15 +332,26 @@ pub(crate) fn decode_stripe(
         Words::from_body(word_slices[3])?,
     ];
 
+    // Homogeneous log_m across all slots in this group (true for all normal files)
+    // enables overlapped 3-way / 4-way SIMD gather pipelines without runtime checks
+    // inside row kernels. Heterogeneous L8+L9 mixes fall back cleanly per slot.
+    #[cfg(any(
+        all(target_arch = "x86_64", feature = "avx512"),
+        target_arch = "aarch64"
+    ))]
+    let same_log_m = slot_models[1..ns]
+        .iter()
+        .all(|m| m.dec.is_m8() == slot_models[0].dec.is_m8());
+
     #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
-    let avx512_tok = if nch >= 3 {
+    let avx512_tok = if same_log_m && ns >= 3 {
         use archmage::SimdToken;
         archmage::X64V4xToken::summon()
     } else {
         None
     };
     #[cfg(target_arch = "aarch64")]
-    let neon_row3_tok = if nch == 3 {
+    let neon_row3_tok = if same_log_m && ns == 3 {
         use archmage::SimdToken;
         archmage::NeonToken::summon()
     } else {
@@ -334,7 +369,7 @@ pub(crate) fn decode_stripe(
 
     if use_row3 {
         decode_row_dispatch(
-            &hdr.models[0][b_idx[0]],
+            slot_models[0],
             &words[0],
             &mut states[0],
             &widths,
@@ -348,9 +383,9 @@ pub(crate) fn decode_stripe(
 
     for dy in 0..rows {
         check_row()?;
-        if nch == 1 {
+        if ns == 1 {
             decode_row_dispatch(
-                &hdr.models[0][b_idx[0]],
+                slot_models[0],
                 &words[0],
                 &mut states[0],
                 &widths,
@@ -369,11 +404,11 @@ pub(crate) fn decode_stripe(
                 &scratch.pix_prev[0],
                 &mut scratch.pix_cur[0],
             );
-        } else if nch == 3 {
+        } else if ns == 3 {
             // Slot 0 (G) first so slots 1 & 2 can use it as cross-channel context.
             if !use_row3 {
                 decode_row_dispatch(
-                    &hdr.models[0][b_idx[0]],
+                    slot_models[0],
                     &words[0],
                     &mut states[0],
                     &widths,
@@ -392,11 +427,7 @@ pub(crate) fn decode_stripe(
                 let [st0, st1, st2, _] = &mut states;
                 avx512::decode_row3_avx512_dispatch(
                     t512,
-                    [
-                        &hdr.models[1][b_idx[1]],
-                        &hdr.models[2][b_idx[2]],
-                        &hdr.models[0][b_idx[0]],
-                    ],
+                    [slot_models[1], slot_models[2], slot_models[0]],
                     [&words[1], &words[2], &words[0]],
                     [st1, st2, st0],
                     &widths,
@@ -418,11 +449,7 @@ pub(crate) fn decode_stripe(
                 let [st0, st1, st2, _] = &mut states;
                 neon_rans::decode_row3_neon_dispatch(
                     tneon,
-                    [
-                        &hdr.models[1][b_idx[1]],
-                        &hdr.models[2][b_idx[2]],
-                        &hdr.models[0][b_idx[0]],
-                    ],
+                    [slot_models[1], slot_models[2], slot_models[0]],
                     [&words[1], &words[2], &words[0]],
                     [st1, st2, st0],
                     &widths,
@@ -446,7 +473,7 @@ pub(crate) fn decode_stripe(
                 let [rc0, rc1, rc2, _] = &mut scratch.res_cur;
                 let [_, st1, st2, _] = &mut states;
                 decode_row2_dispatch(
-                    [&hdr.models[1][b_idx[1]], &hdr.models[2][b_idx[2]]],
+                    [slot_models[1], slot_models[2]],
                     [&words[1], &words[2]],
                     [st1, st2],
                     &widths,
@@ -498,10 +525,10 @@ pub(crate) fn decode_stripe(
                         avx512::decode_row4_avx512_dispatch(
                             t512,
                             [
-                                &hdr.models[1][b_idx[1]],
-                                &hdr.models[2][b_idx[2]],
-                                &hdr.models[0][b_idx[0]],
-                                &hdr.models[3][b_idx[3]],
+                                slot_models[1],
+                                slot_models[2],
+                                slot_models[0],
+                                slot_models[3],
                             ],
                             [&words[1], &words[2], &words[0], &words[3]],
                             [st1, st2, st0, st3],
@@ -520,11 +547,7 @@ pub(crate) fn decode_stripe(
                     } else {
                         avx512::decode_row3_avx512_dispatch(
                             t512,
-                            [
-                                &hdr.models[1][b_idx[1]],
-                                &hdr.models[2][b_idx[2]],
-                                &hdr.models[0][b_idx[0]],
-                            ],
+                            [slot_models[1], slot_models[2], slot_models[0]],
                             [&words[1], &words[2], &words[0]],
                             [st1, st2, st0],
                             &widths,
@@ -538,11 +561,7 @@ pub(crate) fn decode_stripe(
                 } else if !alpha_all_zero {
                     avx512::decode_row3_avx512_dispatch(
                         t512,
-                        [
-                            &hdr.models[1][b_idx[1]],
-                            &hdr.models[2][b_idx[2]],
-                            &hdr.models[3][b_idx[3]],
-                        ],
+                        [slot_models[1], slot_models[2], slot_models[3]],
                         [&words[1], &words[2], &words[3]],
                         [st1, st2, st3],
                         &widths,
@@ -559,7 +578,7 @@ pub(crate) fn decode_stripe(
                 } else {
                     avx512::decode_row2_avx512_dispatch(
                         t512,
-                        [&hdr.models[1][b_idx[1]], &hdr.models[2][b_idx[2]]],
+                        [slot_models[1], slot_models[2]],
                         [&words[1], &words[2]],
                         [st1, st2],
                         &widths,
@@ -577,12 +596,12 @@ pub(crate) fn decode_stripe(
             #[cfg(not(all(target_arch = "x86_64", feature = "avx512")))]
             let decoded_avx512 = false;
             if !decoded_avx512 {
-                // Non-AVX-512 (AVX2 / scalar): pair [G, A] (both cross=None), then [R', B'].
+                // Non-AVX-512 (AVX2 / NEON / scalar): pair [G, A] (both cross=None), then [R', B'].
                 if !alpha_all_zero {
                     let [rc0, _, _, rc3] = &mut scratch.res_cur;
                     let [st0, _, _, st3] = &mut states;
                     decode_row2_dispatch(
-                        [&hdr.models[0][b_idx[0]], &hdr.models[3][b_idx[3]]],
+                        [slot_models[0], slot_models[3]],
                         [&words[0], &words[3]],
                         [st0, st3],
                         &widths,
@@ -594,7 +613,7 @@ pub(crate) fn decode_stripe(
                     );
                 } else {
                     decode_row_dispatch(
-                        &hdr.models[0][b_idx[0]],
+                        slot_models[0],
                         &words[0],
                         &mut states[0],
                         &widths,
@@ -608,7 +627,7 @@ pub(crate) fn decode_stripe(
                 let [rc0, rc1, rc2, _] = &mut scratch.res_cur;
                 let [_, st1, st2, _] = &mut states;
                 decode_row2_dispatch(
-                    [&hdr.models[1][b_idx[1]], &hdr.models[2][b_idx[2]]],
+                    [slot_models[1], slot_models[2]],
                     [&words[1], &words[2]],
                     [st1, st2],
                     &widths,
@@ -682,7 +701,7 @@ pub(crate) fn decode_stripe(
         }
 
         // Write de-interleaved + inverse-color-lifted output row.
-        let dst = &mut output[dy * stride..][..width * nch];
+        let dst = &mut output[dy * stride..][..width * out_ch];
         crate::predict::write_row_u8(
             channels,
             [
@@ -699,7 +718,7 @@ pub(crate) fn decode_stripe(
             dst,
         )?;
 
-        for s in 0..nch {
+        for s in 0..ns {
             core::mem::swap(&mut scratch.res_prev[s], &mut scratch.res_cur[s]);
             core::mem::swap(&mut scratch.pix_prev[s], &mut scratch.pix_cur[s]);
         }
@@ -708,14 +727,14 @@ pub(crate) fn decode_stripe(
         }
     }
 
-    // Verify exact stream consumption & terminal states across all slots.
-    for s in 0..nch {
+    // Mandatory strict terminal-state validation across all slots and all 16 lanes.
+    for s in 0..ns {
         if states[s].wp != n_words[s] {
-            return Err(BAD_RANS_V2);
+            return Err(Error::Corrupt("V4 adaptive rANS word count mismatch"));
         }
-        for l in 0..active {
+        for l in 0..NL {
             if states[s].run[l] != 0 || states[s].x[l] != RANS_L {
-                return Err(BAD_RANS_V2);
+                return Err(Error::Corrupt("V4 adaptive rANS terminal state mismatch"));
             }
         }
     }
