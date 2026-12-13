@@ -4,11 +4,12 @@
 //! words are sign-flipped, and IEEE floats use the standard total-order bit
 //! map (flip every bit of negatives, flip only the sign bit of positives).
 //! Residuals are wrapping differences in that ordered domain, zigzag-mapped at
-//! the word width, and finally byte-shuffled. The packed word order is the
-//! raster's native channel-interleaved order; planar filters prepend one
-//! predictor id per pixel row, shared by every channel so the inverse can stay
-//! fused with packed output interleaving. This is the 32/64-bit extension of
-//! the study harness cited by the byte-filter lane brief.
+//! the word width, and finally byte-shuffled in MSB-first plane order (`byte_{B-1}`
+//! down to `byte_0`), matching the unified MSB-first byte-plane convention across
+//! V4 Section 12. The packed word order is the raster's native channel-interleaved
+//! order; planar filters prepend one predictor id per pixel row, shared by every
+//! channel so the inverse can stay fused with packed output interleaving. This is
+//! the 32/64-bit extension of the study harness cited by the byte-filter lane brief.
 
 use alloc::vec::Vec;
 #[cfg(feature = "encode")]
@@ -125,7 +126,10 @@ impl WideWord for u32 {
         dst: &mut [u8],
         sample: SampleType,
     ) {
-        let p: [&[u8]; 4] = core::array::from_fn(|k| &body[k * nwords + row_base..][..row_words]);
+        // Wire byte-plane order is MSB-first (`plane 0 = byte 3`, ..., `plane 3 = byte 0`);
+        // `wide_row` expects `p[k]` to be little-endian byte `k`.
+        let p: [&[u8]; 4] =
+            core::array::from_fn(|k| &body[(3 - k) * nwords + row_base..][..row_words]);
         super::wide_row::planar_row32::<CH>(mode, p, prev, dst, sample);
     }
     #[inline]
@@ -139,7 +143,8 @@ impl WideWord for u32 {
         sample: SampleType,
         first_row: bool,
     ) {
-        let p: [&[u8]; 4] = core::array::from_fn(|k| &body[k * nwords + row_base..][..row_words]);
+        let p: [&[u8]; 4] =
+            core::array::from_fn(|k| &body[(3 - k) * nwords + row_base..][..row_words]);
         super::wide_row::ordered_row32::<CH>(p, col0_prev, dst, sample, first_row);
     }
 }
@@ -206,7 +211,10 @@ impl WideWord for u64 {
         dst: &mut [u8],
         sample: SampleType,
     ) {
-        let p: [&[u8]; 8] = core::array::from_fn(|k| &body[k * nwords + row_base..][..row_words]);
+        // Wire byte-plane order is MSB-first (`plane 0 = byte 7`, ..., `plane 7 = byte 0`);
+        // `wide_row` expects `p[k]` to be little-endian byte `k`.
+        let p: [&[u8]; 8] =
+            core::array::from_fn(|k| &body[(7 - k) * nwords + row_base..][..row_words]);
         super::wide_row::planar_row64::<CH>(mode, p, prev, dst, sample);
     }
     #[inline]
@@ -220,7 +228,8 @@ impl WideWord for u64 {
         sample: SampleType,
         first_row: bool,
     ) {
-        let p: [&[u8]; 8] = core::array::from_fn(|k| &body[k * nwords + row_base..][..row_words]);
+        let p: [&[u8]; 8] =
+            core::array::from_fn(|k| &body[(7 - k) * nwords + row_base..][..row_words]);
         super::wide_row::ordered_row64::<CH>(p, col0_prev, dst, sample, first_row);
     }
 }
@@ -230,7 +239,7 @@ impl WideWord for u64 {
 fn write_shuffled_word<W: WideWord>(out: &mut [u8], nwords: usize, index: usize, z: W) {
     let bytes = z.le_bytes();
     for (k, &b) in bytes[..W::BYTES].iter().enumerate() {
-        out[k * nwords + index] = b;
+        out[(W::BYTES - 1 - k) * nwords + index] = b;
     }
 }
 

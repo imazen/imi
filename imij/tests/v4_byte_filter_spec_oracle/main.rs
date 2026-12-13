@@ -220,19 +220,17 @@ pub fn decode_v4_filter_image(file: &[u8]) -> Result<DecodedImage, OracleErr> {
         .checked_mul(height as usize)
         .ok_or(too_large("image overflow"))?;
     // Check group geometry admission before allocating output for oversized-group tests.
-    // Per SPEC_V4.md §12.4, in a Quick Tag 1 + Tag 2 hybrid, Tag 1's stricter
-    // `h * (w * bpp + 16) <= 2,093,056` bound applies at group admission.
+    // Per SPEC_V4.md §12.4, a group rectangle is admitted if at least one enabled
+    // coder accepts its geometry; each group then enforces its own selected coder's
+    // bound (`t1_group_fits` or `t2_group_fits`).
     for gr in 0..g_rows {
         for gc in 0..g_cols {
             let gx = gc * gw;
             let gy = gr * stripe_rows;
             let rw = gw.min(width - gx) as usize;
             let rh = stripe_rows.min(height - gy) as usize;
-            let fits = if zstd_groups {
-                t1_group_fits(rw, rh, bpp)
-            } else {
-                t2_group_fits(rw, rh, bpp)
-            };
+            let fits = (zstd_groups && t1_group_fits(rw, rh, bpp))
+                || (fast_lz && t2_group_fits(rw, rh, bpp));
             if !fits {
                 return Err(too_large("group geometry violates §12 bounds"));
             }

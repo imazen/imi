@@ -61,9 +61,13 @@ neg_t1_reserved_block_type_3	Corrupt	517	Tag 1 Zstd frame with reserved block ty
 neg_t1_dict_id_without_context	Corrupt	521	Tag 1 frame with nonzero dict_id_flag when no SharedZstdContext exists
 neg_t1_dict_id_zero_without_context	Corrupt	518	Tag 1 frame with explicit dict_id=0 (dict_id_flag=1) when no SharedZstdContext exists
 neg_t1_wrong_dict_id	Corrupt	2576	Tag 1 frame with dict_id mismatched against SharedZstdContext
+neg_t1_dict_id_zero_with_context	Corrupt	4668	Tag 1 frame with explicit dict_id=0 (dict_id_flag=1) even when SharedZstdContext exists
+neg_t1_dict_zero_id_in_shared_context	Corrupt	4667	SharedZstdContext formatted dictionary with Dictionary_ID == 0
 neg_t1_geometry_too_large	TooLarge	48	Tag 1 group geometry exceeding 524,288 pixels / 2 MiB-4 KiB cap
 neg_t2_geometry_pixels_too_large	TooLarge	52	Tag 2 group geometry exceeding 524,288 pixel cap
 neg_t2_geometry_bytes_too_large	TooLarge	53	Tag 2 group geometry exceeding 2,093,056 raw byte cap (<=524,288 px)
+neg_hyb_t1_t2_quick_t1_geom_too_large	TooLarge	58	Quick Tag 1 + Tag 2 hybrid with 256x2040 RGBA8 group coded as Tag 1 (fits Tag 2 only)
+neg_hyb_t1_t2_quick_both_geom_too_large	TooLarge	66	Quick Tag 1 + Tag 2 hybrid with 256x2048 RGBA8 group exceeding both Tag 1 and Tag 2 caps
 neg_t2_misa_oversized_header	Corrupt	519	Tag 2 misa77 header claiming decompressed_size > max_cap
 neg_t2_misa_wrong_fixed_len	Corrupt	518	Tag 2 misa77 valid stream whose length != fixed filter length
 neg_t2_minlz_wrong_fixed_len	Corrupt	511	Tag 2 MinLZ block whose decoded length != fixed filter length

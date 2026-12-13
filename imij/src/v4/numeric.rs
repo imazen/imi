@@ -201,9 +201,6 @@ impl NumericModel {
         let width = u128::from(rect.width());
         let rows = u128::from(rect.height());
         let row = width * p.bpp() as u128;
-        if p.quick && p.fast_lz_groups && !p.zstd_groups {
-            return super::fast_lz::execution_cost(width, rows, p.bpp() as u128);
-        }
         if let Some(ref tbl) = p.adaptive_models
             && !tbl.has_nsum()
             && !tbl.has_cres()
@@ -276,9 +273,22 @@ impl NumericModel {
             }
             return Ok((bytes, work));
         }
-        if p.quick && p.zstd_groups {
-            let (mut bytes, mut work) =
-                super::zstd_filter::execution_cost(width, rows, p.bpp() as u128)?;
+        if p.quick && (p.zstd_groups || p.fast_lz_groups) {
+            let mut bytes = 0u128;
+            let mut work = 0u128;
+            let mut any_fits = false;
+            if p.zstd_groups
+                && super::zstd_filter::group_fits(
+                    rect.width() as usize,
+                    rect.height() as usize,
+                    p.bpp(),
+                )
+            {
+                let (zb, zw) = super::zstd_filter::execution_cost(width, rows, p.bpp() as u128)?;
+                bytes = bytes.checked_add(zb).ok_or(Error::TooLarge)?;
+                work = work.max(zw);
+                any_fits = true;
+            }
             if p.fast_lz_groups
                 && super::fast_lz::group_fits(
                     rect.width() as usize,
@@ -289,6 +299,10 @@ impl NumericModel {
                 let (fb, fw) = super::fast_lz::execution_cost(width, rows, p.bpp() as u128)?;
                 bytes = bytes.checked_add(fb).ok_or(Error::TooLarge)?;
                 work = work.max(fw);
+                any_fits = true;
+            }
+            if !any_fits {
+                return Err(Error::TooLarge);
             }
             return Ok((bytes, work));
         }

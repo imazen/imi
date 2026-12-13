@@ -845,3 +845,73 @@ fn compact_max_effort_roundtrips_multigroup_rgb8_exact() {
     assert_eq!(dec_info.height, h);
     assert_eq!(dec_px, px);
 }
+
+#[test]
+fn dict_id_rule_rejects_zero_id_in_shared_context_and_frames() {
+    let training: Vec<Vec<u8>> = (0..24)
+        .map(|offset| {
+            (0..512)
+                .map(|i| ((i + offset * 5) * 19 % 251) as u8 ^ ((i + offset) / 16) as u8)
+                .collect()
+        })
+        .collect();
+    let samples: Vec<_> = training.iter().map(Vec::as_slice).collect();
+    let dict_ok = dict::train_dictionary(&samples, 2048).expect("train dict");
+    let field_ok = SharedZstdContext::encode_dict_field(&dict_ok).unwrap();
+    let mut fr = ByteReader::new(&field_ok);
+    let dlen = fr.var_usize().unwrap();
+    let shared = SharedZstdContext::parse(fr.bytes(dlen).unwrap()).unwrap();
+
+    // 1. Dictionary_ID == 0 in SharedZstdContext must be rejected everywhere.
+    let mut dict_zero_id = dict_ok.clone();
+    dict_zero_id[4..8].copy_from_slice(&0u32.to_le_bytes());
+    assert!(matches!(
+        SharedZstdContext::encode_dict_field(&dict_zero_id),
+        Err(Error::Corrupt(_))
+    ));
+    assert!(matches!(
+        dict::GroupCompressor::with_dictionary(3, &dict_zero_id),
+        Err(Error::Corrupt(_))
+    ));
+    let mut zero_blob = vec![0x01u8];
+    put_varint(&mut zero_blob, dict_zero_id.len() as u64);
+    zero_blob.extend_from_slice(&dict_zero_id);
+    assert!(matches!(
+        SharedZstdContext::parse(&zero_blob),
+        Err(Error::Corrupt(_))
+    ));
+
+    // 2. Build a valid no-dict frame and mutate it to carry explicit dict_id_flag=1, dict_id=0.
+    let mut comp = dict::GroupCompressor::new(1);
+    let mut no_dict_frame = Vec::new();
+    comp.compress(&mut no_dict_frame, &training[0]).unwrap();
+    assert_eq!(no_dict_frame[4] & 3, 0);
+
+    let mut zero_id_frame = Vec::with_capacity(no_dict_frame.len() + 1);
+    zero_id_frame.extend_from_slice(&no_dict_frame[..4]);
+    zero_id_frame.push((no_dict_frame[4] & !3) | 1); // dict_id_flag = 1 (1-byte dict_id)
+    zero_id_frame.push(0u8); // explicit dict_id = 0
+    zero_id_frame.extend_from_slice(&no_dict_frame[5..]);
+
+    // Encoder rewriter must refuse explicit zero dict_id.
+    assert!(matches!(
+        dict::rewrite_single_segment(&zero_id_frame, training[0].len()),
+        Err(Error::Corrupt(_))
+    ));
+
+    // Decoder must reject explicit dict_id == 0 BOTH with and without SharedZstdContext,
+    // while accepting dict_id_flag == 0 both with and without SharedZstdContext.
+    let mut scratch = ZstdFilterScratch::default();
+    for ctx in [None, Some(&shared)] {
+        assert_eq!(
+            scratch
+                .decompress_exact(&no_dict_frame, training[0].len(), ctx)
+                .unwrap(),
+            training[0].as_slice()
+        );
+        assert!(matches!(
+            scratch.decompress_exact(&zero_id_frame, training[0].len(), ctx),
+            Err(Error::Corrupt(_))
+        ));
+    }
+}

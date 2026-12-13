@@ -33,6 +33,9 @@ pub(crate) fn parse_shared_zstd_context(blob: &[u8]) -> Result<SharedDict, Oracl
         .with_dictionary_bytes(dict)
         .map_err(|_| corrupt("SharedZstdContext invalid RFC 8878 dictionary"))?;
     let dict_id = u32::from_le_bytes(dict[4..8].try_into().unwrap());
+    if dict_id == 0 {
+        return Err(corrupt("SharedZstdContext Dictionary_ID == 0"));
+    }
     Ok(SharedDict {
         dict_bytes: dict.to_vec(),
         dict_id,
@@ -54,9 +57,6 @@ fn decompress_zstd_single_segment(
         return Err(corrupt("Zstd frame header descriptor violates §12.2.3"));
     }
     let did_flag = d & 3;
-    if did_flag != 0 && shared.is_none() {
-        return Err(corrupt("Zstd dict_id_flag != 0 without SharedZstdContext"));
-    }
     let did_len = match did_flag {
         0 => 0,
         1 => 1,
@@ -67,8 +67,11 @@ fn decompress_zstd_single_segment(
     for (i, &b) in r.bytes(did_len)?.iter().enumerate() {
         frame_dict_id |= u32::from(b) << (8 * i);
     }
-    if frame_dict_id != 0 {
-        let ctx = shared.ok_or(corrupt("missing dict"))?;
+    if did_flag != 0 {
+        if frame_dict_id == 0 {
+            return Err(corrupt("Zstd dict_id_flag != 0 with dict_id == 0"));
+        }
+        let ctx = shared.ok_or(corrupt("Zstd dict_id_flag != 0 without SharedZstdContext"))?;
         if frame_dict_id != ctx.dict_id {
             return Err(corrupt("Zstd dict_id mismatch"));
         }
@@ -104,7 +107,7 @@ fn decompress_zstd_single_segment(
         return Err(corrupt("Zstd trailing bytes after last block"));
     }
 
-    let mut dec = if frame_dict_id != 0 {
+    let mut dec = if did_flag != 0 {
         let ctx = shared.unwrap();
         zenzstd::Decompressor::new()
             .with_dictionary_bytes(&ctx.dict_bytes)
@@ -449,19 +452,19 @@ pub(crate) fn decode_t1_group(
                     .enumerate()
                 {
                     if sg16 {
-                        let g = u16::from_be_bytes([prev[0][x], prev[1][x]]);
-                        let dr = u16::from_be_bytes([prev[2][x], prev[3][x]]);
-                        let db = u16::from_be_bytes([prev[4][x], prev[5][x]]);
+                        let g = u16::from_be_bytes([prev[0][x], prev[ch][x]]);
+                        let dr = u16::from_be_bytes([prev[1][x], prev[ch + 1][x]]);
+                        let db = u16::from_be_bytes([prev[2][x], prev[ch + 2][x]]);
                         px[0..2].copy_from_slice(&dr.wrapping_add(g).to_le_bytes());
                         px[2..4].copy_from_slice(&g.to_le_bytes());
                         px[4..6].copy_from_slice(&db.wrapping_add(g).to_le_bytes());
                         if ch == 4 {
-                            let a = u16::from_be_bytes([prev[6][x], prev[7][x]]);
+                            let a = u16::from_be_bytes([prev[3][x], prev[ch + 3][x]]);
                             px[6..8].copy_from_slice(&a.to_le_bytes());
                         }
                     } else {
                         for c in 0..ch {
-                            let word = u16::from_be_bytes([prev[c * 2][x], prev[c * 2 + 1][x]]);
+                            let word = u16::from_be_bytes([prev[c][x], prev[ch + c][x]]);
                             px[c * 2..c * 2 + 2].copy_from_slice(&word.to_le_bytes());
                         }
                     }

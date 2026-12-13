@@ -16,6 +16,7 @@ const SHARED_FLAG_ZSTD_DICT: u8 = 0x01;
 
 pub(crate) struct SharedZstdContext {
     bytes: Vec<u8>,
+    dict_id: u32,
     dict_tag: u128,
 }
 
@@ -36,6 +37,10 @@ impl SharedZstdContext {
         if r.remaining() != 0 || dict[..4] != [0x37, 0xa4, 0x30, 0xec] {
             return Err(BAD_SHARED);
         }
+        let dict_id = u32::from_le_bytes(dict[4..8].try_into().unwrap());
+        if dict_id == 0 {
+            return Err(BAD_SHARED);
+        }
         // Validate the formatted Zstd dictionary eagerly so corrupt headers
         // fail at open() instead of mid-decode.
         zenzstd::Decompressor::new()
@@ -48,6 +53,7 @@ impl SharedZstdContext {
         owned.extend_from_slice(dict);
         Ok(Self {
             bytes: owned,
+            dict_id,
             dict_tag: zenhash::xxh3_128(dict),
         })
     }
@@ -58,6 +64,7 @@ impl SharedZstdContext {
     pub(crate) fn encode_dict_field(dict: &[u8]) -> Result<Vec<u8>, Error> {
         if !(8..=MAX_SHARED_DICT_BYTES).contains(&dict.len())
             || dict[..4] != [0x37, 0xa4, 0x30, 0xec]
+            || u32::from_le_bytes(dict[4..8].try_into().unwrap()) == 0
         {
             return Err(BAD_SHARED);
         }
@@ -127,6 +134,10 @@ impl SharedZstdContext {
         {
             return Err(BAD_SHARED);
         }
+        let dict_id = u32::from_le_bytes(dict[4..8].try_into().unwrap());
+        if dict_id == 0 {
+            return Err(BAD_SHARED);
+        }
         let mut owned = Vec::new();
         owned
             .try_reserve_exact(dict.len())
@@ -134,6 +145,7 @@ impl SharedZstdContext {
         owned.extend_from_slice(dict);
         Ok(Self {
             bytes: owned,
+            dict_id,
             dict_tag: zenhash::xxh3_128(dict),
         })
     }
@@ -163,6 +175,12 @@ impl GroupCompressor {
     }
 
     pub(super) fn with_dictionary(level: i32, dict: &[u8]) -> Result<Self, Error> {
+        if !(8..=MAX_SHARED_DICT_BYTES).contains(&dict.len())
+            || dict[..4] != [0x37, 0xa4, 0x30, 0xec]
+            || u32::from_le_bytes(dict[4..8].try_into().unwrap()) == 0
+        {
+            return Err(BAD_SHARED);
+        }
         let compressor = Compressor::new(CompressionLevel::Level(level))
             .with_formatted_dictionary(dict)
             .map_err(|_| BAD_SHARED)?;
@@ -354,6 +372,9 @@ pub(super) fn rewrite_single_segment(
         reader.u8()?; // Window descriptor.
     }
     let dict_id = reader.bytes(dictionary_id_bytes(flags))?;
+    if !dict_id.is_empty() && dict_id.iter().all(|&b| b == 0) {
+        return Err(BAD_FRAME);
+    }
     let orig_fcs_len = match flags >> 6 {
         0 => usize::from(single),
         1 => 2,
@@ -392,7 +413,10 @@ pub(super) fn rewrite_single_segment(
 pub(super) fn train_dictionary(samples: &[&[u8]], max_size: usize) -> Option<Vec<u8>> {
     let dict =
         zenzstd::dict::train_from_samples(samples, max_size.min(MAX_SHARED_DICT_BYTES)).ok()?;
-    (dict.len() <= MAX_SHARED_DICT_BYTES).then_some(dict)
+    ((8..=MAX_SHARED_DICT_BYTES).contains(&dict.len())
+        && dict[..4] == [0x37, 0xa4, 0x30, 0xec]
+        && u32::from_le_bytes(dict[4..8].try_into().unwrap()) != 0)
+        .then_some(dict)
 }
 
 fn dictionary_id_bytes(descriptor: u8) -> usize {
@@ -404,7 +428,12 @@ fn dictionary_id_bytes(descriptor: u8) -> usize {
     }
 }
 
-fn frame_size(frame: &[u8], lower: usize, upper: usize, allow_dict: bool) -> Result<usize, Error> {
+fn frame_size(
+    frame: &[u8],
+    lower: usize,
+    upper: usize,
+    expected_dict_id: Option<u32>,
+) -> Result<usize, Error> {
     // Single segment makes the frame's content size its entire window. Zero
     // checksum bits restrict the lab grammar to one frame without a checksum.
     let mut r = ByteReader::new(frame);
@@ -413,10 +442,19 @@ fn frame_size(frame: &[u8], lower: usize, upper: usize, allow_dict: bool) -> Res
     }
     let descriptor = r.u8()?;
     let dict_id_flag = descriptor & 3;
-    if (descriptor & 0x3c) != 0x20 || (!allow_dict && dict_id_flag != 0) {
+    if (descriptor & 0x3c) != 0x20 {
         return Err(BAD_FRAME);
     }
-    r.bytes(dictionary_id_bytes(descriptor))?;
+    let did_bytes = r.bytes(dictionary_id_bytes(descriptor))?;
+    if dict_id_flag != 0 {
+        let mut frame_dict_id = 0u32;
+        for (i, &b) in did_bytes.iter().enumerate() {
+            frame_dict_id |= u32::from(b) << (8 * i);
+        }
+        if frame_dict_id == 0 || expected_dict_id != Some(frame_dict_id) {
+            return Err(BAD_FRAME);
+        }
+    }
     let size = match descriptor >> 6 {
         0 => u64::from(r.u8()?),
         1 => u64::from(r.u16()?) + 256,
@@ -475,8 +513,8 @@ impl ZstdFilterScratch {
         ring_len: usize,
         shared: Option<&SharedZstdContext>,
     ) -> Result<(&mut [u8], &mut [u8]), Error> {
-        let allow_dict = shared.is_some();
-        let size = frame_size(frame, expected, expected, allow_dict)?;
+        let expected_dict_id = shared.map(|ctx| ctx.dict_id);
+        let size = frame_size(frame, expected, expected, expected_dict_id)?;
         self.data
             .try_reserve_exact(size.saturating_sub(self.data.len()))
             .map_err(|_| Error::TooLarge)?;
@@ -500,8 +538,8 @@ impl ZstdFilterScratch {
         upper: usize,
         shared: Option<&SharedZstdContext>,
     ) -> Result<&mut [u8], Error> {
-        let allow_dict = shared.is_some();
-        let size = frame_size(frame, lower, upper, allow_dict)?;
+        let expected_dict_id = shared.map(|ctx| ctx.dict_id);
+        let size = frame_size(frame, lower, upper, expected_dict_id)?;
         self.data
             .try_reserve_exact(size.saturating_sub(self.data.len()))
             .map_err(|_| Error::TooLarge)?;

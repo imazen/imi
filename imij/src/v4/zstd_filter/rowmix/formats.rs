@@ -24,27 +24,28 @@ pub(in crate::v4::zstd_filter) fn build_wide16_split(
                 let b = u16::from_ne_bytes([row[p + 4], row[p + 5]]);
                 let dr = r.wrapping_sub(g);
                 let db = b.wrapping_sub(g);
-                // Store [G, dR, dB, (A)] as [MSB, LSB] per channel
+                // Store [G, dR, dB, (A)] grouped by byte significance:
+                // all MSB planes first, then all LSB planes.
                 let [gl, gh] = g.to_le_bytes();
                 let [rl, rh] = dr.to_le_bytes();
                 let [bl, bh] = db.to_le_bytes();
                 planes[0][base + x] = gh;
-                planes[1][base + x] = gl;
-                planes[2][base + x] = rh;
-                planes[3][base + x] = rl;
-                planes[4][base + x] = bh;
-                planes[5][base + x] = bl;
+                planes[1][base + x] = rh;
+                planes[2][base + x] = bh;
+                planes[channels][base + x] = gl;
+                planes[channels + 1][base + x] = rl;
+                planes[channels + 2][base + x] = bl;
                 if channels == 4 {
                     let [hi, lo] = u16::from_ne_bytes([row[p + 6], row[p + 7]]).to_be_bytes();
-                    planes[6][base + x] = hi;
+                    planes[3][base + x] = hi;
                     planes[7][base + x] = lo;
                 }
             } else {
                 for c in 0..channels {
                     let i = p + c * 2;
                     let [hi, lo] = u16::from_ne_bytes([row[i], row[i + 1]]).to_be_bytes();
-                    planes[c * 2][base + x] = hi;
-                    planes[c * 2 + 1][base + x] = lo;
+                    planes[c][base + x] = hi;
+                    planes[channels + c][base + x] = lo;
                 }
             }
         }
@@ -379,11 +380,15 @@ pub(in crate::v4::zstd_filter) fn decode_other(
                     simd::rowmix_1plane(mode, src, prev, &mut empty);
                 }
                 let dst = &mut output[y * stride..][..row_bytes];
+                let lo_base = nch * width;
                 if sg16 {
                     for x in 0..width {
-                        let g = u16::from_le_bytes([ring[width + x], ring[x]]);
-                        let dr = u16::from_le_bytes([ring[3 * width + x], ring[2 * width + x]]);
-                        let db = u16::from_le_bytes([ring[5 * width + x], ring[4 * width + x]]);
+                        let g = u16::from_le_bytes([ring[lo_base + x], ring[x]]);
+                        let dr = u16::from_le_bytes([ring[lo_base + width + x], ring[width + x]]);
+                        let db = u16::from_le_bytes([
+                            ring[lo_base + 2 * width + x],
+                            ring[2 * width + x],
+                        ]);
                         let r = dr.wrapping_add(g).to_ne_bytes();
                         let gb = g.to_ne_bytes();
                         let b = db.wrapping_add(g).to_ne_bytes();
@@ -395,7 +400,10 @@ pub(in crate::v4::zstd_filter) fn decode_other(
                         dst[p + 4] = b[0];
                         dst[p + 5] = b[1];
                         if nch == 4 {
-                            let a = u16::from_be_bytes([ring[6 * width + x], ring[7 * width + x]]);
+                            let a = u16::from_be_bytes([
+                                ring[3 * width + x],
+                                ring[lo_base + 3 * width + x],
+                            ]);
                             dst[p + 6..p + 8].copy_from_slice(&a.to_ne_bytes());
                         }
                     }
@@ -404,8 +412,8 @@ pub(in crate::v4::zstd_filter) fn decode_other(
                         let p = x * nplanes;
                         for c in 0..nch {
                             let word = u16::from_be_bytes([
-                                ring[(c * 2) * width + x],
-                                ring[(c * 2 + 1) * width + x],
+                                ring[c * width + x],
+                                ring[lo_base + c * width + x],
                             ]);
                             let i = p + c * 2;
                             dst[i..i + 2].copy_from_slice(&word.to_ne_bytes());

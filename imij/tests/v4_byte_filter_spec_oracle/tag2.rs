@@ -563,7 +563,7 @@ fn inverse_t2_filter(
                     for x in 0..w {
                         for c in 0..ch {
                             let idx = (y * w + x) * ch + c;
-                            let z = u32::from_le_bytes([
+                            let z = u32::from_be_bytes([
                                 raw[idx],
                                 raw[nwords + idx],
                                 raw[2 * nwords + idx],
@@ -597,7 +597,7 @@ fn inverse_t2_filter(
                             for k in 0..8 {
                                 zb[k] = raw[k * nwords + idx];
                             }
-                            let z = u64::from_le_bytes(zb);
+                            let z = u64::from_be_bytes(zb);
                             let pred = if x > 0 {
                                 west[c]
                             } else if y > 0 {
@@ -635,7 +635,7 @@ fn inverse_t2_filter(
                     for x in 0..w {
                         for c in 0..ch {
                             let idx = (y * w + x) * ch + c;
-                            let z = u32::from_le_bytes([
+                            let z = u32::from_be_bytes([
                                 body[idx],
                                 body[nwords + idx],
                                 body[2 * nwords + idx],
@@ -671,7 +671,7 @@ fn inverse_t2_filter(
                             for k in 0..8 {
                                 zb[k] = body[k * nwords + idx];
                             }
-                            let z = u64::from_le_bytes(zb);
+                            let z = u64::from_be_bytes(zb);
                             let nv = prev[x * ch + c];
                             let pred = match m {
                                 0 => 0,

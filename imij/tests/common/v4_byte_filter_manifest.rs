@@ -1135,6 +1135,18 @@ pub const POS_VECTORS: &[PosVector] = &[
         xxh3_128: 0x1215fe21303812d956b22d43bdb7333d_u128,
         bytes: include_bytes!("../vectors/v4_byte_filters/pos/hyb_t1_t2_single_tag_used.imi"),
     },
+    PosVector {
+        name: "hyb_t1_t2_quick_t2_only_geom",
+        tag: "HYB",
+        width: 256,
+        height: 2040,
+        channels_code: 4,
+        sample_code: 0,
+        extended: false,
+        multi_group: false,
+        xxh3_128: 0x31bf3e4ae219a07f45022590e809261b_u128,
+        bytes: include_bytes!("../vectors/v4_byte_filters/pos/hyb_t1_t2_quick_t2_only_geom.imi"),
+    },
 ];
 
 pub const NEG_VECTORS: &[NegVector] = &[
@@ -1463,6 +1475,20 @@ pub const NEG_VECTORS: &[NegVector] = &[
         bytes: include_bytes!("../vectors/v4_byte_filters/neg/neg_t1_wrong_dict_id.imi"),
     },
     NegVector {
+        name: "neg_t1_dict_id_zero_with_context",
+        expect: NegError::Corrupt,
+        bytes: include_bytes!(
+            "../vectors/v4_byte_filters/neg/neg_t1_dict_id_zero_with_context.imi"
+        ),
+    },
+    NegVector {
+        name: "neg_t1_dict_zero_id_in_shared_context",
+        expect: NegError::Corrupt,
+        bytes: include_bytes!(
+            "../vectors/v4_byte_filters/neg/neg_t1_dict_zero_id_in_shared_context.imi"
+        ),
+    },
+    NegVector {
         name: "neg_t1_geometry_too_large",
         expect: NegError::TooLarge,
         bytes: include_bytes!("../vectors/v4_byte_filters/neg/neg_t1_geometry_too_large.imi"),
@@ -1478,6 +1504,20 @@ pub const NEG_VECTORS: &[NegVector] = &[
         name: "neg_t2_geometry_bytes_too_large",
         expect: NegError::TooLarge,
         bytes: include_bytes!("../vectors/v4_byte_filters/neg/neg_t2_geometry_bytes_too_large.imi"),
+    },
+    NegVector {
+        name: "neg_hyb_t1_t2_quick_t1_geom_too_large",
+        expect: NegError::TooLarge,
+        bytes: include_bytes!(
+            "../vectors/v4_byte_filters/neg/neg_hyb_t1_t2_quick_t1_geom_too_large.imi"
+        ),
+    },
+    NegVector {
+        name: "neg_hyb_t1_t2_quick_both_geom_too_large",
+        expect: NegError::TooLarge,
+        bytes: include_bytes!(
+            "../vectors/v4_byte_filters/neg/neg_hyb_t1_t2_quick_both_geom_too_large.imi"
+        ),
     },
     NegVector {
         name: "neg_t2_misa_oversized_header",
