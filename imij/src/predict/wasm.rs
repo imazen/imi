@@ -1,16 +1,21 @@
-use super::*;
+//! Shared WASM128 8-bit predictor and row-output kernels (`#[attune]`).
+
+use super::{
+    P_AVG_WN, P_AVG_WNE, P_GRAD, P_MED, P_MOD_AVG_NNE, P_MOD_CLAMPED_GRAD, P_MOD_PLANAR3, P_N,
+    P_PAETH, P_W,
+};
+use crate::adapt_color::AdaptWeights;
+use crate::rans::NL;
 use archmage::prelude::*;
 
-#[rite(import_intrinsics)]
-#[inline(always)]
+#[attune(wrap, import_intrinsics)]
 fn unzigzag16_wasm(_t: Wasm128Token, r: v128) -> v128 {
     let z8 = u8x16_splat(0);
     let one8 = u8x16_splat(1);
     v128_xor(u8x16_shr(r, 1), u8x16_sub(z8, v128_and(r, one8)))
 }
 
-#[rite(import_intrinsics)]
-#[inline(always)]
+#[attune(wrap, import_intrinsics)]
 fn paeth8_half_wasm(_t: Wasm128Token, w16: v128, n16: v128, nw16: v128) -> v128 {
     let pa = i16x8_abs(i16x8_sub(n16, nw16));
     let pb = i16x8_abs(i16x8_sub(w16, nw16));
@@ -22,9 +27,8 @@ fn paeth8_half_wasm(_t: Wasm128Token, w16: v128, n16: v128, nw16: v128) -> v128 
 }
 
 /// 16-lane WASM128 spatial reconstruction for all 10 modular-safe 8-bit predictors.
-#[arcane(import_intrinsics)]
-#[allow(clippy::too_many_arguments)]
-pub(super) fn unpredict_row_wasm(
+#[attune(wrap, import_intrinsics)]
+pub(super) fn unpredict_row_wasm<const UNZIGZAG: bool>(
     t: Wasm128Token,
     pred_id: u8,
     lw: usize,
@@ -34,10 +38,14 @@ pub(super) fn unpredict_row_wasm(
     prev_pix: &[[u8; NL]],
     cur_pix: &mut [[u8; NL]],
 ) {
+    if lw == 0 {
+        return;
+    }
     if row == 0 {
         let mut w = u8x16_splat(0);
         for x in 0..lw {
-            let dz = unzigzag16_wasm(t, v128_load(&res[x]));
+            let rv = v128_load(&res[x]);
+            let dz = if UNZIGZAG { unzigzag16_wasm(t, rv) } else { rv };
             w = u8x16_add(w, dz);
             v128_store(&mut cur_pix[x], w);
         }
@@ -56,7 +64,8 @@ pub(super) fn unpredict_row_wasm(
                 let $w = w;
                 let $nw = nw;
                 let p = $pred;
-                let dz = unzigzag16_wasm(t, v128_load(&res[x]));
+                let rv = v128_load(&res[x]);
+                let dz = if UNZIGZAG { unzigzag16_wasm(t, rv) } else { rv };
                 let cur = u8x16_add(p, dz);
                 v128_store(&mut cur_pix[x], cur);
                 w = cur;
@@ -73,7 +82,8 @@ pub(super) fn unpredict_row_wasm(
                 let $w = w;
                 let $nw = nw;
                 let p = $pred;
-                let dz = unzigzag16_wasm(t, v128_load(&res[x]));
+                let rv = v128_load(&res[x]);
+                let dz = if UNZIGZAG { unzigzag16_wasm(t, rv) } else { rv };
                 let cur = u8x16_add(p, dz);
                 v128_store(&mut cur_pix[x], cur);
                 w = cur;
@@ -92,7 +102,8 @@ pub(super) fn unpredict_row_wasm(
                 let $w = w;
                 let $nw = nw;
                 let p = $pred;
-                let dz = unzigzag16_wasm(t, v128_load(&res[x]));
+                let rv = v128_load(&res[x]);
+                let dz = if UNZIGZAG { unzigzag16_wasm(t, rv) } else { rv };
                 let cur = u8x16_add(p, dz);
                 v128_store(&mut cur_pix[x], cur);
                 w = cur;
@@ -122,10 +133,7 @@ pub(super) fn unpredict_row_wasm(
         P_MED => loop_no_ne!(|w, n, nw| {
             let lo = u8x16_min(w, n);
             let hi = u8x16_max(w, n);
-            let grad = u8x16_sub(u8x16_add(w, n), nw);
-            let ge_hi = u8x16_ge(nw, hi);
-            let le_lo = u8x16_le(nw, lo);
-            v128_bitselect(lo, v128_bitselect(hi, grad, le_lo), ge_hi)
+            u8x16_sub(u8x16_add(w, n), u8x16_min(hi, u8x16_max(lo, nw)))
         }),
         P_GRAD => loop_no_ne!(|w, n, nw| u8x16_sub(u8x16_add(w, n), nw)),
         P_PAETH => loop_no_ne!(|w, n, nw| {
@@ -152,7 +160,7 @@ pub(super) fn unpredict_row_wasm(
                 u8x16_sub(a, odd)
             });
         }
-        P_CLAMPED_GRAD => {
+        P_MOD_CLAMPED_GRAD => {
             let z8 = u8x16_splat(0);
             loop_with_ne!(|w, n, nw, ne| {
                 let dn = u8x16_sub(n, w);
@@ -164,12 +172,12 @@ pub(super) fn unpredict_row_wasm(
                 u8x16_add(w, i8x16_min(i8x16_max(dg, lo), hi))
             });
         }
-        P_AVG_NNE => loop_with_ne!(|w, n, nw, ne| {
+        P_MOD_AVG_NNE => loop_with_ne!(|w, n, nw, ne| {
             let _ = (w, nw);
             let d = u8x16_sub(ne, n);
             u8x16_add(n, i8x16_shr(d, 1))
         }),
-        P_PLANAR3 => {
+        P_MOD_PLANAR3 => {
             let c2 = i16x8_splat(2);
             let mff = i16x8_splat(0x00FF);
             loop_no_ne!(|w, n, nw| {
@@ -203,8 +211,7 @@ pub(super) fn unpredict_row_wasm(
     }
 }
 
-#[rite(import_intrinsics)]
-#[inline(always)]
+#[attune(wrap, import_intrinsics)]
 fn adapt_lift_wasm(
     _t: Wasm128Token,
     g8: v128,
@@ -245,8 +252,7 @@ fn adapt_lift_wasm(
     )
 }
 
-#[rite(import_intrinsics)]
-#[inline(always)]
+#[attune(wrap, import_intrinsics)]
 fn store_rgb16_wasm(
     _t: Wasm128Token,
     r: v128,
@@ -269,8 +275,7 @@ fn store_rgb16_wasm(
     }
 }
 
-#[rite(import_intrinsics)]
-#[inline(always)]
+#[attune(wrap, import_intrinsics)]
 fn store_rgba16_wasm(_t: Wasm128Token, r: v128, g: v128, b: v128, a: v128, dst: &mut [u8]) {
     let rg0 = i8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(r, g);
     let rg1 = i8x16_shuffle::<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(r, g);
@@ -294,12 +299,11 @@ fn store_rgba16_wasm(_t: Wasm128Token, r: v128, g: v128, b: v128, a: v128, dst: 
     );
 }
 
-/// Fused native 8-bit WASM128 inverse color transform + 16x16 byte transpose + row writer.
-#[arcane(import_intrinsics)]
-#[allow(clippy::too_many_arguments)]
+/// Fused native 8-bit WASM128 inverse color transform + 16×16 byte transpose + row writer.
+#[attune(wrap, import_intrinsics)]
 pub(super) fn write_row_wasm<const NCH: usize>(
     t: Wasm128Token,
-    pix_cur: &[Vec<[u8; NL]>; 4],
+    pix_cur: [&[[u8; NL]]; 4],
     decor: u8,
     adapt: Option<&AdaptWeights>,
     widths: &[u32; NL],

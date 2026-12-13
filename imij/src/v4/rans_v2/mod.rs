@@ -21,7 +21,14 @@ use crate::ImageInfo;
 #[cfg(feature = "encode")]
 use crate::SampleType;
 use crate::adapt_color::{AdaptWeights, DECOR_ADAPT_PIX};
-use crate::predict::{self, P_AVG_WN, P_AVG_WNE, P_GRAD, P_MED, P_N, P_PAETH, P_W, unzigzag};
+#[cfg(feature = "encode")]
+use crate::predict::{self, P_MED, predict_mod8 as predict8, zigzag8};
+use crate::predict::{NUM_MOD_PREDICTORS as NUM_PREDS, P_N, P_W};
+#[cfg(all(test, feature = "encode"))]
+use crate::predict::{
+    P_AVG_WN, P_GRAD, P_MOD_AVG_NNE as P_AVG_NNE, P_MOD_CLAMPED_GRAD as P_CLAMPED_GRAD,
+    P_MOD_PLANAR3 as P_PLANAR3, P_PAETH,
+};
 use crate::rans::{NL, RANS_L, Words};
 use crate::tokens::TokenCfg;
 use crate::{ByteReader, Channels, Error};
@@ -43,12 +50,6 @@ pub(crate) const MAX_BUCKETS: usize = 4;
 #[cfg(feature = "encode")]
 pub(crate) const RUN_MIN: u32 = 4;
 pub(crate) const RUN_CAP: u32 = 1 << 15;
-
-// Extended stateless modular-safe predictors (7..=9; 0..=6 match crate::predict).
-const P_CLAMPED_GRAD: u8 = 7;
-const P_AVG_NNE: u8 = 8;
-const P_PLANAR3: u8 = 9;
-const NUM_PREDS: u8 = 10;
 
 /// Configuration for the experimental L1-tight rANS context encoder.
 #[cfg(feature = "encode")]
@@ -126,59 +127,6 @@ impl Default for RansV2Config {
     fn default() -> Self {
         Self::balanced_for(Channels::Rgb)
     }
-}
-
-// =============================================================================
-// Modular-safe spatial predictors (0..=9)
-// =============================================================================
-
-#[inline(always)]
-fn clamped_grad_mod8(w: u8, n: u8, nw: u8, ne: u8) -> u8 {
-    let dn = n.wrapping_sub(w) as i8 as i32;
-    let dnw = nw.wrapping_sub(w) as i8 as i32;
-    let dne = ne.wrapping_sub(w) as i8 as i32;
-    let dg = dn - dnw;
-    let lo = 0.min(dn).min(dne);
-    let hi = 0.max(dn).max(dne);
-    w.wrapping_add(dg.clamp(lo, hi) as i8 as u8)
-}
-
-#[inline(always)]
-fn avg_nne_mod8(n: u8, ne: u8) -> u8 {
-    let d = ne.wrapping_sub(n) as i8 as i32;
-    n.wrapping_add((d >> 1) as i8 as u8)
-}
-
-#[inline(always)]
-fn planar3_mod8(w: u8, n: u8, nw: u8) -> u8 {
-    let dn = n.wrapping_sub(w) as i8 as i32;
-    let dnw = nw.wrapping_sub(w) as i8 as i32;
-    let d = (3 * dn - 2 * dnw + 2) >> 2;
-    w.wrapping_add(d as i8 as u8)
-}
-
-#[inline(always)]
-fn predict8(p: u8, w: u8, n: u8, nw: u8, ne: u8) -> u8 {
-    match p {
-        P_W => w,
-        P_N => n,
-        P_AVG_WN => predict::avg(u32::from(w), u32::from(n)) as u8,
-        P_MED => predict::med(u32::from(w), u32::from(n), u32::from(nw)) as u8,
-        P_GRAD => w.wrapping_add(n).wrapping_sub(nw),
-        P_PAETH => predict::paeth(u32::from(w), u32::from(n), u32::from(nw)) as u8,
-        P_AVG_WNE => predict::avg(u32::from(w), u32::from(ne)) as u8,
-        P_CLAMPED_GRAD => clamped_grad_mod8(w, n, nw, ne),
-        P_AVG_NNE => avg_nne_mod8(n, ne),
-        P_PLANAR3 => planar3_mod8(w, n, nw),
-        _ => w,
-    }
-}
-
-#[cfg(feature = "encode")]
-#[inline(always)]
-fn zigzag8(d: u8) -> u32 {
-    let s = u32::from(d >> 7);
-    ((u32::from(d) << 1) ^ 0u32.wrapping_sub(s)) & 255
 }
 
 // =============================================================================
@@ -285,15 +233,9 @@ mod decode;
 mod encode;
 mod header;
 #[cfg(target_arch = "aarch64")]
-mod neon;
-#[cfg(target_arch = "aarch64")]
 mod neon_rans;
-#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-mod wasm;
 #[cfg(target_arch = "x86_64")]
 mod x86;
-#[cfg(target_arch = "x86_64")]
-mod x86_pixels;
 
 pub(crate) use decode::decode_stripe;
 #[cfg(feature = "encode")]

@@ -1,5 +1,8 @@
 use super::*;
-use decode::{unpredict_rgb_dispatch, unpredict_row_dispatch, unpredict_row_scalar};
+use crate::predict::{
+    scalar::unpredict_row_u8 as unpredict_row_scalar_u8,
+    unpredict_rgb_u8 as unpredict_rgb_dispatch_u8, unpredict_row_u8 as unpredict_row_dispatch_u8,
+};
 
 fn synthetic_rgb(w: usize, h: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(w * h * 3);
@@ -416,8 +419,24 @@ fn unpredict_row_simd_matches_scalar_all_predictors_and_edges() {
             for row in [0usize, 1] {
                 let mut got_scalar = vec![[0u8; NL]; lw];
                 let mut got_simd = vec![[0u8; NL]; lw];
-                unpredict_row_scalar(pred, lw, row, &widths, &res, &prev_px, &mut got_scalar);
-                unpredict_row_dispatch(pred, lw, row, &widths, &res, &prev_px, &mut got_simd);
+                unpredict_row_scalar_u8::<true>(
+                    pred,
+                    lw,
+                    row,
+                    &widths,
+                    &res,
+                    &prev_px,
+                    &mut got_scalar,
+                );
+                unpredict_row_dispatch_u8::<true>(
+                    pred,
+                    lw,
+                    row,
+                    &widths,
+                    &res,
+                    &prev_px,
+                    &mut got_simd,
+                );
                 assert_eq!(
                     got_simd, got_scalar,
                     "unpredict mismatch for pred={pred} row={row} on {perm}"
@@ -454,12 +473,12 @@ fn unpredict_row_simd_matches_scalar_all_predictors_and_edges() {
                     vec![[0u8; NL]; lw],
                 ];
                 for c in 0..3 {
-                    unpredict_row_scalar(
+                    unpredict_row_scalar_u8::<true>(
                         preds[c], lw, row, &widths, &res3[c], &prev3[c], &mut sc[c],
                     );
                 }
                 let [s0, s1, s2] = &mut sm;
-                unpredict_rgb_dispatch(
+                unpredict_rgb_dispatch_u8::<true>(
                     preds,
                     lw,
                     row,

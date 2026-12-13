@@ -252,7 +252,7 @@ fn decode_row_impl<const U32: bool>(
             // `blend` on every strict build and tier.
             let xx =
                 incant!(crate::wasm_relaxed::sel_u32x8(token, act[h], nx, xv[h]) without token);
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
             {
                 let filled = incant!(refill(token, xx, act[h] & xx.simd_lt(lim), words, &mut wp) without token);
                 #[cfg(target_feature = "relaxed-simd")]
@@ -262,7 +262,7 @@ fn decode_row_impl<const U32: bool>(
                 #[cfg(not(target_feature = "relaxed-simd"))]
                 filled.store((&mut st.x[8 * h..8 * h + 8]).try_into().unwrap());
             }
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
             {
                 let need = (act[h] & xx.simd_lt(lim)).bitmask();
                 xx.store((&mut st.x[8 * h..8 * h + 8]).try_into().unwrap());
@@ -944,7 +944,12 @@ pub(crate) fn decode_row<S: Px>(
     }
 }
 
-#[cfg(all(all(test, feature = "encode"), target_arch = "wasm32"))]
+#[cfg(all(
+    test,
+    feature = "encode",
+    target_arch = "wasm32",
+    target_feature = "simd128"
+))]
 mod refill_tests {
     use super::*;
     use archmage::SimdToken;

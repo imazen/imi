@@ -5,9 +5,10 @@
 
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod avx2 {
-    /// Pseudo-predictor id: Paeth with 32-bit intermediates (>14-bit data).
-    pub(crate) const PAETH32: u8 = 15;
     use crate::predict;
+    /// Pseudo-predictor id: Paeth with 32-bit intermediates (>14-bit data).
+    pub(crate) use crate::predict::PAETH32;
+    use crate::predict::x86::{predict_u16x16 as predict, unzz16 as unzz};
     use crate::rans::NL;
     use archmage::prelude::*;
 
@@ -21,111 +22,6 @@ pub(crate) mod avx2 {
     fn st(_t: X64V3Token, p: &mut [u16], v: __m256i) {
         let a: &mut [u16; 16] = (&mut p[..16]).try_into().unwrap();
         _mm256_storeu_si256(a, v);
-    }
-
-    /// Floor average of u16 lanes.
-    #[rite(import_intrinsics)]
-    fn favg(_t: X64V3Token, a: __m256i, b: __m256i) -> __m256i {
-        let r = _mm256_avg_epu16(a, b);
-        _mm256_sub_epi16(
-            r,
-            _mm256_and_si256(_mm256_xor_si256(a, b), _mm256_set1_epi16(1)),
-        )
-    }
-
-    /// a >= b (unsigned 16-bit) as a lane mask.
-    #[rite(import_intrinsics)]
-    fn ge(_t: X64V3Token, a: __m256i, b: __m256i) -> __m256i {
-        _mm256_cmpeq_epi16(_mm256_max_epu16(a, b), a)
-    }
-
-    #[rite(import_intrinsics)]
-    fn med(t: X64V3Token, w: __m256i, n: __m256i, nw: __m256i) -> __m256i {
-        let lo = _mm256_min_epu16(w, n);
-        let hi = _mm256_max_epu16(w, n);
-        let grad = _mm256_sub_epi16(_mm256_add_epi16(w, n), nw);
-        let r = _mm256_blendv_epi8(grad, hi, ge(t, lo, nw));
-        _mm256_blendv_epi8(r, lo, ge(t, nw, hi))
-    }
-
-    /// Paeth for values < 2^14 (i16 arithmetic cannot overflow).
-    #[rite(import_intrinsics)]
-    fn paeth(_t: X64V3Token, a: __m256i, b: __m256i, c: __m256i) -> __m256i {
-        let pa = _mm256_abs_epi16(_mm256_sub_epi16(b, c));
-        let pb = _mm256_abs_epi16(_mm256_sub_epi16(a, c));
-        let pc = _mm256_abs_epi16(_mm256_sub_epi16(
-            _mm256_add_epi16(a, b),
-            _mm256_add_epi16(c, c),
-        ));
-        // pick a if pa <= pb && pa <= pc; else b if pb <= pc; else c
-        let a_ok = _mm256_and_si256(
-            _mm256_cmpeq_epi16(_mm256_min_epi16(pa, pb), pa),
-            _mm256_cmpeq_epi16(_mm256_min_epi16(pa, pc), pa),
-        );
-        let b_ok = _mm256_cmpeq_epi16(_mm256_min_epi16(pb, pc), pb);
-        let r = _mm256_blendv_epi8(c, b, b_ok);
-        _mm256_blendv_epi8(r, a, a_ok)
-    }
-
-    /// Paeth for full 16-bit values using 32-bit intermediates.
-    #[rite(import_intrinsics)]
-    fn paeth32(_t: X64V3Token, a: __m256i, b: __m256i, c: __m256i) -> __m256i {
-        let half = |v: __m256i, hi: bool| -> __m256i {
-            if hi {
-                _mm256_cvtepu16_epi32(_mm256_extracti128_si256::<1>(v))
-            } else {
-                _mm256_cvtepu16_epi32(_mm256_castsi256_si128(v))
-            }
-        };
-        let mut res = [_mm256_setzero_si256(); 2];
-        for (h, r) in res.iter_mut().enumerate() {
-            let (a, b, c) = (half(a, h == 1), half(b, h == 1), half(c, h == 1));
-            let pa = _mm256_abs_epi32(_mm256_sub_epi32(b, c));
-            let pb = _mm256_abs_epi32(_mm256_sub_epi32(a, c));
-            let pc = _mm256_abs_epi32(_mm256_sub_epi32(
-                _mm256_add_epi32(a, b),
-                _mm256_add_epi32(c, c),
-            ));
-            let a_ok = _mm256_and_si256(
-                _mm256_cmpeq_epi32(_mm256_min_epi32(pa, pb), pa),
-                _mm256_cmpeq_epi32(_mm256_min_epi32(pa, pc), pa),
-            );
-            let b_ok = _mm256_cmpeq_epi32(_mm256_min_epi32(pb, pc), pb);
-            *r = _mm256_blendv_epi8(_mm256_blendv_epi8(c, b, b_ok), a, a_ok);
-        }
-        // Pack 2 x 8 u32 back to 16 u16 in order.
-        _mm256_permute4x64_epi64::<0b11011000>(_mm256_packus_epi32(res[0], res[1]))
-    }
-
-    #[rite(import_intrinsics)]
-    fn predict<const P: u8>(
-        t: X64V3Token,
-        w: __m256i,
-        n: __m256i,
-        nw: __m256i,
-        ne: __m256i,
-        mask: __m256i,
-    ) -> __m256i {
-        match P {
-            predict::P_W => w,
-            predict::P_N => n,
-            predict::P_AVG_WN => favg(t, w, n),
-            predict::P_MED => med(t, w, n, nw),
-            predict::P_GRAD => _mm256_and_si256(_mm256_sub_epi16(_mm256_add_epi16(w, n), nw), mask),
-            predict::P_PAETH => paeth(t, w, n, nw),
-            PAETH32 => paeth32(t, w, n, nw),
-            predict::P_AVG_WNE => favg(t, w, ne),
-            _ => unreachable!(),
-        }
-    }
-
-    #[rite(import_intrinsics)]
-    fn unzz(_t: X64V3Token, u: __m256i, mask: __m256i) -> __m256i {
-        let neg = _mm256_sub_epi16(
-            _mm256_setzero_si256(),
-            _mm256_and_si256(u, _mm256_set1_epi16(1)),
-        );
-        _mm256_and_si256(_mm256_xor_si256(_mm256_srli_epi16::<1>(u), neg), mask)
     }
 
     /// Test the actual vector predictor operations without entropy or mapping
