@@ -87,7 +87,6 @@ simpler decoders.
 | 15 | `samples_32` | implied by `sample` 3-5 and 8-10; declared for an i32 DC image (lossy head record 11) and for frames or pages that need it | 32-bit sample coding: the 32-bit sample maps (2.1), `ctx_shift` (3.1/3.3), the second extra-bits pull (3.1), 32-bit arithmetic; lossy head record 11 |
 | 16 | `lossy` | implied by `coding` 1 or 2; declared for frames or pages that are lossy when the outer header's `coding` is 0 | the lossy payload (2.8, docs/LOSSY.md) |
 | 17 | `small_transforms` | the lossy payload codes color planes as four 4x4 transforms (lossy head record 23) | that record, the joint partition map and 4x4 reconstruction (2.11) |
-| 18 | `native_components` | retired experiment; reserved, rejected in v3 | historical v2 only (2.12) |
 | 19 | `sequence_items` | `aNIM` kind 4 | unified per-item metadata and optional earlier-image reference (1.3) |
 | 20 | `alpha_interpretation` | alpha mode 2 or 3 | explicit opaque alpha or undefined stored padding (1.0) |
 | 21 | `pixel_models` | channel layouts 5–8 | native CMYK/Oklab and Scalar storage and slot order (1.0, 2.2) |
@@ -319,10 +318,7 @@ Their payloads are defined in [SPEC_V4 sections 1.2–1.3](SPEC_V4.md#12-native-
 | 43 | lossy head | typed independent DC and AC model references | critical | model_references | HEAD_MODEL_REFERENCES |
 | 45 | lossy head | consecutive DC coverage | critical | dc_coverage | HEAD_DC_COVERAGE |
 | 27 | lossy head | channel layouts | critical | channel_layouts | HEAD_LAYOUTS |
-| 29 | native head | retired native component tables and band geometry | critical | native_components | HEAD_NATIVE_COMPONENTS |
-| 61 | unit records | retired native component MCU row band | critical | native_components | UNIT_NATIVE_COMPONENTS |
 | 111 | frame records | earlier image ordinal and decoded raster hash | critical | sequence_items | FRAME_REFERENCE |
-| 80 | unit side records | retired native component band side record | ignorable | none | UNIT_NATIVE_COMPONENTS_SIDE |
 | 51 | unit records | DC image stripe | critical | lossy | UNIT_DC |
 | 53 | unit records | alpha image stripe | critical | lossy | UNIT_ALPHA |
 | 55 | unit records | AC stripe | critical | lossy | UNIT_AC |

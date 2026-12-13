@@ -17,7 +17,7 @@ use super::{
     Geom, InputKind, LossyChannelLayout, LossyColor, LossyConfig, QParams, RowPlanes, StripeCoefs,
     aq_map, aq_on_cfg, exact, layout, local_ans, lossy_group_cols, partition, trellis,
 };
-#[cfg(any(feature = "lab", feature = "native-jpeg"))]
+#[cfg(feature = "lab")]
 use super::{NCH, coef};
 #[cfg(feature = "lab")]
 use crate::{Channels, SampleType};
@@ -849,7 +849,7 @@ pub(crate) fn encode_lossy_coefs(
 
 /// Entropy/DC assembly shared by native coefficient import and the study
 /// hook. It never transforms pixels or changes the supplied coefficients.
-#[cfg(any(feature = "lab", feature = "native-jpeg"))]
+#[cfg(feature = "lab")]
 pub(in crate::lossy) fn finish_quantized_coefficients(
     info: &ImageInfo,
     meta: &Metadata,

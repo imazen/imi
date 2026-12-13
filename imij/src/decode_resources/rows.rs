@@ -6,14 +6,10 @@ use super::*;
 #[allow(clippy::large_enum_variant)]
 enum RowStream<'a> {
     V4(alloc::boxed::Box<crate::v4::plan::Rows<'a>>),
-    #[cfg(feature = "native-jpeg")]
-    Native(crate::jpeg::wire::NativeStream<'a>),
     #[cfg(feature = "v3")]
     Lossless(crate::v1::LosslessStream<'a>),
     #[cfg(feature = "v3")]
     Lossy(crate::lossy::LossyStream<'a>),
-    #[cfg(feature = "native-jpeg")]
-    OwnedNative(crate::jpeg::wire::OwnedNative),
     #[cfg(feature = "v3")]
     OwnedLossless(crate::v1::OwnedLossless),
     #[cfg(feature = "v3")]
@@ -47,10 +43,6 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
             };
             let (parsed, table) = prepare(&data, &admission, self.policy.output.verify_checksum)?;
             let extra = match &parsed {
-                #[cfg(feature = "native-jpeg")]
-                Prepared::Native(p) => {
-                    p.bands.len() as u128 * core::mem::size_of::<core::ops::Range<usize>>() as u128
-                }
                 Prepared::Lossless(p) => crate::v1::owned_extra_bytes(p),
                 Prepared::Lossy(p) => crate::lossy::OwnedRecords::extra_bytes(p),
             };
@@ -65,19 +57,6 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
             let status = table.status();
             self.check()?;
             let stream = match parsed {
-                #[cfg(feature = "native-jpeg")]
-                Prepared::Native(p) => {
-                    let spans = crate::owned::spans(&data, &p.bands, &|| self.check())?;
-                    let crate::jpeg::wire::NativeParsed {
-                        head, payload_len, ..
-                    } = p;
-                    RowStream::OwnedNative(crate::jpeg::wire::OwnedNative::new(
-                        data,
-                        head,
-                        spans,
-                        payload_len,
-                    )?)
-                }
                 Prepared::Lossless(p) => {
                     let spans = crate::owned::spans(&data, &p.stripes, &|| self.check())?;
                     let p = p.without_records();
@@ -138,8 +117,6 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
             let checksum = crate::pixelsum::RowCheck::new(table, &info)?;
             self.check()?;
             let stream = match parsed {
-                #[cfg(feature = "native-jpeg")]
-                Prepared::Native(p) => RowStream::Native(crate::jpeg::wire::NativeStream::new(p)?),
                 Prepared::Lossless(p) => {
                     RowStream::Lossless(crate::v1::LosslessStream::from_parsed(p))
                 }
@@ -208,14 +185,10 @@ impl AdmittedRows<'_> {
             .ok_or(Error::InvalidInput("row buffer too small"))?;
         let produced = match &mut self.stream {
             RowStream::V4(rows) => rows.next_row_checked(row, check),
-            #[cfg(feature = "native-jpeg")]
-            RowStream::Native(s) => s.next_row_checked(row, check),
             #[cfg(feature = "v3")]
             RowStream::Lossless(s) => s.next_row_checked(row, check),
             #[cfg(feature = "v3")]
             RowStream::Lossy(s) => s.next_row_checked(row, check),
-            #[cfg(feature = "native-jpeg")]
-            RowStream::OwnedNative(s) => s.next_row_checked(row, check),
             #[cfg(feature = "v3")]
             RowStream::OwnedLossless(s) => s.next_row_checked(row, check),
             #[cfg(feature = "v3")]

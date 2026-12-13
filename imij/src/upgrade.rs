@@ -126,9 +126,6 @@ fn rewrite_inner(
             "V4 requires its version-specific upgrader",
         ));
     }
-    if source.declared.contains(crate::Feature::NativeComponents) {
-        return Err(Error::Unsupported("native components cannot be upgraded"));
-    }
     let parsed = parse(file)?;
     let summed = container::ChecksumChunk::rewritable(parsed.checksum)?;
     // The plane route owns absolute offsets and the checksum covering the whole set.

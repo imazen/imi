@@ -189,31 +189,6 @@ fn lossy_and_native_jpeg_rows_use_the_allocating_reconstruction() {
             assert_eq!(actual[3], source[3]);
         }
         compare_rows(&imij::add_pixel_checksum(lossy).unwrap(), owned);
-        #[cfg(feature = "native-jpeg")]
-        {
-            let native = imij::jpeg::CoefficientImage {
-                width: 9,
-                height: 17,
-                color: imij::jpeg::ComponentColor::Gray,
-                siting: imij::jpeg::ChromaSiting::Unspecified,
-                tables: [Some([1; 64]), None, None, None],
-                components: vec![imij::jpeg::QuantizedComponent {
-                    info: imij::jpeg::ComponentInfo {
-                        id: 3,
-                        horizontal_sampling: 1,
-                        vertical_sampling: 1,
-                        quant_table: 0,
-                        blocks_wide: 2,
-                        blocks_high: 3,
-                    },
-                    coefficients: vec![0; 2 * 3 * 64],
-                }],
-            };
-            let file = native
-                .encode(&Metadata::default(), 1, imij::LossyEntropy::RunLevel, 7.5)
-                .unwrap();
-            compare_rows(&imij::add_pixel_checksum(file).unwrap(), owned);
-        }
     }
 }
 
@@ -450,43 +425,6 @@ fn exact_nested_records_and_merged_blocks_survive_owned_offsets() {
     assert!(features.contains(imij::Feature::ExactBlocks));
     assert!(features.contains(imij::Feature::Superblocks));
     compare_rows(&imij::add_pixel_checksum(file).unwrap(), true);
-}
-
-#[test]
-#[cfg(feature = "native-jpeg")]
-fn owned_native_420_crosses_band_boundaries_with_both_coders() {
-    let mut components = Vec::new();
-    for i in 0..3 {
-        let (sx, sy, bw, bh) = if i == 0 { (2, 2, 4, 10) } else { (1, 1, 2, 5) };
-        let mut coefficients = vec![0; bw * bh * 64];
-        for (n, block) in coefficients.as_chunks_mut::<64>().0.iter_mut().enumerate() {
-            block[0] = (n as i16 * 17 + i as i16 * 29) % 151 - 70;
-            block[1] = 2;
-        }
-        components.push(imij::jpeg::QuantizedComponent {
-            info: imij::jpeg::ComponentInfo {
-                id: i as u8 + 1,
-                horizontal_sampling: sx,
-                vertical_sampling: sy,
-                quant_table: 0,
-                blocks_wide: bw as u32,
-                blocks_high: bh as u32,
-            },
-            coefficients,
-        });
-    }
-    let image = imij::jpeg::CoefficientImage {
-        width: 19,
-        height: 65,
-        color: imij::jpeg::ComponentColor::YCbCr,
-        siting: imij::jpeg::ChromaSiting::Centered,
-        tables: [Some([3; 64]), None, None, None],
-        components,
-    };
-    for entropy in [imij::LossyEntropy::RunLevel, imij::LossyEntropy::SplitHuf] {
-        let file = image.encode(&Metadata::default(), 1, entropy, 7.5).unwrap();
-        compare_rows(&imij::add_pixel_checksum(file).unwrap(), true);
-    }
 }
 
 #[cfg(feature = "v3")]

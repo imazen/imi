@@ -125,63 +125,6 @@ fn coefficient_input_rejects_stages_that_need_source_pixels() {
 }
 
 #[test]
-#[cfg(feature = "native-jpeg")] // This oracle is provided by the native-JPEG feature.
-fn reused_aan_and_output_rounding_match_imported_pixel_decode() {
-    let matrix = [
-        [1.0, 0.0, 1.402, 128.0],
-        [1.0, -0.344136, -0.714136, 128.0],
-        [1.0, 1.772, 0.0, 128.0],
-    ];
-    let tables: [[u16; 64]; 3] =
-        core::array::from_fn(|ch| core::array::from_fn(|i| (1 + (i * 3 + ch * 13) % 97) as u16));
-    for channels in [Channels::Rgb, Channels::Gray] {
-        let info = ImageInfo::new(8, 8, channels, SampleType::U8);
-        for frequency in 0..64 {
-            for sign in [-1, 1] {
-                let mut blocks = [[0i16; 64]; 3];
-                for (ch, block) in blocks.iter_mut().enumerate() {
-                    if channels == Channels::Rgb || ch == 0 {
-                        block[0] = sign * 7;
-                        block[frequency] += sign;
-                    }
-                }
-                let planes: [[f32; 64]; 3] =
-                    core::array::from_fn(|ch| imij::lab::jpeg_idct(&blocks[ch], &tables[ch]));
-                let mut expected = Vec::new();
-                for i in 0..64 {
-                    let rgb = imij::lab::linear_rgb(&matrix, planes.map(|p| p[i]));
-                    if channels == Channels::Gray {
-                        expected.push(rgb[1]);
-                    } else {
-                        expected.extend_from_slice(&rgb);
-                    }
-                }
-                let q: Vec<i32> = blocks.into_iter().flatten().map(i32::from).collect();
-                for entropy in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf] {
-                    let mut cfg = config(entropy);
-                    cfg = cfg.tune_lossy(|t| {
-                        t.lab.switches.explicit_matrix =
-                            Some(Box::new(tables.map(|t| t.map(f32::from))))
-                    });
-                    cfg = cfg.tune_lossy(|t| {
-                        t.lab.switches.color_transform =
-                            Some(imij::ColorTransform::Explicit(matrix))
-                    });
-                    let file =
-                        imij::lab::encode_lossy_quantized(&info, &Metadata::default(), &cfg, &q)
-                            .unwrap();
-                    assert_eq!(
-                        imij::decode(&file).unwrap().1,
-                        expected,
-                        "{channels:?} {entropy:?} frequency={frequency} sign={sign}"
-                    );
-                }
-            }
-        }
-    }
-}
-
-#[test]
 fn coefficient_admission_checks_ac_domain_and_geometry_before_entropy() {
     for entropy in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf] {
         let cfg = config(entropy);

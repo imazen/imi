@@ -12,7 +12,6 @@ mod chroma;
 mod cmp;
 mod coefjpeg;
 mod huf;
-mod jpeg_import;
 mod jpegsize;
 mod ladder;
 mod quality;
@@ -194,20 +193,6 @@ fn main() {
     // `jxl-transcode FILE.jpg` prints the bytes of JPEG XL's lossless
     // transcode codestream (effort 9, as the jpeg-jxl comparator); with
     // `coef-jpeg` (coefjpeg.rs), the AQ + trellis study's coder comparison.
-    if a.get(1).map(String::as_str) == Some("jpeg-import") {
-        if let Err(e) = jpeg_import::import(&a[2..]) {
-            eprintln!("{e}");
-            std::process::exit(1);
-        }
-        return;
-    }
-    if a.get(1).map(String::as_str) == Some("jpeg-components-check") {
-        if let Err(e) = jpeg_import::check(&a[2..]) {
-            eprintln!("{e}");
-            std::process::exit(1);
-        }
-        return;
-    }
     if a.get(1).map(String::as_str) == Some("coef-jpeg") {
         if let Err(e) = coefjpeg::command(&a) {
             eprintln!("{e}");

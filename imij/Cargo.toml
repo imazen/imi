@@ -12,8 +12,6 @@ publish = false
 encode = ["near-lossless", "misa77/compress"]
 blake3 = ["dep:blake3"]
 sha2 = ["dep:sha2"]
-# Historical v2 native-component experiment. Never accepted by v3 or upgrades.
-native-jpeg = ["v3"]
 # Decode and encode historical V2 and V3 images, and migrate them to V4. Opt-in.
 v3 = []
 default = ["encode", "std", "extended", "avx512", "rayon"]
@@ -384,10 +382,6 @@ required-features = ["encode", "v3"]
 
 [[test]]
 name = "jpeg_coefficients"
-required-features = ["encode"]
-
-[[test]]
-name = "jpeg_native"
 required-features = ["encode"]
 
 [[test]]

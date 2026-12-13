@@ -58,7 +58,6 @@ feature_ids! {
     FEATURE_SAMPLES_32 = 15, "samples_32";
     FEATURE_LOSSY = 16, "lossy";
     FEATURE_SMALL_TRANSFORMS = 17, "small_transforms";
-    FEATURE_NATIVE_COMPONENTS = 18, "native_components";
     FEATURE_SEQUENCE_ITEMS = 19, "sequence_items";
     FEATURE_ALPHA_INTERPRETATION = 20, "alpha_interpretation";
     FEATURE_PIXEL_MODELS = 21, "pixel_models";
@@ -103,10 +102,7 @@ record_ids! {
     HEAD_MODEL_REFERENCES = 43, "lossy head", "typed independent DC and AC model references", "critical", "model_references";
     HEAD_DC_COVERAGE = 45, "lossy head", "consecutive DC coverage", "critical", "dc_coverage";
     HEAD_LAYOUTS = 27, "lossy head", "channel layouts", "critical", "channel_layouts";
-    HEAD_NATIVE_COMPONENTS = 29, "native head", "retired native component tables and band geometry", "critical", "native_components";
-    UNIT_NATIVE_COMPONENTS = 61, "unit records", "retired native component MCU row band", "critical", "native_components";
     FRAME_REFERENCE = 111, "frame records", "earlier image ordinal and decoded raster hash", "critical", "sequence_items";
-    UNIT_NATIVE_COMPONENTS_SIDE = 80, "unit side records", "retired native component band side record", "ignorable", "none";
     UNIT_DC = 51, "unit records", "DC image stripe", "critical", "lossy";
     UNIT_ALPHA = 53, "unit records", "alpha image stripe", "critical", "lossy";
     UNIT_AC = 55, "unit records", "AC stripe", "critical", "lossy";
@@ -137,13 +133,11 @@ const V2_UNIT: &[(u64, u64)] = &[
     (5, UNIT_AC),
     (7, UNIT_EXACT),
     (9, UNIT_STRIPE),
-    (31, UNIT_NATIVE_COMPONENTS),
     (0, UNIT_DC_SIDE),
     (2, UNIT_ALPHA_SIDE),
     (4, UNIT_AC_SIDE),
     (6, UNIT_EXACT_SIDE),
     (8, UNIT_STRIPE_SIDE),
-    (30, UNIT_NATIVE_COMPONENTS_SIDE),
 ];
 #[cfg(feature = "v3")]
 const V2_DIRECTORY: &[(u64, u64)] = &[
@@ -323,7 +317,6 @@ const _: () = {
     assert!(side_of(UNIT_AC) == UNIT_AC_SIDE);
     assert!(side_of(UNIT_EXACT) == UNIT_EXACT_SIDE);
     assert!(side_of(UNIT_STRIPE) == UNIT_STRIPE_SIDE);
-    assert!(side_of(UNIT_NATIVE_COMPONENTS) == UNIT_NATIVE_COMPONENTS_SIDE);
     // Every version 2 id maps to a record of the same list and parity, once.
     #[cfg(feature = "v3")]
     {

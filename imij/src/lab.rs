@@ -1024,60 +1024,6 @@ pub(crate) fn encode_lossy_quantized_lowered(
     crate::checksum::finish_file(file, cfg.checksum.then_some(cfg.hash))
 }
 
-/// LAB: reconstruct one JPEG coefficient block through the normative AAN
-/// kernel and its production dequantization factors. Inputs are natural-order
-/// signed coefficients and the component's JPEG table. Output stays centered;
-/// the reconstruction study controls any plane clamp and chroma upsampling.
-#[cfg(feature = "native-jpeg")]
-pub fn jpeg_idct(q: &[i16; 64], table: &[u16; 64]) -> [f32; 64] {
-    crate::lossy::jpeg_idct_lab(q, table)
-}
-
-/// LAB: the native component plane-wide triangle, with strided input/output.
-/// This retains the measured f32 arithmetic and crops a final odd row/column.
-#[cfg(feature = "native-jpeg")]
-pub fn jpeg_triangle(
-    input: &[f32],
-    width: usize,
-    height: usize,
-    stride: usize,
-    output: &mut [f32],
-    out_width: usize,
-    out_height: usize,
-    out_stride: usize,
-) -> Result<(), crate::Error> {
-    crate::lossy::jpeg::triangle(
-        input, width, height, stride, output, out_width, out_height, out_stride,
-    )
-}
-
-/// LAB: encode one retained native component's natural-order signed spectrum.
-/// Width/height cover complete coded 8x8 blocks; source identity/sampling/siting
-/// belong to the native descriptor, rather than this Gray entropy carrier.
-#[cfg(feature = "native-jpeg")]
-pub fn encode_jpeg_component(
-    width: u32,
-    height: u32,
-    table: &[u16; 64],
-    coefficients: &[i16],
-    entropy: crate::LossyEntropy,
-    effort: f32,
-) -> Result<Vec<u8>, crate::Error> {
-    crate::lossy::encode_native_component(width, height, table, coefficients, entropy, effort)
-}
-
-/// LAB: strict native component coefficient readback, checking the expected
-/// grid/table and rejecting coefficient-modifying declarations or hidden values.
-#[cfg(feature = "native-jpeg")]
-pub fn decode_jpeg_component(
-    file: &[u8],
-    width: u32,
-    height: u32,
-    table: &[u16; 64],
-) -> Result<Vec<i16>, crate::Error> {
-    crate::lossy::decode_native_component(file, width, height, table)
-}
-
 /// LAB: apply the record-17 explicit matrix with unit channel scales and the
 /// normative output clamp and nearest-even rounding. One pixel, no row layout.
 pub fn linear_rgb(matrix: &[[f32; 4]; 3], values: [f32; 3]) -> [u8; 3] {

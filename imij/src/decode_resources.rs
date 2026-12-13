@@ -208,8 +208,6 @@ pub struct DecodeSession<C = fn() -> bool> {
     v4_worker_budget: Option<Arc<V4WorkBudget>>,
     // Lazily allocated only for V4 objects that can outlive their loader.
     retained: RefCell<Option<Arc<AtomicUsize>>>,
-    #[cfg(feature = "native-jpeg")]
-    native_buffer: Cell<u64>,
 }
 
 // Workers draw from the same remaining work allowance. The count of queued
@@ -571,8 +569,6 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
             #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
             v4_worker_budget: None,
             retained: RefCell::new(None),
-            #[cfg(feature = "native-jpeg")]
-            native_buffer: Cell::new(0),
         }
     }
 
@@ -583,8 +579,6 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
     fn begin(&self, data: &[u8]) -> Result<(), Error> {
         self.working.set(0);
         self.v4_work_credit.set(0);
-        #[cfg(feature = "native-jpeg")]
-        self.native_buffer.set(0);
         self.check()?;
         let mut usage = self.usage.get();
         usage.input_bytes = add(usage.input_bytes, data.len() as u128, self.policy.input)?;
@@ -868,8 +862,6 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         on_row: &mut (impl crate::read::input::Rows + ?Sized),
     ) -> Result<(ImageInfo, crate::Metadata), Error> {
         self.working.set(0);
-        #[cfg(feature = "native-jpeg")]
-        self.native_buffer.set(0);
         self.check()?;
         let used = self.usage.get().input_bytes;
         let budget = self.policy.input.saturating_sub(used);
@@ -900,8 +892,6 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         input: &mut impl crate::parse::payload::HeadInput,
     ) -> Result<crate::parse::payload::Head, Error> {
         self.working.set(0);
-        #[cfg(feature = "native-jpeg")]
-        self.native_buffer.set(0);
         let admission = RequestAdmission {
             session: &*self,
             profile: ExecutionProfile::Rows,
@@ -1481,26 +1471,6 @@ impl<C: Fn() -> bool + Sync> Admission for RequestAdmission<'_, C> {
             .memory(2 * width * rows * (32 + 16 + parsed.bpp() as u128))
     }
 
-    #[cfg(feature = "native-jpeg")]
-    fn native(&self, header: &crate::jpeg::NativeHeader, rows: u16) -> Result<(), Error> {
-        self.check()?;
-        let (memory, units, work) = header.plan(rows)?;
-        self.session.memory(memory)?;
-        self.session.units(units)?;
-        self.session.work(work)
-    }
-    #[cfg(feature = "std")]
-    #[cfg(feature = "native-jpeg")]
-    fn native_buffer(&self, bytes: usize) -> Result<(), Error> {
-        self.check()?;
-        let planned = (bytes as u64).checked_mul(2).ok_or(Error::TooLarge)?;
-        let previous = self.session.native_buffer.get();
-        if planned > previous {
-            self.session.memory((planned - previous) as u128)?;
-            self.session.native_buffer.set(planned);
-        }
-        Ok(())
-    }
     fn hint(&self, bytes: usize) -> Result<(), Error> {
         self.check()?;
         self.session.memory(bytes as u128)
@@ -1546,8 +1516,6 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
 #[cfg(feature = "v3")]
 #[allow(clippy::large_enum_variant)]
 enum Prepared<'a> {
-    #[cfg(feature = "native-jpeg")]
-    Native(crate::jpeg::wire::NativeParsed<'a>),
     Lossless(crate::v1::Parsed<'a>),
     Lossy(crate::lossy::LossyParsed<'a>),
 }
@@ -1566,20 +1534,7 @@ fn prepare<'a>(
     }
     let version = f.header.version;
     let (info, body, declared) = (f.header.info, f.data, f.declared);
-    if crate::parse::payload::native_selected(f.header.lossy_color, declared, body)? {
-        #[cfg(not(feature = "native-jpeg"))]
-        {
-            Err(Error::Unsupported("feature native_components"))
-        }
-        #[cfg(feature = "native-jpeg")]
-        {
-            let p = crate::jpeg::wire::parse(info, version, body, admission)?;
-            if p.payload_len != body.len() {
-                return Err(Error::Corrupt("trailing DATA bytes"));
-            }
-            Ok((Prepared::Native(p), f.pixelsum))
-        }
-    } else if let Some(color) = f.header.lossy_color {
+    if let Some(color) = f.header.lossy_color {
         let parsed =
             crate::lossy::parse_lossy_checked(info, version, color, declared, body, admission)?;
         if parsed.needs_reference() {
@@ -1602,8 +1557,6 @@ fn prepare<'a>(
 impl Prepared<'_> {
     fn info(&self) -> &ImageInfo {
         match self {
-            #[cfg(feature = "native-jpeg")]
-            Self::Native(p) => &p.head.info,
             Self::Lossless(p) => &p.info,
             Self::Lossy(p) => &p.info,
         }
@@ -1655,8 +1608,6 @@ impl Prepared<'_> {
                 &check,
                 Some(pulse),
             ),
-            #[cfg(feature = "native-jpeg")]
-            Self::Native(p) => crate::jpeg::wire::decode_observed(p, out, stride, &check, pulse),
         }
     }
 
@@ -1667,8 +1618,6 @@ impl Prepared<'_> {
         check: &(impl Fn() -> Result<(), Error> + Sync),
     ) -> Result<ImageInfo, Error> {
         match self {
-            #[cfg(feature = "native-jpeg")]
-            Self::Native(p) => crate::jpeg::wire::decode(p, out, stride, check),
             Self::Lossless(p) => crate::v1::decode_parsed_into_checked(p, out, stride, check),
             Self::Lossy(p) => crate::lossy::decode_lossy_parsed_checked::<true>(
                 p,
@@ -1716,13 +1665,6 @@ impl Prepared<'_> {
         let info = self.info().clone();
         check()?;
         match self {
-            #[cfg(feature = "native-jpeg")]
-            Self::Native(p) => {
-                let mut stream = crate::jpeg::wire::NativeStream::new(p)?;
-                emit_rows(info, row, on_row, check, |row| {
-                    stream.next_row_checked(row, check)
-                })
-            }
             Self::Lossless(p) => {
                 let mut stream = crate::v1::LosslessStream::from_parsed(p);
                 emit_rows(info, row, on_row, check, |row| {

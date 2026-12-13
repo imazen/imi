@@ -87,8 +87,6 @@ pub(crate) use superblock::map::{decode_v4_partitions, joint as joint_settings};
 mod entropy_portable;
 mod envelope;
 pub(crate) mod huf;
-#[cfg(feature = "native-jpeg")]
-pub(crate) mod jpeg;
 mod layout;
 mod small;
 #[cfg(feature = "lab")]
@@ -151,8 +149,6 @@ pub(crate) use encode::encode_lossy_coefs;
 pub(crate) use encode::encode_lossy_v4_frame_with_progress;
 #[cfg(all(test, feature = "lab", feature = "encode"))]
 use encode::finish_lossy_frame;
-#[cfg(all(feature = "encode", feature = "native-jpeg"))]
-use encode::finish_quantized_coefficients;
 #[cfg(all(feature = "encode", feature = "v3"))]
 pub(crate) use encode::{
     encode_lossy_frame, encode_lossy_frame_with_progress, encode_lossy_with_progress,
@@ -1282,245 +1278,6 @@ pub(crate) fn lab_ac_table_bytes(file: &[u8]) -> Result<(LossyEntropy, u64), Err
     Ok((e.entropy, r.varint()?))
 }
 
-/// Native component coefficient carrier, independent of source JPEG scans.
-/// Coded dimensions include the source's retained partial/MCU blocks.
-#[cfg(feature = "encode")]
-#[cfg(feature = "native-jpeg")]
-pub(crate) fn encode_native_component(
-    width: u32,
-    height: u32,
-    table: &[u16; 64],
-    coefficients: &[i16],
-    entropy: LossyEntropy,
-    effort: f32,
-) -> Result<Vec<u8>, Error> {
-    let info = ImageInfo::new(width, height, Channels::Gray, SampleType::U8);
-    info.validate_precision()?;
-    if width == 0
-        || height == 0
-        || !width.is_multiple_of(8)
-        || !height.is_multiple_of(8)
-        || table.contains(&0)
-    {
-        return Err(Error::InvalidInput(
-            "native component coded grid or quantizer",
-        ));
-    }
-    let cfg = LossyConfig {
-        color: LossyColor::YCoCg,
-        quality: 50.0,
-        entropy,
-        effort,
-        channel_mul: Some([1.0; 3]),
-        column_groups: Some(0),
-        exact_blocks: Some(0.0),
-        ..LossyConfig::default()
-    };
-    let sb = cfg.stripe_rows_for(width);
-    let g = Geom::new(width, height, sb);
-    let count =
-        g.bw.checked_mul(g.bh)
-            .and_then(|n| n.checked_mul(64))
-            .ok_or(Error::TooLarge)?;
-    if count != coefficients.len() {
-        return Err(Error::InvalidInput("native component coefficient count"));
-    }
-    let mut q = Vec::new();
-    resize_fallible(&mut q, count.checked_mul(NCH).ok_or(Error::TooLarge)?, 0i32)?;
-    for (src, dst) in coefficients
-        .as_chunks::<64>()
-        .0
-        .iter()
-        .zip(q.as_chunks_mut::<{ NCH * 64 }>().0.iter_mut())
-    {
-        for (a, &b) in dst[..64].iter_mut().zip(src) {
-            *a = i32::from(b);
-        }
-    }
-    let mut qp = QParams::from_quality(50.0, LossyColor::YCoCg, MATRIX_EXPLICIT);
-    qp.mul = [1.0; 3];
-    qp.dc = [64; 3];
-    qp.explicit = Some([table.map(f32::from); 3]);
-    if !qp.valid() {
-        return Err(Error::InvalidInput("native quantization table"));
-    }
-    let file = finish_quantized_coefficients(
-        &info,
-        &Metadata::default(),
-        &cfg,
-        crate::effort::Effort::new(effort)?,
-        &g,
-        sb,
-        qp,
-        &q,
-    )?;
-    let file = crate::container::finish_unit_table(file)?;
-    crate::container::locate(file)
-}
-
-/// A strict coefficient carrier reader. It shares production stripe/DC
-/// decoding and refuses any declaration that would edit native spectra.
-#[cfg(feature = "native-jpeg")]
-pub(crate) fn decode_native_component(
-    file: &[u8],
-    width: u32,
-    height: u32,
-    table: &[u16; 64],
-) -> Result<Vec<i16>, Error> {
-    decode_native_component_checked(
-        file,
-        width,
-        height,
-        table,
-        &crate::parse::limits::Unrestricted,
-    )
-}
-
-#[cfg(feature = "native-jpeg")]
-pub(crate) fn parse_native_component_checked<'a>(
-    file: &'a [u8],
-    width: u32,
-    height: u32,
-    table: &[u16; 64],
-    admission: &impl crate::parse::limits::Admission,
-) -> Result<LossyParsed<'a>, Error> {
-    let mut raw = ByteReader::new(file);
-    let hp = crate::parse::header::read_header_sized(&mut raw)?;
-    crate::parse::chunks::walk_to_data(&mut raw, |_, _| {})?;
-    if crate::parse::payload::native_selected(hp.header.lossy_color, hp.declared, &file[raw.pos..])?
-    {
-        return Err(Error::Corrupt("nested native component envelope"));
-    }
-    let f = crate::v1::parse_file(file, admission, crate::checksum::Verify::Now(1))?;
-    if f.header.info.width != width
-        || f.header.info.height != height
-        || f.header.info.channels != Channels::Gray
-        || f.header.info.sample != SampleType::U8
-        || f.header.info.has_custom_precision()
-        || f.header.lossy_color != Some(LossyColor::YCoCg)
-        || width == 0
-        || height == 0
-        || !width.is_multiple_of(8)
-        || !height.is_multiple_of(8)
-        || table.contains(&0)
-    {
-        return Err(Error::Corrupt("native component carrier header"));
-    }
-    let p = parse_lossy_checked(
-        f.header.info.clone(),
-        f.header.version,
-        LossyColor::YCoCg,
-        f.declared,
-        f.data,
-        &crate::parse::limits::Checked(admission),
-    )?;
-    let expected = dct::dequant_factors(&table.map(f32::from));
-    if !p.native_quantizer
-        || p.ngroups() != 1
-        || p.aq
-        || p.skip
-        || p.exact.is_some()
-        || p.sb.is_some()
-        || p.alpha.is_some()
-        || p.bias.is_some()
-        || p.transform.is_some()
-        || p.layouts != [LossyChannelLayout::default(); 3]
-        || p.inv_scale != [1.0; 3]
-        || p.dq != [expected; 3]
-    {
-        return Err(Error::Corrupt(
-            "native component carrier changes coefficients",
-        ));
-    }
-    Ok(p)
-}
-
-#[cfg(feature = "native-jpeg")]
-#[cfg(feature = "native-jpeg")]
-pub(crate) fn decode_native_component_checked(
-    file: &[u8],
-    width: u32,
-    height: u32,
-    table: &[u16; 64],
-    admission: &impl crate::parse::limits::Admission,
-) -> Result<Vec<i16>, Error> {
-    let mut p = parse_native_component_checked(file, width, height, table, admission)?;
-    let dc =
-        p.dc.take()
-            .ok_or(Error::Corrupt("native component DC image"))?;
-    let dinfo = dc.info.clone();
-    let dc_stride = dinfo.row_bytes();
-    let mut dc_rows = Vec::new();
-    resize_fallible(
-        &mut dc_rows,
-        dc_stride.checked_mul(p.g.sb).ok_or(Error::TooLarge)?,
-        0u8,
-    )?;
-    let mut stream = crate::v1::LosslessStream::from_parsed(dc);
-    let mut out = Vec::new();
-    let count =
-        p.g.bw
-            .checked_mul(p.g.bh)
-            .and_then(|n| n.checked_mul(64))
-            .ok_or(Error::TooLarge)?;
-    out.try_reserve_exact(count).map_err(|_| Error::TooLarge)?;
-    let (mut q, mut eobs, mut values, mut scales) =
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    for stripe in 0..p.g.stripes() {
-        crate::parse::limits::Admission::check(admission)?;
-        let (a, b) = p.g.rows(stripe);
-        let rows = b - a;
-        for y in 0..rows {
-            admission.check()?;
-            if !stream.next_row(&mut dc_rows[y * dc_stride..(y + 1) * dc_stride])? {
-                return Err(Error::Corrupt("short native component DC image"));
-            }
-        }
-        dc_values(
-            dinfo.sample,
-            false,
-            false,
-            &dc_rows[..rows * dc_stride],
-            &mut values,
-            &mut scales,
-        )?;
-        let raw = decode_stripe_raw_bytes(
-            &p,
-            &p.g,
-            stripe,
-            p.stripes[stripe],
-            Group::ALL,
-            true,
-            core::mem::take(&mut q),
-            core::mem::take(&mut eobs),
-        )?;
-        finish_coefs(&p, &p.g, stripe, &values, raw, &mut q, &mut eobs)?;
-        for block in q[..rows * p.g.bw * NCH * 64].as_chunks::<{ NCH * 64 }>().0 {
-            if block[64..].iter().any(|&v| v != 0) {
-                return Err(Error::Corrupt("nonzero unused native component channel"));
-            }
-            for &v in &block[..64] {
-                out.push(i16::try_from(v).map_err(|_| Error::Corrupt("native coefficient range"))?);
-            }
-        }
-        q.fill(0);
-        values.clear();
-        scales.clear();
-    }
-    let mut final_row = Vec::new();
-    resize_fallible(&mut final_row, dc_stride, 0u8)?;
-    if stream.next_row(&mut final_row)? {
-        return Err(Error::Corrupt("long native component DC image"));
-    }
-    Ok(out)
-}
-
-#[cfg(feature = "lab")]
-#[cfg(feature = "native-jpeg")]
-pub(crate) fn jpeg_idct_lab(q: &[i16; 64], table: &[u16; 64]) -> [f32; 64] {
-    jpeg::idct(q, table)
-}
-
 #[cfg(feature = "lab")]
 pub(crate) fn linear_rgb_lab(matrix: &[[f32; 4]; 3], values: [f32; 3]) -> [u8; 3] {
     color::inverse_linear_px(matrix, [1.0; 3], values)
@@ -1554,8 +1311,6 @@ use decode::recon::decode_lossy_impl;
 use decode::recon::decode_stripe_coefs;
 #[cfg(all(feature = "v3", any(all(test, feature = "encode"), feature = "lab")))]
 use decode::recon::decode_stripe_raw;
-#[cfg(feature = "native-jpeg")]
-use decode::recon::finish_coefs;
 use decode::recon::{
     AcModelView, RECON_CHUNK, color_chunk_row, dc_values, decode_coefficient_unit,
     decode_split_side, fill_dc, flat_run, pack_rows, recon_chunk_blocks, recon_stripe_mode,

@@ -595,7 +595,7 @@ impl<R: Input> Src<R> {
 
     /// Starts a payload's records with the head's unit table hint, whose
     /// entries must fit the bytes left in a bounded payload.
-    #[cfg(all(feature = "v3", any(feature = "native-jpeg", test)))]
+    #[cfg(all(feature = "v3", test))]
     pub(crate) fn begin_records(&mut self, hint: Option<Vec<u64>>) -> Result<(), Error> {
         self.begin_records_with(hint, false)
     }
@@ -810,7 +810,6 @@ async fn skip<R: Input>(src: &mut Src<R>, mut n: u64) -> Result<(), Error> {
 /// head's layout finds where it ends.
 #[cfg(feature = "v3")]
 struct StreamHead<'s, R> {
-    pending: Option<u8>,
     src: &'s mut Src<R>,
     /// What the last [`HeadInput::bytes`] returned.
     buf: Vec<u8>,
@@ -820,7 +819,6 @@ struct StreamHead<'s, R> {
 impl<'s, R: Input> StreamHead<'s, R> {
     fn new(src: &'s mut Src<R>) -> Self {
         StreamHead {
-            pending: None,
             src,
             buf: Vec::new(),
         }
@@ -830,9 +828,6 @@ impl<'s, R: Input> StreamHead<'s, R> {
     /// clean end of input when the payload is open. Within a bounded
     /// payload the end of input truncates the file.
     async fn more_async(&mut self) -> Result<Option<u8>, Error> {
-        if let Some(b) = self.pending.take() {
-            return Ok(Some(b));
-        }
         match self.src.remaining() {
             Some(0) => Ok(None),
             Some(_) => self.src.u8_async().await.map(Some),
@@ -848,18 +843,12 @@ impl<'s, R: Input> StreamHead<'s, R> {
 
     /// The stream position of the next byte the head parser reads.
     fn at(&self) -> u64 {
-        self.src.pos - u64::from(self.pending.is_some())
+        self.src.pos
     }
 }
 
 #[cfg(feature = "v3")]
 impl<R: Input> payload::AsyncHeadInput for StreamHead<'_, R> {
-    async fn peek_u8(&mut self) -> Result<u8, Error> {
-        if self.pending.is_none() {
-            self.pending = Some(self.next_async().await?);
-        }
-        Ok(self.pending.unwrap())
-    }
     async fn u8(&mut self) -> Result<u8, Error> {
         self.next_async().await
     }
@@ -879,14 +868,7 @@ impl<R: Input> payload::AsyncHeadInput for StreamHead<'_, R> {
     async fn bytes(&mut self, n: usize) -> Result<&[u8], Error> {
         let at = self.at();
         self.buf.clear();
-        let mut rest = n as u64;
-        if rest != 0
-            && let Some(b) = self.pending.take()
-        {
-            self.src.r.reserve(&mut self.buf, 1)?;
-            self.buf.push(b);
-            rest -= 1;
-        }
+        let rest = n as u64;
         match self.src.remaining() {
             Some(room) if room < rest => return Err(Error::Corrupt("truncated")),
             Some(_) => self.src.take_async(rest, &mut self.buf).await?,
@@ -915,9 +897,6 @@ impl<R: Input> payload::AsyncHeadInput for StreamHead<'_, R> {
 
 #[cfg(feature = "v3")]
 impl<R: Read> HeadInput for StreamHead<'_, R> {
-    fn peek_u8(&mut self) -> Result<u8, Error> {
-        payload::ready(payload::AsyncHeadInput::peek_u8(self))
-    }
     fn u8(&mut self) -> Result<u8, Error> {
         payload::ready(payload::AsyncHeadInput::u8(self))
     }
@@ -1198,16 +1177,6 @@ async fn read_file<R: Input, A: crate::parse::limits::Admission>(
                             output: on_row,
                         };
                         match head {
-                            #[cfg(feature = "native-jpeg")]
-                            Head::Native(p) => {
-                                crate::jpeg::wire::read_native(
-                                    src,
-                                    *p,
-                                    admission,
-                                    &mut checked_row,
-                                )
-                                .await?;
-                            }
                             Head::Lossless(p) => {
                                 crate::v1::read_lossless(src, p, admission, &mut checked_row)
                                     .await?
@@ -1382,13 +1351,6 @@ pub(crate) fn rows_from_fragmented_head(
         Head::Lossy(p) => payload::ready(crate::lossy::read_lossy(
             &mut src,
             p,
-            &admission,
-            &mut on_row,
-        )),
-        #[cfg(feature = "native-jpeg")]
-        Head::Native(p) => payload::ready(crate::jpeg::wire::read_native(
-            &mut src,
-            *p,
             &admission,
             &mut on_row,
         )),

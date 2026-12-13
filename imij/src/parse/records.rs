@@ -36,8 +36,6 @@ pub(crate) const R_ALPHA: u64 = crate::registry::UNIT_ALPHA;
 pub(crate) const R_AC: u64 = crate::registry::UNIT_AC;
 #[cfg(any(feature = "v3", feature = "encode"))]
 pub(crate) const R_EXACT: u64 = crate::registry::UNIT_EXACT;
-#[cfg(feature = "v3")]
-pub(crate) const R_NATIVE: u64 = crate::registry::UNIT_NATIVE_COMPONENTS;
 #[cfg(any(feature = "v3", feature = "encode"))]
 pub(crate) const R_STRIPE: u64 = crate::registry::UNIT_STRIPE;
 /// Head record id of the unit table hint (both heads; even, ignorable).
@@ -456,7 +454,7 @@ mod v3_records {
                 return Ok(false);
             }
             Err(
-                if id & 1 == 0 || [R_DC, R_ALPHA, R_AC, R_EXACT, R_STRIPE, R_NATIVE].contains(&id) {
+                if id & 1 == 0 || [R_DC, R_ALPHA, R_AC, R_EXACT, R_STRIPE].contains(&id) {
                     Error::Corrupt("unit records out of order")
                 } else {
                     Error::Unsupported("unknown unit record")
@@ -496,7 +494,7 @@ mod v3_records {
         /// The records after a head (`r` just past it) of `units` units, with
         /// the head's hint, whose spans must fit the bytes left (as every route
         /// checks before reading a record).
-        #[cfg(any(feature = "native-jpeg", test))]
+        #[cfg(test)]
         pub(crate) fn new(
             r: &'r mut ByteReader<'a>,
             version: u8,
@@ -551,7 +549,7 @@ mod v3_records {
 
     /// The payloads of the main records `kinds` that fill `bytes` exactly (a
     /// unit, or one span, the region reader fetched by itself).
-    #[cfg(any(feature = "native-jpeg", test))]
+    #[cfg(test)]
     pub(crate) fn split_span<'b>(
         bytes: &'b [u8],
         version: u8,
@@ -606,7 +604,6 @@ mod v3_records {
     pub(crate) struct UnitMap {
         coverage: Option<alloc::sync::Arc<crate::lossy::dc_coverage::Coverage>>,
         groups: usize,
-        native: bool,
         /// Lossy stripes per DC stripe (0: lossless, no DC records).
         k: usize,
         alpha: bool,
@@ -623,7 +620,6 @@ mod v3_records {
             UnitMap {
                 coverage: None,
                 groups,
-                native: false,
                 k: 0,
                 alpha: false,
                 exact: false,
@@ -634,18 +630,9 @@ mod v3_records {
             UnitMap {
                 coverage: None,
                 groups,
-                native: false,
                 k: k.max(1),
                 alpha,
                 exact,
-            }
-        }
-
-        #[cfg(feature = "native-jpeg")]
-        pub(crate) fn native() -> Self {
-            Self {
-                native: true,
-                ..Self::lossless(1)
             }
         }
 
@@ -706,7 +693,7 @@ mod v3_records {
         /// The main record kinds of a unit in stripe `s`, in record order.
         pub(crate) fn kinds(&self, s: usize) -> ([u64; 4], usize) {
             if self.k == 0 {
-                return ([if self.native { R_NATIVE } else { R_STRIPE }, 0, 0, 0], 1);
+                return ([R_STRIPE, 0, 0, 0], 1);
             }
             let mut k = [0; 4];
             let mut n = 0;
@@ -759,7 +746,7 @@ mod v3_records {
         /// head (`r` just past it; the records must fill it), as every route
         /// reads them, with `hint` compared span by span. Returns each main
         /// record's span (its side record and itself).
-        #[cfg(any(feature = "native-jpeg", test))]
+        #[cfg(test)]
         pub(crate) fn spans(
             &self,
             r: &mut ByteReader<'_>,

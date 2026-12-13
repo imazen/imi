@@ -153,15 +153,6 @@ pub(crate) trait Admission {
     fn pixel_checksum(&self, _info: &ImageInfo) -> Result<(), Error> {
         Ok(())
     }
-    #[cfg(feature = "native-jpeg")]
-    fn native(&self, _header: &crate::jpeg::NativeHeader, _rows: u16) -> Result<(), Error> {
-        Ok(())
-    }
-    #[cfg(feature = "std")]
-    #[cfg(feature = "native-jpeg")]
-    fn native_buffer(&self, _bytes: usize) -> Result<(), Error> {
-        Ok(())
-    }
     /// The nested exact-block image of a lossy file (its head).
     #[cfg(feature = "v3")]
     #[inline]
@@ -299,16 +290,6 @@ impl<A: Admission> Admission for Limited<'_, A> {
     fn exact(&self, parsed: &crate::v1::Parsed<'_>) -> Result<(), Error> {
         self.1.exact(parsed)
     }
-    #[inline]
-    #[cfg(feature = "native-jpeg")]
-    fn native(&self, header: &crate::jpeg::NativeHeader, rows: u16) -> Result<(), Error> {
-        self.1.native(header, rows)
-    }
-    #[cfg(feature = "std")]
-    #[cfg(feature = "native-jpeg")]
-    fn native_buffer(&self, bytes: usize) -> Result<(), Error> {
-        self.1.native_buffer(bytes)
-    }
     fn hint(&self, bytes: usize) -> Result<(), Error> {
         self.1.hint(bytes)
     }
@@ -319,27 +300,6 @@ impl<A: Admission> Admission for Limited<'_, A> {
     #[inline]
     fn pixel_checksum(&self, info: &ImageInfo) -> Result<(), Error> {
         self.1.pixel_checksum(info)
-    }
-}
-
-/// Repeat structural carrier checks without charging an outer plan twice.
-#[cfg(feature = "native-jpeg")]
-pub(crate) struct Checked<'a>(pub &'a dyn Admission);
-#[cfg(feature = "native-jpeg")]
-impl Admission for Checked<'_> {
-    fn check(&self) -> Result<(), Error> {
-        self.0.check()
-    }
-    fn decodes(&self) -> bool {
-        true
-    }
-}
-#[cfg(feature = "native-jpeg")]
-pub(crate) struct Callback<'a, F>(pub &'a F);
-#[cfg(feature = "native-jpeg")]
-impl<F: Fn() -> Result<(), Error>> Admission for Callback<'_, F> {
-    fn check(&self) -> Result<(), Error> {
-        (self.0)()
     }
 }
 

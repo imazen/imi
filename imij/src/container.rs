@@ -285,9 +285,7 @@ fn write_head_form(
         if info.checked_buffer_len_u64().is_none() {
             return Err(Error::TooLarge);
         }
-    } else if info.checked_buffer_len().is_none()
-        && !features.contains(crate::Feature::NativeComponents)
-    {
+    } else if info.checked_buffer_len().is_none() {
         return Err(Error::TooLarge);
     }
     info.validate_precision()?;

@@ -306,19 +306,6 @@ fn parse_head(
                 map: p.unit_map(),
             }
         }
-        #[cfg(feature = "native-jpeg")]
-        Head::Native(p) => Geo {
-            width,
-            height,
-            rows: p.header.pixel_band_rows(p.rows),
-            stripes: p.bands(),
-            groups: 1,
-            gcols: 0,
-            k: 1,
-            lossy: false,
-            alpha: false,
-            map: UnitMap::native(),
-        },
         Head::Lossless(p) => Geo {
             width,
             height,
@@ -703,35 +690,6 @@ impl<R: ReadAt> RegionReader<R> {
             #[cfg(feature = "v3")]
             Backend::Legacy(r) => r.into_inner(),
             Backend::V4(r) => r.file.into_inner().inner,
-        }
-    }
-    #[cfg(feature = "native-jpeg")]
-    /// Native component description for coefficient archive access.
-    pub fn native_header(&self) -> Option<&crate::jpeg::NativeHeader> {
-        match &self.backend {
-            #[cfg(feature = "v3")]
-            Backend::Legacy(r) => r.native_header(),
-            Backend::V4(_) => None,
-        }
-    }
-    /// Native component band height, when the historical component grammar is used.
-    #[cfg(feature = "native-jpeg")]
-    pub fn native_mcu_rows_per_band(&self) -> Option<u16> {
-        match &self.backend {
-            #[cfg(feature = "v3")]
-            Backend::Legacy(r) => r.native_mcu_rows_per_band(),
-            Backend::V4(_) => None,
-        }
-    }
-    #[cfg(feature = "native-jpeg")]
-    /// Complete native band span as an absolute file range, including its
-    /// optional side record. Uses the verified unit index or walks record
-    /// heads; it does not fetch or reconstruct coefficients/pixels.
-    pub fn native_band_span(&mut self, band: usize) -> Result<core::ops::Range<u64>, Error> {
-        match &mut self.backend {
-            #[cfg(feature = "v3")]
-            Backend::Legacy(r) => r.native_band_span(band),
-            Backend::V4(_) => Err(Error::InvalidInput("file has no native bands")),
         }
     }
     /// Decodes `rect` of the primary image into `out` (rows of `stride`
@@ -1539,45 +1497,6 @@ impl<R: ReadAt> LegacyRegionReader<R> {
         self.src
     }
 
-    /// Native component description for coefficient archive access.
-    #[cfg(feature = "native-jpeg")]
-    pub fn native_header(&self) -> Option<&crate::jpeg::NativeHeader> {
-        match &self.head {
-            #[cfg(feature = "native-jpeg")]
-            Head::Native(p) => Some(&p.header),
-            _ => None,
-        }
-    }
-
-    #[cfg(feature = "native-jpeg")]
-    pub fn native_mcu_rows_per_band(&self) -> Option<u16> {
-        match &self.head {
-            #[cfg(feature = "native-jpeg")]
-            Head::Native(p) => Some(p.rows),
-            _ => None,
-        }
-    }
-
-    /// Complete native band span as an absolute file range, including its
-    /// optional side record. Uses the verified unit index or walks record
-    /// heads; it does not fetch or reconstruct coefficients/pixels.
-    #[cfg(feature = "native-jpeg")]
-    pub fn native_band_span(&mut self, band: usize) -> Result<core::ops::Range<u64>, Error> {
-        if !matches!(self.head, Head::Native(_)) {
-            return Err(Error::InvalidInput("file has no native bands"));
-        }
-        if band >= self.geo.stripes {
-            return Err(Error::InvalidInput("native band index"));
-        }
-        let (start, end) = if let Some(table) = &self.table {
-            (table[band], table[band + 1])
-        } else {
-            self.walk_to(band)?;
-            (self.offsets[band], self.offsets[band + 1])
-        };
-        Ok(self.data_at + start..self.data_at + end)
-    }
-
     /// Decodes `rect` of the primary image into `out` (rows of `stride`
     /// bytes, `rect.width()` pixels each, native-endian samples as
     /// [`crate::decode_into`] writes them).
@@ -1810,24 +1729,6 @@ impl<R: ReadAt> LegacyRegionReader<R> {
             Ok(out[0])
         };
         match &self.head {
-            #[cfg(feature = "native-jpeg")]
-            Head::Native(p) => {
-                let mut units = Vec::new();
-                for s in s0..s1 {
-                    let mut rec = [&[][..]];
-                    match table {
-                        Some(_) => rec[0] = record(first(s), records::R_NATIVE)?,
-                        None => records::split_span(
-                            slice(self.offsets[s], self.offsets[s + 1]),
-                            version,
-                            &[records::R_NATIVE],
-                            &mut rec,
-                        )?,
-                    };
-                    units.push(rec[0]);
-                }
-                crate::jpeg::wire::decode_region(p, s0, &units, (x, y, w, h), out, stride)
-            }
             Head::Lossless(p) => {
                 let mut units = Vec::with_capacity((s1 - s0) * gn);
                 for s in s0..s1 {
@@ -2030,12 +1931,6 @@ impl<R: ReadAt> LegacyRegionReader<R> {
         }
         let geo = self.geo.clone();
         let (s0, s1) = (y / geo.rows, (y + h - 1) / geo.rows + 1);
-        #[cfg(feature = "native-jpeg")]
-        let (s0, s1) = if matches!(self.head, Head::Native(_)) {
-            (s0.saturating_sub(1), (s1 + 1).min(geo.stripes))
-        } else {
-            (s0, s1)
-        };
         let (g0, g1) = (geo.group_of(x), geo.group_of(x + w - 1) + 1);
         let gn = g1 - g0;
         let ng = geo.groups;
@@ -2061,11 +1956,6 @@ impl<R: ReadAt> LegacyRegionReader<R> {
         // of one DC stripe) holds working state as wide as its column group:
         // charged to the budget before anything is fetched.
         let (unit, items) = match &self.head {
-            #[cfg(feature = "native-jpeg")]
-            Head::Native(p) => (
-                u64::try_from(p.header.plan(p.rows)?.0).map_err(|_| Error::TooLarge)?,
-                1,
-            ),
             Head::Lossless(p) => (crate::v1::region_unit_bytes(p, g0, g1)?, (s1 - s0) * gn),
             Head::Lossy(p) => (
                 crate::lossy::region_unit_bytes(p, g0, g1)?,

@@ -299,10 +299,11 @@ pub fn feature_mask(file: &[u8]) -> u64 {
 /// number that the next feature takes.
 #[allow(dead_code)]
 pub fn unassigned_feature() -> u64 {
-    (0..64)
-        .map(|k| 1u64 << k)
-        .find(|&b| imij::Features::from_bits(b).is_none())
-        .expect("a free feature bit")
+    let highest = (0..64)
+        .rev()
+        .find(|&k| imij::Features::from_bits(1u64 << k).is_some())
+        .expect("an assigned feature bit");
+    1u64 << (highest + 1)
 }
 
 /// `file` with its feature mask replaced (`None`: the field removed);

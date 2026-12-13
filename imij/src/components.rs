@@ -142,9 +142,6 @@ fn inspect_impl(
     }
     let known = Features::from_bits(prefix.low & !COMPONENT_FEATURE)
         .ok_or(Error::Unsupported("unknown component numeric feature"))?;
-    if known.contains(Feature::NativeComponents) {
-        return Err(Error::Unsupported("native components retired in v3"));
-    }
     let allowed = header::F_CODING | header::F_FEATURES | header::F_ORIENT | header::F_SPEED;
     if prefix.present & !allowed != 0 {
         return Err(Error::Corrupt("packed fields forbidden in component mode"));

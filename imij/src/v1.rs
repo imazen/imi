@@ -3337,18 +3337,6 @@ pub(crate) fn payload_len_checked(
     body: &[u8],
     admission: &impl crate::parse::limits::Admission,
 ) -> Result<usize, Error> {
-    if crate::parse::payload::native_selected(h.lossy_color, d, body)? {
-        #[cfg(not(feature = "native-jpeg"))]
-        {
-            return Err(Error::Unsupported("feature native_components"));
-        }
-        #[cfg(feature = "native-jpeg")]
-        {
-            return Ok(
-                crate::jpeg::wire::parse(h.info.clone(), h.version, body, admission)?.payload_len,
-            );
-        }
-    }
     match h.coding {
         crate::Coding::Lossless => {
             Ok(parse_body_checked(h.info.clone(), h.version, d, body, admission)?.1)
@@ -8095,8 +8083,6 @@ impl StreamCheck<'_> {
 
 enum StreamInner<'a> {
     V4(alloc::boxed::Box<crate::v4::plan::Rows<'a>>),
-    #[cfg(feature = "native-jpeg")]
-    Native(alloc::boxed::Box<crate::jpeg::wire::NativeStream<'a>>),
     #[cfg(feature = "v3")]
     Lossless(alloc::boxed::Box<LosslessStream<'a>>),
     #[cfg(feature = "v3")]
@@ -8178,29 +8164,7 @@ impl<'a> StreamDecoder<'a> {
             Some(p) => p.verify_all(1).err().unwrap_or(e),
             None => e,
         };
-        let (inner, ends) = if crate::parse::payload::native_selected(color, declared, body)? {
-            #[cfg(not(feature = "native-jpeg"))]
-            {
-                return Err(Error::Unsupported("feature native_components"));
-            }
-            #[cfg(feature = "native-jpeg")]
-            {
-                if let Some(pc) = f.checksum.and_then(|c| c.pieces) {
-                    pc.verify_all(1)?;
-                }
-                let p =
-                    crate::jpeg::wire::parse(info, version, body, admission).map_err(explain)?;
-                if p.payload_len != body.len() {
-                    return Err(Error::Corrupt("trailing DATA bytes"));
-                }
-                (
-                    StreamInner::Native(alloc::boxed::Box::new(
-                        crate::jpeg::wire::NativeStream::new(p)?,
-                    )),
-                    None,
-                )
-            }
-        } else if let Some(color) = color {
+        let (inner, ends) = if let Some(color) = color {
             let s = crate::lossy::LossyStream::new(info, version, color, declared, body)
                 .map_err(explain)?;
             let ends = f.checksum.map(|_| s.stripe_ends());
@@ -8240,8 +8204,6 @@ impl<'a> StreamDecoder<'a> {
     pub fn info(&self) -> &ImageInfo {
         match &self.inner {
             StreamInner::V4(s) => s.info(),
-            #[cfg(feature = "native-jpeg")]
-            StreamInner::Native(s) => &s.parsed.head.info,
             #[cfg(feature = "v3")]
             StreamInner::Lossless(s) => &s.p.info,
             #[cfg(feature = "v3")]
@@ -8260,8 +8222,6 @@ impl<'a> StreamDecoder<'a> {
     pub fn rows_decoded(&self) -> u32 {
         match &self.inner {
             StreamInner::V4(s) => s.rows_decoded(),
-            #[cfg(feature = "native-jpeg")]
-            StreamInner::Native(s) => s.y as u32,
             #[cfg(feature = "v3")]
             StreamInner::Lossless(s) => s.y as u32,
             #[cfg(feature = "v3")]
@@ -8286,8 +8246,6 @@ impl<'a> StreamDecoder<'a> {
         }
         let produced = match &mut self.inner {
             StreamInner::V4(s) => s.next_row_checked(out, &|| Ok(())),
-            #[cfg(feature = "native-jpeg")]
-            StreamInner::Native(s) => s.next_row(out),
             #[cfg(feature = "v3")]
             StreamInner::Lossless(s) => s.next_row(out),
             #[cfg(feature = "v3")]
@@ -8642,55 +8600,35 @@ pub(crate) fn decode_parsed_frame_admitted(
             admission.pixel_checksum(&f.header.info)?;
         }
         let mut info = f.header.info.clone();
-        let decoded =
-            if crate::parse::payload::native_selected(f.header.lossy_color, f.declared, f.data)? {
-                #[cfg(not(feature = "native-jpeg"))]
-                {
-                    return Err(Error::Unsupported("feature native_components"));
-                }
-                #[cfg(feature = "native-jpeg")]
-                {
-                    let parsed =
-                        crate::jpeg::wire::parse(info, f.header.version, f.data, admission)?;
-                    if parsed.payload_len != f.data.len() {
-                        return Err(Error::Corrupt("trailing DATA bytes"));
-                    }
-                    crate::jpeg::wire::decode(parsed, out, stride, check)?
-                }
-            } else if let Some(color) = f.header.lossy_color {
-                if let Some(parent) = inherited {
-                    info.cicp = parent.cicp;
-                    info.alpha_mode = parent.alpha_mode;
-                }
-                let parsed = crate::lossy::parse_lossy_checked(
-                    info,
-                    f.header.version,
-                    color,
-                    f.declared,
-                    f.data,
-                    admission,
-                )?;
-                crate::lossy::decode_lossy_parsed_checked::<true>(
-                    parsed,
-                    out,
-                    stride,
-                    1,
-                    &crate::Limits::NONE,
-                    true,
-                    inter,
-                    check,
-                )?
-            } else {
-                let mut parsed = parse_complete_body_checked(
-                    info,
-                    f.header.version,
-                    f.declared,
-                    f.data,
-                    admission,
-                )?;
-                parsed.inter = inter;
-                decode_parsed_into_checked(parsed, out, stride, check)?
-            };
+        let decoded = if let Some(color) = f.header.lossy_color {
+            if let Some(parent) = inherited {
+                info.cicp = parent.cicp;
+                info.alpha_mode = parent.alpha_mode;
+            }
+            let parsed = crate::lossy::parse_lossy_checked(
+                info,
+                f.header.version,
+                color,
+                f.declared,
+                f.data,
+                admission,
+            )?;
+            crate::lossy::decode_lossy_parsed_checked::<true>(
+                parsed,
+                out,
+                stride,
+                1,
+                &crate::Limits::NONE,
+                true,
+                inter,
+                check,
+            )?
+        } else {
+            let mut parsed =
+                parse_complete_body_checked(info, f.header.version, f.declared, f.data, admission)?;
+            parsed.inter = inter;
+            decode_parsed_into_checked(parsed, out, stride, check)?
+        };
         f.pixelsum.verify_checked(0, &decoded, out, stride, check)?;
         check()?;
         Ok(decoded)
@@ -8709,26 +8647,6 @@ fn decode_file_serial(
     inherited: Option<&ImageInfo>,
 ) -> Result<ImageInfo, Error> {
     let declared = f.declared;
-    if crate::parse::payload::native_selected(f.header.lossy_color, declared, f.data)? {
-        #[cfg(not(feature = "native-jpeg"))]
-        {
-            return Err(Error::Unsupported("feature native_components"));
-        }
-        #[cfg(feature = "native-jpeg")]
-        {
-            return crate::jpeg::wire::decode(
-                crate::jpeg::wire::parse(
-                    f.header.info.clone(),
-                    f.header.version,
-                    f.data,
-                    &crate::parse::limits::Unrestricted,
-                )?,
-                out,
-                stride,
-                &|| Ok(()),
-            );
-        }
-    }
     let (mut info, body) = (f.header.info.clone(), f.data);
     if let Some(color) = f.header.lossy_color {
         if let Some(parent) = inherited {
@@ -8832,25 +8750,6 @@ pub(crate) fn decode_body_with_limits(
 ) -> Result<(ImageInfo, Vec<u8>), Error> {
     let total = info.checked_buffer_len().ok_or(Error::TooLarge)?;
     let rb = info.row_bytes();
-    if crate::parse::payload::native_selected(color, declared, body)? {
-        #[cfg(not(feature = "native-jpeg"))]
-        {
-            return Err(Error::Unsupported("feature native_components"));
-        }
-        #[cfg(feature = "native-jpeg")]
-        {
-            let p =
-                crate::jpeg::wire::parse(info, version, body, &crate::parse::limits::Unrestricted)?;
-            if p.payload_len != body.len() {
-                return Err(Error::Corrupt("trailing DATA bytes"));
-            }
-            let mut out = Vec::new();
-            out.try_reserve_exact(total).map_err(|_| Error::TooLarge)?;
-            out.resize(total, 0);
-            let info = crate::jpeg::wire::decode(p, &mut out, rb, &|| Ok(()))?;
-            return Ok((info, out));
-        }
-    }
     if let Some(color) = color {
         let parsed = crate::lossy::parse_lossy_as(info, version, color, declared, body)?;
         let mut out = vec![0u8; total];
@@ -9109,24 +9008,6 @@ fn decode_body_into_frame(
         && first
     {
         pc.verify_all(threads)?;
-    }
-    if crate::parse::payload::native_selected(color, declared, body)? {
-        #[cfg(not(feature = "native-jpeg"))]
-        {
-            return Err(Error::Unsupported("feature native_components"));
-        }
-        #[cfg(feature = "native-jpeg")]
-        {
-            if let Some(pc) = pieces {
-                pc.verify_all(threads)?;
-            }
-            let p =
-                crate::jpeg::wire::parse(info, version, body, &crate::parse::limits::Unrestricted)?;
-            if p.payload_len != body.len() {
-                return Err(Error::Corrupt("trailing DATA bytes"));
-            }
-            return crate::jpeg::wire::decode_threads(p, out, stride, threads);
-        }
     }
     let queued = pieces.filter(|_| !first);
     let jit = queued.filter(|_| sched == Schedule::Jit);

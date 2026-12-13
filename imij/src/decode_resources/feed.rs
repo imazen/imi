@@ -179,8 +179,6 @@ impl Admission for Budget {
         }
         Ok(())
     }
-    #[cfg(feature = "native-jpeg")]
-    forward! { native(header: &crate::jpeg::NativeHeader, rows: u16); native_buffer(bytes: usize); }
     #[cfg(feature = "v3")]
     forward! {
         local_ans(units:u128);

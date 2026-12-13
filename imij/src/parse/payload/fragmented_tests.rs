@@ -13,19 +13,6 @@ struct Feed<'a> {
 }
 
 impl AsyncHeadInput for Feed<'_> {
-    async fn peek_u8(&mut self) -> Result<u8, Error> {
-        poll_fn(|_| {
-            if self.pos < self.available.get() {
-                Poll::Ready(Ok(self.data[self.pos]))
-            } else if self.eof.get() {
-                Poll::Ready(Err(Error::Corrupt("truncated")))
-            } else {
-                Poll::Pending
-            }
-        })
-        .await
-    }
-
     async fn bytes(&mut self, n: usize) -> Result<&[u8], Error> {
         let end = self
             .pos

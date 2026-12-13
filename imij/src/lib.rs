@@ -53,9 +53,6 @@ mod float_guarantees;
 mod float_quant;
 pub use float_guarantees::FloatGuarantees;
 mod frames;
-/// Native JPEG quantized components and defined reconstruction.
-#[cfg(feature = "native-jpeg")]
-pub mod jpeg;
 mod lossy;
 pub mod mapping;
 mod mathx;

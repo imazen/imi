@@ -171,9 +171,6 @@ pub enum Feature {
     /// parent, selected by the joint superblock/small-transform map
     /// (SPEC 2.11).
     SmallTransforms = crate::registry::FEATURE_SMALL_TRANSFORMS as isize,
-    /// Retired native components: v2 only with the `native-jpeg` Cargo feature.
-    /// Every v3 header declaring this reserved feature is rejected.
-    NativeComponents = crate::registry::FEATURE_NATIVE_COMPONENTS as isize,
     /// Common frame/page items with their own metadata and optional earlier-image reference.
     SequenceItems = crate::registry::FEATURE_SEQUENCE_ITEMS as isize,
     /// Explicit opaque alpha or undefined stored padding.
@@ -215,15 +212,23 @@ pub enum Feature {
     FastLz = crate::registry::FEATURE_FAST_LZ as isize,
 }
 
-/// Number of implemented feature ids; higher bits (including reservations)
-/// are unsupported until their syntax is implemented.
-const FEATURE_COUNT: u32 = 37;
+/// Number of implemented feature ids; unassigned bits (including dropped bit 18
+/// and higher reservations) are unsupported until their syntax is implemented.
+const FEATURE_COUNT: usize = 36;
 /// Every assigned feature's bit.
-const FEATURES_ALL: u64 = (1 << FEATURE_COUNT) - 1;
+const FEATURES_ALL: u64 = {
+    let mut bits = 0u64;
+    let mut i = 0;
+    while i < Feature::ALL.len() {
+        bits |= Feature::ALL[i].bit();
+        i += 1;
+    }
+    bits
+};
 
 impl Feature {
     /// Every feature, in id order.
-    pub(crate) const ALL: [Feature; FEATURE_COUNT as usize] = [
+    pub(crate) const ALL: [Feature; FEATURE_COUNT] = [
         Feature::SeedBank1,
         Feature::ExactBlocks,
         Feature::SignedSamples,
@@ -242,7 +247,6 @@ impl Feature {
         Feature::Samples32,
         Feature::Lossy,
         Feature::SmallTransforms,
-        Feature::NativeComponents,
         Feature::SequenceItems,
         Feature::AlphaInterpretation,
         Feature::PixelModels,
@@ -289,7 +293,6 @@ impl Feature {
             Feature::Samples32 => "samples_32",
             Feature::Lossy => "lossy",
             Feature::SmallTransforms => "small_transforms",
-            Feature::NativeComponents => "native_components",
             Feature::SequenceItems => "sequence_items",
             Feature::AlphaInterpretation => "alpha_interpretation",
             Feature::PixelModels => "pixel_models",
@@ -332,7 +335,6 @@ impl Feature {
             Feature::Samples32 => "feature samples_32 (32-bit coding)",
             Feature::Lossy => "feature lossy (lossy coding)",
             Feature::SmallTransforms => "feature small_transforms (Compact)",
-            Feature::NativeComponents => "feature native_components",
             Feature::SequenceItems => "feature sequence_items",
             Feature::AlphaInterpretation => "feature alpha_interpretation",
             Feature::PixelModels => "feature pixel_models",
@@ -468,9 +470,6 @@ impl Features {
     /// and sample tiers enabled in Cargo.
     pub(crate) const fn implemented() -> Features {
         let mut bits = FEATURES_ALL;
-        if !cfg!(feature = "native-jpeg") {
-            bits &= !Feature::NativeComponents.bit();
-        }
         if !cfg!(feature = "near-lossless") {
             bits &= !Feature::NearLossless.bit();
         }
@@ -483,10 +482,9 @@ impl Features {
     }
 }
 
-/// The features this build decodes. `native_components` needs the optional
-/// `native-jpeg` Cargo feature and is valid only in historical v2 files; v3
-/// rejects it in every build. The `extended` feature enables `signed_samples`,
-/// `samples_32`, and `wide_samples`. `near-lossless` enables `near_lossless`.
+/// The features this build decodes. The `extended` feature enables
+/// `signed_samples`, `samples_32`, and `wide_samples`. `near-lossless` enables
+/// `near_lossless`.
 /// A file whose [`Header::features`] this set does not cover
 /// fails with [`Error::Unsupported`] before any payload is read; one whose
 /// features and sample types it supports decodes, with every frame and page (SPEC 0.1: the
@@ -979,9 +977,6 @@ fn read_header_sized_for<const V4: bool>(
     let declared = Features::from_bits(low)
         .filter(|_| !high)
         .ok_or(Error::Unsupported("unknown feature"))?;
-    if version >= HEADER_VERSION && declared.contains(Feature::NativeComponents) {
-        return Err(Error::Unsupported("native components retired in v3"));
-    }
     let coding_byte = if has(F_CODING) {
         tfd!("coding", h, h.u8()?, |v: &u8| d::coding(*v))
     } else {
@@ -1288,17 +1283,18 @@ mod tests {
 
     #[test]
     fn feature_ids_and_sets() {
-        let ids: Vec<_> = (0..FEATURE_COUNT as usize).collect();
+        let ids: Vec<_> = (0..37usize).filter(|&id| id != 18).collect();
         assert_eq!(Feature::ALL.len(), ids.len());
         for (id, f) in ids.into_iter().zip(Feature::ALL) {
             assert_eq!(f as usize, id);
             assert_eq!(f.bit(), 1 << id);
         }
+        assert_eq!(Features::from_bits(1 << 18), None);
         assert_eq!(
-            Features::from_bits((1 << 17) | (1 << 18)).unwrap(),
+            Features::from_bits((1 << 17) | (1 << 19)).unwrap(),
             Features::EMPTY
                 .with(Feature::SmallTransforms)
-                .with(Feature::NativeComponents)
+                .with(Feature::SequenceItems)
         );
         assert_eq!(
             Features::from_bits(1 << 19),
@@ -1538,7 +1534,6 @@ mod tests {
         assert_eq!(
             all.with(Feature::MixedPages)
                 .with(Feature::ChannelLayouts)
-                .with(Feature::NativeComponents)
                 .with(Feature::SequenceItems)
                 .with(Feature::AlphaInterpretation)
                 .with(Feature::PixelModels)
@@ -1733,7 +1728,7 @@ mod tests {
         let parse = |f: &[u8]| read_header_sized(&mut ByteReader::new(f));
         let ok = parse(&header_bytes(F_FEATURES, 0, &[])).unwrap();
         assert_eq!(ok.declared, Features::EMPTY);
-        for bit in [FEATURE_COUNT, 40, 63] {
+        for bit in [18, Feature::FastLz as usize + 1, 40, 63] {
             assert_eq!(
                 parse(&header_bytes(F_FEATURES, 1 << bit, &[])).err(),
                 Some(Error::Unsupported("unknown feature"))

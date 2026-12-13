@@ -15,8 +15,6 @@ use crate::{ByteReader, Error};
 /// returns borrows the input until its next read.
 pub(crate) trait HeadInput {
     fn u8(&mut self) -> Result<u8, Error>;
-    #[cfg(feature = "v3")]
-    fn peek_u8(&mut self) -> Result<u8, Error>;
     fn u16(&mut self) -> Result<u16, Error>;
     fn u32(&mut self) -> Result<u32, Error>;
     fn varint(&mut self) -> Result<u64, Error>;
@@ -41,7 +39,6 @@ pub(crate) trait AsyncHeadInput {
     async fn u8(&mut self) -> Result<u8, Error> {
         Ok(self.bytes(1).await?[0])
     }
-    async fn peek_u8(&mut self) -> Result<u8, Error>;
     async fn u16(&mut self) -> Result<u16, Error> {
         Ok(u16::from_le_bytes(self.bytes(2).await?.try_into().unwrap()))
     }
@@ -80,9 +77,6 @@ impl<I: HeadInput> AsyncHeadInput for ReadyInput<'_, I> {
     async fn u8(&mut self) -> Result<u8, Error> {
         self.0.u8()
     }
-    async fn peek_u8(&mut self) -> Result<u8, Error> {
-        self.0.peek_u8()
-    }
     async fn u16(&mut self) -> Result<u16, Error> {
         self.0.u16()
     }
@@ -118,13 +112,6 @@ pub(crate) fn ready<T>(future: impl core::future::Future<Output = T>) -> T {
 }
 
 impl HeadInput for ByteReader<'_> {
-    #[cfg(feature = "v3")]
-    fn peek_u8(&mut self) -> Result<u8, Error> {
-        self.data
-            .get(self.pos)
-            .copied()
-            .ok_or(Error::Corrupt("truncated"))
-    }
     #[inline]
     fn u8(&mut self) -> Result<u8, Error> {
         ByteReader::u8(self)
@@ -162,8 +149,6 @@ impl HeadInput for ByteReader<'_> {
 /// are large and pass through several calls before a driver takes them.
 #[cfg(feature = "v3")]
 pub(crate) enum Head {
-    #[cfg(feature = "native-jpeg")]
-    Native(alloc::boxed::Box<crate::jpeg::wire::NativeHead>),
     Lossless(alloc::boxed::Box<crate::v1::Parsed<'static>>),
     Lossy(alloc::boxed::Box<crate::lossy::LossyParsed<'static>>),
 }
@@ -173,8 +158,6 @@ impl Head {
     /// Where its main records sit, and its stripe count (SPEC 2.7).
     pub(crate) fn units(&self) -> (crate::parse::records::UnitMap, usize) {
         match self {
-            #[cfg(feature = "native-jpeg")]
-            Head::Native(p) => (crate::parse::records::UnitMap::native(), p.bands()),
             Head::Lossless(p) => (
                 crate::parse::records::UnitMap::lossless(p.ngroups()),
                 p.stripe_count(),
@@ -186,8 +169,6 @@ impl Head {
     /// The unit table hint, taken out of the head.
     pub(crate) fn take_hint(&mut self) -> Option<alloc::vec::Vec<u64>> {
         match self {
-            #[cfg(feature = "native-jpeg")]
-            Head::Native(p) => p.hint.take(),
             Head::Lossless(p) => p.hint.take(),
             Head::Lossy(p) => p.hint.take(),
         }
@@ -196,8 +177,6 @@ impl Head {
     /// The unit table reservation (head record 12), if any.
     pub(crate) fn reserve(&self) -> Option<crate::parse::records::Reserve> {
         match self {
-            #[cfg(feature = "native-jpeg")]
-            Head::Native(p) => p.reserve,
             Head::Lossless(p) => p.reserve,
             Head::Lossy(p) => p.reserve,
         }
@@ -207,8 +186,6 @@ impl Head {
     /// SPEC 2.7).
     pub(crate) fn unit_ordinals(&self) -> bool {
         match self {
-            #[cfg(feature = "native-jpeg")]
-            Head::Native(_) => false,
             Head::Lossless(p) => p.unit_ordinals,
             Head::Lossy(p) => p.unit_ordinals,
         }
@@ -247,20 +224,6 @@ pub(crate) async fn read_head_async<I: AsyncHeadInput>(
         ));
     }
     let info = header.info.clone();
-    if header.lossy_color == Some(crate::LossyColor::YCoCg) && input.peek_u8().await? == 0 {
-        if !declared.contains(crate::Feature::NativeComponents) {
-            return Err(Error::Corrupt("bad stripe height"));
-        }
-        if header.version != crate::parse::header::HEADER_VERSION_2 {
-            return Err(Error::Unsupported("native components retired in v3"));
-        }
-        #[cfg(not(feature = "native-jpeg"))]
-        return Err(Error::Unsupported("feature native_components"));
-        #[cfg(feature = "native-jpeg")]
-        return Ok(Head::Native(alloc::boxed::Box::new(
-            crate::jpeg::wire::read_head_async(info, input, admission).await?,
-        )));
-    }
     Ok(match (header.coding, header.lossy_color) {
         (Coding::Lossless, _) => Head::Lossless(alloc::boxed::Box::new(
             crate::v1::parse_head_async(info, input, admission, declared).await?,
@@ -311,20 +274,3 @@ pub(crate) fn check_trailing_index(
 
 #[cfg(all(test, feature = "encode", feature = "v3"))]
 pub(crate) mod fragmented_tests;
-
-/// Recognize the legacy local discriminator even in builds without its decoder.
-#[cfg(feature = "v3")]
-pub(crate) fn native_selected(
-    color: Option<crate::LossyColor>,
-    declared: crate::Features,
-    body: &[u8],
-) -> Result<bool, Error> {
-    let native = color == Some(crate::LossyColor::YCoCg) && body.first() == Some(&0);
-    if native && !declared.contains(crate::Feature::NativeComponents) {
-        return Err(Error::Corrupt("bad stripe height"));
-    }
-    if native && !cfg!(feature = "native-jpeg") {
-        return Err(Error::Unsupported("feature native_components"));
-    }
-    Ok(native)
-}

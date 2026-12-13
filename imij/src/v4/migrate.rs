@@ -145,9 +145,6 @@ fn rewrite_inner(
         return Err(Error::TooLarge);
     }
     let source = header::read_versioned(&mut ByteReader::new(file), u64::MAX)?;
-    if source.declared.contains(crate::Feature::NativeComponents) {
-        return Err(Error::Unsupported("native components cannot be upgraded"));
-    }
     let version = source.header.version;
     let session = DecodeSession::new(if producer {
         producer_policy()

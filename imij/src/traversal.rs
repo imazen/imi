@@ -156,10 +156,6 @@ pub(crate) fn scan(source: &mut dyn ReadAt, limits: ScanLimits) -> Result<Scan, 
             {
                 r.limit_head(limits.head as u64);
                 let mut head = session.inspect_payload_head(&result.header, &mut r)?;
-                #[cfg(feature = "native-jpeg")]
-                {
-                    result.native = matches!(head, crate::parse::payload::Head::Native(_));
-                }
                 result.data_head = r.pos - body_start;
                 let (map, stripes) = head.units();
                 let count = map.count(stripes)?;
