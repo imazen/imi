@@ -2382,3 +2382,89 @@ fn cres_gating_unadmitted_profiles_inter_refusal_mixed_l8_l9_and_terminal_checks
         ));
     }
 }
+
+#[test]
+fn nctx_profile_admission_inter_refusal_and_16k_inline_cap() {
+    // 1. P_NCTX_U8 admitted on U8 Gray/RGB/RGBA; P_NCTX_U16 admitted on U16/F16 Gray/RGB/RGBA.
+    for ch in [Channels::Gray, Channels::Rgb, Channels::Rgba] {
+        let info8 = ImageInfo::new(32, 16, ch, SampleType::U8);
+        let lay8 = Layout::new(ch, vec![ChannelMap::identity(8); ch.count()]);
+        for flags in [0u8, TABLE_FLAG_ALLOW_CONST_SLOT] {
+            let mut raw8 = vec![flags, 1];
+            nctx::write_nctx_model_def(true, &mut raw8);
+            let tbl8 = AdaptiveModelTable::parse(&raw8, &info8, &lay8, 16, &Unrestricted).unwrap();
+            assert_eq!(tbl8.models.len(), 1);
+            assert_eq!(tbl8.models[0].profile(), AdmittedProfile::NorthOnlyU8);
+            assert_eq!(tbl8.allow_const_slot, flags != 0);
+            assert!(tbl8.has_nctx());
+            assert!(!tbl8.supports_inter());
+            assert_eq!(tbl8.expanded_lut_bytes, 0);
+        }
+        let mut raw8 = vec![TABLE_FLAG_ALLOW_CONST_SLOT, 1];
+        nctx::write_nctx_model_def(true, &mut raw8);
+        let tbl8 = AdaptiveModelTable::parse(&raw8, &info8, &lay8, 16, &Unrestricted).unwrap();
+
+        // Inter reference group on NorthOnly must be refused with Unsupported.
+        let om8 = OutMap::new(&info8, &lay8);
+        let mut out8 = vec![0u8; 32 * 16 * ch.count()];
+        let mut core = NumericCore::default();
+        assert!(matches!(
+            tbl8.decode_group(
+                &info8,
+                &lay8,
+                &om8,
+                16,
+                false,
+                (32, 16),
+                &[0u8],
+                &mut out8,
+                32 * ch.count(),
+                true,
+                &|| Ok(()),
+                &mut core,
+            ),
+            Err(Error::Unsupported("V4 alternate reference groups"))
+        ));
+
+        for st in [SampleType::U16, SampleType::F16] {
+            let info16 = ImageInfo::new(32, 16, ch, st);
+            let lay16 = Layout::new(ch, vec![ChannelMap::identity(16); ch.count()]);
+            let mut raw16 = vec![0u8, 1];
+            nctx::write_nctx_model_def(false, &mut raw16);
+            let tbl16 =
+                AdaptiveModelTable::parse(&raw16, &info16, &lay16, 16, &Unrestricted).unwrap();
+            assert_eq!(tbl16.models[0].profile(), AdmittedProfile::NorthOnlyU16);
+            assert!(tbl16.has_nctx());
+            assert!(!tbl16.supports_inter());
+        }
+    }
+
+    // 2. Unadmitted wide/mismatched NorthOnly profiles return Unsupported.
+    let info32 = ImageInfo::new(16, 16, Channels::Rgb, SampleType::U32);
+    let lay32 = Layout::new(Channels::Rgb, vec![ChannelMap::identity(32); 3]);
+    let mut raw32 = vec![0u8, 1];
+    nctx::write_nctx_model_def(false, &mut raw32);
+    assert!(matches!(
+        AdaptiveModelTable::parse(&raw32, &info32, &lay32, 16, &Unrestricted),
+        Err(Error::Unsupported("V4 adaptive model profile"))
+    ));
+    // P_NCTX_U16 with wrong token params (k=2, m=1 instead of k=4, m=2) -> Unsupported.
+    let info16 = ImageInfo::new(16, 16, Channels::Gray, SampleType::U16);
+    let lay16 = Layout::new(Channels::Gray, vec![ChannelMap::identity(16)]);
+    let h0_nctx = 2 | (1 << 3) | (2 << 5) | (1 << 7);
+    let bad_tok = vec![0u8, 1, h0_nctx, 1 << 5, 2, 1, 0];
+    assert!(matches!(
+        AdaptiveModelTable::parse(&bad_tok, &info16, &lay16, 16, &Unrestricted),
+        Err(Error::Unsupported("V4 adaptive model profile"))
+    ));
+    // Custom thresh_mode = 1 -> Unsupported.
+    let custom_th = vec![0u8, 1, h0_nctx, (1 << 4) | (1 << 5), 1, 1, 8, 32];
+    let info8 = ImageInfo::new(16, 16, Channels::Gray, SampleType::U8);
+    let lay8 = Layout::new(Channels::Gray, vec![ChannelMap::identity(8)]);
+    assert!(matches!(
+        AdaptiveModelTable::parse(&custom_th, &info8, &lay8, 16, &Unrestricted),
+        Err(Error::Unsupported("V4 adaptive model profile"))
+    ));
+    // Retired feature 37 (1 << 37) is no longer recognized by Features::from_bits.
+    assert!(crate::parse::header::Features::from_bits(1u64 << 37).is_none());
+}

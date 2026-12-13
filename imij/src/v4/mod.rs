@@ -36,18 +36,16 @@ mod numeric_stream;
 pub(crate) mod planar_pred;
 #[cfg(feature = "encode")]
 pub use fast_lz::FastLzPreset;
-pub(crate) mod rans_nctx;
 #[cfg(feature = "encode")]
 pub(crate) mod tier1;
 pub(crate) mod zstd_filter;
 
 /// Multi-coder V4 lossless group tags (`0 = Adaptive rANS`, `1 = Zstd`,
-/// `3 = Fast-LZ`, `4 = North-context rANS` until Step C.3 compacts Fast-LZ to `2`).
+/// `2 = Fast-LZ`; `3..=255` are `Corrupt`).
 /// Single-coder files omit this 1-byte tag completely.
 pub(crate) const GROUP_TAG_BASELINE: u8 = 0;
 pub(crate) const GROUP_TAG_ZSTD: u8 = 1;
-pub(crate) const GROUP_TAG_FAST_LZ: u8 = 3;
-pub(crate) const GROUP_TAG_RANS_NCTX: u8 = 4;
+pub(crate) const GROUP_TAG_FAST_LZ: u8 = 2;
 pub use checks::{CheckDescriptor, CheckLimits, CheckList, CheckResult, CheckScope, Checks};
 pub(crate) use checks::{OwnedChecks, TilePixelCheck, tile_pixel_rect};
 mod object;

@@ -65,6 +65,7 @@ pub(super) fn decode_rgb<T: Sample>(rows: [EntropyRow<'_, '_, T>; 3]) -> Result<
     Ok(false)
 }
 
+#[inline(never)]
 pub(super) fn decode_row<T: Sample>(
     coded: &mut Coded<'_>,
     table: &[u32],

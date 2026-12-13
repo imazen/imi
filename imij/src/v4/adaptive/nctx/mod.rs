@@ -1,4 +1,6 @@
-//! V4 independent 16-lane rANS groups with north-row activity contexts.
+//! V4 Adaptive `NorthOnly` profiles (`P_NCTX_U8` / `P_NCTX_U16`): independent
+//! 16-lane rANS groups with north-row activity contexts and inline frequency
+//! tables under `H_ADAPTIVE_MODELS` / Tag 0.
 
 use crate::rans::{MISSING_ENTRY, NL as LANES, RANS_L as LOWER, Words, lane_widths};
 use crate::{Channels, Error, SampleType};
@@ -11,19 +13,22 @@ mod pixels;
 mod simd;
 mod wire;
 
-pub(crate) use decode::{Scratch, decode_group};
+#[cfg(any(test, feature = "__fuzz"))]
+pub(crate) use decode::decode_group;
+pub(crate) use decode::{Scratch, decode_group_after_select};
+#[cfg(all(test, feature = "encode"))]
+pub(crate) use encode::write_nctx_model_def;
 #[cfg(feature = "encode")]
-pub(crate) use encode::encode_direct;
-#[cfg(feature = "encode")]
-pub(crate) use encode::encode_group;
+pub(crate) use encode::{build_nctx_head, encode_direct, encode_group};
 
-const CONTEXTS: usize = 4;
-const SCALE_BITS: u32 = 9;
-const SCALE: usize = 1 << SCALE_BITS;
-const TABLE_SIZE: usize = CONTEXTS * SCALE;
+pub(crate) const CONTEXTS: usize = 4;
+pub(crate) const SCALE_BITS: u32 = 9;
+pub(crate) const SCALE: usize = 1 << SCALE_BITS;
+pub(crate) const TABLE_SIZE: usize = CONTEXTS * SCALE;
+pub(crate) const MAX_INLINE_TABLE_BYTES: usize = 16_384;
 const BAD: Error = Error::Corrupt("V4 north-context rANS group");
 const MAX_PADDED_SAMPLES: u128 = 2 << 20;
-pub(super) const MAX_GROUP_WIDTH: usize = 32_768;
+pub(crate) const MAX_GROUP_WIDTH: usize = 32_768;
 const SUB_GREEN: u8 = 1;
 
 pub(crate) fn supports_format(channels: Channels, sample: SampleType) -> bool {
@@ -32,7 +37,7 @@ pub(crate) fn supports_format(channels: Channels, sample: SampleType) -> bool {
 }
 
 #[cfg(feature = "encode")]
-pub(super) fn max_group_rows(width: usize, channels: usize) -> usize {
+pub(crate) fn max_group_rows(width: usize, channels: usize) -> usize {
     let padded = width.div_ceil(LANES) * LANES;
     MAX_PADDED_SAMPLES as usize / (padded * channels)
 }

@@ -129,9 +129,10 @@
 "\x05\x01"
 "\x06\x00"
 "\x06\x01"
-# Group tags 3 (fast-LZ) and 4 (rans_nctx).
-"\x03"
-"\x04"
+# Compacted V4 group tags: 0 (Adaptive rANS), 1 (Zstd), 2 (fast-LZ).
+"\x00"
+"\x01"
+"\x02"
 # MinLZ block headers inside codec-1 groups.
 "\x00\x00"
 "\x00"
@@ -150,14 +151,12 @@
 "\x00\xe0\xa7\x92\x08"
 "\x00\x80\x80\xc0\x08"
 
-# V4 North-context rANS (feature 37, head presence bit 9, group tag 4).
-nctx_feature37="\x80\x80\x80\x80\x80\x04"
-nctx_head_quick_nctx="\x88\x04"
-nctx_head_quick_fastlz_nctx="\x88\x06"
-nctx_group_tag="\x04"
-nctx_const_gray="\x00\x00\x01"
-nctx_coded_ctx0="\x02\x01"
-nctx_coded_all_ctx="\x02\x0f"
+# V4 Adaptive rANS (feature 33, head presence bit 7, group tag 0; NorthOnly profiles).
+adaptive_feature33="\x80\x80\x80\x80\x20"
+adaptive_head_nctx="\x80\x01"
+adaptive_head_fastlz_nctx="\x80\x03"
+adaptive_p_nctx_u8="\x02\x01\xca\x30\x00"
+adaptive_p_nctx_u16="\x02\x01\xca\x20\x04\x02\x00"
 nctx_freq_512="\x80\x04"
 nctx_zero_skip="\x00\xff"
 nctx_state_65536="\x00\x00\x01\x00"

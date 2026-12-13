@@ -201,13 +201,34 @@ impl NumericModel {
         let width = u128::from(rect.width());
         let rows = u128::from(rect.height());
         let row = width * p.bpp() as u128;
-        if p.rans_nctx_groups {
-            let (mut bytes, mut work) = super::rans_nctx::execution_cost(
+        if p.quick && p.fast_lz_groups && !p.zstd_groups {
+            return super::fast_lz::execution_cost(width, rows, p.bpp() as u128);
+        }
+        if let Some(ref tbl) = p.adaptive_models
+            && !tbl.has_nsum()
+            && !tbl.has_cres()
+            && tbl.has_nctx()
+            && p.pal.is_none()
+            && p.template.is_none()
+            && p.bilevel.is_none()
+        {
+            let (mut bytes, mut work) = super::adaptive::nctx::execution_cost(
                 width,
                 rows,
                 p.info.channels.count(),
                 p.info.sample.bytes(),
             )?;
+            if p.zstd_groups
+                && super::zstd_filter::group_fits(
+                    rect.width() as usize,
+                    rect.height() as usize,
+                    p.bpp(),
+                )
+            {
+                let (zb, zw) = super::zstd_filter::execution_cost(width, rows, p.bpp() as u128)?;
+                bytes = bytes.checked_add(zb).ok_or(Error::TooLarge)?;
+                work = work.max(zw);
+            }
             if p.fast_lz_groups
                 && super::fast_lz::group_fits(
                     rect.width() as usize,
@@ -221,12 +242,10 @@ impl NumericModel {
             }
             return Ok((bytes, work));
         }
-        if p.quick && p.fast_lz_groups && !p.zstd_groups {
-            return super::fast_lz::execution_cost(width, rows, p.bpp() as u128);
-        }
         if let Some(ref tbl) = p.adaptive_models
             && !tbl.has_nsum()
             && tbl.has_cres()
+            && !tbl.has_nctx()
             && p.pal.is_none()
             && p.template.is_none()
             && p.bilevel.is_none()
@@ -322,6 +341,16 @@ impl NumericModel {
             let (r_bytes, r_work) = super::adaptive::cres::execution_cost(width, rows, bpp)?;
             total_bytes = total_bytes.checked_add(r_bytes).ok_or(Error::TooLarge)?;
             total_work = total_work.max(r_work);
+        }
+        if p.adaptive_models.as_ref().is_some_and(|t| t.has_nctx()) {
+            let (n_bytes, n_work) = super::adaptive::nctx::execution_cost(
+                width,
+                rows,
+                p.info.channels.count(),
+                p.info.sample.bytes(),
+            )?;
+            total_bytes = total_bytes.checked_add(n_bytes).ok_or(Error::TooLarge)?;
+            total_work = total_work.max(n_work);
         }
         if p.zstd_groups
             && super::zstd_filter::group_fits(
@@ -531,11 +560,11 @@ impl NumericModel {
         let adaptive_tbl = p.adaptive_models.as_deref();
         let zstd = p.zstd_groups;
         let fast_lz = p.fast_lz_groups;
-        let rans_nctx = p.rans_nctx_groups;
         let has_base = !p.quick;
         let adaptive_nsum = adaptive_tbl.is_some_and(|t| t.has_nsum());
         let adaptive_cres = adaptive_tbl.is_some_and(|t| t.has_cres());
-        if p.quick && !zstd && !fast_lz && !rans_nctx {
+        let adaptive_nctx = adaptive_tbl.is_some_and(|t| t.has_nctx());
+        if p.quick && !zstd && !fast_lz {
             *numeric_scratch = Default::default();
             let _working = session.v4_working(scratch)?;
             let credit_cap = session.v4_charge_group_work(work - rows as u128, rows as u128)?;
@@ -566,23 +595,18 @@ impl NumericModel {
             zstd_groups: zstd,
             adaptive_nsum,
             adaptive_cres,
+            adaptive_nctx,
             fast_lz_groups: fast_lz,
-            rans_nctx_groups: rans_nctx,
         };
         let adaptive_inter_ok = adaptive_tbl.is_none_or(|t| t.supports_inter());
-        if (zstd || fast_lz || rans_nctx || !adaptive_inter_ok) && inter {
+        if (zstd || fast_lz || !adaptive_inter_ok) && inter {
             return Err(Error::Unsupported("V4 alternate reference groups"));
         }
         let core = numeric_scratch.prepare(shape, scratch, session)?;
         let credit_cap = session.v4_charge_group_work(work - rows as u128, rows as u128)?;
-        let coder_count = usize::from(has_base)
-            + usize::from(zstd)
-            + usize::from(fast_lz)
-            + usize::from(rans_nctx);
+        let coder_count = usize::from(has_base) + usize::from(zstd) + usize::from(fast_lz);
         let (tag, body) = if coder_count == 1 {
-            let single_tag = if rans_nctx {
-                super::GROUP_TAG_RANS_NCTX
-            } else if fast_lz {
+            let single_tag = if fast_lz {
                 super::GROUP_TAG_FAST_LZ
             } else if zstd {
                 super::GROUP_TAG_ZSTD
@@ -600,10 +624,15 @@ impl NumericModel {
         let result = match tag {
             super::GROUP_TAG_BASELINE if has_base => {
                 if let Some(tbl) = adaptive_tbl {
-                    if let Some(special_body) =
-                        tbl.split_special_stripe(p.layout.slot_channel.len(), body)?
-                    {
-                        crate::v1::rectangle_into_strided_with_scratch(
+                    let has_special =
+                        p.pal.is_some() || p.bilevel.is_some() || p.template.is_some();
+                    let special = if has_special {
+                        tbl.split_special_stripe(p.layout.slot_channel.len(), body)
+                    } else {
+                        Ok(None)
+                    };
+                    match special {
+                        Ok(Some(special_body)) => crate::v1::rectangle_into_strided_with_scratch(
                             p,
                             &self.output_map,
                             group,
@@ -614,9 +643,8 @@ impl NumericModel {
                             inter,
                             &|| session.adapter_work(1),
                             core,
-                        )
-                    } else {
-                        tbl.decode_group(
+                        ),
+                        Ok(None) => tbl.decode_group(
                             &p.info,
                             &p.layout,
                             &self.output_map,
@@ -629,7 +657,8 @@ impl NumericModel {
                             inter,
                             &|| session.adapter_work(1),
                             core,
-                        )
+                        ),
+                        Err(e) => Err(e),
                     }
                 } else {
                     crate::v1::rectangle_into_strided_with_scratch(
@@ -655,17 +684,6 @@ impl NumericModel {
                 stride,
                 core.zstd_filter_scratch(),
                 p.zstd_shared.as_deref(),
-                &mut || session.adapter_work(1),
-            ),
-            super::GROUP_TAG_RANS_NCTX if rans_nctx => super::rans_nctx::decode_group(
-                (width, rows),
-                p.info.channels,
-                p.info.sample,
-                body,
-                output,
-                stride,
-                core.rans_nctx_scratch(),
-                p.adaptive_color_allowed,
                 &mut || session.adapter_work(1),
             ),
             super::GROUP_TAG_FAST_LZ if fast_lz => super::fast_lz::decode_group(

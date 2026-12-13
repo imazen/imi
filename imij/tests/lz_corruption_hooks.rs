@@ -271,8 +271,8 @@ fn rans_nctx_group_seeds_and_regressions_replay() {
     assert!(n > 0, "no rans_nctx_group seeds committed");
 }
 
-/// The small decoder vectors of the North-context wire grammar
-/// (`v4-nctx-tier/spec-draft.md`), on every tier.
+/// Small decoder vectors of the folded V4 Adaptive `NorthOnly` wire grammar
+/// (`P_NCTX_U8` under Section 2.6), on every tier.
 #[test]
 fn rans_nctx_spec_vectors() {
     use imij::__fuzz::RansNctxGroup;
@@ -284,19 +284,23 @@ fn rans_nctx_spec_vectors() {
         adaptive_allowed: false,
         pad: 0,
     };
-    // Constant mode: predictor 0, transform 0, mode 1, residual 19.
-    assert_eq!(nctx::decode_tiers(g, &[0, 0, 1, 0x13], true), Ok(vec![19]));
-    // Coded mode: context mask 1, symbol 0 at frequency 512, sixteen
-    // states of 65,536, zero words.
-    let mut coded = vec![0, 0, 2, 1, 0x80, 4, 0, 0xff];
+    // Coded mode (1x1 Gray U8, allow_const_slot=true): decor 0, slot_mode 1,
+    // 0 predictor bytes, ctx0=SINGLE(0), ctx1..3=UNUSED, 16x RANS_L, varint(0).
+    let mut coded = vec![0, 1, 1, 0, 0, 0, 0];
     for _ in 0..16 {
         coded.extend_from_slice(&[0, 0, 1, 0]);
     }
-    coded.extend_from_slice(&[0, 0, 0, 0]);
+    coded.push(0);
+    // Constant mode (1x1 Gray U8): decor 0, slot_mode 0, sample value 19.
+    assert_eq!(nctx::decode_tiers(g, &[0, 0, 19], true), Ok(vec![19]));
     assert_eq!(nctx::decode_tiers(g, &coded, true), Ok(vec![0]));
+    // SINGLE(19) produces pixel 19.
+    let mut c19 = coded.clone();
+    c19[3] = 19;
+    assert_eq!(nctx::decode_tiers(g, &c19, true), Ok(vec![19]));
     // A changed initial state still decodes 0 but fails terminal validation.
     let mut bad = coded.clone();
-    bad[8] = 1;
+    bad[7] = 1;
     assert!(nctx::decode_tiers(g, &bad, true).is_err());
     // Every truncation and one trailing byte are refused.
     for cut in 0..coded.len() {
@@ -307,14 +311,27 @@ fn rans_nctx_spec_vectors() {
     }
     coded.push(0);
     assert!(nctx::decode_tiers(g, &coded, false).is_err());
-    // Reserved mode, predictor and transform ids.
-    for body in [
-        [0, 0, 3, 0x13],
-        [5, 0, 1, 0x13],
-        [0, 1, 1, 0x13],
-        [0, 4, 1, 0x13],
-    ] {
-        assert!(nctx::decode_tiers(g, &body, false).is_err(), "{body:?}");
+    // Reserved decor, reserved slot_mode, unused ctx0, and reserved freq mode are refused.
+    for (idx, val) in [(0, 1), (0, 4), (0, 5), (1, 2), (2, 0), (2, 4)] {
+        let mut m = c19.clone();
+        m[idx] = val;
+        assert!(
+            nctx::decode_tiers(g, &m, false).is_err(),
+            "mutation ({idx}, {val})"
+        );
+    }
+    // 1x2 Gray U8: invalid Nctx5 predictor nibble or nonzero unused high nibble is refused.
+    let g2 = nctx::Geom { rows: 2, ..g };
+    for bad_pred in [4u8, 5, 6, 8, 9, 0x10] {
+        let mut m = vec![0, 1, bad_pred, 1, 0, 0, 0, 0];
+        for _ in 0..16 {
+            m.extend_from_slice(&[0, 0, 1, 0]);
+        }
+        m.push(0);
+        assert!(
+            nctx::decode_tiers(g2, &m, false).is_err(),
+            "bad_pred {bad_pred:#x}"
+        );
     }
     let _ = RansNctxGroup::new();
 }
@@ -433,7 +450,7 @@ fn rans_nctx_group_admission_edges() {
             );
         }
     }
-    let body = [0u8, 0, 1, 7];
+    let body = [0u8, 0, 7];
     let mut dec = RansNctxGroup::new();
     // Refused geometry with an output large enough for it.
     for (w, rows) in [(32_768usize, 65usize), (32_769, 1)] {

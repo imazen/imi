@@ -1,6 +1,6 @@
-// `rans_nctx_group` target: one North-context rANS group body (feature 37,
-// group tag 4; the tag itself is not part of the body) through
-// `imij::__fuzz::RansNctxGroup`, structure-aware.
+// `rans_nctx_group` target: one folded V4 Adaptive `NorthOnly` group body
+// (`P_NCTX_U8` / `P_NCTX_U16`, feature 33 `adaptive_models`, tag 0; tag and
+// `model_select` omitted) through `imij::__fuzz::RansNctxGroup`, structure-aware.
 //
 // Input: `w0 w1 · rows · format · flags · nmut · nmut × (pos u24le · op u8) · body`
 // - geometry: width 1..=600 (one to sixteen active lanes, padded steps),

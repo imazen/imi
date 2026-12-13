@@ -1,8 +1,8 @@
-//! Writes small V4 North-context rANS files (feature 37) for the file-level
-//! targets (`decode`, `differential`, ...): every format × {North-context
-//! only, mixed with a fast-LZ preset (per-group tag 3 / 4), mixed with
-//! adaptive color lifting}. Each output is checked to decode to its source
-//! pixels and to declare the North-context feature.
+//! Writes small V4 Adaptive `NorthOnly` rANS files (`P_NCTX_U8`/`P_NCTX_U16`,
+//! feature 33 `adaptive_models`) for the file-level targets (`decode`,
+//! `differential`, ...): every format × {NorthOnly only, mixed with a fast-LZ
+//! preset (per-group tag 0 / 2), mixed with adaptive color lifting}. Each output
+//! is checked to decode to its source pixels and to declare `AdaptiveModels`.
 //!
 //! `cargo +nightly run --release --example nctx_file_seeds -- <out dir>`
 #![forbid(unsafe_code)]
@@ -70,7 +70,7 @@ fn main() {
                 imij::header(&file)
                     .unwrap()
                     .features
-                    .contains(imij::Feature::RansNctx)
+                    .contains(imij::Feature::AdaptiveModels)
             );
             let (got_info, got) = imij::decode(&file).unwrap();
             assert_eq!((got_info, &got), (info.clone(), &px), "{label}");
