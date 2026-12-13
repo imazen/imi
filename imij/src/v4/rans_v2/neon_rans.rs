@@ -1,57 +1,17 @@
-//! Safe AArch64 NEON 16-lane rANS V2 row decoder (`#![forbid(unsafe_code)]`).
-//!
-//! Bit-identical to `decode::decode_row_scalar`. Carries the 16 interleaved
-//! lanes in four `uint32x4_t` quarters, computes the 64-class `Grid3Res`
-//! context directly in 128-bit `u8x16` (`vclzq_u8` bitlen + single-instruction
-//! `vqtbl4q_u8` 64-byte context map), gathers decode entries via 64-bit pair
-//! lane extracts (half the cross-domain moves, zero stack traffic), refills
-//! all four quarters from a single 32-byte `Words::chunk` via `vqtbl2q_u8` +
-//! `vsliq_n_u32` with zero `ADDV`/`UMAXV` reductions, and phase-interleaves
-//! 2-slot (`[R', B']`) and 3-slot (`[R', B', next-G]`) rows to hide loop-carried
-//! latency across all channels.
+//! Safe AArch64 NEON 16-lane Tag 1 (`rans_v2`) row decoder built on
+//! [`crate::rans::core_neon`] (`#![forbid(unsafe_code)]`, `#[attune]` only).
 
 use super::*;
+use crate::rans::core_neon::{
+    HybridKNeon, all_in_run_neon, all_run_skip_neon, extra_phase_all4, extra_phase4, gather_all,
+    is_all_zero_u32, ld16_u32, no_extra_all4, no_extra_bits, no_extra4, st16_u32,
+    step_run_mask_neon, token_update_all4, token_update4,
+};
 use archmage::prelude::*;
 
-/// Refill permutation per 4-lane need mask: maps 16-bit LE words inside a
-/// single 32-byte `Words::chunk` directly into zero-extended `u32` lanes
-/// (`0x80` outputs zero in `vqtbl2q_u8`). Adding `off_b` (`0..=24`, even)
-/// shifts valid byte indices `0..=7` into `0..=31` while keeping zero bytes
-/// in `0x80..=0x98 >= 32`.
-static PERM4_W: [[u8; 16]; 16] = {
-    let mut t = [[0x80u8; 16]; 16];
-    let mut m = 0;
-    while m < 16 {
-        let mut r = 0;
-        let mut i = 0;
-        while i < 4 {
-            if m & (1 << i) != 0 {
-                t[m][i * 4] = (2 * r) as u8;
-                t[m][i * 4 + 1] = (2 * r + 1) as u8;
-                r += 1;
-            }
-            i += 1;
-        }
-        m += 1;
-    }
-    t
-};
-
-const M1248_BYTES: [u8; 16] = [1, 2, 4, 8, 1, 2, 4, 8, 1, 2, 4, 8, 1, 2, 4, 8];
-
-#[derive(Clone, Copy)]
-struct KNeon {
-    cmap: uint8x16x4_t,
-    vt: uint32x4_t,
-    dlim: uint32x4_t,
-    mpow: uint32x4_t,
-    mmask: uint32x4_t,
-    m1248_8: uint8x16_t,
-    rans_l: uint32x4_t,
-}
-
 struct InstNeon<'a, 'w, const TBL_LEN: usize> {
-    k: KNeon,
+    cmap: uint8x16x4_t,
+    hk: HybridKNeon,
     dec: &'a [u32; TBL_LEN],
     w: &'a Words<'w>,
     prev: &'a [[u8; NL]],
@@ -65,40 +25,10 @@ struct InstNeon<'a, 'w, const TBL_LEN: usize> {
 }
 
 #[attune(neon, import_intrinsics)]
-fn ld4_arr(_t: NeonToken, a: &[u32; NL]) -> [uint32x4_t; 4] {
-    let [a0, a1, a2, a3] = bytemuck::cast_ref::<[u32; NL], [[u32; 4]; 4]>(a);
-    [vld1q_u32(a0), vld1q_u32(a1), vld1q_u32(a2), vld1q_u32(a3)]
-}
-
-#[attune(neon, import_intrinsics)]
-fn st4_arr(_t: NeonToken, dst: &mut [u32; NL], v: [uint32x4_t; 4]) {
-    let [d0, d1, d2, d3] = bytemuck::cast_mut::<[u32; NL], [[u32; 4]; 4]>(dst);
-    vst1q_u32(d0, v[0]);
-    vst1q_u32(d1, v[1]);
-    vst1q_u32(d2, v[2]);
-    vst1q_u32(d3, v[3]);
-}
-
-#[attune(neon, import_intrinsics)]
 fn pack16_u8(_t: NeonToken, v: [uint32x4_t; 4]) -> uint8x16_t {
     let p01 = vcombine_u16(vmovn_u32(v[0]), vmovn_u32(v[1]));
     let p23 = vcombine_u16(vmovn_u32(v[2]), vmovn_u32(v[3]));
     vcombine_u8(vmovn_u16(p01), vmovn_u16(p23))
-}
-
-/// Fast zero check for a `uint32x4_t` without `UMAXV` latency: 1 `ORR` + 1 `UMOV`.
-#[attune(neon, import_intrinsics)]
-fn is_all_zero_u32(_t: NeonToken, v: uint32x4_t) -> bool {
-    let r = vorr_u32(vget_low_u32(v), vget_high_u32(v));
-    vget_lane_u64::<0>(vreinterpret_u64_u32(r)) == 0
-}
-
-/// Fast check that no lane in `hi` has extra-bits count (`bits 28..31`) set,
-/// without `UMAXV` latency: 1 `ORR` + 1 `UMOV` + 1 `TST`.
-#[attune(neon, import_intrinsics)]
-fn no_extra_bits(_t: NeonToken, hi: uint32x4_t) -> bool {
-    let r = vorr_u32(vget_low_u32(hi), vget_high_u32(hi));
-    (vget_lane_u64::<0>(vreinterpret_u64_u32(r)) & 0xF000_0000_F000_0000) == 0
 }
 
 #[attune(neon, import_intrinsics)]
@@ -107,29 +37,23 @@ fn inst_neon<'a, 'w, const TBL_LEN: usize>(
     md: &'a DecModelV2,
     dec: &'a [u32; TBL_LEN],
     w: &'a Words<'w>,
-    st: &LaneStateV2,
+    st: &LaneState,
     prev: &'a [[u8; NL]],
     cross: Option<&'a [[u8; NL]]>,
     row: usize,
 ) -> InstNeon<'a, 'w, TBL_LEN> {
     let [c0, c1, c2, c3] = bytemuck::cast_ref::<[u8; RAW_CLASSES], [[u8; 16]; 4]>(&md.ctx_map);
     let cmap = uint8x16x4_t(vld1q_u8(c0), vld1q_u8(c1), vld1q_u8(c2), vld1q_u8(c3));
+    let spec = HybridUintSpec::new(md.vt, u32::from(md.k_low), u32::from(md.k_low), 2);
     InstNeon {
-        k: KNeon {
-            cmap,
-            vt: vdupq_n_u32(md.vt),
-            dlim: vdupq_n_u32(1u32 << md.k_low),
-            mpow: vdupq_n_u32(4),
-            mmask: vdupq_n_u32(3),
-            m1248_8: vld1q_u8(&M1248_BYTES),
-            rans_l: vdupq_n_u32(RANS_L),
-        },
+        cmap,
+        hk: HybridKNeon::from_spec(t, spec),
         dec,
         w,
         prev,
         cross,
-        x: ld4_arr(t, &st.x),
-        r: ld4_arr(t, &st.run),
+        x: ld16_u32(t, &st.x),
+        r: ld16_u32(t, &st.run),
         w8: vdupq_n_u8(0),
         wp: st.wp,
         xi: 0,
@@ -141,10 +65,10 @@ fn inst_neon<'a, 'w, const TBL_LEN: usize>(
 fn finish_neon<const TBL_LEN: usize>(
     t: NeonToken,
     i: &InstNeon<'_, '_, TBL_LEN>,
-    st: &mut LaneStateV2,
+    st: &mut LaneState,
 ) {
-    st4_arr(t, &mut st.x, i.x);
-    st4_arr(t, &mut st.run, i.r);
+    st16_u32(t, &mut st.x, &i.x);
+    st16_u32(t, &mut st.run, &i.r);
     st.wp = i.wp;
 }
 
@@ -156,8 +80,7 @@ fn bitlen_clamped7_sh3_u8(_t: NeonToken, act_sat: uint8x16_t) -> uint8x16_t {
     vshlq_n_u8::<3>(act8)
 }
 
-/// Interior `Grid3Res` raw class (`0..=63` per byte in `uint8x16_t`) for `row > 0`
-/// (`x >= 1` and `x + 1 < widths[l]` for all 16 lanes).
+/// Interior `Grid3Res` raw class (`0..=63` per byte in `uint8x16_t`) for `row > 0`.
 #[attune(neon, import_intrinsics)]
 fn grid3res_inner_row_gt0_const<const HAS_CROSS: bool>(
     t: NeonToken,
@@ -238,296 +161,6 @@ fn idx_all<const LOG_M: i32>(
     ]
 }
 
-/// Gathers 4 decode entries for one quarter via 64-bit pair lane extracts
-/// (halves cross-domain `UMOV`/`FMOV` moves with zero stack traffic).
-#[attune(neon, import_intrinsics)]
-fn gather_quarter<const TBL_LEN: usize>(
-    _t: NeonToken,
-    dec: &[u32; TBL_LEN],
-    idx: uint32x4_t,
-) -> uint32x4_t {
-    let mask = TBL_LEN - 1;
-    if cfg!(target_endian = "little") {
-        let idx64 = vreinterpretq_u64_u32(idx);
-        let p0 = vgetq_lane_u64::<0>(idx64);
-        let p1 = vgetq_lane_u64::<1>(idx64);
-        let e0 = dec[(p0 as usize) & mask] as u64;
-        let e1 = dec[((p0 >> 32) as usize) & mask] as u64;
-        let e2 = dec[(p1 as usize) & mask] as u64;
-        let e3 = dec[((p1 >> 32) as usize) & mask] as u64;
-        vreinterpretq_u32_u64(vcombine_u64(
-            vcreate_u64(e0 | (e1 << 32)),
-            vcreate_u64(e2 | (e3 << 32)),
-        ))
-    } else {
-        vld1q_u32(&[
-            dec[vgetq_lane_u32::<0>(idx) as usize & mask],
-            dec[vgetq_lane_u32::<1>(idx) as usize & mask],
-            dec[vgetq_lane_u32::<2>(idx) as usize & mask],
-            dec[vgetq_lane_u32::<3>(idx) as usize & mask],
-        ])
-    }
-}
-
-#[attune(neon, import_intrinsics)]
-fn gather_all<const TBL_LEN: usize>(
-    t: NeonToken,
-    dec: &[u32; TBL_LEN],
-    idx: &[uint32x4_t; 4],
-) -> [uint32x4_t; 4] {
-    [
-        gather_quarter::<TBL_LEN>(t, dec, idx[0]),
-        gather_quarter::<TBL_LEN>(t, dec, idx[1]),
-        gather_quarter::<TBL_LEN>(t, dec, idx[2]),
-        gather_quarter::<TBL_LEN>(t, dec, idx[3]),
-    ]
-}
-
-/// Branchless single-chunk refill of all 4 quarters:
-/// - Computes all four 4-bit refill masks in ONE `UMOV` via `vpaddq_u8`×2 (zero `ADDV`).
-/// - Calls `Words::chunk(*wp)` ONCE (32 bytes >= 16 max refill words).
-/// - Permutes + zero-extends 16-bit LE words via `vqtbl2q_u8` and fuses `(xx << 16) | w`
-///   via `vsliq_n_u32::<16>`.
-#[attune(neon, import_intrinsics)]
-fn refill4(
-    _t: NeonToken,
-    xx: &[uint32x4_t; 4],
-    need: &[uint32x4_t; 4],
-    m1248_8: uint8x16_t,
-    w: &Words<'_>,
-    wp: &mut usize,
-    x_out: &mut [uint32x4_t; 4],
-) {
-    let n01 = vcombine_u16(vmovn_u32(need[0]), vmovn_u32(need[1]));
-    let n23 = vcombine_u16(vmovn_u32(need[2]), vmovn_u32(need[3]));
-    let n8 = vcombine_u8(vmovn_u16(n01), vmovn_u16(n23));
-    let bits = vandq_u8(n8, m1248_8);
-    let p1 = vpaddq_u8(bits, bits);
-    let p2 = vpaddq_u8(p1, p1);
-    let m4 = vgetq_lane_u32::<0>(vreinterpretq_u32_u8(p2));
-
-    let (m0, m1, m2, m3) = if cfg!(target_endian = "little") {
-        (
-            (m4 & 0xF) as usize,
-            ((m4 >> 8) & 0xF) as usize,
-            ((m4 >> 16) & 0xF) as usize,
-            ((m4 >> 24) & 0xF) as usize,
-        )
-    } else {
-        (
-            ((m4 >> 24) & 0xF) as usize,
-            ((m4 >> 16) & 0xF) as usize,
-            ((m4 >> 8) & 0xF) as usize,
-            (m4 & 0xF) as usize,
-        )
-    };
-
-    let b1 = (m0.count_ones() * 2) as u8;
-    let b2 = b1 + (m1.count_ones() * 2) as u8;
-    let b3 = b2 + (m2.count_ones() * 2) as u8;
-    let total_words = ((b3 as usize) >> 1) + m3.count_ones() as usize;
-
-    let chunk = w.chunk(*wp);
-    *wp += total_words;
-
-    let [lo16, hi16] = bytemuck::cast_ref::<[u8; 32], [[u8; 16]; 2]>(chunk);
-    let chunk2 = uint8x16x2_t(vld1q_u8(lo16), vld1q_u8(hi16));
-
-    let w0 = vreinterpretq_u32_u8(vqtbl2q_u8(chunk2, vld1q_u8(&PERM4_W[m0])));
-    let w1 = vreinterpretq_u32_u8(vqtbl2q_u8(
-        chunk2,
-        vaddq_u8(vld1q_u8(&PERM4_W[m1]), vdupq_n_u8(b1)),
-    ));
-    let w2 = vreinterpretq_u32_u8(vqtbl2q_u8(
-        chunk2,
-        vaddq_u8(vld1q_u8(&PERM4_W[m2]), vdupq_n_u8(b2)),
-    ));
-    let w3 = vreinterpretq_u32_u8(vqtbl2q_u8(
-        chunk2,
-        vaddq_u8(vld1q_u8(&PERM4_W[m3]), vdupq_n_u8(b3)),
-    ));
-
-    x_out[0] = vbslq_u32(need[0], vsliq_n_u32::<16>(w0, xx[0]), xx[0]);
-    x_out[1] = vbslq_u32(need[1], vsliq_n_u32::<16>(w1, xx[1]), xx[1]);
-    x_out[2] = vbslq_u32(need[2], vsliq_n_u32::<16>(w2, xx[2]), xx[2]);
-    x_out[3] = vbslq_u32(need[3], vsliq_n_u32::<16>(w3, xx[3]), xx[3]);
-}
-
-#[attune(neon, import_intrinsics)]
-fn token_update_all4<const LOG_M: i32>(
-    t: NeonToken,
-    k: &KNeon,
-    e: &[uint32x4_t; 4],
-    w: &Words<'_>,
-    wp: &mut usize,
-    x: &mut [uint32x4_t; 4],
-) {
-    let c1023 = vdupq_n_u32(1023);
-    let one = vdupq_n_u32(1);
-    let mut nx = [x[0]; 4];
-    let mut need = [x[0]; 4];
-    for g in 0..4 {
-        let f = vaddq_u32(vandq_u32(e[g], c1023), one);
-        let bias = vandq_u32(vshrq_n_u32::<10>(e[g]), c1023);
-        nx[g] = vmlaq_u32(bias, f, vshrq_n_u32::<LOG_M>(x[g]));
-        need[g] = vcltq_u32(nx[g], k.rans_l);
-    }
-    refill4(t, &nx, &need, k.m1248_8, w, wp, x);
-}
-
-#[attune(neon, import_intrinsics)]
-fn token_update_masked4<const LOG_M: i32>(
-    t: NeonToken,
-    k: &KNeon,
-    e: &[uint32x4_t; 4],
-    act: &[uint32x4_t; 4],
-    w: &Words<'_>,
-    wp: &mut usize,
-    x: &mut [uint32x4_t; 4],
-) {
-    let c1023 = vdupq_n_u32(1023);
-    let one = vdupq_n_u32(1);
-    let mut xx = [x[0]; 4];
-    let mut need = [x[0]; 4];
-    for g in 0..4 {
-        let f = vaddq_u32(vandq_u32(e[g], c1023), one);
-        let bias = vandq_u32(vshrq_n_u32::<10>(e[g]), c1023);
-        let nx = vmlaq_u32(bias, f, vshrq_n_u32::<LOG_M>(x[g]));
-        xx[g] = vbslq_u32(act[g], nx, x[g]);
-        need[g] = vandq_u32(act[g], vcltq_u32(xx[g], k.rans_l));
-    }
-    refill4(t, &xx, &need, k.m1248_8, w, wp, x);
-}
-
-#[attune(neon, import_intrinsics)]
-fn no_extra_all4(
-    _t: NeonToken,
-    k: &KNeon,
-    run: &mut [uint32x4_t; 4],
-    e: &[uint32x4_t; 4],
-) -> [uint32x4_t; 4] {
-    let mut out = [e[0]; 4];
-    for g in 0..4 {
-        let sym = vshrq_n_u32::<20>(e[g]);
-        let is_run = vcgeq_u32(sym, k.vt);
-        let u = vsubq_u32(sym, vandq_u32(is_run, k.vt));
-        run[g] = vandq_u32(is_run, u);
-        out[g] = vbicq_u32(u, is_run);
-    }
-    out
-}
-
-#[attune(neon, import_intrinsics)]
-fn no_extra_masked4(
-    _t: NeonToken,
-    k: &KNeon,
-    run: &mut [uint32x4_t; 4],
-    act: &[uint32x4_t; 4],
-    e: &[uint32x4_t; 4],
-) -> [uint32x4_t; 4] {
-    let c255 = vdupq_n_u32(255);
-    let mut out = [e[0]; 4];
-    for g in 0..4 {
-        let sym = vandq_u32(vshrq_n_u32::<20>(e[g]), c255);
-        let is_run = vcgeq_u32(sym, k.vt);
-        let u = vsubq_u32(sym, vandq_u32(is_run, k.vt));
-        let run_now = vandq_u32(act[g], is_run);
-        run[g] = vbslq_u32(run_now, u, run[g]);
-        out[g] = vbicq_u32(vandq_u32(act[g], u), run_now);
-    }
-    out
-}
-
-#[attune(neon, import_intrinsics)]
-fn extra_phase_all4(
-    t: NeonToken,
-    k: &KNeon,
-    w: &Words<'_>,
-    wp: &mut usize,
-    x: &mut [uint32x4_t; 4],
-    run: &mut [uint32x4_t; 4],
-    e: &[uint32x4_t; 4],
-) -> [uint32x4_t; 4] {
-    let one = vdupq_n_u32(1);
-    let c255 = vdupq_n_u32(255);
-    let mut nb = [one; 4];
-    let mut ebits = [one; 4];
-    let mut xx = [one; 4];
-    let mut need = [one; 4];
-    for g in 0..4 {
-        let nbg = vshrq_n_u32::<28>(e[g]);
-        let s_nb = vreinterpretq_s32_u32(nbg);
-        nb[g] = nbg;
-        ebits[g] = vandq_u32(x[g], vsubq_u32(vshlq_u32(one, s_nb), one));
-        xx[g] = vshlq_u32(x[g], vnegq_s32(s_nb));
-        need[g] = vcltq_u32(xx[g], k.rans_l);
-    }
-    refill4(t, &xx, &need, k.m1248_8, w, wp, x);
-    let mut out = [one; 4];
-    for g in 0..4 {
-        let sym = vandq_u32(vshrq_n_u32::<20>(e[g]), c255);
-        let is_run = vcgeq_u32(sym, k.vt);
-        let tt = vsubq_u32(sym, vandq_u32(is_run, k.vt));
-        let direct = vcltq_u32(tt, k.dlim);
-        let hb = vshlq_u32(
-            vorrq_u32(k.mpow, vandq_u32(tt, k.mmask)),
-            vreinterpretq_s32_u32(nb[g]),
-        );
-        let base = vbslq_u32(direct, tt, hb);
-        let u = vaddq_u32(base, ebits[g]);
-        run[g] = vandq_u32(is_run, u);
-        out[g] = vbicq_u32(u, is_run);
-    }
-    out
-}
-
-#[attune(neon, import_intrinsics)]
-#[allow(clippy::too_many_arguments)]
-fn extra_phase_masked4(
-    t: NeonToken,
-    k: &KNeon,
-    w: &Words<'_>,
-    wp: &mut usize,
-    x: &mut [uint32x4_t; 4],
-    run: &mut [uint32x4_t; 4],
-    act: &[uint32x4_t; 4],
-    e: &[uint32x4_t; 4],
-) -> [uint32x4_t; 4] {
-    let one = vdupq_n_u32(1);
-    let c255 = vdupq_n_u32(255);
-    let mut nb = [one; 4];
-    let mut ebits = [one; 4];
-    let mut xx = [one; 4];
-    let mut need = [one; 4];
-    for g in 0..4 {
-        let nbg = vshrq_n_u32::<28>(e[g]);
-        let s_nb = vreinterpretq_s32_u32(nbg);
-        nb[g] = nbg;
-        ebits[g] = vandq_u32(x[g], vsubq_u32(vshlq_u32(one, s_nb), one));
-        let shifted = vshlq_u32(x[g], vnegq_s32(s_nb));
-        xx[g] = vbslq_u32(act[g], shifted, x[g]);
-        need[g] = vandq_u32(act[g], vcltq_u32(xx[g], k.rans_l));
-    }
-    refill4(t, &xx, &need, k.m1248_8, w, wp, x);
-    let mut out = [one; 4];
-    for g in 0..4 {
-        let sym = vandq_u32(vshrq_n_u32::<20>(e[g]), c255);
-        let is_run = vcgeq_u32(sym, k.vt);
-        let tt = vsubq_u32(sym, vandq_u32(is_run, k.vt));
-        let direct = vcltq_u32(tt, k.dlim);
-        let hb = vshlq_u32(
-            vorrq_u32(k.mpow, vandq_u32(tt, k.mmask)),
-            vreinterpretq_s32_u32(nb[g]),
-        );
-        let base = vbslq_u32(direct, tt, hb);
-        let u = vaddq_u32(base, ebits[g]);
-        let run_now = vandq_u32(act[g], is_run);
-        run[g] = vbslq_u32(run_now, u, run[g]);
-        out[g] = vbicq_u32(vandq_u32(act[g], u), run_now);
-    }
-    out
-}
-
 /// Finish an all-active interior step given gathered `e[0..4]`.
 #[attune(neon, import_intrinsics)]
 fn finish_all4<const LOG_M: i32, const TBL_LEN: usize>(
@@ -537,18 +170,61 @@ fn finish_all4<const LOG_M: i32, const TBL_LEN: usize>(
     out: &mut [[u8; NL]],
 ) {
     let x = inst.xi;
-    token_update_all4::<LOG_M>(t, &inst.k, e, inst.w, &mut inst.wp, &mut inst.x);
+    token_update_all4::<LOG_M>(
+        t,
+        inst.hk.m1248_8,
+        inst.hk.rans_l,
+        e,
+        inst.w,
+        &mut inst.wp,
+        &mut inst.x,
+    );
     let hi = vorrq_u32(vorrq_u32(e[0], e[1]), vorrq_u32(e[2], e[3]));
     let w = if no_extra_bits(t, hi) {
-        no_extra_all4(t, &inst.k, &mut inst.r, e)
+        no_extra_all4(t, &inst.hk, &mut inst.r, e)
     } else {
         extra_phase_all4(
             t,
-            &inst.k,
+            &inst.hk,
             inst.w,
             &mut inst.wp,
             &mut inst.x,
             &mut inst.r,
+            e,
+        )
+    };
+    let w8 = pack16_u8(t, w);
+    vst1q_u8(&mut out[x], w8);
+    inst.w8 = w8;
+    inst.xi = x + 1;
+}
+
+/// Finish a masked interior step given gathered `e[0..4]` and active mask `act[0..4]`.
+#[attune(neon, import_intrinsics)]
+fn finish_masked4<const LOG_M: i32, const TBL_LEN: usize>(
+    t: NeonToken,
+    inst: &mut InstNeon<'_, '_, TBL_LEN>,
+    act: &[uint32x4_t; 4],
+    e: &[uint32x4_t; 4],
+    out: &mut [[u8; NL]],
+) {
+    let x = inst.xi;
+    token_update4::<LOG_M>(t, &inst.hk, e, act, inst.w, &mut inst.wp, &mut inst.x);
+    let hi = vorrq_u32(
+        vorrq_u32(vandq_u32(e[0], act[0]), vandq_u32(e[1], act[1])),
+        vorrq_u32(vandq_u32(e[2], act[2]), vandq_u32(e[3], act[3])),
+    );
+    let w = if no_extra_bits(t, hi) {
+        no_extra4(t, &inst.hk, &mut inst.r, act, e)
+    } else {
+        extra_phase4(
+            t,
+            &inst.hk,
+            inst.w,
+            &mut inst.wp,
+            &mut inst.x,
+            &mut inst.r,
+            act,
             e,
         )
     };
@@ -593,18 +269,8 @@ fn step_slow<const LOG_M: i32, const TBL_LEN: usize>(
     ];
     let all_idle = vandq_u32(vandq_u32(idle[0], idle[1]), vandq_u32(idle[2], idle[3]));
     if vminvq_u32(all_idle) != 0 {
-        let big = vdupq_n_u32(u32::MAX);
-        let m0 = vbslq_u32(inw[0], vminq_u32(i.r[0], vsubq_u32(wid[0], colv)), big);
-        let m1 = vbslq_u32(inw[1], vminq_u32(i.r[1], vsubq_u32(wid[1], colv)), big);
-        let m2 = vbslq_u32(inw[2], vminq_u32(i.r[2], vsubq_u32(wid[2], colv)), big);
-        let m3 = vbslq_u32(inw[3], vminq_u32(i.r[3], vsubq_u32(wid[3], colv)), big);
-        let min_all = vminvq_u32(vminq_u32(vminq_u32(m0, m1), vminq_u32(m2, m3)));
-        let kk = (min_all as usize).min(lw - x);
+        let kk = all_run_skip_neon(t, &mut i.r, wid, colv, &inw, lw - x);
         if kk > 0 {
-            let kv = vdupq_n_u32(kk as u32);
-            for g in 0..4 {
-                i.r[g] = vsubq_u32(i.r[g], vandq_u32(kv, inw[g]));
-            }
             for step_row in &mut out[x..x + kk] {
                 *step_row = [0u8; NL];
             }
@@ -670,22 +336,9 @@ fn step_slow<const LOG_M: i32, const TBL_LEN: usize>(
     let sn1 = vandq_u8(un8, c1_8);
     let raw8 = vorrq_u8(vorrq_u8(act_sh3, cr4), vorrq_u8(sw2, sn1));
 
-    let idx = idx_all::<LOG_M>(t, i.k.cmap, raw8, &i.x);
+    let idx = idx_all::<LOG_M>(t, i.cmap, raw8, &i.x);
     let e = gather_all::<TBL_LEN>(t, i.dec, &idx);
-    token_update_masked4::<LOG_M>(t, &i.k, &e, &act, i.w, &mut i.wp, &mut i.x);
-    let hi = vorrq_u32(
-        vorrq_u32(vandq_u32(e[0], act[0]), vandq_u32(e[1], act[1])),
-        vorrq_u32(vandq_u32(e[2], act[2]), vandq_u32(e[3], act[3])),
-    );
-    let w = if no_extra_bits(t, hi) {
-        no_extra_masked4(t, &i.k, &mut i.r, &act, &e)
-    } else {
-        extra_phase_masked4(t, &i.k, i.w, &mut i.wp, &mut i.x, &mut i.r, &act, &e)
-    };
-    let w8 = pack16_u8(t, w);
-    vst1q_u8(&mut out[x], w8);
-    i.w8 = w8;
-    i.xi = x + 1;
+    finish_masked4::<LOG_M, TBL_LEN>(t, i, &act, &e, out);
 }
 
 /// Out-of-line interior step when at least one lane is inside a zero run (`or_r != 0`).
@@ -698,41 +351,15 @@ fn step_inner_run<const LOG_M: i32, const TBL_LEN: usize>(
     lw: usize,
     out: &mut [[u8; NL]],
 ) {
-    let zero = vdupq_n_u32(0);
-    let in_r = [
-        vcgtq_u32(i.r[0], zero),
-        vcgtq_u32(i.r[1], zero),
-        vcgtq_u32(i.r[2], zero),
-        vcgtq_u32(i.r[3], zero),
-    ];
-    let all_in_r = vandq_u32(vandq_u32(in_r[0], in_r[1]), vandq_u32(in_r[2], in_r[3]));
-    if vminvq_u32(all_in_r) != 0 {
+    if all_in_run_neon(t, &i.r) {
         step_slow::<LOG_M, TBL_LEN>(t, i, wid, lw, out);
         return;
     }
-    let mut act = [zero; 4];
-    for g in 0..4 {
-        i.r[g] = vaddq_u32(i.r[g], in_r[g]);
-        act[g] = vmvnq_u32(in_r[g]);
-    }
-    let x = i.xi;
-    let raw8 = grid3res_inner_row_gt0_dyn(t, x, i.w8, i.prev, i.cross);
-    let idx = idx_all::<LOG_M>(t, i.k.cmap, raw8, &i.x);
+    let act = step_run_mask_neon(t, &mut i.r);
+    let raw8 = grid3res_inner_row_gt0_dyn(t, i.xi, i.w8, i.prev, i.cross);
+    let idx = idx_all::<LOG_M>(t, i.cmap, raw8, &i.x);
     let e = gather_all::<TBL_LEN>(t, i.dec, &idx);
-    token_update_masked4::<LOG_M>(t, &i.k, &e, &act, i.w, &mut i.wp, &mut i.x);
-    let hi = vorrq_u32(
-        vorrq_u32(vandq_u32(e[0], act[0]), vandq_u32(e[1], act[1])),
-        vorrq_u32(vandq_u32(e[2], act[2]), vandq_u32(e[3], act[3])),
-    );
-    let w = if no_extra_bits(t, hi) {
-        no_extra_masked4(t, &i.k, &mut i.r, &act, &e)
-    } else {
-        extra_phase_masked4(t, &i.k, i.w, &mut i.wp, &mut i.x, &mut i.r, &act, &e)
-    };
-    let w8 = pack16_u8(t, w);
-    vst1q_u8(&mut out[x], w8);
-    i.w8 = w8;
-    i.xi = x + 1;
+    finish_masked4::<LOG_M, TBL_LEN>(t, i, &act, &e, out);
 }
 
 /// Out-of-line single-slot interior step (handles both all-active and run lanes).
@@ -748,7 +375,7 @@ fn step_inner_one_neon<const LOG_M: i32, const TBL_LEN: usize>(
     let or_r = vorrq_u32(vorrq_u32(i.r[0], i.r[1]), vorrq_u32(i.r[2], i.r[3]));
     if is_all_zero_u32(t, or_r) {
         let raw8 = grid3res_inner_row_gt0_dyn(t, i.xi, i.w8, i.prev, i.cross);
-        let idx = idx_all::<LOG_M>(t, i.k.cmap, raw8, &i.x);
+        let idx = idx_all::<LOG_M>(t, i.cmap, raw8, &i.x);
         let e = gather_all::<TBL_LEN>(t, i.dec, &idx);
         finish_all4::<LOG_M, TBL_LEN>(t, i, &e, out);
     } else {
@@ -759,7 +386,6 @@ fn step_inner_one_neon<const LOG_M: i32, const TBL_LEN: usize>(
 #[attune(neon, import_intrinsics)]
 #[cold]
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 fn drain_inner_neon<const LOG_M: i32, const TBL_LEN: usize>(
     t: NeonToken,
     a: &mut InstNeon<'_, '_, TBL_LEN>,
@@ -772,7 +398,7 @@ fn drain_inner_neon<const LOG_M: i32, const TBL_LEN: usize>(
         let or_r = vorrq_u32(vorrq_u32(a.r[0], a.r[1]), vorrq_u32(a.r[2], a.r[3]));
         if is_all_zero_u32(t, or_r) {
             let raw8 = grid3res_inner_row_gt0_dyn(t, a.xi, a.w8, a.prev, a.cross);
-            let idx = idx_all::<LOG_M>(t, a.k.cmap, raw8, &a.x);
+            let idx = idx_all::<LOG_M>(t, a.cmap, raw8, &a.x);
             let e = gather_all::<TBL_LEN>(t, a.dec, &idx);
             finish_all4::<LOG_M, TBL_LEN>(t, a, &e, out);
         } else {
@@ -782,13 +408,12 @@ fn drain_inner_neon<const LOG_M: i32, const TBL_LEN: usize>(
 }
 
 #[attune(wrap, import_intrinsics)]
-#[allow(clippy::too_many_arguments)]
 fn decode_row_neon<const LOG_M: i32, const TBL_LEN: usize>(
     t: NeonToken,
     md: &DecModelV2,
     dec: &[u32; TBL_LEN],
     words: &Words<'_>,
-    st: &mut LaneStateV2,
+    st: &mut LaneState,
     widths: &[u32; NL],
     lw: usize,
     row: usize,
@@ -796,7 +421,7 @@ fn decode_row_neon<const LOG_M: i32, const TBL_LEN: usize>(
     cross: Option<&[[u8; NL]]>,
     out: &mut [[u8; NL]],
 ) {
-    let wid = ld4_arr(t, widths);
+    let wid = ld16_u32(t, widths);
     let mut a = inst_neon(t, md, dec, words, st, prev, cross, row);
     if row == 0 {
         while a.xi < lw {
@@ -815,7 +440,7 @@ fn decode_row_neon<const LOG_M: i32, const TBL_LEN: usize>(
             let or_r = vorrq_u32(vorrq_u32(a.r[0], a.r[1]), vorrq_u32(a.r[2], a.r[3]));
             if is_all_zero_u32(t, or_r) {
                 let raw8 = grid3res_inner_row_gt0_const::<false>(t, a.xi, a.w8, a.prev, None);
-                let idx = idx_all::<LOG_M>(t, a.k.cmap, raw8, &a.x);
+                let idx = idx_all::<LOG_M>(t, a.cmap, raw8, &a.x);
                 let e = gather_all::<TBL_LEN>(t, a.dec, &idx);
                 finish_all4::<LOG_M, TBL_LEN>(t, &mut a, &e, out);
             } else {
@@ -831,16 +456,14 @@ fn decode_row_neon<const LOG_M: i32, const TBL_LEN: usize>(
     finish_neon(t, &a, st);
 }
 
-/// Phase-interleaved 2-slot NEON row decoder (R' and B' sharing `cross = Some(G)`, or G and A).
-/// Overlaps context computation and 32 table gathers across both slots under one zero-run branch.
+/// Phase-interleaved 2-slot NEON row decoder.
 #[attune(wrap, import_intrinsics)]
-#[allow(clippy::too_many_arguments)]
 fn decode_row2_neon<const LOG_M: i32, const TBL_LEN: usize, const HAS_CROSS: bool>(
     t: NeonToken,
     md: [&DecModelV2; 2],
     dec: [&[u32; TBL_LEN]; 2],
     words: [&Words<'_>; 2],
-    st: [&mut LaneStateV2; 2],
+    st: [&mut LaneState; 2],
     widths: &[u32; NL],
     lw: usize,
     row: usize,
@@ -848,7 +471,7 @@ fn decode_row2_neon<const LOG_M: i32, const TBL_LEN: usize, const HAS_CROSS: boo
     cross: Option<&[[u8; NL]]>,
     out: [&mut [[u8; NL]]; 2],
 ) {
-    let wid = ld4_arr(t, widths);
+    let wid = ld16_u32(t, widths);
     let [sa, sb] = st;
     let [oa, ob] = out;
     let mut a = inst_neon(t, md[0], dec[0], words[0], sa, prev[0], cross, row);
@@ -893,70 +516,9 @@ fn decode_row2_neon<const LOG_M: i32, const TBL_LEN: usize, const HAS_CROSS: boo
     finish_neon(t, &b, sb);
 }
 
-/// Finish a masked interior step given gathered `e[0..4]` and active mask `act[0..4]`.
-#[attune(neon, import_intrinsics)]
-fn finish_masked4<const LOG_M: i32, const TBL_LEN: usize>(
-    t: NeonToken,
-    inst: &mut InstNeon<'_, '_, TBL_LEN>,
-    act: &[uint32x4_t; 4],
-    e: &[uint32x4_t; 4],
-    out: &mut [[u8; NL]],
-) {
-    let x = inst.xi;
-    token_update_masked4::<LOG_M>(t, &inst.k, e, act, inst.w, &mut inst.wp, &mut inst.x);
-    let hi = vorrq_u32(
-        vorrq_u32(vandq_u32(e[0], act[0]), vandq_u32(e[1], act[1])),
-        vorrq_u32(vandq_u32(e[2], act[2]), vandq_u32(e[3], act[3])),
-    );
-    let w = if no_extra_bits(t, hi) {
-        no_extra_masked4(t, &inst.k, &mut inst.r, act, e)
-    } else {
-        extra_phase_masked4(
-            t,
-            &inst.k,
-            inst.w,
-            &mut inst.wp,
-            &mut inst.x,
-            &mut inst.r,
-            act,
-            e,
-        )
-    };
-    let w8 = pack16_u8(t, w);
-    vst1q_u8(&mut out[x], w8);
-    inst.w8 = w8;
-    inst.xi = x + 1;
-}
-
-/// Returns true iff all 16 lanes of `r` are strictly positive (`> 0`).
-#[attune(neon, import_intrinsics)]
-fn all_in_run_v2(_t: NeonToken, r: &[uint32x4_t; 4]) -> bool {
-    let zero = vdupq_n_u32(0);
-    let a = vandq_u32(
-        vandq_u32(vcgtq_u32(r[0], zero), vcgtq_u32(r[1], zero)),
-        vandq_u32(vcgtq_u32(r[2], zero), vcgtq_u32(r[3], zero)),
-    );
-    vminvq_u32(a) != 0
-}
-
-/// Decrements active run counters and returns `act[0..4]` (`!in_run`).
-#[attune(neon, import_intrinsics)]
-fn step_run_mask_v2(_t: NeonToken, r: &mut [uint32x4_t; 4]) -> [uint32x4_t; 4] {
-    let zero = vdupq_n_u32(0);
-    let mut act = [zero; 4];
-    for g in 0..4 {
-        let in_r = vcgtq_u32(r[g], zero);
-        r[g] = vaddq_u32(r[g], in_r);
-        act[g] = vmvnq_u32(in_r);
-    }
-    act
-}
-
-/// 2-way lockstep interior drain (`row > 0`, `xi < inner_w`) preserving overlapped
-/// 32-lane gathers when 1 of 3 channels finishes early via all-lane run skips.
+/// 2-way lockstep interior drain preserving overlapped 32-lane gathers.
 #[attune(neon, import_intrinsics)]
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 fn drain_pair_neon<const LOG_M: i32, const TBL_LEN: usize, const CA: bool, const CB: bool>(
     t: NeonToken,
     a: &mut InstNeon<'_, '_, TBL_LEN>,
@@ -973,19 +535,19 @@ fn drain_pair_neon<const LOG_M: i32, const TBL_LEN: usize, const CA: bool, const
         if is_all_zero_u32(t, vorrq_u32(or_a, or_b)) {
             let raw_a = grid3res_inner_row_gt0_const::<CA>(t, a.xi, a.w8, a.prev, a.cross);
             let raw_b = grid3res_inner_row_gt0_const::<CB>(t, b.xi, b.w8, b.prev, b.cross);
-            let idx_a = idx_all::<LOG_M>(t, a.k.cmap, raw_a, &a.x);
-            let idx_b = idx_all::<LOG_M>(t, b.k.cmap, raw_b, &b.x);
+            let idx_a = idx_all::<LOG_M>(t, a.cmap, raw_a, &a.x);
+            let idx_b = idx_all::<LOG_M>(t, b.cmap, raw_b, &b.x);
             let ea = gather_all::<TBL_LEN>(t, a.dec, &idx_a);
             let eb = gather_all::<TBL_LEN>(t, b.dec, &idx_b);
             finish_all4::<LOG_M, TBL_LEN>(t, a, &ea, oa);
             finish_all4::<LOG_M, TBL_LEN>(t, b, &eb, ob);
-        } else if !all_in_run_v2(t, &a.r) && !all_in_run_v2(t, &b.r) {
-            let act_a = step_run_mask_v2(t, &mut a.r);
-            let act_b = step_run_mask_v2(t, &mut b.r);
+        } else if !all_in_run_neon(t, &a.r) && !all_in_run_neon(t, &b.r) {
+            let act_a = step_run_mask_neon(t, &mut a.r);
+            let act_b = step_run_mask_neon(t, &mut b.r);
             let raw_a = grid3res_inner_row_gt0_const::<CA>(t, a.xi, a.w8, a.prev, a.cross);
             let raw_b = grid3res_inner_row_gt0_const::<CB>(t, b.xi, b.w8, b.prev, b.cross);
-            let idx_a = idx_all::<LOG_M>(t, a.k.cmap, raw_a, &a.x);
-            let idx_b = idx_all::<LOG_M>(t, b.k.cmap, raw_b, &b.x);
+            let idx_a = idx_all::<LOG_M>(t, a.cmap, raw_a, &a.x);
+            let idx_b = idx_all::<LOG_M>(t, b.cmap, raw_b, &b.x);
             let ea = gather_all::<TBL_LEN>(t, a.dec, &idx_a);
             let eb = gather_all::<TBL_LEN>(t, b.dec, &idx_b);
             finish_masked4::<LOG_M, TBL_LEN>(t, a, &act_a, &ea, oa);
@@ -997,17 +559,14 @@ fn drain_pair_neon<const LOG_M: i32, const TBL_LEN: usize, const CA: bool, const
     }
 }
 
-/// Phase-interleaved 3-slot NEON row decoder: decodes `[R'(dy), B'(dy), G(dy+1)]`
-/// (with `cross = [Some(G(dy)), Some(G(dy)), None]`) simultaneously so Green never
-/// runs solo on interior rows `1..rows-1`.
+/// Phase-interleaved 3-slot NEON row decoder: `[R'(dy), B'(dy), G(dy+1)]`.
 #[attune(wrap, import_intrinsics)]
-#[allow(clippy::too_many_arguments)]
 fn decode_row3_neon<const LOG_M: i32, const TBL_LEN: usize>(
     t: NeonToken,
     md: [&DecModelV2; 3],
     dec: [&[u32; TBL_LEN]; 3],
     words: [&Words<'_>; 3],
-    st: [&mut LaneStateV2; 3],
+    st: [&mut LaneState; 3],
     widths: &[u32; NL],
     lw: usize,
     rows: [usize; 3],
@@ -1015,7 +574,7 @@ fn decode_row3_neon<const LOG_M: i32, const TBL_LEN: usize>(
     cross: [Option<&[[u8; NL]]>; 3],
     out: [&mut [[u8; NL]]; 3],
 ) {
-    let wid = ld4_arr(t, widths);
+    let wid = ld16_u32(t, widths);
     let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
     let inner_w = min_w.min(lw).saturating_sub(1);
     let [sa, sb, sc] = st;
@@ -1069,26 +628,28 @@ fn decode_row3_neon<const LOG_M: i32, const TBL_LEN: usize>(
             let raw_a = grid3res_inner_row_gt0_const::<true>(t, a.xi, a.w8, a.prev, a.cross);
             let raw_b = grid3res_inner_row_gt0_const::<true>(t, b.xi, b.w8, b.prev, b.cross);
             let raw_c = grid3res_inner_row_gt0_const::<false>(t, c.xi, c.w8, c.prev, None);
-            let idx_a = idx_all::<LOG_M>(t, a.k.cmap, raw_a, &a.x);
-            let idx_b = idx_all::<LOG_M>(t, b.k.cmap, raw_b, &b.x);
-            let idx_c = idx_all::<LOG_M>(t, c.k.cmap, raw_c, &c.x);
+            let idx_a = idx_all::<LOG_M>(t, a.cmap, raw_a, &a.x);
+            let idx_b = idx_all::<LOG_M>(t, b.cmap, raw_b, &b.x);
+            let idx_c = idx_all::<LOG_M>(t, c.cmap, raw_c, &c.x);
             let ea = gather_all::<TBL_LEN>(t, a.dec, &idx_a);
             let eb = gather_all::<TBL_LEN>(t, b.dec, &idx_b);
             let ec = gather_all::<TBL_LEN>(t, c.dec, &idx_c);
             finish_all4::<LOG_M, TBL_LEN>(t, &mut a, &ea, oa);
             finish_all4::<LOG_M, TBL_LEN>(t, &mut b, &eb, ob);
             finish_all4::<LOG_M, TBL_LEN>(t, &mut c, &ec, oc);
-        } else if !all_in_run_v2(t, &a.r) && !all_in_run_v2(t, &b.r) && !all_in_run_v2(t, &c.r) {
-            // Keep 3-way overlapped gathers when only a subset of lanes are in runs.
-            let act_a = step_run_mask_v2(t, &mut a.r);
-            let act_b = step_run_mask_v2(t, &mut b.r);
-            let act_c = step_run_mask_v2(t, &mut c.r);
+        } else if !all_in_run_neon(t, &a.r)
+            && !all_in_run_neon(t, &b.r)
+            && !all_in_run_neon(t, &c.r)
+        {
+            let act_a = step_run_mask_neon(t, &mut a.r);
+            let act_b = step_run_mask_neon(t, &mut b.r);
+            let act_c = step_run_mask_neon(t, &mut c.r);
             let raw_a = grid3res_inner_row_gt0_const::<true>(t, a.xi, a.w8, a.prev, a.cross);
             let raw_b = grid3res_inner_row_gt0_const::<true>(t, b.xi, b.w8, b.prev, b.cross);
             let raw_c = grid3res_inner_row_gt0_const::<false>(t, c.xi, c.w8, c.prev, None);
-            let idx_a = idx_all::<LOG_M>(t, a.k.cmap, raw_a, &a.x);
-            let idx_b = idx_all::<LOG_M>(t, b.k.cmap, raw_b, &b.x);
-            let idx_c = idx_all::<LOG_M>(t, c.k.cmap, raw_c, &c.x);
+            let idx_a = idx_all::<LOG_M>(t, a.cmap, raw_a, &a.x);
+            let idx_b = idx_all::<LOG_M>(t, b.cmap, raw_b, &b.x);
+            let idx_c = idx_all::<LOG_M>(t, c.cmap, raw_c, &c.x);
             let ea = gather_all::<TBL_LEN>(t, a.dec, &idx_a);
             let eb = gather_all::<TBL_LEN>(t, b.dec, &idx_b);
             let ec = gather_all::<TBL_LEN>(t, c.dec, &idx_c);
@@ -1137,12 +698,11 @@ fn decode_row3_neon<const LOG_M: i32, const TBL_LEN: usize>(
     finish_neon(t, &c, sc);
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn decode_row_neon_dispatch(
     t: NeonToken,
     md: &DecModelV2,
     words: &Words<'_>,
-    st: &mut LaneStateV2,
+    st: &mut LaneState,
     widths: &[u32; NL],
     lw: usize,
     row: usize,
@@ -1160,12 +720,11 @@ pub(super) fn decode_row_neon_dispatch(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn decode_row2_neon_dispatch(
     t: NeonToken,
     md: [&DecModelV2; 2],
     words: [&Words<'_>; 2],
-    st: [&mut LaneStateV2; 2],
+    st: [&mut LaneState; 2],
     widths: &[u32; NL],
     lw: usize,
     row: usize,
@@ -1212,12 +771,11 @@ pub(super) fn decode_row2_neon_dispatch(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn decode_row3_neon_dispatch(
     t: NeonToken,
     md: [&DecModelV2; 3],
     words: [&Words<'_>; 3],
-    st: [&mut LaneStateV2; 3],
+    st: [&mut LaneState; 3],
     widths: &[u32; NL],
     lw: usize,
     rows: [usize; 3],

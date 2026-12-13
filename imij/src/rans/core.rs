@@ -63,6 +63,34 @@ pub(crate) struct LaneState {
     pub wp: usize,
 }
 
+impl LaneState {
+    #[inline(always)]
+    pub(crate) const fn new() -> Self {
+        Self {
+            x: [RANS_L; NL],
+            run: [0; NL],
+            wp: 0,
+        }
+    }
+}
+
+/// Partition `width` pixels across `NL = 16` interleaved lanes.
+/// Returns `(lane_width, per_lane_widths, active_lanes)`.
+#[inline]
+pub(crate) fn lane_widths(width: usize) -> (usize, [u32; NL], usize) {
+    let lw = width.div_ceil(NL).max(1);
+    let mut widths = [0u32; NL];
+    let mut active = 0usize;
+    for (l, w) in widths.iter_mut().enumerate() {
+        let start = l * lw;
+        if start < width {
+            *w = lw.min(width - start) as u32;
+            active = l + 1;
+        }
+    }
+    (lw, widths, active)
+}
+
 /// A stripe slot's 16-bit renormalization word stream, read in place.
 /// Reads past the end come from a zero-padded copy of the tail so SIMD
 /// refills may over-read safely without bounds checks in the inner loop.

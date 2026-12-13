@@ -44,9 +44,13 @@ mod encode;
 
 #[cfg(target_arch = "x86_64")]
 pub(crate) use adaptive_x86::{avx2, avx512};
-#[cfg(feature = "lab")]
-pub(crate) use core::renorm_one;
-pub(crate) use core::{LaneState, NL, RANS_L, Words, fill_context_lut};
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+pub(crate) use core::HybridUintSpec;
+#[cfg(feature = "encode")]
+pub(crate) use core::{
+    EncSymbol, enc_advance_bits, enc_advance_sym, enc_renorm_bits, enc_renorm_sym,
+};
+pub(crate) use core::{LaneState, NL, RANS_L, Words, fill_context_lut, lane_widths, renorm_one};
 pub(crate) use core_scalar::decode_row_scalar;
 #[cfg(all(any(test, feature = "lab"), feature = "encode"))]
 pub(crate) use encode::lane_symbols;

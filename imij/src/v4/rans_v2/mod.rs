@@ -29,7 +29,9 @@ use crate::predict::{
     P_AVG_WN, P_GRAD, P_MOD_AVG_NNE as P_AVG_NNE, P_MOD_CLAMPED_GRAD as P_CLAMPED_GRAD,
     P_MOD_PLANAR3 as P_PLANAR3, P_PAETH,
 };
-use crate::rans::{NL, RANS_L, Words};
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+use crate::rans::HybridUintSpec;
+use crate::rans::{LaneState, NL, RANS_L, Words, lane_widths};
 use crate::tokens::TokenCfg;
 use crate::{ByteReader, Channels, Error};
 
@@ -193,26 +195,6 @@ impl RansV2Scratch {
             self.preds[s].resize(rows, 0);
         }
     }
-}
-
-pub(crate) struct LaneStateV2 {
-    pub(crate) x: [u32; NL],
-    pub(crate) run: [u32; NL],
-    pub(crate) wp: usize,
-}
-
-fn lane_widths(width: usize) -> (usize, [u32; NL], usize) {
-    let lw = width.div_ceil(NL).max(1);
-    let mut widths = [0u32; NL];
-    let mut active = 0usize;
-    for (l, w) in widths.iter_mut().enumerate() {
-        let start = l * lw;
-        if start < width {
-            *w = lw.min(width - start) as u32;
-            active = l + 1;
-        }
-    }
-    (lw, widths, active)
 }
 
 pub(crate) fn execution_cost(width: u128, rows: u128, bpp: u128) -> Result<(u128, u128), Error> {

@@ -1,18 +1,12 @@
 use super::*;
-
-#[inline(always)]
-fn renorm_one(x: &mut u32, wp: &mut usize, words: &Words<'_>) {
-    if *x < RANS_L {
-        *x = (*x << 16) | u32::from(words.word(*wp));
-        *wp += 1;
-    }
-}
+use crate::rans::core_scalar::{all_run_skip_scalar, decode_sym_scalar};
+use crate::rans::renorm_one;
 
 #[allow(clippy::too_many_arguments)]
 fn decode_row_scalar<const LOG_M: u32>(
     md: &DecModelV2,
     words: &Words<'_>,
-    st: &mut LaneStateV2,
+    st: &mut LaneState,
     widths: &[u32; NL],
     lw: usize,
     row: usize,
@@ -20,7 +14,6 @@ fn decode_row_scalar<const LOG_M: u32>(
     cross: Option<&[[u8; NL]]>,
     out: &mut [[u8; NL]],
 ) {
-    let m_mask = (1u32 << LOG_M) - 1;
     let dec = md.dec.as_slice();
     let tbl_mask = dec.len() - 1;
     let has_cross = cross.is_some();
@@ -31,19 +24,8 @@ fn decode_row_scalar<const LOG_M: u32>(
     let mut x = 0usize;
     while x < lw {
         // Fast all-run skip when every active lane is inside a zero run.
-        let mut min_run = lw - x;
-        for l in 0..NL {
-            let rem_w = (widths[l] as usize).saturating_sub(x);
-            if rem_w > 0 {
-                min_run = min_run.min(st.run[l] as usize).min(rem_w);
-            }
-        }
+        let min_run = all_run_skip_scalar(widths, &mut st.run, x, lw);
         if min_run > 0 {
-            for l in 0..NL {
-                if (x as u32) < widths[l] {
-                    st.run[l] -= min_run as u32;
-                }
-            }
             for step in &mut out[x..x + min_run] {
                 *step = [0u8; NL];
             }
@@ -92,11 +74,7 @@ fn decode_row_scalar<const LOG_M: u32>(
             let u_cr = cross.map_or(0, |c| u32::from(c[x][l]));
             let raw = grid3res_raw_ctx(uw, un, unw, une, u_cr, has_cross, x, row);
             let ctx = md.ctx_map[raw] as usize;
-            let xs = st.x[l];
-            let e = dec[((ctx << LOG_M) | (xs & m_mask) as usize) & tbl_mask];
-            let mut nx = ((e & 1023) + 1) * (xs >> LOG_M) + ((e >> 10) & 1023);
-            renorm_one(&mut nx, &mut st.wp, words);
-            st.x[l] = nx;
+            let e = decode_sym_scalar::<LOG_M>(dec, tbl_mask, ctx, &mut st.x[l], &mut st.wp, words);
             sym_l[l] = (e >> 20) & 255;
             extra[l] = 0;
             if (e >> 28) != 0 {
@@ -139,7 +117,7 @@ fn decode_row_scalar<const LOG_M: u32>(
 fn decode_row_dispatch(
     md: &DecModelV2,
     words: &Words<'_>,
-    st: &mut LaneStateV2,
+    st: &mut LaneState,
     widths: &[u32; NL],
     lw: usize,
     row: usize,
@@ -187,7 +165,7 @@ fn decode_row_dispatch(
 fn decode_row2_dispatch(
     md: [&DecModelV2; 2],
     words: [&Words<'_>; 2],
-    st: [&mut LaneStateV2; 2],
+    st: [&mut LaneState; 2],
     widths: &[u32; NL],
     lw: usize,
     row: usize,
@@ -302,11 +280,7 @@ pub(crate) fn decode_stripe(
         }
     }
 
-    let mut states: [LaneStateV2; 4] = core::array::from_fn(|_| LaneStateV2 {
-        x: [RANS_L; NL],
-        run: [0; NL],
-        wp: 0,
-    });
+    let mut states: [LaneState; 4] = core::array::from_fn(|_| LaneState::new());
     let mut word_slices: [&[u8]; 4] = [&[]; 4];
     let mut n_words = [0usize; 4];
     for s in 0..nch {
