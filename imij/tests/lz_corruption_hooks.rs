@@ -1006,11 +1006,11 @@ fn fast_lz_zstd_candidate_validation_is_strict() {
     assert!(group::decode_all(g, &misa_group(17, &pal256_long)).is_err());
     assert!(group::decode_all(g, &literal_group(17, &pal256[..pal256.len() - 1])).is_err());
 
-    // Unassigned filter ids (`>= 22`, after Block2D removal compacted ids to
-    // `0..=21`) are rejected fail-closed as Corrupt across codecs and
-    // geometries without touching destination output.
+    // Unassigned filter ids (`>= 23`, with active dense ids `0..=22`) are
+    // rejected fail-closed as Corrupt across codecs and geometries without
+    // touching destination output.
     for (bw, bh) in [(1usize, 1usize), (8, 8), (16, 16)] {
-        for unassigned in [22u8, 23, 255] {
+        for unassigned in [23u8, 24, 255] {
             assert!(
                 FastLzGroup::forward_filter(
                     unassigned,
@@ -1166,7 +1166,7 @@ fn fast_lz_zstd_candidate_validation_is_strict() {
             .is_err()
         );
         // Wrap every admitted RGB8 inner filter explicitly and verify round-trip + trailing rejection.
-        for inner_id in [0u8, 1, 7, 15, 16, 17, 18, 19, 21] {
+        for inner_id in [0u8, 1, 7, 15, 16, 17, 18, 19, 21, 22] {
             let inner_body = FastLzGroup::forward_filter(
                 inner_id,
                 width,
@@ -1190,7 +1190,7 @@ fn fast_lz_zstd_candidate_validation_is_strict() {
         }
         // Empty, recursive 20, non-RGB8 inner ids (2=PGD RGBA8, 13=wide), and unassigned inner ids refused.
         assert!(group::decode_all(g4, &literal_group(20, &[])).is_err());
-        for bad_inner in [2u8, 3, 4, 8, 13, 14, 20, 22, 23, 255] {
+        for bad_inner in [2u8, 3, 4, 8, 13, 14, 20, 23, 24, 255] {
             assert!(
                 group::decode_all(g4, &literal_group(20, &[bad_inner, 0, 0, 0])).is_err(),
                 "opaque-RGBA accepted bad inner id {bad_inner}"
@@ -1273,11 +1273,55 @@ fn fast_lz_zstd_candidate_validation_is_strict() {
         assert!(group::decode_all(gp, &literal_group(21, &body[..body.len() - 1])).is_err());
     }
 
+    // Filter 22 (span8-skip, RGB8 & RGBA8): roundtrip + strict validation.
+    for ch in [Channels::Rgb, Channels::Rgba] {
+        let gp = group::Geom {
+            width,
+            rows,
+            ch,
+            st: SampleType::U8,
+            pad: 0,
+        };
+        let bpp = ch.count();
+        let rb = width * bpp;
+        let mut px = vec![0u8; rb * rows];
+        for y in 0..rows {
+            if y == 3 {
+                let (a, b) = px.split_at_mut(y * rb);
+                b[..rb].copy_from_slice(&a[(y - 1) * rb..]);
+                continue;
+            }
+            for x in 0..width {
+                let off = y * rb + x * bpp;
+                if x < 8 {
+                    px[off..off + bpp].copy_from_slice(&[90u8, 120, 150, 255][..bpp]);
+                } else {
+                    px[off..off + bpp]
+                        .copy_from_slice(&[(x * 7) as u8, (y * 13) as u8, 42, 200][..bpp]);
+                }
+            }
+        }
+        let body =
+            FastLzGroup::forward_filter(22, width, rows, ch, SampleType::U8, &px, rb).unwrap();
+        assert_eq!(
+            group::decode_all(gp, &literal_group(22, &body)).unwrap(),
+            px
+        );
+        assert_eq!(group::decode_all(gp, &misa_group(22, &body)).unwrap(), px);
+        let mut bad_r0 = body.clone();
+        bad_r0[0] |= 1;
+        assert!(group::decode_all(gp, &literal_group(22, &bad_r0)).is_err());
+        let mut long = body.clone();
+        long.push(0);
+        assert!(group::decode_all(gp, &literal_group(22, &long)).is_err());
+        assert!(group::decode_all(gp, &literal_group(22, &body[..body.len() - 1])).is_err());
+    }
+
     // Reserved codec bit 7 (0x80) and unassigned filter ids are always refused.
     for codec in [0x80u8, 0x81, 0xff] {
         assert!(group::decode_all(g, &[15, codec, 0, 0]).is_err());
     }
-    for bad_filter in [22u8, 23, 30, 255] {
+    for bad_filter in [23u8, 24, 30, 255] {
         assert!(group::decode_all(g, &[bad_filter, 1, 0, 0]).is_err());
     }
 }
@@ -1361,7 +1405,7 @@ fn fast_lz_group_allocations_stay_within_admission() {
     // D5 polymorphic Zstd-candidate & study filters (15..=21) at large admitted
     // geometries, plus reused-scratch small-to-large growth across word widths
     // and filters (must free before growing so peak never overshoots admission).
-    let d5_cases: [(Channels, SampleType, usize, usize, u8); 9] = [
+    let d5_cases: [(Channels, SampleType, usize, usize, u8); 11] = [
         (Channels::Rgb, SampleType::U8, 1023, 512, 15),
         (Channels::Rgba, SampleType::U8, 512, 512, 16),
         (Channels::Rgb, SampleType::U8, 1023, 512, 17),
@@ -1371,6 +1415,8 @@ fn fast_lz_group_allocations_stay_within_admission() {
         (Channels::Rgba, SampleType::U8, 512, 512, 20),
         (Channels::Rgb, SampleType::U8, 1023, 512, 21),
         (Channels::Rgba, SampleType::U8, 512, 512, 21),
+        (Channels::Rgb, SampleType::U8, 1023, 512, 22),
+        (Channels::Rgba, SampleType::U8, 512, 512, 22),
     ];
     for (ch, st, w, rows, filter) in d5_cases {
         let bpp = ch.count() * st.bytes();
