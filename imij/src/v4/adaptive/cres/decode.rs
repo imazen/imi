@@ -242,28 +242,170 @@ fn unorder_u16(v: u16, is_f16: bool) -> u16 {
     }
 }
 
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+const NO_LUTS16: [alloc::vec::Vec<u16>; 4] = [
+    alloc::vec::Vec::new(),
+    alloc::vec::Vec::new(),
+    alloc::vec::Vec::new(),
+    alloc::vec::Vec::new(),
+];
+
 #[allow(clippy::too_many_arguments)]
 fn write_row_u16(
     channels: Channels,
     is_f16: bool,
     planes: [&[[u16; NL]]; 4],
+    undecor: &mut [alloc::vec::Vec<[u16; NL]>; 2],
     decor: u8,
     widths: &[u32; NL],
     active: usize,
     lw: usize,
     dst: &mut [u8],
 ) {
-    if !is_f16
-        && channels == Channels::Rgb
-        && super::super::nctx::simd::write_rgb16_row(
-            [planes[0], planes[1], planes[2]],
-            widths,
-            decor == 1,
-            dst,
-        )
-    {
-        return;
+    // Fast path on x86_64 AVX-512: fused SubGreen + F16 unorder + 8-ZMM 16x16
+    // transpose with zero temporary buffer traffic for Gray16 and RGB16/RGBF16.
+    #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+    if matches!(channels, Channels::Gray | Channels::Rgb) {
+        use archmage::SimdToken;
+        if let Some(t4) = archmage::X64V4Token::summon() {
+            if channels == Channels::Gray {
+                let c_g: &[u16] = bytemuck::cast_slice(&planes[0][..lw]);
+                if is_f16 {
+                    crate::recon::out_v4x::write_row16_gray_mode::<true>(t4, c_g, widths, lw, dst);
+                } else {
+                    crate::recon::out_v4x::write_row16_gray_mode::<false>(t4, c_g, widths, lw, dst);
+                }
+                return;
+            }
+            let c_r: &[u16] = bytemuck::cast_slice(&planes[1][..lw]);
+            let c_g: &[u16] = bytemuck::cast_slice(&planes[0][..lw]);
+            let c_b: &[u16] = bytemuck::cast_slice(&planes[2][..lw]);
+            match (decor == 1, is_f16) {
+                (false, false) => crate::recon::out_v4x::write_row16_rgb_mode::<false, false>(
+                    t4, c_r, c_g, c_b, widths, lw, dst,
+                ),
+                (true, false) => crate::recon::out_v4x::write_row16_rgb_mode::<true, false>(
+                    t4, c_r, c_g, c_b, widths, lw, dst,
+                ),
+                (false, true) => crate::recon::out_v4x::write_row16_rgb_mode::<false, true>(
+                    t4, c_r, c_g, c_b, widths, lw, dst,
+                ),
+                (true, true) => crate::recon::out_v4x::write_row16_rgb_mode::<true, true>(
+                    t4, c_r, c_g, c_b, widths, lw, dst,
+                ),
+            }
+            return;
+        }
     }
+
+    #[cfg(any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))]
+    {
+        use crate::recon::{Ord16, OutKind};
+        use archmage::SimdToken;
+
+        #[cfg(target_arch = "x86_64")]
+        let tok = archmage::X64V3Token::summon();
+        #[cfg(target_arch = "aarch64")]
+        let tok = archmage::NeonToken::summon();
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        let tok = archmage::Wasm128Token::summon();
+
+        if let Some(t) = tok {
+            let ord = if is_f16 { Ord16::Float } else { Ord16::Plain };
+            let (cur_arr, nch): ([&[u16]; 4], usize) = match channels {
+                Channels::Gray => ([bytemuck::cast_slice(&planes[0][..lw]), &[], &[], &[]], 1),
+                Channels::Rgb | Channels::Rgba => {
+                    let (r_src, b_src): (&[[u16; NL]], &[[u16; NL]]) = if decor == 1 {
+                        let [ur, ub] = undecor;
+                        for ((dr, &r), &g) in ur[..lw]
+                            .iter_mut()
+                            .zip(&planes[1][..lw])
+                            .zip(&planes[0][..lw])
+                        {
+                            for l in 0..NL {
+                                dr[l] = r[l].wrapping_add(g[l]);
+                            }
+                        }
+                        for ((db, &b), &g) in ub[..lw]
+                            .iter_mut()
+                            .zip(&planes[2][..lw])
+                            .zip(&planes[0][..lw])
+                        {
+                            for l in 0..NL {
+                                db[l] = b[l].wrapping_add(g[l]);
+                            }
+                        }
+                        (&ur[..lw], &ub[..lw])
+                    } else {
+                        (&planes[1][..lw], &planes[2][..lw])
+                    };
+                    let nch = if channels == Channels::Rgba { 4 } else { 3 };
+                    (
+                        [
+                            bytemuck::cast_slice(r_src),
+                            bytemuck::cast_slice(&planes[0][..lw]),
+                            bytemuck::cast_slice(b_src),
+                            if nch == 4 {
+                                bytemuck::cast_slice(&planes[3][..lw])
+                            } else {
+                                &[]
+                            },
+                        ],
+                        nch,
+                    )
+                }
+                _ => unreachable!(),
+            };
+            const SLOTS: [Option<usize>; 4] = [Some(0), Some(1), Some(2), Some(3)];
+            const KINDS: [OutKind; 4] = [OutKind::Ident; 4];
+            #[cfg(target_arch = "x86_64")]
+            crate::recon::out_avx2::write_row16::<false>(
+                t,
+                &cur_arr[..nch],
+                &SLOTS[..nch],
+                &KINDS[..nch],
+                &NO_LUTS16[..nch],
+                ord,
+                widths,
+                lw,
+                dst,
+            );
+            #[cfg(target_arch = "aarch64")]
+            crate::recon::out_neon::write_row16(
+                t,
+                &cur_arr[..nch],
+                &SLOTS[..nch],
+                &KINDS[..nch],
+                &NO_LUTS16[..nch],
+                ord,
+                widths,
+                lw,
+                dst,
+            );
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            crate::recon::out_wasm128::write_row16(
+                t,
+                &cur_arr[..nch],
+                &SLOTS[..nch],
+                &KINDS[..nch],
+                &NO_LUTS16[..nch],
+                ord,
+                widths,
+                lw,
+                dst,
+            );
+            return;
+        }
+    }
+    let _ = undecor;
     match channels {
         Channels::Gray => {
             for l in 0..active {
@@ -1049,6 +1191,7 @@ pub(crate) fn decode_group_after_select(
                     &scratch.pix_cur16[2],
                     &scratch.pix_cur16[3],
                 ],
+                &mut scratch.undecor16,
                 decor,
                 &widths,
                 active,

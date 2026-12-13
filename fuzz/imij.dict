@@ -151,10 +151,17 @@
 "\x00\xe0\xa7\x92\x08"
 "\x00\x80\x80\xc0\x08"
 
-# V4 Adaptive rANS (feature 33, head presence bit 7, group tag 0; NorthOnly profiles).
+# V4 Adaptive rANS (feature 33, head presence bit 7, group tag 0; all 5 profiles).
 adaptive_feature33="\x80\x80\x80\x80\x20"
 adaptive_head_nctx="\x80\x01"
+adaptive_head_zstd_adapt="\x80\x01\x01"
 adaptive_head_fastlz_nctx="\x80\x03"
+adaptive_p_nsum_std="\x00\x01\x10\x0c\x02\x02\x01\x01"
+adaptive_p_nsum_4b="\x01\x04\x10\x0c\x02\x02\x01\x01"
+adaptive_p_cres_l8="\x00\x01\x21\x2d\x03\x02\x03\x02"
+adaptive_p_cres_l9_u8="\x00\x01\x29\x2e\x04\x02\x04\x02"
+adaptive_p_cres_l9_u16_8="\x00\x01\x29\x2d\x04\x02\x04\x02\x08"
+adaptive_p_cres_l9_u16_16="\x00\x01\x29\x2e\x04\x02\x04\x02\x08"
 adaptive_p_nctx_u8="\x02\x01\xca\x30\x00"
 adaptive_p_nctx_u16="\x02\x01\xca\x20\x04\x02\x00"
 nctx_freq_512="\x80\x04"

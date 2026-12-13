@@ -10,16 +10,16 @@ mod decode;
 #[cfg(feature = "encode")]
 mod encode;
 mod pixels;
-pub(in crate::v4::adaptive) mod simd;
+mod simd;
 mod wire;
 
 #[cfg(any(test, feature = "__fuzz"))]
 pub(crate) use decode::decode_group;
 pub(crate) use decode::{Scratch, decode_group_after_select};
-#[cfg(all(test, feature = "encode"))]
-pub(crate) use encode::write_nctx_model_def;
 #[cfg(feature = "encode")]
 pub(crate) use encode::{build_nctx_head, encode_direct, encode_group};
+#[cfg(all(test, feature = "encode"))]
+pub(crate) use encode::{encode_group_no_const_slot, write_nctx_model_def};
 
 pub(crate) const CONTEXTS: usize = 4;
 pub(crate) const SCALE_BITS: u32 = 9;

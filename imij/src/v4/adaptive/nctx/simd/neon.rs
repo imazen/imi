@@ -329,7 +329,7 @@ spatial_select!(
 );
 
 #[attune(wrap, import_intrinsics)]
-pub(super) fn write_rgb16<const SUB_GREEN: bool>(
+pub(super) fn write_rgb16(
     t: NeonToken,
     [g, r, b]: [&[[u16; LANES]]; 3],
     widths: &[u32; LANES],
@@ -345,13 +345,8 @@ pub(super) fn write_rgb16<const SUB_GREEN: bool>(
         let mut bb = gg;
         for x in 0..n {
             gg[x] = u16x16::load_t(t, &g[start + x]);
-            if SUB_GREEN {
-                rr[x] = u16x16::load_t(t, &r[start + x]) + gg[x];
-                bb[x] = u16x16::load_t(t, &b[start + x]) + gg[x];
-            } else {
-                rr[x] = u16x16::load_t(t, &r[start + x]);
-                bb[x] = u16x16::load_t(t, &b[start + x]);
-            }
+            rr[x] = u16x16::load_t(t, &r[start + x]) + gg[x];
+            bb[x] = u16x16::load_t(t, &b[start + x]) + gg[x];
         }
         let gg = crate::recon::out_neon::transpose16(t, &gg);
         let rr = crate::recon::out_neon::transpose16(t, &rr);

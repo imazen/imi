@@ -177,19 +177,37 @@ pub(crate) fn encode_group(
         return Err(Error::InvalidInput("V4 north-context rANS group extent"));
     }
     if bps == 1 {
-        let base = encode::<u8, 256>(src, stride, (width, rows), n, None, pulse)?;
+        let base = encode::<u8, 256>(src, stride, (width, rows), n, None, true, pulse)?;
         if !adaptive_color || n < 3 {
             return Ok(base);
         }
         let weights = fit_color(src, stride, width, rows, n, pulse)?;
-        let candidate = encode::<u8, 256>(src, stride, (width, rows), n, Some(&weights), pulse)?;
+        let candidate =
+            encode::<u8, 256>(src, stride, (width, rows), n, Some(&weights), true, pulse)?;
         Ok(if candidate.len() < base.len() {
             candidate
         } else {
             base
         })
     } else {
-        encode::<u16, 64>(src, stride, (width, rows), n, None, pulse)
+        encode::<u16, 64>(src, stride, (width, rows), n, None, true, pulse)
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn encode_group_no_const_slot(
+    src: &[u8],
+    stride: usize,
+    (width, rows): (usize, usize),
+    channels: Channels,
+    sample: SampleType,
+    pulse: &dyn Pulse,
+) -> Result<Vec<u8>, Error> {
+    let n = channels.count();
+    if sample.bytes() == 1 {
+        encode::<u8, 256>(src, stride, (width, rows), n, None, false, pulse)
+    } else {
+        encode::<u16, 64>(src, stride, (width, rows), n, None, false, pulse)
     }
 }
 
@@ -199,6 +217,7 @@ fn encode<T: Sample, const ALPHABET: usize>(
     (width, rows): (usize, usize),
     n: usize,
     adapt: Option<&AdaptWeights>,
+    allow_const_slot: bool,
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
     let (steps, widths, active) = lane_widths(width);
@@ -264,20 +283,22 @@ fn encode<T: Sample, const ALPHABET: usize>(
     let mut words = Vec::new();
 
     for plane in &planes[..n] {
-        let first = plane[0][0];
-        let is_const = plane.chunks_exact(steps).all(|row| {
-            widths
-                .iter()
-                .enumerate()
-                .all(|(lane, &w)| row[..w as usize].iter().all(|cell| cell[lane] == first))
-        });
-        if is_const {
-            out.push(0); // slot_mode = 0 (Constant sample value)
-            let val = first.to_u16().to_le_bytes();
-            out.extend_from_slice(&val[..bps]);
-            continue;
+        if allow_const_slot {
+            let first = plane[0][0];
+            let is_const = plane.chunks_exact(steps).all(|row| {
+                widths
+                    .iter()
+                    .enumerate()
+                    .all(|(lane, &w)| row[..w as usize].iter().all(|cell| cell[lane] == first))
+            });
+            if is_const {
+                out.push(0); // slot_mode = 0 (Constant sample value)
+                let val = first.to_u16().to_le_bytes();
+                out.extend_from_slice(&val[..bps]);
+                continue;
+            }
+            out.push(1); // slot_mode = 1 (Coded)
         }
-        out.push(1); // slot_mode = 1 (Coded)
         if residuals.is_empty() {
             resize(&mut residuals, count, [T::default(); LANES])?;
             resize(&mut candidates, steps, [[T::default(); LANES]; 5])?;

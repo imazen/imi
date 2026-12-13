@@ -31,6 +31,8 @@ pub(crate) mod nctx;
 pub(crate) mod nsum;
 
 #[cfg(all(test, feature = "encode"))]
+mod conformance_tests;
+#[cfg(all(test, feature = "encode"))]
 mod tests;
 
 /// Maximum wire size of `adaptive_table` in V4 setup (256 KiB).
@@ -944,7 +946,7 @@ impl AdaptiveModelTable {
                 core.nctx_scratch(),
                 adaptive_color_allowed,
                 self.allow_const_slot,
-                &mut || check_row(),
+                check_row,
             ),
         }
     }

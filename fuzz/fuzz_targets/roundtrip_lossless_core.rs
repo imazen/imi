@@ -107,6 +107,46 @@ fn pixels(w: u32, h: u32, bpp: usize, data: &[u8], seed: u8) -> Vec<u8> {
                 }
             }
         }
+        3 => {
+            // Smooth 2D gradient with small local variation and channel
+            // correlation: exercises `P_CRES_L8`/`P_CRES_L9` (U8/U16/F16) and
+            // multi-bucket `P_NSUM_STD` across smooth and textured bands.
+            let sample_bytes = bpp.max(1);
+            let step_x = i32::from(data.first().copied().unwrap_or(5)) - 128;
+            let step_y = i32::from(data.get(1).copied().unwrap_or(9)) - 128;
+            let base0 = i32::from(seed) * 193;
+            let band_h = ((h as usize) / 3).max(1);
+            for y in 0..h as usize {
+                let band = y / band_h;
+                let noise_scale = if band & 1 == 0 { 3i32 } else { 27i32 };
+                for x in 0..w as usize {
+                    let g = base0
+                        .wrapping_add((x as i32).wrapping_mul(step_x))
+                        .wrapping_add((y as i32).wrapping_mul(step_y));
+                    let d = data
+                        .get((y * w as usize + x) % data.len().max(1))
+                        .copied()
+                        .unwrap_or(0);
+                    let jitter = (i32::from(d) % (noise_scale * 2 + 1)) - noise_scale;
+                    if sample_bytes.is_multiple_of(2) && sample_bytes >= 2 {
+                        let comps = sample_bytes / 2;
+                        for c in 0..comps {
+                            let val = (g
+                                .wrapping_add((c as i32) * 137)
+                                .wrapping_add(jitter)
+                                .wrapping_add(if (x + y) % 11 == 0 { 19 } else { 0 }))
+                                as u16;
+                            v.extend_from_slice(&val.to_le_bytes());
+                        }
+                    } else {
+                        for c in 0..sample_bytes {
+                            let val = (g.wrapping_add((c as i32) * 17).wrapping_add(jitter)) as u8;
+                            v.push(val);
+                        }
+                    }
+                }
+            }
+        }
         _ => {
             for i in 0..n {
                 let d = if data.is_empty() {

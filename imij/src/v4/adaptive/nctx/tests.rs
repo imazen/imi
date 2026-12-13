@@ -89,7 +89,7 @@ fn independent_coded_wire_vectors_and_strict_checks() {
             scratch,
             false,
             false,
-            &mut || Ok(()),
+            &|| Ok(()),
         )
     };
     let mut dst = [255];
@@ -108,7 +108,7 @@ fn independent_coded_wire_vectors_and_strict_checks() {
         &mut scratch,
         false,
         true,
-        &mut || Ok(()),
+        &|| Ok(()),
     )
     .unwrap();
     assert_eq!(dst, [19]);
@@ -123,7 +123,7 @@ fn independent_coded_wire_vectors_and_strict_checks() {
             &mut scratch,
             false,
             true,
-            &mut || Ok(()),
+            &|| Ok(()),
         ),
         Err(Error::Corrupt(_))
     ));
@@ -218,7 +218,7 @@ fn independent_coded_wire_vectors_and_strict_checks() {
             &mut scratch,
             false,
             false,
-            &mut || Ok(()),
+            &|| Ok(()),
         )
         .unwrap();
         assert_eq!(out2, [0, 0]);
@@ -236,7 +236,7 @@ fn independent_coded_wire_vectors_and_strict_checks() {
                     &mut scratch,
                     false,
                     false,
-                    &mut || Ok(()),
+                    &|| Ok(()),
                 ),
                 Err(Error::Corrupt(_))
             ),
@@ -286,7 +286,7 @@ fn adaptive_color_uses_smaller_body_and_requires_feature() {
             &mut scratch,
             enabled,
             true,
-            &mut || Ok(()),
+            &|| Ok(()),
         )
     };
     assert!(matches!(decode(false), Err(Error::Corrupt(_))));
@@ -311,7 +311,7 @@ fn cancellation_propagates_before_next_output_row() {
     )
     .unwrap();
     let mut out = vec![255; pixels.len()];
-    let mut rows = 0;
+    let rows = core::cell::Cell::new(0usize);
     let result = decode_group(
         (width, height),
         Channels::Rgb,
@@ -322,9 +322,9 @@ fn cancellation_propagates_before_next_output_row() {
         &mut Scratch::default(),
         false,
         true,
-        &mut || {
-            rows += 1;
-            if rows == 3 {
+        &|| {
+            rows.set(rows.get() + 1);
+            if rows.get() == 3 {
                 Err(Error::Cancelled)
             } else {
                 Ok(())
@@ -332,7 +332,7 @@ fn cancellation_propagates_before_next_output_row() {
         },
     );
     assert!(matches!(result, Err(Error::Cancelled)));
-    assert_eq!(rows, 3);
+    assert_eq!(rows.get(), 3);
     assert_eq!(out[..2 * stride], pixels[..2 * stride]);
     assert!(out[2 * stride..].iter().all(|&b| b == 255));
 }
@@ -371,7 +371,7 @@ fn missing_north_context_is_corrupt() {
         &mut Scratch::default(),
         false,
         false,
-        &mut || Ok(()),
+        &|| Ok(()),
     );
     assert!(matches!(result, Err(Error::Corrupt(_))));
 }

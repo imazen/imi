@@ -457,7 +457,8 @@ pub(crate) fn select_from_baseline(
                 .as_ref()
                 .and_then(|opts| opts[id].as_ref())
                 .map_or(usize::MAX, |(_, u)| u.len());
-            let rans_beats_imi = (rans_len as u128) * 1000 <= (imi_len as u128) * gain_scale;
+            let rans_beats_imi =
+                rans_len < imi_len && (rans_len as u128) * 1000 <= (imi_len as u128) * gain_scale;
             if zstd_len <= rans_len && zstd_len <= imi_len {
                 choice[id] = PICK_ZSTD;
                 z_indices.push(id);

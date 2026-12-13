@@ -1582,11 +1582,19 @@ pub(crate) mod out_v4x {
     static RGB16_HI_HIGH: [u16; 32] = rgb16_vpermt2w_hi(48);
 
     /// AVX-512BW direct 3-channel plain `u16` RGB row writer (zero LUTs, `Ord16::Plain`,
-    /// identity channel maps). Uses 8-ZMM register-resident 16×16 `u16` transpose +
+    #[attune(v4, import_intrinsics)]
+    fn f16_unorder_zmm(_t: X64V4Token, v: __m512i) -> __m512i {
+        let mask = _mm512_set1_epi16(0x7FFF);
+        _mm512_xor_si512(v, _mm512_and_si512(_mm512_srai_epi16::<15>(v), mask))
+    }
+
+    /// Writes one row of 16-bit RGB (`c0 = R` or `R - G`, `c1 = G`, `c2 = B` or
+    /// `B - G`) with optional fused SubGreen (`SUB_GREEN`) and F16 unordering
+    /// (`IS_F16`). Uses 8-ZMM register-resident 16×16 `u16` transpose +
     /// 2-instruction `vpermt2w` RGB16 interleave (96 bytes per lane in 1×64B + 1×32B store).
     #[attune(wrap, import_intrinsics)]
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn write_row16_rgb_plain(
+    pub(crate) fn write_row16_rgb_mode<const SUB_GREEN: bool, const IS_F16: bool>(
         t: X64V4Token,
         c0: &[u16],
         c1: &[u16],
@@ -1700,29 +1708,52 @@ pub(crate) mod out_v4x {
             }};
         }
 
+        macro_rules! load_and_transpose {
+            ($sl0:expr, $sl1:expr, $sl2:expr) => {{
+                let mut a1: [__m512i; 8] = core::array::from_fn(|k| {
+                    _mm512_loadu_si512(<&[u16; 32]>::try_from(&$sl1[k * 32..k * 32 + 32]).unwrap())
+                });
+                let mut a0: [__m512i; 8] = core::array::from_fn(|k| {
+                    let v = _mm512_loadu_si512(
+                        <&[u16; 32]>::try_from(&$sl0[k * 32..k * 32 + 32]).unwrap(),
+                    );
+                    if SUB_GREEN {
+                        _mm512_add_epi16(v, a1[k])
+                    } else {
+                        v
+                    }
+                });
+                let mut a2: [__m512i; 8] = core::array::from_fn(|k| {
+                    let v = _mm512_loadu_si512(
+                        <&[u16; 32]>::try_from(&$sl2[k * 32..k * 32 + 32]).unwrap(),
+                    );
+                    if SUB_GREEN {
+                        _mm512_add_epi16(v, a1[k])
+                    } else {
+                        v
+                    }
+                });
+                if IS_F16 {
+                    for k in 0..8 {
+                        a0[k] = f16_unorder_zmm(t, a0[k]);
+                        a1[k] = f16_unorder_zmm(t, a1[k]);
+                        a2[k] = f16_unorder_zmm(t, a2[k]);
+                    }
+                }
+                (
+                    transpose16_u16_zmm(t, a0, perm),
+                    transpose16_u16_zmm(t, a1, perm),
+                    transpose16_u16_zmm(t, a2, perm),
+                )
+            }};
+        }
+
         for bk in 0..full_blocks {
             let x0 = bk * 16;
-            let lr = {
-                let sl0 = &c0[x0 * NL..(x0 + 16) * NL];
-                let a0: [__m512i; 8] = core::array::from_fn(|k| {
-                    _mm512_loadu_si512(<&[u16; 32]>::try_from(&sl0[k * 32..k * 32 + 32]).unwrap())
-                });
-                transpose16_u16_zmm(t, a0, perm)
-            };
-            let lg = {
-                let sl1 = &c1[x0 * NL..(x0 + 16) * NL];
-                let a1: [__m512i; 8] = core::array::from_fn(|k| {
-                    _mm512_loadu_si512(<&[u16; 32]>::try_from(&sl1[k * 32..k * 32 + 32]).unwrap())
-                });
-                transpose16_u16_zmm(t, a1, perm)
-            };
-            let lb = {
-                let sl2 = &c2[x0 * NL..(x0 + 16) * NL];
-                let a2: [__m512i; 8] = core::array::from_fn(|k| {
-                    _mm512_loadu_si512(<&[u16; 32]>::try_from(&sl2[k * 32..k * 32 + 32]).unwrap())
-                });
-                transpose16_u16_zmm(t, a2, perm)
-            };
+            let sl0 = &c0[x0 * NL..(x0 + 16) * NL];
+            let sl1 = &c1[x0 * NL..(x0 + 16) * NL];
+            let sl2 = &c2[x0 * NL..(x0 + 16) * NL];
+            let (lr, lg, lb) = load_and_transpose!(sl0, sl1, sl2);
             if x0 + 16 <= min_w {
                 for j in 0..8 {
                     store_lane_pair!(j, x0, true, lr, lg, lb);
@@ -1743,22 +1774,118 @@ pub(crate) mod out_v4x {
             pad0[..n * NL].copy_from_slice(&c0[x0 * NL..(x0 + n) * NL]);
             pad1[..n * NL].copy_from_slice(&c1[x0 * NL..(x0 + n) * NL]);
             pad2[..n * NL].copy_from_slice(&c2[x0 * NL..(x0 + n) * NL]);
-            let a0: [__m512i; 8] = core::array::from_fn(|k| {
-                _mm512_loadu_si512(<&[u16; 32]>::try_from(&pad0[k * 32..k * 32 + 32]).unwrap())
-            });
-            let a1: [__m512i; 8] = core::array::from_fn(|k| {
-                _mm512_loadu_si512(<&[u16; 32]>::try_from(&pad1[k * 32..k * 32 + 32]).unwrap())
-            });
-            let a2: [__m512i; 8] = core::array::from_fn(|k| {
-                _mm512_loadu_si512(<&[u16; 32]>::try_from(&pad2[k * 32..k * 32 + 32]).unwrap())
-            });
-            let lr = transpose16_u16_zmm(t, a0, perm);
-            let lg = transpose16_u16_zmm(t, a1, perm);
-            let lb = transpose16_u16_zmm(t, a2, perm);
+            let (lr, lg, lb) = load_and_transpose!(pad0, pad1, pad2);
             for j in 0..8 {
                 store_lane_pair!(j, x0, false, lr, lg, lb);
             }
         }
+    }
+
+    /// Writes one row of 1-channel 16-bit Gray (`Plain` or `F16` unorder).
+    /// Uses 8-ZMM register-resident 16×16 `u16` transpose + direct 32-byte stores.
+    #[attune(wrap, import_intrinsics)]
+    pub(crate) fn write_row16_gray_mode<const IS_F16: bool>(
+        t: X64V4Token,
+        c0: &[u16],
+        widths: &[u32; NL],
+        lw: usize,
+        out_row: &mut [u8],
+    ) {
+        let perm = _mm512_loadu_si512(&PERM_EVEN_ODD_U16);
+        let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
+        let blocks = lw.div_ceil(16);
+        let full_blocks = lw / 16;
+        let mut tmp = [0u8; 32];
+
+        macro_rules! store_gray_pair {
+            ($j:expr, $x0:expr, $all_full:expr, $lg:expr) => {{
+                let pair = $lg[$j];
+                let lo = _mm512_castsi512_si256(pair);
+                let hi = _mm512_extracti64x4_epi64::<1>(pair);
+                for (lane, v) in [($j, lo), ($j + 8, hi)] {
+                    if $all_full {
+                        let px = lane * lw + $x0;
+                        _mm256_storeu_si256(
+                            <&mut [u8; 32]>::try_from(&mut out_row[px * 2..px * 2 + 32]).unwrap(),
+                            v,
+                        );
+                    } else {
+                        let wl = widths[lane] as usize;
+                        if wl > $x0 {
+                            let cnt = 16.min(wl - $x0);
+                            let px = lane * lw + $x0;
+                            if cnt == 16 {
+                                _mm256_storeu_si256(
+                                    <&mut [u8; 32]>::try_from(&mut out_row[px * 2..px * 2 + 32])
+                                        .unwrap(),
+                                    v,
+                                );
+                            } else {
+                                _mm256_storeu_si256(&mut tmp, v);
+                                out_row[px * 2..(px + cnt) * 2].copy_from_slice(&tmp[..cnt * 2]);
+                            }
+                        }
+                    }
+                }
+            }};
+        }
+
+        for bk in 0..full_blocks {
+            let x0 = bk * 16;
+            let sl0 = &c0[x0 * NL..(x0 + 16) * NL];
+            let mut a0: [__m512i; 8] = core::array::from_fn(|k| {
+                _mm512_loadu_si512(<&[u16; 32]>::try_from(&sl0[k * 32..k * 32 + 32]).unwrap())
+            });
+            if IS_F16 {
+                for v in &mut a0 {
+                    *v = f16_unorder_zmm(t, *v);
+                }
+            }
+            let lg = transpose16_u16_zmm(t, a0, perm);
+            if x0 + 16 <= min_w {
+                for j in 0..8 {
+                    store_gray_pair!(j, x0, true, lg);
+                }
+            } else {
+                for j in 0..8 {
+                    store_gray_pair!(j, x0, false, lg);
+                }
+            }
+        }
+
+        if full_blocks < blocks {
+            let x0 = full_blocks * 16;
+            let n = lw - x0;
+            let mut pad0 = [0u16; 256];
+            pad0[..n * NL].copy_from_slice(&c0[x0 * NL..(x0 + n) * NL]);
+            let mut a0: [__m512i; 8] = core::array::from_fn(|k| {
+                _mm512_loadu_si512(<&[u16; 32]>::try_from(&pad0[k * 32..k * 32 + 32]).unwrap())
+            });
+            if IS_F16 {
+                for v in &mut a0 {
+                    *v = f16_unorder_zmm(t, *v);
+                }
+            }
+            let lg = transpose16_u16_zmm(t, a0, perm);
+            for j in 0..8 {
+                store_gray_pair!(j, x0, false, lg);
+            }
+        }
+    }
+
+    /// Writes one row of plain 3-channel 16-bit RGB (no LUTs, `Ord16::Plain`,
+    /// identity channel maps).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn write_row16_rgb_plain(
+        t: X64V4Token,
+        c0: &[u16],
+        c1: &[u16],
+        c2: &[u16],
+        widths: &[u32; NL],
+        lw: usize,
+        out_row: &mut [u8],
+    ) {
+        write_row16_rgb_mode::<false, false>(t, c0, c1, c2, widths, lw, out_row);
     }
 
     /// Writes one row of 16-bit (u16, f16 or i16) output: the bytes of

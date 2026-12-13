@@ -553,6 +553,7 @@ pub(crate) struct CresScratch {
     res_next0_16: Vec<[u16; NL]>,
     pix_cur16: [Vec<[u16; NL]>; 4],
     pix_prev16: [Vec<[u16; NL]>; 4],
+    undecor16: [Vec<[u16; NL]>; 2],
     preds: [Vec<u8>; 4],
 }
 
@@ -589,6 +590,10 @@ impl CresScratch {
             grow_zeroed(&mut self.pix_cur16[s], lw, [0u16; NL])?;
             grow_zeroed(&mut self.pix_prev16[s], lw, [0u16; NL])?;
             grow_zeroed(&mut self.preds[s], rows, 0)?;
+        }
+        if nch >= 3 {
+            grow_zeroed(&mut self.undecor16[0], lw, [0u16; NL])?;
+            grow_zeroed(&mut self.undecor16[1], lw, [0u16; NL])?;
         }
         Ok(())
     }

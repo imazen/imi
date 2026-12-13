@@ -7,11 +7,11 @@
 //   (Gray/RGB/RGBA × U8/U16/F16/U32/I32/F32/U64/I64/F64, with arbitrary
 //   float bit patterns including NaN/Inf/subnormals: lossless must keep the bits);
 // - `preset` % 8 selects the fast-LZ preset and `preset / 8 % 4` the coder:
-//   0 fast-LZ only, 1 North-context rANS only (feature 37), 2 both (the
-//   writer keeps the smaller body per group, tag 3 / tag 4), 3 both with
-//   adaptive color lifting on RGB8/RGBA8; `stripe` 0 = encoder default
-//   else 1..=64 rows, `cols` 0 = automatic column groups, 1 = none, else a
-//   column-group width;
+//   0 fast-LZ only, 1 North-context rANS only (feature 33 adaptive_models,
+//   NorthOnly), 2 both (the writer keeps the smaller body per group, tag 0 /
+//   tag 2), 3 both with adaptive color lifting on RGB8/RGBA8; `stripe` 0 =
+//   encoder default else 1..=64 rows, `cols` 0 = automatic column groups,
+//   1 = none, else a column-group width;
 // - `flags` bit 0: file checksum (variant 0 only); bits 1..=2 the variant:
 //   0 = as encoded (per-object digests, misa77, natural filter),
 //   1 = (fast-LZ only) every group's filtered bytes re-coded by the caller's `compress`

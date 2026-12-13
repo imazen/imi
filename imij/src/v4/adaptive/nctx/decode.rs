@@ -52,7 +52,7 @@ pub(crate) fn decode_group(
     scratch: &mut Scratch,
     adaptive_allowed: bool,
     allow_const_slot: bool,
-    check_row: &mut dyn FnMut() -> Result<(), Error>,
+    check_row: &dyn Fn() -> Result<(), Error>,
 ) -> Result<(), Error> {
     let mut r = ByteReader::new(bytes);
     decode_group_after_select(
@@ -80,7 +80,7 @@ pub(crate) fn decode_group_after_select(
     scratch: &mut Scratch,
     adaptive_allowed: bool,
     allow_const_slot: bool,
-    check_row: &mut dyn FnMut() -> Result<(), Error>,
+    check_row: &dyn Fn() -> Result<(), Error>,
 ) -> Result<(), Error> {
     if !supports_format(channels, sample) {
         return Err(BAD);
@@ -118,7 +118,7 @@ fn decode<T: Sample>(
     reader: &mut ByteReader<'_>,
     output: &mut [u8],
     planes: &mut [Plane<T>; 4],
-    check_row: &mut dyn FnMut() -> Result<(), Error>,
+    check_row: &dyn Fn() -> Result<(), Error>,
 ) -> Result<(), Error> {
     let Layout {
         width,
@@ -533,7 +533,6 @@ fn write_row_u16<T: Sample>(planes: &[Plane<T>], decor: u8, widths: &[u32; LANES
                 bytemuck::cast_slice(&planes[2].current),
             ],
             widths,
-            true,
             dst,
         )
     {

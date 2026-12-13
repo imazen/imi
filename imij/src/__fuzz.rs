@@ -194,7 +194,7 @@ impl RansNctxGroup {
         output: &mut [u8],
         stride: usize,
     ) -> Result<usize, Error> {
-        let mut polls = 0usize;
+        let polls = core::cell::Cell::new(0usize);
         crate::v4::adaptive::nctx::decode_group(
             (width, rows),
             channels,
@@ -205,12 +205,12 @@ impl RansNctxGroup {
             &mut self.scratch,
             adaptive_allowed,
             true,
-            &mut || {
-                polls += 1;
+            &|| {
+                polls.set(polls.get() + 1);
                 Ok(())
             },
         )?;
-        Ok(polls)
+        Ok(polls.get())
     }
 
     /// `(working bytes, work units)` the decoder admits for a group.

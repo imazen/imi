@@ -38,9 +38,8 @@ fn store_row_avx512<const IS_U16: bool>(
     out: &mut OutRow<'_>,
 ) -> __m128i {
     let val8 = if IS_U16 {
-        let val16 = _mm512_cvtepi32_epi16(val);
-        _mm256_storeu_si256(&mut out.raw16[xi], val16);
-        _mm256_cvtusepi16_epi8(_mm256_srl_epi16(val16, sh128))
+        _mm256_storeu_si256(&mut out.raw16[xi], _mm512_cvtepi32_epi16(val));
+        _mm512_cvtusepi32_epi8(_mm512_srl_epi32(val, sh128))
     } else {
         _mm512_cvtepi32_epi8(val)
     };
@@ -252,7 +251,8 @@ fn step_inner_one_avx512<const LOG_M: u32, const TBL_LEN: usize, const IS_U16: b
     avx512_step_inner!(t, t3, t4, *i, widv, lw, out, LOG_M, TBL_LEN, IS_U16);
 }
 
-/// Out-of-line single-slot interior loop (`xi < inner_w`).
+/// Out-of-line single-slot interior loop (`xi < inner_w`), register-promoted
+/// on the hot `row > 0 && cross.is_none()` path (Gray8 / Gray16).
 #[attune(v4x, import_intrinsics)]
 #[inline(never)]
 fn drain_inner_avx512<const LOG_M: u32, const TBL_LEN: usize, const IS_U16: bool>(
@@ -264,6 +264,56 @@ fn drain_inner_avx512<const LOG_M: u32, const TBL_LEN: usize, const IS_U16: bool
     out: &mut OutRow<'_>,
 ) {
     let (t3, t4) = (t.v3(), t.v4());
+    if a.row > 0 && a.cross.is_none() && a.xi < inner_w {
+        let one = _mm512_set1_epi32(1);
+        let m_mask = _mm512_set1_epi32(((1u32 << LOG_M) - 1) as i32);
+        let a_dec = a.dec;
+        let a_w = a.w;
+        let a_prev = &a.prev[..inner_w + 1];
+        let a_cmap = a.cmap512;
+        let a_hk = a.hk;
+        let a_sh = a.sh128;
+        let (mut ax, mut ar, mut aw8, mut awp, mut axi) = (a.x, a.run, a.w8, a.wp, a.xi);
+        assert!(out.ctx8.len() >= inner_w && (!IS_U16 || out.raw16.len() >= inner_w));
+        while axi < inner_w {
+            let run_a = _mm512_test_epi32_mask(ar, ar);
+            if run_a != 0xFFFF {
+                let act: __mmask16 = !run_a;
+                if run_a != 0 {
+                    ar = _mm512_mask_sub_epi32(ar, run_a, ar, one);
+                }
+                let raw8 = x86::grid3res_inner_row_gt0_const::<false>(t3, axi, aw8, a_prev, None);
+                let ctx = lut64_vpermb(t, a_cmap, raw8);
+                let idx = _mm512_or_si512(
+                    _mm512_slli_epi32::<LOG_M>(ctx),
+                    _mm512_and_si512(ax, m_mask),
+                );
+                let e = gather_dec512(t4, a_dec, idx);
+                let val =
+                    finish_step512::<LOG_M>(t4, &a_hk, e, act, a_w, &mut ax, &mut ar, &mut awp);
+                aw8 = store_row_avx512::<IS_U16>(t, val, a_sh, axi, out);
+                axi += 1;
+            } else {
+                a.x = ax;
+                a.run = ar;
+                a.w8 = aw8;
+                a.wp = awp;
+                a.xi = axi;
+                step_slow::<LOG_M, TBL_LEN, IS_U16>(t, a, widv, lw, out);
+                ax = a.x;
+                ar = a.run;
+                aw8 = a.w8;
+                awp = a.wp;
+                axi = a.xi;
+            }
+        }
+        a.x = ax;
+        a.run = ar;
+        a.w8 = aw8;
+        a.wp = awp;
+        a.xi = axi;
+        return;
+    }
     while a.xi < inner_w {
         avx512_step_inner!(t, t3, t4, *a, widv, lw, out, LOG_M, TBL_LEN, IS_U16);
     }

@@ -1963,6 +1963,26 @@ fn encode_group_exact_misa(
     Ok(best_pkt)
 }
 
+#[cfg(all(test, feature = "encode"))]
+pub(crate) fn encode_single_group_for_test(
+    pixels: &[u8],
+    stride: usize,
+    width: usize,
+    rows: usize,
+    channels: Channels,
+    sample: SampleType,
+    pulse: &dyn Pulse,
+) -> Result<Vec<u8>, Error> {
+    let mut filtered = Vec::new();
+    let filter_id =
+        encode_group_filtered(pixels, stride, width, rows, channels, sample, &mut filtered)?;
+    let mut comp = misa77::Compressor::new().with_mode(misa77::CompressionMode::LightFast);
+    let stop = PulseStop(pulse);
+    let mut out = Vec::new();
+    compress_misa_packet(&mut comp, &filtered, filter_id, false, &stop, &mut out)?;
+    Ok(out)
+}
+
 #[cfg(feature = "encode")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_direct(
