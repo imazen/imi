@@ -175,18 +175,6 @@ pub fn decode_all(file: &[u8], info: &ImageInfo) -> Vec<u8> {
     out
 }
 
-/// A positive retained-wire fixture also has to survive the current encoded
-/// migration and reconstruct the same samples on the V4 driver. Negative V3
-/// mutations keep their original grammar and expectations.
-#[cfg(feature = "v3")]
-pub fn assert_current_migration_pixels(file: &[u8]) {
-    let expected = imij::decode(file).expect("positive legacy fixture");
-    let current = imij::upgrade_image(file, &imij::UpgradeLimits::default())
-        .expect("positive retained wire must migrate");
-    assert_eq!(imij::header(&current).unwrap().version, 4);
-    assert_eq!(imij::decode(&current).unwrap(), expected);
-}
-
 /// For a V4 numeric `DATA` payload: returns `(head_range, integrity, stripes)`
 /// where `head_range` is the lossless head slice inside `data_payload` (after
 /// `setup_len` and the 4 V4 tile/integrity varints), `integrity` is the V4

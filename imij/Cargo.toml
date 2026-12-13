@@ -314,7 +314,7 @@ required-features = ["encode"]
 
 [[test]]
 name = "exact_blocks"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "ext32"
@@ -502,15 +502,15 @@ required-features = ["encode"]
 
 [[test]]
 name = "small_transforms"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "subblocks"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "superblocks"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "table_counts"
@@ -534,7 +534,7 @@ required-features = ["encode"]
 
 [[test]]
 name = "v4_bounded_lossy"
-required-features = ["encode", "lab", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "v1_roundtrip"

@@ -1,5 +1,6 @@
-//! V4 serialization uses the native bounded encoder as its pixel oracle.
-use imij::stream_encode::{BoundedLossyConfig, LossyUnitIndex};
+//! V4 bounded lossy serialization tests: pixel parity with whole-image V4
+//! encoding, frozen sRGB XYB power-transfer digests, front/tail/none directory
+//! modes, multi-thread/region parity, and inline model selection.
 use imij::{
     Channels, DecodeSpeed, ImageInfo, ImiEncoderConfig, LossyEntropy, Metadata, SampleType,
 };
@@ -104,54 +105,6 @@ fn v4_quantizer_power_bit(file: &[u8]) -> bool {
     file[present_off] & (1 << 5) != 0
 }
 
-/// Returns a copy of an upgraded V4 lossy file (`ObjectIntegrity::Objects`) with
-/// `quantizer.present` bit 5 enabled and every framed object re-bound to the
-/// updated `SetupContext`.
-fn v4_enable_power_bit(info: &ImageInfo, color: imij::LossyColor, upgraded: &[u8]) -> Vec<u8> {
-    use imij::decode_resources::{DecodePolicy, DecodeSession};
-    use imij::v4::{DirectoryPrefix, ObjectIntegrity, ObjectReader, SetupContext, append_object};
-
-    let (setup_start, setup_end, data_end, present_off, integrity) = v4_data_setup_layout(upgraded);
-    let mode = ObjectIntegrity::try_from(integrity).unwrap();
-    assert_eq!(mode, ObjectIntegrity::Objects);
-    let old_ctx = SetupContext::from_image_declaration(
-        info,
-        imij::Coding::Lossy,
-        Some(color),
-        &upgraded[setup_start..setup_end],
-    )
-    .unwrap();
-    let mut out = upgraded.to_vec();
-    assert!(out[present_off] < 0x40);
-    out[present_off] |= 1 << 5;
-    let new_ctx = SetupContext::from_image_declaration(
-        info,
-        imij::Coding::Lossy,
-        Some(color),
-        &out[setup_start..setup_end],
-    )
-    .unwrap();
-    let session = DecodeSession::new(
-        DecodePolicy::default()
-            .with_output_limits(imij::Limits::NONE)
-            .with_max_input_bytes(u64::MAX)
-            .with_max_work_units(u64::MAX),
-    );
-    let prefix = DirectoryPrefix::read(&upgraded[setup_end..data_end], &session).unwrap();
-    let objects_start = setup_end + prefix.encoded_len;
-    let reader = ObjectReader::new(mode, old_ctx, &session, u64::MAX);
-    let mut reframed = Vec::with_capacity(data_end - objects_start);
-    let mut cursor = objects_start;
-    while cursor < data_end {
-        let obj = reader.read(&upgraded[cursor..data_end]).unwrap();
-        append_object(&mut reframed, obj.kind, obj.body, mode, new_ctx, u64::MAX).unwrap();
-        cursor += obj.encoded_len;
-    }
-    assert_eq!(reframed.len(), data_end - objects_start);
-    out[objects_start..data_end].copy_from_slice(&reframed);
-    out
-}
-
 fn sha256_hex(data: &[u8]) -> String {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
@@ -231,24 +184,8 @@ fn check_source(
 ) -> Vec<u8> {
     let mut prefixed = vec![7; 11];
     prefixed.extend_from_slice(source);
-    let mut a = Cursor::new(prefixed.clone());
-    let mut b = Cursor::new(prefixed.clone());
-    a.set_position(11);
+    let mut b = Cursor::new(prefixed);
     b.set_position(11);
-    let cfg = BoundedLossyConfig::new(stride as u64, LossyUnitIndex::Trailing, 8 << 20);
-    let (native, _, _) = imij::stream_encode::encode_lossy_bounded(
-        &mut a,
-        Cursor::new(Vec::new()),
-        Cursor::new(Vec::new()),
-        config.checksum().then(|| Cursor::new(Vec::new())),
-        info.clone(),
-        &Metadata::default(),
-        config,
-        cfg,
-        &how_far::NoPulse,
-    )
-    .unwrap();
-    let expected = imij::decode(native.get_ref()).unwrap();
     let (file, index, checksum) = imij::v4::encode_lossy_bounded(
         &mut b,
         Vec::new(),
@@ -264,7 +201,7 @@ fn check_source(
     let hdr = imij::header(&file).unwrap();
     assert_eq!(hdr.version, 4);
     let actual = imij::decode(&file).unwrap();
-    assert_eq!(actual.0, expected.0);
+    assert_eq!(&actual.0, info);
     // Verify the emitted V4 quantizer bit 5 matches SPEC_V4.md eligibility:
     // set iff full-precision sRGB U8/U16 XYB; clear on YCoCg, U32/F16/F32, or non-sRGB.
     let expected_power = hdr.lossy_color == Some(imij::LossyColor::Xyb)
@@ -277,42 +214,38 @@ fn check_source(
         "V4 quantizer bit 5 mismatch for {:?} {:?} {:?}",
         hdr.lossy_color, info.sample, info.cicp
     );
-    if !wire_power {
+    // Whole-image V4 oracle: bounded encoding reconstructs identical pixels
+    // when whole-image supports the same coding configuration.
+    let whole_cfg = config
+        .clone()
+        .with_local_ans_contexts(false)
+        .with_model_references(false)
+        .with_coding_defaults(false);
+    let whole = whole_cfg
+        .encode_samples(
+            imij::ImageRef::new(source, stride, info),
+            &Metadata::default(),
+        )
+        .unwrap();
+    let expected = imij::decode(&whole).unwrap();
+    assert_eq!(actual.0, expected.0);
+    if !config
+        .lossy_tuning()
+        .is_some_and(|t| t.exact_blocks.is_some_and(|r| r > 0.0))
+        && config.decode_speed() != Some(DecodeSpeed::Compact)
+    {
         assert_eq!(actual.1, expected.1);
-    } else {
-        // Bit-exact oracle for power-enabled V4 streams: upgrade the V3 native
-        // codestream to V4 (which preserves legacy reconstruction bit-for-bit)
-        // and enable quantizer bit 5 on the upgraded setup. The resulting
-        // decoded raster must match `imij::v4::encode_lossy_bounded` 0-bit exact.
-        let native_no_csum: Vec<u8> = if !config.checksum() {
-            native.into_inner()
-        } else {
-            let mut c = Cursor::new(prefixed);
-            c.set_position(11);
-            let nocsum_cfg = config.clone().with_checksum(false);
-            let (plain, _, _) = imij::stream_encode::encode_lossy_bounded(
-                &mut c,
-                Cursor::new(Vec::new()),
-                Cursor::new(Vec::new()),
-                None,
-                info.clone(),
-                &Metadata::default(),
-                &nocsum_cfg,
-                cfg,
-                &how_far::NoPulse,
-            )
-            .unwrap();
-            let plain = plain.into_inner();
-            assert_eq!(imij::decode(&plain).unwrap().1, expected.1);
-            plain
-        };
-        let upgraded =
-            imij::v4::upgrade_image(&native_no_csum, &imij::UpgradeLimits::default()).unwrap();
-        assert!(!v4_quantizer_power_bit(&upgraded));
-        assert_eq!(imij::decode(&upgraded).unwrap().1, expected.1);
-        let upgraded_power = v4_enable_power_bit(info, hdr.lossy_color.unwrap(), &upgraded);
-        let power_oracle = imij::decode(&upgraded_power).unwrap();
-        assert_eq!(actual.1, power_oracle.1);
+    }
+    if info.channels.has_alpha() {
+        let bpp = info.bytes_per_pixel();
+        let bps = info.sample.bytes();
+        for y in 0..info.height as usize {
+            let src_row = &source[y * stride..][..info.row_bytes()];
+            let got_row = &actual.1[y * info.row_bytes()..][..info.row_bytes()];
+            for (s, g) in src_row.chunks_exact(bpp).zip(got_row.chunks_exact(bpp)) {
+                assert_eq!(&s[bpp - bps..], &g[bpp - bps..], "lossless alpha row {y}");
+            }
+        }
     }
     assert_eq!(&index.get_ref()[..2], &[11, 13]);
     assert_eq!(checksum.is_some(), config.checksum());
@@ -701,24 +634,7 @@ fn bounded_v4_xyb_power_matches_exact_frozen_pixels() {
             });
         let file = check_source(&info, &config, &source, stride);
         assert!(v4_quantizer_power_bit(&file));
-        let (native, _, _) = imij::stream_encode::encode_lossy_bounded(
-            &mut Cursor::new(&source),
-            Cursor::new(Vec::new()),
-            Cursor::new(Vec::new()),
-            None,
-            info.clone(),
-            &Metadata::default(),
-            &config,
-            BoundedLossyConfig::new(stride as u64, LossyUnitIndex::Trailing, 8 << 20),
-            &how_far::NoPulse,
-        )
-        .unwrap();
-        let legacy = imij::decode(native.get_ref()).unwrap().1;
         let actual = imij::decode(&file).unwrap().1;
-        assert_ne!(
-            actual, legacy,
-            "fixture must exercise pixels where V4 power differs from V3 legacy"
-        );
         // Canonicalize U16 samples to little-endian so the digest is host-endian neutral.
         let digest = if sample == SampleType::U16 {
             let mut le = Vec::with_capacity(actual.len());

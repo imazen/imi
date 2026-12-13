@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::feature::{EXACT_BLOCKS as EXACT, SEED_BANK_IDS as SEEDS, SUPERBLOCKS};
+use common::feature::{EXACT_BLOCKS as EXACT, SEED_BANK_1 as SEEDS, SUPERBLOCKS};
 use common::{SIGNATURE, feature_mask as features, with_feature_mask};
 use imij::decode_resources::{DecodePolicy, DecodeSession};
 use imij::{
@@ -53,16 +53,11 @@ fn noise(w: usize, h: usize, ch: Channels) -> Vec<u8> {
 }
 
 fn enc(px: &[u8], info: &ImageInfo, cfg: &ImiEncoderConfig) -> Vec<u8> {
-    // These tests inspect/mutate V3 record bytes. Keep that wire oracle and
-    // independently require its positive files to retain V4 pixel parity.
-    let file = cfg
-        .encode_legacy_samples(
-            imij::ImageRef::new(px, info.row_bytes(), info),
-            &Metadata::default(),
-        )
-        .unwrap();
-    common::assert_current_migration_pixels(&file);
-    file
+    cfg.encode_samples(
+        imij::ImageRef::new(px, info.row_bytes(), info),
+        &Metadata::default(),
+    )
+    .unwrap()
 }
 
 fn off(cfg: &ImiEncoderConfig) -> ImiEncoderConfig {
@@ -396,13 +391,13 @@ fn exact_files_declare_exact_blocks() {
             0,
             "{fp:#x} {pp:#x}"
         );
+        #[cfg(feature = "lab")]
         for (f, mask) in [(&file, fp), (&plain, pp)] {
-            let merged = common::superblock_units(f, &info) > 0;
+            let stats = imij::lab::lossy_superblock_stats(f).unwrap();
+            let merged = stats[1] + stats[2] + stats[3] > 0;
             assert_eq!(mask & SUPERBLOCKS != 0, merged, "{w}x{h} q{q}: {mask:#x}");
         }
-        // Without the mask the headers agree: the mask is the only header
-        // cost, its field and one byte. (The DATA locator, record 4,
-        // differs with the payload's head length.)
+        // Without the mask the headers agree: the mask is the only header cost.
         let bare = |f: &[u8]| common::header_without(&with_feature_mask(f, None), &[4]);
         assert_eq!(bare(&file), bare(&plain));
         seen.push(fp);
@@ -526,7 +521,7 @@ type Case = (
 
 #[test]
 fn exact_files_without_the_feature_are_corrupt() {
-    let want = imij::Error::Corrupt("exact blocks without the feature exact_blocks");
+    let want = imij::Error::Corrupt("V4 exact blocks need declared RGB(A)8");
     // (size, channels, column groups, tier, exact ratio, quality): Compact
     // seeded and unseeded, alpha, column groups, a non-Compact tier opted in.
     let cases: &[Case] = &[
@@ -649,7 +644,7 @@ fn all_frames(file: &[u8], info: &ImageInfo, threads: usize) -> Result<Vec<Vec<u
 #[test]
 fn frames_and_pages_with_exact_blocks_declare_the_feature() {
     use imij::{FrameConfig, FrameDuration, FrameEncoder};
-    let want = imij::Error::Corrupt("exact blocks without the feature exact_blocks");
+    let want = imij::Error::Corrupt("V4 exact blocks need declared RGB(A)8");
     let (w, h) = (96usize, 64usize);
     let info = ImageInfo::new(w as u32, h as u32, Channels::Rgb, SampleType::U8);
     let mut cfg = imij::ImiEncoderConfig::lossy(80.0).with_decode_speed(DecodeSpeed::Compact);
@@ -670,10 +665,7 @@ fn frames_and_pages_with_exact_blocks_declare_the_feature() {
     let mut pages = FrameEncoder::pages(info.clone(), Metadata::default(), FrameConfig::new(cfg));
     pages.push_page(&a, w * 3, &info).unwrap();
     pages.push_page(&b, w * 3, &info).unwrap();
-    for file in [
-        anim.finish_legacy().unwrap(),
-        pages.finish_legacy().unwrap(),
-    ] {
+    for file in [anim.finish().unwrap(), pages.finish().unwrap()] {
         let good = all_frames(&file, &info, 1).unwrap();
         assert_eq!(good.len(), 2);
         assert_eq!(all_frames(&file, &info, 4).unwrap(), good);
@@ -701,19 +693,15 @@ fn frames_and_pages_with_exact_blocks_declare_the_feature() {
                 Some(&want)
             );
         }
-        // Only the outer header unlisted: single-image decoders reject the
-        // first frame's payload, and a frame decoder rejects the document
-        // when it opens it, since the later frame needs a feature the outer
-        // feature set lacks (SPEC 0.1).
+        // Only the outer header unlisted: V4 validates frame feature
+        // declarations during both `decode` and `FrameDecoder::new`.
         let mut first = file.clone();
         assert_eq!(unlist_exact(&mut first, 0, 1), 1);
-        assert_eq!(decode(&first).err().as_ref(), Some(&want));
-        assert_eq!(
-            all_frames(&first, &info, 2).err(),
-            Some(imij::Error::Corrupt(
-                "frame needs a feature the file does not declare"
-            ))
-        );
+        let undeclared = Some(imij::Error::Corrupt(
+            "frame needs a feature the file does not declare",
+        ));
+        assert_eq!(decode(&first).err(), undeclared);
+        assert_eq!(all_frames(&first, &info, 2).err(), undeclared);
     }
 }
 
@@ -787,22 +775,18 @@ fn plane_tiles_with_exact_blocks_declare_the_feature() {
 
 #[test]
 fn seed_and_exact_feature_rules_are_checked_alike() {
-    // A file with seed tables and exact blocks: without `seed_bank_ids` the
-    // seed rule fails first (the envelope precedes the nested images), at
-    // the same entry points as the exact-block rule.
+    // A file with seed tables and exact blocks: setup checks `exact_blocks`
+    // before model objects check `seed_bank_1`.
     let (w, h) = (64usize, 48usize);
     let info = ImageInfo::new(w as u32, h as u32, Channels::Rgb, SampleType::U8);
     let cfg = imij::ImiEncoderConfig::lossy(80.0).with_decode_speed(DecodeSpeed::Compact);
     let file = enc(&page(w, h, Channels::Rgb), &info, &cfg);
     assert_eq!(features(&file), SEEDS | EXACT);
-    let seeds = imij::Error::Corrupt("seed bank id without its feature");
+    let seeds = imij::Error::Corrupt("V4 bank 1 without its capability");
+    let exact = imij::Error::Corrupt("V4 exact blocks need declared RGB(A)8");
     rejected_everywhere(&with_features(&file, EXACT), &info, &seeds);
-    rejected_everywhere(&with_features(&file, 0), &info, &seeds);
-    rejected_everywhere(
-        &with_features(&file, SEEDS),
-        &info,
-        &imij::Error::Corrupt("exact blocks without the feature exact_blocks"),
-    );
+    rejected_everywhere(&with_features(&file, 0), &info, &exact);
+    rejected_everywhere(&with_features(&file, SEEDS), &info, &exact);
     assert_eq!(
         decode_all(&with_features(&file, SEEDS | EXACT), &info),
         decode(&file).unwrap().1

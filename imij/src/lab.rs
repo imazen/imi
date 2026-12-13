@@ -1092,32 +1092,6 @@ pub fn lossy_dc_image(data: &[u8]) -> Result<(crate::ImageInfo, Vec<u8>, u32), c
     crate::lossy::dc_image_lab(data)
 }
 
-/// LAB: on this thread, write multi-unit payloads without the unit table
-/// hint (SPEC 2.7: readers then find records by their own lengths), as a
-/// streaming writer that cannot buffer its records must. Tests and
-/// benchmarks compare the two layouts with it.
-#[cfg(all(feature = "v3", feature = "std"))]
-pub fn set_length_prefixed_layout(on: bool) {
-    set_unit_table_form(if on {
-        UnitTableForm::None
-    } else {
-        UnitTableForm::Hint
-    });
-}
-
-#[cfg(feature = "v3")]
-pub use crate::v1::UnitTableForm;
-
-/// LAB: on this thread, store each payload's unit table as `form` (SPEC
-/// 2.7): the hint (the default), none, check tail with a trailing `uIDX`
-/// chunk, or a head reservation filled, left empty or marked check tail.
-/// The writer paths of streaming and seekable encoders, for tests and
-/// region-read measurements.
-#[cfg(all(feature = "v3", feature = "std"))]
-pub fn set_unit_table_form(form: UnitTableForm) {
-    crate::v1::UNIT_TABLE.with(|c| c.set(form));
-}
-
 /// LAB: `IMIJ_CSUM_PIECE_LOG2` (10..=40) overrides the file checksum piece
 /// size encoders choose by file size.
 #[cfg(feature = "std")]
@@ -1167,13 +1141,6 @@ pub fn small_kernel_bench(
 /// 4x4 planes of plane 0, 1, 2, settings bytes, AC record bytes].
 pub fn lossy_small_stats(data: &[u8]) -> Result<[u64; 7], crate::Error> {
     crate::lossy::small_stats_lab(data)
-}
-
-/// Per lossy unit (record order), per parent, the planes with AC (bit c):
-/// those that carry split flags in a joint partition map (SPEC 2.11.1).
-#[cfg(feature = "v3")]
-pub fn lossy_unit_ac_bits(data: &[u8]) -> Result<Vec<Vec<u8>>, crate::Error> {
-    crate::lossy::unit_ac_bits_lab(data)
 }
 
 /// The lossy coder's settings of a public configuration; a lossless coder is

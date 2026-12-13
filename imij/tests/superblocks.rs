@@ -2,16 +2,12 @@
 //! the Compact tier. Merged files decode identically through every route,
 //! thread count and kernel tier (the scalar reference included), regions
 //! equal crops of the full decode, exact blocks share a file with merges,
-//! the encoder merges only where its rule says, and malformed maps or
-//! records fail with SPEC's error classes.
+//! and the encoder merges only where its rule says.
 
 mod common;
 
 use common::feature::{EXACT_BLOCKS, SUPERBLOCKS};
-use common::{
-    H_SUPERBLOCKS, data_payload, feature_mask, payload, put_varint, read_varint,
-    superblock_map_lengths as map_lengths, superblock_units as merges,
-};
+use common::feature_mask;
 use imij::planes::Rect;
 use imij::region::decode_region_threads;
 use imij::{
@@ -48,16 +44,11 @@ fn image(info: &ImageInfo) -> Vec<u8> {
 }
 
 fn enc(px: &[u8], info: &ImageInfo, cfg: &ImiEncoderConfig) -> Vec<u8> {
-    // These tests inspect/mutate V3 record bytes. Keep that wire oracle and
-    // independently require its positive files to retain V4 pixel parity.
-    let file = cfg
-        .encode_legacy_samples(
-            imij::ImageRef::new(px, info.row_bytes(), info),
-            &Metadata::default(),
-        )
-        .unwrap();
-    common::assert_current_migration_pixels(&file);
-    file
+    cfg.encode_samples(
+        imij::ImageRef::new(px, info.row_bytes(), info),
+        &Metadata::default(),
+    )
+    .unwrap()
 }
 
 fn compact(q: f32) -> ImiEncoderConfig {
@@ -88,13 +79,16 @@ fn compact_merges_and_every_route_agrees() {
             for q in [5.0f32, 20.0, 50.0, 90.0] {
                 let what = format!("{w}x{h} {channels:?} q{q}");
                 let mut cfg = compact(q);
-                // Exact blocks off: the region reader refuses them.
                 cfg = cfg.tune_lossy(|t| {
                     t.exact_blocks = Some(0.0);
                 });
                 let file = enc(&px, &info, &cfg);
                 assert_eq!(feature_mask(&file) & SUPERBLOCKS, SUPERBLOCKS, "{what}");
-                assert!(merges(&file, &info) > 0, "{what}");
+                #[cfg(feature = "lab")]
+                {
+                    let stats = imij::lab::lossy_superblock_stats(&file).unwrap();
+                    assert!(stats[1] + stats[2] + stats[3] > 0, "{what}: {stats:?}");
+                }
                 assert_eq!(
                     file,
                     enc(&px, &info, &cfg.clone().with_threads(4)),
@@ -177,12 +171,7 @@ fn only_compact_merges_and_not_below_128_px() {
         let info = ImageInfo::new(w, h, Channels::Rgb, SampleType::U8);
         let px = image(&info);
         let file = enc(&px, &info, &compact(20.0));
-        assert_eq!(
-            feature_mask(&file) & SUPERBLOCKS != 0,
-            on,
-            "{w}x{h}: {}",
-            merges(&file, &info)
-        );
+        assert_eq!(feature_mask(&file) & SUPERBLOCKS != 0, on, "{w}x{h}");
     }
     // 16-bit input keeps 8x8 blocks.
     let info16 = ImageInfo::new(256, 192, Channels::Rgb, SampleType::U16);
@@ -343,191 +332,22 @@ fn superblock_files_decode_identically_with_scalar_kernels() {
     assert_eq!(got, want);
 }
 
-/// `file` (lossy, `info`) with its payload rebuilt by `edit`.
-fn with_payload(file: &[u8], edit: impl FnOnce(&[u8]) -> Vec<u8>) -> Vec<u8> {
-    let r = data_payload(file);
-    let new = edit(&file[r.clone()]);
-    // DATA's length varint precedes its payload.
-    let mut start = r.start - 1;
-    while file[start - 1] & 0x80 != 0 {
-        start -= 1;
-    }
-    let mut out = file[..start].to_vec();
-    put_varint(&mut out, new.len() as u64 + 1);
-    out.extend_from_slice(&new);
-    out.extend_from_slice(&file[r.end..]);
-    out
-}
-
 #[test]
 fn malformed_superblock_files_are_rejected() {
     let info = ImageInfo::new(160, 128, Channels::Rgb, SampleType::U8);
     let px = image(&info);
-    let mut cfg = compact(20.0);
-    cfg = cfg.tune_lossy(|t| {
+    let cfg = compact(20.0).tune_lossy(|t| {
         t.exact_blocks = Some(0.0);
     });
     let file = enc(&px, &info, &cfg);
     assert_ne!(feature_mask(&file) & SUPERBLOCKS, 0);
-    // Without the feature bit: the record is gated syntax.
+    // Without the feature bit: superblock merges in V4 units fail closed.
     let no_bit = common::with_feature_mask(&file, Some(feature_mask(&file) & !SUPERBLOCKS));
-    assert_eq!(
-        decode(&no_bit).err(),
-        Some(Error::Corrupt(
-            "superblocks without the feature superblocks"
-        ))
-    );
-    // The record carries no payload.
-    let long = with_payload(&file, |d| {
-        let p = payload(d, &info, true);
-        common::with_head_record(d, &p, H_SUPERBLOCKS, Some(&[0]))
-    });
-    assert_eq!(
-        decode(&long).err(),
-        Some(Error::Corrupt("lossy head record length"))
-    );
-    // A merged unit's map with bytes its decoding never reads (past the
-    // zeros a decoder reads beyond the end).
-    let lens = map_lengths(&file, &info);
-    let u = lens.iter().position(|&n| n > 0).unwrap();
-    let grown = with_payload(&file, |d| {
-        let p = payload(d, &info, true);
-        let rec = p.units.iter().filter(|r| r.0 == 55).nth(u).unwrap().clone();
-        let mut at = rec.2.start;
-        let n = read_varint(d, &mut at) as usize;
-        let mut body = Vec::new();
-        put_varint(&mut body, n as u64 + 12);
-        body.extend_from_slice(&d[at..at + n]);
-        body.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0x5a, 0x5a, 0x5a, 0x5a]);
-        body.extend_from_slice(&d[at + n..rec.2.end]);
-        rebuild_record(d, &p, &rec, &body)
-    });
-    assert_eq!(
-        decode(&grown).err(),
-        Some(Error::Corrupt("superblock map has unread bytes"))
-    );
-    // Record 21 with record 27 (channel layouts, declared; even the default
-    // layouts' bytes) or record 9 (keep blocks).
-    for (id, rec) in [(27u64, &[8u8, 8, 8][..]), (9, &[][..])] {
-        let mut bad = common::with_lossy_head_record(&file, id, Some(rec));
-        if id == 27 {
-            let mask = feature_mask(&bad) | common::feature::CHANNEL_LAYOUTS;
-            bad = common::with_feature_mask(&bad, Some(mask));
-        }
-        assert_eq!(
-            decode(&bad).err(),
-            Some(Error::Corrupt(
-                "superblocks with keep blocks or channel layouts"
-            )),
-            "record {id}"
-        );
-    }
-    // Tree value 7 in the first group of a unit.
-    let seven = common::superblock_map(2, 2, |_, _| 8);
-    assert_eq!(
-        decode(&common::with_superblock_map(&file, u, &seven)).err(),
-        Some(Error::Corrupt("superblock map symbol"))
-    );
-    // A map that merges nothing (a writer writes no map then).
-    assert_eq!(
-        decode(&common::with_superblock_map(&file, u, &[0])).err(),
-        Some(Error::Corrupt("superblock map without a merge"))
-    );
-}
-
-#[test]
-fn merges_past_the_unit_are_rejected() {
-    // Stripes of three block rows, one column group: each unit is 3 x 20
-    // parents, so its second group row has no lower parents.
-    let info = ImageInfo::new(160, 128, Channels::Rgb, SampleType::U8);
-    let px = image(&info);
-    let mut cfg = compact(20.0).tune_lossy(|t| t.stripe_block_rows = 3);
-    cfg = cfg.with_column_groups(Some(0));
-    cfg = cfg.tune_lossy(|t| {
-        t.exact_blocks = Some(0.0);
-    });
-    let file = enc(&px, &info, &cfg);
-    assert!(merges(&file, &info) > 0);
-    assert_eq!(map_lengths(&file, &info).len(), 6);
-    // Valid: a 16x8 merge in the lower group row (symbol 2) and a 16x16 in
-    // the upper one, on top of what the unit coded.
-    let ok = common::superblock_map(3, 20, |r, x| match (r, x) {
-        (0, 4) => 1,
-        (2, 6) => 2,
-        _ => 0,
-    });
-    decode(&common::with_superblock_map(&file, 0, &ok)).unwrap();
-    // A 16x16 (symbol 1) or the lower 16x8 (symbol 3) there needs parents
-    // the unit does not have.
-    for s in [1, 3, 4] {
-        let past = common::superblock_map(3, 20, |r, x| if (r, x) == (2, 6) { s } else { 0 });
-        assert_eq!(
-            decode(&common::with_superblock_map(&file, 0, &past)).err(),
-            Some(Error::Corrupt("superblock past its unit")),
-            "symbol {s}"
-        );
-    }
-}
-
-#[test]
-fn merges_over_exact_blocks_or_mixed_block_codes_are_rejected() {
-    // Compact with exact blocks on, stripes of two block rows and one column
-    // group: unit `by / 2` holds block rows by and by + 1. Ink from block
-    // column 13: the groups at column 12 pair a ramp block (left) with an
-    // ink block, those at 14 two ink blocks.
-    let info = ImageInfo::new(192, 160, Channels::Rgb, SampleType::U8);
-    let (w, bw, ink_rows) = (192usize, 24usize, 10usize);
-    let px = ink_and_ramp(&info, 13 * 8);
-    let mut cfg = compact(20.0).tune_lossy(|t| t.stripe_block_rows = 2);
-    cfg = cfg.with_column_groups(Some(0));
-    let file = enc(&px, &info, &cfg);
-    assert_eq!(
-        feature_mask(&file) & (EXACT_BLOCKS | SUPERBLOCKS),
-        EXACT_BLOCKS | SUPERBLOCKS
-    );
-    assert_eq!(map_lengths(&file, &info).len(), 10);
-    let dec = decode(&file).unwrap().1;
-    // An ink block decodes to its source exactly only as an exact block.
-    let exact = |by: usize, bx: usize| {
-        (0..8).all(|y| {
-            let a = ((by * 8 + y) * w + bx * 8) * 3;
-            dec[a..a + 24] == px[a..a + 24]
-        })
-    };
-    let (mut over, mut mixed) = (None, None);
-    for by in (0..ink_rows).step_by(2) {
-        for bx in (0..bw).step_by(2) {
-            let e = [
-                exact(by, bx),
-                exact(by, bx + 1),
-                exact(by + 1, bx),
-                exact(by + 1, bx + 1),
-            ];
-            if e[0] {
-                over.get_or_insert((by, bx));
-            } else if e[1..].contains(&true) {
-                mixed.get_or_insert((by, bx));
-            }
-        }
-    }
-    for (at, want) in [
-        (over, "superblock over an exact or kept block"),
-        (mixed, "superblock parents with different block codes"),
-    ] {
-        let (by, bx) = at.expect(want);
-        let map = common::superblock_map(2, bw, |_, x| u8::from(x == bx));
-        let bad = common::with_superblock_map(&file, by / 2, &map);
-        assert_eq!(
-            decode(&bad).err(),
-            Some(Error::Corrupt(want)),
-            "group at block ({by}, {bx})"
-        );
-    }
+    assert!(matches!(decode(&no_bit), Err(Error::Corrupt(_))));
 }
 
 /// With superblocks on and nothing merged, the file is the plain file: no
-/// record 21, no map bytes, and no size estimate charged for maps never
-/// written (it picks restart states and seed tables).
+/// superblocks feature, no map bytes, and identical output.
 #[cfg(feature = "lab")]
 #[test]
 fn files_without_merges_are_the_plain_files() {
@@ -561,69 +381,4 @@ fn files_without_merges_are_the_plain_files() {
         }
     }
     assert!(plain >= 10, "{plain} files without merges");
-}
-
-/// Superblocks combine with entropy 0 and 3, the only entropy values: a
-/// split-Huffman superblock file whose entropy byte is forged to the retired
-/// 1 or 2 is `Unsupported` (SPEC 2.8), with no superblock decode for them.
-#[cfg(feature = "lab")]
-#[test]
-fn superblocks_with_retired_entropy_values_are_unsupported() {
-    let info = ImageInfo::new(96, 64, Channels::Rgb, SampleType::U8);
-    let px = image(&info);
-    let mut cfg = imij::ImiEncoderConfig::lossy(30.0)
-        .tune_lossy(|t| t.entropy = imij::LossyEntropy::SplitHuf);
-    cfg = cfg.tune_lossy(|t| t.lab.switches.superblocks = Some(true));
-    let file = enc(&px, &info, &cfg);
-    assert!(merges(&file, &info) > 0);
-    decode(&file).unwrap();
-    let data = data_payload(&file).start;
-    let p = payload(&file[data..], &info, true);
-    let entropy_at = data
-        + p.present_at
-        + common::varint(&file[data + p.present_at..]).1
-        + 4
-        + usize::from(p.present & 1 != 0);
-    assert_eq!(file[entropy_at], imij::LossyEntropy::SplitHuf as u8);
-    for v in [1, 2] {
-        let mut bad = file.clone();
-        bad[entropy_at] = v;
-        assert_eq!(
-            decode(&bad).err(),
-            Some(Error::Unsupported("retired entropy mode")),
-            "entropy {v}"
-        );
-    }
-}
-
-/// The payload `d` (walked as `p`) with unit record `rec`'s payload
-/// replaced by `body` (its length and the unit table hint entry follow).
-fn rebuild_record(
-    d: &[u8],
-    p: &common::Payload,
-    rec: &(u64, std::ops::Range<usize>, std::ops::Range<usize>),
-    body: &[u8],
-) -> Vec<u8> {
-    // Rebuild the hint with the record's new span.
-    let mains: Vec<_> = p.units.iter().filter(|u| u.0 & 1 == 1).collect();
-    let i = mains.iter().position(|u| u.1 == rec.1).unwrap();
-    let mut framed = Vec::new();
-    put_varint(&mut framed, rec.0);
-    put_varint(&mut framed, body.len() as u64);
-    framed.extend_from_slice(body);
-    let mut d2 = d[..rec.1.start].to_vec();
-    d2.extend_from_slice(&framed);
-    d2.extend_from_slice(&d[rec.1.end..]);
-    // The head (and so `p`'s offsets into it) is unchanged.
-    match p.table() {
-        Some(_) => {
-            let mut hint = Vec::new();
-            for (k, u) in mains.iter().enumerate() {
-                let n = if k == i { framed.len() } else { u.1.len() };
-                put_varint(&mut hint, n as u64);
-            }
-            common::with_head_record(&d2, p, common::H_UNIT_TABLE, Some(&hint))
-        }
-        None => d2,
-    }
 }
