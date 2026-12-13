@@ -534,9 +534,14 @@ fn files_declare_their_feature() {
         );
         assert!(matches!(decode(&other), Err(Error::Corrupt(_))), "{st:?}");
     }
-    // Existing sample types declare nothing.
+    // Existing sample types declare nothing. Pin the baseline coder: a group
+    // coder such as Zstd may win on this tiny image and declare its own feature.
     let info = ImageInfo::new(9, 5, Channels::Gray, SampleType::U16);
-    let file = enc(&info, &[7; 90], &imij::ImiEncoderConfig::default());
+    let baseline = imij::ImiEncoderConfig::default().tune_lossless(|t| {
+        t.allow_rans_v2 = false;
+        t.allow_zstd_groups = false;
+    });
+    let file = enc(&info, &[7; 90], &baseline);
     assert_eq!(header_record(&file), &[4, 10, 1, 1, 9, 5]);
     // A sample type this decoder does not know is unsupported.
     let mut future = file.clone();
