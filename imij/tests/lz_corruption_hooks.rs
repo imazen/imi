@@ -180,12 +180,20 @@ fn fast_lz_roundtrip_every_format_preset_and_variant() {
     // 3-row stripes and automatic column groups; column groups of 5.
     for (w, h, stripe, cols) in [(1u16, 1u8, 0u8, 1u8), (37, 11, 3, 0), (70, 9, 0, 5)] {
         for fmt in 0..rt::FORMATS.len() as u8 {
-            let f16 = rt::FORMATS[fmt as usize].1 == SampleType::F16;
+            let (ch, st) = rt::FORMATS[fmt as usize];
+            let f16 = st == SampleType::F16;
+            let legacy = matches!(ch, Channels::Gray | Channels::Rgb | Channels::Rgba)
+                && !matches!(st, SampleType::I8 | SampleType::I16);
             for preset in 0..8u8 {
+                if !legacy && w != 37 && !matches!(preset, 0 | 4 | 7) {
+                    continue;
+                }
                 for (coder, variant) in (0..4u8)
                     .flat_map(|c| (0..4u8).map(move |v| (c, v)))
                     // Group surgery variants (1, 2) apply to fast-LZ only.
-                    .filter(|&(c, v)| c == 0 || v == 0 || v == 3)
+                    .filter(|&(c, v)| {
+                        (c == 0 || v == 0 || v == 3) && (legacy || c == 0 || (c == 2 && v == 0))
+                    })
                 {
                     for pattern in 0..3u8 {
                         if pattern == 2 && !f16 {
@@ -705,7 +713,7 @@ fn fast_lz_groups_every_format_filter_and_mode() {
     let geoms = [(1usize, 1usize), (2, 3), (9, 9), (67, 5), (33, 1), (1, 9)];
     let mut n = 0;
     for &(ch, st) in &group::FORMATS {
-        for filter in 0..=20u8 {
+        for filter in 0..=21u8 {
             for codec in [0u8, 1, 2, 0x80] {
                 for (k, &(w, rows)) in geoms.iter().enumerate() {
                     let g = group::Geom {
@@ -777,7 +785,10 @@ fn fast_lz_groups_every_format_filter_and_mode() {
                         // 8/16-bit formats. Wide groups are much larger; cover
                         // their exactness at evenly spaced cuts plus the final
                         // byte, while the fuzz target mutates arbitrary cuts.
-                        let wide = st.bytes() >= 4 || filter >= 15;
+                        let wide = st.bytes() >= 4
+                            || filter >= 15
+                            || !matches!(ch, Channels::Gray | Channels::Rgb | Channels::Rgba)
+                            || matches!(st, SampleType::I8 | SampleType::I16);
                         let step = (bytes.len() / 8).max(1);
                         let mut wide_cuts: Vec<usize> = (0..bytes.len()).step_by(step).collect();
                         wide_cuts.push(bytes.len() - 1);
@@ -1039,11 +1050,37 @@ fn fast_lz_zstd_candidate_validation_is_strict() {
         "COPY2D wrote before validation"
     );
 
+    // Per-plane planar predictor (id 19): strict predictor validation and
+    // signed I8/I16 sign-flip roundtrip across non-RGB layouts.
+    for (ch, st) in [
+        (Channels::GrayAlpha, SampleType::U8),
+        (Channels::Cmyk, SampleType::I8),
+        (Channels::Oklab, SampleType::U16),
+        (Channels::OklabAlpha, SampleType::I16),
+        (Channels::Scalar, SampleType::F16),
+    ] {
+        let gp = group::Geom {
+            width,
+            rows,
+            ch,
+            st,
+            pad: 3,
+        };
+        let rb = gp.row_bytes();
+        let px: Vec<u8> = (0..rb * rows).map(|i| (i * 29 + 7) as u8).collect();
+        let mut body = FastLzGroup::forward_filter(19, width, rows, ch, st, &px, rb).unwrap();
+        let got = group::decode_all(gp, &literal_group(19, &body)).unwrap();
+        assert_eq!(got, px, "filter 19 roundtrip {ch:?}/{st:?}");
+        // Plane 0 row 0 = N (2) must be rejected.
+        body[0] = (body[0] & !3) | 2;
+        assert!(group::decode_all(gp, &literal_group(19, &body)).is_err());
+    }
+
     // Reserved codec bit 7 (0x80) and unassigned filter ids are always refused.
     for codec in [0x80u8, 0x81, 0xff] {
         assert!(group::decode_all(g, &[15, codec, 0, 0]).is_err());
     }
-    for bad_filter in [19u8, 30, 255] {
+    for bad_filter in [20u8, 30, 255] {
         assert!(group::decode_all(g, &[bad_filter, 1, 0, 0]).is_err());
     }
 }
@@ -1067,6 +1104,12 @@ fn fast_lz_group_allocations_stay_within_admission() {
         // scratch charged by `execution_cost`.
         (Channels::Rgb, SampleType::F32, 512, 340),
         (Channels::Rgba, SampleType::F64, 256, 255),
+        // Newly admitted channel layouts and signed narrow types.
+        (Channels::GrayAlpha, SampleType::U8, 1024, 256),
+        (Channels::Cmyk, SampleType::I8, 512, 256),
+        (Channels::Oklab, SampleType::F32, 512, 340),
+        (Channels::OklabAlpha, SampleType::I16, 512, 255),
+        (Channels::Scalar, SampleType::F64, 512, 510),
     ];
     for (ch, st, w, rows) in cases {
         let g = group::Geom {
@@ -1076,20 +1119,22 @@ fn fast_lz_group_allocations_stay_within_admission() {
             st,
             pad: 0,
         };
-        let raw_len = g.row_bytes() * rows;
-        assert!(raw_len <= FastLzGroup::MAX_RAW_BYTES, "{raw_len}");
+        let filter = group::natural_filter(ch, st);
+        let px_len = g.row_bytes() * rows;
+        let pixels: Vec<u8> = (0..px_len).map(|i| ((i * 7) ^ (i >> 9)) as u8).collect();
+        let raw =
+            FastLzGroup::forward_filter(filter, w, rows, ch, st, &pixels, g.row_bytes()).unwrap();
+        assert!(raw.len() <= FastLzGroup::MAX_RAW_BYTES, "{}", raw.len());
         let bpp = (ch.count() * st.bytes()) as u64;
         let (admitted, _) =
             FastLzGroup::execution_cost(w as u64, rows as u64, bpp).expect("admitted geometry");
-        let raw: Vec<u8> = (0..raw_len).map(|i| ((i * 7) ^ (i >> 9)) as u8).collect();
-        let filter = group::natural_filter(ch, st);
         for (codec, stream) in [
             (0u8, group::compress_misa77(0, 4, &raw).unwrap()),
             (0u8, group::compress_misa77(0, 0, &raw).unwrap()),
             (1u8, [&[0u8, 0][..], &raw].concat()),
         ] {
             let bytes = [&[filter, codec][..], &stream].concat();
-            let mut out = vec![0u8; raw_len];
+            let mut out = vec![0u8; px_len];
             let mut dec = FastLzGroup::new();
             let mut res = None;
             let first = measure(|| {

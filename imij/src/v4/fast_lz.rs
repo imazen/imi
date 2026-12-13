@@ -66,6 +66,10 @@ const FILTER_ZSTD_ROWMIX: u8 = 15;
 const FILTER_ZSTD_ROWMIX_SG: u8 = 16;
 const FILTER_ZSTD_PALETTE: u8 = 17;
 const FILTER_ZSTD_BLOCK2D: u8 = 18;
+// Provisional format-polymorphic per-plane planar predictor for 8/16-bit
+// layouts without green subtraction (GrayAlpha, CMYK, Oklab, OklabAlpha,
+// Scalar, and signed I8/I16 coded as unsigned after sign flip).
+const FILTER_PLANAR_PLAIN: u8 = 19;
 
 pub(crate) mod registry;
 #[cfg(feature = "extended")]
@@ -1663,7 +1667,7 @@ pub(crate) fn encode_direct(
     let info = image.info;
     if !supports_format(info.channels, info.sample) || info.width == 0 || info.height == 0 {
         return Err(Error::InvalidInput(
-            "V4 fast-LZ expects nonempty Gray/RGB/RGBA samples",
+            "V4 fast-LZ expects nonempty supported samples",
         ));
     }
     info.validate_precision()?;
@@ -1909,7 +1913,7 @@ mod tests {
         assert_eq!(&got_info, info);
         assert_eq!(xxh3_128(&px), want, "serial pixel identity");
 
-        for threads in [1usize, 4] {
+        for threads in [1usize, 2, 4, 8] {
             let stride = rb + 7;
             let mut out = vec![0xa5u8; stride * h];
             decode_into_threads(file, &mut out, stride, threads).unwrap();
@@ -2424,7 +2428,7 @@ mod tests {
             bad[1] = codec;
             assert!(decode_raw_group(w, h, Channels::Rgb, SampleType::U8, &bad).is_err());
         }
-        for filter in [19u8, 30, 0x7f, 0xff] {
+        for filter in [20u8, 30, 0x7f, 0xff] {
             let mut bad = group.clone();
             bad[0] = filter;
             assert!(decode_raw_group(w, h, Channels::Rgb, SampleType::U8, &bad).is_err());
@@ -2449,6 +2453,92 @@ mod tests {
         let mut swapped = group.clone();
         swapped[1] = CODEC_MISA77;
         assert!(decode_raw_group(w, h, Channels::Rgb, SampleType::U8, &swapped).is_err());
+    }
+
+    #[test]
+    fn fast_lz_all_channel_layouts_and_signed_samples_roundtrip_1_2_4_8t_xxh3() {
+        use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
+        let layouts = [
+            Channels::Gray,
+            Channels::GrayAlpha,
+            Channels::Rgb,
+            Channels::Rgba,
+            Channels::Cmyk,
+            Channels::Oklab,
+            Channels::OklabAlpha,
+            Channels::Scalar,
+        ];
+        let mut samples = alloc::vec![SampleType::U8, SampleType::U16, SampleType::F16];
+        #[cfg(feature = "extended")]
+        samples.extend_from_slice(&[
+            SampleType::I8,
+            SampleType::I16,
+            SampleType::U32,
+            SampleType::I32,
+            SampleType::F32,
+            SampleType::U64,
+            SampleType::I64,
+            SampleType::F64,
+        ]);
+        let (w, h) = (71usize, 39usize);
+        let presets = [
+            FastLzPreset::UltraFast,
+            FastLzPreset::Compact,
+            FastLzPreset::MinlzAdaptive,
+        ];
+        for &channels in &layouts {
+            for &sample in &samples {
+                assert!(supports_format(channels, sample), "{channels:?}/{sample:?}");
+                let info = ImageInfo::new(w as u32, h as u32, channels, sample);
+                let bpp = info.bytes_per_pixel();
+                let mut px = vec![0u8; w * h * bpp];
+                let mut s =
+                    0x517c_c1b7_2722_0a95u64 ^ ((channels as u64) << 16) ^ ((sample as u64) << 8);
+                for (i, b) in px.iter_mut().enumerate() {
+                    s ^= s >> 12;
+                    s ^= s << 25;
+                    s ^= s >> 27;
+                    let v = s.wrapping_mul(0x2545_f491_4f6c_dd1d);
+                    // Mix smooth gradients with sign-boundary/edge patterns.
+                    *b = if i % 29 == 0 {
+                        [0x00, 0x7f, 0x80, 0xff][(v as usize) & 3]
+                    } else {
+                        ((i / bpp) as u8).wrapping_add((v & 0x1f) as u8)
+                    };
+                }
+                for &preset in &presets {
+                    let file = ImiEncoderConfig::lossless()
+                        .with_threads(2)
+                        .with_column_groups(Some(23))
+                        .tune_lossless(|t| {
+                            t.fast_lz = Some(preset);
+                            t.stripe_rows = Some(8);
+                        })
+                        .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
+                        .unwrap_or_else(|e| {
+                            panic!("encode {channels:?}/{sample:?} {preset:?}: {e:?}")
+                        });
+                    let hdr = header(&file).unwrap();
+                    assert!(
+                        hdr.features.contains(crate::Feature::FastLz),
+                        "{channels:?}/{sample:?} {preset:?} did not emit Feature::FastLz"
+                    );
+                    assert_routes_xxh3(&file, &info, &px);
+                    if preset == FastLzPreset::Compact {
+                        let want = xxh3_128(&px);
+                        let report = for_each_token_permutation(CompileTimePolicy::Warn, |perm| {
+                            let (_, dec) = decode(&file).unwrap();
+                            assert_eq!(
+                                xxh3_128(&dec),
+                                want,
+                                "tier parity {channels:?}/{sample:?} on {perm}"
+                            );
+                        });
+                        assert!(report.permutations_run >= 1);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

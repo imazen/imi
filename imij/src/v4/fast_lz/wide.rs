@@ -457,6 +457,16 @@ fn inverse_wide_ordered<W: WideWord>(
                 sample,
                 y == 0,
             ),
+            2 => W::ordered_row::<2>(
+                raw,
+                row_base,
+                row_words,
+                nwords,
+                &mut col0_prev,
+                out_row,
+                sample,
+                y == 0,
+            ),
             3 => W::ordered_row::<3>(
                 raw,
                 row_base,
@@ -512,6 +522,16 @@ fn inverse_wide_planar<W: WideWord>(
         let mode = pred_at(packed, y);
         match ch {
             1 => W::planar_row::<1>(
+                mode,
+                body,
+                row_base,
+                row_words,
+                nwords,
+                prev_scratch,
+                out_row,
+                sample,
+            ),
+            2 => W::planar_row::<2>(
                 mode,
                 body,
                 row_base,

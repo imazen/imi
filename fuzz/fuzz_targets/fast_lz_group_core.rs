@@ -26,38 +26,99 @@ use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
 use imij::__fuzz::FastLzGroup;
 use imij::{Channels, SampleType};
 
-/// Supported group formats.
-pub const FORMATS: [(Channels, SampleType); 27] = [
+/// Supported group formats: all 8 channel layouts × all 11 sample types.
+pub const FORMATS: [(Channels, SampleType); 88] = [
     (Channels::Gray, SampleType::U8),
+    (Channels::GrayAlpha, SampleType::U8),
     (Channels::Rgb, SampleType::U8),
     (Channels::Rgba, SampleType::U8),
+    (Channels::Cmyk, SampleType::U8),
+    (Channels::Oklab, SampleType::U8),
+    (Channels::OklabAlpha, SampleType::U8),
+    (Channels::Scalar, SampleType::U8),
+    (Channels::Gray, SampleType::I8),
+    (Channels::GrayAlpha, SampleType::I8),
+    (Channels::Rgb, SampleType::I8),
+    (Channels::Rgba, SampleType::I8),
+    (Channels::Cmyk, SampleType::I8),
+    (Channels::Oklab, SampleType::I8),
+    (Channels::OklabAlpha, SampleType::I8),
+    (Channels::Scalar, SampleType::I8),
     (Channels::Gray, SampleType::U16),
+    (Channels::GrayAlpha, SampleType::U16),
     (Channels::Rgb, SampleType::U16),
     (Channels::Rgba, SampleType::U16),
+    (Channels::Cmyk, SampleType::U16),
+    (Channels::Oklab, SampleType::U16),
+    (Channels::OklabAlpha, SampleType::U16),
+    (Channels::Scalar, SampleType::U16),
+    (Channels::Gray, SampleType::I16),
+    (Channels::GrayAlpha, SampleType::I16),
+    (Channels::Rgb, SampleType::I16),
+    (Channels::Rgba, SampleType::I16),
+    (Channels::Cmyk, SampleType::I16),
+    (Channels::Oklab, SampleType::I16),
+    (Channels::OklabAlpha, SampleType::I16),
+    (Channels::Scalar, SampleType::I16),
     (Channels::Gray, SampleType::F16),
+    (Channels::GrayAlpha, SampleType::F16),
     (Channels::Rgb, SampleType::F16),
     (Channels::Rgba, SampleType::F16),
+    (Channels::Cmyk, SampleType::F16),
+    (Channels::Oklab, SampleType::F16),
+    (Channels::OklabAlpha, SampleType::F16),
+    (Channels::Scalar, SampleType::F16),
     (Channels::Gray, SampleType::U32),
+    (Channels::GrayAlpha, SampleType::U32),
     (Channels::Rgb, SampleType::U32),
     (Channels::Rgba, SampleType::U32),
+    (Channels::Cmyk, SampleType::U32),
+    (Channels::Oklab, SampleType::U32),
+    (Channels::OklabAlpha, SampleType::U32),
+    (Channels::Scalar, SampleType::U32),
     (Channels::Gray, SampleType::I32),
+    (Channels::GrayAlpha, SampleType::I32),
     (Channels::Rgb, SampleType::I32),
     (Channels::Rgba, SampleType::I32),
+    (Channels::Cmyk, SampleType::I32),
+    (Channels::Oklab, SampleType::I32),
+    (Channels::OklabAlpha, SampleType::I32),
+    (Channels::Scalar, SampleType::I32),
     (Channels::Gray, SampleType::F32),
+    (Channels::GrayAlpha, SampleType::F32),
     (Channels::Rgb, SampleType::F32),
     (Channels::Rgba, SampleType::F32),
+    (Channels::Cmyk, SampleType::F32),
+    (Channels::Oklab, SampleType::F32),
+    (Channels::OklabAlpha, SampleType::F32),
+    (Channels::Scalar, SampleType::F32),
     (Channels::Gray, SampleType::U64),
+    (Channels::GrayAlpha, SampleType::U64),
     (Channels::Rgb, SampleType::U64),
     (Channels::Rgba, SampleType::U64),
+    (Channels::Cmyk, SampleType::U64),
+    (Channels::Oklab, SampleType::U64),
+    (Channels::OklabAlpha, SampleType::U64),
+    (Channels::Scalar, SampleType::U64),
     (Channels::Gray, SampleType::I64),
+    (Channels::GrayAlpha, SampleType::I64),
     (Channels::Rgb, SampleType::I64),
     (Channels::Rgba, SampleType::I64),
+    (Channels::Cmyk, SampleType::I64),
+    (Channels::Oklab, SampleType::I64),
+    (Channels::OklabAlpha, SampleType::I64),
+    (Channels::Scalar, SampleType::I64),
     (Channels::Gray, SampleType::F64),
+    (Channels::GrayAlpha, SampleType::F64),
     (Channels::Rgb, SampleType::F64),
     (Channels::Rgba, SampleType::F64),
+    (Channels::Cmyk, SampleType::F64),
+    (Channels::Oklab, SampleType::F64),
+    (Channels::OklabAlpha, SampleType::F64),
+    (Channels::Scalar, SampleType::F64),
 ];
 
-/// The ordered filter id the encoder uses for a format.
+/// The ordered/natural filter id the encoder uses for a format.
 pub fn natural_filter(ch: Channels, st: SampleType) -> u8 {
     match (ch, st) {
         (Channels::Rgb, SampleType::U8) => 1,
@@ -67,7 +128,11 @@ pub fn natural_filter(ch: Channels, st: SampleType) -> u8 {
         (Channels::Rgba, SampleType::U16 | SampleType::F16) => 5,
         (Channels::Gray, SampleType::U16 | SampleType::F16) => 6,
         (
-            Channels::Gray | Channels::Rgb | Channels::Rgba,
+            _,
+            SampleType::U8 | SampleType::U16 | SampleType::F16 | SampleType::I8 | SampleType::I16,
+        ) => 19,
+        (
+            _,
             SampleType::U32
             | SampleType::I32
             | SampleType::F32
@@ -81,22 +146,38 @@ pub fn natural_filter(ch: Channels, st: SampleType) -> u8 {
 
 /// The planar per-row predictor filter id for a format.
 pub fn planar_filter(ch: Channels, st: SampleType) -> u8 {
-    let n = natural_filter(ch, st);
-    match st.bytes() {
-        1 | 2 => n + 6,
-        4 | 8 => 14,
+    match (ch, st) {
+        (Channels::Rgb, SampleType::U8) => 7,
+        (Channels::Rgba, SampleType::U8) => 8,
+        (Channels::Gray, SampleType::U8) => 9,
+        (Channels::Rgb, SampleType::U16 | SampleType::F16) => 10,
+        (Channels::Rgba, SampleType::U16 | SampleType::F16) => 11,
+        (Channels::Gray, SampleType::U16 | SampleType::F16) => 12,
+        (
+            _,
+            SampleType::U8 | SampleType::U16 | SampleType::F16 | SampleType::I8 | SampleType::I16,
+        ) => 19,
+        (
+            _,
+            SampleType::U32
+            | SampleType::I32
+            | SampleType::F32
+            | SampleType::U64
+            | SampleType::I64
+            | SampleType::F64,
+        ) => 14,
         _ => 0,
     }
 }
 
 pub fn is_planar_filter(filter: u8) -> bool {
-    (7..=12).contains(&filter) || filter == 14
+    (7..=12).contains(&filter) || filter == 14 || filter == 19
 }
 
-/// Predictor-id streams in one planar filter group: one per channel for the
-/// frozen 8/16-bit filters, one shared stream for wide-word filters.
+/// Predictor-id streams in one planar filter group: one per channel for
+/// 8/16-bit planar filters (`7..=12`, `19`), one shared stream for wide-word.
 pub fn predictor_planes(filter: u8, ch: Channels) -> usize {
-    if (7..=12).contains(&filter) {
+    if (7..=12).contains(&filter) || filter == 19 {
         ch.count()
     } else {
         1
@@ -113,6 +194,10 @@ pub fn filter_valid(filter: u8, ch: Channels, st: SampleType) -> bool {
     match filter {
         15 | 16 => matches!(ch, Channels::Rgb | Channels::Rgba) && st == SampleType::U8,
         17 | 18 => ch == Channels::Rgb && st == SampleType::U8,
+        19 => matches!(
+            st,
+            SampleType::U8 | SampleType::U16 | SampleType::F16 | SampleType::I8 | SampleType::I16
+        ),
         _ => false,
     }
 }
@@ -295,8 +380,8 @@ pub fn run_with(data: &[u8], compress: Compress<'_>, tiers: bool) {
         0 | 1 => planar_filter(ch, st),
         2 => natural_filter(ch, st),
         3 | 4 => 0,
-        5 => 15 + ((data[4] >> 3) % 4), // 15..=18 Zstd candidates
-        _ => (data[4] >> 3) % 24,       // 0..=18 assigned, 19..=23 unassigned
+        5 => 15 + ((data[4] >> 3) % 5), // 15..=19 polymorphic provisional
+        _ => (data[4] >> 3) % 24,       // 0..=19 assigned, 20..=23 unassigned
     };
     let codec = match data[5] % 8 {
         0..=2 => 0,
