@@ -11,6 +11,8 @@
 //! the study harness cited by the byte-filter lane brief.
 
 use alloc::vec::Vec;
+#[cfg(feature = "encode")]
+use how_far::Pulse;
 
 use super::registry::{FilterScratch, ensure_zeroed};
 use crate::{Channels, Error, SampleType};
@@ -546,6 +548,7 @@ fn inverse_wide_planar<W: WideWord>(
 }
 
 #[cfg(feature = "encode")]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn forward_ordered_wide(
     pixels: &[u8],
     stride: usize,
@@ -554,6 +557,7 @@ pub(crate) fn forward_ordered_wide(
     channels: Channels,
     sample: SampleType,
     out: &mut Vec<u8>,
+    _pulse: &dyn Pulse,
 ) -> Result<(), Error> {
     match sample.bytes() {
         4 => forward_ordered_word::<u32>(pixels, stride, width, rows, channels, sample, out),
@@ -563,6 +567,7 @@ pub(crate) fn forward_ordered_wide(
 }
 
 #[cfg(feature = "encode")]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn forward_planar_wide(
     pixels: &[u8],
     stride: usize,
@@ -571,6 +576,7 @@ pub(crate) fn forward_planar_wide(
     channels: Channels,
     sample: SampleType,
     out: &mut Vec<u8>,
+    _pulse: &dyn Pulse,
 ) -> Result<(), Error> {
     match sample.bytes() {
         4 => forward_planar_word::<u32>(pixels, stride, width, rows, channels, sample, out),
@@ -711,10 +717,29 @@ mod tests {
         let stride = px.len() / rows;
         let mut filtered = Vec::new();
         if planar {
-            forward_planar_wide(&px, stride, width, rows, channels, sample, &mut filtered).unwrap();
+            forward_planar_wide(
+                &px,
+                stride,
+                width,
+                rows,
+                channels,
+                sample,
+                &mut filtered,
+                &how_far::NoPulse,
+            )
+            .unwrap();
         } else {
-            forward_ordered_wide(&px, stride, width, rows, channels, sample, &mut filtered)
-                .unwrap();
+            forward_ordered_wide(
+                &px,
+                stride,
+                width,
+                rows,
+                channels,
+                sample,
+                &mut filtered,
+                &how_far::NoPulse,
+            )
+            .unwrap();
         }
 
         let mut out = vec![0u8; px.len()];
@@ -797,6 +822,7 @@ mod tests {
                 Channels::Gray,
                 sample,
                 &mut ordered,
+                &how_far::NoPulse,
             )
             .unwrap();
             forward_planar_wide(
@@ -807,6 +833,7 @@ mod tests {
                 Channels::Gray,
                 sample,
                 &mut planar,
+                &how_far::NoPulse,
             )
             .unwrap();
             let mut enc = Encoder::new();
@@ -836,7 +863,17 @@ mod tests {
         let px = wide_pixels(width, rows, channels, sample);
         let stride = px.len() / rows;
         let mut filtered = Vec::new();
-        forward_planar_wide(&px, stride, width, rows, channels, sample, &mut filtered).unwrap();
+        forward_planar_wide(
+            &px,
+            stride,
+            width,
+            rows,
+            channels,
+            sample,
+            &mut filtered,
+            &how_far::NoPulse,
+        )
+        .unwrap();
         let np = pred_bytes(1, rows);
         assert_eq!(np, 1);
 

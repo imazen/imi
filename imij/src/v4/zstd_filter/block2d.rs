@@ -8,7 +8,11 @@
 
 #[cfg(feature = "encode")]
 use alloc::vec::Vec;
+#[cfg(feature = "encode")]
+use how_far::Pulse;
 
+#[cfg(feature = "encode")]
+use super::block2d_search::{Block2dSearcher, Block2dWindow, BlockMatch, BlockSearchArgs};
 use super::{SharedZstdContext, ZstdFilterScratch};
 use crate::{ByteReader, Error};
 
@@ -55,72 +59,9 @@ const FIXED_NEAR_VECS: [(i32, i32); 5] = [(8, 0), (0, 8), (16, 0), (0, 16), (8, 
 
 #[cfg(feature = "encode")]
 #[inline]
-fn hash_block8(pixels: &[u32], width: usize, bx: usize, by: usize) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for r in 0..BH {
-        let row = &pixels[(by + r) * width + bx..][..BW];
-        for &p in row {
-            h ^= u64::from(p);
-            h = h.wrapping_mul(0x0100_0000_01b3);
-        }
-    }
-    h
-}
-
-#[cfg(feature = "encode")]
-#[inline]
-fn block8_exact_eq(
-    pixels: &[u32],
-    width: usize,
-    ax: usize,
-    ay: usize,
-    bx: usize,
-    by: usize,
-) -> bool {
-    for dy in 0..8 {
-        let a = (ay + dy) * width + ax;
-        let b = (by + dy) * width + bx;
-        if pixels[a..a + 8] != pixels[b..b + 8] {
-            return false;
-        }
-    }
-    true
-}
-
-#[cfg(feature = "encode")]
-#[inline]
-fn block8_residual_sad(
-    pixels: &[u32],
-    width: usize,
-    sx: usize,
-    sy: usize,
-    dx: usize,
-    dy: usize,
-) -> u32 {
+fn block8_lit_sad(dst: &[[u32; 8]; 8]) -> u32 {
     let mut sad = 0u32;
-    for r in 0..8 {
-        let srow = &pixels[(sy + r) * width + sx..][..8];
-        let drow = &pixels[(dy + r) * width + dx..][..8];
-        for (&sp, &dp) in srow.iter().zip(drow) {
-            let [sr, sg, sb, _] = sp.to_le_bytes();
-            let [dr, dg, db, _] = dp.to_le_bytes();
-            let eg = dg.wrapping_sub(sg);
-            let er = dr.wrapping_sub(sr).wrapping_sub(eg);
-            let eb = db.wrapping_sub(sb).wrapping_sub(eg);
-            sad += u32::from(eg.cast_signed().unsigned_abs())
-                + u32::from(er.cast_signed().unsigned_abs())
-                + u32::from(eb.cast_signed().unsigned_abs());
-        }
-    }
-    sad
-}
-
-#[cfg(feature = "encode")]
-#[inline]
-fn block8_lit_sad(pixels: &[u32], width: usize, x0: usize, y0: usize) -> u32 {
-    let mut sad = 0u32;
-    for r in 0..8 {
-        let row = &pixels[(y0 + r) * width + x0..][..8];
+    for row in dst {
         let mut pg = 0u8;
         let mut pr = 0u8;
         let mut pb = 0u8;
@@ -164,19 +105,56 @@ fn try_vec_filled<T: Copy>(len: usize, value: T) -> Result<Vec<T>, Error> {
     Ok(v)
 }
 
-/// Build the uncompressed body for `KIND_BLOCK2D` (RGB8 group).
+/// Build the uncompressed body for `KIND_BLOCK2D` (RGB8 group) with zero hash
+/// tables, using SIMD brute-force causal window search seeded by neighbor and
+/// recent accepted vectors.
 ///
-/// Indexes only grid-aligned `8×8` blocks by a direct 64-pixel hash for exact
-/// matches, and scores a short fixed + recent-4 vector list by SAD for
-/// residual copies. Returns `Ok(None)` if dimensions are smaller than `8×8` or
-/// if the group has too few solid/copied blocks for 2D block copy to beat
-/// scanline filters.
+/// Returns `Ok(None)` if dimensions are smaller than `8×8` or if `require_hits`
+/// is true and fewer than 10% of blocks are solid/copied.
 #[cfg(feature = "encode")]
 pub(crate) fn try_build_block2d_body(
     pixels: &[u32],
     width: usize,
     height: usize,
     require_hits: bool,
+    pulse: &dyn Pulse,
+) -> Result<Option<Vec<u8>>, Error> {
+    try_build_block2d_body_with_window(
+        pixels,
+        width,
+        height,
+        require_hits,
+        Block2dWindow::DEFAULT,
+        pulse,
+    )
+}
+
+#[cfg(feature = "encode")]
+pub(crate) fn try_build_block2d_body_fast(
+    pixels: &[u32],
+    width: usize,
+    height: usize,
+    require_hits: bool,
+    pulse: &dyn Pulse,
+) -> Result<Option<Vec<u8>>, Error> {
+    try_build_block2d_body_with_window(
+        pixels,
+        width,
+        height,
+        require_hits,
+        Block2dWindow::FAST,
+        pulse,
+    )
+}
+
+#[cfg(feature = "encode")]
+pub(crate) fn try_build_block2d_body_with_window(
+    pixels: &[u32],
+    width: usize,
+    height: usize,
+    require_hits: bool,
+    window: Block2dWindow,
+    pulse: &dyn Pulse,
 ) -> Result<Option<Vec<u8>>, Error> {
     if width < BW || height < BH || width > 32767 || height > 32767 {
         return Ok(None);
@@ -184,16 +162,11 @@ pub(crate) fn try_build_block2d_body(
     let bx_cnt = width.div_ceil(BW);
     let by_cnt = height.div_ceil(BH);
     let nblocks = bx_cnt.checked_mul(by_cnt).ok_or(Error::TooLarge)?;
+    let min_hits = nblocks.div_ceil(10);
 
-    // 4-way exact hash table for grid-aligned 8x8 blocks, sized to the group
-    // (256..=8192 buckets -> 4..136 KiB) so small sample strips stay in L1.
-    let ht_len = nblocks
-        .saturating_mul(2)
-        .next_power_of_two()
-        .clamp(256, 8192);
-    let exact_mask = ht_len - 1;
-    let mut exact_ht = try_vec_filled(ht_len, [(u16::MAX, u16::MAX); 4])?;
-    let mut exact_pos = try_vec_filled(ht_len, 0u8)?;
+    // Neighbor vector rows only (zero hash tables): 2 * bx_cnt * 4 bytes (<= 16 KiB).
+    let mut prev_row_vecs = try_vec_filled(bx_cnt, (0i16, 0u16))?;
+    let mut cur_row_vecs = try_vec_filled(bx_cnt, (0i16, 0u16))?;
 
     let mut ops = try_vec_filled(nblocks.div_ceil(4), 0u8)?;
     let mut solid_g = Vec::new();
@@ -211,29 +184,38 @@ pub(crate) fn try_build_block2d_body(
     let mut recent_len = 0usize;
     let mut hits = 0usize;
 
+    let searcher = Block2dSearcher::detect();
     let mut bidx = 0usize;
     for by_i in 0..by_cnt {
+        pulse.check().map_err(|_| Error::Cancelled)?;
         let by = by_i * BH;
         let bh = BH.min(height - by);
+        cur_row_vecs.fill((0i16, 0u16));
 
         for bx_i in 0..bx_cnt {
+            // Exact early-exit when remaining blocks cannot reach 10% hit gate.
+            if require_hits && hits + (nblocks - bidx) < min_hits {
+                return Ok(None);
+            }
             let bx = bx_i * BW;
             let bw = BW.min(width - bx);
             let full_grid = bw == BW && bh == BH;
 
-            // 1. Emit solid blocks before any lookup; still index full grid blocks.
+            // 1. Emit solid blocks before any search; record the first pixel
+            //    differing from `(0, 0)` so exact-match SIMD rejects background
+            //    regions immediately.
             let first = pixels[by * width + bx];
-            let mut is_solid = true;
+            let mut diff_rc = None;
             'sol: for r in 0..bh {
                 let row = &pixels[(by + r) * width + bx..][..bw];
-                for &p in row {
+                for (c, &p) in row.iter().enumerate() {
                     if p != first {
-                        is_solid = false;
+                        diff_rc = Some((r, c));
                         break 'sol;
                     }
                 }
             }
-            if is_solid {
+            let Some((diff_r, diff_c)) = diff_rc else {
                 set_block_op(&mut ops, bidx, OP_SOLID);
                 let [r, g, b, _] = first.to_le_bytes();
                 solid_g.try_reserve(1).map_err(|_| Error::TooLarge)?;
@@ -242,87 +224,80 @@ pub(crate) fn try_build_block2d_body(
                 solid_g.push(g);
                 solid_dr.push(r.wrapping_sub(g));
                 solid_db.push(b.wrapping_sub(g));
-                if full_grid {
-                    let h = hash_block8(pixels, width, bx, by);
-                    let bucket = ((h ^ (h >> 23)) as usize) & exact_mask;
-                    let slot = (exact_pos[bucket] as usize) & 3;
-                    exact_ht[bucket][slot] = (bx as u16, by as u16);
-                    exact_pos[bucket] = exact_pos[bucket].wrapping_add(1);
-                }
                 hits += 1;
                 bidx += 1;
                 continue;
-            }
+            };
 
-            // 2. For full grid-aligned 8x8 blocks, try exact hash lookup then
-            //    fixed + recent-4 vector SAD scoring for residual copy.
-            let mut found_exact: Option<(usize, usize)> = None;
-            let mut found_near: Option<(usize, usize)> = None;
-            if full_grid {
-                let h = hash_block8(pixels, width, bx, by);
-                let bucket = ((h ^ (h >> 23)) as usize) & exact_mask;
-                for &(sx, sy) in &exact_ht[bucket] {
-                    if sx == u16::MAX {
-                        continue;
+            // 2. For full 8x8 blocks, try neighbor vectors (left, above,
+            //    above-left, above-right), last-4 accepted, short fixed offsets,
+            //    then bounded causal SIMD window search (zero hash tables).
+            let match_res = if full_grid {
+                let dst: [[u32; 8]; 8] = core::array::from_fn(|r| {
+                    <[u32; 8]>::try_from(&pixels[(by + r) * width + bx..][..8]).unwrap()
+                });
+                let lit_cost = block8_lit_sad(&dst);
+
+                let mut preds = [(0i32, 0i32); 13];
+                let mut plen = 0usize;
+                if bx_i > 0 {
+                    let (vx, vy) = cur_row_vecs[bx_i - 1];
+                    if vx != 0 || vy != 0 {
+                        preds[plen] = (i32::from(vx), i32::from(vy));
+                        plen += 1;
                     }
-                    let (sx, sy) = (sx as usize, sy as usize);
-                    if (sy + BH <= by || (sy == by && sx + BW <= bx))
-                        && block8_exact_eq(pixels, width, sx, sy, bx, by)
+                }
+                if by_i > 0 {
+                    for nx in [
+                        Some(bx_i),
+                        bx_i.checked_sub(1),
+                        (bx_i + 1 < bx_cnt).then_some(bx_i + 1),
+                    ]
+                    .into_iter()
+                    .flatten()
                     {
-                        found_exact = Some((sx, sy));
-                        break;
-                    }
-                }
-                if found_exact.is_none() {
-                    let lit_cost = block8_lit_sad(pixels, width, bx, by);
-                    let mut best_sad = (lit_cost * 7) / 10;
-                    let mut score_vec = |vx: i32, vy: i32| {
-                        if vy < 0 {
-                            return;
-                        }
-                        let dy = vy as usize;
-                        if dy > by {
-                            return;
-                        }
-                        let sx_i = bx as i32 - vx;
-                        if sx_i < 0 {
-                            return;
-                        }
-                        let sx = sx_i as usize;
-                        let sy = by - dy;
-                        if sx + BW > width || sy + BH > height {
-                            return;
-                        }
-                        if sy + BH <= by || (sy == by && sx + BW <= bx) {
-                            let sad = block8_residual_sad(pixels, width, sx, sy, bx, by);
-                            if sad < best_sad {
-                                best_sad = sad;
-                                found_near = Some((sx, sy));
-                            }
-                        }
-                    };
-                    for &(vx, vy) in &recent_vecs[..recent_len] {
-                        score_vec(vx, vy);
-                    }
-                    for &(vx, vy) in &FIXED_NEAR_VECS {
-                        if !recent_vecs[..recent_len].contains(&(vx, vy)) {
-                            score_vec(vx, vy);
+                        let (vx, vy) = prev_row_vecs[nx];
+                        if vx != 0 || vy != 0 {
+                            preds[plen] = (i32::from(vx), i32::from(vy));
+                            plen += 1;
                         }
                     }
                 }
-                // Insert every full grid block after lookup so all lookups remain strictly causal.
-                let slot = (exact_pos[bucket] as usize) & 3;
-                exact_ht[bucket][slot] = (bx as u16, by as u16);
-                exact_pos[bucket] = exact_pos[bucket].wrapping_add(1);
-            }
+                for &v in &recent_vecs[..recent_len] {
+                    preds[plen] = v;
+                    plen += 1;
+                }
+                for &v in &FIXED_NEAR_VECS {
+                    preds[plen] = v;
+                    plen += 1;
+                }
+                searcher.search(
+                    &BlockSearchArgs {
+                        dst: &dst,
+                        pixels,
+                        width,
+                        height,
+                        bx,
+                        by,
+                        lit_cost,
+                        diff_r,
+                        diff_c,
+                        window,
+                    },
+                    &preds[..plen],
+                )
+            } else {
+                BlockMatch::None
+            };
 
-            if let Some((sx, sy)) = found_exact {
+            if let BlockMatch::Exact(sx, sy) = match_res {
                 set_block_op(&mut ops, bidx, OP_COPY2D);
                 let dx_i = bx as i32 - sx as i32;
                 let dy_u = by - sy;
                 push_recent_vec(&mut recent_vecs, &mut recent_len, (dx_i, dy_u as i32));
                 let dx = dx_i as i16;
                 let dy = dy_u as u16;
+                cur_row_vecs[bx_i] = (dx, dy);
                 let [dl, dh] = dx.to_le_bytes();
                 let [yl, yh] = dy.to_le_bytes();
                 dx_lo.try_reserve(1).map_err(|_| Error::TooLarge)?;
@@ -334,13 +309,14 @@ pub(crate) fn try_build_block2d_body(
                 dy_lo.push(yl);
                 dy_hi.push(yh);
                 hits += 1;
-            } else if let Some((sx, sy)) = found_near {
+            } else if let BlockMatch::Near(sx, sy) = match_res {
                 set_block_op(&mut ops, bidx, OP_COPY2D_RES);
                 let dx_i = bx as i32 - sx as i32;
                 let dy_u = by - sy;
                 push_recent_vec(&mut recent_vecs, &mut recent_len, (dx_i, dy_u as i32));
                 let dx = dx_i as i16;
                 let dy = dy_u as u16;
+                cur_row_vecs[bx_i] = (dx, dy);
                 let [dl, dh] = dx.to_le_bytes();
                 let [yl, yh] = dy.to_le_bytes();
                 dx_lo.try_reserve(1).map_err(|_| Error::TooLarge)?;
@@ -386,6 +362,7 @@ pub(crate) fn try_build_block2d_body(
             }
             bidx += 1;
         }
+        core::mem::swap(&mut prev_row_vecs, &mut cur_row_vecs);
     }
 
     // Only emit a candidate if block2d actually found solid or 2D copy structure.
@@ -422,10 +399,9 @@ pub(crate) fn build_block2d_body(
     width: usize,
     height: usize,
     require_hits: bool,
-) -> Option<Vec<u8>> {
-    try_build_block2d_body(pixels, width, height, require_hits)
-        .ok()
-        .flatten()
+    pulse: &dyn Pulse,
+) -> Result<Option<Vec<u8>>, Error> {
+    try_build_block2d_body(pixels, width, height, require_hits, pulse)
 }
 
 // =============================================================================
@@ -762,7 +738,9 @@ mod tests {
         fill_block(24, 16, &|_, _| [90, 80, 70]);
 
         let px = pack_u32(&rgb);
-        let body = try_build_block2d_body(&px, w, h, true).unwrap().unwrap();
+        let body = try_build_block2d_body(&px, w, h, true, &how_far::NoPulse)
+            .unwrap()
+            .unwrap();
         let ops_len = (4 * 3usize).div_ceil(4);
         let ops = &body[..ops_len];
         // Block 0 & 2: solid; block 3: exact copy (dx=16, dy=0); block 5: near copy (fixed (0,8));
@@ -881,5 +859,33 @@ mod tests {
         let mut out = vec![0u8; expected.len()];
         decode_block2d_data(&body, w, h, &mut out, w * 3, &mut || Ok(())).unwrap();
         assert_eq!(out, expected);
+
+        // Brute-force window search also discovers the non-grid-aligned exact copy
+        // (dx=5, dy=11) and near copy (dx=3, dy=13) directly without hash tables.
+        let enc_px = pack_u32(&expected);
+        let enc_body = try_build_block2d_body(&enc_px, w, h, true, &how_far::NoPulse)
+            .unwrap()
+            .unwrap();
+        let enc_ops = &enc_body[..3];
+        assert_eq!(block_op(enc_ops, 6), OP_SOLID);
+        assert_eq!(block_op(enc_ops, 7), OP_COPY2D);
+        assert_eq!(block_op(enc_ops, 8), OP_COPY2D_RES);
+        let mut enc_out = vec![0u8; expected.len()];
+        decode_block2d_data(&enc_body, w, h, &mut enc_out, w * 3, &mut || Ok(())).unwrap();
+        assert_eq!(enc_out, expected);
+
+        // Cancellation via how-far must abort promptly with Error::Cancelled.
+        struct Stopped;
+        impl how_far::Stop for Stopped {
+            fn check(&self) -> Result<(), how_far::StopReason> {
+                Err(how_far::StopReason::Cancelled)
+            }
+        }
+        let stop = how_far::StopOnly::new(Stopped);
+        let err = try_build_block2d_body(&enc_px, w, h, false, &stop).unwrap_err();
+        assert!(
+            matches!(err, Error::Cancelled),
+            "expected Cancelled, got {err:?}"
+        );
     }
 }

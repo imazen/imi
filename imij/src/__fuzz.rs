@@ -103,7 +103,16 @@ impl FastLzGroup {
             return Err(Error::InvalidInput("V4 fast-LZ raster extent"));
         }
         let mut out = Vec::new();
-        (spec.forward)(pixels, stride, width, rows, channels, sample, &mut out)?;
+        (spec.forward)(
+            pixels,
+            stride,
+            width,
+            rows,
+            channels,
+            sample,
+            &mut out,
+            &how_far::NoPulse,
+        )?;
         Ok(out)
     }
 

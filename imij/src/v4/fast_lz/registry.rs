@@ -74,6 +74,9 @@ pub(crate) type RawLenFn = fn(usize, usize, Channels, SampleType) -> Option<usiz
 pub(crate) type ExpandedLenFn = fn(&[u8], usize, usize) -> Result<usize, Error>;
 pub(crate) type GeometryFn = fn(usize, usize) -> bool;
 #[cfg(feature = "encode")]
+use how_far::Pulse;
+
+#[cfg(feature = "encode")]
 pub(crate) type ForwardFn = fn(
     pixels: &[u8],
     stride: usize,
@@ -82,6 +85,7 @@ pub(crate) type ForwardFn = fn(
     channels: Channels,
     sample: SampleType,
     out: &mut Vec<u8>,
+    pulse: &dyn Pulse,
 ) -> Result<(), Error>;
 pub(crate) type InverseFn = fn(
     raw: &[u8],
@@ -188,6 +192,7 @@ fn wide_planar_len(
 }
 
 #[cfg(feature = "encode")]
+#[allow(clippy::too_many_arguments)]
 fn forward_raw(
     pixels: &[u8],
     stride: usize,
@@ -196,6 +201,7 @@ fn forward_raw(
     channels: Channels,
     sample: SampleType,
     out: &mut Vec<u8>,
+    _pulse: &dyn Pulse,
 ) -> Result<(), Error> {
     let row_bytes = width
         .checked_mul(channels.count())
@@ -215,6 +221,7 @@ fn forward_raw(
 }
 
 #[cfg(feature = "encode")]
+#[allow(clippy::too_many_arguments)]
 fn forward_fixed<const ID: u8, const PLANAR: bool>(
     pixels: &[u8],
     stride: usize,
@@ -223,6 +230,7 @@ fn forward_fixed<const ID: u8, const PLANAR: bool>(
     channels: Channels,
     sample: SampleType,
     out: &mut Vec<u8>,
+    _pulse: &dyn Pulse,
 ) -> Result<(), Error> {
     let got = if PLANAR {
         super::encode_group_planar(pixels, stride, width, rows, channels, sample, out)?
@@ -759,6 +767,7 @@ mod tests {
                     channels,
                     sample,
                     &mut filtered,
+                    &how_far::NoPulse,
                 )
                 .unwrap_or_else(|e| {
                     panic!(

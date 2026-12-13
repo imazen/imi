@@ -4,6 +4,8 @@
 
 #[cfg(feature = "encode")]
 use alloc::vec::Vec;
+#[cfg(feature = "encode")]
+use how_far::Pulse;
 
 use super::super::zstd_filter;
 use super::registry::{FilterScratch, ensure_zeroed};
@@ -129,6 +131,7 @@ fn forward_packed_rowmix<const CH: usize, const SG: bool>(
 }
 
 #[cfg(feature = "encode")]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn forward_packed_rowmix_u8(
     pixels: &[u8],
     stride: usize,
@@ -137,6 +140,7 @@ pub(crate) fn forward_packed_rowmix_u8(
     channels: Channels,
     sample: SampleType,
     out: &mut Vec<u8>,
+    _pulse: &dyn Pulse,
 ) -> Result<(), Error> {
     match channels {
         Channels::Rgb => {
@@ -150,6 +154,7 @@ pub(crate) fn forward_packed_rowmix_u8(
 }
 
 #[cfg(feature = "encode")]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn forward_packed_rowmix_sg_u8(
     pixels: &[u8],
     stride: usize,
@@ -158,6 +163,7 @@ pub(crate) fn forward_packed_rowmix_sg_u8(
     channels: Channels,
     sample: SampleType,
     out: &mut Vec<u8>,
+    _pulse: &dyn Pulse,
 ) -> Result<(), Error> {
     match channels {
         Channels::Rgb => {
@@ -255,6 +261,7 @@ pub(crate) fn inverse_packed_rowmix_sg_u8(
 }
 
 #[cfg(feature = "encode")]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn forward_packed_palette_rgb8(
     pixels: &[u8],
     stride: usize,
@@ -263,6 +270,7 @@ pub(crate) fn forward_packed_palette_rgb8(
     channels: Channels,
     sample: SampleType,
     out: &mut Vec<u8>,
+    _pulse: &dyn Pulse,
 ) -> Result<(), Error> {
     if channels != Channels::Rgb || sample != SampleType::U8 {
         return Err(Error::InvalidInput("V4 packed palette format"));
@@ -327,6 +335,8 @@ fn forward_block2d_rgb8_inner(
     sample: SampleType,
     out: &mut Vec<u8>,
     require_hits: bool,
+    fast_window: bool,
+    pulse: &dyn Pulse,
 ) -> Result<(), Error> {
     if channels != Channels::Rgb
         || sample != SampleType::U8
@@ -343,8 +353,12 @@ fn forward_block2d_rgb8_inner(
             px.push(u32::from_le_bytes([r, g, b, 0]));
         }
     }
-    let body = zstd_filter::try_build_block2d_body(&px, width, rows, require_hits)?
-        .ok_or(Error::InvalidInput("V4 block2d encode"))?;
+    let body = if fast_window {
+        zstd_filter::try_build_block2d_body_fast(&px, width, rows, require_hits, pulse)?
+    } else {
+        zstd_filter::try_build_block2d_body(&px, width, rows, require_hits, pulse)?
+    }
+    .ok_or(Error::InvalidInput("V4 block2d encode"))?;
     out.clear();
     if out.capacity() < body.len() {
         *out = Vec::new();
@@ -357,6 +371,7 @@ fn forward_block2d_rgb8_inner(
 
 /// Explicit forward Block2D (emits even with zero copy/solid hits for study/fuzz).
 #[cfg(feature = "encode")]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn forward_block2d_rgb8(
     pixels: &[u8],
     stride: usize,
@@ -365,12 +380,16 @@ pub(crate) fn forward_block2d_rgb8(
     channels: Channels,
     sample: SampleType,
     out: &mut Vec<u8>,
+    pulse: &dyn Pulse,
 ) -> Result<(), Error> {
-    forward_block2d_rgb8_inner(pixels, stride, width, rows, channels, sample, out, false)
+    forward_block2d_rgb8_inner(
+        pixels, stride, width, rows, channels, sample, out, false, false, pulse,
+    )
 }
 
 /// Encode-selection forward Block2D (requires >=10% solid/copy block hits).
 #[cfg(feature = "encode")]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn forward_block2d_rgb8_encode(
     pixels: &[u8],
     stride: usize,
@@ -379,8 +398,29 @@ pub(crate) fn forward_block2d_rgb8_encode(
     channels: Channels,
     sample: SampleType,
     out: &mut Vec<u8>,
+    pulse: &dyn Pulse,
 ) -> Result<(), Error> {
-    forward_block2d_rgb8_inner(pixels, stride, width, rows, channels, sample, out, true)
+    forward_block2d_rgb8_inner(
+        pixels, stride, width, rows, channels, sample, out, true, false, pulse,
+    )
+}
+
+/// Fast-window encode-selection forward Block2D for `UltraFast` / `Light`.
+#[cfg(feature = "encode")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn forward_block2d_rgb8_encode_fast(
+    pixels: &[u8],
+    stride: usize,
+    width: usize,
+    rows: usize,
+    channels: Channels,
+    sample: SampleType,
+    out: &mut Vec<u8>,
+    pulse: &dyn Pulse,
+) -> Result<(), Error> {
+    forward_block2d_rgb8_inner(
+        pixels, stride, width, rows, channels, sample, out, true, true, pulse,
+    )
 }
 
 pub(crate) fn inverse_block2d_rgb8(

@@ -72,7 +72,9 @@ fn all_twelve_wire_kinds_match_source_on_every_available_tier() {
         build_packed_rgb_rowmix(&words, w, h, true),
         build_three_planes_rowmix6(&sg, &dr, &db, w, h),
         build_packed_rgb_rowmix6(&words, w, h, true),
-        selector::build_block2d_candidate(&words, w, h).unwrap(),
+        selector::build_block2d_candidate(&words, w, h, &how_far::NoPulse)
+            .unwrap()
+            .unwrap(),
     ];
     for (kind, candidate) in rgb_candidates.iter().enumerate() {
         assert_eq!(candidate.header[0], kind as u8);

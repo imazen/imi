@@ -1,6 +1,8 @@
 //! Reversible V4 numeric filters over bounded single-segment Zstd frames.
 
 mod block2d;
+#[cfg(feature = "encode")]
+mod block2d_search;
 mod dict;
 #[cfg(feature = "encode")]
 mod encode;
@@ -20,9 +22,9 @@ use alloc::{vec, vec::Vec};
 #[cfg(feature = "encode")]
 use how_far::Pulse;
 
-#[cfg(feature = "encode")]
-pub(crate) use block2d::try_build_block2d_body;
 pub(crate) use block2d::{block2d_data_len, decode_block2d_data};
+#[cfg(feature = "encode")]
+pub(crate) use block2d::{try_build_block2d_body, try_build_block2d_body_fast};
 pub(crate) use dict::{MAX_SHARED_BLOB_BYTES, SharedZstdContext, ZstdFilterScratch};
 #[cfg(feature = "encode")]
 pub(crate) use encode::{

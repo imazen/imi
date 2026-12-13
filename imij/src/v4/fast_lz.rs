@@ -1496,7 +1496,9 @@ fn forward_selected_filter(
         .ok_or(Error::InvalidInput("V4 fast-LZ filter selection"))?;
     let Some(second) = candidates.next() else {
         filtered.clear();
-        (first.forward)(pixels, stride, width, rows, channels, sample, filtered)?;
+        (first.forward)(
+            pixels, stride, width, rows, channels, sample, filtered, pulse,
+        )?;
         return Ok(first.id);
     };
 
@@ -1514,7 +1516,9 @@ fn forward_selected_filter(
             || width < 8
         {
             filtered.clear();
-            (first.forward)(pixels, stride, width, rows, channels, sample, filtered)?;
+            (first.forward)(
+                pixels, stride, width, rows, channels, sample, filtered, pulse,
+            )?;
             return Ok(first.id);
         }
 
@@ -1539,8 +1543,21 @@ fn forward_selected_filter(
                 continue;
             }
             trial.clear();
-            let fwd = spec.selection_forward.unwrap_or(spec.forward);
-            match fwd(sample_pixels, stride, sw, sh, channels, sample, trial) {
+            let fwd = if !include_rowmix && spec.id == FILTER_ZSTD_BLOCK2D {
+                zstd_candidates::forward_block2d_rgb8_encode_fast
+            } else {
+                spec.selection_forward.unwrap_or(spec.forward)
+            };
+            match fwd(
+                sample_pixels,
+                stride,
+                sw,
+                sh,
+                channels,
+                sample,
+                trial,
+                pulse,
+            ) {
                 Ok(()) => {}
                 Err(Error::InvalidInput(_)) => continue,
                 Err(e) => return Err(e),
@@ -1574,8 +1591,14 @@ fn forward_selected_filter(
             tried_len += 1;
             pulse.check().map_err(|_| Error::Cancelled)?;
             filtered.clear();
-            let fwd = spec.selection_forward.unwrap_or(spec.forward);
-            match fwd(pixels, stride, width, rows, channels, sample, filtered) {
+            let fwd = if !include_rowmix && spec.id == FILTER_ZSTD_BLOCK2D {
+                zstd_candidates::forward_block2d_rgb8_encode_fast
+            } else {
+                spec.selection_forward.unwrap_or(spec.forward)
+            };
+            match fwd(
+                pixels, stride, width, rows, channels, sample, filtered, pulse,
+            ) {
                 Ok(()) if filtered.len() <= MAX_FAST_LZ_GROUP_RAW_BYTES => return Ok(spec.id),
                 Ok(()) | Err(Error::InvalidInput(_)) => continue,
                 Err(e) => return Err(e),
@@ -1594,7 +1617,7 @@ fn forward_selected_filter(
         }
         trial.clear();
         let fwd = spec.selection_forward.unwrap_or(spec.forward);
-        match fwd(pixels, stride, width, rows, channels, sample, trial) {
+        match fwd(pixels, stride, width, rows, channels, sample, trial, pulse) {
             Ok(()) => {}
             Err(Error::InvalidInput(_)) => continue,
             Err(e) => return Err(e),
@@ -2020,8 +2043,17 @@ mod tests {
         fn selected(px: &[u8], w: usize, h: usize) -> (u8, usize, usize, usize, usize) {
             let legacy_spec = registry::lookup(FILTER_PGD_RGB8).unwrap();
             let mut legacy = Vec::new();
-            (legacy_spec.forward)(px, w * 3, w, h, Channels::Rgb, SampleType::U8, &mut legacy)
-                .unwrap();
+            (legacy_spec.forward)(
+                px,
+                w * 3,
+                w,
+                h,
+                Channels::Rgb,
+                SampleType::U8,
+                &mut legacy,
+                &how_far::NoPulse,
+            )
+            .unwrap();
             let (mut filtered, mut trial, mut winner) = (Vec::new(), Vec::new(), Vec::new());
             let id = forward_selected_filter(
                 px,
