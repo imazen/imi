@@ -1152,7 +1152,7 @@ IDs are map keys. Model sharing never authorizes unbounded retained memory.
 | Optional global main-record ordinals (record 37) | Mandatory plane-local unit identity. |
 | Head hint/reservation/tail index encodings | One common placement prefix plus one directory body; no model-head index records or fixed-slot reservation states. |
 | PR90's alternate use of record 45 | Group AC-scale deltas; no PR90 record allocation in V4. |
-| Pre-freeze Block2D lossless filter (formerly Tag 2 Zstd kind 8 and Tag 3 Fast-LZ filter ID 18) | Removed before freeze; active IDs compacted with no gaps (Tag 2 kinds `0..=10`, Fast-LZ filter IDs `0..=21`); unassigned IDs (`>= 11`, `>= 22`) are rejected fail-closed as corrupt. |
+| Pre-freeze Block2D lossless filter (formerly Tag 2 Zstd kind 8 and Tag 3 Fast-LZ filter ID 18) | Removed before freeze; active IDs compacted with no gaps (Tag 2 kinds `0..=10`, Fast-LZ filter IDs `0..=22` including `22` `Span8Skip` sequential span/row repeat); unassigned IDs (`>= 11`, `>= 23`) are rejected fail-closed as corrupt. |
 
 Existing quantizer extension records and exact/AQ/keep sample meanings remain;
 their replaced marker records 5/7/9/11 are encoded only by setup block-control

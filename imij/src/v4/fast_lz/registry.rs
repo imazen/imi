@@ -4,15 +4,16 @@
 //! names the forward and inverse byte transform for every admitted id.
 //!
 //! - Ids `0..=12` and their decompressed byte layouts are 8/16-bit narrow wire formats.
-//! - Ids `13..=21` are dense format-polymorphic transforms (one id per transform;
+//! - Ids `13..=22` are dense format-polymorphic transforms (one id per transform;
 //!   word width and channel count come from the image header and the registry
-//!   admission mask). Every unassigned id (`>= 22`) fails closed as `Error::Corrupt`.
+//!   admission mask). Every unassigned id (`>= 23`) fails closed as `Error::Corrupt`.
 //! - 32/64-bit wide filters (`13..=14`) are compiled only under the `extended`
 //!   feature; 64-bit admission remains provisional and out of the spec until
 //!   real F64/U64/I64 study data arrives.
-//! - Id `18` (`FILTER_PLANAR_PLAIN`) and id `21` (`FILTER_ZSTD_PALETTE_ROWMIX`,
-//!   used by `SampledFast` instant presets on RGB8/RGBA8) are production
-//!   candidates.
+//! - Id `18` (`FILTER_PLANAR_PLAIN`), id `21` (`FILTER_ZSTD_PALETTE_ROWMIX`),
+//!   and id `22` (`FILTER_SPAN8_SKIP`, sequential 8-pixel span / whole-row
+//!   exact-repeat filter used by `SampledFast` instant presets on RGB8/RGBA8)
+//!   are production candidates.
 //! - Ids `19..=20` (`FILTER_ZSTD_RAW_PLANES`, `FILTER_ZSTD_OPAQUE_RGBA_RGB`)
 //!   are study-only provisional candidates, excluded from encoder filter search
 //!   and exercised via explicit study/`__fuzz` hooks. Before wire freeze, any
@@ -24,7 +25,7 @@ use alloc::vec::Vec;
 use super::{
     BAD_FAST_LZ, FILTER_PGD_RGB8, FILTER_PGD_RGB16, FILTER_PGD_RGBA8, FILTER_PGD_RGBA16,
     FILTER_PLANAR_GRAY8, FILTER_PLANAR_GRAY16, FILTER_PLANAR_PLAIN, FILTER_PLANAR_RGB8,
-    FILTER_PLANAR_RGB16, FILTER_PLANAR_RGBA8, FILTER_PLANAR_RGBA16, FILTER_RAW,
+    FILTER_PLANAR_RGB16, FILTER_PLANAR_RGBA8, FILTER_PLANAR_RGBA16, FILTER_RAW, FILTER_SPAN8_SKIP,
     FILTER_SPLIT16_GRAY, FILTER_VDELTA_GRAY8, FILTER_ZSTD_OPAQUE_RGBA_RGB, FILTER_ZSTD_PALETTE,
     FILTER_ZSTD_PALETTE_ROWMIX, FILTER_ZSTD_RAW_PLANES, FILTER_ZSTD_ROWMIX, FILTER_ZSTD_ROWMIX_SG,
 };
@@ -449,8 +450,8 @@ macro_rules! spec_fixed {
     };
 }
 
-/// Filter ids `0..=21` are dense and ascending; lookup of every unassigned id
-/// (`>= 22`, and `13..=14` without `extended`) fails closed here.
+/// Filter ids `0..=22` are dense and ascending; lookup of every unassigned id
+/// (`>= 23`, and `13..=14` without `extended`) fails closed here.
 pub(crate) static FILTERS: &[FilterSpec] = &[
     spec!(
         FILTER_RAW,
@@ -665,6 +666,19 @@ pub(crate) static FILTERS: &[FilterSpec] = &[
         #[cfg(feature = "encode")]
         forward: super::zstd_candidates::forward_palette_rowmix_u8,
     },
+    FilterSpec {
+        id: FILTER_SPAN8_SKIP,
+        uses_row_scratch: false,
+        channels: CH_RGB_RGBA,
+        samples: S_U8,
+        #[cfg(feature = "encode")]
+        planar: false,
+        raw_len: super::span8::span8_skip_len_cap,
+        expanded_len: Some(super::span8::span8_skip_expanded_len),
+        inverse: super::span8::inverse_span8_skip_u8,
+        #[cfg(feature = "encode")]
+        forward: super::span8::forward_span8_skip_u8,
+    },
 ];
 
 #[cfg(feature = "encode")]
@@ -700,12 +714,16 @@ pub(crate) const fn sampled_fast_candidates(
         (Channels::Rgb, SampleType::U8) => &[
             FILTER_PGD_RGB8,
             FILTER_RAW,
+            FILTER_SPAN8_SKIP,
             FILTER_ZSTD_PALETTE,
             FILTER_ZSTD_PALETTE_ROWMIX,
         ],
-        (Channels::Rgba, SampleType::U8) => {
-            &[FILTER_PGD_RGBA8, FILTER_RAW, FILTER_ZSTD_PALETTE_ROWMIX]
-        }
+        (Channels::Rgba, SampleType::U8) => &[
+            FILTER_PGD_RGBA8,
+            FILTER_RAW,
+            FILTER_SPAN8_SKIP,
+            FILTER_ZSTD_PALETTE_ROWMIX,
+        ],
         _ => &[],
     }
 }
@@ -732,6 +750,7 @@ pub(crate) fn encode_candidates(
     FILTERS.iter().filter(move |spec| {
         if spec.id == FILTER_RAW
             || spec.id == FILTER_ZSTD_PALETTE_ROWMIX
+            || spec.id == FILTER_SPAN8_SKIP
             || is_study_only_candidate(spec.id)
             || !spec.admits(channels, sample)
         {
@@ -838,7 +857,7 @@ mod tests {
         for (i, spec) in FILTERS.iter().enumerate() {
             assert_eq!(
                 spec.id as usize, i,
-                "extended filter ids are contiguous 0..=21"
+                "extended filter ids are contiguous 0..=22"
             );
         }
         #[cfg(not(feature = "extended"))]
@@ -856,9 +875,12 @@ mod tests {
                     | SampleType::I8
                     | SampleType::I16
             );
-            for id in 0..=21u8 {
+            for id in 0..=22u8 {
                 let zstd = match id {
-                    FILTER_ZSTD_ROWMIX | FILTER_ZSTD_ROWMIX_SG | FILTER_ZSTD_PALETTE_ROWMIX => {
+                    FILTER_ZSTD_ROWMIX
+                    | FILTER_ZSTD_ROWMIX_SG
+                    | FILTER_ZSTD_PALETTE_ROWMIX
+                    | FILTER_SPAN8_SKIP => {
                         matches!(channels, Channels::Rgb | Channels::Rgba)
                             && sample == SampleType::U8
                     }
@@ -890,8 +912,7 @@ mod tests {
             );
             assert_eq!(encode_candidates(channels, sample, false, false).count(), 1);
         }
-        assert!(lookup(22).is_none(), "filter id 22 must be unassigned");
-        assert!(lookup(23).is_none());
+        assert!(lookup(23).is_none(), "filter id 23 must be unassigned");
         assert!(lookup(255).is_none());
     }
 
