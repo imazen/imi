@@ -168,6 +168,61 @@ pub(crate) struct DecModel {
     pub cross: bool,
 }
 
+impl DecModel {
+    /// Fallibly build a 4-context `LOG_M = 10` (`NeighbourSum`) decode model
+    /// from already-validated normalized frequency tables (`sum == M` per ctx).
+    pub(crate) fn from_freqs(
+        tc: TokenCfg,
+        ctx_map: [u8; CLASSES],
+        freqs: &[[u32; 256]; NCTX],
+        ctx_shift: u32,
+        cross: bool,
+    ) -> Result<Self, Error> {
+        let asz = tc.alphabet() as usize;
+        if asz == 0 || asz > 256 {
+            return Err(Error::Corrupt("bad token alphabet"));
+        }
+        if ctx_map.iter().any(|&c| c as usize >= NCTX) {
+            return Err(Error::Corrupt("bad context map"));
+        }
+        let raw = bytemuck::allocation::try_zeroed_slice_box::<u32>(TABLE)
+            .map_err(|_| Error::TooLarge)?;
+        let mut dec: Box<[u32; TABLE]> = raw
+            .try_into()
+            .ok()
+            .ok_or(Error::Corrupt("bad decode table"))?;
+        let vt = tc.value_tokens();
+        let mut tok = Vec::new();
+        tok.try_reserve_exact(asz).map_err(|_| Error::TooLarge)?;
+        for t in 0..asz as u32 {
+            tok.push(token_base(t, &tc, vt));
+        }
+        for (c, f_row) in freqs.iter().enumerate() {
+            let slice = &f_row[..asz];
+            let sum = slice
+                .iter()
+                .try_fold(0u32, |acc, &f| acc.checked_add(f))
+                .ok_or(Error::Corrupt("bad frequency table"))?;
+            if sum != M {
+                return Err(Error::Corrupt("unnormalized frequency table"));
+            }
+            let dst = &mut dec[c << LOG_M..(c + 1) << LOG_M];
+            fill_context_lut(dst, slice, |sym| tok[sym].1);
+        }
+        Ok(Self {
+            dec,
+            tok,
+            ctx_shift,
+            ctx_map,
+            k: tc.k,
+            kr: tc.rk,
+            m: tc.m,
+            vt,
+            cross,
+        })
+    }
+}
+
 impl Model {
     pub(crate) fn alphabet(&self) -> usize {
         self.tc.alphabet() as usize

@@ -569,7 +569,7 @@ mod tier1_fuzz {
         let meta = Metadata::default();
         let def = ImiEncoderConfig::lossless();
 
-        // 1. RansV2 (RGB8, RGBA8 with alpha zero-runs, Gray8)
+        // 1. AdaptiveModels (RGB8, RGBA8 with alpha zero-runs, Gray8)
         let p_rgb = photo_u8(512, 256, 3, false);
         let p_rgb_info = ImageInfo::new(512, 256, Channels::Rgb, SampleType::U8);
         let f_rans_rgb = def
@@ -579,7 +579,7 @@ mod tier1_fuzz {
             header(&f_rans_rgb)
                 .unwrap()
                 .features
-                .contains(Feature::RansV2)
+                .contains(Feature::AdaptiveModels)
         );
 
         let p_rgba = photo_u8(512, 256, 4, true);
@@ -591,7 +591,7 @@ mod tier1_fuzz {
             header(&f_rans_rgba)
                 .unwrap()
                 .features
-                .contains(Feature::RansV2)
+                .contains(Feature::AdaptiveModels)
         );
 
         let p_gray = photo_u8(512, 512, 1, false);
@@ -603,7 +603,7 @@ mod tier1_fuzz {
             header(&f_rans_gray)
                 .unwrap()
                 .features
-                .contains(Feature::RansV2)
+                .contains(Feature::AdaptiveModels)
         );
 
         // 2. ZstdGroups (RGBA8 opaque + alpha, Gray8, U16, F16)
@@ -680,7 +680,7 @@ mod tier1_fuzz {
             .unwrap();
         assert_eq!(decode(&f_f16_512).unwrap().1, f16_px);
 
-        // 5. Multi-coder hybrid (RansV2 + ZstdGroups with 1-byte group tags)
+        // 5. Multi-coder hybrid (AdaptiveModels + ZstdGroups with 1-byte group tags)
         let hyb_info = ImageInfo::new(512, 256, Channels::Rgb, SampleType::U8);
         let mut hyb_px = photo_u8(512, 128, 3, false);
         hyb_px.extend_from_slice(&ui_u8(512, 128, 3, true));
@@ -689,7 +689,7 @@ mod tier1_fuzz {
             .encode_samples(ImageRef::packed(&hyb_px, &hyb_info), &meta)
             .unwrap();
         let hfeats = header(&f_hyb).unwrap().features;
-        assert!(hfeats.contains(Feature::RansV2) && hfeats.contains(Feature::ZstdGroups));
+        assert!(hfeats.contains(Feature::AdaptiveModels) && hfeats.contains(Feature::ZstdGroups));
 
         for (label, file, expected) in [
             ("rans_rgb", &f_rans_rgb, &p_rgb),
@@ -712,14 +712,19 @@ mod tier1_fuzz {
     fn tier1_malformed_headers_and_reserved_tags_fail_closed_under_tight_limits() {
         let meta = Metadata::default();
 
-        // Build real RansV2, ZstdDict, and multi-coder hybrid streams to mutate surgically.
+        // Build real AdaptiveModels, ZstdDict, and multi-coder hybrid streams to mutate surgically.
         let p_info = ImageInfo::new(512, 256, Channels::Rgb, SampleType::U8);
         let p_px = photo_u8(512, 256, 3, false);
         let f_rans = ImiEncoderConfig::lossless()
             .tune_lossless(|t| t.allow_zstd_groups = false)
             .encode_samples(ImageRef::packed(&p_px, &p_info), &meta)
             .unwrap();
-        assert!(header(&f_rans).unwrap().features.contains(Feature::RansV2));
+        assert!(
+            header(&f_rans)
+                .unwrap()
+                .features
+                .contains(Feature::AdaptiveModels)
+        );
 
         let d_info = ImageInfo::new(256, 256, Channels::Rgb, SampleType::U8);
         let d_px = repeating_stripes_rgb8(256, 256);
@@ -745,9 +750,9 @@ mod tier1_fuzz {
             .encode_samples(ImageRef::packed(&h_px, &h_info), &meta)
             .unwrap();
         let hf = header(&f_hyb).unwrap().features;
-        assert!(hf.contains(Feature::RansV2) && hf.contains(Feature::ZstdGroups));
+        assert!(hf.contains(Feature::AdaptiveModels) && hf.contains(Feature::ZstdGroups));
 
-        // A. Malformed & truncated RansV2Header (reserved log_m=2/3, nctx=3, k_low=3).
+        // A. Malformed & truncated AdaptiveModelTable (`H_ADAPTIVE_MODELS`, bit 7).
         {
             let (_, ps, pe) = find_data_chunk(&f_rans);
             let (setup, objects) = split_v4_data(&f_rans[ps..pe]);
@@ -755,45 +760,53 @@ mod tier1_fuzz {
             let present = read_varint(&setup, &mut q).unwrap();
             assert_eq!(
                 present,
-                (1 << 3) | (1 << 7),
-                "expected compact RansV2 present mask 0x88, got 0x{present:x}"
+                1 << 7,
+                "expected H_ADAPTIVE_MODELS present mask 0x80, got 0x{present:x}"
             );
+            assert_eq!(setup[q], 16, "expected 16 lanes for P_CRES");
             q += 1; // lanes u8
             let _hs = read_varint(&setup, &mut q).unwrap();
             let _gc = read_varint(&setup, &mut q).unwrap();
-            let rans_len_pos = q;
-            let rans_len = read_varint(&setup, &mut q).unwrap() as usize;
-            let rans_flags_pos = q;
-            assert!(rans_len > 4 && rans_flags_pos + rans_len <= setup.len());
+            q += 3 * 4; // 3 identity U8 channel maps (mode, bits, u16 LE value)
+            let tbl_len_pos = q;
+            let tbl_len = read_varint(&setup, &mut q).unwrap() as usize;
+            let tbl_start = q;
+            assert!(tbl_len > 8 && tbl_start + tbl_len <= setup.len());
 
-            // Reserved flag bit combinations in byte 0 of RansV2Header must fail closed.
-            for bad_vf in [
-                (setup[rans_flags_pos] & !0x03) | 0x02, // reserved log_m = 2 (future log_m=10)
-                (setup[rans_flags_pos] & !0x03) | 0x03, // reserved log_m = 3
-                (setup[rans_flags_pos] & !0x0c) | 0x0c, // reserved nctx = 3 (future nctx=32)
-                (setup[rans_flags_pos] & !0x30) | 0x30, // reserved k_low = 3 (future 16-bit)
+            // Reserved table_flags bits (2..=7), invalid model_count (0, 17),
+            // and reserved header_0/header_1 codes must fail closed with Corrupt.
+            for (offset, bad_val, desc) in [
+                (0usize, setup[tbl_start] | 0x04, "table_flags bit 2"),
+                (0usize, setup[tbl_start] | 0x80, "table_flags bit 7"),
+                (1usize, 0u8, "model_count=0"),
+                (1usize, 17u8, "model_count=17"),
+                (2usize, (setup[tbl_start + 2] & !0x07) | 0x03, "ctx_model=3"),
+                (2usize, setup[tbl_start + 2] | 0x18, "scale_code=3"),
+                (2usize, setup[tbl_start + 2] | 0x60, "pred_set=3"),
+                (3usize, setup[tbl_start + 3] | 0x03, "nctx_code=3"),
+                (3usize, setup[tbl_start + 3] | 0x40, "header_1 bit 6"),
             ] {
                 let mut bad_setup = setup.clone();
-                bad_setup[rans_flags_pos] = bad_vf;
+                bad_setup[tbl_start + offset] = bad_val;
                 let mutated =
                     replace_data_payload(&f_rans, &assemble_v4_data(&bad_setup, &objects));
                 assert!(
                     matches!(decode(&mutated), Err(Error::Corrupt(_))),
-                    "expected Corrupt for RansV2Header flags=0x{bad_vf:02x}"
+                    "expected Corrupt for AdaptiveModelTable {desc} (0x{bad_val:02x})"
                 );
                 replay_all_decode_fuzz_cores(&mutated);
             }
 
-            // Truncated RansV2Header inside V4 setup must fail closed without panic.
-            for trunc in [0usize, 1, 2, 16, rans_len / 2, rans_len - 1] {
-                let mut bad_setup = setup[..rans_len_pos].to_vec();
+            // Truncated AdaptiveModelTable inside V4 setup must fail closed without panic.
+            for trunc in [0usize, 1, 2, 16, tbl_len / 2, tbl_len - 1] {
+                let mut bad_setup = setup[..tbl_len_pos].to_vec();
                 push_varint(&mut bad_setup, trunc as u64);
-                bad_setup.extend_from_slice(&setup[rans_flags_pos..rans_flags_pos + trunc]);
+                bad_setup.extend_from_slice(&setup[tbl_start..tbl_start + trunc]);
                 let mutated =
                     replace_data_payload(&f_rans, &assemble_v4_data(&bad_setup, &objects));
                 assert!(
                     decode(&mutated).is_err(),
-                    "truncated RansV2Header len={trunc}"
+                    "truncated AdaptiveModelTable len={trunc}"
                 );
                 replay_all_decode_fuzz_cores(&mutated);
             }
@@ -844,7 +857,7 @@ mod tier1_fuzz {
             }
         }
 
-        // C. Reserved multi-coder group tags 3..=255 in hybrid UNIT_STRIPE objects must fail closed.
+        // C. Reserved multi-coder group tags 2..=255 in Adaptive+Zstd hybrid UNIT_STRIPE objects must fail closed.
         {
             let (_, ps, pe) = find_data_chunk(&f_hyb);
             let (mut setup, mut objects) = split_v4_data(&f_hyb[ps..pe]);
@@ -873,9 +886,9 @@ mod tier1_fuzz {
                 q < ubody.len(),
                 "expected 1-byte group tag in multi-coder hybrid unit"
             );
-            assert!(ubody[q] <= 2, "valid tag should be 0/1/2, got {}", ubody[q]);
+            assert!(ubody[q] <= 1, "valid tag should be 0/1, got {}", ubody[q]);
 
-            for reserved_tag in [3u8, 4, 15, 127, 255] {
+            for reserved_tag in [2u8, 3, 4, 15, 127, 255] {
                 let mut bad_objs = objects.clone();
                 bad_objs[unit_idx].1[q] = reserved_tag;
                 let mutated = replace_data_payload(&f_hyb, &assemble_v4_data(&setup, &bad_objs));

@@ -48,6 +48,7 @@ pub(crate) const NUM_PREDICTORS_INTER: u8 = 10;
 pub(crate) const P_MOD_CLAMPED_GRAD: u8 = 7;
 pub(crate) const P_MOD_AVG_NNE: u8 = 8;
 pub(crate) const P_MOD_PLANAR3: u8 = 9;
+#[cfg_attr(not(feature = "encode"), allow(dead_code))]
 pub(crate) const NUM_MOD_PREDICTORS: u8 = 10;
 
 /// Pseudo-predictor ID for 32-bit-intermediate Paeth (>14-bit samples).

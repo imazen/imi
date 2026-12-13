@@ -1,12 +1,18 @@
 use super::*;
+use alloc::vec;
 
+/// Encode one `P_CRES_*` group body AFTER `model_select` (steps 2, 3, 4a, 4c of Section 2.6).
+///
+/// Kept independent of `model_count` / `model_offset` so callers can prepend
+/// `model_select` cheaply for both pure `P_CRES_*` tables and unified
+/// `P_NSUM_STD + P_CRES_*` tables without re-encoding the rANS streams.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn encode_stripe_payload(
+pub(super) fn encode_stripe_body_after_select(
     st: &AnalyzedStripe,
     width: usize,
     rows: usize,
     nch: usize,
-    cfg: RansV2Config,
+    cfg: CresConfig,
     bucket_idx: &[usize],
     enc_tables: &[Vec<EncTable>],
     pulse: &dyn Pulse,
@@ -15,35 +21,15 @@ pub(super) fn encode_stripe_payload(
     let tc = token_cfg(cfg.k_low);
 
     let mut out = Vec::with_capacity(rows * width);
-    let mut bsel = 0u8;
-    for (s, &b) in bucket_idx.iter().enumerate().take(nch) {
-        bsel |= ((b as u8) & 3) << (2 * s);
-    }
-    out.push(bsel);
+    // 2. decor & 3. optional adapt_weights
     out.push(st.decor);
     if let Some(ref aw) = st.adapt {
         aw.write_to(&mut out, active);
     }
 
-    // Write packed 4-bit per-row predictors for dy = 1..rows
     let pred_bytes = rows.saturating_sub(1).div_ceil(2);
-    for s in 0..nch {
-        check_cancel(pulse)?;
-        let start = out.len();
-        out.resize(start + pred_bytes, 0);
-        for dy in 1..rows {
-            let idx = dy - 1;
-            let nib = st.preds[s][dy] & 0x0f;
-            if idx & 1 == 0 {
-                out[start + (idx >> 1)] |= nib;
-            } else {
-                out[start + (idx >> 1)] |= nib << 4;
-            }
-        }
-    }
 
-    // Encode each slot's 16-lane interleaved rANS stream!
-    // Collect per-step events in forward order, then reverse-encode!
+    // 4. Per-slot (4a. packed 4-bit predictors for dy=1..rows + 4c. 16-lane rANS stream)
     #[derive(Clone, Copy)]
     struct LaneStep {
         raw_ctx: u8,
@@ -54,6 +40,20 @@ pub(super) fn encode_stripe_payload(
 
     for s in 0..nch {
         check_cancel(pulse)?;
+        // 4a. Per-row predictors for dy = 1..rows (row 0 is implicit P_W)
+        let pred_start = out.len();
+        out.resize(pred_start + pred_bytes, 0);
+        for dy in 1..rows {
+            let idx = dy - 1;
+            let nib = st.preds[s][dy] & 0x0f;
+            if idx & 1 == 0 {
+                out[pred_start + (idx >> 1)] |= nib;
+            } else {
+                out[pred_start + (idx >> 1)] |= nib << 4;
+            }
+        }
+
+        // 4c. 16-lane interleaved rANS stream
         let et = &enc_tables[s][bucket_idx[s]];
         let has_cross = s == 1 || s == 2;
         let total_steps = rows * lw;
@@ -135,7 +135,6 @@ pub(super) fn encode_stripe_payload(
                                     nb: nb as u8,
                                 });
                             } else {
-                                // Emit individual zeros at each step in the short run
                                 let end_ls = dy * w_l + lx;
                                 for ls in (end_ls - run_len as usize)..end_ls {
                                     let rdy = ls / w_l;
@@ -260,7 +259,7 @@ pub(super) fn encode_stripe_payload(
 
         // Reverse-encode in exact opposite order of decode:
         // Decode step order: token (l=0..active), then extra (l=0..active).
-        // So encode reverse order: extra (l=active-1..0), then token (l=active-1..0)!
+        // So encode reverse order: extra (l=active-1..0), then token (l=active-1..0).
         let mut x_st = [RANS_L; NL];
         let mut rev_words: Vec<u16> = Vec::with_capacity(rows * width / 4 + 64);
         for (i, step) in events.iter().rev().enumerate() {
@@ -289,8 +288,8 @@ pub(super) fn encode_stripe_payload(
             }
         }
 
-        for l in 0..active {
-            out.extend_from_slice(&x_st[l].to_le_bytes());
+        for &x_lane in &x_st[..active] {
+            out.extend_from_slice(&x_lane.to_le_bytes());
         }
         put_varint(&mut out, rev_words.len() as u64);
         for &w in rev_words.iter().rev() {

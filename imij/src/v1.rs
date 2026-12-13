@@ -48,7 +48,7 @@ pub(crate) const H_QUICK_BITS: u64 = 1 << 4;
 /// V4 lossless setup presence bits for Tier-1 lossless alternatives.
 pub(crate) const H_ZSTD_GROUPS: u64 = 1 << 5;
 pub(crate) const H_ZSTD_DICT: u64 = 1 << 6;
-pub(crate) const H_RANS_V2: u64 = 1 << 7;
+pub(crate) const H_ADAPTIVE_MODELS: u64 = 1 << 7;
 pub(crate) const H_FAST_LZ: u64 = 1 << 8;
 pub(crate) const H_RANS_NCTX: u64 = 1 << 9;
 pub(crate) const H_RECORDS: u64 = 1 << 1;
@@ -86,8 +86,8 @@ pub(crate) fn head_features(info: &ImageInfo, head: &[u8]) -> crate::parse::head
         let mut r = ByteReader::new(head);
         let present = r.varint()?;
         let mut tier1 = Features::EMPTY;
-        if present & H_RANS_V2 != 0 {
-            tier1 = tier1.with(Feature::RansV2);
+        if present & H_ADAPTIVE_MODELS != 0 {
+            tier1 = tier1.with(Feature::AdaptiveModels);
         }
         if present & H_ZSTD_GROUPS != 0 {
             tier1 = tier1.with(Feature::ZstdGroups);
@@ -136,8 +136,10 @@ pub(crate) fn head_features(info: &ImageInfo, head: &[u8]) -> crate::parse::head
                 }
             }
         }
-        let n = r.var_usize()?;
-        r.bytes(n)?;
+        if present & H_ADAPTIVE_MODELS == 0 || present & H_PALETTE != 0 {
+            let n = r.var_usize()?;
+            r.bytes(n)?;
+        }
         if present & H_RECORDS != 0 {
             let n = r.var_usize()?;
             let mut rr = ByteReader::new(r.bytes(n)?);
@@ -2739,7 +2741,7 @@ pub(crate) struct Parsed<'a> {
     pub fast_lz_groups: bool,
     pub rans_nctx_groups: bool,
     pub zstd_shared: Option<alloc::sync::Arc<crate::v4::zstd_filter::SharedZstdContext>>,
-    pub rans_v2: Option<alloc::sync::Arc<crate::v4::rans_v2::RansV2Header>>,
+    pub adaptive_models: Option<alloc::sync::Arc<crate::v4::adaptive::AdaptiveModelTable>>,
     pub info: ImageInfo,
     pub layout: Layout,
     pub lw: usize,
@@ -3097,7 +3099,7 @@ impl Parsed<'_> {
             fast_lz_groups: self.fast_lz_groups,
             rans_nctx_groups: self.rans_nctx_groups,
             zstd_shared: self.zstd_shared,
-            rans_v2: self.rans_v2,
+            adaptive_models: self.adaptive_models,
             info: self.info,
             layout: self.layout,
             lw: self.lw,
@@ -3306,7 +3308,7 @@ pub(crate) fn parse_head_nested(
         .without(Feature::FloatShift)
         .without(Feature::ValueTables)
         .without(Feature::AdaptiveColor)
-        .without(Feature::RansV2)
+        .without(Feature::AdaptiveModels)
         .without(Feature::ZstdGroups)
         .without(Feature::ZstdDict)
         .without(Feature::FastLz);
@@ -3379,37 +3381,34 @@ macro_rules! parse_head_body {
             | H_QUICK
             | H_QUICK_BITS
             | if cfg!(feature = "lab") { H_LAB_BANK } else { 0 }
-            | if $v4 { H_RANS_V2 | H_ZSTD_GROUPS | H_ZSTD_DICT | H_FAST_LZ | H_RANS_NCTX } else { 0 };
+            | if $v4 { H_ADAPTIVE_MODELS | H_ZSTD_GROUPS | H_ZSTD_DICT | H_FAST_LZ | H_RANS_NCTX } else { 0 };
         if present & !known != 0 {
             return Err(Error::Unsupported("unknown lossless head field"));
         }
         let quick = present & H_QUICK != 0;
         let quick_bits = present & H_QUICK_BITS != 0;
-        let rans_flag = present & H_RANS_V2 != 0;
+        let adaptive_flag = present & H_ADAPTIVE_MODELS != 0;
         let zstd_groups = present & H_ZSTD_GROUPS != 0;
         let zstd_dict = present & H_ZSTD_DICT != 0;
         let fast_lz_groups = present & H_FAST_LZ != 0;
         let rans_nctx_groups = present & H_RANS_NCTX != 0;
         if rans_nctx_groups && (!declared.allows(Feature::RansNctx)
-            || !quick || quick_bits || nested || rans_flag || zstd_groups
+            || !quick || quick_bits || nested || adaptive_flag || zstd_groups
             || !crate::v4::rans_nctx::supports_format(info.channels, info.sample))
         {
             return Err(Error::Corrupt("invalid V4 north-context rANS head"));
         }
 
-        if rans_flag {
-            if !declared.allows(Feature::RansV2) {
-                return Err(Error::Corrupt("rANS V2 without the feature rans_v2"));
+        if adaptive_flag {
+            if !declared.allows(Feature::AdaptiveModels) {
+                return Err(Error::Corrupt(
+                    "V4 adaptive models without the feature adaptive_models",
+                ));
             }
-            if quick_bits
-                || nested
-                || info.sample != SampleType::U8
-                || !matches!(
-                    info.channels,
-                    crate::Channels::Gray | crate::Channels::Rgb | crate::Channels::Rgba
-                )
-            {
-                return Err(Error::Corrupt("rANS V2 requires independent Gray8/RGB8/RGBA8"));
+            if quick || quick_bits || nested || (present & H_LAB_BANK != 0) || bank.is_some() {
+                return Err(Error::Corrupt(
+                    "V4 adaptive models require independent non-quick lossless setup",
+                ));
             }
         }
 
@@ -3444,7 +3443,6 @@ macro_rules! parse_head_body {
             return Err(Error::Corrupt("quick bit smarts without feature"));
         }
         if quick
-            && !rans_flag
             && !zstd_groups
             && !fast_lz_groups
             && !rans_nctx_groups
@@ -3600,18 +3598,33 @@ macro_rules! parse_head_body {
         let ns = layout.slot_channel.len();
         if quick {
             admission.quick(&info, hs, gcols, quick_bits)?;
+        } else if adaptive_flag {
+            let lut: u128 = layout
+                .maps
+                .iter()
+                .map(|m| {
+                    OutMap::lut_entries(m, info.sample.word_depth()) as u128
+                        * core::mem::size_of::<u32>() as u128
+                })
+                .sum();
+            let pal_bytes = if has_pal { 24 * 1024 } else { 0 };
+            if lut + pal_bytes > 0 {
+                admission.v4_model_bytes(lut + pal_bytes)?;
+            }
         } else {
             admission.lossless(&info, &layout, lanes, hs, gcols, has_pal)?;
         }
-        let mlen = if quick {
+        let skip_v3_main = quick || adaptive_flag;
+        let skip_v3_blob = quick || (adaptive_flag && !has_pal);
+        let mlen = if skip_v3_blob {
             0
         } else {
             tf!("model bytes", r, head_io!($mode, r.var_usize()))
         };
         let mb = head_model_bytes!($mode, r, mlen);
         let mut br = BitReader::new(mb);
-        let mut models = Vec::with_capacity(ns);
-        for s in 0..if quick { 0 } else { ns } {
+        let mut models = Vec::with_capacity(if skip_v3_main { 0 } else { ns });
+        for s in 0..if skip_v3_main { 0 } else { ns } {
             admission.check()?;
             let md = Model::read(&mut br, layout.slot_bits[s], bank)?;
             if md.cross && !(s >= 1 && s < layout.color_slots) {
@@ -3835,20 +3848,20 @@ macro_rules! parse_head_body {
             .iter()
             .map(|&c| coded_label(&info, c))
             .collect();
-        let rans_v2 = if rans_flag {
-            let n = tf!("rans ctx bytes", r, head_io!($mode, r.var_usize()));
-            if n == 0 || n > crate::v4::rans_v2::MAX_HEADER_BYTES {
-                return Err(Error::Corrupt("rANS V2 header length"));
+        let adaptive_models = if adaptive_flag {
+            let n = tf!("adaptive models bytes", r, head_io!($mode, r.var_usize()));
+            if n == 0 || n > crate::v4::adaptive::MAX_ADAPTIVE_TABLE_BYTES {
+                return Err(Error::Corrupt("V4 adaptive model table length"));
             }
             let raw = head_io!($mode, r.bytes(n));
-            let mut sr = ByteReader::new(raw);
-            let slots = info.channels.count();
-            admission.v4_model_bytes(crate::v4::rans_v2::RansV2Header::working_bytes(raw, slots)?)?;
-            let hdr = crate::v4::rans_v2::RansV2Header::parse(&mut sr, slots)?;
-            if sr.remaining() != 0 {
-                return Err(Error::Corrupt("rANS V2 header trailing bytes"));
-            }
-            Some(alloc::sync::Arc::new(hdr))
+            let tbl = crate::v4::adaptive::AdaptiveModelTable::parse(
+                raw,
+                &info,
+                &layout,
+                lanes,
+                admission,
+            )?;
+            Some(alloc::sync::Arc::new(tbl))
         } else {
             None
         };
@@ -3874,7 +3887,7 @@ macro_rules! parse_head_body {
             fast_lz_groups,
             rans_nctx_groups,
             zstd_shared,
-            rans_v2,
+            adaptive_models,
             info,
             layout,
             lw,
@@ -5729,7 +5742,8 @@ pub(crate) struct NumericShape {
     pub(crate) bilevel: bool,
     pub(crate) inter: bool,
     pub(crate) zstd_groups: bool,
-    pub(crate) rans_v2: bool,
+    pub(crate) adaptive_nsum: bool,
+    pub(crate) adaptive_cres: bool,
     pub(crate) fast_lz_groups: bool,
     pub(crate) rans_nctx_groups: bool,
 }
@@ -5752,15 +5766,15 @@ enum NumericCoreKind {
 #[derive(Default)]
 pub(crate) struct NumericCore {
     inner: NumericCoreKind,
-    rans_v2: crate::v4::rans_v2::RansV2Scratch,
+    cres: crate::v4::adaptive::cres::CresScratch,
     hybrid_zstd: crate::v4::zstd_filter::ZstdFilterScratch,
     fast_lz: crate::v4::fast_lz::FastLzScratch,
     rans_nctx: crate::v4::rans_nctx::Scratch,
 }
 
 impl NumericCore {
-    pub(crate) fn rans_v2_scratch(&mut self) -> &mut crate::v4::rans_v2::RansV2Scratch {
-        &mut self.rans_v2
+    pub(crate) fn cres_scratch(&mut self) -> &mut crate::v4::adaptive::cres::CresScratch {
+        &mut self.cres
     }
 
     pub(crate) fn zstd_filter_scratch(&mut self) -> &mut crate::v4::zstd_filter::ZstdFilterScratch {
@@ -5794,6 +5808,69 @@ impl NumericCore {
             NumericCoreKind::U32(c) => c,
             _ => unreachable!(),
         }
+    }
+
+    /// Decode one V4 `P_NSUM_STD` adaptive group directly into strided output
+    /// rows using the shared Tag 0 SIMD/scalar kernels and strict terminal-state
+    /// validation.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn decode_adaptive_nsum(
+        &mut self,
+        info: &ImageInfo,
+        layout: &Layout,
+        om: &OutMap,
+        lanes: usize,
+        slot_models: &[&DecModel],
+        width: usize,
+        rows: usize,
+        decor: u8,
+        adapt_pix: Option<crate::adapt_color::AdaptWeights>,
+        preds: &[u8],
+        words: &[Words<'_>],
+        init_states: &[LaneState],
+        output: &mut [u8],
+        stride: usize,
+        check: &impl Fn() -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let narrow = layout.slot_bits.iter().all(|&b| b <= 16);
+        #[cfg(any(feature = "extended", feature = "encode"))]
+        if !narrow {
+            return self.core32().decode_adaptive_nsum(
+                info,
+                layout,
+                om,
+                lanes,
+                slot_models,
+                width,
+                rows,
+                decor,
+                adapt_pix,
+                preds,
+                words,
+                init_states,
+                output,
+                stride,
+                check,
+            );
+        }
+        let _ = narrow;
+        self.core16().decode_adaptive_nsum(
+            info,
+            layout,
+            om,
+            lanes,
+            slot_models,
+            width,
+            rows,
+            decor,
+            adapt_pix,
+            preds,
+            words,
+            init_states,
+            output,
+            stride,
+            check,
+        )
     }
 }
 
@@ -5847,20 +5924,21 @@ pub(crate) struct RefRows<S> {
 /// Coded reference values of `out_row` (the previous frame's pixels) per
 /// slot, step-major.
 fn ref_row<S: crate::px::Px>(
-    p: &Parsed<'_>,
+    info: &ImageInfo,
+    layout: &Layout,
     out_row: &[u8],
     widths: &[u32; NL],
     lw: usize,
     dst: &mut [Vec<S>],
 ) {
-    let nch = p.info.channels.count();
-    let bps = p.info.sample.bytes();
+    let nch = info.channels.count();
+    let bps = info.sample.bytes();
     for (s, d) in dst.iter_mut().enumerate() {
-        let c = p.layout.slot_channel[s];
-        let m = &p.layout.maps[c];
+        let c = layout.slot_channel[s];
+        let m = &layout.maps[c];
         // Integer samples through an Lsb map: the sample, masked.
         let plain =
-            m.mode == MapMode::Lsb && matches!(p.info.sample, SampleType::U8 | SampleType::U16);
+            m.mode == MapMode::Lsb && matches!(info.sample, SampleType::U8 | SampleType::U16);
         let mask = crate::mask_of(m.bits as u32);
         // One-channel Lsb rows: the coded value is the sample masked, so the
         // conversion is a lanes-by-steps transpose of the row's samples.
@@ -5922,7 +6000,7 @@ fn ref_row<S: crate::px::Px>(
                 d[x * NL + l] = S::put(if plain {
                     raw & mask
                 } else {
-                    coded_ref(m, p.layout.table(c), p.info.sample, raw)
+                    coded_ref(m, layout.table(c), info.sample, raw)
                 });
             }
         }
@@ -6063,6 +6141,37 @@ pub(crate) fn expand<S: crate::px::Px>(
         32 => expand_row::<S, 32>(t, idx, wd, lw, out_row),
         _ => unreachable!(),
     }
+}
+
+fn ensure_step_rows_fallible<S: crate::px::Px>(
+    buf: &mut Vec<Vec<S>>,
+    ns: usize,
+    step_row: usize,
+    zero: bool,
+) -> Result<(), Error> {
+    buf.truncate(ns);
+    if buf.len() < ns {
+        buf.try_reserve_exact(ns - buf.len())
+            .map_err(|_| Error::TooLarge)?;
+        while buf.len() < ns {
+            buf.push(Vec::new());
+        }
+    }
+    for row in buf.iter_mut() {
+        if zero {
+            row.clear();
+            row.try_reserve_exact(step_row)
+                .map_err(|_| Error::TooLarge)?;
+            row.resize(step_row, S::default());
+        } else if row.len() < step_row {
+            row.try_reserve_exact(step_row - row.len())
+                .map_err(|_| Error::TooLarge)?;
+            row.resize(step_row, S::default());
+        } else {
+            row.truncate(step_row);
+        }
+    }
+    Ok(())
 }
 
 fn ensure_step_rows<S: crate::px::Px>(
@@ -6600,6 +6709,159 @@ impl<S: crate::px::Px> StripeCore<S> {
         if self.pal.is_some() {
             return self.next_row_pal(words, p, om, out_row);
         }
+        self.decode_normal_row_with(
+            words,
+            &p.info,
+            &p.layout,
+            om,
+            out_row,
+            |s| &p.models[s],
+            false,
+        )
+    }
+
+    /// Decode one `P_NSUM_STD` adaptive group directly into strided rows with
+    /// fallible scratch allocation and mandatory strict terminal-state checks.
+    #[allow(clippy::too_many_arguments)]
+    fn decode_adaptive_nsum(
+        &mut self,
+        info: &ImageInfo,
+        layout: &Layout,
+        om: &OutMap,
+        lanes: usize,
+        slot_models: &[&DecModel],
+        width: usize,
+        rows: usize,
+        decor: u8,
+        adapt_pix: Option<crate::adapt_color::AdaptWeights>,
+        preds: &[u8],
+        words: &[Words<'_>],
+        init_states: &[LaneState],
+        output: &mut [u8],
+        stride: usize,
+        check: &impl Fn() -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let ns = layout.slot_channel.len();
+        if width == 0
+            || rows == 0
+            || !(1..=NL).contains(&lanes)
+            || slot_models.len() != ns
+            || words.len() != ns
+            || init_states.len() != ns
+            || preds.len() != rows
+        {
+            return Err(Error::Corrupt("V4 adaptive NeighbourSum shape"));
+        }
+        let bpp = info.bytes_per_pixel();
+        let row_bytes = width.checked_mul(bpp).ok_or(Error::TooLarge)?;
+        let extent = (rows - 1)
+            .checked_mul(stride)
+            .and_then(|v| v.checked_add(row_bytes))
+            .ok_or(Error::TooLarge)?;
+        if stride < row_bytes || output.len() < extent {
+            return Err(Error::InvalidInput("V4 adaptive output extent/stride"));
+        }
+        let lw = width.div_ceil(lanes);
+        let widths = lane_widths(width, lw);
+        let step_row = lw.checked_mul(NL).ok_or(Error::TooLarge)?;
+        let need_zero = widths[NL - 1] as usize != lw;
+
+        let prev_refs = self.refs.take();
+        self.pal = None;
+        self.bl = None;
+        self.tp = None;
+        self.preds.clear();
+        self.preds
+            .try_reserve_exact(rows.saturating_sub(self.preds.capacity()))
+            .map_err(|_| Error::TooLarge)?;
+        self.preds.extend_from_slice(preds);
+
+        let refs = if preds.iter().any(|&q| q >= predict::P_REF) {
+            let mut rf = prev_refs.unwrap_or(RefRows {
+                cur: Vec::new(),
+                prev: Vec::new(),
+                need: Vec::new(),
+            });
+            ensure_step_rows_fallible(&mut rf.cur, ns, step_row, need_zero)?;
+            ensure_step_rows_fallible(&mut rf.prev, ns, step_row, need_zero)?;
+            rf.need.clear();
+            rf.need
+                .try_reserve_exact(rows.saturating_sub(rf.need.capacity()))
+                .map_err(|_| Error::TooLarge)?;
+            rf.need.extend((0..rows).map(|r| {
+                preds[r] >= predict::P_REF
+                    || preds.get(r + 1).is_some_and(|&q| q >= predict::P_REF_W)
+            }));
+            Some(rf)
+        } else {
+            None
+        };
+
+        self.states.clear();
+        self.states
+            .try_reserve_exact(ns.saturating_sub(self.states.capacity()))
+            .map_err(|_| Error::TooLarge)?;
+        for st in init_states {
+            self.states.push(LaneState {
+                x: st.x,
+                run: st.run,
+                wp: st.wp,
+            });
+        }
+        ensure_step_rows_fallible(&mut self.res_prev, ns, step_row, need_zero)?;
+        ensure_step_rows_fallible(&mut self.res_cur, ns, step_row, need_zero)?;
+        ensure_step_rows_fallible(&mut self.val_prev, ns, step_row, need_zero)?;
+        ensure_step_rows_fallible(&mut self.val_cur, ns, step_row, need_zero)?;
+        if need_zero {
+            self.res_next0.clear();
+            self.res_next0
+                .try_reserve_exact(step_row.saturating_sub(self.res_next0.capacity()))
+                .map_err(|_| Error::TooLarge)?;
+            self.res_next0.resize(step_row, S::default());
+        } else if self.res_next0.len() < step_row {
+            self.res_next0
+                .try_reserve_exact(step_row - self.res_next0.len())
+                .map_err(|_| Error::TooLarge)?;
+            self.res_next0.resize(step_row, S::default());
+        } else {
+            self.res_next0.truncate(step_row);
+        }
+        self.rows = rows;
+        self.row = 0;
+        self.lw = lw;
+        self.decor = decor;
+        self.widths = widths;
+        self.ahead0 = false;
+        self.refs = refs;
+        self.adapt_pix = adapt_pix;
+
+        for y in 0..rows {
+            check()?;
+            self.decode_normal_row_with(
+                words,
+                info,
+                layout,
+                om,
+                &mut output[y * stride..][..row_bytes],
+                |s| slot_models[s],
+                true,
+            )?;
+        }
+        Ok(())
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn decode_normal_row_with<'m>(
+        &mut self,
+        words: &[Words<'_>],
+        info: &ImageInfo,
+        layout: &Layout,
+        om: &OutMap,
+        out_row: &mut [u8],
+        slot_model: impl Fn(usize) -> &'m DecModel,
+        strict_terminal: bool,
+    ) -> Result<(), Error> {
         let row = self.row;
         debug_assert!(row < self.rows);
         let lw = self.lw;
@@ -6613,11 +6875,11 @@ impl<S: crate::px::Px> StripeCore<S> {
             if s == 1 && ns >= 3 && row + 1 < self.rows {
                 let (head, rest) = self.res_cur.split_at_mut(1);
                 let (r1, r2) = rest.split_at_mut(1);
-                let c = |k: usize| p.models[k].cross.then(|| head[0].as_slice());
+                let c = |k: usize| slot_model(k).cross.then(|| head[0].as_slice());
                 let (s0, s12) = self.states.split_at_mut(1);
                 let (s1, s2) = s12.split_at_mut(1);
                 if decode_row_triple(
-                    [&p.models[1], &p.models[2], &p.models[0]],
+                    [slot_model(1), slot_model(2), slot_model(0)],
                     [&words[1], &words[2], &words[0]],
                     [&mut s1[0], &mut s2[0], &mut s0[0]],
                     &self.widths,
@@ -6638,10 +6900,10 @@ impl<S: crate::px::Px> StripeCore<S> {
             if s >= 1 && s + 1 < ns {
                 let (head, rest) = self.res_cur.split_at_mut(s);
                 let (ra, rb) = rest.split_at_mut(1);
-                let c = |k: usize| p.models[k].cross.then(|| head[0].as_slice());
+                let c = |k: usize| slot_model(k).cross.then(|| head[0].as_slice());
                 let (sa, sb) = self.states.split_at_mut(s + 1);
                 if decode_row_pair(
-                    [&p.models[s], &p.models[s + 1]],
+                    [slot_model(s), slot_model(s + 1)],
                     [&words[s], &words[s + 1]],
                     [&mut sa[s], &mut sb[0]],
                     &self.widths,
@@ -6656,13 +6918,14 @@ impl<S: crate::px::Px> StripeCore<S> {
                 }
             }
             let (before, rest) = self.res_cur.split_at_mut(s);
-            let cross = if p.models[s].cross {
+            let md = slot_model(s);
+            let cross = if md.cross {
                 Some(before[0].as_slice())
             } else {
                 None
             };
             decode_row(
-                &p.models[s],
+                md,
                 &words[s],
                 &mut self.states[s],
                 &self.widths,
@@ -6681,20 +6944,20 @@ impl<S: crate::px::Px> StripeCore<S> {
             // The output row still holds the previous frame: read it before
             // overwriting it (the next row's predictor 9 needs it too).
             core::mem::swap(&mut rf.cur, &mut rf.prev);
-            ref_row(p, out_row, &self.widths, lw, &mut rf.cur);
+            ref_row(info, layout, out_row, &self.widths, lw, &mut rf.cur);
         }
         if pred >= predict::P_REF {
             let rf = self.refs.as_ref().unwrap();
             let simd = match (S::rows16(&self.res_cur), S::rows16(&self.val_prev)) {
                 (Some(r), Some(vp)) => {
                     let vc = S::rows16_mut(&mut self.val_cur).unwrap();
-                    recon_row_inter_simd(&p.layout, r, vp, vc, rf, lw, pred, decor)
+                    recon_row_inter_simd(layout, r, vp, vc, rf, lw, pred, decor)
                 }
                 _ => false,
             };
             if !simd {
                 recon_row_inter(
-                    &p.layout,
+                    layout,
                     &self.res_cur,
                     &self.val_prev,
                     &mut self.val_cur,
@@ -6705,25 +6968,25 @@ impl<S: crate::px::Px> StripeCore<S> {
                 );
             }
             write_output_row(om, &self.val_cur, &self.widths, lw, out_row);
-            return self.finish_row(words, ahead_next);
+            return self.finish_row(words, ahead_next, strict_terminal);
         }
         let eff_decor = if self.adapt_pix.is_some() { 0 } else { decor };
         let simd = match (S::rows16(&self.res_cur), S::rows16(&self.val_prev)) {
             (Some(r), Some(vp)) => {
                 let vc = S::rows16_mut(&mut self.val_cur).unwrap();
-                recon_row_simd(&p.layout, r, vp, vc, &self.widths, lw, row, pred, eff_decor)
+                recon_row_simd(layout, r, vp, vc, &self.widths, lw, row, pred, eff_decor)
             }
             _ => match (S::rows32(&self.res_cur), S::rows32(&self.val_prev)) {
                 (Some(r), Some(vp)) => {
                     let vc = S::rows32_mut(&mut self.val_cur).unwrap();
-                    recon_row_simd32(&p.layout, r, vp, vc, &self.widths, lw, row, pred, eff_decor)
+                    recon_row_simd32(layout, r, vp, vc, &self.widths, lw, row, pred, eff_decor)
                 }
                 _ => false,
             },
         };
         if !simd {
             recon_row_scalar_only(
-                &p.layout,
+                layout,
                 &self.res_cur,
                 &self.val_prev,
                 &mut self.val_cur,
@@ -6738,11 +7001,16 @@ impl<S: crate::px::Px> StripeCore<S> {
         } else {
             write_output_row(om, &self.val_cur, &self.widths, lw, out_row);
         }
-        self.finish_row(words, ahead_next)
+        self.finish_row(words, ahead_next, strict_terminal)
     }
 
-    /// End of a row: rotate the row buffers; overrun check after the last.
-    fn finish_row(&mut self, words: &[Words<'_>], ahead_next: bool) -> Result<(), Error> {
+    /// End of a row: rotate the row buffers; overrun/terminal check after the last.
+    fn finish_row(
+        &mut self,
+        words: &[Words<'_>],
+        ahead_next: bool,
+        strict_terminal: bool,
+    ) -> Result<(), Error> {
         core::mem::swap(&mut self.res_prev, &mut self.res_cur);
         core::mem::swap(&mut self.val_prev, &mut self.val_cur);
         if ahead_next {
@@ -6752,10 +7020,20 @@ impl<S: crate::px::Px> StripeCore<S> {
         self.row += 1;
         if self.row == self.rows {
             for (s, st) in self.states.iter().enumerate() {
-                if st.wp > words[s].len {
-                    return Err(Error::Corrupt("lane stream overrun"));
+                if strict_terminal {
+                    if st.wp != words[s].len {
+                        return Err(Error::Corrupt("V4 adaptive rANS stream length mismatch"));
+                    }
+                    check_runs_ended(st)?;
+                    if st.x != [crate::rans::RANS_L; NL] {
+                        return Err(Error::Corrupt("V4 adaptive rANS terminal state mismatch"));
+                    }
+                } else {
+                    if st.wp > words[s].len {
+                        return Err(Error::Corrupt("lane stream overrun"));
+                    }
+                    check_runs_ended(st)?;
                 }
-                check_runs_ended(st)?;
             }
         }
         Ok(())

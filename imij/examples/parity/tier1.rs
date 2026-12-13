@@ -211,7 +211,7 @@ pub(super) fn append(f: &mut Fixtures<'_>) {
         &p_rgb_info,
         &p_rgb,
         &def,
-        Some(Feature::RansV2),
+        Some(Feature::AdaptiveModels),
     );
     save_tier1(
         f,
@@ -219,7 +219,7 @@ pub(super) fn append(f: &mut Fixtures<'_>) {
         &p_rgb_info,
         &p_rgb,
         &fast,
-        Some(Feature::RansV2),
+        Some(Feature::AdaptiveModels),
     );
 
     let p_rgba_info = ImageInfo::new(513, 257, Channels::Rgba, SampleType::U8);
@@ -230,7 +230,7 @@ pub(super) fn append(f: &mut Fixtures<'_>) {
         &p_rgba_info,
         &p_rgba,
         &def,
-        Some(Feature::RansV2),
+        Some(Feature::AdaptiveModels),
     );
     save_tier1(
         f,
@@ -238,7 +238,7 @@ pub(super) fn append(f: &mut Fixtures<'_>) {
         &p_rgba_info,
         &p_rgba,
         &compact,
-        Some(Feature::RansV2),
+        Some(Feature::AdaptiveModels),
     );
 
     let p_gray_info = ImageInfo::new(513, 513, Channels::Gray, SampleType::U8);
@@ -249,7 +249,7 @@ pub(super) fn append(f: &mut Fixtures<'_>) {
         &p_gray_info,
         &p_gray,
         &def,
-        Some(Feature::RansV2),
+        Some(Feature::AdaptiveModels),
     );
 
     // 2. Zstd filter groups across RGB8, RGBA8 (opaque expand & alpha), Gray8, U16, F16
@@ -341,7 +341,7 @@ pub(super) fn append(f: &mut Fixtures<'_>) {
         None,
     );
 
-    // 5. Multi-coder hybrid stream (1-byte group tag mixing RansV2 + ZstdGroups)
+    // 5. Multi-coder hybrid stream (1-byte group tag mixing AdaptiveModels + ZstdGroups)
     let hyb_info = ImageInfo::new(513, 384, Channels::Rgb, SampleType::U8);
     let mut hyb_px = photo_u8(513, 256, 3, false);
     hyb_px.extend_from_slice(&ui_u8(513, 128, 3, true));
@@ -354,8 +354,8 @@ pub(super) fn append(f: &mut Fixtures<'_>) {
         .unwrap();
     let hyb_feats = imij::header(&hyb_enc).unwrap().features;
     assert!(
-        hyb_feats.contains(Feature::RansV2) && hyb_feats.contains(Feature::ZstdGroups),
-        "tier1-hybrid-mixed-rgb8: expected RansV2+ZstdGroups, got {hyb_feats:?}"
+        hyb_feats.contains(Feature::AdaptiveModels) && hyb_feats.contains(Feature::ZstdGroups),
+        "tier1-hybrid-mixed-rgb8: expected AdaptiveModels+ZstdGroups, got {hyb_feats:?}"
     );
     f.save("tier1-hybrid-mixed-rgb8", &hyb_info, &hyb_px, hyb_enc, true);
 }

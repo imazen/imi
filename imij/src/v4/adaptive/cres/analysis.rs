@@ -76,13 +76,14 @@ fn transform_planes(
     width: usize,
     rows: usize,
     channels: Channels,
+    coded_slots: usize,
     decor: u8,
     adapt: Option<&AdaptWeights>,
     pulse: &dyn Pulse,
 ) -> Result<Vec<Vec<u8>>, Error> {
     let nch = channels.count();
     let (lw, widths, active) = lane_widths(width);
-    let mut planes = vec![vec![0u8; rows * width]; nch];
+    let mut planes = vec![vec![0u8; rows * width]; coded_slots];
     match channels {
         Channels::Gray => {
             for dy in 0..rows {
@@ -112,7 +113,7 @@ fn transform_planes(
                             planes[0][idx] = g;
                             planes[1][idx] = (i32::from(r) - ((wgr * gs) >> 5)) as u8;
                             planes[2][idx] = (i32::from(b) - ((wgb * gs + wrb * rs) >> 5)) as u8;
-                            if nch == 4 {
+                            if coded_slots == 4 {
                                 planes[3][idx] = row[p + 3];
                             }
                         }
@@ -124,7 +125,7 @@ fn transform_planes(
                             planes[0][idx] = g;
                             planes[1][idx] = r.wrapping_sub(g);
                             planes[2][idx] = b.wrapping_sub(g);
-                            if nch == 4 {
+                            if coded_slots == 4 {
                                 planes[3][idx] = row[p + 3];
                             }
                         }
@@ -135,7 +136,7 @@ fn transform_planes(
                             planes[0][idx] = row[p + 1];
                             planes[1][idx] = row[p];
                             planes[2][idx] = row[p + 2];
-                            if nch == 4 {
+                            if coded_slots == 4 {
                                 planes[3][idx] = row[p + 3];
                             }
                         }
@@ -179,7 +180,8 @@ pub(super) fn analyze_stripe(
     width: usize,
     rows: usize,
     channels: Channels,
-    cfg: RansV2Config,
+    coded_slots: usize,
+    cfg: CresConfig,
     pulse: &dyn Pulse,
 ) -> Result<AnalyzedStripe, Error> {
     check_cancel(pulse)?;
@@ -189,9 +191,29 @@ pub(super) fn analyze_stripe(
     let asz = active_alphabet(tc);
 
     // Select best decorrelation mode (0=none, 1=SG, 4=DECOR_ADAPT_PIX).
-    let (decor, adapt, planes) = if nch >= 3 {
-        let p0 = transform_planes(pixels, stride, width, rows, channels, 0, None, pulse)?;
-        let p1 = transform_planes(pixels, stride, width, rows, channels, 1, None, pulse)?;
+    let (decor, adapt, planes) = if coded_slots >= 3 {
+        let p0 = transform_planes(
+            pixels,
+            stride,
+            width,
+            rows,
+            channels,
+            coded_slots,
+            0,
+            None,
+            pulse,
+        )?;
+        let p1 = transform_planes(
+            pixels,
+            stride,
+            width,
+            rows,
+            channels,
+            coded_slots,
+            1,
+            None,
+            pulse,
+        )?;
         let aw = fit_adapt_weights(pixels, stride, width, rows, nch, pulse)?;
         let p4 = transform_planes(
             pixels,
@@ -199,6 +221,7 @@ pub(super) fn analyze_stripe(
             width,
             rows,
             channels,
+            coded_slots,
             DECOR_ADAPT_PIX,
             Some(&aw),
             pulse,
@@ -217,15 +240,25 @@ pub(super) fn analyze_stripe(
         (
             0,
             None,
-            transform_planes(pixels, stride, width, rows, channels, 0, None, pulse)?,
+            transform_planes(
+                pixels,
+                stride,
+                width,
+                rows,
+                channels,
+                coded_slots,
+                0,
+                None,
+                pulse,
+            )?,
         )
     };
 
-    let mut preds = vec![vec![0u8; rows]; nch];
-    let mut res_zz = vec![vec![0u16; rows * width]; nch];
-    let mut hists = vec![vec![vec![0u64; asz]; RAW_CLASSES]; nch];
+    let mut preds = vec![vec![0u8; rows]; coded_slots];
+    let mut res_zz = vec![vec![0u16; rows * width]; coded_slots];
+    let mut hists = vec![vec![vec![0u64; asz]; RAW_CLASSES]; coded_slots];
 
-    for s in 0..nch {
+    for s in 0..coded_slots {
         let p = &planes[s];
         preds[s][0] = P_W;
         // Row 0: P_W per lane

@@ -1,11 +1,13 @@
 use super::*;
+use crate::v4::adaptive::{TABLE_FLAG_PER_SLOT_SELECT, write_model_select};
+use alloc::vec;
 
 #[path = "analysis.rs"]
 mod analysis;
 #[path = "payload.rs"]
 mod payload;
 use analysis::{AnalyzedStripe, analyze_stripe};
-use payload::encode_stripe_payload;
+use payload::encode_stripe_body_after_select;
 
 fn check_cancel(pulse: &dyn Pulse) -> Result<(), Error> {
     pulse.check().map_err(|_| Error::Cancelled)
@@ -192,13 +194,110 @@ fn cluster_contexts(
     (ctx_map, freqs)
 }
 
+/// Encoded `P_CRES_*` models and stripe bodies (after `model_select`), ready
+/// to emit either as a pure `P_CRES_*` `AdaptiveModelTable` or combined with
+/// `P_NSUM_STD` in one unified `AdaptiveModelTable`.
+pub(crate) struct CresEncoded {
+    pub(crate) eff_cfg: CresConfig,
+    pub(crate) nch: usize,
+    /// `raw_models[slot][bucket] = (ctx_map, freqs[nctx])`.
+    pub(crate) raw_models: Vec<Vec<([u8; RAW_CLASSES], Vec<Vec<u32>>)>>,
+    /// `stripe_buckets[stripe][slot] = bucket_id in 0..eff_cfg.buckets`.
+    pub(crate) stripe_buckets: Vec<Vec<usize>>,
+    /// Per-stripe flag: true iff the stripe selected `decor == DECOR_ADAPT_PIX`.
+    pub(crate) used_adapt: Vec<bool>,
+    /// Per-stripe payload bodies AFTER `model_select`.
+    pub(crate) bodies: Vec<Vec<u8>>,
+}
+
+impl CresEncoded {
+    /// Number of bucket models (`1..=4`).
+    #[inline]
+    pub(crate) fn bucket_count(&self) -> usize {
+        usize::from(self.eff_cfg.buckets)
+    }
+
+    /// Serialize `bucket_count()` `P_CRES_*` `AdaptiveModelDef` records into `out`.
+    pub(crate) fn write_model_defs(
+        &self,
+        out: &mut Vec<u8>,
+        pulse: &dyn Pulse,
+    ) -> Result<(), Error> {
+        let nb = self.bucket_count();
+        for b in 0..nb {
+            check_cancel(pulse)?;
+            let mut slot_refs = Vec::with_capacity(self.nch);
+            for s in 0..self.nch {
+                let (ref cmap, ref freqs) = self.raw_models[s][b];
+                slot_refs.push((cmap, freqs.as_slice()));
+            }
+            write_cres_model_def(self.eff_cfg, self.nch, &slot_refs, out)?;
+        }
+        Ok(())
+    }
+
+    /// Build a framed `adaptive_table_len + adaptive_table` blob containing ONLY
+    /// this `P_CRES_*` model bundle (`model_count = eff_cfg.buckets`).
+    pub(crate) fn encode_pure_table(&self, pulse: &dyn Pulse) -> Result<Vec<u8>, Error> {
+        let nb = self.bucket_count();
+        let table_flags = if nb > 1 {
+            TABLE_FLAG_PER_SLOT_SELECT
+        } else {
+            0
+        };
+        let mut body = Vec::with_capacity(2048);
+        body.push(table_flags);
+        body.push(nb as u8);
+        self.write_model_defs(&mut body, pulse)?;
+        let mut framed = Vec::with_capacity(body.len() + 8);
+        put_varint(&mut framed, body.len() as u64);
+        framed.extend_from_slice(&body);
+        Ok(framed)
+    }
+
+    /// Build one full group body (including `model_select`) for stripe `si` when
+    /// these `P_CRES_*` models sit at `model_offset..model_offset + bucket_count`
+    /// inside an `AdaptiveModelTable` of `model_count` total models.
+    pub(crate) fn group_unit(
+        &self,
+        si: usize,
+        model_count: usize,
+        per_slot_select: bool,
+        model_offset: u8,
+    ) -> Result<Vec<u8>, Error> {
+        let mut ids = [0u8; 4];
+        for s in 0..self.nch {
+            ids[s] = model_offset + self.stripe_buckets[si][s] as u8;
+        }
+        let body = &self.bodies[si];
+        let mut out = Vec::with_capacity(body.len() + 4);
+        write_model_select(
+            model_count,
+            per_slot_select,
+            self.nch,
+            &ids[..self.nch],
+            &mut out,
+        )?;
+        out.extend_from_slice(body);
+        Ok(out)
+    }
+
+    /// Exact byte length of stripe `si` under a pure `P_CRES_*` table.
+    #[inline]
+    pub(crate) fn pure_unit_len(&self, si: usize) -> usize {
+        let sel_bytes = if self.bucket_count() == 1 { 0 } else { 1 };
+        sel_bytes + self.bodies[si].len()
+    }
+}
+
 pub(crate) fn encode_parts_rects(
     image: ImageRef<'_>,
-    cfg: RansV2Config,
+    cfg: CresConfig,
     rects: &[(usize, usize, usize, usize)],
+    const_alpha: Option<u8>,
     threads: usize,
     pulse: &dyn Pulse,
-) -> Result<(Vec<u8>, Vec<Vec<u8>>), Error> {
+) -> Result<CresEncoded, Error> {
     check_cancel(pulse)?;
     cfg.validate()?;
     let info = image.info;
@@ -207,30 +306,41 @@ pub(crate) fn encode_parts_rects(
         Channels::Gray | Channels::Rgb | Channels::Rgba
     ) || info.sample != SampleType::U8
     {
-        return Err(Error::InvalidInput("rANS V2 expects Gray8/Rgb8/Rgba8"));
+        return Err(Error::InvalidInput("P_CRES expects Gray8/Rgb8/Rgba8"));
     }
     info.validate_precision()?;
     let extent = info
         .checked_stride_len(image.stride)
-        .ok_or(Error::InvalidInput("rANS V2 image layout"))?;
+        .ok_or(Error::InvalidInput("P_CRES image layout"))?;
     if image.pixels.len() < extent || info.width == 0 || info.height == 0 {
-        return Err(Error::InvalidInput("rANS V2 source extent"));
+        return Err(Error::InvalidInput("P_CRES source extent"));
     }
-    let nch = info.channels.count();
+    let out_ch = info.channels.count();
+    let nch = if info.channels == Channels::Rgba && const_alpha.is_some() {
+        3
+    } else {
+        out_ch
+    };
     let n_stripes = rects.len();
     let analyzed = crate::par::par_map(rects.to_vec(), threads, |_, (x0, y0, gw, gh)| {
         analyze_stripe(
-            &image.pixels[y0 * image.stride + x0 * nch..],
+            &image.pixels[y0 * image.stride + x0 * out_ch..],
             image.stride,
             gw,
             gh,
             info.channels,
+            nch,
             cfg,
             pulse,
         )
     })
     .into_iter()
     .collect::<Result<Vec<_>, _>>()?;
+
+    let used_adapt: Vec<bool> = analyzed
+        .iter()
+        .map(|st| st.decor == DECOR_ADAPT_PIX)
+        .collect();
 
     let tc = token_cfg(cfg.k_low);
     let asz = active_alphabet(tc);
@@ -338,14 +448,13 @@ pub(crate) fn encode_parts_rects(
         enc_tables.push(slot_enc);
     }
 
-    let header_blob = RansV2Header::encode_from_raw(eff_cfg, &raw_models, pulse)?;
     let enc_ref = &enc_tables;
     let analyzed_ref = &analyzed;
     let sb_ref = &stripe_buckets;
     let stripe_ids: Vec<usize> = (0..n_stripes).collect();
-    let units = crate::par::par_map(stripe_ids, threads, |_, si| {
+    let bodies = crate::par::par_map(stripe_ids, threads, |_, si| {
         let (_, _, gw, gh) = rects[si];
-        encode_stripe_payload(
+        encode_stripe_body_after_select(
             &analyzed_ref[si],
             gw,
             gh,
@@ -359,16 +468,26 @@ pub(crate) fn encode_parts_rects(
     .into_iter()
     .collect::<Result<Vec<_>, _>>()?;
 
-    Ok((header_blob, units))
+    Ok(CresEncoded {
+        eff_cfg,
+        nch,
+        raw_models,
+        stripe_buckets,
+        used_adapt,
+        bodies,
+    })
 }
 
-#[cfg(any(feature = "lab", test))]
-pub(super) fn encode_parts(
+/// Write a complete V4 image using `H_ADAPTIVE_MODELS` with `P_CRES_L8` / `P_CRES_L9`
+/// (0-byte coder tag).
+#[cfg(all(feature = "encode", any(feature = "lab", test)))]
+pub fn encode_lossless_rans_v2(
     image: ImageRef<'_>,
-    cfg: RansV2Config,
+    meta: &Metadata,
+    cfg: CresConfig,
     threads: usize,
     pulse: &dyn Pulse,
-) -> Result<(Vec<u8>, Vec<Vec<u8>>, usize), Error> {
+) -> Result<Vec<u8>, Error> {
     let width = image.info.width as usize;
     let height = image.info.height as usize;
     let stripe_rows = if cfg.stripe_rows == 0 {
@@ -382,29 +501,30 @@ pub(super) fn encode_parts(
         .step_by(stripe_rows)
         .map(|y0| (0, y0, width, stripe_rows.min(height - y0)))
         .collect();
-    let (header_blob, units) = encode_parts_rects(image, cfg, &rects, threads, pulse)?;
-    Ok((header_blob, units, stripe_rows))
-}
-
-/// Write a complete V4 image using L1-tight 16-lane rANS V2 context
-/// modeling (`H_RANS_V2`, 0-byte group tag).
-#[cfg(all(feature = "encode", any(feature = "lab", test)))]
-pub fn encode_lossless_rans_v2(
-    image: ImageRef<'_>,
-    meta: &Metadata,
-    cfg: RansV2Config,
-    threads: usize,
-    pulse: &dyn Pulse,
-) -> Result<Vec<u8>, Error> {
-    let (header_blob, units, stripe_rows) = encode_parts(image, cfg, threads, pulse)?;
-    let mut head = Vec::with_capacity(16 + header_blob.len());
-    let present = crate::v1::H_QUICK | crate::v1::H_RANS_V2;
-    put_varint(&mut head, present);
-    head.push(1);
-    put_varint(&mut head, stripe_rows as u64);
-    put_varint(&mut head, 0);
-    head.extend_from_slice(&header_blob);
-    let features = crate::v1::head_features(image.info, &head);
+    let enc = encode_parts_rects(image, cfg, &rects, None, threads, pulse)?;
+    let nb = enc.bucket_count();
+    let per_slot = nb > 1;
+    let adaptive_blob = enc.encode_pure_table(pulse)?;
+    let mut units = Vec::with_capacity(rects.len());
+    for si in 0..rects.len() {
+        units.push(enc.group_unit(si, nb, per_slot, 0)?);
+    }
+    let head = crate::v4::adaptive::build_adaptive_u8_head(
+        image.info,
+        crate::v1::H_ADAPTIVE_MODELS,
+        NL as u8,
+        stripe_rows,
+        0,
+        None,
+        None,
+        None,
+        &adaptive_blob,
+        None,
+    );
+    let mut features = crate::v1::head_features(image.info, &head);
+    if enc.used_adapt.iter().any(|&a| a) {
+        features = features.with(crate::Feature::AdaptiveColor);
+    }
     crate::v4::emit::encode_numeric_v4_file(
         image.info,
         meta,
@@ -417,21 +537,15 @@ pub fn encode_lossless_rans_v2(
     )
 }
 
-/// Write a complete 3-way hybrid V4 image combining:
-/// 1. Standard IMI V4 lossless stripes (palette, template, bilevel, 2D-pred)
-/// 2. L1-tight 16-lane rANS V2 context modeling (`H_RANS_V2`)
-/// 3. Direct-Zstd filter groups (`H_ZSTD_GROUPS` + optional `H_ZSTD_DICT`)
-///    plus whole-image single/coarse direct-Zstd fallback.
-///
-/// Automatically prunes unused model headers and picks the strictly smallest
-/// valid V4 container across 3-way, 2-way (rANS V2 + Zstd), 2-way (IMI + Zstd),
-/// compact single-coder, and single/coarse direct-Zstd candidates.
+/// Write a complete hybrid V4 image combining unified Adaptive rANS
+/// (`P_NSUM_STD` / `P_CRES_*`) and direct-Zstd filter groups (`H_ZSTD_GROUPS` +
+/// optional `H_ZSTD_DICT`) plus whole-image single/coarse direct-Zstd fallback.
 #[cfg(all(feature = "encode", any(feature = "lab", test)))]
 #[allow(clippy::too_many_arguments)]
 pub fn encode_lossless_hybrid_rans_v2_zstd(
     image: ImageRef<'_>,
     meta: &Metadata,
-    cfg: RansV2Config,
+    cfg: CresConfig,
     threads: usize,
     filter: crate::v4::zstd_filter::ZstdFilterProfile,
     level: i32,
@@ -445,14 +559,14 @@ pub fn encode_lossless_hybrid_rans_v2_zstd(
         Channels::Gray | Channels::Rgb | Channels::Rgba
     ) || info.sample != SampleType::U8
     {
-        return Err(Error::InvalidInput("rANS V2 expects Gray8/Rgb8/Rgba8"));
+        return Err(Error::InvalidInput("P_CRES expects Gray8/Rgb8/Rgba8"));
     }
     info.validate_precision()?;
     let extent = info
         .checked_stride_len(image.stride)
-        .ok_or(Error::InvalidInput("rANS V2 image layout"))?;
+        .ok_or(Error::InvalidInput("P_CRES image layout"))?;
     if image.pixels.len() < extent || info.width == 0 || info.height == 0 {
-        return Err(Error::InvalidInput("rANS V2 source extent"));
+        return Err(Error::InvalidInput("P_CRES source extent"));
     }
     let lowered = crate::ImiEncoderConfig::lossless()
         .with_threads(threads)

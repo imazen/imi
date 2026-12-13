@@ -205,8 +205,8 @@ pub enum Feature {
     DcCoverage = crate::registry::FEATURE_DC_COVERAGE as isize,
     /// Per-lane adaptive pixel color transform in lossless stripes (SPEC 2.4.1).
     AdaptiveColor = crate::registry::FEATURE_ADAPTIVE_COLOR as isize,
-    /// V4 L1-tight 16-lane rANS V2 lossless groups.
-    RansV2 = crate::registry::FEATURE_RANS_V2 as isize,
+    /// V4 unified adaptive rANS model table (`H_ADAPTIVE_MODELS`).
+    AdaptiveModels = crate::registry::FEATURE_ADAPTIVE_MODELS as isize,
     /// V4 bounded single-segment Zstd filter groups.
     ZstdGroups = crate::registry::FEATURE_ZSTD_GROUPS as isize,
     /// V4 shared Zstd context / formatted dictionary blob.
@@ -259,7 +259,7 @@ impl Feature {
         Feature::ModelReferences,
         Feature::DcCoverage,
         Feature::AdaptiveColor,
-        Feature::RansV2,
+        Feature::AdaptiveModels,
         Feature::ZstdGroups,
         Feature::ZstdDict,
         Feature::FastLz,
@@ -307,7 +307,7 @@ impl Feature {
             Feature::DcCoverage => "dc_coverage",
             Feature::ModelReferences => "model_references",
             Feature::AdaptiveColor => "adaptive_color",
-            Feature::RansV2 => "rans_v2",
+            Feature::AdaptiveModels => "adaptive_models",
             Feature::ZstdGroups => "zstd_groups",
             Feature::ZstdDict => "zstd_dict",
             Feature::FastLz => "fast_lz",
@@ -351,7 +351,7 @@ impl Feature {
             Feature::DcCoverage => "feature dc_coverage (Lossy 0.7)",
             Feature::ModelReferences => "feature model_references (Lossy 0.7)",
             Feature::AdaptiveColor => "feature adaptive_color",
-            Feature::RansV2 => "feature rans_v2",
+            Feature::AdaptiveModels => "feature adaptive_models",
             Feature::ZstdGroups => "feature zstd_groups",
             Feature::ZstdDict => "feature zstd_dict",
             Feature::FastLz => "feature fast_lz",
@@ -1351,7 +1351,7 @@ mod tests {
         );
         assert_eq!(
             Features::from_bits(1 << 33),
-            Some(Features::EMPTY.with(Feature::RansV2))
+            Some(Features::EMPTY.with(Feature::AdaptiveModels))
         );
         assert_eq!(
             Features::from_bits(1 << 34),
@@ -1555,7 +1555,7 @@ mod tests {
                 .with(Feature::QuickBitSmarts)
                 .with(Feature::UnitOrdinals)
                 .with(Feature::AdaptiveColor)
-                .with(Feature::RansV2)
+                .with(Feature::AdaptiveModels)
                 .with(Feature::ZstdGroups)
                 .with(Feature::ZstdDict)
                 .with(Feature::FastLz)

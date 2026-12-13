@@ -102,8 +102,8 @@ simpler decoders.
 | 30 | `model_references` | typed root, catalog or first-use model selection | critical lossy head record 43 and DC/AC model selectors (2.16) |
 | 31 | `dc_coverage` | nonuniform consecutive DC coverage | critical lossy head record 45 and derived DC record ordering (2.17) |
 | 32 | `adaptive_color` | a lossless payload has adaptive pixel-color stripes | stripe layout byte 4 and its per-lane weight bitstream (2.4.1) |
-| 33 | `rans_v2` | a V4 lossless payload uses L1-tight 16-lane rANS V2 groups | V4 lossless head presence bit 7, rANS V2 model header and group coder tag 1 |
-| 34 | `zstd_groups` | a V4 lossless payload uses bounded single-segment Zstd filter groups | V4 lossless head presence bit 5 and group coder tag 2 |
+| 33 | `adaptive_models` | a V4 lossless payload uses the unified V4 Adaptive Model Table | V4 lossless head presence bit 7 and `AdaptiveModelTable` under group coder tag 0 |
+| 34 | `zstd_groups` | a V4 lossless payload uses bounded single-segment Zstd filter groups | V4 lossless head presence bit 5 and group coder tag 1 |
 | 35 | `zstd_dict` | a V4 lossless payload carries a shared Zstd context blob | V4 lossless head presence bit 6 and its flagged dictionary blob |
 | 36 | `fast_lz` | a V4 lossless payload uses bounded Planar Green-Delta fast-LZ groups | V4 lossless head presence bit 8 and group coder tag 3 |
 | 37 | `rans_nctx` | a V4 lossless payload enables North-context rANS groups | V4 lossless head presence bit 9 and group coder tag 4 ([V4 §2.1](SPEC_V4.md#21-numeric-and-quick-setup)) |

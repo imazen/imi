@@ -75,6 +75,9 @@ impl NumericModel {
         let mut input = ByteReader::new(head);
         let parsed =
             crate::v1::parse_head_root(info, &mut input, &session.v4_models(), declared, true)?;
+        if let Some(ref tbl) = parsed.adaptive_models {
+            session.adapter_work(tbl.setup_work_units())?;
+        }
         if let Some(profile) = session.v4_profile() {
             profile.check_image(&parsed.info, crate::Coding::Lossless)?;
             profile.check_numeric(&parsed)?;
@@ -218,12 +221,18 @@ impl NumericModel {
             }
             return Ok((bytes, work));
         }
-        if p.quick && p.fast_lz_groups && !p.zstd_groups && p.rans_v2.is_none() {
+        if p.quick && p.fast_lz_groups && !p.zstd_groups {
             return super::fast_lz::execution_cost(width, rows, p.bpp() as u128);
         }
-        if p.quick && p.rans_v2.is_some() {
+        if let Some(ref tbl) = p.adaptive_models
+            && !tbl.has_nsum()
+            && tbl.has_cres()
+            && p.pal.is_none()
+            && p.template.is_none()
+            && p.bilevel.is_none()
+        {
             let (mut bytes, mut work) =
-                super::rans_v2::execution_cost(width, rows, p.bpp() as u128)?;
+                super::adaptive::cres::execution_cost(width, rows, p.bpp() as u128)?;
             if p.zstd_groups
                 && super::zstd_filter::group_fits(
                     rect.width() as usize,
@@ -309,8 +318,8 @@ impl NumericModel {
         }
         let mut total_bytes = state + row;
         let mut total_work = physical * rows * (slots + 1) + rows;
-        if p.rans_v2.is_some() {
-            let (r_bytes, r_work) = super::rans_v2::execution_cost(width, rows, bpp)?;
+        if p.adaptive_models.as_ref().is_some_and(|t| t.has_cres()) {
+            let (r_bytes, r_work) = super::adaptive::cres::execution_cost(width, rows, bpp)?;
             total_bytes = total_bytes.checked_add(r_bytes).ok_or(Error::TooLarge)?;
             total_work = total_work.max(r_work);
         }
@@ -519,12 +528,14 @@ impl NumericModel {
             let sample = if p.narrow() { 2 } else { 4 };
             scratch += physical * slots * sample * 2 + rows as u128;
         }
+        let adaptive_tbl = p.adaptive_models.as_deref();
         let zstd = p.zstd_groups;
-        let rans = p.rans_v2.is_some();
         let fast_lz = p.fast_lz_groups;
         let rans_nctx = p.rans_nctx_groups;
         let has_base = !p.quick;
-        if p.quick && !zstd && !rans && !fast_lz && !rans_nctx {
+        let adaptive_nsum = adaptive_tbl.is_some_and(|t| t.has_nsum());
+        let adaptive_cres = adaptive_tbl.is_some_and(|t| t.has_cres());
+        if p.quick && !zstd && !fast_lz && !rans_nctx {
             *numeric_scratch = Default::default();
             let _working = session.v4_working(scratch)?;
             let credit_cap = session.v4_charge_group_work(work - rows as u128, rows as u128)?;
@@ -553,17 +564,18 @@ impl NumericModel {
             bilevel: p.bilevel.is_some(),
             inter,
             zstd_groups: zstd,
-            rans_v2: rans,
+            adaptive_nsum,
+            adaptive_cres,
             fast_lz_groups: fast_lz,
             rans_nctx_groups: rans_nctx,
         };
-        if (zstd || rans || fast_lz || rans_nctx) && inter {
+        let adaptive_inter_ok = adaptive_tbl.is_none_or(|t| t.supports_inter());
+        if (zstd || fast_lz || rans_nctx || !adaptive_inter_ok) && inter {
             return Err(Error::Unsupported("V4 alternate reference groups"));
         }
         let core = numeric_scratch.prepare(shape, scratch, session)?;
         let credit_cap = session.v4_charge_group_work(work - rows as u128, rows as u128)?;
         let coder_count = usize::from(has_base)
-            + usize::from(rans)
             + usize::from(zstd)
             + usize::from(fast_lz)
             + usize::from(rans_nctx);
@@ -574,8 +586,6 @@ impl NumericModel {
                 super::GROUP_TAG_FAST_LZ
             } else if zstd {
                 super::GROUP_TAG_ZSTD
-            } else if rans {
-                super::GROUP_TAG_RANS_V2
             } else {
                 super::GROUP_TAG_BASELINE
             };
@@ -589,29 +599,53 @@ impl NumericModel {
         };
         let result = match tag {
             super::GROUP_TAG_BASELINE if has_base => {
-                crate::v1::rectangle_into_strided_with_scratch(
-                    p,
-                    &self.output_map,
-                    group,
-                    rows,
-                    body,
-                    output,
-                    stride,
-                    inter,
-                    &|| session.adapter_work(1),
-                    core,
-                )
+                if let Some(tbl) = adaptive_tbl {
+                    if let Some(special_body) =
+                        tbl.split_special_stripe(p.layout.slot_channel.len(), body)?
+                    {
+                        crate::v1::rectangle_into_strided_with_scratch(
+                            p,
+                            &self.output_map,
+                            group,
+                            rows,
+                            special_body,
+                            output,
+                            stride,
+                            inter,
+                            &|| session.adapter_work(1),
+                            core,
+                        )
+                    } else {
+                        tbl.decode_group(
+                            &p.info,
+                            &p.layout,
+                            &self.output_map,
+                            p.lanes,
+                            p.adaptive_color_allowed,
+                            (width, rows),
+                            body,
+                            output,
+                            stride,
+                            inter,
+                            &|| session.adapter_work(1),
+                            core,
+                        )
+                    }
+                } else {
+                    crate::v1::rectangle_into_strided_with_scratch(
+                        p,
+                        &self.output_map,
+                        group,
+                        rows,
+                        body,
+                        output,
+                        stride,
+                        inter,
+                        &|| session.adapter_work(1),
+                        core,
+                    )
+                }
             }
-            super::GROUP_TAG_RANS_V2 if rans => super::rans_v2::decode_stripe(
-                p.rans_v2.as_ref().unwrap(),
-                (width, rows),
-                p.info.channels,
-                body,
-                output,
-                stride,
-                core.rans_v2_scratch(),
-                &mut || session.adapter_work(1),
-            ),
             super::GROUP_TAG_ZSTD if zstd => super::zstd_filter::decode_filter_group(
                 (width, rows),
                 p.info.channels,

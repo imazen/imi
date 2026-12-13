@@ -1,18 +1,24 @@
 //! Unified Tier-1 V4 lossless candidate planner and selector.
 //!
-//! Coordinates Baseline V4 numeric coding, L1-tight 16-lane rANS V2 (`H_RANS_V2`),
-//! and bounded single-segment Zstd filter groups (`H_ZSTD_GROUPS` / `H_ZSTD_DICT`)
-//! under unified group-tag framing:
-//! - Single-coder files (Baseline-only, pure compact rANS V2, pure compact Zstd): **0-byte tag**.
-//! - Multi-coder hybrid files: **1-byte tag** (`0 = Baseline`, `1 = RansV2`, `2 = Zstd`, `3..=255` reserved).
+//! Coordinates legacy Baseline V4 numeric coding, unified V4 Adaptive rANS
+//! models (`H_ADAPTIVE_MODELS`: `P_NSUM_STD`, `P_CRES_L8`, `P_CRES_L9`), and
+//! bounded single-segment Zstd filter groups (`H_ZSTD_GROUPS` / `H_ZSTD_DICT`)
+//! under compacted group-tag framing:
+//! - Single-coder files (Baseline-only, pure Adaptive rANS, pure Zstd): **0-byte tag**.
+//! - Multi-coder hybrid files: **1-byte tag** (`0 = Adaptive rANS`, `1 = Zstd`).
 
 use alloc::{vec, vec::Vec};
 use how_far::Pulse;
 
-use super::rans_v2::{self, RansV2Config};
+use super::adaptive::cres::{self, CresConfig};
+use super::adaptive::{self, TABLE_FLAG_PER_SLOT_SELECT, nsum, write_model_select};
 use super::zstd_filter::{self, BaselineGroups, MAX_SHARED_BLOB_BYTES, ZstdFilterProfile};
-use super::{GROUP_TAG_BASELINE, GROUP_TAG_RANS_V2, GROUP_TAG_ZSTD};
-use crate::v1::{EncodeConfig, H_QUICK, H_RANS_V2, H_ZSTD_DICT, H_ZSTD_GROUPS};
+use super::{GROUP_TAG_BASELINE, GROUP_TAG_ZSTD};
+use crate::adapt_color::DECOR_ADAPT_PIX;
+use crate::rans::NL;
+use crate::v1::{
+    EncodeConfig, H_ADAPTIVE_MODELS, H_PALETTE, H_RECORDS, H_ZSTD_DICT, H_ZSTD_GROUPS, PAL_STRIPE,
+};
 use crate::{
     Channels, DecodeSpeed, DecoderMemoryLimit, Error, HashAlgorithm, ImageInfo, ImageRef, Metadata,
     SampleType, put_varint,
@@ -31,7 +37,7 @@ fn candidate_decoder_bytes(
     rows: usize,
     columns: usize,
     has_base: bool,
-    rans_cfg: Option<RansV2Config>,
+    rans_cfg: Option<CresConfig>,
     has_zstd: bool,
     has_dict: bool,
     threads: usize,
@@ -55,13 +61,13 @@ fn candidate_decoder_bytes(
         shared = shared.checked_add(base_est)?;
     }
     if let Some(rcfg) = rans_cfg {
-        let model = rans_v2::RansV2Header::model_bytes(
+        let model = cres::model_bytes(
             rcfg.log_m,
             u128::from(rcfg.nctx),
             u128::from(rcfg.buckets),
             info.channels.count() as u128,
         );
-        let (r_state, _) = rans_v2::execution_cost(gw, gh, bpp).ok()?;
+        let (r_state, _) = cres::execution_cost(gw, gh, bpp).ok()?;
         shared = shared.checked_add(model)?;
         worker_state = worker_state.checked_add(r_state)?;
     }
@@ -90,7 +96,7 @@ fn fits_budget(
     rows: usize,
     columns: usize,
     has_base: bool,
-    rans_cfg: Option<RansV2Config>,
+    rans_cfg: Option<CresConfig>,
     has_zstd: bool,
     has_dict: bool,
 ) -> bool {
@@ -120,7 +126,7 @@ pub(crate) fn plan(
     lanes: usize,
     columns: usize,
 ) -> (
-    Option<RansV2Config>,
+    Option<CresConfig>,
     Option<(ZstdFilterProfile, i32, bool)>,
     bool,
 ) {
@@ -170,7 +176,7 @@ pub(crate) fn plan(
                 6
             };
             (
-                Some(RansV2Config::l1_compact()),
+                Some(CresConfig::l1_compact()),
                 Some((ZstdFilterProfile::FastSimd, lvl, false)),
             )
         }
@@ -185,7 +191,7 @@ pub(crate) fn plan(
                 15
             };
             (
-                Some(RansV2Config::balanced_for(info.channels)),
+                Some(CresConfig::balanced_for(info.channels)),
                 Some((ZstdFilterProfile::Full, lvl, true)),
             )
         }
@@ -200,7 +206,7 @@ pub(crate) fn plan(
                 19
             };
             (
-                Some(RansV2Config::max_ratio_for(info.channels)),
+                Some(CresConfig::max_ratio_for(info.channels)),
                 Some((ZstdFilterProfile::Full, lvl, true)),
             )
         }
@@ -212,7 +218,7 @@ pub(crate) fn plan(
             info.channels,
             Channels::Gray | Channels::Rgb | Channels::Rgba
         )
-        && lanes == 16
+        && lanes == NL
         && columns == 0;
     let zstd_eligible =
         cfg.allow_zstd_groups && zstd_filter::supports_filter_format(info.channels, info.sample);
@@ -225,8 +231,8 @@ pub(crate) fn plan(
 }
 
 /// Select the smallest compliant V4 lossless file across Baseline V4 and
-/// configured Tier-1 coders (`RansV2`, `ZstdFilter`, `H_ZSTD_DICT`, coarse Zstd),
-/// reusing the already-computed `baseline` groups.
+/// configured Tier-1 coders (`AdaptiveModels`, `ZstdFilter`, `H_ZSTD_DICT`,
+/// coarse Zstd), reusing the already-computed `baseline` groups.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn select_for_config(
     image: ImageRef<'_>,
@@ -308,7 +314,7 @@ pub(crate) fn select_from_baseline(
     image: ImageRef<'_>,
     meta: &Metadata,
     baseline: &BaselineGroups,
-    rans_cfg: Option<RansV2Config>,
+    rans_cfg: Option<CresConfig>,
     zstd_cfg: Option<(ZstdFilterProfile, i32, bool)>,
     allow_coarse: bool,
     threads: usize,
@@ -328,7 +334,7 @@ pub(crate) fn select_from_baseline(
     let check_budget = |rows: usize,
                         cols: usize,
                         has_base: bool,
-                        rc: Option<RansV2Config>,
+                        rc: Option<CresConfig>,
                         has_z: bool,
                         dict: bool|
      -> bool {
@@ -345,11 +351,20 @@ pub(crate) fn select_from_baseline(
     let gcols = baseline.columns;
     let total_groups = imi_units.len();
 
-    let rans_parts = match rans_cfg {
+    let base_u8 = adaptive::extract_baseline_u8_head(info, &baseline.head);
+    let const_alpha = base_u8.as_ref().and_then(|b| b.const_alpha);
+
+    let cres_parts = match rans_cfg {
         Some(rcfg) => {
-            let (hdr, units) =
-                rans_v2::encode_parts_rects(image, rcfg, &baseline.rects, threads, pulse)?;
-            Some((rcfg, hdr, units))
+            let enc = cres::encode_parts_rects(
+                image,
+                rcfg,
+                &baseline.rects,
+                const_alpha,
+                threads,
+                pulse,
+            )?;
+            Some((rcfg, enc))
         }
         None => None,
     };
@@ -387,7 +402,7 @@ pub(crate) fn select_from_baseline(
                              ids: &[usize],
                              group_tag: Option<u8>,
                              has_base: bool,
-                             rc: Option<RansV2Config>|
+                             rc: Option<CresConfig>|
      -> Result<Option<Vec<u8>>, Error> {
         let Some((_, level, allow_dict)) = zstd_cfg else {
             return Ok(None);
@@ -407,93 +422,225 @@ pub(crate) fn select_from_baseline(
     let mut best_has_rans = false;
     let mut zstd_wins_best = 0usize;
 
-    // 1. Multi-coder candidate involving rANS V2 (3-way Base+rANS+Zstd or 2-way Base+rANS).
+    // 1. Unified Adaptive rANS (`P_NSUM_STD` + `P_CRES_*` in ONE AdaptiveModelTable,
+    //    plus optional `H_ZSTD_GROUPS` tag 1).
     let mut rans_wins = 0usize;
-    if let Some((rcfg, ref rans_hdr_blob, ref rans_units)) = rans_parts {
+    if let Some((rcfg, ref cres_enc)) = cres_parts {
+        const PICK_NSUM: u8 = 0;
+        const PICK_CRES: u8 = 1;
+        const PICK_ZSTD: u8 = 2;
+
         let mut imi_w = 0usize;
         let mut z_indices = Vec::new();
-        let mut choice = vec![GROUP_TAG_BASELINE; total_groups];
+        let mut choice = vec![PICK_NSUM; total_groups];
         for id in 0..total_groups {
             check_cancel(pulse)?;
             let imi_len = imi_units[id].len();
-            let rans_len = rans_units[id].len();
+            let rans_len = cres_enc.pure_unit_len(id);
             let zstd_len = zstd_opts
                 .as_ref()
                 .and_then(|opts| opts[id].as_ref())
                 .map_or(usize::MAX, |(_, u)| u.len());
             let rans_beats_imi = (rans_len as u128) * 1000 <= (imi_len as u128) * gain_scale;
             if zstd_len <= rans_len && zstd_len <= imi_len {
-                choice[id] = GROUP_TAG_ZSTD;
+                choice[id] = PICK_ZSTD;
                 z_indices.push(id);
             } else if rans_beats_imi {
-                choice[id] = GROUP_TAG_RANS_V2;
+                choice[id] = PICK_CRES;
                 rans_wins += 1;
             } else {
-                choice[id] = GROUP_TAG_BASELINE;
+                choice[id] = PICK_NSUM;
                 imi_w += 1;
             }
         }
         let z_w = z_indices.len();
-        if imi_w > 0 && rans_wins > 0 && check_budget(hs, gcols, true, Some(rcfg), z_w > 0, false) {
-            let mut units = Vec::with_capacity(total_groups);
-            let mut imi_only = Vec::new();
+        if imi_w > 0
+            && rans_wins > 0
+            && check_budget(hs, gcols, true, Some(rcfg), z_w > 0, false)
+            && let Some(ref bu8) = base_u8
+        {
+            let mut need_nsum = false;
+            let mut need_pal = false;
+            let mut need_records = false;
+            let mut all_valid_base = true;
             for id in 0..total_groups {
-                check_cancel(pulse)?;
-                match choice[id] {
-                    GROUP_TAG_BASELINE => {
-                        imi_only.push(imi_units[id].clone());
-                        units.push(zstd_filter::prefix_tag(GROUP_TAG_BASELINE, &imi_units[id]));
-                    }
-                    GROUP_TAG_RANS_V2 => {
-                        units.push(zstd_filter::prefix_tag(GROUP_TAG_RANS_V2, &rans_units[id]));
-                    }
+                if choice[id] != PICK_NSUM {
+                    continue;
+                }
+                match imi_units[id].first().copied() {
+                    Some(d) if d <= DECOR_ADAPT_PIX => need_nsum = true,
+                    Some(PAL_STRIPE) => need_pal = true,
+                    Some(
+                        crate::bilevel::STRIPE
+                        | crate::bilevel::PAL
+                        | crate::template::STRIPE
+                        | crate::template::SHARED,
+                    ) => need_records = true,
                     _ => {
-                        let zu = &zstd_opts.as_ref().unwrap()[id].as_ref().unwrap().1;
-                        units.push(zstd_filter::prefix_tag(GROUP_TAG_ZSTD, zu));
+                        all_valid_base = false;
+                        break;
                     }
                 }
             }
-            let shared_blob = maybe_attach_dict(
-                &mut units,
-                &z_indices,
-                Some(GROUP_TAG_ZSTD),
-                true,
-                Some(rcfg),
-            )?;
-            let mut present = base_present | H_RANS_V2;
-            if z_w > 0 {
-                present |= H_ZSTD_GROUPS;
-            }
-            if shared_blob.is_some() {
-                present |= H_ZSTD_DICT;
-            }
-            let mut head = Vec::with_capacity(
-                baseline.head.len()
-                    + 2
-                    + rans_hdr_blob.len()
-                    + shared_blob.as_ref().map_or(0, Vec::len),
-            );
-            put_varint(&mut head, present);
-            head.extend_from_slice(head_tail);
-            head.extend_from_slice(rans_hdr_blob);
-            if let Some(ref sb) = shared_blob {
-                head.extend_from_slice(sb);
-            }
-            let features =
-                crate::v1::head_features(info, &head).union(crate::v1::stripes_features(&imi_only));
-            let file = crate::v4::emit::encode_numeric_v4_file(
-                info, meta, &head, &units, features, previews, checksum, pulse,
-            )?;
-            if file.len() < baseline_v4.len()
-                && (file.len() as u128) * 1000 <= (baseline_v4.len() as u128) * gain_scale
+            if all_valid_base
+                && (!need_pal || bu8.pal_model_bytes.is_some())
+                && (!need_records || bu8.records_bytes.is_some())
             {
-                best = Some(file);
-                best_has_rans = true;
-                zstd_wins_best = z_w;
+                let nb = cres_enc.bucket_count();
+                let (model_count, per_slot, cres_offset) = if need_nsum {
+                    (1 + nb, true, 1u8)
+                } else {
+                    (nb, nb > 1, 0u8)
+                };
+                let mut table_body = Vec::with_capacity(2048);
+                table_body.push(if per_slot {
+                    TABLE_FLAG_PER_SLOT_SELECT
+                } else {
+                    0
+                });
+                table_body.push(model_count as u8);
+                let nsum_ok = !need_nsum
+                    || nsum::write_nsum_model_def(&bu8.layout, &bu8.nsum_models, &mut table_body)
+                        .is_ok();
+                if nsum_ok
+                    && cres_enc.write_model_defs(&mut table_body, pulse).is_ok()
+                    && table_body.len() <= adaptive::MAX_ADAPTIVE_TABLE_BYTES
+                {
+                    let mut adaptive_blob = Vec::with_capacity(table_body.len() + 8);
+                    put_varint(&mut adaptive_blob, table_body.len() as u64);
+                    adaptive_blob.extend_from_slice(&table_body);
+
+                    let multi = z_w > 0;
+                    let ns = bu8.layout.slot_bits.len();
+                    let mut units = Vec::with_capacity(total_groups);
+                    let mut any_adapt = false;
+                    let mut build_ok = true;
+                    for id in 0..total_groups {
+                        check_cancel(pulse)?;
+                        match choice[id] {
+                            PICK_NSUM => {
+                                let (_, _, gw, gh) = baseline.rects[id];
+                                let d = imi_units[id][0];
+                                if d <= DECOR_ADAPT_PIX {
+                                    if d == DECOR_ADAPT_PIX {
+                                        any_adapt = true;
+                                    }
+                                    match nsum::repack_legacy_stripe_to_group(
+                                        &imi_units[id],
+                                        ns,
+                                        gw,
+                                        gh,
+                                        baseline.lanes,
+                                        model_count,
+                                        per_slot,
+                                        &[0; 4],
+                                    ) {
+                                        Ok(repacked) => {
+                                            if multi {
+                                                units.push(zstd_filter::prefix_tag(
+                                                    GROUP_TAG_BASELINE,
+                                                    &repacked,
+                                                ));
+                                            } else {
+                                                units.push(repacked);
+                                            }
+                                        }
+                                        Err(_) => {
+                                            build_ok = false;
+                                            break;
+                                        }
+                                    }
+                                } else {
+                                    let mut u = Vec::with_capacity(imi_units[id].len() + 4);
+                                    write_model_select(model_count, per_slot, ns, &[0; 4], &mut u)?;
+                                    u.extend_from_slice(&imi_units[id]);
+                                    if multi {
+                                        units.push(zstd_filter::prefix_tag(GROUP_TAG_BASELINE, &u));
+                                    } else {
+                                        units.push(u);
+                                    }
+                                }
+                            }
+                            PICK_CRES => {
+                                if cres_enc.used_adapt[id] {
+                                    any_adapt = true;
+                                }
+                                let u =
+                                    cres_enc.group_unit(id, model_count, per_slot, cres_offset)?;
+                                if multi {
+                                    units.push(zstd_filter::prefix_tag(GROUP_TAG_BASELINE, &u));
+                                } else {
+                                    units.push(u);
+                                }
+                            }
+                            _ => {
+                                let zu = &zstd_opts.as_ref().unwrap()[id].as_ref().unwrap().1;
+                                units.push(zstd_filter::prefix_tag(GROUP_TAG_ZSTD, zu));
+                            }
+                        }
+                    }
+                    if build_ok {
+                        let shared_blob = maybe_attach_dict(
+                            &mut units,
+                            &z_indices,
+                            Some(GROUP_TAG_ZSTD),
+                            true,
+                            Some(rcfg),
+                        )?;
+                        let mut present = H_ADAPTIVE_MODELS;
+                        if need_pal {
+                            present |= H_PALETTE;
+                        }
+                        if need_records {
+                            present |= H_RECORDS;
+                        }
+                        if z_w > 0 {
+                            present |= H_ZSTD_GROUPS;
+                        }
+                        if shared_blob.is_some() {
+                            present |= H_ZSTD_DICT;
+                        }
+                        let head = adaptive::build_adaptive_u8_head(
+                            info,
+                            present,
+                            NL as u8,
+                            hs,
+                            gcols,
+                            const_alpha,
+                            if need_pal {
+                                bu8.pal_model_bytes.as_deref()
+                            } else {
+                                None
+                            },
+                            if need_records {
+                                bu8.records_bytes.as_deref()
+                            } else {
+                                None
+                            },
+                            &adaptive_blob,
+                            shared_blob.as_deref(),
+                        );
+                        let mut features = crate::v1::head_features(info, &head);
+                        if any_adapt {
+                            features = features.with(crate::Feature::AdaptiveColor);
+                        }
+                        let file = crate::v4::emit::encode_numeric_v4_file(
+                            info, meta, &head, &units, features, previews, checksum, pulse,
+                        )?;
+                        if file.len() < baseline_v4.len()
+                            && (file.len() as u128) * 1000
+                                <= (baseline_v4.len() as u128) * gain_scale
+                        {
+                            best = Some(file);
+                            best_has_rans = true;
+                            zstd_wins_best = z_w;
+                        }
+                    }
+                }
             }
         }
 
-        // 2. Compact rANS V2 (+ optional Zstd) omitting the unused baseline model.
+        // 2. Pure `P_CRES_*` Adaptive rANS (+ optional Zstd) omitting `P_NSUM_STD`.
         if rans_wins > 0 {
             let mut z_indices = Vec::new();
             let mut picks_zstd = vec![false; total_groups];
@@ -501,7 +648,7 @@ pub(crate) fn select_from_baseline(
                 check_cancel(pulse)?;
                 if let Some(opts) = &zstd_opts
                     && let Some((_, zu)) = &opts[id]
-                    && zu.len() < rans_units[id].len()
+                    && zu.len() < cres_enc.pure_unit_len(id)
                 {
                     picks_zstd[id] = true;
                     z_indices.push(id);
@@ -541,16 +688,26 @@ pub(crate) fn select_from_baseline(
                 }
             } else if check_budget(hs, gcols, false, Some(rcfg), z_wins > 0, false) {
                 let multi = z_wins > 0;
+                let nb = cres_enc.bucket_count();
+                let per_slot = nb > 1;
+                let adaptive_blob = cres_enc.encode_pure_table(pulse)?;
                 let mut units = Vec::with_capacity(total_groups);
+                let mut any_adapt = false;
                 for id in 0..total_groups {
                     check_cancel(pulse)?;
                     if picks_zstd[id] {
                         let zu = &zstd_opts.as_ref().unwrap()[id].as_ref().unwrap().1;
                         units.push(zstd_filter::prefix_tag(GROUP_TAG_ZSTD, zu));
-                    } else if multi {
-                        units.push(zstd_filter::prefix_tag(GROUP_TAG_RANS_V2, &rans_units[id]));
                     } else {
-                        units.push(rans_units[id].clone());
+                        if cres_enc.used_adapt[id] {
+                            any_adapt = true;
+                        }
+                        let u = cres_enc.group_unit(id, nb, per_slot, 0)?;
+                        if multi {
+                            units.push(zstd_filter::prefix_tag(GROUP_TAG_BASELINE, &u));
+                        } else {
+                            units.push(u);
+                        }
                     }
                 }
                 let shared_blob = maybe_attach_dict(
@@ -560,25 +717,29 @@ pub(crate) fn select_from_baseline(
                     false,
                     Some(rcfg),
                 )?;
-                let mut present = H_QUICK | H_RANS_V2;
+                let mut present = H_ADAPTIVE_MODELS;
                 if z_wins > 0 {
                     present |= H_ZSTD_GROUPS;
                 }
                 if shared_blob.is_some() {
                     present |= H_ZSTD_DICT;
                 }
-                let mut head = Vec::with_capacity(
-                    16 + rans_hdr_blob.len() + shared_blob.as_ref().map_or(0, Vec::len),
+                let head = adaptive::build_adaptive_u8_head(
+                    info,
+                    present,
+                    NL as u8,
+                    hs,
+                    gcols,
+                    const_alpha,
+                    None,
+                    None,
+                    &adaptive_blob,
+                    shared_blob.as_deref(),
                 );
-                put_varint(&mut head, present);
-                head.push(1);
-                put_varint(&mut head, hs as u64);
-                put_varint(&mut head, gcols as u64);
-                head.extend_from_slice(rans_hdr_blob);
-                if let Some(ref sb) = shared_blob {
-                    head.extend_from_slice(sb);
+                let mut features = crate::v1::head_features(info, &head);
+                if any_adapt {
+                    features = features.with(crate::Feature::AdaptiveColor);
                 }
-                let features = crate::v1::head_features(info, &head);
                 let candidate = crate::v4::emit::encode_numeric_v4_file(
                     info, meta, &head, &units, features, previews, checksum, pulse,
                 )?;
@@ -597,7 +758,7 @@ pub(crate) fn select_from_baseline(
         }
     }
 
-    // 3. 2-way Baseline + Zstd (or pure compact Zstd if all groups pick Zstd).
+    // 3. 2-way Legacy Baseline + Zstd (or pure compact Zstd if all groups pick Zstd).
     if let Some(ref zopts) = zstd_opts {
         let mut z_indices = Vec::new();
         let mut picks_zstd = vec![false; total_groups];

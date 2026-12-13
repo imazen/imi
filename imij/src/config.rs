@@ -842,7 +842,7 @@ pub struct LosslessTuning {
     pub float_shift: bool,
     /// Try value-table coding for sparse sample alphabets.
     pub value_tables: bool,
-    /// Allow V4 L1-tight 16-lane rANS V2 lossless groups (`FEATURE_RANS_V2`).
+    /// Allow V4 `ClusteredRes` adaptive rANS lossless models (`FEATURE_ADAPTIVE_MODELS`).
     pub allow_rans_v2: bool,
     /// Allow V4 bounded single-segment Zstd filter groups (`FEATURE_ZSTD_GROUPS`).
     pub allow_zstd_groups: bool,
