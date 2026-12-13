@@ -78,14 +78,13 @@ fn still_records_preserve_indexes_pixels_checksums_and_owned_thread_transfer() {
         ImiEncoderConfig::quick(),
         ImiEncoderConfig::lossy(73.0),
     ] {
-        let native = coding
+        let base = coding
             .with_column_groups(Some(16))
             .with_checksum(true)
-            .encode_legacy_samples(ImageRef::packed(&source, &info), &Metadata::default())
+            .encode_samples(ImageRef::packed(&source, &info), &Metadata::default())
             .unwrap();
-        let native = crate::pixelsum::add_pixel_checksum(native).unwrap();
-        let expected = crate::decode(&native).unwrap().1;
-        let base = crate::v4::upgrade_image(&native, &crate::UpgradeLimits::default()).unwrap();
+        let base = crate::pixelsum::add_pixel_checksum(base).unwrap();
+        let expected = crate::decode(&base).unwrap().1;
         for placement in [
             crate::v4::DirectoryPlacement::None,
             crate::v4::DirectoryPlacement::Front,
@@ -196,11 +195,10 @@ fn mixed_v3_v4_pages_and_reference_frames_keep_the_native_sequence_pixels() {
 fn admitted_frame_reconstruction_preserves_unit_budget_and_failed_work() {
     let info = ImageInfo::new(41, 77, Channels::Rgba, SampleType::U8);
     let source = pixels(&info);
-    let native = ImiEncoderConfig::lossless()
+    let file = ImiEncoderConfig::lossless()
         .with_column_groups(Some(16))
-        .encode_legacy_samples(ImageRef::packed(&source, &info), &Metadata::default())
+        .encode_samples(ImageRef::packed(&source, &info), &Metadata::default())
         .unwrap();
-    let file = crate::v4::upgrade_image(&native, &crate::UpgradeLimits::default()).unwrap();
     let session = crate::decode_resources::DecodeSession::new(
         crate::decode_resources::DecodePolicy::default().with_max_units(0),
     );
@@ -249,11 +247,10 @@ impl FrameEncoder {
 fn nested_output_limits_do_not_replace_the_separate_working_budget() {
     let info = ImageInfo::new(41, 77, Channels::Rgba, SampleType::U8);
     let source = pixels(&info);
-    let native = ImiEncoderConfig::lossless()
+    let base = ImiEncoderConfig::lossless()
         .with_column_groups(Some(16))
-        .encode_legacy_samples(ImageRef::packed(&source, &info), &Metadata::default())
+        .encode_samples(ImageRef::packed(&source, &info), &Metadata::default())
         .unwrap();
-    let base = crate::v4::upgrade_image(&native, &crate::UpgradeLimits::default()).unwrap();
     let file =
         crate::v4::file_tests::rewrite_placement(&base, crate::v4::DirectoryPlacement::None, true);
     let limits = crate::Limits {

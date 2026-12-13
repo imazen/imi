@@ -181,23 +181,6 @@ fn run(files: &[String], iters: usize, threads: usize, stream: bool) {
         let mut best = f64::MAX;
         #[cfg(feature = "lab")]
         imij::lab::lossy_stage_ns();
-        // IMIJ_DUMP=dir (lab): symbol streams for external coder benchmarks.
-        #[cfg(feature = "lab")]
-        if let Ok(dir) = std::env::var("IMIJ_DUMP") {
-            let tag = std::path::Path::new(path)
-                .file_stem()
-                .unwrap()
-                .to_string_lossy();
-            print!("{}", imij::lab::lossy_dump_streams(&data, &dir, &tag));
-            continue;
-        }
-        // IMIJ_LANES=1 (lab): per-lane scalar entropy decode vs the kernel.
-        #[cfg(feature = "lab")]
-        if std::env::var_os("IMIJ_LANES").is_some() {
-            print!("{path}: {}", imij::lab::lossy_token_mix(&data));
-            print!("{}", imij::lab::lossy_lane_bench(&data, iters));
-            continue;
-        }
         // IMIJ_AB_PAIRS=2,1 (lab): alternate stripe pairing (0 auto, 1 always,
         // 2 never) every iteration, report each best.
         #[cfg(feature = "lab")]
@@ -220,33 +203,6 @@ fn run(files: &[String], iters: usize, threads: usize, stream: bool) {
                 .iter()
                 .zip(&b)
                 .map(|(v, t)| format!("pairs {v}: {:.1} Mpx/s", px / t / 1e6))
-                .collect();
-            println!("{path}: {}", parts.join(" | "));
-            continue;
-        }
-        // IMIJ_AB_SHAREDC=2,1,0 (lab): alternate DC scheduling modes (2 DC
-        // work items, 1 shared on demand, 0 per-item DC decodes) every
-        // iteration, report each best.
-        #[cfg(feature = "lab")]
-        if let Ok(list) = std::env::var("IMIJ_AB_SHAREDC") {
-            let set: Vec<u8> = list.split(',').map(|v| v.parse().unwrap()).collect();
-            let mut b = vec![f64::MAX; set.len()];
-            imij::lab::set_stage_timers(false);
-            for _ in 0..iters {
-                for (k, &mode) in set.iter().enumerate() {
-                    imij::lab::set_shared_dc(mode);
-                    let t = Instant::now();
-                    imij::decode_into_threads(&data, &mut buf, info.row_bytes(), threads).unwrap();
-                    b[k] = b[k].min(t.elapsed().as_secs_f64());
-                }
-            }
-            imij::lab::set_shared_dc(2);
-            imij::lab::set_stage_timers(true);
-            let px = info.width as f64 * info.height as f64;
-            let parts: Vec<String> = set
-                .iter()
-                .zip(&b)
-                .map(|(m, t)| format!("dcmode {m}: {:.1} Mpx/s", px / t / 1e6))
                 .collect();
             println!("{path}: {}", parts.join(" | "));
             continue;

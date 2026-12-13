@@ -117,42 +117,11 @@ pub fn inverse_color(color: LossyColor, p: [f32; 3]) -> [u8; 3] {
 /// Entropy-decode a production RGB8 run-level file to exact raster coefficients.
 pub fn unpack(file: &[u8]) -> Result<Vec<i32>, Error> {
     checked_file_geometry(file)?;
-    let p = parse_lossy(file)?;
-    if p.layouts != [LossyChannelLayout::default(); 3]
-        || p.info.channels != Channels::Rgb
-        || p.info.sample != SampleType::U8
-        || p.aq
-        || p.skip
-        || p.gcols != 0
-        || p.tables.mode != LossyEntropy::RunLevel
-    {
-        return Err(Error::Unsupported(
-            "chroma lab requires ungrouped RGB8 run-level",
-        ));
-    }
-    let dcp = p.dc.as_ref().unwrap();
-    let om = crate::v1::OutMap::new(&dcp.info, &dcp.layout);
-    let mut dc = Vec::new();
-    for u in 0..dcp.stripes.len() {
-        let rows = dcp.hs.min(p.g.bh - u * dcp.hs);
-        let stride = p.g.bw * dcp.bpp();
-        let mut px = vec![0; rows * stride];
-        crate::v1::decode_unit_into_checked(dcp, u, &om, &mut px, stride, &|| Ok(()))?;
-        dc_values(dcp.info.sample, false, false, &px, &mut dc, &mut Vec::new())?;
-    }
-    let mut sc = Scratch::default();
-    let mut q = Vec::new();
-    for s in 0..p.g.stripes() {
-        let (by0, by1) = p.g.rows(s);
-        decode_stripe_coefs(&p, &p.g, s, s, &dc[by0 * p.g.bw * 3..], false, &mut sc)?;
-        q.extend_from_slice(&sc.q[..(by1 - by0) * p.g.bw * 192]);
-        sc.q.fill(0);
-    }
-    Ok(q)
+    v4::inspect_chroma_lab_unpack(file)
 }
 
 /// Re-serialize mapped coefficients through production run-level AC and lossless
-/// DC coding, complete native inner container. Same q/settings as production444.
+/// DC coding, complete V4 container. Same q/settings as production444.
 /// 4x4 slots live at raster (v*8+u), others zero; its inverse is lab-only.
 pub fn pack(
     q: &[i32],
@@ -173,171 +142,26 @@ pub fn pack(
     let cfg = LossyConfig {
         quality,
         color,
+        matrix: if color == LossyColor::Xyb { 2 } else { 0 },
         threads: 6,
         entropy: LossyEntropy::RunLevel,
         column_groups: Some(0),
+        stripe_block_rows: 1,
+        aq_gamma: 0.0,
+        exact_blocks: Some(0.0),
+        small_transforms: false,
+        adaptive_partitions: false,
         ..Default::default()
     };
-    let effort = crate::effort::Effort::new(cfg.effort)?;
-    let stripes: Vec<_> = (0..g.bh)
-        .map(|by| {
-            let q = q[by * g.bw * 192..(by + 1) * g.bw * 192].to_vec();
-            let nz = q
-                .as_chunks::<64>()
-                .0
-                .iter()
-                .map(|c| {
-                    ZIGZAG
-                        .iter()
-                        .enumerate()
-                        .fold(0u64, |m, (k, &i)| m | ((c[i as usize] != 0) as u64) << k)
-                })
-                .collect();
-            StripeCoefs {
-                by0: by,
-                nby: 1,
-                bw: g.bw,
-                q,
-                nz,
-                aq: Vec::new(),
-                modes: Vec::new(),
-
-                splits: Vec::new(),
-            }
-        })
-        .collect();
-    let fits16 = q
-        .as_chunks::<64>()
-        .0
-        .iter()
-        .all(|b| (-32768..32768).contains(&b[0]));
-    let mut dc = Vec::new();
-    for b in q.as_chunks::<64>().0.iter() {
-        if fits16 {
-            dc.extend_from_slice(&((b[0] + 32768) as u16).to_ne_bytes());
-        } else {
-            dc.extend_from_slice(&b[0].to_ne_bytes());
-        }
-    }
-    let dcs = if fits16 { 2 } else { 4 };
-    let dc_info = ImageInfo::new(
-        g.bw as u32,
-        g.bh as u32,
-        Channels::Rgb,
-        if fits16 {
-            SampleType::U16
-        } else {
-            SampleType::I32
-        },
-    );
-    let dc_cfg = crate::EncodeConfig {
-        effort: cfg.effort,
-        stripe_rows: Some(8),
-        threads: 6,
-        column_groups: Some(0),
-        ..Default::default()
-    };
-    let (dc_head, dc_stripes, _) = crate::v1::encode_parts(&dc, g.bw * 3 * dcs, &dc_info, &dc_cfg)?;
-    let (tb, ac, _, _) = encode_ans_stripes(&stripes, &cfg, effort, &how_far::NoPulse)?;
-    let qp = QParams::from_quality(quality, color, if color == LossyColor::Xyb { 2 } else { 0 });
-    use crate::parse::records::{R_AC, R_DC, put_record};
-    // SPEC 2.8: one block row per stripe, no column groups, the default
-    // parameters with ordinary restart states, the tables, the 32-bit DC
-    // record when needed, the DC head, then the framed records (no hint).
-    let mut data = vec![1];
-    put_varint(&mut data, 0);
-    super::envelope::write(
-        &mut data,
-        color,
-        super::InputKind::U8,
-        &super::envelope::Params {
-            scale: color.default_scales(),
-            qp,
-            entropy: LossyEntropy::RunLevel,
-            compact: false,
-            seed: crate::seeds::Selection::NONE,
-            records: !fits16,
-        },
-    );
-    put_varint(&mut data, tb.len() as u64);
-    data.extend_from_slice(&tb);
-    if !fits16 {
-        let mut records = Vec::new();
-        put_record(&mut records, super::H_DC32, &[]);
-        put_varint(&mut data, records.len() as u64);
-        data.extend_from_slice(&records);
-    }
-    put_varint(&mut data, dc_head.len() as u64);
-    data.extend_from_slice(&dc_head);
-    for (s, ac) in ac.iter().enumerate() {
-        if s % 8 == 0 {
-            put_record(&mut data, R_DC, &dc_stripes[s / 8]);
-        }
-        put_record(&mut data, R_AC, ac);
-    }
-    let mut out = Vec::new();
     let info = ImageInfo::new(width, height, Channels::Rgb, SampleType::U8);
-    // An i32 DC image declares `samples_32` (SPEC 0.1).
-    let features = if fits16 {
-        crate::parse::header::Features::EMPTY
-    } else {
-        crate::parse::header::Features::EMPTY.with(crate::parse::header::Feature::Samples32)
-    };
-    crate::container::write_head_features(
-        &mut out,
-        &info,
-        &Metadata::default(),
-        crate::Coding::Lossy,
-        Some(color),
-        cfg.decode_speed(),
-        features,
-    )?;
-    crate::container::put_data(&mut out, &data);
-    Ok(out)
+    encode::encode_lossy_coefs_color(&info, &Metadata::default(), &cfg, q, color)
 }
 
 /// Actual byte accounting: container, fixed parameters/record framing, AC
 /// tables, nested DC head+records, AC lane records. Their sum is complete bytes.
 pub fn byte_parts(file: &[u8]) -> Result<[usize; 5], Error> {
     checked_file_geometry(file)?;
-    let (info, _, body) = crate::v1::parse_header(file)?;
-    let p = parse_lossy(file)?;
-    // SPEC 2.8: stripe rows, column groups, the parameters, the tables,
-    // the head records, then the DC head.
-    let mut r = ByteReader::new(body);
-    r.u8()?;
-    r.var_usize()?;
-    let kind = super::InputKind::of(&info).ok_or(Error::Corrupt("pixel format"))?;
-    let params = super::envelope::read(
-        &mut r,
-        p.color,
-        kind,
-        crate::parse::header::Features::ALL,
-        true,
-    )?;
-    let tables = r.var_usize()?;
-    r.bytes(tables)?;
-    if params.records {
-        let n = r.var_usize()?;
-        r.bytes(n)?;
-    }
-    let dc_head = r.var_usize()?;
-    let dc = dc_head
-        + p.dc
-            .as_ref()
-            .unwrap()
-            .stripes
-            .iter()
-            .map(|s| s.len())
-            .sum::<usize>();
-    let ac = p.stripes.iter().map(|s| s.len()).sum::<usize>();
-    Ok([
-        file.len() - body.len(),
-        body.len() - tables - dc - ac,
-        tables,
-        dc,
-        ac,
-    ])
+    v4::inspect_chroma_lab_byte_parts(file)
 }
 
 /// Canonical encoder 8x8 transform, full-resolution plane raster with stride 8.
@@ -368,21 +192,7 @@ pub fn quantize8(coefs: &[f32; 64], steps: &[f32; 64], round: f32) -> [i32; 64] 
 /// outer wrapper where they could disagree with the coded coefficients.
 pub fn unpack_parameters(file: &[u8]) -> Result<(LossyColor, [[f32; 64]; 3]), Error> {
     checked_file_geometry(file)?;
-    let p = parse_lossy(file)?;
-    if p.info.channels != Channels::Rgb
-        || p.info.sample != SampleType::U8
-        || p.layouts != [LossyChannelLayout::default(); 3]
-        || p.aq
-        || p.skip
-        || p.gcols != 0
-        || p.tables.mode != LossyEntropy::RunLevel
-        || p.inv_scale != p.color.default_scales().map(|v| 1.0 / v)
-    {
-        return Err(Error::Unsupported(
-            "restoration lab requires default-scale RGB8 run-level",
-        ));
-    }
-    Ok((p.color, p.layout_steps.map(|steps| steps[0])))
+    v4::inspect_chroma_lab_parameters(file)
 }
 
 #[cfg(all(test, feature = "encode"))]
@@ -392,13 +202,14 @@ mod geometry_tests {
     fn oversized_native_header_rejected_before_nested_parse() {
         let info = ImageInfo::new(16384, 16384, Channels::Rgb, SampleType::U8);
         let mut file = Vec::new();
-        crate::container::write_head(
+        crate::container::write_head_v4_features(
             &mut file,
             &info,
             &Metadata::default(),
             crate::Coding::Lossy,
             Some(LossyColor::Xyb),
             crate::DecodeSpeed::Compact,
+            crate::parse::header::Features::EMPTY,
         )
         .unwrap();
         crate::container::put_data(&mut file, &[1]);

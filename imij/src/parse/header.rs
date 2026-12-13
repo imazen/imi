@@ -395,7 +395,7 @@ impl Features {
     pub const EMPTY: Features = Features { bits: 0 };
     /// Every assigned feature: payloads parsed without a header (tests and
     /// lab tools).
-    #[cfg(any(all(test, feature = "encode"), feature = "lab"))]
+    #[cfg(any(all(test, feature = "encode"), feature = "v3"))]
     pub(crate) const ALL: Features = Features { bits: FEATURES_ALL };
 
     /// A set from feature-mask bits 0 to 63; `None` when a bit has no

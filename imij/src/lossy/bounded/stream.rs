@@ -597,8 +597,6 @@ pub(crate) async fn encode_lossy_bounded_io<X: StreamIo>(
 #[derive(Clone, Copy)]
 pub(super) enum Preparation {
     Measured,
-    #[cfg(all(test, feature = "lab"))]
-    StudyFirstBandDc,
     #[cfg(feature = "lab")]
     OnePass,
     #[cfg(feature = "lab")]
@@ -668,8 +666,6 @@ pub(super) async fn encode_lossy_stream_io<X: StreamIo>(
     let p = plan(info, cfg)?;
     let p = match preparation {
         Preparation::Measured => p,
-        #[cfg(all(test, feature = "lab"))]
-        Preparation::StudyFirstBandDc => one_pass::configure(p, cfg)?,
         #[cfg(feature = "lab")]
         Preparation::OnePass | Preparation::Budgeted(_) => one_pass::configure(p, cfg)?,
     };
@@ -787,8 +783,6 @@ async fn encode_v3_stream_io<X: StreamIo>(
     };
     let r = match preparation {
         Preparation::Measured => pass1(&p, cfg, &mut d).await,
-        #[cfg(all(test, feature = "lab"))]
-        Preparation::StudyFirstBandDc => one_pass::prepare(&p, cfg, &mut d, false).await,
         #[cfg(feature = "lab")]
         Preparation::OnePass => one_pass::prepare(&p, cfg, &mut d, false).await,
         #[cfg(feature = "lab")]
@@ -1173,8 +1167,6 @@ pub(super) async fn encode_v4_stream_io<X: StreamIo>(
     };
     let measured = match preparation {
         Preparation::Measured => pass1(&p, cfg, &mut d).await,
-        #[cfg(all(test, feature = "lab"))]
-        Preparation::StudyFirstBandDc => one_pass::prepare(&p, cfg, &mut d, false).await,
         #[cfg(feature = "lab")]
         Preparation::OnePass => one_pass::prepare(&p, cfg, &mut d, false).await,
         #[cfg(feature = "lab")]

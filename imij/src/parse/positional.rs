@@ -105,7 +105,7 @@ impl HeadInput for Cursor<'_> {
     fn pos(&self) -> u64 {
         self.pos
     }
-    #[cfg(feature = "v3")]
+    #[cfg(any(feature = "v3", all(feature = "lab", feature = "std")))]
     fn mark(&self) -> crate::trace::Mark {
         crate::trace::Mark::Abs(self.pos)
     }

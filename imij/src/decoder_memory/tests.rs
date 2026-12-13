@@ -461,7 +461,7 @@ fn roomy_plans_preserve_requested_geometry_and_serialized_bytes() {
     assert_eq!(original, limited);
 }
 
-#[cfg(all(feature = "lab", feature = "std"))]
+#[cfg(all(feature = "v3", feature = "lab", feature = "std"))]
 #[test]
 fn checked_rows_ignore_lab_reconstruction_chunk_capacity_override() {
     let _override_guard = crate::lossy::scoped_recon_chunk_override();

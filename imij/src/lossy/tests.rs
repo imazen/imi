@@ -993,7 +993,15 @@ fn superblock_recon_chunks_agree() {
     for q in [10.0f32, 60.0] {
         let mut cfg = LossyConfig::new(q).with_stripe_block_rows(3);
         cfg.lab.superblocks = Some(true);
-        let enc = encode_lossy(&px, info.row_bytes(), &info, &Metadata::default(), &cfg).unwrap();
+        let enc = encode_lossy_v4_with_progress(
+            &px,
+            info.row_bytes(),
+            &info,
+            &Metadata::default(),
+            &cfg,
+            &how_far::NoPulse,
+        )
+        .unwrap();
         assert!(
             crate::lab::lossy_superblock_stats(&enc).unwrap()[1..4]
                 .iter()
@@ -2158,7 +2166,7 @@ fn recon_bias_moves_default_layout_pixels() {
 /// fixed (no exact blocks; the selector prices without the bias), every
 /// merged block decodes the same with and without the bias and 8x8 blocks
 /// move; the SIMD kernels equal the scalar path.
-#[cfg(feature = "lab")]
+#[cfg(all(feature = "v3", feature = "lab"))]
 #[test]
 fn superblocks_with_recon_bias() {
     use crate::parse::header::Feature;
@@ -2581,7 +2589,7 @@ fn matrix_5_conformance_vectors() {
 /// with and without merges, decode the same through the SIMD kernels and
 /// the scalar reference, declare `small_transforms` (and `superblocks` only
 /// when something merges), and stay close to the source.
-#[cfg(feature = "lab")]
+#[cfg(all(feature = "v3", feature = "lab"))]
 #[test]
 fn small_transforms_decode_identically_on_every_kernel() {
     use crate::parse::header::Feature;
@@ -2681,9 +2689,9 @@ fn split_huf_trellis_with_recon_bias_and_superblocks_does_not_panic() {
     let mut cfg = LossyConfig::new(70.0)
         .with_effort(10.0)
         .with_entropy(LossyEntropy::SplitHuf)
-        .with_decode_speed(crate::DecodeSpeed::Fast)
         .with_freq_zero_bias(true)
         .with_adaptive_partitions(true);
+    cfg.decode_speed = Some(crate::DecodeSpeed::Fast);
     cfg.lab.recon_bias = Some(ReconBias {
         k: 16,
         b: [[[16, 8], [24, 12]], [[12, 6], [16, 8]], [[12, 6], [16, 8]]],

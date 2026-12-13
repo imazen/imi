@@ -231,11 +231,6 @@ mod v3_parse {
             self.tables.mode == LossyEntropy::RunLevel
         }
 
-        #[cfg(all(feature = "lab", feature = "std"))]
-        pub(crate) fn component_requires_reference(&self) -> bool {
-            self.skip
-        }
-
         /// Move the owned head after the caller has retained its record spans.
         /// Borrowed unit records are intentionally discarded.
         pub(crate) fn without_records(self) -> LossyParsed<'static> {
@@ -308,17 +303,11 @@ mod v3_parse {
             layout::read_modes(bytes, (b - a) * g.bw, self.adaptive_mask)
         }
         // The rANS modes always carry their tables (`parse_lossy`).
-        #[cfg(any(
-            all(target_arch = "x86_64", feature = "avx512"),
-            all(feature = "lab", feature = "std")
-        ))]
+        #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
         pub(in crate::lossy) fn dec(&self) -> &[u32; coef::MAX_TABLES << LOG_M] {
             &self.rans.as_ref().expect("rANS tables").dec
         }
-        #[cfg(any(
-            all(target_arch = "x86_64", feature = "avx512"),
-            all(feature = "lab", feature = "std")
-        ))]
+        #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
         pub(in crate::lossy) fn cmap(&self) -> &[u8; coef::NRAW_PAD] {
             &self.rans.as_ref().expect("rANS tables").cmap
         }

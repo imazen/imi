@@ -1,7 +1,5 @@
 //! Format v1: independent stripes, 16 column lanes, interleaved rANS.
 
-#[cfg(all(test, feature = "lab", feature = "std"))]
-pub(crate) mod model_study;
 #[cfg(feature = "v3")]
 mod owned_rows;
 #[cfg(feature = "v3")]
@@ -621,18 +619,7 @@ fn encode_v4_frame_inner(
     #[cfg(not(feature = "lab"))]
     let seeds = None;
     let (head, stripes, explicit) = encode_parts_ref_with_progress(
-        pixels,
-        stride,
-        info,
-        cfg,
-        reference,
-        seeds,
-        true,
-        false,
-        pulse,
-        None,
-        #[cfg(all(test, feature = "lab", feature = "std"))]
-        None,
+        pixels, stride, info, cfg, reference, seeds, true, false, pulse, None,
     )?;
     let emit = |head: Vec<u8>, stripes: Vec<Vec<u8>>| -> Result<Vec<u8>, Error> {
         let features = head_features(info, &head).union(stripes_features(info, &head, &stripes));
@@ -682,18 +669,7 @@ pub(crate) fn encode_v4_parts_for_hybrid(
     #[cfg(not(feature = "lab"))]
     let seeds = None;
     let (head, stripes, explicit) = encode_parts_ref_with_progress(
-        pixels,
-        stride,
-        info,
-        cfg,
-        None,
-        seeds,
-        true,
-        false,
-        pulse,
-        None,
-        #[cfg(all(test, feature = "lab", feature = "std"))]
-        None,
+        pixels, stride, info, cfg, None, seeds, true, false, pulse, None,
     )?;
     match explicit {
         Some((h, s)) => {
@@ -837,18 +813,7 @@ pub(crate) fn encode_frame_with_progress(
     #[cfg(not(feature = "lab"))]
     let seeds = None;
     let (head, stripes, explicit) = encode_parts_ref_with_progress(
-        pixels,
-        stride,
-        info,
-        cfg,
-        reference,
-        seeds,
-        true,
-        true,
-        pulse,
-        None,
-        #[cfg(all(test, feature = "lab", feature = "std"))]
-        None,
+        pixels, stride, info, cfg, reference, seeds, true, true, pulse, None,
     )?;
     let file = |head: Vec<u8>, stripes: Vec<Vec<u8>>| -> Result<Vec<u8>, Error> {
         pulse.check().map_err(|_| Error::Cancelled)?;
@@ -1066,8 +1031,7 @@ fn stripe_palette(
     Some((entries, plane))
 }
 
-#[cfg(all(feature = "v3", any(all(test, feature = "encode"), feature = "lab")))]
-#[cfg(feature = "encode")]
+#[cfg(all(test, feature = "v3", feature = "encode"))]
 pub(crate) fn encode_parts(
     pixels: &[u8],
     stride: usize,
@@ -1100,18 +1064,7 @@ pub(crate) fn encode_parts_seeded_with_progress(
     pulse: &dyn Pulse,
 ) -> Result<Parts, Error> {
     encode_parts_ref_with_progress(
-        pixels,
-        stride,
-        info,
-        cfg,
-        None,
-        seeds,
-        false,
-        false,
-        pulse,
-        None,
-        #[cfg(all(test, feature = "lab", feature = "std"))]
-        None,
+        pixels, stride, info, cfg, None, seeds, false, false, pulse, None,
     )
 }
 
@@ -1137,8 +1090,6 @@ pub(crate) fn encode_dc_rectangles(
         false,
         pulse,
         Some(rectangles),
-        #[cfg(all(test, feature = "lab", feature = "std"))]
-        None,
     )
 }
 
@@ -1200,8 +1151,6 @@ pub(crate) fn encode_parts_ref(
         standalone,
         standalone,
         &how_far::NoPulse,
-        None,
-        #[cfg(all(test, feature = "lab", feature = "std"))]
         None,
     )
 }
@@ -1392,9 +1341,6 @@ fn encode_parts_ref_with_progress(
     #[cfg_attr(not(feature = "v3"), allow(unused_variables))] legacy_unit_table: bool,
     pulse: &dyn Pulse,
     rectangles: Option<&[(usize, usize, usize)]>,
-    #[cfg(all(test, feature = "lab", feature = "std"))] mut model_study: Option<
-        &mut model_study::NativeStudy,
-    >,
 ) -> Result<Parts, Error> {
     pulse.check().map_err(|_| Error::Cancelled)?;
     info.validate_precision()?;
@@ -1432,10 +1378,6 @@ fn encode_parts_ref_with_progress(
     let no_guide = cfg.guide.is_none();
     #[cfg(not(feature = "lab"))]
     let no_guide = true;
-    #[cfg(all(test, feature = "lab", feature = "std"))]
-    let no_study = model_study.is_none();
-    #[cfg(not(all(test, feature = "lab", feature = "std")))]
-    let no_study = true;
     let auto_geo = cfg.stripe_rows.is_none()
         && cfg.column_groups.is_none()
         && cfg.decoder_memory_limit.is_none()
@@ -1446,8 +1388,7 @@ fn encode_parts_ref_with_progress(
         && !near_requested
         && info.sample.bytes() <= 2
         && cfg.effort >= 5.0
-        && no_guide
-        && no_study;
+        && no_guide;
     let ecfg = AnalysisConfig {
         stripe_rows: Some(hs),
         lanes,
@@ -1526,13 +1467,12 @@ fn encode_parts_ref_with_progress(
                 None
             };
 
-            #[cfg_attr(not(all(test, feature = "lab", feature = "std")), allow(unused_mut))]
-            let mut encode_one = |hs: usize,
-                                  gcols: usize,
-                                  pre_res: Vec<Vec<u32>>,
-                                  pre_decor: Vec<u8>,
-                                  pre_adapt: Vec<Option<crate::adapt_color::AdaptWeights>>,
-                                  pre_pred: Vec<u8>|
+            let encode_one = |hs: usize,
+                              gcols: usize,
+                              pre_res: Vec<Vec<u32>>,
+                              pre_decor: Vec<u8>,
+                              pre_adapt: Vec<Option<crate::adapt_color::AdaptWeights>>,
+                              pre_pred: Vec<u8>|
              -> Result<Parts, Error> {
                 pulse.check().map_err(|_| Error::Cancelled)?;
                 let (analysis_res, stripe_decor, stripe_adapt, row_pred) = if pre_res.is_empty()
@@ -1837,16 +1777,6 @@ fn encode_parts_ref_with_progress(
                 .into_iter()
                 .collect::<Result<_, _>>()?;
 
-                #[cfg(all(test, feature = "lab", feature = "std"))]
-                let study_counts = model_study.as_ref().map(|_| {
-                    pass1
-                        .iter()
-                        .map(|p| model_study::UnitCounts {
-                            slots: p.1.clone(),
-                            palette: p.2.as_ref().map(|p| p.1.clone()),
-                        })
-                        .collect::<Vec<_>>()
-                });
                 // Models. With a seed bank, each also returns its seed candidates:
                 // (context, seed, estimated bits saved).
                 let bank = seeds.map(|s| s.0);
@@ -2195,9 +2125,7 @@ fn encode_parts_ref_with_progress(
                     .collect();
                 pulse.check().map_err(|_| Error::Cancelled)?;
                 let code = |all: &[Model],
-                            bank: Option<&'static crate::seeds::Bank>,
-                            #[cfg(all(test, feature = "lab", feature = "std"))]
-                            only_unit: Option<usize>|
+                            bank: Option<&'static crate::seeds::Bank>|
                  -> Result<_, Error> {
                     pulse.check().map_err(|_| Error::Cancelled)?;
                     let (models, pal_model) = all.split_at(ns.min(all.len()));
@@ -2217,10 +2145,6 @@ fn encode_parts_ref_with_progress(
                         cfg.threads,
                         |u, p| -> Result<_, Error> {
                             pulse.check().map_err(|_| Error::Cancelled)?;
-                            #[cfg(all(test, feature = "lab", feature = "std"))]
-                            if only_unit.is_some_and(|selected| selected != u) {
-                                return Ok(Vec::new());
-                            }
                             let (local_res, pal, decor, adapt, preds) = p;
                             let (y0, y1, gi) = bounds(u);
                             let rows = y1 - y0;
@@ -2338,12 +2262,7 @@ fn encode_parts_ref_with_progress(
                         choose_tables(&mut stripe_bytes, bilevel.as_ref(), template.as_ref());
                     let bl = bilevel.as_ref().filter(|_| use_bl);
                     let mut tp_rec_owned: Option<Vec<u8>> = None;
-                    #[cfg(all(test, feature = "lab", feature = "std"))]
-                    let full_image = only_unit.is_none();
-                    #[cfg(not(all(test, feature = "lab", feature = "std")))]
-                    let full_image = true;
-                    if full_image
-                        && use_tp
+                    if use_tp
                         && let Some((pals, sh)) = &template_prep
                         && let Some((old_rec, _)) = &template
                     {
@@ -2392,17 +2311,13 @@ fn encode_parts_ref_with_progress(
                     } else {
                         template.as_ref().map(|(rec, _)| rec.as_slice())
                     };
-                    let effective_pal_model: Option<&Model> = if full_image {
-                        pal_model.filter(|_| {
-                            stripe_bytes
-                                .iter()
-                                .any(|sb| sb.first() == Some(&PAL_STRIPE))
-                        })
-                    } else {
-                        pal_model
-                    };
+                    let effective_pal_model: Option<&Model> = pal_model.filter(|_| {
+                        stripe_bytes
+                            .iter()
+                            .any(|sb| sb.first() == Some(&PAL_STRIPE))
+                    });
                     let mut refit_models_owned: Option<Vec<Model>> = None;
-                    if full_image && bank.is_none() {
+                    if bank.is_none() {
                         let rans_units: Vec<usize> = stripe_bytes
                             .iter()
                             .enumerate()
@@ -2637,7 +2552,7 @@ fn encode_parts_ref_with_progress(
                     // (`2..=4`) `P_NSUM_STD` under `H_ADAPTIVE_MODELS` and pick
                     // it whenever total wire bytes are strictly smaller than
                     // the 1-bucket Tag 0 baseline.
-                    if try_nsum_buckets && full_image && bank.is_none() {
+                    if try_nsum_buckets && bank.is_none() {
                         let rans_units: Vec<usize> = stripe_bytes
                             .iter()
                             .enumerate()
@@ -2975,63 +2890,18 @@ fn encode_parts_ref_with_progress(
 
                     Ok((data, stripe_bytes))
                 };
-                #[cfg(all(test, feature = "lab", feature = "std"))]
-                if let Some(study) = model_study.as_deref_mut() {
-                    study.collect(
-                        study_counts.as_ref().expect("requested counts"),
-                        &explicit,
-                        ns,
-                        bank,
-                        |slot, hist| {
-                            let tc = if slot < ns { tcs[slot] } else { pal_tc };
-                            build(
-                                tc,
-                                hist,
-                                slot < ns && cross_of(slot),
-                                if slot < ns { shifts[slot] } else { 0 },
-                            )
-                        },
-                        code,
-                    )?;
-                    if let Some(models) = seeded_models.as_ref() {
-                        study.definitions.push(model_study::Definition::new(
-                            model_study::Training::Global,
-                            seeded.expect("seeded models").id,
-                            code(models, seeded, None)?,
-                        ));
-                    }
-                }
                 Ok(match seeded_models {
                     Some(m) => {
-                        let (head, stripes) = code(
-                            &m,
-                            seeded,
-                            #[cfg(all(test, feature = "lab", feature = "std"))]
-                            None,
-                        )?;
+                        let (head, stripes) = code(&m, seeded)?;
                         let exact = seeds.is_none_or(|s| s.1);
                         (
                             head,
                             stripes,
-                            exact
-                                .then(|| {
-                                    code(
-                                        &explicit,
-                                        None,
-                                        #[cfg(all(test, feature = "lab", feature = "std"))]
-                                        None,
-                                    )
-                                })
-                                .transpose()?,
+                            exact.then(|| code(&explicit, None)).transpose()?,
                         )
                     }
                     None => {
-                        let (head, stripes) = code(
-                            &explicit,
-                            None,
-                            #[cfg(all(test, feature = "lab", feature = "std"))]
-                            None,
-                        )?;
+                        let (head, stripes) = code(&explicit, None)?;
                         (head, stripes, None)
                     }
                 })
@@ -3382,7 +3252,7 @@ pub(crate) fn parse_header(data: &[u8]) -> Result<(ImageInfo, Metadata, &[u8]), 
 
 /// [`parse_header`] and the header's declared features, which the payload
 /// parsers check gated syntax against.
-#[cfg(any(all(test, feature = "encode"), feature = "lab"))]
+#[cfg(any(all(test, feature = "encode"), feature = "v3"))]
 pub(crate) fn parse_header_lossy(
     data: &[u8],
 ) -> Result<(ImageInfo, Metadata, &[u8], crate::parse::header::Features), Error> {
@@ -8428,7 +8298,7 @@ pub(crate) async fn read_lossless<
 }
 
 /// LAB trace: opens stripe `si` and labels its column-group records.
-#[cfg(all(feature = "lab", feature = "std"))]
+#[cfg(all(feature = "v3", feature = "lab", feature = "std"))]
 fn trace_lossless_stripe(p: &Parsed<'_>, si: usize, at: u64) {
     if !crate::trace::on() {
         return;
@@ -8919,28 +8789,33 @@ pub(crate) fn decode_into_threads_observed(
             Some(pulse),
         );
     }
-    let f = parse_file(
-        data,
-        &crate::parse::limits::Unrestricted,
-        crate::checksum::Verify::Defer,
-    )?;
-    let pieces = f.checksum.and_then(|c| c.pieces);
-    let decoded = decode_body_into_frame(
-        f.header.info,
-        f.header.version,
-        f.data,
-        f.header.lossy_color,
-        f.declared,
-        out,
-        stride,
-        threads,
-        false,
-        None,
-        pieces.as_ref(),
-        Some(pulse),
-    )?;
-    f.pixelsum.verify(0, &decoded, out, stride)?;
-    Ok(decoded)
+    #[cfg(feature = "v3")]
+    {
+        let f = parse_file(
+            data,
+            &crate::parse::limits::Unrestricted,
+            crate::checksum::Verify::Defer,
+        )?;
+        let pieces = f.checksum.and_then(|c| c.pieces);
+        let decoded = decode_body_into_frame(
+            f.header.info,
+            f.header.version,
+            f.data,
+            f.header.lossy_color,
+            f.declared,
+            out,
+            stride,
+            threads,
+            false,
+            None,
+            pieces.as_ref(),
+            Some(pulse),
+        )?;
+        f.pixelsum.verify(0, &decoded, out, stride)?;
+        Ok(decoded)
+    }
+    #[cfg(not(feature = "v3"))]
+    Err(Error::Unsupported("version"))
 }
 
 /// The checks of `pieces` beside a decode: a mismatch wins over the decode's

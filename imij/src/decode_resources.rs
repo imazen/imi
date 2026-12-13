@@ -93,18 +93,6 @@ impl DecodePolicy {
         self
     }
 
-    #[cfg(feature = "lab")]
-    pub(crate) fn component_probe_limits(&self) -> (Limits, u64, u64, u64, u64, u64) {
-        (
-            self.output,
-            self.input,
-            self.header,
-            self.metadata,
-            self.chunks,
-            self.working,
-        )
-    }
-
     pub(crate) fn output_limits(&self) -> Limits {
         self.output
     }

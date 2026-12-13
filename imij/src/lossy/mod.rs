@@ -98,8 +98,6 @@ pub use layout::{ChannelSampling, LossyChannelLayout, LossyTransform};
 mod aq_field_lab;
 #[cfg(target_arch = "x86_64")]
 mod kernel_choice;
-#[cfg(all(feature = "lab", feature = "std"))]
-pub(crate) mod lanes_lab;
 mod quality_scale;
 mod quality_scale_tables;
 mod rawbits;
@@ -147,8 +145,6 @@ pub(crate) use encode::encode_lossy;
 pub(crate) use encode::encode_lossy_coefs;
 #[cfg(all(feature = "encode", not(feature = "v3")))]
 pub(crate) use encode::encode_lossy_v4_frame_with_progress;
-#[cfg(all(test, feature = "lab", feature = "encode"))]
-use encode::finish_lossy_frame;
 #[cfg(all(feature = "encode", feature = "v3"))]
 pub(crate) use encode::{
     encode_lossy_frame, encode_lossy_frame_with_progress, encode_lossy_with_progress,
@@ -599,39 +595,43 @@ pub(crate) fn quantized_lab(data: &[u8]) -> Result<(usize, usize, Vec<i32>, usiz
     if crate::parse::header::header_version(data)? == 4 {
         return v4::inspect_quantized(data);
     }
-    let p = parse_lossy(data)?;
-    if p.ngroups() != 1 || p.layouts != [LossyChannelLayout::default(); 3] {
-        return Err(Error::Unsupported(
-            "lab coefficient export: one column group and default layouts",
-        ));
+    #[cfg(feature = "v3")]
+    {
+        let p = parse_lossy(data)?;
+        if p.ngroups() != 1 || p.layouts != [LossyChannelLayout::default(); 3] {
+            return Err(Error::Unsupported(
+                "lab coefficient export: one column group and default layouts",
+            ));
+        }
+        let g = &p.g;
+        let mut out = vec![0i32; g.bw * g.bh * NCH * 64];
+        for s in 0..g.stripes() {
+            let (a, b) = g.rows(s);
+            let (q, _, _, _) = decode_stripe_raw(&p, s, Group::ALL, false, Vec::new(), Vec::new())?;
+            let n = (b - a) * g.bw * NCH * 64;
+            out[a * g.bw * NCH * 64..][..n].copy_from_slice(&q[..n]);
+        }
+        let ac: usize = p.stripes.iter().map(|r| r.len()).sum();
+        let dc_bytes: usize =
+            p.dc.as_ref()
+                .map_or(0, |d| d.stripes.iter().map(|r| r.len()).sum());
+        let (aq, exact, bw, bh) = (p.aq, p.exact.is_some(), g.bw, g.bh);
+        let (dinfo, px, _) = dc_image_lab(data)?;
+        let (mut dv, mut scales) = (Vec::new(), Vec::new());
+        dc_values(dinfo.sample, aq, exact, &px, &mut dv, &mut scales)?;
+        for (blk, &d) in out.as_chunks_mut::<64>().0.iter_mut().zip(&dv) {
+            blk[0] = d;
+        }
+        Ok((bw, bh, out, ac, dc_bytes))
     }
-    let g = &p.g;
-    let mut out = vec![0i32; g.bw * g.bh * NCH * 64];
-    for s in 0..g.stripes() {
-        let (a, b) = g.rows(s);
-        let (q, _, _, _) = decode_stripe_raw(&p, s, Group::ALL, false, Vec::new(), Vec::new())?;
-        let n = (b - a) * g.bw * NCH * 64;
-        out[a * g.bw * NCH * 64..][..n].copy_from_slice(&q[..n]);
-    }
-    let ac: usize = p.stripes.iter().map(|r| r.len()).sum();
-    let dc_bytes: usize =
-        p.dc.as_ref()
-            .map_or(0, |d| d.stripes.iter().map(|r| r.len()).sum());
-    let (aq, exact, bw, bh) = (p.aq, p.exact.is_some(), g.bw, g.bh);
-    let (dinfo, px, _) = dc_image_lab(data)?;
-    let (mut dv, mut scales) = (Vec::new(), Vec::new());
-    dc_values(dinfo.sample, aq, exact, &px, &mut dv, &mut scales)?;
-    for (blk, &d) in out.as_chunks_mut::<64>().0.iter_mut().zip(&dv) {
-        blk[0] = d;
-    }
-    Ok((bw, bh, out, ac, dc_bytes))
+    #[cfg(not(feature = "v3"))]
+    Err(Error::Unsupported("version"))
 }
 
 /// LAB: per lossy unit (record order), per parent, the planes with AC (bit
 /// c: a nonzero coefficient in slots 1..63): the planes that carry split
 /// flags in a joint map (SPEC 2.11.1), for tests that forge maps.
-#[cfg(feature = "lab")]
-#[cfg(feature = "encode")]
+#[cfg(all(feature = "v3", feature = "lab", feature = "encode"))]
 pub(crate) fn unit_ac_bits_lab(data: &[u8]) -> Result<Vec<Vec<u8>>, Error> {
     let p = parse_lossy(data)?;
     let ng = p.ngroups();
@@ -649,8 +649,7 @@ pub(crate) fn unit_ac_bits_lab(data: &[u8]) -> Result<Vec<Vec<u8>>, Error> {
 
 /// LAB: [`quantized_lab`] for files with partition maps too (the maps are
 /// skipped; one column group).
-#[cfg(feature = "lab")]
-#[cfg(feature = "encode")]
+#[cfg(all(test, feature = "v3", feature = "lab", feature = "encode"))]
 pub(crate) fn quantized_lab_any(data: &[u8]) -> Result<(usize, usize, Vec<i32>), Error> {
     let p = parse_lossy(data)?;
     let g = &p.g;
@@ -671,157 +670,72 @@ pub(crate) fn quantized_lab_any(data: &[u8]) -> Result<(usize, usize, Vec<i32>),
 }
 
 /// LAB: superblock statistics of a lossy file: [parents, parents of 16x16,
-/// 16x8 and 8x16 blocks, partition map bytes with their length varints].
-#[cfg(feature = "lab")]
-#[cfg(feature = "encode")]
+/// 16x8 and 8x16 blocks, settings bytes].
+#[cfg(all(feature = "lab", feature = "encode"))]
 pub(crate) fn superblock_stats_lab(data: &[u8]) -> Result<[u64; 5], Error> {
-    let p = parse_lossy(data)?;
-    let mut out = [0u64; 5];
-    out[0] = (p.g.bw * p.g.bh) as u64;
-    if p.sb.is_none() {
-        return Ok(out);
-    }
-    let ng = p.ngroups();
-    let mut roles = Vec::new();
-    for (u, &rec) in p.stripes.iter().enumerate() {
-        let (s, gi) = (u / ng, u % ng);
-        let (_, gg) = p.group(gi);
-        let (a, b) = gg.rows(s);
-        let (_, rest) = superblock::read_map(rec, b - a, gg.bw, &mut roles)?;
-        out[4] += (rec.len() - rest.len()) as u64;
-        for &r in &roles {
-            if (1..=3).contains(&r) {
-                out[r as usize] += 1;
-            }
-        }
-    }
-    Ok(out)
+    v4::inspect_superblock_stats(data)
 }
 
 /// LAB: small-transform statistics of a lossy file: [parents, merged
-/// parents, 4x4 planes of plane 0, 1 and 2, partition map bytes with their
-/// length varints, AC record bytes] (column groups, exact and kept blocks
-/// included).
-#[cfg(feature = "lab")]
-#[cfg(feature = "encode")]
+/// parents, 4x4 planes of plane 0, 1 and 2, settings bytes, AC record bytes].
+#[cfg(all(feature = "lab", feature = "encode"))]
 pub(crate) fn small_stats_lab(data: &[u8]) -> Result<[u64; 7], Error> {
-    let p = parse_lossy(data)?;
-    let mut out = [0u64; 7];
-    out[0] = (p.g.bw * p.g.bh) as u64;
-    out[6] = p.stripes.iter().map(|r| r.len() as u64).sum();
-    if p.map == MapKind::None {
-        return Ok(out);
-    }
-    let ng = p.ngroups();
-    // Block multipliers (exact and kept blocks are bypassed).
-    let scales: Vec<f32> = if p.aq {
-        let (dinfo, px, _) = dc_image_lab(data)?;
-        let (mut dv, mut sc) = (Vec::new(), Vec::new());
-        dc_values(dinfo.sample, p.aq, p.exact.is_some(), &px, &mut dv, &mut sc)?;
-        sc
-    } else {
-        Vec::new()
-    };
-    let skip = code0_skips(&p);
-    let (mut roles, mut splits) = (Vec::new(), Vec::new());
-    for (u, &rec) in p.stripes.iter().enumerate() {
-        let (s, gi) = (u / ng, u % ng);
-        let (x0, gg) = p.group(gi);
-        let (a, b) = gg.rows(s);
-        let rest = if p.map == MapKind::Joint {
-            let (q, eobs, _, _) = decode_stripe_raw_bytes(
-                &p,
-                &gg,
-                s,
-                rec,
-                Group::ALL,
-                false,
-                Vec::new(),
-                Vec::new(),
-            )?;
-            let aq: Vec<f32> = if scales.is_empty() {
-                Vec::new()
-            } else {
-                (a..b)
-                    .flat_map(|by| {
-                        let row = by * p.g.bw + x0 / 8;
-                        scales[row..row + gg.bw].iter().copied()
-                    })
-                    .collect()
-            };
-            superblock::read_joint_map(
-                rec,
-                (b - a, gg.bw),
-                (&aq, skip),
-                (&q, &eobs),
-                &mut roles,
-                &mut splits,
-            )?
-            .2
-        } else {
-            splits.clear();
-            superblock::read_map(rec, b - a, gg.bw, &mut roles)?.1
-        };
-        out[5] += (rec.len() - rest.len()) as u64;
-        out[1] += roles.iter().filter(|&&r| r != 0).count() as u64;
-        for &f in &splits {
-            for c in 0..3 {
-                out[2 + c] += (f >> c & 1) as u64;
-            }
-        }
-    }
-    Ok(out)
+    v4::inspect_small_stats(data)
 }
 
 /// LAB: the nested DC image of a lossy file (its info, packed samples and
 /// stripe height), for side-information studies and coefficient-parity tests.
-#[cfg(all(feature = "v3", any(test, feature = "lab")))]
-#[cfg(feature = "encode")]
+#[cfg(all(feature = "encode", any(feature = "lab", all(test, feature = "v3"))))]
 pub(crate) fn dc_image_lab(data: &[u8]) -> Result<(ImageInfo, Vec<u8>, u32), Error> {
     #[cfg(feature = "lab")]
     if crate::parse::header::header_version(data)? == 4 {
         return v4::inspect_dc_image(data);
     }
-    let mut p = parse_lossy(data)?;
-    let dc =
-        p.dc.take()
-            .ok_or(Error::Corrupt("lossy file without DC image"))?;
-    let (dinfo, hs) = (dc.info.clone(), dc.hs as u32);
-    let rb = dinfo.row_bytes();
-    let mut out = vec![0u8; rb * dinfo.height as usize];
-    if dc.unit_rectangles.is_some() || p.model_refs.is_some() {
-        let ng = dc.ngroups();
-        for (u, &bytes) in dc.stripes.iter().enumerate() {
-            let (a, b, gi) = dc.unit_rectangles.as_ref().map_or_else(
-                || {
-                    let a = u / ng * dc.hs;
-                    (a, (a + dc.hs).min(dc.info.height as usize), u % ng)
-                },
-                |v| v[u],
-            );
-            let (x, w, _) = dc.group(gi);
-            let n = w * dc.bpp();
-            let (model, body) = if let Some(models) = &p.model_refs {
-                models.dc(bytes, &dc)?
-            } else {
-                (None, bytes)
-            };
-            let model = model.as_deref().unwrap_or(&dc);
-            let om = crate::v1::OutMap::new(&model.info, &model.layout);
-            let mut rows = crate::v1::UnitRows::new_with(model, u, body)?;
-            for y in a..b {
-                rows.next_row(model, &om, &mut out[y * rb + x * dc.bpp()..][..n])?;
+    #[cfg(feature = "v3")]
+    {
+        let mut p = parse_lossy(data)?;
+        let dc =
+            p.dc.take()
+                .ok_or(Error::Corrupt("lossy file without DC image"))?;
+        let (dinfo, hs) = (dc.info.clone(), dc.hs as u32);
+        let rb = dinfo.row_bytes();
+        let mut out = vec![0u8; rb * dinfo.height as usize];
+        if dc.unit_rectangles.is_some() || p.model_refs.is_some() {
+            let ng = dc.ngroups();
+            for (u, &bytes) in dc.stripes.iter().enumerate() {
+                let (a, b, gi) = dc.unit_rectangles.as_ref().map_or_else(
+                    || {
+                        let a = u / ng * dc.hs;
+                        (a, (a + dc.hs).min(dc.info.height as usize), u % ng)
+                    },
+                    |v| v[u],
+                );
+                let (x, w, _) = dc.group(gi);
+                let n = w * dc.bpp();
+                let (model, body) = if let Some(models) = &p.model_refs {
+                    models.dc(bytes, &dc)?
+                } else {
+                    (None, bytes)
+                };
+                let model = model.as_deref().unwrap_or(&dc);
+                let om = crate::v1::OutMap::new(&model.info, &model.layout);
+                let mut rows = crate::v1::UnitRows::new_with(model, u, body)?;
+                for y in a..b {
+                    rows.next_row(model, &om, &mut out[y * rb + x * dc.bpp()..][..n])?;
+                }
+            }
+            return Ok((dinfo, out, hs));
+        }
+        let mut stream = crate::v1::LosslessStream::from_parsed(dc);
+        for row in out.chunks_mut(rb) {
+            if !stream.next_row(row)? {
+                return Err(Error::Corrupt("short DC image"));
             }
         }
-        return Ok((dinfo, out, hs));
+        Ok((dinfo, out, hs))
     }
-    let mut stream = crate::v1::LosslessStream::from_parsed(dc);
-    for row in out.chunks_mut(rb) {
-        if !stream.next_row(row)? {
-            return Err(Error::Corrupt("short DC image"));
-        }
-    }
-    Ok((dinfo, out, hs))
+    #[cfg(not(feature = "v3"))]
+    Err(Error::Unsupported("version"))
 }
 
 #[cfg(feature = "lab")]
@@ -1247,14 +1161,19 @@ pub(crate) fn lab_entropy_seed(
     if crate::parse::header::header_version(file)? == 4 {
         return v4::inspect_models(file).map(|(coder, seed, _)| (coder, seed));
     }
-    let (info, color, body, declared) =
-        crate::v1::lossy_body(file)?.ok_or(Error::InvalidInput("not a lossy file"))?;
-    let mut r = ByteReader::new(body);
-    r.u8()?; // stripe rows
-    r.varint()?; // column groups
-    let kind = InputKind::of(&info).ok_or(Error::Corrupt("pixel format"))?;
-    let e = envelope::read(&mut r, color, kind, declared, true)?;
-    Ok((e.entropy, e.seed))
+    #[cfg(feature = "v3")]
+    {
+        let (info, color, body, declared) =
+            crate::v1::lossy_body(file)?.ok_or(Error::InvalidInput("not a lossy file"))?;
+        let mut r = ByteReader::new(body);
+        r.u8()?; // stripe rows
+        r.varint()?; // column groups
+        let kind = InputKind::of(&info).ok_or(Error::Corrupt("pixel format"))?;
+        let e = envelope::read(&mut r, color, kind, declared, true)?;
+        Ok((e.entropy, e.seed))
+    }
+    #[cfg(not(feature = "v3"))]
+    Err(Error::Unsupported("version"))
 }
 
 /// Lab: the entropy mode and AC entropy-table payload bytes of a lossy
@@ -1268,14 +1187,19 @@ pub(crate) fn lab_ac_table_bytes(file: &[u8]) -> Result<(LossyEntropy, u64), Err
     if crate::parse::header::header_version(file)? == 4 {
         return v4::inspect_models(file).map(|(coder, _, bytes)| (coder, bytes));
     }
-    let (info, color, body, declared) =
-        crate::v1::lossy_body(file)?.ok_or(Error::InvalidInput("not a lossy file"))?;
-    let mut r = ByteReader::new(body);
-    r.u8()?; // stripe rows
-    r.varint()?; // column groups
-    let kind = InputKind::of(&info).ok_or(Error::Corrupt("pixel format"))?;
-    let e = envelope::read(&mut r, color, kind, declared, true)?;
-    Ok((e.entropy, r.varint()?))
+    #[cfg(feature = "v3")]
+    {
+        let (info, color, body, declared) =
+            crate::v1::lossy_body(file)?.ok_or(Error::InvalidInput("not a lossy file"))?;
+        let mut r = ByteReader::new(body);
+        r.u8()?; // stripe rows
+        r.varint()?; // column groups
+        let kind = InputKind::of(&info).ok_or(Error::Corrupt("pixel format"))?;
+        let e = envelope::read(&mut r, color, kind, declared, true)?;
+        Ok((e.entropy, r.varint()?))
+    }
+    #[cfg(not(feature = "v3"))]
+    Err(Error::Unsupported("version"))
 }
 
 #[cfg(feature = "lab")]
@@ -1289,16 +1213,18 @@ pub(crate) use decode::IDCT_FMA;
 #[cfg(any(feature = "v3", feature = "encode"))]
 pub(crate) use decode::MapKind;
 #[allow(unused_imports)]
-#[cfg(any(feature = "v3", feature = "lab"))]
+#[cfg(feature = "v3")]
 pub(crate) use decode::RegionGeometry;
 #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
 pub(crate) use decode::aq_dequant_in;
+#[cfg(all(feature = "v3", feature = "std", feature = "lab"))]
+pub(crate) use decode::decode_lossy_frame_observed;
 #[cfg(all(target_arch = "x86_64", any(test, feature = "lab")))]
 pub(crate) use decode::force_gather;
 #[cfg(all(target_arch = "x86_64", feature = "lab"))]
 pub(crate) use decode::kernel_choice_str;
 use decode::parse::RansTables;
-#[cfg(all(feature = "lab", feature = "std"))]
+#[cfg(all(feature = "v3", feature = "lab", feature = "std"))]
 use decode::parse::trace_lossy_group;
 #[cfg(all(feature = "v3", any(all(test, feature = "encode"), feature = "lab")))]
 pub(crate) use decode::parse_lossy;
@@ -1307,8 +1233,6 @@ pub(crate) use decode::parse_lossy;
 pub(crate) use decode::parse_lossy_head_checked;
 #[cfg(all(test, feature = "encode", feature = "v3"))]
 use decode::recon::decode_lossy_impl;
-#[cfg(feature = "lab")]
-use decode::recon::decode_stripe_coefs;
 #[cfg(all(feature = "v3", any(all(test, feature = "encode"), feature = "lab")))]
 use decode::recon::decode_stripe_raw;
 use decode::recon::{
@@ -1324,11 +1248,9 @@ use decode::recon::{
 };
 #[cfg(all(test, feature = "encode", feature = "lab", feature = "std"))]
 pub(crate) use decode::scoped_recon_chunk_override;
-#[cfg(all(
-    feature = "std",
-    feature = "v3",
-    any(all(test, feature = "encode"), feature = "lab")
-))]
+#[cfg(all(feature = "std", feature = "lab"))]
+pub(crate) use decode::set_keep_scratch;
+#[cfg(all(test, feature = "std", feature = "v3", feature = "encode"))]
 pub(crate) use decode::set_shared_dc;
 #[cfg(feature = "v3")]
 pub(crate) use decode::{
@@ -1339,8 +1261,6 @@ pub(crate) use decode::{
 pub(crate) use decode::{
     aq_dequant, decoder_recon_bytes, decoder_table_bytes, decoder_transfer_table_bytes, prof,
 };
-#[cfg(all(feature = "std", feature = "lab"))]
-pub(crate) use decode::{decode_lossy_frame_observed, set_keep_scratch};
 #[cfg(feature = "v3")]
 pub(crate) use decode::{decode_lossy_region, region_unit_bytes};
 #[cfg(any(all(test, feature = "encode"), feature = "lab"))]
@@ -1355,9 +1275,6 @@ pub(crate) use decode::{split_group, split_unpack_bc};
 
 #[cfg(all(test, feature = "encode"))]
 pub(crate) mod tests;
-
-#[cfg(all(test, feature = "lab", feature = "std", not(target_family = "wasm")))]
-mod overlap_study;
 
 #[cfg(all(test, feature = "encode"))]
 mod color_precision_tests;

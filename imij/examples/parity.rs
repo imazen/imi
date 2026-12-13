@@ -404,7 +404,7 @@ fn main() {
     // IMIJ_LENGTH_PREFIXED=1 (lab builds): write payloads without the unit
     // table hint (SPEC 2.7), as a writer that cannot buffer its records
     // does. Generation runs on this thread.
-    #[cfg(feature = "lab")]
+    #[cfg(all(feature = "lab", feature = "v3"))]
     if std::env::var_os("IMIJ_LENGTH_PREFIXED").is_some() {
         imij::lab::set_length_prefixed_layout(true);
     }

@@ -353,8 +353,8 @@ fn near_lossless_channels_keep_regular_maps() {
     #[cfg(feature = "lab")]
     {
         let maps = imij::lab::channel_maps(&file).unwrap();
-        assert_ne!(maps[1].0, format!("{:?}", MapMode::Table));
-        assert_eq!(maps[0].0, format!("{:?}", MapMode::Table));
+        assert_ne!(maps[1].0, "Table");
+        assert_eq!(maps[0].0, "Table");
     }
     let back = decode(&file).unwrap().1;
     let words = |b: &[u8]| -> Vec<u16> {

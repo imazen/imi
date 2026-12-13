@@ -16,7 +16,7 @@ sha2 = ["dep:sha2"]
 v3 = []
 default = ["encode", "std", "extended", "avx512", "rayon"]
 # Entropy-coder experiments used by imij-bench (not part of the format).
-lab = ["encode", "v3"]
+lab = ["encode"]
 # Fuzz/corruption-test hooks (`imij::__fuzz`): raw MinLZ block and fast-LZ
 # group entry points. Doc-hidden, unstable, never in default features.
 __fuzz = []
@@ -145,20 +145,12 @@ name = "smallxf_probe_20261011"
 required-features = ["encode", "std", "lab"]
 
 [[example]]
-name = "smallxf_stats_20261011"
-required-features = ["std", "lab"]
-
-[[example]]
 name = "smallxf_kernels_20261011"
 required-features = ["std", "lab"]
 
 [[example]]
 name = "resource_probe"
 required-features = ["encode", "std"]
-
-[[example]]
-name = "unit_table_bench"
-required-features = ["encode", "std", "lab"]
 
 [[example]]
 name = "bilevel_lab"
@@ -566,7 +558,7 @@ required-features = ["encode"]
 
 [[test]]
 name = "v4_bounded_lossy"
-required-features = ["encode", "lab"]
+required-features = ["encode", "lab", "v3"]
 
 [[test]]
 name = "v1_roundtrip"

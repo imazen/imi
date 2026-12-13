@@ -2,14 +2,6 @@
 
 use super::*;
 
-#[cfg(all(feature = "std", feature = "lab"))]
-pub(crate) fn component_one_pass_records(
-    info: &ImageInfo,
-    cfg: &LossyConfig,
-) -> Result<usize, Error> {
-    Ok(one_pass::configure(plan(info, cfg)?, cfg)?.record_count(false))
-}
-
 /// Exact-block selection across bands (`exact::estimate_bits` and
 /// `exact::select_mask` of the whole image): the run-level token and
 /// residual prices a statistics pass measured, and each lane's luma EOB

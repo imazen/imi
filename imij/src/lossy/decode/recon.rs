@@ -1925,11 +1925,7 @@ std::thread_local! {
 }
 
 /// LAB: DC scheduling mode (see `SHARED_DC`).
-#[cfg(all(
-    feature = "std",
-    feature = "v3",
-    any(all(test, feature = "encode"), feature = "lab")
-))]
+#[cfg(all(test, feature = "std", feature = "v3", feature = "encode"))]
 pub(crate) fn set_shared_dc(mode: u8) {
     SHARED_DC_LAB.store(mode, core::sync::atomic::Ordering::Relaxed);
 }
@@ -1988,10 +1984,15 @@ static KEPT: std::sync::Mutex<Vec<Scratch>> = std::sync::Mutex::new(Vec::new());
 /// LAB: keep per-thread scratch buffers across decodes.
 #[cfg(all(feature = "std", feature = "lab"))]
 pub(crate) fn set_keep_scratch(on: bool) {
-    KEEP_SCRATCH.store(on, core::sync::atomic::Ordering::Relaxed);
-    if !on {
-        KEPT.lock().unwrap().clear();
+    #[cfg(feature = "v3")]
+    {
+        KEEP_SCRATCH.store(on, core::sync::atomic::Ordering::Relaxed);
+        if !on {
+            KEPT.lock().unwrap().clear();
+        }
     }
+    #[cfg(not(feature = "v3"))]
+    let _ = on;
 }
 
 /// Default reconstruction chunk width in blocks (see `decode_stripe`).

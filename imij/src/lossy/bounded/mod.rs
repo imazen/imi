@@ -46,9 +46,6 @@ use crate::stream_encode::{GroupEncodeConfig, NativeGroupEncodeSession as GroupE
 #[cfg(all(feature = "std", feature = "lab"))]
 pub(crate) mod one_pass;
 
-#[cfg(all(test, feature = "std", feature = "lab"))]
-mod coding_context_experiment;
-
 mod passes;
 mod plan;
 #[cfg(feature = "std")]
@@ -64,8 +61,6 @@ use session::*;
 #[cfg(feature = "std")]
 use stream::*;
 
-#[cfg(all(feature = "std", feature = "lab"))]
-pub(crate) use passes::component_one_pass_records;
 #[cfg(all(test, feature = "encode", feature = "v3"))]
 pub(crate) use passes::encode_lossy_bounded;
 #[cfg(feature = "std")]

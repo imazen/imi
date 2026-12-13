@@ -2,14 +2,14 @@
 //! Production framing lives in `model_refs`; the sentinel carrier below is
 //! compiled only for the retained study's decoder tests. Candidate budgets
 //! are encoder policies, not limits on the native model-reference grammar.
-#[cfg(all(feature = "lab", test))]
+#[cfg(all(feature = "v3", feature = "lab", test))]
 use super::local_ans::{DecodedModel, Unit as Selection};
 use super::*;
 use alloc::boxed::Box;
 
 pub(super) const HEAD: u64 = 0x3fff_ffff;
 const MAX_MODELS: usize = 16;
-#[cfg(all(feature = "lab", test))]
+#[cfg(all(feature = "v3", feature = "lab", test))]
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_MODEL_BYTES: usize = 65536;
 
@@ -38,14 +38,14 @@ impl Settings {
     }
 }
 
-#[cfg(all(feature = "lab", test))]
+#[cfg(all(feature = "v3", feature = "lab", test))]
 pub(super) struct Catalog {
     pub models: Vec<DecodedModel>,
     mode: LossyEntropy,
     bank: Option<&'static crate::seeds::Bank>,
 }
 
-#[cfg(all(feature = "lab", test))]
+#[cfg(all(feature = "v3", feature = "lab", test))]
 impl Catalog {
     pub fn read(
         bytes: &[u8],
@@ -594,7 +594,7 @@ pub(super) fn encode(
     Ok((tb, records, explicit))
 }
 
-#[cfg(all(test, feature = "lab"))]
+#[cfg(all(test, feature = "v3", feature = "lab"))]
 mod tests {
     use super::*;
 

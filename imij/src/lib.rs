@@ -26,10 +26,6 @@ mod checksum;
 /// Reusable zencodec configuration and per-operation jobs.
 pub mod codec;
 mod coding_layout;
-/// Review-only native component interpretation, typed group encoding and
-/// forward decoding with shared planar types and final integrity validation.
-#[cfg(feature = "lab")]
-pub mod components;
 #[cfg(feature = "encode")]
 mod config;
 pub mod hash;

@@ -670,11 +670,6 @@ mod v3_records {
             (kinds, n)
         }
 
-        #[cfg(all(feature = "lab", feature = "std"))]
-        pub(crate) fn per_unit_at(&self, s: usize, g: usize) -> usize {
-            1 + self.extra() + usize::from(self.starts_dc_at(s, g))
-        }
-
         /// Whether stripe `s` starts a DC stripe (its units carry DC records).
         pub(crate) fn starts_dc(&self, s: usize) -> bool {
             self.k != 0 && s.is_multiple_of(self.k)

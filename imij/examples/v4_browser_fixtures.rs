@@ -143,14 +143,10 @@ fn main() {
                     t.stripe_block_rows = 2;
                     t.channel_layouts = [imij::LossyChannelLayout::new(transform, sampling); 3];
                 });
-            let native = cfg
-                .encode_legacy_samples(ImageRef::packed(&raw, &info), &Metadata::default())
-                .unwrap();
-            let expected = imij::decode(&native).unwrap().1;
             let file = cfg
                 .encode_samples(ImageRef::packed(&raw, &info), &Metadata::default())
                 .unwrap();
-            assert_eq!(imij::decode(&file).unwrap().1, expected);
+            let expected = imij::decode(&file).unwrap().1;
             let name = format!("lossy-{entropy:?}-{label}");
             fs::write(dir.join(format!("{name}.imi")), &file).unwrap();
             fs::write(dir.join(format!("{name}.raw")), &expected).unwrap();
@@ -179,12 +175,10 @@ fn main() {
                 t.exact_blocks = Some(0.0);
                 t.stripe_block_rows = 32;
             });
-        let native = cfg
-            .encode_legacy_samples(ImageRef::packed(&raw, &info), &Metadata::default())
+        let file = cfg
+            .encode_samples(ImageRef::packed(&raw, &info), &Metadata::default())
             .unwrap();
-        let expected = imij::decode(&native).unwrap().1;
-        let file = imij::upgrade_image(&native, &imij::UpgradeLimits::default()).unwrap();
-        assert_eq!(imij::decode(&file).unwrap().1, expected);
+        let expected = imij::decode(&file).unwrap().1;
         let name = format!("lossy-{entropy:?}-range-partitions");
         let json = imij::lab::codestream_trace(&file);
         assert!(

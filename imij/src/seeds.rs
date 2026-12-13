@@ -923,8 +923,18 @@ pub mod codec {
     }
 }
 
-#[cfg(all(all(test, feature = "encode"), feature = "lab", feature = "std"))]
+#[cfg(all(
+    all(test, feature = "encode"),
+    feature = "v3",
+    feature = "lab",
+    feature = "std"
+))]
 mod tests;
 
-#[cfg(all(all(test, feature = "encode"), feature = "lab", feature = "std"))]
+#[cfg(all(
+    all(test, feature = "encode"),
+    feature = "v3",
+    feature = "lab",
+    feature = "std"
+))]
 mod stream_tests;

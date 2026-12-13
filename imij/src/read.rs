@@ -203,23 +203,6 @@ impl Check {
 }
 
 impl<R: Input> Src<R> {
-    #[cfg(feature = "lab")]
-    pub(crate) fn component(reader: R, max: u64, budget: u64) -> Self {
-        Self {
-            r: reader,
-            max,
-            budget,
-            pos: 0,
-            pulled: 0,
-            end: None,
-            walk: None,
-            tail: Tail::None,
-            ck: None,
-            ck_unknown: None,
-            version: crate::parse::header::HEADER_VERSION,
-        }
-    }
-
     /// The same encoded checksum state serves packed and component readers.
     pub(crate) fn start_checksum(
         &mut self,
@@ -247,23 +230,6 @@ impl<R: Input> Src<R> {
                 ck.cover(prefix, &mut self.r)?;
                 self.ck = Some(ck);
             }
-        }
-        Ok(())
-    }
-
-    #[cfg(feature = "lab")]
-    pub(crate) fn component_boundary(&mut self, end: Option<u64>) -> Result<(), Error> {
-        if self.end.is_some_and(|old| self.pos != old) {
-            return Err(Error::Corrupt("component record boundary"));
-        }
-        self.end = end;
-        Ok(())
-    }
-
-    #[cfg(feature = "lab")]
-    pub(crate) fn finish_checksum(&self) -> Result<(), Error> {
-        if let Some(ck) = &self.ck {
-            ck.finish()?;
         }
         Ok(())
     }

@@ -197,18 +197,14 @@ fn exact_blocks_under_every_dc_schedule() {
         for (i, (g, (s, l))) in want.iter().zip(px.iter().zip(&lossy)).enumerate() {
             assert!(g == s || g == l, "{w}x{h} byte {i}");
         }
-        for mode in [0u8, 1, 2] {
-            for split in [0usize, 1, 2] {
-                imij::lab::set_shared_dc(mode);
-                imij::lab::set_dc_split(split);
-                for t in [2, 3, 8] {
-                    let mut out = vec![0u8; want.len()];
-                    imij::decode_into_threads(&file, &mut out, w * 3, t).unwrap();
-                    assert_eq!(out, want, "{w}x{h} mode {mode} split {split} threads {t}");
-                }
+        for split in [0usize, 1, 2] {
+            imij::lab::set_dc_split(split);
+            for t in [2, 3, 8] {
+                let mut out = vec![0u8; want.len()];
+                imij::decode_into_threads(&file, &mut out, w * 3, t).unwrap();
+                assert_eq!(out, want, "{w}x{h} split {split} threads {t}");
             }
         }
-        imij::lab::set_shared_dc(2);
         imij::lab::set_dc_split(0);
     }
 }

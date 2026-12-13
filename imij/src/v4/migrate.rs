@@ -15,14 +15,6 @@ pub fn upgrade_image(file: &[u8], limits: &UpgradeLimits) -> Result<Vec<u8>, Err
     rewrite(file, limits, 0)
 }
 
-// Only used with bytes produced by this encoder. Public migration retains its
-// input/parser limits. Encoding already admitted source and configuration; a
-// decoder's default byte/model limits must not become new encoder restrictions.
-#[cfg(feature = "lab")]
-pub(crate) fn finish_encoded(file: Vec<u8>) -> Result<Vec<u8>, Error> {
-    finish_produced(file, false)
-}
-
 /// Finalizes a newly encoded sequence (animation or pages) directly into V4
 /// without first assembling a full-sequence V3 buffer.
 ///
@@ -106,14 +98,6 @@ pub(crate) fn finish_sequence(
     Ok(out)
 }
 
-#[cfg(feature = "lab")]
-fn finish_produced(file: Vec<u8>, fresh_xyb_power: bool) -> Result<Vec<u8>, Error> {
-    let limits = UpgradeLimits {
-        max_encoded_bytes: usize::MAX,
-        ..Default::default()
-    };
-    rewrite_inner(&file, &limits, 0, true, true, fresh_xyb_power)
-}
 fn producer_policy() -> DecodePolicy {
     DecodePolicy::default()
         .with_output_limits(crate::Limits::NONE)

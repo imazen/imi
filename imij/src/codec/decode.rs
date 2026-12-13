@@ -151,28 +151,6 @@ impl Description {
     }
 }
 impl DecodeRequest {
-    /// Decode the review-only native component candidate from bounded caller-fed input.
-    /// Native declarations and typed plane rows remain provisional until explicit
-    /// EOF and final integrity validation. The ordinary packed feed API is unchanged.
-    #[cfg(all(feature = "lab", feature = "std"))]
-    pub fn component_feed_decoder(
-        self,
-        input_capacity: usize,
-    ) -> Result<crate::components::ComponentFeedDecoder, DecodeError> {
-        self.check()?;
-        let mut policy = self.config.admission;
-        if let Some(max) = self.limits.max_memory_bytes {
-            policy = policy.cap_working(max);
-        }
-        let budget = crate::decode_resources::feed::Budget::new(policy, self.stop, self.limits)?;
-        crate::components::ComponentFeedDecoder::start(
-            policy,
-            budget,
-            input_capacity,
-            self.policy.resolve_icc(true),
-        )
-        .map_err(Into::into)
-    }
     fn check(&self) -> Result<(), Error> {
         if self.stop.as_ref().is_some_and(|s| s.check().is_err()) {
             Err(Error::Cancelled)

@@ -580,18 +580,16 @@ mod tests {
         live.decoder.finish_input().unwrap();
         live.feed(&[]);
         assert_eq!(live.rows, info.height as usize);
-        let reference = encode_lossy_bounded(info, &Metadata::default(), cfg, &mut |_, y, out| {
-            out.copy_from_slice(&tight[y * rb..][..out.len()]);
-            Ok(())
-        })
+        let whole = encode_lossy_v4_with_progress(
+            &original,
+            stride,
+            info,
+            &Metadata::default(),
+            cfg,
+            &how_far::NoPulse,
+        )
         .unwrap();
-        let expected = crate::decode(&reference).unwrap();
-        let whole = encode_lossy(&original, stride, info, &Metadata::default(), cfg).unwrap();
-        assert_eq!(
-            crate::decode(&whole).unwrap(),
-            expected,
-            "ordinary encoder oracle"
-        );
+        let expected = crate::decode(&whole).unwrap();
         assert_eq!(live.decoded, expected.1, "incremental decoder");
         assert_eq!(
             crate::decode(&live.output).unwrap(),

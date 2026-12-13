@@ -73,6 +73,7 @@ mod imp {
         /// (buffer start address, buffer length, absolute offset).
         windows: Vec<(usize, usize, u64)>,
         /// Labels and regions for the next records, in read order.
+        #[cfg(feature = "v3")]
         pending: alloc::collections::VecDeque<(String, Option<[u64; 4]>)>,
         /// Channel names for a nested image whose container channels carry
         /// something other than R, G, B (lossy DC planes, alpha).
@@ -501,6 +502,7 @@ mod imp {
 
     /// Names the channels of the nested image parsed next (None restores
     /// the container names).
+    #[cfg(feature = "v3")]
     pub(crate) fn set_names(names: Option<Vec<String>>) {
         with(|r| r.names = names);
     }
@@ -516,10 +518,12 @@ mod imp {
         with(|r| r.events.push(Ev::Note { key, value }));
     }
 
+    #[cfg(feature = "v3")]
     pub(crate) fn push_next(label: String, region: Option<[u64; 4]>) {
         with(|r| r.pending.push_back((label, region)));
     }
 
+    #[cfg(feature = "v3")]
     pub(crate) fn pop_next() -> Option<(String, Option<[u64; 4]>)> {
         let mut out = None;
         with(|r| out = r.pending.pop_front());
@@ -779,6 +783,7 @@ pub(crate) mod describe {
         }
     }
 
+    #[cfg(feature = "v3")]
     pub(crate) fn stripe_blocks(v: u8) -> String {
         format!("{v} block rows = {} pixel rows per stripe", 8 * v as u32)
     }
@@ -880,7 +885,7 @@ pub(crate) use tf;
 
 /// Suspendable [`tf!`] for `$r.bytes($n).await?` (the slice borrows the input, so the field
 /// ends `$n` bytes after it starts).
-#[cfg(all(feature = "lab", feature = "std"))]
+#[cfg(all(feature = "v3", feature = "lab", feature = "std"))]
 macro_rules! tfba {
     ($name:expr, $r:expr, $n:expr) => {{
         let n: usize = $n;
@@ -1008,7 +1013,7 @@ pub(crate) use tfield;
 
 /// Labels the next record the reader reads, with its image region
 /// `[x, y, w, h]` (or `None`).
-#[cfg(all(feature = "lab", feature = "std"))]
+#[cfg(all(feature = "v3", feature = "lab", feature = "std"))]
 macro_rules! tnext {
     ($label:expr, $region:expr) => {
         if $crate::trace::on() {
@@ -1017,7 +1022,7 @@ macro_rules! tnext {
     };
 }
 
-#[cfg(all(feature = "lab", feature = "std"))]
+#[cfg(all(feature = "v3", feature = "lab", feature = "std"))]
 pub(crate) use tnext;
 
 #[cfg(not(all(feature = "lab", feature = "std")))]
@@ -1211,11 +1216,16 @@ pub(crate) fn document(data: &[u8]) -> alloc::string::String {
         exit(data.len() as u64);
         result
     } else {
-        crate::read::decode_reader(
-            std::io::Cursor::new(data),
-            &crate::Limits::NONE,
-            |_, _, _| Ok(()),
-        )
+        #[cfg(feature = "v3")]
+        {
+            crate::read::decode_reader(
+                std::io::Cursor::new(data),
+                &crate::Limits::NONE,
+                |_, _, _| Ok(()),
+            )
+        }
+        #[cfg(not(feature = "v3"))]
+        Err(crate::Error::Unsupported("version"))
     };
     let events = finish();
     let len = data.len() as u64;

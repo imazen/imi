@@ -649,7 +649,7 @@ fn dc_rdo_skips_palette_stripes_and_locks_flat_blocks() {
 /// bounded streaming `encode_lossy_bounded` across fixed-8x8 and adaptive
 /// tiers at efforts 9.0, 9.5, and 10.0 (covering both `!split_dc()` and
 /// `split_dc()` DC stripe geometries, plus `q=25` and `q=75`).
-#[cfg(feature = "v3")]
+#[cfg(feature = "std")]
 #[test]
 fn bounded_and_whole_image_parity_with_dc_rdo_and_lambda_aq() {
     use crate::DecodeSpeed as D;
@@ -674,15 +674,34 @@ fn bounded_and_whole_image_parity_with_dc_rdo_and_lambda_aq() {
         let mut cfg = LossyConfig::new(q).with_effort(effort).with_threads(1);
         cfg.decode_speed = speed;
         cfg.stripe_block_rows = sb;
-        let whole = encode_lossy(&px, rb, &info, &Metadata::default(), &cfg).unwrap();
-        let bounded = crate::lossy::bounded::encode_lossy_bounded(
+        let whole = crate::lossy::encode_lossy_v4_with_progress(
+            &px,
+            rb,
             &info,
             &Metadata::default(),
             &cfg,
-            &mut |_pass, y0, out| {
-                out.copy_from_slice(&px[y0 * rb..y0 * rb + out.len()]);
-                Ok(())
-            },
+            &how_far::NoPulse,
+        )
+        .unwrap();
+        let mut enc_cfg = crate::ImiEncoderConfig::lossy(q)
+            .with_effort(effort)
+            .with_threads(1)
+            .tune_lossy(|t| {
+                t.stripe_block_rows = sb;
+            });
+        if let Some(speed) = speed {
+            enc_cfg = enc_cfg.with_decode_speed(speed);
+        }
+        let (bounded, _, _) = crate::v4::encode_lossy_bounded(
+            &mut std::io::Cursor::new(&px),
+            Vec::new(),
+            std::io::Cursor::new(Vec::new()),
+            None,
+            info.clone(),
+            &Metadata::default(),
+            &enc_cfg,
+            crate::v4::BoundedLossyConfig::new(rb as u64, 1 << 20),
+            &how_far::NoPulse,
         )
         .unwrap();
         let dec_whole = crate::decode(&whole).unwrap().1;
@@ -691,19 +710,24 @@ fn bounded_and_whole_image_parity_with_dc_rdo_and_lambda_aq() {
             dec_whole, dec_bounded,
             "{name}: bounded streaming decoded pixels diverged from whole-image encode"
         );
-        #[cfg(feature = "std")]
-        {
-            let cfg4 = cfg.clone().with_threads(4);
-            let whole4 = encode_lossy(&px, rb, &info, &Metadata::default(), &cfg4).unwrap();
-            assert_eq!(whole, whole4, "{name}: 1T vs 4T mismatch");
-        }
+        let cfg4 = cfg.clone().with_threads(4);
+        let whole4 = crate::lossy::encode_lossy_v4_with_progress(
+            &px,
+            rb,
+            &info,
+            &Metadata::default(),
+            &cfg4,
+            &how_far::NoPulse,
+        )
+        .unwrap();
+        assert_eq!(whole, whole4, "{name}: 1T vs 4T mismatch");
     }
 }
 
 /// Verifies whole-image == bounded decoded-pixel parity under `lab`
 /// `trellis_huf_rate = Some(false)` above 64K pixels across `Compact`,
 /// `Balanced`, and `Fast` tiers (both `!split_dc()` and `split_dc()`).
-#[cfg(feature = "lab")]
+#[cfg(all(feature = "lab", feature = "std"))]
 #[test]
 fn bounded_and_whole_image_parity_lab_trellis_huf_rate_false() {
     use crate::DecodeSpeed as D;
@@ -725,15 +749,33 @@ fn bounded_and_whole_image_parity_lab_trellis_huf_rate_false() {
         cfg.decode_speed = Some(speed);
         cfg.stripe_block_rows = sb;
         cfg.lab.trellis_huf_rate = Some(false);
-        let whole = encode_lossy(&px, rb, &info, &Metadata::default(), &cfg).unwrap();
-        let bounded = crate::lossy::bounded::encode_lossy_bounded(
+        let whole = crate::lossy::encode_lossy_v4_with_progress(
+            &px,
+            rb,
             &info,
             &Metadata::default(),
             &cfg,
-            &mut |_pass, y0, out| {
-                out.copy_from_slice(&px[y0 * rb..y0 * rb + out.len()]);
-                Ok(())
-            },
+            &how_far::NoPulse,
+        )
+        .unwrap();
+        let enc_cfg = crate::ImiEncoderConfig::lossy(q)
+            .with_effort(effort)
+            .with_threads(1)
+            .with_decode_speed(speed)
+            .tune_lossy(|t| {
+                t.stripe_block_rows = sb;
+                t.lab.switches.trellis_huf_rate = Some(false);
+            });
+        let (bounded, _, _) = crate::v4::encode_lossy_bounded(
+            &mut std::io::Cursor::new(&px),
+            Vec::new(),
+            std::io::Cursor::new(Vec::new()),
+            None,
+            info.clone(),
+            &Metadata::default(),
+            &enc_cfg,
+            crate::v4::BoundedLossyConfig::new(rb as u64, 1 << 20),
+            &how_far::NoPulse,
         )
         .unwrap();
         let dec_whole = crate::decode(&whole).unwrap().1;

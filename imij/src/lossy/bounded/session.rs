@@ -271,10 +271,6 @@ impl SessionPlan {
     ) -> Result<Self, crate::stream_encode::StreamEncodeError> {
         let preparation = prepare_plan(&info, &cfg)?;
         let (preparation, min, max) = match mode {
-            #[cfg(all(test, feature = "lab"))]
-            Preparation::StudyFirstBandDc => {
-                unreachable!("study uses the private stream driver")
-            }
             Preparation::Measured => {
                 let (min, max) = preparation.plan.source_passes(&cfg);
                 (preparation, min, max)

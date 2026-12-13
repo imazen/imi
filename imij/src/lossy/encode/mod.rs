@@ -334,61 +334,6 @@ fn encode_lossy_frame_target(
 /// both `None`): `rows` recomputes block-row planes for the stages that
 /// still need pixels (the AC trellis, lab RDOQ), all of which a
 /// coefficient-path `LossyConfig` keeps off.
-#[cfg(all(test, feature = "lab", feature = "encode"))]
-#[allow(clippy::too_many_arguments)]
-pub(in crate::lossy) fn finish_lossy_frame(
-    info: &ImageInfo,
-    meta: &Metadata,
-    cfg: &LossyConfig,
-    effort: crate::effort::Effort,
-    pixels: Option<(&[u8], usize)>,
-    rows: Option<RowPlanes<'_>>,
-    g: &Geom,
-    sb: u32,
-    color: LossyColor,
-    kind: InputKind,
-    scale: [f32; 3],
-    qp: QParams,
-    steps: [[f32; 64]; 3],
-    layouts: [LossyChannelLayout; 3],
-    skip_on: bool,
-    exact: Option<exact::Encoded>,
-    sb_on: bool,
-    trellis: Option<(trellis::LossyTrellis, bool)>,
-    trellis_aq: &[f32],
-    open_lambda_map: &[f32],
-    rdoq_dc: Option<bool>,
-    stripes: Vec<StripeCoefs>,
-    pulse: &dyn Pulse,
-) -> Result<Vec<u8>, Error> {
-    finish_lossy_frame_target(
-        info,
-        meta,
-        cfg,
-        effort,
-        pixels,
-        rows,
-        g,
-        sb,
-        color,
-        kind,
-        scale,
-        qp,
-        steps,
-        layouts,
-        skip_on,
-        exact,
-        sb_on,
-        trellis,
-        trellis_aq,
-        open_lambda_map,
-        rdoq_dc,
-        stripes,
-        assemble::AssemblyTarget::V3,
-        pulse,
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
 fn finish_lossy_frame_target(
     info: &ImageInfo,
@@ -589,7 +534,7 @@ fn finish_lossy_frame_target(
                 open_lambda_map,
                 rdoq_dc,
                 stripes.clone(),
-                assemble::AssemblyTarget::V3,
+                target,
                 &nested,
             )?;
             Some(crate::seeds::lossy_entropy_seed(&file)?.0)
@@ -750,6 +695,17 @@ pub(crate) fn encode_lossy_coefs(
     cfg: &LossyConfig,
     q: &[i32],
 ) -> Result<Vec<u8>, Error> {
+    encode_lossy_coefs_color(info, meta, cfg, q, LossyColor::YCoCg)
+}
+
+#[cfg(feature = "lab")]
+pub(crate) fn encode_lossy_coefs_color(
+    info: &ImageInfo,
+    meta: &Metadata,
+    cfg: &LossyConfig,
+    q: &[i32],
+    color: LossyColor,
+) -> Result<Vec<u8>, Error> {
     let pinned_lab;
     let cfg = {
         let mut c = cfg.clone();
@@ -766,7 +722,6 @@ pub(crate) fn encode_lossy_coefs(
             "coefficient input supports U8 RGB or Gray image infos",
         ));
     }
-    let color = LossyColor::YCoCg;
     let effort = crate::effort::Effort::new(cfg.effort)?;
     // The coefficient path has no pixels: every stage that recomputes or
     // edits coefficients must be off, or the file would not hold `q`.
@@ -914,7 +869,10 @@ pub(in crate::lossy) fn finish_quantized_coefficients(
         &[],
         None,
         stripes,
-        assemble::AssemblyTarget::V3,
+        assemble::AssemblyTarget::V4 {
+            fresh_xyb_power: true,
+            checksum: None,
+        },
         &how_far::NoPulse,
     )
 }

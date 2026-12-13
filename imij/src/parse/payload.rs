@@ -20,7 +20,7 @@ pub(crate) trait HeadInput {
     fn varint(&mut self) -> Result<u64, Error>;
     fn bytes(&mut self, n: usize) -> Result<&[u8], Error>;
     /// The position for the codestream trace (lab).
-    #[cfg(feature = "v3")]
+    #[cfg(any(feature = "v3", all(feature = "lab", feature = "std")))]
     fn mark(&self) -> crate::trace::Mark;
     /// Bytes read so far (from the start of a slice; a stream's position).
     #[cfg(feature = "v3")]
@@ -132,7 +132,7 @@ impl HeadInput for ByteReader<'_> {
     fn bytes(&mut self, n: usize) -> Result<&[u8], Error> {
         ByteReader::bytes(self, n)
     }
-    #[cfg(feature = "v3")]
+    #[cfg(any(feature = "v3", all(feature = "lab", feature = "std")))]
     #[inline]
     fn mark(&self) -> crate::trace::Mark {
         ByteReader::mark(self)

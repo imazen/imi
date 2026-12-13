@@ -56,18 +56,6 @@ impl Budget {
             .failure
             .clone()
     }
-    /// Admit a native canvas directly, without inventing a packed image description.
-    #[cfg(feature = "lab")]
-    pub(crate) fn canvas(&self, width: u32, height: u32) -> Result<(), Error> {
-        self.limits
-            .check_dimensions(width, height)
-            .map_err(|_| Error::TooLarge)?;
-        self.limits
-            .check_total_pixels(u64::from(width) * u64::from(height))
-            .map_err(|_| Error::TooLarge)?;
-        self.limits.check_frames(1).map_err(|_| Error::TooLarge)?;
-        self.with(|s| s.check())
-    }
     pub(crate) fn capacity(&self, bytes: usize) -> Result<(), Error> {
         self.with(|s| {
             s.check()?;
