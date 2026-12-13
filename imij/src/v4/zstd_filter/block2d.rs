@@ -185,11 +185,15 @@ pub(crate) fn try_build_block2d_body(
     let by_cnt = height.div_ceil(BH);
     let nblocks = bx_cnt.checked_mul(by_cnt).ok_or(Error::TooLarge)?;
 
-    // 8K-bucket 4-way exact hash table for grid-aligned 8x8 blocks (<= 8192 blocks/group).
-    const EXACT_BITS: usize = 13;
-    const EXACT_MASK: usize = (1 << EXACT_BITS) - 1;
-    let mut exact_ht = try_vec_filled(1 << EXACT_BITS, [(u16::MAX, u16::MAX); 4])?;
-    let mut exact_pos = try_vec_filled(1 << EXACT_BITS, 0u8)?;
+    // 4-way exact hash table for grid-aligned 8x8 blocks, sized to the group
+    // (256..=8192 buckets -> 4..136 KiB) so small sample strips stay in L1.
+    let ht_len = nblocks
+        .saturating_mul(2)
+        .next_power_of_two()
+        .clamp(256, 8192);
+    let exact_mask = ht_len - 1;
+    let mut exact_ht = try_vec_filled(ht_len, [(u16::MAX, u16::MAX); 4])?;
+    let mut exact_pos = try_vec_filled(ht_len, 0u8)?;
 
     let mut ops = try_vec_filled(nblocks.div_ceil(4), 0u8)?;
     let mut solid_g = Vec::new();
@@ -240,7 +244,7 @@ pub(crate) fn try_build_block2d_body(
                 solid_db.push(b.wrapping_sub(g));
                 if full_grid {
                     let h = hash_block8(pixels, width, bx, by);
-                    let bucket = ((h ^ (h >> 23)) as usize) & EXACT_MASK;
+                    let bucket = ((h ^ (h >> 23)) as usize) & exact_mask;
                     let slot = (exact_pos[bucket] as usize) & 3;
                     exact_ht[bucket][slot] = (bx as u16, by as u16);
                     exact_pos[bucket] = exact_pos[bucket].wrapping_add(1);
@@ -256,7 +260,7 @@ pub(crate) fn try_build_block2d_body(
             let mut found_near: Option<(usize, usize)> = None;
             if full_grid {
                 let h = hash_block8(pixels, width, bx, by);
-                let bucket = ((h ^ (h >> 23)) as usize) & EXACT_MASK;
+                let bucket = ((h ^ (h >> 23)) as usize) & exact_mask;
                 for &(sx, sy) in &exact_ht[bucket] {
                     if sx == u16::MAX {
                         continue;
