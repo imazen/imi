@@ -10,13 +10,14 @@
 //! - 32/64-bit wide filters (`13..=14`) are compiled only under the `extended`
 //!   feature; 64-bit admission remains provisional and out of the spec until
 //!   real F64/U64/I64 study data arrives.
-//! - Id `18` (`FILTER_PLANAR_PLAIN`) is production (admitted for non-RGB narrow
-//!   layouts and signed `I8`/`I16`).
-//! - Ids `19..=21` (`FILTER_ZSTD_RAW_PLANES`, `FILTER_ZSTD_OPAQUE_RGBA_RGB`,
-//!   `FILTER_ZSTD_PALETTE_ROWMIX`) are study-only provisional candidates,
-//!   excluded from encoder filter search and exercised via explicit study/`__fuzz`
-//!   hooks. Before wire freeze, any id the Phase 2 removal study does not keep
-//!   is removed (or left unassigned) and rejected (`Error::Corrupt`) in the decoder.
+//! - Id `18` (`FILTER_PLANAR_PLAIN`) and id `21` (`FILTER_ZSTD_PALETTE_ROWMIX`,
+//!   used by `SampledFast` instant presets on RGB8/RGBA8) are production
+//!   candidates.
+//! - Ids `19..=20` (`FILTER_ZSTD_RAW_PLANES`, `FILTER_ZSTD_OPAQUE_RGBA_RGB`)
+//!   are study-only provisional candidates, excluded from encoder filter search
+//!   and exercised via explicit study/`__fuzz` hooks. Before wire freeze, any
+//!   id the Phase 2 removal study does not keep is removed (or left unassigned)
+//!   and rejected (`Error::Corrupt`) in the decoder.
 
 use alloc::vec::Vec;
 
@@ -674,16 +675,39 @@ const fn is_zstd_candidate(id: u8) -> bool {
     )
 }
 
-/// Study-only provisional filter ids (`19..=21`). Excluded from encoder search;
+/// Study-only provisional filter ids (`19..=20`). Excluded from encoder search;
 /// before wire freeze, any id not kept by the Phase 2 removal study is dropped
 /// and rejected (`Error::Corrupt`) in the decoder. Id `18`
-/// (`FILTER_PLANAR_PLAIN`) is production and not study-only.
+/// (`FILTER_PLANAR_PLAIN`) and id `21` (`FILTER_ZSTD_PALETTE_ROWMIX`) are
+/// production candidates (id `21` is evaluated by `SampledFast` via
+/// [`sampled_fast_candidates`]).
 #[cfg(feature = "encode")]
 const fn is_study_only_candidate(id: u8) -> bool {
-    matches!(
-        id,
-        FILTER_ZSTD_RAW_PLANES | FILTER_ZSTD_OPAQUE_RGBA_RGB | FILTER_ZSTD_PALETTE_ROWMIX
-    )
+    matches!(id, FILTER_ZSTD_RAW_PLANES | FILTER_ZSTD_OPAQUE_RGBA_RGB)
+}
+
+/// Ordered filter ids evaluated on the 8-row LZ77 strip by `SampledFast`
+/// (`UltraFast` / `Light`). Every candidate here decodes faster than or equal
+/// to the natural `PGD` filter so Instant-tier decode speed is preserved or
+/// improved. Non-RGB8/RGBA8 formats return an empty slice and run their
+/// natural filter directly.
+#[cfg(feature = "encode")]
+pub(crate) const fn sampled_fast_candidates(
+    channels: Channels,
+    sample: SampleType,
+) -> &'static [u8] {
+    match (channels, sample) {
+        (Channels::Rgb, SampleType::U8) => &[
+            FILTER_PGD_RGB8,
+            FILTER_RAW,
+            FILTER_ZSTD_PALETTE,
+            FILTER_ZSTD_PALETTE_ROWMIX,
+        ],
+        (Channels::Rgba, SampleType::U8) => {
+            &[FILTER_PGD_RGBA8, FILTER_RAW, FILTER_ZSTD_PALETTE_ROWMIX]
+        }
+        _ => &[],
+    }
 }
 
 #[cfg(feature = "encode")]
@@ -707,6 +731,7 @@ pub(crate) fn encode_candidates(
     let frozen = has_frozen_filters(channels, sample);
     FILTERS.iter().filter(move |spec| {
         if spec.id == FILTER_RAW
+            || spec.id == FILTER_ZSTD_PALETTE_ROWMIX
             || is_study_only_candidate(spec.id)
             || !spec.admits(channels, sample)
         {
