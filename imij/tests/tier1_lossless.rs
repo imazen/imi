@@ -587,7 +587,7 @@ fn fast_lz_v4_tiers_roundtrip_profiles_limits_previews_and_cancel() {
                 .unwrap();
             perm_cases.push((px.clone(), pfile));
         }
-        // Indexed RGB8 witness exercises palette/block2d/rowmix selection on Compact.
+        // Indexed RGB8 witness exercises palette/rowmix selection on Compact.
         {
             let iinfo = ImageInfo::new(64, 64, Channels::Rgb, SampleType::U8);
             let colors = [

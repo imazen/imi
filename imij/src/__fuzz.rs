@@ -86,9 +86,6 @@ impl FastLzGroup {
         if !spec.admits(channels, sample) {
             return Err(Error::InvalidInput("V4 fast-LZ filter format"));
         }
-        if !(spec.admits_geometry)(width, rows) {
-            return Err(Error::InvalidInput("V4 fast-LZ filter geometry"));
-        }
         let bpp = channels.count() * sample.bytes();
         if !crate::v4::fast_lz::group_fits(width, rows, bpp) {
             return Err(Error::TooLarge);

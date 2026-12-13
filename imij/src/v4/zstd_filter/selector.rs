@@ -28,20 +28,6 @@ impl Candidate {
     }
 }
 
-pub(super) fn build_block2d_candidate(
-    pixels: &[u32],
-    width: usize,
-    height: usize,
-    pulse: &dyn Pulse,
-) -> Result<Option<Candidate>, Error> {
-    let Some(body) = block2d::build_block2d_body(pixels, width, height, true, pulse)? else {
-        return Ok(None);
-    };
-    let mut header = vec![KIND_BLOCK2D];
-    put_varint(&mut header, body.len() as u64);
-    Ok(Some(Candidate { header, body }))
-}
-
 fn select_best_candidate(
     mut candidates: Vec<Candidate>,
     level: i32,
@@ -126,10 +112,6 @@ fn select_group_rgb8(
         for sg in [false, true] {
             check_cancel(pulse)?;
             candidates.push(build_packed_rgb_rowmix6(pixels, width, height, sg));
-        }
-        check_cancel(pulse)?;
-        if let Some(candidate) = build_block2d_candidate(pixels, width, height, pulse)? {
-            candidates.push(candidate);
         }
     }
     select_best_candidate(candidates, level, pulse)

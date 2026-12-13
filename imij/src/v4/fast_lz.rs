@@ -65,20 +65,19 @@ const FILTER_PLANAR_WIDE: u8 = 14;
 const FILTER_ZSTD_ROWMIX: u8 = 15;
 const FILTER_ZSTD_ROWMIX_SG: u8 = 16;
 const FILTER_ZSTD_PALETTE: u8 = 17;
-const FILTER_ZSTD_BLOCK2D: u8 = 18;
-// Provisional format-polymorphic per-plane planar predictor for 8/16-bit
+// Production format-polymorphic per-plane planar predictor for 8/16-bit
 // layouts without green subtraction (GrayAlpha, CMYK, Oklab, OklabAlpha,
 // Scalar, and signed I8/I16 coded as unsigned after sign flip).
-const FILTER_PLANAR_PLAIN: u8 = 19;
+const FILTER_PLANAR_PLAIN: u8 = 18;
 // Provisional study candidates added for Phase 2 apples-to-apples comparison
 // against native Tag 2 Zstd groups (polymorphic ids; not enabled in production
-// presets unless Phase 2 confirms survival):
-//   20 = raw channel planes (CH_MULTI x U8/I8)
-//   21 = opaque RGBA8 wrapped as an inner RGB8 registry filter (alpha == 255)
-//   22 = luminance-sorted palette + 2-bit row-mix indices (RGB8 / RGBA8)
-const FILTER_ZSTD_RAW_PLANES: u8 = 20;
-const FILTER_ZSTD_OPAQUE_RGBA_RGB: u8 = 21;
-const FILTER_ZSTD_PALETTE_ROWMIX: u8 = 22;
+// presets unless Phase 2 confirms survival; unassigned ids >= 22 fail closed):
+//   19 = raw channel planes (CH_MULTI x U8/I8)
+//   20 = opaque RGBA8 wrapped as an inner RGB8 registry filter (alpha == 255)
+//   21 = luminance-sorted palette + 2-bit row-mix indices (RGB8 / RGBA8)
+const FILTER_ZSTD_RAW_PLANES: u8 = 19;
+const FILTER_ZSTD_OPAQUE_RGBA_RGB: u8 = 20;
+const FILTER_ZSTD_PALETTE_ROWMIX: u8 = 21;
 
 pub(crate) mod registry;
 #[cfg(feature = "extended")]
@@ -167,8 +166,8 @@ impl FastLzPreset {
     ///
     /// - `Minlz*` stays single-pass (PGD for `MinlzSuperFast`, planar for
     ///   `MinlzFastestSimd` and `MinlzAdaptive`).
-    /// - `UltraFast` and `Light` score natural + Palette + Block2D on a small
-    ///   contiguous 8-row strip and run only the winner on the full group.
+    /// - `UltraFast` and `Light` score natural + Palette on a small contiguous
+    ///   8-row strip and run only the winner on the full group.
     /// - `CompactFast` scores all admitted candidates on a 16-row strip and
     ///   runs only the winner on the full group.
     /// - `Heavy` and `Compact` run full-group multi-filter search.
@@ -189,8 +188,8 @@ impl FastLzPreset {
 enum FilterSelectionMode {
     /// Run the single natural filter directly with zero overhead.
     Single,
-    /// Score natural + Palette + Block2D on a centered 8-row sample strip and
-    /// run only the winning filter on the full group.
+    /// Score natural + Palette on a centered 8-row sample strip and run only
+    /// the winning filter on the full group.
     SampledFast,
     /// Score all admitted candidates on a centered 16-row sample strip and run
     /// only the winning filter on the full group.
@@ -336,19 +335,9 @@ pub(crate) fn execution_cost(width: u128, rows: u128, bpp: u128) -> Result<(u128
     if bpp == 3 {
         let palette_cap = width * rows + rows.div_ceil(4) + 1 + 256 * 3;
         raw = raw.max(palette_cap);
-        if (8..=32767).contains(&width) && (8..=32767).contains(&rows) {
-            let blocks = width.div_ceil(8) * rows.div_ceil(8);
-            let block2d_cap = pixels + blocks.div_ceil(4) + blocks * 4;
-            raw = raw.max(block2d_cap);
-        }
     } else if bpp == 4 {
         let palette_cap = width * rows + rows.div_ceil(4) + 1 + 256 * 4;
         raw = raw.max(palette_cap);
-        if (8..=32767).contains(&width) && (8..=32767).contains(&rows) {
-            let blocks = width.div_ceil(8) * rows.div_ceil(8);
-            let opaque_block2d_cap = 1 + width * rows * 3 + blocks.div_ceil(4) + blocks * 4;
-            raw = raw.max(opaque_block2d_cap);
-        }
     }
     raw = raw.min(MAX_FAST_LZ_GROUP_RAW_BYTES as u128);
     // The codec byte is read after admission, so admit the larger codec scratch.
@@ -1360,7 +1349,7 @@ pub(crate) fn decode_group(
     let Some(spec) = registry::lookup(filter) else {
         return Err(BAD_FAST_LZ);
     };
-    if !spec.admits(channels, sample) || !(spec.admits_geometry)(width, rows) {
+    if !spec.admits(channels, sample) {
         return Err(BAD_FAST_LZ);
     }
     // Fixed-size filters use their exact expanded length here. Variable-size
@@ -1498,7 +1487,7 @@ pub(super) fn estimated_filter_cost(data: &[u8]) -> u64 {
 ///   centered contiguous row strip (`8` or `16` rows, capped to `1024` px wide)
 ///   using reusable `trial` scratch, then runs ONLY the winning filter on the
 ///   full group (falling back to the runner-up or natural filter only if a
-///   content-gated filter like Palette or Block2D declines the full group).
+///   content-gated filter like Palette declines the full group).
 /// - `FullSearch`: runs all admitted candidates on the full group and keeps
 ///   the lowest zero-order cost estimate.
 #[cfg(feature = "encode")]
@@ -1536,9 +1525,9 @@ fn forward_selected_filter(
     ) {
         let include_rowmix = mode == FilterSelectionMode::SampledAll;
         let sample_rows = if include_rowmix { 16 } else { 8 };
-        // SampledFast only considers Palette and Block2D beyond natural, which
-        // are RGB8-only; skip straight to the natural filter for other formats
-        // or small groups where a strip sample cannot save work.
+        // SampledFast only considers Palette beyond natural, which is
+        // RGB8-only; skip straight to the natural filter for other formats or
+        // small groups where a strip sample cannot save work.
         if (!include_rowmix && (channels != Channels::Rgb || sample != SampleType::U8))
             || rows < 16
             || width < 8
@@ -1567,16 +1556,8 @@ fn forward_selected_filter(
                 continue;
             }
             pulse.check().map_err(|_| Error::Cancelled)?;
-            if !(spec.admits_geometry)(width, rows) || !(spec.admits_geometry)(sw, sh) {
-                continue;
-            }
             trial.clear();
-            let fwd = if !include_rowmix && spec.id == FILTER_ZSTD_BLOCK2D {
-                zstd_candidates::forward_block2d_rgb8_encode_fast
-            } else {
-                spec.selection_forward.unwrap_or(spec.forward)
-            };
-            match fwd(
+            match (spec.forward)(
                 sample_pixels,
                 stride,
                 sw,
@@ -1607,8 +1588,8 @@ fn forward_selected_filter(
         }
 
         // Run only the winning filter on the full group; fall back to runner-up
-        // or natural only if a content-gated candidate (Palette / Block2D)
-        // declines the full group or exceeds MAX_FAST_LZ_GROUP_RAW_BYTES.
+        // or natural only if a content-gated candidate (Palette) declines the
+        // full group or exceeds MAX_FAST_LZ_GROUP_RAW_BYTES.
         let mut tried = [u8::MAX; 3];
         let mut tried_len = 0usize;
         for spec in [best_spec, second_spec, first] {
@@ -1619,12 +1600,7 @@ fn forward_selected_filter(
             tried_len += 1;
             pulse.check().map_err(|_| Error::Cancelled)?;
             filtered.clear();
-            let fwd = if !include_rowmix && spec.id == FILTER_ZSTD_BLOCK2D {
-                zstd_candidates::forward_block2d_rgb8_encode_fast
-            } else {
-                spec.selection_forward.unwrap_or(spec.forward)
-            };
-            match fwd(
+            match (spec.forward)(
                 pixels, stride, width, rows, channels, sample, filtered, pulse,
             ) {
                 Ok(()) if filtered.len() <= MAX_FAST_LZ_GROUP_RAW_BYTES => return Ok(spec.id),
@@ -1640,12 +1616,8 @@ fn forward_selected_filter(
     winner.clear();
     for spec in [first, second].into_iter().chain(candidates) {
         pulse.check().map_err(|_| Error::Cancelled)?;
-        if !(spec.admits_geometry)(width, rows) {
-            continue;
-        }
         trial.clear();
-        let fwd = spec.selection_forward.unwrap_or(spec.forward);
-        match fwd(pixels, stride, width, rows, channels, sample, trial, pulse) {
+        match (spec.forward)(pixels, stride, width, rows, channels, sample, trial, pulse) {
             Ok(()) => {}
             Err(Error::InvalidInput(_)) => continue,
             Err(e) => return Err(e),
@@ -2004,10 +1976,7 @@ mod tests {
         assert!(
             matches!(
                 id,
-                FILTER_ZSTD_ROWMIX
-                    | FILTER_ZSTD_ROWMIX_SG
-                    | FILTER_ZSTD_PALETTE
-                    | FILTER_ZSTD_BLOCK2D
+                FILTER_ZSTD_ROWMIX | FILTER_ZSTD_ROWMIX_SG | FILTER_ZSTD_PALETTE
             ),
             "indexed witness selected legacy id {id}"
         );
@@ -2170,15 +2139,11 @@ mod tests {
             &mut winner,
         )
         .unwrap();
-        assert_ne!(
-            id, FILTER_ZSTD_BLOCK2D,
-            "pure noise group must not select block2d (require_hits gate)"
-        );
+        assert_ne!(id, FILTER_PLANAR_PLAIN);
         assert!(filtered.len() <= MAX_FAST_LZ_GROUP_RAW_BYTES);
 
-        // SampledFast & SampledAll must also respect require_hits on noise,
-        // pick palette on indexed content, pick Block2D on tiled >256-color
-        // UI/blocks, and handle tiny groups cleanly.
+        // SampledFast & SampledAll must stay within admitted group cap on noise,
+        // pick palette on indexed content, and handle tiny groups cleanly.
         for mode in [
             FilterSelectionMode::SampledFast,
             FilterSelectionMode::SampledAll,
@@ -2198,7 +2163,7 @@ mod tests {
                 &mut winner,
             )
             .unwrap();
-            assert_ne!(sid, FILTER_ZSTD_BLOCK2D);
+            assert_ne!(sid, FILTER_PLANAR_PLAIN);
             assert!(filtered.len() <= MAX_FAST_LZ_GROUP_RAW_BYTES);
 
             // 4-color 64x32 indexed pattern -> Palette.
@@ -2252,7 +2217,7 @@ mod tests {
                 }
             );
         }
-        // Non-RGB8 execution_cost must not be inflated by RGB8 palette/block2d caps.
+        // Non-RGB8 execution_cost must not be inflated by RGB8 palette caps.
         let (gray_bytes, _) = execution_cost(1, 1, 1).unwrap();
         assert_eq!(
             gray_bytes,

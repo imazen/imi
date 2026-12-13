@@ -19,8 +19,8 @@ use super::FILTER_ZSTD_OPAQUE_RGBA_RGB;
 use super::registry::{FilterScratch, ensure_zeroed, lookup};
 #[cfg(feature = "encode")]
 use super::{
-    FILTER_PLANAR_RGB8, FILTER_ZSTD_BLOCK2D, FILTER_ZSTD_PALETTE, FILTER_ZSTD_PALETTE_ROWMIX,
-    FILTER_ZSTD_RAW_PLANES, FILTER_ZSTD_ROWMIX, FILTER_ZSTD_ROWMIX_SG, MAX_FAST_LZ_GROUP_RAW_BYTES,
+    FILTER_PLANAR_RGB8, FILTER_ZSTD_PALETTE, FILTER_ZSTD_PALETTE_ROWMIX, FILTER_ZSTD_RAW_PLANES,
+    FILTER_ZSTD_ROWMIX, FILTER_ZSTD_ROWMIX_SG, MAX_FAST_LZ_GROUP_RAW_BYTES,
 };
 use crate::{Channels, Error, SampleType};
 
@@ -56,29 +56,6 @@ pub(crate) fn packed_palette_len_cap(
     width.checked_mul(rows)?.checked_add(1 + 256 * 3)
 }
 
-/// Block2D requires at least one 8×8 block and coordinates within i16/u16 range.
-pub(crate) fn block2d_admits_geometry(width: usize, rows: usize) -> bool {
-    (8..=32767).contains(&width) && (8..=32767).contains(&rows)
-}
-
-/// Worst-case block2d body length. The exact length is operation dependent and
-/// is parsed from the expanded prefix before inversion.
-pub(crate) fn block2d_len_cap(
-    width: usize,
-    rows: usize,
-    channels: Channels,
-    sample: SampleType,
-) -> Option<usize> {
-    let px = pixel_len(width, rows, channels, sample)?;
-    let bx_cnt = width.div_ceil(8);
-    let by_cnt = rows.div_ceil(8);
-    let nblocks = bx_cnt.checked_mul(by_cnt)?;
-    let ops_len = nblocks.div_ceil(4);
-    ops_len
-        .checked_add(nblocks.checked_mul(4)?)?
-        .checked_add(px)
-}
-
 /// Exact expanded packed-palette length from its self-describing header.
 pub(crate) fn packed_palette_expanded_len(
     data: &[u8],
@@ -96,17 +73,6 @@ pub(crate) fn packed_palette_expanded_len(
     (1 + palette_len * 3)
         .checked_add(payload)
         .ok_or(Error::TooLarge)
-}
-
-/// Exact expanded block2d length implied by its operation stream.
-pub(crate) fn block2d_expanded_len(
-    data: &[u8],
-    width: usize,
-    rows: usize,
-    _channels: Channels,
-    _sample: SampleType,
-) -> Result<usize, Error> {
-    zstd_filter::block2d_data_len(data, width, rows)
 }
 
 /// Worst-case palette-rowmix body length (`len0 · entries · row modes · indices`).
@@ -160,11 +126,7 @@ pub(crate) fn opaque_rgba_rgb_len_cap(
     let px_rgb = pixel_len(width, rows, Channels::Rgb, SampleType::U8)?;
     let planar = px_rgb.checked_add(super::super::planar_pred::pred_bytes(3, rows))?;
     let pal = palette_rowmix_len_cap(width, rows, Channels::Rgb, SampleType::U8)?;
-    let mut inner_max = planar.max(pal);
-    if block2d_admits_geometry(width, rows) {
-        inner_max = inner_max.max(block2d_len_cap(width, rows, Channels::Rgb, SampleType::U8)?);
-    }
-    1usize.checked_add(inner_max)
+    1usize.checked_add(planar.max(pal))
 }
 
 /// Exact expanded opaque-RGBA-as-RGB length derived from the inner RGB8 filter id.
@@ -183,7 +145,7 @@ pub(crate) fn opaque_rgba_rgb_expanded_len(
         return Err(BAD_ZSTD_CANDIDATE);
     }
     let inner = lookup(inner_id).ok_or(BAD_ZSTD_CANDIDATE)?;
-    if !inner.admits(Channels::Rgb, SampleType::U8) || !(inner.admits_geometry)(width, rows) {
+    if !inner.admits(Channels::Rgb, SampleType::U8) {
         return Err(BAD_ZSTD_CANDIDATE);
     }
     let inner_len = if let Some(parse_len) = inner.expanded_len {
@@ -430,124 +392,8 @@ pub(crate) fn inverse_packed_palette_rgb8(
     )
 }
 
-#[cfg(feature = "encode")]
-#[allow(clippy::too_many_arguments)]
-fn forward_block2d_rgb8_inner(
-    pixels: &[u8],
-    stride: usize,
-    width: usize,
-    rows: usize,
-    channels: Channels,
-    sample: SampleType,
-    out: &mut Vec<u8>,
-    require_hits: bool,
-    fast_window: bool,
-    pulse: &dyn Pulse,
-) -> Result<(), Error> {
-    if channels != Channels::Rgb
-        || sample != SampleType::U8
-        || !block2d_admits_geometry(width, rows)
-    {
-        return Err(Error::InvalidInput("V4 block2d format"));
-    }
-    let count = width.checked_mul(rows).ok_or(Error::TooLarge)?;
-    let mut px = Vec::new();
-    px.try_reserve_exact(count).map_err(|_| Error::TooLarge)?;
-    for y in 0..rows {
-        let row = &pixels[y * stride..][..width * 3];
-        for &[r, g, b] in row.as_chunks::<3>().0 {
-            px.push(u32::from_le_bytes([r, g, b, 0]));
-        }
-    }
-    let body = if fast_window {
-        zstd_filter::try_build_block2d_body_fast(&px, width, rows, require_hits, pulse)?
-    } else {
-        zstd_filter::try_build_block2d_body(&px, width, rows, require_hits, pulse)?
-    }
-    .ok_or(Error::InvalidInput("V4 block2d encode"))?;
-    out.clear();
-    if out.capacity() < body.len() {
-        *out = Vec::new();
-        out.try_reserve_exact(body.len())
-            .map_err(|_| Error::TooLarge)?;
-    }
-    out.extend_from_slice(&body);
-    Ok(())
-}
-
-/// Explicit forward Block2D (emits even with zero copy/solid hits for study/fuzz).
-#[cfg(feature = "encode")]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn forward_block2d_rgb8(
-    pixels: &[u8],
-    stride: usize,
-    width: usize,
-    rows: usize,
-    channels: Channels,
-    sample: SampleType,
-    out: &mut Vec<u8>,
-    pulse: &dyn Pulse,
-) -> Result<(), Error> {
-    forward_block2d_rgb8_inner(
-        pixels, stride, width, rows, channels, sample, out, false, false, pulse,
-    )
-}
-
-/// Encode-selection forward Block2D (requires >=10% solid/copy block hits).
-#[cfg(feature = "encode")]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn forward_block2d_rgb8_encode(
-    pixels: &[u8],
-    stride: usize,
-    width: usize,
-    rows: usize,
-    channels: Channels,
-    sample: SampleType,
-    out: &mut Vec<u8>,
-    pulse: &dyn Pulse,
-) -> Result<(), Error> {
-    forward_block2d_rgb8_inner(
-        pixels, stride, width, rows, channels, sample, out, true, false, pulse,
-    )
-}
-
-/// Fast-window encode-selection forward Block2D for `UltraFast` / `Light`.
-#[cfg(feature = "encode")]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn forward_block2d_rgb8_encode_fast(
-    pixels: &[u8],
-    stride: usize,
-    width: usize,
-    rows: usize,
-    channels: Channels,
-    sample: SampleType,
-    out: &mut Vec<u8>,
-    pulse: &dyn Pulse,
-) -> Result<(), Error> {
-    forward_block2d_rgb8_inner(
-        pixels, stride, width, rows, channels, sample, out, true, true, pulse,
-    )
-}
-
-pub(crate) fn inverse_block2d_rgb8(
-    raw: &[u8],
-    width: usize,
-    rows: usize,
-    channels: Channels,
-    sample: SampleType,
-    output: &mut [u8],
-    stride: usize,
-    _scratch: &mut FilterScratch,
-    check_row: &mut dyn FnMut() -> Result<(), Error>,
-) -> Result<(), Error> {
-    if channels != Channels::Rgb || sample != SampleType::U8 {
-        return Err(BAD_ZSTD_CANDIDATE);
-    }
-    zstd_filter::decode_block2d_data(raw, width, rows, output, stride, check_row)
-}
-
 // =============================================================================
-// Study candidate 20: FILTER_ZSTD_RAW_PLANES (multi-channel 8-bit raw planes)
+// Study candidate 19: FILTER_ZSTD_RAW_PLANES (multi-channel 8-bit raw planes)
 // =============================================================================
 
 #[inline]
@@ -899,7 +745,7 @@ pub(crate) fn inverse_raw_planes_u8(
 }
 
 // =============================================================================
-// Study candidate 21: FILTER_ZSTD_OPAQUE_RGBA_RGB (opaque RGBA8 -> inner RGB8)
+// Study candidate 20: FILTER_ZSTD_OPAQUE_RGBA_RGB (opaque RGBA8 -> inner RGB8)
 // =============================================================================
 
 #[cfg(feature = "encode")]
@@ -940,13 +786,12 @@ pub(crate) fn forward_opaque_rgba_rgb(
 
     // Score the admitted RGB8 study filters and wrap the best inner body as
     // `[inner_id][inner_body]`.
-    const INNER_CANDS: [u8; 7] = [
+    const INNER_CANDS: [u8; 6] = [
         FILTER_PLANAR_RGB8,
         FILTER_ZSTD_ROWMIX_SG,
         FILTER_ZSTD_ROWMIX,
         FILTER_ZSTD_PALETTE,
         FILTER_ZSTD_PALETTE_ROWMIX,
-        FILTER_ZSTD_BLOCK2D,
         FILTER_ZSTD_RAW_PLANES,
     ];
     let mut best_id: Option<u8> = None;
@@ -958,11 +803,10 @@ pub(crate) fn forward_opaque_rgba_rgb(
         let Some(spec) = lookup(inner_id) else {
             continue;
         };
-        if !spec.admits(Channels::Rgb, SampleType::U8) || !(spec.admits_geometry)(width, rows) {
+        if !spec.admits(Channels::Rgb, SampleType::U8) {
             continue;
         }
-        let fwd = spec.selection_forward.unwrap_or(spec.forward);
-        if fwd(
+        if (spec.forward)(
             &rgb,
             rgb_row,
             width,
@@ -1037,7 +881,7 @@ pub(crate) fn inverse_opaque_rgba_rgb(
 }
 
 // =============================================================================
-// Study candidate 22: FILTER_ZSTD_PALETTE_ROWMIX (RGB8 / RGBA8)
+// Study candidate 21: FILTER_ZSTD_PALETTE_ROWMIX (RGB8 / RGBA8)
 // =============================================================================
 
 #[cfg(feature = "encode")]

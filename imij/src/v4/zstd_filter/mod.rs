@@ -1,8 +1,5 @@
 //! Reversible V4 numeric filters over bounded single-segment Zstd frames.
 
-mod block2d;
-#[cfg(feature = "encode")]
-mod block2d_search;
 mod dict;
 #[cfg(feature = "encode")]
 mod encode;
@@ -22,9 +19,6 @@ use alloc::{vec, vec::Vec};
 #[cfg(feature = "encode")]
 use how_far::Pulse;
 
-pub(crate) use block2d::{block2d_data_len, decode_block2d_data};
-#[cfg(feature = "encode")]
-pub(crate) use block2d::{try_build_block2d_body, try_build_block2d_body_fast};
 pub(crate) use dict::{MAX_SHARED_BLOB_BYTES, SharedZstdContext, ZstdFilterScratch};
 #[cfg(feature = "encode")]
 pub(crate) use encode::{
@@ -60,10 +54,9 @@ const KIND_SG_ROWMIX_PLANES: u8 = 4;
 const KIND_PACKED_ROWMIX: u8 = 5;
 const KIND_SG_ROWMIX6_PLANES: u8 = 6;
 const KIND_PACKED_ROWMIX6: u8 = 7;
-const KIND_BLOCK2D: u8 = 8;
-const KIND_GRAY8: u8 = 9;
-const KIND_RGBA8: u8 = 10;
-const KIND_WIDE16_SPLIT: u8 = 11;
+const KIND_GRAY8: u8 = 8;
+const KIND_RGBA8: u8 = 9;
+const KIND_WIDE16_SPLIT: u8 = 10;
 
 const GRAY_SUB_RAW: u8 = 0;
 const GRAY_SUB_ROWMIX: u8 = 1;
@@ -81,7 +74,7 @@ const BAD_FILTER: Error = Error::Corrupt("V4 Zstd filter group");
 pub enum ZstdFilterProfile {
     /// Raw, packed palette, and the SIMD row filters.
     FastSimd,
-    /// Also consider the sorted palette, seven-predictor rows and Block2D.
+    /// Also consider the sorted palette and seven-predictor rows.
     Full,
 }
 
@@ -130,8 +123,8 @@ pub(crate) fn execution_cost(width: u128, rows: u128, bpp: u128) -> Result<(u128
     };
     dimensions().ok_or(Error::TooLarge)?;
     let raw = width * rows * bpp;
-    // The filtered packet includes row selectors. Block2D has additional
-    // operation and offset streams, also bounded by the single-frame cap.
+    // The filtered packet includes row selectors and palette headers, bounded
+    // by the single-frame cap.
     let filtered = (raw + raw.div_ceil(2) + 16 * rows).min(MAX_ZSTD_GROUP_RAW_BYTES as u128);
     Ok((
         3 * filtered + width * bpp * 2 + 32 * 1024,
