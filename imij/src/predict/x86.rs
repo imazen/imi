@@ -370,17 +370,20 @@ pub(super) fn unpredict_row_u16_avx2<const UNZIGZAG: bool>(
     if lw == 0 {
         return;
     }
+    let res = &res[..lw];
+    let cur_pix = &mut cur_pix[..lw];
     if row == 0 {
         let mut w = _mm256_setzero_si256();
-        for x in 0..lw {
-            let rv = _mm256_loadu_si256(&res[x]);
+        for (out, rv_row) in cur_pix.iter_mut().zip(res) {
+            let rv = _mm256_loadu_si256(rv_row);
             let d = if UNZIGZAG { unzigzag16_u16(t, rv) } else { rv };
             w = _mm256_add_epi16(w, d);
-            _mm256_storeu_si256(&mut cur_pix[x], w);
+            _mm256_storeu_si256(out, w);
         }
         return;
     }
 
+    let prev_pix = &prev_pix[..lw];
     let mut w = _mm256_loadu_si256(&prev_pix[0]);
     let mut nw = w;
     let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
@@ -390,15 +393,15 @@ pub(super) fn unpredict_row_u16_avx2<const UNZIGZAG: bool>(
 
     macro_rules! loop_no_ne {
         (|$w:ident, $n:ident, $nw:ident| $pred:expr) => {{
-            for x in 0..lw {
-                let $n = _mm256_loadu_si256(&prev_pix[x]);
+            for ((out, rv_row), nv_row) in cur_pix.iter_mut().zip(res).zip(prev_pix) {
+                let $n = _mm256_loadu_si256(nv_row);
                 let $w = w;
                 let $nw = nw;
                 let p = $pred;
-                let rv = _mm256_loadu_si256(&res[x]);
+                let rv = _mm256_loadu_si256(rv_row);
                 let dz = if UNZIGZAG { unzigzag16_u16(t, rv) } else { rv };
                 let cur = _mm256_add_epi16(p, dz);
-                _mm256_storeu_si256(&mut cur_pix[x], cur);
+                _mm256_storeu_si256(out, cur);
                 w = cur;
                 nw = $n;
             }
@@ -407,37 +410,49 @@ pub(super) fn unpredict_row_u16_avx2<const UNZIGZAG: bool>(
 
     macro_rules! loop_with_ne {
         (|$w:ident, $n:ident, $nw:ident, $ne:ident| $pred:expr) => {{
-            for x in 0..inner_w {
-                let $n = _mm256_loadu_si256(&prev_pix[x]);
-                let $ne = _mm256_loadu_si256(&prev_pix[x + 1]);
+            let mut n_cur = w;
+            for ((out, rv_row), nev_row) in cur_pix[..inner_w]
+                .iter_mut()
+                .zip(&res[..inner_w])
+                .zip(&prev_pix[1..inner_w + 1])
+            {
+                let $n = n_cur;
+                let $ne = _mm256_loadu_si256(nev_row);
                 let $w = w;
                 let $nw = nw;
                 let p = $pred;
-                let rv = _mm256_loadu_si256(&res[x]);
+                let rv = _mm256_loadu_si256(rv_row);
                 let dz = if UNZIGZAG { unzigzag16_u16(t, rv) } else { rv };
                 let cur = _mm256_add_epi16(p, dz);
-                _mm256_storeu_si256(&mut cur_pix[x], cur);
+                _mm256_storeu_si256(out, cur);
                 w = cur;
                 nw = $n;
+                n_cur = $ne;
             }
-            for x in inner_w..lw {
+            for (offset, (out, rv_row)) in cur_pix[inner_w..]
+                .iter_mut()
+                .zip(&res[inner_w..])
+                .enumerate()
+            {
+                let x = inner_w + offset;
                 let x_next = (x + 1).min(lw - 1);
                 let next_col = _mm256_set1_epi32((x + 1) as i32);
                 let m0 = _mm256_cmpgt_epi32(wid0, next_col);
                 let m1 = _mm256_cmpgt_epi32(wid1, next_col);
                 let m16 = _mm256_permute4x64_epi64::<0xD8>(_mm256_packs_epi32(m0, m1));
-                let $n = _mm256_loadu_si256(&prev_pix[x]);
+                let $n = n_cur;
                 let ne_raw = _mm256_loadu_si256(&prev_pix[x_next]);
                 let $ne = _mm256_blendv_epi8($n, ne_raw, m16);
                 let $w = w;
                 let $nw = nw;
                 let p = $pred;
-                let rv = _mm256_loadu_si256(&res[x]);
+                let rv = _mm256_loadu_si256(rv_row);
                 let dz = if UNZIGZAG { unzigzag16_u16(t, rv) } else { rv };
                 let cur = _mm256_add_epi16(p, dz);
-                _mm256_storeu_si256(&mut cur_pix[x], cur);
+                _mm256_storeu_si256(out, cur);
                 w = cur;
                 nw = $n;
+                n_cur = ne_raw;
             }
         }};
     }

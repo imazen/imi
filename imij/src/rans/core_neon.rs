@@ -35,7 +35,6 @@ pub(crate) const M1248_BYTES: [u8; 16] = [1, 2, 4, 8, 1, 2, 4, 8, 1, 2, 4, 8, 1,
 #[derive(Clone, Copy)]
 pub(crate) struct HybridKNeon {
     pub vt: uint32x4_t,
-    pub vtm1: uint32x4_t,
     pub dlim_v: uint32x4_t,
     pub dlim_r: uint32x4_t,
     pub mpow: uint32x4_t,
@@ -49,7 +48,6 @@ impl HybridKNeon {
     pub(crate) fn from_spec(_t: NeonToken, s: HybridUintSpec) -> Self {
         Self {
             vt: vdupq_n_u32(s.vt),
-            vtm1: vdupq_n_u32(s.vt.wrapping_sub(1)),
             dlim_v: vdupq_n_u32(s.dlim_v),
             dlim_r: vdupq_n_u32(s.dlim_r),
             mpow: vdupq_n_u32(s.mpow),
@@ -110,34 +108,45 @@ pub(crate) fn refill4(
     wp: &mut usize,
     x_out: &mut [uint32x4_t; 4],
 ) {
-    let n01 = vcombine_u16(vmovn_u32(need[0]), vmovn_u32(need[1]));
-    let n23 = vcombine_u16(vmovn_u32(need[2]), vmovn_u32(need[3]));
-    let n8 = vcombine_u8(vmovn_u16(n01), vmovn_u16(n23));
+    let n01 = vmovn_high_u32(vmovn_u32(need[0]), need[1]);
+    let n23 = vmovn_high_u32(vmovn_u32(need[2]), need[3]);
+    let n8 = vmovn_high_u16(vmovn_u16(n01), n23);
     let bits = vandq_u8(n8, m1248_8);
     let p1 = vpaddq_u8(bits, bits);
     let p2 = vpaddq_u8(p1, p1);
     let m4 = vgetq_lane_u32::<0>(vreinterpretq_u32_u8(p2));
 
-    let (m0, m1, m2, m3) = if cfg!(target_endian = "little") {
+    let (m0, m1, m2, m3, b1, b2, b3, total_words) = if cfg!(target_endian = "little") {
+        // Each byte of `m4` holds one 4-bit quarter need mask (`0..=15`).
+        // Compute all four byte offsets and total word count via 4-op SWAR
+        // (avoids 4x scalar `count_ones()` -> `FMOV/CNT/ADDV/UMOV` roundtrips).
+        let pairs = m4 - ((m4 >> 1) & 0x5555_5555);
+        let counts = (pairs & 0x3333_3333) + ((pairs >> 2) & 0x3333_3333);
+        let running = (counts * 2).wrapping_mul(0x0101_0101).to_le_bytes();
+        let masks = m4.to_le_bytes();
         (
-            (m4 & 0xF) as usize,
-            ((m4 >> 8) & 0xF) as usize,
-            ((m4 >> 16) & 0xF) as usize,
-            ((m4 >> 24) & 0xF) as usize,
+            usize::from(masks[0] & 0xF),
+            usize::from(masks[1] & 0xF),
+            usize::from(masks[2] & 0xF),
+            usize::from(masks[3] & 0xF),
+            running[0],
+            running[1],
+            running[2],
+            usize::from(running[3]) >> 1,
         )
     } else {
-        (
+        let (m0, m1, m2, m3) = (
             ((m4 >> 24) & 0xF) as usize,
             ((m4 >> 16) & 0xF) as usize,
             ((m4 >> 8) & 0xF) as usize,
             (m4 & 0xF) as usize,
-        )
+        );
+        let b1 = (m0.count_ones() * 2) as u8;
+        let b2 = b1 + (m1.count_ones() * 2) as u8;
+        let b3 = b2 + (m2.count_ones() * 2) as u8;
+        let total = ((b3 as usize) >> 1) + m3.count_ones() as usize;
+        (m0, m1, m2, m3, b1, b2, b3, total)
     };
-
-    let b1 = (m0.count_ones() * 2) as u8;
-    let b2 = b1 + (m1.count_ones() * 2) as u8;
-    let b3 = b2 + (m2.count_ones() * 2) as u8;
-    let total_words = ((b3 as usize) >> 1) + m3.count_ones() as usize;
 
     let chunk = w.chunk(*wp);
     *wp += total_words;
@@ -192,6 +201,38 @@ pub(crate) fn gather_quarter<const TBL_LEN: usize>(
             dec[vgetq_lane_u32::<1>(idx) as usize & mask],
             dec[vgetq_lane_u32::<2>(idx) as usize & mask],
             dec[vgetq_lane_u32::<3>(idx) as usize & mask],
+        ])
+    }
+}
+
+/// Gathers 4 decode entries for one quarter from `(state & SCALE_MASK) | ctx[lane]`
+/// without widening `ctx` into NEON vectors first.
+#[attune(neon, import_intrinsics)]
+pub(crate) fn gather_quarter_ctx<const SCALE_MASK: usize, const TBL_LEN: usize>(
+    _t: NeonToken,
+    dec: &[u32; TBL_LEN],
+    state: uint32x4_t,
+    ctx: &[u16; 4],
+) -> uint32x4_t {
+    let mask = TBL_LEN - 1;
+    if cfg!(target_endian = "little") {
+        let raw = vreinterpretq_u64_u32(state);
+        let p0 = vgetq_lane_u64::<0>(raw);
+        let p1 = vgetq_lane_u64::<1>(raw);
+        let e0 = dec[(usize::from(ctx[0]) | (p0 as usize & SCALE_MASK)) & mask] as u64;
+        let e1 = dec[(usize::from(ctx[1]) | ((p0 >> 32) as usize & SCALE_MASK)) & mask] as u64;
+        let e2 = dec[(usize::from(ctx[2]) | (p1 as usize & SCALE_MASK)) & mask] as u64;
+        let e3 = dec[(usize::from(ctx[3]) | ((p1 >> 32) as usize & SCALE_MASK)) & mask] as u64;
+        vreinterpretq_u32_u64(vcombine_u64(
+            vcreate_u64(e0 | (e1 << 32)),
+            vcreate_u64(e2 | (e3 << 32)),
+        ))
+    } else {
+        vld1q_u32(&[
+            dec[(usize::from(ctx[0]) | (vgetq_lane_u32::<0>(state) as usize & SCALE_MASK)) & mask],
+            dec[(usize::from(ctx[1]) | (vgetq_lane_u32::<1>(state) as usize & SCALE_MASK)) & mask],
+            dec[(usize::from(ctx[2]) | (vgetq_lane_u32::<2>(state) as usize & SCALE_MASK)) & mask],
+            dec[(usize::from(ctx[3]) | (vgetq_lane_u32::<3>(state) as usize & SCALE_MASK)) & mask],
         ])
     }
 }
@@ -261,9 +302,11 @@ pub(crate) fn token_update_all4<const LOG_M: i32>(
 }
 
 /// Masked 16-lane extra-bits pull + hybrid-uint value/run decode.
+/// Set `UNIFORM_DLIM = true` when value and run direct limits match (Tag 1).
 #[attune(neon, import_intrinsics)]
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn extra_phase4(
+pub(crate) fn extra_phase4<const UNIFORM_DLIM: bool>(
     t: NeonToken,
     k: &HybridKNeon,
     w: &Words<'_>,
@@ -292,10 +335,14 @@ pub(crate) fn extra_phase4(
     let mut out = [one; 4];
     for g in 0..4 {
         let sym = vandq_u32(vshrq_n_u32::<20>(e[g]), m255);
-        let is_run = vcgtq_s32(vreinterpretq_s32_u32(sym), vreinterpretq_s32_u32(k.vtm1));
+        let is_run = vcgeq_u32(sym, k.vt);
         let tt = vsubq_u32(sym, vandq_u32(is_run, k.vt));
-        let dlim = vbslq_u32(is_run, k.dlim_r, k.dlim_v);
-        let direct = vcgtq_s32(vreinterpretq_s32_u32(dlim), vreinterpretq_s32_u32(tt));
+        let dlim = if UNIFORM_DLIM {
+            k.dlim_v
+        } else {
+            vbslq_u32(is_run, k.dlim_r, k.dlim_v)
+        };
+        let direct = vcltq_u32(tt, dlim);
         let hb = vshlq_u32(
             vorrq_u32(k.mpow, vandq_u32(tt, k.mmask)),
             vreinterpretq_s32_u32(nb[g]),
@@ -310,8 +357,9 @@ pub(crate) fn extra_phase4(
 }
 
 /// All-active 16-lane extra-bits pull + hybrid-uint value/run decode.
+/// Set `UNIFORM_DLIM = true` when value and run direct limits match (Tag 1).
 #[attune(neon, import_intrinsics)]
-pub(crate) fn extra_phase_all4(
+pub(crate) fn extra_phase_all4<const UNIFORM_DLIM: bool>(
     t: NeonToken,
     k: &HybridKNeon,
     w: &Words<'_>,
@@ -338,10 +386,14 @@ pub(crate) fn extra_phase_all4(
     let mut out = [one; 4];
     for g in 0..4 {
         let sym = vandq_u32(vshrq_n_u32::<20>(e[g]), m255);
-        let is_run = vcgtq_s32(vreinterpretq_s32_u32(sym), vreinterpretq_s32_u32(k.vtm1));
+        let is_run = vcgeq_u32(sym, k.vt);
         let tt = vsubq_u32(sym, vandq_u32(is_run, k.vt));
-        let dlim = vbslq_u32(is_run, k.dlim_r, k.dlim_v);
-        let direct = vcgtq_s32(vreinterpretq_s32_u32(dlim), vreinterpretq_s32_u32(tt));
+        let dlim = if UNIFORM_DLIM {
+            k.dlim_v
+        } else {
+            vbslq_u32(is_run, k.dlim_r, k.dlim_v)
+        };
+        let direct = vcltq_u32(tt, dlim);
         let hb = vshlq_u32(
             vorrq_u32(k.mpow, vandq_u32(tt, k.mmask)),
             vreinterpretq_s32_u32(nb[g]),
@@ -367,7 +419,7 @@ pub(crate) fn no_extra4(
     let mut out = [m255; 4];
     for g in 0..4 {
         let sym = vandq_u32(vshrq_n_u32::<20>(e[g]), m255);
-        let is_run = vcgtq_s32(vreinterpretq_s32_u32(sym), vreinterpretq_s32_u32(k.vtm1));
+        let is_run = vcgeq_u32(sym, k.vt);
         let u = vsubq_u32(sym, vandq_u32(is_run, k.vt));
         let run_now = vandq_u32(act[g], is_run);
         run[g] = vbslq_u32(run_now, u, run[g]);
@@ -387,7 +439,7 @@ pub(crate) fn no_extra_all4(
     let mut out = [e[0]; 4];
     for g in 0..4 {
         let sym = vshrq_n_u32::<20>(e[g]);
-        let is_run = vcgtq_s32(vreinterpretq_s32_u32(sym), vreinterpretq_s32_u32(k.vtm1));
+        let is_run = vcgeq_u32(sym, k.vt);
         let u = vsubq_u32(sym, vandq_u32(is_run, k.vt));
         run[g] = vandq_u32(is_run, u);
         out[g] = vbicq_u32(u, is_run);

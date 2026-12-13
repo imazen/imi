@@ -1,6 +1,6 @@
 use super::*;
 use crate::rans::core_neon::{
-    M1248_BYTES, gather_quarter, is_all_zero_u32, ld16_u32, no_extra_bits, refill4, st16_u32,
+    M1248_BYTES, gather_quarter_ctx, is_all_zero_u32, ld16_u32, refill4, st16_u32,
     token_update_all4,
 };
 
@@ -11,77 +11,71 @@ pub(super) fn decode_neon<T: Sample, const K: usize>(
 ) -> Result<(), Error> {
     let mut rows = rows;
     let mut state = rows.each_ref().map(|row| ld16_u32(t, &row.coded.states));
+    let mut wp = rows.each_ref().map(|row| row.coded.wp);
     let zero = vdupq_n_u32(0);
-    let m511 = vdupq_n_u32(511);
     let m1248 = vld1q_u8(&M1248_BYTES);
     let rans_l = vdupq_n_u32(LOWER);
     let mut invalid = zero;
     let mut entries = [[zero; 4]; K];
     for col in 0..rows[0].dst.len() {
         for (ch, row) in rows.iter().enumerate() {
-            let [ctx_lo, ctx_hi] = bytemuck::cast_ref::<[u16; LANES], [[u16; 8]; 2]>(&row.ctx[col]);
-            let c01 = vld1q_u16(ctx_lo);
-            let c23 = vld1q_u16(ctx_hi);
-            let ctx4 = [
-                vmovl_u16(vget_low_u16(c01)),
-                vmovl_high_u16(c01),
-                vmovl_u16(vget_low_u16(c23)),
-                vmovl_high_u16(c23),
-            ];
+            let ctx = bytemuck::cast_ref::<[u16; LANES], [[u16; 4]; 4]>(&row.ctx[col]);
             for q in 0..4 {
-                let idx = vorrq_u32(vandq_u32(state[ch][q], m511), ctx4[q]);
-                entries[ch][q] = gather_quarter::<TABLE_SIZE>(t, row.table, idx);
+                entries[ch][q] = gather_quarter_ctx::<{ SCALE - 1 }, TABLE_SIZE>(
+                    t,
+                    row.table,
+                    state[ch][q],
+                    &ctx[q],
+                );
             }
         }
         for (ch, row) in rows.iter_mut().enumerate() {
             let es = entries[ch];
-            let hi = vorrq_u32(vorrq_u32(es[0], es[1]), vorrq_u32(es[2], es[3]));
-            invalid = vorrq_u32(invalid, hi);
+            invalid = vorrq_u32(
+                invalid,
+                vorrq_u32(vorrq_u32(es[0], es[1]), vorrq_u32(es[2], es[3])),
+            );
             token_update_all4::<9>(
                 t,
                 m1248,
                 rans_l,
                 &es,
                 &row.coded.words,
-                &mut row.coded.wp,
+                &mut wp[ch],
                 &mut state[ch],
             );
             let dst = &mut row.dst[col];
             let values = if T::WIDE {
-                if no_extra_bits(t, hi) {
-                    es.map(|e| vshrq_n_u32::<20>(e))
-                } else {
-                    let normalized = state[ch];
-                    let mut out = [zero; 4];
-                    let mut next = [zero; 4];
-                    let mut need = [zero; 4];
-                    for q in 0..4 {
-                        let e = es[q];
-                        let width = vreinterpretq_s32_u32(vshrq_n_u32::<28>(e));
-                        let mask = vsubq_u32(vshlq_u32(vdupq_n_u32(1), width), vdupq_n_u32(1));
-                        let extra = vandq_u32(normalized[q], mask);
-                        let token = vandq_u32(vshrq_n_u32::<20>(e), vdupq_n_u32(63));
-                        let direct = vcltq_u32(token, vdupq_n_u32(16));
-                        let base = vshlq_u32(
-                            vorrq_u32(vandq_u32(token, vdupq_n_u32(3)), vdupq_n_u32(4)),
-                            width,
-                        );
-                        out[q] = vaddq_u32(extra, vbslq_u32(direct, token, base));
-                        let shifted = vshlq_u32(normalized[q], vnegq_s32(width));
-                        next[q] = shifted;
-                        need[q] = vcltq_u32(shifted, rans_l);
-                    }
-                    refill4(
-                        t,
-                        &next,
-                        &need,
-                        m1248,
-                        &row.coded.words,
-                        &mut row.coded.wp,
-                        &mut state[ch],
+                let normalized = state[ch];
+                let mut out = [zero; 4];
+                let mut next = [zero; 4];
+                let mut need = [zero; 4];
+                for q in 0..4 {
+                    let e = es[q];
+                    let width = vreinterpretq_s32_u32(vshrq_n_u32::<28>(e));
+                    let mask = vsubq_u32(vshlq_u32(vdupq_n_u32(1), width), vdupq_n_u32(1));
+                    let extra = vandq_u32(normalized[q], mask);
+                    let token = vandq_u32(vshrq_n_u32::<20>(e), vdupq_n_u32(63));
+                    let direct = vcltq_u32(token, vdupq_n_u32(16));
+                    let base = vshlq_u32(
+                        vorrq_u32(vandq_u32(token, vdupq_n_u32(3)), vdupq_n_u32(4)),
+                        width,
                     );
-                    out
+                    out[q] = vaddq_u32(extra, vbslq_u32(direct, token, base));
+                    let shifted = vshlq_u32(normalized[q], vnegq_s32(width));
+                    next[q] = shifted;
+                    need[q] = vcltq_u32(shifted, rans_l);
                 }
+                refill4(
+                    t,
+                    &next,
+                    &need,
+                    m1248,
+                    &row.coded.words,
+                    &mut wp[ch],
+                    &mut state[ch],
+                );
+                out
             } else {
                 es.map(|e| vshrq_n_u32::<20>(e))
             };
@@ -100,12 +94,13 @@ pub(super) fn decode_neon<T: Sample, const K: usize>(
         }
     }
     if !is_all_zero_u32(t, vandq_u32(invalid, vdupq_n_u32(MISSING_ENTRY)))
-        || rows.iter().any(|r| r.coded.wp > r.coded.words.len)
+        || rows.iter().zip(wp).any(|(r, p)| p > r.coded.words.len)
     {
         return Err(BAD);
     }
-    for (row, states) in rows.iter_mut().zip(state) {
-        st16_u32(t, &mut row.coded.states, &states);
+    for (ch, row) in rows.iter_mut().enumerate() {
+        row.coded.wp = wp[ch];
+        st16_u32(t, &mut row.coded.states, &state[ch]);
     }
     Ok(())
 }

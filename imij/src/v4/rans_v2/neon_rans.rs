@@ -183,7 +183,7 @@ fn finish_all4<const LOG_M: i32, const TBL_LEN: usize>(
     let w = if no_extra_bits(t, hi) {
         no_extra_all4(t, &inst.hk, &mut inst.r, e)
     } else {
-        extra_phase_all4(
+        extra_phase_all4::<true>(
             t,
             &inst.hk,
             inst.w,
@@ -217,7 +217,7 @@ fn finish_masked4<const LOG_M: i32, const TBL_LEN: usize>(
     let w = if no_extra_bits(t, hi) {
         no_extra4(t, &inst.hk, &mut inst.r, act, e)
     } else {
-        extra_phase4(
+        extra_phase4::<true>(
             t,
             &inst.hk,
             inst.w,

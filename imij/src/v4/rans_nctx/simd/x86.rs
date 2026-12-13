@@ -17,7 +17,6 @@ pub(super) fn decode_avx2<T: Sample>(
     let words = &coded.words;
     let zero = _mm256_setzero_si256();
     let one = _mm256_set1_epi32(1);
-    let hi_mask = _mm256_set1_epi32(0xF000_0000u32 as i32);
     let mut invalid = zero;
 
     for (ctx, dst) in ctx.iter().zip(dst) {
@@ -35,7 +34,7 @@ pub(super) fn decode_avx2<T: Sample>(
             token_update_all::<9>(t, e, words, &mut wp, &mut state[half]);
             symbol[half] = _mm256_srli_epi32::<20>(e);
         }
-        if T::WIDE && _mm256_testz_si256(_mm256_or_si256(entries[0], entries[1]), hi_mask) == 0 {
+        if T::WIDE {
             for half in 0..2 {
                 let bits = _mm256_srli_epi32::<28>(entries[half]);
                 let mask = _mm256_sub_epi32(_mm256_sllv_epi32(one, bits), one);
@@ -89,7 +88,6 @@ pub(super) fn decode_avx512<T: Sample, const K: usize>(
     let prefix = _mm512_set1_epi32(511);
     let field = _mm512_set1_epi32(1023);
     let lim = _mm512_set1_epi32(LOWER as i32);
-    let hi_mask = _mm512_set1_epi32(0xF000_0000u32 as i32);
     let mut entries = [_mm512_setzero_si512(); K];
     for col in 0..rows[0].dst.len() {
         for (ch, row) in rows.iter().enumerate() {
@@ -110,29 +108,22 @@ pub(super) fn decode_avx512<T: Sample, const K: usize>(
             let state = refill512(t, next, need, &row.coded.words, &mut row.coded.wp);
             let dst = &mut row.dst[col];
             if T::WIDE {
-                let value = if _mm512_test_epi32_mask(e, hi_mask) == 0 {
-                    states[ch] = state;
-                    _mm512_srli_epi32::<20>(e)
-                } else {
-                    let bits = _mm512_srli_epi32::<28>(e);
-                    let token = _mm512_and_si512(_mm512_srli_epi32::<20>(e), _mm512_set1_epi32(63));
-                    let base = _mm512_sllv_epi32(
-                        _mm512_or_si512(
-                            _mm512_set1_epi32(4),
-                            _mm512_and_si512(token, _mm512_set1_epi32(3)),
-                        ),
-                        bits,
-                    );
-                    let direct = _mm512_cmplt_epu32_mask(token, _mm512_set1_epi32(16));
-                    let extra = _mm512_and_si512(
-                        state,
-                        _mm512_sub_epi32(_mm512_sllv_epi32(one, bits), one),
-                    );
-                    let shifted = _mm512_srlv_epi32(state, bits);
-                    let need2 = _mm512_cmplt_epu32_mask(shifted, lim);
-                    states[ch] = refill512(t, shifted, need2, &row.coded.words, &mut row.coded.wp);
-                    _mm512_add_epi32(extra, _mm512_mask_mov_epi32(base, direct, token))
-                };
+                let bits = _mm512_srli_epi32::<28>(e);
+                let token = _mm512_and_si512(_mm512_srli_epi32::<20>(e), _mm512_set1_epi32(63));
+                let base = _mm512_sllv_epi32(
+                    _mm512_or_si512(
+                        _mm512_set1_epi32(4),
+                        _mm512_and_si512(token, _mm512_set1_epi32(3)),
+                    ),
+                    bits,
+                );
+                let direct = _mm512_cmplt_epu32_mask(token, _mm512_set1_epi32(16));
+                let extra =
+                    _mm512_and_si512(state, _mm512_sub_epi32(_mm512_sllv_epi32(one, bits), one));
+                let shifted = _mm512_srlv_epi32(state, bits);
+                let need2 = _mm512_cmplt_epu32_mask(shifted, lim);
+                states[ch] = refill512(t, shifted, need2, &row.coded.words, &mut row.coded.wp);
+                let value = _mm512_add_epi32(extra, _mm512_mask_mov_epi32(base, direct, token));
                 _mm256_storeu_si256(
                     bytemuck::cast_mut::<_, [u16; LANES]>(dst),
                     _mm512_cvtepi32_epi16(value),

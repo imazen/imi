@@ -171,7 +171,7 @@ fn finish_all4(t: NeonToken, inst: &mut Inst<'_, '_>, e: &[uint32x4_t; 4], out: 
     let u = if no_extra_bits(t, hi) {
         no_extra_all4(t, &inst.hk, &mut inst.run, e)
     } else {
-        extra_phase_all4(
+        extra_phase_all4::<false>(
             t,
             &inst.hk,
             inst.w,
@@ -203,7 +203,7 @@ fn finish_masked4(
     let u = if no_extra_bits(t, any_nb) {
         no_extra4(t, &inst.hk, &mut inst.run, act, e)
     } else {
-        extra_phase4(
+        extra_phase4::<false>(
             t,
             &inst.hk,
             inst.w,
@@ -265,7 +265,19 @@ fn step_slow(
     }
     let idx = idx_all(t, i.cmapv, &i.x, &s);
     let e = gather_all::<TABLE>(t, i.dec, &idx);
-    finish_masked4(t, i, &act, &e, out);
+    token_update4::<LOG_M_I32>(t, &i.hk, &e, &act, i.w, &mut i.wp, &mut i.x);
+    let any_nb = vorrq_u32(
+        vorrq_u32(vandq_u32(e[0], act[0]), vandq_u32(e[1], act[1])),
+        vorrq_u32(vandq_u32(e[2], act[2]), vandq_u32(e[3], act[3])),
+    );
+    let u = if no_extra_bits(t, any_nb) {
+        no_extra4(t, &i.hk, &mut i.run, &act, &e)
+    } else {
+        extra_phase4::<false>(t, &i.hk, i.w, &mut i.wp, &mut i.x, &mut i.run, &act, &e)
+    };
+    st16_all(t, &mut out[x], u);
+    i.west = u;
+    i.xi = x + 1;
 }
 
 #[attune(neon, import_intrinsics)]
@@ -277,16 +289,40 @@ fn step_inw_run(
     lw: usize,
     out: &mut [[u16; NL]],
 ) {
-    if all_in_run_neon(t, &i.run) {
+    let z = vdupq_n_s32(0);
+    let in_r: [uint32x4_t; 4] = [
+        vcgtq_s32(vreinterpretq_s32_u32(i.run[0]), z),
+        vcgtq_s32(vreinterpretq_s32_u32(i.run[1]), z),
+        vcgtq_s32(vreinterpretq_s32_u32(i.run[2]), z),
+        vcgtq_s32(vreinterpretq_s32_u32(i.run[3]), z),
+    ];
+    let all_r = vandq_u32(vandq_u32(in_r[0], in_r[1]), vandq_u32(in_r[2], in_r[3]));
+    if vminvq_u32(all_r) != 0 {
         step_slow(t, i, wid, lw, out);
         return;
     }
     let x = i.xi;
     let s = context_sum(t, i, x);
-    let act = step_run_mask_neon(t, &mut i.run);
+    let mut act = [vdupq_n_u32(0); 4];
+    for g in 0..4 {
+        i.run[g] = vaddq_u32(i.run[g], in_r[g]);
+        act[g] = vmvnq_u32(in_r[g]);
+    }
     let idx = idx_all(t, i.cmapv, &i.x, &s);
     let e = gather_all::<TABLE>(t, i.dec, &idx);
-    finish_masked4(t, i, &act, &e, out);
+    token_update4::<LOG_M_I32>(t, &i.hk, &e, &act, i.w, &mut i.wp, &mut i.x);
+    let any_nb = vorrq_u32(
+        vorrq_u32(vandq_u32(e[0], act[0]), vandq_u32(e[1], act[1])),
+        vorrq_u32(vandq_u32(e[2], act[2]), vandq_u32(e[3], act[3])),
+    );
+    let u = if no_extra_bits(t, any_nb) {
+        no_extra4(t, &i.hk, &mut i.run, &act, &e)
+    } else {
+        extra_phase4::<false>(t, &i.hk, i.w, &mut i.wp, &mut i.x, &mut i.run, &act, &e)
+    };
+    st16_all(t, &mut out[x], u);
+    i.west = u;
+    i.xi = x + 1;
 }
 
 #[attune(neon, import_intrinsics)]
