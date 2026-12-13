@@ -7,7 +7,7 @@
 use archmage::prelude::*;
 
 /// Per-row filter modes for 2-bit and 4-bit row selectors.
-pub(super) const ROW_NONE: u8 = 0;
+pub(crate) const ROW_NONE: u8 = 0;
 pub(super) const ROW_SUB: u8 = 1;
 pub(super) const ROW_UP: u8 = 2;
 pub(super) const ROW_GRAD: u8 = 3;
@@ -52,10 +52,10 @@ pub(super) fn avg_u8(a: u8, b: u8) -> u8 {
 }
 
 /// Per-row filter modes for sorted palette index streams.
-pub(super) const PAL_NONE: u8 = 0;
-pub(super) const PAL_XOR_UP: u8 = 1;
-pub(super) const PAL_SUB: u8 = 2;
-pub(super) const PAL_UP: u8 = 3;
+pub(crate) const PAL_NONE: u8 = 0;
+pub(crate) const PAL_XOR_UP: u8 = 1;
+pub(crate) const PAL_SUB: u8 = 2;
+pub(crate) const PAL_UP: u8 = 3;
 
 #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
 mod avx512;
@@ -76,7 +76,7 @@ use wasm::*;
 use x86::*;
 
 #[inline]
-pub(super) fn add_row(cur: &mut [u8], prev: &[u8]) {
+pub(crate) fn add_row(cur: &mut [u8], prev: &[u8]) {
     #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
     if let Some(t) = X64V4Token::summon() {
         add_row_v4(t, cur, prev);
@@ -132,7 +132,7 @@ pub(super) fn add_row_into(src: &[u8], prev: &mut [u8], dst: &mut [u8]) {
 }
 
 #[inline]
-pub(super) fn xor_row(cur: &mut [u8], prev: &[u8]) {
+pub(crate) fn xor_row(cur: &mut [u8], prev: &[u8]) {
     #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
     if let Some(t) = X64V4Token::summon() {
         xor_row_v4(t, cur, prev);
@@ -159,7 +159,7 @@ pub(super) fn xor_row(cur: &mut [u8], prev: &[u8]) {
 }
 
 #[inline]
-pub(super) fn sub_row_inplace(cur: &mut [u8]) {
+pub(crate) fn sub_row_inplace(cur: &mut [u8]) {
     #[cfg(target_arch = "x86_64")]
     if let Some(t) = X64V3Token::summon() {
         sub_row_inplace_v3(t, cur);
@@ -240,7 +240,7 @@ pub(super) fn rowmix_1plane(mode: u8, src: &[u8], prev: &mut [u8], dst: &mut [u8
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn rowmix_3plane(
+pub(crate) fn rowmix_3plane(
     mode: u8,
     sg: bool,
     update_prev: bool,
@@ -686,7 +686,7 @@ pub(super) fn packed_rowmix6_rgb(mode: u8, sg: bool, src: &[u8], prev: &mut [u8]
 }
 
 /// Expand `row[..width * 3]` RGB8 pixels into `row[..width * 4]` RGBA8 with opaque alpha `255`.
-pub(super) fn expand_rgb_to_rgba255_inplace(row: &mut [u8], width: usize) {
+pub(crate) fn expand_rgb_to_rgba255_inplace(row: &mut [u8], width: usize) {
     #[cfg(target_arch = "x86_64")]
     if let Some(t) = X64V3Token::summon() {
         expand_rgb_to_rgba255_v3(t, row, width);

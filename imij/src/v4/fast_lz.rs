@@ -70,6 +70,15 @@ const FILTER_ZSTD_BLOCK2D: u8 = 18;
 // layouts without green subtraction (GrayAlpha, CMYK, Oklab, OklabAlpha,
 // Scalar, and signed I8/I16 coded as unsigned after sign flip).
 const FILTER_PLANAR_PLAIN: u8 = 19;
+// Provisional study candidates added for Phase 2 apples-to-apples comparison
+// against native Tag 2 Zstd groups (polymorphic ids; not enabled in production
+// presets unless Phase 2 confirms survival):
+//   20 = raw channel planes (CH_MULTI x U8/I8)
+//   21 = opaque RGBA8 wrapped as an inner RGB8 registry filter (alpha == 255)
+//   22 = luminance-sorted palette + 2-bit row-mix indices (RGB8 / RGBA8)
+const FILTER_ZSTD_RAW_PLANES: u8 = 20;
+const FILTER_ZSTD_OPAQUE_RGBA_RGB: u8 = 21;
+const FILTER_ZSTD_PALETTE_ROWMIX: u8 = 22;
 
 pub(crate) mod registry;
 #[cfg(feature = "extended")]
@@ -312,18 +321,25 @@ pub(crate) fn execution_cost(width: u128, rows: u128, bpp: u128) -> Result<(u128
     }
     let pixels = width * rows * bpp;
     let fixed_filter = pixels + rows;
-    // Variable-size Zstd-candidate filters are self-describing and RGB8-only
-    // (uniquely `bpp == 3` among supported fast-LZ formats). Admit their worst
-    // expanded bodies only for RGB8 (and Block2D only for `8..=32767` groups),
-    // uniformly bounded by `MAX_FAST_LZ_GROUP_RAW_BYTES`.
+    // Variable-size Zstd-candidate filters are self-describing and RGB8/RGBA8
+    // only (`bpp == 3` or `bpp == 4` among U8 formats). Admit their worst
+    // expanded bodies uniformly bounded by `MAX_FAST_LZ_GROUP_RAW_BYTES`.
     let mut raw = fixed_filter;
     if bpp == 3 {
-        let palette_cap = width * rows + 1 + 256 * 3;
+        let palette_cap = width * rows + rows.div_ceil(4) + 1 + 256 * 3;
         raw = raw.max(palette_cap);
         if (8..=32767).contains(&width) && (8..=32767).contains(&rows) {
             let blocks = width.div_ceil(8) * rows.div_ceil(8);
             let block2d_cap = pixels + blocks.div_ceil(4) + blocks * 4;
             raw = raw.max(block2d_cap);
+        }
+    } else if bpp == 4 {
+        let palette_cap = width * rows + rows.div_ceil(4) + 1 + 256 * 4;
+        raw = raw.max(palette_cap);
+        if (8..=32767).contains(&width) && (8..=32767).contains(&rows) {
+            let blocks = width.div_ceil(8) * rows.div_ceil(8);
+            let opaque_block2d_cap = 1 + width * rows * 3 + blocks.div_ceil(4) + blocks * 4;
+            raw = raw.max(opaque_block2d_cap);
         }
     }
     raw = raw.min(MAX_FAST_LZ_GROUP_RAW_BYTES as u128);
@@ -1376,7 +1392,7 @@ pub(crate) fn decode_group(
             .map_err(|_| BAD_FAST_LZ)?
     };
     let expanded = if let Some(parse_len) = spec.expanded_len {
-        parse_len(&raw[..written], width, rows)?
+        parse_len(&raw[..written], width, rows, channels, sample)?
     } else {
         capacity
     };
@@ -1446,7 +1462,7 @@ fn fits_memory_limit(
 }
 
 #[cfg(feature = "encode")]
-fn estimated_filter_cost(data: &[u8]) -> u64 {
+pub(super) fn estimated_filter_cost(data: &[u8]) -> u64 {
     if data.is_empty() {
         return 0;
     }
@@ -2428,7 +2444,7 @@ mod tests {
             bad[1] = codec;
             assert!(decode_raw_group(w, h, Channels::Rgb, SampleType::U8, &bad).is_err());
         }
-        for filter in [20u8, 30, 0x7f, 0xff] {
+        for filter in [23u8, 30, 0x7f, 0xff] {
             let mut bad = group.clone();
             bad[0] = filter;
             assert!(decode_raw_group(w, h, Channels::Rgb, SampleType::U8, &bad).is_err());

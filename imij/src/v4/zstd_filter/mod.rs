@@ -32,10 +32,14 @@ pub(crate) use encode::{
 };
 #[cfg(all(feature = "encode", any(feature = "lab", test)))]
 pub use encode::{encode_lossless_hybrid_zstd, encode_lossless_zstd_filter};
-#[cfg(feature = "encode")]
-pub(crate) use palette::{make_palette_first_seen, write_packed_palette3};
 pub(crate) use palette::{
-    packed_bpp, packed_row_bytes, validate_packed_indices, write_palette3_packed_rows,
+    check_indices, packed_bpp, packed_row_bytes, validate_packed_indices,
+    write_palette3_packed_rows,
+};
+#[cfg(feature = "encode")]
+pub(crate) use palette::{
+    make_palette_first_seen, make_rgba_palette, sort_palette_luminance,
+    sort_rgba_palette_luminance, write_packed_palette3, write_palette_row_mix_into,
 };
 #[cfg(feature = "encode")]
 pub(crate) use rowmix::write_packed_bytes_rowmix_body;
