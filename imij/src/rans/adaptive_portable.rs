@@ -26,77 +26,8 @@ use crate::px::Px;
 use crate::rans::{DecModel, LOG_M, LaneState, M, NCTX, NL, RANS_L, Words};
 use archmage::prelude::*;
 
-// WASM has byte swizzles rather than integer gathers. Compact stream words
-// into the lanes needing refill, in the original low-to-high lane order.
-#[cfg(target_arch = "wasm32")]
-const REFILL_SHUFFLES: [[u8; 16]; 256] = {
-    let mut table = [[128; 16]; 256];
-    let mut mask = 0;
-    while mask < 256 {
-        let mut rank = 0;
-        let mut lane = 0;
-        while lane < 8 {
-            if mask & (1 << lane) != 0 {
-                table[mask][2 * lane] = 2 * rank;
-                table[mask][2 * lane + 1] = 2 * rank + 1;
-                rank += 1;
-            }
-            lane += 1;
-        }
-        mask += 1;
-    }
-    table
-};
-
-#[cfg(target_arch = "wasm32")]
-#[inline(always)]
-pub(crate) fn refill_wasm128(
-    token: archmage::Wasm128Token,
-    value: magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
-    need: magetypes::simd::generic::u32x8<archmage::Wasm128Token>,
-    words: &Words<'_>,
-    wp: &mut usize,
-) -> magetypes::simd::generic::u32x8<archmage::Wasm128Token> {
-    use core::arch::wasm32::*;
-    use magetypes::simd::generic::{u8x16, u32x8};
-    let mask = need.bitmask();
-    if mask == 0 {
-        return value;
-    }
-    let input = u8x16::load_t(token, words.chunk(*wp)[..16].try_into().unwrap()).into_repr();
-    let indices = u8x16::load_t(token, &REFILL_SHUFFLES[mask as usize & 255]).into_repr();
-    let packed = i8x16_swizzle(input, indices);
-    let refill = u32x8::from_repr_t(
-        token,
-        [
-            u32x4_extend_low_u16x8(packed),
-            u32x4_extend_high_u16x8(packed),
-        ],
-    );
-    *wp += mask.count_ones() as usize;
-    u32x8::blend(need, value.shl_const::<16>() | refill, value)
-}
-
-#[cfg(target_arch = "wasm32")]
-#[inline(always)]
-fn refill_scalar(
-    token: archmage::ScalarToken,
-    value: magetypes::simd::generic::u32x8<archmage::ScalarToken>,
-    need: magetypes::simd::generic::u32x8<archmage::ScalarToken>,
-    words: &Words<'_>,
-    wp: &mut usize,
-) -> magetypes::simd::generic::u32x8<archmage::ScalarToken> {
-    use magetypes::simd::generic::u32x8;
-    let mut out = value.to_array();
-    let mut mask = need.bitmask();
-    while mask != 0 {
-        let lane = mask.trailing_zeros() as usize;
-        mask &= mask - 1;
-        out[lane] = (out[lane] << 16) | words.word(*wp) as u32;
-        *wp += 1;
-    }
-    u32x8::from_array_t(token, out)
-}
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+use super::core_wasm::{refill_scalar, refill_wasm128};
 
 // WASM has no per-lane integer shifts. Extract each of the eight fixed lanes
 // once, then reassemble vectors so extra-bit refills still use ordered swizzles.
@@ -321,7 +252,7 @@ fn decode_row_impl<const U32: bool>(
             // `blend` on every strict build and tier.
             let xx =
                 incant!(crate::wasm_relaxed::sel_u32x8(token, act[h], nx, xv[h]) without token);
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
             {
                 let filled = incant!(refill(token, xx, act[h] & xx.simd_lt(lim), words, &mut wp) without token);
                 #[cfg(target_feature = "relaxed-simd")]
@@ -331,7 +262,7 @@ fn decode_row_impl<const U32: bool>(
                 #[cfg(not(target_feature = "relaxed-simd"))]
                 filled.store((&mut st.x[8 * h..8 * h + 8]).try_into().unwrap());
             }
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
             {
                 let need = (act[h] & xx.simd_lt(lim)).bitmask();
                 xx.store((&mut st.x[8 * h..8 * h + 8]).try_into().unwrap());
@@ -1013,7 +944,12 @@ pub(crate) fn decode_row<S: Px>(
     }
 }
 
-#[cfg(all(all(test, feature = "encode"), target_arch = "wasm32"))]
+#[cfg(all(
+    test,
+    feature = "encode",
+    target_arch = "wasm32",
+    target_feature = "simd128"
+))]
 mod refill_tests {
     use super::*;
     use archmage::SimdToken;

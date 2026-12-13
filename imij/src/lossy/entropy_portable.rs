@@ -365,7 +365,7 @@ fn pull_extra_low_wasm128(
         let ex = *x & one & has_nb;
         let sx =
             crate::wasm_relaxed::sel_u32x8_wasm128(token, has_nb, x.shr_logical_const::<1>(), *x);
-        *x = crate::rans_portable::refill_wasm128(token, sx, has_nb & sx.simd_lt(lim), words, wp);
+        *x = crate::rans::core_wasm::refill_wasm128(token, sx, has_nb & sx.simd_lt(lim), words, wp);
         return ex;
     }
     // Branchless direct lane extract/pack (zero stack array spills).
@@ -410,7 +410,7 @@ fn pull_extra_low_wasm128(
         u32x4_extract_lane::<3>(nr[1]),
     );
     let nx = u32x8::from_repr_t(token, [i32x4(x0, x1, x2, x3), i32x4(x4, x5, x6, x7)]);
-    *x = crate::rans_portable::refill_wasm128(token, nx, has_nb & nx.simd_lt(lim), words, wp);
+    *x = crate::rans::core_wasm::refill_wasm128(token, nx, has_nb & nx.simd_lt(lim), words, wp);
     u32x8::from_repr_t(token, [i32x4(e0, e1, e2, e3), i32x4(e4, e5, e6, e7)])
 }
 
@@ -444,7 +444,7 @@ fn pull_extra_hi_wasm128(
         xa[i] >>= n;
     }
     let nx = u32x8::from_array_t(token, xa);
-    *x = crate::rans_portable::refill_wasm128(token, nx, hi_mask & nx.simd_lt(lim), words, wp);
+    *x = crate::rans::core_wasm::refill_wasm128(token, nx, hi_mask & nx.simd_lt(lim), words, wp);
     *ex = u32x8::from_array_t(token, exa);
 }
 
@@ -501,7 +501,7 @@ fn token_half_wasm128(
     let bias = ev.shr_logical_const::<10>() & c1023;
     let nx = f * x.shr_logical_const::<10>() + bias;
     let xx = crate::wasm_relaxed::sel_u32x8_wasm128(token, lh, nx, *x);
-    *x = crate::rans_portable::refill_wasm128(token, xx, lh & xx.simd_lt(lim), words, wp);
+    *x = crate::rans::core_wasm::refill_wasm128(token, xx, lh & xx.simd_lt(lim), words, wp);
     (ev, nb)
 }
 

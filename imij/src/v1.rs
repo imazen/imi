@@ -5123,7 +5123,7 @@ fn decode_row_pair<S: crate::px::Px>(
         let Some(t) = archmage::NeonToken::summon() else {
             return false;
         };
-        crate::rans_neon::decode_row2(
+        rans::adaptive_neon::decode_row2(
             t,
             md,
             words,
@@ -5222,7 +5222,7 @@ fn decode_row_triple<S: crate::px::Px>(
         let Some(t) = archmage::NeonToken::summon() else {
             return false;
         };
-        crate::rans_neon::decode_row3(
+        rans::adaptive_neon::decode_row3(
             t,
             md,
             words,
@@ -5312,7 +5312,9 @@ fn decode_row<S: crate::px::Px>(
             && let Some(t) = archmage::NeonToken::summon()
         {
             let cross16 = cross.map(|c| S::slice16(c).unwrap());
-            crate::rans_neon::decode_row(t, md, words, st, widths, lw, row, prev16, cross16, out16);
+            rans::adaptive_neon::decode_row(
+                t, md, words, st, widths, lw, row, prev16, cross16, out16,
+            );
             return;
         }
     }
@@ -5322,7 +5324,7 @@ fn decode_row<S: crate::px::Px>(
         all(target_arch = "wasm32", target_feature = "simd128")
     ))]
     if !force_scalar() {
-        crate::rans_portable::decode_row(md, words, st, widths, lw, row, prev, cross, out);
+        rans::adaptive_portable::decode_row(md, words, st, widths, lw, row, prev, cross, out);
         return;
     }
     rans::decode_row_scalar(md, words, st, widths, lw, row, prev, cross, out);

@@ -1,5 +1,6 @@
 //! V4 independent 16-lane rANS groups with north-row activity contexts.
 
+use crate::rans::{MISSING_ENTRY, NL as LANES, RANS_L as LOWER, Words, lane_widths};
 use crate::{Channels, Error, SampleType};
 use alloc::vec::Vec;
 
@@ -16,12 +17,10 @@ pub(crate) use encode::encode_direct;
 #[cfg(feature = "encode")]
 pub(crate) use encode::encode_group;
 
-const LANES: usize = 16;
 const CONTEXTS: usize = 4;
 const SCALE_BITS: u32 = 9;
 const SCALE: usize = 1 << SCALE_BITS;
 const TABLE_SIZE: usize = CONTEXTS * SCALE;
-const LOWER: u32 = 1 << 16;
 const BAD: Error = Error::Corrupt("V4 north-context rANS group");
 const MAX_PADDED_SAMPLES: u128 = 2 << 20;
 pub(super) const MAX_GROUP_WIDTH: usize = 32_768;
@@ -62,12 +61,6 @@ pub(crate) fn execution_cost(
     let row_scratch = padded * slots * (3 * bps as u128 + 2);
     let work = tables + samples * (2 + bps as u128) + rows;
     Ok((4 * tables + row_scratch, work))
-}
-
-fn lane_widths(width: usize) -> (usize, [usize; LANES], usize) {
-    let steps = width.div_ceil(LANES);
-    let widths = core::array::from_fn(|lane| width.saturating_sub(lane * steps).min(steps));
-    (steps, widths, width.div_ceil(steps))
 }
 
 fn resize<T: Copy>(values: &mut Vec<T>, n: usize, value: T) -> Result<(), Error> {

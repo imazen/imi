@@ -88,14 +88,6 @@ pub(crate) use v1::EncodeConfig;
 pub(crate) use v1::encode;
 mod px;
 mod rans;
-#[cfg(target_arch = "aarch64")]
-mod rans_neon;
-#[cfg(any(
-    target_arch = "aarch64",
-    all(target_arch = "wasm32", target_feature = "simd128"),
-    all(test, feature = "encode")
-))]
-mod rans_portable;
 mod registry;
 // The wasm128 reconstruction tiers dispatch from `v1`; `test` compiles the
 // module everywhere so its scalar tier is checked against the reference.

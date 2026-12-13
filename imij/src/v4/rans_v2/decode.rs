@@ -1,18 +1,12 @@
 use super::*;
-
-#[inline(always)]
-fn renorm_one(x: &mut u32, wp: &mut usize, words: &Words<'_>) {
-    if *x < RANS_L {
-        *x = (*x << 16) | u32::from(words.word(*wp));
-        *wp += 1;
-    }
-}
+use crate::rans::core_scalar::{all_run_skip_scalar, decode_sym_scalar};
+use crate::rans::renorm_one;
 
 #[allow(clippy::too_many_arguments)]
 fn decode_row_scalar<const LOG_M: u32>(
     md: &DecModelV2,
     words: &Words<'_>,
-    st: &mut LaneStateV2,
+    st: &mut LaneState,
     widths: &[u32; NL],
     lw: usize,
     row: usize,
@@ -20,7 +14,6 @@ fn decode_row_scalar<const LOG_M: u32>(
     cross: Option<&[[u8; NL]]>,
     out: &mut [[u8; NL]],
 ) {
-    let m_mask = (1u32 << LOG_M) - 1;
     let dec = md.dec.as_slice();
     let tbl_mask = dec.len() - 1;
     let has_cross = cross.is_some();
@@ -31,19 +24,8 @@ fn decode_row_scalar<const LOG_M: u32>(
     let mut x = 0usize;
     while x < lw {
         // Fast all-run skip when every active lane is inside a zero run.
-        let mut min_run = lw - x;
-        for l in 0..NL {
-            let rem_w = (widths[l] as usize).saturating_sub(x);
-            if rem_w > 0 {
-                min_run = min_run.min(st.run[l] as usize).min(rem_w);
-            }
-        }
+        let min_run = all_run_skip_scalar(widths, &mut st.run, x, lw);
         if min_run > 0 {
-            for l in 0..NL {
-                if (x as u32) < widths[l] {
-                    st.run[l] -= min_run as u32;
-                }
-            }
             for step in &mut out[x..x + min_run] {
                 *step = [0u8; NL];
             }
@@ -92,11 +74,7 @@ fn decode_row_scalar<const LOG_M: u32>(
             let u_cr = cross.map_or(0, |c| u32::from(c[x][l]));
             let raw = grid3res_raw_ctx(uw, un, unw, une, u_cr, has_cross, x, row);
             let ctx = md.ctx_map[raw] as usize;
-            let xs = st.x[l];
-            let e = dec[((ctx << LOG_M) | (xs & m_mask) as usize) & tbl_mask];
-            let mut nx = ((e & 1023) + 1) * (xs >> LOG_M) + ((e >> 10) & 1023);
-            renorm_one(&mut nx, &mut st.wp, words);
-            st.x[l] = nx;
+            let e = decode_sym_scalar::<LOG_M>(dec, tbl_mask, ctx, &mut st.x[l], &mut st.wp, words);
             sym_l[l] = (e >> 20) & 255;
             extra[l] = 0;
             if (e >> 28) != 0 {
@@ -136,52 +114,10 @@ fn decode_row_scalar<const LOG_M: u32>(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn unpredict_row_scalar(
-    pred_id: u8,
-    lw: usize,
-    row: usize,
-    widths: &[u32; NL],
-    res: &[[u8; NL]],
-    prev_pix: &[[u8; NL]],
-    cur_pix: &mut [[u8; NL]],
-) {
-    if row == 0 {
-        let mut w = [0u8; NL];
-        for x in 0..lw {
-            for l in 0..NL {
-                let d = unzigzag(u32::from(res[x][l]), 255) as u8;
-                w[l] = w[l].wrapping_add(d);
-                cur_pix[x][l] = w[l];
-            }
-        }
-        return;
-    }
-    let mut w = prev_pix[0];
-    let mut nw = w;
-    for x in 0..lw {
-        let n = prev_pix[x];
-        let x_next = (x + 1).min(lw - 1);
-        for l in 0..NL {
-            let ne = if (x + 1) < widths[l] as usize {
-                prev_pix[x_next][l]
-            } else {
-                n[l]
-            };
-            let p = predict8(pred_id, w[l], n[l], nw[l], ne);
-            let d = unzigzag(u32::from(res[x][l]), 255) as u8;
-            let c = p.wrapping_add(d);
-            cur_pix[x][l] = c;
-            w[l] = c;
-            nw[l] = n[l];
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
 fn decode_row_dispatch(
     md: &DecModelV2,
     words: &Words<'_>,
-    st: &mut LaneStateV2,
+    st: &mut LaneState,
     widths: &[u32; NL],
     lw: usize,
     row: usize,
@@ -229,7 +165,7 @@ fn decode_row_dispatch(
 fn decode_row2_dispatch(
     md: [&DecModelV2; 2],
     words: [&Words<'_>; 2],
-    st: [&mut LaneStateV2; 2],
+    st: [&mut LaneState; 2],
     widths: &[u32; NL],
     lw: usize,
     row: usize,
@@ -269,493 +205,6 @@ fn decode_row2_dispatch(
     let [oa, ob] = out;
     decode_row_dispatch(md[0], words[0], sa, widths, lw, row, prev[0], cross, oa);
     decode_row_dispatch(md[1], words[1], sb, widths, lw, row, prev[1], cross, ob);
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn unpredict_row_dispatch(
-    pred_id: u8,
-    lw: usize,
-    row: usize,
-    widths: &[u32; NL],
-    res: &[[u8; NL]],
-    prev_pix: &[[u8; NL]],
-    cur_pix: &mut [[u8; NL]],
-) {
-    #[cfg(target_arch = "x86_64")]
-    {
-        use archmage::SimdToken;
-        if let Some(t) = archmage::X64V3Token::summon() {
-            x86_pixels::unpredict_row_avx2(t, pred_id, lw, row, widths, res, prev_pix, cur_pix);
-            return;
-        }
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        use archmage::SimdToken;
-        if let Some(t) = archmage::NeonToken::summon() {
-            neon::unpredict_row_neon(t, pred_id, lw, row, widths, res, prev_pix, cur_pix);
-            return;
-        }
-    }
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    {
-        use archmage::SimdToken;
-        if let Some(t) = archmage::Wasm128Token::summon() {
-            wasm::unpredict_row_wasm(t, pred_id, lw, row, widths, res, prev_pix, cur_pix);
-            return;
-        }
-    }
-    unpredict_row_scalar(pred_id, lw, row, widths, res, prev_pix, cur_pix);
-}
-
-/// Reconstruct 3 RGB/G-R'-B' channels together, interleaving matching predictors (`K = 3`
-/// or `K = 2`) on x86_64 AVX2 to hide the serial pixel-prediction dependency chain.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn unpredict_rgb_dispatch(
-    preds: [u8; 3],
-    lw: usize,
-    row: usize,
-    widths: &[u32; NL],
-    res: [&[[u8; NL]]; 3],
-    prev_pix: [&[[u8; NL]]; 3],
-    cur_pix: [&mut [[u8; NL]]; 3],
-) {
-    let [c0, c1, c2] = cur_pix;
-    #[cfg(target_arch = "x86_64")]
-    {
-        use archmage::SimdToken;
-        if let Some(t) = archmage::X64V3Token::summon() {
-            if row == 0 || (preds[0] == preds[1] && preds[1] == preds[2]) {
-                x86_pixels::unpredict_row_k_avx2::<3>(
-                    t,
-                    preds[0],
-                    lw,
-                    row,
-                    widths,
-                    res,
-                    prev_pix,
-                    [c0, c1, c2],
-                );
-                return;
-            }
-            if preds[1] == preds[2] {
-                x86_pixels::unpredict_row_avx2(
-                    t,
-                    preds[0],
-                    lw,
-                    row,
-                    widths,
-                    res[0],
-                    prev_pix[0],
-                    c0,
-                );
-                x86_pixels::unpredict_row_k_avx2::<2>(
-                    t,
-                    preds[1],
-                    lw,
-                    row,
-                    widths,
-                    [res[1], res[2]],
-                    [prev_pix[1], prev_pix[2]],
-                    [c1, c2],
-                );
-                return;
-            }
-            if preds[0] == preds[1] {
-                x86_pixels::unpredict_row_k_avx2::<2>(
-                    t,
-                    preds[0],
-                    lw,
-                    row,
-                    widths,
-                    [res[0], res[1]],
-                    [prev_pix[0], prev_pix[1]],
-                    [c0, c1],
-                );
-                x86_pixels::unpredict_row_avx2(
-                    t,
-                    preds[2],
-                    lw,
-                    row,
-                    widths,
-                    res[2],
-                    prev_pix[2],
-                    c2,
-                );
-                return;
-            }
-            if preds[0] == preds[2] {
-                x86_pixels::unpredict_row_k_avx2::<2>(
-                    t,
-                    preds[0],
-                    lw,
-                    row,
-                    widths,
-                    [res[0], res[2]],
-                    [prev_pix[0], prev_pix[2]],
-                    [c0, c2],
-                );
-                x86_pixels::unpredict_row_avx2(
-                    t,
-                    preds[1],
-                    lw,
-                    row,
-                    widths,
-                    res[1],
-                    prev_pix[1],
-                    c1,
-                );
-                return;
-            }
-            x86_pixels::unpredict_row_avx2(t, preds[0], lw, row, widths, res[0], prev_pix[0], c0);
-            x86_pixels::unpredict_row_avx2(t, preds[1], lw, row, widths, res[1], prev_pix[1], c1);
-            x86_pixels::unpredict_row_avx2(t, preds[2], lw, row, widths, res[2], prev_pix[2], c2);
-            return;
-        }
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        use archmage::SimdToken;
-        if let Some(t) = archmage::NeonToken::summon() {
-            if row == 0 || (preds[0] == preds[1] && preds[1] == preds[2]) {
-                neon::unpredict_row_k_neon::<3>(
-                    t,
-                    preds[0],
-                    lw,
-                    row,
-                    widths,
-                    res,
-                    prev_pix,
-                    [c0, c1, c2],
-                );
-                return;
-            }
-            if preds[1] == preds[2] {
-                neon::unpredict_row_neon(t, preds[0], lw, row, widths, res[0], prev_pix[0], c0);
-                neon::unpredict_row_k_neon::<2>(
-                    t,
-                    preds[1],
-                    lw,
-                    row,
-                    widths,
-                    [res[1], res[2]],
-                    [prev_pix[1], prev_pix[2]],
-                    [c1, c2],
-                );
-                return;
-            }
-            if preds[0] == preds[1] {
-                neon::unpredict_row_k_neon::<2>(
-                    t,
-                    preds[0],
-                    lw,
-                    row,
-                    widths,
-                    [res[0], res[1]],
-                    [prev_pix[0], prev_pix[1]],
-                    [c0, c1],
-                );
-                neon::unpredict_row_neon(t, preds[2], lw, row, widths, res[2], prev_pix[2], c2);
-                return;
-            }
-            if preds[0] == preds[2] {
-                neon::unpredict_row_k_neon::<2>(
-                    t,
-                    preds[0],
-                    lw,
-                    row,
-                    widths,
-                    [res[0], res[2]],
-                    [prev_pix[0], prev_pix[2]],
-                    [c0, c2],
-                );
-                neon::unpredict_row_neon(t, preds[1], lw, row, widths, res[1], prev_pix[1], c1);
-                return;
-            }
-            neon::unpredict_row_neon(t, preds[0], lw, row, widths, res[0], prev_pix[0], c0);
-            neon::unpredict_row_neon(t, preds[1], lw, row, widths, res[1], prev_pix[1], c1);
-            neon::unpredict_row_neon(t, preds[2], lw, row, widths, res[2], prev_pix[2], c2);
-            return;
-        }
-    }
-    unpredict_row_dispatch(preds[0], lw, row, widths, res[0], prev_pix[0], c0);
-    unpredict_row_dispatch(preds[1], lw, row, widths, res[1], prev_pix[1], c1);
-    unpredict_row_dispatch(preds[2], lw, row, widths, res[2], prev_pix[2], c2);
-}
-
-/// Reconstruct all 4 RGBA channels (`[G, R', B', A]`) together, interleaving matching
-/// predictors (`K = 4`, `3 + 1`, `2 + 2`, `2 + 1 + 1`) on x86_64 AVX2 to hide serial
-/// pixel-prediction dependency latency.
-#[allow(clippy::too_many_arguments)]
-fn unpredict_rgba_dispatch(
-    preds: [u8; 4],
-    lw: usize,
-    row: usize,
-    widths: &[u32; NL],
-    res: [&[[u8; NL]]; 4],
-    prev_pix: [&[[u8; NL]]; 4],
-    cur_pix: [&mut [[u8; NL]]; 4],
-) {
-    let [c0, c1, c2, c3] = cur_pix;
-    #[cfg(target_arch = "x86_64")]
-    {
-        use archmage::SimdToken;
-        if let Some(t) = archmage::X64V3Token::summon() {
-            if row == 0 || (preds[0] == preds[1] && preds[1] == preds[2] && preds[2] == preds[3]) {
-                x86_pixels::unpredict_row_k_avx2::<4>(
-                    t,
-                    preds[0],
-                    lw,
-                    row,
-                    widths,
-                    res,
-                    prev_pix,
-                    [c0, c1, c2, c3],
-                );
-                return;
-            }
-            // Group 3 matching channels + 1 odd channel out.
-            if preds[0] == preds[1] && preds[1] == preds[2] {
-                x86_pixels::unpredict_row_k_avx2::<3>(
-                    t,
-                    preds[0],
-                    lw,
-                    row,
-                    widths,
-                    [res[0], res[1], res[2]],
-                    [prev_pix[0], prev_pix[1], prev_pix[2]],
-                    [c0, c1, c2],
-                );
-                x86_pixels::unpredict_row_avx2(
-                    t,
-                    preds[3],
-                    lw,
-                    row,
-                    widths,
-                    res[3],
-                    prev_pix[3],
-                    c3,
-                );
-                return;
-            }
-            if preds[0] == preds[1] && preds[1] == preds[3] {
-                x86_pixels::unpredict_row_k_avx2::<3>(
-                    t,
-                    preds[0],
-                    lw,
-                    row,
-                    widths,
-                    [res[0], res[1], res[3]],
-                    [prev_pix[0], prev_pix[1], prev_pix[3]],
-                    [c0, c1, c3],
-                );
-                x86_pixels::unpredict_row_avx2(
-                    t,
-                    preds[2],
-                    lw,
-                    row,
-                    widths,
-                    res[2],
-                    prev_pix[2],
-                    c2,
-                );
-                return;
-            }
-            if preds[0] == preds[2] && preds[2] == preds[3] {
-                x86_pixels::unpredict_row_k_avx2::<3>(
-                    t,
-                    preds[0],
-                    lw,
-                    row,
-                    widths,
-                    [res[0], res[2], res[3]],
-                    [prev_pix[0], prev_pix[2], prev_pix[3]],
-                    [c0, c2, c3],
-                );
-                x86_pixels::unpredict_row_avx2(
-                    t,
-                    preds[1],
-                    lw,
-                    row,
-                    widths,
-                    res[1],
-                    prev_pix[1],
-                    c1,
-                );
-                return;
-            }
-            if preds[1] == preds[2] && preds[2] == preds[3] {
-                x86_pixels::unpredict_row_k_avx2::<3>(
-                    t,
-                    preds[1],
-                    lw,
-                    row,
-                    widths,
-                    [res[1], res[2], res[3]],
-                    [prev_pix[1], prev_pix[2], prev_pix[3]],
-                    [c1, c2, c3],
-                );
-                x86_pixels::unpredict_row_avx2(
-                    t,
-                    preds[0],
-                    lw,
-                    row,
-                    widths,
-                    res[0],
-                    prev_pix[0],
-                    c0,
-                );
-                return;
-            }
-            // Group 2+2 or 2+1+1 matching pairs across all 4 channels.
-            let mut cur_opt = [Some(c0), Some(c1), Some(c2), Some(c3)];
-            let mut done = [false; 4];
-            for i in 0..4 {
-                if done[i] {
-                    continue;
-                }
-                if let Some(j) = (i + 1..4).find(|&j| !done[j] && preds[j] == preds[i]) {
-                    done[i] = true;
-                    done[j] = true;
-                    let ci = cur_opt[i].take().unwrap();
-                    let cj = cur_opt[j].take().unwrap();
-                    x86_pixels::unpredict_row_k_avx2::<2>(
-                        t,
-                        preds[i],
-                        lw,
-                        row,
-                        widths,
-                        [res[i], res[j]],
-                        [prev_pix[i], prev_pix[j]],
-                        [ci, cj],
-                    );
-                }
-            }
-            for i in 0..4 {
-                if let Some(ci) = cur_opt[i].take() {
-                    x86_pixels::unpredict_row_avx2(
-                        t,
-                        preds[i],
-                        lw,
-                        row,
-                        widths,
-                        res[i],
-                        prev_pix[i],
-                        ci,
-                    );
-                }
-            }
-            return;
-        }
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        use archmage::SimdToken;
-        if let Some(t) = archmage::NeonToken::summon() {
-            if row == 0 || (preds[0] == preds[1] && preds[1] == preds[2] && preds[2] == preds[3]) {
-                neon::unpredict_row_k_neon::<4>(
-                    t,
-                    preds[0],
-                    lw,
-                    row,
-                    widths,
-                    res,
-                    prev_pix,
-                    [c0, c1, c2, c3],
-                );
-                return;
-            }
-            if preds[0] == preds[1] && preds[1] == preds[2] {
-                neon::unpredict_row_k_neon::<3>(
-                    t,
-                    preds[0],
-                    lw,
-                    row,
-                    widths,
-                    [res[0], res[1], res[2]],
-                    [prev_pix[0], prev_pix[1], prev_pix[2]],
-                    [c0, c1, c2],
-                );
-                neon::unpredict_row_neon(t, preds[3], lw, row, widths, res[3], prev_pix[3], c3);
-                return;
-            }
-            if preds[0] == preds[1] && preds[1] == preds[3] {
-                neon::unpredict_row_k_neon::<3>(
-                    t,
-                    preds[0],
-                    lw,
-                    row,
-                    widths,
-                    [res[0], res[1], res[3]],
-                    [prev_pix[0], prev_pix[1], prev_pix[3]],
-                    [c0, c1, c3],
-                );
-                neon::unpredict_row_neon(t, preds[2], lw, row, widths, res[2], prev_pix[2], c2);
-                return;
-            }
-            if preds[0] == preds[2] && preds[2] == preds[3] {
-                neon::unpredict_row_k_neon::<3>(
-                    t,
-                    preds[0],
-                    lw,
-                    row,
-                    widths,
-                    [res[0], res[2], res[3]],
-                    [prev_pix[0], prev_pix[2], prev_pix[3]],
-                    [c0, c2, c3],
-                );
-                neon::unpredict_row_neon(t, preds[1], lw, row, widths, res[1], prev_pix[1], c1);
-                return;
-            }
-            if preds[1] == preds[2] && preds[2] == preds[3] {
-                neon::unpredict_row_k_neon::<3>(
-                    t,
-                    preds[1],
-                    lw,
-                    row,
-                    widths,
-                    [res[1], res[2], res[3]],
-                    [prev_pix[1], prev_pix[2], prev_pix[3]],
-                    [c1, c2, c3],
-                );
-                neon::unpredict_row_neon(t, preds[0], lw, row, widths, res[0], prev_pix[0], c0);
-                return;
-            }
-            let mut cur_opt = [Some(c0), Some(c1), Some(c2), Some(c3)];
-            let mut done = [false; 4];
-            for i in 0..4 {
-                if done[i] {
-                    continue;
-                }
-                if let Some(j) = (i + 1..4).find(|&j| !done[j] && preds[j] == preds[i]) {
-                    done[i] = true;
-                    done[j] = true;
-                    let ci = cur_opt[i].take().unwrap();
-                    let cj = cur_opt[j].take().unwrap();
-                    neon::unpredict_row_k_neon::<2>(
-                        t,
-                        preds[i],
-                        lw,
-                        row,
-                        widths,
-                        [res[i], res[j]],
-                        [prev_pix[i], prev_pix[j]],
-                        [ci, cj],
-                    );
-                }
-            }
-            for i in 0..4 {
-                if let Some(ci) = cur_opt[i].take() {
-                    neon::unpredict_row_neon(t, preds[i], lw, row, widths, res[i], prev_pix[i], ci);
-                }
-            }
-            return;
-        }
-    }
-    unpredict_row_dispatch(preds[0], lw, row, widths, res[0], prev_pix[0], c0);
-    unpredict_row_dispatch(preds[1], lw, row, widths, res[1], prev_pix[1], c1);
-    unpredict_row_dispatch(preds[2], lw, row, widths, res[2], prev_pix[2], c2);
-    unpredict_row_dispatch(preds[3], lw, row, widths, res[3], prev_pix[3], c3);
 }
 
 // =============================================================================
@@ -831,11 +280,7 @@ pub(crate) fn decode_stripe(
         }
     }
 
-    let mut states: [LaneStateV2; 4] = core::array::from_fn(|_| LaneStateV2 {
-        x: [RANS_L; NL],
-        run: [0; NL],
-        wp: 0,
-    });
+    let mut states: [LaneState; 4] = core::array::from_fn(|_| LaneState::new());
     let mut word_slices: [&[u8]; 4] = [&[]; 4];
     let mut n_words = [0usize; 4];
     for s in 0..nch {
@@ -915,7 +360,7 @@ pub(crate) fn decode_stripe(
                 None,
                 &mut scratch.res_cur[0],
             );
-            unpredict_row_dispatch(
+            crate::predict::unpredict_row_u8::<true>(
                 scratch.preds[0][dy],
                 lw,
                 dy,
@@ -1013,7 +458,7 @@ pub(crate) fn decode_stripe(
                 );
             }
             let [pc0, pc1, pc2, _] = &mut scratch.pix_cur;
-            unpredict_rgb_dispatch(
+            crate::predict::unpredict_rgb_u8::<true>(
                 [
                     scratch.preds[0][dy],
                     scratch.preds[1][dy],
@@ -1178,7 +623,7 @@ pub(crate) fn decode_stripe(
             let alpha_pred = scratch.preds[3][dy];
             if alpha_all_zero && (dy == 0 || alpha_pred == P_N || alpha_pred == P_W) {
                 let [pc0, pc1, pc2, pc3] = &mut scratch.pix_cur;
-                unpredict_rgb_dispatch(
+                crate::predict::unpredict_rgb_u8::<true>(
                     [
                         scratch.preds[0][dy],
                         scratch.preds[1][dy],
@@ -1209,7 +654,7 @@ pub(crate) fn decode_stripe(
                 }
             } else {
                 let [pc0, pc1, pc2, pc3] = &mut scratch.pix_cur;
-                unpredict_rgba_dispatch(
+                crate::predict::unpredict_rgba_u8::<true>(
                     [
                         scratch.preds[0][dy],
                         scratch.preds[1][dy],
@@ -1238,270 +683,21 @@ pub(crate) fn decode_stripe(
 
         // Write de-interleaved + inverse-color-lifted output row.
         let dst = &mut output[dy * stride..][..width * nch];
-        #[cfg(target_arch = "x86_64")]
-        let wrote_fast = {
-            use archmage::SimdToken;
-            #[cfg_attr(not(feature = "avx512"), allow(unused_mut))]
-            let mut done = false;
-            #[cfg(feature = "avx512")]
-            if matches!(channels, Channels::Rgb | Channels::Rgba)
-                && let Some(t4x) = archmage::X64V4xToken::summon()
-            {
-                done = match channels {
-                    Channels::Rgb => x86_pixels::write_row_rgb_v4x::<3>(
-                        t4x,
-                        &scratch.pix_cur,
-                        decor,
-                        adapt.as_ref(),
-                        &widths,
-                        lw,
-                        dst,
-                    ),
-                    Channels::Rgba => x86_pixels::write_row_rgb_v4x::<4>(
-                        t4x,
-                        &scratch.pix_cur,
-                        decor,
-                        adapt.as_ref(),
-                        &widths,
-                        lw,
-                        dst,
-                    ),
-                    _ => false,
-                };
-            }
-            if done {
-                true
-            } else if let Some(t) = archmage::X64V3Token::summon() {
-                match channels {
-                    Channels::Gray => {
-                        x86_pixels::write_row_gray_avx2(t, &scratch.pix_cur[0], &widths, lw, dst);
-                    }
-                    Channels::Rgb => {
-                        x86_pixels::write_row_rgb_avx2::<3>(
-                            t,
-                            &scratch.pix_cur,
-                            decor,
-                            adapt.as_ref(),
-                            &widths,
-                            lw,
-                            dst,
-                        );
-                    }
-                    Channels::Rgba => {
-                        x86_pixels::write_row_rgb_avx2::<4>(
-                            t,
-                            &scratch.pix_cur,
-                            decor,
-                            adapt.as_ref(),
-                            &widths,
-                            lw,
-                            dst,
-                        );
-                    }
-                    _ => return Err(BAD_RANS_V2),
-                }
-                true
-            } else {
-                false
-            }
-        };
-        #[cfg(target_arch = "aarch64")]
-        let wrote_fast = {
-            use archmage::SimdToken;
-            if let Some(t) = archmage::NeonToken::summon() {
-                match channels {
-                    Channels::Gray => {
-                        neon::write_row_neon::<1>(
-                            t,
-                            &scratch.pix_cur,
-                            decor,
-                            adapt.as_ref(),
-                            &widths,
-                            lw,
-                            dst,
-                        );
-                    }
-                    Channels::Rgb => {
-                        neon::write_row_neon::<3>(
-                            t,
-                            &scratch.pix_cur,
-                            decor,
-                            adapt.as_ref(),
-                            &widths,
-                            lw,
-                            dst,
-                        );
-                    }
-                    Channels::Rgba => {
-                        neon::write_row_neon::<4>(
-                            t,
-                            &scratch.pix_cur,
-                            decor,
-                            adapt.as_ref(),
-                            &widths,
-                            lw,
-                            dst,
-                        );
-                    }
-                    _ => return Err(BAD_RANS_V2),
-                }
-                true
-            } else {
-                false
-            }
-        };
-        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-        let wrote_fast = {
-            use archmage::SimdToken;
-            if let Some(t) = archmage::Wasm128Token::summon() {
-                match channels {
-                    Channels::Gray => {
-                        wasm::write_row_wasm::<1>(
-                            t,
-                            &scratch.pix_cur,
-                            decor,
-                            adapt.as_ref(),
-                            &widths,
-                            lw,
-                            dst,
-                        );
-                    }
-                    Channels::Rgb => {
-                        wasm::write_row_wasm::<3>(
-                            t,
-                            &scratch.pix_cur,
-                            decor,
-                            adapt.as_ref(),
-                            &widths,
-                            lw,
-                            dst,
-                        );
-                    }
-                    Channels::Rgba => {
-                        wasm::write_row_wasm::<4>(
-                            t,
-                            &scratch.pix_cur,
-                            decor,
-                            adapt.as_ref(),
-                            &widths,
-                            lw,
-                            dst,
-                        );
-                    }
-                    _ => return Err(BAD_RANS_V2),
-                }
-                true
-            } else {
-                false
-            }
-        };
-        #[cfg(not(any(
-            target_arch = "x86_64",
-            target_arch = "aarch64",
-            all(target_arch = "wasm32", target_feature = "simd128")
-        )))]
-        let wrote_fast = false;
-        if !wrote_fast {
-            match channels {
-                Channels::Gray => {
-                    for l in 0..active {
-                        let x0 = l * lw;
-                        let w_l = widths[l] as usize;
-                        for lx in 0..w_l {
-                            dst[x0 + lx] = scratch.pix_cur[0][lx][l];
-                        }
-                    }
-                }
-                Channels::Rgb => {
-                    for l in 0..active {
-                        let x0 = l * lw;
-                        let w_l = widths[l] as usize;
-                        if let Some(ref aw) = adapt {
-                            let wgr = i32::from(aw.gr[l]);
-                            let wgb = i32::from(aw.gb[l]);
-                            let wrb = i32::from(aw.rb[l]);
-                            for lx in 0..w_l {
-                                let g = scratch.pix_cur[0][lx][l];
-                                let rp = scratch.pix_cur[1][lx][l];
-                                let bp = scratch.pix_cur[2][lx][l];
-                                let gs = i32::from(g) - 128;
-                                let r = (i32::from(rp) + ((wgr * gs) >> 5)) as u8;
-                                let rs = i32::from(r) - 128;
-                                let b = (i32::from(bp) + ((wgb * gs + wrb * rs) >> 5)) as u8;
-                                let p = (x0 + lx) * 3;
-                                dst[p] = r;
-                                dst[p + 1] = g;
-                                dst[p + 2] = b;
-                            }
-                        } else if decor == 1 {
-                            for lx in 0..w_l {
-                                let g = scratch.pix_cur[0][lx][l];
-                                let r = scratch.pix_cur[1][lx][l].wrapping_add(g);
-                                let b = scratch.pix_cur[2][lx][l].wrapping_add(g);
-                                let p = (x0 + lx) * 3;
-                                dst[p] = r;
-                                dst[p + 1] = g;
-                                dst[p + 2] = b;
-                            }
-                        } else {
-                            for lx in 0..w_l {
-                                let p = (x0 + lx) * 3;
-                                dst[p] = scratch.pix_cur[1][lx][l];
-                                dst[p + 1] = scratch.pix_cur[0][lx][l];
-                                dst[p + 2] = scratch.pix_cur[2][lx][l];
-                            }
-                        }
-                    }
-                }
-                Channels::Rgba => {
-                    for l in 0..active {
-                        let x0 = l * lw;
-                        let w_l = widths[l] as usize;
-                        if let Some(ref aw) = adapt {
-                            let wgr = i32::from(aw.gr[l]);
-                            let wgb = i32::from(aw.gb[l]);
-                            let wrb = i32::from(aw.rb[l]);
-                            for lx in 0..w_l {
-                                let g = scratch.pix_cur[0][lx][l];
-                                let rp = scratch.pix_cur[1][lx][l];
-                                let bp = scratch.pix_cur[2][lx][l];
-                                let a = scratch.pix_cur[3][lx][l];
-                                let gs = i32::from(g) - 128;
-                                let r = (i32::from(rp) + ((wgr * gs) >> 5)) as u8;
-                                let rs = i32::from(r) - 128;
-                                let b = (i32::from(bp) + ((wgb * gs + wrb * rs) >> 5)) as u8;
-                                let p = (x0 + lx) * 4;
-                                dst[p] = r;
-                                dst[p + 1] = g;
-                                dst[p + 2] = b;
-                                dst[p + 3] = a;
-                            }
-                        } else if decor == 1 {
-                            for lx in 0..w_l {
-                                let g = scratch.pix_cur[0][lx][l];
-                                let r = scratch.pix_cur[1][lx][l].wrapping_add(g);
-                                let b = scratch.pix_cur[2][lx][l].wrapping_add(g);
-                                let a = scratch.pix_cur[3][lx][l];
-                                let p = (x0 + lx) * 4;
-                                dst[p] = r;
-                                dst[p + 1] = g;
-                                dst[p + 2] = b;
-                                dst[p + 3] = a;
-                            }
-                        } else {
-                            for lx in 0..w_l {
-                                let p = (x0 + lx) * 4;
-                                dst[p] = scratch.pix_cur[1][lx][l];
-                                dst[p + 1] = scratch.pix_cur[0][lx][l];
-                                dst[p + 2] = scratch.pix_cur[2][lx][l];
-                                dst[p + 3] = scratch.pix_cur[3][lx][l];
-                            }
-                        }
-                    }
-                }
-                _ => return Err(BAD_RANS_V2),
-            }
-        }
+        crate::predict::write_row_u8(
+            channels,
+            [
+                &scratch.pix_cur[0],
+                &scratch.pix_cur[1],
+                &scratch.pix_cur[2],
+                &scratch.pix_cur[3],
+            ],
+            decor,
+            adapt.as_ref(),
+            &widths,
+            active,
+            lw,
+            dst,
+        )?;
 
         for s in 0..nch {
             core::mem::swap(&mut scratch.res_prev[s], &mut scratch.res_cur[s]);
@@ -1518,7 +714,7 @@ pub(crate) fn decode_stripe(
             return Err(BAD_RANS_V2);
         }
         for l in 0..active {
-            if states[s].run[l] != 0 {
+            if states[s].run[l] != 0 || states[s].x[l] != RANS_L {
                 return Err(BAD_RANS_V2);
             }
         }

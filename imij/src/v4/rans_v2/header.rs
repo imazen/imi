@@ -108,25 +108,19 @@ impl DecModelV2 {
             if f_row.len() != asz {
                 return Err(BAD_RANS_V2);
             }
-            let mut sum = 0u32;
-            for (s, &f) in f_row.iter().enumerate() {
-                if f == 0 {
-                    continue;
-                }
-                if sum + f > m_total {
-                    return Err(BAD_RANS_V2);
-                }
-                let nb = tok[s].1.min(15);
-                let base_idx = (c << log_m) + sum as usize;
-                for bias in 0..f {
-                    dec_slice[base_idx + bias as usize] =
-                        (f - 1) | (bias << 10) | ((s as u32) << 20) | (nb << 28);
-                }
-                sum += f;
-            }
+            let sum = f_row
+                .iter()
+                .try_fold(0u32, |acc, &f| acc.checked_add(f))
+                .ok_or(BAD_RANS_V2)?;
             if sum != m_total {
                 return Err(BAD_RANS_V2);
             }
+            let start = c << log_m;
+            crate::rans::fill_context_lut(
+                &mut dec_slice[start..start + m_total as usize],
+                f_row,
+                |s| tok[s].1,
+            );
         }
         for &m in &ctx_map {
             if m as usize >= nctx {

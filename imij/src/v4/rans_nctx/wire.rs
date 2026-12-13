@@ -1,65 +1,15 @@
 use super::*;
 use crate::ByteReader;
 
-/// Missing tables carry a marker outside the packed entry fields.
-pub(super) const MISSING: u32 = 1 << 31;
-
 pub(super) struct Coded<'a> {
     pub states: [u32; LANES],
-    words: &'a [u8],
+    pub words: Words<'a>,
+    pub wp: usize,
 }
 
-impl<'w> Coded<'w> {
-    #[inline]
-    pub fn pop(&mut self) -> Result<u32, Error> {
-        let (word, tail) = self.words.split_first_chunk::<2>().ok_or(BAD)?;
-        self.words = tail;
-        Ok(u32::from(u16::from_le_bytes(*word)))
-    }
-
-    #[cfg(any(
-        target_arch = "x86_64",
-        target_arch = "aarch64",
-        all(target_arch = "wasm32", target_feature = "simd128"),
-    ))]
-    #[inline(always)]
-    pub fn pop_block<'tail, const N: usize>(
-        &mut self,
-        count: usize,
-        tail: &'tail mut core::mem::MaybeUninit<[u8; N]>,
-    ) -> Result<&'tail [u8; N], Error>
-    where
-        'w: 'tail,
-    {
-        let bytes = count * 2;
-        if let Some(block) = self.words.first_chunk::<N>() {
-            self.words = &self.words[bytes..];
-            return Ok(block);
-        }
-        self.pop_tail(bytes, tail)
-    }
-
-    #[cfg(any(
-        target_arch = "x86_64",
-        target_arch = "aarch64",
-        all(target_arch = "wasm32", target_feature = "simd128"),
-    ))]
-    #[cold]
-    #[inline(never)]
-    fn pop_tail<'tail, const N: usize>(
-        &mut self,
-        bytes: usize,
-        tail: &'tail mut core::mem::MaybeUninit<[u8; N]>,
-    ) -> Result<&'tail [u8; N], Error> {
-        let (prefix, rest) = self.words.split_at_checked(bytes).ok_or(BAD)?;
-        let mut block = [0; N];
-        block[..bytes].copy_from_slice(prefix);
-        self.words = rest;
-        Ok(tail.write(block))
-    }
-
+impl Coded<'_> {
     pub fn finish(&self) -> Result<(), Error> {
-        if self.words.is_empty() && self.states == [LOWER; LANES] {
+        if self.wp == self.words.len && self.states == [LOWER; LANES] {
             Ok(())
         } else {
             Err(BAD)
@@ -67,6 +17,7 @@ impl<'w> Coded<'w> {
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 pub(super) enum Channel<'a> {
     Const(u16),
     Coded(Coded<'a>),
@@ -98,7 +49,7 @@ pub(super) fn channel<'a>(
         if mask & (1 << ctx) != 0 {
             read_table(r, wide, table)?;
         } else {
-            table.fill(MISSING);
+            table.fill(MISSING_ENTRY);
         }
     }
     let mut states = [0; LANES];
@@ -112,8 +63,12 @@ pub(super) fn channel<'a>(
     if u64::from(count) > samples as u64 * if wide { 2 } else { 1 } {
         return Err(BAD);
     }
-    let words = r.bytes_len(u64::from(count) * 2)?;
-    Ok(Channel::Coded(Coded { states, words }))
+    let words = Words::from_body(r.bytes_len(u64::from(count) * 2)?)?;
+    Ok(Channel::Coded(Coded {
+        states,
+        words,
+        wp: 0,
+    }))
 }
 
 fn read_table(r: &mut ByteReader<'_>, wide: bool, lut: &mut [u32; SCALE]) -> Result<(), Error> {
@@ -144,8 +99,7 @@ fn read_table(r: &mut ByteReader<'_>, wide: bool, lut: &mut [u32; SCALE]) -> Res
         }
         let nbits = if wide { token_parts(sym as u32).1 } else { 0 };
         for (bias, entry) in lut[start..start + freq].iter_mut().enumerate() {
-            *entry =
-                (freq as u32 - 1) | ((bias as u32) << 10) | ((sym as u32) << 20) | (nbits << 26);
+            *entry = crate::rans::pack_entry(freq as u32, bias as u32, sym as u32, nbits);
         }
         start += freq;
         sym += 1;

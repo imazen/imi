@@ -11,16 +11,14 @@ fn check_cancel(pulse: &dyn Pulse) -> Result<(), Error> {
     pulse.check().map_err(|_| Error::Cancelled)
 }
 
-struct EncSym {
-    freq: u32,
-    cum: u32,
-    recip: u64,
-}
+use crate::rans::{
+    EncSymbol, enc_advance_bits, enc_advance_sym_dyn, enc_renorm_bits, enc_renorm_sym_dyn,
+};
 
 struct EncTable {
     ctx_map: [u8; RAW_CLASSES],
     asz: usize,
-    syms: Vec<EncSym>,
+    syms: Vec<EncSymbol>,
     log_m: u8,
 }
 
@@ -31,16 +29,7 @@ impl EncTable {
         for f_row in freqs {
             let mut cum = 0u32;
             for &f in f_row {
-                let recip = if f > 0 {
-                    ((1u128 << 64).div_ceil(u128::from(f))) as u64
-                } else {
-                    0
-                };
-                syms.push(EncSym {
-                    freq: f,
-                    cum,
-                    recip,
-                });
+                syms.push(EncSymbol::new(f, cum));
                 cum += f;
             }
         }
@@ -55,22 +44,12 @@ impl EncTable {
     #[inline(always)]
     fn encode_sym(&self, x: &mut u32, raw_ctx: usize, tok: usize, out_words: &mut Vec<u16>) {
         let ctx = self.ctx_map[raw_ctx] as usize;
-        let s = &self.syms[ctx * self.asz + tok];
-        let max_x = (u64::from(RANS_L >> self.log_m) << 16) * u64::from(s.freq);
-        if u64::from(*x) >= max_x {
-            out_words.push(*x as u16);
-            *x >>= 16;
+        let s = self.syms[ctx * self.asz + tok];
+        let lm = u32::from(self.log_m);
+        if let Some(w) = enc_renorm_sym_dyn(x, s, lm) {
+            out_words.push(w);
         }
-        let (q, r) = if s.freq == 1 {
-            (*x, 0)
-        } else {
-            let mut q = ((u128::from(*x) * u128::from(s.recip)) >> 64) as u32;
-            if u64::from(q) * u64::from(s.freq) > u64::from(*x) {
-                q -= 1;
-            }
-            (q, *x - q * s.freq)
-        };
-        *x = (q << self.log_m) + s.cum + r;
+        enc_advance_sym_dyn(x, s, lm);
     }
 }
 
@@ -79,12 +58,10 @@ fn encode_extra(x: &mut u32, val: u32, nb: u32, out_words: &mut Vec<u16>) {
     if nb == 0 {
         return;
     }
-    let max_x = u64::from(RANS_L >> nb) << 16;
-    if u64::from(*x) >= max_x {
-        out_words.push(*x as u16);
-        *x >>= 16;
+    if let Some(w) = enc_renorm_bits(x, nb) {
+        out_words.push(w);
     }
-    *x = (*x << nb) | val;
+    enc_advance_bits(x, val, nb);
 }
 
 fn quantize_freq(counts: &[u64], m_total: u32) -> (Vec<u32>, u64) {

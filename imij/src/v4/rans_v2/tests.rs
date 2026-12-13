@@ -1,5 +1,8 @@
 use super::*;
-use decode::{unpredict_rgb_dispatch, unpredict_row_dispatch, unpredict_row_scalar};
+use crate::predict::{
+    scalar::unpredict_row_u8 as unpredict_row_scalar_u8,
+    unpredict_rgb_u8 as unpredict_rgb_dispatch_u8, unpredict_row_u8 as unpredict_row_dispatch_u8,
+};
 
 fn synthetic_rgb(w: usize, h: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(w * h * 3);
@@ -416,8 +419,24 @@ fn unpredict_row_simd_matches_scalar_all_predictors_and_edges() {
             for row in [0usize, 1] {
                 let mut got_scalar = vec![[0u8; NL]; lw];
                 let mut got_simd = vec![[0u8; NL]; lw];
-                unpredict_row_scalar(pred, lw, row, &widths, &res, &prev_px, &mut got_scalar);
-                unpredict_row_dispatch(pred, lw, row, &widths, &res, &prev_px, &mut got_simd);
+                unpredict_row_scalar_u8::<true>(
+                    pred,
+                    lw,
+                    row,
+                    &widths,
+                    &res,
+                    &prev_px,
+                    &mut got_scalar,
+                );
+                unpredict_row_dispatch_u8::<true>(
+                    pred,
+                    lw,
+                    row,
+                    &widths,
+                    &res,
+                    &prev_px,
+                    &mut got_simd,
+                );
                 assert_eq!(
                     got_simd, got_scalar,
                     "unpredict mismatch for pred={pred} row={row} on {perm}"
@@ -454,12 +473,12 @@ fn unpredict_row_simd_matches_scalar_all_predictors_and_edges() {
                     vec![[0u8; NL]; lw],
                 ];
                 for c in 0..3 {
-                    unpredict_row_scalar(
+                    unpredict_row_scalar_u8::<true>(
                         preds[c], lw, row, &widths, &res3[c], &prev3[c], &mut sc[c],
                     );
                 }
                 let [s0, s1, s2] = &mut sm;
-                unpredict_rgb_dispatch(
+                unpredict_rgb_dispatch_u8::<true>(
                     preds,
                     lw,
                     row,
@@ -651,5 +670,118 @@ fn rgba_zero_run_and_all_decor_modes_match_across_simd_permutations() {
                 }
             },
         );
+    }
+}
+
+#[test]
+fn rans_ctx_v2_rejects_bad_terminal_lane_state() {
+    use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
+
+    // Single-symbol (freq == M, nb == 0, n_words == 0) stripes preserve every bit
+    // of each lane's state across decode: flipping one bit of an initial state
+    // leaves wp == n_words and run == 0 intact, so rejection proves the strict
+    // terminal `states[s].x[l] == RANS_L` check fired.
+    let cfg = RansV2Config {
+        log_m: 8,
+        nctx: 4,
+        k_low: 5,
+        buckets: 1,
+        stripe_rows: 64,
+        rans_gain_permille: 0,
+    };
+
+    for &(w, h, ch, target_slot, target_lane) in &[
+        (7usize, 2usize, Channels::Gray, 0usize, 6usize),
+        (16, 2, Channels::Gray, 0, 0),
+        (16, 2, Channels::Gray, 0, 15),
+        (64, 4, Channels::Rgb, 0, 0),
+        (64, 4, Channels::Rgb, 2, 15),
+    ] {
+        let nch = ch.count();
+        let (_, _, active) = lane_widths(w);
+        let pixels = vec![0u8; w * h * nch];
+        let info = ImageInfo::new(w as u32, h as u32, ch, SampleType::U8);
+        let (hdr_bytes, units) = encode::encode_parts_rects(
+            ImageRef::packed(&pixels, &info),
+            cfg,
+            &[(0, 0, w, h)],
+            1,
+            &NoPulse,
+        )
+        .unwrap();
+        let mut hr = ByteReader::new(&hdr_bytes);
+        let hlen = hr.var_usize().unwrap();
+        let mut hp = ByteReader::new(hr.bytes(hlen).unwrap());
+        let hdr = RansV2Header::parse(&mut hp, nch).unwrap();
+        assert_eq!(hp.remaining(), 0);
+        assert_eq!(hr.remaining(), 0);
+        let valid = &units[0];
+
+        // Locate target_slot's initial lane states inside the stripe payload.
+        let mut r = ByteReader::new(valid);
+        let _bucket_sel = r.u8().unwrap();
+        let decor = r.u8().unwrap();
+        assert_ne!(decor, DECOR_ADAPT_PIX);
+        let pred_bytes = h.saturating_sub(1).div_ceil(2);
+        for _ in 0..nch {
+            let _ = r.bytes(pred_bytes).unwrap();
+        }
+        let mut flip_off = None;
+        for s in 0..nch {
+            let init_off = r.pos;
+            let init_raw = r.bytes(active * 4).unwrap();
+            let nw = r.var_usize().unwrap();
+            assert_eq!(
+                nw, 0,
+                "expected 0-word single-symbol stripe for {w}x{h} {ch:?}"
+            );
+            let _ = r.bytes(nw * 2).unwrap();
+            if s == target_slot {
+                let off = init_off + target_lane * 4;
+                let state =
+                    u32::from_le_bytes(init_raw[target_lane * 4..][..4].try_into().unwrap());
+                assert_eq!(state, RANS_L);
+                flip_off = Some(off);
+            }
+        }
+        let flip_off = flip_off.unwrap();
+
+        let mut bad = valid.clone();
+        // RANS_L (0x0001_0000) -> 0x0001_0001: still >= RANS_L, still consumes 0 words
+        // and finishes with run == 0, leaving terminal x[target_lane] == RANS_L + 1.
+        bad[flip_off] ^= 1;
+
+        let report = for_each_token_permutation(CompileTimePolicy::Warn, |perm| {
+            let mut scratch = RansV2Scratch::default();
+            let mut out = vec![0xaa; pixels.len()];
+            decode_stripe(
+                &hdr,
+                (w, h),
+                ch,
+                valid,
+                &mut out,
+                w * nch,
+                &mut scratch,
+                &mut || Ok(()),
+            )
+            .unwrap_or_else(|e| panic!("valid {w}x{h} {ch:?} {perm}: {e}"));
+            assert_eq!(out, pixels);
+
+            let err = decode_stripe(
+                &hdr,
+                (w, h),
+                ch,
+                &bad,
+                &mut out,
+                w * nch,
+                &mut scratch,
+                &mut || Ok(()),
+            );
+            assert!(
+                err.is_err(),
+                "expected terminal-state rejection for {w}x{h} {ch:?} slot={target_slot} lane={target_lane} {perm}"
+            );
+        });
+        assert!(report.permutations_run >= 1);
     }
 }

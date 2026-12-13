@@ -1,46 +1,16 @@
+//! Tag 1 (`rans_v2`) AVX-512 VBMI (`X64V4xToken`) 16-lane row decoders built on
+//! [`crate::rans::core_avx512`] (`#[attune]` only).
+
 use super::*;
+use crate::rans::core_avx512::{HybridK512, all_run_skip512, finish_step512, gather_dec512, ld32};
 use archmage::prelude::*;
 
-#[rite(import_intrinsics)]
-#[inline(always)]
-fn ld32(_t: X64V4Token, a: &[u32; NL]) -> __m512i {
-    _mm512_loadu_si512(a)
-}
-
-/// 16-lane 64-entry context LUT in 1 `vpermb` + 1 `vpmovzxbd` via AVX-512 VBMI!
-#[rite(import_intrinsics)]
-#[inline(always)]
+/// 16-lane 64-entry context LUT in 1 `vpermb` + 1 `vpmovzxbd` via AVX-512 VBMI.
+#[attune(v4x, import_intrinsics)]
 fn lut64_vpermb(_t: X64V4xToken, cmap512: __m512i, raw8: __m128i) -> __m512i {
     let idx512 = _mm512_castsi128_si512(raw8);
     let c8 = _mm512_castsi512_si128(_mm512_permutexvar_epi8(idx512, cmap512));
     _mm512_cvtepu8_epi32(c8)
-}
-
-/// 16-lane hardware `vpgatherdd` with compile-time power-of-2 table length (zero bounds checks).
-#[rite(import_intrinsics)]
-#[inline(always)]
-fn gather_dec512<const TBL_LEN: usize>(
-    t4: X64V4Token,
-    dec: &[u32; TBL_LEN],
-    idx: __m512i,
-) -> __m512i {
-    use magetypes::simd::generic::u32x16;
-    u32x16::<X64V4Token>::gather_wrapping(dec, u32x16::<X64V4Token>::from_raw_t(t4, idx)).raw()
-}
-
-#[rite(import_intrinsics)]
-#[inline(always)]
-fn refill512(
-    _t: X64V4Token,
-    x: __m512i,
-    need: __mmask16,
-    w: &Words<'_>,
-    wp: &mut usize,
-) -> __m512i {
-    let wv = w.chunk(*wp);
-    let v = _mm512_maskz_expand_epi32(need, _mm512_cvtepu16_epi32(_mm256_loadu_si256(wv)));
-    *wp += need.count_ones() as usize;
-    _mm512_mask_mov_epi32(x, need, _mm512_or_si512(_mm512_slli_epi32::<16>(x), v))
 }
 
 struct Inst512<'a, 'w, const TBL_LEN: usize> {
@@ -49,10 +19,7 @@ struct Inst512<'a, 'w, const TBL_LEN: usize> {
     prev: &'a [[u8; NL]],
     cross: Option<&'a [[u8; NL]]>,
     cmap512: __m512i,
-    vt: __m512i,
-    dlim: __m512i,
-    mpow: __m512i,
-    mmask: __m512i,
+    hk: HybridK512,
     x: __m512i,
     run: __m512i,
     w8: __m128i,
@@ -61,28 +28,25 @@ struct Inst512<'a, 'w, const TBL_LEN: usize> {
     row: usize,
 }
 
-#[rite(import_intrinsics)]
-#[inline(always)]
+#[attune(v4x, import_intrinsics)]
 fn inst512<'a, 'w, const TBL_LEN: usize>(
-    _t: X64V4xToken,
+    t: X64V4xToken,
     md: &'a DecModelV2,
     dec: &'a [u32; TBL_LEN],
     w: &'a Words<'w>,
-    st: &LaneStateV2,
+    st: &LaneState,
     prev: &'a [[u8; NL]],
     cross: Option<&'a [[u8; NL]]>,
     row: usize,
 ) -> Inst512<'a, 'w, TBL_LEN> {
+    let spec = HybridUintSpec::new(md.vt, u32::from(md.k_low), u32::from(md.k_low), 2);
     Inst512 {
         dec,
         w,
         prev,
         cross,
         cmap512: _mm512_loadu_si512(&md.ctx_map),
-        vt: _mm512_set1_epi32(md.vt as i32),
-        dlim: _mm512_set1_epi32(1 << md.k_low),
-        mpow: _mm512_set1_epi32(4),
-        mmask: _mm512_set1_epi32(3),
+        hk: HybridK512::from_spec(t.v4(), spec),
         x: _mm512_loadu_si512(&st.x),
         run: _mm512_loadu_si512(&st.run),
         w8: _mm_setzero_si128(),
@@ -92,12 +56,11 @@ fn inst512<'a, 'w, const TBL_LEN: usize>(
     }
 }
 
-#[rite(import_intrinsics)]
-#[inline(always)]
+#[attune(v4x, import_intrinsics)]
 fn finish512<const TBL_LEN: usize>(
     _t: X64V4xToken,
     i: &Inst512<'_, '_, TBL_LEN>,
-    st: &mut LaneStateV2,
+    st: &mut LaneState,
 ) {
     _mm512_storeu_si512(&mut st.x, i.x);
     _mm512_storeu_si512(&mut st.run, i.run);
@@ -105,7 +68,7 @@ fn finish512<const TBL_LEN: usize>(
 }
 
 /// General step for edge columns (`xi == 0`, `xi >= inner_w`) or all-run skip.
-#[rite(import_intrinsics)]
+#[attune(v4x, import_intrinsics)]
 #[inline(never)]
 fn step_slow<const LOG_M: u32, const TBL_LEN: usize>(
     t: X64V4xToken,
@@ -117,19 +80,14 @@ fn step_slow<const LOG_M: u32, const TBL_LEN: usize>(
     let (t3, t4) = (t.v3(), t.v4());
     let zero8 = _mm_setzero_si128();
     let one = _mm512_set1_epi32(1);
-    let c1023 = _mm512_set1_epi32(1023);
     let m_mask = _mm512_set1_epi32(((1u32 << LOG_M) - 1) as i32);
-    let lim = _mm512_set1_epi32(RANS_L as i32);
     let (row, xi) = (i.row, i.xi);
     let colv = _mm512_set1_epi32(xi as i32);
     let inw: __mmask16 = _mm512_cmpgt_epu32_mask(widv, colv);
     let running: __mmask16 = _mm512_test_epi32_mask(i.run, i.run);
     if (running | !inw) == 0xFFFF {
-        let rem = _mm512_min_epu32(i.run, _mm512_sub_epi32(widv, colv));
-        let m = _mm512_mask_reduce_min_epu32(inw, rem);
-        let k = (m as usize).min(lw - xi);
+        let k = all_run_skip512(t4, &mut i.run, widv, colv, inw, lw - xi);
         if k > 0 {
-            i.run = _mm512_mask_sub_epi32(i.run, inw, i.run, _mm512_set1_epi32(k as i32));
             for step_row in &mut out[xi..xi + k] {
                 *step_row = [0u8; NL];
             }
@@ -199,38 +157,7 @@ fn step_slow<const LOG_M: u32, const TBL_LEN: usize>(
         _mm512_and_si512(i.x, m_mask),
     );
     let e = gather_dec512(t4, i.dec, idx);
-    let f = _mm512_add_epi32(_mm512_and_si512(e, c1023), one);
-    let bias = _mm512_and_si512(_mm512_srli_epi32::<10>(e), c1023);
-    let nx = _mm512_add_epi32(_mm512_mullo_epi32(f, _mm512_srli_epi32::<LOG_M>(i.x)), bias);
-    let mut x = _mm512_mask_mov_epi32(i.x, act, nx);
-    let need = _mm512_mask_cmplt_epu32_mask(act, x, lim);
-    x = refill512(t4, x, need, i.w, &mut i.wp);
-
-    let has_extra: __mmask16 =
-        _mm512_mask_test_epi32_mask(act, e, _mm512_set1_epi32(0xF000_0000u32 as i32));
-    let val = if has_extra == 0 {
-        let sym = _mm512_and_si512(_mm512_srli_epi32::<20>(e), _mm512_set1_epi32(255));
-        let run_now: __mmask16 = _mm512_mask_cmpge_epu32_mask(act, sym, i.vt);
-        let u = _mm512_mask_sub_epi32(sym, run_now, sym, i.vt);
-        i.run = _mm512_mask_mov_epi32(i.run, run_now, u);
-        _mm512_maskz_mov_epi32(act & !run_now, u)
-    } else {
-        let nb = _mm512_srli_epi32::<28>(e);
-        let sym = _mm512_and_si512(_mm512_srli_epi32::<20>(e), _mm512_set1_epi32(255));
-        let ebits = _mm512_and_si512(x, _mm512_sub_epi32(_mm512_sllv_epi32(one, nb), one));
-        x = _mm512_mask_mov_epi32(x, act, _mm512_srlv_epi32(x, nb));
-        let need = _mm512_mask_cmplt_epu32_mask(act, x, lim);
-        x = refill512(t4, x, need, i.w, &mut i.wp);
-        let run_now: __mmask16 = _mm512_mask_cmpge_epu32_mask(act, sym, i.vt);
-        let tt = _mm512_mask_sub_epi32(sym, run_now, sym, i.vt);
-        let direct: __mmask16 = _mm512_cmplt_epu32_mask(tt, i.dlim);
-        let hb = _mm512_sllv_epi32(_mm512_or_si512(i.mpow, _mm512_and_si512(tt, i.mmask)), nb);
-        let base = _mm512_mask_mov_epi32(hb, direct, tt);
-        let u = _mm512_add_epi32(base, ebits);
-        i.run = _mm512_mask_mov_epi32(i.run, run_now, u);
-        _mm512_maskz_mov_epi32(act & !run_now, u)
-    };
-    i.x = x;
+    let val = finish_step512::<LOG_M>(t4, &i.hk, e, act, i.w, &mut i.x, &mut i.run, &mut i.wp);
     let val8 = _mm512_cvtepi32_epi8(val);
     i.w8 = val8;
     _mm_storeu_si128(&mut out[xi], val8);
@@ -257,42 +184,17 @@ macro_rules! avx512_prep_idx {
 
 macro_rules! avx512_finish_step {
     ($t4:expr, $i:expr, $act:expr, $e:expr, $out:expr, $lm:expr) => {{
-        let one = _mm512_set1_epi32(1);
-        let c1023 = _mm512_set1_epi32(1023);
-        let lim = _mm512_set1_epi32(RANS_L as i32);
         let xi = $i.xi;
-        let f = _mm512_add_epi32(_mm512_and_si512($e, c1023), one);
-        let bias = _mm512_and_si512(_mm512_srli_epi32::<10>($e), c1023);
-        let nx = _mm512_add_epi32(_mm512_mullo_epi32(f, _mm512_srli_epi32::<$lm>($i.x)), bias);
-        let mut x = _mm512_mask_mov_epi32($i.x, $act, nx);
-        let need = _mm512_mask_cmplt_epu32_mask($act, x, lim);
-        x = refill512($t4, x, need, $i.w, &mut $i.wp);
-        let has_extra: __mmask16 =
-            _mm512_mask_test_epi32_mask($act, $e, _mm512_set1_epi32(0xF000_0000u32 as i32));
-        let val = if has_extra == 0 {
-            let sym = _mm512_srli_epi32::<20>($e);
-            let run_now: __mmask16 = _mm512_mask_cmpge_epu32_mask($act, sym, $i.vt);
-            let u = _mm512_mask_sub_epi32(sym, run_now, sym, $i.vt);
-            $i.run = _mm512_mask_mov_epi32($i.run, run_now, u);
-            _mm512_maskz_mov_epi32($act & !run_now, u)
-        } else {
-            let nb = _mm512_srli_epi32::<28>($e);
-            let sym = _mm512_and_si512(_mm512_srli_epi32::<20>($e), _mm512_set1_epi32(255));
-            let ebits = _mm512_and_si512(x, _mm512_sub_epi32(_mm512_sllv_epi32(one, nb), one));
-            x = _mm512_mask_mov_epi32(x, $act, _mm512_srlv_epi32(x, nb));
-            let need = _mm512_mask_cmplt_epu32_mask($act, x, lim);
-            x = refill512($t4, x, need, $i.w, &mut $i.wp);
-            let run_now: __mmask16 = _mm512_mask_cmpge_epu32_mask($act, sym, $i.vt);
-            let tt = _mm512_mask_sub_epi32(sym, run_now, sym, $i.vt);
-            let direct: __mmask16 = _mm512_cmplt_epu32_mask(tt, $i.dlim);
-            let hb =
-                _mm512_sllv_epi32(_mm512_or_si512($i.mpow, _mm512_and_si512(tt, $i.mmask)), nb);
-            let base = _mm512_mask_mov_epi32(hb, direct, tt);
-            let u = _mm512_add_epi32(base, ebits);
-            $i.run = _mm512_mask_mov_epi32($i.run, run_now, u);
-            _mm512_maskz_mov_epi32($act & !run_now, u)
-        };
-        $i.x = x;
+        let val = finish_step512::<$lm>(
+            $t4,
+            &$i.hk,
+            $e,
+            $act,
+            $i.w,
+            &mut $i.x,
+            &mut $i.run,
+            &mut $i.wp,
+        );
         let val8 = _mm512_cvtepi32_epi8(val);
         $i.w8 = val8;
         _mm_storeu_si128(&mut $out[xi], val8);
@@ -314,7 +216,7 @@ macro_rules! avx512_step_inner {
 
 /// Out-of-line single-slot interior step used on rare all-lane run transitions in
 /// multi-slot lockstep loops.
-#[rite(import_intrinsics)]
+#[attune(v4x, import_intrinsics)]
 #[cold]
 #[inline(never)]
 fn step_inner_one_avx512<const LOG_M: u32, const TBL_LEN: usize>(
@@ -328,9 +230,8 @@ fn step_inner_one_avx512<const LOG_M: u32, const TBL_LEN: usize>(
     avx512_step_inner!(t, t3, t4, *i, widv, lw, out, LOG_M, TBL_LEN);
 }
 
-/// Out-of-line single-slot interior loop (`xi < inner_w`), shared by `decode_row_avx512`
-/// and the post-lockstep drain loops of 2/3/4-way decoders.
-#[rite(import_intrinsics)]
+/// Out-of-line single-slot interior loop (`xi < inner_w`).
+#[attune(v4x, import_intrinsics)]
 #[inline(never)]
 fn drain_inner_avx512<const LOG_M: u32, const TBL_LEN: usize>(
     t: X64V4xToken,
@@ -346,12 +247,9 @@ fn drain_inner_avx512<const LOG_M: u32, const TBL_LEN: usize>(
     }
 }
 
-/// Register-promoted, const-cross-specialized 2-way overlapped gather interior loop
-/// (`row > 0`, `1 <= xi < inner_w`). Used both by `decode_row2_avx512` and as the
-/// post-3-way drain when 1 of 3 channels finishes early via all-lane run skips.
-#[rite(import_intrinsics)]
+/// Register-promoted, const-cross-specialized 2-way overlapped gather interior loop.
+#[attune(v4x, import_intrinsics)]
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 fn decode_row2_inner_avx512<
     const LOG_M: u32,
     const TBL_LEN: usize,
@@ -369,11 +267,7 @@ fn decode_row2_inner_avx512<
 ) {
     let (t3, t4) = (t.v3(), t.v4());
     let one = _mm512_set1_epi32(1);
-    let c1023 = _mm512_set1_epi32(1023);
-    let c255 = _mm512_set1_epi32(255);
     let m_mask = _mm512_set1_epi32(((1u32 << LOG_M) - 1) as i32);
-    let lim = _mm512_set1_epi32(RANS_L as i32);
-    let extra_mask = _mm512_set1_epi32(0xF000_0000u32 as i32);
 
     let (a_dec, b_dec) = (a.dec, b.dec);
     let (a_w, b_w) = (a.w, b.w);
@@ -381,10 +275,7 @@ fn decode_row2_inner_avx512<
     let a_cr = a.cross.map(|s| &s[..inner_w]);
     let b_cr = b.cross.map(|s| &s[..inner_w]);
     let (a_cmap, b_cmap) = (a.cmap512, b.cmap512);
-    let (a_vt, b_vt) = (a.vt, b.vt);
-    let (a_dlim, b_dlim) = (a.dlim, b.dlim);
-    let (a_mp, b_mp) = (a.mpow, b.mpow);
-    let (a_mm, b_mm) = (a.mmask, b.mmask);
+    let (a_hk, b_hk) = (a.hk, b.hk);
 
     let (mut ax, mut bx) = (a.x, b.x);
     let (mut ar, mut br) = (a.run, b.run);
@@ -408,37 +299,8 @@ fn decode_row2_inner_avx512<
     }
 
     macro_rules! finish2 {
-        ($e:expr, $act:expr, $x:ident, $r:ident, $w8:ident, $wp:ident, $xi:ident, $w:expr, $vt:expr, $dlim:expr, $mp:expr, $mm:expr, $out:expr) => {{
-            let f = _mm512_add_epi32(_mm512_and_si512($e, c1023), one);
-            let bias = _mm512_and_si512(_mm512_srli_epi32::<10>($e), c1023);
-            let nx = _mm512_add_epi32(_mm512_mullo_epi32(f, _mm512_srli_epi32::<LOG_M>($x)), bias);
-            let mut x = _mm512_mask_mov_epi32($x, $act, nx);
-            let need = _mm512_mask_cmplt_epu32_mask($act, x, lim);
-            x = refill512(t4, x, need, $w, &mut $wp);
-            let has_extra: __mmask16 = _mm512_mask_test_epi32_mask($act, $e, extra_mask);
-            let val = if has_extra == 0 {
-                let sym = _mm512_srli_epi32::<20>($e);
-                let run_now: __mmask16 = _mm512_mask_cmpge_epu32_mask($act, sym, $vt);
-                let u = _mm512_mask_sub_epi32(sym, run_now, sym, $vt);
-                $r = _mm512_mask_mov_epi32($r, run_now, u);
-                _mm512_maskz_mov_epi32($act & !run_now, u)
-            } else {
-                let nb = _mm512_srli_epi32::<28>($e);
-                let sym = _mm512_and_si512(_mm512_srli_epi32::<20>($e), c255);
-                let ebits = _mm512_and_si512(x, _mm512_sub_epi32(_mm512_sllv_epi32(one, nb), one));
-                x = _mm512_mask_mov_epi32(x, $act, _mm512_srlv_epi32(x, nb));
-                let need = _mm512_mask_cmplt_epu32_mask($act, x, lim);
-                x = refill512(t4, x, need, $w, &mut $wp);
-                let run_now: __mmask16 = _mm512_mask_cmpge_epu32_mask($act, sym, $vt);
-                let tt = _mm512_mask_sub_epi32(sym, run_now, sym, $vt);
-                let direct: __mmask16 = _mm512_cmplt_epu32_mask(tt, $dlim);
-                let hb = _mm512_sllv_epi32(_mm512_or_si512($mp, _mm512_and_si512(tt, $mm)), nb);
-                let base = _mm512_mask_mov_epi32(hb, direct, tt);
-                let u = _mm512_add_epi32(base, ebits);
-                $r = _mm512_mask_mov_epi32($r, run_now, u);
-                _mm512_maskz_mov_epi32($act & !run_now, u)
-            };
-            $x = x;
+        ($e:expr, $act:expr, $x:ident, $r:ident, $w8:ident, $wp:ident, $xi:ident, $w:expr, $hk:expr, $out:expr) => {{
+            let val = finish_step512::<LOG_M>(t4, &$hk, $e, $act, $w, &mut $x, &mut $r, &mut $wp);
             let val8 = _mm512_cvtepi32_epi8(val);
             $w8 = val8;
             _mm_storeu_si128(&mut $out[$xi], val8);
@@ -460,12 +322,8 @@ fn decode_row2_inner_avx512<
             );
             let ea = gather_dec512(t4, a_dec, idx_a);
             let eb = gather_dec512(t4, b_dec, idx_b);
-            finish2!(
-                ea, act_a, ax, ar, aw8, awp, axi, a_w, a_vt, a_dlim, a_mp, a_mm, oa
-            );
-            finish2!(
-                eb, act_b, bx, br, bw8, bwp, bxi, b_w, b_vt, b_dlim, b_mp, b_mm, ob
-            );
+            finish2!(ea, act_a, ax, ar, aw8, awp, axi, a_w, a_hk, oa);
+            finish2!(eb, act_b, bx, br, bw8, bwp, bxi, b_w, b_hk, ob);
         } else {
             a.x = ax;
             a.run = ar;
@@ -505,9 +363,7 @@ fn decode_row2_inner_avx512<
 }
 
 /// Dispatch 2-way lockstep drain when `a.row > 0 && b.row > 0` and both have `xi < inner_w`.
-#[rite(import_intrinsics)]
-#[inline(always)]
-#[allow(clippy::too_many_arguments)]
+#[attune(v4x, import_intrinsics)]
 fn drain_pair_avx512<const LOG_M: u32, const TBL_LEN: usize>(
     t: X64V4xToken,
     a: &mut Inst512<'_, '_, TBL_LEN>,
@@ -536,12 +392,9 @@ fn drain_pair_avx512<const LOG_M: u32, const TBL_LEN: usize>(
     }
 }
 
-/// Register-promoted, const-cross-specialized 3-way overlapped gather interior loop
-/// (`rows[0..3] > 0`, `1 <= xi < inner_w`). Keeps all hot per-slot state in local variables
-/// (registers) and eliminates all `row > 0`, `cross`, and slice bounds checks inside the loop.
-#[rite(import_intrinsics)]
+/// Register-promoted, const-cross-specialized 3-way overlapped gather interior loop.
+#[attune(v4x, import_intrinsics)]
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 fn decode_row3_inner_const_avx512<
     const LOG_M: u32,
     const TBL_LEN: usize,
@@ -561,11 +414,7 @@ fn decode_row3_inner_const_avx512<
     let (t3, t4) = (t.v3(), t.v4());
     let [oa, ob, oc] = out;
     let one = _mm512_set1_epi32(1);
-    let c1023 = _mm512_set1_epi32(1023);
-    let c255 = _mm512_set1_epi32(255);
     let m_mask = _mm512_set1_epi32(((1u32 << LOG_M) - 1) as i32);
-    let lim = _mm512_set1_epi32(RANS_L as i32);
-    let extra_mask = _mm512_set1_epi32(0xF000_0000u32 as i32);
 
     let (a_dec, b_dec, c_dec) = (a.dec, b.dec, c.dec);
     let (a_w, b_w, c_w) = (a.w, b.w, c.w);
@@ -578,10 +427,7 @@ fn decode_row3_inner_const_avx512<
     let b_cr = b.cross.map(|s| &s[..inner_w]);
     let c_cr = c.cross.map(|s| &s[..inner_w]);
     let (a_cmap, b_cmap, c_cmap) = (a.cmap512, b.cmap512, c.cmap512);
-    let (a_vt, b_vt, c_vt) = (a.vt, b.vt, c.vt);
-    let (a_dlim, b_dlim, c_dlim) = (a.dlim, b.dlim, c.dlim);
-    let (a_mp, b_mp, c_mp) = (a.mpow, b.mpow, c.mpow);
-    let (a_mm, b_mm, c_mm) = (a.mmask, b.mmask, c.mmask);
+    let (a_hk, b_hk, c_hk) = (a.hk, b.hk, c.hk);
 
     let (mut ax, mut bx, mut cx) = (a.x, b.x, c.x);
     let (mut ar, mut br, mut cr_r) = (a.run, b.run, c.run);
@@ -605,37 +451,8 @@ fn decode_row3_inner_const_avx512<
     }
 
     macro_rules! finish3 {
-        ($e:expr, $act:expr, $x:ident, $r:ident, $w8:ident, $wp:ident, $xi:ident, $w:expr, $vt:expr, $dlim:expr, $mp:expr, $mm:expr, $out:expr) => {{
-            let f = _mm512_add_epi32(_mm512_and_si512($e, c1023), one);
-            let bias = _mm512_and_si512(_mm512_srli_epi32::<10>($e), c1023);
-            let nx = _mm512_add_epi32(_mm512_mullo_epi32(f, _mm512_srli_epi32::<LOG_M>($x)), bias);
-            let mut x = _mm512_mask_mov_epi32($x, $act, nx);
-            let need = _mm512_mask_cmplt_epu32_mask($act, x, lim);
-            x = refill512(t4, x, need, $w, &mut $wp);
-            let has_extra: __mmask16 = _mm512_mask_test_epi32_mask($act, $e, extra_mask);
-            let val = if has_extra == 0 {
-                let sym = _mm512_srli_epi32::<20>($e);
-                let run_now: __mmask16 = _mm512_mask_cmpge_epu32_mask($act, sym, $vt);
-                let u = _mm512_mask_sub_epi32(sym, run_now, sym, $vt);
-                $r = _mm512_mask_mov_epi32($r, run_now, u);
-                _mm512_maskz_mov_epi32($act & !run_now, u)
-            } else {
-                let nb = _mm512_srli_epi32::<28>($e);
-                let sym = _mm512_and_si512(_mm512_srli_epi32::<20>($e), c255);
-                let ebits = _mm512_and_si512(x, _mm512_sub_epi32(_mm512_sllv_epi32(one, nb), one));
-                x = _mm512_mask_mov_epi32(x, $act, _mm512_srlv_epi32(x, nb));
-                let need = _mm512_mask_cmplt_epu32_mask($act, x, lim);
-                x = refill512(t4, x, need, $w, &mut $wp);
-                let run_now: __mmask16 = _mm512_mask_cmpge_epu32_mask($act, sym, $vt);
-                let tt = _mm512_mask_sub_epi32(sym, run_now, sym, $vt);
-                let direct: __mmask16 = _mm512_cmplt_epu32_mask(tt, $dlim);
-                let hb = _mm512_sllv_epi32(_mm512_or_si512($mp, _mm512_and_si512(tt, $mm)), nb);
-                let base = _mm512_mask_mov_epi32(hb, direct, tt);
-                let u = _mm512_add_epi32(base, ebits);
-                $r = _mm512_mask_mov_epi32($r, run_now, u);
-                _mm512_maskz_mov_epi32($act & !run_now, u)
-            };
-            $x = x;
+        ($e:expr, $act:expr, $x:ident, $r:ident, $w8:ident, $wp:ident, $xi:ident, $w:expr, $hk:expr, $out:expr) => {{
+            let val = finish_step512::<LOG_M>(t4, &$hk, $e, $act, $w, &mut $x, &mut $r, &mut $wp);
             let val8 = _mm512_cvtepi32_epi8(val);
             $w8 = val8;
             _mm_storeu_si128(&mut $out[$xi], val8);
@@ -662,15 +479,9 @@ fn decode_row3_inner_const_avx512<
             let ea = gather_dec512(t4, a_dec, idx_a);
             let eb = gather_dec512(t4, b_dec, idx_b);
             let ec = gather_dec512(t4, c_dec, idx_c);
-            finish3!(
-                ea, act_a, ax, ar, aw8, awp, axi, a_w, a_vt, a_dlim, a_mp, a_mm, oa
-            );
-            finish3!(
-                eb, act_b, bx, br, bw8, bwp, bxi, b_w, b_vt, b_dlim, b_mp, b_mm, ob
-            );
-            finish3!(
-                ec, act_c, cx, cr_r, cw8, cwp, cxi, c_w, c_vt, c_dlim, c_mp, c_mm, oc
-            );
+            finish3!(ea, act_a, ax, ar, aw8, awp, axi, a_w, a_hk, oa);
+            finish3!(eb, act_b, bx, br, bw8, bwp, bxi, b_w, b_hk, ob);
+            finish3!(ec, act_c, cx, cr_r, cw8, cwp, cxi, c_w, c_hk, oc);
         } else {
             a.x = ax;
             a.run = ar;
@@ -725,11 +536,8 @@ fn decode_row3_inner_const_avx512<
     c.xi = cxi;
 }
 
-/// Out-of-line 3-way overlapped gather interior loop, shared by `decode_row3_avx512`
-/// and `decode_row4_avx512` (when alpha finishes early via all-lane run skips).
-#[rite(import_intrinsics)]
-#[inline(always)]
-#[allow(clippy::too_many_arguments)]
+/// Out-of-line 3-way overlapped gather interior loop.
+#[attune(v4x, import_intrinsics)]
 fn decode_row3_inner_avx512<const LOG_M: u32, const TBL_LEN: usize>(
     t: X64V4xToken,
     a: &mut Inst512<'_, '_, TBL_LEN>,
@@ -803,14 +611,13 @@ fn decode_row3_inner_avx512<const LOG_M: u32, const TBL_LEN: usize>(
     }
 }
 
-#[arcane(import_intrinsics)]
-#[allow(clippy::too_many_arguments)]
+#[attune(wrap, import_intrinsics)]
 fn decode_row_avx512<const LOG_M: u32, const TBL_LEN: usize>(
     t: X64V4xToken,
     md: &DecModelV2,
     dec: &[u32; TBL_LEN],
     words: &Words<'_>,
-    st: &mut LaneStateV2,
+    st: &mut LaneState,
     widths: &[u32; NL],
     lw: usize,
     row: usize,
@@ -835,15 +642,14 @@ fn decode_row_avx512<const LOG_M: u32, const TBL_LEN: usize>(
     finish512(t, &a, st);
 }
 
-/// 2-way phase-interleaved AVX-512 row decoder (overlaps both 512-bit hardware gathers!).
-#[arcane(import_intrinsics)]
-#[allow(clippy::too_many_arguments)]
+/// 2-way phase-interleaved AVX-512 row decoder (overlaps both 512-bit hardware gathers).
+#[attune(wrap, import_intrinsics)]
 fn decode_row2_avx512<const LOG_M: u32, const TBL_LEN: usize>(
     t: X64V4xToken,
     md: [&DecModelV2; 2],
     dec: [&[u32; TBL_LEN]; 2],
     words: [&Words<'_>; 2],
-    st: [&mut LaneStateV2; 2],
+    st: [&mut LaneState; 2],
     widths: &[u32; NL],
     lw: usize,
     row: usize,
@@ -902,12 +708,9 @@ fn decode_row2_avx512<const LOG_M: u32, const TBL_LEN: usize>(
     finish512(t, &b, sb);
 }
 
-/// 3-way overlapped edge step (`xi == 0` or `xi >= inner_w`) when none of the 3 channels
-/// has all active lanes in a zero run. Overlaps all 3 edge `vpgatherdd`s in parallel so
-/// row-start cold-L1d misses don't serialize 3×!
-#[rite(import_intrinsics)]
+/// 3-way overlapped edge step (`xi == 0` or `xi >= inner_w`).
+#[attune(v4x, import_intrinsics)]
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 fn step_edge3_avx512<const LOG_M: u32, const TBL_LEN: usize>(
     t: X64V4xToken,
     a: &mut Inst512<'_, '_, TBL_LEN>,
@@ -1011,16 +814,14 @@ fn step_edge3_avx512<const LOG_M: u32, const TBL_LEN: usize>(
     avx512_finish_step!(t4, *c, act_c, ec, oc, LOG_M);
 }
 
-/// 3-way phase-interleaved AVX-512 row decoder: slots 1 and 2 of row `r`
-/// plus slot 0 of row `r + 1` (overlaps ALL 3 512-bit hardware gathers!).
-#[arcane(import_intrinsics)]
-#[allow(clippy::too_many_arguments)]
+/// 3-way phase-interleaved AVX-512 row decoder.
+#[attune(wrap, import_intrinsics)]
 fn decode_row3_avx512<const LOG_M: u32, const TBL_LEN: usize>(
     t: X64V4xToken,
     md: [&DecModelV2; 3],
     dec: [&[u32; TBL_LEN]; 3],
     words: [&Words<'_>; 3],
-    st: [&mut LaneStateV2; 3],
+    st: [&mut LaneState; 3],
     widths: &[u32; NL],
     lw: usize,
     rows: [usize; 3],
@@ -1062,7 +863,6 @@ fn decode_row3_avx512<const LOG_M: u32, const TBL_LEN: usize>(
             [oa, ob, oc],
         );
     }
-    // Keep 2-way overlapped gather lockstep whenever 1 of 3 channels finishes early via runs.
     drain_pair_avx512::<LOG_M, TBL_LEN>(t, &mut a, &mut b, widv, lw, inner_w, oa, ob);
     drain_pair_avx512::<LOG_M, TBL_LEN>(t, &mut a, &mut c, widv, lw, inner_w, oa, oc);
     drain_pair_avx512::<LOG_M, TBL_LEN>(t, &mut b, &mut c, widv, lw, inner_w, ob, oc);
@@ -1092,18 +892,14 @@ fn decode_row3_avx512<const LOG_M: u32, const TBL_LEN: usize>(
     finish512(t, &c, sc);
 }
 
-/// 4-way phase-interleaved AVX-512 row decoder for RGBA8: slots 1 (`R'`), 2 (`B'`),
-/// 0 of row `r + 1` (`next-G`), and 3 (`A`) — overlapping ALL 4 512-bit hardware gathers.
-/// When slot 3 (`d`, Alpha) enters an all-lane zero run, it skips its run via `step_slow`
-/// without kicking `[R', B', next-G]` out of 3-way overlapped gather lockstep.
-#[arcane(import_intrinsics)]
-#[allow(clippy::too_many_arguments)]
+/// 4-way phase-interleaved AVX-512 row decoder for RGBA8.
+#[attune(wrap, import_intrinsics)]
 fn decode_row4_avx512<const LOG_M: u32, const TBL_LEN: usize>(
     t: X64V4xToken,
     md: [&DecModelV2; 4],
     dec: [&[u32; TBL_LEN]; 4],
     words: [&Words<'_>; 4],
-    st: [&mut LaneStateV2; 4],
+    st: [&mut LaneState; 4],
     widths: &[u32; NL],
     lw: usize,
     rows: [usize; 4],
@@ -1173,7 +969,6 @@ fn decode_row4_avx512<const LOG_M: u32, const TBL_LEN: usize>(
             [oa, ob, oc],
         );
     }
-    // Keep 2-way overlapped gather lockstep whenever 1 of 3 channels finishes early via runs.
     drain_pair_avx512::<LOG_M, TBL_LEN>(t, &mut a, &mut b, widv, lw, inner_w, oa, ob);
     drain_pair_avx512::<LOG_M, TBL_LEN>(t, &mut a, &mut c, widv, lw, inner_w, oa, oc);
     drain_pair_avx512::<LOG_M, TBL_LEN>(t, &mut b, &mut c, widv, lw, inner_w, ob, oc);
@@ -1207,12 +1002,11 @@ fn decode_row4_avx512<const LOG_M: u32, const TBL_LEN: usize>(
     finish512(t, &d, sd);
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn decode_row4_avx512_dispatch(
     t: X64V4xToken,
     md: [&DecModelV2; 4],
     words: [&Words<'_>; 4],
-    st: [&mut LaneStateV2; 4],
+    st: [&mut LaneState; 4],
     widths: &[u32; NL],
     lw: usize,
     rows: [usize; 4],
@@ -1236,12 +1030,11 @@ pub(super) fn decode_row4_avx512_dispatch(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn decode_row3_avx512_dispatch(
     t: X64V4xToken,
     md: [&DecModelV2; 3],
     words: [&Words<'_>; 3],
-    st: [&mut LaneStateV2; 3],
+    st: [&mut LaneState; 3],
     widths: &[u32; NL],
     lw: usize,
     rows: [usize; 3],
@@ -1265,12 +1058,11 @@ pub(super) fn decode_row3_avx512_dispatch(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn decode_row_avx512_dispatch(
     t: X64V4xToken,
     md: &DecModelV2,
     words: &Words<'_>,
-    st: &mut LaneStateV2,
+    st: &mut LaneState,
     widths: &[u32; NL],
     lw: usize,
     row: usize,
@@ -1292,12 +1084,11 @@ pub(super) fn decode_row_avx512_dispatch(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn decode_row2_avx512_dispatch(
     t: X64V4xToken,
     md: [&DecModelV2; 2],
     words: [&Words<'_>; 2],
-    st: [&mut LaneStateV2; 2],
+    st: [&mut LaneState; 2],
     widths: &[u32; NL],
     lw: usize,
     row: usize,

@@ -1,9 +1,127 @@
-use super::x86::ld32;
-use super::*;
+//! Shared x86_64 AVX2 / AVX-512 VBMI predictor and 8-bit row-output kernels (`#[attune]`).
+//!
+//! Exports:
+//! - 16-lane `u16` AVX2 predictor primitives reused by `crate::recon::avx2` (Tag 0).
+//! - Unified `K`-channel (`K = 1..=4`) 16-lane `u8` AVX2 modular predictors (`0..=9`).
+//! - Fused inverse color lift + 16×16 transpose + Gray8/RGB8/RGBA8 writers (AVX2 + VBMI).
+
+use super::{
+    P_AVG_WN, P_AVG_WNE, P_GRAD, P_MED, P_MOD_AVG_NNE, P_MOD_CLAMPED_GRAD, P_MOD_PLANAR3, P_N,
+    P_PAETH, P_W, PAETH32,
+};
+use crate::adapt_color::AdaptWeights;
+use crate::rans::NL;
+use crate::rans::core_avx2::ld32;
 use archmage::prelude::*;
 
-#[rite(import_intrinsics)]
-#[inline(always)]
+// =============================================================================
+// Shared 16-lane u16 AVX2 predictor primitives (Tag 0 recon.rs)
+// =============================================================================
+
+/// Floor average of 16 unsigned 16-bit lanes.
+#[attune(v3, import_intrinsics)]
+fn favg16(_t: X64V3Token, a: __m256i, b: __m256i) -> __m256i {
+    let r = _mm256_avg_epu16(a, b);
+    _mm256_sub_epi16(
+        r,
+        _mm256_and_si256(_mm256_xor_si256(a, b), _mm256_set1_epi16(1)),
+    )
+}
+
+/// Exact branchless MED predictor for 16 unsigned 16-bit lanes:
+/// `(w + n) - clamp(nw, min(w, n), max(w, n))` (exact modulo 2^16 for all 1..=16 bits).
+#[attune(v3, import_intrinsics)]
+fn med16(_t: X64V3Token, w: __m256i, n: __m256i, nw: __m256i) -> __m256i {
+    let lo = _mm256_min_epu16(w, n);
+    let hi = _mm256_max_epu16(w, n);
+    let clamped = _mm256_min_epu16(hi, _mm256_max_epu16(lo, nw));
+    _mm256_sub_epi16(_mm256_add_epi16(w, n), clamped)
+}
+
+/// Paeth predictor for values < 2^14 (`i16` arithmetic cannot overflow).
+#[attune(v3, import_intrinsics)]
+fn paeth16(_t: X64V3Token, a: __m256i, b: __m256i, c: __m256i) -> __m256i {
+    let pa = _mm256_abs_epi16(_mm256_sub_epi16(b, c));
+    let pb = _mm256_abs_epi16(_mm256_sub_epi16(a, c));
+    let pc = _mm256_abs_epi16(_mm256_sub_epi16(
+        _mm256_add_epi16(a, b),
+        _mm256_add_epi16(c, c),
+    ));
+    let a_ok = _mm256_and_si256(
+        _mm256_cmpeq_epi16(_mm256_min_epi16(pa, pb), pa),
+        _mm256_cmpeq_epi16(_mm256_min_epi16(pa, pc), pa),
+    );
+    let b_ok = _mm256_cmpeq_epi16(_mm256_min_epi16(pb, pc), pb);
+    let r = _mm256_blendv_epi8(c, b, b_ok);
+    _mm256_blendv_epi8(r, a, a_ok)
+}
+
+/// Paeth predictor for full 16-bit values using 32-bit intermediates.
+#[attune(v3, import_intrinsics)]
+fn paeth32(_t: X64V3Token, a: __m256i, b: __m256i, c: __m256i) -> __m256i {
+    let lo_a = _mm256_cvtepu16_epi32(_mm256_castsi256_si128(a));
+    let lo_b = _mm256_cvtepu16_epi32(_mm256_castsi256_si128(b));
+    let lo_c = _mm256_cvtepu16_epi32(_mm256_castsi256_si128(c));
+    let hi_a = _mm256_cvtepu16_epi32(_mm256_extracti128_si256::<1>(a));
+    let hi_b = _mm256_cvtepu16_epi32(_mm256_extracti128_si256::<1>(b));
+    let hi_c = _mm256_cvtepu16_epi32(_mm256_extracti128_si256::<1>(c));
+    let halves = [(lo_a, lo_b, lo_c), (hi_a, hi_b, hi_c)];
+    let mut res = [_mm256_setzero_si256(); 2];
+    for (h, (a, b, c)) in halves.into_iter().enumerate() {
+        let pa = _mm256_abs_epi32(_mm256_sub_epi32(b, c));
+        let pb = _mm256_abs_epi32(_mm256_sub_epi32(a, c));
+        let pc = _mm256_abs_epi32(_mm256_sub_epi32(
+            _mm256_add_epi32(a, b),
+            _mm256_add_epi32(c, c),
+        ));
+        let a_ok = _mm256_and_si256(
+            _mm256_cmpeq_epi32(_mm256_min_epi32(pa, pb), pa),
+            _mm256_cmpeq_epi32(_mm256_min_epi32(pa, pc), pa),
+        );
+        let b_ok = _mm256_cmpeq_epi32(_mm256_min_epi32(pb, pc), pb);
+        res[h] = _mm256_blendv_epi8(_mm256_blendv_epi8(c, b, b_ok), a, a_ok);
+    }
+    _mm256_permute4x64_epi64::<0b11011000>(_mm256_packus_epi32(res[0], res[1]))
+}
+
+/// Compile-time specialized 16-lane `u16` predictor (`P_W..=P_AVG_WNE` + `PAETH32`).
+#[attune(v3, import_intrinsics)]
+pub(crate) fn predict_u16x16<const P: u8>(
+    t: X64V3Token,
+    w: __m256i,
+    n: __m256i,
+    nw: __m256i,
+    ne: __m256i,
+    mask: __m256i,
+) -> __m256i {
+    match P {
+        P_W => w,
+        P_N => n,
+        P_AVG_WN => favg16(t, w, n),
+        P_MED => med16(t, w, n, nw),
+        P_GRAD => _mm256_and_si256(_mm256_sub_epi16(_mm256_add_epi16(w, n), nw), mask),
+        P_PAETH => paeth16(t, w, n, nw),
+        PAETH32 => paeth32(t, w, n, nw),
+        P_AVG_WNE => favg16(t, w, ne),
+        _ => unreachable!(),
+    }
+}
+
+/// 16-lane masked unzigzag for `u16` residuals.
+#[attune(v3, import_intrinsics)]
+pub(crate) fn unzz16(_t: X64V3Token, u: __m256i, mask: __m256i) -> __m256i {
+    let neg = _mm256_sub_epi16(
+        _mm256_setzero_si256(),
+        _mm256_and_si256(u, _mm256_set1_epi16(1)),
+    );
+    _mm256_and_si256(_mm256_xor_si256(_mm256_srli_epi16::<1>(u), neg), mask)
+}
+
+// =============================================================================
+// Shared 16-lane u8 modular spatial reconstruction (K = 1..=4, Tag 1 & Tag 4)
+// =============================================================================
+
+#[attune(v3, import_intrinsics)]
 fn unzigzag16_u8(_t: X64V3Token, rv: __m128i) -> __m128i {
     let zero8 = _mm_setzero_si128();
     let one8 = _mm_set1_epi8(1);
@@ -13,217 +131,12 @@ fn unzigzag16_u8(_t: X64V3Token, rv: __m128i) -> __m128i {
     _mm_xor_si128(shr, neg)
 }
 
-/// 16-lane AVX2 spatial reconstruction for all 10 modular-safe 8-bit predictors!
-/// Pure 128-bit 8-bit arithmetic for `P_CLAMPED_GRAD`, `P_AVG_NNE`, `P_MED`, `P_GRAD`,
-/// `P_AVG_WN`, `P_AVG_WNE`, `P_W`, `P_N` — hoisted `pred_id` and zero interior `ne` clamp.
-#[arcane(import_intrinsics)]
-#[allow(clippy::too_many_arguments)]
-pub(super) fn unpredict_row_avx2(
-    t: X64V3Token,
-    pred_id: u8,
-    lw: usize,
-    row: usize,
-    widths: &[u32; NL],
-    res: &[[u8; NL]],
-    prev_pix: &[[u8; NL]],
-    cur_pix: &mut [[u8; NL]],
-) {
-    if row == 0 {
-        let mut w = _mm_setzero_si128();
-        for x in 0..lw {
-            let d = unzigzag16_u8(t, _mm_loadu_si128(&res[x]));
-            w = _mm_add_epi8(w, d);
-            _mm_storeu_si128(&mut cur_pix[x], w);
-        }
-        return;
-    }
-
-    let mut w = _mm_loadu_si128(&prev_pix[0]);
-    let mut nw = w;
-    let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
-    let inner_w = min_w.min(lw).saturating_sub(1);
-    let wid0 = ld32(t, &widths[..8]);
-    let wid1 = ld32(t, &widths[8..]);
-
-    macro_rules! load_ne_edge {
-        ($x:expr, $n:expr) => {{
-            let x_next = ($x + 1).min(lw - 1);
-            let ne_raw = _mm_loadu_si128(&prev_pix[x_next]);
-            let next_col = _mm256_set1_epi32(($x + 1) as i32);
-            let m0 = _mm256_cmpgt_epi32(wid0, next_col);
-            let m1 = _mm256_cmpgt_epi32(wid1, next_col);
-            let m16 = _mm256_permute4x64_epi64::<0xD8>(_mm256_packs_epi32(m0, m1));
-            let m8 = _mm_packs_epi16(
-                _mm256_castsi256_si128(m16),
-                _mm256_extracti128_si256::<1>(m16),
-            );
-            _mm_blendv_epi8($n, ne_raw, m8)
-        }};
-    }
-
-    macro_rules! loop_no_ne {
-        (|$w:ident, $n:ident, $nw:ident| $pred:expr) => {{
-            for x in 0..lw {
-                let $n = _mm_loadu_si128(&prev_pix[x]);
-                let $w = w;
-                let $nw = nw;
-                let p = $pred;
-                let dz8 = unzigzag16_u8(t, _mm_loadu_si128(&res[x]));
-                let cur = _mm_add_epi8(p, dz8);
-                _mm_storeu_si128(&mut cur_pix[x], cur);
-                w = cur;
-                nw = $n;
-            }
-        }};
-    }
-
-    macro_rules! loop_with_ne {
-        (|$w:ident, $n:ident, $nw:ident, $ne:ident| $pred:expr) => {{
-            for x in 0..inner_w {
-                let $n = _mm_loadu_si128(&prev_pix[x]);
-                let $ne = _mm_loadu_si128(&prev_pix[x + 1]);
-                let $w = w;
-                let $nw = nw;
-                let p = $pred;
-                let dz8 = unzigzag16_u8(t, _mm_loadu_si128(&res[x]));
-                let cur = _mm_add_epi8(p, dz8);
-                _mm_storeu_si128(&mut cur_pix[x], cur);
-                w = cur;
-                nw = $n;
-            }
-            for x in inner_w..lw {
-                let $n = _mm_loadu_si128(&prev_pix[x]);
-                let $ne = load_ne_edge!(x, $n);
-                let $w = w;
-                let $nw = nw;
-                let p = $pred;
-                let dz8 = unzigzag16_u8(t, _mm_loadu_si128(&res[x]));
-                let cur = _mm_add_epi8(p, dz8);
-                _mm_storeu_si128(&mut cur_pix[x], cur);
-                w = cur;
-                nw = $n;
-            }
-        }};
-    }
-
-    match pred_id {
-        P_W => loop_no_ne!(|w, n, nw| {
-            let _ = (n, nw);
-            w
-        }),
-        P_N => loop_no_ne!(|w, n, nw| {
-            let _ = (w, nw);
-            n
-        }),
-        P_AVG_WN => {
-            let ones8 = _mm_set1_epi8(1);
-            loop_no_ne!(|w, n, nw| {
-                let _ = nw;
-                let a = _mm_avg_epu8(w, n);
-                let odd = _mm_and_si128(_mm_xor_si128(w, n), ones8);
-                _mm_sub_epi8(a, odd)
-            });
-        }
-        P_MED => loop_no_ne!(|w, n, nw| {
-            let lo = _mm_min_epu8(w, n);
-            let hi = _mm_max_epu8(w, n);
-            let grad = _mm_sub_epi8(_mm_add_epi8(w, n), nw);
-            let ge_hi = _mm_cmpeq_epi8(_mm_max_epu8(nw, hi), nw);
-            let le_lo = _mm_cmpeq_epi8(_mm_min_epu8(nw, lo), nw);
-            _mm_blendv_epi8(_mm_blendv_epi8(grad, hi, le_lo), lo, ge_hi)
-        }),
-        P_GRAD => loop_no_ne!(|w, n, nw| _mm_sub_epi8(_mm_add_epi8(w, n), nw)),
-        P_PAETH => {
-            let neg1 = _mm256_set1_epi16(-1);
-            loop_no_ne!(|w, n, nw| {
-                let w16 = _mm256_cvtepu8_epi16(w);
-                let n16 = _mm256_cvtepu8_epi16(n);
-                let nw16 = _mm256_cvtepu8_epi16(nw);
-                let pa = _mm256_abs_epi16(_mm256_sub_epi16(n16, nw16));
-                let pb = _mm256_abs_epi16(_mm256_sub_epi16(w16, nw16));
-                let pc = _mm256_abs_epi16(_mm256_sub_epi16(
-                    _mm256_add_epi16(w16, n16),
-                    _mm256_add_epi16(nw16, nw16),
-                ));
-                let pick_w = _mm256_andnot_si256(
-                    _mm256_or_si256(_mm256_cmpgt_epi16(pa, pb), _mm256_cmpgt_epi16(pa, pc)),
-                    neg1,
-                );
-                let nb_or_nw = _mm256_blendv_epi8(n16, nw16, _mm256_cmpgt_epi16(pb, pc));
-                let r16 = _mm256_blendv_epi8(nb_or_nw, w16, pick_w);
-                _mm_packus_epi16(
-                    _mm256_castsi256_si128(r16),
-                    _mm256_extracti128_si256::<1>(r16),
-                )
-            });
-        }
-        P_AVG_WNE => {
-            let ones8 = _mm_set1_epi8(1);
-            loop_with_ne!(|w, n, nw, ne| {
-                let _ = (n, nw);
-                let a = _mm_avg_epu8(w, ne);
-                let odd = _mm_and_si128(_mm_xor_si128(w, ne), ones8);
-                _mm_sub_epi8(a, odd)
-            });
-        }
-        P_CLAMPED_GRAD => {
-            // Pure 8-bit saturating signed subtract + clamp (exact for all u8x4!).
-            let zero8 = _mm_setzero_si128();
-            loop_with_ne!(|w, n, nw, ne| {
-                let dn = _mm_sub_epi8(n, w);
-                let dnw = _mm_sub_epi8(nw, w);
-                let dne = _mm_sub_epi8(ne, w);
-                let dg = _mm_subs_epi8(dn, dnw);
-                let lo = _mm_min_epi8(_mm_min_epi8(zero8, dn), dne);
-                let hi = _mm_max_epi8(_mm_max_epi8(zero8, dn), dne);
-                let cl = _mm_min_epi8(_mm_max_epi8(dg, lo), hi);
-                _mm_add_epi8(w, cl)
-            });
-        }
-        P_AVG_NNE => {
-            // Pure 8-bit arithmetic shift right by 1: ((d ^ 0x80) >> 1) - 64!
-            let sign8 = _mm_set1_epi8(0x80u8 as i8);
-            let m7f = _mm_set1_epi8(0x7F);
-            let c64 = _mm_set1_epi8(64);
-            loop_with_ne!(|w, n, nw, ne| {
-                let _ = (w, nw);
-                let d = _mm_sub_epi8(ne, n);
-                let u = _mm_xor_si128(d, sign8);
-                let half = _mm_and_si128(_mm_srli_epi16::<1>(u), m7f);
-                let h = _mm_sub_epi8(half, c64);
-                _mm_add_epi8(n, h)
-            });
-        }
-        P_PLANAR3 => {
-            let two16 = _mm256_set1_epi16(2);
-            let mask_ff = _mm256_set1_epi16(0x00FF);
-            loop_no_ne!(|w, n, nw| {
-                let dn = _mm256_cvtepi8_epi16(_mm_sub_epi8(n, w));
-                let dnw = _mm256_cvtepi8_epi16(_mm_sub_epi8(nw, w));
-                // 3*dn - 2*dnw + 2 = dn + 2*(dn - dnw) + 2 (zero multiply!)
-                let num = _mm256_add_epi16(
-                    _mm256_add_epi16(dn, _mm256_slli_epi16::<1>(_mm256_sub_epi16(dn, dnw))),
-                    two16,
-                );
-                let q = _mm256_and_si256(_mm256_srai_epi16::<2>(num), mask_ff);
-                let q8 =
-                    _mm_packus_epi16(_mm256_castsi256_si128(q), _mm256_extracti128_si256::<1>(q));
-                _mm_add_epi8(w, q8)
-            });
-        }
-        _ => loop_no_ne!(|w, n, nw| {
-            let _ = (n, nw);
-            w
-        }),
-    }
-}
-
-/// Multi-channel (`K = 2` or `K = 3`) lockstep AVX2 spatial reconstruction for channels
-/// sharing the same `pred_id` on a row. Interleaves `K` independent `w -> cur` serial
-/// dependency chains to hide the 6-7 cycle loop-carried latency on `P_CLAMPED_GRAD` / `P_MED`.
-#[arcane(import_intrinsics)]
-#[allow(clippy::too_many_arguments)]
-pub(super) fn unpredict_row_k_avx2<const K: usize>(
+/// Unified `K`-channel (`K = 1..=4`) lockstep AVX2 spatial reconstruction for all 10
+/// modular-safe 8-bit predictors (`0..=9`). Interleaving `K` channels hides the 5–7 cycle
+/// loop-carried `w -> cur` dependency chain while compiling cleanly to a single-channel
+/// loop when `K == 1`.
+#[attune(wrap, import_intrinsics)]
+pub(super) fn unpredict_row_k_avx2<const K: usize, const UNZIGZAG: bool>(
     t: X64V3Token,
     pred_id: u8,
     lw: usize,
@@ -233,11 +146,15 @@ pub(super) fn unpredict_row_k_avx2<const K: usize>(
     prev_pix: [&[[u8; NL]]; K],
     cur_pix: [&mut [[u8; NL]]; K],
 ) {
+    if lw == 0 {
+        return;
+    }
     if row == 0 {
         let mut w = [_mm_setzero_si128(); K];
         for x in 0..lw {
             for c in 0..K {
-                let d = unzigzag16_u8(t, _mm_loadu_si128(&res[c][x]));
+                let rv = _mm_loadu_si128(&res[c][x]);
+                let d = if UNZIGZAG { unzigzag16_u8(t, rv) } else { rv };
                 w[c] = _mm_add_epi8(w[c], d);
                 _mm_storeu_si128(&mut cur_pix[c][x], w[c]);
             }
@@ -273,7 +190,8 @@ pub(super) fn unpredict_row_k_avx2<const K: usize>(
                     let $w = w[c];
                     let $nw = nw[c];
                     let p = $pred;
-                    let dz8 = unzigzag16_u8(t, _mm_loadu_si128(&res[c][x]));
+                    let rv = _mm_loadu_si128(&res[c][x]);
+                    let dz8 = if UNZIGZAG { unzigzag16_u8(t, rv) } else { rv };
                     let cur = _mm_add_epi8(p, dz8);
                     _mm_storeu_si128(&mut cur_pix[c][x], cur);
                     w[c] = cur;
@@ -292,7 +210,8 @@ pub(super) fn unpredict_row_k_avx2<const K: usize>(
                     let $w = w[c];
                     let $nw = nw[c];
                     let p = $pred;
-                    let dz8 = unzigzag16_u8(t, _mm_loadu_si128(&res[c][x]));
+                    let rv = _mm_loadu_si128(&res[c][x]);
+                    let dz8 = if UNZIGZAG { unzigzag16_u8(t, rv) } else { rv };
                     let cur = _mm_add_epi8(p, dz8);
                     _mm_storeu_si128(&mut cur_pix[c][x], cur);
                     w[c] = cur;
@@ -309,7 +228,8 @@ pub(super) fn unpredict_row_k_avx2<const K: usize>(
                     let $w = w[c];
                     let $nw = nw[c];
                     let p = $pred;
-                    let dz8 = unzigzag16_u8(t, _mm_loadu_si128(&res[c][x]));
+                    let rv = _mm_loadu_si128(&res[c][x]);
+                    let dz8 = if UNZIGZAG { unzigzag16_u8(t, rv) } else { rv };
                     let cur = _mm_add_epi8(p, dz8);
                     _mm_storeu_si128(&mut cur_pix[c][x], cur);
                     w[c] = cur;
@@ -340,10 +260,8 @@ pub(super) fn unpredict_row_k_avx2<const K: usize>(
         P_MED => loop_no_ne_k!(|w, n, nw| {
             let lo = _mm_min_epu8(w, n);
             let hi = _mm_max_epu8(w, n);
-            let grad = _mm_sub_epi8(_mm_add_epi8(w, n), nw);
-            let ge_hi = _mm_cmpeq_epi8(_mm_max_epu8(nw, hi), nw);
-            let le_lo = _mm_cmpeq_epi8(_mm_min_epu8(nw, lo), nw);
-            _mm_blendv_epi8(_mm_blendv_epi8(grad, hi, le_lo), lo, ge_hi)
+            let cl = _mm_min_epu8(hi, _mm_max_epu8(lo, nw));
+            _mm_sub_epi8(_mm_add_epi8(w, n), cl)
         }),
         P_GRAD => loop_no_ne_k!(|w, n, nw| _mm_sub_epi8(_mm_add_epi8(w, n), nw)),
         P_PAETH => {
@@ -379,7 +297,7 @@ pub(super) fn unpredict_row_k_avx2<const K: usize>(
                 _mm_sub_epi8(a, odd)
             });
         }
-        P_CLAMPED_GRAD => {
+        P_MOD_CLAMPED_GRAD => {
             let zero8 = _mm_setzero_si128();
             loop_with_ne_k!(|w, n, nw, ne| {
                 let dn = _mm_sub_epi8(n, w);
@@ -392,7 +310,7 @@ pub(super) fn unpredict_row_k_avx2<const K: usize>(
                 _mm_add_epi8(w, cl)
             });
         }
-        P_AVG_NNE => {
+        P_MOD_AVG_NNE => {
             let sign8 = _mm_set1_epi8(0x80u8 as i8);
             let m7f = _mm_set1_epi8(0x7F);
             let c64 = _mm_set1_epi8(64);
@@ -405,7 +323,7 @@ pub(super) fn unpredict_row_k_avx2<const K: usize>(
                 _mm_add_epi8(n, h)
             });
         }
-        P_PLANAR3 => {
+        P_MOD_PLANAR3 => {
             let two16 = _mm256_set1_epi16(2);
             let mask_ff = _mm256_set1_epi16(0x00FF);
             loop_no_ne_k!(|w, n, nw| {
@@ -428,9 +346,167 @@ pub(super) fn unpredict_row_k_avx2<const K: usize>(
     }
 }
 
-/// 16x16 byte transpose on one 128-bit channel (`out[l][x] = r[x][l]`).
-#[rite(import_intrinsics)]
-#[inline(always)]
+#[attune(v3, import_intrinsics)]
+fn unzigzag16_u16(_t: X64V3Token, rv: __m256i) -> __m256i {
+    let neg = _mm256_sub_epi16(
+        _mm256_setzero_si256(),
+        _mm256_and_si256(rv, _mm256_set1_epi16(1)),
+    );
+    _mm256_xor_si256(_mm256_srli_epi16::<1>(rv), neg)
+}
+
+/// Unified `K`-channel (`K = 1..=3`) lockstep 16-lane AVX2 modular spatial
+/// reconstruction for 16-bit samples (`U16`/`F16`).
+#[attune(wrap, import_intrinsics)]
+pub(super) fn unpredict_row_k_u16_avx2<const K: usize, const UNZIGZAG: bool>(
+    t: X64V3Token,
+    pred_id: u8,
+    lw: usize,
+    row: usize,
+    widths: &[u32; NL],
+    res: [&[[u16; NL]]; K],
+    prev_pix: [&[[u16; NL]]; K],
+    cur_pix: [&mut [[u16; NL]]; K],
+) {
+    if lw == 0 {
+        return;
+    }
+    let res: [&[[u16; NL]]; K] = res.map(|r| &r[..lw]);
+    let cur_pix: [&mut [[u16; NL]]; K] = cur_pix.map(|c| &mut c[..lw]);
+    if row == 0 {
+        let mut w = [_mm256_setzero_si256(); K];
+        for x in 0..lw {
+            for c in 0..K {
+                let rv = _mm256_loadu_si256(&res[c][x]);
+                let d = if UNZIGZAG { unzigzag16_u16(t, rv) } else { rv };
+                w[c] = _mm256_add_epi16(w[c], d);
+                _mm256_storeu_si256(&mut cur_pix[c][x], w[c]);
+            }
+        }
+        return;
+    }
+
+    let prev_pix: [&[[u16; NL]]; K] = prev_pix.map(|p| &p[..lw]);
+    let mut w: [__m256i; K] = core::array::from_fn(|c| _mm256_loadu_si256(&prev_pix[c][0]));
+    let mut nw = w;
+    let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
+    let inner_w = min_w.min(lw).saturating_sub(1);
+    assert!(inner_w < lw);
+    let wid0 = ld32(t, &widths[..8]);
+    let wid1 = ld32(t, &widths[8..]);
+
+    macro_rules! loop_no_ne_k {
+        (|$w:ident, $n:ident, $nw:ident| $pred:expr) => {{
+            for x in 0..lw {
+                for c in 0..K {
+                    let $n = _mm256_loadu_si256(&prev_pix[c][x]);
+                    let $w = w[c];
+                    let $nw = nw[c];
+                    let p = $pred;
+                    let rv = _mm256_loadu_si256(&res[c][x]);
+                    let dz = if UNZIGZAG { unzigzag16_u16(t, rv) } else { rv };
+                    let cur = _mm256_add_epi16(p, dz);
+                    _mm256_storeu_si256(&mut cur_pix[c][x], cur);
+                    w[c] = cur;
+                    nw[c] = $n;
+                }
+            }
+        }};
+    }
+
+    macro_rules! loop_with_ne_k {
+        (|$w:ident, $n:ident, $nw:ident, $ne:ident| $pred:expr) => {{
+            let mut n_cur = w;
+            for x in 0..inner_w {
+                for c in 0..K {
+                    let $n = n_cur[c];
+                    let $ne = _mm256_loadu_si256(&prev_pix[c][x + 1]);
+                    let $w = w[c];
+                    let $nw = nw[c];
+                    let p = $pred;
+                    let rv = _mm256_loadu_si256(&res[c][x]);
+                    let dz = if UNZIGZAG { unzigzag16_u16(t, rv) } else { rv };
+                    let cur = _mm256_add_epi16(p, dz);
+                    _mm256_storeu_si256(&mut cur_pix[c][x], cur);
+                    w[c] = cur;
+                    nw[c] = $n;
+                    n_cur[c] = $ne;
+                }
+            }
+            for x in inner_w..lw {
+                let x_next = (x + 1).min(lw - 1);
+                let next_col = _mm256_set1_epi32((x + 1) as i32);
+                let m0 = _mm256_cmpgt_epi32(wid0, next_col);
+                let m1 = _mm256_cmpgt_epi32(wid1, next_col);
+                let m16 = _mm256_permute4x64_epi64::<0xD8>(_mm256_packs_epi32(m0, m1));
+                for c in 0..K {
+                    let $n = n_cur[c];
+                    let ne_raw = _mm256_loadu_si256(&prev_pix[c][x_next]);
+                    let $ne = _mm256_blendv_epi8($n, ne_raw, m16);
+                    let $w = w[c];
+                    let $nw = nw[c];
+                    let p = $pred;
+                    let rv = _mm256_loadu_si256(&res[c][x]);
+                    let dz = if UNZIGZAG { unzigzag16_u16(t, rv) } else { rv };
+                    let cur = _mm256_add_epi16(p, dz);
+                    _mm256_storeu_si256(&mut cur_pix[c][x], cur);
+                    w[c] = cur;
+                    nw[c] = $n;
+                    n_cur[c] = ne_raw;
+                }
+            }
+        }};
+    }
+
+    match pred_id {
+        P_W => loop_no_ne_k!(|w, n, nw| {
+            let _ = (n, nw);
+            w
+        }),
+        P_N => loop_no_ne_k!(|w, n, nw| {
+            let _ = (w, nw);
+            n
+        }),
+        P_AVG_WN => loop_no_ne_k!(|w, n, nw| {
+            let _ = nw;
+            favg16(t, w, n)
+        }),
+        P_MED => loop_no_ne_k!(|w, n, nw| med16(t, w, n, nw)),
+        P_MOD_CLAMPED_GRAD => {
+            let zero16 = _mm256_setzero_si256();
+            loop_with_ne_k!(|w, n, nw, ne| {
+                let dn = _mm256_sub_epi16(n, w);
+                let dnw = _mm256_sub_epi16(nw, w);
+                let dne = _mm256_sub_epi16(ne, w);
+                let dg = _mm256_subs_epi16(dn, dnw);
+                let lo = _mm256_min_epi16(_mm256_min_epi16(zero16, dn), dne);
+                let hi = _mm256_max_epi16(_mm256_max_epi16(zero16, dn), dne);
+                let cl = _mm256_min_epi16(_mm256_max_epi16(dg, lo), hi);
+                _mm256_add_epi16(w, cl)
+            });
+        }
+        _ => {
+            for c in 0..K {
+                super::scalar::unpredict_row_u16::<UNZIGZAG>(
+                    pred_id,
+                    lw,
+                    row,
+                    widths,
+                    res[c],
+                    prev_pix[c],
+                    cur_pix[c],
+                );
+            }
+        }
+    }
+}
+
+// =============================================================================
+// Shared 16-lane u8 transpose + inverse color transform + row writers
+// =============================================================================
+
+/// 16×16 byte transpose on one 128-bit channel (`out[l][x] = r[x][l]`).
+#[attune(v3, import_intrinsics)]
 fn transpose16_u8_sse(_t: X64V3Token, r: &[__m128i; 16]) -> [__m128i; 16] {
     let z = _mm_setzero_si128();
     let mut s1 = [z; 16];
@@ -468,10 +544,9 @@ fn transpose16_u8_sse(_t: X64V3Token, r: &[__m128i; 16]) -> [__m128i; 16] {
     out
 }
 
-/// Simultaneous 16x16 byte transpose of TWO 128-bit channels packed into the
+/// Simultaneous 16×16 byte transpose of TWO 128-bit channels packed into the
 /// low and high 128-bit lanes of each `__m256i` (all AVX2 unpacks are in-lane).
-#[rite(import_intrinsics)]
-#[inline(always)]
+#[attune(v3, import_intrinsics)]
 fn transpose16_u8_pair_avx2(_t: X64V3Token, r: &[__m256i; 16]) -> [__m256i; 16] {
     let z = _mm256_setzero_si256();
     let mut s1 = [z; 16];
@@ -509,14 +584,12 @@ fn transpose16_u8_pair_avx2(_t: X64V3Token, r: &[__m256i; 16]) -> [__m256i; 16] 
     out
 }
 
-#[rite(import_intrinsics)]
-#[inline(always)]
+#[attune(v3, import_intrinsics)]
 fn pack_u16x16_to_u8(_t: X64V3Token, v: __m256i) -> __m128i {
     _mm_packus_epi16(_mm256_castsi256_si128(v), _mm256_extracti128_si256::<1>(v))
 }
 
-#[rite(import_intrinsics)]
-#[inline(always)]
+#[attune(v3, import_intrinsics)]
 fn store_rgb16_u8(
     _t: X64V3Token,
     r: __m128i,
@@ -539,8 +612,7 @@ fn store_rgb16_u8(
     }
 }
 
-#[rite(import_intrinsics)]
-#[inline(always)]
+#[attune(v3, import_intrinsics)]
 fn store_rgba16_paired(_t: X64V3Token, rb: __m256i, ga: __m256i, dst: &mut [u8]) {
     let lo = _mm256_unpacklo_epi8(rb, ga);
     let hi = _mm256_unpackhi_epi8(rb, ga);
@@ -566,8 +638,8 @@ fn store_rgba16_paired(_t: X64V3Token, rb: __m256i, ga: __m256i, dst: &mut [u8])
     );
 }
 
-/// Native 8-bit AVX2 16x16 transpose + Gray8 row writer.
-#[arcane(import_intrinsics)]
+/// Native 8-bit AVX2 16×16 transpose + Gray8 row writer.
+#[attune(wrap, import_intrinsics)]
 pub(super) fn write_row_gray_avx2(
     t: X64V3Token,
     pix_cur: &[[u8; NL]],
@@ -604,13 +676,12 @@ pub(super) fn write_row_gray_avx2(
     }
 }
 
-/// Fused native 8-bit AVX2 inverse color transform + paired in-lane 16x16 transpose
-/// + RGB/RGBA output writer (zero 16-bit widening for `decor` 0/1 and zero `pack8`).
-#[arcane(import_intrinsics)]
-#[allow(clippy::too_many_arguments)]
+/// Fused native 8-bit AVX2 inverse color transform + paired in-lane 16×16 transpose
+/// + RGB/RGBA output writer (zero 16-bit widening for `decor` 0/1).
+#[attune(wrap, import_intrinsics)]
 pub(super) fn write_row_rgb_avx2<const NCH: usize>(
     t: X64V3Token,
-    pix_cur: &[Vec<[u8; NL]>; 4],
+    pix_cur: [&[[u8; NL]]; 4],
     decor: u8,
     adapt: Option<&AdaptWeights>,
     widths: &[u32; NL],
@@ -858,16 +929,15 @@ pub(super) fn write_row_rgb_avx2<const NCH: usize>(
 /// Handles `decor == 0` (None), `decor == 1` (SubGreen), and `DECOR_ADAPT_PIX` (`adapt`).
 #[cfg(feature = "avx512")]
 #[attune(wrap, import_intrinsics)]
-#[allow(clippy::too_many_arguments)]
 pub(super) fn write_row_rgb_v4x<const NCH: usize>(
     _t: X64V4xToken,
-    pix_cur: &[Vec<[u8; NL]>; 4],
+    pix_cur: [&[[u8; NL]]; 4],
     decor: u8,
     adapt: Option<&AdaptWeights>,
     widths: &[u32; NL],
     lw: usize,
     out_row: &mut [u8],
-) -> bool {
+) {
     const fn tr(m: usize, hi: bool) -> [u8; 64] {
         let mut t = [0u8; 64];
         let mut p = 0;
@@ -1156,6 +1226,4 @@ pub(super) fn write_row_rgb_v4x<const NCH: usize>(
         };
         emit_block!(x0, lt_r, lt_g, lt_b, lt_a);
     }
-
-    true
 }
