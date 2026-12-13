@@ -714,7 +714,7 @@ pub(crate) fn decode_stripe(
             return Err(BAD_RANS_V2);
         }
         for l in 0..active {
-            if states[s].run[l] != 0 {
+            if states[s].run[l] != 0 || states[s].x[l] != RANS_L {
                 return Err(BAD_RANS_V2);
             }
         }
