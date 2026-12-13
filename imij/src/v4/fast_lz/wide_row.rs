@@ -408,6 +408,25 @@ mod x86 {
                 i += 8;
             }
             acc[0] = _mm_cvtsi128_si32(_mm256_castsi256_si128(carry)) as u32;
+        } else if CH == 2 {
+            let c64 = _mm_set_epi32(acc[1] as i32, acc[0] as i32, acc[1] as i32, acc[0] as i32);
+            let mut carry = _mm256_set_m128i(c64, c64);
+            while i + 8 <= n {
+                let z = load_unshuffle32x8_v3(t, p, i);
+                let mut v = unzigzag32x8_v3(t, z, zero, one);
+                v = _mm256_add_epi32(v, _mm256_slli_si256::<8>(v));
+                let lo = _mm256_permute2x128_si256::<0x08>(v, v);
+                let cross = _mm256_shuffle_epi32::<0xEE>(lo);
+                v = _mm256_add_epi32(v, cross);
+                let sum_all = _mm256_permute4x64_epi64::<0xFF>(v);
+                let out = _mm256_add_epi32(v, carry);
+                carry = _mm256_add_epi32(carry, sum_all);
+                finish32x8_v3(t, out, prev.as_deref_mut(), dst, i, has_north, fmask, xmask);
+                i += 8;
+            }
+            let mut tmp = [0u32; 4];
+            _mm_storeu_si128(&mut tmp, _mm256_castsi256_si128(carry));
+            acc = [tmp[0], tmp[1], 0, 0];
         } else if CH == 4 {
             let c128 = _mm_loadu_si128(&acc);
             let mut carry = _mm256_set_m128i(c128, c128);
@@ -554,6 +573,33 @@ mod x86 {
                 i += 4;
             }
             acc[0] = _mm_cvtsi128_si64(_mm256_castsi256_si128(carry)) as u64;
+        } else if CH == 2 {
+            let c128 = _mm_set_epi64x(acc[1] as i64, acc[0] as i64);
+            let mut carry = _mm256_set_m128i(c128, c128);
+            while i + 4 <= n {
+                let z = load_unshuffle64x4_v3(t, p, i);
+                let d = unzigzag64x4_v3(t, z, zero, one);
+                let p0_hi = _mm256_permute2x128_si256::<0x08>(d, d);
+                let v = _mm256_add_epi64(d, p0_hi);
+                let sum2 = _mm256_permute2x128_si256::<0x11>(v, v);
+                let out = _mm256_add_epi64(v, carry);
+                carry = _mm256_add_epi64(carry, sum2);
+                finish64x4_v3(
+                    t,
+                    out,
+                    prev.as_deref_mut(),
+                    dst,
+                    i,
+                    has_north,
+                    zero,
+                    fmask,
+                    xmask,
+                );
+                i += 4;
+            }
+            let mut tmp = [0u64; 2];
+            _mm_storeu_si128(&mut tmp, _mm256_castsi256_si128(carry));
+            acc = [tmp[0], tmp[1], 0, 0];
         } else if CH == 4 {
             let mut carry = _mm256_loadu_si256(&acc);
             while i + 4 <= n {
@@ -975,6 +1021,43 @@ mod neon {
                 i += 8;
             }
             acc[0] = vgetq_lane_u32::<0>(carry);
+        } else if CH == 2 {
+            let mut carry = vld1q_u32(&[acc[0], acc[1], acc[0], acc[1]]);
+            while i + 8 <= n {
+                let (z0, z1) = load_unshuffle32x8_neon(t, p, i);
+                let d0 = unzigzag32x4_neon(t, z0, zero, one);
+                let s0 = vaddq_u32(d0, vextq_u32::<2>(zero, d0));
+                let out0 = vaddq_u32(s0, carry);
+                let hi0 = vget_high_u32(out0);
+                carry = vcombine_u32(hi0, hi0);
+                let d1 = unzigzag32x4_neon(t, z1, zero, one);
+                let s1 = vaddq_u32(d1, vextq_u32::<2>(zero, d1));
+                let out1 = vaddq_u32(s1, carry);
+                let hi1 = vget_high_u32(out1);
+                carry = vcombine_u32(hi1, hi1);
+                finish32x4_neon(
+                    t,
+                    out0,
+                    prev.as_deref_mut(),
+                    dst,
+                    i,
+                    has_north,
+                    fmask,
+                    xmask,
+                );
+                finish32x4_neon(
+                    t,
+                    out1,
+                    prev.as_deref_mut(),
+                    dst,
+                    i + 4,
+                    has_north,
+                    fmask,
+                    xmask,
+                );
+                i += 8;
+            }
+            acc = [vgetq_lane_u32::<0>(carry), vgetq_lane_u32::<1>(carry), 0, 0];
         } else if CH == 4 {
             let mut carry = vld1q_u32(&acc);
             while i + 8 <= n {
@@ -1172,6 +1255,37 @@ mod neon {
                 i += 4;
             }
             acc[0] = vgetq_lane_u64::<0>(carry);
+        } else if CH == 2 {
+            let mut carry = vld1q_u64(&[acc[0], acc[1]]);
+            while i + 4 <= n {
+                let (z0, z1) = load_unshuffle64x4_neon(t, p, i);
+                carry = vaddq_u64(carry, unzigzag64x2_neon(t, z0, zero, one));
+                let out0 = carry;
+                carry = vaddq_u64(carry, unzigzag64x2_neon(t, z1, zero, one));
+                let out1 = carry;
+                finish64x2_neon(
+                    t,
+                    out0,
+                    prev.as_deref_mut(),
+                    dst,
+                    i,
+                    has_north,
+                    fmask,
+                    xmask,
+                );
+                finish64x2_neon(
+                    t,
+                    out1,
+                    prev.as_deref_mut(),
+                    dst,
+                    i + 2,
+                    has_north,
+                    fmask,
+                    xmask,
+                );
+                i += 4;
+            }
+            acc = [vgetq_lane_u64::<0>(carry), vgetq_lane_u64::<1>(carry), 0, 0];
         } else if CH == 4 {
             let mut carry0 = vld1q_u64(&[acc[0], acc[1]]);
             let mut carry1 = vld1q_u64(&[acc[2], acc[3]]);
@@ -1554,6 +1668,22 @@ mod wasm {
                 i += 4;
             }
             acc[0] = u32x4_extract_lane::<0>(carry);
+        } else if CH == 2 {
+            let mut carry = u32x4(acc[0], acc[1], acc[0], acc[1]);
+            while i + 4 <= n {
+                let d = unzigzag32x4_wasm(t, load_unshuffle32x4_wasm(t, p, i), one);
+                let v = i32x4_add(d, i32x4_shuffle::<4, 5, 0, 1>(d, zero));
+                let out = i32x4_add(v, carry);
+                carry = i32x4_shuffle::<2, 3, 2, 3>(out, out);
+                finish32x4_wasm(t, out, prev.as_deref_mut(), dst, i, has_north, fmask, xmask);
+                i += 4;
+            }
+            acc = [
+                u32x4_extract_lane::<0>(carry),
+                u32x4_extract_lane::<1>(carry),
+                0,
+                0,
+            ];
         } else if CH == 4 {
             let mut carry = v128_load(&acc);
             while i + 4 <= n {
@@ -1702,6 +1832,42 @@ mod wasm {
                 i += 4;
             }
             acc[0] = u64x2_extract_lane::<0>(carry);
+        } else if CH == 2 {
+            let mut carry = u64x2(acc[0], acc[1]);
+            while i + 4 <= n {
+                let (z0, z1) = load_unshuffle64x4_wasm(t, p, i);
+                carry = i64x2_add(carry, unzigzag64x2_wasm(t, z0, one));
+                let out0 = carry;
+                carry = i64x2_add(carry, unzigzag64x2_wasm(t, z1, one));
+                let out1 = carry;
+                finish64x2_wasm(
+                    t,
+                    out0,
+                    prev.as_deref_mut(),
+                    dst,
+                    i,
+                    has_north,
+                    fmask,
+                    xmask,
+                );
+                finish64x2_wasm(
+                    t,
+                    out1,
+                    prev.as_deref_mut(),
+                    dst,
+                    i + 2,
+                    has_north,
+                    fmask,
+                    xmask,
+                );
+                i += 4;
+            }
+            acc = [
+                u64x2_extract_lane::<0>(carry),
+                u64x2_extract_lane::<1>(carry),
+                0,
+                0,
+            ];
         } else if CH == 4 {
             let mut carry0 = u64x2(acc[0], acc[1]);
             let mut carry1 = u64x2(acc[2], acc[3]);
@@ -2383,16 +2549,27 @@ mod tests {
         let samples32 = [SampleType::U32, SampleType::I32, SampleType::F32];
         let samples64 = [SampleType::U64, SampleType::I64, SampleType::F64];
 
-        let mut p32: Vec<(u8, Vec<PlanarCase32>, Vec<PlanarCase32>, Vec<PlanarCase32>)> =
-            Vec::new();
-        let mut p64: Vec<(u8, Vec<PlanarCase64>, Vec<PlanarCase64>, Vec<PlanarCase64>)> =
-            Vec::new();
+        let mut p32: Vec<(
+            u8,
+            Vec<PlanarCase32>,
+            Vec<PlanarCase32>,
+            Vec<PlanarCase32>,
+            Vec<PlanarCase32>,
+        )> = Vec::new();
+        let mut p64: Vec<(
+            u8,
+            Vec<PlanarCase64>,
+            Vec<PlanarCase64>,
+            Vec<PlanarCase64>,
+            Vec<PlanarCase64>,
+        )> = Vec::new();
         for (si, &st) in samples32.iter().enumerate() {
             for mode in 0u8..4 {
                 let base = 0x1000 + (si as u64) * 0x100 + u64::from(mode);
                 p32.push((
                     mode,
                     make_planar32::<1>(mode, st, base + 0x10),
+                    make_planar32::<2>(mode, st, base + 0x18),
                     make_planar32::<3>(mode, st, base + 0x20),
                     make_planar32::<4>(mode, st, base + 0x30),
                 ));
@@ -2404,6 +2581,7 @@ mod tests {
                 p64.push((
                     mode,
                     make_planar64::<1>(mode, st, base + 0x10),
+                    make_planar64::<2>(mode, st, base + 0x18),
                     make_planar64::<3>(mode, st, base + 0x20),
                     make_planar64::<4>(mode, st, base + 0x30),
                 ));
@@ -2417,6 +2595,7 @@ mod tests {
                 let base = 0x7000 + (si as u64) * 0x100;
                 (
                     make_ordered32::<1>(st, base + 1),
+                    make_ordered32::<2>(st, base + 2),
                     make_ordered32::<3>(st, base + 3),
                     make_ordered32::<4>(st, base + 4),
                 )
@@ -2429,6 +2608,7 @@ mod tests {
                 let base = 0x8000 + (si as u64) * 0x100;
                 (
                     make_ordered64::<1>(st, base + 1),
+                    make_ordered64::<2>(st, base + 2),
                     make_ordered64::<3>(st, base + 3),
                     make_ordered64::<4>(st, base + 4),
                 )
@@ -2436,23 +2616,27 @@ mod tests {
             .collect();
 
         let report = for_each_token_permutation(CompileTimePolicy::Warn, |perm| {
-            for (mode, c1, c3, c4) in &p32 {
+            for (mode, c1, c2, c3, c4) in &p32 {
                 check_planar32::<1>(*mode, c1, perm);
+                check_planar32::<2>(*mode, c2, perm);
                 check_planar32::<3>(*mode, c3, perm);
                 check_planar32::<4>(*mode, c4, perm);
             }
-            for (mode, c1, c3, c4) in &p64 {
+            for (mode, c1, c2, c3, c4) in &p64 {
                 check_planar64::<1>(*mode, c1, perm);
+                check_planar64::<2>(*mode, c2, perm);
                 check_planar64::<3>(*mode, c3, perm);
                 check_planar64::<4>(*mode, c4, perm);
             }
-            for (c1, c3, c4) in &o32 {
+            for (c1, c2, c3, c4) in &o32 {
                 check_ordered32::<1>(c1, perm);
+                check_ordered32::<2>(c2, perm);
                 check_ordered32::<3>(c3, perm);
                 check_ordered32::<4>(c4, perm);
             }
-            for (c1, c3, c4) in &o64 {
+            for (c1, c2, c3, c4) in &o64 {
                 check_ordered64::<1>(c1, perm);
+                check_ordered64::<2>(c2, perm);
                 check_ordered64::<3>(c3, perm);
                 check_ordered64::<4>(c4, perm);
             }

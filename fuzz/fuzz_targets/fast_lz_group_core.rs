@@ -3,11 +3,12 @@
 // structure-aware.
 //
 // Input: `w0 w1 · rows · format · filter · codec · flags · nmut · nmut × (pos u24le · op u8) · body`
-// - geometry: width 1..=600, rows 1..=64, format one of Gray/RGB/RGBA ×
-//   U8/U16/F16/U32/I32/F32/U64/I64/F64, a filter id 0..=18 (0 raw, 1..=6
-//   ordered 8/16-bit, 7..=12 planar 8/16-bit, 13..=14 polymorphic wide
-//   ordered/planar, 15..=18 polymorphic provisional shared Zstd-candidate
-//   filters, 19.. unassigned; biased toward the format's own) and a codec byte
+// - geometry: width 1..=600, rows 1..=64, format one of all 8 channel layouts ×
+//   11 sample types, a filter id 0..=21 (0 raw, 1..=6 ordered 8/16-bit,
+//   7..=12 planar 8/16-bit, 13..=14 polymorphic wide ordered/planar,
+//   15..=17 polymorphic Zstd survivors, 18 per-plane planar predictor,
+//   19..=21 study candidates raw-planes/opaque-RGBA-RGB/palette-rowmix,
+//   22.. unassigned; biased toward the format's own) and a codec byte
 //   (mostly 0 misa77 / 1 MinLZ, sometimes another);
 // - `flags` bit 0 clear: `body` is the compressed stream itself;
 // - `flags` bit 0 set: `body` is cycled into the exact raw (filtered) group
@@ -26,38 +27,99 @@ use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
 use imij::__fuzz::FastLzGroup;
 use imij::{Channels, SampleType};
 
-/// Supported group formats.
-pub const FORMATS: [(Channels, SampleType); 27] = [
+/// Supported group formats: all 8 channel layouts × all 11 sample types.
+pub const FORMATS: [(Channels, SampleType); 88] = [
     (Channels::Gray, SampleType::U8),
+    (Channels::GrayAlpha, SampleType::U8),
     (Channels::Rgb, SampleType::U8),
     (Channels::Rgba, SampleType::U8),
+    (Channels::Cmyk, SampleType::U8),
+    (Channels::Oklab, SampleType::U8),
+    (Channels::OklabAlpha, SampleType::U8),
+    (Channels::Scalar, SampleType::U8),
+    (Channels::Gray, SampleType::I8),
+    (Channels::GrayAlpha, SampleType::I8),
+    (Channels::Rgb, SampleType::I8),
+    (Channels::Rgba, SampleType::I8),
+    (Channels::Cmyk, SampleType::I8),
+    (Channels::Oklab, SampleType::I8),
+    (Channels::OklabAlpha, SampleType::I8),
+    (Channels::Scalar, SampleType::I8),
     (Channels::Gray, SampleType::U16),
+    (Channels::GrayAlpha, SampleType::U16),
     (Channels::Rgb, SampleType::U16),
     (Channels::Rgba, SampleType::U16),
+    (Channels::Cmyk, SampleType::U16),
+    (Channels::Oklab, SampleType::U16),
+    (Channels::OklabAlpha, SampleType::U16),
+    (Channels::Scalar, SampleType::U16),
+    (Channels::Gray, SampleType::I16),
+    (Channels::GrayAlpha, SampleType::I16),
+    (Channels::Rgb, SampleType::I16),
+    (Channels::Rgba, SampleType::I16),
+    (Channels::Cmyk, SampleType::I16),
+    (Channels::Oklab, SampleType::I16),
+    (Channels::OklabAlpha, SampleType::I16),
+    (Channels::Scalar, SampleType::I16),
     (Channels::Gray, SampleType::F16),
+    (Channels::GrayAlpha, SampleType::F16),
     (Channels::Rgb, SampleType::F16),
     (Channels::Rgba, SampleType::F16),
+    (Channels::Cmyk, SampleType::F16),
+    (Channels::Oklab, SampleType::F16),
+    (Channels::OklabAlpha, SampleType::F16),
+    (Channels::Scalar, SampleType::F16),
     (Channels::Gray, SampleType::U32),
+    (Channels::GrayAlpha, SampleType::U32),
     (Channels::Rgb, SampleType::U32),
     (Channels::Rgba, SampleType::U32),
+    (Channels::Cmyk, SampleType::U32),
+    (Channels::Oklab, SampleType::U32),
+    (Channels::OklabAlpha, SampleType::U32),
+    (Channels::Scalar, SampleType::U32),
     (Channels::Gray, SampleType::I32),
+    (Channels::GrayAlpha, SampleType::I32),
     (Channels::Rgb, SampleType::I32),
     (Channels::Rgba, SampleType::I32),
+    (Channels::Cmyk, SampleType::I32),
+    (Channels::Oklab, SampleType::I32),
+    (Channels::OklabAlpha, SampleType::I32),
+    (Channels::Scalar, SampleType::I32),
     (Channels::Gray, SampleType::F32),
+    (Channels::GrayAlpha, SampleType::F32),
     (Channels::Rgb, SampleType::F32),
     (Channels::Rgba, SampleType::F32),
+    (Channels::Cmyk, SampleType::F32),
+    (Channels::Oklab, SampleType::F32),
+    (Channels::OklabAlpha, SampleType::F32),
+    (Channels::Scalar, SampleType::F32),
     (Channels::Gray, SampleType::U64),
+    (Channels::GrayAlpha, SampleType::U64),
     (Channels::Rgb, SampleType::U64),
     (Channels::Rgba, SampleType::U64),
+    (Channels::Cmyk, SampleType::U64),
+    (Channels::Oklab, SampleType::U64),
+    (Channels::OklabAlpha, SampleType::U64),
+    (Channels::Scalar, SampleType::U64),
     (Channels::Gray, SampleType::I64),
+    (Channels::GrayAlpha, SampleType::I64),
     (Channels::Rgb, SampleType::I64),
     (Channels::Rgba, SampleType::I64),
+    (Channels::Cmyk, SampleType::I64),
+    (Channels::Oklab, SampleType::I64),
+    (Channels::OklabAlpha, SampleType::I64),
+    (Channels::Scalar, SampleType::I64),
     (Channels::Gray, SampleType::F64),
+    (Channels::GrayAlpha, SampleType::F64),
     (Channels::Rgb, SampleType::F64),
     (Channels::Rgba, SampleType::F64),
+    (Channels::Cmyk, SampleType::F64),
+    (Channels::Oklab, SampleType::F64),
+    (Channels::OklabAlpha, SampleType::F64),
+    (Channels::Scalar, SampleType::F64),
 ];
 
-/// The ordered filter id the encoder uses for a format.
+/// The ordered/natural filter id the encoder uses for a format.
 pub fn natural_filter(ch: Channels, st: SampleType) -> u8 {
     match (ch, st) {
         (Channels::Rgb, SampleType::U8) => 1,
@@ -67,7 +129,11 @@ pub fn natural_filter(ch: Channels, st: SampleType) -> u8 {
         (Channels::Rgba, SampleType::U16 | SampleType::F16) => 5,
         (Channels::Gray, SampleType::U16 | SampleType::F16) => 6,
         (
-            Channels::Gray | Channels::Rgb | Channels::Rgba,
+            _,
+            SampleType::U8 | SampleType::U16 | SampleType::F16 | SampleType::I8 | SampleType::I16,
+        ) => 18,
+        (
+            _,
             SampleType::U32
             | SampleType::I32
             | SampleType::F32
@@ -81,50 +147,70 @@ pub fn natural_filter(ch: Channels, st: SampleType) -> u8 {
 
 /// The planar per-row predictor filter id for a format.
 pub fn planar_filter(ch: Channels, st: SampleType) -> u8 {
-    let n = natural_filter(ch, st);
-    match st.bytes() {
-        1 | 2 => n + 6,
-        4 | 8 => 14,
+    match (ch, st) {
+        (Channels::Rgb, SampleType::U8) => 7,
+        (Channels::Rgba, SampleType::U8) => 8,
+        (Channels::Gray, SampleType::U8) => 9,
+        (Channels::Rgb, SampleType::U16 | SampleType::F16) => 10,
+        (Channels::Rgba, SampleType::U16 | SampleType::F16) => 11,
+        (Channels::Gray, SampleType::U16 | SampleType::F16) => 12,
+        (
+            _,
+            SampleType::U8 | SampleType::U16 | SampleType::F16 | SampleType::I8 | SampleType::I16,
+        ) => 18,
+        (
+            _,
+            SampleType::U32
+            | SampleType::I32
+            | SampleType::F32
+            | SampleType::U64
+            | SampleType::I64
+            | SampleType::F64,
+        ) => 14,
         _ => 0,
     }
 }
 
 pub fn is_planar_filter(filter: u8) -> bool {
-    (7..=12).contains(&filter) || filter == 14
+    (7..=12).contains(&filter) || filter == 14 || filter == 18
 }
 
-/// Predictor-id streams in one planar filter group: one per channel for the
-/// frozen 8/16-bit filters, one shared stream for wide-word filters.
+/// Predictor-id streams in one planar filter group: one per channel for
+/// 8/16-bit planar filters (`7..=12`, `18`), one shared stream for wide-word.
 pub fn predictor_planes(filter: u8, ch: Channels) -> usize {
-    if (7..=12).contains(&filter) {
+    if (7..=12).contains(&filter) || filter == 18 {
         ch.count()
     } else {
         1
     }
 }
 
-/// Whether the decoder admits `filter` for this format. Some filters also
-/// have geometry limits (notably block2d's 8×8 minimum); use
-/// [`filter_valid_for`] when geometry is known.
+/// Whether the decoder admits `filter` for this format.
 pub fn filter_valid(filter: u8, ch: Channels, st: SampleType) -> bool {
     if filter == 0 || filter == natural_filter(ch, st) || filter == planar_filter(ch, st) {
         return true;
     }
     match filter {
-        15 | 16 => matches!(ch, Channels::Rgb | Channels::Rgba) && st == SampleType::U8,
-        17 | 18 => ch == Channels::Rgb && st == SampleType::U8,
+        15 | 16 | 21 => matches!(ch, Channels::Rgb | Channels::Rgba) && st == SampleType::U8,
+        17 => ch == Channels::Rgb && st == SampleType::U8,
+        18 => matches!(
+            st,
+            SampleType::U8 | SampleType::U16 | SampleType::F16 | SampleType::I8 | SampleType::I16
+        ),
+        19 => ch.count() >= 2 && matches!(st, SampleType::U8 | SampleType::I8),
+        20 => ch == Channels::Rgba && st == SampleType::U8,
         _ => false,
     }
 }
 
-/// Format admission plus the geometry limits of the filter inverse.
+/// Format admission for the filter inverse (all remaining filters admit every
+/// group geometry allowed by `group_fits`).
 pub fn filter_valid_for(g: &Geom, filter: u8) -> bool {
     filter_valid(filter, g.ch, g.st)
-        && (filter != 18 || ((8..=32767).contains(&g.width) && (8..=32767).contains(&g.rows)))
 }
 
 /// Worst-case raw (filtered, uncompressed) group bytes for `filter`. Fixed
-/// filters return their exact length; variable-size palette/block2d filters
+/// filters return their exact length; variable-size palette/opaque filters
 /// return the allocation/admission bound.
 pub fn raw_group_len(g: &Geom, filter: u8) -> usize {
     let px = g.row_bytes() * g.rows;
@@ -134,9 +220,13 @@ pub fn raw_group_len(g: &Geom, filter: u8) -> usize {
         px + g.rows.div_ceil(4)
     } else if filter == 17 {
         g.width * g.rows + 1 + 256 * 3
-    } else if filter == 18 {
-        let blocks = g.width.div_ceil(8) * g.rows.div_ceil(8);
-        px + blocks.div_ceil(4) + blocks * 4
+    } else if filter == 20 {
+        let px_rgb = g.width * g.rows * 3;
+        let planar = px_rgb + (3 * g.rows).div_ceil(4);
+        let pal = 1 + 256 * 3 + g.rows.div_ceil(4) + g.width * g.rows;
+        1 + planar.max(pal)
+    } else if filter == 21 {
+        1 + 256 * g.ch.count() + g.rows.div_ceil(4) + g.width * g.rows
     } else {
         px
     }
@@ -295,8 +385,8 @@ pub fn run_with(data: &[u8], compress: Compress<'_>, tiers: bool) {
         0 | 1 => planar_filter(ch, st),
         2 => natural_filter(ch, st),
         3 | 4 => 0,
-        5 => 15 + ((data[4] >> 3) % 4), // 15..=18 Zstd candidates
-        _ => (data[4] >> 3) % 24,       // 0..=18 assigned, 19..=23 unassigned
+        5 => 15 + ((data[4] >> 3) % 7), // 15..=21 polymorphic provisional
+        _ => (data[4] >> 3) % 26,       // 0..=21 assigned, 22..=25 unassigned
     };
     let codec = match data[5] % 8 {
         0..=2 => 0,
@@ -334,13 +424,32 @@ pub fn run_with(data: &[u8], compress: Compress<'_>, tiers: bool) {
         } else {
             pixels.extend(body.iter().copied().cycle().take(px_len));
         }
-        if filter == 17 && ch == Channels::Rgb && st == SampleType::U8 {
+        if matches!(filter, 17 | 21) && ch == Channels::Rgb && st == SampleType::U8 {
             // Keep palette witnesses inside the 256-color admission while
             // retaining structure in all three channels.
             for px in pixels.as_chunks_mut::<3>().0.iter_mut() {
                 let idx =
                     (usize::from(px[0]) + usize::from(px[1]) * 3 + usize::from(px[2]) * 7) % 41;
                 *px = [(idx * 5) as u8, (idx * 11) as u8, (idx * 17) as u8];
+            }
+        } else if filter == 21 && ch == Channels::Rgba && st == SampleType::U8 {
+            for px in pixels.as_chunks_mut::<4>().0.iter_mut() {
+                let idx = (usize::from(px[0])
+                    + usize::from(px[1]) * 3
+                    + usize::from(px[2]) * 7
+                    + usize::from(px[3]) * 11)
+                    % 41;
+                *px = [
+                    (idx * 5) as u8,
+                    (idx * 11) as u8,
+                    (idx * 17) as u8,
+                    if idx % 3 == 0 { 255 } else { (idx * 23) as u8 },
+                ];
+            }
+        } else if filter == 20 && ch == Channels::Rgba && st == SampleType::U8 {
+            // Opaque RGBA witness (alpha == 255).
+            for px in pixels.as_chunks_mut::<4>().0.iter_mut() {
+                px[3] = 255;
             }
         }
         if filter_valid(filter, ch, st)

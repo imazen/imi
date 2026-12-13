@@ -86,9 +86,6 @@ impl FastLzGroup {
         if !spec.admits(channels, sample) {
             return Err(Error::InvalidInput("V4 fast-LZ filter format"));
         }
-        if !(spec.admits_geometry)(width, rows) {
-            return Err(Error::InvalidInput("V4 fast-LZ filter geometry"));
-        }
         let bpp = channels.count() * sample.bytes();
         if !crate::v4::fast_lz::group_fits(width, rows, bpp) {
             return Err(Error::TooLarge);
@@ -103,7 +100,16 @@ impl FastLzGroup {
             return Err(Error::InvalidInput("V4 fast-LZ raster extent"));
         }
         let mut out = Vec::new();
-        (spec.forward)(pixels, stride, width, rows, channels, sample, &mut out)?;
+        (spec.forward)(
+            pixels,
+            stride,
+            width,
+            rows,
+            channels,
+            sample,
+            &mut out,
+            &how_far::NoPulse,
+        )?;
         Ok(out)
     }
 

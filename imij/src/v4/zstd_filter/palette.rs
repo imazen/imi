@@ -62,7 +62,10 @@ pub(crate) fn make_palette_first_seen(pixels: &[u32]) -> Option<(Vec<[u8; 3]>, V
 }
 
 #[cfg(feature = "encode")]
-fn sort_palette_luminance(palette: &[[u8; 3]], indices: &[u8]) -> (Vec<[u8; 3]>, Vec<u8>) {
+pub(crate) fn sort_palette_luminance(
+    palette: &[[u8; 3]],
+    indices: &[u8],
+) -> (Vec<[u8; 3]>, Vec<u8>) {
     let n = palette.len();
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_unstable_by_key(|&i| {
@@ -81,7 +84,29 @@ fn sort_palette_luminance(palette: &[[u8; 3]], indices: &[u8]) -> (Vec<[u8; 3]>,
 }
 
 #[cfg(feature = "encode")]
-pub(super) fn make_rgba_palette(
+pub(crate) fn sort_rgba_palette_luminance(
+    palette: &[[u8; 4]],
+    indices: &[u8],
+) -> (Vec<[u8; 4]>, Vec<u8>) {
+    let n = palette.len();
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_unstable_by_key(|&i| {
+        let [r, g, b, a] = palette[i];
+        let luma = 77u32 * u32::from(r) + 150 * u32::from(g) + 29 * u32::from(b);
+        (a, luma, g, r, b)
+    });
+    let mut sorted = Vec::with_capacity(n);
+    let mut remap = [0u8; 256];
+    for (new_idx, &old_idx) in order.iter().enumerate() {
+        sorted.push(palette[old_idx]);
+        remap[old_idx] = new_idx as u8;
+    }
+    let remapped = indices.iter().map(|&idx| remap[idx as usize]).collect();
+    (sorted, remapped)
+}
+
+#[cfg(feature = "encode")]
+pub(crate) fn make_rgba_palette(
     rows_bytes: &[u8],
     width: usize,
     height: usize,
@@ -245,13 +270,30 @@ pub(super) fn build_palette_packed(
 }
 
 #[cfg(feature = "encode")]
-pub(super) fn build_palette_row_mix_body(indices: &[u8], width: usize, height: usize) -> Vec<u8> {
+pub(crate) fn write_palette_row_mix_into(
+    indices: &[u8],
+    width: usize,
+    height: usize,
+    dst: &mut [u8],
+) -> Result<(), Error> {
     let modes_len = row_modes2_bytes(height);
-    let mut body = vec![0u8; modes_len + indices.len()];
-    let (modes, out) = body.split_at_mut(modes_len);
-    let mut sub_row = vec![0u8; width];
-    let mut xor_row = vec![0u8; width];
-    let mut up_row = vec![0u8; width];
+    let (modes, out) = dst.split_at_mut(modes_len);
+    modes.fill(0);
+    let mut sub_row = Vec::new();
+    sub_row
+        .try_reserve_exact(width)
+        .map_err(|_| Error::TooLarge)?;
+    sub_row.resize(width, 0);
+    let mut xor_row = Vec::new();
+    xor_row
+        .try_reserve_exact(width)
+        .map_err(|_| Error::TooLarge)?;
+    xor_row.resize(width, 0);
+    let mut up_row = Vec::new();
+    up_row
+        .try_reserve_exact(width)
+        .map_err(|_| Error::TooLarge)?;
+    up_row.resize(width, 0);
 
     for y in 0..height {
         let cur = y * width;
@@ -290,6 +332,15 @@ pub(super) fn build_palette_row_mix_body(indices: &[u8], width: usize, height: u
         };
         out[cur..cur + width].copy_from_slice(chosen);
     }
+    Ok(())
+}
+
+#[cfg(feature = "encode")]
+pub(super) fn build_palette_row_mix_body(indices: &[u8], width: usize, height: usize) -> Vec<u8> {
+    let modes_len = row_modes2_bytes(height);
+    let mut body = vec![0u8; modes_len + indices.len()];
+    write_palette_row_mix_into(indices, width, height, &mut body)
+        .expect("bounded palette row-mix allocation");
     body
 }
 
@@ -339,7 +390,7 @@ fn parse_palette4(r: &mut ByteReader<'_>) -> Result<([[u8; 4]; 256], usize), Err
 }
 
 #[inline]
-fn check_indices(indices: &[u8], palette_len: usize) -> Result<(), Error> {
+pub(crate) fn check_indices(indices: &[u8], palette_len: usize) -> Result<(), Error> {
     if palette_len == 256 {
         return Ok(());
     }

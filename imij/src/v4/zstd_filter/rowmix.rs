@@ -731,15 +731,6 @@ pub(super) fn decode_rgb8_body(
             }
             Ok(())
         }
-        KIND_BLOCK2D => block2d::decode_block2d(
-            r,
-            (width, height),
-            output,
-            stride,
-            scratch,
-            shared,
-            check_row,
-        ),
         KIND_PALETTE_PACKED | KIND_PALETTE_ROW_MIX => palette::decode_rgb_palette(
             kind,
             r,

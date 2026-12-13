@@ -46,7 +46,7 @@ fn filtered_roundtrip(
 }
 
 #[test]
-fn all_twelve_wire_kinds_match_source_on_every_available_tier() {
+fn all_active_wire_kinds_match_source_on_every_available_tier() {
     let (w, h) = (67, 35);
     let rgb: Vec<u8> = (0..w * h)
         .flat_map(|i| {
@@ -72,7 +72,6 @@ fn all_twelve_wire_kinds_match_source_on_every_available_tier() {
         build_packed_rgb_rowmix(&words, w, h, true),
         build_three_planes_rowmix6(&sg, &dr, &db, w, h),
         build_packed_rgb_rowmix6(&words, w, h, true),
-        selector::build_block2d_candidate(&words, w, h).unwrap(),
     ];
     for (kind, candidate) in rgb_candidates.iter().enumerate() {
         assert_eq!(candidate.header[0], kind as u8);
@@ -107,7 +106,7 @@ fn all_twelve_wire_kinds_match_source_on_every_available_tier() {
         },
         build_gray8_rowmix(&gray, w, h, w),
     ] {
-        assert_eq!(candidate.header[0], 9);
+        assert_eq!(candidate.header[0], 8);
         filtered_roundtrip(&candidate, Channels::Gray, SampleType::U8, w, h, &gray);
     }
     let rgba: Vec<_> = rgb
@@ -158,7 +157,7 @@ fn all_twelve_wire_kinds_match_source_on_every_available_tier() {
             &rgba,
         ),
     ] {
-        assert_eq!(&candidate.header[..2], &[10, subkind]);
+        assert_eq!(&candidate.header[..2], &[9, subkind]);
         filtered_roundtrip(&candidate, Channels::Rgba, SampleType::U8, w, h, expected);
     }
     let wide: Vec<_> = rgba
@@ -167,10 +166,84 @@ fn all_twelve_wire_kinds_match_source_on_every_available_tier() {
         .collect();
     for sg in [false, true] {
         let candidate = build_wide16_split(&wide, w, h, w * 8, 4, sg);
-        assert_eq!(candidate.header[0], 11);
+        assert_eq!(candidate.header[0], 10);
         filtered_roundtrip(&candidate, Channels::Rgba, SampleType::U16, w, h, &wide);
         filtered_roundtrip(&candidate, Channels::Rgba, SampleType::F16, w, h, &wide);
     }
+}
+
+#[test]
+fn unassigned_and_removed_wire_kinds_are_rejected_as_corrupt() {
+    let mut scratch = ZstdFilterScratch::default();
+    let (w, h) = (16usize, 16usize);
+    let mut comp = dict::GroupCompressor::new(1);
+    let mut frame = Vec::new();
+    comp.compress(&mut frame, &[0u8; 64]).unwrap();
+
+    // RGB8 rejects kind 8 (now Gray8; previously Block2D) and unassigned kind 11+.
+    for bad_kind in [8u8, 11, 255] {
+        let mut direct = vec![bad_kind];
+        put_varint(&mut direct, 64);
+        direct.extend_from_slice(&frame);
+        let mut out_rgb = vec![0xA5u8; w * h * 3];
+        let err = decode_filter_group(
+            (w, h),
+            Channels::Rgb,
+            SampleType::U8,
+            &direct,
+            &mut out_rgb,
+            w * 3,
+            &mut scratch,
+            None,
+            &mut || Ok(()),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, Error::Corrupt(_)),
+            "expected Corrupt for RGB8 kind {bad_kind}, got {err:?}"
+        );
+        assert!(out_rgb.iter().all(|&b| b == 0xA5));
+
+        // Opaque-RGBA wrapper referencing inner RGB8 kind 8 or unassigned kind 11+ also fails closed.
+        let mut wrapped = vec![KIND_RGBA8, RGBA_SUB_OPAQUE_RGB, bad_kind];
+        put_varint(&mut wrapped, 64);
+        wrapped.extend_from_slice(&frame);
+        let mut out_rgba = vec![0x5Au8; w * h * 4];
+        let err = decode_filter_group(
+            (w, h),
+            Channels::Rgba,
+            SampleType::U8,
+            &wrapped,
+            &mut out_rgba,
+            w * 4,
+            &mut scratch,
+            None,
+            &mut || Ok(()),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, Error::Corrupt(_)),
+            "expected Corrupt for wrapped RGB8 kind {bad_kind}, got {err:?}"
+        );
+        assert!(out_rgba.iter().all(|&b| b == 0x5A));
+    }
+
+    // Unassigned kind 11 is rejected on Gray8 and Wide16 as well.
+    let mut out_gray = vec![0x33u8; w * h];
+    let err = decode_filter_group(
+        (w, h),
+        Channels::Gray,
+        SampleType::U8,
+        &[11u8, 0, 0],
+        &mut out_gray,
+        w,
+        &mut scratch,
+        None,
+        &mut || Ok(()),
+    )
+    .unwrap_err();
+    assert!(matches!(err, Error::Corrupt(_)));
+    assert!(out_gray.iter().all(|&b| b == 0x33));
 }
 
 #[test]
