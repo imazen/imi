@@ -226,7 +226,7 @@ fn reference_rows_with_empty_trailing_lanes() {
         let lw = w.div_ceil(NL);
         let widths = core::array::from_fn(|l| w.saturating_sub(l * lw).min(lw) as u32);
         let mut dst = vec![vec![0u16; lw * NL]];
-        ref_row(&p, &row, &widths, lw, &mut dst);
+        ref_row(&p.info, &p.layout, &row, &widths, lw, &mut dst);
         for (l, &width) in widths.iter().enumerate() {
             for x in 0..width as usize {
                 assert_eq!(
@@ -268,7 +268,7 @@ fn rgb8_reference_rows_with_empty_trailing_lanes() {
         let lw = w.div_ceil(NL);
         let widths = core::array::from_fn(|l| w.saturating_sub(l * lw).min(lw) as u32);
         let mut dst = vec![vec![0u16; lw * NL]; 3];
-        ref_row(&p, &row, &widths, lw, &mut dst);
+        ref_row(&p.info, &p.layout, &row, &widths, lw, &mut dst);
         assert_eq!(dst.len(), 3);
         let mut channels = p.layout.slot_channel.clone();
         channels.sort_unstable();
