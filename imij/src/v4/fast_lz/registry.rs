@@ -43,11 +43,7 @@ pub(crate) struct FilterScratch {
     pub(crate) prev8: Vec<u8>,
     pub(crate) prev16: Vec<u16>,
     #[cfg(feature = "extended")]
-    pub(crate) residuals32: Vec<u32>,
-    #[cfg(feature = "extended")]
     pub(crate) prev32: Vec<u32>,
-    #[cfg(feature = "extended")]
-    pub(crate) residuals64: Vec<u64>,
     #[cfg(feature = "extended")]
     pub(crate) prev64: Vec<u64>,
 }
@@ -65,12 +61,10 @@ impl FilterScratch {
         }
         #[cfg(feature = "extended")]
         if width != 4 {
-            self.residuals32 = Vec::new();
             self.prev32 = Vec::new();
         }
         #[cfg(feature = "extended")]
         if width != 8 {
-            self.residuals64 = Vec::new();
             self.prev64 = Vec::new();
         }
     }
@@ -494,7 +488,7 @@ pub(crate) static FILTERS: &[FilterSpec] = &[
     #[cfg(feature = "extended")]
     spec!(
         FILTER_ORDERED_WIDE,
-        true,
+        false,
         CH_GRAY_RGB_RGBA,
         S_WIDE,
         false,

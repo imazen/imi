@@ -24,6 +24,7 @@ const BAD_WIDE: Error = Error::Corrupt("V4 fast-LZ wide filter");
 trait WideWord: Copy {
     const BYTES: usize;
     const ZERO: Self;
+    #[cfg(feature = "encode")]
     fn read_le(src: &[u8]) -> Self;
     #[cfg(feature = "encode")]
     fn le_bytes(self) -> [u8; 8];
@@ -39,14 +40,20 @@ trait WideWord: Copy {
     fn ordered(self, sample: SampleType) -> Self;
     fn planar_row<const CH: usize>(
         mode: u8,
-        res: &[Self],
+        body: &[u8],
+        row_base: usize,
+        row_words: usize,
+        nwords: usize,
         prev: &mut [Self],
         dst: &mut [u8],
         sample: SampleType,
     );
     fn ordered_row<const CH: usize>(
-        res: &[Self],
-        prev: &mut [Self],
+        body: &[u8],
+        row_base: usize,
+        row_words: usize,
+        nwords: usize,
+        col0_prev: &mut [Self; 4],
         dst: &mut [u8],
         sample: SampleType,
         first_row: bool,
@@ -57,6 +64,7 @@ impl WideWord for u32 {
     const BYTES: usize = 4;
     const ZERO: Self = 0;
 
+    #[cfg(feature = "encode")]
     #[inline]
     fn read_le(src: &[u8]) -> Self {
         Self::from_le_bytes(src[..4].try_into().expect("u32 word"))
@@ -107,26 +115,30 @@ impl WideWord for u32 {
     #[inline]
     fn planar_row<const CH: usize>(
         mode: u8,
-        res: &[Self],
+        body: &[u8],
+        row_base: usize,
+        row_words: usize,
+        nwords: usize,
         prev: &mut [Self],
         dst: &mut [u8],
         sample: SampleType,
     ) {
-        let width = res.len() / CH;
-        let rows: [&[u32]; CH] = core::array::from_fn(|cp| &res[cp * width..(cp + 1) * width]);
-        super::wide_row::planar_row32::<CH>(mode, rows, prev, dst, sample);
+        let p: [&[u8]; 4] = core::array::from_fn(|k| &body[k * nwords + row_base..][..row_words]);
+        super::wide_row::planar_row32::<CH>(mode, p, prev, dst, sample);
     }
     #[inline]
     fn ordered_row<const CH: usize>(
-        res: &[Self],
-        prev: &mut [Self],
+        body: &[u8],
+        row_base: usize,
+        row_words: usize,
+        nwords: usize,
+        col0_prev: &mut [Self; 4],
         dst: &mut [u8],
         sample: SampleType,
         first_row: bool,
     ) {
-        let width = res.len() / CH;
-        let rows: [&[u32]; CH] = core::array::from_fn(|cp| &res[cp * width..(cp + 1) * width]);
-        super::wide_row::ordered_row32::<CH>(rows, prev, dst, sample, first_row);
+        let p: [&[u8]; 4] = core::array::from_fn(|k| &body[k * nwords + row_base..][..row_words]);
+        super::wide_row::ordered_row32::<CH>(p, col0_prev, dst, sample, first_row);
     }
 }
 
@@ -134,6 +146,7 @@ impl WideWord for u64 {
     const BYTES: usize = 8;
     const ZERO: Self = 0;
 
+    #[cfg(feature = "encode")]
     #[inline]
     fn read_le(src: &[u8]) -> Self {
         Self::from_le_bytes(src[..8].try_into().expect("u64 word"))
@@ -183,26 +196,30 @@ impl WideWord for u64 {
     #[inline]
     fn planar_row<const CH: usize>(
         mode: u8,
-        res: &[Self],
+        body: &[u8],
+        row_base: usize,
+        row_words: usize,
+        nwords: usize,
         prev: &mut [Self],
         dst: &mut [u8],
         sample: SampleType,
     ) {
-        let width = res.len() / CH;
-        let rows: [&[u64]; CH] = core::array::from_fn(|cp| &res[cp * width..(cp + 1) * width]);
-        super::wide_row::planar_row64::<CH>(mode, rows, prev, dst, sample);
+        let p: [&[u8]; 8] = core::array::from_fn(|k| &body[k * nwords + row_base..][..row_words]);
+        super::wide_row::planar_row64::<CH>(mode, p, prev, dst, sample);
     }
     #[inline]
     fn ordered_row<const CH: usize>(
-        res: &[Self],
-        prev: &mut [Self],
+        body: &[u8],
+        row_base: usize,
+        row_words: usize,
+        nwords: usize,
+        col0_prev: &mut [Self; 4],
         dst: &mut [u8],
         sample: SampleType,
         first_row: bool,
     ) {
-        let width = res.len() / CH;
-        let rows: [&[u64]; CH] = core::array::from_fn(|cp| &res[cp * width..(cp + 1) * width]);
-        super::wide_row::ordered_row64::<CH>(rows, prev, dst, sample, first_row);
+        let p: [&[u8]; 8] = core::array::from_fn(|k| &body[k * nwords + row_base..][..row_words]);
+        super::wide_row::ordered_row64::<CH>(p, col0_prev, dst, sample, first_row);
     }
 }
 
@@ -405,31 +422,8 @@ fn forward_planar_word<W: WideWord>(
     Ok(())
 }
 
-/// Reads one row of the byte-shuffled packed residual stream into
-/// channel-planar words.
-fn unshuffle_row<W: WideWord>(
-    body: &[u8],
-    width: usize,
-    row: usize,
-    channels: usize,
-    nwords: usize,
-    out: &mut [W],
-) {
-    let base = row * width * channels;
-    for x in 0..width {
-        for c in 0..channels {
-            let index = base + x * channels + c;
-            let mut bytes = [0u8; 8];
-            for (k, b) in bytes[..W::BYTES].iter_mut().enumerate() {
-                *b = body[k * nwords + index];
-            }
-            out[c * width + x] = W::read_le(&bytes);
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
-fn inverse_wide<W: WideWord>(
+fn inverse_wide_ordered<W: WideWord>(
     raw: &[u8],
     width: usize,
     rows: usize,
@@ -437,48 +431,115 @@ fn inverse_wide<W: WideWord>(
     sample: SampleType,
     output: &mut [u8],
     stride: usize,
-    residuals_scratch: &mut Vec<W>,
-    prev_scratch: &mut Vec<W>,
     check_row: &mut dyn FnMut() -> Result<(), Error>,
-    planar: bool,
 ) -> Result<(), Error> {
     let ch = channels.count();
     let row_words = width * ch;
     let nwords = row_words * rows;
-    let (packed, body) = if planar {
-        let np = pred_bytes(1, rows);
-        if raw.len() != np + nwords * W::BYTES || !validate_preds(&raw[..np], 1, rows) {
-            return Err(BAD_WIDE);
+    if raw.len() != nwords * W::BYTES {
+        return Err(BAD_WIDE);
+    }
+    let mut col0_prev = [W::ZERO; 4];
+    for y in 0..rows {
+        check_row()?;
+        let row_base = y * row_words;
+        let out_row = &mut output[y * stride..][..row_words * W::BYTES];
+        match ch {
+            1 => W::ordered_row::<1>(
+                raw,
+                row_base,
+                row_words,
+                nwords,
+                &mut col0_prev,
+                out_row,
+                sample,
+                y == 0,
+            ),
+            3 => W::ordered_row::<3>(
+                raw,
+                row_base,
+                row_words,
+                nwords,
+                &mut col0_prev,
+                out_row,
+                sample,
+                y == 0,
+            ),
+            4 => W::ordered_row::<4>(
+                raw,
+                row_base,
+                row_words,
+                nwords,
+                &mut col0_prev,
+                out_row,
+                sample,
+                y == 0,
+            ),
+            _ => unreachable!("wide filter channel count"),
         }
-        (&raw[..np], &raw[np..])
-    } else {
-        if raw.len() != nwords * W::BYTES {
-            return Err(BAD_WIDE);
-        }
-        (&[][..], raw)
-    };
-    ensure_zeroed(residuals_scratch, row_words, W::ZERO)?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn inverse_wide_planar<W: WideWord>(
+    raw: &[u8],
+    width: usize,
+    rows: usize,
+    channels: Channels,
+    sample: SampleType,
+    output: &mut [u8],
+    stride: usize,
+    prev_scratch: &mut Vec<W>,
+    check_row: &mut dyn FnMut() -> Result<(), Error>,
+) -> Result<(), Error> {
+    let ch = channels.count();
+    let row_words = width * ch;
+    let nwords = row_words * rows;
+    let np = pred_bytes(1, rows);
+    if raw.len() != np + nwords * W::BYTES || !validate_preds(&raw[..np], 1, rows) {
+        return Err(BAD_WIDE);
+    }
+    let (packed, body) = (&raw[..np], &raw[np..]);
     ensure_zeroed(prev_scratch, row_words, W::ZERO)?;
 
     for y in 0..rows {
         check_row()?;
-        unshuffle_row::<W>(body, width, y, ch, nwords, residuals_scratch);
-        let out_row = &mut output[y * stride..][..width * ch * W::BYTES];
-        if planar {
-            let mode = pred_at(packed, y);
-            match ch {
-                1 => W::planar_row::<1>(mode, residuals_scratch, prev_scratch, out_row, sample),
-                3 => W::planar_row::<3>(mode, residuals_scratch, prev_scratch, out_row, sample),
-                4 => W::planar_row::<4>(mode, residuals_scratch, prev_scratch, out_row, sample),
-                _ => unreachable!("wide filter channel count"),
-            }
-        } else {
-            match ch {
-                1 => W::ordered_row::<1>(residuals_scratch, prev_scratch, out_row, sample, y == 0),
-                3 => W::ordered_row::<3>(residuals_scratch, prev_scratch, out_row, sample, y == 0),
-                4 => W::ordered_row::<4>(residuals_scratch, prev_scratch, out_row, sample, y == 0),
-                _ => unreachable!("wide filter channel count"),
-            }
+        let row_base = y * row_words;
+        let out_row = &mut output[y * stride..][..row_words * W::BYTES];
+        let mode = pred_at(packed, y);
+        match ch {
+            1 => W::planar_row::<1>(
+                mode,
+                body,
+                row_base,
+                row_words,
+                nwords,
+                prev_scratch,
+                out_row,
+                sample,
+            ),
+            3 => W::planar_row::<3>(
+                mode,
+                body,
+                row_base,
+                row_words,
+                nwords,
+                prev_scratch,
+                out_row,
+                sample,
+            ),
+            4 => W::planar_row::<4>(
+                mode,
+                body,
+                row_base,
+                row_words,
+                nwords,
+                prev_scratch,
+                out_row,
+                sample,
+            ),
+            _ => unreachable!("wide filter channel count"),
         }
     }
     Ok(())
@@ -527,35 +588,15 @@ pub(crate) fn inverse_ordered_wide(
     sample: SampleType,
     output: &mut [u8],
     stride: usize,
-    scratch: &mut FilterScratch,
+    _scratch: &mut FilterScratch,
     check_row: &mut dyn FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
     match sample.bytes() {
-        4 => inverse_wide::<u32>(
-            raw,
-            width,
-            rows,
-            channels,
-            sample,
-            output,
-            stride,
-            &mut scratch.residuals32,
-            &mut scratch.prev32,
-            check_row,
-            false,
+        4 => inverse_wide_ordered::<u32>(
+            raw, width, rows, channels, sample, output, stride, check_row,
         ),
-        8 => inverse_wide::<u64>(
-            raw,
-            width,
-            rows,
-            channels,
-            sample,
-            output,
-            stride,
-            &mut scratch.residuals64,
-            &mut scratch.prev64,
-            check_row,
-            false,
+        8 => inverse_wide_ordered::<u64>(
+            raw, width, rows, channels, sample, output, stride, check_row,
         ),
         _ => Err(BAD_WIDE),
     }
@@ -574,7 +615,7 @@ pub(crate) fn inverse_planar_wide(
     check_row: &mut dyn FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
     match sample.bytes() {
-        4 => inverse_wide::<u32>(
+        4 => inverse_wide_planar::<u32>(
             raw,
             width,
             rows,
@@ -582,12 +623,10 @@ pub(crate) fn inverse_planar_wide(
             sample,
             output,
             stride,
-            &mut scratch.residuals32,
             &mut scratch.prev32,
             check_row,
-            true,
         ),
-        8 => inverse_wide::<u64>(
+        8 => inverse_wide_planar::<u64>(
             raw,
             width,
             rows,
@@ -595,10 +634,8 @@ pub(crate) fn inverse_planar_wide(
             sample,
             output,
             stride,
-            &mut scratch.residuals64,
             &mut scratch.prev64,
             check_row,
-            true,
         ),
         _ => Err(BAD_WIDE),
     }
