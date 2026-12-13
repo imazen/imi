@@ -10,11 +10,9 @@
 //! fused with packed output interleaving. This is the 32/64-bit extension of
 //! the study harness cited by the byte-filter lane brief.
 
-#[cfg(feature = "encode")]
-use alloc::vec;
 use alloc::vec::Vec;
 
-use super::registry::FilterScratch;
+use super::registry::{FilterScratch, ensure_zeroed};
 use crate::{Channels, Error, SampleType};
 
 #[cfg(feature = "encode")]
@@ -229,14 +227,21 @@ fn forward_ordered_word<W: WideWord>(
     out: &mut Vec<u8>,
 ) -> Result<(), Error> {
     let ch = channels.count();
-    let row_words = width * ch;
-    let nwords = row_words * rows;
+    let row_words = width.checked_mul(ch).ok_or(Error::TooLarge)?;
+    let nwords = row_words.checked_mul(rows).ok_or(Error::TooLarge)?;
+    let out_len = nwords.checked_mul(W::BYTES).ok_or(Error::TooLarge)?;
     out.clear();
-    out.try_reserve_exact(nwords * W::BYTES)
-        .map_err(|_| Error::TooLarge)?;
-    out.resize(nwords * W::BYTES, 0);
+    if out.capacity() < out_len {
+        *out = Vec::new();
+        out.try_reserve_exact(out_len)
+            .map_err(|_| Error::TooLarge)?;
+    }
+    out.resize(out_len, 0);
 
-    let mut prev = vec![W::ZERO; row_words];
+    let mut prev = Vec::new();
+    prev.try_reserve_exact(row_words)
+        .map_err(|_| Error::TooLarge)?;
+    prev.resize(row_words, W::ZERO);
     for y in 0..rows {
         let mut west = [W::ZERO; 4];
         let row = &pixels[y * stride..][..row_words * W::BYTES];
@@ -343,19 +348,38 @@ fn forward_planar_word<W: WideWord>(
     out: &mut Vec<u8>,
 ) -> Result<(), Error> {
     let ch = channels.count();
-    let row_words = width * ch;
-    let nwords = row_words * rows;
+    let row_words = width.checked_mul(ch).ok_or(Error::TooLarge)?;
+    let nwords = row_words.checked_mul(rows).ok_or(Error::TooLarge)?;
     let np = pred_bytes(1, rows);
+    let out_len = nwords
+        .checked_mul(W::BYTES)
+        .and_then(|n| np.checked_add(n))
+        .ok_or(Error::TooLarge)?;
     out.clear();
-    out.try_reserve_exact(np + nwords * W::BYTES)
-        .map_err(|_| Error::TooLarge)?;
-    out.resize(np + nwords * W::BYTES, 0);
+    if out.capacity() < out_len {
+        *out = Vec::new();
+        out.try_reserve_exact(out_len)
+            .map_err(|_| Error::TooLarge)?;
+    }
+    out.resize(out_len, 0);
     let (packed, body) = out.split_at_mut(np);
 
-    let mut ids = vec![0u8; rows];
-    let mut cur = vec![W::ZERO; row_words];
-    let mut prev = vec![W::ZERO; row_words];
-    let mut residuals = vec![W::ZERO; row_words];
+    let mut ids = Vec::new();
+    ids.try_reserve_exact(rows).map_err(|_| Error::TooLarge)?;
+    ids.resize(rows, 0u8);
+    let mut cur = Vec::new();
+    cur.try_reserve_exact(row_words)
+        .map_err(|_| Error::TooLarge)?;
+    cur.resize(row_words, W::ZERO);
+    let mut prev = Vec::new();
+    prev.try_reserve_exact(row_words)
+        .map_err(|_| Error::TooLarge)?;
+    prev.resize(row_words, W::ZERO);
+    let mut residuals = Vec::new();
+    residuals
+        .try_reserve_exact(row_words)
+        .map_err(|_| Error::TooLarge)?;
+    residuals.resize(row_words, W::ZERO);
     for y in 0..rows {
         let row = &pixels[y * stride..][..row_words * W::BYTES];
         for x in 0..width {
@@ -433,16 +457,8 @@ fn inverse_wide<W: WideWord>(
         }
         (&[][..], raw)
     };
-    residuals_scratch.clear();
-    residuals_scratch
-        .try_reserve_exact(row_words)
-        .map_err(|_| Error::TooLarge)?;
-    residuals_scratch.resize(row_words, W::ZERO);
-    prev_scratch.clear();
-    prev_scratch
-        .try_reserve_exact(row_words)
-        .map_err(|_| Error::TooLarge)?;
-    prev_scratch.resize(row_words, W::ZERO);
+    ensure_zeroed(residuals_scratch, row_words, W::ZERO)?;
+    ensure_zeroed(prev_scratch, row_words, W::ZERO)?;
 
     for y in 0..rows {
         check_row()?;
@@ -468,85 +484,125 @@ fn inverse_wide<W: WideWord>(
     Ok(())
 }
 
-macro_rules! wide_entry {
-    ($forward:ident, $inverse:ident, $word:ty, $res:ident, $prev:ident, $planar:expr) => {
-        #[cfg(feature = "encode")]
-        pub(crate) fn $forward(
-            pixels: &[u8],
-            stride: usize,
-            width: usize,
-            rows: usize,
-            channels: Channels,
-            sample: SampleType,
-            out: &mut Vec<u8>,
-        ) -> Result<(), Error> {
-            if $planar {
-                forward_planar_word::<$word>(pixels, stride, width, rows, channels, sample, out)
-            } else {
-                forward_ordered_word::<$word>(pixels, stride, width, rows, channels, sample, out)
-            }
-        }
-
-        pub(crate) fn $inverse(
-            raw: &[u8],
-            width: usize,
-            rows: usize,
-            channels: Channels,
-            sample: SampleType,
-            output: &mut [u8],
-            stride: usize,
-            scratch: &mut FilterScratch,
-            check_row: &mut dyn FnMut() -> Result<(), Error>,
-        ) -> Result<(), Error> {
-            inverse_wide::<$word>(
-                raw,
-                width,
-                rows,
-                channels,
-                sample,
-                output,
-                stride,
-                &mut scratch.$res,
-                &mut scratch.$prev,
-                check_row,
-                $planar,
-            )
-        }
-    };
+#[cfg(feature = "encode")]
+pub(crate) fn forward_ordered_wide(
+    pixels: &[u8],
+    stride: usize,
+    width: usize,
+    rows: usize,
+    channels: Channels,
+    sample: SampleType,
+    out: &mut Vec<u8>,
+) -> Result<(), Error> {
+    match sample.bytes() {
+        4 => forward_ordered_word::<u32>(pixels, stride, width, rows, channels, sample, out),
+        8 => forward_ordered_word::<u64>(pixels, stride, width, rows, channels, sample, out),
+        _ => Err(Error::InvalidInput("V4 fast-LZ wide filter sample")),
+    }
 }
 
-wide_entry!(
-    forward_ordered32,
-    inverse_ordered32,
-    u32,
-    residuals32,
-    prev32,
-    false
-);
-wide_entry!(
-    forward_planar32,
-    inverse_planar32,
-    u32,
-    residuals32,
-    prev32,
-    true
-);
-wide_entry!(
-    forward_ordered64,
-    inverse_ordered64,
-    u64,
-    residuals64,
-    prev64,
-    false
-);
-wide_entry!(
-    forward_planar64,
-    inverse_planar64,
-    u64,
-    residuals64,
-    prev64,
-    true
-);
+#[cfg(feature = "encode")]
+pub(crate) fn forward_planar_wide(
+    pixels: &[u8],
+    stride: usize,
+    width: usize,
+    rows: usize,
+    channels: Channels,
+    sample: SampleType,
+    out: &mut Vec<u8>,
+) -> Result<(), Error> {
+    match sample.bytes() {
+        4 => forward_planar_word::<u32>(pixels, stride, width, rows, channels, sample, out),
+        8 => forward_planar_word::<u64>(pixels, stride, width, rows, channels, sample, out),
+        _ => Err(Error::InvalidInput("V4 fast-LZ wide filter sample")),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn inverse_ordered_wide(
+    raw: &[u8],
+    width: usize,
+    rows: usize,
+    channels: Channels,
+    sample: SampleType,
+    output: &mut [u8],
+    stride: usize,
+    scratch: &mut FilterScratch,
+    check_row: &mut dyn FnMut() -> Result<(), Error>,
+) -> Result<(), Error> {
+    match sample.bytes() {
+        4 => inverse_wide::<u32>(
+            raw,
+            width,
+            rows,
+            channels,
+            sample,
+            output,
+            stride,
+            &mut scratch.residuals32,
+            &mut scratch.prev32,
+            check_row,
+            false,
+        ),
+        8 => inverse_wide::<u64>(
+            raw,
+            width,
+            rows,
+            channels,
+            sample,
+            output,
+            stride,
+            &mut scratch.residuals64,
+            &mut scratch.prev64,
+            check_row,
+            false,
+        ),
+        _ => Err(BAD_WIDE),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn inverse_planar_wide(
+    raw: &[u8],
+    width: usize,
+    rows: usize,
+    channels: Channels,
+    sample: SampleType,
+    output: &mut [u8],
+    stride: usize,
+    scratch: &mut FilterScratch,
+    check_row: &mut dyn FnMut() -> Result<(), Error>,
+) -> Result<(), Error> {
+    match sample.bytes() {
+        4 => inverse_wide::<u32>(
+            raw,
+            width,
+            rows,
+            channels,
+            sample,
+            output,
+            stride,
+            &mut scratch.residuals32,
+            &mut scratch.prev32,
+            check_row,
+            true,
+        ),
+        8 => inverse_wide::<u64>(
+            raw,
+            width,
+            rows,
+            channels,
+            sample,
+            output,
+            stride,
+            &mut scratch.residuals64,
+            &mut scratch.prev64,
+            check_row,
+            true,
+        ),
+        _ => Err(BAD_WIDE),
+    }
+}
 
 #[cfg(all(test, feature = "encode"))]
 mod tests {
@@ -617,41 +673,22 @@ mod tests {
         let px = wide_pixels(width, rows, channels, sample);
         let stride = px.len() / rows;
         let mut filtered = Vec::new();
-        if sample.bytes() == 4 {
-            if planar {
-                forward_planar32(&px, stride, width, rows, channels, sample, &mut filtered)
-                    .unwrap();
-            } else {
-                forward_ordered32(&px, stride, width, rows, channels, sample, &mut filtered)
-                    .unwrap();
-            }
-        } else if planar {
-            forward_planar64(&px, stride, width, rows, channels, sample, &mut filtered).unwrap();
+        if planar {
+            forward_planar_wide(&px, stride, width, rows, channels, sample, &mut filtered).unwrap();
         } else {
-            forward_ordered64(&px, stride, width, rows, channels, sample, &mut filtered).unwrap();
+            forward_ordered_wide(&px, stride, width, rows, channels, sample, &mut filtered)
+                .unwrap();
         }
 
         let mut out = vec![0u8; px.len()];
         let mut wide = FilterScratch::default();
         let mut check = || Ok(());
-        let result = if sample.bytes() == 4 {
-            if planar {
-                inverse_planar32(
-                    &filtered, width, rows, channels, sample, &mut out, stride, &mut wide,
-                    &mut check,
-                )
-            } else {
-                inverse_ordered32(
-                    &filtered, width, rows, channels, sample, &mut out, stride, &mut wide,
-                    &mut check,
-                )
-            }
-        } else if planar {
-            inverse_planar64(
+        let result = if planar {
+            inverse_planar_wide(
                 &filtered, width, rows, channels, sample, &mut out, stride, &mut wide, &mut check,
             )
         } else {
-            inverse_ordered64(
+            inverse_ordered_wide(
                 &filtered, width, rows, channels, sample, &mut out, stride, &mut wide, &mut check,
             )
         };
@@ -715,49 +752,26 @@ mod tests {
             }
             let mut ordered = Vec::new();
             let mut planar = Vec::new();
-            if sample == SampleType::F32 {
-                forward_ordered32(
-                    &px,
-                    stride,
-                    width,
-                    rows,
-                    Channels::Gray,
-                    sample,
-                    &mut ordered,
-                )
-                .unwrap();
-                forward_planar32(
-                    &px,
-                    stride,
-                    width,
-                    rows,
-                    Channels::Gray,
-                    sample,
-                    &mut planar,
-                )
-                .unwrap();
-            } else {
-                forward_ordered64(
-                    &px,
-                    stride,
-                    width,
-                    rows,
-                    Channels::Gray,
-                    sample,
-                    &mut ordered,
-                )
-                .unwrap();
-                forward_planar64(
-                    &px,
-                    stride,
-                    width,
-                    rows,
-                    Channels::Gray,
-                    sample,
-                    &mut planar,
-                )
-                .unwrap();
-            }
+            forward_ordered_wide(
+                &px,
+                stride,
+                width,
+                rows,
+                Channels::Gray,
+                sample,
+                &mut ordered,
+            )
+            .unwrap();
+            forward_planar_wide(
+                &px,
+                stride,
+                width,
+                rows,
+                Channels::Gray,
+                sample,
+                &mut planar,
+            )
+            .unwrap();
             let mut enc = Encoder::new();
             let raw_len = minlz_len(&mut enc, &px);
             let ordered_len = minlz_len(&mut enc, &ordered);
@@ -785,7 +799,7 @@ mod tests {
         let px = wide_pixels(width, rows, channels, sample);
         let stride = px.len() / rows;
         let mut filtered = Vec::new();
-        forward_planar32(&px, stride, width, rows, channels, sample, &mut filtered).unwrap();
+        forward_planar_wide(&px, stride, width, rows, channels, sample, &mut filtered).unwrap();
         let np = pred_bytes(1, rows);
         assert_eq!(np, 1);
 
@@ -795,7 +809,7 @@ mod tests {
             let mut out = vec![0u8; px.len()];
             let mut wide = FilterScratch::default();
             assert!(
-                inverse_planar32(
+                inverse_planar_wide(
                     &bad,
                     width,
                     rows,

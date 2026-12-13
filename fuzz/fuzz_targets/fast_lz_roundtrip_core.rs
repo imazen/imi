@@ -206,11 +206,6 @@ pub fn run_with(data: &[u8], compress: Compress<'_>, tiers: bool) {
     let cols = data[6];
     let flags = data[7];
     let body = &data[8..];
-    // North-context rANS admits only the frozen 8/16-bit sample formats.
-    // Wide formats exercise the fast-LZ-only coder configuration.
-    if coder != 0 && !matches!(st, SampleType::U8 | SampleType::U16 | SampleType::F16) {
-        return;
-    }
     // Group surgery parses tagless fast-LZ bodies only.
     let variant = match (flags >> 1) & 3 {
         1 | 2 if coder != 0 => 0,
@@ -273,22 +268,11 @@ pub fn run_with(data: &[u8], compress: Compress<'_>, tiers: bool) {
         }
         2 => {
             let rb = info.row_bytes();
+            let step = super::surgery::stripe_rows(&file);
             let mut y = 0usize;
             let mut ok = true;
-            let f = super::surgery::recode(&file, |filter, raw| {
-                // Planar filters prefix packed 2-bit row-predictor ids.
-                let rows = (1..=height as usize - y)
-                    .find(|&r| {
-                        let pred = if super::group::is_planar_filter(filter) {
-                            (super::group::predictor_planes(filter, ch) * r).div_ceil(4)
-                        } else {
-                            0
-                        };
-                        r * rb + pred == raw.len()
-                    })
-                    .unwrap_or_else(|| {
-                        panic!("group of {} raw bytes fits no row count", raw.len())
-                    });
+            let f = super::surgery::recode(&file, |_filter, _raw| {
+                let rows = step.min(height as usize - y);
                 let src = &px[y * rb..(y + rows) * rb];
                 y += rows;
                 match compress(codec, level, src) {

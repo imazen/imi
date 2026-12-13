@@ -1,30 +1,54 @@
 //! Shared fast-LZ byte-filter registry.
 //!
 //! The registry is the decode-admission authority for fast-LZ filter bytes and
-//! names the forward and inverse byte transform for every admitted id. Ids
-//! 0..=12 and their decompressed byte layouts are frozen wire formats.
+//! names the forward and inverse byte transform for every admitted id.
+//!
+//! - Ids `0..=12` and their decompressed byte layouts are frozen 8/16-bit wire formats.
+//! - Ids `>= 13` are format-polymorphic (one id per transform; word width and
+//!   channel count come from the image header and the registry admission mask)
+//!   and remain provisional until the Phase 2 removal study freezes the menu.
+//! - 32/64-bit wide filters (`13..=14`) are compiled only under the `extended`
+//!   feature; 64-bit admission remains provisional and out of the spec until
+//!   real F64/U64/I64 study data arrives.
 
 use alloc::vec::Vec;
 
 use super::{
-    BAD_FAST_LZ, FILTER_ORDERED32_GRAY, FILTER_ORDERED32_RGB, FILTER_ORDERED32_RGBA,
-    FILTER_ORDERED64_GRAY, FILTER_ORDERED64_RGB, FILTER_ORDERED64_RGBA, FILTER_PGD_RGB8,
-    FILTER_PGD_RGB16, FILTER_PGD_RGBA8, FILTER_PGD_RGBA16, FILTER_PLANAR_GRAY8,
-    FILTER_PLANAR_GRAY16, FILTER_PLANAR_RGB8, FILTER_PLANAR_RGB16, FILTER_PLANAR_RGBA8,
-    FILTER_PLANAR_RGBA16, FILTER_PLANAR32_GRAY, FILTER_PLANAR32_RGB, FILTER_PLANAR32_RGBA,
-    FILTER_PLANAR64_GRAY, FILTER_PLANAR64_RGB, FILTER_PLANAR64_RGBA, FILTER_RAW,
-    FILTER_SPLIT16_GRAY, FILTER_VDELTA_GRAY8,
+    BAD_FAST_LZ, FILTER_PGD_RGB8, FILTER_PGD_RGB16, FILTER_PGD_RGBA8, FILTER_PGD_RGBA16,
+    FILTER_PLANAR_GRAY8, FILTER_PLANAR_GRAY16, FILTER_PLANAR_RGB8, FILTER_PLANAR_RGB16,
+    FILTER_PLANAR_RGBA8, FILTER_PLANAR_RGBA16, FILTER_RAW, FILTER_SPLIT16_GRAY,
+    FILTER_VDELTA_GRAY8, FILTER_ZSTD_BLOCK2D, FILTER_ZSTD_PALETTE, FILTER_ZSTD_ROWMIX,
+    FILTER_ZSTD_ROWMIX_SG,
 };
+#[cfg(feature = "extended")]
+use super::{FILTER_ORDERED_WIDE, FILTER_PLANAR_WIDE};
 use crate::{Channels, Error, SampleType};
+
+/// Fallible exact-capacity resize + zero-fill for reusable scratch vectors.
+/// Frees undersized capacity before growing so peak allocation never exceeds
+/// the admitted buffer bound on small-to-large group transitions.
+pub(crate) fn ensure_zeroed<T: Copy>(buf: &mut Vec<T>, len: usize, zero: T) -> Result<(), Error> {
+    if buf.capacity() < len {
+        *buf = Vec::new();
+        buf.try_reserve_exact(len).map_err(|_| Error::TooLarge)?;
+    }
+    buf.clear();
+    buf.resize(len, zero);
+    Ok(())
+}
 
 /// Reusable scratch owned by the inverse byte filters.
 #[derive(Default)]
 pub(crate) struct FilterScratch {
     pub(crate) prev8: Vec<u8>,
     pub(crate) prev16: Vec<u16>,
+    #[cfg(feature = "extended")]
     pub(crate) residuals32: Vec<u32>,
+    #[cfg(feature = "extended")]
     pub(crate) prev32: Vec<u32>,
+    #[cfg(feature = "extended")]
     pub(crate) residuals64: Vec<u64>,
+    #[cfg(feature = "extended")]
     pub(crate) prev64: Vec<u64>,
 }
 
@@ -39,10 +63,12 @@ impl FilterScratch {
         if width != 2 {
             self.prev16 = Vec::new();
         }
+        #[cfg(feature = "extended")]
         if width != 4 {
             self.residuals32 = Vec::new();
             self.prev32 = Vec::new();
         }
+        #[cfg(feature = "extended")]
         if width != 8 {
             self.residuals64 = Vec::new();
             self.prev64 = Vec::new();
@@ -51,6 +77,8 @@ impl FilterScratch {
 }
 
 pub(crate) type RawLenFn = fn(usize, usize, Channels, SampleType) -> Option<usize>;
+pub(crate) type ExpandedLenFn = fn(&[u8], usize, usize) -> Result<usize, Error>;
+pub(crate) type GeometryFn = fn(usize, usize) -> bool;
 #[cfg(feature = "encode")]
 pub(crate) type ForwardFn = fn(
     pixels: &[u8],
@@ -77,8 +105,8 @@ pub(crate) type InverseFn = fn(
 pub(crate) struct FilterSpec {
     /// Fast-LZ filter byte.
     pub(crate) id: u8,
-    /// Natural machine word width in bytes (0 means byte-oriented/raw).
-    pub(crate) word_width: usize,
+    /// Whether the inverse filter uses word-width row scratch in `FilterScratch`.
+    pub(crate) uses_row_scratch: bool,
     /// Exact `Channels` discriminants admitted by this filter, as a bitset.
     pub(crate) channels: u16,
     /// Exact `SampleType` discriminants admitted by this filter, as a bitset.
@@ -86,11 +114,21 @@ pub(crate) struct FilterSpec {
     /// Whether this is a planar per-row predictor filter.
     #[cfg(feature = "encode")]
     pub(crate) planar: bool,
-    /// Exact decompressed byte length for a geometrically admitted group.
+    /// Geometry admission check run before allocation or decompression.
+    pub(crate) admits_geometry: GeometryFn,
+    /// Decompressed byte length for fixed-size filters. For variable-size
+    /// filters this is the worst-case admission/allocation bound instead.
     pub(crate) raw_len: RawLenFn,
-    /// Forward byte transform. The output is exactly `raw_len` bytes.
+    /// Parses the exact expanded length from a variable-size filter prefix.
+    /// `None` means `raw_len` is exact.
+    pub(crate) expanded_len: Option<ExpandedLenFn>,
+    /// Forward byte transform (explicit/unconditional for study and fuzz hooks).
     #[cfg(feature = "encode")]
     pub(crate) forward: ForwardFn,
+    /// Optional gated forward transform for encoder multi-filter search
+    /// (e.g., Block2D `require_hits = true`). `None` uses `forward`.
+    #[cfg(feature = "encode")]
+    pub(crate) selection_forward: Option<ForwardFn>,
     /// Inverse byte transform. Input is the exact decompressed group bytes.
     pub(crate) inverse: InverseFn,
 }
@@ -110,13 +148,25 @@ const fn sbit(sample: SampleType) -> u16 {
     1u16 << sample as u16
 }
 
-const CH_GRAY_RGB_RGBA: u16 = chbit(Channels::Gray) | chbit(Channels::Rgb) | chbit(Channels::Rgba);
+const CH_RGB_RGBA: u16 = chbit(Channels::Rgb) | chbit(Channels::Rgba);
+const CH_GRAY_RGB_RGBA: u16 = chbit(Channels::Gray) | CH_RGB_RGBA;
 const S_U8: u16 = sbit(SampleType::U8);
 const S_16: u16 = sbit(SampleType::U16) | sbit(SampleType::F16);
 const S_U8_U16_F16: u16 = S_U8 | S_16;
+#[cfg(feature = "extended")]
 const S_32: u16 = sbit(SampleType::U32) | sbit(SampleType::I32) | sbit(SampleType::F32);
+#[cfg(feature = "extended")]
 const S_64: u16 = sbit(SampleType::U64) | sbit(SampleType::I64) | sbit(SampleType::F64);
-const S_FAST_LZ: u16 = S_U8_U16_F16 | S_32 | S_64;
+#[cfg(feature = "extended")]
+const S_WIDE: u16 = S_32 | S_64;
+#[cfg(feature = "extended")]
+const S_FAST_LZ: u16 = S_U8_U16_F16 | S_WIDE;
+#[cfg(not(feature = "extended"))]
+const S_FAST_LZ: u16 = S_U8_U16_F16;
+
+fn any_geometry(_width: usize, _rows: usize) -> bool {
+    true
+}
 
 fn pixel_len(width: usize, rows: usize, channels: Channels, sample: SampleType) -> Option<usize> {
     width
@@ -130,6 +180,17 @@ fn planar_len(width: usize, rows: usize, channels: Channels, sample: SampleType)
         channels.count(),
         rows,
     ))
+}
+
+#[cfg(feature = "extended")]
+fn wide_planar_len(
+    width: usize,
+    rows: usize,
+    channels: Channels,
+    sample: SampleType,
+) -> Option<usize> {
+    pixel_len(width, rows, channels, sample)?
+        .checked_add(super::super::planar_pred::pred_bytes(1, rows))
 }
 
 #[cfg(feature = "encode")]
@@ -147,6 +208,11 @@ fn forward_raw(
         .and_then(|n| n.checked_mul(sample.bytes()))
         .ok_or(Error::TooLarge)?;
     let len = row_bytes.checked_mul(rows).ok_or(Error::TooLarge)?;
+    out.clear();
+    if out.capacity() < len {
+        *out = Vec::new();
+        out.try_reserve_exact(len).map_err(|_| Error::TooLarge)?;
+    }
     out.resize(len, 0);
     for y in 0..rows {
         out[y * row_bytes..(y + 1) * row_bytes].copy_from_slice(&pixels[y * stride..][..row_bytes]);
@@ -164,64 +230,15 @@ fn forward_fixed<const ID: u8, const PLANAR: bool>(
     sample: SampleType,
     out: &mut Vec<u8>,
 ) -> Result<(), Error> {
-    #[cfg(feature = "encode")]
-    {
-        let got = if PLANAR {
-            super::encode_group_planar(pixels, stride, width, rows, channels, sample, out)
-        } else {
-            super::encode_group_filtered(pixels, stride, width, rows, channels, sample, out)
-        };
-        if got == ID {
-            Ok(())
-        } else {
-            Err(Error::InvalidInput("V4 fast-LZ filter selection"))
-        }
-    }
-    #[cfg(not(feature = "encode"))]
-    {
-        let _ = (pixels, stride, width, rows, channels, sample, out);
-        Err(Error::InvalidInput("V4 fast-LZ encode disabled"))
-    }
-}
-
-fn wide_planar_len(
-    width: usize,
-    rows: usize,
-    channels: Channels,
-    sample: SampleType,
-) -> Option<usize> {
-    pixel_len(width, rows, channels, sample)?
-        .checked_add(super::super::planar_pred::pred_bytes(1, rows))
-}
-
-#[cfg(feature = "encode")]
-fn forward_wide<const WORD: usize, const PLANAR: bool>(
-    pixels: &[u8],
-    stride: usize,
-    width: usize,
-    rows: usize,
-    channels: Channels,
-    sample: SampleType,
-    out: &mut Vec<u8>,
-) -> Result<(), Error> {
-    #[cfg(feature = "encode")]
-    {
-        if WORD == 4 {
-            if PLANAR {
-                super::wide::forward_planar32(pixels, stride, width, rows, channels, sample, out)
-            } else {
-                super::wide::forward_ordered32(pixels, stride, width, rows, channels, sample, out)
-            }
-        } else if PLANAR {
-            super::wide::forward_planar64(pixels, stride, width, rows, channels, sample, out)
-        } else {
-            super::wide::forward_ordered64(pixels, stride, width, rows, channels, sample, out)
-        }
-    }
-    #[cfg(not(feature = "encode"))]
-    {
-        let _ = (pixels, stride, width, rows, channels, sample, out);
-        Err(Error::InvalidInput("V4 fast-LZ encode disabled"))
+    let got = if PLANAR {
+        super::encode_group_planar(pixels, stride, width, rows, channels, sample, out)?
+    } else {
+        super::encode_group_filtered(pixels, stride, width, rows, channels, sample, out)?
+    };
+    if got == ID {
+        Ok(())
+    } else {
+        Err(Error::InvalidInput("V4 fast-LZ filter selection"))
     }
 }
 
@@ -330,42 +347,31 @@ fn inverse_planar(
 }
 
 macro_rules! spec {
-    ($id:expr, $word:expr, $ch:expr, $sample:expr, $planar:expr, $len:ident, $inverse:expr, $forward:expr) => {
+    ($id:expr, $scratch:expr, $ch:expr, $sample:expr, $planar:expr, $len:ident, $inverse:expr, $forward:expr) => {
         FilterSpec {
             id: $id,
-            word_width: $word,
+            uses_row_scratch: $scratch,
             channels: $ch,
             samples: $sample,
             #[cfg(feature = "encode")]
             planar: $planar,
+            admits_geometry: any_geometry,
             raw_len: $len,
+            expanded_len: None,
             inverse: $inverse,
             #[cfg(feature = "encode")]
             forward: $forward,
+            #[cfg(feature = "encode")]
+            selection_forward: None,
         }
     };
 }
 
-macro_rules! spec_wide {
-    ($id:expr, $word:expr, $ch:expr, $sample:expr, $len:ident, $inverse:ident, $planar:expr) => {
-        spec!(
-            $id,
-            $word,
-            $ch,
-            $sample,
-            $planar,
-            $len,
-            super::wide::$inverse,
-            forward_wide::<$word, $planar>
-        )
-    };
-}
-
 macro_rules! spec_fixed {
-    ($id:expr, $word:expr, $ch:expr, $sample:expr, $len:ident, $inverse:ident, $planar:expr) => {
+    ($id:expr, $ch:expr, $sample:expr, $len:ident, $inverse:ident, $planar:expr) => {
         spec!(
             $id,
-            $word,
+            true,
             $ch,
             $sample,
             $planar,
@@ -376,12 +382,12 @@ macro_rules! spec_fixed {
     };
 }
 
-/// Filter ids 0..=12 are frozen. Wide-word ids 13..=24 are provisional until
-/// the lead's removal study; lookup of every unassigned id fails here.
-pub(crate) static FILTERS: [FilterSpec; 25] = [
+/// Filter ids `0..=12` are frozen. Polymorphic ids `13..=18` are provisional
+/// until the Phase 2 removal study; lookup of every unassigned id fails here.
+pub(crate) static FILTERS: &[FilterSpec] = &[
     spec!(
         FILTER_RAW,
-        0,
+        false,
         CH_GRAY_RGB_RGBA,
         S_FAST_LZ,
         false,
@@ -391,7 +397,6 @@ pub(crate) static FILTERS: [FilterSpec; 25] = [
     ),
     spec_fixed!(
         FILTER_PGD_RGB8,
-        1,
         chbit(Channels::Rgb),
         S_U8,
         pixel_len,
@@ -400,7 +405,6 @@ pub(crate) static FILTERS: [FilterSpec; 25] = [
     ),
     spec_fixed!(
         FILTER_PGD_RGBA8,
-        1,
         chbit(Channels::Rgba),
         S_U8,
         pixel_len,
@@ -409,7 +413,6 @@ pub(crate) static FILTERS: [FilterSpec; 25] = [
     ),
     spec_fixed!(
         FILTER_VDELTA_GRAY8,
-        1,
         chbit(Channels::Gray),
         S_U8,
         pixel_len,
@@ -418,7 +421,6 @@ pub(crate) static FILTERS: [FilterSpec; 25] = [
     ),
     spec_fixed!(
         FILTER_PGD_RGB16,
-        2,
         chbit(Channels::Rgb),
         S_16,
         pixel_len,
@@ -427,7 +429,6 @@ pub(crate) static FILTERS: [FilterSpec; 25] = [
     ),
     spec_fixed!(
         FILTER_PGD_RGBA16,
-        2,
         chbit(Channels::Rgba),
         S_16,
         pixel_len,
@@ -436,7 +437,6 @@ pub(crate) static FILTERS: [FilterSpec; 25] = [
     ),
     spec_fixed!(
         FILTER_SPLIT16_GRAY,
-        2,
         chbit(Channels::Gray),
         S_16,
         pixel_len,
@@ -445,7 +445,6 @@ pub(crate) static FILTERS: [FilterSpec; 25] = [
     ),
     spec_fixed!(
         FILTER_PLANAR_RGB8,
-        1,
         chbit(Channels::Rgb),
         S_U8,
         planar_len,
@@ -454,7 +453,6 @@ pub(crate) static FILTERS: [FilterSpec; 25] = [
     ),
     spec_fixed!(
         FILTER_PLANAR_RGBA8,
-        1,
         chbit(Channels::Rgba),
         S_U8,
         planar_len,
@@ -463,7 +461,6 @@ pub(crate) static FILTERS: [FilterSpec; 25] = [
     ),
     spec_fixed!(
         FILTER_PLANAR_GRAY8,
-        1,
         chbit(Channels::Gray),
         S_U8,
         planar_len,
@@ -472,7 +469,6 @@ pub(crate) static FILTERS: [FilterSpec; 25] = [
     ),
     spec_fixed!(
         FILTER_PLANAR_RGB16,
-        2,
         chbit(Channels::Rgb),
         S_16,
         planar_len,
@@ -481,7 +477,6 @@ pub(crate) static FILTERS: [FilterSpec; 25] = [
     ),
     spec_fixed!(
         FILTER_PLANAR_RGBA16,
-        2,
         chbit(Channels::Rgba),
         S_16,
         planar_len,
@@ -490,134 +485,124 @@ pub(crate) static FILTERS: [FilterSpec; 25] = [
     ),
     spec_fixed!(
         FILTER_PLANAR_GRAY16,
-        2,
         chbit(Channels::Gray),
         S_16,
         planar_len,
         inverse_planar,
         true
     ),
-    spec_wide!(
-        FILTER_ORDERED32_RGB,
-        4,
-        chbit(Channels::Rgb),
-        S_32,
+    #[cfg(feature = "extended")]
+    spec!(
+        FILTER_ORDERED_WIDE,
+        true,
+        CH_GRAY_RGB_RGBA,
+        S_WIDE,
+        false,
         pixel_len,
-        inverse_ordered32,
-        false
+        super::wide::inverse_ordered_wide,
+        super::wide::forward_ordered_wide
     ),
-    spec_wide!(
-        FILTER_ORDERED32_RGBA,
-        4,
-        chbit(Channels::Rgba),
-        S_32,
-        pixel_len,
-        inverse_ordered32,
-        false
-    ),
-    spec_wide!(
-        FILTER_ORDERED32_GRAY,
-        4,
-        chbit(Channels::Gray),
-        S_32,
-        pixel_len,
-        inverse_ordered32,
-        false
-    ),
-    spec_wide!(
-        FILTER_PLANAR32_RGB,
-        4,
-        chbit(Channels::Rgb),
-        S_32,
+    #[cfg(feature = "extended")]
+    spec!(
+        FILTER_PLANAR_WIDE,
+        true,
+        CH_GRAY_RGB_RGBA,
+        S_WIDE,
+        true,
         wide_planar_len,
-        inverse_planar32,
-        true
+        super::wide::inverse_planar_wide,
+        super::wide::forward_planar_wide
     ),
-    spec_wide!(
-        FILTER_PLANAR32_RGBA,
-        4,
-        chbit(Channels::Rgba),
-        S_32,
-        wide_planar_len,
-        inverse_planar32,
-        true
-    ),
-    spec_wide!(
-        FILTER_PLANAR32_GRAY,
-        4,
-        chbit(Channels::Gray),
-        S_32,
-        wide_planar_len,
-        inverse_planar32,
-        true
-    ),
-    spec_wide!(
-        FILTER_ORDERED64_RGB,
-        8,
-        chbit(Channels::Rgb),
-        S_64,
-        pixel_len,
-        inverse_ordered64,
-        false
-    ),
-    spec_wide!(
-        FILTER_ORDERED64_RGBA,
-        8,
-        chbit(Channels::Rgba),
-        S_64,
-        pixel_len,
-        inverse_ordered64,
-        false
-    ),
-    spec_wide!(
-        FILTER_ORDERED64_GRAY,
-        8,
-        chbit(Channels::Gray),
-        S_64,
-        pixel_len,
-        inverse_ordered64,
-        false
-    ),
-    spec_wide!(
-        FILTER_PLANAR64_RGB,
-        8,
-        chbit(Channels::Rgb),
-        S_64,
-        wide_planar_len,
-        inverse_planar64,
-        true
-    ),
-    spec_wide!(
-        FILTER_PLANAR64_RGBA,
-        8,
-        chbit(Channels::Rgba),
-        S_64,
-        wide_planar_len,
-        inverse_planar64,
-        true
-    ),
-    spec_wide!(
-        FILTER_PLANAR64_GRAY,
-        8,
-        chbit(Channels::Gray),
-        S_64,
-        wide_planar_len,
-        inverse_planar64,
-        true
-    ),
+    FilterSpec {
+        id: FILTER_ZSTD_ROWMIX,
+        uses_row_scratch: true,
+        channels: CH_RGB_RGBA,
+        samples: S_U8,
+        #[cfg(feature = "encode")]
+        planar: false,
+        admits_geometry: any_geometry,
+        raw_len: super::zstd_candidates::packed_rowmix_len,
+        expanded_len: None,
+        inverse: super::zstd_candidates::inverse_packed_rowmix_u8,
+        #[cfg(feature = "encode")]
+        forward: super::zstd_candidates::forward_packed_rowmix_u8,
+        #[cfg(feature = "encode")]
+        selection_forward: None,
+    },
+    FilterSpec {
+        id: FILTER_ZSTD_ROWMIX_SG,
+        uses_row_scratch: true,
+        channels: CH_RGB_RGBA,
+        samples: S_U8,
+        #[cfg(feature = "encode")]
+        planar: false,
+        admits_geometry: any_geometry,
+        raw_len: super::zstd_candidates::packed_rowmix_len,
+        expanded_len: None,
+        inverse: super::zstd_candidates::inverse_packed_rowmix_sg_u8,
+        #[cfg(feature = "encode")]
+        forward: super::zstd_candidates::forward_packed_rowmix_sg_u8,
+        #[cfg(feature = "encode")]
+        selection_forward: None,
+    },
+    FilterSpec {
+        id: FILTER_ZSTD_PALETTE,
+        uses_row_scratch: false,
+        channels: chbit(Channels::Rgb),
+        samples: S_U8,
+        #[cfg(feature = "encode")]
+        planar: false,
+        admits_geometry: any_geometry,
+        raw_len: super::zstd_candidates::packed_palette_len_cap,
+        expanded_len: Some(super::zstd_candidates::packed_palette_expanded_len),
+        inverse: super::zstd_candidates::inverse_packed_palette_rgb8,
+        #[cfg(feature = "encode")]
+        forward: super::zstd_candidates::forward_packed_palette_rgb8,
+        #[cfg(feature = "encode")]
+        selection_forward: None,
+    },
+    FilterSpec {
+        id: FILTER_ZSTD_BLOCK2D,
+        uses_row_scratch: false,
+        channels: chbit(Channels::Rgb),
+        samples: S_U8,
+        #[cfg(feature = "encode")]
+        planar: false,
+        admits_geometry: super::zstd_candidates::block2d_admits_geometry,
+        raw_len: super::zstd_candidates::block2d_len_cap,
+        expanded_len: Some(super::zstd_candidates::block2d_expanded_len),
+        inverse: super::zstd_candidates::inverse_block2d_rgb8,
+        #[cfg(feature = "encode")]
+        forward: super::zstd_candidates::forward_block2d_rgb8,
+        #[cfg(feature = "encode")]
+        selection_forward: Some(super::zstd_candidates::forward_block2d_rgb8_encode),
+    },
 ];
 
 #[cfg(feature = "encode")]
-pub(crate) fn encode_spec(
+const fn is_zstd_candidate(id: u8) -> bool {
+    matches!(
+        id,
+        FILTER_ZSTD_ROWMIX | FILTER_ZSTD_ROWMIX_SG | FILTER_ZSTD_PALETTE | FILTER_ZSTD_BLOCK2D
+    )
+}
+
+/// Encode-side filter candidates for one format. The natural packed/planar
+/// filter remains first (and wins ties); when `allow_zstd_candidates` is true,
+/// the ported Zstd candidates for the same format follow so the writer can
+/// compare their per-group cost.
+#[cfg(feature = "encode")]
+pub(crate) fn encode_candidates(
     channels: Channels,
     sample: SampleType,
     planar: bool,
-) -> Option<&'static FilterSpec> {
-    FILTERS.iter().find(|spec| {
+    allow_zstd_candidates: bool,
+) -> impl Iterator<Item = &'static FilterSpec> {
+    FILTERS.iter().filter(move |spec| {
         spec.id != FILTER_RAW
-            && spec.planar == planar
-            && spec.word_width == sample.bytes()
             && spec.admits(channels, sample)
+            && ((allow_zstd_candidates && is_zstd_candidate(spec.id))
+                || (!is_zstd_candidate(spec.id) && spec.planar == planar))
     })
 }
 
@@ -629,7 +614,7 @@ pub(crate) fn lookup(id: u8) -> Option<&'static FilterSpec> {
 mod tests {
     use super::*;
 
-    const FORMATS: [(Channels, SampleType); 27] = [
+    const BASELINE_FORMATS: [(Channels, SampleType); 9] = [
         (Channels::Gray, SampleType::U8),
         (Channels::Rgb, SampleType::U8),
         (Channels::Rgba, SampleType::U8),
@@ -639,6 +624,10 @@ mod tests {
         (Channels::Gray, SampleType::F16),
         (Channels::Rgb, SampleType::F16),
         (Channels::Rgba, SampleType::F16),
+    ];
+
+    #[cfg(feature = "extended")]
+    const WIDE_FORMATS: [(Channels, SampleType); 18] = [
         (Channels::Gray, SampleType::U32),
         (Channels::Rgb, SampleType::U32),
         (Channels::Rgba, SampleType::U32),
@@ -659,74 +648,114 @@ mod tests {
         (Channels::Rgba, SampleType::F64),
     ];
 
+    fn admitted_formats() -> Vec<(Channels, SampleType)> {
+        let mut out = BASELINE_FORMATS.to_vec();
+        #[cfg(feature = "extended")]
+        out.extend_from_slice(&WIDE_FORMATS);
+        out
+    }
+
     fn filter_pair(channels: Channels, sample: SampleType) -> (u8, u8) {
-        let packed = match (channels, sample) {
-            (Channels::Rgb, SampleType::U8) => FILTER_PGD_RGB8,
-            (Channels::Rgba, SampleType::U8) => FILTER_PGD_RGBA8,
-            (Channels::Gray, SampleType::U8) => FILTER_VDELTA_GRAY8,
-            (Channels::Rgb, SampleType::U16 | SampleType::F16) => FILTER_PGD_RGB16,
-            (Channels::Rgba, SampleType::U16 | SampleType::F16) => FILTER_PGD_RGBA16,
-            (Channels::Gray, SampleType::U16 | SampleType::F16) => FILTER_SPLIT16_GRAY,
-            (Channels::Rgb, SampleType::U32 | SampleType::I32 | SampleType::F32) => {
-                FILTER_ORDERED32_RGB
+        match (channels, sample) {
+            (Channels::Rgb, SampleType::U8) => (FILTER_PGD_RGB8, FILTER_PLANAR_RGB8),
+            (Channels::Rgba, SampleType::U8) => (FILTER_PGD_RGBA8, FILTER_PLANAR_RGBA8),
+            (Channels::Gray, SampleType::U8) => (FILTER_VDELTA_GRAY8, FILTER_PLANAR_GRAY8),
+            (Channels::Rgb, SampleType::U16 | SampleType::F16) => {
+                (FILTER_PGD_RGB16, FILTER_PLANAR_RGB16)
             }
-            (Channels::Rgba, SampleType::U32 | SampleType::I32 | SampleType::F32) => {
-                FILTER_ORDERED32_RGBA
+            (Channels::Rgba, SampleType::U16 | SampleType::F16) => {
+                (FILTER_PGD_RGBA16, FILTER_PLANAR_RGBA16)
             }
-            (Channels::Gray, SampleType::U32 | SampleType::I32 | SampleType::F32) => {
-                FILTER_ORDERED32_GRAY
+            (Channels::Gray, SampleType::U16 | SampleType::F16) => {
+                (FILTER_SPLIT16_GRAY, FILTER_PLANAR_GRAY16)
             }
-            (Channels::Rgb, SampleType::U64 | SampleType::I64 | SampleType::F64) => {
-                FILTER_ORDERED64_RGB
-            }
-            (Channels::Rgba, SampleType::U64 | SampleType::I64 | SampleType::F64) => {
-                FILTER_ORDERED64_RGBA
-            }
-            (Channels::Gray, SampleType::U64 | SampleType::I64 | SampleType::F64) => {
-                FILTER_ORDERED64_GRAY
-            }
-            _ => FILTER_RAW,
-        };
-        let planar = match sample.bytes() {
-            1 | 2 => packed + 6,
-            4 => packed + 3,
-            8 => packed + 3,
-            _ => FILTER_RAW,
-        };
-        (packed, planar)
+            #[cfg(feature = "extended")]
+            (
+                Channels::Gray | Channels::Rgb | Channels::Rgba,
+                SampleType::U32
+                | SampleType::I32
+                | SampleType::F32
+                | SampleType::U64
+                | SampleType::I64
+                | SampleType::F64,
+            ) => (FILTER_ORDERED_WIDE, FILTER_PLANAR_WIDE),
+            _ => (FILTER_RAW, FILTER_RAW),
+        }
     }
 
     #[test]
     fn registry_admission_matches_assigned_ids() {
-        for (i, spec) in FILTERS.iter().enumerate() {
-            assert_eq!(spec.id as usize, i, "filter ids are contiguous");
+        for pair in FILTERS.windows(2) {
+            assert!(pair[0].id < pair[1].id, "filter ids are strictly ascending");
         }
-        for (channels, sample) in FORMATS {
+        #[cfg(feature = "extended")]
+        for (i, spec) in FILTERS.iter().enumerate() {
+            assert_eq!(spec.id as usize, i, "extended filter ids are contiguous");
+        }
+        #[cfg(not(feature = "extended"))]
+        {
+            assert!(lookup(13).is_none());
+            assert!(lookup(14).is_none());
+        }
+        for (channels, sample) in admitted_formats() {
             let (packed, planar) = filter_pair(channels, sample);
-            for id in 0..=24u8 {
-                let want = id == FILTER_RAW || id == packed || id == planar;
+            for id in 0..=18u8 {
+                let zstd = match id {
+                    FILTER_ZSTD_ROWMIX | FILTER_ZSTD_ROWMIX_SG => {
+                        matches!(channels, Channels::Rgb | Channels::Rgba)
+                            && sample == SampleType::U8
+                    }
+                    FILTER_ZSTD_PALETTE | FILTER_ZSTD_BLOCK2D => {
+                        channels == Channels::Rgb && sample == SampleType::U8
+                    }
+                    _ => false,
+                };
+                let want = id == FILTER_RAW || id == packed || id == planar || zstd;
                 let got = lookup(id).is_some_and(|spec| spec.admits(channels, sample));
                 assert_eq!(got, want, "id {id} for {channels:?}/{sample:?}");
             }
+            assert_eq!(
+                encode_candidates(channels, sample, false, false)
+                    .next()
+                    .map(|s| s.id),
+                Some(packed)
+            );
+            assert_eq!(
+                encode_candidates(channels, sample, true, false)
+                    .next()
+                    .map(|s| s.id),
+                Some(planar)
+            );
+            assert_eq!(encode_candidates(channels, sample, false, false).count(), 1);
         }
-        assert!(lookup(25).is_none());
+        assert!(lookup(19).is_none());
         assert!(lookup(255).is_none());
     }
 
     #[test]
     fn registry_forward_inverse_roundtrips_every_admitted_format() {
-        let (width, rows) = (19usize, 13usize);
-        for (channels, sample) in FORMATS {
+        let (width, rows) = (19usize, 17usize);
+        for (channels, sample) in admitted_formats() {
             let bpp = channels.count() * sample.bytes();
             let row_bytes = width * bpp;
             let pixels: Vec<u8> = (0..row_bytes * rows)
                 .map(|i| {
                     let x = (i / bpp) % width;
                     let y = i / (width * bpp);
-                    (x as u32 * 31 + y as u32 * 17 + (i % bpp) as u32 * 13) as u8
+                    if channels == Channels::Rgb && sample == SampleType::U8 {
+                        // Keep RGB8 within 73 colors so the packed-palette forward
+                        // path is exercised rather than rejected for color count.
+                        let px = i / bpp;
+                        let c = i % bpp;
+                        let idx = (x * 7 + y * 11 + px) % 73;
+                        (idx * 19 + c * 43) as u8
+                    } else {
+                        (x as u32 * 31 + y as u32 * 17 + (i % bpp) as u32 * 13) as u8
+                    }
                 })
                 .collect();
             for spec in FILTERS.iter().filter(|spec| spec.admits(channels, sample)) {
+                assert!((spec.admits_geometry)(width, rows));
                 let mut filtered = Vec::new();
                 (spec.forward)(
                     &pixels,
@@ -743,12 +772,22 @@ mod tests {
                         spec.id
                     )
                 });
-                assert_eq!(
-                    filtered.len(),
-                    (spec.raw_len)(width, rows, channels, sample).unwrap(),
-                    "filter {} raw length",
-                    spec.id
-                );
+                let len_bound = (spec.raw_len)(width, rows, channels, sample).unwrap();
+                if let Some(parse_len) = spec.expanded_len {
+                    assert!(
+                        filtered.len() <= len_bound,
+                        "filter {} length bound",
+                        spec.id
+                    );
+                    assert_eq!(
+                        parse_len(&filtered, width, rows).unwrap(),
+                        filtered.len(),
+                        "filter {} self-describing length",
+                        spec.id
+                    );
+                } else {
+                    assert_eq!(filtered.len(), len_bound, "filter {} raw length", spec.id);
+                }
 
                 let stride = row_bytes + 7;
                 let extent = (rows - 1) * stride + row_bytes;

@@ -4,9 +4,10 @@
 //
 // Input: `w0 w1 · rows · format · filter · codec · flags · nmut · nmut × (pos u24le · op u8) · body`
 // - geometry: width 1..=600, rows 1..=64, format one of Gray/RGB/RGBA ×
-//   U8/U16/F16/U32/I32/F32/U64/I64/F64, a filter id 0..=24 (0 raw, 1..=6
-//   ordered 8/16-bit, 7..=12 planar 8/16-bit, 13..=24 wide ordered/planar,
-//   25.. unassigned; biased toward the format's own) and a codec byte
+//   U8/U16/F16/U32/I32/F32/U64/I64/F64, a filter id 0..=18 (0 raw, 1..=6
+//   ordered 8/16-bit, 7..=12 planar 8/16-bit, 13..=14 polymorphic wide
+//   ordered/planar, 15..=18 polymorphic provisional shared Zstd-candidate
+//   filters, 19.. unassigned; biased toward the format's own) and a codec byte
 //   (mostly 0 misa77 / 1 MinLZ, sometimes another);
 // - `flags` bit 0 clear: `body` is the compressed stream itself;
 // - `flags` bit 0 set: `body` is cycled into the exact raw (filtered) group
@@ -65,12 +66,15 @@ pub fn natural_filter(ch: Channels, st: SampleType) -> u8 {
         (Channels::Rgb, SampleType::U16 | SampleType::F16) => 4,
         (Channels::Rgba, SampleType::U16 | SampleType::F16) => 5,
         (Channels::Gray, SampleType::U16 | SampleType::F16) => 6,
-        (Channels::Rgb, SampleType::U32 | SampleType::I32 | SampleType::F32) => 13,
-        (Channels::Rgba, SampleType::U32 | SampleType::I32 | SampleType::F32) => 14,
-        (Channels::Gray, SampleType::U32 | SampleType::I32 | SampleType::F32) => 15,
-        (Channels::Rgb, SampleType::U64 | SampleType::I64 | SampleType::F64) => 19,
-        (Channels::Rgba, SampleType::U64 | SampleType::I64 | SampleType::F64) => 20,
-        (Channels::Gray, SampleType::U64 | SampleType::I64 | SampleType::F64) => 21,
+        (
+            Channels::Gray | Channels::Rgb | Channels::Rgba,
+            SampleType::U32
+            | SampleType::I32
+            | SampleType::F32
+            | SampleType::U64
+            | SampleType::I64
+            | SampleType::F64,
+        ) => 13,
         _ => 0,
     }
 }
@@ -80,13 +84,13 @@ pub fn planar_filter(ch: Channels, st: SampleType) -> u8 {
     let n = natural_filter(ch, st);
     match st.bytes() {
         1 | 2 => n + 6,
-        4 | 8 => n + 3,
+        4 | 8 => 14,
         _ => 0,
     }
 }
 
 pub fn is_planar_filter(filter: u8) -> bool {
-    (7..=12).contains(&filter) || (16..=18).contains(&filter) || (22..=24).contains(&filter)
+    (7..=12).contains(&filter) || filter == 14
 }
 
 /// Predictor-id streams in one planar filter group: one per channel for the
@@ -99,18 +103,40 @@ pub fn predictor_planes(filter: u8, ch: Channels) -> usize {
     }
 }
 
-/// Whether the decoder accepts `filter` for this format.
+/// Whether the decoder admits `filter` for this format. Some filters also
+/// have geometry limits (notably block2d's 8×8 minimum); use
+/// [`filter_valid_for`] when geometry is known.
 pub fn filter_valid(filter: u8, ch: Channels, st: SampleType) -> bool {
-    filter == 0 || filter == natural_filter(ch, st) || filter == planar_filter(ch, st)
+    if filter == 0 || filter == natural_filter(ch, st) || filter == planar_filter(ch, st) {
+        return true;
+    }
+    match filter {
+        15 | 16 => matches!(ch, Channels::Rgb | Channels::Rgba) && st == SampleType::U8,
+        17 | 18 => ch == Channels::Rgb && st == SampleType::U8,
+        _ => false,
+    }
 }
 
-/// Raw (filtered, uncompressed) group bytes for `filter`: planar filters
-/// carry packed 2-bit predictor ids first (per-channel planes for frozen
-/// filters, one shared row stream for wide filters).
+/// Format admission plus the geometry limits of the filter inverse.
+pub fn filter_valid_for(g: &Geom, filter: u8) -> bool {
+    filter_valid(filter, g.ch, g.st)
+        && (filter != 18 || ((8..=32767).contains(&g.width) && (8..=32767).contains(&g.rows)))
+}
+
+/// Worst-case raw (filtered, uncompressed) group bytes for `filter`. Fixed
+/// filters return their exact length; variable-size palette/block2d filters
+/// return the allocation/admission bound.
 pub fn raw_group_len(g: &Geom, filter: u8) -> usize {
     let px = g.row_bytes() * g.rows;
     if is_planar_filter(filter) {
         px + (predictor_planes(filter, g.ch) * g.rows).div_ceil(4)
+    } else if matches!(filter, 15 | 16) {
+        px + g.rows.div_ceil(4)
+    } else if filter == 17 {
+        g.width * g.rows + 1 + 256 * 3
+    } else if filter == 18 {
+        let blocks = g.width.div_ceil(8) * g.rows.div_ceil(8);
+        px + blocks.div_ceil(4) + blocks * 4
     } else {
         px
     }
@@ -264,12 +290,13 @@ pub fn run_with(data: &[u8], compress: Compress<'_>, tiers: bool) {
     let width = 1 + (u16::from_le_bytes([data[0], data[1]]) as usize % 600);
     let rows = 1 + data[2] as usize % 64;
     let (ch, st) = FORMATS[data[3] as usize % FORMATS.len()];
-    // Bias toward the format's own filters and raw.
+    // Bias toward the format's own filters, Zstd candidates, and raw.
     let filter = match data[4] % 8 {
         0 | 1 => planar_filter(ch, st),
         2 => natural_filter(ch, st),
         3 | 4 => 0,
-        _ => (data[4] >> 3) % 32, // any id, 25..=31 unassigned
+        5 => 15 + ((data[4] >> 3) % 4), // 15..=18 Zstd candidates
+        _ => (data[4] >> 3) % 24,       // 0..=18 assigned, 19..=23 unassigned
     };
     let codec = match data[5] % 8 {
         0..=2 => 0,
@@ -297,20 +324,48 @@ pub fn run_with(data: &[u8], compress: Compress<'_>, tiers: bool) {
 
     let mut group = vec![filter, codec];
     let mut raw = Vec::new();
+    let mut forward_ok = false;
     let encoded = flags & 1 == 1;
     if encoded {
         let px_len = g.row_bytes() * rows;
-        raw = if is_planar_filter(filter) {
-            planar_prefix(predictor_planes(filter, ch), rows, body)
-        } else {
-            Vec::new()
-        };
+        let mut pixels = Vec::new();
         if body.is_empty() {
-            raw.resize(raw.len() + px_len, 0);
+            pixels.resize(px_len, 0);
         } else {
-            raw.extend(body.iter().copied().cycle().take(px_len));
+            pixels.extend(body.iter().copied().cycle().take(px_len));
         }
-        debug_assert_eq!(raw.len(), raw_len);
+        if filter == 17 && ch == Channels::Rgb && st == SampleType::U8 {
+            // Keep palette witnesses inside the 256-color admission while
+            // retaining structure in all three channels.
+            for px in pixels.as_chunks_mut::<3>().0.iter_mut() {
+                let idx =
+                    (usize::from(px[0]) + usize::from(px[1]) * 3 + usize::from(px[2]) * 7) % 41;
+                *px = [(idx * 5) as u8, (idx * 11) as u8, (idx * 17) as u8];
+            }
+        }
+        if filter_valid(filter, ch, st)
+            && let Ok(body) =
+                FastLzGroup::forward_filter(filter, width, rows, ch, st, &pixels, g.row_bytes())
+        {
+            raw = body;
+            forward_ok = true;
+        }
+        if !forward_ok {
+            // Unassigned ids, wrong formats and dimensionally inapplicable
+            // filters still receive a length-shaped byte stream as a negative
+            // or corruption witness.
+            raw = if is_planar_filter(filter) {
+                planar_prefix(predictor_planes(filter, ch), rows, body)
+            } else {
+                Vec::new()
+            };
+            let residual_len = raw_len.saturating_sub(raw.len()).min(px_len);
+            if body.is_empty() {
+                raw.resize(raw.len() + residual_len, 0);
+            } else {
+                raw.extend(body.iter().copied().cycle().take(residual_len));
+            }
+        }
         let Some(stream) = compress(codec, flags >> 1 & 7, &raw) else {
             return;
         };
@@ -323,10 +378,17 @@ pub fn run_with(data: &[u8], compress: Compress<'_>, tiers: bool) {
     }
 
     let got = decode_tiers(g, &group, tiers);
-    if encoded && nmut == 0 && filter_valid(filter, ch, st) && codec <= 1 {
+    if encoded && nmut == 0 && forward_ok && filter_valid_for(&g, filter) && codec <= 1 {
         let px = got.unwrap_or_else(|e| panic!("valid fast-LZ group refused: {e}"));
         if filter == 0 {
-            assert!(px == raw, "raw-filter group did not reproduce its rows");
+            let px_len = g.row_bytes() * rows;
+            let mut pixels = Vec::new();
+            if body.is_empty() {
+                pixels.resize(px_len, 0);
+            } else {
+                pixels.extend(body.iter().copied().cycle().take(px_len));
+            }
+            assert!(px == pixels, "raw-filter group did not reproduce its rows");
         }
     }
 }

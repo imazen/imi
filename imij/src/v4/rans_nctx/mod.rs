@@ -46,10 +46,16 @@ pub(crate) fn execution_cost(
     channels: usize,
     bps: usize,
 ) -> Result<(u128, u128), Error> {
+    if width == 0 || width > MAX_GROUP_WIDTH as u128 || rows == 0 {
+        return Err(BAD);
+    }
     let padded = width.div_ceil(LANES as u128) * LANES as u128;
     let slots = channels as u128;
-    let samples = padded * rows * slots;
-    if width == 0 || width > MAX_GROUP_WIDTH as u128 || rows == 0 || samples > MAX_PADDED_SAMPLES {
+    let samples = padded
+        .checked_mul(rows)
+        .and_then(|n| n.checked_mul(slots))
+        .ok_or(BAD)?;
+    if samples > MAX_PADDED_SAMPLES {
         return Err(BAD);
     }
     let tables = slots * (TABLE_SIZE as u128);

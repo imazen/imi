@@ -33,7 +33,7 @@ pub(super) fn build_block2d_candidate(
     width: usize,
     height: usize,
 ) -> Option<Candidate> {
-    let body = block2d::build_block2d_body(pixels, width, height)?;
+    let body = block2d::build_block2d_body(pixels, width, height, true)?;
     let mut header = vec![KIND_BLOCK2D];
     put_varint(&mut header, body.len() as u64);
     Some(Candidate { header, body })

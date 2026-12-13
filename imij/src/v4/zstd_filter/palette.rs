@@ -7,7 +7,7 @@ use simd::PAL_UP;
 use simd::{PAL_NONE, PAL_SUB, PAL_XOR_UP};
 
 #[inline]
-fn packed_bpp(palette_len: usize) -> usize {
+pub(crate) fn packed_bpp(palette_len: usize) -> usize {
     match palette_len {
         1 => 0,
         2 => 1,
@@ -18,7 +18,7 @@ fn packed_bpp(palette_len: usize) -> usize {
 }
 
 #[inline]
-fn packed_row_bytes(width: usize, bpp: usize) -> usize {
+pub(crate) fn packed_row_bytes(width: usize, bpp: usize) -> usize {
     match bpp {
         0 => 0,
         1 => width.div_ceil(8),
@@ -29,7 +29,7 @@ fn packed_row_bytes(width: usize, bpp: usize) -> usize {
 }
 
 #[cfg(feature = "encode")]
-pub(super) fn make_palette_first_seen(pixels: &[u32]) -> Option<(Vec<[u8; 3]>, Vec<u8>)> {
+pub(crate) fn make_palette_first_seen(pixels: &[u32]) -> Option<(Vec<[u8; 3]>, Vec<u8>)> {
     let mut keys = [u32::MAX; 512];
     let mut vals = [0u8; 512];
     let mut palette = Vec::new();
@@ -136,28 +136,8 @@ fn make_palette_header(kind: u8, palette: &[[u8; 3]]) -> Vec<u8> {
 }
 
 #[cfg(feature = "encode")]
-pub(super) fn build_palette_packed(
-    palette: &[[u8; 3]],
-    indices: &[u8],
-    width: usize,
-    height: usize,
-) -> Candidate {
-    let header = make_palette_header(KIND_PALETTE_PACKED, palette);
-    let bpp = packed_bpp(palette.len());
-    if bpp == 0 {
-        return Candidate {
-            header,
-            body: Vec::new(),
-        };
-    }
-    if bpp == 8 {
-        return Candidate {
-            header,
-            body: indices.to_vec(),
-        };
-    }
+fn write_packed_indices(indices: &[u8], width: usize, bpp: usize, packed: &mut [u8]) {
     let row_bytes = packed_row_bytes(width, bpp);
-    let mut packed = vec![0u8; row_bytes * height];
     for (src_row, dst_row) in indices
         .chunks_exact(width)
         .zip(packed.chunks_exact_mut(row_bytes))
@@ -191,6 +171,73 @@ pub(super) fn build_palette_packed(
             _ => unreachable!(),
         }
     }
+}
+
+/// Packed-index palette body using the shared-registry layout
+/// (`palette-len-minus-one · RGB entries · packed indices`), reusing `out`.
+#[cfg(feature = "encode")]
+pub(crate) fn write_packed_palette3(
+    palette: &[[u8; 3]],
+    indices: &[u8],
+    width: usize,
+    height: usize,
+    out: &mut Vec<u8>,
+) -> Result<(), Error> {
+    let bpp = packed_bpp(palette.len());
+    let payload_len = if bpp == 8 {
+        indices.len()
+    } else {
+        packed_row_bytes(width, bpp)
+            .checked_mul(height)
+            .ok_or(Error::TooLarge)?
+    };
+    let total = (1 + palette.len() * 3)
+        .checked_add(payload_len)
+        .ok_or(Error::TooLarge)?;
+    out.clear();
+    if out.capacity() < total {
+        *out = Vec::new();
+        out.try_reserve_exact(total).map_err(|_| Error::TooLarge)?;
+    }
+    out.resize(total, 0);
+    out[0] = (palette.len() - 1) as u8;
+    let mut pos = 1;
+    for &[r, g, b] in palette {
+        out[pos..pos + 3].copy_from_slice(&[r, g, b]);
+        pos += 3;
+    }
+    if bpp == 8 {
+        out[pos..].copy_from_slice(indices);
+    } else if bpp != 0 {
+        write_packed_indices(indices, width, bpp, &mut out[pos..]);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "encode")]
+pub(super) fn build_palette_packed(
+    palette: &[[u8; 3]],
+    indices: &[u8],
+    width: usize,
+    height: usize,
+) -> Candidate {
+    let header = make_palette_header(KIND_PALETTE_PACKED, palette);
+    let bpp = packed_bpp(palette.len());
+    if bpp == 0 {
+        return Candidate {
+            header,
+            body: Vec::new(),
+        };
+    }
+    if bpp == 8 {
+        return Candidate {
+            header,
+            body: indices.to_vec(),
+        };
+    }
+    let row_bytes = packed_row_bytes(width, bpp);
+    let mut packed = vec![0u8; row_bytes * height];
+    write_packed_indices(indices, width, bpp, &mut packed);
     Candidate {
         header,
         body: packed,
@@ -265,7 +312,7 @@ pub(super) fn build_palette_row_mix(
     Candidate { header, body }
 }
 
-fn parse_palette3(r: &mut ByteReader<'_>) -> Result<([[u8; 3]; 256], usize), Error> {
+pub(crate) fn parse_palette3(r: &mut ByteReader<'_>) -> Result<([[u8; 3]; 256], usize), Error> {
     let palette_len = r.u8()? as usize + 1;
     let raw = r.bytes(palette_len * 3)?;
     let mut palette = [[0u8; 3]; 256];
@@ -303,7 +350,7 @@ fn check_indices(indices: &[u8], palette_len: usize) -> Result<(), Error> {
     Ok(())
 }
 
-fn validate_packed_indices(
+pub(crate) fn validate_packed_indices(
     packed: &[u8],
     width: usize,
     bpp: usize,
@@ -411,7 +458,7 @@ fn write_palette4_byte_rows(
     Ok(())
 }
 
-fn write_palette3_packed_rows(
+pub(crate) fn write_palette3_packed_rows(
     packed: &[u8],
     palette: &[[u8; 3]; 256],
     bpp: usize,

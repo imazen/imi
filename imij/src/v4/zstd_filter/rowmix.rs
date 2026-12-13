@@ -49,12 +49,12 @@ fn validate_row_modes4(modes: &[u8], height: usize) -> Result<(), Error> {
 }
 
 #[inline]
-pub(super) fn row_modes2_bytes(height: usize) -> usize {
+pub(crate) fn row_modes2_bytes(height: usize) -> usize {
     height.div_ceil(4)
 }
 
 #[inline]
-pub(super) fn row_mode2(modes: &[u8], y: usize) -> u8 {
+pub(crate) fn row_mode2(modes: &[u8], y: usize) -> u8 {
     (modes[y >> 2] >> ((y & 3) * 2)) & 3
 }
 
@@ -65,7 +65,7 @@ pub(super) fn set_row_mode2(modes: &mut [u8], y: usize, mode: u8) {
 }
 
 #[inline]
-pub(super) fn validate_row_modes2(
+pub(crate) fn validate_row_modes2(
     modes: &[u8],
     height: usize,
     palette_mode: bool,
@@ -419,14 +419,53 @@ pub(super) fn build_packed_bytes_rowmix(
     height: usize,
     bpp: usize,
 ) -> Candidate {
-    let row_bytes = width * bpp;
-    let modes_len = row_modes2_bytes(height);
-    let mut body = vec![0u8; modes_len + height * row_bytes];
-    let (modes, out) = body.split_at_mut(modes_len);
+    let mut body = Vec::new();
+    write_packed_bytes_rowmix_body(packed, width, height, bpp, &mut body)
+        .expect("bounded zstd row-mix allocation");
+    Candidate { header, body }
+}
 
-    let mut sub_row = vec![0u8; row_bytes];
-    let mut up_row = vec![0u8; row_bytes];
-    let mut grd_row = vec![0u8; row_bytes];
+/// Rowwise packed-byte row-mix filter body (`2-bit row modes · filtered rows`).
+/// Reuses `out` so caller-side fast-LZ encoding does not allocate per group.
+#[cfg(feature = "encode")]
+pub(crate) fn write_packed_bytes_rowmix_body(
+    packed: &[u8],
+    width: usize,
+    height: usize,
+    bpp: usize,
+    out_vec: &mut Vec<u8>,
+) -> Result<(), Error> {
+    let row_bytes = width.checked_mul(bpp).ok_or(Error::TooLarge)?;
+    let modes_len = row_modes2_bytes(height);
+    let total = height
+        .checked_mul(row_bytes)
+        .and_then(|n| modes_len.checked_add(n))
+        .ok_or(Error::TooLarge)?;
+    out_vec.clear();
+    if out_vec.capacity() < total {
+        *out_vec = Vec::new();
+        out_vec
+            .try_reserve_exact(total)
+            .map_err(|_| Error::TooLarge)?;
+    }
+    out_vec.resize(total, 0);
+    let (modes, out) = out_vec.split_at_mut(modes_len);
+
+    let mut sub_row = Vec::new();
+    sub_row
+        .try_reserve_exact(row_bytes)
+        .map_err(|_| Error::TooLarge)?;
+    sub_row.resize(row_bytes, 0);
+    let mut up_row = Vec::new();
+    up_row
+        .try_reserve_exact(row_bytes)
+        .map_err(|_| Error::TooLarge)?;
+    up_row.resize(row_bytes, 0);
+    let mut grd_row = Vec::new();
+    grd_row
+        .try_reserve_exact(row_bytes)
+        .map_err(|_| Error::TooLarge)?;
+    grd_row.resize(row_bytes, 0);
 
     for y in 0..height {
         let off = y * row_bytes;
@@ -467,8 +506,7 @@ pub(super) fn build_packed_bytes_rowmix(
         };
         out[off..off + row_bytes].copy_from_slice(chosen);
     }
-
-    Candidate { header, body }
+    Ok(())
 }
 
 #[cfg(feature = "encode")]

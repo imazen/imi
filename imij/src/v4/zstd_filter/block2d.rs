@@ -7,8 +7,6 @@
 //! zero per-pixel LZ match replay and zero extra history buffer.
 
 #[cfg(feature = "encode")]
-use alloc::vec;
-#[cfg(feature = "encode")]
 use alloc::vec::Vec;
 
 use super::{SharedZstdContext, ZstdFilterScratch};
@@ -174,23 +172,37 @@ fn block8_lit_sad(pixels: &[u32], width: usize, x0: usize, y0: usize) -> u32 {
     sad
 }
 
+#[cfg(feature = "encode")]
+fn try_vec_filled<T: Copy>(len: usize, value: T) -> Result<Vec<T>, Error> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(len).map_err(|_| Error::TooLarge)?;
+    v.resize(len, value);
+    Ok(v)
+}
+
 /// Build the uncompressed body for `KIND_BLOCK2D` (RGB8 group).
 ///
-/// Returns `None` if dimensions are smaller than `8×8` or if the group has
+/// Returns `Ok(None)` if dimensions are smaller than `8×8` or if the group has
 /// too few solid/copied blocks for 2D block copy to beat scanline filters.
 #[cfg(feature = "encode")]
-pub(super) fn build_block2d_body(pixels: &[u32], width: usize, height: usize) -> Option<Vec<u8>> {
+pub(crate) fn try_build_block2d_body(
+    pixels: &[u32],
+    width: usize,
+    height: usize,
+    require_hits: bool,
+) -> Result<Option<Vec<u8>>, Error> {
     if width < BW || height < BH || width > 32767 || height > 32767 {
-        return None;
+        return Ok(None);
     }
     let bx_cnt = width.div_ceil(BW);
     let by_cnt = height.div_ceil(BH);
-    let nblocks = bx_cnt * by_cnt;
+    let nblocks = bx_cnt.checked_mul(by_cnt).ok_or(Error::TooLarge)?;
 
     // Precompute 8-pixel horizontal row hashes and solidity flags in O(W*H).
     let w_lim = width - BW + 1;
-    let mut rhash = vec![0u64; height * w_lim];
-    let mut rsolid = vec![false; height * w_lim];
+    let rlen = height.checked_mul(w_lim).ok_or(Error::TooLarge)?;
+    let mut rhash = try_vec_filled(rlen, 0u64)?;
+    let mut rsolid = try_vec_filled(rlen, false)?;
     for y in 0..height {
         let row = &pixels[y * width..(y + 1) * width];
         let base = y * w_lim;
@@ -207,12 +219,12 @@ pub(super) fn build_block2d_body(pixels: &[u32], width: usize, height: usize) ->
     const EXACT_MASK: usize = (1 << EXACT_BITS) - 1;
     const NEAR_BITS: usize = 13;
     const NEAR_MASK: usize = (1 << NEAR_BITS) - 1;
-    let mut exact_ht = vec![[(u16::MAX, u16::MAX); 4]; 1 << EXACT_BITS];
-    let mut exact_pos = vec![0u8; 1 << EXACT_BITS];
-    let mut near_ht = vec![[(u16::MAX, u16::MAX); 2]; 1 << NEAR_BITS];
-    let mut near_pos = vec![0u8; 1 << NEAR_BITS];
+    let mut exact_ht = try_vec_filled(1 << EXACT_BITS, [(u16::MAX, u16::MAX); 4])?;
+    let mut exact_pos = try_vec_filled(1 << EXACT_BITS, 0u8)?;
+    let mut near_ht = try_vec_filled(1 << NEAR_BITS, [(u16::MAX, u16::MAX); 2])?;
+    let mut near_pos = try_vec_filled(1 << NEAR_BITS, 0u8)?;
 
-    let mut ops = vec![0u8; nblocks.div_ceil(4)];
+    let mut ops = try_vec_filled(nblocks.div_ceil(4), 0u8)?;
     let mut solid_g = Vec::new();
     let mut solid_dr = Vec::new();
     let mut solid_db = Vec::new();
@@ -312,6 +324,9 @@ pub(super) fn build_block2d_body(pixels: &[u32], width: usize, height: usize) ->
             if is_solid {
                 set_block_op(&mut ops, bidx, OP_SOLID);
                 let [r, g, b, _] = first.to_le_bytes();
+                solid_g.try_reserve(1).map_err(|_| Error::TooLarge)?;
+                solid_dr.try_reserve(1).map_err(|_| Error::TooLarge)?;
+                solid_db.try_reserve(1).map_err(|_| Error::TooLarge)?;
                 solid_g.push(g);
                 solid_dr.push(r.wrapping_sub(g));
                 solid_db.push(b.wrapping_sub(g));
@@ -370,6 +385,10 @@ pub(super) fn build_block2d_body(pixels: &[u32], width: usize, height: usize) ->
                 let dy = (by - sy) as u16;
                 let [dl, dh] = dx.to_le_bytes();
                 let [yl, yh] = dy.to_le_bytes();
+                dx_lo.try_reserve(1).map_err(|_| Error::TooLarge)?;
+                dx_hi.try_reserve(1).map_err(|_| Error::TooLarge)?;
+                dy_lo.try_reserve(1).map_err(|_| Error::TooLarge)?;
+                dy_hi.try_reserve(1).map_err(|_| Error::TooLarge)?;
                 dx_lo.push(dl);
                 dx_hi.push(dh);
                 dy_lo.push(yl);
@@ -381,10 +400,18 @@ pub(super) fn build_block2d_body(pixels: &[u32], width: usize, height: usize) ->
                 let dy = (by - sy) as u16;
                 let [dl, dh] = dx.to_le_bytes();
                 let [yl, yh] = dy.to_le_bytes();
+                dx_lo.try_reserve(1).map_err(|_| Error::TooLarge)?;
+                dx_hi.try_reserve(1).map_err(|_| Error::TooLarge)?;
+                dy_lo.try_reserve(1).map_err(|_| Error::TooLarge)?;
+                dy_hi.try_reserve(1).map_err(|_| Error::TooLarge)?;
                 dx_lo.push(dl);
                 dx_hi.push(dh);
                 dy_lo.push(yl);
                 dy_hi.push(yh);
+                let bpx = bw * bh;
+                lit_g.try_reserve(bpx).map_err(|_| Error::TooLarge)?;
+                lit_dr.try_reserve(bpx).map_err(|_| Error::TooLarge)?;
+                lit_db.try_reserve(bpx).map_err(|_| Error::TooLarge)?;
                 for r in 0..bh {
                     let srow = &pixels[(sy + r) * width + sx..][..bw];
                     let drow = &pixels[(by + r) * width + bx..][..bw];
@@ -400,6 +427,10 @@ pub(super) fn build_block2d_body(pixels: &[u32], width: usize, height: usize) ->
                 hits += 1;
             } else {
                 set_block_op(&mut ops, bidx, OP_LITERAL);
+                let bpx = bw * bh;
+                lit_g.try_reserve(bpx).map_err(|_| Error::TooLarge)?;
+                lit_dr.try_reserve(bpx).map_err(|_| Error::TooLarge)?;
+                lit_db.try_reserve(bpx).map_err(|_| Error::TooLarge)?;
                 for r in 0..bh {
                     let row = &pixels[(by + r) * width + bx..][..bw];
                     for &p in row {
@@ -415,12 +446,18 @@ pub(super) fn build_block2d_body(pixels: &[u32], width: usize, height: usize) ->
     }
 
     // Only emit a candidate if block2d actually found solid or 2D copy structure.
-    if hits * 10 < nblocks {
-        return None;
+    if require_hits && hits * 10 < nblocks {
+        return Ok(None);
     }
 
-    let total = ops.len() + solid_g.len() * 3 + dx_lo.len() * 4 + lit_g.len() * 3;
-    let mut body = Vec::with_capacity(total);
+    let total = ops
+        .len()
+        .checked_add(solid_g.len().checked_mul(3).ok_or(Error::TooLarge)?)
+        .and_then(|n| n.checked_add(dx_lo.len().checked_mul(4)?))
+        .and_then(|n| n.checked_add(lit_g.len().checked_mul(3)?))
+        .ok_or(Error::TooLarge)?;
+    let mut body = Vec::new();
+    body.try_reserve_exact(total).map_err(|_| Error::TooLarge)?;
     body.extend_from_slice(&ops);
     body.extend_from_slice(&solid_g);
     body.extend_from_slice(&solid_dr);
@@ -432,7 +469,20 @@ pub(super) fn build_block2d_body(pixels: &[u32], width: usize, height: usize) ->
     body.extend_from_slice(&lit_g);
     body.extend_from_slice(&lit_dr);
     body.extend_from_slice(&lit_db);
-    Some(body)
+    Ok(Some(body))
+}
+
+/// Convenience wrapper for bounded Zstd-filter candidate selection.
+#[cfg(feature = "encode")]
+pub(crate) fn build_block2d_body(
+    pixels: &[u32],
+    width: usize,
+    height: usize,
+    require_hits: bool,
+) -> Option<Vec<u8>> {
+    try_build_block2d_body(pixels, width, height, require_hits)
+        .ok()
+        .flatten()
 }
 
 // =============================================================================
@@ -464,12 +514,39 @@ pub(super) fn decode_block2d(
     let frame = r.bytes(r.remaining())?;
     let data = scratch.decompress_exact(frame, expected_raw_len, shared)?;
 
+    decode_block2d_data(data, width, height, output, stride, check_row)
+}
+
+/// Exact expanded block2d data length implied by its operation stream.
+/// The shared fast-LZ registry uses this cap before decompressing a variable-length
+/// body; the ordinary bounded-Zstd caller still decompresses to its explicit length.
+pub(crate) fn block2d_data_len(data: &[u8], width: usize, height: usize) -> Result<usize, Error> {
+    let c = block2d_counts(data, width, height)?;
+    Ok(c.exact_len)
+}
+
+struct Block2dCounts {
+    ops_len: usize,
+    n_solid: usize,
+    n_copy: usize,
+    n_lit_px: usize,
+    exact_len: usize,
+}
+
+fn block2d_counts(data: &[u8], width: usize, height: usize) -> Result<Block2dCounts, Error> {
+    if width < BW || height < BH || width > 32767 || height > 32767 {
+        return Err(BAD_BLOCK2D);
+    }
+    let bx_cnt = width.div_ceil(BW);
+    let by_cnt = height.div_ceil(BH);
+    let nblocks = bx_cnt.checked_mul(by_cnt).ok_or(Error::TooLarge)?;
+    let ops_len = nblocks.div_ceil(4);
+    if data.len() < ops_len {
+        return Err(BAD_BLOCK2D);
+    }
     let ops = &data[..ops_len];
     validate_ops_tail(ops, nblocks)?;
 
-    // Pass 1 (pre-output validation): count exact stream lengths and verify every
-    // COPY2D / COPY2D_RES source rectangle is strictly causal and in-bounds before
-    // writing a single byte to `output`.
     let mut n_solid = 0usize;
     let mut n_copy = 0usize;
     let mut n_lit_px = 0usize;
@@ -483,18 +560,48 @@ pub(super) fn decode_block2d(
                 OP_COPY2D => n_copy += 1,
                 OP_COPY2D_RES => {
                     n_copy += 1;
-                    n_lit_px += bw * bh;
+                    n_lit_px = n_lit_px.checked_add(bw * bh).ok_or(Error::TooLarge)?;
                 }
-                _ => n_lit_px += bw * bh,
+                _ => n_lit_px = n_lit_px.checked_add(bw * bh).ok_or(Error::TooLarge)?,
             }
             bidx += 1;
         }
     }
-    let exact_len = ops_len + n_solid * 3 + n_copy * 4 + n_lit_px * 3;
-    if data.len() != exact_len {
+    let exact_len = ops_len
+        .checked_add(n_solid.checked_mul(3).ok_or(Error::TooLarge)?)
+        .and_then(|n| n.checked_add(n_copy.checked_mul(4)?))
+        .and_then(|n| n.checked_add(n_lit_px.checked_mul(3)?))
+        .ok_or(Error::TooLarge)?;
+    Ok(Block2dCounts {
+        ops_len,
+        n_solid,
+        n_copy,
+        n_lit_px,
+        exact_len,
+    })
+}
+
+/// Decode an already-expanded block2d body. All copy rectangles and stream
+/// lengths are validated before the first output byte is written.
+pub(crate) fn decode_block2d_data(
+    data: &[u8],
+    width: usize,
+    height: usize,
+    output: &mut [u8],
+    stride: usize,
+    check_row: &mut dyn FnMut() -> Result<(), Error>,
+) -> Result<(), Error> {
+    let c = block2d_counts(data, width, height)?;
+    if data.len() != c.exact_len {
         return Err(BAD_BLOCK2D);
     }
-
+    let ops_len = c.ops_len;
+    let n_solid = c.n_solid;
+    let n_copy = c.n_copy;
+    let n_lit_px = c.n_lit_px;
+    let bx_cnt = width.div_ceil(BW);
+    let by_cnt = height.div_ceil(BH);
+    let ops = &data[..ops_len];
     let mut pos = ops_len;
     let solid_g = &data[pos..pos + n_solid];
     pos += n_solid;

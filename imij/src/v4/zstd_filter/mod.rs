@@ -8,7 +8,7 @@ mod palette;
 mod rowmix;
 #[cfg(feature = "encode")]
 mod selector;
-mod simd;
+pub(crate) mod simd;
 #[cfg(all(test, feature = "encode"))]
 mod tests;
 
@@ -20,6 +20,9 @@ use alloc::{vec, vec::Vec};
 #[cfg(feature = "encode")]
 use how_far::Pulse;
 
+#[cfg(feature = "encode")]
+pub(crate) use block2d::try_build_block2d_body;
+pub(crate) use block2d::{block2d_data_len, decode_block2d_data};
 pub(crate) use dict::{MAX_SHARED_BLOB_BYTES, SharedZstdContext, ZstdFilterScratch};
 #[cfg(feature = "encode")]
 pub(crate) use encode::{
@@ -27,6 +30,14 @@ pub(crate) use encode::{
 };
 #[cfg(all(feature = "encode", any(feature = "lab", test)))]
 pub use encode::{encode_lossless_hybrid_zstd, encode_lossless_zstd_filter};
+#[cfg(feature = "encode")]
+pub(crate) use palette::{make_palette_first_seen, write_packed_palette3};
+pub(crate) use palette::{
+    packed_bpp, packed_row_bytes, validate_packed_indices, write_palette3_packed_rows,
+};
+#[cfg(feature = "encode")]
+pub(crate) use rowmix::write_packed_bytes_rowmix_body;
+pub(crate) use rowmix::{row_mode2, row_modes2_bytes, validate_row_modes2};
 #[cfg(feature = "encode")]
 use selector::Candidate;
 #[cfg(feature = "encode")]

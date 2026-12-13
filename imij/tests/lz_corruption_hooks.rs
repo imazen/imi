@@ -413,6 +413,7 @@ fn rans_nctx_group_admission_edges() {
         // 17 columns pad to 32: 32 × 21,845 × 3 = 2,097,120 ≤ 2 MiB.
         (17, 21_845, 3, true),
         (17, 21_846, 3, false),
+        (1, u64::MAX, 4, false),
         (u64::MAX, u64::MAX, 4, false),
     ];
     for (w, rows, ch, ok) in edges {
@@ -695,16 +696,17 @@ fn minlz_extreme_header_varints() {
 }
 
 /// Every format × filter (0 raw, 1–6 Planar Green-Delta, 7–12 planar
-/// per-row predictors, 13–15 unassigned) × codec × geometry: valid groups
+/// per-row predictors, 13–14 polymorphic wide ordered/planar, 15–18 polymorphic
+/// Zstd-candidate filters, 19–20 unassigned) × codec × geometry: valid groups
 /// decode on every tier, filter 0 reproduces the raw rows, and every
 /// truncation of the group is refused.
 #[test]
 fn fast_lz_groups_every_format_filter_and_mode() {
-    let geoms = [(1usize, 1usize), (2, 3), (7, 9), (67, 5), (33, 1), (1, 9)];
+    let geoms = [(1usize, 1usize), (2, 3), (9, 9), (67, 5), (33, 1), (1, 9)];
     let mut n = 0;
     for &(ch, st) in &group::FORMATS {
-        for filter in 0..=31u8 {
-            for codec in [0u8, 1, 2] {
+        for filter in 0..=20u8 {
+            for codec in [0u8, 1, 2, 0x80] {
                 for (k, &(w, rows)) in geoms.iter().enumerate() {
                     let g = group::Geom {
                         width: w,
@@ -714,17 +716,44 @@ fn fast_lz_groups_every_format_filter_and_mode() {
                         pad: k % 3,
                     };
                     let px_len = g.row_bytes() * rows;
-                    let mut raw = if group::is_planar_filter(filter) {
-                        group::planar_prefix(
-                            group::predictor_planes(filter, ch),
+                    let mut pixels: Vec<u8> = (0..px_len).map(|i| (i * 13 + i / 7) as u8).collect();
+                    if filter == 17 && ch == Channels::Rgb && st == SampleType::U8 {
+                        for px in pixels.as_chunks_mut::<3>().0.iter_mut() {
+                            let idx = (usize::from(px[0])
+                                + usize::from(px[1]) * 3
+                                + usize::from(px[2]) * 7)
+                                % 43;
+                            *px = [(idx * 3) as u8, (idx * 7) as u8, (idx * 13) as u8];
+                        }
+                    }
+                    let mut forward_ok = false;
+                    let mut raw = Vec::new();
+                    if group::filter_valid(filter, ch, st)
+                        && let Ok(body) = FastLzGroup::forward_filter(
+                            filter,
+                            w,
                             rows,
-                            &[k as u8 * 37 + filter, 0xb5],
+                            ch,
+                            st,
+                            &pixels,
+                            g.row_bytes(),
                         )
-                    } else {
-                        Vec::new()
-                    };
-                    raw.extend((0..px_len).map(|i| (i * 13 + i / 7) as u8));
-                    assert_eq!(raw.len(), group::raw_group_len(&g, filter));
+                    {
+                        raw = body;
+                        forward_ok = true;
+                    }
+                    if !forward_ok {
+                        raw = if group::is_planar_filter(filter) {
+                            group::planar_prefix(
+                                group::predictor_planes(filter, ch),
+                                rows,
+                                &[k as u8 * 37 + filter, 0xb5],
+                            )
+                        } else {
+                            Vec::new()
+                        };
+                        raw.extend((0..px_len).map(|i| (i * 13 + i / 7) as u8));
+                    }
                     let mode = (k + filter as usize) as u8;
                     let stream = if codec == 1 {
                         // MinLZ literal block: magic, uvarint 0, raw bytes.
@@ -734,21 +763,21 @@ fn fast_lz_groups_every_format_filter_and_mode() {
                     };
                     let bytes = [&[filter, codec][..], &stream].concat();
                     let got = group::decode_all(g, &bytes);
-                    let valid = group::filter_valid(filter, ch, st) && codec <= 1;
+                    let valid = forward_ok && group::filter_valid_for(&g, filter) && codec <= 1;
                     assert_eq!(
                         got.is_ok(),
                         valid,
                         "{ch:?}/{st:?} filter {filter} codec {codec}: {got:?}"
                     );
                     if valid && filter == 0 {
-                        assert_eq!(got.unwrap(), raw);
+                        assert_eq!(got.unwrap(), pixels);
                     }
                     if valid {
                         // Keep the exhaustive byte-cut sweep for the frozen
                         // 8/16-bit formats. Wide groups are much larger; cover
                         // their exactness at evenly spaced cuts plus the final
                         // byte, while the fuzz target mutates arbitrary cuts.
-                        let wide = st.bytes() >= 4;
+                        let wide = st.bytes() >= 4 || filter >= 15;
                         let step = (bytes.len() / 8).max(1);
                         let mut wide_cuts: Vec<usize> = (0..bytes.len()).step_by(step).collect();
                         wide_cuts.push(bytes.len() - 1);
@@ -772,6 +801,251 @@ fn fast_lz_groups_every_format_filter_and_mode() {
         }
     }
     eprintln!("{n} fast-LZ groups checked");
+}
+
+/// Shared Zstd-candidate filters keep the strict validation of their source
+/// formats: row-mode first-row/padding rules, packed-palette unused bits and
+/// index range, and block2d's causal pre-output copy validation.
+#[test]
+fn fast_lz_zstd_candidate_validation_is_strict() {
+    let (width, rows) = (9usize, 9usize);
+    let g = group::Geom {
+        width,
+        rows,
+        ch: Channels::Rgb,
+        st: SampleType::U8,
+        pad: 3,
+    };
+    let row_bytes = g.row_bytes();
+    let pixels: Vec<u8> = (0..row_bytes * rows)
+        .map(|i| ((i / 3) % 5) as u8 * 31 + (i % 3) as u8)
+        .collect();
+    let literal_group = |filter: u8, body: &[u8]| [&[filter, 1, 0, 0][..], body].concat();
+    let misa_group = |filter: u8, body: &[u8]| {
+        [
+            &[filter, 0][..],
+            &group::compress_misa77(0, 0, body).unwrap(),
+        ]
+        .concat()
+    };
+
+    for filter in [15u8, 16, 17, 18] {
+        let body = FastLzGroup::forward_filter(
+            filter,
+            width,
+            rows,
+            Channels::Rgb,
+            SampleType::U8,
+            &pixels,
+            row_bytes,
+        )
+        .unwrap_or_else(|e| panic!("filter {filter} forward: {e:?}"));
+        for encoded in [literal_group(filter, &body), misa_group(filter, &body)] {
+            let got = group::decode_all(g, &encoded);
+            assert!(got.is_ok(), "filter {filter} valid body refused: {got:?}");
+            assert_eq!(got.unwrap(), pixels, "filter {filter} roundtrip mismatch");
+        }
+        // Trailing byte inside the compressed stream (both misa77 and MinLZ) must fail.
+        let mut trailing_body = body.clone();
+        trailing_body.push(0);
+        for encoded in [
+            literal_group(filter, &trailing_body),
+            misa_group(filter, &trailing_body),
+        ] {
+            assert!(
+                group::decode_all(g, &encoded).is_err(),
+                "filter {filter} accepted trailing byte inside compressed stream"
+            );
+        }
+    }
+    let ga = group::Geom {
+        width,
+        rows,
+        ch: Channels::Rgba,
+        st: SampleType::U8,
+        pad: 3,
+    };
+    let rgba_row = ga.row_bytes();
+    let rgba: Vec<u8> = (0..rgba_row * rows)
+        .map(|i| ((i / 4) % 5) as u8 * 29 + (i % 4) as u8)
+        .collect();
+    for filter in [15u8, 16] {
+        let body = FastLzGroup::forward_filter(
+            filter,
+            width,
+            rows,
+            Channels::Rgba,
+            SampleType::U8,
+            &rgba,
+            rgba_row,
+        )
+        .unwrap_or_else(|e| panic!("filter {filter} forward: {e:?}"));
+        let got = group::decode_all(ga, &literal_group(filter, &body));
+        assert!(got.is_ok(), "filter {filter} valid body refused: {got:?}");
+        assert_eq!(got.unwrap(), rgba);
+    }
+
+    // Packed row-mix: row 0 may only be None or W; N/Grad read a nonexistent north row.
+    for filter in [15u8, 16] {
+        let mut rowmix = FastLzGroup::forward_filter(
+            filter,
+            width,
+            rows,
+            Channels::Rgb,
+            SampleType::U8,
+            &pixels,
+            row_bytes,
+        )
+        .unwrap();
+        rowmix[0] = (rowmix[0] & !3) | 2;
+        assert!(group::decode_all(g, &literal_group(filter, &rowmix)).is_err());
+    }
+
+    // Packed palette edges: 1, 2, 3, 16, and 256 colors (bpp = 0, 1, 2, 4, 8).
+    // 1-color (bpp=0): header only; any trailing byte is refused.
+    let pal1 = [0u8, 11, 22, 33];
+    let got1 = group::decode_all(g, &literal_group(17, &pal1)).unwrap();
+    assert!(got1.as_chunks::<3>().0.iter().all(|&p| p == [11, 22, 33]));
+    assert!(group::decode_all(g, &literal_group(17, &[0, 11, 22, 33, 0])).is_err());
+    assert!(group::decode_all(g, &misa_group(17, &[0, 11, 22, 33, 0])).is_err());
+
+    // 2-color (bpp=1, width=9 => 1 trailing bit used in byte 1, bits 1..7 must be 0).
+    let row_b1 = width.div_ceil(8);
+    let mut pal2 = vec![1u8, 10, 20, 30, 40, 50, 60];
+    pal2.resize(1 + 2 * 3 + row_b1 * rows, 0);
+    assert!(group::decode_all(g, &literal_group(17, &pal2)).is_ok());
+    let mut pal2_bad_tail = pal2.clone();
+    *pal2_bad_tail.last_mut().unwrap() = 0x02;
+    assert!(group::decode_all(g, &literal_group(17, &pal2_bad_tail)).is_err());
+
+    // 3-color (bpp=2): zero indices are valid; unused tail bits and index 3 are not.
+    let packed_row_bytes = width.div_ceil(4);
+    let mut palette = vec![2u8, 0, 0, 0, 255, 0, 0, 0, 255, 0];
+    palette.resize(10 + packed_row_bytes * rows, 0);
+    assert!(group::decode_all(g, &literal_group(17, &palette)).is_ok());
+    let mut bad_tail = palette.clone();
+    let n = bad_tail.len();
+    bad_tail[n - 1] = 0xfc;
+    assert!(group::decode_all(g, &literal_group(17, &bad_tail)).is_err());
+    let mut bad_index = palette.clone();
+    bad_index[10] = 0xff;
+    assert!(group::decode_all(g, &literal_group(17, &bad_index)).is_err());
+
+    // 16-color (bpp=4, width=9 => odd width, high nibble of last byte must be 0).
+    let row_b4 = width.div_ceil(2);
+    let mut pal16 = vec![15u8];
+    for i in 0..16u8 {
+        pal16.extend_from_slice(&[i * 11, i * 7, i * 3]);
+    }
+    pal16.resize(1 + 16 * 3 + row_b4 * rows, 0);
+    assert!(group::decode_all(g, &literal_group(17, &pal16)).is_ok());
+    let mut pal16_bad_tail = pal16.clone();
+    *pal16_bad_tail.last_mut().unwrap() = 0x10;
+    assert!(group::decode_all(g, &literal_group(17, &pal16_bad_tail)).is_err());
+
+    // 256-color (bpp=8): every index 0..=255 is valid; truncation/trailing byte refused.
+    let mut pal256 = vec![255u8];
+    for i in 0..=255u8 {
+        pal256.extend_from_slice(&[i, i.wrapping_mul(3), i.wrapping_mul(7)]);
+    }
+    for i in 0..(width * rows) {
+        pal256.push((i * 17) as u8);
+    }
+    assert!(group::decode_all(g, &literal_group(17, &pal256)).is_ok());
+    assert!(group::decode_all(g, &misa_group(17, &pal256)).is_ok());
+    let mut pal256_long = pal256.clone();
+    pal256_long.push(0);
+    assert!(group::decode_all(g, &literal_group(17, &pal256_long)).is_err());
+    assert!(group::decode_all(g, &misa_group(17, &pal256_long)).is_err());
+    assert!(group::decode_all(g, &literal_group(17, &pal256[..pal256.len() - 1])).is_err());
+
+    // Block2d padding bits in the operation stream must be zero.
+    let small = group::Geom {
+        width: 9,
+        rows: 8,
+        ch: Channels::Rgb,
+        st: SampleType::U8,
+        pad: 0,
+    };
+    let small_pixels = &pixels[..small.row_bytes() * 8];
+    let mut block = FastLzGroup::forward_filter(
+        18,
+        small.width,
+        small.rows,
+        Channels::Rgb,
+        SampleType::U8,
+        small_pixels,
+        small.row_bytes(),
+    )
+    .unwrap();
+    assert!(group::decode_all(small, &literal_group(18, &block)).is_ok());
+    block[0] |= 0xc0;
+    assert!(group::decode_all(small, &literal_group(18, &block)).is_err());
+
+    // Block2d invalid geometries (< 8 in either dimension) are refused upfront
+    // without touching output.
+    for (bw, bh) in [(7usize, 8usize), (8, 7), (1, 1)] {
+        assert!(
+            FastLzGroup::forward_filter(
+                18,
+                bw,
+                bh,
+                Channels::Rgb,
+                SampleType::U8,
+                &vec![0u8; bw * bh * 3],
+                bw * 3
+            )
+            .is_err()
+        );
+        let mut out = vec![0x6bu8; bw * bh * 3];
+        let mut dec = FastLzGroup::new();
+        let r = dec.decode(
+            bw,
+            bh,
+            Channels::Rgb,
+            SampleType::U8,
+            &literal_group(18, &[0, 0, 0, 0]),
+            &mut out,
+            bw * 3,
+        );
+        assert!(r.is_err(), "block2d accepted invalid geometry {bw}x{bh}");
+        assert!(out.iter().all(|&b| b == 0x6b));
+    }
+
+    // A same-block COPY2D is noncausal. Validation happens before output, so
+    // the destination remains completely untouched.
+    let oneblock = group::Geom {
+        width: 8,
+        rows: 8,
+        ch: Channels::Rgb,
+        st: SampleType::U8,
+        pad: 0,
+    };
+    let noncausal = [0x01u8, 0, 0, 0, 0];
+    let mut out = vec![0x6bu8; oneblock.row_bytes() * oneblock.rows];
+    let mut dec = FastLzGroup::new();
+    let r = dec.decode(
+        oneblock.width,
+        oneblock.rows,
+        Channels::Rgb,
+        SampleType::U8,
+        &literal_group(18, &noncausal),
+        &mut out,
+        oneblock.row_bytes(),
+    );
+    assert!(r.is_err(), "noncausal COPY2D accepted");
+    assert!(
+        out.iter().all(|&b| b == 0x6b),
+        "COPY2D wrote before validation"
+    );
+
+    // Reserved codec bit 7 (0x80) and unassigned filter ids are always refused.
+    for codec in [0x80u8, 0x81, 0xff] {
+        assert!(group::decode_all(g, &[15, codec, 0, 0]).is_err());
+    }
+    for bad_filter in [19u8, 30, 255] {
+        assert!(group::decode_all(g, &[bad_filter, 1, 0, 0]).is_err());
+    }
 }
 
 /// Group decode allocations on the calling thread stay within the admitted
@@ -841,6 +1115,100 @@ fn fast_lz_group_allocations_stay_within_admission() {
             );
         }
     }
+
+    // D5 polymorphic Zstd-candidate filters (15..=18) at large admitted
+    // geometries, plus reused-scratch small-to-large growth across word widths
+    // and filters (must free before growing so peak never overshoots admission).
+    let d5_cases: [(Channels, SampleType, usize, usize, u8); 5] = [
+        (Channels::Rgb, SampleType::U8, 1023, 512, 15),
+        (Channels::Rgba, SampleType::U8, 512, 512, 16),
+        (Channels::Rgb, SampleType::U8, 1023, 512, 17),
+        (Channels::Rgb, SampleType::U8, 1023, 512, 18),
+        (Channels::Rgb, SampleType::U8, 512, 512, 18),
+    ];
+    for (ch, st, w, rows, filter) in d5_cases {
+        let bpp = ch.count() * st.bytes();
+        let rb = w * bpp;
+        let (admitted, _) = FastLzGroup::execution_cost(w as u64, rows as u64, bpp as u64).unwrap();
+        let pixels: Vec<u8> = (0..rb * rows)
+            .map(|i| {
+                let p = (i / bpp) % 19;
+                ((p * 13) + (i % bpp) * 7) as u8
+            })
+            .collect();
+        let body = FastLzGroup::forward_filter(filter, w, rows, ch, st, &pixels, rb).unwrap();
+        for (codec, stream) in [
+            (0u8, group::compress_misa77(0, 4, &body).unwrap()),
+            (1u8, [&[0u8, 0][..], &body].concat()),
+        ] {
+            let bytes = [&[filter, codec][..], &stream].concat();
+            let mut out = vec![0u8; rb * rows];
+            let mut dec = FastLzGroup::new();
+            let mut res = None;
+            let first = measure(|| {
+                res = Some(dec.decode(w, rows, ch, st, &bytes, &mut out, rb));
+            });
+            res.unwrap().unwrap();
+            assert_eq!(out, pixels);
+            assert!(
+                u128::from(first.bytes_max) <= admitted,
+                "D5 f{filter} {ch:?}/{st:?} {w}x{rows} c{codec}: peak {} B > admitted {admitted} B",
+                first.bytes_max
+            );
+            let again = measure(|| {
+                dec.decode(w, rows, ch, st, &bytes, &mut out, rb).unwrap();
+            });
+            assert_eq!(
+                again.count_total, 0,
+                "D5 f{filter} c{codec}: reused scratch allocated"
+            );
+        }
+    }
+
+    // Reused-scratch small-to-large growth (catches geometric Vec::try_reserve
+    // overshoot and multi-width FilterScratch retention).
+    let growth_steps: [(Channels, SampleType, usize, usize, u8); 7] = [
+        (Channels::Gray, SampleType::U8, 16, 16, 0),
+        (Channels::Rgb, SampleType::U8, 64, 64, 1),
+        (Channels::Rgb, SampleType::U8, 256, 256, 17),
+        (Channels::Rgb, SampleType::U8, 512, 512, 18),
+        (Channels::Rgb, SampleType::U8, 1023, 512, 18),
+        (Channels::Rgba, SampleType::U16, 512, 510, 5),
+        (Channels::Rgba, SampleType::F64, 256, 255, 14),
+    ];
+    let prepared: Vec<_> = growth_steps
+        .iter()
+        .map(|&(ch, st, w, rows, filter)| {
+            let bpp = ch.count() * st.bytes();
+            let rb = w * bpp;
+            let pixels: Vec<u8> = (0..rb * rows)
+                .map(|i| (((i / bpp) % 13) * 17 + (i % bpp) * 5) as u8)
+                .collect();
+            let body = FastLzGroup::forward_filter(filter, w, rows, ch, st, &pixels, rb).unwrap();
+            let bytes = [&[filter, 1u8, 0, 0][..], &body].concat();
+            let (admitted, _) =
+                FastLzGroup::execution_cost(w as u64, rows as u64, bpp as u64).unwrap();
+            (ch, st, w, rows, rb, pixels, bytes, admitted)
+        })
+        .collect();
+    let max_admitted = prepared.iter().map(|p| p.7).max().unwrap();
+    let mut outputs: Vec<Vec<u8>> = prepared.iter().map(|p| vec![0u8; p.5.len()]).collect();
+    let mut shared_dec = FastLzGroup::new();
+    let seq = measure(|| {
+        for (p, out) in prepared.iter().zip(&mut outputs) {
+            shared_dec
+                .decode(p.2, p.3, p.0, p.1, &p.6, out, p.4)
+                .unwrap();
+        }
+    });
+    for (p, out) in prepared.iter().zip(&outputs) {
+        assert_eq!(out, &p.5);
+    }
+    assert!(
+        u128::from(seq.bytes_max) <= max_admitted,
+        "reused-scratch small-to-large growth peak {} B > max admitted {max_admitted} B",
+        seq.bytes_max
+    );
 }
 
 /// MinLZ SIMD-block groups (the committed upstream seed blocks, wrapped as

@@ -66,6 +66,47 @@ impl FastLzGroup {
         Ok(polled)
     }
 
+    /// Encodes one registered filter body without compressing it. This is a
+    /// corruption-harness/removal-study hook for matrix construction and exact
+    /// forward/inverse witnesses; it is not a stable encoding API.
+    #[cfg(feature = "encode")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn forward_filter(
+        filter: u8,
+        width: usize,
+        rows: usize,
+        channels: Channels,
+        sample: SampleType,
+        pixels: &[u8],
+        stride: usize,
+    ) -> Result<alloc::vec::Vec<u8>, Error> {
+        let Some(spec) = crate::v4::fast_lz::registry::lookup(filter) else {
+            return Err(Error::InvalidInput("V4 fast-LZ filter id"));
+        };
+        if !spec.admits(channels, sample) {
+            return Err(Error::InvalidInput("V4 fast-LZ filter format"));
+        }
+        if !(spec.admits_geometry)(width, rows) {
+            return Err(Error::InvalidInput("V4 fast-LZ filter geometry"));
+        }
+        let bpp = channels.count() * sample.bytes();
+        if !crate::v4::fast_lz::group_fits(width, rows, bpp) {
+            return Err(Error::TooLarge);
+        }
+        let row = width.checked_mul(bpp).ok_or(Error::TooLarge)?;
+        let extent = rows
+            .checked_sub(1)
+            .and_then(|n| n.checked_mul(stride))
+            .and_then(|n| n.checked_add(row))
+            .ok_or(Error::TooLarge)?;
+        if stride < row || pixels.len() < extent {
+            return Err(Error::InvalidInput("V4 fast-LZ raster extent"));
+        }
+        let mut out = Vec::new();
+        (spec.forward)(pixels, stride, width, rows, channels, sample, &mut out)?;
+        Ok(out)
+    }
+
     /// Planned `(working bytes, work units)` the file decoder admits for one
     /// group of this geometry before decoding it.
     pub fn execution_cost(width: u64, rows: u64, bpp: u64) -> Result<(u128, u128), Error> {

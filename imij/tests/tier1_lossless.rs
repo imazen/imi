@@ -570,10 +570,44 @@ fn fast_lz_v4_tiers_roundtrip_profiles_limits_previews_and_cancel() {
         .unwrap();
     verify_all_routes(&bounded, &info, &px);
 
-    // Cross-ISA SIMD token permutation parity across RGB8, RGBA8, and Gray8.
+    // Cross-ISA SIMD token permutation parity across RGB8, RGBA8, Gray8,
+    // MinLZ presets, Compact multi-filter search, and extended wide formats.
     {
         use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
         let mut perm_cases = vec![(px.clone(), bounded.clone())];
+        for preset in [
+            FastLzPreset::Compact,
+            FastLzPreset::MinlzSuperFast,
+            FastLzPreset::MinlzFastestSimd,
+            FastLzPreset::MinlzAdaptive,
+        ] {
+            let pfile = ImiEncoderConfig::lossless()
+                .tune_lossless(|t| t.fast_lz = Some(preset))
+                .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
+                .unwrap();
+            perm_cases.push((px.clone(), pfile));
+        }
+        // Indexed RGB8 witness exercises palette/block2d/rowmix selection on Compact.
+        {
+            let iinfo = ImageInfo::new(64, 64, Channels::Rgb, SampleType::U8);
+            let colors = [
+                [17u8, 31, 47],
+                [201, 19, 73],
+                [29, 181, 101],
+                [230, 220, 40],
+            ];
+            let mut ipx = Vec::with_capacity(64 * 64 * 3);
+            for y in 0..64usize {
+                for x in 0..64usize {
+                    ipx.extend_from_slice(&colors[((x / 8) + (y / 8) * 2) % colors.len()]);
+                }
+            }
+            let ifile = ImiEncoderConfig::lossless()
+                .tune_lossless(|t| t.fast_lz = Some(FastLzPreset::Compact))
+                .encode_samples(ImageRef::packed(&ipx, &iinfo), &Metadata::default())
+                .unwrap();
+            perm_cases.push((ipx, ifile));
+        }
         for (ch, st) in [
             (Channels::Gray, SampleType::U8),
             (Channels::Rgba, SampleType::U8),
@@ -585,6 +619,26 @@ fn fast_lz_v4_tiers_roundtrip_profiles_limits_previews_and_cancel() {
                 .collect();
             let pfile = ImiEncoderConfig::lossless()
                 .tune_lossless(|t| t.fast_lz = Some(FastLzPreset::CompactFast))
+                .encode_samples(ImageRef::packed(&ppx, &pinfo), &Metadata::default())
+                .unwrap();
+            perm_cases.push((ppx, pfile));
+        }
+        #[cfg(feature = "extended")]
+        for (ch, st, preset) in [
+            (Channels::Rgb, SampleType::U32, FastLzPreset::MinlzSuperFast),
+            (Channels::Rgba, SampleType::I32, FastLzPreset::CompactFast),
+            (Channels::Gray, SampleType::F32, FastLzPreset::CompactFast),
+            (Channels::Rgb, SampleType::U64, FastLzPreset::MinlzSuperFast),
+            (Channels::Rgba, SampleType::I64, FastLzPreset::CompactFast),
+            (Channels::Gray, SampleType::F64, FastLzPreset::CompactFast),
+        ] {
+            let pinfo = ImageInfo::new(41, 19, ch, st);
+            let bpp = pinfo.bytes_per_pixel();
+            let ppx: Vec<u8> = (0..41 * 19 * bpp)
+                .map(|i| ((i / bpp) * 13 + (i % bpp) * 29 + (i / (41 * bpp)) * 7) as u8)
+                .collect();
+            let pfile = ImiEncoderConfig::lossless()
+                .tune_lossless(|t| t.fast_lz = Some(preset))
                 .encode_samples(ImageRef::packed(&ppx, &pinfo), &Metadata::default())
                 .unwrap();
             perm_cases.push((ppx, pfile));

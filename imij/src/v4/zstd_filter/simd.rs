@@ -59,7 +59,7 @@ pub(super) const PAL_UP: u8 = 3;
 
 #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
 mod avx512;
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
 mod neon;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
@@ -68,7 +68,7 @@ mod x86;
 
 #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
 use avx512::*;
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
 use neon::*;
 #[cfg(target_arch = "wasm32")]
 use wasm::*;
@@ -87,7 +87,7 @@ pub(super) fn add_row(cur: &mut [u8], prev: &[u8]) {
         add_row_v3(t, cur, prev);
         return;
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
     if let Some(t) = NeonToken::summon() {
         add_row_neon(t, cur, prev);
         return;
@@ -114,7 +114,7 @@ pub(super) fn add_row_into(src: &[u8], prev: &mut [u8], dst: &mut [u8]) {
         add_row_into_v3(t, src, prev, dst);
         return;
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
     if let Some(t) = NeonToken::summon() {
         add_row_into_neon(t, src, prev, dst);
         return;
@@ -143,7 +143,7 @@ pub(super) fn xor_row(cur: &mut [u8], prev: &[u8]) {
         xor_row_v3(t, cur, prev);
         return;
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
     if let Some(t) = NeonToken::summon() {
         xor_row_neon(t, cur, prev);
         return;
@@ -165,7 +165,7 @@ pub(super) fn sub_row_inplace(cur: &mut [u8]) {
         sub_row_inplace_v3(t, cur);
         return;
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
     if let Some(t) = NeonToken::summon() {
         sub_row_inplace_neon(t, cur);
         return;
@@ -188,7 +188,7 @@ pub(super) fn rowmix_1plane(mode: u8, src: &[u8], prev: &mut [u8], dst: &mut [u8
         rowmix_1plane_v3(t, mode, src, prev, dst);
         return;
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
     if let Some(t) = NeonToken::summon() {
         rowmix_1plane_neon(t, mode, src, prev, dst);
         return;
@@ -286,7 +286,7 @@ pub(super) fn rowmix_3plane(
         );
         return;
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
     if let Some(t) = NeonToken::summon() {
         rowmix_3plane_neon(
             t,
@@ -384,7 +384,7 @@ pub(super) fn rowmix_4plane_sg(
         rowmix_4plane_sg_v3(t, mode, sg, s0, s1, s2, s3, prev0, prev1, prev2, prev3, dst);
         return;
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
     if let Some(t) = NeonToken::summon() {
         rowmix_4plane_sg_neon(t, mode, sg, s0, s1, s2, s3, prev0, prev1, prev2, prev3, dst);
         return;
@@ -436,7 +436,7 @@ pub(super) fn rowmix_4plane_sg(
     }
 }
 /// Reconstruct one packed interleaved RGB (`bpp = 3`) or RGBA (`bpp = 4`) row.
-pub(super) fn packed_rowmix_row(
+pub(crate) fn packed_rowmix_row(
     mode: u8,
     bpp: usize,
     sg: bool,
@@ -469,7 +469,7 @@ pub(super) fn packed_rowmix_row(
             packed_rgb3_rowmix_v3(t, mode, sg, src, prev, dst);
             return;
         }
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
         if let Some(t) = NeonToken::summon() {
             packed_rgb3_rowmix_neon(t, mode, sg, src, prev, dst);
             return;
@@ -530,7 +530,7 @@ pub(super) fn packed_rowmix_row(
             packed_rgba4_rowmix_v3(t, mode, sg, src, prev, dst);
             return;
         }
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
         if let Some(t) = NeonToken::summon() {
             packed_rgba4_rowmix_neon(t, mode, sg, src, prev, dst);
             return;
@@ -692,7 +692,7 @@ pub(super) fn expand_rgb_to_rgba255_inplace(row: &mut [u8], width: usize) {
         expand_rgb_to_rgba255_v3(t, row, width);
         return;
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
     if let Some(t) = NeonToken::summon() {
         expand_rgb_to_rgba255_neon(t, row, width);
         return;

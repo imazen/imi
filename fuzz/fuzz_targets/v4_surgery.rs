@@ -99,6 +99,20 @@ pub fn assemble(setup: &[u8], objs: &[(u64, Vec<u8>)]) -> Vec<u8> {
     out
 }
 
+/// Reads the V4 numeric model's `stripe_rows` from the DATA setup block.
+pub fn stripe_rows(file: &[u8]) -> usize {
+    let (_, ps, pe) = data_chunk(file);
+    let (setup, _) = split(&file[ps..pe]);
+    let mut p = 0;
+    for _ in 0..3 {
+        read_varint(&setup, &mut p);
+    }
+    p += 1; // object integrity byte
+    let _present = read_varint(&setup, &mut p);
+    p += 1; // lanes byte
+    read_varint(&setup, &mut p) as usize
+}
+
 /// Rewrites every stripe unit with `recode(filter, raw) -> (codec, stream)`;
 /// returns a bare (integrity None) file.
 pub fn recode(file: &[u8], mut f: impl FnMut(u8, &[u8]) -> (u8, Vec<u8>)) -> Vec<u8> {

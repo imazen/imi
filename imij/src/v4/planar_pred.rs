@@ -849,8 +849,15 @@ pub(crate) fn decode_group(
         return Err(bad);
     }
     if sample_bytes == 1 {
+        let need = width * planes;
+        if prev8.capacity() < need {
+            *prev8 = alloc::vec::Vec::new();
+            prev8
+                .try_reserve_exact(need)
+                .map_err(|_| crate::Error::TooLarge)?;
+        }
         prev8.clear();
-        prev8.resize(width * planes, 0);
+        prev8.resize(need, 0);
         for y in 0..rows {
             check_row()?;
             let row = |p: usize| &body[p * n + y * width..][..width];
@@ -873,8 +880,15 @@ pub(crate) fn decode_group(
             }
         }
     } else {
+        let need = width * planes;
+        if prev16.capacity() < need {
+            *prev16 = alloc::vec::Vec::new();
+            prev16
+                .try_reserve_exact(need)
+                .map_err(|_| crate::Error::TooLarge)?;
+        }
         prev16.clear();
-        prev16.resize(width * planes, 0);
+        prev16.resize(need, 0);
         let (hi_block, lo_block) = body.split_at(n * planes);
         for y in 0..rows {
             check_row()?;
@@ -914,17 +928,38 @@ pub(crate) fn encode_group(
     channels: usize,
     sample_bytes: usize,
     out: &mut alloc::vec::Vec<u8>,
-) {
+) -> Result<(), crate::Error> {
     let planes = planes_for(channels);
     let np = pred_bytes(planes, rows);
-    let n = width * rows;
+    let n = width.checked_mul(rows).ok_or(crate::Error::TooLarge)?;
+    let total = n
+        .checked_mul(planes)
+        .and_then(|v| v.checked_mul(sample_bytes))
+        .and_then(|v| np.checked_add(v))
+        .ok_or(crate::Error::TooLarge)?;
     out.clear();
-    out.resize(np + n * planes * sample_bytes, 0);
+    if out.capacity() < total {
+        *out = alloc::vec::Vec::new();
+        out.try_reserve_exact(total)
+            .map_err(|_| crate::Error::TooLarge)?;
+    }
+    out.resize(total, 0);
     let (packed, body) = out.split_at_mut(np);
-    let mut ids = alloc::vec![0u8; planes * rows];
+    let ids_len = planes.checked_mul(rows).ok_or(crate::Error::TooLarge)?;
+    let mut ids = alloc::vec::Vec::new();
+    ids.try_reserve_exact(ids_len)
+        .map_err(|_| crate::Error::TooLarge)?;
+    ids.resize(ids_len, 0u8);
+    let row_len = width.checked_mul(planes).ok_or(crate::Error::TooLarge)?;
     if sample_bytes == 1 {
-        let mut cur = alloc::vec![0u8; width * planes];
-        let mut prev = alloc::vec![0u8; width * planes];
+        let mut cur = alloc::vec::Vec::new();
+        cur.try_reserve_exact(row_len)
+            .map_err(|_| crate::Error::TooLarge)?;
+        cur.resize(row_len, 0u8);
+        let mut prev = alloc::vec::Vec::new();
+        prev.try_reserve_exact(row_len)
+            .map_err(|_| crate::Error::TooLarge)?;
+        prev.resize(row_len, 0u8);
         for y in 0..rows {
             let row = &pixels[y * stride..][..width * channels];
             for x in 0..width {
@@ -950,8 +985,14 @@ pub(crate) fn encode_group(
             core::mem::swap(&mut cur, &mut prev);
         }
     } else {
-        let mut cur = alloc::vec![0u16; width * planes];
-        let mut prev = alloc::vec![0u16; width * planes];
+        let mut cur = alloc::vec::Vec::new();
+        cur.try_reserve_exact(row_len)
+            .map_err(|_| crate::Error::TooLarge)?;
+        cur.resize(row_len, 0u16);
+        let mut prev = alloc::vec::Vec::new();
+        prev.try_reserve_exact(row_len)
+            .map_err(|_| crate::Error::TooLarge)?;
+        prev.resize(row_len, 0u16);
         let (hi_block, lo_block) = body.split_at_mut(n * planes);
         for y in 0..rows {
             let row = &pixels[y * stride..][..width * channels * 2];
@@ -983,6 +1024,7 @@ pub(crate) fn encode_group(
     for (i, &id) in ids.iter().enumerate() {
         packed[i >> 2] |= id << ((i & 3) * 2);
     }
+    Ok(())
 }
 
 #[cfg(test)]
