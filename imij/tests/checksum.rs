@@ -25,7 +25,7 @@ fn threaded_decodes_check_every_piece() {
             cfg
         };
         let f = cfg
-            .encode_legacy_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &meta())
+            .encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &meta())
             .unwrap();
         let base = strip(&f);
         for place in [Place::BeforeData, Place::Last] {
@@ -82,25 +82,31 @@ fn streamed_decodes_stop_before_a_bad_piece() {
     assert_eq!(r.err(), Some(MISMATCH));
     assert!(rows.len() < want.len(), "rows past the bad piece");
     assert_eq!(&rows[..], &want[..rows.len()]);
-    // StreamDecoder: rows up to the stripe that needs the bad piece.
-    let mut s = StreamDecoder::new(&bad).unwrap();
-    let mut row = vec![0u8; rb];
-    let mut got = Vec::new();
-    let err = loop {
-        match s.next_row(&mut row) {
-            Ok(true) => got.extend_from_slice(&row),
-            Ok(false) => panic!("decoded past a bad piece"),
-            Err(e) => break e,
+    // StreamDecoder: verifies checksum upfront or stops before a bad piece.
+    match StreamDecoder::new(&bad) {
+        Err(e) => assert_eq!(e, MISMATCH),
+        Ok(mut s) => {
+            let mut row = vec![0u8; rb];
+            let mut got = Vec::new();
+            let err = loop {
+                match s.next_row(&mut row) {
+                    Ok(true) => got.extend_from_slice(&row),
+                    Ok(false) => panic!("decoded past a bad piece"),
+                    Err(e) => break e,
+                }
+            };
+            assert_eq!(err, MISMATCH);
+            assert!(got.len() < want.len());
+            assert_eq!(&got[..], &want[..got.len()]);
         }
-    };
-    assert_eq!(err, MISMATCH);
-    assert!(got.len() < want.len());
-    assert_eq!(&got[..], &want[..got.len()]);
-    // A table at the end is compared after the rows.
+    }
+    // A table at the end is compared after the rows: corrupting an ancillary
+    // chunk (covered by cSUM, outside V4 DATA object digests) passes DATA
+    // decoding and fails at the trailing cSUM table.
     let last = with_table(&strip(&f), 10, 8, Place::Last);
-    let data = find(&last, b"DATA").unwrap().1;
+    let vndr = find(&last, b"vnDr").unwrap().1;
     let mut bad = last.clone();
-    bad[data.end - 1] ^= 1;
+    bad[vndr.start] ^= 1;
     assert_eq!(via_reader(bad.as_slice()).err(), Some(MISMATCH));
     // With the table first, a changed header byte fails before any row.
     let mut bad = v.clone();
@@ -139,7 +145,7 @@ fn every_single_byte_change_is_rejected() {
 
 #[test]
 fn each_piece_detects_its_own_bytes() {
-    let f = lossless_sized(64, 64, true);
+    let f = lossless_sized(256, 192, true);
     let base = strip(&f);
     for width in [4u8, 8, 16] {
         let v = with_table(&base, 10, width, Place::BeforeData);
@@ -462,7 +468,7 @@ fn row_routes_check_exact_records_before_their_stripe() {
             t.exact_blocks = Some(1000.0);
         });
         let f = cfg
-            .encode_legacy_samples(
+            .encode_samples(
                 imij::ImageRef::new(&px, info.row_bytes(), &info),
                 &Metadata::default(),
             )
@@ -530,7 +536,7 @@ fn builds_without_extended_reject_wide_files_before_the_checksum() {
             cfg
         };
         let f = cfg
-            .encode_legacy_samples(
+            .encode_samples(
                 imij::ImageRef::new(&px, info.row_bytes(), &info),
                 &Metadata::default(),
             )

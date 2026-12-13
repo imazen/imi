@@ -191,16 +191,17 @@ pub(crate) fn lossless_tables(channels: u128, depth: u32, palette: bool) -> u128
 fn lossless_state(s: Shape, channels: u128, depth: u32, lanes: u32, palette: bool) -> u128 {
     let padded = s.group.div_ceil(u128::from(lanes.clamp(1, 16))) * 16;
     let sample = if depth <= 16 { 2 } else { 4 };
-    lossless_state_bytes(
-        padded,
-        channels,
-        sample,
-        s.rows,
-        palette,
-        channels * 4,
-        s.group,
-    )
-    .unwrap_or(u128::MAX)
+    let bpp = channels * 4;
+    let base = lossless_state_bytes(padded, channels, sample, s.rows, palette, bpp, s.group)
+        .unwrap_or(u128::MAX);
+    // Match V4 numeric `execution_cost` scratch: reused palette/template entry
+    // buffer growth, alternate row buffers, shared template cache, and row staging.
+    let v4_extra = if palette {
+        channels * 256 * 16 * sample + (padded + 5 * 16) * 12 + channels * 256 * 8 + 256 * bpp
+    } else {
+        (padded + 3 * 16) * 12 + 2 * bpp
+    };
+    base.saturating_add(v4_extra).saturating_add(s.group * bpp)
 }
 
 #[cfg(feature = "encode")]
@@ -229,7 +230,12 @@ fn lossless_bytes(info: &ImageInfo, cfg: &EncodeConfig, threads: usize) -> u128 
     } else {
         0
     };
-    let shared = lossless_tables(ch, depth, cfg.palette) + template + 32 * s.units();
+    let v4_model = (core::mem::size_of::<crate::v4::NumericModel>()
+        + 2 * core::mem::size_of::<usize>()) as u128;
+    // V4 `plan::Rows` stages one full stripe band (`row_bytes * stripe_rows`).
+    let v4_band = s.w * info.bytes_per_pixel() as u128 * s.rows;
+    let shared =
+        lossless_tables(ch, depth, cfg.palette) + template + v4_model + v4_band + 32 * s.units();
     // StreamDecoder retains every column group's row state concurrently.
     let stream = s.groups() * state;
     let frame = s.workers(threads) * state + s.scheduling();

@@ -327,7 +327,7 @@ fn retired_entropy(name: &str) -> bool {
         || (name.starts_with("animation-") && (i == 2 || i == 3))
 }
 
-fn check(dir: &Path, threads: usize, upgrade: bool, validate: bool) {
+fn check(dir: &Path, threads: usize, validate: bool) {
     let manifest = fs::read_to_string(dir.join("fixtures.tsv")).unwrap();
     let mut checked = 0;
     for line in manifest.lines().skip(1) {
@@ -342,22 +342,10 @@ fn check(dir: &Path, threads: usize, upgrade: bool, validate: bool) {
             checked += 1;
             continue;
         }
-        let file = if upgrade {
-            let upgraded = imij::upgrade_image(&file, &imij::UpgradeLimits::default())
-                .unwrap_or_else(|e| panic!("{name}: upgrade: {e:?}"));
-            assert_eq!(
-                imij::header(&upgraded).unwrap().version,
-                3,
-                "{name}: upgraded version"
-            );
-            upgraded
-        } else {
-            file
-        };
         let expected = fs::read(dir.join(format!("{name}.raw"))).unwrap();
         if validate {
             let mut scratch = std::io::Cursor::new(Vec::new());
-            imij::validation::validate_v3(
+            imij::validation::validate(
                 &mut imij::planes::SliceReader::new(&file),
                 &mut scratch,
                 &imij::validation::ValidationLimits::default(),
@@ -393,7 +381,7 @@ fn check(dir: &Path, threads: usize, upgrade: bool, validate: bool) {
         checked += 1;
     }
     println!(
-        "checked {checked} fixtures; upgrade {upgrade}; validate {validate}; reported tier {}; threads {threads}",
+        "checked {checked} fixtures; validate {validate}; reported tier {}; threads {threads}",
         imij::simd_tier()
     );
 }
@@ -401,13 +389,6 @@ fn check(dir: &Path, threads: usize, upgrade: bool, validate: bool) {
 fn main() {
     let args: Vec<_> = std::env::args().collect();
     let dir = Path::new(&args[2]);
-    // IMIJ_LENGTH_PREFIXED=1 (lab builds): write payloads without the unit
-    // table hint (SPEC 2.7), as a writer that cannot buffer its records
-    // does. Generation runs on this thread.
-    #[cfg(all(feature = "lab", feature = "v3"))]
-    if std::env::var_os("IMIJ_LENGTH_PREFIXED").is_some() {
-        imij::lab::set_length_prefixed_layout(true);
-    }
     match args[1].as_str() {
         #[cfg(feature = "encode")]
         "generate" => generate(dir),
@@ -425,21 +406,10 @@ fn main() {
         "generate-superblocks" => superblocks::generate(dir),
         #[cfg(feature = "lab")]
         "generate-small" => small::generate(dir),
-        "check" => check(
-            dir,
-            args.get(3).map_or(1, |s| s.parse().unwrap()),
-            false,
-            false,
-        ),
-        "check-validate" => check(dir, 1, true, true),
-        "check-upgrade" => check(
-            dir,
-            args.get(3).map_or(1, |s| s.parse().unwrap()),
-            true,
-            false,
-        ),
+        "check" => check(dir, args.get(3).map_or(1, |s| s.parse().unwrap()), false),
+        "check-validate" => check(dir, 1, true),
         _ => panic!(
-            "usage: parity generate[-extra|-tier1|-superblocks|-small] DIR | parity check[-upgrade|-validate] DIR [THREADS]"
+            "usage: parity generate[-extra|-tier1|-superblocks|-small] DIR | parity check[-validate] DIR [THREADS]"
         ),
     }
 }

@@ -10,7 +10,7 @@ use imij::*;
 fn base() -> Vec<u8> {
     let info = ImageInfo::new(1, 2, Channels::Gray, SampleType::U8);
     imij::ImiEncoderConfig::default()
-        .encode_legacy_samples(imij::ImageRef::new(&[0, 1], 1, &info), &Metadata::default())
+        .encode_samples(imij::ImageRef::new(&[0, 1], 1, &info), &Metadata::default())
         .unwrap()
 }
 
@@ -20,7 +20,7 @@ fn invalid_caller_extents_return_errors() {
         let info = ImageInfo::new(1, 2, Channels::Gray, SampleType::U8);
         let file = if lossy {
             imij::ImiEncoderConfig::lossy(90.0)
-                .encode_legacy_samples(imij::ImageRef::new(&[0, 1], 1, &info), &Metadata::default())
+                .encode_samples(imij::ImageRef::new(&[0, 1], 1, &info), &Metadata::default())
                 .unwrap()
         } else {
             base()
@@ -45,7 +45,7 @@ fn invalid_lossy_parameters_never_produce_an_undecodable_file() {
     for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         assert!(
             imij::ImiEncoderConfig::lossy(value)
-                .encode_legacy_samples(
+                .encode_samples(
                     imij::ImageRef::new(&[128; 192], 24, &info),
                     &Metadata::default()
                 )
@@ -58,7 +58,7 @@ fn invalid_lossy_parameters_never_produce_an_undecodable_file() {
             t.channel_mul = Some([1.0, value, 1.0]);
         });
         assert!(
-            cfg.encode_legacy_samples(
+            cfg.encode_samples(
                 imij::ImageRef::new(&[128; 192], 24, &info),
                 &Metadata::default()
             )
@@ -164,15 +164,21 @@ fn palette_reference_predictors_are_rejected_before_dispatch() {
         })
         .collect();
     let file = imij::ImiEncoderConfig::default()
-        .encode_legacy_samples(imij::ImageRef::new(&px, 111, &info), &Metadata::default())
+        .tune_lossless(|t| {
+            t.allow_rans_v2 = false;
+            t.allow_zstd_groups = false;
+        })
+        .encode_samples(imij::ImageRef::new(&px, 111, &info), &Metadata::default())
         .unwrap();
-    let (h, chunks) = parts(&file);
+    let stripped = common::v4_strip_numeric_integrity(&file);
+    let (h, chunks) = parts(&stripped);
     for predictor in 7..=9 {
         let mut nested = chunks.clone();
         let body = &mut nested[0].1;
-        let p = common::payload(body, &info, false);
+        let (head_range, _, stripes) = common::v4_numeric_parts(body);
+        let p = common::payload_head(&body[head_range], &info, false);
         assert_eq!(p.present & 1, 1); // Palette model.
-        let at = p.records()[0].start;
+        let at = stripes[0].1.start;
         assert_eq!(body[at], 128); // Palette stripe.
         let n = body[at + 1] as usize + 1;
         let pred = at + 2 + n * 3;
@@ -197,24 +203,84 @@ fn nested_frame_color_is_inherited_from_the_canvas() {
         .flat_map(|n| (10000 + n * 101).to_ne_bytes())
         .collect();
     let original = imij::ImiEncoderConfig::lossy(90.0)
-        .encode_legacy_samples(
+        .encode_samples(
             imij::ImageRef::new(&pixels, 48, &info),
             &Metadata::default(),
         )
         .unwrap();
     let expected = decode(&original).unwrap().1;
-    let (header, nested_chunks) = parts(&original);
+    let color = imij::header(&original).unwrap().lossy_color.unwrap();
+    let (header, mut nested_chunks) = parts(&original);
     // Masked header (SPEC 1.0): version, present, the fields before the
     // dimensions, then the rest. Give the nested header an explicit PQ CICP
-    // (present bit 6: after coding, sample and the feature mask, before the
-    // width here, as no significant bits or alpha mode follow); the outer
-    // canvas stays sRGB.
+    // (present bit 6); re-bind the nested V4 objects to PQ so the nested file
+    // itself is valid V4 while the outer canvas stays sRGB.
     let layout = common::header_layout(&header);
     assert_eq!(layout.present & !0x3f, 0, "no CICP, bits or alpha mode yet");
-    let mut nested_header = vec![3, (layout.present | 0x40) as u8];
+    let mut nested_header = vec![4, (layout.present | 0x40) as u8];
     nested_header.extend(&header[2..layout.dims]);
     nested_header.extend([1, 16, 0, 1]);
     nested_header.extend(&header[layout.dims..]);
+    let mut pq_info = info.clone();
+    pq_info.cicp.color_primaries = 1;
+    pq_info.cicp.transfer_characteristics = 16;
+    pq_info.cicp.matrix_coefficients = 0;
+    pq_info.cicp.full_range = true;
+    {
+        use imij::decode_resources::{DecodePolicy, DecodeSession};
+        use imij::v4::{
+            DirectoryPrefix, ObjectIntegrity, ObjectReader, SetupContext, append_object,
+        };
+        let data = &mut nested_chunks
+            .iter_mut()
+            .find(|(t, _)| t == b"DATA")
+            .unwrap()
+            .1;
+        let mut pos = 0;
+        let setup_len = common::read_varint(data, &mut pos) as usize;
+        let setup_start = pos;
+        let setup_end = setup_start + setup_len;
+        let mut integrity = 0;
+        for i in 0..7 {
+            let v = common::read_varint(data, &mut pos);
+            if i == 5 {
+                integrity = v;
+            }
+        }
+        let mode = ObjectIntegrity::try_from(integrity).unwrap();
+        let old_ctx = SetupContext::from_image_declaration(
+            &info,
+            imij::Coding::Lossy,
+            Some(color),
+            &data[setup_start..setup_end],
+        )
+        .unwrap();
+        let new_ctx = SetupContext::from_image_declaration(
+            &pq_info,
+            imij::Coding::Lossy,
+            Some(color),
+            &data[setup_start..setup_end],
+        )
+        .unwrap();
+        let session = DecodeSession::new(
+            DecodePolicy::default()
+                .with_output_limits(imij::Limits::NONE)
+                .with_max_input_bytes(u64::MAX)
+                .with_max_work_units(u64::MAX),
+        );
+        let prefix = DirectoryPrefix::read(&data[setup_end..], &session).unwrap();
+        let objects_start = setup_end + prefix.encoded_len;
+        let reader = ObjectReader::new(mode, old_ctx, &session, u64::MAX);
+        let mut reframed = Vec::with_capacity(data.len() - objects_start);
+        let mut cursor = objects_start;
+        while cursor < data.len() {
+            let obj = reader.read(&data[cursor..]).unwrap();
+            append_object(&mut reframed, obj.kind, obj.body, mode, new_ctx, u64::MAX).unwrap();
+            cursor += obj.encoded_len;
+        }
+        assert_eq!(reframed.len(), data.len() - objects_start);
+        data[objects_start..].copy_from_slice(&reframed);
+    }
     let mut frame = vec![0, 0, 1, 1, 0];
     frame.extend(join(&nested_header, &nested_chunks, false));
     let (outer_header, mut chunks) = parts(&original);

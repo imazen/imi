@@ -5,7 +5,7 @@
 mod common;
 
 use common::feature::BILEVEL;
-use common::{Rng, data_payload, decode_all, feature_mask, payload, with_feature_mask};
+use common::{Rng, data_payload, decode_all, feature_mask, with_feature_mask};
 use imij::planes::Rect;
 use imij::region::decode_region_threads;
 use imij::{
@@ -50,16 +50,11 @@ fn page(w: usize, h: usize, seed: u64) -> Vec<bool> {
 }
 
 fn enc(px: &[u8], info: &ImageInfo, cfg: &ImiEncoderConfig) -> Vec<u8> {
-    // These tests inspect/mutate V3 record bytes. Keep that wire oracle and
-    // independently require its positive files to retain V4 pixel parity.
-    let file = cfg
-        .encode_legacy_samples(
-            imij::ImageRef::new(px, info.row_bytes(), info),
-            &Metadata::default(),
-        )
-        .unwrap();
-    common::assert_current_migration_pixels(&file);
-    file
+    cfg.encode_samples(
+        imij::ImageRef::new(px, info.row_bytes(), info),
+        &Metadata::default(),
+    )
+    .unwrap()
 }
 
 /// The default settings without palettes: template palette stripes (SPEC
@@ -67,11 +62,11 @@ fn enc(px: &[u8], info: &ImageInfo, cfg: &ImiEncoderConfig) -> Vec<u8> {
 /// stripes. With palettes allowed their smaller tables (record 35's chosen
 /// precision) usually win, except on large pages.
 fn no_palettes() -> ImiEncoderConfig {
-    let mut cfg = imij::ImiEncoderConfig::default();
-    cfg = cfg.tune_lossless(|t| {
+    imij::ImiEncoderConfig::default().tune_lossless(|t| {
         t.palette = false;
-    });
-    cfg
+        t.allow_rans_v2 = false;
+        t.allow_zstd_groups = false;
+    })
 }
 
 fn gray8(bits: &[bool], ink: u8, paper: u8) -> Vec<u8> {
@@ -137,9 +132,14 @@ fn pages_decode_on_every_route() {
         check(&gray8(&bits, 255, 0), &info, &no_palettes());
         // The table is head record 25 and every unit is a bilevel stripe.
         let d = data_payload(&file);
-        let p = payload(&file[d.clone()], &info, false);
+        let (head_range, _, stripes) = common::v4_numeric_parts(&file[d.clone()]);
+        let p = common::payload_head(
+            &file[d.start + head_range.start..d.start + head_range.end],
+            &info,
+            false,
+        );
         assert!(p.head_record(25).is_some());
-        assert!(p.records().iter().all(|r| file[d.start + r.start] == 0x81));
+        assert!(stripes.iter().all(|(_, r)| file[d.start + r.start] == 0x81));
         assert_ne!(feature_mask(&file) & BILEVEL, 0);
     }
 }
@@ -352,9 +352,9 @@ fn two_color_images_use_two_entry_palette_stripes() {
                     .contains(Feature::NearLossless)
             );
             let d = data_payload(&file);
-            let p = payload(&file[d.clone()], &info, false);
+            let (_, _, stripes) = common::v4_numeric_parts(&file[d.clone()]);
             assert!(
-                p.records().iter().all(|r| file[d.start + r.start] == 0x82),
+                stripes.iter().all(|(_, r)| file[d.start + r.start] == 0x82),
                 "{info:?} {groups:?}"
             );
         }

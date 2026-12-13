@@ -21,13 +21,10 @@ impl Rng {
 
 /// The decorrelation byte (SPEC 2.4: a record's first byte) of every stripe
 /// record of a lossless file, in either payload layout.
-fn stripe_modes(file: &[u8], info: &ImageInfo) -> Vec<u8> {
+fn stripe_modes(file: &[u8], _info: &ImageInfo) -> Vec<u8> {
     let d = &file[common::data_payload(file)];
-    common::lossless_payload(d, info)
-        .records
-        .iter()
-        .map(|r| d[r.start])
-        .collect()
+    let (_, _, stripes) = common::v4_numeric_parts(d);
+    stripes.iter().map(|(_, r)| d[r.start]).collect()
 }
 
 fn put(px: &mut Vec<u8>, st: SampleType, v: u64) {
@@ -139,16 +136,17 @@ fn every_forced_decorrelation_mode_is_used_and_exact() {
                         });
                         cfg = cfg.tune_lossless(|t| {
                             t.palette = false;
+                            t.allow_rans_v2 = false;
+                            t.allow_zstd_groups = false;
                         });
                         cfg
                     };
                     let file = cfg
-                        .encode_legacy_samples(
+                        .encode_samples(
                             imij::ImageRef::new(&px, info.row_bytes(), &info),
                             &Metadata::default(),
                         )
                         .unwrap();
-                    common::assert_current_migration_pixels(&file);
                     let modes = stripe_modes(&file, &info);
                     assert_eq!(modes.len(), 40usize.div_ceil(rows as usize));
                     assert!(

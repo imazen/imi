@@ -12,13 +12,14 @@ mod common;
 use common::feature::SAMPLES_32;
 #[cfg(not(feature = "extended"))]
 use common::feature::WIDE_SAMPLES;
-use common::feature::{
-    DEQUANT_PRESETS, EXACT_BLOCKS, LOSSY, MIXED_PAGES, SEED_BANK_1, SEED_BANK_IDS,
-};
+use common::feature::{DEQUANT_PRESETS, EXACT_BLOCKS, LOSSY, MIXED_PAGES, SEED_BANK_1};
 use common::{anim_of, feature_mask, put_varint, varint, with_anim, with_feature_mask};
 
 fn lossless() -> ImiEncoderConfig {
-    imij::ImiEncoderConfig::default()
+    imij::ImiEncoderConfig::default().tune_lossless(|t| {
+        t.allow_rans_v2 = false;
+        t.allow_zstd_groups = false;
+    })
 }
 
 /// Pixels of `info`: a different deterministic pattern per sample type,
@@ -158,23 +159,16 @@ fn encode_document(pages: &[Page]) -> Vec<u8> {
         e.push_page_with(&p.px, p.info.row_bytes(), &p.info, &p.meta, &p.coding)
             .unwrap();
     }
-    {
-        let file = e.finish_legacy().unwrap();
-        common::assert_current_migration_pixels(&file);
-        file
-    }
+    e.finish().unwrap()
 }
 
-/// A page coded on its own (matching `encode_document`'s legacy V3 framing),
-/// decoded on its own: what the page must decode to.
+/// A page coded on its own via mixed-pages, decoded on its own: what the page
+/// must decode to inside a multi-page document.
 fn standalone(p: &Page) -> (ImageInfo, Vec<u8>) {
-    let f = p
-        .coding
-        .encode_legacy_samples(
-            imij::ImageRef::new(&p.px, p.info.row_bytes(), &p.info),
-            &p.meta,
-        )
+    let mut e = FrameEncoder::mixed_pages(FrameConfig::new(lossless()));
+    e.push_page_with(&p.px, p.info.row_bytes(), &p.info, &p.meta, &p.coding)
         .unwrap();
+    let f = e.finish().unwrap();
     decode(&f).unwrap()
 }
 
@@ -315,11 +309,11 @@ fn outer_mask_covers_every_page() {
     let (a, b) = anim_of(&file);
     // kind 3, loop 0, 6 pages, 0/1 s: no summary (SPEC 1.3).
     assert_eq!(&file[a..b], [3, 0, 6, 0, 1]);
-    // The outer mask covers the varint bank-ID grammar declared by the
-    // lossy pages and the YCoCg page's default dequantizer preset. Their
-    // headers imply `lossy`; the first page's header does not.
+    // The outer mask covers the seed bank declared by the lossy pages and the
+    // YCoCg page's default dequantizer preset. Their headers imply `lossy`;
+    // the first page's header does not.
     let outer = feature_mask(&file);
-    assert_eq!(outer, MIXED_PAGES | SEED_BANK_IDS | DEQUANT_PRESETS | LOSSY);
+    assert_eq!(outer, MIXED_PAGES | SEED_BANK_1 | DEQUANT_PRESETS | LOSSY);
     for i in 0..pages.len() - 1 {
         let own = feature_mask(nested_page(&file, i));
         assert_eq!(own & !outer, 0, "page {}", i + 2);
@@ -389,14 +383,14 @@ fn outer_mask_covers_every_page() {
         open(&with_anim(&file, &[3, 0, 6, 0, 1, 0])),
         Err(Error::Corrupt(_))
     ));
-    // An unknown kind (0 or above 4) is the frame decoder's to refuse; the
-    // declared `mixed_pages` is then unused, which is allowed, so single-
-    // image entry points show page one.
+    // An unknown kind (0 or above 4) is refused by frame decoders and V4
+    // whole-file `decode` (via `admit_headers`); `header` and streaming
+    // primary `decode_reader` remain unaffected.
     for kind in [0u8, 5] {
         let f = with_anim(&file, &[kind, 0, 6, 0, 1]);
         let unknown = Err(Error::Unsupported("unknown aNIM kind"));
         assert_eq!(open(&f), unknown, "kind {kind}");
-        assert_eq!(decode(&f).unwrap().1, decode(&file).unwrap().1);
+        assert_eq!(decode(&f).map(|_| ()), unknown, "kind {kind}");
         imij::header(&f).unwrap();
         imij::decode_reader(&f[..], &imij::Limits::default(), |_, _, _| Ok(())).unwrap();
     }
@@ -877,7 +871,7 @@ fn mixed_pages_checksum_orders_extensions_and_preserves_all_pages() {
                 .push_page_with(&p.px, p.info.row_bytes(), &p.info, &p.meta, &p.coding)
                 .unwrap();
         }
-        let file = encoder.finish_legacy().unwrap();
+        let file = encoder.finish().unwrap();
         // The checksum record (2, k = 16), then the DATA locator (4) when
         // page one has two or more units.
         let ids = |f: &[u8]| -> Vec<u64> { common::extensions(f).iter().map(|e| e.0).collect() };
@@ -914,9 +908,9 @@ fn mixed_pages_checksum_orders_extensions_and_preserves_all_pages() {
             cs::table_chunk(&cs::strip(&packed), 16, 16)
         );
         // Records in the wrong order: corrupt, before any checksum or pixel
-        // work.
+        // work (id 10 is an unassigned even extension id; id 6 is V4 float guarantee).
         let mut recs = common::extensions(&file);
-        recs.insert(0, (6, vec![1]));
+        recs.insert(0, (10, vec![1]));
         let unordered = common::with_extensions(&file, &recs);
         assert_eq!(
             imij::header(&unordered).err(),

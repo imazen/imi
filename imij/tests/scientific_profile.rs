@@ -78,7 +78,7 @@ fn near_file() -> (ImageInfo, Vec<u8>) {
         cfg
     };
     let file = cfg
-        .encode_legacy_samples(imij::ImageRef::new(&px, 128, &info), &Metadata::default())
+        .encode_samples(imij::ImageRef::new(&px, 128, &info), &Metadata::default())
         .unwrap();
     (info, file)
 }
@@ -89,15 +89,13 @@ fn float_shift_file() -> (ImageInfo, Vec<u8>) {
     let px: Vec<u8> = (0u16..4096)
         .flat_map(|x| ((x % 512) * 128).to_ne_bytes())
         .collect();
-    let cfg = {
-        let mut cfg = imij::ImiEncoderConfig::default();
-        cfg = cfg.tune_lossless(|t| {
-            t.palette = false;
-        });
-        cfg
-    };
+    let cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| {
+        t.palette = false;
+        t.allow_rans_v2 = false;
+        t.allow_zstd_groups = false;
+    });
     let file = cfg
-        .encode_legacy_samples(imij::ImageRef::new(&px, 256, &info), &Metadata::default())
+        .encode_samples(imij::ImageRef::new(&px, 256, &info), &Metadata::default())
         .unwrap();
     (info, file)
 }
@@ -120,7 +118,7 @@ fn near_pages() -> (ImageInfo, Vec<u8>) {
     enc.push_page(&flat, 64, &info).unwrap();
     let page2 = ImageInfo::new(128, 32, Channels::Gray, SampleType::U8);
     enc.push_page(&busy, 128, &page2).unwrap();
-    (info, enc.finish_legacy().unwrap())
+    (info, enc.finish().unwrap())
 }
 
 /// Decodes every frame or page of `file` (animation frames into the
@@ -162,8 +160,11 @@ fn frames_and_pages_need_their_own_and_the_outer_declaration() {
         "outer without the record",
         decode_pages(&strip_record(&file)),
     );
-    // Page 1 alone still decodes through the frame-unaware routes.
-    assert!(decode(&strip_record(&file)).is_ok());
+    // V4 `decode` validates fRAM feature declarations via `admit_headers` too.
+    corrupt(
+        "outer without the record (decode)",
+        decode(&strip_record(&file)),
+    );
 }
 
 #[test]
@@ -185,7 +186,7 @@ fn near_animation_frames_need_their_declaration() {
         .unwrap();
     enc.push_frame(&px2, 128, FrameDuration::from_millis(40))
         .unwrap();
-    let file = enc.finish_legacy().unwrap();
+    let file = enc.finish().unwrap();
     assert_eq!(decode_pages(&file), Ok(2));
     let (hidden, n) = hide_records(&file, 0);
     assert!(n >= 2, "outer and frame masks: {n}");
@@ -196,7 +197,7 @@ fn near_animation_frames_need_their_declaration() {
 fn plane_tiles_need_their_declaration() {
     use imij::planes::*;
     let primary = imij::ImiEncoderConfig::default()
-        .encode_legacy_samples(
+        .encode_samples(
             imij::ImageRef::new(
                 &[1, 2, 3, 4],
                 2,
@@ -246,7 +247,10 @@ fn mixed_pages_carry_scientific_in_the_outer_mask() {
         .collect();
     let (gray, near) = near_file();
     let (_, gray_px) = decode(&near).unwrap();
-    let plain = imij::ImiEncoderConfig::default();
+    let plain = imij::ImiEncoderConfig::default().tune_lossless(|t| {
+        t.allow_rans_v2 = false;
+        t.allow_zstd_groups = false;
+    });
     let near_cfg = {
         let mut cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.max_error = [1; 4]);
         cfg = cfg.tune_lossless(|t| {
@@ -259,7 +263,7 @@ fn mixed_pages_carry_scientific_in_the_outer_mask() {
         .unwrap();
     e.push_page_with(&gray_px, 128, &gray, &Metadata::default(), &near_cfg)
         .unwrap();
-    let file = e.finish_legacy().unwrap();
+    let file = e.finish().unwrap();
     assert_eq!(feature_mask(&file), MIXED_PAGES | NEAR_LOSSLESS);
     let (_, b) = anim_of(&file);
     assert_eq!(decode_pages(&file), Ok(2));
@@ -316,7 +320,7 @@ fn scientific_files_take_a_file_checksum() {
     };
     let still = |checksum| {
         cfg(checksum)
-            .encode_legacy_samples(imij::ImageRef::new(&px, 128, &info), &Metadata::default())
+            .encode_samples(imij::ImageRef::new(&px, 128, &info), &Metadata::default())
             .unwrap()
     };
     let animation = |checksum| {
@@ -327,7 +331,7 @@ fn scientific_files_take_a_file_checksum() {
             e.push_frame(frame, 128, FrameDuration::from_millis(40))
                 .unwrap();
         }
-        e.finish_legacy().unwrap()
+        e.finish().unwrap()
     };
     let cases = [
         (still(true), still(false), 1),

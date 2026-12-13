@@ -127,13 +127,8 @@ fn main() {
                     t.stripe_block_rows = 32;
                 });
             let file = config
-                .encode_legacy_samples(ImageRef::packed(&pixels, &info), &Metadata::default())
+                .encode_samples(ImageRef::packed(&pixels, &info), &Metadata::default())
                 .unwrap();
-            fs::write(output, file).unwrap();
-        }
-        ["upgrade", native, output] => {
-            let native = fs::read(native).unwrap();
-            let file = imij::upgrade_image(&native, &imij::UpgradeLimits::default()).unwrap();
             println!("{}\t{:032x}", file.len(), xxh3_128(&file));
             fs::write(output, file).unwrap();
         }
@@ -154,7 +149,7 @@ fn main() {
             );
         }
         _ => panic!(
-            "usage: prepare RGB SIZE Q OUT | upgrade V3 OUT | check V3 SPARSE RANGE | bench SPARSE RANGE WORKERS ID JSON"
+            "usage: prepare RGB SIZE Q OUT | check REF SPARSE RANGE | bench SPARSE RANGE WORKERS ID JSON"
         ),
     }
 }

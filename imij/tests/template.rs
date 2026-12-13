@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{Rng, data_payload, decode_all, feature_mask, payload, with_feature_mask};
+use common::{Rng, data_payload, decode_all, feature_mask, with_feature_mask};
 use imij::decode_resources::{DecodePolicy, DecodeSession};
 use imij::planes::Rect;
 use imij::region::decode_region_threads;
@@ -57,25 +57,25 @@ fn rgb8(idx: &[usize]) -> Vec<u8> {
 }
 
 fn enc(px: &[u8], info: &ImageInfo, cfg: &ImiEncoderConfig) -> Vec<u8> {
-    // These tests inspect/mutate V3 record bytes. Keep that wire oracle and
-    // independently require its positive files to retain V4 pixel parity.
-    let file = cfg
-        .encode_legacy_samples(
+    cfg.clone()
+        .tune_lossless(|t| {
+            t.allow_rans_v2 = false;
+            t.allow_zstd_groups = false;
+        })
+        .encode_samples(
             imij::ImageRef::new(px, info.row_bytes(), info),
             &Metadata::default(),
         )
-        .unwrap();
-    common::assert_current_migration_pixels(&file);
-    file
+        .unwrap()
 }
 
 /// The layout byte of every unit record of `file`.
-fn layouts(file: &[u8], info: &ImageInfo) -> Vec<u8> {
+fn layouts(file: &[u8], _info: &ImageInfo) -> Vec<u8> {
     let d = data_payload(file);
-    let p = payload(&file[d.clone()], info, false);
-    p.records()
+    let (_, _, stripes) = common::v4_numeric_parts(&file[d.clone()]);
+    stripes
         .iter()
-        .map(|r| file[d.start + r.start])
+        .map(|(_, r)| file[d.start + r.start])
         .collect()
 }
 
@@ -112,7 +112,12 @@ fn shared_and_own_entries_decode_on_every_route() {
     assert!(kinds[4..].iter().all(|&k| k == 0x83), "{kinds:?}");
     // The tables are head record 35.
     let d = data_payload(&file);
-    let p = payload(&file[d.clone()], &info, false);
+    let (head_range, _, _) = common::v4_numeric_parts(&file[d.clone()]);
+    let p = common::payload_head(
+        &file[d.start + head_range.start..d.start + head_range.end],
+        &info,
+        false,
+    );
     assert!(p.head_record(35).is_some());
     assert_ne!(feature_mask(&file) & TEMPLATE, 0);
 }
@@ -226,9 +231,11 @@ fn more_than_256_colors_use_own_entries_per_unit() {
     let file = check(&px, &info, &imij::ImiEncoderConfig::default());
     assert!(!layouts(&file, &info).contains(&0x84));
     // Without shared entries in record 35, a shared-entry stripe is corrupt.
-    let d = data_payload(&file);
-    let u = payload(&file[d.clone()], &info, false).records()[0].clone();
-    let mut f = file.clone();
+    let stripped = common::v4_strip_numeric_integrity(&file);
+    let d = data_payload(&stripped);
+    let (_, _, stripes) = common::v4_numeric_parts(&stripped[d.clone()]);
+    let u = stripes[0].1.clone();
+    let mut f = stripped;
     assert_eq!(f[d.start + u.start], 0x83);
     f[d.start + u.start] = 0x84;
     assert_eq!(
@@ -301,15 +308,19 @@ fn stripe_mutations_are_corrupt() {
         cfg
     };
     let file = check(&gray8(&indices(w, h, 9, 1, Some(128))), &info, &cfg);
-    let d = data_payload(&file);
-    let p = payload(&file[d.clone()], &info, false);
-    let units = p.records();
-    let own = units
+    let stripped = common::v4_strip_numeric_integrity(&file);
+    let d = data_payload(&stripped);
+    let (head_range, _, stripes) = common::v4_numeric_parts(&stripped[d.clone()]);
+    let base = d.start + head_range.start;
+    let p = common::payload_head(&stripped[base..d.start + head_range.end], &info, false);
+    let own = stripes
         .iter()
-        .find(|u| file[d.start + u.start] == 0x83)
-        .unwrap();
+        .find(|(_, u)| stripped[d.start + u.start] == 0x83)
+        .unwrap()
+        .1
+        .clone();
     // An unknown layout byte.
-    let mut f = file.clone();
+    let mut f = stripped.clone();
     f[d.start + own.start] = 0x85;
     assert_eq!(
         decode(&f).map(|_| ()),
@@ -317,8 +328,8 @@ fn stripe_mutations_are_corrupt() {
     );
     // The record's id made even (ignorable): stripes without their tables.
     let table = p.head_record(35).unwrap();
-    let mut f = file.clone();
-    let id_at = d.start + table.start - common::varint_bytes(table.len()).len() - 1;
+    let mut f = stripped;
+    let id_at = base + table.start - common::varint_bytes(table.len()).len() - 1;
     assert_eq!(f[id_at], 35);
     f[id_at] = 34;
     assert_eq!(
@@ -343,14 +354,15 @@ fn typical_row_bitmap_padding_is_corrupt() {
     };
     let px = gray8(&indices(w, h, 9, 11, None));
     let file = check(&px, &info, &cfg);
-    let d = data_payload(&file);
-    let p = payload(&file[d.clone()], &info, false);
-    let u = p
-        .records()
+    let stripped = common::v4_strip_numeric_integrity(&file);
+    let d = data_payload(&stripped);
+    let (_, _, stripes) = common::v4_numeric_parts(&stripped[d.clone()]);
+    let u = stripes
         .into_iter()
-        .find(|u| file[d.start + u.start] == 0x84)
-        .unwrap();
-    let mut f = file.clone();
+        .find(|(_, u)| stripped[d.start + u.start] == 0x84)
+        .unwrap()
+        .1;
+    let mut f = stripped;
     f[d.start + u.start + 1] |= 0x80;
     assert_eq!(
         decode(&f).map(|_| ()),
@@ -397,7 +409,8 @@ fn decode_budgets_cover_template_stripes() {
     assert!(probe.decode(&file).unwrap().1 == px);
     let usage = probe.usage();
     let (working, work) = (usage.peak_planned_working_bytes, usage.work_units);
-    assert!(cfg.estimated_decoder_memory(&info).unwrap() >= working);
+    let est = cfg.estimated_decoder_memory(&info).unwrap();
+    assert!(est >= working, "estimated {est} < working {working}");
     for policy in [
         DecodePolicy::default().with_max_working_bytes(working - 1),
         DecodePolicy::default().with_max_work_units(work - 1),

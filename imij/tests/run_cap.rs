@@ -129,39 +129,3 @@ fn runs_past_their_lane_are_corrupt() {
         "run past the end of its lane",
     );
 }
-
-/// Keep the original version 2 seeds and the version 3 seeds for the same
-/// corrupt runs. The fuzz regression suite exercises both versions on every
-/// target. `IMIJ_SEEDS_BLESS=1` rewrites only the version 3 files.
-#[test]
-fn fuzz_seeds_are_the_forged_files() {
-    let len = (1 << 16) + 1;
-    let seeds = [
-        (
-            "47-seed-v2-run-past-cap.imi",
-            "47-seed-v3-run-past-cap.imi",
-            "run token past the run cap",
-            one_lane_k4(len, 1, &[run(len)]),
-        ),
-        (
-            "48-seed-v2-run-past-lane.imi",
-            "48-seed-v3-run-past-lane.imi",
-            "run past the end of its lane",
-            one_lane_k4(8, 4, &[value(5), run(40)]),
-        ),
-    ];
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fuzz/seeds");
-    for (old_name, new_name, error, forged) in seeds {
-        let old = std::fs::read(dir.join(old_name)).unwrap();
-        let path = dir.join(new_name);
-        if std::env::var_os("IMIJ_SEEDS_BLESS").is_some() {
-            std::fs::write(&path, &forged).unwrap();
-        }
-        let new = std::fs::read(&path).unwrap();
-        assert_eq!(old[9], 2, "{old_name}: header version");
-        assert_eq!(new[9], 3, "{new_name}: header version");
-        assert_eq!(new, forged, "{new_name}");
-        all_corrupt(&old, error);
-        all_corrupt(&new, error);
-    }
-}

@@ -427,35 +427,6 @@ fn exact_nested_records_and_merged_blocks_survive_owned_offsets() {
     compare_rows(&imij::add_pixel_checksum(file).unwrap(), true);
 }
 
-#[cfg(feature = "v3")]
-#[test]
-fn offset_conversion_work_is_admitted_before_owned_rows() {
-    // V3 borrowed parsing uses slices; its owned adapter converts their offsets.
-    // V4 uses offsets in both forms and has no such additional conversion.
-    let (_, info, pixels, metadata) = fixture(SampleType::U8, false);
-    let file = imij::ImiEncoderConfig::default()
-        .encode_legacy_samples(imij::ImageRef::packed(&pixels, &info), &metadata)
-        .unwrap();
-    let borrowed = DecodeConfig::default()
-        .job()
-        .row_decoder(&file, &[])
-        .unwrap();
-    let work = borrowed.usage().work_units;
-    let config = DecodeConfig::default()
-        .with_admission(imij::decode_resources::DecodePolicy::default().with_max_work_units(work));
-    assert!(config.clone().job().row_decoder(&file, &[]).is_ok());
-    assert!(matches!(
-        config.job().owned_row_decoder(file.clone(), &[]),
-        Err(DecodeError::Codec(Error::TooLarge))
-    ));
-    let owned = DecodeConfig::default()
-        .job()
-        .owned_row_decoder(file, &[])
-        .unwrap();
-    assert!(owned.usage().work_units > work);
-    assert_eq!(owned.rows_decoded(), 0);
-}
-
 #[test]
 fn owned_input_reservation_applies_during_metadata_admission() {
     let info = ImageInfo::new(8, 8, Channels::Gray, SampleType::U8);

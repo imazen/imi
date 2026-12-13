@@ -9,7 +9,6 @@ pub use wire::{chunks, header_end, header_record, varint};
 
 pub mod checksum;
 pub mod matrix;
-pub mod unit_table;
 
 use imij::decode_resources::{DecodePolicy, DecodeSession};
 use std::ops::Range;
@@ -179,12 +178,155 @@ pub fn decode_all(file: &[u8], info: &ImageInfo) -> Vec<u8> {
 /// A positive retained-wire fixture also has to survive the current encoded
 /// migration and reconstruct the same samples on the V4 driver. Negative V3
 /// mutations keep their original grammar and expectations.
+#[cfg(feature = "v3")]
 pub fn assert_current_migration_pixels(file: &[u8]) {
     let expected = imij::decode(file).expect("positive legacy fixture");
     let current = imij::upgrade_image(file, &imij::UpgradeLimits::default())
         .expect("positive retained wire must migrate");
     assert_eq!(imij::header(&current).unwrap().version, 4);
     assert_eq!(imij::decode(&current).unwrap(), expected);
+}
+
+/// For a V4 numeric `DATA` payload: returns `(head_range, integrity, stripes)`
+/// where `head_range` is the lossless head slice inside `data_payload` (after
+/// `setup_len` and the 4 V4 tile/integrity varints), `integrity` is the V4
+/// `ObjectIntegrity` wire byte (`0` = None, `1` = Objects, `2` = Tiles), and
+/// `stripes` lists `(group_id, entropy_range)` in `data_payload` order (excluding
+/// any trailing 16-byte XXH3 object digest).
+pub type V4NumericParts = (
+    std::ops::Range<usize>,
+    u64,
+    Vec<(u64, std::ops::Range<usize>)>,
+);
+
+pub fn v4_numeric_parts(data_payload: &[u8]) -> V4NumericParts {
+    let mut at = 0;
+    let setup_len = read_varint(data_payload, &mut at) as usize;
+    let setup_end = at + setup_len;
+    let _tile_cols = read_varint(data_payload, &mut at);
+    let _tile_rows = read_varint(data_payload, &mut at);
+    let _tile_order = read_varint(data_payload, &mut at);
+    let integrity = read_varint(data_payload, &mut at);
+    let head = at..setup_end;
+    at = setup_end;
+    let placement = read_varint(data_payload, &mut at);
+    if placement == 2 {
+        let reserved = read_varint(data_payload, &mut at) as usize;
+        at += reserved;
+    }
+    let digest = if integrity == 0 { 0 } else { 16 };
+    let mut stripes = Vec::new();
+    while at < data_payload.len() {
+        let kind = read_varint(data_payload, &mut at);
+        let len = read_varint(data_payload, &mut at) as usize;
+        let body_start = at;
+        let body_end = at + len - digest;
+        at += len;
+        if kind == 59 {
+            let mut u = body_start;
+            let group_id = read_varint(data_payload, &mut u);
+            stripes.push((group_id, u..body_end));
+        }
+    }
+    (head, integrity, stripes)
+}
+
+/// Lossless head bytes inside a V4 numeric `DATA` payload.
+pub fn v4_numeric_head(data_payload: &[u8]) -> &[u8] {
+    let (head, _, _) = v4_numeric_parts(data_payload);
+    &data_payload[head]
+}
+
+/// Rewrites a V4 numeric `DATA` payload with `ObjectIntegrity::None` (`integrity = 0`)
+/// and `DirectoryPlacement::None` (`placement = 0`), preserving the exact lossless
+/// setup head and every `UNIT_STRIPE` payload so tests can mutate coded bytes and
+/// exercise entropy/predictor/decorrelation validation directly.
+pub fn v4_strip_numeric_data_integrity(data_payload: &[u8]) -> Vec<u8> {
+    let mut at = 0;
+    let setup_len = read_varint(data_payload, &mut at) as usize;
+    let setup_end = at + setup_len;
+    let tile_cols = read_varint(data_payload, &mut at);
+    let tile_rows = read_varint(data_payload, &mut at);
+    let tile_order = read_varint(data_payload, &mut at);
+    let integrity = read_varint(data_payload, &mut at);
+    let head = &data_payload[at..setup_end];
+    at = setup_end;
+    let placement = read_varint(data_payload, &mut at);
+    if placement == 2 {
+        let reserved = read_varint(data_payload, &mut at) as usize;
+        at += reserved;
+    }
+    let digest = if integrity == 0 { 0 } else { 16 };
+
+    let mut setup = Vec::new();
+    for v in [tile_cols, tile_rows, tile_order, 0] {
+        put_varint(&mut setup, v);
+    }
+    setup.extend_from_slice(head);
+
+    let mut out = Vec::new();
+    put_varint(&mut out, setup.len() as u64);
+    out.extend_from_slice(&setup);
+    put_varint(&mut out, 0); // DirectoryPlacement::None
+
+    let mut tile_bytes = 0u64;
+    while at < data_payload.len() {
+        let kind = read_varint(data_payload, &mut at);
+        let len = read_varint(data_payload, &mut at) as usize;
+        let raw = &data_payload[at..at + len - digest];
+        at += len;
+        match kind {
+            65 => {
+                // TILE_BEGIN
+                let obj_start = out.len();
+                put_varint(&mut out, kind);
+                put_varint(&mut out, raw.len() as u64);
+                out.extend_from_slice(raw);
+                tile_bytes = (out.len() - obj_start) as u64;
+            }
+            67 => {
+                // TILE_END: [tile_id, tile_bytes_before_end, child_count]
+                let mut r = 0;
+                let tile_id = read_varint(raw, &mut r);
+                let _old_bytes = read_varint(raw, &mut r);
+                let child_count = read_varint(raw, &mut r);
+                let mut body = Vec::new();
+                put_varint(&mut body, tile_id);
+                put_varint(&mut body, tile_bytes);
+                put_varint(&mut body, child_count);
+                put_varint(&mut out, kind);
+                put_varint(&mut out, body.len() as u64);
+                out.extend_from_slice(&body);
+                tile_bytes = 0;
+            }
+            _ => {
+                let obj_start = out.len();
+                put_varint(&mut out, kind);
+                put_varint(&mut out, raw.len() as u64);
+                out.extend_from_slice(raw);
+                tile_bytes += (out.len() - obj_start) as u64;
+            }
+        }
+    }
+    out
+}
+
+/// Rewrites a standalone V4 numeric file with `ObjectIntegrity::None` and
+/// `DirectoryPlacement::None` (dropping any trailing `uIDX`/`cSUM`).
+pub fn v4_strip_numeric_integrity(file: &[u8]) -> Vec<u8> {
+    let (_head, chunks) = parts(file);
+    let mut new_chunks = Vec::new();
+    for (tag, payload) in chunks {
+        if &tag == b"uIDX" || &tag == b"cSUM" {
+            continue;
+        }
+        if &tag == b"DATA" {
+            new_chunks.push((tag, v4_strip_numeric_data_integrity(&payload)));
+        } else {
+            new_chunks.push((tag, payload));
+        }
+    }
+    join(&header_without(file, &[2, 4]), &new_chunks, false)
 }
 
 // ---- format walkers -------------------------------------------------------
@@ -1255,25 +1397,55 @@ pub fn gray8_stripe(height: u32, stream: &[u8]) -> Vec<u8> {
     stripe
 }
 
-/// A Gray u8 lossless file (SPEC 1.0, 2): header version 3 (present =
-/// channels, Gray), then `DATA` with head present bits `present`, one lane,
-/// one unit of `height` rows, an Lsb map of 8 bits, `models` as the models
-/// bytes, and one stripe record of `stripe`.
+/// A Gray u8 lossless V4 file: header version 4 (present = channels, Gray),
+/// then `DATA` with V4 setup (`tile_cols=1, tile_rows=1, order=Raster,
+/// integrity=None`), lossless head (`present`, one lane, one unit of `height`
+/// rows, an Lsb map of 8 bits, `models`), `DirectoryPlacement::None`, and one
+/// tile containing one `UNIT_STRIPE` carrying `stripe`.
 pub fn gray8_file(width: u32, height: u32, present: u64, models: &[u8], stripe: &[u8]) -> Vec<u8> {
-    let mut header = vec![3, 1 << 3, 1];
+    let mut header = vec![4, 1 << 3, 1];
     put_varint(&mut header, width.into());
     put_varint(&mut header, height.into());
+
+    let mut setup = Vec::new();
+    for v in [1u64, 1, 0, 0] {
+        put_varint(&mut setup, v);
+    }
+    put_varint(&mut setup, present);
+    setup.push(1); // lanes
+    put_varint(&mut setup, height.into()); // stripe rows
+    put_varint(&mut setup, 0); // column groups
+    setup.extend_from_slice(&[0, 8, 0, 0]); // Lsb map, 8 bits, value 0
+    put_varint(&mut setup, models.len() as u64);
+    setup.extend_from_slice(models);
+
     let mut d = Vec::new();
-    put_varint(&mut d, present);
-    d.push(1); // lanes
-    put_varint(&mut d, height.into()); // stripe rows
-    put_varint(&mut d, 0); // column groups
-    d.extend_from_slice(&[0, 8, 0, 0]); // Lsb map, 8 bits, value 0
-    put_varint(&mut d, models.len() as u64);
-    d.extend_from_slice(models);
-    put_varint(&mut d, 59); // a lossless stripe record
-    put_varint(&mut d, stripe.len() as u64);
+    put_varint(&mut d, setup.len() as u64);
+    d.extend_from_slice(&setup);
+    put_varint(&mut d, 0); // DirectoryPlacement::None
+
+    // TILE_BEGIN (kind=65, body=[tile_id=0])
+    let tile_start = d.len();
+    put_varint(&mut d, 65);
+    put_varint(&mut d, 1);
+    d.push(0);
+
+    // UNIT_STRIPE (kind=59, body=[group_id=0] + stripe)
+    put_varint(&mut d, 59);
+    put_varint(&mut d, (1 + stripe.len()) as u64);
+    d.push(0);
     d.extend_from_slice(stripe);
+
+    // TILE_END (kind=67, body=[tile_id=0, tile_bytes_before_end, child_count=1])
+    let tile_bytes = (d.len() - tile_start) as u64;
+    let mut end_body = Vec::new();
+    put_varint(&mut end_body, 0);
+    put_varint(&mut end_body, tile_bytes);
+    put_varint(&mut end_body, 1);
+    put_varint(&mut d, 67);
+    put_varint(&mut d, end_body.len() as u64);
+    d.extend_from_slice(&end_body);
+
     join(&header, &[(*b"DATA", d)], false)
 }
 

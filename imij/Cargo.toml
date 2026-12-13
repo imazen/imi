@@ -98,7 +98,7 @@ required-features = ["lab"]
 
 [[example]]
 name = "v4_range_settings_study"
-required-features = ["std", "encode", "v3"]
+required-features = ["std", "encode"]
 
 [[example]]
 name = "parity"
@@ -186,7 +186,7 @@ required-features = ["encode"]
 
 [[test]]
 name = "alpha_modes"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "baseline_types"
@@ -194,7 +194,7 @@ required-features = ["encode"]
 
 [[test]]
 name = "bilevel"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "block_lab"
@@ -214,11 +214,11 @@ required-features = ["encode", "std", "lab"]
 
 [[test]]
 name = "checksum"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "checksum_writers"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "codec_animation"
@@ -274,7 +274,7 @@ required-features = ["encode"]
 
 [[test]]
 name = "container"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "corrupt"
@@ -290,11 +290,11 @@ required-features = ["encode"]
 
 [[test]]
 name = "decode_resource_rows"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "decode_resources"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "decoder_memory"
@@ -330,7 +330,7 @@ required-features = ["encode"]
 
 [[test]]
 name = "frames_inter_64"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "frames_owned"
@@ -370,7 +370,7 @@ required-features = ["encode"]
 
 [[test]]
 name = "inter_maps"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "jpeg_coefficients"
@@ -381,10 +381,6 @@ name = "lab_seed_bank"
 required-features = ["encode"]
 
 [[test]]
-name = "large_payloads"
-required-features = ["encode", "v3"]
-
-[[test]]
 name = "lz_corruption"
 required-features = ["encode"]
 
@@ -393,32 +389,24 @@ name = "lz_corruption_hooks"
 required-features = ["encode", "__fuzz"]
 
 [[test]]
-name = "lossy_presence"
-required-features = ["encode", "v3"]
-
-[[test]]
 name = "lossy_u32"
 required-features = ["encode"]
 
 [[test]]
 name = "malformed"
-required-features = ["encode", "v3"]
-
-[[test]]
-name = "matrix"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "mixed_pages"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "model_grammar"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "near_lossless"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "pixel_checksum"
@@ -466,11 +454,11 @@ required-features = ["encode"]
 
 [[test]]
 name = "readiness_20261005"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "region"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "region_observed"
@@ -478,7 +466,7 @@ required-features = ["encode"]
 
 [[test]]
 name = "run_cap"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "samples"
@@ -486,7 +474,7 @@ required-features = ["encode"]
 
 [[test]]
 name = "samples_decorrelation"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "science"
@@ -502,7 +490,7 @@ required-features = ["encode"]
 
 [[test]]
 name = "scientific_profile"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "sequence_items"
@@ -514,10 +502,6 @@ required-features = ["encode"]
 
 [[test]]
 name = "small_transforms"
-required-features = ["encode", "v3"]
-
-[[test]]
-name = "spec_proof"
 required-features = ["encode", "v3"]
 
 [[test]]
@@ -534,7 +518,7 @@ required-features = ["encode"]
 
 [[test]]
 name = "template"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "trellis"
@@ -543,14 +527,6 @@ required-features = ["encode"]
 [[test]]
 name = "trellis_lab_switches"
 required-features = ["encode"]
-
-[[test]]
-name = "unit_table"
-required-features = ["encode", "v3"]
-
-[[test]]
-name = "upgrade"
-required-features = ["encode", "v3"]
 
 [[test]]
 name = "adaptive_color"
@@ -570,7 +546,7 @@ required-features = ["encode"]
 
 [[test]]
 name = "validation"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "value_tables"
@@ -625,10 +601,6 @@ name = "profile_refuse_20261005"
 required-features = ["encode"]
 
 [[example]]
-name = "registry_seeds"
-required-features = ["encode"]
-
-[[example]]
 name = "rewrite_width"
 required-features = ["encode"]
 
@@ -646,7 +618,7 @@ required-features = ["encode"]
 
 [[example]]
 name = "portrait_decode_bench"
-required-features = ["std", "rayon", "encode", "v3"]
+required-features = ["std", "rayon", "encode"]
 
 [[example]]
 name = "v4_browser_fixtures"

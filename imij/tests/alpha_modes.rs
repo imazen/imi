@@ -107,30 +107,22 @@ fn new_alpha_modes_keep_payloads_and_all_decode_routes() {
             })
             .collect();
         let plain = imij::ImiEncoderConfig::default()
-            .encode_legacy_samples(
+            .encode_samples(
                 imij::ImageRef::new(&pixels, info.row_bytes(), &info),
                 &Metadata::default(),
             )
             .unwrap();
-        let payload = common::parts(&plain)
-            .1
-            .into_iter()
-            .find(|(tag, _)| tag == b"DATA")
-            .unwrap();
+        let payload = common::v4_strip_numeric_data_integrity(&plain[common::data_payload(&plain)]);
         for mode in [AlphaMode::Opaque, AlphaMode::Undefined] {
             info.alpha_mode = mode;
             let file = imij::ImiEncoderConfig::default()
-                .encode_legacy_samples(
+                .encode_samples(
                     imij::ImageRef::new(&pixels, info.row_bytes(), &info),
                     &Metadata::default(),
                 )
                 .unwrap();
             assert_eq!(
-                common::parts(&file)
-                    .1
-                    .into_iter()
-                    .find(|(tag, _)| tag == b"DATA")
-                    .unwrap(),
+                common::v4_strip_numeric_data_integrity(&file[common::data_payload(&file)]),
                 payload
             );
             assert_ne!(
@@ -191,7 +183,7 @@ fn new_alpha_modes_keep_payloads_and_all_decode_routes() {
         let mut info = ImageInfo::new(1, 1, Channels::Rgb, SampleType::U8);
         info.alpha_mode = mode;
         assert_eq!(
-            imij::ImiEncoderConfig::default().encode_legacy_samples(
+            imij::ImiEncoderConfig::default().encode_samples(
                 imij::ImageRef::new(&[1, 2, 3], 3, &info),
                 &Metadata::default()
             ),

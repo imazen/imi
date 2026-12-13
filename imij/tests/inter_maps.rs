@@ -11,7 +11,7 @@
 
 mod common;
 
-use common::{chunks, data_payload, lossless_payload, read_varint};
+use common::{chunks, data_payload, read_varint};
 use imij::{
     Channels, FrameConfig, FrameDecoder, FrameDuration, FrameEncoder, ImageInfo, Metadata,
     SampleType,
@@ -46,18 +46,19 @@ fn frame_files(file: &[u8]) -> Vec<Vec<u8>> {
 fn maps_and_inter(f: &[u8]) -> (Vec<(u8, u8)>, bool) {
     let info = imij::header(f).unwrap().info;
     let d = &f[data_payload(f)];
+    let (head_range, _, stripes) = common::v4_numeric_parts(d);
+    let head = &d[head_range];
     let mut at = 0;
-    read_varint(d, &mut at); // present
+    read_varint(head, &mut at); // present
     at += 1; // lanes
-    let rows = read_varint(d, &mut at) as u32;
-    read_varint(d, &mut at); // column groups (none here)
+    let rows = read_varint(head, &mut at) as u32;
+    read_varint(head, &mut at); // column groups (none here)
     let value = if info.sample.bytes() >= 4 { 4 } else { 2 };
     let maps = (0..info.channels.count())
-        .map(|c| (d[at + c * (2 + value)], d[at + c * (2 + value) + 1]))
+        .map(|c| (head[at + c * (2 + value)], head[at + c * (2 + value) + 1]))
         .collect();
-    let p = lossless_payload(d, &info);
     let mut inter = false;
-    for (s, r) in p.records.iter().enumerate() {
+    for (s, (_, r)) in stripes.iter().enumerate() {
         let rec = &d[r.clone()];
         if rec[0] == 0x80 {
             continue; // a palette stripe
@@ -71,13 +72,11 @@ fn maps_and_inter(f: &[u8]) -> (Vec<(u8, u8)>, bool) {
 /// Encodes `frames` as an inter-coded animation, checks every frame decodes
 /// to its source, and returns the frames' (maps, uses reference) in order.
 fn round_trip(info: &ImageInfo, frames: &[Vec<u8>]) -> Vec<(Vec<(u8, u8)>, bool)> {
-    let c = {
-        let mut c = imij::ImiEncoderConfig::default();
-        c = c.tune_lossless(|t| {
-            t.stripe_rows = Some(STRIPE);
-        });
-        c
-    };
+    let c = imij::ImiEncoderConfig::default().tune_lossless(|t| {
+        t.stripe_rows = Some(STRIPE);
+        t.allow_rans_v2 = false;
+        t.allow_zstd_groups = false;
+    });
     let mut cfg = FrameConfig::new(c);
     cfg.inter = true;
     let mut e = FrameEncoder::animation(info.clone(), Metadata::default(), cfg);
@@ -85,7 +84,7 @@ fn round_trip(info: &ImageInfo, frames: &[Vec<u8>]) -> Vec<(Vec<(u8, u8)>, bool)
         e.push_frame(f, info.row_bytes(), FrameDuration::from_millis(40))
             .unwrap();
     }
-    let file = e.finish_legacy().unwrap();
+    let file = e.finish().unwrap();
     let mut d = FrameDecoder::new(&file).unwrap();
     let rb = info.row_bytes();
     let mut canvas = vec![0u8; rb * info.height as usize];

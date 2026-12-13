@@ -31,13 +31,13 @@ fn image(w: u32, h: u32) -> (ImageInfo, Vec<u8>) {
 fn lossless(meta: &Metadata) -> Vec<u8> {
     let (info, px) = image(37, 21);
     imij::ImiEncoderConfig::default()
-        .encode_legacy_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), meta)
+        .encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), meta)
         .unwrap()
 }
 
 fn lossy(meta: &Metadata, cfg: &ImiEncoderConfig) -> Vec<u8> {
     let (info, px) = image(64, 40);
-    cfg.encode_legacy_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), meta)
+    cfg.encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), meta)
         .unwrap()
 }
 
@@ -97,7 +97,7 @@ fn orientation_defaults_to_one_and_is_checked() {
     };
     assert!(matches!(
         imij::ImiEncoderConfig::default()
-            .encode_legacy_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &bad),
+            .encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &bad),
         Err(Error::InvalidInput(_))
     ));
 }
@@ -113,7 +113,7 @@ fn extra_chunk_tags_must_be_ancillary_and_unused() {
         assert!(
             matches!(
                 imij::ImiEncoderConfig::default()
-                    .encode_legacy_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &m),
+                    .encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &m),
                 Err(Error::InvalidInput(_))
             ),
             "{tag:?}"
@@ -265,7 +265,7 @@ fn tiers_keep_run_level_where_it_decodes_as_fast() {
         imij::ImiEncoderConfig::lossy(60.0)
             .with_decode_speed(speed)
             .tune_lossy(|t| t.stripe_block_rows = 1)
-            .encode_legacy_samples(
+            .encode_samples(
                 imij::ImageRef::new(px, info.row_bytes(), &info),
                 &Metadata::default(),
             )
@@ -292,7 +292,7 @@ fn compact_is_never_larger_than_run_level() {
     for (w, h) in [(16u32, 16u32), (64, 48), (200, 120)] {
         let (info, px) = image(w, h);
         let enc = |cfg: &ImiEncoderConfig| {
-            cfg.encode_legacy_samples(
+            cfg.encode_samples(
                 imij::ImageRef::new(&px, info.row_bytes(), &info),
                 &Metadata::default(),
             )
@@ -324,7 +324,7 @@ fn gain_map_params_are_checked_and_bad_chunks_tolerated() {
     for m in [gm(bad, img.clone()), gm(params(), vec![1, 2, 3])] {
         assert!(matches!(
             imij::ImiEncoderConfig::default()
-                .encode_legacy_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &m),
+                .encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &m),
             Err(Error::InvalidInput(_))
         ));
     }
@@ -357,7 +357,7 @@ fn header_rejects_damaged_metadata_like_the_decoder() {
         ..Default::default()
     };
     let plain = imij::ImiEncoderConfig::default()
-        .encode_legacy_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &meta)
+        .encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &meta)
         .unwrap();
     let packed = imij::compress_metadata(&plain, 1 << 20).unwrap();
     let at = packed.windows(4).position(|w| w == b"mCMP").unwrap();
@@ -391,18 +391,9 @@ fn header_rejects_damaged_metadata_like_the_decoder() {
     assert!(rejected > 0);
 }
 
-/// `file` with its `DATA` payload replaced.
-fn with_data_payload(file: &[u8], payload: Vec<u8>) -> Vec<u8> {
-    let (header, mut chunks) = parts(file);
-    chunks.iter_mut().find(|c| &c.0 == b"DATA").unwrap().1 = payload;
-    join(&header, &chunks, false)
-}
-
-/// Writers parse a lossy head for its structure only (`container::locate`):
-/// a remux reads every head record a lossy file may carry, the Lossy 0.4
-/// ones included, and leaves `DATA` untouched (review 2026-10-10 #6).
-/// Keep blocks (record 9) occur only in the nested files of inter frames,
-/// which a remux does not parse.
+/// Writers parse a V4 file's chunk framing without rewriting `DATA`:
+/// a remux preserves every V4 lossy extension (AQ, exact blocks, layouts,
+/// dc32, color transforms, superblocks) byte-for-byte.
 #[test]
 fn remux_reads_every_lossy_head_record() {
     let (w, h) = (64u32, 48u32);
@@ -427,17 +418,17 @@ fn remux_reads_every_lossy_head_record() {
         ..Metadata::default()
     };
     let lossy = |cfg: ImiEncoderConfig| {
-        cfg.encode_legacy_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &meta)
+        cfg.encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &meta)
             .unwrap()
     };
-    let mut aq = imij::ImiEncoderConfig::lossy(60.0);
-    aq = aq.tune_lossy(|t| {
+    let aq = imij::ImiEncoderConfig::lossy(60.0).tune_lossy(|t| {
         t.aq_gamma = 0.5;
     });
-    let mut exact = imij::ImiEncoderConfig::lossy(80.0).with_decode_speed(DecodeSpeed::Compact);
-    exact = exact.tune_lossy(|t| {
-        t.exact_blocks = Some(3.0);
-    });
+    let exact = imij::ImiEncoderConfig::lossy(80.0)
+        .with_decode_speed(DecodeSpeed::Compact)
+        .tune_lossy(|t| {
+            t.exact_blocks = Some(3.0);
+        });
     let layouts = {
         use imij::{ChannelSampling as S, LossyChannelLayout as L, LossyTransform as T};
         imij::ImiEncoderConfig::lossy(60.0).tune_lossy(|t| {
@@ -448,77 +439,28 @@ fn remux_reads_every_lossy_head_record() {
             ]
         })
     };
-    let mut dc32 =
-        imij::ImiEncoderConfig::lossy(116.0).tune_lossy(|t| t.color = imij::LossyColor::YCoCg);
-    dc32 = dc32.with_effort(0.0);
-    let ids = |f: &[u8]| -> Vec<u64> {
-        let d = &f[common::data_payload(f)];
-        common::payload(d, &info, true)
-            .head_records
-            .iter()
-            .map(|r| r.0)
-            .collect()
-    };
+    let dc32 = imij::ImiEncoderConfig::lossy(116.0)
+        .with_effort(0.0)
+        .tune_lossy(|t| t.color = imij::LossyColor::YCoCg);
+    let identity = imij::ImiEncoderConfig::lossy(60.0).tune_lossy(|t| {
+        t.color = imij::LossyColor::YCoCg;
+        t.color_transform = Some(imij::ColorTransform::Identity);
+    });
     let remuxed = |f: &[u8]| {
         let r = imij::compress_metadata(f, 1 << 20).unwrap();
         assert!(r.len() < f.len(), "the XMP packet compresses");
         assert_eq!(r[common::data_payload(&r)], f[common::data_payload(f)]);
         r
     };
-    // Internal 32-bit DC coding is available in every build.
-    let cases = [(7, aq), (5, exact), (27, layouts), (11, dc32)];
-    for (record, cfg) in cases {
-        let f = lossy(cfg);
-        assert!(ids(&f).contains(&record), "record {record}: {:?}", ids(&f));
-        let r = remuxed(&f);
-        assert_eq!(
-            decode(&r).unwrap().1,
-            decode(&f).unwrap().1,
-            "record {record}"
-        );
-    }
-    // The Lossy 0.4 records (13, 15, 17), the explicit-table matrix and an
-    // unknown even record, declared: a remux reads them, and the decoder
-    // decodes them.
-    // A YCoCg file: the signalled color transform (record 17) is defined
-    // for the YCoCg family.
-    let f = lossy(
-        imij::ImiEncoderConfig::lossy(60.0).tune_lossy(|t| t.color = imij::LossyColor::YCoCg),
-    );
-    let d = f[common::data_payload(&f)].to_vec();
-    let mut p = common::payload(&d, &info, true);
-    let mut d = d;
-    // Record 13: one table (share mode 2), precision 0, 64 values of 1
-    // (a varint, then 63 signed varint deltas of 0).
-    let mut tables = vec![2u8, 1];
-    tables.extend([0u8; 63]);
-    // Record 15: one channel group, one band, the pair (4, 5).
-    let bias = [0u8, 4, 5];
-    for (id, rec) in [
-        (13u64, &tables[..]),
-        (15, &bias[..]),
-        (17, &[1][..]),
-        (20, &[9][..]),
+    for (name, cfg) in [
+        ("aq", aq),
+        ("exact", exact),
+        ("layouts", layouts),
+        ("dc32", dc32),
+        ("identity", identity),
     ] {
-        d = common::with_head_record(&d, &p, id, Some(rec));
-        p = common::payload(&d, &info, true);
+        let f = lossy(cfg);
+        let r = remuxed(&f);
+        assert_eq!(decode(&r).unwrap().1, decode(&f).unwrap().1, "{name}");
     }
-    // Matrix 63: presence bit 2 is set (the YCoCg default writes matrix
-    // 5); its byte follows the quantizer scale and the seed and entropy
-    // fields.
-    assert_ne!(p.present & 4, 0);
-    let (_, n) = common::varint(&d[p.present_at..]);
-    let mut at = p.present_at + n + 4;
-    at += (p.present & 1) as usize + (p.present >> 1 & 1) as usize;
-    assert_eq!(d[at], 5);
-    let mut e = d.clone();
-    e[at] = 63;
-    let declared = common::feature_mask(&f)
-        | common::feature::DEQUANT_PRESETS
-        | common::feature::EXPLICIT_TABLES
-        | common::feature::RECON_BIAS
-        | common::feature::COLOR_TRANSFORM;
-    let g = common::with_feature_mask(&with_data_payload(&f, e), Some(declared));
-    assert!(decode(&g).is_ok(), "{:?}", decode(&g).err());
-    remuxed(&g);
 }

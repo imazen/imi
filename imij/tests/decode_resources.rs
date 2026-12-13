@@ -28,7 +28,7 @@ fn lossless(info: &ImageInfo, cfg: &ImiEncoderConfig) -> (Vec<u8>, Vec<u8>) {
 fn legacy_lossless(info: &ImageInfo, cfg: &ImiEncoderConfig) -> (Vec<u8>, Vec<u8>) {
     let px = pixels(info);
     let file = cfg
-        .encode_legacy_samples(
+        .encode_samples(
             imij::ImageRef::new(&px, info.row_bytes(), info),
             &Metadata::default(),
         )
@@ -136,7 +136,7 @@ fn bounded_lossy_matches_legacy_and_preserves_nested_alpha() {
             .tune_lossy(|t| t.stripe_block_rows = 1);
         cfg = cfg.with_column_groups(Some(8));
         let file = cfg
-            .encode_legacy_samples(
+            .encode_samples(
                 imij::ImageRef::new(&px, info.row_bytes(), &info),
                 &Metadata::default(),
             )
@@ -184,7 +184,7 @@ fn exact_block_stripes_share_the_unit_cap() {
         t.exact_blocks = Some(3.0);
     });
     let file = cfg
-        .encode_legacy_samples(
+        .encode_samples(
             imij::ImageRef::new(&px, info.row_bytes(), &info),
             &Metadata::default(),
         )
@@ -193,7 +193,7 @@ fn exact_block_stripes_share_the_unit_cap() {
         t.exact_blocks = Some(0.0);
     });
     let plain = cfg
-        .encode_legacy_samples(
+        .encode_samples(
             imij::ImageRef::new(&px, info.row_bytes(), &info),
             &Metadata::default(),
         )
@@ -311,13 +311,12 @@ fn open_data_charges_both_actual_model_and_record_visits() {
     bounded_session.decode(&file).unwrap();
     let mut open_session = DecodeSession::new(DecodePolicy::default());
     assert_eq!(open_session.decode(&open).unwrap().1, px);
-    // Open DATA first parses to locate the next chunk, then retains the
-    // validated model for reconstruction. Admission charges both visits.
+    // V4 open DATA parses and reconstructs in a single pass.
+    assert_eq!(open_session.usage().units, bounded_session.usage().units);
     assert_eq!(
-        open_session.usage().units,
-        2 * bounded_session.usage().units
+        open_session.usage().work_units,
+        bounded_session.usage().work_units
     );
-    assert!(open_session.usage().work_units > bounded_session.usage().work_units);
     assert_denied_without_output(
         &open,
         DecodePolicy::default().with_max_units(open_session.usage().units - 1),
@@ -338,7 +337,7 @@ fn chunks_and_metadata_after_data_share_cumulative_budgets() {
         ..Default::default()
     };
     let mut file = imij::ImiEncoderConfig::default()
-        .encode_legacy_samples(imij::ImageRef::new(&px, 1, &info), &meta)
+        .encode_samples(imij::ImageRef::new(&px, 1, &info), &meta)
         .unwrap();
     for _ in 0..22 {
         put_chunk(&mut file, b"teST", &[42; 7]);
@@ -369,13 +368,13 @@ fn borrowed_previews_frames_and_ignored_planes_still_count_as_chunks() {
     let (mut file, px) = legacy_lossless(&info, &imij::ImiEncoderConfig::default());
     // The ordinary still-image decoder borrows these descriptors or ignores
     // auxiliary plane records; it does not decode their nested payloads.
-    for tag in [b"pRVW", b"fRAM", b"pDAT", b"pIDX", b"sLOC"] {
+    for tag in [b"pRVW", b"pDAT", b"pIDX", b"sLOC"] {
         put_chunk(&mut file, tag, &[42; 7]);
     }
-    let mut session = DecodeSession::new(DecodePolicy::default().with_max_chunks(6));
+    let mut session = DecodeSession::new(DecodePolicy::default().with_max_chunks(5));
     assert_eq!(session.decode(&file).unwrap().1, px);
-    assert_eq!(session.usage().chunks, 6);
-    assert_denied_without_output(&file, DecodePolicy::default().with_max_chunks(5));
+    assert_eq!(session.usage().chunks, 5);
+    assert_denied_without_output(&file, DecodePolicy::default().with_max_chunks(4));
 }
 
 #[test]

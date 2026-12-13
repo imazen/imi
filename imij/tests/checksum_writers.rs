@@ -66,7 +66,7 @@ fn reference_digests_of_known_inputs() {
 #[test]
 fn metadata_survives_and_the_chunk_is_not_returned_as_metadata() {
     let gain = imij::ImiEncoderConfig::default()
-        .encode_legacy_samples(
+        .encode_samples(
             imij::ImageRef::new(
                 &[7; 12],
                 6,
@@ -95,7 +95,7 @@ fn metadata_survives_and_the_chunk_is_not_returned_as_metadata() {
     let (info, px) = image(9, 5, Channels::Rgb);
     let f = imij::ImiEncoderConfig::default()
         .with_checksum(true)
-        .encode_legacy_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &m)
+        .encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &m)
         .unwrap();
     for (what, f) in variants(&f) {
         let (_, got) = probe(&f).unwrap();
@@ -125,7 +125,7 @@ fn applications_cannot_write_the_tag_as_their_own_chunk() {
     };
     assert!(matches!(
         imij::ImiEncoderConfig::default()
-            .encode_legacy_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &m),
+            .encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &m),
         Err(Error::InvalidInput(_))
     ));
 }
@@ -199,7 +199,7 @@ fn animation(coding: ImiEncoderConfig) -> Vec<u8> {
         e.push_frame(&f, info.row_bytes(), FrameDuration::from_millis(40))
             .unwrap();
     }
-    e.finish_legacy().unwrap()
+    e.finish().unwrap()
 }
 
 fn all_frames(f: &[u8], limits: &Limits) -> Result<Vec<Vec<u8>>, Error> {
@@ -276,7 +276,7 @@ fn animations_and_pages_carry_one_outer_table() {
         let mut e = FrameEncoder::pages(i0.clone(), Metadata::default(), FrameConfig::new(cfg));
         e.push_page(&p0, i0.row_bytes(), &i0).unwrap();
         e.push_page(&p1, i1.row_bytes(), &i1).unwrap();
-        pages.push(e.finish_legacy().unwrap());
+        pages.push(e.finish().unwrap());
     }
     assert_eq!(strip_all(&pages[1]), pages[0]);
     let mut d = FrameDecoder::new(&pages[1]).unwrap();
@@ -297,13 +297,13 @@ fn metadata_remux_recomputes_the_table() {
     m.icc = Some(b"acspmntrRGB XYZ rXYZgXYZbXYZrTRCgTRCbTRC".repeat(64));
     m.xmp = Some(b"<rdf:Description xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\"/>".repeat(40));
     let plain = imij::ImiEncoderConfig::default()
-        .encode_legacy_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &m)
+        .encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &m)
         .unwrap();
     let packed_plain = imij::compress_metadata(&plain, 1 << 20).unwrap();
     assert!(packed_plain.len() < plain.len());
     let f = imij::ImiEncoderConfig::default()
         .with_checksum(true)
-        .encode_legacy_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &m)
+        .encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &m)
         .unwrap();
     for (what, v) in variants(&f) {
         let packed = imij::compress_metadata(&v, 1 << 20).unwrap();
@@ -396,7 +396,7 @@ fn checksum_piece_size_boundaries_settle() {
         // encode: the checksum adds its 3-byte header record and a locator
         // entry (1 byte) to the plain file's covered length.
         let plain = cfg
-            .encode_legacy_samples(imij::ImageRef::new(&px, 256, &info), &bulk_only(n0))
+            .encode_samples(imij::ImageRef::new(&px, 256, &info), &bulk_only(n0))
             .unwrap()
             .len();
         let target = boundary + n0 - (plain + 4);
@@ -409,7 +409,7 @@ fn checksum_piece_size_boundaries_settle() {
                 bulk_only(n),
             );
             match within(20, move || {
-                cfg.encode_legacy_samples(imij::ImageRef::new(&px, 256, &info), &m)
+                cfg.encode_samples(imij::ImageRef::new(&px, 256, &info), &m)
                     .unwrap()
             }) {
                 Some(f) => {
@@ -429,7 +429,7 @@ fn checksum_piece_size_boundaries_settle() {
         // XMP and seals the result.
         let remux_plain = |n: usize| {
             let f = cfg
-                .encode_legacy_samples(imij::ImageRef::new(&px, 256, &info), &with_xmp(n))
+                .encode_samples(imij::ImageRef::new(&px, 256, &info), &with_xmp(n))
                 .unwrap();
             imij::compress_metadata(&f, 1 << 20).unwrap().len()
         };
@@ -439,7 +439,7 @@ fn checksum_piece_size_boundaries_settle() {
             let src = cfg
                 .clone()
                 .with_checksum(true)
-                .encode_legacy_samples(imij::ImageRef::new(&px, 256, &info), &with_xmp(n))
+                .encode_samples(imij::ImageRef::new(&px, 256, &info), &with_xmp(n))
                 .unwrap();
             match within(20, move || imij::compress_metadata(&src, 1 << 20).unwrap()) {
                 Some(f) => {
@@ -474,11 +474,11 @@ fn quality_targets_take_a_checksum_like_a_scale() {
     ] {
         let cfg = imij::ImiEncoderConfig::lossy(90.0).with_quality(target);
         let plain = cfg
-            .encode_legacy_samples(imij::ImageRef::new(&px, rb, &info), &meta())
+            .encode_samples(imij::ImageRef::new(&px, rb, &info), &meta())
             .unwrap();
         let f = cfg
             .with_checksum(true)
-            .encode_legacy_samples(imij::ImageRef::new(&px, rb, &info), &meta())
+            .encode_samples(imij::ImageRef::new(&px, rb, &info), &meta())
             .unwrap();
         assert_eq!(strip_all(&f), plain, "{target:?}");
         let (_, pixels) = decode(&plain).unwrap();
@@ -511,12 +511,12 @@ fn science_records_are_covered_like_any_chunk() {
     let rb = info.row_bytes();
     let lossless = |checksum| {
         let cfg = imij::ImiEncoderConfig::default().with_checksum(checksum);
-        cfg.encode_legacy_samples(imij::ImageRef::new(&px, rb, &info), &meta)
+        cfg.encode_samples(imij::ImageRef::new(&px, rb, &info), &meta)
             .unwrap()
     };
     let lossy = |checksum| {
         let cfg = imij::ImiEncoderConfig::lossy(80.0).with_checksum(checksum);
-        cfg.encode_legacy_samples(imij::ImageRef::new(&px, rb, &info), &meta)
+        cfg.encode_samples(imij::ImageRef::new(&px, rb, &info), &meta)
             .unwrap()
     };
     let files = [
@@ -608,7 +608,7 @@ fn primary(checksum: bool) -> Vec<u8> {
         cfg
     };
     let (info, px) = image(6, 5, Channels::Gray);
-    cfg.encode_legacy_samples(
+    cfg.encode_samples(
         imij::ImageRef::new(&px, info.row_bytes(), &info),
         &Metadata::default(),
     )
@@ -818,7 +818,7 @@ fn plane_readers_apply_the_chunk_rules_to_the_primary() {
     };
     let (info, px) = image(6, 5, Channels::Gray);
     let p = cfg
-        .encode_legacy_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &meta())
+        .encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &meta())
         .unwrap();
     let (f, _, _, _) = plane_file(&p).unwrap();
     plane_reader(&f, PlaneSetLimits::default()).unwrap();
@@ -865,7 +865,7 @@ fn open_unknown_critical_chunks_stop_the_plane_set_reader() {
         cfg
     };
     let primary = cfg
-        .encode_legacy_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &meta())
+        .encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &meta())
         .unwrap();
     let (set, ..) = plane_file(&primary).unwrap();
     assert!(plane_reader(&set, PlaneSetLimits::default()).is_ok());

@@ -82,52 +82,74 @@ fn animation(st: SampleType, ch: Channels) -> (ImageInfo, Vec<Vec<u8>>, Vec<u8>)
         enc.push_frame(f, info.row_bytes(), FrameDuration::from_millis(40))
             .unwrap();
     }
-    (info, frames, enc.finish_legacy().unwrap())
+    (info, frames, enc.finish().unwrap())
 }
 
-/// Offsets of the predictor bytes of every stripe of the nested image of
-/// the first `fRAM` chunk (an inter frame), parsed per SPEC 1.3 and 2.
-fn predictor_bytes(file: &[u8], _info: &ImageInfo) -> Vec<usize> {
-    let (_, at, end) = common::chunks(file)
+/// Rewrite the first `fRAM` chunk's nested V4 numeric image with
+/// `ObjectIntegrity::None`, and return `(rewritten_file, predictor_byte_offsets)`.
+fn strip_inter_frame_and_find_predictors(file: &[u8]) -> (Vec<u8>, Vec<usize>) {
+    let (head, mut chunks) = common::parts(file);
+    let fram_idx = chunks
+        .iter()
+        .position(|(tag, _)| tag == b"fRAM")
+        .expect("an fRAM chunk");
+    let fram = &mut chunks[fram_idx].1;
+    let mut p = 0;
+    for _ in 0..4 {
+        p += common::varint(&fram[p..]).1; // x0, y0, duration
+    }
+    assert_eq!(fram[p] & 1, 1, "frame 2 is an inter frame");
+    let nested_off = p + 1;
+    let stripped_nested = common::v4_strip_numeric_integrity(&fram[nested_off..]);
+    let mut new_fram = fram[..nested_off].to_vec();
+    new_fram.extend_from_slice(&stripped_nested);
+    *fram = new_fram;
+    let rewritten = common::join(&head, &chunks, false);
+
+    let (_, at, end) = common::chunks(&rewritten)
         .into_iter()
         .find(|c| &c.0 == b"fRAM")
         .expect("an fRAM chunk");
-    let mut p = at + 4 + common::varint(&file[at + 4..]).1;
+    let mut p = at + 4 + common::varint(&rewritten[at + 4..]).1;
     for _ in 0..4 {
-        p += common::varint(&file[p..]).1; // x0, y0, duration
+        p += common::varint(&rewritten[p..]).1;
     }
-    assert_eq!(file[p] & 1, 1, "frame 2 is an inter frame");
     let base = p + 1;
-    let nested = &file[base..end];
-    // The nested image is the changed rectangle.
+    let nested = &rewritten[base..end];
     let rect = imij::header(nested).unwrap().info;
     assert!(rect.height >= 2 * ROWS, "{rect:?}");
     let data = common::data_payload(nested);
-    let payload = common::lossless_payload(&nested[data.clone()], &rect);
-    assert_eq!(payload.payload.present & 1, 0, "palette flag");
-    assert_eq!(payload.records.len(), rect.height.div_ceil(ROWS) as usize);
-    payload
-        .records
+    let (head_range, _, stripes) = common::v4_numeric_parts(&nested[data.clone()]);
+    let head_parsed = common::payload_head(
+        &nested[data.start + head_range.start..data.start + head_range.end],
+        &rect,
+        false,
+    );
+    assert_eq!(head_parsed.present & 1, 0, "palette flag");
+    assert_eq!(stripes.len(), rect.height.div_ceil(ROWS) as usize);
+    let offsets = stripes
         .iter()
-        .map(|r| {
+        .map(|(_, r)| {
             let at = base + data.start + r.start;
-            assert_ne!(file[at], 0x80, "palette stripe");
+            assert_ne!(rewritten[at], 0x80, "palette stripe");
             at + 1
         })
-        .collect()
+        .collect();
+    (rewritten, offsets)
 }
 
 /// `file` with predictor `pred` on stripe row 0 (7) or row 1 (8, 9) of
 /// every stripe of the inter frame; row 0 stays W for 8 and 9.
-fn crafted(file: &[u8], info: &ImageInfo, pred: u8) -> Vec<u8> {
-    let mut f = file.to_vec();
-    for p in predictor_bytes(file, info) {
+fn crafted(file: &[u8], _info: &ImageInfo, pred: u8) -> Vec<u8> {
+    let (mut f, offsets) = strip_inter_frame_and_find_predictors(file);
+    let before = f.clone();
+    for p in offsets {
         f[p] = match pred {
             7 => (f[p] & 0xF0) | 7,
             _ => (pred << 4) | (f[p] & 0x0F),
         };
     }
-    assert_ne!(f, file);
+    assert_ne!(f, before);
     f
 }
 
@@ -150,7 +172,7 @@ fn unmodified_inter_frames_decode_exactly() {
     for st in WIDE.into_iter().chain(NARROW) {
         for ch in [Channels::Gray, Channels::Rgba] {
             let (info, frames, file) = animation(st, ch);
-            predictor_bytes(&file, &info); // frame 2 is an inter frame
+            strip_inter_frame_and_find_predictors(&file); // frame 2 is an inter frame
             for threads in [1, 4] {
                 assert!(
                     decode_frames(&file, &info, threads).unwrap() == frames,
