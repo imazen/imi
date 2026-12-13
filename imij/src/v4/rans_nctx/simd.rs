@@ -36,67 +36,6 @@ pub(super) fn contexts<T: Sample>(north: &[[T; LANES]], dst: &mut [[u16; LANES]]
     pixels::contexts(north, dst);
 }
 
-pub(super) fn reconstruct<T: Sample>(
-    id: u8,
-    first: bool,
-    widths: &[usize; LANES],
-    residual: &[[T; LANES]],
-    north: &[[T; LANES]],
-    dst: &mut [[T; LANES]],
-) {
-    #[cfg(target_arch = "x86_64")]
-    if let Some(t) = X64V3Token::summon() {
-        if T::WIDE {
-            x86::restore16(
-                t,
-                id,
-                first,
-                widths,
-                bytemuck::cast_slice(residual),
-                bytemuck::cast_slice(north),
-                bytemuck::cast_slice_mut(dst),
-            );
-        } else {
-            x86::restore8(
-                t,
-                id,
-                first,
-                widths,
-                bytemuck::cast_slice(residual),
-                bytemuck::cast_slice(north),
-                bytemuck::cast_slice_mut(dst),
-            );
-        }
-        return;
-    }
-    #[cfg(target_arch = "aarch64")]
-    if let Some(t) = NeonToken::summon() {
-        if T::WIDE {
-            neon::restore16(
-                t,
-                id,
-                first,
-                widths,
-                bytemuck::cast_slice(residual),
-                bytemuck::cast_slice(north),
-                bytemuck::cast_slice_mut(dst),
-            );
-        } else {
-            neon::restore8(
-                t,
-                id,
-                first,
-                widths,
-                bytemuck::cast_slice(residual),
-                bytemuck::cast_slice(north),
-                bytemuck::cast_slice_mut(dst),
-            );
-        }
-        return;
-    }
-    pixels::reconstruct(id, first, widths, residual, north, dst);
-}
-
 #[cfg(any(
     target_arch = "aarch64",
     all(target_arch = "x86_64", feature = "avx512")
@@ -172,7 +111,7 @@ pub(super) fn decode_row<T: Sample>(
 pub(super) fn select_predictor<T: Sample>(
     row: &[[T; LANES]],
     north: &[[T; LANES]],
-    widths: &[usize; LANES],
+    widths: &[u32; LANES],
     dst: &mut [[T; LANES]],
     candidates: &mut [[[T; LANES]; 5]],
 ) -> u8 {
@@ -223,76 +162,36 @@ pub(super) fn select_predictor<T: Sample>(
     super::encode::select_scalar(row, north, widths, dst, candidates)
 }
 
-/// Byte shuffle that expands up to four packed little-endian words into
-/// four 32-bit lanes. Bytes outside the packed input produce zero.
-#[cfg(any(
-    target_arch = "aarch64",
-    all(target_arch = "wasm32", target_feature = "simd128")
+#[cfg(all(
+    feature = "encode",
+    any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-static EXPAND4: [[u8; 16]; 16] = {
-    let mut table = [[0x80; 16]; 16];
-    let mut mask = 0usize;
-    while mask < table.len() {
-        let mut word = 0;
-        let mut lane = 0;
-        while lane < 4 {
-            if (mask & (1 << lane)) != 0 {
-                table[mask][4 * lane] = word;
-                table[mask][4 * lane + 1] = word + 1;
-                word += 2;
-            }
-            lane += 1;
-        }
-        mask += 1;
-    }
-    table
-};
-
-#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-#[inline(always)]
-fn gather4(table: &[u32; TABLE_SIZE], indices: [u64; 2]) -> [u64; 2] {
-    indices.map(|pair| {
-        let lo = table[(pair as usize) & (TABLE_SIZE - 1)];
-        let hi = table[((pair >> 32) as usize) & (TABLE_SIZE - 1)];
-        u64::from(lo) | (u64::from(hi) << 32)
-    })
-}
-
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 // Only the last active lane can be short. The two masks cover all steps.
-fn lane_masks<T: Sample>(widths: &[usize; LANES]) -> (usize, [T; LANES], [T; LANES]) {
+fn lane_masks<T: Sample>(widths: &[u32; LANES]) -> (usize, [T; LANES], [T; LANES]) {
     let steps = widths[0];
     let edge = widths
         .iter()
         .copied()
         .find(|&width| width != 0 && width != steps)
-        .unwrap_or(steps);
+        .unwrap_or(steps) as usize;
     let full = widths.map(|w| T::from_u16(if w == steps { u16::MAX } else { 0 }));
     let active = widths.map(|w| T::from_u16(if w != 0 { u16::MAX } else { 0 }));
     (edge, full, active)
 }
 
-pub(super) fn write_rgb_row<T: Sample>(
-    slots: [&[[T; LANES]]; 3],
-    widths: &[usize; LANES],
+pub(super) fn write_rgb16_row(
+    slots: [&[[u16; LANES]]; 3],
+    widths: &[u32; LANES],
     dst: &mut [u8],
 ) -> bool {
     #[cfg(target_arch = "x86_64")]
     if let Some(t) = X64V3Token::summon() {
-        if T::WIDE {
-            x86::write_rgb16(t, slots.map(bytemuck::cast_slice), widths, dst);
-        } else {
-            x86::write_rgb8(t, slots.map(bytemuck::cast_slice), widths, dst);
-        }
+        x86::write_rgb16(t, slots, widths, dst);
         return true;
     }
     #[cfg(target_arch = "aarch64")]
     if let Some(t) = NeonToken::summon() {
-        if T::WIDE {
-            neon::write_rgb16(t, slots.map(bytemuck::cast_slice), widths, dst);
-        } else {
-            neon::write_rgb8(t, slots.map(bytemuck::cast_slice), widths, dst);
-        }
+        neon::write_rgb16(t, slots, widths, dst);
         return true;
     }
     let _ = (slots, widths, dst);

@@ -212,6 +212,172 @@ pub(super) fn unpredict_row_wasm<const UNZIGZAG: bool>(
 }
 
 #[attune(wrap, import_intrinsics)]
+fn unzigzag16_u16_wasm(_t: Wasm128Token, r: v128) -> v128 {
+    v128_xor(
+        u16x8_shr(r, 1),
+        u16x8_sub(u16x8_splat(0), v128_and(r, u16x8_splat(1))),
+    )
+}
+
+#[attune(wrap, import_intrinsics)]
+fn ld16_u16_wasm(_t: Wasm128Token, a: &[u16; NL]) -> [v128; 2] {
+    let [lo, hi] = bytemuck::cast_ref::<[u16; NL], [[u8; 16]; 2]>(a);
+    [v128_load(lo), v128_load(hi)]
+}
+
+#[attune(wrap, import_intrinsics)]
+fn st16_u16_wasm(_t: Wasm128Token, a: &mut [u16; NL], v: [v128; 2]) {
+    let [lo, hi] = bytemuck::cast_mut::<[u16; NL], [[u8; 16]; 2]>(a);
+    v128_store(lo, v[0]);
+    v128_store(hi, v[1]);
+}
+
+/// 16-lane WASM128 modular spatial reconstruction for 16-bit samples (`U16`/`F16`).
+#[attune(wrap, import_intrinsics)]
+pub(super) fn unpredict_row_u16_wasm<const UNZIGZAG: bool>(
+    t: Wasm128Token,
+    pred_id: u8,
+    lw: usize,
+    row: usize,
+    widths: &[u32; NL],
+    res: &[[u16; NL]],
+    prev_pix: &[[u16; NL]],
+    cur_pix: &mut [[u16; NL]],
+) {
+    if lw == 0 {
+        return;
+    }
+    if row == 0 {
+        let mut w = [u16x8_splat(0); 2];
+        for x in 0..lw {
+            let rv = ld16_u16_wasm(t, &res[x]);
+            for h in 0..2 {
+                let d = if UNZIGZAG {
+                    unzigzag16_u16_wasm(t, rv[h])
+                } else {
+                    rv[h]
+                };
+                w[h] = u16x8_add(w[h], d);
+            }
+            st16_u16_wasm(t, &mut cur_pix[x], w);
+        }
+        return;
+    }
+
+    let mut w = ld16_u16_wasm(t, &prev_pix[0]);
+    let mut nw = w;
+    let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
+    let inner_w = min_w.min(lw).saturating_sub(1);
+
+    macro_rules! loop_no_ne {
+        (|$w:ident, $n:ident, $nw:ident| $pred:expr) => {{
+            for x in 0..lw {
+                let n = ld16_u16_wasm(t, &prev_pix[x]);
+                let rv = ld16_u16_wasm(t, &res[x]);
+                for h in 0..2 {
+                    let ($w, $n, $nw) = (w[h], n[h], nw[h]);
+                    let p = $pred;
+                    let dz = if UNZIGZAG {
+                        unzigzag16_u16_wasm(t, rv[h])
+                    } else {
+                        rv[h]
+                    };
+                    w[h] = u16x8_add(p, dz);
+                }
+                st16_u16_wasm(t, &mut cur_pix[x], w);
+                nw = n;
+            }
+        }};
+    }
+
+    macro_rules! loop_with_ne {
+        (|$w:ident, $n:ident, $nw:ident, $ne:ident| $pred:expr) => {{
+            for x in 0..inner_w {
+                let n = ld16_u16_wasm(t, &prev_pix[x]);
+                let ne = ld16_u16_wasm(t, &prev_pix[x + 1]);
+                let rv = ld16_u16_wasm(t, &res[x]);
+                for h in 0..2 {
+                    let ($w, $n, $nw, $ne) = (w[h], n[h], nw[h], ne[h]);
+                    let p = $pred;
+                    let dz = if UNZIGZAG {
+                        unzigzag16_u16_wasm(t, rv[h])
+                    } else {
+                        rv[h]
+                    };
+                    w[h] = u16x8_add(p, dz);
+                }
+                st16_u16_wasm(t, &mut cur_pix[x], w);
+                nw = n;
+            }
+            for x in inner_w..lw {
+                let n = ld16_u16_wasm(t, &prev_pix[x]);
+                let x_next = (x + 1).min(lw - 1);
+                let mut ne_arr = prev_pix[x_next];
+                for l in 0..NL {
+                    if (x + 1) >= widths[l] as usize {
+                        ne_arr[l] = prev_pix[x][l];
+                    }
+                }
+                let ne = ld16_u16_wasm(t, &ne_arr);
+                let rv = ld16_u16_wasm(t, &res[x]);
+                for h in 0..2 {
+                    let ($w, $n, $nw, $ne) = (w[h], n[h], nw[h], ne[h]);
+                    let p = $pred;
+                    let dz = if UNZIGZAG {
+                        unzigzag16_u16_wasm(t, rv[h])
+                    } else {
+                        rv[h]
+                    };
+                    w[h] = u16x8_add(p, dz);
+                }
+                st16_u16_wasm(t, &mut cur_pix[x], w);
+                nw = n;
+            }
+        }};
+    }
+
+    match pred_id {
+        P_W => loop_no_ne!(|w, n, nw| {
+            let _ = (n, nw);
+            w
+        }),
+        P_N => loop_no_ne!(|w, n, nw| {
+            let _ = (w, nw);
+            n
+        }),
+        P_AVG_WN => {
+            let one16 = u16x8_splat(1);
+            loop_no_ne!(|w, n, nw| {
+                let _ = nw;
+                let a = u16x8_avgr(w, n);
+                let odd = v128_and(v128_xor(w, n), one16);
+                u16x8_sub(a, odd)
+            });
+        }
+        P_MED => loop_no_ne!(|w, n, nw| {
+            let lo = u16x8_min(w, n);
+            let hi = u16x8_max(w, n);
+            u16x8_sub(u16x8_add(w, n), u16x8_min(hi, u16x8_max(lo, nw)))
+        }),
+        P_MOD_CLAMPED_GRAD => {
+            let z16 = u16x8_splat(0);
+            loop_with_ne!(|w, n, nw, ne| {
+                let dn = u16x8_sub(n, w);
+                let dnw = u16x8_sub(nw, w);
+                let dne = u16x8_sub(ne, w);
+                let dg = i16x8_sub_sat(dn, dnw);
+                let lo = i16x8_min(i16x8_min(z16, dn), dne);
+                let hi = i16x8_max(i16x8_max(z16, dn), dne);
+                u16x8_add(w, i16x8_min(i16x8_max(dg, lo), hi))
+            });
+        }
+        _ => super::scalar::unpredict_row_u16::<UNZIGZAG>(
+            pred_id, lw, row, widths, res, prev_pix, cur_pix,
+        ),
+    }
+}
+
+#[attune(wrap, import_intrinsics)]
 fn adapt_lift_wasm(
     _t: Wasm128Token,
     g8: v128,

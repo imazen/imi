@@ -1,6 +1,6 @@
 //! Scalar reference 16-lane spatial reconstruction and 8-bit row-output writer.
 
-use super::{predict_mod8, unzigzag};
+use super::{predict_mod8, predict_mod16, unzigzag};
 use crate::adapt_color::AdaptWeights;
 use crate::rans::NL;
 use crate::{Channels, Error};
@@ -47,6 +47,59 @@ pub(crate) fn unpredict_row_u8<const UNZIGZAG: bool>(
             let p = predict_mod8(pred_id, w[l], n[l], nw[l], ne);
             let d = if UNZIGZAG {
                 unzigzag(u32::from(res[x][l]), 255) as u8
+            } else {
+                res[x][l]
+            };
+            let c = p.wrapping_add(d);
+            cur_pix[x][l] = c;
+            w[l] = c;
+            nw[l] = n[l];
+        }
+    }
+}
+
+/// Scalar 16-lane 16-bit spatial reconstruction for modular-safe predictors.
+pub(crate) fn unpredict_row_u16<const UNZIGZAG: bool>(
+    pred_id: u8,
+    lw: usize,
+    row: usize,
+    widths: &[u32; NL],
+    res: &[[u16; NL]],
+    prev_pix: &[[u16; NL]],
+    cur_pix: &mut [[u16; NL]],
+) {
+    if lw == 0 {
+        return;
+    }
+    if row == 0 {
+        let mut w = [0u16; NL];
+        for x in 0..lw {
+            for l in 0..NL {
+                let d = if UNZIGZAG {
+                    unzigzag(u32::from(res[x][l]), 0xFFFF) as u16
+                } else {
+                    res[x][l]
+                };
+                w[l] = w[l].wrapping_add(d);
+                cur_pix[x][l] = w[l];
+            }
+        }
+        return;
+    }
+    let mut w = prev_pix[0];
+    let mut nw = w;
+    for x in 0..lw {
+        let n = prev_pix[x];
+        let x_next = (x + 1).min(lw - 1);
+        for l in 0..NL {
+            let ne = if (x + 1) < widths[l] as usize {
+                prev_pix[x_next][l]
+            } else {
+                n[l]
+            };
+            let p = predict_mod16(pred_id, w[l], n[l], nw[l], ne);
+            let d = if UNZIGZAG {
+                unzigzag(u32::from(res[x][l]), 0xFFFF) as u16
             } else {
                 res[x][l]
             };

@@ -22,6 +22,10 @@ pub(crate) const NL: usize = 16;
 /// Lower bound of every 32-bit rANS state (`2^16`).
 pub(crate) const RANS_L: u32 = 1 << 16;
 
+/// Out-of-band sentinel for missing contexts in coders with `LOG_M <= 9`
+/// (bit 19 is guaranteed 0 in every valid [`pack_entry`] slot when `bias < 512`).
+pub(crate) const MISSING_ENTRY: u32 = 1 << 19;
+
 /// Packs one decode LUT entry in the unified 32-bit format.
 #[inline(always)]
 pub(crate) const fn pack_entry(freq: u32, bias: u32, sym: u32, nb: u32) -> u32 {

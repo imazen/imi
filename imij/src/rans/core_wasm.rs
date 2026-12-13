@@ -55,6 +55,29 @@ pub(crate) fn refill_wasm128(
     u32x8::blend(need, value.shl_const::<16>() | refill, value)
 }
 
+/// 4-lane wasm128 rANS renormalization refill from [`Words`] reusing the low
+/// 16 entries of [`REFILL_SHUFFLES`] (zero extra shuffle tables).
+#[archmage::attune(wrap, import_intrinsics)]
+pub(crate) fn refill4_wasm128(
+    _token: archmage::Wasm128Token,
+    state: core::arch::wasm32::v128,
+    words: &Words<'_>,
+    wp: &mut usize,
+) -> core::arch::wasm32::v128 {
+    use super::core::RANS_L;
+    let need = u32x4_lt(state, u32x4_splat(RANS_L));
+    let mask = i32x4_bitmask(need) as usize;
+    if mask == 0 {
+        return state;
+    }
+    let chunk: &[u8; 16] = words.chunk(*wp)[..16].try_into().unwrap();
+    let input = v128_load(chunk);
+    let indices = v128_load(&REFILL_SHUFFLES[mask & 15]);
+    let w = u32x4_extend_low_u16x8(u8x16_swizzle(input, indices));
+    *wp += mask.count_ones() as usize;
+    v128_bitselect(v128_or(i32x4_shl(state, 16), w), state, need)
+}
+
 /// Scalar counterpart of [`refill_wasm128`] for portable `#[magetypes]` bodies.
 #[inline(always)]
 pub(crate) fn refill_scalar(

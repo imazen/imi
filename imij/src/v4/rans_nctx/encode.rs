@@ -2,6 +2,7 @@ use super::pixels::Sample;
 use super::wire;
 use super::*;
 use crate::adapt_color::{AdaptWeights, DECOR_ADAPT_PIX};
+use crate::rans::{EncSymbol, enc_advance_bits, enc_advance_sym, enc_renorm_bits, enc_renorm_sym};
 use crate::v1::{EncodeConfig, H_QUICK, H_RANS_NCTX};
 use crate::{ImageRef, Metadata, put_varint};
 use how_far::Pulse;
@@ -160,7 +161,7 @@ fn encode<T: Sample, const ALPHABET: usize>(
         let src = &src[y * stride..][..width * bpp];
         let offset = y * steps;
         for (lane, &slots) in widths.iter().enumerate() {
-            for x in 0..slots {
+            for x in 0..slots as usize {
                 let px = &src[(lane * steps + x) * bpp..];
                 let sample = |ch: usize| T::read(&px[ch * bps..]);
                 if n == 1 {
@@ -285,9 +286,9 @@ fn fit_color(
     Ok(weights)
 }
 
-fn clear_padding<T: Sample>(dst: &mut [[T; LANES]], widths: &[usize; LANES]) {
+fn clear_padding<T: Sample>(dst: &mut [[T; LANES]], widths: &[u32; LANES]) {
     for (lane, &width) in widths.iter().enumerate() {
-        for cells in &mut dst[width..] {
+        for cells in &mut dst[width as usize..] {
             cells[lane] = T::default();
         }
     }
@@ -306,7 +307,7 @@ fn put_predictor(bytes: &mut [u8], index: usize, id: u8) {
 pub(super) fn select_scalar<T: Sample>(
     row: &[[T; LANES]],
     north: &[[T; LANES]],
-    widths: &[usize; LANES],
+    widths: &[u32; LANES],
     dst: &mut [[T; LANES]],
     candidates: &mut [[[T; LANES]; 5]],
 ) -> u8 {
@@ -316,8 +317,8 @@ pub(super) fn select_scalar<T: Sample>(
     for (x, (&cur, &n)) in row.iter().zip(north).enumerate() {
         let ne = north[(x + 1).min(north.len() - 1)];
         for lane in 0..LANES {
-            let active = x < widths[lane];
-            let ne = if x + 1 < widths[lane] {
+            let active = x < widths[lane] as usize;
+            let ne = if x + 1 < widths[lane] as usize {
                 ne[lane]
             } else {
                 n[lane]
@@ -355,35 +356,6 @@ pub(super) fn best_predictor(costs: &[u32; 5]) -> usize {
         .0
 }
 
-#[derive(Clone, Copy, Default)]
-struct Symbol {
-    freq: u32,
-    start: u32,
-    reciprocal: u64,
-}
-
-impl Symbol {
-    #[inline(always)]
-    fn push(self, x: u32, words: &mut Vec<u16>) -> u32 {
-        debug_assert!(self.freq > 0);
-        let x = renorm(x, u64::from(self.freq) << (32 - SCALE_BITS), words);
-        let q = ((u64::from(x) * self.reciprocal) >> 32) as u32;
-        let r = x - q * self.freq;
-        let correction = u32::from(r >= self.freq);
-        ((q + correction) << SCALE_BITS) + (r - correction * self.freq) + self.start
-    }
-}
-
-#[inline(always)]
-fn renorm(x: u32, max: u64, words: &mut Vec<u16>) -> u32 {
-    if u64::from(x) >= max {
-        words.push(x as u16);
-        x >> 16
-    } else {
-        x
-    }
-}
-
 fn encode_channel<T: Sample, const ALPHABET: usize>(
     residuals: &[[T; LANES]],
     contexts: &mut [[u16; LANES]],
@@ -417,7 +389,7 @@ fn encode_channel<T: Sample, const ALPHABET: usize>(
     out.push(2);
     let mask_pos = out.len();
     out.push(0);
-    let mut codes = [[Symbol::default(); ALPHABET]; CONTEXTS];
+    let mut codes = [[EncSymbol::default(); ALPHABET]; CONTEXTS];
     for (c, counts) in counts.iter().enumerate() {
         let total = counts.iter().copied().sum::<u32>();
         if total == 0 {
@@ -426,15 +398,11 @@ fn encode_channel<T: Sample, const ALPHABET: usize>(
         out[mask_pos] |= 1 << c;
         let freq = normalize(counts, total);
         write_frequencies(&freq, out);
-        let mut start = 0;
+        let mut start = 0u32;
         for (&f, slot) in freq.iter().zip(&mut codes[c]) {
             if f != 0 {
                 let f = u32::from(f);
-                *slot = Symbol {
-                    freq: f,
-                    start,
-                    reciprocal: (1u64 << 32) / u64::from(f),
-                };
+                *slot = EncSymbol::new(f, start);
                 start += f;
             }
         }
@@ -453,13 +421,19 @@ fn encode_channel<T: Sample, const ALPHABET: usize>(
                 let (sym, extra, nbits) = symbol(cells[lane]);
                 tokens[lane] = sym;
                 if T::WIDE && nbits > 0 {
-                    let renormalized = renorm(x[lane], 1u64 << (32 - nbits), words);
-                    x[lane] = (renormalized << nbits) | extra;
+                    if let Some(w) = enc_renorm_bits(&mut x[lane], nbits) {
+                        words.push(w);
+                    }
+                    enc_advance_bits(&mut x[lane], extra, nbits);
                 }
             }
             for lane in (0..LANES).rev() {
                 let c = usize::from(ctx[lane] >> SCALE_BITS);
-                x[lane] = codes[c][tokens[lane]].push(x[lane], words);
+                let sym = codes[c][tokens[lane]];
+                if let Some(w) = enc_renorm_sym::<SCALE_BITS>(&mut x[lane], sym) {
+                    words.push(w);
+                }
+                enc_advance_sym::<SCALE_BITS>(&mut x[lane], sym);
             }
         }
     }

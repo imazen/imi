@@ -170,6 +170,33 @@ pub(crate) fn predict_mod8(p: u8, w: u8, n: u8, nw: u8, ne: u8) -> u8 {
     }
 }
 
+/// Modular-safe clamped gradient predictor on 16-bit samples.
+#[inline(always)]
+fn clamped_grad_mod16(w: u16, n: u16, nw: u16, ne: u16) -> u16 {
+    let dn = n.wrapping_sub(w) as i16;
+    let dnw = nw.wrapping_sub(w) as i16;
+    let dne = ne.wrapping_sub(w) as i16;
+    let lo = 0.min(dn).min(dne);
+    let hi = 0.max(dn).max(dne);
+    w.wrapping_add(dn.saturating_sub(dnw).clamp(lo, hi) as u16)
+}
+
+/// Modular-safe spatial prediction for 16-bit predictors (`0..=7`).
+#[inline(always)]
+pub(crate) fn predict_mod16(p: u8, w: u16, n: u16, nw: u16, ne: u16) -> u16 {
+    match p {
+        P_W => w,
+        P_N => n,
+        P_AVG_WN => avg(u32::from(w), u32::from(n)) as u16,
+        P_MED => med(u32::from(w), u32::from(n), u32::from(nw)) as u16,
+        P_GRAD => w.wrapping_add(n).wrapping_sub(nw),
+        P_PAETH => paeth(u32::from(w), u32::from(n), u32::from(nw)) as u16,
+        P_AVG_WNE => avg(u32::from(w), u32::from(ne)) as u16,
+        P_MOD_CLAMPED_GRAD => clamped_grad_mod16(w, n, nw, ne),
+        _ => w,
+    }
+}
+
 /// Dispatched 16-lane single-channel 8-bit spatial reconstruction (`0..=9`).
 /// When `UNZIGZAG` is true, residuals are unzigzagged before wrapping addition.
 pub(crate) fn unpredict_row_u8<const UNZIGZAG: bool>(
@@ -226,6 +253,50 @@ pub(crate) fn unpredict_row_u8<const UNZIGZAG: bool>(
         }
     }
     scalar::unpredict_row_u8::<UNZIGZAG>(pred_id, lw, row, widths, res, prev_pix, cur_pix);
+}
+
+/// Dispatched 16-lane single-channel 16-bit modular spatial reconstruction.
+/// When `UNZIGZAG` is true, residuals are unzigzagged before wrapping addition.
+pub(crate) fn unpredict_row_u16<const UNZIGZAG: bool>(
+    pred_id: u8,
+    lw: usize,
+    row: usize,
+    widths: &[u32; NL],
+    res: &[[u16; NL]],
+    prev_pix: &[[u16; NL]],
+    cur_pix: &mut [[u16; NL]],
+) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use archmage::SimdToken;
+        if let Some(t) = archmage::X64V3Token::summon() {
+            x86::unpredict_row_u16_avx2::<UNZIGZAG>(
+                t, pred_id, lw, row, widths, res, prev_pix, cur_pix,
+            );
+            return;
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        use archmage::SimdToken;
+        if let Some(t) = archmage::NeonToken::summon() {
+            neon::unpredict_row_u16_neon::<UNZIGZAG>(
+                t, pred_id, lw, row, widths, res, prev_pix, cur_pix,
+            );
+            return;
+        }
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        use archmage::SimdToken;
+        if let Some(t) = archmage::Wasm128Token::summon() {
+            wasm::unpredict_row_u16_wasm::<UNZIGZAG>(
+                t, pred_id, lw, row, widths, res, prev_pix, cur_pix,
+            );
+            return;
+        }
+    }
+    scalar::unpredict_row_u16::<UNZIGZAG>(pred_id, lw, row, widths, res, prev_pix, cur_pix);
 }
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]

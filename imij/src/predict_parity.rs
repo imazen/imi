@@ -111,6 +111,78 @@ fn predictor_boundaries() {
 }
 
 #[test]
+fn unpredict_row_u16_matches_scalar_all_predictors() {
+    use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
+
+    let mut rng = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next_u16 = || {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        rng as u16
+    };
+    let report = for_each_token_permutation(CompileTimePolicy::Warn, |perm| {
+        for width in [1usize, 7, 16, 17, 33, 65] {
+            let (lw, widths, _) = crate::rans::lane_widths(width);
+            let prev: alloc::vec::Vec<[u16; 16]> = (0..lw)
+                .map(|_| core::array::from_fn(|_| next_u16()))
+                .collect();
+            let res: alloc::vec::Vec<[u16; 16]> = (0..lw)
+                .map(|_| core::array::from_fn(|_| next_u16()))
+                .collect();
+            for row in [0usize, 1] {
+                for pred_id in [
+                    super::P_W,
+                    super::P_N,
+                    super::P_AVG_WN,
+                    super::P_MED,
+                    super::P_GRAD,
+                    super::P_PAETH,
+                    super::P_AVG_WNE,
+                    super::P_MOD_CLAMPED_GRAD,
+                ] {
+                    let mut got_z = alloc::vec![[0u16; 16]; lw];
+                    let mut want_z = alloc::vec![[0u16; 16]; lw];
+                    super::unpredict_row_u16::<true>(
+                        pred_id, lw, row, &widths, &res, &prev, &mut got_z,
+                    );
+                    super::scalar::unpredict_row_u16::<true>(
+                        pred_id,
+                        lw,
+                        row,
+                        &widths,
+                        &res,
+                        &prev,
+                        &mut want_z,
+                    );
+                    assert_eq!(got_z, want_z, "u16 zz w={width} r={row} p={pred_id} {perm}");
+
+                    let mut got_r = alloc::vec![[0u16; 16]; lw];
+                    let mut want_r = alloc::vec![[0u16; 16]; lw];
+                    super::unpredict_row_u16::<false>(
+                        pred_id, lw, row, &widths, &res, &prev, &mut got_r,
+                    );
+                    super::scalar::unpredict_row_u16::<false>(
+                        pred_id,
+                        lw,
+                        row,
+                        &widths,
+                        &res,
+                        &prev,
+                        &mut want_r,
+                    );
+                    assert_eq!(
+                        got_r, want_r,
+                        "u16 raw w={width} r={row} p={pred_id} {perm}"
+                    );
+                }
+            }
+        }
+    });
+    assert!(report.permutations_run >= 1);
+}
+
+#[test]
 #[ignore = "explicit exhaustive gate: all 256^3 U8 neighbor triples, seven predictors"]
 fn predictor_exhaustive_u8() {
     for w in 0..256 {

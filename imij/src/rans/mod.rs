@@ -50,7 +50,10 @@ pub(crate) use core::HybridUintSpec;
 pub(crate) use core::{
     EncSymbol, enc_advance_bits, enc_advance_sym, enc_renorm_bits, enc_renorm_sym,
 };
-pub(crate) use core::{LaneState, NL, RANS_L, Words, fill_context_lut, lane_widths, renorm_one};
+pub(crate) use core::{
+    LaneState, MISSING_ENTRY, NL, RANS_L, Words, fill_context_lut, lane_widths, pack_entry,
+    renorm_one,
+};
 pub(crate) use core_scalar::decode_row_scalar;
 #[cfg(all(any(test, feature = "lab"), feature = "encode"))]
 pub(crate) use encode::lane_symbols;

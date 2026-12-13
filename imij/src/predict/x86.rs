@@ -346,6 +346,135 @@ pub(super) fn unpredict_row_k_avx2<const K: usize, const UNZIGZAG: bool>(
     }
 }
 
+#[attune(v3, import_intrinsics)]
+fn unzigzag16_u16(_t: X64V3Token, rv: __m256i) -> __m256i {
+    let neg = _mm256_sub_epi16(
+        _mm256_setzero_si256(),
+        _mm256_and_si256(rv, _mm256_set1_epi16(1)),
+    );
+    _mm256_xor_si256(_mm256_srli_epi16::<1>(rv), neg)
+}
+
+/// 16-lane AVX2 modular spatial reconstruction for 16-bit samples (`U16`/`F16`).
+#[attune(wrap, import_intrinsics)]
+pub(super) fn unpredict_row_u16_avx2<const UNZIGZAG: bool>(
+    t: X64V3Token,
+    pred_id: u8,
+    lw: usize,
+    row: usize,
+    widths: &[u32; NL],
+    res: &[[u16; NL]],
+    prev_pix: &[[u16; NL]],
+    cur_pix: &mut [[u16; NL]],
+) {
+    if lw == 0 {
+        return;
+    }
+    if row == 0 {
+        let mut w = _mm256_setzero_si256();
+        for x in 0..lw {
+            let rv = _mm256_loadu_si256(&res[x]);
+            let d = if UNZIGZAG { unzigzag16_u16(t, rv) } else { rv };
+            w = _mm256_add_epi16(w, d);
+            _mm256_storeu_si256(&mut cur_pix[x], w);
+        }
+        return;
+    }
+
+    let mut w = _mm256_loadu_si256(&prev_pix[0]);
+    let mut nw = w;
+    let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
+    let inner_w = min_w.min(lw).saturating_sub(1);
+    let wid0 = ld32(t, &widths[..8]);
+    let wid1 = ld32(t, &widths[8..]);
+
+    macro_rules! loop_no_ne {
+        (|$w:ident, $n:ident, $nw:ident| $pred:expr) => {{
+            for x in 0..lw {
+                let $n = _mm256_loadu_si256(&prev_pix[x]);
+                let $w = w;
+                let $nw = nw;
+                let p = $pred;
+                let rv = _mm256_loadu_si256(&res[x]);
+                let dz = if UNZIGZAG { unzigzag16_u16(t, rv) } else { rv };
+                let cur = _mm256_add_epi16(p, dz);
+                _mm256_storeu_si256(&mut cur_pix[x], cur);
+                w = cur;
+                nw = $n;
+            }
+        }};
+    }
+
+    macro_rules! loop_with_ne {
+        (|$w:ident, $n:ident, $nw:ident, $ne:ident| $pred:expr) => {{
+            for x in 0..inner_w {
+                let $n = _mm256_loadu_si256(&prev_pix[x]);
+                let $ne = _mm256_loadu_si256(&prev_pix[x + 1]);
+                let $w = w;
+                let $nw = nw;
+                let p = $pred;
+                let rv = _mm256_loadu_si256(&res[x]);
+                let dz = if UNZIGZAG { unzigzag16_u16(t, rv) } else { rv };
+                let cur = _mm256_add_epi16(p, dz);
+                _mm256_storeu_si256(&mut cur_pix[x], cur);
+                w = cur;
+                nw = $n;
+            }
+            for x in inner_w..lw {
+                let x_next = (x + 1).min(lw - 1);
+                let next_col = _mm256_set1_epi32((x + 1) as i32);
+                let m0 = _mm256_cmpgt_epi32(wid0, next_col);
+                let m1 = _mm256_cmpgt_epi32(wid1, next_col);
+                let m16 = _mm256_permute4x64_epi64::<0xD8>(_mm256_packs_epi32(m0, m1));
+                let $n = _mm256_loadu_si256(&prev_pix[x]);
+                let ne_raw = _mm256_loadu_si256(&prev_pix[x_next]);
+                let $ne = _mm256_blendv_epi8($n, ne_raw, m16);
+                let $w = w;
+                let $nw = nw;
+                let p = $pred;
+                let rv = _mm256_loadu_si256(&res[x]);
+                let dz = if UNZIGZAG { unzigzag16_u16(t, rv) } else { rv };
+                let cur = _mm256_add_epi16(p, dz);
+                _mm256_storeu_si256(&mut cur_pix[x], cur);
+                w = cur;
+                nw = $n;
+            }
+        }};
+    }
+
+    match pred_id {
+        P_W => loop_no_ne!(|w, n, nw| {
+            let _ = (n, nw);
+            w
+        }),
+        P_N => loop_no_ne!(|w, n, nw| {
+            let _ = (w, nw);
+            n
+        }),
+        P_AVG_WN => loop_no_ne!(|w, n, nw| {
+            let _ = nw;
+            favg16(t, w, n)
+        }),
+        P_MED => loop_no_ne!(|w, n, nw| med16(t, w, n, nw)),
+        P_MOD_CLAMPED_GRAD => {
+            let zero16 = _mm256_setzero_si256();
+            loop_with_ne!(|w, n, nw, ne| {
+                let dn = _mm256_sub_epi16(n, w);
+                let dnw = _mm256_sub_epi16(nw, w);
+                let dne = _mm256_sub_epi16(ne, w);
+                let dg = _mm256_subs_epi16(dn, dnw);
+                let lo = _mm256_min_epi16(_mm256_min_epi16(zero16, dn), dne);
+                let hi = _mm256_max_epi16(_mm256_max_epi16(zero16, dn), dne);
+                let cl = _mm256_min_epi16(_mm256_max_epi16(dg, lo), hi);
+                _mm256_add_epi16(w, cl)
+            });
+        }
+        _ => super::scalar::unpredict_row_u16::<UNZIGZAG>(
+            pred_id, lw, row, widths, res, prev_pix, cur_pix,
+        ),
+    }
+}
+
 // =============================================================================
 // Shared 16-lane u8 transpose + inverse color transform + row writers
 // =============================================================================
