@@ -631,23 +631,21 @@ fn flush_bands<C: Fn() -> bool + Sync>(
 
         let cancel = session.v4_cancel();
         let budget = DecodeSession::<C>::v4_work_budget(policy);
-        let queue = std::sync::Mutex::new(bands.into_iter().enumerate());
         let failure = std::sync::Mutex::new(None::<(usize, Error)>);
-        let run = || {
-            let worker = DecodeSession::v4_worker(policy, || cancel.is_some_and(|c| c()), &budget);
-            // Scratch can be reused across jobs in this reservation. Drop it
-            // before returning the batch allowance to the parent session.
-            let mut scratch = DecodeScratch::default();
-            loop {
-                let Some((index, (work, band))) = queue
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .next()
-                else {
-                    break;
-                };
-                let result =
-                    decode_group(&work, band, stride, &worker, progress, crop, &mut scratch);
+        crate::par::scoped_work(
+            workers,
+            true,
+            bands,
+            || {
+                // Scratch can be reused across jobs in this reservation. Drop it
+                // before returning the batch allowance to the parent session.
+                (
+                    DecodeSession::v4_worker(policy, || cancel.is_some_and(|c| c()), &budget),
+                    DecodeScratch::default(),
+                )
+            },
+            |(worker, scratch), index, (work, band)| {
+                let result = decode_group(&work, band, stride, worker, progress, crop, scratch);
                 if let Err(error) = result {
                     let mut first = failure
                         .lock()
@@ -656,13 +654,8 @@ fn flush_bands<C: Fn() -> bool + Sync>(
                         *first = Some((index, error));
                     }
                 }
-            }
-        };
-        if workers == 1 {
-            run();
-        } else {
-            crate::par::scoped_reuse(workers, true, run);
-        }
+            },
+        );
         session.v4_charge_workers(&budget)?;
         drop(memory);
         return failure
@@ -759,28 +752,27 @@ fn flush_bands<C: Fn() -> bool + Sync>(
 
     let cancel = session.v4_cancel();
     let budget = DecodeSession::<C>::v4_work_budget(policy);
-    let queue = std::sync::Mutex::new(bands.into_iter());
     let failure = std::sync::Mutex::new(None::<(usize, Error)>);
-    let run = || {
-        let worker = DecodeSession::v4_worker(policy, || cancel.is_some_and(|c| c()), &budget);
-        let mut scratch = DecodeScratch::default();
-        loop {
-            let Some((items, band)) = queue
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .next()
-            else {
-                break;
-            };
+    crate::par::scoped_work(
+        workers,
+        true,
+        bands,
+        || {
+            (
+                DecodeSession::v4_worker(policy, || cancel.is_some_and(|c| c()), &budget),
+                DecodeScratch::default(),
+            )
+        },
+        |(worker, scratch), _band_idx, (items, band)| {
             for (index, x_off, work) in items {
                 let result = decode_group(
                     &work,
                     &mut band[x_off..],
                     stride,
-                    &worker,
+                    worker,
                     progress,
                     None,
-                    &mut scratch,
+                    scratch,
                 );
                 if let Err(error) = result {
                     let mut first = failure
@@ -792,13 +784,8 @@ fn flush_bands<C: Fn() -> bool + Sync>(
                     break;
                 }
             }
-        }
-    };
-    if workers == 1 {
-        run();
-    } else {
-        crate::par::scoped_reuse(workers, true, run);
-    }
+        },
+    );
     session.v4_charge_workers(&budget)?;
     drop(memory);
     failure

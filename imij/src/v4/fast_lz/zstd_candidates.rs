@@ -881,7 +881,7 @@ pub(crate) fn inverse_opaque_rgba_rgb(
 }
 
 // =============================================================================
-// Study candidate 21: FILTER_ZSTD_PALETTE_ROWMIX (RGB8 / RGBA8)
+// Production filter 21: FILTER_ZSTD_PALETTE_ROWMIX (RGB8 / RGBA8)
 // =============================================================================
 
 #[cfg(feature = "encode")]

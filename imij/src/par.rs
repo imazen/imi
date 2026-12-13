@@ -95,6 +95,56 @@ pub(crate) fn scoped_reuse<F: Fn() + Send + Sync>(threads: usize, reuse: bool, f
     scoped(threads, f);
 }
 
+/// Dynamic lock-free work distribution with per-worker persistent state.
+/// Workers claim items via a single `AtomicUsize::fetch_add` and take ownership
+/// from an uncontended per-slot `Mutex<Option<T>>`, preserving dynamic load
+/// balance across uneven image bands without a shared work-queue mutex.
+#[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
+pub(crate) fn scoped_work<T: Send, S, Init, F>(
+    workers: usize,
+    reuse: bool,
+    items: Vec<T>,
+    init: Init,
+    f: F,
+) where
+    Init: Fn() -> S + Sync,
+    F: Fn(&mut S, usize, T) + Sync,
+{
+    let n = items.len();
+    if n == 0 {
+        return;
+    }
+    let workers = workers.max(1).min(n);
+    if workers == 1 {
+        let mut state = init();
+        for (index, item) in items.into_iter().enumerate() {
+            f(&mut state, index, item);
+        }
+        return;
+    }
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Mutex, PoisonError};
+    let slots: Vec<Mutex<Option<T>>> = items.into_iter().map(|it| Mutex::new(Some(it))).collect();
+    let next = AtomicUsize::new(0);
+    scoped_reuse(workers, reuse, || {
+        let mut state = init();
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            if index >= n {
+                break;
+            }
+            let Some(item) = slots[index]
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+            else {
+                continue;
+            };
+            f(&mut state, index, item);
+        }
+    });
+}
+
 /// Consume disjoint, already partitioned work without per-item ownership locks.
 /// The caller bounds the number of bands by the requested workers.
 #[cfg(all(feature = "v3", feature = "std"))]

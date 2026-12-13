@@ -70,11 +70,12 @@ const FILTER_ZSTD_PALETTE: u8 = 17;
 // Scalar, and signed I8/I16 coded as unsigned after sign flip).
 const FILTER_PLANAR_PLAIN: u8 = 18;
 // Provisional study candidates added for Phase 2 apples-to-apples comparison
-// against native Tag 2 Zstd groups (polymorphic ids; not enabled in production
-// presets unless Phase 2 confirms survival; unassigned ids >= 22 fail closed):
-//   19 = raw channel planes (CH_MULTI x U8/I8)
-//   20 = opaque RGBA8 wrapped as an inner RGB8 registry filter (alpha == 255)
-//   21 = luminance-sorted palette + 2-bit row-mix indices (RGB8 / RGBA8)
+// against native Tag 2 Zstd groups (polymorphic ids; unassigned ids >= 22 fail
+// closed):
+//   19 = raw channel planes (CH_MULTI x U8/I8, study-only)
+//   20 = opaque RGBA8 wrapped as an inner RGB8 registry filter (alpha == 255, study-only)
+//   21 = luminance-sorted palette + 2-bit row-mix indices (RGB8 / RGBA8;
+//        production candidate in SampledFast instant presets)
 const FILTER_ZSTD_RAW_PLANES: u8 = 19;
 const FILTER_ZSTD_OPAQUE_RGBA_RGB: u8 = 20;
 const FILTER_ZSTD_PALETTE_ROWMIX: u8 = 21;
@@ -166,16 +167,23 @@ impl FastLzPreset {
     ///
     /// - `Minlz*` stays single-pass (PGD for `MinlzSuperFast`, planar for
     ///   `MinlzFastestSimd` and `MinlzAdaptive`).
-    /// - `UltraFast` and `Light` score natural + Palette on a small contiguous
-    ///   8-row strip and run only the winner on the full group.
+    /// - `UltraFast` and `Light` score `[PGD, RAW, Palette, PaletteRowMix]`
+    ///   (RGB8) or `[PGD, RAW, PaletteRowMix]` (RGBA8) on a centered 8-row
+    ///   strip using the group's LZ77 compressor and run only the winner on
+    ///   the full group.
     /// - `CompactFast` scores all admitted candidates on a 16-row strip and
     ///   runs only the winner on the full group.
-    /// - `Heavy` and `Compact` run full-group multi-filter search.
+    /// - `Heavy` runs full-group multi-filter search using zero-order cost
+    ///   estimates.
+    /// - `Compact` runs full-group multi-filter search comparing actual coded
+    ///   `misa77` packet sizes so enabling any candidate filter can never grow
+    ///   a group.
     const fn filter_selection(self) -> FilterSelectionMode {
         match self {
             Self::UltraFast | Self::Light => FilterSelectionMode::SampledFast,
             Self::CompactFast => FilterSelectionMode::SampledAll,
-            Self::Heavy | Self::Compact => FilterSelectionMode::FullSearch,
+            Self::Heavy => FilterSelectionMode::FullSearch,
+            Self::Compact => FilterSelectionMode::ExactSearch,
             Self::MinlzSuperFast | Self::MinlzFastestSimd | Self::MinlzAdaptive => {
                 FilterSelectionMode::Single
             }
@@ -188,8 +196,9 @@ impl FastLzPreset {
 enum FilterSelectionMode {
     /// Run the single natural filter directly with zero overhead.
     Single,
-    /// Score natural + Palette on a centered 8-row sample strip and run only
-    /// the winning filter on the full group.
+    /// Score fast-decoding RGB8/RGBA8 candidates (`PGD`, `RAW`, `Palette`,
+    /// `PaletteRowMix`) on a centered 8-row sample strip using the group's
+    /// LZ77 compressor and run only the winning filter on the full group.
     SampledFast,
     /// Score all admitted candidates on a centered 16-row sample strip and run
     /// only the winning filter on the full group.
@@ -197,6 +206,11 @@ enum FilterSelectionMode {
     /// Run all admitted candidates on the full group and keep the lowest
     /// estimated cost.
     FullSearch,
+    /// Compress the natural filter and each eligible candidate with the group's
+    /// actual `misa77` compressor and keep the strictly smallest coded packet
+    /// (monotonically pre-screened solely against the natural filter's cost so
+    /// enabling any candidate can never grow a group).
+    ExactSearch,
 }
 
 #[cfg(feature = "encode")]
@@ -1483,11 +1497,16 @@ pub(super) fn estimated_filter_cost(data: &[u8]) -> u64 {
 /// Selects and runs the forward byte filter for one group according to `mode`.
 ///
 /// - `Single`: runs only the format's natural filter directly.
-/// - `SampledFast` / `SampledAll`: runs eligible candidates on a small
-///   centered contiguous row strip (`8` or `16` rows, capped to `1024` px wide)
-///   using reusable `trial` scratch, then runs ONLY the winning filter on the
-///   full group (falling back to the runner-up or natural filter only if a
-///   content-gated filter like Palette declines the full group).
+/// - `SampledFast`: runs `[PGD, RAW, Palette, PaletteRowMix]` (RGB8) or
+///   `[PGD, RAW, PaletteRowMix]` (RGBA8) on a centered 8-row strip (`<=1024`
+///   px wide), scores each candidate by its actual `misa77` compressed strip
+///   size (zero-order entropy fallback only when no compressor is supplied),
+///   tracks the best palette-gated and best unconditional candidates separately
+///   so a `>256`-color full group falls straight to the winning unconditional
+///   filter (`RAW` or `PGD`), and runs only the winner on the full group.
+/// - `SampledAll`: runs all admitted candidates on a centered 16-row strip
+///   using zero-order cost estimates, then runs only the winner on the full
+///   group.
 /// - `FullSearch`: runs all admitted candidates on the full group and keeps
 ///   the lowest zero-order cost estimate.
 #[cfg(feature = "encode")]
@@ -1505,12 +1524,131 @@ fn forward_selected_filter(
     filtered: &mut Vec<u8>,
     trial: &mut Vec<u8>,
     winner: &mut Vec<u8>,
+    probe_comp: Option<&mut misa77::Compressor>,
+    probe_buf: &mut Vec<u8>,
 ) -> Result<u8, Error> {
     let allow_zstd = mode != FilterSelectionMode::Single;
     let mut candidates = registry::encode_candidates(channels, sample, planar, allow_zstd);
     let first = candidates
         .next()
         .ok_or(Error::InvalidInput("V4 fast-LZ filter selection"))?;
+
+    if mode == FilterSelectionMode::SampledFast {
+        let ids = registry::sampled_fast_candidates(channels, sample);
+        if ids.is_empty() || rows < 16 || width < 8 {
+            filtered.clear();
+            (first.forward)(
+                pixels, stride, width, rows, channels, sample, filtered, pulse,
+            )?;
+            return Ok(first.id);
+        }
+
+        let sh = 8usize;
+        let sw = width.min(1024) & !7;
+        let y0 = ((rows - sh) / 3) & !7;
+        let x0 = ((width - sw) / 2) & !7;
+        let bpp = channels.count() * sample.bytes();
+        let sample_pixels = &pixels[y0 * stride + x0 * bpp..];
+        let stop = PulseStop(pulse);
+        let mut probe_comp = probe_comp;
+
+        let mut best_pal: Option<(&registry::FilterSpec, u64)> = None;
+        let mut best_uncond: (&registry::FilterSpec, u64) = (first, u64::MAX);
+        let mut pal_failed = false;
+
+        for &id in ids {
+            let is_pal = matches!(id, FILTER_ZSTD_PALETTE | FILTER_ZSTD_PALETTE_ROWMIX);
+            if is_pal && pal_failed {
+                continue;
+            }
+            let Some(spec) = registry::lookup(id) else {
+                continue;
+            };
+            pulse.check().map_err(|_| Error::Cancelled)?;
+            trial.clear();
+            match (spec.forward)(
+                sample_pixels,
+                stride,
+                sw,
+                sh,
+                channels,
+                sample,
+                trial,
+                pulse,
+            ) {
+                Ok(()) => {}
+                Err(Error::InvalidInput(_)) => {
+                    if is_pal {
+                        pal_failed = true;
+                    }
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
+            let cost = if let Some(comp) = probe_comp.as_deref_mut() {
+                let bound = comp.bound(trial.len());
+                if probe_buf.capacity() < bound {
+                    *probe_buf = Vec::new();
+                    probe_buf
+                        .try_reserve_exact(bound)
+                        .map_err(|_| Error::TooLarge)?;
+                }
+                probe_buf.resize(bound, 0);
+                comp.compress(trial, &mut probe_buf[..bound], &stop)
+                    .map_err(|e| match e {
+                        misa77::CompressionError::Stopped(_) => Error::Cancelled,
+                        misa77::CompressionError::AllocationFailed
+                        | misa77::CompressionError::InputTooLarge => Error::TooLarge,
+                        _ => Error::InvalidInput("V4 fast-LZ strip probe failed"),
+                    })? as u64
+            } else {
+                estimated_filter_cost(trial)
+            };
+            if is_pal {
+                if best_pal.is_none_or(|(_, c)| cost < c) {
+                    best_pal = Some((spec, cost));
+                }
+            } else if cost < best_uncond.1 {
+                best_uncond = (spec, cost);
+            }
+        }
+
+        // Try the winning palette filter first on the full group only when it
+        // beat every unconditional filter on the strip. Both palette filters
+        // share the same 256-color limit, so if it declines the full group we
+        // fall straight to `best_uncond` (RAW or PGD) without losing the
+        // unconditional strip winner.
+        if let Some((pal_spec, pal_cost)) = best_pal
+            && pal_cost < best_uncond.1
+        {
+            pulse.check().map_err(|_| Error::Cancelled)?;
+            filtered.clear();
+            match (pal_spec.forward)(
+                pixels, stride, width, rows, channels, sample, filtered, pulse,
+            ) {
+                Ok(()) if filtered.len() <= MAX_FAST_LZ_GROUP_RAW_BYTES => return Ok(pal_spec.id),
+                Ok(()) | Err(Error::InvalidInput(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        for spec in [best_uncond.0, first] {
+            pulse.check().map_err(|_| Error::Cancelled)?;
+            filtered.clear();
+            match (spec.forward)(
+                pixels, stride, width, rows, channels, sample, filtered, pulse,
+            ) {
+                Ok(()) if filtered.len() <= MAX_FAST_LZ_GROUP_RAW_BYTES => return Ok(spec.id),
+                Ok(()) | Err(Error::InvalidInput(_)) => {
+                    if spec.id == first.id {
+                        break;
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        return Err(Error::InvalidInput("V4 fast-LZ filter selection"));
+    }
+
     let Some(second) = candidates.next() else {
         filtered.clear();
         (first.forward)(
@@ -1519,19 +1657,8 @@ fn forward_selected_filter(
         return Ok(first.id);
     };
 
-    if matches!(
-        mode,
-        FilterSelectionMode::SampledFast | FilterSelectionMode::SampledAll
-    ) {
-        let include_rowmix = mode == FilterSelectionMode::SampledAll;
-        let sample_rows = if include_rowmix { 16 } else { 8 };
-        // SampledFast only considers Palette beyond natural, which is
-        // RGB8-only; skip straight to the natural filter for other formats or
-        // small groups where a strip sample cannot save work.
-        if (!include_rowmix && (channels != Channels::Rgb || sample != SampleType::U8))
-            || rows < 16
-            || width < 8
-        {
+    if mode == FilterSelectionMode::SampledAll {
+        if rows < 16 || width < 8 {
             filtered.clear();
             (first.forward)(
                 pixels, stride, width, rows, channels, sample, filtered, pulse,
@@ -1539,7 +1666,7 @@ fn forward_selected_filter(
             return Ok(first.id);
         }
 
-        let sh = sample_rows.min(rows / 2).max(8);
+        let sh = 16.min(rows / 2).max(8);
         let sw = width.min(1024) & !7;
         let y0 = ((rows - sh) / 3) & !7;
         let x0 = ((width - sw) / 2) & !7;
@@ -1552,9 +1679,6 @@ fn forward_selected_filter(
         let mut second_cost = u64::MAX;
 
         for spec in [first, second].into_iter().chain(candidates) {
-            if !include_rowmix && matches!(spec.id, FILTER_ZSTD_ROWMIX | FILTER_ZSTD_ROWMIX_SG) {
-                continue;
-            }
             pulse.check().map_err(|_| Error::Cancelled)?;
             trial.clear();
             match (spec.forward)(
@@ -1649,6 +1773,121 @@ fn forward_selected_filter(
 }
 
 #[cfg(feature = "encode")]
+fn compress_misa_packet(
+    comp: &mut misa77::Compressor,
+    filtered: &[u8],
+    filter: u8,
+    mixed: bool,
+    stop: &PulseStop<'_>,
+    pkt: &mut Vec<u8>,
+) -> Result<(), Error> {
+    let tag_len = usize::from(mixed);
+    let prefix = tag_len + 2;
+    let bound = comp.bound(filtered.len());
+    let need = prefix.checked_add(bound).ok_or(Error::TooLarge)?;
+    if pkt.capacity() < need {
+        *pkt = Vec::new();
+        pkt.try_reserve_exact(need).map_err(|_| Error::TooLarge)?;
+    }
+    pkt.resize(need, 0);
+    if mixed {
+        pkt[0] = GROUP_TAG_FAST_LZ;
+    }
+    pkt[tag_len] = filter;
+    pkt[tag_len + 1] = CODEC_MISA77;
+    let n = comp
+        .compress(filtered, &mut pkt[prefix..], stop)
+        .map_err(|e| match e {
+            misa77::CompressionError::Stopped(_) => Error::Cancelled,
+            misa77::CompressionError::AllocationFailed
+            | misa77::CompressionError::InputTooLarge => Error::TooLarge,
+            _ => Error::InvalidInput("V4 fast-LZ compression failed"),
+        })?;
+    pkt.truncate(prefix + n);
+    Ok(())
+}
+
+/// Evaluates admitted filter candidates for one `Compact` group under the
+/// actual `misa77` compressor and keeps the strictly smallest coded packet
+/// (ties keep the earlier / faster-decoding candidate).
+///
+/// The natural filter is always run and compressed first. Non-palette extra
+/// candidates (`ROWMIX`, `ROWMIX_SG`) are pre-screened solely against the
+/// natural filter's zero-order cost (`estimated_filter_cost(cand) <=
+/// estimated_filter_cost(natural)`), while `PALETTE` is always compressed when
+/// it succeeds. Because each candidate's gate depends only on
+/// `(candidate, natural)` and acceptance requires `trial_pkt.len() <
+/// best_pkt.len()`, enabling any candidate filter is guaranteed never to grow
+/// any group or file.
+#[cfg(feature = "encode")]
+#[allow(clippy::too_many_arguments)]
+fn encode_group_exact_misa(
+    pixels: &[u8],
+    stride: usize,
+    width: usize,
+    rows: usize,
+    channels: Channels,
+    sample: SampleType,
+    planar: bool,
+    mixed: bool,
+    allow_filter: impl Fn(u8) -> bool,
+    comp: &mut misa77::Compressor,
+    stop: &PulseStop<'_>,
+    pulse: &dyn Pulse,
+    filtered: &mut Vec<u8>,
+    trial_pkt: &mut Vec<u8>,
+) -> Result<Vec<u8>, Error> {
+    let mut candidates = registry::encode_candidates(channels, sample, planar, true)
+        .filter(|spec| allow_filter(spec.id))
+        .peekable();
+    let first = candidates
+        .next()
+        .ok_or(Error::InvalidInput("V4 fast-LZ filter selection"))?;
+
+    pulse.check().map_err(|_| Error::Cancelled)?;
+    filtered.clear();
+    (first.forward)(
+        pixels, stride, width, rows, channels, sample, filtered, pulse,
+    )?;
+    if filtered.len() > MAX_FAST_LZ_GROUP_RAW_BYTES {
+        return Err(Error::InvalidInput("V4 fast-LZ filter selection"));
+    }
+    let mut best_pkt = Vec::new();
+    compress_misa_packet(comp, filtered, first.id, mixed, stop, &mut best_pkt)?;
+
+    let Some(natural_cost) = candidates
+        .peek()
+        .is_some()
+        .then(|| estimated_filter_cost(filtered))
+    else {
+        return Ok(best_pkt);
+    };
+
+    for spec in candidates {
+        pulse.check().map_err(|_| Error::Cancelled)?;
+        filtered.clear();
+        match (spec.forward)(
+            pixels, stride, width, rows, channels, sample, filtered, pulse,
+        ) {
+            Ok(()) => {}
+            Err(Error::InvalidInput(_)) => continue,
+            Err(e) => return Err(e),
+        }
+        if filtered.len() > MAX_FAST_LZ_GROUP_RAW_BYTES {
+            continue;
+        }
+        if spec.id != FILTER_ZSTD_PALETTE && estimated_filter_cost(filtered) > natural_cost {
+            continue;
+        }
+        compress_misa_packet(comp, filtered, spec.id, mixed, stop, trial_pkt)?;
+        if trial_pkt.len() < best_pkt.len() {
+            core::mem::swap(&mut best_pkt, trial_pkt);
+        }
+    }
+    Ok(best_pkt)
+}
+
+#[cfg(feature = "encode")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_direct(
     image: ImageRef<'_>,
@@ -1738,6 +1977,7 @@ pub(crate) fn encode_direct(
         let mut filtered = Vec::new();
         let mut filter_trial = Vec::new();
         let mut filter_winner = Vec::new();
+        let mut probe_buf = Vec::new();
         let mut out_units = Vec::with_capacity(slice.len());
         let stop = PulseStop(pulse);
         let tag_len = usize::from(mixed);
@@ -1745,67 +1985,74 @@ pub(crate) fn encode_direct(
         for &(x, y, w, h) in slice {
             pulse.check().map_err(|_| Error::Cancelled)?;
             let pixels = &image.pixels[y * image.stride + x * bpp..];
-            let filter = forward_selected_filter(
-                pixels,
-                image.stride,
-                w,
-                h,
-                info.channels,
-                info.sample,
-                planar_filters,
-                selection_mode,
-                pulse,
-                &mut filtered,
-                &mut filter_trial,
-                &mut filter_winner,
-            )?;
-            let mut pkt = Vec::new();
-            if let Some(comp) = &mut comp {
-                let bound = comp.bound(filtered.len());
-                pkt.try_reserve_exact(prefix + bound)
-                    .map_err(|_| Error::TooLarge)?;
-                pkt.resize(prefix + bound, 0);
-                if mixed {
-                    pkt[0] = GROUP_TAG_FAST_LZ;
-                }
-                pkt[tag_len] = filter;
-                pkt[tag_len + 1] = CODEC_MISA77;
-                let n = comp
-                    .compress(&filtered, &mut pkt[prefix..], &stop)
-                    .map_err(|e| match e {
-                        misa77::CompressionError::Stopped(_) => Error::Cancelled,
-                        misa77::CompressionError::AllocationFailed
-                        | misa77::CompressionError::InputTooLarge => Error::TooLarge,
-                        _ => Error::InvalidInput("V4 fast-LZ compression failed"),
-                    })?;
-                pkt.truncate(prefix + n);
+            let mut pkt = if selection_mode == FilterSelectionMode::ExactSearch
+                && let Some(comp) = &mut comp
+            {
+                encode_group_exact_misa(
+                    pixels,
+                    image.stride,
+                    w,
+                    h,
+                    info.channels,
+                    info.sample,
+                    planar_filters,
+                    mixed,
+                    |_| true,
+                    comp,
+                    &stop,
+                    pulse,
+                    &mut filtered,
+                    &mut probe_buf,
+                )?
             } else {
-                let reserve = super::minlz::encode::encoded_reserve_len(filtered.len())
-                    .and_then(|n| prefix.checked_add(n))
-                    .ok_or(Error::TooLarge)?;
-                pkt.try_reserve_exact(reserve)
-                    .map_err(|_| Error::TooLarge)?;
-                pkt.resize(prefix, 0);
-                if mixed {
-                    pkt[0] = GROUP_TAG_FAST_LZ;
-                }
-                pkt[tag_len] = filter;
-                pkt[tag_len + 1] = CODEC_MINLZ;
-                if let Some(level) = preset.minlz_level() {
-                    encode_minlz_block(&mut minlz, &mut pkt, &filtered, level, pulse)?;
-                } else if preset.minlz_adaptive() {
-                    encode_minlz_adaptive(
-                        &mut minlz,
-                        &mut pkt,
-                        &mut minlz_simd,
-                        &filtered,
-                        prefix,
-                        pulse,
-                    )?;
+                let filter = forward_selected_filter(
+                    pixels,
+                    image.stride,
+                    w,
+                    h,
+                    info.channels,
+                    info.sample,
+                    planar_filters,
+                    selection_mode,
+                    pulse,
+                    &mut filtered,
+                    &mut filter_trial,
+                    &mut filter_winner,
+                    comp.as_mut(),
+                    &mut probe_buf,
+                )?;
+                let mut pkt = Vec::new();
+                if let Some(comp) = &mut comp {
+                    compress_misa_packet(comp, &filtered, filter, mixed, &stop, &mut pkt)?;
                 } else {
-                    return Err(Error::InvalidInput("V4 fast-LZ codec selection"));
+                    let reserve = super::minlz::encode::encoded_reserve_len(filtered.len())
+                        .and_then(|n| prefix.checked_add(n))
+                        .ok_or(Error::TooLarge)?;
+                    pkt.try_reserve_exact(reserve)
+                        .map_err(|_| Error::TooLarge)?;
+                    pkt.resize(prefix, 0);
+                    if mixed {
+                        pkt[0] = GROUP_TAG_FAST_LZ;
+                    }
+                    pkt[tag_len] = filter;
+                    pkt[tag_len + 1] = CODEC_MINLZ;
+                    if let Some(level) = preset.minlz_level() {
+                        encode_minlz_block(&mut minlz, &mut pkt, &filtered, level, pulse)?;
+                    } else if preset.minlz_adaptive() {
+                        encode_minlz_adaptive(
+                            &mut minlz,
+                            &mut pkt,
+                            &mut minlz_simd,
+                            &filtered,
+                            prefix,
+                            pulse,
+                        )?;
+                    } else {
+                        return Err(Error::InvalidInput("V4 fast-LZ codec selection"));
+                    }
                 }
-            }
+                pkt
+            };
             if mixed {
                 let mut rans = rans_nctx::encode_group(
                     pixels,
@@ -1957,7 +2204,8 @@ mod tests {
                 px.extend_from_slice(&colors[((x / 4) + (y / 4) * 2) % colors.len()]);
             }
         }
-        let (mut filtered, mut trial, mut winner) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut filtered, mut trial, mut winner, mut probe_buf) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let id = forward_selected_filter(
             &px,
             w * 3,
@@ -1971,6 +2219,8 @@ mod tests {
             &mut filtered,
             &mut trial,
             &mut winner,
+            None,
+            &mut probe_buf,
         )
         .unwrap();
         assert!(
@@ -1994,6 +2244,8 @@ mod tests {
             &mut filtered,
             &mut trial,
             &mut winner,
+            None,
+            &mut probe_buf,
         )
         .unwrap();
         assert_eq!(single_id, FILTER_PGD_RGB8);
@@ -2010,6 +2262,8 @@ mod tests {
             &mut filtered,
             &mut trial,
             &mut winner,
+            None,
+            &mut probe_buf,
         )
         .unwrap();
         let spec = registry::lookup(id).unwrap();
@@ -2051,7 +2305,8 @@ mod tests {
                 &how_far::NoPulse,
             )
             .unwrap();
-            let (mut filtered, mut trial, mut winner) = (Vec::new(), Vec::new(), Vec::new());
+            let (mut filtered, mut trial, mut winner, mut probe_buf) =
+                (Vec::new(), Vec::new(), Vec::new(), Vec::new());
             let id = forward_selected_filter(
                 px,
                 w * 3,
@@ -2065,6 +2320,8 @@ mod tests {
                 &mut filtered,
                 &mut trial,
                 &mut winner,
+                None,
+                &mut probe_buf,
             )
             .unwrap();
             (
@@ -2123,7 +2380,10 @@ mod tests {
                 (s >> 32) as u8
             })
             .collect();
-        let (mut filtered, mut trial, mut winner) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut filtered, mut trial, mut winner, mut probe_buf) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut probe_comp = misa77::Compressor::new()
+            .with_mode(FastLzPreset::UltraFast.compression_mode().unwrap());
         let id = forward_selected_filter(
             &px,
             w * 3,
@@ -2137,6 +2397,8 @@ mod tests {
             &mut filtered,
             &mut trial,
             &mut winner,
+            None,
+            &mut probe_buf,
         )
         .unwrap();
         assert_ne!(id, FILTER_PLANAR_PLAIN);
@@ -2161,6 +2423,8 @@ mod tests {
                 &mut filtered,
                 &mut trial,
                 &mut winner,
+                Some(&mut probe_comp),
+                &mut probe_buf,
             )
             .unwrap();
             assert_ne!(sid, FILTER_PLANAR_PLAIN);
@@ -2187,6 +2451,8 @@ mod tests {
                 &mut filtered,
                 &mut trial,
                 &mut winner,
+                Some(&mut probe_comp),
+                &mut probe_buf,
             )
             .unwrap();
             assert_eq!(pid, FILTER_ZSTD_PALETTE);
@@ -2206,6 +2472,8 @@ mod tests {
                 &mut filtered,
                 &mut trial,
                 &mut winner,
+                Some(&mut probe_comp),
+                &mut probe_buf,
             )
             .unwrap();
             assert_eq!(
@@ -2646,5 +2914,331 @@ mod tests {
         corrupt[n - 1] ^= 0xff;
         corrupt[n - 5] ^= 0x55;
         assert!(decode(&corrupt).is_err());
+    }
+
+    #[test]
+    fn sampled_fast_selects_raw_and_palette_rowmix_and_preserves_uncond_fallback() {
+        let mut probe_comp = misa77::Compressor::new()
+            .with_mode(FastLzPreset::UltraFast.compression_mode().unwrap());
+        let (mut filtered, mut trial, mut winner, mut probe_buf) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+
+        // 1. Indexed RGBA8 UI grid (16 colors with varying alpha) ->
+        //    SampledFast must pick FILTER_ZSTD_PALETTE_ROWMIX (21) and round-trip.
+        let (w, h) = (64usize, 32usize);
+        let mut rgba = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            for x in 0..w {
+                let idx = ((x / 4) + (y / 2) * 3) & 15;
+                rgba.extend_from_slice(&[
+                    (idx * 17) as u8,
+                    (255 - idx * 13) as u8,
+                    (idx * 29) as u8,
+                    if (idx & 1) == 0 { 255 } else { 180 },
+                ]);
+            }
+        }
+        let rgba_id = forward_selected_filter(
+            &rgba,
+            w * 4,
+            w,
+            h,
+            Channels::Rgba,
+            SampleType::U8,
+            false,
+            FilterSelectionMode::SampledFast,
+            &how_far::NoPulse,
+            &mut filtered,
+            &mut trial,
+            &mut winner,
+            Some(&mut probe_comp),
+            &mut probe_buf,
+        )
+        .unwrap();
+        assert_eq!(rgba_id, FILTER_ZSTD_PALETTE_ROWMIX);
+        let rgba_info = ImageInfo::new(w as u32, h as u32, Channels::Rgba, SampleType::U8);
+        for preset in [FastLzPreset::UltraFast, FastLzPreset::Light] {
+            let file = ImiEncoderConfig::lossless()
+                .with_threads(1)
+                .tune_lossless(|t| t.fast_lz = Some(preset))
+                .encode_samples(ImageRef::packed(&rgba, &rgba_info), &Metadata::default())
+                .unwrap();
+            let (got_info, got) = decode(&file).unwrap();
+            assert_eq!(got_info, rgba_info);
+            assert_eq!(got, rgba);
+        }
+
+        // 2. RGB8 group whose centered 8-row strip (rows 16..24 of 64) has
+        //    <=256 colors (so BOTH Palette 17 and PaletteRowMix 21 succeed on
+        //    the strip) AND sharp repeated horizontal multi-color glyphs where
+        //    RAW beats PGD on the strip, while rows 0..8 contain >256 unique
+        //    colors so both palette filters decline the full group.
+        //    SampledFast must fall back to FILTER_RAW (0), NOT FILTER_PGD_RGB8.
+        let (gw, gh) = (256usize, 64usize);
+        let palette = [
+            [18u8, 22, 28],
+            [240, 244, 248],
+            [220, 60, 40],
+            [40, 175, 230],
+            [250, 200, 35],
+            [140, 80, 210],
+            [55, 195, 110],
+            [245, 130, 170],
+        ];
+        let mut rgb = Vec::with_capacity(gw * gh * 3);
+        for y in 0..gh {
+            for x in 0..gw {
+                if y < 8 {
+                    // >256 unique RGB colors outside the strip (8 * 256 = 2048).
+                    rgb.extend_from_slice(&[
+                        (x & 0xff) as u8,
+                        ((y * 31 + x / 8) & 0xff) as u8,
+                        ((x * 7 + y * 13) & 0xff) as u8,
+                    ]);
+                } else {
+                    // Repeating 16-px wide sharp horizontal UI glyphs alternating
+                    // every row so vertical-delta PGD doubles transitions while
+                    // packed RAW exposes exact 48-byte horizontal LZ77 matches.
+                    let gx = x & 15;
+                    let idx = if (y & 1) == 0 {
+                        (gx * 3 + 1) & 7
+                    } else {
+                        ((gx ^ 5) + 2) & 7
+                    };
+                    rgb.extend_from_slice(&palette[idx]);
+                }
+            }
+        }
+        let fb_id = forward_selected_filter(
+            &rgb,
+            gw * 3,
+            gw,
+            gh,
+            Channels::Rgb,
+            SampleType::U8,
+            false,
+            FilterSelectionMode::SampledFast,
+            &how_far::NoPulse,
+            &mut filtered,
+            &mut trial,
+            &mut winner,
+            Some(&mut probe_comp),
+            &mut probe_buf,
+        )
+        .unwrap();
+        assert_eq!(
+            fb_id, FILTER_RAW,
+            "SampledFast must preserve best unconditional fallback (RAW) when palette declines full group"
+        );
+        let rgb_info = ImageInfo::new(gw as u32, gh as u32, Channels::Rgb, SampleType::U8);
+        for preset in [FastLzPreset::UltraFast, FastLzPreset::Light] {
+            let file = ImiEncoderConfig::lossless()
+                .with_threads(1)
+                .tune_lossless(|t| t.fast_lz = Some(preset))
+                .encode_samples(ImageRef::packed(&rgb, &rgb_info), &Metadata::default())
+                .unwrap();
+            let (got_info, got) = decode(&file).unwrap();
+            assert_eq!(got_info, rgb_info);
+            assert_eq!(got, rgb);
+        }
+    }
+
+    #[test]
+    fn compact_exact_search_never_grows_when_losing_candidate_is_enabled() {
+        // Construct a 64x32 RGB8 fixture with ~200 unique colors where
+        // FILTER_ZSTD_PALETTE (17) succeeds and has strictly lower zero-order
+        // estimated_filter_cost than FILTER_PLANAR_RGB8 (7) (so old FullSearch
+        // would pick Palette), yet misa77 Compact compresses PLANAR_RGB8
+        // strictly smaller than Palette (due to the raw 200x3 palette table +
+        // unsorted first-seen indices vs planar residuals).
+        let (w, h) = (64usize, 32usize);
+        let mut s = 0x517c_c1b7_2722_0a95u64;
+        let mut next_byte = || {
+            s ^= s >> 12;
+            s ^= s << 25;
+            s ^= s >> 27;
+            (s >> 40) as u8
+        };
+        let mut px = Vec::with_capacity(w * h * 3);
+        // 200 smooth-ish colors with a small deterministic jitter so Palette
+        // emits ~600 B of raw RGB entries + 2048 B of 8-bit indices (2649 B)
+        // while PLANAR_RGB8 emits 6144 B with higher zero-order length cost.
+        let mut pal = Vec::with_capacity(200);
+        for i in 0..200usize {
+            let g = (i as u8).wrapping_mul(1).wrapping_add(20);
+            let r = g.wrapping_add((next_byte() & 15).wrapping_sub(7));
+            let b = g.wrapping_add((next_byte() & 15).wrapping_sub(7));
+            pal.push([r, g, b]);
+        }
+        for y in 0..h {
+            for x in 0..w {
+                // Smooth horizontal + vertical progression over 200 colors
+                // with small jumps so planar residuals stay tiny & repeating,
+                // while all 200 colors appear in the group.
+                let idx = ((x * 3 + y * 2) / 2) % pal.len();
+                px.extend_from_slice(&pal[idx]);
+            }
+        }
+
+        let pulse: &dyn Pulse = &how_far::NoPulse;
+        let stop = PulseStop(pulse);
+        let mut comp =
+            misa77::Compressor::new().with_mode(FastLzPreset::Compact.compression_mode().unwrap());
+        let planar_spec = registry::lookup(FILTER_PLANAR_RGB8).unwrap();
+        let pal_spec = registry::lookup(FILTER_ZSTD_PALETTE).unwrap();
+        let mut planar_raw = Vec::new();
+        let mut pal_raw = Vec::new();
+        (planar_spec.forward)(
+            &px,
+            w * 3,
+            w,
+            h,
+            Channels::Rgb,
+            SampleType::U8,
+            &mut planar_raw,
+            pulse,
+        )
+        .unwrap();
+        (pal_spec.forward)(
+            &px,
+            w * 3,
+            w,
+            h,
+            Channels::Rgb,
+            SampleType::U8,
+            &mut pal_raw,
+            pulse,
+        )
+        .expect("fixture must have <=256 colors so Palette succeeds");
+
+        let mut planar_pkt = Vec::new();
+        let mut pal_pkt = Vec::new();
+        compress_misa_packet(
+            &mut comp,
+            &planar_raw,
+            FILTER_PLANAR_RGB8,
+            false,
+            &stop,
+            &mut planar_pkt,
+        )
+        .unwrap();
+        compress_misa_packet(
+            &mut comp,
+            &pal_raw,
+            FILTER_ZSTD_PALETTE,
+            false,
+            &stop,
+            &mut pal_pkt,
+        )
+        .unwrap();
+
+        // Verify the fixture genuinely triggers the zero-order entropy illusion
+        // where FullSearch picks Palette while Palette loses under misa77 L11.
+        assert!(
+            estimated_filter_cost(&pal_raw) < estimated_filter_cost(&planar_raw),
+            "fixture must make Palette look cheaper under H0 ({} vs {})",
+            estimated_filter_cost(&pal_raw),
+            estimated_filter_cost(&planar_raw)
+        );
+        assert!(
+            pal_pkt.len() > planar_pkt.len(),
+            "fixture must make Palette lose under misa77 Compact ({} vs {})",
+            pal_pkt.len(),
+            planar_pkt.len()
+        );
+
+        let mut filtered = Vec::new();
+        let mut trial_pkt = Vec::new();
+        let with_all = encode_group_exact_misa(
+            &px,
+            w * 3,
+            w,
+            h,
+            Channels::Rgb,
+            SampleType::U8,
+            true,
+            false,
+            |_| true,
+            &mut comp,
+            &stop,
+            pulse,
+            &mut filtered,
+            &mut trial_pkt,
+        )
+        .unwrap();
+        let natural_only = encode_group_exact_misa(
+            &px,
+            w * 3,
+            w,
+            h,
+            Channels::Rgb,
+            SampleType::U8,
+            true,
+            false,
+            |id| id == FILTER_PLANAR_RGB8,
+            &mut comp,
+            &stop,
+            pulse,
+            &mut filtered,
+            &mut trial_pkt,
+        )
+        .unwrap();
+        assert_ne!(
+            with_all[0], FILTER_ZSTD_PALETTE,
+            "ExactSearch must reject losing Palette candidate"
+        );
+        assert!(
+            with_all.len() <= natural_only.len(),
+            "enabling extra candidates grew group: {} > {}",
+            with_all.len(),
+            natural_only.len()
+        );
+        for excluded in [
+            FILTER_ZSTD_ROWMIX,
+            FILTER_ZSTD_ROWMIX_SG,
+            FILTER_ZSTD_PALETTE,
+        ] {
+            let without = encode_group_exact_misa(
+                &px,
+                w * 3,
+                w,
+                h,
+                Channels::Rgb,
+                SampleType::U8,
+                true,
+                false,
+                |id| id != excluded,
+                &mut comp,
+                &stop,
+                pulse,
+                &mut filtered,
+                &mut trial_pkt,
+            )
+            .unwrap();
+            assert!(
+                with_all.len() <= without.len(),
+                "enabling filter {excluded} grew group: {} > {}",
+                with_all.len(),
+                without.len()
+            );
+        }
+
+        // End-to-end Compact file must round-trip bit-exact and never exceed
+        // the losing Palette packet + framing.
+        let info = ImageInfo::new(w as u32, h as u32, Channels::Rgb, SampleType::U8);
+        let file = ImiEncoderConfig::lossless()
+            .with_threads(1)
+            .tune_lossless(|t| t.fast_lz = Some(FastLzPreset::Compact))
+            .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
+            .unwrap();
+        let (got_info, got) = decode(&file).unwrap();
+        assert_eq!(got_info, info);
+        assert_eq!(got, px);
+        assert!(
+            file.len() < pal_pkt.len() + 64,
+            "Compact file ({}) should not pick losing Palette ({})",
+            file.len(),
+            pal_pkt.len()
+        );
     }
 }
