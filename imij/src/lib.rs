@@ -21,6 +21,7 @@ pub use zenpixels::AlphaMode;
 
 mod adapt_color;
 mod bilevel;
+#[cfg_attr(not(feature = "encode"), allow(dead_code))]
 mod bits;
 mod checksum;
 /// Reusable zencodec configuration and per-operation jobs.

@@ -90,7 +90,6 @@ pub struct ImiEncoderConfig {
     threads: Option<usize>,
     checksum: bool,
     hash: HashAlgorithm,
-    unit_ordinals: bool,
     column_groups: Option<u32>,
     decoder_memory_limit: Option<DecoderMemoryLimit>,
     row_groups: Option<RowGroups>,
@@ -130,7 +129,6 @@ impl Default for ImiEncoderConfig {
             threads: None,
             checksum: false,
             hash: HashAlgorithm::DEFAULT,
-            unit_ordinals: false,
             column_groups: None,
             decoder_memory_limit: None,
             row_groups: None,
@@ -264,14 +262,6 @@ impl ImiEncoderConfig {
     /// verify every algorithm they know; default [`HashAlgorithm::DEFAULT`].
     pub fn with_hash_algorithm(mut self, algorithm: HashAlgorithm) -> Self {
         self.hash = algorithm;
-        self
-    }
-
-    /// Request the optional unit-ordinal record in explicit legacy encodes
-    /// (off by default). V4 always identifies groups and does not serialize
-    /// the legacy record or capability bit.
-    pub fn with_unit_ordinals(mut self, enabled: bool) -> Self {
-        self.unit_ordinals = enabled;
         self
     }
 
@@ -435,9 +425,6 @@ impl ImiEncoderConfig {
     pub const fn checksum_algorithm(&self) -> Option<HashAlgorithm> {
         if self.checksum { Some(self.hash) } else { None }
     }
-    pub const fn unit_ordinals(&self) -> bool {
-        self.unit_ordinals
-    }
     pub const fn column_groups(&self) -> Option<u32> {
         self.column_groups
     }
@@ -486,7 +473,6 @@ impl ImiEncoderConfig {
         cfg.threads = self.threads.unwrap_or(1);
         cfg.checksum = self.checksum;
         cfg.hash = self.hash;
-        cfg.unit_ordinals = self.unit_ordinals;
         cfg.column_groups = self.column_groups;
         cfg.decoder_memory_limit = self.decoder_memory_limit;
         cfg
@@ -524,7 +510,6 @@ impl ImiEncoderConfig {
         }
         cfg.checksum = self.checksum;
         cfg.hash = self.hash;
-        cfg.unit_ordinals = self.unit_ordinals;
         cfg.column_groups = self.column_groups;
         cfg.decoder_memory_limit = self.decoder_memory_limit;
         cfg
@@ -646,51 +631,6 @@ impl ImiEncoderConfig {
         self.encode_whole_v4(image.pixels, image.stride, image.info, meta, pulse)
     }
 
-    /// Encode the retained V3 grammar for explicit compatibility or migration
-    /// fixtures. Ordinary encodes emit V4. This preserves the native encoder's
-    /// previous framing and entropy selection, including legacy unit indexes.
-    #[cfg(feature = "v3")]
-    pub fn encode_legacy_samples(
-        &self,
-        image: ImageRef<'_>,
-        meta: &Metadata,
-    ) -> Result<Vec<u8>, Error> {
-        self.encode_native_samples_with_progress(image, meta, &how_far::NoPulse)
-    }
-    /// Pixel-slice form of [`Self::encode_legacy_samples`].
-    #[cfg(feature = "v3")]
-    pub fn encode_legacy(
-        &self,
-        pixels: &PixelSlice<'_>,
-        meta: &Metadata,
-    ) -> Result<Vec<u8>, Error> {
-        let (info, meta) = crate::codec::native_description(pixels, meta)?;
-        self.encode_legacy_samples(
-            ImageRef::new(pixels.as_strided_bytes(), pixels.stride(), &info),
-            &meta,
-        )
-    }
-    #[cfg(feature = "v3")]
-    fn encode_native_samples_with_progress(
-        &self,
-        image: ImageRef<'_>,
-        meta: &Metadata,
-        pulse: &dyn how_far::Pulse,
-    ) -> Result<Vec<u8>, Error> {
-        let ImageRef {
-            pixels,
-            stride,
-            info,
-        } = image;
-        if let Some(groups) = self.row_groups {
-            crate::stream_encode::encode_legacy_row_groups(
-                pixels, stride, info, meta, self, groups, pulse,
-            )
-        } else {
-            self.encode_whole(pixels, stride, info, meta, pulse)
-        }
-    }
-
     /// [`Self::encode_with_previews`] for raw samples.
     pub fn encode_samples_with_previews(
         &self,
@@ -734,29 +674,6 @@ impl ImiEncoderConfig {
             }
             Lowered::Lossy(c) => {
                 crate::lossy::encode_lossy_v4_with_progress(pixels, stride, info, meta, &c, pulse)
-            }
-        }
-    }
-
-    /// The whole-image V3 encode of the selected coder (row groups ignored).
-    #[cfg(feature = "v3")]
-    pub(crate) fn encode_whole(
-        &self,
-        pixels: &[u8],
-        stride: usize,
-        info: &ImageInfo,
-        meta: &Metadata,
-        pulse: &dyn how_far::Pulse,
-    ) -> Result<Vec<u8>, Error> {
-        match self.lower() {
-            Lowered::Lossless(c) => {
-                crate::v1::encode_with_progress(pixels, stride, info, meta, &c, pulse)
-            }
-            Lowered::Quick(c) => {
-                crate::quick::encode_with_progress(pixels, stride, info, meta, &c, pulse)
-            }
-            Lowered::Lossy(c) => {
-                crate::lossy::encode_lossy_with_progress(pixels, stride, info, meta, &c, pulse)
             }
         }
     }

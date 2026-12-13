@@ -23,6 +23,7 @@ use crate::{Channels, Cicp, Coding, Error, SampleType};
 use alloc::{string::String, vec::Vec};
 
 mod decode;
+#[cfg(feature = "encode")]
 mod encode;
 #[cfg(all(feature = "std", feature = "encode"))]
 mod forward;
@@ -676,6 +677,7 @@ fn validate_plane(p: &PlaneDescriptor, limits: PlaneSetLimits) -> Result<(), Err
     }
     Ok(())
 }
+#[cfg(feature = "encode")]
 fn append(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), Error> {
     out.try_reserve(bytes.len()).map_err(|_| Error::TooLarge)?;
     out.extend_from_slice(bytes);

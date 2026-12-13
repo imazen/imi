@@ -1,17 +1,11 @@
-//! Positioned stream I/O driver, replay checksums, and V3/V4 bounded streaming writers.
+//! Positioned stream I/O driver, replay checksums, and V4 bounded streaming writers.
 
 use super::*;
 
-/// Where the streamed writer puts the unit table (SPEC 2.7).
+/// Where the streamed V4 writer puts its directory.
 #[cfg(feature = "std")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StreamIndex {
-    /// Head record 12 reserved at this many bytes per span and filled in place
-    /// after each band (the index stays at the head); a span too wide for it
-    /// turns the reservation into check tail plus a trailing `uIDX`.
-    Reserved(u8),
-    /// Head record 12 says check tail; the spans follow in a trailing `uIDX`.
-    Trailing,
     V4 {
         directory: crate::v4::DirectoryPlacement,
         capacity: u64,
@@ -514,36 +508,11 @@ impl<X: StreamIo> PassIo for Drive<'_, X> {
             return self.drain_v4().await.map_err(|e| self.fail(e));
         }
 
-        #[cfg(not(feature = "v3"))]
         {
             let _ = (id, payload);
             Err(Error::Unsupported(
                 "V3 bounded lossy output requires the v3 feature",
             ))
-        }
-        #[cfg(feature = "v3")]
-        {
-            use crate::parse::records::{framed_len, put_record};
-            let mut framed = Vec::new();
-            put_record(&mut framed, id, payload);
-            let mut entry = Vec::new();
-            put_varint(&mut entry, framed_len(id, payload.len()));
-            let r = async {
-                self.put(&framed).await?;
-                let index = self
-                    .index
-                    .as_mut()
-                    .ok_or(Error::Corrupt("bounded emit order"))?;
-                index.append(self.x, &entry).await
-            }
-            .await;
-            match r {
-                Ok(()) => {
-                    self.data_len += framed.len() as u64;
-                    Ok(())
-                }
-                Err(e) => Err(self.fail(e)),
-            }
         }
     }
     async fn emit_ac(&mut self, payload: &[u8], stripe: &StripeCoefs) -> Result<(), Error> {
@@ -618,29 +587,21 @@ pub(super) fn validate_stream_plan(
         .into());
     }
     let nrec = p.record_count(false);
-    let width = match index {
-        StreamIndex::Reserved(w) if (1..=8).contains(&w) => Some(w as usize),
-        StreamIndex::Reserved(_) => {
-            return Err(Error::InvalidInput("unit table reservation width").into());
+    let StreamIndex::V4 {
+        directory,
+        capacity,
+    } = index;
+    if directory == crate::v4::DirectoryPlacement::Front {
+        if capacity == 0 {
+            return Err(Error::InvalidInput("zero V4 front reservation").into());
         }
-        StreamIndex::Trailing => None,
-        StreamIndex::V4 {
-            directory,
-            capacity,
-        } => {
-            if directory == crate::v4::DirectoryPlacement::Front {
-                if capacity == 0 {
-                    return Err(Error::InvalidInput("zero V4 front reservation").into());
-                }
-                if capacity > max_index_bytes {
-                    return Err(Error::TooLarge.into());
-                }
-            } else if capacity != 0 {
-                return Err(Error::InvalidInput("V4 reservation without front placement").into());
-            }
-            None
+        if capacity > max_index_bytes {
+            return Err(Error::TooLarge.into());
         }
-    };
+    } else if capacity != 0 {
+        return Err(Error::InvalidInput("V4 reservation without front placement").into());
+    }
+    let width = None;
     if (nrec as u64)
         .checked_mul(10)
         .is_none_or(|n| n > max_index_bytes)
@@ -698,304 +659,24 @@ pub(super) async fn encode_planned_stream_io<X: StreamIo>(
     max_index_bytes: u64,
     preparation: Preparation,
 ) -> Result<u64, crate::stream_encode::StreamEncodeError> {
-    if let StreamIndex::V4 {
+    let StreamIndex::V4 {
         directory,
         capacity,
-    } = index
-    {
-        return alloc::boxed::Box::pin(encode_v4_stream_io(
-            p,
-            info,
-            meta,
-            cfg,
-            x,
-            index_start,
-            checksum_start,
-            max_index_bytes,
-            directory,
-            capacity,
-            preparation,
-        ))
-        .await;
-    }
-    #[cfg(not(feature = "v3"))]
-    {
-        let _ = (index, preparation);
-        Err(Error::Unsupported("V3 bounded lossy output requires the v3 feature").into())
-    }
-    #[cfg(feature = "v3")]
-    {
-        alloc::boxed::Box::pin(encode_v3_stream_io(
-            p,
-            info,
-            meta,
-            cfg,
-            x,
-            index,
-            index_start,
-            checksum_start,
-            max_index_bytes,
-            preparation,
-        ))
-        .await
-    }
-}
-
-#[cfg(all(feature = "std", feature = "v3"))]
-#[allow(clippy::too_many_arguments)]
-async fn encode_v3_stream_io<X: StreamIo>(
-    p: Plan,
-    info: &ImageInfo,
-    meta: &Metadata,
-    cfg: &LossyConfig,
-    x: &mut X,
-    index: StreamIndex,
-    index_start: u64,
-    checksum_start: Option<u64>,
-    max_index_bytes: u64,
-    preparation: Preparation,
-) -> Result<u64, crate::stream_encode::StreamEncodeError> {
-    use crate::parse::records::{
-        H_UNIT_RESERVE, INDEX_FOOTER, RESERVE_FILLED, RESERVE_TAIL, UIDX, chunk_len_of, put_record,
-    };
-    let width = validate_stream_plan(&p, cfg, index, checksum_start, max_index_bytes)?;
-    // Nested exact stripes and split DC records spool to the index stream
-    // first (pass 1 codes them, pass 2 places them by index); the index
-    // entries follow them. Both share `max_index_bytes`.
-    let mut d = Drive {
+    } = index;
+    alloc::boxed::Box::pin(encode_v4_stream_io(
+        p,
+        info,
+        meta,
+        cfg,
         x,
-        p: &p,
-        failure: None,
-        spool: Range::new(
-            Stream::Index,
-            index_start,
-            max_index_bytes,
-            "bounded lossy exact scratch changed",
-        )?,
-        exact_at: Vec::new(),
-        dc_at: Vec::new(),
-        index: None,
-        sum: None,
-        end: 0,
-        data_len: 0,
-        v4: None,
-        v4_directory: crate::v4::DirectoryPlacement::Tail,
-    };
-    let r = match preparation {
-        Preparation::Measured => pass1(&p, cfg, &mut d).await,
-        #[cfg(feature = "lab")]
-        Preparation::OnePass => one_pass::prepare(&p, cfg, &mut d, false).await,
-        #[cfg(feature = "lab")]
-        Preparation::Budgeted(_) => one_pass::prepare(&p, cfg, &mut d, true).await,
-    };
-    if let Some(e) = d.failure.take() {
-        return Err(e);
-    }
-    let mut prep = r?;
-    let nrec = p.record_count(prep.exact.is_some());
-    let left = max_index_bytes
-        .checked_sub(d.spool.len)
-        .ok_or(Error::TooLarge)?;
-    if (nrec as u64).checked_mul(10).is_none_or(|n| n > left) {
-        return Err(Error::TooLarge.into());
-    }
-    d.index = Some(Range::new(
-        Stream::Index,
-        d.spool.start + d.spool.len,
-        left,
-        "bounded lossy index scratch changed",
-    )?);
-
-    // Head records in increasing id order: exact blocks, DC32, then the unit
-    // table (record 12), whose payload offset the reservation fill needs.
-    let mut records = Vec::new();
-    if prep.exact.is_some() {
-        put_record(&mut records, H_EXACT, &[]);
-    }
-    #[cfg(feature = "lab")]
-    if matches!(preparation, Preparation::Budgeted(_)) {
-        put_record(&mut records, H_AQ, &[]);
-    }
-    if !prep.fits16 {
-        put_record(&mut records, H_DC32, &[]);
-    }
-    let reserve_len = match width {
-        Some(w) => nrec
-            .checked_mul(w)
-            .and_then(|n| n.checked_add(2))
-            .ok_or(Error::TooLarge)?,
-        None => 1,
-    };
-    let mut reserve = Vec::new();
-    reserve
-        .try_reserve_exact(reserve_len)
-        .map_err(|_| Error::TooLarge)?;
-    reserve.resize(reserve_len, 0);
-    reserve[0] = RESERVE_TAIL;
-    put_record(&mut records, H_UNIT_RESERVE, &reserve);
-    drop(reserve);
-    let reserve_in_records = records.len() - reserve_len;
-    match if cfg.coding_defaults {
-        None
-    } else {
-        prep.merges.as_ref().map(|m| m.1)
-    } {
-        Some(m) if m.joint() => put_record(&mut records, small::H_PARTITIONS, &[]),
-        Some(m) if m.merges_only() => put_record(&mut records, superblock::H_SUPERBLOCKS, &[]),
-        _ => {}
-    }
-    if p.layouts != [LossyChannelLayout::default(); 3] {
-        put_record(&mut records, H_LAYOUTS, &p.layouts.map(|l| l.byte()));
-    }
-    if cfg.local_ans_contexts {
-        put_record(&mut records, local_ans::HEAD, &[]);
-    }
-    if cfg.coding_defaults {
-        put_record(&mut records, coding_defaults::HEAD, &[1, 0, 0]);
-    }
-    if cfg.model_references {
-        put_record(&mut records, model_refs::HEAD, &[1, 0]);
-    }
-    let (head, records_at) = data_head(&p, &prep, &records);
-    drop(records);
-    let mut header = file_header(info, meta, cfg, &p, &prep)?;
-    if cfg.checksum {
-        header = crate::container::with_extension(
-            header,
-            crate::checksum::EXT_CHECKSUM,
-            Some(&[STREAM_PIECE_LOG2, cfg.hash.wire()]),
-        )?;
-    }
-    let data_rel = header.len() as u64 + 5;
-    let reserve_at = data_rel + (records_at + reserve_in_records) as u64;
-    if let Some(start) = checksum_start {
-        d.sum = Some(StreamSum::new(
-            start,
-            STREAM_PIECE_LOG2,
-            cfg.hash,
-            reserve_at + reserve_len as u64,
-            max_index_bytes,
-        )?);
-    }
-    d.put(&header).await?;
-    d.put(b"DATA\0").await?;
-    d.put(&head).await?;
-    d.data_len = head.len() as u64;
-    drop(head);
-
-    // Pass 2, written through; each record's span spooled.
-    let r = match preparation {
-        #[cfg(feature = "lab")]
-        Preparation::Budgeted(limits) => {
-            one_pass::rate::pass2(&p, cfg, &mut prep, &mut d, limits).await
-        }
-        _ => pass2(&p, cfg, &mut prep, &mut d).await,
-    };
-    if let Some(e) = d.failure.take() {
-        return Err(e);
-    }
-    r?;
-    let Drive {
-        x,
-        index,
-        mut sum,
-        end,
-        data_len,
-        ..
-    } = d;
-    let index = index.ok_or(Error::Corrupt("bounded index"))?;
-
-    // The delayed update: fill the head reservation from the spooled spans,
-    // in 64 KiB writes, unless a span is too wide for it.
-    if let Some(w) = width {
-        let bits = 8 * w as u32;
-        let mut overflow = false;
-        let mut entries: Vec<u8> = Vec::new();
-        let mut pending: Vec<u8> = Vec::new();
-        let mut written = 0u64;
-        {
-            let mut replay = index.replay();
-            while let Some(chunk) = replay.next(x).await? {
-                pending.extend_from_slice(chunk);
-                let mut r = ByteReader::new(&pending);
-                let mut used = 0;
-                // A varint cut by the chunk boundary stays pending.
-                while let Ok(e) = r.varint() {
-                    used = r.pos;
-                    overflow |= bits < 64 && e >> bits != 0;
-                    if !overflow {
-                        entries.extend_from_slice(&e.to_le_bytes()[..w]);
-                    }
-                }
-                pending.drain(..used);
-                if !overflow && entries.len() >= 1 << 16 {
-                    if let Some(s) = &mut sum {
-                        s.patch(reserve_at + 2 + written, &entries);
-                    }
-                    x.write(Stream::Output, reserve_at + 2 + written, &entries)
-                        .await?;
-                    written += entries.len() as u64;
-                    entries.clear();
-                }
-            }
-        }
-        if !pending.is_empty() {
-            return Err(Error::Corrupt("bounded lossy index scratch").into());
-        }
-        if !overflow {
-            if let Some(s) = &mut sum {
-                s.patch(reserve_at + 2 + written, &entries);
-                s.patch(reserve_at, &[RESERVE_FILLED, w as u8]);
-            }
-            x.write(Stream::Output, reserve_at + 2 + written, &entries)
-                .await?;
-            written += entries.len() as u64;
-            if written != (nrec * w) as u64 {
-                return Err(Error::Corrupt("bounded lossy unit table count").into());
-            }
-            x.write(Stream::Output, reserve_at, &[RESERVE_FILLED, w as u8])
-                .await?;
-            let n = match sum {
-                Some(s) => s.write_chunk(x, end).await?,
-                None => 0,
-            };
-            return Ok(end + n);
-        }
-        // Too wide: any entries already written are inside a reservation that
-        // still says check tail (its first byte); the trailing index decides.
-    }
-    // Trailing `uIDX` (SPEC 2.7): the spooled entries, then the footer. A
-    // checksum covers it (one replay) and goes just before it.
-    let n = index.len + INDEX_FOOTER as u64;
-    let mut prefix = UIDX.to_vec();
-    put_varint(&mut prefix, n + 1);
-    let mut footer = data_len.to_le_bytes().to_vec();
-    footer.extend_from_slice(&chunk_len_of(n).to_le_bytes());
-    footer.extend_from_slice(&UIDX);
-    let mut at = end;
-    if let Some(mut s) = sum {
-        s.feed(x, &prefix).await?;
-        {
-            let mut replay = index.replay();
-            while let Some(chunk) = replay.next(x).await? {
-                s.feed(x, chunk).await?;
-            }
-        }
-        s.feed(x, &footer).await?;
-        at += s.write_chunk(x, at).await?;
-    }
-    x.write(Stream::Output, at, &prefix).await?;
-    at += prefix.len() as u64;
-    {
-        let mut replay = index.replay();
-        while let Some(chunk) = replay.next(x).await? {
-            x.write(Stream::Output, at, chunk).await?;
-            at += chunk.len() as u64;
-        }
-    }
-    x.write(Stream::Output, at, &footer).await?;
-    at += footer.len() as u64;
-    Ok(at)
+        index_start,
+        checksum_start,
+        max_index_bytes,
+        directory,
+        capacity,
+        preparation,
+    ))
+    .await
 }
 
 /// [`StreamIo`] over blocking streams: the source rows callback, a

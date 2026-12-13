@@ -146,11 +146,10 @@ fn curated_encoded_seeds_retain_decode_coverage() {
             );
             continue;
         }
-        #[cfg(not(feature = "v3"))]
         if data.get(9).is_some_and(|&v| v < 4) {
             assert!(
                 matches!(imij::decode(&data), Err(imij::Error::Unsupported(_))),
-                "{name}: expected Unsupported without v3"
+                "{name}: expected Unsupported for non-V4 wire version"
             );
             continue;
         }

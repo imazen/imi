@@ -129,7 +129,6 @@ impl EncodeArgs {
         let mut ly = LossyTuning::default();
         let mut effort = None;
         let mut column_groups = None;
-        let mut unit_ordinals = false;
         let mut quality = None;
         let mut decode_speed = None;
         let mut seen_lossless = false;
@@ -238,9 +237,6 @@ impl EncodeArgs {
                 }
                 "--column-groups" => {
                     column_groups = Some(parse_column_groups(val!("--column-groups"))?);
-                }
-                "--unit-ordinals" => {
-                    unit_ordinals = onoff(val!("--unit-ordinals"), "unit-ordinals")?;
                 }
                 // Lossless-only.
                 "--stripe-rows" => {
@@ -372,7 +368,6 @@ impl EncodeArgs {
         if let Some(e) = effort {
             mode = mode.with_effort(e);
         }
-        mode = mode.with_unit_ordinals(unit_ordinals);
         Ok(Self {
             raw,
             channels: ch,
@@ -407,15 +402,8 @@ mod quick_bits_tests {
             &["--lossless", "--quick-bits", "packed"][..],
             &["--quick", "--quick-bits", "unknown"],
             &["--quick", "--quick-bits"],
-            &["--lossless", "--unit-ordinals", "maybe"],
         ] {
             assert!(parse(args).is_err());
         }
-        let parsed = parse(&["--lossless", "--unit-ordinals", "on"]).unwrap();
-        assert!(parsed.mode.coder().is_lossless() && parsed.mode.unit_ordinals());
-        let parsed = parse(&["--lossy", "--unit-ordinals", "on"]).unwrap();
-        assert!(
-            matches!(parsed.mode.coder(), imij::Coder::Lossy(_)) && parsed.mode.unit_ordinals()
-        );
     }
 }

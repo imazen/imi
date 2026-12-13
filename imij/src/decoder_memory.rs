@@ -92,30 +92,6 @@ pub(crate) fn lossy_stripe_bytes(group_width: u128, block_rows: u128) -> Result<
     ])
 }
 
-/// Additional live row-stream staging over serial slice allowances. Nested
-/// prediction states and actual nested DC stripe conversions are charged by
-/// their own lossless/DC hooks. Caller output is excluded.
-#[cfg(feature = "v3")]
-pub(crate) fn row_stream_bytes(
-    width: u128,
-    height: u128,
-    group_width: u128,
-    block_rows: u128,
-    sample_bytes: u128,
-) -> Result<u128, Error> {
-    let rows = product(&[block_rows, 8])?.min(height);
-    let bw = width.div_ceil(8);
-    let gbw = group_width.div_ceil(8);
-    sum(&[
-        product(&[2, width, rows, 3, sample_bytes])?, // full-width RGB stripe
-        product(&[2, bw, block_rows, 16])?,           // retained full-width DC and AQ
-        product(&[2, bw, 16])?,                       // raw DC row and dc_values conversion Vec
-        product(&[2, width, sample_bytes])?,          // alpha row
-        product(&[2, gbw, block_rows, 16])?,          // group DC/AQ extraction
-        4 * KIB, // stream descriptors and short-lived conversion ownership
-    ])
-}
-
 /// Use u128 throughout planning: even u32 dimensions times row descriptors and
 /// workers can overflow u64. No allocations or image-size loops occur here.
 #[derive(Clone, Copy)]
@@ -172,7 +148,7 @@ impl Shape {
 /// The encoder's value tables (up to `encode::tables::CAP_WIDE` entries, on
 /// words wider than 8 bits) and their expansion tables fit the same
 /// allowance.
-#[cfg(any(feature = "v3", feature = "encode"))]
+#[cfg(feature = "encode")]
 pub(crate) fn lossless_tables(channels: u128, depth: u32, palette: bool) -> u128 {
     let lut_bits = if depth <= 16 {
         depth.saturating_sub(1)

@@ -11,7 +11,6 @@ pub(super) fn configure(mut p: Plan, cfg: &LossyConfig) -> Result<Plan, Error> {
         || p.exact.is_some()
         || p.merges.is_some()
         || p.layouts != [LossyChannelLayout::default(); 3]
-        || cfg.unit_ordinals
         || cfg.color_transform.is_some()
     {
         return Err(Error::Unsupported(

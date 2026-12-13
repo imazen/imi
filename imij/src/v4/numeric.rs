@@ -83,10 +83,6 @@ impl NumericModel {
             profile.check_numeric(&parsed)?;
         }
         let checks = super::OwnedChecks::read_tail(&head[input.pos..], session)?;
-        #[cfg(feature = "v3")]
-        if parsed.hint.is_some() || parsed.reserve.is_some() || parsed.unit_ordinals {
-            return Err(Error::Corrupt("legacy numeric index record in V4 setup"));
-        }
         let output_map = crate::v1::OutMap::new(&parsed.info, &parsed.layout);
         Ok(Self {
             parsed,

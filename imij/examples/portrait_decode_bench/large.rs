@@ -51,7 +51,6 @@ fn encode(m: &Value, root: &Path) {
             .with_effort(0.0)
             .with_threads(1)
             .with_checksum(false)
-            .with_unit_ordinals(true)
             .with_column_groups(Some(case["group_width"].as_u64().unwrap() as u32))
             .tune_lossy(|t| {
                 t.color = imij::LossyColor::Xyb;

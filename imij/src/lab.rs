@@ -643,16 +643,6 @@ pub fn channel_maps(
         })?;
         return maps.ok_or(crate::Error::Corrupt("V4 numeric groups missing"));
     }
-    #[cfg(feature = "v3")]
-    {
-        let p = crate::v1::parse(data)?;
-        Ok(p.layout
-            .maps
-            .iter()
-            .map(|m| (alloc::format!("{:?}", m.mode), m.bits))
-            .collect())
-    }
-    #[cfg(not(feature = "v3"))]
     Err(crate::Error::Unsupported("version"))
 }
 
@@ -681,17 +671,6 @@ pub fn palette_stripes(data: &[u8]) -> Result<(usize, usize), crate::Error> {
         })?;
         return Ok((pal, total));
     }
-    #[cfg(feature = "v3")]
-    {
-        let p = crate::v1::parse(data)?;
-        let pal = p
-            .stripes
-            .iter()
-            .filter(|s| s.first() == Some(&crate::v1::PAL_STRIPE))
-            .count();
-        Ok((pal, p.stripes.len()))
-    }
-    #[cfg(not(feature = "v3"))]
     Err(crate::Error::Unsupported("version"))
 }
 
@@ -1110,18 +1089,6 @@ pub(crate) fn csum_width() -> Option<u8> {
         .ok()
         .and_then(|v| v.parse().ok())
         .filter(|w| matches!(w, 4 | 8 | 16 | 32))
-}
-
-/// LAB: `IMIJ_CSUM_SCHED=prepass|queue|jit` picks how a multi-threaded
-/// decode checks file checksum pieces (default jit).
-#[cfg(all(feature = "v3", feature = "std"))]
-pub(crate) fn csum_schedule() -> Option<crate::v1::Schedule> {
-    match std::env::var("IMIJ_CSUM_SCHED").ok()?.as_str() {
-        "prepass" => Some(crate::v1::Schedule::Prepass),
-        "queue" => Some(crate::v1::Schedule::Queue),
-        "jit" => Some(crate::v1::Schedule::Jit),
-        _ => None,
-    }
 }
 
 /// Small-transform study: nanoseconds per block plane of a decoder kernel

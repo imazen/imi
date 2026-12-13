@@ -39,11 +39,6 @@ pub(super) mod map;
 #[cfg(feature = "encode")]
 pub(super) mod select;
 
-/// Lossy head record id of superblocks (critical, empty payload; feature
-/// `superblocks`).
-#[cfg(feature = "v3")]
-pub(super) const H_SUPERBLOCKS: u64 = crate::registry::HEAD_SUPERBLOCKS;
-
 /// Merge roles in a unit's expanded map (one byte per parent).
 pub(super) const ROLE_16X16: u8 = 1;
 pub(super) const ROLE_16X8: u8 = 2;
@@ -131,7 +126,7 @@ pub(super) const BLOCKS: [&[(Shape, usize, usize)]; 8] = [
 
 /// The partition symbol of a group's roles (`PARTITIONS` index), `None`
 /// for roles no symbol has.
-#[cfg(any(feature = "v3", feature = "encode"))]
+#[cfg(feature = "encode")]
 pub(super) fn symbol_of(roles: [u8; 4]) -> Option<u8> {
     PARTITIONS.iter().position(|p| *p == roles).map(|s| s as u8)
 }
@@ -345,92 +340,6 @@ pub(super) fn llf_to_dcs(s: Shape, llf: [[f32; 2]; 2]) -> [[f32; 2]; 2] {
 }
 
 // ---- decoding -----------------------------------------------------------
-
-/// A unit record's bytes after its partition map (`varint len`, then `len`
-/// bytes), for decoders that only entropy decode.
-#[cfg(feature = "v3")]
-pub(super) fn skip_map(bytes: &[u8]) -> Result<&[u8], Error> {
-    let mut r = ByteReader::new(bytes);
-    let n = r.var_usize()?;
-    r.bytes(n)?;
-    Ok(&bytes[r.pos..])
-}
-
-/// Reads a unit record's partition map into `roles` (one merge role per
-/// parent of the `rows` x `cols` unit) and returns whether anything merges
-/// (`roles` is left empty otherwise) and the record's rest.
-#[cfg(feature = "v3")]
-pub(super) fn read_map<'a>(
-    bytes: &'a [u8],
-    rows: usize,
-    cols: usize,
-    roles: &mut Vec<u8>,
-) -> Result<(bool, &'a [u8]), Error> {
-    let mut r = ByteReader::new(bytes);
-    let n = r.var_usize()?;
-    let body = r.bytes(n)?;
-    roles.clear();
-    if n == 0 {
-        return Ok((false, &bytes[r.pos..]));
-    }
-    let parents = rows.checked_mul(cols).ok_or(Error::TooLarge)?;
-    roles.try_reserve(parents).map_err(|_| Error::TooLarge)?;
-    roles.resize(parents, 0);
-    map::decode(body, rows, cols, roles)?;
-    Ok((true, &bytes[r.pos..]))
-}
-
-/// Reads a unit record's joint map (lossy head record 23, feature
-/// `small_transforms`, SPEC 2.11.1) into `roles` (one merge role per parent
-/// of the `rows` x `cols` unit) and `splits` (one set of 4x4 plane bits per
-/// parent); both are left empty when the map is (nothing merges or
-/// splits). `aq`: the unit's block multipliers (empty without the DC
-/// image's fourth channel); with `skip`, multiplier 0 marks bypassed
-/// parents (exact or kept), which carry no flags. `q`: the unit's decoded
-/// coefficients (`[(block * 3 + plane) * 64 + slot]`) and `eobs` their
-/// per-plane counts: a plane carries a flag only when one of its slots
-/// 1..63 is nonzero. Returns (anything merges, anything splits, the
-/// record's rest).
-#[cfg(feature = "v3")]
-pub(super) fn read_joint_map<'a>(
-    bytes: &'a [u8],
-    (rows, cols): (usize, usize),
-    (aq, skip): (&[f32], bool),
-    (q, eobs): (&[i32], &[u8]),
-    roles: &mut Vec<u8>,
-    splits: &mut Vec<u8>,
-) -> Result<(bool, bool, &'a [u8]), Error> {
-    let mut r = ByteReader::new(bytes);
-    let n = r.var_usize()?;
-    let body = r.bytes(n)?;
-    roles.clear();
-    splits.clear();
-    if n == 0 {
-        return Ok((false, false, &bytes[r.pos..]));
-    }
-    let parents = rows.checked_mul(cols).ok_or(Error::TooLarge)?;
-    for v in [&mut *roles, &mut *splits] {
-        v.try_reserve(parents).map_err(|_| Error::TooLarge)?;
-        v.resize(parents, 0);
-    }
-    let bypass = |b: usize| skip && !aq.is_empty() && aq[b] == 0.0;
-    // A plane has AC when a slot 1..63 is nonzero (its count says where
-    // to look; a count over zeros has none).
-    let mut ac = Vec::new();
-    ac.try_reserve(parents).map_err(|_| Error::TooLarge)?;
-    ac.extend((0..parents).map(|b| {
-        (0..NCH).fold(0u8, |m, c| {
-            let has = eobs[b * NCH + c] != 0
-                && q[(b * NCH + c) * 64 + 1..(b * NCH + c + 1) * 64]
-                    .iter()
-                    .any(|&v| v != 0);
-            m | (has as u8) << c
-        })
-    }));
-    let merged = map::decode_joint(body, (rows, cols), roles, splits, &ac, &bypass)?;
-    let split = splits.iter().any(|&f| f != 0);
-    Ok((merged, split, &bytes[r.pos..]))
-}
 
 /// The per-parent AC bits of a unit for its joint map (encoder): bit c when
 /// plane c has a nonzero coefficient in slots 1..63.

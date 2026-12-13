@@ -12,8 +12,6 @@ publish = false
 encode = ["near-lossless", "misa77/compress"]
 blake3 = ["dep:blake3"]
 sha2 = ["dep:sha2"]
-# Decode and encode historical V2 and V3 images, and migrate them to V4. Opt-in.
-v3 = []
 default = ["encode", "std", "extended", "avx512", "rayon"]
 # Entropy-coder experiments used by imij-bench (not part of the format).
 lab = ["encode"]

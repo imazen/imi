@@ -64,35 +64,6 @@ pub(crate) fn shape(info: &ImageInfo, width: usize, height: usize) -> pixels::Sh
     }
 }
 
-#[cfg(all(feature = "encode", feature = "v3"))]
-pub(crate) fn encode_with_progress(
-    pixels: &[u8],
-    stride: usize,
-    info: &ImageInfo,
-    meta: &Metadata,
-    cfg: &QuickConfig,
-    pulse: &dyn Pulse,
-) -> Result<Vec<u8>, Error> {
-    Stages::new(
-        pulse,
-        &[
-            PhaseSpec::new("quick units", 1, Total::Unknown),
-            PhaseSpec::new("index and checksum", 1, Total::Unknown),
-        ],
-    )
-    .complete_with(|stages| {
-        let out = stages.run(|p| encode_frame(pixels, stride, info, meta, cfg, p))?;
-        stages.run(|p| {
-            p.check().map_err(|_| Error::Cancelled)?;
-            let out = crate::container::finish_unit_table(out)?;
-            let out = crate::container::locate(out)?;
-            let out = crate::checksum::finish_file(out, cfg.checksum.then_some(cfg.hash))?;
-            p.check().map_err(|_| Error::Cancelled)?;
-            Ok(out)
-        })
-    })
-}
-
 #[cfg(feature = "encode")]
 pub(crate) fn encode_v4_with_progress(
     pixels: &[u8],
@@ -127,7 +98,7 @@ pub(crate) fn encode_v4_with_progress(
     })
 }
 
-#[cfg(all(feature = "encode", not(feature = "v3")))]
+#[cfg(feature = "encode")]
 pub(crate) fn encode_v4_frame(
     pixels: &[u8],
     stride: usize,
@@ -233,74 +204,6 @@ fn encode_units(
     .into_iter()
     .collect::<Result<Vec<_>, _>>()?;
     Ok((hs, gw, ng, units))
-}
-
-#[cfg(all(feature = "encode", feature = "v3"))]
-pub(crate) fn encode_frame(
-    pixels: &[u8],
-    stride: usize,
-    info: &ImageInfo,
-    meta: &Metadata,
-    cfg: &QuickConfig,
-    pulse: &dyn Pulse,
-) -> Result<Vec<u8>, Error> {
-    let (hs, gw, ng, units) = encode_units(pixels, stride, info, cfg, pulse)?;
-    let count = units.len();
-    let spans: Vec<_> = units
-        .iter()
-        .map(|u| crate::parse::records::framed_len(crate::v1::R_STRIPE, u.len()))
-        .collect();
-    let mut records = Vec::new();
-    crate::v1::put_unit_table(&mut records, count, &spans);
-    let mut data = Vec::new();
-    crate::put_varint(
-        &mut data,
-        crate::v1::H_QUICK
-            | if cfg.bit_smarts != QuickBitSmarts::Off {
-                crate::v1::H_QUICK_BITS
-            } else {
-                0
-            }
-            | if records.is_empty() {
-                0
-            } else {
-                crate::v1::H_RECORDS
-            },
-    );
-    data.push(1);
-    crate::put_varint(&mut data, hs as u64);
-    crate::put_varint(&mut data, if ng == 1 { 0 } else { gw as u64 });
-    if !records.is_empty() {
-        crate::put_varint(&mut data, records.len() as u64);
-        data.extend_from_slice(&records);
-    }
-    let payload_len = spans
-        .iter()
-        .try_fold(data.len(), |n, &span| {
-            n.checked_add(usize::try_from(span).ok()?)
-        })
-        .ok_or(Error::TooLarge)?;
-    let mut out = Vec::new();
-    out.try_reserve_exact(payload_len.checked_add(256).ok_or(Error::TooLarge)?)
-        .map_err(|_| Error::TooLarge)?;
-    crate::container::write_head_features(
-        &mut out,
-        info,
-        meta,
-        crate::Coding::Lossless,
-        None,
-        crate::DecodeSpeed::Balanced,
-        features(cfg.bit_smarts),
-    )?;
-    // The unit bytes already exist. Write framing straight into the final file,
-    // avoiding an intermediate full DATA allocation and raster-sized copy.
-    crate::container::begin_data(&mut out, payload_len);
-    out.extend_from_slice(&data);
-    for unit in &units {
-        pulse.check().map_err(|_| Error::Cancelled)?;
-        crate::parse::records::put_record(&mut out, crate::v1::R_STRIPE, unit);
-    }
-    Ok(out)
 }
 
 #[cfg(feature = "encode")]
@@ -420,48 +323,7 @@ pub(crate) struct State {
     shape: pixels::Shape,
     row: usize,
 }
-/// Validate and borrow a raw unit without constructing packet-cache state.
-#[cfg(all(feature = "v3", feature = "std"))]
-pub(crate) fn raw<'a>(
-    p: &crate::v1::Parsed<'_>,
-    u: usize,
-    bytes: &'a [u8],
-) -> Result<Option<&'a [u8]>, Error> {
-    if bytes.first() != Some(&0) {
-        return Ok(None);
-    }
-    let y = (u / p.ngroups()).checked_mul(p.hs).ok_or(Error::TooLarge)?;
-    if y >= p.info.height as usize {
-        return Err(Error::Corrupt("quick unit ordinal"));
-    }
-    let row = p
-        .group(u % p.ngroups())
-        .1
-        .checked_mul(p.bpp())
-        .ok_or(Error::TooLarge)?;
-    let size = row
-        .checked_mul(p.hs.min(p.info.height as usize - y))
-        .ok_or(Error::TooLarge)?;
-    if bytes.len() != size.checked_add(1).ok_or(Error::TooLarge)? {
-        return Err(Error::Corrupt("quick raw unit length"));
-    }
-    Ok(Some(&bytes[1..]))
-}
 impl State {
-    #[cfg(feature = "v3")]
-    pub(crate) fn new(p: &crate::v1::Parsed<'_>, u: usize, bytes: &[u8]) -> Result<Self, Error> {
-        let y = (u / p.ngroups()).checked_mul(p.hs).ok_or(Error::TooLarge)?;
-        if y >= p.info.height as usize {
-            return Err(Error::Corrupt("quick unit ordinal"));
-        }
-        Self::new_rectangle(
-            p,
-            p.group(u % p.ngroups()).1,
-            p.hs.min(p.info.height as usize - y),
-            bytes,
-        )
-    }
-
     pub(crate) fn new_rectangle(
         p: &crate::v1::Parsed<'_>,
         width: usize,
@@ -515,14 +377,6 @@ impl State {
             shape,
             row: 0,
         })
-    }
-    #[cfg(all(test, feature = "encode", feature = "v3"))]
-    pub(crate) fn working_bytes(&self) -> usize {
-        core::mem::size_of::<Self>() + self.planes.as_ref().map_or(0, |p| p.heap_bytes())
-    }
-    #[cfg(feature = "v3")]
-    pub(crate) fn rows(&self) -> usize {
-        self.shape.height
     }
     pub(crate) fn done(&self) -> bool {
         self.row == self.shape.height
@@ -594,57 +448,28 @@ pub(crate) fn working_bytes(
         .ok_or(Error::TooLarge)
 }
 
-#[cfg(all(test, feature = "encode", feature = "v3"))]
+#[cfg(all(test, feature = "encode"))]
 mod tests {
     use super::*;
     use crate::{Channels, SampleType, StreamDecoder};
-    #[cfg(feature = "std")]
-    #[test]
-    fn paired_packets_keep_hidden_alpha_cache_runs_and_extents() {
-        let a = [255, 1, 2, 3, 17, 127, 160, 136, 194, 29, 0];
-        let b = [254, 9, 8, 7, 196];
-        let expected = [
-            1, 2, 3, 2, 3, 4, 2, 3, 4, 2, 3, 4, 2, 3, 4, 2, 3, 4, 1, 2, 3, 0, 0, 0,
-        ];
-        let mut ao = [0; 24];
-        let mut bo = [0; 18];
-        pixels::pair_rgb8(&a, &b, &mut ao, &mut bo).unwrap();
-        assert_eq!(ao, expected);
-        assert_eq!(bo, [9, 8, 7, 9, 8, 7, 9, 8, 7, 9, 8, 7, 9, 8, 7, 9, 8, 7]);
-        for n in 0..a.len() {
-            assert!(pixels::pair_rgb8(&a[..n], &b, &mut ao, &mut bo).is_err());
-        }
-        for n in 0..b.len() {
-            assert!(pixels::pair_rgb8(&a, &b[..n], &mut ao, &mut bo).is_err());
-        }
-        let mut extra = a.to_vec();
-        extra.push(0);
-        assert!(pixels::pair_rgb8(&extra, &b, &mut ao, &mut bo).is_err());
-        assert!(pixels::pair_rgb8(&a, &b, &mut ao[..21], &mut bo).is_err());
-        assert!(pixels::pair_rgb8(&a, &b, &mut ao[..23], &mut bo).is_err());
-    }
     fn file(body: &[u8], declared: bool) -> Vec<u8> {
         let info = ImageInfo::new(3, 2, Channels::Rgb, SampleType::U8);
-        let mut out = Vec::new();
         let features = if declared {
             crate::Features::EMPTY.with(crate::Feature::QuickPixels)
         } else {
             crate::Features::EMPTY
         };
-        crate::container::write_head_features(
-            &mut out,
+        crate::v4::emit::encode_numeric_v4_file(
             &info,
             &Metadata::default(),
-            crate::Coding::Lossless,
-            None,
-            crate::DecodeSpeed::Balanced,
+            &[8, 1, 2, 0],
+            &[body.to_vec()],
             features,
+            &[],
+            None,
+            &how_far::NoPulse,
         )
-        .unwrap();
-        let mut data = alloc::vec![8, 1, 2, 0];
-        crate::parse::records::put_record(&mut data, crate::v1::R_STRIPE, body);
-        crate::container::put_data(&mut out, &data);
-        out
+        .unwrap()
     }
     #[test]
     fn bounded_packets_reject_missing_excess_and_unknown_syntax() {
@@ -669,17 +494,21 @@ mod tests {
         ] {
             let bad = file(body, true);
             assert!(crate::decode(&bad).is_err(), "{body:?}");
-            let mut stream = StreamDecoder::new(&bad).unwrap();
-            let mut row = [0xa5; 9];
-            let mut failure = None;
-            for _ in 0..3 {
-                if let Err(e) = stream.next_row(&mut row) {
-                    failure = Some(e);
-                    break;
+            match StreamDecoder::new(&bad) {
+                Err(_) => {}
+                Ok(mut stream) => {
+                    let mut row = [0xa5; 9];
+                    let mut failure = None;
+                    for _ in 0..3 {
+                        if let Err(e) = stream.next_row(&mut row) {
+                            failure = Some(e);
+                            break;
+                        }
+                    }
+                    let failure = failure.expect("malformed unit must fail");
+                    assert_eq!(stream.next_row(&mut row), Err(failure));
                 }
             }
-            let failure = failure.expect("malformed unit must fail");
-            assert_eq!(stream.next_row(&mut row), Err(failure));
         }
         assert_eq!(
             crate::decode(&file(&[2], true)).err(),
@@ -694,21 +523,17 @@ mod tests {
     fn bit_plane_declarations_and_bounded_envelopes() {
         fn smart(body: &[u8], flags: u8, features: crate::Features) -> Vec<u8> {
             let info = ImageInfo::new(3, 2, Channels::Rgb, SampleType::U8);
-            let mut out = Vec::new();
-            crate::container::write_head_features(
-                &mut out,
+            crate::v4::emit::encode_numeric_v4_file(
                 &info,
                 &Metadata::default(),
-                crate::Coding::Lossless,
-                None,
-                crate::DecodeSpeed::Balanced,
+                &[flags, 1, 2, 0],
+                &[body.to_vec()],
                 features,
+                &[],
+                None,
+                &how_far::NoPulse,
             )
-            .unwrap();
-            let mut data = alloc::vec![flags, 1, 2, 0];
-            crate::parse::records::put_record(&mut data, crate::v1::R_STRIPE, body);
-            crate::container::put_data(&mut out, &data);
-            out
+            .unwrap()
         }
         let features = crate::Features::EMPTY
             .with(crate::Feature::QuickPixels)

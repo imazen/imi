@@ -200,25 +200,14 @@ impl PlaneSetBuilder {
             crate::decode_resources::DecodePolicy::default()
                 .with_output_limits(crate::Limits::NONE),
         );
-        #[cfg(feature = "v3")]
-        let f = if is_v4 {
-            crate::v4::file::parse_file(primary, &session)?
-        } else {
-            crate::container::parse(primary, false, &crate::v1::payload_len)?
-        };
-        #[cfg(not(feature = "v3"))]
         let f = crate::v4::file::parse_file(primary, &session)?;
         // Reject orphan/interior plane chunks as well as a final locator
         // (the rules let plane chunks through). Walk only framing here;
         // opaque vendor payloads may contain these byte sequences and are
         // not searched or recursively interpreted.
         let mut scan = crate::ByteReader::new(primary);
-        let crate::parse::header::ParsedHeader {
-            header,
-            #[cfg(feature = "v3")]
-            declared,
-            ..
-        } = crate::parse::header::read_versioned(&mut scan, u64::MAX)?;
+        let crate::parse::header::ParsedHeader { header, .. } =
+            crate::parse::header::read_versioned(&mut scan, u64::MAX)?;
         while scan.remaining() != 0 {
             let (tag, len) = crate::parse::chunks::read_head(&mut scan)?;
             if crate::parse::chunks::is_plane_chunk(&tag) {
@@ -231,11 +220,6 @@ impl PlaneSetBuilder {
                     if is_v4 {
                         f.data.len() as u64
                     } else {
-                        #[cfg(feature = "v3")]
-                        {
-                            crate::v1::payload_len(&header, declared, &primary[scan.pos..])? as u64
-                        }
-                        #[cfg(not(feature = "v3"))]
                         unreachable!()
                     }
                 }
@@ -510,21 +494,6 @@ impl PlaneSetBuilder {
                             }
                         }
                     } else {
-                        #[cfg(feature = "v3")]
-                        {
-                            match &lowered {
-                                Lowered::Lossless(c) => {
-                                    crate::v1::encode_frame(&tile, row, &info, &none, c, None)?
-                                }
-                                Lowered::Lossy(c) => crate::lossy::encode_lossy_frame(
-                                    &tile, row, &info, &none, c, None,
-                                )?,
-                                Lowered::Quick(_) => {
-                                    return Err(Error::Unsupported("quick coder in plane levels"));
-                                }
-                            }
-                        }
-                        #[cfg(not(feature = "v3"))]
                         return Err(Error::Unsupported("V3 plane tiles require the v3 feature"));
                     };
                     if file.len() as u64 > self.limits.max_record_bytes {

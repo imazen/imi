@@ -124,63 +124,11 @@ record_ids! {
     DIRECTORY_IMAGES = 101, "plane directory", "native image views", "critical", "none";
 }
 
-/// Header version 2 (SPEC Appendix V3): the ids it used for the records
-/// that moved, with their assignments above.
-#[cfg(feature = "v3")]
-const V2_UNIT: &[(u64, u64)] = &[
-    (1, UNIT_DC),
-    (3, UNIT_ALPHA),
-    (5, UNIT_AC),
-    (7, UNIT_EXACT),
-    (9, UNIT_STRIPE),
-    (0, UNIT_DC_SIDE),
-    (2, UNIT_ALPHA_SIDE),
-    (4, UNIT_AC_SIDE),
-    (6, UNIT_EXACT_SIDE),
-    (8, UNIT_STRIPE_SIDE),
-];
-#[cfg(feature = "v3")]
-const V2_DIRECTORY: &[(u64, u64)] = &[
-    (1, DIRECTORY_PRIMARY),
-    (3, DIRECTORY_TILES),
-    (5, DIRECTORY_PLANES),
-    (7, DIRECTORY_ATTACHMENTS),
-];
-#[cfg(feature = "v3")]
-const V2_FRAME: &[(u64, u64)] = &[(33, FRAME_REFERENCE)];
-
 /// The header version whose record ids the tables above translate.
 pub(crate) const LEGACY_HEADER_VERSION: u8 = 2;
 
-/// Marks an id a version 2 list did not define: it keeps its parity (so an
-/// even one is still skipped and an odd one still `Unsupported`) and matches
-/// no assignment above, so a version 3 id in a version 2 list is not
-/// accepted by accident.
-#[cfg(feature = "v3")]
-const UNDEFINED: u64 = 1 << 62;
-
-#[cfg(feature = "v3")]
-const fn translate(table: &[(u64, u64)], version: u8, id: u64) -> u64 {
-    if version != LEGACY_HEADER_VERSION {
-        return id;
-    }
-    let mut i = 0;
-    while i < table.len() {
-        if table[i].0 == id {
-            return table[i].1;
-        }
-        i += 1;
-    }
-    id | UNDEFINED
-}
-
 /// A unit main or side record id read under header `version`, as assigned here.
 pub(crate) const fn unit_id(version: u8, id: u64) -> u64 {
-    #[cfg(feature = "v3")]
-    {
-        translate(V2_UNIT, version, id)
-    }
-    #[cfg(not(feature = "v3"))]
     {
         let _ = version;
         id
@@ -189,11 +137,6 @@ pub(crate) const fn unit_id(version: u8, id: u64) -> u64 {
 
 /// A plane directory entry id read under header `version`, as assigned here.
 pub(crate) const fn directory_id(version: u8, id: u64) -> u64 {
-    #[cfg(feature = "v3")]
-    {
-        translate(V2_DIRECTORY, version, id)
-    }
-    #[cfg(not(feature = "v3"))]
     {
         let _ = version;
         id
@@ -203,21 +146,6 @@ pub(crate) const fn directory_id(version: u8, id: u64) -> u64 {
 /// The wire id to emit when extending an image with a validated header
 /// version. The directory must use the retained primary image's numbering.
 pub(crate) const fn directory_wire_id(version: u8, id: u64) -> Option<u64> {
-    #[cfg(feature = "v3")]
-    {
-        if version != LEGACY_HEADER_VERSION {
-            return Some(id);
-        }
-        let mut i = 0;
-        while i < V2_DIRECTORY.len() {
-            if V2_DIRECTORY[i].1 == id {
-                return Some(V2_DIRECTORY[i].0);
-            }
-            i += 1;
-        }
-        None
-    }
-    #[cfg(not(feature = "v3"))]
     {
         let _ = version;
         Some(id)
@@ -226,11 +154,6 @@ pub(crate) const fn directory_wire_id(version: u8, id: u64) -> Option<u64> {
 
 /// A frame record id read under header `version`, as assigned here.
 pub(crate) const fn frame_id(version: u8, id: u64) -> u64 {
-    #[cfg(feature = "v3")]
-    {
-        translate(V2_FRAME, version, id)
-    }
-    #[cfg(not(feature = "v3"))]
     {
         let _ = version;
         id
@@ -318,31 +241,6 @@ const _: () = {
     assert!(side_of(UNIT_EXACT) == UNIT_EXACT_SIDE);
     assert!(side_of(UNIT_STRIPE) == UNIT_STRIPE_SIDE);
     // Every version 2 id maps to a record of the same list and parity, once.
-    #[cfg(feature = "v3")]
-    {
-        let tables: [&[(u64, u64)]; 3] = [V2_UNIT, V2_DIRECTORY, V2_FRAME];
-        let mut t = 0;
-        while t < tables.len() {
-            let table = tables[t];
-            i = 0;
-            while i < table.len() {
-                assert!(
-                    table[i].0 % 2 == table[i].1 % 2,
-                    "version 2 map changes parity"
-                );
-                let mut j = i + 1;
-                while j < table.len() {
-                    assert!(
-                        table[i].0 != table[j].0 && table[i].1 != table[j].1,
-                        "version 2 map repeats an id"
-                    );
-                    j += 1;
-                }
-                i += 1;
-            }
-            t += 1;
-        }
-    }
 };
 
 #[cfg(all(test, feature = "encode"))]

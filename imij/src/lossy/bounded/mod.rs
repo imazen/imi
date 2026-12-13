@@ -56,13 +56,11 @@ mod stream;
 #[cfg(any(test, feature = "std"))]
 use passes::*;
 use plan::*;
-#[cfg(all(test, feature = "std", feature = "v3"))]
+#[cfg(all(test, feature = "std"))]
 use session::*;
 #[cfg(feature = "std")]
 use stream::*;
 
-#[cfg(all(test, feature = "encode", feature = "v3"))]
-pub(crate) use passes::encode_lossy_bounded;
 #[cfg(feature = "std")]
 pub(crate) use plan::bounded_working_bytes;
 #[cfg(feature = "std")]
@@ -70,5 +68,5 @@ pub(crate) use session::{Session, SessionPlan, Step};
 #[cfg(feature = "std")]
 pub(crate) use stream::{Stream, StreamIndex, StreamIo, encode_lossy_bounded_to};
 
-#[cfg(all(test, feature = "v3"))]
+#[cfg(test)]
 mod tests;

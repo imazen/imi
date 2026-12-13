@@ -1,6 +1,6 @@
 //! Allocating V4 object and container assembly.
 
-#[cfg(any(feature = "v3", feature = "encode"))]
+#[cfg(feature = "encode")]
 use super::{
     DirectoryWriter, Entry, EntryKind, ObjectIntegrity, SetupContext, TileLayout, TileLimits,
     TileWriter,
@@ -8,14 +8,14 @@ use super::{
 use crate::Error;
 use alloc::vec::Vec;
 
-#[cfg(any(feature = "v3", feature = "encode"))]
+#[cfg(feature = "encode")]
 pub(crate) struct Converted {
     pub data: Vec<u8>,
     pub index: Vec<u8>,
     pub extra_features: crate::Features,
 }
 
-#[cfg(any(feature = "v3", feature = "encode"))]
+#[cfg(feature = "encode")]
 pub(crate) struct PayloadWriter {
     frames: TileWriter,
     directory: DirectoryWriter,
@@ -53,7 +53,7 @@ pub(crate) fn extend_chunk(
     extend(output, body, max)
 }
 
-#[cfg(any(feature = "v3", feature = "encode"))]
+#[cfg(feature = "encode")]
 impl PayloadWriter {
     pub(crate) fn new(
         layout: TileLayout,

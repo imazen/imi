@@ -6,123 +6,8 @@ use crate::{Error, ImageInfo, ImiEncoderConfig, Metadata};
 use how_far::Pulse;
 use std::io::{Read, Seek, SeekFrom, Write};
 
-/// Where the unit table goes (SPEC 2.7).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum LossyUnitIndex {
-    /// Head record 12 reserved at this many bytes (1 through 8) per main
-    /// record and filled in place after the last band, so readers load the
-    /// table with the head. A record span too wide for it turns the
-    /// reservation into check tail and appends a trailing `uIDX` instead.
-    Reserved(u8),
-    /// Head record 12 says check tail; the spans follow in a trailing `uIDX`.
-    Trailing,
-}
-
-/// Source layout and index budget for [`encode_lossy_bounded`].
-#[derive(Clone, Copy, Debug)]
-#[non_exhaustive]
-pub struct BoundedLossyConfig {
-    /// Bytes from one source row to the next (at least the packed row).
-    pub source_stride_bytes: u64,
-    pub index: LossyUnitIndex,
-    /// Index scratch budget: records the nested pass codes ahead of pass 2
-    /// (exact-block stripes, and DC records on tiers whose DC stripes span
-    /// several bands), then a conservative ten bytes per record for the index.
-    /// Also the most bytes appended to checksum scratch (eight per piece).
-    pub max_index_bytes: u64,
-}
-
-impl BoundedLossyConfig {
-    pub const fn new(
-        source_stride_bytes: u64,
-        index: LossyUnitIndex,
-        max_index_bytes: u64,
-    ) -> Self {
-        Self {
-            source_stride_bytes,
-            index,
-            max_index_bytes,
-        }
-    }
-}
-
-/// Encodes a lossy imij from a raster too large to hold, reading it twice.
-///
-/// `source` holds rows of `info` (native sample layout) at
-/// `cfg.source_stride_bytes` from its position at the call. Pass 1 measures
-/// the DC range, tier statistics and entropy histograms; pass 2 seeks back
-/// and codes. Codec working storage holds one work band (whole lossy
-/// stripes, about 8 block rows, full width) of rows and coefficients, plus
-/// the current DC stripe's DC image (8 bytes per block) on tiers whose DC
-/// stripes are taller; record spans go to
-/// `index_scratch`. `writer` receives the header and `DATA` head first and
-/// each band's records as they are coded; with [`LossyUnitIndex::Reserved`]
-/// it is seeked back once at the end to fill the head reservation.
-///
-/// `checksum_scratch` is required exactly when `lossy.checksum` is set:
-/// the file checksum (SPEC 1.4) is a `cSUM` chunk of 1 MiB pieces after the
-/// records (before a trailing `uIDX`), its digests spooled to that scratch.
-/// The bytes up to the end of the head reservation's piece (at most one
-/// piece past the reservation) stay in memory until the reservation is
-/// filled.
-///
-/// The file decodes to the same pixels as [`crate::ImiEncoderConfig::encode`] with the
-/// same `lossy` configuration. Supported: Gray, GrayAlpha, RGB and RGBA of u8,
-/// u16, u32 (extended tier), f16 or f32 samples, with declared significant
-/// bits (each band is range-checked as it is read), every tier, channel
-/// layouts, small transforms and a decoder memory budget, as `encode_lossy`
-/// takes them; AQ and explicit quantization tables are `Unsupported`. Efforts 9 and 10
-/// run the AC trellis with one more source pass per rate-model pass and
-/// refuse images of at most 64 Ki pixels. Exact blocks (8-bit RGB(A), as
-/// `lossy.exact_blocks` or the Compact tier selects them) add two source
-/// passes: one prices them over the whole image, one codes the nested exact
-/// image, whose stripes spool to `index_scratch` ahead of the index entries
-/// and are copied into the output in pass 2. The same blocks are exact as
-/// with `encode_lossy`. Superblock merges (the Compact tier, 8-bit images
-/// with a side of 128 or more) add one source pass that prices them over the
-/// whole image; the coding passes choose them stripe by stripe, the same
-/// merges as `encode_lossy`. Lossless coding choices differ from `encode_lossy`
-/// (explicit AC tables; nested DC and exact images coded in the bounded
-/// group grammar with tables measured in pass 1), so files are slightly
-/// larger and not byte-identical.
-///
-/// `progress` advances by one per source row read (the height per source
-/// pass) and is checked at every band; a stop returns `Error::Cancelled`.
-/// Discard partial output after any error.
 #[allow(clippy::too_many_arguments)]
-#[cfg(feature = "v3")]
-pub fn encode_lossy_bounded<R, W, S>(
-    source: &mut R,
-    writer: W,
-    index_scratch: S,
-    checksum_scratch: Option<S>,
-    info: ImageInfo,
-    metadata: &Metadata,
-    encoder: &ImiEncoderConfig,
-    cfg: BoundedLossyConfig,
-    progress: &dyn Pulse,
-) -> Result<(W, S, Option<S>), StreamEncodeError>
-where
-    R: Read + Seek,
-    W: Write + Seek,
-    S: Read + Write + Seek,
-{
-    encode_lossy_bounded_version(
-        source,
-        writer,
-        index_scratch,
-        checksum_scratch,
-        info,
-        metadata,
-        encoder,
-        cfg,
-        progress,
-        None,
-    )
-}
-
-pub(crate) fn encode_lossy_bounded_version<R, W, S>(
+pub(crate) fn encode_lossy_bounded_v4<R, W, S>(
     source: &mut R,
     mut writer: W,
     index_scratch: S,
@@ -130,9 +15,8 @@ pub(crate) fn encode_lossy_bounded_version<R, W, S>(
     info: ImageInfo,
     metadata: &Metadata,
     encoder: &ImiEncoderConfig,
-    cfg: BoundedLossyConfig,
+    cfg: crate::v4::BoundedLossyConfig,
     progress: &dyn Pulse,
-    v4: Option<(crate::v4::DirectoryPlacement, u64)>,
 ) -> Result<(W, S, Option<S>), StreamEncodeError>
 where
     R: Read + Seek,
@@ -144,16 +28,9 @@ where
     if info.width == 0 || info.height == 0 || cfg.source_stride_bytes < row_bytes {
         return Err(Error::InvalidInput("bounded lossy source stride").into());
     }
-    let index = if let Some((directory, capacity)) = v4 {
-        StreamIndex::V4 {
-            directory,
-            capacity,
-        }
-    } else {
-        match cfg.index {
-            LossyUnitIndex::Reserved(w) => StreamIndex::Reserved(w),
-            LossyUnitIndex::Trailing => StreamIndex::Trailing,
-        }
+    let index = StreamIndex::V4 {
+        directory: cfg.directory,
+        capacity: cfg.front_capacity_bytes,
     };
     let origin = source.stream_position()?;
     let stride = cfg.source_stride_bytes;
@@ -205,9 +82,8 @@ where
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BoundedStream {
-    /// The encoded file. Written in order, except the head unit-table
-    /// reservation ([`LossyUnitIndex::Reserved`]), which is written again
-    /// after the last band.
+    /// The encoded file. Written in order, except an optional reserved front
+    /// directory slot patched after the last band.
     Output,
     /// Index scratch: the records the nested pass codes ahead of pass 2,
     /// then one varint per main record; read back in pass 2 and at the end.

@@ -101,11 +101,7 @@ impl HeadInput for Cursor<'_> {
     fn varint(&mut self) -> Result<u64, Error> {
         crate::read_varint(|| self.u8())
     }
-    #[cfg(feature = "v3")]
-    fn pos(&self) -> u64 {
-        self.pos
-    }
-    #[cfg(any(feature = "v3", all(feature = "lab", feature = "std")))]
+    #[cfg(all(feature = "lab", feature = "std"))]
     fn mark(&self) -> crate::trace::Mark {
         crate::trace::Mark::Abs(self.pos)
     }

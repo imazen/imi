@@ -176,34 +176,6 @@ fn corrupt_streams_do_not_panic() {
 
 /// Decodes with the kernels and with the scalar reference.
 pub(crate) fn both(enc: &[u8]) -> (Result<Vec<u8>, Error>, Result<Vec<u8>, Error>) {
-    #[cfg(feature = "v3")]
-    {
-        let run = |simd: bool| {
-            let (info, color, body, lossy) =
-                crate::v1::lossy_body(enc)?.ok_or(Error::Corrupt("not a lossy file"))?;
-            if info.width as u64 * info.height as u64 > 1 << 20 {
-                return Err(Error::TooLarge);
-            }
-            let mut out = vec![0u8; info.checked_buffer_len().ok_or(Error::TooLarge)?];
-            let rb = info.row_bytes();
-            decode_lossy_impl(
-                info,
-                crate::parse::header::HEADER_VERSION,
-                color,
-                lossy,
-                body,
-                &mut out,
-                rb,
-                1,
-                &crate::Limits::DEFAULT,
-                simd,
-                false,
-            )?;
-            Ok(out)
-        };
-        (run(true), run(false))
-    }
-    #[cfg(not(feature = "v3"))]
     {
         let a = crate::decode(enc).map(|(_, px)| px);
         let b = (|| -> Result<Vec<u8>, Error> {
@@ -316,151 +288,10 @@ fn simd_matches_reference_on_corrupt_streams() {
         // `kernels_match_on_random_lane_data` for the raw comparison.
         // V4 adds per-object checksums, so most bit flips are caught before
         // reaching entropy decode.
-        if cfg!(feature = "v3") {
-            assert!(compared > 40, "{compared}: {errs:?}");
-        } else {
-            assert!(
-                errs.contains_key("Corrupt(\"V4 object checksum mismatch\")"),
-                "{compared}: {errs:?}"
-            );
-        }
-    }
-}
-
-/// Random stripe payloads: the SIMD and scalar entropy decoders must agree
-/// on coefficients, EOBs and words consumed, overrun or not, for every
-/// entropy mode (run-level, split-Huffman side info + unpack).
-#[cfg(feature = "v3")]
-#[test]
-fn kernels_match_on_random_lane_data() {
-    let (w, h) = (300, 50);
-    let px = test_image(w, h, 11);
-    let info = ImageInfo::new(w, h, Channels::Rgb, SampleType::U8);
-    for entropy in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf] {
-        for color in [LossyColor::Xyb, LossyColor::YCoCg] {
-            let enc = encode_lossy(
-                &px,
-                w as usize * 3,
-                &info,
-                &Metadata::default(),
-                &LossyConfig::new(80.0)
-                    .with_color(color)
-                    .with_entropy(entropy),
-            )
-            .unwrap();
-            let mut p = parse_lossy(&enc).unwrap();
-            let mut seed = 0x1234_5678u64;
-            let mut bufs: Vec<Vec<u8>> = Vec::new();
-            for trial in 0..60 {
-                let len = 64 + 2 * (trial * 37 % 900);
-                let b: Vec<u8> = (0..len)
-                    .map(|_| {
-                        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-                        (seed >> 56) as u8
-                    })
-                    .collect();
-                bufs.push(b);
-            }
-            for b in &bufs {
-                for s in 0..p.stripes.len() {
-                    p.stripes[s] = b;
-                    // Drop the spare write-target slots before comparing.
-                    let trim = |x: Result<(Vec<i32>, Vec<u8>, usize, usize), Error>| {
-                        x.map(|(mut q, mut e, wp, len)| {
-                            q.truncate(q.len() - 64);
-                            e.truncate(e.len() - 1);
-                            (q, e, wp, len)
-                        })
-                    };
-                    let a = trim(decode_stripe_raw(
-                        &p,
-                        s,
-                        Group::ALL,
-                        true,
-                        Vec::new(),
-                        Vec::new(),
-                    ));
-                    let r = trim(decode_stripe_raw(
-                        &p,
-                        s,
-                        Group::ALL,
-                        false,
-                        Vec::new(),
-                        Vec::new(),
-                    ));
-                    match (a, r) {
-                        (Ok(a), Ok(r)) => {
-                            if a != r {
-                                let qd = a.0.iter().zip(&r.0).position(|(x, y)| x != y);
-                                let ed = a.1.iter().zip(&r.1).position(|(x, y)| x != y);
-                                panic!(
-                                    "{entropy:?} {color:?} stripe {s} len {}: q@{qd:?} {:?} eob@{ed:?} wp {} vs {} (len {})",
-                                    b.len(),
-                                    qd.map(|i| (a.0[i], r.0[i], i / 64, i % 64)),
-                                    a.2,
-                                    r.2,
-                                    a.3
-                                );
-                            }
-                        }
-                        (a, r) => assert_eq!(a.is_ok(), r.is_ok()),
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Valid stripes: the SIMD entropy kernels and the scalar reference agree
-/// on coefficients, EOBs and words consumed for every entropy mode.
-#[cfg(feature = "v3")]
-#[test]
-fn entropy_tier_parity_on_valid_stripes() {
-    let (w, h) = (200u32, 75u32);
-    let px = test_image(w, h, 5);
-    let info = ImageInfo::new(w, h, Channels::Rgb, SampleType::U8);
-    for entropy in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf] {
-        for color in [LossyColor::Xyb, LossyColor::YCoCg] {
-            let enc = encode_lossy(
-                &px,
-                w as usize * 3,
-                &info,
-                &Metadata::default(),
-                &LossyConfig::new(85.0)
-                    .with_color(color)
-                    .with_entropy(entropy),
-            )
-            .unwrap();
-            let p = parse_lossy(&enc).unwrap();
-            // Drop the spare write-target slots before comparing.
-            let trim = |x: Result<(Vec<i32>, Vec<u8>, usize, usize), Error>| {
-                x.map(|(mut q, mut e, wp, len)| {
-                    q.truncate(q.len() - 64);
-                    e.truncate(e.len() - 1);
-                    (q, e, wp, len)
-                })
-                .unwrap()
-            };
-            for s in 0..p.stripes.len() {
-                let a = trim(decode_stripe_raw(
-                    &p,
-                    s,
-                    Group::ALL,
-                    true,
-                    Vec::new(),
-                    Vec::new(),
-                ));
-                let r = trim(decode_stripe_raw(
-                    &p,
-                    s,
-                    Group::ALL,
-                    false,
-                    Vec::new(),
-                    Vec::new(),
-                ));
-                assert_eq!(a, r, "{entropy:?} {color:?} stripe {s}");
-            }
-        }
+        assert!(
+            errs.contains_key("Corrupt(\"V4 object checksum mismatch\")"),
+            "{compared}: {errs:?}"
+        );
     }
 }
 
@@ -617,35 +448,6 @@ fn float_linear_roundtrip() {
     }
 }
 
-/// Bright HDR values at high quality need 32-bit DCs (I32 DC image).
-#[cfg(feature = "v3")]
-#[test]
-fn hdr_float_uses_i32_dc_image() {
-    let (w, h) = (16, 8);
-    let lin: Vec<f32> = (0..w * h * 3)
-        .map(|i| 10.0 + (i % 7) as f32 * 0.01)
-        .collect();
-    let bytes: Vec<u8> = lin.iter().flat_map(|v| v.to_ne_bytes()).collect();
-    let info = ImageInfo::new(w, h, Channels::Rgb, SampleType::F32);
-    let enc = encode_lossy(
-        &bytes,
-        w as usize * 12,
-        &info,
-        &Metadata::default(),
-        &LossyConfig::new(116.0),
-    )
-    .unwrap();
-    let p = parse_lossy(&enc).unwrap();
-    assert_eq!(p.dc.as_ref().unwrap().info.sample, SampleType::I32);
-    let (_, out) = crate::decode(&enc).unwrap();
-    for (c, &v) in out.as_chunks::<4>().0.iter().zip(&lin) {
-        let d = f32::from_ne_bytes(*c);
-        assert!((d - v).abs() < 0.01 * v, "{d} vs {v}");
-    }
-    let (a, b) = both(&enc);
-    assert_eq!(a.unwrap(), b.unwrap());
-}
-
 /// Row streaming produces exactly the full decode, for every pixel format.
 #[test]
 fn stream_matches_full_decode() {
@@ -771,43 +573,6 @@ fn gray_and_alpha_layouts() {
     }
 }
 
-/// 16-bit XYB through each supported transfer, YCoCg on request, and the
-/// YCoCg fallback for an unsupported transfer.
-#[cfg(feature = "v3")]
-#[test]
-fn sixteen_bit_transfers() {
-    let (w, h) = (48, 40);
-    let px = test_image16(w, h, 8);
-    for (tc, color, want) in [
-        (13u8, LossyColor::Xyb, LossyColor::Xyb),
-        (16, LossyColor::Xyb, LossyColor::Xyb),
-        (18, LossyColor::Xyb, LossyColor::Xyb),
-        (16, LossyColor::YCoCg, LossyColor::YCoCg),
-        (1, LossyColor::Xyb, LossyColor::YCoCg),
-    ] {
-        let mut info = ImageInfo::new(w, h, Channels::Rgb, SampleType::U16);
-        info.cicp.transfer_characteristics = tc;
-        let enc = encode_lossy(
-            &px,
-            w as usize * 6,
-            &info,
-            &Metadata::default(),
-            &LossyConfig::new(100.0).with_color(color),
-        )
-        .unwrap();
-        let p = parse_lossy(&enc).unwrap();
-        assert_eq!(p.color, want, "tc {tc}");
-        let (_, out) = crate::decode(&enc).unwrap();
-        let ps = ssim2_16(&px, &out, w);
-        // Sanity bound only (catches a broken decode): the code values are
-        // scored as if sRGB, which they are not for PQ/HLG; quality is judged
-        // in imij-bench.
-        assert!(ps > 75.0, "tc {tc} {color:?}: ssim2 {ps}");
-        let (a, b) = both(&enc);
-        assert_eq!(a.unwrap(), b.unwrap(), "tc {tc}");
-    }
-}
-
 /// Adaptive quantization: per-block multipliers in the DC image's fourth
 /// channel; SIMD = scalar, streaming = full decode, quality stays sane.
 #[test]
@@ -819,12 +584,6 @@ fn adaptive_quantization() {
     cfg.aq_gamma = 0.4;
     cfg.aq_r0 = 2.0;
     let enc = encode_lossy(&px, w as usize * 3, &info, &Metadata::default(), &cfg).unwrap();
-    #[cfg(feature = "v3")]
-    {
-        let p = parse_lossy(&enc).unwrap();
-        assert!(p.aq);
-    }
-    #[cfg(not(feature = "v3"))]
     {
         let session = crate::decode_resources::DecodeSession::new(
             crate::decode_resources::DecodePolicy::default(),
@@ -1261,28 +1020,6 @@ fn column_groups_same_pixels() {
 /// Full decode (threads).
 #[cfg(feature = "std")]
 fn decode_ways(enc: &[u8], simd: bool, threads: usize) -> Result<Vec<u8>, Error> {
-    #[cfg(feature = "v3")]
-    {
-        let (info, color, body, lossy) =
-            crate::v1::lossy_body(enc)?.ok_or(Error::Corrupt("not a lossy file"))?;
-        let mut out = vec![0u8; info.checked_buffer_len().ok_or(Error::TooLarge)?];
-        let rb = info.row_bytes();
-        decode_lossy_impl(
-            info,
-            crate::parse::header::HEADER_VERSION,
-            color,
-            lossy,
-            body,
-            &mut out,
-            rb,
-            threads,
-            &crate::Limits::DEFAULT,
-            simd,
-            false,
-        )?;
-        Ok(out)
-    }
-    #[cfg(not(feature = "v3"))]
     {
         let _ = simd;
         let info = crate::header(enc)?.info;
@@ -1295,25 +1032,6 @@ fn decode_ways(enc: &[u8], simd: bool, threads: usize) -> Result<Vec<u8>, Error>
 
 #[cfg(feature = "std")]
 fn stream_decode(enc: &[u8]) -> Result<Vec<u8>, Error> {
-    #[cfg(feature = "v3")]
-    {
-        let (info, color, body, lossy) =
-            crate::v1::lossy_body(enc)?.ok_or(Error::Corrupt("not a lossy file"))?;
-        let mut sd = LossyStream::new(
-            info.clone(),
-            crate::parse::header::HEADER_VERSION,
-            color,
-            lossy,
-            body,
-        )?;
-        let rb = info.row_bytes();
-        let mut out = vec![0u8; rb * info.height as usize];
-        for y in 0..info.height as usize {
-            sd.next_row(&mut out[y * rb..(y + 1) * rb])?;
-        }
-        Ok(out)
-    }
-    #[cfg(not(feature = "v3"))]
     {
         let mut sd = crate::StreamDecoder::new(enc)?;
         let info = sd.info().clone();
@@ -1349,155 +1067,6 @@ fn column_groups_automatic() {
         crate::decode(&auto).unwrap().1,
         crate::decode(&none).unwrap().1
     );
-}
-
-/// Inter frames: blocks coded "keep" leave the reference pixels untouched,
-/// every decode path agrees, and the file is not decodable without its
-/// reference.
-#[cfg(all(feature = "std", feature = "v3"))]
-#[test]
-fn keep_reference_blocks() {
-    let (w, h) = (203u32, 45u32);
-    let reference = test_image(w, h, 7);
-    // The current frame: the reference with a changed band.
-    let mut cur = reference.clone();
-    for y in 10..25 {
-        for x in 60..140 {
-            for c in 0..3 {
-                cur[((y * w + x) * 3 + c) as usize] ^= 0x5A;
-            }
-        }
-    }
-    let info = ImageInfo::new(w, h, Channels::Rgb, SampleType::U8);
-    let rb = info.row_bytes();
-    for cfg in [
-        LossyConfig::new(85.0),
-        LossyConfig::new(60.0).with_stripe_block_rows(2),
-        {
-            let mut c = LossyConfig::new(90.0);
-            c.aq_gamma = 0.5;
-            c.column_groups = Some(64);
-            c
-        },
-    ] {
-        // The reference as a decoder would hold it: an intra frame's decode.
-        let rf = encode_lossy(&reference, rb, &info, &Metadata::default(), &cfg).unwrap();
-        let (_, ref_rec) = crate::decode(&rf).unwrap();
-        let enc = encode_lossy_frame(
-            &cur,
-            rb,
-            &info,
-            &Metadata::default(),
-            &cfg,
-            Some((&reference, rb)),
-        )
-        .unwrap();
-        assert!(
-            crate::decode(&enc).is_err(),
-            "decodes without its reference"
-        );
-        let (body_info, color, body, lossy) = crate::v1::lossy_body(&enc).unwrap().unwrap();
-        let mut want: Option<Vec<u8>> = None;
-        for (simd, threads) in [(true, 1), (false, 1), (true, 3), (false, 4)] {
-            let mut out = ref_rec.clone();
-            decode_lossy_impl(
-                body_info.clone(),
-                crate::parse::header::HEADER_VERSION,
-                color,
-                lossy,
-                body,
-                &mut out,
-                rb,
-                threads,
-                &crate::Limits::DEFAULT,
-                simd,
-                true,
-            )
-            .unwrap();
-            match &want {
-                None => want = Some(out),
-                Some(wv) => assert!(&out == wv, "paths differ: simd {simd} threads {threads}"),
-            }
-        }
-        let out = want.unwrap();
-        // Rows outside the changed band are kept blocks: exactly the reference.
-        let kept = (0..h as usize)
-            .filter(|&y| !(8..32).contains(&y))
-            .all(|y| out[y * rb..(y + 1) * rb] == ref_rec[y * rb..(y + 1) * rb]);
-        assert!(kept, "unchanged rows were not kept");
-        let maxerr = |px: &[u8]| {
-            px.iter()
-                .zip(&cur)
-                .map(|(a, b)| (*a as i32 - *b as i32).unsigned_abs())
-                .max()
-                .unwrap()
-        };
-        let intra = encode_lossy(&cur, rb, &info, &Metadata::default(), &cfg).unwrap();
-        let (e_inter, e_intra) = (maxerr(&out), maxerr(&crate::decode(&intra).unwrap().1));
-        assert!(
-            e_inter <= e_intra + 8,
-            "inter max error {e_inter} vs intra {e_intra}"
-        );
-    }
-}
-
-#[cfg(feature = "v3")]
-#[test]
-fn subblocks_scalar_simd_and_hostile_records_agree() {
-    let (w, h) = (73, 25);
-    let info = ImageInfo::new(w, h, Channels::Rgb, SampleType::U8);
-    let px = test_image(w, h, 57);
-    for entropy in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf] {
-        let cfg = LossyConfig::new(43.0)
-            .with_entropy(entropy)
-            .with_compact_streams(true)
-            .with_channel_layouts([
-                LossyChannelLayout::new(LossyTransform::Adaptive4, ChannelSampling::Full),
-                LossyChannelLayout::new(LossyTransform::Dct2, ChannelSampling::HalfHorizontal),
-                LossyChannelLayout::new(LossyTransform::Dct4, ChannelSampling::HalfBoth),
-            ]);
-        let file = encode_lossy(&px, w as usize * 3, &info, &Metadata::default(), &cfg).unwrap();
-        let (_, color, body, lossy) = crate::v1::lossy_body(&file).unwrap().unwrap();
-        for i in 0..256 {
-            let mut data = body.to_vec();
-            if i != 0 {
-                let at = (i * 797) % data.len();
-                data[at] ^= 1 << (i % 8);
-            }
-            let mut reference = vec![0; px.len()];
-            let mut optimized = vec![0; px.len()];
-            let a = decode_lossy_impl(
-                info.clone(),
-                crate::parse::header::HEADER_VERSION,
-                color,
-                lossy,
-                &data,
-                &mut reference,
-                w as usize * 3,
-                1,
-                &crate::Limits::DEFAULT,
-                false,
-                false,
-            );
-            let b = decode_lossy_impl(
-                info.clone(),
-                crate::parse::header::HEADER_VERSION,
-                color,
-                lossy,
-                &data,
-                &mut optimized,
-                w as usize * 3,
-                4,
-                &crate::Limits::DEFAULT,
-                true,
-                false,
-            );
-            assert_eq!(a.is_ok(), b.is_ok(), "{entropy:?} mutation {i}");
-            if a.is_ok() {
-                assert_eq!(reference, optimized, "{entropy:?} mutation {i}");
-            }
-        }
-    }
 }
 
 #[test]
@@ -1553,13 +1122,6 @@ fn automatic_stripes_cap_stripe_area_per_decode_tier() {
         &LossyConfig::new(50.0),
     )
     .unwrap();
-    #[cfg(feature = "v3")]
-    {
-        let (_, _, body) = crate::v1::parse_header(&file).unwrap();
-        // SPEC 2.8: the lossy head starts with the stripe height.
-        assert_eq!(body[0], 8, "300 wide: 64-row stripes (8 block rows)");
-    }
-    #[cfg(not(feature = "v3"))]
     {
         let session = crate::decode_resources::DecodeSession::new(
             crate::decode_resources::DecodePolicy::default(),
@@ -1576,228 +1138,6 @@ fn automatic_stripes_cap_stripe_area_per_decode_tier() {
         );
     }
     assert_eq!(crate::decode(&file).unwrap().1.len(), px.len());
-}
-
-#[cfg(feature = "v3")]
-#[test]
-fn dc_stripes_keep_a_minimum_count_per_tier() {
-    use crate::DecodeSpeed as D;
-    // 4096 wide: above Compact's one-DC-stripe size.
-    let px = |speed: Option<D>, sb: u32, h: u32| {
-        let mut cfg = LossyConfig::new(50.0);
-        cfg.decode_speed = speed;
-        dc_stripe_rows(&cfg, sb, 4096, h) * 8
-    };
-    // Balanced/default: >= 32 DC stripes; floor 64 rows.
-    for (h, rows) in [
-        (64, 64),
-        (256, 64),
-        (1024, 64),
-        (2048, 64),
-        (4096, 128),
-        (8192, 256),
-    ] {
-        assert_eq!(px(None, 8, h), rows, "default {h}");
-        assert_eq!(px(Some(D::Balanced), 2, h), rows, "balanced {h}");
-    }
-    // Compact: >= 8 DC stripes; >= 16 with a decoder memory budget.
-    let budget = |h: u32| {
-        let cfg = LossyConfig::new(50.0)
-            .with_decode_speed(D::Compact)
-            .with_decoder_memory_limit(crate::DecoderMemoryLimit::new(u64::MAX));
-        dc_stripe_rows(&cfg, 8, 4096, h) * 8
-    };
-    for (h, rows, budgeted) in [
-        (512, 64, 64),
-        (1024, 128, 64),
-        (2048, 256, 128),
-        (4096, 512, 256),
-        (8192, 1024, 512),
-    ] {
-        assert_eq!(px(Some(D::Compact), 8, h), rows, "compact {h}");
-        assert_eq!(budget(h), budgeted, "compact budgeted {h}");
-    }
-    // Fast/Fastest: unchanged 8 block rows; whole lossy stripes always.
-    assert_eq!(px(Some(D::Fast), 4, 8192), 64);
-    assert_eq!(px(Some(D::Fastest), 1, 8192), 64);
-    assert_eq!(px(None, 3, 8192) % 24, 0);
-    // Compact: one DC stripe up to 65,536 pixels, without a memory budget.
-    let one = |w: u32, h: u32, sb: u32, budget: bool| {
-        let mut cfg = LossyConfig::new(50.0).with_decode_speed(D::Compact);
-        if budget {
-            cfg = cfg.with_decoder_memory_limit(crate::DecoderMemoryLimit::new(u64::MAX));
-        }
-        dc_stripe_rows(&cfg, sb, w, h) * 8
-    };
-    assert_eq!(one(256, 256, 8, false), 256);
-    assert_eq!(one(64, 1024, 8, false), 1024);
-    assert_eq!(one(128, 512, 1, false), 512);
-    assert_eq!(one(1024, 64, 8, false), 64);
-    assert_eq!(one(200, 100, 8, false), 128, "whole lossy stripes");
-    assert_eq!(one(257, 256, 8, false), 64, "above 65,536 pixels");
-    assert_eq!(one(256, 256, 8, true), 64, "memory budget");
-    let mut balanced = LossyConfig::new(50.0);
-    balanced.decode_speed = Some(D::Balanced);
-    assert_eq!(dc_stripe_rows(&balanced, 8, 256, 256) * 8, 64);
-    // An encoded small Compact image has one DC stripe and decodes the same
-    // on one and four threads (one shared DC unit).
-    let info = ImageInfo::new(160, 400, Channels::Rgb, SampleType::U8);
-    let px = test_image(160, 400, 3);
-    let cfg = LossyConfig::new(30.0).with_decode_speed(D::Compact);
-    let file = encode_lossy(&px, 480, &info, &Metadata::default(), &cfg).unwrap();
-    let p = parse_lossy(&file).unwrap();
-    assert!(p.dc.as_ref().unwrap().hs >= p.g.bh, "one DC stripe");
-    assert!(p.g.stripes() > 1);
-    let (_, want) = crate::decode(&file).unwrap();
-    let mut got = vec![0u8; want.len()];
-    decode_test_pool(&file, &mut got, 480, 4);
-    assert!(got == want);
-    // An encoded tall image decodes with its taller DC stripes.
-    let info = ImageInfo::new(16, 4100, Channels::Rgb, SampleType::U8);
-    let pixels: Vec<u8> = (0..16 * 4100 * 3).map(|i| (i * 13 % 247) as u8).collect();
-    let file = crate::encode_lossy(
-        &pixels,
-        info.row_bytes(),
-        &info,
-        &crate::Metadata::default(),
-        &LossyConfig::new(40.0),
-    )
-    .unwrap();
-    assert_eq!(crate::decode(&file).unwrap().1.len(), pixels.len());
-}
-
-/// Serializes the tests that switch the process-global DC scheduling mode.
-#[cfg(feature = "std")]
-#[cfg(feature = "v3")]
-static DC_MODE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// Shared DC units (each DC stripe decoded once, its rows handed to the
-/// items of its lossy stripes) give the same pixels as per-item DC decodes
-/// and the serial decode: tall DC stripes, DC stripes declaring rows past
-/// the image, column groups, alpha, gray and 16-bit samples.
-#[cfg(all(feature = "std", feature = "v3"))]
-#[test]
-fn shared_dc_same_pixels() {
-    let _lock = DC_MODE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    use crate::DecodeSpeed::{Balanced, Compact, Fast};
-    use Channels::{Gray, Rgb, Rgba};
-    use SampleType::{U8, U16};
-    let cases = [
-        (96u32, 1100u32, Rgb, U8, 1u32, Compact, None),
-        (80, 777, Rgb, U8, 2, Compact, None),
-        (300, 40, Rgb, U8, 1, Fast, None),
-        (200, 333, Rgba, U8, 1, Compact, Some(64u32)),
-        (130, 520, Gray, U16, 1, Balanced, Some(48)),
-    ];
-    for (w, h, ch, sample, sb, speed, groups) in cases {
-        let info = ImageInfo::new(w, h, ch, sample);
-        let rb = info.row_bytes();
-        let px: Vec<u8> = (0..rb * h as usize)
-            .map(|i| ((i / rb) * 7 + (i % rb) * 3 + (i * 131 % 23)) as u8)
-            .collect();
-        let mut cfg = LossyConfig::new(60.0)
-            .with_stripe_block_rows(sb)
-            .with_decode_speed(speed);
-        cfg.column_groups = groups;
-        let enc = encode_lossy(&px, rb, &info, &Metadata::default(), &cfg).unwrap();
-        let p = parse_lossy(&enc).unwrap();
-        assert!(
-            p.dc.as_ref().unwrap().hs > p.g.sb,
-            "{w}x{h}: DC stripes span several"
-        );
-        // One worker decodes each lossy stripe's DC rows when it needs them;
-        // the streaming decoder and the bounded session agree.
-        let (_, want) = crate::decode(&enc).unwrap();
-        let mut sd = crate::StreamDecoder::new(&enc).unwrap();
-        let mut row = vec![0u8; rb];
-        for y in 0..h as usize {
-            assert!(sd.next_row(&mut row).unwrap());
-            assert!(row == want[y * rb..][..rb], "{w}x{h} {ch:?} stream row {y}");
-        }
-        let mut got = vec![0u8; want.len()];
-        crate::decode_resources::DecodeSession::new(Default::default())
-            .decode_into(&enc, &mut got, rb)
-            .unwrap();
-        assert!(got == want, "{w}x{h} {ch:?} session");
-        // Shared DC is worker scheduling: no thread host, nothing to share.
-        #[cfg(not(target_family = "wasm"))]
-        for shared in [2, 1, 0] {
-            super::set_shared_dc(shared);
-            for threads in [2, 3, 8, 24] {
-                let used = super::SHARED_DC_USED.with(|n| n.get());
-                let mut got = vec![0u8; want.len()];
-                crate::decode_into_threads(&enc, &mut got, rb, threads).unwrap();
-                assert!(
-                    got == want,
-                    "{w}x{h} {ch:?} shared {shared} threads {threads}"
-                );
-                // Every case has too few DC stripes for 24 threads.
-                if threads == 24 {
-                    let now = super::SHARED_DC_USED.with(|n| n.get());
-                    assert_eq!(now > used, shared != 0, "{w}x{h} {ch:?} shared {shared}");
-                }
-            }
-        }
-        super::set_shared_dc(super::SHARED_DC);
-    }
-}
-
-/// A failed shared DC decode (here: cancellation part way down a DC stripe)
-/// returns its error from every threaded decode instead of leaving the
-/// items that wait for its rows blocked.
-#[cfg(all(feature = "std", feature = "v3", not(target_family = "wasm")))]
-#[test]
-fn shared_dc_error_returns() {
-    let _lock = DC_MODE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    // 64 lossy stripes, 8 DC stripes: too few for 8 or 24 threads.
-    let (w, h) = (64u32, 512u32);
-    let info = ImageInfo::new(w, h, Channels::Rgb, SampleType::U8);
-    let px = test_image(w, h, 7);
-    let cfg = LossyConfig::new(50.0)
-        .with_stripe_block_rows(1)
-        .with_decode_speed(crate::DecodeSpeed::Compact);
-    let enc = encode_lossy(&px, w as usize * 3, &info, &Metadata::default(), &cfg).unwrap();
-    let (dinfo, _, _) = crate::v1::parse_header(&enc).unwrap();
-    let rb = dinfo.row_bytes();
-    let mut out = vec![0u8; rb * h as usize];
-    for (mode, threads, after) in [
-        (2u8, 8usize, 5usize),
-        (2, 8, 20),
-        (2, 8, 60),
-        (2, 24, 40),
-        (1, 8, 5),
-        (1, 8, 40),
-        (1, 24, 60),
-    ] {
-        super::set_shared_dc(mode);
-        let calls = core::sync::atomic::AtomicUsize::new(0);
-        let check = || {
-            if calls.fetch_add(1, core::sync::atomic::Ordering::Relaxed) >= after {
-                Err(Error::Cancelled)
-            } else {
-                Ok(())
-            }
-        };
-        let p = parse_lossy(&enc).unwrap();
-        assert!(p.dc.as_ref().unwrap().hs > p.g.sb);
-        let used = super::SHARED_DC_USED.with(|n| n.get());
-        let r = decode_lossy_parsed_checked::<false>(
-            p,
-            &mut out,
-            rb,
-            threads,
-            &crate::Limits::default(),
-            true,
-            false,
-            &check,
-        );
-        assert!(
-            matches!(r, Err(Error::Cancelled)),
-            "mode {mode} threads {threads} after {after}: {r:?}"
-        );
-        assert!(super::SHARED_DC_USED.with(|n| n.get()) > used, "not shared");
-    }
-    super::set_shared_dc(super::SHARED_DC);
 }
 
 /// LAB: jpegli's field as an AQ map (`aq_field`): codes reach the DC
@@ -1969,50 +1309,6 @@ fn caller_aq_map() {
     }
 }
 
-/// Text-like ink on a flat page next to a texture: exact blocks for sure.
-#[cfg(feature = "v3")]
-fn exact_page(w: usize, h: usize, n: usize) -> Vec<u8> {
-    let mut v = alloc::vec![255u8; w * h * n];
-    for y in 0..h {
-        for x in 0..w {
-            let o = (y * w + x) * n;
-            if x < w / 2 {
-                if (x % 9 < 2 && y % 13 > 2) || (y % 13 == 7 && x % 17 < 11) {
-                    v[o..o + 3].copy_from_slice(&[20, 30, 90]);
-                }
-            } else {
-                for c in 0..3 {
-                    v[o + c] = ((x * 31 + y * 17 + c * 50) % 200) as u8 + 20;
-                }
-            }
-            if n == 4 {
-                v[o + 3] = (x + y) as u8;
-            }
-        }
-    }
-    v
-}
-
-#[cfg(feature = "v3")]
-#[test]
-fn exact_blocks_simd_matches_reference() {
-    for (ch, n) in [(Channels::Rgb, 3), (Channels::Rgba, 4)] {
-        for (w, h) in [(13usize, 9usize), (64, 64), (200, 75)] {
-            for q in [30.0, 70.0, 95.0] {
-                let px = exact_page(w, h, n);
-                let info = ImageInfo::new(w as u32, h as u32, ch, SampleType::U8);
-                let mut cfg = LossyConfig::new(q);
-                cfg.exact_blocks = Some(3.0);
-                let enc = encode_lossy(&px, w * n, &info, &Metadata::default(), &cfg).unwrap();
-                let p = parse_lossy(&enc).unwrap();
-                assert!(p.exact.is_some(), "{w}x{h} {ch:?} q{q}: no exact block");
-                let (a, b) = both(&enc);
-                assert_eq!(a.unwrap(), b.unwrap(), "{w}x{h} {ch:?} q{q}");
-            }
-        }
-    }
-}
-
 /// LAB: the per-encode switch defaults are the process-global switches'
 /// initial values (imij-cmp starts every cell from them).
 #[cfg(feature = "lab")]
@@ -2090,7 +1386,7 @@ fn recon_chunks_agree() {
         for cfg in configs {
             let enc =
                 encode_lossy(data, info.row_bytes(), &info, &Metadata::default(), &cfg).unwrap();
-            if !cfg!(any(feature = "v3", feature = "extended")) && sample == SampleType::F32 {
+            if !cfg!(feature = "extended") && sample == SampleType::F32 {
                 // The V4-only test routes use public decoder admission.
                 // Encoding remains available in the baseline decoder build.
                 let (whole, stream) = both(&enc);
@@ -2156,89 +1452,6 @@ fn recon_bias_moves_default_layout_pixels() {
                 moved > p0.len() / 20,
                 "{color:?} {b:?}: {moved} values moved"
             );
-        }
-    }
-}
-
-/// Superblocks with a reconstruction bias (user decision 2026-10-10): one
-/// file declares both; the bias applies to 8x8 blocks only, merged blocks
-/// are dequantized without it (SPEC 2.9). With the coefficients and merges
-/// fixed (no exact blocks; the selector prices without the bias), every
-/// merged block decodes the same with and without the bias and 8x8 blocks
-/// move; the SIMD kernels equal the scalar path.
-#[cfg(all(feature = "v3", feature = "lab"))]
-#[test]
-fn superblocks_with_recon_bias() {
-    use crate::parse::header::Feature;
-    let (w, h) = (256u32, 160u32);
-    let px = test_image(w, h, 5);
-    let info = ImageInfo::new(w, h, Channels::Rgb, SampleType::U8);
-    let enc = |c: &LossyConfig| {
-        encode_lossy(&px, info.row_bytes(), &info, &Metadata::default(), c).unwrap()
-    };
-    for color in [LossyColor::Xyb, LossyColor::YCoCg] {
-        for q in [20.0f32, 50.0] {
-            let what = alloc::format!("{color:?} q{q}");
-            let mut base = LossyConfig::new(q)
-                .with_color(color)
-                .with_decode_speed(crate::DecodeSpeed::Compact);
-            base.exact_blocks = Some(0.0);
-            base.lab.superblocks = Some(true);
-            let mut biased = base.clone();
-            biased.lab.recon_bias = Some(ReconBias {
-                k: 10,
-                b: [
-                    [[64, 48], [32, 16]],
-                    [[48, 32], [24, 12]],
-                    [[48, 32], [24, 12]],
-                ],
-            });
-            let (plain, file) = (enc(&base), enc(&biased));
-            let declared = crate::v1::parse_header_lossy(&file).unwrap().3;
-            assert!(declared.allows(Feature::Superblocks), "{what}");
-            assert!(declared.allows(Feature::ReconBias), "{what}");
-            let (d0, s0) = both(&plain);
-            let (d1, s1) = both(&file);
-            let (d0, d1) = (d0.unwrap(), d1.unwrap());
-            assert_eq!(s0.unwrap(), d0, "{what}: unbiased, scalar differs");
-            assert_eq!(s1.unwrap(), d1, "{what}: biased, scalar differs");
-            // Per block: merged parents unchanged, some 8x8 block moved.
-            let roles = |f: &[u8]| {
-                let p = parse_lossy(f).unwrap();
-                assert_eq!(p.ngroups(), 1);
-                let mut all = alloc::vec![0u8; p.g.bw * p.g.bh];
-                let mut r = Vec::new();
-                for s in 0..p.g.stripes() {
-                    let (a, b) = p.g.rows(s);
-                    super::superblock::read_map(p.stripes[s], b - a, p.g.bw, &mut r).unwrap();
-                    if !r.is_empty() {
-                        all[a * p.g.bw..b * p.g.bw].copy_from_slice(&r);
-                    }
-                }
-                (all, p.g.bw)
-            };
-            let ((rl, bw), (rl0, _)) = (roles(&file), roles(&plain));
-            assert_eq!(rl, rl0, "{what}: merges differ with the bias");
-            let rb = info.row_bytes();
-            let block_eq = |bx: usize, by: usize| {
-                (by * 8..(by * 8 + 8).min(h as usize)).all(|y| {
-                    let x0 = bx * 8 * 3;
-                    let x1 = ((bx * 8 + 8).min(w as usize)) * 3;
-                    d0[y * rb + x0..y * rb + x1] == d1[y * rb + x0..y * rb + x1]
-                })
-            };
-            let (mut merged, mut moved) = (0, 0);
-            for (i, &role) in rl.iter().enumerate() {
-                let (bx, by) = (i % bw, i / bw);
-                if role != 0 {
-                    merged += 1;
-                    assert!(block_eq(bx, by), "{what}: merged block {bx},{by} moved");
-                } else if !block_eq(bx, by) {
-                    moved += 1;
-                }
-            }
-            assert!(merged > 0, "{what}: no merge");
-            assert!(moved > 0, "{what}: no 8x8 block moved");
         }
     }
 }
@@ -2582,77 +1795,6 @@ fn matrix_5_conformance_vectors() {
             steps,
             "q{q} steps"
         );
-    }
-}
-
-/// Small transforms (SPEC 2.11): forced 4x4 planes and the priced selector,
-/// with and without merges, decode the same through the SIMD kernels and
-/// the scalar reference, declare `small_transforms` (and `superblocks` only
-/// when something merges), and stay close to the source.
-#[cfg(all(feature = "v3", feature = "lab"))]
-#[test]
-fn small_transforms_decode_identically_on_every_kernel() {
-    use crate::parse::header::Feature;
-    let (w, h) = (200u32, 136u32);
-    let px = test_image(w, h, 9);
-    let info = ImageInfo::new(w, h, Channels::Rgb, SampleType::U8);
-    let enc = |c: &LossyConfig| {
-        encode_lossy(&px, info.row_bytes(), &info, &Metadata::default(), c).unwrap()
-    };
-    for (color, effort) in [
-        (LossyColor::Xyb, 7.5f32),
-        (LossyColor::YCoCg, 7.5),
-        // The trellis (XYB, efforts 9 and 10) on 8x8 and 4x4 planes.
-        (LossyColor::Xyb, 10.0),
-    ] {
-        for q in [10.0f32, 50.0, 90.0, 99.0] {
-            let base = LossyConfig::new(q).with_color(color).with_effort(effort);
-            let plain = enc(&base);
-            let e_plain = {
-                let d = both(&plain).0.unwrap();
-                px.iter()
-                    .zip(&d)
-                    .map(|(&a, &b)| (a as f64 - b as f64).powi(2))
-                    .sum::<f64>()
-                    / px.len() as f64
-            };
-            for (force, merges) in [
-                (Some(7u8), false),
-                (Some(1), false),
-                (Some(6), false),
-                (None, false),
-                (None, true),
-            ] {
-                let what =
-                    alloc::format!("{color:?} e{effort} q{q} force {force:?} merges {merges}");
-                let mut cfg = base.clone();
-                cfg.lab.small = Some(alloc::boxed::Box::new(SmallLab {
-                    split: force,
-                    ..SmallLab::on()
-                }));
-                cfg.lab.superblocks = Some(merges);
-                let file = enc(&cfg);
-                let declared = crate::v1::parse_header_lossy(&file).unwrap().3;
-                let p = parse_lossy(&file).unwrap();
-                if force.is_some() {
-                    assert!(declared.allows(Feature::SmallTransforms), "{what}");
-                    assert_eq!(p.map, MapKind::Joint, "{what}");
-                }
-                if p.map == MapKind::Joint {
-                    assert!(declared.allows(Feature::SmallTransforms), "{what}");
-                }
-                let (d, s) = both(&file);
-                let (d, s) = (d.unwrap(), s.unwrap());
-                assert!(d == s, "{what}: SIMD and scalar differ");
-                let e = px
-                    .iter()
-                    .zip(&d)
-                    .map(|(&a, &b)| (a as f64 - b as f64).powi(2))
-                    .sum::<f64>()
-                    / px.len() as f64;
-                assert!(e <= 3.0 * e_plain + 2.0, "{what}: mse {e} vs {e_plain}");
-            }
-        }
     }
 }
 

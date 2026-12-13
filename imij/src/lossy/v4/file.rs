@@ -80,11 +80,11 @@ impl<'a, 's, C: Fn() -> bool + Sync> LossyFile<'a, 's, C> {
     pub(super) fn inspection_setup(&self) -> &super::LossySetup {
         self.decoder.setup()
     }
-    #[cfg(all(test, not(feature = "v3")))]
+    #[cfg(test)]
     pub(crate) fn has_aq(&self) -> bool {
         matches!(self.decoder.setup().control, 1 | 4)
     }
-    #[cfg(all(test, not(feature = "v3")))]
+    #[cfg(test)]
     pub(crate) fn stripe_block_rows(&self) -> u32 {
         self.decoder.setup().rows
     }

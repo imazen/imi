@@ -408,15 +408,6 @@ mod tests {
         let mut metadata = Metadata::default();
         map.write_metadata(&mut metadata).unwrap();
         assert_eq!(metadata.chunks[0].tag, TAG);
-        #[cfg(feature = "v3")]
-        let cases = {
-            let legacy = config.encode_legacy_samples(input, &metadata).unwrap();
-            alloc::vec![
-                (legacy, LEGACY_TAG),
-                (config.encode_samples(input, &metadata).unwrap(), TAG),
-            ]
-        };
-        #[cfg(not(feature = "v3"))]
         let cases = alloc::vec![(config.encode_samples(input, &metadata).unwrap(), TAG)];
         for (file, tag) in cases {
             let (_, observed) = crate::probe(&file).unwrap();

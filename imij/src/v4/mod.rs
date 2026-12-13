@@ -10,6 +10,7 @@ pub(crate) mod admitted;
 mod checks;
 pub(crate) mod coverage;
 pub(crate) mod decode;
+#[cfg(feature = "encode")]
 pub(crate) mod emit;
 pub(crate) mod file;
 mod pixel_checks;
@@ -84,7 +85,7 @@ pub use file_write::{ChecksummedNumericFileEncoder, NumericFileEncoder};
 pub use read_at::NumericTileReader;
 #[cfg(feature = "encode")]
 pub(crate) use settings::JOINT_SETTINGS;
-#[cfg(any(feature = "v3", feature = "encode"))]
+#[cfg(feature = "encode")]
 pub(crate) use settings::RANGE_PARTITIONS;
 pub(crate) use settings::map_budget;
 pub use settings::{CellSettings, LossySettings};
@@ -117,6 +118,7 @@ mod atlas_tests;
 #[cfg(all(test, feature = "std", feature = "encode"))]
 pub(crate) mod region_tests;
 
+#[cfg(feature = "encode")]
 pub(crate) mod reframe;
 
 #[cfg(all(feature = "std", feature = "encode"))]

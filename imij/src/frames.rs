@@ -932,9 +932,6 @@ pub(crate) fn frame_control(payload: &[u8], version: u8) -> Result<FrameControl<
                 // The digest: an algorithm byte and that algorithm's width of
                 // bytes, or (header version 2 only) exactly eight bytes of
                 // XXH3-64, written before 2026-10-25.
-                #[cfg(feature = "v3")]
-                let legacy = version == crate::parse::header::HEADER_VERSION_2;
-                #[cfg(not(feature = "v3"))]
                 let legacy = false;
                 let hash = if legacy && rr.remaining() == 8 {
                     crate::Digest::from_bytes(crate::HashAlgorithm::Xxh3_64, rr.bytes(8)?)
@@ -1087,10 +1084,6 @@ impl<'a> FrameDecoder<'a> {
         // open controls and header fields are `Unsupported` here too (SPEC
         // 0.3, 1.3). Borrow only the controls and header: nested chunks,
         // checksums, limits and pixels are handled when the frame is read.
-        #[cfg(feature = "v3")]
-        if f.header.version != 4 {
-            admit_headers(&f, admission)?;
-        }
         let mut meta = f.metadata()?;
         let defaults = meta
             .chunks

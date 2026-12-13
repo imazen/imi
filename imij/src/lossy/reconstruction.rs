@@ -19,24 +19,3 @@ pub(super) struct Reconstruction<'a> {
     pub clear_q: bool,
     pub mode: LossyEntropy,
 }
-
-#[cfg(feature = "v3")]
-impl LossyParsed<'_> {
-    pub(super) fn reconstruction(&self) -> Reconstruction<'_> {
-        Reconstruction {
-            info: &self.info,
-            color: self.color,
-            xyb_power: false,
-            inv_scale: self.inv_scale,
-            dq: &self.dq,
-            bias: &self.bias,
-            transform: &self.transform,
-            layouts: self.layouts,
-            layout_steps: &self.layout_steps,
-            xfer16: &self.xfer16,
-            code0_skips: code0_skips(self),
-            clear_q: true,
-            mode: self.tables.mode,
-        }
-    }
-}

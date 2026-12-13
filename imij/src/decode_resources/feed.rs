@@ -167,13 +167,6 @@ impl Admission for Budget {
         }
         Ok(())
     }
-    #[cfg(feature = "v3")]
-    forward! {
-        local_ans(units:u128);
-        lossy(info: &ImageInfo, rows: u8, group: usize, color: LossyColor, layouts: &[LossyChannelLayout; 3]);
-        dc(parsed: &crate::v1::Parsed<'_>);
-        exact(parsed: &crate::v1::Parsed<'_>);
-    }
     forward! {
         check();
         coding_profile(header: &crate::Header);

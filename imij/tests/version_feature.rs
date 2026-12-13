@@ -36,9 +36,6 @@ fn only_wire_version_four_is_accepted() {
 
     // Every other header version byte must be rejected as Unsupported.
     for version in [0u8, 1, 2, 3, 5, 255] {
-        if cfg!(feature = "v3") && matches!(version, 2 | 3) {
-            continue;
-        }
         let mut bad = V4.to_vec();
         bad[9] = version;
         assert!(

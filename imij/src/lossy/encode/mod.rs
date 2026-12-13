@@ -32,62 +32,7 @@ pub(crate) fn encode_lossy(
     meta: &Metadata,
     cfg: &LossyConfig,
 ) -> Result<Vec<u8>, Error> {
-    #[cfg(feature = "v3")]
-    {
-        encode_lossy_with_progress(pixels, stride, info, meta, cfg, &how_far::NoPulse)
-    }
-    #[cfg(not(feature = "v3"))]
-    {
-        encode_lossy_v4_with_progress(pixels, stride, info, meta, cfg, &how_far::NoPulse)
-    }
-}
-
-#[cfg(feature = "v3")]
-pub(crate) fn encode_lossy_with_progress(
-    pixels: &[u8],
-    stride: usize,
-    info: &ImageInfo,
-    meta: &Metadata,
-    cfg: &LossyConfig,
-    pulse: &dyn Pulse,
-) -> Result<Vec<u8>, Error> {
-    pulse.check().map_err(|_| Error::Cancelled)?;
-    Stages::new(
-        pulse,
-        &[
-            PhaseSpec::new("lossy payload", 1, Total::Unknown),
-            PhaseSpec::new("unit index", 1, Total::Unknown),
-            PhaseSpec::new("locator", 1, Total::Unknown),
-            PhaseSpec::new("file checksum", 1, Total::Unknown),
-        ],
-    )
-    .complete_with(|stages| {
-        let out = stages
-            .run(|p| encode_lossy_frame_with_progress(pixels, stride, info, meta, cfg, None, p))?;
-        let out = stages.run(|p| {
-            p.check().map_err(|_| Error::Cancelled)?;
-            let out = crate::container::finish_unit_table(out)?;
-            p.check().map_err(|_| Error::Cancelled)?;
-            Ok(out)
-        })?;
-        let out = stages.run(|p| {
-            p.check().map_err(|_| Error::Cancelled)?;
-            let out = crate::container::locate(out)?;
-            p.check().map_err(|_| Error::Cancelled)?;
-            Ok(out)
-        })?;
-        if !cfg.checksum {
-            stages.skip();
-            pulse.check().map_err(|_| Error::Cancelled)?;
-            return Ok(out);
-        }
-        stages.run(|p| {
-            p.check().map_err(|_| Error::Cancelled)?;
-            let out = crate::checksum::finish_file(out, Some(cfg.hash))?;
-            p.check().map_err(|_| Error::Cancelled)?;
-            Ok(out)
-        })
-    })
+    encode_lossy_v4_with_progress(pixels, stride, info, meta, cfg, &how_far::NoPulse)
 }
 
 /// Emits a complete standalone V4 lossy image directly without V3 framing or
@@ -175,46 +120,6 @@ pub(crate) fn encode_lossy_v4_frame_with_progress(
         checksum: None,
     };
     encode_lossy_frame_target(pixels, stride, info, meta, cfg, previous, target, pulse)
-}
-
-/// [`encode_lossy`] of an inter frame (or any nested image: never a checksum):
-/// `previous` (pixels, stride; the image's size and format) is the previous
-/// frame's source under the frame. Blocks whose pixels equal it are coded
-/// "keep": the decoder's canvas already holds them as coded before (RGB
-/// layouts; ignored otherwise).
-#[cfg(feature = "v3")]
-pub(crate) fn encode_lossy_frame(
-    pixels: &[u8],
-    stride: usize,
-    info: &ImageInfo,
-    meta: &Metadata,
-    cfg: &LossyConfig,
-    previous: Option<(&[u8], usize)>,
-) -> Result<Vec<u8>, Error> {
-    encode_lossy_frame_with_progress(pixels, stride, info, meta, cfg, previous, &how_far::NoPulse)
-}
-
-#[cfg(feature = "v3")]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn encode_lossy_frame_with_progress(
-    pixels: &[u8],
-    stride: usize,
-    info: &ImageInfo,
-    meta: &Metadata,
-    cfg: &LossyConfig,
-    previous: Option<(&[u8], usize)>,
-    pulse: &dyn Pulse,
-) -> Result<Vec<u8>, Error> {
-    encode_lossy_frame_target(
-        pixels,
-        stride,
-        info,
-        meta,
-        cfg,
-        previous,
-        assemble::AssemblyTarget::V3,
-        pulse,
-    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -647,8 +552,6 @@ fn finish_lossy_frame_target(
         skip_on,
         fits16: dc.fits16,
         dc_rows: dc.dc_rows,
-        #[cfg(feature = "v3")]
-        coverage_head: dc.coverage_head.as_deref(),
         coverage: dc.coverage.as_ref(),
         exact: exact.as_ref(),
         stripes: &stripes,
