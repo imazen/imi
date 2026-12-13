@@ -130,8 +130,8 @@ fn fuzz_regression_seeds_do_not_panic() {
     );
 }
 
-/// Positive encoded seeds must reach their intended decode paths after a
-/// format migration; a clean rejection alone cannot establish that coverage.
+/// Positive encoded seeds must reach their intended V4 decode paths; a clean
+/// rejection alone cannot establish that coverage.
 #[cfg(feature = "extended")]
 #[test]
 fn curated_encoded_seeds_retain_decode_coverage() {
@@ -139,27 +139,11 @@ fn curated_encoded_seeds_retain_decode_coverage() {
         .into_iter()
         .filter(|(n, _)| n.starts_with("seeds/"))
     {
-        if name.starts_with("seeds/37-") || name.starts_with("seeds/38-") {
-            assert!(
-                matches!(imij::decode(&data), Err(imij::Error::Unsupported(_))),
-                "{name}"
-            );
-            continue;
-        }
-        if data.get(9).is_some_and(|&v| v < 4) {
-            assert!(
-                matches!(imij::decode(&data), Err(imij::Error::Unsupported(_))),
-                "{name}: expected Unsupported for non-V4 wire version"
-            );
-            continue;
-        }
-        if name.starts_with("seeds/47-") || name.starts_with("seeds/48-") {
-            assert!(
-                matches!(imij::decode(&data), Err(imij::Error::Corrupt(_))),
-                "{name}: expected Corrupt"
-            );
-            continue;
-        }
+        assert_eq!(
+            data.get(9),
+            Some(&4),
+            "{name}: curated seeds must use V4 wire version 4"
+        );
         let (info, _) = imij::decode(&data).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         let mut decoder =
             imij::FrameDecoder::new(&data).unwrap_or_else(|e| panic!("{name}: {e:?}"));

@@ -675,7 +675,7 @@ WIRE_EXAMPLES_HTML = r"""
     <span class="proof-badge">WIRE CHECKS</span>
     <div>
       <strong>Selected wire rules checked against the implementation</strong>
-      <p>The registry and wire tests check assigned IDs, signature, header fields and unit ordinals. These checks are not a proof of the entire specification. <a href="./validation.html">Strict v3 validation</a> fully decodes every recognized image and verifies every declared checksum; missing checksums remain absent.</p>
+      <p>The registry and wire tests check assigned IDs, signature, and header fields. These checks are not a proof of the entire specification. <a href="./validation.html">Strict V4 validation</a> fully decodes every recognized image and verifies every declared checksum; missing checksums remain absent.</p>
     </div>
   </div>
 
@@ -1265,7 +1265,7 @@ page = f"""<!doctype html>
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="./index.html"><span class="mark">i</span> IMI <span>FORMAT</span> <small>IMI v4 · retained v2/v3 · archive v2</small></a>
+    <a class="brand" href="./index.html"><span class="mark">i</span> IMI <span>FORMAT</span> <small>IMI v4 · archive v2</small></a>
     <nav class="nav" aria-label="IMI site navigation">
       <a href="./index.html">IMI Home</a>
       <a href="./why.html">Why IMI?</a>
@@ -1279,11 +1279,11 @@ page = f"""<!doctype html>
 
   <main class="container">
     <section class="hero">
-      <p class="eyebrow">Wire Specification · V4 and retained formats</p>
+      <p class="eyebrow">Wire Specification · IMI V4 and Archive V2</p>
       <h1>IMI (.imi) &amp; IMIJ-Set (.imijset) Wire Specification</h1>
       <p class="lede">
-        V4 defines the current image grammar. Retained V2/V3 and archive grammars
-        follow below. The production reader powers the <a href="../codestream-atlas/">Codestream Atlas</a>.
+        V4 defines the IMI image grammar. Shared container, primitive, arithmetic,
+        and archive grammars follow below. The production reader powers the <a href="../codestream-atlas/">Codestream Atlas</a>.
         Implementation status and qualification limits appear in the V4 specification.
       </p>
     </section>
@@ -1297,7 +1297,7 @@ page = f"""<!doctype html>
         {V4_WIRE}
         {v4_html}
         <hr style="border:0;border-top:1px solid var(--line);margin:48px 0">
-        <h2 id="legacy-spec">Retained V2/V3 grammar and historical wire examples</h2>
+        <h2 id="shared-spec">Shared container, primitive, and arithmetic reference</h2>
         {WIRE_EXAMPLES_HTML}
         {spec_html}
         <hr style="border:0;border-top:1px solid var(--line);margin:48px 0">

@@ -6,8 +6,11 @@ ARM, i686 library, no_std, browser, gigapixel, and Atlas checks.
 The [structural decoder audit](tools/v4-decoder/README.md) originally identified
 exact-packing geometry and index proof obligations; section 11 records their
 resolution and the corresponding production validation.
-Ordinary image, row/group, frame/page and common bounded writers now emit
-header version 4. Explicit legacy writers retain their earlier V3 contracts.
+All image, row/group, frame/page, streaming-lossless and bounded-lossy writers
+emit header version 4, and the decoder accepts **only** wire version 4 (every
+other version byte returns `Unsupported`). Pre-freeze V2/V3 compatibility
+readers, writers, and `imij::upgrade_image` / `imij_set::upgrade` have been
+removed.
 Base-V4 browser pixel/range, explorer and Atlas trace/grid/encode checks pass
 in three engines for the frozen source recorded in the implementation report.
 Native-directory open and crop pass through the local production browser
@@ -15,8 +18,9 @@ reader. Live CDN qualification and browser coverage for scoped checks remain
 separate. The complete site is packaged separately from deployment. Windows
 qualification and the other release-platform CI checks remain required before
 publication; these gates do not constitute a release.
-This document defines the V4 replacement grammar. [SPEC.md](SPEC.md) remains the implemented V2/V3 reference and supplies
-the unchanged sample, transform, quantizer and entropy arithmetic cited below.
+This document defines the V4 wire grammar. [SPEC.md](SPEC.md) supplies the
+shared container, feature/record registry, sample, transform, quantizer,
+entropy, and normative-bundle rules cited below.
 The [independent design review](docs/V4_DESIGN_REVIEW.md) records alternatives,
 access costs and corrections to the review; it adopts no grammar change.
 
@@ -63,16 +67,16 @@ of the original bytes of an input JPEG is outside the V4 format scope.
 
 ## 1. Version boundary and unchanged parts
 
-The signature is unchanged. The header version byte is **4**. Header fields,
+The signature is unchanged. The header version byte is **4** (sole wire format;
+any version byte `!= 4` returns `Unsupported`). Header fields,
 canonical u64 LEB128 integers, record framing, chunk framing, metadata, feature
-admission and checksum algorithms retain their V3 meanings unless overridden
+admission and checksum algorithms follow [SPEC.md](SPEC.md) unless overridden
 here. All integers introduced below are canonical uvarints. Fixed-width
 end-anchored locator fields remain fixed-width. IDs never size allocations.
 
-V2/V3 readers remain separate compatibility parsers. They translate into the
-same checked internal descriptions as V4. V4 does not probe for an old grammar
-inside a new payload. Existing readers reject version 4 before pixels. Merely
-changing an existing file's version byte is not an upgrade.
+V4 is the only supported wire format: pre-freeze V2 and V3 readers/writers and
+image-level upgrade APIs were removed before freeze. Archive-container upgrades
+remain available via `imij_set::upgrade_container`.
 
 V4 writers use `kVAL` for [typed attributes](SPEC.md#13-frames-and-pages-anim-fram)
 on ordinary images, sequence items and inside `sDEF`. The attribute payload,
@@ -126,7 +130,6 @@ sRGB default. Channel values 9–11 remain unassigned.
 V4 structural and admission failures return directly; they must not trigger
 an unadmitted checksum rescan on an error path. For parseable files, supported
 container checksums are verified under the request's work/cancellation policy.
-This does not change V2/V3 checksum-error explanation behavior.
 
 ### 1.1 Plane-set composition
 
@@ -1371,33 +1374,27 @@ be kept compressed and expanded lazily within the same cumulative budget.
 Expiring a transient permits reclamation; it never permits ID reuse. Sparse
 IDs are map keys. Model sharing never authorizes unbounded retained memory.
 
-## 8. Replaced representations and migration
+## 8. Pre-freeze removals and potential post-freeze extensions
 
-| V3/research representation | V4 replacement |
-|---|---|
-| Partition records 21/23 and their map prefixes | One settings hierarchy. |
-| Channel-layout record 27 | Plane plans in that same hierarchy. |
-| Scoped-default record 41 | Mandatory setup settings and the one unit settings prefix. |
-| Local-ANS record 39 / sentinel and model-reference record 43 | Record 63 definitions plus direct IDs. |
-| Catalog/inline/first-use/back-reference selector variants | One definition body, explicit lifetime, one use ID. |
-| Packed seed/scope and alternate bank-selection fields | Declared bank-ID list and model definition bank ID; scope derives from role. |
-| Nested numeric geometry and coverage record 45 | Setup geometry plus one coverage declaration. |
-| Optional global main-record ordinals (record 37) | Mandatory plane-local unit identity. |
-| Head hint/reservation/tail index encodings | One common placement prefix plus one directory body; no model-head index records or fixed-slot reservation states. |
-| PR90's alternate use of record 45 | Group AC-scale deltas; no PR90 record allocation in V4. |
-| Pre-freeze Block2D lossless filter (formerly Zstd kind 8 and Fast-LZ filter ID 18) | Removed before freeze; active IDs compacted with no gaps (Tag 1 Zstd kinds `0..=10`, Tag 2 Fast-LZ filter IDs `0..=22` including `22` `Span8Skip` sequential span/row repeat); unassigned IDs (`>= 11`, `>= 23`) are rejected fail-closed as corrupt. |
+Before freeze, the following pre-release representations were removed outright
+(V4 is the sole wire format; `imij::upgrade_image` and `imij_set::upgrade` are
+removed):
 
-Existing quantizer extension records and exact/AQ/keep sample meanings remain;
-their replaced marker records 5/7/9/11 are encoded only by setup block-control
-and DC storage. Unknown critical extensions still fail. V3 records listed as
-replaced above are not alternative V4 interpretations.
+- **V2/V3 framing and compatibility adapters:** header versions `!= 4` return
+  `Unsupported`; V3 syntax feature bits `26..=31` remain reserved and required
+  zero in V4.
+- **Pre-freeze Block2D lossless filter** (formerly Zstd kind 8 and Fast-LZ
+  filter ID 18): removed before freeze; active IDs compacted with no gaps
+  (Tag 1 Zstd kinds `0..=10`, Tag 2 Fast-LZ filter IDs `0..=22` including `22`
+  `Span8Skip` sequential span/row repeat); unassigned IDs (`>= 11`, `>= 23`)
+  are rejected fail-closed as corrupt.
+- **Native JPEG/component experiment (former feature bit 18):** dropped from
+  the V4 pre-freeze format; bit 18 is unassigned.
 
-Upgrade parses V2/V3 first, resolves geometry/settings and maps definitions to
-new IDs, then rewrites framing/indexes/checksums. It must retain coefficient
-and reconstructed sample bits. Entropy can only be copied when the exact
-model, restart form, rectangle and interpretation agree. PR90 research files
-need an explicitly selected research importer: V3 record 45 in PR92 means DC
-coverage, so auto-detection cannot safely distinguish those research grammars.
+**Potential post-freeze extension — native component images:** Native component
+images (subsampled YCbCr, independent component grids, and explicit chroma
+siting) are not part of the frozen V4 wire format and may be proposed as a
+post-freeze extension gated by a newly assigned feature bit if adopted later.
 
 ## 9. PR89 and PR90 scope
 

@@ -25,17 +25,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let config = imij::ImiEncoderConfig::lossless()
             .with_effort(2.5)
             .with_threads(1);
-        let legacy = config.encode_legacy_samples(
+        let current = config.encode_samples(
             imij::ImageRef::new(&pixels, info.row_bytes(), &info),
             &Default::default(),
         )?;
-        let current = imij::upgrade_image(&legacy, &Default::default())?;
         let mut summary = imij_set::Summary::default();
         summary.width = info.width;
         summary.height = info.height;
-        for (path, bytes) in [(&a[5], &legacy), (&a[6], &current)] {
+        for path in [&a[5], &a[6]] {
             let mut writer = imij_set::Writer::new(BufWriter::new(File::create_new(path)?));
-            writer.insert(1, bytes.len() as u64, 0, summary, &mut bytes.as_slice())?;
+            writer.insert(1, current.len() as u64, 0, summary, &mut current.as_slice())?;
             let (writer, _) = writer.finish()?;
             writer.get_ref().sync_all()?;
         }
@@ -81,7 +80,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         writer.get_ref().sync_all()?;
         return Ok(());
     }
-    let (writer, _) = imij_set::upgrade(&mut reader, destination, &Default::default())?;
+    let (writer, _) = imij_set::upgrade_container(&mut reader, destination)?;
     writer.get_ref().sync_all()?;
     Ok(())
 }
