@@ -1068,6 +1068,9 @@ mod difffuzz {
 
     #[test]
     fn rl_channel_matches_base() {
+        // Parallel permutation tests disable tokens process-wide; hold their
+        // lock so `arms()` sees stable tiers.
+        let _tokens = archmage::testing::lock_token_testing();
         let mut r = Rng(seed0());
         let mut cn: alloc::boxed::Box<Cands> = alloc::boxed::Box::default();
         let mut cb = tb::new_cands();
@@ -1144,6 +1147,9 @@ mod difffuzz {
 
     #[test]
     fn huf_block_channel_matches_base() {
+        // Parallel permutation tests disable tokens process-wide; hold their
+        // lock so `arms()` sees stable tiers.
+        let _tokens = archmage::testing::lock_token_testing();
         let mut r = Rng(seed0() ^ 0x5eed);
         let mut t = huf_tables(&mut r);
         let (mut hn, mut hb) = (HufPrices::from_tables(&t), tb::huf_prices_from(&t));
