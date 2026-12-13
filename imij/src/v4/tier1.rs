@@ -156,6 +156,7 @@ pub(crate) fn plan(
         }
     };
 
+    let is_16bit = matches!(info.sample, SampleType::U16 | SampleType::F16);
     let (raw_rans, raw_zstd) = match tier {
         DecodeSpeed::Fastest => {
             let lvl = if effort < 0.5 {
@@ -176,7 +177,11 @@ pub(crate) fn plan(
                 6
             };
             (
-                Some(CresConfig::l1_compact()),
+                if is_16bit {
+                    None
+                } else {
+                    Some(CresConfig::l1_compact())
+                },
                 Some((ZstdFilterProfile::FastSimd, lvl, false)),
             )
         }
@@ -191,7 +196,11 @@ pub(crate) fn plan(
                 15
             };
             (
-                Some(CresConfig::balanced_for(info.channels)),
+                Some(if is_16bit {
+                    CresConfig::balanced_u16()
+                } else {
+                    CresConfig::balanced_for(info.channels)
+                }),
                 Some((ZstdFilterProfile::Full, lvl, true)),
             )
         }
@@ -206,14 +215,21 @@ pub(crate) fn plan(
                 19
             };
             (
-                Some(CresConfig::max_ratio_for(info.channels)),
+                Some(if is_16bit {
+                    CresConfig::compact_u16()
+                } else {
+                    CresConfig::max_ratio_for(info.channels)
+                }),
                 Some((ZstdFilterProfile::Full, lvl, true)),
             )
         }
     };
 
     let rans_eligible = cfg.allow_rans_v2
-        && info.sample == SampleType::U8
+        && matches!(
+            info.sample,
+            SampleType::U8 | SampleType::U16 | SampleType::F16
+        )
         && matches!(
             info.channels,
             Channels::Gray | Channels::Rgb | Channels::Rgba
@@ -352,7 +368,7 @@ pub(crate) fn select_from_baseline(
     let total_groups = imi_units.len();
 
     let base_u8 = adaptive::extract_baseline_u8_head(info, &baseline.head);
-    let const_alpha = base_u8.as_ref().and_then(|b| b.const_alpha);
+    let const_alpha = adaptive::extract_const_alpha(info, &baseline.head);
 
     let cres_parts = match rans_cfg {
         Some(rcfg) => {
@@ -606,7 +622,7 @@ pub(crate) fn select_from_baseline(
                             NL as u8,
                             hs,
                             gcols,
-                            const_alpha,
+                            bu8.const_alpha,
                             if need_pal {
                                 bu8.pal_model_bytes.as_deref()
                             } else {
@@ -724,7 +740,7 @@ pub(crate) fn select_from_baseline(
                 if shared_blob.is_some() {
                     present |= H_ZSTD_DICT;
                 }
-                let head = adaptive::build_adaptive_u8_head(
+                let head = adaptive::build_adaptive_identity_head(
                     info,
                     present,
                     NL as u8,
@@ -841,8 +857,8 @@ pub(crate) fn select_from_baseline(
             if let Some(ref sb) = shared_blob {
                 head.extend_from_slice(sb);
             }
-            let features =
-                crate::v1::head_features(info, &head).union(crate::v1::stripes_features(&imi_only));
+            let features = crate::v1::head_features(info, &head)
+                .union(crate::v1::stripes_features(info, &head, &imi_only));
             let candidate = crate::v4::emit::encode_numeric_v4_file(
                 info, meta, &head, &units, features, previews, checksum, pulse,
             )?;

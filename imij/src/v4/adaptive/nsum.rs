@@ -6,6 +6,8 @@
 //! strict terminal-state validation (`wp == word_count`, `run == 0`,
 //! `x == [RANS_L; 16]`) and strict `Feature::AdaptiveColor` gating for `decor == 4`.
 
+#[cfg(feature = "encode")]
+use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::adapt_color::{AdaptWeights, DECOR_ADAPT_PIX};
@@ -151,7 +153,7 @@ pub(crate) fn decode_group_after_select(
     output: &mut [u8],
     stride: usize,
     inter: bool,
-    check_row: &impl Fn() -> Result<(), Error>,
+    check_row: &dyn Fn() -> Result<(), Error>,
     core: &mut NumericCore,
 ) -> Result<(), Error> {
     let ns = layout.slot_channel.len();
@@ -401,4 +403,192 @@ pub(crate) fn repack_legacy_stripe_to_group(
         return Err(Error::Corrupt("legacy stripe trailing bytes"));
     }
     Ok(out)
+}
+
+/// Exact entropy bit cost of coding a unit's 16-class token histogram `hist`
+/// with `model`, or `None` if any observed symbol has zero frequency in `model`.
+#[cfg(feature = "encode")]
+pub(crate) fn unit_model_bits(hist: &[Vec<u64>], model: &crate::rans::Model) -> Option<f64> {
+    let m_f = f64::from(M);
+    let mut bits = 0.0f64;
+    for (c, row) in hist.iter().enumerate().take(CLASSES) {
+        let ctx = usize::from(model.ctx_map[c]);
+        let freq = &model.freq[ctx];
+        for (t, &cnt) in row.iter().enumerate() {
+            if cnt > 0 {
+                let f = freq[t];
+                if f == 0 {
+                    return None;
+                }
+                bits += (cnt as f64) * libm::log2(m_f / f64::from(f));
+            }
+        }
+    }
+    Some(bits)
+}
+
+/// Cluster per-unit 16-class token histograms for one slot into `nb` buckets
+/// (`2..=4`), returning `(unit_bucket, bucket_models, total_bits)`.
+///
+/// Uses deterministic mean-token quantile initialization, 3 iterations of
+/// smoothed 16-class cross-entropy k-means, and 1 exact refit against the
+/// quantized `Model` tables returned by `build_model`.
+#[cfg(feature = "encode")]
+pub(crate) fn cluster_slot_buckets<F>(
+    unit_hists: &[&[Vec<u64>]],
+    asz: usize,
+    nb: usize,
+    pulse: &dyn how_far::Pulse,
+    mut build_model: F,
+) -> Result<(Vec<usize>, Vec<crate::rans::Model>, f64), Error>
+where
+    F: FnMut(&[Vec<u64>]) -> crate::rans::Model,
+{
+    let n = unit_hists.len();
+    debug_assert!(nb >= 1 && nb <= n);
+    let n_classes = unit_hists.first().map_or(CLASSES, |h| h.len());
+    let mut assign = vec![0usize; n];
+    if nb > 1 {
+        let mut order: Vec<(f64, usize)> = unit_hists
+            .iter()
+            .enumerate()
+            .map(|(i, h)| {
+                let mut tot = 0u64;
+                let mut weighted = 0u64;
+                for row in h.iter().take(CLASSES) {
+                    for (t, &cnt) in row.iter().enumerate() {
+                        tot += cnt;
+                        weighted += cnt * (t as u64);
+                    }
+                }
+                let mean = if tot > 0 {
+                    weighted as f64 / tot as f64
+                } else {
+                    0.0
+                };
+                (mean, i)
+            })
+            .collect();
+        order.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        for (rank, &(_, idx)) in order.iter().enumerate() {
+            assign[idx] = (rank * nb) / n;
+        }
+        // 3 iterations of 16-class smoothed cross-entropy k-means.
+        let mut b_hist = vec![vec![vec![0u64; asz]; CLASSES]; nb];
+        let mut b_cost = vec![vec![vec![0.0f64; asz]; CLASSES]; nb];
+        for _ in 0..3 {
+            pulse.check().map_err(|_| Error::Cancelled)?;
+            for bh in &mut b_hist {
+                for row in bh.iter_mut() {
+                    row.fill(0);
+                }
+            }
+            for (i, h) in unit_hists.iter().enumerate() {
+                let bh = &mut b_hist[assign[i]];
+                for (c, row) in h.iter().enumerate().take(CLASSES) {
+                    for (t, &cnt) in row.iter().enumerate() {
+                        bh[c][t] += cnt;
+                    }
+                }
+            }
+            for b in 0..nb {
+                for c in 0..CLASSES {
+                    let tot: u64 = b_hist[b][c].iter().sum();
+                    if tot == 0 {
+                        b_cost[b][c].fill(f64::INFINITY);
+                        continue;
+                    }
+                    let denom = tot as f64 + 0.5 * asz as f64;
+                    for t in 0..asz {
+                        b_cost[b][c][t] = libm::log2(denom / (b_hist[b][c][t] as f64 + 0.5));
+                    }
+                }
+            }
+            let mut changed = false;
+            for (i, h) in unit_hists.iter().enumerate() {
+                let mut best_b = assign[i];
+                let mut best_c = f64::INFINITY;
+                for (b, bc) in b_cost.iter().enumerate() {
+                    let mut cost = 0.0f64;
+                    for (c, row) in h.iter().enumerate().take(CLASSES) {
+                        for (t, &cnt) in row.iter().enumerate() {
+                            if cnt > 0 {
+                                cost += (cnt as f64) * bc[c][t];
+                            }
+                        }
+                    }
+                    if cost < best_c {
+                        best_c = cost;
+                        best_b = b;
+                    }
+                }
+                if best_b != assign[i] {
+                    assign[i] = best_b;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    let fit_models = |assign: &[usize],
+                      build_model: &mut F,
+                      pulse: &dyn how_far::Pulse|
+     -> Result<Vec<crate::rans::Model>, Error> {
+        let mut models = Vec::with_capacity(nb);
+        let mut h_sum = vec![vec![0u64; asz]; n_classes];
+        for b in 0..nb {
+            pulse.check().map_err(|_| Error::Cancelled)?;
+            for row in &mut h_sum {
+                row.fill(0);
+            }
+            for (i, h) in unit_hists.iter().enumerate() {
+                if assign[i] == b {
+                    for (c, row) in h.iter().enumerate().take(n_classes) {
+                        for (t, &cnt) in row.iter().enumerate() {
+                            h_sum[c][t] += cnt;
+                        }
+                    }
+                }
+            }
+            models.push(build_model(&h_sum));
+        }
+        Ok(models)
+    };
+
+    let mut models = fit_models(&assign, &mut build_model, pulse)?;
+    if nb > 1 {
+        // One exact reassignment pass using the quantized frequency tables.
+        let mut changed = false;
+        for (i, h) in unit_hists.iter().enumerate() {
+            let mut best_b = assign[i];
+            let mut best_bits = unit_model_bits(h, &models[best_b]).unwrap_or(f64::INFINITY);
+            for (b, md) in models.iter().enumerate() {
+                if b == assign[i] {
+                    continue;
+                }
+                if let Some(bits) = unit_model_bits(h, md)
+                    && bits < best_bits
+                {
+                    best_bits = bits;
+                    best_b = b;
+                }
+            }
+            if best_b != assign[i] {
+                assign[i] = best_b;
+                changed = true;
+            }
+        }
+        if changed {
+            models = fit_models(&assign, &mut build_model, pulse)?;
+        }
+    }
+
+    let mut total_bits = 0.0f64;
+    for (i, h) in unit_hists.iter().enumerate() {
+        total_bits += unit_model_bits(h, &models[assign[i]]).unwrap_or(f64::INFINITY);
+    }
+    Ok((assign, models, total_bits))
 }

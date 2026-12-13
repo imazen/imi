@@ -13,14 +13,16 @@ pub(super) fn encode_stripe_body_after_select(
     rows: usize,
     nch: usize,
     cfg: CresConfig,
+    depth: u8,
+    ctx_shift: u8,
     bucket_idx: &[usize],
     enc_tables: &[Vec<EncTable>],
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
     let (lw, widths, active) = lane_widths(width);
-    let tc = token_cfg(cfg.k_low);
+    let tc = token_cfg_for_depth(cfg.k_low, depth);
 
-    let mut out = Vec::with_capacity(rows * width);
+    let mut out = Vec::with_capacity(rows * width * usize::from(depth / 8));
     // 2. decor & 3. optional adapt_weights
     out.push(st.decor);
     if let Some(ref aw) = st.adapt {
@@ -55,7 +57,11 @@ pub(super) fn encode_stripe_body_after_select(
 
         // 4c. 16-lane interleaved rANS stream
         let et = &enc_tables[s][bucket_idx[s]];
-        let has_cross = s == 1 || s == 2;
+        let res_g = if s == 1 || s == 2 {
+            Some(st.res_zz[0].as_slice())
+        } else {
+            None
+        };
         let total_steps = rows * lw;
         let mut events: Vec<[Option<LaneStep>; NL]> = vec![[None; NL]; total_steps];
 
@@ -69,44 +75,19 @@ pub(super) fn encode_stripe_body_after_select(
             for dy in 0..rows {
                 check_cancel(pulse)?;
                 for lx in 0..w_l {
-                    let x = x0 + lx;
-                    let i = dy * width + x;
+                    let i = dy * width + x0 + lx;
                     let step_idx = dy * lw + lx;
                     let zz = u32::from(st.res_zz[s][i]);
-                    let uw = if lx > 0 {
-                        u32::from(st.res_zz[s][i - 1])
-                    } else {
-                        0
-                    };
-                    let un = if dy > 0 {
-                        u32::from(st.res_zz[s][i - width])
-                    } else {
-                        0
-                    };
-                    let unw = if dy > 0 {
-                        if lx > 0 {
-                            u32::from(st.res_zz[s][i - width - 1])
-                        } else {
-                            un
-                        }
-                    } else {
-                        0
-                    };
-                    let une = if dy > 0 {
-                        if lx + 1 < w_l {
-                            u32::from(st.res_zz[s][i - width + 1])
-                        } else {
-                            un
-                        }
-                    } else {
-                        0
-                    };
-                    let u_cr = if has_cross {
-                        u32::from(st.res_zz[0][i])
-                    } else {
-                        0
-                    };
-                    let raw = grid3res_raw_ctx(uw, un, unw, une, u_cr, has_cross, lx, dy);
+                    let raw = analysis::raw_ctx_at(
+                        &st.res_zz[s],
+                        res_g,
+                        width,
+                        x0,
+                        w_l,
+                        dy,
+                        lx,
+                        ctx_shift,
+                    );
 
                     if zz == 0 {
                         if run_len == 0 {
@@ -139,42 +120,15 @@ pub(super) fn encode_stripe_body_after_select(
                                 for ls in (end_ls - run_len as usize)..end_ls {
                                     let rdy = ls / w_l;
                                     let rlx = ls % w_l;
-                                    let ri = rdy * width + x0 + rlx;
-                                    let ruw = if rlx > 0 {
-                                        u32::from(st.res_zz[s][ri - 1])
-                                    } else {
-                                        0
-                                    };
-                                    let run_n = if rdy > 0 {
-                                        u32::from(st.res_zz[s][ri - width])
-                                    } else {
-                                        0
-                                    };
-                                    let runw = if rdy > 0 {
-                                        if rlx > 0 {
-                                            u32::from(st.res_zz[s][ri - width - 1])
-                                        } else {
-                                            run_n
-                                        }
-                                    } else {
-                                        0
-                                    };
-                                    let rune = if rdy > 0 {
-                                        if rlx + 1 < w_l {
-                                            u32::from(st.res_zz[s][ri - width + 1])
-                                        } else {
-                                            run_n
-                                        }
-                                    } else {
-                                        0
-                                    };
-                                    let rcr = if has_cross {
-                                        u32::from(st.res_zz[0][ri])
-                                    } else {
-                                        0
-                                    };
-                                    let rraw = grid3res_raw_ctx(
-                                        ruw, run_n, runw, rune, rcr, has_cross, rlx, rdy,
+                                    let rraw = analysis::raw_ctx_at(
+                                        &st.res_zz[s],
+                                        res_g,
+                                        width,
+                                        x0,
+                                        w_l,
+                                        rdy,
+                                        rlx,
+                                        ctx_shift,
                                     );
                                     events[rdy * lw + rlx][l] = Some(LaneStep {
                                         raw_ctx: rraw as u8,
@@ -210,42 +164,16 @@ pub(super) fn encode_stripe_body_after_select(
                     for ls in (end_ls - run_len as usize)..end_ls {
                         let rdy = ls / w_l;
                         let rlx = ls % w_l;
-                        let ri = rdy * width + x0 + rlx;
-                        let ruw = if rlx > 0 {
-                            u32::from(st.res_zz[s][ri - 1])
-                        } else {
-                            0
-                        };
-                        let run_n = if rdy > 0 {
-                            u32::from(st.res_zz[s][ri - width])
-                        } else {
-                            0
-                        };
-                        let runw = if rdy > 0 {
-                            if rlx > 0 {
-                                u32::from(st.res_zz[s][ri - width - 1])
-                            } else {
-                                run_n
-                            }
-                        } else {
-                            0
-                        };
-                        let rune = if rdy > 0 {
-                            if rlx + 1 < w_l {
-                                u32::from(st.res_zz[s][ri - width + 1])
-                            } else {
-                                run_n
-                            }
-                        } else {
-                            0
-                        };
-                        let rcr = if has_cross {
-                            u32::from(st.res_zz[0][ri])
-                        } else {
-                            0
-                        };
-                        let rraw =
-                            grid3res_raw_ctx(ruw, run_n, runw, rune, rcr, has_cross, rlx, rdy);
+                        let rraw = analysis::raw_ctx_at(
+                            &st.res_zz[s],
+                            res_g,
+                            width,
+                            x0,
+                            w_l,
+                            rdy,
+                            rlx,
+                            ctx_shift,
+                        );
                         events[rdy * lw + rlx][l] = Some(LaneStep {
                             raw_ctx: rraw as u8,
                             tok: 0,

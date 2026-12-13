@@ -10,7 +10,7 @@ mod decode;
 #[cfg(feature = "encode")]
 mod encode;
 mod pixels;
-mod simd;
+pub(in crate::v4::adaptive) mod simd;
 mod wire;
 
 #[cfg(any(test, feature = "__fuzz"))]

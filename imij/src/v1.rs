@@ -165,17 +165,77 @@ pub(crate) fn head_features(info: &ImageInfo, head: &[u8]) -> crate::parse::head
 /// Features signalled solely by emitted stripe payloads (not present in the
 /// lossless head): `adaptive_color` when at least one final stripe uses
 /// `DECOR_ADAPT_PIX = 4` (SPEC 2.4.1).
+///
+/// Accounts for the `model_select` prefix bytes when `head` sets
+/// `H_ADAPTIVE_MODELS`.
 #[cfg(feature = "encode")]
-pub(crate) fn stripes_features(stripes: &[Vec<u8>]) -> crate::parse::header::Features {
+pub(crate) fn stripes_features(
+    info: &ImageInfo,
+    head: &[u8],
+    stripes: &[Vec<u8>],
+) -> crate::parse::header::Features {
     use crate::parse::header::{Feature, Features};
+    let select_len = adaptive_select_prefix_len(info, head);
     if stripes
         .iter()
-        .any(|s| s.first() == Some(&crate::adapt_color::DECOR_ADAPT_PIX))
+        .any(|s| s.get(select_len) == Some(&crate::adapt_color::DECOR_ADAPT_PIX))
     {
         Features::EMPTY.with(Feature::AdaptiveColor)
     } else {
         Features::EMPTY
     }
+}
+
+/// Number of `model_select` prefix bytes preceding `decor` in each adaptive
+/// group body described by `head`, or `0` for legacy / single-model heads.
+#[cfg(feature = "encode")]
+fn adaptive_select_prefix_len(info: &ImageInfo, head: &[u8]) -> usize {
+    let walk = || -> Result<usize, Error> {
+        let mut r = ByteReader::new(head);
+        let present = r.varint()?;
+        if present & H_ADAPTIVE_MODELS == 0 || present & H_QUICK != 0 {
+            return Ok(0);
+        }
+        if present & H_LAB_BANK != 0 {
+            r.varint()?;
+        }
+        r.u8()?;
+        r.varint()?;
+        r.varint()?;
+        let (maps, entry) = map_shape(info);
+        let mut ns = 0usize;
+        for _ in 0..maps {
+            let m = r.bytes(entry)?;
+            if m[1] > 0 {
+                ns += 1;
+            }
+            if m[0] == MapMode::Table as u8 {
+                let count = u16::from_le_bytes([m[2], m[3]]) as usize + 1;
+                for _ in 0..count {
+                    r.varint()?;
+                }
+            }
+        }
+        if present & H_PALETTE != 0 {
+            let n = r.var_usize()?;
+            r.bytes(n)?;
+        }
+        if present & H_RECORDS != 0 {
+            let n = r.var_usize()?;
+            r.bytes(n)?;
+        }
+        let table_len = r.var_usize()?;
+        if table_len < 2 {
+            return Ok(0);
+        }
+        let flags = r.u8()?;
+        let model_count = usize::from(r.u8()?);
+        let per_slot = (flags & crate::v4::adaptive::TABLE_FLAG_PER_SLOT_SELECT) != 0;
+        let allow_const = (flags & crate::v4::adaptive::TABLE_FLAG_ALLOW_CONST_SLOT) != 0;
+        let sel = crate::v4::adaptive::model_select_bytes(model_count, per_slot, ns);
+        Ok(sel + usize::from(allow_const))
+    };
+    walk().unwrap_or(0)
 }
 
 /// Encoder settings.
@@ -575,7 +635,7 @@ fn encode_v4_frame_inner(
         None,
     )?;
     let emit = |head: Vec<u8>, stripes: Vec<Vec<u8>>| -> Result<Vec<u8>, Error> {
-        let features = head_features(info, &head).union(stripes_features(&stripes));
+        let features = head_features(info, &head).union(stripes_features(info, &head, &stripes));
         crate::v4::emit::encode_numeric_v4_file(
             info, meta, &head, &stripes, features, previews, None, pulse,
         )
@@ -806,7 +866,7 @@ pub(crate) fn encode_frame_with_progress(
             crate::Coding::Lossless,
             None,
             crate::DecodeSpeed::Balanced,
-            head_features(info, &head).union(stripes_features(&stripes)),
+            head_features(info, &head).union(stripes_features(info, &head, &stripes)),
         )?;
         // The head (with the unit table hint for two or more units, SPEC
         // 2.7), then one framed record per unit.
@@ -2105,17 +2165,29 @@ fn encode_parts_ref_with_progress(
                 let template: Option<(Vec<u8>, Vec<Option<Vec<u8>>>)> = template_prep
                     .as_ref()
                     .map(|(pals, sh)| build_template(pals, sh.as_deref(), None));
-                // Keep the original histograms only if competing units can
-                // replace rANS and leave the surviving slot models to refit.
+                // Keep per-unit histograms when competing units can refit the
+                // slot models OR when V4 standalone 16-bit multi-bucket
+                // `P_NSUM_STD` clustering is enabled.
+                let try_nsum_buckets = standalone
+                    && !legacy_unit_table
+                    && reference.is_none()
+                    && rectangles.is_none()
+                    && cfg.allow_rans_v2
+                    && cfg.decode_speed != Some(crate::DecodeSpeed::Fastest)
+                    && (cfg.decode_speed.is_some() || cfg.effort >= 2.0)
+                    && !near_used
+                    && matches!(info.sample, SampleType::U16 | SampleType::F16)
+                    && (1..=4).contains(&ns);
                 let can_refit = bilevel.is_some()
                     || template
                         .as_ref()
                         .is_some_and(|(_, units)| units.iter().any(Option::is_some));
+                let keep_pass1_hists = can_refit || try_nsum_buckets;
                 let mut pass1_hists = Vec::new();
                 let planes: Vec<_> = pass1
                     .into_iter()
                     .map(|(res, hist, palette, decor, adapt, preds)| {
-                        if can_refit {
+                        if keep_pass1_hists {
                             pass1_hists.push(hist);
                         }
                         (res, palette.map(|(stripe, _)| stripe), decor, adapt, preds)
@@ -2560,6 +2632,347 @@ fn encode_parts_ref_with_progress(
                         data.extend_from_slice(&records);
                     }
                     pulse.check().map_err(|_| Error::Cancelled)?;
+
+                    // V4 standalone 16-bit (`U16`/`F16`): try multi-bucket
+                    // (`2..=4`) `P_NSUM_STD` under `H_ADAPTIVE_MODELS` and pick
+                    // it whenever total wire bytes are strictly smaller than
+                    // the 1-bucket Tag 0 baseline.
+                    if try_nsum_buckets && full_image && bank.is_none() {
+                        let rans_units: Vec<usize> = stripe_bytes
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(u, sb)| {
+                                sb.first()
+                                    .is_some_and(|&d| d <= crate::adapt_color::DECOR_ADAPT_PIX)
+                                    .then_some(u)
+                            })
+                            .collect();
+                        let max_nb = 4usize.min(rans_units.len());
+                        let budget_max_nb = match cfg.decoder_memory_limit {
+                            None => max_nb,
+                            Some(limit) => {
+                                let base_mem = crate::decoder_memory::lossless_bytes_for(
+                                    info,
+                                    cfg,
+                                    limit.threads,
+                                );
+                                let per_model = crate::v4::adaptive::nsum::retained_bytes(ns);
+                                (2..=max_nb)
+                                    .rev()
+                                    .find(|&nb| {
+                                        let extra = (nb as u128 - 1).saturating_mul(per_model);
+                                        base_mem.saturating_add(extra)
+                                            <= u128::from(limit.max_bytes)
+                                    })
+                                    .unwrap_or(0)
+                            }
+                        };
+                        if budget_max_nb >= 2 {
+                            use crate::v4::adaptive::{self, TABLE_FLAG_PER_SLOT_SELECT, nsum};
+                            let deepest_idx = layout
+                                .slot_bits
+                                .iter()
+                                .enumerate()
+                                .max_by_key(|&(_, &b)| b)
+                                .map_or(0, |(i, _)| i);
+                            let k_eff = tcs[deepest_idx].k as u8;
+                            let m_eff = tcs[deepest_idx].m as u8;
+                            let nsum_tcs: Vec<TokenCfg> = layout
+                                .slot_bits
+                                .iter()
+                                .map(|&b| nsum::slot_token_cfg(k_eff, m_eff, b))
+                                .collect();
+                            // Reuse `pass1_hists` whenever `nsum_tcs[s] == tcs[s]`;
+                            // recompute only slots whose depth-specific `k` differed
+                            // from the deepest slot (e.g. 8-bit alpha on RGBA16).
+                            let mut alt_slot_hists: Vec<Option<Vec<Vec<Vec<u64>>>>> =
+                                vec![None; ns];
+                            for s in 0..ns {
+                                if nsum_tcs[s] != tcs[s] {
+                                    let asz = nsum_tcs[s].alphabet() as usize;
+                                    let cross = cross_of(s);
+                                    let shift = shifts[s];
+                                    let per_unit: Vec<Vec<Vec<u64>>> = rans_units
+                                        .iter()
+                                        .map(|&u| {
+                                            let (local_res, _, _, _, _) = &planes[u];
+                                            let (y0, y1, gi) = bounds(u);
+                                            let rows = y1 - y0;
+                                            let (_, gw, lw) = geo(gi);
+                                            let widths = lane_widths(gw, lw);
+                                            let (row_stride, slot0) = match local_res {
+                                                Some(lr) => (gw, lr[0].as_slice()),
+                                                None => (w, &analysis_res[0][y0 * w..]),
+                                            };
+                                            let slice = match local_res {
+                                                Some(lr) => lr[s].as_slice(),
+                                                None => &analysis_res[s][y0 * w..],
+                                            };
+                                            let cr = if cross { Some(slot0) } else { None };
+                                            let mut hist = vec![vec![0u64; asz]; CTX_CLASSES];
+                                            for l in 0..NL {
+                                                rans::lane_hist_rows(
+                                                    slice,
+                                                    row_stride,
+                                                    cr,
+                                                    lw,
+                                                    rows,
+                                                    widths[l] as usize,
+                                                    l,
+                                                    &nsum_tcs[s],
+                                                    cfg.run_min,
+                                                    shift,
+                                                    &mut hist,
+                                                );
+                                            }
+                                            hist
+                                        })
+                                        .collect();
+                                    alt_slot_hists[s] = Some(per_unit);
+                                }
+                            }
+                            let per_slot = ns > 1;
+                            let select_overhead_bytes =
+                                adaptive::model_select_bytes(budget_max_nb, per_slot, ns)
+                                    * stripe_bytes.len();
+                            let mut best_plan: Option<(
+                                usize,
+                                Vec<u8>,
+                                Vec<Vec<usize>>,
+                                Vec<Vec<Model>>,
+                                f64,
+                            )> = None;
+                            for nb in 2..=budget_max_nb {
+                                pulse.check().map_err(|_| Error::Cancelled)?;
+                                if (nb as u128) * nsum::wire_lut_bytes(ns)
+                                    > adaptive::MAX_EXPANDED_LUT_BYTES
+                                {
+                                    continue;
+                                }
+                                let mut slot_assigns = Vec::with_capacity(ns);
+                                let mut slot_models = Vec::with_capacity(ns);
+                                let mut est_bits = 0.0f64;
+                                for s in 0..ns {
+                                    let tc = nsum_tcs[s];
+                                    let asz = tc.alphabet() as usize;
+                                    let cross = cross_of(s);
+                                    let shift = shifts[s];
+                                    let unit_refs: Vec<&[Vec<u64>]> =
+                                        if let Some(ref alt) = alt_slot_hists[s] {
+                                            alt.iter().map(Vec::as_slice).collect()
+                                        } else {
+                                            rans_units
+                                                .iter()
+                                                .map(|&u| pass1_hists[u][s].as_slice())
+                                                .collect()
+                                        };
+                                    let (assign, mds, bits) = nsum::cluster_slot_buckets(
+                                        &unit_refs,
+                                        asz,
+                                        nb,
+                                        pulse.unwrap_or(&how_far::NoPulse),
+                                        |h| build(tc, h, cross, shift).0,
+                                    )?;
+                                    slot_assigns.push(assign);
+                                    slot_models.push(mds);
+                                    est_bits += bits;
+                                }
+                                let mut table_body = Vec::with_capacity(nb * ns * 384);
+                                table_body.push(if per_slot {
+                                    TABLE_FLAG_PER_SLOT_SELECT
+                                } else {
+                                    0
+                                });
+                                table_body.push(nb as u8);
+                                let mut ser_ok = true;
+                                for b in 0..nb {
+                                    let def_models: Vec<Model> =
+                                        (0..ns).map(|s| slot_models[s][b].clone()).collect();
+                                    if nsum::write_nsum_model_def(
+                                        layout,
+                                        &def_models,
+                                        &mut table_body,
+                                    )
+                                    .is_err()
+                                    {
+                                        ser_ok = false;
+                                        break;
+                                    }
+                                }
+                                if !ser_ok || table_body.len() > adaptive::MAX_ADAPTIVE_TABLE_BYTES
+                                {
+                                    continue;
+                                }
+                                let est_bytes = table_body.len() as f64
+                                    + select_overhead_bytes as f64
+                                    + est_bits / 8.0;
+                                if best_plan.as_ref().is_none_or(|p| est_bytes < p.4) {
+                                    best_plan = Some((
+                                        nb,
+                                        table_body,
+                                        slot_assigns,
+                                        slot_models,
+                                        est_bytes,
+                                    ));
+                                }
+                            }
+                            if let Some((nb, table_body, slot_assigns, slot_models, _)) = best_plan
+                            {
+                                let bucket_tables: Vec<Vec<rans::EncodeTables>> = slot_models
+                                    .iter()
+                                    .map(|mds| {
+                                        mds.iter()
+                                            .map(|m| rans::EncodeTables::new(&m.freq, &m.ctx_map))
+                                            .collect()
+                                    })
+                                    .collect();
+                                let mut unit_to_rans_idx = vec![None; stripe_bytes.len()];
+                                for (idx, &u) in rans_units.iter().enumerate() {
+                                    unit_to_rans_idx[u] = Some(idx);
+                                }
+                                let unit_ids: Vec<usize> = (0..stripe_bytes.len()).collect();
+                                let adaptive_stripes: Vec<Vec<u8>> = crate::par::par_map(
+                                    unit_ids,
+                                    cfg.threads,
+                                    |_, u| -> Result<Vec<u8>, Error> {
+                                        pulse.check().map_err(|_| Error::Cancelled)?;
+                                        let Some(ridx) = unit_to_rans_idx[u] else {
+                                            // Special stripe (PAL_STRIPE/bilevel/template):
+                                            // canonical `model_id = 0` on all slots.
+                                            let mut sb =
+                                                Vec::with_capacity(stripe_bytes[u].len() + ns);
+                                            adaptive::write_model_select(
+                                                nb, per_slot, ns, &[0u8; 4], &mut sb,
+                                            )?;
+                                            sb.extend_from_slice(&stripe_bytes[u]);
+                                            return Ok(sb);
+                                        };
+                                        let mut slot_ids = [0u8; 4];
+                                        for s in 0..ns {
+                                            slot_ids[s] = slot_assigns[s][ridx] as u8;
+                                        }
+                                        let (local_res, _, decor, adapt, preds) = &planes[u];
+                                        let (y0, y1, gi) = bounds(u);
+                                        let rows = y1 - y0;
+                                        let (_, gw, lw) = geo(gi);
+                                        let widths = lane_widths(gw, lw);
+                                        let active = active_lanes(&widths);
+                                        let mut sb = Vec::new();
+                                        adaptive::write_model_select(
+                                            nb, per_slot, ns, &slot_ids, &mut sb,
+                                        )?;
+                                        sb.push(*decor);
+                                        if let Some(aw) = adapt {
+                                            aw.write_to(&mut sb, active);
+                                        }
+                                        for pair in preds.chunks(2) {
+                                            sb.push(
+                                                pair[0] | (pair.get(1).copied().unwrap_or(0) << 4),
+                                            );
+                                        }
+                                        let (row_stride, slot0) = match local_res {
+                                            Some(lr) => (gw, lr[0].as_slice()),
+                                            None => (w, &analysis_res[0][y0 * w..]),
+                                        };
+                                        let mut lanes_syms: [Vec<Sym>; NL] = Default::default();
+                                        let mut rans_scratch = rans::RansScratch::default();
+                                        let mut st = Vec::new();
+                                        for s in 0..ns {
+                                            pulse.check().map_err(|_| Error::Cancelled)?;
+                                            let b = usize::from(slot_ids[s]);
+                                            let md = &slot_models[s][b];
+                                            let cr = if md.cross { Some(slot0) } else { None };
+                                            let slice = match local_res {
+                                                Some(lr) => lr[s].as_slice(),
+                                                None => &analysis_res[s][y0 * w..],
+                                            };
+                                            for (l, v) in lanes_syms.iter_mut().enumerate() {
+                                                v.clear();
+                                                rans::lane_symbols_rows(
+                                                    slice,
+                                                    row_stride,
+                                                    cr,
+                                                    lw,
+                                                    rows,
+                                                    widths[l] as usize,
+                                                    l,
+                                                    &md.tc,
+                                                    cfg.run_min,
+                                                    md.ctx_shift,
+                                                    v,
+                                                );
+                                            }
+                                            st.clear();
+                                            rans::encode_lanes_tables_scratch(
+                                                &bucket_tables[s][b],
+                                                &lanes_syms,
+                                                active,
+                                                &mut st,
+                                                &mut rans_scratch,
+                                            );
+                                            let init = &st[..active * 4];
+                                            let words = &st[active * 4..];
+                                            sb.extend_from_slice(init);
+                                            put_varint(&mut sb, (words.len() / 2) as u64);
+                                            sb.extend_from_slice(words);
+                                        }
+                                        Ok(sb)
+                                    },
+                                )
+                                .into_iter()
+                                .collect::<Result<Vec<_>, Error>>()?;
+
+                                // Build matching `H_ADAPTIVE_MODELS` setup head.
+                                let mut adaptive_head =
+                                    Vec::with_capacity(data.len() + table_body.len() + 16);
+                                let mut a_present = H_ADAPTIVE_MODELS;
+                                if effective_pal_model.is_some() {
+                                    a_present |= H_PALETTE;
+                                }
+                                if !records.is_empty() {
+                                    a_present |= H_RECORDS;
+                                }
+                                put_varint(&mut adaptive_head, a_present);
+                                adaptive_head.push(lanes as u8);
+                                put_varint(&mut adaptive_head, hs as u64);
+                                put_varint(&mut adaptive_head, gcols as u64);
+                                for (c, m) in layout.maps.iter().enumerate() {
+                                    let table = layout.table(c);
+                                    adaptive_head.push(m.mode as u8);
+                                    adaptive_head.push(m.bits);
+                                    if extended {
+                                        adaptive_head.extend_from_slice(&m.value.to_le_bytes());
+                                    } else {
+                                        adaptive_head
+                                            .extend_from_slice(&(m.value as u16).to_le_bytes());
+                                    }
+                                    put_value_table(&mut adaptive_head, table);
+                                }
+                                if let Some(pm) = effective_pal_model {
+                                    let mut pbw = BitWriter::new();
+                                    pm.write(&mut pbw, None);
+                                    let pmb = pbw.finish();
+                                    put_varint(&mut adaptive_head, pmb.len() as u64);
+                                    adaptive_head.extend_from_slice(&pmb);
+                                }
+                                if !records.is_empty() {
+                                    put_varint(&mut adaptive_head, records.len() as u64);
+                                    adaptive_head.extend_from_slice(&records);
+                                }
+                                put_varint(&mut adaptive_head, table_body.len() as u64);
+                                adaptive_head.extend_from_slice(&table_body);
+
+                                let legacy_total: usize =
+                                    data.len() + stripe_bytes.iter().map(Vec::len).sum::<usize>();
+                                let adaptive_total: usize = adaptive_head.len()
+                                    + adaptive_stripes.iter().map(Vec::len).sum::<usize>();
+                                if adaptive_total < legacy_total {
+                                    return Ok((adaptive_head, adaptive_stripes));
+                                }
+                            }
+                        }
+                    }
+
                     Ok((data, stripe_bytes))
                 };
                 #[cfg(all(test, feature = "lab", feature = "std"))]
@@ -5815,7 +6228,7 @@ impl NumericCore {
         init_states: &[LaneState],
         output: &mut [u8],
         stride: usize,
-        check: &impl Fn() -> Result<(), Error>,
+        check: &dyn Fn() -> Result<(), Error>,
     ) -> Result<(), Error> {
         let narrow = layout.slot_bits.iter().all(|&b| b <= 16);
         #[cfg(any(feature = "extended", feature = "encode"))]
@@ -6724,7 +7137,7 @@ impl<S: crate::px::Px> StripeCore<S> {
         init_states: &[LaneState],
         output: &mut [u8],
         stride: usize,
-        check: &impl Fn() -> Result<(), Error>,
+        check: &dyn Fn() -> Result<(), Error>,
     ) -> Result<(), Error> {
         let ns = layout.slot_channel.len();
         if width == 0

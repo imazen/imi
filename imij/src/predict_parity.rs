@@ -140,6 +140,8 @@ fn unpredict_row_u16_matches_scalar_all_predictors() {
                     super::P_PAETH,
                     super::P_AVG_WNE,
                     super::P_MOD_CLAMPED_GRAD,
+                    super::P_MOD_AVG_NNE,
+                    super::P_MOD_PLANAR3,
                 ] {
                     let mut got_z = alloc::vec![[0u16; 16]; lw];
                     let mut want_z = alloc::vec![[0u16; 16]; lw];

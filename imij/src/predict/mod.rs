@@ -182,7 +182,23 @@ fn clamped_grad_mod16(w: u16, n: u16, nw: u16, ne: u16) -> u16 {
     w.wrapping_add(dn.saturating_sub(dnw).clamp(lo, hi) as u16)
 }
 
-/// Modular-safe spatial prediction for 16-bit predictors (`0..=7`).
+/// Modular-safe N/NE midpoint predictor on 16-bit samples.
+#[inline(always)]
+fn avg_nne_mod16(n: u16, ne: u16) -> u16 {
+    let d = ne.wrapping_sub(n) as i16;
+    n.wrapping_add((d >> 1) as u16)
+}
+
+/// Modular-safe 3-tap planar predictor on 16-bit samples.
+#[inline(always)]
+fn planar3_mod16(w: u16, n: u16, nw: u16) -> u16 {
+    let dn = i32::from(n.wrapping_sub(w) as i16);
+    let dnw = i32::from(nw.wrapping_sub(w) as i16);
+    let d = (3 * dn - 2 * dnw + 2) >> 2;
+    w.wrapping_add(d as u16)
+}
+
+/// Modular-safe spatial prediction for all 10 16-bit predictors (`0..=9`).
 #[inline(always)]
 pub(crate) fn predict_mod16(p: u8, w: u16, n: u16, nw: u16, ne: u16) -> u16 {
     match p {
@@ -194,8 +210,17 @@ pub(crate) fn predict_mod16(p: u8, w: u16, n: u16, nw: u16, ne: u16) -> u16 {
         P_PAETH => paeth(u32::from(w), u32::from(n), u32::from(nw)) as u16,
         P_AVG_WNE => avg(u32::from(w), u32::from(ne)) as u16,
         P_MOD_CLAMPED_GRAD => clamped_grad_mod16(w, n, nw, ne),
+        P_MOD_AVG_NNE => avg_nne_mod16(n, ne),
+        P_MOD_PLANAR3 => planar3_mod16(w, n, nw),
         _ => w,
     }
+}
+
+#[cfg(feature = "encode")]
+#[inline(always)]
+pub(crate) fn zigzag16(d: u16) -> u16 {
+    let s = d as i16;
+    ((s << 1) ^ (s >> 15)) as u16
 }
 
 /// Dispatched 16-lane single-channel 8-bit spatial reconstruction (`0..=9`).

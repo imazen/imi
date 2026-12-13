@@ -174,6 +174,488 @@ fn decor_sad(
     Ok(total)
 }
 
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn raw_ctx_at(
+    res_s: &[u16],
+    res_g: Option<&[u16]>,
+    width: usize,
+    x0: usize,
+    w_l: usize,
+    dy: usize,
+    lx: usize,
+    ctx_shift: u8,
+) -> usize {
+    let i = dy * width + x0 + lx;
+    let uw = if lx > 0 {
+        u32::from(res_ctx8(u32::from(res_s[i - 1]), ctx_shift))
+    } else {
+        0
+    };
+    let un = if dy > 0 {
+        u32::from(res_ctx8(u32::from(res_s[i - width]), ctx_shift))
+    } else {
+        0
+    };
+    let unw = if dy > 0 {
+        if lx > 0 {
+            u32::from(res_ctx8(u32::from(res_s[i - width - 1]), ctx_shift))
+        } else {
+            un
+        }
+    } else {
+        0
+    };
+    let une = if dy > 0 {
+        if lx + 1 < w_l {
+            u32::from(res_ctx8(u32::from(res_s[i - width + 1]), ctx_shift))
+        } else {
+            un
+        }
+    } else {
+        0
+    };
+    let has_cross = res_g.is_some();
+    let u_cr = res_g.map_or(0, |g| u32::from(res_ctx8(u32::from(g[i]), ctx_shift)));
+    grid3res_raw_ctx(uw, un, unw, une, u_cr, has_cross, lx, dy)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_stripe_hists(
+    res_zz: &[Vec<u16>],
+    width: usize,
+    rows: usize,
+    coded_slots: usize,
+    tc: TokenCfg,
+    ctx_shift: u8,
+    pulse: &dyn Pulse,
+) -> Result<Vec<Vec<Vec<u64>>>, Error> {
+    let (lw, widths, active) = lane_widths(width);
+    let asz = active_alphabet(tc);
+    let mut hists = vec![vec![vec![0u64; asz]; RAW_CLASSES]; coded_slots];
+    for s in 0..coded_slots {
+        let res_g = if s == 1 || s == 2 {
+            Some(res_zz[0].as_slice())
+        } else {
+            None
+        };
+        for l in 0..active {
+            let x0 = l * lw;
+            let w_l = widths[l] as usize;
+            let mut run_len = 0u32;
+            let mut run_ctx = 0usize;
+            for dy in 0..rows {
+                check_cancel(pulse)?;
+                for lx in 0..w_l {
+                    let i = dy * width + x0 + lx;
+                    let zz = u32::from(res_zz[s][i]);
+                    let raw = raw_ctx_at(&res_zz[s], res_g, width, x0, w_l, dy, lx, ctx_shift);
+                    if zz == 0 {
+                        if run_len == 0 {
+                            run_ctx = raw;
+                        }
+                        run_len += 1;
+                        if run_len == RUN_CAP {
+                            let (tok, _, _) = tc.run(run_len);
+                            hists[s][run_ctx][tok as usize] += 1;
+                            run_len = 0;
+                        }
+                    } else {
+                        if run_len > 0 {
+                            if run_len >= RUN_MIN {
+                                let (tok, _, _) = tc.run(run_len);
+                                hists[s][run_ctx][tok as usize] += 1;
+                            } else {
+                                emit_short_zero_hist(
+                                    &res_zz[s],
+                                    res_g,
+                                    width,
+                                    x0,
+                                    w_l,
+                                    dy,
+                                    lx,
+                                    run_len,
+                                    ctx_shift,
+                                    &mut hists[s],
+                                );
+                            }
+                            run_len = 0;
+                        }
+                        let (tok, _, _) = tc.value(zz);
+                        hists[s][raw][tok as usize] += 1;
+                    }
+                }
+            }
+            if run_len > 0 {
+                if run_len >= RUN_MIN {
+                    let (tok, _, _) = tc.run(run_len);
+                    hists[s][run_ctx][tok as usize] += 1;
+                } else {
+                    emit_short_zero_hist(
+                        &res_zz[s],
+                        res_g,
+                        width,
+                        x0,
+                        w_l,
+                        rows,
+                        0,
+                        run_len,
+                        ctx_shift,
+                        &mut hists[s],
+                    );
+                }
+            }
+        }
+    }
+    Ok(hists)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn transform_planes_u16(
+    pixels: &[u8],
+    stride: usize,
+    width: usize,
+    rows: usize,
+    channels: Channels,
+    is_f16: bool,
+    coded_slots: usize,
+    decor: u8,
+    pulse: &dyn Pulse,
+) -> Result<Vec<Vec<u16>>, Error> {
+    #[inline(always)]
+    fn read_ordered_u16(row: &[u8], idx: usize, is_f16: bool) -> u16 {
+        let p = idx * 2;
+        let raw = u16::from_ne_bytes([row[p], row[p + 1]]);
+        if is_f16 {
+            SampleType::F16.order(u32::from(raw)) as u16
+        } else {
+            raw
+        }
+    }
+
+    let nch = channels.count();
+    let mut planes = vec![vec![0u16; rows * width]; coded_slots];
+    match channels {
+        Channels::Gray => {
+            for dy in 0..rows {
+                check_cancel(pulse)?;
+                let row = &pixels[dy * stride..][..width * 2];
+                let dst = &mut planes[0][dy * width..(dy + 1) * width];
+                for x in 0..width {
+                    dst[x] = read_ordered_u16(row, x, is_f16);
+                }
+            }
+        }
+        Channels::Rgb | Channels::Rgba => {
+            for dy in 0..rows {
+                check_cancel(pulse)?;
+                let row = &pixels[dy * stride..][..width * nch * 2];
+                let base = dy * width;
+                if decor == 1 {
+                    for x in 0..width {
+                        let p = x * nch;
+                        let r = read_ordered_u16(row, p, is_f16);
+                        let g = read_ordered_u16(row, p + 1, is_f16);
+                        let b = read_ordered_u16(row, p + 2, is_f16);
+                        let idx = base + x;
+                        planes[0][idx] = g;
+                        planes[1][idx] = r.wrapping_sub(g);
+                        planes[2][idx] = b.wrapping_sub(g);
+                        if coded_slots == 4 {
+                            planes[3][idx] = read_ordered_u16(row, p + 3, is_f16);
+                        }
+                    }
+                } else {
+                    for x in 0..width {
+                        let p = x * nch;
+                        let idx = base + x;
+                        planes[0][idx] = read_ordered_u16(row, p + 1, is_f16);
+                        planes[1][idx] = read_ordered_u16(row, p, is_f16);
+                        planes[2][idx] = read_ordered_u16(row, p + 2, is_f16);
+                        if coded_slots == 4 {
+                            planes[3][idx] = read_ordered_u16(row, p + 3, is_f16);
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(planes)
+}
+
+#[inline(always)]
+fn bit_cost_u16(diff: u16) -> u64 {
+    let zz = zigzag16(diff);
+    if zz == 0 {
+        1
+    } else {
+        2 + u64::from(16 - zz.leading_zeros())
+    }
+}
+
+fn decor_cost_u16(
+    planes: &[Vec<u16>],
+    width: usize,
+    rows: usize,
+    pulse: &dyn Pulse,
+) -> Result<u64, Error> {
+    let mut total = 0u64;
+    for p in planes {
+        for dy in 1..rows {
+            check_cancel(pulse)?;
+            let row = &p[dy * width..(dy + 1) * width];
+            let prev = &p[(dy - 1) * width..dy * width];
+            for x in 1..width {
+                let pred = predict::med(
+                    u32::from(row[x - 1]),
+                    u32::from(prev[x]),
+                    u32::from(prev[x - 1]),
+                ) as u16;
+                total += bit_cost_u16(row[x].wrapping_sub(pred));
+            }
+        }
+    }
+    Ok(total)
+}
+
+/// Stage 1 of U16/F16 `P_CRES_L9` stripe analysis: select decorrelation mode
+/// (`0` or `1`) and per-row `Mod10` predictors, and materialize `res_zz`.
+/// Histograms are deferred until `select_ctx_shift_u16` picks the image-wide `ctx_shift`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn analyze_stripe_u16(
+    pixels: &[u8],
+    stride: usize,
+    width: usize,
+    rows: usize,
+    channels: Channels,
+    is_f16: bool,
+    coded_slots: usize,
+    pulse: &dyn Pulse,
+) -> Result<AnalyzedStripe, Error> {
+    check_cancel(pulse)?;
+    let (lw, widths, active) = lane_widths(width);
+
+    let (decor, planes) = if coded_slots >= 3 {
+        let p0 = transform_planes_u16(
+            pixels,
+            stride,
+            width,
+            rows,
+            channels,
+            is_f16,
+            coded_slots,
+            0,
+            pulse,
+        )?;
+        let p1 = transform_planes_u16(
+            pixels,
+            stride,
+            width,
+            rows,
+            channels,
+            is_f16,
+            coded_slots,
+            1,
+            pulse,
+        )?;
+        let s0 = decor_cost_u16(&p0, width, rows, pulse)?;
+        let s1 = decor_cost_u16(&p1, width, rows, pulse)?;
+        if s1 <= s0 { (1u8, p1) } else { (0u8, p0) }
+    } else {
+        (
+            0u8,
+            transform_planes_u16(
+                pixels,
+                stride,
+                width,
+                rows,
+                channels,
+                is_f16,
+                coded_slots,
+                0,
+                pulse,
+            )?,
+        )
+    };
+
+    let mut preds = vec![vec![0u8; rows]; coded_slots];
+    let mut res_zz = vec![vec![0u16; rows * width]; coded_slots];
+
+    for s in 0..coded_slots {
+        let p = &planes[s];
+        preds[s][0] = P_W;
+        for l in 0..active {
+            let x0 = l * lw;
+            let w_l = widths[l] as usize;
+            let mut w_val = 0u16;
+            for lx in 0..w_l {
+                let cur = p[x0 + lx];
+                res_zz[s][x0 + lx] = zigzag16(cur.wrapping_sub(w_val));
+                w_val = cur;
+            }
+        }
+        for dy in 1..rows {
+            check_cancel(pulse)?;
+            let mut costs = [0u64; NUM_PREDS as usize];
+            for l in 0..active {
+                let x0 = l * lw;
+                let w_l = widths[l] as usize;
+                for lx in 0..w_l {
+                    let x = x0 + lx;
+                    let i = dy * width + x;
+                    let cur = p[i];
+                    let n = p[i - width];
+                    let w = if lx > 0 { p[i - 1] } else { n };
+                    let nw = if lx > 0 { p[i - width - 1] } else { n };
+                    let ne = if lx + 1 < w_l { p[i - width + 1] } else { n };
+                    for pr_id in 0..NUM_PREDS {
+                        let pr = predict_mod16(pr_id, w, n, nw, ne);
+                        costs[pr_id as usize] += bit_cost_u16(cur.wrapping_sub(pr));
+                    }
+                }
+            }
+            let mut best_p = P_MED;
+            let mut best_cost = u64::MAX;
+            for pr_id in 0..NUM_PREDS {
+                let c = costs[pr_id as usize];
+                if c < best_cost {
+                    best_cost = c;
+                    best_p = pr_id;
+                }
+            }
+            preds[s][dy] = best_p;
+            for l in 0..active {
+                let x0 = l * lw;
+                let w_l = widths[l] as usize;
+                for lx in 0..w_l {
+                    let x = x0 + lx;
+                    let i = dy * width + x;
+                    let n = p[i - width];
+                    let w = if lx > 0 { p[i - 1] } else { n };
+                    let nw = if lx > 0 { p[i - width - 1] } else { n };
+                    let ne = if lx + 1 < w_l { p[i - width + 1] } else { n };
+                    let pr = predict_mod16(best_p, w, n, nw, ne);
+                    res_zz[s][i] = zigzag16(p[i].wrapping_sub(pr));
+                }
+            }
+        }
+    }
+
+    Ok(AnalyzedStripe {
+        decor,
+        adapt: None,
+        preds,
+        hists: Vec::new(),
+        res_zz,
+    })
+}
+
+/// Choose the best `ctx_shift` in `0..=15` for U16/F16 `P_CRES_L9` by scoring
+/// BIC-penalized conditional token entropy across up to 6 evenly spaced stripes.
+pub(super) fn select_ctx_shift_u16(
+    analyzed: &[AnalyzedStripe],
+    rects: &[(usize, usize, usize, usize)],
+    coded_slots: usize,
+    tc: TokenCfg,
+    pulse: &dyn Pulse,
+) -> Result<u8, Error> {
+    let n_stripes = analyzed.len();
+    if n_stripes == 0 {
+        return Ok(0);
+    }
+    let mut sample_ids = Vec::with_capacity(6);
+    if n_stripes <= 6 {
+        sample_ids.extend(0..n_stripes);
+    } else {
+        for k in 0..6 {
+            sample_ids.push((k * (n_stripes - 1)) / 5);
+        }
+    }
+
+    // Estimate center shift from mean floor(log2(zz)) over non-zero sampled residuals.
+    let mut log_sum = 0u64;
+    let mut nz_cnt = 0u64;
+    for &si in &sample_ids {
+        check_cancel(pulse)?;
+        for s in 0..coded_slots {
+            let plane = &analyzed[si].res_zz[s];
+            for &zz in plane.iter().step_by(7) {
+                if zz != 0 {
+                    log_sum += u64::from(15 - zz.leading_zeros());
+                    nz_cnt += 1;
+                }
+            }
+        }
+    }
+    if nz_cnt == 0 {
+        return Ok(0);
+    }
+    let mean_log = (log_sum + nz_cnt / 2) / nz_cnt;
+    let sh0 = mean_log.saturating_sub(2).min(15) as u8;
+
+    let mut cands = Vec::with_capacity(6);
+    for sh in [
+        0u8,
+        sh0.saturating_sub(2),
+        sh0.saturating_sub(1),
+        sh0,
+        (sh0 + 1).min(15),
+        (sh0 + 2).min(15),
+    ] {
+        if !cands.contains(&sh) {
+            cands.push(sh);
+        }
+    }
+
+    let asz = active_alphabet(tc);
+    let mut best_sh = sh0;
+    let mut best_bits = f64::MAX;
+    for &sh in &cands {
+        check_cancel(pulse)?;
+        let mut merged = vec![vec![vec![0u64; asz]; RAW_CLASSES]; coded_slots];
+        for &si in &sample_ids {
+            let (_, _, gw, gh) = rects[si];
+            let shist =
+                build_stripe_hists(&analyzed[si].res_zz, gw, gh, coded_slots, tc, sh, pulse)?;
+            for s in 0..coded_slots {
+                for r in 0..RAW_CLASSES {
+                    for t in 0..asz {
+                        merged[s][r][t] += shist[s][r][t];
+                    }
+                }
+            }
+        }
+        let mut bits = 0.0f64;
+        for slot in &merged {
+            for row in slot {
+                let n: u64 = row.iter().sum();
+                if n == 0 {
+                    continue;
+                }
+                let nf = n as f64;
+                let log_n = libm::log2(nf);
+                let mut h = nf * log_n;
+                let mut nz_t = 0u64;
+                for &c in row {
+                    if c > 0 {
+                        let cf = c as f64;
+                        h -= cf * libm::log2(cf);
+                        nz_t += 1;
+                    }
+                }
+                // Small BIC penalty for raw-class fragmentation before clustering to nctx=16.
+                bits += h + 0.5 * (nz_t.saturating_sub(1) as f64) * log_n;
+            }
+        }
+        if bits < best_bits {
+            best_bits = bits;
+            best_sh = sh;
+        }
+    }
+    Ok(best_sh)
+}
+
 pub(super) fn analyze_stripe(
     pixels: &[u8],
     stride: usize,
@@ -188,7 +670,6 @@ pub(super) fn analyze_stripe(
     let nch = channels.count();
     let (lw, widths, active) = lane_widths(width);
     let tc = token_cfg(cfg.k_low);
-    let asz = active_alphabet(tc);
 
     // Select best decorrelation mode (0=none, 1=SG, 4=DECOR_ADAPT_PIX).
     let (decor, adapt, planes) = if coded_slots >= 3 {
@@ -256,7 +737,6 @@ pub(super) fn analyze_stripe(
 
     let mut preds = vec![vec![0u8; rows]; coded_slots];
     let mut res_zz = vec![vec![0u16; rows * width]; coded_slots];
-    let mut hists = vec![vec![vec![0u64; asz]; RAW_CLASSES]; coded_slots];
 
     for s in 0..coded_slots {
         let p = &planes[s];
@@ -315,110 +795,9 @@ pub(super) fn analyze_stripe(
                 }
             }
         }
-
-        // Walk lane streams in exact decode order to build Grid3Res histograms!
-        let has_cross = s == 1 || s == 2;
-        for l in 0..active {
-            let x0 = l * lw;
-            let w_l = widths[l] as usize;
-            let mut run_len = 0u32;
-            let mut run_ctx = 0usize;
-            for dy in 0..rows {
-                check_cancel(pulse)?;
-                for lx in 0..w_l {
-                    let x = x0 + lx;
-                    let i = dy * width + x;
-                    let zz = u32::from(res_zz[s][i]);
-                    let uw = if lx > 0 {
-                        u32::from(res_zz[s][i - 1])
-                    } else {
-                        0
-                    };
-                    let un = if dy > 0 {
-                        u32::from(res_zz[s][i - width])
-                    } else {
-                        0
-                    };
-                    let unw = if dy > 0 {
-                        if lx > 0 {
-                            u32::from(res_zz[s][i - width - 1])
-                        } else {
-                            un
-                        }
-                    } else {
-                        0
-                    };
-                    let une = if dy > 0 {
-                        if lx + 1 < w_l {
-                            u32::from(res_zz[s][i - width + 1])
-                        } else {
-                            un
-                        }
-                    } else {
-                        0
-                    };
-                    let u_cr = if has_cross {
-                        u32::from(res_zz[0][i])
-                    } else {
-                        0
-                    };
-                    let raw = grid3res_raw_ctx(uw, un, unw, une, u_cr, has_cross, lx, dy);
-                    if zz == 0 {
-                        if run_len == 0 {
-                            run_ctx = raw;
-                        }
-                        run_len += 1;
-                        if run_len == RUN_CAP {
-                            let (tok, _, _) = tc.run(run_len);
-                            hists[s][run_ctx][tok as usize] += 1;
-                            run_len = 0;
-                        }
-                    } else {
-                        if run_len > 0 {
-                            if run_len >= RUN_MIN {
-                                let (tok, _, _) = tc.run(run_len);
-                                hists[s][run_ctx][tok as usize] += 1;
-                            } else {
-                                // Emit individual zeros at their exact step contexts!
-                                emit_short_zero_hist(
-                                    &res_zz[s],
-                                    if has_cross { Some(&res_zz[0]) } else { None },
-                                    width,
-                                    x0,
-                                    w_l,
-                                    dy,
-                                    lx,
-                                    run_len,
-                                    &mut hists[s],
-                                );
-                            }
-                            run_len = 0;
-                        }
-                        let (tok, _, _) = tc.value(zz);
-                        hists[s][raw][tok as usize] += 1;
-                    }
-                }
-            }
-            if run_len > 0 {
-                if run_len >= RUN_MIN {
-                    let (tok, _, _) = tc.run(run_len);
-                    hists[s][run_ctx][tok as usize] += 1;
-                } else {
-                    emit_short_zero_hist(
-                        &res_zz[s],
-                        if has_cross { Some(&res_zz[0]) } else { None },
-                        width,
-                        x0,
-                        w_l,
-                        rows,
-                        0,
-                        run_len,
-                        &mut hists[s],
-                    );
-                }
-            }
-        }
     }
+
+    let hists = build_stripe_hists(&res_zz, width, rows, coded_slots, tc, 0, pulse)?;
 
     Ok(AnalyzedStripe {
         decor,
@@ -439,42 +818,15 @@ fn emit_short_zero_hist(
     end_dy: usize,
     end_lx: usize,
     run_len: u32,
+    ctx_shift: u8,
     hist: &mut [Vec<u64>],
 ) {
     let end_step = end_dy * w_l + end_lx;
     let start_step = end_step - run_len as usize;
-    let has_cross = res_g.is_some();
     for step in start_step..end_step {
         let dy = step / w_l;
         let lx = step % w_l;
-        let x = x0 + lx;
-        let i = dy * width + x;
-        let uw = if lx > 0 { u32::from(res_s[i - 1]) } else { 0 };
-        let un = if dy > 0 {
-            u32::from(res_s[i - width])
-        } else {
-            0
-        };
-        let unw = if dy > 0 {
-            if lx > 0 {
-                u32::from(res_s[i - width - 1])
-            } else {
-                un
-            }
-        } else {
-            0
-        };
-        let une = if dy > 0 {
-            if lx + 1 < w_l {
-                u32::from(res_s[i - width + 1])
-            } else {
-                un
-            }
-        } else {
-            0
-        };
-        let u_cr = res_g.map_or(0, |g| u32::from(g[i]));
-        let raw = grid3res_raw_ctx(uw, un, unw, une, u_cr, has_cross, lx, dy);
+        let raw = raw_ctx_at(res_s, res_g, width, x0, w_l, dy, lx, ctx_shift);
         hist[raw][0] += 1;
     }
 }

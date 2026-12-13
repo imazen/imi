@@ -82,7 +82,8 @@ impl BaselineGroups {
     }
 
     pub(crate) fn features(&self, info: &crate::ImageInfo, units: &[Vec<u8>]) -> crate::Features {
-        crate::v1::head_features(info, &self.head).union(crate::v1::stripes_features(units))
+        crate::v1::head_features(info, &self.head)
+            .union(crate::v1::stripes_features(info, &self.head, units))
     }
 
     pub(crate) fn emit(
@@ -427,7 +428,7 @@ pub fn encode_lossless_hybrid_zstd(
             head.extend_from_slice(dictionary);
         }
         let features = crate::v1::head_features(image.info, &head)
-            .union(crate::v1::stripes_features(&imi_units));
+            .union(crate::v1::stripes_features(image.info, &head, &imi_units));
         let hybrid_file = super::super::emit::encode_numeric_v4_file(
             image.info,
             meta,

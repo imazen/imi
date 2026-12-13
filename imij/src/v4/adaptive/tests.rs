@@ -1902,13 +1902,37 @@ fn cres_gating_unadmitted_profiles_inter_refusal_mixed_l8_l9_and_terminal_checks
             "expected Unsupported for {label}"
         );
     }
-    // Wide ClusteredRes (> 8b, U16) is unadmitted until measured in Step C.4 -> Unsupported!
+    // P_CRES_L9 on U16 is admitted (Step C.4 Option B); P_CRES_L8 on U16,
+    // ctx_shift=16 on U16, and >16-bit (U32/F32) ClusteredRes are Unsupported;
+    // ctx_shift=25 (> 24) is Corrupt.
     {
         let u16_info = ImageInfo::new(64, 32, Channels::Rgb, SampleType::U16);
         let u16_layout = identity_layout(&u16_info);
-        let mdef = raw_model_def(
+        // P_CRES_L9 U16 (ctx_shift = 4) -> admitted!
+        let mdef_l9_u16 = raw_model_def(
             1,
             1,
+            1,
+            0,
+            2,
+            true,
+            true,
+            false,
+            true,
+            &[4, 2, 4, 2],
+            &[4],
+            &u16_layout,
+        );
+        let mut raw_l9 = vec![0u8, 1];
+        raw_l9.extend_from_slice(&mdef_l9_u16);
+        let tbl_u16 =
+            AdaptiveModelTable::parse(&raw_l9, &u16_info, &u16_layout, 16, &Unrestricted).unwrap();
+        assert_eq!(tbl_u16.models[0].profile(), AdmittedProfile::ClusteredResL9);
+
+        // P_CRES_L8 U16 -> Unsupported!
+        let mdef_l8_u16 = raw_model_def(
+            1,
+            0,
             1,
             0,
             1,
@@ -1920,12 +1944,82 @@ fn cres_gating_unadmitted_profiles_inter_refusal_mixed_l8_l9_and_terminal_checks
             &[0],
             &u16_layout,
         );
-        let mut raw = vec![0u8, 1];
-        raw.extend_from_slice(&mdef);
+        let mut raw_l8 = vec![0u8, 1];
+        raw_l8.extend_from_slice(&mdef_l8_u16);
         assert!(matches!(
-            AdaptiveModelTable::parse(&raw, &u16_info, &u16_layout, 16, &Unrestricted),
+            AdaptiveModelTable::parse(&raw_l8, &u16_info, &u16_layout, 16, &Unrestricted),
             Err(Error::Unsupported("V4 adaptive model profile"))
         ));
+
+        // P_CRES_L9 U16 with ctx_shift = 16 -> Unsupported!
+        let mdef_sh16 = raw_model_def(
+            1,
+            1,
+            1,
+            0,
+            2,
+            true,
+            true,
+            false,
+            true,
+            &[4, 2, 4, 2],
+            &[16],
+            &u16_layout,
+        );
+        let mut raw_sh16 = vec![0u8, 1];
+        raw_sh16.extend_from_slice(&mdef_sh16);
+        assert!(matches!(
+            AdaptiveModelTable::parse(&raw_sh16, &u16_info, &u16_layout, 16, &Unrestricted),
+            Err(Error::Unsupported("V4 adaptive model profile"))
+        ));
+
+        // P_CRES_L9 U16 with ctx_shift = 25 (> 24 grammar bound) -> Corrupt!
+        let mdef_sh25 = raw_model_def(
+            1,
+            1,
+            1,
+            0,
+            2,
+            true,
+            true,
+            false,
+            true,
+            &[4, 2, 4, 2],
+            &[25],
+            &u16_layout,
+        );
+        let mut raw_sh25 = vec![0u8, 1];
+        raw_sh25.extend_from_slice(&mdef_sh25);
+        assert!(matches!(
+            AdaptiveModelTable::parse(&raw_sh25, &u16_info, &u16_layout, 16, &Unrestricted),
+            Err(Error::Corrupt("V4 adaptive ClusteredRes ctx_shift > 24"))
+        ));
+
+        // >16-bit (U32 & F32) ClusteredRes -> Unsupported!
+        for wide_sample in [SampleType::U32, SampleType::F32] {
+            let wide_info = ImageInfo::new(64, 32, Channels::Rgb, wide_sample);
+            let wide_layout = identity_layout(&wide_info);
+            let mdef_wide = raw_model_def(
+                1,
+                1,
+                1,
+                0,
+                2,
+                true,
+                true,
+                false,
+                true,
+                &[4, 2, 4, 2],
+                &[8],
+                &wide_layout,
+            );
+            let mut raw_wide = vec![0u8, 1];
+            raw_wide.extend_from_slice(&mdef_wide);
+            assert!(matches!(
+                AdaptiveModelTable::parse(&raw_wide, &wide_info, &wide_layout, 16, &Unrestricted),
+                Err(Error::Unsupported("V4 adaptive model profile"))
+            ));
+        }
     }
 
     // 2. Correlated RGB8 image triggers decor == 4 (DECOR_ADAPT_PIX):
@@ -2467,4 +2561,661 @@ fn nctx_profile_admission_inter_refusal_and_16k_inline_cap() {
     ));
     // Retired feature 37 (1 << 37) is no longer recognized by Features::from_bits.
     assert!(crate::parse::header::Features::from_bits(1u64 << 37).is_none());
+}
+
+#[test]
+fn nsum_u16_f16_multibucket_encoder_selection() {
+    use crate::decode_resources::{DecodePolicy, DecodeSession};
+    use crate::v4::CodingProfile;
+    use crate::{ImageRef, ImiEncoderConfig, Metadata};
+
+    // Build a 257x256 (8 stripes of 32 rows) heterogeneous U16 RGB image:
+    // alternating smooth low-residual stripes and noisy high-residual stripes
+    // so multi-bucket P_NSUM_STD strongly beats single-bucket Tag 0.
+    let (w, h) = (257u32, 256u32);
+    let mut state = 0x1234_5678_9abc_def0u64;
+    let mut next_u32 = || -> u32 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 16) as u32
+    };
+    let make_band_sample = |band: u32, x: u32, y: u32, c: u32, r: u32| -> u16 {
+        match band % 4 {
+            0 => ((x * 9 + y * 5 + c * 4000) & 0xffff) as u16,
+            1 => {
+                let base = ((x * 40 + y * 20 + c * 9000) & 0xffff) as i32;
+                let n = (r & 0x1f) as i32 - 16;
+                (base + n).clamp(0, 65535) as u16
+            }
+            2 => {
+                let base = ((x * 80 + y * 60 + c * 13000) & 0xffff) as i32;
+                let n = (r & 0x3ff) as i32 - 512;
+                (base + n).clamp(0, 65535) as u16
+            }
+            _ => {
+                let base = ((x * 13 + y * 11 + c * 7000) & 0xffff) as i32;
+                let n = (r & 0x1fff) as i32 - 4096;
+                (base + n).clamp(0, 65535) as u16
+            }
+        }
+    };
+
+    // 1. U16 RGB (odd width 257x256, 32-row stripes).
+    let info_rgb = ImageInfo::new(w, h, Channels::Rgb, SampleType::U16);
+    let mut px_rgb = Vec::with_capacity(info_rgb.checked_buffer_len().unwrap());
+    for y in 0..h {
+        let band = y / 32;
+        for x in 0..w {
+            let g = make_band_sample(band, x, y, 0, next_u32());
+            let dr = (next_u32() & ((1 << (3 + (band % 4) * 3)) - 1)) as i32;
+            let db = (next_u32() & ((1 << (2 + (band % 4) * 3)) - 1)) as i32;
+            let r = (g as i32 + dr / 2 - (1 << (1 + (band % 4) * 3))).clamp(0, 65535) as u16;
+            let b = (g as i32 - db / 3 + (1 << (1 + (band % 4) * 3))).clamp(0, 65535) as u16;
+            px_rgb.extend_from_slice(&r.to_ne_bytes());
+            px_rgb.extend_from_slice(&g.to_ne_bytes());
+            px_rgb.extend_from_slice(&b.to_ne_bytes());
+        }
+    }
+    let cfg_1b = ImiEncoderConfig::lossless().tune_lossless(|t| {
+        t.stripe_rows = Some(32);
+        t.allow_rans_v2 = false;
+        t.allow_zstd_groups = false;
+    });
+    let cfg_4b = ImiEncoderConfig::lossless().tune_lossless(|t| {
+        t.stripe_rows = Some(32);
+        t.allow_rans_v2 = true;
+        t.allow_zstd_groups = false;
+    });
+    let cfg_hyb = ImiEncoderConfig::lossless().tune_lossless(|t| {
+        t.stripe_rows = Some(32);
+        t.allow_rans_v2 = true;
+        t.allow_zstd_groups = true;
+    });
+    let f1 = cfg_1b
+        .encode_samples(ImageRef::packed(&px_rgb, &info_rgb), &Metadata::default())
+        .unwrap();
+    let f4 = cfg_4b
+        .encode_samples(ImageRef::packed(&px_rgb, &info_rgb), &Metadata::default())
+        .unwrap();
+    let fh = cfg_hyb
+        .encode_samples(ImageRef::packed(&px_rgb, &info_rgb), &Metadata::default())
+        .unwrap();
+    let h1 = crate::header(&f1).unwrap();
+    let h4 = crate::header(&f4).unwrap();
+    assert!(!h1.features.contains(crate::Feature::AdaptiveModels));
+    assert!(
+        h4.features.contains(crate::Feature::AdaptiveModels),
+        "heterogeneous U16 RGB should select multi-bucket P_NSUM_STD"
+    );
+    assert!(
+        f4.len() < f1.len(),
+        "4-bucket P_NSUM_STD ({}) must strictly beat 1-bucket ({})",
+        f4.len(),
+        f1.len()
+    );
+    for data in [&f4, &fh] {
+        for profile in [CodingProfile::NarrowStill, CodingProfile::ExactNumeric] {
+            let mut sess = DecodeSession::new(DecodePolicy::default().with_v4_profile(profile));
+            assert_eq!(sess.decode(data).unwrap().1, px_rgb);
+        }
+        let mut out = vec![0u8; px_rgb.len()];
+        crate::decode_into_threads(data, &mut out, info_rgb.row_bytes(), 4).unwrap();
+        assert_eq!(out, px_rgb);
+    }
+
+    // 2. U16 RGB with 8-bit effective values (`slot_bits == [8, 8, 8]`) and
+    //    DECOR_ADAPT_PIX forced -> both AdaptiveModels and AdaptiveColor must be set.
+    let mut px_u16_8b = Vec::with_capacity(px_rgb.len());
+    for y in 0..h {
+        let band = y / 32;
+        for x in 0..w {
+            let g = (((x * 3 + y * 5 + band * 17) & 0xff) as u16)
+                .wrapping_add((next_u32() & ((1 << (1 + (band % 4))) - 1)) as u16)
+                & 0xff;
+            let gs = g as i32 - 128;
+            let r = (128 + ((48 * gs) >> 5) + ((next_u32() & ((1 << (1 + (band % 4))) - 1)) as i32))
+                .clamp(0, 255) as u16;
+            let rs = r as i32 - 128;
+            let b = (128
+                + ((8 * gs + 24 * rs) >> 5)
+                + ((next_u32() & ((1 << (1 + (band % 4))) - 1)) as i32))
+                .clamp(0, 255) as u16;
+            // Ensure full 8-bit dynamic range (0 and 255) in every channel so
+            // ChannelMap picks Lsb(8) -> slot_bits == [8, 8, 8].
+            let (r, g, b) = if x == 0 && y == 0 {
+                (0u16, 0u16, 0u16)
+            } else if x == 1 && y == 0 {
+                (255u16, 255u16, 255u16)
+            } else {
+                (r, g, b)
+            };
+            px_u16_8b.extend_from_slice(&r.to_ne_bytes());
+            px_u16_8b.extend_from_slice(&g.to_ne_bytes());
+            px_u16_8b.extend_from_slice(&b.to_ne_bytes());
+        }
+    }
+    let cfg_adapt = ImiEncoderConfig::lossless()
+        .with_effort(10.0)
+        .tune_lossless(|t| {
+            t.stripe_rows = Some(32);
+            t.decor_mask = 1 << 4;
+            t.palette = false;
+            t.value_tables = false;
+            t.allow_rans_v2 = true;
+            t.allow_zstd_groups = false;
+        });
+    let fa = cfg_adapt
+        .encode_samples(
+            ImageRef::packed(&px_u16_8b, &info_rgb),
+            &Metadata::default(),
+        )
+        .unwrap();
+    let ha = crate::header(&fa).unwrap();
+    assert!(ha.features.contains(crate::Feature::AdaptiveModels));
+    assert!(ha.features.contains(crate::Feature::AdaptiveColor));
+    assert_eq!(crate::decode(&fa).unwrap().1, px_u16_8b);
+
+    // 3. U16 RGBA with 8-bit varying alpha (mixed slot depths: [16, 16, 16, 8])
+    //    and constant alpha (MapMode::Const).
+    let info_rgba = ImageInfo::new(w, h, Channels::Rgba, SampleType::U16);
+    let mut px_mixed = Vec::with_capacity(info_rgba.checked_buffer_len().unwrap());
+    let mut px_const_a = Vec::with_capacity(info_rgba.checked_buffer_len().unwrap());
+    for i in 0..(w as usize * h as usize) {
+        px_mixed.extend_from_slice(&px_rgb[i * 6..i * 6 + 6]);
+        let a8 = ((i * 7 + (i / w as usize) * 3) & 0xff) as u16;
+        px_mixed.extend_from_slice(&a8.to_ne_bytes());
+
+        px_const_a.extend_from_slice(&px_rgb[i * 6..i * 6 + 6]);
+        px_const_a.extend_from_slice(&65535u16.to_ne_bytes());
+    }
+    for px in [&px_mixed, &px_const_a] {
+        let enc = cfg_4b
+            .encode_samples(ImageRef::packed(px, &info_rgba), &Metadata::default())
+            .unwrap();
+        assert!(
+            crate::header(&enc)
+                .unwrap()
+                .features
+                .contains(crate::Feature::AdaptiveModels)
+        );
+        assert_eq!(crate::decode(&enc).unwrap().1, *px);
+    }
+
+    // 4. F16 RGB heterogeneous stripes.
+    let info_f16 = ImageInfo::new(w, h, Channels::Rgb, SampleType::F16);
+    let mut px_f16 = Vec::with_capacity(info_f16.checked_buffer_len().unwrap());
+    for i in 0..(w as usize * h as usize * 3) {
+        let v = u16::from_ne_bytes([px_rgb[i * 2], px_rgb[i * 2 + 1]]);
+        // Map into finite positive half-float range [0x2000..0x5bff] (no NaN/Inf).
+        let hf = 0x2000u16 + (v % 0x3c00);
+        px_f16.extend_from_slice(&hf.to_ne_bytes());
+    }
+    let f16_1 = cfg_1b
+        .encode_samples(ImageRef::packed(&px_f16, &info_f16), &Metadata::default())
+        .unwrap();
+    let f16_4 = cfg_4b
+        .encode_samples(ImageRef::packed(&px_f16, &info_f16), &Metadata::default())
+        .unwrap();
+    assert!(
+        crate::header(&f16_4)
+            .unwrap()
+            .features
+            .contains(crate::Feature::AdaptiveModels)
+    );
+    assert!(f16_4.len() < f16_1.len());
+    assert_eq!(crate::decode(&f16_4).unwrap().1, px_f16);
+}
+
+#[cfg(feature = "encode")]
+#[test]
+fn cres_u16_f16_roundtrips_const_alpha_odd_widths_simd_perms_and_negatives() {
+    use crate::{ImageRef, ImiEncoderConfig, Metadata, v4::CodingProfile};
+    use cres::{CresConfig, encode_lossless_rans_v2};
+    use how_far::NoPulse;
+
+    let mut rng = 0x51a7_c416u64;
+    let mut next_u16 = || -> u16 {
+        rng = rng
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (rng >> 48) as u16
+    };
+
+    // 1. Roundtrip U16 and F16 across Gray/Rgb/Rgba, odd widths, nctx in {8, 16},
+    //    k_low in {3, 4, 5}, buckets in {1, 4}, decor=0 (uncorrelated) & decor=1 (correlated),
+    //    small/medium/full-range residuals (exercising ctx_shift auto-selection),
+    //    and F16 edge bit patterns (negative, -0.0, subnormals, NaN payload preservation).
+    let cases: &[(u32, u32, Channels, SampleType, CresConfig, u16, bool)] = &[
+        (
+            1,
+            17,
+            Channels::Gray,
+            SampleType::U16,
+            CresConfig {
+                nctx: 8,
+                k_low: 3,
+                buckets: 1,
+                stripe_rows: 16,
+                ..CresConfig::balanced_u16()
+            },
+            15,
+            false,
+        ),
+        (
+            15,
+            19,
+            Channels::Rgb,
+            SampleType::U16,
+            CresConfig {
+                nctx: 8,
+                k_low: 4,
+                buckets: 2,
+                stripe_rows: 16,
+                ..CresConfig::balanced_u16()
+            },
+            511,
+            true,
+        ),
+        (
+            16,
+            33,
+            Channels::Rgba,
+            SampleType::U16,
+            CresConfig {
+                nctx: 16,
+                k_low: 5,
+                buckets: 4,
+                stripe_rows: 16,
+                ..CresConfig::balanced_u16()
+            },
+            4095,
+            true,
+        ),
+        (
+            17,
+            35,
+            Channels::Rgb,
+            SampleType::U16,
+            CresConfig {
+                nctx: 16,
+                k_low: 4,
+                buckets: 4,
+                stripe_rows: 16,
+                ..CresConfig::balanced_u16()
+            },
+            65535,
+            false,
+        ),
+        (
+            131,
+            70,
+            Channels::Rgb,
+            SampleType::U16,
+            CresConfig {
+                nctx: 16,
+                k_low: 4,
+                buckets: 4,
+                stripe_rows: 32,
+                ..CresConfig::balanced_u16()
+            },
+            1023,
+            true,
+        ),
+        (
+            33,
+            37,
+            Channels::Gray,
+            SampleType::F16,
+            CresConfig {
+                nctx: 16,
+                k_low: 4,
+                buckets: 2,
+                stripe_rows: 16,
+                ..CresConfig::balanced_u16()
+            },
+            255,
+            false,
+        ),
+        (
+            131,
+            66,
+            Channels::Rgb,
+            SampleType::F16,
+            CresConfig {
+                nctx: 16,
+                k_low: 4,
+                buckets: 4,
+                stripe_rows: 32,
+                ..CresConfig::balanced_u16()
+            },
+            511,
+            true,
+        ),
+        (
+            65,
+            40,
+            Channels::Rgba,
+            SampleType::F16,
+            CresConfig {
+                nctx: 8,
+                k_low: 3,
+                buckets: 2,
+                stripe_rows: 16,
+                ..CresConfig::balanced_u16()
+            },
+            2047,
+            true,
+        ),
+    ];
+
+    let mut perm_files: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    for &(w, h, ch, sample, cfg, noise_mask, correlated) in cases {
+        let info = ImageInfo::new(w, h, ch, sample);
+        let nch = ch.count();
+        let mut px = Vec::with_capacity(info.checked_buffer_len().unwrap());
+        for y in 0..h as usize {
+            let band = y / 16;
+            for x in 0..w as usize {
+                // Include flat zero-run regions, gradients, and textured noise.
+                let flat = (x / 9 + y / 7) % 5 == 0;
+                let g: u16 = if flat {
+                    0x3c00u16.wrapping_add((band as u16) << 6)
+                } else {
+                    (((x * 197 + y * 313 + band * 1021) as u16) & 0x7fff)
+                        .wrapping_add(next_u16() & noise_mask)
+                };
+                match ch {
+                    Channels::Gray => {
+                        let v = if sample == SampleType::F16 && x == 0 && y < 4 {
+                            [0x0000u16, 0x8000, 0x0001, 0x7e01][y]
+                        } else {
+                            g
+                        };
+                        px.extend_from_slice(&v.to_ne_bytes());
+                    }
+                    Channels::Rgb | Channels::Rgba => {
+                        let r = if correlated {
+                            g.wrapping_add(next_u16() & (noise_mask >> 2))
+                        } else if flat {
+                            0x4200
+                        } else {
+                            next_u16()
+                        };
+                        let b = if correlated {
+                            g.wrapping_sub(next_u16() & (noise_mask >> 2))
+                        } else if flat {
+                            0x1800
+                        } else {
+                            next_u16()
+                        };
+                        let (r, g, b) = if sample == SampleType::F16 && x == 0 && y == 0 {
+                            (0x8000u16, 0x0001u16, 0xfc00u16)
+                        } else if sample == SampleType::F16 && x == 0 && y == 1 {
+                            (0x7e05u16, 0xbc00u16, 0x3c00u16)
+                        } else {
+                            (r, g, b)
+                        };
+                        px.extend_from_slice(&r.to_ne_bytes());
+                        px.extend_from_slice(&g.to_ne_bytes());
+                        px.extend_from_slice(&b.to_ne_bytes());
+                        if nch == 4 {
+                            let a = if flat {
+                                0x3c00u16
+                            } else {
+                                60000u16.wrapping_add(next_u16() & (noise_mask >> 1))
+                            };
+                            px.extend_from_slice(&a.to_ne_bytes());
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
+        let file = encode_lossless_rans_v2(
+            ImageRef::packed(&px, &info),
+            &Metadata::default(),
+            cfg,
+            2,
+            &NoPulse,
+        )
+        .unwrap();
+        let hdr = crate::header(&file).unwrap();
+        assert!(hdr.features.contains(crate::Feature::AdaptiveModels));
+        assert!(!hdr.features.contains(crate::Feature::AdaptiveColor));
+        // 1T & 4T decode + ExactNumeric/NarrowStill session checks.
+        for threads in [1usize, 4] {
+            let mut out = vec![0u8; px.len()];
+            let di =
+                crate::decode_into_threads(&file, &mut out, info.row_bytes(), threads).unwrap();
+            assert_eq!(di, info);
+            assert_eq!(
+                out, px,
+                "mismatch w={w} h={h} ch={ch:?} sample={sample:?} t={threads}"
+            );
+        }
+        for profile in [CodingProfile::NarrowStill, CodingProfile::ExactNumeric] {
+            let mut sess = DecodeSession::new(DecodePolicy::default().with_v4_profile(profile));
+            assert_eq!(sess.decode(&file).unwrap().1, px);
+        }
+        if w >= 33 {
+            perm_files.push((file, px));
+        }
+    }
+
+    // 2. Const-alpha U16 & F16 RGBA via encode_parts_rects + build_adaptive_identity_head
+    //    (F16 const_alpha is stored in ordered domain!).
+    for (sample, raw_alpha) in [(SampleType::U16, 65535u16), (SampleType::F16, 0x3c00u16)] {
+        let info = ImageInfo::new(67, 35, Channels::Rgba, sample);
+        let mut px = Vec::with_capacity(info.checked_buffer_len().unwrap());
+        for y in 0..35usize {
+            for x in 0..67usize {
+                let g = ((x * 91 + y * 137) as u16).wrapping_add(next_u16() & 127);
+                let r = g.wrapping_add(next_u16() & 31);
+                let b = g.wrapping_sub(next_u16() & 31);
+                px.extend_from_slice(&r.to_ne_bytes());
+                px.extend_from_slice(&g.to_ne_bytes());
+                px.extend_from_slice(&b.to_ne_bytes());
+                px.extend_from_slice(&raw_alpha.to_ne_bytes());
+            }
+        }
+        let ordered_alpha = if sample == SampleType::F16 {
+            SampleType::F16.order(u32::from(raw_alpha)) as u16
+        } else {
+            raw_alpha
+        };
+        let rects = vec![(0, 0, 67, 35)];
+        let enc = cres::encode_parts_rects(
+            ImageRef::packed(&px, &info),
+            CresConfig::balanced_u16(),
+            &rects,
+            Some(ordered_alpha),
+            2,
+            &NoPulse,
+        )
+        .unwrap();
+        assert_eq!(enc.nch, 3);
+        let adaptive_blob = enc.encode_pure_table(&NoPulse).unwrap();
+        let unit = enc
+            .group_unit(0, enc.bucket_count(), enc.bucket_count() > 1, 0)
+            .unwrap();
+        let head = build_adaptive_identity_head(
+            &info,
+            crate::v1::H_ADAPTIVE_MODELS,
+            16,
+            35,
+            0,
+            Some(ordered_alpha),
+            None,
+            None,
+            &adaptive_blob,
+            None,
+        );
+        let features = crate::v1::head_features(&info, &head);
+        let file = crate::v4::emit::encode_numeric_v4_file(
+            &info,
+            &Metadata::default(),
+            &head,
+            &[unit],
+            features,
+            &[],
+            None,
+            &NoPulse,
+        )
+        .unwrap();
+        let (_, out) = crate::decode(&file).unwrap();
+        assert_eq!(out, px, "const-alpha mismatch for {sample:?}");
+        perm_files.push((file, px));
+    }
+
+    // 3. Full encoder tier1 integration on U16 RGB & F16 RGB (Balanced + Compact).
+    for sample in [SampleType::U16, SampleType::F16] {
+        let info = ImageInfo::new(129, 96, Channels::Rgb, sample);
+        let mut px = Vec::with_capacity(info.checked_buffer_len().unwrap());
+        for y in 0..96usize {
+            for x in 0..129usize {
+                let g = ((x * 37 + y * 53) as u16).wrapping_add(next_u16() & 511);
+                let r = g.wrapping_add(next_u16() & 63);
+                let b = g.wrapping_sub(next_u16() & 63);
+                px.extend_from_slice(&r.to_ne_bytes());
+                px.extend_from_slice(&g.to_ne_bytes());
+                px.extend_from_slice(&b.to_ne_bytes());
+            }
+        }
+        let enc = ImiEncoderConfig::lossless()
+            .with_effort(7.5)
+            .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
+            .unwrap();
+        assert_eq!(crate::decode(&enc).unwrap().1, px);
+        perm_files.push((enc, px));
+    }
+
+    // 4. Verify EVERY SIMD dispatch permutation (Scalar, AVX2, AVX-512, NEON) matches bit-exactly!
+    let _ = archmage::testing::for_each_token_permutation(
+        archmage::testing::CompileTimePolicy::Warn,
+        |_perm| {
+            for (file, expected) in &perm_files {
+                let (_, out) = crate::decode(file).unwrap();
+                assert_eq!(&out, expected);
+            }
+        },
+    );
+
+    // 5. U16 P_CRES_L9 negative group checks: decor=4 (DECOR_ADAPT_PIX) -> Corrupt,
+    //    terminal-state bit flip -> Corrupt, trailing word -> Corrupt.
+    {
+        let rgb16 = ImageInfo::new(16, 4, Channels::Rgb, SampleType::U16);
+        let layout3 = identity_layout(&rgb16);
+        let mdef = raw_model_def(
+            1,
+            1,
+            1,
+            0,
+            2,
+            true,
+            true,
+            false,
+            true,
+            &[4, 2, 4, 2],
+            &[5],
+            &layout3,
+        );
+        let mut raw_tbl = vec![0u8, 1];
+        raw_tbl.extend_from_slice(&mdef);
+        let tbl = AdaptiveModelTable::parse(&raw_tbl, &rgb16, &layout3, 16, &Unrestricted).unwrap();
+        let om = OutMap::new(&rgb16, &layout3);
+        let mut core = NumericCore::default();
+        let mut out = vec![0u8; rgb16.checked_buffer_len().unwrap()];
+
+        // Valid all-zero singleton U16 RGB group: decor=0, 3 slots of (2 pred bytes + 16 states + word_count=0).
+        let mut g_valid = vec![0u8];
+        for _ in 0..3 {
+            g_valid.extend_from_slice(&[0, 0]);
+            for _ in 0..16 {
+                g_valid.extend_from_slice(&65536u32.to_le_bytes());
+            }
+            g_valid.push(0);
+        }
+        tbl.decode_group(
+            &rgb16,
+            &layout3,
+            &om,
+            16,
+            true,
+            (16, 4),
+            &g_valid,
+            &mut out,
+            rgb16.row_bytes(),
+            false,
+            &|| Ok(()),
+            &mut core,
+        )
+        .unwrap();
+        assert!(out.iter().all(|&b| b == 0));
+
+        // decor = 4 (DECOR_ADAPT_PIX) is invalid on U16 even with adaptive_color_allowed = true!
+        let mut g_bad_decor = g_valid.clone();
+        g_bad_decor[0] = crate::adapt_color::DECOR_ADAPT_PIX;
+        assert!(matches!(
+            tbl.decode_group(
+                &rgb16,
+                &layout3,
+                &om,
+                16,
+                true,
+                (16, 4),
+                &g_bad_decor,
+                &mut out,
+                rgb16.row_bytes(),
+                false,
+                &|| Ok(()),
+                &mut core,
+            ),
+            Err(Error::Corrupt("bad decorrelation mode"))
+        ));
+
+        // 1-bit flip in slot 0 lane 0 terminal state -> Corrupt!
+        let mut g_bad_term = g_valid.clone();
+        g_bad_term[3] ^= 1;
+        assert!(matches!(
+            tbl.decode_group(
+                &rgb16,
+                &layout3,
+                &om,
+                16,
+                true,
+                (16, 4),
+                &g_bad_term,
+                &mut out,
+                rgb16.row_bytes(),
+                false,
+                &|| Ok(()),
+                &mut core,
+            ),
+            Err(Error::Corrupt("V4 adaptive rANS terminal state mismatch"))
+        ));
+
+        // Trailing word in last slot -> Corrupt!
+        let mut g_extra_word = g_valid.clone();
+        let last = g_extra_word.len() - 1;
+        g_extra_word[last] = 1;
+        g_extra_word.extend_from_slice(&[0, 0]);
+        assert!(matches!(
+            tbl.decode_group(
+                &rgb16,
+                &layout3,
+                &om,
+                16,
+                true,
+                (16, 4),
+                &g_extra_word,
+                &mut out,
+                rgb16.row_bytes(),
+                false,
+                &|| Ok(()),
+                &mut core,
+            ),
+            Err(Error::Corrupt("V4 adaptive rANS word count mismatch"))
+        ));
+    }
 }

@@ -378,6 +378,48 @@ pub(super) fn unpredict_row_k_u16_neon<const K: usize, const UNZIGZAG: bool>(
             let hi = vmaxq_u16(w, n);
             vsubq_u16(vaddq_u16(w, n), vminq_u16(hi, vmaxq_u16(lo, nw)))
         }),
+        P_GRAD => loop_no_ne_k!(|w, n, nw| vsubq_u16(vaddq_u16(w, n), nw)),
+        P_PAETH => loop_no_ne_k!(|w, n, nw| {
+            let a_lo = vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(w)));
+            let a_hi = vreinterpretq_s32_u32(vmovl_high_u16(w));
+            let b_lo = vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(n)));
+            let b_hi = vreinterpretq_s32_u32(vmovl_high_u16(n));
+            let c_lo = vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(nw)));
+            let c_hi = vreinterpretq_s32_u32(vmovl_high_u16(nw));
+            let pa_lo = vabdq_s32(b_lo, c_lo);
+            let pb_lo = vabdq_s32(a_lo, c_lo);
+            let pc_lo = vabdq_s32(vaddq_s32(a_lo, b_lo), vaddq_s32(c_lo, c_lo));
+            let a_ok_lo = vandq_u32(vcleq_s32(pa_lo, pb_lo), vcleq_s32(pa_lo, pc_lo));
+            let b_ok_lo = vcleq_s32(pb_lo, pc_lo);
+            let r_lo = vbslq_u32(
+                a_ok_lo,
+                vreinterpretq_u32_s32(a_lo),
+                vbslq_u32(
+                    b_ok_lo,
+                    vreinterpretq_u32_s32(b_lo),
+                    vreinterpretq_u32_s32(c_lo),
+                ),
+            );
+            let pa_hi = vabdq_s32(b_hi, c_hi);
+            let pb_hi = vabdq_s32(a_hi, c_hi);
+            let pc_hi = vabdq_s32(vaddq_s32(a_hi, b_hi), vaddq_s32(c_hi, c_hi));
+            let a_ok_hi = vandq_u32(vcleq_s32(pa_hi, pb_hi), vcleq_s32(pa_hi, pc_hi));
+            let b_ok_hi = vcleq_s32(pb_hi, pc_hi);
+            let r_hi = vbslq_u32(
+                a_ok_hi,
+                vreinterpretq_u32_s32(a_hi),
+                vbslq_u32(
+                    b_ok_hi,
+                    vreinterpretq_u32_s32(b_hi),
+                    vreinterpretq_u32_s32(c_hi),
+                ),
+            );
+            vcombine_u16(vmovn_u32(r_lo), vmovn_u32(r_hi))
+        }),
+        P_AVG_WNE => loop_with_ne_k!(|w, n, nw, ne| {
+            let _ = (n, nw);
+            vhaddq_u16(w, ne)
+        }),
         P_MOD_CLAMPED_GRAD => {
             let zs16 = vdupq_n_s16(0);
             loop_with_ne_k!(|w, n, nw, ne| {
@@ -391,19 +433,39 @@ pub(super) fn unpredict_row_k_u16_neon<const K: usize, const UNZIGZAG: bool>(
                 vaddq_u16(w, vreinterpretq_u16_s16(cl))
             });
         }
-        _ => {
-            for c in 0..K {
-                super::scalar::unpredict_row_u16::<UNZIGZAG>(
-                    pred_id,
-                    lw,
-                    row,
-                    widths,
-                    res[c],
-                    prev_pix[c],
-                    cur_pix[c],
+        P_MOD_AVG_NNE => loop_with_ne_k!(|w, n, nw, ne| {
+            let _ = (w, nw);
+            let d = vreinterpretq_s16_u16(vsubq_u16(ne, n));
+            vaddq_u16(n, vreinterpretq_u16_s16(vshrq_n_s16::<1>(d)))
+        }),
+        P_MOD_PLANAR3 => {
+            let two32 = vdupq_n_s32(2);
+            loop_no_ne_k!(|w, n, nw| {
+                let dn16 = vreinterpretq_s16_u16(vsubq_u16(n, w));
+                let dnw16 = vreinterpretq_s16_u16(vsubq_u16(nw, w));
+                let dn_lo = vmovl_s16(vget_low_s16(dn16));
+                let dn_hi = vmovl_high_s16(dn16);
+                let dnw_lo = vmovl_s16(vget_low_s16(dnw16));
+                let dnw_hi = vmovl_high_s16(dnw16);
+                let q_lo = vshrq_n_s32::<2>(vaddq_s32(
+                    vaddq_s32(dn_lo, vshlq_n_s32::<1>(vsubq_s32(dn_lo, dnw_lo))),
+                    two32,
+                ));
+                let q_hi = vshrq_n_s32::<2>(vaddq_s32(
+                    vaddq_s32(dn_hi, vshlq_n_s32::<1>(vsubq_s32(dn_hi, dnw_hi))),
+                    two32,
+                ));
+                let d16 = vcombine_u16(
+                    vmovn_u32(vreinterpretq_u32_s32(q_lo)),
+                    vmovn_u32(vreinterpretq_u32_s32(q_hi)),
                 );
-            }
+                vaddq_u16(w, d16)
+            });
         }
+        _ => loop_no_ne_k!(|w, n, nw| {
+            let _ = (n, nw);
+            w
+        }),
     }
 }
 

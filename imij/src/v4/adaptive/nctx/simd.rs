@@ -180,21 +180,30 @@ fn lane_masks<T: Sample>(widths: &[u32; LANES]) -> (usize, [T; LANES], [T; LANES
     (edge, full, active)
 }
 
-pub(super) fn write_rgb16_row(
+pub(in crate::v4::adaptive) fn write_rgb16_row(
     slots: [&[[u16; LANES]]; 3],
     widths: &[u32; LANES],
+    sub_green: bool,
     dst: &mut [u8],
 ) -> bool {
     #[cfg(target_arch = "x86_64")]
     if let Some(t) = X64V3Token::summon() {
-        x86::write_rgb16(t, slots, widths, dst);
+        if sub_green {
+            x86::write_rgb16::<true>(t, slots, widths, dst);
+        } else {
+            x86::write_rgb16::<false>(t, slots, widths, dst);
+        }
         return true;
     }
     #[cfg(target_arch = "aarch64")]
     if let Some(t) = NeonToken::summon() {
-        neon::write_rgb16(t, slots, widths, dst);
+        if sub_green {
+            neon::write_rgb16::<true>(t, slots, widths, dst);
+        } else {
+            neon::write_rgb16::<false>(t, slots, widths, dst);
+        }
         return true;
     }
-    let _ = (slots, widths, dst);
+    let _ = (slots, widths, sub_green, dst);
     false
 }

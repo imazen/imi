@@ -472,6 +472,12 @@ pub(super) fn unpredict_row_k_u16_avx2<const K: usize, const UNZIGZAG: bool>(
             favg16(t, w, n)
         }),
         P_MED => loop_no_ne_k!(|w, n, nw| med16(t, w, n, nw)),
+        P_GRAD => loop_no_ne_k!(|w, n, nw| _mm256_sub_epi16(_mm256_add_epi16(w, n), nw)),
+        P_PAETH => loop_no_ne_k!(|w, n, nw| paeth32(t, w, n, nw)),
+        P_AVG_WNE => loop_with_ne_k!(|w, n, nw, ne| {
+            let _ = (n, nw);
+            favg16(t, w, ne)
+        }),
         P_MOD_CLAMPED_GRAD => {
             let zero16 = _mm256_setzero_si256();
             loop_with_ne_k!(|w, n, nw, ne| {
@@ -485,19 +491,44 @@ pub(super) fn unpredict_row_k_u16_avx2<const K: usize, const UNZIGZAG: bool>(
                 _mm256_add_epi16(w, cl)
             });
         }
-        _ => {
-            for c in 0..K {
-                super::scalar::unpredict_row_u16::<UNZIGZAG>(
-                    pred_id,
-                    lw,
-                    row,
-                    widths,
-                    res[c],
-                    prev_pix[c],
-                    cur_pix[c],
-                );
-            }
+        P_MOD_AVG_NNE => loop_with_ne_k!(|w, n, nw, ne| {
+            let _ = (w, nw);
+            _mm256_add_epi16(n, _mm256_srai_epi16::<1>(_mm256_sub_epi16(ne, n)))
+        }),
+        P_MOD_PLANAR3 => {
+            let two32 = _mm256_set1_epi32(2);
+            loop_no_ne_k!(|w, n, nw| {
+                let dn16 = _mm256_sub_epi16(n, w);
+                let dnw16 = _mm256_sub_epi16(nw, w);
+                let dn_lo = _mm256_cvtepi16_epi32(_mm256_castsi256_si128(dn16));
+                let dn_hi = _mm256_cvtepi16_epi32(_mm256_extracti128_si256::<1>(dn16));
+                let dnw_lo = _mm256_cvtepi16_epi32(_mm256_castsi256_si128(dnw16));
+                let dnw_hi = _mm256_cvtepi16_epi32(_mm256_extracti128_si256::<1>(dnw16));
+                let q_lo = _mm256_srai_epi32::<2>(_mm256_add_epi32(
+                    _mm256_add_epi32(
+                        dn_lo,
+                        _mm256_slli_epi32::<1>(_mm256_sub_epi32(dn_lo, dnw_lo)),
+                    ),
+                    two32,
+                ));
+                let q_hi = _mm256_srai_epi32::<2>(_mm256_add_epi32(
+                    _mm256_add_epi32(
+                        dn_hi,
+                        _mm256_slli_epi32::<1>(_mm256_sub_epi32(dn_hi, dnw_hi)),
+                    ),
+                    two32,
+                ));
+                // Sign-extend low 16 bits before `packs_epi32` for exact mod-2^16 wrapping.
+                let w_lo = _mm256_srai_epi32::<16>(_mm256_slli_epi32::<16>(q_lo));
+                let w_hi = _mm256_srai_epi32::<16>(_mm256_slli_epi32::<16>(q_hi));
+                let d16 = _mm256_permute4x64_epi64::<0xD8>(_mm256_packs_epi32(w_lo, w_hi));
+                _mm256_add_epi16(w, d16)
+            });
         }
+        _ => loop_no_ne_k!(|w, n, nw| {
+            let _ = (n, nw);
+            w
+        }),
     }
 }
 

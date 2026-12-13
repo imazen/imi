@@ -401,7 +401,8 @@ pub(crate) enum AdmittedProfile {
     ClusteredResL8,
     /// `P_CRES_L9`: `ClusteredRes`, `log_m=9`, `nctx in {8, 16}`, `Mod10`,
     /// `SetupImmutable`, `allow_runs=1`, `direct_u8=0`, `per_slot_predictors=1`,
-    /// exact identity U8 Gray/RGB/RGBA, `k in 3..=5, m=2, rk=k, rm=2`.
+    /// exact identity U8/U16/F16 Gray/RGB/RGBA (optional Const alpha),
+    /// `k in 3..=5, m=2, rk=k, rm=2`, `ctx_shift == 0` (U8) or `0..=15` (U16/F16).
     ClusteredResL9,
     /// `P_NCTX_U8`: `NorthOnly`, `log_m=9`, `nctx=4`, `Nctx5`, `InlinePerGroup`,
     /// `allow_runs=0`, `cross_channel=0`, `direct_u8=1`, `per_slot_predictors=1`,
@@ -434,32 +435,41 @@ impl AdmittedProfile {
                 return Some(Self::NeighbourSumStd);
             }
         }
-        let cres_maps_ok = info.sample == SampleType::U8
+        let cres_depth = info.sample.word_depth();
+        let cres_sample_ok = matches!(
+            info.sample,
+            SampleType::U8 | SampleType::U16 | SampleType::F16
+        );
+        let cres_const_max = if cres_depth == 8 { 255u32 } else { 65535u32 };
+        let cres_maps_ok = cres_sample_ok
             && !layout.is_near()
             && match info.channels {
                 Channels::Gray => {
                     layout.maps.len() == 1
                         && layout.slot_bits.len() == 1
-                        && layout.maps[0].is_identity(8)
-                        && layout.maps[0].bits == 8
+                        && layout.maps[0].is_identity(cres_depth)
+                        && u32::from(layout.maps[0].bits) == cres_depth
                 }
                 Channels::Rgb => {
                     layout.maps.len() == 3
                         && layout.slot_bits.len() == 3
-                        && layout.maps.iter().all(|m| m.is_identity(8) && m.bits == 8)
+                        && layout
+                            .maps
+                            .iter()
+                            .all(|m| m.is_identity(cres_depth) && u32::from(m.bits) == cres_depth)
                 }
                 Channels::Rgba => {
                     layout.maps.len() == 4
                         && layout.maps[..3]
                             .iter()
-                            .all(|m| m.is_identity(8) && m.bits == 8)
+                            .all(|m| m.is_identity(cres_depth) && u32::from(m.bits) == cres_depth)
                         && ((layout.slot_bits.len() == 4
-                            && layout.maps[3].is_identity(8)
-                            && layout.maps[3].bits == 8)
+                            && layout.maps[3].is_identity(cres_depth)
+                            && u32::from(layout.maps[3].bits) == cres_depth)
                             || (layout.slot_bits.len() == 3
                                 && layout.maps[3].mode == crate::mapping::MapMode::Const
                                 && layout.maps[3].bits == 0
-                                && layout.maps[3].value <= 255))
+                                && layout.maps[3].value <= cres_const_max))
                 }
                 _ => false,
             };
@@ -469,7 +479,6 @@ impl AdmittedProfile {
             && hdr.allow_runs
             && !hdr.direct_u8
             && hdr.per_slot_predictors
-            && hdr.ctx_shift == 0
             && matches!(hdr.k, 3..=5)
             && hdr.m == 2
             && hdr.rk == hdr.k
@@ -477,10 +486,19 @@ impl AdmittedProfile {
             && cres_maps_ok
             && hdr.cross_channel == (layout.color_slots >= 3)
         {
-            if hdr.log_m == 8 && hdr.nctx == 8 {
+            if info.sample == SampleType::U8
+                && hdr.ctx_shift == 0
+                && hdr.log_m == 8
+                && hdr.nctx == 8
+            {
                 return Some(Self::ClusteredResL8);
             }
-            if hdr.log_m == 9 && matches!(hdr.nctx, 8 | 16) {
+            let shift_ok = if info.sample == SampleType::U8 {
+                hdr.ctx_shift == 0
+            } else {
+                hdr.ctx_shift <= 15
+            };
+            if shift_ok && hdr.log_m == 9 && matches!(hdr.nctx, 8 | 16) {
                 return Some(Self::ClusteredResL9);
             }
         }
@@ -722,7 +740,14 @@ impl AdaptiveModelTable {
                     models.push(AdaptiveModel::NeighbourSumStd(md));
                 }
                 AdmittedProfile::ClusteredResL8 | AdmittedProfile::ClusteredResL9 => {
-                    let md = cres::parse_slot_tables(&mut r, layout, hdr.log_m, hdr.nctx, hdr.k)?;
+                    let md = cres::parse_slot_tables(
+                        &mut r,
+                        layout,
+                        hdr.log_m,
+                        hdr.nctx,
+                        hdr.k,
+                        hdr.ctx_shift,
+                    )?;
                     models.push(AdaptiveModel::ClusteredRes(md));
                 }
                 AdmittedProfile::NorthOnlyU8 => {
@@ -827,7 +852,7 @@ impl AdaptiveModelTable {
         output: &mut [u8],
         stride: usize,
         inter: bool,
-        check_row: &impl Fn() -> Result<(), Error>,
+        check_row: &dyn Fn() -> Result<(), Error>,
         core: &mut NumericCore,
     ) -> Result<(), Error> {
         let ns = layout.slot_channel.len();
@@ -977,6 +1002,23 @@ pub(crate) fn read_model_select(
     Ok(out)
 }
 
+/// Exact byte length of `model_select` for the given `(model_count, per_slot_select, num_slots)`.
+#[cfg(feature = "encode")]
+#[inline]
+pub(crate) const fn model_select_bytes(
+    model_count: usize,
+    per_slot_select: bool,
+    num_slots: usize,
+) -> usize {
+    if model_count <= 1 {
+        0
+    } else if !per_slot_select || (model_count <= 4 && num_slots <= 4) {
+        1
+    } else {
+        num_slots
+    }
+}
+
 /// Write step 1 (`model_select`) of a V4 Adaptive rANS group (Section 2.6).
 #[cfg(feature = "encode")]
 pub(crate) fn write_model_select(
@@ -1031,25 +1073,26 @@ pub(crate) fn write_model_select(
 }
 
 /// Build a V4 standalone lossless setup head carrying `H_ADAPTIVE_MODELS`,
-/// identity U8 channel maps (with optional `MapMode::Const` on RGBA alpha),
+/// identity U8/U16/F16 channel maps (with optional `MapMode::Const` on RGBA alpha),
 /// optional standalone `pal_model_bytes` (`H_PALETTE`), optional `records_bytes`
 /// (`H_RECORDS`), `adaptive_blob` (already prefixed with `adaptive_table_len`),
 /// and optional `zstd_shared` (`H_ZSTD_DICT`).
 #[cfg(feature = "encode")]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn build_adaptive_u8_head(
+pub(crate) fn build_adaptive_identity_head(
     info: &ImageInfo,
     present: u64,
     lanes: u8,
     stripe_rows: usize,
     columns: usize,
-    const_alpha: Option<u8>,
+    const_alpha: Option<u16>,
     pal_model_bytes: Option<&[u8]>,
     records_bytes: Option<&[u8]>,
     adaptive_blob: &[u8],
     zstd_shared: Option<&[u8]>,
 ) -> Vec<u8> {
     let nch = info.channels.count();
+    let depth = info.sample.word_depth() as u8;
     let mut head = Vec::with_capacity(
         24 + nch * 4
             + pal_model_bytes.map_or(0, <[u8]>::len)
@@ -1068,9 +1111,9 @@ pub(crate) fn build_adaptive_u8_head(
         {
             head.push(crate::mapping::MapMode::Const as u8);
             head.push(0);
-            head.extend_from_slice(&u16::from(a).to_le_bytes());
+            head.extend_from_slice(&a.to_le_bytes());
         } else {
-            head.extend_from_slice(&[crate::mapping::MapMode::Lsb as u8, 8, 0, 0]);
+            head.extend_from_slice(&[crate::mapping::MapMode::Lsb as u8, depth, 0, 0]);
         }
     }
     if let Some(pmb) = pal_model_bytes {
@@ -1086,6 +1129,65 @@ pub(crate) fn build_adaptive_u8_head(
         head.extend_from_slice(sb);
     }
     head
+}
+
+/// Convenience wrapper of [`build_adaptive_identity_head`] for U8 callers.
+#[cfg(feature = "encode")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_adaptive_u8_head(
+    info: &ImageInfo,
+    present: u64,
+    lanes: u8,
+    stripe_rows: usize,
+    columns: usize,
+    const_alpha: Option<u8>,
+    pal_model_bytes: Option<&[u8]>,
+    records_bytes: Option<&[u8]>,
+    adaptive_blob: &[u8],
+    zstd_shared: Option<&[u8]>,
+) -> Vec<u8> {
+    build_adaptive_identity_head(
+        info,
+        present,
+        lanes,
+        stripe_rows,
+        columns,
+        const_alpha.map(u16::from),
+        pal_model_bytes,
+        records_bytes,
+        adaptive_blob,
+        zstd_shared,
+    )
+}
+
+/// Extract an ordered `MapMode::Const` alpha value (for `Channels::Rgba` U8/U16/F16)
+/// directly from a baseline V4/V1 setup head, without re-scanning image pixels.
+#[cfg(feature = "encode")]
+pub(crate) fn extract_const_alpha(info: &ImageInfo, baseline_head: &[u8]) -> Option<u16> {
+    use crate::mapping::MapMode;
+    if info.channels != Channels::Rgba
+        || !matches!(
+            info.sample,
+            SampleType::U8 | SampleType::U16 | SampleType::F16
+        )
+    {
+        return None;
+    }
+    let mut r = ByteReader::new(baseline_head);
+    let _present = r.varint().ok()?;
+    let _lanes = r.u8().ok()?;
+    let _hs = r.var_usize().ok()?;
+    let _gcols = r.var_usize().ok()?;
+    let _rgb = r.bytes(3 * 4).ok()?;
+    let mode = MapMode::from_u8(r.u8().ok()?)?;
+    let bits = r.u8().ok()?;
+    let val = u16::from_le_bytes(r.bytes(2).ok()?.try_into().ok()?);
+    let max_val = (1u32 << info.sample.word_depth()) - 1;
+    if mode == MapMode::Const && bits == 0 && u32::from(val) <= max_val {
+        Some(val)
+    } else {
+        None
+    }
 }
 
 /// Extracted U8 baseline head components ready to merge into a unified

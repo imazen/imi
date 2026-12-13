@@ -533,6 +533,7 @@ fn write_row_u16<T: Sample>(planes: &[Plane<T>], decor: u8, widths: &[u32; LANES
                 bytemuck::cast_slice(&planes[2].current),
             ],
             widths,
+            true,
             dst,
         )
     {

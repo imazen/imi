@@ -28,6 +28,30 @@ fn pack16_u8(_t: X64V3Token, a: __m256i, b: __m256i) -> __m128i {
     )
 }
 
+#[attune(v3, import_intrinsics)]
+fn store_row_avx2<const IS_U16: bool>(
+    t: X64V3Token,
+    w0: __m256i,
+    w1: __m256i,
+    sh128: __m128i,
+    x: usize,
+    out: &mut OutRow<'_>,
+) -> __m128i {
+    let w8 = if IS_U16 {
+        let p16 = _mm256_permute4x64_epi64::<0xD8>(_mm256_packus_epi32(w0, w1));
+        _mm256_storeu_si256(&mut out.raw16[x], p16);
+        let sh16 = _mm256_min_epu16(_mm256_srl_epi16(p16, sh128), _mm256_set1_epi16(255));
+        _mm_packus_epi16(
+            _mm256_castsi256_si128(sh16),
+            _mm256_extracti128_si256::<1>(sh16),
+        )
+    } else {
+        pack16_u8(t, w0, w1)
+    };
+    _mm_storeu_si128(&mut out.ctx8[x], w8);
+    w8
+}
+
 /// 16-lane `bitlen(a8).min(7)` directly in 128-bit SSE from `u8x16` clamped to `<= 64`.
 #[attune(v3, import_intrinsics)]
 fn bitlen_clamped7_u8(_t: X64V3Token, a8: __m128i) -> __m128i {
@@ -89,6 +113,7 @@ struct Inst2<'a, 'w, const TBL_LEN: usize> {
     w: &'a Words<'w>,
     prev: &'a [[u8; NL]],
     cross: Option<&'a [[u8; NL]]>,
+    sh128: __m128i,
     x0: __m256i,
     x1: __m256i,
     r0: __m256i,
@@ -120,6 +145,7 @@ fn inst2<'a, 'w, const TBL_LEN: usize>(
         w,
         prev,
         cross,
+        sh128: _mm_cvtsi32_si128(i32::from(md.ctx_shift)),
         x0: ld32(t, &st.x[..8]),
         x1: ld32(t, &st.x[8..]),
         r0: ld32(t, &st.run[..8]),
@@ -236,13 +262,13 @@ pub(super) fn grid3res_inner_u8(
 #[attune(v3, import_intrinsics)]
 #[cold]
 #[inline(never)]
-fn step_slow<const LOG_M: i32, const TBL_LEN: usize>(
+fn step_slow<const LOG_M: i32, const TBL_LEN: usize, const IS_U16: bool>(
     t: X64V3Token,
     i: &mut Inst2<'_, '_, TBL_LEN>,
     wid0: __m256i,
     wid1: __m256i,
     lw: usize,
-    out: &mut [[u8; NL]],
+    out: &mut OutRow<'_>,
 ) {
     let zero = _mm256_setzero_si256();
     let zero8 = _mm_setzero_si128();
@@ -273,8 +299,13 @@ fn step_slow<const LOG_M: i32, const TBL_LEN: usize>(
             lw - x,
         );
         if kk > 0 {
-            for step_row in &mut out[x..x + kk] {
+            for step_row in &mut out.ctx8[x..x + kk] {
                 *step_row = [0u8; NL];
+            }
+            if IS_U16 {
+                for step_row in &mut out.raw16[x..x + kk] {
+                    *step_row = [0u16; NL];
+                }
             }
             i.w8 = zero8;
             i.xi += kk;
@@ -370,22 +401,20 @@ fn step_slow<const LOG_M: i32, const TBL_LEN: usize>(
             extra_phase(t, &i.hk, i.w, &mut i.wp, &mut i.x1, &mut i.r1, a1, e1),
         )
     };
-    let w8 = pack16_u8(t, w0, w1);
-    _mm_storeu_si128(&mut out[x], w8);
-    i.w8 = w8;
+    i.w8 = store_row_avx2::<IS_U16>(t, w0, w1, i.sh128, x, out);
     i.xi = x + 1;
 }
 
 /// Out-of-line interior step when at least one lane is inside a zero run (`or_r != 0`).
 #[attune(v3, import_intrinsics)]
 #[inline(never)]
-fn step_inner_run<const LOG_M: i32, const TBL_LEN: usize>(
+fn step_inner_run<const LOG_M: i32, const TBL_LEN: usize, const IS_U16: bool>(
     t: X64V3Token,
     i: &mut Inst2<'_, '_, TBL_LEN>,
     wid0: __m256i,
     wid1: __m256i,
     lw: usize,
-    out: &mut [[u8; NL]],
+    out: &mut OutRow<'_>,
 ) {
     let zero = _mm256_setzero_si256();
     let ones = _mm256_set1_epi32(-1);
@@ -396,7 +425,7 @@ fn step_inner_run<const LOG_M: i32, const TBL_LEN: usize>(
     let bm0 = _mm256_movemask_ps(_mm256_castsi256_ps(in_r0));
     let bm1 = _mm256_movemask_ps(_mm256_castsi256_ps(in_r1));
     if (bm0 & bm1) == 0xFF {
-        step_slow::<LOG_M, TBL_LEN>(t, i, wid0, wid1, lw, out);
+        step_slow::<LOG_M, TBL_LEN, IS_U16>(t, i, wid0, wid1, lw, out);
         return;
     }
     i.r0 = _mm256_add_epi32(i.r0, in_r0);
@@ -463,15 +492,13 @@ fn step_inner_run<const LOG_M: i32, const TBL_LEN: usize>(
             )
         }
     };
-    let w8 = pack16_u8(t, w0, w1);
-    _mm_storeu_si128(&mut out[x], w8);
-    i.w8 = w8;
+    i.w8 = store_row_avx2::<IS_U16>(t, w0, w1, i.sh128, x, out);
     i.xi = x + 1;
 }
 
 /// Hot-loop macro for interior columns (`row > 0`, `1 <= x < min_w - 1`).
 macro_rules! avx2_step_inner_with_raw {
-    ($t:expr, $inst:expr, $wid0:expr, $wid1:expr, $lw:expr, $out_c:expr, $log_m:expr, $tbl_len:expr, $raw8:expr) => {{
+    ($t:expr, $inst:expr, $wid0:expr, $wid1:expr, $lw:expr, $out_c:expr, $log_m:expr, $tbl_len:expr, $is_u16:expr, $raw8:expr) => {{
         let m_mask = _mm256_set1_epi32(((1u32 << $log_m) - 1) as i32);
         let hi_mask = _mm256_set1_epi32(0xF000_0000u32 as i32);
         let or_r = _mm256_or_si256($inst.r0, $inst.r1);
@@ -518,18 +545,16 @@ macro_rules! avx2_step_inner_with_raw {
                     ),
                 )
             };
-            let w8 = pack16_u8($t, w0, w1);
-            _mm_storeu_si128(&mut $out_c[x], w8);
-            $inst.w8 = w8;
+            $inst.w8 = store_row_avx2::<$is_u16>($t, w0, w1, $inst.sh128, x, $out_c);
             $inst.xi = x + 1;
         } else {
-            step_inner_run::<$log_m, $tbl_len>($t, &mut $inst, $wid0, $wid1, $lw, $out_c);
+            step_inner_run::<$log_m, $tbl_len, $is_u16>($t, &mut $inst, $wid0, $wid1, $lw, $out_c);
         }
     }};
 }
 
 macro_rules! avx2_step_inner {
-    ($t:expr, $inst:expr, $wid0:expr, $wid1:expr, $lw:expr, $out_c:expr, $log_m:expr, $tbl_len:expr, $has_cross:expr) => {{
+    ($t:expr, $inst:expr, $wid0:expr, $wid1:expr, $lw:expr, $out_c:expr, $log_m:expr, $tbl_len:expr, $is_u16:expr, $has_cross:expr) => {{
         avx2_step_inner_with_raw!(
             $t,
             $inst,
@@ -539,6 +564,7 @@ macro_rules! avx2_step_inner {
             $out_c,
             $log_m,
             $tbl_len,
+            $is_u16,
             grid3res_inner_row_gt0_const::<$has_cross>(
                 $t,
                 $inst.xi,
@@ -554,14 +580,14 @@ macro_rules! avx2_step_inner {
 #[attune(v3, import_intrinsics)]
 #[cold]
 #[inline(never)]
-fn drain_inner_avx2<const LOG_M: i32, const TBL_LEN: usize>(
+fn drain_inner_avx2<const LOG_M: i32, const TBL_LEN: usize, const IS_U16: bool>(
     t: X64V3Token,
     a: &mut Inst2<'_, '_, TBL_LEN>,
     wid0: __m256i,
     wid1: __m256i,
     lw: usize,
     inner_w: usize,
-    out: &mut [[u8; NL]],
+    out: &mut OutRow<'_>,
 ) {
     while a.xi < inner_w {
         avx2_step_inner_with_raw!(
@@ -573,13 +599,14 @@ fn drain_inner_avx2<const LOG_M: i32, const TBL_LEN: usize>(
             out,
             LOG_M,
             TBL_LEN,
+            IS_U16,
             grid3res_inner_row_gt0_u8(t, a.xi, a.w8, a.prev, a.cross)
         );
     }
 }
 
 #[attune(wrap, import_intrinsics)]
-fn decode_row_avx2<const LOG_M: i32, const TBL_LEN: usize>(
+fn decode_row_avx2<const LOG_M: i32, const TBL_LEN: usize, const IS_U16: bool>(
     t: X64V3Token,
     md: &DecModelV2,
     dec: &[u32; TBL_LEN],
@@ -590,13 +617,13 @@ fn decode_row_avx2<const LOG_M: i32, const TBL_LEN: usize>(
     row: usize,
     prev: &[[u8; NL]],
     cross: Option<&[[u8; NL]]>,
-    out: &mut [[u8; NL]],
+    out: &mut OutRow<'_>,
 ) {
     let (wid0, wid1) = (ld32(t, &widths[..8]), ld32(t, &widths[8..]));
     let mut a = inst2(t, md, dec, words, st, prev, cross, row);
     if row == 0 {
         while a.xi < lw {
-            step_slow::<LOG_M, TBL_LEN>(t, &mut a, wid0, wid1, lw, out);
+            step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, wid0, wid1, lw, out);
         }
         finish2(t, &a, st);
         return;
@@ -604,24 +631,29 @@ fn decode_row_avx2<const LOG_M: i32, const TBL_LEN: usize>(
     let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
     let inner_w = min_w.min(lw).saturating_sub(1);
     if a.xi < lw {
-        step_slow::<LOG_M, TBL_LEN>(t, &mut a, wid0, wid1, lw, out);
+        step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, wid0, wid1, lw, out);
     }
     if cross.is_none() {
         while a.xi < inner_w {
-            avx2_step_inner!(t, a, wid0, wid1, lw, out, LOG_M, TBL_LEN, false);
+            avx2_step_inner!(t, a, wid0, wid1, lw, out, LOG_M, TBL_LEN, IS_U16, false);
         }
     } else if a.xi < inner_w {
-        drain_inner_avx2::<LOG_M, TBL_LEN>(t, &mut a, wid0, wid1, lw, inner_w, out);
+        drain_inner_avx2::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, wid0, wid1, lw, inner_w, out);
     }
     while a.xi < lw {
-        step_slow::<LOG_M, TBL_LEN>(t, &mut a, wid0, wid1, lw, out);
+        step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, wid0, wid1, lw, out);
     }
     finish2(t, &a, st);
 }
 
 /// Lockstep 2-slot AVX2 row decoder (R' and B' sharing `cross = Some(G)`, or G and A).
 #[attune(wrap, import_intrinsics)]
-fn decode_row2_avx2<const LOG_M: i32, const TBL_LEN: usize, const HAS_CROSS: bool>(
+fn decode_row2_avx2<
+    const LOG_M: i32,
+    const TBL_LEN: usize,
+    const HAS_CROSS: bool,
+    const IS_U16: bool,
+>(
     t: X64V3Token,
     md: [&DecModelV2; 2],
     dec: [&[u32; TBL_LEN]; 2],
@@ -632,7 +664,7 @@ fn decode_row2_avx2<const LOG_M: i32, const TBL_LEN: usize, const HAS_CROSS: boo
     row: usize,
     prev: [&[[u8; NL]]; 2],
     cross: Option<&[[u8; NL]]>,
-    out: [&mut [[u8; NL]]; 2],
+    out: [&mut OutRow<'_>; 2],
 ) {
     let (wid0, wid1) = (ld32(t, &widths[..8]), ld32(t, &widths[8..]));
     let [sa, sb] = st;
@@ -641,10 +673,10 @@ fn decode_row2_avx2<const LOG_M: i32, const TBL_LEN: usize, const HAS_CROSS: boo
     let mut b = inst2(t, md[1], dec[1], words[1], sb, prev[1], cross, row);
     if row == 0 {
         while a.xi < lw {
-            step_slow::<LOG_M, TBL_LEN>(t, &mut a, wid0, wid1, lw, oa);
+            step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, wid0, wid1, lw, oa);
         }
         while b.xi < lw {
-            step_slow::<LOG_M, TBL_LEN>(t, &mut b, wid0, wid1, lw, ob);
+            step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut b, wid0, wid1, lw, ob);
         }
         finish2(t, &a, sa);
         finish2(t, &b, sb);
@@ -653,26 +685,26 @@ fn decode_row2_avx2<const LOG_M: i32, const TBL_LEN: usize, const HAS_CROSS: boo
     let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
     let inner_w = min_w.min(lw).saturating_sub(1);
     if a.xi < lw {
-        step_slow::<LOG_M, TBL_LEN>(t, &mut a, wid0, wid1, lw, oa);
+        step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, wid0, wid1, lw, oa);
     }
     if b.xi < lw {
-        step_slow::<LOG_M, TBL_LEN>(t, &mut b, wid0, wid1, lw, ob);
+        step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut b, wid0, wid1, lw, ob);
     }
     while a.xi < inner_w && b.xi < inner_w {
-        avx2_step_inner!(t, a, wid0, wid1, lw, oa, LOG_M, TBL_LEN, HAS_CROSS);
-        avx2_step_inner!(t, b, wid0, wid1, lw, ob, LOG_M, TBL_LEN, HAS_CROSS);
+        avx2_step_inner!(t, a, wid0, wid1, lw, oa, LOG_M, TBL_LEN, IS_U16, HAS_CROSS);
+        avx2_step_inner!(t, b, wid0, wid1, lw, ob, LOG_M, TBL_LEN, IS_U16, HAS_CROSS);
     }
     if a.xi < inner_w {
-        drain_inner_avx2::<LOG_M, TBL_LEN>(t, &mut a, wid0, wid1, lw, inner_w, oa);
+        drain_inner_avx2::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, wid0, wid1, lw, inner_w, oa);
     }
     if b.xi < inner_w {
-        drain_inner_avx2::<LOG_M, TBL_LEN>(t, &mut b, wid0, wid1, lw, inner_w, ob);
+        drain_inner_avx2::<LOG_M, TBL_LEN, IS_U16>(t, &mut b, wid0, wid1, lw, inner_w, ob);
     }
     while a.xi < lw {
-        step_slow::<LOG_M, TBL_LEN>(t, &mut a, wid0, wid1, lw, oa);
+        step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, wid0, wid1, lw, oa);
     }
     while b.xi < lw {
-        step_slow::<LOG_M, TBL_LEN>(t, &mut b, wid0, wid1, lw, ob);
+        step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut b, wid0, wid1, lw, ob);
     }
     finish2(t, &a, sa);
     finish2(t, &b, sb);
@@ -688,15 +720,19 @@ pub(super) fn decode_row_avx2_dispatch(
     row: usize,
     prev: &[[u8; NL]],
     cross: Option<&[[u8; NL]]>,
-    out: &mut [[u8; NL]],
+    out: &mut OutRow<'_>,
 ) {
-    match &md.dec {
-        DecTableV2::M8(dec) => decode_row_avx2::<8, TBL_LEN_M8>(
+    match (&md.dec, md.depth > 8) {
+        (DecTableV2::M8(dec), false) => decode_row_avx2::<8, TBL_LEN_M8, false>(
             t, md, dec, words, st, widths, lw, row, prev, cross, out,
         ),
-        DecTableV2::M9(dec) => decode_row_avx2::<9, TBL_LEN_M9>(
+        (DecTableV2::M9(dec), false) => decode_row_avx2::<9, TBL_LEN_M9, false>(
             t, md, dec, words, st, widths, lw, row, prev, cross, out,
         ),
+        (DecTableV2::M9(dec), true) => decode_row_avx2::<9, TBL_LEN_M9, true>(
+            t, md, dec, words, st, widths, lw, row, prev, cross, out,
+        ),
+        _ => unreachable!("P_CRES_L8 is U8-only"),
     }
 }
 
@@ -710,12 +746,12 @@ pub(super) fn decode_row2_avx2_dispatch(
     row: usize,
     prev: [&[[u8; NL]]; 2],
     cross: Option<&[[u8; NL]]>,
-    out: [&mut [[u8; NL]]; 2],
+    out: [&mut OutRow<'_>; 2],
 ) {
     macro_rules! go2 {
-        ($lm:expr, $len:expr, $d0:expr, $d1:expr) => {{
+        ($lm:expr, $len:expr, $u16:expr, $d0:expr, $d1:expr) => {{
             if cross.is_some() {
-                decode_row2_avx2::<$lm, $len, true>(
+                decode_row2_avx2::<$lm, $len, true, $u16>(
                     t,
                     md,
                     [$d0, $d1],
@@ -729,7 +765,7 @@ pub(super) fn decode_row2_avx2_dispatch(
                     out,
                 );
             } else {
-                decode_row2_avx2::<$lm, $len, false>(
+                decode_row2_avx2::<$lm, $len, false, $u16>(
                     t,
                     md,
                     [$d0, $d1],
@@ -745,8 +781,10 @@ pub(super) fn decode_row2_avx2_dispatch(
             }
         }};
     }
-    match &md[0].dec {
-        DecTableV2::M8(d0) => go2!(8, TBL_LEN_M8, d0, md[1].dec.as_m8()),
-        DecTableV2::M9(d0) => go2!(9, TBL_LEN_M9, d0, md[1].dec.as_m9()),
+    match (&md[0].dec, md[0].depth > 8) {
+        (DecTableV2::M8(d0), false) => go2!(8, TBL_LEN_M8, false, d0, md[1].dec.as_m8()),
+        (DecTableV2::M9(d0), false) => go2!(9, TBL_LEN_M9, false, d0, md[1].dec.as_m9()),
+        (DecTableV2::M9(d0), true) => go2!(9, TBL_LEN_M9, true, d0, md[1].dec.as_m9()),
+        _ => unreachable!("P_CRES_L8 is U8-only"),
     }
 }

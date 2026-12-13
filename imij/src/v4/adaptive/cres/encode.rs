@@ -6,7 +6,9 @@ use alloc::vec;
 mod analysis;
 #[path = "payload.rs"]
 mod payload;
-use analysis::{AnalyzedStripe, analyze_stripe};
+use analysis::{
+    AnalyzedStripe, analyze_stripe, analyze_stripe_u16, build_stripe_hists, select_ctx_shift_u16,
+};
 use payload::encode_stripe_body_after_select;
 
 fn check_cancel(pulse: &dyn Pulse) -> Result<(), Error> {
@@ -200,6 +202,8 @@ fn cluster_contexts(
 pub(crate) struct CresEncoded {
     pub(crate) eff_cfg: CresConfig,
     pub(crate) nch: usize,
+    pub(crate) depth: u8,
+    pub(crate) ctx_shift: u8,
     /// `raw_models[slot][bucket] = (ctx_map, freqs[nctx])`.
     pub(crate) raw_models: Vec<Vec<([u8; RAW_CLASSES], Vec<Vec<u32>>)>>,
     /// `stripe_buckets[stripe][slot] = bucket_id in 0..eff_cfg.buckets`.
@@ -231,7 +235,14 @@ impl CresEncoded {
                 let (ref cmap, ref freqs) = self.raw_models[s][b];
                 slot_refs.push((cmap, freqs.as_slice()));
             }
-            write_cres_model_def(self.eff_cfg, self.nch, &slot_refs, out)?;
+            write_cres_model_def(
+                self.eff_cfg,
+                self.nch,
+                self.depth,
+                self.ctx_shift,
+                &slot_refs,
+                out,
+            )?;
         }
         Ok(())
     }
@@ -294,7 +305,7 @@ pub(crate) fn encode_parts_rects(
     image: ImageRef<'_>,
     cfg: CresConfig,
     rects: &[(usize, usize, usize, usize)],
-    const_alpha: Option<u8>,
+    const_alpha: Option<u16>,
     threads: usize,
     pulse: &dyn Pulse,
 ) -> Result<CresEncoded, Error> {
@@ -304,9 +315,17 @@ pub(crate) fn encode_parts_rects(
     if !matches!(
         info.channels,
         Channels::Gray | Channels::Rgb | Channels::Rgba
-    ) || info.sample != SampleType::U8
-    {
-        return Err(Error::InvalidInput("P_CRES expects Gray8/Rgb8/Rgba8"));
+    ) || !matches!(
+        info.sample,
+        SampleType::U8 | SampleType::U16 | SampleType::F16
+    ) {
+        return Err(Error::InvalidInput(
+            "P_CRES expects Gray/Rgb/Rgba in U8/U16/F16",
+        ));
+    }
+    let depth = info.sample.word_depth() as u8;
+    if depth == 16 && cfg.log_m != 9 {
+        return Err(Error::InvalidInput("P_CRES U16/F16 requires log_m = 9"));
     }
     info.validate_precision()?;
     let extent = info
@@ -316,33 +335,66 @@ pub(crate) fn encode_parts_rects(
         return Err(Error::InvalidInput("P_CRES source extent"));
     }
     let out_ch = info.channels.count();
+    let bpp = info.bytes_per_pixel();
     let nch = if info.channels == Channels::Rgba && const_alpha.is_some() {
         3
     } else {
         out_ch
     };
     let n_stripes = rects.len();
-    let analyzed = crate::par::par_map(rects.to_vec(), threads, |_, (x0, y0, gw, gh)| {
-        analyze_stripe(
-            &image.pixels[y0 * image.stride + x0 * out_ch..],
-            image.stride,
-            gw,
-            gh,
-            info.channels,
-            nch,
-            cfg,
-            pulse,
-        )
-    })
-    .into_iter()
-    .collect::<Result<Vec<_>, _>>()?;
+    let tc = token_cfg_for_depth(cfg.k_low, depth);
+    let (analyzed, ctx_shift) = if depth == 8 {
+        let a = crate::par::par_map(rects.to_vec(), threads, |_, (x0, y0, gw, gh)| {
+            analyze_stripe(
+                &image.pixels[y0 * image.stride + x0 * bpp..],
+                image.stride,
+                gw,
+                gh,
+                info.channels,
+                nch,
+                cfg,
+                pulse,
+            )
+        })
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?;
+        (a, 0u8)
+    } else {
+        let is_f16 = info.sample == SampleType::F16;
+        let mut a = crate::par::par_map(rects.to_vec(), threads, |_, (x0, y0, gw, gh)| {
+            analyze_stripe_u16(
+                &image.pixels[y0 * image.stride + x0 * bpp..],
+                image.stride,
+                gw,
+                gh,
+                info.channels,
+                is_f16,
+                nch,
+                pulse,
+            )
+        })
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?;
+        let sh = select_ctx_shift_u16(&a, rects, nch, tc, pulse)?;
+        let a_ref = &a;
+        let ids: Vec<usize> = (0..n_stripes).collect();
+        let all_hists = crate::par::par_map(ids, threads, |_, si| {
+            let (_, _, gw, gh) = rects[si];
+            build_stripe_hists(&a_ref[si].res_zz, gw, gh, nch, tc, sh, pulse)
+        })
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?;
+        for (st, h) in a.iter_mut().zip(all_hists) {
+            st.hists = h;
+        }
+        (a, sh)
+    };
 
     let used_adapt: Vec<bool> = analyzed
         .iter()
         .map(|st| st.decor == DECOR_ADAPT_PIX)
         .collect();
 
-    let tc = token_cfg(cfg.k_low);
     let asz = active_alphabet(tc);
     let eff_buckets = (cfg.buckets as usize).min(n_stripes.max(1));
     let mut eff_cfg = cfg;
@@ -460,6 +512,8 @@ pub(crate) fn encode_parts_rects(
             gh,
             nch,
             eff_cfg,
+            depth,
+            ctx_shift,
             &sb_ref[si],
             enc_ref,
             pulse,
@@ -471,6 +525,8 @@ pub(crate) fn encode_parts_rects(
     Ok(CresEncoded {
         eff_cfg,
         nch,
+        depth,
+        ctx_shift,
         raw_models,
         stripe_buckets,
         used_adapt,
@@ -509,7 +565,7 @@ pub fn encode_lossless_rans_v2(
     for si in 0..rects.len() {
         units.push(enc.group_unit(si, nb, per_slot, 0)?);
     }
-    let head = crate::v4::adaptive::build_adaptive_u8_head(
+    let head = crate::v4::adaptive::build_adaptive_identity_head(
         image.info,
         crate::v1::H_ADAPTIVE_MODELS,
         NL as u8,
@@ -557,9 +613,13 @@ pub fn encode_lossless_hybrid_rans_v2_zstd(
     if !matches!(
         info.channels,
         Channels::Gray | Channels::Rgb | Channels::Rgba
-    ) || info.sample != SampleType::U8
-    {
-        return Err(Error::InvalidInput("P_CRES expects Gray8/Rgb8/Rgba8"));
+    ) || !matches!(
+        info.sample,
+        SampleType::U8 | SampleType::U16 | SampleType::F16
+    ) {
+        return Err(Error::InvalidInput(
+            "P_CRES expects Gray/Rgb/Rgba in U8/U16/F16",
+        ));
     }
     info.validate_precision()?;
     let extent = info

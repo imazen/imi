@@ -21,19 +21,18 @@ use crate::adapt_color::{AdaptWeights, DECOR_ADAPT_PIX};
 use crate::coding_layout::Layout;
 #[cfg(feature = "encode")]
 use crate::predict::{
-    self, NUM_MOD_PREDICTORS as NUM_PREDS, P_MED, predict_mod8 as predict8, zigzag8,
+    self, NUM_MOD_PREDICTORS as NUM_PREDS, P_MED, predict_mod8 as predict8, predict_mod16, zigzag8,
+    zigzag16,
 };
 use crate::predict::{P_N, P_W};
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 use crate::rans::HybridUintSpec;
 use crate::rans::{LaneState, NL, RANS_L, Words, lane_widths};
 use crate::tokens::TokenCfg;
-use crate::{ByteReader, Channels, Error, ImageInfo};
+use crate::{ByteReader, Channels, Error, ImageInfo, SampleType};
 
 #[cfg(all(feature = "encode", any(feature = "lab", test)))]
 use crate::Metadata;
-#[cfg(feature = "encode")]
-use crate::SampleType;
 #[cfg(feature = "encode")]
 use crate::{ImageRef, put_varint};
 #[cfg(feature = "encode")]
@@ -102,13 +101,33 @@ impl CresConfig {
     }
 
     /// Maximum-ratio preset (`P_CRES_L9`: `log_m = 9`, `nctx = 16`, `32 KiB/slot`, `0‰` margin)
-    /// across all supported U8 channel layouts (Gray, RGB, RGBA).
+    /// across all supported U8/U16/F16 channel layouts (Gray, RGB, RGBA).
     pub const fn max_ratio_for(channels: Channels) -> Self {
         Self {
             log_m: 9,
             nctx: 16,
             rans_gain_permille: 0,
             ..Self::balanced_for(channels)
+        }
+    }
+
+    /// Balanced 16-bit preset (`P_CRES_L9`: `log_m = 9`, `nctx = 8`, `16 KiB/slot`, `k = 4`, `4` buckets).
+    pub const fn balanced_u16() -> Self {
+        Self {
+            log_m: 9,
+            nctx: 8,
+            k_low: 4,
+            buckets: 4,
+            stripe_rows: 64,
+            rans_gain_permille: 0,
+        }
+    }
+
+    /// Compact / max-ratio 16-bit preset (`P_CRES_L9`: `log_m = 9`, `nctx = 16`, `32 KiB/slot`, `k = 4`, `4` buckets).
+    pub const fn compact_u16() -> Self {
+        Self {
+            nctx: 16,
+            ..Self::balanced_u16()
         }
     }
 
@@ -138,8 +157,21 @@ impl Default for CresConfig {
 // =============================================================================
 
 #[inline(always)]
+pub(crate) fn token_cfg_for_depth(k_low: u8, depth: u8) -> TokenCfg {
+    TokenCfg::v1(u32::from(k_low), 2, u32::from(depth))
+}
+
+#[cfg(feature = "encode")]
+#[inline(always)]
 pub(crate) fn token_cfg(k_low: u8) -> TokenCfg {
-    TokenCfg::v1(u32::from(k_low), 2, 8)
+    token_cfg_for_depth(k_low, 8)
+}
+
+/// Compress a decoded residual `u` (`0..=65535`) into its 8-bit `Grid3Res` context code:
+/// `(u >> ctx_shift).min(255) as u8`. For U8 (`ctx_shift == 0`, `u <= 255`), this is identity.
+#[inline(always)]
+pub(crate) fn res_ctx8(u: u32, ctx_shift: u8) -> u8 {
+    (u >> ctx_shift).min(255) as u8
 }
 
 #[inline(always)]
@@ -237,6 +269,8 @@ pub(crate) struct DecModelV2 {
     /// Entry: `(freq - 1) | (bias << 10) | (sym << 20) | (nb << 28)`.
     pub(crate) dec: DecTableV2,
     pub(crate) tok: Vec<(u32, u32, bool)>,
+    pub(crate) ctx_shift: u8,
+    pub(crate) depth: u8,
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     pub(crate) k_low: u8,
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -249,14 +283,23 @@ impl DecModelV2 {
         freqs: &[[u32; 256]],
         log_m: u8,
         k_low: u8,
+        depth: u8,
+        ctx_shift: u8,
     ) -> Result<Self, Error> {
         let nctx = freqs.len();
-        let admitted = (log_m == 8 && nctx == 8) || (log_m == 9 && matches!(nctx, 8 | 16));
+        let admitted = match depth {
+            8 => {
+                ctx_shift == 0
+                    && ((log_m == 8 && nctx == 8) || (log_m == 9 && matches!(nctx, 8 | 16)))
+            }
+            16 => ctx_shift <= 15 && log_m == 9 && matches!(nctx, 8 | 16),
+            _ => false,
+        };
         if !admitted || !matches!(k_low, 3..=5) {
             return Err(BAD_ADAPTIVE);
         }
         let m_total = 1u32 << log_m;
-        let tc = token_cfg(k_low);
+        let tc = token_cfg_for_depth(k_low, depth);
         let vt = tc.value_tokens() as usize;
         let active_asz = active_alphabet(tc);
         let mut tok = Vec::new();
@@ -309,6 +352,8 @@ impl DecModelV2 {
             ctx_map,
             dec,
             tok,
+            ctx_shift,
+            depth,
             #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
             k_low,
             #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -365,7 +410,8 @@ pub(crate) fn validate_slot_tables(
     nctx: u8,
     k_low: u8,
 ) -> Result<(), Error> {
-    let tc = token_cfg(k_low);
+    let depth = layout.slot_bits.first().copied().unwrap_or(8) as u8;
+    let tc = token_cfg_for_depth(k_low, depth);
     let full_asz = tc.alphabet() as usize;
     let run_cap_end = crate::rans::run_cap_end(&tc);
     let m_total = 1u32 << log_m;
@@ -385,9 +431,11 @@ pub(crate) fn parse_slot_tables(
     log_m: u8,
     nctx: u8,
     k_low: u8,
+    ctx_shift: u8,
 ) -> Result<CresModel, Error> {
     let ns = layout.slot_bits.len();
-    let tc = token_cfg(k_low);
+    let depth = layout.slot_bits.first().copied().unwrap_or(8) as u8;
+    let tc = token_cfg_for_depth(k_low, depth);
     let full_asz = tc.alphabet() as usize;
     let run_cap_end = crate::rans::run_cap_end(&tc);
     let m_total = 1u32 << log_m;
@@ -406,22 +454,31 @@ pub(crate) fn parse_slot_tables(
             &freqs[..nctx_usize],
             log_m,
             k_low,
+            depth,
+            ctx_shift,
         )?);
     }
     Ok(CresModel { slots })
 }
 
-/// Serialize one `P_CRES_L8` or `P_CRES_L9` `AdaptiveModelDef` for `nch` U8 slots.
+/// Serialize one `P_CRES_L8` or `P_CRES_L9` `AdaptiveModelDef` for `nch` U8/U16/F16 slots.
 #[cfg(feature = "encode")]
 pub(crate) fn write_cres_model_def(
     cfg: CresConfig,
     nch: usize,
+    depth: u8,
+    ctx_shift: u8,
     slot_models: &[(&[u8; RAW_CLASSES], &[Vec<u32>])],
     out: &mut Vec<u8>,
 ) -> Result<(), Error> {
     cfg.validate()?;
-    if slot_models.len() != nch || !matches!(nch, 1 | 3 | 4) {
-        return Err(Error::InvalidInput("P_CRES slot model count mismatch"));
+    if slot_models.len() != nch
+        || !matches!(nch, 1 | 3 | 4)
+        || !matches!(depth, 8 | 16)
+        || (depth == 8 && ctx_shift != 0)
+        || (depth == 16 && (cfg.log_m != 9 || ctx_shift > 15))
+    {
+        return Err(Error::InvalidInput("P_CRES model def shape mismatch"));
     }
     let scale_code = match cfg.log_m {
         8 => 0u8,
@@ -448,9 +505,12 @@ pub(crate) fn write_cres_model_def(
     out.push(2);
     out.push(cfg.k_low);
     out.push(2);
-    // ctx_params: omitted since max_depth == 8 <= 8.
+    // ctx_params: ctx_shift byte present iff max_depth > 8.
+    if depth > 8 {
+        out.push(ctx_shift);
+    }
 
-    let tc = token_cfg(cfg.k_low);
+    let tc = token_cfg_for_depth(cfg.k_low, depth);
     let full_asz = tc.alphabet() as usize;
     let m_total = 1u32 << cfg.log_m;
     let mut padded = [0u32; 256];
@@ -489,9 +549,14 @@ pub(crate) struct CresScratch {
     res_next0: Vec<[u8; NL]>,
     pix_cur: [Vec<[u8; NL]>; 4],
     pix_prev: [Vec<[u8; NL]>; 4],
+    res_cur16: [Vec<[u16; NL]>; 4],
+    res_next0_16: Vec<[u16; NL]>,
+    pix_cur16: [Vec<[u16; NL]>; 4],
+    pix_prev16: [Vec<[u16; NL]>; 4],
     preds: [Vec<u8>; 4],
 }
 
+#[inline(never)]
 fn grow_zeroed<T: Copy>(v: &mut Vec<T>, len: usize, zero: T) -> Result<(), Error> {
     if v.len() < len {
         v.try_reserve_exact(len - v.len())
@@ -513,6 +578,20 @@ impl CresScratch {
         }
         Ok(())
     }
+
+    fn prepare_u16(&mut self, nch: usize, lw: usize, rows: usize) -> Result<(), Error> {
+        grow_zeroed(&mut self.res_next0, lw, [0u8; NL])?;
+        grow_zeroed(&mut self.res_next0_16, lw, [0u16; NL])?;
+        for s in 0..nch {
+            grow_zeroed(&mut self.res_cur[s], lw, [0u8; NL])?;
+            grow_zeroed(&mut self.res_prev[s], lw, [0u8; NL])?;
+            grow_zeroed(&mut self.res_cur16[s], lw, [0u16; NL])?;
+            grow_zeroed(&mut self.pix_cur16[s], lw, [0u16; NL])?;
+            grow_zeroed(&mut self.pix_prev16[s], lw, [0u16; NL])?;
+            grow_zeroed(&mut self.preds[s], rows, 0)?;
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn execution_cost(width: u128, rows: u128, bpp: u128) -> Result<(u128, u128), Error> {
@@ -524,6 +603,28 @@ pub(crate) fn execution_cost(width: u128, rows: u128, bpp: u128) -> Result<(u128
     let state = lw * (NL as u128) * 16 * bpp + rows * bpp + 4096;
     let work = pixels * (bpp + 4) + rows;
     Ok((state, work))
+}
+
+/// Row decode destination: 8-bit `Grid3Res` context row (`ctx8`) plus optional
+/// 16-bit raw zigzag residual row (`raw16`, empty slice when `IS_U16 == false`).
+pub(super) struct OutRow<'a> {
+    pub(super) ctx8: &'a mut [[u8; NL]],
+    pub(super) raw16: &'a mut [[u16; NL]],
+}
+
+impl<'a> OutRow<'a> {
+    #[inline(always)]
+    pub(super) fn u8(ctx8: &'a mut [[u8; NL]]) -> Self {
+        Self {
+            ctx8,
+            raw16: &mut [],
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn u16(ctx8: &'a mut [[u8; NL]], raw16: &'a mut [[u16; NL]]) -> Self {
+        Self { ctx8, raw16 }
+    }
 }
 
 #[cfg(all(target_arch = "x86_64", feature = "avx512"))]

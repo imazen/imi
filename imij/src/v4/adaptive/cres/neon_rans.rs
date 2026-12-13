@@ -16,6 +16,7 @@ struct InstNeon<'a, 'w, const TBL_LEN: usize> {
     w: &'a Words<'w>,
     prev: &'a [[u8; NL]],
     cross: Option<&'a [[u8; NL]]>,
+    neg_sh: int16x8_t,
     x: [uint32x4_t; 4],
     r: [uint32x4_t; 4],
     w8: uint8x16_t,
@@ -29,6 +30,30 @@ fn pack16_u8(_t: NeonToken, v: [uint32x4_t; 4]) -> uint8x16_t {
     let p01 = vcombine_u16(vmovn_u32(v[0]), vmovn_u32(v[1]));
     let p23 = vcombine_u16(vmovn_u32(v[2]), vmovn_u32(v[3]));
     vcombine_u8(vmovn_u16(p01), vmovn_u16(p23))
+}
+
+#[attune(neon, import_intrinsics)]
+fn store_row_neon<const IS_U16: bool>(
+    t: NeonToken,
+    v: [uint32x4_t; 4],
+    neg_sh: int16x8_t,
+    x: usize,
+    out: &mut OutRow<'_>,
+) -> uint8x16_t {
+    let w8 = if IS_U16 {
+        let p01 = vcombine_u16(vmovn_u32(v[0]), vmovn_u32(v[1]));
+        let p23 = vcombine_u16(vmovn_u32(v[2]), vmovn_u32(v[3]));
+        let q16 = bytemuck::cast_mut::<[u16; NL], [[u16; 8]; 2]>(&mut out.raw16[x]);
+        vst1q_u16(&mut q16[0], p01);
+        vst1q_u16(&mut q16[1], p23);
+        let s01 = vshlq_u16(p01, neg_sh);
+        let s23 = vshlq_u16(p23, neg_sh);
+        vcombine_u8(vqmovn_u16(s01), vqmovn_u16(s23))
+    } else {
+        pack16_u8(t, v)
+    };
+    vst1q_u8(&mut out.ctx8[x], w8);
+    w8
 }
 
 #[attune(neon, import_intrinsics)]
@@ -52,6 +77,7 @@ fn inst_neon<'a, 'w, const TBL_LEN: usize>(
         w,
         prev,
         cross,
+        neg_sh: vdupq_n_s16(-i16::from(md.ctx_shift)),
         x: ld16_u32(t, &st.x),
         r: ld16_u32(t, &st.run),
         w8: vdupq_n_u8(0),
@@ -163,11 +189,11 @@ fn idx_all<const LOG_M: i32>(
 
 /// Finish an all-active interior step given gathered `e[0..4]`.
 #[attune(neon, import_intrinsics)]
-fn finish_all4<const LOG_M: i32, const TBL_LEN: usize>(
+fn finish_all4<const LOG_M: i32, const TBL_LEN: usize, const IS_U16: bool>(
     t: NeonToken,
     inst: &mut InstNeon<'_, '_, TBL_LEN>,
     e: &[uint32x4_t; 4],
-    out: &mut [[u8; NL]],
+    out: &mut OutRow<'_>,
 ) {
     let x = inst.xi;
     token_update_all4::<LOG_M>(
@@ -193,20 +219,18 @@ fn finish_all4<const LOG_M: i32, const TBL_LEN: usize>(
             e,
         )
     };
-    let w8 = pack16_u8(t, w);
-    vst1q_u8(&mut out[x], w8);
-    inst.w8 = w8;
+    inst.w8 = store_row_neon::<IS_U16>(t, w, inst.neg_sh, x, out);
     inst.xi = x + 1;
 }
 
 /// Finish a masked interior step given gathered `e[0..4]` and active mask `act[0..4]`.
 #[attune(neon, import_intrinsics)]
-fn finish_masked4<const LOG_M: i32, const TBL_LEN: usize>(
+fn finish_masked4<const LOG_M: i32, const TBL_LEN: usize, const IS_U16: bool>(
     t: NeonToken,
     inst: &mut InstNeon<'_, '_, TBL_LEN>,
     act: &[uint32x4_t; 4],
     e: &[uint32x4_t; 4],
-    out: &mut [[u8; NL]],
+    out: &mut OutRow<'_>,
 ) {
     let x = inst.xi;
     token_update4::<LOG_M>(t, &inst.hk, e, act, inst.w, &mut inst.wp, &mut inst.x);
@@ -228,9 +252,7 @@ fn finish_masked4<const LOG_M: i32, const TBL_LEN: usize>(
             e,
         )
     };
-    let w8 = pack16_u8(t, w);
-    vst1q_u8(&mut out[x], w8);
-    inst.w8 = w8;
+    inst.w8 = store_row_neon::<IS_U16>(t, w, inst.neg_sh, x, out);
     inst.xi = x + 1;
 }
 
@@ -238,12 +260,12 @@ fn finish_masked4<const LOG_M: i32, const TBL_LEN: usize>(
 #[attune(neon, import_intrinsics)]
 #[cold]
 #[inline(never)]
-fn step_slow<const LOG_M: i32, const TBL_LEN: usize>(
+fn step_slow<const LOG_M: i32, const TBL_LEN: usize, const IS_U16: bool>(
     t: NeonToken,
     i: &mut InstNeon<'_, '_, TBL_LEN>,
     wid: &[uint32x4_t; 4],
     lw: usize,
-    out: &mut [[u8; NL]],
+    out: &mut OutRow<'_>,
 ) {
     let zero = vdupq_n_u32(0);
     let zero8 = vdupq_n_u8(0);
@@ -271,8 +293,13 @@ fn step_slow<const LOG_M: i32, const TBL_LEN: usize>(
     if vminvq_u32(all_idle) != 0 {
         let kk = all_run_skip_neon(t, &mut i.r, wid, colv, &inw, lw - x);
         if kk > 0 {
-            for step_row in &mut out[x..x + kk] {
+            for step_row in &mut out.ctx8[x..x + kk] {
                 *step_row = [0u8; NL];
+            }
+            if IS_U16 {
+                for step_row in &mut out.raw16[x..x + kk] {
+                    *step_row = [0u16; NL];
+                }
             }
             i.w8 = zero8;
             i.xi += kk;
@@ -338,61 +365,61 @@ fn step_slow<const LOG_M: i32, const TBL_LEN: usize>(
 
     let idx = idx_all::<LOG_M>(t, i.cmap, raw8, &i.x);
     let e = gather_all::<TBL_LEN>(t, i.dec, &idx);
-    finish_masked4::<LOG_M, TBL_LEN>(t, i, &act, &e, out);
+    finish_masked4::<LOG_M, TBL_LEN, IS_U16>(t, i, &act, &e, out);
 }
 
 /// Out-of-line interior step when at least one lane is inside a zero run (`or_r != 0`).
 #[attune(neon, import_intrinsics)]
 #[inline(never)]
-fn step_inner_run<const LOG_M: i32, const TBL_LEN: usize>(
+fn step_inner_run<const LOG_M: i32, const TBL_LEN: usize, const IS_U16: bool>(
     t: NeonToken,
     i: &mut InstNeon<'_, '_, TBL_LEN>,
     wid: &[uint32x4_t; 4],
     lw: usize,
-    out: &mut [[u8; NL]],
+    out: &mut OutRow<'_>,
 ) {
     if all_in_run_neon(t, &i.r) {
-        step_slow::<LOG_M, TBL_LEN>(t, i, wid, lw, out);
+        step_slow::<LOG_M, TBL_LEN, IS_U16>(t, i, wid, lw, out);
         return;
     }
     let act = step_run_mask_neon(t, &mut i.r);
     let raw8 = grid3res_inner_row_gt0_dyn(t, i.xi, i.w8, i.prev, i.cross);
     let idx = idx_all::<LOG_M>(t, i.cmap, raw8, &i.x);
     let e = gather_all::<TBL_LEN>(t, i.dec, &idx);
-    finish_masked4::<LOG_M, TBL_LEN>(t, i, &act, &e, out);
+    finish_masked4::<LOG_M, TBL_LEN, IS_U16>(t, i, &act, &e, out);
 }
 
 /// Out-of-line single-slot interior step (handles both all-active and run lanes).
 #[attune(neon, import_intrinsics)]
 #[inline(never)]
-fn step_inner_one_neon<const LOG_M: i32, const TBL_LEN: usize>(
+fn step_inner_one_neon<const LOG_M: i32, const TBL_LEN: usize, const IS_U16: bool>(
     t: NeonToken,
     i: &mut InstNeon<'_, '_, TBL_LEN>,
     wid: &[uint32x4_t; 4],
     lw: usize,
-    out: &mut [[u8; NL]],
+    out: &mut OutRow<'_>,
 ) {
     let or_r = vorrq_u32(vorrq_u32(i.r[0], i.r[1]), vorrq_u32(i.r[2], i.r[3]));
     if is_all_zero_u32(t, or_r) {
         let raw8 = grid3res_inner_row_gt0_dyn(t, i.xi, i.w8, i.prev, i.cross);
         let idx = idx_all::<LOG_M>(t, i.cmap, raw8, &i.x);
         let e = gather_all::<TBL_LEN>(t, i.dec, &idx);
-        finish_all4::<LOG_M, TBL_LEN>(t, i, &e, out);
+        finish_all4::<LOG_M, TBL_LEN, IS_U16>(t, i, &e, out);
     } else {
-        step_inner_run::<LOG_M, TBL_LEN>(t, i, wid, lw, out);
+        step_inner_run::<LOG_M, TBL_LEN, IS_U16>(t, i, wid, lw, out);
     }
 }
 
 #[attune(neon, import_intrinsics)]
 #[cold]
 #[inline(never)]
-fn drain_inner_neon<const LOG_M: i32, const TBL_LEN: usize>(
+fn drain_inner_neon<const LOG_M: i32, const TBL_LEN: usize, const IS_U16: bool>(
     t: NeonToken,
     a: &mut InstNeon<'_, '_, TBL_LEN>,
     wid: &[uint32x4_t; 4],
     lw: usize,
     inner_w: usize,
-    out: &mut [[u8; NL]],
+    out: &mut OutRow<'_>,
 ) {
     while a.xi < inner_w {
         let or_r = vorrq_u32(vorrq_u32(a.r[0], a.r[1]), vorrq_u32(a.r[2], a.r[3]));
@@ -400,15 +427,15 @@ fn drain_inner_neon<const LOG_M: i32, const TBL_LEN: usize>(
             let raw8 = grid3res_inner_row_gt0_dyn(t, a.xi, a.w8, a.prev, a.cross);
             let idx = idx_all::<LOG_M>(t, a.cmap, raw8, &a.x);
             let e = gather_all::<TBL_LEN>(t, a.dec, &idx);
-            finish_all4::<LOG_M, TBL_LEN>(t, a, &e, out);
+            finish_all4::<LOG_M, TBL_LEN, IS_U16>(t, a, &e, out);
         } else {
-            step_inner_run::<LOG_M, TBL_LEN>(t, a, wid, lw, out);
+            step_inner_run::<LOG_M, TBL_LEN, IS_U16>(t, a, wid, lw, out);
         }
     }
 }
 
 #[attune(wrap, import_intrinsics)]
-fn decode_row_neon<const LOG_M: i32, const TBL_LEN: usize>(
+fn decode_row_neon<const LOG_M: i32, const TBL_LEN: usize, const IS_U16: bool>(
     t: NeonToken,
     md: &DecModelV2,
     dec: &[u32; TBL_LEN],
@@ -419,13 +446,13 @@ fn decode_row_neon<const LOG_M: i32, const TBL_LEN: usize>(
     row: usize,
     prev: &[[u8; NL]],
     cross: Option<&[[u8; NL]]>,
-    out: &mut [[u8; NL]],
+    out: &mut OutRow<'_>,
 ) {
     let wid = ld16_u32(t, widths);
     let mut a = inst_neon(t, md, dec, words, st, prev, cross, row);
     if row == 0 {
         while a.xi < lw {
-            step_slow::<LOG_M, TBL_LEN>(t, &mut a, &wid, lw, out);
+            step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, &wid, lw, out);
         }
         finish_neon(t, &a, st);
         return;
@@ -433,7 +460,7 @@ fn decode_row_neon<const LOG_M: i32, const TBL_LEN: usize>(
     let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
     let inner_w = min_w.min(lw).saturating_sub(1);
     if a.xi < lw {
-        step_slow::<LOG_M, TBL_LEN>(t, &mut a, &wid, lw, out);
+        step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, &wid, lw, out);
     }
     if cross.is_none() {
         while a.xi < inner_w {
@@ -442,23 +469,28 @@ fn decode_row_neon<const LOG_M: i32, const TBL_LEN: usize>(
                 let raw8 = grid3res_inner_row_gt0_const::<false>(t, a.xi, a.w8, a.prev, None);
                 let idx = idx_all::<LOG_M>(t, a.cmap, raw8, &a.x);
                 let e = gather_all::<TBL_LEN>(t, a.dec, &idx);
-                finish_all4::<LOG_M, TBL_LEN>(t, &mut a, &e, out);
+                finish_all4::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, &e, out);
             } else {
-                step_inner_run::<LOG_M, TBL_LEN>(t, &mut a, &wid, lw, out);
+                step_inner_run::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, &wid, lw, out);
             }
         }
     } else if a.xi < inner_w {
-        drain_inner_neon::<LOG_M, TBL_LEN>(t, &mut a, &wid, lw, inner_w, out);
+        drain_inner_neon::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, &wid, lw, inner_w, out);
     }
     while a.xi < lw {
-        step_slow::<LOG_M, TBL_LEN>(t, &mut a, &wid, lw, out);
+        step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, &wid, lw, out);
     }
     finish_neon(t, &a, st);
 }
 
 /// Phase-interleaved 2-slot NEON row decoder.
 #[attune(wrap, import_intrinsics)]
-fn decode_row2_neon<const LOG_M: i32, const TBL_LEN: usize, const HAS_CROSS: bool>(
+fn decode_row2_neon<
+    const LOG_M: i32,
+    const TBL_LEN: usize,
+    const HAS_CROSS: bool,
+    const IS_U16: bool,
+>(
     t: NeonToken,
     md: [&DecModelV2; 2],
     dec: [&[u32; TBL_LEN]; 2],
@@ -469,7 +501,7 @@ fn decode_row2_neon<const LOG_M: i32, const TBL_LEN: usize, const HAS_CROSS: boo
     row: usize,
     prev: [&[[u8; NL]]; 2],
     cross: Option<&[[u8; NL]]>,
-    out: [&mut [[u8; NL]]; 2],
+    out: [&mut OutRow<'_>; 2],
 ) {
     let wid = ld16_u32(t, widths);
     let [sa, sb] = st;
@@ -478,10 +510,10 @@ fn decode_row2_neon<const LOG_M: i32, const TBL_LEN: usize, const HAS_CROSS: boo
     let mut b = inst_neon(t, md[1], dec[1], words[1], sb, prev[1], cross, row);
     if row == 0 {
         while a.xi < lw {
-            step_slow::<LOG_M, TBL_LEN>(t, &mut a, &wid, lw, oa);
+            step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, &wid, lw, oa);
         }
         while b.xi < lw {
-            step_slow::<LOG_M, TBL_LEN>(t, &mut b, &wid, lw, ob);
+            step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut b, &wid, lw, ob);
         }
         finish_neon(t, &a, sa);
         finish_neon(t, &b, sb);
@@ -490,27 +522,27 @@ fn decode_row2_neon<const LOG_M: i32, const TBL_LEN: usize, const HAS_CROSS: boo
     let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
     let inner_w = min_w.min(lw).saturating_sub(1);
     if a.xi < lw {
-        step_slow::<LOG_M, TBL_LEN>(t, &mut a, &wid, lw, oa);
+        step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, &wid, lw, oa);
     }
     if b.xi < lw {
-        step_slow::<LOG_M, TBL_LEN>(t, &mut b, &wid, lw, ob);
+        step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut b, &wid, lw, ob);
     }
     if a.xi < inner_w && b.xi < inner_w {
-        drain_pair_neon::<LOG_M, TBL_LEN, HAS_CROSS, HAS_CROSS>(
+        drain_pair_neon::<LOG_M, TBL_LEN, HAS_CROSS, HAS_CROSS, IS_U16>(
             t, &mut a, &mut b, &wid, lw, inner_w, oa, ob,
         );
     }
     if a.xi < inner_w {
-        drain_inner_neon::<LOG_M, TBL_LEN>(t, &mut a, &wid, lw, inner_w, oa);
+        drain_inner_neon::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, &wid, lw, inner_w, oa);
     }
     if b.xi < inner_w {
-        drain_inner_neon::<LOG_M, TBL_LEN>(t, &mut b, &wid, lw, inner_w, ob);
+        drain_inner_neon::<LOG_M, TBL_LEN, IS_U16>(t, &mut b, &wid, lw, inner_w, ob);
     }
     while a.xi < lw {
-        step_slow::<LOG_M, TBL_LEN>(t, &mut a, &wid, lw, oa);
+        step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, &wid, lw, oa);
     }
     while b.xi < lw {
-        step_slow::<LOG_M, TBL_LEN>(t, &mut b, &wid, lw, ob);
+        step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut b, &wid, lw, ob);
     }
     finish_neon(t, &a, sa);
     finish_neon(t, &b, sb);
@@ -519,15 +551,21 @@ fn decode_row2_neon<const LOG_M: i32, const TBL_LEN: usize, const HAS_CROSS: boo
 /// 2-way lockstep interior drain preserving overlapped 32-lane gathers.
 #[attune(neon, import_intrinsics)]
 #[inline(never)]
-fn drain_pair_neon<const LOG_M: i32, const TBL_LEN: usize, const CA: bool, const CB: bool>(
+fn drain_pair_neon<
+    const LOG_M: i32,
+    const TBL_LEN: usize,
+    const CA: bool,
+    const CB: bool,
+    const IS_U16: bool,
+>(
     t: NeonToken,
     a: &mut InstNeon<'_, '_, TBL_LEN>,
     b: &mut InstNeon<'_, '_, TBL_LEN>,
     wid: &[uint32x4_t; 4],
     lw: usize,
     inner_w: usize,
-    oa: &mut [[u8; NL]],
-    ob: &mut [[u8; NL]],
+    oa: &mut OutRow<'_>,
+    ob: &mut OutRow<'_>,
 ) {
     while a.xi < inner_w && b.xi < inner_w {
         let or_a = vorrq_u32(vorrq_u32(a.r[0], a.r[1]), vorrq_u32(a.r[2], a.r[3]));
@@ -539,8 +577,8 @@ fn drain_pair_neon<const LOG_M: i32, const TBL_LEN: usize, const CA: bool, const
             let idx_b = idx_all::<LOG_M>(t, b.cmap, raw_b, &b.x);
             let ea = gather_all::<TBL_LEN>(t, a.dec, &idx_a);
             let eb = gather_all::<TBL_LEN>(t, b.dec, &idx_b);
-            finish_all4::<LOG_M, TBL_LEN>(t, a, &ea, oa);
-            finish_all4::<LOG_M, TBL_LEN>(t, b, &eb, ob);
+            finish_all4::<LOG_M, TBL_LEN, IS_U16>(t, a, &ea, oa);
+            finish_all4::<LOG_M, TBL_LEN, IS_U16>(t, b, &eb, ob);
         } else if !all_in_run_neon(t, &a.r) && !all_in_run_neon(t, &b.r) {
             let act_a = step_run_mask_neon(t, &mut a.r);
             let act_b = step_run_mask_neon(t, &mut b.r);
@@ -550,18 +588,18 @@ fn drain_pair_neon<const LOG_M: i32, const TBL_LEN: usize, const CA: bool, const
             let idx_b = idx_all::<LOG_M>(t, b.cmap, raw_b, &b.x);
             let ea = gather_all::<TBL_LEN>(t, a.dec, &idx_a);
             let eb = gather_all::<TBL_LEN>(t, b.dec, &idx_b);
-            finish_masked4::<LOG_M, TBL_LEN>(t, a, &act_a, &ea, oa);
-            finish_masked4::<LOG_M, TBL_LEN>(t, b, &act_b, &eb, ob);
+            finish_masked4::<LOG_M, TBL_LEN, IS_U16>(t, a, &act_a, &ea, oa);
+            finish_masked4::<LOG_M, TBL_LEN, IS_U16>(t, b, &act_b, &eb, ob);
         } else {
-            step_inner_one_neon::<LOG_M, TBL_LEN>(t, a, wid, lw, oa);
-            step_inner_one_neon::<LOG_M, TBL_LEN>(t, b, wid, lw, ob);
+            step_inner_one_neon::<LOG_M, TBL_LEN, IS_U16>(t, a, wid, lw, oa);
+            step_inner_one_neon::<LOG_M, TBL_LEN, IS_U16>(t, b, wid, lw, ob);
         }
     }
 }
 
 /// Phase-interleaved 3-slot NEON row decoder: `[R'(dy), B'(dy), G(dy+1)]`.
 #[attune(wrap, import_intrinsics)]
-fn decode_row3_neon<const LOG_M: i32, const TBL_LEN: usize>(
+fn decode_row3_neon<const LOG_M: i32, const TBL_LEN: usize, const IS_U16: bool>(
     t: NeonToken,
     md: [&DecModelV2; 3],
     dec: [&[u32; TBL_LEN]; 3],
@@ -572,7 +610,7 @@ fn decode_row3_neon<const LOG_M: i32, const TBL_LEN: usize>(
     rows: [usize; 3],
     prev: [&[[u8; NL]]; 3],
     cross: [Option<&[[u8; NL]]>; 3],
-    out: [&mut [[u8; NL]]; 3],
+    out: [&mut OutRow<'_>; 3],
 ) {
     let wid = ld16_u32(t, widths);
     let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
@@ -585,24 +623,24 @@ fn decode_row3_neon<const LOG_M: i32, const TBL_LEN: usize>(
 
     if rows[0] == 0 || rows[1] == 0 || rows[2] == 0 {
         while a.xi < lw {
-            step_slow::<LOG_M, TBL_LEN>(t, &mut a, &wid, lw, oa);
+            step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, &wid, lw, oa);
         }
         while b.xi < lw {
-            step_slow::<LOG_M, TBL_LEN>(t, &mut b, &wid, lw, ob);
+            step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut b, &wid, lw, ob);
         }
         if rows[2] == 0 {
             while c.xi < lw {
-                step_slow::<LOG_M, TBL_LEN>(t, &mut c, &wid, lw, oc);
+                step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut c, &wid, lw, oc);
             }
         } else {
             if c.xi < lw {
-                step_slow::<LOG_M, TBL_LEN>(t, &mut c, &wid, lw, oc);
+                step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut c, &wid, lw, oc);
             }
             if c.xi < inner_w {
-                drain_inner_neon::<LOG_M, TBL_LEN>(t, &mut c, &wid, lw, inner_w, oc);
+                drain_inner_neon::<LOG_M, TBL_LEN, IS_U16>(t, &mut c, &wid, lw, inner_w, oc);
             }
             while c.xi < lw {
-                step_slow::<LOG_M, TBL_LEN>(t, &mut c, &wid, lw, oc);
+                step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut c, &wid, lw, oc);
             }
         }
         finish_neon(t, &a, sa);
@@ -612,13 +650,13 @@ fn decode_row3_neon<const LOG_M: i32, const TBL_LEN: usize>(
     }
 
     if a.xi < lw {
-        step_slow::<LOG_M, TBL_LEN>(t, &mut a, &wid, lw, oa);
+        step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, &wid, lw, oa);
     }
     if b.xi < lw {
-        step_slow::<LOG_M, TBL_LEN>(t, &mut b, &wid, lw, ob);
+        step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut b, &wid, lw, ob);
     }
     if c.xi < lw {
-        step_slow::<LOG_M, TBL_LEN>(t, &mut c, &wid, lw, oc);
+        step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut c, &wid, lw, oc);
     }
     while a.xi < inner_w && b.xi < inner_w && c.xi < inner_w {
         let or_a = vorrq_u32(vorrq_u32(a.r[0], a.r[1]), vorrq_u32(a.r[2], a.r[3]));
@@ -634,9 +672,9 @@ fn decode_row3_neon<const LOG_M: i32, const TBL_LEN: usize>(
             let ea = gather_all::<TBL_LEN>(t, a.dec, &idx_a);
             let eb = gather_all::<TBL_LEN>(t, b.dec, &idx_b);
             let ec = gather_all::<TBL_LEN>(t, c.dec, &idx_c);
-            finish_all4::<LOG_M, TBL_LEN>(t, &mut a, &ea, oa);
-            finish_all4::<LOG_M, TBL_LEN>(t, &mut b, &eb, ob);
-            finish_all4::<LOG_M, TBL_LEN>(t, &mut c, &ec, oc);
+            finish_all4::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, &ea, oa);
+            finish_all4::<LOG_M, TBL_LEN, IS_U16>(t, &mut b, &eb, ob);
+            finish_all4::<LOG_M, TBL_LEN, IS_U16>(t, &mut c, &ec, oc);
         } else if !all_in_run_neon(t, &a.r)
             && !all_in_run_neon(t, &b.r)
             && !all_in_run_neon(t, &c.r)
@@ -653,45 +691,47 @@ fn decode_row3_neon<const LOG_M: i32, const TBL_LEN: usize>(
             let ea = gather_all::<TBL_LEN>(t, a.dec, &idx_a);
             let eb = gather_all::<TBL_LEN>(t, b.dec, &idx_b);
             let ec = gather_all::<TBL_LEN>(t, c.dec, &idx_c);
-            finish_masked4::<LOG_M, TBL_LEN>(t, &mut a, &act_a, &ea, oa);
-            finish_masked4::<LOG_M, TBL_LEN>(t, &mut b, &act_b, &eb, ob);
-            finish_masked4::<LOG_M, TBL_LEN>(t, &mut c, &act_c, &ec, oc);
+            finish_masked4::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, &act_a, &ea, oa);
+            finish_masked4::<LOG_M, TBL_LEN, IS_U16>(t, &mut b, &act_b, &eb, ob);
+            finish_masked4::<LOG_M, TBL_LEN, IS_U16>(t, &mut c, &act_c, &ec, oc);
         } else {
-            step_inner_one_neon::<LOG_M, TBL_LEN>(t, &mut a, &wid, lw, oa);
-            step_inner_one_neon::<LOG_M, TBL_LEN>(t, &mut b, &wid, lw, ob);
-            step_inner_one_neon::<LOG_M, TBL_LEN>(t, &mut c, &wid, lw, oc);
+            step_inner_one_neon::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, &wid, lw, oa);
+            step_inner_one_neon::<LOG_M, TBL_LEN, IS_U16>(t, &mut b, &wid, lw, ob);
+            step_inner_one_neon::<LOG_M, TBL_LEN, IS_U16>(t, &mut c, &wid, lw, oc);
         }
     }
     if a.xi < inner_w && b.xi < inner_w {
-        drain_pair_neon::<LOG_M, TBL_LEN, true, true>(t, &mut a, &mut b, &wid, lw, inner_w, oa, ob);
+        drain_pair_neon::<LOG_M, TBL_LEN, true, true, IS_U16>(
+            t, &mut a, &mut b, &wid, lw, inner_w, oa, ob,
+        );
     }
     if a.xi < inner_w && c.xi < inner_w {
-        drain_pair_neon::<LOG_M, TBL_LEN, true, false>(
+        drain_pair_neon::<LOG_M, TBL_LEN, true, false, IS_U16>(
             t, &mut a, &mut c, &wid, lw, inner_w, oa, oc,
         );
     }
     if b.xi < inner_w && c.xi < inner_w {
-        drain_pair_neon::<LOG_M, TBL_LEN, true, false>(
+        drain_pair_neon::<LOG_M, TBL_LEN, true, false, IS_U16>(
             t, &mut b, &mut c, &wid, lw, inner_w, ob, oc,
         );
     }
     if a.xi < inner_w {
-        drain_inner_neon::<LOG_M, TBL_LEN>(t, &mut a, &wid, lw, inner_w, oa);
+        drain_inner_neon::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, &wid, lw, inner_w, oa);
     }
     if b.xi < inner_w {
-        drain_inner_neon::<LOG_M, TBL_LEN>(t, &mut b, &wid, lw, inner_w, ob);
+        drain_inner_neon::<LOG_M, TBL_LEN, IS_U16>(t, &mut b, &wid, lw, inner_w, ob);
     }
     if c.xi < inner_w {
-        drain_inner_neon::<LOG_M, TBL_LEN>(t, &mut c, &wid, lw, inner_w, oc);
+        drain_inner_neon::<LOG_M, TBL_LEN, IS_U16>(t, &mut c, &wid, lw, inner_w, oc);
     }
     while a.xi < lw {
-        step_slow::<LOG_M, TBL_LEN>(t, &mut a, &wid, lw, oa);
+        step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, &wid, lw, oa);
     }
     while b.xi < lw {
-        step_slow::<LOG_M, TBL_LEN>(t, &mut b, &wid, lw, ob);
+        step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut b, &wid, lw, ob);
     }
     while c.xi < lw {
-        step_slow::<LOG_M, TBL_LEN>(t, &mut c, &wid, lw, oc);
+        step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut c, &wid, lw, oc);
     }
     finish_neon(t, &a, sa);
     finish_neon(t, &b, sb);
@@ -708,15 +748,19 @@ pub(super) fn decode_row_neon_dispatch(
     row: usize,
     prev: &[[u8; NL]],
     cross: Option<&[[u8; NL]]>,
-    out: &mut [[u8; NL]],
+    out: &mut OutRow<'_>,
 ) {
-    match &md.dec {
-        DecTableV2::M8(dec) => decode_row_neon::<8, TBL_LEN_M8>(
+    match (&md.dec, md.depth > 8) {
+        (DecTableV2::M8(dec), false) => decode_row_neon::<8, TBL_LEN_M8, false>(
             t, md, dec, words, st, widths, lw, row, prev, cross, out,
         ),
-        DecTableV2::M9(dec) => decode_row_neon::<9, TBL_LEN_M9>(
+        (DecTableV2::M9(dec), false) => decode_row_neon::<9, TBL_LEN_M9, false>(
             t, md, dec, words, st, widths, lw, row, prev, cross, out,
         ),
+        (DecTableV2::M9(dec), true) => decode_row_neon::<9, TBL_LEN_M9, true>(
+            t, md, dec, words, st, widths, lw, row, prev, cross, out,
+        ),
+        _ => unreachable!("P_CRES_L8 is U8-only"),
     }
 }
 
@@ -730,12 +774,12 @@ pub(super) fn decode_row2_neon_dispatch(
     row: usize,
     prev: [&[[u8; NL]]; 2],
     cross: Option<&[[u8; NL]]>,
-    out: [&mut [[u8; NL]]; 2],
+    out: [&mut OutRow<'_>; 2],
 ) {
     macro_rules! go2 {
-        ($lm:expr, $len:expr, $d0:expr, $d1:expr) => {{
+        ($lm:expr, $len:expr, $u16:expr, $d0:expr, $d1:expr) => {{
             if cross.is_some() {
-                decode_row2_neon::<$lm, $len, true>(
+                decode_row2_neon::<$lm, $len, true, $u16>(
                     t,
                     md,
                     [$d0, $d1],
@@ -749,7 +793,7 @@ pub(super) fn decode_row2_neon_dispatch(
                     out,
                 );
             } else {
-                decode_row2_neon::<$lm, $len, false>(
+                decode_row2_neon::<$lm, $len, false, $u16>(
                     t,
                     md,
                     [$d0, $d1],
@@ -765,9 +809,11 @@ pub(super) fn decode_row2_neon_dispatch(
             }
         }};
     }
-    match &md[0].dec {
-        DecTableV2::M8(d0) => go2!(8, TBL_LEN_M8, d0, md[1].dec.as_m8()),
-        DecTableV2::M9(d0) => go2!(9, TBL_LEN_M9, d0, md[1].dec.as_m9()),
+    match (&md[0].dec, md[0].depth > 8) {
+        (DecTableV2::M8(d0), false) => go2!(8, TBL_LEN_M8, false, d0, md[1].dec.as_m8()),
+        (DecTableV2::M9(d0), false) => go2!(9, TBL_LEN_M9, false, d0, md[1].dec.as_m9()),
+        (DecTableV2::M9(d0), true) => go2!(9, TBL_LEN_M9, true, d0, md[1].dec.as_m9()),
+        _ => unreachable!("P_CRES_L8 is U8-only"),
     }
 }
 
@@ -781,10 +827,10 @@ pub(super) fn decode_row3_neon_dispatch(
     rows: [usize; 3],
     prev: [&[[u8; NL]]; 3],
     cross: [Option<&[[u8; NL]]>; 3],
-    out: [&mut [[u8; NL]]; 3],
+    out: [&mut OutRow<'_>; 3],
 ) {
-    match &md[0].dec {
-        DecTableV2::M8(d0) => decode_row3_neon::<8, TBL_LEN_M8>(
+    match (&md[0].dec, md[0].depth > 8) {
+        (DecTableV2::M8(d0), false) => decode_row3_neon::<8, TBL_LEN_M8, false>(
             t,
             md,
             [d0, md[1].dec.as_m8(), md[2].dec.as_m8()],
@@ -797,7 +843,7 @@ pub(super) fn decode_row3_neon_dispatch(
             cross,
             out,
         ),
-        DecTableV2::M9(d0) => decode_row3_neon::<9, TBL_LEN_M9>(
+        (DecTableV2::M9(d0), false) => decode_row3_neon::<9, TBL_LEN_M9, false>(
             t,
             md,
             [d0, md[1].dec.as_m9(), md[2].dec.as_m9()],
@@ -810,5 +856,19 @@ pub(super) fn decode_row3_neon_dispatch(
             cross,
             out,
         ),
+        (DecTableV2::M9(d0), true) => decode_row3_neon::<9, TBL_LEN_M9, true>(
+            t,
+            md,
+            [d0, md[1].dec.as_m9(), md[2].dec.as_m9()],
+            words,
+            st,
+            widths,
+            lw,
+            rows,
+            prev,
+            cross,
+            out,
+        ),
+        _ => unreachable!("P_CRES_L8 is U8-only"),
     }
 }

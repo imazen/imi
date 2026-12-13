@@ -351,7 +351,7 @@ spatial_select!(
 );
 
 #[attune(wrap, import_intrinsics)]
-pub(super) fn write_rgb16(
+pub(super) fn write_rgb16<const SUB_GREEN: bool>(
     t: X64V3Token,
     [g, r, b]: [&[[u16; LANES]]; 3],
     widths: &[u32; LANES],
@@ -366,8 +366,13 @@ pub(super) fn write_rgb16(
         let mut bb = gg;
         for x in 0..n {
             gg[x] = _mm256_loadu_si256(&g[start + x]);
-            rr[x] = _mm256_add_epi16(_mm256_loadu_si256(&r[start + x]), gg[x]);
-            bb[x] = _mm256_add_epi16(_mm256_loadu_si256(&b[start + x]), gg[x]);
+            if SUB_GREEN {
+                rr[x] = _mm256_add_epi16(_mm256_loadu_si256(&r[start + x]), gg[x]);
+                bb[x] = _mm256_add_epi16(_mm256_loadu_si256(&b[start + x]), gg[x]);
+            } else {
+                rr[x] = _mm256_loadu_si256(&r[start + x]);
+                bb[x] = _mm256_loadu_si256(&b[start + x]);
+            }
         }
         let gg = crate::recon::out_avx2::transpose16(t, &gg);
         let rr = crate::recon::out_avx2::transpose16(t, &rr);

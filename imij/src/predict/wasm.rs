@@ -359,6 +359,37 @@ pub(super) fn unpredict_row_u16_wasm<const UNZIGZAG: bool>(
             let hi = u16x8_max(w, n);
             u16x8_sub(u16x8_add(w, n), u16x8_min(hi, u16x8_max(lo, nw)))
         }),
+        P_GRAD => loop_no_ne!(|w, n, nw| u16x8_sub(u16x8_add(w, n), nw)),
+        P_PAETH => loop_no_ne!(|w, n, nw| {
+            let a_lo = u32x4_extend_low_u16x8(w);
+            let a_hi = u32x4_extend_high_u16x8(w);
+            let b_lo = u32x4_extend_low_u16x8(n);
+            let b_hi = u32x4_extend_high_u16x8(n);
+            let c_lo = u32x4_extend_low_u16x8(nw);
+            let c_hi = u32x4_extend_high_u16x8(nw);
+            let pa_lo = i32x4_abs(i32x4_sub(b_lo, c_lo));
+            let pb_lo = i32x4_abs(i32x4_sub(a_lo, c_lo));
+            let pc_lo = i32x4_abs(i32x4_sub(i32x4_add(a_lo, b_lo), i32x4_add(c_lo, c_lo)));
+            let a_ok_lo = v128_and(i32x4_le(pa_lo, pb_lo), i32x4_le(pa_lo, pc_lo));
+            let b_ok_lo = i32x4_le(pb_lo, pc_lo);
+            let r_lo = v128_bitselect(a_lo, v128_bitselect(b_lo, c_lo, b_ok_lo), a_ok_lo);
+            let pa_hi = i32x4_abs(i32x4_sub(b_hi, c_hi));
+            let pb_hi = i32x4_abs(i32x4_sub(a_hi, c_hi));
+            let pc_hi = i32x4_abs(i32x4_sub(i32x4_add(a_hi, b_hi), i32x4_add(c_hi, c_hi)));
+            let a_ok_hi = v128_and(i32x4_le(pa_hi, pb_hi), i32x4_le(pa_hi, pc_hi));
+            let b_ok_hi = i32x4_le(pb_hi, pc_hi);
+            let r_hi = v128_bitselect(a_hi, v128_bitselect(b_hi, c_hi, b_ok_hi), a_ok_hi);
+            u16x8_narrow_i32x4(r_lo, r_hi)
+        }),
+        P_AVG_WNE => {
+            let one16 = u16x8_splat(1);
+            loop_with_ne!(|w, n, nw, ne| {
+                let _ = (n, nw);
+                let a = u16x8_avgr(w, ne);
+                let odd = v128_and(v128_xor(w, ne), one16);
+                u16x8_sub(a, odd)
+            });
+        }
         P_MOD_CLAMPED_GRAD => {
             let z16 = u16x8_splat(0);
             loop_with_ne!(|w, n, nw, ne| {
@@ -371,9 +402,42 @@ pub(super) fn unpredict_row_u16_wasm<const UNZIGZAG: bool>(
                 u16x8_add(w, i16x8_min(i16x8_max(dg, lo), hi))
             });
         }
-        _ => super::scalar::unpredict_row_u16::<UNZIGZAG>(
-            pred_id, lw, row, widths, res, prev_pix, cur_pix,
-        ),
+        P_MOD_AVG_NNE => loop_with_ne!(|w, n, nw, ne| {
+            let _ = (w, nw);
+            u16x8_add(n, i16x8_shr(u16x8_sub(ne, n), 1))
+        }),
+        P_MOD_PLANAR3 => {
+            let two32 = i32x4_splat(2);
+            loop_no_ne!(|w, n, nw| {
+                let dn16 = u16x8_sub(n, w);
+                let dnw16 = u16x8_sub(nw, w);
+                let dn_lo = i32x4_extend_low_i16x8(dn16);
+                let dn_hi = i32x4_extend_high_i16x8(dn16);
+                let dnw_lo = i32x4_extend_low_i16x8(dnw16);
+                let dnw_hi = i32x4_extend_high_i16x8(dnw16);
+                let q_lo = i32x4_shr(
+                    i32x4_add(
+                        i32x4_add(dn_lo, i32x4_shl(i32x4_sub(dn_lo, dnw_lo), 1)),
+                        two32,
+                    ),
+                    2,
+                );
+                let q_hi = i32x4_shr(
+                    i32x4_add(
+                        i32x4_add(dn_hi, i32x4_shl(i32x4_sub(dn_hi, dnw_hi), 1)),
+                        two32,
+                    ),
+                    2,
+                );
+                let w_lo = i32x4_shr(i32x4_shl(q_lo, 16), 16);
+                let w_hi = i32x4_shr(i32x4_shl(q_hi, 16), 16);
+                u16x8_add(w, i16x8_narrow_i32x4(w_lo, w_hi))
+            });
+        }
+        _ => loop_no_ne!(|w, n, nw| {
+            let _ = (n, nw);
+            w
+        }),
     }
 }
 
