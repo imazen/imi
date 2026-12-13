@@ -7,17 +7,13 @@
 
 pub(crate) mod adaptive;
 pub(crate) mod admitted;
+mod checks;
 pub(crate) mod coverage;
 pub(crate) mod decode;
 pub(crate) mod emit;
 pub(crate) mod file;
-pub(crate) mod migrate;
-#[cfg(feature = "v3")]
-mod numeric_migrate;
-pub(crate) mod plan;
-pub use migrate::upgrade_image;
-mod checks;
 mod pixel_checks;
+pub(crate) mod plan;
 mod profile;
 pub(crate) use pixel_checks::RetainedPixelCheckState;
 pub use pixel_checks::{CheckCoverage, PixelCheckIdentity, PixelChecks};

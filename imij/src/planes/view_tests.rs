@@ -119,11 +119,6 @@ fn native_image_views_reuse_primary_and_packed_levels_with_explicit_registration
         check_crop(&mut reader, 0, &thumb, &tp, thumb.row_bytes());
         check_crop(&mut reader, u64::MAX, &original, &op, stride);
         check_crop(&mut reader, 17, &reduced, &rp, reduced.row_bytes());
-        let upgraded = crate::upgrade_image(&file, &crate::UpgradeLimits::default()).unwrap();
-        let mut reader =
-            PlaneSetReader::open(SliceReader::new(&upgraded), PlaneSetLimits::default()).unwrap();
-        assert_eq!(reader.image_directory(), Some(&images));
-        check_crop(&mut reader, u64::MAX, &original, &op, stride);
     }
 }
 

@@ -43,7 +43,7 @@ pub(crate) use inspect::{dc_image as inspect_dc_image, models as inspect_models}
 mod file;
 pub use file::LossyFile;
 
-#[cfg(all(test, feature = "v3", feature = "lab", feature = "encode"))]
+#[cfg(all(test, feature = "lab", feature = "encode"))]
 mod tests;
 
 /// An immutable V4 AC definition, independent of unit geometry and settings.

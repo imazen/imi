@@ -10,7 +10,6 @@ mod policy;
 pub mod pyramid;
 mod reader;
 mod sequence;
-mod upgrade;
 mod wire;
 mod writer;
 pub use imij::{Digest, HashAlgorithm};
@@ -24,7 +23,6 @@ pub use reader::{
     CicpListing, DimensionListing, EntrySource, FilenameListing, Limits, Listing, Reader,
 };
 pub use sequence::{SequenceIndex, SequenceIndexRef, SequenceLocation};
-pub use upgrade::{UpgradeOptions, upgrade};
 pub use wire::{Entry, Snapshot, Summary};
 pub use writer::{IndexPlacement, Writer};
 

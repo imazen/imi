@@ -114,7 +114,7 @@ fn crop<R: ReadAt>(r: &mut PlaneSetReader<R>, info: &ImageInfo, pixels: &[u8], r
     }
 }
 #[test]
-fn paged_native_views_preserve_pixels_attachments_csum_and_encoded_migration() {
+fn paged_native_views_preserve_pixels_attachments_and_csum() {
     for checksum in [false, true] {
         let (file, info, pixels) = fixture(true, checksum);
         let mut r =
@@ -139,15 +139,6 @@ fn paged_native_views_preserve_pixels_attachments_csum_and_encoded_migration() {
         ] {
             crop(&mut r, &info, &pixels, rect)
         }
-        let upgraded = crate::upgrade_image(&file, &crate::UpgradeLimits::default()).unwrap();
-        let mut r =
-            PlaneSetReader::open(SliceReader::new(&upgraded), PlaneSetLimits::default()).unwrap();
-        assert!(r.has_record_pages());
-        crop(&mut r, &info, &pixels, Rect::new(3, 2, 61, 55));
-        assert_eq!(
-            r.read_attachment(AttachmentId(1)).unwrap(),
-            b"opaque last payload"
-        );
     }
 }
 #[test]

@@ -10,8 +10,7 @@ description = "Append-only paged archives of standalone IMI images and tiny blob
 default = []
 blake3 = ["imij/blake3"]
 sha2 = ["imij/sha2"]
-v3 = ["imij/v3"]
-cli = ["blake3", "sha2", "v3"]
+cli = ["blake3", "sha2"]
 
 [[bin]]
 name = "imij-set"

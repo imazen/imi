@@ -67,7 +67,6 @@ mod quick;
 mod template;
 #[cfg(feature = "std")]
 mod traversal;
-mod upgrade;
 #[cfg(feature = "std")]
 pub mod validation;
 #[cfg(feature = "encode")]
@@ -197,7 +196,6 @@ pub use parse::header::{
 pub use pixelsum::{PixelChecksumStatus, add_pixel_checksum, add_pixel_checksum_with};
 #[cfg(feature = "std")]
 pub use read::decode_reader;
-pub use upgrade::{UpgradeLimits, upgrade_image};
 #[doc(hidden)]
 pub use v1::simd_tier;
 pub use v1::{StreamDecoder, decode, decode_into, decode_with_limits, header, previews, probe};

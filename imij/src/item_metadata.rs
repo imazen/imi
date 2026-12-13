@@ -412,12 +412,8 @@ mod tests {
         let cases = {
             let legacy = config.encode_legacy_samples(input, &metadata).unwrap();
             alloc::vec![
-                (legacy.clone(), LEGACY_TAG),
+                (legacy, LEGACY_TAG),
                 (config.encode_samples(input, &metadata).unwrap(), TAG),
-                (
-                    crate::upgrade_image(&legacy, &Default::default()).unwrap(),
-                    TAG,
-                ),
             ]
         };
         #[cfg(not(feature = "v3"))]

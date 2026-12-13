@@ -1,4 +1,4 @@
-//! Frame/nested consumers compare V4 with the existing V3 reconstruction oracle.
+//! Frame/nested V4 consumers.
 use super::*;
 use crate::{Channels, ImageRef, ImiEncoderConfig, SampleType};
 use alloc::{vec, vec::Vec};
@@ -38,18 +38,6 @@ fn pixels(info: &ImageInfo) -> Vec<u8> {
     (0..info.checked_buffer_len().unwrap())
         .map(|i| (i * 73 + i / 7 * 41) as u8)
         .collect()
-}
-fn convert_nested(encoder: &mut FrameEncoder) {
-    for payload in &mut encoder.frames {
-        let nested = frame_file(payload, crate::parse::header::HEADER_VERSION)
-            .unwrap()
-            .unwrap();
-        let start = nested.as_ptr() as usize - payload.as_ptr() as usize;
-        let upgraded = crate::v4::upgrade_image(nested, &crate::UpgradeLimits::default()).unwrap();
-        let mut next = payload[..start].to_vec();
-        next.extend_from_slice(&upgraded);
-        *payload = next;
-    }
 }
 fn frames(file: &[u8]) -> Vec<(FrameHeader, ImageInfo, Vec<u8>)> {
     let mut decoder = FrameDecoder::new(file).unwrap();
@@ -114,80 +102,105 @@ fn still_records_preserve_indexes_pixels_checksums_and_owned_thread_transfer() {
     }
 }
 
-#[test]
-fn mixed_v3_v4_pages_and_reference_frames_keep_the_native_sequence_pixels() {
-    for coding in [
-        ImiEncoderConfig::lossless(),
-        ImiEncoderConfig::quick(),
-        ImiEncoderConfig::lossy(73.0),
-    ] {
-        let config = FrameConfig::new(coding.with_column_groups(Some(32)));
-        let first = ImageInfo::new(97, 67, Channels::Rgba, SampleType::U8);
-        let second = ImageInfo::new(71, 49, Channels::GrayAlpha, SampleType::U16);
-        let mut pages = FrameEncoder::mixed_pages(config.clone());
-        pages
-            .push_page(&pixels(&first), first.row_bytes(), &first)
-            .unwrap();
-        pages
-            .push_page_with(
-                &pixels(&second),
-                second.row_bytes(),
-                &second,
-                &Metadata::default(),
-                &ImiEncoderConfig::lossless(),
-            )
-            .unwrap();
-        let native = pages.clone_for_test();
-        let expected = frames(&native);
-        convert_nested(&mut pages);
-        assert_eq!(frames(&pages.finish().unwrap()), expected);
-
-        let mut hdr = ImageInfo::new(49, 37, Channels::Rgba, SampleType::U16);
-        hdr.cicp.color_primaries = 9;
-        hdr.cicp.transfer_characteristics = 16;
-        let mut uniform = FrameEncoder::pages(hdr.clone(), Metadata::default(), config.clone());
-        uniform
-            .push_page(&pixels(&hdr), hdr.row_bytes(), &hdr)
-            .unwrap();
-        let mut small = hdr.clone();
-        small.width = 41;
-        small.height = 29;
-        uniform
-            .push_page(&pixels(&small), small.row_bytes(), &small)
-            .unwrap();
-        let expected_uniform = frames(&uniform.clone_for_test());
-        convert_nested(&mut uniform);
-        assert_eq!(frames(&uniform.finish().unwrap()), expected_uniform);
-
-        let info = ImageInfo::new(257, 129, Channels::Rgba, SampleType::U8);
-        let source = pixels(&info);
-        let mut changed = source.clone();
-        for (x, y) in [(1, 1), (255, 127), (117, 65)] {
-            let at = (y * 257 + x) * 4;
-            changed[at] ^= 37;
+fn check_v4_collection(file: &[u8]) {
+    assert_eq!(crate::header(file).unwrap().version, 4);
+    let expected = frames(file);
+    let parsed = crate::v4::file::parse_file(
+        file,
+        &crate::decode_resources::DecodeSession::new(Default::default()),
+    )
+    .unwrap();
+    for frame in &parsed.frames {
+        if let Some(nested) = frame_file(frame, 4).unwrap() {
+            assert_eq!(crate::header(nested).unwrap().version, 4);
         }
-        let mut animation = FrameEncoder::animation(info.clone(), Metadata::default(), config);
-        animation
-            .push_frame(&source, info.row_bytes(), FrameDuration::from_millis(33))
-            .unwrap();
-        animation
-            .push_frame(&changed, info.row_bytes(), FrameDuration::from_millis(33))
-            .unwrap();
-        let native = animation.clone_for_test();
-        let expected = frames(&native);
-        assert_eq!(expected.len(), 2);
-        assert!(
-            expected[1].0.uses_previous,
-            "fixture must select a reference"
-        );
-        assert!(
-            frame_file(&animation.frames[0], crate::parse::header::HEADER_VERSION)
-                .unwrap()
-                .is_some(),
-            "fixture must carry a nonempty referenced image"
-        );
-        convert_nested(&mut animation);
-        assert_eq!(frames(&animation.finish().unwrap()), expected);
+    }
+    let primary = crate::decode(file).unwrap();
+    crate::v4::region_tests::check(file, &primary.1, &primary.0);
+    let mut owned = FrameDecoder::from_owned(file.to_vec(), &crate::Limits::DEFAULT).unwrap();
+    let mut out = Vec::new();
+    for (frame, info, pixels) in expected {
+        assert_eq!(owned.next_frame().unwrap().unwrap(), frame);
+        out.resize(pixels.len(), 0);
+        owned.decode_into(&mut out, info.row_bytes(), 4).unwrap();
+        assert!(out == pixels, "owned frame {} differs", frame.index);
+    }
+    assert!(owned.next_frame().unwrap().is_none());
+}
+
+#[test]
+fn v4_pages_and_reference_frames_preserve_pixels_and_primary_sparse_reads() {
+    for checksum in [false, true] {
+        for coding in [
+            ImiEncoderConfig::lossless(),
+            ImiEncoderConfig::quick(),
+            ImiEncoderConfig::lossy(73.0),
+        ] {
+            let config =
+                FrameConfig::new(coding.with_checksum(checksum).with_column_groups(Some(32)));
+            let info = ImageInfo::new(97, 67, Channels::Rgba, SampleType::U8);
+            let source = pixels(&info);
+            let mut mixed = FrameEncoder::mixed_pages(config.clone());
+            mixed.push_page(&source, info.row_bytes(), &info).unwrap();
+            let other = ImageInfo::new(53, 41, Channels::GrayAlpha, SampleType::U16);
+            mixed
+                .push_page_with(
+                    &pixels(&other),
+                    other.row_bytes(),
+                    &other,
+                    &Metadata::default(),
+                    &ImiEncoderConfig::lossless().with_checksum(checksum),
+                )
+                .unwrap();
+            check_v4_collection(&mixed.finish().unwrap());
+
+            let mut hdr = ImageInfo::new(49, 37, Channels::Rgba, SampleType::U16);
+            hdr.cicp.color_primaries = 9;
+            hdr.cicp.transfer_characteristics = 16;
+            let mut pages = FrameEncoder::pages(hdr.clone(), Metadata::default(), config.clone());
+            pages
+                .push_page(&pixels(&hdr), hdr.row_bytes(), &hdr)
+                .unwrap();
+            let mut small = hdr.clone();
+            small.width = 41;
+            small.height = 29;
+            pages
+                .push_page(&pixels(&small), small.row_bytes(), &small)
+                .unwrap();
+            check_v4_collection(&pages.finish().unwrap());
+
+            let anim_info = ImageInfo::new(257, 129, Channels::Rgba, SampleType::U8);
+            let anim_src = pixels(&anim_info);
+            let mut changed = anim_src.clone();
+            for (x, y) in [(1, 1), (255, 127), (117, 65)] {
+                let at = (y * 257 + x) * 4;
+                changed[at] ^= 37;
+            }
+            let mut animation =
+                FrameEncoder::animation(anim_info.clone(), Metadata::default(), config);
+            animation
+                .push_frame(
+                    &anim_src,
+                    anim_info.row_bytes(),
+                    FrameDuration::from_millis(33),
+                )
+                .unwrap();
+            animation
+                .push_frame(
+                    &changed,
+                    anim_info.row_bytes(),
+                    FrameDuration::from_millis(41),
+                )
+                .unwrap();
+            let anim_file = animation.finish().unwrap();
+            let decoded = frames(&anim_file);
+            assert_eq!(decoded.len(), 2);
+            assert!(
+                decoded[1].0.uses_previous,
+                "fixture must select a reference"
+            );
+            check_v4_collection(&anim_file);
+        }
     }
 }
 
@@ -221,26 +234,6 @@ fn admitted_frame_reconstruction_preserves_unit_budget_and_failed_work() {
     assert!(output.iter().all(|&b| b == 0xC7));
     assert!(session.usage().work_units > before.work_units);
     assert_eq!(session.usage().input_bytes, before.input_bytes);
-}
-
-impl FrameEncoder {
-    // Exercise exactly the production finish path while preserving the builder
-    // for the nested-version replacement. No fixture bytes come from a decoder.
-    fn clone_for_test(&self) -> Vec<u8> {
-        Self {
-            canvas: self.canvas.clone(),
-            meta: self.meta.clone(),
-            kind: self.kind,
-            cfg: self.cfg.clone(),
-            first: self.first.clone(),
-            frames: self.frames.clone(),
-            prev_src: self.prev_src.clone(),
-            since_key: self.since_key,
-            later_features: self.later_features,
-        }
-        .finish()
-        .unwrap()
-    }
 }
 
 #[test]
@@ -279,110 +272,9 @@ fn nested_output_limits_do_not_replace_the_separate_working_budget() {
     assert_eq!(output, source);
 }
 
-fn check_migrated_collection(native: &[u8]) {
-    let expected = frames(native);
-    let migrated = crate::v4::upgrade_image(native, &crate::UpgradeLimits::default()).unwrap();
-    assert_eq!(crate::header(&migrated).unwrap().version, 4);
-    assert_eq!(frames(&migrated), expected);
-    assert_eq!(
-        crate::v4::upgrade_image(&migrated, &crate::UpgradeLimits::default()).unwrap(),
-        migrated,
-        "a fully migrated collection is byte-stable"
-    );
-    let parsed = crate::v4::file::parse_file(
-        &migrated,
-        &crate::decode_resources::DecodeSession::new(Default::default()),
-    )
-    .unwrap();
-    for frame in &parsed.frames {
-        if let Some(nested) = frame_file(frame, 4).unwrap() {
-            assert_eq!(crate::header(nested).unwrap().version, 4);
-        }
-    }
-    let primary = crate::decode(native).unwrap();
-    assert_eq!(crate::decode(&migrated).unwrap(), primary);
-    crate::v4::region_tests::check(&migrated, &primary.1, &primary.0);
-    let mut owned = FrameDecoder::from_owned(migrated, &crate::Limits::DEFAULT).unwrap();
-    let mut out = Vec::new();
-    for (frame, info, pixels) in expected {
-        assert_eq!(owned.next_frame().unwrap().unwrap(), frame);
-        out.resize(pixels.len(), 0);
-        owned.decode_into(&mut out, info.row_bytes(), 4).unwrap();
-        assert!(out == pixels, "owned frame {} differs", frame.index);
-    }
-    assert!(owned.next_frame().unwrap().is_none());
-}
-
 #[test]
-fn recursive_collection_migration_preserves_references_pages_and_primary_sparse_reads() {
-    for checksum in [false, true] {
-        for coding in [
-            ImiEncoderConfig::lossless(),
-            ImiEncoderConfig::quick(),
-            ImiEncoderConfig::lossy(73.0),
-        ] {
-            let config =
-                FrameConfig::new(coding.with_checksum(checksum).with_column_groups(Some(32)));
-            let info = ImageInfo::new(97, 67, Channels::Rgba, SampleType::U8);
-            let source = pixels(&info);
-            let mut mixed = FrameEncoder::mixed_pages(config.clone());
-            mixed.push_page(&source, info.row_bytes(), &info).unwrap();
-            let other = ImageInfo::new(53, 41, Channels::GrayAlpha, SampleType::U16);
-            mixed
-                .push_page_with(
-                    &pixels(&other),
-                    other.row_bytes(),
-                    &other,
-                    &Metadata::default(),
-                    &ImiEncoderConfig::lossless().with_checksum(checksum),
-                )
-                .unwrap();
-            let native = mixed.clone_for_test();
-            check_migrated_collection(&native);
-            let limits = crate::UpgradeLimits {
-                max_depth: 0,
-                ..Default::default()
-            };
-            assert!(matches!(
-                crate::v4::upgrade_image(&native, &limits),
-                Err(Error::TooLarge)
-            ));
-            // Also cover an outer V3 file containing a V4 child.
-            convert_nested(&mut mixed);
-            check_migrated_collection(&mixed.finish().unwrap());
-
-            let mut hdr = ImageInfo::new(49, 37, Channels::Rgba, SampleType::U16);
-            hdr.cicp.color_primaries = 9;
-            hdr.cicp.transfer_characteristics = 16;
-            let mut pages = FrameEncoder::pages(hdr.clone(), Metadata::default(), config.clone());
-            pages
-                .push_page(&pixels(&hdr), hdr.row_bytes(), &hdr)
-                .unwrap();
-            let mut small = hdr.clone();
-            small.width = 41;
-            small.height = 29;
-            pages
-                .push_page(&pixels(&small), small.row_bytes(), &small)
-                .unwrap();
-            check_migrated_collection(&pages.finish().unwrap());
-
-            let mut animation = FrameEncoder::animation(info.clone(), Metadata::default(), config);
-            animation
-                .push_frame(&source, info.row_bytes(), FrameDuration::from_millis(33))
-                .unwrap();
-            let mut changed = source;
-            changed[info.row_bytes() * 31 + 47 * 4] ^= 37;
-            animation
-                .push_frame(&changed, info.row_bytes(), FrameDuration::from_millis(41))
-                .unwrap();
-            check_migrated_collection(&animation.finish().unwrap());
-        }
-    }
-}
-
-#[test]
-fn reference_rows_match_legacy_full_raster_and_preserve_read_failures() {
-    super::row_tests::check_inter_reference_rows(true);
+fn reference_rows_match_full_raster_and_preserve_read_failures() {
+    super::row_tests::check_inter_reference_rows();
 }
 
 #[test]

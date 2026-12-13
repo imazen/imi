@@ -22,8 +22,6 @@ full = ["dep:garb", "dep:imij-set", "near-lossless"]
 polyfill = ["dep:garb"]
 # Composable animation / multi-page decoder (`decodeFrames`, `decodeFramesRgba`) on top of `polyfill`.
 animations = ["polyfill"]
-# Optional import of V2 and V3 images. The Explorer catalog is entirely V4.
-v3 = ["imij/v3"]
 extended = ["imij/extended"]
 near-lossless = ["imij/near-lossless"]
 # Opt-in benchmark binding; does not enlarge the shipped browser decoder.

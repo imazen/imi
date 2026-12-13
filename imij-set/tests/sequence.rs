@@ -135,8 +135,7 @@ fn check_wide_sequence(algorithm: HashAlgorithm) {
         assert_eq!(binding.checksum(), archive_algorithm.digest(&index));
 
         let mut reader = Reader::open(SliceReader::new(&bytes)).unwrap();
-        let (upgraded, _) =
-            imij_set::upgrade(&mut reader, Vec::new(), &Default::default()).unwrap();
+        let (upgraded, _) = imij_set::upgrade_container(&mut reader, Vec::new()).unwrap();
         for file in [&bytes, &upgraded] {
             let mut reader = Reader::open(SliceReader::new(file)).unwrap();
             let image_entry = reader.get(20).unwrap().unwrap();
@@ -624,32 +623,6 @@ fn version_three_sequence_index_retains_its_nested_coordinates() {
     }
 }
 
-#[cfg(feature = "v3")]
-#[test]
-fn verified_indexed_reads_support_v3_file_checksums() {
-    let info = ImageInfo::new(16, 16, Channels::Gray, SampleType::U8);
-    let mut encoder = SequenceEncoder::new(
-        SequenceKind::Pages,
-        FrameConfig::new(imij::ImiEncoderConfig::lossless().with_checksum(true)),
-    );
-    encoder
-        .push(SequenceItem::new(&[3; 256], 16, &info))
-        .unwrap();
-    encoder
-        .push(SequenceItem::new(&[19; 256], 16, &info))
-        .unwrap();
-    let image = encoder.finish_legacy().unwrap();
-    let (bytes, _) = archive(&image);
-    let mut reader = Reader::open(SliceReader::new(&bytes)).unwrap();
-    let entry = reader.get(20).unwrap().unwrap();
-    assert_eq!(
-        reader
-            .decode_indexed_item_verified(&entry, 1, 1, 1 << 20, &Limits::DEFAULT, 1)
-            .unwrap(),
-        (info, vec![19; 256]),
-    );
-}
-
 #[test]
 fn v4_primary_open_does_not_visit_unselected_sequence_headers() {
     let image = image_with_fillers_raw(100);
@@ -941,36 +914,4 @@ fn compaction_preserves_sequence_digest_identities_or_refuses_before_writing() {
             3
         );
     }
-}
-
-#[test]
-fn full_upgrade_rebuilds_indexes_for_explicit_reference_images() {
-    let image = image_with_fillers_raw(0);
-    let (bytes, _) = archive(&image);
-    let mut old = Reader::open(SliceReader::new(&bytes)).unwrap();
-    let entry = old.get(20).unwrap().unwrap();
-    let expected = old
-        .decode_indexed_item(&entry, 2, 2, 1 << 20, &Limits::DEFAULT, 1)
-        .unwrap();
-    let (new, _) = imij_set::upgrade(&mut old, Vec::new(), &Default::default()).unwrap();
-    let mut reader = Reader::open(SliceReader::new(&new)).unwrap();
-    let entry = reader.get(20).unwrap().unwrap();
-    let actual = reader
-        .decode_indexed_item(&entry, 2, 2, 1 << 20, &Limits::DEFAULT, 1)
-        .unwrap();
-    assert_eq!(actual, expected);
-    let reference = SequenceIndexRef::from_metadata(entry.metadata())
-        .unwrap()
-        .unwrap();
-    let mut index = reference.open(&mut reader, &entry).unwrap();
-    let location = index.get(2).unwrap();
-    assert_eq!(location.reference_index, Some(0));
-    assert_eq!(
-        location.reference_hash,
-        FrameDecoder::new(&image)
-            .unwrap()
-            .frame_seek_info(2)
-            .unwrap()
-            .reference_hash
-    );
 }

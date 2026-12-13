@@ -53,9 +53,6 @@ pub(crate) use decode::validate_all_tiles;
 pub use decode::{ChecksumCoverage, PlaneSetReader};
 #[cfg(feature = "encode")]
 pub use encode::PlaneSetBuilder;
-#[cfg(all(test, feature = "v3"))]
-pub(crate) use encode::upgrade_image_planes;
-pub(crate) use encode::upgrade_image_planes_with;
 #[cfg(feature = "std")]
 pub use io::SeekReader;
 pub use io::{ReadAt, SliceReader, ZencodecReadAt};

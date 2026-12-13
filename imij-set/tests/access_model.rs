@@ -682,59 +682,13 @@ fn recorded_interaction_classes_preserve_pixels_across_group_geometry() {
     }
 }
 
-#[cfg(feature = "v3")]
 #[test]
-fn unit_ordinals_reduce_cold_region_open_requests_and_flat_morton_pyramid_catalog_roundtrips() {
+fn flat_morton_pyramid_catalog_roundtrips() {
     let info = ImageInfo::new(769, 513, Channels::Rgb, SampleType::U8);
     let stride = info.width as usize * 3;
     let raw: Vec<u8> = (0..stride * info.height as usize)
         .map(|i| ((i * 13 + i / 997) % 251) as u8)
         .collect();
-    let mut base_cfg = imij::ImiEncoderConfig::default();
-    base_cfg = base_cfg.with_column_groups(Some(128));
-    base_cfg = base_cfg.tune_lossless(|t| {
-        t.stripe_rows = Some(32);
-    });
-    let ord_cfg = base_cfg.clone().with_unit_ordinals(true);
-    let file_base = base_cfg
-        .encode_legacy_samples(
-            imij::ImageRef::new(&raw, stride, &info),
-            &Default::default(),
-        )
-        .unwrap();
-    let file_ord = ord_cfg
-        .encode_legacy_samples(
-            imij::ImageRef::new(&raw, stride, &info),
-            &Default::default(),
-        )
-        .unwrap();
-
-    let run_cold = |file: &[u8]| -> (usize, usize, Vec<u8>) {
-        let mut cfg = config();
-        cfg.cache_bytes = 0;
-        cfg.latency_ms = 160.0;
-        cfg.concurrency = 8;
-        cfg.merge_gap = 4096;
-        let ledger = Rc::new(RefCell::new(Ledger::default()));
-        let source =
-            Transport::new(SliceReader::new(file), "cold".into(), cfg, ledger.clone()).unwrap();
-        let mut reader = RegionReader::open(source).unwrap();
-        let mut out = vec![0u8; 90 * 65 * 3];
-        reader
-            .decode_region(Rect::new(220, 50, 90, 65), &mut out, 90 * 3)
-            .unwrap();
-        let l = ledger.borrow();
-        let requests: usize = l.events.iter().map(|e| e.ranges.len()).sum();
-        (requests, l.rounds, out)
-    };
-    let (req_base, rounds_base, px_base) = run_cold(&file_base);
-    let (req_ord, rounds_ord, px_ord) = run_cold(&file_ord);
-    assert_eq!(px_base, px_ord);
-    // unit_ordinals eliminates the open-time record-head verification round and its requests.
-    assert!(
-        rounds_ord < rounds_base && req_ord < req_base,
-        "base=({req_base} reqs, {rounds_base} rounds) ord=({req_ord} reqs, {rounds_ord} rounds)"
-    );
 
     // Verify Morton 2D bijection and flat in-archive PyramidCatalog at CATALOG_KEY (0).
     for ty in 0..19u32 {

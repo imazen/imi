@@ -267,10 +267,6 @@ pub fn add_scoped_checks<C: Fn() -> bool + Sync>(
     let converted = writer.finish()?;
     let mut output = Vec::new();
     extend(&mut output, &file[..header_end], max_encoded_bytes)?;
-    let bound = crate::UpgradeLimits {
-        max_encoded_bytes,
-        ..Default::default()
-    };
     let mut r = ByteReader::new(&file[header_end..]);
     while r.remaining() != 0 {
         let start = r.pos;
@@ -284,7 +280,9 @@ pub fn add_scoped_checks<C: Fn() -> bool + Sync>(
             }
         }
         match &tag {
-            b"DATA" => crate::upgrade::chunk(&mut output, b"DATA", &converted.data, &bound)?,
+            b"DATA" => {
+                super::emit::extend_chunk(&mut output, b"DATA", &converted.data, max_encoded_bytes)?
+            }
             b"cSUM" | b"uIDX" => {}
             _ => extend(
                 &mut output,
@@ -293,7 +291,7 @@ pub fn add_scoped_checks<C: Fn() -> bool + Sync>(
             )?,
         }
     }
-    crate::upgrade::chunk(&mut output, b"uIDX", &converted.index, &bound)?;
+    super::emit::extend_chunk(&mut output, b"uIDX", &converted.index, max_encoded_bytes)?;
     output = crate::container::locate(output)?;
     if summed {
         output = crate::checksum::refinish(output)?;

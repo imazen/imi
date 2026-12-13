@@ -224,14 +224,13 @@ fn lossy_feed_publishes_first_group_before_later_input() {
             t.stripe_block_rows = 2;
             t.exact_blocks = Some(0.0);
         });
-        let native = config
+        let file = config
             .encode_samples(
                 crate::ImageRef::packed(&pixels, &info),
                 &Metadata::default(),
             )
             .unwrap();
-        let expected = crate::decode(&native).unwrap().1;
-        let file = upgrade_image(&native, &crate::UpgradeLimits::default()).unwrap();
+        let expected = crate::decode(&file).unwrap().1;
         let prefix = super::file_tests::rewrite_placement(&file, DirectoryPlacement::Tail, true);
         let mut r = crate::ByteReader::new(&prefix);
         crate::parse::header::read_header_v4(&mut r, 64 << 10).unwrap();

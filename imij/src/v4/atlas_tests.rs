@@ -117,10 +117,9 @@ fn lossy_atlas_traces_models_settings_dependencies_and_checksum_outcomes() {
                 t.entropy = entropy;
                 t.stripe_block_rows = 2;
             });
-        let native = config
+        let file = config
             .encode_samples(ImageRef::packed(&pixels, &info), &Metadata::default())
             .unwrap();
-        let file = upgrade_image(&native, &crate::UpgradeLimits::default()).unwrap();
         let trace = checked(&file);
         let nodes = trace["nodes"].as_array().unwrap();
         assert!(
