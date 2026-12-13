@@ -1273,5 +1273,6 @@ pub use crate::v4::adaptive::cres::encode_lossless_hybrid_rans_v2_zstd;
 #[cfg(feature = "encode")]
 pub use crate::v4::adaptive::cres::encode_lossless_rans_v2;
 pub use crate::v4::zstd_filter::{
-    ZstdFilterProfile, encode_lossless_hybrid_zstd, encode_lossless_zstd_filter,
+    ZstdFilterProfile, ZstdVerifyStats, encode_lossless_hybrid_zstd, encode_lossless_zstd_filter,
+    reset_zstd_verify_stats, zstd_verify_stats,
 };

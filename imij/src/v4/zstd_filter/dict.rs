@@ -72,34 +72,148 @@ impl SharedZstdContext {
 }
 
 #[cfg(feature = "encode")]
+use core::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(feature = "encode")]
 use zenzstd::{CompressionLevel, Compressor, Unstoppable};
+
+/// Minimum Zstd compression level verified by round-trip decode before emit.
+/// Guards against high-level encoder bugs (e.g. `zenzstd 0.2.1` at L19) without
+/// changing the wire format.
+#[cfg(feature = "encode")]
+const VERIFY_MIN_LEVEL: i32 = 12;
+
+/// Descending verified fallback levels tried when a `level >= 12` frame fails
+/// round-trip verification. For L16..=19, L15 is tried first.
+#[cfg(feature = "encode")]
+const VERIFY_FALLBACK_LEVELS: [i32; 4] = [15, 9, 3, 1];
+
+#[cfg(feature = "encode")]
+static ZSTD_VERIFY_CHECKED: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "encode")]
+static ZSTD_VERIFY_FALLBACKS: AtomicUsize = AtomicUsize::new(0);
+
+/// Diagnostic counters for the Zstd `level >= 12` encoder verify-and-fallback guard.
+#[cfg(all(feature = "encode", any(feature = "lab", test)))]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct ZstdVerifyStats {
+    /// Total Zstd group frames verified at `level >= 12`.
+    pub checked: u64,
+    /// Group frames that failed verification and were re-encoded at a lower verified level.
+    pub fallbacks: u64,
+}
+
+/// Snapshot the process-wide Zstd `level >= 12` verify-and-fallback counters.
+#[cfg(all(feature = "encode", any(feature = "lab", test)))]
+pub fn zstd_verify_stats() -> ZstdVerifyStats {
+    ZstdVerifyStats {
+        checked: ZSTD_VERIFY_CHECKED.load(Ordering::Relaxed) as u64,
+        fallbacks: ZSTD_VERIFY_FALLBACKS.load(Ordering::Relaxed) as u64,
+    }
+}
+
+/// Reset the process-wide Zstd `level >= 12` verify-and-fallback counters to zero.
+#[cfg(all(feature = "encode", any(feature = "lab", test)))]
+pub fn reset_zstd_verify_stats() {
+    ZSTD_VERIFY_CHECKED.store(0, Ordering::Relaxed);
+    ZSTD_VERIFY_FALLBACKS.store(0, Ordering::Relaxed);
+}
+
+impl SharedZstdContext {
+    #[cfg(feature = "encode")]
+    fn from_dict_bytes(dict: &[u8]) -> Result<Self, Error> {
+        if !(8..=MAX_SHARED_DICT_BYTES).contains(&dict.len())
+            || dict[..4] != [0x37, 0xa4, 0x30, 0xec]
+        {
+            return Err(BAD_SHARED);
+        }
+        let mut owned = Vec::new();
+        owned
+            .try_reserve_exact(dict.len())
+            .map_err(|_| Error::TooLarge)?;
+        owned.extend_from_slice(dict);
+        Ok(Self {
+            bytes: owned,
+            dict_tag: zenhash::xxh3_128(dict),
+        })
+    }
+}
 
 #[cfg(feature = "encode")]
 pub(super) struct GroupCompressor {
+    level: i32,
     compressor: Compressor,
     frame: Vec<u8>,
+    shared: Option<SharedZstdContext>,
+    verify_scratch: Option<ZstdFilterScratch>,
+    fallback: Option<(i32, bool, Compressor)>,
 }
 
 #[cfg(feature = "encode")]
 impl GroupCompressor {
     pub(super) fn new(level: i32) -> Self {
         Self {
+            level,
             compressor: Compressor::new(CompressionLevel::Level(level)),
             frame: Vec::new(),
+            shared: None,
+            verify_scratch: None,
+            fallback: None,
         }
     }
 
     pub(super) fn with_dictionary(level: i32, dict: &[u8]) -> Result<Self, Error> {
+        let compressor = Compressor::new(CompressionLevel::Level(level))
+            .with_formatted_dictionary(dict)
+            .map_err(|_| BAD_SHARED)?;
+        let shared = if level >= VERIFY_MIN_LEVEL {
+            Some(SharedZstdContext::from_dict_bytes(dict)?)
+        } else {
+            None
+        };
         Ok(Self {
-            compressor: Compressor::new(CompressionLevel::Level(level))
-                .with_formatted_dictionary(dict)
-                .map_err(|_| BAD_SHARED)?,
+            level,
+            compressor,
             frame: Vec::new(),
+            shared,
+            verify_scratch: None,
+            fallback: None,
         })
     }
 
     pub(super) fn compress(&mut self, out: &mut Vec<u8>, data: &[u8]) -> Result<(), Error> {
-        let (header, len, blocks) = self.single_segment(data)?;
+        if data.is_empty() || data.len() > MAX_ZSTD_GROUP_RAW_BYTES {
+            return Err(Error::TooLarge);
+        }
+        let frame_start = out.len();
+        if self.level < VERIFY_MIN_LEVEL {
+            return Self::emit_with_compressor(&mut self.compressor, &mut self.frame, out, data);
+        }
+
+        ZSTD_VERIFY_CHECKED.fetch_add(1, Ordering::Relaxed);
+        let primary_ok =
+            Self::emit_with_compressor(&mut self.compressor, &mut self.frame, out, data).is_ok()
+                && self.verify_emitted(&out[frame_start..], data);
+        if primary_ok {
+            return Ok(());
+        }
+
+        out.truncate(frame_start);
+        self.emit_verified_fallback(out, data)
+    }
+
+    pub(super) fn compressed_len(&mut self, data: &[u8]) -> Result<usize, Error> {
+        let (_, len, blocks) = Self::single_segment(&mut self.compressor, &mut self.frame, data)?;
+        Ok(len + blocks.len())
+    }
+
+    fn emit_with_compressor(
+        compressor: &mut Compressor,
+        scratch_frame: &mut Vec<u8>,
+        out: &mut Vec<u8>,
+        data: &[u8],
+    ) -> Result<(), Error> {
+        let (header, len, blocks) = Self::single_segment(compressor, scratch_frame, data)?;
         out.try_reserve(len + blocks.len())
             .map_err(|_| Error::TooLarge)?;
         out.extend_from_slice(&header[..len]);
@@ -107,21 +221,112 @@ impl GroupCompressor {
         Ok(())
     }
 
-    pub(super) fn compressed_len(&mut self, data: &[u8]) -> Result<usize, Error> {
-        let (_, len, blocks) = self.single_segment(data)?;
-        Ok(len + blocks.len())
+    fn verify_emitted(&mut self, frame: &[u8], expected: &[u8]) -> bool {
+        let scratch = self
+            .verify_scratch
+            .get_or_insert_with(ZstdFilterScratch::default);
+        matches!(
+            scratch.decompress_exact(frame, expected.len(), self.shared.as_ref()),
+            Ok(restored) if restored == expected
+        )
     }
 
-    fn single_segment(&mut self, data: &[u8]) -> Result<([u8; 13], usize, &[u8]), Error> {
+    pub(super) fn emit_verified_fallback(
+        &mut self,
+        out: &mut Vec<u8>,
+        data: &[u8],
+    ) -> Result<(), Error> {
+        let frame_start = out.len();
+        let dict_passes: &[bool] = if self.shared.is_some() {
+            &[true, false]
+        } else {
+            &[false]
+        };
+        for &use_dict in dict_passes {
+            for &fb_level in &VERIFY_FALLBACK_LEVELS {
+                if fb_level >= self.level {
+                    continue;
+                }
+                let need_rebuild = !matches!(
+                    self.fallback,
+                    Some((lvl, d, _)) if lvl == fb_level && d == use_dict
+                );
+                if need_rebuild {
+                    let mut comp = Compressor::new(CompressionLevel::Level(fb_level));
+                    if use_dict && let Some(ctx) = self.shared.as_ref() {
+                        match comp.with_formatted_dictionary(&ctx.bytes) {
+                            Ok(c) => comp = c,
+                            Err(_) => continue,
+                        }
+                    }
+                    self.fallback = Some((fb_level, use_dict, comp));
+                }
+                let emitted = {
+                    let (_, _, fb_comp) = self.fallback.as_mut().unwrap();
+                    Self::emit_with_compressor(fb_comp, &mut self.frame, out, data).is_ok()
+                };
+                if emitted && self.verify_emitted(&out[frame_start..], data) {
+                    ZSTD_VERIFY_FALLBACKS.fetch_add(1, Ordering::Relaxed);
+                    return Ok(());
+                }
+                out.truncate(frame_start);
+            }
+        }
+        // Final mathematical safety net: canonical single-segment raw Zstd frame
+        // (128 KiB uncompressed blocks, block_type = 0). Always valid and exact.
+        write_raw_single_segment(out, data)?;
+        debug_assert!(self.verify_emitted(&out[frame_start..], data));
+        ZSTD_VERIFY_FALLBACKS.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn single_segment<'a>(
+        compressor: &mut Compressor,
+        frame: &'a mut Vec<u8>,
+        data: &[u8],
+    ) -> Result<([u8; 13], usize, &'a [u8]), Error> {
         if data.is_empty() || data.len() > MAX_ZSTD_GROUP_RAW_BYTES {
             return Err(Error::TooLarge);
         }
-        self.frame.clear();
-        self.compressor
-            .compress_into(data, &mut self.frame, Unstoppable)
+        frame.clear();
+        compressor
+            .compress_into(data, frame, Unstoppable)
             .map_err(|_| Error::TooLarge)?;
-        rewrite_single_segment(&self.frame, data.len())
+        rewrite_single_segment(frame, data.len())
     }
+}
+
+/// Emit a canonical single-segment, checksum-free RFC 8878 Zstd frame composed
+/// of raw uncompressed blocks (`block_type = 0`, max 128 KiB per block).
+#[cfg(feature = "encode")]
+pub(super) fn write_raw_single_segment(out: &mut Vec<u8>, data: &[u8]) -> Result<(), Error> {
+    if data.is_empty() || data.len() > MAX_ZSTD_GROUP_RAW_BYTES {
+        return Err(Error::TooLarge);
+    }
+    let size = data.len() as u32;
+    let (fcs_flag, fcs, fcs_len) = if size < 256 {
+        (0u8, size, 1usize)
+    } else if size < 65_792 {
+        (1u8, size - 256, 2usize)
+    } else {
+        (2u8, size, 4usize)
+    };
+    let nblocks = data.len().div_ceil(MAX_BLOCK);
+    out.try_reserve(5 + fcs_len + nblocks * 3 + data.len())
+        .map_err(|_| Error::TooLarge)?;
+    out.extend_from_slice(&0xfd2f_b528u32.to_le_bytes());
+    out.push(0x20 | (fcs_flag << 6));
+    out.extend_from_slice(&fcs.to_le_bytes()[..fcs_len]);
+    let mut off = 0usize;
+    while off < data.len() {
+        let take = MAX_BLOCK.min(data.len() - off);
+        let last = u32::from(off + take == data.len());
+        let hdr = ((take as u32) << 3) | last;
+        out.extend_from_slice(&hdr.to_le_bytes()[..3]);
+        out.extend_from_slice(&data[off..off + take]);
+        off += take;
+    }
+    Ok(())
 }
 
 /// Rewrite any valid RFC 8878 Zstd frame emitted by `zenzstd` into a canonical

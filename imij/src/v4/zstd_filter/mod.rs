@@ -20,6 +20,8 @@ use alloc::{vec, vec::Vec};
 use how_far::Pulse;
 
 pub(crate) use dict::{MAX_SHARED_BLOB_BYTES, SharedZstdContext, ZstdFilterScratch};
+#[cfg(all(feature = "encode", feature = "lab"))]
+pub use dict::{ZstdVerifyStats, reset_zstd_verify_stats, zstd_verify_stats};
 #[cfg(feature = "encode")]
 pub(crate) use encode::{
     BaselineGroups, attach_dictionary, emit_compact, encode_direct, prefix_tag,

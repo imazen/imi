@@ -734,3 +734,114 @@ fn a_group_frame_with_trailing_bytes_or_a_second_frame_is_rejected() {
     two.extend_from_slice(&frame);
     assert!(scratch.decompress_exact(&two, source.len(), None).is_err());
 }
+
+#[test]
+fn high_level_verify_guard_checks_l12_plus_and_skips_low_levels() {
+    let source: Vec<u8> = (0..16_384u32)
+        .map(|i| ((i.wrapping_mul(37) ^ (i >> 5)) & 0xff) as u8)
+        .collect();
+    // Low level (< 12) must not touch the verify path.
+    let mut low = dict::GroupCompressor::new(11);
+    let mut low_frame = Vec::new();
+    low.compress(&mut low_frame, &source).unwrap();
+    let mut scratch = ZstdFilterScratch::default();
+    assert_eq!(
+        scratch
+            .decompress_exact(&low_frame, source.len(), None)
+            .unwrap(),
+        source.as_slice()
+    );
+
+    // High levels (>= 12) verify every emitted frame and increment `checked`.
+    let before = dict::zstd_verify_stats();
+    for level in [12, 15, 16, 18, 19] {
+        let mut comp = dict::GroupCompressor::new(level);
+        let mut frame = Vec::new();
+        comp.compress(&mut frame, &source).unwrap();
+        let got = scratch
+            .decompress_exact(&frame, source.len(), None)
+            .unwrap();
+        assert_eq!(got, source.as_slice(), "L{level}");
+    }
+    let after = dict::zstd_verify_stats();
+    assert!(
+        after.checked >= before.checked + 5,
+        "expected >=5 verified frames, before={before:?}, after={after:?}"
+    );
+}
+
+#[test]
+fn verified_fallback_and_raw_safety_net_roundtrip_exact() {
+    // 1. Direct fallback ladder (plain & dictionary) at L19 -> L15 and L13 -> L9.
+    let len = 40_000usize;
+    let source: Vec<u8> = (0..len)
+        .map(|i| (((i * 13) ^ (i >> 3)) as u8).wrapping_add((i & 7) as u8))
+        .collect();
+    let sample_slices: Vec<&[u8]> = source.chunks(512).take(64).collect();
+    let dictionary = dict::train_dictionary(&sample_slices, 4096).expect("train test dict");
+    let dict_field = SharedZstdContext::encode_dict_field(&dictionary).unwrap();
+    let mut dr = ByteReader::new(&dict_field);
+    let dlen = dr.var_usize().unwrap();
+    let shared = SharedZstdContext::parse(dr.bytes(dlen).unwrap()).unwrap();
+
+    let before = dict::zstd_verify_stats();
+    let mut scratch = ZstdFilterScratch::default();
+    for (level, use_dict) in [(19, false), (19, true), (13, false), (13, true)] {
+        let mut comp = if use_dict {
+            dict::GroupCompressor::with_dictionary(level, &dictionary).unwrap()
+        } else {
+            dict::GroupCompressor::new(level)
+        };
+        let mut frame = Vec::new();
+        comp.emit_verified_fallback(&mut frame, &source).unwrap();
+        let got = scratch
+            .decompress_exact(&frame, source.len(), use_dict.then_some(&shared))
+            .unwrap();
+        assert_eq!(got, source.as_slice(), "L{level} dict={use_dict}");
+    }
+    let after = dict::zstd_verify_stats();
+    assert!(
+        after.fallbacks >= before.fallbacks + 4,
+        "expected >=4 fallbacks recorded, before={before:?}, after={after:?}"
+    );
+
+    // 2. Canonical raw-block single-segment safety net across 1-block, exact-128KiB, and multi-block sizes.
+    for &n in &[1usize, 255, 256, 65_791, 65_792, 131_072, 294_912] {
+        let payload: Vec<u8> = (0..n)
+            .map(|i| (i.wrapping_mul(29) ^ (i >> 7)) as u8)
+            .collect();
+        let mut frame = Vec::new();
+        dict::write_raw_single_segment(&mut frame, &payload).unwrap();
+        let got = scratch.decompress_exact(&frame, n, None).unwrap();
+        assert_eq!(got, payload.as_slice(), "raw fallback len={n}");
+    }
+}
+
+#[test]
+fn compact_max_effort_roundtrips_multigroup_rgb8_exact() {
+    let (w, h) = (512u32, 192u32);
+    let mut px = vec![0u8; (w * h * 3) as usize];
+    let mut s = 0x517c_c1b7_2722_0a95u64;
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            let o = (y * w as usize + x) * 3;
+            px[o] = ((x * 255 / w as usize) as u8).wrapping_add((s & 15) as u8);
+            px[o + 1] = ((y * 255 / h as usize) as u8).wrapping_add(((s >> 4) & 15) as u8);
+            px[o + 2] = (((x ^ y) & 0xff) as u8).wrapping_add(((s >> 8) & 15) as u8);
+        }
+    }
+    let info = crate::ImageInfo::new(w, h, Channels::Rgb, SampleType::U8);
+    let cfg = crate::ImiEncoderConfig::lossless()
+        .with_decode_speed(crate::DecodeSpeed::Compact)
+        .with_effort(10.0);
+    let encoded = cfg
+        .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
+        .unwrap();
+    let (dec_info, dec_px) = crate::decode(&encoded).unwrap();
+    assert_eq!(dec_info.width, w);
+    assert_eq!(dec_info.height, h);
+    assert_eq!(dec_px, px);
+}
