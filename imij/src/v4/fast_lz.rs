@@ -148,17 +148,25 @@ impl FastLzPreset {
     }
 
     /// Whether groups use the planar per-row predictor filters rather than
-    /// Planar Green-Delta. Encoder policy, not wire: on the 29-image RGB8 /
-    /// 6-image RGB16 corpus, planar filters make the entropy presets
-    /// 2.3-3.4% smaller at equal decode speed, but change the zero-alloc
-    /// presets' RGB8 size by only -0.5..+0.1% while decoding 4-11% slower.
+    /// Planar Green-Delta. Encoder policy, not wire:
+    /// - Entropy-coded presets (`CompactFast`, `Compact`, `MinlzFastestSimd`,
+    ///   `MinlzAdaptive`) use planar filters: on C2/C3/rans-rep/Gray8/RGB16/F16,
+    ///   MinLZ SIMD/Adaptive save 4.5-12.9% bytes across every format at equal
+    ///   or faster decode on Zen 4 (and -3..-6% 8-bit / +0..+3.5% 16-bit/F16 on M6).
+    /// - LZ77-only presets (`UltraFast`, `Light`, `Heavy`, `MinlzSuperFast`)
+    ///   keep PGD: without an entropy stage, planar saves <=0.2% on C2 and
+    ///   regresses RGBA8/Gray8 while cutting 8-bit encode speed by 2-3x.
     const fn planar_filters(self) -> bool {
-        matches!(self, Self::CompactFast | Self::Compact)
+        matches!(
+            self,
+            Self::CompactFast | Self::Compact | Self::MinlzFastestSimd | Self::MinlzAdaptive
+        )
     }
 
     /// Per-group byte-filter selection strategy.
     ///
-    /// - `Minlz*` stays single-pass pending Step 4 measurement.
+    /// - `Minlz*` stays single-pass (PGD for `MinlzSuperFast`, planar for
+    ///   `MinlzFastestSimd` and `MinlzAdaptive`).
     /// - `UltraFast` and `Light` score natural + Palette + Block2D on a small
     ///   contiguous 8-row strip and run only the winner on the full group.
     /// - `CompactFast` scores all admitted candidates on a 16-row strip and
