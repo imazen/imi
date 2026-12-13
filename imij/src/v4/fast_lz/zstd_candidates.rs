@@ -126,7 +126,8 @@ pub(crate) fn opaque_rgba_rgb_len_cap(
     let px_rgb = pixel_len(width, rows, Channels::Rgb, SampleType::U8)?;
     let planar = px_rgb.checked_add(super::super::planar_pred::pred_bytes(3, rows))?;
     let pal = palette_rowmix_len_cap(width, rows, Channels::Rgb, SampleType::U8)?;
-    1usize.checked_add(planar.max(pal))
+    let span8 = super::span8::span8_skip_len_cap(width, rows, Channels::Rgb, SampleType::U8)?;
+    1usize.checked_add(planar.max(pal).max(span8))
 }
 
 /// Exact expanded opaque-RGBA-as-RGB length derived from the inner RGB8 filter id.

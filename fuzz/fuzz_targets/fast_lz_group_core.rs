@@ -4,11 +4,11 @@
 //
 // Input: `w0 w1 · rows · format · filter · codec · flags · nmut · nmut × (pos u24le · op u8) · body`
 // - geometry: width 1..=600, rows 1..=64, format one of all 8 channel layouts ×
-//   11 sample types, a filter id 0..=21 (0 raw, 1..=6 ordered 8/16-bit,
+//   11 sample types, a filter id 0..=22 (0 raw, 1..=6 ordered 8/16-bit,
 //   7..=12 planar 8/16-bit, 13..=14 polymorphic wide ordered/planar,
 //   15..=17 polymorphic Zstd survivors, 18 per-plane planar predictor,
-//   19..=21 study candidates raw-planes/opaque-RGBA-RGB/palette-rowmix,
-//   22.. unassigned; biased toward the format's own) and a codec byte
+//   19..=20 study candidates raw-planes/opaque-RGBA-RGB, 21 palette-rowmix,
+//   22 span8-skip, 23.. unassigned; biased toward the format's own) and a codec byte
 //   (mostly 0 misa77 / 1 MinLZ, sometimes another);
 // - `flags` bit 0 clear: `body` is the compressed stream itself;
 // - `flags` bit 0 set: `body` is cycled into the exact raw (filtered) group
@@ -191,7 +191,7 @@ pub fn filter_valid(filter: u8, ch: Channels, st: SampleType) -> bool {
         return true;
     }
     match filter {
-        15 | 16 | 21 => matches!(ch, Channels::Rgb | Channels::Rgba) && st == SampleType::U8,
+        15 | 16 | 21 | 22 => matches!(ch, Channels::Rgb | Channels::Rgba) && st == SampleType::U8,
         17 => ch == Channels::Rgb && st == SampleType::U8,
         18 => matches!(
             st,
@@ -224,9 +224,12 @@ pub fn raw_group_len(g: &Geom, filter: u8) -> usize {
         let px_rgb = g.width * g.rows * 3;
         let planar = px_rgb + (3 * g.rows).div_ceil(4);
         let pal = 1 + 256 * 3 + g.rows.div_ceil(4) + g.width * g.rows;
-        1 + planar.max(pal)
+        let span8 = px_rgb + g.rows.div_ceil(8) + (g.rows * g.width.div_ceil(8)).div_ceil(4);
+        1 + planar.max(pal).max(span8)
     } else if filter == 21 {
         1 + 256 * g.ch.count() + g.rows.div_ceil(4) + g.width * g.rows
+    } else if filter == 22 {
+        px + g.rows.div_ceil(8) + (g.rows * g.width.div_ceil(8)).div_ceil(4)
     } else {
         px
     }
@@ -385,8 +388,8 @@ pub fn run_with(data: &[u8], compress: Compress<'_>, tiers: bool) {
         0 | 1 => planar_filter(ch, st),
         2 => natural_filter(ch, st),
         3 | 4 => 0,
-        5 => 15 + ((data[4] >> 3) % 7), // 15..=21 polymorphic provisional
-        _ => (data[4] >> 3) % 26,       // 0..=21 assigned, 22..=25 unassigned
+        5 => 15 + ((data[4] >> 3) % 8), // 15..=22 polymorphic
+        _ => (data[4] >> 3) % 27,       // 0..=22 assigned, 23..=26 unassigned
     };
     let codec = match data[5] % 8 {
         0..=2 => 0,

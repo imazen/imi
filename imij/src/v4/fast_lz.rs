@@ -83,8 +83,13 @@ const FILTER_PLANAR_PLAIN: u8 = 18;
 const FILTER_ZSTD_RAW_PLANES: u8 = 19;
 const FILTER_ZSTD_OPAQUE_RGBA_RGB: u8 = 20;
 const FILTER_ZSTD_PALETTE_ROWMIX: u8 = 21;
+// Production sequential 8-pixel span / whole-row exact-repeat filter (RGB8 /
+// RGBA8) used by SampledFast instant presets for screen/document/UI content.
+// Unassigned ids >= 23 fail closed.
+const FILTER_SPAN8_SKIP: u8 = 22;
 
 pub(crate) mod registry;
+mod span8;
 #[cfg(feature = "extended")]
 mod wide;
 #[cfg(feature = "extended")]
@@ -171,10 +176,10 @@ impl FastLzPreset {
     ///
     /// - `Minlz*` stays single-pass (PGD for `MinlzSuperFast`, planar for
     ///   `MinlzFastestSimd` and `MinlzAdaptive`).
-    /// - `UltraFast` and `Light` score `[PGD, RAW, Palette, PaletteRowMix]`
-    ///   (RGB8) or `[PGD, RAW, PaletteRowMix]` (RGBA8) on a centered 8-row
-    ///   strip using the group's LZ77 compressor and run only the winner on
-    ///   the full group.
+    /// - `UltraFast` and `Light` score `[PGD, RAW, Span8Skip, Palette,
+    ///   PaletteRowMix]` (RGB8) or `[PGD, RAW, Span8Skip, PaletteRowMix]`
+    ///   (RGBA8) on a centered 8-row strip using the group's LZ77 compressor
+    ///   and run only the winner on the full group.
     /// - `CompactFast` scores all admitted candidates on a 16-row strip and
     ///   runs only the winner on the full group.
     /// - `Heavy` runs full-group multi-filter search using zero-order cost
@@ -200,9 +205,10 @@ impl FastLzPreset {
 enum FilterSelectionMode {
     /// Run the single natural filter directly with zero overhead.
     Single,
-    /// Score fast-decoding RGB8/RGBA8 candidates (`PGD`, `RAW`, `Palette`,
-    /// `PaletteRowMix`) on a centered 8-row sample strip using the group's
-    /// LZ77 compressor and run only the winning filter on the full group.
+    /// Score fast-decoding RGB8/RGBA8 candidates (`PGD`, `RAW`, `Span8Skip`,
+    /// `Palette`, `PaletteRowMix`) on a centered 8-row sample strip using the
+    /// group's LZ77 compressor and run only the winning filter on the full
+    /// group.
     SampledFast,
     /// Score all admitted candidates on a centered 16-row sample strip and run
     /// only the winning filter on the full group.
@@ -352,10 +358,12 @@ pub(crate) fn execution_cost(width: u128, rows: u128, bpp: u128) -> Result<(u128
     let mut raw = fixed_filter;
     if bpp == 3 {
         let palette_cap = width * rows + rows.div_ceil(4) + 1 + 256 * 3;
-        raw = raw.max(palette_cap);
+        let span8_cap = pixels + rows.div_ceil(8) + (rows * width.div_ceil(8)).div_ceil(4);
+        raw = raw.max(palette_cap).max(span8_cap);
     } else if bpp == 4 {
         let palette_cap = width * rows + rows.div_ceil(4) + 1 + 256 * 4;
-        raw = raw.max(palette_cap);
+        let span8_cap = pixels + rows.div_ceil(8) + (rows * width.div_ceil(8)).div_ceil(4);
+        raw = raw.max(palette_cap).max(span8_cap);
     }
     raw = raw.min(MAX_FAST_LZ_GROUP_RAW_BYTES as u128);
     // The codec byte is read after admission, so admit the larger codec scratch.
@@ -1374,9 +1382,29 @@ pub(crate) fn decode_group(
     // filters use a worst-case bound, uniformly capped at
     // `MAX_FAST_LZ_GROUP_RAW_BYTES` across all codecs; the registry's
     // self-describing length parser validates the exact stream before inversion.
-    let capacity = (spec.raw_len)(width, rows, channels, sample)
+    // For `misa77`, inspect the 8-byte stream header up front so variable-size
+    // filters (Span8Skip, Palette, RowMix) allocate and touch only their exact
+    // decoded body length and reject oversized/mismatched headers before alloc.
+    let max_cap = (spec.raw_len)(width, rows, channels, sample)
         .ok_or(Error::TooLarge)?
         .min(MAX_FAST_LZ_GROUP_RAW_BYTES);
+    let capacity = if codec == CODEC_MISA77 {
+        let exact = usize::try_from(misa77::decompressed_size(payload).map_err(|_| BAD_FAST_LZ)?)
+            .map_err(|_| BAD_FAST_LZ)?;
+        if spec.expanded_len.is_some() {
+            if exact > max_cap {
+                return Err(BAD_FAST_LZ);
+            }
+            exact
+        } else {
+            if exact != max_cap {
+                return Err(BAD_FAST_LZ);
+            }
+            max_cap
+        }
+    } else {
+        max_cap
+    };
 
     if scratch.raw.capacity() < capacity {
         scratch.raw = Vec::new();
@@ -1557,6 +1585,7 @@ fn forward_selected_filter(
         let mut probe_comp = probe_comp;
 
         let mut best_pal: Option<(&registry::FilterSpec, u64)> = None;
+        let mut best_span8: Option<(&registry::FilterSpec, u64)> = None;
         let mut best_uncond: (&registry::FilterSpec, u64) = (first, u64::MAX);
         let mut pal_failed = false;
 
@@ -1570,24 +1599,39 @@ fn forward_selected_filter(
             };
             pulse.check().map_err(|_| Error::Cancelled)?;
             trial.clear();
-            match (spec.forward)(
-                sample_pixels,
-                stride,
-                sw,
-                sh,
-                channels,
-                sample,
-                trial,
-                pulse,
-            ) {
-                Ok(()) => {}
-                Err(Error::InvalidInput(_)) => {
-                    if is_pal {
-                        pal_failed = true;
-                    }
+            if id == FILTER_SPAN8_SKIP {
+                if !span8::try_forward_span8_skip_u8(
+                    sample_pixels,
+                    stride,
+                    sw,
+                    sh,
+                    channels,
+                    sample,
+                    trial,
+                    pulse,
+                )? {
                     continue;
                 }
-                Err(e) => return Err(e),
+            } else {
+                match (spec.forward)(
+                    sample_pixels,
+                    stride,
+                    sw,
+                    sh,
+                    channels,
+                    sample,
+                    trial,
+                    pulse,
+                ) {
+                    Ok(()) => {}
+                    Err(Error::InvalidInput(_)) => {
+                        if is_pal {
+                            pal_failed = true;
+                        }
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                }
             }
             let cost = if let Some(comp) = probe_comp.as_deref_mut() {
                 let bound = comp.bound(trial.len());
@@ -1612,27 +1656,55 @@ fn forward_selected_filter(
                 if best_pal.is_none_or(|(_, c)| cost < c) {
                     best_pal = Some((spec, cost));
                 }
+            } else if id == FILTER_SPAN8_SKIP {
+                best_span8 = Some((spec, cost));
             } else if cost < best_uncond.1 {
                 best_uncond = (spec, cost);
             }
         }
 
-        // Try the winning palette filter first on the full group only when it
-        // beat every unconditional filter on the strip. Both palette filters
-        // share the same 256-color limit, so if it declines the full group we
-        // fall straight to `best_uncond` (RAW or PGD) without losing the
-        // unconditional strip winner.
-        if let Some((pal_spec, pal_cost)) = best_pal
-            && pal_cost < best_uncond.1
+        // Try content-gated winners (Palette and Span8Skip) in ascending strip
+        // cost order when they beat every unconditional candidate. If a gated
+        // winner declines the full group (e.g. >256 colors or <12.5% repeat
+        // spans), fall through to the runner-up gated winner or `best_uncond`.
+        let mut gated = [None, None];
+        let mut gated_len = 0usize;
+        if let Some((spec, cost)) = best_pal
+            && cost < best_uncond.1
         {
+            gated[gated_len] = Some((spec, cost));
+            gated_len += 1;
+        }
+        if let Some((spec, cost)) = best_span8
+            && cost < best_uncond.1
+        {
+            gated[gated_len] = Some((spec, cost));
+            gated_len += 1;
+        }
+        if gated_len == 2
+            && let (Some((_, c0)), Some((_, c1))) = (gated[0], gated[1])
+            && c1 < c0
+        {
+            gated.swap(0, 1);
+        }
+        for (spec, _) in gated[..gated_len].iter().flatten() {
             pulse.check().map_err(|_| Error::Cancelled)?;
             filtered.clear();
-            match (pal_spec.forward)(
-                pixels, stride, width, rows, channels, sample, filtered, pulse,
-            ) {
-                Ok(()) if filtered.len() <= MAX_FAST_LZ_GROUP_RAW_BYTES => return Ok(pal_spec.id),
-                Ok(()) | Err(Error::InvalidInput(_)) => {}
-                Err(e) => return Err(e),
+            if spec.id == FILTER_SPAN8_SKIP {
+                if span8::try_forward_span8_skip_u8(
+                    pixels, stride, width, rows, channels, sample, filtered, pulse,
+                )? && filtered.len() <= MAX_FAST_LZ_GROUP_RAW_BYTES
+                {
+                    return Ok(spec.id);
+                }
+            } else {
+                match (spec.forward)(
+                    pixels, stride, width, rows, channels, sample, filtered, pulse,
+                ) {
+                    Ok(()) if filtered.len() <= MAX_FAST_LZ_GROUP_RAW_BYTES => return Ok(spec.id),
+                    Ok(()) | Err(Error::InvalidInput(_)) => {}
+                    Err(e) => return Err(e),
+                }
             }
         }
         for spec in [best_uncond.0, first] {
@@ -3008,10 +3080,11 @@ mod tests {
                         ((x * 7 + y * 13) & 0xff) as u8,
                     ]);
                 } else {
-                    // Repeating 16-px wide sharp horizontal UI glyphs alternating
-                    // every row so vertical-delta PGD doubles transitions while
-                    // packed RAW exposes exact 48-byte horizontal LZ77 matches.
-                    let gx = x & 15;
+                    // Repeating 13-px wide sharp horizontal UI glyphs alternating
+                    // every row (prime period != 8 so Span8Skip declines) so
+                    // vertical-delta PGD doubles transitions while packed RAW
+                    // exposes exact 39-byte horizontal LZ77 matches.
+                    let gx = x % 13;
                     let idx = if (y & 1) == 0 {
                         (gx * 3 + 1) & 7
                     } else {
@@ -3252,5 +3325,81 @@ mod tests {
             file.len(),
             pal_pkt.len()
         );
+    }
+
+    #[test]
+    fn sampled_fast_selects_span8_skip_on_screen_content_rgb8_and_rgba8() {
+        let mut probe_comp = misa77::Compressor::new()
+            .with_mode(FastLzPreset::UltraFast.compression_mode().unwrap());
+        let (mut filtered, mut trial, mut winner, mut probe_buf) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+
+        // >256-color screen-style RGB8 and RGBA8 fixtures: solid margins +
+        // repeated UI rows + colorful anti-aliased text/thumbnail strip so
+        // Palette declines (>256 colors) while Span8Skip crushes PGD & RAW.
+        let (w, h) = (256usize, 64usize);
+        for ch in [Channels::Rgb, Channels::Rgba] {
+            let bpp = ch.count();
+            let mut px = vec![0u8; w * h * bpp];
+            for y in 0..h {
+                for x in 0..w {
+                    let off = (y * w + x) * bpp;
+                    if x < 160 {
+                        // Solid background with thin vertical UI rule at x=80..88.
+                        let c = if (80..88).contains(&x) {
+                            [220u8, 224, 230, 255]
+                        } else {
+                            [248u8, 249, 250, 255]
+                        };
+                        px[off..off + bpp].copy_from_slice(&c[..bpp]);
+                    } else if y % 4 != 0 {
+                        // Exact vertical repeat of the UI row above.
+                        let src = ((y - 1) * w + x) * bpp;
+                        px.copy_within(src..src + bpp, off);
+                    } else {
+                        // >256 unique RGB/RGBA colors across the right panel.
+                        let c = [
+                            ((x * 3 + y * 5) & 0xff) as u8,
+                            ((x * 7 + y * 11) & 0xff) as u8,
+                            ((x * 13 + y * 17) & 0xff) as u8,
+                            if (x & 3) == 0 { 220 } else { 255 },
+                        ];
+                        px[off..off + bpp].copy_from_slice(&c[..bpp]);
+                    }
+                }
+            }
+            let id = forward_selected_filter(
+                &px,
+                w * bpp,
+                w,
+                h,
+                ch,
+                SampleType::U8,
+                false,
+                FilterSelectionMode::SampledFast,
+                &how_far::NoPulse,
+                &mut filtered,
+                &mut trial,
+                &mut winner,
+                Some(&mut probe_comp),
+                &mut probe_buf,
+            )
+            .unwrap();
+            assert_eq!(
+                id, FILTER_SPAN8_SKIP,
+                "expected Span8Skip on {ch:?} screen fixture"
+            );
+            let info = ImageInfo::new(w as u32, h as u32, ch, SampleType::U8);
+            for preset in [FastLzPreset::UltraFast, FastLzPreset::Light] {
+                let file = ImiEncoderConfig::lossless()
+                    .with_threads(1)
+                    .tune_lossless(|t| t.fast_lz = Some(preset))
+                    .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
+                    .unwrap();
+                let (got_info, got) = decode(&file).unwrap();
+                assert_eq!(got_info, info);
+                assert_eq!(got, px);
+            }
+        }
     }
 }
