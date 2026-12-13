@@ -4,48 +4,20 @@
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod avx2 {
     use crate::predict;
+    use crate::rans::core_avx2::refill;
     use crate::rans::{DecModel, LaneState, NL, TABLE, Words};
     use archmage::prelude::*;
 
-    static RANK8: [[u32; 8]; 256] = {
-        let mut t = [[0u32; 8]; 256];
-        let mut m = 0;
-        while m < 256 {
-            let mut i = 0;
-            let mut r = 0u32;
-            while i < 8 {
-                t[m][i] = r;
-                if m & (1 << i) != 0 {
-                    r += 1;
-                }
-                i += 1;
-            }
-            m += 1;
-        }
-        t
-    };
-
-    #[rite(import_intrinsics)]
+    #[attune(v3, import_intrinsics)]
     fn ld(_t: X64V3Token, p: &[u32]) -> __m256i {
         let a: &[u32; 8] = p[..8].try_into().unwrap();
         _mm256_loadu_si256(a)
     }
 
-    #[rite(import_intrinsics)]
+    #[attune(v3, import_intrinsics)]
     fn st(_t: X64V3Token, p: &mut [u32], v: __m256i) {
         let a: &mut [u32; 8] = (&mut p[..8]).try_into().unwrap();
         _mm256_storeu_si256(a, v);
-    }
-
-    #[rite(import_intrinsics)]
-    fn refill(_t: X64V3Token, x: __m256i, need: __m256i, w: &Words<'_>, wp: &mut usize) -> __m256i {
-        let m = _mm256_movemask_ps(_mm256_castsi256_ps(need)) as usize;
-        let c = w.chunk(*wp);
-        let wv: &[u8; 16] = c[..16].try_into().unwrap();
-        let v = _mm256_cvtepu16_epi32(_mm_loadu_si128(wv));
-        let v = _mm256_permutevar8x32_epi32(v, _mm256_loadu_si256(&RANK8[m]));
-        *wp += m.count_ones() as usize;
-        _mm256_blendv_epi8(x, _mm256_or_si256(_mm256_slli_epi32::<16>(x), v), need)
     }
 
     /// `x < 2^16` (unsigned) as a lane mask.
