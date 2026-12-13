@@ -212,11 +212,11 @@ required-features = ["encode"]
 
 [[test]]
 name = "bounded_lossy"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "bounded_lossy_session"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "budgeted_one_pass"
@@ -596,7 +596,7 @@ required-features = ["encode"]
 
 [[example]]
 name = "bounded_lossy_rss"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[example]]
 name = "calibration_effort_probe"
@@ -676,12 +676,12 @@ required-features = ["std", "lab"]
 
 [[test]]
 name = "ac_scale"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "bounded_lossy_passes"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "bounded_lossy_plan_alloc"
-required-features = ["encode", "v3"]
+required-features = ["encode"]

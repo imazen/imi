@@ -9,17 +9,131 @@ use alloc::vec::Vec;
 pub(super) struct Source<R> {
     pub inner: R,
     window: Window,
+    batch: Vec<(u64, Vec<u8>)>,
+    batch_memory: Option<V4Retained>,
     pub stats: ReadStats,
     _memory: V4Retained,
+}
+impl<R: ReadAt> Source<R> {
+    fn clear_batch(&mut self) {
+        self.batch.clear();
+        self.batch_memory = None;
+    }
+
+    fn read_cached(&self, at: u64, out: &mut [u8]) -> bool {
+        let end = match at.checked_add(out.len() as u64) {
+            Some(e) => e,
+            None => return false,
+        };
+        if self.window.holds(at, end) {
+            out.copy_from_slice(self.window.slice(at, end));
+            return true;
+        }
+        let mut pos = at;
+        let mut dst = 0usize;
+        let win_start = self.window.at;
+        let win_end = win_start + self.window.buf.len() as u64;
+        while pos < end {
+            if pos >= win_start && pos < win_end {
+                let n = (end.min(win_end) - pos) as usize;
+                out[dst..dst + n].copy_from_slice(self.window.slice(pos, pos + n as u64));
+                pos += n as u64;
+                dst += n;
+                continue;
+            }
+            let Some(&(base, ref buf)) = self
+                .batch
+                .iter()
+                .find(|(base, buf)| pos >= *base && pos < *base + buf.len() as u64)
+            else {
+                return false;
+            };
+            let buf_end = base + buf.len() as u64;
+            let n = (end.min(buf_end) - pos) as usize;
+            let off = (pos - base) as usize;
+            out[dst..dst + n].copy_from_slice(&buf[off..off + n]);
+            pos += n as u64;
+            dst += n;
+        }
+        true
+    }
+
+    fn prefetch_ranges<C: Fn() -> bool + Sync>(
+        &mut self,
+        ranges: &[core::ops::Range<u64>],
+        max_bytes: u64,
+        session: &DecodeSession<C>,
+    ) -> Result<(), Error> {
+        self.clear_batch();
+        let win_start = self.window.at;
+        let win_end = win_start + self.window.buf.len() as u64;
+        let mut missing: Vec<core::ops::Range<u64>> = Vec::new();
+        for r in ranges {
+            if r.start >= r.end {
+                continue;
+            }
+            if r.end <= win_start || r.start >= win_end {
+                missing.push(r.clone());
+            } else {
+                if r.start < win_start {
+                    missing.push(r.start..win_start);
+                }
+                if r.end > win_end {
+                    missing.push(win_end..r.end);
+                }
+            }
+        }
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let total = missing.iter().try_fold(0u64, |sum, r| {
+            sum.checked_add(r.end - r.start).ok_or(Error::TooLarge)
+        })?;
+        if total > max_bytes {
+            return Ok(());
+        }
+        let Ok(mem) = session.v4_working(u128::from(total)) else {
+            return Ok(());
+        };
+        let mut buffers: Vec<(u64, Vec<u8>)> = Vec::new();
+        if buffers.try_reserve_exact(missing.len()).is_err() {
+            return Ok(());
+        }
+        for r in &missing {
+            let len = match usize::try_from(r.end - r.start) {
+                Ok(n) => n,
+                Err(_) => return Ok(()),
+            };
+            let mut buf = Vec::new();
+            if buf.try_reserve_exact(len).is_err() {
+                return Ok(());
+            }
+            buf.resize(len, 0);
+            buffers.push((r.start, buf));
+        }
+        self.stats.reads = self
+            .stats
+            .reads
+            .checked_add(buffers.len() as u64)
+            .ok_or(Error::TooLarge)?;
+        self.stats.bytes = self.stats.bytes.checked_add(total).ok_or(Error::TooLarge)?;
+        self.stats.batches = self.stats.batches.checked_add(1).ok_or(Error::TooLarge)?;
+        let mut reqs: Vec<(u64, &mut [u8])> = buffers
+            .iter_mut()
+            .map(|(at, buf)| (*at, buf.as_mut_slice()))
+            .collect();
+        self.inner.read_many_at(&mut reqs)?;
+        self.batch = buffers;
+        self.batch_memory = Some(mem.retain()?);
+        Ok(())
+    }
 }
 impl<R: ReadAt> ReadAt for Source<R> {
     fn len(&mut self) -> Result<u64, Error> {
         self.inner.len()
     }
     fn read_exact_at(&mut self, at: u64, out: &mut [u8]) -> Result<(), Error> {
-        let end = at.checked_add(out.len() as u64).ok_or(Error::TooLarge)?;
-        if self.window.holds(at, end) {
-            out.copy_from_slice(self.window.slice(at, end));
+        if self.read_cached(at, out) {
             return Ok(());
         }
         self.stats.reads = self.stats.reads.checked_add(1).ok_or(Error::TooLarge)?;
@@ -70,6 +184,8 @@ impl<R: ReadAt> Reader<R> {
         let source = Source {
             inner,
             window,
+            batch: Vec::new(),
+            batch_memory: None,
             stats,
             _memory: memory,
         };
@@ -143,19 +259,27 @@ impl<R: ReadAt> Reader<R> {
     }
     pub fn ranges(&mut self, rect: Rect) -> Result<Vec<core::ops::Range<u64>>, Error> {
         let session = self.request.request(policy(self.limits), || false);
-        let (_, tiles, _tiles_memory) = self.selection(rect, &session)?;
+        self.ranges_with(rect, &session)
+    }
+
+    fn ranges_with<C: Fn() -> bool + Sync>(
+        &mut self,
+        rect: Rect,
+        session: &DecodeSession<C>,
+    ) -> Result<Vec<core::ops::Range<u64>>, Error> {
+        let (_, tiles, _tiles_memory) = self.selection(rect, session)?;
         let _memory = session.v4_working(tiles.capacity() as u128 * 32)?;
         let mut ranges = Vec::new();
         ranges
             .try_reserve_exact(tiles.len())
             .map_err(|_| Error::TooLarge)?;
         for (_, id) in tiles {
-            ranges.push(self.file.tile_range(id, &session)?);
+            ranges.push(self.file.tile_range(id, session)?);
         }
         // Model definitions can be separate metadata dependencies. Include all
         // unloaded ones conservatively; decode itself fetches selected models.
-        let _dependencies = self.file.dependency_ranges(&mut ranges, &session)?;
-        let _checksums = self.file.checksum_ranges(&mut ranges, &session)?;
+        let _dependencies = self.file.dependency_ranges(&mut ranges, session)?;
+        let _checksums = self.file.checksum_ranges(&mut ranges, session)?;
         ranges.sort_unstable_by_key(|r| r.start);
         let _merged_memory = session
             .v4_working(ranges.len() as u128 * size_of::<core::ops::Range<u64>>() as u128)?;
@@ -188,6 +312,7 @@ impl<R: ReadAt> Reader<R> {
             .request
             .request(policy, || pulse.is_some_and(|p| p.check().is_err()));
         let result = self.decode_with(rect, out, stride, threads, pulse, &session);
+        self.file.source_mut().clear_batch();
         self.request.update(&session);
         result
     }
@@ -264,10 +389,14 @@ impl<R: ReadAt> Reader<R> {
         #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
         let _pending_memory =
             session.v4_working(window as u128 * size_of::<GroupWork<'_>>() as u128)?;
-        // Merge adjacent selected tiles independently of worker count. The
-        // archive reader uses the same 1 MiB maximum merged-range policy.
-        // Explicit large tiles remain legal and are fetched individually.
+        // Coalesce all uncached tile, model and checksum ranges for this region
+        // into one `read_many_at` batch when they fit within the batch cap and
+        // working budget; larger regions stream tile-by-tile below.
         const MAX_MERGED_TILE_BYTES: u64 = 1 << 20;
+        let planned = self.ranges_with(rect, session)?;
+        self.file
+            .source_mut()
+            .prefetch_ranges(&planned, MAX_MERGED_TILE_BYTES, session)?;
         let mut first_tile = 0;
         let mut scratch = decode::DecodeScratch::default();
         let mut plan_numeric = crate::v1::NumericScratch::default();

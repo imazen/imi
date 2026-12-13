@@ -1,5 +1,5 @@
 //! Uniform AC control selected from PR89 at 98013cd7; offline search is a separate arm.
-use imij::stream_encode::{BoundedLossyConfig, LossyUnitIndex, encode_lossy_bounded};
+use imij::v4::{BoundedLossyConfig, encode_lossy_bounded};
 use imij::{
     Channels, ImageInfo, ImageRef, ImiEncoderConfig, LossyColor, LossyEntropy, Metadata, SampleType,
 };
@@ -65,10 +65,8 @@ fn ac_control_matches_bounded_and_region_routes() {
                 let cfg = config(40., color, entropy)
                     .with_ac_scale(scale)
                     .with_column_groups(Some(32));
-                // `stream_encode::encode_lossy_bounded` emits V3, so compare
-                // 0-bit exact against `encode_legacy_samples`.
                 let whole = cfg
-                    .encode_legacy_samples(ImageRef::new(&px, stride, &info), &Metadata::default())
+                    .encode_samples(ImageRef::new(&px, stride, &info), &Metadata::default())
                     .unwrap();
                 let want = imij::decode(&whole).unwrap().1;
                 let (out, _, _) = encode_lossy_bounded(
@@ -79,7 +77,7 @@ fn ac_control_matches_bounded_and_region_routes() {
                     info.clone(),
                     &Metadata::default(),
                     &cfg,
-                    BoundedLossyConfig::new(stride as u64, LossyUnitIndex::Trailing, 1 << 20),
+                    BoundedLossyConfig::new(stride as u64, 1 << 20),
                     &how_far::NoPulse,
                 )
                 .unwrap();

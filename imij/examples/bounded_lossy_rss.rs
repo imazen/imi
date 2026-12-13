@@ -15,7 +15,7 @@
 //! sets `exact_blocks`; `--page` swaps in a screen-like texture (flat
 //! panels, text-like strokes, noise) where exact blocks qualify. Prints the
 //! file size and the decoded-pixel XXH3-64 with `--hash`.
-use imij::stream_encode::{BoundedLossyConfig, LossyUnitIndex, encode_lossy_bounded};
+use imij::v4::{BoundedLossyConfig, encode_lossy_bounded_seekable};
 use imij::{Channels, DecodeSpeed, ImageInfo, Metadata, SampleType};
 use std::io::{BufWriter, Read, Seek, SeekFrom};
 
@@ -162,7 +162,7 @@ fn main() {
                     float,
                 }),
             };
-            encode_lossy_bounded(
+            encode_lossy_bounded_seekable(
                 &mut source,
                 BufWriter::new(file),
                 scratch,
@@ -170,7 +170,7 @@ fn main() {
                 info.clone(),
                 &Metadata::default(),
                 &cfg,
-                BoundedLossyConfig::new(row, LossyUnitIndex::Reserved(4), 1 << 32),
+                BoundedLossyConfig::new(row, 1 << 32),
                 &pulse,
             )
             .unwrap();
@@ -190,14 +190,8 @@ fn main() {
                 bps,
                 float,
             };
-            let mut s = BoundedLossySession::new(
-                info.clone(),
-                &Metadata::default(),
-                &cfg,
-                LossyUnitIndex::Reserved(4),
-                1 << 32,
-            )
-            .unwrap();
+            let mut s = BoundedLossySession::new(info.clone(), &Metadata::default(), &cfg, 1 << 32)
+                .unwrap();
             // First-output latency: when the first file byte is handed out.
             let start = std::time::Instant::now();
             let mut first_output = None;

@@ -420,6 +420,10 @@ impl Encoder {
     pub(in crate::lossy) const fn prefix_len(&self) -> usize {
         self.prefix_len
     }
+    #[cfg(feature = "lab")]
+    pub(in crate::lossy) fn opening_len(&self) -> usize {
+        self.writer.pending_len()
+    }
     pub(in crate::lossy) fn take_output(&mut self) -> (Vec<u8>, Vec<u8>) {
         self.writer.take_output()
     }

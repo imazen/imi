@@ -147,6 +147,10 @@ impl PayloadWriter {
             core::mem::take(&mut self.entries),
         )
     }
+    #[cfg(feature = "lab")]
+    pub(crate) fn pending_len(&self) -> usize {
+        self.data.len()
+    }
     #[cfg(all(feature = "encode", feature = "std"))]
     pub(crate) fn restore_output(&mut self, mut data: Vec<u8>, mut entries: Vec<u8>) {
         data.clear();

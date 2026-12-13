@@ -294,36 +294,34 @@ pub struct BoundedLossyPlan {
 }
 
 impl BoundedLossyPlan {
-    /// Validate native settings, geometry, reservation width and the minimum
-    /// index budget before allocating native execution state. Moves metadata
-    /// without cloning its payloads; does not inspect a source or output backend.
-    #[cfg(feature = "v3")]
+    /// Validate V4 settings, geometry, and minimum index budget before
+    /// allocating native execution state (trailing V4 directory). Moves
+    /// metadata without cloning its payloads; does not inspect a source or
+    /// output backend.
     pub fn new(
         info: ImageInfo,
         metadata: Metadata,
         cfg: &ImiEncoderConfig,
-        index: LossyUnitIndex,
         max_index_bytes: u64,
     ) -> Result<Self, StreamEncodeError> {
-        let index = match index {
-            LossyUnitIndex::Reserved(w) => StreamIndex::Reserved(w),
-            LossyUnitIndex::Trailing => StreamIndex::Trailing,
-        };
-        Ok(Self {
-            inner: crate::lossy::bounded::SessionPlan::new(
-                info,
-                metadata,
-                lossy_of(cfg)?,
-                index,
-                max_index_bytes,
-            )?,
-        })
+        Self::with_directory(
+            info,
+            metadata,
+            cfg,
+            crate::v4::DirectoryPlacement::Tail,
+            0,
+            max_index_bytes,
+        )
     }
 
-    pub(crate) fn v4(
+    /// Like [`Self::new`], selecting V4 directory placement (`None`, `Tail`,
+    /// or `Front` with a positive `front_capacity_bytes` reservation).
+    pub fn with_directory(
         info: ImageInfo,
         metadata: Metadata,
         cfg: &ImiEncoderConfig,
+        directory: crate::v4::DirectoryPlacement,
+        front_capacity_bytes: u64,
         max_index_bytes: u64,
     ) -> Result<Self, StreamEncodeError> {
         Ok(Self {
@@ -332,8 +330,8 @@ impl BoundedLossyPlan {
                 metadata,
                 lossy_of(cfg)?,
                 StreamIndex::V4 {
-                    directory: crate::v4::DirectoryPlacement::Tail,
-                    capacity: 0,
+                    directory,
+                    capacity: front_capacity_bytes,
                 },
                 max_index_bytes,
             )?,
@@ -407,25 +405,43 @@ pub struct BoundedLossySession {
 }
 
 impl BoundedLossySession {
-    /// Plans the encode; refuses what [`encode_lossy_bounded`] refuses.
-    #[cfg(feature = "v3")]
+    /// Plans a V4 bounded lossy encode with a trailing directory; refuses what
+    /// [`crate::v4::encode_lossy_bounded`] refuses.
     pub fn new(
         info: ImageInfo,
         metadata: &Metadata,
         cfg: &ImiEncoderConfig,
-        index: LossyUnitIndex,
         max_index_bytes: u64,
     ) -> Result<Self, StreamEncodeError> {
-        let index = match index {
-            LossyUnitIndex::Reserved(w) => StreamIndex::Reserved(w),
-            LossyUnitIndex::Trailing => StreamIndex::Trailing,
-        };
+        Self::with_directory(
+            info,
+            metadata,
+            cfg,
+            crate::v4::DirectoryPlacement::Tail,
+            0,
+            max_index_bytes,
+        )
+    }
+
+    /// Like [`Self::new`], selecting V4 directory placement (`None`, `Tail`,
+    /// or `Front` with a positive `front_capacity_bytes` reservation).
+    pub fn with_directory(
+        info: ImageInfo,
+        metadata: &Metadata,
+        cfg: &ImiEncoderConfig,
+        directory: crate::v4::DirectoryPlacement,
+        front_capacity_bytes: u64,
+        max_index_bytes: u64,
+    ) -> Result<Self, StreamEncodeError> {
         Ok(Self {
             inner: crate::lossy::bounded::Session::new(
                 info,
                 metadata.clone(),
                 lossy_of(cfg)?,
-                index,
+                StreamIndex::V4 {
+                    directory,
+                    capacity: front_capacity_bytes,
+                },
                 max_index_bytes,
             )?,
         })

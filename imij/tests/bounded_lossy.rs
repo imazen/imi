@@ -6,9 +6,8 @@ use how_far::{Outcome, StopReason};
 use how_far_along::FnPulse;
 use imij::planes::{Rect, SliceReader};
 use imij::region::RegionReader;
-use imij::stream_encode::{
-    BoundedLossyConfig, LossyUnitIndex, StreamEncodeError, encode_lossy_bounded,
-};
+use imij::stream_encode::StreamEncodeError;
+use imij::v4::{BoundedLossyConfig, encode_lossy_bounded, encode_lossy_bounded_seekable};
 use imij::{Channels, DecodeSpeed, Error, ImageInfo, ImiEncoderConfig, Metadata, SampleType};
 use std::io::Cursor;
 use std::sync::Arc;
@@ -60,7 +59,7 @@ fn bounded_lossy_matches_encode_lossy_pixels_through_the_public_api() {
     prefixed.extend_from_slice(&src);
     let mut source = Cursor::new(prefixed);
     source.set_position(11);
-    let (out, scratch, sums) = encode_lossy_bounded(
+    let (out, scratch, sums) = encode_lossy_bounded_seekable(
         &mut source,
         Cursor::new(Vec::new()),
         Cursor::new(Vec::new()),
@@ -68,7 +67,7 @@ fn bounded_lossy_matches_encode_lossy_pixels_through_the_public_api() {
         info.clone(),
         &Metadata::default(),
         &lossy,
-        BoundedLossyConfig::new(stride as u64, LossyUnitIndex::Reserved(4), 1 << 20),
+        BoundedLossyConfig::new(stride as u64, 1 << 20).with_front_directory(4096),
         &pulse,
     )
     .unwrap();
@@ -81,11 +80,10 @@ fn bounded_lossy_matches_encode_lossy_pixels_through_the_public_api() {
     assert!(!scratch.get_ref().is_empty());
     assert!(sums.is_none());
     let file = out.into_inner();
+    assert_eq!(imij::header(&file).unwrap().version, 4);
     let px = packed(&info, &src, stride);
-    // `stream_encode::encode_lossy_bounded` emits V3, so compare 0-bit exact
-    // against `encode_legacy_samples`.
     let whole = lossy
-        .encode_legacy_samples(
+        .encode_samples(
             imij::ImageRef::new(&px, info.row_bytes(), &info),
             &Metadata::default(),
         )
@@ -120,7 +118,7 @@ fn bounded_lossy_cancels_and_refuses_explicitly() {
             info.clone(),
             &Metadata::default(),
             lossy,
-            BoundedLossyConfig::new(info.row_bytes() as u64, LossyUnitIndex::Trailing, 1 << 20),
+            BoundedLossyConfig::new(info.row_bytes() as u64, 1 << 20),
             pulse,
         )
         .map(|_| ())
@@ -155,7 +153,7 @@ fn bounded_lossy_cancels_and_refuses_explicitly() {
                 info.clone(),
                 &Metadata::default(),
                 &lossy.clone().with_checksum(checksum),
-                BoundedLossyConfig::new(info.row_bytes() as u64, LossyUnitIndex::Trailing, 1 << 20),
+                BoundedLossyConfig::new(info.row_bytes() as u64, 1 << 20),
                 &ok,
             ),
             Err(StreamEncodeError::Codec(Error::InvalidInput(_)))
@@ -171,7 +169,7 @@ fn bounded_lossy_cancels_and_refuses_explicitly() {
             info.clone(),
             &Metadata::default(),
             &lossy,
-            BoundedLossyConfig::new(10, LossyUnitIndex::Trailing, 1 << 20),
+            BoundedLossyConfig::new(10, 1 << 20),
             &ok,
         ),
         Err(StreamEncodeError::Codec(Error::InvalidInput(_)))
@@ -199,7 +197,7 @@ fn bounded_lossy_streams_a_verified_file_checksum() {
         .with_checksum(true);
     let want = imij::decode(
         &lossy
-            .encode_legacy_samples(
+            .encode_samples(
                 imij::ImageRef::new(&src, info.row_bytes(), &info),
                 &Metadata::default(),
             )
@@ -208,8 +206,19 @@ fn bounded_lossy_streams_a_verified_file_checksum() {
     .unwrap()
     .1;
     let ok = FnPulse::new("checksum", |_| Ok(()));
-    for index in [LossyUnitIndex::Reserved(4), LossyUnitIndex::Trailing] {
-        let (out, _, sums) = encode_lossy_bounded(
+    for (name, cfg, front) in [
+        (
+            "front",
+            BoundedLossyConfig::new(info.row_bytes() as u64, 1 << 20).with_front_directory(4096),
+            true,
+        ),
+        (
+            "tail",
+            BoundedLossyConfig::new(info.row_bytes() as u64, 1 << 20),
+            false,
+        ),
+    ] {
+        let (out, _, sums) = encode_lossy_bounded_seekable(
             &mut Cursor::new(src.clone()),
             Cursor::new(Vec::new()),
             Cursor::new(Vec::new()),
@@ -217,7 +226,7 @@ fn bounded_lossy_streams_a_verified_file_checksum() {
             info.clone(),
             &Metadata::default(),
             &lossy,
-            BoundedLossyConfig::new(info.row_bytes() as u64, index, 1 << 20),
+            cfg,
             &ok,
         )
         .unwrap();
@@ -233,22 +242,25 @@ fn bounded_lossy_streams_a_verified_file_checksum() {
         v |= (file[at + 4 + n] as usize) << (7 * n);
         let covered = file.len() - (4 + n + 1 + v - 1);
         let pieces = covered.div_ceil(1 << 20);
-        assert!(pieces >= 3, "{index:?}: {} bytes", file.len());
-        assert_eq!(
-            sums.unwrap().into_inner().len(),
-            16 * (pieces - 1),
-            "{index:?}"
-        );
+        assert!(pieces >= 3, "{name}: {} bytes", file.len());
+        // Front holds the first 1 MiB piece in RAM for patching; tail streams
+        // every piece directly to checksum scratch.
+        let expected_spooled = if front {
+            16 * (pieces - 1)
+        } else {
+            16 * pieces
+        };
+        assert_eq!(sums.unwrap().into_inner().len(), expected_spooled, "{name}");
         assert!(
             RegionReader::open(SliceReader::new(&file))
                 .unwrap()
                 .has_file_checksum()
         );
-        assert_eq!(imij::decode(&file).unwrap().1, want, "{index:?}");
+        assert_eq!(imij::decode(&file).unwrap().1, want, "{name}");
         for at in [40, file.len() / 2, file.len() - 200] {
             let mut bad = file.clone();
             bad[at] ^= 0x04;
-            assert!(imij::decode(&bad).is_err(), "{index:?}: flipped byte {at}");
+            assert!(imij::decode(&bad).is_err(), "{name}: flipped byte {at}");
         }
     }
 }
@@ -317,13 +329,9 @@ fn bounded_lossy_reports_injected_io_failures() {
         t.exact_blocks = Some(1.5);
     });
     let ok = FnPulse::new("io", |_| Ok(()));
-    let cfg = BoundedLossyConfig::new(
-        info.row_bytes() as u64,
-        LossyUnitIndex::Reserved(4),
-        1 << 20,
-    );
+    let cfg = BoundedLossyConfig::new(info.row_bytes() as u64, 1 << 20).with_front_directory(4096);
     let run = |out: Failing, index: Failing, sums: Failing| {
-        encode_lossy_bounded(
+        encode_lossy_bounded_seekable(
             &mut Cursor::new(src.clone()),
             out,
             index,
@@ -344,7 +352,7 @@ fn bounded_lossy_reports_injected_io_failures() {
     assert!(index_bytes > 0);
     assert_eq!(sum_bytes, 0);
     let whole = lossy
-        .encode_legacy_samples(
+        .encode_samples(
             imij::ImageRef::new(&src, info.row_bytes(), &info),
             &Metadata::default(),
         )
@@ -375,7 +383,7 @@ fn bounded_lossy_reports_injected_io_failures() {
     }
     // A source that ends early.
     let short = src[..src.len() / 2].to_vec();
-    let r = encode_lossy_bounded(
+    let r = encode_lossy_bounded_seekable(
         &mut Cursor::new(short),
         Cursor::new(Vec::new()),
         Cursor::new(Vec::new()),
@@ -446,7 +454,7 @@ fn bounded_files_read_regions_through_latent_ranges() {
         .with_checksum(true);
     let want = imij::decode(
         &lossy
-            .encode_legacy_samples(
+            .encode_samples(
                 imij::ImageRef::new(&src, info.row_bytes(), &info),
                 &Metadata::default(),
             )
@@ -460,8 +468,17 @@ fn bounded_files_read_regions_through_latent_ranges() {
         Rect::new(300, 250, 200, 120),
         Rect::new(17, 449, 600, 71),
     ];
-    for index in [LossyUnitIndex::Reserved(4), LossyUnitIndex::Trailing] {
-        let (out, _, _) = encode_lossy_bounded(
+    for (index, cfg) in [
+        (
+            "front",
+            BoundedLossyConfig::new(info.row_bytes() as u64, 1 << 22).with_front_directory(4096),
+        ),
+        (
+            "tail",
+            BoundedLossyConfig::new(info.row_bytes() as u64, 1 << 22),
+        ),
+    ] {
+        let (out, _, _) = encode_lossy_bounded_seekable(
             &mut Cursor::new(src.clone()),
             Cursor::new(Vec::new()),
             Cursor::new(Vec::new()),
@@ -469,7 +486,7 @@ fn bounded_files_read_regions_through_latent_ranges() {
             info.clone(),
             &Metadata::default(),
             &lossy,
-            BoundedLossyConfig::new(info.row_bytes() as u64, index, 1 << 22),
+            cfg,
             &ok,
         )
         .unwrap();

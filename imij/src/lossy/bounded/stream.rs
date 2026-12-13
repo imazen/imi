@@ -625,7 +625,23 @@ pub(super) fn validate_stream_plan(
         StreamIndex::Reserved(_) => {
             return Err(Error::InvalidInput("unit table reservation width").into());
         }
-        StreamIndex::Trailing | StreamIndex::V4 { .. } => None,
+        StreamIndex::Trailing => None,
+        StreamIndex::V4 {
+            directory,
+            capacity,
+        } => {
+            if directory == crate::v4::DirectoryPlacement::Front {
+                if capacity == 0 {
+                    return Err(Error::InvalidInput("zero V4 front reservation").into());
+                }
+                if capacity > max_index_bytes {
+                    return Err(Error::TooLarge.into());
+                }
+            } else if capacity != 0 {
+                return Err(Error::InvalidInput("V4 reservation without front placement").into());
+            }
+            None
+        }
     };
     if (nrec as u64)
         .checked_mul(10)
@@ -702,6 +718,7 @@ pub(super) async fn encode_planned_stream_io<X: StreamIo>(
             max_index_bytes,
             directory,
             capacity,
+            preparation,
         ))
         .await;
     }
@@ -1108,8 +1125,9 @@ pub(super) trait ReadSeekWrite: std::io::Read + std::io::Write + std::io::Seek {
 #[cfg(feature = "std")]
 impl<T: std::io::Read + std::io::Write + std::io::Seek> ReadSeekWrite for T {}
 
-/// The existing measured band pipeline with V4 serialization and caller scratch.
+/// The existing measured/one-pass band pipeline with V4 serialization and caller scratch.
 #[cfg(feature = "std")]
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn encode_v4_stream_io<X: StreamIo>(
     p: Plan,
     info: &ImageInfo,
@@ -1121,18 +1139,9 @@ pub(super) async fn encode_v4_stream_io<X: StreamIo>(
     max_index_bytes: u64,
     directory: crate::v4::DirectoryPlacement,
     capacity: u64,
+    preparation: Preparation,
 ) -> Result<u64, crate::stream_encode::StreamEncodeError> {
     use crate::v4::DirectoryPlacement;
-    if directory == DirectoryPlacement::Front {
-        if capacity == 0 {
-            return Err(Error::InvalidInput("zero V4 front reservation").into());
-        }
-        if capacity > max_index_bytes {
-            return Err(Error::TooLarge.into());
-        }
-    } else if capacity != 0 {
-        return Err(Error::InvalidInput("V4 reservation without front placement").into());
-    }
     validate_stream_plan(
         &p,
         cfg,
@@ -1162,7 +1171,15 @@ pub(super) async fn encode_v4_stream_io<X: StreamIo>(
         v4: None,
         v4_directory: crate::v4::DirectoryPlacement::Tail,
     };
-    let measured = pass1(&p, cfg, &mut d).await;
+    let measured = match preparation {
+        Preparation::Measured => pass1(&p, cfg, &mut d).await,
+        #[cfg(all(test, feature = "lab"))]
+        Preparation::StudyFirstBandDc => one_pass::prepare(&p, cfg, &mut d, false).await,
+        #[cfg(feature = "lab")]
+        Preparation::OnePass => one_pass::prepare(&p, cfg, &mut d, false).await,
+        #[cfg(feature = "lab")]
+        Preparation::Budgeted(_) => one_pass::prepare(&p, cfg, &mut d, true).await,
+    };
     if let Some(error) = d.failure.take() {
         return Err(error);
     }
@@ -1210,7 +1227,16 @@ pub(super) async fn encode_v4_stream_io<X: StreamIo>(
         dc_head: &prep.dc_head,
         alpha_head: prep.alpha.as_ref().map(|(_, head)| head.as_slice()),
         exact,
-        control: if prep.exact.is_some() { 2 } else { 0 },
+        control: if prep.exact.is_some() {
+            2
+        } else {
+            #[cfg(feature = "lab")]
+            {
+                u64::from(matches!(preparation, Preparation::Budgeted(_)))
+            }
+            #[cfg(not(feature = "lab"))]
+            0
+        },
         dc32: !prep.fits16,
         scoped: cfg.coding_defaults,
         local_ans: cfg.local_ans_contexts,
@@ -1257,10 +1283,30 @@ pub(super) async fn encode_v4_stream_io<X: StreamIo>(
             max_index_bytes,
         )?);
     }
+    #[cfg(feature = "lab")]
+    if let Preparation::Budgeted(limits) = preparation {
+        let reserve = limits.tail(&p, cfg)?;
+        let opening = (header.len() as u64)
+            .checked_add(5)
+            .and_then(|n| n.checked_add(writer.opening_len() as u64))
+            .ok_or(Error::TooLarge)?;
+        if opening
+            .checked_add(reserve)
+            .is_none_or(|n| n > limits.frame_bytes)
+        {
+            return Err(Error::TooLarge.into());
+        }
+    }
     d.put(&header).await?;
     d.put(b"DATA\0").await?;
     let reservation = d.start_v4(writer, capacity).await?;
-    let encoded = pass2(&p, cfg, &mut prep, &mut d).await;
+    let encoded = match preparation {
+        #[cfg(feature = "lab")]
+        Preparation::Budgeted(limits) => {
+            one_pass::rate::pass2(&p, cfg, &mut prep, &mut d, limits).await
+        }
+        _ => pass2(&p, cfg, &mut prep, &mut d).await,
+    };
     if let Some(error) = d.failure.take() {
         return Err(error);
     }
