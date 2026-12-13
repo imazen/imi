@@ -48,7 +48,7 @@ pub(crate) const GROUP_TAG_ZSTD: u8 = 1;
 pub(crate) const GROUP_TAG_FAST_LZ: u8 = 2;
 pub use checks::{CheckDescriptor, CheckLimits, CheckList, CheckResult, CheckScope, Checks};
 pub(crate) use checks::{OwnedChecks, TilePixelCheck, tile_pixel_rect};
-mod object;
+pub(crate) mod object;
 pub(crate) mod read_at;
 mod settings;
 pub(crate) use settings::PreparedUnit;

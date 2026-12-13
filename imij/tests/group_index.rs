@@ -67,45 +67,29 @@ fn indexed_groups_match_basic_records_and_every_pixel_route() {
                 let current = basic.finish().unwrap();
                 assert_eq!(imij::header(&current).unwrap().version, 4);
                 assert_eq!(imij::decode(&current).unwrap(), (info.clone(), raw.clone()));
-                // The indexed compatibility writer retains V3 framing. Compare
-                // its entropy records to the explicit V3 group-core output.
-                let plain = config
-                    .encode_legacy_samples(
-                        imij::ImageRef::packed(&raw, &info),
-                        &Metadata::default(),
-                    )
-                    .unwrap();
                 let (file, scratch) = indexed.finish().unwrap();
+                assert_eq!(imij::header(&file).unwrap().version, 4);
                 assert!(scratch.get_ref().starts_with(b"existing scratch"));
                 assert_eq!(scratch.position() as usize, scratch.get_ref().len());
                 assert!(file.ends_with(b"uIDX"));
-                // Both writers produce identical record bodies; only the head
-                // reservation and the final index differ.
+                // Both V4 writers emit identical headers, setup bodies and
+                // framed object streams; only the 1-byte directory placement
+                // (`None` vs `Tail`) and the trailing `uIDX` chunk differ.
+                let objects_len =
+                    u64::from_le_bytes(file[file.len() - 20..file.len() - 12].try_into().unwrap())
+                        as usize;
                 let index_len =
                     u64::from_le_bytes(file[file.len() - 12..file.len() - 4].try_into().unwrap())
                         as usize;
                 let index_start = file.len() - index_len;
-                let extra_head = 4; // head record length, id 12, length 1, check-tail
-                assert_eq!(index_start, plain.len() + extra_head);
-                // Strip the two headers by finding the unchanged suffix. At
-                // least the complete last record must match, even for 1x1.
-                let spans = &scratch.get_ref()[b"existing scratch".len()..];
-                let mut total = 0usize;
-                let mut n = 0usize;
-                let mut shift = 0;
-                for &b in spans {
-                    n |= ((b & 127) as usize) << shift;
-                    if b < 128 {
-                        total += n;
-                        n = 0;
-                        shift = 0;
-                    } else {
-                        shift += 7;
-                    }
-                }
+                assert_eq!(index_start, current.len());
+                let setup_dir_byte = index_start - objects_len - 1;
+                assert_eq!(&file[..setup_dir_byte], &current[..setup_dir_byte]);
+                assert_eq!(current[setup_dir_byte], 0); // DirectoryPlacement::None
+                assert_eq!(file[setup_dir_byte], 1); // DirectoryPlacement::Tail
                 assert_eq!(
-                    &file[index_start - total..index_start],
-                    &plain[plain.len() - total..]
+                    &file[index_start - objects_len..index_start],
+                    &current[current.len() - objects_len..]
                 );
                 assert_eq!(imij::decode(&file).unwrap(), (info.clone(), raw.clone()));
                 let mut stream = StreamDecoder::new(&file).unwrap();

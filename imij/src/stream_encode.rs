@@ -13,33 +13,31 @@
 //! band scratch to feed taller groups. Source, index-scratch and writer
 //! buffering remain explicit caller responsibilities.
 
-#[cfg(all(feature = "std", feature = "v3"))]
+#[cfg(feature = "std")]
 mod append;
 #[cfg(feature = "std")]
 pub(crate) mod checked;
-#[cfg(all(feature = "std", feature = "v3"))]
+#[cfg(feature = "std")]
 mod forward;
-#[cfg(all(feature = "std", feature = "v3"))]
+#[cfg(feature = "std")]
 mod growing;
-#[cfg(all(feature = "std", feature = "v3"))]
+#[cfg(feature = "std")]
 mod indexed;
 #[cfg(feature = "std")]
 pub(crate) mod lossy;
 #[cfg(feature = "std")]
 pub(crate) mod spool;
-#[cfg(all(feature = "std", feature = "v3"))]
+#[cfg(feature = "std")]
 pub use append::AppendRowsEncoder;
 #[cfg(feature = "std")]
-pub use checked::ChecksummedGroupConfig;
-#[cfg(all(feature = "std", feature = "v3"))]
-pub use checked::ChecksummedGroupEncoder;
-#[cfg(all(feature = "std", feature = "v3"))]
+pub use checked::{ChecksummedGroupConfig, ChecksummedGroupEncoder};
+#[cfg(feature = "std")]
 pub use forward::{
     ForwardBandConfig, ForwardRowConfig, encode_forward_bands_indexed, encode_forward_rows_indexed,
 };
-#[cfg(all(feature = "std", feature = "v3"))]
+#[cfg(feature = "std")]
 pub use growing::GrowingHeightGroupEncoder;
-#[cfg(all(feature = "std", feature = "v3"))]
+#[cfg(feature = "std")]
 pub use indexed::IndexedGroupEncoder;
 #[cfg(all(feature = "std", feature = "v3"))]
 pub use lossy::encode_lossy_bounded;

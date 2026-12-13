@@ -363,7 +363,7 @@ fn animation_crops_empty_frames_and_pages_keep_exact_canvas() {
     }
 }
 
-#[cfg(all(feature = "std", feature = "v3"))]
+#[cfg(feature = "std")]
 #[test]
 fn indexed_append_keeps_old_units_and_matches_fresh_file() {
     for policy in [
@@ -745,7 +745,7 @@ fn bit_smart_reader_denies_specific_preprocessing_work_before_data() {
     assert_eq!(callbacks, 0);
 }
 
-#[cfg(all(feature = "std", feature = "v3"))]
+#[cfg(feature = "std")]
 #[test]
 fn bit_smart_discovered_height_matches_fixed_indexed_bytes() {
     use imij::stream_encode::{GrowingHeightGroupEncoder, IndexedGroupEncoder};

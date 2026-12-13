@@ -176,7 +176,7 @@ required-features = ["encode", "std", "rayon"]
 
 [[example]]
 name = "group_encode"
-required-features = ["encode", "std", "v3"]
+required-features = ["encode", "std"]
 
 [[example]]
 name = "native_decode_probe_20261013"
@@ -352,27 +352,27 @@ required-features = ["encode"]
 
 [[test]]
 name = "group_append_rows"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "group_checksum"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "group_forward_bands"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "group_forward_rows"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "group_growing"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "group_index"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "group_session"
@@ -592,7 +592,7 @@ required-features = ["encode"]
 
 [[example]]
 name = "append_rows"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[example]]
 name = "bounded_lossy_rss"
@@ -644,7 +644,7 @@ required-features = ["encode"]
 
 [[example]]
 name = "rewrite_width"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[example]]
 name = "scientific_block"
@@ -652,7 +652,7 @@ required-features = ["encode"]
 
 [[example]]
 name = "scientific_region"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "group_encode"
