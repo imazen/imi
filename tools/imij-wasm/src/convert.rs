@@ -212,9 +212,7 @@ fn map_channels(px: &mut [u64; 4], snc: usize, dst_ch: Channels, dst: SampleType
             px[2] = b;
             px[3] = a.unwrap_or(opaque);
         }
-        Channels::Cmyk | Channels::Oklab | Channels::OklabAlpha => {
-            unreachable!("model conversion checked by caller")
-        }
+        _ => unreachable!("convert() admits only Gray, GrayAlpha, RGB and RGBA"),
     }
 }
 
@@ -231,14 +229,18 @@ pub fn convert(
     if dst_ch == info.channels && dst_s == info.sample {
         return Ok((pixels.to_vec(), info));
     }
-    if matches!(
-        info.channels,
-        Channels::Cmyk | Channels::Oklab | Channels::OklabAlpha
-    ) || matches!(
-        dst_ch,
-        Channels::Cmyk | Channels::Oklab | Channels::OklabAlpha
-    ) {
-        return Err("native CMYK/Oklab conversion requires a color-managed converter".into());
+    let display = |c: Channels| {
+        matches!(
+            c,
+            Channels::Gray | Channels::GrayAlpha | Channels::Rgb | Channels::Rgba
+        )
+    };
+    if !display(info.channels) || !display(dst_ch) {
+        return Err(
+            "channel conversion supports Gray, GrayAlpha, RGB and RGBA only; native CMYK/Oklab \
+             needs a color-managed converter and Scalar has no color meaning"
+                .into(),
+        );
     }
     let (w, h) = (info.width as usize, info.height as usize);
     let (snc, sbytes) = (info.channels.count(), info.sample.bytes());

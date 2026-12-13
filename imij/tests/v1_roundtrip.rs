@@ -452,13 +452,16 @@ fn palette_stripes_roundtrip() {
             // Gray has no palette stripes (one slot); only template palette
             // stripes (SPEC 2.14) can change its bytes, and only to shrink them.
             if ch == Channels::Gray && sizes[0] != sizes[1] {
-                let cfg = {
-                    let mut cfg = V1Config::default();
-                    cfg = cfg.tune_lossless(|t| {
-                        t.stripe_rows = Some(16);
-                    });
-                    cfg
-                };
+                // Same configuration as the palette-on size above, so the
+                // check sees the file whose size differed (the default
+                // encoder may pick another group coder for this content).
+                let cfg = V1Config::default().tune_lossless(|t| {
+                    t.stripe_rows = Some(16);
+                    t.palette = true;
+                    t.value_tables = false;
+                    t.allow_rans_v2 = false;
+                    t.allow_zstd_groups = false;
+                });
                 let enc = cfg
                     .encode_samples(
                         imij::ImageRef::new(&px, info.row_bytes(), &info),

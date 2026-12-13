@@ -189,6 +189,7 @@ dependencies = [
  "how-far",
  "libm",
  "magetypes",
+ "misa77",
  "num-traits",
  "rayon",
  "zencodec 0.2.0",
@@ -265,6 +266,18 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "misa77"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f5c454a6ad5bc6558d05409fb3752f8b9adddf98afd8501286bef129c6f961fe"
+dependencies = [
+ "archmage",
+ "bytemuck",
+ "enough",
+ "magetypes",
+]
 
 [[package]]
 name = "num-traits"
@@ -586,9 +599,11 @@ dependencies = [
 
 [[package]]
 name = "zenzstd"
-version = "0.1.0"
-source = "git+https://github.com/imazen/zenzstd?rev=6cfad090fc4d83f9f118cb431590b7a352c5738f#6cfad090fc4d83f9f118cb431590b7a352c5738f"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "afab8d42104113537a6597cf466b3f8c6b625f3160ad0721196a74637d411a80"
 dependencies = [
  "archmage",
+ "enough",
  "magetypes",
 ]
