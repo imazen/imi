@@ -527,13 +527,19 @@ impl NumericModel {
         if p.quick && !zstd && !rans && !fast_lz && !rans_nctx {
             *numeric_scratch = Default::default();
             let _working = session.v4_working(scratch)?;
-            session.adapter_work(work - rows as u128)?;
-            let mut state = crate::quick::State::new_rectangle(p, width, rows, entropy)?;
-            for y in 0..rows {
-                session.adapter_work(1)?;
-                state.next(entropy, &mut output[y * stride..][..row_bytes])?;
+            let credit_cap = session.v4_charge_group_work(work - rows as u128, rows as u128)?;
+            let result = (|| {
+                let mut state = crate::quick::State::new_rectangle(p, width, rows, entropy)?;
+                for y in 0..rows {
+                    session.adapter_work(1)?;
+                    state.next(entropy, &mut output[y * stride..][..row_bytes])?;
+                }
+                Ok(())
+            })();
+            if result.is_err() {
+                session.v4_trim_work_credit(credit_cap);
             }
-            return Ok(());
+            return result;
         }
         let shape = crate::v1::NumericShape {
             width: rect.width(),
@@ -555,7 +561,7 @@ impl NumericModel {
             return Err(Error::Unsupported("V4 alternate reference groups"));
         }
         let core = numeric_scratch.prepare(shape, scratch, session)?;
-        session.adapter_work(work - rows as u128)?;
+        let credit_cap = session.v4_charge_group_work(work - rows as u128, rows as u128)?;
         let coder_count = usize::from(has_base)
             + usize::from(rans)
             + usize::from(zstd)
@@ -576,11 +582,12 @@ impl NumericModel {
             (single_tag, entropy)
         } else {
             let Some((&tag, body)) = entropy.split_first() else {
+                session.v4_trim_work_credit(credit_cap);
                 return Err(Error::Corrupt("V4 lossless group tag"));
             };
             (tag, body)
         };
-        match tag {
+        let result = match tag {
             super::GROUP_TAG_BASELINE if has_base => {
                 crate::v1::rectangle_into_strided_with_scratch(
                     p,
@@ -638,7 +645,11 @@ impl NumericModel {
                 &mut || session.adapter_work(1),
             ),
             _ => Err(Error::Corrupt("V4 lossless group tag")),
+        };
+        if result.is_err() {
+            session.v4_trim_work_credit(credit_cap);
         }
+        result
     }
 }
 

@@ -484,6 +484,25 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         Ok(())
     }
 
+    /// Charge a group's upfront and per-row work in a single budget update and
+    /// return the previous credit cap so callers can trim unused per-row credit
+    /// if the group exits early with an error.
+    pub(crate) fn v4_charge_group_work(&self, upfront: u128, per_row: u128) -> Result<u64, Error> {
+        let total = upfront.checked_add(per_row).ok_or(Error::TooLarge)?;
+        self.work(total)?;
+        let cap = self.v4_work_credit.get();
+        let credit = add(cap, per_row, u64::MAX)?;
+        self.v4_work_credit.set(credit);
+        Ok(cap)
+    }
+
+    /// Trim any unspent per-row group credit left over after an early error.
+    pub(crate) fn v4_trim_work_credit(&self, cap: u64) {
+        if self.v4_work_credit.get() > cap {
+            self.v4_work_credit.set(cap);
+        }
+    }
+
     /// V4 framed-object input, charged once when delivered by its object reader.
     /// This does not reset the request or refund failed/corrupt objects.
     pub(crate) fn v4_object(&self, bytes: usize, unit: bool) -> Result<(), Error> {
@@ -918,9 +937,12 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
     fn work(&self, amount: u128) -> Result<(), Error> {
         self.check()?;
         let credit = u128::from(self.v4_work_credit.get());
-        let prepaid = amount.min(credit);
-        self.v4_work_credit.set((credit - prepaid) as u64);
-        self.charge_work(amount - prepaid)
+        if amount <= credit {
+            self.v4_work_credit.set((credit - amount) as u64);
+            return Ok(());
+        }
+        self.v4_work_credit.set(0);
+        self.charge_work(amount - credit)
     }
 
     fn charge_work(&self, amount: u128) -> Result<(), Error> {
