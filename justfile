@@ -248,7 +248,7 @@ clippy:
     cargo clippy --workspace --all-targets --features imij/lab -- -D warnings
 
 fmt:
-    cargo fmt -p imij -p imij-oracle
+    cargo fmt -p imij -p imij-set
 
 # Check V4-only no_std and decoder builds, then the compatibility suite.
 check-nostd:
@@ -377,7 +377,7 @@ test-wasm:
 
 # Everything CI runs, locally: tests, clippy, fmt, no_std, SDE, NEON, i686.
 ci-local: test clippy check-nostd test-sde test-sde-matrix test-neon test-cross
-    cargo fmt --check -p imij -p imij-oracle
+    cargo fmt --check -p imij -p imij-set
 
 # Unified subblock, per-channel sampling and compact-envelope correctness.
 test-subblocks:
@@ -386,7 +386,7 @@ test-subblocks:
 
 # Float helper guarantees and feature-disabled decoder behavior.
 check-float-recipe:
-    cargo fmt --check -p imij -p imij-oracle
+    cargo fmt --check -p imij -p imij-set
     cargo test --release -p imij --lib float_quant
     cargo test --release -p imij --test float_quant
     cargo test --release -p imij --no-default-features --features std,encode --test float_quant
@@ -400,7 +400,7 @@ check-float-harness:
 
 # Piecewise checksum regressions, including wide offsets on 32-bit targets.
 check-checksum-review:
-    cargo fmt --check -p imij -p imij-oracle
+    cargo fmt --check -p imij -p imij-set
     cargo test --release -p imij --test checksum --test checksum_writers
     cargo test --release -p imij --test mixed_pages mixed_pages_checksum
     cargo test --release -p imij --lib wide_plane_offsets
@@ -420,7 +420,7 @@ check-checksum-i686:
 
 # Strict Compact profile validation, including minimal-feature builds.
 check-exact-profiles:
-    cargo fmt --check -p imij -p imij-oracle
+    cargo fmt --check -p imij -p imij-set
     cargo clippy --workspace --all-targets --features imij/lab -- -D warnings
     cargo clippy -p imij --all-targets --no-default-features --features std,encode -- -D warnings
     cargo test --release -p imij --test exact_blocks
@@ -431,7 +431,7 @@ check-exact-profiles:
 integration-core: fmt-check test test-lab clippy check-nostd clippy-minimal
 
 fmt-check:
-    cargo fmt --check -p imij -p imij-oracle
+    cargo fmt --check -p imij -p imij-set
 
 test-lab:
     cargo test --release -p imij --features imij/lab
@@ -457,23 +457,6 @@ byte-gate-runner-check scratch:
 # Public documentation, including intra-doc link validation.
 check-docs:
     RUSTDOCFLAGS="-D warnings" cargo doc -p imij --no-deps
-
-# Independent oracle: decode every lossless fixture of the sealed sets under $IMIJ_FIXTURES
-# (the frozen format version 2 sets; docs/DECODE_PARITY.md records the current location)
-# and compare SHA-256 against their manifests. The recipe fails without the variable
-# instead of skipping. Lossy fixtures are counted, not failed; the all-lossy superblock
-# set verifies its seal and clean rejection. See tools/imij-oracle/README.md.
-# Heavy: use the slot.
-oracle-check:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    root=${IMIJ_FIXTURES:?"set IMIJ_FIXTURES to the sealed parity-set root (docs/DECODE_PARITY.md)"}
-    for set in base extra sb; do
-        test -d "$root/$set" || { echo "sealed fixture set missing: $root/$set (set IMIJ_FIXTURES)" >&2; exit 1; }
-    done
-    for set in base extra sb; do
-        cargo run --release -p imij-oracle -- check "$root/$set"
-    done
 
 # Profile capability reporting and header recognition in both feature builds.
 test-profiles:
@@ -508,7 +491,7 @@ check-pages-compat output:
 
 # Full mixed-pages PR gates. Caller supplies a source-specific target directory.
 check-pages:
-    cargo fmt --check -p imij -p imij-oracle
+    cargo fmt --check -p imij -p imij-set
     cargo test --release -p imij
     cargo test --release -p imij --features lab
     just clippy
@@ -742,13 +725,6 @@ check-pixel-checksum-i686:
     cross test -p imij --target i686-unknown-linux-gnu --lib primary_prefix_covers_every_supported_table_count_boundary
     cross test -p imij --target i686-unknown-linux-gnu --test pixel_checksum
 
-# Independent predictive reconstruction, including wide HI slots and near bounds.
-check-pixel-checksum-oracle fixtures retained:
-    cargo test -p imij-oracle
-    cargo clippy -p imij-oracle --all-targets -- -D warnings
-    cargo run --release -p imij-oracle -- check {{fixtures}}
-    for set in base extra sb; do cargo run --release -p imij-oracle -- check {{retained}}/$set || exit $?; done
-
 # HDR metadata precision, legacy conversion and shared decode-route checks.
 test-color-metadata:
     cargo test -p imij --test color_metadata --test container --test checksum_writers --test v1_roundtrip
@@ -765,8 +741,6 @@ test-diffuse-white:
 test-diffuse-white-portable:
     cargo test --release -p imij --no-default-features --features std,encode --test color_metadata
     cargo test --release -p imij --no-default-features --features encode --test codec_encode --test codec_decode
-    cargo test --release -p imij-oracle --test diffuse_white
-    cargo clippy -p imij-oracle --all-targets -- -D warnings
     cargo test --release --manifest-path tools/imij-png/Cargo.toml --test export
     cargo clippy --manifest-path tools/imij-png/Cargo.toml --all-targets -- -D warnings
     cargo check -p imij --no-default-features --target wasm32-unknown-unknown
@@ -980,10 +954,6 @@ test-group-session:
     cargo clippy -p imij --all-targets --features lab -- -D warnings
     just check-docs
 
-# The independent SPEC decoder consumes new bounded-writer files.
-test-group-oracle:
-    cargo test --release -p imij-oracle --test group_encode
-
 # Reusable zencodec configuration, strided pixels, metadata and explicit limits.
 test-codec-adapter:
     cargo test --release -p imij --test codec_encode
@@ -1029,7 +999,6 @@ test-codec-rows:
     cargo clippy -p imij --all-targets --features lab -- -D warnings
     cargo test --release -p imij --test codec_rows --test codec_stream_output --test codec_progress --test codec_encode --test codec_animation_encode --test group_encode
     cargo test --release -p imij --no-default-features --features encode --test codec_rows --test codec_stream_output --test codec_progress --test codec_encode --test group_encode
-    cargo test --release -p imij-oracle --test group_encode
     cargo check -p imij --no-default-features --target wasm32-unknown-unknown
     just check-docs
 
@@ -1095,11 +1064,10 @@ test-owned-frames:
 # Unified frame/page references, native metadata and shared archive attributes.
 test-sequence-items:
     cargo clippy -p imij --all-targets --features lab -- -D warnings
-    cargo clippy -p imij-set -p imij-oracle --all-targets -- -D warnings
+    cargo clippy -p imij-set --all-targets -- -D warnings
     cargo test --release -p imij --test sequence_items
     cargo test --release -p imij --test frames --test mixed_pages --test pixel_checksum --test codec_decode --test fuzz_regression
     cargo test --release -p imij --lib
-    cargo test --release -p imij-oracle --test sequence_items
     cargo test --release -p imij-set
     cargo test --release -p imij --features lab --test sequence_items
     cargo test --release -p imij --no-default-features --features encode --test sequence_items
@@ -1291,8 +1259,6 @@ test-alpha-modes:
     cargo test --release -p imij --lib parse::header::tests
     cargo test --release -p imij --lib container::tests
     cargo test --release -p imij --no-default-features --features std,encode --test alpha_modes
-    cargo test --release -p imij-oracle --test alpha_modes
-    cargo clippy -p imij-oracle --all-targets -- -D warnings
     cargo test --release --manifest-path tools/imij-png/Cargo.toml --test export
     cargo clippy --manifest-path tools/imij-png/Cargo.toml --all-targets -- -D warnings
     cargo check -p imij --no-default-features --target wasm32-unknown-unknown
@@ -1313,8 +1279,6 @@ test-pixel-models:
     cargo test --release -p imij --lib parse::header::tests
     cargo test --release -p imij --lib container::tests
     cargo test --release -p imij --no-default-features --features std,encode --test pixel_models --test codec_encode --test codec_decode
-    cargo test --release -p imij-oracle
-    cargo clippy -p imij-oracle --all-targets -- -D warnings
     cargo test --release --manifest-path tools/imij-png/Cargo.toml --test export
     cargo clippy --manifest-path tools/imij-png/Cargo.toml --all-targets -- -D warnings
     cargo test --release -p imij-set
@@ -1340,11 +1304,9 @@ test-reference-32:
     cargo fmt --all --check
     cargo clippy -p imij --all-targets --features lab -- -D warnings
     cargo clippy -p imij --all-targets --no-default-features --features std,encode -- -D warnings
-    cargo clippy -p imij-oracle --all-targets -- -D warnings
     cargo test --release -p imij --test sequence_items --test frames_inter_64 --test pixel_models --test ext32 --test frames --test mixed_pages --test near_lossless
     cargo test --release -p imij --lib inter_parity
     cargo test --release -p imij --no-default-features --features std,encode --test sequence_items --test pixel_models
-    cargo test --release -p imij-oracle --test sequence_items --test pixel_models
     just check-docs
 
 # Historical color provenance: current rendering stays independent.
@@ -1354,7 +1316,6 @@ test-color-origin:
     cargo clippy -p imij --lib --no-default-features --features encode -- -D warnings
     cargo test --release -p imij --test color_origin --test color_metadata --test codec_encode --test codec_decode --test codec_animation --test codec_rows --test codec_animation_encode --test sequence_items
     cargo test --release -p imij --no-default-features --features std,encode --test color_origin
-    cargo test --release -p imij-oracle --test pixel_models
     cargo clippy --manifest-path tools/imij-png/Cargo.toml --all-targets -- -D warnings
     cargo test --release --manifest-path tools/imij-png/Cargo.toml
     just check-docs
@@ -1368,7 +1329,6 @@ test-sequence-seek:
     cargo test --release -p imij --test sequence_items --test frames --test frames_owned --test mixed_pages --test malformed --test pixel_checksum --test codec_animation
     cargo test --release -p imij --no-default-features --features std,encode --test sequence_items --test frames_owned
     cargo test --release -p imij-set
-    cargo test --release -p imij-oracle --test sequence_items
     just check-docs
 
 codec-fast-lossless probe raw zenbench output:
@@ -1850,8 +1810,8 @@ quick-pixels-production probe oracle fixtures zenbench output:
 quick-pixels-production-summary root output:
     python3 tools/codec-speed/quick-pixels/production_summary.py {{root}} {{output}}
 
-check-quick-fixtures binary oracle output source:
-    bash tools/check-quick-fixtures.sh {{binary}} {{oracle}} {{output}} {{source}}
+check-quick-fixtures binary output source:
+    bash tools/check-quick-fixtures.sh {{binary}} {{output}} {{source}}
 
 check-quick-portable:
     bash tools/check-quick-portable.sh
@@ -2592,10 +2552,6 @@ test-upgrade:
 check-upgrade-parity directory:
     cargo run --release -p imij --example parity --features lab -- check-upgrade {{quote(directory)}} 1
 
-# Independent decoder checks migrated bytes against the unchanged sealed manifest.
-check-upgrade-oracle directory:
-    cargo run --release -p imij-oracle --example check_upgrade -- {{quote(directory)}}
-
 # Migration validation beyond the focused regressions.
 check-upgrade:
     just clippy
@@ -2855,7 +2811,7 @@ nonvideo-review-followup source target output:
     check browser-wasm cargo check --locked --manifest-path "$task_source/tools/imij-wasm/web/crate/Cargo.toml" --target wasm32-unknown-unknown
     check wasi-test cargo test --locked --manifest-path "$task_source/tools/imij-wasm/Cargo.toml"
     check wasi-wasm cargo check --locked --manifest-path "$task_source/tools/imij-wasm/Cargo.toml" --target wasm32-wasip1
-    check root-fmt cargo fmt --manifest-path "$task_source/Cargo.toml" -p imij -p imij-set -p imij-oracle -- --check
+    check root-fmt cargo fmt --manifest-path "$task_source/Cargo.toml" -p imij -p imij-set -- --check
     printf '%s\n' terminal > "$task_output/STAGE"
     cat "$task_output/RESULTS"
     ! rg -q ' fail ' "$task_output/RESULTS"

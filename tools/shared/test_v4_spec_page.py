@@ -38,7 +38,7 @@ class SpecPage(unittest.TestCase):
             self.assertTrue(any(value.startswith("v4-6") for value in page.ids))
             self.assertIn("XXH3-128", text)
             self.assertIn("Typed model definitions", text)
-            self.assertIn("independent <code>imij-oracle</code> decoder covers V2/V3", text)
+            self.assertIn("Codestream Atlas", text)
             self.assertTrue(any(link.startswith("https://github.com/imazen/zqi/blob/main/")
                                 for link in page.links))
             for link in page.links:

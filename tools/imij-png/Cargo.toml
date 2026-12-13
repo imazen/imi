@@ -18,7 +18,6 @@ zenpixels = { version = "0.2.16", default-features = false }
 [dev-dependencies]
 zenpixels-convert = { version = "0.2.16", default-features = false }
 png = "0.18.1"
-imij-oracle = { path = "../imij-oracle", version = "0.0.1" }
 imgref = "1.12.3"
 rgb = "0.8.53"
 

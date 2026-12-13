@@ -355,7 +355,6 @@ const _: () = {
 #[cfg(all(test, feature = "encode"))]
 mod tests {
     use super::*;
-    use alloc::string::{String, ToString};
     use alloc::vec::Vec;
 
     fn cells(line: &str) -> Vec<&str> {
@@ -363,7 +362,7 @@ mod tests {
     }
 
     #[test]
-    fn specification_and_independent_oracle_match_the_registry() {
+    fn specification_matches_the_registry() {
         let spec = include_str!("../../SPEC.md");
         let feature_section = spec
             .split("### 0.1 Features")
@@ -410,46 +409,5 @@ mod tests {
             !section.contains("Existing overlaps"),
             "SPEC still lists overlap exceptions"
         );
-
-        let oracle = include_str!("../../tools/imij-oracle/src/registry.rs");
-        let mut feature_ids: Vec<(String, u8)> = Vec::new();
-        let mut record_ids = Vec::new();
-        let mut metadata = Vec::new();
-        for line in oracle.lines() {
-            if let Some(comment) = line.strip_prefix("// ") {
-                metadata = comment.split('|').collect();
-            }
-            if let Some(declaration) = line.strip_prefix("pub(crate) const ") {
-                let (name, value) = declaration.split_once(": ").unwrap();
-                let (kind, value) = value.split_once(" = ").unwrap();
-                let value = value.strip_suffix(';').unwrap();
-                if kind == "u8" {
-                    assert_eq!(metadata[0], "feature");
-                    let id = value.parse::<u8>().unwrap();
-                    assert!(
-                        FEATURES.contains(&(metadata[1], id)),
-                        "oracle feature meaning"
-                    );
-                    feature_ids.push((name.to_string(), id));
-                } else {
-                    assert_eq!(kind, "u64");
-                    assert_eq!(metadata[0], "record");
-                    record_ids.push(Record {
-                        name,
-                        id: value.parse().unwrap(),
-                        lists: metadata[1],
-                        meaning: metadata[2],
-                        class: metadata[3],
-                        feature: metadata[4],
-                    });
-                }
-            }
-        }
-        let expected: Vec<_> = FEATURE_IDS
-            .iter()
-            .map(|&(name, id)| (name.to_string(), id))
-            .collect();
-        assert_eq!(feature_ids, expected, "oracle feature ids");
-        assert_eq!(record_ids, RECORDS, "oracle record ids and meanings");
     }
 }

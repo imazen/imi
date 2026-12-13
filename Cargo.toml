@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["imij", "imij-set", "tools/imij-oracle"]
+members = ["imij", "imij-set"]
 # imij-bench is a separate workspace (path deps on sibling zen checkouts).
 # fuzz is its own cargo-fuzz workspace (nightly, libfuzzer).
 exclude = ["imij-bench", "imij-cmp", "fuzz"]
