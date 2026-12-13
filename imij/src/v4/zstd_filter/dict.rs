@@ -38,8 +38,9 @@ impl SharedZstdContext {
         }
         // Validate the formatted Zstd dictionary eagerly so corrupt headers
         // fail at open() instead of mid-decode.
-        let mut validator = zenzstd::decoding::FrameDecoder::new();
-        validator.add_dict_bytes(dict).map_err(|_| BAD_SHARED)?;
+        zenzstd::Decompressor::new()
+            .with_dictionary_bytes(dict)
+            .map_err(|_| BAD_SHARED)?;
         let mut owned = Vec::new();
         owned
             .try_reserve_exact(dict.len())
@@ -71,12 +72,11 @@ impl SharedZstdContext {
 }
 
 #[cfg(feature = "encode")]
-use zenzstd::encoding::{self, CompressionLevel, EncoderDictionary};
+use zenzstd::{CompressionLevel, Compressor, Unstoppable};
 
 #[cfg(feature = "encode")]
 pub(super) struct GroupCompressor {
-    level: CompressionLevel,
-    dictionary: Option<EncoderDictionary>,
+    compressor: Compressor,
     frame: Vec<u8>,
 }
 
@@ -84,17 +84,18 @@ pub(super) struct GroupCompressor {
 impl GroupCompressor {
     pub(super) fn new(level: i32) -> Self {
         Self {
-            level: CompressionLevel::Level(level),
-            dictionary: None,
+            compressor: Compressor::new(CompressionLevel::Level(level)),
             frame: Vec::new(),
         }
     }
 
     pub(super) fn with_dictionary(level: i32, dict: &[u8]) -> Result<Self, Error> {
-        let mut compressor = Self::new(level);
-        compressor.dictionary =
-            Some(EncoderDictionary::from_formatted(dict).map_err(|_| BAD_SHARED)?);
-        Ok(compressor)
+        Ok(Self {
+            compressor: Compressor::new(CompressionLevel::Level(level))
+                .with_formatted_dictionary(dict)
+                .map_err(|_| BAD_SHARED)?,
+            frame: Vec::new(),
+        })
     }
 
     pub(super) fn compress(&mut self, out: &mut Vec<u8>, data: &[u8]) -> Result<(), Error> {
@@ -116,11 +117,9 @@ impl GroupCompressor {
             return Err(Error::TooLarge);
         }
         self.frame.clear();
-        if let Some(dict) = &self.dictionary {
-            encoding::compress_with_dict(data, &mut self.frame, self.level, dict);
-        } else {
-            encoding::compress(data, &mut self.frame, self.level);
-        }
+        self.compressor
+            .compress_into(data, &mut self.frame, Unstoppable)
+            .map_err(|_| Error::TooLarge)?;
         rewrite_single_segment(&self.frame, data.len())
     }
 }
@@ -250,8 +249,8 @@ fn frame_size(frame: &[u8], lower: usize, upper: usize, allow_dict: bool) -> Res
 pub(crate) struct ZstdFilterScratch {
     data: Vec<u8>,
     row_ring: Vec<u8>,
-    decoder: Option<zenzstd::decoding::FrameDecoder>,
-    dict_decoder: Option<(u128, zenzstd::decoding::FrameDecoder)>,
+    decoder: Option<zenzstd::Decompressor>,
+    dict_decoder: Option<(u128, zenzstd::Decompressor)>,
 }
 
 impl ZstdFilterScratch {
@@ -315,19 +314,25 @@ impl ZstdFilterScratch {
         shared: Option<&SharedZstdContext>,
     ) -> Result<usize, Error> {
         let decoder = if frame[4] & 3 == 0 {
-            self.decoder
-                .get_or_insert_with(zenzstd::decoding::FrameDecoder::new)
+            self.decoder.get_or_insert_with(zenzstd::Decompressor::new)
         } else {
             let ctx = shared.ok_or(BAD_FRAME)?;
             if !matches!(&self.dict_decoder, Some((tag, _)) if *tag == ctx.dict_tag) {
-                let mut decoder = zenzstd::decoding::FrameDecoder::new();
-                decoder.add_dict_bytes(&ctx.bytes).map_err(|_| BAD_SHARED)?;
+                let decoder = zenzstd::Decompressor::new()
+                    .with_dictionary_bytes(&ctx.bytes)
+                    .map_err(|_| BAD_SHARED)?;
                 self.dict_decoder = Some((ctx.dict_tag, decoder));
             }
             &mut self.dict_decoder.as_mut().unwrap().1
         };
-        decoder
-            .decode_all(frame, &mut self.data[..])
-            .map_err(|_| BAD_FRAME)
+        // The group record holds exactly one frame: reject trailing or
+        // concatenated frames, which the decompressor would otherwise accept.
+        let out = decoder
+            .decompress(frame, &mut self.data[..], zenzstd::Unstoppable)
+            .map_err(|_| BAD_FRAME)?;
+        if out.input_consumed() != frame.len() {
+            return Err(BAD_FRAME);
+        }
+        Ok(out.output_written())
     }
 }

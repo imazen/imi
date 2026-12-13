@@ -578,3 +578,76 @@ fn unknown_v4_head_bits_and_missing_tier1_features_are_rejected() {
         ));
     }
 }
+
+/// Noisy 16-bit samples with near repeats past 512 KiB, round-tripped at
+/// fast and high levels. Round-trip coverage only: this generator does not
+/// reproduce the encoder bug fixed in zenzstd 0.2.1; the exact witnesses are
+/// regression-tested in zenzstd itself.
+fn noisy_u16_near_repeats(len: usize, seed: u64) -> Vec<u8> {
+    let mut x = seed | 1;
+    let mut next = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    let mut out = Vec::with_capacity(len);
+    while out.len() < len {
+        let r = next();
+        if out.len() > 4096 && r % 5 == 0 {
+            // Copy an earlier run with a few low bits disturbed.
+            let back = 2 * (1 + (r >> 8) as usize % (out.len() / 2 - 1));
+            let run = 8 + (r >> 40) as usize % 120;
+            let start = out.len() - back;
+            for i in 0..run.min(len - out.len()) {
+                let b = out[start + i];
+                out.push(if (r >> (i % 32)) & 7 == 0 { b ^ 1 } else { b });
+            }
+        } else {
+            let v = (0x4000 + (r % 0x1800) as u16).to_le_bytes();
+            out.extend_from_slice(&v[..2.min(len - out.len())]);
+        }
+    }
+    out
+}
+
+#[test]
+fn noisy_u16_near_repeats_roundtrip_at_low_and_high_levels() {
+    let len = (1 << 20) + 12_345;
+    for seed in [1u64, 0x9e37_79b9_7f4a_7c15] {
+        let source = noisy_u16_near_repeats(len, seed);
+        for level in [-7, -1, 1, 3, 9, 15, 19] {
+            let mut compressor = dict::GroupCompressor::new(level);
+            let mut frame = Vec::new();
+            compressor.compress(&mut frame, &source).unwrap();
+            let mut scratch = ZstdFilterScratch::default();
+            let got = scratch.decompress_exact(&frame, len, None).unwrap();
+            assert!(got == source.as_slice(), "seed {seed:#x} L{level}");
+        }
+    }
+}
+
+#[test]
+fn a_group_frame_with_trailing_bytes_or_a_second_frame_is_rejected() {
+    let source: Vec<u8> = (0..4096u32).map(|i| (i * 7 % 251) as u8).collect();
+    let mut compressor = dict::GroupCompressor::new(3);
+    let mut frame = Vec::new();
+    compressor.compress(&mut frame, &source).unwrap();
+    let mut scratch = ZstdFilterScratch::default();
+    assert_eq!(
+        scratch
+            .decompress_exact(&frame, source.len(), None)
+            .unwrap(),
+        source.as_slice()
+    );
+    let mut trailing = frame.clone();
+    trailing.push(0);
+    assert!(
+        scratch
+            .decompress_exact(&trailing, source.len(), None)
+            .is_err()
+    );
+    let mut two = frame.clone();
+    two.extend_from_slice(&frame);
+    assert!(scratch.decompress_exact(&two, source.len(), None).is_err());
+}
