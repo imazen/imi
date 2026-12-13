@@ -251,13 +251,13 @@ impl EncSymbol {
     }
 }
 
-/// Renormalizes `x` before encoding `sym` at scale `1 << LOG_M`, returning the
-/// emitted 16-bit word if renormalization fired.
+/// Renormalizes `x` before encoding `sym` at runtime scale `1 << log_m`,
+/// returning the emitted 16-bit word if renormalization fired.
 #[cfg(feature = "encode")]
 #[inline(always)]
-pub(crate) fn enc_renorm_sym<const LOG_M: u32>(x: &mut u32, sym: EncSymbol) -> Option<u16> {
+pub(crate) fn enc_renorm_sym_dyn(x: &mut u32, sym: EncSymbol, log_m: u32) -> Option<u16> {
     debug_assert!(sym.freq > 0);
-    let x_max = (sym.freq as u64) << (32 - LOG_M);
+    let x_max = (sym.freq as u64) << (32 - log_m);
     if (*x as u64) >= x_max {
         let w = *x as u16;
         *x >>= 16;
@@ -267,14 +267,30 @@ pub(crate) fn enc_renorm_sym<const LOG_M: u32>(x: &mut u32, sym: EncSymbol) -> O
     }
 }
 
+/// Advances `x` by encoding `sym` at runtime scale `1 << log_m` (caller already
+/// ran [`enc_renorm_sym_dyn`]).
+#[cfg(feature = "encode")]
+#[inline(always)]
+pub(crate) fn enc_advance_sym_dyn(x: &mut u32, sym: EncSymbol, log_m: u32) {
+    let q = sym.div(*x);
+    debug_assert_eq!(q, *x / sym.freq);
+    *x = (q << log_m) + (*x - q * sym.freq) + sym.cum;
+}
+
+/// Renormalizes `x` before encoding `sym` at scale `1 << LOG_M`, returning the
+/// emitted 16-bit word if renormalization fired.
+#[cfg(feature = "encode")]
+#[inline(always)]
+pub(crate) fn enc_renorm_sym<const LOG_M: u32>(x: &mut u32, sym: EncSymbol) -> Option<u16> {
+    enc_renorm_sym_dyn(x, sym, LOG_M)
+}
+
 /// Advances `x` by encoding `sym` at scale `1 << LOG_M` (caller already ran
 /// [`enc_renorm_sym`]).
 #[cfg(feature = "encode")]
 #[inline(always)]
 pub(crate) fn enc_advance_sym<const LOG_M: u32>(x: &mut u32, sym: EncSymbol) {
-    let q = sym.div(*x);
-    debug_assert_eq!(q, *x / sym.freq);
-    *x = (q << LOG_M) + (*x - q * sym.freq) + sym.cum;
+    enc_advance_sym_dyn(x, sym, LOG_M);
 }
 
 /// Renormalizes `x` before encoding `nb` raw extra bits (`1..=16`), returning

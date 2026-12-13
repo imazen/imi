@@ -177,6 +177,99 @@ fn unpredict_row_u16_matches_scalar_all_predictors() {
                     );
                 }
             }
+            let prev4: [alloc::vec::Vec<[u16; 16]>; 4] = core::array::from_fn(|_| {
+                (0..lw)
+                    .map(|_| core::array::from_fn(|_| next_u16()))
+                    .collect()
+            });
+            let res4: [alloc::vec::Vec<[u16; 16]>; 4] = core::array::from_fn(|_| {
+                (0..lw)
+                    .map(|_| core::array::from_fn(|_| next_u16()))
+                    .collect()
+            });
+            for row in [0usize, 1] {
+                for preds in [
+                    [
+                        super::P_MOD_CLAMPED_GRAD,
+                        super::P_MOD_CLAMPED_GRAD,
+                        super::P_MOD_CLAMPED_GRAD,
+                    ],
+                    [super::P_W, super::P_MED, super::P_MED],
+                    [super::P_AVG_WN, super::P_AVG_WN, super::P_N],
+                    [
+                        super::P_MOD_CLAMPED_GRAD,
+                        super::P_W,
+                        super::P_MOD_CLAMPED_GRAD,
+                    ],
+                    [super::P_W, super::P_N, super::P_MED],
+                ] {
+                    let mut got = core::array::from_fn::<_, 3, _>(|_| alloc::vec![[0u16; 16]; lw]);
+                    let mut want = core::array::from_fn::<_, 3, _>(|_| alloc::vec![[0u16; 16]; lw]);
+                    let [g0, g1, g2] = &mut got;
+                    super::unpredict_rgb_u16::<true>(
+                        preds,
+                        lw,
+                        row,
+                        &widths,
+                        [&res4[0], &res4[1], &res4[2]],
+                        [&prev4[0], &prev4[1], &prev4[2]],
+                        [g0, g1, g2],
+                    );
+                    for c in 0..3 {
+                        super::scalar::unpredict_row_u16::<true>(
+                            preds[c],
+                            lw,
+                            row,
+                            &widths,
+                            &res4[c],
+                            &prev4[c],
+                            &mut want[c],
+                        );
+                    }
+                    assert_eq!(got, want, "u16 rgb w={width} r={row} p={preds:?} {perm}");
+                }
+                for preds in [
+                    [
+                        super::P_MOD_CLAMPED_GRAD,
+                        super::P_MOD_CLAMPED_GRAD,
+                        super::P_MOD_CLAMPED_GRAD,
+                        super::P_MOD_CLAMPED_GRAD,
+                    ],
+                    [super::P_MED, super::P_MED, super::P_MED, super::P_W],
+                    [
+                        super::P_W,
+                        super::P_MOD_CLAMPED_GRAD,
+                        super::P_W,
+                        super::P_MOD_CLAMPED_GRAD,
+                    ],
+                    [super::P_W, super::P_N, super::P_AVG_WN, super::P_MED],
+                ] {
+                    let mut got = core::array::from_fn::<_, 4, _>(|_| alloc::vec![[0u16; 16]; lw]);
+                    let mut want = core::array::from_fn::<_, 4, _>(|_| alloc::vec![[0u16; 16]; lw]);
+                    let [g0, g1, g2, g3] = &mut got;
+                    super::unpredict_rgba_u16::<true>(
+                        preds,
+                        lw,
+                        row,
+                        &widths,
+                        [&res4[0], &res4[1], &res4[2], &res4[3]],
+                        [&prev4[0], &prev4[1], &prev4[2], &prev4[3]],
+                        [g0, g1, g2, g3],
+                    );
+                    for c in 0..4 {
+                        super::scalar::unpredict_row_u16::<true>(
+                            preds[c],
+                            lw,
+                            row,
+                            &widths,
+                            &res4[c],
+                            &prev4[c],
+                            &mut want[c],
+                        );
+                    }
+                    assert_eq!(got, want, "u16 rgba w={width} r={row} p={preds:?} {perm}");
+                }
+            }
         }
     });
     assert!(report.permutations_run >= 1);

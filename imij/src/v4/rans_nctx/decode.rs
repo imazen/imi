@@ -272,16 +272,71 @@ fn decode<T: Sample>(
                 dst_row,
             )?;
         } else {
-            for (ch, plane) in planes[..channels].iter_mut().enumerate() {
-                crate::predict::unpredict_row_u16::<true>(
-                    pixels::to_predict_id(predictor(predictors, ch * rows + y)),
-                    steps,
-                    y,
-                    &widths,
-                    bytemuck::cast_slice(&plane.residuals),
-                    bytemuck::cast_slice(&plane.north),
-                    bytemuck::cast_slice_mut(&mut plane.current),
-                );
+            let p_id = |ch: usize| pixels::to_predict_id(predictor(predictors, ch * rows + y));
+            match channels {
+                1 => {
+                    let p0 = &mut planes[0];
+                    crate::predict::unpredict_row_u16::<true>(
+                        p_id(0),
+                        steps,
+                        y,
+                        &widths,
+                        bytemuck::cast_slice(&p0.residuals),
+                        bytemuck::cast_slice(&p0.north),
+                        bytemuck::cast_slice_mut(&mut p0.current),
+                    );
+                }
+                3 => {
+                    let [p0, p1, p2, _] = &mut *planes;
+                    crate::predict::unpredict_rgb_u16::<true>(
+                        [p_id(0), p_id(1), p_id(2)],
+                        steps,
+                        y,
+                        &widths,
+                        [
+                            bytemuck::cast_slice(&p0.residuals),
+                            bytemuck::cast_slice(&p1.residuals),
+                            bytemuck::cast_slice(&p2.residuals),
+                        ],
+                        [
+                            bytemuck::cast_slice(&p0.north),
+                            bytemuck::cast_slice(&p1.north),
+                            bytemuck::cast_slice(&p2.north),
+                        ],
+                        [
+                            bytemuck::cast_slice_mut(&mut p0.current),
+                            bytemuck::cast_slice_mut(&mut p1.current),
+                            bytemuck::cast_slice_mut(&mut p2.current),
+                        ],
+                    );
+                }
+                _ => {
+                    let [p0, p1, p2, p3] = &mut *planes;
+                    crate::predict::unpredict_rgba_u16::<true>(
+                        [p_id(0), p_id(1), p_id(2), p_id(3)],
+                        steps,
+                        y,
+                        &widths,
+                        [
+                            bytemuck::cast_slice(&p0.residuals),
+                            bytemuck::cast_slice(&p1.residuals),
+                            bytemuck::cast_slice(&p2.residuals),
+                            bytemuck::cast_slice(&p3.residuals),
+                        ],
+                        [
+                            bytemuck::cast_slice(&p0.north),
+                            bytemuck::cast_slice(&p1.north),
+                            bytemuck::cast_slice(&p2.north),
+                            bytemuck::cast_slice(&p3.north),
+                        ],
+                        [
+                            bytemuck::cast_slice_mut(&mut p0.current),
+                            bytemuck::cast_slice_mut(&mut p1.current),
+                            bytemuck::cast_slice_mut(&mut p2.current),
+                            bytemuck::cast_slice_mut(&mut p3.current),
+                        ],
+                    );
+                }
             }
             write_row_u16(&planes[..channels], &widths, dst_row);
         }

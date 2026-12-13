@@ -232,99 +232,99 @@ fn st16_u16(_t: NeonToken, a: &mut [u16; NL], v: [uint16x8_t; 2]) {
     vst1q_u16(hi, v[1]);
 }
 
-/// 16-lane NEON modular spatial reconstruction for 16-bit samples (`U16`/`F16`).
+/// Unified `K`-channel (`K = 1..=3`) lockstep 16-lane NEON modular spatial
+/// reconstruction for 16-bit samples (`U16`/`F16`).
 #[attune(wrap, import_intrinsics)]
-pub(super) fn unpredict_row_u16_neon<const UNZIGZAG: bool>(
+pub(super) fn unpredict_row_k_u16_neon<const K: usize, const UNZIGZAG: bool>(
     t: NeonToken,
     pred_id: u8,
     lw: usize,
     row: usize,
     widths: &[u32; NL],
-    res: &[[u16; NL]],
-    prev_pix: &[[u16; NL]],
-    cur_pix: &mut [[u16; NL]],
+    res: [&[[u16; NL]]; K],
+    prev_pix: [&[[u16; NL]]; K],
+    cur_pix: [&mut [[u16; NL]]; K],
 ) {
     if lw == 0 {
         return;
     }
-    let res = &res[..lw];
-    let cur_pix = &mut cur_pix[..lw];
+    let res: [&[[u16; NL]]; K] = res.map(|r| &r[..lw]);
+    let cur_pix: [&mut [[u16; NL]]; K] = cur_pix.map(|c| &mut c[..lw]);
     if row == 0 {
-        let mut w = [vdupq_n_u16(0); 2];
-        for (out, rv_row) in cur_pix.iter_mut().zip(res) {
-            let rv = ld16_u16(t, rv_row);
-            for h in 0..2 {
-                let d = if UNZIGZAG {
-                    unzigzag16_u16_neon(t, rv[h])
-                } else {
-                    rv[h]
-                };
-                w[h] = vaddq_u16(w[h], d);
+        let mut w = [[vdupq_n_u16(0); 2]; K];
+        for x in 0..lw {
+            for c in 0..K {
+                let rv = ld16_u16(t, &res[c][x]);
+                for h in 0..2 {
+                    let d = if UNZIGZAG {
+                        unzigzag16_u16_neon(t, rv[h])
+                    } else {
+                        rv[h]
+                    };
+                    w[c][h] = vaddq_u16(w[c][h], d);
+                }
+                st16_u16(t, &mut cur_pix[c][x], w[c]);
             }
-            st16_u16(t, out, w);
         }
         return;
     }
 
-    let prev_pix = &prev_pix[..lw];
-    let mut w = ld16_u16(t, &prev_pix[0]);
+    let prev_pix: [&[[u16; NL]]; K] = prev_pix.map(|p| &p[..lw]);
+    let mut w: [[uint16x8_t; 2]; K] = core::array::from_fn(|c| ld16_u16(t, &prev_pix[c][0]));
     let mut nw = w;
     let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
     let inner_w = min_w.min(lw).saturating_sub(1);
+    assert!(inner_w < lw);
     let [w0, w1, w2, w3] = bytemuck::cast_ref::<[u32; NL], [[u32; 4]; 4]>(widths);
     let wid = [vld1q_u32(w0), vld1q_u32(w1), vld1q_u32(w2), vld1q_u32(w3)];
 
-    macro_rules! loop_no_ne {
+    macro_rules! loop_no_ne_k {
         (|$w:ident, $n:ident, $nw:ident| $pred:expr) => {{
-            for ((out, rv_row), nv_row) in cur_pix.iter_mut().zip(res).zip(prev_pix) {
-                let n = ld16_u16(t, nv_row);
-                let rv = ld16_u16(t, rv_row);
-                for h in 0..2 {
-                    let ($w, $n, $nw) = (w[h], n[h], nw[h]);
-                    let p = $pred;
-                    let dz = if UNZIGZAG {
-                        unzigzag16_u16_neon(t, rv[h])
-                    } else {
-                        rv[h]
-                    };
-                    w[h] = vaddq_u16(p, dz);
+            for x in 0..lw {
+                for c in 0..K {
+                    let n = ld16_u16(t, &prev_pix[c][x]);
+                    let rv = ld16_u16(t, &res[c][x]);
+                    for h in 0..2 {
+                        let ($w, $n, $nw) = (w[c][h], n[h], nw[c][h]);
+                        let p = $pred;
+                        let dz = if UNZIGZAG {
+                            unzigzag16_u16_neon(t, rv[h])
+                        } else {
+                            rv[h]
+                        };
+                        w[c][h] = vaddq_u16(p, dz);
+                    }
+                    st16_u16(t, &mut cur_pix[c][x], w[c]);
+                    nw[c] = n;
                 }
-                st16_u16(t, out, w);
-                nw = n;
             }
         }};
     }
 
-    macro_rules! loop_with_ne {
+    macro_rules! loop_with_ne_k {
         (|$w:ident, $n:ident, $nw:ident, $ne:ident| $pred:expr) => {{
-            let mut n = w;
-            for ((out, rv_row), nev_row) in cur_pix[..inner_w]
-                .iter_mut()
-                .zip(&res[..inner_w])
-                .zip(&prev_pix[1..inner_w + 1])
-            {
-                let ne = ld16_u16(t, nev_row);
-                let rv = ld16_u16(t, rv_row);
-                for h in 0..2 {
-                    let ($w, $n, $nw, $ne) = (w[h], n[h], nw[h], ne[h]);
-                    let p = $pred;
-                    let dz = if UNZIGZAG {
-                        unzigzag16_u16_neon(t, rv[h])
-                    } else {
-                        rv[h]
-                    };
-                    w[h] = vaddq_u16(p, dz);
+            let mut n_cur = w;
+            for x in 0..inner_w {
+                for c in 0..K {
+                    let ne = ld16_u16(t, &prev_pix[c][x + 1]);
+                    let rv = ld16_u16(t, &res[c][x]);
+                    let n = n_cur[c];
+                    for h in 0..2 {
+                        let ($w, $n, $nw, $ne) = (w[c][h], n[h], nw[c][h], ne[h]);
+                        let p = $pred;
+                        let dz = if UNZIGZAG {
+                            unzigzag16_u16_neon(t, rv[h])
+                        } else {
+                            rv[h]
+                        };
+                        w[c][h] = vaddq_u16(p, dz);
+                    }
+                    st16_u16(t, &mut cur_pix[c][x], w[c]);
+                    nw[c] = n;
+                    n_cur[c] = ne;
                 }
-                st16_u16(t, out, w);
-                nw = n;
-                n = ne;
             }
-            for (offset, (out, rv_row)) in cur_pix[inner_w..]
-                .iter_mut()
-                .zip(&res[inner_w..])
-                .enumerate()
-            {
-                let x = inner_w + offset;
+            for x in inner_w..lw {
                 let x_next = (x + 1).min(lw - 1);
                 let next_col = vdupq_n_u32((x + 1) as u32);
                 let m = [
@@ -337,47 +337,50 @@ pub(super) fn unpredict_row_u16_neon<const UNZIGZAG: bool>(
                         vcgtq_u32(wid[3], next_col),
                     ),
                 ];
-                let ne_raw = ld16_u16(t, &prev_pix[x_next]);
-                let rv = ld16_u16(t, rv_row);
-                for h in 0..2 {
-                    let $ne = vbslq_u16(m[h], ne_raw[h], n[h]);
-                    let ($w, $n, $nw) = (w[h], n[h], nw[h]);
-                    let p = $pred;
-                    let dz = if UNZIGZAG {
-                        unzigzag16_u16_neon(t, rv[h])
-                    } else {
-                        rv[h]
-                    };
-                    w[h] = vaddq_u16(p, dz);
+                for c in 0..K {
+                    let n = n_cur[c];
+                    let ne_raw = ld16_u16(t, &prev_pix[c][x_next]);
+                    let rv = ld16_u16(t, &res[c][x]);
+                    for h in 0..2 {
+                        let $ne = vbslq_u16(m[h], ne_raw[h], n[h]);
+                        let ($w, $n, $nw) = (w[c][h], n[h], nw[c][h]);
+                        let p = $pred;
+                        let dz = if UNZIGZAG {
+                            unzigzag16_u16_neon(t, rv[h])
+                        } else {
+                            rv[h]
+                        };
+                        w[c][h] = vaddq_u16(p, dz);
+                    }
+                    st16_u16(t, &mut cur_pix[c][x], w[c]);
+                    nw[c] = n;
+                    n_cur[c] = ne_raw;
                 }
-                st16_u16(t, out, w);
-                nw = n;
-                n = ne_raw;
             }
         }};
     }
 
     match pred_id {
-        P_W => loop_no_ne!(|w, n, nw| {
+        P_W => loop_no_ne_k!(|w, n, nw| {
             let _ = (n, nw);
             w
         }),
-        P_N => loop_no_ne!(|w, n, nw| {
+        P_N => loop_no_ne_k!(|w, n, nw| {
             let _ = (w, nw);
             n
         }),
-        P_AVG_WN => loop_no_ne!(|w, n, nw| {
+        P_AVG_WN => loop_no_ne_k!(|w, n, nw| {
             let _ = nw;
             vhaddq_u16(w, n)
         }),
-        P_MED => loop_no_ne!(|w, n, nw| {
+        P_MED => loop_no_ne_k!(|w, n, nw| {
             let lo = vminq_u16(w, n);
             let hi = vmaxq_u16(w, n);
             vsubq_u16(vaddq_u16(w, n), vminq_u16(hi, vmaxq_u16(lo, nw)))
         }),
         P_MOD_CLAMPED_GRAD => {
             let zs16 = vdupq_n_s16(0);
-            loop_with_ne!(|w, n, nw, ne| {
+            loop_with_ne_k!(|w, n, nw, ne| {
                 let dn = vreinterpretq_s16_u16(vsubq_u16(n, w));
                 let dnw = vreinterpretq_s16_u16(vsubq_u16(nw, w));
                 let dne = vreinterpretq_s16_u16(vsubq_u16(ne, w));
@@ -388,9 +391,19 @@ pub(super) fn unpredict_row_u16_neon<const UNZIGZAG: bool>(
                 vaddq_u16(w, vreinterpretq_u16_s16(cl))
             });
         }
-        _ => super::scalar::unpredict_row_u16::<UNZIGZAG>(
-            pred_id, lw, row, widths, res, prev_pix, cur_pix,
-        ),
+        _ => {
+            for c in 0..K {
+                super::scalar::unpredict_row_u16::<UNZIGZAG>(
+                    pred_id,
+                    lw,
+                    row,
+                    widths,
+                    res[c],
+                    prev_pix[c],
+                    cur_pix[c],
+                );
+            }
+        }
     }
 }
 

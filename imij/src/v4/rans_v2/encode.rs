@@ -11,7 +11,9 @@ fn check_cancel(pulse: &dyn Pulse) -> Result<(), Error> {
     pulse.check().map_err(|_| Error::Cancelled)
 }
 
-use crate::rans::{EncSymbol, enc_advance_bits, enc_advance_sym, enc_renorm_bits, enc_renorm_sym};
+use crate::rans::{
+    EncSymbol, enc_advance_bits, enc_advance_sym_dyn, enc_renorm_bits, enc_renorm_sym_dyn,
+};
 
 struct EncTable {
     ctx_map: [u8; RAW_CLASSES],
@@ -43,20 +45,11 @@ impl EncTable {
     fn encode_sym(&self, x: &mut u32, raw_ctx: usize, tok: usize, out_words: &mut Vec<u16>) {
         let ctx = self.ctx_map[raw_ctx] as usize;
         let s = self.syms[ctx * self.asz + tok];
-        match self.log_m {
-            8 => {
-                if let Some(w) = enc_renorm_sym::<8>(x, s) {
-                    out_words.push(w);
-                }
-                enc_advance_sym::<8>(x, s);
-            }
-            _ => {
-                if let Some(w) = enc_renorm_sym::<9>(x, s) {
-                    out_words.push(w);
-                }
-                enc_advance_sym::<9>(x, s);
-            }
+        let lm = u32::from(self.log_m);
+        if let Some(w) = enc_renorm_sym_dyn(x, s, lm) {
+            out_words.push(w);
         }
+        enc_advance_sym_dyn(x, s, lm);
     }
 }
 

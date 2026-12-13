@@ -270,8 +270,15 @@ pub(crate) fn unpredict_row_u16<const UNZIGZAG: bool>(
     {
         use archmage::SimdToken;
         if let Some(t) = archmage::X64V3Token::summon() {
-            x86::unpredict_row_u16_avx2::<UNZIGZAG>(
-                t, pred_id, lw, row, widths, res, prev_pix, cur_pix,
+            x86::unpredict_row_k_u16_avx2::<1, UNZIGZAG>(
+                t,
+                pred_id,
+                lw,
+                row,
+                widths,
+                [res],
+                [prev_pix],
+                [cur_pix],
             );
             return;
         }
@@ -280,8 +287,15 @@ pub(crate) fn unpredict_row_u16<const UNZIGZAG: bool>(
     {
         use archmage::SimdToken;
         if let Some(t) = archmage::NeonToken::summon() {
-            neon::unpredict_row_u16_neon::<UNZIGZAG>(
-                t, pred_id, lw, row, widths, res, prev_pix, cur_pix,
+            neon::unpredict_row_k_u16_neon::<1, UNZIGZAG>(
+                t,
+                pred_id,
+                lw,
+                row,
+                widths,
+                [res],
+                [prev_pix],
+                [cur_pix],
             );
             return;
         }
@@ -544,6 +558,193 @@ pub(crate) fn unpredict_rgba_u8<const UNZIGZAG: bool>(
     unpredict_row_u8::<UNZIGZAG>(preds[1], lw, row, widths, res[1], prev_pix[1], c1);
     unpredict_row_u8::<UNZIGZAG>(preds[2], lw, row, widths, res[2], prev_pix[2], c2);
     unpredict_row_u8::<UNZIGZAG>(preds[3], lw, row, widths, res[3], prev_pix[3], c3);
+}
+
+/// Reconstruct 3 16-bit channels together, interleaving channels that share a
+/// predictor (`K = 3` or `K = 2`) on AVX2 and NEON to hide loop-carried latency.
+pub(crate) fn unpredict_rgb_u16<const UNZIGZAG: bool>(
+    preds: [u8; 3],
+    lw: usize,
+    row: usize,
+    widths: &[u32; NL],
+    res: [&[[u16; NL]]; 3],
+    prev_pix: [&[[u16; NL]]; 3],
+    cur_pix: [&mut [[u16; NL]]; 3],
+) {
+    let [c0, c1, c2] = cur_pix;
+    #[cfg(target_arch = "x86_64")]
+    {
+        use archmage::SimdToken;
+        if let Some(t) = archmage::X64V3Token::summon() {
+            dispatch_rgb_k!(
+                |p, r, pv, c| x86::unpredict_row_k_u16_avx2::<1, UNZIGZAG>(
+                    t, p, lw, row, widths, r, pv, c
+                ),
+                |p, r, pv, c| x86::unpredict_row_k_u16_avx2::<2, UNZIGZAG>(
+                    t, p, lw, row, widths, r, pv, c
+                ),
+                |p, r, pv, c| x86::unpredict_row_k_u16_avx2::<3, UNZIGZAG>(
+                    t, p, lw, row, widths, r, pv, c
+                ),
+                preds,
+                row,
+                res,
+                prev_pix,
+                c0,
+                c1,
+                c2
+            );
+            return;
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        use archmage::SimdToken;
+        if let Some(t) = archmage::NeonToken::summon() {
+            dispatch_rgb_k!(
+                |p, r, pv, c| neon::unpredict_row_k_u16_neon::<1, UNZIGZAG>(
+                    t, p, lw, row, widths, r, pv, c
+                ),
+                |p, r, pv, c| neon::unpredict_row_k_u16_neon::<2, UNZIGZAG>(
+                    t, p, lw, row, widths, r, pv, c
+                ),
+                |p, r, pv, c| neon::unpredict_row_k_u16_neon::<3, UNZIGZAG>(
+                    t, p, lw, row, widths, r, pv, c
+                ),
+                preds,
+                row,
+                res,
+                prev_pix,
+                c0,
+                c1,
+                c2
+            );
+            return;
+        }
+    }
+    unpredict_row_u16::<UNZIGZAG>(preds[0], lw, row, widths, res[0], prev_pix[0], c0);
+    unpredict_row_u16::<UNZIGZAG>(preds[1], lw, row, widths, res[1], prev_pix[1], c1);
+    unpredict_row_u16::<UNZIGZAG>(preds[2], lw, row, widths, res[2], prev_pix[2], c2);
+}
+
+/// Reconstruct 4 16-bit channels together, interleaving channels that share a
+/// predictor (`2 + 2`, `3 + 1`, `2 + 1 + 1`) on AVX2 and NEON.
+pub(crate) fn unpredict_rgba_u16<const UNZIGZAG: bool>(
+    preds: [u8; 4],
+    lw: usize,
+    row: usize,
+    widths: &[u32; NL],
+    res: [&[[u16; NL]]; 4],
+    prev_pix: [&[[u16; NL]]; 4],
+    cur_pix: [&mut [[u16; NL]]; 4],
+) {
+    let [c0, c1, c2, c3] = cur_pix;
+    #[cfg(target_arch = "x86_64")]
+    {
+        use archmage::SimdToken;
+        if let Some(t) = archmage::X64V3Token::summon() {
+            dispatch_rgba_k!(
+                |p, r, pv, c| x86::unpredict_row_k_u16_avx2::<1, UNZIGZAG>(
+                    t, p, lw, row, widths, r, pv, c
+                ),
+                |p, r, pv, c| x86::unpredict_row_k_u16_avx2::<2, UNZIGZAG>(
+                    t, p, lw, row, widths, r, pv, c
+                ),
+                |p, r, pv, c| x86::unpredict_row_k_u16_avx2::<3, UNZIGZAG>(
+                    t, p, lw, row, widths, r, pv, c
+                ),
+                |p,
+                 r: [&[[u16; NL]]; 4],
+                 pv: [&[[u16; NL]]; 4],
+                 [a, b, c, d]: [&mut [[u16; NL]]; 4]| {
+                    x86::unpredict_row_k_u16_avx2::<2, UNZIGZAG>(
+                        t,
+                        p,
+                        lw,
+                        row,
+                        widths,
+                        [r[0], r[1]],
+                        [pv[0], pv[1]],
+                        [a, b],
+                    );
+                    x86::unpredict_row_k_u16_avx2::<2, UNZIGZAG>(
+                        t,
+                        p,
+                        lw,
+                        row,
+                        widths,
+                        [r[2], r[3]],
+                        [pv[2], pv[3]],
+                        [c, d],
+                    );
+                },
+                preds,
+                row,
+                res,
+                prev_pix,
+                c0,
+                c1,
+                c2,
+                c3
+            );
+            return;
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        use archmage::SimdToken;
+        if let Some(t) = archmage::NeonToken::summon() {
+            dispatch_rgba_k!(
+                |p, r, pv, c| neon::unpredict_row_k_u16_neon::<1, UNZIGZAG>(
+                    t, p, lw, row, widths, r, pv, c
+                ),
+                |p, r, pv, c| neon::unpredict_row_k_u16_neon::<2, UNZIGZAG>(
+                    t, p, lw, row, widths, r, pv, c
+                ),
+                |p, r, pv, c| neon::unpredict_row_k_u16_neon::<3, UNZIGZAG>(
+                    t, p, lw, row, widths, r, pv, c
+                ),
+                |p,
+                 r: [&[[u16; NL]]; 4],
+                 pv: [&[[u16; NL]]; 4],
+                 [a, b, c, d]: [&mut [[u16; NL]]; 4]| {
+                    neon::unpredict_row_k_u16_neon::<2, UNZIGZAG>(
+                        t,
+                        p,
+                        lw,
+                        row,
+                        widths,
+                        [r[0], r[1]],
+                        [pv[0], pv[1]],
+                        [a, b],
+                    );
+                    neon::unpredict_row_k_u16_neon::<2, UNZIGZAG>(
+                        t,
+                        p,
+                        lw,
+                        row,
+                        widths,
+                        [r[2], r[3]],
+                        [pv[2], pv[3]],
+                        [c, d],
+                    );
+                },
+                preds,
+                row,
+                res,
+                prev_pix,
+                c0,
+                c1,
+                c2,
+                c3
+            );
+            return;
+        }
+    }
+    unpredict_row_u16::<UNZIGZAG>(preds[0], lw, row, widths, res[0], prev_pix[0], c0);
+    unpredict_row_u16::<UNZIGZAG>(preds[1], lw, row, widths, res[1], prev_pix[1], c1);
+    unpredict_row_u16::<UNZIGZAG>(preds[2], lw, row, widths, res[2], prev_pix[2], c2);
+    unpredict_row_u16::<UNZIGZAG>(preds[3], lw, row, widths, res[3], prev_pix[3], c3);
 }
 
 /// Fused inverse color transform (`decor` 0=None, 1=SubGreen, or `adapt`) +

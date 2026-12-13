@@ -48,7 +48,8 @@ pub(crate) use adaptive_x86::{avx2, avx512};
 pub(crate) use core::HybridUintSpec;
 #[cfg(feature = "encode")]
 pub(crate) use core::{
-    EncSymbol, enc_advance_bits, enc_advance_sym, enc_renorm_bits, enc_renorm_sym,
+    EncSymbol, enc_advance_bits, enc_advance_sym, enc_advance_sym_dyn, enc_renorm_bits,
+    enc_renorm_sym, enc_renorm_sym_dyn,
 };
 pub(crate) use core::{
     LaneState, MISSING_ENTRY, NL, RANS_L, Words, fill_context_lut, lane_widths, pack_entry,
