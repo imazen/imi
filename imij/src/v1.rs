@@ -5795,6 +5795,69 @@ impl NumericCore {
             _ => unreachable!(),
         }
     }
+
+    /// Decode one V4 `P_NSUM_STD` adaptive group directly into strided output
+    /// rows using the shared Tag 0 SIMD/scalar kernels and strict terminal-state
+    /// validation.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) fn decode_adaptive_nsum(
+        &mut self,
+        info: &ImageInfo,
+        layout: &Layout,
+        om: &OutMap,
+        lanes: usize,
+        slot_models: &[&DecModel],
+        width: usize,
+        rows: usize,
+        decor: u8,
+        adapt_pix: Option<crate::adapt_color::AdaptWeights>,
+        preds: &[u8],
+        words: &[Words<'_>],
+        init_states: &[LaneState],
+        output: &mut [u8],
+        stride: usize,
+        check: &impl Fn() -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let narrow = layout.slot_bits.iter().all(|&b| b <= 16);
+        #[cfg(any(feature = "extended", feature = "encode"))]
+        if !narrow {
+            return self.core32().decode_adaptive_nsum(
+                info,
+                layout,
+                om,
+                lanes,
+                slot_models,
+                width,
+                rows,
+                decor,
+                adapt_pix,
+                preds,
+                words,
+                init_states,
+                output,
+                stride,
+                check,
+            );
+        }
+        let _ = narrow;
+        self.core16().decode_adaptive_nsum(
+            info,
+            layout,
+            om,
+            lanes,
+            slot_models,
+            width,
+            rows,
+            decor,
+            adapt_pix,
+            preds,
+            words,
+            init_states,
+            output,
+            stride,
+            check,
+        )
+    }
 }
 
 /// Resumable arithmetic and row buffers, independent of compressed storage.
@@ -5847,20 +5910,21 @@ pub(crate) struct RefRows<S> {
 /// Coded reference values of `out_row` (the previous frame's pixels) per
 /// slot, step-major.
 fn ref_row<S: crate::px::Px>(
-    p: &Parsed<'_>,
+    info: &ImageInfo,
+    layout: &Layout,
     out_row: &[u8],
     widths: &[u32; NL],
     lw: usize,
     dst: &mut [Vec<S>],
 ) {
-    let nch = p.info.channels.count();
-    let bps = p.info.sample.bytes();
+    let nch = info.channels.count();
+    let bps = info.sample.bytes();
     for (s, d) in dst.iter_mut().enumerate() {
-        let c = p.layout.slot_channel[s];
-        let m = &p.layout.maps[c];
+        let c = layout.slot_channel[s];
+        let m = &layout.maps[c];
         // Integer samples through an Lsb map: the sample, masked.
         let plain =
-            m.mode == MapMode::Lsb && matches!(p.info.sample, SampleType::U8 | SampleType::U16);
+            m.mode == MapMode::Lsb && matches!(info.sample, SampleType::U8 | SampleType::U16);
         let mask = crate::mask_of(m.bits as u32);
         // One-channel Lsb rows: the coded value is the sample masked, so the
         // conversion is a lanes-by-steps transpose of the row's samples.
@@ -5922,7 +5986,7 @@ fn ref_row<S: crate::px::Px>(
                 d[x * NL + l] = S::put(if plain {
                     raw & mask
                 } else {
-                    coded_ref(m, p.layout.table(c), p.info.sample, raw)
+                    coded_ref(m, layout.table(c), info.sample, raw)
                 });
             }
         }
@@ -6063,6 +6127,38 @@ pub(crate) fn expand<S: crate::px::Px>(
         32 => expand_row::<S, 32>(t, idx, wd, lw, out_row),
         _ => unreachable!(),
     }
+}
+
+#[allow(dead_code)]
+fn ensure_step_rows_fallible<S: crate::px::Px>(
+    buf: &mut Vec<Vec<S>>,
+    ns: usize,
+    step_row: usize,
+    zero: bool,
+) -> Result<(), Error> {
+    buf.truncate(ns);
+    if buf.len() < ns {
+        buf.try_reserve_exact(ns - buf.len())
+            .map_err(|_| Error::TooLarge)?;
+        while buf.len() < ns {
+            buf.push(Vec::new());
+        }
+    }
+    for row in buf.iter_mut() {
+        if zero {
+            row.clear();
+            row.try_reserve_exact(step_row)
+                .map_err(|_| Error::TooLarge)?;
+            row.resize(step_row, S::default());
+        } else if row.len() < step_row {
+            row.try_reserve_exact(step_row - row.len())
+                .map_err(|_| Error::TooLarge)?;
+            row.resize(step_row, S::default());
+        } else {
+            row.truncate(step_row);
+        }
+    }
+    Ok(())
 }
 
 fn ensure_step_rows<S: crate::px::Px>(
@@ -6600,6 +6696,159 @@ impl<S: crate::px::Px> StripeCore<S> {
         if self.pal.is_some() {
             return self.next_row_pal(words, p, om, out_row);
         }
+        self.decode_normal_row_with(
+            words,
+            &p.info,
+            &p.layout,
+            om,
+            out_row,
+            |s| &p.models[s],
+            false,
+        )
+    }
+
+    /// Decode one `P_NSUM_STD` adaptive group directly into strided rows with
+    /// fallible scratch allocation and mandatory strict terminal-state checks.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    fn decode_adaptive_nsum(
+        &mut self,
+        info: &ImageInfo,
+        layout: &Layout,
+        om: &OutMap,
+        lanes: usize,
+        slot_models: &[&DecModel],
+        width: usize,
+        rows: usize,
+        decor: u8,
+        adapt_pix: Option<crate::adapt_color::AdaptWeights>,
+        preds: &[u8],
+        words: &[Words<'_>],
+        init_states: &[LaneState],
+        output: &mut [u8],
+        stride: usize,
+        check: &impl Fn() -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let ns = layout.slot_channel.len();
+        if width == 0
+            || rows == 0
+            || !(1..=NL).contains(&lanes)
+            || slot_models.len() != ns
+            || words.len() != ns
+            || init_states.len() != ns
+            || preds.len() != rows
+        {
+            return Err(Error::Corrupt("V4 adaptive NeighbourSum shape"));
+        }
+        let bpp = info.bytes_per_pixel();
+        let row_bytes = width.checked_mul(bpp).ok_or(Error::TooLarge)?;
+        let extent = (rows - 1)
+            .checked_mul(stride)
+            .and_then(|v| v.checked_add(row_bytes))
+            .ok_or(Error::TooLarge)?;
+        if stride < row_bytes || output.len() < extent {
+            return Err(Error::InvalidInput("V4 adaptive output extent/stride"));
+        }
+        let lw = width.div_ceil(lanes);
+        let widths = lane_widths(width, lw);
+        let step_row = lw.checked_mul(NL).ok_or(Error::TooLarge)?;
+        let need_zero = widths[NL - 1] as usize != lw;
+
+        let prev_refs = self.refs.take();
+        self.pal = None;
+        self.bl = None;
+        self.tp = None;
+        self.preds.clear();
+        self.preds
+            .try_reserve_exact(rows.saturating_sub(self.preds.capacity()))
+            .map_err(|_| Error::TooLarge)?;
+        self.preds.extend_from_slice(preds);
+
+        let refs = if preds.iter().any(|&q| q >= predict::P_REF) {
+            let mut rf = prev_refs.unwrap_or(RefRows {
+                cur: Vec::new(),
+                prev: Vec::new(),
+                need: Vec::new(),
+            });
+            ensure_step_rows_fallible(&mut rf.cur, ns, step_row, need_zero)?;
+            ensure_step_rows_fallible(&mut rf.prev, ns, step_row, need_zero)?;
+            rf.need.clear();
+            rf.need
+                .try_reserve_exact(rows.saturating_sub(rf.need.capacity()))
+                .map_err(|_| Error::TooLarge)?;
+            rf.need.extend((0..rows).map(|r| {
+                preds[r] >= predict::P_REF
+                    || preds.get(r + 1).is_some_and(|&q| q >= predict::P_REF_W)
+            }));
+            Some(rf)
+        } else {
+            None
+        };
+
+        self.states.clear();
+        self.states
+            .try_reserve_exact(ns.saturating_sub(self.states.capacity()))
+            .map_err(|_| Error::TooLarge)?;
+        for st in init_states {
+            self.states.push(LaneState {
+                x: st.x,
+                run: st.run,
+                wp: st.wp,
+            });
+        }
+        ensure_step_rows_fallible(&mut self.res_prev, ns, step_row, need_zero)?;
+        ensure_step_rows_fallible(&mut self.res_cur, ns, step_row, need_zero)?;
+        ensure_step_rows_fallible(&mut self.val_prev, ns, step_row, need_zero)?;
+        ensure_step_rows_fallible(&mut self.val_cur, ns, step_row, need_zero)?;
+        if need_zero {
+            self.res_next0.clear();
+            self.res_next0
+                .try_reserve_exact(step_row.saturating_sub(self.res_next0.capacity()))
+                .map_err(|_| Error::TooLarge)?;
+            self.res_next0.resize(step_row, S::default());
+        } else if self.res_next0.len() < step_row {
+            self.res_next0
+                .try_reserve_exact(step_row - self.res_next0.len())
+                .map_err(|_| Error::TooLarge)?;
+            self.res_next0.resize(step_row, S::default());
+        } else {
+            self.res_next0.truncate(step_row);
+        }
+        self.rows = rows;
+        self.row = 0;
+        self.lw = lw;
+        self.decor = decor;
+        self.widths = widths;
+        self.ahead0 = false;
+        self.refs = refs;
+        self.adapt_pix = adapt_pix;
+
+        for y in 0..rows {
+            check()?;
+            self.decode_normal_row_with(
+                words,
+                info,
+                layout,
+                om,
+                &mut output[y * stride..][..row_bytes],
+                |s| slot_models[s],
+                true,
+            )?;
+        }
+        Ok(())
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn decode_normal_row_with<'m>(
+        &mut self,
+        words: &[Words<'_>],
+        info: &ImageInfo,
+        layout: &Layout,
+        om: &OutMap,
+        out_row: &mut [u8],
+        slot_model: impl Fn(usize) -> &'m DecModel,
+        strict_terminal: bool,
+    ) -> Result<(), Error> {
         let row = self.row;
         debug_assert!(row < self.rows);
         let lw = self.lw;
@@ -6613,11 +6862,11 @@ impl<S: crate::px::Px> StripeCore<S> {
             if s == 1 && ns >= 3 && row + 1 < self.rows {
                 let (head, rest) = self.res_cur.split_at_mut(1);
                 let (r1, r2) = rest.split_at_mut(1);
-                let c = |k: usize| p.models[k].cross.then(|| head[0].as_slice());
+                let c = |k: usize| slot_model(k).cross.then(|| head[0].as_slice());
                 let (s0, s12) = self.states.split_at_mut(1);
                 let (s1, s2) = s12.split_at_mut(1);
                 if decode_row_triple(
-                    [&p.models[1], &p.models[2], &p.models[0]],
+                    [slot_model(1), slot_model(2), slot_model(0)],
                     [&words[1], &words[2], &words[0]],
                     [&mut s1[0], &mut s2[0], &mut s0[0]],
                     &self.widths,
@@ -6638,10 +6887,10 @@ impl<S: crate::px::Px> StripeCore<S> {
             if s >= 1 && s + 1 < ns {
                 let (head, rest) = self.res_cur.split_at_mut(s);
                 let (ra, rb) = rest.split_at_mut(1);
-                let c = |k: usize| p.models[k].cross.then(|| head[0].as_slice());
+                let c = |k: usize| slot_model(k).cross.then(|| head[0].as_slice());
                 let (sa, sb) = self.states.split_at_mut(s + 1);
                 if decode_row_pair(
-                    [&p.models[s], &p.models[s + 1]],
+                    [slot_model(s), slot_model(s + 1)],
                     [&words[s], &words[s + 1]],
                     [&mut sa[s], &mut sb[0]],
                     &self.widths,
@@ -6656,13 +6905,14 @@ impl<S: crate::px::Px> StripeCore<S> {
                 }
             }
             let (before, rest) = self.res_cur.split_at_mut(s);
-            let cross = if p.models[s].cross {
+            let md = slot_model(s);
+            let cross = if md.cross {
                 Some(before[0].as_slice())
             } else {
                 None
             };
             decode_row(
-                &p.models[s],
+                md,
                 &words[s],
                 &mut self.states[s],
                 &self.widths,
@@ -6681,20 +6931,20 @@ impl<S: crate::px::Px> StripeCore<S> {
             // The output row still holds the previous frame: read it before
             // overwriting it (the next row's predictor 9 needs it too).
             core::mem::swap(&mut rf.cur, &mut rf.prev);
-            ref_row(p, out_row, &self.widths, lw, &mut rf.cur);
+            ref_row(info, layout, out_row, &self.widths, lw, &mut rf.cur);
         }
         if pred >= predict::P_REF {
             let rf = self.refs.as_ref().unwrap();
             let simd = match (S::rows16(&self.res_cur), S::rows16(&self.val_prev)) {
                 (Some(r), Some(vp)) => {
                     let vc = S::rows16_mut(&mut self.val_cur).unwrap();
-                    recon_row_inter_simd(&p.layout, r, vp, vc, rf, lw, pred, decor)
+                    recon_row_inter_simd(layout, r, vp, vc, rf, lw, pred, decor)
                 }
                 _ => false,
             };
             if !simd {
                 recon_row_inter(
-                    &p.layout,
+                    layout,
                     &self.res_cur,
                     &self.val_prev,
                     &mut self.val_cur,
@@ -6705,25 +6955,25 @@ impl<S: crate::px::Px> StripeCore<S> {
                 );
             }
             write_output_row(om, &self.val_cur, &self.widths, lw, out_row);
-            return self.finish_row(words, ahead_next);
+            return self.finish_row(words, ahead_next, strict_terminal);
         }
         let eff_decor = if self.adapt_pix.is_some() { 0 } else { decor };
         let simd = match (S::rows16(&self.res_cur), S::rows16(&self.val_prev)) {
             (Some(r), Some(vp)) => {
                 let vc = S::rows16_mut(&mut self.val_cur).unwrap();
-                recon_row_simd(&p.layout, r, vp, vc, &self.widths, lw, row, pred, eff_decor)
+                recon_row_simd(layout, r, vp, vc, &self.widths, lw, row, pred, eff_decor)
             }
             _ => match (S::rows32(&self.res_cur), S::rows32(&self.val_prev)) {
                 (Some(r), Some(vp)) => {
                     let vc = S::rows32_mut(&mut self.val_cur).unwrap();
-                    recon_row_simd32(&p.layout, r, vp, vc, &self.widths, lw, row, pred, eff_decor)
+                    recon_row_simd32(layout, r, vp, vc, &self.widths, lw, row, pred, eff_decor)
                 }
                 _ => false,
             },
         };
         if !simd {
             recon_row_scalar_only(
-                &p.layout,
+                layout,
                 &self.res_cur,
                 &self.val_prev,
                 &mut self.val_cur,
@@ -6738,11 +6988,16 @@ impl<S: crate::px::Px> StripeCore<S> {
         } else {
             write_output_row(om, &self.val_cur, &self.widths, lw, out_row);
         }
-        self.finish_row(words, ahead_next)
+        self.finish_row(words, ahead_next, strict_terminal)
     }
 
-    /// End of a row: rotate the row buffers; overrun check after the last.
-    fn finish_row(&mut self, words: &[Words<'_>], ahead_next: bool) -> Result<(), Error> {
+    /// End of a row: rotate the row buffers; overrun/terminal check after the last.
+    fn finish_row(
+        &mut self,
+        words: &[Words<'_>],
+        ahead_next: bool,
+        strict_terminal: bool,
+    ) -> Result<(), Error> {
         core::mem::swap(&mut self.res_prev, &mut self.res_cur);
         core::mem::swap(&mut self.val_prev, &mut self.val_cur);
         if ahead_next {
@@ -6752,10 +7007,20 @@ impl<S: crate::px::Px> StripeCore<S> {
         self.row += 1;
         if self.row == self.rows {
             for (s, st) in self.states.iter().enumerate() {
-                if st.wp > words[s].len {
-                    return Err(Error::Corrupt("lane stream overrun"));
+                if strict_terminal {
+                    if st.wp != words[s].len {
+                        return Err(Error::Corrupt("V4 adaptive rANS stream length mismatch"));
+                    }
+                    check_runs_ended(st)?;
+                    if st.x != [crate::rans::RANS_L; NL] {
+                        return Err(Error::Corrupt("V4 adaptive rANS terminal state mismatch"));
+                    }
+                } else {
+                    if st.wp > words[s].len {
+                        return Err(Error::Corrupt("lane stream overrun"));
+                    }
+                    check_runs_ended(st)?;
                 }
-                check_runs_ended(st)?;
             }
         }
         Ok(())

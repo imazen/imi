@@ -5,6 +5,7 @@
 //! and whole-image slice entry points select this grammar from version 4.
 //! Default writers and the remaining consumers are tracked in the coverage doc.
 
+pub(crate) mod adaptive;
 pub(crate) mod admitted;
 pub(crate) mod coverage;
 pub(crate) mod decode;
