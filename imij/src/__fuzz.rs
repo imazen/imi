@@ -167,11 +167,11 @@ pub mod pivco {
     }
 }
 
-/// One North-context rANS group decoder (group tag 4 / feature 37) with
-/// reusable scratch, as the numeric decode worker holds it.
+/// One North-context rANS group decoder (`P_NCTX_U8` / `P_NCTX_U16`, feature 33
+/// `adaptive_models`, tag 0) with reusable scratch, as the numeric decode worker holds it.
 #[derive(Default)]
 pub struct RansNctxGroup {
-    scratch: crate::v4::rans_nctx::Scratch,
+    scratch: crate::v4::adaptive::nctx::Scratch,
 }
 
 impl RansNctxGroup {
@@ -179,7 +179,7 @@ impl RansNctxGroup {
         Self::default()
     }
 
-    /// Decodes one group body (no tag byte) into `output` rows of `stride`
+    /// Decodes one group body (no tag byte or `model_select`) into `output` rows of `stride`
     /// bytes. `adaptive_allowed` mirrors the file's `adaptive_color`
     /// feature. Returns the number of row polls on success.
     #[allow(clippy::too_many_arguments)]
@@ -195,7 +195,7 @@ impl RansNctxGroup {
         stride: usize,
     ) -> Result<usize, Error> {
         let mut polls = 0usize;
-        crate::v4::rans_nctx::decode_group(
+        crate::v4::adaptive::nctx::decode_group(
             (width, rows),
             channels,
             sample,
@@ -204,6 +204,7 @@ impl RansNctxGroup {
             stride,
             &mut self.scratch,
             adaptive_allowed,
+            true,
             &mut || {
                 polls += 1;
                 Ok(())
@@ -219,7 +220,7 @@ impl RansNctxGroup {
         channels: usize,
         bytes_per_sample: usize,
     ) -> Result<(u128, u128), Error> {
-        crate::v4::rans_nctx::execution_cost(
+        crate::v4::adaptive::nctx::execution_cost(
             u128::from(width),
             u128::from(rows),
             channels,
@@ -227,7 +228,7 @@ impl RansNctxGroup {
         )
     }
 
-    /// The writer's exact group body (no tag byte) for `src` rows.
+    /// The writer's exact group body (no tag byte or `model_select`) for `src` rows.
     #[cfg(feature = "encode")]
     #[allow(clippy::too_many_arguments)]
     pub fn encode(
@@ -239,7 +240,7 @@ impl RansNctxGroup {
         sample: SampleType,
         adaptive_color: bool,
     ) -> Result<alloc::vec::Vec<u8>, Error> {
-        crate::v4::rans_nctx::encode_group(
+        crate::v4::adaptive::nctx::encode_group(
             src,
             stride,
             (width, rows),

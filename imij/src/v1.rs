@@ -50,7 +50,6 @@ pub(crate) const H_ZSTD_GROUPS: u64 = 1 << 5;
 pub(crate) const H_ZSTD_DICT: u64 = 1 << 6;
 pub(crate) const H_ADAPTIVE_MODELS: u64 = 1 << 7;
 pub(crate) const H_FAST_LZ: u64 = 1 << 8;
-pub(crate) const H_RANS_NCTX: u64 = 1 << 9;
 pub(crate) const H_RECORDS: u64 = 1 << 1;
 /// Lab builds only: the head names its standalone-seeds bank (a bank byte
 /// follows `present`). Conforming decoders find the bit undefined
@@ -97,9 +96,6 @@ pub(crate) fn head_features(info: &ImageInfo, head: &[u8]) -> crate::parse::head
         }
         if present & H_FAST_LZ != 0 {
             tier1 = tier1.with(Feature::FastLz);
-        }
-        if present & H_RANS_NCTX != 0 {
-            tier1 = tier1.with(Feature::RansNctx);
         }
         if present & H_QUICK != 0 {
             if tier1.is_empty() {
@@ -530,9 +526,9 @@ fn encode_v4_frame_inner(
         && cfg.max_error == [0; 4]
         && cfg.rans_nctx
         && cfg.fast_lz.is_none()
-        && crate::v4::rans_nctx::supports_format(info.channels, info.sample)
+        && crate::v4::adaptive::nctx::supports_format(info.channels, info.sample)
     {
-        return crate::v4::rans_nctx::encode_direct(
+        return crate::v4::adaptive::nctx::encode_direct(
             crate::ImageRef::new(pixels, stride, info),
             meta,
             cfg,
@@ -2739,7 +2735,6 @@ pub(crate) struct Parsed<'a> {
     pub quick_bits: bool,
     pub zstd_groups: bool,
     pub fast_lz_groups: bool,
-    pub rans_nctx_groups: bool,
     pub zstd_shared: Option<alloc::sync::Arc<crate::v4::zstd_filter::SharedZstdContext>>,
     pub adaptive_models: Option<alloc::sync::Arc<crate::v4::adaptive::AdaptiveModelTable>>,
     pub info: ImageInfo,
@@ -3097,7 +3092,6 @@ impl Parsed<'_> {
             quick_bits: self.quick_bits,
             zstd_groups: self.zstd_groups,
             fast_lz_groups: self.fast_lz_groups,
-            rans_nctx_groups: self.rans_nctx_groups,
             zstd_shared: self.zstd_shared,
             adaptive_models: self.adaptive_models,
             info: self.info,
@@ -3381,7 +3375,7 @@ macro_rules! parse_head_body {
             | H_QUICK
             | H_QUICK_BITS
             | if cfg!(feature = "lab") { H_LAB_BANK } else { 0 }
-            | if $v4 { H_ADAPTIVE_MODELS | H_ZSTD_GROUPS | H_ZSTD_DICT | H_FAST_LZ | H_RANS_NCTX } else { 0 };
+            | if $v4 { H_ADAPTIVE_MODELS | H_ZSTD_GROUPS | H_ZSTD_DICT | H_FAST_LZ } else { 0 };
         if present & !known != 0 {
             return Err(Error::Unsupported("unknown lossless head field"));
         }
@@ -3391,13 +3385,6 @@ macro_rules! parse_head_body {
         let zstd_groups = present & H_ZSTD_GROUPS != 0;
         let zstd_dict = present & H_ZSTD_DICT != 0;
         let fast_lz_groups = present & H_FAST_LZ != 0;
-        let rans_nctx_groups = present & H_RANS_NCTX != 0;
-        if rans_nctx_groups && (!declared.allows(Feature::RansNctx)
-            || !quick || quick_bits || nested || adaptive_flag || zstd_groups
-            || !crate::v4::rans_nctx::supports_format(info.channels, info.sample))
-        {
-            return Err(Error::Corrupt("invalid V4 north-context rANS head"));
-        }
 
         if adaptive_flag {
             if !declared.allows(Feature::AdaptiveModels) {
@@ -3445,7 +3432,6 @@ macro_rules! parse_head_body {
         if quick
             && !zstd_groups
             && !fast_lz_groups
-            && !rans_nctx_groups
             && !declared.allows(Feature::QuickPixels)
         {
             return Err(Error::Corrupt(
@@ -3885,7 +3871,6 @@ macro_rules! parse_head_body {
             quick_bits,
             zstd_groups,
             fast_lz_groups,
-            rans_nctx_groups,
             zstd_shared,
             adaptive_models,
             info,
@@ -5744,8 +5729,8 @@ pub(crate) struct NumericShape {
     pub(crate) zstd_groups: bool,
     pub(crate) adaptive_nsum: bool,
     pub(crate) adaptive_cres: bool,
+    pub(crate) adaptive_nctx: bool,
     pub(crate) fast_lz_groups: bool,
-    pub(crate) rans_nctx_groups: bool,
 }
 
 #[derive(Default)]
@@ -5767,14 +5752,18 @@ enum NumericCoreKind {
 pub(crate) struct NumericCore {
     inner: NumericCoreKind,
     cres: crate::v4::adaptive::cres::CresScratch,
+    nctx: crate::v4::adaptive::nctx::Scratch,
     hybrid_zstd: crate::v4::zstd_filter::ZstdFilterScratch,
     fast_lz: crate::v4::fast_lz::FastLzScratch,
-    rans_nctx: crate::v4::rans_nctx::Scratch,
 }
 
 impl NumericCore {
     pub(crate) fn cres_scratch(&mut self) -> &mut crate::v4::adaptive::cres::CresScratch {
         &mut self.cres
+    }
+
+    pub(crate) fn nctx_scratch(&mut self) -> &mut crate::v4::adaptive::nctx::Scratch {
+        &mut self.nctx
     }
 
     pub(crate) fn zstd_filter_scratch(&mut self) -> &mut crate::v4::zstd_filter::ZstdFilterScratch {
@@ -5783,10 +5772,6 @@ impl NumericCore {
 
     pub(crate) fn fast_lz_scratch(&mut self) -> &mut crate::v4::fast_lz::FastLzScratch {
         &mut self.fast_lz
-    }
-
-    pub(crate) fn rans_nctx_scratch(&mut self) -> &mut crate::v4::rans_nctx::Scratch {
-        &mut self.rans_nctx
     }
 
     fn core16(&mut self) -> &mut StripeCore<u16> {

@@ -1,11 +1,67 @@
-use super::pixels::Sample;
+use super::super::freq::write_freq_table;
+use super::pixels::{self, Sample};
 use super::wire;
 use super::*;
 use crate::adapt_color::{AdaptWeights, DECOR_ADAPT_PIX};
+use crate::mapping::MapMode;
 use crate::rans::{EncSymbol, enc_advance_bits, enc_advance_sym, enc_renorm_bits, enc_renorm_sym};
-use crate::v1::{EncodeConfig, H_QUICK, H_RANS_NCTX};
-use crate::{ImageRef, Metadata, put_varint};
+use crate::v1::{EncodeConfig, H_ADAPTIVE_MODELS};
+use crate::{ImageInfo, ImageRef, Metadata, put_varint};
 use how_far::Pulse;
+
+/// Write one `P_NCTX_U8` (`is_u8 == true`) or `P_NCTX_U16` (`is_u8 == false`)
+/// `AdaptiveModelDef` record into `out`.
+pub(crate) fn write_nctx_model_def(is_u8: bool, out: &mut Vec<u8>) {
+    // h0: ctx_model=2 (NorthOnly, bits 0..2), scale_code=1 (log_m=9, bits 3..4),
+    //     pred_set=2 (Nctx5, bits 5..6), table_scope=1 (InlinePerGroup, bit 7) = 0xCA.
+    let h0 = 2 | (1 << 3) | (2 << 5) | (1 << 7);
+    out.push(h0);
+    if is_u8 {
+        // h1: nctx_code=0 (4), allow_runs=0, cross_channel=0, direct_u8=1, per_slot_predictors=1 = 0x30.
+        out.push((1 << 4) | (1 << 5));
+        // thresh_mode = 0 (default [0, 6, 24])
+        out.push(0);
+    } else {
+        // h1: nctx_code=0 (4), allow_runs=0, cross_channel=0, direct_u8=0, per_slot_predictors=1 = 0x20.
+        out.push(1 << 5);
+        // token_params: k=4, m=2 (64 tokens matching wire::hybrid / TokenCfg::new(4, 2, 16, ...))
+        out.push(4);
+        out.push(2);
+        // thresh_mode = 0 (default [16, 128, 1024])
+        out.push(0);
+    }
+}
+
+/// Build a V4 `H_ADAPTIVE_MODELS` lossless setup head with a single `P_NCTX_U8`
+/// or `P_NCTX_U16` model and optional extra presence bits (e.g. `H_FAST_LZ`).
+pub(crate) fn build_nctx_head(
+    info: &ImageInfo,
+    rows: usize,
+    gcols: usize,
+    extra_present: u64,
+) -> Vec<u8> {
+    let nch = info.channels.count();
+    let depth = info.sample.word_depth() as u8;
+    let is_u8 = info.sample == SampleType::U8;
+    let mut head = Vec::with_capacity(16 + nch * 4 + 12);
+    put_varint(&mut head, H_ADAPTIVE_MODELS | extra_present);
+    head.push(LANES as u8);
+    put_varint(&mut head, rows as u64);
+    put_varint(&mut head, gcols as u64);
+    for _ in 0..nch {
+        head.push(MapMode::Lsb as u8);
+        head.push(depth);
+        head.extend_from_slice(&0u16.to_le_bytes());
+    }
+    let mut tbl = Vec::with_capacity(10);
+    // table_flags: allow_const_slot = 1 (0x02), per_slot_select = 0.
+    tbl.push(super::super::TABLE_FLAG_ALLOW_CONST_SLOT);
+    tbl.push(1); // model_count = 1
+    write_nctx_model_def(is_u8, &mut tbl);
+    put_varint(&mut head, tbl.len() as u64);
+    head.extend_from_slice(&tbl);
+    head
+}
 
 pub(crate) fn encode_direct(
     image: ImageRef<'_>,
@@ -14,7 +70,7 @@ pub(crate) fn encode_direct(
     previews: &[Vec<u8>],
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
-    use super::super::emit::encode_numeric_v4_file;
+    use super::super::super::emit::encode_numeric_v4_file;
 
     let info = image.info;
     info.validate_precision()?;
@@ -85,19 +141,16 @@ pub(crate) fn encode_direct(
     .into_iter()
     .collect::<Result<Vec<_>, _>>()?;
 
-    let mut head = Vec::new();
-    put_varint(&mut head, H_QUICK | H_RANS_NCTX);
-    head.push(1);
-    put_varint(&mut head, rows as u64);
-    put_varint(&mut head, if across == 1 { 0 } else { group_w as u64 });
+    let gcols = if across == 1 { 0 } else { group_w };
+    let head = build_nctx_head(info, rows, gcols, 0);
     let mut features = crate::v1::head_features(info, &head);
-    if cfg.rans_nctx_adaptive_color && info.sample == SampleType::U8 && channels >= 3 {
+    if body.iter().any(|u| u.first() == Some(&DECOR_ADAPT_PIX)) {
         features = features.with(crate::Feature::AdaptiveColor);
     }
     encode_numeric_v4_file(info, meta, &head, &body, features, previews, None, pulse)
 }
 
-/// Exact group candidate, independent of the enclosing setup and group tag.
+/// Exact `NorthOnly` group body after `model_select` (and before any coder tag).
 pub(crate) fn encode_group(
     src: &[u8],
     stride: usize,
@@ -191,32 +244,51 @@ fn encode<T: Sample, const ALPHABET: usize>(
         }
     }
 
-    let pred_bytes = (3 * rows * n).div_ceil(8);
+    let pred_bytes = rows.saturating_sub(1).div_ceil(2);
     let mut out = Vec::new();
-    let max_bytes = pred_bytes
-        + 1
+    let max_bytes = 1
         + adapt.map_or(0, |w| w.byte_len(active))
-        + n * (2 + 4 * (ALPHABET * 2) + 68 + count * LANES * (bps * 2));
+        + n * (1 + pred_bytes + 4 * (1 + ALPHABET * 2) + 64 + 5 + count * LANES * (bps * 2));
     out.try_reserve_exact(max_bytes)
         .map_err(|_| Error::TooLarge)?;
-    out.resize(pred_bytes, 0);
     if let Some(weights) = adapt {
         out.push(DECOR_ADAPT_PIX);
         weights.write_to(&mut out, active);
     } else {
         out.push(if n == 1 { 0 } else { SUB_GREEN });
     }
+
     let mut residuals = Vec::new();
-    resize(&mut residuals, count, [T::default(); LANES])?;
     let mut candidates = Vec::new();
-    resize(&mut candidates, steps, [[T::default(); LANES]; 5])?;
     let mut contexts = Vec::new();
-    resize(&mut contexts, count, [0; LANES])?;
     let mut words = Vec::new();
-    words
-        .try_reserve_exact(count * LANES * bps)
-        .map_err(|_| Error::TooLarge)?;
-    for (ch, plane) in planes[..n].iter().enumerate() {
+
+    for plane in &planes[..n] {
+        let first = plane[0][0];
+        let is_const = plane.chunks_exact(steps).all(|row| {
+            widths
+                .iter()
+                .enumerate()
+                .all(|(lane, &w)| row[..w as usize].iter().all(|cell| cell[lane] == first))
+        });
+        if is_const {
+            out.push(0); // slot_mode = 0 (Constant sample value)
+            let val = first.to_u16().to_le_bytes();
+            out.extend_from_slice(&val[..bps]);
+            continue;
+        }
+        out.push(1); // slot_mode = 1 (Coded)
+        if residuals.is_empty() {
+            resize(&mut residuals, count, [T::default(); LANES])?;
+            resize(&mut candidates, steps, [[T::default(); LANES]; 5])?;
+            resize(&mut contexts, count, [0; LANES])?;
+            words
+                .try_reserve_exact(count * LANES * bps)
+                .map_err(|_| Error::TooLarge)?;
+        }
+        // Reserve per-slot 4-bit predictor nibble slice right before this slot's inline tables.
+        let pred_start = out.len();
+        out.resize(pred_start + pred_bytes, 0);
         for (y, row) in plane.chunks_exact(steps).enumerate() {
             pulse.check().map_err(|_| Error::Cancelled)?;
             let dst = &mut residuals[y * steps..][..steps];
@@ -231,8 +303,14 @@ fn encode<T: Sample, const ALPHABET: usize>(
                 clear_padding(dst, &widths);
             } else {
                 let north = &plane[(y - 1) * steps..][..steps];
-                let pred = simd::select_predictor(row, north, &widths, dst, &mut candidates);
-                put_predictor(&mut out[..pred_bytes], ch * rows + y, pred);
+                let local_pred = simd::select_predictor(row, north, &widths, dst, &mut candidates);
+                let wire_id = pixels::to_predict_id(local_pred);
+                let idx = y - 1;
+                if idx & 1 == 0 {
+                    out[pred_start + (idx >> 1)] |= wire_id;
+                } else {
+                    out[pred_start + (idx >> 1)] |= wire_id << 4;
+                }
             }
         }
         encode_channel::<T, ALPHABET>(
@@ -291,16 +369,6 @@ fn clear_padding<T: Sample>(dst: &mut [[T; LANES]], widths: &[u32; LANES]) {
         for cells in &mut dst[width as usize..] {
             cells[lane] = T::default();
         }
-    }
-}
-
-fn put_predictor(bytes: &mut [u8], index: usize, id: u8) {
-    let bit = index * 3;
-    let shift = bit % 8;
-    let pos = bit / 8;
-    bytes[pos] |= id << shift;
-    if shift > 5 {
-        bytes[pos + 1] |= id >> (8 - shift);
     }
 }
 
@@ -364,13 +432,6 @@ fn encode_channel<T: Sample, const ALPHABET: usize>(
     out: &mut Vec<u8>,
     pulse: &dyn Pulse,
 ) -> Result<(), Error> {
-    let first = residuals[0][0];
-    if residuals.iter().all(|cells| *cells == [first; LANES]) {
-        out.push(1);
-        let value = first.to_u16().to_le_bytes();
-        out.extend_from_slice(&value[..core::mem::size_of::<T>()]);
-        return Ok(());
-    }
     contexts[..steps].fill([0; LANES]);
     let mut counts = [[0u32; ALPHABET]; CONTEXTS];
     for (y, row) in residuals.chunks_exact(steps).enumerate() {
@@ -386,22 +447,19 @@ fn encode_channel<T: Sample, const ALPHABET: usize>(
             }
         }
     }
-    out.push(2);
-    let mask_pos = out.len();
-    out.push(0);
     let mut codes = [[EncSymbol::default(); ALPHABET]; CONTEXTS];
     for (c, counts) in counts.iter().enumerate() {
         let total = counts.iter().copied().sum::<u32>();
         if total == 0 {
+            let zeros = [0u32; ALPHABET];
+            write_freq_table(&zeros, SCALE as u32, true, out)?;
             continue;
         }
-        out[mask_pos] |= 1 << c;
         let freq = normalize(counts, total);
-        write_frequencies(&freq, out);
+        write_freq_table(&freq, SCALE as u32, c > 0, out)?;
         let mut start = 0u32;
         for (&f, slot) in freq.iter().zip(&mut codes[c]) {
             if f != 0 {
-                let f = u32::from(f);
                 *slot = EncSymbol::new(f, start);
                 start += f;
             }
@@ -440,7 +498,7 @@ fn encode_channel<T: Sample, const ALPHABET: usize>(
     for state in x {
         out.extend_from_slice(&state.to_le_bytes());
     }
-    out.extend_from_slice(&(words.len() as u32).to_le_bytes());
+    put_varint(out, words.len() as u64);
     for word in words.iter().rev() {
         out.extend_from_slice(&word.to_le_bytes());
     }
@@ -456,15 +514,16 @@ fn symbol<T: Sample>(cell: T) -> (usize, u32, u32) {
     }
 }
 
-fn normalize<const N: usize>(counts: &[u32; N], total: u32) -> [u16; N] {
+fn normalize<const N: usize>(counts: &[u32; N], total: u32) -> [u32; N] {
     let mut freq = counts.map(|count| {
         if count == 0 {
             0
         } else {
-            ((count * SCALE as u32 + total / 2) / total).max(1) as u16
+            ((u64::from(count) * SCALE as u64 + u64::from(total) / 2) / u64::from(total)).max(1)
+                as u32
         }
     });
-    let mut sum = freq.iter().map(|&f| usize::from(f)).sum::<usize>();
+    let mut sum = freq.iter().map(|&f| f as usize).sum::<usize>();
     if sum < SCALE {
         let best = counts
             .iter()
@@ -472,7 +531,7 @@ fn normalize<const N: usize>(counts: &[u32; N], total: u32) -> [u16; N] {
             .max_by_key(|&(i, n)| (n, core::cmp::Reverse(i)))
             .unwrap()
             .0;
-        freq[best] += (SCALE - sum) as u16;
+        freq[best] += (SCALE - sum) as u32;
     }
     while sum > SCALE {
         let best = freq
@@ -485,29 +544,4 @@ fn normalize<const N: usize>(counts: &[u32; N], total: u32) -> [u16; N] {
         sum -= 1;
     }
     freq
-}
-
-fn write_frequencies(freq: &[u16], out: &mut Vec<u8>) {
-    let mut pos = 0;
-    while pos < freq.len() {
-        match freq[pos] {
-            0 => {
-                let zeros = freq[pos..]
-                    .iter()
-                    .take(255)
-                    .take_while(|&&f| f == 0)
-                    .count();
-                out.extend_from_slice(&[0, zeros as u8]);
-                pos += zeros;
-            }
-            f @ 1..=127 => {
-                out.push(f as u8);
-                pos += 1;
-            }
-            f => {
-                out.extend_from_slice(&[(f as u8 & 127) | 128, (f >> 7) as u8]);
-                pos += 1;
-            }
-        }
-    }
 }

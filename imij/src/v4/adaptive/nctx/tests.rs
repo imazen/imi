@@ -1,3 +1,4 @@
+use super::super::freq::{TBL_MODE_SINGLE, TBL_MODE_UNUSED, TBL_MODE_ZERORUN};
 use super::*;
 use crate::{ImageInfo, ImageRef, ImiEncoderConfig, Metadata};
 use alloc::vec;
@@ -35,7 +36,7 @@ fn public_api_odd_geometry_exact() {
                         crate::header(&file)
                             .unwrap()
                             .features
-                            .contains(crate::Feature::RansNctx)
+                            .contains(crate::Feature::AdaptiveModels)
                     );
                     let stride = width * bpp + 3;
                     for threads in [1, 8] {
@@ -60,12 +61,22 @@ fn public_api_odd_geometry_exact() {
 }
 
 #[test]
-fn independent_constant_and_coded_wire_vectors() {
-    let mut coded = vec![0, 0, 2, 1, 128, 4, 0, 255];
+fn independent_coded_wire_vectors_and_strict_checks() {
+    // 1x1 Gray U8 with allow_const_slot=false: decor=0, 0 predictor bytes (row 0 implicit P_W),
+    // ctx0=SINGLE(0), ctx1..3=UNUSED, 16x RANS_L, varint(word_count=0).
+    let mut coded = vec![
+        0,
+        TBL_MODE_SINGLE,
+        0,
+        TBL_MODE_UNUSED,
+        TBL_MODE_UNUSED,
+        TBL_MODE_UNUSED,
+    ];
     for _ in 0..LANES {
         coded.extend_from_slice(&LOWER.to_le_bytes());
     }
-    coded.extend_from_slice(&[0; 4]);
+    coded.push(0); // word_count = 0
+
     let mut scratch = Scratch::default();
     let try_decode = |wire: &[u8], dst: &mut [u8], scratch: &mut Scratch| {
         decode_group(
@@ -77,35 +88,71 @@ fn independent_constant_and_coded_wire_vectors() {
             1,
             scratch,
             false,
+            false,
             &mut || Ok(()),
         )
     };
     let mut dst = [255];
-    try_decode(&[0, 0, 1, 19], &mut dst, &mut scratch).unwrap();
-    assert_eq!(dst, [19]);
     try_decode(&coded, &mut dst, &mut scratch).unwrap();
     assert_eq!(dst, [0]);
 
+    // With allow_const_slot=true: constant slot [decor=0, slot_mode=0, val=19] produces [19],
+    // and reserved slot_mode=2 is Corrupt.
+    decode_group(
+        (1, 1),
+        Channels::Gray,
+        SampleType::U8,
+        &[0, 0, 19],
+        &mut dst,
+        1,
+        &mut scratch,
+        false,
+        true,
+        &mut || Ok(()),
+    )
+    .unwrap();
+    assert_eq!(dst, [19]);
+    assert!(matches!(
+        decode_group(
+            (1, 1),
+            Channels::Gray,
+            SampleType::U8,
+            &[0, 2, 19],
+            &mut dst,
+            1,
+            &mut scratch,
+            false,
+            true,
+            &mut || Ok(()),
+        ),
+        Err(Error::Corrupt(_))
+    ));
+
+    // SINGLE(19) produces pixel 19.
+    let mut c19 = coded.clone();
+    c19[2] = 19;
+    try_decode(&c19, &mut dst, &mut scratch).unwrap();
+    assert_eq!(dst, [19]);
+
+    // Every truncation fails closed.
     for end in 0..coded.len() {
         assert!(matches!(
             try_decode(&coded[..end], &mut dst, &mut scratch),
             Err(Error::Corrupt(_))
         ));
     }
+
+    // Targeted corruption mutations:
     for (index, value) in [
-        (0, 5),
-        (0, 8),
-        (1, 1),
-        (2, 0),
-        (3, 0),
-        (3, 0x11),
-        (4, 129),
-        (5, 0),
-        (5, 3),
-        (7, 0),
-        (8 + 2, 0),
-        (8, 1),
-        (8 + 63, 1),
+        (0, 1),               // SubGreen on Gray
+        (0, 4),               // AdaptiveColor on Gray
+        (0, 5),               // reserved decor
+        (1, TBL_MODE_UNUSED), // ctx 0 unused is corrupt
+        (1, 4),               // reserved freq mode
+        (3, 4),               // reserved freq mode on ctx 1
+        (6 + 2, 0),           // initial state < RANS_L
+        (6, 1),               // lane 0 terminal state != RANS_L
+        (6 + 63, 1),          // lane 15 terminal state != RANS_L
     ] {
         let mut bad = coded.clone();
         bad[index] = value;
@@ -117,23 +164,85 @@ fn independent_constant_and_coded_wire_vectors() {
             "mutation {index} = {value}"
         );
     }
+
+    // Trailing byte rejected.
     let mut extra = coded.clone();
     extra.push(0);
     assert!(matches!(
         try_decode(&extra, &mut dst, &mut scratch),
         Err(Error::Corrupt(_))
     ));
-    let mut extra = coded;
-    extra[8 + 4 * LANES] = 1;
-    extra.extend_from_slice(&[0, 0]);
+
+    // Unconsumed rANS word rejected.
+    let mut extra_word = coded.clone();
+    *extra_word.last_mut().unwrap() = 1;
+    extra_word.extend_from_slice(&[0, 0]);
     assert!(matches!(
-        try_decode(&extra, &mut dst, &mut scratch),
+        try_decode(&extra_word, &mut dst, &mut scratch),
         Err(Error::Corrupt(_))
     ));
+
+    // Short output rejected.
     assert!(matches!(
-        try_decode(&[0, 0, 1, 0], &mut [], &mut scratch),
+        try_decode(&coded, &mut [], &mut scratch),
         Err(Error::Corrupt(_))
     ));
+
+    // 1x2 Gray U8: invalid Nctx5 predictor nibbles (4, 5, 6, 8..=15) and nonzero
+    // unused high nibble are rejected; valid Nctx5 nibbles {0, 1, 2, 3, 7} succeed.
+    let make_1x2 = |pred_byte: u8| {
+        let mut b = vec![
+            0,
+            pred_byte,
+            TBL_MODE_SINGLE,
+            0,
+            TBL_MODE_UNUSED,
+            TBL_MODE_UNUSED,
+            TBL_MODE_UNUSED,
+        ];
+        for _ in 0..LANES {
+            b.extend_from_slice(&LOWER.to_le_bytes());
+        }
+        b.push(0);
+        b
+    };
+    let mut out2 = [0u8; 2];
+    for good in [0u8, 1, 2, 3, 7] {
+        decode_group(
+            (1, 2),
+            Channels::Gray,
+            SampleType::U8,
+            &make_1x2(good),
+            &mut out2,
+            1,
+            &mut scratch,
+            false,
+            false,
+            &mut || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(out2, [0, 0]);
+    }
+    for bad in [4u8, 5, 6, 8, 9, 10, 15, 0x10, 0x70] {
+        assert!(
+            matches!(
+                decode_group(
+                    (1, 2),
+                    Channels::Gray,
+                    SampleType::U8,
+                    &make_1x2(bad),
+                    &mut out2,
+                    1,
+                    &mut scratch,
+                    false,
+                    false,
+                    &mut || Ok(()),
+                ),
+                Err(Error::Corrupt(_))
+            ),
+            "bad pred byte {bad:#x}"
+        );
+    }
 }
 
 #[test]
@@ -160,9 +269,9 @@ fn adaptive_color_uses_smaller_body_and_requires_feature() {
     };
     let ordinary = make(false);
     let adapted = make(true);
-    let decor_at = (3usize * rows * 3).div_ceil(8);
-    assert_eq!(ordinary[decor_at], SUB_GREEN);
-    assert_eq!(adapted[decor_at], crate::adapt_color::DECOR_ADAPT_PIX);
+    // Section 2.6: decor byte is byte 0 of the group body (after model_select).
+    assert_eq!(ordinary[0], SUB_GREEN);
+    assert_eq!(adapted[0], crate::adapt_color::DECOR_ADAPT_PIX);
     assert!(adapted.len() < ordinary.len());
     let mut scratch = Scratch::default();
     let mut out = vec![0; pixels.len()];
@@ -176,6 +285,7 @@ fn adaptive_color_uses_smaller_body_and_requires_feature() {
             stride,
             &mut scratch,
             enabled,
+            true,
             &mut || Ok(()),
         )
     };
@@ -211,6 +321,7 @@ fn cancellation_propagates_before_next_output_row() {
         stride,
         &mut Scratch::default(),
         false,
+        true,
         &mut || {
             rows += 1;
             if rows == 3 {
@@ -228,11 +339,27 @@ fn cancellation_propagates_before_next_output_row() {
 
 #[test]
 fn missing_north_context_is_corrupt() {
-    let mut body = vec![0, 0, 2, 1, 0, 1, 128, 4, 0, 254];
+    // 1x2 Gray U8: decor=0, pred_byte=0 (P_W for row 1),
+    // ctx0 = ZERORUN with sym 1 freq 512 (so row 0 emits residual 1 -> activity > 0 -> row 1 uses ctx 1),
+    // ctx1..3 = UNUSED (MISSING_ENTRY). Must fail closed with Corrupt.
+    let mut body = vec![
+        0,
+        0,
+        TBL_MODE_ZERORUN,
+        0,
+        1,
+        128,
+        4,
+        0,
+        254,
+        TBL_MODE_UNUSED,
+        TBL_MODE_UNUSED,
+        TBL_MODE_UNUSED,
+    ];
     for _ in 0..LANES {
         body.extend_from_slice(&LOWER.to_le_bytes());
     }
-    body.extend_from_slice(&[0; 4]);
+    body.push(0);
     let mut output = [0; 2];
     let result = decode_group(
         (1, 2),
@@ -242,6 +369,7 @@ fn missing_north_context_is_corrupt() {
         &mut output,
         1,
         &mut Scratch::default(),
+        false,
         false,
         &mut || Ok(()),
     );
@@ -295,7 +423,7 @@ fn strided_input_region_and_row_routes() {
 
 #[test]
 fn numeric_file_decodes_fast_lz_and_north_context_groups_together() {
-    use crate::v4::{GROUP_TAG_FAST_LZ, GROUP_TAG_RANS_NCTX};
+    use crate::v4::{GROUP_TAG_BASELINE, GROUP_TAG_FAST_LZ};
     use how_far::NoPulse;
 
     let (width, rows) = (53, 7);
@@ -309,8 +437,6 @@ fn numeric_file_decodes_fast_lz_and_north_context_groups_together() {
         SampleType::U8,
     );
     let small = ImageInfo::new(width as u32, rows as u32, Channels::Rgb, SampleType::U8);
-    // Borrow the opaque Fast LZ group from the ordinary writer. The test
-    // follows that writer through changes to its filter and codec prefix.
     let fast_file = ImiEncoderConfig::lossless()
         .tune_lossless(|t| t.fast_lz = Some(crate::v4::FastLzPreset::UltraFast))
         .encode_samples(
@@ -320,7 +446,7 @@ fn numeric_file_decodes_fast_lz_and_north_context_groups_together() {
         .unwrap();
     let [fast_body] = group_bodies(&fast_file).try_into().unwrap();
 
-    let mut north = vec![GROUP_TAG_RANS_NCTX];
+    let mut north = vec![GROUP_TAG_BASELINE];
     north.extend(
         encode::encode_group(
             &pixels[..rows * stride],
@@ -335,17 +461,11 @@ fn numeric_file_decodes_fast_lz_and_north_context_groups_together() {
     );
     let mut fast = vec![GROUP_TAG_FAST_LZ];
     fast.extend_from_slice(fast_body);
-    let mut head = Vec::new();
-    crate::put_varint(
-        &mut head,
-        crate::v1::H_QUICK | crate::v1::H_FAST_LZ | crate::v1::H_RANS_NCTX,
-    );
-    head.push(1);
-    crate::put_varint(&mut head, rows as u64);
-    head.push(0); // One column group.
+    let head = build_nctx_head(&info, rows, 0, crate::v1::H_FAST_LZ);
     let features = crate::v1::head_features(&info, &head);
     assert!(
-        features.contains(crate::Feature::FastLz) && features.contains(crate::Feature::RansNctx)
+        features.contains(crate::Feature::FastLz)
+            && features.contains(crate::Feature::AdaptiveModels)
     );
     let write = |north: Vec<u8>, fast: Vec<u8>| {
         crate::v4::emit::encode_numeric_v4_file(
@@ -366,9 +486,16 @@ fn numeric_file_decodes_fast_lz_and_north_context_groups_together() {
         crate::decode_into_threads(&mixed, &mut output, stride, threads).unwrap();
         assert_eq!(output, pixels);
     }
-    north[0] = 5;
-    let bad_tag = write(north, fast);
-    assert!(matches!(crate::decode(&bad_tag), Err(Error::Corrupt(_))));
+    // Retired/reserved group tags (3, 4, 5) must fail closed as Corrupt.
+    for bad_tag in [3u8, 4, 5] {
+        let mut bad = north.clone();
+        bad[0] = bad_tag;
+        let bad_file = write(bad, fast.clone());
+        assert!(
+            matches!(crate::decode(&bad_file), Err(Error::Corrupt(_))),
+            "tag {bad_tag} should be Corrupt"
+        );
+    }
 }
 
 fn group_bodies(file: &[u8]) -> Vec<&[u8]> {
@@ -413,7 +540,7 @@ fn group_bodies(file: &[u8]) -> Vec<&[u8]> {
 
 #[test]
 fn mixed_writer_keeps_the_smaller_body_in_each_group() {
-    use crate::v4::{FastLzPreset, GROUP_TAG_FAST_LZ, GROUP_TAG_RANS_NCTX};
+    use crate::v4::{FastLzPreset, GROUP_TAG_BASELINE, GROUP_TAG_FAST_LZ};
 
     let (width, rows) = (128, 128);
     let stride = width * 3;
@@ -461,16 +588,16 @@ fn mixed_writer_keeps_the_smaller_body_in_each_group() {
     let mut tags = Vec::new();
     for ((fast, north), got) in fast.into_iter().zip(north).zip(actual) {
         let (tag, body) = if north.len() < fast.len() {
-            (GROUP_TAG_RANS_NCTX, north)
+            (GROUP_TAG_BASELINE, north)
         } else {
             (GROUP_TAG_FAST_LZ, fast)
         };
         assert_eq!((got[0], &got[1..]), (tag, body));
         tags.push(tag);
     }
-    assert_eq!(tags, [GROUP_TAG_FAST_LZ, GROUP_TAG_RANS_NCTX]);
+    assert_eq!(tags, [GROUP_TAG_FAST_LZ, GROUP_TAG_BASELINE]);
     let header = crate::header(&mixed).unwrap();
-    assert!(header.features.contains(crate::Feature::RansNctx));
+    assert!(header.features.contains(crate::Feature::AdaptiveModels));
     assert!(header.features.contains(crate::Feature::FastLz));
     let mut output = vec![0; pixels.len()];
     crate::decode_into_threads(&mixed, &mut output, stride, 8).unwrap();

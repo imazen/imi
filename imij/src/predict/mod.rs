@@ -5,8 +5,8 @@
 //! * at x == 0: `w = n`, `nw = n`.
 //! * at x == width-1: `ne = n`.
 //!
-//! Shared across Tag 0 adaptive (`recon.rs` / `v1.rs`), Tag 1 rANS V2
-//! (`v4/rans_v2`), and Tag 4 North-context rANS (`v4/rans_nctx`).
+//! Shared across all Tag 0 V4 Adaptive rANS profiles (`NeighbourSum`,
+//! `ClusteredRes`, and `NorthOnly`) as well as V3 baseline (`recon.rs` / `v1.rs`).
 
 #[cfg(all(test, feature = "encode"))]
 #[path = "../predict_parity.rs"]
@@ -43,8 +43,8 @@ pub(crate) const P_REF_N: u8 = 9;
 pub(crate) const NUM_PREDICTORS_INTER: u8 = 10;
 
 /// Extended stateless modular-safe spatial predictors (IDs 7..=9 in the
-/// 10-predictor modular set; IDs 0..=6 match `P_W..=P_AVG_WNE`).
-/// Note: Tag 4 (`rans_nctx`) encodes `P_MOD_CLAMPED_GRAD` as local ID `4`.
+/// unified canonical 10-predictor table; IDs 0..=6 match `P_W..=P_AVG_WNE`).
+/// `Nctx5` admits `{0, 1, 2, 3, 7}` directly with zero remapping.
 pub(crate) const P_MOD_CLAMPED_GRAD: u8 = 7;
 pub(crate) const P_MOD_AVG_NNE: u8 = 8;
 pub(crate) const P_MOD_PLANAR3: u8 = 9;

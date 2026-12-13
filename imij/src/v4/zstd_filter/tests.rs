@@ -608,7 +608,7 @@ fn rgba_packed_rowmix_and_opaque_expand_match_scalar_across_tiers() {
 #[test]
 fn unknown_v4_head_bits_and_missing_tier1_features_are_rejected() {
     let info = crate::ImageInfo::new(8, 8, Channels::Rgb, SampleType::U8);
-    for unknown in [1 << 10, 1 << 11, 1 << 12, 1 << 13] {
+    for unknown in [1 << 9, 1 << 10, 1 << 11, 1 << 12, 1 << 13] {
         let mut head = Vec::new();
         put_varint(&mut head, unknown);
         assert!(matches!(
@@ -643,11 +643,6 @@ fn unknown_v4_head_bits_and_missing_tier1_features_are_rejected() {
             crate::v1::H_QUICK | crate::v1::H_FAST_LZ,
             1,
             crate::Feature::FastLz,
-        ),
-        (
-            crate::v1::H_QUICK | crate::v1::H_RANS_NCTX,
-            1,
-            crate::Feature::RansNctx,
         ),
     ] {
         let mut head = Vec::new();

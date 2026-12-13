@@ -10,9 +10,13 @@ use alloc::vec::Vec;
 use archmage::prelude::*;
 
 #[cfg(feature = "encode")]
-use super::{GROUP_TAG_FAST_LZ, GROUP_TAG_RANS_NCTX, rans_nctx};
+use super::adaptive::nctx;
 #[cfg(feature = "encode")]
-use crate::v1::{EncodeConfig, H_FAST_LZ, H_QUICK, H_RANS_NCTX};
+use super::{GROUP_TAG_BASELINE, GROUP_TAG_FAST_LZ};
+#[cfg(feature = "encode")]
+use crate::adapt_color::DECOR_ADAPT_PIX;
+#[cfg(feature = "encode")]
+use crate::v1::{EncodeConfig, H_FAST_LZ, H_QUICK};
 use crate::{Channels, Error, SampleType};
 #[cfg(feature = "encode")]
 use crate::{ImageInfo, ImageRef, Metadata, put_varint};
@@ -1460,7 +1464,7 @@ fn fits_memory_limit(
     };
     if mixed {
         let Ok((rans_bytes, _)) =
-            rans_nctx::execution_cost(gw, gh, info.channels.count(), info.sample.bytes())
+            nctx::execution_cost(gw, gh, info.channels.count(), info.sample.bytes())
         else {
             return false;
         };
@@ -1911,7 +1915,7 @@ pub(crate) fn encode_direct(
     let height = info.height as usize;
     check_extent(width, height, bpp, image.stride, image.pixels.len())?;
 
-    let mixed = cfg.rans_nctx && rans_nctx::supports_format(info.channels, info.sample);
+    let mixed = cfg.rans_nctx && nctx::supports_format(info.channels, info.sample);
     let adaptive_color = mixed
         && cfg.rans_nctx_adaptive_color
         && info.sample == SampleType::U8
@@ -1922,12 +1926,12 @@ pub(crate) fn encode_direct(
         .filter(|&c| c > 0 && c < width)
         .unwrap_or(width);
     if mixed {
-        group_w = group_w.min(rans_nctx::MAX_GROUP_WIDTH);
+        group_w = group_w.min(nctx::MAX_GROUP_WIDTH);
     }
     let gcols = if group_w == width { 0 } else { group_w };
     let mut max_rows = max_group_rows(group_w, bpp);
     if mixed {
-        max_rows = max_rows.min(rans_nctx::max_group_rows(group_w, info.channels.count()));
+        max_rows = max_rows.min(nctx::max_group_rows(group_w, info.channels.count()));
     }
     if max_rows == 0 {
         return Err(Error::TooLarge);
@@ -2054,7 +2058,7 @@ pub(crate) fn encode_direct(
                 pkt
             };
             if mixed {
-                let mut rans = rans_nctx::encode_group(
+                let mut rans = nctx::encode_group(
                     pixels,
                     image.stride,
                     (w, h),
@@ -2067,7 +2071,7 @@ pub(crate) fn encode_direct(
                 // choice on ties for deterministic lower-cost decoding.
                 if rans.len() < pkt.len() - tag_len {
                     rans.try_reserve(1).map_err(|_| Error::TooLarge)?;
-                    rans.insert(0, GROUP_TAG_RANS_NCTX);
+                    rans.insert(0, GROUP_TAG_BASELINE);
                     pkt = rans;
                 }
             }
@@ -2080,14 +2084,22 @@ pub(crate) fn encode_direct(
 
     let units: Vec<Vec<u8>> = encoded_chunks.into_iter().flatten().collect();
 
-    let mut head = Vec::with_capacity(16);
-    let present = H_QUICK | H_FAST_LZ | if mixed { H_RANS_NCTX } else { 0 };
-    put_varint(&mut head, present);
-    head.push(1);
-    put_varint(&mut head, stripe_rows as u64);
-    put_varint(&mut head, gcols as u64);
+    let head = if mixed {
+        nctx::build_nctx_head(info, stripe_rows, gcols, H_FAST_LZ)
+    } else {
+        let mut h = Vec::with_capacity(16);
+        put_varint(&mut h, H_QUICK | H_FAST_LZ);
+        h.push(1);
+        put_varint(&mut h, stripe_rows as u64);
+        put_varint(&mut h, gcols as u64);
+        h
+    };
     let mut features = crate::v1::head_features(info, &head);
-    if adaptive_color {
+    if mixed
+        && units
+            .iter()
+            .any(|u| u.first() == Some(&GROUP_TAG_BASELINE) && u.get(1) == Some(&DECOR_ADAPT_PIX))
+    {
         features = features.with(crate::Feature::AdaptiveColor);
     }
     super::emit::encode_numeric_v4_file(
@@ -2582,8 +2594,8 @@ mod tests {
                     let feats = header(&file).unwrap().features;
                     assert!(feats.contains(crate::Feature::FastLz));
                     assert!(
-                        !feats.contains(crate::Feature::RansNctx),
-                        "wide format must not emit H_RANS_NCTX"
+                        !feats.contains(crate::Feature::AdaptiveModels),
+                        "wide format must not emit H_ADAPTIVE_MODELS"
                     );
                     assert_routes_xxh3(&file, &info, &px);
                 }

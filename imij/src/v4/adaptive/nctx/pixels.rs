@@ -1,5 +1,9 @@
 use super::*;
 
+#[cfg(all(
+    feature = "encode",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 pub(super) const W: u8 = 0;
 #[cfg(all(
     feature = "encode",
@@ -16,10 +20,12 @@ pub(super) const AVG: u8 = 2;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 pub(super) const MED: u8 = 3;
+#[cfg(feature = "encode")]
 pub(super) const CLAMPED: u8 = 4;
 
-/// Maps Tag 4 wire predictor ID (`0..=4`) to the shared [`crate::predict`] ID
-/// (`P_W`, `P_N`, `P_AVG_WN`, `P_MED`, `P_MOD_CLAMPED_GRAD`).
+/// Maps local selector index (`0..=4`) to the canonical [`crate::predict`] /
+/// `PredSet::Nctx5` wire ID (`0, 1, 2, 3, 7`).
+#[cfg(feature = "encode")]
 #[inline(always)]
 pub(super) const fn to_predict_id(id: u8) -> u8 {
     if id == CLAMPED {

@@ -920,8 +920,8 @@ fn nctx_matrix(full: bool) -> Vec<Case> {
                         imij::header(&file)
                             .unwrap()
                             .features
-                            .contains(imij::Feature::RansNctx),
-                        "{ch:?}/{st:?} {w}x{h} coder {coder}: no North-context feature"
+                            .contains(imij::Feature::AdaptiveModels),
+                        "{ch:?}/{st:?} {w}x{h} coder {coder}: no AdaptiveModels feature"
                     );
                     cases.push(Case {
                         label: format!(

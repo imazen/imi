@@ -27,6 +27,7 @@ use crate::{ByteReader, Channels, Error, ImageInfo, SampleType};
 
 pub(crate) mod cres;
 pub(crate) mod freq;
+pub(crate) mod nctx;
 pub(crate) mod nsum;
 
 #[cfg(all(test, feature = "encode"))]
@@ -402,6 +403,14 @@ pub(crate) enum AdmittedProfile {
     /// `SetupImmutable`, `allow_runs=1`, `direct_u8=0`, `per_slot_predictors=1`,
     /// exact identity U8 Gray/RGB/RGBA, `k in 3..=5, m=2, rk=k, rm=2`.
     ClusteredResL9,
+    /// `P_NCTX_U8`: `NorthOnly`, `log_m=9`, `nctx=4`, `Nctx5`, `InlinePerGroup`,
+    /// `allow_runs=0`, `cross_channel=0`, `direct_u8=1`, `per_slot_predictors=1`,
+    /// `thresh_mode=0`, exact identity U8 Gray/RGB/RGBA.
+    NorthOnlyU8,
+    /// `P_NCTX_U16`: `NorthOnly`, `log_m=9`, `nctx=4`, `Nctx5`, `InlinePerGroup`,
+    /// `allow_runs=0`, `cross_channel=0`, `direct_u8=0`, `per_slot_predictors=1`,
+    /// `k=4, m=2`, `thresh_mode=0`, exact identity U16/F16 Gray/RGB/RGBA.
+    NorthOnlyU16,
 }
 
 impl AdmittedProfile {
@@ -475,6 +484,39 @@ impl AdmittedProfile {
                 return Some(Self::ClusteredResL9);
             }
         }
+        if hdr.ctx_model == CtxModel::NorthOnly
+            && hdr.log_m == 9
+            && hdr.nctx == 4
+            && hdr.pred_set == PredSet::Nctx5
+            && hdr.table_scope == TableScope::InlinePerGroup
+            && !hdr.allow_runs
+            && !hdr.cross_channel
+            && hdr.per_slot_predictors
+            && hdr.thresh_mode == 0
+            && !layout.is_near()
+            && nctx::supports_format(info.channels, info.sample)
+        {
+            let depth = info.sample.word_depth();
+            let nch = info.channels.count();
+            let ident_ok = layout.maps.len() == nch
+                && layout.slot_bits.len() == nch
+                && layout
+                    .maps
+                    .iter()
+                    .all(|m| m.is_identity(depth) && u32::from(m.bits) == depth);
+            if ident_ok {
+                if info.sample == SampleType::U8 && hdr.direct_u8 {
+                    return Some(Self::NorthOnlyU8);
+                }
+                if matches!(info.sample, SampleType::U16 | SampleType::F16)
+                    && !hdr.direct_u8
+                    && hdr.k == 4
+                    && hdr.m == 2
+                {
+                    return Some(Self::NorthOnlyU16);
+                }
+            }
+        }
         None
     }
 }
@@ -483,6 +525,8 @@ impl AdmittedProfile {
 pub(crate) enum AdaptiveModel {
     NeighbourSumStd(nsum::NsumModel),
     ClusteredRes(cres::CresModel),
+    NorthOnlyU8,
+    NorthOnlyU16,
 }
 
 impl AdaptiveModel {
@@ -491,6 +535,7 @@ impl AdaptiveModel {
         match self {
             Self::NeighbourSumStd(_) => CtxModel::NeighbourSum,
             Self::ClusteredRes(_) => CtxModel::ClusteredRes,
+            Self::NorthOnlyU8 | Self::NorthOnlyU16 => CtxModel::NorthOnly,
         }
     }
 
@@ -506,6 +551,8 @@ impl AdaptiveModel {
                     AdmittedProfile::ClusteredResL9
                 }
             }
+            Self::NorthOnlyU8 => AdmittedProfile::NorthOnlyU8,
+            Self::NorthOnlyU16 => AdmittedProfile::NorthOnlyU16,
         }
     }
 
@@ -518,7 +565,6 @@ impl AdaptiveModel {
 /// Immutable V4 Adaptive Model Table retained in setup (`H_ADAPTIVE_MODELS`).
 pub(crate) struct AdaptiveModelTable {
     pub(crate) per_slot_select: bool,
-    #[allow(dead_code)]
     pub(crate) allow_const_slot: bool,
     pub(crate) models: Vec<AdaptiveModel>,
     pub(crate) wire_bytes: usize,
@@ -572,6 +618,7 @@ impl AdaptiveModelTable {
         let mut expanded_lut_bytes = 0u128;
         let mut retained_bytes = core::mem::size_of::<Self>() as u128;
         let mut any_unadmitted = false;
+        let mut all_north_only = true;
 
         for _ in 0..model_count {
             let hdr = ModelHeader::parse(&mut r, layout, lanes)?;
@@ -584,18 +631,24 @@ impl AdaptiveModelTable {
             }
             match AdmittedProfile::admit(&hdr, info, layout) {
                 Some(AdmittedProfile::NeighbourSumStd) => {
+                    all_north_only = false;
                     nsum::validate_slot_tables(&mut r, layout, hdr.k, hdr.m)?;
                     retained_bytes = retained_bytes
                         .checked_add(nsum::retained_bytes(ns))
                         .ok_or(Error::TooLarge)?;
                 }
                 Some(AdmittedProfile::ClusteredResL8 | AdmittedProfile::ClusteredResL9) => {
+                    all_north_only = false;
                     cres::validate_slot_tables(&mut r, layout, hdr.log_m, hdr.nctx, hdr.k)?;
                     retained_bytes = retained_bytes
                         .checked_add(cres::retained_bytes(ns, hdr.log_m))
                         .ok_or(Error::TooLarge)?;
                 }
+                Some(AdmittedProfile::NorthOnlyU8 | AdmittedProfile::NorthOnlyU16) => {
+                    // InlinePerGroup: no setup slot tables or setup LUTs.
+                }
                 None => {
+                    all_north_only = false;
                     any_unadmitted = true;
                     hdr.validate_generic_slot_tables(&mut r, layout)?;
                 }
@@ -604,7 +657,7 @@ impl AdaptiveModelTable {
         if r.remaining() != 0 {
             return Err(Error::Corrupt("V4 adaptive model table trailing bytes"));
         }
-        if allow_const_slot {
+        if allow_const_slot && !all_north_only {
             return Err(Error::Unsupported(
                 "V4 adaptive model constant-slot shortcut",
             ));
@@ -672,6 +725,12 @@ impl AdaptiveModelTable {
                     let md = cres::parse_slot_tables(&mut r, layout, hdr.log_m, hdr.nctx, hdr.k)?;
                     models.push(AdaptiveModel::ClusteredRes(md));
                 }
+                AdmittedProfile::NorthOnlyU8 => {
+                    models.push(AdaptiveModel::NorthOnlyU8);
+                }
+                AdmittedProfile::NorthOnlyU16 => {
+                    models.push(AdaptiveModel::NorthOnlyU16);
+                }
             }
         }
         if r.remaining() != 0 {
@@ -706,6 +765,13 @@ impl AdaptiveModelTable {
         self.models
             .iter()
             .any(|m| matches!(m, AdaptiveModel::ClusteredRes(_)))
+    }
+
+    #[inline]
+    pub(crate) fn has_nctx(&self) -> bool {
+        self.models
+            .iter()
+            .any(|m| matches!(m, AdaptiveModel::NorthOnlyU8 | AdaptiveModel::NorthOnlyU16))
     }
 
     #[inline]
@@ -790,13 +856,13 @@ impl AdaptiveModelTable {
             CtxModel::NeighbourSum => {
                 let first_ref = match &self.models[usize::from(slot_ids[0])] {
                     AdaptiveModel::NeighbourSumStd(md) => &md.slots[0],
-                    AdaptiveModel::ClusteredRes(_) => unreachable!("checked uniform family"),
+                    _ => unreachable!("checked uniform family"),
                 };
                 let mut slot_models = [first_ref; MAX_SLOTS];
                 for (s, dst) in slot_models.iter_mut().enumerate().take(ns) {
                     match &self.models[usize::from(slot_ids[s])] {
                         AdaptiveModel::NeighbourSumStd(md) => *dst = &md.slots[s],
-                        AdaptiveModel::ClusteredRes(_) => unreachable!("checked uniform family"),
+                        _ => unreachable!("checked uniform family"),
                     }
                 }
                 nsum::decode_group_after_select(
@@ -821,13 +887,13 @@ impl AdaptiveModelTable {
                 }
                 let first_ref = match &self.models[usize::from(slot_ids[0])] {
                     AdaptiveModel::ClusteredRes(md) => &md.slots[0],
-                    AdaptiveModel::NeighbourSumStd(_) => unreachable!("checked uniform family"),
+                    _ => unreachable!("checked uniform family"),
                 };
                 let mut slot_models = [first_ref; 4];
                 for (s, dst) in slot_models.iter_mut().enumerate().take(ns) {
                     match &self.models[usize::from(slot_ids[s])] {
                         AdaptiveModel::ClusteredRes(md) => *dst = &md.slots[s],
-                        AdaptiveModel::NeighbourSumStd(_) => unreachable!("checked uniform family"),
+                        _ => unreachable!("checked uniform family"),
                     }
                 }
                 cres::decode_group_after_select(
@@ -843,7 +909,18 @@ impl AdaptiveModelTable {
                     check_row,
                 )
             }
-            CtxModel::NorthOnly => Err(Error::Unsupported("V4 adaptive model profile")),
+            CtxModel::NorthOnly => nctx::decode_group_after_select(
+                (width, rows),
+                info.channels,
+                info.sample,
+                &mut r,
+                output,
+                stride,
+                core.nctx_scratch(),
+                adaptive_color_allowed,
+                self.allow_const_slot,
+                &mut || check_row(),
+            ),
         }
     }
 }
