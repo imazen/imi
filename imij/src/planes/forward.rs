@@ -324,6 +324,7 @@ impl<W: Write, S: Read + Write + Seek> PlaneSetWriter<W, S> {
                             plane.sample,
                         );
                         info.cicp = plane.cicp;
+                        info.set_parametric_cicp(plane.parametric_cicp);
                         let mut bits = [0; 4];
                         for p in &self.dir.planes {
                             for l in &p.levels {
@@ -347,7 +348,7 @@ impl<W: Write, S: Read + Write + Seek> PlaneSetWriter<W, S> {
             if encoded.len() as u64 > self.limits.max_record_bytes.min(self.limits.max_tile_bytes) {
                 return Err(Error::TooLarge.into());
             }
-            super::decode::native_profile(
+            super::decode::native_profile_with_parametric(
                 encoded,
                 info.width,
                 info.height,
@@ -355,6 +356,7 @@ impl<W: Write, S: Read + Write + Seek> PlaneSetWriter<W, S> {
                 info.sample,
                 coding,
                 info.cicp,
+                info.parametric_cicp().copied(),
                 Some(core::array::from_fn(|c| info.channel_bits(c).unwrap_or(0))),
             )?;
             self.publish(record_id, encoded)

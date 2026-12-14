@@ -45,7 +45,10 @@ impl Layout {
             Channels::Gray | Channels::GrayAlpha | Channels::Scalar => &[0],
             Channels::Rgb | Channels::Rgba => &[1, 0, 2],
             Channels::Cmyk => &[0, 1, 2, 3],
-            Channels::Oklab | Channels::OklabAlpha => &[0, 1, 2],
+            Channels::Oklab
+            | Channels::OklabAlpha
+            | Channels::Perceptual
+            | Channels::PerceptualAlpha => &[0, 1, 2],
         };
         let color_slots = color.len();
         let alpha = channels.has_alpha().then_some(nch - 1);

@@ -89,6 +89,7 @@ fn metadata_survives_and_the_chunk_is_not_returned_as_metadata() {
     m.gain_map = Some(GainMap {
         params,
         alt_cicp: None,
+        alt_parametric_cicp: None,
         alt_icc: None,
         image: gain,
     });

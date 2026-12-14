@@ -49,6 +49,12 @@ mod encode;
 mod float_guarantees;
 mod float_quant;
 pub use float_guarantees::FloatGuarantees;
+mod parametric_cicp;
+pub use parametric_cicp::{
+    Chromaticity, CustomPrimaries, Gamma, HlgRendering, ParametricCicp, PerceptualSpace,
+};
+mod resource_hint;
+pub use resource_hint::{MetadataLimits, ResourceHint, ResourceProfileTier, SecurityProfile};
 mod frames;
 mod lossy;
 pub mod mapping;
@@ -230,6 +236,12 @@ pub enum Channels {
     OklabAlpha = 7,
     /// One non-color component in numeric coding (header versions 3 and 4).
     Scalar = 8,
+    /// Native 3-channel perceptual/cylindrical space identified by
+    /// `HEADER_PARAMETRIC_CICP` bit 4 (lossless-only, `Feature::PixelModels`).
+    Perceptual = 9,
+    /// Native 3-channel perceptual/cylindrical space followed by alpha
+    /// (`HEADER_PARAMETRIC_CICP` bit 4, lossless-only, `Feature::PixelModels`).
+    PerceptualAlpha = 10,
 }
 
 impl Channels {
@@ -237,20 +249,25 @@ impl Channels {
         match self {
             Self::Gray | Self::Scalar => 1,
             Self::GrayAlpha => 2,
-            Self::Rgb | Self::Oklab => 3,
-            Self::Rgba | Self::Cmyk | Self::OklabAlpha => 4,
+            Self::Rgb | Self::Oklab | Self::Perceptual => 3,
+            Self::Rgba | Self::Cmyk | Self::OklabAlpha | Self::PerceptualAlpha => 4,
         }
     }
     pub fn has_alpha(self) -> bool {
         matches!(
             self,
-            Channels::GrayAlpha | Channels::Rgba | Channels::OklabAlpha
+            Channels::GrayAlpha | Channels::Rgba | Channels::OklabAlpha | Channels::PerceptualAlpha
         )
     }
     pub fn color_count(self) -> usize {
         match self {
             Channels::Gray | Channels::GrayAlpha => 1,
-            Channels::Rgb | Channels::Rgba | Channels::Oklab | Channels::OklabAlpha => 3,
+            Channels::Rgb
+            | Channels::Rgba
+            | Channels::Oklab
+            | Channels::OklabAlpha
+            | Channels::Perceptual
+            | Channels::PerceptualAlpha => 3,
             Channels::Cmyk => 4,
             Channels::Scalar => 0,
         }
@@ -258,12 +275,19 @@ impl Channels {
     pub(crate) fn is_native_model(self) -> bool {
         matches!(
             self,
-            Self::Cmyk | Self::Oklab | Self::OklabAlpha | Self::Scalar
+            Self::Cmyk
+                | Self::Oklab
+                | Self::OklabAlpha
+                | Self::Scalar
+                | Self::Perceptual
+                | Self::PerceptualAlpha
         )
     }
     pub(crate) fn default_cicp(self) -> Cicp {
         match self {
-            Self::Cmyk | Self::Scalar => Cicp::UNSPECIFIED,
+            Self::Cmyk | Self::Scalar | Self::Perceptual | Self::PerceptualAlpha => {
+                Cicp::UNSPECIFIED
+            }
             Self::Oklab | Self::OklabAlpha => Cicp {
                 color_primaries: 1,
                 transfer_characteristics: 2,
@@ -283,6 +307,8 @@ impl Channels {
             6 => Self::Oklab,
             7 => Self::OklabAlpha,
             8 => Self::Scalar,
+            9 => Self::Perceptual,
+            10 => Self::PerceptualAlpha,
             _ => return None,
         })
     }
@@ -508,6 +534,7 @@ pub struct ImageInfo {
     /// that same code grid. Floats always use their complete representation.
     /// Prefer [`Self::with_significant_bits`] to construct this declaration.
     pub significant_bits: [u8; 4],
+    parametric_cicp: Option<ParametricCicp>,
 }
 
 impl ImageInfo {
@@ -520,12 +547,28 @@ impl ImageInfo {
             cicp: channels.default_cicp(),
             alpha_mode: AlphaMode::Straight,
             significant_bits: [0; 4],
+            parametric_cicp: None,
         }
     }
-    /// Returns `true` when header CICP is specified (not `Cicp::UNSPECIFIED`),
+    /// Attach parametric CICP extension parameters (`HEADER_PARAMETRIC_CICP = 31`).
+    #[must_use]
+    pub fn with_parametric_cicp(mut self, parametric: ParametricCicp) -> Self {
+        self.parametric_cicp = Some(parametric);
+        self
+    }
+    /// Set or clear parametric CICP extension parameters.
+    pub fn set_parametric_cicp(&mut self, parametric: Option<ParametricCicp>) {
+        self.parametric_cicp = parametric;
+    }
+    /// Parametric CICP extension parameters carried in `HEADER_PARAMETRIC_CICP`, if present.
+    #[must_use]
+    pub fn parametric_cicp(&self) -> Option<&ParametricCicp> {
+        self.parametric_cicp.as_ref()
+    }
+    /// Returns `true` when header CICP (standard or parametric) is specified,
     /// making header CICP authoritative over any ancillary `iCCP` chunk.
     pub fn has_specified_cicp(&self) -> bool {
-        self.cicp != Cicp::UNSPECIFIED
+        self.cicp != Cicp::UNSPECIFIED || self.parametric_cicp.is_some()
     }
     /// Returns `true` when an attached `iCCP` chunk is the authoritative color
     /// description (only when header CICP is unspecified and the channel model
@@ -728,6 +771,8 @@ pub struct Metadata {
     pub orientation: u8,
     /// ISO 21496-1 gain map.
     pub gain_map: Option<GainMap>,
+    /// Optional upfront metadata resource hint emitted as `HEADER_RESOURCE_HINT = 8`.
+    pub resource_hint: Option<ResourceHint>,
     /// Ancillary chunks kept in file order. Typed optional records include
     /// [`Metadata::color_origin`] and [`item_metadata::ItemMetadata`].
     pub chunks: Vec<Chunk>,

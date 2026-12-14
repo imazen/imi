@@ -249,6 +249,8 @@ fn role_byte(role: &PlaneRole) -> u8 {
         PlaneRole::ComplexReal => 12,
         PlaneRole::ComplexImaginary => 13,
         PlaneRole::Scalar => 14,
+        PlaneRole::ChromaCb => 15,
+        PlaneRole::ChromaCr => 16,
         PlaneRole::Custom(_) => 255,
     }
 }
@@ -269,6 +271,8 @@ fn read_role(r: &mut Reader<'_>, limits: PlaneSetLimits) -> Result<PlaneRole, Er
         12 => PlaneRole::ComplexReal,
         13 => PlaneRole::ComplexImaginary,
         14 => PlaneRole::Scalar,
+        15 => PlaneRole::ChromaCb,
+        16 => PlaneRole::ChromaCr,
         255 => PlaneRole::Custom(r.text(limits)?),
         // Roles are a registry a later version may extend.
         _ => return Err(Error::Unsupported("unknown plane role")),
@@ -388,6 +392,27 @@ pub(super) fn encode_with_pages(
         w.put(&images.encode(limits)?)?;
         out.record(crate::registry::DIRECTORY_IMAGES, w)?;
     }
+    let param_count = dir
+        .planes
+        .iter()
+        .filter(|p| p.parametric_cicp.is_some())
+        .count();
+    if param_count > 0 {
+        let mut buf = Vec::new();
+        crate::put_varint(&mut buf, param_count as u64);
+        for (idx, p) in dir.planes.iter().enumerate() {
+            if let Some(pc) = &p.parametric_cicp {
+                let mut rec = Vec::with_capacity(48);
+                pc.encode(&mut rec)?;
+                crate::put_varint(&mut buf, idx as u64);
+                crate::put_varint(&mut buf, rec.len() as u64);
+                buf.extend_from_slice(&rec);
+            }
+        }
+        let mut w = Writer::new(limits);
+        w.put(&buf)?;
+        out.record(crate::registry::DIRECTORY_PLANE_PARAMETRIC_CICP, w)?;
+    }
     Ok(out.bytes)
 }
 
@@ -405,6 +430,7 @@ pub(super) fn decode(
     let (mut primary, mut tiles, mut plane_list, mut attached) = (None, None, None, None);
     let mut images = None;
     let mut paged = None;
+    let mut plane_parametric = None;
     head_records(bytes, |id, rec| {
         match crate::registry::directory_id(version, id) {
             D_PRIMARY => primary = Some(rec),
@@ -414,6 +440,9 @@ pub(super) fn decode(
             crate::registry::DIRECTORY_RECORD_PAGES if version == 4 => paged = Some(rec),
             crate::registry::DIRECTORY_IMAGES if version == 4 => {
                 images = Some(ImageDirectory::read(rec, limits)?)
+            }
+            crate::registry::DIRECTORY_PLANE_PARAMETRIC_CICP if version == 4 => {
+                plane_parametric = Some(rec)
             }
             _ if id & 1 == 1 => {
                 return Err(Error::Unsupported("unknown plane directory record"));
@@ -550,11 +579,33 @@ pub(super) fn decode(
             },
             units,
             cicp,
+            parametric_cicp: None,
             icc_profile,
             levels,
         });
     }
     r.finish()?;
+    if let Some(rec) = plane_parametric {
+        let mut pr = crate::ByteReader::new(rec);
+        let count = pr.var_usize()?;
+        if count == 0 || count > planes.len() {
+            return Err(Error::Corrupt("plane parametric CICP count"));
+        }
+        let mut prev: Option<usize> = None;
+        for _ in 0..count {
+            let idx = pr.var_usize()?;
+            if idx >= planes.len() || prev.is_some_and(|p| idx <= p) {
+                return Err(Error::Corrupt("plane parametric CICP index"));
+            }
+            prev = Some(idx);
+            let len = pr.var_usize()?;
+            let pc = crate::ParametricCicp::parse(pr.bytes(len)?)?;
+            planes[idx].parametric_cicp = Some(pc);
+        }
+        if pr.remaining() != 0 {
+            return Err(Error::Corrupt("plane parametric CICP trailing bytes"));
+        }
+    }
     let mut r = Reader::new(attached.unwrap_or(&[0; 4]));
     let n = r.count(limits.max_attachments, 13)?;
     let mut attachments = Vec::new();

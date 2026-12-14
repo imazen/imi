@@ -139,6 +139,28 @@ with no `HEADER_PARAMETRIC_CICP` record; encoders writing ICC-authoritative
 RGB/Gray images must explicitly emit `F_CICP = (2, 2, 0, 1)`. The same rule
 applies to `PlaneDescriptor` color declarations in plane sets.
 
+**Parametric CICP (`Feature::ParametricCicp = 37`, `HEADER_PARAMETRIC_CICP = 31`).**
+Critical header record `31` (gated by feature `37`) extends header CICP to full
+`zenpixels 0.6.0` color parity without adding bytes to standard H.273 files:
+- `flags: varint` (`0` → `Corrupt`; `flags & !0x1F != 0` → `Unsupported`):
+  - bit 0: `custom_primaries` (32 B: eight big-endian `i32` `s15Fixed16Number` `[xR, yR, xG, yG, xB, yB, xw, yw]`, requires `CP == 2`, mutually exclusive with bits 3 and 4, invertible projective RGB→XYZ matrix).
+  - bit 1: `custom_gamma` (4 B BE `f32` decoding exponent `0.0 < gamma <= 100.0`, requires `TC == 2`, mutually exclusive with bits 2 and 4).
+  - bit 2: `hlg_rendering` (12 B BE `f32` triple `peak_nits > 0`, `0 <= black_nits <= 0.01 * peak_nits` rejecting `-0.0`, `0.5 <= system_gamma <= 3.0`, requires `TC == 18`, mutually exclusive with bits 1 and 4).
+  - bit 3: `white_point` (8 B: two BE `i32` `s15Fixed16Number` `[xw, yw]`, physical CIE 1931 `xw > 0, yw > 0, xw + yw < 1`, valid only when `CP == 10` XYZ or achromatic Gray/GrayAlpha/mono planar `Y` with `CP == 2`, mutually exclusive with bits 0 and 4).
+  - bit 4: `perceptual_space` (1 B: `0=Oklch, 1=CieLab, 2=CieLch, 3=Jzazbz, 4=Jzczhz, 5=Hsl, 6=Hsv`; `>6` → `Unsupported`; mutually exclusive with bits `0..=3`; valid and required ONLY on `Channels::Perceptual (9)` / `PerceptualAlpha (10)` with `Cicp::UNSPECIFIED` and `Coding::Lossless`).
+- Plane sets may attach per-plane parametric CICP via critical directory record `103` (`DIRECTORY_PLANE_PARAMETRIC_CICP`, sorted `(plane_index, len, payload)` entries, bit 4 forbidden) and lift `MC != 0` on `Luma`/`ChromaCb`/`ChromaCr` planes.
+
+**Metadata Resource Hint (`HEADER_RESOURCE_HINT = 8`).**
+Ignorable header record `8` (feature `none`, omitted when absent) advertises upfront
+expanded metadata requirements for O(1) header-time admission under caller
+`SecurityProfile::{WebUntrusted, LocalTrusted, Unbounded}` / `MetadataLimits`:
+- `flags: varint` (`0` → `Corrupt`; `flags & !0x0F != 0` → `Unsupported`):
+  - bit 0: `total_metadata_raw_bytes: varint`
+  - bit 1: `max_single_metadata_raw_bytes: varint`
+  - bit 2: `max_cbor_depth: varint` (`u32`)
+  - bit 3: `profile_tier: u8` (`0=WebCompact <=16 MiB`, `1=Extended <=256 MiB`, `2=Large >256 MiB`; `>2` → `Unsupported`).
+- Exceeding caller `SecurityProfile` / `MetadataLimits` returns `Error::TooLarge` at header parse before allocating metadata chunks. If actual expanded metadata or CBOR depth exceeds a present hint, decoders reject with `Error::Corrupt`.
+
 ### 1.1 Plane-set composition
 
 Plane role **14, Scalar** describes a non-color plane. It has unspecified

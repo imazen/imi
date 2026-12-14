@@ -54,9 +54,11 @@ fn full_meta() -> Metadata {
         gain_map: Some(GainMap {
             params: params(),
             alt_cicp: Some(Cicp::BT2100_PQ),
+            alt_parametric_cicp: None,
             alt_icc: Some(vec![9; 40]),
             image: gm_img,
         }),
+        resource_hint: None,
         chunks: vec![
             Chunk {
                 tag: *b"vnDr",
@@ -312,6 +314,7 @@ fn gain_map_params_are_checked_and_bad_chunks_tolerated() {
         gain_map: Some(GainMap {
             params: p,
             alt_cicp: None,
+            alt_parametric_cicp: None,
             alt_icc: None,
             image,
         }),

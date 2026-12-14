@@ -76,12 +76,15 @@ feature_ids! {
     FEATURE_ZSTD_GROUPS = 34, "zstd_groups";
     FEATURE_ZSTD_DICT = 35, "zstd_dict";
     FEATURE_FAST_LZ = 36, "fast_lz";
+    FEATURE_PARAMETRIC_CICP = 37, "parametric_cicp";
 }
 
 record_ids! {
     HEADER_CHECKSUM = 2, "header", "file checksum announcement", "ignorable", "none";
     HEADER_LOCATOR = 4, "header", "DATA locator", "ignorable", "none";
     HEADER_FLOAT_GUARANTEES = 6, "header", "V4 float sample guarantees", "ignorable", "none";
+    HEADER_RESOURCE_HINT = 8, "header", "metadata resource hint", "ignorable", "none";
+    HEADER_PARAMETRIC_CICP = 31, "header", "parametric CICP color extension", "critical", "parametric_cicp";
     HEAD_UNIT_TABLE = 10, "lossless and lossy heads", "unit table hint", "ignorable", "none";
     HEAD_UNIT_RESERVE = 12, "lossless and lossy heads", "unit table reservation", "ignorable", "none";
     HEAD_EXACT = 5, "lossy head", "exact blocks declaration", "critical", "exact_blocks";
@@ -122,6 +125,7 @@ record_ids! {
     DIRECTORY_ATTACHMENTS = 97, "plane directory", "attachments", "critical", "none";
     DIRECTORY_RECORD_PAGES = 99, "plane directory", "paged record authority", "critical", "none";
     DIRECTORY_IMAGES = 101, "plane directory", "native image views", "critical", "none";
+    DIRECTORY_PLANE_PARAMETRIC_CICP = 103, "plane directory", "per-plane parametric CICP", "critical", "parametric_cicp";
 }
 
 /// The header version whose record ids the tables above translate.

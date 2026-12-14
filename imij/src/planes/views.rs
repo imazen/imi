@@ -369,6 +369,7 @@ pub(super) fn backing_info(
             }
             if other.sample != p.sample
                 || other.cicp != p.cicp
+                || other.parametric_cicp != p.parametric_cicp
                 || other.group != p.group
                 || other.origin != p.origin
                 || other.icc_profile != p.icc_profile
@@ -395,6 +396,7 @@ pub(super) fn backing_info(
     let mut info = ImageInfo::new(l.width, l.height, l.channels, p.sample)
         .with_significant_bits(&bits[..l.channels.count()])?;
     info.cicp = p.cicp;
+    info.set_parametric_cicp(p.parametric_cicp);
     Ok((info, components))
 }
 

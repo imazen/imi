@@ -531,6 +531,8 @@ pub(crate) mod describe {
             crate::Channels::Oklab => &["L", "a", "b"],
             crate::Channels::OklabAlpha => &["L", "a", "b", "A"],
             crate::Channels::Scalar => &["scalar"],
+            crate::Channels::Perceptual => &["P0", "P1", "P2"],
+            crate::Channels::PerceptualAlpha => &["P0", "P1", "P2", "A"],
         }
     }
 
@@ -544,6 +546,8 @@ pub(crate) mod describe {
             6 => "6 = Oklab: stored L, a, b".into(),
             7 => "7 = OklabAlpha: stored L, a, b, A".into(),
             8 => "8 = Scalar: one non-color numeric component".into(),
+            9 => "9 = Perceptual: stored P0, P1, P2".into(),
+            10 => "10 = PerceptualAlpha: stored P0, P1, P2, A".into(),
             _ => format!("{v} = invalid"),
         }
     }

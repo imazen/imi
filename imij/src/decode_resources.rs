@@ -33,6 +33,7 @@ pub struct DecodePolicy {
     group_pixels: bool,
     tile_pixels: bool,
     output: Limits,
+    metadata_limits: crate::MetadataLimits,
     input: u64,
     header: u64,
     metadata: u64,
@@ -50,6 +51,7 @@ impl Default for DecodePolicy {
             group_pixels: true,
             tile_pixels: true,
             output: Limits::DEFAULT,
+            metadata_limits: crate::MetadataLimits::default().with_max_expansion_ratio(None),
             input: 1 << 30,
             header: 64 << 10,
             metadata: DEFAULT_METADATA_BYTES as u64,
@@ -138,7 +140,30 @@ impl DecodePolicy {
     /// Cumulative metadata payload allowance, including compressed expansion.
     pub fn with_max_metadata_bytes(mut self, max: u64) -> Self {
         self.metadata = max;
+        self.metadata_limits = self.metadata_limits.with_max_metadata_bytes(max);
+        if self.metadata_limits.max_single_chunk_bytes() > max {
+            self.metadata_limits = self.metadata_limits.with_max_single_chunk_bytes(max);
+        }
         self
+    }
+
+    /// Apply a [`crate::SecurityProfile`] preset for O(1) `HEADER_RESOURCE_HINT`
+    /// admission and metadata/CBOR bomb limits.
+    pub fn with_security_profile(self, profile: crate::SecurityProfile) -> Self {
+        self.with_metadata_limits(profile.metadata_limits())
+    }
+
+    /// Apply explicit [`crate::MetadataLimits`] for O(1) `HEADER_RESOURCE_HINT`
+    /// admission and per-chunk/CBOR bomb limits.
+    pub fn with_metadata_limits(mut self, limits: crate::MetadataLimits) -> Self {
+        self.metadata_limits = limits;
+        self.metadata = limits.max_metadata_bytes();
+        self
+    }
+
+    /// Current metadata bomb-protection limits.
+    pub fn metadata_limits(&self) -> crate::MetadataLimits {
+        self.metadata_limits
     }
 
     /// Cumulative outer chunks, including ignored ancillary records.
@@ -588,6 +613,7 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         let (kind, loop_count, count, _) = crate::frames::sequence_control(&f)?;
         let mut meta = crate::Metadata {
             orientation: f.header.orientation,
+            resource_hint: f.header.resource_hint,
             ..Default::default()
         };
         for &(tag, payload) in &f.metadata {
@@ -1043,6 +1069,22 @@ impl<C: Fn() -> bool + Sync> Admission for RequestAdmission<'_, C> {
         self.session.check_coding_profile(header)
     }
 
+    fn resource_hint(&self, hint: &crate::ResourceHint) -> Result<(), Error> {
+        self.check()?;
+        self.session.policy.metadata_limits.admit_hint(hint)?;
+        if let Some(total) = hint.total_metadata_raw_bytes()
+            && total > self.session.policy.metadata
+        {
+            return Err(Error::TooLarge);
+        }
+        if let Some(single) = hint.max_single_metadata_raw_bytes()
+            && single > self.session.policy.metadata
+        {
+            return Err(Error::TooLarge);
+        }
+        Ok(())
+    }
+
     fn chunk_start(&self) -> Result<(), Error> {
         self.check()?;
         let mut usage = self.session.usage.get();
@@ -1060,16 +1102,36 @@ impl<C: Fn() -> bool + Sync> Admission for RequestAdmission<'_, C> {
             profile.check_sequence()?;
         }
         let retained = match &tag {
-            b"DATA" | b"uIDX" | b"pRVW" | b"aNIM" | b"fRAM" | b"pDAT" | b"pIDX" | b"sLOC"
-            | b"cSUM" | b"pSUM" => 0,
-            b"mCMP" => crate::metadata_pack::unpacked_len(
-                payload
+            b"DATA" | b"uIDX" | b"pRVW" | b"aNIM" | b"fRAM" | b"pDAT" | b"pIPG" | b"pREC"
+            | b"pIDX" | b"sLOC" | b"cSUM" | b"pSUM" => 0,
+            b"mCMP" => {
+                let packed = payload
                     .get(4..)
-                    .ok_or(Error::Corrupt("short compressed metadata"))?,
-            )? as u128,
+                    .ok_or(Error::Corrupt("short compressed metadata"))?;
+                let unpacked = crate::metadata_pack::unpacked_len(packed)?;
+                self.session
+                    .policy
+                    .metadata_limits
+                    .check_expansion(packed.len(), unpacked)?;
+                unpacked as u128
+            }
             // Invalid gain-map parsing may temporarily copy before fallback.
-            b"gMAP" => 2 * payload.len() as u128,
-            _ => payload.len() as u128,
+            b"gMAP" => {
+                if (payload.len() as u64)
+                    > self.session.policy.metadata_limits.max_single_chunk_bytes()
+                {
+                    return Err(Error::TooLarge);
+                }
+                2 * payload.len() as u128
+            }
+            _ => {
+                if (payload.len() as u64)
+                    > self.session.policy.metadata_limits.max_single_chunk_bytes()
+                {
+                    return Err(Error::TooLarge);
+                }
+                payload.len() as u128
+            }
         };
         let mut usage = self.session.usage.get();
         usage.metadata_bytes = add(usage.metadata_bytes, retained, self.session.policy.metadata)?;

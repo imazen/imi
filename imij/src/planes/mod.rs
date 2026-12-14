@@ -102,6 +102,10 @@ pub enum PlaneRole {
     ComplexImaginary,
     /// A non-color numeric plane (role byte 14).
     Scalar,
+    /// Blue-difference chroma plane `Cb` (role byte 15; allows non-zero CICP matrix).
+    ChromaCb,
+    /// Red-difference chroma plane `Cr` (role byte 16; allows non-zero CICP matrix).
+    ChromaCr,
     Custom(String),
 }
 
@@ -175,6 +179,7 @@ pub struct PlaneDescriptor {
     calibration: Option<AttachmentId>,
     units: Option<String>,
     cicp: Cicp,
+    parametric_cicp: Option<crate::ParametricCicp>,
     icc_profile: Option<AttachmentId>,
     levels: Vec<LevelDescriptor>,
 }
@@ -190,6 +195,7 @@ impl PlaneDescriptor {
             calibration: None,
             units: None,
             cicp: Cicp::SRGB,
+            parametric_cicp: None,
             icc_profile: None,
             levels: Vec::new(),
         }
@@ -226,9 +232,19 @@ impl PlaneDescriptor {
         self.cicp = cicp;
         self
     }
+    /// Attach optional parametric CICP extension parameters (`DIRECTORY_PLANE_PARAMETRIC_CICP = 103`).
+    pub fn with_parametric_cicp(mut self, parametric: crate::ParametricCicp) -> Self {
+        self.parametric_cicp = Some(parametric);
+        self
+    }
+    /// Parametric CICP extension parameters for this plane, if present.
+    pub fn parametric_cicp(&self) -> Option<&crate::ParametricCicp> {
+        self.parametric_cicp.as_ref()
+    }
     /// Opaque ICC profile bytes in a separately bounded attachment. Specified
-    /// CICP is always authoritative over `icc_profile`; `icc_profile` defines
-    /// the plane's active color space only when `cicp == Cicp::UNSPECIFIED`.
+    /// CICP (standard or parametric) is always authoritative over `icc_profile`;
+    /// `icc_profile` defines the plane's active color space only when
+    /// `cicp == Cicp::UNSPECIFIED` and no parametric CICP is present.
     pub fn with_icc_profile(mut self, id: AttachmentId) -> Self {
         self.icc_profile = Some(id);
         self
@@ -239,10 +255,10 @@ impl PlaneDescriptor {
     pub fn icc_profile(&self) -> Option<AttachmentId> {
         self.icc_profile
     }
-    /// Returns `true` when this plane's CICP declaration is specified and
-    /// therefore authoritative over any attached ICC profile.
+    /// Returns `true` when this plane's CICP declaration (standard or parametric)
+    /// is specified and therefore authoritative over any attached ICC profile.
     pub fn has_specified_cicp(&self) -> bool {
-        self.cicp != Cicp::UNSPECIFIED
+        self.cicp != Cicp::UNSPECIFIED || self.parametric_cicp.is_some()
     }
     /// Active color authority for this plane under the V4 authoritative-CICP rule.
     pub fn color_authority(&self) -> zenpixels::ColorAuthority {
@@ -671,7 +687,9 @@ fn label(text: &str, limits: PlaneSetLimits) -> Result<(), Error> {
     Ok(())
 }
 fn validate_plane(p: &PlaneDescriptor, limits: PlaneSetLimits) -> Result<(), Error> {
-    if p.role == PlaneRole::Scalar && (p.cicp != Cicp::UNSPECIFIED || p.icc_profile.is_some()) {
+    if p.role == PlaneRole::Scalar
+        && (p.cicp != Cicp::UNSPECIFIED || p.parametric_cicp.is_some() || p.icc_profile.is_some())
+    {
         return Err(Error::InvalidInput("color profile on scalar plane"));
     }
     label(&p.name, limits)?;
@@ -681,10 +699,24 @@ fn validate_plane(p: &PlaneDescriptor, limits: PlaneSetLimits) -> Result<(), Err
     if let Some(units) = &p.units {
         label(units, limits)?;
     }
-    if p.cicp.matrix_coefficients != 0 {
+    let allows_ycbcr_matrix = matches!(
+        p.role,
+        PlaneRole::Luma | PlaneRole::ChromaCb | PlaneRole::ChromaCr
+    );
+    if !allows_ycbcr_matrix && p.cicp.matrix_coefficients != 0 {
         return Err(Error::InvalidInput(
             "plane samples must be identity components",
         ));
+    }
+    if let Some(pc) = &p.parametric_cicp {
+        pc.validate_color_fields(
+            p.cicp,
+            matches!(p.role, PlaneRole::Luma | PlaneRole::Auxiliary),
+        )
+        .map_err(|e| match e {
+            Error::Corrupt(m) => Error::InvalidInput(m),
+            other => other,
+        })?;
     }
     if p.precision == 0
         || p.precision as u32 > p.sample.depth()

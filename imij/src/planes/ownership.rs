@@ -44,6 +44,7 @@ pub(super) fn validate(
                     || p.group != op.group
                     || p.origin != op.origin
                     || p.cicp != op.cicp
+                    || p.parametric_cicp != op.parametric_cicp
                     || p.icc_profile != op.icc_profile
                     || (
                         l.width,

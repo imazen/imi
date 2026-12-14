@@ -566,11 +566,9 @@ impl FrameEncoder {
         // prediction gain nothing over an independent intra frame when the
         // changed rectangle already covers the entire canvas.
         if !key_due && !self.near() && (!full_canvas || uses_pixel_reference(&coding, &info)) {
-            let ri = ImageInfo {
-                width: rw as u32,
-                height: rh as u32,
-                ..info.clone()
-            };
+            let mut ri = info.clone();
+            ri.width = rw as u32;
+            ri.height = rh as u32;
             let cur = &pixels[y0 * stride + x0 * bpp..];
             let refr = &self.prev_src[y0 * rb + x0 * bpp..];
             let has_inter_corr = !full_canvas
@@ -1191,11 +1189,10 @@ impl<'a> FrameDecoder<'a> {
         if let Some((info, _)) = &self.cur_page {
             return Some(info.clone());
         }
-        Some(ImageInfo {
-            width: fh.width,
-            height: fh.height,
-            ..self.canvas.clone()
-        })
+        let mut info = self.canvas.clone();
+        info.width = fh.width;
+        info.height = fh.height;
+        Some(info)
     }
 
     /// Metadata of the current frame or page: a unified item's or mixed page's

@@ -483,6 +483,7 @@ fn nested_preview_and_gain_map_checksums_attest_their_own_images() {
         gain_map: Some(GainMap {
             params,
             alt_cicp: None,
+            alt_parametric_cicp: None,
             alt_icc: None,
             image: nested.clone(),
         }),

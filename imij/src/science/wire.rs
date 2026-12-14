@@ -540,7 +540,7 @@ fn read_identity<'a>(r: &mut ByteReader<'a>) -> Result<&'a str, Error> {
     Ok(value)
 }
 
-fn structured_head(p: &[u8]) -> Result<Option<(StructuredIdentity<'_>, &[u8])>, Error> {
+pub(crate) fn structured_head(p: &[u8]) -> Result<Option<(StructuredIdentity<'_>, &[u8])>, Error> {
     let mut r = ByteReader::new(p);
     let version = r.u8()?;
     if !matches!(version, VERSION | 2) {

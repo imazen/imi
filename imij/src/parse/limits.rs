@@ -66,6 +66,10 @@ pub(crate) trait Admission {
         Ok(())
     }
     #[inline]
+    fn resource_hint(&self, _hint: &crate::ResourceHint) -> Result<(), Error> {
+        Ok(())
+    }
+    #[inline]
     fn chunk_start(&self) -> Result<(), Error> {
         Ok(())
     }
@@ -185,6 +189,10 @@ impl<A: Admission> Admission for Limited<'_, A> {
     fn header(&self, info: &ImageInfo, bytes: usize) -> Result<(), Error> {
         check_limits(info, self.0)?;
         self.1.header(info, bytes)
+    }
+    #[inline]
+    fn resource_hint(&self, hint: &crate::ResourceHint) -> Result<(), Error> {
+        self.1.resource_hint(hint)
     }
     #[inline]
     fn chunk_start(&self) -> Result<(), Error> {

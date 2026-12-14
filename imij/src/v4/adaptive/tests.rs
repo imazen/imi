@@ -2560,8 +2560,8 @@ fn nctx_profile_admission_inter_refusal_and_16k_inline_cap() {
         AdaptiveModelTable::parse(&custom_th, &info8, &lay8, 16, &Unrestricted),
         Err(Error::Unsupported("V4 adaptive model profile"))
     ));
-    // Retired feature 37 (1 << 37) is no longer recognized by Features::from_bits.
-    assert!(crate::parse::header::Features::from_bits(1u64 << 37).is_none());
+    // Feature bit 37 was later reassigned to ParametricCicp; unassigned bit 39 stays None.
+    assert!(crate::parse::header::Features::from_bits(1u64 << 39).is_none());
 }
 
 #[test]

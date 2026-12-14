@@ -539,8 +539,8 @@ fn section8_neg_v3_bit7_missing_features_and_retired_bit9_feat37() {
         Err(Error::Unsupported(_))
     ));
 
-    // 4. neg_retired_feat37: feature bit 37 is retired -> unrecognized (None / Unsupported).
-    assert!(Features::from_bits(1u64 << 37).is_none());
+    // 4. Unassigned feature bit 39 -> unrecognized (None / Unsupported).
+    assert!(Features::from_bits(1u64 << 39).is_none());
 
     // 5. neg_decor4_missing_feat32 on P_NCTX_U8 (direct group check; P_NSUM & P_CRES also covered below).
     let mut nctx_decor4 = vec![crate::adapt_color::DECOR_ADAPT_PIX];

@@ -159,7 +159,9 @@ const CH_MULTI: u16 = chbit(Channels::GrayAlpha)
     | CH_RGB_RGBA
     | chbit(Channels::Cmyk)
     | chbit(Channels::Oklab)
-    | chbit(Channels::OklabAlpha);
+    | chbit(Channels::OklabAlpha)
+    | chbit(Channels::Perceptual)
+    | chbit(Channels::PerceptualAlpha);
 const CH_ALL: u16 = chbit(Channels::Gray) | CH_MULTI | chbit(Channels::Scalar);
 const S_U8: u16 = sbit(SampleType::U8);
 #[cfg(feature = "extended")]

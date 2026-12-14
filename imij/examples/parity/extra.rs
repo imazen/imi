@@ -234,11 +234,9 @@ pub(super) fn generate(dir: &Path) {
             );
             let mut pages = Vec::new();
             for (width, height) in [(37, 29), (1, 1), (7, 9), (17, 15)] {
-                let page = ImageInfo {
-                    width,
-                    height,
-                    ..info.clone()
-                };
+                let mut page = info.clone();
+                page.width = width;
+                page.height = height;
                 let px = pixels(&page, 7, false);
                 encoder.push_page(&px, page.row_bytes(), &page).unwrap();
                 pages.push(px);

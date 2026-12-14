@@ -440,6 +440,7 @@ impl<R: ReadAt> PlaneSetReader<R> {
             .clone();
         let sample = p.sample;
         let cicp = p.cicp;
+        let parametric_cicp = p.parametric_cicp;
         if color {
             if components.len() != l.channels.count() {
                 return Err(Error::InvalidInput("color ROI component count"));
@@ -642,7 +643,16 @@ impl<R: ReadAt> PlaneSetReader<R> {
                     declared,
                     payload,
                 } = native_profile_in_session(
-                    data, w, h, channels, sample, coding, cicp, precision, &session,
+                    data,
+                    w,
+                    h,
+                    channels,
+                    sample,
+                    coding,
+                    cicp,
+                    parametric_cicp,
+                    precision,
+                    &session,
                 )?;
                 crate::parse::header::check_decodable(&header, declared)?;
                 crate::parse::limits::check_limits(&header.info, &limits)?;
@@ -1231,9 +1241,8 @@ enum TilePayload<'a> {
 }
 
 /// Check a plane tile's descriptor, framing and supported file checksum.
-#[cfg(any(feature = "std", feature = "encode"))]
+#[cfg(all(test, feature = "encode"))]
 #[allow(clippy::too_many_arguments)]
-#[cfg(any(feature = "std", test))]
 pub(super) fn native_profile(
     data: &[u8],
     w: u32,
@@ -1244,11 +1253,37 @@ pub(super) fn native_profile(
     cicp: Cicp,
     precision: Option<[u8; 4]>,
 ) -> Result<(), Error> {
+    native_profile_with_parametric(data, w, h, channels, sample, coding, cicp, None, precision)
+}
+
+#[cfg(any(feature = "std", feature = "encode"))]
+#[allow(clippy::too_many_arguments)]
+#[cfg(any(feature = "std", test))]
+pub(super) fn native_profile_with_parametric(
+    data: &[u8],
+    w: u32,
+    h: u32,
+    channels: Channels,
+    sample: SampleType,
+    coding: Coding,
+    cicp: Cicp,
+    parametric_cicp: Option<crate::ParametricCicp>,
+    precision: Option<[u8; 4]>,
+) -> Result<(), Error> {
     let session = crate::decode_resources::DecodeSession::new(
         crate::decode_resources::DecodePolicy::default().with_output_limits(crate::Limits::NONE),
     );
     native_profile_in_session(
-        data, w, h, channels, sample, coding, cicp, precision, &session,
+        data,
+        w,
+        h,
+        channels,
+        sample,
+        coding,
+        cicp,
+        parametric_cicp,
+        precision,
+        &session,
     )
     .map(|_| ())
 }
@@ -1262,6 +1297,7 @@ fn native_profile_in_session<'a>(
     sample: SampleType,
     coding: Coding,
     cicp: Cicp,
+    parametric_cicp: Option<crate::ParametricCicp>,
     precision: Option<[u8; 4]>,
     session: &crate::decode_resources::DecodeSession,
 ) -> Result<Profile<'a>, Error> {
@@ -1280,6 +1316,7 @@ fn native_profile_in_session<'a>(
     if header.orientation != 1
         || header.info.alpha_mode != crate::AlphaMode::Straight
         || header.info.cicp != cicp
+        || header.info.parametric_cicp().copied() != parametric_cicp
     {
         return Err(Error::Corrupt("undeclared plane tile color/orientation"));
     }
@@ -1437,7 +1474,7 @@ pub(crate) fn validate_all_tiles(
             let plane = &reader.dir.planes[pi];
             let level = &plane.levels[li];
             let (nx, _, count) = level.tiles()?;
-            let (width, height, tw, th, channels, coding, start, sample, cicp) = (
+            let (width, height, tw, th, channels, coding, start, sample, cicp, parametric_cicp) = (
                 level.width,
                 level.height,
                 level.tile_width,
@@ -1447,6 +1484,7 @@ pub(crate) fn validate_all_tiles(
                 level.record_start,
                 plane.sample,
                 plane.cicp,
+                plane.parametric_cicp,
             );
             let precision = reader.backing_precision(start, channels)?;
             for tile in 0..count {
@@ -1462,7 +1500,7 @@ pub(crate) fn validate_all_tiles(
                 )?;
                 let x = (tile as u64 % u64::from(nx)) as u32 * tw;
                 let y = (tile as u64 / u64::from(nx)) as u32 * th;
-                native_profile(
+                native_profile_with_parametric(
                     &data,
                     tw.min(width - x),
                     th.min(height - y),
@@ -1470,6 +1508,7 @@ pub(crate) fn validate_all_tiles(
                     sample,
                     coding,
                     cicp,
+                    parametric_cicp,
                     precision,
                 )?;
                 validate(&data)?;

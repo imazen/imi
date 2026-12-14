@@ -29,6 +29,9 @@ pub struct GainMap {
     pub params: zencodec::GainMapParams,
     /// Color of the alternate rendition, when it differs from the base.
     pub alt_cicp: Option<Cicp>,
+    /// Optional parametric CICP extension for the alternate rendition (`gMAP` flags bit 2).
+    /// Requires `alt_cicp.is_some()` and forbids `perceptual_space`.
+    pub alt_parametric_cicp: Option<crate::ParametricCicp>,
     pub alt_icc: Option<Vec<u8>>,
     /// The gain map image: a complete IMI file (any size, lossless or lossy).
     pub image: Vec<u8>,
@@ -236,6 +239,37 @@ fn write_head_form(
     } else {
         features
     };
+    let parametric_record = if let Some(pc) = info.parametric_cicp() {
+        pc.validate_for_packed(info.cicp, info.channels, coding)
+            .map_err(|e| match e {
+                Error::Corrupt(m) => Error::InvalidInput(m),
+                other => other,
+            })?;
+        let mut buf = Vec::with_capacity(48);
+        pc.encode(&mut buf)?;
+        Some(buf)
+    } else if matches!(
+        info.channels,
+        Channels::Perceptual | Channels::PerceptualAlpha
+    ) {
+        return Err(Error::InvalidInput(
+            "Perceptual channels require ParametricCicp with perceptual_space",
+        ));
+    } else {
+        None
+    };
+    let features = if parametric_record.is_some() {
+        features.with(crate::Feature::ParametricCicp)
+    } else {
+        features
+    };
+    let resource_hint_record = if let Some(hint) = meta.resource_hint {
+        let mut buf = Vec::with_capacity(24);
+        hint.encode(&mut buf)?;
+        Some(buf)
+    } else {
+        None
+    };
     let coding_byte = match (coding, color) {
         (Coding::Lossless, None) => 0u8,
         (Coding::Lossy, Some(crate::LossyColor::Xyb)) => 1,
@@ -308,6 +342,19 @@ fn write_head_form(
     }
     put_varint(&mut h, info.width as u64);
     put_varint(&mut h, info.height as u64);
+    // Header records in strictly increasing ID order:
+    //   8  = HEADER_RESOURCE_HINT
+    //   31 = HEADER_PARAMETRIC_CICP
+    if let Some(rec) = &resource_hint_record {
+        put_varint(&mut h, crate::registry::HEADER_RESOURCE_HINT);
+        put_varint(&mut h, rec.len() as u64);
+        h.extend_from_slice(rec);
+    }
+    if let Some(rec) = &parametric_record {
+        put_varint(&mut h, crate::registry::HEADER_PARAMETRIC_CICP);
+        put_varint(&mut h, rec.len() as u64);
+        h.extend_from_slice(rec);
+    }
     put_varint(out, h.len() as u64);
     out.extend_from_slice(&h);
     if let Some(x) = &meta.icc {
@@ -335,7 +382,8 @@ fn write_head_form(
         if g.image.get(..8) != Some(&SIGNATURE[..]) {
             return Err(Error::InvalidInput("gain map image must be an IMI file"));
         }
-        put_chunk(out, &GMAP, &gain_map_bytes(g));
+        let encoded = gain_map_bytes(g)?;
+        put_chunk(out, &GMAP, &encoded);
     }
     for c in &meta.chunks {
         if is_critical(&c.tag)
@@ -375,7 +423,24 @@ pub(crate) fn begin_data(out: &mut Vec<u8>, payload_len: usize) {
 }
 
 #[cfg_attr(not(any(feature = "encode", feature = "std")), allow(dead_code))]
-fn gain_map_bytes(g: &GainMap) -> Vec<u8> {
+fn gain_map_bytes(g: &GainMap) -> Result<Vec<u8>, Error> {
+    let alt_param_bytes = if let Some(pc) = &g.alt_parametric_cicp {
+        let Some(alt_cicp) = g.alt_cicp else {
+            return Err(Error::InvalidInput(
+                "gain map alt_parametric_cicp requires alt_cicp",
+            ));
+        };
+        pc.validate_color_fields(alt_cicp, true)
+            .map_err(|e| match e {
+                Error::Corrupt(m) => Error::InvalidInput(m),
+                other => other,
+            })?;
+        let mut buf = Vec::with_capacity(48);
+        pc.encode(&mut buf)?;
+        Some(buf)
+    } else {
+        None
+    };
     let mut b = Vec::with_capacity(g.image.len() + 128);
     b.push(0); // version
     let meta =
@@ -384,7 +449,9 @@ fn gain_map_bytes(g: &GainMap) -> Vec<u8> {
     b.extend_from_slice(&meta);
     put_varint(
         &mut b,
-        u64::from(g.alt_cicp.is_some()) | (u64::from(g.alt_icc.is_some()) << 1),
+        u64::from(g.alt_cicp.is_some())
+            | (u64::from(g.alt_icc.is_some()) << 1)
+            | (u64::from(alt_param_bytes.is_some()) << 2),
     );
     if let Some(c) = &g.alt_cicp {
         b.extend_from_slice(&[
@@ -394,38 +461,62 @@ fn gain_map_bytes(g: &GainMap) -> Vec<u8> {
             c.full_range as u8,
         ]);
     }
+    if let Some(pb) = &alt_param_bytes {
+        put_varint(&mut b, pb.len() as u64);
+        b.extend_from_slice(pb);
+    }
     if let Some(icc) = &g.alt_icc {
         put_varint(&mut b, icc.len() as u64);
         b.extend_from_slice(icc);
     }
     b.extend_from_slice(&g.image);
-    b
+    Ok(b)
 }
 
-/// A gain map chunk; None for a version this decoder does not know or a
-/// chunk it cannot parse (the chunk is ancillary: the base image still
-/// decodes, and the bytes are kept as a raw chunk).
-fn parse_gain_map(body: &[u8]) -> Option<GainMap> {
-    gain_map_inner(body).ok().flatten()
+/// A gain map chunk; `Ok(None)` for a version this decoder does not know or
+/// metadata it cannot parse (the chunk is ancillary: the base image still
+/// decodes, and the bytes are kept as a raw chunk). Explicit `alt_parametric_cicp`
+/// wire violations (e.g. bit 2 without bit 0, or invalid parametric payload) return
+/// `Err(Error::Corrupt)`.
+fn parse_gain_map(body: &[u8]) -> Result<Option<GainMap>, Error> {
+    gain_map_inner(body)
 }
 
 fn gain_map_inner(body: &[u8]) -> Result<Option<GainMap>, Error> {
     let mut r = ByteReader::new(body);
-    if r.u8()? != 0 {
+    let Ok(version) = r.u8() else {
+        return Ok(None);
+    };
+    if version != 0 {
         return Ok(None);
     }
-    let n = r.var_usize()?;
+    let Ok(n) = r.var_usize() else {
+        return Ok(None);
+    };
+    let Ok(meta_bytes) = r.bytes(n) else {
+        return Ok(None);
+    };
     let Ok(params) =
-        zencodec::gainmap::parse_iso21496_fmt(r.bytes(n)?, zencodec::Iso21496Format::JxlJhgm)
+        zencodec::gainmap::parse_iso21496_fmt(meta_bytes, zencodec::Iso21496Format::JxlJhgm)
     else {
         return Ok(None);
     };
-    let flags = r.varint()?;
-    if flags & !3 != 0 {
+    let Ok(flags) = r.varint() else {
+        return Ok(None);
+    };
+    if flags & !7 != 0 {
         return Ok(None);
     }
+    if flags & 4 != 0 && flags & 1 == 0 {
+        return Err(Error::Corrupt("gMAP alt_parametric_cicp requires alt_cicp"));
+    }
     let alt_cicp = if flags & 1 != 0 {
-        let c = r.bytes(4)?;
+        let Ok(c) = r.bytes(4) else {
+            return Ok(None);
+        };
+        if c[3] > 1 {
+            return Err(Error::Corrupt("gMAP alt_cicp range"));
+        }
         Some(Cicp {
             color_primaries: c[0],
             transfer_characteristics: c[1],
@@ -435,19 +526,36 @@ fn gain_map_inner(body: &[u8]) -> Result<Option<GainMap>, Error> {
     } else {
         None
     };
-    let alt_icc = if flags & 2 != 0 {
-        let n = r.var_usize()?;
-        Some(r.bytes(n)?.to_vec())
+    let alt_parametric_cicp = if flags & 4 != 0 {
+        let len = r.var_usize()?;
+        let pc = crate::ParametricCicp::parse(r.bytes(len)?)?;
+        pc.validate_color_fields(alt_cicp.unwrap(), true)?;
+        Some(pc)
     } else {
         None
     };
-    let image = r.bytes(r.remaining())?.to_vec();
+    let alt_icc = if flags & 2 != 0 {
+        let Ok(n) = r.var_usize() else {
+            return Ok(None);
+        };
+        let Ok(bytes) = r.bytes(n) else {
+            return Ok(None);
+        };
+        Some(bytes.to_vec())
+    } else {
+        None
+    };
+    let Ok(img_bytes) = r.bytes(r.remaining()) else {
+        return Ok(None);
+    };
+    let image = img_bytes.to_vec();
     if image.get(..8) != Some(&SIGNATURE[..]) {
         return Ok(None);
     }
     Ok(Some(GainMap {
         params,
         alt_cicp,
+        alt_parametric_cicp,
         alt_icc,
         image,
     }))
@@ -575,6 +683,10 @@ fn parse_checked_version<'a, const V4: bool>(
     };
     admission.coding_profile(&header)?;
     admission.header(&header.info, header_bytes)?;
+    if let Some(hint) = header.resource_hint {
+        admission.resource_hint(&hint)?;
+    }
+    let mut hint_total_raw: u64 = 0;
     // The checksum record is read with the header: a malformed one is
     // corrupt whatever follows (SPEC 1.4).
     if let Some(a) = announced {
@@ -671,9 +783,15 @@ fn parse_checked_version<'a, const V4: bool>(
             if kind.has_body_rules(&tag) {
                 rules.identity(tag, payload)?;
             }
+            if let Some(hint) = header.resource_hint {
+                check_resource_hint_bytes(hint, tag, payload, &mut hint_total_raw)?;
+            }
             admission.chunk(tag, payload)?;
             if !prefix {
                 chunks::record(tag, payload)?;
+                if let Some(hint) = header.resource_hint {
+                    check_resource_hint_cbor(hint, tag, payload)?;
+                }
             }
             index = (kind == Kind::UnitIndex).then(|| (payload, (r.pos - at) as u64));
             index_seen |= kind == Kind::UnitIndex;
@@ -749,6 +867,95 @@ fn parse_checked_version<'a, const V4: bool>(
         pixelsum,
         trailing_index: index,
     })
+}
+
+fn check_resource_hint_bytes(
+    hint: crate::ResourceHint,
+    tag: [u8; 4],
+    payload: &[u8],
+    running_total: &mut u64,
+) -> Result<(), Error> {
+    if matches!(
+        &tag,
+        b"DATA"
+            | b"uIDX"
+            | b"pRVW"
+            | b"aNIM"
+            | b"fRAM"
+            | b"pDAT"
+            | b"pIPG"
+            | b"pREC"
+            | b"pIDX"
+            | b"sLOC"
+            | b"cSUM"
+            | b"pSUM"
+    ) {
+        return Ok(());
+    }
+    let raw_len: u64 = match &tag {
+        b"mCMP" => {
+            let packed = payload
+                .get(4..)
+                .ok_or(Error::Corrupt("short compressed metadata"))?;
+            crate::metadata_pack::unpacked_len(packed)? as u64
+        }
+        b"sMDT" => {
+            if let Some((_, body)) = crate::science::wire::structured_head(payload)? {
+                crate::metadata_pack::unpacked_len(body)? as u64
+            } else {
+                payload.len() as u64
+            }
+        }
+        _ => payload.len() as u64,
+    };
+    if let Some(single_limit) = hint.max_single_metadata_raw_bytes()
+        && raw_len > single_limit
+    {
+        return Err(Error::Corrupt("metadata exceeds header resource hint"));
+    }
+    *running_total = running_total.saturating_add(raw_len);
+    if let Some(total_limit) = hint.total_metadata_raw_bytes()
+        && *running_total > total_limit
+    {
+        return Err(Error::Corrupt("metadata exceeds header resource hint"));
+    }
+    Ok(())
+}
+
+fn check_resource_hint_cbor(
+    hint: crate::ResourceHint,
+    tag: [u8; 4],
+    payload: &[u8],
+) -> Result<(), Error> {
+    let Some(max_depth) = hint.max_cbor_depth() else {
+        return Ok(());
+    };
+    if tag != *b"sMDT" {
+        return Ok(());
+    }
+    let Some((identity, body)) = crate::science::wire::structured_head(payload)? else {
+        return Ok(());
+    };
+    if identity.format != crate::science::StructuredFormat::Cbor {
+        return Ok(());
+    }
+    let raw = crate::metadata_pack::unpack(body, MAX_PACKED_METADATA)?;
+    let limits = crate::science::CborLimits {
+        max_bytes: raw.len(),
+        max_depth: max_depth as usize,
+        max_items: usize::MAX,
+        max_string_bytes: raw.len(),
+    };
+    let mut reader = crate::science::CborReader::new(&raw, limits)?;
+    while reader
+        .next_event()
+        .map_err(|e| match e {
+            Error::TooLarge => Error::Corrupt("metadata exceeds header resource hint"),
+            other => other,
+        })?
+        .is_some()
+    {}
+    Ok(())
 }
 
 #[cfg(all(feature = "lab", feature = "std"))]
@@ -850,6 +1057,7 @@ impl File<'_> {
     pub(crate) fn metadata(&self) -> Result<crate::Metadata, Error> {
         let mut meta = crate::Metadata {
             orientation: self.header.orientation,
+            resource_hint: self.header.resource_hint,
             ..Default::default()
         };
         for &(tag, payload) in &self.metadata {
@@ -901,7 +1109,7 @@ pub(crate) fn keep_metadata(
                 _ => payload.try_into().ok(), // length checked by Rules
             };
         }
-        GMAP => match parse_gain_map(payload) {
+        GMAP => match parse_gain_map(payload)? {
             Some(g) => meta.gain_map = Some(g),
             None => meta.chunks.push(Chunk {
                 tag,

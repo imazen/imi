@@ -92,12 +92,13 @@ simpler decoders.
 | 34 | `zstd_groups` | a V4 lossless payload uses bounded single-segment Zstd filter groups | V4 lossless head presence bit 5 and group coder tag 1 |
 | 35 | `zstd_dict` | a V4 lossless payload carries a shared Zstd context blob | V4 lossless head presence bit 6 and its flagged dictionary blob |
 | 36 | `fast_lz` | a V4 lossless payload uses bounded Planar Green-Delta fast-LZ groups | V4 lossless head presence bit 8 and group coder tag 2 |
+| 37 | `parametric_cicp` | header record 31 or plane directory record 103 carries parametric CICP color parameters | critical header record 31 (`HEADER_PARAMETRIC_CICP`), `gMAP` bit 2, and plane directory record 103 |
 
 * **Gated syntax requires its feature.** In a file whose feature set lacks
   a feature, its gated syntax is `Corrupt`; a decoder without the feature
   has already failed with `Unsupported` at the header. A decoder checks this
   where it reads the syntax, against its own file's feature set.
-* **Unknown feature bits** (ids 37 and up,
+* **Unknown feature bits** (ids 38 and up,
   wherever they sit in a mask of any length): `Unsupported` until implemented.
 * **Over-declaring is allowed**: a file may declare a feature it does not
   use, an implied one included.
@@ -280,6 +281,8 @@ table and the feature table against `imij/src/registry.rs`. Assignments
 | 2 | header | file checksum announcement | ignorable | none | HEADER_CHECKSUM |
 | 4 | header | DATA locator | ignorable | none | HEADER_LOCATOR |
 | 6 | header | V4 float sample guarantees | ignorable | none | HEADER_FLOAT_GUARANTEES |
+| 8 | header | metadata resource hint | ignorable | none | HEADER_RESOURCE_HINT |
+| 31 | header | parametric CICP color extension | critical | parametric_cicp | HEADER_PARAMETRIC_CICP |
 | 10 | lossless and lossy heads | unit table hint | ignorable | none | HEAD_UNIT_TABLE |
 | 12 | lossless and lossy heads | unit table reservation | ignorable | none | HEAD_UNIT_RESERVE |
 | 5 | lossy head | exact blocks declaration | critical | exact_blocks | HEAD_EXACT |
@@ -320,6 +323,7 @@ table and the feature table against `imij/src/registry.rs`. Assignments
 | 97 | plane directory | attachments | critical | none | DIRECTORY_ATTACHMENTS |
 | 99 | plane directory | paged record authority | critical | none | DIRECTORY_RECORD_PAGES |
 | 101 | plane directory | native image views | critical | none | DIRECTORY_IMAGES |
+| 103 | plane directory | per-plane parametric CICP | critical | parametric_cicp | DIRECTORY_PLANE_PARAMETRIC_CICP |
 
 ### 1.0 Header
 
@@ -343,7 +347,8 @@ sample        u8      bit 1   0 u8, 1 u16, 2 f16 (IEEE binary16 bit patterns);
                               8 u64, 9 i64, 10 f64 (IEEE binary64;
                               wide_samples) (open, 0.3)
 channels      u8      bit 3   1 Gray, 2 GrayAlpha, 3 RGB, 4 RGBA;
-                              5 CMYK, 6 Oklab, 7 OklabAlpha, 8 Scalar (versions 3–4)
+                              5 CMYK, 6 Oklab, 7 OklabAlpha, 8 Scalar,
+                              9 Perceptual, 10 PerceptualAlpha (version 4)
 orientation   u8      bit 4   EXIF orientation 1 ..= 8 (1 = as stored);
                               decoders return pixels as stored
 decode_speed  u8      bit 5   decode-complexity tier the encoder chose:
@@ -369,11 +374,11 @@ records       ...             header record list to the end of the header
 | channels | 3 (RGB) |
 | orientation | 1 |
 | decode_speed | 1 (balanced) |
-| cicp | layouts 1–4: 1, 13, 0, 1 (sRGB); CMYK and Scalar: 2, 2, 0, 1 (unspecified); Oklab/OklabAlpha: 1, 2, 0, 1 |
+| cicp | layouts 1–4: 1, 13, 0, 1 (sRGB); CMYK, Scalar, Perceptual/PerceptualAlpha: 2, 2, 0, 1 (unspecified); Oklab/OklabAlpha: 1, 2, 0, 1 |
 | sig_bits | every channel uses all storage bits (8 for u8, 16 for u16, ...) |
 | alpha_mode | 0 (straight) |
 
-Channel layouts 5–8 require `pixel_models` and lossless/numeric coding. The layout
+Channel layouts 5–10 require `pixel_models` and lossless/numeric coding. The layout
 identity is not a channel count: CMYK and OklabAlpha have four stored slots;
 Oklab has three. The fourth CMYK slot is black ink, never alpha or padding.
 Oklab stores L, a, b samples without applying an RGB transfer function. All
@@ -652,8 +657,11 @@ metadata     ISO 21496-1 gain map metadata in its binary form, the bare
              payload (no URN, no version byte; what JXL's jhgm bundle
              carries in gain_map_metadata). The reference library parses
              and writes it with zencodec (GainMapParams).
-flags        varint    bit 0: alternate CICP follows; bit 1: alternate ICC
+flags        varint    bit 0: alternate CICP follows; bit 1: alternate ICC;
+                       bit 2: alternate parametric CICP follows (requires bit 0, else Corrupt)
 alt_cicp     4 x u8    (bit 0) color of the alternate rendition
+alt_param_len varint   (bit 2) byte length of alt_parametric_cicp
+alt_param    bytes     (bit 2) HEADER_PARAMETRIC_CICP payload (bits 0..=3 only; bit 4 forbidden)
 alt_icc_len  varint    (bit 1)
 alt_icc      (bit 1)
 image        rest      the gain map image: a complete nested IMI file (any

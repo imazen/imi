@@ -363,6 +363,7 @@ impl PlaneSetBuilder {
             .ok_or(Error::InvalidInput("plane ID"))?;
         let sample = first.sample;
         let cicp = first.cicp;
+        let parametric_cicp = first.parametric_cicp;
         let icc_profile = first.icc_profile;
         let registration = (first.group, first.origin);
         let mut precision = [0u8; 4];
@@ -381,6 +382,7 @@ impl PlaneSetBuilder {
             if p.sample != sample
                 || (p.group, p.origin) != registration
                 || p.cicp != cicp
+                || p.parametric_cicp != parametric_cicp
                 || p.icc_profile != icc_profile
             {
                 return Err(Error::InvalidInput("color plane registration/type"));
@@ -478,6 +480,7 @@ impl PlaneSetBuilder {
                     let mut info = crate::ImageInfo::new(w, h, channels, sample)
                         .with_significant_bits(&precision[..channels.count()])?;
                     info.cicp = cicp;
+                    info.set_parametric_cicp(parametric_cicp);
                     // Tiles are nested files that admit only DATA: no
                     // checksum or DATA locator of their own.
                     let none = crate::Metadata::default();

@@ -78,7 +78,7 @@ pub(crate) const PLANE_SET_MIME: &str = "application/x.imij-science";
 pub(crate) const PLANE_SET_NAME: &str = "imij.science";
 
 mod cbor;
-mod wire;
+pub(crate) mod wire;
 
 pub use cbor::{CborEvent, CborLimits, CborReader};
 pub(crate) use wire::decode_plane;

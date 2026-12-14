@@ -156,6 +156,7 @@ fn gain_maps_and_every_plane_tile_are_decoded() {
         gain_map: Some(imij::GainMap {
             params: imij::GainMapParams::default(),
             alt_cicp: None,
+            alt_parametric_cicp: None,
             alt_icc: None,
             image: primary.clone(),
         }),

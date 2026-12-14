@@ -343,6 +343,7 @@ fn corpus(info: &ImageInfo, px: &[u8], out: &Path) {
             gain_map: Some(GainMap {
                 params,
                 alt_cicp: None,
+                alt_parametric_cicp: None,
                 alt_icc: None,
                 image: gain.clone(),
             }),

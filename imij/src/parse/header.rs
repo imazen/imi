@@ -199,11 +199,13 @@ pub enum Feature {
     ZstdDict = crate::registry::FEATURE_ZSTD_DICT as isize,
     /// V4 bounded Planar Green-Delta fast-LZ lossless groups.
     FastLz = crate::registry::FEATURE_FAST_LZ as isize,
+    /// Parametric CICP color extension (`HEADER_PARAMETRIC_CICP = 31`).
+    ParametricCicp = crate::registry::FEATURE_PARAMETRIC_CICP as isize,
 }
 
 /// Number of implemented feature ids; unassigned bits (including dropped bit 18
 /// and higher reservations) are unsupported until their syntax is implemented.
-const FEATURE_COUNT: usize = 36;
+const FEATURE_COUNT: usize = 37;
 /// Every assigned feature's bit.
 const FEATURES_ALL: u64 = {
     let mut bits = 0u64;
@@ -254,6 +256,7 @@ impl Feature {
         Feature::ZstdGroups,
         Feature::ZstdDict,
         Feature::FastLz,
+        Feature::ParametricCicp,
     ];
 
     /// The feature id: its bit in the header's feature mask.
@@ -300,6 +303,7 @@ impl Feature {
             Feature::ZstdGroups => "zstd_groups",
             Feature::ZstdDict => "zstd_dict",
             Feature::FastLz => "fast_lz",
+            Feature::ParametricCicp => "parametric_cicp",
         }
     }
 
@@ -342,6 +346,7 @@ impl Feature {
             Feature::ZstdGroups => "feature zstd_groups",
             Feature::ZstdDict => "feature zstd_dict",
             Feature::FastLz => "feature fast_lz",
+            Feature::ParametricCicp => "feature parametric_cicp",
         })
     }
 
@@ -744,6 +749,8 @@ pub struct Header {
     /// A header read exposes the declaration. Use
     /// [`Self::verify_float_guarantees`] to verify reconstructed samples.
     pub float_guarantees: [crate::FloatGuarantees; 4],
+    /// Optional metadata resource hint (`HEADER_RESOURCE_HINT = 8`).
+    pub resource_hint: Option<crate::ResourceHint>,
 }
 
 /// Reads the signature and header.
@@ -1037,6 +1044,8 @@ fn read_header_sized_for<const V4: bool>(
     let ext_at = head_at + h.pos;
     let mut checksum = None;
     let mut float_guarantees = crate::float_guarantees::EMPTY;
+    let mut resource_hint = None;
+    let mut parametric_cicp = None;
     while h.remaining() != 0 {
         let id = tf!("record id", h, h.varint()?);
         let len = tf!("record length", h, h.varint()?);
@@ -1058,10 +1067,30 @@ fn read_header_sized_for<const V4: bool>(
             float_guarantees = crate::float_guarantees::parse(record, sample, channels.count())?;
             continue;
         }
+        if version == 4 && id == crate::registry::HEADER_RESOURCE_HINT {
+            let record = tf!("metadata resource hint", h, h.bytes_len(len)?);
+            resource_hint = Some(crate::resource_hint::ResourceHint::parse(record)?);
+            continue;
+        }
+        if version == 4 && id == crate::registry::HEADER_PARAMETRIC_CICP {
+            if !declared.contains(Feature::ParametricCicp) {
+                return Err(Error::Corrupt("parametric CICP needs its feature"));
+            }
+            let record = tf!("parametric CICP", h, h.bytes_len(len)?);
+            parametric_cicp = Some(crate::ParametricCicp::parse(record)?);
+            continue;
+        }
         if id & 1 == 1 {
             return Err(Error::Unsupported("unknown critical header record"));
         }
         tf!("record (ignored)", h, h.bytes_len(len)?);
+    }
+    if let Some(ref pc) = parametric_cicp {
+        pc.validate_for_packed(cicp, channels, coding)?;
+    } else if matches!(channels, Channels::Perceptual | Channels::PerceptualAlpha) {
+        return Err(Error::Corrupt(
+            "Perceptual channels require HEADER_PARAMETRIC_CICP",
+        ));
     }
     // i8/i16 samples need `signed_samples`, 64-bit samples `wide_samples`
     // (SPEC 1.0): gated syntax without its feature.
@@ -1073,21 +1102,17 @@ fn read_header_sized_for<const V4: bool>(
     // The file's feature set: the mask and what the fields imply (SPEC 0.1).
     let mask = declared;
     let declared = mask.union(implied_features(coding, sample));
-    let info = ImageInfo {
-        width: width as u32,
-        height: height as u32,
-        channels,
-        sample,
-        cicp,
-        alpha_mode: match alpha_mode {
-            0 => crate::AlphaMode::Straight,
-            1 => crate::AlphaMode::Premultiplied,
-            2 => crate::AlphaMode::Opaque,
-            3 => crate::AlphaMode::Undefined,
-            _ => unreachable!(),
-        },
-        significant_bits,
+    let mut info = ImageInfo::new(width as u32, height as u32, channels, sample);
+    info.cicp = cicp;
+    info.alpha_mode = match alpha_mode {
+        0 => crate::AlphaMode::Straight,
+        1 => crate::AlphaMode::Premultiplied,
+        2 => crate::AlphaMode::Opaque,
+        3 => crate::AlphaMode::Undefined,
+        _ => unreachable!(),
     };
+    info.significant_bits = significant_bits;
+    info.set_parametric_cicp(parametric_cicp);
     info.validate_precision()
         .map_err(|_| Error::Corrupt("invalid significant-bit declaration"))?;
     // A header is refused only when the image cannot be measured: a size
@@ -1135,6 +1160,7 @@ fn read_header_sized_for<const V4: bool>(
             version,
             profiles: profiles_of(declared),
             float_guarantees,
+            resource_hint,
             features: declared,
             info,
             coding,
@@ -1249,7 +1275,11 @@ mod tests {
             Features::from_bits(1 << 36),
             Some(Features::EMPTY.with(Feature::FastLz))
         );
-        assert_eq!(Features::from_bits(1 << 37), None);
+        assert_eq!(
+            Features::from_bits(1 << 37),
+            Some(Features::EMPTY.with(Feature::ParametricCicp))
+        );
+        assert_eq!(Features::from_bits(1 << 39), None);
         assert_eq!(Features::from_bits(u64::MAX), None);
         let f = Features::EMPTY
             .with(Feature::SeedBank1)
