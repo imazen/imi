@@ -130,7 +130,7 @@ pub(crate) fn is_extended_sample(st: u8) -> bool {
 }
 
 pub(crate) fn t1_supports_format(ch: u8, st: u8) -> bool {
-    matches!(ch, 1 | 3 | 4) && matches!(st, 0..=2)
+    matches!(ch, 1 | 3 | 4 | 8) && matches!(st, 0..=2)
 }
 
 pub(crate) fn t2_supports_format(ch: u8, st: u8) -> bool {
@@ -395,4 +395,186 @@ pub(crate) fn invert_palette_rowmix(
         indices[y * w..(y + 1) * w].copy_from_slice(&row);
     }
     Ok(indices)
+}
+
+// =========================================================================
+// SPEC_V4.md §12.2.5 / §12.3.4: Inter-frame temporal-delta clean-room decoders
+// =========================================================================
+
+pub(crate) fn temp_span8_cap(w: usize, h: usize, ch: usize) -> usize {
+    h.div_ceil(8) + (h * w.div_ceil(8)).div_ceil(4) + w * h * ch
+}
+
+pub(crate) fn decode_temp_sub_inplace(
+    raw: &[u8],
+    prev: &[u8],
+    w: usize,
+    h: usize,
+    bpp: usize,
+) -> Result<Vec<u8>, OracleErr> {
+    let expected = w * h * bpp;
+    if raw.len() != expected || prev.len() != expected {
+        return Err(corrupt("TempSub length mismatch"));
+    }
+    let mut out = prev.to_vec();
+    for (o, &d) in out.iter_mut().zip(raw) {
+        *o = o.wrapping_add(d);
+    }
+    Ok(out)
+}
+
+pub(crate) fn decode_temp_sub_sg_planar_inplace(
+    raw: &[u8],
+    prev: &[u8],
+    w: usize,
+    h: usize,
+    ch: usize,
+) -> Result<Vec<u8>, OracleErr> {
+    if ch != 3 && ch != 4 {
+        return Err(corrupt("TempSubSgPlanar requires RGB8 or RGBA8"));
+    }
+    let n = w * h;
+    let expected = n * ch;
+    if raw.len() != expected || prev.len() != expected {
+        return Err(corrupt("TempSubSgPlanar length mismatch"));
+    }
+    let mut out = prev.to_vec();
+    let pg = &raw[..n];
+    let pdr = &raw[n..2 * n];
+    let pdb = &raw[2 * n..3 * n];
+    let pa = if ch == 4 { &raw[3 * n..4 * n] } else { &[][..] };
+    for i in 0..n {
+        let dg = pg[i];
+        let dr = pdr[i].wrapping_add(dg);
+        let db = pdb[i].wrapping_add(dg);
+        let o = i * ch;
+        out[o] = out[o].wrapping_add(dr);
+        out[o + 1] = out[o + 1].wrapping_add(dg);
+        out[o + 2] = out[o + 2].wrapping_add(db);
+        if ch == 4 {
+            out[o + 3] = out[o + 3].wrapping_add(pa[i]);
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn decode_temp_span8_inplace(
+    raw: &[u8],
+    prev: &[u8],
+    w: usize,
+    h: usize,
+    ch: usize,
+    use_delta: bool,
+) -> Result<Vec<u8>, OracleErr> {
+    if w == 0 || h == 0 || !matches!(ch, 1 | 3 | 4) {
+        return Err(corrupt("TempSpan8 invalid geometry or channels"));
+    }
+    let rb = w * ch;
+    if prev.len() != h * rb {
+        return Err(corrupt("TempSpan8 prev buffer mismatch"));
+    }
+    let rf_len = h.div_ceil(8);
+    if raw.len() < rf_len {
+        return Err(corrupt("TempSpan8 short row_flags"));
+    }
+    let rf = &raw[..rf_len];
+    // Note: bit 0 (y == 0) IS allowed to be 1 in TempSpan8.
+    if (h & 7) != 0 && (rf[rf_len - 1] >> (h & 7)) != 0 {
+        return Err(corrupt("TempSpan8 row_flags tail bits nonzero"));
+    }
+    let kept_rows: usize = rf.iter().map(|b| b.count_ones() as usize).sum();
+    let coded_rows = h - kept_rows;
+    let sp_cnt = w.div_ceil(8);
+    let total_ops = coded_rows * sp_cnt;
+    let ops_len = total_ops.div_ceil(4);
+    let ops_end = rf_len + ops_len;
+    if raw.len() < ops_end {
+        return Err(corrupt("TempSpan8 short ops"));
+    }
+    let ops = &raw[rf_len..ops_end];
+    if (total_ops & 3) != 0 && (ops[ops_len - 1] >> ((total_ops & 3) * 2)) != 0 {
+        return Err(corrupt("TempSpan8 ops tail bits nonzero"));
+    }
+    if !use_delta && (rf[0] & 1) == 0 {
+        for sx in 0..sp_cnt {
+            if ((ops[sx >> 2] >> ((sx & 3) * 2)) & 3) == 2 {
+                return Err(corrupt("TempSpan8Up COPY_UP1 on row 0"));
+            }
+        }
+    }
+    let mut solid_cnt = 0usize;
+    let mut delta_px = 0usize;
+    let mut lit_px = 0usize;
+    for row_i in 0..coded_rows {
+        for sx in 0..sp_cnt {
+            let oi = row_i * sp_cnt + sx;
+            let code = (ops[oi >> 2] >> ((oi & 3) * 2)) & 3;
+            let sw = 8.min(w - sx * 8);
+            match code {
+                1 => solid_cnt += 1,
+                2 if use_delta => delta_px += sw,
+                3 => lit_px += sw,
+                _ => {}
+            }
+        }
+    }
+    let solids_bytes = solid_cnt * ch;
+    let deltas_bytes = delta_px * ch;
+    let lits_bytes = lit_px * ch;
+    let expected = ops_end + solids_bytes + deltas_bytes + lits_bytes;
+    if raw.len() != expected {
+        return Err(corrupt("TempSpan8 exact length mismatch"));
+    }
+    let solids = &raw[ops_end..ops_end + solids_bytes];
+    let deltas = &raw[ops_end + solids_bytes..ops_end + solids_bytes + deltas_bytes];
+    let lits = &raw[ops_end + solids_bytes + deltas_bytes..];
+
+    let mut out = prev.to_vec();
+    let (mut oi, mut sp, mut dp, mut lp) = (0usize, 0usize, 0usize, 0usize);
+    for y in 0..h {
+        if ((rf[y >> 3] >> (y & 7)) & 1) != 0 {
+            continue;
+        }
+        for sx in 0..sp_cnt {
+            let code = (ops[oi >> 2] >> ((oi & 3) * 2)) & 3;
+            oi += 1;
+            let x = sx * 8;
+            let sw = 8.min(w - x);
+            let dst_start = y * rb + x * ch;
+            let bytes = sw * ch;
+            match code {
+                0 => {} // KEEP_PREV
+                1 => {
+                    let px = &solids[sp..sp + ch];
+                    sp += ch;
+                    for k in 0..sw {
+                        out[dst_start + k * ch..dst_start + (k + 1) * ch].copy_from_slice(px);
+                    }
+                }
+                2 => {
+                    if use_delta {
+                        for i in 0..bytes {
+                            out[dst_start + i] = out[dst_start + i].wrapping_add(deltas[dp + i]);
+                        }
+                        dp += bytes;
+                    } else {
+                        if y == 0 {
+                            return Err(corrupt("TempSpan8Up COPY_UP1 on row 0"));
+                        }
+                        let src_start = (y - 1) * rb + x * ch;
+                        let tmp = out[src_start..src_start + bytes].to_vec();
+                        out[dst_start..dst_start + bytes].copy_from_slice(&tmp);
+                    }
+                }
+                _ => {
+                    out[dst_start..dst_start + bytes].copy_from_slice(&lits[lp..lp + bytes]);
+                    lp += bytes;
+                }
+            }
+        }
+    }
+    assert_eq!(sp, solids.len());
+    assert_eq!(dp, deltas.len());
+    assert_eq!(lp, lits.len());
+    Ok(out)
 }

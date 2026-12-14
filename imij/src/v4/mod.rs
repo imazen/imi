@@ -13,6 +13,7 @@ pub(crate) mod decode;
 #[cfg(feature = "encode")]
 pub(crate) mod emit;
 pub(crate) mod file;
+pub(crate) mod inter_delta;
 mod pixel_checks;
 pub(crate) mod plan;
 mod profile;

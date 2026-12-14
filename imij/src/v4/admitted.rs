@@ -83,26 +83,7 @@ pub(crate) fn decode_frame(
             &session,
             inherited,
         )?;
-        if !inter {
-            super::decode::run_file(image, output, stride, &session, None, threads)?;
-        } else {
-            let mut scratch = super::decode::DecodeScratch::default();
-            image.visit(|event| {
-                let work = match event {
-                    super::decode::ImageEvent::Group(work) => work,
-                    super::decode::ImageEvent::Tile(tile) => {
-                        tile.verify(&info, output, stride, &session)?;
-                        return Ok(());
-                    }
-                };
-                let rect = work.rect()?;
-                let at = (rect.y() as usize)
-                    .checked_mul(stride)
-                    .and_then(|n| n.checked_add(rect.x() as usize * info.bytes_per_pixel()))
-                    .ok_or(Error::TooLarge)?;
-                work.decode_reference(&info, &mut output[at..], stride, &session, &mut scratch)
-            })?;
-        }
+        super::decode::run_file_mode(image, output, stride, &session, None, threads, inter)?;
         // The frame driver handles whole-canvas checksums after compositing;
         // a nested image's own checksum is still checked here, as in V2/V3.
         file.pixelsum

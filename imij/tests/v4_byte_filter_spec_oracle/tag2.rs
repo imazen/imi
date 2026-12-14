@@ -244,10 +244,15 @@ fn decode_minlz_block(src: &[u8], max_cap: usize) -> Result<Vec<u8>, OracleErr> 
 // SPEC_V4.md §12.3: Tag 2 Fast-LZ filter registry & clean-room inverses
 // =========================================================================
 
+fn t2_filter_is_inter_only(fid: u8) -> bool {
+    matches!(fid, 23..=26)
+}
+
 fn t2_filter_admits(fid: u8, ch_code: u8, st_code: u8) -> bool {
     let ch_all = matches!(ch_code, 1..=8);
     let ch_multi = matches!(ch_code, 2..=7);
     let ch_rgb_rgba = matches!(ch_code, 3 | 4);
+    let ch_span8_inter = matches!(ch_code, 1 | 3 | 4 | 8);
     let s_16 = matches!(st_code, 1 | 2);
     let s_narrow = if cfg!(feature = "extended") {
         matches!(st_code, 0..=2 | 6 | 7)
@@ -262,7 +267,7 @@ fn t2_filter_admits(fid: u8, ch_code: u8, st_code: u8) -> bool {
     let s_wide = cfg!(feature = "extended") && matches!(st_code, 3..=5 | 8..=10);
     let s_all = s_narrow || s_wide;
     match fid {
-        0 => ch_all && s_all,
+        0 | 23 => ch_all && s_all,
         1 | 7 => ch_code == 3 && st_code == 0,
         2 | 8 => ch_code == 4 && st_code == 0,
         3 | 9 => ch_code == 1 && st_code == 0,
@@ -270,23 +275,24 @@ fn t2_filter_admits(fid: u8, ch_code: u8, st_code: u8) -> bool {
         5 | 11 => ch_code == 4 && s_16,
         6 | 12 => ch_code == 1 && s_16,
         13 | 14 => cfg!(feature = "extended") && ch_all && s_wide,
-        15 | 16 | 21 | 22 => ch_rgb_rgba && st_code == 0,
+        15 | 16 | 21 | 22 | 24 => ch_rgb_rgba && st_code == 0,
         17 => ch_code == 3 && st_code == 0,
         18 => ch_all && s_narrow,
         19 => ch_multi && s_u8_i8,
         20 => ch_code == 4 && st_code == 0,
+        25 | 26 => ch_span8_inter && st_code == 0,
         _ => false,
     }
 }
 
 fn t2_is_variable(fid: u8) -> bool {
-    matches!(fid, 17 | 20 | 21 | 22)
+    matches!(fid, 17 | 20 | 21 | 22 | 25 | 26)
 }
 
 fn t2_raw_len_cap(fid: u8, w: usize, h: usize, ch: usize, sb: usize) -> usize {
     let px = w * h * ch * sb;
     let raw = match fid {
-        0..=6 | 13 | 19 => px,
+        0..=6 | 13 | 19 | 23 | 24 => px,
         7..=12 | 18 => (ch * h).div_ceil(4) + px,
         14..=16 => h.div_ceil(4) + px,
         17 => 1 + 256 * 3 + w * h,
@@ -298,7 +304,7 @@ fn t2_raw_len_cap(fid: u8, w: usize, h: usize, ch: usize, sb: usize) -> usize {
             1 + planar.max(pal).max(span8)
         }
         21 => 1 + 256 * ch + h.div_ceil(4) + w * h,
-        22 => h.div_ceil(8) + (h * w.div_ceil(8)).div_ceil(4) + px,
+        22 | 25 | 26 => h.div_ceil(8) + (h * w.div_ceil(8)).div_ceil(4) + px,
         _ => unreachable!(),
     };
     raw.min(MAX_GROUP_RAW)
@@ -372,6 +378,7 @@ fn inverse_t2_filter(
     h: usize,
     ch_code: u8,
     st_code: u8,
+    prev: Option<&[u8]>,
 ) -> Result<Vec<u8>, OracleErr> {
     if !t2_filter_admits(fid, ch_code, st_code) {
         return Err(corrupt("Tag 2 filter format mismatch"));
@@ -761,10 +768,13 @@ fn inverse_t2_filter(
         }
         20 => {
             let (&inner_id, inner_raw) = raw.split_first().ok_or(corrupt("filter 20 empty"))?;
-            if inner_id == 20 || !t2_filter_admits(inner_id, 3, 0) {
+            if inner_id == 20
+                || t2_filter_is_inter_only(inner_id)
+                || !t2_filter_admits(inner_id, 3, 0)
+            {
                 return Err(corrupt("filter 20 bad inner_id"));
             }
-            let rgb = inverse_t2_filter(inner_id, inner_raw, w, h, 3, 0)?;
+            let rgb = inverse_t2_filter(inner_id, inner_raw, w, h, 3, 0, None)?;
             let mut out = Vec::with_capacity(n * 4);
             for px in rgb.as_chunks::<3>().0 {
                 out.extend_from_slice(&[px[0], px[1], px[2], 255]);
@@ -896,6 +906,18 @@ fn inverse_t2_filter(
             assert_eq!(lp, lits.len());
             Ok(out)
         }
+        23 => {
+            let prev = prev.ok_or(corrupt("filter 23 TempSub requires inter == true"))?;
+            decode_temp_sub_inplace(raw, prev, w, h, ch * sb)
+        }
+        24 => {
+            let prev = prev.ok_or(corrupt("filter 24 TempSubSgPlanar requires inter == true"))?;
+            decode_temp_sub_sg_planar_inplace(raw, prev, w, h, ch)
+        }
+        25 | 26 => {
+            let prev = prev.ok_or(corrupt("filter 25/26 TempSpan8 requires inter == true"))?;
+            decode_temp_span8_inplace(raw, prev, w, h, ch, fid == 26)
+        }
         _ => Err(corrupt("Tag 2 unknown filter")),
     }
 }
@@ -906,6 +928,7 @@ pub(crate) fn decode_t2_group(
     ch_code: u8,
     st_code: u8,
     body: &[u8],
+    prev: Option<&[u8]>,
 ) -> Result<Vec<u8>, OracleErr> {
     let ch = channel_count(ch_code)?;
     let sb = sample_bytes(st_code)?;
@@ -917,8 +940,10 @@ pub(crate) fn decode_t2_group(
     if (codec & 0x80) != 0 || (codec != 0 && codec != 1) {
         return Err(corrupt("Tag 2 invalid codec"));
     }
-    if !t2_filter_admits(filter, ch_code, st_code) {
-        return Err(corrupt("Tag 2 unknown or mismatched filter"));
+    if (t2_filter_is_inter_only(filter) && prev.is_none())
+        || !t2_filter_admits(filter, ch_code, st_code)
+    {
+        return Err(corrupt("Tag 2 unknown, inter-only, or mismatched filter"));
     }
     let max_cap = t2_raw_len_cap(filter, w, h, ch, sb);
     let raw = if codec == 0 {
@@ -949,5 +974,5 @@ pub(crate) fn decode_t2_group(
         }
         buf
     };
-    inverse_t2_filter(filter, &raw, w, h, ch_code, st_code)
+    inverse_t2_filter(filter, &raw, w, h, ch_code, st_code, prev)
 }

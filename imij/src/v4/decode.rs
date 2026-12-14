@@ -341,6 +341,19 @@ pub(crate) fn run_file<C: Fn() -> bool + Sync>(
     pulse: Option<&dyn Pulse>,
     requested: usize,
 ) -> Result<(Header, Metadata), Error> {
+    run_file_mode(file, output, stride, session, pulse, requested, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_file_mode<C: Fn() -> bool + Sync>(
+    file: ImageFile<'_, '_, C>,
+    output: &mut [u8],
+    stride: usize,
+    session: &DecodeSession<C>,
+    pulse: Option<&dyn Pulse>,
+    requested: usize,
+    inter: bool,
+) -> Result<(Header, Metadata), Error> {
     let info = file.header().info.clone();
     let (columns, rows) = file.layout().group_grid();
     let count =
@@ -401,7 +414,7 @@ pub(crate) fn run_file<C: Fn() -> bool + Sync>(
             let work = match event {
                 ImageEvent::Group(work) => work,
                 ImageEvent::Tile(tile) => {
-                    flush(
+                    flush_mode(
                         &mut pending,
                         output,
                         stride,
@@ -410,6 +423,7 @@ pub(crate) fn run_file<C: Fn() -> bool + Sync>(
                         progress.as_ref(),
                         None,
                         workers,
+                        inter,
                     )?;
                     tile.verify(&info, output, stride, session)?;
                     return Ok(());
@@ -417,7 +431,7 @@ pub(crate) fn run_file<C: Fn() -> bool + Sync>(
             };
             pending.push(work);
             if pending.len() == window {
-                flush(
+                flush_mode(
                     &mut pending,
                     output,
                     stride,
@@ -426,11 +440,12 @@ pub(crate) fn run_file<C: Fn() -> bool + Sync>(
                     progress.as_ref(),
                     None,
                     workers,
+                    inter,
                 )?;
             }
             Ok(())
         })?;
-        flush(
+        flush_mode(
             &mut pending,
             output,
             stride,
@@ -439,6 +454,7 @@ pub(crate) fn run_file<C: Fn() -> bool + Sync>(
             progress.as_ref(),
             None,
             workers,
+            inter,
         )?;
         drop(pending_memory);
         result
@@ -452,7 +468,7 @@ pub(crate) fn run_file<C: Fn() -> bool + Sync>(
                     return Ok(());
                 }
             };
-            decode_one(
+            decode_one_mode(
                 work,
                 output,
                 stride,
@@ -461,6 +477,7 @@ pub(crate) fn run_file<C: Fn() -> bool + Sync>(
                 progress.as_ref(),
                 None,
                 &mut scratch,
+                inter,
             )
         })?
     };
@@ -478,7 +495,7 @@ pub(crate) fn run_file<C: Fn() -> bool + Sync>(
                     return Ok(());
                 }
             };
-            decode_one(
+            decode_one_mode(
                 work,
                 output,
                 stride,
@@ -487,6 +504,7 @@ pub(crate) fn run_file<C: Fn() -> bool + Sync>(
                 progress.as_ref(),
                 None,
                 &mut scratch,
+                inter,
             )
         })?
     };
@@ -505,6 +523,23 @@ pub(crate) fn decode_one<C: Fn() -> bool + Sync>(
     progress: Option<&crate::progress::UnitProgress<'_>>,
     crop: Option<Crop>,
     scratch: &mut DecodeScratch,
+) -> Result<(), Error> {
+    decode_one_mode(
+        work, output, stride, info, session, progress, crop, scratch, false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_one_mode<C: Fn() -> bool + Sync>(
+    work: GroupWork<'_>,
+    output: &mut [u8],
+    stride: usize,
+    info: &ImageInfo,
+    session: &DecodeSession<C>,
+    progress: Option<&crate::progress::UnitProgress<'_>>,
+    crop: Option<Crop>,
+    scratch: &mut DecodeScratch,
+    inter: bool,
 ) -> Result<(), Error> {
     let rect = work.rect()?;
     let id = crop.map_or_else(
@@ -539,7 +574,11 @@ pub(crate) fn decode_one<C: Fn() -> bool + Sync>(
                 .checked_mul(stride)
                 .and_then(|v| v.checked_add(rect.x() as usize * info.bytes_per_pixel()))
                 .ok_or(Error::TooLarge)?;
-            work.decode(&mut output[at..], stride, session, scratch)
+            if inter {
+                work.decode_reference(info, &mut output[at..], stride, session, scratch)
+            } else {
+                work.decode(&mut output[at..], stride, session, scratch)
+            }
         }
     })();
     if let Some(progress) = progress {
@@ -582,6 +621,7 @@ fn flush_bands<C: Fn() -> bool + Sync>(
     progress: Option<&crate::progress::UnitProgress<'_>>,
     crop: Option<Crop>,
     workers: usize,
+    inter: bool,
 ) -> Result<bool, Error> {
     let target = crop.map_or(Rect::new(0, 0, info.width, info.height), |c| c.rect);
     let bottom = target.y() + target.height();
@@ -645,7 +685,11 @@ fn flush_bands<C: Fn() -> bool + Sync>(
                 )
             },
             |(worker, scratch), index, (work, band)| {
-                let result = decode_group(&work, band, stride, worker, progress, crop, scratch);
+                let result = if inter {
+                    work.decode_reference(info, band, stride, worker, scratch)
+                } else {
+                    decode_group(&work, band, stride, worker, progress, crop, scratch)
+                };
                 if let Err(error) = result {
                     let mut first = failure
                         .lock()
@@ -765,15 +809,19 @@ fn flush_bands<C: Fn() -> bool + Sync>(
         },
         |(worker, scratch), _band_idx, (items, band)| {
             for (index, x_off, work) in items {
-                let result = decode_group(
-                    &work,
-                    &mut band[x_off..],
-                    stride,
-                    worker,
-                    progress,
-                    None,
-                    scratch,
-                );
+                let result = if inter {
+                    work.decode_reference(info, &mut band[x_off..], stride, worker, scratch)
+                } else {
+                    decode_group(
+                        &work,
+                        &mut band[x_off..],
+                        stride,
+                        worker,
+                        progress,
+                        None,
+                        scratch,
+                    )
+                };
                 if let Err(error) = result {
                     let mut first = failure
                         .lock()
@@ -830,13 +878,48 @@ pub(crate) fn flush<C: Fn() -> bool + Sync>(
     crop: Option<Crop>,
     workers: usize,
 ) -> Result<(), Error> {
+    flush_mode(
+        pending, output, stride, info, session, progress, crop, workers, false,
+    )
+}
+
+#[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
+#[allow(clippy::too_many_arguments)]
+fn flush_mode<C: Fn() -> bool + Sync>(
+    pending: &mut Vec<GroupWork<'_>>,
+    output: &mut [u8],
+    stride: usize,
+    info: &ImageInfo,
+    session: &DecodeSession<C>,
+    progress: Option<&crate::progress::UnitProgress<'_>>,
+    crop: Option<Crop>,
+    workers: usize,
+    inter: bool,
+) -> Result<(), Error> {
     if pending.is_empty() {
         return Ok(());
     }
     let workers = workers.min(pending.len());
     if flush_bands(
-        pending, output, stride, info, session, progress, crop, workers,
+        pending, output, stride, info, session, progress, crop, workers, inter,
     )? {
+        return Ok(());
+    }
+    if inter {
+        let mut scratch = DecodeScratch::default();
+        for work in pending.drain(..) {
+            decode_one_mode(
+                work,
+                output,
+                stride,
+                info,
+                session,
+                progress,
+                crop,
+                &mut scratch,
+                true,
+            )?;
+        }
         return Ok(());
     }
     let bpp = info.bytes_per_pixel();

@@ -47,6 +47,15 @@ fn decompress_zstd_single_segment(
     expected: usize,
     shared: Option<&SharedDict>,
 ) -> Result<Vec<u8>, OracleErr> {
+    decompress_zstd_bounded(frame, expected, expected, shared)
+}
+
+fn decompress_zstd_bounded(
+    frame: &[u8],
+    lower: usize,
+    upper: usize,
+    shared: Option<&SharedDict>,
+) -> Result<Vec<u8>, OracleErr> {
     let mut r = Cursor::new(frame);
     let magic = r.bytes(4)?;
     if magic != [0x28, 0xb5, 0x2f, 0xfd] {
@@ -82,9 +91,10 @@ fn decompress_zstd_single_segment(
         2 => u64::from(u32::from_le_bytes(r.bytes(4)?.try_into().unwrap())),
         _ => u64::from_le_bytes(r.bytes(8)?.try_into().unwrap()),
     };
-    if fcs != expected as u64 || fcs > MAX_GROUP_RAW as u64 {
+    if fcs < lower as u64 || fcs > upper as u64 || fcs > MAX_GROUP_RAW as u64 {
         return Err(corrupt("Zstd Frame_Content_Size mismatch"));
     }
+    let expected = fcs as usize;
     if frame.len() > expected + expected / 256 + 96 {
         return Err(corrupt("Zstd frame exceeds envelope cap"));
     }
@@ -275,20 +285,56 @@ pub(crate) fn decode_t1_group(
     st_code: u8,
     body: &[u8],
     shared: Option<&SharedDict>,
+    prev: Option<&[u8]>,
 ) -> Result<Vec<u8>, OracleErr> {
     let ch = channel_count(ch_code)?;
     let sb = sample_bytes(st_code)?;
-    if !t1_group_fits(w, h, ch * sb) {
+    let bpp = ch * sb;
+    if !t1_group_fits(w, h, bpp) {
         return Err(too_large("Tag 1 group_fits exceeded"));
     }
     let mut r = Cursor::new(body);
     let kind = r.u8()?;
     let n = w * h;
+    match kind {
+        11 => {
+            let prev = prev.ok_or(corrupt("Tag 1 kind 11 TempSub requires inter == true"))?;
+            if !t1_supports_format(ch_code, st_code) {
+                return Err(corrupt("Tag 1 kind 11 unsupported format"));
+            }
+            let data = decompress_zstd_single_segment(r.rest(), n * bpp, shared)?;
+            return decode_temp_sub_inplace(&data, prev, w, h, bpp);
+        }
+        12 => {
+            let prev = prev.ok_or(corrupt(
+                "Tag 1 kind 12 TempSubSgPlanar requires inter == true",
+            ))?;
+            if !matches!(ch_code, 3 | 4) || st_code != 0 {
+                return Err(corrupt("Tag 1 kind 12 requires RGB8 or RGBA8"));
+            }
+            let data = decompress_zstd_single_segment(r.rest(), n * ch, shared)?;
+            return decode_temp_sub_sg_planar_inplace(&data, prev, w, h, ch);
+        }
+        13 | 14 => {
+            let prev = prev.ok_or(corrupt("Tag 1 TempSpan8 requires inter == true"))?;
+            if !matches!(ch_code, 1 | 3 | 4 | 8) || st_code != 0 {
+                return Err(corrupt(
+                    "Tag 1 TempSpan8 requires Gray8/ScalarU8/RGB8/RGBA8",
+                ));
+            }
+            let use_delta = kind == 14;
+            let lower = h.div_ceil(8);
+            let upper = temp_span8_cap(w, h, ch).min(MAX_GROUP_RAW);
+            let data = decompress_zstd_bounded(r.rest(), lower, upper, shared)?;
+            return decode_temp_span8_inplace(&data, prev, w, h, ch, use_delta);
+        }
+        _ => {}
+    }
     match (ch_code, st_code) {
         (3, 0) => decode_t1_rgb8(kind, &mut r, w, h, shared),
-        (1, 0) => {
+        (1 | 8, 0) => {
             if kind != 8 {
-                return Err(corrupt("Tag 1 Gray8 requires kind 8"));
+                return Err(corrupt("Tag 1 Gray8/ScalarU8 requires kind 8"));
             }
             match r.u8()? {
                 0 => decompress_zstd_single_segment(r.rest(), n, shared),
@@ -425,7 +471,7 @@ pub(crate) fn decode_t1_group(
                 _ => Err(corrupt("Tag 1 RGBA8 invalid subkind")),
             }
         }
-        (1 | 3 | 4, 1 | 2) => {
+        (1 | 3 | 4 | 8, 1 | 2) => {
             if kind != 10 {
                 return Err(corrupt("Tag 1 16-bit requires kind 10"));
             }

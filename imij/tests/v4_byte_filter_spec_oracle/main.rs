@@ -17,7 +17,7 @@ mod tag2;
 use common::*;
 #[cfg(not(feature = "extended"))]
 use manifest::NegError;
-use manifest::{NEG_VECTORS, POS_VECTORS};
+use manifest::{INTER_NEG_VECTORS, INTER_POS_VECTORS, NEG_VECTORS, POS_VECTORS};
 use tag1::{decode_t1_group, parse_shared_zstd_context};
 use tag2::decode_t2_group;
 use xxhash_rust::xxh3::xxh3_128;
@@ -27,6 +27,13 @@ use xxhash_rust::xxh3::xxh3_128;
 // =========================================================================
 
 pub fn decode_v4_filter_image(file: &[u8]) -> Result<DecodedImage, OracleErr> {
+    decode_v4_filter_image_with_ref(file, None)
+}
+
+pub fn decode_v4_filter_image_with_ref(
+    file: &[u8],
+    reference: Option<&[u8]>,
+) -> Result<DecodedImage, OracleErr> {
     let mut r = Cursor::new(file);
     if r.bytes(8)? != SIGNATURE {
         return Err(corrupt("bad IMIJ signature"));
@@ -236,7 +243,14 @@ pub fn decode_v4_filter_image(file: &[u8]) -> Result<DecodedImage, OracleErr> {
             }
         }
     }
-    let mut image = vec![0u8; total_out];
+    let mut image = if let Some(refr) = reference {
+        if refr.len() != total_out {
+            return Err(corrupt("reference extent mismatch"));
+        }
+        refr.to_vec()
+    } else {
+        vec![0u8; total_out]
+    };
 
     let coder_count = usize::from(!quick) + usize::from(zstd_groups) + usize::from(fast_lz);
     let mut tiles_seen = 0u64;
@@ -310,6 +324,14 @@ pub fn decode_v4_filter_image(file: &[u8]) -> Result<DecodedImage, OracleErr> {
                         .ok_or(corrupt("missing explicit group tag"))?;
                     (t, rest)
                 };
+                let prev_group = reference.map(|_| {
+                    let mut p = Vec::with_capacity(rh * rw * bpp);
+                    for y in 0..rh {
+                        let src = (gy + y) * out_row_bytes + gx * bpp;
+                        p.extend_from_slice(&image[src..src + rw * bpp]);
+                    }
+                    p
+                });
                 let group_px = match tag {
                     1 if zstd_groups => decode_t1_group(
                         rw,
@@ -318,10 +340,16 @@ pub fn decode_v4_filter_image(file: &[u8]) -> Result<DecodedImage, OracleErr> {
                         sample_code,
                         coder_body,
                         shared.as_ref(),
+                        prev_group.as_deref(),
                     )?,
-                    2 if fast_lz => {
-                        decode_t2_group(rw, rh, channels_code, sample_code, coder_body)?
-                    }
+                    2 if fast_lz => decode_t2_group(
+                        rw,
+                        rh,
+                        channels_code,
+                        sample_code,
+                        coder_body,
+                        prev_group.as_deref(),
+                    )?,
                     _ => return Err(corrupt("disabled or unknown group tag")),
                 };
                 for y in 0..rh {
@@ -344,6 +372,120 @@ pub fn decode_v4_filter_image(file: &[u8]) -> Result<DecodedImage, OracleErr> {
         sample_code,
         pixels: image,
     })
+}
+
+/// Clean-room 2+-frame animation decoder (`aNIM` + `fRAM`, SPEC §1.3 & SPEC_V4 §12).
+pub fn decode_v4_filter_animation(file: &[u8]) -> Result<Vec<DecodedImage>, OracleErr> {
+    let f0 = decode_v4_filter_image_with_ref(file, None)?;
+    let ch = channel_count(f0.channels_code)?;
+    let sb = sample_bytes(f0.sample_code)?;
+    let bpp = ch * sb;
+    let cw = f0.width as usize;
+    let ch_h = f0.height as usize;
+    let crb = cw * bpp;
+
+    let mut r = Cursor::new(file);
+    let _sig = r.bytes(8)?;
+    let hlen = r.uvar_usize()?;
+    let _hbytes = r.bytes(hlen)?;
+
+    let mut canvas = f0.pixels.clone();
+    let mut frames = vec![f0];
+
+    while r.remaining() > 0 {
+        let tag = r.bytes(4)?;
+        let len_p1 = r.uvar_usize()?;
+        if len_p1 == 0 {
+            return Err(unsupported("open chunk not used in conformance vectors"));
+        }
+        let body = r.bytes(len_p1 - 1)?;
+        if tag != b"fRAM" {
+            continue;
+        }
+        let mut fr = Cursor::new(body);
+        let x0 = u32::try_from(fr.uvarint()?).map_err(|_| too_large("frame x0"))? as usize;
+        let y0 = u32::try_from(fr.uvarint()?).map_err(|_| too_large("frame y0"))? as usize;
+        let _dnum = fr.uvarint()?;
+        let _dden = fr.uvarint()?;
+        let present = fr.uvarint()?;
+        if (present & !1) != 0 {
+            return Err(unsupported("frame present bits outside F_PREVIOUS"));
+        }
+        let uses_prev = (present & 1) != 0;
+        let nested = fr.rest();
+
+        // Peek nested width/height from its header to slice the reference rect.
+        let mut nr = Cursor::new(nested);
+        if nr.bytes(8)? != SIGNATURE {
+            return Err(corrupt("nested frame bad signature"));
+        }
+        let nhlen = nr.uvar_usize()?;
+        let nhbytes = nr.bytes(nhlen)?;
+        let mut nhr = Cursor::new(nhbytes);
+        let nver = nhr.u8()?;
+        if nver != 4 {
+            return Err(unsupported("nested frame non-V4"));
+        }
+        let nhp = nhr.uvarint()?;
+        if (nhp & (1 << 2)) != 0 {
+            let _ = nhr.uvarint()?;
+        }
+        if (nhp & (1 << 0)) != 0 {
+            let _ = nhr.u8()?;
+        }
+        let nst = if (nhp & (1 << 1)) != 0 { nhr.u8()? } else { 0 };
+        let nch = if (nhp & (1 << 3)) != 0 { nhr.u8()? } else { 3 };
+        if (nhp & (1 << 4)) != 0 {
+            let _ = nhr.u8()?;
+        }
+        if (nhp & (1 << 5)) != 0 {
+            let _ = nhr.u8()?;
+        }
+        if (nhp & (1 << 6)) != 0 {
+            let _ = nhr.bytes(4)?;
+        }
+        if (nhp & (1 << 7)) != 0 {
+            let _ = nhr.bytes(channel_count(nch)?)?;
+        }
+        if (nhp & (1 << 8)) != 0 {
+            let _ = nhr.u8()?;
+        }
+        let rw = usize::try_from(nhr.uvarint()?).map_err(|_| too_large("nested w"))?;
+        let rh = usize::try_from(nhr.uvarint()?).map_err(|_| too_large("nested h"))?;
+        if nst != frames[0].sample_code || nch != frames[0].channels_code {
+            return Err(corrupt("nested frame format mismatch"));
+        }
+        if x0.checked_add(rw).is_none_or(|e| e > cw) || y0.checked_add(rh).is_none_or(|e| e > ch_h)
+        {
+            return Err(corrupt("nested frame rect out of canvas"));
+        }
+
+        let refr = uses_prev.then(|| {
+            let mut rect = Vec::with_capacity(rw * rh * bpp);
+            for y in 0..rh {
+                let src = (y0 + y) * crb + x0 * bpp;
+                rect.extend_from_slice(&canvas[src..src + rw * bpp]);
+            }
+            rect
+        });
+        let dec = decode_v4_filter_image_with_ref(nested, refr.as_deref())?;
+        if !uses_prev {
+            canvas.fill(0);
+        }
+        for y in 0..rh {
+            let dst = (y0 + y) * crb + x0 * bpp;
+            canvas[dst..dst + rw * bpp]
+                .copy_from_slice(&dec.pixels[y * rw * bpp..(y + 1) * rw * bpp]);
+        }
+        frames.push(DecodedImage {
+            width: frames[0].width,
+            height: frames[0].height,
+            channels_code: frames[0].channels_code,
+            sample_code: frames[0].sample_code,
+            pixels: canvas.clone(),
+        });
+    }
+    Ok(frames)
 }
 
 #[test]
@@ -405,6 +547,58 @@ fn independent_spec_oracle_rejects_every_negative_vector_with_matching_error_cla
             err.0, expect,
             "negative vector {} spec oracle error class mismatch: got {:?} ({}), expected {:?}",
             v.name, err.0, err.1, expect
+        );
+    }
+}
+
+#[test]
+fn independent_spec_oracle_decodes_every_inter_positive_vector_bit_exact() {
+    assert!(!INTER_POS_VECTORS.is_empty());
+    for v in INTER_POS_VECTORS {
+        #[cfg(not(feature = "extended"))]
+        if v.extended {
+            let err = decode_v4_filter_animation(v.bytes)
+                .expect_err(&format!("oracle must refuse {} without extended", v.name));
+            assert_eq!(
+                err.0,
+                NegError::Unsupported,
+                "{} oracle error: {err:?}",
+                v.name
+            );
+            continue;
+        }
+        let frames = decode_v4_filter_animation(v.bytes)
+            .unwrap_or_else(|e| panic!("spec oracle failed on inter {}: {e:?}", v.name));
+        assert_eq!(frames.len(), 2, "{} expected 2 frames", v.name);
+        assert_eq!(frames[0].width, v.width, "{} f0 width", v.name);
+        assert_eq!(frames[0].height, v.height, "{} f0 height", v.name);
+        assert_eq!(
+            xxh3_128(&frames[0].pixels),
+            v.frame0_xxh3_128,
+            "{} frame 0 XXH3-128 mismatch",
+            v.name
+        );
+        assert_eq!(
+            xxh3_128(&frames[1].pixels),
+            v.frame1_xxh3_128,
+            "{} frame 1 XXH3-128 mismatch",
+            v.name
+        );
+    }
+}
+
+#[test]
+fn independent_spec_oracle_rejects_every_inter_negative_vector_with_matching_error_class() {
+    assert!(!INTER_NEG_VECTORS.is_empty());
+    for v in INTER_NEG_VECTORS {
+        let err = decode_v4_filter_animation(v.bytes).expect_err(&format!(
+            "spec oracle unexpectedly accepted negative inter vector {}",
+            v.name
+        ));
+        assert_eq!(
+            err.0, v.expect,
+            "negative inter vector {} spec oracle error class mismatch: got {:?} ({}), expected {:?}",
+            v.name, err.0, err.1, v.expect
         );
     }
 }

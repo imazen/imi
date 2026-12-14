@@ -21,8 +21,8 @@ mod manifest;
 use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
 use imij::decode_resources::{DecodePolicy, DecodeSession};
 use imij::v4::CodingProfile;
-use imij::{Channels, Error, SampleType, StreamDecoder};
-use manifest::{NEG_VECTORS, NegError, POS_VECTORS};
+use imij::{Channels, Error, FrameDecoder, SampleType, StreamDecoder};
+use manifest::{INTER_NEG_VECTORS, INTER_POS_VECTORS, NEG_VECTORS, NegError, POS_VECTORS};
 use xxhash_rust::xxh3::xxh3_128;
 
 fn channels_from_code(code: u8) -> Channels {
@@ -337,6 +337,157 @@ fn tight_working_memory_policy_refuses_before_decode_as_too_large() {
         assert!(
             matches!(sess.decode(v.bytes), Err(Error::TooLarge)),
             "{name} should fail TooLarge under 4 KiB working budget"
+        );
+    }
+}
+
+#[test]
+fn inter_positive_vectors_match_expected_xxh3_across_simd_strided_and_threads() {
+    assert!(!INTER_POS_VECTORS.is_empty());
+    for v in INTER_POS_VECTORS {
+        assert!(
+            v.bytes.len() < 30_720,
+            "inter vector {} is {} bytes (>= 30 KiB)",
+            v.name,
+            v.bytes.len()
+        );
+    }
+
+    let report = for_each_token_permutation(CompileTimePolicy::Warn, |perm| {
+        for v in INTER_POS_VECTORS {
+            #[cfg(not(feature = "extended"))]
+            if v.extended {
+                let res = (|| -> Result<(), Error> {
+                    let mut dec = FrameDecoder::new(v.bytes)?;
+                    let info = dec.info().clone();
+                    let mut buf = vec![0u8; info.row_bytes() * info.height as usize];
+                    while dec.next_frame()?.is_some() {
+                        dec.decode_into(&mut buf, info.row_bytes(), 1)?;
+                    }
+                    Ok(())
+                })();
+                let err = res.expect_err(&format!("{} must fail without extended", v.name));
+                assert!(
+                    matches!(err, Error::Unsupported(_)),
+                    "{} without extended: expected Unsupported, got {err:?}",
+                    v.name
+                );
+                continue;
+            }
+
+            let mut dec = FrameDecoder::new(v.bytes)
+                .unwrap_or_else(|e| panic!("{} FrameDecoder::new on {perm}: {e:?}", v.name));
+            let info = dec.info().clone();
+            assert_eq!(info.width, v.width, "{} width", v.name);
+            assert_eq!(info.height, v.height, "{} height", v.name);
+            assert_eq!(
+                info.channels,
+                channels_from_code(v.channels_code),
+                "{}",
+                v.name
+            );
+            assert_eq!(info.sample, sample_from_code(v.sample_code), "{}", v.name);
+            let rb = info.row_bytes();
+            let h = info.height as usize;
+            let stride = rb + 13;
+            let mut canvas = vec![0x5Au8; h * stride];
+
+            for (fi, &want_hash) in [v.frame0_xxh3_128, v.frame1_xxh3_128].iter().enumerate() {
+                let hdr = dec
+                    .next_frame()
+                    .unwrap_or_else(|e| panic!("{} f{fi} next_frame on {perm}: {e:?}", v.name))
+                    .expect("expected 2 animation frames");
+                assert_eq!(hdr.index, fi);
+                assert_eq!(hdr.uses_previous, fi == 1);
+                dec.decode_into(&mut canvas, stride, 1)
+                    .unwrap_or_else(|e| panic!("{} f{fi} decode on {perm}: {e:?}", v.name));
+                let mut packed = Vec::with_capacity(h * rb);
+                for y in 0..h {
+                    packed.extend_from_slice(&canvas[y * stride..y * stride + rb]);
+                    assert!(
+                        canvas[y * stride + rb..(y + 1) * stride]
+                            .iter()
+                            .all(|&b| b == 0x5A),
+                        "{} f{fi} strided padding clobbered on {perm}",
+                        v.name
+                    );
+                }
+                assert_eq!(
+                    xxh3_128(&packed),
+                    want_hash,
+                    "{} f{fi} XXH3-128 mismatch on {perm}",
+                    v.name
+                );
+            }
+            assert!(dec.next_frame().unwrap().is_none());
+        }
+    });
+    assert!(report.permutations_run >= 1);
+
+    // Multi-thread decode (1/2/4/8 workers) on multi-group inter vectors (native).
+    #[cfg(not(target_family = "wasm"))]
+    for v in INTER_POS_VECTORS.iter().filter(|v| v.multi_group) {
+        #[cfg(not(feature = "extended"))]
+        if v.extended {
+            continue;
+        }
+        for threads in [1usize, 2, 4, 8] {
+            let mut dec = FrameDecoder::new(v.bytes).unwrap();
+            let info = dec.info().clone();
+            let rb = info.row_bytes();
+            let h = info.height as usize;
+            let stride = rb + 17;
+            let mut canvas = vec![0xA5u8; h * stride];
+            for (fi, &want_hash) in [v.frame0_xxh3_128, v.frame1_xxh3_128].iter().enumerate() {
+                assert!(dec.next_frame().unwrap().is_some());
+                dec.decode_into(&mut canvas, stride, threads)
+                    .unwrap_or_else(|e| panic!("{} f{fi} t{threads}: {e:?}", v.name));
+                let mut packed = Vec::with_capacity(h * rb);
+                for y in 0..h {
+                    packed.extend_from_slice(&canvas[y * stride..y * stride + rb]);
+                    assert!(
+                        canvas[y * stride + rb..(y + 1) * stride]
+                            .iter()
+                            .all(|&b| b == 0xA5),
+                        "{} f{fi} t{threads} padding clobbered",
+                        v.name
+                    );
+                }
+                assert_eq!(xxh3_128(&packed), want_hash, "{} f{fi} t{threads}", v.name);
+            }
+        }
+    }
+}
+
+#[test]
+fn inter_negative_vectors_fail_with_exact_expected_error_class() {
+    assert!(!INTER_NEG_VECTORS.is_empty());
+    for v in INTER_NEG_VECTORS {
+        assert!(
+            v.bytes.len() < 30_720,
+            "inter negative vector {} is {} bytes (>= 30 KiB)",
+            v.name,
+            v.bytes.len()
+        );
+        let res = (|| -> Result<(), Error> {
+            let mut dec = FrameDecoder::new(v.bytes)?;
+            let info = dec.info().clone();
+            let rb = info.row_bytes();
+            let mut canvas = vec![0u8; rb * info.height as usize];
+            while dec.next_frame()?.is_some() {
+                dec.decode_into(&mut canvas, rb, 1)?;
+            }
+            Ok(())
+        })();
+        let err = res.expect_err(&format!(
+            "inter negative vector {} unexpectedly succeeded",
+            v.name
+        ));
+        assert!(
+            matches_neg(v.expect, &err),
+            "inter negative vector {}: expected {:?}, got {err:?}",
+            v.name,
+            v.expect
         );
     }
 }

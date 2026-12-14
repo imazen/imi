@@ -255,11 +255,16 @@ pub(crate) fn select_for_config(
     meta: &Metadata,
     cfg: &EncodeConfig,
     baseline: &BaselineGroups,
+    reference: Option<(&[u8], usize)>,
     previews: &[Vec<u8>],
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
     let (mut rans_cfg, mut zstd_cfg, mut allow_coarse) =
         plan(image.info, cfg, baseline.lanes, baseline.columns);
+    if reference.is_some() {
+        // ClusteredRes stays intra-only; Tag 1 Zstd groups are admitted on inter.
+        rans_cfg = None;
+    }
     let limit = cfg.decoder_memory_limit;
     if let Some(rcfg) = rans_cfg
         && !fits_budget(
@@ -314,6 +319,7 @@ pub(crate) fn select_for_config(
         image,
         meta,
         baseline,
+        reference,
         rans_cfg,
         zstd_cfg,
         allow_coarse,
@@ -330,6 +336,7 @@ pub(crate) fn select_from_baseline(
     image: ImageRef<'_>,
     meta: &Metadata,
     baseline: &BaselineGroups,
+    reference: Option<(&[u8], usize)>,
     rans_cfg: Option<CresConfig>,
     zstd_cfg: Option<(ZstdFilterProfile, i32, bool)>,
     allow_coarse: bool,
@@ -339,6 +346,7 @@ pub(crate) fn select_from_baseline(
     checksum: Option<HashAlgorithm>,
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
+    let rans_cfg = if reference.is_some() { None } else { rans_cfg };
     check_cancel(pulse)?;
     let info = image.info;
     let bpp = info.bytes_per_pixel();
@@ -392,9 +400,11 @@ pub(crate) fn select_from_baseline(
                 if !zstd_filter::group_fits(w, h, bpp) {
                     return Ok(None);
                 }
+                let prev = reference.map(|(p, ps)| (&p[y * ps + x * bpp..], ps));
                 zstd_filter::select_group_candidate_rect(
                     &image.pixels[y * image.stride + x * bpp..],
                     image.stride,
+                    prev,
                     w,
                     h,
                     info.channels,
@@ -910,6 +920,7 @@ pub(crate) fn select_from_baseline(
                 filter,
                 level,
                 coarse_dict,
+                reference,
                 previews,
                 checksum,
                 pulse,

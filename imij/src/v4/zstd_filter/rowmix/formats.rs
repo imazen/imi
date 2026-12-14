@@ -201,37 +201,43 @@ pub(in crate::v4::zstd_filter) fn decode_other(
 ) -> Result<(), Error> {
     let pixels = width * height;
     match (channels, sample) {
-        (Channels::Gray, SampleType::U8) if kind == KIND_GRAY8 => match r.u8()? {
-            GRAY_SUB_RAW => {
-                let frame = r.bytes(r.remaining())?;
-                let data = scratch.decompress_exact(frame, pixels, shared)?;
-                for y in 0..height {
-                    check_row()?;
-                    output[y * stride..][..width].copy_from_slice(&data[y * width..][..width]);
+        (Channels::Gray | Channels::Scalar, SampleType::U8) if kind == KIND_GRAY8 => {
+            match r.u8()? {
+                GRAY_SUB_RAW => {
+                    let frame = r.bytes(r.remaining())?;
+                    let data = scratch.decompress_exact(frame, pixels, shared)?;
+                    for y in 0..height {
+                        check_row()?;
+                        output[y * stride..][..width].copy_from_slice(&data[y * width..][..width]);
+                    }
+                    Ok(())
                 }
-                Ok(())
-            }
-            GRAY_SUB_ROWMIX => {
-                let modes_len = row_modes2_bytes(height);
-                let frame = r.bytes(r.remaining())?;
-                let (data, ring) =
-                    scratch.decompress_exact_with_ring(frame, modes_len + pixels, width, shared)?;
-                let (modes, payload) = data.split_at(modes_len);
-                validate_row_modes2(modes, height, false)?;
-                for y in 0..height {
-                    check_row()?;
-                    let mode = row_mode2(modes, y);
-                    simd::rowmix_1plane(
-                        mode,
-                        &payload[y * width..][..width],
-                        ring,
-                        &mut output[y * stride..][..width],
-                    );
+                GRAY_SUB_ROWMIX => {
+                    let modes_len = row_modes2_bytes(height);
+                    let frame = r.bytes(r.remaining())?;
+                    let (data, ring) = scratch.decompress_exact_with_ring(
+                        frame,
+                        modes_len + pixels,
+                        width,
+                        shared,
+                    )?;
+                    let (modes, payload) = data.split_at(modes_len);
+                    validate_row_modes2(modes, height, false)?;
+                    for y in 0..height {
+                        check_row()?;
+                        let mode = row_mode2(modes, y);
+                        simd::rowmix_1plane(
+                            mode,
+                            &payload[y * width..][..width],
+                            ring,
+                            &mut output[y * stride..][..width],
+                        );
+                    }
+                    Ok(())
                 }
-                Ok(())
+                _ => Err(BAD_FILTER),
             }
-            _ => Err(BAD_FILTER),
-        },
+        }
         (Channels::Rgba, SampleType::U8) => {
             if kind != KIND_RGBA8 {
                 return Err(BAD_FILTER);
@@ -345,7 +351,7 @@ pub(in crate::v4::zstd_filter) fn decode_other(
             }
         }
         (
-            ch @ (Channels::Gray | Channels::Rgb | Channels::Rgba),
+            ch @ (Channels::Gray | Channels::Scalar | Channels::Rgb | Channels::Rgba),
             SampleType::U16 | SampleType::F16,
         ) => {
             if kind != KIND_WIDE16_SPLIT {

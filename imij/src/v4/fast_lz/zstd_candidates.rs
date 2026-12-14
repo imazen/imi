@@ -146,7 +146,7 @@ pub(crate) fn opaque_rgba_rgb_expanded_len(
         return Err(BAD_ZSTD_CANDIDATE);
     }
     let inner = lookup(inner_id).ok_or(BAD_ZSTD_CANDIDATE)?;
-    if !inner.admits(Channels::Rgb, SampleType::U8) {
+    if inner.inter_only || !inner.admits(Channels::Rgb, SampleType::U8) {
         return Err(BAD_ZSTD_CANDIDATE);
     }
     let inner_len = if let Some(parse_len) = inner.expanded_len {
