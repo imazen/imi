@@ -27,6 +27,45 @@ stage still matches the verified preview and that production still matches
 the recorded base. It verifies the canonical site after upload. Use
 `RELEASE/site` as the next release's base.
 
+### V4 BE-XXH3 pyramids, WASM128 lossless SIMD, and small-image decode polish, 2026-12-14
+
+Bundle `3b07353a391aedc8` (codec revision `243d59d3579a38d7f4298f30d51068b4ead4c492`,
+site revision `f1b99a38566c4237611bf5ac566dcf9c212251cb`) ships the V4-only
+decoder with pure-safe WASM128 lossless SIMD kernels (`cres`, `fast_lz` PGD/vdelta,
+`nctx`, `minlz` + `pivco`), live crates.io `misa77 0.1.3` (WASM128 entropy decode)
+and `zenzstd 0.2.4` (WASM128 small-offset sequence copy), `DecodeSession` warm
+scratch retention (`decode_into_threads` direct path + `SERIAL_DECODE` reuse),
+lazy `minlz`/`pivco` buffer sizing with zero-byte-cost `chunk_limit` tightening,
+16-lane rANS from width 256, and all 28 R2 pyramids (`86.52 GB`, 14 lossless +
+14 tiered webmap) plus 19 `/benchmarks/*.imi` fixtures migrated to canonical
+V4 BE-`XXH3`. The retained Codestream Atlas engine (`40` examples) stays intact.
+
+Final 4-variant Wasm sizes (`wasm-opt -O3` raw / `gzip -9` / `brotli -q11`):
+
+| Package | Raw | Gzip | Brotli |
+|---|---:|---:|---:|
+| `dist/pkg-simd` | `2,654,796` | `993,558` | `716,331` |
+| `dist/pkg-relaxed` | `2,658,402` | `993,481` | `716,995` |
+| `dist/explorer/pkg-simd` | `1,876,606` | `706,894` | `541,183` |
+| `dist/explorer/pkg-relaxed` | `1,880,144` | `706,697` | `541,456` |
+
+The release passed the following before and after publication:
+
+- `48/48` 4K/512 and `27/27` small-image (`128²`/`256²`/`512²`) WASM128 decode
+  fixtures verified bit-exact (`0` pixel diffs).
+- Preview and canonical `https://imi.imazen.org` each passed `1,457` resource
+  and redirect checks.
+- Playwright multi-browser qualification passed in Chromium, Firefox, and WebKit
+  (Milky Way overview/1×/lossless, Earth, Webb, Big Pine, ESO 1719, and 390×844
+  mobile with 0 errors and 0 overflow), plus `/imi/`, `/spec/`, `/imi/encode`,
+  `/codestream-atlas/`, and all 9 live `/imi/benchmarks` V4 rows (`402–546 MP/s`
+  lossy, `259–355 MP/s` lossless on 8 workers).
+
+Live `SHA256SUMS` SHA-256:
+`a69bc8de36aa8e2fc4e5ef9b453c1e6c56294e4e253ae1ace20aa5d459537ea9`.
+[Preview](https://39186794.imi-8zh.pages.dev) ·
+[Production deployment](https://d95e0af1.imi-8zh.pages.dev).
+
 ### Faster Explorer decode, 2026-11-29
 
 Bundle `b221aeceacf5073e` (codec revision `27d88f1eadd47f9684fa7fa69efce33428b43633`)
