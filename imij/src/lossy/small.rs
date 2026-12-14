@@ -33,11 +33,6 @@
 use super::dct;
 use magetypes::simd::backends::F32x8Backend;
 
-/// Lossy head record id of small transforms (critical, empty payload;
-/// feature `small_transforms`): every unit record starts with a joint map
-/// of superblock merges and 4x4 split flags.
-#[cfg(feature = "v3")]
-pub(crate) const H_PARTITIONS: u64 = crate::registry::HEAD_SMALL_TRANSFORMS;
 use magetypes::simd::generic::f32x8 as vf8;
 
 /// `tan(pi / 8)`, rounded to f32: the 4-point pass's rotation ratio.

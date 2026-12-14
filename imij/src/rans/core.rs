@@ -114,11 +114,6 @@ impl<'a> Words<'a> {
         tail: [0u8; 128],
     };
 
-    #[cfg(feature = "v3")]
-    pub(crate) fn span(&self, source: &[u8]) -> Result<core::ops::Range<usize>, Error> {
-        crate::owned::span(source, self.body)
-    }
-
     pub(crate) fn from_bytes(b: &'a [u8], active: usize) -> Result<(Self, [u32; NL]), Error> {
         if b.len() < 4 * active || !(b.len() - 4 * active).is_multiple_of(2) {
             return Err(Error::Corrupt("short lane stream"));

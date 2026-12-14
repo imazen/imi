@@ -57,37 +57,6 @@ impl<'a> UnitProgress<'a> {
         Self::plan_std(pulse, units, workers)
     }
 
-    /// Plans one child per MCU row band of a native JPEG payload (SPEC
-    /// 2.12, one unit record each), named by band and pixel rows: `band 3
-    /// (rows 48-63)`. `bands` yields each band's first row and row count.
-    /// One worker decodes them in order.
-    #[cfg(feature = "native-jpeg")]
-    pub(crate) fn plan_bands(
-        pulse: &'a dyn Pulse,
-        bands: impl ExactSizeIterator<Item = (usize, usize)>,
-        cols: usize,
-    ) -> Option<Self> {
-        #[cfg(not(feature = "std"))]
-        {
-            let _ = (pulse, bands, cols);
-            None
-        }
-        #[cfg(feature = "std")]
-        {
-            pulse.live()?;
-            let n = bands.len();
-            let mut names: Vec<String> = Vec::with_capacity(n);
-            let mut weights = Vec::with_capacity(n);
-            let mut rows = Vec::with_capacity(n);
-            for (b, (y, r)) in bands.enumerate() {
-                names.push(format!("band {b} (rows {}-{})", y, y + r - 1));
-                weights.push(((r * cols) as u64).max(1));
-                rows.push(r as u64);
-            }
-            Self::plan_parts(pulse, names, weights, rows, 1)
-        }
-    }
-
     #[cfg(feature = "std")]
     fn plan_std(
         pulse: &'a dyn Pulse,

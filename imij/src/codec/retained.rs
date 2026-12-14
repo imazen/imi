@@ -180,10 +180,10 @@ impl EncodeRequest {
         let native = if streaming {
             BoundedLossyPlan::one_pass(info, metadata, &self.config, limit, limit)
         } else {
-            BoundedLossyPlan::v4(info, metadata, &self.config, limit)
+            BoundedLossyPlan::new(info, metadata, &self.config, limit)
         };
         #[cfg(not(feature = "lab"))]
-        let native = BoundedLossyPlan::v4(info, metadata, &self.config, limit);
+        let native = BoundedLossyPlan::new(info, metadata, &self.config, limit);
         let native = native.map_err(codec_error)?;
         let passes = native.passes();
         let info = native.info();

@@ -92,12 +92,6 @@ impl HeadInput for Cursor<'_> {
     fn u8(&mut self) -> Result<u8, Error> {
         Ok(self.bytes(1)?[0])
     }
-    #[cfg(feature = "v3")]
-    fn peek_u8(&mut self) -> Result<u8, Error> {
-        let b = self.u8()?;
-        self.pos -= 1;
-        Ok(b)
-    }
     fn u16(&mut self) -> Result<u16, Error> {
         Ok(u16::from_le_bytes(self.bytes(2)?.try_into().unwrap()))
     }
@@ -107,11 +101,7 @@ impl HeadInput for Cursor<'_> {
     fn varint(&mut self) -> Result<u64, Error> {
         crate::read_varint(|| self.u8())
     }
-    #[cfg(feature = "v3")]
-    fn pos(&self) -> u64 {
-        self.pos
-    }
-    #[cfg(feature = "v3")]
+    #[cfg(all(feature = "lab", feature = "std"))]
     fn mark(&self) -> crate::trace::Mark {
         crate::trace::Mark::Abs(self.pos)
     }

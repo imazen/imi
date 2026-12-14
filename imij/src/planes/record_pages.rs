@@ -18,6 +18,7 @@ pub(super) struct RecordPages {
     pub packed_lengths: bool,
     pub count: u32,
     pub per_page: u32,
+    #[cfg_attr(not(feature = "encode"), allow(dead_code))]
     pub data_end: u64,
     pub pages: Vec<Page>,
     // Length declarations preserve the immutable attachment_len API. Page
@@ -28,6 +29,7 @@ fn valid_count(n: u32) -> bool {
     (16..=4096).contains(&n) && n.is_power_of_two()
 }
 impl RecordPages {
+    #[cfg(feature = "encode")]
     pub fn check_page_records(n: u32) -> Result<(), Error> {
         if !valid_count(n) {
             return Err(Error::InvalidInput(
@@ -42,6 +44,7 @@ impl RecordPages {
             .ok()
             .map(|i| self.lengths[i].1)
     }
+    #[cfg(feature = "encode")]
     pub fn encode(&self, limits: PlaneSetLimits) -> Result<Vec<u8>, Error> {
         let mut out = Vec::new();
         out.try_reserve_exact(40 + self.pages.len() * 36 + self.lengths.len() * 15)
@@ -261,6 +264,7 @@ impl RecordPages {
         Ok(records)
     }
     /// Producer records already have bound IDs in their pREC payloads.
+    #[cfg(feature = "encode")]
     pub fn build(
         dir: &Directory,
         per_page: u32,
@@ -341,6 +345,7 @@ impl RecordPages {
     }
 }
 
+#[cfg(feature = "encode")]
 pub(super) fn pack_lengths(
     first: u64,
     lengths: impl ExactSizeIterator<Item = u64> + Clone,

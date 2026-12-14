@@ -194,7 +194,7 @@ fn full_pyramid_and_archive_entries_use_v4_and_preserve_native_reconstruction() 
             .with_decode_speed(imij::DecodeSpeed::Fast)
             .with_threads(1);
         let native = cfg
-            .encode_legacy_samples(ImageRef::packed(&input, &info), &Metadata::default())
+            .encode_samples(ImageRef::packed(&input, &info), &Metadata::default())
             .unwrap();
         let file = reader.read_entry_bounded(&entry, 8 << 20).unwrap();
         imij::v4::header(&file, 64 << 10).unwrap();

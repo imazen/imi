@@ -505,13 +505,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "imij-oracle"
-version = "0.0.1"
-dependencies = [
- "imij",
-]
-
-[[package]]
 name = "imij-set"
 version = "0.0.1"
 dependencies = [

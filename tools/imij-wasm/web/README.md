@@ -11,14 +11,11 @@ native decoder.
 | `dist/pkg-threads/` | the same decoder with rayon on Web Workers (wasm-bindgen-rayon): the native stripe/group schedule runs on the pool, one decode spread over `initThreadPool(N)` workers | cross-origin isolation (`COOP: same-origin` + `COEP: require-corp`), SharedArrayBuffer |
 | `dist/pkg-relaxed/`, `dist/pkg-relaxed-threads/` | the same two builds with `+relaxed-simd`: lane select, clamped float-to-int and finite min/max operations retain identical pixels; speed depends on workload and engine | relaxed SIMD; the threaded build also needs cross-origin isolation and SharedArrayBuffer |
 
-Browser packages built by default support V4 images. To build the same
-bindings with V2 and V3 image decoding for historical imports, run
-`IMIJ_WASM_FEATURES=v3 scripts/build-wasm.sh simd relaxed`. This also enables
-historical image entries in the archive browser. Archive container version
-support is independent. The baseline browser builds decode U8, U16 and
-F16. Add `extended` to the build features for signed and 32-/64-bit sample
-coding, including F32. The browser runtime omits the `encode` feature.
-The Rust binding tests enable it to generate fixtures.
+Browser packages support IMI V4 images (the sole wire format; archive container
+version support in `imij-set` is independent). The baseline browser builds
+decode U8, U16 and F16. Add `extended` to the build features for signed and
+32-/64-bit sample coding, including F32. The browser runtime omits the `encode`
+feature. The Rust binding tests enable it to generate fixtures.
 
 The Gigapixel Explorer range-reads both V4 tile archives and standalone
 V4 pyramid images. For tile archives it gets item offsets from the

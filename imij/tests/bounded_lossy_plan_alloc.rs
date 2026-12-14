@@ -4,7 +4,7 @@
 #![forbid(unsafe_code)]
 
 use allocation_counter::measure;
-use imij::stream_encode::{BoundedLossyPlan, LossyUnitIndex};
+use imij::stream_encode::BoundedLossyPlan;
 use imij::{Channels, DecodeSpeed, ImageInfo, ImiEncoderConfig, Metadata, SampleType};
 
 #[test]
@@ -34,16 +34,7 @@ fn preparation_defers_native_allocations_and_moves_existing_metadata() {
                 let ptr = metadata.exif.as_ref().unwrap().as_ptr();
                 let mut plan = None;
                 let stats = measure(|| {
-                    plan = Some(
-                        BoundedLossyPlan::new(
-                            info,
-                            metadata,
-                            &cfg,
-                            LossyUnitIndex::Trailing,
-                            64 << 20,
-                        )
-                        .unwrap(),
-                    );
+                    plan = Some(BoundedLossyPlan::new(info, metadata, &cfg, 64 << 20).unwrap());
                 });
                 assert_eq!(
                     stats.count_total, 0,

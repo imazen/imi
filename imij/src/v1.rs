@@ -1,15 +1,8 @@
 //! Format v1: independent stripes, 16 column lanes, interleaved rANS.
 
-#[cfg(all(test, feature = "lab", feature = "std"))]
-pub(crate) mod model_study;
-#[cfg(feature = "v3")]
-mod owned_rows;
-#[cfg(feature = "v3")]
-pub(crate) use owned_rows::{OwnedLossless, owned_extra_bytes};
-
 use alloc::vec;
 use alloc::vec::Vec;
-#[cfg(any(feature = "v3", feature = "encode"))]
+#[cfg(feature = "encode")]
 use how_far::Pulse;
 #[cfg(feature = "encode")]
 use how_far::{Complete, PhaseSpec, ProgressExt, Stages, Total};
@@ -57,13 +50,11 @@ pub(crate) const H_RECORDS: u64 = 1 << 1;
 pub(crate) const H_LAB_BANK: u64 = 1 << 2;
 /// Lossless head record ids (SPEC 2): the unit table hint and the
 /// near-lossless bounds.
-#[cfg(any(feature = "v3", feature = "encode"))]
+#[cfg(feature = "encode")]
 pub(crate) use crate::parse::records::R_STRIPE;
 #[cfg(feature = "encode")]
 use crate::parse::records::put_record;
 pub(crate) use crate::parse::records::{H_UNIT_ORDINALS, H_UNIT_RESERVE, H_UNIT_TABLE};
-#[cfg(all(feature = "encode", feature = "v3"))]
-use crate::parse::records::{main_framed_len, put_main_record};
 pub(crate) const H_NEAR: u64 = crate::registry::HEAD_NEAR;
 
 /// The channel maps of a lossless head written for `info`: their count (one
@@ -481,14 +472,7 @@ pub(crate) fn encode(
     meta: &Metadata,
     cfg: &EncodeConfig,
 ) -> Result<Vec<u8>, Error> {
-    #[cfg(feature = "v3")]
-    {
-        encode_with_progress(pixels, stride, info, meta, cfg, &how_far::NoPulse)
-    }
-    #[cfg(not(feature = "v3"))]
-    {
-        encode_v4_with_progress(pixels, stride, info, meta, cfg, &how_far::NoPulse)
-    }
+    encode_v4_with_progress(pixels, stride, info, meta, cfg, &how_far::NoPulse)
 }
 
 #[cfg(feature = "encode")]
@@ -556,7 +540,7 @@ pub(crate) fn encode_v4_frame(
     )
 }
 
-#[cfg(all(feature = "encode", not(feature = "v3")))]
+#[cfg(feature = "encode")]
 pub(crate) fn encode_v4_frame_with_progress(
     pixels: &[u8],
     stride: usize,
@@ -621,18 +605,7 @@ fn encode_v4_frame_inner(
     #[cfg(not(feature = "lab"))]
     let seeds = None;
     let (head, stripes, explicit) = encode_parts_ref_with_progress(
-        pixels,
-        stride,
-        info,
-        cfg,
-        reference,
-        seeds,
-        true,
-        false,
-        pulse,
-        None,
-        #[cfg(all(test, feature = "lab", feature = "std"))]
-        None,
+        pixels, stride, info, cfg, reference, seeds, true, false, pulse, None,
     )?;
     let emit = |head: Vec<u8>, stripes: Vec<Vec<u8>>| -> Result<Vec<u8>, Error> {
         let features = head_features(info, &head).union(stripes_features(info, &head, &stripes));
@@ -682,18 +655,7 @@ pub(crate) fn encode_v4_parts_for_hybrid(
     #[cfg(not(feature = "lab"))]
     let seeds = None;
     let (head, stripes, explicit) = encode_parts_ref_with_progress(
-        pixels,
-        stride,
-        info,
-        cfg,
-        None,
-        seeds,
-        true,
-        false,
-        pulse,
-        None,
-        #[cfg(all(test, feature = "lab", feature = "std"))]
-        None,
+        pixels, stride, info, cfg, None, seeds, true, false, pulse, None,
     )?;
     match explicit {
         Some((h, s)) => {
@@ -740,155 +702,6 @@ pub(crate) fn encode_v4_with_previews(
         &how_far::NoPulse,
     )?;
     crate::checksum::finish_file(out, cfg.checksum.then_some(cfg.hash))
-}
-
-#[cfg(all(feature = "encode", feature = "v3"))]
-pub(crate) fn encode_with_progress(
-    pixels: &[u8],
-    stride: usize,
-    info: &ImageInfo,
-    meta: &Metadata,
-    cfg: &EncodeConfig,
-    pulse: &dyn Pulse,
-) -> Result<Vec<u8>, Error> {
-    pulse.check().map_err(|_| Error::Cancelled)?;
-    Stages::new(
-        pulse,
-        &[
-            PhaseSpec::new("lossless payload", 1, Total::Unknown),
-            PhaseSpec::new("unit index", 1, Total::Unknown),
-            PhaseSpec::new("locator", 1, Total::Unknown),
-            PhaseSpec::new("file checksum", 1, Total::Unknown),
-        ],
-    )
-    .complete_with(|stages| {
-        let out =
-            stages.run(|p| encode_frame_with_progress(pixels, stride, info, meta, cfg, None, p))?;
-        let out = stages.run(|p| {
-            p.check().map_err(|_| Error::Cancelled)?;
-            let out = crate::container::finish_unit_table(out)?;
-            p.check().map_err(|_| Error::Cancelled)?;
-            Ok(out)
-        })?;
-        let out = stages.run(|p| {
-            p.check().map_err(|_| Error::Cancelled)?;
-            let out = crate::container::locate(out)?;
-            p.check().map_err(|_| Error::Cancelled)?;
-            Ok(out)
-        })?;
-        if !cfg.checksum {
-            stages.skip();
-            pulse.check().map_err(|_| Error::Cancelled)?;
-            return Ok(out);
-        }
-        stages.run(|p| {
-            p.check().map_err(|_| Error::Cancelled)?;
-            let out = crate::checksum::finish_file(out, cfg.checksum.then_some(cfg.hash))?;
-            p.check().map_err(|_| Error::Cancelled)?;
-            Ok(out)
-        })
-    })
-}
-
-/// [`encode`] of an inter frame (or any nested image: never a checksum): `reference` (pixels, stride; the image's
-/// size and format) is what the decoder's buffer holds (the previous
-/// frame's pixels under the frame's rectangle).
-#[cfg(all(feature = "encode", feature = "v3"))]
-pub(crate) fn encode_frame(
-    pixels: &[u8],
-    stride: usize,
-    info: &ImageInfo,
-    meta: &Metadata,
-    cfg: &EncodeConfig,
-    reference: Option<(&[u8], usize)>,
-) -> Result<Vec<u8>, Error> {
-    encode_frame_with_progress(
-        pixels,
-        stride,
-        info,
-        meta,
-        cfg,
-        reference,
-        &how_far::NoPulse,
-    )
-}
-
-#[cfg(all(feature = "encode", feature = "v3"))]
-pub(crate) fn encode_frame_with_progress(
-    pixels: &[u8],
-    stride: usize,
-    info: &ImageInfo,
-    meta: &Metadata,
-    cfg: &EncodeConfig,
-    reference: Option<(&[u8], usize)>,
-    pulse: &dyn Pulse,
-) -> Result<Vec<u8>, Error> {
-    pulse.check().map_err(|_| Error::Cancelled)?;
-    #[cfg(feature = "lab")]
-    crate::seeds::validate_id(cfg.seed_bank)?;
-    // Seed tables are signalled by a lossy file's envelope; standalone
-    // images use them only in the lab's experimental standalone-seeds format
-    // (still images; not a profile version).
-    #[cfg(feature = "lab")]
-    let seeds = (reference.is_none())
-        .then(|| crate::seeds::bank(cfg.seed_bank))
-        .flatten()
-        .map(|b| (b, cfg.seed_exact));
-    #[cfg(not(feature = "lab"))]
-    let seeds = None;
-    let (head, stripes, explicit) = encode_parts_ref_with_progress(
-        pixels,
-        stride,
-        info,
-        cfg,
-        reference,
-        seeds,
-        true,
-        true,
-        pulse,
-        None,
-        #[cfg(all(test, feature = "lab", feature = "std"))]
-        None,
-    )?;
-    let file = |head: Vec<u8>, stripes: Vec<Vec<u8>>| -> Result<Vec<u8>, Error> {
-        pulse.check().map_err(|_| Error::Cancelled)?;
-        let capacity = stripes
-            .iter()
-            .try_fold(head.len(), |n, s| n.checked_add(s.len())?.checked_add(4))
-            .and_then(|n| n.checked_add(256))
-            .ok_or(Error::TooLarge)?;
-        let mut out = Vec::new();
-        out.try_reserve(capacity).map_err(|_| Error::TooLarge)?;
-        crate::container::write_head_features(
-            &mut out,
-            info,
-            meta,
-            crate::Coding::Lossless,
-            None,
-            crate::DecodeSpeed::Balanced,
-            head_features(info, &head).union(stripes_features(info, &head, &stripes)),
-        )?;
-        // The head (with the unit table hint for two or more units, SPEC
-        // 2.7), then one framed record per unit.
-        let mut data = head;
-        let ordinals = cfg.unit_ordinals;
-        for (i, sb) in stripes.iter().enumerate() {
-            pulse.check().map_err(|_| Error::Cancelled)?;
-            put_main_record(&mut data, R_STRIPE, ordinals.then_some(i as u64), sb);
-        }
-        crate::container::put_data(&mut out, &data);
-        pulse.check().map_err(|_| Error::Cancelled)?;
-        Ok(out)
-    };
-    let out = file(head, stripes)?;
-    // With seed tables, the explicit coding wins ties: never larger.
-    match explicit {
-        Some((h, s)) => {
-            let alt = file(h, s)?;
-            Ok(if out.len() < alt.len() { out } else { alt })
-        }
-        None => Ok(out),
-    }
 }
 
 /// Bilevel and template palette stripes (SPEC 2.10, 2.14): which tables to
@@ -1066,17 +879,6 @@ fn stripe_palette(
     Some((entries, plane))
 }
 
-#[cfg(all(feature = "v3", any(all(test, feature = "encode"), feature = "lab")))]
-#[cfg(feature = "encode")]
-pub(crate) fn encode_parts(
-    pixels: &[u8],
-    stride: usize,
-    info: &ImageInfo,
-    cfg: &EncodeConfig,
-) -> Result<Parts, Error> {
-    encode_parts_ref(pixels, stride, info, cfg, None, None, false)
-}
-
 /// [`encode_parts`] of a lossy file's nested image, its tables seeded from
 /// `seeds` (bank, and whether to also code the explicit alternative).
 #[cfg(feature = "encode")]
@@ -1100,18 +902,7 @@ pub(crate) fn encode_parts_seeded_with_progress(
     pulse: &dyn Pulse,
 ) -> Result<Parts, Error> {
     encode_parts_ref_with_progress(
-        pixels,
-        stride,
-        info,
-        cfg,
-        None,
-        seeds,
-        false,
-        false,
-        pulse,
-        None,
-        #[cfg(all(test, feature = "lab", feature = "std"))]
-        None,
+        pixels, stride, info, cfg, None, seeds, false, false, pulse, None,
     )
 }
 
@@ -1137,8 +928,6 @@ pub(crate) fn encode_dc_rectangles(
         false,
         pulse,
         Some(rectangles),
-        #[cfg(all(test, feature = "lab", feature = "std"))]
-        None,
     )
 }
 
@@ -1200,8 +989,6 @@ pub(crate) fn encode_parts_ref(
         standalone,
         standalone,
         &how_far::NoPulse,
-        None,
-        #[cfg(all(test, feature = "lab", feature = "std"))]
         None,
     )
 }
@@ -1389,12 +1176,9 @@ fn encode_parts_ref_with_progress(
     reference: Option<(&[u8], usize)>,
     seeds: Option<(&'static crate::seeds::Bank, bool)>,
     standalone: bool,
-    #[cfg_attr(not(feature = "v3"), allow(unused_variables))] legacy_unit_table: bool,
+    #[allow(unused_variables)] legacy_unit_table: bool,
     pulse: &dyn Pulse,
     rectangles: Option<&[(usize, usize, usize)]>,
-    #[cfg(all(test, feature = "lab", feature = "std"))] mut model_study: Option<
-        &mut model_study::NativeStudy,
-    >,
 ) -> Result<Parts, Error> {
     pulse.check().map_err(|_| Error::Cancelled)?;
     info.validate_precision()?;
@@ -1432,10 +1216,6 @@ fn encode_parts_ref_with_progress(
     let no_guide = cfg.guide.is_none();
     #[cfg(not(feature = "lab"))]
     let no_guide = true;
-    #[cfg(all(test, feature = "lab", feature = "std"))]
-    let no_study = model_study.is_none();
-    #[cfg(not(all(test, feature = "lab", feature = "std")))]
-    let no_study = true;
     let auto_geo = cfg.stripe_rows.is_none()
         && cfg.column_groups.is_none()
         && cfg.decoder_memory_limit.is_none()
@@ -1446,8 +1226,7 @@ fn encode_parts_ref_with_progress(
         && !near_requested
         && info.sample.bytes() <= 2
         && cfg.effort >= 5.0
-        && no_guide
-        && no_study;
+        && no_guide;
     let ecfg = AnalysisConfig {
         stripe_rows: Some(hs),
         lanes,
@@ -1526,13 +1305,12 @@ fn encode_parts_ref_with_progress(
                 None
             };
 
-            #[cfg_attr(not(all(test, feature = "lab", feature = "std")), allow(unused_mut))]
-            let mut encode_one = |hs: usize,
-                                  gcols: usize,
-                                  pre_res: Vec<Vec<u32>>,
-                                  pre_decor: Vec<u8>,
-                                  pre_adapt: Vec<Option<crate::adapt_color::AdaptWeights>>,
-                                  pre_pred: Vec<u8>|
+            let encode_one = |hs: usize,
+                              gcols: usize,
+                              pre_res: Vec<Vec<u32>>,
+                              pre_decor: Vec<u8>,
+                              pre_adapt: Vec<Option<crate::adapt_color::AdaptWeights>>,
+                              pre_pred: Vec<u8>|
              -> Result<Parts, Error> {
                 pulse.check().map_err(|_| Error::Cancelled)?;
                 let (analysis_res, stripe_decor, stripe_adapt, row_pred) = if pre_res.is_empty()
@@ -1837,16 +1615,6 @@ fn encode_parts_ref_with_progress(
                 .into_iter()
                 .collect::<Result<_, _>>()?;
 
-                #[cfg(all(test, feature = "lab", feature = "std"))]
-                let study_counts = model_study.as_ref().map(|_| {
-                    pass1
-                        .iter()
-                        .map(|p| model_study::UnitCounts {
-                            slots: p.1.clone(),
-                            palette: p.2.as_ref().map(|p| p.1.clone()),
-                        })
-                        .collect::<Vec<_>>()
-                });
                 // Models. With a seed bank, each also returns its seed candidates:
                 // (context, seed, estimated bits saved).
                 let bank = seeds.map(|s| s.0);
@@ -2195,9 +1963,7 @@ fn encode_parts_ref_with_progress(
                     .collect();
                 pulse.check().map_err(|_| Error::Cancelled)?;
                 let code = |all: &[Model],
-                            bank: Option<&'static crate::seeds::Bank>,
-                            #[cfg(all(test, feature = "lab", feature = "std"))]
-                            only_unit: Option<usize>|
+                            bank: Option<&'static crate::seeds::Bank>|
                  -> Result<_, Error> {
                     pulse.check().map_err(|_| Error::Cancelled)?;
                     let (models, pal_model) = all.split_at(ns.min(all.len()));
@@ -2217,10 +1983,6 @@ fn encode_parts_ref_with_progress(
                         cfg.threads,
                         |u, p| -> Result<_, Error> {
                             pulse.check().map_err(|_| Error::Cancelled)?;
-                            #[cfg(all(test, feature = "lab", feature = "std"))]
-                            if only_unit.is_some_and(|selected| selected != u) {
-                                return Ok(Vec::new());
-                            }
                             let (local_res, pal, decor, adapt, preds) = p;
                             let (y0, y1, gi) = bounds(u);
                             let rows = y1 - y0;
@@ -2338,12 +2100,7 @@ fn encode_parts_ref_with_progress(
                         choose_tables(&mut stripe_bytes, bilevel.as_ref(), template.as_ref());
                     let bl = bilevel.as_ref().filter(|_| use_bl);
                     let mut tp_rec_owned: Option<Vec<u8>> = None;
-                    #[cfg(all(test, feature = "lab", feature = "std"))]
-                    let full_image = only_unit.is_none();
-                    #[cfg(not(all(test, feature = "lab", feature = "std")))]
-                    let full_image = true;
-                    if full_image
-                        && use_tp
+                    if use_tp
                         && let Some((pals, sh)) = &template_prep
                         && let Some((old_rec, _)) = &template
                     {
@@ -2392,17 +2149,13 @@ fn encode_parts_ref_with_progress(
                     } else {
                         template.as_ref().map(|(rec, _)| rec.as_slice())
                     };
-                    let effective_pal_model: Option<&Model> = if full_image {
-                        pal_model.filter(|_| {
-                            stripe_bytes
-                                .iter()
-                                .any(|sb| sb.first() == Some(&PAL_STRIPE))
-                        })
-                    } else {
-                        pal_model
-                    };
+                    let effective_pal_model: Option<&Model> = pal_model.filter(|_| {
+                        stripe_bytes
+                            .iter()
+                            .any(|sb| sb.first() == Some(&PAL_STRIPE))
+                    });
                     let mut refit_models_owned: Option<Vec<Model>> = None;
-                    if full_image && bank.is_none() {
+                    if bank.is_none() {
                         let rans_units: Vec<usize> = stripe_bytes
                             .iter()
                             .enumerate()
@@ -2550,20 +2303,7 @@ fn encode_parts_ref_with_progress(
                     // payload of two or more units), the near-lossless bounds, the
                     // bilevel table and the template tables.
                     let head_bank = bank.filter(|_| standalone);
-                    #[cfg(feature = "v3")]
-                    let ordinals = legacy_unit_table && standalone && cfg.unit_ordinals;
                     let mut records = Vec::new();
-                    #[cfg(feature = "v3")]
-                    if legacy_unit_table && standalone {
-                        let spans: Vec<u64> = stripe_bytes
-                            .iter()
-                            .enumerate()
-                            .map(|(i, sb)| {
-                                main_framed_len(R_STRIPE, ordinals.then_some(i as u64), sb.len())
-                            })
-                            .collect();
-                        put_unit_table(&mut records, stripe_bytes.len(), &spans);
-                    }
                     if near_used {
                         let mut bounds = Vec::new();
                         for d in layout.channel_near() {
@@ -2576,10 +2316,6 @@ fn encode_parts_ref_with_progress(
                     }
                     if let Some(rec) = tp_rec {
                         put_record(&mut records, crate::template::RECORD, rec);
-                    }
-                    #[cfg(feature = "v3")]
-                    if ordinals {
-                        put_record(&mut records, H_UNIT_ORDINALS, &[]);
                     }
                     let mut data = Vec::new();
                     let present = [
@@ -2637,7 +2373,7 @@ fn encode_parts_ref_with_progress(
                     // (`2..=4`) `P_NSUM_STD` under `H_ADAPTIVE_MODELS` and pick
                     // it whenever total wire bytes are strictly smaller than
                     // the 1-bucket Tag 0 baseline.
-                    if try_nsum_buckets && full_image && bank.is_none() {
+                    if try_nsum_buckets && bank.is_none() {
                         let rans_units: Vec<usize> = stripe_bytes
                             .iter()
                             .enumerate()
@@ -2975,63 +2711,18 @@ fn encode_parts_ref_with_progress(
 
                     Ok((data, stripe_bytes))
                 };
-                #[cfg(all(test, feature = "lab", feature = "std"))]
-                if let Some(study) = model_study.as_deref_mut() {
-                    study.collect(
-                        study_counts.as_ref().expect("requested counts"),
-                        &explicit,
-                        ns,
-                        bank,
-                        |slot, hist| {
-                            let tc = if slot < ns { tcs[slot] } else { pal_tc };
-                            build(
-                                tc,
-                                hist,
-                                slot < ns && cross_of(slot),
-                                if slot < ns { shifts[slot] } else { 0 },
-                            )
-                        },
-                        code,
-                    )?;
-                    if let Some(models) = seeded_models.as_ref() {
-                        study.definitions.push(model_study::Definition::new(
-                            model_study::Training::Global,
-                            seeded.expect("seeded models").id,
-                            code(models, seeded, None)?,
-                        ));
-                    }
-                }
                 Ok(match seeded_models {
                     Some(m) => {
-                        let (head, stripes) = code(
-                            &m,
-                            seeded,
-                            #[cfg(all(test, feature = "lab", feature = "std"))]
-                            None,
-                        )?;
+                        let (head, stripes) = code(&m, seeded)?;
                         let exact = seeds.is_none_or(|s| s.1);
                         (
                             head,
                             stripes,
-                            exact
-                                .then(|| {
-                                    code(
-                                        &explicit,
-                                        None,
-                                        #[cfg(all(test, feature = "lab", feature = "std"))]
-                                        None,
-                                    )
-                                })
-                                .transpose()?,
+                            exact.then(|| code(&explicit, None)).transpose()?,
                         )
                     }
                     None => {
-                        let (head, stripes) = code(
-                            &explicit,
-                            None,
-                            #[cfg(all(test, feature = "lab", feature = "std"))]
-                            None,
-                        )?;
+                        let (head, stripes) = code(&explicit, None)?;
                         (head, stripes, None)
                     }
                 })
@@ -3088,63 +2779,17 @@ fn encode_parts_ref_with_progress(
     })
 }
 
-/// Encodes like [`encode`], plus preview layers (e.g. a 50% Mitchell
-/// downscale made by the caller). Each preview is a complete imij stream in a
-/// `PRVW` chunk placed before `DATA`, so it can be read from a prefix of the
-/// file and decoded without touching the full image. Decoders that do not
-/// care skip it.
-#[cfg(all(test, feature = "encode", feature = "v3"))]
-#[allow(dead_code)]
-pub fn encode_with_previews(
-    pixels: &[u8],
-    stride: usize,
-    info: &ImageInfo,
-    meta: &Metadata,
-    cfg: &EncodeConfig,
-    previews: &[crate::ImageRef<'_>],
-) -> Result<Vec<u8>, Error> {
-    let main = encode_frame(pixels, stride, info, meta, cfg, None)?;
-    let mut nested = Vec::with_capacity(previews.len());
-    // Nested files carry no DATA locator (their readers have the bytes).
-    for p in previews {
-        nested.push(encode_frame(
-            p.pixels,
-            p.stride,
-            p.info,
-            &Metadata::default(),
-            cfg,
-            None,
-        )?);
-    }
-    // pRVW chunks go in front of DATA; the checksum, if any, covers them.
-    let chunks: Vec<([u8; 4], &[u8])> = nested
-        .iter()
-        .map(|n| (crate::parse::chunks::PRVW, &n[..]))
-        .collect();
-    let out = crate::container::insert_before_data(&main, &chunks)?;
-    crate::checksum::finish_file(out, cfg.checksum.then_some(cfg.hash))
-}
-
 /// Embedded preview streams, in file order. Each is a complete IMI file:
 /// decode with [`decode`] / [`StreamDecoder`]. Only the bytes before the
 /// main `DATA` chunk are read, and `data` may be just that prefix.
 pub fn previews(data: &[u8]) -> Result<Vec<&[u8]>, Error> {
-    #[cfg(feature = "v3")]
-    {
-        Ok(crate::container::parse(data, true, &payload_len)?.previews)
-    }
-    #[cfg(not(feature = "v3"))]
-    {
-        Ok(crate::container::parse_v4_prefix(data, crate::checksum::Verify::Now(1))?.previews)
-    }
+    Ok(crate::container::parse_v4_prefix(data, crate::checksum::Verify::Now(1))?.previews)
 }
 
 // ---- decoding -------------------------------------------------------------------
 
 pub(crate) struct Parsed<'a> {
     pub quick: bool,
-    #[cfg(feature = "v3")]
-    pub unit_rectangles: Option<alloc::sync::Arc<Vec<(usize, usize, usize)>>>,
     pub quick_bits: bool,
     pub zstd_groups: bool,
     pub fast_lz_groups: bool,
@@ -3158,17 +2803,6 @@ pub(crate) struct Parsed<'a> {
     pub lanes: usize,
     /// Column group width (0 = no groups).
     pub gcols: usize,
-    /// The unit table hint (head record 10, or a filled reservation, SPEC
-    /// 2.7): the bytes of each unit's record span, when the head carries
-    /// one. A reader that walks the records checks them against it.
-    #[cfg(feature = "v3")]
-    pub hint: Option<Vec<u64>>,
-    /// The unit table reservation (head record 12), if any.
-    #[cfg(feature = "v3")]
-    pub reserve: Option<crate::parse::records::Reserve>,
-    /// Whether main unit records carry 0-based ordinals (head record 37, SPEC 2.7).
-    #[cfg(feature = "v3")]
-    pub unit_ordinals: bool,
     /// Inter frame: the output buffer holds the previous frame, and rows may
     /// predict from it (predictors 7..=9). Set by the caller, not the file.
     pub inter: bool,
@@ -3181,18 +2815,10 @@ pub(crate) struct Parsed<'a> {
     pub bilevel: Option<alloc::boxed::Box<crate::bilevel::Table>>,
     /// Template palette stripes' tables (head record 35, SPEC 2.14).
     pub template: Option<alloc::boxed::Box<crate::template::Table>>,
-    /// Records of the units (stripe, column group), stripe-major.
-    #[cfg(feature = "v3")]
-    pub stripes: Vec<&'a [u8]>,
-    /// Length field and body of head records, relative to this head's start.
-    /// Rewriters use the actual parser boundary rather than another grammar walk.
-    #[cfg(feature = "v3")]
-    pub head_records_span: Option<core::ops::Range<usize>>,
     /// LAB: display names of the slots, resolved while the head is parsed
     /// (nested lossy images name their planes only then).
     #[cfg(all(feature = "lab", feature = "std"))]
     pub slot_names: Vec<alloc::string::String>,
-    #[cfg(not(feature = "v3"))]
     _lifetime: core::marker::PhantomData<&'a ()>,
 }
 
@@ -3219,169 +2845,6 @@ pub(crate) fn pal_layout() -> Layout {
 /// Decorrelation byte of a palette stripe.
 pub(crate) const PAL_STRIPE: u8 = 0x80;
 
-/// How a writer stores a payload's unit table (SPEC 2.7). The reference
-/// writers write the hint; tests and the lab choose another form per thread
-/// (`lab::set_unit_table_form`), as the writers that cannot hold a payload
-/// whole would write it. Widths are bytes per reserved entry, 1 to 8.
-#[cfg(feature = "v3")]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(not(all(test, feature = "encode")), allow(dead_code))]
-pub enum UnitTableForm {
-    /// Head record 10 for payloads of two or more units.
-    #[default]
-    Hint,
-    /// No unit table: readers walk the records.
-    None,
-    /// A writer that cannot seek: head record 12 says check tail (3 bytes)
-    /// and the spans follow in the trailing `uIDX` chunk.
-    Trailing,
-    /// A seekable writer: head record 12 reserved at this width and filled
-    /// in place after the records (check tail and a trailing index when a
-    /// span does not fit).
-    Reserved(u8),
-    /// Head record 12 reserved at this width and left empty.
-    ReservedEmpty(u8),
-    /// Head record 12 reserved at this width, then marked check tail, with
-    /// the spans in a trailing `uIDX` chunk.
-    ReservedTail(u8),
-}
-
-#[cfg(all(
-    feature = "v3",
-    any(
-        all(all(test, feature = "encode"), feature = "std"),
-        all(feature = "lab", feature = "std")
-    )
-))]
-std::thread_local! {
-    /// Tests and LAB: this thread's unit table form.
-    pub(crate) static UNIT_TABLE: core::cell::Cell<UnitTableForm> =
-        const { core::cell::Cell::new(UnitTableForm::Hint) };
-}
-
-/// Tests: runs `f` with this thread writing payloads without the unit table
-/// hint (readers then walk the records).
-#[cfg(all(test, feature = "std", feature = "encode", feature = "v3"))]
-pub(crate) fn without_hint<T>(f: impl FnOnce() -> T) -> T {
-    with_unit_table(UnitTableForm::None, f)
-}
-
-/// Tests: runs `f` with this thread writing the unit table as `form`.
-#[cfg(all(test, feature = "std", feature = "encode", feature = "v3"))]
-pub(crate) fn with_unit_table<T>(form: UnitTableForm, f: impl FnOnce() -> T) -> T {
-    let old = UNIT_TABLE.with(|c| c.replace(form));
-    let r = f();
-    UNIT_TABLE.with(|c| c.set(old));
-    r
-}
-
-/// This thread's unit table form: the hint, unless a test or the lab chose
-/// another.
-#[cfg(all(feature = "encode", feature = "v3"))]
-pub(crate) fn unit_table_form() -> UnitTableForm {
-    #[cfg(any(
-        all(all(test, feature = "encode"), feature = "std"),
-        all(feature = "lab", feature = "std")
-    ))]
-    return UNIT_TABLE.with(|c| c.get());
-    #[allow(unreachable_code)]
-    UnitTableForm::Hint
-}
-
-/// The unit table head record of a payload whose main record spans are
-/// `spans` (SPEC 2.7), in this thread's form: head record 10 for two or more
-/// units (`units`), or head record 12 (check tail, a reservation that
-/// starts as check tail and [`crate::container::finish_unit_table`] fills,
-/// or an empty one).
-#[cfg(all(feature = "encode", feature = "v3"))]
-pub(crate) fn put_unit_table(records: &mut Vec<u8>, units: usize, spans: &[u64]) {
-    use crate::parse::records::{H_UNIT_RESERVE, RESERVE_TAIL};
-    match unit_table_form() {
-        UnitTableForm::Hint if units >= 2 => {
-            let mut hint = Vec::with_capacity(3 * spans.len());
-            for &e in spans {
-                put_varint(&mut hint, e);
-            }
-            put_record(records, H_UNIT_TABLE, &hint);
-        }
-        UnitTableForm::Hint | UnitTableForm::None => {}
-        UnitTableForm::Trailing => put_record(records, H_UNIT_RESERVE, &[RESERVE_TAIL]),
-        UnitTableForm::Reserved(w)
-        | UnitTableForm::ReservedEmpty(w)
-        | UnitTableForm::ReservedTail(w) => {
-            let mut rec = vec![0; 2 + spans.len() * w as usize];
-            if !matches!(unit_table_form(), UnitTableForm::ReservedEmpty(_)) {
-                rec[0] = RESERVE_TAIL;
-            }
-            put_record(records, H_UNIT_RESERVE, &rec);
-        }
-    }
-}
-
-/// Length of an open `DATA` payload (it delimits itself) in a file whose
-/// header declares the features `d`.
-#[cfg(feature = "v3")]
-pub(crate) fn payload_len(
-    h: &crate::Header,
-    d: crate::parse::header::Features,
-    body: &[u8],
-) -> Result<usize, Error> {
-    payload_len_checked(h, d, body, &crate::parse::limits::Unrestricted)
-}
-
-/// [`payload_len`] under an admission policy.
-#[cfg(feature = "v3")]
-pub(crate) fn payload_len_checked(
-    h: &crate::Header,
-    d: crate::parse::header::Features,
-    body: &[u8],
-    admission: &impl crate::parse::limits::Admission,
-) -> Result<usize, Error> {
-    if crate::parse::payload::native_selected(h.lossy_color, d, body)? {
-        #[cfg(not(feature = "native-jpeg"))]
-        {
-            return Err(Error::Unsupported("feature native_components"));
-        }
-        #[cfg(feature = "native-jpeg")]
-        {
-            return Ok(
-                crate::jpeg::wire::parse(h.info.clone(), h.version, body, admission)?.payload_len,
-            );
-        }
-    }
-    match h.coding {
-        crate::Coding::Lossless => {
-            Ok(parse_body_checked(h.info.clone(), h.version, d, body, admission)?.1)
-        }
-        crate::Coding::Lossy => {
-            let color = h
-                .lossy_color
-                .ok_or(Error::Corrupt("lossy coding without a color"))?;
-            crate::lossy::payload_len_checked(&h.info, h.version, color, d, body, admission)
-        }
-    }
-}
-
-/// Bytes from the start of a `DATA` payload to the end of its head (its
-/// first unit record: what the DATA locator's `prefix` counts, SPEC 1.0)
-/// when the head carries the unit table hint or a unit table reservation
-/// (head records 10 and 12, SPEC 2.7), else `None`.
-#[cfg(feature = "v3")]
-pub(crate) fn head_end_with_hint(
-    h: &crate::Header,
-    d: crate::parse::header::Features,
-    body: &[u8],
-) -> Result<Option<usize>, Error> {
-    if h.version == 4 {
-        return Ok(None);
-    }
-    let mut r = ByteReader::new(body);
-    let mut head =
-        crate::parse::payload::read_head(h, d, &mut r, &crate::parse::limits::Structure)?;
-    let table = head.reserve().is_some() || head.take_hint().is_some();
-    Ok(table.then_some(r.pos))
-}
-
 /// Header, metadata and `DATA` payload of a file.
 pub(crate) fn parse_header(data: &[u8]) -> Result<(ImageInfo, Metadata, &[u8]), Error> {
     let (info, meta, body, _) = parse_header_lossy_checked(
@@ -3394,7 +2857,7 @@ pub(crate) fn parse_header(data: &[u8]) -> Result<(ImageInfo, Metadata, &[u8]), 
 
 /// [`parse_header`] and the header's declared features, which the payload
 /// parsers check gated syntax against.
-#[cfg(any(all(test, feature = "encode"), feature = "lab"))]
+#[cfg(all(test, feature = "encode"))]
 pub(crate) fn parse_header_lossy(
     data: &[u8],
 ) -> Result<(ImageInfo, Metadata, &[u8], crate::parse::header::Features), Error> {
@@ -3419,20 +2882,6 @@ pub(crate) fn parse_header_lossy_checked<'a>(
     Error,
 > {
     // Inspection can report the metadata of files requiring a wider decoder.
-    #[cfg(feature = "v3")]
-    let f = {
-        let version = crate::parse::header::header_version(data)?;
-        if version == 4 {
-            crate::v4::admitted::parse_structure(
-                data,
-                admission,
-                verify != crate::checksum::Verify::Off,
-            )?
-        } else {
-            parse_container(data, admission, verify)?
-        }
-    };
-    #[cfg(not(feature = "v3"))]
     let f = crate::v4::admitted::parse_structure(
         data,
         admission,
@@ -3442,93 +2891,13 @@ pub(crate) fn parse_header_lossy_checked<'a>(
     Ok((f.header.info, meta, f.data, f.declared))
 }
 
-/// The container of a whole file to decode: [`parse_container`] after
-/// [`crate::parse::header::check_decodable`] on its header.
-#[cfg(feature = "v3")]
-pub(crate) fn parse_file<'a>(
-    data: &'a [u8],
-    admission: &impl crate::parse::limits::Admission,
-    verify: crate::checksum::Verify,
-) -> Result<crate::container::File<'a>, Error> {
-    let hp = crate::parse::header::read_header_sized(&mut ByteReader::new(data))?;
-    crate::parse::header::check_decodable(&hp.header, hp.declared)?;
-    if hp.header.version == 4 {
-        return Err(Error::Unsupported(
-            "V4 requires its declared payload driver",
-        ));
-    }
-    parse_container(data, admission, verify)
-}
-
-/// The container of a whole file, checked for a `DATA` coding that matches
-/// the header; `verify` as in [`crate::container::parse_checked`].
-#[cfg(feature = "v3")]
-fn parse_container<'a>(
-    data: &'a [u8],
-    admission: &impl crate::parse::limits::Admission,
-    verify: crate::checksum::Verify,
-) -> Result<crate::container::File<'a>, Error> {
-    let open_length = |h: &crate::Header, d: crate::parse::header::Features, body: &'a [u8]| {
-        payload_len_checked(h, d, body, admission)
-    };
-    crate::container::parse_checked(data, false, &open_length, admission, verify)
-}
-
 /// The file header (no metadata copies). Reads a prefix and checks no file
 /// checksum.
 pub fn header(data: &[u8]) -> Result<crate::Header, Error> {
-    #[cfg(feature = "v3")]
-    {
-        Ok(crate::container::parse_checked(
-            data,
-            true,
-            &payload_len,
-            &crate::parse::limits::Unrestricted,
-            crate::checksum::Verify::Off,
-        )?
-        .header)
-    }
-    #[cfg(not(feature = "v3"))]
-    {
-        Ok(crate::container::parse_v4_prefix(data, crate::checksum::Verify::Off)?.header)
-    }
+    Ok(crate::container::parse_v4_prefix(data, crate::checksum::Verify::Off)?.header)
 }
 
 impl Parsed<'_> {
-    /// Move the owned head after the caller has retained its record spans.
-    /// Borrowed unit records are intentionally discarded.
-    #[cfg(feature = "v3")]
-    pub(crate) fn without_records(self) -> Parsed<'static> {
-        Parsed {
-            quick: self.quick,
-            unit_rectangles: self.unit_rectangles,
-            quick_bits: self.quick_bits,
-            zstd_groups: self.zstd_groups,
-            fast_lz_groups: self.fast_lz_groups,
-            zstd_shared: self.zstd_shared,
-            adaptive_models: self.adaptive_models,
-            info: self.info,
-            layout: self.layout,
-            lw: self.lw,
-            hs: self.hs,
-            lanes: self.lanes,
-            gcols: self.gcols,
-            hint: self.hint,
-            reserve: self.reserve,
-            unit_ordinals: self.unit_ordinals,
-            inter: self.inter,
-            adaptive_color_allowed: self.adaptive_color_allowed,
-            models: self.models,
-            pal: self.pal,
-            bilevel: self.bilevel,
-            template: self.template,
-            stripes: Vec::new(),
-            head_records_span: self.head_records_span,
-            #[cfg(all(feature = "lab", feature = "std"))]
-            slot_names: self.slot_names,
-        }
-    }
-
     /// Stripes of the image.
     pub(crate) fn stripe_count(&self) -> usize {
         (self.info.height as usize).div_ceil(self.hs)
@@ -3570,81 +2939,6 @@ impl Parsed<'_> {
     }
 }
 
-/// Header and lossless payload of a file (lab tools and tests; decoders split
-/// the body once with [`split_body`]).
-#[cfg(all(feature = "v3", any(all(test, feature = "encode"), feature = "lab")))]
-pub(crate) fn parse(data: &[u8]) -> Result<Parsed<'_>, Error> {
-    let f = parse_file(
-        data,
-        &crate::parse::limits::Unrestricted,
-        crate::checksum::Verify::Now(1),
-    )?;
-    parse_complete_body(f.header.info, f.header.version, f.declared, f.data)
-}
-
-#[cfg(feature = "v3")]
-fn parse_complete_body(
-    info: ImageInfo,
-    version: u8,
-    d: crate::parse::header::Features,
-    body: &[u8],
-) -> Result<Parsed<'_>, Error> {
-    parse_complete_body_checked(info, version, d, body, &crate::parse::limits::Unrestricted)
-}
-
-#[cfg(feature = "v3")]
-pub(crate) fn parse_complete_body_checked<'a>(
-    info: ImageInfo,
-    version: u8,
-    d: crate::parse::header::Features,
-    body: &'a [u8],
-    admission: &impl crate::parse::limits::Admission,
-) -> Result<Parsed<'a>, Error> {
-    let (parsed, consumed) = parse_body_checked(info, version, d, body, admission)?;
-    if consumed != body.len() {
-        return Err(Error::Corrupt("trailing DATA bytes"));
-    }
-    Ok(parsed)
-}
-
-#[cfg(feature = "v3")]
-fn parse_body_checked<'a>(
-    info: ImageInfo,
-    version: u8,
-    d: crate::parse::header::Features,
-    body: &'a [u8],
-    admission: &impl crate::parse::limits::Admission,
-) -> Result<(Parsed<'a>, usize), Error> {
-    if version == 4 {
-        return Err(Error::Unsupported(
-            "V4 requires its declared payload driver",
-        ));
-    }
-    let mut r = ByteReader::new(body);
-    let mut p: Parsed<'_> = parse_head_checked(info, &mut r, admission, d)?;
-    // One stripe record per unit (SPEC 2.7), checked against the hint.
-    let nunits = p
-        .stripe_count()
-        .checked_mul(p.ngroups())
-        .ok_or(Error::TooLarge)?;
-    if nunits > r.remaining() / 2 {
-        return Err(Error::Corrupt("stripe count exceeds data"));
-    }
-    let mut records = crate::parse::records::Split::with_ordinals(
-        &mut r,
-        version,
-        p.hint.take(),
-        nunits,
-        p.unit_ordinals,
-    )?;
-    for _ in 0..nunits {
-        admission.check()?;
-        p.stripes.push(records.next(R_STRIPE)?);
-    }
-    records.finish()?;
-    Ok((p, r.pos))
-}
-
 /// The head of a lossless payload (everything before the stripes): the
 /// image's coding parameters and models, no stripes yet. Nested images in
 /// lossy files store this head and interleave their stripes. `admission`
@@ -3652,7 +2946,7 @@ fn parse_body_checked<'a>(
 /// `d`: the file's declared features: the near-lossless bounds record needs
 /// `near_lossless`, the float map `float_shift`, the offset map
 /// `offset_map` (SPEC 0.1).
-#[cfg(any(feature = "v3", test))]
+#[cfg(test)]
 pub(crate) fn parse_head_checked(
     info: ImageInfo,
     r: &mut impl crate::parse::payload::HeadInput,
@@ -3669,32 +2963,7 @@ pub(crate) fn parse_head_root(
     d: crate::parse::header::Features,
     v4: bool,
 ) -> Result<Parsed<'static>, Error> {
-    #[cfg(feature = "v3")]
-    {
-        crate::parse::payload::ready(parse_head_inner(
-            info,
-            &mut crate::parse::payload::ReadyInput(r),
-            admission,
-            None,
-            d,
-            false,
-            v4,
-        ))
-    }
-    #[cfg(not(feature = "v3"))]
-    {
-        parse_head_inner_sync(info, r, admission, None, d, false, v4)
-    }
-}
-
-#[cfg(feature = "v3")]
-pub(crate) async fn parse_head_async(
-    info: ImageInfo,
-    r: &mut impl crate::parse::payload::AsyncHeadInput,
-    admission: &impl crate::parse::limits::Admission,
-    declared: crate::parse::header::Features,
-) -> Result<Parsed<'static>, Error> {
-    parse_head_inner(info, r, admission, None, declared, false, false).await
+    parse_head_inner_sync(info, r, admission, None, d, false, v4)
 }
 
 /// The head of a nested image of a lossy payload (DC, alpha, exact
@@ -3719,22 +2988,7 @@ pub(crate) fn parse_head_nested(
         .without(Feature::ZstdGroups)
         .without(Feature::ZstdDict)
         .without(Feature::FastLz);
-    #[cfg(feature = "v3")]
-    {
-        crate::parse::payload::ready(parse_head_inner(
-            info,
-            &mut crate::parse::payload::ReadyInput(r),
-            admission,
-            bank,
-            d,
-            true,
-            false,
-        ))
-    }
-    #[cfg(not(feature = "v3"))]
-    {
-        parse_head_inner_sync(info, r, admission, bank, d, true, false)
-    }
+    parse_head_inner_sync(info, r, admission, bank, d, true, false)
 }
 
 macro_rules! head_io {
@@ -3777,8 +3031,6 @@ macro_rules! parse_head_body {
         let declared = $declared;
         let nested = $nested;
         admission.model()?;
-        #[cfg(feature = "v3")]
-        let head_start = r.pos();
         let present = tfd!("head fields", r, head_io!($mode, r.varint()), |v: &u64| {
             d::lossless_present(*v)
         });
@@ -4060,42 +3312,12 @@ macro_rules! parse_head_body {
         // Head records (SPEC 2): the unit table hint (one entry per unit, its
         // count known from the geometry before the record is decoded) and the
         // near-lossless bounds.
-        #[cfg(feature = "v3")]
-        let units = {
-            let groups = if gcols == 0 {
-                1
-            } else {
-                (info.width as usize).div_ceil(gcols)
-            };
-            (info.height as usize).div_ceil(hs).checked_mul(groups)
-        };
-        #[cfg(feature = "v3")]
-        let mut hint = None;
-        #[cfg(feature = "v3")]
-        let mut reserve = None;
-        #[cfg(feature = "v3")]
-        let mut unit_ordinals = false;
         #[cfg(feature = "near-lossless")]
         let mut near = None;
         let mut bilevel = None;
         let mut template = None;
-        #[cfg(feature = "v3")]
-        let mut head_records_span = None;
         if present & H_RECORDS != 0 {
-            #[cfg(feature = "v3")]
-            let records_start =
-                usize::try_from(r.pos() - head_start).map_err(|_| Error::TooLarge)?;
             let n = tf!("head record bytes", r, head_io!($mode, r.var_usize()));
-            #[cfg(feature = "v3")]
-            let list_at = r.pos();
-            #[cfg(feature = "v3")]
-            {
-                let list_end = usize::try_from(r.pos() - head_start)
-                    .map_err(|_| Error::TooLarge)?
-                    .checked_add(n)
-                    .ok_or(Error::TooLarge)?;
-                head_records_span = Some(records_start..list_end);
-            }
             let list = head_io!($mode, r.bytes(n));
             #[cfg(all(feature = "lab", feature = "std"))]
             crate::trace::head_records(list, false);
@@ -4103,28 +3325,6 @@ macro_rules! parse_head_body {
                 H_UNIT_TABLE | H_UNIT_RESERVE if nested => {
                     Err(Error::Corrupt("unit table in a nested image head"))
                 }
-                #[cfg(feature = "v3")]
-                H_UNIT_TABLE => {
-                    let n = units.ok_or(Error::Corrupt("unit table length"))?;
-                    hint = Some(crate::parse::records::hint_entries(rec, n)?);
-                    Ok(())
-                }
-                #[cfg(feature = "v3")]
-                H_UNIT_RESERVE => {
-                    if hint.is_some() {
-                        return Err(Error::Corrupt("unit table twice"));
-                    }
-                    let n = units.ok_or(Error::Corrupt("unit table length"))?;
-                    let (state, filled) = crate::parse::records::reserve_entries(rec, n)?;
-                    hint = filled;
-                    reserve = Some(crate::parse::records::Reserve {
-                        state,
-                        at: list_at + _at as u64,
-                        len: rec.len(),
-                    });
-                    Ok(())
-                }
-                #[cfg(not(feature = "v3"))]
                 H_UNIT_TABLE | H_UNIT_RESERVE => {
                     Err(Error::Corrupt("legacy numeric index record in V4 setup"))
                 }
@@ -4182,12 +3382,6 @@ macro_rules! parse_head_body {
                     if !rec.is_empty() {
                         return Err(Error::Corrupt("unit ordinals record length"));
                     }
-                    #[cfg(feature = "v3")]
-                    {
-                        unit_ordinals = true;
-                        Ok(())
-                    }
-                    #[cfg(not(feature = "v3"))]
                     Err(Error::Corrupt("legacy numeric index record in V4 setup"))
                 }
                 _ if id & 1 == 0 => Ok(()),
@@ -4278,8 +3472,6 @@ macro_rules! parse_head_body {
             None
         };
         Ok(Parsed {
-            #[cfg(feature = "v3")]
-            unit_rectangles: None,
             quick,
             quick_bits,
             zstd_groups,
@@ -4292,12 +3484,6 @@ macro_rules! parse_head_body {
             hs,
             lanes,
             gcols,
-            #[cfg(feature = "v3")]
-            hint,
-            #[cfg(feature = "v3")]
-            reserve,
-            #[cfg(feature = "v3")]
-            unit_ordinals,
             inter: false,
             adaptive_color_allowed: declared.allows(Feature::AdaptiveColor),
             models,
@@ -4306,32 +3492,11 @@ macro_rules! parse_head_body {
             pal,
             bilevel,
             template,
-            #[cfg(feature = "v3")]
-            stripes: Vec::new(),
-            #[cfg(feature = "v3")]
-            head_records_span,
-            #[cfg(not(feature = "v3"))]
             _lifetime: core::marker::PhantomData,
         })
     }};
 }
 
-/// The lossless head parser under the declared features `declared`;
-/// `nested`: the head of a lossy payload's nested image.
-#[cfg(feature = "v3")]
-async fn parse_head_inner<A: crate::parse::limits::Admission + ?Sized>(
-    info: ImageInfo,
-    r: &mut impl crate::parse::payload::AsyncHeadInput,
-    admission: &A,
-    bank: Option<&'static crate::seeds::Bank>,
-    declared: crate::parse::header::Features,
-    nested: bool,
-    _v4: bool,
-) -> Result<Parsed<'static>, Error> {
-    parse_head_body!(async, info, r, admission, bank, declared, nested, _v4)
-}
-
-#[cfg(not(feature = "v3"))]
 #[inline(never)]
 fn parse_head_inner_sync(
     info: ImageInfo,
@@ -4426,22 +3591,6 @@ macro_rules! read_value_table_body {
     }};
 }
 
-/// A value table (map mode 9, SPEC 2.1) of `count` ascending ordered
-/// values below `2^depth`: each a varint, the distance from the smallest
-/// value it may take (0 for the first entry, its predecessor plus one after).
-#[cfg(feature = "v3")]
-async fn read_value_table<A: crate::parse::limits::Admission + ?Sized>(
-    r: &mut impl crate::parse::payload::AsyncHeadInput,
-    count: usize,
-    depth: u32,
-    admission: &A,
-    info: &ImageInfo,
-    cc: usize,
-) -> Result<Vec<u32>, Error> {
-    read_value_table_body!(async, r, count, depth, admission, info, cc)
-}
-
-#[cfg(not(feature = "v3"))]
 fn read_value_table_sync(
     r: &mut impl crate::parse::payload::HeadInput,
     count: usize,
@@ -6117,13 +5266,6 @@ fn recon_row_inter_simd<S: crate::px::Px>(
     false
 }
 
-/// Resumable decoder state for one stripe: decodes one output row per call.
-#[cfg(feature = "v3")]
-pub(crate) struct StripeState<'a, S: crate::px::Px> {
-    core: StripeCore<S>,
-    words: Vec<Words<'a>>,
-}
-
 /// Reusable lossless stripe scratch shared across independent V4 units.
 pub(crate) type NumericScratch = crate::decode_resources::V4Scratch<NumericCore, NumericShape>;
 
@@ -6591,41 +5733,6 @@ fn ensure_step_rows<S: crate::px::Px>(
         } else {
             row.truncate(step_row);
         }
-    }
-}
-
-#[cfg(feature = "v3")]
-impl<'a, S: crate::px::Px> StripeState<'a, S> {
-    /// State of unit `u` (stripe `u / ngroups`, column group `u % ngroups`)
-    /// from its record bytes.
-    pub(crate) fn new_with(p: &Parsed<'_>, u: usize, bytes: &'a [u8]) -> Result<Self, Error> {
-        let ng = p.ngroups();
-        let (y0, y1, gi) = p.unit_rectangles.as_ref().map_or_else(
-            || {
-                let y0 = u / ng * p.hs;
-                (y0, (y0 + p.hs).min(p.info.height as usize), u % ng)
-            },
-            |v| v[u],
-        );
-        Self::from_shape(p, gi, y1 - y0, bytes)
-    }
-
-    fn from_shape(p: &Parsed<'_>, gi: usize, rows: usize, bytes: &'a [u8]) -> Result<Self, Error> {
-        let mut core = StripeCore::empty();
-        let (words, ns) = core.reinit_span_inter(p, gi, rows, bytes, p.inter)?;
-        Ok(Self {
-            core,
-            words: words.into_iter().take(ns).collect(),
-        })
-    }
-
-    pub(crate) fn next_row(
-        &mut self,
-        p: &Parsed<'_>,
-        om: &OutMap,
-        out: &mut [u8],
-    ) -> Result<(), Error> {
-        self.core.next_row(&self.words, p, om, out)
     }
 }
 
@@ -7513,307 +6620,6 @@ fn check_runs_ended(st: &LaneState) -> Result<(), Error> {
     Ok(())
 }
 
-/// Where a unit's decoded rows go ([`decode_unit_rows`]): the buffer for
-/// row `i` of the unit (its column group's width), then a call once the row
-/// is written. One generic driver serves every lossless route; the sinks
-/// compile to plain slice arithmetic.
-#[cfg(feature = "v3")]
-pub(crate) trait UnitSink {
-    /// The rows to decode of a unit of `rows` rows (all, by default).
-    #[inline]
-    fn rows(&self, rows: usize) -> usize {
-        rows
-    }
-    /// The output for row `i`.
-    fn row(&mut self, i: usize) -> &mut [u8];
-    /// Row `i` is written.
-    #[inline]
-    fn done(&mut self, _i: usize) -> Result<(), Error> {
-        Ok(())
-    }
-}
-
-/// Rows `stride` bytes apart in `out`, `n` bytes each (the first is the
-/// unit's first row, starting at its column group's first column).
-#[cfg(feature = "v3")]
-pub(crate) struct Strided<'o> {
-    pub out: &'o mut [u8],
-    pub stride: usize,
-    pub n: usize,
-}
-
-#[cfg(feature = "v3")]
-impl UnitSink for Strided<'_> {
-    #[inline]
-    fn row(&mut self, i: usize) -> &mut [u8] {
-        &mut self.out[i * self.stride..][..self.n]
-    }
-}
-
-/// The unit's rows as slices.
-#[cfg(all(feature = "v3", feature = "std"))]
-struct Slices<'s, 'o>(&'s mut [&'o mut [u8]]);
-
-#[cfg(all(feature = "v3", feature = "std"))]
-impl UnitSink for Slices<'_, '_> {
-    #[inline]
-    fn row(&mut self, i: usize) -> &mut [u8] {
-        self.0[i]
-    }
-}
-
-/// One row buffer and a call after every row (streamed decoding).
-#[cfg(feature = "v3")]
-pub(crate) struct Each<'r, F> {
-    pub row: &'r mut [u8],
-    pub each: F,
-}
-
-#[cfg(feature = "v3")]
-impl<F: FnMut(&[u8]) -> Result<(), Error>> UnitSink for Each<'_, F> {
-    #[inline]
-    fn row(&mut self, _: usize) -> &mut [u8] {
-        self.row
-    }
-    #[inline]
-    fn done(&mut self, _: usize) -> Result<(), Error> {
-        (self.each)(self.row)
-    }
-}
-
-/// A rectangle of a unit (region decoding): rows `first..last` of it,
-/// `col` bytes into each, copied into `rows`; every row up to `last`
-/// decodes into `buf` (a row of the unit).
-#[cfg(feature = "v3")]
-struct Crop<'s, 'o> {
-    buf: Vec<u8>,
-    first: usize,
-    last: usize,
-    col: usize,
-    rows: &'s mut [&'o mut [u8]],
-}
-
-#[cfg(feature = "v3")]
-impl UnitSink for Crop<'_, '_> {
-    #[inline]
-    fn rows(&self, rows: usize) -> usize {
-        self.last.min(rows)
-    }
-    #[inline]
-    fn row(&mut self, _: usize) -> &mut [u8] {
-        &mut self.buf
-    }
-    #[inline]
-    fn done(&mut self, i: usize) -> Result<(), Error> {
-        if i >= self.first {
-            let dst = &mut self.rows[i - self.first];
-            let n = dst.len();
-            dst.copy_from_slice(&self.buf[self.col..self.col + n]);
-        }
-        Ok(())
-    }
-}
-
-/// Decodes unit `u` (stripe, column group) from its record `bytes` into
-/// `sink`, choosing the sample width once (u16 when every coded channel
-/// fits 16 bits, else u32); `check` runs before every row (cancellation).
-#[cfg(feature = "v3")]
-pub(crate) fn decode_unit_rows<K: UnitSink>(
-    p: &Parsed<'_>,
-    om: &OutMap,
-    u: usize,
-    bytes: &[u8],
-    sink: &mut K,
-    check: &impl Fn() -> Result<(), Error>,
-) -> Result<(), Error> {
-    if p.quick {
-        let mut state = crate::quick::State::new(p, u, bytes)?;
-        for row in 0..sink.rows(state.rows()) {
-            check()?;
-            state.next(bytes, sink.row(row))?;
-            sink.done(row)?;
-        }
-        return Ok(());
-    }
-    fn go<S: crate::px::Px, K: UnitSink>(
-        p: &Parsed<'_>,
-        om: &OutMap,
-        u: usize,
-        bytes: &[u8],
-        sink: &mut K,
-        check: &impl Fn() -> Result<(), Error>,
-    ) -> Result<(), Error> {
-        let mut st = StripeState::<S>::new_with(p, u, bytes)?;
-        for i in 0..sink.rows(st.core.rows) {
-            check()?;
-            st.next_row(p, om, sink.row(i))?;
-            sink.done(i)?;
-        }
-        Ok(())
-    }
-    #[cfg(any(feature = "extended", feature = "encode"))]
-    if !p.narrow() {
-        return go::<u32, K>(p, om, u, bytes, sink, check);
-    }
-    go::<u16, K>(p, om, u, bytes, sink, check)
-}
-
-/// Decodes stripe `si` into `out`, whose first row is the stripe's first
-/// row: its column groups one after the other (each unit's state stays
-/// hot); `check` runs before every unit and row (cancellation).
-#[cfg(feature = "v3")]
-pub(crate) fn decode_stripe(
-    p: &Parsed<'_>,
-    si: usize,
-    om: &OutMap,
-    out: &mut [u8],
-    stride: usize,
-    check: &impl Fn() -> Result<(), Error>,
-) -> Result<(), Error> {
-    let ng = p.ngroups();
-    for gi in 0..ng {
-        let x = p.group(gi).0 * p.bpp();
-        decode_unit_into_checked(p, si * ng + gi, om, &mut out[x..], stride, check)?;
-    }
-    Ok(())
-}
-
-/// Every unit's geometry, in unit order, for [`crate::progress::UnitProgress`].
-#[cfg(feature = "v3")]
-pub(crate) fn unit_shapes<'p>(
-    p: &'p Parsed<'_>,
-) -> impl ExactSizeIterator<Item = crate::progress::UnitShape> + 'p {
-    let (ns, ng, h) = (p.stripe_count(), p.ngroups(), p.info.height as usize);
-    (0..ns * ng).map(move |u| {
-        let (si, gi) = (u / ng, u % ng);
-        let (x, cols, _) = p.group(gi);
-        let y = si * p.hs;
-        crate::progress::UnitShape {
-            stripe: si,
-            group: gi,
-            groups: ng,
-            y,
-            rows: p.hs.min(h - y),
-            x,
-            cols,
-        }
-    })
-}
-
-/// [`decode_stripe`] (or the quick stripe copy) unit by unit, reporting each
-/// unit to `units`.
-#[cfg(all(feature = "v3", feature = "std"))]
-fn decode_stripe_observed(
-    p: &Parsed<'_>,
-    si: usize,
-    om: &OutMap,
-    out: &mut [u8],
-    stride: usize,
-    units: &crate::progress::UnitProgress<'_>,
-) -> Result<(), Error> {
-    let ng = p.ngroups();
-    if p.quick && ng == 1 {
-        let r = units
-            .begin(si)
-            .and_then(|()| quick_stripe_into(p, si, om, out, stride));
-        units.end(si, &r);
-        return r;
-    }
-    for gi in 0..ng {
-        let u = si * ng + gi;
-        let x = p.group(gi).0 * p.bpp();
-        let r = units
-            .begin(u)
-            .and_then(|()| decode_unit_into_checked(p, u, om, &mut out[x..], stride, &|| Ok(())));
-        units.end(u, &r);
-        r?;
-    }
-    Ok(())
-}
-
-/// [`decode_parsed_into_checked`] reporting each unit to a live `pulse`.
-#[cfg(feature = "v3")]
-pub(crate) fn decode_parsed_into_observed(
-    p: Parsed<'_>,
-    out: &mut [u8],
-    stride: usize,
-    check: &impl Fn() -> Result<(), Error>,
-    pulse: &dyn Pulse,
-) -> Result<ImageInfo, Error> {
-    let Some(units) = crate::progress::UnitProgress::plan(pulse, unit_shapes(&p), 1) else {
-        return decode_parsed_into_checked(p, out, stride, check);
-    };
-    let extent = p
-        .info
-        .checked_stride_len(stride)
-        .ok_or(Error::InvalidInput("invalid output layout"))?;
-    if out.len() < extent {
-        return Err(Error::InvalidInput("output buffer too small"));
-    }
-    let om = OutMap::new(&p.info, &p.layout);
-    let ng = p.ngroups();
-    for si in 0..p.stripe_count() {
-        let base = si * p.hs * stride;
-        for gi in 0..ng {
-            let u = si * ng + gi;
-            let x = p.group(gi).0 * p.bpp();
-            let r = units.begin(u).and_then(|()| {
-                decode_unit_into_checked(&p, u, &om, &mut out[base + x..], stride, check)
-            });
-            units.end(u, &r);
-            r?;
-        }
-    }
-    Ok(p.info)
-}
-
-/// Decodes unit `u` (stripe, column group) into `out` (rows of `stride`
-/// bytes; the first row is the unit's first row, the first column its
-/// group's first column).
-#[cfg(feature = "v3")]
-pub(crate) fn decode_unit_into_checked(
-    p: &Parsed<'_>,
-    u: usize,
-    om: &OutMap,
-    out: &mut [u8],
-    stride: usize,
-    check: &impl Fn() -> Result<(), Error>,
-) -> Result<(), Error> {
-    check()?;
-    let (_, gw, _) = p.group(u % p.ngroups());
-    let mut sink = Strided {
-        out,
-        stride,
-        n: gw * p.bpp(),
-    };
-    decode_unit_rows(p, om, u, p.stripes[u], &mut sink, check)
-}
-
-/// Decodes unit `u` from `bytes`, one row of its group's width at a time
-/// into `row`, calling `each` after every row; `check` runs before every
-/// row (cancellation).
-#[cfg(feature = "v3")]
-pub(crate) fn unit_rows(
-    p: &Parsed<'_>,
-    om: &OutMap,
-    u: usize,
-    bytes: &[u8],
-    row: &mut [u8],
-    each: impl FnMut(&[u8]) -> Result<(), Error>,
-    check: &impl Fn() -> Result<(), Error>,
-) -> Result<(), Error> {
-    let gi = p
-        .unit_rectangles
-        .as_ref()
-        .map_or(u % p.ngroups(), |v| v[u].2);
-    let (_, gw, _) = p.group(gi);
-    let mut sink = Each {
-        row: &mut row[..gw * p.bpp()],
-        each,
-    };
-    decode_unit_rows(p, om, u, bytes, &mut sink, check)
-}
-
 /// Decode an explicitly shaped numeric rectangle directly into strided output
 /// rows, reusing `scratch` across independent units. When `inter` is true,
 /// each output row already holds the previous frame's pixels and is read
@@ -7896,211 +6702,17 @@ pub(crate) fn rectangle_into_strided_with_scratch(
     )
 }
 
-/// Decodes unit `u` (stripe, column group) into `rows`, its row slices.
-#[cfg(all(feature = "v3", feature = "std"))]
-fn decode_unit(p: &Parsed<'_>, u: usize, om: &OutMap, rows: &mut [&mut [u8]]) -> Result<(), Error> {
-    decode_unit_rows(p, om, u, p.stripes[u], &mut Slices(rows), &|| Ok(()))
-}
-
-/// Stripe state in the storage width of the image.
-#[cfg(feature = "v3")]
-#[cfg_attr(
-    not(any(feature = "extended", feature = "encode")),
-    allow(
-        clippy::large_enum_variant,
-        reason = "keep stripe state inline after wide variant removal"
-    )
-)]
-enum AnyStripe<'a> {
-    Quick(alloc::boxed::Box<crate::quick::State>, &'a [u8]),
-    S16(StripeState<'a, u16>),
-    // Baseline-only readers admit at most 16 coded bits. Omit the variant so
-    // row dispatch cannot retain the wide kernel in those builds.
-    #[cfg(any(feature = "extended", feature = "encode"))]
-    S32(StripeState<'a, u32>),
-}
-
-/// Row-at-a-time decoder of one unit (stripe, column group). Lossy decoding
-/// uses it for a nested DC stripe, decoding each lossy stripe's DC rows when
-/// that stripe needs them.
-#[cfg(feature = "v3")]
-pub(crate) struct UnitRows<'a>(AnyStripe<'a>);
-
-#[cfg(feature = "v3")]
-impl<'a> UnitRows<'a> {
-    pub(crate) fn new(p: &Parsed<'a>, u: usize) -> Result<Self, Error> {
-        Self::new_with(p, u, p.stripes[u])
-    }
-
-    /// [`Self::new`] with the unit's record bytes given (region decoding:
-    /// `p` holds no records).
-    pub(crate) fn new_with(p: &Parsed<'_>, u: usize, bytes: &'a [u8]) -> Result<Self, Error> {
-        if p.quick {
-            return Ok(Self(AnyStripe::Quick(
-                alloc::boxed::Box::new(crate::quick::State::new(p, u, bytes)?),
-                bytes,
-            )));
-        }
-        #[cfg(any(feature = "extended", feature = "encode"))]
-        if !p.narrow() {
-            return Ok(Self(AnyStripe::S32(StripeState::new_with(p, u, bytes)?)));
-        }
-        Ok(Self(AnyStripe::S16(StripeState::new_with(p, u, bytes)?)))
-    }
-
-    /// Decodes the next row into `out` (the unit's group width of samples).
-    pub(crate) fn next_row(
-        &mut self,
-        p: &Parsed<'_>,
-        om: &OutMap,
-        out: &mut [u8],
-    ) -> Result<(), Error> {
-        match &mut self.0 {
-            AnyStripe::Quick(st, bytes) => st.next(bytes, out),
-            AnyStripe::S16(st) => st.next_row(p, om, out),
-            #[cfg(any(feature = "extended", feature = "encode"))]
-            AnyStripe::S32(st) => st.next_row(p, om, out),
-        }
-    }
-
-    /// Whether every row of the unit is decoded.
-    fn done(&self) -> bool {
-        match &self.0 {
-            AnyStripe::Quick(st, _) => st.done(),
-            AnyStripe::S16(st) => st.core.row == st.core.rows,
-            #[cfg(any(feature = "extended", feature = "encode"))]
-            AnyStripe::S32(st) => st.core.row == st.core.rows,
-        }
-    }
-}
-
-/// Row-at-a-time decoder of one stripe: its column groups' units side by
-/// side, each row decoded across all of them (streamed decoding, which
-/// delivers whole image rows).
-#[cfg(feature = "v3")]
-pub(crate) struct StripeRows<'a> {
-    units: Vec<UnitRows<'a>>,
-}
-
-#[cfg(feature = "v3")]
-impl<'a> StripeRows<'a> {
-    /// The stripe whose column groups' units are `unit(0..ngroups)`. The
-    /// first unit parses before the table is reserved (exactly one entry
-    /// per group), so a malformed stripe fails before any table exists.
-    fn new(
-        p: &Parsed<'_>,
-        mut unit: impl FnMut(usize) -> Result<UnitRows<'a>, Error>,
-    ) -> Result<Self, Error> {
-        let ng = p.ngroups();
-        let first = unit(0)?;
-        let mut units = Vec::new();
-        units.try_reserve_exact(ng).map_err(|_| Error::TooLarge)?;
-        units.push(first);
-        for gi in 1..ng {
-            units.push(unit(gi)?);
-        }
-        Ok(Self { units })
-    }
-
-    /// Decodes the stripe's next row into `row` (the image's row bytes);
-    /// `check` runs before every unit (cancellation).
-    fn next_row(
-        &mut self,
-        p: &Parsed<'_>,
-        om: &OutMap,
-        row: &mut [u8],
-        check: &impl Fn() -> Result<(), Error>,
-    ) -> Result<(), Error> {
-        let bpp = p.bpp();
-        for (gi, st) in self.units.iter_mut().enumerate() {
-            check()?;
-            let (x0, gw, _) = p.group(gi);
-            st.next_row(p, om, &mut row[x0 * bpp..][..gw * bpp])?;
-        }
-        Ok(())
-    }
-
-    /// Whether every row of the stripe is decoded.
-    fn done(&self) -> bool {
-        self.units.first().is_none_or(UnitRows::done)
-    }
-}
-
-/// Capacity of the simultaneously retained streaming group descriptors.
-#[cfg(feature = "v3")]
-pub(crate) fn stream_group_descriptor_bytes() -> usize {
-    core::mem::size_of::<AnyStripe<'static>>()
-}
-
-/// The reader's retained stripe owner and temporary borrowed-to-offset table.
-#[cfg(feature = "v3")]
-pub(crate) fn stream_record_extra_bytes() -> usize {
-    #[cfg(feature = "std")]
-    {
-        core::mem::size_of::<owned_rows::RecordStripe>()
-            + MAX_SLOTS * core::mem::size_of::<core::ops::Range<usize>>()
-    }
-    #[cfg(not(feature = "std"))]
-    {
-        0
-    }
-}
-
 /// Complete-slice row decoder. Legacy files retain stripe state. V4 retains
 /// checked models/group descriptors and one full-width decoded band; descriptor
 /// storage grows with the encoded group count, without a complete decoded raster.
 pub struct StreamDecoder<'a> {
     inner: StreamInner<'a>,
-    #[cfg(feature = "v3")]
-    check: Option<alloc::boxed::Box<StreamCheck<'a>>>,
     pixel_check: Option<crate::pixelsum::RowCheck>,
     pixel_status: crate::pixelsum::PixelChecksumStatus,
 }
 
-/// File checksum pieces a row-at-a-time decode checks just ahead of each
-/// stripe: before a stripe's first row, every piece up to its last record.
-#[cfg(feature = "v3")]
-struct StreamCheck<'a> {
-    pieces: crate::checksum::Pieces<'a>,
-    /// Pieces before this one are checked.
-    next: u64,
-    /// (first row of a stripe, file offset after its last record), by stripe.
-    marks: Vec<(u32, usize)>,
-    mark: usize,
-}
-
-#[cfg(feature = "v3")]
-impl StreamCheck<'_> {
-    /// Checks what row `y` of `height` needs; the last row checks the rest.
-    fn before_row(&mut self, y: u32, height: u32) -> Result<(), Error> {
-        let mut upto = self.next;
-        while let Some(&(row, end)) = self.marks.get(self.mark) {
-            if row > y {
-                break;
-            }
-            let end = self.pieces.covered.offset(end);
-            upto = upto.max(self.pieces.overlapping(0..end).end);
-            self.mark += 1;
-        }
-        if y + 1 >= height {
-            upto = self.pieces.table.pieces();
-        }
-        if upto > self.next {
-            self.pieces.verify(self.next..upto)?;
-            self.next = upto;
-        }
-        Ok(())
-    }
-}
-
 enum StreamInner<'a> {
     V4(alloc::boxed::Box<crate::v4::plan::Rows<'a>>),
-    #[cfg(feature = "native-jpeg")]
-    Native(alloc::boxed::Box<crate::jpeg::wire::NativeStream<'a>>),
-    #[cfg(feature = "v3")]
-    Lossless(alloc::boxed::Box<LosslessStream<'a>>),
-    #[cfg(feature = "v3")]
-    Lossy(alloc::boxed::Box<crate::lossy::LossyStream<'a>>),
 }
 
 impl<'a> StreamDecoder<'a> {
@@ -8139,113 +6751,16 @@ impl<'a> StreamDecoder<'a> {
             admission.v4_commit(session.v4_resume())?;
             return Ok(Self {
                 inner: StreamInner::V4(alloc::boxed::Box::new(rows)),
-                #[cfg(feature = "v3")]
-                check: None,
                 pixel_check,
                 pixel_status,
             });
         }
-        #[cfg(feature = "v3")]
-        return Self::open_legacy(data, verify, admission);
-        #[cfg(not(feature = "v3"))]
         Err(Error::Unsupported("enable the v3 feature for V2/V3 images"))
-    }
-
-    #[cfg(feature = "v3")]
-    fn open_legacy(
-        data: &'a [u8],
-        verify: bool,
-        admission: &impl crate::parse::limits::Admission,
-    ) -> Result<Self, Error> {
-        let mode = if verify {
-            crate::checksum::Verify::Defer
-        } else {
-            crate::checksum::Verify::Off
-        };
-        let f = parse_file(data, admission, mode)?;
-        if matches!(f.pixelsum, crate::pixelsum::Table::Known(..)) {
-            admission.hint(core::mem::size_of::<crate::pixelsum::Raster>())?;
-        }
-        let pixel_check = crate::pixelsum::RowCheck::new(f.pixelsum, &f.header.info)?;
-        let pixel_status = f.pixelsum.status();
-        let color = f.header.lossy_color;
-        let declared = f.declared;
-        let version = f.header.version;
-        let (info, body) = (f.header.info, f.data);
-        // The payload is parsed before its pieces are checked: a mismatch
-        // explains a parse error, so it is reported first (SPEC 1.4).
-        let explain = |e: Error| match f.checksum.and_then(|c| c.pieces) {
-            Some(p) => p.verify_all(1).err().unwrap_or(e),
-            None => e,
-        };
-        let (inner, ends) = if crate::parse::payload::native_selected(color, declared, body)? {
-            #[cfg(not(feature = "native-jpeg"))]
-            {
-                return Err(Error::Unsupported("feature native_components"));
-            }
-            #[cfg(feature = "native-jpeg")]
-            {
-                if let Some(pc) = f.checksum.and_then(|c| c.pieces) {
-                    pc.verify_all(1)?;
-                }
-                let p =
-                    crate::jpeg::wire::parse(info, version, body, admission).map_err(explain)?;
-                if p.payload_len != body.len() {
-                    return Err(Error::Corrupt("trailing DATA bytes"));
-                }
-                (
-                    StreamInner::Native(alloc::boxed::Box::new(
-                        crate::jpeg::wire::NativeStream::new(p)?,
-                    )),
-                    None,
-                )
-            }
-        } else if let Some(color) = color {
-            let s = crate::lossy::LossyStream::new(info, version, color, declared, body)
-                .map_err(explain)?;
-            let ends = f.checksum.map(|_| s.stripe_ends());
-            (StreamInner::Lossy(alloc::boxed::Box::new(s)), ends)
-        } else {
-            let p = parse_complete_body(info, version, declared, body).map_err(explain)?;
-            let ng = p.ngroups();
-            let ends = f.checksum.map(|_| {
-                (0..p.stripe_count())
-                    .map(|s| ((s * p.hs) as u32, p.stripes[s * ng + ng - 1]))
-                    .collect()
-            });
-            let s = LosslessStream::from_parsed(p);
-            (StreamInner::Lossless(alloc::boxed::Box::new(s)), ends)
-        };
-        let base = data.as_ptr() as usize;
-        let check = match (f.checksum.and_then(|c| c.pieces), ends) {
-            (Some(pieces), Some(ends)) => Some(alloc::boxed::Box::new(StreamCheck {
-                pieces,
-                next: 0,
-                marks: ends
-                    .into_iter()
-                    .map(|(row, rec): (u32, &[u8])| (row, rec.as_ptr() as usize - base + rec.len()))
-                    .collect(),
-                mark: 0,
-            })),
-            _ => None,
-        };
-        Ok(Self {
-            inner,
-            check,
-            pixel_check,
-            pixel_status,
-        })
     }
 
     pub fn info(&self) -> &ImageInfo {
         match &self.inner {
             StreamInner::V4(s) => s.info(),
-            #[cfg(feature = "native-jpeg")]
-            StreamInner::Native(s) => &s.parsed.head.info,
-            #[cfg(feature = "v3")]
-            StreamInner::Lossless(s) => &s.p.info,
-            #[cfg(feature = "v3")]
-            StreamInner::Lossy(s) => s.info(),
         }
     }
 
@@ -8260,12 +6775,6 @@ impl<'a> StreamDecoder<'a> {
     pub fn rows_decoded(&self) -> u32 {
         match &self.inner {
             StreamInner::V4(s) => s.rows_decoded(),
-            #[cfg(feature = "native-jpeg")]
-            StreamInner::Native(s) => s.y as u32,
-            #[cfg(feature = "v3")]
-            StreamInner::Lossless(s) => s.y as u32,
-            #[cfg(feature = "v3")]
-            StreamInner::Lossy(s) => s.rows_decoded(),
         }
     }
 
@@ -8275,246 +6784,14 @@ impl<'a> StreamDecoder<'a> {
         if let Some(c) = &self.pixel_check {
             c.before()?;
         }
-        #[cfg(feature = "v3")]
-        {
-            let (y, h) = (self.rows_decoded(), self.info().height);
-            if let Some(c) = &mut self.check
-                && y < h
-            {
-                c.before_row(y, h)?;
-            }
-        }
         let produced = match &mut self.inner {
             StreamInner::V4(s) => s.next_row_checked(out, &|| Ok(())),
-            #[cfg(feature = "native-jpeg")]
-            StreamInner::Native(s) => s.next_row(out),
-            #[cfg(feature = "v3")]
-            StreamInner::Lossless(s) => s.next_row(out),
-            #[cfg(feature = "v3")]
-            StreamInner::Lossy(s) => s.next_row(out),
         }?;
         if produced && let Some(c) = &mut self.pixel_check {
             c.row(out)?;
         }
         Ok(produced)
     }
-}
-
-#[cfg(feature = "v3")]
-pub(crate) struct LosslessStream<'a> {
-    pub(crate) p: Parsed<'a>,
-    om: OutMap,
-    stripe: usize,
-    /// The current stripe's column groups (none between stripes).
-    cur: Option<StripeRows<'a>>,
-    y: usize,
-}
-
-#[cfg(feature = "v3")]
-impl<'a> LosslessStream<'a> {
-    /// Streams an already parsed image (a nested image of a lossy file).
-    pub(crate) fn from_parsed(p: Parsed<'a>) -> Self {
-        let om = OutMap::new(&p.info, &p.layout);
-        Self {
-            p,
-            om,
-            stripe: 0,
-            cur: None,
-            y: 0,
-        }
-    }
-
-    /// Test-only observation of actual simultaneously owned Vec capacities.
-    #[cfg(all(test, feature = "encode"))]
-    pub(crate) fn retained_group_capacity(&self) -> (usize, usize) {
-        fn planes<S>(planes: &Vec<Vec<S>>) -> usize {
-            planes.capacity() * size_of::<Vec<S>>()
-                + planes
-                    .iter()
-                    .map(|p| p.capacity() * size_of::<S>())
-                    .sum::<usize>()
-        }
-        fn state<S: crate::px::Px>(s: &StripeState<'_, S>) -> usize {
-            let words = s.words.capacity() * size_of::<Words<'_>>();
-            let s = &s.core;
-            s.preds.capacity()
-                + words
-                + s.states.capacity() * size_of::<LaneState>()
-                + planes(&s.res_prev)
-                + planes(&s.res_cur)
-                + planes(&s.val_prev)
-                + planes(&s.val_cur)
-                + s.res_next0.capacity() * size_of::<S>()
-                + s.pal.as_ref().map_or(0, |p| {
-                    planes(&p.entries) + p.tbl.capacity() + p.scratch.capacity()
-                })
-                + s.refs
-                    .as_ref()
-                    .map_or(0, |r| planes(&r.cur) + planes(&r.prev) + r.need.capacity())
-        }
-        let Some(cur) = &self.cur else {
-            return (0, 0);
-        };
-        (
-            cur.units.len(),
-            cur.units.capacity() * size_of::<UnitRows<'_>>()
-                + cur
-                    .units
-                    .iter()
-                    .map(|s| match &s.0 {
-                        AnyStripe::Quick(s, _) => s.working_bytes(),
-                        AnyStripe::S16(s) => state(s),
-                        #[cfg(any(feature = "extended", feature = "encode"))]
-                        AnyStripe::S32(s) => state(s),
-                    })
-                    .fold(0usize, usize::saturating_add),
-        )
-    }
-
-    #[cfg(any(feature = "v3", test))]
-    pub(crate) fn next_row(&mut self, out: &mut [u8]) -> Result<bool, Error> {
-        self.next_row_checked(out, &|| Ok(()))
-    }
-
-    pub(crate) fn next_row_checked(
-        &mut self,
-        out: &mut [u8],
-        check: &(impl Fn() -> Result<(), Error> + Sync),
-    ) -> Result<bool, Error> {
-        check()?;
-        if self.y >= self.p.info.height as usize {
-            return Ok(false);
-        }
-        let rb = self.p.info.row_bytes();
-        if out.len() < rb {
-            return Err(Error::InvalidInput("row buffer too small"));
-        }
-        let cur = match &mut self.cur {
-            Some(cur) => cur,
-            None => {
-                let (p, first) = (&self.p, self.stripe * self.p.ngroups());
-                self.cur.insert(StripeRows::new(p, |gi| {
-                    check()?;
-                    UnitRows::new(p, first + gi)
-                })?)
-            }
-        };
-        cur.next_row(&self.p, &self.om, out, check)?;
-        if cur.done() {
-            self.cur = None;
-            self.stripe += 1;
-        }
-        self.y += 1;
-        check()?;
-        Ok(true)
-    }
-}
-
-/// Reader decoding of a lossless `DATA` payload after its head `p` (read by
-/// `parse::payload::read_head`): one stripe's records at a time, each span
-/// checked against the unit table hint when the head has one.
-#[cfg(all(feature = "v3", feature = "std"))]
-pub(crate) async fn read_lossless<
-    R: crate::read::input::Input,
-    A: crate::parse::limits::Admission,
->(
-    src: &mut crate::read::Src<R>,
-    p: alloc::boxed::Box<Parsed<'static>>,
-    admission: &A,
-    on_row: &mut (impl crate::read::input::Rows + ?Sized),
-) -> Result<(), Error> {
-    let mut p = p;
-    p.inter = on_row.has_reference();
-    let info = &p.info.clone();
-    let units = p.stripe_count() * p.ngroups();
-    if let Some(room) = src.remaining() {
-        crate::parse::records::check_count(units, room)?;
-    }
-    src.begin_records_with(p.hint.take(), p.unit_ordinals)?;
-    crate::trace::exit(src.pos);
-    let om = OutMap::new(&p.info, &p.layout);
-    let mut row = Vec::new();
-    let mut recs = Vec::new();
-    let mut y = 0u32;
-    for si in 0..p.stripe_count() {
-        // Record buffers grow only as records arrive; a head alone cannot
-        // reserve the group table or the row buffer.
-        admission.check()?;
-        #[cfg(all(feature = "lab", feature = "std"))]
-        trace_lossless_stripe(&p, si, src.pos);
-        src.records_async(&mut recs, p.ngroups(), R_STRIPE).await?;
-        crate::trace::exit(src.pos);
-        if row.is_empty() {
-            row.try_reserve_exact(info.row_bytes())
-                .map_err(|_| Error::TooLarge)?;
-            row.resize(info.row_bytes(), 0);
-        }
-        let mut state = owned_rows::RecordStripe::new(&p, si, recs)?;
-        let end = ((si + 1) * p.hs).min(info.height as usize) as u32;
-        while y < end {
-            if p.inter {
-                on_row.reference(info, y, &mut row).await?;
-            }
-            if !state.next_row(&p, &om, &mut row, &|| admission.check())? {
-                return Err(Error::Corrupt("short lossless stripe"));
-            }
-            on_row.row(info, y, &row).await?;
-            y += 1;
-        }
-        if state.next_row(&p, &om, &mut row, &|| admission.check())? {
-            return Err(Error::Corrupt("long lossless stripe"));
-        }
-        recs = state.into_records();
-    }
-    Ok(())
-}
-
-/// LAB trace: opens stripe `si` and labels its column-group records.
-#[cfg(all(feature = "lab", feature = "std"))]
-fn trace_lossless_stripe(p: &Parsed<'_>, si: usize, at: u64) {
-    if !crate::trace::on() {
-        return;
-    }
-    let y0 = si * p.hs;
-    let rows = p.hs.min(p.info.height as usize - y0);
-    let slots = p.slot_names.join(", ");
-    crate::trace::tspan!(
-        "stripe",
-        "2.3",
-        alloc::format!("stripe {si} (rows {}-{}; slots {slots})", y0, y0 + rows - 1),
-        at
-    );
-    crate::trace::region(0, y0 as u64, p.info.width as u64, rows as u64);
-    for gi in 0..p.ngroups() {
-        let (x0, gw, _) = p.group(gi);
-        crate::trace::tnext!(
-            alloc::format!(
-                "stripe {si} group {gi} (columns {}-{}; slots {slots})",
-                x0,
-                x0 + gw - 1
-            ),
-            Some([x0 as u64, y0 as u64, gw as u64, rows as u64])
-        );
-    }
-}
-
-/// The header, internal color, `DATA` body and declared features of a lossy
-/// file, or None for lossless.
-#[cfg(all(feature = "v3", any(all(test, feature = "encode"), feature = "lab")))]
-pub(crate) fn lossy_body(
-    data: &[u8],
-) -> Result<
-    Option<(
-        ImageInfo,
-        crate::LossyColor,
-        &[u8],
-        crate::parse::header::Features,
-    )>,
-    Error,
-> {
-    let color = crate::parse::header::read_header(&mut ByteReader::new(data))?.lossy_color;
-    let (info, _, body, d) = parse_header_lossy(data)?;
-    Ok(color.map(|c| (info, c, body, d)))
 }
 
 /// Decodes into `out` (rows of `stride` bytes, native-endian samples).
@@ -8531,35 +6808,13 @@ pub(crate) fn decode_into_inter(
     inherited: Option<&ImageInfo>,
     verify: bool,
 ) -> Result<ImageInfo, Error> {
-    if !cfg!(feature = "v3") || crate::parse::header::header_version(data)? == 4 {
-        let mut limits = crate::Limits::NONE;
-        limits.verify_checksum = verify;
-        let admission = crate::parse::limits::Unrestricted;
-        let file = crate::v4::admitted::parse(data, &admission, verify, Some(limits))?;
-        return crate::v4::admitted::decode_frame(
-            &file,
-            out,
-            stride,
-            1,
-            inter,
-            inherited,
-            &admission,
-            &|| Ok(()),
-        );
-    }
-    #[cfg(feature = "v3")]
-    {
-        let f = parse_file(
-            data,
-            &crate::parse::limits::Unrestricted,
-            crate::checksum::Verify::from_flag(verify, 1),
-        )?;
-        let info = decode_file_serial(&f, out, stride, inter, inherited)?;
-        f.pixelsum.verify(0, &info, out, stride)?;
-        Ok(info)
-    }
-    #[cfg(not(feature = "v3"))]
-    unreachable!()
+    let mut limits = crate::Limits::NONE;
+    limits.verify_checksum = verify;
+    let admission = crate::parse::limits::Unrestricted;
+    let file = crate::v4::admitted::parse(data, &admission, verify, Some(limits))?;
+    crate::v4::admitted::decode_frame(&file, out, stride, 1, inter, inherited, &admission, &|| {
+        Ok(())
+    })
 }
 
 /// Decodes the image of a parsed file (its checksum checked or skipped) as
@@ -8573,50 +6828,16 @@ pub(crate) fn decode_parsed_frame(
     inter: bool,
     inherited: Option<&ImageInfo>,
 ) -> Result<ImageInfo, Error> {
-    if !cfg!(feature = "v3") || f.header.version == 4 {
-        return crate::v4::admitted::decode_frame(
-            f,
-            out,
-            stride,
-            threads,
-            inter,
-            inherited,
-            &crate::parse::limits::Unrestricted,
-            &|| Ok(()),
-        );
-    }
-    #[cfg(feature = "v3")]
-    {
-        #[cfg(feature = "std")]
-        let decoded = {
-            let info = f.header.info.clone();
-            let color = f.header.lossy_color;
-            decode_body_into_frame(
-                info,
-                f.header.version,
-                f.data,
-                color,
-                f.declared,
-                out,
-                stride,
-                threads,
-                inter,
-                inherited,
-                None,
-                None,
-            )
-        };
-        #[cfg(not(feature = "std"))]
-        let decoded = {
-            let _ = threads;
-            decode_file_serial(f, out, stride, inter, inherited)
-        };
-        let info = decoded?;
-        f.pixelsum.verify(0, &info, out, stride)?;
-        Ok(info)
-    }
-    #[cfg(not(feature = "v3"))]
-    unreachable!()
+    crate::v4::admitted::decode_frame(
+        f,
+        out,
+        stride,
+        threads,
+        inter,
+        inherited,
+        &crate::parse::limits::Unrestricted,
+        &|| Ok(()),
+    )
 }
 
 /// [`decode_parsed_frame`] on one thread.
@@ -8629,155 +6850,7 @@ pub(crate) fn decode_parsed_frame_admitted(
     admission: &impl crate::parse::limits::Admission,
     check: &(impl Fn() -> Result<(), Error> + Sync),
 ) -> Result<ImageInfo, Error> {
-    if !cfg!(feature = "v3") || f.header.version == 4 {
-        return crate::v4::admitted::decode_frame(
-            f, out, stride, 1, inter, inherited, admission, check,
-        );
-    }
-    #[cfg(feature = "v3")]
-    {
-        check()?;
-        if matches!(f.pixelsum, crate::pixelsum::Table::Known(..)) {
-            admission.hint(core::mem::size_of::<crate::pixelsum::Raster>())?;
-            admission.pixel_checksum(&f.header.info)?;
-        }
-        let mut info = f.header.info.clone();
-        let decoded =
-            if crate::parse::payload::native_selected(f.header.lossy_color, f.declared, f.data)? {
-                #[cfg(not(feature = "native-jpeg"))]
-                {
-                    return Err(Error::Unsupported("feature native_components"));
-                }
-                #[cfg(feature = "native-jpeg")]
-                {
-                    let parsed =
-                        crate::jpeg::wire::parse(info, f.header.version, f.data, admission)?;
-                    if parsed.payload_len != f.data.len() {
-                        return Err(Error::Corrupt("trailing DATA bytes"));
-                    }
-                    crate::jpeg::wire::decode(parsed, out, stride, check)?
-                }
-            } else if let Some(color) = f.header.lossy_color {
-                if let Some(parent) = inherited {
-                    info.cicp = parent.cicp;
-                    info.alpha_mode = parent.alpha_mode;
-                }
-                let parsed = crate::lossy::parse_lossy_checked(
-                    info,
-                    f.header.version,
-                    color,
-                    f.declared,
-                    f.data,
-                    admission,
-                )?;
-                crate::lossy::decode_lossy_parsed_checked::<true>(
-                    parsed,
-                    out,
-                    stride,
-                    1,
-                    &crate::Limits::NONE,
-                    true,
-                    inter,
-                    check,
-                )?
-            } else {
-                let mut parsed = parse_complete_body_checked(
-                    info,
-                    f.header.version,
-                    f.declared,
-                    f.data,
-                    admission,
-                )?;
-                parsed.inter = inter;
-                decode_parsed_into_checked(parsed, out, stride, check)?
-            };
-        f.pixelsum.verify_checked(0, &decoded, out, stride, check)?;
-        check()?;
-        Ok(decoded)
-    }
-    #[cfg(not(feature = "v3"))]
-    unreachable!()
-}
-
-/// Unrestricted serial frame reconstruction.
-#[cfg(feature = "v3")]
-fn decode_file_serial(
-    f: &crate::container::File<'_>,
-    out: &mut [u8],
-    stride: usize,
-    inter: bool,
-    inherited: Option<&ImageInfo>,
-) -> Result<ImageInfo, Error> {
-    let declared = f.declared;
-    if crate::parse::payload::native_selected(f.header.lossy_color, declared, f.data)? {
-        #[cfg(not(feature = "native-jpeg"))]
-        {
-            return Err(Error::Unsupported("feature native_components"));
-        }
-        #[cfg(feature = "native-jpeg")]
-        {
-            return crate::jpeg::wire::decode(
-                crate::jpeg::wire::parse(
-                    f.header.info.clone(),
-                    f.header.version,
-                    f.data,
-                    &crate::parse::limits::Unrestricted,
-                )?,
-                out,
-                stride,
-                &|| Ok(()),
-            );
-        }
-    }
-    let (mut info, body) = (f.header.info.clone(), f.data);
-    if let Some(color) = f.header.lossy_color {
-        if let Some(parent) = inherited {
-            info.cicp = parent.cicp;
-            info.alpha_mode = parent.alpha_mode;
-        }
-        return crate::lossy::decode_lossy_frame(
-            info,
-            f.header.version,
-            color,
-            declared,
-            body,
-            out,
-            stride,
-            1,
-            inter,
-        );
-    }
-    let mut p = parse_complete_body(info, f.header.version, declared, body)?;
-    p.inter = inter;
-    decode_parsed_into(p, out, stride)
-}
-
-/// Reuse validated structure for both caller-owned and allocating output.
-#[cfg(feature = "v3")]
-fn decode_parsed_into(p: Parsed<'_>, out: &mut [u8], stride: usize) -> Result<ImageInfo, Error> {
-    decode_parsed_into_checked(p, out, stride, &|| Ok(()))
-}
-
-/// Serial reconstruction shared by ordinary and admitted slice decoding.
-#[cfg(feature = "v3")]
-pub(crate) fn decode_parsed_into_checked(
-    p: Parsed<'_>,
-    out: &mut [u8],
-    stride: usize,
-    check: &impl Fn() -> Result<(), Error>,
-) -> Result<ImageInfo, Error> {
-    let extent = p
-        .info
-        .checked_stride_len(stride)
-        .ok_or(Error::InvalidInput("invalid output layout"))?;
-    if out.len() < extent {
-        return Err(Error::InvalidInput("output buffer too small"));
-    }
-    let om = OutMap::new(&p.info, &p.layout);
-    for si in 0..p.stripe_count() {
-        decode_stripe(&p, si, &om, &mut out[si * p.hs * stride..], stride, check)?;
-    }
-    Ok(p.info)
+    crate::v4::admitted::decode_frame(f, out, stride, 1, inter, inherited, admission, check)
 }
 
 /// Decodes into a new tightly packed buffer with [`crate::Limits::DEFAULT`].
@@ -8790,78 +6863,10 @@ pub fn decode_with_limits(
     data: &[u8],
     limits: &crate::Limits,
 ) -> Result<(ImageInfo, Vec<u8>), Error> {
-    if !cfg!(feature = "v3") || crate::parse::header::header_version(data)? == 4 {
-        return crate::decode_resources::DecodeSession::new(
-            crate::decode_resources::DecodePolicy::default().with_output_limits(*limits),
-        )
-        .decode(data);
-    }
-    #[cfg(feature = "v3")]
-    {
-        let f = parse_file(
-            data,
-            &crate::parse::limits::Limited(limits, crate::parse::limits::Unrestricted),
-            crate::checksum::Verify::from_flag(limits.verify_checksum, 1),
-        )?;
-        let (info, out) = decode_body_with_limits(
-            f.header.info.clone(),
-            f.header.version,
-            f.header.lossy_color,
-            f.declared,
-            f.data,
-            limits,
-        )?;
-        f.pixelsum.verify(0, &info, &out, info.row_bytes())?;
-        Ok((info, out))
-    }
-    #[cfg(not(feature = "v3"))]
-    unreachable!()
-}
-
-/// [`decode_with_limits`] of a `DATA` payload whose header was read (and
-/// checked against `limits`) by the caller: plane tiles, whose header and
-/// framing their tile profile checks.
-#[cfg(feature = "v3")]
-pub(crate) fn decode_body_with_limits(
-    info: ImageInfo,
-    version: u8,
-    color: Option<crate::LossyColor>,
-    declared: crate::parse::header::Features,
-    body: &[u8],
-    limits: &crate::Limits,
-) -> Result<(ImageInfo, Vec<u8>), Error> {
-    let total = info.checked_buffer_len().ok_or(Error::TooLarge)?;
-    let rb = info.row_bytes();
-    if crate::parse::payload::native_selected(color, declared, body)? {
-        #[cfg(not(feature = "native-jpeg"))]
-        {
-            return Err(Error::Unsupported("feature native_components"));
-        }
-        #[cfg(feature = "native-jpeg")]
-        {
-            let p =
-                crate::jpeg::wire::parse(info, version, body, &crate::parse::limits::Unrestricted)?;
-            if p.payload_len != body.len() {
-                return Err(Error::Corrupt("trailing DATA bytes"));
-            }
-            let mut out = Vec::new();
-            out.try_reserve_exact(total).map_err(|_| Error::TooLarge)?;
-            out.resize(total, 0);
-            let info = crate::jpeg::wire::decode(p, &mut out, rb, &|| Ok(()))?;
-            return Ok((info, out));
-        }
-    }
-    if let Some(color) = color {
-        let parsed = crate::lossy::parse_lossy_as(info, version, color, declared, body)?;
-        let mut out = vec![0u8; total];
-        let info = crate::lossy::decode_lossy_parsed(parsed, &mut out, rb, 1, limits, true, false)?;
-        return Ok((info, out));
-    }
-    // Validate the structure before allocating the output.
-    let parsed = parse_complete_body(info, version, declared, body)?;
-    let mut out = vec![0u8; total];
-    let info = decode_parsed_into(parsed, &mut out, rb)?;
-    Ok((info, out))
+    crate::decode_resources::DecodeSession::new(
+        crate::decode_resources::DecodePolicy::default().with_output_limits(*limits),
+    )
+    .decode(data)
 }
 
 /// Decodes using up to `threads` threads (stripes are independent).
@@ -8877,24 +6882,7 @@ pub fn decode_into_threads(
     stride: usize,
     threads: usize,
 ) -> Result<ImageInfo, Error> {
-    if !cfg!(feature = "v3") || crate::parse::header::header_version(data)? == 4 {
-        return crate::v4::decode::threaded(data, out, stride, threads, &crate::Limits::NONE, None);
-    }
-    #[cfg(feature = "v3")]
-    {
-        decode_into_frame(
-            data,
-            out,
-            stride,
-            threads,
-            false,
-            None,
-            true,
-            &crate::parse::limits::Unrestricted,
-        )
-    }
-    #[cfg(not(feature = "v3"))]
-    unreachable!()
+    crate::v4::decode::threaded(data, out, stride, threads, &crate::Limits::NONE, None)
 }
 
 /// [`decode_into_threads`] under `limits`, which also set whether a file
@@ -8907,96 +6895,7 @@ pub fn decode_into_threads_with_limits(
     threads: usize,
     limits: &crate::Limits,
 ) -> Result<ImageInfo, Error> {
-    if !cfg!(feature = "v3") || crate::parse::header::header_version(data)? == 4 {
-        return crate::v4::decode::threaded(data, out, stride, threads, limits, None);
-    }
-    #[cfg(feature = "v3")]
-    {
-        decode_into_frame(
-            data,
-            out,
-            stride,
-            threads,
-            false,
-            None,
-            limits.verify_checksum,
-            &crate::parse::limits::Limited(limits, crate::parse::limits::Unrestricted),
-        )
-    }
-    #[cfg(not(feature = "v3"))]
-    unreachable!()
-}
-
-/// How a multi-threaded decode checks a file checksum's pieces. The default
-/// is `Jit`; the others stay for LAB comparisons (`IMIJ_CSUM_SCHED`,
-/// benchmarks/csum_pieces_2026-10-07).
-#[cfg(all(feature = "v3", feature = "std"))]
-#[derive(Clone, Copy, PartialEq, Eq)]
-// Only LAB builds construct the other variants.
-#[cfg_attr(not(feature = "lab"), allow(dead_code))]
-pub(crate) enum Schedule {
-    /// Every worker checks pieces until none are left, then decodes.
-    Prepass,
-    /// Piece checks are the first tasks of the decode's own queue (lossless)
-    /// or run beside it on the rayon pool (lossy): no barrier.
-    Queue,
-    /// Lossless: before a unit, its worker checks the unclaimed pieces that
-    /// start before the unit's last byte (the decode then reads them from
-    /// cache); workers check what is left after the last unit. Lossy as
-    /// Prepass: beside small decodes the join cost more than the hash.
-    Jit,
-}
-
-#[cfg(all(feature = "v3", feature = "std"))]
-fn schedule() -> Schedule {
-    #[cfg(feature = "lab")]
-    if let Some(s) = crate::lab::csum_schedule() {
-        return s;
-    }
-    Schedule::Jit
-}
-
-/// [`decode_into_threads`] with `inter`: the image is an inter frame and
-/// `out` holds the previous frame (rows may predict from it, lossy blocks
-/// may keep it).
-#[cfg(all(feature = "v3", feature = "std"))]
-pub(crate) fn decode_into_frame(
-    data: &[u8],
-    out: &mut [u8],
-    stride: usize,
-    threads: usize,
-    inter: bool,
-    inherited: Option<&ImageInfo>,
-    verify: bool,
-    admission: &impl crate::parse::limits::Admission,
-) -> Result<ImageInfo, Error> {
-    let mode = if verify {
-        crate::checksum::Verify::Defer
-    } else {
-        crate::checksum::Verify::Off
-    };
-    let f = parse_file(data, admission, mode)?;
-    let color = f.header.lossy_color;
-    let declared = f.declared;
-    let pieces = f.checksum.and_then(|c| c.pieces);
-    let version = f.header.version;
-    let (info, body) = (f.header.info, f.data);
-    let decoded = decode_body_into_frame(
-        info,
-        version,
-        body,
-        color,
-        declared,
-        out,
-        stride,
-        threads,
-        inter,
-        inherited,
-        pieces.as_ref(),
-        None,
-    )?;
-    f.pixelsum.verify(0, &decoded, out, stride)?;
-    Ok(decoded)
+    crate::v4::decode::threaded(data, out, stride, threads, limits, None)
 }
 
 /// [`decode_into_threads`] reporting each lossless or lossy unit to a live
@@ -9020,487 +6919,7 @@ pub(crate) fn decode_into_threads_observed(
             Some(pulse),
         );
     }
-    let f = parse_file(
-        data,
-        &crate::parse::limits::Unrestricted,
-        crate::checksum::Verify::Defer,
-    )?;
-    let pieces = f.checksum.and_then(|c| c.pieces);
-    let decoded = decode_body_into_frame(
-        f.header.info,
-        f.header.version,
-        f.data,
-        f.header.lossy_color,
-        f.declared,
-        out,
-        stride,
-        threads,
-        false,
-        None,
-        pieces.as_ref(),
-        Some(pulse),
-    )?;
-    f.pixelsum.verify(0, &decoded, out, stride)?;
-    Ok(decoded)
-}
-
-/// The checks of `pieces` beside a decode: a mismatch wins over the decode's
-/// own result, which it explains.
-#[cfg(all(feature = "v3", feature = "std"))]
-fn with_pieces(
-    checked: Result<(), Error>,
-    decoded: Result<ImageInfo, Error>,
-) -> Result<ImageInfo, Error> {
-    checked?;
-    decoded
-}
-
-/// Full-width quick stripe for the non-cancellable threaded entry point.
-/// A raw unit is one bulk copy on tight output; padded rows keep their padding.
-#[cfg(all(feature = "v3", feature = "std"))]
-fn quick_stripe_into(
-    p: &Parsed<'_>,
-    si: usize,
-    om: &OutMap,
-    out: &mut [u8],
-    stride: usize,
-) -> Result<(), Error> {
-    if let Some(raw) = crate::quick::raw(p, si, p.stripes[si])? {
-        let row = p.info.row_bytes();
-        if stride == row {
-            out[..raw.len()].copy_from_slice(raw);
-        } else {
-            for (src, dst) in raw.chunks_exact(row).zip(out.chunks_mut(stride)) {
-                dst[..row].copy_from_slice(src);
-            }
-        }
-        #[cfg(target_endian = "big")]
-        for row in out.chunks_mut(stride).take(raw.len() / row) {
-            for sample in row[..p.info.row_bytes()].chunks_exact_mut(p.info.sample.bytes()) {
-                sample.reverse();
-            }
-        }
-        return Ok(());
-    }
-    decode_stripe(p, si, om, out, stride, &|| Ok(()))
-}
-
-#[cfg(all(feature = "v3", feature = "std"))]
-#[allow(clippy::too_many_arguments)]
-fn decode_body_into_frame(
-    mut info: ImageInfo,
-    version: u8,
-    body: &[u8],
-    color: Option<crate::LossyColor>,
-    declared: crate::parse::header::Features,
-    out: &mut [u8],
-    stride: usize,
-    threads: usize,
-    inter: bool,
-    inherited: Option<&ImageInfo>,
-    pieces: Option<&crate::checksum::Pieces<'_>>,
-    pulse: Option<&dyn Pulse>,
-) -> Result<ImageInfo, Error> {
-    let parallel = crate::par::worker_count(threads, 2) > 1;
-    let sched = schedule();
-    let first =
-        !parallel || sched == Schedule::Prepass || (color.is_some() && sched == Schedule::Jit);
-    if let Some(pc) = pieces
-        && first
-    {
-        pc.verify_all(threads)?;
-    }
-    if crate::parse::payload::native_selected(color, declared, body)? {
-        #[cfg(not(feature = "native-jpeg"))]
-        {
-            return Err(Error::Unsupported("feature native_components"));
-        }
-        #[cfg(feature = "native-jpeg")]
-        {
-            if let Some(pc) = pieces {
-                pc.verify_all(threads)?;
-            }
-            let p =
-                crate::jpeg::wire::parse(info, version, body, &crate::parse::limits::Unrestricted)?;
-            if p.payload_len != body.len() {
-                return Err(Error::Corrupt("trailing DATA bytes"));
-            }
-            return crate::jpeg::wire::decode_threads(p, out, stride, threads);
-        }
-    }
-    let queued = pieces.filter(|_| !first);
-    let jit = queued.filter(|_| sched == Schedule::Jit);
-    if let Some(color) = color {
-        if let Some(parent) = inherited {
-            info.cicp = parent.cicp;
-            info.alpha_mode = parent.alpha_mode;
-        }
-        let decode = || {
-            #[cfg(feature = "lab")]
-            if let Some(pulse) = pulse {
-                return crate::lossy::decode_lossy_frame_observed(
-                    info, version, color, declared, body, out, stride, threads, inter, pulse,
-                );
-            }
-            crate::lossy::decode_lossy_frame(
-                info, version, color, declared, body, out, stride, threads, inter,
-            )
-        };
-        let Some(pc) = queued else {
-            return decode();
-        };
-        #[cfg(feature = "rayon")]
-        {
-            let (checked, decoded) = rayon::join(|| pc.verify_all(threads), decode);
-            return with_pieces(checked, decoded);
-        }
-        #[cfg(not(feature = "rayon"))]
-        {
-            pc.verify_all(threads)?;
-            return decode();
-        }
-    }
-    let mut p = match parse_complete_body(info, version, declared, body) {
-        Ok(p) => p,
-        // A mismatch explains a parse error, so it is reported first.
-        Err(e) => {
-            if let Some(pc) = queued {
-                pc.verify_all(threads)?;
-            }
-            return Err(e);
-        }
-    };
-    p.inter = inter;
-    let extent = p
-        .info
-        .checked_stride_len(stride)
-        .ok_or(Error::InvalidInput("invalid output layout"))?;
-    if out.len() < extent {
-        return Err(Error::InvalidInput("output buffer too small"));
-    }
-    let rb = p.info.row_bytes();
-    let om = OutMap::new(&p.info, &p.layout);
-    let ns = p.stripe_count();
-    let ng = p.ngroups();
-    let checksum_threads = threads;
-    let raw = p.quick && ng == 1 && p.stripes.iter().all(|unit| unit.first() == Some(&0));
-    // Small raw rasters do only bounded copies. Keep them on the caller rather
-    // than distributing bounded copy traffic and waiting for worker wakeups.
-    // Large rasters retain parallel first-touch/copy bandwidth. This conservative
-    // bound is qualified separately from packet work and caller pool entry;
-    // it is a scheduling budget, not an assertion about every CPU's LLC size.
-    let threads = crate::par::worker_count(
-        if raw && extent <= 32 * 1024 * 1024 {
-            1
-        } else {
-            threads
-        },
-        ns * ng,
-    );
-    // Reports each unit to a live pulse; otherwise one branch per unit.
-    let observed = pulse
-        .and_then(|pulse| crate::progress::UnitProgress::plan(pulse, unit_shapes(&p), threads));
-    let observed = observed.as_ref();
-    if threads == 1 {
-        if let Some(pc) = queued {
-            pc.verify_all(if raw { checksum_threads } else { 1 })?;
-        }
-        for si in 0..ns {
-            if let Some(observed) = observed {
-                decode_stripe_observed(
-                    &p,
-                    si,
-                    &om,
-                    &mut out[si * p.hs * stride..],
-                    stride,
-                    observed,
-                )?;
-                continue;
-            }
-            if p.quick && ng == 1 {
-                quick_stripe_into(&p, si, &om, &mut out[si * p.hs * stride..], stride)?;
-                continue;
-            }
-            decode_stripe(&p, si, &om, &mut out[si * p.hs * stride..], stride, &|| {
-                Ok(())
-            })?;
-        }
-        return Ok(p.info);
-    }
-    // Queued piece checks: queue checks them before a worker's first unit;
-    // jit checks, after a worker's last unit, what `claim_through` left.
-    let npieces = queued.map_or(0, |pc| pc.table.pieces());
-    let next_piece = std::sync::atomic::AtomicU64::new(0);
-    let piece_err: std::sync::Mutex<Option<Error>> = std::sync::Mutex::new(None);
-    let check_pieces = || {
-        let Some(pc) = queued else { return };
-        loop {
-            let i = next_piece.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if i >= npieces {
-                break;
-            }
-            if let Err(e) = pc.verify(i..i + 1) {
-                *piece_err.lock().unwrap() = Some(e);
-            }
-        }
-    };
-    // Jit: claims, in order, the pieces that start before covered offset
-    // `end`, checking each.
-    let claim_through = |rec: &[u8]| {
-        let Some(pc) = jit else { return };
-        // Records are slices of the file; anything else claims every piece.
-        let file = pc.covered.data;
-        let pos = (rec.as_ptr_range().end as usize)
-            .checked_sub(file.as_ptr() as usize)
-            .filter(|&p| p <= file.len())
-            .unwrap_or(file.len());
-        let end = pc.covered.offset(pos);
-        let mut i = next_piece.load(std::sync::atomic::Ordering::Relaxed);
-        while i < npieces && i << pc.table.log2 < end {
-            match next_piece.compare_exchange_weak(
-                i,
-                i + 1,
-                std::sync::atomic::Ordering::Relaxed,
-                std::sync::atomic::Ordering::Relaxed,
-            ) {
-                Ok(_) => {
-                    if let Err(e) = pc.verify(i..i + 1) {
-                        *piece_err.lock().unwrap() = Some(e);
-                    }
-                    i += 1;
-                }
-                Err(now) => i = now,
-            }
-        }
-    };
-    let finish = |err: Option<Error>| {
-        let decoded = match err {
-            Some(e) => Err(e),
-            None => Ok(p.info.clone()),
-        };
-        with_pieces(
-            piece_err.lock().unwrap().take().map_or(Ok(()), Err),
-            decoded,
-        )
-    };
-    if ng > 1 {
-        // Work items are units (stripe, column group): each gets its row
-        // slices.
-        let bpp = p.bpp();
-        let mut units: Vec<Vec<&mut [u8]>> = (0..ns * ng).map(|_| Vec::new()).collect();
-        for (y, row) in out[..extent].chunks_mut(stride).enumerate() {
-            let si = y / p.hs;
-            let mut rest = &mut row[..rb];
-            for gi in 0..ng {
-                let (_, gw, _) = p.group(gi);
-                let (a, b) = rest.split_at_mut(gw * bpp);
-                units[si * ng + gi].push(a);
-                rest = b;
-            }
-        }
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let slots: Vec<std::sync::Mutex<Vec<&mut [u8]>>> =
-            units.into_iter().map(std::sync::Mutex::new).collect();
-        let err: std::sync::Mutex<Option<Error>> = std::sync::Mutex::new(None);
-        crate::par::scoped_reuse(threads, p.quick, || {
-            if jit.is_none() {
-                check_pieces();
-            }
-            loop {
-                let u = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if u >= ns * ng {
-                    break;
-                }
-                claim_through(p.stripes[u]);
-                let mut rows = core::mem::take(&mut *slots[u].lock().unwrap());
-                let r = match observed {
-                    Some(observed) => observed
-                        .begin(u)
-                        .and_then(|()| decode_unit(&p, u, &om, &mut rows)),
-                    None => decode_unit(&p, u, &om, &mut rows),
-                };
-                if let Some(observed) = observed {
-                    observed.end(u, &r);
-                }
-                if let Err(e) = r {
-                    *err.lock().unwrap() = Some(e);
-                }
-            }
-            check_pieces();
-        });
-        return finish(err.into_inner().unwrap());
-    }
-    // Disjoint row chunks per stripe; each stripe decodes into a zero-based view.
-    let chunk_len = stride
-        .checked_mul(p.hs)
-        .ok_or(Error::InvalidInput("stripe extent overflow"))?;
-    if raw {
-        // Adjacent quick units share one output band per worker. Raw copies
-        // keep sequential addresses; inexpensive units avoid one mutex and
-        // one atomic claim per stripe. Packet units retain dynamic scheduling
-        // because their spatial reconstruction cost can be very uneven.
-        let per_band = ns.div_ceil(threads);
-        let band_len = chunk_len
-            .checked_mul(per_band)
-            .ok_or(Error::InvalidInput("stripe band extent overflow"))?;
-        let bands = out[..extent].chunks_mut(band_len).enumerate().collect();
-        let err: std::sync::Mutex<Option<Error>> = std::sync::Mutex::new(None);
-        crate::par::bands(bands, |(band, rows)| {
-            if jit.is_none() {
-                check_pieces();
-            }
-            for (index, stripe) in rows.chunks_mut(chunk_len).enumerate() {
-                let si = band * per_band + index;
-                claim_through(p.stripes[si]);
-                let r = match observed {
-                    Some(observed) => observed
-                        .begin(si)
-                        .and_then(|()| quick_stripe_into(&p, si, &om, stripe, stride)),
-                    None => quick_stripe_into(&p, si, &om, stripe, stride),
-                };
-                if let Some(observed) = observed {
-                    observed.end(si, &r);
-                }
-                if let Err(e) = r {
-                    *err.lock().unwrap() = Some(e);
-                }
-            }
-            check_pieces();
-        });
-        return finish(err.into_inner().unwrap());
-    }
-    let mut chunks: Vec<(usize, &mut [u8])> =
-        out[..extent].chunks_mut(chunk_len).enumerate().collect();
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let slots: Vec<std::sync::Mutex<Option<(usize, &mut [u8])>>> = chunks
-        .drain(..)
-        .map(|c| std::sync::Mutex::new(Some(c)))
-        .collect();
-    let err: std::sync::Mutex<Option<Error>> = std::sync::Mutex::new(None);
-    crate::par::scoped_reuse(threads, p.quick, || {
-        if jit.is_none() {
-            check_pieces();
-        }
-        loop {
-            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if i >= ns {
-                break;
-            }
-            claim_through(p.stripes[i]);
-            let (si, buf) = slots[i].lock().unwrap().take().unwrap();
-            let r = match observed {
-                Some(observed) => observed
-                    .begin(si)
-                    .and_then(|()| decode_stripe(&p, si, &om, buf, stride, &|| Ok(()))),
-                None => decode_stripe(&p, si, &om, buf, stride, &|| Ok(())),
-            };
-            if let Some(observed) = observed {
-                observed.end(si, &r);
-            }
-            if let Err(e) = r {
-                *err.lock().unwrap() = Some(e);
-            }
-        }
-        check_pieces();
-    });
-    finish(err.into_inner().unwrap())
-}
-
-/// Region decoding (`crate::region`): the working memory one unit of column
-/// groups `g0..g1` needs while it decodes: its prediction state
-/// ([`crate::decoder_memory::lossless_state_bytes`], the estimate the decode
-/// planner charges) and one row of the group. The widest group counts.
-#[cfg(feature = "v3")]
-pub(crate) fn region_unit_bytes(p: &Parsed<'_>, g0: usize, g1: usize) -> Result<u64, Error> {
-    let slots = p.layout.slot_channel.len() as u128;
-    let sample = if p.narrow() { 2 } else { 4 };
-    let bpp = p.bpp() as u128;
-    let mut most = 0u128;
-    for g in g0..g1 {
-        let (_, gw, lw) = p.group(g);
-        let state = if p.quick {
-            crate::quick::state_bytes(&p.info, gw as u128, p.quick_bits)?
-        } else {
-            crate::decoder_memory::lossless_state_bytes(
-                (lw * NL) as u128,
-                slots,
-                sample,
-                p.hs as u128,
-                p.pal.is_some(),
-                bpp,
-                gw as u128,
-            )?
-        };
-        let unit = state
-            .checked_add((gw as u128).checked_mul(bpp).ok_or(Error::TooLarge)?)
-            .ok_or(Error::TooLarge)?;
-        most = most.max(unit);
-    }
-    u64::try_from(most).map_err(|_| Error::TooLarge)
-}
-
-/// Region decoding (`crate::region`): decodes the units of stripes
-/// `s0..s1` and column groups `g0..g1` from `units` (their record payloads,
-/// stripe-major, then group) and writes the rectangle `(x, y, w, h)` of the
-/// image into `out` (rows of `stride` bytes). Rows of a unit below the
-/// rectangle are not decoded. Units are decoded on up to `threads` threads.
-#[allow(clippy::too_many_arguments)]
-#[cfg(feature = "v3")]
-pub(crate) fn decode_region_units(
-    p: &Parsed<'_>,
-    (x, y, w, h): (usize, usize, usize, usize),
-    (s0, s1, g0, g1): (usize, usize, usize, usize),
-    units: &[&[u8]],
-    out: &mut [u8],
-    stride: usize,
-    threads: usize,
-    obs: &crate::region::RegionObs<'_>,
-) -> Result<(), Error> {
-    let om = OutMap::new(&p.info, &p.layout);
-    let bpp = p.bpp();
-    let ng = p.ngroups();
-    let gn = g1 - g0;
-    debug_assert_eq!(units.len(), (s1 - s0) * gn);
-    // Row pieces of `out` per unit: the rectangle's columns inside its group.
-    let mut pieces: Vec<Vec<&mut [u8]>> = (0..units.len()).map(|_| Vec::new()).collect();
-    for (i, row) in out.chunks_mut(stride).take(h).enumerate() {
-        let si = (y + i) / p.hs;
-        let mut rest = &mut row[..w * bpp];
-        for gi in g0..g1 {
-            let (gx, gw, _) = p.group(gi);
-            let n = (gx + gw).min(x + w) - gx.max(x);
-            let (a, b) = rest.split_at_mut(n * bpp);
-            pieces[(si - s0) * gn + gi - g0].push(a);
-            rest = b;
-        }
-    }
-    let items: Vec<(usize, Vec<&mut [u8]>)> = pieces.into_iter().enumerate().collect();
-    let decode = |_, (i, mut rows): (usize, Vec<&mut [u8]>)| -> Result<(), Error> {
-        let (si, gi) = (s0 + i / gn, g0 + i % gn);
-        let (gx, gw, _) = p.group(gi);
-        let col = (gx.max(x) - gx) * bpp;
-        let first = y.saturating_sub(si * p.hs);
-        let last = (y + h).min((si + 1) * p.hs) - si * p.hs;
-        let mut buf = Vec::new();
-        buf.try_reserve_exact(gw * bpp)
-            .map_err(|_| Error::TooLarge)?;
-        buf.resize(gw * bpp, 0);
-        let mut sink = Crop {
-            buf,
-            first,
-            last,
-            col,
-            rows: &mut rows,
-        };
-        obs.begin(si, gi)?;
-        let r = decode_unit_rows(p, &om, si * ng + gi, units[i], &mut sink, &|| obs.check());
-        obs.end(si, gi, &r);
-        r
-    };
-    for r in crate::par::par_map(items, threads, decode) {
-        r?;
-    }
-    Ok(())
+    Err(Error::Unsupported("version"))
 }
 
 /// Highest available lossless entropy tier, accounting for testing overrides.
@@ -9625,14 +7044,6 @@ mod near_parity_tests;
 #[cfg(all(test, feature = "encode"))]
 #[path = "samples_writer_tests.rs"]
 mod samples_writer_tests;
-
-#[cfg(all(test, feature = "encode", feature = "v3"))]
-#[path = "unit_driver_tests.rs"]
-mod unit_driver_tests;
-
-#[cfg(all(test, feature = "std", feature = "encode", feature = "v3"))]
-#[path = "unit_table_tests.rs"]
-mod unit_table_tests;
 
 #[cfg(all(test, feature = "encode"))]
 #[path = "reduce_spec_tests.rs"]

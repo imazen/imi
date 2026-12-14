@@ -199,23 +199,13 @@ fn reference_predictors_all_depths_and_decorrelations() {
 
 /// Short final lanes leave empty lanes whose start lies past the output row.
 #[test]
-#[cfg(feature = "v3")]
 fn reference_rows_with_empty_trailing_lanes() {
     for w in [1usize, 15, 17, 232, 257, 320] {
         let info = ImageInfo::new(w as u32, 1, crate::Channels::Gray, SampleType::U16);
         let row: Vec<u8> = (0..w)
             .flat_map(|i| (i as u16).wrapping_mul(197).to_ne_bytes())
             .collect();
-        let data = crate::encode(
-            &row,
-            info.row_bytes(),
-            &info,
-            &Metadata::default(),
-            &EncodeConfig::default(),
-        )
-        .unwrap();
-        let mut p = parse(&data).unwrap();
-        p.layout = Layout::new(
+        let layout = Layout::new(
             crate::Channels::Gray,
             vec![ChannelMap {
                 mode: MapMode::Lsb,
@@ -226,7 +216,7 @@ fn reference_rows_with_empty_trailing_lanes() {
         let lw = w.div_ceil(NL);
         let widths = core::array::from_fn(|l| w.saturating_sub(l * lw).min(lw) as u32);
         let mut dst = vec![vec![0u16; lw * NL]];
-        ref_row(&p.info, &p.layout, &row, &widths, lw, &mut dst);
+        ref_row(&info, &layout, &row, &widths, lw, &mut dst);
         for (l, &width) in widths.iter().enumerate() {
             for x in 0..width as usize {
                 assert_eq!(
@@ -240,21 +230,11 @@ fn reference_rows_with_empty_trailing_lanes() {
 }
 
 #[test]
-#[cfg(feature = "v3")]
 fn rgb8_reference_rows_with_empty_trailing_lanes() {
     for w in [1usize, 15, 17, 232, 257, 320] {
         let info = ImageInfo::new(w as u32, 1, crate::Channels::Rgb, SampleType::U8);
         let row: Vec<u8> = (0..w * 3).map(|i| i.wrapping_mul(197) as u8).collect();
-        let data = crate::encode(
-            &row,
-            info.row_bytes(),
-            &info,
-            &Metadata::default(),
-            &EncodeConfig::default(),
-        )
-        .unwrap();
-        let mut p = parse(&data).unwrap();
-        p.layout = Layout::new(
+        let layout = Layout::new(
             crate::Channels::Rgb,
             vec![
                 ChannelMap {
@@ -268,13 +248,13 @@ fn rgb8_reference_rows_with_empty_trailing_lanes() {
         let lw = w.div_ceil(NL);
         let widths = core::array::from_fn(|l| w.saturating_sub(l * lw).min(lw) as u32);
         let mut dst = vec![vec![0u16; lw * NL]; 3];
-        ref_row(&p.info, &p.layout, &row, &widths, lw, &mut dst);
+        ref_row(&info, &layout, &row, &widths, lw, &mut dst);
         assert_eq!(dst.len(), 3);
-        let mut channels = p.layout.slot_channel.clone();
+        let mut channels = layout.slot_channel.clone();
         channels.sort_unstable();
         assert_eq!(channels, [0, 1, 2]);
         for (s, channel) in dst.iter().enumerate() {
-            let c = p.layout.slot_channel[s];
+            let c = layout.slot_channel[s];
             for (l, &width) in widths.iter().enumerate() {
                 for x in 0..width as usize {
                     assert_eq!(

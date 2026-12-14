@@ -222,7 +222,10 @@ impl SessionPlan {
             info,
             meta,
             cfg,
-            StreamIndex::Trailing,
+            StreamIndex::V4 {
+                directory: crate::v4::DirectoryPlacement::Tail,
+                capacity: 0,
+            },
             max_index_bytes,
             Preparation::OnePass,
         )
@@ -249,7 +252,10 @@ impl SessionPlan {
             info,
             meta,
             cfg,
-            StreamIndex::Trailing,
+            StreamIndex::V4 {
+                directory: crate::v4::DirectoryPlacement::Tail,
+                capacity: 0,
+            },
             max_index_bytes,
             Preparation::Budgeted(limits),
         )
@@ -265,10 +271,6 @@ impl SessionPlan {
     ) -> Result<Self, crate::stream_encode::StreamEncodeError> {
         let preparation = prepare_plan(&info, &cfg)?;
         let (preparation, min, max) = match mode {
-            #[cfg(all(test, feature = "lab"))]
-            Preparation::StudyFirstBandDc => {
-                unreachable!("study uses the private stream driver")
-            }
             Preparation::Measured => {
                 let (min, max) = preparation.plan.source_passes(&cfg);
                 (preparation, min, max)
@@ -359,7 +361,6 @@ pub(crate) struct Session {
 
 #[cfg(feature = "std")]
 impl Session {
-    #[cfg(feature = "v3")]
     pub(crate) fn new(
         info: ImageInfo,
         meta: Metadata,
@@ -367,14 +368,7 @@ impl Session {
         index: StreamIndex,
         max_index_bytes: u64,
     ) -> Result<Self, crate::stream_encode::StreamEncodeError> {
-        Self::prepared(
-            info,
-            meta,
-            cfg,
-            index,
-            max_index_bytes,
-            Preparation::Measured,
-        )
+        SessionPlan::new(info, meta, cfg, index, max_index_bytes)?.start()
     }
 
     #[cfg(feature = "lab")]
@@ -398,46 +392,6 @@ impl Session {
         limits: one_pass::rate::Limits,
     ) -> Result<Self, crate::stream_encode::StreamEncodeError> {
         SessionPlan::budgeted(info, meta, cfg, max_index_bytes, max_working_bytes, limits)?.start()
-    }
-
-    #[cfg(feature = "v3")]
-    pub(super) fn prepared(
-        info: ImageInfo,
-        meta: Metadata,
-        cfg: LossyConfig,
-        index: StreamIndex,
-        max_index_bytes: u64,
-        preparation: Preparation,
-    ) -> Result<Self, crate::stream_encode::StreamEncodeError> {
-        // Refuse before the first request what the encode would refuse.
-        let p = plan(&info, &cfg)?;
-        let (p, min, max) = match preparation {
-            #[cfg(all(test, feature = "lab"))]
-            Preparation::StudyFirstBandDc => {
-                unreachable!("study uses the private stream driver")
-            }
-            Preparation::Measured => {
-                let (min, max) = p.source_passes(&cfg);
-                (p, min, max)
-            }
-            #[cfg(feature = "lab")]
-            Preparation::OnePass | Preparation::Budgeted(_) => {
-                // Configure first: one-pass source bands follow the stripe
-                // height, not the measured encoder's smaller work bands.
-                (one_pass::configure(p, &cfg)?, 1, 1)
-            }
-        };
-        let passes = (min, max, (p.work * 8).min(p.g.h) as u32);
-        Self::start_planned(
-            info,
-            meta,
-            cfg,
-            index,
-            max_index_bytes,
-            preparation,
-            p,
-            passes,
-        )
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -1,11 +1,11 @@
 mod common;
 use imij::planes::SliceReader;
-use imij::validation::{ValidationLimits, ValidationReport, validate_v3};
+use imij::validation::{ValidationLimits, ValidationReport, validate as validate_file};
 use imij::{Channels, Error, ImageInfo, ImageRef, ImiEncoderConfig, Metadata, SampleType};
 use std::io::Cursor;
 
 fn validate(bytes: &[u8]) -> Result<ValidationReport, Error> {
-    validate_v3(
+    validate_file(
         &mut SliceReader::new(bytes),
         &mut Cursor::new(Vec::new()),
         &ValidationLimits::default(),
@@ -16,7 +16,7 @@ fn image() -> Vec<u8> {
     let pixels: Vec<u8> = (0..32 * 35).map(|i| (i * 31 + i / 17) as u8).collect();
     ImiEncoderConfig::quick()
         .with_checksum(false)
-        .encode_legacy_samples(ImageRef::new(&pixels, 32, &info), &Metadata::default())
+        .encode_samples(ImageRef::new(&pixels, 32, &info), &Metadata::default())
         .unwrap()
 }
 fn without_file_checksum(bytes: &[u8]) -> Vec<u8> {
@@ -27,23 +27,30 @@ fn without_file_checksum(bytes: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn strict_validation_of_migrated_frozen_images() {
-    for old in [
-        include_bytes!("../../fuzz/seeds/24-seed-csum-lossless.imi").as_slice(),
-        include_bytes!("../../fuzz/seeds/25-seed-csum-table-last.imi").as_slice(),
-        include_bytes!("../../fuzz/seeds/27-seed-csum-lossy.imi").as_slice(),
-        include_bytes!("../../fuzz/seeds/28-seed-csum-animation.imi").as_slice(),
-        include_bytes!("../../fuzz/seeds/29-seed-csum-previews.imi").as_slice(),
-        include_bytes!("../../fuzz/seeds/30-seed-csum-mixed-pages.imi").as_slice(),
-        include_bytes!("../../fuzz/seeds/31-seed-v2-unit-hint.imi").as_slice(),
-        include_bytes!("../../fuzz/seeds/33-seed-v2-fram-records.imi").as_slice(),
-        include_bytes!("../../fuzz/seeds/34-seed-v2-plane-directory.imi").as_slice(),
-    ] {
-        let upgraded = imij::upgrade_image(old, &imij::UpgradeLimits::default()).unwrap();
-        let report = validate(&upgraded).unwrap();
+fn strict_validation_of_v4_images() {
+    let info = ImageInfo::new(32, 35, Channels::Rgb, SampleType::U8);
+    let pixels: Vec<u8> = (0..info.row_bytes() * 35)
+        .map(|i| ((i * 31) ^ (i / 17)) as u8)
+        .collect();
+    let lossless = ImiEncoderConfig::lossless()
+        .with_checksum(true)
+        .encode_samples(ImageRef::packed(&pixels, &info), &Metadata::default())
+        .unwrap();
+    let lossy = ImiEncoderConfig::lossy(80.0)
+        .with_checksum(true)
+        .encode_samples(ImageRef::packed(&pixels, &info), &Metadata::default())
+        .unwrap();
+    let quick = ImiEncoderConfig::quick()
+        .with_checksum(true)
+        .encode_samples(ImageRef::packed(&pixels, &info), &Metadata::default())
+        .unwrap();
+    for file in [&lossless, &lossy, &quick] {
+        let report = validate(file).unwrap();
         assert!(report.images > 0);
         assert!(report.decoded_pixels > 0);
-        assert!(validate(old).is_err());
+        let mut legacy = file.clone();
+        legacy[9] = 2;
+        assert!(validate(&legacy).is_err());
     }
 }
 #[test]
@@ -78,7 +85,9 @@ fn preview_entropy_must_decode_and_legacy_nested_images_fail() {
     // Use a definite truncated record rather than assuming a changed pixel is corrupt.
     preview.pop();
     assert!(validate(&common::join(&head, &chunks, false)).is_err());
-    chunks[0].1 = include_bytes!("../../fuzz/seeds/24-seed-csum-lossless.imi").to_vec();
+    let mut legacy_preview = bytes.clone();
+    legacy_preview[9] = 2;
+    chunks[0].1 = legacy_preview;
     assert!(matches!(
         validate(&common::join(&head, &chunks, false)),
         Err(Error::Unsupported(_))
@@ -185,22 +194,36 @@ fn limits_fail_without_partial_success_and_scratch_prefix_is_preserved() {
     let mut limits = ValidationLimits::default();
     limits.max_scratch_bytes = 0;
     let mut scratch = Cursor::new(vec![9, 8, 7]);
-    let report = validate_v3(&mut SliceReader::new(&bytes), &mut scratch, &limits).unwrap();
+    let report = validate_file(&mut SliceReader::new(&bytes), &mut scratch, &limits).unwrap();
     assert_eq!(report.scratch_bytes, 0);
     assert_eq!(scratch.into_inner(), [9, 8, 7]);
     // Reference-coded frames need retained rows; reject before any scratch write.
-    let old = include_bytes!("../../fuzz/seeds/28-seed-csum-animation.imi");
-    let animation = imij::upgrade_image(old, &imij::UpgradeLimits::default()).unwrap();
+    let anim_info = ImageInfo::new(32, 35, Channels::Gray, SampleType::U8);
+    let mut anim_enc = imij::FrameEncoder::animation(
+        anim_info.clone(),
+        Metadata::default(),
+        imij::FrameConfig::new(ImiEncoderConfig::lossless()),
+    );
+    let f0: Vec<u8> = (0..32 * 35).map(|i| (i * 31 + i / 17) as u8).collect();
+    let mut f1 = f0.clone();
+    f1[100] ^= 0x55;
+    anim_enc
+        .push_frame(&f0, 32, imij::FrameDuration::from_millis(20))
+        .unwrap();
+    anim_enc
+        .push_frame(&f1, 32, imij::FrameDuration::from_millis(20))
+        .unwrap();
+    let animation = anim_enc.finish().unwrap();
     let mut scratch = Cursor::new(vec![9, 8, 7]);
     assert_eq!(
-        validate_v3(&mut SliceReader::new(&animation), &mut scratch, &limits),
+        validate_file(&mut SliceReader::new(&animation), &mut scratch, &limits),
         Err(Error::TooLarge)
     );
     assert_eq!(scratch.into_inner(), [9, 8, 7]);
     limits = ValidationLimits::default();
     limits.max_decoded_pixels = 32 * 35 - 1;
     assert_eq!(
-        validate_v3(
+        validate_file(
             &mut SliceReader::new(&bytes),
             &mut Cursor::new(Vec::new()),
             &limits
@@ -250,7 +273,7 @@ fn optional_chunks_over_four_gibibytes_use_wide_offsets() {
         suffix,
         max_read: 0,
     };
-    let report = validate_v3(
+    let report = validate_file(
         &mut source,
         &mut Cursor::new(Vec::new()),
         &ValidationLimits::default(),
@@ -343,33 +366,6 @@ fn corrupt_reference_digest_is_not_replaced_by_the_available_raster() {
 }
 
 #[test]
-fn legal_unit_table_fallbacks_are_not_mistaken_for_incomplete_validation() {
-    use common::unit_table::{Form, with_form};
-    let (info, pixels) =
-        imij::decode(include_bytes!("../../fuzz/seeds/31-seed-v2-unit-hint.imi")).unwrap();
-    let base = ImiEncoderConfig::lossless()
-        .with_checksum(false)
-        .tune_lossless(|t| t.stripe_rows = Some(2))
-        .encode_legacy_samples(ImageRef::packed(&pixels, &info), &Metadata::default())
-        .unwrap();
-    for form in [
-        Form::Hint,
-        Form::Trailing,
-        Form::Reserved(8),
-        Form::Empty(8),
-        Form::Tail(8),
-    ] {
-        let bytes = without_file_checksum(&with_form(&base, form));
-        validate(&bytes).unwrap();
-        let (head, mut chunks) = common::parts(&bytes);
-        chunks.push((*b"zZZz", vec![7]));
-        validate(&common::join(&head, &chunks, false)).unwrap();
-        chunks.retain(|(tag, _)| tag != b"uIDX");
-        validate(&common::join(&head, &chunks, false)).unwrap();
-    }
-}
-
-#[test]
 fn streaming_pixel_checksums_do_not_read_or_write_scratch() {
     struct NoRasterIo;
     impl std::io::Read for NoRasterIo {
@@ -395,7 +391,8 @@ fn streaming_pixel_checksums_do_not_read_or_write_scratch() {
         let bytes = imij::add_pixel_checksum_with(image(), algorithm).unwrap();
         let mut limits = ValidationLimits::default();
         limits.max_scratch_bytes = 0;
-        let report = validate_v3(&mut SliceReader::new(&bytes), &mut NoRasterIo, &limits).unwrap();
+        let report =
+            validate_file(&mut SliceReader::new(&bytes), &mut NoRasterIo, &limits).unwrap();
         assert_eq!(report.pixel_checksums, 1);
         assert_eq!(report.scratch_bytes, 0);
         let (head, mut chunks) = common::parts(&bytes);
@@ -403,7 +400,7 @@ fn streaming_pixel_checksums_do_not_read_or_write_scratch() {
         *psum.last_mut().unwrap() ^= 1;
         let corrupt = common::join(&head, &chunks, false);
         assert_eq!(
-            validate_v3(&mut SliceReader::new(&corrupt), &mut NoRasterIo, &limits),
+            validate_file(&mut SliceReader::new(&corrupt), &mut NoRasterIo, &limits),
             Err(Error::Corrupt("pixel checksum mismatch"))
         );
     }
@@ -423,7 +420,7 @@ fn independent_pages_verify_outer_ordinals_without_scratch() {
     let bytes = imij::add_pixel_checksum(pages.finish().unwrap()).unwrap();
     let mut limits = ValidationLimits::default();
     limits.max_scratch_bytes = 0;
-    let report = validate_v3(
+    let report = validate_file(
         &mut SliceReader::new(&bytes),
         &mut Cursor::new(Vec::new()),
         &limits,
@@ -480,7 +477,7 @@ fn only_explicitly_referenced_pages_are_retained() {
     let mut limits = ValidationLimits::default();
     limits.max_scratch_bytes = bytes as u64;
     let mut scratch = Cursor::new(vec![4, 3, 2, 1]);
-    let report = validate_v3(&mut SliceReader::new(&encoded), &mut scratch, &limits).unwrap();
+    let report = validate_file(&mut SliceReader::new(&encoded), &mut scratch, &limits).unwrap();
     assert_eq!(report.images, 5);
     assert_eq!(report.reference_checksums, 2);
     assert_eq!(report.pixel_checksums, 5);
@@ -489,7 +486,7 @@ fn only_explicitly_referenced_pages_are_retained() {
     assert_eq!(&scratch.get_ref()[4..], &reference);
     limits.max_scratch_bytes -= 1;
     assert_eq!(
-        validate_v3(
+        validate_file(
             &mut SliceReader::new(&encoded),
             &mut Cursor::new(Vec::new()),
             &limits

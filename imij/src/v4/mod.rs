@@ -7,17 +7,14 @@
 
 pub(crate) mod adaptive;
 pub(crate) mod admitted;
+mod checks;
 pub(crate) mod coverage;
 pub(crate) mod decode;
+#[cfg(feature = "encode")]
 pub(crate) mod emit;
 pub(crate) mod file;
-pub(crate) mod migrate;
-#[cfg(feature = "v3")]
-mod numeric_migrate;
-pub(crate) mod plan;
-pub use migrate::upgrade_image;
-mod checks;
 mod pixel_checks;
+pub(crate) mod plan;
 mod profile;
 pub(crate) use pixel_checks::RetainedPixelCheckState;
 pub use pixel_checks::{CheckCoverage, PixelCheckIdentity, PixelChecks};
@@ -48,7 +45,7 @@ pub(crate) const GROUP_TAG_ZSTD: u8 = 1;
 pub(crate) const GROUP_TAG_FAST_LZ: u8 = 2;
 pub use checks::{CheckDescriptor, CheckLimits, CheckList, CheckResult, CheckScope, Checks};
 pub(crate) use checks::{OwnedChecks, TilePixelCheck, tile_pixel_rect};
-mod object;
+pub(crate) mod object;
 pub(crate) mod read_at;
 mod settings;
 pub(crate) use settings::PreparedUnit;
@@ -88,7 +85,7 @@ pub use file_write::{ChecksummedNumericFileEncoder, NumericFileEncoder};
 pub use read_at::NumericTileReader;
 #[cfg(feature = "encode")]
 pub(crate) use settings::JOINT_SETTINGS;
-#[cfg(any(feature = "v3", feature = "encode"))]
+#[cfg(feature = "encode")]
 pub(crate) use settings::RANGE_PARTITIONS;
 pub(crate) use settings::map_budget;
 pub use settings::{CellSettings, LossySettings};
@@ -121,6 +118,7 @@ mod atlas_tests;
 #[cfg(all(test, feature = "std", feature = "encode"))]
 pub(crate) mod region_tests;
 
+#[cfg(feature = "encode")]
 pub(crate) mod reframe;
 
 #[cfg(all(feature = "std", feature = "encode"))]

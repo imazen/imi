@@ -1,5 +1,7 @@
 #![cfg(feature = "encode")]
 
+mod common;
+
 use imij::{
     Channels, Error, Feature, ImageInfo, ImageRef, ImiEncoderConfig, Metadata, SampleType,
     StreamDecoder, decode, decode_into, decode_into_threads, header,
@@ -370,32 +372,24 @@ fn adaptive_color_corrupt_wire_inputs_are_rejected() {
             t.allow_rans_v2 = false;
             t.allow_zstd_groups = false;
         });
-    #[cfg(feature = "v3")]
+    // 2c. Test V4 roundtrip, weight -128 / nonzero pad-bit rejection, & feature-bit stripping.
+    let small_v4 = small_cfg
+        .encode_samples(
+            ImageRef::new(&small_px, small_info.row_bytes(), &small_info),
+            &Metadata::default(),
+        )
+        .unwrap();
+    assert_eq!(decode(&small_v4).unwrap().1, small_px);
     {
-        let small_v3 = small_cfg
-            .encode_legacy_samples(
-                ImageRef::new(&small_px, small_info.row_bytes(), &small_info),
-                &Metadata::default(),
-            )
-            .unwrap();
-        assert_eq!(decode(&small_v3).unwrap().1, small_px);
-        let data_pos = small_v3
-            .windows(4)
-            .position(|w| w == b"DATA")
-            .expect("DATA chunk");
-        // Record id 59 (0x3b), varint len, decor byte 4.
-        let stripe_decor_pos = (data_pos + 4..small_v3.len() - 4)
-            .find(|&i| {
-                small_v3[i] == 0x3b
-                    && small_v3[i + 1] > 10
-                    && small_v3[i + 1] < 0x80
-                    && small_v3[i + 2] == 4
-            })
-            .map(|i| i + 2)
-            .expect("V3 stripe record with decor=4");
+        let stripped = common::v4_strip_numeric_integrity(&small_v4);
+        assert_eq!(decode(&stripped).unwrap().1, small_px);
+        let d = common::data_payload(&stripped);
+        let (_, _, stripes) = common::v4_numeric_parts(&stripped[d.clone()]);
+        let stripe_decor_pos = d.start + stripes[0].1.start;
+        assert_eq!(stripped[stripe_decor_pos], 4, "V4 stripe with decor=4");
         // 2a. Overwrite first weight with raw -128 (flag=1, raw=0x80 -> low 9 bits = 0x101).
         {
-            let mut bad_w = small_v3.clone();
+            let mut bad_w = stripped.clone();
             bad_w[stripe_decor_pos + 1] = 0x01;
             bad_w[stripe_decor_pos + 2] |= 0x01;
             let err = decode(&bad_w).unwrap_err();
@@ -407,10 +401,7 @@ fn adaptive_color_corrupt_wire_inputs_are_rejected() {
         // 2b. Set the required-zero trailing padding bit (for active=1 with three 5-bit deltas = 15 bits,
         // bit 7 of byte 2 is padding; force all three deltas to 0 = 0_1000 -> 15 bits, then set bit 7 of byte 2).
         {
-            let mut bad_pad = small_v3.clone();
-            // Three 5-bit tokens of (flag=0, u=8 -> 0b10000):
-            // bits 0..5 = 0b10000, bits 5..10 = 0b10000, bits 10..15 = 0b10000 =>
-            // val = 0x10 | (0x10 << 5) | (0x10 << 10) = 0x4210 -> bytes [0x10, 0x42]; set pad bit 15 => [0x10, 0xC2].
+            let mut bad_pad = stripped.clone();
             bad_pad[stripe_decor_pos + 1] = 0x10;
             bad_pad[stripe_decor_pos + 2] = 0xC2;
             let err = decode(&bad_pad).unwrap_err();
@@ -420,13 +411,6 @@ fn adaptive_color_corrupt_wire_inputs_are_rejected() {
             );
         }
     }
-    // 2c. Also test V4 roundtrip & feature-bit stripping on small image.
-    let small_v4 = small_cfg
-        .encode_samples(
-            ImageRef::new(&small_px, small_info.row_bytes(), &small_info),
-            &Metadata::default(),
-        )
-        .unwrap();
     assert_eq!(header(&small_v4).unwrap().version, 4);
     assert!(
         header(&small_v4)

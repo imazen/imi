@@ -14,11 +14,10 @@ fn unindexed_open_data_retains_later_metadata_and_exact_pixels() {
         ImiEncoderConfig::quick(),
         ImiEncoderConfig::lossy(73.0).with_column_groups(Some(16)),
     ] {
-        let native = config
+        let original = config
             .encode_samples(ImageRef::packed(&pixels, &info), &Metadata::default())
             .unwrap();
-        let expected = crate::decode(&native).unwrap().1;
-        let original = upgrade_image(&native, &crate::UpgradeLimits::default()).unwrap();
+        let expected = crate::decode(&original).unwrap().1;
         let mut file =
             super::file_tests::rewrite_placement(&original, DirectoryPlacement::None, true);
         crate::container::put_chunk(&mut file, b"xTRA", b"after open DATA");

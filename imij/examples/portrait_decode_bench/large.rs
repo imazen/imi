@@ -1,6 +1,6 @@
 //! Native 16K raster: bounded preparation and finite per-cohort region studies.
 use super::*;
-use imij::stream_encode::{BoundedLossyConfig, LossyUnitIndex, encode_lossy_bounded};
+use imij::v4::{BoundedLossyConfig, encode_lossy_bounded_seekable};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufWriter, Read};
@@ -51,7 +51,6 @@ fn encode(m: &Value, root: &Path) {
             .with_effort(0.0)
             .with_threads(1)
             .with_checksum(false)
-            .with_unit_ordinals(true)
             .with_column_groups(Some(case["group_width"].as_u64().unwrap() as u32))
             .tune_lossy(|t| {
                 t.color = imij::LossyColor::Xyb;
@@ -83,7 +82,7 @@ fn encode(m: &Value, root: &Path) {
             .unwrap();
         let mut raster = File::open(source).unwrap();
         let pulse = PulseTree::new(Phase::new("encode", Total::Unknown), Unstoppable);
-        let (mut writer, _, _) = encode_lossy_bounded(
+        let (mut writer, _, _) = encode_lossy_bounded_seekable(
             &mut raster,
             BufWriter::new(writer),
             index,
@@ -91,11 +90,7 @@ fn encode(m: &Value, root: &Path) {
             info.clone(),
             &imij::Metadata::default(),
             &cfg,
-            BoundedLossyConfig::new(
-                info.row_bytes() as u64,
-                LossyUnitIndex::Reserved(4),
-                64 << 20,
-            ),
+            BoundedLossyConfig::new(info.row_bytes() as u64, 64 << 20).with_front_directory(65536),
             &pulse,
         )
         .unwrap();

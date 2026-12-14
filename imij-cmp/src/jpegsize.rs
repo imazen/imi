@@ -1117,57 +1117,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn native_triangle_matches_measured_float_arithmetic_with_strides() {
-        for width in 1usize..=33 {
-            for height in 1usize..=9 {
-                let packed: Vec<f32> = (0..width * height)
-                    .map(|i| (((i * 97 + 11) % 1021) as f32 - 510.0) * 0.25)
-                    .collect();
-                let stride = width + 5;
-                let mut input = vec![f32::NAN; stride * height];
-                for y in 0..height {
-                    input[y * stride..y * stride + width]
-                        .copy_from_slice(&packed[y * width..(y + 1) * width]);
-                }
-                for out_width in [width * 2 - 1, width * 2] {
-                    for out_height in [height * 2 - 1, height * 2] {
-                        let reference = zenjpeg::decode::upsample::upsample_libjpeg_f32(
-                            &packed, width, height, out_width, out_height, 2, 2,
-                        );
-                        let out_stride = out_width + 7;
-                        let mut output = vec![f32::NAN; out_stride * out_height];
-                        imij::lab::jpeg_triangle(
-                            &input,
-                            width,
-                            height,
-                            stride,
-                            &mut output,
-                            out_width,
-                            out_height,
-                            out_stride,
-                        )
-                        .unwrap();
-                        for y in 0..out_height {
-                            for x in 0..out_width {
-                                assert_eq!(
-                                    output[y * out_stride + x].to_bits(),
-                                    reference[y * out_width + x].to_bits(),
-                                    "{width}x{height} to {out_width}x{out_height}, {x},{y}"
-                                );
-                            }
-                            assert!(
-                                output[y * out_stride + out_width..(y + 1) * out_stride]
-                                    .iter()
-                                    .all(|v| v.is_nan())
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
     fn component_proxy_preserves_jpeg_level_shift_and_dc_table() {
         for entropy in [imij::LossyEntropy::RunLevel, imij::LossyEntropy::SplitHuf] {
             for dc in [-8, 0, 8] {

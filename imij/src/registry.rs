@@ -58,7 +58,6 @@ feature_ids! {
     FEATURE_SAMPLES_32 = 15, "samples_32";
     FEATURE_LOSSY = 16, "lossy";
     FEATURE_SMALL_TRANSFORMS = 17, "small_transforms";
-    FEATURE_NATIVE_COMPONENTS = 18, "native_components";
     FEATURE_SEQUENCE_ITEMS = 19, "sequence_items";
     FEATURE_ALPHA_INTERPRETATION = 20, "alpha_interpretation";
     FEATURE_PIXEL_MODELS = 21, "pixel_models";
@@ -103,10 +102,7 @@ record_ids! {
     HEAD_MODEL_REFERENCES = 43, "lossy head", "typed independent DC and AC model references", "critical", "model_references";
     HEAD_DC_COVERAGE = 45, "lossy head", "consecutive DC coverage", "critical", "dc_coverage";
     HEAD_LAYOUTS = 27, "lossy head", "channel layouts", "critical", "channel_layouts";
-    HEAD_NATIVE_COMPONENTS = 29, "native head", "retired native component tables and band geometry", "critical", "native_components";
-    UNIT_NATIVE_COMPONENTS = 61, "unit records", "retired native component MCU row band", "critical", "native_components";
     FRAME_REFERENCE = 111, "frame records", "earlier image ordinal and decoded raster hash", "critical", "sequence_items";
-    UNIT_NATIVE_COMPONENTS_SIDE = 80, "unit side records", "retired native component band side record", "ignorable", "none";
     UNIT_DC = 51, "unit records", "DC image stripe", "critical", "lossy";
     UNIT_ALPHA = 53, "unit records", "alpha image stripe", "critical", "lossy";
     UNIT_AC = 55, "unit records", "AC stripe", "critical", "lossy";
@@ -128,65 +124,11 @@ record_ids! {
     DIRECTORY_IMAGES = 101, "plane directory", "native image views", "critical", "none";
 }
 
-/// Header version 2 (SPEC Appendix V3): the ids it used for the records
-/// that moved, with their assignments above.
-#[cfg(feature = "v3")]
-const V2_UNIT: &[(u64, u64)] = &[
-    (1, UNIT_DC),
-    (3, UNIT_ALPHA),
-    (5, UNIT_AC),
-    (7, UNIT_EXACT),
-    (9, UNIT_STRIPE),
-    (31, UNIT_NATIVE_COMPONENTS),
-    (0, UNIT_DC_SIDE),
-    (2, UNIT_ALPHA_SIDE),
-    (4, UNIT_AC_SIDE),
-    (6, UNIT_EXACT_SIDE),
-    (8, UNIT_STRIPE_SIDE),
-    (30, UNIT_NATIVE_COMPONENTS_SIDE),
-];
-#[cfg(feature = "v3")]
-const V2_DIRECTORY: &[(u64, u64)] = &[
-    (1, DIRECTORY_PRIMARY),
-    (3, DIRECTORY_TILES),
-    (5, DIRECTORY_PLANES),
-    (7, DIRECTORY_ATTACHMENTS),
-];
-#[cfg(feature = "v3")]
-const V2_FRAME: &[(u64, u64)] = &[(33, FRAME_REFERENCE)];
-
 /// The header version whose record ids the tables above translate.
 pub(crate) const LEGACY_HEADER_VERSION: u8 = 2;
 
-/// Marks an id a version 2 list did not define: it keeps its parity (so an
-/// even one is still skipped and an odd one still `Unsupported`) and matches
-/// no assignment above, so a version 3 id in a version 2 list is not
-/// accepted by accident.
-#[cfg(feature = "v3")]
-const UNDEFINED: u64 = 1 << 62;
-
-#[cfg(feature = "v3")]
-const fn translate(table: &[(u64, u64)], version: u8, id: u64) -> u64 {
-    if version != LEGACY_HEADER_VERSION {
-        return id;
-    }
-    let mut i = 0;
-    while i < table.len() {
-        if table[i].0 == id {
-            return table[i].1;
-        }
-        i += 1;
-    }
-    id | UNDEFINED
-}
-
 /// A unit main or side record id read under header `version`, as assigned here.
 pub(crate) const fn unit_id(version: u8, id: u64) -> u64 {
-    #[cfg(feature = "v3")]
-    {
-        translate(V2_UNIT, version, id)
-    }
-    #[cfg(not(feature = "v3"))]
     {
         let _ = version;
         id
@@ -195,11 +137,6 @@ pub(crate) const fn unit_id(version: u8, id: u64) -> u64 {
 
 /// A plane directory entry id read under header `version`, as assigned here.
 pub(crate) const fn directory_id(version: u8, id: u64) -> u64 {
-    #[cfg(feature = "v3")]
-    {
-        translate(V2_DIRECTORY, version, id)
-    }
-    #[cfg(not(feature = "v3"))]
     {
         let _ = version;
         id
@@ -209,21 +146,6 @@ pub(crate) const fn directory_id(version: u8, id: u64) -> u64 {
 /// The wire id to emit when extending an image with a validated header
 /// version. The directory must use the retained primary image's numbering.
 pub(crate) const fn directory_wire_id(version: u8, id: u64) -> Option<u64> {
-    #[cfg(feature = "v3")]
-    {
-        if version != LEGACY_HEADER_VERSION {
-            return Some(id);
-        }
-        let mut i = 0;
-        while i < V2_DIRECTORY.len() {
-            if V2_DIRECTORY[i].1 == id {
-                return Some(V2_DIRECTORY[i].0);
-            }
-            i += 1;
-        }
-        None
-    }
-    #[cfg(not(feature = "v3"))]
     {
         let _ = version;
         Some(id)
@@ -232,11 +154,6 @@ pub(crate) const fn directory_wire_id(version: u8, id: u64) -> Option<u64> {
 
 /// A frame record id read under header `version`, as assigned here.
 pub(crate) const fn frame_id(version: u8, id: u64) -> u64 {
-    #[cfg(feature = "v3")]
-    {
-        translate(V2_FRAME, version, id)
-    }
-    #[cfg(not(feature = "v3"))]
     {
         let _ = version;
         id
@@ -323,39 +240,12 @@ const _: () = {
     assert!(side_of(UNIT_AC) == UNIT_AC_SIDE);
     assert!(side_of(UNIT_EXACT) == UNIT_EXACT_SIDE);
     assert!(side_of(UNIT_STRIPE) == UNIT_STRIPE_SIDE);
-    assert!(side_of(UNIT_NATIVE_COMPONENTS) == UNIT_NATIVE_COMPONENTS_SIDE);
     // Every version 2 id maps to a record of the same list and parity, once.
-    #[cfg(feature = "v3")]
-    {
-        let tables: [&[(u64, u64)]; 3] = [V2_UNIT, V2_DIRECTORY, V2_FRAME];
-        let mut t = 0;
-        while t < tables.len() {
-            let table = tables[t];
-            i = 0;
-            while i < table.len() {
-                assert!(
-                    table[i].0 % 2 == table[i].1 % 2,
-                    "version 2 map changes parity"
-                );
-                let mut j = i + 1;
-                while j < table.len() {
-                    assert!(
-                        table[i].0 != table[j].0 && table[i].1 != table[j].1,
-                        "version 2 map repeats an id"
-                    );
-                    j += 1;
-                }
-                i += 1;
-            }
-            t += 1;
-        }
-    }
 };
 
 #[cfg(all(test, feature = "encode"))]
 mod tests {
     use super::*;
-    use alloc::string::{String, ToString};
     use alloc::vec::Vec;
 
     fn cells(line: &str) -> Vec<&str> {
@@ -363,7 +253,7 @@ mod tests {
     }
 
     #[test]
-    fn specification_and_independent_oracle_match_the_registry() {
+    fn specification_matches_the_registry() {
         let spec = include_str!("../../SPEC.md");
         let feature_section = spec
             .split("### 0.1 Features")
@@ -410,46 +300,5 @@ mod tests {
             !section.contains("Existing overlaps"),
             "SPEC still lists overlap exceptions"
         );
-
-        let oracle = include_str!("../../tools/imij-oracle/src/registry.rs");
-        let mut feature_ids: Vec<(String, u8)> = Vec::new();
-        let mut record_ids = Vec::new();
-        let mut metadata = Vec::new();
-        for line in oracle.lines() {
-            if let Some(comment) = line.strip_prefix("// ") {
-                metadata = comment.split('|').collect();
-            }
-            if let Some(declaration) = line.strip_prefix("pub(crate) const ") {
-                let (name, value) = declaration.split_once(": ").unwrap();
-                let (kind, value) = value.split_once(" = ").unwrap();
-                let value = value.strip_suffix(';').unwrap();
-                if kind == "u8" {
-                    assert_eq!(metadata[0], "feature");
-                    let id = value.parse::<u8>().unwrap();
-                    assert!(
-                        FEATURES.contains(&(metadata[1], id)),
-                        "oracle feature meaning"
-                    );
-                    feature_ids.push((name.to_string(), id));
-                } else {
-                    assert_eq!(kind, "u64");
-                    assert_eq!(metadata[0], "record");
-                    record_ids.push(Record {
-                        name,
-                        id: value.parse().unwrap(),
-                        lists: metadata[1],
-                        meaning: metadata[2],
-                        class: metadata[3],
-                        feature: metadata[4],
-                    });
-                }
-            }
-        }
-        let expected: Vec<_> = FEATURE_IDS
-            .iter()
-            .map(|&(name, id)| (name.to_string(), id))
-            .collect();
-        assert_eq!(feature_ids, expected, "oracle feature ids");
-        assert_eq!(record_ids, RECORDS, "oracle record ids and meanings");
     }
 }

@@ -7,9 +7,9 @@ use imij::{
 };
 use zencodec::decode::DecoderConfig;
 
-fn check_rows(native: &[u8]) {
-    let (info, expected) = imij::decode(native).unwrap();
-    let file = imij::v4::upgrade_image(native, &Default::default()).unwrap();
+fn check_rows(file: &[u8]) {
+    let (info, expected) = imij::decode(file).unwrap();
+    let file = file.to_vec();
     let mut session = DecodeSession::new(DecodePolicy::default());
     let mut row = vec![0xa7; info.row_bytes() + 19];
     let mut next = 0;

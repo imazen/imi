@@ -1,4 +1,4 @@
-//! Strict V3/V4 validation always reconstructs every recognized image payload.
+//! Strict V4 validation always reconstructs every recognized image payload.
 //! Input remains positional; decoded reference rasters use caller-owned scratch.
 use crate::decode_resources::{DecodePolicy, DecodeSession};
 use crate::parse::{chunks, header, payload::HeadInput};
@@ -66,12 +66,12 @@ pub struct ValidationReport {
     pub scratch_bytes: u64,
 }
 
-/// Validate a complete V3/V4 file, including all known nested image payloads.
+/// Validate a complete V4 file, including all known nested image payloads.
 ///
 /// Every successful call decodes all pixels and verifies every declared file,
 /// pixel, reference and V4 scoped check, and each recognized float guarantee.
 /// Unsupported check suites, unsupported image coding, malformed known records,
-/// stale indexes and legacy nested files fail.
+/// stale indexes and non-V4 nested files fail.
 /// There is no structure-only mode.
 ///
 /// The source must remain immutable. Scratch is appended to its existing end;
@@ -80,15 +80,6 @@ pub struct ValidationReport {
 /// bytes remain on both success and failure. Input and scratch must not alias.
 /// Bounds limit planned decoding storage, indexes and disk use, not process RSS.
 pub fn validate<R: ReadAt, S: Read + Write + Seek>(
-    source: &mut R,
-    scratch: &mut S,
-    limits: &ValidationLimits,
-) -> Result<ValidationReport, Error> {
-    validate_v3(source, scratch, limits)
-}
-
-/// Compatibility name for [`validate`]; accepts both current wire grammars.
-pub fn validate_v3<R: ReadAt, S: Read + Write + Seek>(
     source: &mut R,
     scratch: &mut S,
     limits: &ValidationLimits,
@@ -298,8 +289,8 @@ impl<S: Read + Write + Seek> Validator<'_, S> {
                 decode: self.limits.decode,
             },
         )?;
-        if !matches!(scan.header.header.version, 3 | 4) {
-            return Err(Error::Unsupported("strict validation requires v3/v4"));
+        if scan.header.header.version != 4 {
+            return Err(Error::Unsupported("strict validation requires v4"));
         }
         if single && (scan.chunk(&chunks::ANIM).is_some() || scan.chunk(&chunks::FRAM).is_some()) {
             return Err(Error::Corrupt("nested sequence item contains frames"));

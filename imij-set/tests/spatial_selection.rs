@@ -36,26 +36,6 @@ fn fixture(
     sample: SampleType,
     bad: bool,
 ) -> (Vec<u8>, Vec<(ImageInfo, Vec<u8>)>) {
-    fixture_options(channels, sample, bad, false, false)
-}
-
-// Retained V3 ordinal-comparison controls; ordinary fixtures above use V4.
-#[cfg(feature = "v3")]
-fn fixture_with_ordinals(
-    channels: Channels,
-    sample: SampleType,
-    bad: bool,
-    ordinals: bool,
-) -> (Vec<u8>, Vec<(ImageInfo, Vec<u8>)>) {
-    fixture_options(channels, sample, bad, ordinals, true)
-}
-fn fixture_options(
-    channels: Channels,
-    sample: SampleType,
-    bad: bool,
-    ordinals: bool,
-    legacy: bool,
-) -> (Vec<u8>, Vec<(ImageInfo, Vec<u8>)>) {
     let levels = vec![
         PyramidLevel::new(0, 513, 257, 256, 128, TileOrder::Morton, 1).unwrap(),
         PyramidLevel::new(1, 257, 129, 128, 64, TileOrder::RowMajor, 1000).unwrap(),
@@ -92,21 +72,10 @@ fn fixture_options(
                         .copy_from_slice(&raw[start..start + w as usize * bpp]);
                 }
                 let encoder = imij::ImiEncoderConfig::default()
-                    .with_unit_ordinals(ordinals)
                     .with_column_groups(Some(32))
                     .tune_lossless(|t| t.stripe_rows = Some(8));
                 let image = imij::ImageRef::new(&pixels, stride, &tile_info);
-                let bytes = if legacy {
-                    #[cfg(feature = "v3")]
-                    {
-                        encoder.encode_legacy_samples(image, &Default::default())
-                    }
-                    #[cfg(not(feature = "v3"))]
-                    unreachable!("legacy fixture requires v3 feature")
-                } else {
-                    encoder.encode_samples(image, &Default::default())
-                }
-                .unwrap();
+                let bytes = encoder.encode_samples(image, &Default::default()).unwrap();
                 payloads.push((level.tile_key(tx, ty).unwrap(), bytes));
             }
         }
@@ -606,63 +575,5 @@ fn corrupted_tile_header_is_not_published_by_either_delivery_path() {
                 )
                 .is_err()
         );
-    }
-}
-
-#[cfg(feature = "v3")]
-#[test]
-fn ordinal_enabled_regions_keep_pixels_and_reduce_dependent_discovery() {
-    let mut baseline_rounds = std::collections::BTreeMap::new();
-    for ordinals in [false, true] {
-        let (archive, references) =
-            fixture_with_ordinals(Channels::Rgb, SampleType::U8, false, ordinals);
-        for latency in [0.0, 40.0, 160.0] {
-            for concurrency in [1, 4] {
-                for delivery in [Delivery::NativeRanges, Delivery::WholeEntries] {
-                    let ledger = Rc::new(RefCell::new(Ledger::default()));
-                    let mut cfg = config(0, true);
-                    cfg.latency_ms = latency;
-                    cfg.concurrency = concurrency;
-                    let source = SharedSource::new(
-                        Transport::new(
-                            SliceReader::new(&archive),
-                            "ordinal-control".into(),
-                            cfg,
-                            ledger.clone(),
-                        )
-                        .unwrap(),
-                    );
-                    let mut reader = PyramidReader::open(source, Limits::default()).unwrap();
-                    let r = Rect::new(250, 120, 175, 99);
-                    let output = reader
-                        .decode(Selection { level: 0, rect: r }, delivery, || Ok(()))
-                        .unwrap();
-                    assert_eq!(output.bytes, crop(&references[0].0, &references[0].1, r));
-                    let l = ledger.borrow();
-                    // These fixtures require one catalog lookup plus four tiles.
-                    // The format's native ordinal validation removes the separate
-                    // all-unit-head discovery round for each of those tiles.
-                    if matches!(delivery, Delivery::NativeRanges) {
-                        let key = (latency as u32, concurrency);
-                        if ordinals {
-                            assert_eq!(l.rounds + 4, baseline_rounds[&key]);
-                        } else {
-                            baseline_rounds.insert(key, l.rounds);
-                        }
-                    }
-                    println!(
-                        "spatial_ordinals\t{ordinals}\t{latency}\t{concurrency}\t{}\t{}\t{}\t{}\t{:.6}",
-                        match delivery {
-                            Delivery::NativeRanges => "native_ranges",
-                            Delivery::WholeEntries => "whole_entries",
-                        },
-                        l.events.iter().map(|e| e.ranges.len()).sum::<usize>(),
-                        l.rounds,
-                        l.transferred_bytes,
-                        l.now_ms
-                    );
-                }
-            }
-        }
     }
 }

@@ -201,17 +201,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "imij-oracle"
-version = "0.0.1"
-
-[[package]]
 name = "imij-png"
 version = "0.0.1"
 dependencies = [
  "enough",
  "imgref",
  "imij",
- "imij-oracle",
  "png",
  "rgb",
  "zencodec",

@@ -69,6 +69,38 @@ impl<S: Read + Write + Seek> Spool<S> {
         }
         Ok(())
     }
+    pub(crate) fn begin_read(&mut self) -> Result<(u64, zenhash::Xxh3), StreamEncodeError> {
+        self.inner.flush()?;
+        self.inner.seek(SeekFrom::Start(self.start))?;
+        Ok((self.len, zenhash::Xxh3::new()))
+    }
+    pub(crate) fn read_exact_checked(
+        &mut self,
+        buf: &mut [u8],
+        remaining: &mut u64,
+        hash: &mut zenhash::Xxh3,
+    ) -> Result<(), StreamEncodeError> {
+        let need = buf.len() as u64;
+        if need > *remaining {
+            return Err(Error::InvalidInput(self.changed).into());
+        }
+        self.inner
+            .read_exact(buf)
+            .map_err(StreamEncodeError::Read)?;
+        hash.update(buf);
+        *remaining -= need;
+        Ok(())
+    }
+    pub(crate) fn finish_read(
+        &self,
+        remaining: u64,
+        hash: zenhash::Xxh3,
+    ) -> Result<(), StreamEncodeError> {
+        if remaining != 0 || hash.digest() != self.hash.digest() {
+            return Err(Error::InvalidInput(self.changed).into());
+        }
+        Ok(())
+    }
     pub(crate) fn into_inner(self) -> S {
         self.inner
     }

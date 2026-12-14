@@ -76,9 +76,8 @@
       </article>
     </div>
 
-    <h2>Upgrade and validate files</h2>
-    <p>Ordinary writers emit IMI v4; explicit compatibility readers retain v2/v3. The upgrade APIs rewrite encoded
-      framing without re-encoding pixels. Strict validation then fully decodes every
+    <h2>Validate files</h2>
+    <p>IMI V4 is the sole image wire format. Strict validation fully decodes every
       recognized image and verifies all declared checksums.</p>
     <pre><code>imij-wasm validate image.imi new-scratch-file
 imij-wasm validate --help</code></pre>

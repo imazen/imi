@@ -11,7 +11,6 @@ pub(super) fn configure(mut p: Plan, cfg: &LossyConfig) -> Result<Plan, Error> {
         || p.exact.is_some()
         || p.merges.is_some()
         || p.layouts != [LossyChannelLayout::default(); 3]
-        || cfg.unit_ordinals
         || cfg.color_transform.is_some()
     {
         return Err(Error::Unsupported(
@@ -382,7 +381,10 @@ pub(crate) async fn encode<X: StreamIo>(
         meta,
         cfg,
         x,
-        StreamIndex::Trailing,
+        StreamIndex::V4 {
+            directory: crate::v4::DirectoryPlacement::Tail,
+            capacity: 0,
+        },
         index_start,
         checksum_start,
         max_index_bytes,
@@ -565,6 +567,7 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(n, live.output.len() as u64);
+        assert_eq!(crate::header(&live.output).unwrap().version, 4);
         assert_eq!(live.source, original, "source and padding are immutable");
         assert_eq!(
             live.calls.iter().map(|x| x.1).sum::<usize>(),
@@ -576,18 +579,16 @@ mod tests {
         live.decoder.finish_input().unwrap();
         live.feed(&[]);
         assert_eq!(live.rows, info.height as usize);
-        let reference = encode_lossy_bounded(info, &Metadata::default(), cfg, &mut |_, y, out| {
-            out.copy_from_slice(&tight[y * rb..][..out.len()]);
-            Ok(())
-        })
+        let whole = encode_lossy_v4_with_progress(
+            &original,
+            stride,
+            info,
+            &Metadata::default(),
+            cfg,
+            &how_far::NoPulse,
+        )
         .unwrap();
-        let expected = crate::decode(&reference).unwrap();
-        let whole = encode_lossy(&original, stride, info, &Metadata::default(), cfg).unwrap();
-        assert_eq!(
-            crate::decode(&whole).unwrap(),
-            expected,
-            "ordinary encoder oracle"
-        );
+        let expected = crate::decode(&whole).unwrap();
         assert_eq!(live.decoded, expected.1, "incremental decoder");
         assert_eq!(
             crate::decode(&live.output).unwrap(),
@@ -655,6 +656,7 @@ mod tests {
 
     #[test]
     fn local_ans_rows_publish_before_the_next_band_with_exact_pixels() {
+        let mut saw_local_model = false;
         for bits in [8, 10, 12, 16] {
             for color in [LossyColor::Xyb, LossyColor::YCoCg] {
                 for rows in [1, 8] {
@@ -665,10 +667,36 @@ mod tests {
                     cfg.column_groups = Some(512);
                     cfg.checksum = true;
                     let encoded = witness(&info(1025, 137, Channels::Rgba, bits), &cfg, true);
-                    assert!(parse_lossy(&encoded).unwrap().local_ans_contexts);
+                    let session = crate::decode_resources::DecodeSession::new(
+                        crate::decode_resources::DecodePolicy::default()
+                            .with_output_limits(crate::Limits::NONE),
+                    );
+                    let file = crate::lossy::v4::LossyFile::open(
+                        &encoded,
+                        crate::v4::TileLimits {
+                            max_object_bytes: u64::MAX,
+                            max_tile_bytes: u64::MAX,
+                        },
+                        &session,
+                    )
+                    .unwrap();
+                    file.visit_units(|event| {
+                        if let crate::lossy::v4::LossyEvent::Definition { entry } = event
+                            && entry.entry.kind == crate::v4::EntryKind::NextModel
+                            && entry.entry.role == 1
+                        {
+                            saw_local_model = true;
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
                 }
             }
         }
+        assert!(
+            saw_local_model,
+            "expected at least one V4 transient local-ANS AC model"
+        );
     }
 
     #[test]

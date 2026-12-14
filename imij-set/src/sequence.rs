@@ -114,20 +114,6 @@ impl SequenceIndexRef {
         Ok(Some(result))
     }
 
-    pub(crate) fn for_upgrade(metadata: &EntryMetadata) -> io::Result<Option<Self>> {
-        if let Some(Value::Bytes(bytes)) = metadata.attributes.get(KEY)
-            && bytes.len() == 25
-            && bytes[0] == 1
-        {
-            return Ok(Some(Self {
-                key: word(bytes, 1),
-                length: word(bytes, 9),
-                checksum: Digest::from_bytes(HashAlgorithm::Xxh3_64, &bytes[17..25])
-                    .ok_or_else(|| bad("legacy sequence digest"))?,
-            }));
-        }
-        Self::from_metadata(metadata)
-    }
     /// Replace only the sequence-index attribute, checking ordinary metadata
     /// bounds before changing the caller's value.
     pub fn write_metadata(self, metadata: &mut EntryMetadata) -> io::Result<()> {
@@ -585,24 +571,6 @@ impl<W: Write> Writer<W> {
         image: &[u8],
         limits: &imij::Limits,
     ) -> io::Result<SequenceIndexRef> {
-        self.insert_sequence_index_for_upgrade(
-            key,
-            image,
-            limits,
-            self.hash_algorithm(),
-            Summary::default(),
-            &EntryMetadata::default(),
-        )
-    }
-    pub(crate) fn insert_sequence_index_for_upgrade(
-        &mut self,
-        key: u64,
-        image: &[u8],
-        limits: &imij::Limits,
-        image_algorithm: HashAlgorithm,
-        summary: Summary,
-        metadata: &EntryMetadata,
-    ) -> io::Result<SequenceIndexRef> {
         let mut decoder = imij::FrameDecoder::with_limits(image, limits).map_err(codec)?;
         let count = decoder.frame_count() as u64;
         let mut suffix_len = 0;
@@ -621,7 +589,7 @@ impl<W: Write> Writer<W> {
             .and_then(|n| n.checked_add(HEADER))
             .ok_or_else(|| bad("sequence index size"))?;
         let algo = self.hash_algorithm();
-        let image_digest = image_algorithm.digest(image);
+        let image_digest = algo.digest(image);
         let mut header = [0u8; HEADER as usize];
         header[..8].copy_from_slice(if suffix_len == 0 { MAGIC } else { MAGIC_V5 });
         header[8..16].copy_from_slice(&(image.len() as u64).to_le_bytes());
@@ -633,7 +601,9 @@ impl<W: Write> Writer<W> {
         let hash = algo.digest(&header[..64]);
         header[64..].copy_from_slice(&digest_slot(hash));
         let mut all = Hasher::new(algo);
-        self.insert_stream_with_metadata(key, 0, summary, metadata, |out| {
+        let summary = Summary::default();
+        let metadata = EntryMetadata::default();
+        self.insert_stream_with_metadata(key, 0, summary, &metadata, |out| {
             out.write_all(&header)?;
             all.update(&header);
             for index in 0..count {

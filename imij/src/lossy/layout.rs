@@ -1,15 +1,9 @@
 //! Channel geometry and borrowed per-parent transform selectors.
-#[cfg(any(feature = "v3", feature = "encode"))]
+#[cfg(feature = "encode")]
 use super::NCH;
 #[cfg(feature = "encode")]
 use super::ZIGZAG;
 use super::subblock::Layout;
-#[cfg(feature = "v3")]
-use super::{ByteReader, Error};
-#[cfg(all(test, feature = "encode", feature = "v3"))]
-use alloc::vec;
-#[cfg(all(feature = "encode", feature = "v3"))]
-use alloc::vec::Vec;
 
 /// Largest transform within an 8×8 parent, after optional subsampling.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -56,7 +50,7 @@ impl LossyChannelLayout {
     pub const fn sampling(self) -> ChannelSampling {
         self.sampling
     }
-    #[cfg(any(feature = "v3", feature = "encode"))]
+    #[cfg(feature = "encode")]
     pub(super) fn adaptive(self) -> bool {
         self.transform == LossyTransform::Adaptive4
     }
@@ -81,37 +75,9 @@ impl LossyChannelLayout {
         };
         Layout { sx, sy, log_block }
     }
-    #[cfg(all(feature = "encode", feature = "v3"))]
-    pub(super) fn byte(self) -> u8 {
-        self.layout(false).byte() | ((self.adaptive() as u8) << 4)
-    }
-    #[cfg(feature = "v3")]
-    pub(super) fn from_byte(b: u8) -> Result<Self, Error> {
-        let l = Layout::from_byte(b & !16)?;
-        if b & 16 != 0 && l.log_block != 3 {
-            return Err(Error::Corrupt("adaptive transform base"));
-        }
-        Ok(Self {
-            transform: if b & 16 != 0 {
-                LossyTransform::Adaptive4
-            } else {
-                match l.log_block {
-                    1 => LossyTransform::Dct2,
-                    2 => LossyTransform::Dct4,
-                    _ => LossyTransform::Dct8,
-                }
-            },
-            sampling: match (l.sx, l.sy) {
-                (0, 0) => ChannelSampling::Full,
-                (1, 0) => ChannelSampling::HalfHorizontal,
-                (0, 1) => ChannelSampling::HalfVertical,
-                _ => ChannelSampling::HalfBoth,
-            },
-        })
-    }
 }
 
-#[cfg(any(feature = "v3", feature = "encode"))]
+#[cfg(feature = "encode")]
 pub(super) fn adaptive_mask(layouts: &[LossyChannelLayout; NCH]) -> u8 {
     layouts
         .iter()
@@ -123,9 +89,6 @@ pub(super) fn adaptive_mask(layouts: &[LossyChannelLayout; NCH]) -> u8 {
 #[derive(Clone, Copy)]
 pub(super) enum ModeMap<'a> {
     Constant(u8),
-    #[cfg(feature = "v3")]
-    Packed(&'a [u8]),
-    #[cfg(not(feature = "v3"))]
     #[allow(dead_code)]
     _Marker(core::marker::PhantomData<&'a ()>),
 }
@@ -133,96 +96,9 @@ impl ModeMap<'_> {
     pub(super) fn get(self, _b: usize) -> u8 {
         match self {
             Self::Constant(v) => v,
-            #[cfg(feature = "v3")]
-            Self::Packed(p) => {
-                let bit = _b * 3;
-                let word =
-                    p[bit / 8] as u16 | ((p.get(bit / 8 + 1).copied().unwrap_or(0) as u16) << 8);
-                ((word >> (bit % 8)) & 7) as u8
-            }
-            #[cfg(not(feature = "v3"))]
             Self::_Marker(_) => 0,
         }
     }
-}
-
-#[cfg(all(feature = "encode", feature = "v3"))]
-pub(super) fn write_modes(out: &mut Vec<u8>, modes: &[u8]) {
-    let first = modes[0];
-    if modes.iter().all(|&m| m == first) {
-        out.extend_from_slice(&[0, first]);
-        return;
-    }
-    out.push(1);
-    let n = (modes.len() * 3).div_ceil(8);
-    let start = out.len();
-    out.resize(start + n, 0);
-    for (i, &m) in modes.iter().enumerate() {
-        let bit = i * 3;
-        out[start + bit / 8] |= m << (bit % 8);
-        if bit % 8 > 5 {
-            out[start + bit / 8 + 1] |= m >> (8 - bit % 8);
-        }
-    }
-}
-
-#[cfg(feature = "v3")]
-pub(super) fn read_modes<'a>(
-    bytes: &'a [u8],
-    blocks: usize,
-    mask: u8,
-) -> Result<(ModeMap<'a>, &'a [u8]), Error> {
-    if mask == 0 {
-        return Ok((ModeMap::Constant(0), bytes));
-    }
-    let mut r = ByteReader::new(bytes);
-    let modes = match r.u8()? {
-        0 => {
-            let m = r.u8()?;
-            if m & !mask != 0 {
-                return Err(Error::Corrupt("unused transform selector"));
-            }
-            ModeMap::Constant(m)
-        }
-        1 => {
-            let bits = blocks.checked_mul(3).ok_or(Error::TooLarge)?;
-            let p = r.bytes(bits.div_ceil(8))?;
-            if bits % 8 != 0 && p.last().is_some_and(|&v| v >> (bits % 8) != 0) {
-                return Err(Error::Corrupt("transform map padding"));
-            }
-            let m = ModeMap::Packed(p);
-            for b in 0..blocks {
-                if m.get(b) & !mask != 0 {
-                    return Err(Error::Corrupt("unused transform selector"));
-                }
-            }
-            m
-        }
-        _ => return Err(Error::Corrupt("transform map kind")),
-    };
-    // LAB trace: the per-block transform selectors, one digit per block in
-    // raster order of the record's region (bit c = plane c uses 4x4).
-    #[cfg(all(feature = "lab", feature = "std"))]
-    if crate::trace::on() {
-        let v = match &modes {
-            ModeMap::Constant(m) => {
-                alloc::format!("constant {m}: planes {m:03b} (bit c = plane c 4x4)")
-            }
-            ModeMap::Packed(_) => {
-                let d: alloc::string::String = (0..blocks)
-                    .map(|b| char::from(b'0' + modes.get(b)))
-                    .collect();
-                alloc::format!("per block {blocks}: {d}")
-            }
-        };
-        crate::trace::field_addr(
-            "transform map",
-            v,
-            crate::trace::Mark::Addr(bytes.as_ptr() as usize),
-            r.mark(),
-        );
-    }
-    Ok((modes, &bytes[r.pos..]))
 }
 
 /// Transform/quantize one nondefault channel of a block row. Existing full8
@@ -322,31 +198,4 @@ pub(super) fn cost(
         }
     }
     error + 0.08 * bits as f64
-}
-
-#[cfg(all(test, feature = "encode", feature = "v3"))]
-mod tests {
-    use super::*;
-    #[test]
-    fn selector_maps_roundtrip_and_reject_reserved_bits() {
-        for mask in 1..8 {
-            for n in 1..130 {
-                let modes: Vec<_> = (0..n).map(|i| (i as u8 & 7) & mask).collect();
-                let mut bytes = vec![];
-                write_modes(&mut bytes, &modes);
-                bytes.push(91);
-                let (m, rest) = read_modes(&bytes, n, mask).unwrap();
-                assert_eq!(rest, [91]);
-                for (i, &v) in modes.iter().enumerate() {
-                    assert_eq!(m.get(i), v);
-                }
-                for cut in 0..bytes.len() - 1 {
-                    assert!(read_modes(&bytes[..cut], n, mask).is_err());
-                }
-            }
-        }
-        assert!(read_modes(&[0, 8], 1, 7).is_err());
-        assert!(read_modes(&[1, 0x80], 1, 7).is_err());
-        assert!(read_modes(&[2, 0], 1, 7).is_err());
-    }
 }

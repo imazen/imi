@@ -5,8 +5,9 @@
 //! has finished.
 
 use imij::stream_encode::{
-    BoundedLossyPasses, BoundedLossySession, BoundedLossyStep, BoundedStream, LossyUnitIndex,
+    BoundedLossyPasses, BoundedLossySession, BoundedLossyStep, BoundedStream,
 };
+use imij::v4::DirectoryPlacement;
 use imij::{Channels, DecodeSpeed, ImageInfo, ImiEncoderConfig, Metadata, SampleType};
 
 /// Gradients and texture, flat white panels (exact blocks qualify there)
@@ -75,11 +76,12 @@ struct Run {
 }
 
 fn run(info: &ImageInfo, src: &[u8], cfg: &ImiEncoderConfig) -> Run {
-    let s = BoundedLossySession::new(
+    let s = BoundedLossySession::with_directory(
         info.clone(),
         &Metadata::default(),
         cfg,
-        LossyUnitIndex::Reserved(4),
+        DirectoryPlacement::Front,
+        65536,
         64 << 20,
     )
     .unwrap();
@@ -344,14 +346,7 @@ fn retained_native_plan_keeps_declaration_metadata_and_lowered_configuration() {
         };
         let original_metadata = metadata.clone();
         let metadata_pointer = metadata.xmp.as_ref().unwrap().as_ptr();
-        let plan = BoundedLossyPlan::new(
-            info.clone(),
-            metadata,
-            &cfg,
-            LossyUnitIndex::Trailing,
-            64 << 20,
-        )
-        .unwrap();
+        let plan = BoundedLossyPlan::new(info.clone(), metadata, &cfg, 64 << 20).unwrap();
         assert_eq!(plan.info(), &info);
         assert_eq!(plan.metadata(), &original_metadata);
         assert_eq!(
@@ -365,14 +360,8 @@ fn retained_native_plan_keeps_declaration_metadata_and_lowered_configuration() {
         let expected = drive(
             &info,
             &src,
-            BoundedLossySession::new(
-                info.clone(),
-                &original_metadata,
-                &original_cfg,
-                LossyUnitIndex::Trailing,
-                64 << 20,
-            )
-            .unwrap(),
+            BoundedLossySession::new(info.clone(), &original_metadata, &original_cfg, 64 << 20)
+                .unwrap(),
         );
         let actual = std::thread::spawn(move || {
             let session = plan.start().unwrap();
@@ -393,14 +382,23 @@ fn retained_preparation_rejects_bad_index_admission_without_starting() {
     use imij::stream_encode::BoundedLossyPlan;
     let info = ImageInfo::new(65, 33, Channels::Rgb, SampleType::U8);
     let cfg = ImiEncoderConfig::lossy(70.0).with_effort(0.0);
-    for index in [LossyUnitIndex::Reserved(0), LossyUnitIndex::Reserved(9)] {
+    for (directory, capacity) in [
+        (DirectoryPlacement::Front, 0),
+        (DirectoryPlacement::Front, (64 << 20) + 1),
+        (DirectoryPlacement::Tail, 16),
+        (DirectoryPlacement::None, 16),
+    ] {
         assert!(
-            BoundedLossyPlan::new(info.clone(), Metadata::default(), &cfg, index, 64 << 20)
-                .is_err()
+            BoundedLossyPlan::with_directory(
+                info.clone(),
+                Metadata::default(),
+                &cfg,
+                directory,
+                capacity,
+                64 << 20,
+            )
+            .is_err()
         );
     }
-    assert!(
-        BoundedLossyPlan::new(info, Metadata::default(), &cfg, LossyUnitIndex::Trailing, 0)
-            .is_err()
-    );
+    assert!(BoundedLossyPlan::new(info, Metadata::default(), &cfg, 0).is_err());
 }

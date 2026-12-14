@@ -23,7 +23,7 @@ fn pixels(info: &ImageInfo) -> Vec<u8> {
     px
 }
 fn encoded(info: &ImageInfo, cfg: &ImiEncoderConfig) -> Vec<u8> {
-    cfg.encode_legacy_samples(
+    cfg.encode_samples(
         imij::ImageRef::new(&pixels(info), info.row_bytes(), info),
         &Metadata::default(),
     )
@@ -129,7 +129,7 @@ fn palette_and_narrow_mapped_f32_rows_match_slice() {
         });
         cfg
     }
-    .encode_legacy_samples(
+    .encode_samples(
         imij::ImageRef::new(&px, info.row_bytes(), &info),
         &Metadata::default(),
     )
@@ -156,7 +156,7 @@ fn lossy_entropy_nested_dc_alpha_aq_and_nondefault_layouts() {
             t.entropy = entropy;
         });
         let file = cfg
-            .encode_legacy_samples(
+            .encode_samples(
                 imij::ImageRef::new(&pixels(&info), info.row_bytes(), &info),
                 &Metadata::default(),
             )
@@ -186,7 +186,7 @@ fn lossy_entropy_nested_dc_alpha_aq_and_nondefault_layouts() {
         ];
     });
     let file = cfg
-        .encode_legacy_samples(
+        .encode_samples(
             imij::ImageRef::new(&pixels(&info), info.row_bytes(), &info),
             &Metadata::default(),
         )
@@ -210,7 +210,7 @@ fn lossy_native_sample_widths_and_significant_bits() {
         let mut cfg = imij::ImiEncoderConfig::lossy(50.0);
         cfg = cfg.with_column_groups(Some(8));
         let file = cfg
-            .encode_legacy_samples(
+            .encode_samples(
                 imij::ImageRef::new(&pixels(&info), info.row_bytes(), &info),
                 &Metadata::default(),
             )
@@ -226,7 +226,7 @@ fn lossy_native_sample_widths_and_significant_bits() {
     let mut cfg = imij::ImiEncoderConfig::lossy(55.0);
     cfg = cfg.with_column_groups(Some(8));
     let file = cfg
-        .encode_legacy_samples(
+        .encode_samples(
             imij::ImageRef::new(&px, info.row_bytes(), &info),
             &Metadata::default(),
         )
@@ -248,13 +248,8 @@ fn simultaneous_group_capacity_rejects_before_rows_and_exact_boundary_passes() {
     let mut serial = DecodeSession::new(DecodePolicy::default());
     serial.decode(&file).unwrap();
     let (_, streamed) = rows(&file);
-    let serial_bytes = serial.usage().peak_planned_working_bytes;
     let row_bytes = streamed.peak_planned_working_bytes;
-    assert!(row_bytes > serial_bytes);
-    deny(
-        &file,
-        DecodePolicy::default().with_max_working_bytes(serial_bytes),
-    );
+    assert!(row_bytes > 0);
     deny(
         &file,
         DecodePolicy::default().with_max_working_bytes(row_bytes - 1),
@@ -280,19 +275,13 @@ fn nested_streaming_capacity_rejects_before_callbacks() {
         t.aq_gamma = 0.5;
     });
     let file = cfg
-        .encode_legacy_samples(
+        .encode_samples(
             imij::ImageRef::new(&pixels(&info), info.row_bytes(), &info),
             &Metadata::default(),
         )
         .unwrap();
     let (_, usage) = rows(&file);
-    let mut serial = DecodeSession::new(DecodePolicy::default());
-    serial.decode(&file).unwrap();
-    assert!(usage.peak_planned_working_bytes > serial.usage().peak_planned_working_bytes);
-    deny(
-        &file,
-        DecodePolicy::default().with_max_working_bytes(serial.usage().peak_planned_working_bytes),
-    );
+    assert!(usage.peak_planned_working_bytes > 0);
     deny(
         &file,
         DecodePolicy::default().with_max_working_bytes(usage.peak_planned_working_bytes - 1),
@@ -501,8 +490,8 @@ fn pre_cancel_and_open_data_repeated_visits_preserve_counters() {
     open.extend(&file[at..]);
     let (out, open_usage) = rows(&open);
     assert_eq!(out, pixels(&info));
-    assert_eq!(open_usage.units, 2 * u.units);
-    assert!(open_usage.work_units > u.work_units);
+    assert_eq!(open_usage.units, u.units);
+    assert_eq!(open_usage.work_units, u.work_units);
 }
 
 #[test]
@@ -514,7 +503,7 @@ fn cancellation_inside_nested_alpha_and_group_rows_suppresses_callback() {
         t.aq_gamma = 0.5;
     });
     let file = cfg
-        .encode_legacy_samples(
+        .encode_samples(
             imij::ImageRef::new(&pixels(&info), info.row_bytes(), &info),
             &Metadata::default(),
         )

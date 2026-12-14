@@ -2,14 +2,6 @@
 
 use super::*;
 
-#[cfg(all(feature = "std", feature = "lab"))]
-pub(crate) fn component_one_pass_records(
-    info: &ImageInfo,
-    cfg: &LossyConfig,
-) -> Result<usize, Error> {
-    Ok(one_pass::configure(plan(info, cfg)?, cfg)?.record_count(false))
-}
-
 /// Exact-block selection across bands (`exact::estimate_bits` and
 /// `exact::select_mask` of the whole image): the run-level token and
 /// residual prices a statistics pass measured, and each lane's luma EOB
@@ -49,59 +41,6 @@ pub(super) trait PassIo {
     async fn emit_ac(&mut self, payload: &[u8], _stripe: &StripeCoefs) -> Result<(), Error> {
         self.emit(crate::parse::records::R_AC, payload).await
     }
-}
-
-/// [`PassIo`] over blocking callbacks.
-#[cfg(all(test, feature = "encode", feature = "v3"))]
-pub(super) struct Callbacks<'a, F, S, L, E> {
-    pub(super) rows: &'a mut F,
-    pub(super) store: S,
-    pub(super) load: L,
-    pub(super) emit: E,
-}
-
-#[cfg(all(test, feature = "encode", feature = "v3"))]
-impl<F, S, L, E> PassIo for Callbacks<'_, F, S, L, E>
-where
-    F: FnMut(u8, usize, usize, &mut Vec<u8>) -> Result<usize, Error>,
-    S: FnMut(Spooled, &[u8]) -> Result<(), Error>,
-    L: FnMut(Spooled, usize, &mut Vec<u8>) -> Result<(), Error>,
-    E: FnMut(u64, &[u8]) -> Result<(), Error>,
-{
-    async fn rows(
-        &mut self,
-        pass: u8,
-        by0: usize,
-        by1: usize,
-        band: &mut Vec<u8>,
-    ) -> Result<usize, Error> {
-        (self.rows)(pass, by0, by1, band)
-    }
-    async fn store<'a>(&'a mut self, kind: Spooled, rec: &'a [u8]) -> Result<(), Error> {
-        (self.store)(kind, rec)
-    }
-    async fn load(&mut self, kind: Spooled, t: usize, buf: &mut Vec<u8>) -> Result<(), Error> {
-        (self.load)(kind, t, buf)
-    }
-    async fn emit(&mut self, id: u64, payload: &[u8]) -> Result<(), Error> {
-        (self.emit)(id, payload)
-    }
-}
-
-/// A [`Callbacks`] hook a pass does not use.
-#[cfg(all(test, feature = "encode", feature = "v3"))]
-pub(super) fn no_store(_: Spooled, _: &[u8]) -> Result<(), Error> {
-    Err(Error::Corrupt(
-        "bounded lossy: store outside the nested pass",
-    ))
-}
-#[cfg(all(test, feature = "encode", feature = "v3"))]
-pub(super) fn no_load(_: Spooled, _: usize, _: &mut Vec<u8>) -> Result<(), Error> {
-    Err(Error::Corrupt("bounded lossy: load outside pass 2"))
-}
-#[cfg(all(test, feature = "encode", feature = "v3"))]
-pub(super) fn no_emit(_: u64, _: &[u8]) -> Result<(), Error> {
-    Err(Error::Corrupt("bounded lossy: record outside pass 2"))
 }
 
 pub(super) struct Select {
@@ -350,32 +289,6 @@ impl Maps {
     /// splits. As `encode_lossy_frame`'s `MapKind::Joint`.
     pub(super) fn joint(self) -> bool {
         self.split
-    }
-    /// The AC records lead with merge maps (head record 21).
-    #[cfg(feature = "v3")]
-    pub(super) fn merges_only(self) -> bool {
-        self.merge && !self.split
-    }
-}
-
-#[cfg(all(test, feature = "encode", feature = "v3"))]
-pub(super) fn fetcher<'a>(
-    p: &'a Plan,
-    rows: &'a mut dyn FnMut(u8, usize, &mut [u8]) -> Result<(), Error>,
-) -> impl FnMut(u8, usize, usize, &mut Vec<u8>) -> Result<usize, Error> + 'a {
-    move |pass, by0, by1, band| {
-        let (y0, y1) = p.band_rows(by0, by1);
-        let n = (y1 - y0).checked_mul(p.rb).ok_or(Error::TooLarge)?;
-        band.clear();
-        band.try_reserve_exact(n).map_err(|_| Error::TooLarge)?;
-        band.resize(n, 0);
-        rows(pass, y0, band)?;
-        if p.input.is_some() {
-            let mut info = p.info.clone();
-            info.height = (y1 - y0) as u32;
-            precision::validate_pixels(&info, band, p.rb)?;
-        }
-        Ok(y0)
     }
 }
 
@@ -1615,46 +1528,6 @@ pub(super) async fn pass2<I: PassIo>(
                 // With any merge or split, every V3 unit's record leads with
                 // its map, as `encode_lossy_frame` writes them. Direct V4
                 // writers serialize decisions from `StripeCoefs` directly.
-                #[cfg(feature = "v3")]
-                if !io.is_v4() {
-                    let maps = prep.merges.as_ref().map(|m| m.1).unwrap_or_default();
-                    if cfg.coding_defaults {
-                        let settings = coding_defaults::encode_inline(&u)?;
-                        put_varint(&mut out, settings.len() as u64);
-                        out.extend_from_slice(&settings);
-                    } else if maps.merges_only() {
-                        let map = superblock::map::encode(&u.modes, u.nby, u.bw);
-                        put_varint(&mut out, map.len() as u64);
-                        out.extend_from_slice(&map);
-                    } else if maps.joint() {
-                        // Exact parents (wire code 1) carry no flags.
-                        let bypass = |b: usize| codes && u.aq.get(b).copied() == Some(1);
-                        let n = u.nby * u.bw;
-                        let modes = if u.modes.is_empty() {
-                            vec![0u8; n]
-                        } else {
-                            u.modes.clone()
-                        };
-                        // Flags only where the final coefficients have AC.
-                        let ac = superblock::ac_bits(&u.q, n);
-                        let splits: Vec<u8> = (0..n)
-                            .map(|b| u.splits.get(b).copied().unwrap_or(0) & ac[b])
-                            .collect();
-                        let map = superblock::map::encode_joint(
-                            &modes,
-                            &splits,
-                            &ac,
-                            (u.nby, u.bw),
-                            &bypass,
-                        );
-                        put_varint(&mut out, map.len() as u64);
-                        out.extend_from_slice(&map);
-                    } else if p.adaptive_mask != 0 {
-                        // Adaptive layouts: the unit's transform choices.
-                        layout::write_modes(&mut out, &u.modes);
-                    }
-                }
-                #[cfg(not(feature = "v3"))]
                 debug_assert!(io.is_v4());
                 match (&prep.ac, &encoder_rl) {
                     (Ac::Rl(_), Some(encoder)) => {
@@ -1731,47 +1604,6 @@ pub(super) async fn pass2<I: PassIo>(
     Ok(())
 }
 
-/// The `DATA` payload head (everything before the first main record), with
-/// `records` as its head record list, and where that list starts in it.
-#[cfg(feature = "v3")]
-pub(super) fn data_head(p: &Plan, prep: &Prepared, records: &[u8]) -> (Vec<u8>, usize) {
-    let mut data = Vec::new();
-    data.push(p.sb as u8);
-    put_varint(&mut data, p.gcols as u64);
-    envelope::write(
-        &mut data,
-        p.color,
-        p.kind,
-        &envelope::Params {
-            scale: p.scale,
-            qp: p.qp,
-            entropy: prep.entropy,
-            compact: false,
-            seed: crate::seeds::Selection::NONE,
-            records: !records.is_empty(),
-        },
-    );
-    put_varint(&mut data, prep.tb.len() as u64);
-    data.extend_from_slice(&prep.tb);
-    let mut at = data.len();
-    if !records.is_empty() {
-        put_varint(&mut data, records.len() as u64);
-        at = data.len();
-        data.extend_from_slice(records);
-    }
-    put_varint(&mut data, prep.dc_head.len() as u64);
-    data.extend_from_slice(&prep.dc_head);
-    if let Some((_, head)) = &prep.alpha {
-        put_varint(&mut data, head.len() as u64);
-        data.extend_from_slice(head);
-    }
-    if let Some(e) = &prep.exact {
-        put_varint(&mut data, e.head.len() as u64);
-        data.extend_from_slice(&e.head);
-    }
-    (data, at)
-}
-
 /// The feature bits required by this payload (both V3 and V4).
 pub(super) fn file_features(cfg: &LossyConfig, p: &Plan, prep: &Prepared) -> crate::Features {
     use crate::parse::header::Feature;
@@ -1808,132 +1640,4 @@ pub(super) fn file_features(cfg: &LossyConfig, p: &Plan, prep: &Prepared) -> cra
         features = features.with(Feature::DequantPresets);
     }
     features
-}
-
-/// The file header for this payload (everything before `DATA`).
-#[cfg(feature = "v3")]
-pub(super) fn file_header(
-    info: &ImageInfo,
-    meta: &Metadata,
-    cfg: &LossyConfig,
-    p: &Plan,
-    prep: &Prepared,
-) -> Result<Vec<u8>, Error> {
-    let features = file_features(cfg, p, prep);
-    let mut c = cfg.clone();
-    c.color = p.color;
-    let mut out = Vec::new();
-    crate::container::write_head_features(
-        &mut out,
-        info,
-        meta,
-        crate::Coding::Lossy,
-        Some(p.color),
-        c.decode_speed(),
-        features,
-    )?;
-    Ok(out)
-}
-
-#[cfg(all(test, feature = "encode", feature = "v3"))]
-pub(crate) fn encode_lossy_bounded(
-    info: &ImageInfo,
-    meta: &Metadata,
-    cfg: &LossyConfig,
-    rows: &mut dyn FnMut(u8, usize, &mut [u8]) -> Result<(), Error>,
-) -> Result<Vec<u8>, Error> {
-    use crate::parse::records::{framed_len, put_record};
-    let p = plan(info, cfg)?;
-    let mut fetch = fetcher(&p, rows);
-    let mut exact_stripes: Vec<Vec<u8>> = Vec::new();
-    let mut dc_records: Vec<Vec<u8>> = Vec::new();
-    let mut prep = crate::parse::payload::ready(pass1(
-        &p,
-        cfg,
-        &mut Callbacks {
-            rows: &mut fetch,
-            store: |kind: Spooled, rec: &[u8]| {
-                match kind {
-                    Spooled::Exact => exact_stripes.push(rec.to_vec()),
-                    Spooled::Dc => dc_records.push(rec.to_vec()),
-                }
-                Ok(())
-            },
-            load: no_load,
-            emit: no_emit,
-        },
-    ))?;
-    let mut body = Vec::new();
-    let mut spans = Vec::new();
-    crate::parse::payload::ready(pass2(
-        &p,
-        cfg,
-        &mut prep,
-        &mut Callbacks {
-            rows: &mut fetch,
-            store: no_store,
-            load: |kind: Spooled, t: usize, out: &mut Vec<u8>| {
-                out.clear();
-                out.extend_from_slice(match kind {
-                    Spooled::Exact => &exact_stripes[t][..],
-                    Spooled::Dc => &dc_records[t][..],
-                });
-                Ok(())
-            },
-            emit: |id: u64, payload: &[u8]| {
-                spans.push(framed_len(id, payload.len()));
-                put_record(&mut body, id, payload);
-                Ok(())
-            },
-        },
-    ))?;
-    let nunits = p.g.stripes() * p.ng;
-    // Head records in increasing id order (SPEC 2.8), as `finish_lossy_frame`
-    // writes them for this configuration.
-    let mut records = Vec::new();
-    if prep.exact.is_some() {
-        put_record(&mut records, H_EXACT, &[]);
-    }
-    let hint_form = matches!(crate::v1::unit_table_form(), crate::v1::UnitTableForm::Hint);
-    if hint_form {
-        crate::v1::put_unit_table(&mut records, nunits, &spans);
-    }
-    if !prep.fits16 {
-        put_record(&mut records, H_DC32, &[]);
-    }
-    if !hint_form {
-        crate::v1::put_unit_table(&mut records, nunits, &spans);
-    }
-    match if cfg.coding_defaults {
-        None
-    } else {
-        prep.merges.as_ref().map(|m| m.1)
-    } {
-        Some(m) if m.joint() => put_record(&mut records, small::H_PARTITIONS, &[]),
-        Some(m) if m.merges_only() => put_record(&mut records, superblock::H_SUPERBLOCKS, &[]),
-        _ => {}
-    }
-    if p.layouts != [LossyChannelLayout::default(); 3] {
-        put_record(&mut records, H_LAYOUTS, &p.layouts.map(|l| l.byte()));
-    }
-    if cfg.local_ans_contexts {
-        put_record(&mut records, local_ans::HEAD, &[]);
-    }
-    if cfg.coding_defaults {
-        put_record(&mut records, coding_defaults::HEAD, &[1, 0, 0]);
-    }
-    if cfg.model_references {
-        put_record(&mut records, model_refs::HEAD, &[1, 0]);
-    }
-    let (mut data, _) = data_head(&p, &prep, &records);
-    data.extend_from_slice(&body);
-    let mut out = file_header(info, meta, cfg, &p, &prep)?;
-    crate::container::put_data(&mut out, &data);
-    let out = crate::container::finish_unit_table(out)?;
-    let out = crate::container::locate(out)?;
-    if cfg.checksum {
-        crate::checksum::finish_file(out, Some(cfg.hash))
-    } else {
-        Ok(out)
-    }
 }

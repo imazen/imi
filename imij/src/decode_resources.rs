@@ -21,8 +21,6 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::parse::limits::Admission;
 use crate::{Error, ImageInfo, Limits};
-#[cfg(feature = "v3")]
-use crate::{LossyChannelLayout, LossyColor};
 
 pub(crate) const DEFAULT_METADATA_BYTES: usize = 16 << 20;
 
@@ -91,18 +89,6 @@ impl DecodePolicy {
     pub(crate) fn for_structure(mut self) -> Self {
         self.structure_only = true;
         self
-    }
-
-    #[cfg(feature = "lab")]
-    pub(crate) fn component_probe_limits(&self) -> (Limits, u64, u64, u64, u64, u64) {
-        (
-            self.output,
-            self.input,
-            self.header,
-            self.metadata,
-            self.chunks,
-            self.working,
-        )
     }
 
     pub(crate) fn output_limits(&self) -> Limits {
@@ -208,8 +194,6 @@ pub struct DecodeSession<C = fn() -> bool> {
     v4_worker_budget: Option<Arc<V4WorkBudget>>,
     // Lazily allocated only for V4 objects that can outlive their loader.
     retained: RefCell<Option<Arc<AtomicUsize>>>,
-    #[cfg(feature = "native-jpeg")]
-    native_buffer: Cell<u64>,
 }
 
 // Workers draw from the same remaining work allowance. The count of queued
@@ -394,6 +378,7 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
             .saturating_sub(retained)
     }
 
+    #[cfg(any(feature = "std", test))]
     pub(crate) fn v4_worker_policy(
         &self,
         buffers: u128,
@@ -571,8 +556,6 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
             #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
             v4_worker_budget: None,
             retained: RefCell::new(None),
-            #[cfg(feature = "native-jpeg")]
-            native_buffer: Cell::new(0),
         }
     }
 
@@ -583,8 +566,6 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
     fn begin(&self, data: &[u8]) -> Result<(), Error> {
         self.working.set(0);
         self.v4_work_credit.set(0);
-        #[cfg(feature = "native-jpeg")]
-        self.native_buffer.set(0);
         self.check()?;
         let mut usage = self.usage.get();
         usage.input_bytes = add(usage.input_bytes, data.len() as u128, self.policy.input)?;
@@ -599,18 +580,6 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         keep: impl Fn([u8; 4]) -> Result<bool, Error>,
     ) -> Result<Inspection, Error> {
         self.begin(data)?;
-        #[cfg(feature = "v3")]
-        let f = if crate::parse::header::header_version(data)? == 4 {
-            let _input = self.v4_precharged()?;
-            crate::v4::file::parse_file(data, self)?
-        } else {
-            crate::v1::parse_file(
-                data,
-                &self.admission(),
-                crate::checksum::Verify::from_flag(self.policy.output.verify_checksum, 1),
-            )?
-        };
-        #[cfg(not(feature = "v3"))]
         let f = {
             crate::parse::header::header_version(data)?;
             let _input = self.v4_precharged()?;
@@ -649,32 +618,9 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
     /// Decode primary pixels into a new tightly packed, native-endian buffer.
     pub fn decode(&mut self, data: &[u8]) -> Result<(ImageInfo, Vec<u8>), Error> {
         self.begin(data)?;
-        let version = crate::parse::header::header_version(data)?;
-        if !cfg!(feature = "v3") || version == 4 {
-            let _input = self.v4_precharged()?;
-            return crate::v4::decode::allocating(data, self);
-        }
-        #[cfg(feature = "v3")]
-        {
-            let admission = RequestAdmission {
-                session: self,
-                profile: ExecutionProfile::Serial,
-            };
-            let parsed = prepare(data, &admission, self.policy.output.verify_checksum)?;
-            let info = parsed.0.info();
-            let size = info.checked_buffer_len().ok_or(Error::TooLarge)?;
-            let stride = info.row_bytes();
-            self.check()?;
-            let mut out = Vec::new();
-            out.try_reserve_exact(size).map_err(|_| Error::TooLarge)?;
-            out.resize(size, 0);
-            let table = parsed.1;
-            let info = parsed.0.decode(&mut out, stride, self.cancel.as_ref())?;
-            table.verify_checked(0, &info, &out, stride, || self.check())?;
-            Ok((info, out))
-        }
-        #[cfg(not(feature = "v3"))]
-        unreachable!()
+        crate::parse::header::header_version(data)?;
+        let _input = self.v4_precharged()?;
+        crate::v4::decode::allocating(data, self)
     }
 
     /// Decode primary pixels into caller storage. Stride is in bytes. Budget
@@ -686,34 +632,9 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         stride: usize,
     ) -> Result<ImageInfo, Error> {
         self.begin(data)?;
-        let version = crate::parse::header::header_version(data)?;
-        if !cfg!(feature = "v3") || version == 4 {
-            let _input = self.v4_precharged()?;
-            return crate::v4::decode::into(data, out, stride, self).map(|(header, _)| header.info);
-        }
-        #[cfg(feature = "v3")]
-        {
-            let admission = RequestAdmission {
-                session: self,
-                profile: ExecutionProfile::Serial,
-            };
-            let parsed = prepare(data, &admission, self.policy.output.verify_checksum)?;
-            let extent = parsed
-                .0
-                .info()
-                .checked_stride_len(stride)
-                .ok_or(Error::InvalidInput("invalid output layout"))?;
-            if out.len() < extent {
-                return Err(Error::InvalidInput("output buffer too small"));
-            }
-            self.check()?;
-            let table = parsed.1;
-            let info = parsed.0.decode(out, stride, self.cancel.as_ref())?;
-            table.verify_checked(0, &info, out, stride, || self.check())?;
-            Ok(info)
-        }
-        #[cfg(not(feature = "v3"))]
-        unreachable!()
+        crate::parse::header::header_version(data)?;
+        let _input = self.v4_precharged()?;
+        crate::v4::decode::into(data, out, stride, self).map(|(header, _)| header.info)
     }
 
     /// [`Self::decode_into`] reporting each lossless unit to a live `pulse`.
@@ -725,38 +646,11 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         pulse: &dyn how_far::Pulse,
     ) -> Result<ImageInfo, Error> {
         self.begin(data)?;
-        let version = crate::parse::header::header_version(data)?;
-        if !cfg!(feature = "v3") || version == 4 {
-            pulse.check().map_err(|_| Error::Cancelled)?;
-            let _input = self.v4_precharged()?;
-            return crate::v4::decode::observed(data, out, stride, self, Some(pulse))
-                .map(|(header, _)| header.info);
-        }
-        #[cfg(feature = "v3")]
-        {
-            let admission = RequestAdmission {
-                session: self,
-                profile: ExecutionProfile::Serial,
-            };
-            let parsed = prepare(data, &admission, self.policy.output.verify_checksum)?;
-            let extent = parsed
-                .0
-                .info()
-                .checked_stride_len(stride)
-                .ok_or(Error::InvalidInput("invalid output layout"))?;
-            if out.len() < extent {
-                return Err(Error::InvalidInput("output buffer too small"));
-            }
-            self.check()?;
-            let table = parsed.1;
-            let info = parsed
-                .0
-                .decode_observed(out, stride, self.cancel.as_ref(), pulse)?;
-            table.verify_checked(0, &info, out, stride, || self.check())?;
-            Ok(info)
-        }
-        #[cfg(not(feature = "v3"))]
-        unreachable!()
+        crate::parse::header::header_version(data)?;
+        pulse.check().map_err(|_| Error::Cancelled)?;
+        let _input = self.v4_precharged()?;
+        crate::v4::decode::observed(data, out, stride, self, Some(pulse))
+            .map(|(header, _)| header.info)
     }
 
     /// Decode primary pixels one tightly packed native-endian row at a time.
@@ -776,63 +670,31 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         F: FnMut(&ImageInfo, u32, &[u8]) -> Result<(), Error>,
     {
         self.begin(data)?;
-        let version = crate::parse::header::header_version(data)?;
-        if !cfg!(feature = "v3") || version == 4 {
-            let mut state = self.v4_row_state(alloc::borrow::Cow::Borrowed(data))?;
-            let info = state.info().clone();
-            let cancel = self.cancel.as_ref();
-            let check = || {
-                if cancel.is_some_and(|c| c()) {
-                    Err(Error::Cancelled)
-                } else {
-                    Ok(())
-                }
-            };
-            let result = (|| {
-                for y in 0..info.height {
-                    if !state.next(row, &check)? {
-                        return Err(Error::Corrupt("V4 primary image too short"));
-                    }
-                    on_row(&info, y, &row[..info.row_bytes()])?;
-                }
-                self.check()?;
-                Ok(info)
-            })();
-            if let Some(usage) = state.usage() {
-                self.usage.set(usage);
+        crate::parse::header::header_version(data)?;
+        let mut state = self.v4_row_state(alloc::borrow::Cow::Borrowed(data))?;
+        let info = state.info().clone();
+        let cancel = self.cancel.as_ref();
+        let check = || {
+            if cancel.is_some_and(|c| c()) {
+                Err(Error::Cancelled)
+            } else {
+                Ok(())
             }
-            return result;
-        }
-
-        #[cfg(feature = "v3")]
-        {
-            let admission = RequestAdmission {
-                session: self,
-                profile: ExecutionProfile::Rows,
-            };
-            let parsed = prepare(data, &admission, self.policy.output.verify_checksum)?;
-            if row.len() < parsed.0.info().row_bytes() {
-                return Err(Error::InvalidInput("row buffer too small"));
+        };
+        let result = (|| {
+            for y in 0..info.height {
+                if !state.next(row, &check)? {
+                    return Err(Error::Corrupt("V4 primary image too short"));
+                }
+                on_row(&info, y, &row[..info.row_bytes()])?;
             }
             self.check()?;
-            let mut pixel_check = crate::pixelsum::RowCheck::new(parsed.1, parsed.0.info())?;
-            let info = parsed.0.decode_rows(
-                row,
-                |info, y, row| {
-                    if let Some(c) = &mut pixel_check {
-                        c.row_checked(row, || self.check())?;
-                    }
-                    on_row(info, y, row)
-                },
-                self.cancel.as_ref(),
-            )?;
-            if pixel_check.is_some() {
-                self.check()?;
-            }
             Ok(info)
+        })();
+        if let Some(usage) = state.usage() {
+            self.usage.set(usage);
         }
-        #[cfg(not(feature = "v3"))]
-        unreachable!()
+        result
     }
 
     /// Decode a file streamed from `reader`, one tightly packed native-endian
@@ -868,8 +730,6 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         on_row: &mut (impl crate::read::input::Rows + ?Sized),
     ) -> Result<(ImageInfo, crate::Metadata), Error> {
         self.working.set(0);
-        #[cfg(feature = "native-jpeg")]
-        self.native_buffer.set(0);
         self.check()?;
         let used = self.usage.get().input_bytes;
         let budget = self.policy.input.saturating_sub(used);
@@ -891,23 +751,6 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         let out = result?;
         charged?;
         Ok(out)
-    }
-
-    #[cfg(all(feature = "std", feature = "v3"))]
-    pub(crate) fn inspect_payload_head(
-        &mut self,
-        header: &crate::parse::header::ParsedHeader,
-        input: &mut impl crate::parse::payload::HeadInput,
-    ) -> Result<crate::parse::payload::Head, Error> {
-        self.working.set(0);
-        #[cfg(feature = "native-jpeg")]
-        self.native_buffer.set(0);
-        let admission = RequestAdmission {
-            session: &*self,
-            profile: ExecutionProfile::Rows,
-        };
-        admission.header(&header.header.info, header.len)?;
-        crate::parse::payload::read_head(&header.header, header.declared, input, &admission)
     }
 
     fn check(&self) -> Result<(), Error> {
@@ -1264,9 +1107,6 @@ impl<C: Fn() -> bool + Sync> Admission for RequestAdmission<'_, C> {
         } else {
             1
         };
-        #[cfg(feature = "v3")]
-        let quick_descriptors = 2 * groups * crate::v1::stream_group_descriptor_bytes() as u128;
-        #[cfg(not(feature = "v3"))]
         let quick_descriptors = 0u128;
         self.session.memory(
             states
@@ -1337,14 +1177,6 @@ impl<C: Fn() -> bool + Sync> Admission for RequestAdmission<'_, C> {
         } else {
             1
         };
-        #[cfg(feature = "v3")]
-        let descriptors = if self.profile == ExecutionProfile::Rows {
-            2 * groups * crate::v1::stream_group_descriptor_bytes() as u128
-                + crate::v1::stream_record_extra_bytes() as u128
-        } else {
-            0
-        };
-        #[cfg(not(feature = "v3"))]
         let descriptors = 0u128;
         self.session
             .memory(tables + states * state + descriptors + 32 * units)?;
@@ -1388,16 +1220,6 @@ impl<C: Fn() -> bool + Sync> Admission for RequestAdmission<'_, C> {
         self.session.work(w * h * 6 + 65536)
     }
 
-    #[cfg(feature = "v3")]
-    fn local_ans(&self, units: u128) -> Result<(), Error> {
-        // The serial full-image decoder may retain two independent
-        // inline models while decoding a paired stripe. Row decoding uses
-        // at most one; the pair allowance is conservative there.
-        self.session
-            .memory(2 * crate::lossy::decoder_table_bytes())?;
-        self.session
-            .work(units * crate::lossy::decoder_table_bytes())
-    }
     fn ac_models(&self, models: u128) -> Result<(), Error> {
         self.session
             .memory(models * crate::lossy::decoder_table_bytes())?;
@@ -1405,102 +1227,6 @@ impl<C: Fn() -> bool + Sync> Admission for RequestAdmission<'_, C> {
             .work(models * crate::lossy::decoder_table_bytes())
     }
 
-    #[cfg(feature = "v3")]
-    fn lossy(
-        &self,
-        info: &ImageInfo,
-        rows: u8,
-        group: usize,
-        color: LossyColor,
-        layouts: &[LossyChannelLayout; 3],
-    ) -> Result<(), Error> {
-        if self.profile == ExecutionProfile::Models {
-            let tables = crate::lossy::decoder_table_bytes()
-                + crate::lossy::decoder_transfer_table_bytes(info, color);
-            self.session.memory(tables)?;
-            return self.session.work(tables);
-        }
-        let w = u128::from(info.width);
-        let h = u128::from(info.height);
-        let gw = if group == 0 { w } else { group as u128 };
-        let groups = w.div_ceil(gw);
-        let block_rows = h.div_ceil(8).min(u128::from(rows));
-        let units = groups * h.div_ceil(8).div_ceil(u128::from(rows));
-        // Paired coefficient/EOB buffers, growth and split-Huffman side info.
-        let coefficients = crate::decoder_memory::lossy_stripe_bytes(gw, block_rows)?;
-        let staged = 2 * gw * (block_rows * 8).min(h) * 4 * info.sample.bytes() as u128;
-        let scheduler = 64 * h * groups + 512 * units;
-        let stack = if layouts != &[LossyChannelLayout::default(); 3] {
-            16 * 1024
-        } else {
-            0
-        };
-        let row_staging = if self.profile == ExecutionProfile::Rows {
-            crate::decoder_memory::row_stream_bytes(
-                w,
-                h,
-                gw,
-                block_rows,
-                info.sample.bytes() as u128,
-            )?
-        } else {
-            0
-        };
-        self.session.memory(
-            crate::lossy::decoder_table_bytes()
-                + crate::lossy::decoder_transfer_table_bytes(info, color)
-                + crate::lossy::decoder_recon_bytes()
-                + coefficients
-                + staged
-                + scheduler
-                + stack
-                + 32 * units
-                + 32 * gw.div_ceil(8)
-                + row_staging
-                + 32 * 1024,
-        )?;
-        self.session.units(units)?;
-        self.session.work(
-            gw.div_ceil(8) * groups * h.div_ceil(8) * 64 * 3 + crate::lossy::decoder_table_bytes(),
-        )
-    }
-
-    #[cfg(feature = "v3")]
-    fn dc(&self, parsed: &crate::v1::Parsed<'_>) -> Result<(), Error> {
-        if self.profile == ExecutionProfile::Models {
-            return self.check();
-        }
-        // Actual nested height, not the encoder's usual eight-block grouping.
-        let width = if self.profile == ExecutionProfile::Rows || parsed.gcols == 0 {
-            parsed.info.width as u128
-        } else {
-            parsed.gcols as u128
-        };
-        let rows = (parsed.hs as u128).min(parsed.info.height as u128);
-        self.session
-            .memory(2 * width * rows * (32 + 16 + parsed.bpp() as u128))
-    }
-
-    #[cfg(feature = "native-jpeg")]
-    fn native(&self, header: &crate::jpeg::NativeHeader, rows: u16) -> Result<(), Error> {
-        self.check()?;
-        let (memory, units, work) = header.plan(rows)?;
-        self.session.memory(memory)?;
-        self.session.units(units)?;
-        self.session.work(work)
-    }
-    #[cfg(feature = "std")]
-    #[cfg(feature = "native-jpeg")]
-    fn native_buffer(&self, bytes: usize) -> Result<(), Error> {
-        self.check()?;
-        let planned = (bytes as u64).checked_mul(2).ok_or(Error::TooLarge)?;
-        let previous = self.session.native_buffer.get();
-        if planned > previous {
-            self.session.memory((planned - previous) as u128)?;
-            self.session.native_buffer.set(planned);
-        }
-        Ok(())
-    }
     fn hint(&self, bytes: usize) -> Result<(), Error> {
         self.check()?;
         self.session.memory(bytes as u128)
@@ -1513,22 +1239,6 @@ impl<C: Fn() -> bool + Sync> Admission for RequestAdmission<'_, C> {
     }
     fn pixel_checksum(&self, info: &ImageInfo) -> Result<(), Error> {
         self.session.work(crate::pixelsum::hash_work(info)?)
-    }
-
-    #[cfg(feature = "v3")]
-    fn exact(&self, parsed: &crate::v1::Parsed<'_>) -> Result<(), Error> {
-        if self.profile == ExecutionProfile::Models {
-            return self.check();
-        }
-        // Decoders hold at most two decoded nested stripes at a time (the one
-        // in use and the next one starting in the same unit), plus the
-        // exact-block positions of a unit; every exact pixel is decoded once.
-        let w = parsed.info.width as u128;
-        let h = parsed.info.height as u128;
-        let rows = (parsed.hs as u128).min(h);
-        self.session
-            .memory(2 * w * rows * 3 + 8 * (w / 8) * (h / 8))?;
-        self.session.work(w * h * 3)
     }
 }
 
@@ -1543,225 +1253,6 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
 
 // Fixed-size validated state stays on the stack, avoiding an extra allocation.
 // Its size does not depend on untrusted image dimensions or record counts.
-#[cfg(feature = "v3")]
-#[allow(clippy::large_enum_variant)]
-enum Prepared<'a> {
-    #[cfg(feature = "native-jpeg")]
-    Native(crate::jpeg::wire::NativeParsed<'a>),
-    Lossless(crate::v1::Parsed<'a>),
-    Lossy(crate::lossy::LossyParsed<'a>),
-}
-
-#[cfg(feature = "v3")]
-fn prepare<'a>(
-    data: &'a [u8],
-    admission: &impl Admission,
-    verify_checksum: bool,
-) -> Result<(Prepared<'a>, crate::pixelsum::Table<'a>), Error> {
-    let verify = crate::checksum::Verify::from_flag(verify_checksum, 1);
-    let f = crate::v1::parse_file(data, admission, verify)?;
-    if matches!(f.pixelsum, crate::pixelsum::Table::Known(..)) {
-        admission.hint(core::mem::size_of::<crate::pixelsum::Raster>())?;
-        admission.pixel_checksum(&f.header.info)?;
-    }
-    let version = f.header.version;
-    let (info, body, declared) = (f.header.info, f.data, f.declared);
-    if crate::parse::payload::native_selected(f.header.lossy_color, declared, body)? {
-        #[cfg(not(feature = "native-jpeg"))]
-        {
-            Err(Error::Unsupported("feature native_components"))
-        }
-        #[cfg(feature = "native-jpeg")]
-        {
-            let p = crate::jpeg::wire::parse(info, version, body, admission)?;
-            if p.payload_len != body.len() {
-                return Err(Error::Corrupt("trailing DATA bytes"));
-            }
-            Ok((Prepared::Native(p), f.pixelsum))
-        }
-    } else if let Some(color) = f.header.lossy_color {
-        let parsed =
-            crate::lossy::parse_lossy_checked(info, version, color, declared, body, admission)?;
-        if parsed.needs_reference() {
-            return Err(Error::Corrupt(
-                "keep-reference blocks outside an inter frame",
-            ));
-        }
-        Ok((Prepared::Lossy(parsed), f.pixelsum))
-    } else {
-        Ok((
-            Prepared::Lossless(crate::v1::parse_complete_body_checked(
-                info, version, declared, body, admission,
-            )?),
-            f.pixelsum,
-        ))
-    }
-}
-
-#[cfg(feature = "v3")]
-impl Prepared<'_> {
-    fn info(&self) -> &ImageInfo {
-        match self {
-            #[cfg(feature = "native-jpeg")]
-            Self::Native(p) => &p.head.info,
-            Self::Lossless(p) => &p.info,
-            Self::Lossy(p) => &p.info,
-        }
-    }
-
-    fn decode(
-        self,
-        out: &mut [u8],
-        stride: usize,
-        cancel: Option<&(impl Fn() -> bool + Sync)>,
-    ) -> Result<ImageInfo, Error> {
-        match cancel {
-            Some(cancel) => self.decode_checked(out, stride, &|| {
-                if cancel() {
-                    Err(Error::Cancelled)
-                } else {
-                    Ok(())
-                }
-            }),
-            // Select once per image; the no-cancellation reconstruction has
-            // no indirect callback or optional-callback branch at each row.
-            None => self.decode_checked(out, stride, &|| Ok(())),
-        }
-    }
-
-    fn decode_observed(
-        self,
-        out: &mut [u8],
-        stride: usize,
-        cancel: Option<&(impl Fn() -> bool + Sync)>,
-        pulse: &dyn how_far::Pulse,
-    ) -> Result<ImageInfo, Error> {
-        let check = || match cancel {
-            Some(cancel) if cancel() => Err(Error::Cancelled),
-            _ => Ok(()),
-        };
-        match self {
-            Self::Lossless(p) => {
-                crate::v1::decode_parsed_into_observed(p, out, stride, &check, pulse)
-            }
-            Self::Lossy(p) => crate::lossy::decode_lossy_parsed_observed::<true>(
-                p,
-                out,
-                stride,
-                1,
-                &Limits::NONE,
-                true,
-                false,
-                &check,
-                Some(pulse),
-            ),
-            #[cfg(feature = "native-jpeg")]
-            Self::Native(p) => crate::jpeg::wire::decode_observed(p, out, stride, &check, pulse),
-        }
-    }
-
-    fn decode_checked(
-        self,
-        out: &mut [u8],
-        stride: usize,
-        check: &(impl Fn() -> Result<(), Error> + Sync),
-    ) -> Result<ImageInfo, Error> {
-        match self {
-            #[cfg(feature = "native-jpeg")]
-            Self::Native(p) => crate::jpeg::wire::decode(p, out, stride, check),
-            Self::Lossless(p) => crate::v1::decode_parsed_into_checked(p, out, stride, check),
-            Self::Lossy(p) => crate::lossy::decode_lossy_parsed_checked::<true>(
-                p,
-                out,
-                stride,
-                1,
-                &Limits::NONE,
-                true,
-                false,
-                check,
-            ),
-        }
-    }
-
-    fn decode_rows<F>(
-        self,
-        row: &mut [u8],
-        on_row: F,
-        cancel: Option<&(impl Fn() -> bool + Sync)>,
-    ) -> Result<ImageInfo, Error>
-    where
-        F: FnMut(&ImageInfo, u32, &[u8]) -> Result<(), Error>,
-    {
-        match cancel {
-            Some(cancel) => self.decode_rows_checked(row, on_row, &|| {
-                if cancel() {
-                    Err(Error::Cancelled)
-                } else {
-                    Ok(())
-                }
-            }),
-            None => self.decode_rows_checked(row, on_row, &|| Ok(())),
-        }
-    }
-
-    fn decode_rows_checked<F>(
-        self,
-        row: &mut [u8],
-        on_row: F,
-        check: &(impl Fn() -> Result<(), Error> + Sync),
-    ) -> Result<ImageInfo, Error>
-    where
-        F: FnMut(&ImageInfo, u32, &[u8]) -> Result<(), Error>,
-    {
-        let info = self.info().clone();
-        check()?;
-        match self {
-            #[cfg(feature = "native-jpeg")]
-            Self::Native(p) => {
-                let mut stream = crate::jpeg::wire::NativeStream::new(p)?;
-                emit_rows(info, row, on_row, check, |row| {
-                    stream.next_row_checked(row, check)
-                })
-            }
-            Self::Lossless(p) => {
-                let mut stream = crate::v1::LosslessStream::from_parsed(p);
-                emit_rows(info, row, on_row, check, |row| {
-                    stream.next_row_checked(row, check)
-                })
-            }
-            Self::Lossy(p) => {
-                let mut stream = crate::lossy::LossyStream::from_parsed(p)?;
-                emit_rows(info, row, on_row, check, |row| {
-                    stream.next_row_checked(row, check)
-                })
-            }
-        }
-    }
-}
-
-#[cfg(feature = "v3")]
-fn emit_rows<F>(
-    info: ImageInfo,
-    row: &mut [u8],
-    mut on_row: F,
-    check: &(impl Fn() -> Result<(), Error> + Sync),
-    mut next: impl FnMut(&mut [u8]) -> Result<bool, Error>,
-) -> Result<ImageInfo, Error>
-where
-    F: FnMut(&ImageInfo, u32, &[u8]) -> Result<(), Error>,
-{
-    let row = &mut row[..info.row_bytes()];
-    for y in 0..info.height {
-        check()?;
-        if !next(row)? {
-            return Err(Error::Corrupt("primary image too short"));
-        }
-        check()?;
-        on_row(&info, y, row)?;
-    }
-    check()?;
-    Ok(info)
-}
 
 /// Full slice input was already charged by begin(); object/unit work still counts.
 pub(crate) struct V4AdmittedInput<'a, C>(&'a DecodeSession<C>);

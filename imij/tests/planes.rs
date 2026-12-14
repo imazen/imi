@@ -39,45 +39,6 @@ fn scalar_file() -> (Vec<u8>, PlaneId, Vec<u8>) {
     (b.finish().unwrap(), id, pixels)
 }
 
-#[cfg(feature = "v3")]
-#[test]
-fn adding_planes_to_v2_primaries_keeps_the_directory_in_version_two() {
-    for primary in [
-        include_bytes!("../../fuzz/seeds/31-seed-v2-unit-hint.imi").as_slice(),
-        include_bytes!("../../fuzz/seeds/24-seed-csum-lossless.imi").as_slice(),
-    ] {
-        assert_eq!(imij::header(primary).unwrap().version, 2);
-        let original = imij::decode(primary).unwrap();
-        let mut builder = PlaneSetBuilder::new(primary).unwrap();
-        let plane = builder
-            .add_plane(PlaneDescriptor::new("depth", SampleType::U8))
-            .unwrap();
-        builder
-            .add_level(
-                plane,
-                LevelDescriptor::new(2, 2, 1, 1),
-                &[7, 11, 19, 23],
-                2,
-                lossless(),
-            )
-            .unwrap();
-        let attachment = builder
-            .add_attachment(AttachmentDescriptor::new("note", "text/plain"), b"retained")
-            .unwrap();
-        let file = builder.finish().unwrap();
-        assert_eq!(imij::header(&file).unwrap().version, 2);
-        assert_eq!(imij::decode(&file).unwrap(), original);
-        let mut reader =
-            PlaneSetReader::open(SliceReader::new(&file), PlaneSetLimits::default()).unwrap();
-        let mut pixels = [0; 4];
-        reader
-            .decode_region(plane, 0, Rect::new(0, 0, 2, 2), &mut pixels, 2)
-            .unwrap();
-        assert_eq!(pixels, [7, 11, 19, 23]);
-        assert_eq!(reader.read_attachment(attachment).unwrap(), b"retained");
-    }
-}
-
 #[test]
 fn mixed_scalar_types_preserve_bits_roi_and_padding() {
     let mut b = PlaneSetBuilder::new(&primary()).unwrap();

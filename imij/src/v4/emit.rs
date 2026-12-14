@@ -1,6 +1,6 @@
-//! Allocating object assembly shared by encoded-domain migrations.
+//! Allocating V4 object and container assembly.
 
-#[cfg(any(feature = "v3", feature = "encode"))]
+#[cfg(feature = "encode")]
 use super::{
     DirectoryWriter, Entry, EntryKind, ObjectIntegrity, SetupContext, TileLayout, TileLimits,
     TileWriter,
@@ -8,14 +8,14 @@ use super::{
 use crate::Error;
 use alloc::vec::Vec;
 
-#[cfg(any(feature = "v3", feature = "encode"))]
+#[cfg(feature = "encode")]
 pub(crate) struct Converted {
     pub data: Vec<u8>,
     pub index: Vec<u8>,
     pub extra_features: crate::Features,
 }
 
-#[cfg(any(feature = "v3", feature = "encode"))]
+#[cfg(feature = "encode")]
 pub(crate) struct PayloadWriter {
     frames: TileWriter,
     directory: DirectoryWriter,
@@ -40,7 +40,20 @@ pub(crate) fn extend(output: &mut Vec<u8>, bytes: &[u8], max: usize) -> Result<(
     Ok(())
 }
 
-#[cfg(any(feature = "v3", feature = "encode"))]
+pub(crate) fn extend_chunk(
+    output: &mut Vec<u8>,
+    tag: &[u8; 4],
+    body: &[u8],
+    max: usize,
+) -> Result<(), Error> {
+    let mut head = Vec::new();
+    head.extend_from_slice(tag);
+    crate::put_varint(&mut head, body.len() as u64 + 1);
+    extend(output, &head, max)?;
+    extend(output, body, max)
+}
+
+#[cfg(feature = "encode")]
 impl PayloadWriter {
     pub(crate) fn new(
         layout: TileLayout,
@@ -147,6 +160,10 @@ impl PayloadWriter {
             core::mem::take(&mut self.entries),
         )
     }
+    #[cfg(feature = "lab")]
+    pub(crate) fn pending_len(&self) -> usize {
+        self.data.len()
+    }
     #[cfg(all(feature = "encode", feature = "std"))]
     pub(crate) fn restore_output(&mut self, mut data: Vec<u8>, mut entries: Vec<u8>) {
         data.clear();
@@ -209,10 +226,6 @@ pub(crate) fn write_v4_image(
     previews: &[Vec<u8>],
     checksum: Option<crate::HashAlgorithm>,
 ) -> Result<Vec<u8>, Error> {
-    let limits = crate::UpgradeLimits {
-        max_encoded_bytes: usize::MAX,
-        ..Default::default()
-    };
     let chunk_len = 4usize
         .checked_add(crate::varint_len(converted.index.len() as u64 + 1))
         .and_then(|n| n.checked_add(converted.index.len()))
@@ -221,7 +234,7 @@ pub(crate) fn write_v4_image(
         &converted.index,
         u64::try_from(chunk_len).map_err(|_| Error::TooLarge)?,
     )?;
-    let data = super::reframe::front_payload(&converted.data, body, &limits)?;
+    let data = super::reframe::front_payload(&converted.data, body, usize::MAX)?;
     let preview_bytes: usize = previews
         .iter()
         .try_fold(0usize, |acc, p| acc.checked_add(p.len())?.checked_add(16))
@@ -333,4 +346,127 @@ pub(crate) fn encode_numeric_v4_file(
         previews,
         checksum,
     )
+}
+
+/// Finalizes a newly encoded V4 sequence (animation or pages).
+///
+/// Collects required feature bits across every nested V4 frame/page, inserts
+/// `before_data` chunks (`aNIM`, optional `sDEF`), appends all `fRAM` chunks
+/// into an exact-capacity output buffer, optionally attaches `cSUM`, and
+/// structurally validates the resulting V4 container.
+#[cfg(feature = "encode")]
+pub(crate) fn finish_sequence(
+    first: Vec<u8>,
+    frames: Vec<Vec<u8>>,
+    before_data: &[([u8; 4], &[u8])],
+    extra_features: crate::Features,
+    checksum: Option<crate::HashAlgorithm>,
+    stop: &dyn how_far::Stop,
+) -> Result<Vec<u8>, Error> {
+    use crate::decode_resources::DecodeSession;
+    use crate::parse::{header, limits::Structure};
+
+    stop.check().map_err(|_| Error::Cancelled)?;
+    let source = header::read_versioned(&mut crate::ByteReader::new(&first), u64::MAX)?;
+    if source.header.version != 4 {
+        return Err(Error::Unsupported("only V4 sequences are supported"));
+    }
+    let mut needed = extra_features;
+    for frame in &frames {
+        stop.check().map_err(|_| Error::Cancelled)?;
+        if let Some(image) = crate::frames::frame_file(frame, 4)? {
+            let h = header::read_versioned(&mut crate::ByteReader::new(image), u64::MAX)?;
+            needed = needed.union(h.declared);
+        }
+    }
+    let first_v4 = crate::container::require_features(first, needed)?;
+    let mut out = crate::container::insert_before_data(&first_v4, before_data)?;
+    drop(first_v4);
+    let extra = frames
+        .iter()
+        .try_fold(0usize, |acc, f| {
+            let chunk = 4usize
+                .checked_add(crate::varint_len(f.len() as u64 + 1))?
+                .checked_add(f.len())?;
+            acc.checked_add(chunk)
+        })
+        .ok_or(Error::TooLarge)?;
+    out.try_reserve_exact(extra).map_err(|_| Error::TooLarge)?;
+    for f in frames {
+        stop.check().map_err(|_| Error::Cancelled)?;
+        crate::container::put_chunk(&mut out, b"fRAM", &f);
+    }
+    let out = crate::checksum::finish_file(out, checksum)?;
+    stop.check().map_err(|_| Error::Cancelled)?;
+    let session = DecodeSession::new(producer_policy());
+    let parsed = super::file::parse_file(&out, &session)?;
+    crate::frames::admit_headers(&parsed, &Structure)?;
+    stop.check().map_err(|_| Error::Cancelled)?;
+    Ok(out)
+}
+
+#[cfg(feature = "encode")]
+fn producer_policy() -> crate::decode_resources::DecodePolicy {
+    crate::decode_resources::DecodePolicy::default()
+        .with_output_limits(crate::Limits::NONE)
+        .for_structure()
+        .with_max_input_bytes(u64::MAX)
+        .with_max_header_bytes(u64::MAX)
+        .with_max_metadata_bytes(u64::MAX)
+        .with_max_chunks(u64::MAX)
+        .with_max_units(u64::MAX)
+        .with_max_work_units(u64::MAX)
+        .with_max_working_bytes(u64::MAX)
+}
+
+#[cfg(all(test, feature = "encode"))]
+mod tests {
+    use crate::decode_resources::{DecodePolicy, DecodeSession};
+    use crate::{ByteReader, Channels, ImageInfo, ImiEncoderConfig, Metadata, SampleType};
+    use alloc::{vec, vec::Vec};
+
+    #[test]
+    fn completed_sequences_put_the_primary_directory_before_pixels() {
+        for checksum in [false, true] {
+            let info = ImageInfo::new(65, 33, Channels::Gray, SampleType::U8);
+            let config = ImiEncoderConfig::lossless()
+                .with_threads(1)
+                .with_checksum(checksum);
+            let mut encoder = crate::FrameEncoder::pages(
+                info.clone(),
+                Metadata::default(),
+                crate::FrameConfig::new(config),
+            );
+            let frames: Vec<Vec<u8>> = (0..3)
+                .map(|frame| {
+                    (0..info.checked_buffer_len().unwrap())
+                        .map(|at| (at * 37 + frame * 91) as u8)
+                        .collect()
+                })
+                .collect();
+            for pixels in &frames {
+                encoder.push_page(pixels, info.row_bytes(), &info).unwrap();
+            }
+            let file = encoder.finish().unwrap();
+            let session = DecodeSession::new(DecodePolicy::default());
+            let parsed = super::super::file::parse_file(&file, &session).unwrap();
+            let mut data = ByteReader::new(parsed.data);
+            let setup = data.var_usize().unwrap();
+            data.bytes(setup).unwrap();
+            assert_eq!(
+                super::super::DirectoryPlacement::try_from(data.varint().unwrap()).unwrap(),
+                super::super::DirectoryPlacement::Front
+            );
+            assert!(parsed.trailing_index.is_none());
+            let mut decoder = crate::FrameDecoder::new(&file).unwrap();
+            for (ordinal, expected) in frames.iter().enumerate() {
+                decoder.seek_frame(ordinal).unwrap();
+                let mut pixels = vec![0; expected.len()];
+                decoder
+                    .decode_into(&mut pixels, info.row_bytes(), 1)
+                    .unwrap();
+                assert_eq!(&pixels, expected);
+            }
+        }
+    }
 }

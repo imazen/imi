@@ -1,22 +1,28 @@
-//! Extend a canonical indexed group image without recoding its old groups.
+//! Extend a canonical V4 indexed group image without recoding its old groups.
 
-use super::{
-    GroupEncodeConfig, GroupRect, IndexedGroupEncoder,
-    NativeGroupEncodeSession as GroupEncodeSession, StreamEncodeError,
-};
+use super::indexed::{build_v4_prefix, v4_tile_begin_len, v4_tile_end_len};
+use super::{GroupEncodeConfig, GroupRect, IndexedGroupEncoder, StreamEncodeError};
 use crate::decode_resources::{DecodePolicy, DecodeSession};
+use crate::v4::{EntryKind, ObjectIntegrity};
 use crate::{ByteReader, Error};
 use std::io::{Read, Seek, SeekFrom, Write};
 
-/// Writes a new indexed lossless file with additional bottom rows.
+const TILE_BEGIN: u64 = crate::registry::TILE_BEGIN;
+const TILE_END: u64 = crate::registry::TILE_END;
+const UNIT_STRIPE: u64 = crate::registry::UNIT_STRIPE;
+const OBJECT_TRAILER: u64 = ObjectIntegrity::Objects.trailer_len() as u64;
+
+/// Writes a new V4 indexed lossless file with additional bottom rows.
 ///
-/// The old image must be a standalone file written by [`IndexedGroupEncoder`]
+/// The old image must be a standalone V4 file written by [`IndexedGroupEncoder`]
 /// with the same group geometry and metadata serialization as this build. Its
-/// height must end on a group-stripe boundary. Construction checks the complete
-/// old file under `decode_policy`, retains its metadata, matches its exact
-/// header and entropy-model bytes, and copies its compressed group records
-/// into `writer` in fixed-size blocks. Later groups are encoded normally.
-/// The old source is never modified; `writer` must be a distinct destination.
+/// height must end on a group-stripe boundary. Construction validates the
+/// complete old file under `decode_policy`, retains its metadata, matches its
+/// exact V4 header and setup bytes, checks every V4 directory entry and object
+/// head, and streams its compressed group payloads into `writer` in fixed-size
+/// blocks while re-binding per-object XXH3-128 integrity trailers to the new
+/// height. Later groups are encoded normally. The old source is never modified;
+/// `writer` must be a distinct destination.
 ///
 /// A file checksum, pixel checksum, animation/page item, noncanonical header,
 /// or different group geometry is rejected before the destination is written.
@@ -32,7 +38,7 @@ impl<R: Read + Seek, W: Write, S: Read + Write + Seek> AppendRowsEncoder<R, W, S
     /// `cfg` must match the old file's group geometry. `decode_policy` bounds
     /// the full source-validation pass, including metadata and working state.
     /// No destination bytes are written until that pass and the exact prefix,
-    /// model, index and geometry checks have succeeded.
+    /// setup, directory and object checks have succeeded.
     pub fn new(
         mut source: R,
         destination: W,
@@ -64,12 +70,8 @@ impl<R: Read + Seek, W: Write, S: Read + Write + Seek> AppendRowsEncoder<R, W, S
             .checked_add(added_rows)
             .ok_or(Error::TooLarge)?;
 
-        let (old_head, old_data_head_len) =
-            GroupEncodeSession::new_inner(old_info.clone(), &metadata, cfg, true)?;
-        let old_prefix = old_head.output();
-        let data_at = (old_prefix.len() as u64)
-            .checked_sub(old_data_head_len)
-            .ok_or(Error::TooLarge)?;
+        let (_, old_prefix, old_setup_body, _) =
+            build_v4_prefix(old_info.clone(), &metadata, cfg, None)?;
         if old_prefix.len() as u64 > file_len {
             return Err(Error::Corrupt("short indexed append source").into());
         }
@@ -85,39 +87,29 @@ impl<R: Read + Seek, W: Write, S: Read + Write + Seek> AppendRowsEncoder<R, W, S
             }
             prefix_at += expected.len() as u64;
         }
-        let (new_head, new_data_head_len) =
-            GroupEncodeSession::new_inner(new_info.clone(), &metadata, cfg, true)?;
-        let old_data_head = &old_prefix[data_at as usize..];
-        let new_data_start = new_head.output().len() - new_data_head_len as usize;
-        if old_data_head != &new_head.output()[new_data_start..] {
+        let (_, _, new_setup_body, _) = build_v4_prefix(new_info.clone(), &metadata, cfg, None)?;
+        if old_setup_body != new_setup_body {
             return Err(Error::Unsupported("append group model or geometry differs").into());
         }
 
-        let index = IndexLayout::read(
+        let grid_x = u64::from(old_info.width.div_ceil(cfg.columns));
+        let old_grid_y = u64::from(old_info.height / cfg.rows);
+        let index = V4IndexLayout::read(
             &mut source,
             file_len,
-            data_at,
-            old_data_head_len,
-            old_info.width,
-            old_info.height,
-            cfg,
+            old_prefix.len() as u64,
+            grid_x,
+            old_grid_y,
         )?;
-        // The walking decoder validates DATA but does not need the trailing
-        // index. Check every span before the destination receives its header.
-        let mut index_cursor = index.entries_at;
-        let mut data_cursor = old_prefix.len() as u64;
-        for _ in 0..index.groups {
-            let span = read_span(&mut source, &mut index_cursor, index.entries_end)?;
-            let end = data_cursor
-                .checked_add(span)
-                .filter(|&end| span != 0 && end <= index.index_at)
-                .ok_or(Error::Corrupt("append source group span exceeds DATA"))?;
-            check_group_head(&mut source, data_cursor, span)?;
-            data_cursor = end;
-        }
-        if index_cursor != index.entries_end || data_cursor != index.index_at {
-            return Err(Error::Corrupt("append source index coverage").into());
-        }
+        // Validate every directory entry and object head before destination receives any byte.
+        validate_old_directory(
+            &mut source,
+            &index,
+            old_prefix.len() as u64,
+            grid_x,
+            old_grid_y,
+        )?;
+
         let mut writer = IndexedGroupEncoder::with_groups(
             destination,
             index_scratch,
@@ -126,22 +118,41 @@ impl<R: Read + Seek, W: Write, S: Read + Write + Seek> AppendRowsEncoder<R, W, S
             cfg,
             max_index_bytes,
         )?;
+
         let mut index_cursor = index.entries_at;
         let mut data_cursor = old_prefix.len() as u64;
-        for _ in 0..index.groups {
-            let span = read_span(&mut source, &mut index_cursor, index.entries_end)?;
-            if span == 0
-                || data_cursor
-                    .checked_add(span)
-                    .is_none_or(|end| end > index.index_at)
-            {
-                return Err(Error::Corrupt("append source group span exceeds DATA").into());
+        let mut group_id = 0u64;
+        for tile_id in 0..old_grid_y {
+            let begin = read_entry(&mut source, &mut index_cursor, index.entries_end)?;
+            if begin.kind != EntryKind::TileBegin || begin.id != tile_id {
+                return Err(Error::Corrupt("append source directory tile begin").into());
             }
-            source
-                .seek(SeekFrom::Start(data_cursor))
-                .map_err(|_| Error::Read)?;
-            writer.import_record(&mut source, span)?;
-            data_cursor += span;
+            data_cursor = data_cursor
+                .checked_add(begin.record_len)
+                .ok_or(Error::Corrupt("append source extent overflow"))?;
+            for _ in 0..grid_x {
+                let unit = read_entry(&mut source, &mut index_cursor, index.entries_end)?;
+                if unit.kind != EntryKind::Unit || unit.id != group_id {
+                    return Err(Error::Corrupt("append source directory unit").into());
+                }
+                let (entropy_offset, entropy_len) =
+                    inspect_unit_object(&mut source, data_cursor, unit.record_len, group_id)?;
+                source
+                    .seek(SeekFrom::Start(data_cursor + entropy_offset))
+                    .map_err(|_| Error::Read)?;
+                writer.import_v4_group(&mut source, group_id, entropy_len)?;
+                data_cursor = data_cursor
+                    .checked_add(unit.record_len)
+                    .ok_or(Error::Corrupt("append source extent overflow"))?;
+                group_id += 1;
+            }
+            let end = read_entry(&mut source, &mut index_cursor, index.entries_end)?;
+            if end.kind != EntryKind::TileEnd || end.id != tile_id {
+                return Err(Error::Corrupt("append source directory tile end").into());
+            }
+            data_cursor = data_cursor
+                .checked_add(end.record_len)
+                .ok_or(Error::Corrupt("append source extent overflow"))?;
         }
         if index_cursor != index.entries_end || data_cursor != index.index_at {
             return Err(Error::Corrupt("append source index coverage").into());
@@ -165,7 +176,7 @@ impl<R: Read + Seek, W: Write, S: Read + Write + Seek> AppendRowsEncoder<R, W, S
         self.writer.write_group(pixels, stride)
     }
 
-    /// Write the new trailing index and return the caller-owned streams.
+    /// Write the new trailing V4 directory and return the caller-owned streams.
     pub fn finish(self) -> Result<(W, S, R), StreamEncodeError> {
         let (writer, scratch) = self.writer.finish()?;
         Ok((writer, scratch, self.source))
@@ -177,7 +188,7 @@ fn read_at<R: Read + Seek>(source: &mut R, at: u64, bytes: &mut [u8]) -> Result<
     source.read_exact(bytes).map_err(|_| Error::Read)
 }
 
-fn read_span<R: Read + Seek>(source: &mut R, at: &mut u64, end: u64) -> Result<u64, Error> {
+fn read_varint<R: Read + Seek>(source: &mut R, at: &mut u64, end: u64) -> Result<u64, Error> {
     source.seek(SeekFrom::Start(*at)).map_err(|_| Error::Read)?;
     let mut bytes = [0u8; 10];
     for i in 0..bytes.len() {
@@ -195,40 +206,201 @@ fn read_span<R: Read + Seek>(source: &mut R, at: &mut u64, end: u64) -> Result<u
     Err(Error::Corrupt("bad append source index varint"))
 }
 
-fn check_group_head<R: Read + Seek>(source: &mut R, at: u64, span: u64) -> Result<(), Error> {
-    let first_len = usize::try_from(span.min(20)).unwrap();
-    if first_len < 2 {
-        return Err(Error::Corrupt("short append source group record"));
+struct DirEntry {
+    kind: EntryKind,
+    role: u64,
+    id: u64,
+    record_len: u64,
+}
+
+fn read_entry<R: Read + Seek>(source: &mut R, at: &mut u64, end: u64) -> Result<DirEntry, Error> {
+    let kind = EntryKind::try_from(read_varint(source, at, end)?)?;
+    let role = read_varint(source, at, end)?;
+    let id = read_varint(source, at, end)?;
+    let record_len = read_varint(source, at, end)?;
+    Ok(DirEntry {
+        kind,
+        role,
+        id,
+        record_len,
+    })
+}
+
+fn check_tile_begin_object<R: Read + Seek>(
+    source: &mut R,
+    at: u64,
+    span: u64,
+    expected_id: u64,
+) -> Result<(), Error> {
+    let expected_len = v4_tile_begin_len(expected_id)?;
+    if span != expected_len {
+        return Err(Error::Corrupt("append source tile begin length"));
     }
-    let mut first = [0u8; 20];
-    read_at(source, at, &mut first[..first_len])?;
-    let mut record = ByteReader::new(&first[..first_len]);
-    let kind = record.varint()?;
-    let payload = record.varint()?;
-    if kind != crate::parse::records::R_STRIPE
-        || (record.pos as u64).checked_add(payload) != Some(span)
+    let head_len = usize::try_from(span.min(30)).unwrap();
+    let mut buf = [0u8; 30];
+    read_at(source, at, &mut buf[..head_len])?;
+    let mut r = ByteReader::new(&buf[..head_len]);
+    let kind = r.varint()?;
+    let payload_with_trailer = r.varint()?;
+    let id = r.varint()?;
+    if kind != TILE_BEGIN
+        || id != expected_id
+        || (r.pos as u64)
+            .checked_add(OBJECT_TRAILER)
+            .is_none_or(|n| n != span)
+        || payload_with_trailer != (crate::varint_len(expected_id) as u64) + OBJECT_TRAILER
     {
-        return Err(Error::Corrupt("append source group record head"));
+        return Err(Error::Corrupt("append source tile begin head"));
     }
     Ok(())
 }
 
-struct IndexLayout {
+fn check_tile_end_object<R: Read + Seek>(
+    source: &mut R,
+    at: u64,
+    span: u64,
+    expected_id: u64,
+    expected_tile_bytes: u64,
+    expected_children: u64,
+) -> Result<(), Error> {
+    let expected_len = v4_tile_end_len(expected_id, expected_tile_bytes, expected_children)?;
+    if span != expected_len {
+        return Err(Error::Corrupt("append source tile end length"));
+    }
+    let head_len = usize::try_from(span.min(50)).unwrap();
+    let mut buf = [0u8; 50];
+    read_at(source, at, &mut buf[..head_len])?;
+    let mut r = ByteReader::new(&buf[..head_len]);
+    let kind = r.varint()?;
+    let payload_with_trailer = r.varint()?;
+    let body_start = r.pos;
+    let id = r.varint()?;
+    let tile_bytes = r.varint()?;
+    let children = r.varint()?;
+    let body_len = (r.pos - body_start) as u64;
+    if kind != TILE_END
+        || id != expected_id
+        || tile_bytes != expected_tile_bytes
+        || children != expected_children
+        || (r.pos as u64)
+            .checked_add(OBJECT_TRAILER)
+            .is_none_or(|n| n != span)
+        || payload_with_trailer != body_len + OBJECT_TRAILER
+    {
+        return Err(Error::Corrupt("append source tile end head"));
+    }
+    Ok(())
+}
+
+/// Returns `(entropy_offset_from_object_start, entropy_len)`.
+fn inspect_unit_object<R: Read + Seek>(
+    source: &mut R,
+    at: u64,
+    span: u64,
+    expected_id: u64,
+) -> Result<(u64, u64), Error> {
+    let first_len = usize::try_from(span.min(30)).unwrap();
+    if first_len < 3 {
+        return Err(Error::Corrupt("short append source group record"));
+    }
+    let mut first = [0u8; 30];
+    read_at(source, at, &mut first[..first_len])?;
+    let mut r = ByteReader::new(&first[..first_len]);
+    let kind = r.varint()?;
+    let payload_with_trailer = r.varint()?;
+    let header_len = r.pos as u64;
+    if kind != UNIT_STRIPE
+        || header_len.checked_add(payload_with_trailer) != Some(span)
+        || payload_with_trailer < OBJECT_TRAILER
+    {
+        return Err(Error::Corrupt("append source group record head"));
+    }
+    let body_len = payload_with_trailer - OBJECT_TRAILER;
+    let id = r.varint()?;
+    let id_len = (r.pos as u64) - header_len;
+    if id != expected_id || id_len > body_len {
+        return Err(Error::Corrupt("append source group identity"));
+    }
+    Ok((r.pos as u64, body_len - id_len))
+}
+
+fn validate_old_directory<R: Read + Seek>(
+    source: &mut R,
+    index: &V4IndexLayout,
+    objects_start: u64,
+    grid_x: u64,
+    old_grid_y: u64,
+) -> Result<(), Error> {
+    let mut index_cursor = index.entries_at;
+    let mut data_cursor = objects_start;
+    let mut group_id = 0u64;
+    for tile_id in 0..old_grid_y {
+        let begin = read_entry(source, &mut index_cursor, index.entries_end)?;
+        if begin.kind != EntryKind::TileBegin || begin.role != 0 || begin.id != tile_id {
+            return Err(Error::Corrupt("append source directory tile begin"));
+        }
+        let end_at = data_cursor
+            .checked_add(begin.record_len)
+            .filter(|&end| end <= index.index_at)
+            .ok_or(Error::Corrupt("append source tile marker exceeds DATA"))?;
+        check_tile_begin_object(source, data_cursor, begin.record_len, tile_id)?;
+        let mut tile_bytes = begin.record_len;
+        data_cursor = end_at;
+
+        for _ in 0..grid_x {
+            let unit = read_entry(source, &mut index_cursor, index.entries_end)?;
+            if unit.kind != EntryKind::Unit || unit.role != 0 || unit.id != group_id {
+                return Err(Error::Corrupt("append source directory unit"));
+            }
+            let end_at = data_cursor
+                .checked_add(unit.record_len)
+                .filter(|&end| unit.record_len != 0 && end <= index.index_at)
+                .ok_or(Error::Corrupt("append source group span exceeds DATA"))?;
+            let _ = inspect_unit_object(source, data_cursor, unit.record_len, group_id)?;
+            tile_bytes = tile_bytes
+                .checked_add(unit.record_len)
+                .ok_or(Error::TooLarge)?;
+            data_cursor = end_at;
+            group_id += 1;
+        }
+
+        let end = read_entry(source, &mut index_cursor, index.entries_end)?;
+        if end.kind != EntryKind::TileEnd || end.role != 0 || end.id != tile_id {
+            return Err(Error::Corrupt("append source directory tile end"));
+        }
+        let end_at = data_cursor
+            .checked_add(end.record_len)
+            .filter(|&end| end <= index.index_at)
+            .ok_or(Error::Corrupt("append source tile marker exceeds DATA"))?;
+        check_tile_end_object(
+            source,
+            data_cursor,
+            end.record_len,
+            tile_id,
+            tile_bytes,
+            grid_x,
+        )?;
+        data_cursor = end_at;
+    }
+    if index_cursor != index.entries_end || data_cursor != index.index_at {
+        return Err(Error::Corrupt("append source index coverage"));
+    }
+    Ok(())
+}
+
+struct V4IndexLayout {
     index_at: u64,
     entries_at: u64,
     entries_end: u64,
-    groups: u64,
 }
 
-impl IndexLayout {
+impl V4IndexLayout {
     fn read<R: Read + Seek>(
         source: &mut R,
         file_len: u64,
-        data_at: u64,
-        data_head_len: u64,
-        width: u32,
-        height: u32,
-        cfg: GroupEncodeConfig,
+        objects_start: u64,
+        grid_x: u64,
+        old_grid_y: u64,
     ) -> Result<Self, Error> {
         if file_len < 25 {
             return Err(Error::Corrupt("short append source index"));
@@ -240,45 +412,50 @@ impl IndexLayout {
                 "append source lacks trailing unit index",
             ));
         }
-        let data_len = u64::from_le_bytes(footer[..8].try_into().unwrap());
+        let objects_len = u64::from_le_bytes(footer[..8].try_into().unwrap());
         let index_len = u64::from_le_bytes(footer[8..16].try_into().unwrap());
         let index_at = file_len
             .checked_sub(index_len)
             .ok_or(Error::Corrupt("append index length"))?;
-        if index_at != data_at.checked_add(data_len).ok_or(Error::TooLarge)?
-            || data_len < data_head_len
+        if index_at
+            != objects_start
+                .checked_add(objects_len)
+                .ok_or(Error::TooLarge)?
             || index_len < 25
         {
             return Err(Error::Corrupt("append index/data boundary"));
         }
-        let mut head = [0u8; 14];
-        read_at(source, index_at, &mut head)?;
+        let mut head = [0u8; 24];
+        let read_len = usize::try_from(index_len.min(head.len() as u64)).unwrap();
+        read_at(source, index_at, &mut head[..read_len])?;
         if &head[..4] != b"uIDX" {
             return Err(Error::Corrupt("append index tag"));
         }
-        let mut r = ByteReader::new(&head[4..]);
+        let mut r = ByteReader::new(&head[4..read_len]);
         let encoded_len = r.varint()?;
         let payload_len = encoded_len
             .checked_sub(1)
             .ok_or(Error::Corrupt("append index payload"))?;
-        let head_len = 4 + r.pos as u64;
-        if payload_len < 20 || head_len.checked_add(payload_len) != Some(index_len) {
+        let chunk_head_len = 4 + r.pos as u64;
+        if payload_len < 20 || chunk_head_len.checked_add(payload_len) != Some(index_len) {
             return Err(Error::Corrupt("append index payload length"));
         }
-        let entries_at = index_at + head_len;
-        let entries_end = file_len - 20;
-        let groups = u64::from(width.div_ceil(cfg.columns))
-            .checked_mul(u64::from(height / cfg.rows))
+        let entry_count = r.varint()?;
+        let expected_entries = old_grid_y
+            .checked_mul(grid_x.checked_add(2).ok_or(Error::TooLarge)?)
             .ok_or(Error::TooLarge)?;
-        let entry_bytes = entries_end - entries_at;
-        if entry_bytes < groups || entry_bytes > groups.checked_mul(10).ok_or(Error::TooLarge)? {
+        if entry_count != expected_entries {
             return Err(Error::Corrupt("append index entry count"));
+        }
+        let entries_at = index_at + 4 + r.pos as u64;
+        let entries_end = file_len - 20;
+        if entries_at > entries_end {
+            return Err(Error::Corrupt("append index entry bounds"));
         }
         Ok(Self {
             index_at,
             entries_at,
             entries_end,
-            groups,
         })
     }
 }

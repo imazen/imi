@@ -66,5 +66,4 @@ for simd in +simd128 -simd128; do
 done
 sha256sum "$output"/binaries/* > "$output/binaries.sha256"
 refresh
-cargo run --release -p imij-oracle -- check "$output/fixtures" > "$output/oracle.log" 2>&1
 printf 'source %s tree %s: gates and immutable bitmap-checksum fixtures PASS\n' "$source" "$tree"

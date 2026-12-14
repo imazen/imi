@@ -21,15 +21,12 @@ pub use zenpixels::AlphaMode;
 
 mod adapt_color;
 mod bilevel;
+#[cfg_attr(not(feature = "encode"), allow(dead_code))]
 mod bits;
 mod checksum;
 /// Reusable zencodec configuration and per-operation jobs.
 pub mod codec;
 mod coding_layout;
-/// Review-only native component interpretation, typed group encoding and
-/// forward decoding with shared planar types and final integrity validation.
-#[cfg(feature = "lab")]
-pub mod components;
 #[cfg(feature = "encode")]
 mod config;
 pub mod hash;
@@ -53,9 +50,6 @@ mod float_guarantees;
 mod float_quant;
 pub use float_guarantees::FloatGuarantees;
 mod frames;
-/// Native JPEG quantized components and defined reconstruction.
-#[cfg(feature = "native-jpeg")]
-pub mod jpeg;
 mod lossy;
 pub mod mapping;
 mod mathx;
@@ -74,7 +68,6 @@ mod quick;
 mod template;
 #[cfg(feature = "std")]
 mod traversal;
-mod upgrade;
 #[cfg(feature = "std")]
 pub mod validation;
 #[cfg(feature = "encode")]
@@ -204,7 +197,6 @@ pub use parse::header::{
 pub use pixelsum::{PixelChecksumStatus, add_pixel_checksum, add_pixel_checksum_with};
 #[cfg(feature = "std")]
 pub use read::decode_reader;
-pub use upgrade::{UpgradeLimits, upgrade_image};
 #[doc(hidden)]
 pub use v1::simd_tier;
 pub use v1::{StreamDecoder, decode, decode_into, decode_with_limits, header, previews, probe};

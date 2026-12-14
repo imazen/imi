@@ -643,23 +643,35 @@ pub fn channel_maps(
         })?;
         return maps.ok_or(crate::Error::Corrupt("V4 numeric groups missing"));
     }
-    let p = crate::v1::parse(data)?;
-    Ok(p.layout
-        .maps
-        .iter()
-        .map(|m| (alloc::format!("{:?}", m.mode), m.bits))
-        .collect())
+    Err(crate::Error::Unsupported("version"))
 }
 
 /// LAB: palette stripes and all stripes of a lossless file.
 pub fn palette_stripes(data: &[u8]) -> Result<(usize, usize), crate::Error> {
-    let p = crate::v1::parse(data)?;
-    let pal = p
-        .stripes
-        .iter()
-        .filter(|s| s.first() == Some(&crate::v1::PAL_STRIPE))
-        .count();
-    Ok((pal, p.stripes.len()))
+    if crate::parse::header::header_version(data)? == 4 {
+        let session = crate::decode_resources::DecodeSession::new(
+            crate::decode_resources::DecodePolicy::default()
+                .with_output_limits(crate::Limits::NONE),
+        );
+        let file = crate::v4::NumericFile::open(
+            data,
+            crate::v4::TileLimits {
+                max_object_bytes: u64::MAX,
+                max_tile_bytes: u64::MAX,
+            },
+            &session,
+        )?;
+        let (mut pal, mut total) = (0usize, 0usize);
+        file.visit_groups(|work| {
+            total += 1;
+            if work.is_palette_stripe()? {
+                pal += 1;
+            }
+            Ok(())
+        })?;
+        return Ok((pal, total));
+    }
+    Err(crate::Error::Unsupported("version"))
 }
 
 /// LAB: entropy-work counts of the last lossy encode: [run-level tokens,
@@ -698,61 +710,16 @@ pub fn set_avx512_gather(on: bool) {
     crate::lossy::force_gather(Some(on));
 }
 
-/// LAB: per-lane scalar entropy decoding vs the production kernel on a
-/// lossy file (timings + agreement check).
-#[cfg(feature = "std")]
-pub fn lossy_lane_bench(data: &[u8], iters: usize) -> alloc::string::String {
-    crate::lossy::lanes_lab::bench(data, iters)
-}
-
-/// LAB: token mix and EOB distribution of a lossy file.
-#[cfg(feature = "std")]
-pub fn lossy_token_mix(data: &[u8]) -> alloc::string::String {
-    crate::lossy::lanes_lab::stats(data)
-}
-
-/// LAB: per-channel histogram of split-Huffman coded-group counts (eobs)
-/// by parsing the lane stream with the production grammar; unsupported
-/// for other entropy modes.
-#[cfg(feature = "std")]
-pub fn lossy_counts_histogram(data: &[u8]) -> Result<alloc::string::String, crate::Error> {
-    crate::lossy::lanes_lab::counts_histogram(data)
-}
-
-/// LAB: dumps a lossy file's symbol streams for external coder benchmarks.
-#[cfg(feature = "std")]
-pub fn lossy_dump_streams(data: &[u8], dir: &str, tag: &str) -> alloc::string::String {
-    crate::lossy::lanes_lab::dump(data, dir, tag)
-}
-
 /// LAB: superblock statistics of a lossy file: [parents, parents of 16x16,
-/// 16x8 and 8x16 blocks, partition map bytes with their length varints].
+/// 16x8 and 8x16 blocks, settings bytes].
 pub fn lossy_superblock_stats(data: &[u8]) -> Result<[u64; 5], crate::Error> {
     crate::lossy::superblock_stats_lab(data)
-}
-
-/// LAB: share of fully-flat blocks (every channel `eobs` zero).
-#[cfg(feature = "std")]
-pub fn lossy_flat_share(data: &[u8]) -> Result<alloc::string::String, crate::Error> {
-    crate::lossy::lanes_lab::flat_share(data)
 }
 
 /// LAB: lossy decode stage timers on/off (on by default).
 #[cfg(feature = "std")]
 pub fn set_stage_timers(on: bool) {
     crate::lossy::prof::ON.store(on, core::sync::atomic::Ordering::Relaxed);
-}
-
-/// LAB: how lossy decodes on more than one worker (other than
-/// `DecodeSession`) schedule DC stripes that span several lossy stripes.
-/// 0: each work item decodes the DC stripe
-/// it needs. 1: every DC stripe decoded once, by the first item that needs
-/// it, and handed to its lossy stripes as its rows are decoded. 2 (default):
-/// as 1, but each DC stripe is decoded by its own work item, and the lossy
-/// items wait for DC rows only after their entropy decode. Process-global.
-#[cfg(feature = "std")]
-pub fn set_shared_dc(mode: u8) {
-    crate::lossy::set_shared_dc(mode);
 }
 
 /// LAB: lossy stripe pairing for the two-stripe entropy kernel (0
@@ -836,7 +803,7 @@ pub fn encode_lossy_blocks(
     // The plain lossy file: no exact blocks.
     let mut cfg = cfg.clone();
     cfg.exact_blocks = Some(0.0);
-    let file = crate::lossy::encode_lossy_with_progress(
+    let file = crate::lossy::encode_lossy_v4_with_progress(
         pixels,
         stride,
         info,
@@ -854,7 +821,7 @@ pub fn encode_lossy_blocks(
             "block report: no run-level coding",
         ));
     }
-    Ok((crate::v4::migrate::finish_encoded(file)?, bits))
+    Ok((file, bits))
 }
 
 /// LAB: exact 8x8 blocks over lossy with ratio `ratio` and no decode-cost
@@ -881,7 +848,7 @@ pub fn encode_lossy_exact(
     let cfg = &lossy_of(cfg)?;
     use crate::lossy::block_lab::EXACT_RATIO_HERE;
     EXACT_RATIO_HERE.with(|c| c.set(Some(ratio)));
-    let r = crate::lossy::encode_lossy_with_progress(
+    let r = crate::lossy::encode_lossy_v4_with_progress(
         pixels,
         stride,
         info,
@@ -1008,74 +975,9 @@ pub fn encode_lossy_quantized(
     cfg: &crate::ImiEncoderConfig,
     q: &[i32],
 ) -> Result<alloc::vec::Vec<u8>, crate::Error> {
-    encode_lossy_quantized_lowered(info, meta, &lossy_of(cfg)?, q)
-        .and_then(crate::v4::migrate::finish_encoded)
-}
-
-pub(crate) fn encode_lossy_quantized_lowered(
-    info: &crate::ImageInfo,
-    meta: &crate::Metadata,
-    cfg: &crate::LossyConfig,
-    q: &[i32],
-) -> Result<alloc::vec::Vec<u8>, crate::Error> {
-    let file =
-        crate::container::finish_unit_table(crate::lossy::encode_lossy_coefs(info, meta, cfg, q)?)?;
-    let file = crate::container::locate(file)?;
+    let cfg = lossy_of(cfg)?;
+    let file = crate::lossy::encode_lossy_coefs(info, meta, &cfg, q)?;
     crate::checksum::finish_file(file, cfg.checksum.then_some(cfg.hash))
-}
-
-/// LAB: reconstruct one JPEG coefficient block through the normative AAN
-/// kernel and its production dequantization factors. Inputs are natural-order
-/// signed coefficients and the component's JPEG table. Output stays centered;
-/// the reconstruction study controls any plane clamp and chroma upsampling.
-#[cfg(feature = "native-jpeg")]
-pub fn jpeg_idct(q: &[i16; 64], table: &[u16; 64]) -> [f32; 64] {
-    crate::lossy::jpeg_idct_lab(q, table)
-}
-
-/// LAB: the native component plane-wide triangle, with strided input/output.
-/// This retains the measured f32 arithmetic and crops a final odd row/column.
-#[cfg(feature = "native-jpeg")]
-pub fn jpeg_triangle(
-    input: &[f32],
-    width: usize,
-    height: usize,
-    stride: usize,
-    output: &mut [f32],
-    out_width: usize,
-    out_height: usize,
-    out_stride: usize,
-) -> Result<(), crate::Error> {
-    crate::lossy::jpeg::triangle(
-        input, width, height, stride, output, out_width, out_height, out_stride,
-    )
-}
-
-/// LAB: encode one retained native component's natural-order signed spectrum.
-/// Width/height cover complete coded 8x8 blocks; source identity/sampling/siting
-/// belong to the native descriptor, rather than this Gray entropy carrier.
-#[cfg(feature = "native-jpeg")]
-pub fn encode_jpeg_component(
-    width: u32,
-    height: u32,
-    table: &[u16; 64],
-    coefficients: &[i16],
-    entropy: crate::LossyEntropy,
-    effort: f32,
-) -> Result<Vec<u8>, crate::Error> {
-    crate::lossy::encode_native_component(width, height, table, coefficients, entropy, effort)
-}
-
-/// LAB: strict native component coefficient readback, checking the expected
-/// grid/table and rejecting coefficient-modifying declarations or hidden values.
-#[cfg(feature = "native-jpeg")]
-pub fn decode_jpeg_component(
-    file: &[u8],
-    width: u32,
-    height: u32,
-    table: &[u16; 64],
-) -> Result<Vec<i16>, crate::Error> {
-    crate::lossy::decode_native_component(file, width, height, table)
 }
 
 /// LAB: apply the record-17 explicit matrix with unit channel scales and the
@@ -1169,31 +1071,6 @@ pub fn lossy_dc_image(data: &[u8]) -> Result<(crate::ImageInfo, Vec<u8>, u32), c
     crate::lossy::dc_image_lab(data)
 }
 
-/// LAB: on this thread, write multi-unit payloads without the unit table
-/// hint (SPEC 2.7: readers then find records by their own lengths), as a
-/// streaming writer that cannot buffer its records must. Tests and
-/// benchmarks compare the two layouts with it.
-#[cfg(feature = "std")]
-pub fn set_length_prefixed_layout(on: bool) {
-    set_unit_table_form(if on {
-        UnitTableForm::None
-    } else {
-        UnitTableForm::Hint
-    });
-}
-
-pub use crate::v1::UnitTableForm;
-
-/// LAB: on this thread, store each payload's unit table as `form` (SPEC
-/// 2.7): the hint (the default), none, check tail with a trailing `uIDX`
-/// chunk, or a head reservation filled, left empty or marked check tail.
-/// The writer paths of streaming and seekable encoders, for tests and
-/// region-read measurements.
-#[cfg(feature = "std")]
-pub fn set_unit_table_form(form: UnitTableForm) {
-    crate::v1::UNIT_TABLE.with(|c| c.set(form));
-}
-
 /// LAB: `IMIJ_CSUM_PIECE_LOG2` (10..=40) overrides the file checksum piece
 /// size encoders choose by file size.
 #[cfg(feature = "std")]
@@ -1214,18 +1091,6 @@ pub(crate) fn csum_width() -> Option<u8> {
         .filter(|w| matches!(w, 4 | 8 | 16 | 32))
 }
 
-/// LAB: `IMIJ_CSUM_SCHED=prepass|queue|jit` picks how a multi-threaded
-/// decode checks file checksum pieces (default jit).
-#[cfg(feature = "std")]
-pub(crate) fn csum_schedule() -> Option<crate::v1::Schedule> {
-    match std::env::var("IMIJ_CSUM_SCHED").ok()?.as_str() {
-        "prepass" => Some(crate::v1::Schedule::Prepass),
-        "queue" => Some(crate::v1::Schedule::Queue),
-        "jit" => Some(crate::v1::Schedule::Jit),
-        _ => None,
-    }
-}
-
 /// Small-transform study: nanoseconds per block plane of a decoder kernel
 /// (`aan8`, `f4`, `int4`, `ref4`, `ref8`, `dense4`, `copy`; see
 /// `lossy::small_lab::kernel_bench`).
@@ -1240,22 +1105,9 @@ pub fn small_kernel_bench(
 }
 
 /// Small-transform statistics of a lossy file: [parents, merged parents,
-/// 4x4 planes of plane 0, 1, 2, partition map bytes, AC record bytes].
+/// 4x4 planes of plane 0, 1, 2, settings bytes, AC record bytes].
 pub fn lossy_small_stats(data: &[u8]) -> Result<[u64; 7], crate::Error> {
     crate::lossy::small_stats_lab(data)
-}
-
-/// Small-transform map grammar study: flag-section bytes of a file's maps
-/// under seven coding variants (`lossy::small_lab::map_variants`).
-#[cfg(feature = "std")]
-pub fn small_map_variants(data: &[u8]) -> Result<[u64; 11], crate::Error> {
-    crate::lossy::small_lab::map_variants(data)
-}
-
-/// Per lossy unit (record order), per parent, the planes with AC (bit c):
-/// those that carry split flags in a joint partition map (SPEC 2.11.1).
-pub fn lossy_unit_ac_bits(data: &[u8]) -> Result<Vec<Vec<u8>>, crate::Error> {
-    crate::lossy::unit_ac_bits_lab(data)
 }
 
 /// The lossy coder's settings of a public configuration; a lossless coder is

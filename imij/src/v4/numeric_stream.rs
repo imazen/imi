@@ -458,6 +458,10 @@ impl NumericWork<'_> {
     pub(crate) fn inspection_maps(&self) -> Vec<(alloc::string::String, u8)> {
         self.model.inspection_maps()
     }
+    #[cfg(feature = "lab")]
+    pub(crate) fn is_palette_stripe(&self) -> Result<bool, Error> {
+        self.model.is_palette_stripe(self.entropy)
+    }
     pub(crate) fn store(
         self,
         input: &[u8],

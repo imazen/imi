@@ -138,7 +138,7 @@ impl SetupContext {
         &self.0
     }
 
-    fn object_hash(self) -> Hasher {
+    pub(crate) fn object_hash(self) -> Hasher {
         let mut hash = Hasher::new(HashAlgorithm::Xxh3_128);
         hash.update(b"IMI/v4/object\0");
         hash.update(&self.0);
@@ -388,7 +388,7 @@ pub fn append_object(
     append_object_parts(out, kind, &[body], mode, context, max_object_bytes)
 }
 
-pub(super) fn object_len(
+pub(crate) fn object_len(
     kind: u64,
     body_len: usize,
     mode: ObjectIntegrity,
@@ -403,7 +403,7 @@ pub(super) fn object_len(
     Ok(total)
 }
 
-pub(super) fn append_object_parts(
+pub(crate) fn append_object_parts(
     out: &mut Vec<u8>,
     kind: u64,
     parts: &[&[u8]],

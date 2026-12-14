@@ -7,14 +7,9 @@ use std::{fs::File, io::Write, path::Path};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 fn main() -> Result<()> {
     let a = std::env::args().skip(1).collect::<Vec<_>>();
-    if a.len() != 8 && a.len() != 9 {
-        return Err("access_fixture RAW WIDTH HEIGHT TILE_W TILE_H lossless|QUALITY OUTPUT_DIR interleaved|commit [ordinals]".into());
+    if a.len() != 8 {
+        return Err("access_fixture RAW WIDTH HEIGHT TILE_W TILE_H lossless|QUALITY OUTPUT_DIR interleaved|commit".into());
     }
-    let unit_ordinals = match a.get(8).map(String::as_str) {
-        None => false,
-        Some("ordinals") => true,
-        Some(_) => return Err("unknown option (expected ordinals)".into()),
-    };
     let w: u32 = a[1].parse()?;
     let h: u32 = a[2].parse()?;
     let tw: u32 = a[3].parse()?;
@@ -67,14 +62,13 @@ fn main() -> Result<()> {
                     .with_quality(imij::LossyQuality::JpegQuality(q))
                     .with_effort(10.)
                     .with_decode_speed(imij::DecodeSpeed::Fast)
-                    .with_unit_ordinals(unit_ordinals)
                     .with_threads(1);
                 cfg.encode_samples(
                     imij::ImageRef::new(&pixels, stride, &info),
                     &Metadata::default(),
                 )?
             } else {
-                let mut cfg = imij::ImiEncoderConfig::default().with_unit_ordinals(unit_ordinals);
+                let mut cfg = imij::ImiEncoderConfig::default();
                 cfg = cfg.with_effort(10.);
                 cfg = cfg.with_threads(1);
                 cfg.encode_samples(

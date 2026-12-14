@@ -73,7 +73,6 @@ pub struct SequenceEncoder {
     first: Option<(Vec<u8>, FrameDuration)>,
     items: Vec<Vec<u8>>,
     identities: Vec<(ImageInfo, crate::Digest)>,
-    features: Features,
     since_key: u32,
     defaults: Vec<u8>,
 }
@@ -85,7 +84,6 @@ impl SequenceEncoder {
             first: None,
             items: Vec::new(),
             identities: Vec::new(),
-            features: Features::EMPTY.with(Feature::SequenceItems),
             since_key: 0,
             defaults: Vec::new(),
         }
@@ -174,29 +172,6 @@ impl SequenceEncoder {
                 Lowered::Quick(_) => false,
             };
             if eligible {
-                #[cfg(feature = "v3")]
-                let encoded = match coding {
-                    Lowered::Quick(_) => {
-                        unreachable!("quick units do not use reference predictors")
-                    }
-                    Lowered::Lossless(c) => crate::v1::encode_frame(
-                        item.pixels,
-                        item.stride,
-                        item.info,
-                        meta,
-                        c,
-                        Some((reference.pixels, reference.stride)),
-                    ),
-                    Lowered::Lossy(c) => crate::lossy::encode_lossy_frame(
-                        item.pixels,
-                        item.stride,
-                        item.info,
-                        meta,
-                        c,
-                        Some((reference.pixels, reference.stride)),
-                    ),
-                };
-                #[cfg(not(feature = "v3"))]
                 let encoded = match coding {
                     Lowered::Quick(_) => {
                         unreachable!("quick units do not use reference predictors")
@@ -267,7 +242,6 @@ impl SequenceEncoder {
             &decoded,
             row,
         )?;
-        let required = declared(&file)?;
         let payload = if i == 0 {
             None
         } else {
@@ -282,7 +256,6 @@ impl SequenceEncoder {
             .try_reserve(1)
             .map_err(|_| Error::TooLarge)?;
         self.items.try_reserve(1).map_err(|_| Error::TooLarge)?;
-        self.features = self.features.union(required);
         self.identities.push((item.info.clone(), hash));
         if let Some(payload) = payload {
             self.items.push(payload);
@@ -308,7 +281,7 @@ impl SequenceEncoder {
             (ANIM, control.as_slice()),
             (defaults::TAG, self.defaults.as_slice()),
         ];
-        crate::v4::migrate::finish_sequence(
+        crate::v4::emit::finish_sequence(
             first,
             self.items,
             &chunks[..1 + usize::from(!self.defaults.is_empty())],
@@ -316,54 +289,6 @@ impl SequenceEncoder {
             self.config.coding.checksum_algorithm(),
             &how_far::NoPulse,
         )
-    }
-
-    /// Finish with the retained V3 item grammar for explicit compatibility
-    /// consumers. [`Self::finish`] emits V4.
-    #[cfg(feature = "v3")]
-    pub fn finish_legacy(self) -> Result<Vec<u8>, Error> {
-        if !self.defaults.is_empty() {
-            return Err(Error::Unsupported("sequence defaults require V4"));
-        }
-        self.finish_container()
-    }
-
-    #[cfg(feature = "v3")]
-    fn finish_container(self) -> Result<Vec<u8>, Error> {
-        let (first, duration) = self.first.ok_or(Error::InvalidInput("no frames"))?;
-        let first = container::require_features(first, self.features)?;
-        let mut control = vec![4];
-        put_varint(&mut control, u64::from(self.config.loop_count));
-        put_varint(&mut control, self.identities.len() as u64);
-        put_varint(&mut control, duration.num);
-        put_varint(&mut control, u64::from(duration.den));
-        control.push(u8::from(self.kind == SequenceKind::Animation));
-        let chunks = [
-            (ANIM, control.as_slice()),
-            (defaults::TAG, self.defaults.as_slice()),
-        ];
-        let mut out = container::insert_before_data(
-            &first,
-            &chunks[..1 + usize::from(!self.defaults.is_empty())],
-        )?;
-        drop(first);
-        let extra = self
-            .items
-            .iter()
-            .try_fold(0usize, |acc, item| {
-                let chunk = 4usize
-                    .checked_add(crate::varint_len(item.len() as u64 + 1))?
-                    .checked_add(item.len())?;
-                acc.checked_add(chunk)
-            })
-            .ok_or(Error::TooLarge)?;
-        out.try_reserve_exact(extra).map_err(|_| Error::TooLarge)?;
-        for item in self.items {
-            container::put_chunk(&mut out, &FRAM, &item);
-        }
-        let out = container::finish_unit_table(out)?;
-        let out = crate::checksum::finish_file(out, self.config.coding.checksum_algorithm())?;
-        Ok(out)
     }
 }
 
@@ -555,14 +480,7 @@ mod tests {
         let mut out =
             container::insert_before_data(&first, &[(ANIM, &[4, 0, 2, 0, 1, 0])]).unwrap();
         container::put_chunk(&mut out, &FRAM, &payload);
-        #[cfg(feature = "v3")]
-        {
-            container::finish_unit_table(out).unwrap()
-        }
-        #[cfg(not(feature = "v3"))]
-        {
-            out
-        }
+        out
     }
     #[test]
     fn reference_controls_are_admitted_before_any_image() {

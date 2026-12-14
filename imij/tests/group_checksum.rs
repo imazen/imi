@@ -20,17 +20,19 @@ fn config(k: u8, limit: u64) -> ChecksummedGroupConfig {
     )
 }
 
-// Find trailing cSUM independently through the index's DATA length, rather
-// than searching encoded bytes for a tag that could also occur in pixels.
+// Find trailing cSUM independently through the V4 setup and directory's
+// objects_len, rather than searching encoded bytes for a tag that could occur
+// in pixels.
 fn checksum(file: &[u8]) -> (usize, usize, usize) {
     assert!(file.ends_with(b"uIDX"));
-    let data_len =
+    let objects_len =
         u64::from_le_bytes(file[file.len() - 20..file.len() - 12].try_into().unwrap()) as usize;
     let chunk_len =
         u64::from_le_bytes(file[file.len() - 12..file.len() - 4].try_into().unwrap()) as usize;
     let index = file.len() - chunk_len;
     let (_, data) = common::checksum::find(file, b"DATA").unwrap();
-    let at = data.start + data_len;
+    let (setup_len, setup_w) = common::varint(&file[data.start..]);
+    let at = data.start + setup_w + setup_len as usize + 1 + objects_len;
     assert_eq!(&file[at..at + 4], b"cSUM");
     let (n, w) = common::varint(&file[at + 4..]);
     let payload = at + 4 + w;

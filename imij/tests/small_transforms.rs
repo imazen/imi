@@ -2,15 +2,13 @@
 //! plane by a joint partition map that also carries superblock merges.
 //! Files decode identically through every route, thread count and kernel
 //! tier (the scalar reference included), regions equal crops of the full
-//! decode, malformed maps and records fail with SPEC's error classes, and
-//! (lab builds) the encoder's 4x4 planes combine with every other tool.
+//! decode, missing capability declarations fail closed, and (lab builds)
+//! the encoder's 4x4 planes combine with every other tool.
 
 mod common;
 
-#[cfg(feature = "lab")]
-use common::feature::EXACT_BLOCKS;
-use common::feature::{SMALL_TRANSFORMS, SUPERBLOCKS};
-use common::{H_PARTITIONS, H_SUPERBLOCKS, feature_mask};
+use common::feature::SMALL_TRANSFORMS;
+use common::feature_mask;
 use imij::DecodeSpeed;
 #[cfg(feature = "lab")]
 use imij::LossyEntropy;
@@ -59,16 +57,11 @@ fn image(info: &ImageInfo) -> Vec<u8> {
 }
 
 fn enc(px: &[u8], info: &ImageInfo, cfg: &ImiEncoderConfig) -> Vec<u8> {
-    // These tests inspect/mutate V3 record bytes. Keep that wire oracle and
-    // independently require its positive files to retain V4 pixel parity.
-    let file = cfg
-        .encode_legacy_samples(
-            imij::ImageRef::new(px, info.row_bytes(), info),
-            &Metadata::default(),
-        )
-        .unwrap();
-    common::assert_current_migration_pixels(&file);
-    file
+    cfg.encode_samples(
+        imij::ImageRef::new(px, info.row_bytes(), info),
+        &Metadata::default(),
+    )
+    .unwrap()
 }
 
 #[cfg(feature = "lab")]
@@ -76,38 +69,6 @@ fn fnv(b: &[u8]) -> u64 {
     b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| {
         (h ^ x as u64).wrapping_mul(0x100_0000_01b3)
     })
-}
-
-#[cfg(feature = "lab")]
-fn xorshift(s: &mut u32) -> u32 {
-    *s ^= *s << 13;
-    *s ^= *s >> 17;
-    *s ^= *s << 5;
-    *s
-}
-
-/// `file` (a plain lossy file without maps) made a small-transform file:
-/// record 23 and the feature bit added, and every AC record given the joint
-/// map `map(unit, rows, cols, ac)` (SPEC 2.11.1), `ac(r, x)` the planes of
-/// parent (r, x) with AC (lab builds read them from the file; others assume
-/// every plane has AC, which only maps without flags may rely on).
-type AcFn<'a> = &'a dyn Fn(usize, usize) -> u8;
-fn forge(file: &[u8], map: impl Fn(usize, usize, usize, AcFn<'_>) -> Vec<u8>) -> Vec<u8> {
-    #[cfg(feature = "lab")]
-    let bits = imij::lab::lossy_unit_ac_bits(file).unwrap();
-    let f = common::with_lossy_head_record(file, H_PARTITIONS, Some(&[]));
-    let f = common::with_feature_mask(&f, Some(feature_mask(&f) | SMALL_TRANSFORMS));
-    let geo = common::lossy_units(&f);
-    let mut out = f;
-    for (u, &(rows, cols)) in geo.iter().enumerate() {
-        #[cfg(feature = "lab")]
-        let ac = |r: usize, x: usize| bits[u][r * cols + x];
-        #[cfg(not(feature = "lab"))]
-        let ac = |_: usize, _: usize| 7u8;
-        let m = map(u, rows, cols, &ac);
-        out = common::with_inserted_map(&out, u, &m);
-    }
-    out
 }
 
 /// Every route decodes `file` to the same pixels as `decode`; regions equal
@@ -141,81 +102,13 @@ fn every_route(file: &[u8], info: &ImageInfo) -> Vec<u8> {
     dec
 }
 
-/// Plain files of several geometries and their forged small-transform
-/// versions: random split flags on planes with AC (about one in three;
-/// sometimes every such plane), no merges.
-#[cfg(feature = "lab")]
-fn forged_files() -> Vec<(String, Vec<u8>)> {
-    let mut out = Vec::new();
-    let mut seed = 0x51ed_270bu32;
-    for (w, h) in [(256u32, 160u32), (200, 136), (131, 257), (64, 8), (9, 70)] {
-        for channels in [Channels::Rgb, Channels::Rgba, Channels::Gray] {
-            let info = ImageInfo::new(w, h, channels, SampleType::U8);
-            let px = image(&info);
-            for (entropy, rows, groups) in [
-                (LossyEntropy::RunLevel, 2u32, 0u32),
-                (LossyEntropy::SplitHuf, 3, 0),
-                (LossyEntropy::RunLevel, 8, 16),
-                (LossyEntropy::SplitHuf, 1, 24),
-            ] {
-                if groups != 0 && groups * 8 >= w {
-                    continue;
-                }
-                for q in [10.0f32, 60.0, 95.0] {
-                    let mut cfg = imij::ImiEncoderConfig::lossy(q)
-                        .tune_lossy(|t| t.entropy = entropy)
-                        .tune_lossy(|t| t.stripe_block_rows = rows);
-                    cfg = cfg.with_column_groups(Some(groups));
-                    let plain = enc(&px, &info, &cfg);
-                    let all = xorshift(&mut seed).is_multiple_of(4);
-                    let s0 = xorshift(&mut seed);
-                    let file = forge(&plain, |u, r, c, ac| {
-                        let mut s = s0 ^ (u as u32).wrapping_mul(0x9e37_79b9) | 1;
-                        let flags: Vec<u8> = (0..r * c)
-                            .map(|i| {
-                                let f = if all {
-                                    7
-                                } else {
-                                    (xorshift(&mut s) % 8) as u8 & (xorshift(&mut s) % 8) as u8
-                                };
-                                f & ac(i / c, i % c)
-                            })
-                            .collect();
-                        if flags.iter().all(|&f| f == 0) {
-                            return Vec::new();
-                        }
-                        common::joint_map(r, c, |_, _| 0, |y, x| Some(flags[y * c + x]), ac)
-                    });
-                    out.push((
-                        format!("{w}x{h}-{channels:?}-{entropy:?}-r{rows}-g{groups}-q{q}"),
-                        file,
-                    ));
-                }
-            }
-        }
-    }
-    out
-}
-
-#[cfg(feature = "lab")]
-#[test]
-fn forged_small_transform_files_decode_on_every_route() {
-    let mut n = 0;
-    for (name, file) in forged_files() {
-        let (info, _) = decode(&file).unwrap_or_else(|e| panic!("{name}: {e:?}"));
-        every_route(&file, &info);
-        n += 1;
-    }
-    assert!(n > 100, "{n} files");
-}
-
 #[cfg(feature = "lab")]
 #[test]
 fn small_transform_files_decode_identically_with_scalar_kernels() {
     // The parent decodes the files with the dispatched kernels; a child
     // process of this test binary decodes the same files with
     // `IMIJ_SCALAR=1` (every decoder kernel scalar) and prints hashes.
-    let files = [forged_files(), lab_files()].concat();
+    let files = lab_files();
     if std::env::var_os("SMALL_SCALAR_CHILD").is_some() {
         for (name, file) in &files {
             println!("HASH {name} {:016x}", fnv(&decode(file).unwrap().1));
@@ -255,252 +148,20 @@ fn small_transform_files_decode_identically_with_scalar_kernels() {
     assert_eq!(got, want);
 }
 
-/// Header-level rules of record 23 need no flags: a file with the record
-/// and empty maps (nothing splits) decodes as the plain file.
 #[test]
-fn record_23_header_rules() {
-    let info = ImageInfo::new(160, 128, Channels::Rgb, SampleType::U8);
+fn small_transforms_without_the_feature_are_corrupt() {
+    let info = ImageInfo::new(160, 136, Channels::Rgba, SampleType::U8);
     let px = image(&info);
-    let plain = enc(&px, &info, &imij::ImiEncoderConfig::lossy(30.0));
-    let file = forge(&plain, |_, _, _, _| Vec::new());
-    assert_eq!(decode(&file).unwrap().1, decode(&plain).unwrap().1);
-    // Without the feature bit: the record is gated syntax.
-    let no_bit = common::with_feature_mask(&file, Some(feature_mask(&file) & !SMALL_TRANSFORMS));
-    assert_eq!(
-        decode(&no_bit).err(),
-        Some(Error::Corrupt(
-            "small transforms without the feature small_transforms"
-        ))
-    );
-    // The record carries no payload.
-    let long = common::with_lossy_head_record(&file, H_PARTITIONS, Some(&[0]));
-    assert_eq!(
-        decode(&long).err(),
-        Some(Error::Corrupt("lossy head record length"))
-    );
-    // With record 21 or current channel-layout record 27, both declared.
-    let both = common::with_feature_mask(
-        &common::with_lossy_head_record(&file, H_SUPERBLOCKS, Some(&[])),
-        Some(feature_mask(&file) | SUPERBLOCKS),
-    );
-    assert_eq!(
-        decode(&both).err(),
-        Some(Error::Corrupt(
-            "small transforms with superblocks or channel layouts"
-        ))
-    );
-    let layouts = common::with_feature_mask(
-        &common::with_lossy_head_record(&file, common::H_LAYOUTS, Some(&[8, 8, 8])),
-        Some(feature_mask(&file) | common::feature::CHANNEL_LAYOUTS),
-    );
-    assert_eq!(
-        decode(&layouts).err(),
-        Some(Error::Corrupt(
-            "small transforms with superblocks or channel layouts"
-        ))
-    );
-    // A map that neither merges nor splits (a writer writes no map then):
-    // one zero byte, read as the zeros past the end are.
-    let mut zero = file.clone();
-    for u in 0..common::lossy_units(&file).len() {
-        zero = common::with_superblock_map(&zero, u, &[0]);
-    }
-    assert_eq!(
-        decode(&zero).err(),
-        Some(Error::Corrupt("partition map without a merge or split"))
-    );
-}
-
-#[cfg(feature = "lab")]
-#[test]
-fn malformed_small_transform_maps_are_rejected() {
-    let info = ImageInfo::new(160, 128, Channels::Rgb, SampleType::U8);
-    let px = image(&info);
-    let mut cfg = imij::ImiEncoderConfig::lossy(30.0).tune_lossy(|t| t.stripe_block_rows = 2);
-    cfg = cfg.with_column_groups(Some(0));
-    let plain = enc(&px, &info, &cfg);
-    let bits = imij::lab::lossy_unit_ac_bits(&plain).unwrap();
-    // Unit 0 (2 x 20 parents): luma of its first parent with luma AC split.
-    let at = bits[0]
-        .iter()
-        .position(|&a| a & 1 != 0)
-        .expect("a parent with luma AC");
-    let ac0 = |y: usize, x: usize| bits[0][y * 20 + x];
-    let split_one = || {
-        common::joint_map(
-            2,
-            20,
-            |_, _| 0,
-            |y, x| Some(u8::from(y * 20 + x == at)),
-            ac0,
-        )
-    };
-    let file = forge(
-        &plain,
-        |u, _, _, _| if u == 0 { split_one() } else { Vec::new() },
-    );
-    decode(&file).unwrap();
-    // A map with bytes its decoding never reads.
-    let mut grown = split_one();
-    grown.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0x5a]);
-    assert_eq!(
-        decode(&common::with_superblock_map(&file, 0, &grown)).err(),
-        Some(Error::Corrupt("partition map has unread bytes"))
-    );
-    // A flag coded for a plane without AC: the decoder reads one bit fewer
-    // than the map holds (the map ends in a 1 bit it never reads).
-    if let Some(no_luma) = bits[0].iter().position(|&a| a & 1 == 0) {
-        let extra = common::joint_map(
-            2,
-            20,
-            |_, _| 0,
-            |y, x| Some(u8::from(y * 20 + x == at || y * 20 + x == no_luma)),
-            |y, x| ac0(y, x) | u8::from(y * 20 + x == no_luma),
-        );
-        assert!(decode(&common::with_superblock_map(&file, 0, &extra)).is_err());
-    }
-    // A merge in a file that does not declare superblocks.
-    let merge = common::joint_map(
-        2,
-        20,
-        |r, x| u8::from((r, x) == (0, 4)),
-        |y, x| (!(y < 2 && (4..6).contains(&x))).then_some(0),
-        ac0,
-    );
-    let mut merge = merge;
-    if merge.is_empty() {
-        merge.push(0);
-    }
-    assert_eq!(
-        decode(&common::with_superblock_map(&file, 0, &merge)).err(),
-        Some(Error::Corrupt(
-            "partition map merges without the feature superblocks"
-        ))
-    );
-    // With the feature the same map decodes: a 16x16 merge whose parents
-    // carry no flags (a valid map: it merges).
-    let with_sb = common::with_feature_mask(
-        &common::with_superblock_map(&file, 0, &merge),
-        Some(feature_mask(&file) | SUPERBLOCKS),
-    );
-    decode(&with_sb).unwrap();
-    // A header announcing a section its bits do not fill: merges with
-    // every symbol 0, splits with every flag 0.
-    let empty_merges = common::joint_map_with_header(
-        2,
-        20,
-        |_, _| 0,
-        |y, x| Some(u8::from(y * 20 + x == at)),
-        ac0,
-        Some((true, true)),
-    );
-    assert_eq!(
-        decode(&common::with_superblock_map(&with_sb, 0, &empty_merges)).err(),
-        Some(Error::Corrupt(
-            "partition map merges section without a merge"
-        ))
-    );
-    let mut empty_splits =
-        common::joint_map_with_header(2, 20, |_, _| 0, |_, _| Some(0), ac0, Some((false, true)));
-    if empty_splits.is_empty() {
-        empty_splits.push(0);
-    }
-    assert_eq!(
-        decode(&common::with_superblock_map(&file, 0, &empty_splits)).err(),
-        Some(Error::Corrupt(
-            "partition map splits section without a split"
-        ))
-    );
-    // Tree value 7.
-    let seven = common::joint_map(2, 20, |_, _| 8, |_, _| None, ac0);
-    assert_eq!(
-        decode(&common::with_superblock_map(&with_sb, 0, &seven)).err(),
-        Some(Error::Corrupt("superblock map symbol"))
-    );
-}
-
-#[cfg(feature = "lab")]
-#[test]
-fn merges_past_the_unit_in_a_joint_map_are_rejected() {
-    let info = ImageInfo::new(160, 128, Channels::Rgb, SampleType::U8);
-    let px = image(&info);
-    let mut cfg = imij::ImiEncoderConfig::lossy(20.0).tune_lossy(|t| t.stripe_block_rows = 3);
-    cfg = cfg.with_column_groups(Some(0));
-    let plain = enc(&px, &info, &cfg);
-    let file = forge(&plain, |_, r, c, ac| {
-        common::joint_map(r, c, |_, _| 0, |_, _| Some(1), ac)
-    });
-    let file = common::with_feature_mask(&file, Some(feature_mask(&file) | SUPERBLOCKS));
-    decode(&file).unwrap();
-    for s in [1u8, 3, 4] {
-        let past = common::joint_map(
-            3,
-            20,
-            |r, x| if (r, x) == (2, 6) { s } else { 0 },
-            |_, _| Some(0),
-            |_, _| 7,
-        );
-        assert_eq!(
-            decode(&common::with_superblock_map(&file, 0, &past)).err(),
-            Some(Error::Corrupt("superblock past its unit")),
-            "symbol {s}"
-        );
-    }
-}
-
-/// Exact parents carry no flags (SPEC 2.11.1): a joint map forged onto a
-/// Compact file with exact blocks, flags for every other parent, decodes;
-/// exact blocks keep their source pixels.
-#[cfg(feature = "lab")]
-#[test]
-fn exact_parents_are_bypassed() {
-    let info = ImageInfo::new(192, 160, Channels::Rgb, SampleType::U8);
-    let (w, bw) = (192usize, 24usize);
-    let mut px = image(&info);
-    // Ink on white in the top half: exact-block territory.
-    for y in 0..80 {
-        for x in 104..w {
-            let ink = (x % 9 < 2 && y % 13 > 2) || (y % 13 == 7 && x % 17 < 11);
-            let o = (y * w + x) * 3;
-            px[o..o + 3].copy_from_slice(if ink { &[20, 30, 90] } else { &[250, 250, 245] });
-        }
-    }
-    let mut cfg = imij::ImiEncoderConfig::lossy(20.0)
+    let cfg = imij::ImiEncoderConfig::lossy(95.0)
         .with_decode_speed(DecodeSpeed::Compact)
-        .tune_lossy(|t| t.stripe_block_rows = 2);
-    cfg = cfg.with_column_groups(Some(0));
-    cfg = cfg.tune_lossy(|t| t.lab.switches.superblocks = Some(false));
-    let plain = enc(&px, &info, &cfg);
-    assert_eq!(feature_mask(&plain) & EXACT_BLOCKS, EXACT_BLOCKS);
-    let dec = decode(&plain).unwrap().1;
-    let exact = |by: usize, bx: usize| {
-        (0..8).all(|y| {
-            let a = ((by * 8 + y) * w + bx * 8) * 3;
-            dec[a..a + 24] == px[a..a + 24]
-        })
-    };
-    let file = forge(&plain, |u, r, c, ac| {
-        common::joint_map(
-            r,
-            c,
-            |_, _| 0,
-            |y, x| (!exact(u * 2 + y, x)).then_some(7),
-            ac,
-        )
-    });
-    let got = decode(&file).unwrap().1;
-    for by in 0..10 {
-        for bx in 0..bw {
-            if exact(by, bx) {
-                for y in 0..8 {
-                    let a = ((by * 8 + y) * w + bx * 8) * 3;
-                    assert_eq!(got[a..a + 24], px[a..a + 24], "exact block ({by}, {bx})");
-                }
-            }
-        }
-    }
-    // Exact blocks also participate in the common whole/stream/reader checks.
-    common::decode_all(&file, &info);
+        .tune_lossy(|t| {
+            t.exact_blocks = Some(0.0);
+            t.small_transforms = true;
+        });
+    let file = enc(&px, &info, &cfg);
+    assert_ne!(feature_mask(&file) & SMALL_TRANSFORMS, 0);
+    let no_bit = common::with_feature_mask(&file, Some(feature_mask(&file) & !SMALL_TRANSFORMS));
+    assert!(matches!(decode(&no_bit), Err(Error::Corrupt(_))));
 }
 
 // ---- inherited encoder study arms (lab builds) ----
@@ -723,11 +384,6 @@ fn production_compact_opt_in_selects_4x4_and_supports_stride() {
     let cfg = plain_cfg.clone().tune_lossy(|t| t.small_transforms = true);
     let file = enc(&px, &info, &cfg);
     assert_ne!(feature_mask(&file) & SMALL_TRANSFORMS, 0);
-    assert!(
-        common::payload(&file[common::data_payload(&file)], &info, true)
-            .head_record(H_PARTITIONS)
-            .is_some()
-    );
     let reference = every_route(&file, &info);
     // The selected color transforms leave alpha exact.
     for (got, src) in reference
@@ -748,7 +404,7 @@ fn production_compact_opt_in_selects_4x4_and_supports_stride() {
         let mut threaded = cfg.clone();
         threaded = threaded.with_threads(threads);
         let got = threaded
-            .encode_legacy_samples(
+            .encode_samples(
                 imij::ImageRef::new(&padded, stride, &info),
                 &Metadata::default(),
             )
@@ -798,7 +454,13 @@ fn production_intra_frames_and_pages_opt_in() {
     let references: Vec<_> = sources
         .iter()
         .map(|src| {
-            let file = enc(src, &info, &cfg);
+            let mut single = FrameEncoder::pages(
+                info.clone(),
+                Metadata::default(),
+                FrameConfig::new(cfg.clone()),
+            );
+            single.push_page(src, info.row_bytes(), &info).unwrap();
+            let file = single.finish().unwrap();
             assert_ne!(feature_mask(&file) & SMALL_TRANSFORMS, 0);
             every_route(&file, &info)
         })

@@ -259,6 +259,59 @@ impl LossyUnit<'_> {
     pub(crate) fn inspection_entropy_bytes(&self) -> usize {
         self.entropy.len()
     }
+    #[cfg(all(test, feature = "lab", feature = "encode"))]
+    pub(crate) fn inspection_ac_slice(&self) -> Result<&[u8], Error> {
+        Ok(self.ac_entropy()?.0)
+    }
+    #[cfg(all(test, feature = "lab", feature = "encode"))]
+    pub(crate) fn inspection_compact(&self) -> bool {
+        self.compact
+    }
+    #[cfg(all(feature = "lab", feature = "encode"))]
+    pub(crate) fn inspect_partitions<C: Fn() -> bool + Sync>(
+        &self,
+        session: &DecodeSession<C>,
+    ) -> Result<([u64; 3], u64, [u64; 3], u64), Error> {
+        let rect = self.setup.group_rect(self.id)?;
+        let bw = rect.width().div_ceil(8) as usize;
+        let bh = rect.height().div_ceil(8) as usize;
+        let mut shapes = [0u64; 3];
+        let mut merged_parents = 0u64;
+        let mut splits = [0u64; 3];
+        self.setup.settings.visit_unit(
+            &self.settings,
+            bh as u32,
+            bw as u32,
+            self.setup.declared,
+            session,
+            |cy, cx, state| {
+                let (x, y) = (cx as usize * 2, cy as usize * 2);
+                let (cw, ch) = (2.min(bw - x), 2.min(bh - y));
+                let part = state.partition() as usize;
+                let plans = state.plane_plans();
+                for yy in 0..ch {
+                    for xx in 0..cw {
+                        let j = yy * 2 + xx;
+                        let role = superblock::PARTITIONS[part][j];
+                        if role != 0 {
+                            merged_parents += 1;
+                            if (1..=3).contains(&role) {
+                                shapes[(role - 1) as usize] += 1;
+                            }
+                        } else {
+                            for c in 0..3 {
+                                if plans[j * 3 + c] == 1 {
+                                    splits[c] += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        Ok((shapes, merged_parents, splits, self.settings.len() as u64))
+    }
     fn settings_work(&self) -> u128 {
         let rect = self
             .setup

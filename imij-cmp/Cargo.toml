@@ -11,7 +11,7 @@ description = "IMI, JPEG, JPEG XL and AVIF: persisted size, quality and decode s
 [workspace]
 
 [dependencies]
-imij = { path = "../imij", features = ["lab", "native-jpeg"] }
+imij = { path = "../imij", features = ["lab"] }
 # jxl-encoder main with `LosslessConfig::with_fast_decode` (02850e60).
 jxl-encoder = { git = "https://github.com/imazen/jxl-encoder", rev = "2b13266e84cd125d38321c885f45b5c496eae9e4", default-features = false, features = ["std", "parallel", "jpeg-reencoding"] }
 # zenjxl-decoder PR #61 (fused prefix-code LUT fast path).

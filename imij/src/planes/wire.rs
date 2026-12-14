@@ -4,7 +4,9 @@
 //! began with `PSET` and a version, are not read. The locator framing is
 //! version 1 and unchanged.
 use super::*;
-use crate::parse::records::{head_records, put_record};
+use crate::parse::records::head_records;
+#[cfg(feature = "encode")]
+use crate::parse::records::put_record;
 use alloc::string::String;
 
 pub(super) const DATA: [u8; 4] = *b"pDAT";
@@ -28,6 +30,7 @@ pub(super) fn chunk_len(payload: u64) -> Result<u64, Error> {
         .checked_add(4 + crate::varint_len(n) as u64)
         .ok_or(Error::TooLarge)
 }
+#[cfg(feature = "encode")]
 pub(super) fn chunk(out: &mut Vec<u8>, tag: &[u8; 4], payload: &[u8]) -> Result<(), Error> {
     append(out, tag)?;
     let mut n = (payload.len() as u64)
@@ -44,6 +47,7 @@ pub(super) fn chunk(out: &mut Vec<u8>, tag: &[u8; 4], payload: &[u8]) -> Result<
     append(out, payload)
 }
 
+#[cfg(feature = "encode")]
 pub(super) fn footer(offset: u64, index_len: u64, file_len: u64) -> [u8; 37] {
     let mut out = [0u8; 37];
     out[..4].copy_from_slice(&LOCATOR);
@@ -105,10 +109,12 @@ pub(super) fn payload<'a>(bytes: &'a [u8], tag: &[u8; 4]) -> Result<&'a [u8], Er
     Err(Error::Corrupt("plane chunk length overflow"))
 }
 
+#[cfg(feature = "encode")]
 struct Writer {
     bytes: Vec<u8>,
     max: usize,
 }
+#[cfg(feature = "encode")]
 impl Writer {
     fn new(limits: PlaneSetLimits) -> Writer {
         Writer {
@@ -225,6 +231,7 @@ impl<'a> Reader<'a> {
     }
 }
 
+#[cfg(feature = "encode")]
 fn role_byte(role: &PlaneRole) -> u8 {
     match role {
         PlaneRole::Auxiliary => 0,
@@ -268,6 +275,7 @@ fn read_role(r: &mut Reader<'_>, limits: PlaneSetLimits) -> Result<PlaneRole, Er
     })
 }
 
+#[cfg(feature = "encode")]
 pub(super) fn encode(
     dir: &Directory,
     limits: PlaneSetLimits,
@@ -276,6 +284,7 @@ pub(super) fn encode(
     encode_with_pages(dir, limits, version, dir.pages.as_ref())
 }
 
+#[cfg(feature = "encode")]
 pub(super) fn encode_with_pages(
     dir: &Directory,
     limits: PlaneSetLimits,
@@ -825,63 +834,8 @@ mod tests {
             offset,
         )
     }
-    const DIR_VERSION: u8 = if cfg!(feature = "v3") {
-        crate::parse::header::HEADER_VERSION
-    } else {
-        4
-    };
+    const DIR_VERSION: u8 = 4;
 
-    #[cfg(feature = "v3")]
-    #[test]
-    fn directory_ids_follow_enclosing_header_version() {
-        let (dir, end) = directory(8, 8, 4, 4);
-        let limits = PlaneSetLimits::default();
-        let current = encode(&dir, limits, crate::parse::header::HEADER_VERSION).unwrap();
-        let mut legacy = Vec::new();
-        head_records(&current, |id, payload| {
-            let old_id = match id {
-                D_PRIMARY => 1,
-                D_TILES => 3,
-                D_PLANES => 5,
-                D_ATTACHMENTS => 7,
-                _ => unreachable!(),
-            };
-            put_record(&mut legacy, old_id, payload);
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(
-            encode(&dir, limits, crate::parse::header::HEADER_VERSION_2).unwrap(),
-            legacy
-        );
-        // The optional attachments record also had an id in version 2.
-        put_record(&mut legacy, 7, &[0; 4]);
-
-        let decoded_current =
-            decode(&current, limits, end, crate::parse::header::HEADER_VERSION).unwrap();
-        let decoded_legacy =
-            decode(&legacy, limits, end, crate::parse::header::HEADER_VERSION_2).unwrap();
-        assert_eq!(decoded_legacy.primary_len, decoded_current.primary_len);
-        assert_eq!(decoded_legacy.planes, decoded_current.planes);
-        assert_eq!(decoded_legacy.attachments, decoded_current.attachments);
-        assert_eq!(decoded_legacy.records.len(), decoded_current.records.len());
-        for (old, new) in decoded_legacy.records.iter().zip(&decoded_current.records) {
-            assert_eq!((old.offset, old.len), (new.offset, new.len));
-        }
-        assert!(matches!(
-            decode(&legacy, limits, end, crate::parse::header::HEADER_VERSION),
-            Err(Error::Unsupported("unknown plane directory record"))
-        ));
-        assert!(matches!(
-            decode(
-                &current,
-                limits,
-                end,
-                crate::parse::header::HEADER_VERSION_2
-            ),
-            Err(Error::Unsupported("unknown plane directory record"))
-        ));
-    }
     #[test]
     fn reject_overlap_gap_aliases_and_trailing_index_bytes() {
         let (mut d, end) = directory(8, 8, 4, 4);

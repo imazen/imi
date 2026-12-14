@@ -13,40 +13,35 @@
 //! band scratch to feed taller groups. Source, index-scratch and writer
 //! buffering remain explicit caller responsibilities.
 
-#[cfg(all(feature = "std", feature = "v3"))]
+#[cfg(feature = "std")]
 mod append;
 #[cfg(feature = "std")]
 pub(crate) mod checked;
-#[cfg(all(feature = "std", feature = "v3"))]
+#[cfg(feature = "std")]
 mod forward;
-#[cfg(all(feature = "std", feature = "v3"))]
+#[cfg(feature = "std")]
 mod growing;
-#[cfg(all(feature = "std", feature = "v3"))]
+#[cfg(feature = "std")]
 mod indexed;
 #[cfg(feature = "std")]
 pub(crate) mod lossy;
 #[cfg(feature = "std")]
 pub(crate) mod spool;
-#[cfg(all(feature = "std", feature = "v3"))]
+#[cfg(feature = "std")]
 pub use append::AppendRowsEncoder;
 #[cfg(feature = "std")]
-pub use checked::ChecksummedGroupConfig;
-#[cfg(all(feature = "std", feature = "v3"))]
-pub use checked::ChecksummedGroupEncoder;
-#[cfg(all(feature = "std", feature = "v3"))]
+pub use checked::{ChecksummedGroupConfig, ChecksummedGroupEncoder};
+#[cfg(feature = "std")]
 pub use forward::{
     ForwardBandConfig, ForwardRowConfig, encode_forward_bands_indexed, encode_forward_rows_indexed,
 };
-#[cfg(all(feature = "std", feature = "v3"))]
+#[cfg(feature = "std")]
 pub use growing::GrowingHeightGroupEncoder;
-#[cfg(all(feature = "std", feature = "v3"))]
+#[cfg(feature = "std")]
 pub use indexed::IndexedGroupEncoder;
-#[cfg(all(feature = "std", feature = "v3"))]
-pub use lossy::encode_lossy_bounded;
 #[cfg(feature = "std")]
 pub use lossy::{
-    BoundedLossyConfig, BoundedLossyPasses, BoundedLossyPlan, BoundedLossySession,
-    BoundedLossyStep, BoundedStream, LossyUnitIndex,
+    BoundedLossyPasses, BoundedLossyPlan, BoundedLossySession, BoundedLossyStep, BoundedStream,
 };
 
 pub use crate::v4::GroupEncodeSession;
@@ -147,53 +142,6 @@ pub(crate) fn encode_row_groups(
     let group_cfg = GroupEncodeConfig::from_config(cfg, groups)?;
     let bpp = info.bytes_per_pixel();
     let mut session = GroupEncodeSession::with_groups(info.clone(), meta, group_cfg)?;
-    let mut out = Vec::new();
-    loop {
-        // The initial header, and then every completed group, must be
-        // transferred before the session can request the next rectangle.
-        let count = session.output().len();
-        out.try_reserve(count).map_err(|_| Error::TooLarge)?;
-        out.extend_from_slice(session.output());
-        session.consume_output(count)?;
-        let Some(rect) = session.next_group() else {
-            break;
-        };
-        pulse.check().map_err(|_| Error::Cancelled)?;
-        let start = (rect.y as usize)
-            .checked_mul(stride)
-            .and_then(|o| o.checked_add((rect.x as usize).checked_mul(bpp)?))
-            .ok_or(Error::TooLarge)?;
-        let rows = rect.height as usize;
-        let end = if rows == 0 {
-            start
-        } else {
-            start
-                .checked_add((rows - 1).checked_mul(stride).ok_or(Error::TooLarge)?)
-                .and_then(|o| o.checked_add((rect.width as usize).checked_mul(bpp)?))
-                .ok_or(Error::TooLarge)?
-        };
-        let slice = pixels
-            .get(start..end)
-            .ok_or(Error::InvalidInput("pixel buffer too small"))?;
-        session.push_group(slice, stride)?;
-    }
-    session.finish()?;
-    crate::checksum::finish_file(out, cfg.checksum_algorithm())
-}
-
-#[cfg(feature = "v3")]
-pub(crate) fn encode_legacy_row_groups(
-    pixels: &[u8],
-    stride: usize,
-    info: &ImageInfo,
-    meta: &Metadata,
-    cfg: &crate::ImiEncoderConfig,
-    groups: crate::RowGroups,
-    pulse: &dyn how_far::Pulse,
-) -> Result<Vec<u8>, Error> {
-    let group_cfg = GroupEncodeConfig::from_config(cfg, groups)?;
-    let bpp = info.bytes_per_pixel();
-    let mut session = NativeGroupEncodeSession::with_groups(info.clone(), meta, group_cfg)?;
     let mut out = Vec::new();
     loop {
         // The initial header, and then every completed group, must be
@@ -425,15 +373,6 @@ pub(crate) struct NativeGroupEncodeSession {
 }
 
 impl NativeGroupEncodeSession {
-    #[cfg(feature = "v3")]
-    pub(crate) fn with_groups(
-        info: ImageInfo,
-        meta: &Metadata,
-        cfg: GroupEncodeConfig,
-    ) -> Result<Self, Error> {
-        Self::new_inner(info, meta, cfg, false).map(|(session, _)| session)
-    }
-
     /// A nested lossless image coded group by group (the bounded lossy
     /// encoder's DC image): the DATA head an outer payload embeds, and a
     /// session with the file header already consumed. Each pushed group's
@@ -552,17 +491,6 @@ impl NativeGroupEncodeSession {
             return Err(Error::TooLarge);
         }
         Ok(())
-    }
-
-    #[cfg(feature = "v3")]
-    fn new_inner(
-        info: ImageInfo,
-        meta: &Metadata,
-        cfg: GroupEncodeConfig,
-        indexed: bool,
-    ) -> Result<(Self, u64), Error> {
-        let rows = cfg.rows.min(info.height);
-        Self::new_rows(info, meta, cfg, indexed, rows, None)
     }
 
     /// [`Self::new_inner`] writing `head_rows` as the stripe height (a nested
@@ -1146,15 +1074,6 @@ impl NativeGroupEncodeSession {
             self.x = 0;
             self.y += g.height;
         }
-    }
-
-    /// Require every group and all output to have been consumed.
-    #[cfg(feature = "v3")]
-    pub fn finish(self) -> Result<(), Error> {
-        if !self.is_finished() {
-            return Err(Error::InvalidInput("incomplete group image"));
-        }
-        Ok(())
     }
 }
 

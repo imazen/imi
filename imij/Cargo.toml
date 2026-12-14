@@ -12,13 +12,9 @@ publish = false
 encode = ["near-lossless", "misa77/compress"]
 blake3 = ["dep:blake3"]
 sha2 = ["dep:sha2"]
-# Historical v2 native-component experiment. Never accepted by v3 or upgrades.
-native-jpeg = ["v3"]
-# Decode and encode historical V2 and V3 images, and migrate them to V4. Opt-in.
-v3 = []
 default = ["encode", "std", "extended", "avx512", "rayon"]
 # Entropy-coder experiments used by imij-bench (not part of the format).
-lab = ["encode", "v3"]
+lab = ["encode"]
 # Fuzz/corruption-test hooks (`imij::__fuzz`): raw MinLZ block and fast-LZ
 # group entry points. Doc-hidden, unstable, never in default features.
 __fuzz = []
@@ -100,7 +96,7 @@ required-features = ["lab"]
 
 [[example]]
 name = "v4_range_settings_study"
-required-features = ["std", "encode", "v3"]
+required-features = ["std", "encode"]
 
 [[example]]
 name = "parity"
@@ -147,20 +143,12 @@ name = "smallxf_probe_20261011"
 required-features = ["encode", "std", "lab"]
 
 [[example]]
-name = "smallxf_stats_20261011"
-required-features = ["std", "lab"]
-
-[[example]]
 name = "smallxf_kernels_20261011"
 required-features = ["std", "lab"]
 
 [[example]]
 name = "resource_probe"
 required-features = ["encode", "std"]
-
-[[example]]
-name = "unit_table_bench"
-required-features = ["encode", "std", "lab"]
 
 [[example]]
 name = "bilevel_lab"
@@ -176,7 +164,7 @@ required-features = ["encode", "std", "rayon"]
 
 [[example]]
 name = "group_encode"
-required-features = ["encode", "std", "v3"]
+required-features = ["encode", "std"]
 
 [[example]]
 name = "native_decode_probe_20261013"
@@ -196,7 +184,7 @@ required-features = ["encode"]
 
 [[test]]
 name = "alpha_modes"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "baseline_types"
@@ -204,7 +192,7 @@ required-features = ["encode"]
 
 [[test]]
 name = "bilevel"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "block_lab"
@@ -212,11 +200,11 @@ required-features = ["encode"]
 
 [[test]]
 name = "bounded_lossy"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "bounded_lossy_session"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "budgeted_one_pass"
@@ -224,11 +212,11 @@ required-features = ["encode", "std", "lab"]
 
 [[test]]
 name = "checksum"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "checksum_writers"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "codec_animation"
@@ -284,7 +272,7 @@ required-features = ["encode"]
 
 [[test]]
 name = "container"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "corrupt"
@@ -300,11 +288,11 @@ required-features = ["encode"]
 
 [[test]]
 name = "decode_resource_rows"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "decode_resources"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "decoder_memory"
@@ -324,7 +312,7 @@ required-features = ["encode"]
 
 [[test]]
 name = "exact_blocks"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "ext32"
@@ -340,7 +328,7 @@ required-features = ["encode"]
 
 [[test]]
 name = "frames_inter_64"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "frames_owned"
@@ -352,27 +340,27 @@ required-features = ["encode"]
 
 [[test]]
 name = "group_append_rows"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "group_checksum"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "group_forward_bands"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "group_forward_rows"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "group_growing"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "group_index"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "group_session"
@@ -380,23 +368,15 @@ required-features = ["encode"]
 
 [[test]]
 name = "inter_maps"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "jpeg_coefficients"
 required-features = ["encode"]
 
 [[test]]
-name = "jpeg_native"
-required-features = ["encode"]
-
-[[test]]
 name = "lab_seed_bank"
 required-features = ["encode"]
-
-[[test]]
-name = "large_payloads"
-required-features = ["encode", "v3"]
 
 [[test]]
 name = "lz_corruption"
@@ -407,32 +387,24 @@ name = "lz_corruption_hooks"
 required-features = ["encode", "__fuzz"]
 
 [[test]]
-name = "lossy_presence"
-required-features = ["encode", "v3"]
-
-[[test]]
 name = "lossy_u32"
 required-features = ["encode"]
 
 [[test]]
 name = "malformed"
-required-features = ["encode", "v3"]
-
-[[test]]
-name = "matrix"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "mixed_pages"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "model_grammar"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "near_lossless"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "pixel_checksum"
@@ -480,11 +452,11 @@ required-features = ["encode"]
 
 [[test]]
 name = "readiness_20261005"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "region"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "region_observed"
@@ -492,7 +464,7 @@ required-features = ["encode"]
 
 [[test]]
 name = "run_cap"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "samples"
@@ -500,7 +472,7 @@ required-features = ["encode"]
 
 [[test]]
 name = "samples_decorrelation"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "science"
@@ -516,7 +488,7 @@ required-features = ["encode"]
 
 [[test]]
 name = "scientific_profile"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "sequence_items"
@@ -528,19 +500,15 @@ required-features = ["encode"]
 
 [[test]]
 name = "small_transforms"
-required-features = ["encode", "v3"]
-
-[[test]]
-name = "spec_proof"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "subblocks"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "superblocks"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "table_counts"
@@ -548,7 +516,7 @@ required-features = ["encode"]
 
 [[test]]
 name = "template"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "trellis"
@@ -559,20 +527,12 @@ name = "trellis_lab_switches"
 required-features = ["encode"]
 
 [[test]]
-name = "unit_table"
-required-features = ["encode", "v3"]
-
-[[test]]
-name = "upgrade"
-required-features = ["encode", "v3"]
-
-[[test]]
 name = "adaptive_color"
 required-features = ["encode"]
 
 [[test]]
 name = "v4_bounded_lossy"
-required-features = ["encode", "lab"]
+required-features = ["encode"]
 
 [[test]]
 name = "v1_roundtrip"
@@ -584,7 +544,7 @@ required-features = ["encode"]
 
 [[test]]
 name = "validation"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "value_tables"
@@ -592,11 +552,11 @@ required-features = ["encode"]
 
 [[example]]
 name = "append_rows"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[example]]
 name = "bounded_lossy_rss"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[example]]
 name = "calibration_effort_probe"
@@ -639,12 +599,8 @@ name = "profile_refuse_20261005"
 required-features = ["encode"]
 
 [[example]]
-name = "registry_seeds"
-required-features = ["encode"]
-
-[[example]]
 name = "rewrite_width"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[example]]
 name = "scientific_block"
@@ -652,7 +608,7 @@ required-features = ["encode"]
 
 [[example]]
 name = "scientific_region"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "group_encode"
@@ -660,7 +616,7 @@ required-features = ["encode"]
 
 [[example]]
 name = "portrait_decode_bench"
-required-features = ["std", "rayon", "encode", "v3"]
+required-features = ["std", "rayon", "encode"]
 
 [[example]]
 name = "v4_browser_fixtures"
@@ -676,12 +632,12 @@ required-features = ["std", "lab"]
 
 [[test]]
 name = "ac_scale"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "bounded_lossy_passes"
-required-features = ["encode", "v3"]
+required-features = ["encode"]
 
 [[test]]
 name = "bounded_lossy_plan_alloc"
-required-features = ["encode", "v3"]
+required-features = ["encode"]

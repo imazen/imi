@@ -83,10 +83,6 @@ impl NumericModel {
             profile.check_numeric(&parsed)?;
         }
         let checks = super::OwnedChecks::read_tail(&head[input.pos..], session)?;
-        #[cfg(feature = "v3")]
-        if parsed.hint.is_some() || parsed.reserve.is_some() || parsed.unit_ordinals {
-            return Err(Error::Corrupt("legacy numeric index record in V4 setup"));
-        }
         let output_map = crate::v1::OutMap::new(&parsed.info, &parsed.layout);
         Ok(Self {
             parsed,
@@ -192,6 +188,38 @@ impl NumericModel {
             .iter()
             .map(|map| (alloc::format!("{:?}", map.mode), map.bits))
             .collect()
+    }
+
+    #[cfg(feature = "lab")]
+    pub(crate) fn is_palette_stripe(&self, entropy: &[u8]) -> Result<bool, Error> {
+        let (entropy, _) = self
+            .checks
+            .as_ref()
+            .map_or(Ok((entropy, &[][..])), |checks| {
+                checks.split(super::CheckScope::GroupPixels, entropy)
+            })?;
+        let p = &self.parsed;
+        if p.quick || p.pal.is_none() {
+            return Ok(false);
+        }
+        let coder_count = 1 + usize::from(p.zstd_groups) + usize::from(p.fast_lz_groups);
+        let (tag, body) = if coder_count == 1 {
+            (super::GROUP_TAG_BASELINE, entropy)
+        } else {
+            let Some((&tag, body)) = entropy.split_first() else {
+                return Err(Error::Corrupt("V4 lossless group tag"));
+            };
+            (tag, body)
+        };
+        if tag != super::GROUP_TAG_BASELINE {
+            return Ok(false);
+        }
+        if let Some(tbl) = p.adaptive_models.as_deref() {
+            return Ok(tbl
+                .split_special_stripe(p.layout.slot_channel.len(), body)?
+                .is_some_and(|s| s.first() == Some(&crate::v1::PAL_STRIPE)));
+        }
+        Ok(body.first() == Some(&crate::v1::PAL_STRIPE))
     }
 
     /// The same deterministic reconstruction bound is used by complete-input

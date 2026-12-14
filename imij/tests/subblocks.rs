@@ -51,7 +51,7 @@ fn pixels(info: &ImageInfo) -> Vec<u8> {
 }
 
 fn encode(info: &ImageInfo, source: &[u8], cfg: &ImiEncoderConfig) -> Vec<u8> {
-    cfg.encode_legacy_samples(
+    cfg.encode_samples(
         imij::ImageRef::new(source, info.row_bytes(), info),
         &Metadata::default(),
     )
@@ -218,7 +218,7 @@ fn crop_views_and_metadata_do_not_change_pixel_phase() {
         ..Metadata::default()
     };
     let packed = cfg
-        .encode_legacy_samples(imij::ImageRef::new(&source, info.row_bytes(), &info), &meta)
+        .encode_samples(imij::ImageRef::new(&source, info.row_bytes(), &info), &meta)
         .unwrap();
     for oy in 0..8 {
         for ox in 0..8 {
@@ -230,7 +230,7 @@ fn crop_views_and_metadata_do_not_change_pixel_phase() {
                     .copy_from_slice(&source[y * info.row_bytes()..(y + 1) * info.row_bytes()]);
             }
             let file = cfg
-                .encode_legacy_samples(imij::ImageRef::new(&storage[start..], stride, &info), &meta)
+                .encode_samples(imij::ImageRef::new(&storage[start..], stride, &info), &meta)
                 .unwrap();
             assert_eq!(file, packed, "view origin {ox},{oy}");
         }
@@ -328,7 +328,7 @@ fn unsampled_small_transforms_retain_high_quality_colored_edges() {
                 .tune_lossy(|t| t.color = LossyColor::YCoCg)
                 .tune_lossy(|t| t.channel_layouts = [Layout::new(transform, Sampling::Full); 3]);
             let file = cfg
-                .encode_legacy_samples(
+                .encode_samples(
                     imij::ImageRef::new(&source, info.row_bytes(), &info),
                     &Metadata::default(),
                 )
@@ -359,8 +359,44 @@ fn rejected(file: &[u8]) {
     assert!(result.is_err());
 }
 
-/// SPEC 2.8: entropy values 1 (packed) and 2 (split) are retired — every
-/// decode route reports `Unsupported`, not a generic corruption.
+/// Locates V4 lossy setup fields inside `file`:
+/// `(order_at, integrity_at, coder_at, q_present_at, scale_at, control_at, storage_at)`.
+fn v4_lossy_setup_offsets(file: &[u8]) -> (usize, usize, usize, usize, usize, usize, usize) {
+    let data = data_payload(file);
+    let mut pos = data.start;
+    let _setup_len = common::read_varint(file, &mut pos);
+    let _rows = common::read_varint(file, &mut pos);
+    let _cols = common::read_varint(file, &mut pos);
+    let _tile_cols = common::read_varint(file, &mut pos);
+    let _tile_rows = common::read_varint(file, &mut pos);
+    let order_at = pos;
+    let _order = common::read_varint(file, &mut pos);
+    let integrity_at = pos;
+    let _integrity = common::read_varint(file, &mut pos);
+    let coder_at = pos;
+    let _coder = common::read_varint(file, &mut pos);
+    let q_len = common::read_varint(file, &mut pos) as usize;
+    let q_start = pos;
+    let q_present_at = pos;
+    let _q_present = common::read_varint(file, &mut pos);
+    let scale_at = pos;
+    pos = q_start + q_len;
+    let control_at = pos;
+    let _control = common::read_varint(file, &mut pos);
+    let storage_at = pos;
+    (
+        order_at,
+        integrity_at,
+        coder_at,
+        q_present_at,
+        scale_at,
+        control_at,
+        storage_at,
+    )
+}
+
+/// SPEC_V4: AC coder values other than 0 (RunLevel) and 3 (SplitHuf) are
+/// unsupported across every decode route.
 #[test]
 fn retired_entropy_values_are_unsupported() {
     let info = ImageInfo::new(3, 5, Channels::Rgb, SampleType::U8);
@@ -369,15 +405,12 @@ fn retired_entropy_values_are_unsupported() {
         .tune_lossy(|t| t.entropy = LossyEntropy::SplitHuf)
         .tune_lossy(|t| t.compact_streams = true);
     let file = encode(&info, &pixels(&info), &cfg);
-    let data = data_payload(&file).start;
-    let p = common::payload(&file[data..], &info, true);
-    let scale_at = data + p.present_at + common::varint(&file[data + p.present_at..]).1;
-    let entropy_at = scale_at + 4 + usize::from(p.present & 1 != 0);
-    assert_eq!(file[entropy_at], LossyEntropy::SplitHuf as u8);
+    let (_, _, coder_at, _, _, _, _) = v4_lossy_setup_offsets(&file);
+    assert_eq!(file[coder_at], LossyEntropy::SplitHuf as u8);
     for v in [1, 2] {
         let mut bad = file.clone();
-        bad[entropy_at] = v;
-        let want = Err(imij::Error::Unsupported("retired entropy mode"));
+        bad[coder_at] = v;
+        let want = Err(imij::Error::Unsupported("V4 AC coder"));
         assert_eq!(imij::decode(&bad).map(|_| ()), want, "entropy {v}");
         assert_eq!(
             imij::decode_reader(&bad[..], &imij::Limits::DEFAULT, |_, _, _| Ok(())).map(|_| ()),
@@ -406,34 +439,19 @@ fn truncations_and_bad_envelope_fields_are_rejected() {
         rejected(&file[..cut]);
     }
     assert!(is_lossy(&file));
-    // SPEC 2.8: the parameters (`present`, the quantizer scale, the
-    // fields), the tables, the head records (here the channel layouts,
-    // record 27), then the nested heads.
-    let data = data_payload(&file).start;
-    let p = common::payload(&file[data..], &info, true);
-    let present = p.present;
-    let present_at = data + p.present_at;
-    let scale_at = present_at + common::varint(&file[present_at..]).1;
-    let seed_at = scale_at + 4;
-    let entropy_at = seed_at + usize::from(present & 1 != 0);
-    assert_ne!(present & 2, 0, "non-default entropy is written");
-    assert_eq!(file[entropy_at], LossyEntropy::SplitHuf as u8);
-    let layouts = p.head_record(27).expect("a layouts record");
-    let layout_at = data + layouts.start;
-    let (list_len_at, _) = p.list.clone().unwrap();
-    let list_len_at = data + list_len_at;
+    let (order_at, integrity_at, coder_at, q_present_at, scale_at, control_at, storage_at) =
+        v4_lossy_setup_offsets(&file);
+    assert_eq!(file[coder_at], LossyEntropy::SplitHuf as u8);
     for (offset, value) in [
-        (list_len_at, 0),
-        (list_len_at, 255),
-        // The seed byte is present exactly when bit 0 is set.
-        (present_at, file[present_at] ^ 1),
-        (present_at, file[present_at] & !16),
-        (layout_at, 128),
-        (layout_at + 1, 12),
-        (layout_at + 2, 16 | 4),
-        (entropy_at, 255),
-        (entropy_at, 1),
-        (entropy_at, 2),
+        (order_at, 99),
+        (integrity_at, 99),
+        (coder_at, 255),
+        (coder_at, 1),
+        (coder_at, 2),
+        (q_present_at, file[q_present_at] | 64),
+        (q_present_at, file[q_present_at] ^ 1),
+        (control_at, 99),
+        (storage_at, 99),
     ] {
         let mut bad = file.clone();
         bad[offset] = value;
@@ -443,14 +461,5 @@ fn truncations_and_bad_envelope_fields_are_rejected() {
         let mut bad = file.clone();
         bad[scale_at..scale_at + 4].copy_from_slice(&value.to_le_bytes());
         rejected(&bad);
-    }
-    if present & 1 != 0 {
-        // Reserved bit, no scope, bank 0, unknown bank.
-        let seed = file[seed_at];
-        for value in [seed | 0x80, seed & 0x0F, seed & 0x70, (seed & 0x70) | 2] {
-            let mut bad = file.clone();
-            bad[seed_at] = value;
-            rejected(&bad);
-        }
     }
 }

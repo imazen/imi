@@ -312,7 +312,7 @@ fn take_output_hands_over_the_buffer_and_keeps_the_bytes() {
 }
 
 #[test]
-fn categorized_error_and_unit_ordinals_on_codec_config() {
+fn categorized_error_on_codec_config() {
     use zencodec::{
         CategorizedError as _, ErrorCategory, ImageError, InvalidKind, RequestError, ResourceError,
         UnsupportedImageKind,
@@ -324,7 +324,6 @@ fn categorized_error_and_unit_ordinals_on_codec_config() {
     let px = pixels(w, h, 3);
     let slice = PixelSlice::new(&px, w, h, w as usize * 3, desc).unwrap();
     let encoded = imij::ImiEncoderConfig::default()
-        .with_unit_ordinals(true)
         .job()
         .encoder()
         .unwrap()
@@ -332,8 +331,6 @@ fn categorized_error_and_unit_ordinals_on_codec_config() {
         .unwrap();
     let header = imij::header(encoded.data()).unwrap();
     assert_eq!(header.version, 4);
-    // Group identities are mandatory V4 syntax, so the legacy optional
-    // capability is no longer serialized even when the caller requests it.
     assert!(!header.features.contains(imij::Feature::UnitOrdinals));
     let decoded = DecodeConfig::default()
         .job()

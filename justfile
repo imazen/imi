@@ -10,70 +10,62 @@ v4-decoder-complexity *args:
 
 # Production V4 work: isolated Cargo output and complete retained logs.
 v4-rust-test target log filter='v4::':
-    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab,native-jpeg --lib {{filter}} > {{log}} 2>&1
+    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab --lib {{filter}} > {{log}} 2>&1
 
 v4-rust-test-fast target log filter='v4::':
-    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab,native-jpeg --lib {{filter}} > {{log}} 2>&1
+    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab --lib {{filter}} > {{log}} 2>&1
 
-# Real browser fixtures retain source/native-V3 pixel oracles outside git.
+# Real browser fixtures retain source pixel oracles outside git.
 v4-browser-fixtures target log directory:
-    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false cargo run --locked --release -p imij --features lab,native-jpeg --example v4_browser_fixtures -- {{directory}} > {{log}} 2>&1
+    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false cargo run --locked --release -p imij --features lab --example v4_browser_fixtures -- {{directory}} > {{log}} 2>&1
 
 v4-atlas-bundle-check:
     node --test tools/codestream-atlas/v4-grid.test.mjs
     PYTHONDONTWRITEBYTECODE=1 python3 tools/codestream-atlas/test_bundle.py
 
-# Existing legacy Atlas witness exercises exact byte attribution on V3 indexes.
-v4-legacy-atlas-test target log:
-    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab,native-jpeg --test region unit_ordinals_eliminate_open_head_reads_and_catch_forged_spans_locally > {{log}} 2>&1
-
 v4-rust-clippy target log:
-    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} cargo clippy --locked --release -p imij --features lab,native-jpeg --lib -- -D warnings > {{log}} 2>&1
+    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} cargo clippy --locked --release -p imij --features lab --lib -- -D warnings > {{log}} 2>&1
 
 # Preserve the existing public positional-reader behavior while adding V4.
 v4-region-test target log:
-    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab,native-jpeg --test region > {{log}} 2>&1
+    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab --test region > {{log}} 2>&1
 
 # Existing frame, collection, reference, cancellation and ROI contracts.
 v4-frame-test target log:
-    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab,native-jpeg --test frames --test mixed_pages --test frames_owned --test codec_animation --test codec_animation_encode --test sequence_items --test pulse_one_shot --test region > {{log}} 2>&1
-
-# Encoded migration keeps the existing V2/V3 conversion contracts intact.
-v4-migration-test target log:
-    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab,native-jpeg --test upgrade > {{log}} 2>&1
+    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab --test frames --test mixed_pages --test frames_owned --test codec_animation --test codec_animation_encode --test sequence_items --test pulse_one_shot --test region > {{log}} 2>&1
 
 # Preserve existing plane, wide-sample, science and complex-number contracts.
 v4-plane-test target log:
-    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab,native-jpeg --test planes --test planes_u32 --test science_planes --test complex_planes > {{log}} 2>&1
+    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab --test planes --test planes_u32 --test science_planes --test complex_planes > {{log}} 2>&1
 
 # Primary-image row/feed contracts also apply to page/animation containers.
 v4-collection-test target log:
-    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab,native-jpeg --test v4_collections > {{log}} 2>&1
+    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab --test v4_collections > {{log}} 2>&1
 
 # Bounded V4 serialization must preserve the native band's exact reconstructed pixels.
 v4-bounded-lossy-test target log:
-    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab,native-jpeg --test v4_bounded_lossy > {{log}} 2>&1
+    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab --test v4_bounded_lossy > {{log}} 2>&1
 
-# Retained V3 bounded byte/pixel/I/O/session contracts remain independent oracles.
-v4-bounded-legacy-test target log:
-    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab,native-jpeg --test bounded_lossy --test bounded_lossy_session --test bounded_lossy_plan_alloc --test bounded_lossy_passes --test codec_bounded > {{log}} 2>&1
+# Bounded lossy byte/pixel/I/O/session contracts.
+v4-bounded-suite-test target log:
+    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab --test bounded_lossy --test bounded_lossy_session --test bounded_lossy_plan_alloc --test bounded_lossy_passes --test codec_bounded > {{log}} 2>&1
 
 # Ordinary V4 producers and preserved common encode/decode contracts.
 v4-production-test target log:
-    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab,native-jpeg --test codec_rows --test codec_bounded --test codec_animation_encode --test v4_collections --test v4_bounded_lossy --test upgrade --test validation > {{log}} 2>&1
+    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab --test codec_rows --test codec_bounded --test codec_animation_encode --test v4_collections --test v4_bounded_lossy --test validation > {{log}} 2>&1
 
 # Archive entries and rebuilt sequence-index bindings retain exact bytes/pixels.
 v4-archive-test target log:
-    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij-set --features imij/lab,imij/native-jpeg > {{log}} 2>&1
+    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij-set --features imij/lab > {{log}} 2>&1
 
-# Encoding and encoded-domain upgrades do not require optional pixel kernels.
+# Encoding does not require optional pixel kernels.
 v4-encode-only-test target log:
     set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --no-default-features --features std,encode --test v4_encode_only > {{log}} 2>&1
 
 # Pass the installed cross executable directly, avoiding tool-manager shims.
 # Pin the SDK: checking a mutable stable channel can install a new toolchain.
 v4-rust-test-i686 cross-bin target log filter='v4::header::' toolchain='1.99.1':
-    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" RUSTUP_TOOLCHAIN={{toolchain}} CROSS_CUSTOM_TOOLCHAIN=1 CROSS_CONTAINER_OPTS="--memory=8g --memory-swap=8g --cpus=4 --cpu-shares=2 --blkio-weight=10 --volume=$PWD/tools/container-low-priority.sh:/imi-low-priority:ro --volume=$HOME/tmp:$HOME/tmp --entrypoint=/imi-low-priority" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 {{cross-bin}} +{{toolchain}} test --locked --release --target i686-unknown-linux-gnu -p imij --features lab,native-jpeg --lib {{filter}} > {{log}} 2>&1
+    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" RUSTUP_TOOLCHAIN={{toolchain}} CROSS_CUSTOM_TOOLCHAIN=1 CROSS_CONTAINER_OPTS="--memory=8g --memory-swap=8g --cpus=4 --cpu-shares=2 --blkio-weight=10 --volume=$PWD/tools/container-low-priority.sh:/imi-low-priority:ro --volume=$HOME/tmp:$HOME/tmp --entrypoint=/imi-low-priority" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 {{cross-bin}} +{{toolchain}} test --locked --release --target i686-unknown-linux-gnu -p imij --features lab --lib {{filter}} > {{log}} 2>&1
 
 # True no_std + alloc build, without test-module std assumptions.
 v4-rust-check-core target log features='encode':
@@ -85,14 +77,14 @@ v4-rust-check-target target log triple features='encode':
 
 # Execute the same scoped-check witnesses in WASI; runtime provides one worker.
 v4-scoped-checks-wasi target log:
-    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=1 CARGO_TARGET_WASM32_WASIP1_RUNNER=wasmtime cargo test --locked --release -p imij --features lab,native-jpeg --target wasm32-wasip1 --lib scoped_checks_tests > {{log}} 2>&1
+    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=1 CARGO_TARGET_WASM32_WASIP1_RUNNER=wasmtime cargo test --locked --release -p imij --features lab --target wasm32-wasip1 --lib scoped_checks_tests > {{log}} 2>&1
 
 # Public API parity without depending on the platform-specific unit-test graph.
 v4-scoped-checks-portable target log triple:
-    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false CARGO_TARGET_WASM32_WASIP1_RUNNER=wasmtime cargo run --locked --release -p imij --features lab,native-jpeg {{if triple == "native" { "" } else { "--target " + triple }}} --example v4_scoped_checks > {{log}} 2>&1
+    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false CARGO_TARGET_WASM32_WASIP1_RUNNER=wasmtime cargo run --locked --release -p imij --features lab {{if triple == "native" { "" } else { "--target " + triple }}} --example v4_scoped_checks > {{log}} 2>&1
 
 v4-scoped-checks-clippy target log:
-    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} cargo clippy --locked --release -p imij --features lab,native-jpeg --lib --example v4_scoped_checks -- -D warnings > {{log}} 2>&1
+    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} cargo clippy --locked --release -p imij --features lab --lib --example v4_scoped_checks -- -D warnings > {{log}} 2>&1
 
 check-pr-continuity repository output:
     python3 tools/test_pr_continuity.py
@@ -108,127 +100,6 @@ check-terminology:
 # Compile every distinct set of local imij features in a fresh output directory.
 imij-feature-matrix output jobs="3":
     TMPDIR="$HOME/tmp" python3 tools/check-imij-feature-matrix.py --output {{quote(output)}} --jobs {{jobs}}
-
-# Explicit experimental driver; required inputs fail loudly when missing.
-overlap7-build-layout seed target:
-    RUSTFLAGS="-C link-arg=-Wl,--shuffle-sections=.text*={{seed}}" CARGO_TARGET_DIR="{{target}}" cargo test --release --locked --offline -p imij --features lab --lib --no-run --message-format=json
-
-overlap7-oracle binary:
-    "{{binary}}" lossy::overlap_study:: --skip study_driver --nocapture
-
-overlap7-check:
-    cargo test --release -p imij --features lab --lib lossy::overlap_study:: -- --skip study_driver
-
-overlap7-sde binary:
-    {{sde}} -spr -- "{{binary}}" lossy::overlap_study:: --skip study_driver --nocapture
-
-overlap7-clippy:
-    cargo clippy -p imij --lib --tests --features lab,native-jpeg -- -D warnings
-
-overlap7-check-carriers binary input output:
-    OVERLAP7_ACTION=check-carriers OVERLAP7_INPUT="{{input}}" OVERLAP7_OUTPUT="{{output}}" "{{binary}}" lossy::overlap_study::study_driver --ignored --exact --nocapture
-
-overlap7-ordinary-controls binary input output cas:
-    OVERLAP7_ACTION=ordinary-controls OVERLAP7_INPUT="{{input}}" OVERLAP7_OUTPUT="{{output}}" OVERLAP7_CAS="{{cas}}" "{{binary}}" lossy::overlap_study::study_driver --ignored --exact --nocapture
-
-overlap7-ordinary-run binary metrics design output *args:
-    python3 tools/overlap7-ordinary-run.py "{{binary}}" "{{metrics}}" "{{design}}" "{{output}}" {{args}}
-
-overlap7-phase-source binary output:
-    OVERLAP7_ACTION=phase-source OVERLAP7_OUTPUT="{{output}}" "{{binary}}" lossy::overlap_study::study_driver --ignored --exact --nocapture
-
-overlap7-phase action chart output *tables:
-    python3 tools/overlap7-phase.py "{{action}}" "{{chart}}" "{{output}}" {{tables}}
-
-overlap7-phase-run binary chart output:
-    python3 tools/overlap7-phase-run.py "{{binary}}" "{{chart}}" "{{output}}"
-
-overlap7-phase-plot scores output *args:
-    python3 tools/overlap7-phase-plot.py "{{scores}}" "{{output}}" {{args}}
-
-overlap7-capacity-guard config output *args:
-    python3 tools/overlap7-capacity-guard.py "{{config}}" "{{output}}" {{args}}
-
-overlap7-finalize-carriers binary input output cas:
-    OVERLAP7_ACTION=finalize-carriers OVERLAP7_INPUT="{{input}}" OVERLAP7_OUTPUT="{{output}}" OVERLAP7_CAS="{{cas}}" "{{binary}}" lossy::overlap_study::study_driver --ignored --exact --nocapture
-
-overlap7-reuse-metrics finalized original output:
-    python3 tools/overlap7-reuse-metrics.py "{{finalized}}" "{{original}}" "{{output}}"
-
-overlap7-finalize-run binary jobs output record cas:
-    python3 tools/overlap7-finalize-run.py "{{binary}}" "{{jobs}}" "{{output}}" "{{record}}" "{{cas}}"
-
-overlap7-filter binary input output cas:
-    OVERLAP7_ACTION=filter OVERLAP7_INPUT="{{input}}" OVERLAP7_OUTPUT="{{output}}" OVERLAP7_CAS="{{cas}}" "{{binary}}" lossy::overlap_study::study_driver --ignored --exact --nocapture
-
-overlap7-run binary manifest output *args:
-    python3 tools/overlap7-run.py "{{binary}}" "{{manifest}}" "{{output}}" {{args}}
-
-overlap7-policy-run binary metrics manifest policies output *args:
-    python3 tools/overlap7-policy-run.py "{{binary}}" "{{metrics}}" "{{manifest}}" "{{policies}}" "{{output}}" {{args}}
-
-overlap7-collect run output:
-    python3 tools/overlap7-collect.py "{{run}}" "{{output}}"
-
-overlap7-export table output cas:
-    python3 tools/overlap7-export.py "{{table}}" "{{output}}" "{{cas}}"
-
-overlap7-seal action root manifest:
-    python3 tools/overlap7-seal.py "{{action}}" "{{root}}" "{{manifest}}"
-
-overlap7-study manifest output:
-    OVERLAP7_MANIFEST="{{manifest}}" OVERLAP7_OUTPUT="{{output}}" cargo test --release -p imij --features lab --lib lossy::overlap_study::study_driver -- --ignored --exact --nocapture
-
-overlap7-prepare corpus output:
-    python3 tools/overlap7-study.py prepare "{{corpus}}" "{{output}}"
-
-overlap7-summary table output:
-    python3 tools/overlap7-study.py summarize "{{table}}" "{{output}}"
-
-overlap7-frontiers output +inputs:
-    python3 tools/overlap7-frontiers.py "{{output}}" {{inputs}}
-
-overlap7-feasible plan output:
-    python3 tools/overlap7-feasible.py "{{plan}}" "{{output}}"
-
-overlap7-feasible-check:
-    python3 tools/overlap7-feasible.py --self-test
-
-overlap7-observe-held root guard:
-    python3 tools/overlap7-observe-held.py "{{root}}" "{{guard}}"
-
-overlap7-score binary input output:
-    "{{binary}}" "{{input}}" "{{output}}"
-
-overlap7-score-run binary output *inputs:
-    python3 tools/overlap7-score-run.py "{{binary}}" "{{output}}" {{inputs}}
-
-overlap7-metrics-build:
-    cargo build --release --manifest-path tools/overlap7-metrics/Cargo.toml
-
-overlap7-metric-parity binary legacy table output:
-    python3 tools/overlap7-metric-parity.py "{{binary}}" "{{legacy}}" "{{table}}" "{{output}}"
-
-overlap7-reuse-check:
-    python3 -m unittest discover -s tools -p test_overlap7_reuse_metrics.py
-
-overlap7-stage table output *args:
-    python3 tools/overlap7-stage.py "{{table}}" "{{output}}" {{args}}
-
-overlap7-time-plan binary input output *args:
-    python3 tools/overlap7-time.py "{{binary}}" "{{input}}" "{{output}}" {{args}}
-
-overlap7-time-summary output *runs:
-    python3 tools/overlap7-time-summary.py "{{output}}" {{runs}}
-
-overlap7-memory binary input output *args:
-    python3 tools/overlap7-memory.py "{{binary}}" "{{input}}" "{{output}}" {{args}}
-
-overlap7-geometry-plan selection output sources:
-    python3 tools/overlap7-geometry-plan.py "{{selection}}" "{{output}}" --sources "{{sources}}"
-
-overlap7-time binary input source threads output:
-    OVERLAP7_ACTION=time OVERLAP7_INPUT="{{input}}" OVERLAP7_TIME_SOURCE="{{source}}" OVERLAP7_TIME_THREADS="{{threads}}" OVERLAP7_OUTPUT="{{output}}" "{{binary}}" lossy::overlap_study::study_driver --ignored --exact --nocapture
 
 sde := env_var_or_default("SDE", "sde64")
 wrangler := "npx --yes wrangler@4.153.0"
@@ -248,7 +119,7 @@ clippy:
     cargo clippy --workspace --all-targets --features imij/lab -- -D warnings
 
 fmt:
-    cargo fmt -p imij -p imij-oracle
+    cargo fmt -p imij -p imij-set
 
 # Check V4-only no_std and decoder builds, then the compatibility suite.
 check-nostd:
@@ -322,7 +193,6 @@ jpeg-components-check binary manifest out:
     "{{binary}}" jpeg-components-check "{{manifest}}" "{{out}}"
 
 jpegsize-tests:
-    cargo test --release -p imij --features lab --test jpeg_coefficients
     cargo test --manifest-path imij-cmp/Cargo.toml --release jpegsize::tests
 
 jpegsize-pilot out manifest:
@@ -377,7 +247,7 @@ test-wasm:
 
 # Everything CI runs, locally: tests, clippy, fmt, no_std, SDE, NEON, i686.
 ci-local: test clippy check-nostd test-sde test-sde-matrix test-neon test-cross
-    cargo fmt --check -p imij -p imij-oracle
+    cargo fmt --check -p imij -p imij-set
 
 # Unified subblock, per-channel sampling and compact-envelope correctness.
 test-subblocks:
@@ -386,7 +256,7 @@ test-subblocks:
 
 # Float helper guarantees and feature-disabled decoder behavior.
 check-float-recipe:
-    cargo fmt --check -p imij -p imij-oracle
+    cargo fmt --check -p imij -p imij-set
     cargo test --release -p imij --lib float_quant
     cargo test --release -p imij --test float_quant
     cargo test --release -p imij --no-default-features --features std,encode --test float_quant
@@ -400,7 +270,7 @@ check-float-harness:
 
 # Piecewise checksum regressions, including wide offsets on 32-bit targets.
 check-checksum-review:
-    cargo fmt --check -p imij -p imij-oracle
+    cargo fmt --check -p imij -p imij-set
     cargo test --release -p imij --test checksum --test checksum_writers
     cargo test --release -p imij --test mixed_pages mixed_pages_checksum
     cargo test --release -p imij --lib wide_plane_offsets
@@ -420,7 +290,7 @@ check-checksum-i686:
 
 # Strict Compact profile validation, including minimal-feature builds.
 check-exact-profiles:
-    cargo fmt --check -p imij -p imij-oracle
+    cargo fmt --check -p imij -p imij-set
     cargo clippy --workspace --all-targets --features imij/lab -- -D warnings
     cargo clippy -p imij --all-targets --no-default-features --features std,encode -- -D warnings
     cargo test --release -p imij --test exact_blocks
@@ -431,7 +301,7 @@ check-exact-profiles:
 integration-core: fmt-check test test-lab clippy check-nostd clippy-minimal
 
 fmt-check:
-    cargo fmt --check -p imij -p imij-oracle
+    cargo fmt --check -p imij -p imij-set
 
 test-lab:
     cargo test --release -p imij --features imij/lab
@@ -457,23 +327,6 @@ byte-gate-runner-check scratch:
 # Public documentation, including intra-doc link validation.
 check-docs:
     RUSTDOCFLAGS="-D warnings" cargo doc -p imij --no-deps
-
-# Independent oracle: decode every lossless fixture of the sealed sets under $IMIJ_FIXTURES
-# (the frozen format version 2 sets; docs/DECODE_PARITY.md records the current location)
-# and compare SHA-256 against their manifests. The recipe fails without the variable
-# instead of skipping. Lossy fixtures are counted, not failed; the all-lossy superblock
-# set verifies its seal and clean rejection. See tools/imij-oracle/README.md.
-# Heavy: use the slot.
-oracle-check:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    root=${IMIJ_FIXTURES:?"set IMIJ_FIXTURES to the sealed parity-set root (docs/DECODE_PARITY.md)"}
-    for set in base extra sb; do
-        test -d "$root/$set" || { echo "sealed fixture set missing: $root/$set (set IMIJ_FIXTURES)" >&2; exit 1; }
-    done
-    for set in base extra sb; do
-        cargo run --release -p imij-oracle -- check "$root/$set"
-    done
 
 # Profile capability reporting and header recognition in both feature builds.
 test-profiles:
@@ -508,7 +361,7 @@ check-pages-compat output:
 
 # Full mixed-pages PR gates. Caller supplies a source-specific target directory.
 check-pages:
-    cargo fmt --check -p imij -p imij-oracle
+    cargo fmt --check -p imij -p imij-set
     cargo test --release -p imij
     cargo test --release -p imij --features lab
     just clippy
@@ -596,7 +449,7 @@ web-bench-fixtures:
 web-test:
     #!/usr/bin/env bash
     set -euo pipefail
-    IMIJ_WASM_FEATURES=v3,extended just web-build
+    IMIJ_WASM_FEATURES=extended just web-build
     cd tools/imij-wasm/web
     npx playwright test tests/parity.spec.ts tests/pool.spec.ts
 
@@ -742,13 +595,6 @@ check-pixel-checksum-i686:
     cross test -p imij --target i686-unknown-linux-gnu --lib primary_prefix_covers_every_supported_table_count_boundary
     cross test -p imij --target i686-unknown-linux-gnu --test pixel_checksum
 
-# Independent predictive reconstruction, including wide HI slots and near bounds.
-check-pixel-checksum-oracle fixtures retained:
-    cargo test -p imij-oracle
-    cargo clippy -p imij-oracle --all-targets -- -D warnings
-    cargo run --release -p imij-oracle -- check {{fixtures}}
-    for set in base extra sb; do cargo run --release -p imij-oracle -- check {{retained}}/$set || exit $?; done
-
 # HDR metadata precision, legacy conversion and shared decode-route checks.
 test-color-metadata:
     cargo test -p imij --test color_metadata --test container --test checksum_writers --test v1_roundtrip
@@ -765,8 +611,6 @@ test-diffuse-white:
 test-diffuse-white-portable:
     cargo test --release -p imij --no-default-features --features std,encode --test color_metadata
     cargo test --release -p imij --no-default-features --features encode --test codec_encode --test codec_decode
-    cargo test --release -p imij-oracle --test diffuse_white
-    cargo clippy -p imij-oracle --all-targets -- -D warnings
     cargo test --release --manifest-path tools/imij-png/Cargo.toml --test export
     cargo clippy --manifest-path tools/imij-png/Cargo.toml --all-targets -- -D warnings
     cargo check -p imij --no-default-features --target wasm32-unknown-unknown
@@ -938,29 +782,6 @@ jpegsize-copy-artifacts source destination receiver:
     rsync -rltp --ignore-existing --rsync-path="{{receiver}}" "{{source}}/" "{{destination}}/"
 
 # Explicit experimental native JPEG importer with verified pixel-lossless fallback.
-jpeg-import-experimental binary source output rows="8" entropy="rl":
-    "{{binary}}" jpeg-import --experimental-native "{{source}}" "{{output}}" "{{rows}}" "{{entropy}}"
-
-# Small pure Rust importer, sharing source with the preserved comparator gate.
-build-jpeg-importer:
-    cargo build --release --manifest-path tools/imij-jpeg/Cargo.toml
-
-test-jpeg-importer-policy:
-    cargo test --manifest-path tools/imij-jpeg/Cargo.toml
-    cargo clippy --manifest-path tools/imij-jpeg/Cargo.toml --all-targets -- -D warnings
-
-jpeg-importer-cost binary source output:
-    "{{binary}}" --cost "{{source}}" "{{output}}"
-
-# Combined native/small-transform registry and existing public decode routes.
-test-native-integration:
-    cargo test --release -p imij
-    cargo test --release -p imij --features lab --lib jpeg::tests
-    cargo test --release -p imij --features lab --test jpeg_native --test jpeg_coefficients --test small_transforms --test frames --test group_encode
-    cargo test --release -p imij --no-default-features --features std,encode --test jpeg_native --test jpeg_coefficients --test small_transforms --test frames --test group_encode
-    cargo clippy -p imij --all-targets --features lab -- -D warnings
-    just check-docs
-
 # The decoder capability split; default, minimal and lab preserve exact pixels.
 test-baseline-types:
     cargo test --no-fail-fast --release -p imij --no-default-features --features std,encode --test baseline_types --test ext32 --test profiles --test v4_encode_only
@@ -979,10 +800,6 @@ test-group-session:
     cargo check -p imij --no-default-features --target wasm32-unknown-unknown
     cargo clippy -p imij --all-targets --features lab -- -D warnings
     just check-docs
-
-# The independent SPEC decoder consumes new bounded-writer files.
-test-group-oracle:
-    cargo test --release -p imij-oracle --test group_encode
 
 # Reusable zencodec configuration, strided pixels, metadata and explicit limits.
 test-codec-adapter:
@@ -1029,7 +846,6 @@ test-codec-rows:
     cargo clippy -p imij --all-targets --features lab -- -D warnings
     cargo test --release -p imij --test codec_rows --test codec_stream_output --test codec_progress --test codec_encode --test codec_animation_encode --test group_encode
     cargo test --release -p imij --no-default-features --features encode --test codec_rows --test codec_stream_output --test codec_progress --test codec_encode --test group_encode
-    cargo test --release -p imij-oracle --test group_encode
     cargo check -p imij --no-default-features --target wasm32-unknown-unknown
     just check-docs
 
@@ -1095,11 +911,10 @@ test-owned-frames:
 # Unified frame/page references, native metadata and shared archive attributes.
 test-sequence-items:
     cargo clippy -p imij --all-targets --features lab -- -D warnings
-    cargo clippy -p imij-set -p imij-oracle --all-targets -- -D warnings
+    cargo clippy -p imij-set --all-targets -- -D warnings
     cargo test --release -p imij --test sequence_items
     cargo test --release -p imij --test frames --test mixed_pages --test pixel_checksum --test codec_decode --test fuzz_regression
     cargo test --release -p imij --lib
-    cargo test --release -p imij-oracle --test sequence_items
     cargo test --release -p imij-set
     cargo test --release -p imij --features lab --test sequence_items
     cargo test --release -p imij --no-default-features --features encode --test sequence_items
@@ -1291,8 +1106,6 @@ test-alpha-modes:
     cargo test --release -p imij --lib parse::header::tests
     cargo test --release -p imij --lib container::tests
     cargo test --release -p imij --no-default-features --features std,encode --test alpha_modes
-    cargo test --release -p imij-oracle --test alpha_modes
-    cargo clippy -p imij-oracle --all-targets -- -D warnings
     cargo test --release --manifest-path tools/imij-png/Cargo.toml --test export
     cargo clippy --manifest-path tools/imij-png/Cargo.toml --all-targets -- -D warnings
     cargo check -p imij --no-default-features --target wasm32-unknown-unknown
@@ -1313,8 +1126,6 @@ test-pixel-models:
     cargo test --release -p imij --lib parse::header::tests
     cargo test --release -p imij --lib container::tests
     cargo test --release -p imij --no-default-features --features std,encode --test pixel_models --test codec_encode --test codec_decode
-    cargo test --release -p imij-oracle
-    cargo clippy -p imij-oracle --all-targets -- -D warnings
     cargo test --release --manifest-path tools/imij-png/Cargo.toml --test export
     cargo clippy --manifest-path tools/imij-png/Cargo.toml --all-targets -- -D warnings
     cargo test --release -p imij-set
@@ -1340,11 +1151,9 @@ test-reference-32:
     cargo fmt --all --check
     cargo clippy -p imij --all-targets --features lab -- -D warnings
     cargo clippy -p imij --all-targets --no-default-features --features std,encode -- -D warnings
-    cargo clippy -p imij-oracle --all-targets -- -D warnings
     cargo test --release -p imij --test sequence_items --test frames_inter_64 --test pixel_models --test ext32 --test frames --test mixed_pages --test near_lossless
     cargo test --release -p imij --lib inter_parity
     cargo test --release -p imij --no-default-features --features std,encode --test sequence_items --test pixel_models
-    cargo test --release -p imij-oracle --test sequence_items --test pixel_models
     just check-docs
 
 # Historical color provenance: current rendering stays independent.
@@ -1354,7 +1163,6 @@ test-color-origin:
     cargo clippy -p imij --lib --no-default-features --features encode -- -D warnings
     cargo test --release -p imij --test color_origin --test color_metadata --test codec_encode --test codec_decode --test codec_animation --test codec_rows --test codec_animation_encode --test sequence_items
     cargo test --release -p imij --no-default-features --features std,encode --test color_origin
-    cargo test --release -p imij-oracle --test pixel_models
     cargo clippy --manifest-path tools/imij-png/Cargo.toml --all-targets -- -D warnings
     cargo test --release --manifest-path tools/imij-png/Cargo.toml
     just check-docs
@@ -1368,7 +1176,6 @@ test-sequence-seek:
     cargo test --release -p imij --test sequence_items --test frames --test frames_owned --test mixed_pages --test malformed --test pixel_checksum --test codec_animation
     cargo test --release -p imij --no-default-features --features std,encode --test sequence_items --test frames_owned
     cargo test --release -p imij-set
-    cargo test --release -p imij-oracle --test sequence_items
     just check-docs
 
 codec-fast-lossless probe raw zenbench output:
@@ -1850,8 +1657,8 @@ quick-pixels-production probe oracle fixtures zenbench output:
 quick-pixels-production-summary root output:
     python3 tools/codec-speed/quick-pixels/production_summary.py {{root}} {{output}}
 
-check-quick-fixtures binary oracle output source:
-    bash tools/check-quick-fixtures.sh {{binary}} {{oracle}} {{output}} {{source}}
+check-quick-fixtures binary output source:
+    bash tools/check-quick-fixtures.sh {{binary}} {{output}} {{source}}
 
 check-quick-portable:
     bash tools/check-quick-portable.sh
@@ -2580,30 +2387,6 @@ test-io-contracts:
 test-imij-set-evolution:
     cargo test -p imij-set --test archive --test sequence
 
-# Encoded-domain v2/v3 migration, including nested images and archive indexes.
-test-upgrade:
-    cargo test -p imij --test upgrade
-    cargo test -p imij --features native-jpeg --lib native_archive_v2_copy_preserves_payloads_but_upgrade_is_rejected
-    cargo test -p imij --lib upgrade
-    cargo test -p imij-set --test upgrade
-    cargo test -p imij-set --test archive full_upgrade_
-    cargo test -p imij-set --test sequence full_upgrade_
-
-check-upgrade-parity directory:
-    cargo run --release -p imij --example parity --features lab -- check-upgrade {{quote(directory)}} 1
-
-# Independent decoder checks migrated bytes against the unchanged sealed manifest.
-check-upgrade-oracle directory:
-    cargo run --release -p imij-oracle --example check_upgrade -- {{quote(directory)}}
-
-# Migration validation beyond the focused regressions.
-check-upgrade:
-    just clippy
-    just test-upgrade
-    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
-    cargo test --workspace --doc
-    cargo check -p imij --no-default-features --target wasm32-unknown-unknown
-
 # Inter-frame row decoding against caller-supplied reference rows.
 test-reference-rows:
     cargo test -p imij --lib inter_reference_rows_match_full_raster
@@ -2612,11 +2395,11 @@ test-reference-rows:
 test-traversal:
     cargo test -p imij --lib traversal_checks_encoder_indexes_and_checksums
 
-# Strict v3 validation always includes full raster reconstruction.
+# Strict V4 validation always includes full raster reconstruction.
 test-validation:
     cargo test -p imij --test validation
 
-validate-v3 input scratch:
+validate input scratch:
     cargo run --release -p imij --example validate -- {{quote(input)}} {{quote(scratch)}}
 
 validation-fixture output width height:
@@ -2741,18 +2524,11 @@ audit-encode-packages output:
 check-decode-wasi directory:
     RUSTFLAGS="-Ctarget-feature=+simd128" CARGO_TARGET_WASM32_WASIP1_RUNNER="wasmtime --dir {{directory}}" cargo run --release -p imij --example parity --target wasm32-wasip1 --no-default-features --features std,extended -- check-validate {{quote(directory)}}
 
-# Focused historical native-component gates; keep test policy visible to callers.
-check-native-jpeg:
-    CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_TEST_OPT_LEVEL=2 cargo test -p imij --all-features --lib jpeg::tests
-    CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_TEST_OPT_LEVEL=2 cargo test -p imij --all-features --test jpeg_native --test codec_row_decode --test decode_progress
-    cargo clippy -p imij --lib --no-default-features --features std,extended -- -D warnings
-
 check-decoder-workspace:
     CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_TEST_OPT_LEVEL=2 cargo test --workspace --tests
     cargo clippy -p imij --lib -- -D warnings
     cargo clippy -p imij --lib --no-default-features --features std,extended -- -D warnings
     cargo check -p imij --lib --no-default-features
-    cargo clippy -p imij --lib --no-default-features --features native-jpeg -- -D warnings
     RUSTDOCFLAGS="-D warnings" cargo doc -p imij --no-deps
 
 # One SIMD package per decoder experiment; callers choose fresh output directories.
@@ -2780,8 +2556,8 @@ site-transfer-size stage origin output:
 
 # Release correctness and lint qualification of the dependency cap.
 archmage-cap-check:
-    cargo test --locked --release --workspace --lib --tests --features imij/native-jpeg
-    cargo clippy --locked --workspace --all-targets --features imij/lab,imij/native-jpeg -- -D warnings
+    cargo test --locked --release --workspace --lib --tests
+    cargo clippy --locked --workspace --all-targets --features imij/lab -- -D warnings
 
 # Explicit geometry/partition covering plans; no metric maps or score claim.
 video-group-split-plan output depth quality="50":
@@ -2820,8 +2596,7 @@ nonvideo-review source target output:
     }
     check root-targets cargo check --locked --release --manifest-path "$task_source/Cargo.toml" --workspace --all-targets --features imij/lab
     check core-default cargo test --locked --release --manifest-path "$task_source/Cargo.toml" --workspace --lib
-    check coefficient-lab cargo test --locked --release --manifest-path "$task_source/Cargo.toml" -p imij --test jpeg_coefficients --features lab
-    check coefficient-native cargo test --locked --release --manifest-path "$task_source/Cargo.toml" -p imij --test jpeg_coefficients --test ac_scale --test small_transforms --test trellis --features lab,native-jpeg
+    check coefficient-lab cargo test --locked --release --manifest-path "$task_source/Cargo.toml" -p imij --test ac_scale --test small_transforms --test trellis --features lab
     check root-clippy cargo clippy --locked --release --manifest-path "$task_source/Cargo.toml" --workspace --all-targets --features imij/lab -- -D warnings
     check browser-resolve cargo check --manifest-path "$task_source/tools/imij-wasm/web/crate/Cargo.toml"
     check wasi-resolve cargo check --manifest-path "$task_source/tools/imij-wasm/Cargo.toml"
@@ -2855,7 +2630,7 @@ nonvideo-review-followup source target output:
     check browser-wasm cargo check --locked --manifest-path "$task_source/tools/imij-wasm/web/crate/Cargo.toml" --target wasm32-unknown-unknown
     check wasi-test cargo test --locked --manifest-path "$task_source/tools/imij-wasm/Cargo.toml"
     check wasi-wasm cargo check --locked --manifest-path "$task_source/tools/imij-wasm/Cargo.toml" --target wasm32-wasip1
-    check root-fmt cargo fmt --manifest-path "$task_source/Cargo.toml" -p imij -p imij-set -p imij-oracle -- --check
+    check root-fmt cargo fmt --manifest-path "$task_source/Cargo.toml" -p imij -p imij-set -- --check
     printf '%s\n' terminal > "$task_output/STAGE"
     cat "$task_output/RESULTS"
     ! rg -q ' fail ' "$task_output/RESULTS"
@@ -2865,17 +2640,17 @@ merge91-verify source run revision:
     python3 {{justfile_directory()}}/tools/merge91/verify.py {{quote(source)}} {{quote(run)}} {{quote(revision)}}
 
 # Native wire correctness and admission, with bounded build/test resources.
-wire-defaults-gate target filter features="lab,native-jpeg":
+wire-defaults-gate target filter features="lab":
     env TMPDIR="$HOME/tmp" CARGO_TARGET_DIR="{{target}}" CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 RUST_TEST_THREADS=8 "${RUN_HEAVY:-$HOME/work/zen/scripts/run-heavy}" --mem 12G --jobs 8 -- cargo test --locked --offline -p imij --features '{{features}}' --lib '{{filter}}' -- --nocapture
 
 wire-defaults-clippy target:
-    env TMPDIR="$HOME/tmp" CARGO_TARGET_DIR="{{target}}" CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 "${RUN_HEAVY:-$HOME/work/zen/scripts/run-heavy}" --mem 12G --jobs 8 -- cargo clippy --locked --offline -p imij --features lab,native-jpeg --all-targets -- -D warnings
+    env TMPDIR="$HOME/tmp" CARGO_TARGET_DIR="{{target}}" CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 "${RUN_HEAVY:-$HOME/work/zen/scripts/run-heavy}" --mem 12G --jobs 8 -- cargo clippy --locked --offline -p imij --features lab --all-targets -- -D warnings
 
 wire-defaults-portable target triple features="":
     env TMPDIR="$HOME/tmp" CARGO_TARGET_DIR="{{target}}" CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 "${RUN_HEAVY:-$HOME/work/zen/scripts/run-heavy}" --mem 12G --jobs 8 -- cargo check --locked --offline -p imij --target '{{triple}}' --no-default-features --features '{{features}}'
 
 wire-defaults-release target filter="":
-    env TMPDIR="$HOME/tmp" CARGO_TARGET_DIR="{{target}}" CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_DEBUG=0 RUST_TEST_THREADS=8 "${RUN_HEAVY:-$HOME/work/zen/scripts/run-heavy}" --mem 12G --jobs 8 -- cargo test --locked --offline --release -p imij --features lab,native-jpeg --lib '{{filter}}' -- --nocapture
+    env TMPDIR="$HOME/tmp" CARGO_TARGET_DIR="{{target}}" CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_DEBUG=0 RUST_TEST_THREADS=8 "${RUN_HEAVY:-$HOME/work/zen/scripts/run-heavy}" --mem 12G --jobs 8 -- cargo test --locked --offline --release -p imij --features lab --lib '{{filter}}' -- --nocapture
 
 # Recompute retained historical tables; no codec execution or timing jobs.
 exact-unit-history root:
@@ -2900,12 +2675,12 @@ v4-gigapixel-build target log:
 v4-gigapixel-test target log:
     set -C; TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{quote(target)}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 RUST_TEST_THREADS=2 cargo test --locked --release --manifest-path tools/imij-gigapixel/Cargo.toml > {{quote(log)}} 2>&1
 
-# Full native regression inventory after the V4 default change; retain all failures.
+# Full native regression inventory after the V4-only change; retain all failures.
 v4-workspace-test target log:
-    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{quote(target)}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=3 cargo test --locked --release --workspace --features imij/lab,imij/native-jpeg --lib --tests --no-fail-fast > {{quote(log)}} 2>&1
+    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{quote(target)}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=3 cargo test --locked --release --workspace --features imij/lab --lib --tests --no-fail-fast > {{quote(log)}} 2>&1
 
 v4-workspace-clippy target log:
-    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{quote(target)}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false cargo clippy --locked --release --workspace --all-targets --features imij/lab,imij/native-jpeg -- -D warnings > {{quote(log)}} 2>&1
+    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{quote(target)}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false cargo clippy --locked --release --workspace --all-targets --features imij/lab -- -D warnings > {{quote(log)}} 2>&1
 
 v4-viewer-fixtures prepared output:
     python3 tools/imij-gigapixel/prepare-browser.py {{quote(prepared)}} {{quote(output)}}
@@ -2914,20 +2689,16 @@ v4-viewer-test fixtures dist data log project:
     set -C; cd tools/imij-wasm/web && TMPDIR="$HOME/tmp" IMIJ_V4=1 IMIJ_FIXTURES={{quote(fixtures)}} IMIJ_WASM_DIST={{quote(dist)}} IMIJ_V4_VIEWER={{quote(data)}} node node_modules/@playwright/test/cli.js test tests/v4-viewer.spec.ts --project {{quote(project)}} --output {{quote(log + ".artifacts")}} > {{quote(log)}} 2>&1
 
 v4-remux-test target log:
-    set -C; TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{quote(target)}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=3 cargo test --locked --release -p imij --features lab,native-jpeg --test alpha_modes > {{quote(log)}} 2>&1
+    set -C; TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{quote(target)}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=3 cargo test --locked --release -p imij --features lab --test alpha_modes > {{quote(log)}} 2>&1
 
 v4-remux-unit-test target log:
-    set -C; TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{quote(target)}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=3 cargo test --locked --release -p imij --features lab,native-jpeg --lib metadata::tests:: > {{quote(log)}} 2>&1
+    set -C; TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{quote(target)}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=3 cargo test --locked --release -p imij --features lab --lib metadata::tests:: > {{quote(log)}} 2>&1
 
 v4-inspection-test target log:
-    set -C; TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{quote(target)}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=3 cargo test --locked --release -p imij --features lab,native-jpeg --test ac_scale --test ac_table_stats --test lab_seed_bank --test trellis --test trellis_lab_switches > {{quote(log)}} 2>&1
-
-# Original V3 malformed/layout assertions, plus positive V4 migration pixels.
-v4-legacy-wire-test target log:
-    set -C; TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{quote(target)}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=3 cargo test --locked --release -p imij --features lab,native-jpeg --test alpha_modes --test bilevel --test template --test small_transforms --test superblocks --test exact_blocks --test spec_proof --test model_grammar --test lossy_presence --test large_payloads --test unit_table --test region --test block_lab --no-fail-fast > {{quote(log)}} 2>&1
+    set -C; TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{quote(target)}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=3 cargo test --locked --release -p imij --features lab --test ac_scale --test ac_table_stats --test lab_seed_bank --test trellis --test trellis_lab_switches > {{quote(log)}} 2>&1
 
 v4-admission-test target log:
-    set -C; TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{quote(target)}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=3 cargo test --locked --release -p imij --features lab,native-jpeg --test decode_resources --test decode_resource_rows --test codec_row_decode --test quick_pixels --test exact_blocks --test samples --test significant_bits --no-fail-fast > {{quote(log)}} 2>&1
+    set -C; TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{quote(target)}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=3 cargo test --locked --release -p imij --features lab --test decode_resources --test decode_resource_rows --test codec_row_decode --test quick_pixels --test exact_blocks --test samples --test significant_bits --no-fail-fast > {{quote(log)}} 2>&1
 
 archive-network-roi-prepare helper source_table iqa_raw retained_inputs output:
     python3 tools/archive-network/prepare_roi.py {{quote(helper)}} {{quote(source_table)}} {{quote(iqa_raw)}} {{quote(retained_inputs)}} {{quote(output)}}

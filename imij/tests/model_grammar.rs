@@ -205,12 +205,12 @@ fn const_values_are_order_domain() {
         px.extend_from_slice(&0xFFFFu16.to_ne_bytes());
     }
     let f = imij::ImiEncoderConfig::default()
-        .encode_legacy_samples(
+        .encode_samples(
             imij::ImageRef::new(&px, info.row_bytes(), &info),
             &Metadata::default(),
         )
         .unwrap();
-    let d = &f[data_payload(&f)];
+    let d = common::v4_numeric_head(&f[data_payload(&f)]);
     let p = payload_head(d, &info, false);
     // present, lanes, stripe rows, column groups, then one map per channel.
     let mut at = 0;

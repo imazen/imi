@@ -1,8 +1,22 @@
 //! Existing-syntax AQ trials. All records of a source band are staged before
 //! publication; global heads and the reserved final tail charge the file cap.
 use super::*;
-use crate::parse::records::{R_AC, R_ALPHA, R_DC, framed_len};
+use crate::parse::records::{R_ALPHA, R_DC};
 use crate::stream_encode::GroupRect;
+use crate::v4::ObjectIntegrity;
+
+const V4_TRAILER: u64 = ObjectIntegrity::ObjectsAndTiles.trailer_len() as u64;
+const V4_KIND_DC: u64 = 51;
+const V4_KIND_ALPHA: u64 = 53;
+const V4_KIND_AC: u64 = 55;
+
+fn v4_object_len(kind: u64, body_len: u64) -> Result<u64, Error> {
+    let payload_len = body_len.checked_add(V4_TRAILER).ok_or(Error::TooLarge)?;
+    (crate::varint_len(kind) as u64)
+        .checked_add(crate::varint_len(payload_len) as u64)
+        .and_then(|n| n.checked_add(payload_len))
+        .ok_or(Error::TooLarge)
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Limits {
@@ -11,13 +25,22 @@ pub(crate) struct Limits {
 }
 
 impl Limits {
-    pub(super) fn tail(self, p: &Plan, cfg: &LossyConfig) -> Result<u64, Error> {
-        // Each span is at most the admitted band/file size. The fixed
-        // allowance is >= uIDX tag+length(14)+footer(20), plus cSUM
-        // tag+length(14)+three fields(3)+coverage varint(10) = 61 bytes.
-        // Covered bytes are a subset of the admitted complete file.
-        let index = (p.record_count(false) as u64)
-            .checked_mul(crate::varint_len(self.band_record_bytes.min(self.frame_bytes)) as u64)
+    pub(in crate::lossy::bounded) fn tail(self, p: &Plan, cfg: &LossyConfig) -> Result<u64, Error> {
+        // Conservative upper bound for everything emitted after pass2 finishes:
+        // final TILE_END (<= 64B), trailing uIDX (tag + len + count + entries +
+        // 20B footer), and optional cSUM chunk.
+        let band_cap = self.band_record_bytes.min(self.frame_bytes);
+        let stripes = p.g.stripes() as u64;
+        let units = (p.ng as u64).checked_mul(stripes).ok_or(Error::TooLarge)?;
+        let unit_entry_max =
+            2u64 + crate::varint_len(units) as u64 + crate::varint_len(band_cap) as u64;
+        let tile_entry_max = 4u64 + crate::varint_len(stripes) as u64;
+        let unit_entries = (p.record_count(false) as u64)
+            .checked_mul(unit_entry_max)
+            .ok_or(Error::TooLarge)?;
+        let tile_entries = stripes
+            .checked_mul(2)
+            .and_then(|n| n.checked_mul(tile_entry_max))
             .ok_or(Error::TooLarge)?;
         let hashes = if cfg.checksum {
             self.frame_bytes
@@ -27,9 +50,10 @@ impl Limits {
         } else {
             0
         };
-        index
-            .checked_add(hashes)
-            .and_then(|n| n.checked_add(64))
+        unit_entries
+            .checked_add(tile_entries)
+            .and_then(|n| n.checked_add(hashes))
+            .and_then(|n| n.checked_add(200))
             .ok_or(Error::TooLarge)
     }
 }
@@ -52,6 +76,11 @@ pub(crate) fn admit(
     if !matches!(info.sample, SampleType::U8 | SampleType::U16) {
         return Err(Error::Unsupported(
             "budgeted one-pass requires U8/U16 input",
+        ));
+    }
+    if cfg.local_ans_contexts || cfg.model_references {
+        return Err(Error::Unsupported(
+            "budgeted one-pass excludes local ANS contexts and model references",
         ));
     }
     if limits.tail(&p, cfg)? >= limits.frame_bytes {
@@ -173,10 +202,23 @@ pub(in crate::lossy::bounded) async fn pass2<X: StreamIo>(
                 alpha.push(take_stripe_record(session)?);
             }
         }
-        let alpha_bytes = alpha.iter().try_fold(0u64, |n, a| {
-            n.checked_add(framed_len(R_ALPHA, a.len()))
+        let alpha_bytes = alpha.iter().enumerate().try_fold(0u64, |n, (gi, a)| {
+            let group_id = (stripe * p.ng + gi) as u64;
+            let body_len = (crate::varint_len(group_id) as u64)
+                .checked_add(1)
+                .and_then(|v| v.checked_add(a.len() as u64))
+                .ok_or(Error::TooLarge)?;
+            n.checked_add(v4_object_len(V4_KIND_ALPHA, body_len)?)
                 .ok_or(Error::TooLarge)
         })?;
+        let rl_compact = u64::from(matches!(prep.ac, Ac::Rl(_)));
+        let tile_id = stripe as u64;
+        let is_non_final_tile = stripe + 1 < p.g.stripes();
+        let tile_begin_len = v4_object_len(
+            crate::registry::TILE_BEGIN,
+            crate::varint_len(tile_id) as u64,
+        )?;
+        let tile_children = (p.ng as u64) * if p.alpha.is_some() { 3 } else { 2 };
         let mut chosen = None;
         // The first fitting tested scale wins. Entropy sizes need not be
         // monotonic; failure means none of these candidates fit, not that
@@ -197,9 +239,12 @@ pub(in crate::lossy::bounded) async fn pass2<X: StreamIo>(
             let stride = p.g.bw * 16;
             let mut dc_records = Vec::new();
             let mut ac_records = Vec::new();
-            let mut bytes = alpha_bytes;
+            let mut units = Vec::new();
+            let mut unit_bytes = alpha_bytes;
             for (gi, u) in p.units(sc).into_iter().enumerate() {
                 let x = gi * columns;
+                let group_id = (stripe * p.ng + gi) as u64;
+                let gid_len = crate::varint_len(group_id) as u64;
                 let rect = GroupRect {
                     x: x as u32,
                     y: by0 as u32,
@@ -208,19 +253,54 @@ pub(in crate::lossy::bounded) async fn pass2<X: StreamIo>(
                 };
                 let d = preview(&prep.dc_session, rect, &dc[x * 16..], stride)?;
                 let a = ac_record(&prep.ac, rl.as_ref(), huffman.as_ref(), &u);
-                bytes = bytes
-                    .checked_add(framed_len(R_DC, d.len()))
-                    .and_then(|n| n.checked_add(framed_len(R_AC, a.len())))
+                let settings = super::super::v4::convert::encoder_settings_with_bypass(
+                    &u, &p.layouts, false, false, false,
+                )?;
+                let dc_body = gid_len
+                    .checked_add(1)
+                    .and_then(|v| v.checked_add(d.len() as u64))
+                    .ok_or(Error::TooLarge)?;
+                let ac_body = gid_len
+                    .checked_add(crate::varint_len(settings.len() as u64) as u64)
+                    .and_then(|v| v.checked_add(settings.len() as u64))
+                    .and_then(|v| v.checked_add(1 + rl_compact))
+                    .and_then(|v| v.checked_add(a.len() as u64))
+                    .ok_or(Error::TooLarge)?;
+                unit_bytes = unit_bytes
+                    .checked_add(v4_object_len(V4_KIND_DC, dc_body)?)
+                    .and_then(|n| n.checked_add(v4_object_len(V4_KIND_AC, ac_body).ok()?))
                     .ok_or(Error::TooLarge)?;
                 dc_records.push(d);
                 ac_records.push(a);
+                units.push(u);
             }
+            let bytes = if is_non_final_tile {
+                let tile_bytes_before_end = tile_begin_len
+                    .checked_add(unit_bytes)
+                    .ok_or(Error::TooLarge)?;
+                let end_body = (crate::varint_len(tile_id) as u64)
+                    .checked_add(crate::varint_len(tile_bytes_before_end) as u64)
+                    .and_then(|v| v.checked_add(crate::varint_len(tile_children) as u64))
+                    .and_then(|v| v.checked_add(V4_TRAILER))
+                    .ok_or(Error::TooLarge)?;
+                let end_len = v4_object_len(crate::registry::TILE_END, end_body)?;
+                let next_begin_len = v4_object_len(
+                    crate::registry::TILE_BEGIN,
+                    crate::varint_len(tile_id + 1) as u64,
+                )?;
+                unit_bytes
+                    .checked_add(end_len)
+                    .and_then(|n| n.checked_add(next_begin_len))
+                    .ok_or(Error::TooLarge)?
+            } else {
+                unit_bytes
+            };
             if bytes <= available {
-                chosen = Some((dc, dc_records, ac_records, bytes));
+                chosen = Some((dc, dc_records, ac_records, units, bytes));
                 break;
             }
         }
-        let (dc, expected_dc, ac, bytes) = chosen.ok_or(Error::TooLarge)?;
+        let (dc, expected_dc, ac, units, bytes) = chosen.ok_or(Error::TooLarge)?;
         let mut actual_dc = Vec::new();
         for expected in expected_dc {
             let rect = prep
@@ -236,12 +316,12 @@ pub(in crate::lossy::bounded) async fn pass2<X: StreamIo>(
             actual_dc.push(actual);
         }
         let before = io.end;
-        for (gi, (dc, ac)) in actual_dc.into_iter().zip(ac).enumerate() {
+        for (gi, ((dc, ac), u)) in actual_dc.into_iter().zip(ac).zip(units).enumerate() {
             io.emit(R_DC, &dc).await?;
             if let Some(alpha) = alpha.get(gi) {
                 io.emit(R_ALPHA, alpha).await?;
             }
-            io.emit(R_AC, &ac).await?;
+            io.emit_ac(&ac, &u).await?;
         }
         if io.end - before != bytes {
             return Err(Error::Corrupt("rate band byte accounting"));

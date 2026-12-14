@@ -646,8 +646,6 @@ impl<R: ReadAt> PlaneSetReader<R> {
                 )?;
                 crate::parse::header::check_decodable(&header, declared)?;
                 crate::parse::limits::check_limits(&header.info, &limits)?;
-                #[cfg(feature = "v3")]
-                let legacy_pixels;
                 let (info, pixels) = match payload {
                     TilePayload::V4(file) => {
                         // Fast path: exact tile-aligned color decode without
@@ -700,19 +698,6 @@ impl<R: ReadAt> PlaneSetReader<R> {
                             self.limits.decode_workers,
                         )?;
                         (info, &self.pixels_scratch[..n])
-                    }
-                    #[cfg(feature = "v3")]
-                    TilePayload::Legacy(body) => {
-                        let (info, pixels) = crate::v1::decode_body_with_limits(
-                            header.info,
-                            header.version,
-                            header.lossy_color,
-                            declared,
-                            body,
-                            &limits.with_checksum_verification(false),
-                        )?;
-                        legacy_pixels = pixels;
-                        (info, legacy_pixels.as_slice())
                     }
                 };
                 if info.width != w
@@ -1241,14 +1226,8 @@ struct Profile<'a> {
     payload: TilePayload<'a>,
 }
 
-#[cfg_attr(
-    feature = "v3",
-    allow(clippy::large_enum_variant, reason = "keep the parsed tile inline")
-)]
 enum TilePayload<'a> {
     V4(crate::container::File<'a>),
-    #[cfg(feature = "v3")]
-    Legacy(&'a [u8]),
 }
 
 /// Check a plane tile's descriptor, framing and supported file checksum.
@@ -1317,45 +1296,31 @@ fn native_profile_in_session<'a>(
     // Metadata, frames, previews, nested plane sets and temporal coding remain
     // outside the tile profile. V4 can retain standalone tile checksums and
     // its directory; the complete parser validates their framing and cSUM.
-    let payload = match header.version {
-        #[cfg(feature = "v3")]
-        version if version != 4 => {
-            if r.bytes(4)? != b"DATA" {
+    let payload = {
+        let file = crate::v4::file::parse_file(data, session)?;
+        let mut seen = false;
+        while r.remaining() != 0 {
+            let (tag, length) = chunks::read_head(&mut r)?;
+            if tag == *b"DATA" && !seen {
+                seen = true;
+                match length {
+                    Some(n) => {
+                        chunks::payload(&mut r, n)?;
+                    }
+                    None => {
+                        r.bytes(file.data.len())?;
+                    }
+                }
+            } else if (tag == *b"uIDX" && seen) || (!seen && matches!(&tag, b"cSUM" | b"pSUM")) {
+                chunks::payload(
+                    &mut r,
+                    length.ok_or(Error::Corrupt("open plane tile ancillary chunk"))?,
+                )?;
+            } else {
                 return Err(Error::Corrupt("ancillary data in plane tile"));
             }
-            let n = r.varint()?;
-            if n != 0 && n - 1 != r.remaining() as u64 {
-                return Err(Error::Corrupt("plane tile DATA size"));
-            }
-            TilePayload::Legacy(&data[r.pos..])
         }
-        _ => {
-            let file = crate::v4::file::parse_file(data, session)?;
-            let mut seen = false;
-            while r.remaining() != 0 {
-                let (tag, length) = chunks::read_head(&mut r)?;
-                if tag == *b"DATA" && !seen {
-                    seen = true;
-                    match length {
-                        Some(n) => {
-                            chunks::payload(&mut r, n)?;
-                        }
-                        None => {
-                            r.bytes(file.data.len())?;
-                        }
-                    }
-                } else if (tag == *b"uIDX" && seen) || (!seen && matches!(&tag, b"cSUM" | b"pSUM"))
-                {
-                    chunks::payload(
-                        &mut r,
-                        length.ok_or(Error::Corrupt("open plane tile ancillary chunk"))?,
-                    )?;
-                } else {
-                    return Err(Error::Corrupt("ancillary data in plane tile"));
-                }
-            }
-            TilePayload::V4(file)
-        }
+        TilePayload::V4(file)
     };
     if coding == Coding::Lossy
         && sample == SampleType::U8

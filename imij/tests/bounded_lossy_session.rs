@@ -3,9 +3,9 @@
 //! source band asked for top to bottom per pass, and caller failures.
 
 use imij::stream_encode::{
-    BoundedLossyConfig, BoundedLossyPlan, BoundedLossySession, BoundedLossyStep, BoundedStream,
-    LossyUnitIndex, StreamEncodeError, encode_lossy_bounded,
+    BoundedLossyPlan, BoundedLossySession, BoundedLossyStep, BoundedStream, StreamEncodeError,
 };
+use imij::v4::{BoundedLossyConfig, DirectoryPlacement, encode_lossy_bounded_seekable};
 use imij::{Channels, DecodeSpeed, Error, ImageInfo, ImiEncoderConfig, Metadata, SampleType};
 use std::io::Cursor;
 
@@ -44,10 +44,17 @@ fn blocking(
     info: &ImageInfo,
     src: &[u8],
     lossy: &ImiEncoderConfig,
-    index: LossyUnitIndex,
+    directory: DirectoryPlacement,
+    front_capacity: u64,
 ) -> Vec<u8> {
     let budget = 64 << 20;
-    let (out, _, _) = encode_lossy_bounded(
+    let mut cfg = BoundedLossyConfig::new(info.row_bytes() as u64, budget);
+    cfg = match directory {
+        DirectoryPlacement::Front => cfg.with_front_directory(front_capacity),
+        DirectoryPlacement::None => cfg.without_directory(),
+        _ => cfg,
+    };
+    let (out, _, _) = encode_lossy_bounded_seekable(
         &mut Cursor::new(src),
         Cursor::new(Vec::new()),
         Cursor::new(Vec::new()),
@@ -55,7 +62,7 @@ fn blocking(
         info.clone(),
         &Metadata::default(),
         lossy,
-        BoundedLossyConfig::new(info.row_bytes() as u64, index, budget),
+        cfg,
         &how_far::NoPulse,
     )
     .unwrap();
@@ -76,10 +83,18 @@ fn session(
     info: &ImageInfo,
     src: &[u8],
     lossy: &ImiEncoderConfig,
-    index: LossyUnitIndex,
+    directory: DirectoryPlacement,
+    front_capacity: u64,
 ) -> (Vec<u8>, Vec<(u8, u32, usize)>) {
-    let s = BoundedLossySession::new(info.clone(), &Metadata::default(), lossy, index, 64 << 20)
-        .unwrap();
+    let s = BoundedLossySession::with_directory(
+        info.clone(),
+        &Metadata::default(),
+        lossy,
+        directory,
+        front_capacity,
+        64 << 20,
+    )
+    .unwrap();
     drive(s, info, src)
 }
 
@@ -141,57 +156,76 @@ fn sessions_write_the_blocking_encoders_bytes() {
         t.exact_blocks = Some(1.5);
     });
     let cases = [
-        ("fast", &rgb, fast.clone(), LossyUnitIndex::Reserved(4)),
+        (
+            "fast, front",
+            &rgb,
+            fast.clone(),
+            DirectoryPlacement::Front,
+            65536,
+        ),
         (
             "fast, trailing index",
             &rgb,
             fast.clone(),
-            LossyUnitIndex::Trailing,
+            DirectoryPlacement::Tail,
+            0,
+        ),
+        (
+            "fast, no directory",
+            &rgb,
+            fast.clone(),
+            DirectoryPlacement::None,
+            0,
         ),
         (
             "compact",
             &rgb,
             compact.clone(),
-            LossyUnitIndex::Reserved(4),
+            DirectoryPlacement::Front,
+            65536,
         ),
         (
             "exact blocks",
             &rgb,
             exact.clone(),
-            LossyUnitIndex::Reserved(4),
+            DirectoryPlacement::Front,
+            65536,
         ),
         (
             "no tier",
             &rgb,
             imij::ImiEncoderConfig::lossy(70.0),
-            LossyUnitIndex::Reserved(4),
+            DirectoryPlacement::Front,
+            65536,
         ),
         (
             "checksum",
             &rgb,
             fast.clone().with_checksum(true),
-            LossyUnitIndex::Reserved(4),
+            DirectoryPlacement::Front,
+            65536,
         ),
         (
             "checksum, trailing index",
             &rgb,
             exact.clone().with_checksum(true),
-            LossyUnitIndex::Trailing,
+            DirectoryPlacement::Tail,
+            0,
         ),
-        ("u16", &wide, fast.clone(), LossyUnitIndex::Reserved(4)),
-        ("rgba", &rgba, fast.clone(), LossyUnitIndex::Reserved(4)),
-        // One-byte reservation: spans overflow it, so the trailing index decides.
+        ("u16", &wide, fast.clone(), DirectoryPlacement::Front, 65536),
         (
-            "narrow reservation",
-            &rgb,
+            "rgba",
+            &rgba,
             fast.clone(),
-            LossyUnitIndex::Reserved(1),
+            DirectoryPlacement::Front,
+            65536,
         ),
     ];
-    for (name, info, lossy, index) in cases {
+    for (name, info, lossy, directory, front_capacity) in cases {
         let src = raster(info);
-        let expected = blocking(info, &src, &lossy, index);
-        let (got, rows) = session(info, &src, &lossy, index);
+        let expected = blocking(info, &src, &lossy, directory, front_capacity);
+        let (got, rows) = session(info, &src, &lossy, directory, front_capacity);
+        assert_eq!(imij::header(&got).unwrap().version, 4);
         assert!(
             got == expected,
             "{name}: {} vs {} bytes",
@@ -225,11 +259,12 @@ fn a_failed_step_stops_the_session_with_the_callers_error() {
     let lossy = imij::ImiEncoderConfig::lossy(70.0).with_decode_speed(DecodeSpeed::Fast);
     // Fail the first source band, then the first output write.
     for fail_on_write in [false, true] {
-        let mut s = BoundedLossySession::new(
+        let mut s = BoundedLossySession::with_directory(
             info.clone(),
             &Metadata::default(),
             &lossy,
-            LossyUnitIndex::Reserved(4),
+            DirectoryPlacement::Front,
+            65536,
             64 << 20,
         )
         .unwrap();
@@ -271,13 +306,7 @@ fn sessions_refuse_what_the_encoder_refuses_before_any_step() {
     small = small.tune_lossy(|t| {
         t.small_transforms = true;
     });
-    let r = BoundedLossySession::new(
-        info,
-        &Metadata::default(),
-        &small,
-        LossyUnitIndex::Reserved(4),
-        1 << 20,
-    );
+    let r = BoundedLossySession::new(info, &Metadata::default(), &small, 1 << 20);
     assert!(matches!(
         r.err(),
         Some(StreamEncodeError::Codec(Error::Unsupported(_)))
@@ -294,15 +323,8 @@ fn prepared_session_moves_after_a_filled_request_without_copying_it() {
     let cfg = ImiEncoderConfig::lossy(70.0)
         .with_decode_speed(DecodeSpeed::Fast)
         .with_checksum(true);
-    let (expected, expected_rows) = session(&info, &src, &cfg, LossyUnitIndex::Trailing);
-    let plan = BoundedLossyPlan::new(
-        info.clone(),
-        Metadata::default(),
-        &cfg,
-        LossyUnitIndex::Trailing,
-        64 << 20,
-    )
-    .unwrap();
+    let (expected, expected_rows) = session(&info, &src, &cfg, DirectoryPlacement::Tail, 0);
+    let plan = BoundedLossyPlan::new(info.clone(), Metadata::default(), &cfg, 64 << 20).unwrap();
     let mut s = plan.start().unwrap();
     let first = match s.step().unwrap() {
         BoundedLossyStep::Rows { pass, y0, rows } => {
@@ -336,14 +358,7 @@ fn first_failure_is_typed_and_terminal_even_when_not_observed_immediately() {
     impl std::error::Error for Original {}
     let info = ImageInfo::new(129, 97, Channels::Rgb, SampleType::U8);
     let cfg = ImiEncoderConfig::lossy(70.0).with_decode_speed(DecodeSpeed::Fast);
-    let mut s = BoundedLossySession::new(
-        info,
-        &Metadata::default(),
-        &cfg,
-        LossyUnitIndex::Trailing,
-        64 << 20,
-    )
-    .unwrap();
+    let mut s = BoundedLossySession::new(info, &Metadata::default(), &cfg, 64 << 20).unwrap();
     match s.step().unwrap() {
         BoundedLossyStep::Rows { rows, .. } => rows[..1].fill(7),
         _ => panic!("expected source request"),
@@ -368,7 +383,6 @@ fn first_failure_is_typed_and_terminal_even_when_not_observed_immediately() {
         ImageInfo::new(129, 97, Channels::Rgb, SampleType::U8),
         &Metadata::default(),
         &cfg,
-        LossyUnitIndex::Trailing,
         64 << 20,
     )
     .unwrap();

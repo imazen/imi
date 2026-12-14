@@ -3,8 +3,6 @@
 #[cfg(feature = "std")]
 mod common;
 use imij::decode_resources::{DecodePolicy, DecodeSession};
-#[cfg(feature = "v3")]
-use imij::mapping::MapMode;
 use imij::planes::{Rect, SliceReader};
 use imij::region::RegionReader;
 use imij::*;
@@ -353,8 +351,8 @@ fn near_lossless_channels_keep_regular_maps() {
     #[cfg(feature = "lab")]
     {
         let maps = imij::lab::channel_maps(&file).unwrap();
-        assert_ne!(maps[1].0, format!("{:?}", MapMode::Table));
-        assert_eq!(maps[0].0, format!("{:?}", MapMode::Table));
+        assert_ne!(maps[1].0, "Table");
+        assert_eq!(maps[0].0, "Table");
     }
     let back = decode(&file).unwrap().1;
     let words = |b: &[u8]| -> Vec<u16> {
@@ -370,17 +368,13 @@ fn near_lossless_channels_keep_regular_maps() {
     }
 }
 
-/// The first channel map of a file's DATA payload (after presence, lanes,
-/// stripe rows and column groups).
+/// The first channel map of a V4 numeric file's DATA setup (after setup_len,
+/// the 4 V4 tile/integrity varints, presence, lanes, stripe rows and column groups).
 #[cfg(feature = "std")]
-#[cfg(feature = "v3")]
 fn first_map(file: &[u8]) -> usize {
-    let (_, at, _) = common::chunks(file)
-        .into_iter()
-        .find(|c| &c.0 == b"DATA")
-        .unwrap();
-    let (_, k) = common::varint(&file[at + 4..]);
-    let mut p = at + 4 + k;
+    let d = common::data_payload(file);
+    let (head_range, _, _) = common::v4_numeric_parts(&file[d.clone()]);
+    let mut p = d.start + head_range.start;
     p += common::varint(&file[p..]).1;
     p += 1;
     p += common::varint(&file[p..]).1;
@@ -389,7 +383,6 @@ fn first_map(file: &[u8]) -> usize {
 }
 
 #[cfg(feature = "std")]
-#[cfg(feature = "v3")]
 #[test]
 fn malformed_value_tables_are_corrupt() {
     let _lock = encoder();
@@ -405,13 +398,13 @@ fn malformed_value_tables_are_corrupt() {
         })
         .collect();
     let file = imij::ImiEncoderConfig::default()
-        .encode_legacy_samples(
+        .encode_samples(
             imij::ImageRef::new(&raw, info.row_bytes(), &info),
             &Metadata::default(),
         )
         .unwrap();
     let m = first_map(&file);
-    assert_eq!(file[m], MapMode::Table as u8);
+    assert_eq!(file[m], 9, "MapMode::Table");
     assert_eq!(file[m + 1], 6, "40 entries take 6 index bits");
     let value = |f: &[u8]| u32::from_le_bytes(f[m + 2..m + 6].try_into().unwrap());
     assert_eq!(value(&file), 39);

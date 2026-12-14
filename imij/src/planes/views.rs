@@ -1,6 +1,8 @@
 //! Native view discovery; backings reuse the primary or an existing plane level.
 use super::*;
-use crate::{ByteReader, Header, ImageInfo, put_varint};
+#[cfg(feature = "encode")]
+use crate::put_varint;
+use crate::{ByteReader, Header, ImageInfo};
 
 /// Purpose of one logical image view. The original need not be the primary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,6 +203,7 @@ impl ImageDirectory {
         }
         Ok(())
     }
+    #[cfg(feature = "encode")]
     pub(super) fn encode(&self, limits: PlaneSetLimits) -> Result<Vec<u8>, Error> {
         self.validate_ids(limits)?;
         let mut out = Vec::new();

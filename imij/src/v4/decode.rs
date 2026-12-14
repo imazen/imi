@@ -961,15 +961,11 @@ mod tests {
             ImiEncoderConfig::lossless()
         }
         .with_checksum(checksum);
-        let native = config
+        let file = config
             .encode_samples(ImageRef::packed(&pixels, &info), &Metadata::default())
             .unwrap();
-        let expected = crate::decode(&native).unwrap().1;
-        (
-            crate::v4::upgrade_image(&native, &crate::UpgradeLimits::default()).unwrap(),
-            expected,
-            info,
-        )
+        let expected = crate::decode(&file).unwrap().1;
+        (file, expected, info)
     }
     #[test]
     fn ordinary_v4_decode_probe_metadata_and_cumulative_input_agree() {
@@ -1051,12 +1047,10 @@ mod tests {
                     ))
                 }
                 .with_checksum(checksum);
-                let native = config
+                let file = config
                     .encode_samples(ImageRef::packed(&pixels, &info), &Metadata::default())
                     .unwrap();
-                let expected = crate::decode(&native).unwrap().1;
-                let file =
-                    crate::v4::upgrade_image(&native, &crate::UpgradeLimits::default()).unwrap();
+                let expected = crate::decode(&file).unwrap().1;
                 let stride = info.row_bytes() + 19;
                 for threads in [1, 2, 4, 8, usize::MAX] {
                     let mut output = vec![0xA7; stride * info.height as usize];
@@ -1094,13 +1088,12 @@ mod tests {
         let pixels: Vec<u8> = (0..info.checked_buffer_len().unwrap())
             .map(|i| (i * 73 + i / 7 * 41) as u8)
             .collect();
-        let native = ImiEncoderConfig::lossy(71.0)
+        let file = ImiEncoderConfig::lossy(71.0)
             .with_lossy_tuning(crate::LossyTuning::default().with_stripe_block_rows(2))
             .with_column_groups(None)
             .encode_samples(ImageRef::packed(&pixels, &info), &Metadata::default())
             .unwrap();
-        let file = crate::v4::upgrade_image(&native, &crate::UpgradeLimits::default()).unwrap();
-        let expected = crate::decode(&native).unwrap().1;
+        let expected = crate::decode(&file).unwrap().1;
         let stride = info.row_bytes() + 19;
         let mut output = vec![0xa7; info.checked_stride_len(stride).unwrap()];
         let session = DecodeSession::new(DecodePolicy::default());

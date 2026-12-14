@@ -23,6 +23,7 @@ use crate::{Channels, Cicp, Coding, Error, SampleType};
 use alloc::{string::String, vec::Vec};
 
 mod decode;
+#[cfg(feature = "encode")]
 mod encode;
 #[cfg(all(feature = "std", feature = "encode"))]
 mod forward;
@@ -53,9 +54,6 @@ pub(crate) use decode::validate_all_tiles;
 pub use decode::{ChecksumCoverage, PlaneSetReader};
 #[cfg(feature = "encode")]
 pub use encode::PlaneSetBuilder;
-#[cfg(all(test, feature = "v3"))]
-pub(crate) use encode::upgrade_image_planes;
-pub(crate) use encode::upgrade_image_planes_with;
 #[cfg(feature = "std")]
 pub use io::SeekReader;
 pub use io::{ReadAt, SliceReader, ZencodecReadAt};
@@ -679,6 +677,7 @@ fn validate_plane(p: &PlaneDescriptor, limits: PlaneSetLimits) -> Result<(), Err
     }
     Ok(())
 }
+#[cfg(feature = "encode")]
 fn append(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), Error> {
     out.try_reserve(bytes.len()).map_err(|_| Error::TooLarge)?;
     out.extend_from_slice(bytes);

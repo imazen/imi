@@ -72,8 +72,6 @@ mod imp {
         events: Vec<Ev>,
         /// (buffer start address, buffer length, absolute offset).
         windows: Vec<(usize, usize, u64)>,
-        /// Labels and regions for the next records, in read order.
-        pending: alloc::collections::VecDeque<(String, Option<[u64; 4]>)>,
         /// Channel names for a nested image whose container channels carry
         /// something other than R, G, B (lossy DC planes, alpha).
         names: Option<Vec<String>>,
@@ -499,12 +497,6 @@ mod imp {
         with(|r| r.events.push(Ev::Region { x, y, w, h }));
     }
 
-    /// Names the channels of the nested image parsed next (None restores
-    /// the container names).
-    pub(crate) fn set_names(names: Option<Vec<String>>) {
-        with(|r| r.names = names);
-    }
-
     /// Display name of channel `i` of a `ch` container.
     pub(crate) fn channel_label(ch: crate::Channels, i: usize) -> String {
         let mut out = None;
@@ -514,16 +506,6 @@ mod imp {
 
     pub(crate) fn note(key: &'static str, value: String) {
         with(|r| r.events.push(Ev::Note { key, value }));
-    }
-
-    pub(crate) fn push_next(label: String, region: Option<[u64; 4]>) {
-        with(|r| r.pending.push_back((label, region)));
-    }
-
-    pub(crate) fn pop_next() -> Option<(String, Option<[u64; 4]>)> {
-        let mut out = None;
-        with(|r| out = r.pending.pop_front());
-        out
     }
 }
 
@@ -779,10 +761,6 @@ pub(crate) mod describe {
         }
     }
 
-    pub(crate) fn stripe_blocks(v: u8) -> String {
-        format!("{v} block rows = {} pixel rows per stripe", 8 * v as u32)
-    }
-
     pub(crate) fn decor(v: u8) -> String {
         let m = match v {
             0 => "none",
@@ -877,36 +855,6 @@ macro_rules! tf {
 }
 
 pub(crate) use tf;
-
-/// Suspendable [`tf!`] for `$r.bytes($n).await?` (the slice borrows the input, so the field
-/// ends `$n` bytes after it starts).
-#[cfg(all(feature = "lab", feature = "std"))]
-macro_rules! tfba {
-    ($name:expr, $r:expr, $n:expr) => {{
-        let n: usize = $n;
-        let a = $r.mark();
-        let v = $r.bytes(n).await?;
-        if $crate::trace::on() {
-            $crate::trace::field_addr(
-                $name,
-                $crate::trace::shown(alloc::format!("{:?}", v)),
-                a,
-                a.plus(n),
-            );
-        }
-        v
-    }};
-}
-
-#[cfg(all(feature = "v3", not(all(feature = "lab", feature = "std"))))]
-macro_rules! tfba {
-    ($name:expr, $r:expr, $n:expr) => {
-        $r.bytes($n).await?
-    };
-}
-
-#[cfg(feature = "v3")]
-pub(crate) use tfba;
 
 /// [`tf!`] with a meaning: `$desc(&value) -> String` renders the field.
 #[cfg(all(feature = "lab", feature = "std"))]
@@ -1005,20 +953,6 @@ macro_rules! tfield {
 
 #[allow(unused_imports)]
 pub(crate) use tfield;
-
-/// Labels the next record the reader reads, with its image region
-/// `[x, y, w, h]` (or `None`).
-#[cfg(all(feature = "lab", feature = "std"))]
-macro_rules! tnext {
-    ($label:expr, $region:expr) => {
-        if $crate::trace::on() {
-            $crate::trace::push_next(alloc::string::String::from($label), $region);
-        }
-    };
-}
-
-#[cfg(all(feature = "lab", feature = "std"))]
-pub(crate) use tnext;
 
 #[cfg(not(all(feature = "lab", feature = "std")))]
 #[allow(dead_code)]
@@ -1211,11 +1145,7 @@ pub(crate) fn document(data: &[u8]) -> alloc::string::String {
         exit(data.len() as u64);
         result
     } else {
-        crate::read::decode_reader(
-            std::io::Cursor::new(data),
-            &crate::Limits::NONE,
-            |_, _, _| Ok(()),
-        )
+        Err(crate::Error::Unsupported("version"))
     };
     let events = finish();
     let len = data.len() as u64;

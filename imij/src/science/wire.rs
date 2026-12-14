@@ -750,6 +750,7 @@ pub(super) fn validate_with(
 /// Serializes plane-set records: `(target, tag, varint(len + 1), payload)`
 /// entries, target 0 = defaults for every plane, `k + 1` = plane `k`.
 /// `entries` are sorted by target with at most one entry per target.
+#[cfg(feature = "encode")]
 pub(crate) fn encode_plane_entries(
     entries: &[(u32, ScienceRecords)],
     planes: u32,

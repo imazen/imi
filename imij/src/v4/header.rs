@@ -56,38 +56,10 @@ mod tests {
                 assert_eq!(crate::header(&encoded).unwrap().version, 4);
                 assert!(matches!(header(&encoded, 1), Err(Error::TooLarge)));
                 // The bounded V3 path must retain the exact old header bytes.
-                #[cfg(feature = "v3")]
-                {
-                    let mut old = Vec::new();
-                    crate::container::write_head_features(
-                        &mut old,
-                        &info,
-                        &Metadata::default(),
-                        Coding::Lossless,
-                        None,
-                        DecodeSpeed::Balanced,
-                        Features::EMPTY,
-                    )
-                    .unwrap();
-                    let mut bounded = Vec::new();
-                    crate::container::write_group_head_features(
-                        &mut bounded,
-                        &info,
-                        &Metadata::default(),
-                        Coding::Lossless,
-                        None,
-                        DecodeSpeed::Balanced,
-                        Features::EMPTY,
-                        3,
-                    )
-                    .unwrap();
-                    assert_eq!(old, bounded);
-                }
             }
         }
     }
 
-    #[cfg(feature = "v3")]
     #[test]
     fn former_optional_syntax_feature_bits_are_reserved_in_v4() {
         let info = ImageInfo::new(41, 31, Channels::Rgb, SampleType::U8);
@@ -99,22 +71,15 @@ mod tests {
             crate::Feature::DcCoverage,
             crate::Feature::ModelReferences,
         ] {
-            let mut encoded = Vec::new();
-            crate::container::write_head_features(
-                &mut encoded,
-                &info,
-                &Metadata::default(),
-                Coding::Lossless,
-                None,
-                DecodeSpeed::Balanced,
-                Features::EMPTY.with(feature),
-            )
-            .unwrap();
-            let mut r = ByteReader::new(&encoded);
-            r.bytes(8).unwrap();
-            r.varint().unwrap();
-            let version_at = r.pos;
-            encoded[version_at] = 4;
+            let mut body = Vec::new();
+            body.push(4);
+            crate::put_varint(&mut body, crate::parse::header::F_FEATURES);
+            crate::put_varint(&mut body, Features::EMPTY.with(feature).bits());
+            crate::put_varint(&mut body, info.width as u64);
+            crate::put_varint(&mut body, info.height as u64);
+            let mut encoded = crate::parse::header::SIGNATURE.to_vec();
+            crate::put_varint(&mut encoded, body.len() as u64);
+            encoded.extend_from_slice(&body);
             assert!(matches!(
                 header(&encoded, 64 << 10),
                 Err(Error::Corrupt("reserved V4 syntax features"))

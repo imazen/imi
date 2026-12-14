@@ -2,12 +2,8 @@ use imij::Error;
 use imij::planes::{Rect, SliceReader};
 use imij::region::RegionReader;
 
-// The same 1×1 RGB8 pixel, encoded with Quick in both grammars.
-// Keep these tiny witnesses in source so the decoder-only tests need no encoder.
-const V3: &[u8] = &[
-    73, 77, 73, 74, 13, 10, 135, 10, 8, 3, 4, 128, 128, 128, 2, 1, 1, 68, 65, 84, 65, 11, 8, 1, 1,
-    0, 59, 4, 0, 42, 75, 190,
-];
+// A 1×1 RGB8 pixel encoded with Quick in V4.
+// Keep this tiny witness in source so decoder-only tests need no encoder.
 const V4: &[u8] = &[
     73, 77, 73, 74, 13, 10, 135, 10, 8, 4, 4, 128, 128, 128, 2, 1, 1, 68, 65, 84, 65, 97, 8, 1, 64,
     0, 1, 8, 1, 1, 0, 2, 22, 21, 3, 2, 0, 0, 19, 0, 0, 0, 23, 3, 0, 0, 21, 63, 0, 0, 0, 0, 0, 0, 0,
@@ -17,44 +13,53 @@ const V4: &[u8] = &[
 ];
 
 #[test]
-fn v3_feature_controls_v2_and_v3_image_readers() {
-    let v2 = include_bytes!("../../fuzz/seeds/31-seed-v2-unit-hint.imi").as_slice();
-    for (version, data) in [(2, v2), (3, V3), (4, V4)] {
-        let header = imij::header(data);
-        let decoded = imij::decode(data);
-        let region = RegionReader::open(SliceReader::new(data));
-        let stream = imij::StreamDecoder::new(data);
-        if version == 4 || cfg!(feature = "v3") {
-            assert_eq!(header.unwrap().version, version);
-            let (info, decoded) = decoded.unwrap();
-            if version >= 3 {
-                assert_eq!(decoded, [42, 75, 190]);
-            }
-            let stride = info.row_bytes();
-            let mut cropped = vec![0; decoded.len()];
-            region
-                .unwrap()
-                .decode_region(
-                    Rect::new(0, 0, info.width, info.height),
-                    &mut cropped,
-                    stride,
-                )
-                .unwrap();
-            assert_eq!(cropped, decoded);
-            let mut stream = stream.unwrap();
-            for (row, expected) in cropped
-                .chunks_exact_mut(stride)
-                .zip(decoded.chunks_exact(stride))
-            {
-                row.fill(0);
-                assert!(stream.next_row(row).unwrap());
-                assert_eq!(row, expected);
-            }
-        } else {
-            assert!(matches!(header, Err(Error::Unsupported(_))));
-            assert!(matches!(decoded, Err(Error::Unsupported(_))));
-            assert!(matches!(region, Err(Error::Unsupported(_))));
-            assert!(matches!(stream, Err(Error::Unsupported(_))));
-        }
+fn only_wire_version_four_is_accepted() {
+    assert_eq!(imij::header(V4).unwrap().version, 4);
+    let (info, decoded) = imij::decode(V4).unwrap();
+    assert_eq!(decoded, [42, 75, 190]);
+    let stride = info.row_bytes();
+    let mut cropped = vec![0; decoded.len()];
+    RegionReader::open(SliceReader::new(V4))
+        .unwrap()
+        .decode_region(
+            Rect::new(0, 0, info.width, info.height),
+            &mut cropped,
+            stride,
+        )
+        .unwrap();
+    assert_eq!(cropped, decoded);
+    let mut stream = imij::StreamDecoder::new(V4).unwrap();
+    let mut row = vec![0; stride];
+    assert!(stream.next_row(&mut row).unwrap());
+    assert_eq!(row, decoded);
+    assert!(!stream.next_row(&mut row).unwrap());
+
+    // Every other header version byte must be rejected as Unsupported.
+    for version in [0u8, 1, 2, 3, 5, 255] {
+        let mut bad = V4.to_vec();
+        bad[9] = version;
+        assert!(
+            matches!(imij::header(&bad), Err(Error::Unsupported(_))),
+            "header version {version}"
+        );
+        assert!(
+            matches!(imij::decode(&bad), Err(Error::Unsupported(_))),
+            "decode version {version}"
+        );
+        assert!(
+            matches!(
+                RegionReader::open(SliceReader::new(bad.as_slice())),
+                Err(Error::Unsupported(_))
+            ),
+            "region version {version}"
+        );
+        assert!(
+            matches!(imij::StreamDecoder::new(&bad), Err(Error::Unsupported(_))),
+            "stream version {version}"
+        );
+        assert!(
+            matches!(imij::FrameDecoder::new(&bad), Err(Error::Unsupported(_))),
+            "frames version {version}"
+        );
     }
 }

@@ -1,6 +1,6 @@
 //! Bounded lossy I/O selects directory policy independently from pixel coding.
 use super::DirectoryPlacement;
-use crate::stream_encode::{LossyUnitIndex, StreamEncodeError};
+use crate::stream_encode::StreamEncodeError;
 use crate::{ImageInfo, ImiEncoderConfig, Metadata};
 use std::io::{Read, Seek, Write};
 
@@ -35,13 +35,6 @@ impl BoundedLossyConfig {
         self
     }
 }
-fn legacy(cfg: BoundedLossyConfig) -> crate::stream_encode::BoundedLossyConfig {
-    crate::stream_encode::BoundedLossyConfig::new(
-        cfg.source_stride_bytes,
-        LossyUnitIndex::Trailing,
-        cfg.max_index_bytes,
-    )
-}
 /// Encode native lossy bands to a forward-only V4 sink. Source and caller-owned
 /// index/checksum scratch are seekable; the destination needs only Write.
 /// Supports no directory or a final directory. Reconstruction is identical to
@@ -67,7 +60,7 @@ where
             crate::Error::InvalidInput("front directory requires seekable V4 output").into(),
         );
     }
-    let (output, index, checksum) = crate::stream_encode::lossy::encode_lossy_bounded_version(
+    let (output, index, checksum) = crate::stream_encode::lossy::encode_lossy_bounded_v4(
         source,
         crate::stream_encode::lossy::ForwardOutput::new(writer),
         index_scratch,
@@ -75,9 +68,8 @@ where
         info,
         metadata,
         encoder,
-        legacy(cfg),
+        cfg,
         progress,
-        Some((cfg.directory, cfg.front_capacity_bytes)),
     )?;
     Ok((output.inner, index, checksum))
 }
@@ -100,7 +92,7 @@ where
     W: Write + Seek,
     S: Read + Write + Seek,
 {
-    crate::stream_encode::lossy::encode_lossy_bounded_version(
+    crate::stream_encode::lossy::encode_lossy_bounded_v4(
         source,
         writer,
         index_scratch,
@@ -108,8 +100,7 @@ where
         info,
         metadata,
         encoder,
-        legacy(cfg),
+        cfg,
         progress,
-        Some((cfg.directory, cfg.front_capacity_bytes)),
     )
 }

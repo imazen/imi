@@ -119,11 +119,6 @@ fn native_image_views_reuse_primary_and_packed_levels_with_explicit_registration
         check_crop(&mut reader, 0, &thumb, &tp, thumb.row_bytes());
         check_crop(&mut reader, u64::MAX, &original, &op, stride);
         check_crop(&mut reader, 17, &reduced, &rp, reduced.row_bytes());
-        let upgraded = crate::upgrade_image(&file, &crate::UpgradeLimits::default()).unwrap();
-        let mut reader =
-            PlaneSetReader::open(SliceReader::new(&upgraded), PlaneSetLimits::default()).unwrap();
-        assert_eq!(reader.image_directory(), Some(&images));
-        check_crop(&mut reader, u64::MAX, &original, &op, stride);
     }
 }
 
@@ -224,17 +219,6 @@ fn native_views_bound_counts_resolve_ids_and_preserve_legacy_admission() {
     assert!(ImageDirectory::read(&extra, PlaneSetLimits::default()).is_err());
     let info = ImageInfo::new(7, 8, Channels::Gray, SampleType::U8);
     let source = pixels(&info, info.row_bytes());
-    #[cfg(feature = "v3")]
-    {
-        let legacy = ImiEncoderConfig::lossless()
-            .encode_legacy_samples(ImageRef::packed(&source, &info), &Metadata::default())
-            .unwrap();
-        let mut builder = PlaneSetBuilder::new(&legacy).unwrap();
-        assert_eq!(
-            builder.set_image_directory(images.clone()),
-            Err(Error::InvalidInput("native image directory requires V4"))
-        );
-    }
     let current = ImiEncoderConfig::lossless()
         .encode_samples(ImageRef::packed(&source, &info), &Metadata::default())
         .unwrap();

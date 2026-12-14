@@ -666,23 +666,6 @@ impl Default for LossyConfig {
 
 #[cfg(feature = "encode")]
 impl LossyConfig {
-    /// Select transforms and sampling independently for each coded color plane.
-    /// Alpha retains its original samples. Written as lossy head record 27,
-    /// which needs the feature `channel_layouts` (the file declares it).
-    #[cfg(all(test, feature = "encode", feature = "v3"))]
-    pub fn with_channel_layouts(mut self, layouts: [LossyChannelLayout; 3]) -> Self {
-        self.channel_layouts = layouts;
-        self
-    }
-
-    /// Compact repeated rANS restart states without changing pixels, when
-    /// that is smaller. Run-level rANS supports state compaction.
-    #[cfg(all(test, feature = "encode", feature = "v3"))]
-    pub fn with_compact_streams(mut self, enabled: bool) -> Self {
-        self.compact_streams = enabled;
-        self
-    }
-
     /// Constrains estimated decoder buffers by reducing the requested stripe
     /// height and, if necessary, column-group width. Set a taller stripe height
     /// first to trade memory for fewer stripe records. Quantization is unchanged.
@@ -690,13 +673,6 @@ impl LossyConfig {
     #[cfg(all(test, feature = "encode"))]
     pub fn with_decoder_memory_limit(mut self, limit: crate::DecoderMemoryLimit) -> Self {
         self.decoder_memory_limit = Some(limit);
-        self
-    }
-
-    /// Sets [`Self::checksum`].
-    #[cfg(all(test, feature = "encode", feature = "v3"))]
-    pub fn with_checksum(mut self, enabled: bool) -> Self {
-        self.checksum = enabled;
         self
     }
 
@@ -751,16 +727,6 @@ impl LossyConfig {
     #[cfg(all(test, feature = "encode"))]
     pub fn with_effort(mut self, effort: f32) -> Self {
         self.effort = effort;
-        self
-    }
-    #[cfg(all(test, feature = "encode", feature = "v3"))]
-    pub fn with_decode_speed(mut self, speed: crate::DecodeSpeed) -> Self {
-        self.decode_speed = Some(speed);
-        self.color = if speed == crate::DecodeSpeed::Fastest {
-            LossyColor::YCoCg
-        } else {
-            LossyColor::Xyb
-        };
         self
     }
     #[cfg(all(test, feature = "encode"))]

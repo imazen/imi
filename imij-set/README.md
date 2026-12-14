@@ -90,32 +90,6 @@ retained sequence bindings, or the default when there are none. Conflicting
 binding algorithms fail before writing; use `upgrade_container` to retain them
 in separate generations.
 
-`upgrade(&mut reader, sink, &UpgradeOptions::default())` upgrades both the
-archive and contained IMI V2/V3 images to V4 (retaining V4 entries when already current). Frames/pages,
-previews, gain maps and plane tiles are rewritten without decoding pixels.
-Checksums, plane offsets and referenced sequence indexes are rebuilt. Every
-append generation is retained, including its original sequence bindings.
-
-```no_run
-use imij::planes::SeekReader;
-use imij_set::{Reader, UpgradeOptions, upgrade};
-use std::{fs::File, io::BufWriter};
-let mut reader = Reader::open(SeekReader::new(File::open("source.imijset")?))?;
-let staging = File::create_new("upgraded.imijset.partial")?;
-let (output, _) = upgrade(&mut reader, BufWriter::new(staging), &UpgradeOptions::default())?;
-output.get_ref().sync_all()?;
-// Publish the staging file only after success and your durability checks.
-# Ok::<(), std::io::Error>(())
-```
-
-Opaque blobs stream in 64 KiB chunks. Images and recognized nested archives
-buffer one encoded entry at a time, subject to a configurable 64 MiB default
-input/output limit and depth limit of 16. Oversized entries fail explicitly.
-Working storage also includes nested rewrite buffers and a capped sequence
-binding plan; the byte limit is not a process-memory limit. Image attachments
-and unknown ancillary payloads remain opaque. See the
-[full upgrade contract](FORMAT.md#image-and-archive-upgrade-contract).
-
 `upgrade_container(&mut reader, sink)` rewrites supported v1/v2 archives with
 current index pages and v2 footers. It streams every generation, preserving
 keys, metadata, summaries, blob bytes and digest algorithms. Sequence-index

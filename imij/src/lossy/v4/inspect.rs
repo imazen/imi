@@ -175,3 +175,108 @@ pub(crate) fn dc_image(data: &[u8]) -> Result<(ImageInfo, Vec<u8>, u32), Error> 
     })?;
     Ok((info, output, geometry.stripe_rows))
 }
+
+#[cfg(feature = "encode")]
+pub(crate) fn superblock_stats(data: &[u8]) -> Result<[u64; 5], Error> {
+    let session = session();
+    let file = LossyFile::open(data, limits(), &session)?;
+    let setup = file.inspection_setup();
+    let bw = setup.info.width.div_ceil(8) as u64;
+    let bh = setup.info.height.div_ceil(8) as u64;
+    let mut out = [bw * bh, 0, 0, 0, 0];
+    file.visit_units(|event| {
+        if let LossyEvent::Unit { work, .. } = event
+            && work.role() == 1
+        {
+            let (shapes, _, _, map_bytes) = work.inspect_partitions(&session)?;
+            out[1] += shapes[0];
+            out[2] += shapes[1];
+            out[3] += shapes[2];
+            out[4] += map_bytes;
+        }
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+#[cfg(feature = "encode")]
+pub(crate) fn small_stats(data: &[u8]) -> Result<[u64; 7], Error> {
+    let session = session();
+    let file = LossyFile::open(data, limits(), &session)?;
+    let setup = file.inspection_setup();
+    let bw = setup.info.width.div_ceil(8) as u64;
+    let bh = setup.info.height.div_ceil(8) as u64;
+    let mut out = [bw * bh, 0, 0, 0, 0, 0, 0];
+    file.visit_units(|event| {
+        if let LossyEvent::Unit { work, .. } = event
+            && work.role() == 1
+        {
+            let (_, merged_parents, splits, map_bytes) = work.inspect_partitions(&session)?;
+            out[1] += merged_parents;
+            out[2] += splits[0];
+            out[3] += splits[1];
+            out[4] += splits[2];
+            out[5] += map_bytes;
+            out[6] += work.inspection_entropy_bytes() as u64;
+        }
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+#[cfg(feature = "encode")]
+pub(crate) fn chroma_lab_unpack(data: &[u8]) -> Result<Vec<i32>, Error> {
+    let session = session();
+    let file = LossyFile::open(data, limits(), &session)?;
+    let setup = file.inspection_setup();
+    if setup.info.channels != crate::Channels::Rgb
+        || setup.info.sample != crate::SampleType::U8
+        || setup.control != 0
+        || setup.layout.group_grid().0 != 1
+        || setup.coder != LossyEntropy::RunLevel
+        || setup.settings.image().partition() != 0
+        || setup.settings.image().plane_plans() != [0; 12]
+    {
+        return Err(Error::Unsupported(
+            "chroma lab requires ungrouped RGB8 run-level",
+        ));
+    }
+    Ok(quantized(data)?.2)
+}
+
+#[cfg(feature = "encode")]
+pub(crate) fn chroma_lab_parameters(
+    data: &[u8],
+) -> Result<(crate::LossyColor, [[f32; 64]; 3]), Error> {
+    let session = session();
+    let file = LossyFile::open(data, limits(), &session)?;
+    let setup = file.inspection_setup();
+    if setup.info.channels != crate::Channels::Rgb
+        || setup.info.sample != crate::SampleType::U8
+        || setup.control != 0
+        || setup.layout.group_grid().0 != 1
+        || setup.coder != LossyEntropy::RunLevel
+        || setup.settings.image().partition() != 0
+        || setup.settings.image().plane_plans() != [0; 12]
+        || setup.parameters.scale != setup.color.default_scales()
+        || setup.parameters.transform.is_some()
+    {
+        return Err(Error::Unsupported(
+            "restoration lab requires default-scale RGB8 run-level",
+        ));
+    }
+    Ok((setup.color, setup.parameters.steps))
+}
+
+#[cfg(feature = "encode")]
+pub(crate) fn chroma_lab_byte_parts(data: &[u8]) -> Result<[usize; 5], Error> {
+    let session = session();
+    let file = LossyFile::open(data, limits(), &session)?;
+    let objects_len = file.inspection_objects().len();
+    let (_, _, ac_tables) = models(data)?;
+    let tables = ac_tables as usize;
+    let (_, _, _, ac, dc) = quantized(data)?;
+    let container = data.len().saturating_sub(objects_len);
+    let framing = objects_len.saturating_sub(tables + dc + ac);
+    Ok([container, framing, tables, dc, ac])
+}

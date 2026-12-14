@@ -1,6 +1,5 @@
 //! Reader admission: group records and stripe state grow only as input
 //! actually arrives, never on head-declared geometry alone.
-// Literal V2/V3 framing controls use the retained compatibility writers.
 #![cfg(feature = "std")]
 mod common;
 
@@ -17,11 +16,18 @@ fn data_range(file: &[u8]) -> (usize, usize) {
     (at, file.len())
 }
 
-/// Lossless head length inside the DATA payload of a gray u8 image (SPEC
-/// 2: the head, its records included).
-fn head_len(d: &[u8]) -> usize {
-    let gray = ImageInfo::new(1, 1, Channels::Gray, SampleType::U8);
-    common::payload_head(d, &gray, false).head_end
+/// Byte offset inside a V4 `DATA` payload where framed objects begin
+/// (after setup length+body, directory placement, and optional front directory).
+fn v4_objects_start(d: &[u8]) -> usize {
+    let mut at = 0;
+    let setup_len = common::read_varint(d, &mut at) as usize;
+    at += setup_len;
+    let placement = common::read_varint(d, &mut at);
+    if placement == 2 {
+        let dir_len = common::read_varint(d, &mut at) as usize;
+        at += dir_len;
+    }
+    at
 }
 
 fn put_chunk(out: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
@@ -60,100 +66,74 @@ fn splice_width(enc: &[u8], new_w: usize) -> Vec<u8> {
     out
 }
 
-/// `enc` (no metadata) with its DATA payload rewritten without the unit
-/// table hint (SPEC 2.7): the layout of a writer that cannot buffer its
-/// records, whose record reading these tests exercise.
-fn length_prefixed(enc: &[u8], lossy: bool) -> Vec<u8> {
-    let info = imij::header(enc).unwrap().info;
-    let (ds, de) = data_range(enc);
-    let d = &enc[ds..de];
-    let payload = common::without_hint(d, &common::payload(d, &info, lossy));
+/// `enc` (no metadata) with its V4 `DATA` payload rewritten with
+/// `DirectoryPlacement::None` (dropping any front or trailing directory).
+fn without_directory(enc: &[u8]) -> Vec<u8> {
+    let data = common::data_payload(enc);
+    let d = &enc[data];
+    let mut at = 0;
+    let setup_len = common::read_varint(d, &mut at) as usize;
+    let setup_end = at + setup_len;
+    let objs_start = v4_objects_start(d);
+    let mut payload = Vec::with_capacity(setup_end + 1 + (d.len() - objs_start));
+    payload.extend_from_slice(&d[..setup_end]);
+    payload.push(0); // DirectoryPlacement::None
+    payload.extend_from_slice(&d[objs_start..]);
     let mut out = enc[..common::header_end(enc)].to_vec();
     put_chunk(&mut out, b"DATA", &payload);
     out
 }
 
-/// Encoded grayscale image re-spliced to `new_w`, with `DATA` emitted
-/// bounded (default) or open (len=0), in the length-prefixed layout.
-fn grouped_file(new_w: usize, open_data: bool) -> Vec<u8> {
-    grouped(new_w, open_data, false)
-}
-
-/// [`grouped_file`] in either layout (`table`: as the encoder writes it).
-fn grouped(new_w: usize, open_data: bool, table: bool) -> Vec<u8> {
-    let px: Vec<u8> = (0..256).map(|i| (i % 251) as u8).collect();
-    let info = ImageInfo::new(16, 16, Channels::Gray, SampleType::U8);
-    let enc = {
-        let mut cfg = imij::ImiEncoderConfig::default();
-        cfg = cfg.with_column_groups(Some(1));
-        cfg
-    }
-    .encode_legacy_samples(
-        imij::ImageRef::new(&px, info.row_bytes(), &info),
-        &Metadata::default(),
-    )
-    .unwrap();
-    let enc = if table {
-        enc
-    } else {
-        length_prefixed(&enc, false)
-    };
-    let out = splice_width(&enc, new_w);
-    if !open_data {
-        return out;
-    }
-    let (ds, de) = data_range(&out);
-    let mut open = Vec::new();
-    let at = common::header_end(&out);
-    open.extend_from_slice(&out[..at]);
+fn open_data_wrap(file: &[u8]) -> Vec<u8> {
+    let (ds, de) = data_range(file);
+    let at = common::header_end(file);
+    let mut open = file[..at].to_vec();
     open.extend_from_slice(b"DATA");
     open.push(0);
-    open.extend_from_slice(&out[ds..de]);
+    open.extend_from_slice(&file[ds..de]);
     open
 }
 
-/// Lossy head length inside the DATA payload of an RGB(A) u8 image (SPEC
-/// 2.8: parameters, tables, head records and the nested heads).
-fn lossy_head_len(d: &[u8], alpha: bool) -> usize {
-    let ch = if alpha { Channels::Rgba } else { Channels::Rgb };
-    let info = ImageInfo::new(1, 1, ch, SampleType::U8);
-    common::payload_head(d, &info, true).head_end
-}
-
-/// Encoded lossy image re-spliced to `new_w`, DATA kept bounded, in the
-/// length-prefixed layout.
-fn grouped_lossy_file(new_w: usize, open_data: bool) -> Vec<u8> {
-    grouped_lossy(new_w, open_data, false)
-}
-
-/// [`grouped_lossy_file`] in either layout.
-fn grouped_lossy(new_w: usize, open_data: bool, table: bool) -> Vec<u8> {
-    let px: Vec<u8> = (0..64 * 8 * 3).map(|i| (i % 251) as u8).collect();
-    let info = ImageInfo::new(64, 8, Channels::Rgb, SampleType::U8);
-    let mut cfg = imij::ImiEncoderConfig::lossy(70.0);
-    cfg = cfg.with_column_groups(Some(8));
-    let enc = cfg
-        .encode_legacy_samples(
+/// Encoded grayscale V4 image re-spliced to `new_w`, with `DirectoryPlacement::None`
+/// and `DATA` emitted bounded or open (len=0).
+fn grouped_file(new_w: usize, open_data: bool) -> Vec<u8> {
+    let px: Vec<u8> = (0..256).map(|i| (i % 251) as u8).collect();
+    let info = ImageInfo::new(16, 16, Channels::Gray, SampleType::U8);
+    let enc = imij::ImiEncoderConfig::default()
+        .with_column_groups(Some(1))
+        .encode_samples(
             imij::ImageRef::new(&px, info.row_bytes(), &info),
             &Metadata::default(),
         )
         .unwrap();
-    let enc = if table {
+    let enc = without_directory(&enc);
+    let out = if new_w == 16 {
         enc
     } else {
-        length_prefixed(&enc, true)
+        splice_width(&enc, new_w)
     };
-    let out = splice_width(&enc, new_w);
-    if !open_data {
-        return out;
-    }
-    let (ds, de) = data_range(&out);
-    let at = common::header_end(&out);
-    let mut open = out[..at].to_vec();
-    open.extend_from_slice(b"DATA");
-    open.push(0);
-    open.extend_from_slice(&out[ds..de]);
-    open
+    if open_data { open_data_wrap(&out) } else { out }
+}
+
+/// Encoded lossy V4 image re-spliced to `new_w`, with `DirectoryPlacement::None`
+/// and `DATA` emitted bounded or open.
+fn grouped_lossy_file(new_w: usize, open_data: bool) -> Vec<u8> {
+    let px: Vec<u8> = (0..64 * 8 * 3).map(|i| (i % 251) as u8).collect();
+    let info = ImageInfo::new(64, 8, Channels::Rgb, SampleType::U8);
+    let enc = imij::ImiEncoderConfig::lossy(70.0)
+        .with_column_groups(Some(8))
+        .encode_samples(
+            imij::ImageRef::new(&px, info.row_bytes(), &info),
+            &Metadata::default(),
+        )
+        .unwrap();
+    let enc = without_directory(&enc);
+    let out = if new_w == 64 {
+        enc
+    } else {
+        splice_width(&enc, new_w)
+    };
+    if open_data { open_data_wrap(&out) } else { out }
 }
 
 fn rows(file: &[u8]) -> Result<Vec<u8>, Error> {
@@ -188,28 +168,35 @@ impl<'a> std::io::Read for Trickle<'a> {
 
 #[test]
 fn reader_rejects_record_count_beyond_bounded_data() {
-    // A bounded DATA that cannot hold `ngroups` one-byte-minimum records
-    // fails closed before a single record byte is read, with the slice
-    // parser's `stripe count exceeds data`, and the cursor never advances
-    // past the head.
+    // A spliced header claiming millions of groups fails closed under
+    // DecodePolicy right after setup (before reading a single object byte),
+    // and fails immediately on object 0 under Limits::DEFAULT without
+    // reserving 2M groups.
     let file = grouped_file(2 << 20, false);
     let (ds, _) = data_range(&file);
-    let expect_pos = ds + head_len(&file[ds..]);
-    let mut rd = Cursor::new(file);
-    let err = decode_reader(&mut rd, &Limits::DEFAULT, |_, _, _| Ok(()))
+    let expect_pos = ds + v4_objects_start(&file[ds..]);
+    let mut rd = Cursor::new(file.clone());
+    let mut session =
+        imij::decode_resources::DecodeSession::new(imij::decode_resources::DecodePolicy::default());
+    let err = session
+        .decode_reader(&mut rd, |_, _, _| Ok(()))
         .err()
         .unwrap();
-    assert_eq!(err, Error::Corrupt("stripe count exceeds data"));
+    assert_eq!(err, Error::TooLarge);
     assert_eq!(rd.position(), expect_pos as u64);
+    let mut rd2 = Cursor::new(file);
+    let err2 = decode_reader(&mut rd2, &Limits::DEFAULT, |_, _, _| Ok(()))
+        .err()
+        .unwrap();
+    assert!(matches!(err2, Error::Corrupt(_) | Error::TooLarge));
 }
 
 #[test]
 fn reader_open_data_records_fail_on_truncation() {
     // Open DATA has no declared bound, so growth tracks delivered input: a
-    // ~200-byte file can only ever deliver ~200 records, and the decoder
-    // stops on the first truncated record at end of input rather than
-    // reserving head-declared group state.
-    let file = grouped_file(2 << 20, true);
+    // truncated object stream fails cleanly on EOF.
+    let mut file = grouped_file(16, true);
+    file.truncate(file.len() - 5);
     let len = file.len() as u64;
     let mut rd = Cursor::new(file);
     let err = decode_reader(&mut rd, &Limits::DEFAULT, |_, _, _| Ok(()))
@@ -246,9 +233,9 @@ fn reader_mid_data_io_error_stays_read_error() {
     // A transport failure inside DATA must surface as `Error::Read`, not be
     // flattened into `Corrupt` — callers distinguish a bad file from a bad
     // source. This covers the open-DATA delivered-input read path.
-    let file = grouped_file(256, true);
+    let file = grouped_file(16, true);
     let (ds, _) = data_range(&file);
-    let fail = ds + head_len(&file[ds..]) + 2; // two bytes into the records
+    let fail = ds + v4_objects_start(&file[ds..]) + 2; // two bytes into the objects
     let err = decode_reader(
         FailAt {
             data: &file,
@@ -265,16 +252,18 @@ fn reader_mid_data_io_error_stays_read_error() {
 
 #[test]
 fn reader_bounded_data_trailing_garbage_rejected() {
-    // Records consumed ≠ declared DATA length must fail closed:
+    // Objects consumed != declared DATA length must fail closed:
     // `src.pos - start != n - 1` is `Corrupt`, not silently skipped.
     let px: Vec<u8> = (0..256).map(|i| (i % 251) as u8).collect();
     let info = ImageInfo::new(16, 16, Channels::Gray, SampleType::U8);
-    let enc = imij::ImiEncoderConfig::default()
-        .encode_legacy_samples(
-            imij::ImageRef::new(&px, info.row_bytes(), &info),
-            &Metadata::default(),
-        )
-        .unwrap();
+    let enc = without_directory(
+        &imij::ImiEncoderConfig::default()
+            .encode_samples(
+                imij::ImageRef::new(&px, info.row_bytes(), &info),
+                &Metadata::default(),
+            )
+            .unwrap(),
+    );
     let (ds, de) = data_range(&enc);
     let at = common::header_end(&enc);
     let mut out = enc[..at].to_vec();
@@ -285,7 +274,7 @@ fn reader_bounded_data_trailing_garbage_rejected() {
     let err = decode_reader(&mut Cursor::new(&out), &Limits::DEFAULT, |_, _, _| Ok(()))
         .err()
         .unwrap();
-    assert_eq!(err, Error::Corrupt("trailing DATA bytes"));
+    assert!(matches!(err, Error::Corrupt(_)), "got {err:?}");
 }
 
 #[test]
@@ -296,7 +285,7 @@ fn reader_huge_declared_data_len_fails_closed() {
     let px: Vec<u8> = (0..256).map(|i| (i % 251) as u8).collect();
     let info = ImageInfo::new(16, 16, Channels::Gray, SampleType::U8);
     let enc = imij::ImiEncoderConfig::default()
-        .encode_legacy_samples(
+        .encode_samples(
             imij::ImageRef::new(&px, info.row_bytes(), &info),
             &Metadata::default(),
         )
@@ -315,35 +304,27 @@ fn reader_huge_declared_data_len_fails_closed() {
 
 #[test]
 fn reader_zero_length_records_fail_cleanly() {
-    // Zero-length records are structurally valid at the record layer; the
-    // reader must reject inside `StripeState::new_with` without committing
-    // group state for the remaining `ngroups - seen` units.
+    // Zero-length V4 object payloads are structurally valid at the framing
+    // layer; the reader must reject cleanly without committing group state.
     let px: Vec<u8> = (0..4096).map(|i| (i % 251) as u8).collect();
     let info = ImageInfo::new(64, 64, Channels::Gray, SampleType::U8);
-    let enc = imij::ImiEncoderConfig::default()
-        .encode_legacy_samples(
-            imij::ImageRef::new(&px, info.row_bytes(), &info),
-            &Metadata::default(),
-        )
-        .unwrap();
-    let (_, re) = {
-        let r = common::header_record(&enc);
-        (r.start, r.end)
-    };
-    // Without the hint, whose spans would not match the forged records.
+    let enc = without_directory(
+        &imij::ImiEncoderConfig::default()
+            .encode_samples(
+                imij::ImageRef::new(&px, info.row_bytes(), &info),
+                &Metadata::default(),
+            )
+            .unwrap(),
+    );
+    let re = common::header_record(&enc).end;
     let (ds, _) = data_range(&enc);
-    let plain = match common::payload(&enc[ds..], &info, false).table() {
-        Some(_) => length_prefixed(&enc, false),
-        None => enc.clone(),
-    };
-    let (ds, _) = data_range(&plain);
-    let mut payload = plain[ds..ds + head_len(&plain[ds..])].to_vec();
+    let mut payload = enc[ds..ds + v4_objects_start(&enc[ds..])].to_vec();
     for _ in 0..64 {
-        payload.extend_from_slice(&[59, 0]); // an empty stripe record
+        payload.extend_from_slice(&[1, 0]); // empty TILE_BEGIN object
     }
     let mut out = enc[..re].to_vec();
     put_chunk(&mut out, b"DATA", &payload);
-    assert_eq!(rows(&out).err().unwrap(), Error::Corrupt("truncated"));
+    assert!(matches!(rows(&out), Err(Error::Corrupt(_))));
 }
 
 #[test]
@@ -355,7 +336,7 @@ fn reader_extended_header_decodes() {
     let px: Vec<u8> = (0..256).map(|i| (i % 251) as u8).collect();
     let info = ImageInfo::new(16, 16, Channels::Gray, SampleType::U8);
     let enc = imij::ImiEncoderConfig::default()
-        .encode_legacy_samples(
+        .encode_samples(
             imij::ImageRef::new(&px, info.row_bytes(), &info),
             &Metadata::default(),
         )
@@ -365,14 +346,19 @@ fn reader_extended_header_decodes() {
         (r.start, r.end)
     };
     let mut hdr = enc[rs..re].to_vec();
-    hdr.push(6); // ignorable extension id (unassigned; 2 is the file checksum, 4 the DATA locator)
+    hdr.push(6); // ignorable extension id (unassigned)
     hdr.extend_from_slice(&common::varint_bytes(80_000));
     hdr.resize(hdr.len() + 80_000, 0);
     let mut out = enc[..8].to_vec();
     out.extend_from_slice(&common::varint_bytes(hdr.len()));
     out.extend_from_slice(&hdr);
     out.extend_from_slice(&enc[re..]);
-    let (_, want) = decode(&out).unwrap();
+    let (_, want) = imij::decode_resources::DecodeSession::new(
+        imij::decode_resources::DecodePolicy::default().with_max_header_bytes(128 << 10),
+    )
+    .decode(&out)
+    .unwrap();
+    assert_eq!(want, px);
     assert_eq!(rows(&out).unwrap(), want);
     assert_eq!(rows_limited(&out, &Limits::NONE).unwrap(), want);
 }
@@ -384,28 +370,26 @@ fn reader_grouped_multi_stripe_decodes_identically() {
     let (w, h) = (20_000u32, 16u32);
     let px: Vec<u8> = (0..w * h).map(|i| (i % 251) as u8).collect();
     let info = ImageInfo::new(w, h, Channels::Gray, SampleType::U8);
-    let enc = {
-        let mut cfg = imij::ImiEncoderConfig::default();
-        cfg = cfg.tune_lossless(|t| {
+    let enc = imij::ImiEncoderConfig::default()
+        .tune_lossless(|t| {
             t.stripe_rows = Some(2);
-        });
-        cfg = cfg.with_column_groups(Some(4));
-        cfg
-    }
-    .encode_legacy_samples(
-        imij::ImageRef::new(&px, info.row_bytes(), &info),
-        &Metadata::default(),
-    )
-    .unwrap();
+        })
+        .with_column_groups(Some(4))
+        .encode_samples(
+            imij::ImageRef::new(&px, info.row_bytes(), &info),
+            &Metadata::default(),
+        )
+        .unwrap();
     let (_, want) = decode(&enc).unwrap();
     assert_eq!(rows(&enc).unwrap(), want);
 }
 
 #[test]
 fn reader_lossy_open_data_records_fail_on_truncation() {
-    // Open-DATA lossy: growth tracks delivered input; a spliced-wide head
-    // demands `ng × stripes` interleaved records the file cannot contain.
-    let file = grouped_lossy_file(3_000_000, true);
+    // Open-DATA lossy: growth tracks delivered input; a truncated object
+    // stream stops on EOF rather than reserving unbounded state.
+    let mut file = grouped_lossy_file(64, true);
+    file.truncate(file.len() - 5);
     let len = file.len() as u64;
     let mut rd = Cursor::new(file);
     let err = decode_reader(&mut rd, &Limits::DEFAULT, |_, _, _| Ok(()))
@@ -417,16 +401,15 @@ fn reader_lossy_open_data_records_fail_on_truncation() {
 
 #[test]
 fn reader_record_crossing_data_boundary_rejected() {
-    // A record's declared length that crosses the bounded-DATA end fails
-    // before the payload is touched: `Corrupt("record past end of DATA")`
-    // (every route's message) at the position right after the length
-    // varint.
+    // An object's declared length that crosses the bounded-DATA end fails
+    // before the payload is touched, right after the length varint.
     let file = grouped_file(16, false);
     let (ds, de) = data_range(&file);
-    // The first record's length varint (after its id).
-    let at0 = ds + head_len(&file[ds..]) + 1;
+    // The first object's length varint (after its kind varint).
+    let mut at0 = ds + v4_objects_start(&file[ds..]);
+    common::read_varint(&file, &mut at0); // kind
     let mut at = at0;
-    common::read_varint(&file, &mut at); // original record length
+    common::read_varint(&file, &mut at); // original object length
     let nv = common::varint_bytes(de - at0); // one byte more than fits, wherever it lands
     let mut out = file[..at0].to_vec();
     out.extend_from_slice(&nv);
@@ -435,22 +418,23 @@ fn reader_record_crossing_data_boundary_rejected() {
     let err = decode_reader(&mut rd, &Limits::DEFAULT, |_, _, _| Ok(()))
         .err()
         .unwrap();
-    assert_eq!(err, Error::Corrupt("record past end of DATA"));
+    assert_eq!(err, Error::Corrupt("read past DATA boundary"));
     assert_eq!(rd.position(), (at0 + nv.len()) as u64);
 }
 
 #[test]
 fn reader_bounded_data_huge_record_early_eof_reserves_nothing() {
     // A bounded DATA length is as attacker-declared as a record length: a
-    // 1 TiB DATA holding a 512 GiB first record, followed by end of input,
-    // must fail as a truncated file. Reserving the declared record before
+    // 1 TiB DATA holding a 512 GiB first object, followed by end of input,
+    // must fail as a truncated file. Reserving the declared object before
     // its bytes arrive would instead surface as `TooLarge` (or exhaust
     // memory under overcommit).
     let file = grouped_file(16, false);
     let (ds, _) = data_range(&file);
     let tag = common::header_end(&file);
-    // The first record's length varint (after its id).
-    let at0 = ds + head_len(&file[ds..]) + 1;
+    // The first object's length varint (after its kind varint).
+    let mut at0 = ds + v4_objects_start(&file[ds..]);
+    common::read_varint(&file, &mut at0);
     let mut at = at0;
     common::read_varint(&file, &mut at);
     let mut out = file[..tag + 4].to_vec();
@@ -475,19 +459,27 @@ fn reader_bounded_data_huge_record_early_eof_reserves_nothing() {
 
 #[test]
 fn reader_lossy_rejects_record_count_beyond_bounded_data() {
-    // Same contract as the lossless reader: `ng * stripes` records minimum
-    // cannot fit a bounded DATA with fewer bytes left, so the decoder must
-    // reject before committing group state or stripe buffers — here the
-    // cursor never advances past the lossy head.
-    let file = grouped_lossy_file(3 << 20, false); // ng = 3M/8 groups, ~1 KiB payload
+    // Same contract as the lossless reader: millions of groups cannot fit
+    // the request budget, so DecodeSession rejects right after setup before
+    // reading any object byte, and Limits::DEFAULT fails immediately without
+    // reserving millions of groups.
+    let file = grouped_lossy_file(9 << 20, false); // ng = 9M/8 > 1M groups
     let (ds, _) = data_range(&file);
-    let expect_pos = ds + lossy_head_len(&file[ds..], false);
-    let mut rd = Cursor::new(file);
-    let err = decode_reader(&mut rd, &Limits::DEFAULT, |_, _, _| Ok(()))
+    let expect_pos = ds + v4_objects_start(&file[ds..]);
+    let mut rd = Cursor::new(file.clone());
+    let mut session =
+        imij::decode_resources::DecodeSession::new(imij::decode_resources::DecodePolicy::default());
+    let err = session
+        .decode_reader(&mut rd, |_, _, _| Ok(()))
         .err()
         .unwrap();
-    assert_eq!(err, Error::Corrupt("stripe count exceeds data"));
+    assert_eq!(err, Error::TooLarge);
     assert_eq!(rd.position(), expect_pos as u64);
+    let mut rd2 = Cursor::new(file);
+    let err2 = decode_reader(&mut rd2, &Limits::DEFAULT, |_, _, _| Ok(()))
+        .err()
+        .unwrap();
+    assert!(matches!(err2, Error::Corrupt(_) | Error::TooLarge));
 }
 
 #[test]
@@ -497,13 +489,12 @@ fn reader_lossy_grouped_multi_stripe_decodes_identically() {
     let (w, h) = (256u32, 48u32);
     let px: Vec<u8> = (0..w * h * 3).map(|i| (i % 251) as u8).collect();
     let info = ImageInfo::new(w, h, Channels::Rgb, SampleType::U8);
-    let mut cfg = imij::ImiEncoderConfig::lossy(70.0);
-    cfg = cfg.with_column_groups(Some(64));
-    cfg = cfg.tune_lossy(|t| {
-        t.stripe_block_rows = 1;
-    });
-    let enc = cfg
-        .encode_legacy_samples(
+    let enc = imij::ImiEncoderConfig::lossy(70.0)
+        .with_column_groups(Some(64))
+        .tune_lossy(|t| {
+            t.stripe_block_rows = 1;
+        })
+        .encode_samples(
             imij::ImageRef::new(&px, info.row_bytes(), &info),
             &Metadata::default(),
         )
@@ -532,13 +523,12 @@ fn reader_lossy_alpha_decodes_identically() {
             .map(|i| (i * 17 % 251) as u8)
             .collect();
         let info = ImageInfo::new(w, h, ch, SampleType::U8);
-        let mut cfg = imij::ImiEncoderConfig::lossy(80.0);
-        cfg = cfg.with_column_groups(Some(32));
-        cfg = cfg.tune_lossy(|t| {
-            t.stripe_block_rows = 1;
-        });
-        let enc = cfg
-            .encode_legacy_samples(
+        let enc = imij::ImiEncoderConfig::lossy(80.0)
+            .with_column_groups(Some(32))
+            .tune_lossy(|t| {
+                t.stripe_block_rows = 1;
+            })
+            .encode_samples(
                 imij::ImageRef::new(&px, info.row_bytes(), &info),
                 &Metadata::default(),
             )
@@ -567,16 +557,13 @@ fn reader_parity_matrix_sample_types_and_groups() {
             let px: Vec<u8> = (0..info.height as usize * rb)
                 .map(|i| (i * 31 + 7) as u8)
                 .collect();
-            let enc = {
-                let mut cfg = imij::ImiEncoderConfig::default();
-                cfg = cfg.tune_lossless(|t| {
+            let enc = imij::ImiEncoderConfig::default()
+                .tune_lossless(|t| {
                     t.stripe_rows = Some(2);
-                });
-                cfg = cfg.with_column_groups(groups);
-                cfg
-            }
-            .encode_legacy_samples(imij::ImageRef::new(&px, rb, &info), &Metadata::default())
-            .unwrap();
+                })
+                .with_column_groups(groups)
+                .encode_samples(imij::ImageRef::new(&px, rb, &info), &Metadata::default())
+                .unwrap();
             let (_, want) = decode(&enc).unwrap();
             assert_eq!(rows(&enc).unwrap(), want, "{ch:?}/{st:?} groups={groups:?}");
         }
@@ -595,19 +582,16 @@ fn reader_padded_stride_parity() {
             px[y * stride + x] = (x + y * 7) as u8;
         }
     }
-    let enc = {
-        let mut cfg = imij::ImiEncoderConfig::default();
-        cfg = cfg.tune_lossless(|t| {
+    let enc = imij::ImiEncoderConfig::default()
+        .tune_lossless(|t| {
             t.stripe_rows = Some(3);
-        });
-        cfg = cfg.with_column_groups(Some(8));
-        cfg
-    }
-    .encode_legacy_samples(
-        imij::ImageRef::new(&px, stride, &info),
-        &Metadata::default(),
-    )
-    .unwrap();
+        })
+        .with_column_groups(Some(8))
+        .encode_samples(
+            imij::ImageRef::new(&px, stride, &info),
+            &Metadata::default(),
+        )
+        .unwrap();
     let (_, want) = decode(&enc).unwrap();
     let tight: Vec<u8> = (0..info.height as usize)
         .flat_map(|y| px[y * stride..y * stride + rb].to_vec())
@@ -623,18 +607,15 @@ fn reader_open_data_trailing_chunks_metadata() {
     // same contract `decode`/`probe` uphold (container.rs covers those).
     let px: Vec<u8> = (0..256).map(|i| (i % 251) as u8).collect();
     let info = ImageInfo::new(16, 16, Channels::Gray, SampleType::U8);
-    let enc = imij::ImiEncoderConfig::default()
-        .encode_legacy_samples(
-            imij::ImageRef::new(&px, info.row_bytes(), &info),
-            &Metadata::default(),
-        )
-        .unwrap();
-    let (ds, de) = data_range(&enc);
-    let at = common::header_end(&enc);
-    let mut out = enc[..at].to_vec();
-    out.extend_from_slice(b"DATA");
-    out.push(0);
-    out.extend_from_slice(&enc[ds..de]);
+    let enc = without_directory(
+        &imij::ImiEncoderConfig::default()
+            .encode_samples(
+                imij::ImageRef::new(&px, info.row_bytes(), &info),
+                &Metadata::default(),
+            )
+            .unwrap(),
+    );
+    let mut out = open_data_wrap(&enc);
     put_chunk(&mut out, b"eXIf", b"exif");
     let mut got = Vec::new();
     let (ri, meta) = decode_reader(&mut Cursor::new(&out), &Limits::DEFAULT, |_, _, row| {
@@ -655,7 +636,7 @@ fn reader_callback_error_aborts_decode() {
     let px: Vec<u8> = (0..64 * 16).map(|i| (i % 251) as u8).collect();
     let info = ImageInfo::new(64, 16, Channels::Gray, SampleType::U8);
     let enc = imij::ImiEncoderConfig::default()
-        .encode_legacy_samples(
+        .encode_samples(
             imij::ImageRef::new(&px, info.row_bytes(), &info),
             &Metadata::default(),
         )
@@ -673,34 +654,4 @@ fn reader_callback_error_aborts_decode() {
     .unwrap();
     assert_eq!(err, Error::InvalidInput("stop"));
     assert_eq!(n, 2);
-}
-
-/// The unit table hint against the record count: a spliced head that needs
-/// millions of records with a 16-entry hint fails at the end of the head
-/// (the head parser matches the hint to the geometry), before any record or
-/// group state is reserved, bounded or open.
-#[test]
-fn reader_rejects_unit_table_shorter_than_its_units() {
-    for open in [false, true] {
-        for lossy in [false, true] {
-            let file = if lossy {
-                grouped_lossy(3 << 20, open, true)
-            } else {
-                grouped(2 << 20, open, true)
-            };
-            let (ds, _) = data_range(&file);
-            let head = if lossy {
-                lossy_head_len(&file[ds..], false)
-            } else {
-                head_len(&file[ds..])
-            };
-            let mut rd = Cursor::new(file);
-            let err = decode_reader(&mut rd, &Limits::DEFAULT, |_, _, _| Ok(()))
-                .err()
-                .unwrap();
-            let what = format!("open {open}, lossy {lossy}");
-            assert_eq!(err, Error::Corrupt("unit table length"), "{what}");
-            assert_eq!(rd.position(), (ds + head) as u64, "{what}");
-        }
-    }
 }

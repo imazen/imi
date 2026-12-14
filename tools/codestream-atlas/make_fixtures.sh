@@ -48,8 +48,6 @@ for src in "$@"; do
   enc --lossy --quality 50 --entropy splithuf > "$out/$name-lossy-sh-q50.imi"
   enc --lossy --quality 50 --entropy runlevel --column-groups 64 \
     > "$out/$name-lossy-rl-q50-groups64.imi"
-  enc --lossy --quality 50 --entropy runlevel --column-groups 64 --unit-ordinals on \
-    > "$out/$name-lossy-rl-q50-groups64-ordinals.imi"
   enc --lossy --quality 50 --layout-1 adaptive4,full --layout-2 adaptive4,both \
     --layout-3 adaptive4,both > "$out/$name-lossy-q50-adaptive4-half.imi"
   enc --lossy --quality 50 --layout-1 dct4,full > "$out/$name-lossy-q50-dct4-luma.imi"

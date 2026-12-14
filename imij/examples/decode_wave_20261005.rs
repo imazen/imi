@@ -152,14 +152,6 @@ fn pixels(args: &[String]) {
     }
 }
 
-#[cfg(feature = "lab")]
-fn stats(args: &[String]) {
-    for path in args {
-        let data = std::fs::read(path).unwrap();
-        print!("{path}: {}", imij::lab::lossy_token_mix(&data));
-    }
-}
-
 fn raws(args: &[String]) {
     let (dir, threads) = (&args[0], args[1].parse::<usize>().unwrap());
     std::fs::create_dir_all(dir).unwrap();
@@ -179,53 +171,12 @@ fn raws(args: &[String]) {
     }
 }
 
-#[cfg(feature = "lab")]
-fn counts(args: &[String]) {
-    for path in args {
-        let data = std::fs::read(path).unwrap();
-        match imij::lab::lossy_counts_histogram(&data) {
-            Ok(s) => println!("{path}:\n{s}"),
-            Err(e) => println!("{path}: {e}"),
-        }
-    }
-}
-
-#[cfg(feature = "lab")]
-fn dump(args: &[String]) {
-    let dir = &args[0];
-    for path in &args[1..] {
-        let data = std::fs::read(path).unwrap();
-        let tag = std::path::Path::new(path)
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .replace(['.', '/'], "_");
-        print!("{}", imij::lab::lossy_dump_streams(&data, dir, &tag));
-    }
-}
-
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("encode") => encode(&args[1..]),
         Some("pixels") => pixels(&args[1..]),
         Some("raws") => raws(&args[1..]),
-        #[cfg(feature = "lab")]
-        Some("stats") => stats(&args[1..]),
-        #[cfg(feature = "lab")]
-        Some("dump") => dump(&args[1..]),
-        #[cfg(feature = "lab")]
-        Some("counts") => counts(&args[1..]),
-        #[cfg(feature = "lab")]
-        Some("flat") => {
-            for path in &args[1..] {
-                let data = std::fs::read(path).unwrap();
-                match imij::lab::lossy_flat_share(&data) {
-                    Ok(s) => println!("{path}: {s}"),
-                    Err(e) => println!("{path}: {e}"),
-                }
-            }
-        }
         _ => eprintln!(
             "{}",
             std::env::var("CARGO_PKG_NAME").unwrap_or_else(|_| "?".into())

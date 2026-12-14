@@ -1,9 +1,12 @@
-# IMI format, version 3 (draft)
+# IMI format — shared container, primitives and arithmetic reference
 
-[Version 4](SPEC_V4.md) is the current format. This reference describes the
-earlier framing and the sample, transform, quantizer and entropy rules shared
+[Version 4](SPEC_V4.md) is the sole IMI wire format (header version byte **4**;
+every other header version is `Unsupported`). This reference specifies the
+container, feature/record registry, sample maps, lossless coding, quantizer
+presets (including Matrix 5), superblock/small-transform/bilevel/quick/template
+arithmetic, rANS entropy coding, reconstruction, and normative bundle shared
 with V4. The [archived V3 prototype](docs/archive/WIRE_DEFAULTS.md) records
-the scoped defaults and model-reference experiments.
+historical pre-V4 experiments.
 
 The baseline decoder supports
 lossless U8, U16 and F16 samples. The reference decoder enables signed
@@ -14,26 +17,10 @@ display color. The format is built for fast decoding on wide SIMD
 for multi-threaded decoding (stripes are independent), and for better
 compression than QOI on photos, screenshots and graphics.
 
-This document describes the bitstream as implemented in `imij/src/parse/`,
-`imij/src/v1.rs`, `imij/src/rans.rs`, `imij/src/tokens.rs` and
-`imij/src/mapping.rs`; the lossy payload's semantics are in
-[docs/LOSSY.md](docs/LOSSY.md).
-
-**Version 3 (2026-10-26).** Writers use one record-id namespace with reserved
-space per category. Readers retain version 2 semantics and translate its
-record ids; two legacy digest forms remain valid only in version 2.
-[Appendix V3](#appendix-v3-changes-from-version-2) gives the complete mapping
-and compatibility rules. Version 3 does not change reconstructed pixels.
-
-**Version 2 (2026-10-10).** Header version 2 replaced version 1 in the
-breaking pre-release change of
-[docs/FORMAT_GRAMMAR_PLAN.md](docs/FORMAT_GRAMMAR_PLAN.md): a feature mask in
-the header instead of profile versions on the wire, one record grammar at
-every level (header, payload heads, unit records, frame controls, the plane
-directory), and profiles as named feature sets. Files with header version 1
-are `Unsupported` (pre-release, no compatibility promise).
-[Appendix V2](#appendix-v2-changes-from-version-1) maps every version 1 field
-to its place here.
+This document describes the shared container and coding primitives implemented in
+`imij/src/parse/`, `imij/src/v1.rs`, `imij/src/v4/`, `imij/src/rans/`,
+`imij/src/tokens.rs` and `imij/src/mapping.rs`; the lossy payload's semantics
+are in [docs/LOSSY.md](docs/LOSSY.md).
 
 ## 0. Primitives, features and profiles
 
@@ -87,7 +74,6 @@ simpler decoders.
 | 15 | `samples_32` | implied by `sample` 3-5 and 8-10; declared for an i32 DC image (lossy head record 11) and for frames or pages that need it | 32-bit sample coding: the 32-bit sample maps (2.1), `ctx_shift` (3.1/3.3), the second extra-bits pull (3.1), 32-bit arithmetic; lossy head record 11 |
 | 16 | `lossy` | implied by `coding` 1 or 2; declared for frames or pages that are lossy when the outer header's `coding` is 0 | the lossy payload (2.8, docs/LOSSY.md) |
 | 17 | `small_transforms` | the lossy payload codes color planes as four 4x4 transforms (lossy head record 23) | that record, the joint partition map and 4x4 reconstruction (2.11) |
-| 18 | `native_components` | retired experiment; reserved, rejected in v3 | historical v2 only (2.12) |
 | 19 | `sequence_items` | `aNIM` kind 4 | unified per-item metadata and optional earlier-image reference (1.3) |
 | 20 | `alpha_interpretation` | alpha mode 2 or 3 | explicit opaque alpha or undefined stored padding (1.0) |
 | 21 | `pixel_models` | channel layouts 5–8 | native CMYK/Oklab and Scalar storage and slot order (1.0, 2.2) |
@@ -144,9 +130,9 @@ simpler decoders.
   decision 2026-10-10; [jpegli](https://github.com/google/jpegli)); Annex K
   (matrix 0) stays a valid option and XYB keeps matrix 2.
 
-* Lossy 0.5: feature 27 adds independent ANS AC-unit contexts (critical head record 39).
-* Lossy 0.6: feature 28 adds varint bank IDs and independent varint seed scopes.
-* Lossy 0.7: features 29–31 add scoped coding defaults, typed DC/AC model references and consecutive DC coverage (2.15–2.17).
+* Feature ids 26–31 are reserved V3-era syntax bits (required zero in V4;
+  [SPEC_V4 §1](SPEC_V4.md#1-version-boundary-and-unchanged-parts)). Bit 18 is
+  unassigned.
 
 ### 0.2 Profiles
 
@@ -273,26 +259,21 @@ record        := id varint, len varint, payload (len bytes)
   after a payload head (2.7) use the same framing with their own ordering
   rule: only the expected side record is skipped; other even ids are corrupt.
 
-**Record and tag registry.** Every record list (the outer header, the
-lossless, lossy, native and nested payload heads, unit main and side
-records, the plane directory and frame records) uses one id space: an id
-has one meaning everywhere. Each category has its own range, so related
-ids stay together and every id is one varint byte: 1-49 header and payload
-head records, 50-69 unit main records, 70-89 unit side records (a main
-record's side record is its id plus 19), 90-109 plane directory entries,
-110-127 frame records. Allocate every new record or tag id from this
+**Record and tag registry.** Every record list (the outer header, payload heads,
+V4 `DATA` framed objects, the plane directory and frame records) uses one id
+space: an id has one meaning everywhere. Each category has its own range, so
+related ids stay together and every id is one varint byte: 1-49 header and
+payload head records, 50-69 unit main and V4 `DATA` records, 70-89 unit side
+records (a main record's side record is its id plus 19), 90-109 plane directory
+entries, 110-127 frame records. Allocate every new record or tag id from this
 registry, in its category's range, without reusing an assigned value. Ids 1
-and 3 remain retired from version 1 and may not be reassigned. A
-reserved id is assigned but its syntax is not yet supported. Nested images
-use the lossless head assignments, subject to 2.8's restrictions. Header
-version 2 numbered the unit, side, directory and frame records differently;
-a reader translates them (Appendix V3).
+and 3 remain retired and may not be reassigned.
 Feature bit positions have their own namespace (0.1), unique among themselves.
 The compile-time registry in `imij/src/registry.rs` checks all assignments,
-record parity and the category ranges. Its conformance test compares this
-table and the feature table with the independent oracle's registry. Assignments
-99 and 101 are V4-only; they remain unsupported critical records in V2/V3.
-Their payloads are defined in [SPEC_V4 sections 1.2–1.3](SPEC_V4.md#12-native-image-views).
+record parity and the category ranges, and its conformance test compares this
+table and the feature table against `imij/src/registry.rs`. Assignments
+99 and 101 define V4 paged record authority and native image views
+([SPEC_V4 sections 1.2–1.3](SPEC_V4.md#12-native-image-views)).
 
 | id | lists | meaning | critical or ignorable | feature | constant |
 |---|---|---|---|---|---|
@@ -319,10 +300,7 @@ Their payloads are defined in [SPEC_V4 sections 1.2–1.3](SPEC_V4.md#12-native-
 | 43 | lossy head | typed independent DC and AC model references | critical | model_references | HEAD_MODEL_REFERENCES |
 | 45 | lossy head | consecutive DC coverage | critical | dc_coverage | HEAD_DC_COVERAGE |
 | 27 | lossy head | channel layouts | critical | channel_layouts | HEAD_LAYOUTS |
-| 29 | native head | retired native component tables and band geometry | critical | native_components | HEAD_NATIVE_COMPONENTS |
-| 61 | unit records | retired native component MCU row band | critical | native_components | UNIT_NATIVE_COMPONENTS |
 | 111 | frame records | earlier image ordinal and decoded raster hash | critical | sequence_items | FRAME_REFERENCE |
-| 80 | unit side records | retired native component band side record | ignorable | none | UNIT_NATIVE_COMPONENTS_SIDE |
 | 51 | unit records | DC image stripe | critical | lossy | UNIT_DC |
 | 53 | unit records | alpha image stripe | critical | lossy | UNIT_ALPHA |
 | 55 | unit records | AC stripe | critical | lossy | UNIT_AC |
@@ -350,8 +328,7 @@ Every field except width and height has a default; the `present` mask says
 which fields are written, and the defaults never change.
 
 ```
-version       u8      3 for new encodes; 2 for legacy files, read as
-                      Appendix V3 says (other versions: Unsupported)
+version       u8      4 (sole wire format; every other version is Unsupported)
 present       varint  bit i set: the field marked "bit i" is written;
                       clear: it takes its default (table below); a set bit
                       not defined here is Unsupported
@@ -1678,290 +1655,33 @@ column group, which still share nothing, and the 16 lanes stay independent;
 the change to a vector decoder is a sign extension, a multiply and a clamp
 after the prediction.
 
-### 2.7 Unit records
+### 2.7 Unit records (V4 `DATA` framing)
 
-After a payload head come its unit records, back to back, filling the rest
-of the payload exactly. Each is a record (section 1): `id varint, len
-varint, payload`. Main records have odd ids, one kind per id:
+V4 replaces V2/V3 unit tables, reservations, and optional ordinals with the
+unified `DATA` framing defined in [SPEC_V4 §§4–6](SPEC_V4.md#4-one-model-definition-and-one-model-id-at-use).
+The framed object kind IDs in `DATA` remain assigned from the canonical registry
+above: `51` (`UNIT_DC`), `53` (`UNIT_ALPHA`), `55` (`UNIT_AC`), `57`
+(`UNIT_EXACT`), `59` (`UNIT_STRIPE`), `63` (`MODEL_DEFINITION`), `65`
+(`TILE_BEGIN`), and `67` (`TILE_END`).
 
-| id | kind | payload |
-|---|---|---|
-| 51 | lossy DC | one DC-image unit (a stripe of the nested lossless DC image, 2.8) |
-| 53 | lossy alpha | one alpha-image unit |
-| 55 | lossy AC | the unit's lossy record ([LOSSY.md](docs/LOSSY.md), entropy modes unchanged) |
-| 57 | exact | the unit's exact record (2.8) |
-| 59 | lossless stripe | the stripe (2.4, 2.5) |
-| 61 | native band | one retired native component MCU row band (2.12) |
+Inside a lossless stripe record (`UNIT_STRIPE`, including nested DC and alpha
+stripes) or compact rANS lossy AC record, trailing unread words at the end of a
+valid entropy stream are ignored so region decodes that stop early agree with
+full decodes; writers emit none. A compact rANS payload is still a whole number
+of 16-bit words, and an exact record must end where its record ends; otherwise
+the file is `Corrupt`.
 
-Header version 2 wrote 1, 3, 5, 7, 9 and 31 for these (Appendix V3).
+### 2.8 Lossy quantization and Matrix 5
 
-**Order.** The head's geometry fixes which main records come, in which
-order. A lossless payload has one stripe record per unit, in unit order
-(stripe-major, then column group). A lossy payload has, per unit in the same
-order: its DC record when the unit's stripe starts a DC stripe, its alpha
-record when the image has alpha, its AC record, then its exact record when
-the head has record 5. A known main record where another is expected, or an
-even id other than the expected side record's, is `Corrupt`; an unknown odd
-id is `Unsupported`.
+V4 lossy payload setup, settings inheritance, model definitions, and unit
+framing are specified in [SPEC_V4 §§2.2–6](SPEC_V4.md#22-lossy-setup) (replacing
+the earlier V2/V3 lossy payload head and head records 5/7/9/11/21/23/27/37/39/41/43/45).
+The shared lossy semantics below apply to V4 lossy payloads:
 
-**Side records.** Each main record may be preceded by one side record with
-id `kind + 19` (70, 72, 74, 76, 78, 80; even, so ignorable; none is defined
-yet, and a reader skips it; header version 2 wrote `kind - 1`). A payload therefore always ends with a main record, and a forward
-reader of an open `DATA` chunk knows where it ends. New critical per-unit
-data gets a new odd id and a feature.
-
-**Unit table hint** (head record 10, ignorable). One varint per main record,
-in record order: the bytes of its span, the main record plus its side
-record, framing included (each entry at least 2). It lets a reader find any
-record from one small fetch: the region reader computes every span's offset
-from it. Every decoder checks it: the entry count must match the head's
-geometry, the entries may not sum past the bytes after the head, and a
-reader that walks the records compares every span with its entry; any
-mismatch is `Corrupt` (`unit table length`, `unit table exceeds DATA`,
-`unit table does not match the records`). A reader that finds records
-through the hint instead of walking them (the reference region reader)
-checks it when it opens the file: every span must start with the record
-head of the main record the geometry expects there (after at most one side
-record), and that record must end where the span ends. With the sum check,
-this names exactly the records a walk finds, so every route reads the same
-records or fails. The reference reader fetches each span's first 20 bytes
-for this (except the bytes it already holds), in batches of 65,536 spans,
-plus one more batch per batch for main records that follow side records.
-This check is global: opening reads one record head per main record of the
-primary image whatever region is asked for, so its work grows with the
-unit count. The reader charges these bytes to its byte limit
-(`Limits::max_bytes`) before each batch and refuses an open that would pass
-it (`TooLarge`), so a caller bounds the open's work with that limit. Writers write the hint for payloads of two or more units
-they hold whole, and none for one unit. Nested images of a lossy payload
-(DC, alpha, exact) never carry a hint of their own (`Corrupt` in a nested
-head): their records are the lossy units' records. Every complete file
-(frames, pages, previews, plane tiles, gain map images) has its own payload
-and so its own records and hint.
-
-**Unit record ordinals** (head record 37, critical, empty payload; feature
-`unit_ordinals`). When a lossless or lossy head carries record 37, every main
-unit record in its payload begins with `ordinal: varint`, its 0-based
-main-record index `0 .. R - 1`, followed by the record's body. Side records
-(even ids) are unchanged. Record 37 in a file whose feature set lacks
-`unit_ordinals`, in a nested image head, or with a non-empty payload, is
-`Corrupt`. Walking decoders verify `ordinal == i` on the `i`-th main record
-(`unit record ordinal` on mismatch). Indexed region decoders (`RegionReader`)
-validate the unit table's entry count `R` and byte sum at open without reading
-every span's record head (unless exact-block offsets must be located), and
-verify `ordinal == r` locally on each main record `r` fetched for a region.
-
-**Unit table reservation** (head record 12, ignorable). A writer that cannot
-hold the payload whole writes its head before its records, so it cannot
-write head record 10 there: varint entries change length with their values.
-Record 12 has a length the writer knows before it codes any record, so a
-writer that can seek back fills it in place after the records, and one that
-cannot marks it to say where the spans went:
-
-```
-state    u8     0 empty, 1 check tail, 2 filled (others: Corrupt)
-state 2: width  u8      bytes per entry, 1 ..= 8 (others: Corrupt)
-         spans  R x width bytes: head record 10's entries, in its order,
-                each little-endian in width bytes
-state 0 or 1:   zero bytes to the end of the record (any count)
-```
-
-* `R` is the main record count the head's geometry names. A writer
-  reserves `2 + R x width` bytes as state 1 and zeros, writes the records,
-  and then writes state 2, the width and the spans over the reservation;
-  nothing else in the file moves. A writer that cannot come back (its
-  output turned out not to be seekable, or a span does not fit `width`
-  bytes) leaves the reservation as it is and appends the trailing index.
-* **Filled** (state 2) is the unit table hint, with every rule of head
-  record 10 above (entries at least 2, checked by every decoder, and at open
-  by readers that find records through it). The record is exactly
-  `2 + R x width` bytes (`unit table length`), checked against `R` before
-  anything is allocated.
-* **Empty** (state 0): the writer reserved the space and wrote the spans
-  nowhere. Readers walk the records and do not look for a trailing index.
-* **Check tail** (state 1): the spans are in the trailing unit index
-  (below). A reservation starts in this state, so a writer that does not
-  fill it leaves it as it is; a writer that knows from the start that it
-  will not seek writes the record with no padding (3 bytes: id 12, length 1,
-  state 1).
-* Padding (states 0 and 1) is zero (`unit table padding`). A head carries
-  at most one of records 10 and 12 (`unit table twice`); nested heads carry
-  neither (`Corrupt`).
-
-**Trailing unit index** (`uIDX` chunk: ancillary, public, unsafe to copy;
-after `DATA`, at most once). The spans of a payload whose head says check
-tail, written after the records by a writer that could not put them in the
-head:
-
-```
-spans      R varints: head record 10's entries, in its order
-data_len   u64      bytes of the DATA payload it indexes (head and records)
-chunk_len  u64      bytes of this chunk: tag, length field and payload
-tag        4 bytes  "uIDX" (the end of the file names the chunk)
-```
-
-* **Found.** The index counts only when the payload's head says check tail
-  and the chunk is the file's last: its tag is `uIDX`, its payload is at
-  least 20 bytes, its `chunk_len` is its length and its last 4 bytes are
-  `uIDX`. Otherwise there is no index and readers skip the chunk (after the
-  chunk rules: at most once, never before `DATA`). A reader that does not
-  walk the chunks after `DATA` (the region reader) finds it from the end of
-  the file: the last 4 bytes, `chunk_len` before them, and at that distance
-  from the end the chunk header. Such a reader may take the end of another
-  chunk's payload for an index; it checks what it finds as below, so a
-  region never decodes from a wrong span, but such a file can be `Corrupt`
-  for it and not for a reader that walks the chunks. Writers never write
-  one. A file whose index was stripped, or whose writer put another chunk
-  after it, has no index: readers walk it, and it decodes. Only the `DATA`
-  payload has a trailing index: in any other payload (a frame, a page, a
-  preview, a plane tile), check tail means readers walk the records, and
-  writers that hold such a payload whole write head record 10 instead.
-* **Bound to its DATA** by `data_len`, not by an offset, so editing the
-  chunks before `DATA` keeps it valid. `data_len` must be the `DATA`
-  payload's length (a bounded `DATA`: its length field; an open one: where
-  its records end, before the index starts), else `unit index for another
-  DATA`.
-* **Checked like head record 10** by every reader that reads it: the entry
-  count from the geometry, bounded before anything is allocated (`unit
-  table length`), each entry at least 2 (`unit table entry`), the entries
-  summing to the bytes after the head (`unit table does not match the
-  records`), and every span against the records (readers that walk the
-  records compare spans; the region reader checks every span's record head
-  at open). A forged index is `Corrupt` on every route that reads it, and
-  never makes a reader decode another unit's pixels.
-* **One index in use.** A head with check tail has no hint, and a trailing
-  index counts only with check tail, so a payload never has a head hint and
-  a trailing index in use at once: a `uIDX` chunk next to a head hint (head
-  record 10 or a filled reservation), next to an empty reservation, or with
-  no record 12, is skipped whatever it holds and cannot change any outcome.
-
-**Where readers find the spans.** In the head: head record 10 or a filled
-reservation. At the end of the file: check tail with a trailing index.
-Nowhere (readers walk the records): an empty reservation, check tail with
-no index found, or no record. Decoders that walk the records need none of
-these; they check the one that applies. The reference region reader fetches
-the last 64 KiB of the file for a check-tail head (and the rest of a longer
-index in one more batch) before it checks the spans' record heads.
-
-**Writers.** The reference writers hold the payload whole and write head
-record 10. A writer that streams its records writes check tail and appends
-the index as the file's last chunk (after a streaming `cSUM`, 1.4). A
-writer that may be able to seek reserves record 12 as check tail, fills it
-after the records when it can, and otherwise leaves it and appends the
-index. Only the unit table can follow the records: the entropy
-models and tables in the head (2, 2.8, section 3) code every record, so a
-writer settles them before it writes the first record, and they cannot be
-filled in afterwards.
-
-A record is exactly its `len` bytes. Inside it, the rANS streams of a
-lossless record (including the DC and alpha records of a lossy payload,
-which are nested lossless images) and the compact rANS payload of a lossy
-record may end with words their decode never reads: decoders ignore them,
-since a region decode that stops above a unit's last row cannot see them and
-a full decode must agree with it, and writers write none. A compact rANS
-payload is still a whole number of 16-bit words, and an exact record, parsed
-whole before any block decodes, must end where its record ends; otherwise
-the file is `Corrupt` for every decoder
-(`record_slack_has_one_outcome_in_every_decoder`). A record that overruns
-the payload, or bytes after the last record, are `Corrupt`.
-
-The format puts no limit on the unit count. The reference region reader
-(`imij::region`) refuses payloads of more than 2^24 units with `TooLarge`
-(a reader limit: full decoders read them), and a head naming more units than
-the bytes after it is `Corrupt` before anything is allocated (`stripe count
-exceeds data`), since every unit takes at least one byte.
-
-### 2.8 Lossy payload head
-
-The lossy head (header `coding` 1 or 2; its semantics, defaults and the
-lossy unit record are in [LOSSY.md](docs/LOSSY.md)):
-
-```
-stripe_rows  u8        lossy stripe height in 8x8 block rows (> 0)
-group_cols   varint    0 = no column groups, else a multiple of 8 below
-                       the width
-present      varint    parameter presence (clear bits take the defaults of
-                       docs/LOSSY.md); bits above 9: Unsupported
-quant_scale  f32       always written
-then the present fields in bit order:
-  seed       bit 0  u8        seed byte: bank id 1-15 in bits 0-3, selector
-                              scope bits 4-6 (at least one), bit 7 zero;
-                              bank 1 needs feature seed_bank_1; another
-                              bank needs a feature of its own (Corrupt
-                              without it, 0.3)
-  entropy    bit 1  u8        0 run-level (default),
-                              3 split-Huffman; 1 (packed) and 2 (split)
-                              are retired: reserved values, Unsupported;
-                              others Unsupported (open, 0.3)
-  matrix     bit 2  u8        base matrix: 0 Annex K (what an absent field
-                              means for YCoCg; always a valid option), 1 or
-                              2 jpegli XYB (2 is the XYB default); 3, 4 and
-                              5 presets (dequant_presets; 5 is 2.8.1's
-                              distance-dependent preset), 63 explicit
-                              (explicit_tables); others Unsupported
-  dc         bit 3  3 x u8    DC step multipliers in 1/64, nonzero
-  (bit 4: a head record list follows the AC tables; no field here)
-  (bit 5: ordinary rANS restart states; compact states are the default,
-          allowed only with run-level entropy)
-  floor      bit 6  f32       quantizer floor (default 1)
-  scale      bit 7  3 x f32   color scales
-  mul        bit 8  3 x f32   channel multipliers
-  seed_id    bit 9  varint   bank ID, 1..=u64::MAX; feature seed_bank_ids
-                    varint   scope mask: bit 0 AC, bit 1 DC, bit 2 alpha
-ac_len       varint
-ac_tables    the AC entropy tables, a bit stream (docs/LOSSY.md)
-records_len  varint    (present bit 4) bytes of the head record list
-records      the head record list (section 1):
-  id 5   (critical) exact blocks, empty; feature exact_blocks
-  id 7   (critical) AQ block codes, empty: the DC image has a fourth
-         channel of a/64 AC multipliers
-  id 9   (critical) keep blocks, empty: inter frames, RGB only
-  id 10   (ignorable) unit table hint (2.7)
-  id 11  (critical) 32-bit DC, empty: the DC image's samples are i32
-         instead of u16; feature samples_32 (implied by sample 3-5)
-  id 12   (ignorable) unit table reservation (2.7)
-  id 13  (critical) explicit quantization tables (explicit_tables)
-  id 15  (critical) reconstruction bias (recon_bias)
-  id 17  (critical) color transform (color_transform)
-  id 21  (critical) superblocks, empty; feature superblocks (2.9)
-  id 23  (critical) small transforms, empty; feature small_transforms (2.11)
-  id 27  (critical) channel layouts: 3 bytes; feature
-         channel_layouts
-  id 37  (critical) unit record ordinals, empty; feature unit_ordinals (2.7)
-  other even ids: skipped; other odd ids: Unsupported
-dc_head      varint length, then the DC image's lossless head (2)
-alpha_head   with alpha only: varint length, then the alpha image's head
-exact_head   with record 5 only: varint length, then B varint (exact
-             blocks per packed row), one varint per unit (its exact
-             blocks), the exact image's lossless head, and one varint per
-             nested stripe (its bytes)
-units        the unit records (2.7)
-```
-
-The nested heads are positional (no record framing; every lossy file carries
-a DC head and the 64 px budget matters). Each is a lossless head read under
-the file's mask without `near_lossless`, `float_shift` and `value_tables`
-(record 19, map 8 or map 9 in one is `Corrupt`) and without a unit table hint or reservation
-(`Corrupt`); its own
-record list may carry ignorable records. Record 5 excludes records 7 and 9
-(`Corrupt`): exact blocks use the DC image's fourth channel for block codes
-1 and 0. Records 7 and 9 together (AQ in an inter frame) share it: code 0
-keeps the block, any other code is an AQ multiplier a/64. AQ and keep blocks are core
-lossy syntax (no feature). Records 13, 15 and 17 and matrix ids 3, 4, 5 and 63
-carry the Lossy 0.4 dequantization parameters (their payloads below and in
-docs/LOSSY.md; matrix 5's procedure is 2.8.1). Record 21
-(superblocks) is specified in 2.9, record 23 (small transforms) in 2.11.
-
-The AQ code is the fourth raw DC-image sample, without the DC offset. Clamp
-it to0..255 before computing `a/64`. It multiplies AC dequantization steps
-(positions1..63); it does not multiply the DC step. DC quantization parameters
-remain those of the frame head. This also applies when the nested DC image
-uses signed32 samples.
-
-A block's DC value is its DC-image sample (u16 samples minus 32768; i32
-samples, with record 11, as they are) clamped to [-2^22, 2^22]. Decoders
-dequantize the clamped value, in 8x8 and merged blocks alike (2.9.4). Only
-i32 samples can reach the clamp; the reference encoder writes DC values
-within +-(2^22 - 1).
+- **Entropy modes:** `0` = run-level, `3` = split-Huffman (`1` and `2` are retired/Unsupported).
+- **Base matrices:** `0` = Annex K, `1`/`2` = jpegli XYB, `3`/`4`/`5` = presets (`dequant_presets`; `5` is §2.8.1 below), `63` = explicit tables (`explicit_tables`).
+- **AQ block codes:** the fourth raw DC-image sample, without the DC offset, clamped to `0..255` before computing `a/64`. It multiplies AC dequantization steps (`1..63`), not the DC step.
+- **DC value clamping:** a block's DC value (`u16 - 32768`, or `i32` for 32-bit DC) is clamped to `[-2^22, 2^22]` before dequantization in 8x8 and merged blocks alike.
 
 #### 2.8.1 Matrix 5: jpegli's distance-dependent tables
 
@@ -2099,49 +1819,6 @@ changes it too; at scale 0.04 `d` is below 1.5 and `q` is exactly 1, so
 
 `imij/src/lossy/tests.rs::matrix_5_conformance_vectors` and
 `matrix_5_operation_order` pin these values.
-
-### General seed bank identifiers (Lossy 0.6)
-
-Feature 28 `seed_bank_ids` gates presence bit 9. The bank ID and scope are
-separate canonical unsigned LEB128 values. Bank zero or scope zero is Corrupt;
-unknown scope bits or a bank absent from this decoder are Unsupported. Presence
-bits 0 and 9 together are Corrupt. A present bit 9 without feature 28 is Corrupt.
-The bank identifier is never masked or used as an allocation count. No separate
-feature is required for each new bank. Published bank identities and tables are
-immutable. Every seeded table still uses the existing per-kind selector/table
-grammar. New writers use bit 9; readers retain the legacy bit-0 byte unchanged.
-
-### Local ANS unit contexts (Lossy 0.5)
-
-Feature 27 (`local_ans_contexts`) and empty critical head record 39 opt a
-run-level ANS payload into independently selected AC-unit models. Both are
-required for this syntax. The record without the feature is `Corrupt`; an
-older reader rejects the feature. With this record the outer compact-state
-flag must be zero and the entropy mode must be RunLevel, otherwise `Corrupt`.
-Over-declaring the feature alone does not select the syntax.
-
-After the existing AC unit's partition/transform selector map, its payload is:
-
-```
-control: varint = 2 * table_byte_length + compact_states
-local_tables: table_byte_length bytes
-lane_payload: remainder of this AC unit
-```
-
-`compact_states` is 0 or 1. Length zero uses the image-wide ANS tables.
-A nonzero length carries an ordinary, unseeded RunLevel AC table blob; it
-neither inherits the image's seed selectors nor any previous unit's model.
-The blob must use exactly its declared bytes: only zero padding to the next
-byte is allowed after the last consumed table bit. Lengths above 65536 are
-`TooLarge`; invalid/truncated models or trailing model bytes are `Corrupt`.
-The existing raw or compact restart-state grammar applies to `lane_payload`.
-
-DC/alpha/exact units, quantization, color, source precision and unit geometry
-retain their existing grammar. The index span includes this envelope and its
-model, binding model and coefficients within the same indexed AC record.
-There is no new context id, index format, group-size field or packet layer.
-Encoders may choose shared/local models and raw/compact states separately per
-unit, counting all control/model/lane bytes. No encoder default is changed.
 
 ### 2.9 Superblocks (feature `superblocks`)
 
@@ -2563,102 +2240,6 @@ generate-small`) writes files with 4x4 planes in every combination above
 modes, alpha, gray, column groups, AQ, exact blocks, 16-bit and float samples)
 with their expected pixels; docs/DECODE_PARITY.md lists the checks.
 
-### 2.12 Native quantized component bands (feature `native_components`)
-
-**Historical v2 experiment; forbidden in v3.** Every v3 reader rejects feature
-18, including an over-declaration on ordinary data or an outer document. The
-version-3 assignments 29, 61 and 80 remain reserved and must never be reused.
-An encoded-domain converter rejects native-component input instead of upgrading
-it. The optional `native-jpeg` implementation retains v2 reading and experimental
-v2 writing; normal and browser builds omit it. The description below preserves
-the experiment for research and is not an alternative v3 grammar.
-
-In v2, feature 18 permits this DATA grammar instead of section 2.8. The primary
-header has coding 2, U8 Gray or RGB, and stored dimensions. It does not
-reinterpret native components as YCoCg: record 29 defines their meaning.
-This grammar is independent of feature 17 / record 23 and record 27.
-
-Native DATA starts with byte 0 (the invalid ordinary lossy stripe height),
-then `head_record_bytes varint` and an increasing record list. This local
-discriminator selects native syntax; over-declaring feature18 on an ordinary
-payload or outer document does not select native syntax. Native syntax without
-feature18 is Corrupt.
-The shared unit hint 10 or reservation 12 is optional, mutually exclusive,
-and counts one main record per MCU row band. Critical record 29 is required:
-
-```
-version u8 = 0
-component_color u8: 0 Gray, 1 YCbCr
-reconstruction u8 = 0
-source_siting u8: 0 unspecified, 1 centered, 2 co-sited
-mcu_rows_per_band varint: 1..256
-quantizer_slot_mask varint: only bits 0..3
-for each occupied slot in ascending order: 64 nonzero u16 LE, natural order
-component_count u8: 1 for Gray, 3 for YCbCr
-for each component in source order:
-  source_id u8, h_sampling u8, v_sampling u8, table_slot u8
-  coded_blocks_wide varint, coded_blocks_high varint
-```
-
-Sampling factors are 1..4; IDs are distinct and table slots must exist.
-YCbCr order is Y, Cb, Cr; Cb and Cr factors agree, and Y factors either agree
-with both (4:4:4) or double both axes (4:2:0). Gray factors retain source
-values. Visible native dimensions are the ceiling of primary dimensions
-scaled by the component / Y factors. Each coded block dimension is between
-the visible native ceiling divided by 8 and the full MCU-padded grid. All
-coded blocks, including nonvisible MCU padding, remain significant data.
-Every occupied quantizer slot is retained, including unreferenced slots.
-
-Let total MCU rows be `ceil(height / (8 * Y.v_sampling))`. Main record 61
-(31 under header version 2) repeats for exactly
-`ceil(total_mcu_rows / mcu_rows_per_band)` ordered bands; its optional even
-side record is 80 (30 under version 2). The main payload is:
-
-```
-band_index varint
-first_mcu_row varint
-mcu_row_count varint
-for each component in source order:
-  coded_blocks_wide varint
-  first_component_block_row varint
-  component_block_row_count varint
-  carrier_bytes varint
-  carrier[carrier_bytes]
-```
-
-The interval is canonical: `first_mcu_row = index * mcu_rows_per_band`, count
-is the configured count except for the final remainder. Component start is
-the MCU start times its v factor; component count is the lesser of the MCU
-count times that factor and the remaining **actual coded** component rows.
-The repeated component width equals record 29. No rows may be omitted,
-duplicated, reordered or invented. The payload is filled exactly.
-
-A carrier is an existing Gray8 IMI coefficient codestream with dimensions
-`8 * component_width` by `8 * component_row_count`. It stores signed i16
-natural-order spectra in its first channel, with unused spectra zero. Its
-existing explicit quantizers equal the referenced u16 table, scale and channel
-multipliers are 1, and DC steps are 64. AQ, keep/exact blocks, superblocks,
-nondefault layouts, reconstruction bias and signalled color transforms are
-forbidden. Native envelopes cannot nest inside carriers. Existing entropy/DC
-syntax is reused; repeated per-band models are permitted.
-
-Reconstruction 0 uses the existing IMI AAN inverse transform, clamps native
-centered samples to [-128,127], and uses the plane-wide binary32 centered
-triangle described in [JPEG reconstruction](docs/archive/JPEG_RECONSTRUCTION.md).
-Only whole-image edges extend. At a band boundary the previous/next native
-chroma row is a halo from its neighboring band; a reader must obtain it before
-emitting the dependent output row. Native samples are cropped to visible
-geometry before interpolation. Gray or YCbCr matrix conversion uses the normal
-nearest-even byte rounding. Co-sited 4:2:0 coefficients remain accessible;
-this reconstruction implementation returns Unsupported for RGB rendering.
-
-Unit hint/reservation, side records, trailing uIDX and DATA locator follow
-section 2.7 unchanged. A band span is independently copyable together with
-its matching head geometry/tables and band index. Full-height buffering is
-not a wire requirement: writers may emit open DATA and check-tail reservation,
-then successive coefficient bands and the standard trailing index. The array
-JPEG adapter's full coefficient allocation is an implementation choice.
-
 ### 2.13 Quick-pixel units
 
 Feature 22 `quick_pixels` selects a lossless coding alternative through head
@@ -2876,218 +2457,6 @@ With two entries the phase 0 context is a bijection of the bilevel context
 (2.10) on the values themselves, so a decoder may slide that context from
 step to step and look the probability up one step ahead, as for bilevel
 stripes.
-
-### 2.15 Scoped coding defaults (feature `coding_defaults`)
-
-**V3 prototype grammar.** Sections 2.15–2.17 are implemented in
-[PR92](https://github.com/imazen/zqi/pull/92). The proposed shipping grammar
-is now [V4](SPEC_V4.md); these parallel V3 forms are not its encoding.
-The prototype is not merged or released. Its supported writer profiles and
-conformance coverage are recorded in [the implementation guide](docs/archive/WIRE_DEFAULTS.md).
-
-Head record **41** is critical. Its payload is:
-
-```
-version          uvarint = 1
-set_count        uvarint
-repeat set_count times, in strictly increasing id order:
-  set_id         uvarint, nonzero; an identity, never an allocation index
-  field_mask     uvarint
-  fields         values in increasing bit order (below)
-image_default    uvarint; 0 = built-in defaults, otherwise a defined set_id
-```
-
-All integer fields in these sections are canonical unsigned 64-bit varints
-unless another representation is named. Counts and byte lengths must be
-checked against their enclosing bytes and admitted before allocation. IDs
-are not counts. An unknown version or field bit is `Unsupported`; duplicate
-IDs, missing IDs, trailing bytes and out-of-domain values are `Corrupt`.
-
-| mask bit | field | value and meaning |
-|---|---|---|
-| 0 | partition | a varint index 0–7 into 2.9.2's existing 2×2-parent partition patterns |
-| 1 | small planes | a varint mask 0–4095; three color-plane bits per parent in 2×2 raster order, choosing four 4×4 transforms for each eligible, unmerged plane |
-| 2 | AC scale | a varint 0–256: 0 retains ordinary per-parent AQ (or 1 without AQ); 1–255 selects the existing `a/64` uniformly; 256 is followed by four varints 0–255, one per parent in 2×2 raster order |
-
-Missing fields inherit from the containing scope. The built-in state is
-partition 0, small-planes mask 0, AC scale 0 (ordinary AQ). Sets are **deltas**, not a graph
-of sets: applying one changes only its named fields. No recursive resolution
-or dependency chains exist. Existing feature declarations still gate actual
-merged/small transforms. AQ/exact/kept-parent interpretation remains as in 2.8;
-an explicit scale must not turn a bypassed parent into a transformed parent.
-A nonzero scale overrides that parent's ordinary AQ multiplier only for a
-transformed parent. Zero explicitly restores ordinary AQ at an inner scope;
-DC steps and exact/kept semantics are unchanged. Values above 256 are
-`Unsupported`; a four-parent element above 255 is `Corrupt`.
-
-With record 41, each AC record begins (after its optional record ordinal):
-
-```
-settings_len     uvarint
-settings         settings_len bytes; empty = inherit image_default throughout
-model selector   only with record 43 (2.16)
-entropy payload  existing independent AC lanes
-```
-
-A nonempty `settings` contains a group selection, then
-`override_count:uvarint`, then that many pairs `tile_delta:uvarint` and a tile
-selection. Each selection begins with `kind:uvarint`: 0 inherits the containing
-scope; 1 carries an inline delta (`field_mask`, then its fields, as above);
-2 carries `set_id:uvarint` naming an upfront delta. Other kinds are
-`Unsupported`. Inline deltas let a one-pass writer choose settings from the
-current group without knowing future groups or reserving a catalog. Tile positions are the raster order
-of **all** aligned 2×2-parent tiles, including a one-parent final tile.
-The first delta is the tile index; each later delta is the difference from
-the preceding index minus one. Thus positions strictly increase without a
-sentinel or duplicate. A tile selection inherits from or applies its selected
-delta to the group state. Overrides are tile-local and do
-not affect the next tile. No per-parent selector is paid for a uniform tile.
-Every tile is resolved independently from image → group → tile.
-
-Record 41 replaces the partition-map prefixes of records 21/23, not the
-transform arithmetic. Records 21/23 and 27 are mutually exclusive with 41.
-A declared pattern must fit the parents present in that unit; a missing
-parent is not implicit padding. Edge tiles therefore use a valid override
-when their image default would merge an absent parent. Small-plane bits
-apply only to unmerged, non-bypassed planes with AC, as in 2.11. No coefficient
-slot, rounding order, transform normalization or channel sampling changes.
-
-```
-image default: { partition = 1 /* 16×16 */ }
-       │
-       ├─ AC unit A: settings_len=0 → every complete tile uses 16×16
-       │                            → zero tile selectors or partition bits
-       └─ AC unit B: group_set selects 16×8
-                     └─ tile 5 override selects 8×8; tile 6 inherits 16×8
-```
-
-For example, one set `id=1, mask=1, partition=1`, selected as the image
-default, has record-41 payload bytes `01 01 01 01 01 01` (version, count,
-id, mask, value, default). A uniform AC unit begins with `00`. By comparison
-the old merged grammar writes a map length and a range-coded map per unit.
-This changes representation cost, not the selected transforms' quality.
-
-### 2.16 Typed independent model references (feature `model_references`)
-
-Head record **43** is critical. Its payload is `version=1:uvarint`, followed
-by `definition_count:uvarint` and sorted definitions. Each definition is:
-
-```
-id             uvarint, nonzero and strictly increasing
-role           uvarint: 0 = numeric DC, 1 = coefficient AC
-coder          uvarint: 0 = numeric/AC ANS, 3 = AC split-Huffman
-bank_id        uvarint: 0 = explicitly serialized unseeded model
-seed_scope     uvarint: 0 without a bank; otherwise exactly DC=2 or AC=1
-definition_len uvarint
-definition     definition_len bytes
-```
-
-Nonzero bank identities name immutable assets with the existing 2.8 seed
-contract; they do not name decoder software versions. A definition's role,
-coder and bank scope are part of its identity. AC definitions are exactly
-the existing 2.8 coefficient-table blob, including zero final-bit padding.
-Their coder must match the image AC coder. DC definitions are the existing
-nested numeric head, with its existing numeric maps, predictors and models;
-their geometry, sample/channel contract, lane count and column grouping must
-match the root DC head. Numeric coding remains ANS even when AC uses Huffman.
-An unknown role/coder/bank is `Unsupported`; a mismatched use is `Corrupt`.
-
-With record 43, every DC/AC unit has a model prefix before its entropy
-payload. With record 41 its prefix follows `settings`; otherwise an AC
-prefix follows the existing partition/layout map. Alpha/exact records retain
-their old syntax. The selector is:
-
-| selector | following fields | meaning |
-|---|---|---|
-| 0 | none | use this role's root model |
-| 1 | catalog_id:uvarint | use an upfront definition of the same role |
-| 2 | typed definition, omitting id | use a transient inline definition |
-| 3 | typed definition, omitting id | define and use a reusable first-use model |
-| 4 | defining_ordinal:uvarint | use the definition introduced by selector 3 at that earlier main-record ordinal |
-
-For ANS, `restart:uvarint` follows the selector/definition: 0 is the existing
-full restart state, 1 is the existing compact form. For numeric DC only 0
-is valid. For Huffman no restart field is present. All uses start independent
-entropy states. Models share **probabilities/interpretation, never the
-previous unit's entropy state or predictor rows**. Record 39 and record 43
-are mutually exclusive; global compact-state signaling is not combined with
-per-unit model restart signaling.
-
-A first-use reference must point strictly backward to a main record of the
-same role whose selector is 3. It cannot point to a catalog selection,
-transient definition, root selection or another reference. No chains,
-redefinitions, forward references or inference from previous units exist.
-The defining ordinal is the positional main-record ordinal of 2.7, whether
-or not record 37 repeats it on wire. A sequential reader keeps admitted
-definitions as they arrive. An indexed reader resolves the defining record
-through the existing unit index and reads its bounded definition prefix;
-it need not fetch/decode the defining unit's entropy payload or pixels.
-
-```
-head: DC root, AC root, typed upfront catalog
-unit 0: AC selector 3 → [AC definition D] → fresh AC payload
-unit 1: AC selector 0 → root              → fresh AC payload
-unit 2: AC selector 4 → ordinal 0 ────────┘ definition only
-```
-
-The image root is always a valid fallback. Count/byte/table expansion limits
-are decoder admission policies, independent of ID magnitude. Charge numeric
-models through numeric admission and AC expansions through AC admission
-**before** constructing them. Charge retained reusable definitions as well
-as transient models simultaneously live in paired decoding. A malformed or
-unaffordable dependency fails before that dependent unit publishes pixels.
-Merely retaining compressed definitions does not authorize their expansion.
-
-### 2.17 Consecutive DC coverage (feature `dc_coverage`)
-
-Head record **45** is critical. Its payload is:
-
-```
-version         uvarint = 1
-column_lists    uvarint; 1 (shared boundaries) or the image's column-group count
-for each list:
-  span_count    uvarint
-  coverage      span_count positive uvarints
-```
-
-Each value counts consecutive **AC stripe rows**, not individual column
-units or pixel rows. Each list sums exactly to the image's AC stripe count.
-The first span starts at AC stripe 0; every next start is the preceding
-end. Zero counts, under/overcoverage, arithmetic overflow and trailing bytes
-are `Corrupt`. The number of spans is bounded by the AC stripe count before
-storage is admitted. A single list applies to every column group; otherwise
-each group uses its own list. Starts and ownership are derived by prefix
-sums; no owner ID is repeated in every AC unit.
-
-At AC unit `(stripe,group)`, write a DC main record first exactly when that
-stripe begins one of that group's spans, followed by ordinary alpha, AC and
-exact records. Each DC record's numeric rectangle has that group's DC width
-and the span's block rows, clipped at the image's last block row. Its numeric
-prediction restarts at that rectangle's top. Record ordinals, unit-table
-entries, reservations and trailing indexes count this derived order. The
-root numeric head's stripe height is an admitted maximum: it must be a
-multiple of the AC stripe's block-row height and at least the tallest covered
-DC rectangle. It does not override the rectangles' derived starts or ends.
-
-```
-AC stripe:    0    1    2    3    4    5
-coverage:   [1]  [------ 3 ------]  [-- 2 --]
-DC start:    D0   D1                 D2
-AC needs:    D0   D1   D1   D1       D2   D2
-```
-
-The dependency of an AC unit is its containing DC span and its explicit
-model definitions. ROI reads fetch that span once per work item and no
-unrelated DC span. Row/feed readers retain a group's decoded DC rectangle
-until its last covered AC stripe; validation/finalization remains separate
-from provisional row delivery. Whole-image and parallel readers use the
-same derived ownership. Uniform old grouping remains the unchanged path
-when record 45 is absent. This specifies association and framing, not a
-thread scheduler or an encode quality policy.
-
-**Allocation note.** Record 45 was used by the unadopted per-group-scale
-research branch. That branch is not a compatible allocation of this proposal;
-its streams must be regenerated or explicitly migrated before landing.
 
 ## 3. Entropy coding: interleaved rANS
 
@@ -3524,188 +2893,3 @@ normative; their decoding behavior is.
 | `imij/src/lossy/dct.rs` | 85efaf8b02efcec2eda9fde00490e695 | the 8x8 dequantization factors and inverse (its pass is 2.9.5's 8-point pass, columns then rows) |
 | `imij/src/lossy/color.rs` | 63337b4247f35890b4cf68b967081525 | the inverse color conversions (XYB, YCoCg, record 17's matrices) and the output rounding |
 | `imij/src/lossy/transfer.rs` | 6cf6479af95dca4d0acb83e8a2913fba | how the transfer tables are generated and interpolated |
-
-# Appendix V3: changes from version 2
-
-Version 3 (2026-10-26) gives every record list one id space with a range per
-category (section 1, "Record and tag registry") and moves the unit, side,
-plane directory and frame record ids there. Decoded pixels and coding
-algorithms do not change. The other grammar changes remove the two legacy
-digest forms listed below from version 3. Native components (feature 18,
-section 2.12) are retired and rejected, including by the converter. A migration
-of supported input must also update any
-checksums covering changed bytes; changing only the version byte is invalid.
-
-**Reading version 2.** A reader keeps decoding files whose header version is
-2, including the sealed version 2 decode-parity sets and stored version 2
-archives. It reads their unit records, unit side
-records, plane directory entries and frame records with the table below,
-translating each id it reads to its version 3 assignment before applying
-the grammar; an id the version 2 list did not define stays undefined (its
-parity decides: odd is `Unsupported`, even is skipped in ordinary record
-lists and rejected by the unit ordering rule in 2.7), so a version 3 id
-inside a version 2 list is not accepted. Header and payload head records are
-the same in both versions. Two legacy forms are read under version 2 only:
-the one-byte `cSUM` header record `[k]` (1.4) and the eight-byte reference
-digest without an algorithm id in the frame reference record (1.3). Writers
-emit version 3; an editor that rewrites a header keeps the file's version,
-since its records are numbered for it. A plane-set builder therefore writes
-directory ids for the retained primary's version. The optional historical
-native-band writer emits only v2; native input is never upgraded to v3.
-
-| list | version 2 | version 3 | record |
-|---|---:|---:|---|
-| unit records | 1 | 51 | lossy DC |
-| | 3 | 53 | lossy alpha |
-| | 5 | 55 | lossy AC |
-| | 7 | 57 | exact |
-| | 9 | 59 | lossless stripe |
-| | 31 | 61 (reserved) | retired native band |
-| unit side records | 0 | 70 | DC side |
-| | 2 | 72 | alpha side |
-| | 4 | 74 | AC side |
-| | 6 | 76 | exact side |
-| | 8 | 78 | lossless stripe side |
-| | 30 | 80 (reserved) | retired native band side |
-| plane directory | 1 | 91 | primary image |
-| | 3 | 93 | tile data |
-| | 5 | 95 | plane descriptions |
-| | 7 | 97 | attachments |
-| frame records | 33 | 111 | earlier image reference |
-
-**Migration API.** `imij::upgrade_image(file, &UpgradeLimits)` rewrites a
-complete encoded V2/V3/V4 image to V4 without decoding or re-encoding entropy
-payloads. It also rewrites known nested images, rebuilds file checksums and
-locators, and relocates plane directories. Optional unknown records/chunks stay
-opaque. Explicit encoded-byte and nesting limits bound admission; this is not
-an allocator-memory limit. It validates framing and file checksums, not decoded
-pixels. `imij_set::upgrade` applies this to archive entries and rebuilds referenced
-sequence indexes while retaining history; see the
-[archive migration contract](imij-set/FORMAT.md#image-and-archive-upgrade-contract).
-
-**Strict validation API.** `imij::validation::validate` range-reads a complete
-V3 or V4 file and decodes every known image payload, including temporal references
-and plane tiles. Every declared checksum must verify; there is no structural-only
-success. Caller-owned seekable scratch holds reconstructed rasters. See the
-[validation contract and limits](docs/VALIDATION.md).
-
-The header's presence-bit order was reviewed for this version against the
-write frequencies in [docs/GRAMMAR_V2_BYTES.md](docs/GRAMMAR_V2_BYTES.md)
-(design decision 1 of V2.4): no file in either measured set needs a second
-`present` byte, so the order stays.
-
-# Appendix V2: changes from version 1
-
-Version 2 (2026-10-10) is the one breaking pre-release change of
-[docs/FORMAT_GRAMMAR_PLAN.md](docs/FORMAT_GRAMMAR_PLAN.md) section 9. The
-design decisions it implements are summarized at the end. Decoded pixels did
-not change: the decode-parity fixtures (`imij/examples/parity.rs`, 4,893
-base and 582 extra images) decode to byte-identical output before and after.
-
-## V2.1 Mapping
-
-Every version 1 flag bit, enum extension and envelope field, and where it
-went.
-
-| version 1 | version 2 |
-|---|---|
-| header `version` 1, `present` bits 0-7 in a fixed field order | `version` 2; presence bits ordered by write frequency, fields in bit order (1.0); defaults unchanged |
-| header extension 1, required-profiles record | feature mask (0.1), presence bit 2 |
-| header extension 2, checksum record | header record 2, unchanged payload |
-| header extension 3, mixed-pages capability | feature 6 `mixed_pages` |
-| header extension 4, DATA locator | header record 4; `prefix` ends at the end of the DATA head |
-| `sample` 6/7 (i8, i16), 8-10 (u64, i64, f64) | features 2 `signed_samples`, 3 `wide_samples` |
-| `DATA` version byte 1 | gone: the lossless head starts with its presence varint, then lanes, stripe rows, column groups and maps |
-| `DATA` version 2 (near-lossless) | lossless head record 19 + feature 4 `near_lossless` |
-| lossless flag bit 0 (palette) | lossless present bit 0 |
-| lossless flag bit 2 / nested-image flag bit 4 (unit table) | head record 10, the unit table hint (2.7), no feature |
-| stripe `varint(size)` prefixes, or bare records after a table | unit records `id, len, payload` (2.7); hint entries are spans |
-| map mode 7 (Offset), map mode 8 (FloatShift) | features 11 `offset_map` (32- and 64-bit samples only), 5 `float_shift` |
-| lossy `0x82` version byte and repeated color byte | gone: the header's `coding` is the only statement |
-| envelope flag byte bits 0-7, entropy byte | lossy presence varint (2.8): seed 0, entropy 1, matrix 2, DC 3, records 4, full states 5 (inverted: compact is the default), floor 6, scales 7, multipliers 8 (floor and scales swapped on 2026-10-10, after the write-frequency measurement of V2.3) |
-| envelope seed byte (flag bit 7) | lossy present bit 0 + feature 0 `seed_bank_1` |
-| Lossy 0.4 matrix byte (id, bias bit, transform bit) | matrix id only (presets: feature 7; 63: feature 8); bias and transform are records 15 and 17 (features 9 and 10) |
-| envelope channel layouts (flag bit 4) | lossy head record 27 |
-| nested-image flag bits 0-3 (AQ, 32-bit DC, keep, exact) | lossy head records 7, 11, 9, 5 (5 also feature 1 `exact_blocks`) |
-| nested-image flag bits 5-7 (reserved) | gone (unknown records rule) |
-| nested DC/alpha/exact heads | unchanged: positional after the record list, each length-prefixed |
-| `aNIM` kind 3 + page profile summary | feature 6; the outer mask covers the pages; no summary |
-| `fRAM` flags byte (unknown bits `Corrupt`) | presence varint, same bits 0 and 1; bit 2 a frame record list; unknown bits `Unsupported` |
-| plane directory `PSET`, `u32 version` 2, fixed layout | record list 1 (primary length, varint), 3 (tile records), 5 (planes and levels), 7 (attachments); fixed layouts inside; `sLOC` unchanged |
-| seed bank IDs | legacy packed field retains feature 0; presence bit 9 with feature 28 uses full-width varint IDs and a separate scope varint |
-| entropy values 0-3 | 0 run-level and 3 split-Huffman unchanged; 1 (packed) retired (maintainer, 2026-10-10) and 2 (split) retired (maintainer, 2026-10-11): reserved, `Unsupported` |
-| (none) | feature 12 `superblocks`, Compact 0.2 (maintainer, 2026-10-10): lossy head record 21 and the partition maps (2.9) |
-| `cSUM`, science records, metadata, `gMAP`, `mCMP` | unchanged |
-
-## V2.2 Decisions taken in the implementation
-
-Where the build departs from the reviewed draft of 2026-10-10:
-
-* **Side records precede their main record** (id `kind - 1`, at most one),
-  so a payload always ends with a main record and an open `DATA` ends
-  unambiguously for forward readers. Hint entries are spans (side + main).
-* **The unit table hint is checked by every decoder** (`Corrupt` on any
-  mismatch) instead of being ignored on mismatch: ignoring it in a full
-  decoder while the region reader trusts it would let two decoders read
-  different records from one accepted file. The region reader checks every
-  span's record head when it opens the file (one more read batch for the
-  records past the bytes it already holds), so a forged hint is `Corrupt`
-  there too (`every_route_checks_the_unit_table_hint`).
-* **Lists:** the lossless record list follows the models and the lossy list
-  the AC tables (the draft placed neither). An unknown odd id is
-  `Unsupported` in every list (decision 12; the draft's V2.4 said `Corrupt`).
-* **Plane directory ids** 1, 3, 5, 7 with the levels inside the planes
-  record (the current layouts wrapped, decision 10).
-* **`offset_map`** stays limited to 32- and 64-bit samples, as in version 1.
-* **Profiles** keep their versions, each a documented feature set
-  (`ProfileVersion::features`, 0.2); the 0.3 versions keep the 0.2 sets.
-
-## V2.3 Size effect
-
-Measured bytes per file before and after are in
-[the grammar v2 bytes report](docs/GRAMMAR_V2_BYTES.md).
-
-## V2.4 Design decisions (2026-10-10)
-
-1. Presence order: implement the proposed order; measure write frequencies
-   and re-sort before the freeze only if the measurement disagrees.
-2. The `0x82` and color bytes are dropped; the header's `coding` is the
-   only source of truth.
-3. Unit records carry ids (+1 B per record buys skippable side records).
-4. A flat per-unit sequence with fixed per-unit ordering.
-5. `data_toc`: an ignorable, verified hint with no feature bit.
-6. Lossy 0.4 is four feature ids.
-7. `offset_map` is feature 11.
-8. Public API: the feature mask is the wire truth (`Header::features`);
-   `Profile`, `Header::profiles` and `supported_profiles` stay as derived,
-   documented feature sets; every public API change is its own commit.
-   (Amended by 19: `Header::features` is the header's feature set, the mask
-   plus what its fields imply.)
-9. Mixed pages: the outer mask is the union of the page features; the
-   summary and extension 3 are dropped.
-10. Plane directory: wrap the current layouts in a record list.
-11. Over-declaring features is allowed.
-12. Error classes: unknown even id skipped; unknown odd id or feature bit
-    `Unsupported`; gated syntax without its feature `Corrupt`.
-13. Length-prefixed head record lists (`records_len`).
-14. Nested DC/alpha/exact heads stay positional.
-15. Entropy is a presence bit (default 0).
-16. Packed and split entropy are retired (maintainer, 2026-10-10 packed;
-    2026-10-11 split, amended): values 1 and 2 are reserved and rejected
-    (`Unsupported`); 0 and 3 keep their numbers. Split's 2026-10-10
-    revisit (`benchmarks/split_revisit_2026-10-10`,
-    `benchmarks/split_bound_2026-10-10`) failed the keep rule even given
-    free table selection. Both modes' kernels are removed with the byte
-    gate as oracle.
-17. Superblocks (maintainer, 2026-10-10): in the first format release, Compact
-    tier only: feature 12 `superblocks`, in Compact 0.2. Its partition map
-    and 16-point inverse are in 2.9.
-18. The feature mask has no length limit (maintainer, 2026-10-11): an LEB128
-    bit string, byte for byte the earlier varint below 2^64 (1.0).
-19. The outer header's feature set is a complete admission check
-    (maintainer, 2026-10-11): lossy coding and 32-bit samples became
-    features 16 `lossy` and 15 `samples_32`, implied by the header fields
-    (no mask bit) and declared where only nested content needs them (frames,
-    pages, lossy head record 11); lossy head record 27 is gated by feature
-    14 `channel_layouts`. Decoders check every frame's and page's header at
-    open instead of reading payload heads.

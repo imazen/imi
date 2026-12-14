@@ -33,10 +33,10 @@ impl Rows for ReferenceRows<'_> {
 
 #[test]
 fn inter_reference_rows_match_full_raster() {
-    check_inter_reference_rows(false);
+    check_inter_reference_rows();
 }
 
-pub(super) fn check_inter_reference_rows(v4: bool) {
+pub(super) fn check_inter_reference_rows() {
     use crate::decode_resources::{DecodePolicy, DecodeSession};
     use crate::{Channels, ImiEncoderConfig, SampleType};
     for (lossy, entropy) in [
@@ -73,11 +73,6 @@ pub(super) fn check_inter_reference_rows(v4: bool) {
                     &how_far::NoPulse,
                 )
                 .unwrap();
-                let bytes = if v4 {
-                    crate::v4::upgrade_image(&bytes, &Default::default()).unwrap()
-                } else {
-                    bytes
-                };
                 let mut expected = reference.clone();
                 crate::v1::decode_into_inter(&bytes, &mut expected, rb, true, None, true).unwrap();
                 let mut rows = ReferenceRows {
@@ -173,7 +168,7 @@ pub(super) fn suspended_v4_reference() {
         let mut current = reference.clone();
         current[info.row_bytes() * 34 + 5] ^= 13;
         let rb = info.row_bytes();
-        let native = encode_inter(
+        let file = encode_inter(
             &config.with_column_groups(Some(32)).lower(),
             &current,
             rb,
@@ -184,9 +179,8 @@ pub(super) fn suspended_v4_reference() {
         )
         .unwrap();
         let mut expected = reference.clone();
-        crate::v1::decode_into_inter(&native, &mut expected, info.row_bytes(), true, None, true)
+        crate::v1::decode_into_inter(&file, &mut expected, info.row_bytes(), true, None, true)
             .unwrap();
-        let file = crate::v4::upgrade_image(&native, &Default::default()).unwrap();
         let output = Arc::new(Mutex::new(Vec::new()));
         let mut future = Box::pin(crate::read::read_owned(
             std::io::Cursor::new(file),

@@ -6,29 +6,18 @@
 
 use alloc::vec::Vec;
 
-#[cfg(feature = "v3")]
-use crate::put_varint;
 use crate::{ByteReader, Channels, Cicp, Error, ImageInfo, SampleType};
 
 /// `IMI` CR LF 0x87 LF: CR LF catches line-ending conversion, the high-bit
 /// byte catches 7-bit transports, and the final LF catches LF to CR LF.
 pub(crate) const SIGNATURE: [u8; 8] = [b'I', b'M', b'I', b'J', 0x0D, 0x0A, 0x87, 0x0A];
 
-/// The header version this library writes (SPEC 1.0). The fields below and
-/// their defaults are fixed for versions 2 and 3.
-pub(crate) const HEADER_VERSION: u8 = 3;
-/// The header version written before 2026-10-26, still read: its unit, side,
-/// directory and frame record ids translate through the registry (SPEC
-/// Appendix V3).
-pub(crate) const HEADER_VERSION_2: u8 = crate::registry::LEGACY_HEADER_VERSION;
+/// The header version this library reads and writes (V4).
+pub(crate) const HEADER_VERSION: u8 = 4;
 
 pub(crate) fn check_header_version(version: u8) -> Result<(), Error> {
     match version {
         4 => Ok(()),
-        HEADER_VERSION | HEADER_VERSION_2 if cfg!(feature = "v3") => Ok(()),
-        HEADER_VERSION | HEADER_VERSION_2 => {
-            Err(Error::Unsupported("enable the v3 feature for V2/V3 images"))
-        }
         _ => Err(Error::Unsupported("unknown header version")),
     }
 }
@@ -43,7 +32,7 @@ pub(crate) fn header_version(prefix: &[u8]) -> Result<u8, Error> {
     r.varint()?;
     let version = r.u8()?;
     check_header_version(version)?;
-    Ok(if cfg!(feature = "v3") { version } else { 4 })
+    Ok(4)
 }
 // `present` bits (SPEC 1.0), ordered by how often the reference encoder
 // writes the field: a set bit means the field is written; a clear bit means
@@ -171,9 +160,6 @@ pub enum Feature {
     /// parent, selected by the joint superblock/small-transform map
     /// (SPEC 2.11).
     SmallTransforms = crate::registry::FEATURE_SMALL_TRANSFORMS as isize,
-    /// Retired native components: v2 only with the `native-jpeg` Cargo feature.
-    /// Every v3 header declaring this reserved feature is rejected.
-    NativeComponents = crate::registry::FEATURE_NATIVE_COMPONENTS as isize,
     /// Common frame/page items with their own metadata and optional earlier-image reference.
     SequenceItems = crate::registry::FEATURE_SEQUENCE_ITEMS as isize,
     /// Explicit opaque alpha or undefined stored padding.
@@ -215,15 +201,23 @@ pub enum Feature {
     FastLz = crate::registry::FEATURE_FAST_LZ as isize,
 }
 
-/// Number of implemented feature ids; higher bits (including reservations)
-/// are unsupported until their syntax is implemented.
-const FEATURE_COUNT: u32 = 37;
+/// Number of implemented feature ids; unassigned bits (including dropped bit 18
+/// and higher reservations) are unsupported until their syntax is implemented.
+const FEATURE_COUNT: usize = 36;
 /// Every assigned feature's bit.
-const FEATURES_ALL: u64 = (1 << FEATURE_COUNT) - 1;
+const FEATURES_ALL: u64 = {
+    let mut bits = 0u64;
+    let mut i = 0;
+    while i < Feature::ALL.len() {
+        bits |= Feature::ALL[i].bit();
+        i += 1;
+    }
+    bits
+};
 
 impl Feature {
     /// Every feature, in id order.
-    pub(crate) const ALL: [Feature; FEATURE_COUNT as usize] = [
+    pub(crate) const ALL: [Feature; FEATURE_COUNT] = [
         Feature::SeedBank1,
         Feature::ExactBlocks,
         Feature::SignedSamples,
@@ -242,7 +236,6 @@ impl Feature {
         Feature::Samples32,
         Feature::Lossy,
         Feature::SmallTransforms,
-        Feature::NativeComponents,
         Feature::SequenceItems,
         Feature::AlphaInterpretation,
         Feature::PixelModels,
@@ -289,7 +282,6 @@ impl Feature {
             Feature::Samples32 => "samples_32",
             Feature::Lossy => "lossy",
             Feature::SmallTransforms => "small_transforms",
-            Feature::NativeComponents => "native_components",
             Feature::SequenceItems => "sequence_items",
             Feature::AlphaInterpretation => "alpha_interpretation",
             Feature::PixelModels => "pixel_models",
@@ -332,7 +324,6 @@ impl Feature {
             Feature::Samples32 => "feature samples_32 (32-bit coding)",
             Feature::Lossy => "feature lossy (lossy coding)",
             Feature::SmallTransforms => "feature small_transforms (Compact)",
-            Feature::NativeComponents => "feature native_components",
             Feature::SequenceItems => "feature sequence_items",
             Feature::AlphaInterpretation => "feature alpha_interpretation",
             Feature::PixelModels => "feature pixel_models",
@@ -393,7 +384,7 @@ impl Features {
     pub const EMPTY: Features = Features { bits: 0 };
     /// Every assigned feature: payloads parsed without a header (tests and
     /// lab tools).
-    #[cfg(any(all(test, feature = "encode"), feature = "lab"))]
+    #[cfg(all(test, feature = "encode"))]
     pub(crate) const ALL: Features = Features { bits: FEATURES_ALL };
 
     /// A set from feature-mask bits 0 to 63; `None` when a bit has no
@@ -468,9 +459,6 @@ impl Features {
     /// and sample tiers enabled in Cargo.
     pub(crate) const fn implemented() -> Features {
         let mut bits = FEATURES_ALL;
-        if !cfg!(feature = "native-jpeg") {
-            bits &= !Feature::NativeComponents.bit();
-        }
         if !cfg!(feature = "near-lossless") {
             bits &= !Feature::NearLossless.bit();
         }
@@ -483,10 +471,9 @@ impl Features {
     }
 }
 
-/// The features this build decodes. `native_components` needs the optional
-/// `native-jpeg` Cargo feature and is valid only in historical v2 files; v3
-/// rejects it in every build. The `extended` feature enables `signed_samples`,
-/// `samples_32`, and `wide_samples`. `near-lossless` enables `near_lossless`.
+/// The features this build decodes. The `extended` feature enables
+/// `signed_samples`, `samples_32`, and `wide_samples`. `near-lossless` enables
+/// `near_lossless`.
 /// A file whose [`Header::features`] this set does not cover
 /// fails with [`Error::Unsupported`] before any payload is read; one whose
 /// features and sample types it supports decodes, with every frame and page (SPEC 0.1: the
@@ -781,10 +768,6 @@ pub(crate) struct ParsedHeader {
     /// File offset of the first header record (the header record's end when
     /// it has none).
     pub ext_at: usize,
-    /// The DATA locator (header record 4) when present and well formed. It
-    /// is a claim: readers check it against the chunks (SPEC 1.0).
-    #[cfg(feature = "v3")]
-    pub locator: Option<Locator>,
     /// The file checksum record (header record 2, SPEC 1.4), if any.
     pub checksum: Option<ChecksumRecord>,
 }
@@ -846,20 +829,6 @@ pub(crate) struct HeaderPrefix<'a> {
     pub body: ByteReader<'a>,
 }
 
-pub(crate) fn read_header_prefix<'a>(
-    r: &mut ByteReader<'a>,
-    max_header_bytes: u64,
-) -> Result<HeaderPrefix<'a>, Error> {
-    #[cfg(feature = "v3")]
-    {
-        read_header_prefix_for::<false>(r, max_header_bytes)
-    }
-    #[cfg(not(feature = "v3"))]
-    {
-        read_header_prefix_for::<true>(r, max_header_bytes)
-    }
-}
-
 fn read_header_prefix_for<'a, const V4: bool>(
     r: &mut ByteReader<'a>,
     max_header_bytes: u64,
@@ -881,13 +850,8 @@ fn read_header_prefix_for<'a, const V4: bool>(
     let head_at = r.pos;
     let mut h = ByteReader::new(r.bytes_len(n)?);
     let version = tfd!("header version", h, h.u8()?, |v: &u8| d::header_version(*v));
-    if V4 && cfg!(feature = "v3") {
-        if version != 4 {
-            return Err(Error::Unsupported("expected header version 4"));
-        }
-    } else {
-        check_header_version(version)?;
-    }
+    check_header_version(version)?;
+    let _ = V4;
     let present = tfd!("present fields", h, h.varint()?, |v: &u64| d::present(*v));
     // A field this version does not define has no known length: the file
     // needs a newer decoder.
@@ -906,11 +870,7 @@ fn read_header_prefix_for<'a, const V4: bool>(
         (0, false)
     };
     Ok(HeaderPrefix {
-        version: if V4 || !cfg!(feature = "v3") {
-            4
-        } else {
-            version
-        },
+        version: 4,
         present,
         low,
         high,
@@ -927,22 +887,11 @@ pub(crate) fn read_versioned(
     r: &mut ByteReader<'_>,
     max_header_bytes: u64,
 ) -> Result<ParsedHeader, Error> {
-    #[cfg(feature = "v3")]
-    if header_version(&r.data[r.pos..]).ok() != Some(4) {
-        return read_header_sized(r);
-    }
     read_header_v4(r, max_header_bytes)
 }
 
 pub(crate) fn read_header_sized(r: &mut ByteReader<'_>) -> Result<ParsedHeader, Error> {
-    #[cfg(feature = "v3")]
-    {
-        read_header_sized_for::<false>(r, u64::MAX)
-    }
-    #[cfg(not(feature = "v3"))]
-    {
-        read_header_v4(r, u64::MAX)
-    }
+    read_header_v4(r, u64::MAX)
 }
 
 pub(crate) fn read_header_v4(
@@ -967,11 +916,8 @@ fn read_header_sized_for<const V4: bool>(
         len: n,
         head_at,
         body: mut h,
-    } = if V4 || !cfg!(feature = "v3") {
-        read_header_prefix_for::<true>(r, max_header_bytes)?
-    } else {
-        read_header_prefix(r, max_header_bytes)?
-    };
+    } = read_header_prefix_for::<true>(r, max_header_bytes)?;
+    let _ = V4;
     if version == 4 && low & (0x3f << 26) != 0 {
         return Err(Error::Corrupt("reserved V4 syntax features"));
     }
@@ -979,9 +925,6 @@ fn read_header_sized_for<const V4: bool>(
     let declared = Features::from_bits(low)
         .filter(|_| !high)
         .ok_or(Error::Unsupported("unknown feature"))?;
-    if version >= HEADER_VERSION && declared.contains(Feature::NativeComponents) {
-        return Err(Error::Unsupported("native components retired in v3"));
-    }
     let coding_byte = if has(F_CODING) {
         tfd!("coding", h, h.u8()?, |v: &u8| d::coding(*v))
     } else {
@@ -1092,8 +1035,6 @@ fn read_header_sized_for<const V4: bool>(
     // know changes how the file must be read.
     let mut last: Option<u64> = None;
     let ext_at = head_at + h.pos;
-    #[cfg(feature = "v3")]
-    let mut locator = None;
     let mut checksum = None;
     let mut float_guarantees = crate::float_guarantees::EMPTY;
     while h.remaining() != 0 {
@@ -1115,11 +1056,6 @@ fn read_header_sized_for<const V4: bool>(
         if version == 4 && id == crate::registry::HEADER_FLOAT_GUARANTEES {
             let record = tf!("float sample guarantees", h, h.bytes_len(len)?);
             float_guarantees = crate::float_guarantees::parse(record, sample, channels.count())?;
-            continue;
-        }
-        #[cfg(feature = "v3")]
-        if id == EXT_LOCATOR {
-            locator = Locator::parse(tf!("DATA locator", h, h.bytes_len(len)?));
             continue;
         }
         if id & 1 == 1 {
@@ -1210,52 +1146,8 @@ fn read_header_sized_for<const V4: bool>(
         mask,
         len: n as usize,
         ext_at,
-        #[cfg(feature = "v3")]
-        locator,
         checksum,
     })
-}
-
-/// The DATA locator (header record 4, SPEC 1.0): the whole length of every
-/// chunk between the header and DATA, and the bytes from the DATA chunk's
-/// tag to the end of its head (where the first unit record starts).
-/// Ignorable: a reader uses it only after
-/// checking it against the chunks it names.
-#[cfg(feature = "v3")]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Locator {
-    pub prefix: u64,
-    pub chunks: Vec<u64>,
-}
-
-#[cfg(feature = "v3")]
-impl Locator {
-    pub(crate) fn bytes(&self) -> Vec<u8> {
-        let mut b = Vec::with_capacity(4 + 3 * self.chunks.len());
-        put_varint(&mut b, self.prefix);
-        put_varint(&mut b, self.chunks.len() as u64);
-        for &c in &self.chunks {
-            put_varint(&mut b, c);
-        }
-        b
-    }
-
-    /// `None` when the record does not parse (readers then ignore it).
-    pub(crate) fn parse(rec: &[u8]) -> Option<Locator> {
-        let mut r = ByteReader::new(rec);
-        let prefix = r.varint().ok()?;
-        let n = r.var_usize().ok()?;
-        // Every length takes at least one byte.
-        if n > r.remaining() {
-            return None;
-        }
-        let mut chunks = Vec::new();
-        chunks.try_reserve_exact(n).ok()?;
-        for _ in 0..n {
-            chunks.push(r.varint().ok()?);
-        }
-        (r.remaining() == 0).then_some(Locator { prefix, chunks })
-    }
 }
 
 /// What this build cannot decode, rejected from the header (SPEC 0.1)
@@ -1280,25 +1172,22 @@ mod tests {
     use crate::put_varint;
     use crate::{Channels, EncodeConfig, LossyConfig, Metadata};
 
-    const TEST_VERSION: u8 = if cfg!(feature = "v3") {
-        HEADER_VERSION
-    } else {
-        4
-    };
+    const TEST_VERSION: u8 = 4;
 
     #[test]
     fn feature_ids_and_sets() {
-        let ids: Vec<_> = (0..FEATURE_COUNT as usize).collect();
+        let ids: Vec<_> = (0..37usize).filter(|&id| id != 18).collect();
         assert_eq!(Feature::ALL.len(), ids.len());
         for (id, f) in ids.into_iter().zip(Feature::ALL) {
             assert_eq!(f as usize, id);
             assert_eq!(f.bit(), 1 << id);
         }
+        assert_eq!(Features::from_bits(1 << 18), None);
         assert_eq!(
-            Features::from_bits((1 << 17) | (1 << 18)).unwrap(),
+            Features::from_bits((1 << 17) | (1 << 19)).unwrap(),
             Features::EMPTY
                 .with(Feature::SmallTransforms)
-                .with(Feature::NativeComponents)
+                .with(Feature::SequenceItems)
         );
         assert_eq!(
             Features::from_bits(1 << 19),
@@ -1538,7 +1427,6 @@ mod tests {
         assert_eq!(
             all.with(Feature::MixedPages)
                 .with(Feature::ChannelLayouts)
-                .with(Feature::NativeComponents)
                 .with(Feature::SequenceItems)
                 .with(Feature::AlphaInterpretation)
                 .with(Feature::PixelModels)
@@ -1557,31 +1445,6 @@ mod tests {
             PROFILE_VERSIONS.get(8).map(|p| p.1)
         );
         assert_eq!(version(Profile::Lossy, 9).features(), None);
-    }
-
-    #[cfg(feature = "v3")]
-    #[test]
-    fn locator_round_trips_and_refuses_damage() {
-        for l in [
-            Locator {
-                prefix: 0,
-                chunks: vec![],
-            },
-            Locator {
-                prefix: 300,
-                chunks: vec![1, 200, 70_000],
-            },
-        ] {
-            let b = l.bytes();
-            assert_eq!(Locator::parse(&b), Some(l.clone()));
-            // Every cut and every extra byte is ignored as unparsable.
-            for n in 0..b.len() {
-                assert_eq!(Locator::parse(&b[..n]), None, "{n}");
-            }
-            assert_eq!(Locator::parse(&[b.as_slice(), &[0]].concat()), None);
-        }
-        // A count larger than the bytes left.
-        assert_eq!(Locator::parse(&[0, 5, 1]), None);
     }
 
     /// Every truncation of a real header record is an error, every
@@ -1698,11 +1561,7 @@ mod tests {
         // bounds the mask (a continuation past it is truncated).
         let parse = |f: &[u8]| read_header_sized(&mut ByteReader::new(f)).map(|p| p.declared);
         for mask in [
-            if cfg!(feature = "v3") {
-                [ff(9), vec![0x02]].concat()
-            } else {
-                [vec![0x80; 9], vec![0x02]].concat()
-            },
+            [vec![0x80; 9], vec![0x02]].concat(),
             [vec![0x80; 10], vec![0x01]].concat(),
             [vec![0x80; 100_000], vec![0x01]].concat(),
         ] {
@@ -1733,7 +1592,7 @@ mod tests {
         let parse = |f: &[u8]| read_header_sized(&mut ByteReader::new(f));
         let ok = parse(&header_bytes(F_FEATURES, 0, &[])).unwrap();
         assert_eq!(ok.declared, Features::EMPTY);
-        for bit in [FEATURE_COUNT, 40, 63] {
+        for bit in [18, Feature::FastLz as usize + 1, 40, 63] {
             assert_eq!(
                 parse(&header_bytes(F_FEATURES, 1 << bit, &[])).err(),
                 Some(Error::Unsupported("unknown feature"))

@@ -904,7 +904,38 @@ fn normative_plane(
         for (k, &v) in comp.block(b).iter().enumerate() {
             q[ZIGZAG[k]] = v;
         }
-        let px = imij::lab::jpeg_idct(&q, &table);
+        let px = {
+            let mut out = [0.0f32; 64];
+            let mut deq = [0.0f32; 64];
+            for i in 0..64 {
+                deq[i] = f32::from(q[i]) * f32::from(table[i]);
+            }
+            for y in 0..8 {
+                for x in 0..8 {
+                    let mut sum = 0.0f32;
+                    for v in 0..8 {
+                        let cv = if v == 0 {
+                            core::f32::consts::FRAC_1_SQRT_2
+                        } else {
+                            1.0
+                        };
+                        let cos_v = (((2 * y + 1) * v) as f32 * core::f32::consts::PI / 16.0).cos();
+                        for u in 0..8 {
+                            let cu = if u == 0 {
+                                core::f32::consts::FRAC_1_SQRT_2
+                            } else {
+                                1.0
+                            };
+                            let cos_u =
+                                (((2 * x + 1) * u) as f32 * core::f32::consts::PI / 16.0).cos();
+                            sum += cu * cv * deq[v * 8 + u] * cos_u * cos_v;
+                        }
+                    }
+                    out[y * 8 + x] = 0.25 * sum;
+                }
+            }
+            out
+        };
         for (i, &v) in px.iter().enumerate() {
             out[(b / comp.blocks_wide * 8 + i / 8) * stride + b % comp.blocks_wide * 8 + i % 8] =
                 if clamp { v.clamp(-128.0, 127.0) } else { v };

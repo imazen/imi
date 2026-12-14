@@ -43,16 +43,7 @@ pub(crate) enum Verify {
     Off,
 }
 
-impl Verify {
-    #[cfg(feature = "v3")]
-    pub(crate) fn from_flag(verify: bool, threads: usize) -> Verify {
-        if verify {
-            Verify::Now(threads)
-        } else {
-            Verify::Off
-        }
-    }
-}
+impl Verify {}
 
 /// The header record (extension 2), as parsed; checked only when verifying.
 /// `[k]` announces XXH3-64 pieces (files written before 2026-10-25);
@@ -70,15 +61,8 @@ impl Announced {
     /// `version` is the header's: the one-byte form was written only under
     /// header version 2.
     pub(crate) fn parse(rec: &[u8], version: u8) -> Announced {
-        #[cfg(not(feature = "v3"))]
         let _ = version;
         match rec {
-            #[cfg(feature = "v3")]
-            [k] if version == crate::parse::header::HEADER_VERSION_2
-                && (MIN_PIECE_LOG2..=MAX_PIECE_LOG2).contains(k) =>
-            {
-                Announced::Pieces(*k, None)
-            }
             [k, algo] if (MIN_PIECE_LOG2..=MAX_PIECE_LOG2).contains(k) => {
                 Announced::Pieces(*k, Some(*algo))
             }
@@ -289,11 +273,6 @@ impl Fetched {
     /// The chunk's file range.
     pub(crate) fn chunk(&self) -> (u64, u64) {
         (self.at, self.at + self.len)
-    }
-
-    #[cfg(feature = "v3")]
-    pub(crate) fn has_table(&self) -> bool {
-        self.table.is_some()
     }
 
     /// The piece size's log2.
@@ -573,16 +552,6 @@ impl Pieces<'_> {
         };
         first..last.max(first)
     }
-
-    /// Pieces that overlap covered range `r`.
-    #[cfg(feature = "v3")]
-    pub(crate) fn overlapping(&self, r: Range<u64>) -> Range<u64> {
-        if r.start >= r.end {
-            return 0..0;
-        }
-        let k = self.table.log2;
-        (r.start >> k)..((r.end - 1) >> k) + 1
-    }
 }
 
 /// The checksum framing of a whole in-memory file, checked against its
@@ -663,48 +632,6 @@ pub(crate) fn explain_fetched(
         Err(m) if m == MISMATCH => m,
         _ => e,
     }
-}
-
-/// A parse or chunk-rule error `e` met while reading an in-memory file,
-/// explained by a mismatching piece (SPEC 1.4) when the table came before
-/// the failing bytes: `chunk` is the `cSUM` chunk read so far (none: no
-/// table yet), `end` the file offset read up to. The pieces holding bytes
-/// before `end` are checked (only those the file holds whole), and a
-/// mismatch is reported in place of `e`. Error path only.
-#[cfg(feature = "v3")]
-pub(crate) fn explain_in_memory(
-    data: &[u8],
-    announced: Option<Announced>,
-    chunk: Option<(usize, usize, &[u8])>,
-    end: usize,
-    e: Error,
-) -> Error {
-    let (true, Some(a), Some((at, chunk_len, payload))) = (explainable(&e), announced, chunk)
-    else {
-        return e;
-    };
-    let (Ok(k), Ok(Some(table))) = (a.log2(), parse_payload(payload)) else {
-        return e;
-    };
-    if at >= end || table.check(k, None).is_err() {
-        return e;
-    }
-    let covered = Covered {
-        data,
-        at,
-        chunk_len,
-    };
-    let held = covered.len();
-    let pieces = Pieces { covered, table };
-    for i in pieces.overlapping(0..covered.offset(end.min(data.len()))) {
-        if table.piece(i).end > held {
-            break;
-        }
-        if pieces.verify(i..i + 1).is_err() {
-            return MISMATCH;
-        }
-    }
-    e
 }
 
 // ---- writing ---------------------------------------------------------------
@@ -1049,11 +976,7 @@ mod tests {
             let insert_offset = extensions.len();
             // Opaque even ids above the checksum's (4 is the DATA locator,
             // which writers rewrite; 6 is V4 float guarantees).
-            let (id_a, id_b) = if cfg!(feature = "v3") {
-                (6, 8)
-            } else {
-                (8, 10)
-            };
+            let (id_a, id_b) = (8, 10);
             crate::put_varint(&mut extensions, id_a);
             crate::put_varint(&mut extensions, payload_len);
             extensions.extend(core::iter::repeat_n(0xA5, payload_len as usize));
@@ -1252,12 +1175,6 @@ mod tests {
         assert_eq!(p.inside(1..2048), 1..2);
         assert_eq!(p.inside(1..2047), 1..1);
         assert_eq!(p.inside(4000..5000), 4..5);
-        #[cfg(feature = "v3")]
-        {
-            assert_eq!(p.overlapping(1..2047), 0..2);
-            assert_eq!(p.overlapping(1024..1025), 1..2);
-            assert_eq!(p.overlapping(5..5), 0..0);
-        }
         assert_eq!(p.covered.offset(10), 10);
         assert_eq!(p.covered.offset(10 + clen), 10);
     }

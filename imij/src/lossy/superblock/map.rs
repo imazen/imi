@@ -20,7 +20,7 @@
 
 use super::{PARTITIONS, map_groups};
 use crate::Error;
-#[cfg(any(feature = "v3", feature = "encode"))]
+#[cfg(feature = "encode")]
 use alloc::vec::Vec;
 
 const PROB_BITS: u32 = 12;
@@ -44,7 +44,7 @@ impl Model {
         }
     }
 
-    #[cfg(any(feature = "v3", feature = "encode"))]
+    #[cfg(feature = "encode")]
     #[inline(always)]
     fn write_symbol(&mut self, e: &mut Encoder, ctx: usize, symbol: u8) {
         e.bit(&mut self.any[ctx], symbol != 0);
@@ -74,51 +74,7 @@ impl Model {
     }
 }
 
-/// Context class of a neighbouring group's symbol.
-#[cfg(feature = "v3")]
-#[inline]
-fn class(sym: Option<u8>) -> usize {
-    match sym {
-        None | Some(0) => 0,
-        Some(1) => 1,
-        _ => 2,
-    }
-}
-
-/// Symbols of a unit's groups, by group row and column (`None`: no group or
-/// not coded yet).
-#[cfg(feature = "v3")]
-struct Grid {
-    cols: usize,
-    sym: Vec<u8>,
-}
-
-#[cfg(feature = "v3")]
-impl Grid {
-    const NONE: u8 = 0xff;
-
-    fn new(rows: usize, cols: usize) -> Result<Self, Error> {
-        let (gr, gc) = (rows.div_ceil(2), cols.div_ceil(2));
-        let n = gr.checked_mul(gc).ok_or(Error::TooLarge)?;
-        let mut sym = Vec::new();
-        sym.try_reserve_exact(n).map_err(|_| Error::TooLarge)?;
-        sym.resize(n, Self::NONE);
-        Ok(Self { cols: gc, sym })
-    }
-
-    fn get(&self, gr: usize, gc: usize) -> Option<u8> {
-        Some(self.sym[gr * self.cols + gc]).filter(|&s| s != Self::NONE)
-    }
-
-    /// The context of group (gr, gc).
-    fn ctx(&self, gr: usize, gc: usize) -> usize {
-        let left = if gc > 0 { self.get(gr, gc - 1) } else { None };
-        let up = if gr > 0 { self.get(gr - 1, gc) } else { None };
-        class(left) * 3 + class(up)
-    }
-}
-
-#[cfg(any(feature = "v3", feature = "encode"))]
+#[cfg(feature = "encode")]
 pub(super) struct Encoder {
     low: u64,
     range: u32,
@@ -127,7 +83,7 @@ pub(super) struct Encoder {
     out: Vec<u8>,
 }
 
-#[cfg(any(feature = "v3", feature = "encode"))]
+#[cfg(feature = "encode")]
 impl Encoder {
     pub(super) fn new() -> Self {
         Self {
@@ -171,27 +127,6 @@ impl Encoder {
             self.range <<= 8;
             self.shift_low();
         }
-    }
-
-    /// Ends the stream: the code value in [low, low + range) with the most
-    /// trailing zero bits, five flush bytes, the leading carry byte (always
-    /// 0) and trailing zero bytes dropped.
-    #[cfg(all(feature = "encode", feature = "v3"))]
-    pub(super) fn finish(mut self) -> Vec<u8> {
-        let hi = self.low + self.range as u64;
-        for k in (0..=32).rev() {
-            let mask = (1u64 << k) - 1;
-            let x = (self.low + mask) & !mask;
-            if x < hi {
-                self.low = x;
-                break;
-            }
-        }
-        let mut out = self.flush();
-        while out.last() == Some(&0) {
-            out.pop();
-        }
-        out
     }
 
     fn flush(mut self) -> Vec<u8> {
@@ -250,107 +185,6 @@ impl<'a> Decoder<'a> {
         }
         bit
     }
-
-    /// Bytes of the map the decoding never read.
-    #[cfg(feature = "v3")]
-    fn unread(&self) -> usize {
-        self.bytes.len().saturating_sub(self.pos)
-    }
-}
-
-/// The group symbol of `roles` (one byte per parent of a `rows` x `cols`
-/// unit) at group (r, x).
-#[cfg(all(feature = "encode", feature = "v3"))]
-fn group_symbol(roles: &[u8], cols: usize, r: usize, x: usize, has: [bool; 4]) -> u8 {
-    let at = [(0, 0), (0, 1), (1, 0), (1, 1)];
-    let g: [u8; 4] = core::array::from_fn(|i| {
-        if has[i] {
-            roles[(r + at[i].0) * cols + x + at[i].1]
-        } else {
-            0
-        }
-    });
-    super::symbol_of(g).expect("aligned merges")
-}
-
-/// Codes a unit's map: `roles` holds one merge role per parent of the
-/// `rows` x `cols` unit, every merge aligned and inside the unit. Returns
-/// the map's bytes, empty when nothing merges.
-#[cfg(all(feature = "encode", feature = "v3"))]
-pub(crate) fn encode(roles: &[u8], rows: usize, cols: usize) -> Vec<u8> {
-    debug_assert_eq!(roles.len(), rows * cols);
-    if roles.iter().all(|&r| r == 0) {
-        return Vec::new();
-    }
-    let mut m = Model::new();
-    let mut e = Encoder::new();
-    let mut grid = Grid::new(rows, cols).expect("encoder geometry");
-    for (r, x, has) in map_groups(rows, cols) {
-        let (gr, gc) = (r / 2, x / 2);
-        let ctx = grid.ctx(gr, gc);
-        let s = group_symbol(roles, cols, r, x, has);
-        m.write_symbol(&mut e, ctx, s);
-        grid.sym[gr * grid.cols + gc] = s;
-    }
-    e.finish()
-}
-
-/// Decodes a unit's map (`bytes`, not empty) into `roles` (one byte per
-/// parent of the `rows` x `cols` unit, all zero on entry). Corrupt: a unit
-/// without groups, tree value 7, a merge past the unit, a map that merges
-/// nothing, or map bytes the decoding never reads.
-#[cfg(feature = "v3")]
-pub(crate) fn decode(
-    bytes: &[u8],
-    rows: usize,
-    cols: usize,
-    roles: &mut [u8],
-) -> Result<(), Error> {
-    debug_assert!(!bytes.is_empty());
-    debug_assert_eq!(roles.len(), rows * cols);
-    let mut m = Model::new();
-    let mut d = Decoder::new(bytes);
-    let any = symbols(&mut d, &mut m, rows, cols, roles)?;
-    if !any {
-        return Err(Error::Corrupt("superblock map without a merge"));
-    }
-    if d.unread() != 0 {
-        return Err(Error::Corrupt("superblock map has unread bytes"));
-    }
-    Ok(())
-}
-
-/// The partition symbols of a map (its first section, SPEC 2.9.2) into
-/// `roles`; whether any group merges. Inlined so the range coder's state
-/// stays in registers, as in one function.
-#[cfg(feature = "v3")]
-#[inline(always)]
-fn symbols(
-    d: &mut Decoder<'_>,
-    m: &mut Model,
-    rows: usize,
-    cols: usize,
-    roles: &mut [u8],
-) -> Result<bool, Error> {
-    let mut grid = Grid::new(rows, cols)?;
-    let mut any = false;
-    for (r, x, has) in map_groups(rows, cols) {
-        let (gr, gc) = (r / 2, x / 2);
-        let ctx = grid.ctx(gr, gc);
-        let s = m.read_symbol(d, ctx)?;
-        any |= s != 0;
-        let p = PARTITIONS[s as usize];
-        if (0..4).any(|i| p[i] != 0 && !has[i]) {
-            return Err(Error::Corrupt("superblock past its unit"));
-        }
-        grid.sym[gr * grid.cols + gc] = s;
-        for i in 0..4 {
-            if has[i] {
-                roles[(r + i / 2) * cols + x + i % 2] = p[i];
-            }
-        }
-    }
-    Ok(any)
 }
 
 // V4 uses the same symbol model with a strict, untrimmed termination. Its
@@ -366,7 +200,7 @@ fn v4_context(index: usize, col: usize, columns: usize, symbol: impl Fn(usize) -
     usize::from(left.min(2)) * 3 + usize::from(up.min(2))
 }
 
-#[cfg(any(feature = "v3", feature = "encode"))]
+#[cfg(feature = "encode")]
 pub(crate) fn encode_v4_partitions(
     rows: usize,
     cols: usize,
@@ -390,7 +224,7 @@ pub(crate) fn encode_v4_partitions(
     Ok(encoder.flush())
 }
 
-#[cfg(any(feature = "v3", feature = "encode"))]
+#[cfg(feature = "encode")]
 pub(super) fn write_v4_partition_symbols(
     encoder: &mut Encoder,
     rows: usize,
@@ -463,194 +297,8 @@ pub(super) fn read_v4_partition_symbols(
 
 // ---- the joint map of small transforms (SPEC 2.11.1) -------------------
 
-/// Number of split-flag contexts: plane (3) x left (3) x up (3) x the
-/// parent's luma flag (2).
-#[cfg(feature = "v3")]
-const SPLIT_CTX: usize = 54;
-
-/// The split-flag context of plane `plane` with the left and upper
-/// parents' classes (0 or 1: their flag in this plane, 0 without one; 2:
-/// absent, merged or bypassed) and the parent's luma flag (0 for luma
-/// itself).
-#[cfg(feature = "v3")]
-#[inline]
-fn split_ctx(plane: usize, left: usize, up: usize, luma: usize) -> usize {
-    ((plane * 3 + left) * 3 + up) * 2 + luma
-}
-
-/// Which parents of a unit carry flags: merged ones (a role) and bypassed
-/// ones (`bypass(b)`: exact or kept) carry none; the others one per plane
-/// with AC.
-#[cfg(feature = "v3")]
-struct Flagged<'a> {
-    roles: &'a [u8],
-    bypass: &'a dyn Fn(usize) -> bool,
-}
-
-#[cfg(feature = "v3")]
-impl Flagged<'_> {
-    #[inline]
-    fn none(&self, b: usize) -> bool {
-        self.roles[b] != 0 || (self.bypass)(b)
-    }
-    /// Parent `b`'s class for its neighbours' contexts in `plane`.
-    #[inline]
-    fn class(&self, splits: &[u8], b: usize, plane: usize) -> usize {
-        if self.none(b) {
-            2
-        } else {
-            (splits[b] >> plane & 1) as usize
-        }
-    }
-}
-
-/// Codes a unit's joint map (feature `small_transforms`): two header bits
-/// (probability 1/2: the unit merges, the unit splits), the partition
-/// symbols as [`encode`] does when it merges, then when it splits for every
-/// parent in raster order that
-/// is neither merged nor bypassed (`bypass(b)`: an exact or kept block) one
-/// split flag per plane with AC (`ac[b]`, bit c; 1 = four 4x4 DCTs; a
-/// plane without AC decodes the same either way and has no flag). `splits`
-/// bits of planes without AC must be 0. Returns the map's bytes, empty when
-/// nothing merges or splits.
-#[cfg(all(feature = "encode", feature = "v3"))]
-pub(crate) fn encode_joint(
-    roles: &[u8],
-    splits: &[u8],
-    ac: &[u8],
-    (rows, cols): (usize, usize),
-    bypass: &dyn Fn(usize) -> bool,
-) -> Vec<u8> {
-    debug_assert_eq!(roles.len(), rows * cols);
-    debug_assert_eq!(splits.len(), rows * cols);
-    let merges = roles.iter().any(|&r| r != 0);
-    let split = splits.iter().any(|&s| s != 0);
-    if !merges && !split {
-        return Vec::new();
-    }
-    let mut m = Model::new();
-    let mut e = Encoder::new();
-    // The unit header: which sections follow (fixed probability 1/2).
-    e.bit(&mut (PROB_ONE / 2), merges);
-    e.bit(&mut (PROB_ONE / 2), split);
-    let mut grid = Grid::new(rows, cols).expect("encoder geometry");
-    for (r, x, has) in map_groups(rows, cols).filter(|_| merges) {
-        let (gr, gc) = (r / 2, x / 2);
-        let ctx = grid.ctx(gr, gc);
-        let s = group_symbol(roles, cols, r, x, has);
-        m.write_symbol(&mut e, ctx, s);
-        grid.sym[gr * grid.cols + gc] = s;
-    }
-    let f = Flagged { roles, bypass };
-    let mut sp = [PROB_ONE / 2; SPLIT_CTX];
-    for r in (0..rows).filter(|_| split) {
-        for x in 0..cols {
-            let b = r * cols + x;
-            if f.none(b) {
-                debug_assert_eq!(splits[b], 0);
-                continue;
-            }
-            debug_assert_eq!(splits[b] & !ac[b], 0);
-            let luma = (splits[b] & 1) as usize;
-            for plane in 0..3 {
-                if ac[b] >> plane & 1 == 0 {
-                    continue;
-                }
-                let left = if x > 0 {
-                    f.class(splits, b - 1, plane)
-                } else {
-                    2
-                };
-                let up = if r > 0 {
-                    f.class(splits, b - cols, plane)
-                } else {
-                    2
-                };
-                let l = if plane == 0 { 0 } else { luma };
-                e.bit(
-                    &mut sp[split_ctx(plane, left, up, l)],
-                    splits[b] >> plane & 1 != 0,
-                );
-            }
-        }
-    }
-    e.finish()
-}
-
-/// Decodes a unit's joint map (`bytes`, not empty) into `roles` and
-/// `splits` (one byte per parent of the `rows` x `cols` unit, all zero on
-/// entry), flags as [`encode_joint`] codes them (`ac`, `bypass`). Returns
-/// whether any group merges. Corrupt: as [`decode`], or a map that neither
-/// merges nor splits.
-#[cfg(feature = "v3")]
-pub(crate) fn decode_joint(
-    bytes: &[u8],
-    (rows, cols): (usize, usize),
-    roles: &mut [u8],
-    splits: &mut [u8],
-    ac: &[u8],
-    bypass: &dyn Fn(usize) -> bool,
-) -> Result<bool, Error> {
-    debug_assert!(!bytes.is_empty());
-    debug_assert_eq!(roles.len(), rows * cols);
-    debug_assert_eq!(splits.len(), rows * cols);
-    let mut m = Model::new();
-    let mut d = Decoder::new(bytes);
-    let merges = d.bit(&mut (PROB_ONE / 2));
-    let split = d.bit(&mut (PROB_ONE / 2));
-    let merged = merges && symbols(&mut d, &mut m, rows, cols, roles)?;
-    if merges != merged {
-        return Err(Error::Corrupt(
-            "partition map merges section without a merge",
-        ));
-    }
-    let mut any_split = false;
-    let f = Flagged { roles, bypass };
-    let mut sp = [PROB_ONE / 2; SPLIT_CTX];
-    for r in (0..rows).filter(|_| split) {
-        for x in 0..cols {
-            let b = r * cols + x;
-            if f.none(b) {
-                continue;
-            }
-            let mut v = 0u8;
-            for plane in 0..3 {
-                if ac[b] >> plane & 1 == 0 {
-                    continue;
-                }
-                let left = if x > 0 {
-                    f.class(splits, b - 1, plane)
-                } else {
-                    2
-                };
-                let up = if r > 0 {
-                    f.class(splits, b - cols, plane)
-                } else {
-                    2
-                };
-                let l = if plane == 0 { 0 } else { (v & 1) as usize };
-                v |= (d.bit(&mut sp[split_ctx(plane, left, up, l)]) as u8) << plane;
-            }
-            splits[b] = v;
-            any_split |= v != 0;
-        }
-    }
-    if split != any_split {
-        return Err(Error::Corrupt(
-            "partition map splits section without a split",
-        ));
-    }
-    if !merged && !any_split {
-        return Err(Error::Corrupt("partition map without a merge or split"));
-    }
-    if d.unread() != 0 {
-        return Err(Error::Corrupt("partition map has unread bytes"));
-    }
-    Ok(merged)
-}
-
-#[cfg(all(test, feature = "encode", feature = "v3"))]
-mod tests {
+#[cfg(all(test, feature = "encode"))]
+mod range_tests {
     use super::*;
 
     fn xorshift(seed: &mut u32) -> u32 {
@@ -676,109 +324,16 @@ mod tests {
                 for &(c, b) in &bits {
                     e.bit(&mut p[c], b);
                 }
-                let out = e.finish();
+                let out = e.flush();
                 let mut p = [PROB_ONE / 2; 3];
                 let mut d = Decoder::new(&out);
                 for (i, &(c, b)) in bits.iter().enumerate() {
                     assert_eq!(d.bit(&mut p[c]), b, "n {n} skew {skew} bit {i}");
                 }
-                assert_eq!(d.unread(), 0, "n {n} skew {skew}");
+                assert_eq!(d.pos, out.len(), "n {n} skew {skew}");
+                assert_eq!(d.code, 0, "n {n} skew {skew}");
             }
         }
-    }
-
-    /// Random aligned maps of a unit, about one group in `1 + skew` merged
-    /// (skew 0: every group random).
-    fn random_roles(rows: usize, cols: usize, skew: u32, seed: &mut u32) -> Vec<u8> {
-        let mut roles = alloc::vec![0u8; rows * cols];
-        for (r, x, has) in map_groups(rows, cols) {
-            let fits: Vec<usize> = (0..8)
-                .filter(|&s| (0..4).all(|i| has[i] || PARTITIONS[s][i] == 0))
-                .collect();
-            let s = if skew == 0 || xorshift(seed).is_multiple_of(skew + 1) {
-                fits[xorshift(seed) as usize % fits.len()]
-            } else {
-                0
-            };
-            for i in 0..4 {
-                if has[i] {
-                    roles[(r + i / 2) * cols + x + i % 2] = PARTITIONS[s][i];
-                }
-            }
-        }
-        roles
-    }
-
-    #[test]
-    fn maps_round_trip() {
-        let mut seed = 0x9e37_79b9u32;
-        for (rows, cols) in [
-            (1, 2),
-            (1, 7),
-            (2, 1),
-            (2, 2),
-            (3, 5),
-            (4, 17),
-            (8, 1),
-            (5, 6),
-            (8, 40),
-            (64, 3),
-        ] {
-            for skew in [0u32, 1, 3, 8] {
-                let roles = random_roles(rows, cols, skew, &mut seed);
-                let bytes = encode(&roles, rows, cols);
-                if roles.iter().all(|&r| r == 0) {
-                    assert!(bytes.is_empty());
-                    continue;
-                }
-                assert!(!bytes.is_empty());
-                assert_ne!(bytes.last(), Some(&0));
-                let mut back = alloc::vec![0u8; rows * cols];
-                decode(&bytes, rows, cols, &mut back).unwrap();
-                assert_eq!(back, roles, "{rows}x{cols} skew {skew}");
-                // A trailing zero byte is read as the zeros past the end
-                // would be; a further nonzero byte past what the decoding
-                // reads is corrupt.
-                let mut padded = bytes.clone();
-                padded.extend_from_slice(&[0; 8]);
-                let mut back = alloc::vec![0u8; rows * cols];
-                assert!(decode(&padded, rows, cols, &mut back).is_err());
-            }
-        }
-    }
-
-    #[test]
-    fn maps_reject_merges_past_the_unit_and_empty_merges() {
-        // A 1 x 3 unit: groups (0, 0) with parents TL, TR and (0, 2) with
-        // TL only (no symbol). Symbol 1 (16x16) needs absent parents.
-        let mut e = Encoder::new();
-        let mut m = Model::new();
-        e.bit(&mut m.any[0], true);
-        let mut node = 1;
-        for b in (0..3).rev() {
-            let bit = 0u8 >> b & 1 != 0;
-            e.bit(&mut m.tree[node][0], bit);
-            node = node * 2 + bit as usize;
-        }
-        let bytes = e.finish();
-        let mut roles = [0u8; 3];
-        assert_eq!(
-            decode(&bytes, 1, 3, &mut roles),
-            Err(Error::Corrupt("superblock past its unit"))
-        );
-        // A map whose only symbol is 0.
-        let mut e = Encoder::new();
-        let mut m = Model::new();
-        e.bit(&mut m.any[0], false);
-        let mut bytes = e.finish();
-        if bytes.is_empty() {
-            bytes.push(0);
-        }
-        let mut roles = [0u8; 4];
-        assert_eq!(
-            decode(&bytes, 2, 2, &mut roles),
-            Err(Error::Corrupt("superblock map without a merge"))
-        );
     }
 }
 

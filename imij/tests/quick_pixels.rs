@@ -186,7 +186,7 @@ fn contiguous_bands_keep_partial_rows_and_checksum_schedules() {
     }
 }
 
-#[cfg(all(feature = "std", feature = "v3"))]
+#[cfg(feature = "std")]
 #[test]
 fn large_raw_bands_keep_partial_stripes_padding_and_checksums() {
     let info = ImageInfo::new(1025, 8209, Channels::Gray, SampleType::F32);
@@ -196,16 +196,16 @@ fn large_raw_bands_keep_partial_stripes_padding_and_checksums() {
         let mut cfg = imij::ImiEncoderConfig::quick();
         cfg = cfg.with_checksum(checksum);
         let file = cfg
-            .encode_legacy_samples(
+            .encode_samples(
                 imij::ImageRef::new(&raw, info.row_bytes(), &info),
                 &Metadata::default(),
             )
             .unwrap();
         let file = add_pixel_checksum(file).unwrap();
-        let data = &file[common::data_payload(&file)];
-        let units = common::lossless_payload(data, &info);
-        assert_eq!(units.records.len(), 129);
-        assert!(units.records.iter().all(|r| data[r.start] == 0));
+        let d = common::data_payload(&file);
+        let (_, _, stripes) = common::v4_numeric_parts(&file[d.clone()]);
+        assert_eq!(stripes.len(), 129);
+        assert!(stripes.iter().all(|(_, r)| file[d.start + r.start] == 0));
         for threads in [1, 2, 4, 8] {
             let mut tight = vec![0xa5; raw.len()];
             decode_into_threads(&file, &mut tight, info.row_bytes(), threads).unwrap();
@@ -363,7 +363,7 @@ fn animation_crops_empty_frames_and_pages_keep_exact_canvas() {
     }
 }
 
-#[cfg(all(feature = "std", feature = "v3"))]
+#[cfg(feature = "std")]
 #[test]
 fn indexed_append_keeps_old_units_and_matches_fresh_file() {
     for policy in [
@@ -745,7 +745,7 @@ fn bit_smart_reader_denies_specific_preprocessing_work_before_data() {
     assert_eq!(callbacks, 0);
 }
 
-#[cfg(all(feature = "std", feature = "v3"))]
+#[cfg(feature = "std")]
 #[test]
 fn bit_smart_discovered_height_matches_fixed_indexed_bytes() {
     use imij::stream_encode::{GrowingHeightGroupEncoder, IndexedGroupEncoder};

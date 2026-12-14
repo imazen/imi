@@ -74,12 +74,16 @@ pub(crate) const CATG: [u8; 4] = *b"cATG";
 /// MIME type of the plane-set attachment that holds per-plane records.
 pub(crate) const PLANE_SET_MIME: &str = "application/x.imij-science";
 /// Name the builder gives that attachment (readers find it by MIME type).
+#[cfg(feature = "encode")]
 pub(crate) const PLANE_SET_NAME: &str = "imij.science";
 
 mod cbor;
 mod wire;
 
 pub use cbor::{CborEvent, CborLimits, CborReader};
+pub(crate) use wire::decode_plane;
+#[cfg(feature = "encode")]
+pub(crate) use wire::encode_plane_entries;
 use wire::{
     Parts, VERSION, encode_axes, encode_calibration, encode_categories, format_byte, put_str,
     validate_with,
@@ -87,7 +91,6 @@ use wire::{
 pub use wire::{StructuredIdentity, structured_identity};
 #[cfg(feature = "std")]
 pub(crate) use wire::{check_strict_record, validate_plane_records};
-pub(crate) use wire::{decode_plane, encode_plane_entries};
 
 /// Exact integer sentinels in a version-2 `cALB` entry.
 #[derive(Clone, Debug, PartialEq, Eq)]

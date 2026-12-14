@@ -499,7 +499,7 @@ fn later_frame_headers_are_admitted_at_construction() {
     ] {
         let file = admission_document(kind);
         let over = common::with_feature_mask(&file, Some(common::feature_mask(&file) | (1 << 18)));
-        assert_constructor_error(&over, Error::Unsupported("native components retired in v3"));
+        assert_constructor_error(&over, Error::Unsupported("unknown feature"));
         // Over-declaration remains valid for supported, non-retired capabilities.
         let ordinary =
             common::with_feature_mask(&file, Some(common::feature_mask(&file) | (1 << 17)));
@@ -511,10 +511,7 @@ fn later_frame_headers_are_admitted_at_construction() {
             payload.truncate(at);
             payload.extend_from_slice(&nested);
         });
-        assert_constructor_error(
-            &retired_nested,
-            Error::Unsupported("native components retired in v3"),
-        );
+        assert_constructor_error(&retired_nested, Error::Unsupported("unknown feature"));
         let first_unknown = common::unassigned_feature().trailing_zeros() as usize;
         for bit in [first_unknown, first_unknown + 1, 63, 64, 300] {
             let bad = with_last_frame(&file, |payload| {

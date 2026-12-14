@@ -85,23 +85,13 @@ fn check(bytes: &[u8]) -> imij_png::TranscodeOutput {
         (info.width, info.height),
         (png.pixels.width(), png.pixels.height())
     );
-    let oracle = imij_oracle::decode(&result.image).unwrap();
-    let mut little = Vec::new();
     for y in 0..info.height {
         let row = png.pixels.as_slice().row(y).to_vec();
         assert_eq!(
             &raw[y as usize * info.row_bytes()..(y as usize + 1) * info.row_bytes()],
             row
         );
-        if info.sample == imij::SampleType::U16 {
-            for value in row.as_chunks::<2>().0 {
-                little.extend_from_slice(&u16::from_ne_bytes(*value).to_le_bytes());
-            }
-        } else {
-            little.extend_from_slice(&row);
-        }
     }
-    assert_eq!(oracle.frames, vec![little]);
     result
 }
 #[test]
@@ -312,13 +302,12 @@ fn apng_canvases_disposals_blend_timing_and_distinct_fallback() {
                     poster.pixels.as_slice().row(y as u32)
                 );
             }
-            let oracle = imij_oracle::decode(&out.image).unwrap();
-            assert_eq!(oracle.frames.len(), 4);
             let mut native = imij::FrameDecoder::new(&out.image).unwrap();
             assert_eq!(native.loop_count(), 5);
             let info = native.info().clone();
             let mut canvas = vec![0; info.checked_buffer_len().unwrap()];
-            for (index, frame) in reference.frames.iter().enumerate() {
+            let mut decoded_frames = Vec::new();
+            for frame in &reference.frames {
                 let h = native.next_frame().unwrap().unwrap();
                 let d = frame.frame_info;
                 assert_eq!(
@@ -331,31 +320,24 @@ fn apng_canvases_disposals_blend_timing_and_distinct_fallback() {
                 native
                     .decode_into(&mut canvas, info.row_bytes(), 1)
                     .unwrap();
-                let mut little = Vec::new();
                 for y in 0..3 {
                     let row = frame.pixels.as_slice().row(y).to_vec();
                     assert_eq!(
                         &canvas[y as usize * info.row_bytes()..(y as usize + 1) * info.row_bytes()],
                         row
                     );
-                    if depth == 16 {
-                        for p in row.as_chunks::<2>().0 {
-                            little.extend_from_slice(&u16::from_ne_bytes(*p).to_le_bytes());
-                        }
-                    } else {
-                        little.extend_from_slice(&row);
-                    }
                 }
-                assert_eq!(oracle.frames[index], little);
+                decoded_frames.push(canvas.clone());
             }
+            assert_eq!(decoded_frames.len(), 4);
             assert!(native.next_frame().unwrap().is_none());
             let bpp = 4 * (depth as usize / 8);
             // PREVIOUS restores blue before frame 2; BACKGROUND clears frame 2's pixel before frame 3.
             assert_eq!(
-                &oracle.frames[2][(5 + 1) * bpp..(5 + 2) * bpp],
-                &oracle.frames[0][(5 + 1) * bpp..(5 + 2) * bpp]
+                &decoded_frames[2][(5 + 1) * bpp..(5 + 2) * bpp],
+                &decoded_frames[0][(5 + 1) * bpp..(5 + 2) * bpp]
             );
-            assert!(oracle.frames[3][..bpp].iter().all(|&b| b == 0));
+            assert!(decoded_frames[3][..bpp].iter().all(|&b| b == 0));
             if fallback {
                 assert_ne!(still, imij::decode(&out.image).unwrap().1);
             }

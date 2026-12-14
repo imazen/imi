@@ -7,8 +7,6 @@
 //! cumulative budgets.
 
 use crate::{Error, ImageInfo, Limits};
-#[cfg(feature = "v3")]
-use crate::{LossyChannelLayout, LossyColor};
 
 /// Refuses an image over `limits` (pixels, decoded bytes).
 pub(crate) fn check_limits(info: &ImageInfo, limits: &Limits) -> Result<(), Error> {
@@ -118,54 +116,17 @@ pub(crate) trait Admission {
     ) -> Result<(), Error> {
         Ok(())
     }
-    #[cfg(feature = "v3")]
-    #[inline]
-    fn lossy(
-        &self,
-        _info: &ImageInfo,
-        _rows: u8,
-        _group: usize,
-        _color: LossyColor,
-        _layouts: &[LossyChannelLayout; 3],
-    ) -> Result<(), Error> {
-        Ok(())
-    }
-    #[cfg(feature = "v3")]
-    #[inline]
-    fn local_ans(&self, _units: u128) -> Result<(), Error> {
-        Ok(())
-    }
     fn ac_models(&self, _models: u128) -> Result<(), Error> {
         Ok(())
     }
     /// Additional new-wire metadata/tables, for source-specific admission.
-    #[cfg(any(feature = "v3", feature = "encode"))]
+    #[cfg(feature = "encode")]
     fn wire_extra_bytes(&self, _bytes: u128) -> Result<(), Error> {
-        Ok(())
-    }
-    #[cfg(feature = "v3")]
-    #[inline]
-    fn dc(&self, _parsed: &crate::v1::Parsed<'_>) -> Result<(), Error> {
         Ok(())
     }
     /// Supported decoded bitmap checksum bytes, admitted before output work.
     #[inline]
     fn pixel_checksum(&self, _info: &ImageInfo) -> Result<(), Error> {
-        Ok(())
-    }
-    #[cfg(feature = "native-jpeg")]
-    fn native(&self, _header: &crate::jpeg::NativeHeader, _rows: u16) -> Result<(), Error> {
-        Ok(())
-    }
-    #[cfg(feature = "std")]
-    #[cfg(feature = "native-jpeg")]
-    fn native_buffer(&self, _bytes: usize) -> Result<(), Error> {
-        Ok(())
-    }
-    /// The nested exact-block image of a lossy file (its head).
-    #[cfg(feature = "v3")]
-    #[inline]
-    fn exact(&self, _parsed: &crate::v1::Parsed<'_>) -> Result<(), Error> {
         Ok(())
     }
     /// A unit table hint record held until the head names its count (the
@@ -188,7 +149,9 @@ impl Admission for Unrestricted {}
 /// Structure-only parses (`container::locate` finding the end of a unit
 /// table): unrestricted, and valid for files this build cannot decode, so
 /// writing and remuxing do not depend on decoder features.
+#[cfg(any(feature = "encode", test))]
 pub(crate) struct Structure;
+#[cfg(any(feature = "encode", test))]
 impl Admission for Structure {
     #[inline]
     fn decodes(&self) -> bool {
@@ -265,49 +228,12 @@ impl<A: Admission> Admission for Limited<'_, A> {
     ) -> Result<(), Error> {
         self.1.template(info, layout, lanes, rows, group, palette)
     }
-    #[cfg(feature = "v3")]
-    #[inline]
-    fn lossy(
-        &self,
-        info: &ImageInfo,
-        rows: u8,
-        group: usize,
-        color: LossyColor,
-        layouts: &[LossyChannelLayout; 3],
-    ) -> Result<(), Error> {
-        self.1.lossy(info, rows, group, color, layouts)
-    }
-    #[cfg(feature = "v3")]
-    #[inline]
-    fn local_ans(&self, units: u128) -> Result<(), Error> {
-        self.1.local_ans(units)
-    }
     fn ac_models(&self, models: u128) -> Result<(), Error> {
         self.1.ac_models(models)
     }
-    #[cfg(any(feature = "v3", feature = "encode"))]
+    #[cfg(feature = "encode")]
     fn wire_extra_bytes(&self, bytes: u128) -> Result<(), Error> {
         self.1.wire_extra_bytes(bytes)
-    }
-    #[cfg(feature = "v3")]
-    #[inline]
-    fn dc(&self, parsed: &crate::v1::Parsed<'_>) -> Result<(), Error> {
-        self.1.dc(parsed)
-    }
-    #[cfg(feature = "v3")]
-    #[inline]
-    fn exact(&self, parsed: &crate::v1::Parsed<'_>) -> Result<(), Error> {
-        self.1.exact(parsed)
-    }
-    #[inline]
-    #[cfg(feature = "native-jpeg")]
-    fn native(&self, header: &crate::jpeg::NativeHeader, rows: u16) -> Result<(), Error> {
-        self.1.native(header, rows)
-    }
-    #[cfg(feature = "std")]
-    #[cfg(feature = "native-jpeg")]
-    fn native_buffer(&self, bytes: usize) -> Result<(), Error> {
-        self.1.native_buffer(bytes)
     }
     fn hint(&self, bytes: usize) -> Result<(), Error> {
         self.1.hint(bytes)
@@ -319,27 +245,6 @@ impl<A: Admission> Admission for Limited<'_, A> {
     #[inline]
     fn pixel_checksum(&self, info: &ImageInfo) -> Result<(), Error> {
         self.1.pixel_checksum(info)
-    }
-}
-
-/// Repeat structural carrier checks without charging an outer plan twice.
-#[cfg(feature = "native-jpeg")]
-pub(crate) struct Checked<'a>(pub &'a dyn Admission);
-#[cfg(feature = "native-jpeg")]
-impl Admission for Checked<'_> {
-    fn check(&self) -> Result<(), Error> {
-        self.0.check()
-    }
-    fn decodes(&self) -> bool {
-        true
-    }
-}
-#[cfg(feature = "native-jpeg")]
-pub(crate) struct Callback<'a, F>(pub &'a F);
-#[cfg(feature = "native-jpeg")]
-impl<F: Fn() -> Result<(), Error>> Admission for Callback<'_, F> {
-    fn check(&self) -> Result<(), Error> {
-        (self.0)()
     }
 }
 
@@ -398,10 +303,6 @@ mod tests {
             self.hit()
         }
         fn model(&self) -> Result<(), Error> {
-            self.hit()
-        }
-        #[cfg(feature = "v3")]
-        fn dc(&self, _: &crate::v1::Parsed<'_>) -> Result<(), Error> {
             self.hit()
         }
     }
