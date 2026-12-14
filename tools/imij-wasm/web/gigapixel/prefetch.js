@@ -40,16 +40,17 @@ export function* storageWindows(items,spansFor,windowSize=256){
 // its top/bottom runs; hint.dirX orders the pan direction's edge first. Without
 // a hint the legacy row-major ring order is preserved exactly.
 export function* surroundingUnits(scene,rep,b,hint){
-  const nx=Math.ceil(rep.width/512),ny=Math.ceil(rep.height/256),fx=rep.width/scene.width,fy=rep.height/scene.height;
-  const x0=Math.max(0,Math.floor(b.x*fx/512)),x1=Math.min(nx-1,Math.floor((b.x+b.w)*fx/512));
-  const y0=Math.max(0,Math.floor(b.y*fy/256)),y1=Math.min(ny-1,Math.floor((b.y+b.h)*fy/256));
+  const tw=rep.tileWidth||512,th=rep.tileHeight||256;
+  const nx=Math.ceil(rep.width/tw),ny=Math.ceil(rep.height/th),fx=rep.width/scene.width,fy=rep.height/scene.height;
+  const x0=Math.max(0,Math.floor(b.x*fx/tw)),x1=Math.min(nx-1,Math.floor((b.x+b.w)*fx/tw));
+  const y0=Math.max(0,Math.floor(b.y*fy/th)),y1=Math.min(ny-1,Math.floor((b.y+b.h)*fy/th));
   const max=Math.max(nx,ny);
   for(let ring=1;ring<=max;ring++){
     const a=x0-ring,z=x1+ring,t=y0-ring,d=y1+ring;
     const units=[];
     for(let y=Math.max(0,t);y<=Math.min(ny-1,d);y++)for(let x=Math.max(0,a);x<=Math.min(nx-1,z);x++){
       if(x!==a&&x!==z&&y!==t&&y!==d)continue;
-      units.push({lx:x*512,ly:y*256,lw:Math.min(512,rep.width-x*512),lh:Math.min(256,rep.height-y*256),ring,edgeX:x===a?-1:x===z?1:0});
+      units.push({lx:x*tw,ly:y*th,lw:Math.min(tw,rep.width-x*tw),lh:Math.min(th,rep.height-y*th),ring,edgeX:x===a?-1:x===z?1:0});
     }
     if(hint&&(hint.lateral||hint.dirX)){
       units.sort((u,v)=>{

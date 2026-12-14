@@ -63,9 +63,21 @@ let activeSelection=null,activeDownloads=null;
 let measurement=null,phaseActive=false,spooling=Promise.resolve(),spoolTimer,lastCache=0,visibleSourceKey=null,lastViewCenter=null;
 const protocols=new Set();let timingRestricted=false;
 new PerformanceObserver(list=>{for(const e of list.getEntries()){if(recording.active)recording.record('resource-timing',{resource:resourceId(e.name),initiator:e.initiatorType,startEpoch:performance.timeOrigin+e.startTime,duration:e.duration,requestStartEpoch:e.requestStart?performance.timeOrigin+e.requestStart:null,responseStartEpoch:e.responseStart?performance.timeOrigin+e.responseStart:null,responseEndEpoch:performance.timeOrigin+e.responseEnd,transferSize:e.transferSize,encodedBodySize:e.encodedBodySize,decodedBodySize:e.decodedBodySize,protocol:e.nextHopProtocol});if(!e.name.startsWith('https://codec-corpus.r2.imazen.org/imij/nasa/'))continue;if(e.nextHopProtocol)protocols.add(e.nextHopProtocol);else timingRestricted=true;}}).observe({type:'resource',buffered:true});
+function httpCountsChanged(a,b){
+  if(a===b)return false;
+  if(!a||!b)return true;
+  return a.started!==b.started||a.inflight!==b.inflight||a.completed!==b.completed||a.failed!==b.failed||a.aborted!==b.aborted||a.retries!==b.retries||a.queued!==b.queued;
+}
+function httpStateChanged(a,b){
+  if(a===b)return false;
+  if(!a||!b)return true;
+  return httpCountsChanged(a.foreground,b.foreground)||httpCountsChanged(a.background,b.background)||
+    a.pendingRanges?.foreground!==b.pendingRanges?.foreground||a.pendingRanges?.background!==b.pendingRanges?.background||
+    a.lastStatus?.time!==b.lastStatus?.time||a.lastFailure?.time!==b.lastFailure?.time;
+}
 function count(token,s){
   const old=snapshots.get(token)||{};
-  const changed=JSON.stringify(old.http)!==JSON.stringify(s.http);
+  const changed=httpStateChanged(old.http,s.http);
   snapshots.set(token,s);
   if(activeDownloads?.id===latest&&measurement?.viewId!==latest)activeDownloads.observeIo();
   if(measurement?.viewId===latest){const now=performance.now();if(measurement.ioStart!==null){measurement.ioSpans.push([measurement.ioStart,now]);measurement.ioStart=null;}if(histories.stats(activeSelection).http.view.inflight)measurement.ioStart=now;}
@@ -82,7 +94,7 @@ function notify(force=false){
   postMessage({type:'progress',id:phaseId,phases:JSON.parse(phase.snapshot()),...stats()});
 }
 function begin(regions,id,opening,displayed){phase?.free();phase=new ViewProgress(regions,opening);phase.configureRegions(regions,displayed);phaseId=id;phaseActive=true;notify(true);}
-function trimDecoded(){const cap=decodedCapacity();while(decodedBytes>cap&&decoded.size){const [key,old]=[...decoded].reduce((a,b)=>a[1].used<b[1].used?a:b);decodedBytes-=old.rgb.byteLength;decoded.delete(key);}}
+function trimDecoded(){const cap=decodedCapacity();while(decodedBytes>cap&&decoded.size){const [key,old]=[...decoded].reduce((a,b)=>a[1].used<b[1].used?a:b);decodedBytes-=(old.rgb||old.rgba).byteLength;decoded.delete(key);}}
 const broker=new RangeBroker();
 function sourceKey(rep){
   if(rep.kind!=='native')return representationKey(rep);
@@ -134,7 +146,8 @@ async function primeNative(record,rep,background,owner,signal){
       if(!signal.aborted&&!stop?.aborted)openingTimings.prefetchFailure=String(error.message||error);
     }
   }
-  const profile=owner.viewId===0&&!captureStartup?startupProfile(rep):null;
+  const rawProfile=!captureStartup?startupProfile(rep):null;
+  const profile=rawProfile&&(!rawProfile.viewport||owner.viewId===0)?rawProfile:null;
   const viewportMismatch=profile?.viewport?.some((n,i)=>n!==startupViewport?.[i]);
   if(!profile||viewportMismatch){
     if(viewportMismatch)openingTimings.startupViewportMismatch=startupViewport||[];
@@ -191,7 +204,7 @@ async function openSource(rep,background,signal,owner){
   const token=++sourceSeq;
   const openStart=performance.now();
   const mp=multipartMode==='off'?false:multipartMode==='on'?true:'auto';
-  const sourceOptions={owner,immutableParts:!!rep.parts&&(rep.kind==='native'||rep.index?.format==='offsets-v2'),trace:{get active(){return recording.active;},http:(data,url)=>transportTrace.http({...data,representation:representationKey(rep)},url)},onActivity:(owner,event)=>histories.apply(owner,event),multipart:mp,multipartFallback:mp==='auto',capacity:sourceCapacity(),gap:rep.kind==='native'?0:4096,shareRanges:rep.kind==='native'||rep.kind==='tiles',parallel:8,background,signal,cacheMode:'default'};
+  const sourceOptions={owner,immutableParts:!!rep.parts&&(rep.kind==='native'||rep.index?.format==='offsets-v2'),trace:{get active(){return recording.active;},http:(data,url)=>transportTrace.http({...data,representation:representationKey(rep)},url)},onActivity:(owner,event)=>histories.apply(owner,event),multipart:mp,multipartFallback:mp==='auto',capacity:sourceCapacity(),gap:rep.kind==='native'?16384:4096,shareRanges:rep.kind==='native'||rep.kind==='tiles',parallel:8,background,signal,cacheMode:'default'};
   // Archives over the CDN size limit are stored as fixed-size parts of one logical file (catalog `parts`).
   const onProgress=s=>count(token,s);
   let source;
@@ -390,9 +403,13 @@ async function region(rep,record,tile,msg,encoded=null,nativeSpans){
   const recordingStarted=recording.active?traceClock():null;
   if(recording.active)recording.record('region-start',{owner:{selection:`${msg.scene}:${msg.quality}`,viewId:msg.id},key:tile.key,cacheHit});
   try{
-  if(cacheHit){old.used=++clock;history.decodedHits++;result=await pool.region({kind:'pixels',verify,rgb:old.rgb.slice().buffer,width:tile.lw,height:tile.lh,displayWidth,displayHeight},{stale});}
+  if(cacheHit){
+    old.used=++clock;history.decodedHits++;
+    const pixelInput=old.rgba?{rgba:old.rgba.slice().buffer}:{rgb:old.rgb.slice().buffer};
+    result=await pool.region({kind:'pixels',verify,...pixelInput,width:tile.lw,height:tile.lh,displayWidth,displayHeight},{stale});
+  }
   else{
-    const base={verify,key:representationKey(rep),width:tile.lw,height:tile.lh,displayWidth,displayHeight};
+    const base={verify,keepPixels:msg.keepDecodedPixels!==false,key:representationKey(rep),width:tile.lw,height:tile.lh,displayWidth,displayHeight};
     if(rep.kind==='tiles'){
       const tiles=entriesFor(record,rep,tile);
       if(!encoded)await broker.ensure(record.source,tiles,()=>msg.id===latest,{selection:`${msg.scene}:${msg.quality}`,viewId:msg.id});
@@ -427,7 +444,7 @@ async function region(rep,record,tile,msg,encoded=null,nativeSpans){
         result=await decodeNativeRegion(rep,record,tile,base,ranges,stale);
       }
       history.wasmMs+=result.ms;measurement.decodeSpans.push(...result.decodeSpans);measurement.meter.addSpans(result.decodeSpans);measurement.attempts++;
-      if(!result.pixels)throw Error(`region decode read ${result.missing.length} span(s) outside its plan`);
+      if(!result.pixels&&!result.rgba)throw Error(`region decode read ${result.missing.length} span(s) outside its plan`);
     }else{
       // The native plan names every span; a decode that reads outside it fails.
       const ensure=spans=>broker.ensure(record.source,spans,()=>!stale(),{selection:`${msg.scene}:${msg.quality}`,viewId:msg.id});
@@ -437,11 +454,16 @@ async function region(rep,record,tile,msg,encoded=null,nativeSpans){
       const input={...base,length:record.source.length,x:tile.lx,y:tile.ly,ranges};
       result=await pool.region({...input,kind:'range',sha256:rep.sha256,bootstrap:record.bootstrap.buffer},{stale});
       history.wasmMs+=result.ms;measurement.decodeSpans.push(...result.decodeSpans);measurement.meter.addSpans(result.decodeSpans);measurement.attempts++;
-      if(!result.pixels)throw Error(`region decode read ${result.missing.length} span(s) outside its plan`);
+      if(!result.pixels&&!result.rgba)throw Error(`region decode read ${result.missing.length} span(s) outside its plan`);
     }
     if(result.decodedPixels)for(const worker of result.decodeWorkers||[result.worker]){measurement.workers.add(worker);history.workers.add(worker);}history.decodedPixels+=result.decodedPixels;history.decodeJobs++;
     measurement.meter.pixels+=result.decodedPixels;const live=measurement.meter.snapshot(msg.id,measurement.workers.size);if(live)history.lastDecode=live;
-    if(msg.keepDecodedPixels!==false){if(old)decodedBytes-=old.rgb.byteLength;decoded.set(key,{rgb:result.pixels,used:++clock});decodedBytes+=result.pixels.byteLength;trimDecoded();}
+    if(msg.keepDecodedPixels!==false){
+      const cached=result.rgba?{rgba:result.rgba,used:++clock}:{rgb:result.pixels,used:++clock};
+      const bytes=(cached.rgb||cached.rgba).byteLength;
+      if(old)decodedBytes-=(old.rgb||old.rgba).byteLength;
+      decoded.set(key,cached);decodedBytes+=bytes;trimDecoded();
+    }
   }
   measurement.queueMs+=result.queueMs||0;
   measurement.expandMs+=result.expandMs||0;
@@ -469,13 +491,87 @@ async function cacheOverview(scene,msg){
   // Original must not open or prefetch a different pyramid representation.
   if(msg.id!==latest||msg.level==='full')return;
   const level=levelsFor(scene).at(-1).key,rep=scene.representations[msg.quality][level];
-  if(rep.kind==='native')return;
+  if(rep.kind==='native'){
+    const overviewBytes=Number.isFinite(rep.levelBytes)?rep.levelBytes:0;
+    if(overviewBytes>4*MiB)return;
+    const owner={selection:`${msg.scene}:${msg.quality}`,viewId:msg.id};
+    const record=await getSource(rep,true,owner);if(msg.id!==latest)return;
+    const tile={lx:0,ly:0,lw:rep.width,lh:rep.height};
+    const ensure=spans=>record.source.ensureSpans(spans,true,()=>msg.id===latest,owner);
+    const pages=record.planner.pages(rep,tile);
+    if(pages.length)await ensure(pages);
+    if(msg.id!==latest)return;
+    const spans=supplementalSpans(await record.planner.plan(rep,tile,ensure,pages),record.planner.openingRanges);
+    const needed=spans.filter(r=>!record.source.read(r.start,r.end-r.start,false));
+    const total=needed.reduce((n,r)=>n+r.end-r.start,0);
+    if(total>4*MiB||record.source.retained+total+65536>record.source.capacity)return;
+    if(needed.length)await ensure(mergeAdjacent(needed));
+    if(msg.id===latest)postMessage({type:'cache',id:latest,overview:{scene:scene.id,quality:msg.quality,level,key:representationKey(rep),complete:true,bytes:overviewBytes||total},...stats()});
+    return;
+  }
   if(rep.encodedBytes>16*MiB)throw Error('overview exceeds bounded idle cache');
   const record=await getSource(rep,true,{selection:`${msg.scene}:${msg.quality}`,viewId:msg.id});if(msg.id!==latest)return;
   if(!record.source.read(0,record.source.length,false)){
     record.source.read(0,record.source.length);await record.source.fill(true,()=>msg.id===latest,null,{selection:`${msg.scene}:${msg.quality}`,viewId:msg.id});
   }
   if(msg.id===latest)postMessage({type:'cache',id:latest,overview:{scene:scene.id,quality:msg.quality,level,key:representationKey(rep),complete:!!record.source.read(0,record.source.length,false),bytes:record.source.length},...stats()});
+}
+async function spoolNative(scene,rep,record,msg,hint){
+  const source=record.source,planner=record.planner;
+  if(!planner)return;
+  const owner={selection:`${msg.scene}:${msg.quality}`,viewId:msg.id};
+  const start=source.bytes-source.foregroundBytes;
+  let ring=0;
+  postMessage({type:'cache',id:msg.id,prefetch:{active:true,bytes:0,ring:0},...stats()});
+  const spooled=record.spooled??=new Set();
+  const ensure=spans=>source.ensureSpans(spans,true,()=>msg.id===latest,owner);
+  const byteBudget=1024*1024,markerCap=8192,maxRing=2;
+  const eligible=[];
+  for(const unit of surroundingUnits(scene,rep,msg.bounds,hint)){
+    if(unit.ring>maxRing)break;
+    const key=`${rep.viewId}:${unit.lx}:${unit.ly}`;
+    if(!spooled.has(key))eligible.push({unit,key});
+    if(eligible.length>=64)break;
+  }
+  try{
+    for(let i=0;i<eligible.length&&msg.id===latest;i+=16){
+      if(spooled.size>=markerCap||source.retained+65536>=source.capacity)break;
+      const chunk=eligible.slice(i,i+16);
+      const pageSpans=mergeAdjacent(chunk.flatMap(({unit})=>planner.pages(rep,unit)));
+      if(pageSpans.length)await ensure(pageSpans);
+      if(msg.id!==latest)break;
+      const planned=await Promise.all(chunk.map(async ({unit,key})=>{
+        const spans=supplementalSpans(await planner.plan(rep,unit,ensure),planner.openingRanges);
+        return {unit,key,spans};
+      }));
+      let batchSpans=[],batchKeys=[],cost=0;
+      const flush=async()=>{
+        if(!batchKeys.length)return;
+        if(batchSpans.length)await ensure(mergeAdjacent(batchSpans));
+        if(msg.id!==latest)return;
+        for(const k of batchKeys)spooled.add(k);
+        postMessage({type:'cache',id:msg.id,prefetch:{active:msg.id===latest,bytes:source.bytes-source.foregroundBytes-start,ring},...stats()});
+        batchSpans=[];batchKeys=[];cost=0;
+      };
+      for(const {unit,key,spans} of planned){
+        if(msg.id!==latest||spooled.size+batchKeys.length>=markerCap)break;
+        ring=unit.ring||ring;
+        const missing=spans.filter(r=>!source.read(r.start,r.end-r.start,false));
+        const n=missing.reduce((total,r)=>total+r.end-r.start,0);
+        if(source.retained+cost+n+65536>source.capacity)break;
+        if(batchKeys.length&&(cost+n>byteBudget||batchSpans.length+missing.length>1024)){
+          await flush();
+          if(msg.id!==latest)break;
+        }
+        batchSpans.push(...missing);batchKeys.push(key);cost+=n;
+      }
+      if(msg.id===latest)await flush();
+    }
+  }catch(e){
+    if(e?.name!=='AbortError'&&msg.id===latest)throw e;
+  }finally{
+    postMessage({type:'cache',id:msg.id,prefetch:{active:false,bytes:source.bytes-source.foregroundBytes-start,ring},...stats()});
+  }
 }
 async function spool(scene,rep,record,msg,hint){
   const source=record.source,start=source.bytes-source.foregroundBytes;let ring=0;postMessage({type:'cache',id:msg.id,prefetch:{active:true,bytes:0,ring:0},...stats()});
@@ -590,14 +686,17 @@ function startViewDownloads(msg,rep){
       const regions=new Map(needed.map(tile=>[tile,(split?storageRegions(tile,tw,th):[tile]).map(rectangle=>({rectangle,pages:planner.pages(rep,rectangle)}))]));
       const ensure=spans=>source.ensureSpans(spans,false,current,owner,cancel.signal,requestSlots);
       await ensure(mergeAdjacent([...regions.values()].flatMap(parts=>parts.flatMap(part=>part.pages))));
-      let tiles=[],jobs=new Map(),bytes=0,spans=0;
-      for(const tile of window){
-        if(!current())return;
-        const planned=[];
-        for(const {rectangle,pages} of regions.get(tile)||[]){
+      const plannedWindow=await Promise.all(window.map(async tile=>{
+        const tileParts=regions.get(tile)||[];
+        const planned=await Promise.all(tileParts.map(async ({rectangle,pages})=>{
           const ranges=await planner.plan(rep,rectangle,ensure,pages);
-          planned.push({rectangle,spans:supplementalSpans(ranges,planner.openingRanges)});
-        }
+          return {rectangle,spans:supplementalSpans(ranges,planner.openingRanges)};
+        }));
+        return {tile,planned};
+      }));
+      let tiles=[],jobs=new Map(),bytes=0,spans=0;
+      for(const {tile,planned} of plannedWindow){
+        if(!current())return;
         const size=planned.reduce((total,part)=>total+part.spans.reduce((n,r)=>n+r.end-r.start,0),0);
         const count=planned.reduce((n,part)=>n+part.spans.length,0);
         if(size>batchLimit||count>4096)throw Error('Native region plan exceeds browser work budget');
@@ -733,14 +832,17 @@ async function render(msg,downloads){
   downloads?.update();
   let readAheadBatches=0,spoolAllowed=true;
   function scheduleSpooling(){
-    if(rep.kind==='native'||!spoolAllowed||!msg.margin||msg.id!==latest||!record)return;
+    if(!spoolAllowed||!msg.margin||msg.id!==latest||!record)return;
     // A returning pan can finish within a frame. Let rapid follow-up moves
     // consume the link before launching requests for optional neighbors.
     spoolTimer=setTimeout(()=>{
       spooling=spooling.then(async()=>{
         if(msg.id!==latest)return;
         await cacheOverview(scene,msg);
-        if(msg.id===latest)await spool(scene,rep,record,msg,navHint);
+        if(msg.id===latest){
+          if(rep.kind==='native')await spoolNative(scene,rep,record,msg,navHint);
+          else await spool(scene,rep,record,msg,navHint);
+        }
       }).catch(e=>postMessage({type:'cache',id:msg.id,prefetch:{active:false,error:String(e)},...stats()}));
     },250);
   }
@@ -880,16 +982,18 @@ async function runRefine(msg){
         let result;
         if(old&&!msg.redecode){
           old.used=++clock;history.decodedHits++;
-          result=await pool.region({kind:'pixels',verify,rgb:old.rgb.slice().buffer,width:tile.lw,height:tile.lh,displayWidth,displayHeight},{stale});
+          const pixelInput=old.rgba?{rgba:old.rgba.slice().buffer}:{rgb:old.rgb.slice().buffer};
+          result=await pool.region({kind:'pixels',verify,...pixelInput,width:tile.lw,height:tile.lh,displayWidth,displayHeight},{stale});
         }else{
           const ranges=copyRanges(source,planned.get(tile)||[]);
-          const base={verify,key:representationKey(refineRep),width:tile.lw,height:tile.lh,displayWidth,displayHeight};
+          const base={verify,keepPixels:true,key:representationKey(refineRep),width:tile.lw,height:tile.lh,displayWidth,displayHeight};
           result=await decodeNativeRegion(refineRep,record,tile,base,ranges,stale);
-          if(!result.pixels)throw Error('Native refine region missed spans');
+          if(!result.pixels&&!result.rgba)throw Error('Native refine region missed spans');
           history.wasmMs+=result.ms;history.decodedPixels+=result.decodedPixels;history.decodeJobs++;
-          if(old)decodedBytes-=old.rgb.byteLength;
-          decoded.set(rkey,{rgb:result.pixels,used:++clock});
-          decodedBytes+=result.pixels.byteLength;trimDecoded();
+          if(old)decodedBytes-=(old.rgb||old.rgba).byteLength;
+          const cached=result.rgba?{rgba:result.rgba,used:++clock}:{rgb:result.pixels,used:++clock};
+          decoded.set(rkey,cached);
+          decodedBytes+=(cached.rgb||cached.rgba).byteLength;trimDecoded();
         }
         if(stale()){result.bitmap?.close();return;}
         done++;

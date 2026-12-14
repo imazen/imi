@@ -427,3 +427,37 @@ test('immutable cold part reads overlap and still reject a changed response ETag
     assert.equal(source.read(64,8,false),null);
   }finally{releaseFirst();globalThis.fetch=old;}
 });
+
+test('single-file published immutable archives overlap parallel foreground ranges and keep default cache for single ranges',async()=>{
+  const old=globalThis.fetch;
+  let releaseFirst,secondStarted;
+  const firstGate=new Promise(resolve=>releaseFirst=resolve);
+  const secondGate=new Promise(resolve=>secondStarted=resolve);
+  let responseTag='"published-single"';
+  const caches=[];
+  globalThis.fetch=async(_url,{headers,cache})=>{
+    const [start,end]=headers.Range.slice(6).split('-').map(Number);
+    caches.push([start,cache]);
+    if(start===0)await firstGate;
+    if(start===32)secondStarted();
+    return new Response(new Uint8Array(end-start+1).fill(start+1),{
+      status:206,headers:{ETag:responseTag,'Content-Range':`bytes ${start}-${end}/256`},
+    });
+  };
+  try{
+    const source=HttpRangeSource.openPublished('https://example.test/d/abc/pyramid.imi',256,responseTag,
+      ()=>{},{multipart:false,cacheMode:'default',parallel:2});
+    const pending=source.ensureSpans([{start:0,end:8},{start:32,end:40}]);
+    await secondGate;
+    releaseFirst();
+    await pending;
+    assert.deepEqual(source.read(0,8,false),new Uint8Array(8).fill(1));
+    assert.deepEqual(source.read(32,8,false),new Uint8Array(8).fill(33));
+    assert.deepEqual(caches.sort((a,b)=>a[0]-b[0]),[[0,'no-store'],[32,'no-store']]);
+    // Single-range read still uses browser default cache and verifies ETag.
+    await source.ensureSpans([{start:64,end:72}]);
+    assert.deepEqual(caches.at(-1),[64,'default']);
+    responseTag='"replaced-single"';
+    await assert.rejects(source.ensureSpans([{start:96,end:104}]),/identity changed/);
+  }finally{releaseFirst?.();globalThis.fetch=old;}
+});

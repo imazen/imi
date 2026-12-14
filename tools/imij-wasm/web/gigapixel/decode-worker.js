@@ -68,7 +68,7 @@ async function run({id,job}){
   if(nativeOnly&&job.kind!=='native'&&job.kind!=='pixels')throw Error('Explorer requires V4 native IMI images');
   if(job.kind==='index'){const result=captureBootstrap(new Uint8Array(job.encoded),job.sha256,RangeImage,job.regions||[]);postMessage({type:'result',id,...result,encoded:job.encoded,contextKeys:[],worker:location.href,wasmBytes:wasm.memory.buffer.byteLength},[result.bootstrap,job.encoded]);return;}
   let rgb,rgba,missing=[],ms=0;const decodeSpans=[];
-  if(job.kind==='pixels'){rgb=new Uint8Array(job.rgb);}
+  if(job.kind==='pixels'){if(job.rgba)rgba=new Uint8ClampedArray(job.rgba);else rgb=new Uint8Array(job.rgb);}
   else if(job.kind==='tiles'){
     const single=job.tiles.length===1&&job.tiles[0].x===0&&job.tiles[0].y===0&&
       job.tiles[0].width===job.width&&job.tiles[0].height===job.height;
@@ -110,7 +110,13 @@ async function run({id,job}){
       }else{
         ctx.reader??=new RangeImage(job.length,ctx.source.read);
       }
-      if(job.kind==='native')rgb=ctx.reader.decodeRegion(BigInt(job.viewId),job.x,job.y,job.width,job.height);
+      if(job.kind==='native'){
+        if(job.displayWidth&&!job.expectedHash&&!job.verify&&typeof ctx.reader.decodeRegionRgba==='function'){
+          rgba=ctx.reader.decodeRegionRgba(BigInt(job.viewId),job.x,job.y,job.width,job.height);
+        }else{
+          rgb=ctx.reader.decodeRegion(BigInt(job.viewId),job.x,job.y,job.width,job.height);
+        }
+      }
       else if(job.output==='rgba')rgba=ctx.reader.decodeRegionRgba(job.x,job.y,job.width,job.height);
       else rgb=ctx.reader.decodeRegion(job.x,job.y,job.width,job.height);
     }catch(e){if(!ctx.source.pending.size)throw e;missing=[...ctx.source.pending.values()];ctx.source.pending.clear();}finally{ms=performance.now()-started;decodeSpans.push([performance.timeOrigin+started,performance.timeOrigin+performance.now()]);}
@@ -118,29 +124,39 @@ async function run({id,job}){
     ctx.source.blocks=ctx.source.blocks.filter(b=>b.pinned);ctx.source.retained=ctx.source.blocks.reduce((n,b)=>n+b.bytes.length,0);ctx.source.trim();
   }
   let bitmap,pixelHash,resizeMs=0,expandMs=0;
+  async function toBitmap(rgbaData){
+    const imageData=new ImageData(rgbaData,job.width,job.height);
+    if(typeof createImageBitmap==='function'){
+      return job.displayWidth===job.width&&job.displayHeight===job.height
+        ?await createImageBitmap(imageData,BITMAP_OPTS)
+        :await createImageBitmap(imageData,{...BITMAP_OPTS,resizeWidth:job.displayWidth,resizeHeight:job.displayHeight,resizeQuality:'high'});
+    }
+    [sourceCanvas,sourceContext]=canvasContext(sourceCanvas,sourceContext,job.width,job.height);
+    sourceContext.putImageData(imageData,0,0);
+    if(job.displayWidth===job.width&&job.displayHeight===job.height)return sourceCanvas.transferToImageBitmap();
+    [displayCanvas,displayContext]=canvasContext(displayCanvas,displayContext,job.displayWidth,job.displayHeight);displayContext.imageSmoothingQuality='high';displayContext.drawImage(sourceCanvas,0,0,job.displayWidth,job.displayHeight);return displayCanvas.transferToImageBitmap();
+  }
   if(rgb){
     if(job.expectedHash||job.verify){const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',rgb)),v=>v.toString(16).padStart(2,'0')).join('');pixelHash=hash;if(job.expectedHash&&hash!==job.expectedHash)throw Error('native/browser decoded tile mismatch');}
     if(job.displayWidth){
-    const started=performance.now(),rgba=expandRgbToRgba(rgb,job.width*job.height);
-    expandMs=performance.now()-started;
-    // Avoid OffscreenCanvas GPU-process IPC contention across parallel workers:
-    // createImageBitmap decodes/resizes ImageData directly without a 2D canvas.
-    const imageData=new ImageData(rgba,job.width,job.height);
-    if(typeof createImageBitmap==='function'){
-      bitmap=job.displayWidth===job.width&&job.displayHeight===job.height
-        ?await createImageBitmap(imageData,BITMAP_OPTS)
-        :await createImageBitmap(imageData,{...BITMAP_OPTS,resizeWidth:job.displayWidth,resizeHeight:job.displayHeight,resizeQuality:'high'});
-    }else{
-      [sourceCanvas,sourceContext]=canvasContext(sourceCanvas,sourceContext,job.width,job.height);
-      sourceContext.putImageData(imageData,0,0);
-      if(job.displayWidth===job.width&&job.displayHeight===job.height)bitmap=sourceCanvas.transferToImageBitmap();
-      else {[displayCanvas,displayContext]=canvasContext(displayCanvas,displayContext,job.displayWidth,job.displayHeight);displayContext.imageSmoothingQuality='high';displayContext.drawImage(sourceCanvas,0,0,job.displayWidth,job.displayHeight);bitmap=displayCanvas.transferToImageBitmap();}
+      const started=performance.now(),expanded=expandRgbToRgba(rgb,job.width*job.height);
+      expandMs=performance.now()-started;
+      // Avoid OffscreenCanvas GPU-process IPC contention across parallel workers:
+      // createImageBitmap decodes/resizes ImageData directly without a 2D canvas.
+      bitmap=await toBitmap(expanded);
+      resizeMs=performance.now()-started;
     }
+  }else if(rgba&&job.displayWidth){
+    const started=performance.now();
+    bitmap=await toBitmap(rgba);
     resizeMs=performance.now()-started;
-    }
   }
   const result={type:'result' ,id,missing,ms,decodeSpans,bitmap,pixelHash,resizeMs,expandMs,decodedPixels:(rgb||rgba)&&job.kind!=='pixels'?job.width*job.height:0,worker:location.href,wasmBytes:wasm.memory.buffer.byteLength,contextKeys:[...contexts.keys()],metadataBytes:[...contexts.values()].reduce((n,c)=>n+c.source.retained,0)};
-  if(rgba){if(job.expectedHash||job.verify||job.displayWidth)throw Error('RGBA region requires caller verification and display');result.rgba=rgba;postMessage(result,[rgba.buffer]);}
-  else if(rgb){const transfer=bitmap?[bitmap]:[];if(job.kind!=='pixels'){result.pixels=rgb;transfer.push(rgb.buffer);}postMessage(result,transfer);}else postMessage(result);
+  if(rgba&&job.displayWidth){
+    const transfer=bitmap?[bitmap]:[];
+    if(job.kind!=='pixels'&&job.keepPixels!==false){result.rgba=rgba;transfer.push(rgba.buffer);}
+    postMessage(result,transfer);
+  }else if(rgba){if(job.expectedHash||job.verify||job.displayWidth)throw Error('RGBA region requires caller verification and display');result.rgba=rgba;postMessage(result,[rgba.buffer]);}
+  else if(rgb){const transfer=bitmap?[bitmap]:[];if(job.kind!=='pixels'&&job.keepPixels!==false){result.pixels=rgb;transfer.push(rgb.buffer);}postMessage(result,transfer);}else postMessage(result);
 }
 self.onmessage=({data})=>{if(data.type==='compiled-module-response')return;chain=chain.then(()=>run(data)).catch(e=>postMessage({type:'error',id:data.id,message:String(e.message||e)}));};

@@ -450,7 +450,7 @@ export class HttpRangeSource {
       this.trim();this.onProgress(this.stats());
     } finally {disconnect?.();this.controllers.delete(controller);}
   }
-  async fetchBatch(ranges,background=false,owner=this.owner,signal,requestSlots) {
+  async fetchBatch(ranges,background=false,owner=this.owner,signal,requestSlots,parallel=false) {
     if(this.segments)return this.fetchSegmentedBatch(ranges,background,owner,signal,requestSlots);
     const controller=new AbortController();this.controllers.add(controller);const epoch=this.epoch;
     const disconnect=relayAbort(signal,controller);
@@ -460,7 +460,8 @@ export class HttpRangeSource {
     this.onProgress(this.stats());
     const headers={Range:`bytes=${ranges.map(v=>`${v.start}-${v.end-1}`).join(',')}`};
     if(!this.published||ranges.length!==1)headers['If-Range']=this.etag;
-    await this.transfer(this.url,{headers,cache:this.cacheMode,priority:background?'low':'high',signal:controller.signal},background,async(r,context)=>{
+    const cache=parallel?'no-store':this.cacheMode;
+    await this.transfer(this.url,{headers,cache,priority:background?'low':'high',signal:controller.signal},background,async(r,context)=>{
     const type=r.headers.get('content-type')||'';
     if(ranges.length>1&&this.multipartAutoFallback&&(r.status===200||r.status===400||r.status===416||(r.status===206&&!type.startsWith('multipart/byteranges')))){
       void r.body?.cancel?.().catch(()=>{});
@@ -541,12 +542,13 @@ export class HttpRangeSource {
       this.pendingDemand[scope]+=merged.length;this.onActivity(owner,{background,http:{pendingRanges:merged.length}});this.onProgress(this.stats());
       this.onPlan(merged.reduce((n,v)=>n+v.end-v.start,0)+merged.length*256,background,owner);
       let results;
+      const parallelSingle=!this.segments&&this.published&&!background&&this.parallel>1&&batches.length>1;
       try{
         const fetch=async()=>{
           while(cursor<batches.length&&isCurrent()){
             signal?.throwIfAborted();this.checkEpoch(epoch);
             const batch=batches[cursor++];
-            const fill=()=>this.fetchBatch(batch,background,owner,signal,requestSlots);
+            const fill=()=>this.fetchBatch(batch,background,owner,signal,requestSlots,parallelSingle);
             const done=requestSlots&&!this.segments?requestSlots.run(signal,fill):fill();
             this.sharedFills?.set(batch,{epoch,done,signal});
             try{await done;}finally{this.sharedFills?.delete(batch);}
@@ -579,10 +581,11 @@ export class HttpRangeSource {
     this.pendingDemand[scope]+=merged.length;this.onActivity(owner,{background,http:{pendingRanges:merged.length}});this.onProgress(this.stats());
     this.onPlan(merged.reduce((n,v)=>n+v.end-v.start,0)+merged.length*256,background,owner);
     let results;
+    const parallelSingle=!this.segments&&this.published&&!background&&this.parallel>1&&batches.length>1;
     try{
       // Segmented batches have their own bounded part workers. Do not multiply
       // fill parallelism by part parallelism.
-      results=await Promise.allSettled(Array.from({length:Math.min(background||this.segments?1:this.parallel,batches.length)},async()=>{while(cursor<batches.length&&isCurrent()){this.checkEpoch(epoch);const batch=batches[cursor++];await this.fetchBatch(batch,background,owner);}}));
+      results=await Promise.allSettled(Array.from({length:Math.min(background||this.segments?1:this.parallel,batches.length)},async()=>{while(cursor<batches.length&&isCurrent()){this.checkEpoch(epoch);const batch=batches[cursor++];await this.fetchBatch(batch,background,owner,undefined,undefined,parallelSingle);}}));
     }finally{this.pendingDemand[scope]-=merged.length;this.onActivity(owner,{background,http:{pendingRanges:-merged.length}});}
     const failure=results.find(result=>result.status==='rejected');if(failure)throw failure.reason;
     this.checkEpoch(epoch);this.trim();

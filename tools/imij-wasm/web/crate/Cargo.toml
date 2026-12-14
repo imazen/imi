@@ -16,10 +16,10 @@ crate-type = ["cdylib", "rlib"]
 [features]
 default = ["full"]
 # General image, sequence and archive bindings. The Explorer needs only pyramids.
-full = ["dep:garb", "dep:imij-set", "near-lossless"]
+full = ["dep:imij-set", "near-lossless"]
 # Compact still-image browser polyfill: V4 lossy & lossless up to 16bpp
 # (U8, U16, F16) with full alpha & Display-P3, omitting gigapixel range/pyramid/archive code.
-polyfill = ["dep:garb"]
+polyfill = []
 # Composable animation / multi-page decoder (`decodeFrames`, `decodeFramesRgba`) on top of `polyfill`.
 animations = ["polyfill"]
 extended = ["imij/extended"]
@@ -33,8 +33,8 @@ streaming-evaluation = ["full"]
 threads = ["imij/rayon", "dep:wasm-bindgen-rayon", "dep:rayon"]
 
 [dependencies]
-# Shared code-value preview; no color-management machinery.
-garb = { version = "0.2.8", default-features = false, optional = true }
+# Shared code-value preview and SIMD RGB8->RGBA8 expansion; no color-management machinery.
+garb = { version = "0.2.8", default-features = false }
 # V4 baseline browser decoder. Full-width fixtures opt in to extended.
 imij = { path = "../../../../imij", default-features = false, features = ["std"] }
 imij-set = { path = "../../../../imij-set", default-features = false, optional = true }

@@ -30,7 +30,7 @@ export class RegionPool extends DecoderPool {
   stats(){const a=[...this.activity.values()];return {...super.stats(),wasmBytes:a.reduce((n,v)=>n+v.wasm,0),metadataBytes:a.reduce((n,v)=>n+v.metadata,0),participants:a.filter(v=>v.jobs>0).length,workerDecodedPixels:a.map(v=>v.pixels)};}
   region(input,opts={}){
     const {bootstrap,openingRanges,...job}=input;
-    const transfer=(job.ranges||[]).map(r=>r.bytes).filter(bytes=>bytes instanceof ArrayBuffer);if(job.encoded)transfer.push(job.encoded);for(const tile of job.tiles||[])transfer.push(tile.encoded);if(job.rgb)transfer.push(job.rgb);
+    const transfer=(job.ranges||[]).map(r=>r.bytes).filter(bytes=>bytes instanceof ArrayBuffer);if(job.encoded)transfer.push(job.encoded);for(const tile of job.tiles||[])transfer.push(tile.encoded);if(job.rgb)transfer.push(job.rgb);if(job.rgba)transfer.push(job.rgba);
     let owner,queueMs=0;
     const queuedAt=performance.now();
     return this._post({type:'region',job},{stale:opts.stale,onDispatch:worker=>{

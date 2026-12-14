@@ -154,3 +154,13 @@ test('storage lookahead plans at most its fixed metadata window before yielding 
  const all=[first,...gen];assert.equal(all.length,1000);assert.equal(new Set(all.map(p=>p.tile.id)).size,1000);
  assert.throws(()=>[...storageWindows([],()=>[],257)],/lookahead bound/);
 });
+
+test('surroundingUnits respects custom native tile dimensions (1024x512)',()=>{
+  const wideScene={width:4096,height:2048};
+  const wideRep={width:4096,height:2048,tileWidth:1024,tileHeight:512};
+  const bounds={x:1024,y:512,w:512,h:256}; // single center tile (1,1)
+  const ring1=[...surroundingUnits(wideScene,wideRep,bounds)].filter(u=>u.ring===1);
+  assert.equal(ring1.length,8);
+  assert.ok(ring1.every(u=>u.lw===1024&&u.lh===512));
+  assert.deepEqual(ring1.map(u=>`${u.lx/1024}:${u.ly/512}`),['0:0','1:0','2:0','0:1','2:1','0:2','1:2','2:2']);
+});
