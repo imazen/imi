@@ -371,7 +371,11 @@ pub(crate) fn run_file_mode<C: Fn() -> bool + Sync>(
     let (columns, rows) = file.layout().group_grid();
     let count =
         usize::try_from(u64::from(columns) * u64::from(rows)).map_err(|_| Error::TooLarge)?;
-    let workers = crate::par::worker_count(requested.min(available_workers()), count);
+    let workers = if requested <= 1 || count <= 1 {
+        1
+    } else {
+        crate::par::worker_count(requested.min(available_workers()), count)
+    };
     let extent = info
         .checked_stride_len(stride)
         .ok_or(Error::InvalidInput("V4 output stride/extent"))?;
@@ -603,7 +607,8 @@ fn decode_one_mode<C: Fn() -> bool + Sync>(
 pub(crate) fn available_workers() -> usize {
     #[cfg(all(feature = "std", not(target_family = "wasm")))]
     {
-        std::thread::available_parallelism().map_or(1, usize::from)
+        static CACHED: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        *CACHED.get_or_init(|| std::thread::available_parallelism().map_or(1, usize::from))
     }
     #[cfg(all(feature = "std", feature = "rayon", target_family = "wasm"))]
     {
