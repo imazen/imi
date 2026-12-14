@@ -161,6 +161,14 @@ expanded metadata requirements for O(1) header-time admission under caller
   - bit 3: `profile_tier: u8` (`0=WebCompact <=16 MiB`, `1=Extended <=256 MiB`, `2=Large >256 MiB`; `>2` → `Unsupported`).
 - Exceeding caller `SecurityProfile` / `MetadataLimits` returns `Error::TooLarge` at header parse before allocating metadata chunks. If actual expanded metadata or CBOR depth exceeds a present hint, decoders reject with `Error::Corrupt`.
 
+**Native V4 Planar Images (`Feature::Planar = 38`, `HEADER_PLANAR = 33`, Option A `DATA`).**
+Critical header record `33` (gated by feature `38`) declares a multi-plane image:
+- Outer header `F_SAMPLE`, `F_CHANNELS`, and `F_BITS` MUST be `0` (`Corrupt` otherwise); `coding_byte == 2` (YCoCg) is forbidden; `F_ALPHA` is valid iff an `Alpha` plane exists; outer `uIDX` is forbidden (`Corrupt`); outer `features` MUST declare the union of all features required by any plane.
+- Record payload: `flags: varint` (bit 0 `crop_origin`, bit 1 `chroma_siting`, bit 2 per-plane `coding`; `flags & !0x07 != 0` → `Unsupported`), `plane_count: u8` (`1..=255`), optional `(crop_origin_x, crop_origin_y)` (not both 0), optional `chroma_siting` (`1..=6`), then `plane_count` entries of `(role_kind: u8 [0..=11, Generic=11 + generic_id: varint u16; >11 Unsupported], sample: u8, sig_bits: u8, hx: u8 >= 1, vy: u8 >= 1 [, coding: u8 0=Lossless 1=Lossy])`.
+- Plane geometry uses checked `u64` `zenpixels` formula: `pw = (ox + W).div_ceil(hx) - ox / hx`, `ph = (oy + H).div_ceil(vy) - oy / vy`; requires a `(1, 1)` anchor plane, unique roles, mutually exclusive primary families (`Y/Cb/Cr` vs `R/G/B` vs `Cyan/Magenta/Yellow/Key`), `MC != 0` when `Cb`/`Cr` present, `MC == 0` for `R/G/B` or mono `Y`, and `Cicp::UNSPECIFIED` without `HEADER_PARAMETRIC_CICP` for `CMYK`/`Generic`-only.
+- **Option A `DATA` framing:** `data_flags: u8` (`0x00` all-Intra, `0x01` per-plane 2-bit LSB-first `plane_modes` [`0=Intra, 1=Inter, 2=Skip, 3=Unsupported`], valid ONLY when `inter == true`, unused high bits 0), followed by `plane_lens: [varint; plane_count]` (`0` iff `Skip`), followed by `plane_0 .. plane_{N-1}` standard 1-channel V4 `DATA` payloads (`DirectoryPlacement::None | Front` only; `Tail` inside a sub-plane is `Corrupt`).
+- **Planar inter-frame encoding (`aNIM` / `fRAM` / `FRAME_REFERENCE` / `pSUM`):** Dependent planar `fRAM`s require plane layout equality, grid alignment (`(canvas_ox + x0) % hx_k == 0` if `x0 > 0`, `(canvas_ox + x0 + rw) % hx_k == 0` if `x0 + rw < W`, symmetrically for `y`), and canonical nested `crop_origin` (`if x0 == 0 { canvas_ox } else { 0 }`). Canonical planar `pSUM` and `FRAME_REFERENCE` digests use domain `*b"IMIJ/pSUM/pl/v1\0"` followed by LE canvas dims, crop origin, `plane_count`, `ordinal`, and each plane's descriptor and tight LE sample rows (preserving signaling NaNs and exact storage bits).
+
 ### 1.1 Plane-set composition
 
 Plane role **14, Scalar** describes a non-color plane. It has unspecified

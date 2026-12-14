@@ -93,12 +93,13 @@ simpler decoders.
 | 35 | `zstd_dict` | a V4 lossless payload carries a shared Zstd context blob | V4 lossless head presence bit 6 and its flagged dictionary blob |
 | 36 | `fast_lz` | a V4 lossless payload uses bounded Planar Green-Delta fast-LZ groups | V4 lossless head presence bit 8 and group coder tag 2 |
 | 37 | `parametric_cicp` | header record 31 or plane directory record 103 carries parametric CICP color parameters | critical header record 31 (`HEADER_PARAMETRIC_CICP`), `gMAP` bit 2, and plane directory record 103 |
+| 38 | `planar` | header record 33 declares a native multi-plane V4 image with Option A `DATA` framing | critical header record 33 (`HEADER_PLANAR`) and Option A per-plane `DATA` framing |
 
 * **Gated syntax requires its feature.** In a file whose feature set lacks
   a feature, its gated syntax is `Corrupt`; a decoder without the feature
   has already failed with `Unsupported` at the header. A decoder checks this
   where it reads the syntax, against its own file's feature set.
-* **Unknown feature bits** (ids 38 and up,
+* **Unknown feature bits** (ids 39 and up,
   wherever they sit in a mask of any length): `Unsupported` until implemented.
 * **Over-declaring is allowed**: a file may declare a feature it does not
   use, an implied one included.
@@ -283,6 +284,7 @@ table and the feature table against `imij/src/registry.rs`. Assignments
 | 6 | header | V4 float sample guarantees | ignorable | none | HEADER_FLOAT_GUARANTEES |
 | 8 | header | metadata resource hint | ignorable | none | HEADER_RESOURCE_HINT |
 | 31 | header | parametric CICP color extension | critical | parametric_cicp | HEADER_PARAMETRIC_CICP |
+| 33 | header | planar image layout | critical | planar | HEADER_PLANAR |
 | 10 | lossless and lossy heads | unit table hint | ignorable | none | HEAD_UNIT_TABLE |
 | 12 | lossless and lossy heads | unit table reservation | ignorable | none | HEAD_UNIT_RESERVE |
 | 5 | lossy head | exact blocks declaration | critical | exact_blocks | HEAD_EXACT |

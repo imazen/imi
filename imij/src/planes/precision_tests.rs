@@ -120,7 +120,7 @@ fn directory_records_follow_the_record_rules() {
         Ok(())
     );
     assert_eq!(
-        open_indexed(&indexed(&tile, 16, |raw| [raw, &[103, 0]].concat())),
+        open_indexed(&indexed(&tile, 16, |raw| [raw, &[105, 0]].concat())),
         Err(Error::Unsupported("unknown plane directory record"))
     );
     assert_eq!(
@@ -360,7 +360,7 @@ fn unknown_registry_values_are_unsupported() {
         out
     }
     assert_eq!(
-        open_indexed(&indexed(&tile, 16, |raw| set(raw, 14, 15))),
+        open_indexed(&indexed(&tile, 16, |raw| set(raw, 14, 17))),
         Err(Error::Unsupported("unknown plane role"))
     );
     assert_eq!(

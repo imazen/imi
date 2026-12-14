@@ -402,6 +402,139 @@ pub fn add_pixel_checksum(file: Vec<u8>) -> Result<Vec<u8>, Error> {
     add_pixel_checksum_with(file, HashAlgorithm::DEFAULT)
 }
 
+/// Canonical planar raster digest (`IMIJ/pSUM/pl/v1\0`, §3.6.4).
+pub fn digest_planar(
+    algo: HashAlgorithm,
+    info: &crate::PlanarInfo,
+    ordinal: u64,
+    planes: &[crate::PlaneSlice<'_>],
+) -> Result<Digest, Error> {
+    digest_planar_checked(algo, info, ordinal, planes, &mut || Ok(()))
+}
+
+pub(crate) fn digest_planar_checked(
+    algo: HashAlgorithm,
+    info: &crate::PlanarInfo,
+    ordinal: u64,
+    planes: &[crate::PlaneSlice<'_>],
+    check: &mut impl FnMut() -> Result<(), Error>,
+) -> Result<Digest, Error> {
+    check()?;
+    if planes.len() != info.plane_count() {
+        return Err(Error::InvalidInput("planar pSUM plane count mismatch"));
+    }
+    let mut hash = Hasher::new(algo);
+    hash.update(b"IMIJ/pSUM/pl/v1\0");
+    hash.update(&info.width().to_le_bytes());
+    hash.update(&info.height().to_le_bytes());
+    hash.update(&info.crop_origin().0.to_le_bytes());
+    hash.update(&info.crop_origin().1.to_le_bytes());
+    hash.update(&[info.plane_count() as u8]);
+    hash.update(&ordinal.to_le_bytes());
+    for (k, spec) in info.planes().iter().enumerate() {
+        let (pw, ph) = info.plane_dimensions(k)?;
+        let sb = spec.sample().bytes();
+        let row_bytes = checked_row_bytes(pw as usize, sb)?;
+        let slice = planes[k];
+        let extent = if ph == 0 {
+            0
+        } else {
+            slice
+                .stride()
+                .checked_mul(ph as usize - 1)
+                .and_then(|n| n.checked_add(row_bytes))
+                .ok_or(Error::TooLarge)?
+        };
+        if slice.stride() < row_bytes || slice.data().len() < extent {
+            return Err(Error::InvalidInput("planar pSUM plane buffer too small"));
+        }
+        hash.update(&[spec.role().wire_kind()]);
+        hash.update(&spec.role().generic_id().to_le_bytes());
+        hash.update(&[
+            spec.sample() as u8,
+            spec.significant_bits(),
+            spec.hx(),
+            spec.vy(),
+        ]);
+        hash.update(&pw.to_le_bytes());
+        hash.update(&ph.to_le_bytes());
+        for y in 0..ph as usize {
+            let row = &slice.data()[y * slice.stride()..y * slice.stride() + row_bytes];
+            for block in row.chunks(64 * 1024) {
+                check()?;
+                canonical_update(&mut hash, block, sb, cfg!(target_endian = "big"));
+            }
+        }
+    }
+    check()?;
+    Ok(hash.finish())
+}
+
+/// Adds a canonical planar `pSUM` chunk (`IMIJ/pSUM/pl/v1\0`) under the default algorithm.
+pub fn add_planar_pixel_checksum(file: Vec<u8>) -> Result<Vec<u8>, Error> {
+    add_planar_pixel_checksum_with(file, HashAlgorithm::DEFAULT)
+}
+
+/// Adds a canonical planar `pSUM` chunk (`IMIJ/pSUM/pl/v1\0`) under `algo` to a complete
+/// planar still image, planar animation, or unified planar sequence.
+pub fn add_planar_pixel_checksum_with(
+    mut file: Vec<u8>,
+    algo: HashAlgorithm,
+) -> Result<Vec<u8>, Error> {
+    let session = crate::decode_resources::DecodeSession::new(
+        crate::decode_resources::DecodePolicy::default().with_output_limits(crate::Limits::NONE),
+    );
+    let f = crate::v4::file::parse_file(&file, &session)?;
+    if !matches!(f.pixelsum, Table::Absent) {
+        return Err(Error::InvalidInput("file already has pSUM"));
+    }
+    let csum = crate::container::ChecksumChunk::rewritable(f.checksum)?;
+    let count = image_count(f.anim)?;
+    let mut payload = Vec::new();
+    let capacity =
+        usize::try_from(count * algo.width() as u64 + 14).map_err(|_| Error::TooLarge)?;
+    payload
+        .try_reserve_exact(capacity)
+        .map_err(|_| Error::TooLarge)?;
+    payload.extend_from_slice(&[1, algo.wire(), algo.width() as u8, 0]);
+    crate::put_varint(&mut payload, count);
+
+    let mut decoder = crate::PlanarFrameDecoder::with_limits(&file, crate::Limits::NONE)?;
+    let mut canvas = crate::PlanarImage::zeroed(decoder.canvas_info().clone())?;
+    let mut retained: alloc::collections::BTreeMap<usize, crate::PlanarImage> =
+        alloc::collections::BTreeMap::new();
+    while let Some(frame) = decoder.next_frame()? {
+        let ref_img = frame
+            .reference_index
+            .and_then(|idx| retained.get(&idx).cloned());
+        decoder.decode_into_with_reference(&mut canvas, ref_img.as_ref())?;
+        let slices = canvas.plane_slices();
+        let digest = digest_planar(algo, canvas.info(), frame.index as u64, &slices)?;
+        payload.extend_from_slice(digest.as_bytes());
+        retained.insert(frame.index, canvas.clone());
+    }
+
+    let checksum_range = f.checksum.map(|c| c.at..c.at + c.len);
+    if let Some(range) = checksum_range {
+        file.drain(range);
+    }
+    let at = crate::container::data_at(&file)?;
+    let mut chunk = Vec::new();
+    chunk
+        .try_reserve_exact(payload.len() + 14)
+        .map_err(|_| Error::TooLarge)?;
+    crate::container::put_chunk(&mut chunk, &PSUM, &payload);
+    file.try_reserve_exact(chunk.len())
+        .map_err(|_| Error::TooLarge)?;
+    file.splice(at..at, chunk);
+    let file = crate::container::locate(file)?;
+    if csum {
+        crate::checksum::refinish(file)
+    } else {
+        Ok(file)
+    }
+}
+
 /// Adds a `pSUM` table of `algo` digests of every decoded image to a complete
 /// file without one.
 pub fn add_pixel_checksum_with(mut file: Vec<u8>, algo: HashAlgorithm) -> Result<Vec<u8>, Error> {
@@ -410,6 +543,9 @@ pub fn add_pixel_checksum_with(mut file: Vec<u8>, algo: HashAlgorithm) -> Result
     );
     let v4 = true;
     let f = crate::v4::file::parse_file(&file, &session)?;
+    if f.header.planar.is_some() {
+        return add_planar_pixel_checksum_with(file, algo);
+    }
     if !matches!(f.pixelsum, Table::Absent) {
         return Err(Error::InvalidInput("file already has pSUM"));
     }

@@ -263,6 +263,10 @@ impl DecodeSession {
 }
 
 impl<C: Fn() -> bool + Sync> DecodeSession<C> {
+    pub(crate) fn output_limits(&self) -> Limits {
+        self.policy.output
+    }
+
     pub(crate) fn v4_profile(&self) -> Option<crate::v4::CodingProfile> {
         self.policy.v4_profile
     }

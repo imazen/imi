@@ -141,7 +141,6 @@ impl ResourceHint {
     }
 
     /// Encode this record's wire payload.
-    #[cfg(feature = "encode")]
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<(), Error> {
         let flags = self.flags();
         if flags == 0 {

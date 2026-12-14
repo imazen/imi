@@ -51,6 +51,10 @@ pub(crate) fn open_data_len<C: Fn() -> bool + Sync>(
     data: &[u8],
     session: &DecodeSession<C>,
 ) -> Result<usize, Error> {
+    if let Some(planar) = &header.planar {
+        session.adapter_work(planar.plane_count() as u128 + 1)?;
+        return crate::planar::open_planar_data_len(data, planar.plane_count());
+    }
     let mut r = ByteReader::new(data);
     let setup_len = r.var_usize()?;
     r.bytes(setup_len)?;

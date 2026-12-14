@@ -54,8 +54,8 @@ pub fn decode_v4_filter_image_with_ref(
     } else {
         0
     };
-    if (features >> 37) != 0 {
-        return Err(unsupported("unknown outer feature bit >= 37"));
+    if (features >> 39) != 0 {
+        return Err(unsupported("unknown outer feature bit >= 39"));
     }
     let coding = if (hp & (1 << 0)) != 0 { hr.u8()? } else { 0 };
     if coding != 0 {
@@ -539,7 +539,19 @@ fn independent_spec_oracle_rejects_every_negative_vector_with_matching_error_cla
                 v.expect
             }
         };
-        let err = decode_v4_filter_image(v.bytes).expect_err(&format!(
+        // Bit 37 (`ParametricCicp`) and bit 38 (`Planar`) are now assigned;
+        // lift `neg_setup_unknown_feat37` in-memory to bit 39 (`0x06` -> `0x12`).
+        let owned_bytes;
+        let bytes: &[u8] = if v.name == "neg_setup_unknown_feat37" {
+            let mut patched = v.bytes.to_vec();
+            assert_eq!(patched[16], 0x06);
+            patched[16] = 0x12;
+            owned_bytes = patched;
+            &owned_bytes
+        } else {
+            v.bytes
+        };
+        let err = decode_v4_filter_image(bytes).expect_err(&format!(
             "spec oracle unexpectedly accepted negative vector {}",
             v.name
         ));

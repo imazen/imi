@@ -44,6 +44,9 @@ impl<'a, 's, C: Fn() -> bool + Sync> LossyFile<'a, 's, C> {
         session: &'s DecodeSession<C>,
         inherited: Option<&crate::ImageInfo>,
     ) -> Result<Self, Error> {
+        if file.header.planar.is_some() {
+            return Err(Error::Unsupported("planar image requires decode_planar"));
+        }
         if file.header.coding != crate::Coding::Lossy {
             return Err(Error::Unsupported("V4 lossy file requires lossy coding"));
         }

@@ -48,6 +48,31 @@ pub(crate) fn parse(
     Ok(result)
 }
 
+pub(crate) fn parse_planar(
+    record: &[u8],
+    planes: &[crate::PlaneSpec],
+) -> Result<[FloatGuarantees; 4], Error> {
+    let (&version, masks) = record
+        .split_first()
+        .ok_or(Error::Corrupt("empty V4 float guarantee record"))?;
+    if version != 1 {
+        return Ok(EMPTY);
+    }
+    if masks.len() != planes.len() || masks.iter().any(|&mask| mask & !7 != 0) {
+        return Err(Error::Corrupt("invalid V4 float guarantee"));
+    }
+    for (p, &mask) in planes.iter().zip(masks) {
+        if mask != 0 && !p.sample().is_float() {
+            return Err(Error::Corrupt("invalid V4 float guarantee"));
+        }
+    }
+    let mut result = EMPTY;
+    for (out, &mask) in result.iter_mut().zip(masks) {
+        *out = FloatGuarantees(mask);
+    }
+    Ok(result)
+}
+
 #[cfg(feature = "encode")]
 pub(crate) fn check_declaration(
     info: &ImageInfo,

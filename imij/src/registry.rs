@@ -77,6 +77,7 @@ feature_ids! {
     FEATURE_ZSTD_DICT = 35, "zstd_dict";
     FEATURE_FAST_LZ = 36, "fast_lz";
     FEATURE_PARAMETRIC_CICP = 37, "parametric_cicp";
+    FEATURE_PLANAR = 38, "planar";
 }
 
 record_ids! {
@@ -85,6 +86,7 @@ record_ids! {
     HEADER_FLOAT_GUARANTEES = 6, "header", "V4 float sample guarantees", "ignorable", "none";
     HEADER_RESOURCE_HINT = 8, "header", "metadata resource hint", "ignorable", "none";
     HEADER_PARAMETRIC_CICP = 31, "header", "parametric CICP color extension", "critical", "parametric_cicp";
+    HEADER_PLANAR = 33, "header", "planar image layout", "critical", "planar";
     HEAD_UNIT_TABLE = 10, "lossless and lossy heads", "unit table hint", "ignorable", "none";
     HEAD_UNIT_RESERVE = 12, "lossless and lossy heads", "unit table reservation", "ignorable", "none";
     HEAD_EXACT = 5, "lossy head", "exact blocks declaration", "critical", "exact_blocks";

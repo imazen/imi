@@ -408,6 +408,177 @@ fn write_head_form(
     Ok(())
 }
 
+/// Write a V4 planar header (`Feature::Planar = 38`, `HEADER_PLANAR = 33`) and
+/// pre-`DATA` metadata chunks. `F_SAMPLE`, `F_CHANNELS`, and `F_BITS` are always 0.
+#[cfg(feature = "encode")]
+pub(crate) fn write_planar_head(
+    out: &mut Vec<u8>,
+    planar: &crate::PlanarInfo,
+    meta: &crate::Metadata,
+    outer_coding: Coding,
+    speed: DecodeSpeed,
+    features: Features,
+) -> Result<(), Error> {
+    use crate::parse::header::Feature;
+    planar.validate(outer_coding).map_err(|e| match e {
+        Error::Corrupt(m) => Error::InvalidInput(m),
+        other => other,
+    })?;
+    let alpha_mode = match planar.alpha_mode() {
+        crate::AlphaMode::Straight => 0u8,
+        crate::AlphaMode::Premultiplied => 1,
+        crate::AlphaMode::Opaque => 2,
+        crate::AlphaMode::Undefined => 3,
+        _ => return Err(Error::Unsupported("alpha interpretation")),
+    };
+    if alpha_mode != 0 && !planar.has_alpha() {
+        return Err(Error::InvalidInput(
+            "planar alpha mode requires Alpha plane",
+        ));
+    }
+    let mut features = features
+        .without(Feature::UnitOrdinals)
+        .without(Feature::LocalAnsContexts)
+        .without(Feature::SeedBankIds)
+        .without(Feature::CodingDefaults)
+        .without(Feature::ModelReferences)
+        .without(Feature::DcCoverage)
+        .union(planar.required_sample_features(outer_coding));
+    if alpha_mode >= 2 {
+        features = features.with(Feature::AlphaInterpretation);
+    }
+    if outer_coding == Coding::Lossy {
+        features = features.without(Feature::Lossy);
+    }
+    let coding_byte = match outer_coding {
+        Coding::Lossless => 0u8,
+        Coding::Lossy => 1u8,
+    };
+    let orient = match meta.orientation {
+        0 => 1,
+        o @ 1..=8 => o,
+        _ => return Err(Error::InvalidInput("orientation must be 1..=8")),
+    };
+    let resource_hint_record = if let Some(hint) = meta.resource_hint {
+        let mut buf = Vec::with_capacity(24);
+        hint.encode(&mut buf)?;
+        Some(buf)
+    } else {
+        None
+    };
+    let parametric_record = if let Some(pc) = planar.parametric_cicp() {
+        let mut buf = Vec::with_capacity(48);
+        pc.encode(&mut buf)?;
+        Some(buf)
+    } else {
+        None
+    };
+    let mut planar_record = Vec::with_capacity(32);
+    planar.encode_header_record(outer_coding, &mut planar_record)?;
+
+    let mut present = 0u64;
+    present |= u64::from(coding_byte != 0) * F_CODING;
+    // F_SAMPLE = 0, F_CHANNELS = 0, F_BITS = 0 strictly enforced on planar headers.
+    present |= u64::from(!features.is_empty()) * F_FEATURES;
+    present |= u64::from(orient != 1) * F_ORIENT;
+    present |= u64::from(speed != DecodeSpeed::Balanced) * F_SPEED;
+    present |= u64::from(planar.cicp() != planar.default_cicp()) * F_CICP;
+    present |= u64::from(alpha_mode != 0) * F_ALPHA;
+
+    out.extend_from_slice(&SIGNATURE);
+    let mut h = Vec::with_capacity(64);
+    h.push(HEADER_VERSION);
+    put_varint(&mut h, present);
+    if present & F_FEATURES != 0 {
+        put_varint(&mut h, features.bits());
+    }
+    if present & F_CODING != 0 {
+        h.push(coding_byte);
+    }
+    if present & F_ORIENT != 0 {
+        h.push(orient);
+    }
+    if present & F_SPEED != 0 {
+        h.push(speed as u8);
+    }
+    if present & F_CICP != 0 {
+        let c = planar.cicp();
+        h.extend_from_slice(&[
+            c.color_primaries,
+            c.transfer_characteristics,
+            c.matrix_coefficients,
+            c.full_range as u8,
+        ]);
+    }
+    if present & F_ALPHA != 0 {
+        h.push(alpha_mode);
+    }
+    put_varint(&mut h, u64::from(planar.width()));
+    put_varint(&mut h, u64::from(planar.height()));
+    // Header records in strictly increasing ID order: 8, 31, 33.
+    if let Some(rec) = &resource_hint_record {
+        put_varint(&mut h, crate::registry::HEADER_RESOURCE_HINT);
+        put_varint(&mut h, rec.len() as u64);
+        h.extend_from_slice(rec);
+    }
+    if let Some(rec) = &parametric_record {
+        put_varint(&mut h, crate::registry::HEADER_PARAMETRIC_CICP);
+        put_varint(&mut h, rec.len() as u64);
+        h.extend_from_slice(rec);
+    }
+    put_varint(&mut h, crate::registry::HEADER_PLANAR);
+    put_varint(&mut h, planar_record.len() as u64);
+    h.extend_from_slice(&planar_record);
+    put_varint(out, h.len() as u64);
+    out.extend_from_slice(&h);
+
+    if let Some(x) = &meta.icc {
+        put_chunk(out, &ICCP, x);
+    }
+    if let Some(x) = &meta.mastering_display {
+        put_chunk(out, &MDCV, x);
+    }
+    if let Some(x) = &meta.content_light_level {
+        put_chunk(out, &CLLI, x);
+    }
+    if let Some(x) = meta.diffuse_white {
+        put_chunk(out, &DWHI, &x.nits().to_be_bytes());
+    }
+    if let Some(x) = &meta.exif {
+        put_chunk(out, &EXIF, x);
+    }
+    if let Some(x) = &meta.xmp {
+        put_chunk(out, &XMP, x);
+    }
+    if let Some(g) = &meta.gain_map {
+        if g.params.validate().is_err() {
+            return Err(Error::InvalidInput("invalid gain map parameters"));
+        }
+        if g.image.get(..8) != Some(&SIGNATURE[..]) {
+            return Err(Error::InvalidInput("gain map image must be an IMI file"));
+        }
+        let encoded = gain_map_bytes(g)?;
+        put_chunk(out, &GMAP, &encoded);
+    }
+    for c in &meta.chunks {
+        if is_critical(&c.tag)
+            || KNOWN.contains(&c.tag)
+            || !c.tag.iter().all(u8::is_ascii_alphabetic)
+        {
+            return Err(Error::InvalidInput(
+                "extra chunks need an unused ancillary tag (four letters, first lower case)",
+            ));
+        }
+        let tag = if crate::item_metadata::is_tag(&c.tag) {
+            crate::item_metadata::TAG
+        } else {
+            c.tag
+        };
+        put_chunk(out, &tag, &c.data);
+    }
+    Ok(())
+}
+
 /// Appends the `DATA` chunk with its length.
 #[cfg(feature = "encode")]
 pub(crate) fn put_data(out: &mut Vec<u8>, payload: &[u8]) {
@@ -795,6 +966,9 @@ fn parse_checked_version<'a, const V4: bool>(
             }
             index = (kind == Kind::UnitIndex).then(|| (payload, (r.pos - at) as u64));
             index_seen |= kind == Kind::UnitIndex;
+            if kind == Kind::UnitIndex && header.planar.is_some() {
+                return Err(Error::Corrupt("uIDX forbidden on planar file"));
+            }
             if tag == crate::pixelsum::PSUM {
                 pixelsum = crate::pixelsum::parse(payload)?;
                 continue;

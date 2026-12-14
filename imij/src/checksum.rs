@@ -975,8 +975,8 @@ mod tests {
             let mut extensions = vec![0, 3, 7, 7, 7];
             let insert_offset = extensions.len();
             // Opaque even ids above the checksum's (4 is the DATA locator,
-            // which writers rewrite; 6 is V4 float guarantees).
-            let (id_a, id_b) = (8, 10);
+            // which writers rewrite; 6 is V4 float guarantees; 8 is resource hint).
+            let (id_a, id_b) = (10, 12);
             crate::put_varint(&mut extensions, id_a);
             crate::put_varint(&mut extensions, payload_len);
             extensions.extend(core::iter::repeat_n(0xA5, payload_len as usize));
@@ -1015,10 +1015,10 @@ mod tests {
             assert_eq!(remuxed, finished);
             assert_eq!(crate::decode(&remuxed).unwrap().1, pixels);
 
-            // Strict ordering must still reject an extension moved after id 4.
+            // Strict ordering must still reject an extension moved after id 10.
             let checksum_at = written_start + n + insert_offset;
             let mut unordered = finished.clone();
-            unordered[checksum_at] = 8;
+            unordered[checksum_at] = 10;
             assert_eq!(
                 crate::header(&unordered).err(),
                 Some(Error::Corrupt("header records out of order"))

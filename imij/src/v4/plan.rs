@@ -136,6 +136,9 @@ impl Plan {
     > {
         let scope = session.v4_model_scope();
         let parsed = super::file::parse_file(input, session)?;
+        if parsed.header.planar.is_some() {
+            return Err(Error::Unsupported("planar image requires decode_planar"));
+        }
         let header = parsed.header.clone();
         session.v4_output(&header.info)?;
         let limits = TileLimits {

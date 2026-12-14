@@ -201,11 +201,13 @@ pub enum Feature {
     FastLz = crate::registry::FEATURE_FAST_LZ as isize,
     /// Parametric CICP color extension (`HEADER_PARAMETRIC_CICP = 31`).
     ParametricCicp = crate::registry::FEATURE_PARAMETRIC_CICP as isize,
+    /// Native V4 planar images (`HEADER_PLANAR = 33`, Option A `DATA`).
+    Planar = crate::registry::FEATURE_PLANAR as isize,
 }
 
 /// Number of implemented feature ids; unassigned bits (including dropped bit 18
 /// and higher reservations) are unsupported until their syntax is implemented.
-const FEATURE_COUNT: usize = 37;
+const FEATURE_COUNT: usize = 38;
 /// Every assigned feature's bit.
 const FEATURES_ALL: u64 = {
     let mut bits = 0u64;
@@ -257,6 +259,7 @@ impl Feature {
         Feature::ZstdDict,
         Feature::FastLz,
         Feature::ParametricCicp,
+        Feature::Planar,
     ];
 
     /// The feature id: its bit in the header's feature mask.
@@ -304,6 +307,7 @@ impl Feature {
             Feature::ZstdDict => "zstd_dict",
             Feature::FastLz => "fast_lz",
             Feature::ParametricCicp => "parametric_cicp",
+            Feature::Planar => "planar",
         }
     }
 
@@ -347,6 +351,7 @@ impl Feature {
             Feature::ZstdDict => "feature zstd_dict",
             Feature::FastLz => "feature fast_lz",
             Feature::ParametricCicp => "feature parametric_cicp",
+            Feature::Planar => "feature planar",
         })
     }
 
@@ -751,6 +756,8 @@ pub struct Header {
     pub float_guarantees: [crate::FloatGuarantees; 4],
     /// Optional metadata resource hint (`HEADER_RESOURCE_HINT = 8`).
     pub resource_hint: Option<crate::ResourceHint>,
+    /// Native V4 planar layout (`HEADER_PLANAR = 33`), when `Feature::Planar` is active.
+    pub planar: Option<crate::PlanarInfo>,
 }
 
 /// Reads the signature and header.
@@ -1022,15 +1029,8 @@ fn read_header_sized_for<const V4: bool>(
     if alpha_mode > 3 {
         return Err(Error::Corrupt("reserved header bits"));
     }
-    if alpha_mode >= 2 {
-        if !declared.contains(Feature::AlphaInterpretation) {
-            return Err(Error::Corrupt("alpha mode needs its feature"));
-        }
-        if !channels.has_alpha() {
-            return Err(Error::Corrupt(
-                "alpha interpretation needs a stored alpha slot",
-            ));
-        }
+    if alpha_mode >= 2 && !declared.contains(Feature::AlphaInterpretation) {
+        return Err(Error::Corrupt("alpha mode needs its feature"));
     }
     let width = tf!("width", h, h.varint()?);
     let height = tf!("height", h, h.varint()?);
@@ -1043,9 +1043,10 @@ fn read_header_sized_for<const V4: bool>(
     let mut last: Option<u64> = None;
     let ext_at = head_at + h.pos;
     let mut checksum = None;
-    let mut float_guarantees = crate::float_guarantees::EMPTY;
+    let mut float_guarantees_raw: Option<&[u8]> = None;
     let mut resource_hint = None;
     let mut parametric_cicp = None;
+    let mut planar_raw: Option<&[u8]> = None;
     while h.remaining() != 0 {
         let id = tf!("record id", h, h.varint()?);
         let len = tf!("record length", h, h.varint()?);
@@ -1064,7 +1065,7 @@ fn read_header_sized_for<const V4: bool>(
         }
         if version == 4 && id == crate::registry::HEADER_FLOAT_GUARANTEES {
             let record = tf!("float sample guarantees", h, h.bytes_len(len)?);
-            float_guarantees = crate::float_guarantees::parse(record, sample, channels.count())?;
+            float_guarantees_raw = Some(record);
             continue;
         }
         if version == 4 && id == crate::registry::HEADER_RESOURCE_HINT {
@@ -1080,47 +1081,92 @@ fn read_header_sized_for<const V4: bool>(
             parametric_cicp = Some(crate::ParametricCicp::parse(record)?);
             continue;
         }
+        if version == 4 && id == crate::registry::HEADER_PLANAR {
+            if !declared.contains(Feature::Planar) {
+                return Err(Error::Corrupt("planar header needs its feature"));
+            }
+            let record = tf!("planar layout", h, h.bytes_len(len)?);
+            planar_raw = Some(record);
+            continue;
+        }
         if id & 1 == 1 {
             return Err(Error::Unsupported("unknown critical header record"));
         }
         tf!("record (ignored)", h, h.bytes_len(len)?);
     }
-    if let Some(ref pc) = parametric_cicp {
-        pc.validate_for_packed(cicp, channels, coding)?;
-    } else if matches!(channels, Channels::Perceptual | Channels::PerceptualAlpha) {
-        return Err(Error::Corrupt(
-            "Perceptual channels require HEADER_PARAMETRIC_CICP",
-        ));
-    }
-    // i8/i16 samples need `signed_samples`, 64-bit samples `wide_samples`
-    // (SPEC 1.0): gated syntax without its feature.
-    if let Some(need) = sample.required_feature()
-        && !declared.contains(need)
-    {
-        return Err(Error::Corrupt("sample type needs its feature"));
-    }
-    // The file's feature set: the mask and what the fields imply (SPEC 0.1).
-    let mask = declared;
-    let declared = mask.union(implied_features(coding, sample));
-    let mut info = ImageInfo::new(width as u32, height as u32, channels, sample);
-    info.cicp = cicp;
-    info.alpha_mode = match alpha_mode {
+    let alpha_mode_enum = match alpha_mode {
         0 => crate::AlphaMode::Straight,
         1 => crate::AlphaMode::Premultiplied,
         2 => crate::AlphaMode::Opaque,
         3 => crate::AlphaMode::Undefined,
         _ => unreachable!(),
     };
+    let mask = declared;
+    let declared = mask.union(implied_features(coding, sample));
+    let (planar, float_guarantees, effective_cicp) = if let Some(record) = planar_raw {
+        if has(F_SAMPLE) || has(F_CHANNELS) || has(F_BITS) {
+            return Err(Error::Corrupt(
+                "planar header forbids F_SAMPLE, F_CHANNELS, and F_BITS",
+            ));
+        }
+        if coding_byte == 2 {
+            return Err(Error::Corrupt("planar header forbids YCoCg coding"));
+        }
+        let p = crate::PlanarInfo::parse_header_record(
+            record,
+            width as u32,
+            height as u32,
+            coding,
+            has(F_ALPHA),
+            alpha_mode_enum,
+            has(F_CICP),
+            cicp,
+            parametric_cicp,
+            declared,
+        )?;
+        let fg = if let Some(raw) = float_guarantees_raw {
+            crate::float_guarantees::parse_planar(raw, p.planes())?
+        } else {
+            crate::float_guarantees::EMPTY
+        };
+        let eff_cicp = p.cicp();
+        (Some(p), fg, eff_cicp)
+    } else {
+        if alpha_mode >= 2 && !channels.has_alpha() {
+            return Err(Error::Corrupt(
+                "alpha interpretation needs a stored alpha slot",
+            ));
+        }
+        if let Some(ref pc) = parametric_cicp {
+            pc.validate_for_packed(cicp, channels, coding)?;
+        } else if matches!(channels, Channels::Perceptual | Channels::PerceptualAlpha) {
+            return Err(Error::Corrupt(
+                "Perceptual channels require HEADER_PARAMETRIC_CICP",
+            ));
+        }
+        if let Some(need) = sample.required_feature()
+            && !mask.contains(need)
+        {
+            return Err(Error::Corrupt("sample type needs its feature"));
+        }
+        let fg = if let Some(raw) = float_guarantees_raw {
+            crate::float_guarantees::parse(raw, sample, channels.count())?
+        } else {
+            crate::float_guarantees::EMPTY
+        };
+        (None, fg, cicp)
+    };
+    let mut info = ImageInfo::new(width as u32, height as u32, channels, sample);
+    info.cicp = effective_cicp;
+    info.alpha_mode = alpha_mode_enum;
     info.significant_bits = significant_bits;
     info.set_parametric_cicp(parametric_cicp);
-    info.validate_precision()
-        .map_err(|_| Error::Corrupt("invalid significant-bit declaration"))?;
-    // A header is refused only when the image cannot be measured: a size
-    // over `u64` is too large everywhere, while a size that fits `u64` but
-    // not `usize` is `TooLarge` for the routes that allocate, not for a
-    // reader of the header alone (which needs no pixel-sized buffer).
-    if info.checked_buffer_len_u64().is_none() {
-        return Err(Error::TooLarge);
+    if planar.is_none() {
+        info.validate_precision()
+            .map_err(|_| Error::Corrupt("invalid significant-bit declaration"))?;
+        if info.checked_buffer_len_u64().is_none() {
+            return Err(Error::TooLarge);
+        }
     }
     #[cfg(all(feature = "lab", feature = "std"))]
     if crate::trace::on() {
@@ -1161,6 +1207,7 @@ fn read_header_sized_for<const V4: bool>(
             profiles: profiles_of(declared),
             float_guarantees,
             resource_hint,
+            planar,
             features: declared,
             info,
             coding,
@@ -1202,7 +1249,7 @@ mod tests {
 
     #[test]
     fn feature_ids_and_sets() {
-        let ids: Vec<_> = (0..37usize).filter(|&id| id != 18).collect();
+        let ids: Vec<_> = (0..39usize).filter(|&id| id != 18).collect();
         assert_eq!(Feature::ALL.len(), ids.len());
         for (id, f) in ids.into_iter().zip(Feature::ALL) {
             assert_eq!(f as usize, id);
@@ -1278,6 +1325,10 @@ mod tests {
         assert_eq!(
             Features::from_bits(1 << 37),
             Some(Features::EMPTY.with(Feature::ParametricCicp))
+        );
+        assert_eq!(
+            Features::from_bits(1 << 38),
+            Some(Features::EMPTY.with(Feature::Planar))
         );
         assert_eq!(Features::from_bits(1 << 39), None);
         assert_eq!(Features::from_bits(u64::MAX), None);
@@ -1467,7 +1518,9 @@ mod tests {
                 .with(Feature::AdaptiveModels)
                 .with(Feature::ZstdGroups)
                 .with(Feature::ZstdDict)
-                .with(Feature::FastLz),
+                .with(Feature::FastLz)
+                .with(Feature::ParametricCicp)
+                .with(Feature::Planar),
             Features::from_bits(FEATURES_ALL).unwrap()
         );
         assert_eq!(
@@ -1622,7 +1675,7 @@ mod tests {
         let parse = |f: &[u8]| read_header_sized(&mut ByteReader::new(f));
         let ok = parse(&header_bytes(F_FEATURES, 0, &[])).unwrap();
         assert_eq!(ok.declared, Features::EMPTY);
-        for bit in [18, Feature::FastLz as usize + 1, 40, 63] {
+        for bit in [18, Feature::Planar as usize + 1, 40, 63] {
             assert_eq!(
                 parse(&header_bytes(F_FEATURES, 1 << bit, &[])).err(),
                 Some(Error::Unsupported("unknown feature"))

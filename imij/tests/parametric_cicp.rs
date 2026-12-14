@@ -585,7 +585,7 @@ fn parametric_cicp_negative_validation() {
         .with_parametric_cicp(ParametricCicp::from_gamma(Gamma::GAMMA_2_2));
     assert!(matches!(
         ImiEncoderConfig::default().encode_samples(
-            ImageRef::new(&vec![0u8; 12], s_info.row_bytes(), &s_info),
+            ImageRef::new(&[0u8; 12], s_info.row_bytes(), &s_info),
             &Metadata::default(),
         ),
         Err(Error::InvalidInput(_))

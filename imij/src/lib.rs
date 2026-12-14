@@ -66,6 +66,19 @@ mod owned;
 mod par;
 mod parse;
 mod pixelsum;
+/// Native V4 planar images (`Feature::Planar`, `HEADER_PLANAR = 33`, Option A `DATA`).
+pub mod planar;
+#[cfg(feature = "std")]
+pub use planar::decode_planar_threads;
+pub use planar::{
+    ChromaSiting, PlanarFrameDecoder, PlanarFrameHeader, PlanarImage, PlanarInfo, PlanarRole,
+    PlaneBuffer, PlaneMode, PlaneSlice, PlaneSpec, decode_planar, decode_planar_with_limits,
+    decode_planar_with_session, decode_plane, decode_plane_with_session, validate_planar_subrect,
+};
+#[cfg(feature = "encode")]
+pub use planar::{
+    PlanarFrameEncoder, PlanarSequenceEncoder, encode_planar, encode_planar_with_configs,
+};
 /// Typed planes, independent resolution levels and seekable region access.
 pub mod planes;
 mod predict;
@@ -200,7 +213,10 @@ pub use parse::header::{
     Coding, DecodeSpeed, Feature, Features, Header, Profile, ProfileVersion, supported_features,
     supported_profiles,
 };
-pub use pixelsum::{PixelChecksumStatus, add_pixel_checksum, add_pixel_checksum_with};
+pub use pixelsum::{
+    PixelChecksumStatus, add_pixel_checksum, add_pixel_checksum_with, add_planar_pixel_checksum,
+    add_planar_pixel_checksum_with, digest_planar,
+};
 #[cfg(feature = "std")]
 pub use read::decode_reader;
 #[doc(hidden)]

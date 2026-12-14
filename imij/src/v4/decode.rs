@@ -180,6 +180,9 @@ impl<'a, 's, C: Fn() -> bool + Sync> ImageFile<'a, 's, C> {
         session: &'s DecodeSession<C>,
         inherited: Option<&ImageInfo>,
     ) -> Result<Self, Error> {
+        if file.header.planar.is_some() {
+            return Err(Error::Unsupported("planar image requires decode_planar"));
+        }
         session.v4_output(&file.header.info)?;
         let limits = TileLimits {
             max_object_bytes: u64::MAX,

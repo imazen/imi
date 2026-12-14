@@ -1116,6 +1116,11 @@ impl<'a> FrameDecoder<'a> {
             &mut ByteReader::new(data),
             admission.v4_resume().header_limit(),
         )?;
+        if head.header.planar.is_some() {
+            return Err(Error::Unsupported(
+                "planar sequence requires PlanarFrameDecoder",
+            ));
+        }
         let undecodable = crate::parse::header::check_decodable(&head.header, head.declared);
         if head.mixed_pages() && undecodable.is_err() {
             return Err(Error::Unsupported(MIXED_UNDECODABLE));
@@ -1696,7 +1701,15 @@ pub(crate) fn admit_headers(
             admission.v4_resume().header_limit(),
         )?;
         if unified {
-            if kind == FrameKind::Animation && hp.header.info != f.header.info {
+            if let (Some(canvas), Some(nested)) = (&f.header.planar, &hp.header.planar) {
+                if kind == FrameKind::Animation {
+                    crate::planar::validate_planar_subrect(canvas, nested, control.x0, control.y0)?;
+                }
+            } else if f.header.planar.is_some() != hp.header.planar.is_some() {
+                return Err(Error::Corrupt(
+                    "planar sequence mixes planar and packed items",
+                ));
+            } else if kind == FrameKind::Animation && hp.header.info != f.header.info {
                 return Err(Error::Corrupt("animation canvas format changes"));
             }
             if let Some((reference, _)) = control.reference {
