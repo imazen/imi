@@ -43,7 +43,7 @@ pub(crate) use rowmix::{row_mode2, row_modes2_bytes, validate_row_modes2};
 #[cfg(feature = "encode")]
 use selector::Candidate;
 #[cfg(feature = "encode")]
-pub(crate) use selector::select_group_candidate_rect;
+pub(crate) use selector::{select_group_candidate_rect, select_group_candidate_rect_with_mode};
 
 const FILTER_LIMIT: usize = 524_288;
 pub(crate) const MAX_ZSTD_GROUP_RAW_BYTES: usize = (2 << 20) - 4096;

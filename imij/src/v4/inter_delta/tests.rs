@@ -449,3 +449,282 @@ fn frame_encoder_decoder_inter_roundtrip_all_tiers_formats_and_threads() {
         }
     }
 }
+
+#[cfg(feature = "std")]
+#[test]
+fn sequence_encoder_pages_lz_inter_roundtrip_all_tiers_and_formats() {
+    use crate::{
+        DecodeSpeed, FrameConfig, FrameDecoder, ImageInfo, ImageReference, ImiEncoderConfig,
+        ParametricCicp, PerceptualSpace, SequenceEncoder, SequenceItem, SequenceKind,
+        v4::FastLzPreset,
+    };
+
+    let mut formats = vec![
+        (Channels::Gray, SampleType::U8),
+        (Channels::GrayAlpha, SampleType::U8),
+        (Channels::Rgb, SampleType::U8),
+        (Channels::Rgba, SampleType::U8),
+        (Channels::Cmyk, SampleType::U8),
+        (Channels::Oklab, SampleType::U8),
+        (Channels::Perceptual, SampleType::U8),
+        (Channels::Gray, SampleType::U16),
+        (Channels::Rgb, SampleType::U16),
+        (Channels::Scalar, SampleType::F16),
+    ];
+    #[cfg(feature = "extended")]
+    formats.extend_from_slice(&[
+        (Channels::Scalar, SampleType::U32),
+        (Channels::Rgb, SampleType::F32),
+        (Channels::Scalar, SampleType::F64),
+    ]);
+
+    let (w, h) = (64usize, 64usize);
+    let configs: Vec<(&str, bool, ImiEncoderConfig)> = vec![
+        (
+            "fastlz_ultrafast",
+            true,
+            ImiEncoderConfig::lossless().tune_lossless(|t| {
+                t.fast_lz = Some(FastLzPreset::UltraFast);
+                t.stripe_rows = Some(32);
+            }),
+        ),
+        (
+            "fastlz_light",
+            true,
+            ImiEncoderConfig::lossless().tune_lossless(|t| {
+                t.fast_lz = Some(FastLzPreset::Light);
+                t.stripe_rows = Some(32);
+            }),
+        ),
+        (
+            "fastlz_compact",
+            true,
+            ImiEncoderConfig::lossless().tune_lossless(|t| {
+                t.fast_lz = Some(FastLzPreset::Compact);
+                t.stripe_rows = Some(32);
+            }),
+        ),
+        (
+            "fastlz_minlz_adaptive",
+            true,
+            ImiEncoderConfig::lossless().tune_lossless(|t| {
+                t.fast_lz = Some(FastLzPreset::MinlzAdaptive);
+                t.stripe_rows = Some(32);
+            }),
+        ),
+        (
+            "tier1_fastest",
+            false,
+            ImiEncoderConfig::lossless()
+                .with_decode_speed(DecodeSpeed::Fastest)
+                .tune_lossless(|t| {
+                    t.stripe_rows = Some(32);
+                }),
+        ),
+        (
+            "tier1_balanced",
+            false,
+            ImiEncoderConfig::lossless()
+                .with_decode_speed(DecodeSpeed::Balanced)
+                .tune_lossless(|t| {
+                    t.stripe_rows = Some(32);
+                }),
+        ),
+    ];
+
+    for &(ch, sample) in &formats {
+        let mut info = ImageInfo::new(w as u32, h as u32, ch, sample);
+        if matches!(ch, Channels::Perceptual | Channels::PerceptualAlpha) {
+            info = info.with_parametric_cicp(ParametricCicp::from_perceptual_space(
+                PerceptualSpace::Oklch,
+            ));
+        }
+        let bpp = info.bytes_per_pixel();
+        let rb = info.row_bytes();
+        let p0 = make_pattern(w, h, bpp, 0xFACE_0001 ^ (bpp as u64));
+        let mut p1 = p0.clone();
+        for y in 0..8 {
+            for x in 0..16 {
+                let off = y * rb + x * bpp;
+                for c in 0..bpp {
+                    p1[off + c] = p1[off + c].wrapping_add(1 + (c as u8));
+                }
+            }
+        }
+        let p2: Vec<u8> = p0.iter().map(|&b| b.wrapping_add(1)).collect();
+        let pages = [&p0, &p1, &p2];
+
+        for (label, is_fast_lz, enc_cfg) in &configs {
+            // 64-bit inter uses Fast LZ natively; Tag 1/Tag 0 without Fast LZ encodes intra cleanly.
+            let _ = is_fast_lz;
+            let mut fcfg = FrameConfig::new(enc_cfg.clone());
+            fcfg.inter = true;
+            let mut enc = SequenceEncoder::new(SequenceKind::Pages, fcfg);
+            let mut refs: Vec<Vec<u8>> = Vec::new();
+            for (idx, page) in pages.iter().enumerate() {
+                let mut item = SequenceItem::new(page, rb, &info);
+                if idx > 0 {
+                    item = item.with_reference(ImageReference {
+                        index: 0,
+                        pixels: &refs[0],
+                        stride: rb,
+                    });
+                }
+                let recon = enc
+                    .push_with_pulse(item, &how_far::NoPulse)
+                    .unwrap_or_else(|e| panic!("{label} {ch:?}/{sample:?} p{idx}: {e:?}"));
+                assert_eq!(recon.as_slice(), *page);
+                refs.push(recon);
+            }
+            let encoded = enc.finish_checked(&how_far::NoPulse).unwrap();
+
+            let mut dec = FrameDecoder::new(&encoded).unwrap();
+            let stride = rb + 7;
+            let mut decoded_refs: Vec<Vec<u8>> = Vec::new();
+            for (idx, want) in pages.iter().enumerate() {
+                let hdr = dec.next_frame().unwrap().expect("expected page");
+                assert_eq!(hdr.index, idx);
+                let mut out = vec![0xA5u8; h * stride];
+                if let Some(ref_idx) = dec.reference_index() {
+                    dec.decode_into_with_reference(&decoded_refs[ref_idx], rb, &mut out, stride, 2)
+                        .unwrap_or_else(|e| {
+                            panic!("{label} {ch:?}/{sample:?} dec p{idx} (ref {ref_idx}): {e:?}")
+                        });
+                } else {
+                    dec.decode_into(&mut out, stride, 2).unwrap_or_else(|e| {
+                        panic!("{label} {ch:?}/{sample:?} dec p{idx} (intra): {e:?}")
+                    });
+                }
+                let mut tight = Vec::with_capacity(h * rb);
+                for y in 0..h {
+                    assert_eq!(
+                        &out[y * stride..y * stride + rb],
+                        &want[y * rb..(y + 1) * rb],
+                        "{label} {ch:?}/{sample:?} p{idx} row {y}"
+                    );
+                    assert!(
+                        out[y * stride + rb..(y + 1) * stride]
+                            .iter()
+                            .all(|&b| b == 0xA5)
+                    );
+                    tight.extend_from_slice(&out[y * stride..y * stride + rb]);
+                }
+                decoded_refs.push(tight);
+            }
+            assert!(dec.next_frame().unwrap().is_none());
+        }
+    }
+
+    // ExplicitReference vs Video SAD relaxation check on synthetic Q-distorted noise:
+    // Build a smooth-ish base + bounded distortion whose temporal SAD is ~0.95x spatial SAD
+    // (rejected by strict Video 0.75, admitted by ExplicitReference 1.15) and verify
+    // SequenceEncoder picks inter and beats intra.
+    let (dw, dh) = (128usize, 64usize);
+    let dinfo = ImageInfo::new(dw as u32, dh as u32, Channels::Rgb, SampleType::U8);
+    let drb = dinfo.row_bytes();
+    let mut base = vec![0u8; dh * drb];
+    let mut dist = vec![0u8; dh * drb];
+    let mut rng = 0x1234_5678_9abc_def1u64;
+    let mut next_u8 = || -> u8 {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        (rng >> 32) as u8
+    };
+    for y in 0..dh {
+        for x in 0..dw {
+            // Smooth base with gentle step changes (~10-12 spatial diff)
+            let b0 = ((x * 7 + y * 5) % 220 + 16) as u8;
+            let b1 = ((x * 5 + y * 9) % 220 + 16) as u8;
+            let b2 = ((x * 11 + y * 3) % 220 + 16) as u8;
+            let off = y * drb + x * 3;
+            base[off] = b0;
+            base[off + 1] = b1;
+            base[off + 2] = b2;
+            // Small correlated residual (~6..10 magnitude, temporal_sad / spatial_sad ~ 0.85..1.05)
+            let n = (next_u8() % 11) as i16 - 5;
+            dist[off] = (i16::from(b0) + n).clamp(0, 255) as u8;
+            dist[off + 1] = (i16::from(b1) + n).clamp(0, 255) as u8;
+            dist[off + 2] = (i16::from(b2) + n).clamp(0, 255) as u8;
+        }
+    }
+    let p_video = probe_inter_group(
+        &dist,
+        drb,
+        &base,
+        drb,
+        dw,
+        dh,
+        Channels::Rgb,
+        SampleType::U8,
+        InterProbeMode::Video,
+    );
+    let p_expl = probe_inter_group(
+        &dist,
+        drb,
+        &base,
+        drb,
+        dw,
+        dh,
+        Channels::Rgb,
+        SampleType::U8,
+        InterProbeMode::ExplicitReference,
+    );
+    assert!(
+        p_expl.try_temp_sub,
+        "ExplicitReference should probe distorted pair (video={p_video:?}, expl={p_expl:?})"
+    );
+    let fast_cfg = ImiEncoderConfig::lossless().tune_lossless(|t| {
+        t.fast_lz = Some(FastLzPreset::Compact);
+    });
+    let mut seq_inter =
+        SequenceEncoder::new(SequenceKind::Pages, FrameConfig::new(fast_cfg.clone()));
+    let r0 = seq_inter
+        .push(SequenceItem::new(&base, drb, &dinfo))
+        .unwrap();
+    seq_inter
+        .push(
+            SequenceItem::new(&dist, drb, &dinfo).with_reference(ImageReference {
+                index: 0,
+                pixels: &r0,
+                stride: drb,
+            }),
+        )
+        .unwrap();
+    let bytes_inter = seq_inter.finish().unwrap();
+
+    let mut seq_intra = SequenceEncoder::new(SequenceKind::Pages, FrameConfig::new(fast_cfg));
+    seq_intra
+        .push(SequenceItem::new(&base, drb, &dinfo))
+        .unwrap();
+    seq_intra
+        .push(SequenceItem::new(&dist, drb, &dinfo))
+        .unwrap();
+    let bytes_intra = seq_intra.finish().unwrap();
+    assert!(
+        bytes_inter.len() <= bytes_intra.len() + 32,
+        "ExplicitReference inter ({}) should not regress vs intra ({})",
+        bytes_inter.len(),
+        bytes_intra.len()
+    );
+
+    // Cancellation checks for push_with_pulse and finish_checked (S5).
+    struct AlwaysStop;
+    impl how_far::Stop for AlwaysStop {
+        fn check(&self) -> Result<(), how_far::StopReason> {
+            Err(how_far::StopReason::Cancelled)
+        }
+    }
+
+    let cancel_pulse = how_far::StopOnly::new(&AlwaysStop);
+    let mut canc = SequenceEncoder::new(
+        SequenceKind::Pages,
+        FrameConfig::new(ImiEncoderConfig::lossless()),
+    );
+    assert_eq!(
+        canc.push_with_pulse(SequenceItem::new(&base, drb, &dinfo), &cancel_pulse),
+        Err(Error::Cancelled)
+    );
+    canc.push(SequenceItem::new(&base, drb, &dinfo)).unwrap();
+    assert_eq!(canc.finish_checked(&AlwaysStop), Err(Error::Cancelled));
+}

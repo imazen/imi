@@ -495,8 +495,20 @@ pub(crate) fn encode_v4_with_progress(
         ],
     )
     .complete_with(|stages| {
-        let out = stages
-            .run(|p| encode_v4_frame_inner(pixels, stride, info, meta, cfg, None, true, &[], p))?;
+        let out = stages.run(|p| {
+            encode_v4_frame_inner(
+                pixels,
+                stride,
+                info,
+                meta,
+                cfg,
+                None,
+                true,
+                crate::v4::inter_delta::InterProbeMode::Video,
+                &[],
+                p,
+            )
+        })?;
         stages.run(|p| {
             p.check().map_err(|_| Error::Cancelled)?;
             Ok(())
@@ -536,6 +548,7 @@ pub(crate) fn encode_v4_frame(
         cfg,
         reference,
         true,
+        crate::v4::inter_delta::InterProbeMode::Video,
         &[],
         &how_far::NoPulse,
     )
@@ -551,7 +564,18 @@ pub(crate) fn encode_v4_frame_with_progress(
     reference: Option<(&[u8], usize)>,
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
-    encode_v4_frame_inner(pixels, stride, info, meta, cfg, reference, true, &[], pulse)
+    encode_v4_frame_inner(
+        pixels,
+        stride,
+        info,
+        meta,
+        cfg,
+        reference,
+        true,
+        crate::v4::inter_delta::InterProbeMode::Video,
+        &[],
+        pulse,
+    )
 }
 
 #[cfg(feature = "encode")]
@@ -564,6 +588,7 @@ pub(crate) fn encode_v4_inter_frame(
     cfg: &EncodeConfig,
     reference: (&[u8], usize),
     allow_inter_zstd: bool,
+    probe_mode: crate::v4::inter_delta::InterProbeMode,
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
     encode_v4_frame_inner(
@@ -574,6 +599,7 @@ pub(crate) fn encode_v4_inter_frame(
         cfg,
         Some(reference),
         allow_inter_zstd,
+        probe_mode,
         &[],
         pulse,
     )
@@ -589,6 +615,7 @@ fn encode_v4_frame_inner(
     cfg: &EncodeConfig,
     reference: Option<(&[u8], usize)>,
     allow_inter_zstd: bool,
+    probe_mode: crate::v4::inter_delta::InterProbeMode,
     previews: &[Vec<u8>],
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
@@ -611,7 +638,7 @@ fn encode_v4_frame_inner(
         && let Some(preset) = cfg.fast_lz
         && crate::v4::fast_lz::supports_format(info.channels, info.sample)
     {
-        return crate::v4::fast_lz::encode_direct(
+        return crate::v4::fast_lz::encode_direct_inter(
             crate::ImageRef::new(pixels, stride, info),
             meta,
             cfg,
@@ -619,8 +646,10 @@ fn encode_v4_frame_inner(
             reference,
             previews,
             None,
+            probe_mode,
             pulse,
-        );
+        )
+        .map(|(bytes, _)| bytes);
     }
     #[cfg(feature = "lab")]
     crate::seeds::validate_id(cfg.seed_bank)?;
@@ -663,6 +692,7 @@ fn encode_v4_frame_inner(
             cfg,
             &baseline,
             reference,
+            probe_mode,
             previews,
             pulse,
         );
@@ -729,6 +759,7 @@ pub(crate) fn encode_v4_with_previews(
         cfg,
         None,
         true,
+        crate::v4::inter_delta::InterProbeMode::Video,
         &nested,
         &how_far::NoPulse,
     )?;

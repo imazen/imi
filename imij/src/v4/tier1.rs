@@ -256,6 +256,7 @@ pub(crate) fn select_for_config(
     cfg: &EncodeConfig,
     baseline: &BaselineGroups,
     reference: Option<(&[u8], usize)>,
+    probe_mode: super::inter_delta::InterProbeMode,
     previews: &[Vec<u8>],
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
@@ -320,6 +321,7 @@ pub(crate) fn select_for_config(
         meta,
         baseline,
         reference,
+        probe_mode,
         rans_cfg,
         zstd_cfg,
         allow_coarse,
@@ -337,6 +339,7 @@ pub(crate) fn select_from_baseline(
     meta: &Metadata,
     baseline: &BaselineGroups,
     reference: Option<(&[u8], usize)>,
+    probe_mode: super::inter_delta::InterProbeMode,
     rans_cfg: Option<CresConfig>,
     zstd_cfg: Option<(ZstdFilterProfile, i32, bool)>,
     allow_coarse: bool,
@@ -401,10 +404,11 @@ pub(crate) fn select_from_baseline(
                     return Ok(None);
                 }
                 let prev = reference.map(|(p, ps)| (&p[y * ps + x * bpp..], ps));
-                zstd_filter::select_group_candidate_rect(
+                zstd_filter::select_group_candidate_rect_with_mode(
                     &image.pixels[y * image.stride + x * bpp..],
                     image.stride,
                     prev,
+                    probe_mode,
                     w,
                     h,
                     info.channels,

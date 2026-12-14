@@ -73,6 +73,7 @@ fn animation(st: SampleType, ch: Channels) -> (ImageInfo, Vec<Vec<u8>>, Vec<u8>)
         });
         cfg = cfg.tune_lossless(|t| {
             t.palette = false;
+            t.allow_zstd_groups = false;
         });
         cfg
     });

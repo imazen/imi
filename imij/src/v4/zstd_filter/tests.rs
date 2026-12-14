@@ -1063,3 +1063,33 @@ fn generic_split_and_geometry_generalized_tag1_roundtrip_all_formats() {
         }
     }
 }
+
+#[cfg(feature = "lab")]
+#[test]
+fn zenzstd_023_l12_to_l19_stress_buffers_have_zero_verify_fallbacks() {
+    dict::reset_zstd_verify_stats();
+    let sizes = [16_384usize, 131_072, 262_144, 393_216, 600_000];
+    let mut scratch = ZstdFilterScratch::default();
+    for (si, &len) in sizes.iter().enumerate() {
+        let buf = noisy_u16_near_repeats(len, 0x517c_c1b7_2722_0a95 ^ (si as u64 + 1));
+        for level in 12..=19 {
+            let mut comp = dict::GroupCompressor::new(level);
+            let mut frame = Vec::new();
+            comp.compress(&mut frame, &buf)
+                .unwrap_or_else(|e| panic!("len={len} L{level} compress: {e:?}"));
+            let got = scratch
+                .decompress_exact(&frame, len, None)
+                .unwrap_or_else(|e| panic!("len={len} L{level} decompress: {e:?}"));
+            assert_eq!(got, buf.as_slice(), "len={len} L{level} mismatch");
+        }
+    }
+    let stats = dict::zstd_verify_stats();
+    assert!(
+        stats.checked >= (sizes.len() * 8) as u64,
+        "expected >= 40 verified L12..L19 frames, got {stats:?}"
+    );
+    assert_eq!(
+        stats.fallbacks, 0,
+        "zenzstd 0.2.3 triggered verify fallback: {stats:?}"
+    );
+}

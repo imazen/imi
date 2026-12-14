@@ -71,6 +71,20 @@ pub(crate) const fn supports_temp_span8(channels: Channels, sample: SampleType) 
 // O(1) Sampled Inter Content-Gating Probe (Encoder)
 // =============================================================================
 
+/// Selects the temporal-vs-spatial SAD gating threshold in [`probe_inter_group`].
+#[cfg(feature = "encode")]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum InterProbeMode {
+    /// Video / animation consecutive frames (`FrameEncoder`): strict `0.75`
+    /// temporal-vs-spatial SAD ratio (zero camera encode regression).
+    #[default]
+    Video,
+    /// Caller-supplied explicit reference (`SequenceEncoder`): relaxed `1.15`
+    /// threshold so distorted candidate-vs-reference pairs still probe inter
+    /// and keep inter strictly when smaller.
+    ExplicitReference,
+}
+
 /// Result of an O(1) sampled temporal correlation probe on one group or canvas.
 #[cfg(feature = "encode")]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -110,6 +124,7 @@ pub(crate) fn probe_inter_group(
     rows: usize,
     channels: Channels,
     sample: SampleType,
+    mode: InterProbeMode,
 ) -> InterProbe {
     if width == 0 || rows == 0 {
         return InterProbe::default();
@@ -220,7 +235,11 @@ pub(crate) fn probe_inter_group(
     let exact_35 = exact_spans.saturating_mul(100) >= total_spans.saturating_mul(35);
     let exact_ok = exact_12_5
         && (exact_35 || temporal_sad.saturating_mul(100) < spatial_sad.saturating_mul(200));
-    let sad_ok = temporal_sad.saturating_mul(100) < spatial_sad.saturating_mul(75);
+    let sad_limit = match mode {
+        InterProbeMode::Video => 75,
+        InterProbeMode::ExplicitReference => 115,
+    };
+    let sad_ok = temporal_sad.saturating_mul(100) < spatial_sad.saturating_mul(sad_limit);
     let can_span8 = supports_temp_span8(channels, sample);
     InterProbe {
         try_span8: can_span8 && exact_ok,
@@ -243,6 +262,7 @@ pub(crate) fn probe_inter_frame(
     rows: usize,
     channels: Channels,
     sample: SampleType,
+    mode: InterProbeMode,
 ) -> bool {
     if width == 0 || rows == 0 {
         return false;
@@ -263,6 +283,7 @@ pub(crate) fn probe_inter_frame(
             h,
             channels,
             sample,
+            mode,
         );
         if probe.any() {
             return true;

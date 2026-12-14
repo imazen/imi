@@ -2051,7 +2051,15 @@ pub(crate) fn encode_direct(
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
     encode_direct_inter(
-        image, meta, cfg, preset, reference, previews, checksum, pulse,
+        image,
+        meta,
+        cfg,
+        preset,
+        reference,
+        previews,
+        checksum,
+        super::inter_delta::InterProbeMode::Video,
+        pulse,
     )
     .map(|(bytes, _)| bytes)
 }
@@ -2066,6 +2074,7 @@ pub(crate) fn encode_direct_inter(
     reference: Option<(&[u8], usize)>,
     previews: &[Vec<u8>],
     checksum: Option<crate::HashAlgorithm>,
+    probe_mode: super::inter_delta::InterProbeMode,
     pulse: &dyn Pulse,
 ) -> Result<(Vec<u8>, bool), Error> {
     pulse.check().map_err(|_| Error::Cancelled)?;
@@ -2175,6 +2184,7 @@ pub(crate) fn encode_direct_inter(
                     h,
                     info.channels,
                     info.sample,
+                    probe_mode,
                 );
                 (prev, ref_stride, probe)
             });

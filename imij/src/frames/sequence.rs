@@ -106,6 +106,18 @@ impl SequenceEncoder {
     /// Returns the tight reconstructed raster, including lossy/near-lossless
     /// changes, so callers can retain it as a subsequent `ImageReference`.
     pub fn push(&mut self, item: SequenceItem<'_>) -> Result<Vec<u8>, Error> {
+        self.push_with_pulse(item, &how_far::NoPulse)
+    }
+
+    /// Encode one item with cooperative cancellation/progress via `pulse`.
+    /// All offered references are checked against the exact reconstructed image
+    /// previously encoded at that ordinal before prediction.
+    pub fn push_with_pulse(
+        &mut self,
+        item: SequenceItem<'_>,
+        pulse: &dyn Pulse,
+    ) -> Result<Vec<u8>, Error> {
+        pulse.check().map_err(|_| Error::Cancelled)?;
         if item.duration.den == 0 {
             return Err(Error::InvalidInput("zero duration denominator"));
         }
@@ -151,19 +163,21 @@ impl SequenceEncoder {
             }
             candidate = Some((reference, *hash));
         }
-        let mut file = encode_image(coding, item.pixels, item.stride, item.info, meta)?;
+        pulse.check().map_err(|_| Error::Cancelled)?;
         let key_due = self.config.keyframe_interval != 0
             && self.since_key.saturating_add(1) >= self.config.keyframe_interval;
+        let mut file: Option<Vec<u8>> = None;
         let mut chosen = None;
         if self.config.inter
             && !key_due
             && let Some((reference, hash)) = candidate
         {
-            // Lossless references use one coded u32 word per sample. Wide HI/LO
-            // references need a different contract; lossy keeps its existing bound.
+            let ref_overhead = 6usize.saturating_add(hash.algorithm().width());
+            // Lossless Tag 0 references use one coded u32 word per sample;
+            // Fast LZ supports full 64-bit inter references natively.
             let eligible = match coding {
                 Lowered::Lossless(c) => {
-                    item.info.sample.depth() <= 32
+                    (item.info.sample.depth() <= 32 || c.fast_lz.is_some())
                         && c.max_error[..item.info.channels.count()]
                             .iter()
                             .all(|&v| v == 0)
@@ -172,37 +186,137 @@ impl SequenceEncoder {
                 Lowered::Quick(_) => false,
             };
             if eligible {
-                let encoded = match coding {
-                    Lowered::Quick(_) => {
-                        unreachable!("quick units do not use reference predictors")
+                if let Lowered::Lossless(c) = coding
+                    && let Some(preset) = c.fast_lz
+                    && crate::v4::fast_lz::supports_format(item.info.channels, item.info.sample)
+                {
+                    // Single-pass Fast LZ inter path: probe first, and for pure
+                    // Fast LZ (`!c.rans_nctx`) avoid double-encoding intra + inter.
+                    let has_inter_corr = crate::v4::inter_delta::probe_inter_frame(
+                        item.pixels,
+                        item.stride,
+                        reference.pixels,
+                        reference.stride,
+                        item.info.width as usize,
+                        item.info.height as usize,
+                        item.info.channels,
+                        item.info.sample,
+                        crate::v4::inter_delta::InterProbeMode::ExplicitReference,
+                    );
+                    if has_inter_corr {
+                        let (bytes, used_inter) = crate::v4::fast_lz::encode_direct_inter(
+                            crate::ImageRef::new(item.pixels, item.stride, item.info),
+                            meta,
+                            c,
+                            preset,
+                            Some((reference.pixels, reference.stride)),
+                            &[],
+                            None,
+                            crate::v4::inter_delta::InterProbeMode::ExplicitReference,
+                            pulse,
+                        )?;
+                        if !c.rans_nctx {
+                            if used_inter {
+                                chosen = Some((reference, hash));
+                            }
+                            file = Some(bytes);
+                        } else if used_inter {
+                            let intra = encode_image_checked(
+                                coding,
+                                item.pixels,
+                                item.stride,
+                                item.info,
+                                meta,
+                                pulse,
+                            )?;
+                            if bytes.len().saturating_add(ref_overhead) < intra.len() {
+                                file = Some(bytes);
+                                chosen = Some((reference, hash));
+                            } else {
+                                file = Some(intra);
+                            }
+                        } else {
+                            let intra = encode_image_checked(
+                                coding,
+                                item.pixels,
+                                item.stride,
+                                item.info,
+                                meta,
+                                pulse,
+                            )?;
+                            file = Some(if bytes.len() < intra.len() {
+                                bytes
+                            } else {
+                                intra
+                            });
+                        }
                     }
-                    Lowered::Lossless(c) => crate::v1::encode_v4_frame(
+                } else {
+                    let intra = encode_image_checked(
+                        coding,
                         item.pixels,
                         item.stride,
                         item.info,
                         meta,
-                        c,
-                        Some((reference.pixels, reference.stride)),
-                    ),
-                    Lowered::Lossy(c) => crate::lossy::encode_lossy_v4_frame(
-                        item.pixels,
-                        item.stride,
-                        item.info,
-                        meta,
-                        c,
-                        Some((reference.pixels, reference.stride)),
-                    ),
-                };
-                match encoded {
-                    Ok(inter) if inter.len().saturating_add(20) < file.len() => {
-                        file = inter;
-                        chosen = Some((reference, hash));
+                        pulse,
+                    )?;
+                    let encoded = match coding {
+                        Lowered::Quick(_) => {
+                            unreachable!("quick units do not use reference predictors")
+                        }
+                        Lowered::Lossless(c) => {
+                            let allow_inter_zstd = !c.allow_zstd_groups
+                                || crate::v4::inter_delta::probe_inter_frame(
+                                    item.pixels,
+                                    item.stride,
+                                    reference.pixels,
+                                    reference.stride,
+                                    item.info.width as usize,
+                                    item.info.height as usize,
+                                    item.info.channels,
+                                    item.info.sample,
+                                    crate::v4::inter_delta::InterProbeMode::ExplicitReference,
+                                );
+                            crate::v1::encode_v4_inter_frame(
+                                item.pixels,
+                                item.stride,
+                                item.info,
+                                meta,
+                                c,
+                                (reference.pixels, reference.stride),
+                                allow_inter_zstd,
+                                crate::v4::inter_delta::InterProbeMode::ExplicitReference,
+                                pulse,
+                            )
+                        }
+                        Lowered::Lossy(c) => crate::lossy::encode_lossy_v4_frame_with_progress(
+                            item.pixels,
+                            item.stride,
+                            item.info,
+                            meta,
+                            c,
+                            Some((reference.pixels, reference.stride)),
+                            pulse,
+                        ),
+                    };
+                    match encoded {
+                        Ok(inter) if inter.len().saturating_add(ref_overhead) < intra.len() => {
+                            file = Some(inter);
+                            chosen = Some((reference, hash));
+                        }
+                        Ok(_) | Err(Error::Unsupported(_)) => {
+                            file = Some(intra);
+                        }
+                        Err(e) => return Err(e),
                     }
-                    Ok(_) | Err(Error::Unsupported(_)) => {}
-                    Err(e) => return Err(e),
                 }
             }
         }
+        let file = match file {
+            Some(f) => f,
+            None => encode_image_checked(coding, item.pixels, item.stride, item.info, meta, pulse)?,
+        };
+        pulse.check().map_err(|_| Error::Cancelled)?;
         let row = item.info.row_bytes();
         let bytes = item.info.checked_stride_len(row).ok_or(Error::TooLarge)?;
         let mut decoded = Vec::new();
@@ -270,6 +384,12 @@ impl SequenceEncoder {
         Ok(decoded)
     }
     pub fn finish(self) -> Result<Vec<u8>, Error> {
+        self.finish_checked(&how_far::NoPulse)
+    }
+
+    /// Finalize the sequence with cooperative cancellation via `stop`.
+    pub fn finish_checked(self, stop: &dyn Stop) -> Result<Vec<u8>, Error> {
+        stop.check().map_err(|_| Error::Cancelled)?;
         let (first, duration) = self.first.ok_or(Error::InvalidInput("no frames"))?;
         let mut control = vec![4];
         put_varint(&mut control, u64::from(self.config.loop_count));
@@ -287,7 +407,7 @@ impl SequenceEncoder {
             &chunks[..1 + usize::from(!self.defaults.is_empty())],
             Features::EMPTY.with(Feature::SequenceItems),
             self.config.coding.checksum_algorithm(),
-            &how_far::NoPulse,
+            stop,
         )
     }
 }

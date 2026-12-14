@@ -1188,6 +1188,7 @@ pub(crate) fn encode_subplane(
                             c,
                             (refr.data, refr.stride),
                             true,
+                            crate::v4::inter_delta::InterProbeMode::ExplicitReference,
                             &how_far::NoPulse,
                         )?
                     } else {
@@ -1218,6 +1219,7 @@ pub(crate) fn encode_subplane(
                             c,
                             (refr.data, refr.stride),
                             true,
+                            crate::v4::inter_delta::InterProbeMode::ExplicitReference,
                             &how_far::NoPulse,
                         )?
                     } else {

@@ -637,6 +637,7 @@ pub fn encode_lossless_hybrid_rans_v2_zstd(
         meta,
         &baseline,
         None,
+        crate::v4::inter_delta::InterProbeMode::Video,
         Some(cfg),
         Some((filter, level, true)),
         true,

@@ -64,6 +64,7 @@ fn append_inter_candidates(
     pixels: &[u8],
     stride: usize,
     reference: Option<(&[u8], usize)>,
+    probe_mode: super::super::inter_delta::InterProbeMode,
     width: usize,
     height: usize,
     channels: Channels,
@@ -82,6 +83,7 @@ fn append_inter_candidates(
         height,
         channels,
         sample,
+        probe_mode,
     );
     if !probe.any() {
         return Ok(());
@@ -183,6 +185,7 @@ fn select_group_rgb8(
     raw_pixels: &[u8],
     raw_stride: usize,
     reference: Option<(&[u8], usize)>,
+    probe_mode: super::super::inter_delta::InterProbeMode,
     width: usize,
     channels: Channels,
     sample: SampleType,
@@ -244,6 +247,7 @@ fn select_group_rgb8(
         raw_pixels,
         raw_stride,
         reference,
+        probe_mode,
         width,
         height,
         channels,
@@ -258,6 +262,35 @@ pub(crate) fn select_group_candidate_rect(
     pixels: &[u8],
     stride: usize,
     reference: Option<(&[u8], usize)>,
+    width: usize,
+    height: usize,
+    channels: Channels,
+    sample: SampleType,
+    profile: ZstdFilterProfile,
+    level: i32,
+    pulse: &dyn Pulse,
+) -> Result<(Candidate, Vec<u8>), Error> {
+    select_group_candidate_rect_with_mode(
+        pixels,
+        stride,
+        reference,
+        super::super::inter_delta::InterProbeMode::Video,
+        width,
+        height,
+        channels,
+        sample,
+        profile,
+        level,
+        pulse,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn select_group_candidate_rect_with_mode(
+    pixels: &[u8],
+    stride: usize,
+    reference: Option<(&[u8], usize)>,
+    probe_mode: super::super::inter_delta::InterProbeMode,
     width: usize,
     height: usize,
     channels: Channels,
@@ -293,7 +326,8 @@ pub(crate) fn select_group_candidate_rect(
             }
         }
         select_group_rgb8(
-            &packed, pixels, stride, reference, width, channels, sample, profile, level, pulse,
+            &packed, pixels, stride, reference, probe_mode, width, channels, sample, profile,
+            level, pulse,
         )
     } else if nch == 1 && is_1b_sample(sample) {
         let mut raw = Vec::with_capacity(width * height);
@@ -308,7 +342,8 @@ pub(crate) fn select_group_candidate_rect(
         let c_mix = build_gray8_rowmix(pixels, width, height, stride);
         let mut cands = vec![c_raw, c_mix];
         append_inter_candidates(
-            &mut cands, pixels, stride, reference, width, height, channels, sample, pulse,
+            &mut cands, pixels, stride, reference, probe_mode, width, height, channels, sample,
+            pulse,
         )?;
         select_best_candidate(cands, level, pulse)
     } else if nch == 4 && is_1b_sample(sample) {
@@ -342,6 +377,7 @@ pub(crate) fn select_group_candidate_rect(
                 pixels,
                 stride,
                 None,
+                probe_mode,
                 width,
                 Channels::Rgb,
                 SampleType::U8,
@@ -363,7 +399,8 @@ pub(crate) fn select_group_candidate_rect(
             }
             let mut cands = vec![rgb_cand];
             append_inter_candidates(
-                &mut cands, pixels, stride, reference, width, height, channels, sample, pulse,
+                &mut cands, pixels, stride, reference, probe_mode, width, height, channels, sample,
+                pulse,
             )?;
             if cands.len() == 1 {
                 return Ok((cands.pop().unwrap(), out));
@@ -452,7 +489,8 @@ pub(crate) fn select_group_candidate_rect(
             4,
         ));
         append_inter_candidates(
-            &mut cands, pixels, stride, reference, width, height, channels, sample, pulse,
+            &mut cands, pixels, stride, reference, probe_mode, width, height, channels, sample,
+            pulse,
         )?;
         select_best_candidate(cands, level, pulse)
     } else if is_2b_sample(sample) {
@@ -463,7 +501,8 @@ pub(crate) fn select_group_candidate_rect(
             cands.push(build_wide16_split(pixels, width, height, stride, nch, true));
         }
         append_inter_candidates(
-            &mut cands, pixels, stride, reference, width, height, channels, sample, pulse,
+            &mut cands, pixels, stride, reference, probe_mode, width, height, channels, sample,
+            pulse,
         )?;
         if cands.len() > 1 {
             select_best_candidate(cands, level, pulse)
@@ -477,7 +516,8 @@ pub(crate) fn select_group_candidate_rect(
         let mut cands =
             build_generic_split_candidates(pixels, width, height, stride, channels, sample, pulse)?;
         append_inter_candidates(
-            &mut cands, pixels, stride, reference, width, height, channels, sample, pulse,
+            &mut cands, pixels, stride, reference, probe_mode, width, height, channels, sample,
+            pulse,
         )?;
         select_best_candidate(cands, level, pulse)
     }

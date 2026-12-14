@@ -583,6 +583,7 @@ impl FrameEncoder {
                             rh,
                             ri.channels,
                             ri.sample,
+                            crate::v4::inter_delta::InterProbeMode::Video,
                         )
                     }
                     _ => true,
@@ -601,6 +602,7 @@ impl FrameEncoder {
                         Some((refr, rb)),
                         &[],
                         None,
+                        crate::v4::inter_delta::InterProbeMode::Video,
                         pulse,
                     )?;
                     if full_canvas && !c.rans_nctx {
@@ -923,6 +925,7 @@ fn encode_inter(
             c,
             (refr, refr_stride),
             allow_inter_zstd,
+            crate::v4::inter_delta::InterProbeMode::Video,
             pulse,
         ),
         Lowered::Lossy(c) => crate::lossy::encode_lossy_v4_frame_with_progress(
