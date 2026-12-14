@@ -52,13 +52,13 @@ pub(crate) fn span8_skip_len_cap(
     channels: Channels,
     sample: SampleType,
 ) -> Option<usize> {
-    if sample != SampleType::U8 || !matches!(channels, Channels::Rgb | Channels::Rgba) {
+    let bpp = channels.count() * sample.bytes();
+    if !super::supports_format(channels, sample) || !(1..=4).contains(&bpp) {
         return None;
     }
-    let ch = channels.count();
     let row_flags = rows.div_ceil(8);
     let ops = rows.checked_mul(width.div_ceil(8))?.div_ceil(4);
-    let pixels = width.checked_mul(rows)?.checked_mul(ch)?;
+    let pixels = width.checked_mul(rows)?.checked_mul(bpp)?;
     row_flags.checked_add(ops)?.checked_add(pixels)
 }
 
@@ -125,14 +125,14 @@ pub(crate) fn span8_skip_expanded_len(
     channels: Channels,
     sample: SampleType,
 ) -> Result<usize, Error> {
+    let bpp = channels.count() * sample.bytes();
     if width == 0
         || rows == 0
-        || sample != SampleType::U8
-        || !matches!(channels, Channels::Rgb | Channels::Rgba)
+        || !super::supports_format(channels, sample)
+        || !(1..=4).contains(&bpp)
     {
         return Err(BAD_SPAN8);
     }
-    let ch = channels.count();
     let row_flags_len = rows.div_ceil(8);
     if data.len() < row_flags_len {
         return Err(BAD_SPAN8);
@@ -161,7 +161,7 @@ pub(crate) fn span8_skip_expanded_len(
     let (solid_cnt, lit_px) = count_span8_ops(ops, coded_rows, sp_cnt, total_ops, last_sw)?;
     let payload_bytes = solid_cnt
         .checked_add(lit_px)
-        .and_then(|n| n.checked_mul(ch))
+        .and_then(|n| n.checked_mul(bpp))
         .ok_or(Error::TooLarge)?;
     ops_end.checked_add(payload_bytes).ok_or(Error::TooLarge)
 }
@@ -302,12 +302,14 @@ pub(crate) fn try_forward_span8_skip_u8(
     out: &mut Vec<u8>,
     pulse: &dyn Pulse,
 ) -> Result<bool, Error> {
-    if sample != SampleType::U8 {
+    if !super::supports_format(channels, sample) {
         return Ok(false);
     }
-    match channels {
-        Channels::Rgb => encode_span8_ch::<3>(pixels, stride, width, rows, true, out, pulse),
-        Channels::Rgba => encode_span8_ch::<4>(pixels, stride, width, rows, true, out, pulse),
+    match channels.count() * sample.bytes() {
+        1 => encode_span8_ch::<1>(pixels, stride, width, rows, true, out, pulse),
+        2 => encode_span8_ch::<2>(pixels, stride, width, rows, true, out, pulse),
+        3 => encode_span8_ch::<3>(pixels, stride, width, rows, true, out, pulse),
+        4 => encode_span8_ch::<4>(pixels, stride, width, rows, true, out, pulse),
         _ => Ok(false),
     }
 }
@@ -325,12 +327,14 @@ pub(crate) fn forward_span8_skip_u8(
     out: &mut Vec<u8>,
     pulse: &dyn Pulse,
 ) -> Result<(), Error> {
-    if sample != SampleType::U8 {
+    if !super::supports_format(channels, sample) {
         return Err(Error::InvalidInput("V4 span8-skip format"));
     }
-    let ok = match channels {
-        Channels::Rgb => encode_span8_ch::<3>(pixels, stride, width, rows, false, out, pulse)?,
-        Channels::Rgba => encode_span8_ch::<4>(pixels, stride, width, rows, false, out, pulse)?,
+    let ok = match channels.count() * sample.bytes() {
+        1 => encode_span8_ch::<1>(pixels, stride, width, rows, false, out, pulse)?,
+        2 => encode_span8_ch::<2>(pixels, stride, width, rows, false, out, pulse)?,
+        3 => encode_span8_ch::<3>(pixels, stride, width, rows, false, out, pulse)?,
+        4 => encode_span8_ch::<4>(pixels, stride, width, rows, false, out, pulse)?,
         _ => return Err(Error::InvalidInput("V4 span8-skip format")),
     };
     if ok {
@@ -679,12 +683,14 @@ pub(crate) fn inverse_span8_skip_u8(
     _scratch: &mut FilterScratch,
     check_row: &mut dyn FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
-    if width == 0 || rows == 0 || sample != SampleType::U8 {
+    if width == 0 || rows == 0 || !super::supports_format(channels, sample) {
         return Err(BAD_SPAN8);
     }
-    match channels {
-        Channels::Rgb => inverse_span8_ch::<3, 24>(raw, width, rows, output, stride, check_row),
-        Channels::Rgba => inverse_span8_ch::<4, 32>(raw, width, rows, output, stride, check_row),
+    match channels.count() * sample.bytes() {
+        1 => inverse_span8_ch::<1, 8>(raw, width, rows, output, stride, check_row),
+        2 => inverse_span8_ch::<2, 16>(raw, width, rows, output, stride, check_row),
+        3 => inverse_span8_ch::<3, 24>(raw, width, rows, output, stride, check_row),
+        4 => inverse_span8_ch::<4, 32>(raw, width, rows, output, stride, check_row),
         _ => Err(BAD_SPAN8),
     }
 }

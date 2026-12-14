@@ -219,7 +219,7 @@ fn validate_source(image: ImageRef<'_>) -> Result<(), Error> {
     let info = image.info;
     if !supports_filter_format(info.channels, info.sample) || info.width == 0 || info.height == 0 {
         return Err(Error::InvalidInput(
-            "V4 Zstd expects nonempty Gray/Scalar/RGB/RGBA U8/U16/F16",
+            "V4 Zstd expects nonempty admitted numeric pixel format",
         ));
     }
     info.validate_precision()?;

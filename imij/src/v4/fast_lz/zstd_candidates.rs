@@ -138,7 +138,7 @@ pub(crate) fn opaque_rgba_rgb_expanded_len(
     channels: Channels,
     sample: SampleType,
 ) -> Result<usize, Error> {
-    if channels != Channels::Rgba || sample != SampleType::U8 {
+    if channels.count() != 4 || !channels.has_alpha() || sample != SampleType::U8 {
         return Err(BAD_ZSTD_CANDIDATE);
     }
     let (&inner_id, inner_data) = data.split_first().ok_or(BAD_ZSTD_CANDIDATE)?;
@@ -167,7 +167,7 @@ fn forward_packed_rowmix<const CH: usize, const SG: bool>(
     sample: SampleType,
     out: &mut Vec<u8>,
 ) -> Result<(), Error> {
-    if channels.count() != CH || sample != SampleType::U8 {
+    if channels.count() != CH || !zstd_filter::is_1b_sample(sample) {
         return Err(Error::InvalidInput("V4 packed row-mix format"));
     }
     let row_bytes = width.checked_mul(CH).ok_or(Error::TooLarge)?;
@@ -211,13 +211,9 @@ pub(crate) fn forward_packed_rowmix_u8(
     out: &mut Vec<u8>,
     _pulse: &dyn Pulse,
 ) -> Result<(), Error> {
-    match channels {
-        Channels::Rgb => {
-            forward_packed_rowmix::<3, false>(pixels, stride, width, rows, channels, sample, out)
-        }
-        Channels::Rgba => {
-            forward_packed_rowmix::<4, false>(pixels, stride, width, rows, channels, sample, out)
-        }
+    match channels.count() {
+        3 => forward_packed_rowmix::<3, false>(pixels, stride, width, rows, channels, sample, out),
+        4 => forward_packed_rowmix::<4, false>(pixels, stride, width, rows, channels, sample, out),
         _ => Err(Error::InvalidInput("V4 packed row-mix format")),
     }
 }
@@ -234,13 +230,9 @@ pub(crate) fn forward_packed_rowmix_sg_u8(
     out: &mut Vec<u8>,
     _pulse: &dyn Pulse,
 ) -> Result<(), Error> {
-    match channels {
-        Channels::Rgb => {
-            forward_packed_rowmix::<3, true>(pixels, stride, width, rows, channels, sample, out)
-        }
-        Channels::Rgba => {
-            forward_packed_rowmix::<4, true>(pixels, stride, width, rows, channels, sample, out)
-        }
+    match channels.count() {
+        3 => forward_packed_rowmix::<3, true>(pixels, stride, width, rows, channels, sample, out),
+        4 => forward_packed_rowmix::<4, true>(pixels, stride, width, rows, channels, sample, out),
         _ => Err(Error::InvalidInput("V4 packed row-mix format")),
     }
 }
@@ -256,7 +248,7 @@ fn inverse_packed_rowmix<const CH: usize, const SG: bool>(
     scratch: &mut FilterScratch,
     check_row: &mut dyn FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
-    if channels.count() != CH || sample != SampleType::U8 {
+    if channels.count() != CH || !zstd_filter::is_1b_sample(sample) {
         return Err(BAD_ZSTD_CANDIDATE);
     }
     let row_bytes = width * CH;
@@ -295,11 +287,11 @@ pub(crate) fn inverse_packed_rowmix_u8(
     scratch: &mut FilterScratch,
     check_row: &mut dyn FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
-    match channels {
-        Channels::Rgb => inverse_packed_rowmix::<3, false>(
+    match channels.count() {
+        3 => inverse_packed_rowmix::<3, false>(
             raw, width, rows, channels, sample, output, stride, scratch, check_row,
         ),
-        Channels::Rgba => inverse_packed_rowmix::<4, false>(
+        4 => inverse_packed_rowmix::<4, false>(
             raw, width, rows, channels, sample, output, stride, scratch, check_row,
         ),
         _ => Err(BAD_ZSTD_CANDIDATE),
@@ -318,11 +310,11 @@ pub(crate) fn inverse_packed_rowmix_sg_u8(
     scratch: &mut FilterScratch,
     check_row: &mut dyn FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
-    match channels {
-        Channels::Rgb => inverse_packed_rowmix::<3, true>(
+    match channels.count() {
+        3 => inverse_packed_rowmix::<3, true>(
             raw, width, rows, channels, sample, output, stride, scratch, check_row,
         ),
-        Channels::Rgba => inverse_packed_rowmix::<4, true>(
+        4 => inverse_packed_rowmix::<4, true>(
             raw, width, rows, channels, sample, output, stride, scratch, check_row,
         ),
         _ => Err(BAD_ZSTD_CANDIDATE),
@@ -341,7 +333,7 @@ pub(crate) fn forward_packed_palette_rgb8(
     out: &mut Vec<u8>,
     _pulse: &dyn Pulse,
 ) -> Result<(), Error> {
-    if channels != Channels::Rgb || sample != SampleType::U8 {
+    if channels.count() != 3 || !zstd_filter::is_1b_sample(sample) {
         return Err(Error::InvalidInput("V4 packed palette format"));
     }
     let count = width.checked_mul(rows).ok_or(Error::TooLarge)?;
@@ -369,7 +361,7 @@ pub(crate) fn inverse_packed_palette_rgb8(
     _scratch: &mut FilterScratch,
     check_row: &mut dyn FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
-    if channels != Channels::Rgb || sample != SampleType::U8 {
+    if channels.count() != 3 || !zstd_filter::is_1b_sample(sample) {
         return Err(BAD_ZSTD_CANDIDATE);
     }
     let exact = packed_palette_expanded_len(raw, width, rows, channels, sample)?;
@@ -761,7 +753,7 @@ pub(crate) fn forward_opaque_rgba_rgb(
     out: &mut Vec<u8>,
     pulse: &dyn Pulse,
 ) -> Result<(), Error> {
-    if channels != Channels::Rgba || sample != SampleType::U8 {
+    if channels.count() != 4 || !channels.has_alpha() || sample != SampleType::U8 {
         return Err(Error::InvalidInput("V4 opaque-RGBA format"));
     }
     let rgba_row = width.checked_mul(4).ok_or(Error::TooLarge)?;
@@ -897,12 +889,12 @@ pub(crate) fn forward_palette_rowmix_u8(
     out: &mut Vec<u8>,
     _pulse: &dyn Pulse,
 ) -> Result<(), Error> {
-    if sample != SampleType::U8 || !matches!(channels, Channels::Rgb | Channels::Rgba) {
+    if !zstd_filter::is_1b_sample(sample) || !matches!(channels.count(), 3 | 4) {
         return Err(Error::InvalidInput("V4 palette row-mix format"));
     }
     let count = width.checked_mul(rows).ok_or(Error::TooLarge)?;
-    match channels {
-        Channels::Rgb => {
+    match channels.count() {
+        3 => {
             let mut px = Vec::new();
             px.try_reserve_exact(count).map_err(|_| Error::TooLarge)?;
             for y in 0..rows {
@@ -940,7 +932,7 @@ pub(crate) fn forward_palette_rowmix_u8(
             }
             Ok(())
         }
-        Channels::Rgba => {
+        4 => {
             let (palette, indices) = zstd_filter::make_rgba_palette(pixels, width, rows, stride)
                 .ok_or(Error::InvalidInput("V4 palette row-mix color count"))?;
             let (sorted, remapped) = zstd_filter::sort_rgba_palette_luminance(&palette, &indices);
@@ -1039,20 +1031,16 @@ pub(crate) fn inverse_palette_rowmix_u8(
     scratch: &mut FilterScratch,
     check_row: &mut dyn FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
-    if sample != SampleType::U8 || !matches!(channels, Channels::Rgb | Channels::Rgba) {
+    if !zstd_filter::is_1b_sample(sample) || !matches!(channels.count(), 3 | 4) {
         return Err(BAD_ZSTD_CANDIDATE);
     }
     let exact = palette_rowmix_expanded_len(raw, width, rows, channels, sample)?;
     if raw.len() != exact {
         return Err(BAD_ZSTD_CANDIDATE);
     }
-    match channels {
-        Channels::Rgb => {
-            inverse_palette_rowmix_ch::<3>(raw, width, rows, output, stride, scratch, check_row)
-        }
-        Channels::Rgba => {
-            inverse_palette_rowmix_ch::<4>(raw, width, rows, output, stride, scratch, check_row)
-        }
+    match channels.count() {
+        3 => inverse_palette_rowmix_ch::<3>(raw, width, rows, output, stride, scratch, check_row),
+        4 => inverse_palette_rowmix_ch::<4>(raw, width, rows, output, stride, scratch, check_row),
         _ => unreachable!(),
     }
 }

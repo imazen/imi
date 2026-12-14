@@ -6,9 +6,11 @@ use simd::{ROW_MED, ROW_PAETH, avg_u8, med_u8, paeth_u8};
 mod formats;
 #[cfg(feature = "encode")]
 mod rowmix6;
-pub(super) use formats::decode_other;
 #[cfg(feature = "encode")]
-pub(super) use formats::{build_four_planes_rowmix, build_wide16_split};
+pub(super) use formats::{
+    build_four_planes_rowmix, build_generic_split_candidates, build_wide16_split,
+};
+pub(super) use formats::{decode_generic_split, decode_other};
 #[cfg(feature = "encode")]
 pub(super) use rowmix6::{build_packed_rgb_rowmix6, build_three_planes_rowmix6};
 

@@ -426,12 +426,12 @@ fn encode_group_planar(
 ) -> Result<u8, Error> {
     let sb = sample.bytes();
     super::planar_pred::encode_group(pixels, stride, width, rows, channels.count(), sb, out)?;
-    Ok(match (channels, sb) {
-        (Channels::Rgb, 1) => FILTER_PLANAR_RGB8,
-        (Channels::Rgba, 1) => FILTER_PLANAR_RGBA8,
-        (Channels::Gray, 1) => FILTER_PLANAR_GRAY8,
-        (Channels::Rgb, _) => FILTER_PLANAR_RGB16,
-        (Channels::Rgba, _) => FILTER_PLANAR_RGBA16,
+    Ok(match (channels.count(), sb) {
+        (3, 1) => FILTER_PLANAR_RGB8,
+        (4, 1) => FILTER_PLANAR_RGBA8,
+        (1, 1) => FILTER_PLANAR_GRAY8,
+        (3, 2) => FILTER_PLANAR_RGB16,
+        (4, 2) => FILTER_PLANAR_RGBA16,
         _ => FILTER_PLANAR_GRAY16,
     })
 }
@@ -451,8 +451,8 @@ fn encode_group_filtered(
     let total = n.checked_mul(bpp).ok_or(Error::TooLarge)?;
     registry::ensure_zeroed(out, total, 0)?;
 
-    let id = match (channels, sample) {
-        (Channels::Rgb, SampleType::U8) => {
+    let id = match (channels.count(), sample.bytes()) {
+        (3, 1) => {
             let (gp, rest) = out.split_at_mut(n);
             let (rp, bp) = rest.split_at_mut(n);
             let mut prev_g = try_zeroed_vec(width, 0u8)?;
@@ -476,7 +476,7 @@ fn encode_group_filtered(
             }
             FILTER_PGD_RGB8
         }
-        (Channels::Rgba, SampleType::U8) => {
+        (4, 1) => {
             let (gp, rest) = out.split_at_mut(n);
             let (rp, rest) = rest.split_at_mut(n);
             let (bp, ap) = rest.split_at_mut(n);
@@ -505,7 +505,7 @@ fn encode_group_filtered(
             }
             FILTER_PGD_RGBA8
         }
-        (Channels::Gray, SampleType::U8) => {
+        (1, 1) => {
             let mut prev = try_zeroed_vec(width, 0u8)?;
             for y in 0..rows {
                 let row = &pixels[y * stride..][..width];
@@ -518,7 +518,7 @@ fn encode_group_filtered(
             }
             FILTER_VDELTA_GRAY8
         }
-        (Channels::Rgb, SampleType::U16 | SampleType::F16) => {
+        (3, 2) => {
             let (p_gh, rest) = out.split_at_mut(n);
             let (p_rh, rest) = rest.split_at_mut(n);
             let (p_bh, rest) = rest.split_at_mut(n);
@@ -553,7 +553,7 @@ fn encode_group_filtered(
             }
             FILTER_PGD_RGB16
         }
-        (Channels::Rgba, SampleType::U16 | SampleType::F16) => {
+        (4, 2) => {
             let (p_gh, rest) = out.split_at_mut(n);
             let (p_rh, rest) = rest.split_at_mut(n);
             let (p_bh, rest) = rest.split_at_mut(n);
@@ -596,7 +596,7 @@ fn encode_group_filtered(
             }
             FILTER_PGD_RGBA16
         }
-        (Channels::Gray, SampleType::U16 | SampleType::F16) => {
+        (1, 2) => {
             let (p_hi, p_lo) = out.split_at_mut(n);
             let mut prev = try_zeroed_vec(width, 0u16)?;
             for y in 0..rows {

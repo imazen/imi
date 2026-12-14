@@ -929,3 +929,137 @@ fn dict_id_rule_rejects_zero_id_in_shared_context_and_frames() {
         ));
     }
 }
+
+#[test]
+fn generic_split_and_geometry_generalized_tag1_roundtrip_all_formats() {
+    let all_channels = [
+        Channels::Gray,
+        Channels::GrayAlpha,
+        Channels::Rgb,
+        Channels::Rgba,
+        Channels::Cmyk,
+        Channels::Oklab,
+        Channels::OklabAlpha,
+        Channels::Scalar,
+        Channels::Perceptual,
+        Channels::PerceptualAlpha,
+    ];
+    let mut all_samples = vec![SampleType::U8, SampleType::U16, SampleType::F16];
+    #[cfg(feature = "extended")]
+    all_samples.extend_from_slice(&[
+        SampleType::I8,
+        SampleType::I16,
+        SampleType::U32,
+        SampleType::I32,
+        SampleType::F32,
+        SampleType::U64,
+        SampleType::I64,
+        SampleType::F64,
+    ]);
+
+    let (w, h) = (13usize, 11usize);
+    let mut scratch = ZstdFilterScratch::default();
+    for &ch in &all_channels {
+        for &sample in &all_samples {
+            assert!(supports_filter_format(ch, sample), "{ch:?}/{sample:?}");
+            let bpp = ch.count() * sample.bytes();
+            let rb = w * bpp;
+            let px: Vec<u8> = (0..h * rb)
+                .map(|i| ((i * 37 + (i / bpp) * 13 + (i % bpp) * 53) & 0xff) as u8)
+                .collect();
+
+            // 1. Direct Zstd full-file encode & decode across every CH_ALL x S_FAST_LZ format.
+            let mut info = crate::ImageInfo::new(w as u32, h as u32, ch, sample);
+            if matches!(ch, Channels::Perceptual | Channels::PerceptualAlpha) {
+                info = info.with_parametric_cicp(crate::ParametricCicp::from_perceptual_space(
+                    crate::PerceptualSpace::Oklch,
+                ));
+            }
+            let file = encode_direct(
+                ImageRef::packed(&px, &info),
+                &Metadata::default(),
+                16,
+                1,
+                ZstdFilterProfile::FastSimd,
+                1,
+                false,
+                None,
+                &[],
+                None,
+                &how_far::NoPulse,
+            )
+            .unwrap_or_else(|e| panic!("encode_direct {ch:?}/{sample:?}: {e:?}"));
+            let (dec_info, dec_px) =
+                crate::decode(&file).unwrap_or_else(|e| panic!("decode {ch:?}/{sample:?}: {e:?}"));
+            assert_eq!(dec_info, info);
+            assert_eq!(dec_px, px, "direct Zstd mismatch {ch:?}/{sample:?}");
+
+            // 2. KIND_GENERIC_SPLIT (15) flags = 0, 1, 2 accepted on EVERY CH_ALL x S_FAST_LZ.
+            let cands = rowmix::build_generic_split_candidates(
+                &px,
+                w,
+                h,
+                rb,
+                ch,
+                sample,
+                &how_far::NoPulse,
+            )
+            .unwrap();
+            assert_eq!(cands.len(), 3);
+            for (flag_idx, cand) in cands.iter().enumerate() {
+                assert_eq!(cand.header, [KIND_GENERIC_SPLIT, flag_idx as u8]);
+                let pkt = cand.emit(1).unwrap();
+                let stride = rb + 5;
+                let mut out = vec![0x5au8; h * stride];
+                let mut polls = 0usize;
+                decode_filter_group(
+                    (w, h),
+                    ch,
+                    sample,
+                    &pkt,
+                    &mut out,
+                    stride,
+                    &mut scratch,
+                    None,
+                    false,
+                    &mut || {
+                        polls += 1;
+                        Ok(())
+                    },
+                )
+                .unwrap_or_else(|e| {
+                    panic!("KIND_GENERIC_SPLIT flag={flag_idx} {ch:?}/{sample:?}: {e:?}")
+                });
+                assert_eq!(polls, h);
+                for y in 0..h {
+                    assert_eq!(&out[y * stride..y * stride + rb], &px[y * rb..(y + 1) * rb]);
+                    assert!(
+                        out[y * stride + rb..(y + 1) * stride]
+                            .iter()
+                            .all(|&b| b == 0x5a)
+                    );
+                }
+            }
+
+            // 3. KIND_GENERIC_SPLIT flags >= 3 rejected as Corrupt.
+            let mut bad_pkt = cands[0].emit(1).unwrap();
+            bad_pkt[1] = 3;
+            let mut out = vec![0u8; h * rb];
+            assert!(matches!(
+                decode_filter_group(
+                    (w, h),
+                    ch,
+                    sample,
+                    &bad_pkt,
+                    &mut out,
+                    rb,
+                    &mut scratch,
+                    None,
+                    false,
+                    &mut || Ok(()),
+                ),
+                Err(Error::Corrupt(_))
+            ));
+        }
+    }
+}

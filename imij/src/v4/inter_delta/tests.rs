@@ -117,13 +117,28 @@ fn simd_token_permutations_bit_exact_temp_sub_and_sg_planar() {
 
 #[test]
 fn temp_span8_roundtrip_all_channels_and_canonical_checks() {
-    for &ch in &[
-        Channels::Gray,
-        Channels::Scalar,
-        Channels::Rgb,
-        Channels::Rgba,
-    ] {
-        let bpp = ch.count();
+    let mut formats = vec![
+        (Channels::Gray, SampleType::U8),
+        (Channels::Scalar, SampleType::U8),
+        (Channels::GrayAlpha, SampleType::U8),
+        (Channels::Gray, SampleType::U16),
+        (Channels::Scalar, SampleType::F16),
+        (Channels::Rgb, SampleType::U8),
+        (Channels::Oklab, SampleType::U8),
+        (Channels::Perceptual, SampleType::U8),
+        (Channels::Rgba, SampleType::U8),
+        (Channels::Cmyk, SampleType::U8),
+        (Channels::GrayAlpha, SampleType::U16),
+    ];
+    #[cfg(feature = "extended")]
+    formats.extend_from_slice(&[
+        (Channels::Scalar, SampleType::U32),
+        (Channels::Gray, SampleType::F32),
+        (Channels::Oklab, SampleType::I8),
+        (Channels::Gray, SampleType::I16),
+    ]);
+    for &(ch, sample) in &formats {
+        let bpp = ch.count() * sample.bytes();
         for &(w, h) in &[(1, 1), (7, 3), (8, 8), (33, 17), (73, 19)] {
             let rb = w * bpp;
             let prev = make_pattern(w, h, bpp, 0x1234_5678 ^ (w as u64 * 17 + h as u64));
@@ -182,16 +197,16 @@ fn temp_span8_roundtrip_all_channels_and_canonical_checks() {
                     w,
                     h,
                     ch,
-                    SampleType::U8,
+                    sample,
                     use_delta,
                     &mut body,
                     &how_far::NoPulse,
                 )
                 .unwrap();
-                let cap = temp_span8_len_cap(w, h, ch, SampleType::U8).unwrap();
+                let cap = temp_span8_len_cap(w, h, ch, sample).unwrap();
                 assert!(body.len() <= cap);
                 assert_eq!(
-                    temp_span8_expanded_len(&body, w, h, ch, SampleType::U8, use_delta).unwrap(),
+                    temp_span8_expanded_len(&body, w, h, ch, sample, use_delta).unwrap(),
                     body.len()
                 );
 
@@ -209,7 +224,7 @@ fn temp_span8_roundtrip_all_channels_and_canonical_checks() {
                             w,
                             h,
                             ch,
-                            SampleType::U8,
+                            sample,
                             use_delta,
                             &mut out,
                             stride,

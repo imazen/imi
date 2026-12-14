@@ -261,7 +261,7 @@ pub enum Channels {
 }
 
 impl Channels {
-    pub fn count(self) -> usize {
+    pub const fn count(self) -> usize {
         match self {
             Self::Gray | Self::Scalar => 1,
             Self::GrayAlpha => 2,
@@ -269,7 +269,7 @@ impl Channels {
             Self::Rgba | Self::Cmyk | Self::OklabAlpha | Self::PerceptualAlpha => 4,
         }
     }
-    pub fn has_alpha(self) -> bool {
+    pub const fn has_alpha(self) -> bool {
         matches!(
             self,
             Channels::GrayAlpha | Channels::Rgba | Channels::OklabAlpha | Channels::PerceptualAlpha
@@ -368,7 +368,7 @@ pub enum SampleType {
 }
 
 impl SampleType {
-    pub fn bytes(self) -> usize {
+    pub const fn bytes(self) -> usize {
         match self {
             SampleType::U8 | SampleType::I8 => 1,
             SampleType::U16 | SampleType::F16 | SampleType::I16 => 2,

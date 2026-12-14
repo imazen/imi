@@ -184,6 +184,8 @@ fn select_group_rgb8(
     raw_stride: usize,
     reference: Option<(&[u8], usize)>,
     width: usize,
+    channels: Channels,
+    sample: SampleType,
     profile: ZstdFilterProfile,
     level: i32,
     pulse: &dyn Pulse,
@@ -244,8 +246,8 @@ fn select_group_rgb8(
         reference,
         width,
         height,
-        Channels::Rgb,
-        SampleType::U8,
+        channels,
+        sample,
         pulse,
     )?;
     select_best_candidate(candidates, level, pulse)
@@ -274,42 +276,44 @@ pub(crate) fn select_group_candidate_rect(
         check_extent(width, height, bpp, prev_stride, prev.len())?;
     }
 
-    match (channels, sample) {
-        (Channels::Rgb, SampleType::U8) => {
-            let mut packed = Vec::new();
-            packed
-                .try_reserve_exact(width * height)
-                .map_err(|_| Error::TooLarge)?;
-            for y in 0..height {
-                check_cancel(pulse)?;
-                let row = &pixels[y * stride..][..width * 3];
-                for &[r, g, b] in row.as_chunks::<3>().0 {
-                    packed.push(u32::from_le_bytes([r, g, b, 0]));
-                }
+    if !supports_filter_format(channels, sample) {
+        return Err(Error::InvalidInput("unsupported direct-Zstd pixel format"));
+    }
+    let nch = channels.count();
+    if nch == 3 && is_1b_sample(sample) {
+        let mut packed = Vec::new();
+        packed
+            .try_reserve_exact(width * height)
+            .map_err(|_| Error::TooLarge)?;
+        for y in 0..height {
+            check_cancel(pulse)?;
+            let row = &pixels[y * stride..][..width * 3];
+            for &[r, g, b] in row.as_chunks::<3>().0 {
+                packed.push(u32::from_le_bytes([r, g, b, 0]));
             }
-            select_group_rgb8(
-                &packed, pixels, stride, reference, width, profile, level, pulse,
-            )
         }
-        (Channels::Gray | Channels::Scalar, SampleType::U8) => {
-            let mut raw = Vec::with_capacity(width * height);
-            for y in 0..height {
-                check_cancel(pulse)?;
-                raw.extend_from_slice(&pixels[y * stride..][..width]);
-            }
-            let c_raw = Candidate {
-                header: vec![KIND_GRAY8, GRAY_SUB_RAW],
-                body: raw,
-            };
-            let c_mix = build_gray8_rowmix(pixels, width, height, stride);
-            let mut cands = vec![c_raw, c_mix];
-            append_inter_candidates(
-                &mut cands, pixels, stride, reference, width, height, channels, sample, pulse,
-            )?;
-            select_best_candidate(cands, level, pulse)
+        select_group_rgb8(
+            &packed, pixels, stride, reference, width, channels, sample, profile, level, pulse,
+        )
+    } else if nch == 1 && is_1b_sample(sample) {
+        let mut raw = Vec::with_capacity(width * height);
+        for y in 0..height {
+            check_cancel(pulse)?;
+            raw.extend_from_slice(&pixels[y * stride..][..width]);
         }
-        (Channels::Rgba, SampleType::U8) => {
-            let mut all_opaque = true;
+        let c_raw = Candidate {
+            header: vec![KIND_GRAY8, GRAY_SUB_RAW],
+            body: raw,
+        };
+        let c_mix = build_gray8_rowmix(pixels, width, height, stride);
+        let mut cands = vec![c_raw, c_mix];
+        append_inter_candidates(
+            &mut cands, pixels, stride, reference, width, height, channels, sample, pulse,
+        )?;
+        select_best_candidate(cands, level, pulse)
+    } else if nch == 4 && is_1b_sample(sample) {
+        let mut all_opaque = channels.has_alpha() && sample == SampleType::U8;
+        if all_opaque {
             'check: for y in 0..height {
                 check_cancel(pulse)?;
                 let row = &pixels[y * stride..][..width * 4];
@@ -320,135 +324,161 @@ pub(crate) fn select_group_candidate_rect(
                     }
                 }
             }
-            if all_opaque {
-                let mut packed = Vec::new();
-                packed
-                    .try_reserve_exact(width * height)
-                    .map_err(|_| Error::TooLarge)?;
-                for y in 0..height {
-                    check_cancel(pulse)?;
-                    let row = &pixels[y * stride..][..width * 4];
-                    for &[r, g, b, _] in row.as_chunks::<4>().0 {
-                        packed.push(u32::from_le_bytes([r, g, b, 0]));
-                    }
-                }
-                let (mut rgb_cand, rgb_unit) =
-                    select_group_rgb8(&packed, pixels, stride, None, width, profile, level, pulse)?;
-                let mut header = Vec::with_capacity(2 + rgb_cand.header.len());
-                header.push(KIND_RGBA8);
-                header.push(RGBA_SUB_OPAQUE_RGB);
-                header.extend_from_slice(&rgb_cand.header);
-                rgb_cand.header = header;
-                let mut out = Vec::with_capacity(2 + rgb_unit.len());
-                out.push(KIND_RGBA8);
-                out.push(RGBA_SUB_OPAQUE_RGB);
-                out.extend_from_slice(&rgb_unit);
-                if reference.is_none() {
-                    return Ok((rgb_cand, out));
-                }
-                let mut cands = vec![rgb_cand];
-                append_inter_candidates(
-                    &mut cands, pixels, stride, reference, width, height, channels, sample, pulse,
-                )?;
-                if cands.len() == 1 {
-                    return Ok((cands.pop().unwrap(), out));
-                }
-                return select_best_candidate(cands, level, pulse);
-            }
-            let mut cands = Vec::with_capacity(5);
-            if let Some((palette, indices)) = make_rgba_palette(pixels, width, height, stride) {
-                let mut header = Vec::with_capacity(3 + palette.len() * 4);
-                header.push(KIND_RGBA8);
-                header.push(RGBA_SUB_PALETTE);
-                header.push((palette.len() - 1) as u8);
-                for &c in &palette {
-                    header.extend_from_slice(&c);
-                }
-                if palette.len() == 1 {
-                    let pkt = header.clone();
-                    return Ok((
-                        Candidate {
-                            header,
-                            body: Vec::new(),
-                        },
-                        pkt,
-                    ));
-                }
-                let body = build_palette_row_mix_body(&indices, width, height);
-                cands.push(Candidate { header, body });
-            }
-            let n = width * height;
-            let mut pg = Vec::with_capacity(n);
-            let mut pdr = Vec::with_capacity(n);
-            let mut pdb = Vec::with_capacity(n);
-            let mut pa = Vec::with_capacity(n);
-            let mut packed_raw = Vec::with_capacity(n * 4);
-            let mut packed_sg = Vec::with_capacity(n * 4);
+        }
+        if all_opaque {
+            let mut packed = Vec::new();
+            packed
+                .try_reserve_exact(width * height)
+                .map_err(|_| Error::TooLarge)?;
             for y in 0..height {
                 check_cancel(pulse)?;
                 let row = &pixels[y * stride..][..width * 4];
-                for &[r, g, b, a] in row.as_chunks::<4>().0 {
-                    let dr = r.wrapping_sub(g);
-                    let db = b.wrapping_sub(g);
-                    pg.push(g);
-                    pdr.push(dr);
-                    pdb.push(db);
-                    pa.push(a);
-                    packed_raw.extend_from_slice(&[r, g, b, a]);
-                    packed_sg.extend_from_slice(&[dr, g, db, a]);
+                for &[r, g, b, _] in row.as_chunks::<4>().0 {
+                    packed.push(u32::from_le_bytes([r, g, b, 0]));
                 }
             }
+            let (mut rgb_cand, rgb_unit) = select_group_rgb8(
+                &packed,
+                pixels,
+                stride,
+                None,
+                width,
+                Channels::Rgb,
+                SampleType::U8,
+                profile,
+                level,
+                pulse,
+            )?;
+            let mut header = Vec::with_capacity(2 + rgb_cand.header.len());
+            header.push(KIND_RGBA8);
+            header.push(RGBA_SUB_OPAQUE_RGB);
+            header.extend_from_slice(&rgb_cand.header);
+            rgb_cand.header = header;
+            let mut out = Vec::with_capacity(2 + rgb_unit.len());
+            out.push(KIND_RGBA8);
+            out.push(RGBA_SUB_OPAQUE_RGB);
+            out.extend_from_slice(&rgb_unit);
+            if reference.is_none() {
+                return Ok((rgb_cand, out));
+            }
+            let mut cands = vec![rgb_cand];
+            append_inter_candidates(
+                &mut cands, pixels, stride, reference, width, height, channels, sample, pulse,
+            )?;
+            if cands.len() == 1 {
+                return Ok((cands.pop().unwrap(), out));
+            }
+            return select_best_candidate(cands, level, pulse);
+        }
+        let mut cands = Vec::with_capacity(6);
+        if let Some((palette, indices)) = make_rgba_palette(pixels, width, height, stride) {
+            let mut header = Vec::with_capacity(3 + palette.len() * 4);
+            header.push(KIND_RGBA8);
+            header.push(RGBA_SUB_PALETTE);
+            header.push((palette.len() - 1) as u8);
+            for &c in &palette {
+                header.extend_from_slice(&c);
+            }
+            if palette.len() == 1 {
+                let pkt = header.clone();
+                return Ok((
+                    Candidate {
+                        header,
+                        body: Vec::new(),
+                    },
+                    pkt,
+                ));
+            }
+            let body = build_palette_row_mix_body(&indices, width, height);
+            cands.push(Candidate { header, body });
+        }
+        let n = width * height;
+        let mut pr = Vec::with_capacity(n);
+        let mut pg = Vec::with_capacity(n);
+        let mut pb = Vec::with_capacity(n);
+        let mut pdr = Vec::with_capacity(n);
+        let mut pdb = Vec::with_capacity(n);
+        let mut pa = Vec::with_capacity(n);
+        let mut packed_raw = Vec::with_capacity(n * 4);
+        let mut packed_sg = Vec::with_capacity(n * 4);
+        for y in 0..height {
+            check_cancel(pulse)?;
+            let row = &pixels[y * stride..][..width * 4];
+            for &[r, g, b, a] in row.as_chunks::<4>().0 {
+                let dr = r.wrapping_sub(g);
+                let db = b.wrapping_sub(g);
+                pr.push(r);
+                pg.push(g);
+                pb.push(b);
+                pdr.push(dr);
+                pdb.push(db);
+                pa.push(a);
+                packed_raw.extend_from_slice(&[r, g, b, a]);
+                packed_sg.extend_from_slice(&[dr, g, db, a]);
+            }
+        }
+        if channels != Channels::Rgba {
             cands.push(build_four_planes_rowmix(
-                vec![KIND_RGBA8, RGBA_SUB_4PLANE_ROWMIX, 1],
+                vec![KIND_RGBA8, RGBA_SUB_4PLANE_ROWMIX, 0],
+                &pr,
                 &pg,
-                &pdr,
-                &pdb,
+                &pb,
                 &pa,
                 width,
                 height,
             ));
-            cands.push(build_packed_bytes_rowmix(
-                vec![KIND_RGBA8, RGBA_SUB_PACKED_ROWMIX, 0],
-                &packed_raw,
-                width,
-                height,
-                4,
-            ));
-            cands.push(build_packed_bytes_rowmix(
-                vec![KIND_RGBA8, RGBA_SUB_PACKED_ROWMIX, 1],
-                &packed_sg,
-                width,
-                height,
-                4,
-            ));
-            append_inter_candidates(
-                &mut cands, pixels, stride, reference, width, height, channels, sample, pulse,
-            )?;
+        }
+        cands.push(build_four_planes_rowmix(
+            vec![KIND_RGBA8, RGBA_SUB_4PLANE_ROWMIX, 1],
+            &pg,
+            &pdr,
+            &pdb,
+            &pa,
+            width,
+            height,
+        ));
+        cands.push(build_packed_bytes_rowmix(
+            vec![KIND_RGBA8, RGBA_SUB_PACKED_ROWMIX, 0],
+            &packed_raw,
+            width,
+            height,
+            4,
+        ));
+        cands.push(build_packed_bytes_rowmix(
+            vec![KIND_RGBA8, RGBA_SUB_PACKED_ROWMIX, 1],
+            &packed_sg,
+            width,
+            height,
+            4,
+        ));
+        append_inter_candidates(
+            &mut cands, pixels, stride, reference, width, height, channels, sample, pulse,
+        )?;
+        select_best_candidate(cands, level, pulse)
+    } else if is_2b_sample(sample) {
+        let c_raw = build_wide16_split(pixels, width, height, stride, nch, false);
+        let mut cands = Vec::with_capacity(3);
+        cands.push(c_raw);
+        if nch >= 3 {
+            cands.push(build_wide16_split(pixels, width, height, stride, nch, true));
+        }
+        append_inter_candidates(
+            &mut cands, pixels, stride, reference, width, height, channels, sample, pulse,
+        )?;
+        if cands.len() > 1 {
             select_best_candidate(cands, level, pulse)
+        } else {
+            check_cancel(pulse)?;
+            let c_raw = cands.pop().unwrap();
+            let pkt = c_raw.emit(level)?;
+            Ok((c_raw, pkt))
         }
-        (
-            ch @ (Channels::Gray | Channels::Scalar | Channels::Rgb | Channels::Rgba),
-            SampleType::U16 | SampleType::F16,
-        ) => {
-            let nch = ch.count();
-            let c_raw = build_wide16_split(pixels, width, height, stride, nch, false);
-            let mut cands = Vec::with_capacity(3);
-            cands.push(c_raw);
-            if nch >= 3 {
-                cands.push(build_wide16_split(pixels, width, height, stride, nch, true));
-            }
-            append_inter_candidates(
-                &mut cands, pixels, stride, reference, width, height, channels, sample, pulse,
-            )?;
-            if cands.len() > 1 {
-                select_best_candidate(cands, level, pulse)
-            } else {
-                check_cancel(pulse)?;
-                let c_raw = cands.pop().unwrap();
-                let pkt = c_raw.emit(level)?;
-                Ok((c_raw, pkt))
-            }
-        }
-        _ => Err(Error::InvalidInput("unsupported direct-Zstd pixel format")),
+    } else {
+        let mut cands =
+            build_generic_split_candidates(pixels, width, height, stride, channels, sample, pulse)?;
+        append_inter_candidates(
+            &mut cands, pixels, stride, reference, width, height, channels, sample, pulse,
+        )?;
+        select_best_candidate(cands, level, pulse)
     }
 }

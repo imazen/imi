@@ -63,6 +63,11 @@ pub(crate) const KIND_TEMP_SUB: u8 = 11;
 pub(crate) const KIND_TEMP_SUB_SG_PLANAR: u8 = 12;
 pub(crate) const KIND_TEMP_SPAN8_UP: u8 = 13;
 pub(crate) const KIND_TEMP_SPAN8_DELTA: u8 = 14;
+pub(crate) const KIND_GENERIC_SPLIT: u8 = 15;
+
+const GENERIC_RAW: u8 = 0;
+const GENERIC_BYTE_PLANES: u8 = 1;
+const GENERIC_BYTE_PLANES_ROWMIX: u8 = 2;
 
 const GRAY_SUB_RAW: u8 = 0;
 const GRAY_SUB_ROWMIX: u8 = 1;
@@ -89,11 +94,28 @@ fn check_cancel(pulse: &dyn Pulse) -> Result<(), Error> {
     pulse.check().map_err(|_| Error::Cancelled)
 }
 
+#[inline]
+pub(crate) const fn is_1b_sample(sample: SampleType) -> bool {
+    match sample {
+        SampleType::U8 => true,
+        #[cfg(feature = "extended")]
+        SampleType::I8 => true,
+        _ => false,
+    }
+}
+
+#[inline]
+pub(crate) const fn is_2b_sample(sample: SampleType) -> bool {
+    match sample {
+        SampleType::U16 | SampleType::F16 => true,
+        #[cfg(feature = "extended")]
+        SampleType::I16 => true,
+        _ => false,
+    }
+}
+
 pub(crate) fn supports_filter_format(channels: Channels, sample: SampleType) -> bool {
-    matches!(
-        channels,
-        Channels::Gray | Channels::Scalar | Channels::Rgb | Channels::Rgba
-    ) && matches!(sample, SampleType::U8 | SampleType::U16 | SampleType::F16)
+    super::fast_lz::supports_format(channels, sample)
 }
 
 #[cfg(feature = "encode")]
@@ -240,6 +262,9 @@ pub(crate) fn decode_filter_group(
     check_row: &mut dyn FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
     let bpp = channels.count() * sample.bytes();
+    if !supports_filter_format(channels, sample) {
+        return Err(BAD_FILTER);
+    }
     if !group_fits(width, rows, bpp) {
         return Err(Error::TooLarge);
     }
@@ -266,7 +291,20 @@ pub(crate) fn decode_filter_group(
             check_row,
         );
     }
-    if (channels, sample) == (Channels::Rgb, SampleType::U8) {
+    if kind == KIND_GENERIC_SPLIT {
+        return rowmix::decode_generic_split(
+            (width, rows),
+            channels,
+            sample,
+            &mut reader,
+            output,
+            stride,
+            scratch,
+            shared,
+            check_row,
+        );
+    }
+    if channels.count() == 3 && is_1b_sample(sample) {
         rowmix::decode_rgb8_body(
             kind,
             &mut reader,

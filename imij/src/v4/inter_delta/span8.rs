@@ -36,10 +36,10 @@ pub(crate) fn temp_span8_len_cap(
     if !supports_temp_span8(channels, sample) || width == 0 || rows == 0 {
         return None;
     }
-    let ch = channels.count();
+    let bpp = channels.count() * sample.bytes();
     let row_flags = rows.div_ceil(8);
     let ops = rows.checked_mul(width.div_ceil(8))?.div_ceil(4);
-    let pixels = width.checked_mul(rows)?.checked_mul(ch)?;
+    let pixels = width.checked_mul(rows)?.checked_mul(bpp)?;
     row_flags.checked_add(ops)?.checked_add(pixels)
 }
 
@@ -132,7 +132,7 @@ fn parse_temp_span8<'a>(
     if width == 0 || rows == 0 || !supports_temp_span8(channels, sample) {
         return Err(BAD_INTER);
     }
-    let ch = channels.count();
+    let bpp = channels.count() * sample.bytes();
     let row_flags_len = rows.div_ceil(8);
     if data.len() < row_flags_len {
         return Err(BAD_INTER);
@@ -168,9 +168,9 @@ fn parse_temp_span8<'a>(
     let last_sw = width - (sp_cnt - 1) * 8;
     let (solid_cnt, delta_px, lit_px) =
         count_temp_span8_ops(ops, coded_rows, sp_cnt, last_sw, use_delta)?;
-    let solids_bytes = solid_cnt.checked_mul(ch).ok_or(Error::TooLarge)?;
-    let deltas_bytes = delta_px.checked_mul(ch).ok_or(Error::TooLarge)?;
-    let lits_bytes = lit_px.checked_mul(ch).ok_or(Error::TooLarge)?;
+    let solids_bytes = solid_cnt.checked_mul(bpp).ok_or(Error::TooLarge)?;
+    let deltas_bytes = delta_px.checked_mul(bpp).ok_or(Error::TooLarge)?;
+    let lits_bytes = lit_px.checked_mul(bpp).ok_or(Error::TooLarge)?;
     let solids_end = ops_end.checked_add(solids_bytes).ok_or(Error::TooLarge)?;
     let deltas_end = solids_end
         .checked_add(deltas_bytes)
@@ -480,11 +480,18 @@ pub(crate) fn inverse_temp_span8(
     if !supports_temp_span8(channels, sample) {
         return Err(BAD_INTER);
     }
-    match (channels.count(), use_delta) {
+    let bpp = channels.count() * sample.bytes();
+    match (bpp, use_delta) {
         (1, false) => inverse_temp_span8_ch::<1, 8, false>(
             raw, width, rows, channels, sample, output, stride, check_row,
         ),
         (1, true) => inverse_temp_span8_ch::<1, 8, true>(
+            raw, width, rows, channels, sample, output, stride, check_row,
+        ),
+        (2, false) => inverse_temp_span8_ch::<2, 16, false>(
+            raw, width, rows, channels, sample, output, stride, check_row,
+        ),
+        (2, true) => inverse_temp_span8_ch::<2, 16, true>(
             raw, width, rows, channels, sample, output, stride, check_row,
         ),
         (3, false) => inverse_temp_span8_ch::<3, 24, false>(
@@ -685,7 +692,8 @@ pub(crate) fn forward_temp_span8(
     if !supports_temp_span8(channels, sample) {
         return Err(Error::InvalidInput("V4 temp-span8 unsupported format"));
     }
-    match (channels.count(), use_delta) {
+    let bpp = channels.count() * sample.bytes();
+    match (bpp, use_delta) {
         (1, false) => forward_temp_span8_ch::<1, false>(
             cur,
             cur_stride,
@@ -697,6 +705,26 @@ pub(crate) fn forward_temp_span8(
             pulse,
         ),
         (1, true) => forward_temp_span8_ch::<1, true>(
+            cur,
+            cur_stride,
+            prev,
+            prev_stride,
+            width,
+            rows,
+            out,
+            pulse,
+        ),
+        (2, false) => forward_temp_span8_ch::<2, false>(
+            cur,
+            cur_stride,
+            prev,
+            prev_stride,
+            width,
+            rows,
+            out,
+            pulse,
+        ),
+        (2, true) => forward_temp_span8_ch::<2, true>(
             cur,
             cur_stride,
             prev,

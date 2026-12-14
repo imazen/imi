@@ -45,18 +45,26 @@ pub(super) const OP_SOLID: u8 = 1;
 pub(super) const OP_UP_OR_DELTA: u8 = 2;
 pub(super) const OP_LITERAL: u8 = 3;
 
-/// Whether `(channels, sample)` is admitted by `TempSubSgPlanar` (T2 = 24, T1 = 12).
+/// Whether `(channels, sample)` is admitted by `TempSubSgPlanar` (T2 = 24, T1 = 12):
+/// any 3- or 4-channel 1-byte sample format (`U8`, plus `I8` under `extended`).
 pub(crate) const fn supports_temp_sub_sg_planar(channels: Channels, sample: SampleType) -> bool {
-    matches!(channels, Channels::Rgb | Channels::Rgba) && matches!(sample, SampleType::U8)
+    matches!(channels.count(), 3 | 4) && super::zstd_filter::is_1b_sample(sample)
 }
 
 /// Whether `(channels, sample)` is admitted by `TempSpan8Up` / `TempSpan8Delta`
-/// (T2 = 25..=26, T1 = 13..=14): `Gray8`, `Scalar U8`, `RGB8`, and `RGBA8`.
+/// (T2 = 25..=26, T1 = 13..=14): any admitted `CH_ALL × S_FAST_LZ` format with
+/// `bpp = channels.count() * sample.bytes() ∈ {1, 2, 3, 4}`.
 pub(crate) const fn supports_temp_span8(channels: Channels, sample: SampleType) -> bool {
-    matches!(
-        channels,
-        Channels::Gray | Channels::Scalar | Channels::Rgb | Channels::Rgba
-    ) && matches!(sample, SampleType::U8)
+    let sample_ok = match sample {
+        SampleType::U8 | SampleType::U16 | SampleType::F16 => true,
+        #[cfg(feature = "extended")]
+        SampleType::I8 | SampleType::I16 | SampleType::U32 | SampleType::I32 | SampleType::F32 => {
+            true
+        }
+        _ => false,
+    };
+    let bpp = channels.count() * sample.bytes();
+    sample_ok && bpp >= 1 && bpp <= 4
 }
 
 // =============================================================================
@@ -339,10 +347,14 @@ pub(crate) fn forward_temp_sub_sg_planar(
     out: &mut Vec<u8>,
     pulse: &dyn Pulse,
 ) -> Result<(), Error> {
-    let ch = match channels {
-        Channels::Rgb => 3usize,
-        Channels::Rgba => 4usize,
-        _ => return Err(Error::InvalidInput("TempSubSgPlanar expects RGB8 or RGBA8")),
+    let ch = match channels.count() {
+        3 => 3usize,
+        4 => 4usize,
+        _ => {
+            return Err(Error::InvalidInput(
+                "TempSubSgPlanar expects 3- or 4-channel 1-byte format",
+            ));
+        }
     };
     let n = width.checked_mul(rows).ok_or(Error::TooLarge)?;
     let total = n.checked_mul(ch).ok_or(Error::TooLarge)?;
@@ -423,9 +435,9 @@ pub(crate) fn inverse_temp_sub_sg_planar(
     stride: usize,
     check_row: &mut dyn FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let ch = match channels {
-        Channels::Rgb => 3usize,
-        Channels::Rgba => 4usize,
+    let ch = match channels.count() {
+        3 => 3usize,
+        4 => 4usize,
         _ => return Err(BAD_INTER),
     };
     let n = width.checked_mul(rows).ok_or(Error::TooLarge)?;
