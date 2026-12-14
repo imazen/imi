@@ -250,16 +250,14 @@ pub(crate) fn plan(
 /// direct-Zstd encoding from `EncodeConfig` effort & decode speed.
 pub(crate) fn raw_bytes_zstd_params(cfg: &EncodeConfig) -> (i32, bool) {
     let effort = cfg.effort;
-    let tier = cfg.decode_speed.unwrap_or_else(|| {
-        if effort < 2.0 {
-            DecodeSpeed::Fastest
-        } else if effort < 5.0 {
-            DecodeSpeed::Fast
-        } else if effort < 8.5 {
-            DecodeSpeed::Balanced
-        } else {
-            DecodeSpeed::Compact
-        }
+    let tier = cfg.decode_speed.unwrap_or(if effort < 2.0 {
+        DecodeSpeed::Fastest
+    } else if effort < 5.0 {
+        DecodeSpeed::Fast
+    } else if effort < 8.5 {
+        DecodeSpeed::Balanced
+    } else {
+        DecodeSpeed::Compact
     });
     match tier {
         DecodeSpeed::Fastest => {

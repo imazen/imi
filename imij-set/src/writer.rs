@@ -158,6 +158,7 @@ impl<W: Write> Writer<W> {
     }
     /// Cooperatively cancellable, `whereat`-traced variant of [`Self::insert_with_metadata`].
     /// Checks `stop` before starting and every 64 KiB copied chunk (`<= 20 ms` latency).
+    #[allow(clippy::too_many_arguments)]
     pub fn insert_with_stop<R: Read>(
         &mut self,
         key: u64,
