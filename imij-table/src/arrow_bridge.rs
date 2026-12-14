@@ -9,10 +9,13 @@ use arrow_array::builder::{
     UInt16Builder, UInt32Builder, UInt64Builder,
 };
 use arrow_array::{
-    Array, ArrayRef, BinaryArray, BooleanArray, FixedSizeBinaryArray, Float32Array, Float64Array,
-    Int8Array, Int16Array, Int32Array, Int64Array, RecordBatch, StringArray, UInt8Array,
-    UInt16Array, UInt32Array, UInt64Array,
+    Array, ArrayRef, BinaryArray, BooleanArray, Date32Array, FixedSizeBinaryArray,
+    FixedSizeListArray, Float32Array, Float64Array, Int8Array, Int16Array, Int32Array, Int64Array,
+    RecordBatch, StringArray, TimestampMicrosecondArray, TimestampMillisecondArray,
+    TimestampNanosecondArray, TimestampSecondArray, UInt8Array, UInt16Array, UInt32Array,
+    UInt64Array,
 };
+use arrow_buffer::NullBuffer;
 use arrow_schema::{
     DataType, Field as ArrowField, Schema as ArrowSchema, TimeUnit as ArrowTimeUnit,
 };
@@ -20,7 +23,51 @@ use whereat::at;
 
 use crate::batch::{ColumnBatch, ColumnData};
 use crate::error::{TableError, TableResult};
-use crate::schema::{ColumnType, Field, TableSchema, TimeUnit};
+use crate::schema::{ColumnType, Field, ScalarKind, TableSchema, TimeUnit};
+
+fn scalar_kind_to_arrow(k: ScalarKind) -> TableResult<DataType> {
+    Ok(match k {
+        ScalarKind::U8 => DataType::UInt8,
+        ScalarKind::U16 => DataType::UInt16,
+        ScalarKind::U32 => DataType::UInt32,
+        ScalarKind::U64 => DataType::UInt64,
+        ScalarKind::I8 => DataType::Int8,
+        ScalarKind::I16 => DataType::Int16,
+        ScalarKind::I32 => DataType::Int32,
+        ScalarKind::I64 => DataType::Int64,
+        ScalarKind::F32 => DataType::Float32,
+        ScalarKind::F64 => DataType::Float64,
+        other => {
+            return Err(at!(TableError::Unsupported(format!(
+                "Arrow bridge does not map FixedSizeList item {other:?}"
+            ))));
+        }
+    })
+}
+
+fn scalar_kind_from_arrow(dt: &DataType) -> TableResult<ScalarKind> {
+    Ok(match dt {
+        DataType::UInt8 => ScalarKind::U8,
+        DataType::UInt16 => ScalarKind::U16,
+        DataType::UInt32 => ScalarKind::U32,
+        DataType::UInt64 => ScalarKind::U64,
+        DataType::Int8 => ScalarKind::I8,
+        DataType::Int16 => ScalarKind::I16,
+        DataType::Int32 => ScalarKind::I32,
+        DataType::Int64 => ScalarKind::I64,
+        DataType::Float32 => ScalarKind::F32,
+        DataType::Float64 => ScalarKind::F64,
+        other => {
+            return Err(at!(TableError::Unsupported(format!(
+                "Arrow FixedSizeList item {other:?} unsupported in bridge"
+            ))));
+        }
+    })
+}
+
+fn null_buffer_from_valid(valid: Option<&[u8]>) -> Option<NullBuffer> {
+    valid.map(|m| NullBuffer::from_iter(m.iter().map(|&b| b != 0)))
+}
 
 /// Convert an `imij-table` [`TableSchema`] to an Arrow [`ArrowSchema`].
 pub fn schema_to_arrow(schema: &TableSchema) -> TableResult<ArrowSchema> {
@@ -56,6 +103,10 @@ pub fn schema_to_arrow(schema: &TableSchema) -> TableResult<ArrowSchema> {
             ColumnType::Date32 => DataType::Date32,
             ColumnType::Uuid => DataType::FixedSizeBinary(16),
             ColumnType::FixedBinary { len } => DataType::FixedSizeBinary(*len as i32),
+            ColumnType::FixedSizeList { item, len } => DataType::FixedSizeList(
+                Arc::new(ArrowField::new("item", scalar_kind_to_arrow(*item)?, false)),
+                *len as i32,
+            ),
             other => {
                 return Err(at!(TableError::Unsupported(format!(
                     "Arrow bridge does not yet map {other:?}"
@@ -96,6 +147,10 @@ pub fn schema_from_arrow(schema: &ArrowSchema) -> TableResult<TableSchema> {
             },
             DataType::Date32 => ColumnType::Date32,
             DataType::FixedSizeBinary(n) if *n > 0 => ColumnType::FixedBinary { len: *n as u32 },
+            DataType::FixedSizeList(item_field, n) if *n > 0 => ColumnType::FixedSizeList {
+                item: scalar_kind_from_arrow(item_field.data_type())?,
+                len: *n as u32,
+            },
             other => {
                 return Err(at!(TableError::Unsupported(format!(
                     "Arrow DataType {other:?} unsupported in bridge"
@@ -116,7 +171,7 @@ pub fn schema_from_arrow(schema: &ArrowSchema) -> TableResult<TableSchema> {
 pub fn column_batch_to_record_batch(batch: &ColumnBatch) -> TableResult<RecordBatch> {
     let arrow_schema = Arc::new(schema_to_arrow(batch.schema())?);
     let mut arrays: Vec<ArrayRef> = Vec::with_capacity(batch.columns().len());
-    for col in batch.columns() {
+    for (field, col) in batch.schema().fields().iter().zip(batch.columns()) {
         let arr: ArrayRef = match col {
             ColumnData::U8 { values, valid } => {
                 let mut b = UInt8Builder::with_capacity(values.len());
@@ -185,26 +240,58 @@ pub fn column_batch_to_record_batch(batch: &ColumnBatch) -> TableResult<RecordBa
                 Arc::new(b.finish())
             }
             ColumnData::I32 { values, valid } => {
-                let mut b = Int32Builder::with_capacity(values.len());
-                for (i, &v) in values.iter().enumerate() {
-                    if valid.as_ref().is_some_and(|m| m[i] == 0) {
-                        b.append_null();
-                    } else {
-                        b.append_value(v);
+                let nulls = null_buffer_from_valid(valid.as_deref());
+                match field.col_type() {
+                    ColumnType::Date32 => Arc::new(Date32Array::new(values.clone().into(), nulls)),
+                    _ => {
+                        let mut b = Int32Builder::with_capacity(values.len());
+                        for (i, &v) in values.iter().enumerate() {
+                            if valid.as_ref().is_some_and(|m| m[i] == 0) {
+                                b.append_null();
+                            } else {
+                                b.append_value(v);
+                            }
+                        }
+                        Arc::new(b.finish())
                     }
                 }
-                Arc::new(b.finish())
             }
             ColumnData::I64 { values, valid } => {
-                let mut b = Int64Builder::with_capacity(values.len());
-                for (i, &v) in values.iter().enumerate() {
-                    if valid.as_ref().is_some_and(|m| m[i] == 0) {
-                        b.append_null();
-                    } else {
-                        b.append_value(v);
+                let nulls = null_buffer_from_valid(valid.as_deref());
+                match field.col_type() {
+                    ColumnType::Timestamp { unit, tz } => {
+                        let tz_arc: Option<Arc<str>> = tz.as_deref().map(Arc::from);
+                        match unit {
+                            TimeUnit::Seconds => Arc::new(
+                                TimestampSecondArray::new(values.clone().into(), nulls)
+                                    .with_timezone_opt(tz_arc),
+                            ),
+                            TimeUnit::Millis => Arc::new(
+                                TimestampMillisecondArray::new(values.clone().into(), nulls)
+                                    .with_timezone_opt(tz_arc),
+                            ),
+                            TimeUnit::Micros => Arc::new(
+                                TimestampMicrosecondArray::new(values.clone().into(), nulls)
+                                    .with_timezone_opt(tz_arc),
+                            ),
+                            TimeUnit::Nanos => Arc::new(
+                                TimestampNanosecondArray::new(values.clone().into(), nulls)
+                                    .with_timezone_opt(tz_arc),
+                            ),
+                        }
+                    }
+                    _ => {
+                        let mut b = Int64Builder::with_capacity(values.len());
+                        for (i, &v) in values.iter().enumerate() {
+                            if valid.as_ref().is_some_and(|m| m[i] == 0) {
+                                b.append_null();
+                            } else {
+                                b.append_value(v);
+                            }
+                        }
+                        Arc::new(b.finish())
                     }
                 }
-                Arc::new(b.finish())
             }
             ColumnData::F32 { values, valid } => {
                 let mut b = Float32Builder::with_capacity(values.len());
@@ -318,6 +405,105 @@ pub fn column_batch_to_record_batch(batch: &ColumnBatch) -> TableResult<RecordBa
                 }
                 Arc::new(b.finish())
             }
+            ColumnData::FixedSizeList {
+                item,
+                len,
+                data,
+                valid,
+            } => {
+                let item_field =
+                    Arc::new(ArrowField::new("item", scalar_kind_to_arrow(*item)?, false));
+                let values_arr: ArrayRef = match item {
+                    ScalarKind::U8 => Arc::new(UInt8Array::from(data.clone())),
+                    ScalarKind::U16 => {
+                        let (chunks, _) = data.as_chunks::<2>();
+                        Arc::new(UInt16Array::from(
+                            chunks
+                                .iter()
+                                .map(|&c| u16::from_le_bytes(c))
+                                .collect::<Vec<_>>(),
+                        ))
+                    }
+                    ScalarKind::U32 => {
+                        let (chunks, _) = data.as_chunks::<4>();
+                        Arc::new(UInt32Array::from(
+                            chunks
+                                .iter()
+                                .map(|&c| u32::from_le_bytes(c))
+                                .collect::<Vec<_>>(),
+                        ))
+                    }
+                    ScalarKind::U64 => {
+                        let (chunks, _) = data.as_chunks::<8>();
+                        Arc::new(UInt64Array::from(
+                            chunks
+                                .iter()
+                                .map(|&c| u64::from_le_bytes(c))
+                                .collect::<Vec<_>>(),
+                        ))
+                    }
+                    ScalarKind::I8 => Arc::new(Int8Array::from(
+                        data.iter().map(|&b| b as i8).collect::<Vec<_>>(),
+                    )),
+                    ScalarKind::I16 => {
+                        let (chunks, _) = data.as_chunks::<2>();
+                        Arc::new(Int16Array::from(
+                            chunks
+                                .iter()
+                                .map(|&c| i16::from_le_bytes(c))
+                                .collect::<Vec<_>>(),
+                        ))
+                    }
+                    ScalarKind::I32 => {
+                        let (chunks, _) = data.as_chunks::<4>();
+                        Arc::new(Int32Array::from(
+                            chunks
+                                .iter()
+                                .map(|&c| i32::from_le_bytes(c))
+                                .collect::<Vec<_>>(),
+                        ))
+                    }
+                    ScalarKind::I64 => {
+                        let (chunks, _) = data.as_chunks::<8>();
+                        Arc::new(Int64Array::from(
+                            chunks
+                                .iter()
+                                .map(|&c| i64::from_le_bytes(c))
+                                .collect::<Vec<_>>(),
+                        ))
+                    }
+                    ScalarKind::F32 => {
+                        let (chunks, _) = data.as_chunks::<4>();
+                        Arc::new(Float32Array::from(
+                            chunks
+                                .iter()
+                                .map(|&c| f32::from_le_bytes(c))
+                                .collect::<Vec<_>>(),
+                        ))
+                    }
+                    ScalarKind::F64 => {
+                        let (chunks, _) = data.as_chunks::<8>();
+                        Arc::new(Float64Array::from(
+                            chunks
+                                .iter()
+                                .map(|&c| f64::from_le_bytes(c))
+                                .collect::<Vec<_>>(),
+                        ))
+                    }
+                    other => {
+                        return Err(at!(TableError::Unsupported(format!(
+                            "Arrow bridge unsupported FixedSizeList item {other:?}"
+                        ))));
+                    }
+                };
+                let nulls = null_buffer_from_valid(valid.as_deref());
+                Arc::new(FixedSizeListArray::new(
+                    item_field,
+                    *len as i32,
+                    values_arr,
+                    nulls,
+                ))
+            }
             other => {
                 return Err(at!(TableError::Unsupported(format!(
                     "Arrow bridge unsupported column {other:?}"
@@ -384,19 +570,55 @@ pub fn record_batch_to_column_batch(rb: &RecordBatch) -> TableResult<ColumnBatch
                     valid,
                 }
             }
-            ColumnType::I32 | ColumnType::Date32 => {
+            ColumnType::I32 => {
                 let a = arr.as_any().downcast_ref::<Int32Array>().unwrap();
                 ColumnData::I32 {
                     values: a.values().to_vec(),
                     valid,
                 }
             }
-            ColumnType::I64 | ColumnType::Timestamp { .. } => {
+            ColumnType::Date32 => {
+                let a = arr.as_any().downcast_ref::<Date32Array>().unwrap();
+                ColumnData::I32 {
+                    values: a.values().to_vec(),
+                    valid,
+                }
+            }
+            ColumnType::I64 => {
                 let a = arr.as_any().downcast_ref::<Int64Array>().unwrap();
                 ColumnData::I64 {
                     values: a.values().to_vec(),
                     valid,
                 }
+            }
+            ColumnType::Timestamp { unit, .. } => {
+                let values = match unit {
+                    TimeUnit::Seconds => arr
+                        .as_any()
+                        .downcast_ref::<TimestampSecondArray>()
+                        .unwrap()
+                        .values()
+                        .to_vec(),
+                    TimeUnit::Millis => arr
+                        .as_any()
+                        .downcast_ref::<TimestampMillisecondArray>()
+                        .unwrap()
+                        .values()
+                        .to_vec(),
+                    TimeUnit::Micros => arr
+                        .as_any()
+                        .downcast_ref::<TimestampMicrosecondArray>()
+                        .unwrap()
+                        .values()
+                        .to_vec(),
+                    TimeUnit::Nanos => arr
+                        .as_any()
+                        .downcast_ref::<TimestampNanosecondArray>()
+                        .unwrap()
+                        .values()
+                        .to_vec(),
+                };
+                ColumnData::I64 { values, valid }
             }
             ColumnType::F32 => {
                 let a = arr.as_any().downcast_ref::<Float32Array>().unwrap();
@@ -465,6 +687,82 @@ pub fn record_batch_to_column_batch(rb: &RecordBatch) -> TableResult<ColumnBatch
                     }
                 }
                 ColumnData::FixedBinary {
+                    len: *len,
+                    data,
+                    valid,
+                }
+            }
+            ColumnType::FixedSizeList { item, len } => {
+                let a = arr.as_any().downcast_ref::<FixedSizeListArray>().unwrap();
+                let vals = a.values();
+                let mut data = Vec::with_capacity(n * (*len as usize) * item.byte_width());
+                match item {
+                    ScalarKind::U8 => {
+                        let u = vals.as_any().downcast_ref::<UInt8Array>().unwrap();
+                        data.extend_from_slice(u.values());
+                    }
+                    ScalarKind::U16 => {
+                        let u = vals.as_any().downcast_ref::<UInt16Array>().unwrap();
+                        for &v in u.values() {
+                            data.extend_from_slice(&v.to_le_bytes());
+                        }
+                    }
+                    ScalarKind::U32 => {
+                        let u = vals.as_any().downcast_ref::<UInt32Array>().unwrap();
+                        for &v in u.values() {
+                            data.extend_from_slice(&v.to_le_bytes());
+                        }
+                    }
+                    ScalarKind::U64 => {
+                        let u = vals.as_any().downcast_ref::<UInt64Array>().unwrap();
+                        for &v in u.values() {
+                            data.extend_from_slice(&v.to_le_bytes());
+                        }
+                    }
+                    ScalarKind::I8 => {
+                        let u = vals.as_any().downcast_ref::<Int8Array>().unwrap();
+                        for &v in u.values() {
+                            data.push(v as u8);
+                        }
+                    }
+                    ScalarKind::I16 => {
+                        let u = vals.as_any().downcast_ref::<Int16Array>().unwrap();
+                        for &v in u.values() {
+                            data.extend_from_slice(&v.to_le_bytes());
+                        }
+                    }
+                    ScalarKind::I32 => {
+                        let u = vals.as_any().downcast_ref::<Int32Array>().unwrap();
+                        for &v in u.values() {
+                            data.extend_from_slice(&v.to_le_bytes());
+                        }
+                    }
+                    ScalarKind::I64 => {
+                        let u = vals.as_any().downcast_ref::<Int64Array>().unwrap();
+                        for &v in u.values() {
+                            data.extend_from_slice(&v.to_le_bytes());
+                        }
+                    }
+                    ScalarKind::F32 => {
+                        let u = vals.as_any().downcast_ref::<Float32Array>().unwrap();
+                        for &v in u.values() {
+                            data.extend_from_slice(&v.to_le_bytes());
+                        }
+                    }
+                    ScalarKind::F64 => {
+                        let u = vals.as_any().downcast_ref::<Float64Array>().unwrap();
+                        for &v in u.values() {
+                            data.extend_from_slice(&v.to_le_bytes());
+                        }
+                    }
+                    other => {
+                        return Err(at!(TableError::Unsupported(format!(
+                            "Arrow bridge unsupported FixedSizeList item {other:?}"
+                        ))));
+                    }
+                }
+                ColumnData::FixedSizeList {
+                    item: *item,
                     len: *len,
                     data,
                     valid,

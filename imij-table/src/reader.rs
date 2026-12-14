@@ -306,6 +306,7 @@ impl<S: ReadAt> TableReader<S> {
             reader: self,
             projected: None,
             predicate: None,
+            row_groups: None,
             threads: 1,
             stop: None,
             pulse: None,
@@ -318,6 +319,7 @@ pub struct TableQuery<'a, S: ReadAt> {
     reader: &'a TableReader<S>,
     projected: Option<(Arc<TableSchema>, Vec<usize>)>,
     predicate: Option<Predicate>,
+    row_groups: Option<Vec<usize>>,
     threads: usize,
     stop: Option<&'a dyn Stop>,
     pulse: Option<&'a dyn Pulse>,
@@ -335,6 +337,14 @@ impl<'a, S: ReadAt> TableQuery<'a, S> {
     #[must_use]
     pub fn filter(mut self, predicate: Predicate) -> Self {
         self.predicate = Some(predicate);
+        self
+    }
+
+    /// Restrict scanning to a specific subset of 0-based row-group indices
+    /// (useful for parallel partitioned scans across worker threads).
+    #[must_use]
+    pub fn with_row_groups(mut self, row_groups: impl IntoIterator<Item = usize>) -> Self {
+        self.row_groups = Some(row_groups.into_iter().collect());
         self
     }
 
@@ -361,13 +371,15 @@ impl<'a, S: ReadAt> TableQuery<'a, S> {
 
     fn selected_row_groups(&self) -> Vec<usize> {
         let rgs = self.reader.manifest.row_groups();
-        match &self.predicate {
+        let candidates: Vec<usize> = match &self.row_groups {
+            Some(list) => list.iter().copied().filter(|&i| i < rgs.len()).collect(),
             None => (0..rgs.len()).collect(),
-            Some(pred) => rgs
-                .iter()
-                .enumerate()
-                .filter(|(_, rg)| !can_prune_row_group(pred, &self.reader.schema, rg))
-                .map(|(idx, _)| idx)
+        };
+        match &self.predicate {
+            None => candidates,
+            Some(pred) => candidates
+                .into_iter()
+                .filter(|&idx| !can_prune_row_group(pred, &self.reader.schema, &rgs[idx]))
                 .collect(),
         }
     }
@@ -425,12 +437,20 @@ impl<'a, S: ReadAt> TableQuery<'a, S> {
     pub fn batches(self) -> BatchIter<'a, S> {
         let matched = self.selected_row_groups();
         let (proj_schema, _) = self.projected_schema_and_indices();
+        let pool = if self.threads > 1 && proj_schema.len() > 1 {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(self.threads.min(proj_schema.len()))
+                .build()
+                .ok()
+        } else {
+            None
+        };
         BatchIter {
             reader: self.reader,
             proj_schema,
             matched_rgs: matched,
             pos: 0,
-            threads: self.threads,
+            pool,
             stop: self.stop,
             pulse: self.pulse,
         }
@@ -443,7 +463,7 @@ pub struct BatchIter<'a, S: ReadAt> {
     proj_schema: Arc<TableSchema>,
     matched_rgs: Vec<usize>,
     pos: usize,
-    threads: usize,
+    pool: Option<rayon::ThreadPool>,
     stop: Option<&'a dyn Stop>,
     pulse: Option<&'a dyn Pulse>,
 }
@@ -538,11 +558,7 @@ impl<S: ReadAt> BatchIter<'_, S> {
         let meta_limits = self.reader.limits.metadata_limits;
         let stop_opt = self.stop;
         let pulse_opt = self.pulse;
-        let decoded_cols: Vec<_> = if self.threads > 1 && fields.len() > 1 {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(self.threads.min(fields.len()))
-                .build()
-                .map_err(|e| at!(TableError::Io(std::io::Error::other(e))))?;
+        let decoded_cols: Vec<_> = if let Some(pool) = &self.pool {
             pool.install(|| {
                 (0..fields.len())
                     .into_par_iter()

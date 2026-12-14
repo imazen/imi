@@ -762,6 +762,18 @@ fn projection_pushdown_exact_64bit_zonemap_pruning_estimate_and_stop() {
     let b = q_comp.batches().next().unwrap().unwrap();
     assert_eq!(b.utf8("codec").unwrap().get(0), Some("imij"));
 
+    // Explicit row-group subsetting (`with_row_groups`) for parallel partitioned scans.
+    let q_rg = reader
+        .query()
+        .with_row_groups([1, 3])
+        .project(&["id_u64"])
+        .unwrap();
+    assert_eq!(q_rg.estimate().unwrap().matched_row_groups(), 2);
+    let rg_batches: Vec<_> = q_rg.batches().collect::<Result<_, _>>().unwrap();
+    assert_eq!(rg_batches.len(), 2);
+    assert_eq!(rg_batches[0].u64("id_u64").unwrap()[0], base + 100);
+    assert_eq!(rg_batches[1].u64("id_u64").unwrap()[0], base + 300);
+
     // Cooperative Stop cancellation returns TableError::Cancelled!
     let err = reader
         .query()
@@ -1081,8 +1093,27 @@ fn arrow_bridge_record_batch_roundtrip() {
         .field(Field::new("id", ColumnType::U64))
         .field(Field::new("score", ColumnType::F32).nullable())
         .field(Field::new("tag", ColumnType::Utf8).nullable())
+        .field(Field::new(
+            "ts",
+            ColumnType::Timestamp {
+                unit: TimeUnit::Micros,
+                tz: Some("UTC".into()),
+            },
+        ))
+        .field(Field::new("day", ColumnType::Date32))
+        .field(Field::new(
+            "emb",
+            ColumnType::FixedSizeList {
+                item: ScalarKind::F32,
+                len: 2,
+            },
+        ))
         .build()
         .unwrap();
+    let mut emb_bytes = Vec::new();
+    for v in [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0] {
+        emb_bytes.extend_from_slice(&v.to_le_bytes());
+    }
     let batch = BatchBuilder::new(Arc::new(schema))
         .set_column(
             "id",
@@ -1105,6 +1136,36 @@ fn arrow_bridge_record_batch_roundtrip() {
             ColumnData::from_nullable_utf8([Some("a"), None, Some("")]),
         )
         .unwrap()
+        .set_column(
+            "ts",
+            ColumnData::I64 {
+                values: vec![
+                    1_700_000_000_000_000,
+                    1_700_000_000_000_001,
+                    1_700_000_000_000_002,
+                ],
+                valid: None,
+            },
+        )
+        .unwrap()
+        .set_column(
+            "day",
+            ColumnData::I32 {
+                values: vec![19_700, 19_701, 19_702],
+                valid: None,
+            },
+        )
+        .unwrap()
+        .set_column(
+            "emb",
+            ColumnData::FixedSizeList {
+                item: ScalarKind::F32,
+                len: 2,
+                data: emb_bytes,
+                valid: None,
+            },
+        )
+        .unwrap()
         .build()
         .unwrap();
     let rb = column_batch_to_record_batch(&batch).unwrap();
@@ -1113,4 +1174,10 @@ fn arrow_bridge_record_batch_roundtrip() {
     assert_eq!(back.u64("id").unwrap(), &[10, 20, 30]);
     assert_eq!(back.nullable_f32("score").unwrap().get(1), None);
     assert_eq!(back.utf8("tag").unwrap().get(2), Some(""));
+    assert_eq!(back.i64("ts").unwrap()[1], 1_700_000_000_000_001);
+    assert_eq!(back.i32("day").unwrap()[2], 19_702);
+    assert_eq!(
+        back.fixed_list("emb").unwrap().row_f32(1),
+        Some(vec![3.0, 4.0])
+    );
 }

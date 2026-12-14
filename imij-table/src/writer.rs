@@ -158,6 +158,7 @@ pub struct TableWriter<W: Write> {
     config: TableWriterConfig,
     manifest: TableManifest,
     pending: Option<ColumnBatch>,
+    pool: Option<rayon::ThreadPool>,
     next_rg_id: u32,
     next_row_offset: u64,
 }
@@ -222,12 +223,14 @@ impl TableWriter<BufWriter<File>> {
                 .with_index_placement(IndexPlacement::AtCommit)
                 .map_err(|e| at!(TableError::Io(e)))?;
 
+        let pool = build_worker_pool(cfg.threads, schema.len())?;
         Ok(Self {
             archive,
             schema,
             config: cfg,
             manifest,
             pending: None,
+            pool,
             next_rg_id,
             next_row_offset,
         })
@@ -243,12 +246,14 @@ impl<W: Write> TableWriter<W> {
             .with_index_placement(IndexPlacement::AtCommit)
             .map_err(|e| at!(TableError::Io(e)))?;
         let manifest = TableManifest::new(config.key_base, schema.clone(), config.meta.clone());
+        let pool = build_worker_pool(config.threads, schema.len())?;
         Ok(Self {
             archive,
             schema: Arc::new(schema),
             config,
             manifest,
             pending: None,
+            pool,
             next_rg_id: 0,
             next_row_offset: 0,
         })
@@ -280,6 +285,11 @@ impl<W: Write> TableWriter<W> {
             let have = self.pending.as_ref().map_or(0, ColumnBatch::num_rows);
             let need = target - have;
             let take = need.min(total - offset);
+            if have == 0 && offset == 0 && take == total && take == target {
+                self.flush_row_group(batch, stop)?;
+                offset += take;
+                continue;
+            }
             let slice = if offset == 0 && take == total {
                 batch.clone()
             } else {
@@ -325,11 +335,7 @@ impl<W: Write> TableWriter<W> {
             keys.push(k);
         }
 
-        let encoded: Vec<_> = if self.config.threads > 1 && fields.len() > 1 {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(self.config.threads.min(fields.len()))
-                .build()
-                .map_err(|e| at!(TableError::Io(std::io::Error::other(e))))?;
+        let encoded: Vec<_> = if let Some(pool) = &self.pool {
             pool.install(|| {
                 (0..fields.len())
                     .into_par_iter()
@@ -525,5 +531,17 @@ impl<W: Write> TableWriter<W> {
             )
             .map_err(from_set)?;
         Ok(manifest)
+    }
+}
+
+fn build_worker_pool(threads: usize, cols: usize) -> TableResult<Option<rayon::ThreadPool>> {
+    if threads > 1 && cols > 1 {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads.min(cols))
+            .build()
+            .map_err(|e| at!(TableError::Io(std::io::Error::other(e))))?;
+        Ok(Some(pool))
+    } else {
+        Ok(None)
     }
 }

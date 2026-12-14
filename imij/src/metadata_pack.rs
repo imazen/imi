@@ -173,11 +173,12 @@ fn walk(
 }
 
 fn validate_zstd_frame(frame: &[u8], expected: usize) -> Result<(), Error> {
+    let eof = |_| Error::Corrupt("metadata pack zstd truncated");
     let mut r = ByteReader::new(frame);
-    if r.u32()? != ZSTD_MAGIC {
+    if r.u32().map_err(eof)? != ZSTD_MAGIC {
         return Err(Error::Corrupt("metadata pack zstd magic"));
     }
-    let descriptor = r.u8()?;
+    let descriptor = r.u8().map_err(eof)?;
     // No dictionary (bits 0..2), no checksum (bit 2), reserved/unused bits 3..5 zero.
     if (descriptor & 0x1f) != 0 {
         return Err(Error::Corrupt("metadata pack zstd frame flags"));
@@ -185,22 +186,22 @@ fn validate_zstd_frame(frame: &[u8], expected: usize) -> Result<(), Error> {
     let single_segment = (descriptor & 0x20) != 0;
     let fcs_flag = descriptor >> 6;
     if !single_segment {
-        let _window_desc = r.u8()?;
+        let _window_desc = r.u8().map_err(eof)?;
         if fcs_flag == 0 {
             return Err(Error::Corrupt("metadata pack zstd missing content size"));
         }
     }
     let fcs = match fcs_flag {
-        0 => u64::from(r.u8()?),
-        1 => u64::from(r.u16()?) + 256,
-        2 => u64::from(r.u32()?),
-        _ => u64::from_le_bytes(r.bytes(8)?.try_into().unwrap()),
+        0 => u64::from(r.u8().map_err(eof)?),
+        1 => u64::from(r.u16().map_err(eof)?) + 256,
+        2 => u64::from(r.u32().map_err(eof)?),
+        _ => u64::from_le_bytes(r.bytes(8).map_err(eof)?.try_into().unwrap()),
     };
     if fcs != expected as u64 {
         return Err(Error::Corrupt("metadata pack zstd content size mismatch"));
     }
     loop {
-        let [lo, mid, hi] = r.bytes(3)?.try_into().unwrap();
+        let [lo, mid, hi] = r.bytes(3).map_err(eof)?.try_into().unwrap();
         let header = u32::from_le_bytes([lo, mid, hi, 0]);
         let last = (header & 1) != 0;
         let kind = (header >> 1) & 3;
@@ -209,7 +210,7 @@ fn validate_zstd_frame(frame: &[u8], expected: usize) -> Result<(), Error> {
             return Err(Error::Corrupt("metadata pack zstd block"));
         }
         let body_len = if kind == 1 { 1 } else { span };
-        r.bytes(body_len)?;
+        r.bytes(body_len).map_err(eof)?;
         if last {
             break;
         }
