@@ -28,31 +28,31 @@ v4-rust-clippy target log:
 
 # Preserve the existing public positional-reader behavior while adding V4.
 v4-region-test target log:
-    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab --test region > {{log}} 2>&1
+    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab --test suite -- region:: > {{log}} 2>&1
 
 # Existing frame, collection, reference, cancellation and ROI contracts.
 v4-frame-test target log:
-    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab --test frames --test mixed_pages --test frames_owned --test codec_animation --test codec_animation_encode --test sequence_items --test pulse_one_shot --test region > {{log}} 2>&1
+    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab --test suite -- frames:: mixed_pages:: frames_owned:: codec_animation:: codec_animation_encode:: sequence_items:: pulse_one_shot:: region:: > {{log}} 2>&1
 
 # Preserve existing plane, wide-sample, science and complex-number contracts.
 v4-plane-test target log:
-    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab --test planes --test planes_u32 --test science_planes --test complex_planes > {{log}} 2>&1
+    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab --test suite -- planes:: planes_u32:: science_planes:: complex_planes:: > {{log}} 2>&1
 
 # Primary-image row/feed contracts also apply to page/animation containers.
 v4-collection-test target log:
-    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab --test v4_collections > {{log}} 2>&1
+    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab --test suite -- v4_collections:: > {{log}} 2>&1
 
 # Bounded V4 serialization must preserve the native band's exact reconstructed pixels.
 v4-bounded-lossy-test target log:
-    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab --test v4_bounded_lossy > {{log}} 2>&1
+    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab --test suite -- v4_bounded_lossy:: > {{log}} 2>&1
 
 # Bounded lossy byte/pixel/I/O/session contracts.
 v4-bounded-suite-test target log:
-    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab --test bounded_lossy --test bounded_lossy_session --test bounded_lossy_plan_alloc --test bounded_lossy_passes --test codec_bounded > {{log}} 2>&1
+    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab --test suite -- bounded_lossy:: bounded_lossy_session:: bounded_lossy_plan_alloc:: bounded_lossy_passes:: codec_bounded:: > {{log}} 2>&1
 
 # Ordinary V4 producers and preserved common encode/decode contracts.
 v4-production-test target log:
-    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab --test codec_rows --test codec_bounded --test codec_animation_encode --test v4_collections --test v4_bounded_lossy --test validation > {{log}} 2>&1
+    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --features lab --test suite -- codec_rows:: codec_bounded:: codec_animation_encode:: v4_collections:: v4_bounded_lossy:: validation:: > {{log}} 2>&1
 
 # Archive entries and rebuilt sequence-index bindings retain exact bytes/pixels.
 v4-archive-test target log:
@@ -60,7 +60,7 @@ v4-archive-test target log:
 
 # Encoding does not require optional pixel kernels.
 v4-encode-only-test target log:
-    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --no-default-features --features std,encode --test v4_encode_only > {{log}} 2>&1
+    set -C; env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{target}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=4 cargo test --locked --release -p imij --no-default-features --features std,encode --test suite -- v4_encode_only:: > {{log}} 2>&1
 
 # Pass the installed cross executable directly, avoiding tool-manager shims.
 # Pin the SDK: checking a mutable stable channel can install a new toolchain.
@@ -125,7 +125,7 @@ fmt:
 check-nostd:
     cargo check -p imij --no-default-features --target wasm32-unknown-unknown
     cargo test --locked -p imij --no-default-features --test version_feature
-    cargo test --release -p imij --no-default-features --features std,encode --test baseline_types --test ext32 --test profiles --test v4_encode_only
+    cargo test --release -p imij --no-default-features --features std,encode --test suite -- baseline_types:: ext32:: profiles:: v4_encode_only::
     cargo test --release -p imij --no-default-features --features std,encode,extended
 
 # Lossy, bilevel and template kernel tests under Intel SDE (Sapphire Rapids: AVX-512 kernels). Needs the
@@ -208,12 +208,12 @@ test-sde-matrix:
     #!/usr/bin/env bash
     set -euo pipefail
     command -v "{{sde}}" >/dev/null || { echo "Intel SDE not found: put sde64 on PATH or set SDE to the binary" >&2; exit 2; }
-    bins=$(cargo test --release -p imij --test v1_roundtrip --test reader --test container --test region --test readiness_20261005 --test matrix --no-run --message-format=json | python3 tools/test-executables.py)
+    bins=$(cargo test --release -p imij --test suite --no-run --message-format=json | python3 tools/test-executables.py)
     test -n "$bins"
     for cpu in snb hsw skx spr; do
         while IFS= read -r b; do
             echo "== $cpu $b"
-            {{sde}} -"$cpu" -- "$b" --test-threads 8
+            {{sde}} -"$cpu" -- "$b" --test-threads 8 v1_roundtrip:: reader:: container:: region:: readiness_20261005::
         done <<< "$bins"
     done
 
@@ -228,15 +228,15 @@ test-run-cap:
     #!/usr/bin/env bash
     set -euo pipefail
     cargo test --release -p imij --lib run_cap
-    cargo test --release -p imij --test run_cap
-    IMIJ_NO_AVX512=1 cargo test --release -p imij --test run_cap
-    IMIJ_SCALAR=1 cargo test --release -p imij --test run_cap
+    cargo test --release -p imij --test suite -- run_cap::
+    IMIJ_NO_AVX512=1 cargo test --release -p imij --test suite -- run_cap::
+    IMIJ_SCALAR=1 cargo test --release -p imij --test suite -- run_cap::
     command -v "{{sde}}" >/dev/null || { echo "Intel SDE not found: put sde64 on PATH or set SDE to the binary" >&2; exit 2; }
-    bins=$(cargo test --release -p imij --test run_cap --no-run --message-format=json | python3 tools/test-executables.py)
+    bins=$(cargo test --release -p imij --test suite --no-run --message-format=json | python3 tools/test-executables.py)
     test -n "$bins"
-    while IFS= read -r b; do {{sde}} -spr -- "$b"; done <<< "$bins"
-    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER="qemu-aarch64 -L /usr/aarch64-linux-gnu" cargo test --target aarch64-unknown-linux-gnu --release -p imij --test run_cap
-    RUSTFLAGS="-C target-feature=+simd128" CARGO_TARGET_WASM32_WASIP1_RUNNER="wasmtime" cargo test --release --target wasm32-wasip1 -p imij --test run_cap
+    while IFS= read -r b; do {{sde}} -spr -- "$b" run_cap::; done <<< "$bins"
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER="qemu-aarch64 -L /usr/aarch64-linux-gnu" cargo test --target aarch64-unknown-linux-gnu --release -p imij --test suite -- run_cap::
+    RUSTFLAGS="-C target-feature=+simd128" CARGO_TARGET_WASM32_WASIP1_RUNNER="wasmtime" cargo test --release --target wasm32-wasip1 -p imij --test suite -- run_cap::
 
 # Lossy, bilevel and template tests on wasm32-wasip1 (+simd128) under wasmtime: scalar
 # and wasm128 arms, difffuzz oracles and the exhaustive-search checks.
@@ -252,14 +252,14 @@ ci-local: test clippy check-nostd test-sde test-sde-matrix test-neon test-cross
 # Unified subblock, per-channel sampling and compact-envelope correctness.
 test-subblocks:
     cargo test --locked --release -p imij --features lab --lib
-    cargo test --locked --release -p imij --test subblocks
+    cargo test --locked --release -p imij --test suite -- subblocks::
 
 # Float helper guarantees and feature-disabled decoder behavior.
 check-float-recipe:
     cargo fmt --check -p imij -p imij-set
     cargo test --release -p imij --lib float_quant
-    cargo test --release -p imij --test float_quant
-    cargo test --release -p imij --no-default-features --features std,encode --test float_quant
+    cargo test --release -p imij --test suite -- float_quant::
+    cargo test --release -p imij --no-default-features --features std,encode --test suite -- float_quant::
     cargo clippy --workspace --all-targets --features imij/lab -- -D warnings
     cargo clippy -p imij --all-targets --no-default-features --features std,encode -- -D warnings
     cargo check -p imij --no-default-features --target wasm32-unknown-unknown
@@ -271,8 +271,8 @@ check-float-harness:
 # Piecewise checksum regressions, including wide offsets on 32-bit targets.
 check-checksum-review:
     cargo fmt --check -p imij -p imij-set
-    cargo test --release -p imij --test checksum --test checksum_writers
-    cargo test --release -p imij --test mixed_pages mixed_pages_checksum
+    cargo test --release -p imij --test suite -- checksum:: checksum_writers::
+    cargo test --release -p imij --test suite -- mixed_pages::mixed_pages_checksum
     cargo test --release -p imij --lib wide_plane_offsets
     cargo test --release -p imij --lib checksum_insert_preserves_higher_extensions_and_strict_order
     cargo clippy --workspace --all-targets --features imij/lab -- -D warnings
@@ -283,8 +283,8 @@ check-large-payloads-i686:
     cross test --release -p imij --target i686-unknown-linux-gnu --test large_payloads
 
 check-checksum-i686:
-    cross test --release -p imij --target i686-unknown-linux-gnu --test checksum --test checksum_writers
-    cross test --release -p imij --target i686-unknown-linux-gnu --test mixed_pages mixed_pages_checksum
+    cross test --release -p imij --target i686-unknown-linux-gnu --test suite -- checksum:: checksum_writers::
+    cross test --release -p imij --target i686-unknown-linux-gnu --test suite -- mixed_pages::mixed_pages_checksum
     cross test --release -p imij --target i686-unknown-linux-gnu --lib wide_plane_offsets
     cross test --release -p imij --target i686-unknown-linux-gnu --lib checksum_insert_preserves_higher_extensions_and_strict_order
 
@@ -293,9 +293,9 @@ check-exact-profiles:
     cargo fmt --check -p imij -p imij-set
     cargo clippy --workspace --all-targets --features imij/lab -- -D warnings
     cargo clippy -p imij --all-targets --no-default-features --features std,encode -- -D warnings
-    cargo test --release -p imij --test exact_blocks
-    cargo test -p imij --test exact_blocks
-    cargo test --release -p imij --no-default-features --features std,encode --test exact_blocks
+    cargo test --release -p imij --test suite -- exact_blocks::
+    cargo test -p imij --test suite -- exact_blocks::
+    cargo test --release -p imij --no-default-features --features std,encode --test suite -- exact_blocks::
 
 # Root integration checks; run under the host's heavy-job wrapper.
 integration-core: fmt-check test test-lab clippy check-nostd clippy-minimal
@@ -308,9 +308,9 @@ test-lab:
 
 # RDOQ's debug oracle requantizes the same source as pass 1.
 test-rdoq:
-    cargo test -p imij --features lab --test rdoq
+    cargo test -p imij --features lab --test suite -- rdoq::
     cargo test -p imij --features lab --lib rdoq
-    cargo test --release -p imij --features lab --test rdoq
+    cargo test --release -p imij --features lab --test suite -- rdoq::
 
 clippy-minimal:
     cargo clippy -p imij --all-targets --no-default-features --features std,encode -- -D warnings
@@ -331,9 +331,9 @@ check-docs:
 # Profile capability reporting and header recognition in both feature builds.
 test-profiles:
     cargo test --release -p imij --lib container::tests
-    cargo test --release -p imij --test profiles
+    cargo test --release -p imij --test suite -- profiles::
     cargo test --release -p imij --no-default-features --features std,encode --lib container::tests
-    cargo test --release -p imij --no-default-features --features std,encode --test profiles
+    cargo test --release -p imij --no-default-features --features std,encode --test suite -- profiles::
 
 # The comparison harness is a separate Cargo workspace.
 integration-cmp:
@@ -352,8 +352,8 @@ check-quality-scale: integration-core check-docs calibration-effort-evidence
 
 # Production trellis + exact-block mask semantics, including debug source checks.
 check-exact-trellis:
-    cargo test --release -p imij --features lab --test exact_blocks trellis_interaction
-    cargo test -p imij --features lab --test exact_blocks trellis_interaction
+    cargo test --release -p imij --features lab --test suite -- exact_blocks::trellis_interaction
+    cargo test -p imij --features lab --test suite -- exact_blocks::trellis_interaction
 
 # Old/new encoded-byte and full decoded-pixel compatibility. Wrap in run-heavy.
 check-pages-compat output:
@@ -491,7 +491,7 @@ fuzz-run target *ARGS:
 
 # Stable replay of every fuzz/regression/* and fuzz/seeds/* input through every target: the fuzz gate.
 fuzz-regression:
-    CARGO_TARGET_DIR={{fuzz_scratch}}/imij-target cargo test --release -p imij --test fuzz_regression
+    CARGO_TARGET_DIR={{fuzz_scratch}}/imij-target cargo test --release -p imij --test suite -- fuzz_regression::
 
 # Minimize one crash artifact with `cargo fuzz tmin`.
 fuzz-tmin target artifact *ARGS:
@@ -540,9 +540,9 @@ registry-seeds old new:
 
 # Constructor-time admission of every later frame/page header and control.
 check-frame-admission:
-    cargo test --release -p imij --test frames --test mixed_pages
-    cargo test --release -p imij --features lab --test frames --test mixed_pages
-    cargo test --release -p imij --no-default-features --features std,encode --test frames --test mixed_pages
+    cargo test --release -p imij --test suite -- frames:: mixed_pages::
+    cargo test --release -p imij --features lab --test suite -- frames:: mixed_pages::
+    cargo test --release -p imij --no-default-features --features std,encode --test suite -- frames:: mixed_pages::
 
 # Same-harness stack performance matrix; the caller holds the timing-host lock.
 interperf-pages data output *args:
@@ -578,7 +578,7 @@ interperf-elf before after:
 check-pixel-checksum:
     cargo test -p imij --lib pixelsum
     cargo test -p imij --lib primary_prefix_covers_every_supported_table_count_boundary
-    cargo test -p imij --test pixel_checksum
+    cargo test -p imij --test suite -- pixel_checksum::
     cargo test -p imij --example parity pixelsum::tests::near_configuration_preserves_actual_alpha
 
 # Build one source for immutable opt-in fixtures and the timing probe.
@@ -593,24 +593,24 @@ check-pixel-checksum-matrix output source tree retained:
 check-pixel-checksum-i686:
     cross test -p imij --target i686-unknown-linux-gnu --lib pixelsum
     cross test -p imij --target i686-unknown-linux-gnu --lib primary_prefix_covers_every_supported_table_count_boundary
-    cross test -p imij --target i686-unknown-linux-gnu --test pixel_checksum
+    cross test -p imij --target i686-unknown-linux-gnu --test suite -- pixel_checksum::
 
 # HDR metadata precision, legacy conversion and shared decode-route checks.
 test-color-metadata:
-    cargo test -p imij --test color_metadata --test container --test checksum_writers --test v1_roundtrip
+    cargo test -p imij --test suite -- color_metadata:: container:: checksum_writers:: v1_roundtrip::
     cargo test -p imij --lib parse::chunks::tests
 
 # Explicit diffuse white, shared HDR convention, and carrier refusal.
 test-diffuse-white:
     cargo clippy -p imij --all-targets --features lab -- -D warnings
-    cargo test --release -p imij --test color_metadata --test codec_encode --test codec_decode --test codec_rows --test codec_animation_encode --test container --test checksum_writers --test pixel_checksum
+    cargo test --release -p imij --test suite -- color_metadata:: codec_encode:: codec_decode:: codec_rows:: codec_animation_encode:: container:: checksum_writers:: pixel_checksum::
     cargo test --release -p imij --lib parse::chunks::tests
     just test-diffuse-white-portable
 
 # The route matrix uses std readers; the generic adapter also runs without std.
 test-diffuse-white-portable:
-    cargo test --release -p imij --no-default-features --features std,encode --test color_metadata
-    cargo test --release -p imij --no-default-features --features encode --test codec_encode --test codec_decode
+    cargo test --release -p imij --no-default-features --features std,encode --test suite -- color_metadata::
+    cargo test --release -p imij --no-default-features --features encode --test suite -- codec_encode:: codec_decode::
     cargo test --release --manifest-path tools/imij-png/Cargo.toml --test export
     cargo clippy --manifest-path tools/imij-png/Cargo.toml --all-targets -- -D warnings
     cargo check -p imij --no-default-features --target wasm32-unknown-unknown
@@ -699,8 +699,8 @@ codec-native-study-summary output extension:
 
 # Focused 4x4 production opt-in, registry admission and route invariants.
 test-small-transforms:
-    cargo test --release -p imij --test small_transforms --test frames
-    cargo test --release -p imij --features lab --test small_transforms --test frames
+    cargo test --release -p imij --test suite -- small_transforms:: frames::
+    cargo test --release -p imij --features lab --test suite -- small_transforms:: frames::
 
 # Fixture generator/checker; caller supplies a new generation or sealed set.
 parity *ARGS:
@@ -711,8 +711,8 @@ parity-lab *ARGS:
 
 # Bounded-group writer and existing decoder interoperability.
 test-group-encode:
-    cargo test -p imij --test group_encode
-    cargo test -p imij --no-default-features --features std,encode --test group_encode
+    cargo test -p imij --test suite -- group_encode::
+    cargo test -p imij --no-default-features --features std,encode --test suite -- group_encode::
 
 # Build separately from fresh-process encoder resource measurements.
 build-group-encode:
@@ -784,35 +784,35 @@ jpegsize-copy-artifacts source destination receiver:
 # Explicit experimental native JPEG importer with verified pixel-lossless fallback.
 # The decoder capability split; default, minimal and lab preserve exact pixels.
 test-baseline-types:
-    cargo test --no-fail-fast --release -p imij --no-default-features --features std,encode --test baseline_types --test ext32 --test profiles --test v4_encode_only
+    cargo test --no-fail-fast --release -p imij --no-default-features --features std,encode --test suite -- baseline_types:: ext32:: profiles:: v4_encode_only::
     cargo test --no-fail-fast --release -p imij
-    cargo test --no-fail-fast --release -p imij --features lab --test baseline_types --test matrix --test mixed_pages
+    cargo test --no-fail-fast --release -p imij --features lab --test matrix && cargo test --no-fail-fast --release -p imij --features lab --test suite -- baseline_types:: mixed_pages::
     cargo clippy -p imij --all-targets --no-default-features --features std,encode -- -D warnings
     cargo clippy -p imij --all-targets --features lab -- -D warnings
     just check-docs
 
 # Sans-I/O output progress, all lossless sample bits and the Write adapter.
 test-group-session:
-    cargo test --release -p imij --test group_session --test group_encode
+    cargo test --release -p imij --test suite -- group_session:: group_encode::
     just test-group-oracle
-    cargo test --release -p imij --no-default-features --features std,encode --test group_session --test group_encode
-    cargo test --release -p imij --no-default-features --features encode --test group_session
+    cargo test --release -p imij --no-default-features --features std,encode --test suite -- group_session:: group_encode::
+    cargo test --release -p imij --no-default-features --features encode --test suite -- group_session::
     cargo check -p imij --no-default-features --target wasm32-unknown-unknown
     cargo clippy -p imij --all-targets --features lab -- -D warnings
     just check-docs
 
 # Reusable zencodec configuration, strided pixels, metadata and explicit limits.
 test-codec-adapter:
-    cargo test --release -p imij --test codec_encode
-    cargo test --release -p imij --no-default-features --features encode --test codec_encode
+    cargo test --release -p imij --test suite -- codec_encode::
+    cargo test --release -p imij --no-default-features --features encode --test suite -- codec_encode::
     cargo clippy -p imij --all-targets --features lab -- -D warnings
     cargo check -p imij --no-default-features --target wasm32-unknown-unknown
     just check-docs
 
 # Resumable borrowed/owned-input row pull using admitted native kernels.
 test-codec-row-decode:
-    cargo test --release -p imij --test codec_row_decode --test codec_decode --test codec_animation --test decode_resources --test pixel_checksum --test jpeg_native --test malformed
-    cargo test --release -p imij --no-default-features --features encode --test codec_row_decode --test codec_decode
+    cargo test --release -p imij --test jpeg_native && cargo test --release -p imij --test suite -- codec_row_decode:: codec_decode:: codec_animation:: decode_resources:: pixel_checksum:: malformed::
+    cargo test --release -p imij --no-default-features --features encode --test suite -- codec_row_decode:: codec_decode::
     cargo clippy -p imij --all-targets --features lab -- -D warnings
     cargo check -p imij --no-default-features --target wasm32-unknown-unknown
     just check-docs
@@ -822,9 +822,9 @@ test-record-rows:
     cargo fmt -p imij --check
     cargo clippy -p imij --all-targets --features lab -- -D warnings
     cargo test --release -p imij --lib retained_record
-    cargo test --release -p imij --test reader --test decode_reader_session --test group_encode --test pixel_checksum --test decode_resources --test codec_row_decode
+    cargo test --release -p imij --test suite -- reader:: decode_reader_session:: group_encode:: pixel_checksum:: decode_resources:: codec_row_decode::
     cargo test --release -p imij --no-default-features --features std,encode --lib retained_record
-    cargo test --release -p imij --no-default-features --features std,encode --test reader --test decode_reader_session --test group_encode --test pixel_checksum --test decode_resources --test codec_row_decode
+    cargo test --release -p imij --no-default-features --features std,encode --test suite -- reader:: decode_reader_session:: group_encode:: pixel_checksum:: decode_resources:: codec_row_decode::
     cargo check -p imij --no-default-features --target wasm32-unknown-unknown
     just check-docs
 
@@ -835,24 +835,24 @@ test-suspendable-head:
     cargo clippy -p imij --all-targets --no-default-features --features std,encode -- -D warnings
     cargo test --release -p imij --lib
     cargo test --release -p imij --features lab --lib head
-    cargo test --release -p imij --test reader --test decode_reader_session --test malformed --test pixel_checksum --test decode_resources --test codec_row_decode
+    cargo test --release -p imij --test suite -- reader:: decode_reader_session:: malformed:: pixel_checksum:: decode_resources:: codec_row_decode::
     cargo test --release -p imij --no-default-features --features std,encode --lib head
-    cargo test --release -p imij --no-default-features --features std,encode --test reader --test decode_reader_session --test malformed --test pixel_checksum --test decode_resources --test codec_row_decode
+    cargo test --release -p imij --no-default-features --features std,encode --test suite -- reader:: decode_reader_session:: malformed:: pixel_checksum:: decode_resources:: codec_row_decode::
     cargo check -p imij --no-default-features --target wasm32-unknown-unknown
     just check-docs
 
 # Fixed group rows exposed through zencodec push/full/pull interfaces.
 test-codec-rows:
     cargo clippy -p imij --all-targets --features lab -- -D warnings
-    cargo test --release -p imij --test codec_rows --test codec_stream_output --test codec_progress --test codec_encode --test codec_animation_encode --test group_encode
-    cargo test --release -p imij --no-default-features --features encode --test codec_rows --test codec_stream_output --test codec_progress --test codec_encode --test group_encode
+    cargo test --release -p imij --test suite -- codec_rows:: codec_stream_output:: codec_progress:: codec_encode:: codec_animation_encode:: group_encode::
+    cargo test --release -p imij --no-default-features --features encode --test suite -- codec_rows:: codec_stream_output:: codec_progress:: codec_encode:: group_encode::
     cargo check -p imij --no-default-features --target wasm32-unknown-unknown
     just check-docs
 
 # Full-canvas zencodec animation encoder and native frame compatibility.
 test-codec-animation-encode:
-    cargo test --release -p imij --test codec_animation_encode --test codec_encode --test codec_animation --test frames --test sequence_items
-    cargo test --release -p imij --no-default-features --features encode --test codec_animation_encode --test codec_encode
+    cargo test --release -p imij --test suite -- codec_animation_encode:: codec_encode:: codec_animation:: frames:: sequence_items::
+    cargo test --release -p imij --no-default-features --features encode --test suite -- codec_animation_encode:: codec_encode::
     cargo clippy -p imij --all-targets --features lab -- -D warnings
     cargo check -p imij --no-default-features --target wasm32-unknown-unknown
     just check-docs
@@ -862,8 +862,8 @@ test-animation-progress:
     cargo fmt -p imij --check
     cargo test --release -p imij --lib frame_lossless_cancels
     cargo test --release -p imij --features lab --lib frame_lossless_cancels
-    cargo test --release -p imij --test codec_animation_encode --test codec_progress --test frames --test sequence_items --test codec_animation
-    cargo test --release -p imij --no-default-features --features encode --test codec_animation_encode --test codec_progress
+    cargo test --release -p imij --test suite -- codec_animation_encode:: codec_progress:: frames:: sequence_items:: codec_animation::
+    cargo test --release -p imij --no-default-features --features encode --test suite -- codec_animation_encode:: codec_progress::
     cargo clippy -p imij --all-targets --features lab -- -D warnings
     cargo clippy -p imij --no-default-features --features std,encode --lib -- -D warnings
     cargo check -p imij --no-default-features --target wasm32-unknown-unknown
@@ -872,9 +872,9 @@ test-animation-progress:
 # Lossy still/animation progress, both AC coders, retained frame behavior and profiles.
 test-lossy-progress:
     cargo fmt -p imij --check
-    cargo test --release -p imij --test codec_progress --test codec_animation_encode --test codec_encode --test frames --test sequence_items
-    cargo test --release -p imij --features lab --test codec_progress --test codec_animation_encode
-    cargo test --release -p imij --no-default-features --features encode --test codec_progress --test codec_animation_encode
+    cargo test --release -p imij --test suite -- codec_progress:: codec_animation_encode:: codec_encode:: frames:: sequence_items::
+    cargo test --release -p imij --features lab --test suite -- codec_progress:: codec_animation_encode::
+    cargo test --release -p imij --no-default-features --features encode --test suite -- codec_progress:: codec_animation_encode::
     cargo test --release -p imij --lib lossy
     cargo test --release -p imij --features lab --lib lossy
     just test-profiles
@@ -885,8 +885,8 @@ test-lossy-progress:
 
 # Native primary pixels and one-row sink, with shared sequence/admission grammar.
 test-codec-decode:
-    cargo test --release -p imij --test codec_decode --test codec_encode --test frames --test mixed_pages --test malformed --test decode_resources
-    cargo test --release -p imij --no-default-features --features encode --test codec_decode
+    cargo test --release -p imij --test suite -- codec_decode:: codec_encode:: frames:: mixed_pages:: malformed:: decode_resources::
+    cargo test --release -p imij --no-default-features --features encode --test suite -- codec_decode::
     cargo clippy -p imij --all-targets --features lab -- -D warnings
     cargo check -p imij --no-default-features --target wasm32-unknown-unknown
     just check-docs
@@ -894,16 +894,16 @@ test-codec-decode:
 
 # Unified frame/page references, native metadata and shared archive attributes.
 test-codec-animation:
-    cargo test --release -p imij --test codec_animation --test codec_decode --test frames_owned --test frames --test mixed_pages --test sequence_items --test pixel_checksum --test decode_resources --test malformed --test fuzz_regression
-    cargo test --release -p imij --no-default-features --features encode --test codec_animation --test frames_owned
+    cargo test --release -p imij --test suite -- codec_animation:: codec_decode:: frames_owned:: frames:: mixed_pages:: sequence_items:: pixel_checksum:: decode_resources:: malformed:: fuzz_regression::
+    cargo test --release -p imij --no-default-features --features encode --test suite -- codec_animation:: frames_owned::
     cargo clippy -p imij --all-targets --features lab -- -D warnings
     cargo check -p imij --no-default-features --target wasm32-unknown-unknown
     just check-docs
 
 # Native owned frame/page state.
 test-owned-frames:
-    cargo test --release -p imij --test frames_owned --test sequence_items --test frames --test mixed_pages --test pixel_checksum --test malformed --test codec_decode --test fuzz_regression
-    cargo test --release -p imij --no-default-features --features encode --test frames_owned --test sequence_items
+    cargo test --release -p imij --test suite -- frames_owned:: sequence_items:: frames:: mixed_pages:: pixel_checksum:: malformed:: codec_decode:: fuzz_regression::
+    cargo test --release -p imij --no-default-features --features encode --test suite -- frames_owned:: sequence_items::
     cargo clippy -p imij --all-targets --features lab -- -D warnings
     cargo check -p imij --no-default-features --target wasm32-unknown-unknown
     just check-docs
@@ -912,20 +912,20 @@ test-owned-frames:
 test-sequence-items:
     cargo clippy -p imij --all-targets --features lab -- -D warnings
     cargo clippy -p imij-set --all-targets -- -D warnings
-    cargo test --release -p imij --test sequence_items
-    cargo test --release -p imij --test frames --test mixed_pages --test pixel_checksum --test codec_decode --test fuzz_regression
+    cargo test --release -p imij --test suite -- sequence_items::
+    cargo test --release -p imij --test suite -- frames:: mixed_pages:: pixel_checksum:: codec_decode:: fuzz_regression::
     cargo test --release -p imij --lib
     cargo test --release -p imij-set
-    cargo test --release -p imij --features lab --test sequence_items
-    cargo test --release -p imij --no-default-features --features encode --test sequence_items
+    cargo test --release -p imij --features lab --test suite -- sequence_items::
+    cargo test --release -p imij --no-default-features --features encode --test suite -- sequence_items::
     cargo check -p imij --no-default-features --target wasm32-unknown-unknown
     cargo check --locked --manifest-path tools/imij-wasm/web/crate/Cargo.toml --target wasm32-unknown-unknown
     just check-docs
 
 # Shared exact timing and all existing adapter executors on the same dependency pins.
 test-codec-exact-timing:
-    cargo test --release -p imij --test codec_animation_encode --test codec_animation --test codec_decode --test codec_encode --test codec_row_decode --test codec_rows --test frames --test sequence_items
-    cargo test --release -p imij --no-default-features --features encode --test codec_animation_encode --test codec_animation
+    cargo test --release -p imij --test suite -- codec_animation_encode:: codec_animation:: codec_decode:: codec_encode:: codec_row_decode:: codec_rows:: frames:: sequence_items::
+    cargo test --release -p imij --no-default-features --features encode --test suite -- codec_animation_encode:: codec_animation::
     cargo clippy -p imij --all-targets --features lab -- -D warnings
     cargo check -p imij --no-default-features --target wasm32-unknown-unknown
     just check-docs
@@ -936,8 +936,8 @@ test-png-export: test-png-import-color
 # Caller-owned index scratch and existing bounded session/reader/oracle routes.
 test-group-index:
     cargo fmt --all --check
-    cargo test --release -p imij --test group_index --test group_session --test group_encode
-    cargo test --release -p imij --no-default-features --features std,encode --test group_index --test group_session --test group_encode
+    cargo test --release -p imij --test suite -- group_index:: group_session:: group_encode::
+    cargo test --release -p imij --no-default-features --features std,encode --test suite -- group_index:: group_session:: group_encode::
     just test-group-oracle
     cargo check -p imij --no-default-features --target wasm32-unknown-unknown
     cargo clippy -p imij --all-targets --features lab -- -D warnings
@@ -949,8 +949,8 @@ measure-group-growing-pair baseline candidate zenbench output:
 
 test-group-growing:
     cargo fmt -p imij -- --check
-    cargo test -p imij --test group_growing
-    cargo test -p imij --no-default-features --features std,encode --test group_growing
+    cargo test -p imij --test suite -- group_growing::
+    cargo test -p imij --no-default-features --features std,encode --test suite -- group_growing::
     cargo check -p imij --no-default-features --target wasm32-unknown-unknown
     cargo clippy -p imij --all-targets --features lab -- -D warnings
     just check-docs
@@ -1021,15 +1021,15 @@ measure-group-index out checksum='false':
 test-group-checksum:
     cargo fmt --all --check
     cargo test --release -p imij --lib incremental_piece_boundaries_match_independent_xxh3
-    cargo test --release -p imij --test group_checksum
-    cargo test --release -p imij --no-default-features --features std,encode --test group_checksum
+    cargo test --release -p imij --test suite -- group_checksum::
+    cargo test --release -p imij --no-default-features --features std,encode --test suite -- group_checksum::
     just test-group-index
 
 # Forward-only raster input with bounded one-row column groups and indexed output.
 test-group-forward:
     cargo fmt -p imij --check
-    cargo test --release -p imij --test group_forward_rows --test group_forward_bands --test group_index
-    cargo test --release -p imij --no-default-features --features std,encode --test group_forward_rows --test group_forward_bands
+    cargo test --release -p imij --test suite -- group_forward_rows:: group_forward_bands:: group_index::
+    cargo test --release -p imij --no-default-features --features std,encode --test suite -- group_forward_rows:: group_forward_bands::
     cargo clippy -p imij --all-targets --features lab -- -D warnings
     cargo clippy -p imij --no-default-features --features std,encode --all-targets -- -D warnings
     cargo check -p imij --no-default-features --target wasm32-unknown-unknown
@@ -1091,10 +1091,10 @@ measure-group-forward-band directory reference:
 test-codec-progress:
     cargo fmt --all --check
     cargo clippy -p imij --all-targets --features lab -- -D warnings
-    cargo test --release -p imij --test codec_progress --test codec_encode
-    cargo test --release -p imij --no-default-features --features encode --test codec_progress --test codec_encode
+    cargo test --release -p imij --test suite -- codec_progress:: codec_encode::
+    cargo test --release -p imij --no-default-features --features encode --test suite -- codec_progress:: codec_encode::
     cargo test --release -p imij
-    cargo test --release -p imij --features lab --test codec_progress --test codec_encode --test group_checksum --test group_index --test group_session --test group_encode
+    cargo test --release -p imij --features lab --test suite -- codec_progress:: codec_encode:: group_checksum:: group_index:: group_session:: group_encode::
     just test-group-oracle
     cargo check -p imij --no-default-features --target wasm32-unknown-unknown
     just check-docs
@@ -1102,10 +1102,10 @@ test-codec-progress:
 # Native/shared alpha declarations and stored-slot parity; unchanged legacy admission.
 test-alpha-modes:
     cargo clippy -p imij --all-targets --features lab -- -D warnings
-    cargo test --release -p imij --test alpha_modes --test codec_encode --test codec_decode --test codec_rows --test codec_row_decode --test mixed_pages --test sequence_items --test matrix
+    cargo test --release -p imij --test matrix && cargo test --release -p imij --test suite -- alpha_modes:: codec_encode:: codec_decode:: codec_rows:: codec_row_decode:: mixed_pages:: sequence_items::
     cargo test --release -p imij --lib parse::header::tests
     cargo test --release -p imij --lib container::tests
-    cargo test --release -p imij --no-default-features --features std,encode --test alpha_modes
+    cargo test --release -p imij --no-default-features --features std,encode --test suite -- alpha_modes::
     cargo test --release --manifest-path tools/imij-png/Cargo.toml --test export
     cargo clippy --manifest-path tools/imij-png/Cargo.toml --all-targets -- -D warnings
     cargo check -p imij --no-default-features --target wasm32-unknown-unknown
@@ -1114,18 +1114,18 @@ test-alpha-modes:
 # Shared alpha presence reports actual alpha, while padding retains its storage slot.
 test-alpha-adapter:
     cargo clippy -p imij --all-targets --features lab -- -D warnings
-    cargo test --release -p imij --test alpha_modes --test codec_decode --test codec_row_decode --test codec_encode
-    cargo test --release -p imij --no-default-features --features std,encode --test alpha_modes
+    cargo test --release -p imij --test suite -- alpha_modes:: codec_decode:: codec_row_decode:: codec_encode::
+    cargo test --release -p imij --no-default-features --features std,encode --test suite -- alpha_modes::
     cargo check -p imij --no-default-features --target wasm32-unknown-unknown
     just check-docs
 
 # Native component identities, raw samples, all routes and independent reconstruction.
 test-pixel-models:
     cargo clippy -p imij --all-targets --features lab -- -D warnings
-    cargo test --release -p imij --test pixel_models --test alpha_modes --test codec_encode --test codec_decode --test codec_rows --test codec_row_decode --test codec_progress --test sequence_items --test mixed_pages --test planes --test matrix
+    cargo test --release -p imij --test matrix && cargo test --release -p imij --test suite -- pixel_models:: alpha_modes:: codec_encode:: codec_decode:: codec_rows:: codec_row_decode:: codec_progress:: sequence_items:: mixed_pages:: planes::
     cargo test --release -p imij --lib parse::header::tests
     cargo test --release -p imij --lib container::tests
-    cargo test --release -p imij --no-default-features --features std,encode --test pixel_models --test codec_encode --test codec_decode
+    cargo test --release -p imij --no-default-features --features std,encode --test suite -- pixel_models:: codec_encode:: codec_decode::
     cargo test --release --manifest-path tools/imij-png/Cargo.toml --test export
     cargo clippy --manifest-path tools/imij-png/Cargo.toml --all-targets -- -D warnings
     cargo test --release -p imij-set
@@ -1136,7 +1136,7 @@ test-pixel-models:
 test-pixel-models-final registry-output:
     just test-pixel-models
     cargo test --release -p imij
-    cargo test --release -p imij --features lab --test pixel_models
+    cargo test --release -p imij --features lab --test suite -- pixel_models::
     just check-pixel-models-final '{{registry-output}}'
 
 # Test targets use std::io; check the alloc-only library separately.
@@ -1151,9 +1151,9 @@ test-reference-32:
     cargo fmt --all --check
     cargo clippy -p imij --all-targets --features lab -- -D warnings
     cargo clippy -p imij --all-targets --no-default-features --features std,encode -- -D warnings
-    cargo test --release -p imij --test sequence_items --test frames_inter_64 --test pixel_models --test ext32 --test frames --test mixed_pages --test near_lossless
+    cargo test --release -p imij --test suite -- sequence_items:: frames_inter_64:: pixel_models:: ext32:: frames:: mixed_pages:: near_lossless::
     cargo test --release -p imij --lib inter_parity
-    cargo test --release -p imij --no-default-features --features std,encode --test sequence_items --test pixel_models
+    cargo test --release -p imij --no-default-features --features std,encode --test suite -- sequence_items:: pixel_models::
     just check-docs
 
 # Historical color provenance: current rendering stays independent.
@@ -1161,8 +1161,8 @@ test-color-origin:
     cargo fmt --all --check
     cargo clippy -p imij --all-targets --features lab -- -D warnings
     cargo clippy -p imij --lib --no-default-features --features encode -- -D warnings
-    cargo test --release -p imij --test color_origin --test color_metadata --test codec_encode --test codec_decode --test codec_animation --test codec_rows --test codec_animation_encode --test sequence_items
-    cargo test --release -p imij --no-default-features --features std,encode --test color_origin
+    cargo test --release -p imij --test suite -- color_origin:: color_metadata:: codec_encode:: codec_decode:: codec_animation:: codec_rows:: codec_animation_encode:: sequence_items::
+    cargo test --release -p imij --no-default-features --features std,encode --test suite -- color_origin::
     cargo clippy --manifest-path tools/imij-png/Cargo.toml --all-targets -- -D warnings
     cargo test --release --manifest-path tools/imij-png/Cargo.toml
     just check-docs
@@ -1173,8 +1173,8 @@ test-sequence-seek:
     cargo clippy -p imij --all-targets --features lab -- -D warnings
     cargo clippy -p imij --lib --no-default-features --features encode -- -D warnings
     cargo clippy -p imij-set --all-targets -- -D warnings
-    cargo test --release -p imij --test sequence_items --test frames --test frames_owned --test mixed_pages --test malformed --test pixel_checksum --test codec_animation
-    cargo test --release -p imij --no-default-features --features std,encode --test sequence_items --test frames_owned
+    cargo test --release -p imij --test suite -- sequence_items:: frames:: frames_owned:: mixed_pages:: malformed:: pixel_checksum:: codec_animation::
+    cargo test --release -p imij --no-default-features --features std,encode --test suite -- sequence_items:: frames_owned::
     cargo test --release -p imij-set
     just check-docs
 
@@ -1200,7 +1200,7 @@ codec-lossy-tiers-paired prior zenbench output:
 test-fixed-predictor:
     cargo test --release -p imij --lib fixed_w_residuals_match_full_search_at_lane_and_stripe_edges
     cargo test --release -p imij --features lab --lib fixed_w_residuals_match_full_search_at_lane_and_stripe_edges
-    cargo test --release -p imij --test effort --test v1_roundtrip --test near_lossless --test scientific_profile --test profiles
+    cargo test --release -p imij --test suite -- effort:: v1_roundtrip:: near_lossless:: scientific_profile:: profiles::
     cargo clippy -p imij --all-targets --features lab -- -D warnings
     cargo clippy -p imij --no-default-features --features std,encode --lib -- -D warnings
 
@@ -1402,8 +1402,8 @@ test-transport-boundaries:
 # Complete file framing and row backpressure use the existing decoder drivers.
 test-suspendable-file:
     just test-suspendable-transport
-    cargo test --release -p imij --test checksum --test checksum_writers --test group_checksum
-    cargo test --release -p imij --no-default-features --features std,encode --test checksum --test checksum_writers --test group_checksum
+    cargo test --release -p imij --test suite -- checksum:: checksum_writers:: group_checksum::
+    cargo test --release -p imij --no-default-features --features std,encode --test suite -- checksum:: checksum_writers:: group_checksum::
 
 # Caller-fed executor: focused development gate, then shared transport boundaries.
 test-codec-feed-focused:
@@ -1430,15 +1430,15 @@ codec-feed-change baseline candidate prior zenbench output:
 test-codec-feed:
     just test-codec-feed-routes
     just test-suspendable-file
-    cargo test --release -p imij --test codec_decode --test codec_row_decode
+    cargo test --release -p imij --test suite -- codec_decode:: codec_row_decode::
 
 # Adaptive lossless analysis: checked layout and fallible raster reservations.
 test-encoder-layout:
     cargo fmt -p imij --check
-    cargo test -p imij --test encoder_layout
+    cargo test -p imij --test suite -- encoder_layout::
     cargo test -p imij --lib unrepresentable_analysis_capacity_is_an_error
-    cargo test --release -p imij --features lab --lib --test encoder_layout --test codec_encode --test codec_progress --test near_lossless
-    cargo test --release -p imij --no-default-features --features encode --test encoder_layout --test codec_encode
+    cargo test --release -p imij --features lab --lib --test suite -- encoder_layout:: codec_encode:: codec_progress:: near_lossless::
+    cargo test --release -p imij --no-default-features --features encode --test suite -- encoder_layout:: codec_encode::
     cargo clippy -p imij --features lab --all-targets -- -D warnings
     just check-encoder-layout-portable
 
@@ -1447,38 +1447,38 @@ test-encoder-layout:
 test-lossless-scan-stop:
     cargo fmt -p imij --check
     cargo test -p imij --lib -- mapping::tests encode::tables
-    cargo test --release -p imij --features lab --lib --test codec_progress --test codec_encode --test codec_encode_memory --test codec_animation_encode --test near_lossless --test encoder_layout
+    cargo test --release -p imij --features lab --lib --test suite -- codec_progress:: codec_encode:: codec_encode_memory:: codec_animation_encode:: near_lossless:: encoder_layout::
     cargo test -p imij --no-default-features --features std,encode --lib -- mapping::tests encode::tables
     cargo clippy -p imij --features lab --all-targets -- -D warnings
     just check-encoder-layout-portable
 
 test-lossless-scan-stop-i686:
     cross test -p imij --target i686-unknown-linux-gnu --lib mapping::tests
-    cross test -p imij --target i686-unknown-linux-gnu --test codec_progress
+    cross test -p imij --target i686-unknown-linux-gnu --test suite -- codec_progress::
 
 check-encoder-layout-portable:
     cargo clippy -p imij --no-default-features --features std,encode --all-targets -- -D warnings
     cargo clippy -p imij --no-default-features --features encode --lib -- -D warnings
 
 test-encoder-layout-i686:
-    cross test -p imij --target i686-unknown-linux-gnu --test encoder_layout
+    cross test -p imij --target i686-unknown-linux-gnu --test suite -- encoder_layout::
     cross test -p imij --target i686-unknown-linux-gnu --lib unrepresentable_analysis_capacity_is_an_error
 
 # Adaptive lossless common-job capacity admission, byte stability and exclusions.
 test-encoder-memory:
     cargo fmt -p imij --check
     cargo test -p imij --lib codec::memory
-    cargo test -p imij --test codec_encode_memory
-    cargo test -p imij --test bilevel adaptive_working_cap_preserves_selected_bilevel
-    cargo test --release -p imij --features lab --lib --test codec_encode_memory --test codec_encode --test codec_animation_encode --test codec_progress --test near_lossless
-    IMIJ_CSUM_PIECE_LOG2=10 cargo test --release -p imij --features lab --test codec_encode_memory
-    cargo test --release -p imij --no-default-features --features encode --test codec_encode_memory --test codec_encode
+    cargo test -p imij --test suite -- codec_encode_memory::
+    cargo test -p imij adaptive_working_cap_preserves_selected_bilevel --test suite -- bilevel::
+    cargo test --release -p imij --features lab --lib --test suite -- codec_encode_memory:: codec_encode:: codec_animation_encode:: codec_progress:: near_lossless::
+    IMIJ_CSUM_PIECE_LOG2=10 cargo test --release -p imij --features lab --test suite -- codec_encode_memory::
+    cargo test --release -p imij --no-default-features --features encode --test suite -- codec_encode_memory:: codec_encode::
     cargo clippy -p imij --features lab --all-targets -- -D warnings
     just check-encoder-layout-portable
 
 test-encoder-memory-i686:
     cross test -p imij --target i686-unknown-linux-gnu --lib codec::memory
-    cross test -p imij --target i686-unknown-linux-gnu --test codec_encode_memory
+    cross test -p imij --target i686-unknown-linux-gnu --test suite -- codec_encode_memory::
 
 # Bindings are separate Cargo workspaces: their patches must track the root graph.
 check-binding-pins:
@@ -2011,18 +2011,18 @@ web-explorer-publish package prefix="imij/explorer":
 # Bounded codec adapter admission and scratch/output failure contracts.
 test-codec-bounded:
     cargo test -p imij --lib codec::bounded::tests
-    cargo test -p imij --test codec_bounded
+    cargo test -p imij --test suite -- codec_bounded::
 
 # Run outside ancestor Cargo config overrides, using the committed dependency graph.
 test-codec-bounded-pinned:
     cd "$HOME/tmp" && cargo test --locked --manifest-path "{{justfile_directory()}}/Cargo.toml" -p imij --lib codec::bounded::tests
-    cd "$HOME/tmp" && cargo test --locked --manifest-path "{{justfile_directory()}}/Cargo.toml" -p imij --test codec_bounded
+    cd "$HOME/tmp" && cargo test --locked --manifest-path "{{justfile_directory()}}/Cargo.toml" -p imij --test suite -- codec_bounded::
     cd "$HOME/tmp" && cargo clippy --locked --manifest-path "{{justfile_directory()}}/Cargo.toml" --workspace --all-targets --features imij/lab -- -D warnings
 
 # Cancellation inside whole-image and bounded lossy refinement, pinned dependencies.
 test-lossy-cancellation-pinned:
     cd "$HOME/tmp" && cargo test --locked --manifest-path "{{justfile_directory()}}/Cargo.toml" -p imij --features lab --lib cancellation_interrupts_inside_the_first_stripe
-    cd "$HOME/tmp" && cargo test --locked --manifest-path "{{justfile_directory()}}/Cargo.toml" -p imij --features lab --test codec_progress --test codec_bounded --test bounded_lossy --test bounded_lossy_session
+    cd "$HOME/tmp" && cargo test --locked --manifest-path "{{justfile_directory()}}/Cargo.toml" -p imij --features lab --test suite -- codec_progress:: codec_bounded:: bounded_lossy:: bounded_lossy_session::
     cd "$HOME/tmp" && cargo clippy --locked --manifest-path "{{justfile_directory()}}/Cargo.toml" --workspace --all-targets --features imij/lab -- -D warnings
 
 # Run under run-heavy; validate the pinned graph rather than ancestor path overrides.
@@ -2380,7 +2380,7 @@ web-http-contract-test:
 
 # Native IO/region/media behavior; export-only patches can qualify newer zencodec.
 test-io-contracts:
-    cargo test -p imij --test region --test codec_stream_output --test codec_row_decode --test codec_bounded --test codec_animation --test codec_animation_encode
+    cargo test -p imij --test suite -- region:: codec_stream_output:: codec_row_decode:: codec_bounded:: codec_animation:: codec_animation_encode::
     cargo test -p imij-set --test access_model
 
 # Mixed archive versions/hash algorithms across append generations.
@@ -2397,7 +2397,7 @@ test-traversal:
 
 # Strict V4 validation always includes full raster reconstruction.
 test-validation:
-    cargo test -p imij --test validation
+    cargo test -p imij --test suite -- validation::
 
 validate input scratch:
     cargo run --release -p imij --example validate -- {{quote(input)}} {{quote(scratch)}}
@@ -2428,7 +2428,7 @@ check-validation-streaming:
 
 # Qualify wide offsets and strict row validation on a 32-bit target.
 check-validation-i686:
-    cross test --release -p imij --target i686-unknown-linux-gnu --test validation
+    cross test --release -p imij --target i686-unknown-linux-gnu --test suite -- validation::
 
 check-validation-sealed root:
     #!/usr/bin/env bash
@@ -2464,7 +2464,7 @@ audit-builds output:
 
 check-entropy-dedup:
     cargo test --release -p imij --lib
-    cargo test --release -p imij --test rans_run_min --test lossy_presence
+    cargo test --release -p imij --test lossy_presence && cargo test --release -p imij --test suite -- rans_run_min::
     just test-group-oracle
     cargo clippy -p imij --lib -- -D warnings
     cargo check -p imij --no-default-features --target wasm32-unknown-unknown
@@ -2596,7 +2596,7 @@ nonvideo-review source target output:
     }
     check root-targets cargo check --locked --release --manifest-path "$task_source/Cargo.toml" --workspace --all-targets --features imij/lab
     check core-default cargo test --locked --release --manifest-path "$task_source/Cargo.toml" --workspace --lib
-    check coefficient-lab cargo test --locked --release --manifest-path "$task_source/Cargo.toml" -p imij --test ac_scale --test small_transforms --test trellis --features lab
+    check coefficient-lab cargo test --locked --release --manifest-path "$task_source/Cargo.toml" -p imij --features lab --test suite -- ac_scale:: small_transforms:: trellis::
     check root-clippy cargo clippy --locked --release --manifest-path "$task_source/Cargo.toml" --workspace --all-targets --features imij/lab -- -D warnings
     check browser-resolve cargo check --manifest-path "$task_source/tools/imij-wasm/web/crate/Cargo.toml"
     check wasi-resolve cargo check --manifest-path "$task_source/tools/imij-wasm/Cargo.toml"
@@ -2689,16 +2689,16 @@ v4-viewer-test fixtures dist data log project:
     set -C; cd tools/imij-wasm/web && TMPDIR="$HOME/tmp" IMIJ_V4=1 IMIJ_FIXTURES={{quote(fixtures)}} IMIJ_WASM_DIST={{quote(dist)}} IMIJ_V4_VIEWER={{quote(data)}} node node_modules/@playwright/test/cli.js test tests/v4-viewer.spec.ts --project {{quote(project)}} --output {{quote(log + ".artifacts")}} > {{quote(log)}} 2>&1
 
 v4-remux-test target log:
-    set -C; TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{quote(target)}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=3 cargo test --locked --release -p imij --features lab --test alpha_modes > {{quote(log)}} 2>&1
+    set -C; TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{quote(target)}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=3 cargo test --locked --release -p imij --features lab --test suite -- alpha_modes:: > {{quote(log)}} 2>&1
 
 v4-remux-unit-test target log:
     set -C; TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{quote(target)}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=3 cargo test --locked --release -p imij --features lab --lib metadata::tests:: > {{quote(log)}} 2>&1
 
 v4-inspection-test target log:
-    set -C; TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{quote(target)}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=3 cargo test --locked --release -p imij --features lab --test ac_scale --test ac_table_stats --test lab_seed_bank --test trellis --test trellis_lab_switches > {{quote(log)}} 2>&1
+    set -C; TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{quote(target)}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=3 cargo test --locked --release -p imij --features lab --test suite -- ac_scale:: ac_table_stats:: lab_seed_bank:: trellis:: trellis_lab_switches:: > {{quote(log)}} 2>&1
 
 v4-admission-test target log:
-    set -C; TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{quote(target)}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=3 cargo test --locked --release -p imij --features lab --test decode_resources --test decode_resource_rows --test codec_row_decode --test quick_pixels --test exact_blocks --test samples --test significant_bits --no-fail-fast > {{quote(log)}} 2>&1
+    set -C; { TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{quote(target)}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=3 cargo test --locked --release -p imij --features lab --test quick_pixels --no-fail-fast && TMPDIR="$HOME/tmp" CARGO_TARGET_DIR={{quote(target)}} CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_INCREMENTAL=false RUST_TEST_THREADS=3 cargo test --locked --release -p imij --features lab --no-fail-fast --test suite -- decode_resources:: decode_resource_rows:: codec_row_decode:: exact_blocks:: samples:: significant_bits::; } > {{quote(log)}} 2>&1
 
 archive-network-roi-prepare helper source_table iqa_raw retained_inputs output:
     python3 tools/archive-network/prepare_roi.py {{quote(helper)}} {{quote(source_table)}} {{quote(iqa_raw)}} {{quote(retained_inputs)}} {{quote(output)}}

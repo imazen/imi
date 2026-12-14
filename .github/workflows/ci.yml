@@ -37,11 +37,11 @@ jobs:
       - name: Test (native reader access model)
         run: cargo test --release -p imij-set --test access_model
       - name: Test (scalar reference decoder)
-        run: cargo test --release -p imij --test v1_roundtrip --test ext32
+        run: cargo test --release -p imij --test suite -- v1_roundtrip:: ext32::
         env:
           IMIJ_SCALAR: "1"
       - name: Test (baseline sample admission)
-        run: cargo test --release -p imij --no-default-features --features std,encode --test baseline_types --test ext32 --test profiles --test v4_encode_only
+        run: cargo test --release -p imij --no-default-features --features std,encode --test suite -- baseline_types:: ext32:: profiles:: v4_encode_only::
       - name: Test (without native default SIMD and parallel features)
         run: cargo test --release -p imij --no-default-features --features std,encode,extended
 
@@ -74,17 +74,15 @@ jobs:
           curl -sSfL -o sde.tar.xz https://downloadmirror.intel.com/924984/sde-external-10.13.1-2026-07-28-lin.tar.xz
           mkdir sde && tar xf sde.tar.xz -C sde --strip-components=1
       - name: Build tests
-        run: cargo test --release -p imij --test v1_roundtrip --test ext32 --no-run
+        run: cargo test --release -p imij --test suite --no-run
       - name: Run tests on an emulated Sapphire Rapids CPU
         run: |
-          for t in v1_roundtrip ext32; do
-            bin=$(cargo test --release -p imij --test "$t" --no-run --message-format=json \
-              | jq -r 'select(.target.name == "'"$t"'" and .executable != null) | .executable' \
-              | tail -n 1)
-            test -x "$bin"
-            ./sde/sde64 -spr -- "$bin" report_tier --nocapture
-            ./sde/sde64 -spr -- "$bin"
-          done
+          bin=$(cargo test --release -p imij --test suite --no-run --message-format=json \
+            | jq -r 'select(.target.name == "suite" and .executable != null) | .executable' \
+            | tail -n 1)
+          test -x "$bin"
+          ./sde/sde64 -spr -- "$bin" v1_roundtrip::report_tier --nocapture
+          ./sde/sde64 -spr -- "$bin" v1_roundtrip:: ext32::
 
   no-std:
     name: no_std / wasm
