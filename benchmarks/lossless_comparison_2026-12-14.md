@@ -215,7 +215,77 @@ All comparator codecs are **official upstream implementations** (no Imazen/Zen c
 
 ## 5. Browser 4K & 8K Live Decode Results (Chromium, Firefox, WebKit)
 
-*(Updated during live Playwright preview qualification on `dev` — see Section 5 table populated in Phase 7.)*
+Measured 2026-12-14 on `dev` (AMD Ryzen 9 9950X3D) via Playwright headless browsers — **Chromium `153.0.8010.12`**, **Firefox `155.0`**, **WebKit `26.6`** — slowest of 3 timed trials after 1 untimed warmup on the live `/imi/benchmarks` page (IMI uses WebAssembly SIMD128 workers; PNG/WebP/AVIF/JXL use the browser's native C++ `createImageBitmap` decoder).
+
+### 5A. NASA Blue Marble 8K (`7680×4320`, 33.18 MP, 99.5 MB raw)
+
+| Browser | Codec / Mode | 8w WASM / Native | 4w WASM | 1w WASM |
+|---|---|---:|---:|---:|
+| Chromium 153 | IMI Fast-LZ · Fastest (misa77) | 525.8 MP/s (63.1 ms) | 662.2 MP/s (50.1 ms) | 281.4 MP/s (117.9 ms) |
+| Chromium 153 | IMI Fast-LZ · Fast (misa77) | 565.2 MP/s (58.7 ms) | 558.5 MP/s (59.4 ms) | 232.5 MP/s (142.7 ms) |
+| Chromium 153 | IMI Fast-LZ · MinLZ v1.1 | 552.0 MP/s (60.1 ms) | 519.2 MP/s (63.9 ms) | 188.7 MP/s (175.8 ms) |
+| Chromium 153 | IMI Lossless · Balanced (e7.5) | 420.5 MP/s (78.9 ms) | 258.2 MP/s (128.5 ms) | 75.8 MP/s (437.5 ms) |
+| Chromium 153 | IMI Lossless · Compact (e10) | 366.2 MP/s (90.6 ms) | 217.8 MP/s (152.3 ms) | 65.1 MP/s (510.0 ms) |
+| Chromium 153 | IMI Lossy · Fast (q80.5) | 636.8 MP/s (52.1 ms) | 484.3 MP/s (68.5 ms) | 159.2 MP/s (208.4 ms) |
+| Chromium 153 | PNG (native · oxipng4) | 175.9 MP/s (188.6 ms) | — | — |
+| Chromium 153 | WebP Lossless (native · libwebp m6) | 82.7 MP/s (401.3 ms) | — | — |
+| Chromium 153 | AVIF Lossless (native · libaom s6) | 35.4 MP/s (937.5 ms) | — | — |
+| Chromium 153 | JPEG XL Lossless (native · libjxl e9) | browser cannot decode JPEG XL | — | — |
+| Firefox 155.0 | IMI Fast-LZ · Fastest (misa77) | 510.4 MP/s (65.0 ms) | 442.4 MP/s (75.0 ms) | 235.3 MP/s (141.0 ms) |
+| Firefox 155.0 | IMI Fast-LZ · Fast (misa77) | 474.0 MP/s (70.0 ms) | 502.7 MP/s (66.0 ms) | 201.1 MP/s (165.0 ms) |
+| Firefox 155.0 | IMI Fast-LZ · MinLZ v1.1 | 510.4 MP/s (65.0 ms) | 404.6 MP/s (82.0 ms) | 168.4 MP/s (197.0 ms) |
+| Firefox 155.0 | IMI Lossless · Balanced (e7.5) | 353.0 MP/s (94.0 ms) | 281.2 MP/s (118.0 ms) | 77.2 MP/s (430.0 ms) |
+| Firefox 155.0 | IMI Lossless · Compact (e10) | 390.3 MP/s (85.0 ms) | 238.7 MP/s (139.0 ms) | 66.2 MP/s (501.0 ms) |
+| Firefox 155.0 | IMI Lossy · Fast (q80.5) | 562.3 MP/s (59.0 ms) | 460.8 MP/s (72.0 ms) | 148.8 MP/s (223.0 ms) |
+| Firefox 155.0 | PNG (native · oxipng4) | 165.1 MP/s (201.0 ms) | — | — |
+| Firefox 155.0 | WebP Lossless (native · libwebp m6) | 78.6 MP/s (422.0 ms) | — | — |
+| Firefox 155.0 | AVIF Lossless (native · libaom s6) | 79.8 MP/s (416.0 ms) | — | — |
+| Firefox 155.0 | JPEG XL Lossless (native · libjxl e9) | browser cannot decode JPEG XL | — | — |
+| WebKit 26.6 | IMI Fast-LZ · Fastest (misa77) | 809.2 MP/s (41.0 ms) | 754.0 MP/s (44.0 ms) | 395.0 MP/s (84.0 ms) |
+| WebKit 26.6 | IMI Fast-LZ · Fast (misa77) | 873.1 MP/s (38.0 ms) | 754.0 MP/s (44.0 ms) | 263.3 MP/s (126.0 ms) |
+| WebKit 26.6 | IMI Fast-LZ · MinLZ v1.1 | 771.6 MP/s (43.0 ms) | 614.4 MP/s (54.0 ms) | 218.3 MP/s (152.0 ms) |
+| WebKit 26.6 | IMI Lossless · Balanced (e7.5) | 385.8 MP/s (86.0 ms) | 255.2 MP/s (130.0 ms) | 71.5 MP/s (464.0 ms) |
+| WebKit 26.6 | IMI Lossless · Compact (e10) | 377.0 MP/s (88.0 ms) | 219.7 MP/s (151.0 ms) | 62.8 MP/s (528.0 ms) |
+| WebKit 26.6 | IMI Lossy · Fast (q80.5) | 663.6 MP/s (50.0 ms) | 425.4 MP/s (78.0 ms) | 148.1 MP/s (224.0 ms) |
+| WebKit 26.6 | PNG (native · oxipng4) | 104.0 MP/s (319.0 ms) | — | — |
+| WebKit 26.6 | WebP Lossless (native · libwebp m6) | 79.0 MP/s (420.0 ms) | — | — |
+| WebKit 26.6 | AVIF Lossless (native · libaom s6) | 19.3 MP/s (1721.0 ms) | — | — |
+| WebKit 26.6 | JPEG XL Lossless (native · libjxl e9) | 9.1 MP/s (3631.0 ms) | — | — |
+
+### 5B. NASA Blue Marble 4K (`3840×2160`, 8.29 MP, 24.9 MB raw)
+
+| Browser | Codec / Mode | 8w WASM / Native | 4w WASM | 1w WASM |
+|---|---|---:|---:|---:|
+| Chromium 153 | IMI Fast-LZ · Fastest (misa77) | 564.2 MP/s 14.7 ms | 512.0 MP/s 16.2 ms | 282.1 MP/s 29.4 ms |
+| Chromium 153 | IMI Fast-LZ · Fast (misa77) | 338.5 MP/s 24.5 ms | 384.0 MP/s 21.6 ms | 240.4 MP/s 34.5 ms |
+| Chromium 153 | IMI Fast-LZ · MinLZ v1.1 | 471.3 MP/s 17.6 ms | 418.9 MP/s 19.8 ms | 212.1 MP/s 39.1 ms |
+| Chromium 153 | IMI Lossless · Balanced (e7.5) | 391.2 MP/s 21.2 ms | 284.1 MP/s 29.2 ms | 95.0 MP/s 87.3 ms |
+| Chromium 153 | IMI Lossless · Compact (e10) | 272.8 MP/s 30.4 ms | 198.0 MP/s 41.9 ms | 69.6 MP/s 119.2 ms |
+| Chromium 153 | IMI Lossy · Fast (q80.5) | 396.9 MP/s 20.9 ms | 432.0 MP/s 19.2 ms | 145.8 MP/s 56.9 ms |
+| Chromium 153 | PNG (native · oxipng4) | 133.8 MP/s 62.0 ms | — | — |
+| Chromium 153 | WebP Lossless (native · libwebp m6) | 73.6 MP/s 112.7 ms | — | — |
+| Chromium 153 | AVIF Lossless (native · libaom s6) | 32.3 MP/s 256.5 ms | — | — |
+| Chromium 153 | JPEG XL Lossless (native · libjxl e9) | browser cannot decode JPEG XL | — | — |
+| Firefox 155.0 | IMI Fast-LZ · Fastest (misa77) | 360.6 MP/s 23.0 ms | 436.5 MP/s 19.0 ms | 251.3 MP/s 33.0 ms |
+| Firefox 155.0 | IMI Fast-LZ · Fast (misa77) | 377.0 MP/s 22.0 ms | 436.5 MP/s 19.0 ms | 230.4 MP/s 36.0 ms |
+| Firefox 155.0 | IMI Fast-LZ · MinLZ v1.1 | 460.8 MP/s 18.0 ms | 436.5 MP/s 19.0 ms | 165.9 MP/s 50.0 ms |
+| Firefox 155.0 | IMI Lossless · Balanced (e7.5) | 395.0 MP/s 21.0 ms | 319.0 MP/s 26.0 ms | 92.2 MP/s 90.0 ms |
+| Firefox 155.0 | IMI Lossless · Compact (e10) | 267.6 MP/s 31.0 ms | 212.7 MP/s 39.0 ms | 71.5 MP/s 116.0 ms |
+| Firefox 155.0 | IMI Lossy · Fast (q80.5) | 460.8 MP/s 18.0 ms | 436.5 MP/s 19.0 ms | 138.2 MP/s 60.0 ms |
+| Firefox 155.0 | PNG (native · oxipng4) | 115.2 MP/s 72.0 ms | — | — |
+| Firefox 155.0 | WebP Lossless (native · libwebp m6) | 65.3 MP/s 127.0 ms | — | — |
+| Firefox 155.0 | AVIF Lossless (native · libaom s6) | 64.8 MP/s 128.0 ms | — | — |
+| Firefox 155.0 | JPEG XL Lossless (native · libjxl e9) | browser cannot decode JPEG XL | — | — |
+| WebKit 26.6 | IMI Fast-LZ · Fastest (misa77) | 460.8 MP/s 18.0 ms | 638.0 MP/s 13.0 ms | 360.6 MP/s 23.0 ms |
+| WebKit 26.6 | IMI Fast-LZ · Fast (misa77) | 307.2 MP/s 27.0 ms | 553.0 MP/s 15.0 ms | 276.5 MP/s 30.0 ms |
+| WebKit 26.6 | IMI Fast-LZ · MinLZ v1.1 | 518.4 MP/s 16.0 ms | 487.9 MP/s 17.0 ms | 259.2 MP/s 32.0 ms |
+| WebKit 26.6 | IMI Lossless · Balanced (e7.5) | 414.7 MP/s 20.0 ms | 244.0 MP/s 34.0 ms | 95.3 MP/s 87.0 ms |
+| WebKit 26.6 | IMI Lossless · Compact (e10) | 259.2 MP/s 32.0 ms | 192.9 MP/s 43.0 ms | 66.9 MP/s 124.0 ms |
+| WebKit 26.6 | IMI Lossy · Fast (q80.5) | 487.9 MP/s 17.0 ms | 360.6 MP/s 23.0 ms | 123.8 MP/s 67.0 ms |
+| WebKit 26.6 | PNG (native · oxipng4) | 85.5 MP/s 97.0 ms | — | — |
+| WebKit 26.6 | WebP Lossless (native · libwebp m6) | 72.8 MP/s 114.0 ms | — | — |
+| WebKit 26.6 | AVIF Lossless (native · libaom s6) | 17.4 MP/s 476.0 ms | — | — |
+| WebKit 26.6 | JPEG XL Lossless (native · libjxl e9) | 8.6 MP/s 960.0 ms | — | — |
 
 ## 6. Step-by-Step Reproduction Instructions
 

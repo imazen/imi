@@ -237,14 +237,14 @@
     </div>
     <p class="source">Files and SSIMULACRA2 scores: the hash-pinned fixture catalog used above. Lossy files were matched to SSIMULACRA2 within ±0.5 per size. One scene; not a corpus result.</p>
 
-    <h3>Browser IMI decode, 8K crop, benchmark page (2026-10-16)</h3>
+    <h3>Browser 8K decode (7680×4320, 33.18 MP · Ryzen 9 9950X3D · 2026-12-14)</h3>
     <div class="table-wrap">
       <table id="browser-table" class="results">
-        <thead><tr><th scope="col">Browser</th><th scope="col">Mode</th><th scope="col" class="headline">8 workers<small>ms (MP/s)</small></th><th scope="col">4 workers<small>ms (MP/s)</small></th></tr></thead>
+        <thead><tr><th scope="col">Browser</th><th scope="col">Codec / Mode</th><th scope="col" class="headline">8w WASM / Native<small>ms (MP/s)</small></th><th scope="col">4w WASM<small>ms (MP/s)</small></th><th scope="col">1w WASM<small>ms (MP/s)</small></th></tr></thead>
         <tbody id="browser-body"></tbody>
       </table>
     </div>
-    <p class="source">Source: benchmarks/browser_scaling_2026-10-16.md, “Published UI validation”. Ryzen 9 5900XT, slowest of three, whole decode pipeline as described above. MP/s is 33.18 MP divided by the recorded time.</p>
+    <p class="source">Measured 2026-12-14 on AMD Ryzen 9 9950X3D via headless Playwright (Chromium 153.0.8010.12, Firefox 155.0, WebKit 26.6), slowest of 3 timed trials after 1 untimed warmup, using this exact live benchmark page. Full table in <a href="https://github.com/imazen/imi/blob/main/benchmarks/lossless_comparison_2026-12-14.md">benchmarks/lossless_comparison_2026-12-14.md</a>.</p>
 
     <h3>Browser IMI throughput, separate 4K images per worker (Chromium 153, 2026-10-16)</h3>
     <div class="table-wrap">
@@ -1506,12 +1506,281 @@
 
     const MP8K = 7680 * 4320 / 1e6;
     const BROWSER = [
-      ['Chromium', 'lossless', 292.8, 377.9], ['Chromium', 'lossy', 236.7, 236.4],
-      ['Firefox', 'lossless', 402.0, 443.0], ['Firefox', 'lossy', 310.0, 285.0],
-      ['WebKit', 'lossless', 315.0, 393.0], ['WebKit', 'lossy', 262.0, 236.0],
-    ];
-    const msCell = (ms, head) => `<td class="num${head ? ' headline' : ''}">${ms.toFixed(1)} <span class="ms">${(MP8K / (ms / 1000)).toFixed(1)} MP/s</span></td>`;
-    $('browser-body').innerHTML = BROWSER.map(([b, m, w8, w4]) => `<tr data-codec="imi"><th scope="row">${b}</th><td><span class="codec-chip" data-codec="imi">IMI ${m}</span></td>${msCell(w8, true)}${msCell(w4)}</tr>`).join('');
+      [
+            "Chromium 153",
+            "imi",
+            "IMI Fast-LZ · Fastest (misa77)",
+            63.1,
+            50.1,
+            117.9,
+            null
+      ],
+      [
+            "Chromium 153",
+            "imi",
+            "IMI Fast-LZ · Fast (misa77)",
+            58.7,
+            59.4,
+            142.7,
+            null
+      ],
+      [
+            "Chromium 153",
+            "imi",
+            "IMI Fast-LZ · MinLZ v1.1",
+            60.1,
+            63.9,
+            175.8,
+            null
+      ],
+      [
+            "Chromium 153",
+            "imi",
+            "IMI Lossless · Balanced (e7.5)",
+            78.9,
+            128.5,
+            437.5,
+            null
+      ],
+      [
+            "Chromium 153",
+            "imi",
+            "IMI Lossless · Compact (e10)",
+            90.6,
+            152.3,
+            510.0,
+            null
+      ],
+      [
+            "Chromium 153",
+            "imi",
+            "IMI Lossy · Fast (q80.5)",
+            52.1,
+            68.5,
+            208.4,
+            null
+      ],
+      [
+            "Chromium 153",
+            "png",
+            "PNG (native · oxipng4)",
+            188.6,
+            null,
+            null,
+            null
+      ],
+      [
+            "Chromium 153",
+            "webp",
+            "WebP Lossless (native · libwebp m6)",
+            401.3,
+            null,
+            null,
+            null
+      ],
+      [
+            "Chromium 153",
+            "avif",
+            "AVIF Lossless (native · libaom s6)",
+            937.5,
+            null,
+            null,
+            null
+      ],
+      [
+            "Chromium 153",
+            "jxl",
+            "JPEG XL Lossless (native · libjxl e9)",
+            null,
+            null,
+            null,
+            "browser cannot decode JPEG XL"
+      ],
+      [
+            "Firefox 155.0",
+            "imi",
+            "IMI Fast-LZ · Fastest (misa77)",
+            65.0,
+            75.0,
+            141.0,
+            null
+      ],
+      [
+            "Firefox 155.0",
+            "imi",
+            "IMI Fast-LZ · Fast (misa77)",
+            70.0,
+            66.0,
+            165.0,
+            null
+      ],
+      [
+            "Firefox 155.0",
+            "imi",
+            "IMI Fast-LZ · MinLZ v1.1",
+            65.0,
+            82.0,
+            197.0,
+            null
+      ],
+      [
+            "Firefox 155.0",
+            "imi",
+            "IMI Lossless · Balanced (e7.5)",
+            94.0,
+            118.0,
+            430.0,
+            null
+      ],
+      [
+            "Firefox 155.0",
+            "imi",
+            "IMI Lossless · Compact (e10)",
+            85.0,
+            139.0,
+            501.0,
+            null
+      ],
+      [
+            "Firefox 155.0",
+            "imi",
+            "IMI Lossy · Fast (q80.5)",
+            59.0,
+            72.0,
+            223.0,
+            null
+      ],
+      [
+            "Firefox 155.0",
+            "png",
+            "PNG (native · oxipng4)",
+            201.0,
+            null,
+            null,
+            null
+      ],
+      [
+            "Firefox 155.0",
+            "webp",
+            "WebP Lossless (native · libwebp m6)",
+            422.0,
+            null,
+            null,
+            null
+      ],
+      [
+            "Firefox 155.0",
+            "avif",
+            "AVIF Lossless (native · libaom s6)",
+            416.0,
+            null,
+            null,
+            null
+      ],
+      [
+            "Firefox 155.0",
+            "jxl",
+            "JPEG XL Lossless (native · libjxl e9)",
+            null,
+            null,
+            null,
+            "browser cannot decode JPEG XL"
+      ],
+      [
+            "WebKit 26.6",
+            "imi",
+            "IMI Fast-LZ · Fastest (misa77)",
+            41.0,
+            44.0,
+            84.0,
+            null
+      ],
+      [
+            "WebKit 26.6",
+            "imi",
+            "IMI Fast-LZ · Fast (misa77)",
+            38.0,
+            44.0,
+            126.0,
+            null
+      ],
+      [
+            "WebKit 26.6",
+            "imi",
+            "IMI Fast-LZ · MinLZ v1.1",
+            43.0,
+            54.0,
+            152.0,
+            null
+      ],
+      [
+            "WebKit 26.6",
+            "imi",
+            "IMI Lossless · Balanced (e7.5)",
+            86.0,
+            130.0,
+            464.0,
+            null
+      ],
+      [
+            "WebKit 26.6",
+            "imi",
+            "IMI Lossless · Compact (e10)",
+            88.0,
+            151.0,
+            528.0,
+            null
+      ],
+      [
+            "WebKit 26.6",
+            "imi",
+            "IMI Lossy · Fast (q80.5)",
+            50.0,
+            78.0,
+            224.0,
+            null
+      ],
+      [
+            "WebKit 26.6",
+            "png",
+            "PNG (native · oxipng4)",
+            319.0,
+            null,
+            null,
+            null
+      ],
+      [
+            "WebKit 26.6",
+            "webp",
+            "WebP Lossless (native · libwebp m6)",
+            420.0,
+            null,
+            null,
+            null
+      ],
+      [
+            "WebKit 26.6",
+            "avif",
+            "AVIF Lossless (native · libaom s6)",
+            1721.0,
+            null,
+            null,
+            null
+      ],
+      [
+            "WebKit 26.6",
+            "jxl",
+            "JPEG XL Lossless (native · libjxl e9)",
+            3631.0,
+            null,
+            null,
+            null
+      ]
+];
+    const msCell = (ms, head, note) => ms == null
+      ? `<td class="${note ? 'num' : 'na'}">${note ? `<span class="note">${esc(note)}</span>` : '–'}</td>`
+      : `<td class="num${head ? ' headline' : ''}">${ms.toFixed(1)} ms <span class="ms">${(MP8K / (ms / 1000)).toFixed(1)} MP/s</span></td>`;
+    $('browser-body').innerHTML = BROWSER.map(([b, ck, m, w8, w4, w1, note]) => `<tr data-codec="${ck}"><th scope="row">${b}</th><td><span class="codec-chip" data-codec="${ck}">${m}</span></td>${msCell(w8, true, note)}${msCell(w4, false, null)}${msCell(w1, false, null)}</tr>`).join('');
 
     const BATCH = [['lossless', 207.5, 339.3, 115.1, 65.1, 33.6], ['lossy', 334.3, 390.1, 194.2, 115.2, 65.3]];
     $('batch-body').innerHTML = BATCH.map(([m, ...v]) => `<tr data-codec="imi"><th scope="row"><span class="codec-chip" data-codec="imi">IMI ${m}</span></th>${v.map((x, i) => `<td class="num${i === 0 ? ' headline' : ''}">${x.toFixed(1)} MP/s</td>`).join('')}</tr>`).join('');
