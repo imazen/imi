@@ -773,6 +773,11 @@ pub struct LosslessTuning {
     pub rans_nctx: bool,
     /// Try per-lane adaptive color lifting on North-context RGB8 and RGBA8 groups.
     pub rans_nctx_adaptive_color: bool,
+    /// Encoder-only hint for non-image `U8` byte planes (UTF-8 strings, JSON,
+    /// CBOR, opaque binary): skips 2D spatial pixel predictors (`Sub`/`Up`/
+    /// `Paeth`/`RowMix`/`PGD`) and emits raw bytes directly into Zstd or
+    /// Fast LZ (zero wire-format change).
+    pub raw_bytes_only: bool,
     #[cfg(feature = "lab")]
     #[doc(hidden)]
     pub guide: Option<alloc::sync::Arc<Vec<Vec<u16>>>>,
@@ -809,6 +814,7 @@ impl Default for LosslessTuning {
             fast_lz: d.fast_lz,
             rans_nctx: d.rans_nctx,
             rans_nctx_adaptive_color: d.rans_nctx_adaptive_color,
+            raw_bytes_only: d.raw_bytes_only,
             #[cfg(feature = "lab")]
             guide: d.guide,
             #[cfg(feature = "lab")]
@@ -877,6 +883,13 @@ impl LosslessTuning {
         self
     }
 
+    /// Skip 2D spatial pixel predictors on non-image 1-channel `U8` byte planes
+    /// (encoder-only hint; zero wire-format change).
+    pub fn with_raw_bytes_only(mut self, enabled: bool) -> Self {
+        self.raw_bytes_only = enabled;
+        self
+    }
+
     pub(crate) fn lowered(&self) -> crate::v1::EncodeConfig {
         let t = self.clone();
         crate::v1::EncodeConfig {
@@ -899,6 +912,7 @@ impl LosslessTuning {
             fast_lz: t.fast_lz,
             rans_nctx: t.rans_nctx,
             rans_nctx_adaptive_color: t.rans_nctx_adaptive_color,
+            raw_bytes_only: t.raw_bytes_only,
             #[cfg(feature = "lab")]
             guide: t.guide,
             #[cfg(feature = "lab")]

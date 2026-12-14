@@ -110,7 +110,7 @@ pub use wire::{StructuredIdentity, structured_identity};
 #[cfg(feature = "std")]
 pub(crate) use wire::{check_strict_record, validate_plane_records};
 
-/// Exact integer sentinels in a version-2 `cALB` entry.
+/// Exact integer sentinels in a version-2/3 `cALB` entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IntegerNodata {
     Unsigned(Vec<u64>),
@@ -123,6 +123,44 @@ impl IntegerNodata {
             Self::Unsigned(values) => values.len(),
             Self::Signed(values) => values.len(),
         }
+    }
+}
+
+/// Exact integer inclusive valid range in a version-3 `cALB` entry (preserves
+/// full 64-bit precision above `±2^53`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum IntegerValidRange {
+    Unsigned { min: Option<u64>, max: Option<u64> },
+    Signed { min: Option<i64>, max: Option<i64> },
+}
+
+/// Bitwise exact IEEE-754 float missing-value sentinels in a version-3 `cALB`
+/// entry. Enables distinguishing a dedicated quiet-NaN null sentinel (e.g.
+/// `0x7FC0_0001`) from computed IEEE `NaN` (`0x7FC0_0000`) with zero mask planes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FloatBitsNodata {
+    F16(Vec<u16>),
+    F32(Vec<u32>),
+    F64(Vec<u64>),
+}
+
+impl FloatBitsNodata {
+    /// Number of sentinel patterns stored.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        match self {
+            Self::F16(v) => v.len(),
+            Self::F32(v) => v.len(),
+            Self::F64(v) => v.len(),
+        }
+    }
+
+    /// Whether no sentinel patterns are stored.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }
 
@@ -156,14 +194,21 @@ pub struct ChannelCalibration {
     /// Exact integer sentinels. When present, `nodata` must be empty. Use
     /// `is_missing_u64` or `is_missing_i64` for exact comparison.
     pub integer_nodata: Option<IntegerNodata>,
+    /// Exact bitwise float missing-value sentinels (`cALB` v3, bit 10).
+    /// When present, `nodata` must be empty, `integer_nodata` must be `None`,
+    /// and `nan_is_missing` must be `false`.
+    pub float_bits_nodata: Option<FloatBitsNodata>,
     /// Inclusive valid range of stored values; a non-NaN sample outside it
     /// is missing. Not NaN; `valid_min <= valid_max` when both are given.
     pub valid_min: Option<f64>,
     pub valid_max: Option<f64>,
+    /// Exact 64-bit integer inclusive valid range (`cALB` v3, bit 9).
+    /// When present, `valid_min` and `valid_max` must be `None`.
+    pub integer_valid_range: Option<IntegerValidRange>,
     /// NaN samples are missing (FITS and most float conventions).
     pub nan_is_missing: bool,
-    /// Plane (`PlaneId::index`) of this file's plane set whose zero samples
-    /// mark missing samples, read at the level with this image's size.
+    /// Plane (`PlaneId::index` on a plane set, or plane index `0..plane_count`
+    /// on a `Feature::Planar` image) whose zero samples mark missing samples.
     pub mask_plane: Option<u32>,
 }
 
@@ -178,8 +223,10 @@ impl Default for ChannelCalibration {
             quantity_is_standard_name: false,
             nodata: Vec::new(),
             integer_nodata: None,
+            float_bits_nodata: None,
             valid_min: None,
             valid_max: None,
+            integer_valid_range: None,
             nan_is_missing: false,
             mask_plane: None,
         }
@@ -204,16 +251,79 @@ impl ChannelCalibration {
             || self.valid_max.is_some_and(|m| stored > m)
     }
 
-    /// Checks exact unsigned sentinels and the binary64 calibration rules.
+    /// Checks exact unsigned sentinels, exact unsigned valid range, and binary64 rules.
     pub fn is_missing_u64(&self, stored: u64) -> bool {
-        matches!(&self.integer_nodata, Some(IntegerNodata::Unsigned(values)) if values.contains(&stored))
-            || self.is_missing(stored as f64)
+        if matches!(&self.integer_nodata, Some(IntegerNodata::Unsigned(values)) if values.contains(&stored))
+        {
+            return true;
+        }
+        if let Some(IntegerValidRange::Unsigned { min, max }) = self.integer_valid_range
+            && (min.is_some_and(|m| stored < m) || max.is_some_and(|m| stored > m))
+        {
+            return true;
+        }
+        self.is_missing(stored as f64)
     }
 
-    /// Checks exact signed sentinels and the binary64 calibration rules.
+    /// Checks exact signed sentinels, exact signed valid range, and binary64 rules.
     pub fn is_missing_i64(&self, stored: i64) -> bool {
-        matches!(&self.integer_nodata, Some(IntegerNodata::Signed(values)) if values.contains(&stored))
-            || self.is_missing(stored as f64)
+        if matches!(&self.integer_nodata, Some(IntegerNodata::Signed(values)) if values.contains(&stored))
+        {
+            return true;
+        }
+        if let Some(IntegerValidRange::Signed { min, max }) = self.integer_valid_range
+            && (min.is_some_and(|m| stored < m) || max.is_some_and(|m| stored > m))
+        {
+            return true;
+        }
+        self.is_missing(stored as f64)
+    }
+
+    /// Checks exact bitwise IEEE-754 binary16 missing-value sentinels (`cALB` v3)
+    /// and standard calibration rules.
+    pub fn is_missing_f16_bits(&self, bits: u16) -> bool {
+        if let Some(FloatBitsNodata::F16(sentinels)) = &self.float_bits_nodata {
+            if sentinels.contains(&bits) {
+                return true;
+            }
+            let v = f64::from(f32::from_bits(crate::mapping::f16_to_f32_bits(bits)));
+            return !v.is_nan()
+                && (self.valid_min.is_some_and(|m| v < m)
+                    || self.valid_max.is_some_and(|m| v > m));
+        }
+        self.is_missing(f64::from(f32::from_bits(crate::mapping::f16_to_f32_bits(
+            bits,
+        ))))
+    }
+
+    /// Checks exact bitwise IEEE-754 binary32 missing-value sentinels (`cALB` v3)
+    /// and standard calibration rules.
+    pub fn is_missing_f32_bits(&self, bits: u32) -> bool {
+        if let Some(FloatBitsNodata::F32(sentinels)) = &self.float_bits_nodata {
+            if sentinels.contains(&bits) {
+                return true;
+            }
+            let v = f64::from(f32::from_bits(bits));
+            return !v.is_nan()
+                && (self.valid_min.is_some_and(|m| v < m)
+                    || self.valid_max.is_some_and(|m| v > m));
+        }
+        self.is_missing(f64::from(f32::from_bits(bits)))
+    }
+
+    /// Checks exact bitwise IEEE-754 binary64 missing-value sentinels (`cALB` v3)
+    /// and standard calibration rules.
+    pub fn is_missing_f64_bits(&self, bits: u64) -> bool {
+        if let Some(FloatBitsNodata::F64(sentinels)) = &self.float_bits_nodata {
+            if sentinels.contains(&bits) {
+                return true;
+            }
+            let v = f64::from_bits(bits);
+            return !v.is_nan()
+                && (self.valid_min.is_some_and(|m| v < m)
+                    || self.valid_max.is_some_and(|m| v > m));
+        }
+        self.is_missing(f64::from_bits(bits))
     }
 }
 
@@ -410,21 +520,23 @@ impl StructuredMetadata {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Category {
-    /// The stored sample value of this category. Integer samples match it
-    /// exactly as integers; float samples match when they equal its binary64
-    /// rounding (to nearest, ties to even), which is exact within ±2^53.
-    /// Beyond that, distinct values can round alike and share samples
-    /// (SPEC.md 1.5), so keep float-channel categories within ±2^53.
+    /// The stored sample value of this category (signed `i64`).
     pub value: i64,
+    /// Exact unsigned `u64` category key (`cATG` v2). When `Some(u)`, this
+    /// entry uses unsigned ordering (`0..=u64::MAX`) instead of signed `value`.
+    pub unsigned_value: Option<u64>,
     /// Display color R, G, B, A with 16-bit components (alpha 0 is
     /// transparent, 65535 opaque; straight alpha). An 8-bit component `v`
     /// is `v * 257`, as in the TIFF ColorMap; the record stores 8 bits when
     /// every component of every color is such a multiple.
     pub color: Option<[u16; 4]>,
-    /// Short name, 1 to 256 bytes (CF `flag_meanings` word, GDAL category
-    /// name, HDF5 enum member name).
+    /// UTF-8 category name (`cATG` v2 allows `""` empty string, `'\0'`, and
+    /// arbitrary length bounded only by caller [`crate::MetadataLimits`]).
     pub name: Option<String>,
-    /// Longer description, 1 to 1024 bytes.
+    /// Arbitrary raw byte-string category label (`cATG` v2 `raw_bytes_names`
+    /// flag). Mutually exclusive with `name`.
+    pub raw_name: Option<Vec<u8>>,
+    /// Longer UTF-8 description (`cATG` v2 lifts the v1 1024-byte cap).
     pub description: Option<String>,
 }
 
@@ -432,10 +544,41 @@ impl Category {
     pub fn new(value: i64) -> Self {
         Self {
             value,
+            unsigned_value: None,
             color: None,
             name: None,
+            raw_name: None,
             description: None,
         }
+    }
+
+    /// Construct a category keyed by an exact unsigned `u64` (`cATG` v2).
+    #[must_use]
+    pub fn new_unsigned(value: u64) -> Self {
+        Self {
+            value: value as i64,
+            unsigned_value: Some(value),
+            color: None,
+            name: None,
+            raw_name: None,
+            description: None,
+        }
+    }
+
+    /// Set a UTF-8 category name (may be empty or contain `'\0'` under `cATG` v2).
+    #[must_use]
+    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self.raw_name = None;
+        self
+    }
+
+    /// Set a raw byte-string category label (`cATG` v2 `raw_bytes_names`).
+    #[must_use]
+    pub fn with_raw_name(mut self, bytes: Vec<u8>) -> Self {
+        self.raw_name = Some(bytes);
+        self.name = None;
+        self
     }
 }
 
@@ -495,6 +638,40 @@ impl ScienceRecords {
         parts.decode_with_limits(&target, limits)
     }
 
+    /// Read science records for a `Feature::Planar` image (`1..=255` planes),
+    /// enforcing explicit caller [`crate::MetadataLimits`].
+    pub fn from_planar_metadata(
+        info: &crate::PlanarInfo,
+        meta: &Metadata,
+        limits: crate::MetadataLimits,
+    ) -> Result<Self, Error> {
+        let target = Target::planar(info);
+        let mut parts = Parts::default();
+        for c in &meta.chunks {
+            parts.add(c.tag, &c.data)?;
+        }
+        parts.decode_with_limits(&target, limits)
+    }
+
+    /// Replaces the science chunks in `meta` with these records, validated
+    /// for a `Feature::Planar` image described by `info`; empty records leave
+    /// no chunks.
+    pub fn write_planar_metadata(
+        &self,
+        info: &crate::PlanarInfo,
+        meta: &mut Metadata,
+    ) -> Result<(), Error> {
+        let chunks = self.encode(&Target::planar(info))?;
+        meta.chunks.retain(|c| !is_science_tag(&c.tag));
+        meta.chunks
+            .try_reserve(chunks.len())
+            .map_err(|_| Error::TooLarge)?;
+        for (tag, data) in chunks {
+            meta.chunks.push(Chunk { tag, data });
+        }
+        Ok(())
+    }
+
     /// Replaces the science chunks in `meta` with these records, validated
     /// for an image described by `info`; empty records leave no chunks.
     /// The container writes them before `DATA`.
@@ -528,7 +705,7 @@ impl ScienceRecords {
         })?;
         let mut out = Vec::new();
         if !self.calibration.is_empty() {
-            out.push((CALB, encode_calibration(&self.calibration)));
+            out.push((CALB, encode_calibration(&self.calibration, target)?));
         }
         if let Some(a) = &self.axes {
             out.push((AXES, encode_axes(a)));
@@ -552,7 +729,7 @@ impl ScienceRecords {
             out.push((SMDT, b));
         }
         if !self.categories.is_empty() {
-            out.push((CATG, encode_categories(&self.categories)));
+            out.push((CATG, encode_categories(&self.categories)?));
         }
         Ok(out)
     }
@@ -564,14 +741,16 @@ pub(crate) fn is_science_tag(tag: &[u8; 4]) -> bool {
 
 /// What a record set describes, for validation.
 pub(crate) struct Target {
-    /// Channels of the image (planes: 1).
+    /// Channels of the image (planes: 1; `Feature::Planar`: `plane_count`).
     channels: usize,
     sample: Option<crate::SampleType>,
+    /// Per-plane `(SampleType, significant_bits)` for `Feature::Planar` targets.
+    planar_planes: Option<Vec<(crate::SampleType, u8)>>,
     /// A single image (or frames): channel and frame bindings are allowed.
     image: bool,
     /// A plane set's default records: no coordinates.
     default: bool,
-    /// Plane count of the plane set, when known, for mask references.
+    /// Plane count of the plane set or `Feature::Planar`, when known, for mask references.
     planes: Option<u32>,
 }
 
@@ -580,15 +759,56 @@ impl Target {
         Self {
             channels: info.channels.count(),
             sample: Some(info.sample),
+            planar_planes: None,
             image: true,
             default: false,
             planes: None,
         }
     }
+
+    pub(crate) fn planar(info: &crate::PlanarInfo) -> Self {
+        let specs = info
+            .planes()
+            .iter()
+            .map(|p| (p.sample(), p.significant_bits()))
+            .collect();
+        Self {
+            channels: info.plane_count(),
+            sample: None,
+            planar_planes: Some(specs),
+            image: true,
+            default: false,
+            planes: Some(info.plane_count() as u32),
+        }
+    }
+
+    pub(crate) fn sample_for(&self, index: usize) -> Option<crate::SampleType> {
+        if let Some(planes) = &self.planar_planes {
+            planes.get(index).map(|&(s, _)| s)
+        } else {
+            self.sample
+        }
+    }
+
+    pub(crate) fn is_valid_planar_mask(&self, self_plane: usize, mask_plane: u32) -> bool {
+        if let Some(planes) = &self.planar_planes {
+            let idx = mask_plane as usize;
+            idx < planes.len()
+                && idx != self_plane
+                && planes[idx].0 == crate::SampleType::U8
+                && planes[idx].1 == 1
+        } else if let Some(n) = self.planes {
+            mask_plane < n
+        } else {
+            true
+        }
+    }
+
     pub(crate) fn plane(planes: u32, default: bool, sample: Option<crate::SampleType>) -> Self {
         Self {
             channels: 1,
             sample,
+            planar_planes: None,
             image: false,
             default,
             planes: Some(planes),
@@ -601,6 +821,7 @@ impl Target {
         Self {
             channels: 1,
             sample,
+            planar_planes: None,
             image: false,
             default,
             planes: None,

@@ -1146,6 +1146,25 @@ impl<C: Fn() -> bool + Sync> Admission for RequestAdmission<'_, C> {
                     payload.len() as u128
                 }
             }
+            b"cATG" => {
+                if payload.first() == Some(&2)
+                    && let Some(body) = payload.get(2..)
+                    && let Ok(unpacked) = crate::metadata_pack::unpacked_len(body)
+                {
+                    self.session
+                        .policy
+                        .metadata_limits
+                        .check_expansion(body.len(), unpacked)?;
+                    (unpacked as u128).max(payload.len() as u128)
+                } else {
+                    if (payload.len() as u64)
+                        > self.session.policy.metadata_limits.max_single_chunk_bytes()
+                    {
+                        return Err(Error::TooLarge);
+                    }
+                    payload.len() as u128
+                }
+            }
             // Invalid gain-map parsing may temporarily copy before fallback.
             b"gMAP" => {
                 if (payload.len() as u64)

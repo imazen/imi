@@ -114,6 +114,8 @@ mod samples_decorrelation;
 mod science;
 mod science_categories;
 mod science_planes;
+#[cfg(all(feature = "encode", feature = "extended"))]
+mod science_v2_v3_security;
 mod scientific_profile;
 mod sequence_items;
 mod significant_bits;

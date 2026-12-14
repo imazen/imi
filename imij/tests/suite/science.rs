@@ -302,7 +302,7 @@ fn malformed_records_are_corrupt_but_pixels_decode() {
         }])
     };
     // Unknown versions and structured formats are skipped.
-    assert!(one(b"cALB", &[3, 0xff]).unwrap().is_empty());
+    assert!(one(b"cALB", &[4, 0xff]).unwrap().is_empty());
     assert!(one(b"aXES", &[9]).unwrap().is_empty());
     assert!(one(b"sMDT", &[1, 7, 1, b'a', 0, 0]).unwrap().is_empty());
     // Reserved flag bits, counts, kinds and bindings.

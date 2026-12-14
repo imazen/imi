@@ -306,6 +306,7 @@ pub(crate) struct EncodeConfig {
     pub fast_lz: Option<crate::v4::FastLzPreset>,
     pub rans_nctx: bool,
     pub rans_nctx_adaptive_color: bool,
+    pub raw_bytes_only: bool,
     /// Optional decode-speed tier for V4 lossless coding (`None` derives from `effort`).
     pub decode_speed: Option<crate::DecodeSpeed>,
     /// LAB: full-width bank ID for experimental standalone seed tables.
@@ -350,6 +351,7 @@ impl Default for EncodeConfig {
             fast_lz: None,
             rans_nctx: false,
             rans_nctx_adaptive_color: false,
+            raw_bytes_only: false,
             decode_speed: None,
             #[cfg(feature = "lab")]
             guide: None,
@@ -631,6 +633,39 @@ fn encode_v4_frame_inner(
             meta,
             cfg,
             previews,
+            pulse,
+        );
+    }
+    if cfg.max_error == [0; 4]
+        && cfg.raw_bytes_only
+        && cfg.fast_lz.is_none()
+        && cfg.allow_zstd_groups
+        && reference.is_none()
+        && info.channels.count() == 1
+        && info.sample == SampleType::U8
+    {
+        let width = info.width as usize;
+        let height = info.height as usize;
+        let max_rows = crate::v4::zstd_filter::max_group_rows(width, 1).min(512);
+        let rows = cfg
+            .stripe_rows
+            .map(|r| (r as usize).max(1))
+            .unwrap_or(max_rows)
+            .min(height)
+            .min(max_rows)
+            .max(1);
+        let (level, allow_dict) = crate::v4::tier1::raw_bytes_zstd_params(cfg);
+        return crate::v4::zstd_filter::encode_direct(
+            crate::ImageRef::new(pixels, stride, info),
+            meta,
+            rows as u32,
+            cfg.threads.max(1),
+            crate::v4::zstd_filter::ZstdFilterProfile::RawBytes,
+            level,
+            allow_dict,
+            None,
+            previews,
+            None,
             pulse,
         );
     }

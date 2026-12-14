@@ -278,7 +278,7 @@ fn malformed_categories_are_corrupt_but_pixels_decode() {
             data: d.to_vec(),
         }])
     };
-    assert!(one(&[2, 9, 9]).unwrap().is_empty()); // unknown version: skipped
+    assert!(one(&[3, 9, 9]).unwrap().is_empty()); // unknown version: skipped
     assert!(one(&[1, 0, 1, 1, 0, 0]).unwrap().categories.len() == 1);
     for bad in [
         &[1, 2, 1, 1, 0, 0][..],            // reserved record flag
@@ -328,13 +328,29 @@ fn writer_rejects_invalid_categories() {
     bad(&|r| r.categories[0][1].value = 11);
     bad(&|r| r.categories.push(vec![]));
     bad(&|r| r.categories[0].clear());
-    bad(&|r| r.categories[0][0].name = Some(String::new()));
-    bad(&|r| r.categories[0][0].description = Some("x".repeat(1025)));
-    bad(&|r| r.categories[0] = (0..65_537).map(Category::new).collect());
     bad(&|r| r.calibration[0].offset = 1.0);
+    // cATG v2 lifts v1's empty-name, 1024-byte description, and 65,536-count ceilings.
     let mut ok = land_cover();
-    ok.categories[0] = (0..65_536).map(Category::new).collect();
-    ok.write_metadata(&info, &mut Metadata::default()).unwrap();
+    ok.categories[0][0].name = Some(String::new());
+    ok.categories[0][0].description = Some("x".repeat(1025));
+    let mut meta = Metadata::default();
+    ok.write_metadata(&info, &mut meta).unwrap();
+    assert_eq!(
+        meta.chunks.iter().find(|c| c.tag == *b"cATG").unwrap().data[0],
+        2
+    );
+    assert_eq!(ScienceRecords::from_metadata(&info, &meta).unwrap(), ok);
+    let mut large = land_cover();
+    large.categories[0] = (0..65_537).map(Category::new).collect();
+    let mut meta = Metadata::default();
+    large.write_metadata(&info, &mut meta).unwrap();
+    assert_eq!(
+        ScienceRecords::from_metadata(&info, &meta)
+            .unwrap()
+            .categories[0]
+            .len(),
+        65_537
+    );
 }
 
 /// docs/SCIENCE_METADATA.md: CF 1.12 Example 3.5, a byte quality flag with

@@ -339,6 +339,10 @@ pub(crate) fn select_group_candidate_rect_with_mode(
             header: vec![KIND_GRAY8, GRAY_SUB_RAW],
             body: raw,
         };
+        if profile == ZstdFilterProfile::RawBytes && reference.is_none() {
+            let packet = c_raw.emit(level)?;
+            return Ok((c_raw, packet));
+        }
         let c_mix = build_gray8_rowmix(pixels, width, height, stride);
         let mut cands = vec![c_raw, c_mix];
         append_inter_candidates(

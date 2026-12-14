@@ -155,6 +155,11 @@ fn effective_resource_hint(meta: &crate::Metadata) -> Option<crate::ResourceHint
                 .flatten()
                 .and_then(|(_, b)| crate::metadata_pack::unpacked_len(b).ok())
                 .map_or(c.data.len() as u64, |n| n as u64),
+            b"cATG" if c.data.first() == Some(&2) => c
+                .data
+                .get(2..)
+                .and_then(|b| crate::metadata_pack::unpacked_len(b).ok())
+                .map_or(c.data.len() as u64, |n| n as u64),
             _ => c.data.len() as u64,
         };
         add(len);
@@ -1148,6 +1153,15 @@ fn check_resource_hint_bytes(
         }
         b"sMDT" => {
             if let Ok(Some((_, body))) = crate::science::wire::structured_head(payload)
+                && let Ok(unpacked) = crate::metadata_pack::unpacked_len(body)
+            {
+                unpacked as u64
+            } else {
+                payload.len() as u64
+            }
+        }
+        b"cATG" if payload.first() == Some(&2) => {
+            if let Some(body) = payload.get(2..)
                 && let Ok(unpacked) = crate::metadata_pack::unpacked_len(body)
             {
                 unpacked as u64

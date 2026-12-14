@@ -2413,7 +2413,31 @@ pub(crate) fn encode_direct_inter(
                 continue;
             }
 
-            let mut pkt = if selection_mode == FilterSelectionMode::ExactSearch
+            let mut pkt = if cfg.raw_bytes_only
+                && reference.is_none()
+                && info.channels.count() == 1
+                && info.sample == SampleType::U8
+            {
+                filtered.clear();
+                filtered.try_reserve(w * h).map_err(|_| Error::TooLarge)?;
+                for row in 0..h {
+                    filtered.extend_from_slice(&pixels[row * image.stride..][..w]);
+                }
+                let mut pkt = Vec::new();
+                compress_fast_lz_packet(
+                    &filtered,
+                    FILTER_RAW,
+                    mixed,
+                    preset,
+                    &mut comp,
+                    &mut minlz,
+                    &mut minlz_simd,
+                    &stop,
+                    pulse,
+                    &mut pkt,
+                )?;
+                pkt
+            } else if selection_mode == FilterSelectionMode::ExactSearch
                 && let Some(comp) = &mut comp
             {
                 encode_group_exact_misa(

@@ -246,6 +246,69 @@ pub(crate) fn plan(
     (rans_cfg, zstd_cfg, allow_coarse)
 }
 
+/// Resolve `(zstd_level, allow_dict)` for `LosslessTuning::raw_bytes_only`
+/// direct-Zstd encoding from `EncodeConfig` effort & decode speed.
+pub(crate) fn raw_bytes_zstd_params(cfg: &EncodeConfig) -> (i32, bool) {
+    let effort = cfg.effort;
+    let tier = cfg.decode_speed.unwrap_or_else(|| {
+        if effort < 2.0 {
+            DecodeSpeed::Fastest
+        } else if effort < 5.0 {
+            DecodeSpeed::Fast
+        } else if effort < 8.5 {
+            DecodeSpeed::Balanced
+        } else {
+            DecodeSpeed::Compact
+        }
+    });
+    match tier {
+        DecodeSpeed::Fastest => {
+            let lvl = if effort < 0.5 {
+                1
+            } else if effort < 1.5 {
+                2
+            } else {
+                3
+            };
+            (lvl, true)
+        }
+        DecodeSpeed::Fast => {
+            let lvl = if effort < 3.0 {
+                3
+            } else if effort < 4.0 {
+                5
+            } else {
+                6
+            };
+            (lvl, true)
+        }
+        DecodeSpeed::Balanced => {
+            let lvl = if effort < 6.0 {
+                12
+            } else if effort < 7.0 {
+                13
+            } else if effort < 8.0 {
+                14
+            } else {
+                15
+            };
+            (lvl, true)
+        }
+        DecodeSpeed::Compact => {
+            let lvl = if effort < 9.0 {
+                16
+            } else if effort < 9.5 {
+                17
+            } else if effort < 10.0 {
+                18
+            } else {
+                19
+            };
+            (lvl, true)
+        }
+    }
+}
+
 /// Select the smallest compliant V4 lossless file across Baseline V4 and
 /// configured Tier-1 coders (`AdaptiveModels`, `ZstdFilter`, `H_ZSTD_DICT`,
 /// coarse Zstd), reusing the already-computed `baseline` groups.

@@ -87,6 +87,8 @@ pub enum ZstdFilterProfile {
     FastSimd,
     /// Also consider the sorted palette and seven-predictor rows.
     Full,
+    /// Raw byte stream only (skips 2D spatial predictors on non-image `U8` planes).
+    RawBytes,
 }
 
 #[cfg(feature = "encode")]
