@@ -596,7 +596,7 @@
 </section>
 
         <h2 id="v4-imi-format-version-4">IMI format, version 4</h2>
-<p><strong>Status</strong> — V4 is implemented on <code>main</code> and remains unreleased. <a href="https://github.com/imazen/zqi/blob/main/docs/V4_IMPLEMENTATION.md">Implementation coverage</a> records native x86 and ARM, i686 library, no_std, browser, gigapixel, and Atlas checks. The <a href="https://github.com/imazen/zqi/blob/main/tools/v4-decoder/README.md">structural decoder audit</a> originally identified exact-packing geometry and index proof obligations; section 11 records their resolution and the corresponding production validation. All image, row/group, frame/page, streaming-lossless and bounded-lossy writers emit header version 4, and the decoder accepts <strong>only</strong> wire version 4 (every other version byte returns <code>Unsupported</code>). Pre-freeze V2/V3 compatibility readers, writers, and <code>imij::upgrade_image</code> / <code>imij_set::upgrade</code> have been removed. Base-V4 browser pixel/range, explorer and Atlas trace/grid/encode checks pass in three engines for the frozen source recorded in the implementation report. Native-directory open and crop pass through the local production browser reader. Live CDN qualification and browser coverage for scoped checks remain separate. The complete site is packaged separately from deployment. Windows qualification and the other release-platform CI checks remain required before publication; these gates do not constitute a release. This document defines the V4 wire grammar. <a href="https://github.com/imazen/zqi/blob/main/SPEC.md">SPEC.md</a> supplies the shared container, feature/record registry, sample, transform, quantizer, entropy, and normative-bundle rules cited below. The <a href="https://github.com/imazen/zqi/blob/main/docs/V4_DESIGN_REVIEW.md">independent design review</a> records alternatives, access costs and corrections to the review; it adopts no grammar change.</p>
+<p><strong>Status</strong> — V4 is implemented on <code>main</code> and remains unreleased. <a href="https://github.com/imazen/imi/blob/main/docs/V4_IMPLEMENTATION.md">Implementation coverage</a> records native x86 and ARM, i686 library, no_std, browser, gigapixel, and Atlas checks. The <a href="https://github.com/imazen/imi/blob/main/tools/v4-decoder/README.md">structural decoder audit</a> originally identified exact-packing geometry and index proof obligations; section 11 records their resolution and the corresponding production validation. All image, row/group, frame/page, streaming-lossless and bounded-lossy writers emit header version 4, and the decoder accepts <strong>only</strong> wire version 4 (every other version byte returns <code>Unsupported</code>). Pre-freeze V2/V3 compatibility readers, writers, and <code>imij::upgrade_image</code> / <code>imij_set::upgrade</code> have been removed. Base-V4 browser pixel/range, explorer and Atlas trace/grid/encode checks pass in three engines for the frozen source recorded in the implementation report. Native-directory open and crop pass through the local production browser reader. Live CDN qualification and browser coverage for scoped checks remain separate. The complete site is packaged separately from deployment. Windows qualification and the other release-platform CI checks remain required before publication; these gates do not constitute a release. This document defines the V4 wire grammar. <a href="https://github.com/imazen/imi/blob/main/SPEC.md">SPEC.md</a> supplies the shared container, feature/record registry, sample, transform, quantizer, entropy, and normative-bundle rules cited below. The <a href="https://github.com/imazen/imi/blob/main/docs/V4_DESIGN_REVIEW.md">independent design review</a> records alternatives, access costs and corrections to the review; it adopts no grammar change.</p>
 <h4 id="v4-v4-coding-profiles">V4 coding profiles</h4>
 <p>A coding profile constrains an independently addressed V4 image or native view. Profiles share V4 framing, tile extents, group identities, directories, forward publication and integrity rules. A profile adds no wire field.</p>
 <div class="table-wrap"><table><thead><tr><th>Profile</th><th>Admitted coding</th></tr></thead><tbody>
@@ -607,14 +607,14 @@
 </tbody></table></div>
 <p>The three restricted contracts apply to still payloads. Sequence containers use Complete V4. Independent images extracted from them can be checked under the restricted contracts. A profile applies to the payloads actually read. An outer header or a directory open alone cannot establish conformance of an unread tile or model. A reader checks the selected sample layout, each resolved model and any required group constraints before delivering its pixels. A violation on an otherwise supported payload is an unsupported profile. Ordinary structural checks remain mandatory.</p>
 <p>A publication catalog can record a checked <code>codingProfile</code> for a view bound to its content identity and view ID. Publishers should check every backing tile for that view. Decoder verification still covers the data selected by each request.</p>
-<p><strong>Pre-freeze additions, 2026-11-17:</strong> section 6.2 specifies counted integrity lists and independent group/tile raster checks. XXH3-64/128 and optional BLAKE3 generation and verification are implemented. Keyed and public-key suites have opaque framing. The <a href="https://github.com/imazen/zqi/blob/main/docs/V4_PREFREEZE_NATIVE_DIRECTORIES_AND_PIXEL_SUMS.md">native directory proposal</a> still records separate pyramid-directory and public exercise work before freeze. See the <a href="https://github.com/imazen/zqi/blob/main/docs/V4_FREEZE_WIRE_CHOICES.md">pre-freeze wire choices</a> for the FourCC decision and the gigapixel and digest design tradeoffs.</p>
+<p><strong>Pre-freeze additions, 2026-11-17:</strong> section 6.2 specifies counted integrity lists and independent group/tile raster checks. XXH3-64/128 and optional BLAKE3 generation and verification are implemented. Keyed and public-key suites have opaque framing. The <a href="https://github.com/imazen/imi/blob/main/docs/V4_PREFREEZE_NATIVE_DIRECTORIES_AND_PIXEL_SUMS.md">native directory proposal</a> still records separate pyramid-directory and public exercise work before freeze. See the <a href="https://github.com/imazen/imi/blob/main/docs/V4_FREEZE_WIRE_CHOICES.md">pre-freeze wire choices</a> for the FourCC decision and the gigapixel and digest design tradeoffs.</p>
 <p>V4 makes defaults, model definitions and geometry part of one lossy grammar. They are no longer optional parallel ways of interpreting an AC prefix. Both AC coders and the existing transform choices remain available. Recovery of the original bytes of an input JPEG is outside the V4 format scope.</p>
 <h3 id="v4-1-version-boundary-and-unchanged-parts">1. Version boundary and unchanged parts</h3>
-<p>The signature is unchanged. The header version byte is <strong>4</strong> (sole wire format; any version byte <code>!= 4</code> returns <code>Unsupported</code>). Header fields, canonical u64 LEB128 integers, record framing, chunk framing, metadata, feature admission and checksum algorithms follow <a href="https://github.com/imazen/zqi/blob/main/SPEC.md">SPEC.md</a> unless overridden here. All integers introduced below are canonical uvarints. Fixed-width end-anchored locator fields remain fixed-width. IDs never size allocations.</p>
+<p>The signature is unchanged. The header version byte is <strong>4</strong> (sole wire format; any version byte <code>!= 4</code> returns <code>Unsupported</code>). Header fields, canonical u64 LEB128 integers, record framing, chunk framing, metadata, feature admission and checksum algorithms follow <a href="https://github.com/imazen/imi/blob/main/SPEC.md">SPEC.md</a> unless overridden here. All integers introduced below are canonical uvarints. Fixed-width end-anchored locator fields remain fixed-width. IDs never size allocations.</p>
 <p>V4 is the only supported wire format: pre-freeze V2 and V3 readers/writers and image-level upgrade APIs were removed before freeze. Archive-container upgrades remain available via <code>imij_set::upgrade_container</code>.</p>
-<p>V4 writers use <code>kVAL</code> for <a href="https://github.com/imazen/zqi/blob/main/SPEC.md#13-frames-and-pages-anim-fram">typed attributes</a> on ordinary images, sequence items and inside <code>sDEF</code>. The attribute payload, limits and merge rules are unchanged. Readers also accept <code>kVMD</code> from earlier files. The two FourCCs identify one slot and may not coexist in it.</p>
+<p>V4 writers use <code>kVAL</code> for <a href="https://github.com/imazen/imi/blob/main/SPEC.md#13-frames-and-pages-anim-fram">typed attributes</a> on ordinary images, sequence items and inside <code>sDEF</code>. The attribute payload, limits and merge rules are unchanged. Readers also accept <code>kVMD</code> from earlier files. The two FourCCs identify one slot and may not coexist in it.</p>
 <p>Physical transport splitting is outside the image grammar. A complete image remains one logical byte stream; offsets and checksums refer to that stream. Its header carries no physical part size or part count. A transport manifest must supply the mapping from logical offsets to separately stored objects. Changing that mapping alone does not change image bytes. Spatial tiles below are codec access units, not transport parts; a part boundary may cross a tile. This imposes no advance encoded-length requirement on a streaming writer: its transport can finalize part count and total length when output completes.</p>
-<p>V3 feature bits 26–31 describe replaced syntax and are reserved, required zero in V4. Feature bit 32 (<code>adaptive_color</code>, <a href="https://github.com/imazen/zqi/blob/main/SPEC.md#241-adaptive-color-stripes-feature-adaptive_color">SPEC 2.4.1</a>) and other feature declarations still gate actual algorithms: merged/small transforms, alternate sample maps, explicit quantization tables, adaptive pixel-color stripes, and so on. Core V4 syntax needs no second feature bit to turn it on. Profile versions remain human-facing feature bundles.</p>
+<p>V3 feature bits 26–31 describe replaced syntax and are reserved, required zero in V4. Feature bit 32 (<code>adaptive_color</code>, <a href="https://github.com/imazen/imi/blob/main/SPEC.md#241-adaptive-color-stripes-feature-adaptive_color">SPEC 2.4.1</a>) and other feature declarations still gate actual algorithms: merged/small transforms, alternate sample maps, explicit quantization tables, adaptive pixel-color stripes, and so on. Core V4 syntax needs no second feature bit to turn it on. Profile versions remain human-facing feature bundles.</p>
 <p><code>samples_32</code> (feature bit 15) declares 32-bit sample coding. U32, I32, F32 and 64-bit sample declarations imply it, including when the actual coded width is narrower. Lossy DC storage 1 (I32) requires it even when the output sample type is narrower. Enclosing collections declare the features required by their contained images under the existing nesting rules. The reference decoder requires <code>extended</code> for <code>samples_32</code>; thus it can reject a file using this capability before decoding DATA. The baseline reference build decodes U8, U16 and F16. Sample IDs, feature IDs, and encoded bytes keep their existing meanings.</p>
 <p><code>near_lossless</code> (feature bit 4) declares bounded residuals in numeric models. It is independent of sample width and DCT coding. An exact-model reader may refuse this feature as Unsupported and still decode ordinary lossy images with exact numeric DC. The Rust <code>near-lossless</code> option supplies the bounded reconstruction kernels. Exact-model builds also check this capability when entering nested numeric models or independent plane tile codestreams. A missing required declaration in the local file is Corrupt. Native view directory and integrity semantics apply to both reader configurations.</p>
 <p>Header channel layout <strong>8, Scalar</strong> is available in versions 3 and 4. It has one stored numeric component, zero color components and no alpha. It requires <code>pixel_models</code> and numeric coding (header coding byte 0). The CICP tuple is <strong>2, 2, 0, 1</strong> (unspecified primaries and transfer, identity matrix, full range). Scalar slot order is its single component, with high and low words in the existing order for wide samples. Gray remains visual luminance, with the existing sRGB default. Channel values 9–11 remain unassigned.</p>
@@ -644,7 +644,7 @@
 <h4 id="v4-1-1-plane-set-composition">1.1 Plane-set composition</h4>
 <p>Plane role <strong>14, Scalar</strong> describes a non-color plane. It has unspecified CICP, no ICC reference, and levels with numeric Scalar tiles. The reference plane reader and writer admit up to 1,024 planes by default, subject to the independent directory, level and request budgets.</p>
 <p>The reference sparse plane API defaults to addressability of 2^40 pixels per level and 2^46 bytes per file. Positional ranges and cumulative record lengths use checked 64-bit arithmetic. Opening charges directory and checksum table capacity separately. Each ROI admits the page and tile bytes it needs and checked sample work independently of canvas area. Optional checksum rounding admits the pieces it will read before reading them. Full-raster APIs apply their output limits before allocating.</p>
-<p>The default sparse release gate opens a 32,768 × 32,768 paged view, reads a bottom-right crop from a tile beyond an 8 GiB offset, and checks exact output and untouched row padding. The file is generated by the same forward plane writer through a write-only destination with caller-owned index scratch. <a href="https://github.com/imazen/zqi/blob/main/imij/examples/metadata-range-study.md">Sparse and metadata access measurements</a> record the observed read costs and the browser controls.</p>
+<p>The default sparse release gate opens a 32,768 × 32,768 paged view, reads a bottom-right crop from a tile beyond an 8 GiB offset, and checks exact output and untouched row padding. The file is generated by the same forward plane writer through a write-only destination with caller-owned index scratch. <a href="https://github.com/imazen/imi/blob/main/imij/examples/metadata-range-study.md">Sparse and metadata access measurements</a> record the observed read costs and the browser controls.</p>
 <p>A plane set retains its existing outer <code>pDAT</code> / <code>pIDX</code> / <code>sLOC</code> structure and versioned directory IDs. Its primary V4 image uses <strong>front</strong> or <strong>no</strong> unit directory: a tail unit directory must be the final image chunk, which would conflict with the appended plane records. An encoded-domain writer can relocate the directory from tail to front without changing setup, object bytes, relative object offsets, entropy or local digest identities. Absolute plane offsets and the outer encoded checksum are finalized after that relocation.</p>
 <p>Each independently encoded plane tile remains a complete image. A V4 tile may contain its DATA and its ordinary final <code>uIDX</code>; it cannot introduce metadata, frames, nested plane sets or temporal references. Stored sample, precision, color, orientation and component geometry must match the existing plane profile. Each tile selects its own header version and explicit payload reader. Migration rewrites every image tile, retains opaque attachments and ancillary directory records, and rebuilds offsets under the caller&#x27;s byte/depth/plane limits.</p>
 <h4 id="v4-1-2-native-image-views">1.2 Native image views</h4>
@@ -725,7 +725,7 @@ excluded    u8 × channel_count  stored channel order
 </code></pre>
 <p>In version 1, bit 0 excludes all NaNs, bit 1 excludes both infinities, and bit 2 excludes both signs of subnormal. Bits 3–7 are reserved and zero. A zero mask makes no claim for that channel. All-zero declarations are omitted. The record is valid only for F16, F32, and F64. A recognized version with the wrong length, a reserved bit, an all-zero list, or a non-floating storage type is corrupt. Readers skip unknown versions without using any guarantee. An empty record is corrupt.</p>
 <p>Verification classifies the original exponent and fraction bits at the stored width. It occurs before widening, calibration, or conversion. Both signed zeros are allowed. The guarantee applies to reconstructed samples, irrespective of the encoder&#x27;s source, and excludes row padding. Exact writers can verify the source directly. A forward writer can write the declaration in its opening header and check each group before publishing the group&#x27;s bytes. A producer must finish successfully for the declaration to cover a complete image.</p>
-<p>A reader can inspect the bounded header before requesting pixels. Strict validation checks every reconstructed sample covered by a recognized guarantee. A checked crop or group establishes the guarantee for the samples it checks. A declaration from an untrusted producer requires sample verification before it can drive a specialized kernel. File checksums check the declared bytes and do not authenticate the producer or establish sample-class guarantees. The ordinary decoding contract returns the stored samples. Calibration ranges and missing-value rules in <a href="https://github.com/imazen/zqi/blob/main/SPEC.md#15-science-records-calb-axes-cord-smdt-catg">SPEC 1.5</a> are separate.</p>
+<p>A reader can inspect the bounded header before requesting pixels. Strict validation checks every reconstructed sample covered by a recognized guarantee. A checked crop or group establishes the guarantee for the samples it checks. A declaration from an untrusted producer requires sample verification before it can drive a specialized kernel. File checksums check the declared bytes and do not authenticate the producer or establish sample-class guarantees. The ordinary decoding contract returns the stored samples. Calibration ranges and missing-value rules in <a href="https://github.com/imazen/imi/blob/main/SPEC.md#15-science-records-calb-axes-cord-smdt-catg">SPEC 1.5</a> are separate.</p>
 <h3 id="v4-2-payload-setup">2. Payload setup</h3>
 <p>Every DATA payload begins with a canonical uvarint setup byte length followed by exactly that many immutable setup bytes, then the common directory-placement prefix of section 6, then framed objects. The image header selects numeric/Quick or lossy setup grammar; readers do not probe both. Placement/reservation bytes are outside setup so a seekable writer can patch them without changing object integrity contexts.</p>
 <h4 id="v4-2-1-numeric-and-quick-setup">2.1 Numeric and Quick setup</h4>
@@ -845,7 +845,7 @@ ctx      = ctx_map[raw_ctx]                                           // 0..nctx
 <tr><td><code>scoped_checks</code></td><td>Optional final counted integrity suffix, section 6.2.</td></tr>
 </tbody></table></div>
 <p>The outer setup length is a uvarint byte count. Every inner length must fit inside it; bytes after the optional integrity suffix are Corrupt. Unknown required fields/versions are Unsupported, not guessed from remaining bytes. Unknown declared banks are Unsupported before any pixels. A later definition may only name bank 0 or a bank in this declaration; bank 0 means explicitly serialized unseeded tables.</p>
-<p><code>quantizer</code> contains <code>present</code>, <code>quant_scale:f32</code>, then present fields in bit order: bit 0 matrix:uvarint, bit 1 three nonzero DC multipliers:uvarint, bit 2 floor:f32, bit 3 three color scales:f32, bit 4 three channel multipliers:f32. Bit 5 selects the sRGB XYB power reconstruction below and carries no value. Defaults, bounds, matrix code points and operation order are exactly V3 2.8 and <a href="https://github.com/imazen/zqi/blob/main/docs/LOSSY.md">LOSSY.md</a>. DC multipliers remain 1..255. Higher presence bits are Unsupported. Existing extension records 13, 15 and 17 retain explicit tables, reconstruction bias and color-transform meanings. There is no packed seed field, global restart field or AC-table blob in this setup.</p>
+<p><code>quantizer</code> contains <code>present</code>, <code>quant_scale:f32</code>, then present fields in bit order: bit 0 matrix:uvarint, bit 1 three nonzero DC multipliers:uvarint, bit 2 floor:f32, bit 3 three color scales:f32, bit 4 three channel multipliers:f32. Bit 5 selects the sRGB XYB power reconstruction below and carries no value. Defaults, bounds, matrix code points and operation order are exactly V3 2.8 and <a href="https://github.com/imazen/imi/blob/main/docs/LOSSY.md">LOSSY.md</a>. DC multipliers remain 1..255. Higher presence bits are Unsupported. Existing extension records 13, 15 and 17 retain explicit tables, reconstruction bias and color-transform meanings. There is no packed seed field, global restart field or AC-table blob in this setup.</p>
 <h4 id="v4-srgb-xyb-power-reconstruction">sRGB XYB power reconstruction</h4>
 <p>Quantizer bit 5 is valid only for XYB with full-precision U8 or U16 samples and full-range sRGB CICP <code>(1, 13, 0, 1)</code>. A mismatched declaration is Corrupt. With bit 5 clear, use the existing inverse and table. With bit 5 set, use the following binary32 operations for each output pixel. Decimal constants round to binary32. Round each arithmetic operation to nearest-even, including square root, and do not contract multiply and add. <code>Y</code>, <code>X</code>, <code>Z</code> are the reconstructed Y, X, B−Y planes in coded units. <code>iy</code>, <code>ix</code>, <code>iz</code> are their reciprocal scales.</p>
 <pre><code>
@@ -898,7 +898,7 @@ code = p03 + (p46 * a)
 <li>0: the existing ordinary full-resolution 8×8 path.</li>
 <li>1: the existing four-4×4-plane path of V3 2.11.</li>
 <li><code>2 + layout</code>: the existing channel-layout algorithm and byte code from</li>
-<p>  <a href="https://github.com/imazen/zqi/blob/main/imij/src/lossy/subblock.rs">subblock.rs</a>. The valid layout bytes are 0..11,   except 8: full 8×8 is represented only by plan 0. The arithmetic and   coefficient arrangement of the selected path remain distinct and unchanged.</p>
+<p>  <a href="https://github.com/imazen/imi/blob/main/imij/src/lossy/subblock.rs">subblock.rs</a>. The valid layout bytes are 0..11,   except 8: full 8×8 is represented only by plan 0. The arithmetic and   coefficient arrangement of the selected path remain distinct and unchanged.</p>
 </ul>
 <p>Unrecognized plan codes are Unsupported. Existing capability requirements still apply. A merged parent must have plan 0 on its affected color planes; merging missing edge parents, or selecting an incompatible plan, is Corrupt. Plane plans for absent edge parents create no samples; only present parents are reconstructed. No new transform, sampling scheme or rounding rule is introduced.</p>
 <p>An AC unit&#x27;s <code>settings</code> is empty to inherit the image throughout. The nonempty forms are:</p>
@@ -982,7 +982,7 @@ DC start:     D0   D1                 D2
 <p>An AC body is <code>unit_id, settings_len, settings, model_id</code>, then ANS restart when applicable and the existing entropy bytes. Numeric DC/alpha bodies are <code>unit_id, model_id, existing numeric entropy bytes</code>. Exact has the same prefix before its existing packed-stripe body. Counts and packing follow setup.</p>
 <h4 id="v4-5-1-spatial-tiles-and-physical-order">5.1 Spatial tiles and physical order</h4>
 <p>Spatial tiles contain coding groups; they do not combine their entropy or predictor states and do not reduce the decoder to one work item per tile. Let <code>NG</code> be group columns, <code>NS</code> AC stripes, <code>TX=ceil(NG/tile_cols)</code> and <code>TY=ceil(NS/tile_rows)</code>. A tile at <code>(x,y)</code> has stable ID <code>y*TX+x</code>. AC group IDs remain <code>stripe*NG+group</code> regardless of physical tile order. All arithmetic is checked before allocation; no permutation is sized by an ID.</p>
-<p>Order 0 visits tile coordinates row-major. Order 1 sorts their interleaved coordinate bits (x at even positions, y at odd positions), omitting coordinates outside the rectangular tile grid. Implementations must not enumerate the padded square to find a tile on a skinny grid. The Rust <a href="https://github.com/imazen/zqi/blob/main/imij/src/v4/layout.rs">rank/select implementation</a> visits at most 32 levels. Inside each tile the coding groups are row-major. This can differ from global group raster order even under tile order 0.</p>
+<p>Order 0 visits tile coordinates row-major. Order 1 sorts their interleaved coordinate bits (x at even positions, y at odd positions), omitting coordinates outside the rectangular tile grid. Implementations must not enumerate the padded square to find a tile on a skinny grid. The Rust <a href="https://github.com/imazen/imi/blob/main/imij/src/v4/layout.rs">rank/select implementation</a> visits at most 32 levels. Inside each tile the coding groups are row-major. This can differ from global group raster order even under tile order 0.</p>
 <p>Critical DATA record <strong>65</strong> begins a tile; critical record <strong>67</strong> ends it. These IDs are V4-only. Begin contains <code>tile_id</code>, followed, only when the exact role exists, by a length-delimited exact plan: one count per group in the tile, in that tile&#x27;s group order. There are no serialized stripe counts or compressed stripe lengths in this plan. Packed width is <code>8*packed_block_width</code>; packed height is <code>8*ceil(sum(counts)/packed_block_width)</code>; stripe count is <code>ceil(packed_height/exact_rows)</code>. Empty exact content has no stripes. Admit counts, extents and serialized lengths before allocation.</p>
 <p>Derive stripe ownership/count from this geometry. Each kind-57 object frames exactly one packed stripe and carries its stripe ID and model ID. Its object length bounds its entropy bytes; the common directory additionally provides its complete record extent for indexed reads. Requiring future compressed stripe lengths at tile begin would duplicate those boundaries and prevent a forward writer from publishing the tile before encoding its final exact stripe.</p>
 <p>End contains <code>tile_id, bytes_before_end, child_object_count</code>, then the aggregate tile digest in integrity mode 2. Byte count starts at the begin record&#x27;s first byte and includes all bytes before end, including child integrity trailers. Child count excludes begin/end and includes ignorable child objects. Every object between a tile&#x27;s begin and end belongs to that one contiguous tile extent. A tile index entry covers the complete extent, including both markers, so one range read obtains all its encoded groups.</p>
@@ -1047,7 +1047,7 @@ for each enabled scope in bit order:
 <tr><td>4</td><td>Reserved for Ed25519 signature</td><td>64</td><td>opaque</td></tr>
 <tr><td>5</td><td>Unkeyed BLAKE3 XOF from output byte zero</td><td>32, 64 or 128</td><td>empty</td></tr>
 </tbody></table></div>
-<p>The suite IDs are separate from the <a href="https://github.com/imazen/zqi/blob/main/SPEC.md#142-digest-algorithms">image hash registry</a>. Verify supported suites and check framing and bounds for every suite. Reserved and unknown suites never report verification. A complete integrity validator must verify every declared result and reject a suite it cannot verify. Ordinary decoders may decode with opaque unverified checks. A writer needs an implementation to generate a result. Suites 3 and 4 still require exact preimages, canonical public parameters, a trusted-key policy and independent test vectors before writers can emit them.</p>
+<p>The suite IDs are separate from the <a href="https://github.com/imazen/imi/blob/main/SPEC.md#142-digest-algorithms">image hash registry</a>. Verify supported suites and check framing and bounds for every suite. Reserved and unknown suites never report verification. A complete integrity validator must verify every declared result and reject a suite it cannot verify. Ordinary decoders may decode with opaque unverified checks. A writer needs an implementation to generate a result. Suites 3 and 4 still require exact preimages, canonical public parameters, a trusted-key policy and independent test vectors before writers can emit them.</p>
 <p><strong>Pixel preimages.</strong> Group and tile lists independently select any built-in suites, including both. Hash the exact concatenation:</p>
 <pre><code>
 &quot;IMI/v4/pixel-group\0&quot; or &quot;IMI/v4/pixel-tile\0&quot;    ASCII domain, final NUL
@@ -1094,10 +1094,10 @@ canonical kind/length prefix || body || applicable pixel results
 <h3 id="v4-10-finite-implementation-acceptance">10. Finite implementation acceptance</h3>
 <p>The specification and structural audit preceded production implementation. PR92&#x27;s completed implementation is qualified against these finite gates:</p>
 <p>1. Implement setup/definitions/unit parsing and writing, preserving separate    V2/V3 compatibility adapters and their existing positive/negative fixtures. 2. Require exact coefficients and pixels across whole, row/feed, ROI and    1/2/4/8-thread paths for both AC coders, native depths, strides, alpha,    merges, small/alternate layouts and exact blocks. Check explicit model IDs,    transient expiry, DC spans and malformed/admission cases. 3. Migrate a bounded witness set from V3 and PR90 with exact sample comparison;    deny earlier entropy reads during direct indexed model lookup. Test indexed    and unindexed output and unit delivery before the final index arrives. 4. Check setup/unit/index byte counts on those witnesses. No new population    quality or timing campaign is required for unchanged arithmetic. New rate    or speed claims require their own measurements.</p>
-<p>Implemented runtime includes lossy setup/models, all four unit roles and shared pixel reconstruction, ordinary serial/threaded slice and complete-input row entry points, numeric/lossy caller-fed rows, and single-image encoded-domain migration, recursive containers/planes, ordinary default output, bounded lossy and numeric writers, and indexed/unindexed ROI. Current browser HTTP and Atlas checks also pass. Full public-consumer regression, the explorer/site package and current platform gates are recorded with source identities in the implementation coverage, including the unavailable Windows release gate. The existing <a href="https://github.com/imazen/zqi/blob/main/docs/archive/WIRE_DEFAULTS.md#qualification-receipts-2026-11-12">V3 receipts</a> remain useful evidence for shared algorithms, not evidence of V4 completion.</p>
+<p>Implemented runtime includes lossy setup/models, all four unit roles and shared pixel reconstruction, ordinary serial/threaded slice and complete-input row entry points, numeric/lossy caller-fed rows, and single-image encoded-domain migration, recursive containers/planes, ordinary default output, bounded lossy and numeric writers, and indexed/unindexed ROI. Current browser HTTP and Atlas checks also pass. Full public-consumer regression, the explorer/site package and current platform gates are recorded with source identities in the implementation coverage, including the unavailable Windows release gate. The existing <a href="https://github.com/imazen/imi/blob/main/docs/archive/WIRE_DEFAULTS.md#qualification-receipts-2026-11-12">V3 receipts</a> remain useful evidence for shared algorithms, not evidence of V4 completion.</p>
 <h3 id="v4-11-executable-decoder-audit-2026-11-12">11. Executable decoder audit, 2026-11-12</h3>
-<p>The <a href="https://github.com/imazen/zqi/blob/main/docs/DECODER_COMPLEXITY_METRICS.md">complexity scorecard</a> quantifies the structural subset and reviewed joint constraints. It does not assign absent V4 kernels zero complexity or infer speed/size from parser counts.</p>
-<p><a href="https://github.com/imazen/zqi/blob/main/tools/v4-decoder/README.md">The unoptimized Python structural decoder and pixel pseudocode</a> exercise the proposed control grammar without implementing entropy/transform kernels. Synthetic model/entropy bodies are opaque, not valid codec streams. Its 15 checks establish structural cases and counterexamples, not V4 pixels.</p>
+<p>The <a href="https://github.com/imazen/imi/blob/main/docs/DECODER_COMPLEXITY_METRICS.md">complexity scorecard</a> quantifies the structural subset and reviewed joint constraints. It does not assign absent V4 kernels zero complexity or infer speed/size from parser counts.</p>
+<p><a href="https://github.com/imazen/imi/blob/main/tools/v4-decoder/README.md">The unoptimized Python structural decoder and pixel pseudocode</a> exercise the proposed control grammar without implementing entropy/transform kernels. Synthetic model/entropy bodies are opaque, not valid codec streams. Its 15 checks establish structural cases and counterexamples, not V4 pixels.</p>
 <ul>
 <li><strong>Exact packing was underspecified.</strong> The imported packed-stripe length list</li>
 <p>  needs the exact image&#x27;s stripe height, removed from the old numeric head.   Four blocks packed two per row have height 16: heights 8 and 16 require   different numbers of length entries. The exact descriptor must state one   packing geometry, or exact storage must become unit-local. That wire choice   is now resolved by the exact descriptor&#x27;s <code>packed_block_width</code>/<code>exact_rows</code>   and tile-local plans above. The historical Python subset still raises   <code>SpecGap</code>; it is not a decoder for those newer exact-plane declarations.   Historical evidence already exists: the <a href="benchmarks/exact_blocks_per_unit_2026-10-11/README.md">2026-10-11 unit-local study</a>   rejected that shared-model prototype on measured size/speed tradeoffs.   Its raw tables were rechecked on 2026-11-12; it is not a V4 measurement.</p>
@@ -1110,11 +1110,11 @@ canonical kind/length prefix || body || applicable pixel results
 </ul>
 <p>The audit also stops on nonempty extension lists and side records: the former is an implementation limit while its whitelist is inherited across documents; the latter needs an explicit V4 placement table now that definitions may occur between main units. These limits are not silently treated as successful decode. No production codec, wire choice, pixel fixture or performance claim changes in this audit. The existing V3 receipts are unchanged.</p>
 <h3 id="v4-12-v4-lossless-filter-group-coders-zstd-groups-tag-1-and-fast-lz-groups-tag-2">12. V4 Lossless Filter-Group Coders: Zstd Groups (Tag 1) and Fast-LZ Groups (Tag 2)</h3>
-<p>This section specifies the two byte-filtered lossless group coders added to V4 standalone numeric payloads: <strong>Tag 1 Zstd filter groups</strong> (features 34–35) and <strong>Tag 2 Fast-LZ groups</strong> (feature 36). Tag 0 (<code>adaptive_models</code>, feature 33, head presence bit 7) is specified separately under section 2.1. Shared registries (header feature mask in <a href="https://github.com/imazen/zqi/blob/main/SPEC.md#01-features">SPEC §0.1</a> and numeric setup framing in section 2.1) remain coordinated across all three tags.</p>
+<p>This section specifies the two byte-filtered lossless group coders added to V4 standalone numeric payloads: <strong>Tag 1 Zstd filter groups</strong> (features 34–35) and <strong>Tag 2 Fast-LZ groups</strong> (feature 36). Tag 0 (<code>adaptive_models</code>, feature 33, head presence bit 7) is specified separately under section 2.1. Shared registries (header feature mask in <a href="https://github.com/imazen/imi/blob/main/SPEC.md#01-features">SPEC §0.1</a> and numeric setup framing in section 2.1) remain coordinated across all three tags.</p>
 <p>All byte and multi-byte sample arithmetic in this section is unsigned wrapping modulo $2^8$, $2^{16}$, $2^{32}$, or $2^{64}$ unless explicitly stated otherwise. Multi-byte stored samples use canonical little-endian byte order on the wire and in pixel hash preimages; floating-point samples (<code>F16</code>, <code>F32</code>, <code>F64</code>) are preserved bit-for-bit (including <code>-0.0</code>, subnormals, <code>±Inf</code>, and all NaN payloads) with zero float loads, conversions, or canonicalization.</p>
 <h4 id="v4-12-1-setup-feature-declarations-and-group-framing-tags-1-and-2">12.1 Setup, Feature Declarations, and Group Framing (Tags 1 and 2)</h4>
 <h4 id="v4-outer-feature-declarations-and-presence-bits">Outer feature declarations and presence bits</h4>
-<p>In header version 4 lossless payloads (<code>coding == 0</code>), the standalone numeric head extends the V3 presence <code>uvarint</code> (<a href="https://github.com/imazen/zqi/blob/main/SPEC.md#2-data-chunk">SPEC §2</a>) with the following bits for Tags 1 and 2 (bit numbers start at 0):</p>
+<p>In header version 4 lossless payloads (<code>coding == 0</code>), the standalone numeric head extends the V3 presence <code>uvarint</code> (<a href="https://github.com/imazen/imi/blob/main/SPEC.md#2-data-chunk">SPEC §2</a>) with the following bits for Tags 1 and 2 (bit numbers start at 0):</p>
 <div class="table-wrap"><table><thead><tr><th>Presence bit</th><th>Mask</th><th>Name</th><th>Required outer feature</th><th>Meaning</th></tr></thead><tbody>
 <tr><td>5</td><td><code>0x20</code></td><td><code>H_ZSTD_GROUPS</code></td><td>34 (<code>zstd_groups</code>)</td><td>Enables Tag 1 Zstd filter groups. Adds no head field of its own.</td></tr>
 <tr><td>6</td><td><code>0x40</code></td><td><code>H_ZSTD_DICT</code></td><td>35 (<code>zstd_dict</code>)</td><td>Appends a shared Zstd context blob to setup. Requires bit 5 (<code>H_ZSTD_GROUPS</code>). Does not add a coder tag.</td></tr>
@@ -1688,16 +1688,58 @@ fast_lz_group := filter: u8, codec: u8, payload: bytes[rest of group]
           <div class="wire-row">
             <div class="wire-field b-sig"><span class="f-label">sig</span><span class="f-size">8B</span></div>
             <div class="wire-field b-len"><span class="f-label">hdr_len</span></div>
-            <div class="wire-field b-meta"><span class="f-label">ver=2</span></div>
+            <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
             <div class="wire-field b-feat"><span class="f-label">present=0</span></div>
             <div class="wire-field b-geom"><span class="f-label">W</span></div>
             <div class="wire-field b-geom"><span class="f-label">H</span></div>
-            <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: lossless rANS stripes</span></div>
+            <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: V4 lossless rANS groups</span></div>
           </div>
         </div>
       </div>
-      <div class="ex-hex"><code>49 4D 49 4A 0D 0A 87 0A <em>04</em> 02 00 <em>W H</em> &middot; DATA ...</code></div>
-      <p class="ex-note">present=0x00: all defaults (coding=lossless, sample=u8, channels=RGB, cicp=sRGB).</p>
+      <div class="ex-hex"><code>49 4D 49 4A 0D 0A 87 0A <em>04</em> 04 00 <em>W H</em> &middot; DATA ...</code></div>
+      <p class="ex-note">present=0x00: all defaults (version=4, coding=lossless, sample=u8, channels=RGB, cicp=sRGB).</p>
+    </div>
+
+    <div class="example-card">
+      <div class="ex-title">
+        <span class="ex-tag ex-lossless">Fast-LZ</span>
+        <strong>RGB u8 Fast / Fastest</strong>
+        <span class="ex-subtitle">misa77 or MinLZ + outer SIMD filter</span>
+      </div>
+      <div class="ex-wire">
+        <div class="wire-box b-mini">
+          <div class="wire-row">
+            <div class="wire-field b-sig"><span class="f-label">sig</span></div>
+            <div class="wire-field b-len"><span class="f-label">hdr_len</span></div>
+            <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
+            <div class="wire-field b-feat"><span class="f-label">features</span><span class="f-size">fast_lz (36)</span></div>
+            <div class="wire-field b-geom"><span class="f-label">W H</span></div>
+            <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: Tag 2 filter + misa77/MinLZ</span></div>
+          </div>
+        </div>
+      </div>
+      <p class="ex-note">Pure-safe multi-GB/s lossless decode via outer SIMD byte filters (PGD/Planar/Span8) + standard <code>misa77</code> or MinLZ v1.1 blocks.</p>
+    </div>
+
+    <div class="example-card">
+      <div class="ex-title">
+        <span class="ex-tag ex-lossless">Hybrid</span>
+        <strong>RGB u8 Compact (e10)</strong>
+        <span class="ex-subtitle">rANS ClusteredRes + Zstd groups</span>
+      </div>
+      <div class="ex-wire">
+        <div class="wire-box b-mini">
+          <div class="wire-row">
+            <div class="wire-field b-sig"><span class="f-label">sig</span></div>
+            <div class="wire-field b-len"><span class="f-label">hdr_len</span></div>
+            <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
+            <div class="wire-field b-feat"><span class="f-label">features</span><span class="f-size">33+34+35</span></div>
+            <div class="wire-field b-geom"><span class="f-label">W H</span></div>
+            <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: Tag 0 rANS + Tag 1 Zstd</span></div>
+          </div>
+        </div>
+      </div>
+      <p class="ex-note">Per-group optimal mix of 16-lane adaptive rANS (<code>adaptive_models</code>) and bounded single-segment Zstd filter groups (<code>zstd_groups</code>/<code>zstd_dict</code>).</p>
     </div>
 
     <div class="example-card">
@@ -1711,7 +1753,7 @@ fast_lz_group := filter: u8, codec: u8, payload: bytes[rest of group]
           <div class="wire-row">
             <div class="wire-field b-sig"><span class="f-label">sig</span><span class="f-size">8B</span></div>
             <div class="wire-field b-len"><span class="f-label">hdr_len</span></div>
-            <div class="wire-field b-meta"><span class="f-label">ver=2</span></div>
+            <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
             <div class="wire-field b-feat"><span class="f-label">present=0x0A</span></div>
             <div class="wire-field b-pix"><span class="f-label">sample=1</span><span class="f-size">u16</span></div>
             <div class="wire-field b-pix"><span class="f-label">chan=4</span><span class="f-size">RGBA</span></div>
@@ -1735,7 +1777,7 @@ fast_lz_group := filter: u8, codec: u8, payload: bytes[rest of group]
           <div class="wire-row">
             <div class="wire-field b-sig"><span class="f-label">sig</span></div>
             <div class="wire-field b-len"><span class="f-label">hdr_len</span></div>
-            <div class="wire-field b-meta"><span class="f-label">ver=2</span></div>
+            <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
             <div class="wire-field b-feat"><span class="f-label">present=0x01</span></div>
             <div class="wire-field b-cod"><span class="f-label">coding=2</span><span class="f-size">YCoCg</span></div>
             <div class="wire-field b-geom"><span class="f-label">W H</span></div>
@@ -1757,7 +1799,7 @@ fast_lz_group := filter: u8, codec: u8, payload: bytes[rest of group]
           <div class="wire-row">
             <div class="wire-field b-sig"><span class="f-label">sig</span></div>
             <div class="wire-field b-len"><span class="f-label">hdr_len</span></div>
-            <div class="wire-field b-meta"><span class="f-label">ver=2</span></div>
+            <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
             <div class="wire-field b-feat"><span class="f-label">present=0x4A</span></div>
             <div class="wire-field b-pix"><span class="f-label">sample=5</span><span class="f-size">f32</span></div>
             <div class="wire-field b-pix"><span class="f-label">chan=1</span><span class="f-size">Gray</span></div>
@@ -1781,7 +1823,7 @@ fast_lz_group := filter: u8, codec: u8, payload: bytes[rest of group]
           <div class="wire-row">
             <div class="wire-field b-sig"><span class="f-label">sig</span></div>
             <div class="wire-field b-len"><span class="f-label">hdr_len</span></div>
-            <div class="wire-field b-meta"><span class="f-label">ver=2</span></div>
+            <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
             <div class="wire-field b-feat"><span class="f-label">present=0x0E</span></div>
             <div class="wire-field b-feat"><span class="f-label">features</span><span class="f-size">pixel_models</span></div>
             <div class="wire-field b-pix"><span class="f-label">sample=2</span><span class="f-size">f16</span></div>
@@ -1791,7 +1833,7 @@ fast_lz_group := filter: u8, codec: u8, payload: bytes[rest of group]
           </div>
         </div>
       </div>
-      <p class="ex-note">Channels 5-7 require feature <code>pixel_models</code> (bit 21) in the <a href="#imi-0-1-features">feature mask</a>.</p>
+      <p class="ex-note">Channels 5-10 require feature <code>pixel_models</code> (bit 21) in the <a href="#imi-0-1-features">feature mask</a>.</p>
     </div>
 
     <div class="example-card">
@@ -1805,7 +1847,7 @@ fast_lz_group := filter: u8, codec: u8, payload: bytes[rest of group]
           <div class="wire-row">
             <div class="wire-field b-sig"><span class="f-label">sig</span></div>
             <div class="wire-field b-len"><span class="f-label">hdr_len</span></div>
-            <div class="wire-field b-meta"><span class="f-label">ver=2</span></div>
+            <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
             <div class="wire-field b-feat"><span class="f-label">present=0x06</span></div>
             <div class="wire-field b-feat"><span class="f-label">features</span><span class="f-size">wide_samples</span></div>
             <div class="wire-field b-pix"><span class="f-label">sample=9</span><span class="f-size">i64</span></div>
@@ -1821,9 +1863,9 @@ fast_lz_group := filter: u8, codec: u8, payload: bytes[rest of group]
 </section>
 
         <h2 id="imi-imi-format-shared-container-primitives-and-arithmetic-reference">IMI format — shared container, primitives and arithmetic reference</h2>
-<p><a href="https://github.com/imazen/zqi/blob/main/SPEC_V4.md">Version 4</a> is the sole IMI wire format (header version byte <strong>4</strong>; every other header version is <code>Unsupported</code>). This reference specifies the container, feature/record registry, sample maps, lossless coding, quantizer presets (including Matrix 5), superblock/small-transform/bilevel/quick/template arithmetic, rANS entropy coding, reconstruction, and normative bundle shared with V4. The <a href="https://github.com/imazen/zqi/blob/main/docs/archive/WIRE_DEFAULTS.md">archived V3 prototype</a> records historical pre-V4 experiments.</p>
-<p>The baseline decoder supports lossless U8, U16 and F16 samples. The reference decoder enables signed integers and 32- or 64-bit samples with the <code>extended</code> Cargo feature. Optional <a href="https://github.com/imazen/zqi/blob/main/docs/REFERENCES.md#standards-and-format-specifications">CICP</a> metadata signals display color. The format is built for fast decoding on wide SIMD (16 lanes of 32-bit state map to one AVX-512 register or two AVX2 registers), for multi-threaded decoding (stripes are independent), and for better compression than QOI on photos, screenshots and graphics.</p>
-<p>This document describes the shared container and coding primitives implemented in <code>imij/src/parse/</code>, <code>imij/src/v1.rs</code>, <code>imij/src/v4/</code>, <code>imij/src/rans/</code>, <code>imij/src/tokens.rs</code> and <code>imij/src/mapping.rs</code>; the lossy payload&#x27;s semantics are in <a href="https://github.com/imazen/zqi/blob/main/docs/LOSSY.md">docs/LOSSY.md</a>.</p>
+<p><a href="https://github.com/imazen/imi/blob/main/SPEC_V4.md">Version 4</a> is the sole IMI wire format (header version byte <strong>4</strong>; every other header version is <code>Unsupported</code>). This reference specifies the container, feature/record registry, sample maps, lossless coding, quantizer presets (including Matrix 5), superblock/small-transform/bilevel/quick/template arithmetic, rANS entropy coding, reconstruction, and normative bundle shared with V4. The <a href="https://github.com/imazen/imi/blob/main/docs/archive/WIRE_DEFAULTS.md">archived V3 prototype</a> records historical pre-V4 experiments.</p>
+<p>The baseline decoder supports lossless U8, U16 and F16 samples. The reference decoder enables signed integers and 32- or 64-bit samples with the <code>extended</code> Cargo feature. Optional <a href="https://github.com/imazen/imi/blob/main/docs/REFERENCES.md#standards-and-format-specifications">CICP</a> metadata signals display color. The format is built for fast decoding on wide SIMD (16 lanes of 32-bit state map to one AVX-512 register or two AVX2 registers), for multi-threaded decoding (stripes are independent), and for better compression than QOI on photos, screenshots and graphics.</p>
+<p>This document describes the shared container and coding primitives implemented in <code>imij/src/parse/</code>, <code>imij/src/v1.rs</code>, <code>imij/src/v4/</code>, <code>imij/src/rans/</code>, <code>imij/src/tokens.rs</code> and <code>imij/src/mapping.rs</code>; the lossy payload&#x27;s semantics are in <a href="https://github.com/imazen/imi/blob/main/docs/LOSSY.md">docs/LOSSY.md</a>.</p>
 <h3 id="imi-0-primitives-features-and-profiles">0. Primitives, features and profiles</h3>
 <p>All multi-byte integers are little-endian. <code>varint</code> is LEB128 (7 bits per byte, high bit = continuation), at most 10 bytes. A varint must use the minimal encoding: a varint of more than one byte whose last byte is zero is corrupt, so every value has exactly one encoding. Values are unsigned 64-bit; a decoder that cannot hold a length in memory reports a resource limit, never a truncated value. <code>f32</code> is IEEE binary32. Fixed-width integers appear only where a reader starts from the end of the file (the plane locator, the trailing unit index&#x27;s footer) or where a writer overwrites bytes in place (the unit table reservation; both 2.7). Bit streams are LSB-first.</p>
 <p>The 64-bit cap limits no extension point. The feature mask (1.0), which gains a bit with every feature, is a bit string of any length. Presence masks name fixed fields (the header&#x27;s, the payload heads&#x27;, <code>fRAM</code>&#x27;s); new syntax goes into the record lists, whose ids are 64-bit.</p>
@@ -1887,7 +1929,7 @@ fast_lz_group := filter: u8, codec: u8, payload: bytes[rest of group]
 </ul>
 <ul>
 <li>Feature ids 26–31 are reserved V3-era syntax bits (required zero in V4;</li>
-<p>  <a href="https://github.com/imazen/zqi/blob/main/SPEC_V4.md#1-version-boundary-and-unchanged-parts">SPEC_V4 §1</a>). Bit 18 is   unassigned.</p>
+<p>  <a href="https://github.com/imazen/imi/blob/main/SPEC_V4.md#1-version-boundary-and-unchanged-parts">SPEC_V4 §1</a>). Bit 18 is   unassigned.</p>
 </ul>
 <h4 id="imi-0-2-profiles">0.2 Profiles</h4>
 <p>A profile names a set of features, for capability claims, conformance levels and the public API (<code>Header::profiles</code>, <code>supported_profiles</code>, <code>ProfileVersion::features</code>). A decoder that advertises a profile version implements every feature in its set. Versions are cumulative pre-release versions (<code>major.minor</code>, 0.x until the freeze).</p>
@@ -1953,7 +1995,7 @@ fast_lz_group := filter: u8, codec: u8, payload: bytes[rest of group]
         <div class="wire-field b-meta" style="flex:0 0 42px">
           <span class="f-label">ver</span>
           <span class="f-size">u8</span>
-          <span class="f-val">= 3</span>
+          <span class="f-val">= 4</span>
         </div>
         <div class="wire-field b-feat" style="flex:0 0 56px">
           <span class="f-label">present</span>
@@ -1991,7 +2033,7 @@ fast_lz_group := filter: u8, codec: u8, payload: bytes[rest of group]
           <span class="f-size">pixel payload</span>
         </div>
         <div class="wire-field b-meta" style="flex:0 0 auto">
-          <span class="f-label">uIDX</span>
+          <span class="f-label">gDIR</span>
         </div>
       </div>
     </div>
@@ -2005,7 +2047,7 @@ header       n bytes   section 1.0
 chunks       ...       until the end of the file
 </code></pre>
 <p>The signature names the format and catches common transport damage: CR LF detects text-mode line-ending conversion, the high-bit byte 0x87 detects 7-bit transports, and the final LF detects LF to CR LF conversion.</p>
-<p><strong>Record lists.</strong> One grammar serves the header&#x27;s records (1.0), the payload heads (2, 2.8), the frame controls (1.3) and the plane directory (<a href="https://github.com/imazen/zqi/blob/main/docs/PLANES_AND_ROI.md">Planes and ROI</a>):</p>
+<p><strong>Record lists.</strong> One grammar serves the header&#x27;s records (1.0), the payload heads (2, 2.8), the frame controls (1.3) and the plane directory (<a href="https://github.com/imazen/imi/blob/main/docs/PLANES_AND_ROI.md">Planes and ROI</a>):</p>
 <pre><code>
 record list   := record*             (closed by an enclosing length)
 record        := id varint, len varint, payload (len bytes)
@@ -2020,7 +2062,7 @@ record        := id varint, len varint, payload (len bytes)
 <li>Record ids have one meaning across all lists in version 3.</li>
 <p>  Allocate new ids from the registry below, including its reservations;   never reuse an id for another meaning. The unit records   after a payload head (2.7) use the same framing with their own ordering   rule: only the expected side record is skipped; other even ids are corrupt.</p>
 </ul>
-<p><strong>Record and tag registry.</strong> Every record list (the outer header, payload heads, V4 <code>DATA</code> framed objects, the plane directory and frame records) uses one id space: an id has one meaning everywhere. Each category has its own range, so related ids stay together and every id is one varint byte: 1-49 header and payload head records, 50-69 unit main and V4 <code>DATA</code> records, 70-89 unit side records (a main record&#x27;s side record is its id plus 19), 90-109 plane directory entries, 110-127 frame records. Allocate every new record or tag id from this registry, in its category&#x27;s range, without reusing an assigned value. Ids 1 and 3 remain retired and may not be reassigned. Feature bit positions have their own namespace (0.1), unique among themselves. The compile-time registry in <code>imij/src/registry.rs</code> checks all assignments, record parity and the category ranges, and its conformance test compares this table and the feature table against <code>imij/src/registry.rs</code>. Assignments 99 and 101 define V4 paged record authority and native image views (<a href="https://github.com/imazen/zqi/blob/main/SPEC_V4.md#12-native-image-views">SPEC_V4 sections 1.2–1.3</a>).</p>
+<p><strong>Record and tag registry.</strong> Every record list (the outer header, payload heads, V4 <code>DATA</code> framed objects, the plane directory and frame records) uses one id space: an id has one meaning everywhere. Each category has its own range, so related ids stay together and every id is one varint byte: 1-49 header and payload head records, 50-69 unit main and V4 <code>DATA</code> records, 70-89 unit side records (a main record&#x27;s side record is its id plus 19), 90-109 plane directory entries, 110-127 frame records. Allocate every new record or tag id from this registry, in its category&#x27;s range, without reusing an assigned value. Ids 1 and 3 remain retired and may not be reassigned. Feature bit positions have their own namespace (0.1), unique among themselves. The compile-time registry in <code>imij/src/registry.rs</code> checks all assignments, record parity and the category ranges, and its conformance test compares this table and the feature table against <code>imij/src/registry.rs</code>. Assignments 99 and 101 define V4 paged record authority and native image views (<a href="https://github.com/imazen/imi/blob/main/SPEC_V4.md#12-native-image-views">SPEC_V4 sections 1.2–1.3</a>).</p>
 <div class="table-wrap"><table><thead><tr><th>id</th><th>lists</th><th>meaning</th><th>critical or ignorable</th><th>feature</th><th>constant</th></tr></thead><tbody>
 <tr><td>2</td><td>header</td><td>file checksum announcement</td><td>ignorable</td><td>none</td><td>HEADER_CHECKSUM</td></tr>
 <tr><td>4</td><td>header</td><td>DATA locator</td><td>ignorable</td><td>none</td><td>HEADER_LOCATOR</td></tr>
@@ -2072,7 +2114,7 @@ record        := id varint, len varint, payload (len bytes)
 </tbody></table></div>
 <h4 id="imi-1-0-header">1.0 Header</h4>
 
-<div class="atlas-note" style="margin:12px 0 16px">The <code>present</code> bitmask says which fields are written. A clear bit means the field takes its immutable default &mdash; <strong>0 bytes on the wire</strong>. An 8-bit sRGB RGB lossless image header is just 4 bytes: <code>02 00 W H</code>.</div>
+<div class="atlas-note" style="margin:12px 0 16px">The <code>present</code> bitmask says which fields are written. A clear bit means the field takes its immutable default &mdash; <strong>0 bytes on the wire</strong>. An 8-bit sRGB RGB lossless V4 header is just 4 bytes: <code>04 00 W H</code>.</div>
 <div class="field-table" style="margin:0 0 24px">
   <div class="ft-row ft-header">
     <span class="ft-bit">Bit</span>
@@ -2086,7 +2128,7 @@ record        := id varint, len varint, payload (len bytes)
     <span class="ft-name"><code>version</code></span>
     <span class="ft-type">u8</span>
     <span class="ft-default">always</span>
-    <span class="ft-desc">Writers use <strong>3</strong>; readers also accept 2</span>
+    <span class="ft-desc">Always <strong>4</strong> (V4-only wire format; any other version returns <code>Unsupported</code>)</span>
   </div>
   <div class="ft-row">
     <span class="ft-bit">&mdash;</span>
@@ -2100,7 +2142,7 @@ record        := id varint, len varint, payload (len bytes)
     <span class="ft-name"><code>features</code></span>
     <span class="ft-type">LEB128</span>
     <span class="ft-default">none</span>
-    <span class="ft-desc">Capability mask, bits 0..26: <a href="#imi-0-1-features">signed_samples, wide_samples, lossy, quick_pixels, ...</a></span>
+    <span class="ft-desc">Capability mask, bits 0..38: <a href="#imi-0-1-features">signed/wide samples, lossy, quick, adaptive_models (33), zstd_groups (34), zstd_dict (35), fast_lz (36), parametric_cicp (37), planar (38), ...</a></span>
   </div>
   <div class="ft-row b-cod-row">
     <span class="ft-bit">0</span>
@@ -2141,6 +2183,9 @@ record        := id varint, len varint, payload (len bytes)
       <span class="ch-ext">CMYK<sup>5</sup></span>
       <span class="ch-ext">Oklab<sup>6</sup></span>
       <span class="ch-ext">OklabA<sup>7</sup></span>
+      <span class="ch-ext">Scalar<sup>8</sup></span>
+      <span class="ch-ext">Perceptual<sup>9</sup></span>
+      <span class="ch-ext">PerceptualA<sup>10</sup></span>
     </span>
   </div>
   <div class="ft-row">
@@ -2234,7 +2279,7 @@ records       ...             header record list to the end of the header
 <p><strong>Two ways to write the same header.</strong> The *full* form sets every bit (<code>present</code> = 0x1FF, varint bytes FF 03) and writes every field, the feature mask included (0 when there are none): it reads without the defaults table. The *masked* form sets only the bits of fields that differ from their defaults; encoders write it, and the header of an 8-bit sRGB RGB lossless image is four bytes: <code>02 00 width height</code>. Decoders accept any mask, including fields written with their default value, and both forms decode to the same image description. Examples (masked): lossy YCoCg RGBA 64 x 32 is <code>02 09 02 04 40 20</code> (present = coding | channels; then coding 2, channels 4, width, height); a lossy file with seed tables and exact blocks declares <code>features</code> = 3 in one byte (<code>02 05 03 01 ...</code> for XYB RGB).</p>
 <p><strong>Internal representation.</strong> Lossless coding stores the samples exactly: integer prediction with a per-stripe reversible residual decorrelation (section 2); the samples themselves are never color-transformed. Lossy coding converts to three f32 planes in the named internal color space (XYB: Y, X, B - Y; YCoCg: float Y, Co, Cg, not the integer YCoCg-R lifting) before the transform, and the decoder converts back to the output format the header describes. The header&#x27;s <code>coding</code> is the only statement of the lossy color; the payload does not repeat it. Lossy coding takes u8, u16, u32, f16 and f32 samples; signed integer (i8, i16, i32) and 64-bit samples are lossless only, and a lossy file with such a sample type is corrupt.</p>
 <p><strong>Evolving the header.</strong> New fixed fields take new presence bits; their absence keeps today&#x27;s meaning. Everything else goes into the header record list (<code>id</code>, <code>len</code>, payload; section 1). Versions 2 and 3 define two records, both ignorable: id 2, the file checksum record (1.4), and id 4, the DATA locator (below). Ids 1 and 3 held version 1&#x27;s required-profiles record and mixed-pages capability; they are retired, so a file carrying them is <code>Unsupported</code> like any unknown critical record. Writers keep the records in increasing id order when they add one to a finished file. Changing a default requires a new header version, which older readers reject.</p>
-<p>V4 additionally defines ignorable header record 6 for <a href="https://github.com/imazen/zqi/blob/main/SPEC_V4.md#14-reconstructed-floating-point-guarantees">reconstructed floating-point guarantees</a>.</p>
+<p>V4 additionally defines ignorable header record 6 for <a href="https://github.com/imazen/imi/blob/main/SPEC_V4.md#14-reconstructed-floating-point-guarantees">reconstructed floating-point guarantees</a>.</p>
 <p><strong>DATA locator</strong> (record 4, even: ignorable). Written by writers that know every byte up to the end of DATA&#x27;s head before they write the header (writers buffer up to the start of DATA; metadata such as ICC, Exif and XMP stays before DATA, where a streaming decoder needs it):</p>
 <pre><code>
 prefix       varint    bytes from the DATA chunk&#x27;s tag to the end of its
@@ -2316,8 +2361,13 @@ lengths      count x varint: each chunk&#x27;s whole length (tag, length varint,
     <div class="cc-item cc-crit"><code>fRAM</code> <span>Further frame / page</span></div>
     <div class="cc-item cc-anc"><code>cSUM</code> <span><a href="#imi-1-4-file-checksum-csum">File checksum</a> (XXH3-128)</span></div>
     <div class="cc-item cc-anc"><code>pSUM</code> <span><a href="#imi-1-4-1-decoded-bitmap-checksum-psum">Decoded bitmap</a> XXH3-128 digest &mdash; verifies exact pixel decode</span></div>
-    <div class="cc-item cc-anc"><code>cALB</code> <span><a href="#imi-1-5-science-records-calb-axes-cord-smdt-catg">Calibration</a> &amp; units</span></div>
-    <div class="cc-item cc-crit"><code>uIDX</code> <span>Trailing unit index</span></div>
+    <div class="cc-item cc-anc"><code>cALB</code> <span><a href="#imi-1-5-science-records-calb-axes-cord-smdt-catg">Calibration</a> &amp; units (v3)</span></div>
+    <div class="cc-item cc-anc"><code>cATG</code> <span>Category / label lookup tables (v2)</span></div>
+    <div class="cc-item cc-anc"><code>aXES</code> <span>Physical axis scales &amp; units</span></div>
+    <div class="cc-item cc-anc"><code>cORD</code> <span>Spatial / spectral coordinates</span></div>
+    <div class="cc-item cc-anc"><code>sMDT</code> <span>Structured CBOR/JSON metadata</span></div>
+    <div class="cc-item cc-anc"><code>kVAL</code> <span>Typed key-value attributes</span></div>
+    <div class="cc-item cc-crit"><code>gDIR</code> <span>V4 front/tail spatial tile &amp; group directory</span></div>
   </div>
 </div>
 
@@ -2326,7 +2376,7 @@ tag          4 bytes   ASCII letters
 length       varint    payload bytes + 1; 0 = open (see below)
 payload
 </code></pre>
-<p>Tag letter case carries the chunk&#x27;s handling, as in <a href="https://github.com/imazen/zqi/blob/main/docs/REFERENCES.md#standards-and-format-specifications">PNG</a>:</p>
+<p>Tag letter case carries the chunk&#x27;s handling, as in <a href="https://github.com/imazen/imi/blob/main/docs/REFERENCES.md#standards-and-format-specifications">PNG</a>:</p>
 <div class="table-wrap"><table><thead><tr><th>letter</th><th>upper case</th><th>lower case</th></tr></thead><tbody>
 <tr><td>1st</td><td>critical: a decoder that does not know the tag fails (<code>Unsupported</code>)</td><td>ancillary: skipped when unknown</td></tr>
 <tr><td>2nd</td><td>public (defined here)</td><td>private</td></tr>
@@ -2356,12 +2406,12 @@ payload
 <tr><td><code>aXES</code></td><td>axes, per-level transforms, affine and pixel convention (1.5)</td></tr>
 <tr><td><code>sDEF</code></td><td>advisory sequence metadata defaults (1.5)</td></tr>
 <tr><td><code>cORD</code></td><td>integer coordinates on the image&#x27;s non-raster axes (1.5)</td></tr>
-<tr><td><code>kVAL</code></td><td>typed item key/value attributes (<a href="https://github.com/imazen/zqi/blob/main/docs/STRUCTURED_DATA.md">structured metadata</a>)</td></tr>
+<tr><td><code>kVAL</code></td><td>typed item key/value attributes (<a href="https://github.com/imazen/imi/blob/main/docs/STRUCTURED_DATA.md">structured metadata</a>)</td></tr>
 <tr><td><code>sMDT</code></td><td>structured metadata: schema id + text, JSON or CBOR (1.5), repeatable</td></tr>
 <tr><td><code>cATG</code></td><td>categories: value to color, name and description per channel (1.5)</td></tr>
-<tr><td><code>pDAT</code></td><td>flat plane tile or attachment record (<a href="https://github.com/imazen/zqi/blob/main/docs/PLANES_AND_ROI.md">planes and regions</a>)</td></tr>
-<tr><td><code>pREC</code></td><td>V4 native plane record with a local ordinal (<a href="https://github.com/imazen/zqi/blob/main/SPEC_V4.md#13-paged-native-records-and-forward-publication">V4 §1.3</a>)</td></tr>
-<tr><td><code>pIPG</code></td><td>V4 page of native plane record lengths (<a href="https://github.com/imazen/zqi/blob/main/SPEC_V4.md#13-paged-native-records-and-forward-publication">V4 §1.3</a>)</td></tr>
+<tr><td><code>pDAT</code></td><td>flat plane tile or attachment record (<a href="https://github.com/imazen/imi/blob/main/docs/PLANES_AND_ROI.md">planes and regions</a>)</td></tr>
+<tr><td><code>pREC</code></td><td>V4 native plane record with a local ordinal (<a href="https://github.com/imazen/imi/blob/main/SPEC_V4.md#13-paged-native-records-and-forward-publication">V4 §1.3</a>)</td></tr>
+<tr><td><code>pIPG</code></td><td>V4 page of native plane record lengths (<a href="https://github.com/imazen/imi/blob/main/SPEC_V4.md#13-paged-native-records-and-forward-publication">V4 §1.3</a>)</td></tr>
 <tr><td><code>pIDX</code></td><td>plane, level and attachment directory, with V4 image views and page references</td></tr>
 <tr><td><code>sLOC</code></td><td>fixed end locator for the plane directory</td></tr>
 <tr><td><code>uIDX</code></td><td>trailing unit index (2.7): after <code>DATA</code> (before it: <code>Corrupt</code>), the file&#x27;s last chunk</td></tr>
@@ -2511,9 +2561,9 @@ raster       bytes     rows top-to-bottom; pixels left-to-right
 <tr><td>5</td><td>Unkeyed BLAKE3 XOF, first 64 bytes</td><td>64</td></tr>
 <tr><td>6</td><td>Unkeyed BLAKE3 XOF, first 128 bytes</td><td>128</td></tr>
 </tbody></table></div>
-<p>Optional BLAKE3 and SHA-2 support is selected by build features. The scoped V4 suite registry has separate IDs (<a href="https://github.com/imazen/zqi/blob/main/SPEC_V4.md#62-counted-scoped-checks">V4 §6.2</a>). A field that defines a truncated copy compares the declared prefix of the correct algorithm result over the same preimage. In particular, BLAKE3-256 is the first 32 bytes of either longer unkeyed BLAKE3 result. A 32-byte prefix of SHA-512 is distinct from SHA-256.</p>
+<p>Optional BLAKE3 and SHA-2 support is selected by build features. The scoped V4 suite registry has separate IDs (<a href="https://github.com/imazen/imi/blob/main/SPEC_V4.md#62-counted-scoped-checks">V4 §6.2</a>). A field that defines a truncated copy compares the declared prefix of the correct algorithm result over the same preimage. In particular, BLAKE3-256 is the first 32 bytes of either longer unkeyed BLAKE3 result. A 32-byte prefix of SHA-512 is distinct from SHA-256.</p>
 <h4 id="imi-1-5-science-records-calb-axes-cord-smdt-catg">1.5 Science records (<code>cALB</code>, <code>aXES</code>, <code>cORD</code>, <code>sMDT</code>, <code>cATG</code>)</h4>
-<p>Five ancillary, public, unsafe-to-copy chunks say what stored samples mean: how they map to a physical quantity or to named categories, which of them are missing, where they sit in a physical coordinate space, and the domain metadata they came with. They never change decoding: a decoder that does not know them skips them (1.1) and decodes the same samples, so they need no profile. They are unsafe to copy because they describe the samples and the geometry: an editor that changes the pixels must drop them. The guide with mappings from FITS, CF/netCDF, OME-Zarr, DICOM and GeoTIFF is <a href="https://github.com/imazen/zqi/blob/main/docs/SCIENCE_METADATA.md">docs/SCIENCE_METADATA.md</a>.</p>
+<p>Five ancillary, public, unsafe-to-copy chunks say what stored samples mean: how they map to a physical quantity or to named categories, which of them are missing, where they sit in a physical coordinate space, and the domain metadata they came with. They never change decoding: a decoder that does not know them skips them (1.1) and decodes the same samples, so they need no profile. They are unsafe to copy because they describe the samples and the geometry: an editor that changes the pixels must drop them. The guide with mappings from FITS, CF/netCDF, OME-Zarr, DICOM and GeoTIFF is <a href="https://github.com/imazen/imi/blob/main/docs/SCIENCE_METADATA.md">docs/SCIENCE_METADATA.md</a>.</p>
 <p>The records describe the file&#x27;s image. Under <code>aNIM</code> kind 4, the outer image is item 0 and each nested item can carry its own science records, including <code>sMDT</code> in CBOR or JSON, <code>cALB</code> and <code>cATG</code>. A reference supplies pixels only. Each item uses its own records with zero cross-item inheritance. Legacy <code>aNIM</code> kinds 1–2 use the outer science records. In kind 3, mixed pages have their own science records, with the outer image supplying page 0. Preview, gain-map and plane-tile children do not carry these chunks. Plane sets keep per-plane records in one attachment (below).</p>
 <p><code>cALB</code>, <code>aXES</code>, <code>cORD</code> and <code>cATG</code> occur at most once per image or item. <code>sMDT</code> occurs with distinct pairs of schema ID and optional instance key, bounded by caller <code>MetadataLimits</code> / <code>SecurityProfile</code> (no arbitrary 64-record wire cap). Writers place these records before the image&#x27;s <code>DATA</code>.</p>
 <p><strong>Encoding.</strong> Integers are little-endian, <code>varint</code> is LEB128 (section 0), <code>zigzag</code> is a varint <code>z</code> holding the signed value <code>(z &gt;&gt; 1) ^ -(z &amp; 1)</code>, <code>f64</code> is IEEE binary64, and <code>str</code> is a varint byte length followed by that many bytes of UTF-8 containing no NUL. Every payload starts with <code>version u8</code>. All records define version 1; <code>sMDT</code> and <code>cATG</code> also define version 2, and <code>cALB</code> defines versions 2 and 3 below.</p>
@@ -2675,55 +2725,57 @@ entries      to the end of the attachment:
 <h3 id="imi-2-data-chunk">2. DATA chunk</h3>
 
 <div class="wire-box b-data-outer" style="margin:16px 0 20px">
-  <div class="wire-label">DATA Chunk &mdash; Lossless</div>
+  <div class="wire-label">DATA Chunk &mdash; V4 Numeric / Lossless Groups</div>
   <div class="wire-row" style="flex-wrap:wrap; gap:6px">
     <div class="wire-box b-head" style="flex:1 1 100%">
-      <div class="wire-label">Payload Head</div>
+      <div class="wire-label">V4 Setup &amp; Directory Placement</div>
       <div class="wire-row">
         <div class="wire-field b-meta" style="flex:0 0 auto">
-          <span class="f-label">records_len</span>
+          <span class="f-label">tile geometry</span>
+          <span class="f-size">stripe rows, col groups</span>
         </div>
         <div class="wire-field b-rec" style="flex:1">
-          <span class="f-label">head records</span>
-          <span class="f-size">unit table, near-lossless bounds, bilevel, template palette, ...</span>
+          <span class="f-label">immutable setup &amp; shared banks</span>
+          <span class="f-size">near-lossless bounds, Zstd dict, bilevel/palette/value-table models, integrity policy</span>
         </div>
       </div>
     </div>
     <div class="wire-box b-stripe" style="flex:1 1 30%">
-      <div class="wire-label">Stripe 0</div>
+      <div class="wire-label">Tag 0 &middot; rANS / Models</div>
       <div class="wire-row" style="flex-wrap:wrap;gap:4px">
         <div class="wire-field b-pred" style="flex:1 1 100%">
-          <a class="f-label wire-link" href="#imi-2-1-channel-maps" style="color:#c7d2fe">channel maps &amp; predictors</a>
-          <span class="f-size">per-channel: mode, predictor, decorrelation</span>
+          <a class="f-label wire-link" href="#imi-2-1-channel-maps" style="color:#c7d2fe">Baseline / ClusteredRes / Nctx</a>
+          <span class="f-size">predictors, palettes, value tables</span>
         </div>
         <div class="wire-field b-rans" style="flex:1 1 100%">
-          <a class="f-label wire-link" href="#imi-3-entropy-coding-interleaved-rans" style="color:#f5d0fe">16-lane rANS stream</a>
-          <span class="f-size">SIMD-parallel entropy decode</span>
+          <a class="f-label wire-link" href="#imi-3-entropy-coding-interleaved-rans" style="color:#f5d0fe">16-lane SIMD rANS</a>
+          <span class="f-size">tightest density (~5&ndash;6 bpp)</span>
         </div>
       </div>
     </div>
     <div class="wire-box b-stripe" style="flex:1 1 30%">
-      <div class="wire-label">Stripe 1</div>
+      <div class="wire-label">Tag 1 &middot; Zstd Filter Group</div>
       <div class="wire-row" style="flex-wrap:wrap;gap:4px">
         <div class="wire-field b-pred" style="flex:1 1 100%">
-          <span class="f-label">channel maps</span>
+          <span class="f-label">outer pixel/byte filter</span>
+          <span class="f-size">RowMix, Palette, Planar, Inter</span>
         </div>
-        <div class="wire-field b-rans" style="flex:1 1 100%">
-          <span class="f-label">16-lane rANS</span>
+        <div class="wire-field b-feat" style="flex:1 1 100%">
+          <span class="f-label">single-segment Zstd frame</span>
+          <span class="f-size">optional shared dict (UI/docs)</span>
         </div>
       </div>
     </div>
-    <div class="wire-field b-stripe-etc" style="flex:0 0 auto; align-self:stretch">
-      <span class="f-label">&hellip;</span>
-    </div>
-    <div class="wire-box b-stripe" style="flex:1 1 20%">
-      <div class="wire-label">Stripe N</div>
+    <div class="wire-box b-stripe" style="flex:1 1 30%">
+      <div class="wire-label">Tag 2 &middot; Fast-LZ Group</div>
       <div class="wire-row" style="flex-wrap:wrap;gap:4px">
         <div class="wire-field b-pred" style="flex:1 1 100%">
-          <span class="f-label">maps</span>
+          <span class="f-label">27 outer SIMD byte filters</span>
+          <span class="f-size">PGD, Planar, Span8, TempSub</span>
         </div>
-        <div class="wire-field b-rans" style="flex:1 1 100%">
-          <span class="f-label">rANS</span>
+        <div class="wire-field b-data" style="flex:1 1 100%">
+          <span class="f-label">misa77 (0) or MinLZ (1)</span>
+          <span class="f-size">1&ndash;3.5 GP/s pure-safe SIMD</span>
         </div>
       </div>
     </div>
@@ -2790,7 +2842,7 @@ units        ceil(height / H) x NG unit records (2.7), stripe-major, then
 <li>u64, i64, f64: the sample <code>v</code> splits into its hi word <code>h = v &gt;&gt; 32</code> and</li>
 <p>  lo word <code>l = v mod 2^32</code>. The hi word maps like a 32-bit sample of the same   kind (u64: <code>h</code>; i64: <code>h ^ 0x8000_0000</code>; f64: the f32 map on <code>h</code>); the lo   word is coded as is (<code>o = l</code>). Float maps 5 and 6 do not apply to either   word.</p>
 </ul>
-<p>The lo word is not order-mapped so that zero low bits stay zero whatever the sign: f64 samples widened from f32 code a 3-bit lo word under a Shift map for negative samples too. Prediction treats the two words as independent 32-bit channels (<a href="https://github.com/imazen/zqi/blob/main/docs/SAMPLE_TYPES.md">Sample types</a> discusses and measures the cost).</p>
+<p>The lo word is not order-mapped so that zero low bits stay zero whatever the sign: f64 samples widened from f32 code a 3-bit lo word under a Shift map for negative samples too. Prediction treats the two words as independent 32-bit channels (<a href="https://github.com/imazen/imi/blob/main/docs/SAMPLE_TYPES.md">Sample types</a> discusses and measures the cost).</p>
 <p><strong>FloatShift</strong> (map 8) codes floats whose low <code>D - n</code> raw bits are zero in every sample (BitRound, GDAL DISCARD_LSB) at <code>n</code> bits whatever their signs. <code>order_D</code> is the float order map above (f16 for <code>D</code> = 16, f32 for 32) and <code>order_n(t) = t ^ ((t &gt;&gt; (n - 1)) * (2^(n-1) - 1))</code> is the same map on an <code>n</code>-bit sign-magnitude pattern; both are involutions. So <code>s</code> is the top <code>n</code> raw bits ordered as an <code>n</code>-bit float, the decoder&#x27;s sample (after the order map inverse of step 4) is exactly <code>order_n(s) &lt;&lt; (D - n)</code>, and NaN payloads, signed zeros, infinities and subnormals round-trip bit for bit. Shift on ordered values cannot do this for negative samples: the order map turns their zero low bits into ones. Prediction, contexts and tokens see <code>s</code> as any <code>n</code>-bit slot (residuals modulo <code>2^n</code>, so <code>-0</code> sits next to <code>+0</code>). Map 8 is gated syntax of feature <code>float_shift</code> (0.1): in a file that does not declare it, map 8 is corrupt. Map 7 likewise needs <code>offset_map</code>.</p>
 <p><strong>Value tables</strong> (map 9) code a channel that uses few of its container&#x27;s values, whatever their pattern: each sample codes the index of its value among the values the channel uses. The map&#x27;s <code>value</code> is the table&#x27;s entry count minus one; the table <code>T</code> follows the map&#x27;s value field in the head:</p>
 <pre><code>
@@ -2878,7 +2930,7 @@ stream       one stream (section 3) coded with the palette index model
 </code></pre>
 <p>The index plane is one 8-bit slot (Lsb map, no decorrelation) and is decoded and reconstructed like any slot (sections 3 and 4) with depth 8. Each reconstructed index <code>i</code> selects entry <code>i</code> (entry 0 when <code>i &gt;= n</code>), whose slot values then go through the channel maps (step 4 of section 4) like decoded coded values.</p>
 <h4 id="imi-2-6-near-lossless-images-feature-near-lossless">2.6 Near-lossless images (feature <code>near_lossless</code>)</h4>
-<p>A payload whose head carries record 19 codes some channels <strong>near-lossless</strong>: closed-loop residual quantization in the predictive path above, as in <a href="https://github.com/imazen/zqi/blob/main/docs/REFERENCES.md#standards-and-format-specifications">JPEG-LS</a> NEAR. The record is gated syntax of feature <code>near_lossless</code> (0.1): in a file that does not declare it, it is corrupt. Its payload is one varint bound <code>δ</code> per channel (container channel order), in coded units of that channel, and nothing else. Bounds are defined for u8, u16, u32 and i32 samples only; with any other sample type (floats, i8, i16, 64-bit) the record is corrupt.</p>
+<p>A payload whose head carries record 19 codes some channels <strong>near-lossless</strong>: closed-loop residual quantization in the predictive path above, as in <a href="https://github.com/imazen/imi/blob/main/docs/REFERENCES.md#standards-and-format-specifications">JPEG-LS</a> NEAR. The record is gated syntax of feature <code>near_lossless</code> (0.1): in a file that does not declare it, it is corrupt. Its payload is one varint bound <code>δ</code> per channel (container channel order), in coded units of that channel, and nothing else. Bounds are defined for u8, u16, u32 and i32 samples only; with any other sample type (floats, i8, i16, 64-bit) the record is corrupt.</p>
 <ul>
 <li><code>δ = 0</code>: the channel is coded exactly (sections 3-4 unchanged).</li>
 <li><code>δ &gt; 0</code> requires a coded channel whose map is neither Const nor Table</li>
@@ -2898,10 +2950,10 @@ v = clamp(pred + q * (2δ + 1), 0, 2^n - 1)
 <p><strong>Sample units.</strong> The coded bound becomes a bound in sample units through the channel map: Lsb and Offset maps and the i32 order map preserve differences; a Shift map multiplies them by <code>2^(D - n)</code>; Replicate and Scale by at most the largest expansion step of <code>δ</code> coded steps. The reference encoder takes a bound in sample units and writes the largest coded <code>δ</code> whose expansion stays within it (5. Encoder notes). Float channels (f16, f32) are always exact: their coded values are order-mapped bit patterns, where an integer step has no physical meaning. Error-bounded floats go through a declared integer quantization: store the quantized integers as u16/u32/i32 samples and describe the dequantization (scale, offset) as metadata.</p>
 <p><strong>Parallelism and SIMD.</strong> The quantization loop runs inside each stripe and column group, which still share nothing, and the 16 lanes stay independent; the change to a vector decoder is a sign extension, a multiply and a clamp after the prediction.</p>
 <h4 id="imi-2-7-unit-records-v4-data-framing">2.7 Unit records (V4 <code>DATA</code> framing)</h4>
-<p>V4 replaces V2/V3 unit tables, reservations, and optional ordinals with the unified <code>DATA</code> framing defined in <a href="https://github.com/imazen/zqi/blob/main/SPEC_V4.md#4-one-model-definition-and-one-model-id-at-use">SPEC_V4 §§4–6</a>. The framed object kind IDs in <code>DATA</code> remain assigned from the canonical registry above: <code>51</code> (<code>UNIT_DC</code>), <code>53</code> (<code>UNIT_ALPHA</code>), <code>55</code> (<code>UNIT_AC</code>), <code>57</code> (<code>UNIT_EXACT</code>), <code>59</code> (<code>UNIT_STRIPE</code>), <code>63</code> (<code>MODEL_DEFINITION</code>), <code>65</code> (<code>TILE_BEGIN</code>), and <code>67</code> (<code>TILE_END</code>).</p>
+<p>V4 replaces V2/V3 unit tables, reservations, and optional ordinals with the unified <code>DATA</code> framing defined in <a href="https://github.com/imazen/imi/blob/main/SPEC_V4.md#4-one-model-definition-and-one-model-id-at-use">SPEC_V4 §§4–6</a>. The framed object kind IDs in <code>DATA</code> remain assigned from the canonical registry above: <code>51</code> (<code>UNIT_DC</code>), <code>53</code> (<code>UNIT_ALPHA</code>), <code>55</code> (<code>UNIT_AC</code>), <code>57</code> (<code>UNIT_EXACT</code>), <code>59</code> (<code>UNIT_STRIPE</code>), <code>63</code> (<code>MODEL_DEFINITION</code>), <code>65</code> (<code>TILE_BEGIN</code>), and <code>67</code> (<code>TILE_END</code>).</p>
 <p>Inside a lossless stripe record (<code>UNIT_STRIPE</code>, including nested DC and alpha stripes) or compact rANS lossy AC record, trailing unread words at the end of a valid entropy stream are ignored so region decodes that stop early agree with full decodes; writers emit none. A compact rANS payload is still a whole number of 16-bit words, and an exact record must end where its record ends; otherwise the file is <code>Corrupt</code>.</p>
 <h4 id="imi-2-8-lossy-quantization-and-matrix-5">2.8 Lossy quantization and Matrix 5</h4>
-<p>V4 lossy payload setup, settings inheritance, model definitions, and unit framing are specified in <a href="https://github.com/imazen/zqi/blob/main/SPEC_V4.md#22-lossy-setup">SPEC_V4 §§2.2–6</a> (replacing the earlier V2/V3 lossy payload head and head records 5/7/9/11/21/23/27/37/39/41/43/45). The shared lossy semantics below apply to V4 lossy payloads:</p>
+<p>V4 lossy payload setup, settings inheritance, model definitions, and unit framing are specified in <a href="https://github.com/imazen/imi/blob/main/SPEC_V4.md#22-lossy-setup">SPEC_V4 §§2.2–6</a> (replacing the earlier V2/V3 lossy payload head and head records 5/7/9/11/21/23/27/37/39/41/43/45). The shared lossy semantics below apply to V4 lossy payloads:</p>
 <ul>
 <li><strong>Entropy modes:</strong> <code>0</code> = run-level, <code>3</code> = split-Huffman (<code>1</code> and <code>2</code> are retired/Unsupported).</li>
 <li><strong>Base matrices:</strong> <code>0</code> = Annex K, <code>1</code>/<code>2</code> = jpegli XYB, <code>3</code>/<code>4</code>/<code>5</code> = presets (<code>dequant_presets</code>; <code>5</code> is §2.8.1 below), <code>63</code> = explicit tables (<code>explicit_tables</code>).</li>
@@ -3087,7 +3139,7 @@ IIV4(p0, p1, p2, p3):
 <p>With these scales the passes compute the orthonormal inverse DCT of the coefficients up to f32 rounding. A decoder may skip operations whose result is known from zero inputs (a pass over all-zero inputs outputs zeros; a pass whose only nonzero input is <code>v0</code> outputs <code>v0</code> everywhere; <code>x + 0</code>, <code>x - 0</code> and <code>0 * c</code> leave <code>x</code> or zero): the outputs differ at most in the sign of a zero, which no later stage observes. The reference code is <code>imij/src/lossy/superblock/kernel.rs</code> (<code>inverse_ref</code>), and every SIMD tier computes the same operations lane by lane.</p>
 <p><strong>2.9.6 Conformance.</strong> The parity generator (`imij/examples/parity.rs generate-superblocks`) writes merged files of every shape and of the combinations above (both entropy coders, both color modes, alpha, gray, column groups, AQ, exact blocks, 16-bit and float samples) with their expected pixels; docs/DECODE_PARITY.md lists the checks.</p>
 <h4 id="imi-2-10-bilevel-stripes-feature-bilevel">2.10 Bilevel stripes (feature <code>bilevel</code>)</h4>
-<p>A payload may code units of two-valued pixels as *bilevel stripes*: one binary symbol per pixel, coded with a probability that depends on ten nearby pixels, the three-line template of <a href="https://github.com/imazen/zqi/blob/main/docs/REFERENCES.md#standards-and-format-specifications">JBIG</a> (ITU-T T.82). Lossless head record 25 holds one probability per context. The record is gated syntax of feature <code>bilevel</code> and is corrupt in the nested images of a lossy payload. Two stripe layouts use it, each corrupt without record 25:</p>
+<p>A payload may code units of two-valued pixels as *bilevel stripes*: one binary symbol per pixel, coded with a probability that depends on ten nearby pixels, the three-line template of <a href="https://github.com/imazen/imi/blob/main/docs/REFERENCES.md#standards-and-format-specifications">JBIG</a> (ITU-T T.82). Lossless head record 25 holds one probability per context. The record is gated syntax of feature <code>bilevel</code> and is corrupt in the nested images of a lossy payload. Two stripe layouts use it, each corrupt without record 25:</p>
 <ul>
 <li>0x81, a *bilevel stripe*: the payload&#x27;s only slot has depth 1 (a 1-bit gray</li>
 <p>  image, with or without a Const alpha map); the decoded value is that slot&#x27;s   coded value (else corrupt).</p>
@@ -3187,7 +3239,7 @@ P4(v0, v1, v2, v3):
 <p>The initial zero tuples occupy every cache slot even though their hash is zero. An INDEX selecting an untouched initial slot still inserts its tuple at the computed hash above; slot zero may previously have held another tuple.</p>
 <p>An encoder may choose raw whenever packets would be larger. This choice needs no separate feature or entropy model and cannot change reconstructed pixels. Quick units have no reference predictor; an animation may still inherit pixels outside a changed rectangle or reuse an empty frame through the common renderer.</p>
 <p>Decoder scheduling does not alter this grammar. Independent units may be reconstructed in any order into their corresponding output rectangles; tuple and cache state MUST NOT cross unit boundaries. An implementation may reconstruct several streams together or use fewer workers than requested, provided it preserves the per-unit packet state, output bits and extent checks above.</p>
-<p>The packet families follow Dominic Szablewski&#x27;s <a href="https://qoiformat.org/qoi-specification.pdf">QOI v1.0 specification</a>. The generalized sample widths and IMI framing above are IMI syntax, not QOI files. The implementation is original; provenance and interoperability evidence are linked from <a href="https://github.com/imazen/zqi/blob/main/tools/codec-speed/quick-pixels/README.md">the quick-pixel study</a>.</p>
+<p>The packet families follow Dominic Szablewski&#x27;s <a href="https://qoiformat.org/qoi-specification.pdf">QOI v1.0 specification</a>. The generalized sample widths and IMI framing above are IMI syntax, not QOI files. The implementation is original; provenance and interoperability evidence are linked from <a href="https://github.com/imazen/imi/blob/main/tools/codec-speed/quick-pixels/README.md">the quick-pixel study</a>.</p>
 <h4 id="imi-2-13-1-exact-bit-smart-quick-units">2.13.1 Exact bit-smart quick units</h4>
 <p>Feature 23 <code>quick_bit_smarts</code> and lossless head bit 4 allow unit mode 2; head bit 4 without bit 3 or without feature 23 is <code>Corrupt</code>. A mode-2 unit without head bit 4 is <code>Corrupt</code>. Maps/models remain absent. Encoding is opt-in; ordinary quick encoding keeps its existing wire bytes. Over-declaring the feature is allowed, and raw/ordinary packet units may coexist with mode 2.</p>
 <p>There are exactly <code>N = channels * sample_bytes</code> byte planes, in stored component order, least-significant byte first within each sample. After the unit mode byte, read N minimal LEB128 plane-body lengths, then those N bodies consecutively. Lengths include each plane&#x27;s kind and metadata. The bodies must occupy the unit exactly. Each plane reconstructs <code>unit_width * unit_height</code> bytes in row order. No per-plane dimensions, sample meaning or cross-unit state are introduced.</p>
@@ -3389,26 +3441,26 @@ weight = 0 if e == 0; 1 if e == 1; else ((1 &lt;&lt; nb) | mant) &lt;&lt; (e - 1
 <p>FloatShift (map 8): the encoder ORs the raw float patterns of a channel and uses map 8 when it codes fewer bits than the map otherwise chosen, or as many as an F16InF32 map (whose f16 mantissa then holds dead low bits). Data whose low bits are zero and whose samples are all positive is already coded at its precision by Shift, so it keeps Shift and needs no <code>float_shift</code> feature. The reference encoder does this by default (<code>EncodeConfig::float_shift</code>, on by decision of 2026-10-09); with it off, it never writes map 8.</p>
 <p>Value tables (map 9): for a file&#x27;s own payload, the encoder considers every exact coded channel (not Const, no near-lossless bound) of words wider than 8 bits whose distinct values leave gaps in its regular map&#x27;s coded range, up to 2^14 entries (8-bit words keep their maps: palette stripes cover them, docs/VALUE_TABLES.md). It estimates each choice with the predictor search and token-entropy estimate on up to 16 windows of up to 256x16 pixels scaled to the image, plus each table&#x27;s exact bytes: all candidate tables, then one greedy pass toggling each channel. It keeps the regular maps unless the estimate is 1% smaller. Nested lossy images never use tables.</p>
 <h3 id="imi-opt-in-subblocks-and-compact-envelopes-2026-10-04">Opt-in subblocks and compact envelopes (2026-10-04)</h3>
-<p>The lossy payload head (2.8) is specified in <a href="https://github.com/imazen/zqi/blob/main/docs/SUBBLOCKS_AND_COMPACT_STREAMS.md">Subblocks and compact streams</a> and <a href="https://github.com/imazen/zqi/blob/main/docs/LOSSY.md">LOSSY.md</a>: per-color-channel transforms/sampling, hierarchical DC coefficients, borrowed transform selector maps, exact default parameters, and compact rANS restart states. It changes neither metadata chunk semantics nor the nested lossless alpha representation. Since the 2026-10-04 fast defaults (<code>docs/EVAL_FAST_DEFAULT_2026-10-04.md</code>) <code>with_compact_streams(false)</code> keeps full rANS restart states (otherwise the encoder compacts them when that is smaller). Every parameter either takes its default (its presence bit clear) or is written explicitly.</p>
+<p>The lossy payload head (2.8) is specified in <a href="https://github.com/imazen/imi/blob/main/docs/SUBBLOCKS_AND_COMPACT_STREAMS.md">Subblocks and compact streams</a> and <a href="https://github.com/imazen/imi/blob/main/docs/LOSSY.md">LOSSY.md</a>: per-color-channel transforms/sampling, hierarchical DC coefficients, borrowed transform selector maps, exact default parameters, and compact rANS restart states. It changes neither metadata chunk semantics nor the nested lossless alpha representation. Since the 2026-10-04 fast defaults (<code>docs/EVAL_FAST_DEFAULT_2026-10-04.md</code>) <code>with_compact_streams(false)</code> keeps full rANS restart states (otherwise the encoder compacts them when that is smaller). Every parameter either takes its default (its presence bit clear) or is written explicitly.</p>
 <h3 id="imi-seed-tables-2026-10-07">Seed tables (2026-10-07)</h3>
 <p>A lossy file may replace run-level or split-Huffman AC tables, and slot tables of its nested DC/alpha images, with immutable built-in seed tables. In each seeded blob every table starts with one bit: 0 explicit, 1 followed by a <code>ceil(log2 n)</code>-bit seed index. Seed and explicit forms with identical weights have identical decoding semantics.</p>
-<p>New files select the bank and AC/DC/alpha scope with presence bit 9 and feature <code>seed_bank_ids</code> (Lossy 0.6), as specified in 2.8. This is an open u64 varint namespace with one capability; unknown banks are Unsupported. Legacy bit 0 and <code>seed_bank_1</code> retain their packed-byte grammar and bank-1 validation. Nested files have their own declarations. Bank 1 remains the unchanged asset <code>imij/src/seeds/bank1.bin</code>; <a href="https://github.com/imazen/zqi/blob/main/docs/SUBBLOCKS_AND_COMPACT_STREAMS.md#seed-tables">layout, kinds and frozen identity</a>. New bank IDs never change the meaning of old ones. The default encoder prices the complete file and retains the unseeded candidate when smaller. Standalone lossless use remains lab-only rather than a normative profile feature.</p>
+<p>New files select the bank and AC/DC/alpha scope with presence bit 9 and feature <code>seed_bank_ids</code> (Lossy 0.6), as specified in 2.8. This is an open u64 varint namespace with one capability; unknown banks are Unsupported. Legacy bit 0 and <code>seed_bank_1</code> retain their packed-byte grammar and bank-1 validation. Nested files have their own declarations. Bank 1 remains the unchanged asset <code>imij/src/seeds/bank1.bin</code>; <a href="https://github.com/imazen/imi/blob/main/docs/SUBBLOCKS_AND_COMPACT_STREAMS.md#seed-tables">layout, kinds and frozen identity</a>. New bank IDs never change the meaning of old ones. The default encoder prices the complete file and retains the unseeded candidate when smaller. Standalone lossless use remains lab-only rather than a normative profile feature.</p>
 <h3 id="imi-exact-blocks-in-lossy-files-2026-10-07">Exact blocks in lossy files (2026-10-07)</h3>
-<p>A lossy payload may code some 8x8 blocks losslessly: lossy head record 5, for 8-bit RGB and RGBA only, gated by feature <code>exact_blocks</code> (Compact 0.1), so a decoder without it fails with <code>Unsupported</code> from the header. Record 5 in a file that does not declare the feature is <code>Corrupt</code>; a file may declare it without exact blocks. Previews, frames, gain maps and plane tiles are files with their own headers, so the rule applies to each. The DC image&#x27;s fourth channel marks them (block code 1; 0 = lossy), their AC are coded as end-of-block, and their source pixels come from a nested lossless RGB image that lists the exact blocks in decode order, packed into rows of up to 64 blocks. A nested stripe sits in the exact record (id 57, after the AC record) of the unit holding its first block; the exact head gives every unit&#x27;s exact block count and every nested stripe&#x27;s size, so a reader locates the stripes any unit needs from the head alone (region readers decode exact blocks from the head, their units&#x27; records and those stripes). The normative layout, decoding and validity rules are in <a href="https://github.com/imazen/zqi/blob/main/docs/LOSSY.md">docs/LOSSY.md</a> (&quot;Format as built&quot;, &quot;Exact blocks&quot;).</p>
+<p>A lossy payload may code some 8x8 blocks losslessly: lossy head record 5, for 8-bit RGB and RGBA only, gated by feature <code>exact_blocks</code> (Compact 0.1), so a decoder without it fails with <code>Unsupported</code> from the header. Record 5 in a file that does not declare the feature is <code>Corrupt</code>; a file may declare it without exact blocks. Previews, frames, gain maps and plane tiles are files with their own headers, so the rule applies to each. The DC image&#x27;s fourth channel marks them (block code 1; 0 = lossy), their AC are coded as end-of-block, and their source pixels come from a nested lossless RGB image that lists the exact blocks in decode order, packed into rows of up to 64 blocks. A nested stripe sits in the exact record (id 57, after the AC record) of the unit holding its first block; the exact head gives every unit&#x27;s exact block count and every nested stripe&#x27;s size, so a reader locates the stripes any unit needs from the head alone (region readers decode exact blocks from the head, their units&#x27; records and those stripes). The normative layout, decoding and validity rules are in <a href="https://github.com/imazen/imi/blob/main/docs/LOSSY.md">docs/LOSSY.md</a> (&quot;Format as built&quot;, &quot;Exact blocks&quot;).</p>
 <h3 id="imi-named-planes-and-compressed-metadata-2026-10-04">Named planes and compressed metadata (2026-10-04)</h3>
-<p><a href="https://github.com/imazen/zqi/blob/main/docs/PLANES_AND_ROI.md">Planes and ROI</a> specifies the <code>pDAT</code>, <code>pIDX</code> and <code>sLOC</code> extension, independently typed tiled levels, packed-color sharing, attachment references and seek validation. The plane directory (<code>pIDX</code>) is a record list (section 1): 1 the primary file&#x27;s length (varint), 3 the tile records, 5 the planes with their levels, 7 the attachments (absent when there are none), each payload in the fixed little-endian layout of <a href="https://github.com/imazen/zqi/blob/main/docs/PLANES_AND_ROI.md">Planes and ROI</a>; even ids are ignorable directory extensions and unknown odd ids <code>Unsupported</code>. The 37-byte <code>sLOC</code> footer is end-anchored and keeps its fixed layout, <code>PSET</code> and version bytes included. Ordinary primary decoders skip these ancillary chunks; indexed readers validate the requested records. <a href="https://github.com/imazen/zqi/blob/main/docs/METADATA_COMPRESSION.md">Metadata compression</a> specifies <code>mCMP</code> and the seeded pack record shared by metadata and plane directories. Neither extension changes native image entropy or existing encoder defaults.</p>
+<p><a href="https://github.com/imazen/imi/blob/main/docs/PLANES_AND_ROI.md">Planes and ROI</a> specifies the <code>pDAT</code>, <code>pIDX</code> and <code>sLOC</code> extension, independently typed tiled levels, packed-color sharing, attachment references and seek validation. The plane directory (<code>pIDX</code>) is a record list (section 1): 1 the primary file&#x27;s length (varint), 3 the tile records, 5 the planes with their levels, 7 the attachments (absent when there are none), each payload in the fixed little-endian layout of <a href="https://github.com/imazen/imi/blob/main/docs/PLANES_AND_ROI.md">Planes and ROI</a>; even ids are ignorable directory extensions and unknown odd ids <code>Unsupported</code>. The 37-byte <code>sLOC</code> footer is end-anchored and keeps its fixed layout, <code>PSET</code> and version bytes included. Ordinary primary decoders skip these ancillary chunks; indexed readers validate the requested records. <a href="https://github.com/imazen/imi/blob/main/docs/METADATA_COMPRESSION.md">Metadata compression</a> specifies <code>mCMP</code> and the seeded pack record shared by metadata and plane directories. Neither extension changes native image entropy or existing encoder defaults.</p>
 <h3 id="imi-explicit-source-precision-2026-10-04">Explicit source precision (2026-10-04)</h3>
 <p>The <code>sig_bits</code> header field (section 1.0, present bit 7) declares each source component&#x27;s significant integer bits, one byte per channel, each in <code>1..=storage_bits</code>; floating components must declare all storage bits. Zero or oversized widths are corrupt. Full-storage encodes omit the field in the masked form.</p>
-<p>Lossy unsigned samples use the declared right-aligned code range, independently per source component. They are normalized before color conversion and rounded directly back to the declared grid. Lossless coding still preserves all stored bits. Source declarations do not reduce color-transform or coefficient widths. See <a href="https://github.com/imazen/zqi/blob/main/docs/CHANNEL_PRECISION.md">Channel precision</a> for numerical contracts and <a href="https://github.com/imazen/zqi/blob/main/docs/PLANE_PRECISION.md">Plane precision</a> for indexed-tile binding.</p>
+<p>Lossy unsigned samples use the declared right-aligned code range, independently per source component. They are normalized before color conversion and rounded directly back to the declared grid. Lossless coding still preserves all stored bits. Source declarations do not reduce color-transform or coefficient widths. See <a href="https://github.com/imazen/imi/blob/main/docs/CHANNEL_PRECISION.md">Channel precision</a> for numerical contracts and <a href="https://github.com/imazen/imi/blob/main/docs/PLANE_PRECISION.md">Plane precision</a> for indexed-tile binding.</p>
 <h3 id="imi-signed-8-16-bit-and-64-bit-samples-2026-10-08">Signed 8/16-bit and 64-bit samples (2026-10-08)</h3>
-<p>Features <code>signed_samples</code> (i8, i16; Lossless 0.2) and <code>wide_samples</code> (u64, i64, f64; Extended 0.2): sample types 6-10 in 1.0, order maps and coded words in 2.1, slots in 2.2, output in section 4. Complex samples are a plane-pair convention (roles 12 and 13 in the plane directory, <a href="https://github.com/imazen/zqi/blob/main/docs/PLANES_AND_ROI.md#complex-planes">Planes and ROI</a>), not a sample type. The design, the profile choice and measurements are in <a href="https://github.com/imazen/zqi/blob/main/docs/SAMPLE_TYPES.md">Sample types</a>.</p>
+<p>Features <code>signed_samples</code> (i8, i16; Lossless 0.2) and <code>wide_samples</code> (u64, i64, f64; Extended 0.2): sample types 6-10 in 1.0, order maps and coded words in 2.1, slots in 2.2, output in section 4. Complex samples are a plane-pair convention (roles 12 and 13 in the plane directory, <a href="https://github.com/imazen/imi/blob/main/docs/PLANES_AND_ROI.md#complex-planes">Planes and ROI</a>), not a sample type. The design, the profile choice and measurements are in <a href="https://github.com/imazen/imi/blob/main/docs/SAMPLE_TYPES.md">Sample types</a>.</p>
 <h3 id="imi-unit-index-for-streaming-writers-2026-10-11">Unit index for streaming writers (2026-10-11)</h3>
-<p>Maintainer decision of 2026-10-11, for the first format release: a writer that emits each unit record as it finishes it (a low-memory encoder of very large images, a pipe, a one-pass upload) can still give remote readers the unit table. Head record 12 (2.7) reserves room for it in the head; a seekable writer fills it in place after the records, and a writer that cannot (or a span that does not fit) marks it &quot;check tail&quot; and appends the <code>uIDX</code> chunk, the trailing unit index, as the file&#x27;s last chunk. Both are ignorable: a decoder that knows neither walks the records, and the reference full decoders still need neither. Every reader that uses either checks it as it checks head record 10. The entropy models and tables cannot move after the records, since every record is coded with them. Layouts, reader rules and measurements: <a href="https://github.com/imazen/zqi/blob/main/docs/UNIT_TABLE_AND_ROI.md#streaming-writers-reserved-and-trailing-unit-tables">Unit table, DATA locator and region decoding</a>.</p>
+<p>Maintainer decision of 2026-10-11, for the first format release: a writer that emits each unit record as it finishes it (a low-memory encoder of very large images, a pipe, a one-pass upload) can still give remote readers the unit table. Head record 12 (2.7) reserves room for it in the head; a seekable writer fills it in place after the records, and a writer that cannot (or a span that does not fit) marks it &quot;check tail&quot; and appends the <code>uIDX</code> chunk, the trailing unit index, as the file&#x27;s last chunk. Both are ignorable: a decoder that knows neither walks the records, and the reference full decoders still need neither. Every reader that uses either checks it as it checks head record 10. The entropy models and tables cannot move after the records, since every record is coded with them. Layouts, reader rules and measurements: <a href="https://github.com/imazen/imi/blob/main/docs/UNIT_TABLE_AND_ROI.md#streaming-writers-reserved-and-trailing-unit-tables">Unit table, DATA locator and region decoding</a>.</p>
 <h3 id="imi-normative-bundle">Normative bundle</h3>
 <p>The text above and the documents it cites delegate some of the format to bytes and code in this repository. These are part of the format: an implementation reproduces their results exactly, and the format is the text plus exactly these artifacts. Each is named by its XXH3-128: of the file (source files with LF line endings), or of the artifact&#x27;s bytes where the row names a table (f32 tables as little-endian words, in order). <code>imij/src/lossy/bundle_tests.rs</code> recomputes every hash and checks it against this table, so a change to a listed artifact updates its row in the same change; the byte gate and the decode-parity sets show whether decoded pixels moved. The source files also hold encoder code, which is not normative; their decoding behavior is.</p>
 <div class="table-wrap"><table><thead><tr><th>artifact</th><th>xxh3-128</th><th>what it fixes</th></tr></thead><tbody>
 <tr><td><code>imij/src/seeds/bank1.bin</code></td><td>705599fa656da80b0ff01dc1caa1ce2e</td><td>seed bank 1 (&quot;Seed tables&quot;)</td></tr>
-<tr><td><code>metadata_pack::SEED</code> (<code>imij/src/metadata_pack.rs</code>, 1,163 bytes)</td><td>eda1afab24fe358f0e9e04fd3d83ea76</td><td>the <code>mCMP</code> seed (<a href="https://github.com/imazen/zqi/blob/main/docs/METADATA_COMPRESSION.md">Metadata compression</a>)</td></tr>
+<tr><td><code>metadata_pack::SEED</code> (<code>imij/src/metadata_pack.rs</code>, 1,163 bytes)</td><td>eda1afab24fe358f0e9e04fd3d83ea76</td><td>the <code>mCMP</code> seed (<a href="https://github.com/imazen/imi/blob/main/docs/METADATA_COMPRESSION.md">Metadata compression</a>)</td></tr>
 <tr><td><code>srgb_table::SRGB8_LOG</code> (<code>imij/src/lossy/srgb_table.rs</code>, 6,657 bytes)</td><td>fe64e8423205538f29a5f57d7d632f01</td><td>linear light to 8-bit sRGB output (LOSSY.md &quot;Output&quot;)</td></tr>
 <tr><td><code>Transfer::Srgb.table()</code> (<code>imij/src/lossy/transfer.rs</code>, 5,633 f32)</td><td>7ef8bcc45320ed55617ec35985612b59</td><td>16-bit sRGB code values to and from linear light (LOSSY.md &quot;Input/output&quot;)</td></tr>
 <tr><td><code>Transfer::Pq.table()</code> (5,633 f32)</td><td>534bf144ab0c745a7aca9719dd578b35</td><td>the same for PQ</td></tr>
@@ -3417,7 +3469,7 @@ weight = 0 if e == 0; 1 if e == 1; else ((1 &lt;&lt; nb) | mant) &lt;&lt; (e - 1
 <tr><td><code>imij/src/bits.rs</code></td><td>344e0c4d614c84c489899e049dc93b33</td><td>shared LSB-first packing and gamma codes for weights and context-map runs</td></tr>
 <tr><td><code>imij/src/lossy/coef.rs</code></td><td>f9b3e12e2b9dc1368dbc8df63a342c32</td><td>run-level tokens, their contexts and the AC table blob (<code>ac_tables</code>, 2.8)</td></tr>
 <tr><td><code>imij/src/lossy/huf.rs</code></td><td>c2114cb1a36345d78250c43ae26f65db</td><td>the split-Huffman layout (LOSSY.md &quot;AC, split-Huffman&quot;)</td></tr>
-<tr><td><code>imij/src/lossy/subblock.rs</code></td><td>5822feb36ac6fd2b145442b514b457c0</td><td>channel-layout transforms, sampling and their constants (head record 27; <a href="https://github.com/imazen/zqi/blob/main/docs/SUBBLOCKS_AND_COMPACT_STREAMS.md">Subblocks</a>)</td></tr>
+<tr><td><code>imij/src/lossy/subblock.rs</code></td><td>5822feb36ac6fd2b145442b514b457c0</td><td>channel-layout transforms, sampling and their constants (head record 27; <a href="https://github.com/imazen/imi/blob/main/docs/SUBBLOCKS_AND_COMPACT_STREAMS.md">Subblocks</a>)</td></tr>
 <tr><td><code>imij/src/lossy/dct.rs</code></td><td>85efaf8b02efcec2eda9fde00490e695</td><td>the 8x8 dequantization factors and inverse (its pass is 2.9.5&#x27;s 8-point pass, columns then rows)</td></tr>
 <tr><td><code>imij/src/lossy/color.rs</code></td><td>63337b4247f35890b4cf68b967081525</td><td>the inverse color conversions (XYB, YCoCg, record 17&#x27;s matrices) and the output rounding</td></tr>
 <tr><td><code>imij/src/lossy/transfer.rs</code></td><td>6cf6479af95dca4d0acb83e8a2913fba</td><td>how the transfer tables are generated and interpolated</td></tr>

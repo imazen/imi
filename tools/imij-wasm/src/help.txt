@@ -37,16 +37,23 @@ bitness):
 Quick (--quick): --stripe-rows N --column-groups N --quick-bits off|packed|packets
 Lossless (--lossless): --effort F --decode-speed compact|balanced|fast|fastest
   --stripe-rows N --lanes N --column-groups auto|none|N --palette on|off
-  --decor-mask N --predictor-mask N --fast-lz-backend auto|misa77|minlz
-  --rans-nctx on|off
-Lossy (--lossy): --quality F --effort F --color xyb|ycocg
+  --decor-mask N --predictor-mask N
+  --fast-lz off|ultrafast|light|heavy|compact-fast|compact
+  --fast-lz-backend auto|misa77|minlz --fast-lz-filters auto|single|sampled|exact
+  --allow-rans-v2 on|off --allow-zstd-groups on|off
+  --rans-nctx on|off --rans-nctx-adaptive-color on|off
+  --value-tables on|off --float-shift on|off --raw-bytes-only on|off
+  --max-error D[,D,D[,D]]
+Lossy (--lossy): --quality F --effort F --color xyb|ycocg|identity
   --entropy runlevel|splithuf
   --decode-speed compact|balanced|fast|fastest  (overrides --entropy)
   --compact-streams on|off --stripe-block-rows N
   --column-groups auto|none|N --aq-gamma F --aq-r0 F
   --layout-1..3 TRANSFORM[,SAMPLING]  transform dct8|dct4|dct2|adaptive4,
   sampling full|h|v|both; planes in Y/X/B-Y or Y/Co/Cg order
-  --round F --max-ac-tables N --channel-mul F,F,F --matrix N
+  --round F --zero-bias on|off --adaptive-partitions on|off
+  --ac-scale 0.25|0.5|1|2|4 --exact-blocks auto|off|F --local-ans-contexts on|off
+  --max-ac-tables N --channel-mul F,F,F --matrix N
   (lab encoder flags lf-pred/rdoq are deliberately absent: their output
   is not decodable, which would defeat encode->trace flows)
 

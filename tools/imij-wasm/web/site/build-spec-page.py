@@ -40,7 +40,7 @@ def inline_fmt(text):
 def source_links(rendered):
     """Keep repository Markdown/source references usable in the static site."""
     return re.sub(r'href="((?:SPEC[^"#]*\.md|docs/[^"#]+|imij/[^"#]+|imij-set/[^"#]+|tools/[^"#]+)(?:#[^"]*)?)"',
-                  lambda m: 'href="https://github.com/imazen/zqi/blob/main/' + m[1] + '"', rendered)
+                  lambda m: 'href="https://github.com/imazen/imi/blob/main/' + m[1] + '"', rendered)
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -66,7 +66,7 @@ DIAGRAM_CONTAINER = r"""
         <div class="wire-field b-meta" style="flex:0 0 42px">
           <span class="f-label">ver</span>
           <span class="f-size">u8</span>
-          <span class="f-val">= 3</span>
+          <span class="f-val">= 4</span>
         </div>
         <div class="wire-field b-feat" style="flex:0 0 56px">
           <span class="f-label">present</span>
@@ -104,7 +104,7 @@ DIAGRAM_CONTAINER = r"""
           <span class="f-size">pixel payload</span>
         </div>
         <div class="wire-field b-meta" style="flex:0 0 auto">
-          <span class="f-label">uIDX</span>
+          <span class="f-label">gDIR</span>
         </div>
       </div>
     </div>
@@ -113,7 +113,7 @@ DIAGRAM_CONTAINER = r"""
 """
 
 DIAGRAM_HEADER = r"""
-<div class="atlas-note" style="margin:12px 0 16px">The <code>present</code> bitmask says which fields are written. A clear bit means the field takes its immutable default &mdash; <strong>0 bytes on the wire</strong>. An 8-bit sRGB RGB lossless image header is just 4 bytes: <code>02 00 W H</code>.</div>
+<div class="atlas-note" style="margin:12px 0 16px">The <code>present</code> bitmask says which fields are written. A clear bit means the field takes its immutable default &mdash; <strong>0 bytes on the wire</strong>. An 8-bit sRGB RGB lossless V4 header is just 4 bytes: <code>04 00 W H</code>.</div>
 <div class="field-table" style="margin:0 0 24px">
   <div class="ft-row ft-header">
     <span class="ft-bit">Bit</span>
@@ -127,7 +127,7 @@ DIAGRAM_HEADER = r"""
     <span class="ft-name"><code>version</code></span>
     <span class="ft-type">u8</span>
     <span class="ft-default">always</span>
-    <span class="ft-desc">Writers use <strong>3</strong>; readers also accept 2</span>
+    <span class="ft-desc">Always <strong>4</strong> (V4-only wire format; any other version returns <code>Unsupported</code>)</span>
   </div>
   <div class="ft-row">
     <span class="ft-bit">&mdash;</span>
@@ -141,7 +141,7 @@ DIAGRAM_HEADER = r"""
     <span class="ft-name"><code>features</code></span>
     <span class="ft-type">LEB128</span>
     <span class="ft-default">none</span>
-    <span class="ft-desc">Capability mask, bits 0..26: <a href="#imi-0-1-features">signed_samples, wide_samples, lossy, quick_pixels, ...</a></span>
+    <span class="ft-desc">Capability mask, bits 0..38: <a href="#imi-0-1-features">signed/wide samples, lossy, quick, adaptive_models (33), zstd_groups (34), zstd_dict (35), fast_lz (36), parametric_cicp (37), planar (38), ...</a></span>
   </div>
   <div class="ft-row b-cod-row">
     <span class="ft-bit">0</span>
@@ -182,6 +182,9 @@ DIAGRAM_HEADER = r"""
       <span class="ch-ext">CMYK<sup>5</sup></span>
       <span class="ch-ext">Oklab<sup>6</sup></span>
       <span class="ch-ext">OklabA<sup>7</sup></span>
+      <span class="ch-ext">Scalar<sup>8</sup></span>
+      <span class="ch-ext">Perceptual<sup>9</sup></span>
+      <span class="ch-ext">PerceptualA<sup>10</sup></span>
     </span>
   </div>
   <div class="ft-row">
@@ -291,63 +294,70 @@ DIAGRAM_CHUNKS = r"""
     <div class="cc-item cc-crit"><code>fRAM</code> <span>Further frame / page</span></div>
     <div class="cc-item cc-anc"><code>cSUM</code> <span><a href="#imi-1-4-file-checksum-csum">File checksum</a> (XXH3-128)</span></div>
     <div class="cc-item cc-anc"><code>pSUM</code> <span><a href="#imi-1-4-1-decoded-bitmap-checksum-psum">Decoded bitmap</a> XXH3-128 digest &mdash; verifies exact pixel decode</span></div>
-    <div class="cc-item cc-anc"><code>cALB</code> <span><a href="#imi-1-5-science-records-calb-axes-cord-smdt-catg">Calibration</a> &amp; units</span></div>
-    <div class="cc-item cc-crit"><code>uIDX</code> <span>Trailing unit index</span></div>
+    <div class="cc-item cc-anc"><code>cALB</code> <span><a href="#imi-1-5-science-records-calb-axes-cord-smdt-catg">Calibration</a> &amp; units (v3)</span></div>
+    <div class="cc-item cc-anc"><code>cATG</code> <span>Category / label lookup tables (v2)</span></div>
+    <div class="cc-item cc-anc"><code>aXES</code> <span>Physical axis scales &amp; units</span></div>
+    <div class="cc-item cc-anc"><code>cORD</code> <span>Spatial / spectral coordinates</span></div>
+    <div class="cc-item cc-anc"><code>sMDT</code> <span>Structured CBOR/JSON metadata</span></div>
+    <div class="cc-item cc-anc"><code>kVAL</code> <span>Typed key-value attributes</span></div>
+    <div class="cc-item cc-crit"><code>gDIR</code> <span>V4 front/tail spatial tile &amp; group directory</span></div>
   </div>
 </div>
 """
 
 DIAGRAM_LOSSLESS = r"""
 <div class="wire-box b-data-outer" style="margin:16px 0 20px">
-  <div class="wire-label">DATA Chunk &mdash; Lossless</div>
+  <div class="wire-label">DATA Chunk &mdash; V4 Numeric / Lossless Groups</div>
   <div class="wire-row" style="flex-wrap:wrap; gap:6px">
     <div class="wire-box b-head" style="flex:1 1 100%">
-      <div class="wire-label">Payload Head</div>
+      <div class="wire-label">V4 Setup &amp; Directory Placement</div>
       <div class="wire-row">
         <div class="wire-field b-meta" style="flex:0 0 auto">
-          <span class="f-label">records_len</span>
+          <span class="f-label">tile geometry</span>
+          <span class="f-size">stripe rows, col groups</span>
         </div>
         <div class="wire-field b-rec" style="flex:1">
-          <span class="f-label">head records</span>
-          <span class="f-size">unit table, near-lossless bounds, bilevel, template palette, ...</span>
+          <span class="f-label">immutable setup &amp; shared banks</span>
+          <span class="f-size">near-lossless bounds, Zstd dict, bilevel/palette/value-table models, integrity policy</span>
         </div>
       </div>
     </div>
     <div class="wire-box b-stripe" style="flex:1 1 30%">
-      <div class="wire-label">Stripe 0</div>
+      <div class="wire-label">Tag 0 &middot; rANS / Models</div>
       <div class="wire-row" style="flex-wrap:wrap;gap:4px">
         <div class="wire-field b-pred" style="flex:1 1 100%">
-          <a class="f-label wire-link" href="#imi-2-1-channel-maps" style="color:#c7d2fe">channel maps &amp; predictors</a>
-          <span class="f-size">per-channel: mode, predictor, decorrelation</span>
+          <a class="f-label wire-link" href="#imi-2-1-channel-maps" style="color:#c7d2fe">Baseline / ClusteredRes / Nctx</a>
+          <span class="f-size">predictors, palettes, value tables</span>
         </div>
         <div class="wire-field b-rans" style="flex:1 1 100%">
-          <a class="f-label wire-link" href="#imi-3-entropy-coding-interleaved-rans" style="color:#f5d0fe">16-lane rANS stream</a>
-          <span class="f-size">SIMD-parallel entropy decode</span>
+          <a class="f-label wire-link" href="#imi-3-entropy-coding-interleaved-rans" style="color:#f5d0fe">16-lane SIMD rANS</a>
+          <span class="f-size">tightest density (~5&ndash;6 bpp)</span>
         </div>
       </div>
     </div>
     <div class="wire-box b-stripe" style="flex:1 1 30%">
-      <div class="wire-label">Stripe 1</div>
+      <div class="wire-label">Tag 1 &middot; Zstd Filter Group</div>
       <div class="wire-row" style="flex-wrap:wrap;gap:4px">
         <div class="wire-field b-pred" style="flex:1 1 100%">
-          <span class="f-label">channel maps</span>
+          <span class="f-label">outer pixel/byte filter</span>
+          <span class="f-size">RowMix, Palette, Planar, Inter</span>
         </div>
-        <div class="wire-field b-rans" style="flex:1 1 100%">
-          <span class="f-label">16-lane rANS</span>
+        <div class="wire-field b-feat" style="flex:1 1 100%">
+          <span class="f-label">single-segment Zstd frame</span>
+          <span class="f-size">optional shared dict (UI/docs)</span>
         </div>
       </div>
     </div>
-    <div class="wire-field b-stripe-etc" style="flex:0 0 auto; align-self:stretch">
-      <span class="f-label">&hellip;</span>
-    </div>
-    <div class="wire-box b-stripe" style="flex:1 1 20%">
-      <div class="wire-label">Stripe N</div>
+    <div class="wire-box b-stripe" style="flex:1 1 30%">
+      <div class="wire-label">Tag 2 &middot; Fast-LZ Group</div>
       <div class="wire-row" style="flex-wrap:wrap;gap:4px">
         <div class="wire-field b-pred" style="flex:1 1 100%">
-          <span class="f-label">maps</span>
+          <span class="f-label">27 outer SIMD byte filters</span>
+          <span class="f-size">PGD, Planar, Span8, TempSub</span>
         </div>
-        <div class="wire-field b-rans" style="flex:1 1 100%">
-          <span class="f-label">rANS</span>
+        <div class="wire-field b-data" style="flex:1 1 100%">
+          <span class="f-label">misa77 (0) or MinLZ (1)</span>
+          <span class="f-size">1&ndash;3.5 GP/s pure-safe SIMD</span>
         </div>
       </div>
     </div>
@@ -694,16 +704,58 @@ WIRE_EXAMPLES_HTML = r"""
           <div class="wire-row">
             <div class="wire-field b-sig"><span class="f-label">sig</span><span class="f-size">8B</span></div>
             <div class="wire-field b-len"><span class="f-label">hdr_len</span></div>
-            <div class="wire-field b-meta"><span class="f-label">ver=2</span></div>
+            <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
             <div class="wire-field b-feat"><span class="f-label">present=0</span></div>
             <div class="wire-field b-geom"><span class="f-label">W</span></div>
             <div class="wire-field b-geom"><span class="f-label">H</span></div>
-            <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: lossless rANS stripes</span></div>
+            <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: V4 lossless rANS groups</span></div>
           </div>
         </div>
       </div>
-      <div class="ex-hex"><code>49 4D 49 4A 0D 0A 87 0A <em>04</em> 02 00 <em>W H</em> &middot; DATA ...</code></div>
-      <p class="ex-note">present=0x00: all defaults (coding=lossless, sample=u8, channels=RGB, cicp=sRGB).</p>
+      <div class="ex-hex"><code>49 4D 49 4A 0D 0A 87 0A <em>04</em> 04 00 <em>W H</em> &middot; DATA ...</code></div>
+      <p class="ex-note">present=0x00: all defaults (version=4, coding=lossless, sample=u8, channels=RGB, cicp=sRGB).</p>
+    </div>
+
+    <div class="example-card">
+      <div class="ex-title">
+        <span class="ex-tag ex-lossless">Fast-LZ</span>
+        <strong>RGB u8 Fast / Fastest</strong>
+        <span class="ex-subtitle">misa77 or MinLZ + outer SIMD filter</span>
+      </div>
+      <div class="ex-wire">
+        <div class="wire-box b-mini">
+          <div class="wire-row">
+            <div class="wire-field b-sig"><span class="f-label">sig</span></div>
+            <div class="wire-field b-len"><span class="f-label">hdr_len</span></div>
+            <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
+            <div class="wire-field b-feat"><span class="f-label">features</span><span class="f-size">fast_lz (36)</span></div>
+            <div class="wire-field b-geom"><span class="f-label">W H</span></div>
+            <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: Tag 2 filter + misa77/MinLZ</span></div>
+          </div>
+        </div>
+      </div>
+      <p class="ex-note">Pure-safe multi-GB/s lossless decode via outer SIMD byte filters (PGD/Planar/Span8) + standard <code>misa77</code> or MinLZ v1.1 blocks.</p>
+    </div>
+
+    <div class="example-card">
+      <div class="ex-title">
+        <span class="ex-tag ex-lossless">Hybrid</span>
+        <strong>RGB u8 Compact (e10)</strong>
+        <span class="ex-subtitle">rANS ClusteredRes + Zstd groups</span>
+      </div>
+      <div class="ex-wire">
+        <div class="wire-box b-mini">
+          <div class="wire-row">
+            <div class="wire-field b-sig"><span class="f-label">sig</span></div>
+            <div class="wire-field b-len"><span class="f-label">hdr_len</span></div>
+            <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
+            <div class="wire-field b-feat"><span class="f-label">features</span><span class="f-size">33+34+35</span></div>
+            <div class="wire-field b-geom"><span class="f-label">W H</span></div>
+            <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: Tag 0 rANS + Tag 1 Zstd</span></div>
+          </div>
+        </div>
+      </div>
+      <p class="ex-note">Per-group optimal mix of 16-lane adaptive rANS (<code>adaptive_models</code>) and bounded single-segment Zstd filter groups (<code>zstd_groups</code>/<code>zstd_dict</code>).</p>
     </div>
 
     <div class="example-card">
@@ -717,7 +769,7 @@ WIRE_EXAMPLES_HTML = r"""
           <div class="wire-row">
             <div class="wire-field b-sig"><span class="f-label">sig</span><span class="f-size">8B</span></div>
             <div class="wire-field b-len"><span class="f-label">hdr_len</span></div>
-            <div class="wire-field b-meta"><span class="f-label">ver=2</span></div>
+            <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
             <div class="wire-field b-feat"><span class="f-label">present=0x0A</span></div>
             <div class="wire-field b-pix"><span class="f-label">sample=1</span><span class="f-size">u16</span></div>
             <div class="wire-field b-pix"><span class="f-label">chan=4</span><span class="f-size">RGBA</span></div>
@@ -741,7 +793,7 @@ WIRE_EXAMPLES_HTML = r"""
           <div class="wire-row">
             <div class="wire-field b-sig"><span class="f-label">sig</span></div>
             <div class="wire-field b-len"><span class="f-label">hdr_len</span></div>
-            <div class="wire-field b-meta"><span class="f-label">ver=2</span></div>
+            <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
             <div class="wire-field b-feat"><span class="f-label">present=0x01</span></div>
             <div class="wire-field b-cod"><span class="f-label">coding=2</span><span class="f-size">YCoCg</span></div>
             <div class="wire-field b-geom"><span class="f-label">W H</span></div>
@@ -763,7 +815,7 @@ WIRE_EXAMPLES_HTML = r"""
           <div class="wire-row">
             <div class="wire-field b-sig"><span class="f-label">sig</span></div>
             <div class="wire-field b-len"><span class="f-label">hdr_len</span></div>
-            <div class="wire-field b-meta"><span class="f-label">ver=2</span></div>
+            <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
             <div class="wire-field b-feat"><span class="f-label">present=0x4A</span></div>
             <div class="wire-field b-pix"><span class="f-label">sample=5</span><span class="f-size">f32</span></div>
             <div class="wire-field b-pix"><span class="f-label">chan=1</span><span class="f-size">Gray</span></div>
@@ -787,7 +839,7 @@ WIRE_EXAMPLES_HTML = r"""
           <div class="wire-row">
             <div class="wire-field b-sig"><span class="f-label">sig</span></div>
             <div class="wire-field b-len"><span class="f-label">hdr_len</span></div>
-            <div class="wire-field b-meta"><span class="f-label">ver=2</span></div>
+            <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
             <div class="wire-field b-feat"><span class="f-label">present=0x0E</span></div>
             <div class="wire-field b-feat"><span class="f-label">features</span><span class="f-size">pixel_models</span></div>
             <div class="wire-field b-pix"><span class="f-label">sample=2</span><span class="f-size">f16</span></div>
@@ -797,7 +849,7 @@ WIRE_EXAMPLES_HTML = r"""
           </div>
         </div>
       </div>
-      <p class="ex-note">Channels 5-7 require feature <code>pixel_models</code> (bit 21) in the <a href="#imi-0-1-features">feature mask</a>.</p>
+      <p class="ex-note">Channels 5-10 require feature <code>pixel_models</code> (bit 21) in the <a href="#imi-0-1-features">feature mask</a>.</p>
     </div>
 
     <div class="example-card">
@@ -811,7 +863,7 @@ WIRE_EXAMPLES_HTML = r"""
           <div class="wire-row">
             <div class="wire-field b-sig"><span class="f-label">sig</span></div>
             <div class="wire-field b-len"><span class="f-label">hdr_len</span></div>
-            <div class="wire-field b-meta"><span class="f-label">ver=2</span></div>
+            <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
             <div class="wire-field b-feat"><span class="f-label">present=0x06</span></div>
             <div class="wire-field b-feat"><span class="f-label">features</span><span class="f-size">wide_samples</span></div>
             <div class="wire-field b-pix"><span class="f-label">sample=9</span><span class="f-size">i64</span></div>

@@ -219,9 +219,9 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "misa77"
-version = "0.1.2"
+version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f5c454a6ad5bc6558d05409fb3752f8b9adddf98afd8501286bef129c6f961fe"
+checksum = "3de9c2649ce7fc6e39be25245d91e224e17ce336a62afaae1510ddfb2ec029ed"
 dependencies = [
  "archmage",
  "bytemuck",
@@ -503,9 +503,9 @@ dependencies = [
 
 [[package]]
 name = "zenzstd"
-version = "0.2.3"
+version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd7640b1d1bd30039c9e8ff89012abefd4f284c60ec95fd869cfb83bb1c3c3f4"
+checksum = "8e5deca4223732a3b7608fc56b3366ff86c395c113ae97f23691f3bfe99e41ae"
 dependencies = [
  "archmage",
  "enough",

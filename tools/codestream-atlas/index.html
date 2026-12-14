@@ -81,15 +81,31 @@ details.panel[open]>summary.acc-head::before{transform:rotate(90deg)}
 details.panel[open]>summary.acc-head{border-bottom:1px solid var(--rule)}
 details.panel>summary.acc-head .acc-sub{letter-spacing:0;text-transform:none;font-weight:400;color:var(--ink-2);margin-left:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:68%}
 details.panel>summary.acc-head:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.thumb-strip{display:flex;gap:6px;overflow-x:auto;padding:4px 2px 6px;width:100%;scrollbar-width:thin}
-.thumb-card{flex:0 0 104px;width:104px;max-width:104px;min-width:104px;display:flex;flex-direction:column;gap:2px;padding:5px;background:var(--paper);border:1px solid var(--rule);border-radius:5px;text-align:left;cursor:pointer;overflow:hidden;transition:border-color .12s,transform .12s}
+.thumb-strip{display:flex;gap:8px;overflow-x:auto;padding:4px 2px 6px;width:100%;scrollbar-width:thin}
+.thumb-card{flex:0 0 132px;width:132px;max-width:132px;min-width:132px;display:flex;flex-direction:column;gap:3px;padding:6px;background:var(--paper);border:1.5px solid var(--rule);border-radius:7px;text-align:left;cursor:pointer;overflow:hidden;transition:border-color .12s,transform .12s,box-shadow .12s}
 .thumb-card:hover{border-color:var(--accent);transform:translateY(-1px)}
 .thumb-card[hidden]{display:none}
-.thumb-card[aria-pressed="true"]{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 45%,transparent);background:color-mix(in srgb,var(--accent) 8%,var(--sheet))}
-.thumb-card canvas{width:100%;height:50px;object-fit:cover;border-radius:3px;background:var(--grid);image-rendering:pixelated;display:block}
-.thumb-card .t-title{display:block;width:100%;font:600 10px/1.2 var(--mono);color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.thumb-card .t-tech{display:block;width:100%;font:500 9.5px/1.2 var(--mono);color:var(--accent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.thumb-card .t-meta{display:block;width:100%;font:400 9px/1.2 var(--mono);color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.thumb-card[aria-pressed="true"]{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 45%,transparent);background:color-mix(in srgb,var(--accent) 10%,var(--sheet))}
+.thumb-card canvas,.thumb-card img{width:100%;height:74px;object-fit:cover;border-radius:4px;background:var(--grid);display:block}
+.thumb-card .t-title{display:block;width:100%;font:600 11px/1.2 var(--body);color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.thumb-card .t-tech{display:block;width:100%;font:600 9.5px/1.2 var(--mono);color:var(--accent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.thumb-card .t-meta{display:block;width:100%;font:400 9.5px/1.2 var(--mono);color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.preset-bar{width:100%;display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 10px;background:var(--paper);border:1px solid var(--rule);border-radius:6px}
+.preset-bar-head{width:100%;display:flex;flex-wrap:wrap;gap:8px;align-items:baseline;font:600 12px var(--body);color:var(--ink);margin-bottom:2px}
+.preset-bar-head small{font:400 11.5px var(--mono);color:var(--ink-2)}
+.preset-pill{display:inline-flex;flex-direction:column;align-items:flex-start;gap:1px;padding:5px 10px;border-radius:6px;border:1.5px solid var(--rule);background:var(--sheet);color:var(--ink);cursor:pointer;text-align:left;transition:border-color .12s,background .12s}
+.preset-pill:hover{border-color:var(--accent)}
+.preset-pill .p-name{font:600 11.5px/1.2 var(--mono);display:flex;align-items:center;gap:5px}
+.preset-pill .p-meta{font:400 10px/1.2 var(--mono);color:var(--ink-2)}
+.preset-pill .p-dot{width:7px;height:7px;border-radius:50%;display:inline-block;flex:none}
+.preset-pill[data-track="lossless"] .p-dot{background:#22c55e}
+.preset-pill[data-track="fastlz"] .p-dot{background:#06b6d4}
+.preset-pill[data-track="quick"] .p-dot{background:#a855f7}
+.preset-pill[data-track="lossy"] .p-dot{background:#f59e0b}
+.preset-pill[data-track="custom"] .p-dot{background:var(--play)}
+.preset-pill[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--sheet)}
+.preset-pill[aria-pressed="true"] .p-meta{color:color-mix(in srgb,var(--sheet) 82%,transparent)}
+.preset-pill[aria-pressed="true"] .p-dot{background:var(--sheet)}
 .canvas-stage{position:relative}
 .stage-controls{position:absolute;top:10px;left:10px;right:10px;z-index:6;display:flex;gap:6px;align-items:center;pointer-events:none}
 .stage-controls>*{pointer-events:auto}
@@ -180,26 +196,30 @@ footer code{font:12px var(--mono)}
   <div class="appearance"><label for="theme">Theme</label><select id="theme"><option value="light">Light</option><option value="dark">Dark</option></select></div>
 </header>
 
-<div class="controls" role="group" aria-label="Step 1: choose a file">
-  <span class="step"><span class="step-number">1</span>Choose an encoded IMI file</span>
-  <button id="run-3d-tournament" type="button" style="background:var(--accent);color:var(--sheet);border-color:var(--accent);font-weight:600">★ 3D Auto-Optimize Tournament (Watch Methods Compete)</button>
+<div class="controls" role="group" aria-label="Step 1: pick an image and encode preset">
+  <span class="step"><span class="step-number">1</span>Pick an image, then an encode preset</span>
+  <button id="run-3d-tournament" type="button" style="background:var(--accent);color:var(--sheet);border-color:var(--accent);font-weight:600">★ 3D Auto-Optimize Tournament</button>
   <span class="stat" id="tournament-status"></span>
   <span class="stat" id="checks" style="margin-left:auto"></span>
   <label id="fixture-filter" hidden><input id="show-fixtures" type="checkbox"> Include structural test fixtures</label>
   <select id="file" hidden></select>
-  <div id="file-thumbs" class="thumb-strip" role="listbox" aria-label="Encoded IMI fixtures"></div>
+  <div id="image-groups" class="thumb-strip" role="listbox" aria-label="Source images"></div>
+  <div id="preset-bar" class="preset-bar" role="listbox" aria-label="Encode presets for selected image"></div>
 </div>
 
 <details class="panel" id="encpanel">
-  <summary class="acc-head"><span>Optional: encode an IMI file</span><span class="acc-sub">in your browser (WASI engine in a worker)</span></summary>
+  <summary class="acc-head"><span>Optional: encode an IMI V4 file</span><span class="acc-sub">in your browser (V4 WASI engine in a worker)</span></summary>
   <div class="controls" style="padding:8px 10px 0;gap:6px" role="group" aria-label="Encode presets">
-    <span class="stat">Presets:</span>
+    <span class="stat">V4 Presets:</span>
+    <button type="button" data-preset="lossless-compact">Lossless Compact (rANS+Zstd)</button>
+    <button type="button" data-preset="lossless-nctx">North-Context rANS</button>
+    <button type="button" data-preset="fastlz-misa">Fast-LZ misa77 (Compact)</button>
+    <button type="button" data-preset="fastlz-minlz">Fast-LZ MinLZ (Compact)</button>
+    <button type="button" data-preset="fastlz-light">Fastest (misa77 Light)</button>
     <button type="button" data-preset="lossy-xyb">Lossy XYB rANS (Q75)</button>
-    <button type="button" data-preset="lossy-fast">Fast SplitHuf (Q70, groups)</button>
-    <button type="button" data-preset="lossy-adaptive">Adaptive 4×4 + Chroma ½</button>
-    <button type="button" data-preset="lossless-e10">Lossless 16-lane rANS (e10)</button>
-    <button type="button" data-preset="roi-ordinals">Indexed ROI (V4 group IDs)</button>
-    <button type="button" data-preset="quick-packets">Quick QOI Packets</button>
+    <button type="button" data-preset="lossy-adaptive">Adaptive 16×16/4×4 + ½ Chroma</button>
+    <button type="button" data-preset="lossy-fastest">Lossy Fastest (YCoCg SplitHuf)</button>
+    <button type="button" data-preset="quick-packets">Quick Packets</button>
     <button type="button" data-preset="quick-bits">16-bit Bit-Smart Planes</button>
   </div>
   <form id="encform" class="encgrid">
@@ -227,6 +247,7 @@ footer code{font:12px var(--mono)}
       <label>compact streams <select id="e-compact"><option>on</option><option>off</option></select></label>
       <label>stripe block rows <input type="number" id="e-sbr" min="1" max="64" value="1"></label>
       <label>AQ gamma <input type="number" id="e-aq" min="0" max="2" step="0.1" value="0"></label>
+      <label>adaptive partitions <select id="e-part"><option>off</option><option>on</option></select></label>
       <label>plane 1 <select id="e-l1"><option value="">dct8,full</option><option>dct4,full</option><option>dct2,full</option><option>adaptive4,full</option></select></label>
       <label>plane 2 <select id="e-l2"><option value="">dct8,full</option><option>dct8,both</option><option>dct4,full</option><option>adaptive4,full</option><option>adaptive4,both</option><option>dct8,h</option><option>dct8,v</option></select></label>
       <label>plane 3 <select id="e-l3"><option value="">dct8,full</option><option>dct8,both</option><option>dct4,full</option><option>adaptive4,full</option><option>adaptive4,both</option><option>dct8,h</option><option>dct8,v</option></select></label>
@@ -234,7 +255,12 @@ footer code{font:12px var(--mono)}
     <fieldset id="e-quick" disabled><legend>Quick (exact, QOI-style packets)</legend>
       <label>bit smarts <select id="e-qbits"><option>off</option><option>packed</option><option>packets</option></select></label>
     </fieldset>
-    <fieldset id="e-lossless" disabled><legend>Lossless</legend>
+    <fieldset id="e-lossless" disabled><legend>Lossless (V4 rANS / Zstd / Fast-LZ)</legend>
+      <label>decode speed <select id="e-ll-speed"><option value="">auto</option><option>compact</option><option>balanced</option><option>fast</option><option>fastest</option></select></label>
+      <label>fast-LZ <select id="e-fastlz"><option value="">from speed</option><option>off</option><option>ultrafast</option><option>light</option><option>heavy</option><option>compact-fast</option><option>compact</option></select></label>
+      <label>LZ backend <select id="e-lzback"><option>auto</option><option>misa77</option><option>minlz</option></select></label>
+      <label>Zstd groups <select id="e-zstd"><option>on</option><option>off</option></select></label>
+      <label>Nctx rANS <select id="e-nctx"><option>off</option><option>on</option></select></label>
       <label>stripe rows <input type="number" id="e-rows" min="1" placeholder="auto"></label>
       <label>lanes <input type="number" id="e-lanes" min="1" max="16" placeholder="auto"></label>
       <label>palette <select id="e-pal"><option>on</option><option>off</option></select></label>
@@ -353,26 +379,31 @@ if ($('autoplay-toggle')) {
 
 function detectTechnique() {
   if (!N) return 'IMI';
+  if (F?.tech) return F.tech;
   const labels = N.map(n => `${n.label} ${n.value ?? ''}`).join(' ');
   const coef = noteVal('coefficients') || '';
-  // V4 describes coding in its header and setup. A nested numeric DC model's
-  // notes must not classify the enclosing lossy image as lossless.
   const coding = N.find(n => n.label === 'coding')?.value || '';
-  if (/^1 = lossy/.test(coding)) {
+  if (/^1 = lossy|^2 = lossy/.test(coding)) {
     const coder = N.find(n => n.label === 'AC coder')?.value;
     const ent = coder === '3' ? 'SplitHuf' : coder === '0' ? 'rANS' : 'declared AC coder';
     return `Lossy DCT + ${ent} (DC lossless rANS + AC ${ent})`;
   }
+  if (/fast.?lz|minlz|misa77/i.test(labels)) {
+    if (/minlz/i.test(labels)) return 'V4 Tag 2 Fast-LZ · MinLZ v1.1 SIMD + Outer Filter';
+    return 'V4 Tag 2 Fast-LZ · misa77 + Outer Filter';
+  }
+  if (/zstd/i.test(labels)) return 'V4 Tag 1 Zstd Filter Groups + Shared Dict';
+  if (/north.?context|nctx/i.test(labels)) return 'V4 Tag 0 North-Context 16-lane rANS';
+  if (/clustered/i.test(labels)) return 'V4 Tag 0 ClusteredRes 16-lane rANS';
   if (/quick-pixel|packet stream|bit-smart/i.test(labels)) return /bit-smart|byte plane/i.test(labels) ? 'Quick Bit-Smart Planes + Packets' : 'Quick QOI-style Packets';
   if (/template palette/i.test(labels)) return 'Template Palette + Context rANS';
   if (/bilevel/i.test(labels)) return 'Bilevel Context Coding';
   if (/value table/i.test(labels)) return 'Scientific Value-Table Map + 16-lane rANS';
   if (coef) {
     const ent = /entropy (\w+)/.exec(coef)?.[1] || 'rANS';
-    const ord = /unit record ordinal/.test(labels) ? ' + Unit Ordinals' : '';
-    return `Lossy DCT + ${ent}${ord} (DC lossless rANS + AC ${ent})`;
+    return `Lossy DCT + ${ent} (DC lossless rANS + AC ${ent})`;
   }
-  return /unit record ordinal/.test(labels) ? 'Lossless 16-lane Interleaved rANS + Unit Ordinals' : 'Lossless 16-lane Interleaved rANS';
+  return 'V4 Lossless 16-lane Interleaved rANS';
 }
 
 function displayValue(n) {
@@ -396,8 +427,41 @@ function kindVar(n) {
 }
 const color = n => css(kindVar(n));
 
-function load(i) {
-  F = A.files[i]; N = F.nodes;
+let loadToken = 0;
+async function ensureTraceLoaded(item) {
+  if (item.nodes && item.file?.base64) return item;
+  if (!item.traceUrl) return item;
+  if (!item._fetchPromise) {
+    item._fetchPromise = fetch(item.traceUrl).then(r => {
+      if (!r.ok) throw new Error(`HTTP ${r.status} fetching ${item.traceUrl}`);
+      return r.json();
+    }).then(full => {
+      Object.assign(item, full, {
+        id: item.id, groupId: item.groupId, presetId: item.presetId,
+        presetLabel: item.presetLabel, track: item.track, tech: item.tech,
+        name: item.name, traceUrl: item.traceUrl,
+      });
+      return item;
+    });
+  }
+  return item._fetchPromise;
+}
+
+async function load(i) {
+  const token = ++loadToken;
+  const item = A.files[i];
+  if (!item) return;
+  if (!item.nodes && item.traceUrl) {
+    $('checks').textContent = `Loading trace for ${item.name}…`;
+    try {
+      await ensureTraceLoaded(item);
+    } catch (err) {
+      if (token === loadToken) $('checks').innerHTML = `<span class="bad">Failed to load trace: ${esc(err.message)}</span>`;
+      return;
+    }
+    if (token !== loadToken) return;
+  }
+  F = item; N = F.nodes;
   kids = N.map(() => []);
   N.forEach(n => { if (n.parent !== null) kids[n.parent].push(n.id); });
   // Trace annotations may be emitted after their children. Resolve parents
@@ -1177,8 +1241,14 @@ function encArgs() {
     a.push('--quality', v('e-q'), '--entropy', v('e-entropy'), '--compact-streams', v('e-compact'), '--stripe-block-rows', v('e-sbr'), '--aq-gamma', v('e-aq'));
     if (v('e-color')) a.push('--color', v('e-color'));
     if (v('e-speed')) a.push('--decode-speed', v('e-speed'));
+    if (v('e-part') === 'on') a.push('--adaptive-partitions', 'on');
     ['e-l1', 'e-l2', 'e-l3'].forEach((id, i) => { if (v(id)) a.push(`--layout-${i + 1}`, v(id)); });
   } else {
+    if (v('e-ll-speed')) a.push('--decode-speed', v('e-ll-speed'));
+    if (v('e-fastlz')) a.push('--fast-lz', v('e-fastlz'));
+    if (v('e-lzback') !== 'auto') a.push('--fast-lz-backend', v('e-lzback'));
+    if (v('e-zstd') === 'off') a.push('--allow-zstd-groups', 'off');
+    if (v('e-nctx') === 'on') a.push('--rans-nctx', 'on');
     if (v('e-rows')) a.push('--stripe-rows', v('e-rows'));
     if (v('e-lanes')) a.push('--lanes', v('e-lanes'));
     a.push('--palette', v('e-pal'));
@@ -1196,11 +1266,16 @@ document.querySelectorAll('[data-preset]').forEach(btn => {
     const p = btn.dataset.preset;
     const setMode = m => { document.querySelector(`input[name="e-mode"][value="${m}"]`).checked = true; };
     $('e-groups').value = 'auto'; $('e-l1').value = ''; $('e-l2').value = ''; $('e-l3').value = '';
-    if (p === 'lossy-xyb') { setMode('lossy'); $('e-q').value = '75'; $('e-color').value = 'xyb'; $('e-entropy').value = 'runlevel'; $('e-effort').value = '8'; }
-    else if (p === 'lossy-fast') { setMode('lossy'); $('e-q').value = '70'; $('e-entropy').value = 'splithuf'; $('e-groups').value = '64'; $('e-effort').value = '7.5'; }
-    else if (p === 'lossy-adaptive') { setMode('lossy'); $('e-q').value = '65'; $('e-l1').value = 'adaptive4,full'; $('e-l2').value = 'adaptive4,both'; $('e-l3').value = 'adaptive4,both'; }
-    else if (p === 'lossless-e10') { setMode('lossless'); $('e-effort').value = '10'; $('e-pal').value = 'on'; }
-    else if (p === 'roi-ordinals') { setMode('lossy'); $('e-q').value = '75'; $('e-groups').value = '64'; $('e-sbr').value = '2'; $('e-ordinals').value = 'on'; }
+    $('e-speed').value = ''; $('e-part').value = 'off'; $('e-ll-speed').value = ''; $('e-fastlz').value = '';
+    $('e-lzback').value = 'auto'; $('e-zstd').value = 'on'; $('e-nctx').value = 'off'; $('e-sample').value = '';
+    if (p === 'lossless-compact') { setMode('lossless'); $('e-ll-speed').value = 'compact'; $('e-effort').value = '10'; $('e-pal').value = 'on'; }
+    else if (p === 'lossless-nctx') { setMode('lossless'); $('e-effort').value = '10'; $('e-nctx').value = 'on'; }
+    else if (p === 'fastlz-misa') { setMode('lossless'); $('e-fastlz').value = 'compact'; $('e-lzback').value = 'misa77'; $('e-effort').value = '7.5'; }
+    else if (p === 'fastlz-minlz') { setMode('lossless'); $('e-fastlz').value = 'compact'; $('e-lzback').value = 'minlz'; $('e-effort').value = '7.5'; }
+    else if (p === 'fastlz-light') { setMode('lossless'); $('e-fastlz').value = 'light'; $('e-lzback').value = 'misa77'; }
+    else if (p === 'lossy-xyb') { setMode('lossy'); $('e-q').value = '75'; $('e-color').value = 'xyb'; $('e-entropy').value = 'runlevel'; $('e-effort').value = '8'; }
+    else if (p === 'lossy-adaptive') { setMode('lossy'); $('e-q').value = '65'; $('e-part').value = 'on'; $('e-l2').value = 'dct8,both'; $('e-l3').value = 'dct8,both'; }
+    else if (p === 'lossy-fastest') { setMode('lossy'); $('e-q').value = '70'; $('e-speed').value = 'fastest'; }
     else if (p === 'quick-packets') { setMode('quick'); $('e-qbits').value = 'off'; }
     else if (p === 'quick-bits') { setMode('quick'); $('e-qbits').value = 'packets'; $('e-sample').value = 'u16'; $('e-expand').value = 'shift'; }
     $('encform').dispatchEvent(new Event('change'));
@@ -1237,14 +1312,19 @@ $('encform').addEventListener('submit', async (ev) => {
     const v = (id) => $(id).value.trim();
     const conv = [v('e-ch'), v('e-sample'), v('e-sbits') && `${v('e-sbits')}b`].filter(Boolean).join(' ');
     const how = modeOf() === 'lossy'
-      ? `lossy q${v('e-q')} ${v('e-speed') || v('e-entropy')}${v('e-aq') !== '0' ? ` aq${v('e-aq')}` : ''}${['e-l1', 'e-l2', 'e-l3'].some(i => v(i)) ? ' layouts' : ''}`
-      : modeOf() === 'quick' ? `quick${v('e-qbits') !== 'off' ? ' bits ' + v('e-qbits') : ''}` : `lossless e${v('e-effort')}`;
+      ? `lossy q${v('e-q')} ${v('e-speed') || v('e-entropy')}${v('e-part') === 'on' ? ' adaptive' : ''}${v('e-aq') !== '0' ? ` aq${v('e-aq')}` : ''}`
+      : modeOf() === 'quick' ? `quick${v('e-qbits') !== 'off' ? ' bits ' + v('e-qbits') : ''}`
+      : `lossless${v('e-fastlz') ? ' ' + v('e-fastlz') + (v('e-lzback') !== 'auto' ? '/' + v('e-lzback') : '') : v('e-ll-speed') ? ' ' + v('e-ll-speed') : ' e' + v('e-effort')}`;
     trace.name = `${srcName}${conv ? ' → ' + conv : ''} · ${how}`;
+    trace.groupId = srcName;
+    trace.presetId = 'custom-' + Date.now();
+    trace.presetLabel = `Custom: ${how}`;
+    trace.track = 'custom';
     A.files.push(trace);
     const newIdx = A.files.length - 1;
-    addThumbCard(trace, newIdx);
+    addFileEntry(trace, newIdx);
     const im = trace.image, raw = im ? im.width * im.height * (CHANNELS[im.channels] || 0) * (SAMPLE_BYTES[im.sample] || 0) : 0;
-    sel_.value = String(newIdx); syncThumbSelection(newIdx); load(newIdx);
+    selectFileIndex(newIdx);
     st.innerHTML = `${sizeText(imi.length, raw, im ? im.width * im.height : 0)}, encoded in ${(summary.encode_ms ?? enc.ms).toFixed ? (summary.encode_ms ?? enc.ms).toFixed(1) : enc.ms} ms (wasm, 1 thread)`;
     offerSave(st, `${srcName}.imi`, imi);
   } catch (e) {
@@ -1315,75 +1395,169 @@ function offerSave(st, filename, bytes) {
   });
 }
 
-const sel_ = $('file'), thumbsWrap = $('file-thumbs');
+const sel_ = $('file'), groupsWrap = $('image-groups'), presetBar = $('preset-bar');
+const SOURCE_BY_NAME = new Map((A.sources || []).map(s => [s.name, s]));
+const GROUP_META = new Map((A.groups || []).map(g => [g.id, g]));
+const groupOrder = [];
+const groupFiles = new Map();
+let activeGroupId = null;
+let activeFileIdx = 0;
+
 function shortTechForFile(f) {
+  if (f.tech) return f.tech;
   const n = f.name.toLowerCase();
-  if (n.includes('ordinals')) return 'DCT + rANS + Ordinals';
-  if (n.includes('splithuf') || n.includes('-sh-')) return 'DCT + SplitHuf';
-  if (n.includes('adaptive4')) return 'Adaptive 8×8/4×4 + ½ Chroma';
-  if (n.includes('dct4')) return '4×4 Luma DCT + rANS';
-  if (n.includes('groups64')) return '64-col Groups + rANS';
-  if (n.includes('lossy')) return 'XYB DCT + rANS';
+  if (n.includes('minlz')) return 'Fast-LZ MinLZ v1.1';
+  if (n.includes('misa') && n.includes('light')) return 'Fast-LZ misa77 Light';
+  if (n.includes('misa')) return 'Fast-LZ misa77 Compact';
+  if (n.includes('zstd')) return 'Zstd Filter Groups';
+  if (n.includes('nctx')) return 'North-Context rANS';
+  if (n.includes('splithuf') || n.includes('fastest')) return 'Lossy YCoCg SplitHuf';
+  if (n.includes('adaptive')) return 'Adaptive 16×16/4×4 + ½ Chroma';
+  if (n.includes('lossy')) return 'Lossy XYB rANS';
   if (n.includes('quick-bits')) return '16-bit Bit-Smart Planes';
   if (n.includes('quick')) return 'Quick QOI Packets';
-  if (n.includes('64units')) return '64-Unit Parallel rANS';
+  if (n.includes('64units')) return '64-Unit Parallel Tiles';
   if (n.includes('dither16') && !n.includes('nopal')) return 'Template Palette + rANS';
   if (n.includes('bilevel')) return 'Bilevel Context rANS';
-  if (n.includes('sparse16')) return 'Value-Table + 16-lane rANS';
-  return '16-lane Lossless rANS';
+  if (n.includes('sparse16')) return 'Value-Table + rANS';
+  return 'V4 16-lane rANS';
 }
-function addThumbCard(f, i) {
+
+function trackForFile(f) {
+  if (f.track) return f.track;
+  const n = f.name.toLowerCase();
+  if (n.includes('fastlz') || n.includes('misa') || n.includes('minlz')) return 'fastlz';
+  if (n.includes('quick')) return 'quick';
+  if (n.includes('lossy')) return 'lossy';
+  return 'lossless';
+}
+
+function groupIdOf(f) {
+  return f.groupId || (f.name.split(' · ')[0] || 'custom').replace(/^V4 · /, '').trim();
+}
+
+function addFileEntry(f, i) {
   const o = document.createElement('option'); o.value = i;
   const im = f.image, raw = im ? im.width * im.height * (CHANNELS[im.channels] || 0) * (SAMPLE_BYTES[im.sample] || 0) : 0;
-  const px = im ? im.width * im.height : 0, bpp = px ? (8 * f.file.bytes / px).toFixed(2) : '—';
   o.textContent = `${f.name} · ${fmt(f.file.bytes)} B${raw ? ` (${pct(f.file.bytes, raw)})` : ''}`;
   sel_.appendChild(o);
-  if (!thumbsWrap) return;
-  const btn = document.createElement('button');
-  btn.type = 'button'; btn.className = 'thumb-card'; btn.dataset.index = String(i);
-  btn.hidden = !!A.reviewGallery && !f.review;
-  btn.setAttribute('aria-pressed', 'false');
-  const cv = document.createElement('canvas');
-  if (im && f.rgba) {
-    cv.width = im.width; cv.height = im.height;
-    try {
-      const d = Uint8ClampedArray.from(atob(f.rgba), ch => ch.charCodeAt(0));
-      cv.getContext('2d').putImageData(new ImageData(d, im.width, im.height), 0, 0);
-    } catch {}
+  const gid = groupIdOf(f);
+  if (!groupFiles.has(gid)) {
+    groupFiles.set(gid, []);
+    groupOrder.push(gid);
+    if (!GROUP_META.has(gid)) {
+      const src = SOURCE_BY_NAME.get(gid);
+      GROUP_META.set(gid, { id: gid, title: src?.title || gid, category: src?.category || 'Custom', blurb: src?.blurb || '' });
+    }
   }
-  const tTitle = document.createElement('span'); tTitle.className = 't-title'; tTitle.textContent = f.name;
-  const tTech = document.createElement('span'); tTech.className = 't-tech'; tTech.textContent = shortTechForFile(f);
-  const tMeta = document.createElement('span'); tMeta.className = 't-meta';
-  tMeta.textContent = `${bpp} bpp · ${f.file.bytes >= 1024 ? (f.file.bytes / 1024).toFixed(1) + ' KB' : f.file.bytes + ' B'}`;
-  btn.append(cv, tTitle, tTech, tMeta);
-  btn.onclick = () => { sel_.value = String(i); syncThumbSelection(i); load(i); };
-  thumbsWrap.appendChild(btn);
+  groupFiles.get(gid).push(i);
 }
-function syncThumbSelection(idx) {
-  if (!thumbsWrap) return;
-  for (const b of thumbsWrap.children) {
-    const active = +b.dataset.index === idx;
-    b.setAttribute('aria-pressed', String(active));
+
+function renderGroupCards() {
+  if (!groupsWrap) return;
+  groupsWrap.innerHTML = '';
+  const ordered = (A.groups || []).map(g => g.id).filter(id => groupFiles.has(id))
+    .concat(groupOrder.filter(id => !(A.groups || []).some(g => g.id === id)));
+  for (const gid of ordered) {
+    const indices = groupFiles.get(gid) || [];
+    if (!indices.length) continue;
+    const g = GROUP_META.get(gid) || { id: gid, title: gid, category: '' };
+    const btn = document.createElement('button');
+    btn.type = 'button'; btn.className = 'thumb-card'; btn.dataset.group = gid;
+    btn.setAttribute('aria-pressed', String(gid === activeGroupId));
+    const src = SOURCE_BY_NAME.get(gid);
+    const firstFile = A.files[indices[0]];
+    if (src?.png) {
+      const img = document.createElement('img');
+      img.alt = g.title;
+      img.src = `data:image/png;base64,${src.png}`;
+      btn.appendChild(img);
+    } else {
+      const cv = document.createElement('canvas');
+      const im = firstFile?.image;
+      if (im && firstFile.rgba) {
+        cv.width = im.width; cv.height = im.height;
+        try {
+          const d = Uint8ClampedArray.from(atob(firstFile.rgba), ch => ch.charCodeAt(0));
+          cv.getContext('2d').putImageData(new ImageData(d, im.width, im.height), 0, 0);
+        } catch {}
+      }
+      btn.appendChild(cv);
+    }
+    const tTitle = document.createElement('span'); tTitle.className = 't-title'; tTitle.textContent = g.title || gid;
+    const tTech = document.createElement('span'); tTech.className = 't-tech'; tTech.textContent = g.category || 'V4 Image';
+    const im = firstFile?.image;
+    const tMeta = document.createElement('span'); tMeta.className = 't-meta';
+    tMeta.textContent = `${indices.length} preset${indices.length === 1 ? '' : 's'}${im ? ` · ${im.width}×${im.height}` : ''}`;
+    btn.append(tTitle, tTech, tMeta);
+    btn.onclick = () => selectGroup(gid);
+    groupsWrap.appendChild(btn);
   }
 }
-A.files.forEach((f, i) => addThumbCard(f, i));
-let start = Math.max(0, A.reviewGallery ? A.files.findIndex(f => f.review) : A.files.findIndex(f => /ordinals/.test(f.name) || f.name.startsWith('01_')));
-if (A.reviewGallery) {
-  $('fixture-filter').hidden = false;
-  $('show-fixtures').onchange = () => {
-    for (const card of thumbsWrap.children) card.hidden = !$('show-fixtures').checked && !A.files[+card.dataset.index].review;
-  };
+
+function renderPresetPills(gid) {
+  if (!presetBar) return;
+  const indices = groupFiles.get(gid) || [];
+  const g = GROUP_META.get(gid) || { title: gid, blurb: '' };
+  presetBar.innerHTML = '';
+  const head = document.createElement('div');
+  head.className = 'preset-bar-head';
+  head.innerHTML = `<span>Presets for <strong>${esc(g.title || gid)}</strong></span>` +
+    (g.blurb ? `<small>${esc(g.blurb)}</small>` : '') +
+    `<small style="margin-left:auto"><span style="color:#22c55e">●</span> rANS/Zstd · <span style="color:#06b6d4">●</span> Fast-LZ · <span style="color:#a855f7">●</span> Quick · <span style="color:#f59e0b">●</span> Lossy</small>`;
+  presetBar.appendChild(head);
+  for (const idx of indices) {
+    const f = A.files[idx];
+    const im = f.image;
+    const px = im ? im.width * im.height : 0;
+    const bpp = f.bpp != null ? Number(f.bpp).toFixed(2) : (px ? (8 * f.file.bytes / px).toFixed(2) : '—');
+    const kb = f.file.bytes >= 1024 ? `${(f.file.bytes / 1024).toFixed(1)} KB` : `${f.file.bytes} B`;
+    const trk = trackForFile(f);
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.className = 'preset-pill';
+    pill.dataset.index = String(idx);
+    pill.dataset.track = trk;
+    pill.setAttribute('aria-pressed', String(idx === activeFileIdx));
+    pill.title = `${f.name} — ${shortTechForFile(f)}`;
+    pill.innerHTML = `<span class="p-name"><i class="p-dot"></i>${esc(f.presetLabel || f.name.split(' · ').slice(1).join(' · ') || f.name)}</span>` +
+      `<span class="p-meta">${bpp} bpp · ${kb} · ${esc(shortTechForFile(f))}</span>`;
+    pill.onclick = () => selectFileIndex(idx);
+    presetBar.appendChild(pill);
+  }
 }
+
+function selectGroup(gid) {
+  const indices = groupFiles.get(gid) || [];
+  if (!indices.length) return;
+  const prevPreset = A.files[activeFileIdx]?.presetId;
+  const match = prevPreset ? indices.find(idx => A.files[idx]?.presetId === prevPreset) : undefined;
+  selectFileIndex(match ?? indices[0]);
+}
+
+function selectFileIndex(idx) {
+  const f = A.files[idx];
+  if (!f) return;
+  activeFileIdx = idx;
+  activeGroupId = groupIdOf(f);
+  sel_.value = String(idx);
+  renderGroupCards();
+  renderPresetPills(activeGroupId);
+  load(idx);
+}
+
+A.files.forEach((f, i) => addFileEntry(f, i));
+let start = Math.max(0, A.groups?.length ? (groupFiles.get(A.groups[0].id)?.[0] ?? 0) : 0);
+
 async function playCandidateSeriesIn3D(traces, statusEl) {
   for (let i = 0; i < traces.length; i++) {
     const tr = traces[i];
     const isLast = i === traces.length - 1;
+    tr.track = tr.track || 'custom';
     A.files.push(tr);
     const idx = A.files.length - 1;
-    addThumbCard(tr, idx);
-    sel_.value = String(idx);
-    syncThumbSelection(idx);
-    load(idx);
+    addFileEntry(tr, idx);
+    selectFileIndex(idx);
     if (statusEl) {
       statusEl.innerHTML = isLast
         ? `<strong class="ok">★ Winner Chosen (${i + 1}/${traces.length}): ${esc(tr.name)} (${fmt(tr.file.bytes)} B)</strong>`
@@ -1397,16 +1571,16 @@ if ($('run-3d-tournament')) {
     const btn = $('run-3d-tournament'), st = $('tournament-status');
     btn.disabled = true;
     try {
-      const stem = (F?.name || '').split(' · ')[0].replace(/^\d+_/, '');
-      const src = (A.sources || []).find(s => s.name === stem) || A.sources.find(s => s.name === 'dither16') || A.sources[0];
+      const gid = activeGroupId || groupIdOf(F || { name: '' });
+      const src = SOURCE_BY_NAME.get(gid) || A.sources.find(s => s.name === 'axolotl-friend') || A.sources[0];
       const png = Uint8Array.from(atob(src.png), c => c.charCodeAt(0));
-      const isSmall = ['dither16', 'bilevel', 'sparse16'].includes(src.name);
-      const cropArgs = isSmall ? [] : ['--crop', '384x256'];
+      const isSmall = ['dither16', 'bilevel', 'sparse16', 'alpha-sprite'].includes(src.name);
+      const cropArgs = isSmall ? [] : ['--crop', '320x214'];
       const candidates = [
-        { label: '1/4 Quick Monolithic', args: ['encode', ...cropArgs, '--quick', '--quick-bits', 'off'] },
-        { label: '2/4 Quick Bit-Smart Planes', args: ['encode', ...cropArgs, '--quick', '--quick-bits', 'packets'] },
-        { label: '3/4 Lossless Predictor (No Palette)', args: ['encode', ...cropArgs, '--lossless', '--palette', 'off'] },
-        { label: '★ 4/4 Auto Effort 10 (Palette/Map9 + rANS)', args: ['encode', ...cropArgs, '--lossless', '--effort', '10', '--unit-ordinals', 'on'] },
+        { label: '1/4 Quick Packets', args: ['encode', ...cropArgs, '--quick'] },
+        { label: '2/4 Fast-LZ misa77 Light', args: ['encode', ...cropArgs, '--lossless', '--fast-lz', 'light', '--fast-lz-backend', 'misa77'] },
+        { label: '3/4 Fast-LZ misa77 Compact', args: ['encode', ...cropArgs, '--lossless', '--fast-lz', 'compact', '--fast-lz-backend', 'misa77'] },
+        { label: '★ 4/4 Compact e10 (rANS+Zstd)', args: ['encode', ...cropArgs, '--lossless', '--decode-speed', 'compact', '--effort', '10'] },
       ];
       const traces = [];
       for (const c of candidates) {
@@ -1422,10 +1596,14 @@ if ($('run-3d-tournament')) {
           for (let k = 0; k < dec.stdout.length; k += 32768) b += String.fromCharCode(...dec.stdout.subarray(k, k + 32768));
           trace.rgba = btoa(b);
         }
-        trace.name = `${src.name} · ${c.label}`;
+        trace.groupId = src.name;
+        trace.presetId = 'tour-' + c.label;
+        trace.presetLabel = c.label;
+        trace.track = 'custom';
+        trace.name = `${src.title || src.name} · ${c.label}`;
         traces.push(trace);
       }
-      traces.sort((a, b) => b.file.bytes - a.file.bytes); // Largest first -> shrinks to ★ Winner last!
+      traces.sort((a, b) => b.file.bytes - a.file.bytes);
       await playCandidateSeriesIn3D(traces, st);
     } finally {
       btn.disabled = false;
@@ -1440,14 +1618,15 @@ try {
     setTimeout(() => playCandidateSeriesIn3D(traces, $('tournament-status')), 200);
   } else if (customRaw && location.hash === '#custom') {
     const customTrace = JSON.parse(customRaw);
+    customTrace.groupId = customTrace.groupId || 'custom';
+    customTrace.presetLabel = customTrace.presetLabel || customTrace.name;
+    customTrace.track = 'custom';
     A.files.push(customTrace);
     start = A.files.length - 1;
-    addThumbCard(customTrace, start);
+    addFileEntry(customTrace, start);
   }
 } catch (_) {}
-sel_.value = start;
-syncThumbSelection(start);
-sel_.onchange = () => { syncThumbSelection(+sel_.value); load(+sel_.value); };
+sel_.onchange = () => selectFileIndex(+sel_.value);
 const themeSelect = $('theme');
 const preferredDark = matchMedia('(prefers-color-scheme: dark)');
 themeSelect.value = document.documentElement.dataset.theme || (preferredDark.matches ? 'dark' : 'light');
@@ -1461,7 +1640,7 @@ preferredDark.addEventListener('change', () => {
   if (!document.documentElement.dataset.theme) themeSelect.value = preferredDark.matches ? 'dark' : 'light';
   drawMap(); drawImg(); drawTiming(); if (mode === '3d') build3d();
 });
-load(start);
+selectFileIndex(start);
 })();
 </script>
 </body>

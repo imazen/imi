@@ -39,8 +39,11 @@ class SpecPage(unittest.TestCase):
             self.assertIn("XXH3-128", text)
             self.assertIn("Typed model definitions", text)
             self.assertIn("Codestream Atlas", text)
-            self.assertTrue(any(link.startswith("https://github.com/imazen/zqi/blob/main/")
+            self.assertTrue(any(link.startswith("https://github.com/imazen/imi/blob/main/")
                                 for link in page.links))
+            self.assertNotIn("https://github.com/imazen/zqi/", text)
+            self.assertIn("Tag 2", text)
+            self.assertIn("misa77", text)
             for link in page.links:
                 if link.startswith("#v4-"):
                     self.assertIn(link[1:], page.ids, link)

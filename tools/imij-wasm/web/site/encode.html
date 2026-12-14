@@ -194,10 +194,44 @@
             <span class="hint">More effort searches more coding choices. 7.5 is the encoder default.</span></div>
         </fieldset>
 
+        <fieldset data-modes="lossless">
+          <legend>Fast-LZ &amp; lossless tier</legend>
+          <div class="field" data-key="fastlz"><label for="fastlz">Fast-LZ preset</label>
+            <select id="fastlz">
+              <option value="">From decode speed</option>
+              <option value="off">Off (force rANS/Zstd)</option>
+              <option value="ultrafast">UltraFast (zero-alloc LZ77)</option>
+              <option value="light">Light (peak LZ77 speed)</option>
+              <option value="heavy">Heavy (tight LZ77)</option>
+              <option value="compact-fast">CompactFast (fast enc + entropy)</option>
+              <option value="compact">Compact (tightest Fast-LZ)</option>
+            </select>
+            <span class="hint">Overrides decode speed when set; enables pure-safe SIMD Fast-LZ groups (Tag 2).</span></div>
+          <div class="field" data-key="fastlzBackend"><label for="fastlzBackend">Fast-LZ backend</label>
+            <select id="fastlzBackend">
+              <option value="auto">Auto (per-group smallest)</option>
+              <option value="misa77">misa77 (codec 0)</option>
+              <option value="minlz">MinLZ v1.1 (codec 1)</option>
+            </select></div>
+          <div class="field" data-key="fastlzFilters"><label for="fastlzFilters">Fast-LZ filter search</label>
+            <select id="fastlzFilters">
+              <option value="auto">Auto (preset default)</option>
+              <option value="single">Single (natural filter)</option>
+              <option value="sampled">Sampled (row-sampled)</option>
+              <option value="exact">Exact (coded-size search)</option>
+            </select></div>
+        </fieldset>
+
         <fieldset data-modes="lossless near">
           <legend>Lossless tools</legend>
           <div class="field" data-key="palette"><label for="palette">Palettes</label>
             <select id="palette"><option value="on">On</option><option value="off">Off</option></select></div>
+          <div class="field" data-key="allowRansV2"><label for="allowRansV2">rANS v2 (ClusteredRes)</label>
+            <select id="allowRansV2"><option value="on">On</option><option value="off">Off</option></select></div>
+          <div class="field" data-key="allowZstd"><label for="allowZstd">Zstd filter groups (Tag 1)</label>
+            <select id="allowZstd"><option value="on">On</option><option value="off">Off</option></select></div>
+          <div class="field" data-key="ransNctx"><label for="ransNctx">North-context rANS</label>
+            <select id="ransNctx"><option value="off">Off</option><option value="on">On</option></select></div>
         </fieldset>
 
         <fieldset data-modes="quick">
@@ -218,8 +252,46 @@
             <div class="field" data-key="expand"><label for="expand">Widening rule</label>
               <select id="expand"><option value="scale">Scale</option><option value="shift">Shift (low bits zero)</option><option value="replicate">Replicate bits</option></select></div>
           </fieldset>
+          <fieldset data-modes="lossless near" style="margin-top:12px">
+            <legend>Lossless, advanced</legend>
+            <div class="field" data-key="nctxColor"><label for="nctxColor">Nctx adaptive color</label>
+              <select id="nctxColor"><option value="off">Off</option><option value="on">On</option></select></div>
+            <div class="field" data-key="valueTables"><label for="valueTables">Sparse value tables</label>
+              <select id="valueTables"><option value="on">On</option><option value="off">Off</option></select></div>
+            <div class="field" data-key="floatShift"><label for="floatShift">Float shift</label>
+              <select id="floatShift"><option value="on">On</option><option value="off">Off</option></select></div>
+            <div class="field" data-key="stripeRows"><label for="stripeRows">Stripe rows</label>
+              <select id="stripeRows"><option value="">Auto</option><option value="16">16</option><option value="32">32</option><option value="64">64</option><option value="128">128</option><option value="256">256</option></select></div>
+            <div class="field" data-key="lanes"><label for="lanes">rANS lanes</label>
+              <select id="lanes"><option value="">Auto</option><option value="1">1</option><option value="4">4</option><option value="8">8</option><option value="16">16</option></select></div>
+            <div class="field" data-key="decorMask"><label for="decorMask">Color decorrelation</label>
+              <select id="decorMask">
+                <option value="">All (0x1f)</option>
+                <option value="15">Fixed only (0x0f)</option>
+                <option value="2">SubGreen only (0x02)</option>
+                <option value="1">None (0x01)</option>
+              </select></div>
+            <div class="field" data-key="predMask"><label for="predMask">Spatial predictors</label>
+              <select id="predMask">
+                <option value="">All (0xff)</option>
+                <option value="14">Sub + Up + Paeth (0x0e)</option>
+                <option value="1">None (0x01)</option>
+              </select></div>
+          </fieldset>
           <fieldset data-modes="lossy" style="margin-top:12px">
             <legend>Lossy, advanced</legend>
+            <div class="field" data-key="lumaTransform"><label for="lumaTransform">Luma transform</label>
+              <select id="lumaTransform"><option value="">Default (8×8 DCT)</option><option value="adaptive4">Adaptive 8×8 / 4×4</option><option value="dct4">4×4 DCT</option><option value="dct2">2×2 DCT</option></select></div>
+            <div class="field" data-key="compactStreams"><label for="compactStreams">Compact rANS streams</label>
+              <select id="compactStreams"><option value="on">On</option><option value="off">Off</option></select></div>
+            <div class="field" data-key="stripeBlockRows"><label for="stripeBlockRows">Stripe block rows</label>
+              <select id="stripeBlockRows"><option value="0">Auto</option><option value="1">1</option><option value="2">2</option><option value="4">4</option><option value="8">8</option></select></div>
+            <div class="field" data-key="acScale"><label for="acScale">AC step scale</label>
+              <select id="acScale"><option value="1">1× (default)</option><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="2">2×</option><option value="4">4×</option></select></div>
+            <div class="field" data-key="exactBlocks"><label for="exactBlocks">Exact blocks</label>
+              <select id="exactBlocks"><option value="auto">Auto (from speed)</option><option value="off">Off</option><option value="0.1">10%</option><option value="0.25">25%</option></select></div>
+            <div class="field" data-key="maxAcTables"><label for="maxAcTables">Max AC tables</label>
+              <select id="maxAcTables"><option value="">Default</option><option value="4">4</option><option value="8">8</option><option value="16">16</option></select></div>
             <div class="field" data-key="zerobias"><label for="zerobias">Frequency zero-bias</label>
               <select id="zerobias"><option value="off">Off</option><option value="on">On</option></select></div>
             <div class="field" data-key="partitions"><label for="partitions">Adaptive block sizes</label>
@@ -230,8 +302,14 @@
             <div class="field" data-key="aq"><label for="aq">Adaptive quantization strength</label><output for="aq" id="aq-out"></output>
               <input type="range" id="aq" min="0" max="1" step="0.05" value="0">
               <span class="hint">0 is off (encoder default). Larger values vary the AC step per block with local activity.</span></div>
+            <div class="field" data-key="aqR0"><label for="aqR0">AQ reference activity (r0)</label><output for="aqR0" id="aqR0-out"></output>
+              <input type="range" id="aqR0" min="0.5" max="16" step="0.5" value="4"></div>
             <div class="field" data-key="round"><label for="round">Rounding offset</label><output for="round" id="round-out"></output>
               <input type="range" id="round" min="0.2" max="0.5" step="0.01" value="0.4"></div>
+            <div class="field" data-key="matrix"><label for="matrix">Quantization matrix</label>
+              <select id="matrix"><option value="">Default</option><option value="0">0 (flat)</option><option value="1">1 (perceptual)</option><option value="2">2 (high-freq)</option></select></div>
+            <div class="field" data-key="localAns"><label for="localAns">Local ANS AC contexts</label>
+              <select id="localAns"><option value="off">Off</option><option value="on">On</option></select></div>
           </fieldset>
           <fieldset style="margin-top:12px">
             <legend>Layout</legend>
@@ -275,7 +353,10 @@
 
         <section class="panel" aria-labelledby="res-title">
           <div class="opt-head"><h2 id="res-title" style="margin:0">Result</h2>
-            <div class="btn-row"><a class="btn" id="download" hidden download>Download .imi</a></div></div>
+            <div class="btn-row">
+              <button type="button" class="btn" id="open-atlas" hidden>Inspect in 3D Atlas →</button>
+              <a class="btn" id="download" hidden download>Download .imi</a>
+            </div></div>
           <p class="error" id="error" hidden></p>
           <dl class="metrics" id="metrics" style="margin-top:10px"></dl>
           <pre class="cmd" id="cmd" aria-label="Equivalent command line"></pre>
@@ -342,13 +423,13 @@
 
     // ---- Inputs ----
     const SAMPLE_INFO = {
-      '1407': 'Photo', '7000_plots_line-00056-s6bcec02a_1024x1024': 'Line plot', dither16: 'Dithered art',
-      bilevel: 'Two-tone', sparse16: 'Sparse 16-bit', 'rgb16-pq': '16-bit PQ', rgba8: 'RGBA', gray16: 'Gray 16-bit',
-      rgb8: 'RGB 8-bit', gray8: 'Gray 8-bit', ga8: 'Gray + alpha', odd61x37: 'Odd size',
+      'axolotl-friend': 'Axolotl', 'vibrant-photo': 'Photo', 'boba-tea': 'Boba Tea', 'ui-desktop': 'Desktop UI',
+      'sci-plot': 'Line plot', 'alpha-sprite': 'Alpha RGBA', dither16: 'Dithered art', bilevel: 'Two-tone',
+      sparse16: 'Sparse 16-bit', 'parallel-64': '512² Photo',
     };
-    const ORDER = ['1407', '7000_plots_line-00056-s6bcec02a_1024x1024', 'dither16', 'bilevel', 'sparse16', 'rgb16-pq', 'rgba8', 'gray16'];
+    const ORDER = ['vibrant-photo', 'axolotl-friend', 'ui-desktop', 'boba-tea', 'sci-plot', 'dither16', 'bilevel', 'sparse16'];
     const samples = ORDER.map(n => A.sources.find(s => s.name === n)).filter(Boolean)
-      .concat(A.sources.filter(s => !ORDER.includes(s.name) && SAMPLE_INFO[s.name]).slice(0, Math.max(0, 8 - ORDER.length)));
+      .concat(A.sources.filter(s => !ORDER.includes(s.name))).slice(0, 8);
     const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
     const pngSize = b => ({ width: new DataView(b.buffer, b.byteOffset).getUint32(16), height: new DataView(b.buffer, b.byteOffset).getUint32(20) });
     let input = null; // { name, png: Uint8Array, width, height }
@@ -371,10 +452,10 @@
       btn.setAttribute('aria-pressed', 'false');
       btn.setAttribute('aria-label', `${SAMPLE_INFO[s.name] || s.name}, ${width} by ${height}`);
       const cv = document.createElement('canvas'); cv.setAttribute('data-thumb', '');
-      const label = document.createElement('span'); label.textContent = SAMPLE_INFO[s.name] || s.name;
+      const label = document.createElement('span'); label.textContent = s.title || SAMPLE_INFO[s.name] || s.name;
       btn.append(cv, label);
       drawThumb(cv, png);
-      btn.onclick = () => chooseInput({ name: s.name, label: SAMPLE_INFO[s.name] || s.name, png, width, height }, btn);
+      btn.onclick = () => chooseInput({ name: s.name, label: s.title || SAMPLE_INFO[s.name] || s.name, png, width, height }, btn);
       $('samples').append(btn);
     });
     $('upload').onchange = async e => {
@@ -387,16 +468,30 @@
 
     // ---- Settings model ----
     const DEFAULTS = {
-      mode: 'lossy', quality: 80, speed: '', color: 'xyb', entropy: 'runlevel', maxerr: 2, effort: 7.5, palette: 'on',
-      quickbits: 'off', channels: '', sample: '', expand: 'scale', zerobias: 'off', partitions: 'off', chroma: 'full',
-      aq: 0, round: 0.4, groups: '', crop: '512x512',
+      mode: 'lossy', quality: 80, speed: '', color: 'xyb', entropy: 'runlevel', maxerr: 2, effort: 7.5,
+      fastlz: '', fastlzBackend: 'auto', fastlzFilters: 'auto',
+      palette: 'on', allowRansV2: 'on', allowZstd: 'on', ransNctx: 'off', nctxColor: 'off',
+      valueTables: 'on', floatShift: 'on', stripeRows: '', lanes: '', decorMask: '', predMask: '',
+      quickbits: 'off', channels: '', sample: '', expand: 'scale',
+      lumaTransform: '', compactStreams: 'on', stripeBlockRows: '0', acScale: '1', exactBlocks: 'auto',
+      maxAcTables: '', zerobias: 'off', partitions: 'off', chroma: 'full',
+      aq: 0, aqR0: 4, round: 0.4, matrix: '', localAns: 'off', groups: '', crop: '512x512',
     };
     const KEYS = Object.keys(DEFAULTS).filter(k => k !== 'mode');
-    const RANGES = { quality: v => String(v), maxerr: v => `±${v}`, effort: v => Number(v).toFixed(1), aq: v => (Number(v) === 0 ? 'off' : Number(v).toFixed(2)), round: v => Number(v).toFixed(2) };
+    const RANGES = {
+      quality: v => String(v), maxerr: v => `±${v}`, effort: v => Number(v).toFixed(1),
+      aq: v => (Number(v) === 0 ? 'off' : Number(v).toFixed(2)), aqR0: v => Number(v).toFixed(1),
+      round: v => Number(v).toFixed(2),
+    };
     const LABELS = {
-      quality: 'quality', speed: 'decode speed', color: 'color', entropy: 'entropy', maxerr: 'max error', effort: 'effort', palette: 'palettes',
-      quickbits: 'byte planes', channels: 'channels', sample: 'sample', expand: 'widening', zerobias: 'zero-bias', partitions: 'block sizes',
-      chroma: 'color sampling', aq: 'AQ', round: 'rounding', groups: 'column groups', crop: 'area',
+      quality: 'quality', speed: 'decode speed', color: 'color', entropy: 'entropy', maxerr: 'max error', effort: 'effort',
+      fastlz: 'fast-LZ', fastlzBackend: 'LZ backend', fastlzFilters: 'LZ filters',
+      palette: 'palettes', allowRansV2: 'rANS v2', allowZstd: 'Zstd groups', ransNctx: 'Nctx rANS', nctxColor: 'Nctx color',
+      valueTables: 'value tables', floatShift: 'float shift', stripeRows: 'stripe rows', lanes: 'lanes', decorMask: 'decor mask', predMask: 'pred mask',
+      quickbits: 'byte planes', channels: 'channels', sample: 'sample', expand: 'widening',
+      lumaTransform: 'luma xform', compactStreams: 'compact streams', stripeBlockRows: 'stripe blocks', acScale: 'AC scale',
+      exactBlocks: 'exact blocks', maxAcTables: 'AC tables', zerobias: 'zero-bias', partitions: 'block sizes',
+      chroma: 'color sampling', aq: 'AQ', aqR0: 'AQ r0', round: 'rounding', matrix: 'matrix', localAns: 'local ANS', groups: 'column groups', crop: 'area',
     };
     function readSettings() {
       const s = { mode: document.querySelector('input[name=mode]:checked').value };
@@ -434,6 +529,11 @@
       const gray = s.channels === 'gray' || s.channels === 'ga' || (s.channels === '' && /^Gray/.test(inputFormat));
       setAvail('chroma', !gray, 'Gray images have no color planes');
       setAvail('expand', s.sample !== '' && s.sample !== 'u8', 'Only applies when widening samples');
+      const fastLzActive = s.mode === 'lossless' && ((s.fastlz !== '' && s.fastlz !== 'off') || (s.fastlz === '' && (s.speed === 'fast' || s.speed === 'fastest')));
+      setAvail('fastlzBackend', fastLzActive, 'Applies when Fast-LZ is active (Fast/Fastest or explicit preset)');
+      setAvail('fastlzFilters', fastLzActive, 'Applies when Fast-LZ is active');
+      setAvail('nctxColor', s.ransNctx === 'on' && !gray, 'Requires North-context rANS on RGB/RGBA');
+      setAvail('aqR0', Number(s.aq) > 0, 'Only applies when AQ strength > 0');
       const hints = {
         lossy: 'Transform coding: small files, some error. Quality trades size for fidelity.',
         lossless: 'Exact samples. Decode speed selects rANS/Zstd hybrid (Compact/Balanced) or Fast-LZ (Fast/Fastest).',
@@ -475,15 +575,36 @@
         if (s.speed) a.push('--decode-speed', s.speed);
         if (!(s.speed === 'fastest')) a.push('--color', s.color);
         if (!s.speed) a.push('--entropy', s.entropy);
+        if (s.lumaTransform) a.push('--layout-1', `${s.lumaTransform},full`);
+        if (s.compactStreams === 'off') a.push('--compact-streams', 'off');
+        if (s.stripeBlockRows && s.stripeBlockRows !== '0') a.push('--stripe-block-rows', s.stripeBlockRows);
+        if (s.acScale && s.acScale !== '1') a.push('--ac-scale', s.acScale);
+        if (s.exactBlocks && s.exactBlocks !== 'auto') a.push('--exact-blocks', s.exactBlocks);
+        if (s.maxAcTables) a.push('--max-ac-tables', s.maxAcTables);
         if (s.zerobias === 'on') a.push('--zero-bias', 'on');
         if (s.partitions === 'on') a.push('--adaptive-partitions', 'on');
         if (s.chroma !== 'full') { const t = `dct8,${s.chroma}`; a.push('--layout-2', t, '--layout-3', t); }
-        if (Number(s.aq) > 0) a.push('--aq-gamma', String(s.aq));
+        if (Number(s.aq) > 0) { a.push('--aq-gamma', String(s.aq)); if (Number(s.aqR0) !== 4) a.push('--aq-r0', String(s.aqR0)); }
         if (Math.abs(Number(s.round) - 0.4) > 1e-9) a.push('--round', String(s.round));
+        if (s.matrix !== '') a.push('--matrix', s.matrix);
+        if (s.localAns === 'on') a.push('--local-ans-contexts', 'on');
       } else {
         a.push('--lossless', '--effort', String(s.effort));
         if (s.mode === 'lossless' && s.speed) a.push('--decode-speed', s.speed);
+        if (s.mode === 'lossless' && s.fastlz) a.push('--fast-lz', s.fastlz);
+        const fastLzActive = s.mode === 'lossless' && ((s.fastlz !== '' && s.fastlz !== 'off') || (s.fastlz === '' && (s.speed === 'fast' || s.speed === 'fastest')));
+        if (fastLzActive && s.fastlzBackend !== 'auto') a.push('--fast-lz-backend', s.fastlzBackend);
+        if (fastLzActive && s.fastlzFilters !== 'auto') a.push('--fast-lz-filters', s.fastlzFilters);
         if (s.palette === 'off') a.push('--palette', 'off');
+        if (s.allowRansV2 === 'off') a.push('--allow-rans-v2', 'off');
+        if (s.allowZstd === 'off') a.push('--allow-zstd-groups', 'off');
+        if (s.ransNctx === 'on') { a.push('--rans-nctx', 'on'); if (s.nctxColor === 'on') a.push('--rans-nctx-adaptive-color', 'on'); }
+        if (s.valueTables === 'off') a.push('--value-tables', 'off');
+        if (s.floatShift === 'off') a.push('--float-shift', 'off');
+        if (s.stripeRows) a.push('--stripe-rows', s.stripeRows);
+        if (s.lanes) a.push('--lanes', s.lanes);
+        if (s.decorMask) a.push('--decor-mask', s.decorMask);
+        if (s.predMask) a.push('--predictor-mask', s.predMask);
         if (s.mode === 'near') a.push('--max-error', String(s.maxerr));
       }
       if (s.groups) a.push('--column-groups', s.groups);
@@ -613,8 +734,26 @@
       dl.href = URL.createObjectURL(new Blob([r.imi], { type: 'application/octet-stream' }));
       dl.download = `${r.inputName}-${r.settings.mode}.imi`;
       dl.hidden = false;
+      $('open-atlas').hidden = false;
       $('cmd').textContent = commandLine(r.settings);
     }
+    $('open-atlas').onclick = async () => {
+      if (!shown || busy || optRunning) return;
+      const btn = $('open-atlas');
+      btn.disabled = true; btn.textContent = 'Tracing…';
+      try {
+        const tr = await cli(['trace'], shown.imi);
+        const trace = JSON.parse(td.decode(tr.stdout));
+        let b = '';
+        for (let i = 0; i < shown.rgba.length; i += 32768) b += String.fromCharCode(...shown.rgba.subarray(i, i + 32768));
+        trace.rgba = btoa(b);
+        trace.name = `${shown.inputName} · ${shown.settings.mode}${shown.settings.fastlz ? ' ' + shown.settings.fastlz : shown.settings.speed ? ' ' + shown.settings.speed : ''}`;
+        sessionStorage.setItem('imi-custom-atlas-trace', JSON.stringify(trace));
+        location.href = '../codestream-atlas/#custom';
+      } catch (e) {
+        showError(`Could not trace for Atlas: ${e.message}`);
+      } finally { btn.disabled = false; btn.textContent = 'Inspect in 3D Atlas →'; }
+    };
     function showError(msg) { const e = $('error'); e.textContent = msg; e.hidden = !msg; }
     $('view').onchange = () => shown && showResult(shown);
     $('zoom').onchange = applyZoom;
@@ -652,6 +791,7 @@
       $('metrics').innerHTML = ''; $('cands').innerHTML = ''; $('opt-panel').hidden = true;
       if ($('download').href) URL.revokeObjectURL($('download').href);
       $('download').removeAttribute('href'); $('download').hidden = true;
+      $('open-atlas').hidden = true;
       $('cv-out').getContext('2d').clearRect(0, 0, $('cv-out').width, $('cv-out').height);
       $('out-dims').textContent = ''; showError('');
       input = inp;
@@ -685,6 +825,7 @@
       ssim: { modes: ['lossy'], label: 'Smallest file with SSIM at least', unit: '', def: 0.95, metric: r => r.q?.ssim, better: 'higher', short: 'SSIM' },
       maxerr: { modes: ['lossy', 'near'], label: 'Smallest file with largest error at most', unit: 'code values', def: 8, metric: r => r.q?.maxErr, better: 'lower', short: 'max error' },
       smallest: { modes: ['lossless', 'quick', 'near'], label: 'Smallest file (exactness kept by the mode)', unit: null, metric: r => r.bytes, better: 'none', short: 'bytes' },
+      fastest: { modes: ['lossless'], label: 'Fastest decode under max bpp', unit: 'bpp', def: 12, metric: r => r.bpp, better: 'lower', short: 'bpp', rankBy: 'decode' },
     };
     function updateObjectives() {
       const mode = document.querySelector('input[name=mode]:checked').value;
@@ -769,7 +910,8 @@
       const r = await measure(s, 3);
       const c = { r, label, ok: meets(r) };
       candidates.push(c);
-      if (c.ok && (!optBest || r.bytes < optBest.r.bytes)) optBest = c;
+      const betterBest = (a, b) => !b || (objective.rankBy === 'decode' ? a.r.decodeMs < b.r.decodeMs : a.r.bytes < b.r.bytes);
+      if (c.ok && betterBest(c, optBest)) optBest = c;
       showResult(r, `Candidate #${candidates.length}`);
       $('opt-progress').value = Math.min(candidates.length / budget, 1);
       renderCandidates();
@@ -832,8 +974,21 @@
         } else if (start.mode === 'quick') {
           budget = 3;
           for (const v of ['off', 'packed', 'packets']) if (v !== start.quickbits) await trial({ ...start, quickbits: v }, `byte planes ${v}`);
+        } else if (start.mode === 'lossless') {
+          const sweep = [
+            { s: { ...start, speed: 'compact', fastlz: '', effort: 10, allowRansV2: 'on', allowZstd: 'on' }, label: 'Compact e10 (rANS+Zstd)' },
+            { s: { ...start, speed: 'balanced', fastlz: '', effort: 7.5 }, label: 'Balanced e7.5' },
+            { s: { ...start, speed: 'compact', fastlz: '', effort: 10, ransNctx: 'on' }, label: 'North-context rANS e10' },
+            { s: { ...start, speed: 'fast', fastlz: 'compact', fastlzBackend: 'misa77', effort: 7.5 }, label: 'Fast-LZ Compact (misa77)' },
+            { s: { ...start, speed: 'fast', fastlz: 'compact', fastlzBackend: 'minlz', effort: 7.5 }, label: 'Fast-LZ Compact (MinLZ)' },
+            { s: { ...start, speed: 'fastest', fastlz: 'heavy', fastlzBackend: 'misa77' }, label: 'Fast-LZ Heavy (misa77)' },
+            { s: { ...start, speed: 'fastest', fastlz: 'light', fastlzBackend: 'misa77' }, label: 'Fastest (misa77 Light)' },
+            { s: { ...start, speed: 'compact', fastlz: '', effort: 10, palette: start.palette === 'on' ? 'off' : 'on' }, label: `Compact e10 palette ${start.palette === 'on' ? 'off' : 'on'}` },
+          ];
+          budget = sweep.length + 1;
+          for (const item of sweep) await trial(item.s, item.label);
         } else {
-          budget = 8;
+          budget = 6;
           for (const e of [0, 2.5, 5, 10]) if (e !== start.effort) await trial({ ...start, effort: e }, `effort ${e}`);
           const base = optBest?.r.settings || start;
           await trial({ ...base, palette: base.palette === 'on' ? 'off' : 'on' }, describeChange(start, { ...base, palette: base.palette === 'on' ? 'off' : 'on' }));
@@ -858,7 +1013,8 @@
       const s0 = candidates[0].r.bytes, b = optBest.r;
       const m = objective.metric(b);
       const mt = objective.better === 'none' ? '' : ` at ${objective.short} ${objective.short === 'SSIM' ? m.toFixed(4) : objective.short === 'PSNR' ? (m === Infinity ? '∞' : m.toFixed(2)) : m}`;
-      $('opt-status').textContent = `${head} Smallest meeting the target: candidate #${candidates.indexOf(optBest) + 1}, ${b.bytes.toLocaleString('en-US')} B (${((100 * b.bytes) / s0).toFixed(1)}% of your settings' size)${mt}, decode ${b.decodeMs.toFixed(2)} ms.`;
+      const bestKind = objective.rankBy === 'decode' ? 'Fastest decode' : 'Smallest';
+      $('opt-status').textContent = `${head} ${bestKind} meeting the target: candidate #${candidates.indexOf(optBest) + 1}, ${b.bytes.toLocaleString('en-US')} B (${((100 * b.bytes) / s0).toFixed(1)}% of your settings' size)${mt}, decode ${b.decodeMs.toFixed(2)} ms.`;
     }
     $('optimize').onclick = optimize;
 
@@ -870,7 +1026,7 @@
       $('status').textContent = 'Starting the encoder…';
       const firstBtn = document.querySelector('.sample');
       const s = samples[0], png = b64(s.png);
-      chooseInput({ name: s.name, label: SAMPLE_INFO[s.name] || s.name, png, ...pngSize(png) }, firstBtn);
+      chooseInput({ name: s.name, label: s.title || SAMPLE_INFO[s.name] || s.name, png, ...pngSize(png) }, firstBtn);
     }
   </script>
 </body>

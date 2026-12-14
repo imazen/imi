@@ -176,6 +176,13 @@
     <div id="bench-thumbs" class="scene-strip" role="group" aria-label="Choose a 4K or 8K scene"></div>
 
     <div class="filter-bar">
+      <label>Mode
+        <select id="mode-filter">
+          <option value="all" selected>All (lossless + lossy)</option>
+          <option value="lossless">Lossless only</option>
+          <option value="lossy">Lossy only</option>
+        </select>
+      </label>
       <label>IMI worker counts
         <select id="worker-preset">
           <option value="8" selected>8 workers</option>
@@ -248,14 +255,14 @@
     </div>
     <p class="source">Source: benchmarks/browser_scaling_2026-10-16.md, “Independent full-image control”. Aggregate MP/s, slowest of three batches; each worker decodes a whole 4K image, so total work grows with workers. This is throughput, not single-image latency.</p>
 
-    <h3>Native IMI decode, Ryzen 9 7900X (Zen 4)</h3>
+    <h3>Native lossless decode, AMD Ryzen 9 9950X3D (16 cores / 32 threads, official upstream codecs)</h3>
     <div class="table-wrap">
       <table id="native-table" class="results">
-        <thead><tr><th scope="col">Content</th><th scope="col">Mode</th><th scope="col">Size</th><th scope="col" class="headline">8 workers</th><th scope="col">1 worker</th><th scope="col">Source</th></tr></thead>
+        <thead><tr><th scope="col">Content</th><th scope="col">Mode</th><th scope="col">Size</th><th scope="col" class="headline">16 threads</th><th scope="col">1 thread</th><th scope="col">Source</th></tr></thead>
         <tbody id="native-body"></tbody>
       </table>
     </div>
-    <p class="source">Photo/screenshot/text/pixel-art rows: benchmarks/quick_pixels_production_2026-10-14.md (MPx/s, slowest of three fresh processes, size in bits per pixel). Scientific rows: benchmarks/science_baselines_2026-10-08 (megasamples per second, size in bits per sample, IMI lossless effort 7.5).</p>
+    <p class="source">Measured 2026-12-14 in-memory with strict byte-for-byte <code>memcmp</code> verification against official upstream codecs (<code>libjxl 0.11.1</code>, <code>libwebp 1.5.0</code>, <code>libavif 1.3.0</code> + <code>libaom 3.13.1</code> + <code>dav1d 1.5.3</code>, <code>oxipng 10.2.0</code> / <code>libpng 1.6.57</code>). Full versions, commits &amp; reproduction steps: <a href="https://github.com/imazen/imi/blob/main/benchmarks/lossless_comparison_2026-12-14.md">benchmarks/lossless_comparison_2026-12-14.md</a>.</p>
   </main>
 
   <script type="module">
@@ -269,7 +276,7 @@
     const CODECS = {
       'imi-lossy': ['imi', 'IMI'], 'imi-lossless': ['imi', 'IMI'],
       'jxl-lossy': ['jxl', 'JPEG XL'], 'jxl-lossless': ['jxl', 'JPEG XL'],
-      avif: ['avif', 'AVIF'], jpeg: ['jpeg', 'JPEG'],
+      avif: ['avif', 'AVIF'], 'avif-lossless': ['avif', 'AVIF'], jpeg: ['jpeg', 'JPEG'],
       'webp-lossy': ['webp', 'WebP'], 'webp-lossless': ['webp', 'WebP'], png: ['png', 'PNG'],
     };
     $('codec-legend').innerHTML = [['imi', 'IMI (WebAssembly workers)'], ['jxl', 'JPEG XL'], ['avif', 'AVIF'], ['jpeg', 'JPEG'], ['webp', 'WebP'], ['png', 'PNG']]
@@ -289,101 +296,957 @@
       cc47d97e333d76acd3555b5b13ccfb83e7c35815d361b088d814f85ae3d31485: 72.984529056643,
     };
     const SETTINGS = {
-      ace389ce78ecaebca3b1b434a6aeb1763936605ff755036b92bc5ac5c849e5de: 'libaom cpu-used 0 · CRF 17 · 4:2:0',
-      '660d573b6fe54503a4d75baecea88a3c1354382b213ce282a1050d2499e17b9e': 'IMI V4 default lossless · effort 10',
-      '0dee68b6412e8636d5f52bcea3a0d7caa69976ced4f389e04e5424cdfd383e0e': 'IMI V4 Fast · effort 10 · JPEG-quality 80.5',
-      '975459acbdfb58487ccbd2bf2a18bb5fc135392ed9491c9585e92103bfdd44a2': 'zenjpeg Max · q80 · progressive 4:2:0',
-      '3e6b0ca8daa6723b0ec70e933986d8df22e22d506d04bd0097aa4d465f3ad31c': 'libjxl effort 9 · distance 0',
-      '7b590ca8ba5ebe82051045a8cbb26cafc22d9b6ac4eb87815f86880a804a2402': 'libjxl effort 9 · distance 2.03125',
-      '1d844cc1d9c7ec501753b25b535a8daa3f4f6b51844dec1cba0422afbb069dbe': 'zenpng effort 30',
-      '6d784c978f1a5c2273e2bb1febe71d45e8166cd166eceda572081498f9921ddc': 'libwebp lossless preset 9 · method 6',
-      '924281b66862c4ae61a196215c2dc411be415c9201e04b13fc105122ceae2fca': 'libwebp q85.625 · method 6',
-      '23debccf3521f08ffbebcb9a2d5e7ecf05da2d4c9a7c58172a7571e9498ae6f4': 'libaom cpu-used 0 · CRF 16 · 4:2:0',
-      '8f5f62bebac333a372574a8256b301238c201ba2aaa1c5b6393740dd335ea944': 'IMI V4 default lossless · effort 10',
-      'db40f2bcf1ab713f8efabcd2520b736aa9910101c55462fe0c4b6dfcb2cf24e6': 'IMI V4 Fast · effort 10 · JPEG-quality 80.5',
-      '326606d9ae1027d69983c1a6f326d4ba315c9b0fa12d9e747faec7c52b144f81': 'zenjpeg Max · q80 · progressive 4:2:0',
-      '084f5c47ae714b16ea22b6056040ef004b6012b970fa1d7307fa6bb40a1aba93': 'libjxl effort 9 · distance 0',
-      '3789bb3a380d17961f9bab6db285f838221aa89d47f284c3a66e7333e35dc83e': 'libjxl effort 9 · distance 2.20312',
-      '18e90415496f06a36323badc0940ab64131deef743f9b5bc19090a7d28737d00': 'zenpng effort 30',
-      '181dc81e97b8c64621cfc576214d404005b5d050b366916039fca11625d4f700': 'libwebp lossless preset 9 · method 6',
-      cc47d97e333d76acd3555b5b13ccfb83e7c35815d361b088d814f85ae3d31485: 'libwebp q88.75 · method 6',
-    };
+      "ace389ce78ecaebca3b1b434a6aeb1763936605ff755036b92bc5ac5c849e5de": "libaom cpu-used 0 · CRF 17 · 4:2:0",
+      "0dee68b6412e8636d5f52bcea3a0d7caa69976ced4f389e04e5424cdfd383e0e": "IMI V4 Fast · effort 10 · JPEG-quality 80.5",
+      "975459acbdfb58487ccbd2bf2a18bb5fc135392ed9491c9585e92103bfdd44a2": "Progressive JPEG · q80 · 4:2:0 (SSIM2 baseline)",
+      "7b590ca8ba5ebe82051045a8cbb26cafc22d9b6ac4eb87815f86880a804a2402": "Official libjxl 0.11.1 · effort 9 · distance 2.03125",
+      "924281b66862c4ae61a196215c2dc411be415c9201e04b13fc105122ceae2fca": "Official libwebp 1.5.0 · q85.625 · method 6",
+      "23debccf3521f08ffbebcb9a2d5e7ecf05da2d4c9a7c58172a7571e9498ae6f4": "libaom cpu-used 0 · CRF 16 · 4:2:0",
+      "db40f2bcf1ab713f8efabcd2520b736aa9910101c55462fe0c4b6dfcb2cf24e6": "IMI V4 Fast · effort 10 · JPEG-quality 80.5",
+      "326606d9ae1027d69983c1a6f326d4ba315c9b0fa12d9e747faec7c52b144f81": "Progressive JPEG · q80 · 4:2:0 (SSIM2 baseline)",
+      "3789bb3a380d17961f9bab6db285f838221aa89d47f284c3a66e7333e35dc83e": "Official libjxl 0.11.1 · effort 9 · distance 2.20312",
+      "cc47d97e333d76acd3555b5b13ccfb83e7c35815d361b088d814f85ae3d31485": "Official libwebp 1.5.0 · q88.75 · method 6",
+      "755624ce67c4706e35bce46bc09b4f828893f694ecf91774f1b639c20e076ec1": "IMI V4 Compact (e10) · rANS ClusteredRes + Zstd groups",
+      "5a6878e0f601c49c9e0c8d732ebda0858643072353076dd1cedacb69732d5956": "IMI V4 Balanced (e7.5) · default lossless",
+      "fd9394a24d07b5f4f75613bcdfbfc786104542635cb44c6c3d33f55c6fdbeafb": "IMI V4 DecodeSpeed::Fast · misa77 0.1.3 Compact + outer SIMD filter",
+      "63807d1f7e7a6c5c9d376b28704f1cac4b54db04c159c8083f722819eac844d7": "IMI V4 FastLzPreset::Compact · vendored pure-safe MinLZ v1.1 SIMD",
+      "1d9abdcf1da94952343c9fd39a682314defb3d229326893911e3c79a57b87368": "IMI V4 DecodeSpeed::Fastest · zero-alloc misa77 LZ77",
+      "d7427e1b6357e01eb19b2740d4e6f7886326bdcb98f225bfe5bfacf4bb61a8cf": "Official libjxl 0.11.1 · cjxl -d 0 -e 9",
+      "7766497a11b34110a2427100bab07ff502164dbb9098f69ddb7a2b3acf50355e": "Official Google libwebp 1.5.0 · cwebp -lossless -m 6 -q 100",
+      "177bb4ce0adc8261e35969fc8cf706b273a16dcd471ced6e2bb6f9186e8cb026": "Official libavif 1.3.0 + libaom 3.13.1 · avifenc --lossless -s 6 --autotiling",
+      "a2d606ca908d779ac73390fc085fa9cfe77e2461f3f73e2f34c52db8bafe6467": "Official oxipng 10.2.0 (-o 4 --strip safe) · libpng 1.6.57",
+      "1e38e809de30b6ed704e1705e00486675297828b3fc90d7e006afea0b721b28d": "IMI V4 Compact (e10) · rANS ClusteredRes + Zstd groups",
+      "ca9042a8386d8821fd7193a26ba8acf492cc39a67f195a7b8b2371f14b395a63": "IMI V4 Balanced (e7.5) · default lossless",
+      "b7da4dd8cf67321f69cccdc4704f3bb38c60ec188f0bcc12d2577cd53d20073e": "IMI V4 DecodeSpeed::Fast · misa77 0.1.3 Compact + outer SIMD filter",
+      "99429171d48f99024242f4453677b0c6103adcf03a69ea9149ad3fa552c78586": "IMI V4 FastLzPreset::Compact · vendored pure-safe MinLZ v1.1 SIMD",
+      "82e495053bae580c4bc0cec3c4e9f8efb0207cc9ee0c0e2296827dca0cc17d6c": "IMI V4 DecodeSpeed::Fastest · zero-alloc misa77 LZ77",
+      "4e1291f052f6810f353abff4c9629a76121f12af6db16d8e1d434a4aad35e584": "Official libjxl 0.11.1 · cjxl -d 0 -e 9",
+      "7f851a31bc6c3212aa5be814fe2f98b1e033670ca9a0233f72fa4cca21f55115": "Official Google libwebp 1.5.0 · cwebp -lossless -m 6 -q 100",
+      "14eaff4d5f3140164dba61e9724b2413fbe091f7ed3e30feb3373af8f93c4361": "Official libavif 1.3.0 + libaom 3.13.1 · avifenc --lossless -s 6 --autotiling",
+      "f5e73cf33efe5c03c18c0eebc2e6bcdf854b277eb0e0f9ed549facaf257403d7": "Official oxipng 10.2.0 (-o 4 --strip safe) · libpng 1.6.57",
+      "809028f4998ef02e8e634f79ee91ffb074e73b064ff59249877b7723d80482a5": "IMI V4 Compact (e10) · rANS ClusteredRes + Zstd groups",
+      "4e47b79f0467cee0595d31c2e1541e9a2e634e09daf80e4075a8292671b22055": "IMI V4 Balanced (e7.5) · default lossless",
+      "f812c7fa025ddae2e789eaf82f12d3e3dbac4b13fa9fd96e7add980a59d28c53": "IMI V4 DecodeSpeed::Fast · misa77 0.1.3 Compact + outer SIMD filter",
+      "f77d312d7e5d5d0d5384af9d1ba9802875eaab87d3d9c6e479b7d2c4f8d0d142": "IMI V4 FastLzPreset::Compact · vendored pure-safe MinLZ v1.1 SIMD",
+      "0b2186e512d7301330acbed6d4c1878c23e41d5283b4d0168851efd770a9333b": "IMI V4 DecodeSpeed::Fastest · zero-alloc misa77 LZ77",
+      "4a9b4800b5a2210f22e603c221bd79c66ced695005a9cf2e11d76834c5a28c2d": "Official libjxl 0.11.1 · cjxl -d 0 -e 9",
+      "894656082b6229a910362cbf4021efb5c0e4338edc80e024fe561fd820c59f42": "Official Google libwebp 1.5.0 · cwebp -lossless -m 6 -q 100",
+      "686e256e592e0ae1d78888cab283c4a9f39445a3bf33e5e1871eb50033f950b3": "Official libavif 1.3.0 + libaom 3.13.1 · avifenc --lossless -s 6 --autotiling",
+      "b4682f854eae3d48de1ee53ab4d2d8887f2c19297440ca42d289ec1567ee8ec7": "Official oxipng 10.2.0 (-o 4 --strip safe) · libpng 1.6.57",
+      "5cd2ece02cea8a56217bb0fc498f7d408d25e4382c8c7fb7a0f766858e8c8dcc": "IMI V4 Compact (e10) · rANS ClusteredRes + Zstd groups",
+      "6fb3a063a9ded6802497b8a93d85563482dcec3a30e8e88da868b9309d39e861": "IMI V4 Balanced (e7.5) · default lossless",
+      "0e347ffcb3100f3609a7cc85d664a73402a850426cbac18eb6d7998a3b2d5219": "IMI V4 DecodeSpeed::Fast · misa77 0.1.3 Compact + outer SIMD filter",
+      "ea15efa880399fe7ad4c05d520f633871f19cd9d24f7b3d567114b99d9abfc87": "IMI V4 FastLzPreset::Compact · vendored pure-safe MinLZ v1.1 SIMD",
+      "949e7cd4b565b5a713c9cf35798be9c8ae2038366eb8880992cda41a96f4af61": "IMI V4 DecodeSpeed::Fastest · zero-alloc misa77 LZ77",
+      "6960dd7f04185213d14ec5aac349f7b94405b35878972adde10becba74405ba7": "Official libjxl 0.11.1 · cjxl -d 0 -e 9",
+      "8c7158b9bbe110876d6dfea7bff782832bbebb473e6a821c55a90c935ba21206": "Official Google libwebp 1.5.0 · cwebp -lossless -m 6 -q 100",
+      "640527765c0533a05c69cd162f3c62bc97b9e3eb1fa73a47e03bd463d4810385": "Official libavif 1.3.0 + libaom 3.13.1 · avifenc --lossless -s 6 --autotiling",
+      "47645fcefcfbe088fbf4e0dc6ad50a59d1f227168363c0adf0dba0ae008c23d9": "Official oxipng 10.2.0 (-o 4 --strip safe) · libpng 1.6.57",
+      "a06ad86567f7f32260de45e623274ca258ef1b1ace2ef9731c471d06e152a26d": "IMI V4 Compact (e10) · rANS ClusteredRes + Zstd groups",
+      "d7d4376c34ae5d007d29051995844f26681d148bed624c67ec332a4662ee2829": "IMI V4 Balanced (e7.5) · default lossless",
+      "44f4165055c4bea5aaf7632ead91ebaeb4fd15119ab95a3133d40149124a733d": "IMI V4 DecodeSpeed::Fast · misa77 0.1.3 Compact + outer SIMD filter",
+      "27b9bc2d9736d0c0f17d848f82a1226d5d953e461db85b7d871665945112f23a": "IMI V4 FastLzPreset::Compact · vendored pure-safe MinLZ v1.1 SIMD",
+      "05332b703d39b52752ce72528d0f8aa420e34513cd3e5361652a0aeae3465634": "IMI V4 DecodeSpeed::Fastest · zero-alloc misa77 LZ77",
+      "12f539a69291dcbbd5fa660bf17556d6e50471510205bd82ce0b11ed1833bc75": "Official libjxl 0.11.1 · cjxl -d 0 -e 9",
+      "19fc9fbc6a2edd66e6c75d0fbbc9eba2afad12b5e26542c28d44de6909820c61": "Official Google libwebp 1.5.0 · cwebp -lossless -m 6 -q 100",
+      "5c2d7f9c2443fa30d46b8dbe8b01dea3d27de4fe50d97619dd6a0299a6118c16": "Official libavif 1.3.0 + libaom 3.13.1 · avifenc --lossless -s 6 --autotiling",
+      "a9fe37b281e6056efd717e5f6b62dbe5073c2b275e3e6aa1d722e9037a881ae7": "Official oxipng 10.2.0 (-o 4 --strip safe) · libpng 1.6.57"
+};
 
     const SCENES = [
       {
-        id: 'earth-4k',
-        title: 'NASA Blue Marble · 4K',
-        dims: '3840×2160 (8.29 MP · 24.9 MB raw)',
-        thumb: '/p/44d9dc1cee0ce3d11f76bff79ae8c7720707d5e0d2e58487d912944fa9ffe3f6/preview.jpg',
-        fixtures: [
-          { id: '4k-imi-lossy', codec: 'imi-lossy', label: 'IMI Lossy · Fast (q80.5)', sizeLabel: '4K', width: 3840, height: 2160, bytes: 694244, sha256: '0dee68b6412e8636d5f52bcea3a0d7caa69976ced4f389e04e5424cdfd383e0e', decodedRgbSha256: '0fcb043378fc06b6c4efe6ecc79ba6fc4897c45528576105fa71cf093eb87e70', lossless: false, url: '/benchmarks/0dee68b6412e8636d5f52bcea3a0d7caa69976ced4f389e04e5424cdfd383e0e/imi-lossy-04.imi' },
-          { id: 'earth-4k-splithuf', codec: 'imi-lossy', label: 'IMI Lossy · SplitHuf Control', sizeLabel: '4K', width: 3840, height: 2160, bytes: 890875, sha256: 'f297e8869b22657de06c3c3b7396faad993682096029d768811df27a85ae0dff', decodedRgbSha256: '9d748501bc936ff42d516740fda4abe4a340892429ed769ac8287d88134e4a4c', lossless: false, url: '/benchmarks/f297e8869b22657de06c3c3b7396faad993682096029d768811df27a85ae0dff/earth-4k-splithuf.imi' },
-          { id: 'earth-4k-fastest', codec: 'imi-lossy', label: 'IMI Lossy · Fastest Selector', sizeLabel: '4K', width: 3840, height: 2160, bytes: 1007081, sha256: 'b7f3ed19a7dea343e5ef90d7b4e7f74d2c160c91549bd1e76dbd29097689462b', decodedRgbSha256: 'a1609c88e1c7ba8aa273797533c2ad19bdbc0b147690fe7d13cba9ccf4d23f2a', lossless: false, url: '/benchmarks/b7f3ed19a7dea343e5ef90d7b4e7f74d2c160c91549bd1e76dbd29097689462b/earth-4k-fastest.imi' },
-          { id: 'earth-4k-runlevel', codec: 'imi-lossy', label: 'IMI Lossy · RunLevel rANS', sizeLabel: '4K', width: 3840, height: 2160, bytes: 880853, sha256: '41805858dd345dc128e7344442562d347d04c241e9b50ae19839ce93e8fdf0f1', decodedRgbSha256: '3caf0aeb85f0bd8c46711719c79870cd96806adf443c53db7597b83f82717224', lossless: false, url: '/benchmarks/41805858dd345dc128e7344442562d347d04c241e9b50ae19839ce93e8fdf0f1/earth-4k-runlevel.imi' },
-          { id: '4k-jxl-lossy', codec: 'jxl-lossy', label: 'JPEG XL Lossy (libjxl e9)', sizeLabel: '4K', width: 3840, height: 2160, bytes: 660668, sha256: '7b590ca8ba5ebe82051045a8cbb26cafc22d9b6ac4eb87815f86880a804a2402', mime: 'image/jxl', lossless: false, url: '/benchmarks/7b590ca8ba5ebe82051045a8cbb26cafc22d9b6ac4eb87815f86880a804a2402/jxl-lossy-05.jxl' },
-          { id: '4k-avif', codec: 'avif', label: 'AVIF (libaom cpu-0)', sizeLabel: '4K', width: 3840, height: 2160, bytes: 806808, sha256: 'ace389ce78ecaebca3b1b434a6aeb1763936605ff755036b92bc5ac5c849e5de', mime: 'image/avif', lossless: false, url: '/benchmarks/ace389ce78ecaebca3b1b434a6aeb1763936605ff755036b92bc5ac5c849e5de/avif-05.avif' },
-          { id: '4k-jpeg', codec: 'jpeg', label: 'Progressive JPEG (zenjpeg q80)', sizeLabel: '4K', width: 3840, height: 2160, bytes: 856875, sha256: '975459acbdfb58487ccbd2bf2a18bb5fc135392ed9491c9585e92103bfdd44a2', mime: 'image/jpeg', lossless: false, url: '/benchmarks/975459acbdfb58487ccbd2bf2a18bb5fc135392ed9491c9585e92103bfdd44a2/progressive.jpg' },
-          { id: '4k-webp-lossy', codec: 'webp-lossy', label: 'WebP Lossy (libwebp m6)', sizeLabel: '4K', width: 3840, height: 2160, bytes: 1020888, sha256: '924281b66862c4ae61a196215c2dc411be415c9201e04b13fc105122ceae2fca', mime: 'image/webp', lossless: false, url: '/benchmarks/924281b66862c4ae61a196215c2dc411be415c9201e04b13fc105122ceae2fca/webp-lossy-05.webp' },
-          { id: '4k-jxl-lossless', codec: 'jxl-lossless', label: 'JPEG XL Lossless (libjxl e9)', sizeLabel: '4K', width: 3840, height: 2160, bytes: 7035165, sha256: '3e6b0ca8daa6723b0ec70e933986d8df22e22d506d04bd0097aa4d465f3ad31c', mime: 'image/jxl', lossless: true, url: '/benchmarks/3e6b0ca8daa6723b0ec70e933986d8df22e22d506d04bd0097aa4d465f3ad31c/lossless.jxl' },
-          { id: '4k-webp-lossless', codec: 'webp-lossless', label: 'WebP Lossless (libwebp m6)', sizeLabel: '4K', width: 3840, height: 2160, bytes: 7717800, sha256: '6d784c978f1a5c2273e2bb1febe71d45e8166cd166eceda572081498f9921ddc', mime: 'image/webp', lossless: true, url: '/benchmarks/6d784c978f1a5c2273e2bb1febe71d45e8166cd166eceda572081498f9921ddc/lossless.webp' },
-          { id: '4k-imi-lossless', codec: 'imi-lossless', label: 'IMI Lossless · Effort 10', sizeLabel: '4K', width: 3840, height: 2160, bytes: 7844123, sha256: '660d573b6fe54503a4d75baecea88a3c1354382b213ce282a1050d2499e17b9e', decodedRgbSha256: '51a149d0660faafa911fbdc5ea53e0e35eb9a784002973c7789c188e7e8e830d', lossless: true, url: '/benchmarks/660d573b6fe54503a4d75baecea88a3c1354382b213ce282a1050d2499e17b9e/lossless.imi' },
-          { id: '4k-png', codec: 'png', label: 'Crushed PNG (zenpng e30)', sizeLabel: '4K', width: 3840, height: 2160, bytes: 10144740, sha256: '1d844cc1d9c7ec501753b25b535a8daa3f4f6b51844dec1cba0422afbb069dbe', mime: 'image/png', lossless: true, url: '/benchmarks/1d844cc1d9c7ec501753b25b535a8daa3f4f6b51844dec1cba0422afbb069dbe/compressed.png' },
-        ],
+            "id": "earth-4k",
+            "title": "NASA Blue Marble · 4K",
+            "dims": "3840×2160 (8.29 MP · 24.9 MB raw)",
+            "thumb": "/p/44d9dc1cee0ce3d11f76bff79ae8c7720707d5e0d2e58487d912944fa9ffe3f6/preview.jpg",
+            "fixtures": [
+                  {
+                        "id": "earth-4k-imi-compact",
+                        "codec": "imi-lossless",
+                        "label": "IMI Lossless · Compact (e10)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 7843840,
+                        "sha256": "755624ce67c4706e35bce46bc09b4f828893f694ecf91774f1b639c20e076ec1",
+                        "decodedRgbSha256": "51a149d0660faafa911fbdc5ea53e0e35eb9a784002973c7789c188e7e8e830d",
+                        "lossless": true,
+                        "url": "/benchmarks/755624ce67c4706e35bce46bc09b4f828893f694ecf91774f1b639c20e076ec1/earth-4k-imi-compact-e10.imi"
+                  },
+                  {
+                        "id": "earth-4k-imi-balanced",
+                        "codec": "imi-lossless",
+                        "label": "IMI Lossless · Balanced (e7.5)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 7947491,
+                        "sha256": "5a6878e0f601c49c9e0c8d732ebda0858643072353076dd1cedacb69732d5956",
+                        "decodedRgbSha256": "51a149d0660faafa911fbdc5ea53e0e35eb9a784002973c7789c188e7e8e830d",
+                        "lossless": true,
+                        "url": "/benchmarks/5a6878e0f601c49c9e0c8d732ebda0858643072353076dd1cedacb69732d5956/earth-4k-imi-balanced-e7.5.imi"
+                  },
+                  {
+                        "id": "earth-4k-imi-fast-misa",
+                        "codec": "imi-lossless",
+                        "label": "IMI Fast-LZ · Fast (misa77)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 9140800,
+                        "sha256": "fd9394a24d07b5f4f75613bcdfbfc786104542635cb44c6c3d33f55c6fdbeafb",
+                        "decodedRgbSha256": "51a149d0660faafa911fbdc5ea53e0e35eb9a784002973c7789c188e7e8e830d",
+                        "lossless": true,
+                        "url": "/benchmarks/fd9394a24d07b5f4f75613bcdfbfc786104542635cb44c6c3d33f55c6fdbeafb/earth-4k-imi-fast-misa.imi"
+                  },
+                  {
+                        "id": "earth-4k-imi-fast-minlz",
+                        "codec": "imi-lossless",
+                        "label": "IMI Fast-LZ · MinLZ v1.1",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 9940550,
+                        "sha256": "63807d1f7e7a6c5c9d376b28704f1cac4b54db04c159c8083f722819eac844d7",
+                        "decodedRgbSha256": "51a149d0660faafa911fbdc5ea53e0e35eb9a784002973c7789c188e7e8e830d",
+                        "lossless": true,
+                        "url": "/benchmarks/63807d1f7e7a6c5c9d376b28704f1cac4b54db04c159c8083f722819eac844d7/earth-4k-imi-fast-minlz.imi"
+                  },
+                  {
+                        "id": "earth-4k-imi-fastest",
+                        "codec": "imi-lossless",
+                        "label": "IMI Fast-LZ · Fastest (misa77)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 12073141,
+                        "sha256": "1d9abdcf1da94952343c9fd39a682314defb3d229326893911e3c79a57b87368",
+                        "decodedRgbSha256": "51a149d0660faafa911fbdc5ea53e0e35eb9a784002973c7789c188e7e8e830d",
+                        "lossless": true,
+                        "url": "/benchmarks/1d9abdcf1da94952343c9fd39a682314defb3d229326893911e3c79a57b87368/earth-4k-imi-fastest-misa.imi"
+                  },
+                  {
+                        "id": "earth-4k-jxl-lossless",
+                        "codec": "jxl-lossless",
+                        "label": "JPEG XL Lossless (libjxl 0.11.1)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 7035168,
+                        "sha256": "d7427e1b6357e01eb19b2740d4e6f7886326bdcb98f225bfe5bfacf4bb61a8cf",
+                        "decodedRgbSha256": "51a149d0660faafa911fbdc5ea53e0e35eb9a784002973c7789c188e7e8e830d",
+                        "lossless": true,
+                        "url": "/benchmarks/d7427e1b6357e01eb19b2740d4e6f7886326bdcb98f225bfe5bfacf4bb61a8cf/earth-4k-jxl-e9.jxl",
+                        "mime": "image/jxl"
+                  },
+                  {
+                        "id": "earth-4k-webp-lossless",
+                        "codec": "webp-lossless",
+                        "label": "WebP Lossless (libwebp 1.5.0)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 7651092,
+                        "sha256": "7766497a11b34110a2427100bab07ff502164dbb9098f69ddb7a2b3acf50355e",
+                        "decodedRgbSha256": "51a149d0660faafa911fbdc5ea53e0e35eb9a784002973c7789c188e7e8e830d",
+                        "lossless": true,
+                        "url": "/benchmarks/7766497a11b34110a2427100bab07ff502164dbb9098f69ddb7a2b3acf50355e/earth-4k-webp-m6.webp",
+                        "mime": "image/webp"
+                  },
+                  {
+                        "id": "earth-4k-avif-lossless",
+                        "codec": "avif-lossless",
+                        "label": "AVIF Lossless (libaom 3.13.1)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 10041257,
+                        "sha256": "177bb4ce0adc8261e35969fc8cf706b273a16dcd471ced6e2bb6f9186e8cb026",
+                        "decodedRgbSha256": "51a149d0660faafa911fbdc5ea53e0e35eb9a784002973c7789c188e7e8e830d",
+                        "lossless": true,
+                        "url": "/benchmarks/177bb4ce0adc8261e35969fc8cf706b273a16dcd471ced6e2bb6f9186e8cb026/earth-4k-avif-lossless.avif",
+                        "mime": "image/avif"
+                  },
+                  {
+                        "id": "earth-4k-png",
+                        "codec": "png",
+                        "label": "PNG (oxipng 10.2.0 / libpng)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 10161055,
+                        "sha256": "a2d606ca908d779ac73390fc085fa9cfe77e2461f3f73e2f34c52db8bafe6467",
+                        "decodedRgbSha256": "51a149d0660faafa911fbdc5ea53e0e35eb9a784002973c7789c188e7e8e830d",
+                        "lossless": true,
+                        "url": "/benchmarks/a2d606ca908d779ac73390fc085fa9cfe77e2461f3f73e2f34c52db8bafe6467/earth-4k-oxipng4.png",
+                        "mime": "image/png"
+                  },
+                  {
+                        "id": "4k-imi-lossy",
+                        "codec": "imi-lossy",
+                        "label": "IMI Lossy · Fast (q80.5)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 694244,
+                        "sha256": "0dee68b6412e8636d5f52bcea3a0d7caa69976ced4f389e04e5424cdfd383e0e",
+                        "decodedRgbSha256": "0fcb043378fc06b6c4efe6ecc79ba6fc4897c45528576105fa71cf093eb87e70",
+                        "lossless": false,
+                        "url": "/benchmarks/0dee68b6412e8636d5f52bcea3a0d7caa69976ced4f389e04e5424cdfd383e0e/imi-lossy-04.imi"
+                  },
+                  {
+                        "id": "earth-4k-splithuf",
+                        "codec": "imi-lossy",
+                        "label": "IMI Lossy · SplitHuf Control",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 890875,
+                        "sha256": "f297e8869b22657de06c3c3b7396faad993682096029d768811df27a85ae0dff",
+                        "decodedRgbSha256": "9d748501bc936ff42d516740fda4abe4a340892429ed769ac8287d88134e4a4c",
+                        "lossless": false,
+                        "url": "/benchmarks/f297e8869b22657de06c3c3b7396faad993682096029d768811df27a85ae0dff/earth-4k-splithuf.imi"
+                  },
+                  {
+                        "id": "earth-4k-fastest",
+                        "codec": "imi-lossy",
+                        "label": "IMI Lossy · Fastest Selector",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 1007081,
+                        "sha256": "b7f3ed19a7dea343e5ef90d7b4e7f74d2c160c91549bd1e76dbd29097689462b",
+                        "decodedRgbSha256": "a1609c88e1c7ba8aa273797533c2ad19bdbc0b147690fe7d13cba9ccf4d23f2a",
+                        "lossless": false,
+                        "url": "/benchmarks/b7f3ed19a7dea343e5ef90d7b4e7f74d2c160c91549bd1e76dbd29097689462b/earth-4k-fastest.imi"
+                  },
+                  {
+                        "id": "earth-4k-runlevel",
+                        "codec": "imi-lossy",
+                        "label": "IMI Lossy · RunLevel rANS",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 880853,
+                        "sha256": "41805858dd345dc128e7344442562d347d04c241e9b50ae19839ce93e8fdf0f1",
+                        "decodedRgbSha256": "3caf0aeb85f0bd8c46711719c79870cd96806adf443c53db7597b83f82717224",
+                        "lossless": false,
+                        "url": "/benchmarks/41805858dd345dc128e7344442562d347d04c241e9b50ae19839ce93e8fdf0f1/earth-4k-runlevel.imi"
+                  },
+                  {
+                        "id": "4k-jxl-lossy",
+                        "codec": "jxl-lossy",
+                        "label": "JPEG XL Lossy (libjxl e9)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 660668,
+                        "sha256": "7b590ca8ba5ebe82051045a8cbb26cafc22d9b6ac4eb87815f86880a804a2402",
+                        "mime": "image/jxl",
+                        "lossless": false,
+                        "url": "/benchmarks/7b590ca8ba5ebe82051045a8cbb26cafc22d9b6ac4eb87815f86880a804a2402/jxl-lossy-05.jxl"
+                  },
+                  {
+                        "id": "4k-avif",
+                        "codec": "avif",
+                        "label": "AVIF Lossy (libaom cpu-0)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 806808,
+                        "sha256": "ace389ce78ecaebca3b1b434a6aeb1763936605ff755036b92bc5ac5c849e5de",
+                        "mime": "image/avif",
+                        "lossless": false,
+                        "url": "/benchmarks/ace389ce78ecaebca3b1b434a6aeb1763936605ff755036b92bc5ac5c849e5de/avif-05.avif"
+                  },
+                  {
+                        "id": "4k-jpeg",
+                        "codec": "jpeg",
+                        "label": "Progressive JPEG (q80)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 856875,
+                        "sha256": "975459acbdfb58487ccbd2bf2a18bb5fc135392ed9491c9585e92103bfdd44a2",
+                        "mime": "image/jpeg",
+                        "lossless": false,
+                        "url": "/benchmarks/975459acbdfb58487ccbd2bf2a18bb5fc135392ed9491c9585e92103bfdd44a2/progressive.jpg"
+                  },
+                  {
+                        "id": "4k-webp-lossy",
+                        "codec": "webp-lossy",
+                        "label": "WebP Lossy (libwebp m6)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 1020888,
+                        "sha256": "924281b66862c4ae61a196215c2dc411be415c9201e04b13fc105122ceae2fca",
+                        "mime": "image/webp",
+                        "lossless": false,
+                        "url": "/benchmarks/924281b66862c4ae61a196215c2dc411be415c9201e04b13fc105122ceae2fca/webp-lossy-05.webp"
+                  }
+            ]
       },
       {
-        id: 'st-helens-4k',
-        title: 'Mount St. Helens · 4K',
-        dims: '3840×2160 (8.29 MP · 24.9 MB raw)',
-        thumb: '/benchmarks/thumbs/st-helens-thumb.jpg',
-        fixtures: [
-          { id: 'st-helens-4k-runlevel', codec: 'imi-lossy', label: 'IMI Lossy · RunLevel rANS', sizeLabel: '4K', width: 3840, height: 2160, bytes: 1529954, sha256: '5f3c61e37568f3d1be6b13e86c916014d6cbf9fdf94abbd8a06d95a5b1c34a51', decodedRgbSha256: '06dbd7c9921ab0665298d6b113b5d2d59f4ba1f6d28675f0d8fc3c68ca918fc2', lossless: false, url: '/benchmarks/5f3c61e37568f3d1be6b13e86c916014d6cbf9fdf94abbd8a06d95a5b1c34a51/st-helens-4k-runlevel.imi' },
-          { id: 'st-helens-4k-splithuf', codec: 'imi-lossy', label: 'IMI Lossy · SplitHuf Fast', sizeLabel: '4K', width: 3840, height: 2160, bytes: 1537355, sha256: 'e9aa4552a1b0a9b952710646624961428cbf1682f4cbf319995172cd5af6ce28', decodedRgbSha256: '3caabb8472492b434b7ba5e6595e2b662436f945f1156da04ad4bb64f5646144', lossless: false, url: '/benchmarks/e9aa4552a1b0a9b952710646624961428cbf1682f4cbf319995172cd5af6ce28/st-helens-4k-splithuf.imi' },
-          { id: 'st-helens-4k-lossless', codec: 'imi-lossless', label: 'IMI Lossless · Effort 10 (rANS)', sizeLabel: '4K', width: 3840, height: 2160, bytes: 8770361, sha256: 'b2ccb274ec11f78cba4cf6735325203a65956c51d135c9f412529014d4a042d3', decodedRgbSha256: 'a6bebc875fd11c1643ba8373dc15537d00deca2fb0c40e54f4287063629ddd2e', lossless: true, url: '/benchmarks/b2ccb274ec11f78cba4cf6735325203a65956c51d135c9f412529014d4a042d3/st-helens-4k-lossless.imi' },
-          { id: 'st-helens-4k-quick', codec: 'imi-lossless', label: 'IMI Fast LZ · CompactFast', sizeLabel: '4K', width: 3840, height: 2160, bytes: 10680691, sha256: '42254e5881ff9f7d2035cc195bb03b8c6d443279d226e296481153fb892ad202', decodedRgbSha256: 'a6bebc875fd11c1643ba8373dc15537d00deca2fb0c40e54f4287063629ddd2e', lossless: true, url: '/benchmarks/42254e5881ff9f7d2035cc195bb03b8c6d443279d226e296481153fb892ad202/st-helens-4k-quick.imi' },
-        ],
+            "id": "st-helens-4k",
+            "title": "Mount St. Helens · 4K",
+            "dims": "3840×2160 (8.29 MP · 24.9 MB raw)",
+            "thumb": "/benchmarks/thumbs/st-helens-thumb.jpg",
+            "fixtures": [
+                  {
+                        "id": "st-helens-4k-imi-compact",
+                        "codec": "imi-lossless",
+                        "label": "IMI Lossless · Compact (e10)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 8770174,
+                        "sha256": "1e38e809de30b6ed704e1705e00486675297828b3fc90d7e006afea0b721b28d",
+                        "decodedRgbSha256": "a6bebc875fd11c1643ba8373dc15537d00deca2fb0c40e54f4287063629ddd2e",
+                        "lossless": true,
+                        "url": "/benchmarks/1e38e809de30b6ed704e1705e00486675297828b3fc90d7e006afea0b721b28d/st-helens-4k-imi-compact-e10.imi"
+                  },
+                  {
+                        "id": "st-helens-4k-imi-balanced",
+                        "codec": "imi-lossless",
+                        "label": "IMI Lossless · Balanced (e7.5)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 8852763,
+                        "sha256": "ca9042a8386d8821fd7193a26ba8acf492cc39a67f195a7b8b2371f14b395a63",
+                        "decodedRgbSha256": "a6bebc875fd11c1643ba8373dc15537d00deca2fb0c40e54f4287063629ddd2e",
+                        "lossless": true,
+                        "url": "/benchmarks/ca9042a8386d8821fd7193a26ba8acf492cc39a67f195a7b8b2371f14b395a63/st-helens-4k-imi-balanced-e7.5.imi"
+                  },
+                  {
+                        "id": "st-helens-4k-imi-fast-misa",
+                        "codec": "imi-lossless",
+                        "label": "IMI Fast-LZ · Fast (misa77)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 10041367,
+                        "sha256": "b7da4dd8cf67321f69cccdc4704f3bb38c60ec188f0bcc12d2577cd53d20073e",
+                        "decodedRgbSha256": "a6bebc875fd11c1643ba8373dc15537d00deca2fb0c40e54f4287063629ddd2e",
+                        "lossless": true,
+                        "url": "/benchmarks/b7da4dd8cf67321f69cccdc4704f3bb38c60ec188f0bcc12d2577cd53d20073e/st-helens-4k-imi-fast-misa.imi"
+                  },
+                  {
+                        "id": "st-helens-4k-imi-fast-minlz",
+                        "codec": "imi-lossless",
+                        "label": "IMI Fast-LZ · MinLZ v1.1",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 11088093,
+                        "sha256": "99429171d48f99024242f4453677b0c6103adcf03a69ea9149ad3fa552c78586",
+                        "decodedRgbSha256": "a6bebc875fd11c1643ba8373dc15537d00deca2fb0c40e54f4287063629ddd2e",
+                        "lossless": true,
+                        "url": "/benchmarks/99429171d48f99024242f4453677b0c6103adcf03a69ea9149ad3fa552c78586/st-helens-4k-imi-fast-minlz.imi"
+                  },
+                  {
+                        "id": "st-helens-4k-imi-fastest",
+                        "codec": "imi-lossless",
+                        "label": "IMI Fast-LZ · Fastest (misa77)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 13070543,
+                        "sha256": "82e495053bae580c4bc0cec3c4e9f8efb0207cc9ee0c0e2296827dca0cc17d6c",
+                        "decodedRgbSha256": "a6bebc875fd11c1643ba8373dc15537d00deca2fb0c40e54f4287063629ddd2e",
+                        "lossless": true,
+                        "url": "/benchmarks/82e495053bae580c4bc0cec3c4e9f8efb0207cc9ee0c0e2296827dca0cc17d6c/st-helens-4k-imi-fastest-misa.imi"
+                  },
+                  {
+                        "id": "st-helens-4k-jxl-lossless",
+                        "codec": "jxl-lossless",
+                        "label": "JPEG XL Lossless (libjxl 0.11.1)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 7874468,
+                        "sha256": "4e1291f052f6810f353abff4c9629a76121f12af6db16d8e1d434a4aad35e584",
+                        "decodedRgbSha256": "a6bebc875fd11c1643ba8373dc15537d00deca2fb0c40e54f4287063629ddd2e",
+                        "lossless": true,
+                        "url": "/benchmarks/4e1291f052f6810f353abff4c9629a76121f12af6db16d8e1d434a4aad35e584/st-helens-4k-jxl-e9.jxl",
+                        "mime": "image/jxl"
+                  },
+                  {
+                        "id": "st-helens-4k-webp-lossless",
+                        "codec": "webp-lossless",
+                        "label": "WebP Lossless (libwebp 1.5.0)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 9401100,
+                        "sha256": "7f851a31bc6c3212aa5be814fe2f98b1e033670ca9a0233f72fa4cca21f55115",
+                        "decodedRgbSha256": "a6bebc875fd11c1643ba8373dc15537d00deca2fb0c40e54f4287063629ddd2e",
+                        "lossless": true,
+                        "url": "/benchmarks/7f851a31bc6c3212aa5be814fe2f98b1e033670ca9a0233f72fa4cca21f55115/st-helens-4k-webp-m6.webp",
+                        "mime": "image/webp"
+                  },
+                  {
+                        "id": "st-helens-4k-avif-lossless",
+                        "codec": "avif-lossless",
+                        "label": "AVIF Lossless (libaom 3.13.1)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 16415662,
+                        "sha256": "14eaff4d5f3140164dba61e9724b2413fbe091f7ed3e30feb3373af8f93c4361",
+                        "decodedRgbSha256": "a6bebc875fd11c1643ba8373dc15537d00deca2fb0c40e54f4287063629ddd2e",
+                        "lossless": true,
+                        "url": "/benchmarks/14eaff4d5f3140164dba61e9724b2413fbe091f7ed3e30feb3373af8f93c4361/st-helens-4k-avif-lossless.avif",
+                        "mime": "image/avif"
+                  },
+                  {
+                        "id": "st-helens-4k-png",
+                        "codec": "png",
+                        "label": "PNG (oxipng 10.2.0 / libpng)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 12481030,
+                        "sha256": "f5e73cf33efe5c03c18c0eebc2e6bcdf854b277eb0e0f9ed549facaf257403d7",
+                        "decodedRgbSha256": "a6bebc875fd11c1643ba8373dc15537d00deca2fb0c40e54f4287063629ddd2e",
+                        "lossless": true,
+                        "url": "/benchmarks/f5e73cf33efe5c03c18c0eebc2e6bcdf854b277eb0e0f9ed549facaf257403d7/st-helens-4k-oxipng4.png",
+                        "mime": "image/png"
+                  },
+                  {
+                        "id": "st-helens-4k-runlevel",
+                        "codec": "imi-lossy",
+                        "label": "IMI Lossy · RunLevel rANS",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 1529954,
+                        "sha256": "5f3c61e37568f3d1be6b13e86c916014d6cbf9fdf94abbd8a06d95a5b1c34a51",
+                        "decodedRgbSha256": "06dbd7c9921ab0665298d6b113b5d2d59f4ba1f6d28675f0d8fc3c68ca918fc2",
+                        "lossless": false,
+                        "url": "/benchmarks/5f3c61e37568f3d1be6b13e86c916014d6cbf9fdf94abbd8a06d95a5b1c34a51/st-helens-4k-runlevel.imi"
+                  },
+                  {
+                        "id": "st-helens-4k-splithuf",
+                        "codec": "imi-lossy",
+                        "label": "IMI Lossy · SplitHuf Fast",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 1537355,
+                        "sha256": "e9aa4552a1b0a9b952710646624961428cbf1682f4cbf319995172cd5af6ce28",
+                        "decodedRgbSha256": "3caabb8472492b434b7ba5e6595e2b662436f945f1156da04ad4bb64f5646144",
+                        "lossless": false,
+                        "url": "/benchmarks/e9aa4552a1b0a9b952710646624961428cbf1682f4cbf319995172cd5af6ce28/st-helens-4k-splithuf.imi"
+                  }
+            ]
       },
       {
-        id: 'perito-4k',
-        title: 'Perito Moreno Glacier · 4K',
-        dims: '3840×2160 (8.29 MP · 24.9 MB raw)',
-        thumb: '/benchmarks/thumbs/perito-moreno-thumb.jpg',
-        fixtures: [
-          { id: 'perito-moreno-4k-runlevel', codec: 'imi-lossy', label: 'IMI Lossy · RunLevel rANS', sizeLabel: '4K', width: 3840, height: 2160, bytes: 535799, sha256: '4dc57da26014c95cca1dce6b3fbb9ca9e90c480a9a92b5f31eb04788c9ab348b', decodedRgbSha256: 'a507f9b885ec7b96c8cc232a14c65fc57a05ac6dd78b67874e3e38bac8c47631', lossless: false, url: '/benchmarks/4dc57da26014c95cca1dce6b3fbb9ca9e90c480a9a92b5f31eb04788c9ab348b/perito-moreno-4k-runlevel.imi' },
-          { id: 'perito-moreno-4k-splithuf', codec: 'imi-lossy', label: 'IMI Lossy · SplitHuf Fast', sizeLabel: '4K', width: 3840, height: 2160, bytes: 546350, sha256: '5772ae82fa2a94b29e9567fd956179265267f9edea45eb213b807c7a62c4ab16', decodedRgbSha256: 'a507f9b885ec7b96c8cc232a14c65fc57a05ac6dd78b67874e3e38bac8c47631', lossless: false, url: '/benchmarks/5772ae82fa2a94b29e9567fd956179265267f9edea45eb213b807c7a62c4ab16/perito-moreno-4k-splithuf.imi' },
-          { id: 'perito-moreno-4k-lossless', codec: 'imi-lossless', label: 'IMI Lossless · Effort 10 (rANS)', sizeLabel: '4K', width: 3840, height: 2160, bytes: 8190738, sha256: '2fc18a44fdfaab5ad769b7ec19ea4f41da623ae50baed3d833985f2fe9cca88d', decodedRgbSha256: '6940bc23a63ebe55c387fa73b566452edba736e7721d92a140ba1664888f5675', lossless: true, url: '/benchmarks/2fc18a44fdfaab5ad769b7ec19ea4f41da623ae50baed3d833985f2fe9cca88d/perito-moreno-4k-lossless.imi' },
-          { id: 'perito-moreno-4k-quick', codec: 'imi-lossless', label: 'IMI Fast LZ · CompactFast', sizeLabel: '4K', width: 3840, height: 2160, bytes: 10473405, sha256: 'fef6ced7ef7f221f9a26f0f485c99db6a7d4b287e9835c397e73d07414c5b7d6', decodedRgbSha256: '6940bc23a63ebe55c387fa73b566452edba736e7721d92a140ba1664888f5675', lossless: true, url: '/benchmarks/fef6ced7ef7f221f9a26f0f485c99db6a7d4b287e9835c397e73d07414c5b7d6/perito-moreno-4k-quick.imi' },
-        ],
+            "id": "perito-4k",
+            "title": "Perito Moreno Glacier · 4K",
+            "dims": "3840×2160 (8.29 MP · 24.9 MB raw)",
+            "thumb": "/benchmarks/thumbs/perito-moreno-thumb.jpg",
+            "fixtures": [
+                  {
+                        "id": "perito-moreno-4k-imi-compact",
+                        "codec": "imi-lossless",
+                        "label": "IMI Lossless · Compact (e10)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 8190439,
+                        "sha256": "809028f4998ef02e8e634f79ee91ffb074e73b064ff59249877b7723d80482a5",
+                        "decodedRgbSha256": "6940bc23a63ebe55c387fa73b566452edba736e7721d92a140ba1664888f5675",
+                        "lossless": true,
+                        "url": "/benchmarks/809028f4998ef02e8e634f79ee91ffb074e73b064ff59249877b7723d80482a5/perito-moreno-4k-imi-compact-e10.imi"
+                  },
+                  {
+                        "id": "perito-moreno-4k-imi-balanced",
+                        "codec": "imi-lossless",
+                        "label": "IMI Lossless · Balanced (e7.5)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 8248376,
+                        "sha256": "4e47b79f0467cee0595d31c2e1541e9a2e634e09daf80e4075a8292671b22055",
+                        "decodedRgbSha256": "6940bc23a63ebe55c387fa73b566452edba736e7721d92a140ba1664888f5675",
+                        "lossless": true,
+                        "url": "/benchmarks/4e47b79f0467cee0595d31c2e1541e9a2e634e09daf80e4075a8292671b22055/perito-moreno-4k-imi-balanced-e7.5.imi"
+                  },
+                  {
+                        "id": "perito-moreno-4k-imi-fast-misa",
+                        "codec": "imi-lossless",
+                        "label": "IMI Fast-LZ · Fast (misa77)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 9774066,
+                        "sha256": "f812c7fa025ddae2e789eaf82f12d3e3dbac4b13fa9fd96e7add980a59d28c53",
+                        "decodedRgbSha256": "6940bc23a63ebe55c387fa73b566452edba736e7721d92a140ba1664888f5675",
+                        "lossless": true,
+                        "url": "/benchmarks/f812c7fa025ddae2e789eaf82f12d3e3dbac4b13fa9fd96e7add980a59d28c53/perito-moreno-4k-imi-fast-misa.imi"
+                  },
+                  {
+                        "id": "perito-moreno-4k-imi-fast-minlz",
+                        "codec": "imi-lossless",
+                        "label": "IMI Fast-LZ · MinLZ v1.1",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 10387443,
+                        "sha256": "f77d312d7e5d5d0d5384af9d1ba9802875eaab87d3d9c6e479b7d2c4f8d0d142",
+                        "decodedRgbSha256": "6940bc23a63ebe55c387fa73b566452edba736e7721d92a140ba1664888f5675",
+                        "lossless": true,
+                        "url": "/benchmarks/f77d312d7e5d5d0d5384af9d1ba9802875eaab87d3d9c6e479b7d2c4f8d0d142/perito-moreno-4k-imi-fast-minlz.imi"
+                  },
+                  {
+                        "id": "perito-moreno-4k-imi-fastest",
+                        "codec": "imi-lossless",
+                        "label": "IMI Fast-LZ · Fastest (misa77)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 12726072,
+                        "sha256": "0b2186e512d7301330acbed6d4c1878c23e41d5283b4d0168851efd770a9333b",
+                        "decodedRgbSha256": "6940bc23a63ebe55c387fa73b566452edba736e7721d92a140ba1664888f5675",
+                        "lossless": true,
+                        "url": "/benchmarks/0b2186e512d7301330acbed6d4c1878c23e41d5283b4d0168851efd770a9333b/perito-moreno-4k-imi-fastest-misa.imi"
+                  },
+                  {
+                        "id": "perito-moreno-4k-jxl-lossless",
+                        "codec": "jxl-lossless",
+                        "label": "JPEG XL Lossless (libjxl 0.11.1)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 7107376,
+                        "sha256": "4a9b4800b5a2210f22e603c221bd79c66ced695005a9cf2e11d76834c5a28c2d",
+                        "decodedRgbSha256": "6940bc23a63ebe55c387fa73b566452edba736e7721d92a140ba1664888f5675",
+                        "lossless": true,
+                        "url": "/benchmarks/4a9b4800b5a2210f22e603c221bd79c66ced695005a9cf2e11d76834c5a28c2d/perito-moreno-4k-jxl-e9.jxl",
+                        "mime": "image/jxl"
+                  },
+                  {
+                        "id": "perito-moreno-4k-webp-lossless",
+                        "codec": "webp-lossless",
+                        "label": "WebP Lossless (libwebp 1.5.0)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 8363000,
+                        "sha256": "894656082b6229a910362cbf4021efb5c0e4338edc80e024fe561fd820c59f42",
+                        "decodedRgbSha256": "6940bc23a63ebe55c387fa73b566452edba736e7721d92a140ba1664888f5675",
+                        "lossless": true,
+                        "url": "/benchmarks/894656082b6229a910362cbf4021efb5c0e4338edc80e024fe561fd820c59f42/perito-moreno-4k-webp-m6.webp",
+                        "mime": "image/webp"
+                  },
+                  {
+                        "id": "perito-moreno-4k-avif-lossless",
+                        "codec": "avif-lossless",
+                        "label": "AVIF Lossless (libaom 3.13.1)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 10661205,
+                        "sha256": "686e256e592e0ae1d78888cab283c4a9f39445a3bf33e5e1871eb50033f950b3",
+                        "decodedRgbSha256": "6940bc23a63ebe55c387fa73b566452edba736e7721d92a140ba1664888f5675",
+                        "lossless": true,
+                        "url": "/benchmarks/686e256e592e0ae1d78888cab283c4a9f39445a3bf33e5e1871eb50033f950b3/perito-moreno-4k-avif-lossless.avif",
+                        "mime": "image/avif"
+                  },
+                  {
+                        "id": "perito-moreno-4k-png",
+                        "codec": "png",
+                        "label": "PNG (oxipng 10.2.0 / libpng)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 10184799,
+                        "sha256": "b4682f854eae3d48de1ee53ab4d2d8887f2c19297440ca42d289ec1567ee8ec7",
+                        "decodedRgbSha256": "6940bc23a63ebe55c387fa73b566452edba736e7721d92a140ba1664888f5675",
+                        "lossless": true,
+                        "url": "/benchmarks/b4682f854eae3d48de1ee53ab4d2d8887f2c19297440ca42d289ec1567ee8ec7/perito-moreno-4k-oxipng4.png",
+                        "mime": "image/png"
+                  },
+                  {
+                        "id": "perito-moreno-4k-runlevel",
+                        "codec": "imi-lossy",
+                        "label": "IMI Lossy · RunLevel rANS",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 535799,
+                        "sha256": "4dc57da26014c95cca1dce6b3fbb9ca9e90c480a9a92b5f31eb04788c9ab348b",
+                        "decodedRgbSha256": "a507f9b885ec7b96c8cc232a14c65fc57a05ac6dd78b67874e3e38bac8c47631",
+                        "lossless": false,
+                        "url": "/benchmarks/4dc57da26014c95cca1dce6b3fbb9ca9e90c480a9a92b5f31eb04788c9ab348b/perito-moreno-4k-runlevel.imi"
+                  },
+                  {
+                        "id": "perito-moreno-4k-splithuf",
+                        "codec": "imi-lossy",
+                        "label": "IMI Lossy · SplitHuf Fast",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 546350,
+                        "sha256": "5772ae82fa2a94b29e9567fd956179265267f9edea45eb213b807c7a62c4ab16",
+                        "decodedRgbSha256": "a507f9b885ec7b96c8cc232a14c65fc57a05ac6dd78b67874e3e38bac8c47631",
+                        "lossless": false,
+                        "url": "/benchmarks/5772ae82fa2a94b29e9567fd956179265267f9edea45eb213b807c7a62c4ab16/perito-moreno-4k-splithuf.imi"
+                  }
+            ]
       },
       {
-        id: 'zabriskie-4k',
-        title: 'Zabriskie Point · 4K',
-        dims: '3840×2160 (8.29 MP · 24.9 MB raw)',
-        thumb: '/benchmarks/thumbs/zabriskie-thumb.jpg',
-        fixtures: [
-          { id: 'zabriskie-4k-runlevel', codec: 'imi-lossy', label: 'IMI Lossy · RunLevel rANS', sizeLabel: '4K', width: 3840, height: 2160, bytes: 1135421, sha256: 'c71c0062ec767a30e81c6b0fac818913c50ef5f7fecf3c4743e755de34083721', decodedRgbSha256: 'c34bbad890cce3290ad8438e908272f3c520445c4e84fb0dd2fc564f4a6d958d', lossless: false, url: '/benchmarks/c71c0062ec767a30e81c6b0fac818913c50ef5f7fecf3c4743e755de34083721/zabriskie-4k-runlevel.imi' },
-          { id: 'zabriskie-4k-splithuf', codec: 'imi-lossy', label: 'IMI Lossy · SplitHuf Fast', sizeLabel: '4K', width: 3840, height: 2160, bytes: 1254762, sha256: '990ac789b78b71b180f77f203260730ed3c201cb45779358cb3130d856fcd230', decodedRgbSha256: '56e47c4826d38b85b824ad908f8741989a1d12c286a17320e5454a38c32b8b15', lossless: false, url: '/benchmarks/990ac789b78b71b180f77f203260730ed3c201cb45779358cb3130d856fcd230/zabriskie-4k-splithuf.imi' },
-          { id: 'zabriskie-4k-lossless', codec: 'imi-lossless', label: 'IMI Lossless · Effort 10 (rANS)', sizeLabel: '4K', width: 3840, height: 2160, bytes: 9038976, sha256: '54e074ee806fe42fe54b8fe86a2f9ae3af1f6a24c9977c779949715ec186bc99', decodedRgbSha256: '82d7fd9e6389fa734611fd2feac7790b27ed6107d46a93b4ceef54935729bf3e', lossless: true, url: '/benchmarks/54e074ee806fe42fe54b8fe86a2f9ae3af1f6a24c9977c779949715ec186bc99/zabriskie-4k-lossless.imi' },
-          { id: 'zabriskie-4k-quick', codec: 'imi-lossless', label: 'IMI Fast LZ · CompactFast', sizeLabel: '4K', width: 3840, height: 2160, bytes: 11086267, sha256: '3a0380c1a542a796b7140081304408c3a7bad36368781328d001cdbe0278af43', decodedRgbSha256: '82d7fd9e6389fa734611fd2feac7790b27ed6107d46a93b4ceef54935729bf3e', lossless: true, url: '/benchmarks/3a0380c1a542a796b7140081304408c3a7bad36368781328d001cdbe0278af43/zabriskie-4k-quick.imi' },
-        ],
+            "id": "zabriskie-4k",
+            "title": "Zabriskie Point · 4K",
+            "dims": "3840×2160 (8.29 MP · 24.9 MB raw)",
+            "thumb": "/benchmarks/thumbs/zabriskie-thumb.jpg",
+            "fixtures": [
+                  {
+                        "id": "zabriskie-4k-imi-compact",
+                        "codec": "imi-lossless",
+                        "label": "IMI Lossless · Compact (e10)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 9038789,
+                        "sha256": "5cd2ece02cea8a56217bb0fc498f7d408d25e4382c8c7fb7a0f766858e8c8dcc",
+                        "decodedRgbSha256": "82d7fd9e6389fa734611fd2feac7790b27ed6107d46a93b4ceef54935729bf3e",
+                        "lossless": true,
+                        "url": "/benchmarks/5cd2ece02cea8a56217bb0fc498f7d408d25e4382c8c7fb7a0f766858e8c8dcc/zabriskie-4k-imi-compact-e10.imi"
+                  },
+                  {
+                        "id": "zabriskie-4k-imi-balanced",
+                        "codec": "imi-lossless",
+                        "label": "IMI Lossless · Balanced (e7.5)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 9067222,
+                        "sha256": "6fb3a063a9ded6802497b8a93d85563482dcec3a30e8e88da868b9309d39e861",
+                        "decodedRgbSha256": "82d7fd9e6389fa734611fd2feac7790b27ed6107d46a93b4ceef54935729bf3e",
+                        "lossless": true,
+                        "url": "/benchmarks/6fb3a063a9ded6802497b8a93d85563482dcec3a30e8e88da868b9309d39e861/zabriskie-4k-imi-balanced-e7.5.imi"
+                  },
+                  {
+                        "id": "zabriskie-4k-imi-fast-misa",
+                        "codec": "imi-lossless",
+                        "label": "IMI Fast-LZ · Fast (misa77)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 10370483,
+                        "sha256": "0e347ffcb3100f3609a7cc85d664a73402a850426cbac18eb6d7998a3b2d5219",
+                        "decodedRgbSha256": "82d7fd9e6389fa734611fd2feac7790b27ed6107d46a93b4ceef54935729bf3e",
+                        "lossless": true,
+                        "url": "/benchmarks/0e347ffcb3100f3609a7cc85d664a73402a850426cbac18eb6d7998a3b2d5219/zabriskie-4k-imi-fast-misa.imi"
+                  },
+                  {
+                        "id": "zabriskie-4k-imi-fast-minlz",
+                        "codec": "imi-lossless",
+                        "label": "IMI Fast-LZ · MinLZ v1.1",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 11209705,
+                        "sha256": "ea15efa880399fe7ad4c05d520f633871f19cd9d24f7b3d567114b99d9abfc87",
+                        "decodedRgbSha256": "82d7fd9e6389fa734611fd2feac7790b27ed6107d46a93b4ceef54935729bf3e",
+                        "lossless": true,
+                        "url": "/benchmarks/ea15efa880399fe7ad4c05d520f633871f19cd9d24f7b3d567114b99d9abfc87/zabriskie-4k-imi-fast-minlz.imi"
+                  },
+                  {
+                        "id": "zabriskie-4k-imi-fastest",
+                        "codec": "imi-lossless",
+                        "label": "IMI Fast-LZ · Fastest (misa77)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 14500222,
+                        "sha256": "949e7cd4b565b5a713c9cf35798be9c8ae2038366eb8880992cda41a96f4af61",
+                        "decodedRgbSha256": "82d7fd9e6389fa734611fd2feac7790b27ed6107d46a93b4ceef54935729bf3e",
+                        "lossless": true,
+                        "url": "/benchmarks/949e7cd4b565b5a713c9cf35798be9c8ae2038366eb8880992cda41a96f4af61/zabriskie-4k-imi-fastest-misa.imi"
+                  },
+                  {
+                        "id": "zabriskie-4k-jxl-lossless",
+                        "codec": "jxl-lossless",
+                        "label": "JPEG XL Lossless (libjxl 0.11.1)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 8132581,
+                        "sha256": "6960dd7f04185213d14ec5aac349f7b94405b35878972adde10becba74405ba7",
+                        "decodedRgbSha256": "82d7fd9e6389fa734611fd2feac7790b27ed6107d46a93b4ceef54935729bf3e",
+                        "lossless": true,
+                        "url": "/benchmarks/6960dd7f04185213d14ec5aac349f7b94405b35878972adde10becba74405ba7/zabriskie-4k-jxl-e9.jxl",
+                        "mime": "image/jxl"
+                  },
+                  {
+                        "id": "zabriskie-4k-webp-lossless",
+                        "codec": "webp-lossless",
+                        "label": "WebP Lossless (libwebp 1.5.0)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 9401782,
+                        "sha256": "8c7158b9bbe110876d6dfea7bff782832bbebb473e6a821c55a90c935ba21206",
+                        "decodedRgbSha256": "82d7fd9e6389fa734611fd2feac7790b27ed6107d46a93b4ceef54935729bf3e",
+                        "lossless": true,
+                        "url": "/benchmarks/8c7158b9bbe110876d6dfea7bff782832bbebb473e6a821c55a90c935ba21206/zabriskie-4k-webp-m6.webp",
+                        "mime": "image/webp"
+                  },
+                  {
+                        "id": "zabriskie-4k-avif-lossless",
+                        "codec": "avif-lossless",
+                        "label": "AVIF Lossless (libaom 3.13.1)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 14794648,
+                        "sha256": "640527765c0533a05c69cd162f3c62bc97b9e3eb1fa73a47e03bd463d4810385",
+                        "decodedRgbSha256": "82d7fd9e6389fa734611fd2feac7790b27ed6107d46a93b4ceef54935729bf3e",
+                        "lossless": true,
+                        "url": "/benchmarks/640527765c0533a05c69cd162f3c62bc97b9e3eb1fa73a47e03bd463d4810385/zabriskie-4k-avif-lossless.avif",
+                        "mime": "image/avif"
+                  },
+                  {
+                        "id": "zabriskie-4k-png",
+                        "codec": "png",
+                        "label": "PNG (oxipng 10.2.0 / libpng)",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 12327930,
+                        "sha256": "47645fcefcfbe088fbf4e0dc6ad50a59d1f227168363c0adf0dba0ae008c23d9",
+                        "decodedRgbSha256": "82d7fd9e6389fa734611fd2feac7790b27ed6107d46a93b4ceef54935729bf3e",
+                        "lossless": true,
+                        "url": "/benchmarks/47645fcefcfbe088fbf4e0dc6ad50a59d1f227168363c0adf0dba0ae008c23d9/zabriskie-4k-oxipng4.png",
+                        "mime": "image/png"
+                  },
+                  {
+                        "id": "zabriskie-4k-runlevel",
+                        "codec": "imi-lossy",
+                        "label": "IMI Lossy · RunLevel rANS",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 1135421,
+                        "sha256": "c71c0062ec767a30e81c6b0fac818913c50ef5f7fecf3c4743e755de34083721",
+                        "decodedRgbSha256": "c34bbad890cce3290ad8438e908272f3c520445c4e84fb0dd2fc564f4a6d958d",
+                        "lossless": false,
+                        "url": "/benchmarks/c71c0062ec767a30e81c6b0fac818913c50ef5f7fecf3c4743e755de34083721/zabriskie-4k-runlevel.imi"
+                  },
+                  {
+                        "id": "zabriskie-4k-splithuf",
+                        "codec": "imi-lossy",
+                        "label": "IMI Lossy · SplitHuf Fast",
+                        "sizeLabel": "4K",
+                        "width": 3840,
+                        "height": 2160,
+                        "bytes": 1254762,
+                        "sha256": "990ac789b78b71b180f77f203260730ed3c201cb45779358cb3130d856fcd230",
+                        "decodedRgbSha256": "56e47c4826d38b85b824ad908f8741989a1d12c286a17320e5454a38c32b8b15",
+                        "lossless": false,
+                        "url": "/benchmarks/990ac789b78b71b180f77f203260730ed3c201cb45779358cb3130d856fcd230/zabriskie-4k-splithuf.imi"
+                  }
+            ]
       },
       {
-        id: 'earth-8k',
-        title: 'NASA Blue Marble · 8K',
-        dims: '7680×4320 (33.18 MP · 99.5 MB raw)',
-        thumb: '/p/44d9dc1cee0ce3d11f76bff79ae8c7720707d5e0d2e58487d912944fa9ffe3f6/preview.jpg',
-        fixtures: [
-          { id: '8k-imi-lossy', codec: 'imi-lossy', label: 'IMI Lossy · Fast (q80.5)', sizeLabel: '8K', width: 7680, height: 4320, bytes: 2232869, sha256: 'db40f2bcf1ab713f8efabcd2520b736aa9910101c55462fe0c4b6dfcb2cf24e6', decodedRgbSha256: '146e82b8f80ae7e67f6b995b013c6ecf7a4c26d20da231101e0bfa41de434dad', lossless: false, url: '/benchmarks/db40f2bcf1ab713f8efabcd2520b736aa9910101c55462fe0c4b6dfcb2cf24e6/imi-lossy-04.imi' },
-          { id: '8k-jxl-lossy', codec: 'jxl-lossy', label: 'JPEG XL Lossy (libjxl e9)', sizeLabel: '8K', width: 7680, height: 4320, bytes: 2074219, sha256: '3789bb3a380d17961f9bab6db285f838221aa89d47f284c3a66e7333e35dc83e', mime: 'image/jxl', lossless: false, url: '/benchmarks/3789bb3a380d17961f9bab6db285f838221aa89d47f284c3a66e7333e35dc83e/jxl-lossy-06.jxl' },
-          { id: '8k-avif', codec: 'avif', label: 'AVIF (libaom cpu-0)', sizeLabel: '8K', width: 7680, height: 4320, bytes: 2513712, sha256: '23debccf3521f08ffbebcb9a2d5e7ecf05da2d4c9a7c58172a7571e9498ae6f4', mime: 'image/avif', lossless: false, url: '/benchmarks/23debccf3521f08ffbebcb9a2d5e7ecf05da2d4c9a7c58172a7571e9498ae6f4/avif-04.avif' },
-          { id: '8k-jpeg', codec: 'jpeg', label: 'Progressive JPEG (zenjpeg q80)', sizeLabel: '8K', width: 7680, height: 4320, bytes: 2826027, sha256: '326606d9ae1027d69983c1a6f326d4ba315c9b0fa12d9e747faec7c52b144f81', mime: 'image/jpeg', lossless: false, url: '/benchmarks/326606d9ae1027d69983c1a6f326d4ba315c9b0fa12d9e747faec7c52b144f81/progressive.jpg' },
-          { id: '8k-webp-lossy', codec: 'webp-lossy', label: 'WebP Lossy (libwebp m6)', sizeLabel: '8K', width: 7680, height: 4320, bytes: 3933874, sha256: 'cc47d97e333d76acd3555b5b13ccfb83e7c35815d361b088d814f85ae3d31485', mime: 'image/webp', lossless: false, url: '/benchmarks/cc47d97e333d76acd3555b5b13ccfb83e7c35815d361b088d814f85ae3d31485/webp-lossy-04.webp' },
-          { id: '8k-jxl-lossless', codec: 'jxl-lossless', label: 'JPEG XL Lossless (libjxl e9)', sizeLabel: '8K', width: 7680, height: 4320, bytes: 23549905, sha256: '084f5c47ae714b16ea22b6056040ef004b6012b970fa1d7307fa6bb40a1aba93', mime: 'image/jxl', lossless: true, url: '/benchmarks/084f5c47ae714b16ea22b6056040ef004b6012b970fa1d7307fa6bb40a1aba93/lossless.jxl' },
-          { id: '8k-webp-lossless', codec: 'webp-lossless', label: 'WebP Lossless (libwebp m6)', sizeLabel: '8K', width: 7680, height: 4320, bytes: 27162048, sha256: '181dc81e97b8c64621cfc576214d404005b5d050b366916039fca11625d4f700', mime: 'image/webp', lossless: true, url: '/benchmarks/181dc81e97b8c64621cfc576214d404005b5d050b366916039fca11625d4f700/lossless.webp' },
-          { id: '8k-imi-lossless', codec: 'imi-lossless', label: 'IMI Lossless · Effort 10', sizeLabel: '8K', width: 7680, height: 4320, bytes: 27359439, sha256: '8f5f62bebac333a372574a8256b301238c201ba2aaa1c5b6393740dd335ea944', decodedRgbSha256: '5f2b2e75df855e924b53bb19112d899a3ed2cdd16f7ce64d927dc09be0fdc43a', lossless: true, url: '/benchmarks/8f5f62bebac333a372574a8256b301238c201ba2aaa1c5b6393740dd335ea944/lossless.imi' },
-          { id: '8k-png', codec: 'png', label: 'Crushed PNG (zenpng e30)', sizeLabel: '8K', width: 7680, height: 4320, bytes: 34160066, sha256: '18e90415496f06a36323badc0940ab64131deef743f9b5bc19090a7d28737d00', mime: 'image/png', lossless: true, url: '/benchmarks/18e90415496f06a36323badc0940ab64131deef743f9b5bc19090a7d28737d00/compressed.png' },
-        ],
-      },
-    ];
+            "id": "earth-8k",
+            "title": "NASA Blue Marble · 8K",
+            "dims": "7680×4320 (33.18 MP · 99.5 MB raw)",
+            "thumb": "/p/44d9dc1cee0ce3d11f76bff79ae8c7720707d5e0d2e58487d912944fa9ffe3f6/preview.jpg",
+            "fixtures": [
+                  {
+                        "id": "earth-8k-imi-compact",
+                        "codec": "imi-lossless",
+                        "label": "IMI Lossless · Compact (e10)",
+                        "sizeLabel": "8K",
+                        "width": 7680,
+                        "height": 4320,
+                        "bytes": 27358964,
+                        "sha256": "a06ad86567f7f32260de45e623274ca258ef1b1ace2ef9731c471d06e152a26d",
+                        "decodedRgbSha256": "5f2b2e75df855e924b53bb19112d899a3ed2cdd16f7ce64d927dc09be0fdc43a",
+                        "lossless": true,
+                        "url": "/benchmarks/a06ad86567f7f32260de45e623274ca258ef1b1ace2ef9731c471d06e152a26d/earth-8k-imi-compact-e10.imi"
+                  },
+                  {
+                        "id": "earth-8k-imi-balanced",
+                        "codec": "imi-lossless",
+                        "label": "IMI Lossless · Balanced (e7.5)",
+                        "sizeLabel": "8K",
+                        "width": 7680,
+                        "height": 4320,
+                        "bytes": 27558951,
+                        "sha256": "d7d4376c34ae5d007d29051995844f26681d148bed624c67ec332a4662ee2829",
+                        "decodedRgbSha256": "5f2b2e75df855e924b53bb19112d899a3ed2cdd16f7ce64d927dc09be0fdc43a",
+                        "lossless": true,
+                        "url": "/benchmarks/d7d4376c34ae5d007d29051995844f26681d148bed624c67ec332a4662ee2829/earth-8k-imi-balanced-e7.5.imi"
+                  },
+                  {
+                        "id": "earth-8k-imi-fast-misa",
+                        "codec": "imi-lossless",
+                        "label": "IMI Fast-LZ · Fast (misa77)",
+                        "sizeLabel": "8K",
+                        "width": 7680,
+                        "height": 4320,
+                        "bytes": 31586159,
+                        "sha256": "44f4165055c4bea5aaf7632ead91ebaeb4fd15119ab95a3133d40149124a733d",
+                        "decodedRgbSha256": "5f2b2e75df855e924b53bb19112d899a3ed2cdd16f7ce64d927dc09be0fdc43a",
+                        "lossless": true,
+                        "url": "/benchmarks/44f4165055c4bea5aaf7632ead91ebaeb4fd15119ab95a3133d40149124a733d/earth-8k-imi-fast-misa.imi"
+                  },
+                  {
+                        "id": "earth-8k-imi-fast-minlz",
+                        "codec": "imi-lossless",
+                        "label": "IMI Fast-LZ · MinLZ v1.1",
+                        "sizeLabel": "8K",
+                        "width": 7680,
+                        "height": 4320,
+                        "bytes": 35976292,
+                        "sha256": "27b9bc2d9736d0c0f17d848f82a1226d5d953e461db85b7d871665945112f23a",
+                        "decodedRgbSha256": "5f2b2e75df855e924b53bb19112d899a3ed2cdd16f7ce64d927dc09be0fdc43a",
+                        "lossless": true,
+                        "url": "/benchmarks/27b9bc2d9736d0c0f17d848f82a1226d5d953e461db85b7d871665945112f23a/earth-8k-imi-fast-minlz.imi"
+                  },
+                  {
+                        "id": "earth-8k-imi-fastest",
+                        "codec": "imi-lossless",
+                        "label": "IMI Fast-LZ · Fastest (misa77)",
+                        "sizeLabel": "8K",
+                        "width": 7680,
+                        "height": 4320,
+                        "bytes": 40607408,
+                        "sha256": "05332b703d39b52752ce72528d0f8aa420e34513cd3e5361652a0aeae3465634",
+                        "decodedRgbSha256": "5f2b2e75df855e924b53bb19112d899a3ed2cdd16f7ce64d927dc09be0fdc43a",
+                        "lossless": true,
+                        "url": "/benchmarks/05332b703d39b52752ce72528d0f8aa420e34513cd3e5361652a0aeae3465634/earth-8k-imi-fastest-misa.imi"
+                  },
+                  {
+                        "id": "earth-8k-jxl-lossless",
+                        "codec": "jxl-lossless",
+                        "label": "JPEG XL Lossless (libjxl 0.11.1)",
+                        "sizeLabel": "8K",
+                        "width": 7680,
+                        "height": 4320,
+                        "bytes": 23549926,
+                        "sha256": "12f539a69291dcbbd5fa660bf17556d6e50471510205bd82ce0b11ed1833bc75",
+                        "decodedRgbSha256": "5f2b2e75df855e924b53bb19112d899a3ed2cdd16f7ce64d927dc09be0fdc43a",
+                        "lossless": true,
+                        "url": "/benchmarks/12f539a69291dcbbd5fa660bf17556d6e50471510205bd82ce0b11ed1833bc75/earth-8k-jxl-e9.jxl",
+                        "mime": "image/jxl"
+                  },
+                  {
+                        "id": "earth-8k-webp-lossless",
+                        "codec": "webp-lossless",
+                        "label": "WebP Lossless (libwebp 1.5.0)",
+                        "sizeLabel": "8K",
+                        "width": 7680,
+                        "height": 4320,
+                        "bytes": 27046104,
+                        "sha256": "19fc9fbc6a2edd66e6c75d0fbbc9eba2afad12b5e26542c28d44de6909820c61",
+                        "decodedRgbSha256": "5f2b2e75df855e924b53bb19112d899a3ed2cdd16f7ce64d927dc09be0fdc43a",
+                        "lossless": true,
+                        "url": "/benchmarks/19fc9fbc6a2edd66e6c75d0fbbc9eba2afad12b5e26542c28d44de6909820c61/earth-8k-webp-m6.webp",
+                        "mime": "image/webp"
+                  },
+                  {
+                        "id": "earth-8k-avif-lossless",
+                        "codec": "avif-lossless",
+                        "label": "AVIF Lossless (libaom 3.13.1)",
+                        "sizeLabel": "8K",
+                        "width": 7680,
+                        "height": 4320,
+                        "bytes": 35737105,
+                        "sha256": "5c2d7f9c2443fa30d46b8dbe8b01dea3d27de4fe50d97619dd6a0299a6118c16",
+                        "decodedRgbSha256": "5f2b2e75df855e924b53bb19112d899a3ed2cdd16f7ce64d927dc09be0fdc43a",
+                        "lossless": true,
+                        "url": "/benchmarks/5c2d7f9c2443fa30d46b8dbe8b01dea3d27de4fe50d97619dd6a0299a6118c16/earth-8k-avif-lossless.avif",
+                        "mime": "image/avif"
+                  },
+                  {
+                        "id": "earth-8k-png",
+                        "codec": "png",
+                        "label": "PNG (oxipng 10.2.0 / libpng)",
+                        "sizeLabel": "8K",
+                        "width": 7680,
+                        "height": 4320,
+                        "bytes": 34197430,
+                        "sha256": "a9fe37b281e6056efd717e5f6b62dbe5073c2b275e3e6aa1d722e9037a881ae7",
+                        "decodedRgbSha256": "5f2b2e75df855e924b53bb19112d899a3ed2cdd16f7ce64d927dc09be0fdc43a",
+                        "lossless": true,
+                        "url": "/benchmarks/a9fe37b281e6056efd717e5f6b62dbe5073c2b275e3e6aa1d722e9037a881ae7/earth-8k-oxipng4.png",
+                        "mime": "image/png"
+                  },
+                  {
+                        "id": "8k-imi-lossy",
+                        "codec": "imi-lossy",
+                        "label": "IMI Lossy · Fast (q80.5)",
+                        "sizeLabel": "8K",
+                        "width": 7680,
+                        "height": 4320,
+                        "bytes": 2232869,
+                        "sha256": "db40f2bcf1ab713f8efabcd2520b736aa9910101c55462fe0c4b6dfcb2cf24e6",
+                        "decodedRgbSha256": "146e82b8f80ae7e67f6b995b013c6ecf7a4c26d20da231101e0bfa41de434dad",
+                        "lossless": false,
+                        "url": "/benchmarks/db40f2bcf1ab713f8efabcd2520b736aa9910101c55462fe0c4b6dfcb2cf24e6/imi-lossy-04.imi"
+                  },
+                  {
+                        "id": "8k-jxl-lossy",
+                        "codec": "jxl-lossy",
+                        "label": "JPEG XL Lossy (libjxl e9)",
+                        "sizeLabel": "8K",
+                        "width": 7680,
+                        "height": 4320,
+                        "bytes": 2074219,
+                        "sha256": "3789bb3a380d17961f9bab6db285f838221aa89d47f284c3a66e7333e35dc83e",
+                        "mime": "image/jxl",
+                        "lossless": false,
+                        "url": "/benchmarks/3789bb3a380d17961f9bab6db285f838221aa89d47f284c3a66e7333e35dc83e/jxl-lossy-06.jxl"
+                  },
+                  {
+                        "id": "8k-avif",
+                        "codec": "avif",
+                        "label": "AVIF Lossy (libaom cpu-0)",
+                        "sizeLabel": "8K",
+                        "width": 7680,
+                        "height": 4320,
+                        "bytes": 2513712,
+                        "sha256": "23debccf3521f08ffbebcb9a2d5e7ecf05da2d4c9a7c58172a7571e9498ae6f4",
+                        "mime": "image/avif",
+                        "lossless": false,
+                        "url": "/benchmarks/23debccf3521f08ffbebcb9a2d5e7ecf05da2d4c9a7c58172a7571e9498ae6f4/avif-04.avif"
+                  },
+                  {
+                        "id": "8k-jpeg",
+                        "codec": "jpeg",
+                        "label": "Progressive JPEG (q80)",
+                        "sizeLabel": "8K",
+                        "width": 7680,
+                        "height": 4320,
+                        "bytes": 2826027,
+                        "sha256": "326606d9ae1027d69983c1a6f326d4ba315c9b0fa12d9e747faec7c52b144f81",
+                        "mime": "image/jpeg",
+                        "lossless": false,
+                        "url": "/benchmarks/326606d9ae1027d69983c1a6f326d4ba315c9b0fa12d9e747faec7c52b144f81/progressive.jpg"
+                  },
+                  {
+                        "id": "8k-webp-lossy",
+                        "codec": "webp-lossy",
+                        "label": "WebP Lossy (libwebp m6)",
+                        "sizeLabel": "8K",
+                        "width": 7680,
+                        "height": 4320,
+                        "bytes": 3933874,
+                        "sha256": "cc47d97e333d76acd3555b5b13ccfb83e7c35815d361b088d814f85ae3d31485",
+                        "mime": "image/webp",
+                        "lossless": false,
+                        "url": "/benchmarks/cc47d97e333d76acd3555b5b13ccfb83e7c35815d361b088d814f85ae3d31485/webp-lossy-04.webp"
+                  }
+            ]
+      }
+];
 
     // Measurement columns. The 8-worker IMI column is first and is the default sort after a run.
     const COLUMNS = {
@@ -447,7 +1310,9 @@
         const best = Math.max(...rows.map(r => r.cells[k]?.mps ?? -1));
         for (const r of rows) if (r.cells[k]) r.cells[k].best = best > 0 && r.cells[k].mps === best;
       }
-      const sorted = [...rows].sort((a, b) => {
+      const mf = $('mode-filter')?.value || 'all';
+      const visible = rows.filter(r => mf === 'all' || r.kind === mf);
+      const sorted = [...visible].sort((a, b) => {
         const va = sortValue(a, sort.key), vb = sortValue(b, sort.key);
         if (va == null && vb == null) return 0;
         if (va == null) return 1;
@@ -545,7 +1410,7 @@
         Object.assign(cell, { ms, mps: (row.width * row.height) / (ms * 1000), workersUsed: col.path === 'regions' ? workersUsed : null, status: 'done' });
       } catch (err) {
         if (signal?.aborted) { delete row.cells[key]; throw err; }
-        cell.status = row.codecKey === 'jxl' ? 'browser cannot decode JPEG XL' : `error: ${err.message}`;
+        cell.status = row.codecKey === 'jxl' ? 'browser cannot decode JPEG XL' : row.codec === 'avif-lossless' ? `browser rejected lossless AVIF (${err.message})` : `error: ${err.message}`;
         cell.mps = null;
       } finally {
         decoder?.close();
@@ -593,7 +1458,8 @@
       const row = id && rows.find(r => r.id === id);
       if (row && !controller?.signal.aborted && $('live-run').disabled === false) runRows([row]);
     });
-    $('live-run').onclick = () => runRows(rows);
+    $('live-run').onclick = () => { const mf = $('mode-filter')?.value || 'all'; runRows(rows.filter(r => mf === 'all' || r.kind === mf)); };
+    $('mode-filter').onchange = renderLive;
     $('live-stop').onclick = () => controller?.abort();
 
     function selectScene(scene) {
@@ -651,18 +1517,296 @@
     $('batch-body').innerHTML = BATCH.map(([m, ...v]) => `<tr data-codec="imi"><th scope="row"><span class="codec-chip" data-codec="imi">IMI ${m}</span></th>${v.map((x, i) => `<td class="num${i === 0 ? ' headline' : ''}">${x.toFixed(1)} MP/s</td>`).join('')}</tr>`).join('');
 
     const NATIVE = [
-      ['Photos (RGB8)', 'IMI lossless effort 7.5', '5.3431 bpp', '1105.51 MPx/s', '258.45 MPx/s', 'quick_pixels_production'],
-      ['Photos (RGB8)', 'IMI lossless effort 0', '6.0726 bpp', '1120.55 MPx/s', '269.71 MPx/s', 'quick_pixels_production'],
-      ['Photos (RGB8)', 'IMI Quick', '10.7170 bpp', '771.37 MPx/s', '163.49 MPx/s', 'quick_pixels_production'],
-      ['Screenshots (RGB8)', 'IMI Quick', '1.6895 bpp', '1457.89 MPx/s', '725.17 MPx/s', 'quick_pixels_production'],
-      ['Text (Gray8)', 'IMI Quick', '0.8319 bpp', '2358.22 MPx/s', '1428.42 MPx/s', 'quick_pixels_production'],
-      ['Pixel art (RGBA8)', 'IMI Quick', '0.2945 bpp', '1822.38 MPx/s', '1713.17 MPx/s', 'quick_pixels_production'],
-      ['Photon counts (u32)', 'IMI lossless effort 7.5', '0.636 bits/sample', '2538 MS/s', '479 MS/s', 'science_baselines'],
-      ['Astronomy CCD (u16)', 'IMI lossless effort 7.5', '4.975 bits/sample', '2675 MS/s', '557 MS/s', 'science_baselines'],
-      ['Elevation models (f32)', 'IMI lossless effort 7.5', '12.411 bits/sample', '2503 MS/s', '427 MS/s', 'science_baselines'],
-      ['Microscopy (u16)', 'IMI lossless effort 7.5', '9.359 bits/sample', '3266 MS/s', '613 MS/s', 'science_baselines'],
-    ];
-    $('native-body').innerHTML = NATIVE.map(([c, m, s, w8, w1, src]) => `<tr data-codec="imi"><th scope="row">${c}</th><td><span class="codec-chip" data-codec="imi">${m}</span></td><td class="num">${s}</td><td class="num headline">${w8}</td><td class="num">${w1}</td><td><small>${src}</small></td></tr>`).join('');
+      [
+            "4K & 8K Photos (5)",
+            "imi",
+            "IMI Compact (e10 · rANS+Zstd)",
+            "7.379 bpp",
+            "4,780.2 MP/s",
+            "476.8 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "4K & 8K Photos (5)",
+            "imi",
+            "IMI Fast (misa77 Compact)",
+            "8.549 bpp",
+            "8,658.6 MP/s",
+            "1,042.4 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "4K & 8K Photos (5)",
+            "imi",
+            "IMI Fast (MinLZ v1.1)",
+            "9.477 bpp",
+            "8,069.1 MP/s",
+            "1,097.6 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "4K & 8K Photos (5)",
+            "imi",
+            "IMI Fastest (misa77 zero-alloc)",
+            "11.210 bpp",
+            "10,774.2 MP/s",
+            "1,597.4 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "4K & 8K Photos (5)",
+            "jxl",
+            "JPEG XL (libjxl 0.11.1 e9)",
+            "6.474 bpp",
+            "91.8 MP/s",
+            "8.9 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "4K & 8K Photos (5)",
+            "webp",
+            "WebP (libwebp 1.5.0 m6)",
+            "7.458 bpp",
+            "— (1t only)",
+            "93.8 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "4K & 8K Photos (5)",
+            "avif",
+            "AVIF-LL (libavif 1.3.0 / dav1d 1.5.3)",
+            "10.567 bpp",
+            "93.0 MP/s",
+            "16.1 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "4K & 8K Photos (5)",
+            "png",
+            "PNG (oxipng 10.2.0 / libpng 1.6.57)",
+            "9.567 bpp",
+            "— (1t only)",
+            "103.2 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "CID22 512² Photos (41)",
+            "imi",
+            "IMI Compact (e10 · rANS+Zstd)",
+            "8.503 bpp",
+            "1,610.5 MP/s",
+            "480.0 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "CID22 512² Photos (41)",
+            "imi",
+            "IMI Fast (misa77 Compact)",
+            "10.235 bpp",
+            "3,279.4 MP/s",
+            "1,088.4 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "CID22 512² Photos (41)",
+            "imi",
+            "IMI Fast (MinLZ v1.1)",
+            "10.652 bpp",
+            "3,381.2 MP/s",
+            "1,248.9 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "CID22 512² Photos (41)",
+            "imi",
+            "IMI Fastest (misa77 zero-alloc)",
+            "13.393 bpp",
+            "4,241.5 MP/s",
+            "1,669.5 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "CID22 512² Photos (41)",
+            "jxl",
+            "JPEG XL (libjxl 0.11.1 e9)",
+            "7.593 bpp",
+            "22.0 MP/s",
+            "8.2 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "CID22 512² Photos (41)",
+            "webp",
+            "WebP (libwebp 1.5.0 m6)",
+            "8.214 bpp",
+            "— (1t only)",
+            "89.6 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "CID22 512² Photos (41)",
+            "avif",
+            "AVIF-LL (libavif 1.3.0 / dav1d 1.5.3)",
+            "9.915 bpp",
+            "16.4 MP/s",
+            "17.2 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "CID22 512² Photos (41)",
+            "png",
+            "PNG (oxipng 10.2.0 / libpng 1.6.57)",
+            "10.624 bpp",
+            "— (1t only)",
+            "91.0 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "UI Screenshots gb82-sc (11)",
+            "imi",
+            "IMI Compact (e10 · rANS+Zstd)",
+            "0.620 bpp",
+            "7,116.1 MP/s",
+            "1,323.5 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "UI Screenshots gb82-sc (11)",
+            "imi",
+            "IMI Fast (misa77 Compact)",
+            "0.858 bpp",
+            "13,652.0 MP/s",
+            "2,457.4 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "UI Screenshots gb82-sc (11)",
+            "imi",
+            "IMI Fast (MinLZ v1.1)",
+            "0.989 bpp",
+            "12,009.7 MP/s",
+            "2,204.1 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "UI Screenshots gb82-sc (11)",
+            "imi",
+            "IMI Fastest (misa77 zero-alloc)",
+            "0.977 bpp",
+            "17,460.6 MP/s",
+            "3,660.2 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "UI Screenshots gb82-sc (11)",
+            "jxl",
+            "JPEG XL (libjxl 0.11.1 e9)",
+            "0.556 bpp",
+            "192.3 MP/s",
+            "23.8 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "UI Screenshots gb82-sc (11)",
+            "webp",
+            "WebP (libwebp 1.5.0 m6)",
+            "0.493 bpp",
+            "— (1t only)",
+            "762.2 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "UI Screenshots gb82-sc (11)",
+            "avif",
+            "AVIF-LL (libavif 1.3.0 / dav1d 1.5.3)",
+            "2.449 bpp",
+            "223.0 MP/s",
+            "57.9 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "UI Screenshots gb82-sc (11)",
+            "png",
+            "PNG (oxipng 10.2.0 / libpng 1.6.57)",
+            "0.822 bpp",
+            "— (1t only)",
+            "262.8 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "Science Line Plots (8)",
+            "imi",
+            "IMI Compact (e10 · rANS+Zstd)",
+            "0.179 bpp",
+            "2,818.3 MP/s",
+            "359.1 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "Science Line Plots (8)",
+            "imi",
+            "IMI Fast (misa77 Compact)",
+            "0.436 bpp",
+            "9,574.9 MP/s",
+            "2,838.0 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "Science Line Plots (8)",
+            "imi",
+            "IMI Fast (MinLZ v1.1)",
+            "0.900 bpp",
+            "8,563.3 MP/s",
+            "2,436.1 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "Science Line Plots (8)",
+            "imi",
+            "IMI Fastest (misa77 zero-alloc)",
+            "0.707 bpp",
+            "9,802.1 MP/s",
+            "3,138.5 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "Science Line Plots (8)",
+            "jxl",
+            "JPEG XL (libjxl 0.11.1 e9)",
+            "0.310 bpp",
+            "141.0 MP/s",
+            "24.7 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "Science Line Plots (8)",
+            "webp",
+            "WebP (libwebp 1.5.0 m6)",
+            "0.406 bpp",
+            "— (1t only)",
+            "742.3 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "Science Line Plots (8)",
+            "avif",
+            "AVIF-LL (libavif 1.3.0 / dav1d 1.5.3)",
+            "0.717 bpp",
+            "274.2 MP/s",
+            "85.5 MP/s",
+            "lossless_comparison_2026-12-14"
+      ],
+      [
+            "Science Line Plots (8)",
+            "png",
+            "PNG (oxipng 10.2.0 / libpng 1.6.57)",
+            "0.559 bpp",
+            "— (1t only)",
+            "677.1 MP/s",
+            "lossless_comparison_2026-12-14"
+      ]
+];
+    $('native-body').innerHTML = NATIVE.map(([c, ck, m, s, w16, w1, src]) => `<tr data-codec="${ck}"><th scope="row">${c}</th><td><span class="codec-chip" data-codec="${ck}">${m}</span></td><td class="num">${s}</td><td class="num headline">${w16}</td><td class="num">${w1}</td><td><small>${src}</small></td></tr>`).join('');
   </script>
 </body>
 </html>

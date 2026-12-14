@@ -2,8 +2,9 @@
 //! encoder's own validation reports invalid combinations.
 
 use imij::{
-    ChannelSampling, Channels, Cicp, DecodeSpeed, FastLzBackend, ImiEncoderConfig, LosslessTuning,
-    LossyChannelLayout, LossyColor, LossyEntropy, LossyTransform, LossyTuning, SampleType,
+    ChannelSampling, Channels, Cicp, DecodeSpeed, FastLzBackend, FastLzFilterSearch, FastLzPreset,
+    ImiEncoderConfig, LosslessTuning, LossyChannelLayout, LossyColor, LossyEntropy, LossyTransform,
+    LossyTuning, SampleType,
 };
 
 pub struct RawInput {
@@ -248,6 +249,21 @@ impl EncodeArgs {
                 "--predictor-mask" => {
                     ll.predictor_mask = u32v(val!("--predictor-mask"), "predictor-mask")? as u8
                 }
+                "--fast-lz" => {
+                    ll = ll.with_fast_lz(match val!("--fast-lz") {
+                        "off" | "none" | "auto" => None,
+                        "ultrafast" => Some(FastLzPreset::UltraFast),
+                        "light" => Some(FastLzPreset::Light),
+                        "heavy" => Some(FastLzPreset::Heavy),
+                        "compact-fast" => Some(FastLzPreset::CompactFast),
+                        "compact" => Some(FastLzPreset::Compact),
+                        p => {
+                            return Err(format!(
+                                "bad fast-lz {p:?} (off|ultrafast|light|heavy|compact-fast|compact)"
+                            ));
+                        }
+                    });
+                }
                 "--fast-lz-backend" => {
                     ll = ll.with_fast_lz_backend(match val!("--fast-lz-backend") {
                         "auto" => FastLzBackend::Auto,
@@ -258,8 +274,45 @@ impl EncodeArgs {
                         }
                     });
                 }
+                "--fast-lz-filters" => {
+                    ll = ll.with_fast_lz_filters(match val!("--fast-lz-filters") {
+                        "auto" => FastLzFilterSearch::Auto,
+                        "single" => FastLzFilterSearch::Single,
+                        "sampled" => FastLzFilterSearch::Sampled,
+                        "exact" => FastLzFilterSearch::Exact,
+                        f => {
+                            return Err(format!(
+                                "bad fast-lz-filters {f:?} (auto|single|sampled|exact)"
+                            ));
+                        }
+                    });
+                }
+                "--allow-rans-v2" => {
+                    ll = ll.with_allow_rans_v2(onoff(val!("--allow-rans-v2"), "allow-rans-v2")?);
+                }
+                "--allow-zstd-groups" => {
+                    ll = ll.with_allow_zstd_groups(onoff(
+                        val!("--allow-zstd-groups"),
+                        "allow-zstd-groups",
+                    )?);
+                }
                 "--rans-nctx" => {
                     ll = ll.with_rans_nctx(onoff(val!("--rans-nctx"), "rans-nctx")?);
+                }
+                "--rans-nctx-adaptive-color" => {
+                    ll = ll.with_rans_nctx_adaptive_color(onoff(
+                        val!("--rans-nctx-adaptive-color"),
+                        "rans-nctx-adaptive-color",
+                    )?);
+                }
+                "--value-tables" => {
+                    ll.value_tables = onoff(val!("--value-tables"), "value-tables")?;
+                }
+                "--float-shift" => {
+                    ll.float_shift = onoff(val!("--float-shift"), "float-shift")?;
+                }
+                "--raw-bytes-only" => {
+                    ll = ll.with_raw_bytes_only(onoff(val!("--raw-bytes-only"), "raw-bytes-only")?);
                 }
                 "--max-error" => {
                     let v = val!("--max-error");
@@ -359,6 +412,24 @@ impl EncodeArgs {
                 "--matrix" => {
                     ly.set_matrix(u32v(val!("--matrix"), "matrix")? as u8);
                 }
+                "--ac-scale" => {
+                    let s = f32v(val!("--ac-scale"), "ac-scale")?;
+                    if ![0.25f32, 0.5, 1.0, 2.0, 4.0].contains(&s) {
+                        return Err(format!("bad ac-scale {s} (0.25|0.5|1|2|4)"));
+                    }
+                    ly.ac_scale = s;
+                }
+                "--exact-blocks" => {
+                    ly.exact_blocks = match val!("--exact-blocks") {
+                        "auto" => None,
+                        "off" => Some(0.0),
+                        v => Some(f32v(v, "exact-blocks")?),
+                    };
+                }
+                "--local-ans-contexts" => {
+                    ly.local_ans_contexts =
+                        onoff(val!("--local-ans-contexts"), "local-ans-contexts")?;
+                }
                 other => return Err(format!("unknown option {other:?}")),
             }
         }
@@ -427,6 +498,75 @@ mod quick_bits_tests {
             &["--quick", "--quick-bits"],
         ] {
             assert!(parse(args).is_err());
+        }
+    }
+
+    #[test]
+    fn v4_lossless_and_lossy_flags_parse_and_reject_invalid() {
+        let parse = |args: &[&str]| {
+            EncodeArgs::parse(&args.iter().map(|v| v.to_string()).collect::<Vec<_>>())
+        };
+        let p = parse(&[
+            "--lossless",
+            "--decode-speed",
+            "fast",
+            "--fast-lz",
+            "heavy",
+            "--fast-lz-backend",
+            "minlz",
+            "--fast-lz-filters",
+            "exact",
+            "--allow-rans-v2",
+            "off",
+            "--allow-zstd-groups",
+            "on",
+            "--rans-nctx",
+            "on",
+            "--rans-nctx-adaptive-color",
+            "off",
+            "--value-tables",
+            "off",
+            "--float-shift",
+            "off",
+            "--raw-bytes-only",
+            "on",
+        ])
+        .unwrap();
+        let ll = p.mode.lossless_tuning().unwrap();
+        assert_eq!(ll.fast_lz, Some(FastLzPreset::Heavy));
+        assert_eq!(ll.fast_lz_backend, FastLzBackend::Minlz);
+        assert_eq!(ll.fast_lz_filters, FastLzFilterSearch::Exact);
+        assert!(!ll.allow_rans_v2);
+        assert!(ll.allow_zstd_groups);
+        assert!(ll.rans_nctx);
+        assert!(!ll.rans_nctx_adaptive_color);
+        assert!(!ll.value_tables);
+        assert!(!ll.float_shift);
+        assert!(ll.raw_bytes_only);
+
+        let ly = parse(&[
+            "--lossy",
+            "--quality",
+            "75",
+            "--ac-scale",
+            "0.5",
+            "--exact-blocks",
+            "0.25",
+            "--local-ans-contexts",
+            "on",
+        ])
+        .unwrap();
+        assert_eq!(ly.mode.lossy_tuning().unwrap().ac_scale, 0.5);
+        assert_eq!(ly.mode.lossy_tuning().unwrap().exact_blocks, Some(0.25));
+        assert!(ly.mode.lossy_tuning().unwrap().local_ans_contexts);
+
+        for bad in [
+            &["--lossless", "--fast-lz", "bogus"][..],
+            &["--lossless", "--fast-lz-filters", "bogus"],
+            &["--lossy", "--ac-scale", "3.0"],
+            &["--lossy", "--exact-blocks", "nope"],
+        ] {
+            assert!(parse(bad).is_err(), "expected error for {bad:?}");
         }
     }
 }
