@@ -227,3 +227,124 @@ fn invalid_or_duplicate_diffuse_white_is_rejected() {
         Err(imij::Error::InvalidInput(_))
     ));
 }
+
+#[test]
+#[allow(deprecated)]
+fn authoritative_cicp_precedence_and_hdr_diffuse_white() {
+    use std::borrow::Cow;
+    use zencodec::decode::{Decode, DecodeJob, DecoderConfig};
+    use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
+    use zenpixels::{
+        ColorAuthority, ColorPrimaries, PixelDescriptor, PixelFormat, PixelSlice, TransferFunction,
+    };
+
+    let pixels = vec![42u8; 4 * 3 * 3];
+    let icc_bytes = vec![0xABu8; 64];
+
+    // 1. Specified CICP (sRGB default, PQ, HLG) + ancillary iCCP: CICP is authoritative,
+    //    and PQ/HLG without explicit dWHI still report BT.2408 203 cd/m².
+    for (cicp, expected_transfer, expect_bt2408) in [
+        (imij::Cicp::SRGB, TransferFunction::Srgb, false),
+        (imij::Cicp::BT2100_PQ, TransferFunction::Pq, true),
+        (imij::Cicp::BT2100_HLG, TransferFunction::Hlg, true),
+    ] {
+        let mut info = ImageInfo::new(4, 3, Channels::Rgb, SampleType::U8);
+        info.cicp = cicp;
+        assert!(info.has_specified_cicp());
+        let file = imij::ImiEncoderConfig::default()
+            .encode_samples(
+                imij::ImageRef::new(&pixels, info.row_bytes(), &info),
+                &Metadata {
+                    icc: Some(icc_bytes.clone()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let out = imij::codec::DecodeConfig::default()
+            .job()
+            .decoder(Cow::Borrowed(&file), &[])
+            .unwrap()
+            .decode()
+            .unwrap();
+        let sc = &out.info().source_color;
+        assert_eq!(sc.color_authority, ColorAuthority::Cicp);
+        assert_eq!(out.pixels().descriptor().transfer, expected_transfer);
+        assert_eq!(sc.icc_profile.as_deref(), Some(icc_bytes.as_slice()));
+        assert_eq!(
+            sc.diffuse_white,
+            expect_bt2408.then_some(zenpixels::hdr::DiffuseWhite::BT2408)
+        );
+    }
+
+    // 2. ICC-authoritative RGB via zencodec (Unknown primaries/transfer + ICC) emits
+    //    explicit Cicp::UNSPECIFIED in the header and decodes with ColorAuthority::Icc.
+    let icc_desc = PixelDescriptor::from_pixel_format(PixelFormat::Rgb8)
+        .with_primaries(ColorPrimaries::Unknown)
+        .with_transfer(TransferFunction::Unknown);
+    let mut zmeta = zencodec::Metadata::none();
+    zmeta.icc_profile = Some(std::sync::Arc::from(icc_bytes.as_slice()));
+    let encoded = imij::ImiEncoderConfig::default()
+        .job()
+        .with_metadata_policy(zmeta.clone(), zencodec::MetadataPolicy::PreserveExact)
+        .encoder()
+        .unwrap()
+        .encode(PixelSlice::new(&pixels, 4, 3, 12, icc_desc).unwrap())
+        .unwrap();
+    let (probed_info, probed_meta) = imij::probe(encoded.data()).unwrap();
+    assert_eq!(probed_info.cicp, imij::Cicp::UNSPECIFIED);
+    assert!(!probed_info.has_specified_cicp());
+    assert_eq!(probed_meta.icc.as_deref(), Some(icc_bytes.as_slice()));
+    let out = imij::codec::DecodeConfig::default()
+        .job()
+        .decoder(Cow::Borrowed(encoded.data()), &[])
+        .unwrap()
+        .decode()
+        .unwrap();
+    assert_eq!(out.info().source_color.color_authority, ColorAuthority::Icc);
+    assert_eq!(out.info().source_color.diffuse_white, None);
+
+    // 3. EncodePolicy embed_icc = Some(false) strips ancillary ICC on CICP-authoritative
+    //    RGB, but refuses to drop authoritative ICC when CICP is UNSPECIFIED.
+    let mut strip = zencodec::encode::EncodePolicy::default();
+    strip.embed_icc = Some(false);
+    let stripped = imij::ImiEncoderConfig::default()
+        .job()
+        .with_metadata_policy(zmeta.clone(), zencodec::MetadataPolicy::PreserveExact)
+        .with_policy(strip)
+        .encoder()
+        .unwrap()
+        .encode(PixelSlice::new(&pixels, 4, 3, 12, PixelDescriptor::RGB8_SRGB).unwrap())
+        .unwrap();
+    assert!(imij::probe(stripped.data()).unwrap().1.icc.is_none());
+    assert!(matches!(
+        imij::ImiEncoderConfig::default()
+            .job()
+            .with_metadata_policy(zmeta, zencodec::MetadataPolicy::PreserveExact)
+            .with_policy(strip)
+            .encoder()
+            .unwrap()
+            .encode(PixelSlice::new(&pixels, 4, 3, 12, icc_desc).unwrap()),
+        Err(imij::Error::Unsupported(_))
+    ));
+
+    // 4. PlaneDescriptor follows the same authoritative-CICP rule.
+    let mut pb = imij::planes::PlaneSetBuilder::new(stripped.data()).unwrap();
+    let att = pb
+        .add_attachment(
+            imij::planes::AttachmentDescriptor::new("icc", "application/vnd.iccprofile"),
+            &icc_bytes,
+        )
+        .unwrap();
+    let srgb_plane = imij::planes::PlaneDescriptor::new("r", SampleType::U8).with_icc_profile(att);
+    assert!(srgb_plane.has_specified_cicp());
+    assert_eq!(srgb_plane.color_authority(), ColorAuthority::Cicp);
+    let icc_plane = imij::planes::PlaneDescriptor::new("r", SampleType::U8)
+        .with_cicp(imij::Cicp::UNSPECIFIED)
+        .with_icc_profile(att);
+    assert!(!icc_plane.has_specified_cicp());
+    assert_eq!(icc_plane.color_authority(), ColorAuthority::Icc);
+    let scalar_plane = imij::planes::PlaneDescriptor::new("z", SampleType::U16)
+        .with_role(imij::planes::PlaneRole::Scalar);
+    assert!(!scalar_plane.has_specified_cicp());
+    assert_eq!(scalar_plane.color_authority(), ColorAuthority::Cicp);
+}

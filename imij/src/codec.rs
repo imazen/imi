@@ -1022,14 +1022,17 @@ fn encode_description_for(
         return Err(Error::InvalidInput("metadata and pixel ICC disagree"));
     }
     let icc = meta.icc_profile.as_ref().or(context_icc);
-    if policy.embed_icc == Some(false) && icc.is_some() {
+    if policy.embed_icc == Some(false) && info.is_icc_authoritative(icc.is_some()) {
         return Err(Error::Unsupported(
             "dropping authoritative ICC without color conversion",
         ));
     }
     let mut output = Metadata {
         diffuse_white: meta.diffuse_white.or(context_white),
-        icc: icc.map(|v| copy_metadata(v)).transpose()?,
+        icc: icc
+            .filter(|_| policy.embed_icc != Some(false))
+            .map(|v| copy_metadata(v))
+            .transpose()?,
         exif: meta
             .exif
             .as_ref()

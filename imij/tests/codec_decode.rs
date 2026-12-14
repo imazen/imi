@@ -266,8 +266,59 @@ fn metadata_policy_and_compressed_expansion_admission() {
     assert!(out.info().embedded_metadata.is_empty());
     let native = out.extras::<DecodedMetadata>().unwrap();
     assert!(native.metadata.exif.is_none() && native.metadata.xmp.is_none());
-    let (icc, _) = file(
+    // Specified header CICP (default sRGB) is authoritative over ancillary iCCP.
+    let (ancillary_icc, _) = file(
         &info,
+        &Metadata {
+            icc: Some(vec![0; 128]),
+            ..Default::default()
+        },
+    );
+    let out = DecodeConfig::default()
+        .job()
+        .decoder(Cow::Borrowed(&ancillary_icc), &[])
+        .unwrap()
+        .decode()
+        .unwrap();
+    assert_eq!(
+        out.info().source_color.color_authority,
+        zencodec::ColorAuthority::Cicp
+    );
+    assert_eq!(
+        out.pixels().descriptor().transfer,
+        zenpixels::TransferFunction::Srgb
+    );
+    assert_eq!(
+        out.pixels().descriptor().primaries,
+        zenpixels::ColorPrimaries::Bt709
+    );
+    assert_eq!(
+        out.pixels().color_context().unwrap().cicp,
+        Some(zenpixels::Cicp::SRGB)
+    );
+    assert_eq!(
+        out.info().source_color.icc_profile.as_deref(),
+        Some(&[0u8; 128][..])
+    );
+    // Strict policy strips ancillary iCCP cleanly when CICP is authoritative.
+    let strict_out = DecodeConfig::default()
+        .job()
+        .with_policy(zencodec::decode::DecodePolicy::strict())
+        .decoder(Cow::Borrowed(&ancillary_icc), &[])
+        .unwrap()
+        .decode()
+        .unwrap();
+    assert!(strict_out.info().source_color.icc_profile.is_none());
+    assert_eq!(
+        strict_out.info().source_color.color_authority,
+        zencodec::ColorAuthority::Cicp
+    );
+
+    // Explicit Cicp::UNSPECIFIED + iCCP makes ICC authoritative.
+    let mut unspec = info.clone();
+    unspec.cicp = imij::Cicp::UNSPECIFIED;
+    let (icc, _) = file(
+        &unspec,
         &Metadata {
             icc: Some(vec![0; 128]),
             ..Default::default()
@@ -652,9 +703,10 @@ fn diffuse_white_native_absence_and_shared_hdr_convention_are_distinct() {
                     icc: icc.clone(),
                     ..Default::default()
                 };
+                // Specified header CICP (CP=1) is authoritative over ancillary iCCP,
+                // so PQ/HLG without explicit dWHI still report BT.2408 203 cd/m².
                 let expected = explicit.or_else(|| {
-                    (icc.is_none() && matches!(transfer, 16 | 18))
-                        .then_some(zenpixels::hdr::DiffuseWhite::BT2408)
+                    matches!(transfer, 16 | 18).then_some(zenpixels::hdr::DiffuseWhite::BT2408)
                 });
                 let (enc, raw) = file(&info, &meta);
                 let job = DecodeConfig::default().job();

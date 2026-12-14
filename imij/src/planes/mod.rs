@@ -226,8 +226,9 @@ impl PlaneDescriptor {
         self.cicp = cicp;
         self
     }
-    /// Opaque original ICC bytes in a separately bounded attachment. The caller
-    /// is responsible for consistency between this profile and declared CICP.
+    /// Opaque ICC profile bytes in a separately bounded attachment. Specified
+    /// CICP is always authoritative over `icc_profile`; `icc_profile` defines
+    /// the plane's active color space only when `cicp == Cicp::UNSPECIFIED`.
     pub fn with_icc_profile(mut self, id: AttachmentId) -> Self {
         self.icc_profile = Some(id);
         self
@@ -237,6 +238,22 @@ impl PlaneDescriptor {
     }
     pub fn icc_profile(&self) -> Option<AttachmentId> {
         self.icc_profile
+    }
+    /// Returns `true` when this plane's CICP declaration is specified and
+    /// therefore authoritative over any attached ICC profile.
+    pub fn has_specified_cicp(&self) -> bool {
+        self.cicp != Cicp::UNSPECIFIED
+    }
+    /// Active color authority for this plane under the V4 authoritative-CICP rule.
+    pub fn color_authority(&self) -> zenpixels::ColorAuthority {
+        if !self.has_specified_cicp()
+            && self.role != PlaneRole::Scalar
+            && self.icc_profile.is_some()
+        {
+            zenpixels::ColorAuthority::Icc
+        } else {
+            zenpixels::ColorAuthority::Cicp
+        }
     }
     /// Right-aligned significant integer bits for newly encoded native levels.
     /// Lossy normalization uses this range; lossless coding preserves storage

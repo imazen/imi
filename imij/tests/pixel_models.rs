@@ -267,7 +267,13 @@ fn shared_models_keep_native_descriptors_and_icc_without_rgb_relabelling() {
         PixelDescriptor::CMYK8.with_primaries(ColorPrimaries::Unknown),
     ] {
         for with_icc in [false, true] {
-            let descriptor = if with_icc {
+            let expected_authority =
+                if with_icc && descriptor.layout() == zenpixels::ChannelLayout::Cmyk {
+                    zencodec::ColorAuthority::Icc
+                } else {
+                    zencodec::ColorAuthority::Cicp
+                };
+            let expected_descriptor = if descriptor.layout() == zenpixels::ChannelLayout::Cmyk {
                 descriptor.with_primaries(ColorPrimaries::Unknown)
             } else {
                 descriptor
@@ -295,7 +301,7 @@ fn shared_models_keep_native_descriptors_and_icc_without_rgb_relabelling() {
                 .unwrap()
                 .decode()
                 .unwrap();
-            assert_eq!(output.pixels().descriptor(), descriptor);
+            assert_eq!(output.pixels().descriptor(), expected_descriptor);
             assert_eq!(
                 output.info().has_alpha,
                 descriptor.alpha().is_some_and(|mode| mode.has_alpha())
@@ -305,8 +311,8 @@ fn shared_models_keep_native_descriptors_and_icc_without_rgb_relabelling() {
             if descriptor.layout() == zenpixels::ChannelLayout::Cmyk {
                 assert_eq!(color.cicp.unwrap().color_primaries, 2);
             }
+            assert_eq!(color.color_authority, expected_authority);
             if with_icc {
-                assert_eq!(color.color_authority, zencodec::ColorAuthority::Icc);
                 assert_eq!(
                     color.icc_profile.as_deref(),
                     Some(&b"opaque source ICC bytes"[..])

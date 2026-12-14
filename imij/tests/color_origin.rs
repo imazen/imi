@@ -309,7 +309,8 @@ fn shared_animation_job_retains_historical_color_without_active_icc() {
 // Also checks the legacy job `with_policy`, deprecated in zencodec 0.2; imij enforces it.
 #[allow(deprecated)]
 fn historical_cicp_does_not_override_current_icc() {
-    let info = ImageInfo::new(1, 1, Channels::Rgb, SampleType::U8);
+    let mut info = ImageInfo::new(1, 1, Channels::Rgb, SampleType::U8);
+    info.cicp = imij::Cicp::UNSPECIFIED;
     let mut metadata = Metadata {
         icc: Some(vec![7; 128]),
         ..Default::default()

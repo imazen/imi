@@ -522,6 +522,18 @@ impl ImageInfo {
             significant_bits: [0; 4],
         }
     }
+    /// Returns `true` when header CICP is specified (not `Cicp::UNSPECIFIED`),
+    /// making header CICP authoritative over any ancillary `iCCP` chunk.
+    pub fn has_specified_cicp(&self) -> bool {
+        self.cicp != Cicp::UNSPECIFIED
+    }
+    /// Returns `true` when an attached `iCCP` chunk is the authoritative color
+    /// description (only when header CICP is unspecified and the channel model
+    /// is not non-color `Scalar`).
+    #[cfg_attr(not(any(feature = "encode", feature = "std")), allow(dead_code))]
+    pub(crate) fn is_icc_authoritative(&self, has_icc: bool) -> bool {
+        has_icc && !self.has_specified_cicp() && self.channels != Channels::Scalar
+    }
     /// Declares each channel's right-aligned integer code range. This does
     /// not truncate samples or describe color-transform intermediate widths.
     pub fn with_significant_bits(mut self, bits: &[u8]) -> Result<Self, Error> {

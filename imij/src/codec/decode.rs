@@ -199,7 +199,8 @@ impl DecodeRequest {
         preferred: &[PixelDescriptor],
         reserved: u64,
     ) -> Result<Description, Error> {
-        self.header(data)?;
+        let hdr = self.header(data)?;
+        let icc_authoritative = hdr.info.is_icc_authoritative(true);
         let mut session = self.session(reserved)?;
         let crate::decode_resources::Inspection {
             info: native,
@@ -210,9 +211,12 @@ impl DecodeRequest {
         } = session.inspect(data, |tag| {
             Ok(match &tag {
                 b"iCCP" if !self.policy.resolve_icc(true) => {
-                    return Err(Error::Unsupported(
-                        "dropping authoritative ICC without color conversion",
-                    ));
+                    if icc_authoritative {
+                        return Err(Error::Unsupported(
+                            "dropping authoritative ICC without color conversion",
+                        ));
+                    }
+                    false
                 }
                 b"cORg" => self.policy.resolve_icc(true),
                 b"eXIf" => self.policy.resolve_exif(true),
@@ -527,7 +531,8 @@ fn common_info(
             "CICP does not describe native pixel model",
         ));
     }
-    let mut descriptor = if metadata.icc.is_some() || native.channels == crate::Channels::Cmyk {
+    let icc_authoritative = native.is_icc_authoritative(metadata.icc.is_some());
+    let mut descriptor = if icc_authoritative || native.channels == crate::Channels::Cmyk {
         PixelDescriptor::from_pixel_format(format)
             .with_primaries(zenpixels::ColorPrimaries::Unknown)
     } else {
@@ -550,7 +555,7 @@ fn common_info(
         .with_cicp(cicp)
         .with_bit_depth(native.sample.depth() as u8)
         .with_channel_count(native.channels.count() as u8)
-        .with_color_authority(if metadata.icc.is_some() {
+        .with_color_authority(if icc_authoritative {
             zencodec::ColorAuthority::Icc
         } else {
             zencodec::ColorAuthority::Cicp
@@ -596,9 +601,10 @@ fn common_info(
         ));
     }
     // The wire retains absence. The shared view supplies the HDR reference-white
-    // convention only when CICP is authoritative; ICC may describe another space.
+    // convention whenever CICP is authoritative for PQ or HLG (even if an
+    // ancillary iCCP chunk is attached).
     color.diffuse_white = metadata.diffuse_white.or_else(|| {
-        (metadata.icc.is_none() && matches!(native.cicp.transfer_characteristics, 16 | 18))
+        (!icc_authoritative && matches!(native.cicp.transfer_characteristics, 16 | 18))
             .then_some(zenpixels::hdr::DiffuseWhite::BT2408)
     });
     info.source_color = color;

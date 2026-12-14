@@ -131,6 +131,14 @@ V4 structural and admission failures return directly; they must not trigger
 an unadmitted checksum rescan on an error path. For parseable files, supported
 container checksums are verified under the request's work/cancellation policy.
 
+**Authoritative CICP.** In V4, specified header CICP (standard `F_CICP`,
+including omitted `F_CICP` defaulting to sRGB `1/13/0/1`, or extended with
+`HEADER_PARAMETRIC_CICP`) is unconditionally authoritative over `iCCP`. An
+`iCCP` chunk defines color only when header CICP is explicitly `(2, 2, 0, 1)`
+with no `HEADER_PARAMETRIC_CICP` record; encoders writing ICC-authoritative
+RGB/Gray images must explicitly emit `F_CICP = (2, 2, 0, 1)`. The same rule
+applies to `PlaneDescriptor` color declarations in plane sets.
+
 ### 1.1 Plane-set composition
 
 Plane role **14, Scalar** describes a non-color plane. It has unspecified

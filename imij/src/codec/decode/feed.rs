@@ -364,9 +364,12 @@ impl FeedDecoder {
                     Err(e) => return self.fail(failure.unwrap_or(e)),
                 };
                 if metadata.icc.is_some() && !self.job.policy.resolve_icc(true) {
-                    return self.fail(Error::Unsupported(
-                        "dropping authoritative ICC without color conversion",
-                    ));
+                    if image.is_icc_authoritative(true) {
+                        return self.fail(Error::Unsupported(
+                            "dropping authoritative ICC without color conversion",
+                        ));
+                    }
+                    metadata.icc = None;
                 }
                 if !self.job.policy.resolve_icc(true) {
                     metadata.set_color_origin(None)?;

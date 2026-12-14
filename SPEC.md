@@ -532,7 +532,7 @@ error with fewer rows delivered than a row-by-row nested decode would
 | tag | payload |
 |---|---|
 | `DATA` | image data (section 2); exactly once. Chunks may precede and follow it |
-| `iCCP` | ICC profile (overrides CICP primaries/transfer when present) |
+| `iCCP` | ICC profile (authoritative ONLY when header CICP is explicit `2/2/0/1` unspecified and no `HEADER_PARAMETRIC_CICP` is present; strictly ancillary otherwise) |
 | `cORg` | historical color origin, never an active rendering profile (1.1.1) |
 | `eXIf` | Exif (TIFF header onward) |
 | `xMPp` | XMP packet |
@@ -587,11 +587,26 @@ Absence means no explicit anchor; it is not equivalent to a stored zero.
 For authoritative CICP PQ or HLG without an explicit anchor, the shared
 pixel adapter reports the 203 cd/m² HDR reference-white convention from
 [ITU-R BT.2408 section 2.1](https://www.itu.int/dms_pub/itu-r/opb/rep/R-REP-BT.2408-6-2023-PDF-E.pdf)
-(the HLG reference display is 1000 cd/m²). This is a rendering convention,
-not a claim of measured mastering luminance. The native metadata retains
-absence. With authoritative ICC or another transfer, no implicit anchor is
-reported. An explicit anchor takes precedence in all cases. This ancillary
-chunk requires no new coding feature; old readers can retain it opaquely.
+(the HLG reference display is 1000 cd/m²), even if an ancillary `iCCP`
+chunk is attached. This is a rendering convention, not a claim of measured
+mastering luminance. The native metadata retains absence. With authoritative
+ICC (explicit `Cicp::UNSPECIFIED` `2/2/0/1` without `HEADER_PARAMETRIC_CICP`)
+or another transfer, no implicit anchor is reported. An explicit `dWHI` anchor
+takes precedence in all cases. This ancillary chunk requires no new coding
+feature; old readers can retain it opaquely.
+
+**Authoritative CICP rule.** Header CICP (including omitted `F_CICP`, which
+defaults to sRGB `1/13/0/1` for RGB/Gray) is always authoritative over `iCCP`.
+An `iCCP` chunk defines the active color space only when header CICP is
+explicitly `2/2/0/1` (`Cicp::UNSPECIFIED`) with no `HEADER_PARAMETRIC_CICP`
+record (for example ICC-defined RGB/Gray or CMYK). Encoders writing an
+ICC-authoritative RGB or Gray image MUST explicitly emit `F_CICP = (2, 2, 0, 1)`
+so decoders determine authority in `O(1)` at header parse without scanning
+chunks. When CICP is specified, any attached `iCCP` chunk is strictly ancillary
+and preserved in metadata without overriding CICP primaries, transfer, range,
+or HDR diffuse-white defaults. Native `Oklab`/`OklabAlpha`, `Perceptual`/
+`PerceptualAlpha`, and `Scalar` models retain their native identity and are
+never overridden by `iCCP`.
 
 HDR content is signaled with CICP (for example 9/16/0/1 for BT.2100 PQ,
 9/18/0/1 for HLG) plus optional `mDCv` / `cLLI`. Samples are always R, G,
@@ -600,8 +615,9 @@ B(, A) or Gray(, A); YCbCr is out of scope.
 ### 1.1.1 Historical color origin (`cORg`)
 
 An optional ancillary, safe-to-copy record describes the original source color
-independently of the current header CICP and active `iCCP`. It never affects
-pixel reconstruction or current color authority. Editors may retain it after
+independently of the current header CICP and any `iCCP` chunk. It never affects
+pixel reconstruction or current color authority (where specified header CICP is
+always authoritative over `iCCP`). Editors may retain it after
 converting pixels, while updating current color information separately.
 
 Version 1 payload, in order:

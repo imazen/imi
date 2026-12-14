@@ -59,14 +59,15 @@ fn pixel_capacity(info: &ImageInfo, descriptor: PixelDescriptor) -> Result<u64, 
         .ok_or(Error::TooLarge)
 }
 
-fn metadata(job: &DecodeRequest, source: &Metadata) -> Result<Metadata, Error> {
-    if source.icc.is_some() && !job.policy.resolve_icc(true) {
+fn metadata(job: &DecodeRequest, info: &ImageInfo, source: &Metadata) -> Result<Metadata, Error> {
+    if source.icc.is_some() && !job.policy.resolve_icc(true) && info.is_icc_authoritative(true) {
         return Err(Error::Unsupported(
             "dropping authoritative ICC without color conversion",
         ));
     }
     let mut result = source.clone();
     if !job.policy.resolve_icc(true) {
+        result.icc = None;
         result.set_color_origin(None)?;
     }
     if !job.policy.resolve_exif(true) {
@@ -182,7 +183,7 @@ impl AnimationDecoder {
             .checked_mul(4)
             .ok_or(Error::TooLarge)?;
         admission.hint(usize::try_from(metadata_capacity).map_err(|_| Error::TooLarge)?)?;
-        let meta = metadata(&job, decoder.metadata())?;
+        let meta = metadata(&job, native, decoder.metadata())?;
         let (mut info, descriptor) = common_info(native, &meta)?;
         info.sequence = if decoder.kind() == crate::FrameKind::Still {
             zencodec::ImageSequence::Single
@@ -341,6 +342,7 @@ impl AnimationDecoder {
             )?;
             let meta = metadata(
                 &self.job,
+                &native,
                 self.decoder
                     .frame_metadata()
                     .ok_or(Error::Corrupt("missing frame metadata"))?,
