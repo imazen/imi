@@ -107,6 +107,75 @@ pub(crate) fn put_chunk(out: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
     out.extend_from_slice(data);
 }
 
+/// Auto-compute an upfront `HEADER_RESOURCE_HINT = 8` when the caller did not
+/// supply one explicitly and the file's expanded metadata exceeds 16 MiB
+/// (`WebCompact` tier). Small files (`<= 16 MiB`) omit the record and stay
+/// byte-identical.
+fn effective_resource_hint(meta: &crate::Metadata) -> Option<crate::ResourceHint> {
+    if let Some(hint) = meta.resource_hint {
+        return Some(hint);
+    }
+    const WEB_COMPACT_CAP: u64 = 16 << 20;
+    const EXTENDED_CAP: u64 = 256 << 20;
+    let mut total = 0u64;
+    let mut single = 0u64;
+    let mut add = |len: u64| {
+        total = total.saturating_add(len);
+        if len > single {
+            single = len;
+        }
+    };
+    if let Some(x) = &meta.icc {
+        add(x.len() as u64);
+    }
+    if let Some(x) = &meta.exif {
+        add(x.len() as u64);
+    }
+    if let Some(x) = &meta.xmp {
+        add(x.len() as u64);
+    }
+    if meta.mastering_display.is_some() {
+        add(24);
+    }
+    if meta.content_light_level.is_some() {
+        add(8);
+    }
+    if meta.diffuse_white.is_some() {
+        add(4);
+    }
+    for c in &meta.chunks {
+        let len = match &c.tag {
+            b"mCMP" => c
+                .data
+                .get(4..)
+                .and_then(|p| crate::metadata_pack::unpacked_len(p).ok())
+                .map_or(c.data.len() as u64, |n| n as u64),
+            b"sMDT" => crate::science::wire::structured_head(&c.data)
+                .ok()
+                .flatten()
+                .and_then(|(_, b)| crate::metadata_pack::unpacked_len(b).ok())
+                .map_or(c.data.len() as u64, |n| n as u64),
+            _ => c.data.len() as u64,
+        };
+        add(len);
+    }
+    if total > WEB_COMPACT_CAP || single > WEB_COMPACT_CAP {
+        let tier = if total <= EXTENDED_CAP && single <= EXTENDED_CAP {
+            crate::ResourceProfileTier::Extended
+        } else {
+            crate::ResourceProfileTier::Large
+        };
+        Some(
+            crate::ResourceHint::new()
+                .with_total_metadata_raw_bytes(total)
+                .with_max_single_metadata_raw_bytes(single)
+                .with_profile_tier(tier),
+        )
+    } else {
+        None
+    }
+}
+
 /// Writes signature, header (masked form: only fields that differ from
 /// their defaults) and the metadata chunks; the caller appends the `DATA`
 /// chunk (see [`put_data`]). `color` is the lossy internal color space and
@@ -263,7 +332,7 @@ fn write_head_form(
     } else {
         features
     };
-    let resource_hint_record = if let Some(hint) = meta.resource_hint {
+    let resource_hint_record = if let Some(hint) = effective_resource_hint(meta) {
         let mut buf = Vec::with_capacity(24);
         hint.encode(&mut buf)?;
         Some(buf)
@@ -459,7 +528,7 @@ pub(crate) fn write_planar_head(
         o @ 1..=8 => o,
         _ => return Err(Error::InvalidInput("orientation must be 1..=8")),
     };
-    let resource_hint_record = if let Some(hint) = meta.resource_hint {
+    let resource_hint_record = if let Some(hint) = effective_resource_hint(meta) {
         let mut buf = Vec::with_capacity(24);
         hint.encode(&mut buf)?;
         Some(buf)
@@ -795,6 +864,7 @@ pub(crate) struct File<'a> {
     /// Final directory chunk and complete chunk length. V4 interprets its body;
     /// legacy routes retain their existing hint validation.
     pub trailing_index: Option<(&'a [u8], u64)>,
+    pub metadata_limits: Option<crate::MetadataLimits>,
 }
 
 use crate::checksum::Verify;
@@ -863,8 +933,10 @@ fn parse_checked_version<'a, const V4: bool>(
     if let Some(a) = announced {
         a.log2()?;
     }
+    let metadata_limits = admission.metadata_limits();
     let mut rules = Rules::new(mixed_pages, verify != Verify::Off)
-        .with_sequence_items(declared.contains(crate::parse::header::Feature::SequenceItems));
+        .with_sequence_items(declared.contains(crate::parse::header::Feature::SequenceItems))
+        .with_metadata_limits(metadata_limits);
     let mut metadata = Vec::new();
     let mut pixelsum = crate::pixelsum::Table::Absent;
     let mut previews = Vec::new();
@@ -959,9 +1031,9 @@ fn parse_checked_version<'a, const V4: bool>(
             }
             admission.chunk(tag, payload)?;
             if !prefix {
-                chunks::record(tag, payload)?;
+                chunks::record_with_limits(tag, payload, metadata_limits)?;
                 if let Some(hint) = header.resource_hint {
-                    check_resource_hint_cbor(hint, tag, payload)?;
+                    check_resource_hint_cbor(hint, tag, payload, metadata_limits)?;
                 }
             }
             index = (kind == Kind::UnitIndex).then(|| (payload, (r.pos - at) as u64));
@@ -1040,6 +1112,7 @@ fn parse_checked_version<'a, const V4: bool>(
         checksum,
         pixelsum,
         trailing_index: index,
+        metadata_limits,
     })
 }
 
@@ -1074,8 +1147,10 @@ fn check_resource_hint_bytes(
             crate::metadata_pack::unpacked_len(packed)? as u64
         }
         b"sMDT" => {
-            if let Some((_, body)) = crate::science::wire::structured_head(payload)? {
-                crate::metadata_pack::unpacked_len(body)? as u64
+            if let Ok(Some((_, body))) = crate::science::wire::structured_head(payload)
+                && let Ok(unpacked) = crate::metadata_pack::unpacked_len(body)
+            {
+                unpacked as u64
             } else {
                 payload.len() as u64
             }
@@ -1096,10 +1171,21 @@ fn check_resource_hint_bytes(
     Ok(())
 }
 
-fn check_resource_hint_cbor(
+#[cfg(feature = "std")]
+pub(crate) fn check_resource_hint_bytes_pub(
     hint: crate::ResourceHint,
     tag: [u8; 4],
     payload: &[u8],
+    running_total: &mut u64,
+) -> Result<(), Error> {
+    check_resource_hint_bytes(hint, tag, payload, running_total)
+}
+
+pub(crate) fn check_resource_hint_cbor(
+    hint: crate::ResourceHint,
+    tag: [u8; 4],
+    payload: &[u8],
+    metadata_limits: Option<crate::MetadataLimits>,
 ) -> Result<(), Error> {
     let Some(max_depth) = hint.max_cbor_depth() else {
         return Ok(());
@@ -1113,7 +1199,10 @@ fn check_resource_hint_cbor(
     if identity.format != crate::science::StructuredFormat::Cbor {
         return Ok(());
     }
-    let raw = crate::metadata_pack::unpack(body, MAX_PACKED_METADATA)?;
+    let raw = match metadata_limits {
+        Some(lim) => crate::metadata_pack::unpack_with_limits(body, lim)?,
+        None => crate::metadata_pack::unpack(body, usize::MAX)?,
+    };
     let limits = crate::science::CborLimits {
         max_bytes: raw.len(),
         max_depth: max_depth as usize,
@@ -1187,6 +1276,7 @@ impl<'a> File<'a> {
             frames: Vec::new(),
             checksum: None,
             pixelsum: crate::pixelsum::Table::Absent,
+            metadata_limits: self.metadata_limits,
         }
     }
 }
@@ -1235,7 +1325,7 @@ impl File<'_> {
             ..Default::default()
         };
         for &(tag, payload) in &self.metadata {
-            keep_metadata(&mut meta, tag, payload)?;
+            keep_metadata_with_limits(&mut meta, tag, payload, self.metadata_limits)?;
         }
         Ok(meta)
     }
@@ -1250,13 +1340,25 @@ pub(crate) fn keep_metadata(
     tag: [u8; 4],
     payload: &[u8],
 ) -> Result<(), Error> {
+    keep_metadata_with_limits(meta, tag, payload, None)
+}
+
+pub(crate) fn keep_metadata_with_limits(
+    meta: &mut crate::Metadata,
+    tag: [u8; 4],
+    payload: &[u8],
+    limits: Option<crate::MetadataLimits>,
+) -> Result<(), Error> {
     if tag == crate::pixelsum::PSUM {
         return Ok(());
     }
     match tag {
         MCMP => {
             // The chunk rules checked the record's syntax: expand it.
-            let decoded = crate::metadata_pack::expand(&payload[4..], MAX_PACKED_METADATA)?;
+            let max_len = limits.map_or(MAX_PACKED_METADATA, |l| {
+                usize::try_from(l.max_single_chunk_bytes()).unwrap_or(usize::MAX)
+            });
+            let decoded = crate::metadata_pack::expand(&payload[4..], max_len)?;
             // Transfer ownership; do not temporarily retain two expanded copies.
             match payload[..4].try_into().unwrap() {
                 ICCP => meta.icc = Some(decoded),

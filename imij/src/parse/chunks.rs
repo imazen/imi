@@ -153,6 +153,16 @@ pub(crate) fn prefix_len(tag: &[u8; 4], len: Option<u64>) -> u64 {
 /// The payload rule beyond [`Rules::identity`]: an `mCMP` record's syntax,
 /// validated without expanding it (`payload`: the whole chunk payload).
 pub(crate) fn record(tag: [u8; 4], payload: &[u8]) -> Result<(), Error> {
+    record_with_limits(tag, payload, None)
+}
+
+/// Like [`record`], honoring caller [`crate::MetadataLimits`] when present
+/// (no arbitrary 16 MiB wire cap).
+pub(crate) fn record_with_limits(
+    tag: [u8; 4],
+    payload: &[u8],
+    limits: Option<crate::MetadataLimits>,
+) -> Result<(), Error> {
     if tag == crate::pixelsum::PSUM {
         crate::pixelsum::parse(payload)?;
         return Ok(());
@@ -167,7 +177,10 @@ pub(crate) fn record(tag: [u8; 4], payload: &[u8]) -> Result<(), Error> {
     let packed = payload
         .get(4..)
         .ok_or(Error::Corrupt("short compressed metadata"))?;
-    crate::metadata_pack::check(packed, MAX_PACKED_METADATA)
+    match limits {
+        Some(lim) => crate::metadata_pack::check_with_limits(packed, lim),
+        None => crate::metadata_pack::check(packed, MAX_PACKED_METADATA),
+    }
 }
 
 /// Validates before constructing the shared type, whose constructor is infallible
@@ -223,6 +236,7 @@ pub(crate) struct Rules {
     /// `cSUM` chunks are checksum tables (verification on); off, they
     /// are skipped like any unknown ancillary chunk.
     checksums: bool,
+    max_mcmp_record: u64,
     pixel_len: u64,
     pixel_count: Option<u64>,
     image_count: Option<Result<u64, Error>>,
@@ -236,10 +250,21 @@ impl Rules {
             sequence_items: false,
             anim: None,
             checksums,
+            max_mcmp_record: MAX_PACKED_METADATA_RECORD as u64,
             pixel_len: 0,
             pixel_count: None,
             image_count: None,
         }
+    }
+
+    pub(crate) fn with_metadata_limits(mut self, limits: Option<crate::MetadataLimits>) -> Self {
+        if let Some(lim) = limits {
+            self.max_mcmp_record = lim
+                .max_single_chunk_bytes()
+                .saturating_mul(2)
+                .saturating_add(64);
+        }
+        self
     }
 
     pub(crate) fn with_sequence_items(mut self, present: bool) -> Self {
@@ -274,7 +299,7 @@ impl Rules {
         }
         if tag == MCMP {
             // The record's identity and contents follow in `body`.
-            if len.is_some_and(|n| n > MAX_PACKED_METADATA_RECORD as u64) {
+            if len.is_some_and(|n| n > self.max_mcmp_record) {
                 return Err(Error::TooLarge);
             }
             return Ok(Kind::Meta);

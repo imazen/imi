@@ -677,14 +677,21 @@ async fn read_file<R: Input, A: crate::parse::limits::Admission>(
     let bytes = usize::try_from(n).map_err(|_| Error::TooLarge)?;
     crate::parse::limits::check_limits(&info, limits)?;
     admission.header(&info, bytes)?;
+    if let Some(hint) = header.resource_hint {
+        admission.resource_hint(&hint)?;
+    }
+    let mut hint_total_raw: u64 = 0;
+    let metadata_limits = admission.metadata_limits();
     src.r.image(&info)?;
     src.start_checksum(announced.map(|a| a.announced), limits.verify_checksum, &pre)?;
     let mut meta = Metadata {
         orientation: header.orientation,
+        resource_hint: header.resource_hint,
         ..Default::default()
     };
     let mut rules = Rules::new(mixed_pages, limits.verify_checksum)
-        .with_sequence_items(declared.contains(crate::parse::header::Feature::SequenceItems));
+        .with_sequence_items(declared.contains(crate::parse::header::Feature::SequenceItems))
+        .with_metadata_limits(metadata_limits);
     let mut payload = Vec::new();
     let mut pixel_check: Option<crate::pixelsum::RowCheck> = None;
     let mut pixel_count = None;
@@ -808,10 +815,16 @@ async fn read_file<R: Input, A: crate::parse::limits::Admission>(
             if kind.has_body_rules(&tag) {
                 rules.identity(tag, &payload)?;
             }
+            if let Some(hint) = header.resource_hint {
+                container::check_resource_hint_bytes_pub(hint, tag, &payload, &mut hint_total_raw)?;
+            }
             admission.chunk(tag, &payload)?;
-            chunks::record(tag, &payload)?;
+            chunks::record_with_limits(tag, &payload, metadata_limits)?;
+            if let Some(hint) = header.resource_hint {
+                container::check_resource_hint_cbor(hint, tag, &payload, metadata_limits)?;
+            }
             if kind == Kind::Meta {
-                container::keep_metadata(&mut meta, tag, &payload)?;
+                container::keep_metadata_with_limits(&mut meta, tag, &payload, metadata_limits)?;
             }
             if kind == Kind::UnitIndex {
                 let len = crate::parse::records::chunk_len_of(n);

@@ -1308,6 +1308,7 @@ pub(crate) fn decode_subplane_into<C: Fn() -> bool + Sync>(
         checksum: None,
         pixelsum: crate::pixelsum::Table::Absent,
         trailing_index: None,
+        metadata_limits: None,
     };
     let image =
         crate::v4::decode::ImageFile::from_parsed(synthetic_file, payload.len(), session, None)?;

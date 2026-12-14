@@ -80,7 +80,25 @@ pub(crate) const PLANE_SET_NAME: &str = "imij.science";
 mod cbor;
 pub(crate) mod wire;
 
-pub use cbor::{CborEvent, CborLimits, CborReader};
+pub use cbor::{CborEvent, CborLimits, CborMapBuilder, CborReader, CborWriter, cmp_cbor_key};
+
+/// Pack an arbitrary metadata/manifest payload using IMI's bounded `metadata_pack`
+/// framing (auto-selecting Mode 0 raw, Mode 1 seeded LZ4, or Mode 2 Zstd).
+pub fn pack_metadata(input: &[u8]) -> Result<Vec<u8>, Error> {
+    crate::metadata_pack::pack(input)
+}
+
+/// Inspect the declared uncompressed byte length of a `metadata_pack` record
+/// without allocating or decompressing it.
+pub fn unpacked_metadata_len(packed: &[u8]) -> Result<usize, Error> {
+    crate::metadata_pack::unpacked_len(packed)
+}
+
+/// Unpack a `metadata_pack` record under caller [`crate::MetadataLimits`]
+/// (enforcing `max_single_chunk_bytes` and `max_expansion_ratio` before allocation).
+pub fn unpack_metadata(packed: &[u8], limits: crate::MetadataLimits) -> Result<Vec<u8>, Error> {
+    crate::metadata_pack::unpack_with_limits(packed, limits)
+}
 pub(crate) use wire::decode_plane;
 #[cfg(feature = "encode")]
 pub(crate) use wire::encode_plane_entries;
@@ -453,12 +471,28 @@ impl ScienceRecords {
     /// unknown version or structured format are skipped; malformed or
     /// repeated records are [`Error::Corrupt`].
     pub fn from_metadata(info: &ImageInfo, meta: &Metadata) -> Result<Self, Error> {
+        Self::from_metadata_with_limits(
+            info,
+            meta,
+            crate::SecurityProfile::LocalTrusted.metadata_limits(),
+        )
+    }
+
+    /// Like [`Self::from_metadata`], enforcing explicit caller
+    /// [`crate::MetadataLimits`] on expanded metadata bytes, string lengths,
+    /// and decompression expansion ratios (policy overflow returns
+    /// [`Error::TooLarge`], never [`Error::Corrupt`]).
+    pub fn from_metadata_with_limits(
+        info: &ImageInfo,
+        meta: &Metadata,
+        limits: crate::MetadataLimits,
+    ) -> Result<Self, Error> {
         let target = Target::image(info);
         let mut parts = Parts::default();
         for c in &meta.chunks {
             parts.add(c.tag, &c.data)?;
         }
-        parts.decode(&target)
+        parts.decode_with_limits(&target, limits)
     }
 
     /// Replaces the science chunks in `meta` with these records, validated

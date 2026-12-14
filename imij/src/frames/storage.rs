@@ -81,6 +81,7 @@ impl ImageRecord {
                 .index
                 .as_ref()
                 .map(|(span, len)| (&source[span.clone()], *len)),
+            metadata_limits: None,
         }
     }
 }

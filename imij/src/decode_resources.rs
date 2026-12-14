@@ -632,7 +632,12 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
                 tag
             };
             if keep(logical)? {
-                crate::container::keep_metadata(&mut meta, tag, payload)?;
+                crate::container::keep_metadata_with_limits(
+                    &mut meta,
+                    tag,
+                    payload,
+                    Some(self.policy.metadata_limits),
+                )?;
             }
         }
         self.check()?;
@@ -1089,6 +1094,10 @@ impl<C: Fn() -> bool + Sync> Admission for RequestAdmission<'_, C> {
         Ok(())
     }
 
+    fn metadata_limits(&self) -> Option<crate::MetadataLimits> {
+        Some(self.session.policy.metadata_limits)
+    }
+
     fn chunk_start(&self) -> Result<(), Error> {
         self.check()?;
         let mut usage = self.session.usage.get();
@@ -1118,6 +1127,24 @@ impl<C: Fn() -> bool + Sync> Admission for RequestAdmission<'_, C> {
                     .metadata_limits
                     .check_expansion(packed.len(), unpacked)?;
                 unpacked as u128
+            }
+            b"sMDT" => {
+                if let Ok(Some((_, body))) = crate::science::wire::structured_head(payload)
+                    && let Ok(unpacked) = crate::metadata_pack::unpacked_len(body)
+                {
+                    self.session
+                        .policy
+                        .metadata_limits
+                        .check_expansion(body.len(), unpacked)?;
+                    (unpacked as u128).max(payload.len() as u128)
+                } else {
+                    if (payload.len() as u64)
+                        > self.session.policy.metadata_limits.max_single_chunk_bytes()
+                    {
+                        return Err(Error::TooLarge);
+                    }
+                    payload.len() as u128
+                }
             }
             // Invalid gain-map parsing may temporarily copy before fallback.
             b"gMAP" => {

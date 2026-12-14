@@ -11,7 +11,6 @@ const MAX_SCHEMA: usize = 64;
 const MAX_AXES: usize = 32;
 const MAX_LEVELS: usize = 64;
 const MAX_NODATA: usize = 16;
-const MAX_STRUCTURED: usize = 64;
 const MAX_CATEGORIES: usize = 65_536;
 const MAX_DESCRIPTION: usize = 1024;
 
@@ -54,9 +53,6 @@ impl<'a> Parts<'a> {
             CORD => &mut self.coordinates,
             CATG => &mut self.categories,
             SMDT => {
-                if self.structured.len() >= MAX_STRUCTURED {
-                    return Err(Error::Corrupt("too many structured metadata records"));
-                }
                 self.structured.push(payload);
                 return Ok(());
             }
@@ -91,9 +87,22 @@ impl<'a> Parts<'a> {
         }
     }
 
-    /// Decodes and cross-checks the records.
+    /// Decodes and cross-checks the records under default local-trusted limits.
     pub(super) fn decode(&self, target: &Target) -> Result<ScienceRecords, Error> {
+        self.decode_with_limits(
+            target,
+            crate::SecurityProfile::LocalTrusted.metadata_limits(),
+        )
+    }
+
+    /// Decodes and cross-checks the records under explicit caller [`crate::MetadataLimits`].
+    pub(super) fn decode_with_limits(
+        &self,
+        target: &Target,
+        limits: crate::MetadataLimits,
+    ) -> Result<ScienceRecords, Error> {
         let mut out = ScienceRecords::default();
+        let mut total_expanded: u64 = 0;
         if let Some(p) = self.calibration {
             out.calibration = decode_calibration(p)?.unwrap_or_default();
         }
@@ -117,7 +126,7 @@ impl<'a> Parts<'a> {
             }
         }
         for p in &self.structured {
-            if let Some(s) = decode_structured(p)? {
+            if let Some(s) = decode_structured(p, limits, &mut total_expanded)? {
                 out.structured.push(s);
             }
         }
@@ -568,11 +577,22 @@ pub(crate) fn structured_head(p: &[u8]) -> Result<Option<(StructuredIdentity<'_>
     )))
 }
 
-fn decode_structured(p: &[u8]) -> Result<Option<StructuredMetadata>, Error> {
+fn decode_structured(
+    p: &[u8],
+    limits: crate::MetadataLimits,
+    total_expanded: &mut u64,
+) -> Result<Option<StructuredMetadata>, Error> {
     let Some((identity, body)) = structured_head(p)? else {
         return Ok(None);
     };
-    let data = crate::metadata_pack::unpack(body, crate::parse::chunks::MAX_PACKED_METADATA)?;
+    let unpacked = crate::metadata_pack::unpacked_len(body)?;
+    *total_expanded = total_expanded
+        .checked_add(unpacked as u64)
+        .ok_or(Error::TooLarge)?;
+    if *total_expanded > limits.max_metadata_bytes() {
+        return Err(Error::TooLarge);
+    }
+    let data = crate::metadata_pack::unpack_with_limits(body, limits)?;
     Ok(Some(StructuredMetadata {
         schema: String::from(identity.schema),
         instance_key: identity.instance_key.map(String::from),
@@ -720,9 +740,6 @@ pub(super) fn validate_with(
             }
         }
     }
-    if rec.structured.len() > MAX_STRUCTURED {
-        return Err(Error::Corrupt("too many structured metadata records"));
-    }
     for (i, s) in rec.structured.iter().enumerate() {
         if !valid_identity(&s.schema)
             || rec.structured[..i]
@@ -736,9 +753,6 @@ pub(super) fn validate_with(
             .is_some_and(|key| !valid_identity(key))
         {
             return Err(Error::Corrupt("structured metadata instance key"));
-        }
-        if s.data.len() > crate::parse::chunks::MAX_PACKED_METADATA {
-            return Err(Error::TooLarge);
         }
         if s.format != StructuredFormat::Cbor && core::str::from_utf8(&s.data).is_err() {
             return Err(Error::Corrupt("structured metadata text is not UTF-8"));

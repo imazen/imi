@@ -146,13 +146,42 @@ impl ItemMetadata {
         Self::decode_chunk(&chunk.data, max_bytes)
     }
 
+    /// Read image attributes under explicit caller [`crate::MetadataLimits`].
+    /// `kVAL` v1 preserves the 16 KiB / 64-attribute archive-index grammar;
+    /// `kVAL` v2 lifts arbitrary attribute-count and string-length caps into
+    /// `limits` (returning [`Error::TooLarge`] on policy overflow).
+    pub fn from_metadata_with_limits(
+        metadata: &Metadata,
+        limits: crate::MetadataLimits,
+    ) -> Result<Self, Error> {
+        let mut chunks = metadata.chunks.iter().filter(|chunk| is_tag(&chunk.tag));
+        let Some(chunk) = chunks.next() else {
+            return Ok(Self::default());
+        };
+        if chunks.next().is_some() {
+            return Err(bad("repeated item metadata"));
+        }
+        Self::decode_chunk_with_limits(&chunk.data, limits)
+    }
+
     pub(crate) fn decode_chunk(bytes: &[u8], max_bytes: usize) -> Result<Self, Error> {
-        if bytes.len() > max_bytes {
+        let limits = crate::SecurityProfile::Unbounded
+            .metadata_limits()
+            .with_max_single_chunk_bytes(max_bytes as u64)
+            .with_max_metadata_bytes(max_bytes as u64);
+        Self::decode_chunk_with_limits(bytes, limits)
+    }
+
+    pub(crate) fn decode_chunk_with_limits(
+        bytes: &[u8],
+        limits: crate::MetadataLimits,
+    ) -> Result<Self, Error> {
+        if (bytes.len() as u64) > limits.max_single_chunk_bytes() {
             return Err(Error::TooLarge);
         }
         match bytes.first() {
             Some(1) => Self::from_bytes(&bytes[1..]),
-            Some(2) => Self::decode(&bytes[1..]),
+            Some(2) => Self::decode_v2(&bytes[1..], limits),
             Some(_) => Err(Error::Unsupported("item metadata version")),
             None => Err(bad("empty item metadata")),
         }
@@ -165,18 +194,23 @@ impl ItemMetadata {
         )
     }
 
-    /// Write image attributes under a caller limit on the complete chunk
-    /// payload. Small maps use v1 and larger ones use v2.
-    pub fn write_metadata_with_byte_limit(
+    /// Write image attributes under explicit caller [`crate::MetadataLimits`].
+    /// Small maps that satisfy v1 archive-index bounds emit v1; larger maps or
+    /// maps exceeding v1 attribute/key/filename caps emit v2 bounded solely by
+    /// `limits` ([`Error::TooLarge`] on overflow).
+    pub fn write_metadata_with_limits(
         &self,
         metadata: &mut Metadata,
-        max_bytes: usize,
+        limits: crate::MetadataLimits,
     ) -> Result<(), Error> {
-        let mut bytes = self.encode(max_bytes.saturating_sub(1))?;
+        let max_bytes = usize::try_from(limits.max_single_chunk_bytes()).unwrap_or(usize::MAX);
+        let max_str = usize::try_from(limits.max_string_bytes()).unwrap_or(usize::MAX);
+        let (bytes, fits_v1) = self.encode_v2(max_bytes.saturating_sub(1), max_str)?;
         let replacement = if bytes.is_empty() {
             None
         } else {
-            let version = if bytes.len() <= MAX_INDEX_METADATA {
+            let mut bytes = bytes;
+            let version = if fits_v1 && bytes.len() <= MAX_INDEX_METADATA {
                 1
             } else {
                 2
@@ -197,6 +231,20 @@ impl ItemMetadata {
             metadata.chunks.push(chunk);
         }
         Ok(())
+    }
+
+    /// Write image attributes under a caller limit on the complete chunk
+    /// payload. Small maps use v1 and larger ones use v2.
+    pub fn write_metadata_with_byte_limit(
+        &self,
+        metadata: &mut Metadata,
+        max_bytes: usize,
+    ) -> Result<(), Error> {
+        let limits = crate::SecurityProfile::Unbounded
+            .metadata_limits()
+            .with_max_single_chunk_bytes(max_bytes as u64)
+            .with_max_metadata_bytes(max_bytes as u64);
+        self.write_metadata_with_limits(metadata, limits)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -249,6 +297,75 @@ impl ItemMetadata {
         if size > max_bytes {
             return Err(Error::TooLarge);
         }
+        self.serialize(size)
+    }
+
+    fn encode_v2(&self, max_bytes: usize, max_str: usize) -> Result<(Vec<u8>, bool), Error> {
+        if self.is_empty() {
+            return Ok((Vec::new(), true));
+        }
+        let mut fits_v1 = self.attributes.len() <= 64;
+        let mut size = 1usize + var_size(self.attributes.len());
+        if let Some(filename) = &self.filename {
+            if filename.is_empty() || filename.contains('\0') {
+                return Err(bad("index metadata name bounds"));
+            }
+            if filename.len() > max_str {
+                return Err(Error::TooLarge);
+            }
+            if filename.len() > 4096 {
+                fits_v1 = false;
+            }
+            size = size
+                .checked_add(filename.len() + var_size(filename.len()))
+                .ok_or(Error::TooLarge)?;
+        }
+        for (key, value) in &self.attributes {
+            if key.is_empty() || key.contains('\0') {
+                return Err(bad("index metadata name bounds"));
+            }
+            if key.len() > max_str {
+                return Err(Error::TooLarge);
+            }
+            if key.len() > 128 {
+                fits_v1 = false;
+            }
+            let value_len = match value {
+                Value::Text(v) => {
+                    if v.len() > max_str {
+                        return Err(Error::TooLarge);
+                    }
+                    v.len()
+                        .checked_add(var_size(v.len()))
+                        .ok_or(Error::TooLarge)?
+                }
+                Value::Bytes(v) => {
+                    if v.len() > max_str {
+                        return Err(Error::TooLarge);
+                    }
+                    v.len()
+                        .checked_add(var_size(v.len()))
+                        .ok_or(Error::TooLarge)?
+                }
+                Value::Bool(_) => 1,
+                Value::Float(v) if !v.is_finite() => return Err(bad("nonfinite index value")),
+                _ => 8,
+            };
+            size = size
+                .checked_add(key.len() + var_size(key.len()) + 1)
+                .and_then(|n| n.checked_add(value_len))
+                .ok_or(Error::TooLarge)?;
+            if size > max_bytes {
+                return Err(Error::TooLarge);
+            }
+        }
+        if size > max_bytes {
+            return Err(Error::TooLarge);
+        }
+        Ok((self.serialize(size)?, fits_v1))
+    }
+
+    fn serialize(&self, size: usize) -> Result<Vec<u8>, Error> {
         let mut out = Vec::new();
         out.try_reserve_exact(size).map_err(|_| Error::TooLarge)?;
         out.push(u8::from(self.filename.is_some()));
@@ -323,6 +440,60 @@ impl ItemMetadata {
                 return Err(bad("index attribute order/duplicate"));
             }
             let value = read_value(&mut c)?;
+            attributes.insert(key, value);
+        }
+        c.end()?;
+        Ok(Self {
+            filename,
+            attributes,
+        })
+    }
+
+    fn decode_v2(bytes: &[u8], limits: crate::MetadataLimits) -> Result<Self, Error> {
+        if bytes.is_empty() {
+            return Ok(Self::default());
+        }
+        let max_str = usize::try_from(limits.max_string_bytes()).unwrap_or(usize::MAX);
+        let mut c = Cursor(ByteReader::new(bytes));
+        let filename = match c.byte()? {
+            0 => None,
+            1 => {
+                let s = read_text(&mut c)?;
+                if s.is_empty() || s.contains('\0') {
+                    return Err(bad("index metadata name bounds"));
+                }
+                if s.len() > max_str {
+                    return Err(Error::TooLarge);
+                }
+                Some(s)
+            }
+            _ => return Err(bad("index filename flag")),
+        };
+        let count = usize::try_from(c.var()?).map_err(|_| Error::TooLarge)?;
+        if count > c.0.remaining() / 3 {
+            return Err(bad("too many index attributes"));
+        }
+        let mut attributes = BTreeMap::new();
+        for _ in 0..count {
+            let key = read_text(&mut c)?;
+            if key.is_empty() || key.contains('\0') {
+                return Err(bad("index metadata name bounds"));
+            }
+            if key.len() > max_str {
+                return Err(Error::TooLarge);
+            }
+            if attributes
+                .last_key_value()
+                .is_some_and(|(last, _)| last >= &key)
+            {
+                return Err(bad("index attribute order/duplicate"));
+            }
+            let value = read_value(&mut c)?;
+            match &value {
+                Value::Text(v) if v.len() > max_str => return Err(Error::TooLarge),
+                Value::Bytes(v) if v.len() > max_str => return Err(Error::TooLarge),
+                _ => {}
+            }
             attributes.insert(key, value);
         }
         c.end()?;

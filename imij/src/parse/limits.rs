@@ -69,6 +69,12 @@ pub(crate) trait Admission {
     fn resource_hint(&self, _hint: &crate::ResourceHint) -> Result<(), Error> {
         Ok(())
     }
+    /// Caller metadata limits when governed by a `DecodeSession`.
+    /// `None` means no session policy was supplied.
+    #[inline]
+    fn metadata_limits(&self) -> Option<crate::MetadataLimits> {
+        None
+    }
     #[inline]
     fn chunk_start(&self) -> Result<(), Error> {
         Ok(())
@@ -193,6 +199,10 @@ impl<A: Admission> Admission for Limited<'_, A> {
     #[inline]
     fn resource_hint(&self, hint: &crate::ResourceHint) -> Result<(), Error> {
         self.1.resource_hint(hint)
+    }
+    #[inline]
+    fn metadata_limits(&self) -> Option<crate::MetadataLimits> {
+        self.1.metadata_limits()
     }
     #[inline]
     fn chunk_start(&self) -> Result<(), Error> {

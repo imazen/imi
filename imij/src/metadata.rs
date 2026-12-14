@@ -36,7 +36,11 @@ fn chunks<const VALIDATE: bool>(
             .with_max_input_bytes(file.len() as u64),
     );
     let mut rules = Rules::new(mixed_pages, true)
-        .with_sequence_items(declared.contains(crate::parse::header::Feature::SequenceItems));
+        .with_sequence_items(declared.contains(crate::parse::header::Feature::SequenceItems))
+        .with_metadata_limits(Some(
+            crate::MetadataLimits::from_profile(crate::SecurityProfile::Unbounded)
+                .with_max_single_chunk_bytes(max_block_bytes as u64),
+        ));
     let mut checksum = None;
     // A rule or parse error with the table read before it: a mismatching
     // piece under the bytes read explains it (SPEC 1.4).
@@ -116,11 +120,6 @@ fn chunks<const VALIDATE: bool>(
 /// (before `DATA`); a checksum algorithm this library does not know is
 /// refused with [`Error::Unsupported`] rather than dropped.
 pub fn compress_metadata(file: &[u8], max_block_bytes: usize) -> Result<Vec<u8>, Error> {
-    if max_block_bytes > crate::parse::chunks::MAX_PACKED_METADATA {
-        return Err(Error::InvalidInput(
-            "metadata block limit exceeds decoder cap",
-        ));
-    }
     let (head_end, chunk) = chunks::<true>(file, max_block_bytes, |_, _, _| Ok(()))?;
     let announced = crate::parse::header::read_versioned(&mut ByteReader::new(file), u64::MAX)?
         .checksum
@@ -148,7 +147,7 @@ pub fn compress_metadata(file: &[u8], max_block_bytes: usize) -> Result<Vec<u8>,
                 .checked_add(crate::varint_len(framed_len as u64))
                 .and_then(|n| n.checked_add(body_len))
                 .ok_or(Error::TooLarge)?;
-            if packed.first() == Some(&1) && chunk_len < original.len() {
+            if matches!(packed.first(), Some(1 | 2)) && chunk_len < original.len() {
                 out.extend_from_slice(&crate::parse::chunks::MCMP);
                 crate::put_varint(&mut out, framed_len as u64);
                 out.extend_from_slice(&tag);
@@ -364,10 +363,9 @@ mod tests {
         assert_eq!(compress_metadata(&original, 16), Err(Error::TooLarge));
         let packed = compress_metadata(&original, 16384).unwrap();
         assert_eq!(compress_metadata(&packed, 16), Err(Error::TooLarge));
-        assert!(matches!(
-            compress_metadata(&baseline, crate::parse::chunks::MAX_PACKED_METADATA + 1),
-            Err(Error::InvalidInput(_))
-        ));
+        assert!(
+            compress_metadata(&baseline, crate::parse::chunks::MAX_PACKED_METADATA + 1).is_ok()
+        );
         let mut duplicate = original.clone();
         // Duplicate identity wins before trying to unpack invalid bytes.
         container::put_chunk(&mut duplicate, &crate::parse::chunks::MCMP, b"xMPpINVALID");

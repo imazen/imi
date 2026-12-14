@@ -1,8 +1,10 @@
-//! Bounded seeded LZ4 packing for metadata and small descriptor/index records.
+//! Bounded metadata packing for metadata, science records, and tabular manifests.
 //!
-//! This is a length-delimited IMI record, not an LZ4 frame:
-//! - `0, decoded_len:canonical_ULEB128, raw_bytes`.
-//! - `1, seed_id:u8 (=1), decoded_len:canonical_ULEB128, LZ4_block`.
+//! This is a length-delimited IMI record:
+//! - `0, decoded_len:canonical_ULEB128, raw_bytes` (stored uncompressed).
+//! - `1, seed_id:u8 (=1), decoded_len:canonical_ULEB128, LZ4_block` (seeded LZ4).
+//! - `2, decoded_len:canonical_ULEB128, Zstd_frame` (bounded single-frame Zstd,
+//!   checksum-free, dictionary-free, exact `Frame_Content_Size == decoded_len`).
 //!
 //! Method 1 fixes the standard LZ4 block grammar and immutable seed below.
 //! The seed precedes output as external history; offsets are 1..=65535.
@@ -18,21 +20,35 @@
 //! not a corpus-trained dictionary. Its bytes are part of the wire contract;
 //! changing them requires a new seed ID. SHA-256: 3136211e1ae05153d1b854e5bed190c95d0cadf7a2d56504e35b889a3a4c3dde.
 //!
-//! Encoding uses an 8 KiB stack table of four recent candidates per hash and
-//! greedy matches. At most four matches are tested per input position; a chosen
-//! match advances over all its bytes. Search and update work are therefore
-//! linear with bounded constants. Decoder validation is allocation-free, then
-//! decoding takes O(input + output) work and one fallibly allocated output.
-//! The caller sets the decoded-byte cap. Compressed output is selected only
-//! when its COMPLETE record is smaller than the original unwrapped input.
-//! Otherwise method 0 preserves bytes; callers can keep their existing raw
-//! chunk when even that framing would be unnecessary. No performance claim.
+//! Method 2 carries one dictionary-free, checksum-free RFC 8878 Zstd frame
+//! whose explicit `Frame_Content_Size` matches `decoded_len`. Decoder
+//! validation checks the declared `decoded_len` against caller limits and
+//! expansion-ratio policy and walks the frame's block framing BEFORE allocating
+//! output memory.
+//!
+//! Encoding auto-selects the smallest complete record across Mode 0, Mode 1,
+//! and Mode 2. Compressed output is selected only when its COMPLETE record is
+//! smaller than the original unwrapped input. Otherwise method 0 preserves
+//! bytes. No arbitrary wire-level size cap exists; callers bound expansion via
+//! [`crate::MetadataLimits`].
 
 use alloc::vec::Vec;
 
-use crate::Error;
+use crate::{ByteReader, Error, MetadataLimits};
 
 const SEED_ID: u8 = 1;
+const MODE_RAW: u8 = 0;
+const MODE_LZ4: u8 = 1;
+const MODE_ZSTD: u8 = 2;
+const ZSTD_MAGIC: u32 = 0xfd2f_b528;
+const ZSTD_MAX_BLOCK: usize = 128 * 1024;
+/// Threshold up to which Mode 2 emits a single-segment Zstd frame (well below
+/// `zenzstd`'s 128 MiB internal window cap). Larger payloads preserve an
+/// explicit `Window_Descriptor` + exact `Frame_Content_Size`.
+const ZSTD_SINGLE_SEGMENT_MAX: usize = 64 << 20;
+/// Above this input size Mode 2 Zstd always dominates 64 KiB-window greedy LZ4
+/// and avoids scanning tens of MiB twice.
+const LZ4_TRIAL_MAX: usize = 1 << 20;
 pub(crate) const SEED: &[u8] = br#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
 <x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="">
 <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
@@ -156,13 +172,62 @@ fn walk(
     }
 }
 
+fn validate_zstd_frame(frame: &[u8], expected: usize) -> Result<(), Error> {
+    let mut r = ByteReader::new(frame);
+    if r.u32()? != ZSTD_MAGIC {
+        return Err(Error::Corrupt("metadata pack zstd magic"));
+    }
+    let descriptor = r.u8()?;
+    // No dictionary (bits 0..2), no checksum (bit 2), reserved/unused bits 3..5 zero.
+    if (descriptor & 0x1f) != 0 {
+        return Err(Error::Corrupt("metadata pack zstd frame flags"));
+    }
+    let single_segment = (descriptor & 0x20) != 0;
+    let fcs_flag = descriptor >> 6;
+    if !single_segment {
+        let _window_desc = r.u8()?;
+        if fcs_flag == 0 {
+            return Err(Error::Corrupt("metadata pack zstd missing content size"));
+        }
+    }
+    let fcs = match fcs_flag {
+        0 => u64::from(r.u8()?),
+        1 => u64::from(r.u16()?) + 256,
+        2 => u64::from(r.u32()?),
+        _ => u64::from_le_bytes(r.bytes(8)?.try_into().unwrap()),
+    };
+    if fcs != expected as u64 {
+        return Err(Error::Corrupt("metadata pack zstd content size mismatch"));
+    }
+    loop {
+        let [lo, mid, hi] = r.bytes(3)?.try_into().unwrap();
+        let header = u32::from_le_bytes([lo, mid, hi, 0]);
+        let last = (header & 1) != 0;
+        let kind = (header >> 1) & 3;
+        let span = (header >> 3) as usize;
+        if kind == 3 || span > ZSTD_MAX_BLOCK {
+            return Err(Error::Corrupt("metadata pack zstd block"));
+        }
+        let body_len = if kind == 1 { 1 } else { span };
+        r.bytes(body_len)?;
+        if last {
+            break;
+        }
+    }
+    if r.remaining() != 0 {
+        return Err(Error::Corrupt("metadata pack zstd trailing bytes"));
+    }
+    Ok(())
+}
+
 fn unpack_header(bytes: &[u8]) -> Result<(u8, usize, usize), Error> {
     let mut pos = 0;
     let method = take_byte(bytes, &mut pos)?;
     match method {
-        0 => {}
-        1 if take_byte(bytes, &mut pos)? == SEED_ID => {}
-        1 => return Err(Error::Unsupported("metadata pack dictionary")),
+        MODE_RAW => {}
+        MODE_LZ4 if take_byte(bytes, &mut pos)? == SEED_ID => {}
+        MODE_LZ4 => return Err(Error::Unsupported("metadata pack dictionary")),
+        MODE_ZSTD => {}
         _ => return Err(Error::Unsupported("metadata pack method")),
     }
     let expected = decoded_len(bytes, &mut pos)?;
@@ -177,22 +242,44 @@ pub(crate) fn unpacked_len(bytes: &[u8]) -> Result<usize, Error> {
 /// Validates one complete packed record under a decoded cap without
 /// expanding it: every check [`unpack`] makes.
 pub(crate) fn check(bytes: &[u8], max_len: usize) -> Result<(), Error> {
-    checked(bytes, max_len).map(drop)
+    checked(bytes, max_len, None).map(drop)
+}
+
+/// Validates one complete packed record under caller [`MetadataLimits`]
+/// (including `max_single_chunk_bytes` and `max_expansion_ratio`) without
+/// allocating output memory.
+pub(crate) fn check_with_limits(bytes: &[u8], limits: MetadataLimits) -> Result<(), Error> {
+    let max_len = usize::try_from(limits.max_single_chunk_bytes()).unwrap_or(usize::MAX);
+    checked(bytes, max_len, Some(limits)).map(drop)
 }
 
 /// The record's method, decoded length and block, once its syntax is valid.
-fn checked(bytes: &[u8], max_len: usize) -> Result<(u8, usize, &[u8]), Error> {
+fn checked(
+    bytes: &[u8],
+    max_len: usize,
+    limits: Option<MetadataLimits>,
+) -> Result<(u8, usize, &[u8]), Error> {
     let (method, expected, pos) = unpack_header(bytes)?;
-    if expected > max_len || (method == 1 && expected > usize::MAX - SEED.len()) {
+    if let Some(lim) = limits {
+        lim.check_expansion(bytes.len(), expected)?;
+    }
+    if expected > max_len || (method == MODE_LZ4 && expected > usize::MAX - SEED.len()) {
         return Err(Error::TooLarge);
     }
     let block = &bytes[pos..];
-    if method == 0 {
-        if block.len() != expected {
-            return Err(Error::Corrupt("metadata raw length"));
+    match method {
+        MODE_RAW => {
+            if block.len() != expected {
+                return Err(Error::Corrupt("metadata raw length"));
+            }
         }
-    } else {
-        walk(block, expected, |_, _| {})?;
+        MODE_LZ4 => {
+            walk(block, expected, |_, _| {})?;
+        }
+        MODE_ZSTD => {
+            validate_zstd_frame(block, expected)?;
+        }
+        _ => return Err(Error::Unsupported("metadata pack method")),
     }
     Ok((method, expected, block))
 }
@@ -206,7 +293,15 @@ std::thread_local! {
 /// Decodes one complete packed record, enforcing a caller-owned decoded cap.
 /// Invalid compressed syntax is rejected before output allocation.
 pub(crate) fn unpack(bytes: &[u8], max_len: usize) -> Result<Vec<u8>, Error> {
-    let (method, expected, block) = checked(bytes, max_len)?;
+    let (method, expected, block) = checked(bytes, max_len, None)?;
+    expand_block(method, expected, block)
+}
+
+/// Decodes one complete packed record, enforcing caller [`MetadataLimits`]
+/// (single-chunk byte cap and expansion-ratio bomb guard) before allocation.
+pub(crate) fn unpack_with_limits(bytes: &[u8], limits: MetadataLimits) -> Result<Vec<u8>, Error> {
+    let max_len = usize::try_from(limits.max_single_chunk_bytes()).unwrap_or(usize::MAX);
+    let (method, expected, block) = checked(bytes, max_len, Some(limits))?;
     expand_block(method, expected, block)
 }
 
@@ -219,11 +314,11 @@ pub(crate) fn expand(bytes: &[u8], max_len: usize) -> Result<Vec<u8>, Error> {
         "expand needs a checked record"
     );
     let (method, expected, pos) = unpack_header(bytes)?;
-    if expected > max_len || (method == 1 && expected > usize::MAX - SEED.len()) {
+    if expected > max_len || (method == MODE_LZ4 && expected > usize::MAX - SEED.len()) {
         return Err(Error::TooLarge);
     }
     let block = &bytes[pos..];
-    if method == 0 && block.len() != expected {
+    if method == MODE_RAW && block.len() != expected {
         return Err(Error::Corrupt("metadata raw length"));
     }
     expand_block(method, expected, block)
@@ -236,25 +331,39 @@ fn expand_block(method: u8, expected: usize, block: &[u8]) -> Result<Vec<u8>, Er
     let mut out = Vec::new();
     out.try_reserve_exact(expected)
         .map_err(|_| Error::TooLarge)?;
-    if method == 0 {
-        out.extend_from_slice(block);
-    } else {
-        walk(block, expected, |literals, matched| {
-            out.extend_from_slice(literals);
-            if let Some((offset, count)) = matched {
-                // Sequential copies deliberately permit overlapping matches,
-                // including a match that crosses from dictionary into output.
-                let start = SEED.len() + out.len() - offset;
-                for source in start..start + count {
-                    let byte = if source < SEED.len() {
-                        SEED[source]
-                    } else {
-                        out[source - SEED.len()]
-                    };
-                    out.push(byte);
+    match method {
+        MODE_RAW => {
+            out.extend_from_slice(block);
+        }
+        MODE_LZ4 => {
+            walk(block, expected, |literals, matched| {
+                out.extend_from_slice(literals);
+                if let Some((offset, count)) = matched {
+                    // Sequential copies deliberately permit overlapping matches,
+                    // including a match that crosses from dictionary into output.
+                    let start = SEED.len() + out.len() - offset;
+                    for source in start..start + count {
+                        let byte = if source < SEED.len() {
+                            SEED[source]
+                        } else {
+                            out[source - SEED.len()]
+                        };
+                        out.push(byte);
+                    }
                 }
+            })?;
+        }
+        MODE_ZSTD => {
+            out.resize(expected, 0);
+            let mut decoder = zenzstd::Decompressor::new().with_max_output_size(Some(expected));
+            let outcome = decoder
+                .decompress(block, &mut out[..], zenzstd::Unstoppable)
+                .map_err(|_| Error::Corrupt("metadata pack zstd decode"))?;
+            if outcome.input_consumed() != block.len() || outcome.output_written() != expected {
+                return Err(Error::Corrupt("metadata pack zstd output mismatch"));
             }
-        })?;
+        }
+        _ => return Err(Error::Unsupported("metadata pack method")),
     }
     Ok(out)
 }
@@ -389,21 +498,109 @@ fn compressed(input: &[u8]) -> Result<Option<Vec<u8>>, Error> {
     Ok(Some(out))
 }
 
-/// Deterministic seeded compression with a complete-record raw fallback.
-pub(crate) fn pack(input: &[u8]) -> Result<Vec<u8>, Error> {
-    if input.len() >= 12
-        && input.len() <= u32::MAX as usize - SEED.len()
-        && let Some(out) = compressed(input)?
-    {
-        return Ok(out);
+fn pack_zstd(input: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+    if input.len() < 32 {
+        return Ok(None);
     }
-    pack_stored(input)
+    let mut comp = zenzstd::Compressor::new(zenzstd::CompressionLevel::Level(3));
+    let mut raw_frame = Vec::new();
+    comp.compress_into(input, &mut raw_frame, zenzstd::Unstoppable)
+        .map_err(|_| Error::TooLarge)?;
+
+    let mut r = ByteReader::new(&raw_frame);
+    if r.u32()? != ZSTD_MAGIC {
+        return Ok(None);
+    }
+    let flags = r.u8()?;
+    if (flags & 0x0b) != 0 {
+        return Ok(None);
+    }
+    let orig_single = (flags & 0x20) != 0;
+    let orig_window_desc = if !orig_single { Some(r.u8()?) } else { None };
+    let orig_fcs_len = match flags >> 6 {
+        0 => usize::from(orig_single),
+        1 => 2,
+        2 => 4,
+        _ => 8,
+    };
+    if orig_fcs_len != 0 {
+        r.bytes(orig_fcs_len)?;
+    }
+    let has_checksum = (flags & 0x04) != 0;
+    let rest = r.bytes(r.remaining())?;
+    let blocks = if has_checksum {
+        let Some(b) = rest.get(..rest.len().saturating_sub(4)) else {
+            return Ok(None);
+        };
+        b
+    } else {
+        rest
+    };
+
+    let len_u64 = input.len() as u64;
+    let single_segment = input.len() <= ZSTD_SINGLE_SEGMENT_MAX;
+    let (fcs_flag, fcs_val, fcs_len) = if single_segment && len_u64 < 256 {
+        (0u8, len_u64, 1usize)
+    } else if len_u64 < 65_792 {
+        (1u8, len_u64 - 256, 2usize)
+    } else if len_u64 <= u64::from(u32::MAX) {
+        (2u8, len_u64, 4usize)
+    } else {
+        (3u8, len_u64, 8usize)
+    };
+    let mut header = [0u8; 14];
+    header[..4].copy_from_slice(&ZSTD_MAGIC.to_le_bytes());
+    let mut hpos = 5usize;
+    if single_segment {
+        header[4] = 0x20 | (fcs_flag << 6);
+    } else {
+        header[4] = fcs_flag << 6;
+        // Preserve compressor's window descriptor (default 8 MiB if absent).
+        header[hpos] = orig_window_desc.unwrap_or(13 << 3);
+        hpos += 1;
+    }
+    header[hpos..hpos + fcs_len].copy_from_slice(&fcs_val.to_le_bytes()[..fcs_len]);
+    hpos += fcs_len;
+
+    let mut out = Vec::new();
+    let total = 1usize
+        .checked_add(crate::varint_len(len_u64))
+        .and_then(|v| v.checked_add(hpos))
+        .and_then(|v| v.checked_add(blocks.len()))
+        .ok_or(Error::TooLarge)?;
+    if total >= input.len() {
+        return Ok(None);
+    }
+    out.try_reserve_exact(total).map_err(|_| Error::TooLarge)?;
+    out.push(MODE_ZSTD);
+    crate::put_varint(&mut out, len_u64);
+    out.extend_from_slice(&header[..hpos]);
+    out.extend_from_slice(blocks);
+    Ok(Some(out))
+}
+
+/// Deterministic auto-selected packing across Mode 0 (raw), Mode 1 (seeded LZ4),
+/// and Mode 2 (bounded single-frame Zstd). Selects the strictly smallest
+/// complete record, falling back to Mode 0 when compression does not shrink.
+pub(crate) fn pack(input: &[u8]) -> Result<Vec<u8>, Error> {
+    let lz4 = if input.len() >= 12 && input.len() <= LZ4_TRIAL_MAX {
+        compressed(input)?
+    } else {
+        None
+    };
+    let zstd = pack_zstd(input)?;
+    match (lz4, zstd) {
+        (Some(a), Some(b)) => Ok(if b.len() < a.len() { b } else { a }),
+        (Some(a), None) => Ok(a),
+        (None, Some(b)) => Ok(b),
+        (None, None) => pack_stored(input),
+    }
 }
 
 /// [`pack`]'s stored form: its size depends only on the input's length.
 pub(crate) fn pack_stored(input: &[u8]) -> Result<Vec<u8>, Error> {
     let mut out = Vec::new();
-    append(&mut out, &[0])?;
+    append(&mut out, &[MODE_RAW])?;
     put_len(&mut out, input.len())?;
     append(&mut out, input)?;
     Ok(out)
@@ -428,10 +625,54 @@ mod tests {
         if !input.is_empty() {
             assert_eq!(unpack(&encoded, input.len() - 1), Err(Error::TooLarge));
         }
-        if encoded[0] == 1 {
+        if encoded[0] == 1 || encoded[0] == 2 {
             assert!(encoded.len() < input.len());
         }
         encoded
+    }
+
+    #[test]
+    fn mode2_zstd_beats_lz4_and_enforces_expansion_ratio_before_allocation() {
+        // Structured text with varied tokens > 64 KiB: Zstd Mode 2 dominates Mode 1.
+        let mut big_json = Vec::with_capacity(200_000);
+        for i in 0..4000u32 {
+            let line = alloc::format!(
+                "{{\"id\":{i},\"name\":\"specimen_{:04}\",\"metric\":{:.4}}},\n",
+                i % 97,
+                (i as f64) * 0.125
+            );
+            big_json.extend_from_slice(line.as_bytes());
+        }
+        let packed = check(&big_json);
+        assert_eq!(packed[0], MODE_ZSTD);
+        let lz4 = compressed(&big_json).unwrap().unwrap();
+        assert!(packed.len() < lz4.len());
+
+        // Zip-bomb: 2 MiB of zeroes compresses to < 100 bytes (> 20,000x ratio).
+        let bomb_raw = vec![0u8; 2 << 20];
+        let bomb = pack(&bomb_raw).unwrap();
+        assert_eq!(bomb[0], MODE_ZSTD);
+        assert!(bomb.len() < 256);
+        // WebUntrusted rejects via max_expansion_ratio (100x) BEFORE allocation!
+        assert_eq!(
+            unpack_with_limits(
+                &bomb,
+                crate::SecurityProfile::WebUntrusted.metadata_limits()
+            ),
+            Err(Error::TooLarge)
+        );
+        // LocalTrusted (no expansion ratio cap) unpacks cleanly.
+        assert_eq!(
+            unpack_with_limits(
+                &bomb,
+                crate::SecurityProfile::LocalTrusted.metadata_limits()
+            )
+            .unwrap()
+            .len(),
+            bomb_raw.len()
+        );
+        // Unknown method 3 rejected as Unsupported.
+        assert!(matches!(unpack(&[3, 0], 100), Err(Error::Unsupported(_))));
     }
 
     #[test]
