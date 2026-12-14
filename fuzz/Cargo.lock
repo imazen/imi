@@ -391,9 +391,9 @@ dependencies = [
 
 [[package]]
 name = "zenzstd"
-version = "0.2.1"
+version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "afab8d42104113537a6597cf466b3f8c6b625f3160ad0721196a74637d411a80"
+checksum = "bd7640b1d1bd30039c9e8ff89012abefd4f284c60ec95fd869cfb83bb1c3c3f4"
 dependencies = [
  "archmage",
  "enough",

@@ -120,7 +120,7 @@ pub fn zstd_verify_stats() -> ZstdVerifyStats {
 }
 
 /// Reset the process-wide Zstd `level >= 12` verify-and-fallback counters to zero.
-#[cfg(all(feature = "encode", any(feature = "lab", test)))]
+#[cfg(all(feature = "encode", feature = "lab"))]
 pub fn reset_zstd_verify_stats() {
     ZSTD_VERIFY_CHECKED.store(0, Ordering::Relaxed);
     ZSTD_VERIFY_FALLBACKS.store(0, Ordering::Relaxed);
