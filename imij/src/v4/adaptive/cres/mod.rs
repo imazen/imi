@@ -25,7 +25,11 @@ use crate::predict::{
     zigzag16,
 };
 use crate::predict::{P_N, P_W};
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 use crate::rans::HybridUintSpec;
 use crate::rans::{LaneState, NL, RANS_L, Words, lane_widths};
 use crate::tokens::TokenCfg;
@@ -243,7 +247,11 @@ impl DecTableV2 {
         }
     }
 
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))]
     #[inline]
     pub(crate) fn as_m8(&self) -> &[u32; TBL_LEN_M8] {
         match self {
@@ -252,7 +260,11 @@ impl DecTableV2 {
         }
     }
 
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))]
     #[inline]
     pub(crate) fn as_m9(&self) -> &[u32; TBL_LEN_M9] {
         match self {
@@ -271,9 +283,17 @@ pub(crate) struct DecModelV2 {
     pub(crate) tok: Vec<(u32, u32, bool)>,
     pub(crate) ctx_shift: u8,
     pub(crate) depth: u8,
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))]
     pub(crate) k_low: u8,
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))]
     pub(crate) vt: u32,
 }
 
@@ -354,9 +374,17 @@ impl DecModelV2 {
             tok,
             ctx_shift,
             depth,
-            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+            #[cfg(any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                all(target_arch = "wasm32", target_feature = "simd128")
+            ))]
             k_low,
-            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+            #[cfg(any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                all(target_arch = "wasm32", target_feature = "simd128")
+            ))]
             vt: vt as u32,
         })
     }
@@ -639,6 +667,8 @@ mod decode;
 pub(crate) mod encode;
 #[cfg(target_arch = "aarch64")]
 mod neon_rans;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod wasm_rans;
 #[cfg(target_arch = "x86_64")]
 mod x86;
 

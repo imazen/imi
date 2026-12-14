@@ -88,3 +88,53 @@ pub(super) fn decode_wasm<T: Sample>(
     coded.wp = wp;
     Ok(())
 }
+
+#[attune(wrap, import_intrinsics)]
+pub(super) fn contexts8(_t: Wasm128Token, north: &[[u8; LANES]], dst: &mut [[u16; LANES]]) {
+    let mut center = i8x16_abs(v128_load(&north[0]));
+    let mut left = center;
+    for (x, dst) in dst.iter_mut().enumerate() {
+        let right = north
+            .get(x + 1)
+            .map_or(center, |row| i8x16_abs(v128_load(row)));
+        let act = u8x16_add_sat(u8x16_add_sat(center, center), u8x16_add_sat(left, right));
+        let mut ctx = u8x16_splat(0);
+        for threshold in <u8 as Sample>::THRESHOLDS {
+            ctx = i8x16_sub(ctx, u8x16_gt(act, u8x16_splat(threshold as u8)));
+        }
+        let [lo, hi] = bytemuck::cast_mut::<_, [[u8; 16]; 2]>(dst);
+        v128_store(lo, i16x8_shl(u16x8_extend_low_u8x16(ctx), 9));
+        v128_store(hi, i16x8_shl(u16x8_extend_high_u8x16(ctx), 9));
+        left = center;
+        center = right;
+    }
+}
+
+#[attune(wrap, import_intrinsics)]
+pub(super) fn contexts16(_t: Wasm128Token, north: &[[u16; LANES]], dst: &mut [[u16; LANES]]) {
+    let load = |row: &[u16; LANES]| {
+        let [lo, hi] = bytemuck::cast_ref::<_, [[u8; 16]; 2]>(row);
+        [v128_load(lo), v128_load(hi)]
+    };
+    let mut center = load(&north[0]);
+    let mut left = center;
+    for (x, dst) in dst.iter_mut().enumerate() {
+        let right = north.get(x + 1).map_or(center, load);
+        for (part, dst) in bytemuck::cast_mut::<_, [[u8; 16]; 2]>(dst)
+            .iter_mut()
+            .enumerate()
+        {
+            let act = u16x8_add_sat(
+                u16x8_add_sat(center[part], center[part]),
+                u16x8_add_sat(left[part], right[part]),
+            );
+            let mut ctx = u16x8_splat(0);
+            for threshold in <u16 as Sample>::THRESHOLDS {
+                ctx = i16x8_sub(ctx, u16x8_gt(act, u16x8_splat(threshold)));
+            }
+            v128_store(dst, i16x8_shl(ctx, 9));
+        }
+        left = center;
+        center = right;
+    }
+}

@@ -33,6 +33,15 @@ pub(super) fn contexts<T: Sample>(north: &[[T; LANES]], dst: &mut [[u16; LANES]]
         }
         return;
     }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    if let Some(t) = Wasm128Token::summon() {
+        if T::WIDE {
+            wasm::contexts16(t, bytemuck::cast_slice(north), dst);
+        } else {
+            wasm::contexts8(t, bytemuck::cast_slice(north), dst);
+        }
+        return;
+    }
     pixels::contexts(north, dst);
 }
 

@@ -130,6 +130,14 @@ fn exec_ops(tier: Tier, ops: &[Op], bufs: &mut ExecBufs<'_>) -> Result<(), usize
                 super::scalar::exec(ops, bufs)
             }
         }
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        Tier::Wasm128 => {
+            if let Some(tok) = archmage::Wasm128Token::summon() {
+                super::simd_wasm::exec_wasm(tok, ops, bufs)
+            } else {
+                super::scalar::exec(ops, bufs)
+            }
+        }
         Tier::Auto => {
             #[cfg(target_arch = "x86_64")]
             {
@@ -144,6 +152,12 @@ fn exec_ops(tier: Tier, ops: &[Op], bufs: &mut ExecBufs<'_>) -> Result<(), usize
             {
                 if let Some(tok) = archmage::NeonToken::summon() {
                     return super::simd_neon::exec_neon(tok, ops, bufs);
+                }
+            }
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            {
+                if let Some(tok) = archmage::Wasm128Token::summon() {
+                    return super::simd_wasm::exec_wasm(tok, ops, bufs);
                 }
             }
             super::scalar::exec(ops, bufs)

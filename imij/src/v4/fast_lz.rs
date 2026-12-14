@@ -641,23 +641,26 @@ fn encode_group_filtered(
 
 #[cfg(any(
     target_arch = "x86_64",
-    all(target_arch = "aarch64", target_endian = "little")
+    all(target_arch = "aarch64", target_endian = "little"),
+    all(target_arch = "wasm32", target_feature = "simd128")
 ))]
 /// 16-pixel planar (R, G, B) -> 48-byte packed RGB8 shuffle masks (`0x80` = zero byte).
-/// Works identically for AVX2 `pshufb` and NEON `vqtbl1q_u8` (`>= 16` outputs 0).
+/// Works identically for AVX2 `pshufb`, NEON `vqtbl1q_u8`, and WASM128 `u8x16_swizzle` (`>= 16` outputs 0).
 pub(crate) const SHUF_R0: [u8; 16] = [
     0, 0x80, 0x80, 1, 0x80, 0x80, 2, 0x80, 0x80, 3, 0x80, 0x80, 4, 0x80, 0x80, 5,
 ];
 #[cfg(any(
     target_arch = "x86_64",
-    all(target_arch = "aarch64", target_endian = "little")
+    all(target_arch = "aarch64", target_endian = "little"),
+    all(target_arch = "wasm32", target_feature = "simd128")
 ))]
 pub(crate) const SHUF_G0: [u8; 16] = [
     0x80, 0, 0x80, 0x80, 1, 0x80, 0x80, 2, 0x80, 0x80, 3, 0x80, 0x80, 4, 0x80, 0x80,
 ];
 #[cfg(any(
     target_arch = "x86_64",
-    all(target_arch = "aarch64", target_endian = "little")
+    all(target_arch = "aarch64", target_endian = "little"),
+    all(target_arch = "wasm32", target_feature = "simd128")
 ))]
 pub(crate) const SHUF_B0: [u8; 16] = [
     0x80, 0x80, 0, 0x80, 0x80, 1, 0x80, 0x80, 2, 0x80, 0x80, 3, 0x80, 0x80, 4, 0x80,
@@ -665,21 +668,24 @@ pub(crate) const SHUF_B0: [u8; 16] = [
 
 #[cfg(any(
     target_arch = "x86_64",
-    all(target_arch = "aarch64", target_endian = "little")
+    all(target_arch = "aarch64", target_endian = "little"),
+    all(target_arch = "wasm32", target_feature = "simd128")
 ))]
 pub(crate) const SHUF_R1: [u8; 16] = [
     0x80, 0x80, 6, 0x80, 0x80, 7, 0x80, 0x80, 8, 0x80, 0x80, 9, 0x80, 0x80, 10, 0x80,
 ];
 #[cfg(any(
     target_arch = "x86_64",
-    all(target_arch = "aarch64", target_endian = "little")
+    all(target_arch = "aarch64", target_endian = "little"),
+    all(target_arch = "wasm32", target_feature = "simd128")
 ))]
 pub(crate) const SHUF_G1: [u8; 16] = [
     5, 0x80, 0x80, 6, 0x80, 0x80, 7, 0x80, 0x80, 8, 0x80, 0x80, 9, 0x80, 0x80, 10,
 ];
 #[cfg(any(
     target_arch = "x86_64",
-    all(target_arch = "aarch64", target_endian = "little")
+    all(target_arch = "aarch64", target_endian = "little"),
+    all(target_arch = "wasm32", target_feature = "simd128")
 ))]
 pub(crate) const SHUF_B1: [u8; 16] = [
     0x80, 5, 0x80, 0x80, 6, 0x80, 0x80, 7, 0x80, 0x80, 8, 0x80, 0x80, 9, 0x80, 0x80,
@@ -687,21 +693,24 @@ pub(crate) const SHUF_B1: [u8; 16] = [
 
 #[cfg(any(
     target_arch = "x86_64",
-    all(target_arch = "aarch64", target_endian = "little")
+    all(target_arch = "aarch64", target_endian = "little"),
+    all(target_arch = "wasm32", target_feature = "simd128")
 ))]
 pub(crate) const SHUF_R2: [u8; 16] = [
     0x80, 11, 0x80, 0x80, 12, 0x80, 0x80, 13, 0x80, 0x80, 14, 0x80, 0x80, 15, 0x80, 0x80,
 ];
 #[cfg(any(
     target_arch = "x86_64",
-    all(target_arch = "aarch64", target_endian = "little")
+    all(target_arch = "aarch64", target_endian = "little"),
+    all(target_arch = "wasm32", target_feature = "simd128")
 ))]
 pub(crate) const SHUF_G2: [u8; 16] = [
     0x80, 0x80, 11, 0x80, 0x80, 12, 0x80, 0x80, 13, 0x80, 0x80, 14, 0x80, 0x80, 15, 0x80,
 ];
 #[cfg(any(
     target_arch = "x86_64",
-    all(target_arch = "aarch64", target_endian = "little")
+    all(target_arch = "aarch64", target_endian = "little"),
+    all(target_arch = "wasm32", target_feature = "simd128")
 ))]
 pub(crate) const SHUF_B2: [u8; 16] = [
     10, 0x80, 0x80, 11, 0x80, 0x80, 12, 0x80, 0x80, 13, 0x80, 0x80, 14, 0x80, 0x80, 15,
@@ -1065,6 +1074,191 @@ fn vdelta_gray8_row_neon(_t: NeonToken, src: &[u8], prev: &mut [u8], out: &mut [
     }
 }
 
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[attune(wrap, import_intrinsics)]
+#[allow(clippy::too_many_arguments)]
+fn pgd_rgb8_row_wasm(
+    _t: Wasm128Token,
+    g_row: &[u8],
+    r_row: &[u8],
+    b_row: &[u8],
+    pg: &mut [u8],
+    pr: &mut [u8],
+    pb: &mut [u8],
+    out: &mut [u8],
+) {
+    let w = g_row.len();
+    let (mr0, mg0, mb0) = (
+        v128_load(&SHUF_R0),
+        v128_load(&SHUF_G0),
+        v128_load(&SHUF_B0),
+    );
+    let (mr1, mg1, mb1) = (
+        v128_load(&SHUF_R1),
+        v128_load(&SHUF_G1),
+        v128_load(&SHUF_B1),
+    );
+    let (mr2, mg2, mb2) = (
+        v128_load(&SHUF_R2),
+        v128_load(&SHUF_G2),
+        v128_load(&SHUF_B2),
+    );
+
+    let mut x = 0usize;
+    while x + 16 <= w {
+        let g_in: &[u8; 16] = g_row[x..x + 16].try_into().unwrap();
+        let r_in: &[u8; 16] = r_row[x..x + 16].try_into().unwrap();
+        let b_in: &[u8; 16] = b_row[x..x + 16].try_into().unwrap();
+        let pg_s: &mut [u8; 16] = (&mut pg[x..x + 16]).try_into().unwrap();
+        let pr_s: &mut [u8; 16] = (&mut pr[x..x + 16]).try_into().unwrap();
+        let pb_s: &mut [u8; 16] = (&mut pb[x..x + 16]).try_into().unwrap();
+
+        let gv = i8x16_add(v128_load(pg_s), v128_load(g_in));
+        let drv = i8x16_add(v128_load(pr_s), v128_load(r_in));
+        let dbv = i8x16_add(v128_load(pb_s), v128_load(b_in));
+        v128_store(pg_s, gv);
+        v128_store(pr_s, drv);
+        v128_store(pb_s, dbv);
+
+        let rv = i8x16_add(drv, gv);
+        let bv = i8x16_add(dbv, gv);
+
+        let o0 = v128_or(
+            v128_or(u8x16_swizzle(rv, mr0), u8x16_swizzle(gv, mg0)),
+            u8x16_swizzle(bv, mb0),
+        );
+        let o1 = v128_or(
+            v128_or(u8x16_swizzle(rv, mr1), u8x16_swizzle(gv, mg1)),
+            u8x16_swizzle(bv, mb1),
+        );
+        let o2 = v128_or(
+            v128_or(u8x16_swizzle(rv, mr2), u8x16_swizzle(gv, mg2)),
+            u8x16_swizzle(bv, mb2),
+        );
+
+        let ob = x * 3;
+        v128_store::<[u8; 16]>((&mut out[ob..ob + 16]).try_into().unwrap(), o0);
+        v128_store::<[u8; 16]>((&mut out[ob + 16..ob + 32]).try_into().unwrap(), o1);
+        v128_store::<[u8; 16]>((&mut out[ob + 32..ob + 48]).try_into().unwrap(), o2);
+        x += 16;
+    }
+    while x < w {
+        let g = pg[x].wrapping_add(g_row[x]);
+        let dr = pr[x].wrapping_add(r_row[x]);
+        let db = pb[x].wrapping_add(b_row[x]);
+        pg[x] = g;
+        pr[x] = dr;
+        pb[x] = db;
+        out[3 * x] = dr.wrapping_add(g);
+        out[3 * x + 1] = g;
+        out[3 * x + 2] = db.wrapping_add(g);
+        x += 1;
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[attune(wrap, import_intrinsics)]
+#[allow(clippy::too_many_arguments)]
+fn pgd_rgba8_row_wasm(
+    _t: Wasm128Token,
+    g_row: &[u8],
+    r_row: &[u8],
+    b_row: &[u8],
+    a_row: &[u8],
+    pg: &mut [u8],
+    pr: &mut [u8],
+    pb: &mut [u8],
+    pa: &mut [u8],
+    out: &mut [u8],
+) {
+    let w = g_row.len();
+    let mut x = 0usize;
+    while x + 16 <= w {
+        let g_in: &[u8; 16] = g_row[x..x + 16].try_into().unwrap();
+        let r_in: &[u8; 16] = r_row[x..x + 16].try_into().unwrap();
+        let b_in: &[u8; 16] = b_row[x..x + 16].try_into().unwrap();
+        let a_in: &[u8; 16] = a_row[x..x + 16].try_into().unwrap();
+        let pg_s: &mut [u8; 16] = (&mut pg[x..x + 16]).try_into().unwrap();
+        let pr_s: &mut [u8; 16] = (&mut pr[x..x + 16]).try_into().unwrap();
+        let pb_s: &mut [u8; 16] = (&mut pb[x..x + 16]).try_into().unwrap();
+        let pa_s: &mut [u8; 16] = (&mut pa[x..x + 16]).try_into().unwrap();
+
+        let gv = i8x16_add(v128_load(pg_s), v128_load(g_in));
+        let drv = i8x16_add(v128_load(pr_s), v128_load(r_in));
+        let dbv = i8x16_add(v128_load(pb_s), v128_load(b_in));
+        let av = i8x16_add(v128_load(pa_s), v128_load(a_in));
+        v128_store(pg_s, gv);
+        v128_store(pr_s, drv);
+        v128_store(pb_s, dbv);
+        v128_store(pa_s, av);
+
+        let rv = i8x16_add(drv, gv);
+        let bv = i8x16_add(dbv, gv);
+        let rg0 = u8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(rv, gv);
+        let rg1 =
+            u8x16_shuffle::<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(rv, gv);
+        let ba0 = u8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(bv, av);
+        let ba1 =
+            u8x16_shuffle::<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(bv, av);
+
+        let ob = x * 4;
+        v128_store::<[u8; 16]>(
+            (&mut out[ob..ob + 16]).try_into().unwrap(),
+            u16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(rg0, ba0),
+        );
+        v128_store::<[u8; 16]>(
+            (&mut out[ob + 16..ob + 32]).try_into().unwrap(),
+            u16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(rg0, ba0),
+        );
+        v128_store::<[u8; 16]>(
+            (&mut out[ob + 32..ob + 48]).try_into().unwrap(),
+            u16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(rg1, ba1),
+        );
+        v128_store::<[u8; 16]>(
+            (&mut out[ob + 48..ob + 64]).try_into().unwrap(),
+            u16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(rg1, ba1),
+        );
+        x += 16;
+    }
+    while x < w {
+        let g = pg[x].wrapping_add(g_row[x]);
+        let dr = pr[x].wrapping_add(r_row[x]);
+        let db = pb[x].wrapping_add(b_row[x]);
+        let a = pa[x].wrapping_add(a_row[x]);
+        pg[x] = g;
+        pr[x] = dr;
+        pb[x] = db;
+        pa[x] = a;
+        out[4 * x] = dr.wrapping_add(g);
+        out[4 * x + 1] = g;
+        out[4 * x + 2] = db.wrapping_add(g);
+        out[4 * x + 3] = a;
+        x += 1;
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[attune(wrap, import_intrinsics)]
+fn vdelta_gray8_row_wasm(_t: Wasm128Token, src: &[u8], prev: &mut [u8], out: &mut [u8]) {
+    let w = src.len();
+    let mut x = 0usize;
+    while x + 16 <= w {
+        let s: &[u8; 16] = src[x..x + 16].try_into().unwrap();
+        let p: &mut [u8; 16] = (&mut prev[x..x + 16]).try_into().unwrap();
+        let d: &mut [u8; 16] = (&mut out[x..x + 16]).try_into().unwrap();
+        let v = i8x16_add(v128_load(p), v128_load(s));
+        v128_store(p, v);
+        v128_store(d, v);
+        x += 16;
+    }
+    while x < w {
+        let v = prev[x].wrapping_add(src[x]);
+        prev[x] = v;
+        out[x] = v;
+        x += 1;
+    }
+}
+
 fn decode_pgd_rgb8(
     planes: &[u8],
     width: usize,
@@ -1086,6 +1280,8 @@ fn decode_pgd_rgb8(
     let v3 = archmage::X64V3Token::summon();
     #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
     let neon = archmage::NeonToken::summon();
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    let wasm = archmage::Wasm128Token::summon();
 
     for y in 0..rows {
         check_row()?;
@@ -1102,6 +1298,11 @@ fn decode_pgd_rgb8(
         #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
         if let Some(tok) = neon {
             pgd_rgb8_row_neon(tok, g_row, r_row, b_row, pg, pr, pb, out);
+            continue;
+        }
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        if let Some(tok) = wasm {
+            pgd_rgb8_row_wasm(tok, g_row, r_row, b_row, pg, pr, pb, out);
             continue;
         }
         for x in 0..width {
@@ -1142,6 +1343,8 @@ fn decode_pgd_rgba8(
     let v3 = archmage::X64V3Token::summon();
     #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
     let neon = archmage::NeonToken::summon();
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    let wasm = archmage::Wasm128Token::summon();
 
     for y in 0..rows {
         check_row()?;
@@ -1159,6 +1362,11 @@ fn decode_pgd_rgba8(
         #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
         if let Some(tok) = neon {
             pgd_rgba8_row_neon(tok, g_row, r_row, b_row, a_row, pg, pr, pb, pa, out);
+            continue;
+        }
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        if let Some(tok) = wasm {
+            pgd_rgba8_row_wasm(tok, g_row, r_row, b_row, a_row, pg, pr, pb, pa, out);
             continue;
         }
         for x in 0..width {
@@ -1195,6 +1403,8 @@ fn decode_vdelta_gray8(
     let v3 = archmage::X64V3Token::summon();
     #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
     let neon = archmage::NeonToken::summon();
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    let wasm = archmage::Wasm128Token::summon();
 
     for y in 0..rows {
         check_row()?;
@@ -1209,6 +1419,11 @@ fn decode_vdelta_gray8(
         #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
         if let Some(tok) = neon {
             vdelta_gray8_row_neon(tok, src, prev, out);
+            continue;
+        }
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        if let Some(tok) = wasm {
+            vdelta_gray8_row_wasm(tok, src, prev, out);
             continue;
         }
         for x in 0..width {

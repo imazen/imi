@@ -13,6 +13,8 @@ mod scalar;
 mod simd_neon;
 #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
 mod simd_neon_encode;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod simd_wasm;
 #[cfg(target_arch = "x86_64")]
 mod simd_x86;
 mod table;
@@ -99,6 +101,8 @@ pub enum Tier {
     Avx512,
     #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
     Neon,
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    Wasm128,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

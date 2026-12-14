@@ -44,7 +44,11 @@ mod encode;
 
 #[cfg(target_arch = "x86_64")]
 pub(crate) use adaptive_x86::{avx2, avx512};
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 pub(crate) use core::HybridUintSpec;
 #[cfg(feature = "encode")]
 pub(crate) use core::{

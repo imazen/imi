@@ -171,6 +171,16 @@ fn decode_row_dispatch(
             return;
         }
     }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        use archmage::SimdToken;
+        if let Some(t) = archmage::Wasm128Token::summon() {
+            wasm_rans::decode_row_wasm_dispatch(
+                t, md, words, st, widths, lw, row, prev, cross, out,
+            );
+            return;
+        }
+    }
     match (&md.dec, md.depth > 8) {
         (DecTableV2::M8(_), false) => {
             decode_row_scalar::<8, false>(md, words, st, widths, lw, row, prev, cross, out)
@@ -221,6 +231,16 @@ fn decode_row2_dispatch(
             use archmage::SimdToken;
             if let Some(t) = archmage::NeonToken::summon() {
                 neon_rans::decode_row2_neon_dispatch(
+                    t, md, words, st, widths, lw, row, prev, cross, out,
+                );
+                return;
+            }
+        }
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        {
+            use archmage::SimdToken;
+            if let Some(t) = archmage::Wasm128Token::summon() {
+                wasm_rans::decode_row2_wasm_dispatch(
                     t, md, words, st, widths, lw, row, prev, cross, out,
                 );
                 return;

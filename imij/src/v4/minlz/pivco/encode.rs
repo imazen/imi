@@ -62,6 +62,8 @@ fn select_enc_tier(tier: Tier) -> EncTier {
                 EncTier::Scalar
             }
         }
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        Tier::Wasm128 => EncTier::Scalar,
         Tier::Auto => {
             #[cfg(target_arch = "x86_64")]
             {
