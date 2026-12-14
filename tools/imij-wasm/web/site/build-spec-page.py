@@ -574,7 +574,7 @@ def render_markdown(md_text, prefix="", diagram_map=None):
             if not in_table:
                 in_table = True
                 out.append(
-                    "<table><thead><tr>"
+                    '<div class="table-wrap"><table><thead><tr>'
                     + "".join(f"<th>{inline_fmt(c)}</th>" for c in cells)
                     + "</tr></thead><tbody>"
                 )
@@ -588,7 +588,7 @@ def render_markdown(md_text, prefix="", diagram_map=None):
         else:
             if in_table:
                 flush_para()
-                out.append("</tbody></table>")
+                out.append("</tbody></table></div>")
                 in_table = False
 
         if line.startswith("- ") or line.startswith("* "):
@@ -614,7 +614,7 @@ def render_markdown(md_text, prefix="", diagram_map=None):
     if in_list:
         out.append("</ul>")
     if in_table:
-        out.append("</tbody></table>")
+        out.append("</tbody></table></div>")
     if in_code:
         out.append("</code></pre>")
     return "\n".join(out)
@@ -861,9 +861,20 @@ page = f"""<!doctype html>
     }}
 
     /* Override style.css 80ch cap */
+    .spec-body {{
+      min-width: 0;
+    }}
     .spec-body p,
     .spec-body li {{
       max-width: none;
+    }}
+    .table-wrap {{
+      overflow-x: auto;
+      max-width: 100%;
+    }}
+    .spec-body pre {{
+      overflow-x: auto;
+      max-width: 100%;
     }}
 
     /* ─── Proof Banner ─── */

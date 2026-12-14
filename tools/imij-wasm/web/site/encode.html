@@ -389,14 +389,14 @@
     const DEFAULTS = {
       mode: 'lossy', quality: 80, speed: '', color: 'xyb', entropy: 'runlevel', maxerr: 2, effort: 7.5, palette: 'on',
       quickbits: 'off', channels: '', sample: '', expand: 'scale', zerobias: 'off', partitions: 'off', chroma: 'full',
-      aq: 0, round: 0.4, groups: '', ordinals: 'off', crop: '512x512',
+      aq: 0, round: 0.4, groups: '', crop: '512x512',
     };
     const KEYS = Object.keys(DEFAULTS).filter(k => k !== 'mode');
     const RANGES = { quality: v => String(v), maxerr: v => `±${v}`, effort: v => Number(v).toFixed(1), aq: v => (Number(v) === 0 ? 'off' : Number(v).toFixed(2)), round: v => Number(v).toFixed(2) };
     const LABELS = {
       quality: 'quality', speed: 'decode speed', color: 'color', entropy: 'entropy', maxerr: 'max error', effort: 'effort', palette: 'palettes',
       quickbits: 'byte planes', channels: 'channels', sample: 'sample', expand: 'widening', zerobias: 'zero-bias', partitions: 'block sizes',
-      chroma: 'color sampling', aq: 'AQ', round: 'rounding', groups: 'column groups', ordinals: 'ordinals', crop: 'area',
+      chroma: 'color sampling', aq: 'AQ', round: 'rounding', groups: 'column groups', crop: 'area',
     };
     function readSettings() {
       const s = { mode: document.querySelector('input[name=mode]:checked').value };

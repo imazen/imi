@@ -32,9 +32,20 @@
     }
 
     /* Override style.css 80ch cap */
+    .spec-body {
+      min-width: 0;
+    }
     .spec-body p,
     .spec-body li {
       max-width: none;
+    }
+    .table-wrap {
+      overflow-x: auto;
+      max-width: 100%;
+    }
+    .spec-body pre {
+      overflow-x: auto;
+      max-width: 100%;
     }
 
     /* ─── Proof Banner ─── */
@@ -588,12 +599,12 @@
 <p><strong>Status</strong> — V4 is implemented on <code>main</code> and remains unreleased. <a href="https://github.com/imazen/zqi/blob/main/docs/V4_IMPLEMENTATION.md">Implementation coverage</a> records native x86 and ARM, i686 library, no_std, browser, gigapixel, and Atlas checks. The <a href="https://github.com/imazen/zqi/blob/main/tools/v4-decoder/README.md">structural decoder audit</a> originally identified exact-packing geometry and index proof obligations; section 11 records their resolution and the corresponding production validation. All image, row/group, frame/page, streaming-lossless and bounded-lossy writers emit header version 4, and the decoder accepts <strong>only</strong> wire version 4 (every other version byte returns <code>Unsupported</code>). Pre-freeze V2/V3 compatibility readers, writers, and <code>imij::upgrade_image</code> / <code>imij_set::upgrade</code> have been removed. Base-V4 browser pixel/range, explorer and Atlas trace/grid/encode checks pass in three engines for the frozen source recorded in the implementation report. Native-directory open and crop pass through the local production browser reader. Live CDN qualification and browser coverage for scoped checks remain separate. The complete site is packaged separately from deployment. Windows qualification and the other release-platform CI checks remain required before publication; these gates do not constitute a release. This document defines the V4 wire grammar. <a href="https://github.com/imazen/zqi/blob/main/SPEC.md">SPEC.md</a> supplies the shared container, feature/record registry, sample, transform, quantizer, entropy, and normative-bundle rules cited below. The <a href="https://github.com/imazen/zqi/blob/main/docs/V4_DESIGN_REVIEW.md">independent design review</a> records alternatives, access costs and corrections to the review; it adopts no grammar change.</p>
 <h4 id="v4-v4-coding-profiles">V4 coding profiles</h4>
 <p>A coding profile constrains an independently addressed V4 image or native view. Profiles share V4 framing, tile extents, group identities, directories, forward publication and integrity rules. A profile adds no wire field.</p>
-<table><thead><tr><th>Profile</th><th>Admitted coding</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>Profile</th><th>Admitted coding</th></tr></thead><tbody>
 <tr><td><code>narrow-still</code></td><td>U8 and U16 Gray/GrayAlpha/RGB/RGBA exact numeric or DCT, and exact F16 in those layouts. Every numeric model, including DC and alpha, uses at most 16-bit slots and exact arithmetic. DCT may use adaptive settings and exact overlays. Keep/reference controls are outside the profile.</td></tr>
 <tr><td><code>fixed-8x8-photo</code></td><td>RGB8 DCT with exact biased-U16 three-component DC (constant components can omit a slot), control 0, and ordinary 8×8 plans and partition zero after resolving settings. AC scale may come from the quantizer, inherited settings or a per-parent override. Both AC coders are available.</td></tr>
 <tr><td><code>exact-numeric</code></td><td>Exact numeric coding, including Quick and supported signed, wide and floating-point samples. Typed metadata and plane crop access are available.</td></tr>
 <tr><td><code>complete-v4</code></td><td>All V4 coding, including bounded numeric arithmetic and sequences. A reader&#x27;s available feature and integrity implementation still applies.</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>The three restricted contracts apply to still payloads. Sequence containers use Complete V4. Independent images extracted from them can be checked under the restricted contracts. A profile applies to the payloads actually read. An outer header or a directory open alone cannot establish conformance of an unread tile or model. A reader checks the selected sample layout, each resolved model and any required group constraints before delivering its pixels. A violation on an otherwise supported payload is an unsupported profile. Ordinary structural checks remain mandatory.</p>
 <p>A publication catalog can record a checked <code>codingProfile</code> for a view bound to its content identity and view ID. Publishers should check every backing tile for that view. Decoder verification still covers the data selected by each request.</p>
 <p><strong>Pre-freeze additions, 2026-11-17:</strong> section 6.2 specifies counted integrity lists and independent group/tile raster checks. XXH3-64/128 and optional BLAKE3 generation and verification are implemented. Keyed and public-key suites have opaque framing. The <a href="https://github.com/imazen/zqi/blob/main/docs/V4_PREFREEZE_NATIVE_DIRECTORIES_AND_PIXEL_SUMS.md">native directory proposal</a> still records separate pyramid-directory and public exercise work before freeze. See the <a href="https://github.com/imazen/zqi/blob/main/docs/V4_FREEZE_WIRE_CHOICES.md">pre-freeze wire choices</a> for the FourCC decision and the gigapixel and digest design tradeoffs.</p>
@@ -730,12 +741,12 @@ scoped_checks                                      optional suffix, section 6.2
 <p>The semantic setup is the four spatial/integrity values and complete immutable numeric head above; its outer length and following placement are not part of those bytes. Directory/padding bytes have separate index/input/work admission rather than inflating the semantic header budget. Explicit numeric outer-file, forward-directory, ordinary entry points and indexed-tile adapters are implemented; their qualification is tracked in the implementation coverage.</p>
 <h4 id="v4-2-1-1-unified-adaptive-rans-models-feature-33-adaptive-models">2.1.1 Unified Adaptive rANS Models (Feature 33: <code>adaptive_models</code>)</h4>
 <p>In V4 standalone numeric setup (header version 4), the numeric head&#x27;s presence bitfield adds four V4 coder-family bits beyond V3:</p>
-<table><thead><tr><th>Presence bit</th><th>Mask</th><th>Feature bit</th><th>Meaning</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>Presence bit</th><th>Mask</th><th>Feature bit</th><th>Meaning</th></tr></thead><tbody>
 <tr><td>5 (<code>H_ZSTD_GROUPS</code>)</td><td><code>0x20</code></td><td>34 (<code>zstd_groups</code>)</td><td>Enables Zstd filter groups (compacted group tag <code>1</code>).</td></tr>
 <tr><td>6 (<code>H_ZSTD_DICT</code>)</td><td><code>0x40</code></td><td>35 (<code>zstd_dict</code>)</td><td>Shared Zstd dictionary setup record.</td></tr>
 <tr><td>7 (<code>H_ADAPTIVE_MODELS</code>)</td><td><code>0x80</code></td><td>33 (<code>adaptive_models</code>)</td><td>Replaces V3 root slot models with the V4 <code>AdaptiveModelTable</code> below.</td></tr>
 <tr><td>8 (<code>H_FAST_LZ</code>)</td><td><code>0x100</code></td><td>36 (<code>fast_lz</code>)</td><td>Enables Fast LZ groups (compacted group tag <code>2</code>).</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>Presence bit 7 (<code>H_ADAPTIVE_MODELS</code>) is invalid in header versions 2 and 3 and in nested numeric heads. Setting bit 7 requires declaring feature 33 (<code>adaptive_models</code>), clearing bits 2 (<code>H_LAB_BANK</code>), 3 (<code>H_QUICK</code>), and 4 (<code>H_QUICK_BITS</code>), and setting <code>lanes = 16</code> whenever any declared model uses <code>ClusteredRes</code> or <code>NorthOnly</code>. Presence bit 9 (<code>0x200</code>) and higher, and feature bit 37 and higher, are unallocated (<code>Unsupported</code>).</p>
 <p>##### Compacted kind-59 group coder tags</p>
 <p>Up to three coder families may be enabled in one V4 standalone numeric setup: Adaptive/baseline rANS (<code>!H_QUICK</code>, tag <code>0</code>), Zstd filters (<code>H_ZSTD_GROUPS</code>, tag <code>1</code>), and Fast LZ (<code>H_FAST_LZ</code>, tag <code>2</code>). When two or more families are enabled, each kind-59 group begins with a 1-byte coder tag (<code>0</code>, <code>1</code>, or <code>2</code>); tags <code>3..=255</code> or any tag whose family is disabled are <code>Corrupt</code>. When only one family is enabled, the tag byte is omitted.</p>
@@ -766,13 +777,13 @@ models[model_count]  AdaptiveModelDef (exact length == adaptive_table_len)
 </ul>
 <p>##### Enumerated admitted profiles</p>
 <p>Any syntactically valid <code>AdaptiveModelDef</code> whose parameter tuple is outside the table below, or any table setting <code>table_flags.allow_const_slot == 1</code> when not every declared model uses <code>NorthOnly</code>, is rejected with <code>Error::Unsupported</code> at setup time before allocating LUTs. Adding a new profile or admitting a reserved flag combination in a future revision requires a new feature bit.</p>
-<table><thead><tr><th>Profile</th><th><code>ctx_model</code></th><th><code>log_m</code></th><th><code>nctx</code></th><th><code>pred_set</code></th><th><code>table_scope</code></th><th>Flags &amp; tokens</th><th>Admitted sample layouts &amp; <code>inter</code></th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>Profile</th><th><code>ctx_model</code></th><th><code>log_m</code></th><th><code>nctx</code></th><th><code>pred_set</code></th><th><code>table_scope</code></th><th>Flags &amp; tokens</th><th>Admitted sample layouts &amp; <code>inter</code></th></tr></thead><tbody>
 <tr><td><code>P_NSUM_STD</code></td><td><code>NeighbourSum (0)</code></td><td><code>10</code></td><td><code>4</code></td><td><code>Base7 (0)</code></td><td><code>SetupImmutable (0)</code></td><td><code>allow_runs=1</code>, <code>direct_u8=0</code>, <code>per_slot_predictors=0</code>, <code>TokenCfg::v1(k, m, max_depth)</code></td><td>All coded depths <code>1..=32</code> (including 64-bit hi/lo split); <code>inter</code> <strong>supported</strong>.</td></tr>
 <tr><td><code>P_CRES_L8</code></td><td><code>ClusteredRes (1)</code></td><td><code>8</code></td><td><code>8</code></td><td><code>Mod10 (1)</code></td><td><code>SetupImmutable (0)</code></td><td><code>allow_runs=1</code>, <code>cross_channel=(color_slots&gt;=3)</code>, <code>direct_u8=0</code>, <code>per_slot_predictors=1</code>, <code>k∈{3,4,5}, m=2, rk=k, rm=2</code>, <code>ctx_shift=0</code></td><td>Exact identity U8 Gray/RGB/RGBA (including <code>MapMode::Const</code> alpha with 3 coded slots); <code>inter</code> <strong>Unsupported</strong>.</td></tr>
 <tr><td><code>P_CRES_L9</code></td><td><code>ClusteredRes (1)</code></td><td><code>9</code></td><td><code>8</code> or <code>16</code></td><td><code>Mod10 (1)</code></td><td><code>SetupImmutable (0)</code></td><td><code>allow_runs=1</code>, <code>cross_channel=(color_slots&gt;=3)</code>, <code>direct_u8=0</code>, <code>per_slot_predictors=1</code>, <code>k∈{3,4,5}, m=2, rk=k, rm=2</code>; <code>ctx_shift=0</code> (U8) or <code>ctx_shift∈0..=15</code> (U16/F16; <code>16..=24</code> <strong>Unsupported</strong>)</td><td>Exact identity U8, U16, or F16 Gray/RGB/RGBA (including <code>MapMode::Const</code> alpha with 3 coded slots; <code>U32</code>/<code>F32</code>/wider <strong>Unsupported</strong>); <code>inter</code> <strong>Unsupported</strong>.</td></tr>
 <tr><td><code>P_NCTX_U8</code></td><td><code>NorthOnly (2)</code></td><td><code>9</code></td><td><code>4</code></td><td><code>Nctx5 (2)</code></td><td><code>InlinePerGroup (1)</code></td><td><code>allow_runs=0</code>, <code>cross_channel=0</code>, <code>direct_u8=1</code>, <code>per_slot_predictors=1</code>, <code>thresh_mode=0</code>; admits <code>allow_const_slot ∈ {0, 1}</code></td><td>Exact identity U8 Gray/RGB/RGBA; <code>inter</code> <strong>Unsupported</strong>.</td></tr>
 <tr><td><code>P_NCTX_U16</code></td><td><code>NorthOnly (2)</code></td><td><code>9</code></td><td><code>4</code></td><td><code>Nctx5 (2)</code></td><td><code>InlinePerGroup (1)</code></td><td><code>allow_runs=0</code>, <code>cross_channel=0</code>, <code>direct_u8=0</code>, <code>per_slot_predictors=1</code>, <code>k=4, m=2</code> (64 tokens), <code>thresh_mode=0</code>; admits <code>allow_const_slot ∈ {0, 1}</code></td><td>Exact identity U16/F16 Gray/RGB/RGBA (<code>U32</code>/<code>F32</code>/wider <strong>Unsupported</strong>); <code>inter</code> <strong>Unsupported</strong>.</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>##### Unified canonical predictor numbering &amp; <code>ClusteredRes</code> context derivation</p>
 <p>All profiles share one canonical predictor ID table (<code>0..=9</code>), evaluated in unsigned <code>D</code>-bit wrapping arithmetic (<code>D ∈ {8, 16}</code> for <code>Mod10</code>/<code>Nctx5</code>; with lane-local borders <code>W = N, NW = N</code> at <code>lx = 0</code>, <code>NE = N</code> at <code>lx + 1 = w_l</code>, and row 0 using <code>P_W</code> with <code>W = 0</code> at <code>lx = 0</code>):</p>
 <ul>
@@ -817,7 +828,7 @@ ctx      = ctx_map[raw_ctx]                                           // 0..nctx
 <p>Coding profiles (<code>narrow-still</code>, <code>exact-numeric</code>, <code>complete-v4</code>) admit <code>H_ADAPTIVE_MODELS</code> wherever their sample-layout and depth rules already permit lossless coding (<code>narrow-still</code>: exact U8/U16/F16 Gray/GrayAlpha/RGB/RGBA with <code>max_slot_bits &lt;= 16</code>; <code>exact-numeric</code> and <code>complete-v4</code>: all exact sample types and layouts).</p>
 <h4 id="v4-2-2-lossy-setup">2.2 Lossy setup</h4>
 <p>The lossy setup contains this sequence:</p>
-<table><thead><tr><th>Field</th><th>Meaning</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>Field</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>ac_rows</code></td><td>Positive AC stripe height, in 8×8 parent rows.</td></tr>
 <tr><td><code>group_cols</code></td><td>Zero for full width, otherwise a positive multiple of 8 below image width.</td></tr>
 <tr><td><code>tile_cols, tile_rows, tile_order</code></td><td>Positive spatial tile dimensions in coding-group columns and AC stripes; order 0 tile-raster or 1 compact Morton, section 5.1. Edge tiles are clipped.</td></tr>
@@ -832,7 +843,7 @@ ctx      = ctx_map[raw_ctx]                                           // 0..nctx
 <tr><td><code>numeric_plane_count, numeric_planes</code></td><td>Descriptors below, in role order.</td></tr>
 <tr><td><code>records_len, records</code></td><td>Sorted V3-style extension records; only meanings not replaced here remain valid.</td></tr>
 <tr><td><code>scoped_checks</code></td><td>Optional final counted integrity suffix, section 6.2.</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>The outer setup length is a uvarint byte count. Every inner length must fit inside it; bytes after the optional integrity suffix are Corrupt. Unknown required fields/versions are Unsupported, not guessed from remaining bytes. Unknown declared banks are Unsupported before any pixels. A later definition may only name bank 0 or a bank in this declaration; bank 0 means explicitly serialized unseeded tables.</p>
 <p><code>quantizer</code> contains <code>present</code>, <code>quant_scale:f32</code>, then present fields in bit order: bit 0 matrix:uvarint, bit 1 three nonzero DC multipliers:uvarint, bit 2 floor:f32, bit 3 three color scales:f32, bit 4 three channel multipliers:f32. Bit 5 selects the sRGB XYB power reconstruction below and carries no value. Defaults, bounds, matrix code points and operation order are exactly V3 2.8 and <a href="https://github.com/imazen/zqi/blob/main/docs/LOSSY.md">LOSSY.md</a>. DC multipliers remain 1..255. Higher presence bits are Unsupported. Existing extension records 13, 15 and 17 retain explicit tables, reconstruction bias and color-transform meanings. There is no packed seed field, global restart field or AC-table blob in this setup.</p>
 <h4 id="v4-srgb-xyb-power-reconstruction">sRGB XYB power reconstruction</h4>
@@ -877,11 +888,11 @@ code = p03 + (p46 * a)
 <p>This setup has no nested DC stripe height, DC column width or repeated image dimensions. Numeric model definitions contain interpretation and probabilities, not another geometry declaration. Alpha rectangles follow AC units; exact rectangles follow their tile&#x27;s packing declaration; DC rectangles follow coverage.</p>
 <h3 id="v4-3-one-settings-grammar">3. One settings grammar</h3>
 <p><code>settings</code> contains <code>set_count</code>, sorted pairs <code>(nonzero set_id, delta)</code>, then the image <code>delta</code>. A delta is a field mask followed by fields in bit order:</p>
-<table><thead><tr><th>Bit</th><th>Field</th><th>Representation</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>Bit</th><th>Field</th><th>Representation</th></tr></thead><tbody>
 <tr><td>0</td><td>Partition</td><td>Existing 2×2-parent pattern, 0..7 (V3 2.9.2).</td></tr>
 <tr><td>1</td><td>Plane plans</td><td>A 12-bit edit mask, then one plan per set bit, parent-major then color-plane order.</td></tr>
 <tr><td>2</td><td>AC multiplier</td><td>0 ordinary numeric AQ, 1..255 an explicit a/64, or 256 followed by four parent codes 0..255.</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>The built-in state is partition 0, twelve plane plans 0, and AC multiplier 0. Absent fields inherit. Plane-plan edits affect only their named positions. Sets contain deltas, never references to other sets. No recursive resolution exists. Plane plans are:</p>
 <ul>
 <li>0: the existing ordinary full-resolution 8×8 path.</li>
@@ -983,11 +994,11 @@ DC start:     D0   D1                 D2
 <p>No file-level speed hint overrides admission. Cooperative cancellation and implementation accounting provide operational limits; the wire makes no hardware-independent elapsed-time promise. Large canvases with bounded requested work remain valid; implementations may deny them under explicit caller limits.</p>
 <h3 id="v4-6-one-index-schema-including-model-definitions">6. One index schema, including model definitions</h3>
 <p>V4 has one directory body and one common placement prefix, immediately after immutable setup. All values in this prefix are canonical uvarints:</p>
-<table><thead><tr><th>Placement</th><th>Following fields</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>Placement</th><th>Following fields</th></tr></thead><tbody>
 <tr><td>0 none</td><td>No directory or reservation.</td></tr>
 <tr><td>1 tail</td><td>Directory is the final <code>uIDX</code> chunk.</td></tr>
 <tr><td>2 front</td><td><code>capacity</code>, then exactly <code>capacity</code> reserved bytes containing <code>index_len</code>, <code>index_body</code>, then zero padding.</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>None and tail each cost one byte. Front capacity includes the encoded <code>index_len</code> integer, body and padding, and must be positive. The index body is identical for front/tail placement. No model-head record, fixed-slot entry width or legacy reservation state participates. An unknown placement is Unsupported before pixels. Capacity, active length, input/work and actual allocation are admitted before use. Integers remain minimal even when a growing index length needs another byte inside its slot.</p>
 <p>A front slot with index_len zero is an unfinished seekable reservation, not a validated finalized index. Its object-stream start is already determined by capacity; the writer patches the final minimal length/body/zero padding within that same extent. Final completion requires a nonempty checked directory. A front index that cannot fit its declared reservation fails finalization; it is not silently discarded. A forward-only writer selects tail and spools entries to caller-owned scratch. Completed units never wait for the final directory.</p>
 <p>A payload has at most one directory. None forbids a directory chunk; tail requires one at the actual file end with the V3 locator/chunk validation rules; front forbids a trailing directory. Readers never combine competing indexes. Front placement preserves sparse access for embedded/DATA-only planes and containers whose footer occupies the end. Numeric nested-plane definitions carry no placement/index of their own.</p>
@@ -1028,14 +1039,14 @@ for each enabled scope in bit order:
         parameters      exactly parameter_bytes bytes
 </code></pre>
 <p>Other scope bits are Unsupported. Descriptors strictly increase by <code>(suite_id, parameters)</code> using lexicographic byte order; duplicates are Corrupt. Each descriptor is declared once per image. Each protected object stores only its results in declaration order, with no repeated IDs, counts or lengths. Aggregate counts, parameter bytes and result widths are admitted before model retention or pixel allocation. The production default envelope limits are 1,024 descriptors, 128 KiB parameter bytes and 128 KiB result bytes across all scopes; callers may use tighter envelope limits. IDs do not size allocations.</p>
-<table><thead><tr><th>Suite</th><th>Meaning</th><th>Result bytes</th><th>Parameters</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>Suite</th><th>Meaning</th><th>Result bytes</th><th>Parameters</th></tr></thead><tbody>
 <tr><td>0</td><td>XXH3-64, unseeded/default secret, canonical big-endian (<code>XXH64_canonicalFromHash</code>)</td><td>8</td><td>empty</td></tr>
 <tr><td>1</td><td>XXH3-128, unseeded/default secret, canonical big-endian (<code>XXH128_canonicalFromHash</code>)</td><td>16</td><td>empty</td></tr>
 <tr><td>2</td><td>Unkeyed BLAKE3-256, in output order</td><td>32</td><td>empty</td></tr>
 <tr><td>3</td><td>Reserved for keyed BLAKE3 MAC</td><td>32</td><td>opaque</td></tr>
 <tr><td>4</td><td>Reserved for Ed25519 signature</td><td>64</td><td>opaque</td></tr>
 <tr><td>5</td><td>Unkeyed BLAKE3 XOF from output byte zero</td><td>32, 64 or 128</td><td>empty</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>The suite IDs are separate from the <a href="https://github.com/imazen/zqi/blob/main/SPEC.md#142-digest-algorithms">image hash registry</a>. Verify supported suites and check framing and bounds for every suite. Reserved and unknown suites never report verification. A complete integrity validator must verify every declared result and reject a suite it cannot verify. Ordinary decoders may decode with opaque unverified checks. A writer needs an implementation to generate a result. Suites 3 and 4 still require exact preimages, canonical public parameters, a trusted-key policy and independent test vectors before writers can emit them.</p>
 <p><strong>Pixel preimages.</strong> Group and tile lists independently select any built-in suites, including both. Hash the exact concatenation:</p>
 <pre><code>
@@ -1072,12 +1083,12 @@ canonical kind/length prefix || body || applicable pixel results
 <p>Audited heads: PR89 <code>98013cd7da7954b1a2224d1a5b4c6b2c3aa7d293</code>, PR90 <code>95114ae374c73ca2e5d8b20fca21a9d03b56c691</code>. Branches and bases are preserved.</p>
 <p><strong>PR89 has no new wire requirement.</strong> Its uniform AC control writes existing image-level channel/DC fields with exact compensation checks. V4 retains those quantizer values and operation order. The finite-grid callback search, public API and metric choice remain encoder work, not a decoder feature. The selected uniform helper is already on main; the bounded search module is not. For its image-wide factor <code>a</code>, multiply each channel multiplier by <code>a</code> and divide its DC multiplier by <code>a</code>. Admit the request only when the compensated DC codes are exact integers 1..255, all existing step bounds hold, DC step bits are unchanged and every AC step equals the original multiplied by <code>a</code> in the specified f32 order. Refuse unrepresentable compensation; do not clamp or round it. V4 stores the resulting ordinary quantizer values, not <code>a</code>.</p>
 <p><strong>V4 subsumes PR90&#x27;s wire purpose.</strong> Keep its image quantizer fields, use an empty image AC delta, and translate its per-unit byte as follows:</p>
-<table><thead><tr><th>PR90 byte</th><th>Group settings AC field</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>PR90 byte</th><th>Group settings AC field</th></tr></thead><tbody>
 <tr><td>0 (inherit)</td><td>Omit the field; ordinary AQ is neutral because PR90 excludes AQ.</td></tr>
 <tr><td>16 (0.25)</td><td>Explicit code 16.</td></tr>
 <tr><td>32 (0.5)</td><td>Explicit code 32.</td></tr>
 <tr><td>128 (2)</td><td>Explicit code 128.</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>Apply the multiplier in the existing a/64 operation order relative to the already resolved image quantizer. Do not fold it into the image multiplier: changing floating-point evaluation order is not an exact migration. PR90&#x27;s factor 4 is not represented by rounding to 255/64; that remains disallowed. With a nonneutral image settings delta, byte 0 must inherit that same intended state explicitly; importers must not accidentally multiply two scoped settings.</p>
 <p>No separate per-group AC record or decoder algorithm is needed. V4 does not implement PR90&#x27;s greedy quality-constrained unit search, establish a quality win, or supersede its retained mixed/cross-metric observations. Those are separate encoder integration and evaluation questions. Neither PR is closed or merged by this specification change.</p>
 <h3 id="v4-10-finite-implementation-acceptance">10. Finite implementation acceptance</h3>
@@ -1104,15 +1115,15 @@ canonical kind/length prefix || body || applicable pixel results
 <h4 id="v4-12-1-setup-feature-declarations-and-group-framing-tags-1-and-2">12.1 Setup, Feature Declarations, and Group Framing (Tags 1 and 2)</h4>
 <h4 id="v4-outer-feature-declarations-and-presence-bits">Outer feature declarations and presence bits</h4>
 <p>In header version 4 lossless payloads (<code>coding == 0</code>), the standalone numeric head extends the V3 presence <code>uvarint</code> (<a href="https://github.com/imazen/zqi/blob/main/SPEC.md#2-data-chunk">SPEC §2</a>) with the following bits for Tags 1 and 2 (bit numbers start at 0):</p>
-<table><thead><tr><th>Presence bit</th><th>Mask</th><th>Name</th><th>Required outer feature</th><th>Meaning</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>Presence bit</th><th>Mask</th><th>Name</th><th>Required outer feature</th><th>Meaning</th></tr></thead><tbody>
 <tr><td>5</td><td><code>0x20</code></td><td><code>H_ZSTD_GROUPS</code></td><td>34 (<code>zstd_groups</code>)</td><td>Enables Tag 1 Zstd filter groups. Adds no head field of its own.</td></tr>
 <tr><td>6</td><td><code>0x40</code></td><td><code>H_ZSTD_DICT</code></td><td>35 (<code>zstd_dict</code>)</td><td>Appends a shared Zstd context blob to setup. Requires bit 5 (<code>H_ZSTD_GROUPS</code>). Does not add a coder tag.</td></tr>
 <tr><td>8</td><td><code>0x100</code></td><td><code>H_FAST_LZ</code></td><td>36 (<code>fast_lz</code>)</td><td>Enables Tag 2 Fast-LZ groups. Adds no head field of its own.</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>Presence bit 7 (<code>0x80</code>, <code>H_ADAPTIVE_MODELS</code>, feature 33) belongs to Tag 0. Presence bit 2 (<code>0x04</code>) is unallocated in standalone V4 setup; presence bit 9 (<code>0x200</code>) and higher bits are unallocated (<code>Unsupported</code>). Setting any of bits 5–8 in a V2 or V3 header is <code>Unsupported</code>. Setting any presence bit above bit 1 in a geometry-free nested numeric definition (section 4, lossy DC/alpha/exact) is <code>Unsupported</code>.</p>
 <p>The following setup rules are normative:</p>
 <p>1. <strong>Feature gating.</strong> Enabling bit 5, 6, or 8 without its corresponding outer    header feature declaration (34, 35, or 36) is <code>Corrupt</code>. Declaring a feature    in the outer header without setting its presence bit is permitted and does    not enable the coder, alter setup fields, or add a group tag byte. 2. <strong>Dictionary dependency.</strong> Setting bit 6 (<code>H_ZSTD_DICT</code>) with bit 5    (<code>H_ZSTD_GROUPS</code>) clear is <code>Corrupt</code>. 3. <strong>Standalone independence.</strong> Setting bit 5 or bit 8 with <code>H_QUICK_BITS</code>    (bit 4) or in a nested payload is <code>Corrupt</code>. 4. <strong>Format admission at setup.</strong>    - Both bit 5 (<code>H_ZSTD_GROUPS</code>) and bit 8 (<code>H_FAST_LZ</code>) admit the unified      geometry domain <code>CH_ALL × S_FAST_LZ</code>:      - <code>CH_ALL</code> = <code>{Gray, GrayAlpha, Rgb, Rgba, Cmyk, Oklab, OklabAlpha, Scalar, Perceptual, PerceptualAlpha}</code> (all 10 channel layouts).      - <code>S_FAST_LZ</code> = <code>{U8, U16, F16}</code> in baseline builds; all 11 sample types        <code>{U8, U16, F16, I8, I16, U32, I32, F32, U64, I64, F64}</code> in builds with        <code>samples_32</code> (<code>extended</code>).      - Any format outside the compiled domain is <code>Corrupt</code> (or <code>Unsupported</code>        when rejected earlier by outer sample/feature admission).    - Individual Tag 1 kinds and Tag 2 filters gate strictly on pixel <strong>geometry</strong>      (channel count <code>ch</code>, sample byte width <code>sb</code>, alpha presence <code>has_alpha</code>,      and <code>bpp = ch * sb</code>) rather than arbitrary color-space exceptions:</p>
-<table><thead><tr><th>Geometry class</th><th>Channel / sample set</th><th>Tag 1 Zstd kinds</th><th>Tag 2 Fast-LZ filters</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>Geometry class</th><th>Channel / sample set</th><th>Tag 1 Zstd kinds</th><th>Tag 2 Fast-LZ filters</th></tr></thead><tbody>
 <tr><td><code>CH_ALL × S_FAST_LZ</code></td><td>All 10 channels × all compiled samples</td><td><code>15</code> (<code>GenericSplit</code>), <code>11</code> (<code>TempSub</code>, inter)</td><td><code>0</code> (<code>RAW</code>), <code>23</code> (<code>TEMP_SUB</code>, inter)</td></tr>
 <tr><td><code>CH_ALL × S_NARROW</code></td><td>All 10 channels × <code>1B</code>/<code>2B</code> samples</td><td><code>10</code> (<code>S_2B</code>), <code>15</code></td><td><code>18</code> (<code>PLANAR_PLAIN</code>)</td></tr>
 <tr><td><code>CH_ALL × S_WIDE</code></td><td>All 10 channels × <code>32</code>/<code>64</code>-bit (<code>extended</code>)</td><td><code>15</code>, <code>11</code> (inter)</td><td><code>13</code> (<code>ORDERED_WIDE</code>), <code>14</code> (<code>PLANAR_WIDE</code>)</td></tr>
@@ -1123,7 +1134,7 @@ canonical kind/length prefix || body || applicable pixel results
 <tr><td><code>CH_3_4 × S_1B</code></td><td>3- or 4-channel × <code>{U8[, I8]}</code></td><td><code>12</code> (<code>TempSubSgPlanar</code>, inter)</td><td><code>15, 16, 21</code>, <code>24</code> (inter)</td></tr>
 <tr><td><code>CH_MULTI × S_1B</code></td><td><code>ch &gt;= 2</code> × <code>{U8[, I8]}</code></td><td><code>15</code> (<code>flags = 1</code>)</td><td><code>19</code> (<code>ZSTD_RAW_PLANES</code>)</td></tr>
 <tr><td><code>bpp ∈ {1, 2, 3, 4}</code></td><td>Any <code>(ch, sample)</code> with <code>ch * sb &lt;= 4</code></td><td><code>13, 14</code> (<code>TempSpan8*</code>, inter)</td><td><code>22</code> (<code>SPAN8_SKIP</code>), <code>25, 26</code> (<code>TempSpan8*</code>, inter)</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>5. <strong>Interaction with <code>H_QUICK</code> (bit 3).</strong>    - When <code>H_QUICK == 1</code> and (<code>H_ZSTD_GROUPS == 1</code> or <code>H_FAST_LZ == 1</code>): Tag 0      is removed from the enabled coder set; <code>Feature::QuickPixels</code> (feature 22)      is <strong>not</strong> required; the head omits baseline channel maps, <code>models_len</code>,      and baseline rANS models; <code>lanes</code> MUST equal <code>1</code> (<code>Corrupt</code> otherwise);      <code>H_PALETTE</code> (bit 0) and seed banks are <code>Corrupt</code>.    - When <code>H_QUICK == 0</code>: Tag 0 remains enabled alongside Tag 1 and/or Tag 2;      <code>lanes ∈ 1..=16</code>; baseline maps, models, and head records retain their      normal V3/section-2.1 grammar and govern Tag 0 groups only. Tag 1 and      Tag 2 groups always reconstruct native stored samples directly from the      outer image header&#x27;s <code>channels</code> and <code>sample</code> declarations and ignore      baseline channel maps. 6. <strong>Setup tail order.</strong> Immediately after the V3 head through its optional    head records (bit 1), append present setup fields in strict order:    1. If bit 7 (<code>H_ADAPTIVE_MODELS</code>) is set: Tag 0 adaptive model table.    2. If bit 6 (<code>H_ZSTD_DICT</code>) is set: <code>context_len: uvarint</code>       (<code>1 &lt;= context_len &lt;= 65,552</code>) followed by <code>context[context_len]</code>       (section 12.2.2).    3. Optional section 6.2 <code>scoped_checks</code> suffix.    Any truncated field, out-of-range length, or trailing bytes inside or after    these fields is <code>Corrupt</code>. 7. <strong>Coding profiles.</strong> <code>CodingProfile::ExactNumeric</code> and    <code>CodingProfile::Complete</code> admit all lossless Tag 1 and Tag 2 images.    <code>CodingProfile::NarrowStill</code> admits lossless Tag 1 and Tag 2 images whose    format is in <code>{Gray, GrayAlpha, Rgb, Rgba} × {U8, U16, F16}</code> and refuses    other formats as <code>Unsupported</code>. <code>CodingProfile::Fixed8x8Photo</code> refuses all    lossless images as <code>Unsupported</code>.</p>
 <h4 id="v4-group-framing-and-coder-tag-dispatch">Group framing and coder tag dispatch</h4>
 <p>Each kind-59 main object body in a V4 standalone numeric payload is:</p>
@@ -1146,12 +1157,12 @@ unit_body := unit_id: uvarint, coder_payload: bytes[...], group_pixel_checks: by
 <li><strong>Multi-coder (<code>coder_count &gt;= 2</code>):</strong> <code>coder_payload</code> begins with exactly one</li>
 <p>  <code>coder_tag: u8</code> byte, followed by that coder&#x27;s bytes, even if every group in   a tile or image selects the same coder:</p>
 </ul>
-<table><thead><tr><th><code>coder_tag</code></th><th>Selected coder</th><th>Admitted when</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th><code>coder_tag</code></th><th>Selected coder</th><th>Admitted when</th></tr></thead><tbody>
 <tr><td><code>0</code></td><td>Baseline V4 numeric / Adaptive rANS</td><td><code>H_QUICK == 0</code></td></tr>
 <tr><td><code>1</code></td><td>Tag 1 Zstd filter group (section 12.2)</td><td><code>H_ZSTD_GROUPS == 1</code></td></tr>
 <tr><td><code>2</code></td><td>Tag 2 Fast-LZ group (section 12.3)</td><td><code>H_FAST_LZ == 1</code></td></tr>
 <tr><td><code>3..=255</code></td><td>Reserved / unassigned</td><td>Never (<code>Corrupt</code>)</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>An empty <code>coder_payload</code> when <code>coder_count &gt;= 2</code>, a tag for a disabled coder, or any tag in <code>3..=255</code> is <code>Corrupt</code>.</p>
 <h4 id="v4-thread-and-group-independence">Thread and group independence</h4>
 <p>Every Tag 1 and Tag 2 group is completely self-contained:</p>
@@ -1205,7 +1216,7 @@ context           := flags: u8, dict_len: uvarint, dict: bytes[dict_len]
 <p>  LSB-first: <code>mode(y) = (M4[y &gt;&gt; 1] &gt;&gt; ((y &amp; 1) * 4)) &amp; 0x0f</code>. Values <code>7..=15</code>   are <code>Corrupt</code>. If <code>h &amp; 1 != 0</code>, bits <code>4..=7</code> of the final byte MUST be <code>0</code>   (<code>Corrupt</code> otherwise).</p>
 </ul>
 <p>For standard pixel row filters, a single <code>mode(y)</code> governs all planes or byte lanes of row <code>y</code>. Row <code>y == 0</code> allows ONLY modes <code>0</code> and <code>1</code>; any mode in <code>2..=6</code> on row <code>0</code> is <code>Corrupt</code>. Within each component stream, let <code>W</code>, <code>N</code>, and <code>NW</code> be the previously reconstructed <strong>coded</strong> (pre-SubGreen-inverse) values at <code>(x - 1, y)</code>, <code>(x, y - 1)</code>, and <code>(x - 1, y - 1)</code> respectively, with <code>W = 0</code> and <code>NW = 0</code> at <code>x = 0</code>. In packed data with <code>ch</code> bytes per pixel, <code>W</code> is byte <code>(x - 1) * ch + c</code> (the previous pixel&#x27;s matching component).</p>
-<table><thead><tr><th>Mode</th><th>Name</th><th>Forward residual <code>r</code> (mod 256)</th><th>Inverse <code>v</code> (mod 256)</th><th>Allowed in</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>Mode</th><th>Name</th><th>Forward residual <code>r</code> (mod 256)</th><th>Inverse <code>v</code> (mod 256)</th><th>Allowed in</th></tr></thead><tbody>
 <tr><td><code>0</code></td><td><code>None</code></td><td><code>v</code></td><td><code>r</code></td><td><code>M2</code>, <code>M4</code>, row 0</td></tr>
 <tr><td><code>1</code></td><td><code>Sub</code></td><td><code>v - W</code></td><td><code>r + W</code> (left-to-right prefix sum)</td><td><code>M2</code>, <code>M4</code>, row 0</td></tr>
 <tr><td><code>2</code></td><td><code>Up</code></td><td><code>v - N</code></td><td><code>r + N</code></td><td><code>M2</code>, <code>M4</code>, <code>y &gt; 0</code></td></tr>
@@ -1213,7 +1224,7 @@ context           := flags: u8, dict_len: uvarint, dict: bytes[dict_len]
 <tr><td><code>4</code></td><td><code>Paeth</code></td><td><code>v - paeth_u8(W, N, NW)</code></td><td><code>r + paeth_u8(W, N, NW)</code></td><td><code>M4</code>, <code>y &gt; 0</code></td></tr>
 <tr><td><code>5</code></td><td><code>MED</code></td><td><code>v - med_u8(W, N, NW)</code></td><td><code>r + med_u8(W, N, NW)</code></td><td><code>M4</code>, <code>y &gt; 0</code></td></tr>
 <tr><td><code>6</code></td><td><code>Avg</code></td><td><code>v - avg_u8(W, N)</code></td><td><code>r + avg_u8(W, N)</code></td><td><code>M4</code>, <code>y &gt; 0</code></td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>Exact helper definitions (in signed/unsigned integer arithmetic without overflow):</p>
 <ul>
 <li><strong><code>paeth_u8(w, n, nw)</code>:</strong> let <code>p = i32(w) + i32(n) - i32(nw)</code>,</li>
@@ -1232,17 +1243,17 @@ context           := flags: u8, dict_len: uvarint, dict: bytes[dict_len]
 <p>  <code>(R, G, B [, A])</code>. Every explicit <code>flags: u8</code> byte accepts ONLY <code>0</code> or <code>1</code>   (<code>flags &amp; !1 != 0</code> is <code>Corrupt</code>).</p>
 </ul>
 <p><strong>Palette row-mix <code>M2</code> operators</strong> (used by Tag 1 kind <code>2</code>, kind <code>9 / 1</code>, and Tag 2 filter <code>21</code>):</p>
-<table><thead><tr><th>Mode</th><th>Name</th><th>Forward residual <code>r[x]</code></th><th>Inverse index <code>idx[x]</code></th><th>Allowed on row 0?</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>Mode</th><th>Name</th><th>Forward residual <code>r[x]</code></th><th>Inverse index <code>idx[x]</code></th><th>Allowed on row 0?</th></tr></thead><tbody>
 <tr><td><code>0</code></td><td><code>PAL_NONE</code></td><td><code>idx[x]</code></td><td><code>r[x]</code></td><td>Yes</td></tr>
 <tr><td><code>1</code></td><td><code>PAL_XOR_UP</code></td><td><code>idx[x] ^ prev[x]</code></td><td><code>r[x] ^ prev[x]</code></td><td>No (<code>Corrupt</code>)</td></tr>
 <tr><td><code>2</code></td><td><code>PAL_SUB</code></td><td><code>(idx[x] - idx[x-1]) mod 256</code></td><td><code>(r[x] + idx[x-1]) mod 256</code> (<code>idx[-1] = 0</code>)</td><td>Yes</td></tr>
 <tr><td><code>3</code></td><td><code>PAL_UP</code></td><td><code>(idx[x] - prev[x]) mod 256</code></td><td><code>(r[x] + prev[x]) mod 256</code></td><td>No (<code>Corrupt</code>)</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>Standard <code>M2</code> zero-padding rules apply. After row reconstruction, every reconstructed index MUST satisfy <code>idx &lt; C</code> (<code>Corrupt</code> otherwise).</p>
 <h4 id="v4-12-2-5-tag-1-filter-kind-registry-0-15">12.2.5 Tag 1 filter kind registry (<code>0..=15</code>)</h4>
 <p>A Tag 1 coder body begins with <code>kind: u8</code>, followed by uncompressed kind-specific header bytes and (except for <code>C = 1</code> palettes) <code>frame(S)</code>. Any <code>kind &gt;= 16</code>, any <code>kind</code> whose admitted geometry does not match the image&#x27;s <code>(channels, sample)</code>, any inter-only kind (<code>11..=14</code>) when <code>inter == false</code>, or any unknown subkind or invalid flags byte is <code>Corrupt</code>.</p>
 <p>In the table below, <code>S_1B = {U8[, I8]}</code>, <code>S_2B = {U16, F16[, I16]}</code>, <code>CH_1 = {Gray, Scalar}</code>, <code>CH_3 = {Rgb, Oklab, Perceptual}</code>, <code>CH_4 = {Rgba, Cmyk, OklabAlpha, PerceptualAlpha}</code>, <code>CH_4_ALPHA = {Rgba, OklabAlpha, PerceptualAlpha}</code>, and <code>CH_3_4 = CH_3 ∪ CH_4</code>.</p>
-<table><thead><tr><th>Kind</th><th>Admitted format</th><th>Uncompressed header after <code>kind</code></th><th>Frame <code>frame(S)</code> &amp; reconstruction</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>Kind</th><th>Admitted format</th><th>Uncompressed header after <code>kind</code></th><th>Frame <code>frame(S)</code> &amp; reconstruction</th></tr></thead><tbody>
 <tr><td><code>0</code></td><td><code>CH_3 × S_1B</code></td><td>*(none)*</td><td><code>frame(3P)</code>: planes <code>[c0][c1][c2]</code>. Interleave directly.</td></tr>
 <tr><td><code>1</code></td><td><code>CH_3 × S_1B</code></td><td><code>len0: u8</code>, <code>C*3</code> 3-byte entries (<code>C = len0 + 1</code>)</td><td>If <code>C = 1</code>: <strong>no frame</strong> (trailing bytes <code>Corrupt</code>); fill <code>palette[0]</code>. Else <code>frame(h * packed_row_bytes(w, bpp))</code>: LSB-first packed indices (below).</td></tr>
 <tr><td><code>2</code></td><td><code>CH_3 × S_1B</code></td><td><code>len0: u8</code>, <code>C*3</code> 3-byte entries (<code>C = len0 + 1</code>)</td><td>If <code>C = 1</code>: <strong>no frame</strong> (trailing bytes <code>Corrupt</code>); fill <code>palette[0]</code>. Else <code>frame(ceil(h/4) + P)</code>: <code>M2</code> palette row-mix + <code>P</code> filtered indices; validate <code>&lt; C</code>; map through <code>palette</code>.</td></tr>
@@ -1259,15 +1270,15 @@ context           := flags: u8, dict_len: uvarint, dict: bytes[dict_len]
 <tr><td><code>13</code></td><td><code>CH_ALL × S_FAST_LZ</code>, <code>bpp ∈ 1..=4</code> (<strong>inter-only</strong>)</td><td>*(none)*</td><td>Variable <code>frame(expanded_len)</code>: <code>TempSpan8Up</code> — self-describing <code>[row_flags][ops][solids][literals]</code> in-place temporal span/row skip + <code>COPY_UP1</code> (identical to Tag 2 filter <code>25</code>, section 12.3.4).</td></tr>
 <tr><td><code>14</code></td><td><code>CH_ALL × S_FAST_LZ</code>, <code>bpp ∈ 1..=4</code> (<strong>inter-only</strong>)</td><td>*(none)*</td><td>Variable <code>frame(expanded_len)</code>: <code>TempSpan8Delta</code> — self-describing <code>[row_flags][ops][solids][deltas][literals]</code> in-place temporal span/row skip + <code>DELTA_PREV</code> (identical to Tag 2 filter <code>26</code>, section 12.3.4).</td></tr>
 <tr><td><code>15</code></td><td><code>CH_ALL × S_FAST_LZ</code></td><td><code>flags: u8</code> (<code>0</code>, <code>1</code>, or <code>2</code>; <code>&gt;= 3</code> <code>Corrupt</code>)</td><td><code>GenericSplit</code> — universal raw / MSB-first byte-planes / byte-planes + <code>M2</code> rowmix (below).</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p><strong>Packed palette bit widths (Tag 1 kind <code>1</code> and Tag 2 filter <code>17</code>):</strong> For palette length <code>C = len0 + 1</code> (<code>1..=256</code>):</p>
-<table><thead><tr><th><code>C</code></th><th><code>bpp</code> (bits/index)</th><th><code>packed_row_bytes(w, bpp)</code></th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th><code>C</code></th><th><code>bpp</code> (bits/index)</th><th><code>packed_row_bytes(w, bpp)</code></th></tr></thead><tbody>
 <tr><td><code>1</code></td><td><code>0</code></td><td><code>0</code> (no index payload)</td></tr>
 <tr><td><code>2</code></td><td><code>1</code></td><td><code>ceil(w / 8)</code></td></tr>
 <tr><td><code>3..=4</code></td><td><code>2</code></td><td><code>ceil(w / 4)</code></td></tr>
 <tr><td><code>5..=16</code></td><td><code>4</code></td><td><code>ceil(w / 2)</code></td></tr>
 <tr><td><code>17..=256</code></td><td><code>8</code></td><td><code>w</code></td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>Each row starts on a byte boundary with indices packed LSB-first. For <code>bpp ∈ {1, 2, 4}</code>, any unused high bits in the final byte of a row MUST be <code>0</code>, and every unpacked index MUST satisfy <code>idx &lt; C</code> (<code>Corrupt</code> otherwise). Palette entries need not be unique or sorted.</p>
 <p><strong>4-channel 1-byte subkinds (<code>kind == 9</code>):</strong></p>
 <ul>
@@ -1316,10 +1327,10 @@ context           := flags: u8, dict_len: uvarint, dict: bytes[dict_len]
 fast_lz_group := filter: u8, codec: u8, payload: bytes[rest of group]
 </code></pre>
 <p>A group body shorter than 2 bytes is <code>Corrupt</code>. Bit 7 of <code>codec</code> (<code>0x80</code>, <code>CODEC_OPTIONS_BIT</code>) is reserved for future per-group codec options and MUST be <code>0</code> (<code>Corrupt</code> if set). Only codec IDs <code>0</code> and <code>1</code> are assigned; <code>2..=255</code> are <code>Corrupt</code>:</p>
-<table><thead><tr><th><code>codec</code></th><th>Stream / block grammar</th><th>Normative specification reference</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th><code>codec</code></th><th>Stream / block grammar</th><th>Normative specification reference</th></tr></thead><tbody>
 <tr><td><code>0</code></td><td>One complete <code>misa77</code> stream (<strong>Light</strong> <code>0x00</code>, <strong>Heavy</strong> <code>0x01</code>/<code>0x05</code>, or <strong>Entropy</strong> <code>0x02</code>)</td><td><code>misa77</code> v0.9.0 <code>docs/format.md</code> (<code>https://github.com/welcome-to-the-sunny-side/misa77</code>, commit <code>8d437fe4222ea83d3cccfd14067d209139ceb679</code>); pure-Rust crate <code>misa77</code> <code>0.1.2</code> (<code>src/header.rs</code>).</td></tr>
 <tr><td><code>1</code></td><td>One MinLZ v1.1 <strong>single block</strong> (Literal, Classic, or SIMD block), beginning with the block&#x27;s leading <code>0x00</code> byte. Stream framing (stream identifier, chunk headers, CRCs, index, and search tables) is NOT used.</td><td>MinLZ specification v1.1 (<code>SPEC.md</code> and <code>SPEC_SIMD.md</code> of <code>https://github.com/minio/minlz</code>, tag <code>v1.3.3</code>, commit <code>abe94029793af949bd3e2ca2e22ea0d7efe61aa1</code>); in-repository pure-Rust block decoder at <code>imij/src/v4/minlz/mod.rs</code>, <code>classic.rs</code>, <code>simd_decode.rs</code>, and <code>pivco/</code>.</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p><strong>Decompressed size and trailing-byte validation:</strong> Let <code>max_cap = min(raw_len(w, h, ch, sample), 2,093,056)</code> from the filter registry below.</p>
 <ul>
 <li>For <code>codec == 0</code> (<code>misa77</code>): parse the 8-byte <code>misa77</code> stream header&#x27;s</li>
@@ -1332,7 +1343,7 @@ fast_lz_group := filter: u8, codec: u8, payload: bytes[rest of group]
 <h4 id="v4-12-3-3-filter-registry-0-26">12.3.3 Filter registry (<code>0..=26</code>)</h4>
 <p>Filter IDs <code>0..=26</code> are dense. **Every unassigned ID (<code>27..=255</code>), IDs <code>13..=14</code> in builds without <code>extended</code>, any inter-only ID (<code>23..=26</code>) when <code>inter == false</code>, and any ID whose admitted <code>(channels, sample)</code> set does not contain the image format MUST fail closed as <code>Corrupt</code>.**</p>
 <p>In the table below, <code>CH_1 = {Gray, Scalar}</code>, <code>CH_3 = {Rgb, Oklab, Perceptual}</code>, <code>CH_4_ALPHA = {Rgba, OklabAlpha, PerceptualAlpha}</code>, <code>CH_4 = CH_4_ALPHA ∪ {Cmyk}</code>, <code>CH_3_4 = CH_3 ∪ CH_4</code>, <code>CH_MULTI = {GrayAlpha} ∪ CH_3_4</code>, <code>CH_ALL = CH_1 ∪ CH_MULTI</code>, <code>S_1B = {U8[, I8]}</code>, <code>S_2B = {U16, F16[, I16]}</code>, <code>S_NARROW = S_1B ∪ S_2B</code>, <code>S_WIDE = {U32, I32, F32, U64, I64, F64}</code> (<code>extended</code>), and <code>S_FAST_LZ = S_NARROW ∪ S_WIDE</code>.</p>
-<table><thead><tr><th>ID</th><th>Name</th><th>Status</th><th>Admitted <code>channels × sample</code></th><th>Decompressed length <code>R</code> (<code>max_cap</code> for variable)</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>ID</th><th>Name</th><th>Status</th><th>Admitted <code>channels × sample</code></th><th>Decompressed length <code>R</code> (<code>max_cap</code> for variable)</th></tr></thead><tbody>
 <tr><td><code>0</code></td><td><code>RAW</code></td><td>Production</td><td><code>CH_ALL × S_FAST_LZ</code></td><td>Fixed: <code>P</code></td></tr>
 <tr><td><code>1</code></td><td><code>PGD_RGB8</code></td><td>Production</td><td><code>CH_3 × S_1B</code></td><td>Fixed: <code>P</code></td></tr>
 <tr><td><code>2</code></td><td><code>PGD_RGBA8</code></td><td>Production</td><td><code>CH_4 × S_1B</code></td><td>Fixed: <code>P</code></td></tr>
@@ -1360,7 +1371,7 @@ fast_lz_group := filter: u8, codec: u8, payload: bytes[rest of group]
 <tr><td><code>24</code></td><td><code>TEMP_SUB_SG_PLANAR</code></td><td>Production (<strong>inter-only</strong>)</td><td><code>CH_3_4 × S_1B</code></td><td>Fixed: <code>P</code></td></tr>
 <tr><td><code>25</code></td><td><code>TEMP_SPAN8_UP</code></td><td>Production (<strong>inter-only</strong>)</td><td><code>CH_ALL × S_FAST_LZ</code>, <code>bpp ∈ 1..=4</code></td><td>Variable: <code>&lt;= ceil(h/8) + ceil(h*ceil(w/8)/4) + P</code></td></tr>
 <tr><td><code>26</code></td><td><code>TEMP_SPAN8_DELTA</code></td><td>Production (<strong>inter-only</strong>)</td><td><code>CH_ALL × S_FAST_LZ</code>, <code>bpp ∈ 1..=4</code></td><td>Variable: <code>&lt;= ceil(h/8) + ceil(h*ceil(w/8)/4) + P</code></td></tr>
-</tbody></table>
+</tbody></table></div>
 <h4 id="v4-12-3-4-exact-filter-wire-layouts-and-inverse-arithmetic">12.3.4 Exact filter wire layouts and inverse arithmetic</h4>
 <p>Let <code>N = w * h</code> be pixel count.</p>
 <ul>
@@ -1380,12 +1391,12 @@ fast_lz_group := filter: u8, codec: u8, payload: bytes[rest of group]
 <p>  Begins with <code>ceil(ch * h / 4)</code> bytes packing <code>ch * h</code> two-bit predictor IDs   LSB-first in <strong>plane-major</strong> order (plane <code>p</code>, row <code>y</code> sits at index   <code>i = p * h + y</code>, <code>mode = (packed[i &gt;&gt; 2] &gt;&gt; ((i &amp; 3) * 2)) &amp; 3</code>). Validation   (any failure is <code>Corrupt</code>): for every <code>p ∈ 0..ch</code>, <code>mode(p, 0) ∈ {0, 1}</code>; if   <code>(ch * h) &amp; 3 != 0</code>, unused high bits of the final prefix byte MUST be <code>0</code>.</p>
 </ul>
 <p>  Per plane row <code>y</code> with mode <code>m</code>, row above <code>n[x]</code>, and <code>v[-1] = n[-1] = 0</code>:</p>
-<table><thead><tr><th><code>m</code></th><th>Name</th><th>Prediction of <code>v[x]</code></th><th>Inverse (wrapping mod <code>2^B</code>)</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th><code>m</code></th><th>Name</th><th>Prediction of <code>v[x]</code></th><th>Inverse (wrapping mod <code>2^B</code>)</th></tr></thead><tbody>
 <tr><td><code>0</code></td><td><code>None</code></td><td><code>0</code></td><td><code>v[x] = r[x]</code></td></tr>
 <tr><td><code>1</code></td><td><code>W</code></td><td><code>v[x-1]</code></td><td><code>v[x] = prefix_sum(r)[x]</code></td></tr>
 <tr><td><code>2</code></td><td><code>N</code></td><td><code>n[x]</code></td><td><code>v[x] = r[x] + n[x]</code></td></tr>
 <tr><td><code>3</code></td><td><code>Grad</code></td><td><code>v[x-1] + n[x] - n[x-1]</code></td><td><code>v[x] = prefix_sum(r)[x] + n[x]</code></td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>  - *8-bit (<code>7..=9</code>):* prefix is followed by <code>ch</code> residual planes (<code>[G, dR, dB (, A)]</code>     or <code>[Y]</code>) of <code>N</code> bytes each. Invert each plane row mod 256, then apply 8-bit     SubGreen inverse for <code>7</code> and <code>8</code>.   - *16-bit (<code>10..=12</code>):* 16-bit signed residuals <code>r</code> are zigzag-coded as     <code>z = ((r as i16) &lt;&lt; 1) ^ ((r as i16) &gt;&gt; 15)</code> (as <code>u16</code>), with exact inverse     <code>r = (z &gt;&gt; 1) ^ 0u16.wrapping_sub(z &amp; 1)</code>. Prefix is followed by ALL <code>ch</code>     high-byte planes <code>(z &gt;&gt; 8) as u8</code> in plane order, then ALL <code>ch</code> low-byte     planes <code>(z &amp; 0xff) as u8</code> in plane order (<code>[p0_hi, ..., p_{ch-1}_hi, p0_lo, ..., p_{ch-1}_lo]</code>).     Unzigzag <code>r = unzigzag16((hi &lt;&lt; 8) | lo)</code>, invert each plane row mod 65536,     apply 16-bit SubGreen inverse for <code>10</code> and <code>11</code>, emit little-endian 16-bit     words.</p>
 <ul>
 <li><strong>Filters <code>13</code> (<code>ORDERED_WIDE</code>) and <code>14</code> (<code>PLANAR_WIDE</code>) (<code>extended</code>):</strong></li>
@@ -1422,12 +1433,12 @@ fast_lz_group := filter: u8, codec: u8, payload: bytes[rest of group]
 </ul>
 <p>  ```text   span8_body := row_flags[ceil(h / 8)], ops[ceil(total_ops / 4)], solids[solid_cnt * bpp], literals[lit_px * bpp]   ```</p>
 <p>  1. <strong><code>row_flags</code>:</strong> <code>ceil(h / 8)</code> bytes, 1 bit per row <code>y = 0..h</code> LSB-first      (<code>bit(y) = (row_flags[y &gt;&gt; 3] &gt;&gt; (y &amp; 7)) &amp; 1</code>). <code>bit(0)</code> MUST be <code>0</code> and      any unused high bits in the final byte (when <code>h &amp; 7 != 0</code>) MUST be <code>0</code>      (<code>Corrupt</code> otherwise). Let <code>copied_rows = popcount(row_flags)</code> and      <code>coded_rows = h - copied_rows</code>.   2. <strong><code>ops</code>:</strong> Partition each coded row horizontally into <code>sp_cnt = ceil(w / 8)</code>      spans <code>sx = 0..sp_cnt</code>, covering pixels <code>[x .. x + sw)</code> where <code>x = sx * 8</code>      and <code>sw = min(8, w - x)</code> (final span width <code>last_sw = w - (sp_cnt - 1) * 8</code>).      <code>total_ops = coded_rows * sp_cnt</code>, packed 2 bits per op LSB-first across      <code>ops_len = ceil(total_ops / 4)</code> bytes in raster order across coded rows      only. Any unused high bits in the final byte (when <code>total_ops &amp; 3 != 0</code>)      MUST be <code>0</code> (<code>Corrupt</code> otherwise).</p>
-<table><thead><tr><th>Op</th><th>Name</th><th>Payload consumed</th><th>Reconstruction for span <code>[x .. x + sw)</code> on row <code>y</code></th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>Op</th><th>Name</th><th>Payload consumed</th><th>Reconstruction for span <code>[x .. x + sw)</code> on row <code>y</code></th></tr></thead><tbody>
 <tr><td><code>0</code></td><td><code>SOLID</code></td><td><code>bpp</code> bytes from <code>solids</code></td><td>Repeat that single pixel <code>sw</code> times.</td></tr>
 <tr><td><code>1</code></td><td><code>COPY_UP1</code></td><td><code>0</code> bytes</td><td>Copy <code>[x .. x + sw)</code> from row <code>y - 1</code>. Forbidden on <code>y == 0</code> (<code>Corrupt</code>).</td></tr>
 <tr><td><code>2</code></td><td><code>COPY_LEFT8</code></td><td><code>0</code> bytes</td><td>Copy <code>[x - 8 .. x - 8 + sw)</code> from row <code>y</code>. Forbidden on <code>sx == 0</code> (<code>Corrupt</code>).</td></tr>
 <tr><td><code>3</code></td><td><code>LITERAL</code></td><td><code>sw * bpp</code> bytes from <code>literals</code></td><td>Copy <code>sw</code> raw packed pixels verbatim.</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>  3. <strong>Exact length check:</strong> Count <code>solid_cnt</code> (total <code>0</code> ops) and <code>lit_px</code>      (sum of <code>sw</code> over all <code>3</code> ops). <code>expanded_len = row_flags_len + ops_len + solid_cnt * bpp + lit_px * bpp</code>;      <code>written != expanded_len</code> is <code>Corrupt</code>.   4. <strong>Decode order:</strong> For <code>y = 0..h</code>, if <code>bit(y) == 1</code>, copy row <code>y - 1</code> to      row <code>y</code>; otherwise consume <code>sp_cnt</code> ops sequentially, reading <code>solids</code> and      <code>literals</code> in lockstep.</p>
 <ul>
 <li><strong>Filter <code>23</code> / Tag 1 Kind <code>11</code> (<code>TEMP_SUB</code>, inter-only):</strong></li>
@@ -1443,26 +1454,26 @@ fast_lz_group := filter: u8, codec: u8, payload: bytes[rest of group]
 </ul>
 <p>  ```text   temp_span8_up_body    := row_flags[ceil(h / 8)], ops[ceil(total_ops / 4)], solids[solid_cnt * bpp], literals[lit_px * bpp]   temp_span8_delta_body := row_flags[ceil(h / 8)], ops[ceil(total_ops / 4)], solids[solid_cnt * bpp], deltas[delta_px * bpp], literals[lit_px * bpp]   ```</p>
 <p>  1. <strong><code>row_flags</code>:</strong> <code>ceil(h / 8)</code> bytes, 1 bit per row <code>y = 0..h</code> LSB-first      (<code>bit(y) = (row_flags[y &gt;&gt; 3] &gt;&gt; (y &amp; 7)) &amp; 1</code>). Unlike intra <code>SPAN8_SKIP</code>,      <strong><code>bit(0)</code> IS allowed to be <code>1</code></strong> (row 0 unchanged from <code>prev</code>). Any unused      high bits in the final byte (when <code>h &amp; 7 != 0</code>) MUST be <code>0</code> (<code>Corrupt</code>      otherwise). Let <code>kept_rows = popcount(row_flags)</code> and      <code>coded_rows = h - kept_rows</code>. When <code>coded_rows == 0</code>, <code>ops_len = 0</code> and      <code>expanded_len = ceil(h / 8)</code>.   2. <strong><code>ops</code>:</strong> Partition each coded row horizontally into <code>sp_cnt = ceil(w / 8)</code>      spans <code>sx = 0..sp_cnt</code>, covering pixels <code>[x .. x + sw)</code> where <code>x = sx * 8</code>      and <code>sw = min(8, w - x)</code>. <code>total_ops = coded_rows * sp_cnt</code>, packed 2 bits      per op LSB-first across <code>ops_len = ceil(total_ops / 4)</code> bytes in raster      order across coded rows only. Any unused high bits in the final byte (when      <code>total_ops &amp; 3 != 0</code>) MUST be <code>0</code> (<code>Corrupt</code> otherwise).</p>
-<table><thead><tr><th>Op</th><th>Name</th><th>Payload consumed</th><th>In-place reconstruction for span <code>[x .. x + sw)</code> on row <code>y</code></th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>Op</th><th>Name</th><th>Payload consumed</th><th>In-place reconstruction for span <code>[x .. x + sw)</code> on row <code>y</code></th></tr></thead><tbody>
 <tr><td><code>0</code></td><td><code>KEEP_PREV</code></td><td><code>0</code> bytes</td><td>Leave <code>output[y][x .. x + sw)</code> untouched (matches <code>prev</code>).</td></tr>
 <tr><td><code>1</code></td><td><code>SOLID</code></td><td><code>bpp</code> bytes from <code>solids</code></td><td>Overwrite all <code>sw</code> pixels with that single pixel.</td></tr>
 <tr><td><code>2</code></td><td><code>COPY_UP1</code> (<code>TempSpan8Up</code>)</td><td><code>0</code> bytes</td><td>Copy <code>[x .. x + sw)</code> from reconstructed row <code>y - 1</code> of <code>output</code>. <strong>Forbidden on <code>y == 0</code></strong> (<code>Corrupt</code>).</td></tr>
 <tr><td><code>2</code></td><td><code>DELTA_PREV</code> (<code>TempSpan8Delta</code>)</td><td><code>sw * bpp</code> bytes from <code>deltas</code></td><td>Add <code>sw * bpp</code> wrapping byte deltas mod 256 directly in place onto <code>output[y][x .. x + sw)</code>. Allowed on <code>y == 0</code>.</td></tr>
 <tr><td><code>3</code></td><td><code>LITERAL</code></td><td><code>sw * bpp</code> bytes from <code>literals</code></td><td>Overwrite <code>output[y][x .. x + sw)</code> with <code>sw</code> raw packed pixels.</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>  3. <strong>Exact length and row-0 validation (before mutating <code>output</code>):</strong>      For <code>TempSpan8Up</code>, if <code>bit(0) == 0</code> (row 0 is coded), any op <code>2</code>      (<code>COPY_UP1</code>) in row 0&#x27;s <code>sp_cnt</code> ops MUST fail as <code>Corrupt</code> before writing      <code>output</code>. Count <code>solid_cnt</code> (total <code>1</code> ops), <code>delta_px</code> (sum of <code>sw</code> over      all <code>2</code> ops for <code>TempSpan8Delta</code>, <code>0</code> for <code>TempSpan8Up</code>), and <code>lit_px</code>      (sum of <code>sw</code> over all <code>3</code> ops).      <code>expanded_len = row_flags_len + ops_len + (solid_cnt + delta_px + lit_px) * bpp</code>;      decompressed byte length <code>!= expanded_len</code> is <code>Corrupt</code>.   4. <strong>Decode order:</strong> For <code>y = 0..h</code>, if <code>bit(y) == 1</code>, leave row <code>y</code> of      <code>output</code> untouched; otherwise consume <code>sp_cnt</code> ops sequentially, advancing      <code>solids</code>, <code>deltas</code> (for <code>TempSpan8Delta</code>), and <code>literals</code> in lockstep.</p>
 <p>---</p>
 <h4 id="v4-12-4-resource-limits-decoder-admission-order-and-error-classes">12.4 Resource Limits, Decoder Admission Order, and Error Classes</h4>
 <p>A conforming decoder MUST enforce admission in the following order so malformed or oversized inputs fail before allocating unbounded memory or performing unadmitted work:</p>
 <p>1. <strong>Container, header, feature mask, and profile:</strong> validate container framing,    outer features (<code>Unsupported</code> for unknown/uncompiled features), output pixel    and dimension limits (<code>TooLarge</code>), and any requested <code>CodingProfile</code>    (<code>Unsupported</code>). 2. <strong>Setup framing and numeric head:</strong> parse <code>present</code> (unknown bits →    <code>Unsupported</code>), verify feature declarations, format compatibility,    standalone/Quick rules, <code>lanes</code>, <code>stripe_rows</code>, and <code>group_cols</code> (<code>Corrupt</code>),    and run <code>CodingProfile::check_numeric</code> (<code>Unsupported</code>). 3. <strong>Retained setup objects:</strong> if <code>H_ZSTD_DICT</code> is set, check    <code>1 &lt;= context_len &lt;= 65,552</code>, admit <code>context_len + 128</code> retained working    bytes against the session budget (<code>TooLarge</code> if exceeded), then eagerly    validate <code>SharedZstdContext</code> (<code>Corrupt</code> on bad flags/magic/dictionary). Parse    any optional section 6.2 <code>scoped_checks</code> suffix and verify zero trailing    setup bytes. 4. <strong>Caller output extent:</strong> before decoding into caller storage, verify    <code>stride &gt;= w * bpp</code> and <code>output.len() &gt;= (h - 1) * stride + w * bpp</code>    (<code>InvalidInput</code> otherwise). 5. <strong>Group identity and geometry bounds:</strong> check <code>unit_id</code> against the tile    schedule (<code>Corrupt</code>), strip any <code>GroupPixels</code> check trailer, and verify that    at least one enabled coder accepts <code>(w, h, bpp)</code> (<code>TooLarge</code> if none fits). 6. <strong>Per-group working memory and work-unit admission</strong> (performed before    reading group coder bytes; failure returns <code>TooLarge</code>):    - <strong>Tag 1 <code>execution_cost(w, h, bpp)</code>:</strong>      - <code>raw = w * h * bpp</code>      - <code>filtered = min(raw + ceil(raw / 2) + 16 * h, 2,093,056)</code>      - <code>working_bytes = 3 * filtered + 2 * w * bpp + 32,768</code>      - <code>work_units = 12 * filtered + 128 + h</code>    - <strong>Tag 2 <code>execution_cost(w, h, bpp)</code>:</strong>      - <code>pixels = w * h * bpp</code>, <code>raw = pixels + h</code>      - If <code>bpp ∈ {1, 2}</code>: <code>raw = max(raw, pixels + ceil(h / 8) + ceil(h * ceil(w / 8) / 4))</code>      - If <code>bpp == 3</code>: <code>raw = max(raw, w * h + ceil(h / 4) + 1 + 768, pixels + ceil(h / 8) + ceil(h * ceil(w / 8) / 4))</code>      - If <code>bpp == 4</code>: <code>raw = max(raw, w * h + ceil(h / 4) + 1 + 1024, pixels + ceil(h / 8) + ceil(h * ceil(w / 8) / 4))</code>      - <code>raw = min(raw, 2,093,056)</code>      - <code>codec_scratch = max(1,150,000, 800,000 + raw)</code> (covers both <code>misa77</code>        Entropy scratch and <code>MinLZ</code> SIMD scratch because <code>codec</code> is read after        admission)      - <code>working_bytes = raw + 2 * w * bpp + codec_scratch</code>      - <code>work_units = 8 * raw + h + 64</code>    - <strong>Multi-coder hybrid rule (Quick and non-Quick unified):</strong> when multiple      coders are enabled in setup, a group rectangle is admitted if at least one      enabled coder accepts its geometry (<code>TooLarge</code> if none fits). Admit the      <strong>sum</strong> of <code>working_bytes</code> across all enabled coders whose <code>group_fits</code>      holds (accounting for scratch retained across groups on a worker) and the      <strong>maximum</strong> of <code>work_units</code>. At dispatch, each group independently enforces      its selected coder&#x27;s own <code>group_fits</code> bound (<code>TooLarge</code> if that coder&#x27;s      bound is exceeded — for example, a Quick Tag 1 + Tag 2 hybrid accepts a      group rectangle that fits Tag 2&#x27;s <code>h * (w * bpp + 1) &lt;= 2,093,056</code> bound      but exceeds Tag 1&#x27;s <code>h * (w * bpp + 16) &lt;= 2,093,056</code> bound when coded with      Tag 2, and rejects it as <code>TooLarge</code> if dispatched to Tag 1). Charge upfront      + per-row work in a single budget update and trim unused per-row credit on      early failure. 7. <strong>Reference-group admission:</strong> when <code>inter == true</code>, Tag 1 (<code>H_ZSTD_GROUPS</code>)    and Tag 2 (<code>H_FAST_LZ</code>) are admitted; Tag 0 adaptive model tables whose    models do not support inter (<code>ClusteredRes</code>, <code>Nctx</code>) MUST still be rejected    as <code>Unsupported</code>. 8. <strong>Coder-tag dispatch:</strong> implicit when <code>coder_count == 1</code>; explicit 1-byte    tag <code>0/1/2</code> when <code>coder_count &gt;= 2</code> (missing, disabled, or <code>&gt;= 3</code> →    <code>Corrupt</code>). 9. <strong>Pre-allocation codec envelope check &amp; decompression:</strong>    - Tag 1: read <code>kind</code> + kind header; for <code>C = 1</code> palettes, reject trailing      bytes (<code>Corrupt</code>) and fill without frame; otherwise validate full single-      segment Zstd header, <code>size == S</code>, envelope cap, and block walk BEFORE      allocating <code>data</code> + <code>row_ring</code>, then decompress exact <code>frame.len()</code> → <code>S</code>      bytes.    - Tag 2: read <code>filter</code> + <code>codec</code>; reject reserved bit <code>0x80</code>, unknown codec      <code>&gt;= 2</code>, unknown/uncompiled filter, or format mismatch (<code>Corrupt</code>); compute      <code>max_cap = min(raw_len, 2,093,056)</code>; for <code>misa77</code>, verify the 8-byte header      <code>decompressed_size</code> BEFORE allocating <code>raw</code>; decompress into fallibly      reserved <code>raw</code>, checking exact <code>input_consumed == payload.len()</code> and      <code>written == expanded_len</code>. 10. <strong>Filter validation, row-wise inverse, and pixel checks:</strong> validate all     selector/index/flag/op invariants (<code>Corrupt</code>), run row-wise inverse checking     cooperative cancellation each row (<code>Cancelled</code>), and verify any declared     <code>GroupPixels</code>, <code>TilePixels</code>, or <code>pSUM</code> digests (<code>Corrupt</code> on mismatch).</p>
 <h4 id="v4-error-classes">Error classes</h4>
-<table><thead><tr><th>Error class</th><th>Trigger conditions</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>Error class</th><th>Trigger conditions</th></tr></thead><tbody>
 <tr><td><code>Corrupt</code></td><td>Malformed wire syntax; truncated fields; trailing bytes; noncanonical/overflowing varints; missing declared feature for an enabled presence bit; <code>H_ZSTD_DICT</code> without <code>H_ZSTD_GROUPS</code>; <code>H_QUICK_BITS</code> or incompatible image format with Tag 1 / Tag 2; invalid <code>lanes</code>/<code>stripe_rows</code>/<code>group_cols</code>; invalid <code>SharedZstdContext</code> flags/length/magic/dictionary; invalid or disabled group tag (<code>&gt;= 3</code>); invalid Tag 1 kind (<code>&gt;= 16</code>), subkind, flags, frame header/envelope/block/dict-ID, or trailing frame bytes; invalid Tag 2 filter (<code>&gt;= 27</code>, or <code>13..=14</code> without <code>extended</code>), codec (<code>&gt;= 2</code> or bit <code>0x80</code>), format mismatch, decompression error, or size mismatch; inter-only Tag 1 kind (<code>11..=14</code>) or Tag 2 filter (<code>23..=26</code>) when <code>inter == false</code>; invalid row modes, row-0 vertical modes, nonzero padding bits, palette index <code>&gt;= C</code>, invalid <code>Span8Skip</code> row-0 copy/<code>COPY_UP1</code>/<code>COPY_LEFT8</code>, or invalid <code>TempSpan8</code> tail bits / row-0 <code>COPY_UP1</code> / exact body length; checksum mismatch.</td></tr>
 <tr><td><code>Unsupported</code></td><td>Unknown outer feature bits (<code>&gt;= 39</code>) or uncompiled feature (e.g., <code>extended</code> samples in baseline build); unknown setup presence bits (<code>2</code>, <code>&gt;= 9</code>, or <code>5..=8</code> in V2/V3); nested numeric definition presence bits <code>&gt;= 2</code>; reference-group reconstruction (<code>inter == true</code>) on Tag 0 <code>ClusteredRes</code>/<code>Nctx</code> adaptive models; image outside a requested <code>CodingProfile</code>.</td></tr>
 <tr><td><code>TooLarge</code></td><td>Group geometry outside <code>group_fits</code> (<code>w * h &gt; 524,288</code>, Tag 1 <code>h * (w * bpp + 16) &gt; 2,093,056</code>, or Tag 2 <code>w * h * bpp + h &gt; 2,093,056</code>); integer overflow in length calculations; exceeding caller <code>DecodePolicy</code> / <code>Limits</code> (output, input, working memory, work units, chunks, units) or fallible allocation failure.</td></tr>
 <tr><td><code>InvalidInput</code></td><td>Caller-supplied output buffer too small or <code>stride &lt; w * bpp</code>.</td></tr>
 <tr><td><code>Cancelled</code></td><td>Cooperative cancellation signal tripped during setup, decompression, or per-row filter inversion.</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>---</p>
 <h4 id="v4-12-5-conformance-vector-suite-tags-1-and-2">12.5 Conformance Vector Suite (Tags 1 and 2)</h4>
 <p>Tiny <code>.imi</code> conformance vectors (standalone stills and 2-frame <code>aNIM</code>/<code>fRAM</code> dependent animations) live under <code>imij/tests/vectors/v4_byte_filters/</code> (<code>pos/</code>: 152 files — 112 standalone + 40 inter, max 14,903 B; <code>neg/</code>: 120 files — 104 standalone + 16 inter, max 4,668 B; manifests <code>MANIFEST_POS.tsv</code>, <code>MANIFEST_NEG.tsv</code>, <code>MANIFEST_INTER_POS.tsv</code>, and <code>MANIFEST_INTER_NEG.tsv</code>). They are embedded via <code>include_bytes!</code> and verified in:</p>
@@ -1481,7 +1492,7 @@ fast_lz_group := filter: u8, codec: u8, payload: bytes[rest of group]
 <li>Tag 2 filters <code>13..=14</code> (32/64-bit wide): <code>B</code> byte planes (<code>p = 0</code> is <code>byte_{B-1}</code> MSB, ..., <code>p = B-1</code> is <code>byte_0</code> LSB) over pixel-interleaved words, with total-order bijection and word-width <code>zigzag</code>.</li>
 </ul>
 <h4 id="v4-standalone-positive-vectors-112-files-expected-pixel-xxh3-128-over-little-endian-tightly-packed-raster">Standalone positive vectors (112 files; expected pixel XXH3-128 over little-endian tightly packed raster)</h4>
-<table><thead><tr><th>Vector (<code>pos/&lt;name&gt;.imi</code>)</th><th>Tag</th><th>Coverage</th><th>Format</th><th><code>w×h</code></th><th>Bytes</th><th>Expected pixel XXH3-128</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>Vector (<code>pos/&lt;name&gt;.imi</code>)</th><th>Tag</th><th>Coverage</th><th>Format</th><th><code>w×h</code></th><th>Bytes</th><th>Expected pixel XXH3-128</th></tr></thead><tbody>
 <tr><td><code>t1_k0_rgb8_raw_planes</code></td><td>T1</td><td>kind 0 RawPlanes</td><td>Rgb U8</td><td>35×11</td><td>1213</td><td><code>f6f0802e16f728b635f6305969a733e0</code></td></tr>
 <tr><td><code>t1_k1_rgb8_pal_c1</code></td><td>T1</td><td>kind 1 PalettePacked C=1 (no frame)</td><td>Rgb U8</td><td>19×7</td><td>49</td><td><code>9fa5f846fe243f81b0a421d7c977ced3</code></td></tr>
 <tr><td><code>t1_k1_rgb8_pal_c2</code></td><td>T1</td><td>kind 1 PalettePacked C=2 (1 bpp)</td><td>Rgb U8</td><td>35×9</td><td>106</td><td><code>f517ce0f31ac5f1af00b0ca6bac0e2ac</code></td></tr>
@@ -1594,9 +1605,9 @@ fast_lz_group := filter: u8, codec: u8, payload: bytes[rest of group]
 <tr><td><code>t2_f22_span8_scalar_u32</code></td><td>T2</td><td>filter 22 SPAN8_SKIP Scalar U32 (<code>bpp=4</code>, <code>extended</code>)</td><td>Scalar U32</td><td>69×13</td><td>3377</td><td><code>efc72980e95b0156761a76d213c5ecaf</code></td></tr>
 <tr><td><code>t2_f22_span8_scalar_f32</code></td><td>T2</td><td>filter 22 SPAN8_SKIP Scalar F32 (<code>bpp=4</code>, <code>extended</code>)</td><td>Scalar F32</td><td>69×13</td><td>3377</td><td><code>10a81b204d6f33124035bbe086d2f027</code></td></tr>
 <tr><td><code>t2_f19_raw_planes_perceptual8</code></td><td>T2</td><td>filter 19 ZSTD_RAW_PLANES Perceptual U8</td><td>Perceptual U8</td><td>35×11</td><td>1251</td><td><code>5a29c268708d389eeb8595bb417a2b6f</code></td></tr>
-</tbody></table>
+</tbody></table></div>
 <h4 id="v4-inter-frame-positive-vectors-40-2-frame-animations-full-hashes-in-manifest-inter-pos-tsv">Inter-frame positive vectors (40 2-frame animations; full hashes in <code>MANIFEST_INTER_POS.tsv</code>)</h4>
-<table><thead><tr><th>Vector (<code>pos/&lt;name&gt;.imi</code>)</th><th>Tag</th><th>Coverage</th><th>Format</th><th><code>w×h</code></th><th>Bytes</th><th>Frame 1 pixel XXH3-128</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>Vector (<code>pos/&lt;name&gt;.imi</code>)</th><th>Tag</th><th>Coverage</th><th>Format</th><th><code>w×h</code></th><th>Bytes</th><th>Frame 1 pixel XXH3-128</th></tr></thead><tbody>
 <tr><td><code>inter_t1_k11_rgb8_temp_sub</code></td><td>T1</td><td>kind 11 TempSub (inter)</td><td>Rgb U8</td><td>35×13</td><td>2040</td><td><code>de1a318d24ee816143186a79e6220599</code></td></tr>
 <tr><td><code>inter_t1_k11_gray8_temp_sub</code></td><td>T1</td><td>kind 11 TempSub (inter)</td><td>Gray U8</td><td>35×13</td><td>811</td><td><code>5b695aa2a9e98e83dce246a7c3b72cc5</code></td></tr>
 <tr><td><code>inter_t1_k11_scalar_u8_temp_sub</code></td><td>T1</td><td>kind 11 TempSub (inter)</td><td>Scalar U8</td><td>35×13</td><td>803</td><td><code>cc03750d69970426e1fef7f9d504e9dc</code></td></tr>
@@ -1637,9 +1648,9 @@ fast_lz_group := filter: u8, codec: u8, payload: bytes[rest of group]
 <tr><td><code>inter_t2_f26_gray16_span8_delta</code></td><td>T2</td><td>filter 26 TempSpan8Delta Gray U16 (<code>bpp=2</code>)</td><td>Gray U16</td><td>35×13</td><td>1349</td><td><code>e846e195f1ac36eb3c5d30e0fb1e2644</code></td></tr>
 <tr><td><code>inter_t2_f25_scalar_f32_span8_up</code></td><td>T2</td><td>filter 25 TempSpan8Up Scalar F32 (<code>bpp=4</code>, <code>extended</code>)</td><td>Scalar F32</td><td>35×13</td><td>2380</td><td><code>e4865f39aeee70621f7ce92821817817</code></td></tr>
 <tr><td><code>inter_t2_f26_scalar_u32_span8_delta</code></td><td>T2</td><td>filter 26 TempSpan8Delta Scalar U32 (<code>bpp=4</code>, <code>extended</code>)</td><td>Scalar U32</td><td>35×13</td><td>2268</td><td><code>745e4ec761326c75c26338f5830eb4aa</code></td></tr>
-</tbody></table>
+</tbody></table></div>
 <h4 id="v4-negative-vectors-120-files-104-standalone-in-manifest-neg-tsv-16-inter-in-manifest-inter-neg-tsv">Negative vectors (120 files: 104 standalone in <code>MANIFEST_NEG.tsv</code> + 16 inter in <code>MANIFEST_INTER_NEG.tsv</code>)</h4>
-<table><thead><tr><th>Category</th><th>Count</th><th>Expected error class</th><th>Examples (<code>neg/&lt;name&gt;.imi</code>)</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>Category</th><th>Count</th><th>Expected error class</th><th>Examples (<code>neg/&lt;name&gt;.imi</code>)</th></tr></thead><tbody>
 <tr><td>Unknown / unassigned IDs, codecs, and tags</td><td>13</td><td><code>Corrupt</code></td><td><code>neg_t1_unknown_kind_{16,255}</code>, <code>neg_t1_rgba8_opaque_old_block2d_k8</code>, <code>neg_t2_unknown_filter_{27,255}</code>, <code>neg_t2_unknown_codec_2</code>, <code>neg_t2_reserved_codec_bit7_0x80</code>, <code>neg_hyb_unknown_group_tag_{3,255}</code>, <code>neg_hyb_disabled_group_tag_0</code>, <code>neg_hyb_missing_group_tag</code></td></tr>
 <tr><td>Inter-only IDs on intra frames &amp; opaque wrappers</td><td>12</td><td><code>Corrupt</code></td><td><code>neg_t1_k{11,12,13,14}_inter_false</code>, <code>neg_t1_unknown_kind_11</code>, <code>neg_t2_f{23,24,25,26}_inter_false</code>, <code>neg_t2_unknown_filter_23</code>, <code>neg_t1_k9_s0_opaque_inter_inner</code>, <code>neg_t2_f20_opaque_inter_inner</code></td></tr>
 <tr><td>Wrong layout / geometry mismatch</td><td>14</td><td><code>Corrupt</code></td><td><code>neg_t1_rgb_kind0_on_{gray8,rgba8}</code>, <code>neg_t1_wide16_sg_on_gray16</code>, <code>neg_t1_k9_s0_opaque_on_cmyk8</code>, <code>neg_t2_f1_rgb8_on_rgba8</code>, <code>neg_t2_f13_on_u8</code>, <code>neg_t2_f14_on_u8</code>, <code>neg_t2_f17_pal_on_rgba8</code>, <code>neg_t2_f19_rawplanes_on_gray8</code>, <code>neg_t2_f20_opaque_{wrap_rgba_f2,recursive_20,on_cmyk8}</code>, <code>neg_t2_f22_span8_on_{rgb16,rgba16}</code></td></tr>
@@ -1648,7 +1659,7 @@ fast_lz_group := filter: u8, codec: u8, payload: bytes[rest of group]
 <tr><td>Bad sizes, Zstd frame constraints, &amp; geometry caps</td><td>16</td><td><code>Corrupt</code> (11), <code>TooLarge</code> (5)</td><td><code>neg_t1_{fcs_mismatch,non_single_segment,checksum_flag_set,reserved_block_type_3,dict_id_without_context,dict_id_zero_without_context,dict_id_zero_with_context,wrong_dict_id}</code>, <code>neg_t1_geometry_too_large</code> (<code>TooLarge</code>), <code>neg_t2_geometry_{pixels,bytes}_too_large</code> (<code>TooLarge</code>), <code>neg_hyb_t1_t2_quick_{t1,both}_geom_too_large</code> (<code>TooLarge</code>), <code>neg_t2_{misa_oversized_header,misa_wrong_fixed_len,minlz_wrong_fixed_len}</code></td></tr>
 <tr><td>Invalid intra filter internals</td><td>20</td><td><code>Corrupt</code></td><td><code>neg_t1_m2_{row0_up,nonzero_tail}</code>, <code>neg_t1_m4_{row0_paeth,invalid_mode_7,nonzero_tail}</code>, <code>neg_t1_{packed_rowmix,wide16}_bad_flags_2</code>, <code>neg_t1_k15_bad_flags_3</code>, <code>neg_t1_pal_{packed_nonzero_tail,packed_index_oob,rowmix_row0_xorup,rowmix_index_oob}</code>, <code>neg_t2_planar_{row0_north,nonzero_tail}</code>, <code>neg_t2_span8_{row0_copy,row_flags_tail,ops_tail,copy_up1_row0,copy_left8_x0,short_solids}</code></td></tr>
 <tr><td>Invalid inter frames (<code>MANIFEST_INTER_NEG.tsv</code>)</td><td>16</td><td><code>Corrupt</code></td><td><code>neg_inter_{t1_k13,t2_f25}_copy_up1_row0</code>, <code>neg_inter_{t1_k13,t2_f25}_row_flags_tail</code>, <code>neg_inter_{t1_k14,t2_f26}_ops_tail</code>, <code>neg_inter_{t1_k13,t2_f26}_bad_body_len</code>, <code>neg_inter_t1_k12_on_{gray8,grayalpha8}</code>, <code>neg_inter_t2_f24_on_scalar_u8</code>, <code>neg_inter_t1_k13_on_rgb16</code>, <code>neg_inter_t2_f25_on_rgba16</code>, <code>neg_inter_t2_f26_on_rgb16</code>, <code>neg_inter_{t1_k11,t2_f23}_wrong_len</code></td></tr>
-</tbody></table>
+</tbody></table></div>
         <hr style="border:0;border-top:1px solid var(--line);margin:48px 0">
         <h2 id="shared-spec">Shared container, primitive, and arithmetic reference</h2>
         
@@ -1818,7 +1829,7 @@ fast_lz_group := filter: u8, codec: u8, payload: bytes[rest of group]
 <p>The 64-bit cap limits no extension point. The feature mask (1.0), which gains a bit with every feature, is a bit string of any length. Presence masks name fixed fields (the header&#x27;s, the payload heads&#x27;, <code>fRAM</code>&#x27;s); new syntax goes into the record lists, whose ids are 64-bit.</p>
 <h4 id="imi-0-1-features">0.1 Features</h4>
 <p>A feature is one critical capability: anything a decoder may lack. A header&#x27;s <strong>feature set</strong> is its feature mask (1.0) plus the features its own fields imply: <code>lossy</code> when <code>coding</code> is 1 or 2, <code>samples_32</code> when <code>sample</code> is 3-5 or 8-10 (64-bit samples code two 32-bit words, 2.1). Implied features cost no mask bit in the header whose fields imply them; a file declares every other feature it uses in the mask. The outer header&#x27;s feature set is the complete admission check: a decoder that implements every feature in it decodes the file with all its frames and pages, and one that does not fails with <code>Unsupported</code> (naming the feature) right after the header, before reading any chunk or payload, so files that use nothing new stay readable by simpler decoders.</p>
-<table><thead><tr><th>id</th><th>name</th><th>declared when</th><th>gates</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>id</th><th>name</th><th>declared when</th><th>gates</th></tr></thead><tbody>
 <tr><td>0</td><td><code>seed_bank_1</code></td><td>a table blob uses bank-1 seed selectors</td><td>the lossy seed field (2.8) and the selector bit in its table blobs</td></tr>
 <tr><td>1</td><td><code>exact_blocks</code></td><td>the lossy payload has exact blocks</td><td>lossy head record 5, block code 1</td></tr>
 <tr><td>2</td><td><code>signed_samples</code></td><td><code>sample</code> is 6 (i8) or 7 (i16)</td><td>those sample types</td></tr>
@@ -1857,7 +1868,7 @@ fast_lz_group := filter: u8, codec: u8, payload: bytes[rest of group]
 <tr><td>36</td><td><code>fast_lz</code></td><td>a V4 lossless payload uses bounded Planar Green-Delta fast-LZ groups</td><td>V4 lossless head presence bit 8 and group coder tag 2</td></tr>
 <tr><td>37</td><td><code>parametric_cicp</code></td><td>header record 31 or plane directory record 103 carries parametric CICP color parameters</td><td>critical header record 31 (<code>HEADER_PARAMETRIC_CICP</code>), <code>gMAP</code> bit 2, and plane directory record 103</td></tr>
 <tr><td>38</td><td><code>planar</code></td><td>header record 33 declares a native multi-plane V4 image with Option A <code>DATA</code> framing</td><td>critical header record 33 (<code>HEADER_PLANAR</code>) and Option A per-plane <code>DATA</code> framing</td></tr>
-</tbody></table>
+</tbody></table></div>
 <ul>
 <li><strong>Gated syntax requires its feature.</strong> In a file whose feature set lacks</li>
 <p>  a feature, its gated syntax is <code>Corrupt</code>; a decoder without the feature   has already failed with <code>Unsupported</code> at the header. A decoder checks this   where it reads the syntax, against its own file&#x27;s feature set.</p>
@@ -1881,7 +1892,7 @@ fast_lz_group := filter: u8, codec: u8, payload: bytes[rest of group]
 <h4 id="imi-0-2-profiles">0.2 Profiles</h4>
 <p>A profile names a set of features, for capability claims, conformance levels and the public API (<code>Header::profiles</code>, <code>supported_profiles</code>, <code>ProfileVersion::features</code>). A decoder that advertises a profile version implements every feature in its set. Versions are cumulative pre-release versions (<code>major.minor</code>, 0.x until the freeze).</p>
 <p>Named wire profile membership and feature IDs below are frozen and are independent of Cargo build capabilities. The baseline decoder supports u8, u16 and f16. Decoding signed public samples, 32- or 64-bit public samples, or lossy images that declare 32-bit DC requires <code>extended</code>. Lossless writers, structural inspection and remux support every sample type without <code>extended</code>.</p>
-<table><thead><tr><th>profile</th><th>version</th><th>features</th><th>a header implies</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>profile</th><th>version</th><th>features</th><th>a header implies</th></tr></thead><tbody>
 <tr><td><strong>Lossless</strong></td><td>0.1</td><td>none: container (section 1), header, chunks, frames and pages, lossless coding of u8, u16 and f16 samples (sections 2-4)</td><td>every file needs it</td></tr>
 <tr><td></td><td>0.2</td><td><code>signed_samples</code> (i8, i16: the sign-flip order map, 2.1)</td><td></td></tr>
 <tr><td></td><td>0.3</td><td>as 0.2 (0.3 named version 1&#x27;s unit table; every version 2 or 3 decoder reads unit records, 2.7)</td><td></td></tr>
@@ -1901,13 +1912,13 @@ fast_lz_group := filter: u8, codec: u8, payload: bytes[rest of group]
 <tr><td></td><td>0.2</td><td>+ <code>value_tables</code></td><td></td></tr>
 <tr><td><strong>Bilevel</strong></td><td>0.1</td><td><code>bilevel</code></td><td></td></tr>
 <tr><td></td><td>0.2</td><td>+ <code>template_palettes</code></td><td></td></tr>
-</tbody></table>
+</tbody></table></div>
 <p><code>mixed_pages</code> and <code>channel_layouts</code> belong to no profile: the first is a container capability, and which parts of the second become broadly available is a separate review.</p>
 <p><strong>Keeping decoders simple.</strong> A new decoder should only need Lossless (plus Lossy for lossy files) to read typical images. Features that add decoder work belong to a profile of their own (Compact, Scientific), so a simple decoder rejects such a file at the header instead of failing midway. Ignorable data (even record ids, ancillary chunks) needs no feature.</p>
 <p><strong>Implied requirements.</strong> A lossless-only decoder implements Lossless (and optionally Extended) and rejects lossy files with <code>Unsupported</code> from the header alone (their feature set has <code>lossy</code>). A lossy file&#x27;s nested DC image is a lossless image whose samples are 16-bit when every quantized DC fits, else i32 (lossy head record 11), which needs <code>samples_32</code>: a lossy file whose sample type does not imply it declares it. Encodes at quality above 100 (near-lossless steps) can need i32 DC; on 2026-10-07 a 64x64 full-range probe needed it at q110 (YCoCg) and q116 (XYB) for u8 and u16 sources, and never at q100 or below. Every Extended rule reduces to the Lossless rule when a channel is at most 16 bits deep (<code>ctx_shift = 0</code>, context terms never clamp, at most 16 extra bits). A decoder that does not implement <code>samples_32</code> rejects files whose feature set includes it: sample types 3-5 and 8-10, lossy files with an i32 DC image, and documents with such frames or pages. This includes lossy f32 even when its DC image fits in 16 bits: sample 5 implies <code>samples_32</code> for every coding. The reference decoder implements that feature in <code>extended</code> builds.</p>
 <h4 id="imi-0-3-unknown-values">0.3 Unknown values</h4>
 <p>An enumerated field is <strong>open</strong> when a later version may define more of its values, and <strong>closed</strong> when this document lists them all. An unknown value of an open field is <code>Unsupported</code>; of a closed field, <code>Corrupt</code>. A reader decides this where the field is, and every open field sits in the header, a payload head or a container record that is read before any pixel is decoded, so <code>Unsupported</code> never comes partway through a payload.</p>
-<table><thead><tr><th>field</th><th>kind</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>field</th><th>kind</th></tr></thead><tbody>
 <tr><td>header <code>coding</code>, <code>sample</code> (1.0)</td><td>open</td></tr>
 <tr><td>header <code>channels</code>, <code>orientation</code>, <code>alpha_mode</code>, CICP <code>full_range</code> (1.0)</td><td>closed</td></tr>
 <tr><td>header <code>decode_speed</code> (1.0)</td><td>informational: an unknown value reads as fastest</td></tr>
@@ -1921,7 +1932,7 @@ fast_lz_group := filter: u8, codec: u8, payload: bytes[rest of group]
 <tr><td>plane directory channels, level source, flags</td><td>closed</td></tr>
 <tr><td>unit table reservation state and width (2.7)</td><td>closed</td></tr>
 <tr><td><code>cSUM</code> algorithm (1.4)</td><td>ancillary: the chunk is skipped</td></tr>
-</tbody></table>
+</tbody></table></div>
 <h3 id="imi-1-container">1. Container</h3>
 
 <div class="wire-box b-file" style="margin:16px 0 24px">
@@ -2010,7 +2021,7 @@ record        := id varint, len varint, payload (len bytes)
 <p>  Allocate new ids from the registry below, including its reservations;   never reuse an id for another meaning. The unit records   after a payload head (2.7) use the same framing with their own ordering   rule: only the expected side record is skipped; other even ids are corrupt.</p>
 </ul>
 <p><strong>Record and tag registry.</strong> Every record list (the outer header, payload heads, V4 <code>DATA</code> framed objects, the plane directory and frame records) uses one id space: an id has one meaning everywhere. Each category has its own range, so related ids stay together and every id is one varint byte: 1-49 header and payload head records, 50-69 unit main and V4 <code>DATA</code> records, 70-89 unit side records (a main record&#x27;s side record is its id plus 19), 90-109 plane directory entries, 110-127 frame records. Allocate every new record or tag id from this registry, in its category&#x27;s range, without reusing an assigned value. Ids 1 and 3 remain retired and may not be reassigned. Feature bit positions have their own namespace (0.1), unique among themselves. The compile-time registry in <code>imij/src/registry.rs</code> checks all assignments, record parity and the category ranges, and its conformance test compares this table and the feature table against <code>imij/src/registry.rs</code>. Assignments 99 and 101 define V4 paged record authority and native image views (<a href="https://github.com/imazen/zqi/blob/main/SPEC_V4.md#12-native-image-views">SPEC_V4 sections 1.2–1.3</a>).</p>
-<table><thead><tr><th>id</th><th>lists</th><th>meaning</th><th>critical or ignorable</th><th>feature</th><th>constant</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>id</th><th>lists</th><th>meaning</th><th>critical or ignorable</th><th>feature</th><th>constant</th></tr></thead><tbody>
 <tr><td>2</td><td>header</td><td>file checksum announcement</td><td>ignorable</td><td>none</td><td>HEADER_CHECKSUM</td></tr>
 <tr><td>4</td><td>header</td><td>DATA locator</td><td>ignorable</td><td>none</td><td>HEADER_LOCATOR</td></tr>
 <tr><td>6</td><td>header</td><td>V4 float sample guarantees</td><td>ignorable</td><td>none</td><td>HEADER_FLOAT_GUARANTEES</td></tr>
@@ -2058,7 +2069,7 @@ record        := id varint, len varint, payload (len bytes)
 <tr><td>99</td><td>plane directory</td><td>paged record authority</td><td>critical</td><td>none</td><td>DIRECTORY_RECORD_PAGES</td></tr>
 <tr><td>101</td><td>plane directory</td><td>native image views</td><td>critical</td><td>none</td><td>DIRECTORY_IMAGES</td></tr>
 <tr><td>103</td><td>plane directory</td><td>per-plane parametric CICP</td><td>critical</td><td>parametric_cicp</td><td>DIRECTORY_PLANE_PARAMETRIC_CICP</td></tr>
-</tbody></table>
+</tbody></table></div>
 <h4 id="imi-1-0-header">1.0 Header</h4>
 
 <div class="atlas-note" style="margin:12px 0 16px">The <code>present</code> bitmask says which fields are written. A clear bit means the field takes its immutable default &mdash; <strong>0 bytes on the wire</strong>. An 8-bit sRGB RGB lossless image header is just 4 bytes: <code>02 00 W H</code>.</div>
@@ -2204,7 +2215,7 @@ width         varint          1 ..= 2^32 - 1 (always written)
 height        varint          1 ..= 2^32 - 1 (always written)
 records       ...             header record list to the end of the header
 </code></pre>
-<table><thead><tr><th>Field</th><th>Default when its bit is clear</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>Field</th><th>Default when its bit is clear</th></tr></thead><tbody>
 <tr><td>features</td><td>none</td></tr>
 <tr><td>coding</td><td>0 (lossless)</td></tr>
 <tr><td>sample</td><td>0 (u8)</td></tr>
@@ -2214,7 +2225,7 @@ records       ...             header record list to the end of the header
 <tr><td>cicp</td><td>layouts 1–4: 1, 13, 0, 1 (sRGB); CMYK, Scalar, Perceptual/PerceptualAlpha: 2, 2, 0, 1 (unspecified); Oklab/OklabAlpha: 1, 2, 0, 1</td></tr>
 <tr><td>sig_bits</td><td>every channel uses all storage bits (8 for u8, 16 for u16, ...)</td></tr>
 <tr><td>alpha_mode</td><td>0 (straight)</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>Channel layouts 5–10 require <code>pixel_models</code> and lossless/numeric coding. The layout identity is not a channel count: CMYK and OklabAlpha have four stored slots; Oklab has three. The fourth CMYK slot is black ink, never alpha or padding. Oklab stores L, a, b samples without applying an RGB transfer function. All sample types retain their exact numeric bits; this storage contract introduces no integer Oklab normalization or device-CMYK-to-RGB conversion. CMYK display conversion requires a suitable source ICC profile and a color-management engine; unspecified CICP does not supply one. Model identity is retained independently of the color metadata. Shared pixel adapters expose Oklab/OklabAlpha F32 and CMYK U8 directly and refuse unsupported model/sample conversions.</p>
 <p>Scalar holds one numeric component and has zero color components and no alpha. It uses the unspecified CICP tuple from the table. The numeric encoder uses the stored component directly, including both words of wide samples. Channel layout 1 (Gray) continues to describe visual luminance.</p>
 <p>Alpha modes 2 and 3 require <code>alpha_interpretation</code> and a GrayAlpha/RGBA/OklabAlpha stored final slot. Mode 2 declares that slot fully opaque; mode 3 says it is undefined padding rather than opacity. These are distinct source declarations, not instructions to rewrite samples. All stored slots participate in lossless coding, significant-bit declarations and bitmap checksums. Readers preserve the declaration and bytes; encoders do not ablate padding or synthesize opaque values. Straight/premultiplied retain values 0/1 and their existing encoded bytes.</p>
@@ -2316,16 +2327,16 @@ length       varint    payload bytes + 1; 0 = open (see below)
 payload
 </code></pre>
 <p>Tag letter case carries the chunk&#x27;s handling, as in <a href="https://github.com/imazen/zqi/blob/main/docs/REFERENCES.md#standards-and-format-specifications">PNG</a>:</p>
-<table><thead><tr><th>letter</th><th>upper case</th><th>lower case</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>letter</th><th>upper case</th><th>lower case</th></tr></thead><tbody>
 <tr><td>1st</td><td>critical: a decoder that does not know the tag fails (<code>Unsupported</code>)</td><td>ancillary: skipped when unknown</td></tr>
 <tr><td>2nd</td><td>public (defined here)</td><td>private</td></tr>
 <tr><td>3rd</td><td>(reserved, upper case)</td><td></td></tr>
 <tr><td>4th</td><td>unsafe to copy into an edited file whose pixels changed</td><td>safe to copy</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>An <strong>open</strong> chunk (length 0) runs until its payload ends by its own rules. Only critical chunks may be open (a decoder that cannot parse one fails anyway). <code>DATA</code> is self-delimiting (section 2), so a writer can stream the pixel data without knowing its size and still append chunks after it.</p>
 <p>A decoder validates the bytes it reads and need not read bytes it does not use. One that outputs only the primary image (the <code>DATA</code> image) may stop at the end of <code>DATA</code>: the chunks after it (further frames and pages, section 1.3, and any others) hold no part of that image. It applies the rules here that a chunk&#x27;s header and first payload bytes show (tag syntax, criticality, chunks allowed once, the size caps, the <code>aNIM</code> kind, an <code>mCMP</code> chunk&#x27;s identity) to every chunk before <code>DATA</code> and to the chunks it reads after <code>DATA</code>, and need not read a metadata payload it does not return (so it need not check an <code>mCMP</code> record&#x27;s syntax). It may therefore return the primary image of a file a full decoder refuses (the reference region reader does this, as do <code>header</code> and <code>previews</code>, which stop before <code>DATA</code>).</p>
 <p>A decoder that delivers rows as it decodes (a row stream, a callback) may deliver some rows before it finds an error later in the file. Rows it delivers are correct, but how many it delivers before reporting the error is not specified: a decoder may read and decode a whole record, or a whole nested DC unit of a lossy stripe, before it writes the stripe&#x27;s first row. The reference <code>StreamDecoder</code>, <code>decode_reader</code> and <code>DecodeSession</code> rows do so for lossy files, so on a file whose DC record is damaged they report the error with fewer rows delivered than a row-by-row nested decode would (review P3-1, 2026-10-09).</p>
-<table><thead><tr><th>tag</th><th>payload</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>tag</th><th>payload</th></tr></thead><tbody>
 <tr><td><code>DATA</code></td><td>image data (section 2); exactly once. Chunks may precede and follow it</td></tr>
 <tr><td><code>iCCP</code></td><td>ICC profile (authoritative ONLY when header CICP is explicit <code>2/2/0/1</code> unspecified and no <code>HEADER_PARAMETRIC_CICP</code> is present; strictly ancillary otherwise)</td></tr>
 <tr><td><code>cORg</code></td><td>historical color origin, never an active rendering profile (1.1.1)</td></tr>
@@ -2354,7 +2365,7 @@ payload
 <tr><td><code>pIDX</code></td><td>plane, level and attachment directory, with V4 image views and page references</td></tr>
 <tr><td><code>sLOC</code></td><td>fixed end locator for the plane directory</td></tr>
 <tr><td><code>uIDX</code></td><td>trailing unit index (2.7): after <code>DATA</code> (before it: <code>Corrupt</code>), the file&#x27;s last chunk</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>The table lists public chunk spellings across the supported versions. Version and container rules determine which chunks may appear together. Archive magic, inner numeric record kinds and V4 scoped check suites have separate registries.</p>
 <p><code>iCCP</code>, <code>eXIf</code>, <code>xMPp</code>, <code>mDCv</code>, <code>cLLI</code>, <code>dWHI</code>, <code>gMAP</code>, <code>aNIM</code>, <code>cSUM</code>, <code>uIDX</code> and <code>DATA</code> occur at most once. Any other ancillary tag carries application data (libraries return it as is). Writers place metadata a streaming decoder needs early (<code>iCCP</code>, <code>gMAP</code>, <code>pRVW</code>) before <code>DATA</code>; anything may follow <code>DATA</code>, and a trailing unit index comes last.</p>
 <p>Readers also accept the legacy 4-byte <code>cLLI</code>: two u16 big-endian whole-nit values. They multiply each by 10,000 when returning metadata. Writers emit only the 8-byte form; other lengths are <code>Corrupt</code>. Older implementations that accept only 4 bytes reject the new form. A metadata-only remux may retain an existing legacy record unchanged. No pixel values depend on this record; renderers may use it for tone mapping. See [PNG import and HDR metadata](docs/PNG_IMPORT.md) for the source-format mapping.</p>
@@ -2491,7 +2502,7 @@ raster       bytes     rows top-to-bottom; pixels left-to-right
 <p>This is accidental-error and decoder-parity detection, not authentication. An encoder using the shared reference decoder catches independent decoder agreement failures; it cannot detect a common-mode error in that shared pipeline. Algorithm reference: <a href="https://github.com/Cyan4973/xxHash">xxHash</a>.</p>
 <h4 id="imi-1-4-2-digest-algorithms">1.4.2 Digest algorithms</h4>
 <p>Every table that stores digests names its algorithm with one byte. A reader verifies the algorithms it knows and skips (never reports as verified) a table whose algorithm it does not. Image digest tables carry 8 to 128 result bytes. XXH3 values use the upstream xxHash canonical big-endian representation (<code>XXH64_canonicalFromHash</code> / <code>XXH128_canonicalFromHash</code>: <code>high64</code> big-endian in bytes <code>0..8</code>, <code>low64</code> big-endian in bytes <code>8..16</code>). Cryptographic hashes are stored in algorithm output order. Fixed archive slots retain their 32-byte layout and support only full results that fit that layout.</p>
-<table><thead><tr><th>id</th><th>algorithm</th><th>width</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>id</th><th>algorithm</th><th>width</th></tr></thead><tbody>
 <tr><td>0</td><td>XXH3-64, seed 0, default secret</td><td>8</td></tr>
 <tr><td>1</td><td>XXH3-128, seed 0, default secret (the default since 2026-10-25)</td><td>16</td></tr>
 <tr><td>2</td><td>Unkeyed BLAKE3, first 32 bytes</td><td>32</td></tr>
@@ -2499,7 +2510,7 @@ raster       bytes     rows top-to-bottom; pixels left-to-right
 <tr><td>4</td><td>SHA-512</td><td>64</td></tr>
 <tr><td>5</td><td>Unkeyed BLAKE3 XOF, first 64 bytes</td><td>64</td></tr>
 <tr><td>6</td><td>Unkeyed BLAKE3 XOF, first 128 bytes</td><td>128</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>Optional BLAKE3 and SHA-2 support is selected by build features. The scoped V4 suite registry has separate IDs (<a href="https://github.com/imazen/zqi/blob/main/SPEC_V4.md#62-counted-scoped-checks">V4 §6.2</a>). A field that defines a truncated copy compares the declared prefix of the correct algorithm result over the same preimage. In particular, BLAKE3-256 is the first 32 bytes of either longer unkeyed BLAKE3 result. A 32-byte prefix of SHA-512 is distinct from SHA-256.</p>
 <h4 id="imi-1-5-science-records-calb-axes-cord-smdt-catg">1.5 Science records (<code>cALB</code>, <code>aXES</code>, <code>cORD</code>, <code>sMDT</code>, <code>cATG</code>)</h4>
 <p>Five ancillary, public, unsafe-to-copy chunks say what stored samples mean: how they map to a physical quantity or to named categories, which of them are missing, where they sit in a physical coordinate space, and the domain metadata they came with. They never change decoding: a decoder that does not know them skips them (1.1) and decodes the same samples, so they need no profile. They are unsafe to copy because they describe the samples and the geometry: an editor that changes the pixels must drop them. The guide with mappings from FITS, CF/netCDF, OME-Zarr, DICOM and GeoTIFF is <a href="https://github.com/imazen/zqi/blob/main/docs/SCIENCE_METADATA.md">docs/SCIENCE_METADATA.md</a>.</p>
@@ -2586,14 +2597,14 @@ body         a pack record (Mode 0 raw | Mode 1 seeded LZ4 | Mode 2 Zstd;
              no arbitrary 16 MiB wire cap); valid UTF-8 for text and JSON
 </code></pre>
 <p>The schema ID names what the body holds. The optional instance key identifies one body of that schema within its item. Both precede the packed body and can be read from at most 132 payload bytes. An unnamed v1 record and named v2 records can share a schema. IDs defined here:</p>
-<table><thead><tr><th>schema</th><th>format</th><th>body</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>schema</th><th>format</th><th>body</th></tr></thead><tbody>
 <tr><td><code>ome-ngff/0.5</code></td><td>JSON</td><td>the <code>ome</code> object of an OME-Zarr 0.5 group&#x27;s <code>attributes</code></td></tr>
 <tr><td><code>ome-xml</code></td><td>text</td><td>an OME-XML document</td></tr>
 <tr><td><code>cf-1.12</code></td><td>JSON</td><td>an object of the variable&#x27;s CF attributes (<code>{&quot;units&quot;: &quot;K&quot;, ...}</code>)</td></tr>
 <tr><td><code>fits-header</code></td><td>text</td><td>the FITS header&#x27;s 80-byte cards through <code>END</code>, without block padding</td></tr>
 <tr><td><code>dicom-json</code></td><td>JSON</td><td>a DICOM JSON Model object (PS3.18 F.2)</td></tr>
 <tr><td><code>wkt2</code></td><td>text</td><td>an OGC WKT2 coordinate reference system</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>Other ids are application-defined. The body is never interpreted by the codec. <code>sMDT</code> carries its own pack record instead of using <code>mCMP</code>, because decoders reject <code>mCMP</code> chunks whose inner identity is not <code>iCCP</code>, <code>eXIf</code> or <code>xMPp</code> (docs/METADATA_COMPRESSION.md).</p>
 <p>The opt-in deterministic CBOR event reader accepts one [RFC 8949 core deterministic](https://www.rfc-editor.org/rfc/rfc8949.html#section-4.2.1) value. It accepts definite-length containers, unique UTF-8 map keys in encoded byte order, integers, shortest-width floats with NaN encoded as half <code>0x7e00</code>, strings, booleans and null. It bounds expanded bytes, depth, item count and individual strings. Other CBOR bodies can still be carried as opaque bytes.</p>
 <h4 id="imi-sequence-defaults-sdef">Sequence defaults (<code>sDEF</code>)</h4>
@@ -2753,7 +2764,7 @@ units        ceil(height / H) x NG unit records (2.7), stripe-major, then
 <p>A writer can emit each unit record as it finishes it (a streaming writer that does not hold the whole payload): every record carries its length. A decoder that holds the payload finds any unit from the unit table hint, when the head has one, from the trailing unit index the head points to, or by walking the records.</p>
 <h4 id="imi-2-1-channel-maps">2.1 Channel maps</h4>
 <p>The *coded channels* are the image&#x27;s channels, except that a 64-bit sample type (Extended 0.2) codes each channel as two 32-bit words: with <code>C</code> channels, coded channel <code>c</code> is the hi word of channel <code>c</code> and coded channel <code>C + c</code> its lo word. The DATA head has one map per coded channel, in coded channel order. Each coded channel is coded with <code>bits</code> significant bits (0..=container depth <code>D</code>, where <code>D</code> = 8 for u8/i8, 16 for u16/f16/i16 and 32 for u32/i32/f32 and for the words of u64/i64/f64). The decoder expands a coded value <code>s</code> to the container sample (or word) <code>x</code>:</p>
-<table><thead><tr><th>mode</th><th>name</th><th>expansion</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>mode</th><th>name</th><th>expansion</th></tr></thead><tbody>
 <tr><td>0</td><td>Lsb</td><td><code>x = s</code></td></tr>
 <tr><td>1</td><td>Shift</td><td><code>x = s &lt;&lt; (D - bits)</code></td></tr>
 <tr><td>2</td><td>Replicate</td><td><code>s</code> bit-replicated to <code>D</code> bits (`s&lt;&lt;(D-n) \</td><td>s&gt;&gt;(2n-D) ...`)</td></tr>
@@ -2764,7 +2775,7 @@ units        ceil(height / H) x NG unit records (2.7), stripe-major, then
 <tr><td>7</td><td>Offset</td><td>32- and 64-bit samples only, feature <code>offset_map</code>: <code>x = (value + s) mod 2^32</code></td></tr>
 <tr><td>8</td><td>FloatShift</td><td>feature <code>float_shift</code>; f16 or f32 only, bits 1..=D-1: <code>x = order_D(order_n(s) &lt;&lt; (D - n))</code> with <code>n = bits</code> (below)</td></tr>
 <tr><td>9</td><td>Table</td><td>feature <code>value_tables</code>; any sample type: <code>x = T[min(s, value)]</code>, <code>T</code> the channel&#x27;s value table of <code>value + 1</code> entries (below)</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>For 32-bit coded words, Replicate and Scale are allowed with <code>bits &lt;= 16</code> (e.g. 8-bit data stored as <code>v * 0x01010101</code>). Any other mode is <code>Corrupt</code> (closed, 0.3).</p>
 <p><strong>Validity.</strong> <code>bits &lt;= D</code> for every map, and per mode (anything else is <code>Corrupt</code>): Lsb any <code>bits</code>; Shift <code>bits &gt;= 1</code>; Replicate and Scale <code>bits &gt;= 1</code> (and <code>&lt;= 16</code> for 32-bit words); Const only for alpha and the lo word of a 64-bit channel; F16InF32 only for f32 samples, <code>bits = 16</code>; UnormF32 only for f32 samples, <code>bits</code> 1..=16; Offset only for 32- and 64-bit samples; FloatShift only for f16 and f32 samples, <code>bits</code> 1..=<code>D - 1</code>. <code>value</code> is read for every map and used only by Const and Offset (writers write 0 for the others).</p>
 <p><strong>Const values are order-domain values.</strong> The expansions above produce the order-mapped sample <code>o</code> (below), and Const&#x27;s <code>value</code> is such an <code>o</code>: a decoder applies the order map inverse to it as to any expanded value. For an f16 channel, <code>value = 0x3C00</code> outputs 1.0 (non-negative halves map to themselves) and <code>value = 0x8000</code> outputs the half <code>0xFFFF</code>.</p>
@@ -2966,7 +2977,7 @@ dts(d, i) = d                                when D &lt; 1.5
 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00,
 </code></pre>
 <p>Conformance vectors (the f32 bit patterns of <code>t_c[i]</code> and of the steps at <code>mul</code> 1, <code>floor</code> 1, <code>dc</code> 64; <code>0x41800000</code> is 16.0, <code>0x41880000</code> is 17.0):</p>
-<table><thead><tr><th>scale (quality)</th><th>channel</th><th><code>t[0]</code></th><th><code>t[1]</code></th><th><code>t[8]</code></th><th><code>t[63]</code></th><th>step <code>[0][0]</code></th><th>step <code>[0][1]</code></th><th>step <code>[1][1]</code></th><th>step <code>[2][63]</code></th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>scale (quality)</th><th>channel</th><th><code>t[0]</code></th><th><code>t[1]</code></th><th><code>t[8]</code></th><th><code>t[63]</code></th><th>step <code>[0][0]</code></th><th>step <code>[0][1]</code></th><th>step <code>[1][1]</code></th><th>step <code>[2][63]</code></th></tr></thead><tbody>
 <tr><td>0.2 (q90)</td><td>Y</td><td>41800000</td><td>416fc12c</td><td>416fc12c</td><td>421851f5</td><td>3f4ccccd</td><td>403fcdbd</td><td>41b4cda3</td><td>43c7df81</td></tr>
 <tr><td>0.2 (q90)</td><td>Cb</td><td>41880000</td><td>4262010c</td><td>4262010c</td><td>4473e70a</td><td></td><td></td><td></td><td></td></tr>
 <tr><td>0.2 (q90)</td><td>Cr</td><td>41880000</td><td>421c7d1d</td><td>421c7d1d</td><td>4479d761</td><td></td><td></td><td></td><td></td></tr>
@@ -2976,20 +2987,20 @@ dts(d, i) = d                                when D &lt; 1.5
 <tr><td>5.0 (q10)</td><td>Y</td><td>41800000</td><td>40efc12c</td><td>40efc12c</td><td>421851f5</td><td>41a00000</td><td>4215d8bc</td><td>438d40a8</td><td>461c269d</td></tr>
 <tr><td>5.0 (q10)</td><td>Cb</td><td>41880000</td><td>41e2010c</td><td>41e2010c</td><td>4473e70a</td><td></td><td></td><td></td><td></td></tr>
 <tr><td>5.0 (q10)</td><td>Cr</td><td>41880000</td><td>419c7d1d</td><td>419c7d1d</td><td>4479d761</td><td></td><td></td><td></td><td></td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>Operation-order vectors: entries where the grouping <code>(b * r) / d</code> would round differently (and the step at <code>mul</code> 1, <code>floor</code> 1 where the grouping changes it too; at scale 0.04 <code>d</code> is below 1.5 and <code>q</code> is exactly 1, so <code>t[i]</code> is <code>b</code> itself):</p>
-<table><thead><tr><th>scale (quality)</th><th>channel</th><th><code>i</code></th><th><code>t[i]</code></th><th><code>(b * r) / d</code> instead</th><th>step <code>[c][i]</code></th><th>instead</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>scale (quality)</th><th>channel</th><th><code>i</code></th><th><code>t[i]</code></th><th><code>(b * r) / d</code> instead</th><th>step <code>[c][i]</code></th><th>instead</th></tr></thead><tbody>
 <tr><td>0.04 (q98)</td><td>Y</td><td>5</td><td>41f1050d</td><td>41f1050c</td><td>3f9a40ac</td><td>3f9a40ab</td></tr>
 <tr><td>1.0 (q50)</td><td>Cb</td><td>1</td><td>41fa92e7</td><td>41fa92e6</td><td></td><td></td></tr>
 <tr><td>5.0 (q10)</td><td>Y</td><td>2</td><td>414b46e7</td><td>414b46e6</td><td></td><td></td></tr>
-</tbody></table>
+</tbody></table></div>
 <p><code>imij/src/lossy/tests.rs::matrix_5_conformance_vectors</code> and <code>matrix_5_operation_order</code> pin these values.</p>
 <h4 id="imi-2-9-superblocks-feature-superblocks">2.9 Superblocks (feature <code>superblocks</code>)</h4>
 <p>A lossy payload may code some aligned groups of 8x8 blocks as one larger DCT: 16x16 (2x2 blocks), 16x8 (two blocks side by side: 16 wide, 8 tall) or 8x16 (two stacked blocks). The 8x8 blocks of a merged block are its *parents*. Entropy coding, lanes, contexts and the DC image are unchanged: a merged block&#x27;s coefficients travel in its parents&#x27; 64-slot units and DCs. The reference encoder uses superblocks in the Compact tier (docs/LOSSY.md &quot;Superblocks&quot;).</p>
 <p><strong>Declaration.</strong> Lossy head record 21 (critical, empty payload; a payload is <code>Corrupt</code>) says the payload uses superblocks. It is gated syntax of feature 12 <code>superblocks</code> (0.1): in a file that does not declare the feature it is <code>Corrupt</code>. It combines with entropy 0 (run-level) and 3 (split-Huffman), the only entropy values (1 and 2 are reserved, <code>Unsupported</code>: 2.8). With record 9 (keep blocks), record 27 (channel layouts) or record 23 (small transforms, whose joint map carries merges itself: 2.11) it is <code>Corrupt</code>. With record 5 (exact blocks), 7 (AQ) and 11 (32-bit DC) it combines as below; with record 15 (reconstruction bias, Lossy 0.4) the bias applies to 8x8 blocks only and merged blocks are dequantized without it (2.9.4), and a file may declare both features. Writers write the record only when some unit merges.</p>
 <p><strong>2.9.1 Units and groups.</strong> A *unit* is the region of one lossy unit record (2.7): <code>R</code> block rows (its stripe&#x27;s) by <code>C</code> block columns (its column group&#x27;s; the whole width without groups), with unit-local block coordinates (row, column). Its *groups* are the aligned 2x2 parent squares at even (row, column), in raster order; a group&#x27;s parents are top-left (TL), top-right (TR, present when column + 1 &lt; C), bottom-left (BL, row + 1 &lt; R) and bottom-right (BR, both). A group whose only parent is TL (the bottom-right corner of a unit with odd R and C) has no symbol and never merges. A merge never crosses a unit, so units stay independent and every stripe, column group and region decodes as before.</p>
 <p>Each group has one partition symbol:</p>
-<table><thead><tr><th>symbol</th><th>partition</th><th>merged blocks (top-left parent)</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>symbol</th><th>partition</th><th>merged blocks (top-left parent)</th></tr></thead><tbody>
 <tr><td>0</td><td>none</td><td>none</td></tr>
 <tr><td>1</td><td>16x16</td><td>TL</td></tr>
 <tr><td>2</td><td>top 16x8</td><td>TL</td></tr>
@@ -2998,7 +3009,7 @@ dts(d, i) = d                                when D &lt; 1.5
 <tr><td>5</td><td>left 8x16</td><td>TL</td></tr>
 <tr><td>6</td><td>right 8x16</td><td>TR</td></tr>
 <tr><td>7</td><td>both 8x16</td><td>TL, TR</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>A symbol whose blocks need an absent parent is <code>Corrupt</code>.</p>
 <p><strong>2.9.2 The partition map.</strong> With record 21, every lossy unit record (id 55) starts with its map, before the selector map of 2.8 record 27 (which a superblock payload never has) and before the entropy-coded data:</p>
 <pre><code>
@@ -3058,7 +3069,7 @@ IIV4(p0, p1, p2, p3):
   -&gt; (c0 + d1, c0 - d1, c1 + d0, c1 - d0)
 </code></pre>
 <p>The negations <code>-b1</code> and <code>-b3</code> flip the sign bit (they are not <code>0 - x</code>, which gives <code>+0</code> for <code>+0</code>).</p>
-<table><thead><tr><th>constant</th><th>f32 bits</th><th>constant</th><th>f32 bits</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>constant</th><th>f32 bits</th><th>constant</th><th>f32 bits</th></tr></thead><tbody>
 <tr><td>C10</td><td>0x3F7EC46D</td><td>S10</td><td>0x3DC8BD36</td></tr>
 <tr><td>C11</td><td>0x3F74FA0B</td><td>S11</td><td>0x3E94A031</td></tr>
 <tr><td>C12</td><td>0x3F61C598</td><td>S12</td><td>0x3EF15AEA</td></tr>
@@ -3066,13 +3077,13 @@ IIV4(p0, p1, p2, p3):
 <tr><td>C20</td><td>0x3F7B14BE</td><td>S20</td><td>0x3E47C5C2</td></tr>
 <tr><td>C21</td><td>0x3F54DB31</td><td>S21</td><td>0x3F0E39DA</td></tr>
 <tr><td>CA</td><td>0x3F6C835E</td><td>SA</td><td>0x3EC3EF15</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p><code>SC16[2m] = AAN[m] * 0.25</code> and <code>SC16[2m + 1] = K * 0.5</code>; `SC8[k] = AAN[k] * (K * 0.5)<code>, with the AAN factors of the 8x8 dequantization (</code>AAN = 1, 0x3FB18A85, 0x3FA73D75, 0x3F968317, 1, 0x3F49234E, 0x3F0A8BD4, 0x3E8D42AF`):</p>
-<table><thead><tr><th>k</th><th>0</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th><th>7</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>k</th><th>0</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th><th>7</th></tr></thead><tbody>
 <tr><td>SC16[2k]</td><td>0x3E800000</td><td>0x3EB18A85</td><td>0x3EA73D75</td><td>0x3E968317</td><td>0x3E800000</td><td>0x3E49234E</td><td>0x3E0A8BD4</td><td>0x3D8D42AF</td></tr>
 <tr><td>SC16[2k + 1]</td><td>0x3EB504F3</td><td>(all odd: same)</td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
 <tr><td>SC8[k]</td><td>0x3EB504F3</td><td>0x3EFB14BD</td><td>0x3EEC835F</td><td>0x3ED4DB30</td><td>0x3EB504F3</td><td>0x3E8E39DA</td><td>0x3E43EF15</td><td>0x3DC7C5C2</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>With these scales the passes compute the orthonormal inverse DCT of the coefficients up to f32 rounding. A decoder may skip operations whose result is known from zero inputs (a pass over all-zero inputs outputs zeros; a pass whose only nonzero input is <code>v0</code> outputs <code>v0</code> everywhere; <code>x + 0</code>, <code>x - 0</code> and <code>0 * c</code> leave <code>x</code> or zero): the outputs differ at most in the sign of a zero, which no later stage observes. The reference code is <code>imij/src/lossy/superblock/kernel.rs</code> (<code>inverse_ref</code>), and every SIMD tier computes the same operations lane by lane.</p>
 <p><strong>2.9.6 Conformance.</strong> The parity generator (`imij/examples/parity.rs generate-superblocks`) writes merged files of every shape and of the combinations above (both entropy coders, both color modes, alpha, gray, column groups, AQ, exact blocks, 16-bit and float samples) with their expected pixels; docs/DECODE_PARITY.md lists the checks.</p>
 <h4 id="imi-2-10-bilevel-stripes-feature-bilevel">2.10 Bilevel stripes (feature <code>bilevel</code>)</h4>
@@ -3126,12 +3137,12 @@ map          map_len bytes: the range-coded symbols and flags
 <p>A section the header announces must hold what it names: a merges section whose symbols are all 0, or a split-flags section whose flags are all 0, is <code>Corrupt</code>, and so is a header of two 0 bits; without a section its parents merge nothing (merges) or split no plane (splits). After the last bit: a map whose bytes were not all read (as 2.9.2 counts them) is <code>Corrupt</code>. Writers end the stream as 2.9.2 describes.</p>
 <p><strong>2.11.2 Coefficients of a 4x4 plane.</strong> The plane&#x27;s pixels form four tiles, tile (ty, tx) (ty, tx in {0, 1}) covering rows <code>4 ty..4 ty + 4</code> and columns <code>4 tx..4 tx + 4</code> of the parent. Tile (ty, tx)&#x27;s orthonormal 4x4 DCT coefficient (fv, fu) (row = vertical frequency) is in raster slot `(2 fv + ty, 2 fu + tx)<code> of the plane&#x27;s unit, </code>8 (2 fv + ty) + 2 fu + tx`, except for fv = fu = 0: the four tile DCs take a 2x2 orthonormal Haar transform, whose LL is the parent&#x27;s DC (slot 0, the DC image&#x27;s value of 2.8, clamped as there), and whose details sit in slots 1 (horizontal: left tiles minus right), 8 (vertical: top minus bottom) and 9 (diagonal). Every slot of the unit is used. For the same pixels the LL equals the 8x8 block&#x27;s DC, so the DC image is the same whatever the planes&#x27; split.</p>
 <p><strong>2.11.3 Dequantization.</strong> In f32, each operation one IEEE single-precision operation rounded to nearest even, in the order written. With <code>T</code> the plane&#x27;s 8x8 step table of 2.8 (raster; its DC entry includes the DC multiplier), slot <code>i = 8 v + u</code> has the step <code>S[i] = T[p(i)]</code>, <code>p(i) = i</code> for the Haar slots (v &lt; 2 and u &lt; 2) and <code>p(i) = 8 (v &amp; 6) + (u &amp; 6)</code> otherwise (the 8x8 step of the slot&#x27;s physical frequency), and the factor <code>F[i] = S[i] * P[i]</code> with</p>
-<table><thead><tr><th>slots</th><th>P</th><th>f32 bits</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>slots</th><th>P</th><th>f32 bits</th></tr></thead><tbody>
 <tr><td>0, 1, 8, 9 (Haar)</td><td>1/8</td><td>0x3E000000</td></tr>
 <tr><td><code>v &gt;&gt; 1</code> and <code>u &gt;&gt; 1</code> both even</td><td>1/4</td><td>0x3E800000</td></tr>
 <tr><td>one of them odd</td><td><code>cos(pi/8) / (2 sqrt 2)</code></td><td>0x3EA73D75</td></tr>
 <tr><td>both odd</td><td><code>cos^2(pi/8) / 2</code></td><td>0x3EDA827A</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>(<code>v &gt;&gt; 1</code> and <code>u &gt;&gt; 1</code> are the tile frequencies; P folds the 4-point pass&#x27;s input scales, 1/2 for even and <code>cos(pi/8) / sqrt 2</code> for odd frequencies, and the Haar&#x27;s 1/2.) With an AC multiplier <code>m</code> (2.9.3&#x27;s block multiplier; 1 without AQ) the factor of every slot but 0 is <code>F[i] * m</code>. The dequantized coefficient is <code>X[i] = q[i] * F&#x27;[i]</code>, <code>q[i]</code> the quantized value (exact in f32) and <code>F&#x27;</code> the factor after the multiplier. The reconstruction bias of record 15 does not apply to 4x4 planes; the file&#x27;s 8x8 planes reconstruct at <code>(q - sign(q) B) * step</code> as usual. <code>F[0]</code> equals the 8x8 block&#x27;s DC factor <code>T[0] * (AAN[0] * AAN[0] * 0.125)</code>.</p>
 <p><strong>2.11.4 Inverse transform.</strong> On <code>X[0..64]</code>:</p>
 <pre><code>
@@ -3164,14 +3175,14 @@ P4(v0, v1, v2, v3):
 </ul>
 <p>Each unit starts independently. Let <code>D</code> be the sample storage width (8, 16, 32 or 64). All arithmetic is unsigned modulo <code>2^D</code>, even for signed or float sample types. Maintain tuple <code>(r,g,b,a)</code>, initially <code>(0,0,0,2^D-1)</code>, and a 64-entry tuple cache initially all zero. One/two-channel storage represents <code>(x,x,x,a)</code>; three/four-channel storage represents <code>(x,y,z,a)</code>. A missing fourth component is internal state only. For CMYK the fourth component is K; this tuple convention never changes its channel identity or interpretation.</p>
 <p>Read the next byte, testing literal values before the top-two-bit families:</p>
-<table><thead><tr><th>Tag</th><th>Operation</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>Tag</th><th>Operation</th></tr></thead><tbody>
 <tr><td><code>FE</code></td><td>Read one color word for 1/2-channel images or three for 3/4-channel images; preserve <code>a</code>.</td></tr>
 <tr><td><code>FF</code></td><td>As <code>FE</code>, followed by one word for <code>a</code>.</td></tr>
 <tr><td><code>00xxxxxx</code></td><td>Replace the tuple with cache entry <code>xxxxxx</code>.</td></tr>
 <tr><td><code>01rrggbb</code></td><td>Add each two-bit field minus 2 to <code>r,g,b</code>; preserve <code>a</code>.</td></tr>
 <tr><td><code>10gggggg</code> then <code>rrrrbbbb</code></td><td>Let <code>dg=gggggg-32</code>; add <code>dg+rrrr-8</code>, <code>dg</code>, <code>dg+bbbb-8</code> to <code>r,g,b</code>; preserve <code>a</code>.</td></tr>
 <tr><td><code>11xxxxxx</code> (except <code>FE/FF</code>)</td><td>Output the previous tuple <code>xxxxxx+1</code> times (1–62).</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>Literal words are little-endian and <code>D/8</code> bytes each. For 1/2-channel storage, color literals set all three color tuple components to the same word. After <strong>every output pixel</strong>, insert its complete tuple into the cache. Its index is <code>(3*fold(r)+5*fold(g)+7*fold(b)+11*fold(a)) mod 64</code>, where <code>fold</code> sums all bytes of a word. For 1/2-channel images the three color components MUST be equal at every output pixel; otherwise the stream is <code>Corrupt</code>. Emit the storage&#x27;s 1–4 components without interpreting their bits. Runs may cross rows within a unit but MUST NOT exceed its pixel count. A decoder validates the stream&#x27;s end when the last unit row is decoded; region requests need not decode unrequested later rows.</p>
 <p>The initial zero tuples occupy every cache slot even though their hash is zero. An INDEX selecting an untouched initial slot still inserts its tuple at the computed hash above; slot zero may previously have held another tuple.</p>
 <p>An encoder may choose raw whenever packets would be larger. This choice needs no separate feature or entropy model and cannot change reconstructed pixels. Quick units have no reference predictor; an animation may still inherit pixels outside a changed rectangle or reuse an empty frame through the common renderer.</p>
@@ -3180,7 +3191,7 @@ P4(v0, v1, v2, v3):
 <h4 id="imi-2-13-1-exact-bit-smart-quick-units">2.13.1 Exact bit-smart quick units</h4>
 <p>Feature 23 <code>quick_bit_smarts</code> and lossless head bit 4 allow unit mode 2; head bit 4 without bit 3 or without feature 23 is <code>Corrupt</code>. A mode-2 unit without head bit 4 is <code>Corrupt</code>. Maps/models remain absent. Encoding is opt-in; ordinary quick encoding keeps its existing wire bytes. Over-declaring the feature is allowed, and raw/ordinary packet units may coexist with mode 2.</p>
 <p>There are exactly <code>N = channels * sample_bytes</code> byte planes, in stored component order, least-significant byte first within each sample. After the unit mode byte, read N minimal LEB128 plane-body lengths, then those N bodies consecutively. Lengths include each plane&#x27;s kind and metadata. The bodies must occupy the unit exactly. Each plane reconstructs <code>unit_width * unit_height</code> bytes in row order. No per-plane dimensions, sample meaning or cross-unit state are introduced.</p>
-<table><thead><tr><th>Kind</th><th>Body after the kind byte</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>Kind</th><th>Body after the kind byte</th></tr></thead><tbody>
 <tr><td>0</td><td>Exactly one raw byte per pixel.</td></tr>
 <tr><td>1</td><td>The 2.13 packet stream with one stored component and 8-bit words; no signature/end marker.</td></tr>
 <tr><td>2</td><td>Exactly one constant byte.</td></tr>
@@ -3189,7 +3200,7 @@ P4(v0, v1, v2, v3):
 <tr><td>5</td><td><code>entry_count_minus_one u8</code>, strictly increasing byte values, densely packed dictionary indices.</td></tr>
 <tr><td>6</td><td>The same dictionary prefix as kind 5, then indices encoded as one-component 8-bit packets.</td></tr>
 <tr><td>7</td><td>Exactly one earlier byte-plane ordinal, whose reconstructed bytes this plane repeats.</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>For kinds 3 and 4, <code>base &amp; mask</code> MUST be zero and <code>popcount(mask)</code> MUST be 1–7. The compact value&#x27;s bit i fills the i-th set mask bit, from least to most significant; other output bits equal base. Kind 3 has exactly <code>ceil(pixel_count * popcount(mask) / 8)</code> packed bytes, with unused final bits zero. Kind 4 requires each decoded compact value to fit that bit count. Kinds 1, 4 and 6 retain the packet stream&#x27;s hidden tuple component and cache rules; it does not become a stored alpha channel. Runs may cross plane rows but not the plane&#x27;s pixel count. Every packet stream ends exactly when its final row completes. Kinds 5/6 have 2–256 entries and index width <code>ceil(log2(entry_count))</code> (1–8). Kind 5 has exactly <code>ceil(pixel_count * index_width / 8)</code> packed bytes and zero unused final bits. Every decoded index MUST name an entry. Kind 7&#x27;s ordinal MUST be less than this plane&#x27;s ordinal; references are local to the unit and cannot form cycles or external dependencies. Unknown kinds are <code>Unsupported</code>; malformed lengths, masks, compact values, padding, packet streams or trailing bytes are <code>Corrupt</code>.</p>
 <p>Reinterleave the planes to exact little-endian stored samples. Bit patterns, including float NaNs/signed zero, opaque/undefined alpha and stored bits outside a significant-bit declaration, MUST be unchanged. This preprocessing uses the bits that actually occur; it does not discard bits based on metadata, convert float values, or reinterpret color/channels.</p>
 <p>The cheap encoder policy considers raw/constant/dense-mask/dictionary bodies and duplicate-plane reuse. The packet policy additionally considers packets on the original, compacted and dictionary-indexed byte values. An encoder may choose any exact valid representation, including an ordinary raw/packet unit when smaller. Policy/selection heuristics are not wire semantics. The renderer and metadata remain common to every mode.</p>
@@ -3343,7 +3354,7 @@ weight = 0 if e == 0; 1 if e == 1; else ((1 &lt;&lt; nb) | mant) &lt;&lt; (e - 1
 <p>Per stripe row, per active lane, per lane column <code>x</code>:</p>
 <p>1. <code>d_s = unzigzag(u_s) mod 2^n_s</code> for each slot, where    <code>unzigzag(u) = (u &gt;&gt; 1) ^ -(u &amp; 1)</code>. 2. Undo decorrelation on (G, R, B) residuals (mode from the stripe):    * 1: <code>R += G; B += G</code>    * 2: <code>R += G; B += R</code> (new R)    * 3: <code>R += G; B += floor((sext(R) + sext(G)) / 2)</code> (new R; <code>sext</code> = signed      <code>n</code>-bit value)    all modulo <code>2^n</code>. 3. For each slot, predict from lane-local neighbors of the reconstructed    coded values and add: <code>v = (pred + d) mod 2^n</code>; near-lossless slots    (2.6) instead reconstruct <code>v = clamp(pred + sext_n(d) (2δ + 1), 0, 2^n - 1)</code>.</p>
 <p>Neighbors: <code>N</code> above, <code>W</code> left, <code>NW</code>, <code>NE</code>. On stripe row 0, the predictor is W (or 7 in inter frames) with <code>W = 0</code> at <code>x = 0</code>. Otherwise at <code>x = 0</code>: <code>W = NW = N</code>; at the lane&#x27;s last column: <code>NE = N</code>.</p>
-<table><thead><tr><th>id</th><th>predictor</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>id</th><th>predictor</th></tr></thead><tbody>
 <tr><td>0</td><td>W</td></tr>
 <tr><td>1</td><td>N</td></tr>
 <tr><td>2</td><td>floor((W + N) / 2)</td></tr>
@@ -3354,10 +3365,10 @@ weight = 0 if e == 0; 1 if e == 1; else ((1 &lt;&lt; nb) | mant) &lt;&lt; (e - 1
 <tr><td>7</td><td>inter frames only: <code>R</code> (the reference)</td></tr>
 <tr><td>8</td><td>inter frames only: <code>(W + R - RW) mod 2^n</code></td></tr>
 <tr><td>9</td><td>inter frames only: <code>(N + R - RN) mod 2^n</code></td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>4. Expand each coded value through its channel map (2.1) and apply the    order map inverse (f16, f32, i8, i16, i32, and the hi word of 64-bit    samples). Const channels output their value. A 64-bit sample is    <code>(hi &lt;&lt; 32) | lo</code>.</p>
 <p>Inter frames (an <code>fRAM</code> frame with presence bit 0, section 1.3): predictors 7..=9 predict from the reference <code>R</code>, the previous frame&#x27;s pixel at the same position (the decoder&#x27;s canvas under the frame&#x27;s rectangle), as a coded value of this image: <code>R = reduce(o) mod 2^n</code> with this slot&#x27;s channel map (2.1) and depth <code>n</code>, where <code>v</code> is the canvas sample of the slot&#x27;s channel (its raw bits; every frame has the canvas&#x27;s sample type) and <code>o</code> its order-mapped value (2.1). The map is this frame&#x27;s: a frame&#x27;s maps need not match the previous frame&#x27;s, and <code>reduce</code> takes whatever the canvas holds. With <code>D</code> the container depth (8, 16 or 32) and integer arithmetic exact:</p>
-<table><thead><tr><th>map</th><th><code>reduce(o)</code></th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>map</th><th><code>reduce(o)</code></th></tr></thead><tbody>
 <tr><td>Lsb</td><td><code>o</code></td></tr>
 <tr><td>Shift, Replicate</td><td><code>o &gt;&gt; (D - n)</code>: the top <code>n</code> bits (Replicate does not round)</td></tr>
 <tr><td>Scale</td><td><code>floor((o * (2^n - 1) + floor((2^D - 1) / 2)) / (2^D - 1))</code> (64-bit integers)</td></tr>
@@ -3366,7 +3377,7 @@ weight = 0 if e == 0; 1 if e == 1; else ((1 &lt;&lt; nb) | mant) &lt;&lt; (e - 1
 <tr><td>Offset</td><td><code>(o - value) mod 2^32</code></td></tr>
 <tr><td>FloatShift</td><td><code>order_n(v &gt;&gt; (D - n))</code>: the top <code>n</code> raw bits, ordered as an <code>n</code>-bit float (2.1)</td></tr>
 <tr><td>Const</td><td>(a Const channel is not a slot)</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>Values a map cannot represent reduce as written: Lsb keeps the low bits (through the final <code>mod 2^n</code>), Shift and Replicate drop the low bits, Scale rounds to the nearest step, Offset wraps, F16InF32 gives 0 and UnormF32 rounds and saturates. Under every other map a float&#x27;s NaN payloads, infinities and signed zeros are bit patterns like any other: their order-mapped bits reduce. <code>RW</code> is the reference left of the pixel and <code>RN</code> the one above, with the edge rules of <code>W</code> and <code>N</code> (lane-local; at a lane&#x27;s first column <code>RW = RN</code>; on stripe row 0 <code>RN = R</code>). Only predictor 7 is allowed on stripe row 0. A decoder writing in place into the canvas reads a row&#x27;s reference before overwriting the row (and keeps it for the next row&#x27;s 8 or 9). Outside inter frames 7..=9 are invalid. They are also invalid in every image of 64-bit samples (Extended 0.2), inter frames included: <code>R</code> is a coded value of a sample of at most 32 bits, and a stripe of a 64-bit image whose row predictors include 7, 8 or 9 is corrupt. 32-bit frames may use them as specified (the reference encoder writes them only for samples of at most 16 bits).</p>
 <h3 id="imi-5-encoder-notes-non-normative">5. Encoder notes (non-normative)</h3>
 <p>The reference encoder picks, per stripe, the decorrelation mode and per row the predictor minimizing a bit-length proxy; groups the 16 context classes into up to 4 contexts by greedy merging; codes zero runs of at least 4 positions as run tokens; and chooses the table precision minimizing table plus data bits.</p>
@@ -3395,7 +3406,7 @@ weight = 0 if e == 0; 1 if e == 1; else ((1 &lt;&lt; nb) | mant) &lt;&lt; (e - 1
 <p>Maintainer decision of 2026-10-11, for the first format release: a writer that emits each unit record as it finishes it (a low-memory encoder of very large images, a pipe, a one-pass upload) can still give remote readers the unit table. Head record 12 (2.7) reserves room for it in the head; a seekable writer fills it in place after the records, and a writer that cannot (or a span that does not fit) marks it &quot;check tail&quot; and appends the <code>uIDX</code> chunk, the trailing unit index, as the file&#x27;s last chunk. Both are ignorable: a decoder that knows neither walks the records, and the reference full decoders still need neither. Every reader that uses either checks it as it checks head record 10. The entropy models and tables cannot move after the records, since every record is coded with them. Layouts, reader rules and measurements: <a href="https://github.com/imazen/zqi/blob/main/docs/UNIT_TABLE_AND_ROI.md#streaming-writers-reserved-and-trailing-unit-tables">Unit table, DATA locator and region decoding</a>.</p>
 <h3 id="imi-normative-bundle">Normative bundle</h3>
 <p>The text above and the documents it cites delegate some of the format to bytes and code in this repository. These are part of the format: an implementation reproduces their results exactly, and the format is the text plus exactly these artifacts. Each is named by its XXH3-128: of the file (source files with LF line endings), or of the artifact&#x27;s bytes where the row names a table (f32 tables as little-endian words, in order). <code>imij/src/lossy/bundle_tests.rs</code> recomputes every hash and checks it against this table, so a change to a listed artifact updates its row in the same change; the byte gate and the decode-parity sets show whether decoded pixels moved. The source files also hold encoder code, which is not normative; their decoding behavior is.</p>
-<table><thead><tr><th>artifact</th><th>xxh3-128</th><th>what it fixes</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>artifact</th><th>xxh3-128</th><th>what it fixes</th></tr></thead><tbody>
 <tr><td><code>imij/src/seeds/bank1.bin</code></td><td>705599fa656da80b0ff01dc1caa1ce2e</td><td>seed bank 1 (&quot;Seed tables&quot;)</td></tr>
 <tr><td><code>metadata_pack::SEED</code> (<code>imij/src/metadata_pack.rs</code>, 1,163 bytes)</td><td>eda1afab24fe358f0e9e04fd3d83ea76</td><td>the <code>mCMP</code> seed (<a href="https://github.com/imazen/zqi/blob/main/docs/METADATA_COMPRESSION.md">Metadata compression</a>)</td></tr>
 <tr><td><code>srgb_table::SRGB8_LOG</code> (<code>imij/src/lossy/srgb_table.rs</code>, 6,657 bytes)</td><td>fe64e8423205538f29a5f57d7d632f01</td><td>linear light to 8-bit sRGB output (LOSSY.md &quot;Output&quot;)</td></tr>
@@ -3410,7 +3421,7 @@ weight = 0 if e == 0; 1 if e == 1; else ((1 &lt;&lt; nb) | mant) &lt;&lt; (e - 1
 <tr><td><code>imij/src/lossy/dct.rs</code></td><td>85efaf8b02efcec2eda9fde00490e695</td><td>the 8x8 dequantization factors and inverse (its pass is 2.9.5&#x27;s 8-point pass, columns then rows)</td></tr>
 <tr><td><code>imij/src/lossy/color.rs</code></td><td>63337b4247f35890b4cf68b967081525</td><td>the inverse color conversions (XYB, YCoCg, record 17&#x27;s matrices) and the output rounding</td></tr>
 <tr><td><code>imij/src/lossy/transfer.rs</code></td><td>6cf6479af95dca4d0acb83e8a2913fba</td><td>how the transfer tables are generated and interpolated</td></tr>
-</tbody></table>
+</tbody></table></div>
         <hr style="border:0;border-top:1px solid var(--line);margin:48px 0">
         <h2 id="set-imij-set-version-2-experimental-not-frozen">IMIJ-set version 2 — experimental, not frozen</h2>
 
@@ -3462,7 +3473,7 @@ weight = 0 if e == 0; 1 if e == 1; else ((1 &lt;&lt; nb) | mant) &lt;&lt; (e - 1
 <p>A split can be packaged as a <a href="#set-governed-held-out-scopes">governed scope</a>. The outer archive indexes the scope as a blob. The scope has its own directory for images, scores, and other associated data.</p>
 <h3 id="set-commit-footer">Commit footer</h3>
 <p>The last 136 bytes of a complete generation contain:</p>
-<table><thead><tr><th>Bytes</th><th>Field</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>Bytes</th><th>Field</th></tr></thead><tbody>
 <tr><td>8</td><td><code>IMIJSET</code> followed by byte 2</td></tr>
 <tr><td>8</td><td>committed end offset, immediately after this footer</td></tr>
 <tr><td>8</td><td>previous footer&#x27;s committed end, or u64::MAX</td></tr>
@@ -3473,7 +3484,7 @@ weight = 0 if e == 0; 1 if e == 1; else ((1 &lt;&lt; nb) | mant) &lt;&lt; (e - 1
 <tr><td>8</td><td>generation, starting at 1</td></tr>
 <tr><td>1 + 7</td><td>digest algorithm id, then seven zero bytes</td></tr>
 <tr><td>32</td><td>digest slot of the preceding 104 bytes under that algorithm</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>Version 1 footers (80 bytes: <code>IMIJSET</code> byte 1, then the same fields with XXH3-64 digests in u64 fields and no algorithm byte, the last covering the preceding 72 bytes) are read; their generation&#x27;s pages and blobs use XXH3-64. A backward scan looks for either magic.</p>
 <p>A footer references only earlier bytes. Previous-generation end positions strictly decrease and generation numbers decrease by exactly one. A snapshot is valid independently of any later, incomplete append. A reader may find it by backward scanning with an explicit byte budget; bytes after its end are uncommitted. Recovery checks the root page, not every descendant. Checksums provide accidental-corruption detection, not authenticity.</p>
 <h3 id="set-index-pages">Index pages</h3>
@@ -3490,10 +3501,10 @@ weight = 0 if e == 0; 1 if e == 1; else ((1 &lt;&lt; nb) | mant) &lt;&lt; (e - 1
 <p>LEB128 must be shortest-form, at most ten bytes, and fit u64. Checked arithmetic precedes range conversion/allocation. The page-size, level and count bounds apply before entry allocation. Full scans verify the segment entry count, key order and cross-leaf blob order/nonoverlap. Each fetched child page must match its advertised maximum; point lookup verifies the pages it traverses.</p>
 <h3 id="set-governed-held-out-scopes">Governed held-out scopes</h3>
 <p>Kind 7 has the eight columns of kind 2. At least one entry in the leaf declares governed access. Each governed entry carries both reserved attributes in column eight:</p>
-<table><thead><tr><th>Attribute</th><th>Type</th><th>Meaning</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>Attribute</th><th>Type</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>imij.access-profile</code></td><td>unsigned</td><td>Positive profile ID. ID 1 means a plaintext nested IMIJ-set.</td></tr>
 <tr><td><code>imij.split-policy</code></td><td>text</td><td>Nonblank published policy identifying the dataset, split, revision, and allowed uses.</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>An entry with neither attribute uses ordinary access. A single attribute, wrong type, blank policy, or either attribute in a different leaf kind is invalid. A reader may list an unknown profile and its public policy. It must refuse to open or export that blob. Future profiles can define their own blob framing, including encryption, without changing entry offsets, digests, the commit footer, or older profile semantics. This version assigns only ID 1. Earlier readers reject kind 7 when they encounter the leaf.</p>
 <p>For profile 1 the blob is exactly the byte stream of an ordinary, independently indexed IMIJ-set. Preserve normal image, score, label, and side-entry schemas inside it. Place scores associated with held-out examples under the same policy as their images, including raw human ratings, derived consensus scores, and scores produced by models or metrics. Any score pages, thumbnails, reference/distortion pairs, and associated labels covered by the policy belong inside the scope. Public catalog metadata, sidecars, and external score endpoints must avoid duplicating governed values.</p>
 <p>The outer reader may list the public entry and policy. Its ordinary whole-entry, positional, sequence, and export routes refuse the governed blob. To open it in a cooperating application, resolve the current entry and require all of the following before opening the nested archive:</p>

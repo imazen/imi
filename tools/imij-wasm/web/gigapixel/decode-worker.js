@@ -65,7 +65,7 @@ let chain=Promise.resolve();
 async function run({id,job}){
   await ready;
   if(!wasm)throw Error('decoder initialization failed');
-  if(nativeOnly&&job.kind!=='native'&&job.kind!=='pixels')throw Error('Explorer requires V4 native IMI images');
+  if(nativeOnly&&job.kind==='tiles')throw Error('Explorer requires V4 native IMI images');
   if(job.kind==='index'){const result=captureBootstrap(new Uint8Array(job.encoded),job.sha256,RangeImage,job.regions||[]);postMessage({type:'result',id,...result,encoded:job.encoded,contextKeys:[],worker:location.href,wasmBytes:wasm.memory.buffer.byteLength},[result.bootstrap,job.encoded]);return;}
   let rgb,rgba,missing=[],ms=0;const decodeSpans=[];
   if(job.kind==='pixels'){if(job.rgba)rgba=new Uint8ClampedArray(job.rgba);else rgb=new Uint8Array(job.rgb);}
