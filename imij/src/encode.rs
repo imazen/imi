@@ -90,9 +90,10 @@ impl Default for AnalysisConfig {
     }
 }
 
-/// Default lane count: 16 lanes of at least 32 columns where possible.
+/// Default lane count: 16 lanes from width 256 (enabling the 16-lane SIMD
+/// interior fast path), else at least 32 columns per lane where possible.
 pub fn default_lanes(w: u32) -> u32 {
-    (w / 32).clamp(1, 16)
+    if w >= 256 { 16 } else { (w / 32).clamp(1, 16) }
 }
 
 pub(crate) fn default_stripe_rows(width: u32) -> u32 {
@@ -1198,5 +1199,16 @@ mod allocation_tests {
     fn unrepresentable_analysis_capacity_is_an_error() {
         assert!(matches!(reserved::<u32>(usize::MAX), Err(Error::TooLarge)));
         assert!(matches!(filled(usize::MAX, 0u32), Err(Error::TooLarge)));
+    }
+
+    #[test]
+    fn default_lanes_reaches_sixteen_at_width_256() {
+        assert_eq!(default_lanes(0), 1);
+        assert_eq!(default_lanes(32), 1);
+        assert_eq!(default_lanes(64), 2);
+        assert_eq!(default_lanes(128), 4);
+        assert_eq!(default_lanes(255), 7);
+        assert_eq!(default_lanes(256), 16);
+        assert_eq!(default_lanes(512), 16);
     }
 }

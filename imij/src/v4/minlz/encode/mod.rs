@@ -135,7 +135,25 @@ impl Encoder {
     where
         F: FnMut() -> Result<(), Error>,
     {
-        self.encode_block_impl::<F, true>(dst, src, level, check)
+        self.encode_block_impl::<F, true, false>(dst, src, level, check)
+    }
+
+    /// Same as [`Encoder::encode_block`], but tightens the MinLZ v1.1 SIMD
+    /// block's `chunk_limit` header byte (`block[0] & 7`) to the smallest
+    /// power-of-two `1024 << k` covering the block's largest emitted chunk.
+    /// Produces 100% standard MinLZ v1.1 output at zero extra wire bytes so
+    /// decoders can size chunk buffers down for small blocks.
+    pub(crate) fn encode_block_tight<F>(
+        &mut self,
+        dst: &mut Vec<u8>,
+        src: &[u8],
+        level: Level,
+        check: F,
+    ) -> Result<(), Error>
+    where
+        F: FnMut() -> Result<(), Error>,
+    {
+        self.encode_block_impl::<F, true, true>(dst, src, level, check)
     }
 
     /// Encodes without cancellation checks. This is the same output as
@@ -148,10 +166,10 @@ impl Encoder {
         src: &[u8],
         level: Level,
     ) -> Result<(), Error> {
-        self.encode_block_impl::<_, false>(dst, src, level, || Ok(()))
+        self.encode_block_impl::<_, false, false>(dst, src, level, || Ok(()))
     }
 
-    fn encode_block_impl<F, const CANCEL: bool>(
+    fn encode_block_impl<F, const CANCEL: bool, const TIGHT: bool>(
         &mut self,
         dst: &mut Vec<u8>,
         src: &[u8],
@@ -179,7 +197,12 @@ impl Encoder {
 
         dst.push(0);
         dst.resize(start + max + ENCODE_SLACK, 0);
-        let n = match self.encode_body::<F, CANCEL>(&mut dst[start + 1..], src, level, &mut check) {
+        let n = match self.encode_body::<F, CANCEL, TIGHT>(
+            &mut dst[start + 1..],
+            src,
+            level,
+            &mut check,
+        ) {
             Ok(n) => n,
             Err(e) => {
                 dst.truncate(start);
@@ -195,7 +218,7 @@ impl Encoder {
         Ok(())
     }
 
-    fn encode_body<F, const CANCEL: bool>(
+    fn encode_body<F, const CANCEL: bool, const TIGHT: bool>(
         &mut self,
         dst: &mut [u8],
         src: &[u8],
@@ -246,7 +269,7 @@ impl Encoder {
                     Level::FastestSimd => simd::LEVEL_FASTEST,
                     _ => unreachable!(),
                 };
-                simd::encode_block_simd::<F, CANCEL>(
+                simd::encode_block_simd::<F, CANCEL, TIGHT>(
                     &mut dst[..room],
                     src,
                     level,
@@ -460,6 +483,47 @@ mod tests {
                 let mut dec = Vec::new();
                 Decoder::new().decode(&mut dec, &enc).unwrap();
                 assert_eq!(dec, src, "level {level:?}, len {}", src.len());
+            }
+        }
+    }
+
+    #[test]
+    fn tight_chunk_limit_shrinks_small_block_header_and_roundtrips_exact() {
+        for &len in &[48 * 1024usize, 96 * 1024] {
+            let mut src = Vec::with_capacity(len);
+            for i in 0..len {
+                src.push(((i / 17) ^ (i % 13)) as u8);
+            }
+            for level in [Level::SuperFastSimd, Level::FastestSimd] {
+                let mut enc_std = Vec::new();
+                let mut enc_tight = Vec::new();
+                Encoder::new()
+                    .encode_block(&mut enc_std, &src, level, || Ok(()))
+                    .unwrap();
+                Encoder::new()
+                    .encode_block_tight(&mut enc_tight, &src, level, || Ok(()))
+                    .unwrap();
+                assert_eq!(
+                    enc_tight.len(),
+                    enc_std.len(),
+                    "zero-byte-cost length mismatch ({level:?}, {len})"
+                );
+                // Decode both to verify bit-exact roundtrip.
+                let mut dec = Vec::new();
+                Decoder::new().decode(&mut dec, &enc_tight).unwrap();
+                assert_eq!(dec, src, "tight roundtrip ({level:?}, {len})");
+                // Parse MinLZ SIMD block header: skip leading 0x00 indicator + uvarint header.
+                let mut p = 1usize;
+                while enc_tight[p] & 0x80 != 0 {
+                    p += 1;
+                }
+                let k_std = enc_std[p + 1] & 7;
+                let k_tight = enc_tight[p + 1] & 7;
+                assert_eq!(k_std, 5);
+                assert!(
+                    k_tight < 5,
+                    "expected tightened chunk_limit < 5 for {len}B ({level:?}), got {k_tight}"
+                );
             }
         }
     }

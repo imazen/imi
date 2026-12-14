@@ -298,6 +298,10 @@ pub(crate) struct Encoder<'a> {
     /// Set when a delta literal of the chunk references an offset that the no-overlap flag would
     /// raise.
     delta_short: bool,
+    /// Byte offset in `out.b` of the SIMD block's `block[0]` (`CHUNK_LIMIT`) flag byte.
+    chunk_limit_pos: usize,
+    /// Largest `n_tok` emitted by any chunk in the current block.
+    max_chunk_tok: usize,
     out: Out<'a>,
     pub(crate) knobs: Knobs,
 }
@@ -305,7 +309,7 @@ pub(crate) struct Encoder<'a> {
 /// Encodes src to dst as a SIMD block without its indicator byte, and returns its size. It returns
 /// 0 if the block would not save the level's minimum, and at least [`MIN_SAVING`] bytes. Port of
 /// Go's `encodeBlockSIMD`.
-pub(crate) fn encode_block_simd<F, const CANCEL: bool>(
+pub(crate) fn encode_block_simd<F, const CANCEL: bool, const TIGHT: bool>(
     dst: &mut [u8],
     src: &[u8],
     level: i32,
@@ -322,7 +326,7 @@ where
     }
     let mut e = Encoder::with_scratch(dst, scratch);
     e.parse::<F, CANCEL>(src, level, tables, check)?;
-    Ok(e.finish())
+    Ok(e.finish::<TIGHT>())
 }
 
 /// Returns how many bytes match at src[a..] and src[b..], like `match_len`.
@@ -389,6 +393,8 @@ impl<'a> Encoder<'a> {
             split_cost: 0,
             chunk_pos: 0,
             delta_short: false,
+            chunk_limit_pos: 0,
+            max_chunk_tok: 0,
             out: Out {
                 b: out,
                 n: 0,
@@ -459,7 +465,9 @@ impl<'a> Encoder<'a> {
         self.out.n = 0;
         self.out.limit = n as isize - MIN_SAVING.max(save) as isize;
         self.out.append_uvarint(BLOCK_TYPE << 24 | n as u64);
+        self.chunk_limit_pos = self.out.n;
         self.out.append(&[CHUNK_LIMIT]);
+        self.max_chunk_tok = 0;
         // Operations are fewer than n/2, so this bounds the chunks and literal blocks.
         // Each chunk can switch between plain and delta literals, which starts a literal block.
         let chunks = n / 2 / CHUNK_OPS + 2;
@@ -800,6 +808,9 @@ impl<'a> Encoder<'a> {
 
     /// Codes the streams of the current chunk to out and its record to chunk_recs.
     pub(super) fn end_chunk(&mut self) {
+        if self.n_tok > self.max_chunk_tok {
+            self.max_chunk_tok = self.n_tok;
+        }
         while self.nacc > 0 {
             self.s.raw[self.n_raw] = self.acc as u8;
             self.n_raw += 1;
@@ -852,7 +863,7 @@ impl<'a> Encoder<'a> {
 
     /// finish codes the literals and completes the block. It returns its size, or 0 if it is too
     /// large.
-    pub(crate) fn finish(&mut self) -> usize {
+    pub(crate) fn finish<const TIGHT: bool>(&mut self) -> usize {
         if !self.out.fits(self.s.chunk_recs.len()) {
             return 0;
         }
@@ -911,6 +922,13 @@ impl<'a> Encoder<'a> {
         self.out.append_rvarint(lz as u64);
         if self.out.n as isize > self.out.limit {
             return 0;
+        }
+        if TIGHT && self.chunk_limit_pos < self.out.n {
+            let mut k = 0u8;
+            while k < CHUNK_LIMIT && (1024usize << k) < self.max_chunk_tok {
+                k += 1;
+            }
+            self.out.b[self.chunk_limit_pos] = k;
         }
         self.out.n
     }

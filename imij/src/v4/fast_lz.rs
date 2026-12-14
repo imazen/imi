@@ -259,7 +259,7 @@ fn encode_minlz_block(
     level: super::minlz::encode::Level,
     pulse: &dyn Pulse,
 ) -> Result<(), Error> {
-    encoder.encode_block(dst, src, level, || {
+    encoder.encode_block_tight(dst, src, level, || {
         pulse.check().map_err(|_| Error::Cancelled)
     })
 }
