@@ -541,17 +541,17 @@ fn planar_row_u8_wasm<const P: usize, const SUBGREEN: bool>(
         if P == 1 {
             px.copy_from_slice(&v[0]);
         } else if SUBGREEN {
-            for (i, d) in px.chunks_exact_mut(P).enumerate() {
+            for (i, d) in px.as_chunks_mut::<P>().0.iter_mut().enumerate() {
                 let g = v[0][i];
                 d[0] = v[1 % P][i].wrapping_add(g);
-                d[1] = g;
-                d[2] = v[2 % P][i].wrapping_add(g);
+                d[1 % P] = g;
+                d[2 % P] = v[2 % P][i].wrapping_add(g);
                 if P == 4 {
-                    d[3] = v[3 % P][i];
+                    d[3 % P] = v[3 % P][i];
                 }
             }
         } else {
-            for (i, d) in px.chunks_exact_mut(P).enumerate() {
+            for (i, d) in px.as_chunks_mut::<P>().0.iter_mut().enumerate() {
                 for p in 0..P {
                     d[p] = v[p][i];
                 }

@@ -454,7 +454,7 @@ impl<'a, 's, C: Fn() -> bool + Sync> NumericFile<'a, 's, C> {
         self.visit_checked_inner(false, visit)
     }
 
-    #[cfg(feature = "std")]
+    #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
     pub(crate) fn visit_checked_parallel(
         self,
         visit: impl FnMut(super::decode::ImageEvent<'a>) -> Result<(), Error>,

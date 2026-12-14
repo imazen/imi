@@ -407,7 +407,10 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
             .saturating_sub(retained)
     }
 
-    #[cfg(any(feature = "std", test))]
+    #[cfg(any(
+        all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")),
+        test
+    ))]
     pub(crate) fn v4_worker_policy(
         &self,
         buffers: u128,

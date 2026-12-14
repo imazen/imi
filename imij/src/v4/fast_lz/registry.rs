@@ -110,6 +110,7 @@ pub(crate) type InverseFn = fn(
 /// One registered reversible byte transform.
 pub(crate) struct FilterSpec {
     /// Fast-LZ filter byte.
+    #[cfg_attr(not(feature = "encode"), allow(dead_code))]
     pub(crate) id: u8,
     /// Whether this filter requires an inter-frame reference (`inter == true`).
     pub(crate) inter_only: bool,

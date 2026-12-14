@@ -900,7 +900,6 @@ pub(crate) fn decode_row<S: Px>(
                 return;
             }
             crate::rans::decode_row_scalar(md, words, st, widths, lw, row, prev16, cross16, out16);
-            return;
         }
         #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
         incant!(
