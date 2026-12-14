@@ -30,3 +30,12 @@ inter_t2_f25_rgba8_minlz	T2	filter 25 TempSpan8Up (MinLZ, bit0=1)	Rgba	U8	35	13	
 inter_t2_f26_rgba8_minlz	T2	filter 26 TempSpan8Delta (MinLZ, y=0 delta)	Rgba	U8	35	13	false	false	2276	b2136d342ca2226edaf950e48d539115	01b541a4d6cce5ed0b0494a3b1d673da
 inter_t2_f25_all_kept_rows_scalar_u8	T2	filter 25 TempSpan8Up all rows kept (coded_rows=0)	Scalar	U8	19	11	false	false	358	e6789f6eb4cbee60fc12d7c241744471	e6789f6eb4cbee60fc12d7c241744471
 inter_hyb_t1_t2_multigroup_rgb8	HYB	Tag 1 k11..14 + Tag 2 f23..26 multi-group (8 groups, 4 tiles)	Rgb	U8	70	48	false	true	14903	4d79c219ae9e5e37deaf36c1eaff6057	f1592d94f9c946610263a13421416f09
+inter_t1_k11_grayalpha8_temp_sub	T1	kind 11 TempSub GrayAlpha U8 (inter)	GrayAlpha	U8	35	13	false	false	1093	636124490d6103bb5bfb9a5929b9495c	92fd1508227d847f746506b270ccd28d
+inter_t1_k11_rgb_f32_temp_sub	T1	kind 11 TempSub Rgb F32 (inter)	Rgb	F32	19	11	true	false	2832	030ae9826f4598956ec3ef2e5c054f85	51a17eb1ae65a30e5da956f64af7c2c6
+inter_t1_k13_gray16_span8_up	T1	kind 13 TempSpan8Up Gray U16 (bpp=2)	Gray	U16	35	13	false	false	1197	86eb4055b8e7d67f65fdf16c26f3d42f	fbcf60b8a78d462f8c644a7fea0401fa
+inter_t1_k14_grayalpha8_span8_delta	T1	kind 14 TempSpan8Delta GrayAlpha U8 (bpp=2)	GrayAlpha	U8	35	13	false	false	1142	19b2131b21f6a57f0cf6bbbde4e06079	a645be3d6184936cb8d3e198728f9669
+inter_t1_k13_scalar_u32_span8_up	T1	kind 13 TempSpan8Up Scalar U32 (bpp=4)	Scalar	U32	35	13	true	false	2090	3bf1f49d5f109699d97c642200c6db22	7b3a7d47234040d2ff36d014ef62e575
+inter_t2_f25_grayalpha8_span8_up	T2	filter 25 TempSpan8Up GrayAlpha U8 (bpp=2)	GrayAlpha	U8	35	13	false	false	1408	8be1f4267fe79e87087cac7c168423bf	de727ee7809e9023fd6efb19e7396797
+inter_t2_f26_gray16_span8_delta	T2	filter 26 TempSpan8Delta Gray U16 (bpp=2)	Gray	U16	35	13	false	false	1349	cc35f2a836d9230d80d011a09f975804	e846e195f1ac36eb3c5d30e0fb1e2644
+inter_t2_f25_scalar_f32_span8_up	T2	filter 25 TempSpan8Up Scalar F32 (bpp=4)	Scalar	F32	35	13	true	false	2380	4bcdfa2e0957a5714026021f6642b3ef	e4865f39aeee70621f7ce92821817817
+inter_t2_f26_scalar_u32_span8_delta	T2	filter 26 TempSpan8Delta Scalar U32 (bpp=4)	Scalar	U32	35	13	true	false	2268	56945f003a13523a433b1ceec2310a69	745e4ec761326c75c26338f5830eb4aa

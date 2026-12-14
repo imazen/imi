@@ -249,38 +249,34 @@ fn t2_filter_is_inter_only(fid: u8) -> bool {
 }
 
 fn t2_filter_admits(fid: u8, ch_code: u8, st_code: u8) -> bool {
-    let ch_all = matches!(ch_code, 1..=8);
-    let ch_multi = matches!(ch_code, 2..=7);
-    let ch_rgb_rgba = matches!(ch_code, 3 | 4);
-    let ch_span8_inter = matches!(ch_code, 1 | 3 | 4 | 8);
-    let s_16 = matches!(st_code, 1 | 2);
-    let s_narrow = if cfg!(feature = "extended") {
-        matches!(st_code, 0..=2 | 6 | 7)
-    } else {
-        matches!(st_code, 0..=2)
+    let Ok(ch) = channel_count(ch_code) else {
+        return false;
     };
-    let s_u8_i8 = if cfg!(feature = "extended") {
-        matches!(st_code, 0 | 6)
-    } else {
-        st_code == 0
+    let Ok(sb) = sample_bytes(st_code) else {
+        return false;
     };
+    let bpp = ch * sb;
+    let ch_all = matches!(ch_code, 1..=10);
+    let ch_multi = ch >= 2;
+    let s_1b = is_1b_sample(st_code);
+    let s_2b = is_2b_sample(st_code);
+    let s_narrow = s_1b || s_2b;
     let s_wide = cfg!(feature = "extended") && matches!(st_code, 3..=5 | 8..=10);
     let s_all = s_narrow || s_wide;
     match fid {
         0 | 23 => ch_all && s_all,
-        1 | 7 => ch_code == 3 && st_code == 0,
-        2 | 8 => ch_code == 4 && st_code == 0,
-        3 | 9 => ch_code == 1 && st_code == 0,
-        4 | 10 => ch_code == 3 && s_16,
-        5 | 11 => ch_code == 4 && s_16,
-        6 | 12 => ch_code == 1 && s_16,
+        1 | 7 | 17 => ch == 3 && s_1b,
+        2 | 8 => ch == 4 && s_1b,
+        3 | 9 => ch == 1 && s_1b,
+        4 | 10 => ch == 3 && s_2b,
+        5 | 11 => ch == 4 && s_2b,
+        6 | 12 => ch == 1 && s_2b,
         13 | 14 => cfg!(feature = "extended") && ch_all && s_wide,
-        15 | 16 | 21 | 22 | 24 => ch_rgb_rgba && st_code == 0,
-        17 => ch_code == 3 && st_code == 0,
+        15 | 16 | 21 | 24 => matches!(ch, 3 | 4) && s_1b,
         18 => ch_all && s_narrow,
-        19 => ch_multi && s_u8_i8,
-        20 => ch_code == 4 && st_code == 0,
-        25 | 26 => ch_span8_inter && st_code == 0,
+        19 => ch_multi && s_1b,
+        20 => ch == 4 && channels_has_alpha(ch_code) && st_code == 0,
+        22 | 25 | 26 => ch_all && s_all && (1..=4).contains(&bpp),
         _ => false,
     }
 }
@@ -809,6 +805,7 @@ fn inverse_t2_filter(
             Ok(out)
         }
         22 => {
+            let bpp = ch * sb;
             let rf_len = h.div_ceil(8);
             if raw.len() < rf_len {
                 return Err(corrupt("filter 22 short row_flags"));
@@ -847,14 +844,14 @@ fn inverse_t2_filter(
                     }
                 }
             }
-            let solids_bytes = solid_cnt * ch;
-            let lits_bytes = lit_px * ch;
+            let solids_bytes = solid_cnt * bpp;
+            let lits_bytes = lit_px * bpp;
             if raw.len() != ops_end + solids_bytes + lits_bytes {
                 return Err(corrupt("filter 22 exact length mismatch"));
             }
             let solids = &raw[ops_end..ops_end + solids_bytes];
             let lits = &raw[ops_end + solids_bytes..];
-            let rb = w * ch;
+            let rb = w * bpp;
             let mut out = vec![0u8; h * rb];
             let (mut oi, mut sp, mut lp) = (0usize, 0usize, 0usize);
             for y in 0..h {
@@ -868,13 +865,13 @@ fn inverse_t2_filter(
                     oi += 1;
                     let x = sx * 8;
                     let sw = 8.min(w - x);
-                    let dst_start = y * rb + x * ch;
+                    let dst_start = y * rb + x * bpp;
                     match code {
                         0 => {
-                            let px = &solids[sp..sp + ch];
-                            sp += ch;
+                            let px = &solids[sp..sp + bpp];
+                            sp += bpp;
                             for k in 0..sw {
-                                out[dst_start + k * ch..dst_start + (k + 1) * ch]
+                                out[dst_start + k * bpp..dst_start + (k + 1) * bpp]
                                     .copy_from_slice(px);
                             }
                         }
@@ -882,22 +879,22 @@ fn inverse_t2_filter(
                             if y == 0 {
                                 return Err(corrupt("filter 22 COPY_UP1 on row 0"));
                             }
-                            let src_start = (y - 1) * rb + x * ch;
-                            let tmp = out[src_start..src_start + sw * ch].to_vec();
-                            out[dst_start..dst_start + sw * ch].copy_from_slice(&tmp);
+                            let src_start = (y - 1) * rb + x * bpp;
+                            let tmp = out[src_start..src_start + sw * bpp].to_vec();
+                            out[dst_start..dst_start + sw * bpp].copy_from_slice(&tmp);
                         }
                         2 => {
                             if sx == 0 {
                                 return Err(corrupt("filter 22 COPY_LEFT8 at x == 0"));
                             }
-                            let src_start = y * rb + (x - 8) * ch;
-                            let tmp = out[src_start..src_start + sw * ch].to_vec();
-                            out[dst_start..dst_start + sw * ch].copy_from_slice(&tmp);
+                            let src_start = y * rb + (x - 8) * bpp;
+                            let tmp = out[src_start..src_start + sw * bpp].to_vec();
+                            out[dst_start..dst_start + sw * bpp].copy_from_slice(&tmp);
                         }
                         _ => {
-                            out[dst_start..dst_start + sw * ch]
-                                .copy_from_slice(&lits[lp..lp + sw * ch]);
-                            lp += sw * ch;
+                            out[dst_start..dst_start + sw * bpp]
+                                .copy_from_slice(&lits[lp..lp + sw * bpp]);
+                            lp += sw * bpp;
                         }
                     }
                 }
@@ -916,7 +913,7 @@ fn inverse_t2_filter(
         }
         25 | 26 => {
             let prev = prev.ok_or(corrupt("filter 25/26 TempSpan8 requires inter == true"))?;
-            decode_temp_span8_inplace(raw, prev, w, h, ch, fid == 26)
+            decode_temp_span8_inplace(raw, prev, w, h, ch * sb, fid == 26)
         }
         _ => Err(corrupt("Tag 2 unknown filter")),
     }

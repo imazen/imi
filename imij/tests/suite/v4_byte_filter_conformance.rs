@@ -34,6 +34,8 @@ fn channels_from_code(code: u8) -> Channels {
         6 => Channels::Oklab,
         7 => Channels::OklabAlpha,
         8 => Channels::Scalar,
+        9 => Channels::Perceptual,
+        10 => Channels::PerceptualAlpha,
         _ => panic!("unknown channel code {code}"),
     }
 }
@@ -247,36 +249,8 @@ fn negative_vectors_fail_with_exact_expected_error_class() {
             v.bytes.len()
         );
 
-        // Under baseline builds without `extended`, outer header admission
-        // (SPEC_V4.md §12.4 step 1) rejects SampleType::U32 as Unsupported
-        // before DATA setup validation is reached.
-        let expect = {
-            #[cfg(not(feature = "extended"))]
-            if v.name == "neg_t1_setup_u32" {
-                NegError::Unsupported
-            } else {
-                v.expect
-            }
-            #[cfg(feature = "extended")]
-            {
-                v.expect
-            }
-        };
-
-        // Bit 37 (`ParametricCicp`) and bit 38 (`Planar`) are now assigned;
-        // lift the legacy `neg_setup_unknown_feat37` vector in-memory to the
-        // first unassigned feature bit (bit 39: byte 16 `0x06` -> `0x12`)
-        // without modifying binary fixtures.
-        let owned_bytes;
-        let bytes: &[u8] = if v.name == "neg_setup_unknown_feat37" {
-            let mut patched = v.bytes.to_vec();
-            assert_eq!(patched[16], 0x06);
-            patched[16] = 0x12; // (1 << 36) | (1 << 39)
-            owned_bytes = patched;
-            &owned_bytes
-        } else {
-            v.bytes
-        };
+        let expect = v.expect;
+        let bytes: &[u8] = v.bytes;
 
         // 1. Whole-image decode
         let err = imij::decode(bytes).expect_err(&format!(

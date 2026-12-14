@@ -516,7 +516,8 @@ fn files_declare_their_feature() {
         // mask, sample, Gray, 9, 5. The mask holds the sample type's
         // feature, and `offset_map` when a 64-bit channel's words use it.
         let mask = common::feature_mask(&file);
-        assert_eq!(mask & !OFFSET_MAP, feature, "{st:?}");
+        let zstd_groups = 1u64 << imij::Feature::ZstdGroups.id();
+        assert_eq!(mask & !(OFFSET_MAP | zstd_groups), feature, "{st:?}");
         let k = common::varint_bytes(mask).len();
         assert_eq!(&h[..2], &[4, 14]);
         assert_eq!(&h[2 + k..], &[st as u8, 1, 9, 5]);

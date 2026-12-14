@@ -609,6 +609,7 @@ fn extended_pages_declare_samples_32_in_the_outer_mask() {
                 let mut cfg = imij::ImiEncoderConfig::default();
                 cfg = cfg.tune_lossless(|t| {
                     t.value_tables = false;
+                    t.allow_zstd_groups = false;
                 });
                 cfg
             },

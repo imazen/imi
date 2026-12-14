@@ -1604,14 +1604,30 @@ The following setup rules are normative:
 3. **Standalone independence.** Setting bit 5 or bit 8 with `H_QUICK_BITS`
    (bit 4) or in a nested payload is `Corrupt`.
 4. **Format admission at setup.**
-   - Bit 5 (`H_ZSTD_GROUPS`) requires `channels ∈ {Gray, Scalar, Rgb, Rgba}` and
-     `sample ∈ {U8, U16, F16}`. Any other format is `Corrupt`.
-   - Bit 8 (`H_FAST_LZ`) requires a `(channels, sample)` pair admitted by at
-     least one compiled Fast-LZ filter (section 12.3.1): in baseline builds,
-     `channels ∈ {Gray, GrayAlpha, Rgb, Rgba, Cmyk, Oklab, OklabAlpha, Scalar}`
-     and `sample ∈ {U8, U16, F16}`; in builds with `samples_32` (`extended`),
-     also `sample ∈ {I8, I16, U32, I32, F32, U64, I64, F64}` (with 64-bit
-     admission provisional). Any other format is `Corrupt`.
+   - Both bit 5 (`H_ZSTD_GROUPS`) and bit 8 (`H_FAST_LZ`) admit the unified
+     geometry domain `CH_ALL × S_FAST_LZ`:
+     - `CH_ALL` = `{Gray, GrayAlpha, Rgb, Rgba, Cmyk, Oklab, OklabAlpha, Scalar, Perceptual, PerceptualAlpha}` (all 10 channel layouts).
+     - `S_FAST_LZ` = `{U8, U16, F16}` in baseline builds; all 11 sample types
+       `{U8, U16, F16, I8, I16, U32, I32, F32, U64, I64, F64}` in builds with
+       `samples_32` (`extended`).
+     - Any format outside the compiled domain is `Corrupt` (or `Unsupported`
+       when rejected earlier by outer sample/feature admission).
+   - Individual Tag 1 kinds and Tag 2 filters gate strictly on pixel **geometry**
+     (channel count `ch`, sample byte width `sb`, alpha presence `has_alpha`,
+     and `bpp = ch * sb`) rather than arbitrary color-space exceptions:
+
+| Geometry class | Channel / sample set | Tag 1 Zstd kinds | Tag 2 Fast-LZ filters |
+|---|---|---|---|
+| `CH_ALL × S_FAST_LZ` | All 10 channels × all compiled samples | `15` (`GenericSplit`), `11` (`TempSub`, inter) | `0` (`RAW`), `23` (`TEMP_SUB`, inter) |
+| `CH_ALL × S_NARROW` | All 10 channels × `1B`/`2B` samples | `10` (`S_2B`), `15` | `18` (`PLANAR_PLAIN`) |
+| `CH_ALL × S_WIDE` | All 10 channels × `32`/`64`-bit (`extended`) | `15`, `11` (inter) | `13` (`ORDERED_WIDE`), `14` (`PLANAR_WIDE`) |
+| `CH_1 × S_1B` / `S_2B` | `{Gray, Scalar}` × `1B` / `2B` | `8` (`S_1B`), `10` (`S_2B`) | `3, 9` (`S_1B`), `6, 12` (`S_2B`) |
+| `CH_3 × S_1B` / `S_2B` | `{Rgb, Oklab, Perceptual}` × `1B` / `2B` | `0..=7` (`S_1B`), `10` (`S_2B`) | `1, 7, 17` (`S_1B`), `4, 10` (`S_2B`) |
+| `CH_4 × S_1B` / `S_2B` | `{Rgba, Cmyk, OklabAlpha, PerceptualAlpha}` × `1B` / `2B` | `9/1..=3` (`S_1B`), `10` (`S_2B`) | `2, 8` (`S_1B`), `5, 11` (`S_2B`) |
+| `CH_4_ALPHA × U8` | `{Rgba, OklabAlpha, PerceptualAlpha}` × `U8` | `9/0` (`OpaqueRgb`) | `20` (`ZSTD_OPAQUE_RGBA_RGB`) |
+| `CH_3_4 × S_1B` | 3- or 4-channel × `{U8[, I8]}` | `12` (`TempSubSgPlanar`, inter) | `15, 16, 21`, `24` (inter) |
+| `CH_MULTI × S_1B` | `ch >= 2` × `{U8[, I8]}` | `15` (`flags = 1`) | `19` (`ZSTD_RAW_PLANES`) |
+| `bpp ∈ {1, 2, 3, 4}` | Any `(ch, sample)` with `ch * sb <= 4` | `13, 14` (`TempSpan8*`, inter) | `22` (`SPAN8_SKIP`), `25, 26` (`TempSpan8*`, inter) |
 5. **Interaction with `H_QUICK` (bit 3).**
    - When `H_QUICK == 1` and (`H_ZSTD_GROUPS == 1` or `H_FAST_LZ == 1`): Tag 0
      is removed from the enabled coder set; `Feature::QuickPixels` (feature 22)
@@ -1665,7 +1681,7 @@ When `inter == true`, caller output storage already holds the previous frame's
 reconstructed pixels for the clipped group rectangle `(x, y, w, h)` before the
 group decoder runs:
 
-- Intra-capable kinds/filters (Tag 1 kinds `0..=10`, Tag 2 filters `0..=22`)
+- Intra-capable kinds/filters (Tag 1 kinds `0..=10, 15`, Tag 2 filters `0..=22`)
   overwrite every pixel of `(x, y, w, h)` unconditionally without reading the
   reference.
 - Inter-only kinds/filters (Tag 1 kinds `11..=14`, Tag 2 filters `23..=26`)
@@ -1715,9 +1731,10 @@ Every Tag 1 and Tag 2 group is completely self-contained:
 
 #### 12.2.1 Admitted formats and geometry bounds
 
-Tag 1 admits `{Gray, Scalar, Rgb, Rgba} × {U8, U16, F16}`. Let `w, h` be the clipped
-group dimensions in pixels, `P = w * h`, `ch ∈ {1, 3, 4}`, `sb ∈ {1, 2}`, and
-`bpp = ch * sb`. Every Tag 1 group MUST satisfy (with overflow-checked integer
+Tag 1 admits `CH_ALL × S_FAST_LZ` (all 10 channel layouts × `{U8, U16, F16}` in
+baseline builds, or all 11 sample types under `extended`). Let `w, h` be the clipped
+group dimensions in pixels, `P = w * h`, `ch ∈ {1, 2, 3, 4}`, `sb ∈ {1, 2, 4, 8}`,
+and `bpp = ch * sb`. Every Tag 1 group MUST satisfy (with overflow-checked integer
 arithmetic):
 
 - `w >= 1` and `h >= 1`
@@ -1782,7 +1799,7 @@ constraints (any violation is `Corrupt`):
      `dict_id_flag != 0` with `dict_id == 0`.
 4. **Frame Content Size (`fcs_flag = d >> 6`):** selects `1` byte (`size = u8`),
    `2` bytes LE (`size = u16 + 256`), `4` bytes LE (`size = u32`), or `8` bytes
-   LE (`size = u64`) for codes `0, 1, 2, 3`. For fixed-size kinds (`0..=12`),
+   LE (`size = u64`) for codes `0, 1, 2, 3`. For fixed-size kinds (`0..=12, 15`),
    `size` MUST equal `S`; for variable-size self-describing inter kinds
    (`13..=14`), `ceil(h / 8) <= size <= min(temp_span8_len_cap, 2,093,056)`
    MUST hold and `size` MUST equal the exact parsed `expanded_len` after
@@ -1863,31 +1880,37 @@ Tag 2 filter `21`):
 Standard `M2` zero-padding rules apply. After row reconstruction, every
 reconstructed index MUST satisfy `idx < C` (`Corrupt` otherwise).
 
-#### 12.2.5 Tag 1 filter kind registry (`0..=14`)
+#### 12.2.5 Tag 1 filter kind registry (`0..=15`)
 
 A Tag 1 coder body begins with `kind: u8`, followed by uncompressed
 kind-specific header bytes and (except for `C = 1` palettes) `frame(S)`.
-Any `kind >= 15`, any `kind` whose admitted layout does not match the image's
+Any `kind >= 16`, any `kind` whose admitted geometry does not match the image's
 `(channels, sample)`, any inter-only kind (`11..=14`) when `inter == false`, or
-any unknown subkind is `Corrupt`.
+any unknown subkind or invalid flags byte is `Corrupt`.
+
+In the table below, `S_1B = {U8[, I8]}`, `S_2B = {U16, F16[, I16]}`,
+`CH_1 = {Gray, Scalar}`, `CH_3 = {Rgb, Oklab, Perceptual}`,
+`CH_4 = {Rgba, Cmyk, OklabAlpha, PerceptualAlpha}`,
+`CH_4_ALPHA = {Rgba, OklabAlpha, PerceptualAlpha}`, and `CH_3_4 = CH_3 ∪ CH_4`.
 
 | Kind | Admitted format | Uncompressed header after `kind` | Frame `frame(S)` & reconstruction |
 |---|---|---|---|
-| `0` | `Rgb × U8` | *(none)* | `frame(3P)`: planes `[R][G][B]`. Interleave directly. |
-| `1` | `Rgb × U8` | `len0: u8`, `C*3` RGB bytes (`C = len0 + 1`) | If `C = 1`: **no frame** (trailing bytes `Corrupt`); fill `palette[0]`. Else `frame(h * packed_row_bytes(w, bpp))`: LSB-first packed indices (below). |
-| `2` | `Rgb × U8` | `len0: u8`, `C*3` RGB bytes (`C = len0 + 1`) | If `C = 1`: **no frame** (trailing bytes `Corrupt`); fill `palette[0]`. Else `frame(ceil(h/4) + P)`: `M2` palette row-mix + `P` filtered indices; validate `< C`; map through `palette`. |
-| `3` | `Rgb × U8` | *(none)* | `frame(3P)`: planes `[G][dR][dB]`, every row filtered with `Sub` (`1`); invert `Sub` per plane row, then SubGreen inverse. |
-| `4` | `Rgb × U8` | *(none)* | `frame(ceil(h/4) + 3P)`: `M2` + planes `[G][dR][dB]`; invert row modes, then SubGreen inverse. |
-| `5` | `Rgb × U8` | `flags: u8` (`0` or `1` = SubGreen) | `frame(ceil(h/4) + 3P)`: `M2` + packed triples (`[dR,G,dB]` if `flags=1`, `[R,G,B]` if `flags=0`). |
-| `6` | `Rgb × U8` | *(none)* | `frame(ceil(h/2) + 3P)`: `M4` + planes `[G][dR][dB]`; invert modes `0..=6`, then SubGreen inverse. |
-| `7` | `Rgb × U8` | `flags: u8` (`0` or `1` = SubGreen) | `frame(ceil(h/2) + 3P)`: `M4` + packed triples (`[dR,G,dB]` if `flags=1`, `[R,G,B]` if `flags=0`). |
-| `8` | `{Gray, Scalar} × U8` | `subkind: u8` (`0` or `1`; `>= 2` `Corrupt`) | `subkind = 0`: `frame(P)` raw 1-channel U8 bytes. `subkind = 1`: `frame(ceil(h/4) + P)` `M2` + filtered 1-channel plane. |
-| `9` | `Rgba × U8` | `subkind: u8` (`0..=3`; `>= 4` `Corrupt`) + subkind header | See RGBA8 subkinds below. |
-| `10` | `{Gray, Scalar, Rgb, Rgba} × {U16, F16}` | `flags: u8` (`0` or `1`; `1` forbidden when `ch < 3`) | `frame(ceil(h/4) + 2*ch*P)`: `M2` + `2*ch` byte planes (see Wide16Split below). |
-| `11` | `{Gray, Scalar, Rgb, Rgba} × {U8, U16, F16}` (**inter-only**) | *(none)* | `frame(P * bpp)`: `TempSub` — byte-wise wrapping `cur - prev`; add in place onto `output` (identical body layout to Tag 2 filter `23`, section 12.3.4). |
-| `12` | `{Rgb, Rgba} × U8` (**inter-only**) | *(none)* | `frame(P * ch)`: `TempSubSgPlanar` — planar temporal SubGreen `[dG][dR-dG][dB-dG]([dA])`; invert SubGreen and add in place onto `output` (identical to Tag 2 filter `24`, section 12.3.4). |
-| `13` | `{Gray, Scalar, Rgb, Rgba} × U8` (**inter-only**) | *(none)* | Variable `frame(expanded_len)`: `TempSpan8Up` — self-describing `[row_flags][ops][solids][literals]` in-place temporal span/row skip + `COPY_UP1` (identical to Tag 2 filter `25`, section 12.3.4). |
-| `14` | `{Gray, Scalar, Rgb, Rgba} × U8` (**inter-only**) | *(none)* | Variable `frame(expanded_len)`: `TempSpan8Delta` — self-describing `[row_flags][ops][solids][deltas][literals]` in-place temporal span/row skip + `DELTA_PREV` (identical to Tag 2 filter `26`, section 12.3.4). |
+| `0` | `CH_3 × S_1B` | *(none)* | `frame(3P)`: planes `[c0][c1][c2]`. Interleave directly. |
+| `1` | `CH_3 × S_1B` | `len0: u8`, `C*3` 3-byte entries (`C = len0 + 1`) | If `C = 1`: **no frame** (trailing bytes `Corrupt`); fill `palette[0]`. Else `frame(h * packed_row_bytes(w, bpp))`: LSB-first packed indices (below). |
+| `2` | `CH_3 × S_1B` | `len0: u8`, `C*3` 3-byte entries (`C = len0 + 1`) | If `C = 1`: **no frame** (trailing bytes `Corrupt`); fill `palette[0]`. Else `frame(ceil(h/4) + P)`: `M2` palette row-mix + `P` filtered indices; validate `< C`; map through `palette`. |
+| `3` | `CH_3 × S_1B` | *(none)* | `frame(3P)`: planes `[G][dR][dB]`, every row filtered with `Sub` (`1`); invert `Sub` per plane row, then SubGreen inverse. |
+| `4` | `CH_3 × S_1B` | *(none)* | `frame(ceil(h/4) + 3P)`: `M2` + planes `[G][dR][dB]`; invert row modes, then SubGreen inverse. |
+| `5` | `CH_3 × S_1B` | `flags: u8` (`0` or `1` = SubGreen) | `frame(ceil(h/4) + 3P)`: `M2` + packed triples (`[dR,G,dB]` if `flags=1`, `[c0,c1,c2]` if `flags=0`). |
+| `6` | `CH_3 × S_1B` | *(none)* | `frame(ceil(h/2) + 3P)`: `M4` + planes `[G][dR][dB]`; invert modes `0..=6`, then SubGreen inverse. |
+| `7` | `CH_3 × S_1B` | `flags: u8` (`0` or `1` = SubGreen) | `frame(ceil(h/2) + 3P)`: `M4` + packed triples (`[dR,G,dB]` if `flags=1`, `[c0,c1,c2]` if `flags=0`). |
+| `8` | `CH_1 × S_1B` | `subkind: u8` (`0` or `1`; `>= 2` `Corrupt`) | `subkind = 0`: `frame(P)` raw 1-channel bytes. `subkind = 1`: `frame(ceil(h/4) + P)` `M2` + filtered 1-channel plane. |
+| `9` | `CH_4 × S_1B` (`subkind 0`: `CH_4_ALPHA × U8`) | `subkind: u8` (`0..=3`; `>= 4` `Corrupt`) + subkind header | See 4-channel subkinds below. |
+| `10` | `CH_ALL × S_2B` | `flags: u8` (`0` or `1`; `1` forbidden when `ch < 3`) | `frame(ceil(h/4) + 2*ch*P)`: `M2` + `2*ch` byte planes (see Wide16Split below). |
+| `11` | `CH_ALL × S_FAST_LZ` (**inter-only**) | *(none)* | `frame(P * bpp)`: `TempSub` — byte-wise wrapping `cur - prev`; add in place onto `output` (identical body layout to Tag 2 filter `23`, section 12.3.4). |
+| `12` | `CH_3_4 × S_1B` (**inter-only**) | *(none)* | `frame(P * ch)`: `TempSubSgPlanar` — planar temporal SubGreen `[dG][dR-dG][dB-dG]([dA])`; invert SubGreen and add in place onto `output` (identical to Tag 2 filter `24`, section 12.3.4). |
+| `13` | `CH_ALL × S_FAST_LZ`, `bpp ∈ 1..=4` (**inter-only**) | *(none)* | Variable `frame(expanded_len)`: `TempSpan8Up` — self-describing `[row_flags][ops][solids][literals]` in-place temporal span/row skip + `COPY_UP1` (identical to Tag 2 filter `25`, section 12.3.4). |
+| `14` | `CH_ALL × S_FAST_LZ`, `bpp ∈ 1..=4` (**inter-only**) | *(none)* | Variable `frame(expanded_len)`: `TempSpan8Delta` — self-describing `[row_flags][ops][solids][deltas][literals]` in-place temporal span/row skip + `DELTA_PREV` (identical to Tag 2 filter `26`, section 12.3.4). |
+| `15` | `CH_ALL × S_FAST_LZ` | `flags: u8` (`0`, `1`, or `2`; `>= 3` `Corrupt`) | `GenericSplit` — universal raw / MSB-first byte-planes / byte-planes + `M2` rowmix (below). |
 
 **Packed palette bit widths (Tag 1 kind `1` and Tag 2 filter `17`):**
 For palette length `C = len0 + 1` (`1..=256`):
@@ -1905,32 +1928,32 @@ Each row starts on a byte boundary with indices packed LSB-first. For
 and every unpacked index MUST satisfy `idx < C` (`Corrupt` otherwise). Palette
 entries need not be unique or sorted.
 
-**RGBA8 subkinds (`kind == 9`):**
-- `subkind = 0` (`OpaqueRgb`): read `rgb_kind: u8` (`0..=7`; `>= 8` is
-  `Corrupt`), decode the complete RGB8 body at `(w, h)` using the same
-  `SharedZstdContext` (including frame-free `C = 1` palettes), then expand each
-  pixel `(R, G, B)` to `(R, G, B, 255)`.
-- `subkind = 1` (`Palette`): `len0: u8`, `C * 4` RGBA entries. If `C == 1`, no
-  frame follows (trailing bytes `Corrupt`) and every pixel is filled with
-  `palette[0]`. Otherwise `frame(ceil(h/4) + P)` holds `M2` palette row-mix +
-  `P` filtered indices; validate `< C` and look up `palette[idx]`.
-- `subkind = 2` (`FourPlaneRowMix`): `flags: u8` (`0` or `1`), then
-  `frame(ceil(h/4) + 4P)` holding `M2` + 4 planes (`[G, dR, dB, A]` if
-  `flags = 1`, `[R, G, B, A]` if `flags = 0`).
-- `subkind = 3` (`PackedRowMix`): `flags: u8` (`0` or `1`), then
-  `frame(ceil(h/4) + 4P)` holding `M2` + packed quadruples (`[dR, G, dB, A]` if
-  `flags = 1`, `[R, G, B, A]` if `flags = 0`).
+**4-channel 1-byte subkinds (`kind == 9`):**
+- `subkind = 0` (`OpaqueRgb`): admitted ONLY on `CH_4_ALPHA × U8` (rejected as
+  `Corrupt` on alpha-less `Cmyk` or signed `I8`). Read `rgb_kind: u8` (`0..=7`;
+  `>= 8` is `Corrupt`), decode the complete 3-channel body at `(w, h)` using the
+  same `SharedZstdContext` (including frame-free `C = 1` palettes), then expand
+  each pixel `(c0, c1, c2)` to `(c0, c1, c2, 255)`.
+- `subkind = 1` (`Palette`): `CH_4 × S_1B`. `len0: u8`, `C * 4` 4-byte entries.
+  If `C == 1`, no frame follows (trailing bytes `Corrupt`) and every pixel is
+  filled with `palette[0]`. Otherwise `frame(ceil(h/4) + P)` holds `M2` palette
+  row-mix + `P` filtered indices; validate `< C` and look up `palette[idx]`.
+- `subkind = 2` (`FourPlaneRowMix`): `CH_4 × S_1B`. `flags: u8` (`0` or `1`),
+  then `frame(ceil(h/4) + 4P)` holding `M2` + 4 planes (`[G, dR, dB, A]` if
+  `flags = 1`, `[c0, c1, c2, c3]` if `flags = 0`).
+- `subkind = 3` (`PackedRowMix`): `CH_4 × S_1B`. `flags: u8` (`0` or `1`),
+  then `frame(ceil(h/4) + 4P)` holding `M2` + packed quadruples (`[dR, G, dB, A]`
+  if `flags = 1`, `[c0, c1, c2, c3]` if `flags = 0`).
 
 **Wide16Split (`kind == 10`):**
-Admits `{Gray, Scalar, Rgb, Rgba} × {U16, F16}`. Reads `flags: u8`; `flags & !1 != 0`
+Admits `CH_ALL × S_2B` (`{U16, F16[, I16]}`). Reads `flags: u8`; `flags & !1 != 0`
 or (`flags == 1 && ch < 3`) is `Corrupt`. Let `sg16 = (flags == 1)` and
 `nplanes = 2 * ch`. `frame(ceil(h/4) + nplanes * P)` holds `M2` followed by
 `2 * ch` byte planes of length `P` each, grouped by byte significance in
 MSB-first order — ALL high-byte planes first, then ALL low-byte planes:
 `[c0_hi, ..., c_{ch-1}_hi, c0_lo, ..., c_{ch-1}_lo]`, where
 `hi = (word >> 8) as u8` and `lo = (word & 0xff) as u8`:
-- If `sg16 == false`: channels are `[Y]` (`ch = 1`), `[R, G, B]` (`ch = 3`), or
-  `[R, G, B, A]` (`ch = 4`).
+- If `sg16 == false`: channels are `[c0, ..., c_{ch-1}]` (`ch ∈ {1, 2, 3, 4}`).
 - If `sg16 == true`: channels are `[G, dR, dB]` (`ch = 3`) or
   `[G, dR, dB, A]` (`ch = 4`), where `dR = (R - G) mod 65536` and
   `dB = (B - G) mod 65536`.
@@ -1941,15 +1964,35 @@ mode `M2[y]`, reassemble each 16-bit word `(hi << 8) | lo`, apply word-level
 write interleaved little-endian 16-bit words. All 16 bits of every `F16` sample
 are preserved verbatim.
 
+**GenericSplit (`kind == 15`):**
+Admits ALL `CH_ALL × S_FAST_LZ`. Reads `flags: u8` (`0`, `1`, or `2`; `>= 3` is
+`Corrupt`), followed by `frame(S)` (using `SharedZstdContext` if present):
+- `flags == 0` (`GENERIC_RAW`): `frame(P * bpp)` holds raw row-major,
+  channel-interleaved, little-endian pixel bytes directly.
+- `flags == 1` (`GENERIC_BYTE_PLANES`): `frame(P * bpp)` holds `nplanes = bpp`
+  contiguous byte planes of `P = w * h` bytes each, ordered **MSB-first by byte
+  significance across channels**: for byte lane `b = sb - 1` down to `0` (where
+  `b = 0` is the LSB of each little-endian sample word and `b = sb - 1` is the
+  MSB), for channel `c = 0..ch`, plane `(sb - 1 - b) * ch + c` holds byte `b`
+  of channel `c` for all `P` pixels in row-major order. (When `sb == 1`, this is
+  channel-planar `[c0]..[c_{ch-1}]`; when `sb ∈ {2, 4, 8}`, all MSB planes sit
+  first down to all LSB planes.)
+- `flags == 2` (`GENERIC_BYTE_PLANES_ROWMIX`): `frame(ceil(h / 4) + P * bpp)`
+  holds `M2` row-predictor modes (validated with standard row-0 and zero-tail
+  rules) followed by the exact same `bpp` MSB-first byte planes as `flags == 1`;
+  invert each byte plane independently row-by-row with `M2[y]`, then reassemble
+  little-endian interleaved pixels. Zero float canonicalization or sign-flips
+  are performed; all sample bits are preserved verbatim.
+
 ---
 
 ### 12.3 Tag 2: Fast-LZ Groups (`fast_lz`)
 
 #### 12.3.1 Admitted formats and geometry bounds
 
-Tag 2 admits all image layouts supported by its compiled filter registry:
-- **Baseline builds:** `channels ∈ {Gray, GrayAlpha, Rgb, Rgba, Cmyk, Oklab, OklabAlpha, Scalar}` (`CH_ALL`) × `sample ∈ {U8, U16, F16}`.
-- **Extended builds (`samples_32` / `extended`):** additionally admits `sample ∈ {I8, I16, U32, I32, F32, U64, I64, F64}`. **Note:** 64-bit sample admission (`U64, I64, F64`) on Tag 2 remains provisional pending corpus evaluation.
+Tag 2 admits all image layouts in `CH_ALL × S_FAST_LZ`:
+- **Baseline builds:** `channels ∈ {Gray, GrayAlpha, Rgb, Rgba, Cmyk, Oklab, OklabAlpha, Scalar, Perceptual, PerceptualAlpha}` (`CH_ALL`) × `sample ∈ {U8, U16, F16}`.
+- **Extended builds (`samples_32` / `extended`):** additionally admits `sample ∈ {I8, I16, U32, I32, F32, U64, I64, F64}`.
 
 Let `w, h` be the clipped group dimensions, `ch = channels.count()`,
 `sb = sample.bytes()`, `bpp = ch * sb`, and `P = w * h * bpp`. Every Tag 2
@@ -2000,46 +2043,43 @@ in builds without `extended`, any inter-only ID (`23..=26`) when `inter == false
 and any ID whose admitted `(channels, sample)` set does not contain the image
 format MUST fail closed as `Corrupt`.**
 
-In the table below, `CH_ALL` = `{Gray, GrayAlpha, Rgb, Rgba, Cmyk, Oklab, OklabAlpha, Scalar}`,
-`CH_MULTI` = `CH_ALL \ {Gray, Scalar}`, `S_16` = `{U16, F16}`, `S_NARROW` =
-`{U8, U16, F16}` (plus `{I8, I16}` under `extended`), `S_WIDE` =
-`{U32, I32, F32, U64, I64, F64}` (`extended`; 64-bit provisional), and
-`S_FAST_LZ` = `S_NARROW ∪ S_WIDE`.
+In the table below, `CH_1 = {Gray, Scalar}`, `CH_3 = {Rgb, Oklab, Perceptual}`,
+`CH_4_ALPHA = {Rgba, OklabAlpha, PerceptualAlpha}`,
+`CH_4 = CH_4_ALPHA ∪ {Cmyk}`, `CH_3_4 = CH_3 ∪ CH_4`,
+`CH_MULTI = {GrayAlpha} ∪ CH_3_4`, `CH_ALL = CH_1 ∪ CH_MULTI`,
+`S_1B = {U8[, I8]}`, `S_2B = {U16, F16[, I16]}`, `S_NARROW = S_1B ∪ S_2B`,
+`S_WIDE = {U32, I32, F32, U64, I64, F64}` (`extended`), and
+`S_FAST_LZ = S_NARROW ∪ S_WIDE`.
 
 | ID | Name | Status | Admitted `channels × sample` | Decompressed length `R` (`max_cap` for variable) |
 |---|---|---|---|---|
 | `0` | `RAW` | Production | `CH_ALL × S_FAST_LZ` | Fixed: `P` |
-| `1` | `PGD_RGB8` | Production | `Rgb × U8` | Fixed: `P` |
-| `2` | `PGD_RGBA8` | Production | `Rgba × U8` | Fixed: `P` |
-| `3` | `VDELTA_GRAY8` | Production | `Gray × U8` | Fixed: `P` |
-| `4` | `PGD_RGB16` | Production | `Rgb × S_16` | Fixed: `P` |
-| `5` | `PGD_RGBA16` | Production | `Rgba × S_16` | Fixed: `P` |
-| `6` | `SPLIT16_GRAY` | Production | `Gray × S_16` | Fixed: `P` |
-| `7` | `PLANAR_RGB8` | Production | `Rgb × U8` | Fixed: `ceil(3h / 4) + P` |
-| `8` | `PLANAR_RGBA8` | Production | `Rgba × U8` | Fixed: `ceil(4h / 4) + P` |
-| `9` | `PLANAR_GRAY8` | Production | `Gray × U8` | Fixed: `ceil(h / 4) + P` |
-| `10` | `PLANAR_RGB16` | Production | `Rgb × S_16` | Fixed: `ceil(3h / 4) + P` |
-| `11` | `PLANAR_RGBA16` | Production | `Rgba × S_16` | Fixed: `ceil(4h / 4) + P` |
-| `12` | `PLANAR_GRAY16` | Production | `Gray × S_16` | Fixed: `ceil(h / 4) + P` |
-| `13` | `ORDERED_WIDE` | Extended (64-bit provisional) | `CH_ALL × S_WIDE` | Fixed: `P` |
-| `14` | `PLANAR_WIDE` | Extended (64-bit provisional) | `CH_ALL × S_WIDE` | Fixed: `ceil(h / 4) + P` |
-| `15` | `ZSTD_ROWMIX` | Production | `{Rgb, Rgba} × U8` | Fixed: `ceil(h / 4) + P` |
-| `16` | `ZSTD_ROWMIX_SG` | Production | `{Rgb, Rgba} × U8` | Fixed: `ceil(h / 4) + P` |
-| `17` | `ZSTD_PALETTE` | Production | `Rgb × U8` | Variable: `<= 1 + 768 + w*h` |
+| `1` | `PGD_RGB8` | Production | `CH_3 × S_1B` | Fixed: `P` |
+| `2` | `PGD_RGBA8` | Production | `CH_4 × S_1B` | Fixed: `P` |
+| `3` | `VDELTA_GRAY8` | Production | `CH_1 × S_1B` | Fixed: `P` |
+| `4` | `PGD_RGB16` | Production | `CH_3 × S_2B` | Fixed: `P` |
+| `5` | `PGD_RGBA16` | Production | `CH_4 × S_2B` | Fixed: `P` |
+| `6` | `SPLIT16_GRAY` | Production | `CH_1 × S_2B` | Fixed: `P` |
+| `7` | `PLANAR_RGB8` | Production | `CH_3 × S_1B` | Fixed: `ceil(3h / 4) + P` |
+| `8` | `PLANAR_RGBA8` | Production | `CH_4 × S_1B` | Fixed: `ceil(4h / 4) + P` |
+| `9` | `PLANAR_GRAY8` | Production | `CH_1 × S_1B` | Fixed: `ceil(h / 4) + P` |
+| `10` | `PLANAR_RGB16` | Production | `CH_3 × S_2B` | Fixed: `ceil(3h / 4) + P` |
+| `11` | `PLANAR_RGBA16` | Production | `CH_4 × S_2B` | Fixed: `ceil(4h / 4) + P` |
+| `12` | `PLANAR_GRAY16` | Production | `CH_1 × S_2B` | Fixed: `ceil(h / 4) + P` |
+| `13` | `ORDERED_WIDE` | Production (`extended`) | `CH_ALL × S_WIDE` | Fixed: `P` |
+| `14` | `PLANAR_WIDE` | Production (`extended`) | `CH_ALL × S_WIDE` | Fixed: `ceil(h / 4) + P` |
+| `15` | `ZSTD_ROWMIX` | Production | `CH_3_4 × S_1B` | Fixed: `ceil(h / 4) + P` |
+| `16` | `ZSTD_ROWMIX_SG` | Production | `CH_3_4 × S_1B` | Fixed: `ceil(h / 4) + P` |
+| `17` | `ZSTD_PALETTE` | Production | `CH_3 × S_1B` | Variable: `<= 1 + 768 + w*h` |
 | `18` | `PLANAR_PLAIN` | Production | `CH_ALL × S_NARROW` | Fixed: `ceil(ch*h / 4) + P` |
-| `19` | `ZSTD_RAW_PLANES` | **Study-only provisional** | `CH_MULTI × {U8[, I8]}` | Fixed: `P` |
-| `20` | `ZSTD_OPAQUE_RGBA_RGB` | **Study-only provisional** | `Rgba × U8` | Variable: `<= 1 + max(planar_rgb8, pal_rowmix_rgb8, span8_rgb8)` |
-| `21` | `ZSTD_PALETTE_ROWMIX` | Production (`SampledFast`; Phase-2 freeze review) | `{Rgb, Rgba} × U8` | Variable: `<= 1 + 256*ch + ceil(h/4) + w*h` |
-| `22` | `SPAN8_SKIP` | Production (`SampledFast`) | `{Rgb, Rgba} × U8` | Variable: `<= ceil(h/8) + ceil(h*ceil(w/8)/4) + P` |
+| `19` | `ZSTD_RAW_PLANES` | Production | `CH_MULTI × S_1B` | Fixed: `P` |
+| `20` | `ZSTD_OPAQUE_RGBA_RGB` | Production | `CH_4_ALPHA × U8` | Variable: `<= 1 + max(planar_rgb8, pal_rowmix_rgb8, span8_rgb8)` |
+| `21` | `ZSTD_PALETTE_ROWMIX` | Production | `CH_3_4 × S_1B` | Variable: `<= 1 + 256*ch + ceil(h/4) + w*h` |
+| `22` | `SPAN8_SKIP` | Production | `CH_ALL × S_FAST_LZ`, `bpp ∈ 1..=4` | Variable: `<= ceil(h/8) + ceil(h*ceil(w/8)/4) + P` |
 | `23` | `TEMP_SUB` | Production (**inter-only**) | `CH_ALL × S_FAST_LZ` | Fixed: `P` |
-| `24` | `TEMP_SUB_SG_PLANAR` | Production (**inter-only**) | `{Rgb, Rgba} × U8` | Fixed: `P` |
-| `25` | `TEMP_SPAN8_UP` | Production (**inter-only**) | `{Gray, Scalar, Rgb, Rgba} × U8` | Variable: `<= ceil(h/8) + ceil(h*ceil(w/8)/4) + P` |
-| `26` | `TEMP_SPAN8_DELTA` | Production (**inter-only**) | `{Gray, Scalar, Rgb, Rgba} × U8` | Variable: `<= ceil(h/8) + ceil(h*ceil(w/8)/4) + P` |
-
-*Provisional IDs note:* IDs `19` and `20` are study-only provisional candidates
-excluded from default encoder search; ID `21` is active in `SampledFast`
-pending the Phase 2 removal-study freeze verdict. Any provisional ID dropped at
-wire freeze becomes unassigned (`Corrupt`).
+| `24` | `TEMP_SUB_SG_PLANAR` | Production (**inter-only**) | `CH_3_4 × S_1B` | Fixed: `P` |
+| `25` | `TEMP_SPAN8_UP` | Production (**inter-only**) | `CH_ALL × S_FAST_LZ`, `bpp ∈ 1..=4` | Variable: `<= ceil(h/8) + ceil(h*ceil(w/8)/4) + P` |
+| `26` | `TEMP_SPAN8_DELTA` | Production (**inter-only**) | `CH_ALL × S_FAST_LZ`, `bpp ∈ 1..=4` | Variable: `<= ceil(h/8) + ceil(h*ceil(w/8)/4) + P` |
 
 #### 12.3.4 Exact filter wire layouts and inverse arithmetic
 
@@ -2128,12 +2168,12 @@ Let `N = w * h` be pixel count.
      little-endian bytes.
 
 - **Filters `15` (`ZSTD_ROWMIX`) and `16` (`ZSTD_ROWMIX_SG`):**
-  Self-contained `M2` + packed `U8` pixels (`ch ∈ {3, 4}`), `R = ceil(h / 4) + P`.
+  Self-contained `M2` + packed `1`-byte pixels (`CH_3_4 × S_1B`), `R = ceil(h / 4) + P`.
   No flags byte. Identical to Tag 1 kind `5` / kind `9 / 3` decompressed body
   with `sg = false` for `15` and `sg = true` for `16`.
 
 - **Filter `17` (`ZSTD_PALETTE`):**
-  Variable-size self-describing `Rgb × U8` packed palette:
+  Variable-size self-describing `CH_3 × S_1B` packed palette:
   `len0: u8 || palette[C * 3] || packed_indices[h * packed_row_bytes(w, bpp)]`,
   where `C = len0 + 1` and `bpp` follows section 12.2.5. When `C == 1`, `bpp = 0`
   and `expanded_len = 4` (no index bytes). Exact length, zero row-tail padding
@@ -2148,21 +2188,21 @@ Let `N = w * h` be pixel count.
   `I16`) before forward prediction and XOR again when emitting decoded output.
   For `U8`, `U16`, and `F16`, `xor_mask = 0`.
 
-- **Filter `19` (`ZSTD_RAW_PLANES`, study-only provisional):**
-  `CH_MULTI × {U8[, I8]}`, `R = P`. `ch` contiguous raw channel planes
+- **Filter `19` (`ZSTD_RAW_PLANES`):**
+  `CH_MULTI × S_1B`, `R = P`. `ch` contiguous raw channel planes
   `[c0][c1]...` of `N` bytes each; interleave directly with zero color
   transform and zero sign-flip.
 
-- **Filter `20` (`ZSTD_OPAQUE_RGBA_RGB`, study-only provisional):**
-  Variable-size `Rgba × U8` wrapper: `inner_id: u8 || inner_body`. `inner_id`
+- **Filter `20` (`ZSTD_OPAQUE_RGBA_RGB`):**
+  Variable-size `CH_4_ALPHA × U8` wrapper: `inner_id: u8 || inner_body`. `inner_id`
   MUST NOT equal `20`, MUST NOT name an inter-only filter (`23..=26`), and MUST
   name an intra registered Fast-LZ filter admitting `(Rgb, U8)`
   (`{0, 1, 7, 15, 16, 17, 18, 19, 21, 22}`). `expanded_len` is
   `1 + inner_expanded_len`. Decode `inner_body` as `(Rgb, U8)` at `(w, h)` and
-  expand every pixel `(R, G, B)` to `(R, G, B, 255)`.
+  expand every pixel `(c0, c1, c2)` to `(c0, c1, c2, 255)`.
 
 - **Filter `21` (`ZSTD_PALETTE_ROWMIX`):**
-  Variable-size `{Rgb, Rgba} × U8` palette row-mix: `len0: u8 || palette[C * ch]`.
+  Variable-size `CH_3_4 × S_1B` palette row-mix: `len0: u8 || palette[C * ch]`.
   If `C == 1`, `expanded_len = 1 + ch` and fill every pixel with `palette[0]`.
   If `C > 1`, `expanded_len = 1 + C * ch + ceil(h / 4) + N`, followed by `M2`
   (palette row-mix operators of section 12.2.4, row 0 forbids `1, 3`, zero
@@ -2170,11 +2210,12 @@ Let `N = w * h` be pixel count.
   indices `< C`, emit `palette[idx]`.
 
 - **Filter `22` (`SPAN8_SKIP`):**
-  Variable-size `{Rgb, Rgba} × U8` sequential 8-pixel span / whole-row repeat
-  filter with zero explicit length headers:
+  Variable-size sequential 8-pixel span / whole-row repeat filter admitting ANY
+  `(channels, sample)` in `CH_ALL × S_FAST_LZ` with `bpp ∈ {1, 2, 3, 4}` (zero
+  explicit length headers):
 
   ```text
-  span8_body := row_flags[ceil(h / 8)], ops[ceil(total_ops / 4)], solids[solid_cnt * ch], literals[lit_px * ch]
+  span8_body := row_flags[ceil(h / 8)], ops[ceil(total_ops / 4)], solids[solid_cnt * bpp], literals[lit_px * bpp]
   ```
 
   1. **`row_flags`:** `ceil(h / 8)` bytes, 1 bit per row `y = 0..h` LSB-first
@@ -2192,13 +2233,13 @@ Let `N = w * h` be pixel count.
 
      | Op | Name | Payload consumed | Reconstruction for span `[x .. x + sw)` on row `y` |
      |---|---|---|---|
-     | `0` | `SOLID` | `ch` bytes from `solids` | Repeat that single pixel `sw` times. |
+     | `0` | `SOLID` | `bpp` bytes from `solids` | Repeat that single pixel `sw` times. |
      | `1` | `COPY_UP1` | `0` bytes | Copy `[x .. x + sw)` from row `y - 1`. Forbidden on `y == 0` (`Corrupt`). |
      | `2` | `COPY_LEFT8` | `0` bytes | Copy `[x - 8 .. x - 8 + sw)` from row `y`. Forbidden on `sx == 0` (`Corrupt`). |
-     | `3` | `LITERAL` | `sw * ch` bytes from `literals` | Copy `sw` raw packed pixels verbatim. |
+     | `3` | `LITERAL` | `sw * bpp` bytes from `literals` | Copy `sw` raw packed pixels verbatim. |
 
   3. **Exact length check:** Count `solid_cnt` (total `0` ops) and `lit_px`
-     (sum of `sw` over all `3` ops). `expanded_len = row_flags_len + ops_len + solid_cnt * ch + lit_px * ch`;
+     (sum of `sw` over all `3` ops). `expanded_len = row_flags_len + ops_len + solid_cnt * bpp + lit_px * bpp`;
      `written != expanded_len` is `Corrupt`.
   4. **Decode order:** For `y = 0..h`, if `bit(y) == 1`, copy row `y - 1` to
      row `y`; otherwise consume `sp_cnt` ops sequentially, reading `solids` and
@@ -2206,15 +2247,15 @@ Let `N = w * h` be pixel count.
 
 - **Filter `23` / Tag 1 Kind `11` (`TEMP_SUB`, inter-only):**
   Requires `inter == true` (`Corrupt` if `inter == false`). Admits
-  `CH_ALL × S_FAST_LZ` on Tag 2 and `{Gray, Scalar, Rgb, Rgba} × {U8, U16, F16}`
-  on Tag 1. Exact decompressed body length `P = w * h * bpp` bytes in row-major
-  interleaved little-endian byte order, storing `delta[i] = (cur[i] - prev[i]) mod 256`.
-  Inverse updates `output` directly in place: `output[i] = (output[i] + delta[i]) mod 256`
-  for every byte of every row `y = 0..h`.
+  `CH_ALL × S_FAST_LZ` on both Tag 1 and Tag 2. Exact decompressed body length
+  `P = w * h * bpp` bytes in row-major interleaved little-endian byte order,
+  storing `delta[i] = (cur[i] - prev[i]) mod 256`. Inverse updates `output`
+  directly in place: `output[i] = (output[i] + delta[i]) mod 256` for every byte
+  of every row `y = 0..h`.
 
 - **Filter `24` / Tag 1 Kind `12` (`TEMP_SUB_SG_PLANAR`, inter-only):**
   Requires `inter == true` (`Corrupt` if `inter == false`). Admits
-  `{Rgb, Rgba} × U8`. Exact decompressed body length `P = w * h * ch` bytes,
+  `CH_3_4 × S_1B`. Exact decompressed body length `P = w * h * ch` bytes,
   organized as `ch` contiguous planes of `N = w * h` bytes:
   `[dG][dR_sg][dB_sg]` (`ch = 3`) or `[dG][dR_sg][dB_sg][dA]` (`ch = 4`), where
   `dC = (cur.C - prev.C) mod 256`, `dR_sg = (dR - dG) mod 256`, and
@@ -2223,14 +2264,14 @@ Let `N = w * h` be pixel count.
   in place onto `output` for every pixel.
 
 - **Filter `25` / Tag 1 Kind `13` (`TEMP_SPAN8_UP`, inter-only) and Filter `26` / Tag 1 Kind `14` (`TEMP_SPAN8_DELTA`, inter-only):**
-  Require `inter == true` (`Corrupt` if `inter == false`). Admit
-  `{Gray, Scalar, Rgb, Rgba} × U8` (`ch ∈ {1, 3, 4}`). Variable-size
-  self-describing in-place temporal span/row filter with worst-case bound
-  `temp_span8_len_cap = ceil(h / 8) + ceil(h * ceil(w / 8) / 4) + w * h * ch`:
+  Require `inter == true` (`Corrupt` if `inter == false`). Admit ANY
+  `(channels, sample)` in `CH_ALL × S_FAST_LZ` with `bpp ∈ {1, 2, 3, 4}`.
+  Variable-size self-describing in-place temporal span/row filter with
+  worst-case bound `temp_span8_len_cap = ceil(h / 8) + ceil(h * ceil(w / 8) / 4) + w * h * bpp`:
 
   ```text
-  temp_span8_up_body    := row_flags[ceil(h / 8)], ops[ceil(total_ops / 4)], solids[solid_cnt * ch], literals[lit_px * ch]
-  temp_span8_delta_body := row_flags[ceil(h / 8)], ops[ceil(total_ops / 4)], solids[solid_cnt * ch], deltas[delta_px * ch], literals[lit_px * ch]
+  temp_span8_up_body    := row_flags[ceil(h / 8)], ops[ceil(total_ops / 4)], solids[solid_cnt * bpp], literals[lit_px * bpp]
+  temp_span8_delta_body := row_flags[ceil(h / 8)], ops[ceil(total_ops / 4)], solids[solid_cnt * bpp], deltas[delta_px * bpp], literals[lit_px * bpp]
   ```
 
   1. **`row_flags`:** `ceil(h / 8)` bytes, 1 bit per row `y = 0..h` LSB-first
@@ -2250,10 +2291,10 @@ Let `N = w * h` be pixel count.
      | Op | Name | Payload consumed | In-place reconstruction for span `[x .. x + sw)` on row `y` |
      |---|---|---|---|
      | `0` | `KEEP_PREV` | `0` bytes | Leave `output[y][x .. x + sw)` untouched (matches `prev`). |
-     | `1` | `SOLID` | `ch` bytes from `solids` | Overwrite all `sw` pixels with that single pixel. |
+     | `1` | `SOLID` | `bpp` bytes from `solids` | Overwrite all `sw` pixels with that single pixel. |
      | `2` | `COPY_UP1` (`TempSpan8Up`) | `0` bytes | Copy `[x .. x + sw)` from reconstructed row `y - 1` of `output`. **Forbidden on `y == 0`** (`Corrupt`). |
-     | `2` | `DELTA_PREV` (`TempSpan8Delta`) | `sw * ch` bytes from `deltas` | Add `sw * ch` wrapping byte deltas mod 256 directly in place onto `output[y][x .. x + sw)`. Allowed on `y == 0`. |
-     | `3` | `LITERAL` | `sw * ch` bytes from `literals` | Overwrite `output[y][x .. x + sw)` with `sw` raw packed pixels. |
+     | `2` | `DELTA_PREV` (`TempSpan8Delta`) | `sw * bpp` bytes from `deltas` | Add `sw * bpp` wrapping byte deltas mod 256 directly in place onto `output[y][x .. x + sw)`. Allowed on `y == 0`. |
+     | `3` | `LITERAL` | `sw * bpp` bytes from `literals` | Overwrite `output[y][x .. x + sw)` with `sw` raw packed pixels. |
 
   3. **Exact length and row-0 validation (before mutating `output`):**
      For `TempSpan8Up`, if `bit(0) == 0` (row 0 is coded), any op `2`
@@ -2261,7 +2302,7 @@ Let `N = w * h` be pixel count.
      `output`. Count `solid_cnt` (total `1` ops), `delta_px` (sum of `sw` over
      all `2` ops for `TempSpan8Delta`, `0` for `TempSpan8Up`), and `lit_px`
      (sum of `sw` over all `3` ops).
-     `expanded_len = row_flags_len + ops_len + (solid_cnt + delta_px + lit_px) * ch`;
+     `expanded_len = row_flags_len + ops_len + (solid_cnt + delta_px + lit_px) * bpp`;
      decompressed byte length `!= expanded_len` is `Corrupt`.
   4. **Decode order:** For `y = 0..h`, if `bit(y) == 1`, leave row `y` of
      `output` untouched; otherwise consume `sp_cnt` ops sequentially, advancing
@@ -2304,7 +2345,7 @@ unadmitted work:
      - `work_units = 12 * filtered + 128 + h`
    - **Tag 2 `execution_cost(w, h, bpp)`:**
      - `pixels = w * h * bpp`, `raw = pixels + h`
-     - If `bpp == 1`: `raw = max(raw, pixels + ceil(h / 8) + ceil(h * ceil(w / 8) / 4))`
+     - If `bpp ∈ {1, 2}`: `raw = max(raw, pixels + ceil(h / 8) + ceil(h * ceil(w / 8) / 4))`
      - If `bpp == 3`: `raw = max(raw, w * h + ceil(h / 4) + 1 + 768, pixels + ceil(h / 8) + ceil(h * ceil(w / 8) / 4))`
      - If `bpp == 4`: `raw = max(raw, w * h + ceil(h / 4) + 1 + 1024, pixels + ceil(h / 8) + ceil(h * ceil(w / 8) / 4))`
      - `raw = min(raw, 2,093,056)`
@@ -2354,8 +2395,8 @@ unadmitted work:
 
 | Error class | Trigger conditions |
 |---|---|
-| `Corrupt` | Malformed wire syntax; truncated fields; trailing bytes; noncanonical/overflowing varints; missing declared feature for an enabled presence bit; `H_ZSTD_DICT` without `H_ZSTD_GROUPS`; `H_QUICK_BITS` or incompatible image format with Tag 1 / Tag 2; invalid `lanes`/`stripe_rows`/`group_cols`; invalid `SharedZstdContext` flags/length/magic/dictionary; invalid or disabled group tag (`>= 3`); invalid Tag 1 kind (`>= 15`), subkind, flags, frame header/envelope/block/dict-ID, or trailing frame bytes; invalid Tag 2 filter (`>= 27`, or `13..=14` without `extended`), codec (`>= 2` or bit `0x80`), format mismatch, decompression error, or size mismatch; inter-only Tag 1 kind (`11..=14`) or Tag 2 filter (`23..=26`) when `inter == false`; invalid row modes, row-0 vertical modes, nonzero padding bits, palette index `>= C`, invalid `Span8Skip` row-0 copy/`COPY_UP1`/`COPY_LEFT8`, or invalid `TempSpan8` tail bits / row-0 `COPY_UP1` / exact body length; checksum mismatch. |
-| `Unsupported` | Unknown outer feature bits (`>= 37`) or uncompiled feature (e.g., `extended` samples in baseline build); unknown setup presence bits (`2`, `>= 9`, or `5..=8` in V2/V3); nested numeric definition presence bits `>= 2`; reference-group reconstruction (`inter == true`) on Tag 0 `ClusteredRes`/`Nctx` adaptive models; image outside a requested `CodingProfile`. |
+| `Corrupt` | Malformed wire syntax; truncated fields; trailing bytes; noncanonical/overflowing varints; missing declared feature for an enabled presence bit; `H_ZSTD_DICT` without `H_ZSTD_GROUPS`; `H_QUICK_BITS` or incompatible image format with Tag 1 / Tag 2; invalid `lanes`/`stripe_rows`/`group_cols`; invalid `SharedZstdContext` flags/length/magic/dictionary; invalid or disabled group tag (`>= 3`); invalid Tag 1 kind (`>= 16`), subkind, flags, frame header/envelope/block/dict-ID, or trailing frame bytes; invalid Tag 2 filter (`>= 27`, or `13..=14` without `extended`), codec (`>= 2` or bit `0x80`), format mismatch, decompression error, or size mismatch; inter-only Tag 1 kind (`11..=14`) or Tag 2 filter (`23..=26`) when `inter == false`; invalid row modes, row-0 vertical modes, nonzero padding bits, palette index `>= C`, invalid `Span8Skip` row-0 copy/`COPY_UP1`/`COPY_LEFT8`, or invalid `TempSpan8` tail bits / row-0 `COPY_UP1` / exact body length; checksum mismatch. |
+| `Unsupported` | Unknown outer feature bits (`>= 39`) or uncompiled feature (e.g., `extended` samples in baseline build); unknown setup presence bits (`2`, `>= 9`, or `5..=8` in V2/V3); nested numeric definition presence bits `>= 2`; reference-group reconstruction (`inter == true`) on Tag 0 `ClusteredRes`/`Nctx` adaptive models; image outside a requested `CodingProfile`. |
 | `TooLarge` | Group geometry outside `group_fits` (`w * h > 524,288`, Tag 1 `h * (w * bpp + 16) > 2,093,056`, or Tag 2 `w * h * bpp + h > 2,093,056`); integer overflow in length calculations; exceeding caller `DecodePolicy` / `Limits` (output, input, working memory, work units, chunks, units) or fallible allocation failure. |
 | `InvalidInput` | Caller-supplied output buffer too small or `stride < w * bpp`. |
 | `Cancelled` | Cooperative cancellation signal tripped during setup, decompression, or per-row filter inversion. |
@@ -2366,12 +2407,12 @@ unadmitted work:
 
 Tiny `.imi` conformance vectors (standalone stills and 2-frame `aNIM`/`fRAM`
 dependent animations) live under `imij/tests/vectors/v4_byte_filters/`
-(`pos/`: 127 files — 96 standalone + 31 inter, max 14,903 B; `neg/`: 118 files
-— 103 standalone + 15 inter, max 4,668 B; manifests `MANIFEST_POS.tsv`,
+(`pos/`: 152 files — 112 standalone + 40 inter, max 14,903 B; `neg/`: 120 files
+— 104 standalone + 16 inter, max 4,668 B; manifests `MANIFEST_POS.tsv`,
 `MANIFEST_NEG.tsv`, `MANIFEST_INTER_POS.tsv`, and `MANIFEST_INTER_NEG.tsv`).
 They are embedded via `include_bytes!` and verified in:
 
-- `imij/tests/v4_byte_filter_conformance.rs`: every `archmage` SIMD tier
+- `imij/tests/suite/v4_byte_filter_conformance.rs`: every `archmage` SIMD tier
   permutation (`scalar`, SSE/AVX2/AVX-512, AArch64 NEON, `wasm32-wasip1`
   scalar and `+simd128`), strided sentinel padding, `StreamDecoder`,
   `FrameDecoder`, `CodingProfile`, and `1/2/4/8` worker threads on multi-group
@@ -2379,20 +2420,21 @@ They are embedded via `include_bytes!` and verified in:
 - `imij/tests/v4_byte_filter_spec_oracle/`: an independent clean-room
   decoder implemented strictly from this section (zero shared container, setup,
   framing, or filter code with `imij`), verifying exact pixel XXH3-128 on all
-  127 positive vectors (96 standalone + 31 2-frame inter) and exact error-class
-  match (`Corrupt`, `Unsupported`, `TooLarge`) on all 118 negative vectors
-  (103 standalone + 15 inter).
+  152 positive vectors (112 standalone + 40 2-frame inter) and exact error-class
+  match (`Corrupt`, `Unsupported`, `TooLarge`) on all 120 negative vectors
+  (104 standalone + 16 inter).
 
 *Implementer summary — unified MSB-first multi-byte plane ordering across Section 12:*
 Every multi-byte byte-split filter in Section 12 places byte planes in
 **MSB-first, significance-grouped order** (`byte_{B-1}` down to `byte_0`),
 keeping all channels at the same byte significance contiguous:
 - Tag 1 kind `10` (`Wide16Split`): `[c0_hi, ..., c_{ch-1}_hi, c0_lo, ..., c_{ch-1}_lo]`, no zigzag.
+- Tag 1 kind `15` (`GenericSplit`, `flags ∈ {1, 2}`): `sb * ch` byte planes (`byte_{sb-1}` across `c0..c_{ch-1}` down to `byte_0`), no zigzag.
 - Tag 2 filters `4..=6` (`PGD_*16` / `SPLIT16_GRAY`): `[p0_hi, ..., p_{ch-1}_hi, p0_lo, ..., p_{ch-1}_lo]`, no zigzag.
 - Tag 2 filters `10..=12`, `18` (16-bit planar): `[p0_hi, ..., p_{ch-1}_hi, p0_lo, ..., p_{ch-1}_lo]`, with `zigzag16`.
 - Tag 2 filters `13..=14` (32/64-bit wide): `B` byte planes (`p = 0` is `byte_{B-1}` MSB, ..., `p = B-1` is `byte_0` LSB) over pixel-interleaved words, with total-order bijection and word-width `zigzag`.
 
-#### Standalone positive vectors (96 files; expected pixel XXH3-128 over little-endian tightly packed raster)
+#### Standalone positive vectors (112 files; expected pixel XXH3-128 over little-endian tightly packed raster)
 
 | Vector (`pos/<name>.imi`) | Tag | Coverage | Format | `w×h` | Bytes | Expected pixel XXH3-128 |
 |---|---|---|---|---|---|---|
@@ -2449,15 +2491,15 @@ keeping all channels at the same byte significance contiguous:
 | `t2_f13_ordered_u32_gray` | T2 | filter 13 ORDERED_WIDE (`extended`) | Gray U32 | 35×9 | 1053 | `5e838409dfee09f9599474af07a405be` |
 | `t2_f13_ordered_i32_grayalpha` | T2 | filter 13 ORDERED_WIDE (`extended`) | GrayAlpha I32 | 19×9 | 1150 | `aa01a0a0b45acb892df7de0f91c6b8f3` |
 | `t2_f13_ordered_f32_rgb` | T2 | filter 13 ORDERED_WIDE (`extended` specials) | Rgb F32 | 19×9 | 1404 | `b1dfab618cc8b5ae044a03622b4fdd1d` |
-| `t2_f13_ordered_u64_rgba` | T2 | filter 13 ORDERED_WIDE (64-bit provisional) | Rgba U64 | 11×7 | 1619 | `0e88cb91d92153ad876e07b1d508d22c` |
-| `t2_f13_ordered_i64_scalar` | T2 | filter 13 ORDERED_WIDE (64-bit provisional) | Scalar I64 | 19×7 | 788 | `f127bb40b2b72733c63eb23c210bcbc2` |
-| `t2_f13_ordered_f64_gray` | T2 | filter 13 ORDERED_WIDE (64-bit provisional) | Gray F64 | 19×7 | 615 | `7f37387f820a30abfdbb43d47845e1e4` |
+| `t2_f13_ordered_u64_rgba` | T2 | filter 13 ORDERED_WIDE (`extended`) | Rgba U64 | 11×7 | 1619 | `0e88cb91d92153ad876e07b1d508d22c` |
+| `t2_f13_ordered_i64_scalar` | T2 | filter 13 ORDERED_WIDE (`extended`) | Scalar I64 | 19×7 | 788 | `f127bb40b2b72733c63eb23c210bcbc2` |
+| `t2_f13_ordered_f64_gray` | T2 | filter 13 ORDERED_WIDE (`extended`) | Gray F64 | 19×7 | 615 | `7f37387f820a30abfdbb43d47845e1e4` |
 | `t2_f14_planar_u32_rgba` | T2 | filter 14 PLANAR_WIDE (`extended`) | Rgba U32 | 19×9 | 2234 | `6e781d617365907746df6e1ea25cd1fb` |
 | `t2_f14_planar_i32_rgb` | T2 | filter 14 PLANAR_WIDE (`extended`) | Rgb I32 | 19×9 | 1730 | `ac4223c171374341d732a0d4b964ca0d` |
 | `t2_f14_planar_f32_grayalpha` | T2 | filter 14 PLANAR_WIDE (`extended` specials) | GrayAlpha F32 | 19×9 | 1051 | `d506f899eed806c5a326ab1550347fd5` |
-| `t2_f14_planar_u64_gray` | T2 | filter 14 PLANAR_WIDE (64-bit provisional) | Gray U64 | 19×9 | 1203 | `d09fd18ea42dbd112a4d8dd222a3e77c` |
-| `t2_f14_planar_i64_rgb` | T2 | filter 14 PLANAR_WIDE (64-bit provisional) | Rgb I64 | 11×9 | 1986 | `c86b6de9054eefdf98580f8fd68c7914` |
-| `t2_f14_planar_f64_rgba` | T2 | filter 14 PLANAR_WIDE (64-bit provisional) | Rgba F64 | 11×9 | 1358 | `85b21f0456de074bbcb7e5a7d0cc515e` |
+| `t2_f14_planar_u64_gray` | T2 | filter 14 PLANAR_WIDE (`extended`) | Gray U64 | 19×9 | 1203 | `d09fd18ea42dbd112a4d8dd222a3e77c` |
+| `t2_f14_planar_i64_rgb` | T2 | filter 14 PLANAR_WIDE (`extended`) | Rgb I64 | 11×9 | 1986 | `c86b6de9054eefdf98580f8fd68c7914` |
+| `t2_f14_planar_f64_rgba` | T2 | filter 14 PLANAR_WIDE (`extended`) | Rgba F64 | 11×9 | 1358 | `85b21f0456de074bbcb7e5a7d0cc515e` |
 | `t2_f15_rowmix_rgb8` | T2 | filter 15 ZSTD_ROWMIX | Rgb U8 | 35×11 | 1225 | `f6f0802e16f728b635f6305969a733e0` |
 | `t2_f15_rowmix_rgba8` | T2 | filter 15 ZSTD_ROWMIX | Rgba U8 | 35×11 | 1611 | `2e7136ddd1f5c664e6b09f05726588aa` |
 | `t2_f16_rowmix_sg_rgb8` | T2 | filter 16 ZSTD_ROWMIX_SG | Rgb U8 | 35×11 | 1225 | `f6f0802e16f728b635f6305969a733e0` |
@@ -2474,12 +2516,12 @@ keeping all channels at the same byte significance contiguous:
 | `t2_f18_planar_plain_scalar_u16` | T2 | filter 18 PLANAR_PLAIN | Scalar U16 | 35×11 | 835 | `1742c9570bdd6cad92cd46d5070c8024` |
 | `t2_f18_planar_plain_rgb_i8` | T2 | filter 18 PLANAR_PLAIN (`extended` sign-flip) | Rgb I8 | 35×11 | 1225 | `3403cda4fe033c76917a7782bffe218c` |
 | `t2_f18_planar_plain_rgba_i16` | T2 | filter 18 PLANAR_PLAIN (`extended` sign-flip) | Rgba I16 | 35×11 | 3153 | `5772031f1946b2a9d0c7e8dbcf305992` |
-| `t2_f19_raw_planes_ga_u8` | T2 | filter 19 ZSTD_RAW_PLANES *(study-only)* | GrayAlpha U8 | 35×11 | 838 | `83260d703abb4380e7f18347cb035de0` |
-| `t2_f19_raw_planes_rgb_u8` | T2 | filter 19 ZSTD_RAW_PLANES *(study-only)* | Rgb U8 | 35×11 | 1222 | `1e259f796319d4ff31ca1e4a49b38924` |
-| `t2_f19_raw_planes_cmyk_u8` | T2 | filter 19 ZSTD_RAW_PLANES *(study-only)* | Cmyk U8 | 35×11 | 1608 | `4f5430fb4b71e96cd23efe2184a1fc57` |
-| `t2_f19_raw_planes_rgba_i8` | T2 | filter 19 ZSTD_RAW_PLANES *(study-only, ext)* | Rgba I8 | 35×11 | 1609 | `97a4115515c29390456a69a3974defb0` |
-| `t2_f20_opaque_rgba_wrap_planar` | T2 | filter 20 OPAQUE_RGBA_RGB(7) *(study-only)* | Rgba U8 | 35×11 | 1233 | `54400765b9a3609f52fb6d8a2d85fe3d` |
-| `t2_f20_opaque_rgba_wrap_pal_c1` | T2 | filter 20 OPAQUE_RGBA_RGB(17 C=1) *(study-only)* | Rgba U8 | 19×7 | 62 | `f5ad4978e681ff59efa965d0e65ea28a` |
+| `t2_f19_raw_planes_ga_u8` | T2 | filter 19 ZSTD_RAW_PLANES | GrayAlpha U8 | 35×11 | 838 | `83260d703abb4380e7f18347cb035de0` |
+| `t2_f19_raw_planes_rgb_u8` | T2 | filter 19 ZSTD_RAW_PLANES | Rgb U8 | 35×11 | 1222 | `1e259f796319d4ff31ca1e4a49b38924` |
+| `t2_f19_raw_planes_cmyk_u8` | T2 | filter 19 ZSTD_RAW_PLANES | Cmyk U8 | 35×11 | 1608 | `4f5430fb4b71e96cd23efe2184a1fc57` |
+| `t2_f19_raw_planes_rgba_i8` | T2 | filter 19 ZSTD_RAW_PLANES (`extended`) | Rgba I8 | 35×11 | 1609 | `97a4115515c29390456a69a3974defb0` |
+| `t2_f20_opaque_rgba_wrap_planar` | T2 | filter 20 OPAQUE_RGBA_RGB(7) | Rgba U8 | 35×11 | 1233 | `54400765b9a3609f52fb6d8a2d85fe3d` |
+| `t2_f20_opaque_rgba_wrap_pal_c1` | T2 | filter 20 OPAQUE_RGBA_RGB(17 C=1) | Rgba U8 | 19×7 | 62 | `f5ad4978e681ff59efa965d0e65ea28a` |
 | `t2_f21_pal_rowmix_rgb8_c1` | T2 | filter 21 ZSTD_PALETTE_ROWMIX C=1 | Rgb U8 | 19×7 | 60 | `9fa5f846fe243f81b0a421d7c977ced3` |
 | `t2_f21_pal_rowmix_rgb8` | T2 | filter 21 ZSTD_PALETTE_ROWMIX C=12 | Rgb U8 | 35×11 | 492 | `a916acdfe7c344f66c64f3474b9415e5` |
 | `t2_f21_pal_rowmix_rgba8_c1` | T2 | filter 21 ZSTD_PALETTE_ROWMIX C=1 | Rgba U8 | 19×7 | 62 | `e459dbc21451ae673d6725cb40768e11` |
@@ -2492,8 +2534,24 @@ keeping all channels at the same byte significance contiguous:
 | `t1_k8_s0_scalar_u8_raw` | T1 | kind 8/0 Scalar U8 Raw | Scalar U8 | 35×11 | 446 | `7c065e96a56ce5e1c1446ad8c91b3c85` |
 | `t1_k8_s1_scalar_u8_rowmix` | T1 | kind 8/1 Scalar U8 RowMix M2 | Scalar U8 | 35×11 | 449 | `7c065e96a56ce5e1c1446ad8c91b3c85` |
 | `t1_k10_scalar_u16` | T1 | kind 10 Wide16Split Scalar U16 sg=0 | Scalar U16 | 35×11 | 834 | `f32d06ee022763436645ddd46b2c5513` |
+| `t1_k15_f0_grayalpha8_raw` | T1 | kind 15 GenericSplit flags=0 raw | GrayAlpha U8 | 35×11 | 686 | `5096db85b03e7948c7e4a4dfd4bb0c11` |
+| `t1_k15_f1_grayalpha8_bplanes` | T1 | kind 15 GenericSplit flags=1 byte-planes | GrayAlpha U8 | 35×11 | 691 | `5096db85b03e7948c7e4a4dfd4bb0c11` |
+| `t1_k15_f2_grayalpha8_rowmix` | T1 | kind 15 GenericSplit flags=2 byte-planes+rowmix | GrayAlpha U8 | 35×11 | 683 | `5096db85b03e7948c7e4a4dfd4bb0c11` |
+| `t1_k15_f1_rgb_f32_bplanes` | T1 | kind 15 GenericSplit flags=1 (`extended`) | Rgb F32 | 19×9 | 2136 | `88fe2c32c826fedf22cf0c9a0ff2a838` |
+| `t1_k15_f2_gray_f64_rowmix` | T1 | kind 15 GenericSplit flags=2 (`extended`) | Gray F64 | 19×7 | 1151 | `69de9beba928c9693d3c6246c09d4e98` |
+| `t1_k15_f2_cmyk8_rowmix` | T1 | kind 15 GenericSplit flags=2 | Cmyk U8 | 35×11 | 1240 | `d104a68f076eb5d680fcec052683cc45` |
+| `t1_k0_perceptual8_raw_planes` | T1 | kind 0 RawPlanes Perceptual U8 | Perceptual U8 | 35×11 | 989 | `967d5bb902177f8bdc31784509c3d037` |
+| `t1_k10_grayalpha16` | T1 | kind 10 Wide16Split GrayAlpha U16 sg=0 | GrayAlpha U16 | 35×11 | 1244 | `77c5d40c560e8ad2bb7b3500025adb71` |
+| `t1_k10_cmyk_i16` | T1 | kind 10 Wide16Split Cmyk I16 sg=0 (`extended`) | Cmyk I16 | 35×11 | 2267 | `51858bd1aada7927d33cc7eb62679c60` |
+| `t2_f3_vdelta_scalar8` | T2 | filter 3 VDELTA_GRAY8 Scalar U8 | Scalar U8 | 35×11 | 477 | `f92c69490c7b50b13a520204d1273d05` |
+| `t2_f9_planar_scalar8` | T2 | filter 9 PLANAR_GRAY8 Scalar U8 | Scalar U8 | 35×11 | 455 | `1c33a0cd5e0b209e5948b4c51461b0b8` |
+| `t2_f22_span8_gray16` | T2 | filter 22 SPAN8_SKIP Gray U16 (`bpp=2`) | Gray U16 | 69×13 | 1751 | `b6bf5c4957622f46a4d91479c265080f` |
+| `t2_f22_span8_grayalpha8` | T2 | filter 22 SPAN8_SKIP GrayAlpha U8 (`bpp=2`) | GrayAlpha U8 | 69×13 | 1750 | `b1d1b031ec1ab43bea7e6587845dce66` |
+| `t2_f22_span8_scalar_u32` | T2 | filter 22 SPAN8_SKIP Scalar U32 (`bpp=4`, `extended`) | Scalar U32 | 69×13 | 3377 | `efc72980e95b0156761a76d213c5ecaf` |
+| `t2_f22_span8_scalar_f32` | T2 | filter 22 SPAN8_SKIP Scalar F32 (`bpp=4`, `extended`) | Scalar F32 | 69×13 | 3377 | `10a81b204d6f33124035bbe086d2f027` |
+| `t2_f19_raw_planes_perceptual8` | T2 | filter 19 ZSTD_RAW_PLANES Perceptual U8 | Perceptual U8 | 35×11 | 1251 | `5a29c268708d389eeb8595bb417a2b6f` |
 
-#### Inter-frame positive vectors (31 2-frame animations; full hashes in `MANIFEST_INTER_POS.tsv`)
+#### Inter-frame positive vectors (40 2-frame animations; full hashes in `MANIFEST_INTER_POS.tsv`)
 
 | Vector (`pos/<name>.imi`) | Tag | Coverage | Format | `w×h` | Bytes | Frame 1 pixel XXH3-128 |
 |---|---|---|---|---|---|---|
@@ -2528,16 +2586,25 @@ keeping all channels at the same byte significance contiguous:
 | `inter_t2_f26_rgba8_minlz` | T2 | filter 26 TempSpan8Delta (MinLZ, y=0 delta) | Rgba U8 | 35×13 | 2276 | `01b541a4d6cce5ed0b0494a3b1d673da` |
 | `inter_t2_f25_all_kept_rows_scalar_u8` | T2 | filter 25 TempSpan8Up all rows kept (coded_rows=0) | Scalar U8 | 19×11 | 358 | `e6789f6eb4cbee60fc12d7c241744471` |
 | `inter_hyb_t1_t2_multigroup_rgb8` | HYB | Tag 1 k11..14 + Tag 2 f23..26 multi-group (8 groups, 4 tiles) | Rgb U8 | 70×48 | 14903 | `f1592d94f9c946610263a13421416f09` |
+| `inter_t1_k11_grayalpha8_temp_sub` | T1 | kind 11 TempSub GrayAlpha U8 (inter) | GrayAlpha U8 | 35×13 | 1093 | `92fd1508227d847f746506b270ccd28d` |
+| `inter_t1_k11_rgb_f32_temp_sub` | T1 | kind 11 TempSub Rgb F32 (inter, `extended`) | Rgb F32 | 19×11 | 2832 | `51a17eb1ae65a30e5da956f64af7c2c6` |
+| `inter_t1_k13_gray16_span8_up` | T1 | kind 13 TempSpan8Up Gray U16 (`bpp=2`) | Gray U16 | 35×13 | 1197 | `fbcf60b8a78d462f8c644a7fea0401fa` |
+| `inter_t1_k14_grayalpha8_span8_delta` | T1 | kind 14 TempSpan8Delta GrayAlpha U8 (`bpp=2`) | GrayAlpha U8 | 35×13 | 1142 | `a645be3d6184936cb8d3e198728f9669` |
+| `inter_t1_k13_scalar_u32_span8_up` | T1 | kind 13 TempSpan8Up Scalar U32 (`bpp=4`, `extended`) | Scalar U32 | 35×13 | 2090 | `7b3a7d47234040d2ff36d014ef62e575` |
+| `inter_t2_f25_grayalpha8_span8_up` | T2 | filter 25 TempSpan8Up GrayAlpha U8 (`bpp=2`) | GrayAlpha U8 | 35×13 | 1408 | `de727ee7809e9023fd6efb19e7396797` |
+| `inter_t2_f26_gray16_span8_delta` | T2 | filter 26 TempSpan8Delta Gray U16 (`bpp=2`) | Gray U16 | 35×13 | 1349 | `e846e195f1ac36eb3c5d30e0fb1e2644` |
+| `inter_t2_f25_scalar_f32_span8_up` | T2 | filter 25 TempSpan8Up Scalar F32 (`bpp=4`, `extended`) | Scalar F32 | 35×13 | 2380 | `e4865f39aeee70621f7ce92821817817` |
+| `inter_t2_f26_scalar_u32_span8_delta` | T2 | filter 26 TempSpan8Delta Scalar U32 (`bpp=4`, `extended`) | Scalar U32 | 35×13 | 2268 | `745e4ec761326c75c26338f5830eb4aa` |
 
-#### Negative vectors (118 files: 103 standalone in `MANIFEST_NEG.tsv` + 15 inter in `MANIFEST_INTER_NEG.tsv`)
+#### Negative vectors (120 files: 104 standalone in `MANIFEST_NEG.tsv` + 16 inter in `MANIFEST_INTER_NEG.tsv`)
 
 | Category | Count | Expected error class | Examples (`neg/<name>.imi`) |
 |---|---|---|---|
-| Unknown / unassigned IDs, codecs, and tags | 13 | `Corrupt` | `neg_t1_unknown_kind_{15,255}`, `neg_t1_rgba8_opaque_old_block2d_k8`, `neg_t2_unknown_filter_{27,255}`, `neg_t2_unknown_codec_2`, `neg_t2_reserved_codec_bit7_0x80`, `neg_hyb_unknown_group_tag_{3,255}`, `neg_hyb_disabled_group_tag_0`, `neg_hyb_missing_group_tag` |
+| Unknown / unassigned IDs, codecs, and tags | 13 | `Corrupt` | `neg_t1_unknown_kind_{16,255}`, `neg_t1_rgba8_opaque_old_block2d_k8`, `neg_t2_unknown_filter_{27,255}`, `neg_t2_unknown_codec_2`, `neg_t2_reserved_codec_bit7_0x80`, `neg_hyb_unknown_group_tag_{3,255}`, `neg_hyb_disabled_group_tag_0`, `neg_hyb_missing_group_tag` |
 | Inter-only IDs on intra frames & opaque wrappers | 12 | `Corrupt` | `neg_t1_k{11,12,13,14}_inter_false`, `neg_t1_unknown_kind_11`, `neg_t2_f{23,24,25,26}_inter_false`, `neg_t2_unknown_filter_23`, `neg_t1_k9_s0_opaque_inter_inner`, `neg_t2_f20_opaque_inter_inner` |
-| Wrong layout / format mismatch | 14 | `Corrupt` | `neg_t1_rgb_kind0_on_{gray8,rgba8}`, `neg_t1_wide16_sg_on_gray16`, `neg_t1_setup_{grayalpha,u32}`, `neg_t2_f1_rgb8_on_rgba8`, `neg_t2_f13_on_u8`, `neg_t2_f14_on_u8`, `neg_t2_f17_pal_on_rgba8`, `neg_t2_f19_rawplanes_on_gray8`, `neg_t2_f20_opaque_{wrap_rgba_f2,recursive_20}`, `neg_t2_f22_span8_on_{gray8,rgb16}` |
-| Setup / feature gating / shared context | 14 | `Corrupt` (12), `Unsupported` (2) | `neg_setup_{t1,t2}_missing_feat{34,36}`, `neg_setup_t1_dict_{without_bit5,missing_feat35}`, `neg_setup_{t1,t2}_with_quick_bits`, `neg_setup_quick_lanes_2`, `neg_setup_unknown_present_bit9` (`Unsupported`), `neg_setup_unknown_feat37` (`Unsupported`), `neg_t1_dict_{flags_0,flags_reserved_0x02,bad_magic,trailing_byte,zero_id_in_shared_context}` |
+| Wrong layout / geometry mismatch | 14 | `Corrupt` | `neg_t1_rgb_kind0_on_{gray8,rgba8}`, `neg_t1_wide16_sg_on_gray16`, `neg_t1_k9_s0_opaque_on_cmyk8`, `neg_t2_f1_rgb8_on_rgba8`, `neg_t2_f13_on_u8`, `neg_t2_f14_on_u8`, `neg_t2_f17_pal_on_rgba8`, `neg_t2_f19_rawplanes_on_gray8`, `neg_t2_f20_opaque_{wrap_rgba_f2,recursive_20,on_cmyk8}`, `neg_t2_f22_span8_on_{rgb16,rgba16}` |
+| Setup / feature gating / shared context | 14 | `Corrupt` (12), `Unsupported` (2) | `neg_setup_{t1,t2}_missing_feat{34,36}`, `neg_setup_t1_dict_{without_bit5,missing_feat35}`, `neg_setup_{t1,t2}_with_quick_bits`, `neg_setup_quick_lanes_2`, `neg_setup_unknown_present_bit9` (`Unsupported`), `neg_setup_unknown_feat39` (`Unsupported`), `neg_t1_dict_{flags_0,flags_reserved_0x02,bad_magic,trailing_byte,zero_id_in_shared_context}` |
 | Truncated packets & trailing bytes | 15 | `Corrupt` | `neg_t1_{empty_body,truncated_frame,trailing_byte_after_frame,concatenated_second_frame,pal_c1_trailing_byte,rgba_pal_c1_trailing_byte}`, `neg_t2_{empty_body,missing_codec_byte,misa_truncated,misa_trailing_byte,minlz_classic_truncated,minlz_classic_trailing_byte,minlz_simd_truncated,f17_pal_c1_trailing_byte,f21_pal_c1_trailing_byte}` |
 | Bad sizes, Zstd frame constraints, & geometry caps | 16 | `Corrupt` (11), `TooLarge` (5) | `neg_t1_{fcs_mismatch,non_single_segment,checksum_flag_set,reserved_block_type_3,dict_id_without_context,dict_id_zero_without_context,dict_id_zero_with_context,wrong_dict_id}`, `neg_t1_geometry_too_large` (`TooLarge`), `neg_t2_geometry_{pixels,bytes}_too_large` (`TooLarge`), `neg_hyb_t1_t2_quick_{t1,both}_geom_too_large` (`TooLarge`), `neg_t2_{misa_oversized_header,misa_wrong_fixed_len,minlz_wrong_fixed_len}` |
-| Invalid intra filter internals | 19 | `Corrupt` | `neg_t1_m2_{row0_up,nonzero_tail}`, `neg_t1_m4_{row0_paeth,invalid_mode_7,nonzero_tail}`, `neg_t1_{packed_rowmix,wide16}_bad_flags_2`, `neg_t1_pal_{packed_nonzero_tail,packed_index_oob,rowmix_row0_xorup,rowmix_index_oob}`, `neg_t2_planar_{row0_north,nonzero_tail}`, `neg_t2_span8_{row0_copy,row_flags_tail,ops_tail,copy_up1_row0,copy_left8_x0,short_solids}` |
-| Invalid inter frames (`MANIFEST_INTER_NEG.tsv`) | 15 | `Corrupt` | `neg_inter_{t1_k13,t2_f25}_copy_up1_row0`, `neg_inter_{t1_k13,t2_f25}_row_flags_tail`, `neg_inter_{t1_k14,t2_f26}_ops_tail`, `neg_inter_{t1_k13,t2_f26}_bad_body_len`, `neg_inter_t1_k12_on_gray8`, `neg_inter_t2_f24_on_scalar_u8`, `neg_inter_t1_k13_on_rgb16`, `neg_inter_t2_f25_on_grayalpha_u8`, `neg_inter_t2_f26_on_rgb16`, `neg_inter_{t1_k11,t2_f23}_wrong_len` |
+| Invalid intra filter internals | 20 | `Corrupt` | `neg_t1_m2_{row0_up,nonzero_tail}`, `neg_t1_m4_{row0_paeth,invalid_mode_7,nonzero_tail}`, `neg_t1_{packed_rowmix,wide16}_bad_flags_2`, `neg_t1_k15_bad_flags_3`, `neg_t1_pal_{packed_nonzero_tail,packed_index_oob,rowmix_row0_xorup,rowmix_index_oob}`, `neg_t2_planar_{row0_north,nonzero_tail}`, `neg_t2_span8_{row0_copy,row_flags_tail,ops_tail,copy_up1_row0,copy_left8_x0,short_solids}` |
+| Invalid inter frames (`MANIFEST_INTER_NEG.tsv`) | 16 | `Corrupt` | `neg_inter_{t1_k13,t2_f25}_copy_up1_row0`, `neg_inter_{t1_k13,t2_f25}_row_flags_tail`, `neg_inter_{t1_k14,t2_f26}_ops_tail`, `neg_inter_{t1_k13,t2_f26}_bad_body_len`, `neg_inter_t1_k12_on_{gray8,grayalpha8}`, `neg_inter_t2_f24_on_scalar_u8`, `neg_inter_t1_k13_on_rgb16`, `neg_inter_t2_f25_on_rgba16`, `neg_inter_t2_f26_on_rgb16`, `neg_inter_{t1_k11,t2_f23}_wrong_len` |

@@ -2040,32 +2040,6 @@ fn compress_fast_lz_packet(
 
 #[cfg(feature = "encode")]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn encode_direct(
-    image: ImageRef<'_>,
-    meta: &Metadata,
-    cfg: &EncodeConfig,
-    preset: FastLzPreset,
-    reference: Option<(&[u8], usize)>,
-    previews: &[Vec<u8>],
-    checksum: Option<crate::HashAlgorithm>,
-    pulse: &dyn Pulse,
-) -> Result<Vec<u8>, Error> {
-    encode_direct_inter(
-        image,
-        meta,
-        cfg,
-        preset,
-        reference,
-        previews,
-        checksum,
-        super::inter_delta::InterProbeMode::Video,
-        pulse,
-    )
-    .map(|(bytes, _)| bytes)
-}
-
-#[cfg(feature = "encode")]
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_direct_inter(
     image: ImageRef<'_>,
     meta: &Metadata,

@@ -94,7 +94,7 @@ pub fn decode_v4_filter_image_with_ref(
     if matches!(sample_code, 8..=10) && (features & FEAT_WIDE_SAMPLES) == 0 {
         return Err(corrupt("64-bit sample without wide_samples feature"));
     }
-    if matches!(channels_code, 5..=8) && (features & FEAT_PIXEL_MODELS) == 0 {
+    if matches!(channels_code, 5..=10) && (features & FEAT_PIXEL_MODELS) == 0 {
         return Err(corrupt("native pixel model without pixel_models feature"));
     }
 
@@ -527,38 +527,14 @@ fn independent_spec_oracle_decodes_every_positive_vector_bit_exact() {
 fn independent_spec_oracle_rejects_every_negative_vector_with_matching_error_class() {
     assert!(!NEG_VECTORS.is_empty());
     for v in NEG_VECTORS {
-        let expect = {
-            #[cfg(not(feature = "extended"))]
-            if v.name == "neg_t1_setup_u32" {
-                NegError::Unsupported
-            } else {
-                v.expect
-            }
-            #[cfg(feature = "extended")]
-            {
-                v.expect
-            }
-        };
-        // Bit 37 (`ParametricCicp`) and bit 38 (`Planar`) are now assigned;
-        // lift `neg_setup_unknown_feat37` in-memory to bit 39 (`0x06` -> `0x12`).
-        let owned_bytes;
-        let bytes: &[u8] = if v.name == "neg_setup_unknown_feat37" {
-            let mut patched = v.bytes.to_vec();
-            assert_eq!(patched[16], 0x06);
-            patched[16] = 0x12;
-            owned_bytes = patched;
-            &owned_bytes
-        } else {
-            v.bytes
-        };
-        let err = decode_v4_filter_image(bytes).expect_err(&format!(
+        let err = decode_v4_filter_image(v.bytes).expect_err(&format!(
             "spec oracle unexpectedly accepted negative vector {}",
             v.name
         ));
         assert_eq!(
-            err.0, expect,
+            err.0, v.expect,
             "negative vector {} spec oracle error class mismatch: got {:?} ({}), expected {:?}",
-            v.name, err.0, err.1, expect
+            v.name, err.0, err.1, v.expect
         );
     }
 }

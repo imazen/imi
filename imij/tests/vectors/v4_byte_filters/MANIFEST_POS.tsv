@@ -77,12 +77,12 @@ t2_f18_planar_plain_oklaba_f16	T2	filter 18 PLANAR_PLAIN	OklabAlpha	F16	35	11	fa
 t2_f18_planar_plain_scalar_u16	T2	filter 18 PLANAR_PLAIN	Scalar	U16	35	11	false	false	835	1742c9570bdd6cad92cd46d5070c8024
 t2_f18_planar_plain_rgb_i8	T2	filter 18 PLANAR_PLAIN	Rgb	I8	35	11	true	false	1225	3403cda4fe033c76917a7782bffe218c
 t2_f18_planar_plain_rgba_i16	T2	filter 18 PLANAR_PLAIN	Rgba	I16	35	11	true	false	3153	5772031f1946b2a9d0c7e8dbcf305992
-t2_f19_raw_planes_ga_u8	T2	filter 19 ZSTD_RAW_PLANES (study-only)	GrayAlpha	U8	35	11	false	false	838	83260d703abb4380e7f18347cb035de0
-t2_f19_raw_planes_rgb_u8	T2	filter 19 ZSTD_RAW_PLANES (study-only)	Rgb	U8	35	11	false	false	1222	1e259f796319d4ff31ca1e4a49b38924
-t2_f19_raw_planes_cmyk_u8	T2	filter 19 ZSTD_RAW_PLANES (study-only)	Cmyk	U8	35	11	false	false	1608	4f5430fb4b71e96cd23efe2184a1fc57
-t2_f19_raw_planes_rgba_i8	T2	filter 19 ZSTD_RAW_PLANES (study-only)	Rgba	I8	35	11	true	false	1609	97a4115515c29390456a69a3974defb0
-t2_f20_opaque_rgba_wrap_planar	T2	filter 20 ZSTD_OPAQUE_RGBA_RGB(7) (study-only)	Rgba	U8	35	11	false	false	1233	54400765b9a3609f52fb6d8a2d85fe3d
-t2_f20_opaque_rgba_wrap_pal_c1	T2	filter 20 ZSTD_OPAQUE_RGBA_RGB(17 C=1) (study-only)	Rgba	U8	19	7	false	false	62	f5ad4978e681ff59efa965d0e65ea28a
+t2_f19_raw_planes_ga_u8	T2	filter 19 ZSTD_RAW_PLANES	GrayAlpha	U8	35	11	false	false	838	83260d703abb4380e7f18347cb035de0
+t2_f19_raw_planes_rgb_u8	T2	filter 19 ZSTD_RAW_PLANES	Rgb	U8	35	11	false	false	1222	1e259f796319d4ff31ca1e4a49b38924
+t2_f19_raw_planes_cmyk_u8	T2	filter 19 ZSTD_RAW_PLANES	Cmyk	U8	35	11	false	false	1608	4f5430fb4b71e96cd23efe2184a1fc57
+t2_f19_raw_planes_rgba_i8	T2	filter 19 ZSTD_RAW_PLANES	Rgba	I8	35	11	true	false	1609	97a4115515c29390456a69a3974defb0
+t2_f20_opaque_rgba_wrap_planar	T2	filter 20 ZSTD_OPAQUE_RGBA_RGB(7)	Rgba	U8	35	11	false	false	1233	54400765b9a3609f52fb6d8a2d85fe3d
+t2_f20_opaque_rgba_wrap_pal_c1	T2	filter 20 ZSTD_OPAQUE_RGBA_RGB(17 C=1)	Rgba	U8	19	7	false	false	62	f5ad4978e681ff59efa965d0e65ea28a
 t2_f21_pal_rowmix_rgb8_c1	T2	filter 21 ZSTD_PALETTE_ROWMIX C=1	Rgb	U8	19	7	false	false	60	9fa5f846fe243f81b0a421d7c977ced3
 t2_f21_pal_rowmix_rgb8	T2	filter 21 ZSTD_PALETTE_ROWMIX C=12	Rgb	U8	35	11	false	false	492	a916acdfe7c344f66c64f3474b9415e5
 t2_f21_pal_rowmix_rgba8_c1	T2	filter 21 ZSTD_PALETTE_ROWMIX C=1	Rgba	U8	19	7	false	false	62	e459dbc21451ae673d6725cb40768e11
@@ -95,3 +95,19 @@ hyb_t1_t2_quick_t2_only_geom	HYB	Quick Tag 1 + Tag 2 hybrid where group fits Tag
 t1_k8_s0_scalar_u8_raw	T1	kind 8/0 Scalar U8 Raw	Scalar	U8	35	11	false	false	446	7c065e96a56ce5e1c1446ad8c91b3c85
 t1_k8_s1_scalar_u8_rowmix	T1	kind 8/1 Scalar U8 RowMix M2	Scalar	U8	35	11	false	false	449	7c065e96a56ce5e1c1446ad8c91b3c85
 t1_k10_scalar_u16	T1	kind 10 Wide16Split Scalar U16 sg=0	Scalar	U16	35	11	false	false	834	f32d06ee022763436645ddd46b2c5513
+t1_k15_f0_grayalpha8_raw	T1	kind 15 GenericSplit flags=0 raw	GrayAlpha	U8	35	11	false	false	686	5096db85b03e7948c7e4a4dfd4bb0c11
+t1_k15_f1_grayalpha8_bplanes	T1	kind 15 GenericSplit flags=1 byte-planes	GrayAlpha	U8	35	11	false	false	691	5096db85b03e7948c7e4a4dfd4bb0c11
+t1_k15_f2_grayalpha8_rowmix	T1	kind 15 GenericSplit flags=2 byte-planes+rowmix	GrayAlpha	U8	35	11	false	false	683	5096db85b03e7948c7e4a4dfd4bb0c11
+t1_k15_f1_rgb_f32_bplanes	T1	kind 15 GenericSplit flags=1 Rgb F32	Rgb	F32	19	9	true	false	2136	88fe2c32c826fedf22cf0c9a0ff2a838
+t1_k15_f2_gray_f64_rowmix	T1	kind 15 GenericSplit flags=2 Gray F64	Gray	F64	19	7	true	false	1151	69de9beba928c9693d3c6246c09d4e98
+t1_k15_f2_cmyk8_rowmix	T1	kind 15 GenericSplit flags=2 Cmyk U8	Cmyk	U8	35	11	false	false	1240	d104a68f076eb5d680fcec052683cc45
+t1_k0_perceptual8_raw_planes	T1	kind 0 RawPlanes Perceptual U8	Perceptual	U8	35	11	false	false	989	967d5bb902177f8bdc31784509c3d037
+t1_k10_grayalpha16	T1	kind 10 Wide16Split GrayAlpha U16 sg=0	GrayAlpha	U16	35	11	false	false	1244	77c5d40c560e8ad2bb7b3500025adb71
+t1_k10_cmyk_i16	T1	kind 10 Wide16Split Cmyk I16 sg=0	Cmyk	I16	35	11	true	false	2267	51858bd1aada7927d33cc7eb62679c60
+t2_f3_vdelta_scalar8	T2	filter 3 VDELTA_GRAY8 Scalar U8	Scalar	U8	35	11	false	false	477	f92c69490c7b50b13a520204d1273d05
+t2_f9_planar_scalar8	T2	filter 9 PLANAR_GRAY8 Scalar U8	Scalar	U8	35	11	false	false	455	1c33a0cd5e0b209e5948b4c51461b0b8
+t2_f22_span8_gray16	T2	filter 22 SPAN8_SKIP Gray U16 (bpp=2)	Gray	U16	69	13	false	false	1751	b6bf5c4957622f46a4d91479c265080f
+t2_f22_span8_grayalpha8	T2	filter 22 SPAN8_SKIP GrayAlpha U8 (bpp=2)	GrayAlpha	U8	69	13	false	false	1750	b1d1b031ec1ab43bea7e6587845dce66
+t2_f22_span8_scalar_u32	T2	filter 22 SPAN8_SKIP Scalar U32 (bpp=4)	Scalar	U32	69	13	true	false	3377	efc72980e95b0156761a76d213c5ecaf
+t2_f22_span8_scalar_f32	T2	filter 22 SPAN8_SKIP Scalar F32 (bpp=4)	Scalar	F32	69	13	true	false	3377	10a81b204d6f33124035bbe086d2f027
+t2_f19_raw_planes_perceptual8	T2	filter 19 ZSTD_RAW_PLANES Perceptual U8	Perceptual	U8	35	11	false	false	1251	5a29c268708d389eeb8595bb417a2b6f

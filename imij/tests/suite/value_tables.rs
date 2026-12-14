@@ -398,6 +398,7 @@ fn malformed_value_tables_are_corrupt() {
         })
         .collect();
     let file = imij::ImiEncoderConfig::default()
+        .tune_lossless(|t| t.allow_zstd_groups = false)
         .encode_samples(
             imij::ImageRef::new(&raw, info.row_bytes(), &info),
             &Metadata::default(),

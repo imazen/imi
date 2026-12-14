@@ -743,7 +743,10 @@ fn fast_lz_groups_every_format_filter_and_mode() {
                     };
                     let px_len = g.row_bytes() * rows;
                     let mut pixels: Vec<u8> = (0..px_len).map(|i| (i * 13 + i / 7) as u8).collect();
-                    if matches!(filter, 17 | 21) && ch == Channels::Rgb && st == SampleType::U8 {
+                    if matches!(filter, 17 | 21)
+                        && ch.count() == 3
+                        && matches!(st, SampleType::U8 | SampleType::I8)
+                    {
                         for px in pixels.as_chunks_mut::<3>().0.iter_mut() {
                             let idx = (usize::from(px[0])
                                 + usize::from(px[1]) * 3
@@ -751,7 +754,10 @@ fn fast_lz_groups_every_format_filter_and_mode() {
                                 % 43;
                             *px = [(idx * 3) as u8, (idx * 7) as u8, (idx * 13) as u8];
                         }
-                    } else if filter == 21 && ch == Channels::Rgba && st == SampleType::U8 {
+                    } else if filter == 21
+                        && ch.count() == 4
+                        && matches!(st, SampleType::U8 | SampleType::I8)
+                    {
                         for px in pixels.as_chunks_mut::<4>().0.iter_mut() {
                             let idx = (usize::from(px[0])
                                 + usize::from(px[1]) * 3
@@ -765,7 +771,11 @@ fn fast_lz_groups_every_format_filter_and_mode() {
                                 if idx % 3 == 0 { 255 } else { (idx * 17) as u8 },
                             ];
                         }
-                    } else if filter == 20 && ch == Channels::Rgba && st == SampleType::U8 {
+                    } else if filter == 20
+                        && ch.count() == 4
+                        && ch.has_alpha()
+                        && st == SampleType::U8
+                    {
                         for px in pixels.as_chunks_mut::<4>().0.iter_mut() {
                             px[3] = 255;
                         }

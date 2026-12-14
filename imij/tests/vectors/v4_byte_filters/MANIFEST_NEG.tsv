@@ -15,8 +15,6 @@ neg_hyb_missing_group_tag	Corrupt	46	Multi-coder empty group body missing tag by
 neg_t1_rgb_kind0_on_gray8	Corrupt	518	Tag 1 RGB8 kind 0 on Gray8 image
 neg_t1_rgb_kind0_on_rgba8	Corrupt	518	Tag 1 RGB8 kind 0 on RGBA8 image
 neg_t1_wide16_sg_on_gray16	Corrupt	370	Tag 1 Wide16Split sg=1 on Gray16
-neg_t1_setup_grayalpha	Corrupt	46	Tag 1 setup on unsupported GrayAlpha format
-neg_t1_setup_u32	Corrupt	46	Tag 1 setup on unsupported U32 format
 neg_t2_f1_rgb8_on_rgba8	Corrupt	661	Tag 2 filter 1 PGD_RGB8 on RGBA8
 neg_t2_f13_on_u8	Corrupt	519	Tag 2 filter 13 ORDERED_WIDE on U8
 neg_t2_f14_on_u8	Corrupt	519	Tag 2 filter 14 PLANAR_WIDE on U8
@@ -24,7 +22,6 @@ neg_t2_f17_pal_on_rgba8	Corrupt	61	Tag 2 filter 17 ZSTD_PALETTE on RGBA8
 neg_t2_f19_rawplanes_on_gray8	Corrupt	221	Tag 2 filter 19 ZSTD_RAW_PLANES on Gray8
 neg_t2_f20_opaque_wrap_rgba_f2	Corrupt	662	Tag 2 filter 20 wrapping non-RGB8 filter 2
 neg_t2_f20_opaque_recursive_20	Corrupt	59	Tag 2 filter 20 recursive inner_id 20
-neg_t2_f22_span8_on_gray8	Corrupt	61	Tag 2 filter 22 SPAN8_SKIP on Gray8
 neg_t2_f22_span8_on_rgb16	Corrupt	61	Tag 2 filter 22 SPAN8_SKIP on RGB16
 neg_setup_t1_missing_feat34	Corrupt	512	H_ZSTD_GROUPS without outer feature 34
 neg_setup_t1_dict_without_bit5	Corrupt	2573	H_ZSTD_DICT without H_ZSTD_GROUPS
@@ -34,7 +31,6 @@ neg_setup_t1_with_quick_bits	Corrupt	517	H_ZSTD_GROUPS combined with H_QUICK_BIT
 neg_setup_t2_with_quick_bits	Corrupt	519	H_FAST_LZ combined with H_QUICK_BITS
 neg_setup_quick_lanes_2	Corrupt	519	H_QUICK with lanes=2 (must be 1)
 neg_setup_unknown_present_bit9	Unsupported	519	Unknown/retired setup presence bit 9 (0x200)
-neg_setup_unknown_feat37	Unsupported	519	Unknown/retired outer feature 37
 neg_t1_dict_flags_0	Corrupt	520	SharedZstdContext flags == 0
 neg_t1_dict_flags_reserved_0x02	Corrupt	529	SharedZstdContext reserved flag 0x02
 neg_t1_dict_bad_magic	Corrupt	2572	SharedZstdContext bad RFC 8878 dict magic
@@ -94,7 +90,6 @@ neg_t1_k11_inter_false	Corrupt	58	Tag 1 kind 11 on standalone intra image (inter
 neg_t1_k12_inter_false	Corrupt	58	Tag 1 kind 12 on standalone intra image (inter == false / unknown)
 neg_t1_k13_inter_false	Corrupt	57	Tag 1 kind 13 on standalone intra image (inter == false / unknown)
 neg_t1_k14_inter_false	Corrupt	57	Tag 1 kind 14 on standalone intra image (inter == false / unknown)
-neg_t1_unknown_kind_15	Corrupt	58	Tag 1 kind 15 on standalone intra image (inter == false / unknown)
 neg_t2_f23_inter_false	Corrupt	179	Tag 2 filter 23 on standalone intra image (inter == false / unknown)
 neg_t2_f24_inter_false	Corrupt	179	Tag 2 filter 24 on standalone intra image (inter == false / unknown)
 neg_t2_f25_inter_false	Corrupt	59	Tag 2 filter 25 on standalone intra image (inter == false / unknown)
@@ -102,3 +97,9 @@ neg_t2_f26_inter_false	Corrupt	59	Tag 2 filter 26 on standalone intra image (int
 neg_t2_unknown_filter_27	Corrupt	179	Tag 2 filter 27 on standalone intra image (inter == false / unknown)
 neg_t1_k9_s0_opaque_inter_inner	Corrupt	60	Tag 1 RGBA8 OpaqueRgb wrapping inter kind 11
 neg_t2_f20_opaque_inter_inner	Corrupt	180	Tag 2 ZSTD_OPAQUE_RGBA_RGB wrapping inter filter 23
+neg_setup_unknown_feat39	Unsupported	519	Unknown/unassigned outer feature 39
+neg_t1_unknown_kind_16	Corrupt	79	Tag 1 unassigned kind 16
+neg_t1_k15_bad_flags_3	Corrupt	81	Tag 1 kind 15 GenericSplit invalid flags byte 3
+neg_t1_k9_s0_opaque_on_cmyk8	Corrupt	82	Tag 1 kind 9/0 OpaqueRgb on alpha-less CMYK U8
+neg_t2_f22_span8_on_rgba16	Corrupt	97	Tag 2 filter 22 SPAN8_SKIP on RGBA16 (bpp=8 > 4)
+neg_t2_f20_opaque_on_cmyk8	Corrupt	203	Tag 2 filter 20 ZSTD_OPAQUE_RGBA_RGB on alpha-less CMYK U8

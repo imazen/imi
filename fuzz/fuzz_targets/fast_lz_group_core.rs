@@ -187,18 +187,31 @@ pub fn predictor_planes(filter: u8, ch: Channels) -> usize {
 
 /// Whether the decoder admits `filter` for this format.
 pub fn filter_valid(filter: u8, ch: Channels, st: SampleType) -> bool {
-    if filter == 0 || filter == natural_filter(ch, st) || filter == planar_filter(ch, st) {
-        return true;
-    }
+    let is_1b = matches!(st, SampleType::U8 | SampleType::I8);
+    let is_2b = matches!(st, SampleType::U16 | SampleType::F16 | SampleType::I16);
+    let is_wide = matches!(
+        st,
+        SampleType::U32
+            | SampleType::I32
+            | SampleType::F32
+            | SampleType::U64
+            | SampleType::I64
+            | SampleType::F64
+    );
     match filter {
-        15 | 16 | 21 | 22 => matches!(ch, Channels::Rgb | Channels::Rgba) && st == SampleType::U8,
-        17 => ch == Channels::Rgb && st == SampleType::U8,
-        18 => matches!(
-            st,
-            SampleType::U8 | SampleType::U16 | SampleType::F16 | SampleType::I8 | SampleType::I16
-        ),
-        19 => ch.count() >= 2 && matches!(st, SampleType::U8 | SampleType::I8),
-        20 => ch == Channels::Rgba && st == SampleType::U8,
+        0 => true,
+        1 | 7 | 17 => ch.count() == 3 && is_1b,
+        2 | 8 => ch.count() == 4 && is_1b,
+        3 | 9 => ch.count() == 1 && is_1b,
+        4 | 10 => ch.count() == 3 && is_2b,
+        5 | 11 => ch.count() == 4 && is_2b,
+        6 | 12 => ch.count() == 1 && is_2b,
+        13 | 14 => is_wide,
+        15 | 16 | 21 => matches!(ch.count(), 3 | 4) && is_1b,
+        18 => is_1b || is_2b,
+        19 => ch.count() >= 2 && is_1b,
+        20 => ch.count() == 4 && ch.has_alpha() && st == SampleType::U8,
+        22 => (1..=4).contains(&(ch.count() * st.bytes())),
         _ => false,
     }
 }

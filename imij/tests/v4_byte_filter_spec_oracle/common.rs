@@ -109,10 +109,14 @@ pub(crate) fn channel_count(ch: u8) -> Result<usize, OracleErr> {
     match ch {
         1 | 8 => Ok(1),
         2 => Ok(2),
-        3 | 6 => Ok(3),
-        4 | 5 | 7 => Ok(4),
+        3 | 6 | 9 => Ok(3),
+        4 | 5 | 7 | 10 => Ok(4),
         _ => Err(corrupt("unknown channel code")),
     }
+}
+
+pub(crate) fn channels_has_alpha(ch: u8) -> bool {
+    matches!(ch, 2 | 4 | 7 | 10)
 }
 
 pub(crate) fn sample_bytes(st: u8) -> Result<usize, OracleErr> {
@@ -129,12 +133,28 @@ pub(crate) fn is_extended_sample(st: u8) -> bool {
     !matches!(st, 0..=2)
 }
 
+pub(crate) fn is_1b_sample(st: u8) -> bool {
+    if cfg!(feature = "extended") {
+        matches!(st, 0 | 6)
+    } else {
+        st == 0
+    }
+}
+
+pub(crate) fn is_2b_sample(st: u8) -> bool {
+    if cfg!(feature = "extended") {
+        matches!(st, 1 | 2 | 7)
+    } else {
+        matches!(st, 1 | 2)
+    }
+}
+
 pub(crate) fn t1_supports_format(ch: u8, st: u8) -> bool {
-    matches!(ch, 1 | 3 | 4 | 8) && matches!(st, 0..=2)
+    t2_supports_format(ch, st)
 }
 
 pub(crate) fn t2_supports_format(ch: u8, st: u8) -> bool {
-    let ch_ok = matches!(ch, 1..=8);
+    let ch_ok = matches!(ch, 1..=10);
     let st_ok = if cfg!(feature = "extended") {
         matches!(st, 0..=10)
     } else {
@@ -463,13 +483,13 @@ pub(crate) fn decode_temp_span8_inplace(
     prev: &[u8],
     w: usize,
     h: usize,
-    ch: usize,
+    bpp: usize,
     use_delta: bool,
 ) -> Result<Vec<u8>, OracleErr> {
-    if w == 0 || h == 0 || !matches!(ch, 1 | 3 | 4) {
-        return Err(corrupt("TempSpan8 invalid geometry or channels"));
+    if w == 0 || h == 0 || !(1..=4).contains(&bpp) {
+        return Err(corrupt("TempSpan8 invalid geometry or bpp"));
     }
-    let rb = w * ch;
+    let rb = w * bpp;
     if prev.len() != h * rb {
         return Err(corrupt("TempSpan8 prev buffer mismatch"));
     }
@@ -518,9 +538,9 @@ pub(crate) fn decode_temp_span8_inplace(
             }
         }
     }
-    let solids_bytes = solid_cnt * ch;
-    let deltas_bytes = delta_px * ch;
-    let lits_bytes = lit_px * ch;
+    let solids_bytes = solid_cnt * bpp;
+    let deltas_bytes = delta_px * bpp;
+    let lits_bytes = lit_px * bpp;
     let expected = ops_end + solids_bytes + deltas_bytes + lits_bytes;
     if raw.len() != expected {
         return Err(corrupt("TempSpan8 exact length mismatch"));
@@ -540,15 +560,15 @@ pub(crate) fn decode_temp_span8_inplace(
             oi += 1;
             let x = sx * 8;
             let sw = 8.min(w - x);
-            let dst_start = y * rb + x * ch;
-            let bytes = sw * ch;
+            let dst_start = y * rb + x * bpp;
+            let bytes = sw * bpp;
             match code {
                 0 => {} // KEEP_PREV
                 1 => {
-                    let px = &solids[sp..sp + ch];
-                    sp += ch;
+                    let px = &solids[sp..sp + bpp];
+                    sp += bpp;
                     for k in 0..sw {
-                        out[dst_start + k * ch..dst_start + (k + 1) * ch].copy_from_slice(px);
+                        out[dst_start + k * bpp..dst_start + (k + 1) * bpp].copy_from_slice(px);
                     }
                 }
                 2 => {
@@ -561,7 +581,7 @@ pub(crate) fn decode_temp_span8_inplace(
                         if y == 0 {
                             return Err(corrupt("TempSpan8Up COPY_UP1 on row 0"));
                         }
-                        let src_start = (y - 1) * rb + x * ch;
+                        let src_start = (y - 1) * rb + x * bpp;
                         let tmp = out[src_start..src_start + bytes].to_vec();
                         out[dst_start..dst_start + bytes].copy_from_slice(&tmp);
                     }

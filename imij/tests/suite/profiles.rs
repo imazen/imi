@@ -142,7 +142,7 @@ fn header_reports_the_declared_features() {
     let signed = enc(
         &gray(SampleType::I8),
         &[0x80, 0xff, 0, 1, 0x7f, 42],
-        &imij::ImiEncoderConfig::default(),
+        &imij::ImiEncoderConfig::default().tune_lossless(|t| t.allow_zstd_groups = false),
     );
     let f = header(&signed).unwrap().features;
     assert_eq!(f.iter().collect::<Vec<_>>(), [Feature::SignedSamples]);

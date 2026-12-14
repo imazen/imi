@@ -309,215 +309,278 @@ pub(crate) fn decode_t1_group(
             let prev = prev.ok_or(corrupt(
                 "Tag 1 kind 12 TempSubSgPlanar requires inter == true",
             ))?;
-            if !matches!(ch_code, 3 | 4) || st_code != 0 {
-                return Err(corrupt("Tag 1 kind 12 requires RGB8 or RGBA8"));
+            if !matches!(ch, 3 | 4) || !is_1b_sample(st_code) {
+                return Err(corrupt("Tag 1 kind 12 requires 3/4-ch 1-byte format"));
             }
             let data = decompress_zstd_single_segment(r.rest(), n * ch, shared)?;
             return decode_temp_sub_sg_planar_inplace(&data, prev, w, h, ch);
         }
         13 | 14 => {
             let prev = prev.ok_or(corrupt("Tag 1 TempSpan8 requires inter == true"))?;
-            if !matches!(ch_code, 1 | 3 | 4 | 8) || st_code != 0 {
-                return Err(corrupt(
-                    "Tag 1 TempSpan8 requires Gray8/ScalarU8/RGB8/RGBA8",
-                ));
+            if !t1_supports_format(ch_code, st_code) || !(1..=4).contains(&bpp) {
+                return Err(corrupt("Tag 1 TempSpan8 requires bpp in 1..=4"));
             }
             let use_delta = kind == 14;
             let lower = h.div_ceil(8);
-            let upper = temp_span8_cap(w, h, ch).min(MAX_GROUP_RAW);
+            let upper = temp_span8_cap(w, h, bpp).min(MAX_GROUP_RAW);
             let data = decompress_zstd_bounded(r.rest(), lower, upper, shared)?;
-            return decode_temp_span8_inplace(&data, prev, w, h, ch, use_delta);
+            return decode_temp_span8_inplace(&data, prev, w, h, bpp, use_delta);
+        }
+        15 => {
+            if !t1_supports_format(ch_code, st_code) {
+                return Err(corrupt("Tag 1 kind 15 unsupported format"));
+            }
+            let flags = r.u8()?;
+            match flags {
+                0 => {
+                    return decompress_zstd_single_segment(r.rest(), n * bpp, shared);
+                }
+                1 => {
+                    let data = decompress_zstd_single_segment(r.rest(), n * bpp, shared)?;
+                    let mut out = vec![0u8; n * bpp];
+                    for y in 0..h {
+                        for x in 0..w {
+                            let idx = y * w + x;
+                            for lane in 0..sb {
+                                let mem_byte = if cfg!(target_endian = "big") {
+                                    lane
+                                } else {
+                                    sb - 1 - lane
+                                };
+                                for c in 0..ch {
+                                    let pl = lane * ch + c;
+                                    out[idx * bpp + c * sb + mem_byte] = data[pl * n + idx];
+                                }
+                            }
+                        }
+                    }
+                    return Ok(out);
+                }
+                2 => {
+                    let mlen = h.div_ceil(4);
+                    let data = decompress_zstd_single_segment(r.rest(), mlen + n * bpp, shared)?;
+                    let modes = parse_m2(&data[..mlen], h, false)?;
+                    let pl_data = &data[mlen..];
+                    let mut prev_rows = vec![vec![0u8; w]; bpp];
+                    let mut out = vec![0u8; n * bpp];
+                    for y in 0..h {
+                        let m = modes[y];
+                        for (pl, prev_row) in prev_rows.iter_mut().enumerate() {
+                            *prev_row = invert_plane_row_u8(
+                                m,
+                                &pl_data[pl * n + y * w..pl * n + (y + 1) * w],
+                                prev_row,
+                            );
+                        }
+                        let row_out = &mut out[y * w * bpp..(y + 1) * w * bpp];
+                        for (x, px_out) in row_out.chunks_exact_mut(bpp).enumerate() {
+                            for lane in 0..sb {
+                                let mem_byte = if cfg!(target_endian = "big") {
+                                    lane
+                                } else {
+                                    sb - 1 - lane
+                                };
+                                for c in 0..ch {
+                                    let pl = lane * ch + c;
+                                    px_out[c * sb + mem_byte] = prev_rows[pl][x];
+                                }
+                            }
+                        }
+                    }
+                    return Ok(out);
+                }
+                _ => return Err(corrupt("Tag 1 kind 15 invalid flags")),
+            }
         }
         _ => {}
     }
-    match (ch_code, st_code) {
-        (3, 0) => decode_t1_rgb8(kind, &mut r, w, h, shared),
-        (1 | 8, 0) => {
-            if kind != 8 {
-                return Err(corrupt("Tag 1 Gray8/ScalarU8 requires kind 8"));
-            }
-            match r.u8()? {
-                0 => decompress_zstd_single_segment(r.rest(), n, shared),
-                1 => {
-                    let mlen = h.div_ceil(4);
-                    let data = decompress_zstd_single_segment(r.rest(), mlen + n, shared)?;
-                    let modes = parse_m2(&data[..mlen], h, false)?;
-                    let body = &data[mlen..];
-                    let mut prev = vec![0u8; w];
-                    let mut out = vec![0u8; n];
-                    for y in 0..h {
-                        prev = invert_plane_row_u8(modes[y], &body[y * w..(y + 1) * w], &prev);
-                        out[y * w..(y + 1) * w].copy_from_slice(&prev);
-                    }
-                    Ok(out)
-                }
-                _ => Err(corrupt("Tag 1 Gray8 invalid subkind")),
-            }
+    if ch == 3 && is_1b_sample(st_code) {
+        decode_t1_rgb8(kind, &mut r, w, h, shared)
+    } else if ch == 1 && is_1b_sample(st_code) {
+        if kind != 8 {
+            return Err(corrupt("Tag 1 1-ch 1-byte requires kind 8"));
         }
-        (4, 0) => {
-            if kind != 9 {
-                return Err(corrupt("Tag 1 RGBA8 requires kind 9"));
+        match r.u8()? {
+            0 => decompress_zstd_single_segment(r.rest(), n, shared),
+            1 => {
+                let mlen = h.div_ceil(4);
+                let data = decompress_zstd_single_segment(r.rest(), mlen + n, shared)?;
+                let modes = parse_m2(&data[..mlen], h, false)?;
+                let body = &data[mlen..];
+                let mut prev = vec![0u8; w];
+                let mut out = vec![0u8; n];
+                for y in 0..h {
+                    prev = invert_plane_row_u8(modes[y], &body[y * w..(y + 1) * w], &prev);
+                    out[y * w..(y + 1) * w].copy_from_slice(&prev);
+                }
+                Ok(out)
             }
-            match r.u8()? {
-                0 => {
-                    let rgb_kind = r.u8()?;
-                    let rgb = decode_t1_rgb8(rgb_kind, &mut r, w, h, shared)?;
-                    let mut out = Vec::with_capacity(n * 4);
-                    for px in rgb.as_chunks::<3>().0 {
-                        out.extend_from_slice(&[px[0], px[1], px[2], 255]);
-                    }
-                    Ok(out)
+            _ => Err(corrupt("Tag 1 Gray8 invalid subkind")),
+        }
+    } else if ch == 4 && is_1b_sample(st_code) {
+        if kind != 9 {
+            return Err(corrupt("Tag 1 4-ch 1-byte requires kind 9"));
+        }
+        match r.u8()? {
+            0 => {
+                if !channels_has_alpha(ch_code) || st_code != 0 {
+                    return Err(corrupt("Tag 1 OpaqueRgb requires 4-ch alpha U8"));
                 }
-                1 => {
-                    let c = usize::from(r.u8()?) + 1;
-                    let pal = r.bytes(c * 4)?;
-                    let mut out = vec![0u8; n * 4];
-                    if c == 1 {
-                        if r.remaining() != 0 {
-                            return Err(corrupt("Tag 1 RGBA8 palette C=1 trailing bytes"));
-                        }
-                        for px in out.as_chunks_mut::<4>().0 {
-                            px.copy_from_slice(&pal[0..4]);
-                        }
-                        return Ok(out);
-                    }
-                    let data = decompress_zstd_single_segment(r.rest(), h.div_ceil(4) + n, shared)?;
-                    let idxs = invert_palette_rowmix(&data, w, h, c)?;
-                    for (i, &idx) in idxs.iter().enumerate() {
-                        let p = usize::from(idx) * 4;
-                        out[i * 4..i * 4 + 4].copy_from_slice(&pal[p..p + 4]);
-                    }
-                    Ok(out)
+                let rgb_kind = r.u8()?;
+                let rgb = decode_t1_rgb8(rgb_kind, &mut r, w, h, shared)?;
+                let mut out = Vec::with_capacity(n * 4);
+                for px in rgb.as_chunks::<3>().0 {
+                    out.extend_from_slice(&[px[0], px[1], px[2], 255]);
                 }
-                2 => {
-                    let flags = r.u8()?;
-                    if flags > 1 {
-                        return Err(corrupt("Tag 1 RGBA8 4-plane invalid flags"));
+                Ok(out)
+            }
+            1 => {
+                let c = usize::from(r.u8()?) + 1;
+                let pal = r.bytes(c * 4)?;
+                let mut out = vec![0u8; n * 4];
+                if c == 1 {
+                    if r.remaining() != 0 {
+                        return Err(corrupt("Tag 1 RGBA8 palette C=1 trailing bytes"));
                     }
-                    let sg = flags == 1;
-                    let mlen = h.div_ceil(4);
-                    let data = decompress_zstd_single_segment(r.rest(), mlen + 4 * n, shared)?;
-                    let modes = parse_m2(&data[..mlen], h, false)?;
-                    let pl = &data[mlen..];
-                    let mut prev = [vec![0u8; w], vec![0u8; w], vec![0u8; w], vec![0u8; w]];
-                    let mut out = vec![0u8; n * 4];
-                    for y in 0..h {
-                        let m = modes[y];
-                        for p in 0..4 {
-                            prev[p] = invert_plane_row_u8(
-                                m,
-                                &pl[p * n + y * w..p * n + (y + 1) * w],
-                                &prev[p],
-                            );
-                        }
-                        for (x, px) in out[y * w * 4..(y + 1) * w * 4]
-                            .as_chunks_mut::<4>()
-                            .0
-                            .iter_mut()
-                            .enumerate()
-                        {
-                            if sg {
-                                let g = prev[0][x];
-                                px[0] = prev[1][x].wrapping_add(g);
-                                px[1] = g;
-                                px[2] = prev[2][x].wrapping_add(g);
-                                px[3] = prev[3][x];
-                            } else {
-                                px[0] = prev[0][x];
-                                px[1] = prev[1][x];
-                                px[2] = prev[2][x];
-                                px[3] = prev[3][x];
-                            }
-                        }
+                    for px in out.as_chunks_mut::<4>().0 {
+                        px.copy_from_slice(&pal[0..4]);
                     }
-                    Ok(out)
+                    return Ok(out);
                 }
-                3 => {
-                    let flags = r.u8()?;
-                    if flags > 1 {
-                        return Err(corrupt("Tag 1 RGBA8 packed invalid flags"));
+                let data = decompress_zstd_single_segment(r.rest(), h.div_ceil(4) + n, shared)?;
+                let idxs = invert_palette_rowmix(&data, w, h, c)?;
+                for (i, &idx) in idxs.iter().enumerate() {
+                    let p = usize::from(idx) * 4;
+                    out[i * 4..i * 4 + 4].copy_from_slice(&pal[p..p + 4]);
+                }
+                Ok(out)
+            }
+            2 => {
+                let flags = r.u8()?;
+                if flags > 1 {
+                    return Err(corrupt("Tag 1 RGBA8 4-plane invalid flags"));
+                }
+                let sg = flags == 1;
+                let mlen = h.div_ceil(4);
+                let data = decompress_zstd_single_segment(r.rest(), mlen + 4 * n, shared)?;
+                let modes = parse_m2(&data[..mlen], h, false)?;
+                let pl = &data[mlen..];
+                let mut prev = [vec![0u8; w], vec![0u8; w], vec![0u8; w], vec![0u8; w]];
+                let mut out = vec![0u8; n * 4];
+                for y in 0..h {
+                    let m = modes[y];
+                    for p in 0..4 {
+                        prev[p] = invert_plane_row_u8(
+                            m,
+                            &pl[p * n + y * w..p * n + (y + 1) * w],
+                            &prev[p],
+                        );
                     }
-                    let sg = flags == 1;
-                    let mlen = h.div_ceil(4);
-                    let data = decompress_zstd_single_segment(r.rest(), mlen + 4 * n, shared)?;
-                    let modes = parse_m2(&data[..mlen], h, false)?;
-                    let body = &data[mlen..];
-                    let rb = w * 4;
-                    let mut prev = vec![0u8; rb];
-                    let mut out = vec![0u8; n * 4];
-                    for y in 0..h {
-                        prev =
-                            invert_packed_row_u8(modes[y], 4, &body[y * rb..(y + 1) * rb], &prev);
-                        let dst = &mut out[y * rb..(y + 1) * rb];
+                    for (x, px) in out[y * w * 4..(y + 1) * w * 4]
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .enumerate()
+                    {
                         if sg {
-                            for x in 0..w {
-                                let (dr, g, db, a) = (
-                                    prev[x * 4],
-                                    prev[x * 4 + 1],
-                                    prev[x * 4 + 2],
-                                    prev[x * 4 + 3],
-                                );
-                                dst[x * 4] = dr.wrapping_add(g);
-                                dst[x * 4 + 1] = g;
-                                dst[x * 4 + 2] = db.wrapping_add(g);
-                                dst[x * 4 + 3] = a;
-                            }
+                            let g = prev[0][x];
+                            px[0] = prev[1][x].wrapping_add(g);
+                            px[1] = g;
+                            px[2] = prev[2][x].wrapping_add(g);
+                            px[3] = prev[3][x];
                         } else {
-                            dst.copy_from_slice(&prev);
+                            px[0] = prev[0][x];
+                            px[1] = prev[1][x];
+                            px[2] = prev[2][x];
+                            px[3] = prev[3][x];
                         }
                     }
-                    Ok(out)
                 }
-                _ => Err(corrupt("Tag 1 RGBA8 invalid subkind")),
+                Ok(out)
             }
-        }
-        (1 | 3 | 4 | 8, 1 | 2) => {
-            if kind != 10 {
-                return Err(corrupt("Tag 1 16-bit requires kind 10"));
-            }
-            let flags = r.u8()?;
-            if flags > 1 || (flags == 1 && ch < 3) {
-                return Err(corrupt("Tag 1 Wide16Split invalid flags"));
-            }
-            let sg16 = flags == 1;
-            let nplanes = ch * 2;
-            let mlen = h.div_ceil(4);
-            let data = decompress_zstd_single_segment(r.rest(), mlen + nplanes * n, shared)?;
-            let modes = parse_m2(&data[..mlen], h, false)?;
-            let pl = &data[mlen..];
-            let mut prev = vec![vec![0u8; w]; nplanes];
-            let mut out = vec![0u8; n * ch * 2];
-            for y in 0..h {
-                let m = modes[y];
-                for p in 0..nplanes {
-                    prev[p] =
-                        invert_plane_row_u8(m, &pl[p * n + y * w..p * n + (y + 1) * w], &prev[p]);
+            3 => {
+                let flags = r.u8()?;
+                if flags > 1 {
+                    return Err(corrupt("Tag 1 RGBA8 packed invalid flags"));
                 }
-                for (x, px) in out[y * w * ch * 2..(y + 1) * w * ch * 2]
-                    .chunks_exact_mut(ch * 2)
-                    .enumerate()
-                {
-                    if sg16 {
-                        let g = u16::from_be_bytes([prev[0][x], prev[ch][x]]);
-                        let dr = u16::from_be_bytes([prev[1][x], prev[ch + 1][x]]);
-                        let db = u16::from_be_bytes([prev[2][x], prev[ch + 2][x]]);
-                        px[0..2].copy_from_slice(&dr.wrapping_add(g).to_le_bytes());
-                        px[2..4].copy_from_slice(&g.to_le_bytes());
-                        px[4..6].copy_from_slice(&db.wrapping_add(g).to_le_bytes());
-                        if ch == 4 {
-                            let a = u16::from_be_bytes([prev[3][x], prev[ch + 3][x]]);
-                            px[6..8].copy_from_slice(&a.to_le_bytes());
+                let sg = flags == 1;
+                let mlen = h.div_ceil(4);
+                let data = decompress_zstd_single_segment(r.rest(), mlen + 4 * n, shared)?;
+                let modes = parse_m2(&data[..mlen], h, false)?;
+                let body = &data[mlen..];
+                let rb = w * 4;
+                let mut prev = vec![0u8; rb];
+                let mut out = vec![0u8; n * 4];
+                for y in 0..h {
+                    prev = invert_packed_row_u8(modes[y], 4, &body[y * rb..(y + 1) * rb], &prev);
+                    let dst = &mut out[y * rb..(y + 1) * rb];
+                    if sg {
+                        for x in 0..w {
+                            let (dr, g, db, a) = (
+                                prev[x * 4],
+                                prev[x * 4 + 1],
+                                prev[x * 4 + 2],
+                                prev[x * 4 + 3],
+                            );
+                            dst[x * 4] = dr.wrapping_add(g);
+                            dst[x * 4 + 1] = g;
+                            dst[x * 4 + 2] = db.wrapping_add(g);
+                            dst[x * 4 + 3] = a;
                         }
                     } else {
-                        for c in 0..ch {
-                            let word = u16::from_be_bytes([prev[c][x], prev[ch + c][x]]);
-                            px[c * 2..c * 2 + 2].copy_from_slice(&word.to_le_bytes());
-                        }
+                        dst.copy_from_slice(&prev);
+                    }
+                }
+                Ok(out)
+            }
+            _ => Err(corrupt("Tag 1 RGBA8 invalid subkind")),
+        }
+    } else if is_2b_sample(st_code) {
+        if kind != 10 {
+            return Err(corrupt("Tag 1 16-bit requires kind 10"));
+        }
+        let flags = r.u8()?;
+        if flags > 1 || (flags == 1 && ch < 3) {
+            return Err(corrupt("Tag 1 Wide16Split invalid flags"));
+        }
+        let sg16 = flags == 1;
+        let nplanes = ch * 2;
+        let mlen = h.div_ceil(4);
+        let data = decompress_zstd_single_segment(r.rest(), mlen + nplanes * n, shared)?;
+        let modes = parse_m2(&data[..mlen], h, false)?;
+        let pl = &data[mlen..];
+        let mut prev = vec![vec![0u8; w]; nplanes];
+        let mut out = vec![0u8; n * ch * 2];
+        for y in 0..h {
+            let m = modes[y];
+            for p in 0..nplanes {
+                prev[p] = invert_plane_row_u8(m, &pl[p * n + y * w..p * n + (y + 1) * w], &prev[p]);
+            }
+            for (x, px) in out[y * w * ch * 2..(y + 1) * w * ch * 2]
+                .chunks_exact_mut(ch * 2)
+                .enumerate()
+            {
+                if sg16 {
+                    let g = u16::from_be_bytes([prev[0][x], prev[ch][x]]);
+                    let dr = u16::from_be_bytes([prev[1][x], prev[ch + 1][x]]);
+                    let db = u16::from_be_bytes([prev[2][x], prev[ch + 2][x]]);
+                    px[0..2].copy_from_slice(&dr.wrapping_add(g).to_le_bytes());
+                    px[2..4].copy_from_slice(&g.to_le_bytes());
+                    px[4..6].copy_from_slice(&db.wrapping_add(g).to_le_bytes());
+                    if ch == 4 {
+                        let a = u16::from_be_bytes([prev[3][x], prev[ch + 3][x]]);
+                        px[6..8].copy_from_slice(&a.to_le_bytes());
+                    }
+                } else {
+                    for c in 0..ch {
+                        let word = u16::from_be_bytes([prev[c][x], prev[ch + c][x]]);
+                        px[c * 2..c * 2 + 2].copy_from_slice(&word.to_le_bytes());
                     }
                 }
             }
-            Ok(out)
         }
-        _ => Err(corrupt("Tag 1 unsupported format")),
+        Ok(out)
+    } else {
+        Err(corrupt("Tag 1 unsupported format"))
     }
 }

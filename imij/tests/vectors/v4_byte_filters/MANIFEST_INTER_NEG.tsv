@@ -10,7 +10,8 @@ neg_inter_t2_f26_bad_body_len	Corrupt	391	Tag 2 filter 26 TempSpan8Delta truncat
 neg_inter_t1_k12_on_gray8	Corrupt	223	Tag 1 kind 12 TempSubSgPlanar on Gray8
 neg_inter_t2_f24_on_scalar_u8	Corrupt	313	Tag 2 filter 24 TempSubSgPlanar on Scalar U8
 neg_inter_t1_k13_on_rgb16	Corrupt	626	Tag 1 kind 13 TempSpan8Up on RGB16
-neg_inter_t2_f25_on_grayalpha_u8	Corrupt	308	Tag 2 filter 25 TempSpan8Up on GrayAlpha U8
 neg_inter_t2_f26_on_rgb16	Corrupt	628	Tag 2 filter 26 TempSpan8Delta on RGB16
 neg_inter_t1_k11_wrong_len	Corrupt	386	Tag 1 kind 11 TempSub Zstd frame FCS != w*h*bpp
 neg_inter_t2_f23_wrong_len	Corrupt	624	Tag 2 filter 23 TempSub MinLZ decoded len != w*h*bpp
+neg_inter_t2_f25_on_rgba16	Corrupt	850	Tag 2 filter 25 TempSpan8Up on RGBA16 (bpp=8 > 4)
+neg_inter_t1_k12_on_grayalpha8	Corrupt	342	Tag 1 kind 12 TempSubSgPlanar on GrayAlpha U8 (ch=2)
