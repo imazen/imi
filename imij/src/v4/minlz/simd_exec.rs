@@ -132,20 +132,17 @@ impl Tier {
                 ),
             },
             #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-            Tier::Wasm128(tok) => match (c.delta, c.n_esc == 0) {
-                (true, true) => exec_batch_wasm::<true, false, true>(
-                    tok, dst, lits, c.tok, c.ll, c.offc, c.raw, c.esc, n, 0, st,
-                ),
-                (true, false) => exec_batch_wasm::<true, false, false>(
-                    tok, dst, lits, c.tok, c.ll, c.offc, c.raw, c.esc, n, 0, st,
-                ),
-                (false, true) => exec_batch_wasm::<false, false, true>(
-                    tok, dst, lits, c.tok, c.ll, c.offc, c.raw, c.esc, n, 0, st,
-                ),
-                (false, false) => exec_batch_wasm::<false, false, false>(
-                    tok, dst, lits, c.tok, c.ll, c.offc, c.raw, c.esc, n, 0, st,
-                ),
-            },
+            Tier::Wasm128(tok) => {
+                if c.delta {
+                    exec_batch_wasm::<true>(
+                        tok, dst, lits, c.tok, c.ll, c.offc, c.raw, c.esc, n, 0, false, st,
+                    );
+                } else {
+                    exec_batch_wasm::<false>(
+                        tok, dst, lits, c.tok, c.ll, c.offc, c.raw, c.esc, n, 0, false, st,
+                    );
+                }
+            }
             Tier::Portable => exec_go(dst, lits, c, n, st),
         }
     }
@@ -224,20 +221,17 @@ impl Tier {
                 ),
             },
             #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-            Tier::Wasm128(tok) => match (c.delta, c.n_esc == 0) {
-                (true, true) => exec_batch_wasm::<true, true, true>(
-                    tok, dst, lits, tok_s, ll_s, offc_s, c.raw, esc_s, n, pos, st,
-                ),
-                (true, false) => exec_batch_wasm::<true, true, false>(
-                    tok, dst, lits, tok_s, ll_s, offc_s, c.raw, esc_s, n, pos, st,
-                ),
-                (false, true) => exec_batch_wasm::<false, true, true>(
-                    tok, dst, lits, tok_s, ll_s, offc_s, c.raw, esc_s, n, pos, st,
-                ),
-                (false, false) => exec_batch_wasm::<false, true, false>(
-                    tok, dst, lits, tok_s, ll_s, offc_s, c.raw, esc_s, n, pos, st,
-                ),
-            },
+            Tier::Wasm128(tok) => {
+                if c.delta {
+                    exec_batch_wasm::<true>(
+                        tok, dst, lits, tok_s, ll_s, offc_s, c.raw, esc_s, n, pos, true, st,
+                    );
+                } else {
+                    exec_batch_wasm::<false>(
+                        tok, dst, lits, tok_s, ll_s, offc_s, c.raw, esc_s, n, pos, true, st,
+                    );
+                }
+            }
             Tier::Portable => exec_flat_go(dst, lits, c, k0, k, cur, st),
         }
     }
@@ -1984,9 +1978,9 @@ fn off_stats_wasm(t: Wasm128Token, b: &[u8]) -> (usize, bool) {
 }
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-#[attune(wrap, import_intrinsics)]
+#[attune(wrap, import_intrinsics, inline(never))]
 #[allow(clippy::too_many_arguments)]
-fn exec_batch_wasm<const DELTA: bool, const FLAT: bool, const NO_ESC: bool>(
+fn exec_batch_wasm<const DELTA: bool>(
     _t: Wasm128Token,
     dst: &mut [u8],
     lits: &[u8],
@@ -1997,6 +1991,7 @@ fn exec_batch_wasm<const DELTA: bool, const FLAT: bool, const NO_ESC: bool>(
     esc: &[u8],
     n: usize,
     pos0: usize,
+    flat: bool,
     st: &mut [usize; 4],
 ) {
     if n == 0 {
@@ -2060,11 +2055,27 @@ fn exec_batch_wasm<const DELTA: bool, const FLAT: bool, const NO_ESC: bool>(
             u64x2_extract_lane::<0>(u8x16_swizzle(v, u64x2(idx, 0)))
         }};
     }
-    macro_rules! run_op_wasm {
-        ($ml_expr:expr, $len_expr:expr, $sym_expr:expr, $load_raw:expr, $rw:ident) => {{
+
+    let mut rw = 0u64;
+    let mut t_next = load64(tok, ti);
+    let mut lwn = expand1w!((t_next >> 1) & ones, ll, li);
+    let mut swn = expand1w!(!t_next & ones, offc, oi);
+
+    while left != 0 {
+        let mut tw = t_next;
+        let (mut lw, mut sw) = (lwn, swn);
+        let batch = left.min(8);
+        ti += batch;
+        left -= batch;
+        if left != 0 {
+            t_next = load64(tok, ti);
+            lwn = expand1w!((t_next >> 1) & ones, ll, li);
+            swn = expand1w!(!t_next & ones, offc, oi);
+        }
+        for k in 0..batch {
             let mut v = ld32w!(lits, l_at);
             if DELTA {
-                let rv = if FLAT {
+                let rv = if flat {
                     let r = last.max(32).min(d);
                     ld32w!(dst, d - r)
                 } else {
@@ -2081,8 +2092,8 @@ fn exec_batch_wasm<const DELTA: bool, const FLAT: bool, const NO_ESC: bool>(
             }
             st32w!(dst, d, v);
 
-            let mut len = $len_expr;
-            if !NO_ESC && len >= 33 {
+            let mut len = (lw as u8) as usize;
+            if len >= 33 {
                 cold_hint();
                 let e = usize::from(esc[gi]);
                 gi += 1;
@@ -2096,22 +2107,22 @@ fn exec_batch_wasm<const DELTA: bool, const FLAT: bool, const NO_ESC: bool>(
             d += len;
             l_at += len;
 
-            let e = OFF_TAB_NEON[$sym_expr];
-            if $load_raw {
-                $rw = load64(raw, pos >> 3) >> (pos & 7);
+            let e = OFF_TAB_NEON[(sw as u8) as usize];
+            if (k & 1) == 0 {
+                rw = load64(raw, pos >> 3) >> (pos & 7);
             }
-            let r_bits = u64::from(($rw as u32) & (e as u32));
+            let r_bits = u64::from((rw as u32) & (e as u32));
             let nb = ((e >> 32) as u8) as usize;
-            $rw >>= nb;
+            rw >>= nb;
             pos += nb;
             let cand = (r_bits + (e >> 40)) as usize;
             if cand != 0 {
                 last = cand;
             }
 
-            let mut ml = $ml_expr;
+            let mut ml = ((tw as u8) >> 2) as usize;
             let src: usize;
-            if FLAT {
+            if flat {
                 let r = if last < ml {
                     cold_hint();
                     last.max(ml.min(32)).min(d)
@@ -2137,9 +2148,9 @@ fn exec_batch_wasm<const DELTA: bool, const FLAT: bool, const NO_ESC: bool>(
                     st32w!(dst, d, ld32w!(dst, src));
                 }
             }
-            if !NO_ESC && ml >= 33 {
+            if ml >= 33 {
                 cold_hint();
-                if !FLAT && d - src < 32 {
+                if !flat && d - src < 32 {
                     st[3] = 1;
                 }
                 let e = usize::from(esc[gi]);
@@ -2152,59 +2163,9 @@ fn exec_batch_wasm<const DELTA: bool, const FLAT: bool, const NO_ESC: bool>(
                 }
             }
             d += ml;
-        }};
-    }
-
-    let mut rw = 0u64;
-    let mut t_next = load64(tok, ti);
-    let mut lwn = expand1w!((t_next >> 1) & ones, ll, li);
-    let mut swn = expand1w!(!t_next & ones, offc, oi);
-
-    while left >= 8 {
-        let tw = t_next;
-        let (lw, sw) = (lwn, swn);
-        ti += 8;
-        left -= 8;
-        if left != 0 {
-            t_next = load64(tok, ti);
-            lwn = expand1w!((t_next >> 1) & ones, ll, li);
-            swn = expand1w!(!t_next & ones, offc, oi);
-        }
-        macro_rules! step {
-            ($k:literal, $ld:literal) => {
-                run_op_wasm!(
-                    (((tw >> (8 * $k)) as u8) >> 2) as usize,
-                    ((lw >> (8 * $k)) as u8) as usize,
-                    ((sw >> (8 * $k)) as u8) as usize,
-                    $ld,
-                    rw
-                );
-            };
-        }
-        step!(0, true);
-        step!(1, false);
-        step!(2, true);
-        step!(3, false);
-        step!(4, true);
-        step!(5, false);
-        step!(6, true);
-        step!(7, false);
-    }
-
-    if left != 0 {
-        let (mut tw, mut lw, mut sw) = (t_next, lwn, swn);
-        while left != 0 {
-            run_op_wasm!(
-                ((tw as u8) >> 2) as usize,
-                (lw as u8) as usize,
-                (sw as u8) as usize,
-                true,
-                rw
-            );
             tw >>= 8;
             lw >>= 8;
             sw >>= 8;
-            left -= 1;
         }
     }
 

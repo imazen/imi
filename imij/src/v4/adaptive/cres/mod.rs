@@ -247,11 +247,7 @@ impl DecTableV2 {
         }
     }
 
-    #[cfg(any(
-        target_arch = "x86_64",
-        target_arch = "aarch64",
-        all(target_arch = "wasm32", target_feature = "simd128")
-    ))]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[inline]
     pub(crate) fn as_m8(&self) -> &[u32; TBL_LEN_M8] {
         match self {
@@ -260,11 +256,7 @@ impl DecTableV2 {
         }
     }
 
-    #[cfg(any(
-        target_arch = "x86_64",
-        target_arch = "aarch64",
-        all(target_arch = "wasm32", target_feature = "simd128")
-    ))]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[inline]
     pub(crate) fn as_m9(&self) -> &[u32; TBL_LEN_M9] {
         match self {

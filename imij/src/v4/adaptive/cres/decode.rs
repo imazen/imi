@@ -236,16 +236,6 @@ fn decode_row2_dispatch(
                 return;
             }
         }
-        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-        {
-            use archmage::SimdToken;
-            if let Some(t) = archmage::Wasm128Token::summon() {
-                wasm_rans::decode_row2_wasm_dispatch(
-                    t, md, words, st, widths, lw, row, prev, cross, out,
-                );
-                return;
-            }
-        }
     }
     let [sa, sb] = st;
     let [oa, ob] = out;

@@ -1,5 +1,8 @@
 //! Safe WASM128 16-lane Tag 1 (`rans_v2`) row decoder built on
 //! [`crate::rans::core_wasm::REFILL_SHUFFLES`] (`#![forbid(unsafe_code)]`, `#[attune]` only).
+//!
+//! Kept intentionally single-slot and low-monomorphization so the hot inner loop
+//! stays within 16 XMM registers in V8 TurboFan with minimal `.wasm` footprint.
 
 use super::*;
 use crate::rans::core_wasm::{REFILL_SHUFFLES, refill4_wasm128};
@@ -10,7 +13,7 @@ const HI_BITLEN_SH3: [u8; 16] = [
 ];
 const LO_BITLEN_SH3: [u8; 16] = [0, 8, 16, 16, 24, 24, 24, 24, 32, 32, 32, 32, 32, 32, 32, 32];
 
-struct InstWasm<'a, 'w, const TBL_LEN: usize> {
+struct InstWasm<'a, 'w> {
     cmap: [v128; 4],
     vt: u32,
     dlim_v: u32,
@@ -18,7 +21,9 @@ struct InstWasm<'a, 'w, const TBL_LEN: usize> {
     mmask: u32,
     vt_v: v128,
     ctx_shift: u32,
-    dec: &'a [u32; TBL_LEN],
+    log_m: u32,
+    is_u16: bool,
+    dec: &'a [u32],
     w: &'a Words<'w>,
     prev: &'a [[u8; NL]],
     cross: Option<&'a [[u8; NL]]>,
@@ -51,13 +56,6 @@ fn st16_u32(_t: Wasm128Token, dst: &mut [u32; NL], v: &[v128; 4]) {
 }
 
 #[attune(wasm128, import_intrinsics)]
-fn pack16_u8_unsigned(_t: Wasm128Token, v: [v128; 4]) -> v128 {
-    let p01 = u16x8_narrow_i32x4(v[0], v[1]);
-    let p23 = u16x8_narrow_i32x4(v[2], v[3]);
-    u8x16_narrow_i16x8(p01, p23)
-}
-
-#[attune(wasm128, import_intrinsics)]
 fn pack16_mask8(_t: Wasm128Token, v: [v128; 4]) -> v128 {
     let p01 = i16x8_narrow_i32x4(v[0], v[1]);
     let p23 = i16x8_narrow_i32x4(v[2], v[3]);
@@ -65,16 +63,17 @@ fn pack16_mask8(_t: Wasm128Token, v: [v128; 4]) -> v128 {
 }
 
 #[attune(wasm128, import_intrinsics)]
-fn store_row_wasm<const IS_U16: bool>(
-    t: Wasm128Token,
+fn store_row_wasm(
+    _t: Wasm128Token,
     v: [v128; 4],
+    is_u16: bool,
     ctx_shift: u32,
     x: usize,
     out: &mut OutRow<'_>,
 ) -> v128 {
-    let w8 = if IS_U16 {
-        let p01 = u16x8_narrow_i32x4(v[0], v[1]);
-        let p23 = u16x8_narrow_i32x4(v[2], v[3]);
+    let p01 = u16x8_narrow_i32x4(v[0], v[1]);
+    let p23 = u16x8_narrow_i32x4(v[2], v[3]);
+    let w8 = if is_u16 {
         let q16 = bytemuck::cast_mut::<[u16; NL], [[u8; 16]; 2]>(&mut out.raw16[x]);
         v128_store(&mut q16[0], p01);
         v128_store(&mut q16[1], p23);
@@ -83,59 +82,12 @@ fn store_row_wasm<const IS_U16: bool>(
         let s23 = u16x8_min(u16x8_shr(p23, ctx_shift), max255);
         u8x16_narrow_i16x8(s01, s23)
     } else {
-        pack16_u8_unsigned(t, v)
+        u8x16_narrow_i16x8(p01, p23)
     };
     v128_store(&mut out.ctx8[x], w8);
     w8
 }
 
-#[attune(wasm128, import_intrinsics)]
-fn inst_wasm<'a, 'w, const TBL_LEN: usize>(
-    t: Wasm128Token,
-    md: &'a DecModelV2,
-    dec: &'a [u32; TBL_LEN],
-    w: &'a Words<'w>,
-    st: &LaneState,
-    prev: &'a [[u8; NL]],
-    cross: Option<&'a [[u8; NL]]>,
-    row: usize,
-) -> InstWasm<'a, 'w, TBL_LEN> {
-    let [c0, c1, c2, c3] = bytemuck::cast_ref::<[u8; RAW_CLASSES], [[u8; 16]; 4]>(&md.ctx_map);
-    let cmap = [v128_load(c0), v128_load(c1), v128_load(c2), v128_load(c3)];
-    let spec = HybridUintSpec::new(md.vt, u32::from(md.k_low), u32::from(md.k_low), 2);
-    InstWasm {
-        cmap,
-        vt: spec.vt,
-        dlim_v: spec.dlim_v,
-        mpow: spec.mpow,
-        mmask: spec.mmask,
-        vt_v: u32x4_splat(spec.vt),
-        ctx_shift: u32::from(md.ctx_shift),
-        dec,
-        w,
-        prev,
-        cross,
-        x: ld16_u32(t, &st.x),
-        r: ld16_u32(t, &st.run),
-        w8: u8x16_splat(0),
-        wp: st.wp,
-        xi: 0,
-        row,
-    }
-}
-
-#[attune(wasm128, import_intrinsics)]
-fn finish_wasm<const TBL_LEN: usize>(
-    t: Wasm128Token,
-    i: &InstWasm<'_, '_, TBL_LEN>,
-    st: &mut LaneState,
-) {
-    st16_u32(t, &mut st.x, &i.x);
-    st16_u32(t, &mut st.run, &i.r);
-    st.wp = i.wp;
-}
-
-/// 16-lane `bitlen(act_sat).min(7) << 3` in 4 WASM128 instructions via two nibble swizzles.
 #[attune(wasm128, import_intrinsics)]
 fn bitlen_clamped7_sh3_u8(_t: Wasm128Token, act_sat: v128) -> v128 {
     let hi = u8x16_swizzle(v128_load(&HI_BITLEN_SH3), u8x16_shr(act_sat, 4));
@@ -146,9 +98,8 @@ fn bitlen_clamped7_sh3_u8(_t: Wasm128Token, act_sat: v128) -> v128 {
     u8x16_max(hi, lo)
 }
 
-/// Interior `Grid3Res` raw class (`0..=63` per byte in `v128`) for `row > 0`.
 #[attune(wasm128, import_intrinsics)]
-fn grid3res_inner_row_gt0_const<const HAS_CROSS: bool>(
+fn grid3res_inner_row_gt0(
     t: Wasm128Token,
     x: usize,
     w8: v128,
@@ -166,8 +117,7 @@ fn grid3res_inner_row_gt0_const<const HAS_CROSS: bool>(
     let diag_sat = u8x16_add_sat(unw8, une8);
     let act_sat = u8x16_add_sat(u8x16_add_sat(bs_sat, bs_sat), diag_sat);
     let act_sh3 = bitlen_clamped7_sh3_u8(t, act_sat);
-    let cr4 = if HAS_CROSS {
-        let cr = cross.unwrap();
+    let cr4 = if let Some(cr) = cross {
         v128_and(u8x16_gt(v128_load(&cr[x]), c2_8), c4_8)
     } else {
         let c2_16 = u16x8_splat(2);
@@ -190,28 +140,7 @@ fn grid3res_inner_row_gt0_const<const HAS_CROSS: bool>(
 }
 
 #[attune(wasm128, import_intrinsics)]
-fn grid3res_inner_row_gt0_dyn(
-    t: Wasm128Token,
-    x: usize,
-    w8: v128,
-    prev: &[[u8; NL]],
-    cross: Option<&[[u8; NL]]>,
-) -> v128 {
-    if cross.is_some() {
-        grid3res_inner_row_gt0_const::<true>(t, x, w8, prev, cross)
-    } else {
-        grid3res_inner_row_gt0_const::<false>(t, x, w8, prev, None)
-    }
-}
-
-/// Computes all 16 table indices via 4× `u8x16_swizzle` 64-byte context lookup.
-#[attune(wasm128, import_intrinsics)]
-fn idx_all<const LOG_M: u32>(
-    _t: Wasm128Token,
-    cmap: &[v128; 4],
-    raw8: v128,
-    x: &[v128; 4],
-) -> [v128; 4] {
+fn idx_all(_t: Wasm128Token, cmap: &[v128; 4], raw8: v128, x: &[v128; 4], log_m: u32) -> [v128; 4] {
     let k0 = u8x16_swizzle(cmap[0], raw8);
     let k1 = u8x16_swizzle(cmap[1], i8x16_sub(raw8, u8x16_splat(16)));
     let k2 = u8x16_swizzle(cmap[2], i8x16_sub(raw8, u8x16_splat(32)));
@@ -226,39 +155,27 @@ fn idx_all<const LOG_M: u32>(
         u32x4_extend_low_u16x8(hi16),
         u32x4_extend_high_u16x8(hi16),
     ];
-    let m_mask = u32x4_splat((1u32 << LOG_M) - 1);
+    let m_mask = u32x4_splat((1u32 << log_m) - 1);
     [
-        v128_or(i32x4_shl(c[0], LOG_M), v128_and(x[0], m_mask)),
-        v128_or(i32x4_shl(c[1], LOG_M), v128_and(x[1], m_mask)),
-        v128_or(i32x4_shl(c[2], LOG_M), v128_and(x[2], m_mask)),
-        v128_or(i32x4_shl(c[3], LOG_M), v128_and(x[3], m_mask)),
+        v128_or(i32x4_shl(c[0], log_m), v128_and(x[0], m_mask)),
+        v128_or(i32x4_shl(c[1], log_m), v128_and(x[1], m_mask)),
+        v128_or(i32x4_shl(c[2], log_m), v128_and(x[2], m_mask)),
+        v128_or(i32x4_shl(c[3], log_m), v128_and(x[3], m_mask)),
     ]
 }
 
 #[attune(wasm128, import_intrinsics)]
-fn gather_quarter<const TBL_LEN: usize>(_t: Wasm128Token, dec: &[u32; TBL_LEN], idx: v128) -> v128 {
-    let mask = TBL_LEN - 1;
-    let p0 = u64x2_extract_lane::<0>(idx);
-    let p1 = u64x2_extract_lane::<1>(idx);
-    let e0 = dec[(p0 as usize) & mask] as u64;
-    let e1 = dec[((p0 >> 32) as usize) & mask] as u64;
-    let e2 = dec[(p1 as usize) & mask] as u64;
-    let e3 = dec[((p1 >> 32) as usize) & mask] as u64;
-    u64x2(e0 | (e1 << 32), e2 | (e3 << 32))
-}
-
-#[attune(wasm128, import_intrinsics)]
-fn gather_all<const TBL_LEN: usize>(
-    t: Wasm128Token,
-    dec: &[u32; TBL_LEN],
-    idx: &[v128; 4],
-) -> [v128; 4] {
-    [
-        gather_quarter::<TBL_LEN>(t, dec, idx[0]),
-        gather_quarter::<TBL_LEN>(t, dec, idx[1]),
-        gather_quarter::<TBL_LEN>(t, dec, idx[2]),
-        gather_quarter::<TBL_LEN>(t, dec, idx[3]),
-    ]
+fn gather_all_slice(_t: Wasm128Token, dec: &[u32], idx: &[v128; 4]) -> [v128; 4] {
+    let mask = dec.len() - 1;
+    core::array::from_fn(|g| {
+        let p0 = u64x2_extract_lane::<0>(idx[g]);
+        let p1 = u64x2_extract_lane::<1>(idx[g]);
+        let e0 = dec[(p0 as usize) & mask] as u64;
+        let e1 = dec[((p0 >> 32) as usize) & mask] as u64;
+        let e2 = dec[(p1 as usize) & mask] as u64;
+        let e3 = dec[((p1 >> 32) as usize) & mask] as u64;
+        u64x2(e0 | (e1 << 32), e2 | (e3 << 32))
+    })
 }
 
 #[attune(wasm128, import_intrinsics)]
@@ -282,8 +199,9 @@ fn refill_masked_quarter(
 }
 
 #[attune(wasm128, import_intrinsics)]
-fn token_update_all4<const LOG_M: u32>(
+fn token_update_all4(
     t: Wasm128Token,
+    log_m: u32,
     e: &[v128; 4],
     w: &Words<'_>,
     wp: &mut usize,
@@ -294,14 +212,15 @@ fn token_update_all4<const LOG_M: u32>(
     for g in 0..4 {
         let f = i32x4_add(v128_and(e[g], c1023), one);
         let bias = v128_and(u32x4_shr(e[g], 10), c1023);
-        let nx = i32x4_add(bias, i32x4_mul(f, u32x4_shr(x[g], LOG_M)));
+        let nx = i32x4_add(bias, i32x4_mul(f, u32x4_shr(x[g], log_m)));
         x[g] = refill4_wasm128(t, nx, w, wp);
     }
 }
 
 #[attune(wasm128, import_intrinsics)]
-fn token_update4<const LOG_M: u32>(
+fn token_update4(
     t: Wasm128Token,
+    log_m: u32,
     e: &[v128; 4],
     act: &[v128; 4],
     w: &Words<'_>,
@@ -314,7 +233,7 @@ fn token_update4<const LOG_M: u32>(
     for g in 0..4 {
         let f = i32x4_add(v128_and(e[g], c1023), one);
         let bias = v128_and(u32x4_shr(e[g], 10), c1023);
-        let nx = i32x4_add(bias, i32x4_mul(f, u32x4_shr(x[g], LOG_M)));
+        let nx = i32x4_add(bias, i32x4_mul(f, u32x4_shr(x[g], log_m)));
         let xx = v128_bitselect(nx, x[g], act[g]);
         let need = v128_and(act[g], u32x4_lt(xx, rans_l));
         x[g] = refill_masked_quarter(t, xx, need, w, wp);
@@ -357,17 +276,9 @@ fn no_extra4(
 
 #[attune(wasm128, import_intrinsics)]
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
-fn extra_phase_all4<const TBL_LEN: usize>(
-    t: Wasm128Token,
-    inst: &mut InstWasm<'_, '_, TBL_LEN>,
-    e: &[v128; 4],
-) -> [v128; 4] {
+fn extra_phase_all4(t: Wasm128Token, inst: &mut InstWasm<'_, '_>, e: &[v128; 4]) -> [v128; 4] {
     let mut out = [u32x4_splat(0); 4];
-    let vt = inst.vt;
-    let dlim = inst.dlim_v;
-    let mpow = inst.mpow;
-    let mmask = inst.mmask;
+    let (vt, dlim, mpow, mmask) = (inst.vt, inst.dlim_v, inst.mpow, inst.mmask);
     for g in 0..4 {
         let mut xs: [u32; 4] = bytemuck::cast([
             u64x2_extract_lane::<0>(inst.x[g]),
@@ -409,19 +320,15 @@ fn extra_phase_all4<const TBL_LEN: usize>(
 
 #[attune(wasm128, import_intrinsics)]
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
-fn extra_phase4<const TBL_LEN: usize>(
+fn extra_phase4(
     t: Wasm128Token,
-    inst: &mut InstWasm<'_, '_, TBL_LEN>,
+    inst: &mut InstWasm<'_, '_>,
     act: &[v128; 4],
     e: &[v128; 4],
 ) -> [v128; 4] {
     let mut out = [u32x4_splat(0); 4];
     let rans_l = u32x4_splat(RANS_L);
-    let vt = inst.vt;
-    let dlim = inst.dlim_v;
-    let mpow = inst.mpow;
-    let mmask = inst.mmask;
+    let (vt, dlim, mpow, mmask) = (inst.vt, inst.dlim_v, inst.mpow, inst.mmask);
     for g in 0..4 {
         let mut xs: [u32; 4] = bytemuck::cast([
             u64x2_extract_lane::<0>(inst.x[g]),
@@ -474,34 +381,29 @@ fn extra_phase4<const TBL_LEN: usize>(
 }
 
 #[attune(wasm128, import_intrinsics)]
-fn finish_all4<const LOG_M: u32, const TBL_LEN: usize, const IS_U16: bool>(
-    t: Wasm128Token,
-    inst: &mut InstWasm<'_, '_, TBL_LEN>,
-    e: &[v128; 4],
-    out: &mut OutRow<'_>,
-) {
+fn finish_all4(t: Wasm128Token, inst: &mut InstWasm<'_, '_>, e: &[v128; 4], out: &mut OutRow<'_>) {
     let x = inst.xi;
-    token_update_all4::<LOG_M>(t, e, inst.w, &mut inst.wp, &mut inst.x);
+    token_update_all4(t, inst.log_m, e, inst.w, &mut inst.wp, &mut inst.x);
     let hi = v128_or(v128_or(e[0], e[1]), v128_or(e[2], e[3]));
     let w = if !v128_any_true(v128_and(hi, u32x4_splat(0xF000_0000))) {
         no_extra_all4(t, inst.vt_v, &mut inst.r, e)
     } else {
-        extra_phase_all4::<TBL_LEN>(t, inst, e)
+        extra_phase_all4(t, inst, e)
     };
-    inst.w8 = store_row_wasm::<IS_U16>(t, w, inst.ctx_shift, x, out);
+    inst.w8 = store_row_wasm(t, w, inst.is_u16, inst.ctx_shift, x, out);
     inst.xi = x + 1;
 }
 
 #[attune(wasm128, import_intrinsics)]
-fn finish_masked4<const LOG_M: u32, const TBL_LEN: usize, const IS_U16: bool>(
+fn finish_masked4(
     t: Wasm128Token,
-    inst: &mut InstWasm<'_, '_, TBL_LEN>,
+    inst: &mut InstWasm<'_, '_>,
     act: &[v128; 4],
     e: &[v128; 4],
     out: &mut OutRow<'_>,
 ) {
     let x = inst.xi;
-    token_update4::<LOG_M>(t, e, act, inst.w, &mut inst.wp, &mut inst.x);
+    token_update4(t, inst.log_m, e, act, inst.w, &mut inst.wp, &mut inst.x);
     let hi = v128_or(
         v128_or(v128_and(e[0], act[0]), v128_and(e[1], act[1])),
         v128_or(v128_and(e[2], act[2]), v128_and(e[3], act[3])),
@@ -509,9 +411,9 @@ fn finish_masked4<const LOG_M: u32, const TBL_LEN: usize, const IS_U16: bool>(
     let w = if !v128_any_true(v128_and(hi, u32x4_splat(0xF000_0000))) {
         no_extra4(t, inst.vt_v, &mut inst.r, act, e)
     } else {
-        extra_phase4::<TBL_LEN>(t, inst, act, e)
+        extra_phase4(t, inst, act, e)
     };
-    inst.w8 = store_row_wasm::<IS_U16>(t, w, inst.ctx_shift, x, out);
+    inst.w8 = store_row_wasm(t, w, inst.is_u16, inst.ctx_shift, x, out);
     inst.xi = x + 1;
 }
 
@@ -569,9 +471,9 @@ fn all_run_skip_wasm(
 #[attune(wasm128, import_intrinsics)]
 #[cold]
 #[inline(never)]
-fn step_slow<const LOG_M: u32, const TBL_LEN: usize, const IS_U16: bool>(
+fn step_slow(
     t: Wasm128Token,
-    i: &mut InstWasm<'_, '_, TBL_LEN>,
+    i: &mut InstWasm<'_, '_>,
     wid: &[v128; 4],
     lw: usize,
     out: &mut OutRow<'_>,
@@ -605,7 +507,7 @@ fn step_slow<const LOG_M: u32, const TBL_LEN: usize, const IS_U16: bool>(
             for step_row in &mut out.ctx8[x..x + kk] {
                 *step_row = [0u8; NL];
             }
-            if IS_U16 {
+            if i.is_u16 {
                 for step_row in &mut out.raw16[x..x + kk] {
                     *step_row = [0u16; NL];
                 }
@@ -675,239 +577,32 @@ fn step_slow<const LOG_M: u32, const TBL_LEN: usize, const IS_U16: bool>(
     let sn1 = v128_and(un8, c1_8);
     let raw8 = v128_or(v128_or(act_sh3, cr4), v128_or(sw2, sn1));
 
-    let idx = idx_all::<LOG_M>(t, &i.cmap, raw8, &i.x);
-    let e = gather_all::<TBL_LEN>(t, i.dec, &idx);
-    finish_masked4::<LOG_M, TBL_LEN, IS_U16>(t, i, &act, &e, out);
+    let idx = idx_all(t, &i.cmap, raw8, &i.x, i.log_m);
+    let e = gather_all_slice(t, i.dec, &idx);
+    finish_masked4(t, i, &act, &e, out);
 }
 
 #[attune(wasm128, import_intrinsics)]
 #[inline(never)]
-fn step_inner_run<const LOG_M: u32, const TBL_LEN: usize, const IS_U16: bool>(
+fn step_inner_run(
     t: Wasm128Token,
-    i: &mut InstWasm<'_, '_, TBL_LEN>,
+    i: &mut InstWasm<'_, '_>,
     wid: &[v128; 4],
     lw: usize,
     out: &mut OutRow<'_>,
 ) {
     if all_in_run_wasm(t, &i.r) {
-        step_slow::<LOG_M, TBL_LEN, IS_U16>(t, i, wid, lw, out);
+        step_slow(t, i, wid, lw, out);
         return;
     }
     let act = step_run_mask_wasm(t, &mut i.r);
-    let raw8 = grid3res_inner_row_gt0_dyn(t, i.xi, i.w8, i.prev, i.cross);
-    let idx = idx_all::<LOG_M>(t, &i.cmap, raw8, &i.x);
-    let e = gather_all::<TBL_LEN>(t, i.dec, &idx);
-    finish_masked4::<LOG_M, TBL_LEN, IS_U16>(t, i, &act, &e, out);
+    let raw8 = grid3res_inner_row_gt0(t, i.xi, i.w8, i.prev, i.cross);
+    let idx = idx_all(t, &i.cmap, raw8, &i.x, i.log_m);
+    let e = gather_all_slice(t, i.dec, &idx);
+    finish_masked4(t, i, &act, &e, out);
 }
 
-#[attune(wasm128, import_intrinsics)]
-#[inline(never)]
-fn step_inner_one_wasm<const LOG_M: u32, const TBL_LEN: usize, const IS_U16: bool>(
-    t: Wasm128Token,
-    i: &mut InstWasm<'_, '_, TBL_LEN>,
-    wid: &[v128; 4],
-    lw: usize,
-    out: &mut OutRow<'_>,
-) {
-    let or_r = v128_or(v128_or(i.r[0], i.r[1]), v128_or(i.r[2], i.r[3]));
-    if !v128_any_true(or_r) {
-        let raw8 = grid3res_inner_row_gt0_dyn(t, i.xi, i.w8, i.prev, i.cross);
-        let idx = idx_all::<LOG_M>(t, &i.cmap, raw8, &i.x);
-        let e = gather_all::<TBL_LEN>(t, i.dec, &idx);
-        finish_all4::<LOG_M, TBL_LEN, IS_U16>(t, i, &e, out);
-    } else {
-        step_inner_run::<LOG_M, TBL_LEN, IS_U16>(t, i, wid, lw, out);
-    }
-}
-
-#[attune(wasm128, import_intrinsics)]
-#[cold]
-#[inline(never)]
-fn drain_inner_wasm<const LOG_M: u32, const TBL_LEN: usize, const IS_U16: bool>(
-    t: Wasm128Token,
-    a: &mut InstWasm<'_, '_, TBL_LEN>,
-    wid: &[v128; 4],
-    lw: usize,
-    inner_w: usize,
-    out: &mut OutRow<'_>,
-) {
-    while a.xi < inner_w {
-        let or_r = v128_or(v128_or(a.r[0], a.r[1]), v128_or(a.r[2], a.r[3]));
-        if !v128_any_true(or_r) {
-            let raw8 = grid3res_inner_row_gt0_dyn(t, a.xi, a.w8, a.prev, a.cross);
-            let idx = idx_all::<LOG_M>(t, &a.cmap, raw8, &a.x);
-            let e = gather_all::<TBL_LEN>(t, a.dec, &idx);
-            finish_all4::<LOG_M, TBL_LEN, IS_U16>(t, a, &e, out);
-        } else {
-            step_inner_run::<LOG_M, TBL_LEN, IS_U16>(t, a, wid, lw, out);
-        }
-    }
-}
-
-#[attune(wrap, import_intrinsics)]
-#[allow(clippy::too_many_arguments)]
-fn decode_row_wasm<const LOG_M: u32, const TBL_LEN: usize, const IS_U16: bool>(
-    t: Wasm128Token,
-    md: &DecModelV2,
-    dec: &[u32; TBL_LEN],
-    words: &Words<'_>,
-    st: &mut LaneState,
-    widths: &[u32; NL],
-    lw: usize,
-    row: usize,
-    prev: &[[u8; NL]],
-    cross: Option<&[[u8; NL]]>,
-    out: &mut OutRow<'_>,
-) {
-    let wid = ld16_u32(t, widths);
-    let mut a = inst_wasm(t, md, dec, words, st, prev, cross, row);
-    if row == 0 {
-        while a.xi < lw {
-            step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, &wid, lw, out);
-        }
-        finish_wasm(t, &a, st);
-        return;
-    }
-    let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
-    let inner_w = min_w.min(lw).saturating_sub(1);
-    if a.xi < lw {
-        step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, &wid, lw, out);
-    }
-    if cross.is_none() {
-        while a.xi < inner_w {
-            let or_r = v128_or(v128_or(a.r[0], a.r[1]), v128_or(a.r[2], a.r[3]));
-            if !v128_any_true(or_r) {
-                let raw8 = grid3res_inner_row_gt0_const::<false>(t, a.xi, a.w8, a.prev, None);
-                let idx = idx_all::<LOG_M>(t, &a.cmap, raw8, &a.x);
-                let e = gather_all::<TBL_LEN>(t, a.dec, &idx);
-                finish_all4::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, &e, out);
-            } else {
-                step_inner_run::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, &wid, lw, out);
-            }
-        }
-    } else if a.xi < inner_w {
-        drain_inner_wasm::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, &wid, lw, inner_w, out);
-    }
-    while a.xi < lw {
-        step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, &wid, lw, out);
-    }
-    finish_wasm(t, &a, st);
-}
-
-#[attune(wasm128, import_intrinsics)]
-#[inline(never)]
-#[allow(clippy::too_many_arguments)]
-fn drain_pair_wasm<
-    const LOG_M: u32,
-    const TBL_LEN: usize,
-    const CA: bool,
-    const CB: bool,
-    const IS_U16: bool,
->(
-    t: Wasm128Token,
-    a: &mut InstWasm<'_, '_, TBL_LEN>,
-    b: &mut InstWasm<'_, '_, TBL_LEN>,
-    wid: &[v128; 4],
-    lw: usize,
-    inner_w: usize,
-    oa: &mut OutRow<'_>,
-    ob: &mut OutRow<'_>,
-) {
-    while a.xi < inner_w && b.xi < inner_w {
-        let or_a = v128_or(v128_or(a.r[0], a.r[1]), v128_or(a.r[2], a.r[3]));
-        let or_b = v128_or(v128_or(b.r[0], b.r[1]), v128_or(b.r[2], b.r[3]));
-        if !v128_any_true(v128_or(or_a, or_b)) {
-            let raw_a = grid3res_inner_row_gt0_const::<CA>(t, a.xi, a.w8, a.prev, a.cross);
-            let raw_b = grid3res_inner_row_gt0_const::<CB>(t, b.xi, b.w8, b.prev, b.cross);
-            let idx_a = idx_all::<LOG_M>(t, &a.cmap, raw_a, &a.x);
-            let idx_b = idx_all::<LOG_M>(t, &b.cmap, raw_b, &b.x);
-            let ea = gather_all::<TBL_LEN>(t, a.dec, &idx_a);
-            let eb = gather_all::<TBL_LEN>(t, b.dec, &idx_b);
-            finish_all4::<LOG_M, TBL_LEN, IS_U16>(t, a, &ea, oa);
-            finish_all4::<LOG_M, TBL_LEN, IS_U16>(t, b, &eb, ob);
-        } else if !all_in_run_wasm(t, &a.r) && !all_in_run_wasm(t, &b.r) {
-            let act_a = step_run_mask_wasm(t, &mut a.r);
-            let act_b = step_run_mask_wasm(t, &mut b.r);
-            let raw_a = grid3res_inner_row_gt0_const::<CA>(t, a.xi, a.w8, a.prev, a.cross);
-            let raw_b = grid3res_inner_row_gt0_const::<CB>(t, b.xi, b.w8, b.prev, b.cross);
-            let idx_a = idx_all::<LOG_M>(t, &a.cmap, raw_a, &a.x);
-            let idx_b = idx_all::<LOG_M>(t, &b.cmap, raw_b, &b.x);
-            let ea = gather_all::<TBL_LEN>(t, a.dec, &idx_a);
-            let eb = gather_all::<TBL_LEN>(t, b.dec, &idx_b);
-            finish_masked4::<LOG_M, TBL_LEN, IS_U16>(t, a, &act_a, &ea, oa);
-            finish_masked4::<LOG_M, TBL_LEN, IS_U16>(t, b, &act_b, &eb, ob);
-        } else {
-            step_inner_one_wasm::<LOG_M, TBL_LEN, IS_U16>(t, a, wid, lw, oa);
-            step_inner_one_wasm::<LOG_M, TBL_LEN, IS_U16>(t, b, wid, lw, ob);
-        }
-    }
-}
-
-#[attune(wrap, import_intrinsics)]
-#[allow(clippy::too_many_arguments)]
-fn decode_row2_wasm<
-    const LOG_M: u32,
-    const TBL_LEN: usize,
-    const HAS_CROSS: bool,
-    const IS_U16: bool,
->(
-    t: Wasm128Token,
-    md: [&DecModelV2; 2],
-    dec: [&[u32; TBL_LEN]; 2],
-    words: [&Words<'_>; 2],
-    st: [&mut LaneState; 2],
-    widths: &[u32; NL],
-    lw: usize,
-    row: usize,
-    prev: [&[[u8; NL]]; 2],
-    cross: Option<&[[u8; NL]]>,
-    out: [&mut OutRow<'_>; 2],
-) {
-    let wid = ld16_u32(t, widths);
-    let [sa, sb] = st;
-    let [oa, ob] = out;
-    let mut a = inst_wasm(t, md[0], dec[0], words[0], sa, prev[0], cross, row);
-    let mut b = inst_wasm(t, md[1], dec[1], words[1], sb, prev[1], cross, row);
-    if row == 0 {
-        while a.xi < lw {
-            step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, &wid, lw, oa);
-        }
-        while b.xi < lw {
-            step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut b, &wid, lw, ob);
-        }
-        finish_wasm(t, &a, sa);
-        finish_wasm(t, &b, sb);
-        return;
-    }
-    let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
-    let inner_w = min_w.min(lw).saturating_sub(1);
-    if a.xi < lw {
-        step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, &wid, lw, oa);
-    }
-    if b.xi < lw {
-        step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut b, &wid, lw, ob);
-    }
-    if a.xi < inner_w && b.xi < inner_w {
-        drain_pair_wasm::<LOG_M, TBL_LEN, HAS_CROSS, HAS_CROSS, IS_U16>(
-            t, &mut a, &mut b, &wid, lw, inner_w, oa, ob,
-        );
-    }
-    if a.xi < inner_w {
-        drain_inner_wasm::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, &wid, lw, inner_w, oa);
-    }
-    if b.xi < inner_w {
-        drain_inner_wasm::<LOG_M, TBL_LEN, IS_U16>(t, &mut b, &wid, lw, inner_w, ob);
-    }
-    while a.xi < lw {
-        step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, &wid, lw, oa);
-    }
-    while b.xi < lw {
-        step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut b, &wid, lw, ob);
-    }
-    finish_wasm(t, &a, sa);
-    finish_wasm(t, &b, sb);
-}
-
+#[attune(wrap, import_intrinsics, inline(never))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn decode_row_wasm_dispatch(
     t: Wasm128Token,
@@ -921,70 +616,61 @@ pub(super) fn decode_row_wasm_dispatch(
     cross: Option<&[[u8; NL]]>,
     out: &mut OutRow<'_>,
 ) {
-    match (&md.dec, md.depth > 8) {
-        (DecTableV2::M8(dec), false) => decode_row_wasm::<8, TBL_LEN_M8, false>(
-            t, md, dec, words, st, widths, lw, row, prev, cross, out,
-        ),
-        (DecTableV2::M9(dec), false) => decode_row_wasm::<9, TBL_LEN_M9, false>(
-            t, md, dec, words, st, widths, lw, row, prev, cross, out,
-        ),
-        (DecTableV2::M9(dec), true) => decode_row_wasm::<9, TBL_LEN_M9, true>(
-            t, md, dec, words, st, widths, lw, row, prev, cross, out,
-        ),
-        _ => unreachable!("P_CRES_L8 is U8-only"),
+    let wid = ld16_u32(t, widths);
+    let [c0, c1, c2, c3] = bytemuck::cast_ref::<[u8; RAW_CLASSES], [[u8; 16]; 4]>(&md.ctx_map);
+    let cmap = [v128_load(c0), v128_load(c1), v128_load(c2), v128_load(c3)];
+    let spec = HybridUintSpec::new(md.vt, u32::from(md.k_low), u32::from(md.k_low), 2);
+    let log_m = if md.dec.is_m8() { 8u32 } else { 9u32 };
+    let mut a = InstWasm {
+        cmap,
+        vt: spec.vt,
+        dlim_v: spec.dlim_v,
+        mpow: spec.mpow,
+        mmask: spec.mmask,
+        vt_v: u32x4_splat(spec.vt),
+        ctx_shift: u32::from(md.ctx_shift),
+        log_m,
+        is_u16: md.depth > 8,
+        dec: md.dec.as_slice(),
+        w: words,
+        prev,
+        cross,
+        x: ld16_u32(t, &st.x),
+        r: ld16_u32(t, &st.run),
+        w8: u8x16_splat(0),
+        wp: st.wp,
+        xi: 0,
+        row,
+    };
+    if row == 0 {
+        while a.xi < lw {
+            step_slow(t, &mut a, &wid, lw, out);
+        }
+        st16_u32(t, &mut st.x, &a.x);
+        st16_u32(t, &mut st.run, &a.r);
+        st.wp = a.wp;
+        return;
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn decode_row2_wasm_dispatch(
-    t: Wasm128Token,
-    md: [&DecModelV2; 2],
-    words: [&Words<'_>; 2],
-    st: [&mut LaneState; 2],
-    widths: &[u32; NL],
-    lw: usize,
-    row: usize,
-    prev: [&[[u8; NL]]; 2],
-    cross: Option<&[[u8; NL]]>,
-    out: [&mut OutRow<'_>; 2],
-) {
-    macro_rules! go2 {
-        ($lm:expr, $len:expr, $u16:expr, $d0:expr, $d1:expr) => {{
-            if cross.is_some() {
-                decode_row2_wasm::<$lm, $len, true, $u16>(
-                    t,
-                    md,
-                    [$d0, $d1],
-                    words,
-                    st,
-                    widths,
-                    lw,
-                    row,
-                    prev,
-                    cross,
-                    out,
-                );
-            } else {
-                decode_row2_wasm::<$lm, $len, false, $u16>(
-                    t,
-                    md,
-                    [$d0, $d1],
-                    words,
-                    st,
-                    widths,
-                    lw,
-                    row,
-                    prev,
-                    None,
-                    out,
-                );
-            }
-        }};
+    let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
+    let inner_w = min_w.min(lw).saturating_sub(1);
+    if a.xi < lw {
+        step_slow(t, &mut a, &wid, lw, out);
     }
-    match (&md[0].dec, md[0].depth > 8) {
-        (DecTableV2::M8(d0), false) => go2!(8, TBL_LEN_M8, false, d0, md[1].dec.as_m8()),
-        (DecTableV2::M9(d0), false) => go2!(9, TBL_LEN_M9, false, d0, md[1].dec.as_m9()),
-        (DecTableV2::M9(d0), true) => go2!(9, TBL_LEN_M9, true, d0, md[1].dec.as_m9()),
-        _ => unreachable!("P_CRES_L8 is U8-only"),
+    while a.xi < inner_w {
+        let or_r = v128_or(v128_or(a.r[0], a.r[1]), v128_or(a.r[2], a.r[3]));
+        if !v128_any_true(or_r) {
+            let raw8 = grid3res_inner_row_gt0(t, a.xi, a.w8, a.prev, a.cross);
+            let idx = idx_all(t, &a.cmap, raw8, &a.x, a.log_m);
+            let e = gather_all_slice(t, a.dec, &idx);
+            finish_all4(t, &mut a, &e, out);
+        } else {
+            step_inner_run(t, &mut a, &wid, lw, out);
+        }
     }
+    while a.xi < lw {
+        step_slow(t, &mut a, &wid, lw, out);
+    }
+    st16_u32(t, &mut st.x, &a.x);
+    st16_u32(t, &mut st.run, &a.r);
+    st.wp = a.wp;
 }
