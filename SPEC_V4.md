@@ -160,6 +160,7 @@ expanded metadata requirements for O(1) header-time admission under caller
   - bit 2: `max_cbor_depth: varint` (`u32`)
   - bit 3: `profile_tier: u8` (`0=WebCompact <=16 MiB`, `1=Extended <=256 MiB`, `2=Large >256 MiB`; `>2` → `Unsupported`).
 - Exceeding caller `SecurityProfile` / `MetadataLimits` returns `Error::TooLarge` at header parse before allocating metadata chunks. If actual expanded metadata or CBOR depth exceeds a present hint, decoders reject with `Error::Corrupt`.
+- **Lifted wire limits & `metadata_pack` Mode 2 (Zstd):** Arbitrary wire caps on expanded metadata size (previously 16 MiB), `sMDT` count, `cATG` v2 entry counts/string lengths, and `kVAL` v2 attribute/string sizes are replaced by caller `SecurityProfile` / `MetadataLimits` (`Error::TooLarge` on overflow). `metadata_pack` Mode `2` (`2u8, unpacked_len:varint, Zstd_frame`) adds bounded single-frame Zstd validated before output allocation and auto-selected across `mCMP`, `sMDT`, `cATG` v2, and tabular manifests (`docs/TABULAR_CONVENTION.md`). `cALB` v3 adds `1..=255` plane calibration, bit 9 exact 64-bit integer `valid_min`/`valid_max`, bit 10 bitwise exact float nodata, and `Feature::Planar` `mask_plane` validation. `cATG` v2 adds `metadata_pack` compression, `1..=255` planes, `SparseSigned`/`SparseUnsigned`/`DenseUnsigned`/`DenseSigned`, `""` & `'\0'` strings, and raw-byte labels.
 
 **Native V4 Planar Images (`Feature::Planar = 38`, `HEADER_PLANAR = 33`, Option A `DATA`).**
 Critical header record `33` (gated by feature `38`) declares a multi-plane image:

@@ -360,6 +360,121 @@ impl<S: ReadAt> Reader<S> {
             "segment limit; compact archive or raise explicit reader limit",
         ))
     }
+    /// Cooperatively cancellable, `whereat`-traced variant of [`Self::get_many`].
+    /// Checks `stop` per append segment, per index level, and every 256 resolved keys.
+    pub fn get_many_with_stop(
+        &mut self,
+        keys: &[u64],
+        stop: &dyn how_far::Stop,
+    ) -> crate::SetResult<Vec<Option<Entry>>> {
+        crate::check_stop(stop)?;
+        if keys.len() > self.limits.max_batch_keys {
+            return Err(whereat::at!(crate::SetError::Io(bad("batch key limit"))));
+        }
+        let mut out = reserved(keys.len()).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+        out.resize_with(keys.len(), || None);
+        let mut pending = reserved(keys.len()).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+        pending.extend(0..keys.len());
+        let mut budget = BatchBudget {
+            pages: self.limits.max_batch_pages,
+            bytes: self.limits.max_batch_read_bytes,
+            range_bytes: self.limits.max_merged_range_bytes,
+            gap: self.limits.page_gap,
+        };
+        if keys.is_empty() {
+            return Ok(out);
+        }
+        let mut segment = self.snapshot.clone();
+        for _ in 0..self.limits.max_segments {
+            crate::check_stop(stop)?;
+            if pending.is_empty() {
+                return Ok(out);
+            }
+            let mut unresolved =
+                reserved(keys.len()).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+            let mut frontier = reserved(1).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+            frontier.push((segment.root, pending));
+            let mut level = segment.level;
+            loop {
+                crate::check_stop(stop)?;
+                let mut nodes =
+                    reserved(frontier.len()).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+                nodes.extend(frontier.iter().map(|f| f.0));
+                let pages = self
+                    .pages(&segment, &nodes, level, &mut budget)
+                    .map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+                let mut next =
+                    reserved(keys.len()).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+                for ((_, wanted), page) in frontier.into_iter().zip(pages) {
+                    match page {
+                        Page::Leaf(entries) => {
+                            for (idx, i) in wanted.into_iter().enumerate() {
+                                if idx & 0xFF == 0 {
+                                    crate::check_stop(stop)?;
+                                }
+                                match entries.binary_search_by_key(&keys[i], |e| e.key) {
+                                    Ok(j) => out[i] = Some(entries[j].clone().bind(&self.owner)),
+                                    Err(_) => unresolved.push(i),
+                                }
+                            }
+                        }
+                        Page::Branch(children) => {
+                            let mut groups = reserved(children.len())
+                                .map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+                            groups.resize_with(children.len(), Vec::new);
+                            for (idx, i) in wanted.into_iter().enumerate() {
+                                if idx & 0xFF == 0 {
+                                    crate::check_stop(stop)?;
+                                }
+                                match children.iter().position(|n| n.max >= Some(keys[i])) {
+                                    Some(c) => {
+                                        groups[c].try_reserve(1).map_err(|e| {
+                                            whereat::at!(crate::SetError::Io(allocation_error(e)))
+                                        })?;
+                                        groups[c].push(i);
+                                    }
+                                    None => unresolved.push(i),
+                                }
+                            }
+                            next.extend(
+                                children
+                                    .into_iter()
+                                    .zip(groups)
+                                    .filter(|(_, g)| !g.is_empty()),
+                            );
+                        }
+                    }
+                }
+                if next.is_empty() {
+                    break;
+                }
+                frontier = next;
+                level = level.checked_sub(1).ok_or_else(|| {
+                    whereat::at!(crate::SetError::Io(bad("index level below leaves")))
+                })?;
+            }
+            pending = unresolved;
+            if pending.is_empty() {
+                return Ok(out);
+            }
+            if segment.previous != NONE {
+                budget
+                    .read(segment.previous.min(FOOTER_MAX as u64))
+                    .map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+            }
+            match self
+                .previous(&segment)
+                .map_err(|e| whereat::at!(crate::SetError::Io(e)))?
+            {
+                Some(prev) => segment = prev,
+                None => return Ok(out),
+            }
+        }
+        Err(whereat::at!(crate::SetError::Io(bad(
+            "segment limit; compact archive or raise explicit reader limit",
+        ))))
+    }
+
     /// [`Self::get`] for many keys at once, results in the order given
     /// (duplicates allowed). Each append segment is descended one index
     /// level at a time for every key still unresolved there, reading that
@@ -684,6 +799,43 @@ impl<S: ReadAt> Reader<S> {
     /// Copy an entire entry while independently checking its indexed digest.
     /// A failed checksum may occur after bytes reached the sink; use a temporary
     /// output plus atomic rename when unverified bytes must not be exposed.
+    /// Cooperatively cancellable, `whereat`-traced variant of [`Self::copy_to`]
+    /// checking `pulse` every 64 KiB copied chunk (`<= 20 ms` latency).
+    pub fn copy_to_with_pulse(
+        &mut self,
+        entry: &Entry,
+        out: &mut dyn Write,
+        pulse: &dyn how_far::Pulse,
+    ) -> crate::SetResult<()> {
+        crate::check_pulse(pulse)?;
+        if self.audit_receipt.is_some() {
+            return Err(whereat::at!(crate::SetError::Io(crate::policy::denied())));
+        }
+        self.check_public_entry(entry)
+            .map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+        let mut buffer = [0; 64 * 1024];
+        let mut hash = Hasher::new(entry.checksum.algorithm());
+        let mut pos = 0;
+        while pos < entry.length {
+            crate::check_pulse(pulse)?;
+            let n = (entry.length - pos).min(buffer.len() as u64) as usize;
+            let off = add(entry.offset, pos).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+            self.source
+                .read_exact_at(off, &mut buffer[..n])
+                .map_err(|e| whereat::at!(crate::SetError::Io(source_error(e))))?;
+            hash.update(&buffer[..n]);
+            out.write_all(&buffer[..n])
+                .map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+            pos += n as u64;
+        }
+        if hash.finish() != entry.checksum {
+            return Err(whereat::at!(crate::SetError::Io(bad(
+                "entry checksum mismatch"
+            ))));
+        }
+        Ok(())
+    }
+
     pub fn copy_to<W: Write>(&mut self, entry: &Entry, out: &mut W) -> io::Result<()> {
         if self.audit_receipt.is_some() {
             return Err(crate::policy::denied());

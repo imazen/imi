@@ -1028,15 +1028,16 @@ gain-map and plane-tile children do not carry these chunks. Plane sets keep
 per-plane records in one attachment (below).
 
 `cALB`, `aXES`, `cORD` and `cATG` occur at most once per image or item.
-`sMDT` occurs at most 64 times with distinct pairs of schema ID and optional
-instance key. Writers place these records before the image's `DATA`.
+`sMDT` occurs with distinct pairs of schema ID and optional instance key,
+bounded by caller `MetadataLimits` / `SecurityProfile` (no arbitrary 64-record
+wire cap). Writers place these records before the image's `DATA`.
 
 **Encoding.** Integers are little-endian, `varint` is LEB128 (section 0),
 `zigzag` is a varint `z` holding the signed value `(z >> 1) ^ -(z & 1)`,
 `f64` is IEEE binary64, and `str` is a varint byte length followed by that
 many bytes of UTF-8 containing no NUL. Every payload starts with
-`version u8`. All records define version 1. `cALB` and `sMDT` also define
-version 2 below.
+`version u8`. All records define version 1; `sMDT` and `cATG` also define
+version 2, and `cALB` defines versions 2 and 3 below.
 
 **Unknown versus malformed.** A reader skips a record whose version it does
 not know, an `sMDT` whose format it does not know, and a `cORD` whose
@@ -1060,29 +1061,40 @@ and valid-range bounds still use binary64.
 #### `cALB`: calibration, units and missing data
 
 ```
-version      u8       1 or 2
-count        u8       C = the image's channel count (1..=4)
-C entries, in channel order (Gray, A or R, G, B, A):
+version      u8       1, 2, or 3
+count        u8       C = the image's channel count (v1/v2: 1..=4; v3: 1..=255, or plane_count on Feature::Planar)
+C entries, in channel/plane order:
   flags      varint   bit 0 linear: slope and offset follow (else 1 and 0)
                       bit 1 unit
                       bit 2 quantity
                       bit 3 the quantity is a CF standard_name (needs bit 2)
-                      bit 4 valid_min; bit 5 valid_max
+                      bit 4 valid_min (f64); bit 5 valid_max (f64)
                       bit 6 NaN means missing
                       bit 7 mask plane
-                      bit 8 (v2 only): exact integer nodata
-                      bits above the version's last flag: reserved, 0
+                      bit 8 (v2/v3): exact integer nodata
+                      bit 9 (v3): exact 64-bit integer valid_min / valid_max (forbids bits 4 and 5)
+                      bit 10 (v3): bitwise exact float nodata (replaces f64 nodata; forbids bits 6 and 8)
+                      bits above the version's last flag: reserved (v1/v2: Corrupt; v3 > 0x7FF: Unsupported)
   slope      f64      (bit 0) finite, nonzero
   offset     f64      (bit 0) finite
-  unit       str      (bit 1) 1..=256 bytes, UDUNITS-2
-  quantity   str      (bit 2) 1..=256 bytes
+  unit       str      (bit 1) v1/v2: 1..=256 bytes; v3: bounded by MetadataLimits; UDUNITS-2
+  quantity   str      (bit 2) v1/v2: 1..=256 bytes; v3: bounded by MetadataLimits
   valid_min  f64      (bit 4) not NaN
   valid_max  f64      (bit 5) not NaN, >= valid_min when both are present
-  mask       varint   (bit 7) plane id, < 2^32
-  nodata_kind u8      (bit 8) 0 unsigned, 1 signed
-  nodata_n   varint   0..=16
-  nodata     f64 x nodata_n (no bit 8), not NaN
-             u64 or i64 x nodata_n (bit 8), in the declared integer domain
+  mask       varint   (bit 7) plane id (< plane count; on Feature::Planar, k != self and U8 sig_bits=1)
+  [unless bit 10]:
+    nodata_kind u8    (bit 8) 0 unsigned, 1 signed
+    nodata_n   varint 0..=16
+    nodata     f64 x nodata_n (no bit 8), not NaN
+               u64 or i64 x nodata_n (bit 8), in the declared integer domain
+  [if bit 9 (v3)]:
+    range_kind u8     bit 0: 0=u64, 1=i64; bit 1 (0x02): has_min; bit 2 (0x04): has_max
+                      requires integer sample type with matching signedness; bits 4 and 5 must be 0
+    [has_min]  u64/i64 LE
+    [has_max]  u64/i64 LE  (min <= max)
+  [if bit 10 (v3)]:
+    fnodata_n  varint 1..=16 (requires float sample type F16/F32/F64)
+    fnodata    [u8; fnodata_n * sample.bytes()]  exact LE IEEE-754 bit patterns
 ```
 
 With bit 8 set the count is positive and the stored sample type must be
@@ -1167,8 +1179,9 @@ version      u8       1 (unnamed) or 2 (named)
 format       u8       0 UTF-8 text, 1 UTF-8 JSON (RFC 8259), 2 CBOR (RFC 8949)
 schema       str      1..=64 bytes of printable ASCII without space (0x21..=0x7E)
 instance_key str      v2 only, same byte grammar as schema
-body         a pack record (docs/METADATA_COMPRESSION.md) to the end of the
-             payload; at most 16 MiB decoded; valid UTF-8 for text and JSON
+body         a pack record (Mode 0 raw | Mode 1 seeded LZ4 | Mode 2 Zstd;
+             bounded by caller SecurityProfile / MetadataLimits before allocation,
+             no arbitrary 16 MiB wire cap); valid UTF-8 for text and JSON
 ```
 
 The schema ID names what the body holds. The optional instance key identifies
@@ -1230,6 +1243,8 @@ ordinary samples, typically a Gray integer image, and `cATG` says what each
 value means. The palette stripes of section 2.5 are a coding choice that
 decodes to the stored samples; they carry no categories.
 
+Version 1 (compact unpacked form for small `1..=4` channel tables):
+
 ```
 version      u8       1
 flags        varint   bit 0: colors have 16-bit components (else 8-bit);
@@ -1246,6 +1261,36 @@ C channels, in channel order:
                       transparent, maximum opaque
     name     str      (eflags bit 1) 1..=256 bytes
     description str   (eflags bit 2) 1..=1024 bytes
+```
+
+Version 2 (packed via `metadata_pack` Mode 0/1/2, `1..=255` planes, unbounded
+item count & string length governed by caller `MetadataLimits`, supports `""`,
+`'\0'`, unsigned `u64` keys, dense contiguous tables, and raw byte labels):
+
+```
+version      u8       2
+count        u8       1..=255 (channel count, or plane_count on Feature::Planar)
+body         metadata_pack record (Mode 0 raw | Mode 1 LZ4 | Mode 2 Zstd)
+
+Expanded body:
+  flags      varint   bit 0: color16; bit 1: raw_bytes_names; flags & !0x03 != 0 -> Unsupported
+  count channels/planes:
+    ch_mode  u8       0=Empty, 1=SparseSigned, 2=SparseUnsigned,
+                      3=DenseUnsigned, 4=DenseSigned (> 4 -> Unsupported)
+    [ch_mode in 1..=2]:
+      n      varint   >= 1
+      n entries (strictly increasing keys):
+        key  zigzag (mode 1) | varint (mode 2)
+        ef   varint   bit 0 color, bit 1 name, bit 2 desc (ef & !0x07 != 0 -> Unsupported)
+        [ef & 1] color : 4*u8 | 4*u16 LE
+        [ef & 2] name  : len:varint + bytes (allows "" and '\0'; UTF-8 unless flags bit 1)
+        [ef & 4] desc  : len:varint + UTF-8 bytes
+    [ch_mode in 3..=4]:
+      start  varint (mode 3) | zigzag (mode 4)
+      n      varint   >= 1 (checked start + (n - 1) must not overflow)
+      n entries:
+        len  varint   0.. (allows "" and '\0')
+        bytes [u8; len] (UTF-8 unless flags bit 1)
 ```
 
 At least one channel has a category. A sample belongs to a category when

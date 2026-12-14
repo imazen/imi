@@ -156,6 +156,42 @@ impl<W: Write> Writer<W> {
         })?;
         Ok(())
     }
+    /// Cooperatively cancellable, `whereat`-traced variant of [`Self::insert_with_metadata`].
+    /// Checks `stop` before starting and every 64 KiB copied chunk (`<= 20 ms` latency).
+    pub fn insert_with_stop<R: Read>(
+        &mut self,
+        key: u64,
+        length: u64,
+        head_size: u64,
+        summary: Summary,
+        metadata: &EntryMetadata,
+        source: &mut R,
+        stop: &dyn how_far::Stop,
+    ) -> crate::SetResult<()> {
+        crate::check_stop(stop)?;
+        let mut cancelled = false;
+        let res = self.insert_stream_with_metadata(key, head_size, summary, metadata, |out| {
+            let mut remaining = length;
+            let mut buffer = [0u8; 64 * 1024];
+            while remaining > 0 {
+                if stop.check().is_err() {
+                    cancelled = true;
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+                }
+                let n = usize::try_from(remaining.min(buffer.len() as u64)).unwrap();
+                source.read_exact(&mut buffer[..n])?;
+                out.write_all(&buffer[..n])?;
+                remaining -= n as u64;
+            }
+            Ok(())
+        });
+        if cancelled {
+            return Err(whereat::at!(crate::SetError::Cancelled));
+        }
+        res.map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+        Ok(())
+    }
+
     /// Let an encoder stream a blob of initially unknown length directly to the sink.
     /// A failed callback leaves uncommitted bytes and poisons this writer.
     pub fn insert_stream<F>(
