@@ -462,7 +462,7 @@ pub(crate) fn run_file_mode<C: Fn() -> bool + Sync>(
         drop(pending_memory);
         result
     } else {
-        let mut scratch = DecodeScratch::default();
+        let mut scratch = session.v4_scratch_guard();
         file.visit(|event| {
             let work = match event {
                 ImageEvent::Group(work) => work,
@@ -489,7 +489,7 @@ pub(crate) fn run_file_mode<C: Fn() -> bool + Sync>(
         all(target_family = "wasm", not(feature = "rayon"))
     ))]
     let result = {
-        let mut scratch = DecodeScratch::default();
+        let mut scratch = session.v4_scratch_guard();
         file.visit(|event| {
             let work = match event {
                 ImageEvent::Group(work) => work,
@@ -909,7 +909,7 @@ fn flush_mode<C: Fn() -> bool + Sync>(
         return Ok(());
     }
     if inter {
-        let mut scratch = DecodeScratch::default();
+        let mut scratch = session.v4_scratch_guard();
         for work in pending.drain(..) {
             decode_one_mode(
                 work,

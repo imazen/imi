@@ -1,10 +1,22 @@
 //! Browser-owned allocations obey the decoder's default output limits before
 //! allocation, including padded canvases and the concatenated frame result.
 use imij::Error;
-#[cfg(any(feature = "full", feature = "animations", feature = "threads", test))]
+#[cfg(any(
+    feature = "full",
+    feature = "polyfill",
+    feature = "animations",
+    feature = "threads",
+    test
+))]
 use imij::{ImageInfo, Limits};
 
-#[cfg(any(feature = "full", feature = "animations", feature = "threads", test))]
+#[cfg(any(
+    feature = "full",
+    feature = "polyfill",
+    feature = "animations",
+    feature = "threads",
+    test
+))]
 pub(super) fn layout(info: &ImageInfo, padding: usize) -> Result<(usize, usize), Error> {
     let pixels = u64::from(info.width) * u64::from(info.height);
     let row = (info.width as usize)

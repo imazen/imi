@@ -12,9 +12,11 @@ pub(crate) mod feed;
 mod rows;
 pub(crate) use rows::AdmittedRows;
 
+use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
+use core::ops::{Deref, DerefMut};
 #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
 use core::sync::atomic::AtomicU64;
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -219,6 +221,40 @@ pub struct DecodeSession<C = fn() -> bool> {
     v4_worker_budget: Option<Arc<V4WorkBudget>>,
     // Lazily allocated only for V4 objects that can outlive their loader.
     retained: RefCell<Option<Arc<AtomicUsize>>>,
+    // Lazily allocated reusable V4 decode scratch retained across sequential calls.
+    v4_scratch: RefCell<Option<Box<crate::v4::decode::DecodeScratch>>>,
+}
+
+/// Panic- and error-safe borrow of a session's retained V4 decode scratch.
+pub(crate) struct V4ScratchGuard<'a, C> {
+    session: &'a DecodeSession<C>,
+    scratch: Option<Box<crate::v4::decode::DecodeScratch>>,
+}
+
+impl<C> Deref for V4ScratchGuard<'_, C> {
+    type Target = crate::v4::decode::DecodeScratch;
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.scratch.as_deref().unwrap()
+    }
+}
+
+impl<C> DerefMut for V4ScratchGuard<'_, C> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.scratch.as_deref_mut().unwrap()
+    }
+}
+
+impl<C> Drop for V4ScratchGuard<'_, C> {
+    fn drop(&mut self) {
+        if let Some(s) = self.scratch.take() {
+            let mut slot = self.session.v4_scratch.borrow_mut();
+            if slot.is_none() {
+                *slot = Some(s);
+            }
+        }
+    }
 }
 
 // Workers draw from the same remaining work allowance. The count of queued
@@ -263,6 +299,18 @@ impl DecodeSession {
 }
 
 impl<C: Fn() -> bool + Sync> DecodeSession<C> {
+    pub(crate) fn v4_scratch_guard(&self) -> V4ScratchGuard<'_, C> {
+        let scratch = self
+            .v4_scratch
+            .borrow_mut()
+            .take()
+            .unwrap_or_else(|| Box::new(crate::v4::decode::DecodeScratch::default()));
+        V4ScratchGuard {
+            session: self,
+            scratch: Some(scratch),
+        }
+    }
+
     pub(crate) fn output_limits(&self) -> Limits {
         self.policy.output
     }
@@ -588,11 +636,21 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
             #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
             v4_worker_budget: None,
             retained: RefCell::new(None),
+            v4_scratch: RefCell::new(None),
         }
     }
 
     pub fn usage(&self) -> DecodeUsage {
         self.usage.get()
+    }
+
+    /// Reset cumulative usage counters while keeping retained decode scratch
+    /// buffers warm for the next independent request.
+    pub fn reset_usage(&mut self) {
+        self.usage.set(DecodeUsage::default());
+        self.working.set(0);
+        self.v4_work_credit.set(0);
+        self.v4_input_admitted.set(0);
     }
 
     fn begin(&self, data: &[u8]) -> Result<(), Error> {

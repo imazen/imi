@@ -59,12 +59,18 @@ impl Decoder {
         d
     }
 
-    fn setup(&mut self) {
-        if self.buf0.is_empty() {
-            self.buf0 = vec![0u8; BANK_LEN + 64];
-            self.buf1 = vec![0u8; BANK_LEN + 64];
+    fn setup_for(&mut self, n: usize) -> usize {
+        // SIMD merge kernels witness a `65536 + 64`-byte slice starting at `lo`/`ro < n`.
+        let bank_len = (n + MAX_BLOCK_SIZE + ARENA_SLACK + 64).min(BANK_LEN);
+        let need = bank_len + 64;
+        if self.buf0.len() < need {
+            self.buf0.resize(need, 0);
+            self.buf1.resize(need, 0);
+        }
+        if self.ops.is_empty() {
             self.ops = vec![Op::default(); MAX_OPS];
         }
+        bank_len
     }
 
     /// Decodes exact PivCo block `src` using `t` into `dst` (`1..=65535` bytes).
@@ -76,7 +82,7 @@ impl Decoder {
         if !t.valid() {
             return Err(Error::InvalidTable);
         }
-        self.setup();
+        let bank_len = self.setup_for(n);
         let mut pl = Planner {
             t,
             input: src,
@@ -93,8 +99,8 @@ impl Decoder {
         let off0 = self.buf0.as_ptr().align_offset(64).min(64);
         let off1 = self.buf1.as_ptr().align_offset(64).min(64);
         let mut bufs = ExecBufs {
-            buf0: &mut self.buf0[off0..off0 + BANK_LEN],
-            buf1: &mut self.buf1[off1..off1 + BANK_LEN],
+            buf0: &mut self.buf0[off0..off0 + bank_len],
+            buf1: &mut self.buf1[off1..off1 + bank_len],
             dst,
             input: src,
             r2s: &t.r2s,

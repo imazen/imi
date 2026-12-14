@@ -22,12 +22,6 @@ use wasm_bindgen::prelude::*;
 
 #[cfg(feature = "full")]
 mod archive;
-#[cfg(any(
-    feature = "full",
-    feature = "animations",
-    feature = "threads",
-    not(feature = "polyfill")
-))]
 mod buffers;
 #[cfg(any(feature = "full", feature = "polyfill"))]
 mod encode_img;
@@ -167,31 +161,80 @@ pub fn info(data: &[u8]) -> Result<js_sys::Object, JsError> {
     Ok(out)
 }
 
-/// Decode into a fresh tightly packed buffer (native-endian samples), with up
-/// to `threads` decoder workers on the `threads` build.
-#[cfg(all(feature = "polyfill", not(feature = "full"), not(feature = "threads")))]
-fn decode_owned(data: &[u8], _threads: u32) -> Result<(imij::ImageInfo, Vec<u8>), JsError> {
-    let mut session =
-        imij::decode_resources::DecodeSession::new(imij::decode_resources::DecodePolicy::default());
-    session.decode(data).map_err(js_err)
+#[cfg(any(feature = "full", feature = "polyfill"))]
+const MAX_RETAINED_DECODE_PIXELS: usize = 4 * 1024 * 1024;
+
+#[cfg(any(feature = "full", feature = "polyfill"))]
+struct ReusableDecode {
+    session: imij::decode_resources::DecodeSession,
+    pixels: Vec<u8>,
 }
 
-/// Decode into a fresh tightly packed buffer (native-endian samples), with up
-/// to `threads` decoder workers on the `threads` build.
-#[cfg(any(feature = "full", all(feature = "polyfill", feature = "threads")))]
-fn decode_owned(data: &[u8], threads: u32) -> Result<(imij::ImageInfo, Vec<u8>), JsError> {
-    let (info, _meta) = imij::probe(data).map_err(js_err)?;
-    let (_, total) = buffers::layout(&info, 0).map_err(js_err)?;
-    let mut out = buffers::filled(total, 0).map_err(js_err)?;
-    imij::decode_into_threads_with_limits(
-        data,
-        &mut out,
-        info.row_bytes(),
-        threads.max(1) as usize,
-        &imij::Limits::DEFAULT,
-    )
-    .map_err(js_err)?;
-    Ok((info, out))
+#[cfg(any(feature = "full", feature = "polyfill"))]
+impl ReusableDecode {
+    fn new() -> Self {
+        Self {
+            session: imij::decode_resources::DecodeSession::new(
+                imij::decode_resources::DecodePolicy::default(),
+            ),
+            pixels: Vec::new(),
+        }
+    }
+}
+
+#[cfg(any(feature = "full", feature = "polyfill"))]
+thread_local! {
+    static SERIAL_DECODE: std::cell::RefCell<ReusableDecode> =
+        std::cell::RefCell::new(ReusableDecode::new());
+}
+
+/// Decode pixels and pass `(info, pixels)` to `f`, reusing the thread-local
+/// `DecodeSession` (retaining `DecodeScratch`) and pixel scratch buffer on
+/// single-threaded calls so small images pay zero per-call scratch alloc/zeroing.
+#[cfg(any(feature = "full", feature = "polyfill"))]
+fn with_decoded_pixels<R>(
+    data: &[u8],
+    threads: u32,
+    f: impl FnOnce(&imij::ImageInfo, &[u8]) -> Result<R, JsError>,
+) -> Result<R, JsError> {
+    #[cfg(feature = "threads")]
+    if threads > 1 {
+        let header = imij::header(data).map_err(js_err)?;
+        let (stride, total) = buffers::layout(&header.info, 0).map_err(js_err)?;
+        let mut out = buffers::filled(total, 0).map_err(js_err)?;
+        let info = imij::decode_into_threads_with_limits(
+            data,
+            &mut out,
+            stride,
+            threads as usize,
+            &imij::Limits::DEFAULT,
+        )
+        .map_err(js_err)?;
+        return f(&info, &out);
+    }
+    let _ = threads;
+    SERIAL_DECODE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let ReusableDecode { session, pixels } = &mut *guard;
+        let header = imij::header(data).map_err(js_err)?;
+        let (stride, total) = buffers::layout(&header.info, 0).map_err(js_err)?;
+        if pixels.len() < total {
+            let need = total - pixels.len();
+            pixels
+                .try_reserve_exact(need)
+                .map_err(|_| js_err(imij::Error::TooLarge))?;
+            pixels.resize(total, 0);
+        }
+        session.reset_usage();
+        let res = session
+            .decode_into(data, &mut pixels[..total], stride)
+            .map_err(js_err)
+            .and_then(|info| f(&info, &pixels[..total]));
+        if pixels.capacity() > MAX_RETAINED_DECODE_PIXELS {
+            *pixels = Vec::new();
+        }
+        res
+    })
 }
 
 /// Decode a codestream: `{ width, height, channels, sample, bytesPerPixel,
@@ -202,13 +245,14 @@ fn decode_owned(data: &[u8], threads: u32) -> Result<(imij::ImageInfo, Vec<u8>),
 #[wasm_bindgen]
 pub fn decode(data: &[u8], threads: u32) -> Result<js_sys::Object, JsError> {
     let t0 = now_ms();
-    let (info, pixels) = decode_owned(data, threads)?;
-    let out = js_sys::Object::new();
-    set_info(&out, &info);
-    set(&out, "pixels", js_sys::Uint8Array::from(&pixels[..]));
-    set(&out, "threads", threads.max(1));
-    set(&out, "ms", now_ms() - t0);
-    Ok(out)
+    with_decoded_pixels(data, threads, |info, pixels| {
+        let out = js_sys::Object::new();
+        set_info(&out, info);
+        set(&out, "pixels", js_sys::Uint8Array::from(pixels));
+        set(&out, "threads", threads.max(1));
+        set(&out, "ms", now_ms() - t0);
+        Ok(out)
+    })
 }
 
 /// Hash a transport accelerator with the same XXH3-128 byte order as IMI.
@@ -264,16 +308,17 @@ pub fn decode_sealed_tile(data: &[u8]) -> Result<js_sys::Object, JsError> {
 #[wasm_bindgen(js_name = decodeRgba)]
 pub fn decode_rgba(data: &[u8], threads: u32) -> Result<js_sys::Object, JsError> {
     let t0 = now_ms();
-    let (info, pixels) = decode_owned(data, threads)?;
-    let out = js_sys::Object::new();
-    set_info(&out, &info);
-    let rgba = to_rgba8(&info, &pixels).map_err(js_err)?;
-    let array = js_sys::Uint8ClampedArray::new_with_length(rgba.len() as u32);
-    array.copy_from(&rgba);
-    set(&out, "rgba", array);
-    set(&out, "threads", threads.max(1));
-    set(&out, "ms", now_ms() - t0);
-    Ok(out)
+    with_decoded_pixels(data, threads, |info, pixels| {
+        let out = js_sys::Object::new();
+        set_info(&out, info);
+        let rgba = to_rgba8(info, pixels).map_err(js_err)?;
+        let array = js_sys::Uint8ClampedArray::new_with_length(rgba.len() as u32);
+        array.copy_from(&rgba);
+        set(&out, "rgba", array);
+        set(&out, "threads", threads.max(1));
+        set(&out, "ms", now_ms() - t0);
+        Ok(out)
+    })
 }
 
 #[cfg(any(feature = "full", feature = "polyfill"))]
@@ -306,28 +351,29 @@ pub fn decode_to_bmp(
     embed_icc: bool,
 ) -> Result<js_sys::Object, JsError> {
     let t0 = now_ms();
-    let (info, pixels) = decode_owned(data, threads)?;
-    let t1 = now_ms();
-    let (channels, preview) = decode_preview_pixels(&info, &pixels).map_err(js_err)?;
-    let bmp = encode_img::encode_bmp(
-        &preview,
-        info.width,
-        info.height,
-        channels,
-        encode_img::is_display_p3(&info.cicp),
-        embed_icc,
-    )
-    .map_err(js_err)?;
-    let t2 = now_ms();
-    let out = js_sys::Object::new();
-    set_info(&out, &info);
-    set(&out, "bytes", js_sys::Uint8Array::from(&bmp[..]));
-    set(&out, "mime", "image/bmp");
-    set(&out, "threads", threads.max(1));
-    set(&out, "decodeMs", t1 - t0);
-    set(&out, "encodeMs", t2 - t1);
-    set(&out, "ms", t2 - t0);
-    Ok(out)
+    with_decoded_pixels(data, threads, |info, pixels| {
+        let t1 = now_ms();
+        let (channels, preview) = decode_preview_pixels(info, pixels).map_err(js_err)?;
+        let bmp = encode_img::encode_bmp(
+            &preview,
+            info.width,
+            info.height,
+            channels,
+            encode_img::is_display_p3(&info.cicp),
+            embed_icc,
+        )
+        .map_err(js_err)?;
+        let t2 = now_ms();
+        let out = js_sys::Object::new();
+        set_info(&out, info);
+        set(&out, "bytes", js_sys::Uint8Array::from(&bmp[..]));
+        set(&out, "mime", "image/bmp");
+        set(&out, "threads", threads.max(1));
+        set(&out, "decodeMs", t1 - t0);
+        set(&out, "encodeMs", t2 - t1);
+        set(&out, "ms", t2 - t0);
+        Ok(out)
+    })
 }
 
 /// Decode an IMI stream and re-encode directly to an uncompressed store-mode PNG
@@ -340,28 +386,29 @@ pub fn decode_to_png(
     include_iccp: bool,
 ) -> Result<js_sys::Object, JsError> {
     let t0 = now_ms();
-    let (info, pixels) = decode_owned(data, threads)?;
-    let t1 = now_ms();
-    let (channels, preview) = decode_preview_pixels(&info, &pixels).map_err(js_err)?;
-    let png = encode_img::encode_store_png(
-        &preview,
-        info.width,
-        info.height,
-        channels,
-        info.cicp,
-        include_iccp,
-    )
-    .map_err(js_err)?;
-    let t2 = now_ms();
-    let out = js_sys::Object::new();
-    set_info(&out, &info);
-    set(&out, "bytes", js_sys::Uint8Array::from(&png[..]));
-    set(&out, "mime", "image/png");
-    set(&out, "threads", threads.max(1));
-    set(&out, "decodeMs", t1 - t0);
-    set(&out, "encodeMs", t2 - t1);
-    set(&out, "ms", t2 - t0);
-    Ok(out)
+    with_decoded_pixels(data, threads, |info, pixels| {
+        let t1 = now_ms();
+        let (channels, preview) = decode_preview_pixels(info, pixels).map_err(js_err)?;
+        let png = encode_img::encode_store_png(
+            &preview,
+            info.width,
+            info.height,
+            channels,
+            info.cicp,
+            include_iccp,
+        )
+        .map_err(js_err)?;
+        let t2 = now_ms();
+        let out = js_sys::Object::new();
+        set_info(&out, info);
+        set(&out, "bytes", js_sys::Uint8Array::from(&png[..]));
+        set(&out, "mime", "image/png");
+        set(&out, "threads", threads.max(1));
+        set(&out, "decodeMs", t1 - t0);
+        set(&out, "encodeMs", t2 - t1);
+        set(&out, "ms", t2 - t0);
+        Ok(out)
+    })
 }
 
 /// Re-encode tightly packed RGB8 or RGBA8 pixels into an uncompressed BMP.

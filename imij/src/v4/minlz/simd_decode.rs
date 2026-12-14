@@ -8,8 +8,6 @@ use super::{
     get_uvarint, rvarint,
 };
 use crate::v4::minlz::pivco;
-use alloc::boxed::Box;
-use alloc::vec;
 use alloc::vec::Vec;
 
 #[derive(Default)]
@@ -39,10 +37,10 @@ pub(super) struct SimdDecoder {
     pub(super) tier: Tier,
     t: Tables,
     lits: Lits,
-    tok: Box<[u8]>,
-    ll: Box<[u8]>,
-    offc: Box<[u8]>,
-    esc: Box<[u8]>,
+    tok: Vec<u8>,
+    ll: Vec<u8>,
+    offc: Vec<u8>,
+    esc: Vec<u8>,
     raw_pad: Vec<u8>,
 }
 
@@ -70,16 +68,28 @@ struct Reader<'a> {
 
 impl SimdDecoder {
     pub(super) fn new() -> Self {
-        let buf = |n| vec![0u8; n].into_boxed_slice();
         Self {
             tier: Tier::best(),
             t: Tables::default(),
             lits: Lits::default(),
-            tok: buf(MAX_CHUNK + PAD),
-            ll: buf(MAX_CHUNK + PAD),
-            offc: buf(MAX_CHUNK + PAD),
-            esc: buf(2 * MAX_CHUNK + PAD),
+            tok: Vec::new(),
+            ll: Vec::new(),
+            offc: Vec::new(),
+            esc: Vec::new(),
             raw_pad: Vec::new(),
+        }
+    }
+
+    fn ensure_chunk_bufs(&mut self, limit: usize) {
+        let cap = limit + PAD;
+        let esc_cap = 2 * limit + PAD;
+        if self.tok.len() < cap {
+            self.tok.resize(cap, 0);
+            self.ll.resize(cap, 0);
+            self.offc.resize(cap, 0);
+        }
+        if self.esc.len() < esc_cap {
+            self.esc.resize(esc_cap, 0);
         }
     }
 
@@ -98,6 +108,7 @@ impl SimdDecoder {
         dst[0] = 0;
         let mut st = [0usize, 0, 1, 0];
         if lz > 0 {
+            self.ensure_chunk_bufs(limit);
             self.ops(dst, body, lz, limit, &mut st, &mut lr)?;
         }
         if !lr.recs.is_empty() {
