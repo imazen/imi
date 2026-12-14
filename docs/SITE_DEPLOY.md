@@ -27,6 +27,41 @@ stage still matches the verified preview and that production still matches
 the recorded base. It verifies the canonical site after upload. Use
 `RELEASE/site` as the next release's base.
 
+### V4 lossless benchmarks, Why/Encode/Atlas/Spec overhaul, and R2 purge, 2026-12-14
+
+Bundle `bf57aac499715467` (site revision `7aa7fbd85f4099560e2fffbdbca73b00e9349d6d`,
+retaining active V4 bundle `3b07353a391aedc8` and pruning retired v3 bundles)
+updates all public pages and completes the R2 bucket purge:
+
+- **Official-codec benchmarks (`/imi/why`, `/imi/benchmarks`):** Re-benchmarked
+  all V4 lossless tiers (`Compact`, `Balanced`, `Fast misa77`, `Fast MinLZ`,
+  `Fastest misa77`) against official upstream `libpng 1.6.57` + `oxipng 10.2.0`,
+  `libwebp 1.5.0`, `libavif 1.3.0` + `libaom 3.13.1` + `dav1d 1.5.3`, and
+  `libjxl 0.11.1` across 73 images (4 corpora, native 1t/16t on Ryzen 9 9950X3D)
+  and live 4K/8K 3-browser WASM runs; full versions and reproduction steps are
+  in [lossless_comparison_2026-12-14.md](../benchmarks/lossless_comparison_2026-12-14.md).
+- **Encoder Lab (`/imi/encode`), Codestream Atlas (`/codestream-atlas/`), and
+  Spec (`/spec/`):** Rebuilt V4 `imij-wasm.wasm` (`5.6 MiB`) with full lossless
+  and lossy V4 flags; upgraded Atlas to 10 grouped vibrant scenes (`58` V4 traces,
+  lazy per-example JSON); synchronized Spec diagrams and links with V4.
+- **R2 `s3://gigapixels` purge:** Removed `5,061` obsolete objects (`86.930 GB`
+  freed — legacy v3/LE-v4 pyramids, retired bundles, stale previews, superseded
+  fixtures), retaining `2,703` verified active objects (`87.396 GB`).
+
+Verification passed after purge and publication:
+
+- `check_site_deployment.py` verified manifest and `83` resource/redirect
+  responses at `https://imi.imazen.org` (`SHA256SUMS` SHA-256:
+  `8e5231143d58787039c5cb6a7c7bc67d0016e3e681f59c16c96518641a4d5202`).
+- `verify_all_28_live.mjs` passed `28/28` live HTTPS WASM128 pyramids plus
+  Milky Way `warmup.bin` post-purge.
+- 3-browser Playwright qualification (`Chromium 153`, `Firefox 155`, `WebKit 26.6`,
+  viewports `390×844` / `768×1024` / `1440×900`) passed with `0` errors and `0`
+  overflow on both preview and live production.
+
+[Preview](https://87e728ac.imi-8zh.pages.dev) ·
+[Production deployment](https://3e92e48a.imi-8zh.pages.dev).
+
 ### V4 BE-XXH3 pyramids, WASM128 lossless SIMD, and small-image decode polish, 2026-12-14
 
 Bundle `3b07353a391aedc8` (codec revision `243d59d3579a38d7f4298f30d51068b4ead4c492`,
