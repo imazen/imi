@@ -64,11 +64,6 @@ uploads one complete staged site: `just deploy-site`, `deploy-spec` and `deploy-
   release their scratch before returning each batch's allowance. The direct
   writer and tight row-budget regressions cover these contracts.
 
-- Fixed in the V3 inter-map fixture. The F16 animation changed the full
-  canvas, so a smaller intra candidate could win and bypass the intended
-  dependent-frame check. A 48 × 16 changed rectangle in the 64 × 32 canvas
-  selects the dependent path and retains the pixel, predictor and map assertions.
-
 - Fixed 2026-11-22 in Explorer HTTP admission. Overlapping viewport batches
   could multiply range workers, and superseded same-file views could leave
   their admissions queued. The viewport now shares one request budget across
@@ -102,7 +97,6 @@ uploads one complete staged site: `just deploy-site`, `deploy-spec` and `deploy-
   executes successfully under Wasmtime; the failed unit-test build remains
   recorded in [V4 coverage](docs/V4_IMPLEMENTATION.md#counted-scoped-checks-2026-11-17).
   No test expectations or cfg gates were relaxed.
-
 
 - Open 2026-11-17: the retained matched R2 sequence witness's second-item
   zero-IO repeats take 1.589 → 2.275 ms and 1.455 → 2.154 ms in V3 → V4
@@ -139,18 +133,6 @@ uploads one complete staged site: `just deploy-site`, `deploy-spec` and `deploy-
   2/3/4 and retains unknown-version rejection using 0/1/5/255. This follows the
   authorized V4 addition, without weakening the unknown-version contract.
 
-- Updated during V4 frame-consumer verification (2026-11-14): the existing
-  mixed-page mask fixture still expected the legacy seed flag after the adopted
-  varint bank-ID grammar. It now requires feature 28 exactly; the complete
-  nested-feature subset and missing-capability assertions remain unchanged.
-  Spec: `SPEC.md` 2.8; regression: `mixed_pages::outer_mask_covers_every_page`.
-
-- Fixed during V4 ROI integration (2026-11-14): the early numeric unit-count
-  guard from `fb69492d` used a different diagnostic than the existing full/region
-  contract. It again returns `Corrupt("stripe count exceeds data")` while retaining
-  the same early bound before record allocation. Existing regression:
-  `region::the_record_walk_checks_the_unit_count_first`; its assertion is unchanged.
-
 - Fixed during V4 model resource review (2026-11-13): the first AC component
   scratch plan counted the Huffman width array but omitted its luma/chroma,
   table-ID and flattened-width vectors. It now uses the common lossy stripe
@@ -175,51 +157,16 @@ uploads one complete staged site: `just deploy-site`, `deploy-spec` and `deploy-
   the correction. Ordinary V2/V3 codec routes were unaffected; V4 remains disabled
   there pending complete integration.
 
-- Open 2026-11-13 (bounded lossy configuration/access): the two-pass bounded
-  writer does not emit `unit_ordinals` when `with_unit_ordinals(true)` is
-  requested. Its plan/head/record writer does not consume that setting.
-  The 16K geometry study observes whole-file record-head validation at open
-  (20 bytes per unchecked main record), while the whole-image ordinal route
-  validates identities locally. This affects scalable opening/access, not
-  the observed decoded pixels. Preserve the forged-hint corruption checks
-  when integrating the existing ordinal syntax; see the
-  [16K study](benchmarks/portrait_groups_16k_2026-11-13.md).
-
 - Fixed during Lossy 0.7 integration (2026-11-12): owned forward decode
   budgets omitted local-AC/table admission forwarding. Both hooks now reach
   the retained budget, and numeric component row decoding passes that budget
   into model materialization. New typed model tables and metadata are admitted
   before construction. [Wire and admission](docs/archive/WIRE_DEFAULTS.md).
 
-- Fixed 2026-11-12, PR91 merge audit: the full-width bank migration left
-  `Case::seed: u8` assigned directly to `LossyLab::seed_bank: u64` in
-  `tools/dct-encode-speed/main.rs`, plus two `seed: u8` assignments in
-  `tools/wavelet-study/driver.rs`. Their preparation scripts copy current
-  sources into new study workspaces, so new lab snapshots need compatibility
-  repairs. Both fresh snapshots now compile with the assignment conversions;
-  existing frozen studies remain attached to their original sources.
-  [Final integration gate](benchmarks/pr91_merge_gate_2026-11-12.md).
-
-
-- Fixed 2026-11-12 in the bank-ID migration: the lossless head feature scanner
-  still skipped a single byte for the lab bank field. A multibyte ID could
-  misalign map parsing and omit required feature declarations. The scanner
-  now skips the canonical varint; metadata-prefix regressions cover all ID
-  widths with offset, float-shift and value-table maps. The public fixed-group
-  encoder writes no bank selector and is unaffected.
-
-
 - Fixed 2026-11-11: the standalone wire-registry recipe compiled its encode-gated
   SPEC/oracle test out and reported zero passing tests. It now enables encode,
   runs the actual conformance assertion and retains all five negative compile
   probes. [Gate](benchmarks/bank_ids_2026-11-11.md).
-
-
-- Found 2026-11-10 in native ARM transform-study compilation: the local-ANS
-  warning cleanup gated `LossyParsed::dec` and `cmap` to x86 AVX-512, but
-  `lanes_lab` also calls them on portable lab+std builds. Restore those callers'
-  availability without changing arithmetic. Native ARM requalification belongs
-  to `docs/TRANSFORM16_KERNEL_STUDY.md`; the failed build is retained.
 
 - Fixed during the 2026-11-10 shared pixel main migration: the common encoder
   color-policy control expected `IncompatibleDescriptor` for RGB8 carrying an
@@ -227,44 +174,6 @@ uploads one complete staged site: `just deploy-site`, `deploy-spec` and `deploy-
   invalid input earlier as `InvalidDescriptor`. The control retains its
   required refusal and now checks that specific upstream error variant;
   valid Undefined-slot pixel round trips and color-policy checks remain intact.
-
-- Native component candidate alpha admission (2026-11-09): the initial lab
-  reader admitted a lossless-family alpha head with nonzero near-lossless
-  bounds despite its exact-alpha declaration. An open-input witness reached
-  the following unknown-unit marker, proving head admission; it did not
-  demonstrate wrong decoded pixels. The shared numeric head parser now
-  refuses actual nonzero alpha bounds before units, while preserving
-  near-lossless color and zero-bound capability overdeclarations. Qualification
-  is recorded in [the component reader study](benchmarks/video_latency_2026-11-08/component_decode.md).
-
-- Fixed2026-11-09 in the PR91 native-reader candidate: invalid component
-  declarations initially waited for metadata/DATA. The shared declaration
-  parser now refuses them before requesting another chunk. A guarded reader
-  and open-pipe malformed controls retain that guarantee. Numeric check-tail
-  heads also require the shared component index to bind every record; this
-  new-mode rule leaves ordinary packed index semantics unchanged. Evidence:
-  [native component DATA](benchmarks/video_latency_2026-11-08/component_decode.md).
-
-- Fixed2026-11-09 in the PR91 review candidate: `cargo check -p imij --no-default-features --features lab`
-  fails on the preserved `ff8a9743` baseline with four missing `trace::tnext`
-  macros and one missing `Parsed::slot_names` field. Trace callbacks were gated
-  on `lab` while their implementation requires `lab`+`std`. The review candidate
-  aligns those callback/function gates and std-only reporting imports; the
-  ordinary std tracing bodies and existing tests remain unchanged. Source
-  `4af8da94` passes the no-std check, strict core/driver Clippy,456 library,
-  48 related integration and39 driver tests. This is separate from the older
-  no-std lib test-module failure below, which remains open. Evidence:
-  [native declaration qualification](benchmarks/video_latency_2026-11-08/component_native.md).
-
-- Fixed2026-11-09 in the PR91 review candidate: resident
-  `ImiEncoderConfig::encode_samples` with row groups requested input before
-  draining the initial session header, so valid images returned
-  `incomplete group image`. It now drains before each rectangle and honors
-  requested file checksums through the existing finalizer. Strided U8/U16,
-  stream-writer byte parity, XXH3-64/128 and corruption regressions pass;
-  qualification includes453 core tests,48 related integrations and39 driver
-  tests with strict Clippy. This repair is not adopted on main while PR91
-  remains open. [Evidence](benchmarks/video_latency_2026-11-08/component_header.md).
 
 - Open2026-11-09 in the private UDP delivery prototype: large-band natural UHD
   sessions can lose packets at the receiver socket. A512-row-band witness
@@ -309,33 +218,6 @@ uploads one complete staged site: `just deploy-site`, `deploy-spec` and `deploy-
   This is tool/adapter correctness, not a paced-video latency result. Evidence:
   [real-pipe gate](benchmarks/video_latency_2026-11-08/live_pipe.md).
 
-- Open 2026-11-08 (lab-only, frozen main `d2f842ec`): a1×1 RGB8 source with
-  XYB/SplitHuf,q50,effort0,AQ on,Balanced and forced seed129 fails during
-  encoding with `Corrupt("bad Huffman code lengths")`. Normal seed0/1 with
-  explicit fallback are the DCT encode-speed comparison scope. The frozen
-  failing probe is retained; see `docs/DCT_ENCODE_SPEED.md`.
-
-- Overlap-study coefficient framing (2026-11-08, fixed and rate rows corrected):
-  the experimental repacker returned `finish_lossy_frame` without the pixel
-  encoder's unit-table/locator/checksum completion. Refinement and discarded-
-  border rate rows therefore need normalized, finalized copies before use.
-  Original artifacts and metrics remain retained; the correction verifies
-  symbol and pixel identity before metric reuse. All 29,568 affected study
-  cells now have verified finalized copies and matching metric metadata; the
-  corrected policy frontiers supersede earlier mixed rate views. Ordinary and
-  feature-only encodes used the normal writer. The q35 regression fixture also
-  requires zero-search whole-file byte identity with checksums off/on. See
-  [the overlap study](docs/EVAL_OVERLAP7.md).
-
-- Overlap-study timing admission (2026-11-08): the early experiment runner
-  accepted top-level complete/reliable results even when individual paired
-  rounds carried resource flags. Its retained pilots do not certify 24 clean
-  rounds per cell. The strict runner retains every attempt, requires all 24
-  round observations to be clean, and reruns complete rejected cells with the
-  frozen input/binary/CPU budget. The analyzer rejects flagged rounds and
-  prohibits replacement of a clean cell. No decoder-speed verdict rests on the
-  earlier admission. See [overlap evaluation](docs/EVAL_OVERLAP7.md).
-
 - Fixed 2026-10-28 in the recovered Encoder Lab: manual runs allowed input
   changes while measuring, and selecting a new image retained previous results.
   Lock inputs during measurements, bind reference pixels to each result, and
@@ -374,13 +256,6 @@ uploads one complete staged site: `just deploy-site`, `deploy-spec` and `deploy-
   own parse context. Regression: `just test-imij-set-evolution`, including tail-cache
   and direct reads, point/batch lookup, full listing and filtered listings.
 
-- Fixed 2026-10-26 (`c156b506`) during the version 3 audit: two copy/edit regressions: native-band
-  copy retained version 2 record ids beneath a version 3 header, and adding
-  planes to a version 2 primary emitted version 3 directory ids. The native
-  copy regression compares coefficients and unchanged compressed payloads,
-  including optional side records; the plane regression uses retained plain
-  and checksummed version 2 seeds. `just test-workspace` runs both.
-
 - Fixed 2026-10-24 during IO contract qualification: the browser range source
   could cache 8/16 bytes from incomplete/duplicate multipart responses before
   rejecting them, and accepted a missing closing delimiter. Multipart validation
@@ -393,16 +268,6 @@ uploads one complete staged site: `just deploy-site`, `deploy-spec` and `deploy-
   dev-dependencies now enable archmage's `testable_dispatch` (test, example and
   bench builds only), so the NEON-disabled arm runs and is checked byte for byte;
   it passes on Neoverse-N1.
-- Fixed 2026-10-24 (`4cb02771`): `cargo test --release -p imij --test matrix`
-  failed 29 outcomes from 68a5d387 (2026-10-20) on: `da/template-table-unknown-id`
-  rewrote a record id to 37 as "an unassigned odd id", and 37 became
-  `unit_ordinals`. The case uses 39; check the registry before picking an
-  "unassigned" id in a test.
-- Fixed 2026-10-24 (`bbcd0f0f`, `1ead9610`): the 2026-10-22 port of the
-  zqi--freezefix stack dropped tests the SPEC and this file cite:
-  `lossy/bundle_tests.rs` (SPEC "Normative bundle") and the run-cap unit,
-  matrix and seed checks. Restored from ef4af64c and d131da4d; the unported
-  commits are preserved on origin as `archive/*` bookmarks.
 - Fixed 2026-10-24, superseded 2026-10-25: `cargo clippy -p imij --features lab --all-targets -- -D warnings`
   failed on x86_64 and aarch64 (`large_enum_variant` on `FrameCoding` and
   `LevelCoding`: the lab fields made `LossyConfig` at least 368 bytes against 120
@@ -466,13 +331,6 @@ uploads one complete staged site: `just deploy-site`, `deploy-spec` and `deploy-
   image survives initialization. Index timings distinguish network and parsing;
   the demo still downloads each selected tile sidecar in full.
 
-
-- Open 2026-10-16 (validation): fresh `parity generate-extra` stops at its
-  first required `Feature::Bilevel` assertion (Gray/U8). Disabling value
-  tables did not resolve it. The assertion is intact and now reports its
-  sample/channel/group identity. Historical 518-entry extra fixtures still
-  decode exactly in all three browsers with strict and relaxed SIMD.
-
 - Value-table decode speed (2026-10-15, updated 2026-10-16): files with
   value tables (SPEC 2.1 map 9) decode slower than the same images with
   regular maps on f16 output on x86. r7900x, worst of three, 8 files each,
@@ -496,14 +354,6 @@ uploads one complete staged site: `just deploy-site`, `deploy-spec` and `deploy-
   zenpng. `tools/codec-speed/native-study` has no build target. The dated
   experiment harnesses of 2026-10-07/08 fail the same way and stay as records.
 
-- Fixed (2026-10-18, 5f5c4721): i686 failed
-  `reader_bounded_data_huge_record_early_eof_reserves_nothing` (readiness_20261005.rs):
-  a DATA chunk declaring 2^40 bytes with a 2^39-byte first record, then end of input,
-  returned `TooLarge` instead of `Corrupt("truncated file")`. Cause: the reader converts
-  the declared length to `usize` before reading (`read.rs`, record admission), which
-  fails on 32-bit targets; nothing is reserved either way. The test now expects
-  `TooLarge` where `usize` is 32 bits (approved by the user); the full i686 suite passes.
-
 - Fixed by value tables (2026-10-15): half-float images with few distinct
   values (SI-HDR's single-image HDR reconstructions, 600-2,500 halves per
   image) coded at 1.325x the size of their PIZ EXR files; with value tables
@@ -522,7 +372,6 @@ uploads one complete staged site: `just deploy-site`, `deploy-spec` and `deploy-
   current visible source pinned when selecting the second compressed-cache
   victim. Failed HEAD admission also retires its in-flight accounting. The
   scene-switch HAR audit and failed-HEAD regression retain the checks. Idle telemetry also always publishes transport start/end transitions: throttling the last zero-in-flight update left the UI waiting after every HAR request had already finished.
-
 
 - Offline PSB import now checks resource-end addition before slicing, including
   host-size overflow, and advances padded ends with checked arithmetic. The
@@ -637,20 +486,6 @@ uploads one complete staged site: `just deploy-site`, `deploy-spec` and `deploy-
   an out-of-scope `dst_ch` and returned an error from a `Vec` function; its
   caller now propagates the intended native-color conversion refusal.
 
-- Fixed in the 2026-10-13 review: a caller scratch read failure during group
-  finalization was reported as `StreamEncodeError::Write` by the generic I/O
-  conversion. Replay now preserves `Read` and its original I/O error; regression
-  `scratch_read_error_is_not_reported_as_a_destination_write_failure` checks
-  that no bytes reach the destination callback after the failed read.
-
-- Fixed in the 2026-10-13 implementation review: unknown-height group encoding
-  admitted working storage using its one-row provisional header, then accepted
-  the full configured group height. `GrowingHeightGroupEncoder` now shares
-  full-group admission with `GroupEncodeSession` before creating the header or
-  touching scratch. Regression `growing_admits_full_group_geometry_before_scratch_or_output`
-  checks both budget denial and unrepresentable group geometry; existing
-  fixed/growing byte-equality and strided pixel tests remain unchanged.
-
 - Fixed in the adaptive encoder resource work: the native lossless front end
   multiplied source stride and stripe geometry without checked extent admission.
   A wrapped stride could panic before returning an input error; an oversized
@@ -660,19 +495,11 @@ uploads one complete staged site: `just deploy-site`, `deploy-spec` and `deploy-
   return `TooLarge` on capacity/allocation failure; aggregate adaptive working
   limits remain unfinished. See [encoder memory accounting](docs/ENCODER_MEMORY.md).
 
-- Suspendable DATA-head parsing (`9bd06d62`) has an observed serial reader throughput cost on nine real-photo/settings files: 268.83 → 260.57, 257.93 → 249.76 and 256.15 → 254.08 MPx/s by effort. Explicit adapter inlining did not remove it. Pixels and retained encoded files agree; causal attribution and broader timing remain open. See [the measured scope](benchmarks/api_integration_2026-10-12/suspendable-head.md).
-
 - Fixed during alpha-mode integration: uniform-page encoding accepted a page
   with different alpha interpretation from its canvas, despite sharing the
   outer color contract. It now refuses that input before encoding; mixed pages
   preserve each declaration and union their required features. Regression:
   `mixed_page_alpha_modes_are_declared_and_uniform_pages_refuse_relabeling`.
-
-- Fixed 2026-10-12: the standalone JPEG importer did not inherit the root
-  workspace's zencodec/zenpixels patches, producing incompatible duplicate
-  pixel types after the shared API integration. Its own manifest now pins the
-  same revisions. `just test-jpeg-importer-policy` checks the complete importer
-  and explicit experimental opt-in before input access.
 
 - Fixed before animation-adapter landing: converting a native u64 rational
   duration to zencodec milliseconds needed u128 intermediate arithmetic.
@@ -689,11 +516,6 @@ uploads one complete staged site: `just deploy-site`, `deploy-spec` and `deploy-
   builds on an independent first item. The subtraction is now checked only
   when a predecessor is requested; all 11 `codec_animation` tests pass.
 
-- Fixed during native JPEG/small-transform integration: the supplied-coefficient
-  stripe constructor omitted the newly added split map and failed to compile.
-  Native 8x8 coefficients now explicitly use an empty split map; reconstruction
-  and the opt-in small-transform path remain separate.
-
 - Fixed during imij-set review: full listing now checks child maxima against
   page contents and blob ordering across leaf boundaries. Previously a
   checksummed but inconsistent index could disagree with lookup or overlap
@@ -705,29 +527,6 @@ uploads one complete staged site: `just deploy-site`, `deploy-spec` and `deploy-
   normalize legacy four-byte records; `content_light_precision_and_legacy_routes`
   covers fractional/full-range values, remux and decode routes. The public
   metadata field is widened; see [PNG import](docs/PNG_IMPORT.md).
-
-- Fixed in the JPEG coefficient constructor review (9115976a): AC values
-  outside the entropy coder's 22-bit magnitude domain were admitted, and
-  coefficient grid dimensions were multiplied before checked admission.
-  Invalid magnitudes and unrepresentable grids now fail before coding or
-  allocation; ordinary and odd-grid positive witnesses remain unchanged.
-
-- Fixed before native-component landing (fe0fba90): feature18 alone selected
-  the native grammar, rejecting ordinary files and documents that legally
-  over-declared the capability. Native DATA now has an explicit zero-byte
-  discriminator; ordinary routes accept the extra capability, and actual
-  native syntax without it remains Corrupt. Session admission also includes
-  band index storage and actual reader record capacity before allocation.
-
-- Fixed in bitmap-checksum conformance (2026-10-11): the independent
-  oracle rejected all color decorrelation on 64-bit samples, although SPEC
-  2.2 permits it on equal-depth HI color slots. Four new sealed wide files
-  exposed that admission error. The oracle now retains its HI-slot/depth
-  checks and reconstructs those files exactly. Its checker also verifies
-  successful near-lossless reconstructed outputs outside the fixture's
-  declared source-exact scope, rather than discarding their decoded bytes.
-  The original 137 source-exact cases and twelve reconstruction cases pass;
-  84 transform-coded cases remain Unsupported. All seals stay unchanged.
 
 - Fixed in decoded bitmap fixture validation: near-lossless opt-in fixtures
   allowed error in every stored channel while their shared checker requires
@@ -761,14 +560,6 @@ uploads one complete staged site: `just deploy-site`, `deploy-spec` and `deploy-
   tests cover representability boundaries and every channel/storage width;
   fixed canonical vectors and supported-image route tests remain unchanged.
 
-- Fixed in the lab JPEG quality study: paired photo captures carried Display P3
-  ICC profiles while the encoder input was declared RGB8 sRGB. Supplemental
-  pairs now convert the embedded profile through installed LittleCMS to
-  relative-colorimetric RGB8 sRGB before JPEG encoding, with exact PNG round
-  trips and deterministic re-encoding checks. The reconstruction tool rejects
-  non-sRGB ICC inputs and nonopaque alpha. Historical unconverted source
-  quality rows are retained separately and do not establish sRGB quality.
-
 - Fixed in the admission review (2026-10-11, before landing): the frame/page
   constructor discarded nested header and frame-control parse errors, so
   reserved or high feature bits and unknown open controls were rejected only
@@ -779,40 +570,6 @@ uploads one complete staged site: `just deploy-site`, `deploy-spec` and `deploy-
   `later_frame_controls_are_admitted_at_construction`, and
   `nested_admission_reads_no_chunk_or_pixel_payloads`; each covers animation,
   uniform pages and mixed pages. Details: [frame admission](docs/FRAMES_AND_INTRA.md).
-
-- Fixed in registry validation (2026-10-11, fixture coverage): curated positive
-  fuzz seeds retained a retired entropy mode, obsolete floor/color-scale presence
-  bits, the superseded exact-block head and an incomplete mixed-page feature
-  declaration. Rejection prevented those seeds from reaching their intended
-  decode paths. The seed migration regenerates these cases with current encoders,
-  checks inter prediction and exact selected pixels, and preserves checksum
-  coverage. `curated_encoded_seeds_retain_decode_coverage` requires every positive
-  seed and its frames/pages to decode; the unknown-feature and critical-header
-  seeds must still reject as `Unsupported`.
-
-- Fixed in the lab JPEG reconstruction study: repeated clamped Catmull-Rom
-  taps now combine their weights before f32 multiplication, matching all
-  declared N=8 matrix bits and a dense matrix-product regression. Arbitrary
-  RGB byte padding is supported at the SSIMULACRA2 boundary too. Historical
-  interpolation rows require the corrected profile before comparison.
-- Fixed in the same study (resource): retained reconstruction/correction
-  allocator state made full-image metrics exceed the study's fixed memory
-  cap. Content-addressed pixels and isolated metric/correction workers keep
-  the full metric and exact round trips; the 102-megapixel regression input
-  completes under the unchanged cap. See the reconstruction study method.
-
-- Lab JPEG coefficient study audit (2026-10-11): the coefficient encoder
-  bypassed whole-file finalization, undercounting DATA locator bytes and
-  omitting requested checksums. The lab wrapper now uses the same completion
-  sequence as the pixel encoder; `jpeg_coefficients` checks byte parity with
-  both entropy coders, strided RGB/Gray input and checksums off/on. Historical
-  size tables require remeasurement before use.
-- Fixed in the lab JPEG chroma study: correction deltas now use reversible
-  modular RGB8 differences with checked lossless round trips, and strip
-  representations include a checked position bitmap plus framing bytes.
-  Plane-wide interpolation uses visible component dimensions. Regression
-  coverage includes signed differences of both 255 and -255, and padded
-  chroma rows; historical chroma outputs require corrected measurement.
 
 - Exact-block / production-trellis integration: the shared block-code array
   has different meanings (exact 0/1 versus trellis keep/scale). Passing exact
@@ -858,21 +615,6 @@ uploads one complete staged site: `just deploy-site`, `deploy-spec` and `deploy-
   Regression `palette_stripe_starting_with_all_ones_key` (needs full-range
   data elsewhere so the maps stay 16 bits wide).
 
-- Fixed in the format version 2 review (2026-10-10, before landing, wrong
-  pixels on one route): the region reader trusted the unit table hint's
-  spans and checked only those it fetched, so a forged hint whose spans each
-  held a whole record of the expected kind made it return another unit's
-  pixels with `Ok` where every walking decoder reported `Corrupt`. It now
-  checks every span's record head at open
-  (`every_route_checks_the_unit_table_hint`).
-
-- Fixed in the same review (resource): the hint was decoded into 8 bytes
-  per input byte before its entry count was checked, and 32-bit hosts failed
-  with a different class. The record length is now bounded by the geometry's
-  count before anything is reserved
-  (`hint_length_is_bounded_by_the_count_before_allocating`,
-  matrix `da/lossless-hint-too-long`, `da/lossy-hint-too-long`).
-
 - Fixed 2026-10-22 (tier disagreement on forged input): lossless models
   could give weight to run tokens whose runs exceed `RUN_CAP`; the narrow
   SIMD decode tables hold extra-bit widths in 4 bits, so a 16-bit run token
@@ -901,13 +643,6 @@ uploads one complete staged site: `just deploy-site`, `deploy-spec` and `deploy-
   scalar `Ok`, AVX2 an error). Such models are `Corrupt` when read, and a
   run past its lane's end is `Corrupt` after the unit
   (`runs_past_the_cap_are_corrupt`, matrix `da/run-past-cap`).
-
-- Fixed 2026-10-11 (wrong pixels, on main for about a day): porting Lossy
-  0.4 to format version 2 dropped the reconstruction bias from the default
-  8x8 decode path on every tier (scalar `FULL8`, portable SIMD, AVX-512), so
-  a file declaring `recon_bias` decoded as if the bias were 0. The default
-  encoder writes no bias, so default files were unaffected. Found by the
-  superblocks port; regression `recon_bias_moves_default_layout_pixels`.
 
 - Fixed during the reference-row optimization review (2026-10-11): the
   single-channel U16 shortcut sliced empty trailing lanes beyond the row
@@ -978,15 +713,6 @@ uploads one complete staged site: `just deploy-site`, `deploy-spec` and `deploy-
   prefetch uses bounded file-order lookahead. See
   [planning and browser verification](benchmarks/viewer_storage_order_2026-10-19.md).
 
-## Known Bugs: default JPEG coefficient test graph (2026-11-06)
-
-Reproduced 2026-11-10: `cargo check --locked --release -p imij --tests
---features lab` failed because one coefficient oracle calls the `native-jpeg`-
-gated `jpeg_idct`. The default build without `lab` does not compile this suite;
-the older default-build claim above was inaccurate. The oracle test now declares
-its native feature requirement; the other four coefficient tests still run with
-`lab` alone. Qualification is recorded in `docs/NON_VIDEO_REVIEW.md`.
-
 ## Known Bugs: lab feature graph without AVX-512 (2026-11-09)
 
 Verified before the one-pass parallel candidate on source3147462b:
@@ -997,7 +723,6 @@ feature graph and a serial fallback retaining `avx512` compile. Fixed by two mat
 on native x86. No kernel arithmetic or test assertion changed. Receipt:
 `run-heavy: done rc=0 8s | peak-RSS 0.77GiB | min-avail 23789MiB | peak-load 12.67`.
 This was a pre-existing graph failure, not a pixel result.
-
 
 ## Known Bugs: frozen-study build attribution (2026-11-09)
 
@@ -1021,15 +746,6 @@ verdict follows. The controller now checks the stricter retained resource
 observations for every round and preserves the old evidence separately.
 The new three-link matrix is incomplete; encoded bytes, pixels and scalar
 scores remain valid. See [the owning correction](benchmarks/video_latency_2026-11-08/group_split.md).
-
-
-## Known Bugs: native component producer Clippy compatibility (2026-11-10)
-
-The PR91 producer's constant two-byte `chunks_exact_mut` iterator passes
-Clippy 1.97 but fails strict Clippy 1.99 (`chunks_exact_to_as_chunks`). It now
-uses the equivalent `as_chunks_mut::<2>()` groups; the byte conversion and
-range checks are unchanged. Cross-PR integration qualification retains the
-failed diagnostic and requires unchanged native byte/pixel controls.
 
 ## Known Bugs: shared graph no-std primitive math (resolved 2026-11-10)
 
@@ -1111,7 +827,6 @@ even when the encoder feature is off. The shared page builder now remains
 available to migration. The forward constructor and buffered public setter
 stay gated with their producer feature. Strict/relaxed browser packages build
 without encoder features and pass the native and retained viewer routes.
-
 
 ## Known Bugs: unified science metadata documentation (resolved 2026-11-19)
 
