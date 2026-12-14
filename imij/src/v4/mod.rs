@@ -11,6 +11,7 @@ pub(crate) mod coverage;
 pub(crate) mod decode;
 pub(crate) mod emit;
 pub(crate) mod file;
+pub(crate) mod inter_delta;
 pub(crate) mod migrate;
 #[cfg(feature = "v3")]
 mod numeric_migrate;

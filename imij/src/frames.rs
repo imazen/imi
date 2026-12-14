@@ -589,6 +589,10 @@ impl FrameEncoder {
         let area = rw * rh;
         let full_canvas = x0 == 0 && y0 == 0 && x1 == w && y1 == h;
         let mut best: Option<(Vec<u8>, bool)> = None;
+        #[cfg(not(feature = "v3"))]
+        let mut skip_full_intra = false;
+        #[cfg(feature = "v3")]
+        let skip_full_intra = false;
         // Near-lossless frames never predict from the previous frame (SPEC
         // 2.6): code them intra. Coders without pixel-level reference
         // prediction gain nothing over an independent intra frame when the
@@ -601,12 +605,66 @@ impl FrameEncoder {
             };
             let cur = &pixels[y0 * stride + x0 * bpp..];
             let refr = &self.prev_src[y0 * rb + x0 * bpp..];
-            best = Some((
-                encode_inter(&coding, cur, stride, &ri, refr, rb, pulse)?,
-                true,
-            ));
+            let has_inter_corr = !full_canvas
+                || match &coding {
+                    Lowered::Lossless(c) if c.fast_lz.is_some() || c.allow_zstd_groups => {
+                        crate::v4::inter_delta::probe_inter_frame(
+                            cur,
+                            stride,
+                            refr,
+                            rb,
+                            rw,
+                            rh,
+                            ri.channels,
+                            ri.sample,
+                        )
+                    }
+                    _ => true,
+                };
+            #[cfg(not(feature = "v3"))]
+            if let Lowered::Lossless(c) = &coding
+                && c.max_error == [0; 4]
+                && let Some(preset) = c.fast_lz
+                && crate::v4::fast_lz::supports_format(ri.channels, ri.sample)
+            {
+                if has_inter_corr {
+                    let (bytes, used_inter) = crate::v4::fast_lz::encode_direct_inter(
+                        crate::ImageRef::new(cur, stride, &ri),
+                        &Metadata::default(),
+                        c,
+                        preset,
+                        Some((refr, rb)),
+                        &[],
+                        None,
+                        pulse,
+                    )?;
+                    if full_canvas && !c.rans_nctx {
+                        // Pure Fast LZ starts each group with the exact intra
+                        // candidate and swaps in an inter filter only when
+                        // strictly smaller. Thus `!used_inter` is already the
+                        // exact intra keyframe and `used_inter` strictly beats it.
+                        best = Some((bytes, used_inter));
+                        skip_full_intra = true;
+                    } else {
+                        best = Some((bytes, true));
+                    }
+                }
+            } else {
+                best = Some((
+                    encode_inter(&coding, cur, stride, &ri, refr, rb, has_inter_corr, pulse)?,
+                    true,
+                ));
+            }
+            #[cfg(feature = "v3")]
+            {
+                let _ = has_inter_corr;
+                best = Some((
+                    encode_inter(&coding, cur, stride, &ri, refr, rb, true, pulse)?,
+                    true,
+                ));
+            }
         }
-        if best.is_none() || key_due || 2 * area >= w * h {
+        if !skip_full_intra && (best.is_none() || key_due || 2 * area >= w * h) {
             let f =
                 encode_image_checked(&coding, pixels, stride, &info, &Metadata::default(), pulse)?;
             if best.as_ref().is_none_or(|(b, _)| f.len() < b.len()) {
@@ -864,7 +922,7 @@ impl FrameEncoder {
 #[cfg(feature = "encode")]
 fn uses_pixel_reference(coding: &Lowered, info: &ImageInfo) -> bool {
     match coding {
-        Lowered::Lossless(_) => info.sample.bytes() <= 4,
+        Lowered::Lossless(c) => info.sample.bytes() <= 4 || c.fast_lz.is_some(),
         Lowered::Lossy(c) => {
             #[cfg(feature = "lab")]
             if c.rdoq_lambda != 0.0 {
@@ -947,6 +1005,7 @@ fn changed_rect(
 /// previous exact canvas under the rectangle; lossy: the previous frame's
 /// source there), preserving each buffer's row stride.
 #[cfg(feature = "encode")]
+#[allow(clippy::too_many_arguments)]
 fn encode_inter(
     coding: &Lowered,
     cur: &[u8],
@@ -954,12 +1013,14 @@ fn encode_inter(
     info: &ImageInfo,
     refr: &[u8],
     refr_stride: usize,
+    allow_inter_zstd: bool,
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
     pulse.check().map_err(|_| Error::Cancelled)?;
     let none = Metadata::default();
     #[cfg(feature = "v3")]
     {
+        let _ = allow_inter_zstd;
         match coding {
             Lowered::Quick(c) => crate::quick::encode_frame(cur, cur_stride, info, &none, c, pulse),
             Lowered::Lossless(c) => crate::v1::encode_frame_with_progress(
@@ -988,13 +1049,14 @@ fn encode_inter(
             Lowered::Quick(c) => {
                 crate::quick::encode_v4_frame(cur, cur_stride, info, &none, c, pulse)
             }
-            Lowered::Lossless(c) => crate::v1::encode_v4_frame_with_progress(
+            Lowered::Lossless(c) => crate::v1::encode_v4_inter_frame(
                 cur,
                 cur_stride,
                 info,
                 &none,
                 c,
-                Some((refr, refr_stride)),
+                (refr, refr_stride),
+                allow_inter_zstd,
                 pulse,
             ),
             Lowered::Lossy(c) => crate::lossy::encode_lossy_v4_frame_with_progress(

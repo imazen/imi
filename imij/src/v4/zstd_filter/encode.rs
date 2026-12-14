@@ -219,7 +219,7 @@ fn validate_source(image: ImageRef<'_>) -> Result<(), Error> {
     let info = image.info;
     if !supports_filter_format(info.channels, info.sample) || info.width == 0 || info.height == 0 {
         return Err(Error::InvalidInput(
-            "V4 Zstd expects nonempty Gray/RGB/RGBA U8/U16/F16",
+            "V4 Zstd expects nonempty Gray/Scalar/RGB/RGBA U8/U16/F16",
         ));
     }
     info.validate_precision()?;
@@ -251,6 +251,7 @@ pub fn encode_lossless_zstd_filter(
         profile,
         level,
         true,
+        None,
         &[],
         None,
         pulse,
@@ -266,6 +267,7 @@ pub(crate) fn encode_direct(
     profile: ZstdFilterProfile,
     level: i32,
     allow_dict: bool,
+    reference: Option<(&[u8], usize)>,
     previews: &[Vec<u8>],
     checksum: Option<crate::HashAlgorithm>,
     pulse: &dyn Pulse,
@@ -278,15 +280,20 @@ pub(crate) fn encode_direct(
     let width = image.info.width as usize;
     let height = image.info.height as usize;
     let bpp = image.info.bytes_per_pixel();
+    if let Some((prev, prev_stride)) = reference {
+        check_extent(width, height, bpp, prev_stride, prev.len())?;
+    }
     let rows = (rows as usize).min(height).min(max_group_rows(width, bpp));
     if !group_fits(width, rows, bpp) {
         return Err(Error::TooLarge);
     }
     let jobs: Vec<_> = (0..height).step_by(rows).collect();
     let pairs = crate::par::par_map(jobs, threads, |_, start| {
+        let prev = reference.map(|(p, ps)| (&p[start * ps..], ps));
         select_group_candidate_rect(
             &image.pixels[start * image.stride..],
             image.stride,
+            prev,
             width,
             rows.min(height - start),
             image.info.channels,
@@ -351,6 +358,7 @@ pub fn encode_lossless_hybrid_zstd(
         let (candidate, unit) = select_group_candidate_rect(
             &image.pixels[y * image.stride + x * bpp..],
             image.stride,
+            None,
             w,
             h,
             image.info.channels,
@@ -507,6 +515,7 @@ pub(crate) fn encode_coarse(
         profile,
         level,
         allow_dict,
+        None,
         previews,
         checksum,
         pulse,

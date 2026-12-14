@@ -92,3 +92,6 @@ t2_f22_span8_rgba8	T2	filter 22 SPAN8_SKIP RGBA8 (MinLZ Classic)	Rgba	U8	69	13	f
 hyb_t1_t2_multigroup	HYB	Tag 1 + Tag 2 multi-group (8 groups, 4 tiles)	Rgb	U8	70	48	false	true	10266	e3af53c4a03c9deac51e1c253611c44b
 hyb_t1_t2_single_tag_used	HYB	Tag 1 + Tag 2 setup using only tag 2 (explicit tag required)	Rgb	U8	35	16	false	true	1771	1215fe21303812d956b22d43bdb7333d
 hyb_t1_t2_quick_t2_only_geom	HYB	Quick Tag 1 + Tag 2 hybrid where group fits Tag 2 only (256x2040 RGBA8)	Rgba	U8	256	2040	false	false	66	31bf3e4ae219a07f45022590e809261b
+t1_k8_s0_scalar_u8_raw	T1	kind 8/0 Scalar U8 Raw	Scalar	U8	35	11	false	false	446	7c065e96a56ce5e1c1446ad8c91b3c85
+t1_k8_s1_scalar_u8_rowmix	T1	kind 8/1 Scalar U8 RowMix M2	Scalar	U8	35	11	false	false	449	7c065e96a56ce5e1c1446ad8c91b3c85
+t1_k10_scalar_u16	T1	kind 10 Wide16Split Scalar U16 sg=0	Scalar	U16	35	11	false	false	834	f32d06ee022763436645ddd46b2c5513

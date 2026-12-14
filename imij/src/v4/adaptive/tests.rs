@@ -1784,6 +1784,7 @@ fn cres_unified_nsum_cres_zstd_hybrid_and_compacted_tags() {
         let (_, z2) = crate::v4::zstd_filter::select_group_candidate_rect(
             &rgb[128 * w * 3..],
             w * 3,
+            None,
             w,
             64,
             Channels::Rgb,

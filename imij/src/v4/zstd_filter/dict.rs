@@ -531,7 +531,7 @@ impl ZstdFilterScratch {
         Ok((&mut self.data[..size], &mut self.row_ring[..ring_len]))
     }
 
-    fn decompress_bounded(
+    pub(super) fn decompress_bounded(
         &mut self,
         frame: &[u8],
         lower: usize,

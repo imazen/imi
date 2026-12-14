@@ -636,6 +636,7 @@ pub fn encode_lossless_hybrid_rans_v2_zstd(
         image,
         meta,
         &baseline,
+        None,
         Some(cfg),
         Some((filter, level, true)),
         true,

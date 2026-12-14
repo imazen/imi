@@ -85,8 +85,14 @@ const FILTER_ZSTD_OPAQUE_RGBA_RGB: u8 = 20;
 const FILTER_ZSTD_PALETTE_ROWMIX: u8 = 21;
 // Production sequential 8-pixel span / whole-row exact-repeat filter (RGB8 /
 // RGBA8) used by SampledFast instant presets for screen/document/UI content.
-// Unassigned ids >= 23 fail closed.
 const FILTER_SPAN8_SKIP: u8 = 22;
+// Production inter-frame temporal-delta filters (require `inter == true`;
+// rejected with `Error::Corrupt` on intra frames). Unassigned ids >= 27 fail
+// closed.
+pub(crate) const FILTER_TEMP_SUB: u8 = 23;
+pub(crate) const FILTER_TEMP_SUB_SG_PLANAR: u8 = 24;
+pub(crate) const FILTER_TEMP_SPAN8_UP: u8 = 25;
+pub(crate) const FILTER_TEMP_SPAN8_DELTA: u8 = 26;
 
 pub(crate) mod registry;
 mod span8;
@@ -352,11 +358,15 @@ pub(crate) fn execution_cost(width: u128, rows: u128, bpp: u128) -> Result<(u128
     }
     let pixels = width * rows * bpp;
     let fixed_filter = pixels + rows;
-    // Variable-size Zstd-candidate filters are self-describing and RGB8/RGBA8
-    // only (`bpp == 3` or `bpp == 4` among U8 formats). Admit their worst
-    // expanded bodies uniformly bounded by `MAX_FAST_LZ_GROUP_RAW_BYTES`.
+    // Variable-size self-describing filters cover `bpp ∈ {1, 3, 4}` U8 formats
+    // (`TempSpan8*` on `Gray8`/`Scalar U8`/`RGB8`/`RGBA8`; palette/span8 on
+    // `RGB8`/`RGBA8`). Admit their worst expanded bodies uniformly bounded by
+    // `MAX_FAST_LZ_GROUP_RAW_BYTES`.
     let mut raw = fixed_filter;
-    if bpp == 3 {
+    if bpp == 1 {
+        let span8_cap = pixels + rows.div_ceil(8) + (rows * width.div_ceil(8)).div_ceil(4);
+        raw = raw.max(span8_cap);
+    } else if bpp == 3 {
         let palette_cap = width * rows + rows.div_ceil(4) + 1 + 256 * 3;
         let span8_cap = pixels + rows.div_ceil(8) + (rows * width.div_ceil(8)).div_ceil(4);
         raw = raw.max(palette_cap).max(span8_cap);
@@ -1355,6 +1365,7 @@ pub(crate) fn decode_group(
     output: &mut [u8],
     stride: usize,
     scratch: &mut FastLzScratch,
+    inter: bool,
     check_row: &mut dyn FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
     let bpp = channels.count() * sample.bytes();
@@ -1375,7 +1386,7 @@ pub(crate) fn decode_group(
     let Some(spec) = registry::lookup(filter) else {
         return Err(BAD_FAST_LZ);
     };
-    if !spec.admits(channels, sample) {
+    if (spec.inter_only && !inter) || !spec.admits(channels, sample) {
         return Err(BAD_FAST_LZ);
     }
     // Fixed-size filters use their exact expanded length here. Variable-size
@@ -1985,15 +1996,78 @@ pub(crate) fn encode_single_group_for_test(
 
 #[cfg(feature = "encode")]
 #[allow(clippy::too_many_arguments)]
+fn compress_fast_lz_packet(
+    filtered: &[u8],
+    filter: u8,
+    mixed: bool,
+    preset: FastLzPreset,
+    comp: &mut Option<misa77::Compressor>,
+    minlz: &mut super::minlz::encode::Encoder,
+    minlz_simd: &mut Vec<u8>,
+    stop: &PulseStop<'_>,
+    pulse: &dyn Pulse,
+    pkt: &mut Vec<u8>,
+) -> Result<(), Error> {
+    let tag_len = usize::from(mixed);
+    let prefix = tag_len + 2;
+    if let Some(comp) = comp.as_mut() {
+        compress_misa_packet(comp, filtered, filter, mixed, stop, pkt)
+    } else {
+        let reserve = super::minlz::encode::encoded_reserve_len(filtered.len())
+            .and_then(|n| prefix.checked_add(n))
+            .ok_or(Error::TooLarge)?;
+        pkt.clear();
+        if pkt.capacity() < reserve {
+            *pkt = Vec::new();
+            pkt.try_reserve_exact(reserve)
+                .map_err(|_| Error::TooLarge)?;
+        }
+        pkt.resize(prefix, 0);
+        if mixed {
+            pkt[0] = GROUP_TAG_FAST_LZ;
+        }
+        pkt[tag_len] = filter;
+        pkt[tag_len + 1] = CODEC_MINLZ;
+        if let Some(level) = preset.minlz_level() {
+            encode_minlz_block(minlz, pkt, filtered, level, pulse)
+        } else if preset.minlz_adaptive() {
+            encode_minlz_adaptive(minlz, pkt, minlz_simd, filtered, prefix, pulse).map(|_| ())
+        } else {
+            Err(Error::InvalidInput("V4 fast-LZ codec selection"))
+        }
+    }
+}
+
+#[cfg(feature = "encode")]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_direct(
     image: ImageRef<'_>,
     meta: &Metadata,
     cfg: &EncodeConfig,
     preset: FastLzPreset,
+    reference: Option<(&[u8], usize)>,
     previews: &[Vec<u8>],
     checksum: Option<crate::HashAlgorithm>,
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
+    encode_direct_inter(
+        image, meta, cfg, preset, reference, previews, checksum, pulse,
+    )
+    .map(|(bytes, _)| bytes)
+}
+
+#[cfg(feature = "encode")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_direct_inter(
+    image: ImageRef<'_>,
+    meta: &Metadata,
+    cfg: &EncodeConfig,
+    preset: FastLzPreset,
+    reference: Option<(&[u8], usize)>,
+    previews: &[Vec<u8>],
+    checksum: Option<crate::HashAlgorithm>,
+    pulse: &dyn Pulse,
+) -> Result<(Vec<u8>, bool), Error> {
     pulse.check().map_err(|_| Error::Cancelled)?;
     let info = image.info;
     if !supports_format(info.channels, info.sample) || info.width == 0 || info.height == 0 {
@@ -2006,8 +2080,12 @@ pub(crate) fn encode_direct(
     let width = info.width as usize;
     let height = info.height as usize;
     check_extent(width, height, bpp, image.stride, image.pixels.len())?;
+    if let Some((ref_px, ref_stride)) = reference {
+        check_extent(width, height, bpp, ref_stride, ref_px.len())?;
+    }
 
-    let mixed = cfg.rans_nctx && nctx::supports_format(info.channels, info.sample);
+    let mixed =
+        reference.is_none() && cfg.rans_nctx && nctx::supports_format(info.channels, info.sample);
     let adaptive_color = mixed
         && cfg.rans_nctx_adaptive_color
         && info.sample == SampleType::U8
@@ -2068,19 +2146,289 @@ pub(crate) fn encode_direct(
         let planar_filters = preset.planar_filters();
         let selection_mode = preset.filter_selection();
         let mut comp = mode.map(|mode| misa77::Compressor::new().with_mode(mode));
+        let mut screen_comp = (reference.is_some()
+            && selection_mode == FilterSelectionMode::ExactSearch
+            && comp.is_some())
+        .then(|| misa77::Compressor::new().with_mode(misa77::CompressionMode::LightFast));
         let mut minlz = super::minlz::encode::Encoder::new();
         let mut minlz_simd = Vec::new();
         let mut filtered = Vec::new();
         let mut filter_trial = Vec::new();
         let mut filter_winner = Vec::new();
         let mut probe_buf = Vec::new();
+        let mut inter_trial_pkt = Vec::new();
         let mut out_units = Vec::with_capacity(slice.len());
+        let mut chunk_used_inter = false;
         let stop = PulseStop(pulse);
         let tag_len = usize::from(mixed);
-        let prefix = tag_len + 2;
         for &(x, y, w, h) in slice {
             pulse.check().map_err(|_| Error::Cancelled)?;
             let pixels = &image.pixels[y * image.stride + x * bpp..];
+            let inter_ctx = reference.map(|(ref_px, ref_stride)| {
+                let prev = &ref_px[y * ref_stride + x * bpp..];
+                let probe = super::inter_delta::probe_inter_group(
+                    pixels,
+                    image.stride,
+                    prev,
+                    ref_stride,
+                    w,
+                    h,
+                    info.channels,
+                    info.sample,
+                );
+                (prev, ref_stride, probe)
+            });
+
+            // Zero-change fast-exit: when every sampled span matches `prev` and
+            // `TempSpan8Up` confirms 0 coded rows, emit the tiny skip packet
+            // directly without running intra filter selection or compression.
+            let mut precomputed_span8_up = false;
+            if let Some((prev, ref_stride, probe)) = inter_ctx
+                && probe.exact_spans == probe.sampled_spans
+                && probe.sampled_spans > 0
+                && super::inter_delta::supports_temp_span8(info.channels, info.sample)
+            {
+                let coded_rows = super::inter_delta::forward_temp_span8(
+                    pixels,
+                    image.stride,
+                    prev,
+                    ref_stride,
+                    w,
+                    h,
+                    info.channels,
+                    info.sample,
+                    false,
+                    &mut filtered,
+                    pulse,
+                )?;
+                if coded_rows == 0 && filtered.len() <= MAX_FAST_LZ_GROUP_RAW_BYTES {
+                    let mut pkt = Vec::new();
+                    compress_fast_lz_packet(
+                        &filtered,
+                        FILTER_TEMP_SPAN8_UP,
+                        mixed,
+                        preset,
+                        &mut comp,
+                        &mut minlz,
+                        &mut minlz_simd,
+                        &stop,
+                        pulse,
+                        &mut pkt,
+                    )?;
+                    chunk_used_inter = true;
+                    out_units.push(pkt);
+                    continue;
+                }
+                precomputed_span8_up = true;
+            }
+
+            // On expensive ExactSearch (Compact/Heavy) groups where the probe
+            // finds temporal correlation, screen gated inter filters at
+            // `LightFast` first so we compress at most ONE inter winner with the
+            // full optimal compressor, and skip exhaustive intra search when
+            // inter is already >2x smaller at equal fast LZ level.
+            if selection_mode == FilterSelectionMode::ExactSearch
+                && let Some(comp_ref) = &mut comp
+                && let Some(screen) = &mut screen_comp
+                && let Some((prev, ref_stride, probe)) = inter_ctx
+                && probe.any()
+            {
+                let mut best_inter: Option<(u8, usize)> = None;
+                let mut screen_candidate = |fid: u8,
+                                            body: &mut Vec<u8>,
+                                            winner: &mut Vec<u8>,
+                                            trial_pkt: &mut Vec<u8>,
+                                            best: &mut Option<(u8, usize)>|
+                 -> Result<(), Error> {
+                    if body.len() <= MAX_FAST_LZ_GROUP_RAW_BYTES {
+                        compress_misa_packet(screen, body, fid, mixed, &stop, trial_pkt)?;
+                        let len = trial_pkt.len();
+                        if best.is_none_or(|(_, bl)| len < bl) {
+                            *best = Some((fid, len));
+                            core::mem::swap(winner, body);
+                        }
+                    }
+                    Ok(())
+                };
+
+                if probe.try_span8
+                    && super::inter_delta::supports_temp_span8(info.channels, info.sample)
+                {
+                    if !precomputed_span8_up {
+                        super::inter_delta::forward_temp_span8(
+                            pixels,
+                            image.stride,
+                            prev,
+                            ref_stride,
+                            w,
+                            h,
+                            info.channels,
+                            info.sample,
+                            false,
+                            &mut filtered,
+                            pulse,
+                        )?;
+                    }
+                    screen_candidate(
+                        FILTER_TEMP_SPAN8_UP,
+                        &mut filtered,
+                        &mut filter_winner,
+                        &mut inter_trial_pkt,
+                        &mut best_inter,
+                    )?;
+                    super::inter_delta::forward_temp_span8(
+                        pixels,
+                        image.stride,
+                        prev,
+                        ref_stride,
+                        w,
+                        h,
+                        info.channels,
+                        info.sample,
+                        true,
+                        &mut filtered,
+                        pulse,
+                    )?;
+                    screen_candidate(
+                        FILTER_TEMP_SPAN8_DELTA,
+                        &mut filtered,
+                        &mut filter_winner,
+                        &mut inter_trial_pkt,
+                        &mut best_inter,
+                    )?;
+                }
+                if probe.try_temp_sub {
+                    super::inter_delta::forward_temp_sub(
+                        pixels,
+                        image.stride,
+                        prev,
+                        ref_stride,
+                        w,
+                        h,
+                        bpp,
+                        &mut filtered,
+                        pulse,
+                    )?;
+                    screen_candidate(
+                        FILTER_TEMP_SUB,
+                        &mut filtered,
+                        &mut filter_winner,
+                        &mut inter_trial_pkt,
+                        &mut best_inter,
+                    )?;
+                    if super::inter_delta::supports_temp_sub_sg_planar(info.channels, info.sample) {
+                        super::inter_delta::forward_temp_sub_sg_planar(
+                            pixels,
+                            image.stride,
+                            prev,
+                            ref_stride,
+                            w,
+                            h,
+                            info.channels,
+                            &mut filtered,
+                            pulse,
+                        )?;
+                        screen_candidate(
+                            FILTER_TEMP_SUB_SG_PLANAR,
+                            &mut filtered,
+                            &mut filter_winner,
+                            &mut inter_trial_pkt,
+                            &mut best_inter,
+                        )?;
+                    }
+                }
+
+                let mut skip_exact_intra = false;
+                if let Some((_, best_inter_screen_len)) = best_inter
+                    && probe.try_span8
+                    && probe.exact_spans.saturating_mul(2) >= probe.sampled_spans
+                {
+                    let intra_fid = forward_selected_filter(
+                        pixels,
+                        image.stride,
+                        w,
+                        h,
+                        info.channels,
+                        info.sample,
+                        planar_filters,
+                        FilterSelectionMode::SampledFast,
+                        pulse,
+                        &mut filtered,
+                        &mut filter_trial,
+                        &mut probe_buf,
+                        Some(screen),
+                        &mut inter_trial_pkt,
+                    )?;
+                    compress_misa_packet(
+                        screen,
+                        &filtered,
+                        intra_fid,
+                        mixed,
+                        &stop,
+                        &mut inter_trial_pkt,
+                    )?;
+                    if best_inter_screen_len.saturating_mul(2) < inter_trial_pkt.len() {
+                        skip_exact_intra = true;
+                    }
+                }
+
+                let mut pkt = if skip_exact_intra {
+                    let (best_fid, _) = best_inter.unwrap();
+                    let mut p = Vec::new();
+                    compress_misa_packet(comp_ref, &filter_winner, best_fid, mixed, &stop, &mut p)?;
+                    chunk_used_inter = true;
+                    p
+                } else {
+                    let mut p = encode_group_exact_misa(
+                        pixels,
+                        image.stride,
+                        w,
+                        h,
+                        info.channels,
+                        info.sample,
+                        planar_filters,
+                        mixed,
+                        |_| true,
+                        comp_ref,
+                        &stop,
+                        pulse,
+                        &mut filtered,
+                        &mut probe_buf,
+                    )?;
+                    if let Some((best_fid, _)) = best_inter {
+                        compress_misa_packet(
+                            comp_ref,
+                            &filter_winner,
+                            best_fid,
+                            mixed,
+                            &stop,
+                            &mut inter_trial_pkt,
+                        )?;
+                        if inter_trial_pkt.len() < p.len() {
+                            core::mem::swap(&mut p, &mut inter_trial_pkt);
+                            chunk_used_inter = true;
+                        }
+                    }
+                    p
+                };
+                if mixed {
+                    let mut rans = nctx::encode_group(
+                        pixels,
+                        image.stride,
+                        (w, h),
+                        info.channels,
+                        info.sample,
+                        adaptive_color,
+                        pulse,
+                    )?;
+                    if rans.len() < pkt.len() {
+                        core::mem::swap(&mut pkt, &mut rans);
+                    }
+                }
+                out_units.push(pkt);
+                continue;
+            }
+
             let mut pkt = if selection_mode == FilterSelectionMode::ExactSearch
                 && let Some(comp) = &mut comp
             {
@@ -2118,37 +2466,166 @@ pub(crate) fn encode_direct(
                     &mut probe_buf,
                 )?;
                 let mut pkt = Vec::new();
-                if let Some(comp) = &mut comp {
-                    compress_misa_packet(comp, &filtered, filter, mixed, &stop, &mut pkt)?;
-                } else {
-                    let reserve = super::minlz::encode::encoded_reserve_len(filtered.len())
-                        .and_then(|n| prefix.checked_add(n))
-                        .ok_or(Error::TooLarge)?;
-                    pkt.try_reserve_exact(reserve)
-                        .map_err(|_| Error::TooLarge)?;
-                    pkt.resize(prefix, 0);
-                    if mixed {
-                        pkt[0] = GROUP_TAG_FAST_LZ;
-                    }
-                    pkt[tag_len] = filter;
-                    pkt[tag_len + 1] = CODEC_MINLZ;
-                    if let Some(level) = preset.minlz_level() {
-                        encode_minlz_block(&mut minlz, &mut pkt, &filtered, level, pulse)?;
-                    } else if preset.minlz_adaptive() {
-                        encode_minlz_adaptive(
-                            &mut minlz,
-                            &mut pkt,
-                            &mut minlz_simd,
-                            &filtered,
-                            prefix,
-                            pulse,
-                        )?;
-                    } else {
-                        return Err(Error::InvalidInput("V4 fast-LZ codec selection"));
-                    }
-                }
+                compress_fast_lz_packet(
+                    &filtered,
+                    filter,
+                    mixed,
+                    preset,
+                    &mut comp,
+                    &mut minlz,
+                    &mut minlz_simd,
+                    &stop,
+                    pulse,
+                    &mut pkt,
+                )?;
                 pkt
             };
+            if let Some((prev, ref_stride, probe)) = inter_ctx
+                && probe.any()
+            {
+                let mut group_used_inter = false;
+                let fast_preset = selection_mode == FilterSelectionMode::SampledFast;
+                if probe.try_span8
+                    && super::inter_delta::supports_temp_span8(info.channels, info.sample)
+                {
+                    let coded_rows = super::inter_delta::forward_temp_span8(
+                        pixels,
+                        image.stride,
+                        prev,
+                        ref_stride,
+                        w,
+                        h,
+                        info.channels,
+                        info.sample,
+                        false,
+                        &mut filtered,
+                        pulse,
+                    )?;
+                    if filtered.len() <= MAX_FAST_LZ_GROUP_RAW_BYTES {
+                        compress_fast_lz_packet(
+                            &filtered,
+                            FILTER_TEMP_SPAN8_UP,
+                            mixed,
+                            preset,
+                            &mut comp,
+                            &mut minlz,
+                            &mut minlz_simd,
+                            &stop,
+                            pulse,
+                            &mut inter_trial_pkt,
+                        )?;
+                        if inter_trial_pkt.len() < pkt.len() {
+                            core::mem::swap(&mut pkt, &mut inter_trial_pkt);
+                            group_used_inter = true;
+                        }
+                    }
+                    if coded_rows > 0
+                        && (!fast_preset
+                            || probe.try_temp_sub
+                            || probe.exact_spans.saturating_mul(10)
+                                < probe.sampled_spans.saturating_mul(9))
+                    {
+                        super::inter_delta::forward_temp_span8(
+                            pixels,
+                            image.stride,
+                            prev,
+                            ref_stride,
+                            w,
+                            h,
+                            info.channels,
+                            info.sample,
+                            true,
+                            &mut filtered,
+                            pulse,
+                        )?;
+                        if filtered.len() <= MAX_FAST_LZ_GROUP_RAW_BYTES {
+                            compress_fast_lz_packet(
+                                &filtered,
+                                FILTER_TEMP_SPAN8_DELTA,
+                                mixed,
+                                preset,
+                                &mut comp,
+                                &mut minlz,
+                                &mut minlz_simd,
+                                &stop,
+                                pulse,
+                                &mut inter_trial_pkt,
+                            )?;
+                            if inter_trial_pkt.len() < pkt.len() {
+                                core::mem::swap(&mut pkt, &mut inter_trial_pkt);
+                                group_used_inter = true;
+                            }
+                        }
+                    }
+                }
+                if probe.try_temp_sub && (!fast_preset || !group_used_inter) {
+                    let has_sg =
+                        super::inter_delta::supports_temp_sub_sg_planar(info.channels, info.sample);
+                    if !fast_preset || !has_sg {
+                        super::inter_delta::forward_temp_sub(
+                            pixels,
+                            image.stride,
+                            prev,
+                            ref_stride,
+                            w,
+                            h,
+                            bpp,
+                            &mut filtered,
+                            pulse,
+                        )?;
+                        if filtered.len() <= MAX_FAST_LZ_GROUP_RAW_BYTES {
+                            compress_fast_lz_packet(
+                                &filtered,
+                                FILTER_TEMP_SUB,
+                                mixed,
+                                preset,
+                                &mut comp,
+                                &mut minlz,
+                                &mut minlz_simd,
+                                &stop,
+                                pulse,
+                                &mut inter_trial_pkt,
+                            )?;
+                            if inter_trial_pkt.len() < pkt.len() {
+                                core::mem::swap(&mut pkt, &mut inter_trial_pkt);
+                                group_used_inter = true;
+                            }
+                        }
+                    }
+                    if has_sg {
+                        super::inter_delta::forward_temp_sub_sg_planar(
+                            pixels,
+                            image.stride,
+                            prev,
+                            ref_stride,
+                            w,
+                            h,
+                            info.channels,
+                            &mut filtered,
+                            pulse,
+                        )?;
+                        if filtered.len() <= MAX_FAST_LZ_GROUP_RAW_BYTES {
+                            compress_fast_lz_packet(
+                                &filtered,
+                                FILTER_TEMP_SUB_SG_PLANAR,
+                                mixed,
+                                preset,
+                                &mut comp,
+                                &mut minlz,
+                                &mut minlz_simd,
+                                &stop,
+                                pulse,
+                                &mut inter_trial_pkt,
+                            )?;
+                            if inter_trial_pkt.len() < pkt.len() {
+                                core::mem::swap(&mut pkt, &mut inter_trial_pkt);
+                                group_used_inter = true;
+                            }
+                        }
+                    }
+                }
+                chunk_used_inter |= group_used_inter;
+            }
             if mixed {
                 let mut rans = nctx::encode_group(
                     pixels,
@@ -2169,12 +2646,17 @@ pub(crate) fn encode_direct(
             }
             out_units.push(pkt);
         }
-        Ok::<Vec<Vec<u8>>, Error>(out_units)
+        Ok::<(Vec<Vec<u8>>, bool), Error>((out_units, chunk_used_inter))
     })
     .into_iter()
     .collect::<Result<Vec<_>, _>>()?;
 
-    let units: Vec<Vec<u8>> = encoded_chunks.into_iter().flatten().collect();
+    let mut used_inter = false;
+    let mut units = Vec::with_capacity(total_groups);
+    for (chunk_units, chunk_inter) in encoded_chunks {
+        used_inter |= chunk_inter;
+        units.extend(chunk_units);
+    }
 
     let head = if mixed {
         nctx::build_nctx_head(info, stripe_rows, gcols, H_FAST_LZ)
@@ -2194,9 +2676,10 @@ pub(crate) fn encode_direct(
     {
         features = features.with(crate::Feature::AdaptiveColor);
     }
-    super::emit::encode_numeric_v4_file(
+    let bytes = super::emit::encode_numeric_v4_file(
         info, meta, &head, &units, features, previews, checksum, pulse,
-    )
+    )?;
+    Ok((bytes, used_inter))
 }
 
 #[cfg(all(test, feature = "encode"))]
@@ -2246,6 +2729,7 @@ mod tests {
             &mut out,
             w * bpp,
             &mut scratch,
+            false,
             &mut || Ok(()),
         )?;
         Ok(out)
@@ -2589,11 +3073,12 @@ mod tests {
                 }
             );
         }
-        // Non-RGB8 execution_cost must not be inflated by RGB8 palette caps.
+        // Non-RGB8 execution_cost must not be inflated by RGB8 palette caps
+        // (1-ch U8 still accounts for TempSpan8: 1 + ceil(1/8) + ceil(1/4) = 3).
         let (gray_bytes, _) = execution_cost(1, 1, 1).unwrap();
         assert_eq!(
             gray_bytes,
-            2 + 2 + MISA77_MAX_DECOMPRESS_SCRATCH.max(MINLZ_FIXED_DECOMPRESS_SCRATCH + 2)
+            3 + 2 + MISA77_MAX_DECOMPRESS_SCRATCH.max(MINLZ_FIXED_DECOMPRESS_SCRATCH + 3)
         );
         let (rgba16_bytes, _) = execution_cost(512, 510, 8).unwrap();
         let rgba16_raw = 512u128 * 510 * 8 + 510;

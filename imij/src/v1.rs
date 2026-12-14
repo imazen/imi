@@ -511,8 +511,8 @@ pub(crate) fn encode_v4_with_progress(
         ],
     )
     .complete_with(|stages| {
-        let out =
-            stages.run(|p| encode_v4_frame_inner(pixels, stride, info, meta, cfg, None, &[], p))?;
+        let out = stages
+            .run(|p| encode_v4_frame_inner(pixels, stride, info, meta, cfg, None, true, &[], p))?;
         stages.run(|p| {
             p.check().map_err(|_| Error::Cancelled)?;
             Ok(())
@@ -551,6 +551,7 @@ pub(crate) fn encode_v4_frame(
         meta,
         cfg,
         reference,
+        true,
         &[],
         &how_far::NoPulse,
     )
@@ -566,7 +567,32 @@ pub(crate) fn encode_v4_frame_with_progress(
     reference: Option<(&[u8], usize)>,
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
-    encode_v4_frame_inner(pixels, stride, info, meta, cfg, reference, &[], pulse)
+    encode_v4_frame_inner(pixels, stride, info, meta, cfg, reference, true, &[], pulse)
+}
+
+#[cfg(all(feature = "encode", not(feature = "v3")))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_v4_inter_frame(
+    pixels: &[u8],
+    stride: usize,
+    info: &ImageInfo,
+    meta: &Metadata,
+    cfg: &EncodeConfig,
+    reference: (&[u8], usize),
+    allow_inter_zstd: bool,
+    pulse: &dyn Pulse,
+) -> Result<Vec<u8>, Error> {
+    encode_v4_frame_inner(
+        pixels,
+        stride,
+        info,
+        meta,
+        cfg,
+        Some(reference),
+        allow_inter_zstd,
+        &[],
+        pulse,
+    )
 }
 
 #[cfg(feature = "encode")]
@@ -578,6 +604,7 @@ fn encode_v4_frame_inner(
     meta: &Metadata,
     cfg: &EncodeConfig,
     reference: Option<(&[u8], usize)>,
+    allow_inter_zstd: bool,
     previews: &[Vec<u8>],
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
@@ -596,8 +623,7 @@ fn encode_v4_frame_inner(
             pulse,
         );
     }
-    if reference.is_none()
-        && cfg.max_error == [0; 4]
+    if cfg.max_error == [0; 4]
         && let Some(preset) = cfg.fast_lz
         && crate::v4::fast_lz::supports_format(info.channels, info.sample)
     {
@@ -606,6 +632,7 @@ fn encode_v4_frame_inner(
             meta,
             cfg,
             preset,
+            reference,
             previews,
             None,
             pulse,
@@ -652,7 +679,9 @@ fn encode_v4_frame_inner(
         }
         None => (head, stripes),
     };
-    if reference.is_none() && (cfg.allow_rans_v2 || cfg.allow_zstd_groups) {
+    if (reference.is_none() && (cfg.allow_rans_v2 || cfg.allow_zstd_groups))
+        || (reference.is_some() && cfg.allow_zstd_groups && allow_inter_zstd)
+    {
         let baseline =
             crate::v4::zstd_filter::BaselineGroups::from_parts(info, base_head, base_stripes)?;
         return crate::v4::tier1::select_for_config(
@@ -660,6 +689,7 @@ fn encode_v4_frame_inner(
             meta,
             cfg,
             &baseline,
+            reference,
             previews,
             pulse,
         );
@@ -736,6 +766,7 @@ pub(crate) fn encode_v4_with_previews(
         meta,
         cfg,
         None,
+        true,
         &nested,
         &how_far::NoPulse,
     )?;

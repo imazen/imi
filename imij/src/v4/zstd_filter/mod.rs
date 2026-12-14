@@ -59,6 +59,10 @@ const KIND_PACKED_ROWMIX6: u8 = 7;
 const KIND_GRAY8: u8 = 8;
 const KIND_RGBA8: u8 = 9;
 const KIND_WIDE16_SPLIT: u8 = 10;
+pub(crate) const KIND_TEMP_SUB: u8 = 11;
+pub(crate) const KIND_TEMP_SUB_SG_PLANAR: u8 = 12;
+pub(crate) const KIND_TEMP_SPAN8_UP: u8 = 13;
+pub(crate) const KIND_TEMP_SPAN8_DELTA: u8 = 14;
 
 const GRAY_SUB_RAW: u8 = 0;
 const GRAY_SUB_ROWMIX: u8 = 1;
@@ -86,8 +90,10 @@ fn check_cancel(pulse: &dyn Pulse) -> Result<(), Error> {
 }
 
 pub(crate) fn supports_filter_format(channels: Channels, sample: SampleType) -> bool {
-    matches!(channels, Channels::Gray | Channels::Rgb | Channels::Rgba)
-        && matches!(sample, SampleType::U8 | SampleType::U16 | SampleType::F16)
+    matches!(
+        channels,
+        Channels::Gray | Channels::Scalar | Channels::Rgb | Channels::Rgba
+    ) && matches!(sample, SampleType::U8 | SampleType::U16 | SampleType::F16)
 }
 
 #[cfg(feature = "encode")]
@@ -154,6 +160,73 @@ fn check_extent(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn decode_inter_kind(
+    kind: u8,
+    reader: &mut ByteReader<'_>,
+    (width, rows): (usize, usize),
+    channels: Channels,
+    sample: SampleType,
+    output: &mut [u8],
+    stride: usize,
+    scratch: &mut ZstdFilterScratch,
+    shared: Option<&SharedZstdContext>,
+    check_row: &mut dyn FnMut() -> Result<(), Error>,
+) -> Result<(), Error> {
+    use super::inter_delta;
+    let bpp = channels.count() * sample.bytes();
+    match kind {
+        KIND_TEMP_SUB => {
+            if !supports_filter_format(channels, sample) {
+                return Err(BAD_FILTER);
+            }
+            let expected = width
+                .checked_mul(rows)
+                .and_then(|n| n.checked_mul(bpp))
+                .ok_or(Error::TooLarge)?;
+            let frame = reader.bytes(reader.remaining())?;
+            let data = scratch.decompress_exact(frame, expected, shared)?;
+            inter_delta::inverse_temp_sub(data, width, rows, bpp, output, stride, check_row)
+        }
+        KIND_TEMP_SUB_SG_PLANAR => {
+            if !inter_delta::supports_temp_sub_sg_planar(channels, sample) {
+                return Err(BAD_FILTER);
+            }
+            let expected = width
+                .checked_mul(rows)
+                .and_then(|n| n.checked_mul(channels.count()))
+                .ok_or(Error::TooLarge)?;
+            let frame = reader.bytes(reader.remaining())?;
+            let data = scratch.decompress_exact(frame, expected, shared)?;
+            inter_delta::inverse_temp_sub_sg_planar(
+                data, width, rows, channels, output, stride, check_row,
+            )
+        }
+        KIND_TEMP_SPAN8_UP | KIND_TEMP_SPAN8_DELTA => {
+            let use_delta = kind == KIND_TEMP_SPAN8_DELTA;
+            if !inter_delta::supports_temp_span8(channels, sample) {
+                return Err(BAD_FILTER);
+            }
+            let lower = rows.div_ceil(8);
+            let upper = inter_delta::temp_span8_len_cap(width, rows, channels, sample)
+                .ok_or(Error::TooLarge)?
+                .min(MAX_ZSTD_GROUP_RAW_BYTES);
+            let frame = reader.bytes(reader.remaining())?;
+            let data = scratch.decompress_bounded(frame, lower, upper, shared)?;
+            let expected = inter_delta::temp_span8_expanded_len(
+                data, width, rows, channels, sample, use_delta,
+            )?;
+            if data.len() != expected {
+                return Err(BAD_FILTER);
+            }
+            inter_delta::inverse_temp_span8(
+                data, width, rows, channels, sample, use_delta, output, stride, check_row,
+            )
+        }
+        _ => Err(BAD_FILTER),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn decode_filter_group(
     (width, rows): (usize, usize),
     channels: Channels,
@@ -163,6 +236,7 @@ pub(crate) fn decode_filter_group(
     stride: usize,
     scratch: &mut ZstdFilterScratch,
     shared: Option<&SharedZstdContext>,
+    inter: bool,
     check_row: &mut dyn FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
     let bpp = channels.count() * sample.bytes();
@@ -172,6 +246,26 @@ pub(crate) fn decode_filter_group(
     check_extent(width, rows, bpp, stride, output.len())?;
     let mut reader = ByteReader::new(bytes);
     let kind = reader.u8()?;
+    if matches!(
+        kind,
+        KIND_TEMP_SUB | KIND_TEMP_SUB_SG_PLANAR | KIND_TEMP_SPAN8_UP | KIND_TEMP_SPAN8_DELTA
+    ) {
+        if !inter {
+            return Err(BAD_FILTER);
+        }
+        return decode_inter_kind(
+            kind,
+            &mut reader,
+            (width, rows),
+            channels,
+            sample,
+            output,
+            stride,
+            scratch,
+            shared,
+            check_row,
+        );
+    }
     if (channels, sample) == (Channels::Rgb, SampleType::U8) {
         rowmix::decode_rgb8_body(
             kind,

@@ -26,6 +26,7 @@ fn filtered_roundtrip(
             stride,
             &mut ZstdFilterScratch::default(),
             None,
+            false,
             &mut || Ok(()),
         )
         .unwrap_or_else(|error| panic!("filter {:?} on {permutation}: {error}", candidate.header));
@@ -195,6 +196,7 @@ fn unassigned_and_removed_wire_kinds_are_rejected_as_corrupt() {
             w * 3,
             &mut scratch,
             None,
+            false,
             &mut || Ok(()),
         )
         .unwrap_err();
@@ -218,6 +220,7 @@ fn unassigned_and_removed_wire_kinds_are_rejected_as_corrupt() {
             w * 4,
             &mut scratch,
             None,
+            false,
             &mut || Ok(()),
         )
         .unwrap_err();
@@ -228,22 +231,32 @@ fn unassigned_and_removed_wire_kinds_are_rejected_as_corrupt() {
         assert!(out_rgba.iter().all(|&b| b == 0x5A));
     }
 
-    // Unassigned kind 11 is rejected on Gray8 and Wide16 as well.
-    let mut out_gray = vec![0x33u8; w * h];
-    let err = decode_filter_group(
-        (w, h),
-        Channels::Gray,
-        SampleType::U8,
-        &[11u8, 0, 0],
-        &mut out_gray,
-        w,
-        &mut scratch,
-        None,
-        &mut || Ok(()),
-    )
-    .unwrap_err();
-    assert!(matches!(err, Error::Corrupt(_)));
-    assert!(out_gray.iter().all(|&b| b == 0x33));
+    // Inter-only kind 11 (TempSub) is rejected on intra frames (`inter == false`),
+    // and unassigned kind 15 is rejected as well.
+    for bad_kind in [
+        KIND_TEMP_SUB,
+        KIND_TEMP_SUB_SG_PLANAR,
+        KIND_TEMP_SPAN8_UP,
+        KIND_TEMP_SPAN8_DELTA,
+        15u8,
+    ] {
+        let mut out_gray = vec![0x33u8; w * h];
+        let err = decode_filter_group(
+            (w, h),
+            Channels::Gray,
+            SampleType::U8,
+            &[bad_kind, 0, 0],
+            &mut out_gray,
+            w,
+            &mut scratch,
+            None,
+            false,
+            &mut || Ok(()),
+        )
+        .unwrap_err();
+        assert!(matches!(err, Error::Corrupt(_)));
+        assert!(out_gray.iter().all(|&b| b == 0x33));
+    }
 }
 
 #[test]
@@ -384,6 +397,7 @@ fn wide_hybrid_keeps_the_untagged_baseline_when_zstd_loses() {
     let (_, zstd) = select_group_candidate_rect(
         &pixels,
         image.stride,
+        None,
         width as usize,
         rows as usize,
         Channels::Gray,

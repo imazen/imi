@@ -613,7 +613,7 @@ impl NumericModel {
             fast_lz_groups: fast_lz,
         };
         let adaptive_inter_ok = adaptive_tbl.is_none_or(|t| t.supports_inter());
-        if (zstd || fast_lz || !adaptive_inter_ok) && inter {
+        if !adaptive_inter_ok && inter {
             return Err(Error::Unsupported("V4 alternate reference groups"));
         }
         let core = numeric_scratch.prepare(shape, scratch, session)?;
@@ -698,6 +698,7 @@ impl NumericModel {
                 stride,
                 core.zstd_filter_scratch(),
                 p.zstd_shared.as_deref(),
+                inter,
                 &mut || session.adapter_work(1),
             ),
             super::GROUP_TAG_FAST_LZ if fast_lz => super::fast_lz::decode_group(
@@ -708,6 +709,7 @@ impl NumericModel {
                 output,
                 stride,
                 core.fast_lz_scratch(),
+                inter,
                 &mut || session.adapter_work(1),
             ),
             _ => Err(Error::Corrupt("V4 lossless group tag")),

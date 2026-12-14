@@ -70,6 +70,7 @@ pub(super) fn check_inter_reference_rows(v4: bool) {
                     &info,
                     &reference,
                     rb,
+                    true,
                     &how_far::NoPulse,
                 )
                 .unwrap();
@@ -180,6 +181,7 @@ pub(super) fn suspended_v4_reference() {
             &info,
             &reference,
             rb,
+            true,
             &how_far::NoPulse,
         )
         .unwrap();

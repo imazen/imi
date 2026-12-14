@@ -242,6 +242,7 @@ fn section8_pos_mixed_all_three_adaptive_families_and_compacted_012_tags() {
         let (_, z3) = crate::v4::zstd_filter::select_group_candidate_rect(
             &rgb[96 * w * 3..128 * w * 3],
             w * 3,
+            None,
             w,
             32,
             Channels::Rgb,
@@ -1111,6 +1112,7 @@ fn section8_pos_u16_f16_cres_and_mixed_all_three_u16_adaptive_families() {
         let (_, z3) = crate::v4::zstd_filter::select_group_candidate_rect(
             &rgb16[96 * w * 6..128 * w * 6],
             w * 6,
+            None,
             w,
             32,
             Channels::Rgb,

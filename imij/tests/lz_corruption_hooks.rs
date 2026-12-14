@@ -1006,11 +1006,12 @@ fn fast_lz_zstd_candidate_validation_is_strict() {
     assert!(group::decode_all(g, &misa_group(17, &pal256_long)).is_err());
     assert!(group::decode_all(g, &literal_group(17, &pal256[..pal256.len() - 1])).is_err());
 
-    // Unassigned filter ids (`>= 23`, with active dense ids `0..=22`) are
-    // rejected fail-closed as Corrupt across codecs and geometries without
-    // touching destination output.
+    // Inter-only filter ids (`23..=26`) with `inter == false` and unassigned
+    // filter ids (`>= 27`, with active dense ids `0..=26`) are rejected
+    // fail-closed as Corrupt across codecs and geometries without touching
+    // destination output.
     for (bw, bh) in [(1usize, 1usize), (8, 8), (16, 16)] {
-        for unassigned in [23u8, 24, 255] {
+        for unassigned in [23u8, 24, 25, 26, 27, 255] {
             assert!(
                 FastLzGroup::forward_filter(
                     unassigned,
@@ -1321,7 +1322,7 @@ fn fast_lz_zstd_candidate_validation_is_strict() {
     for codec in [0x80u8, 0x81, 0xff] {
         assert!(group::decode_all(g, &[15, codec, 0, 0]).is_err());
     }
-    for bad_filter in [23u8, 24, 30, 255] {
+    for bad_filter in [23u8, 24, 25, 26, 27, 30, 255] {
         assert!(group::decode_all(g, &[bad_filter, 1, 0, 0]).is_err());
     }
 }

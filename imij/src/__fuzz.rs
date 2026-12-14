@@ -58,6 +58,7 @@ impl FastLzGroup {
             output,
             stride,
             &mut self.scratch,
+            false,
             &mut || {
                 polled += 1;
                 Ok(())
@@ -83,7 +84,7 @@ impl FastLzGroup {
         let Some(spec) = crate::v4::fast_lz::registry::lookup(filter) else {
             return Err(Error::InvalidInput("V4 fast-LZ filter id"));
         };
-        if !spec.admits(channels, sample) {
+        if spec.inter_only || !spec.admits(channels, sample) {
             return Err(Error::InvalidInput("V4 fast-LZ filter format"));
         }
         let bpp = channels.count() * sample.bytes();
