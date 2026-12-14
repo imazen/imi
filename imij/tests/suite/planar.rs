@@ -220,7 +220,9 @@ fn planar_subsampling_samples_coders_siting_cmyka_generic_and_open_data() {
         ),
         (
             ImiEncoderConfig::lossless().with_lossless_tuning(
-                imij::LosslessTuning::default().with_fast_lz(Some(FastLzPreset::MinlzSuperFast)),
+                imij::LosslessTuning::default()
+                    .with_fast_lz(Some(FastLzPreset::UltraFast))
+                    .with_fast_lz_backend(imij::FastLzBackend::Minlz),
             ),
             DirectoryPlacement::None,
             true,

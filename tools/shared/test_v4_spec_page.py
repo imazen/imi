@@ -34,7 +34,7 @@ class SpecPage(unittest.TestCase):
             page = Links()
             page.feed(text)
             self.assertIn("v4-overview", page.ids)
-            self.assertIn("legacy-spec", page.ids)
+            self.assertIn("shared-spec", page.ids)
             self.assertTrue(any(value.startswith("v4-6") for value in page.ids))
             self.assertIn("XXH3-128", text)
             self.assertIn("Typed model definitions", text)
@@ -44,7 +44,7 @@ class SpecPage(unittest.TestCase):
             for link in page.links:
                 if link.startswith("#v4-"):
                     self.assertIn(link[1:], page.ids, link)
-            self.assertLess(text.index('id="v4-overview"'), text.index('id="legacy-spec"'))
+            self.assertLess(text.index('id="v4-overview"'), text.index('id="shared-spec"'))
 
 
 if __name__ == "__main__":

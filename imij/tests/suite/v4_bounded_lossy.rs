@@ -216,11 +216,11 @@ fn check_source(
     );
     // Whole-image V4 oracle: bounded encoding reconstructs identical pixels
     // when whole-image supports the same coding configuration.
-    let whole_cfg = config
-        .clone()
-        .with_local_ans_contexts(false)
-        .with_model_references(false)
-        .with_coding_defaults(false);
+    let whole_cfg = config.clone().tune_lossy(|t| {
+        t.local_ans_contexts = false;
+        t.model_references = false;
+        t.coding_defaults = false;
+    });
     let whole = whole_cfg
         .encode_samples(
             imij::ImageRef::new(source, stride, info),
@@ -337,10 +337,10 @@ fn bounded_v4_preserves_tiers_exact_small_layouts_and_local_models() {
             let config = ImiEncoderConfig::lossy(80.0)
                 .with_effort(7.5)
                 .with_column_groups(Some(32))
-                .with_local_ans_contexts(mode == 1 && coder == LossyEntropy::RunLevel)
-                .with_model_references(mode == 2)
-                .with_coding_defaults(mode == 3)
                 .tune_lossy(|t| {
+                    t.local_ans_contexts = mode == 1 && coder == LossyEntropy::RunLevel;
+                    t.model_references = mode == 2;
+                    t.coding_defaults = mode == 3;
                     t.entropy = coder;
                     t.exact_blocks = Some(1000.0);
                     t.stripe_block_rows = 2;
@@ -568,9 +568,9 @@ fn bounded_v4_exercises_inline_models_on_changing_band_statistics() {
             let config = ImiEncoderConfig::lossy(quality)
                 .with_effort(0.0)
                 .with_column_groups(Some(512))
-                .with_local_ans_contexts(!references)
-                .with_model_references(references)
                 .tune_lossy(|t| {
+                    t.local_ans_contexts = !references;
+                    t.model_references = references;
                     t.stripe_block_rows = 8;
                     t.exact_blocks = Some(0.0);
                 });

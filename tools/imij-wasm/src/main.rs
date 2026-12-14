@@ -169,11 +169,12 @@ fn load_and_convert(a: &args::EncodeArgs, input: Vec<u8>) -> Result<Converted, S
                     full_range: c.full_range,
                 };
             }
-            let meta = Metadata {
-                icc: out.info.icc_profile,
-                exif: out.info.exif,
-                xmp: out.info.xmp,
-                ..Metadata::default()
+            let meta = {
+                let mut _m = Metadata::default();
+                _m.icc = out.info.icc_profile;
+                _m.exif = out.info.exif;
+                _m.xmp = out.info.xmp;
+                _m
             };
             (
                 out.pixels.copy_to_contiguous_bytes(),

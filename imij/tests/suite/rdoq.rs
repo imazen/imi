@@ -156,7 +156,9 @@ fn unsupported_policies_and_invalid_lambda_fail_early() {
             t.lab.rdoq_lambda = 0.1;
         });
         cfg = match case {
-            0 => cfg.tune_lossy(|t| t.aq_gamma = 0.5),
+            0 => cfg.tune_lossy(|t| {
+                t.set_aq_gamma(0.5);
+            }),
             1 => cfg.with_decode_speed(imij::DecodeSpeed::Fast),
             _ => cfg.tune_lossy(|t| t.lab.lf_pred = 1),
         };

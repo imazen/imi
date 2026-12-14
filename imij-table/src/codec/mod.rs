@@ -45,7 +45,9 @@ impl TableCompression {
         let mut tuning = LosslessTuning::default().with_raw_bytes_only(raw_bytes_only);
         match self {
             Self::Instant => {
-                tuning = tuning.with_fast_lz(Some(FastLzPreset::MinlzSuperFast));
+                tuning = tuning
+                    .with_fast_lz(Some(FastLzPreset::UltraFast))
+                    .with_fast_lz_backend(imij::FastLzBackend::Minlz);
                 ImiEncoderConfig::lossless()
                     .with_threads(1)
                     .with_lossless_tuning(tuning)
@@ -58,7 +60,6 @@ impl TableCompression {
             }
             Self::Balanced => ImiEncoderConfig::lossless()
                 .with_threads(1)
-                .with_decode_speed(DecodeSpeed::Fastest)
                 .with_effort(2.0)
                 .with_lossless_tuning(tuning),
             Self::Compact => ImiEncoderConfig::lossless()

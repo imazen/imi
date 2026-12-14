@@ -54,7 +54,7 @@ fn invalid_lossy_parameters_never_produce_an_undecodable_file() {
     for value in [-1.0, 0.0, f32::NAN, f32::INFINITY, 65536.0] {
         let mut cfg = imij::ImiEncoderConfig::lossy(90.0);
         cfg = cfg.tune_lossy(|t| {
-            t.channel_mul = Some([1.0, value, 1.0]);
+            t.set_channel_mul(Some([1.0, value, 1.0]));
         });
         assert!(
             cfg.encode_samples(

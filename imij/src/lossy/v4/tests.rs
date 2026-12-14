@@ -552,8 +552,8 @@ fn complete_lossy_files_retain_channel_plans_and_mixed_partitions() {
         for (layouts, defaults) in &cases {
             let config = ImiEncoderConfig::lossy(58.0)
                 .with_column_groups(Some(16))
-                .with_coding_defaults(*defaults)
                 .tune_lossy(|t| {
+                    t.coding_defaults = *defaults;
                     t.color = LossyColor::YCoCg;
                     t.entropy = coder;
                     t.stripe_block_rows = 2;
@@ -663,9 +663,9 @@ fn nonuniform_dc_and_keep_controls_roundtrip_with_reference() {
             for keep in [false, true] {
                 let config = ImiEncoderConfig::lossy(67.0)
                     .with_column_groups(Some(16))
-                    .with_coding_defaults(true)
-                    .with_dc_coverage(vec![vec![1, 3, 1], vec![2, 1, 2], vec![3, 2]])
                     .tune_lossy(|t| {
+                        t.coding_defaults = true;
+                        t.dc_coverage = Some(vec![vec![1, 3, 1], vec![2, 1, 2], vec![3, 2]]);
                         t.color = LossyColor::YCoCg;
                         t.entropy = coder;
                         t.stripe_block_rows = 2;
@@ -779,10 +779,10 @@ fn seed_local_and_shared_model_files_keep_pixels_and_metadata() {
                 }
                 let config = ImiEncoderConfig::lossy(83.0)
                     .with_column_groups(Some(64))
-                    .with_coding_defaults(true)
-                    .with_local_ans_contexts(mode == 1)
-                    .with_model_references(mode == 2)
                     .tune_lossy(|t| {
+                        t.coding_defaults = true;
+                        t.local_ans_contexts = mode == 1;
+                        t.model_references = mode == 2;
                         t.color = LossyColor::YCoCg;
                         t.entropy = coder;
                         t.stripe_block_rows = 2;

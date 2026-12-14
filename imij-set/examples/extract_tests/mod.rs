@@ -43,11 +43,12 @@ fn sequence(sample: SampleType) -> (Vec<u8>, ImageInfo, Vec<Vec<u8>>, Vec<Metada
     ];
     let metadata: Vec<_> = (0..3)
         .map(|i| {
-            let mut m = Metadata {
-                xmp: Some(format!("frame-{i}").into_bytes()),
-                orientation: 6,
-                content_light_level: Some([0, 0, 0, i, 0, 0, 0, 2]),
-                ..Default::default()
+            let mut m = {
+                let mut _m = Metadata::default();
+                _m.xmp = Some(format!("frame-{i}").into_bytes());
+                _m.orientation = 6;
+                _m.content_light_level = Some([0, 0, 0, i, 0, 0, 0, 2]);
+                _m
             };
             let mut kv = EntryMetadata::default();
             kv.attributes

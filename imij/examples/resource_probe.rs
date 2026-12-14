@@ -80,14 +80,15 @@ fn prepare(dir: &Path) {
     }
     for count in [1, 8192] {
         let info = ImageInfo::new(1, 1, Channels::Gray, SampleType::U8);
-        let meta = Metadata {
-            chunks: (0..count)
+        let meta = {
+            let mut _m = Metadata::default();
+            _m.chunks = (0..count)
                 .map(|_| Chunk {
                     tag: *b"teST",
                     data: vec![0; 64],
                 })
-                .collect(),
-            ..Default::default()
+                .collect();
+            _m
         };
         let file = imij::ImiEncoderConfig::default()
             .encode_samples(imij::ImageRef::new(&[7], 1, &info), &meta)

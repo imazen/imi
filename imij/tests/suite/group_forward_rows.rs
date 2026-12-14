@@ -191,10 +191,9 @@ fn admission_precedes_source_and_output_and_truncation_is_a_read_error() {
     assert!(sink.is_empty());
 
     let mut cfg = config(&info, 7, row as u64, row);
-    cfg.encoder = cfg.encoder.clone().with_row_groups(imij::RowGroups {
-        rows: 2,
-        ..cfg.encoder.row_groups().unwrap()
-    });
+    let mut rg = cfg.encoder.row_groups().unwrap();
+    rg.rows = 2;
+    cfg.encoder = cfg.encoder.clone().with_row_groups(rg);
     assert!(matches!(
         encode_forward_rows_indexed(
             &mut source,

@@ -183,12 +183,13 @@ fn lossy_and_native_metadata_are_not_reinterpreted() {
     let mut cll = [0; 8];
     cll[..4].copy_from_slice(&1_234_567u32.to_be_bytes());
     cll[4..].copy_from_slice(&u32::MAX.to_be_bytes());
-    let meta = Metadata {
-        orientation: 6,
-        content_light_level: Some(cll),
-        exif: Some(b"Exif\0\0".to_vec()),
-        xmp: Some(b"<x>value</x>".to_vec()),
-        ..Default::default()
+    let meta = {
+        let mut _m = Metadata::default();
+        _m.orientation = 6;
+        _m.content_light_level = Some(cll);
+        _m.exif = Some(b"Exif\0\0".to_vec());
+        _m.xmp = Some(b"<x>value</x>".to_vec());
+        _m
     };
     let (enc, raw) = file(&info, &meta);
     let out = DecodeConfig::default()
@@ -239,10 +240,11 @@ fn lossy_and_native_metadata_are_not_reinterpreted() {
 #[allow(deprecated)]
 fn metadata_policy_and_compressed_expansion_admission() {
     let info = ImageInfo::new(3, 2, Channels::Rgb, SampleType::U8);
-    let meta = Metadata {
-        exif: Some(vec![42; 10000]),
-        xmp: Some(vec![43; 9000]),
-        ..Default::default()
+    let meta = {
+        let mut _m = Metadata::default();
+        _m.exif = Some(vec![42; 10000]);
+        _m.xmp = Some(vec![43; 9000]);
+        _m
     };
     let (enc, _) = file(&info, &meta);
     let enc = imij::compress_metadata(&enc, 1 << 20).unwrap();
@@ -267,13 +269,11 @@ fn metadata_policy_and_compressed_expansion_admission() {
     let native = out.extras::<DecodedMetadata>().unwrap();
     assert!(native.metadata.exif.is_none() && native.metadata.xmp.is_none());
     // Specified header CICP (default sRGB) is authoritative over ancillary iCCP.
-    let (ancillary_icc, _) = file(
-        &info,
-        &Metadata {
-            icc: Some(vec![0; 128]),
-            ..Default::default()
-        },
-    );
+    let (ancillary_icc, _) = file(&info, &{
+        let mut _m = Metadata::default();
+        _m.icc = Some(vec![0; 128]);
+        _m
+    });
     let out = DecodeConfig::default()
         .job()
         .decoder(Cow::Borrowed(&ancillary_icc), &[])
@@ -317,13 +317,11 @@ fn metadata_policy_and_compressed_expansion_admission() {
     // Explicit Cicp::UNSPECIFIED + iCCP makes ICC authoritative.
     let mut unspec = info.clone();
     unspec.cicp = imij::Cicp::UNSPECIFIED;
-    let (icc, _) = file(
-        &unspec,
-        &Metadata {
-            icc: Some(vec![0; 128]),
-            ..Default::default()
-        },
-    );
+    let (icc, _) = file(&unspec, &{
+        let mut _m = Metadata::default();
+        _m.icc = Some(vec![0; 128]);
+        _m
+    });
     let out = DecodeConfig::default()
         .job()
         .decoder(Cow::Borrowed(&icc), &[])
@@ -698,10 +696,11 @@ fn diffuse_white_native_absence_and_shared_hdr_convention_are_distinct() {
             for explicit in [None, Some(zenpixels::hdr::DiffuseWhite::new(187.25))] {
                 let mut info = ImageInfo::new(3, 2, Channels::Rgb, SampleType::U8);
                 info.cicp.transfer_characteristics = transfer;
-                let meta = Metadata {
-                    diffuse_white: explicit,
-                    icc: icc.clone(),
-                    ..Default::default()
+                let meta = {
+                    let mut _m = Metadata::default();
+                    _m.diffuse_white = explicit;
+                    _m.icc = icc.clone();
+                    _m
                 };
                 // Specified header CICP (CP=1) is authoritative over ancillary iCCP,
                 // so PQ/HLG without explicit dWHI still report BT.2408 203 cd/m².

@@ -230,13 +230,11 @@ fn parametric_cicp_all_five_bits_roundtrip_and_authoritative_icc() {
         info.set_parametric_cicp(Some(param));
         assert!(info.has_specified_cicp());
         let file = ImiEncoderConfig::default()
-            .encode_samples(
-                ImageRef::new(&px_rgb, info.row_bytes(), &info),
-                &Metadata {
-                    icc: Some(vec![0x55; 32]),
-                    ..Default::default()
-                },
-            )
+            .encode_samples(ImageRef::new(&px_rgb, info.row_bytes(), &info), &{
+                let mut _m = Metadata::default();
+                _m.icc = Some(vec![0x55; 32]);
+                _m
+            })
             .unwrap();
         let hdr = imij::header(&file).unwrap();
         assert!(hdr.features.contains(Feature::ParametricCicp));
@@ -605,8 +603,9 @@ fn gain_map_and_planeset_parametric_cicp_parity() {
     let mut params = GainMapParams::default();
     params.alternate_hdr_headroom = 2.0;
     let alt_param = ParametricCicp::from_custom_primaries(CustomPrimaries::ACES_AP0);
-    let meta = Metadata {
-        gain_map: Some(GainMap {
+    let meta = {
+        let mut _m = Metadata::default();
+        _m.gain_map = Some(GainMap {
             params: params.clone(),
             alt_cicp: Some(Cicp {
                 color_primaries: 2,
@@ -617,8 +616,8 @@ fn gain_map_and_planeset_parametric_cicp_parity() {
             alt_parametric_cicp: Some(alt_param),
             alt_icc: Some(vec![1, 2, 3, 4]),
             image: gm_img.clone(),
-        }),
-        ..Default::default()
+        });
+        _m
     };
     let encoded = ImiEncoderConfig::default()
         .encode_samples(ImageRef::new(&px, base_info.row_bytes(), &base_info), &meta)
@@ -741,14 +740,12 @@ fn header_resource_hint_roundtrip_admission_and_anti_deception() {
         .with_max_cbor_depth(16)
         .with_profile_tier(ResourceProfileTier::WebCompact);
     let compact_file = ImiEncoderConfig::default()
-        .encode_samples(
-            ImageRef::new(&px, info.row_bytes(), &info),
-            &Metadata {
-                icc: Some(vec![1u8; 128]),
-                resource_hint: Some(compact_hint),
-                ..Default::default()
-            },
-        )
+        .encode_samples(ImageRef::new(&px, info.row_bytes(), &info), &{
+            let mut _m = Metadata::default();
+            _m.icc = Some(vec![1u8; 128]);
+            _m.resource_hint = Some(compact_hint);
+            _m
+        })
         .unwrap();
     assert_eq!(
         imij::header(&compact_file).unwrap().resource_hint,
@@ -764,10 +761,11 @@ fn header_resource_hint_roundtrip_admission_and_anti_deception() {
         .with_max_single_metadata_raw_bytes(18 << 20)
         .with_max_cbor_depth(48)
         .with_profile_tier(ResourceProfileTier::Extended);
-    let meta = Metadata {
-        icc: Some(vec![1u8; 128]),
-        resource_hint: Some(hint),
-        ..Default::default()
+    let meta = {
+        let mut _m = Metadata::default();
+        _m.icc = Some(vec![1u8; 128]);
+        _m.resource_hint = Some(hint);
+        _m
     };
     let file = ImiEncoderConfig::default()
         .encode_samples(ImageRef::new(&px, info.row_bytes(), &info), &meta)
@@ -805,10 +803,11 @@ fn header_resource_hint_roundtrip_admission_and_anti_deception() {
     assert_eq!(cbor_session.usage().chunks, 0);
 
     // 3. Anti-deception: understated total_metadata_raw_bytes -> Error::Corrupt!
-    let deceptive_total = Metadata {
-        icc: Some(vec![7u8; 256]),
-        resource_hint: Some(ResourceHint::new().with_total_metadata_raw_bytes(100)),
-        ..Default::default()
+    let deceptive_total = {
+        let mut _m = Metadata::default();
+        _m.icc = Some(vec![7u8; 256]);
+        _m.resource_hint = Some(ResourceHint::new().with_total_metadata_raw_bytes(100));
+        _m
     };
     let deceptive_file = ImiEncoderConfig::default()
         .encode_samples(
@@ -829,14 +828,15 @@ fn header_resource_hint_roundtrip_admission_and_anti_deception() {
     ));
 
     // Anti-deception: understated max_single_metadata_raw_bytes -> Error::Corrupt!
-    let deceptive_single = Metadata {
-        icc: Some(vec![7u8; 200]),
-        resource_hint: Some(
+    let deceptive_single = {
+        let mut _m = Metadata::default();
+        _m.icc = Some(vec![7u8; 200]);
+        _m.resource_hint = Some(
             ResourceHint::new()
                 .with_total_metadata_raw_bytes(500)
                 .with_max_single_metadata_raw_bytes(100),
-        ),
-        ..Default::default()
+        );
+        _m
     };
     let deceptive_single_file = ImiEncoderConfig::default()
         .encode_samples(
@@ -859,13 +859,14 @@ fn header_resource_hint_roundtrip_admission_and_anti_deception() {
     smdt_payload.push(0); // metadata_pack mode 0 (raw)
     smdt_payload.push(5); // metadata_pack decoded_len = 5
     smdt_payload.extend_from_slice(&[0x81, 0x81, 0x81, 0x81, 0x00]);
-    let smdt_meta = Metadata {
-        resource_hint: Some(ResourceHint::new().with_max_cbor_depth(2)),
-        chunks: vec![imij::Chunk {
+    let smdt_meta = {
+        let mut _m = Metadata::default();
+        _m.resource_hint = Some(ResourceHint::new().with_max_cbor_depth(2));
+        _m.chunks = vec![imij::Chunk {
             tag: *b"sMDT",
             data: smdt_payload.clone(),
-        }],
-        ..Default::default()
+        }];
+        _m
     };
     let bad_cbor_file = ImiEncoderConfig::default()
         .encode_samples(ImageRef::new(&px, info.row_bytes(), &info), &smdt_meta)
@@ -875,13 +876,14 @@ fn header_resource_hint_roundtrip_admission_and_anti_deception() {
         Err(Error::Corrupt("metadata exceeds header resource hint"))
     ));
     // Truthful max_cbor_depth = 4 passes cleanly.
-    let ok_cbor_meta = Metadata {
-        resource_hint: Some(ResourceHint::new().with_max_cbor_depth(4)),
-        chunks: vec![imij::Chunk {
+    let ok_cbor_meta = {
+        let mut _m = Metadata::default();
+        _m.resource_hint = Some(ResourceHint::new().with_max_cbor_depth(4));
+        _m.chunks = vec![imij::Chunk {
             tag: *b"sMDT",
             data: smdt_payload,
-        }],
-        ..Default::default()
+        }];
+        _m
     };
     let ok_cbor_file = ImiEncoderConfig::default()
         .encode_samples(ImageRef::new(&px, info.row_bytes(), &info), &ok_cbor_meta)

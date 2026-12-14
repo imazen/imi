@@ -59,10 +59,11 @@ fn item_meta(index: usize) -> Metadata {
     values
         .attributes
         .insert("codec".into(), Value::Text("imij".into()));
-    let mut meta = Metadata {
-        exif: Some(vec![index as u8]),
-        orientation: (index % 8 + 1) as u8,
-        ..Default::default()
+    let mut meta = {
+        let mut _m = Metadata::default();
+        _m.exif = Some(vec![index as u8]);
+        _m.orientation = (index % 8 + 1) as u8;
+        _m
     };
     values.write_metadata(&mut meta).unwrap();
     meta

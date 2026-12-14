@@ -23,16 +23,17 @@ pub const DEFAULT_EFFORT: f32 = 7.5;
 
 /// Which coder runs, and so what the file holds.
 ///
-/// `Lossless` and `Quick` reproduce every stored sample bit; `Quick` spends
-/// almost no analysis (independent raw or pixel-packet units) and is the
-/// choice for archives and for streaming encode of very large images.
-/// `Lossy` aims at a [`LossyQuality`] target.
+/// `Lossless` reproduces every stored sample bit and scales from maximum ratio
+/// (`DecodeSpeed::Compact`/`Balanced`) to 1–3.5 GP/s Fast-LZ (`DecodeSpeed::Fast`/
+/// `Fastest`). `Quick` is the minimal-analysis, zero-table streaming coder
+/// (best for shifted/replicated 16-bit sensors via [`QuickBitSmarts`] or tiny
+/// streaming working memory). `Lossy` aims at a [`LossyQuality`] target.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Coder {
-    /// The context-modelled lossless coder. The default.
+    /// The V4 lossless coder (rANS/Zstd/Fast-LZ by [`DecodeSpeed`]). The default.
     Lossless,
-    /// The low-analysis lossless coder; see [`QuickBitSmarts`].
+    /// Minimal-analysis streaming lossless coder; see [`QuickBitSmarts`].
     Quick(QuickBitSmarts),
     /// The transform coder, aiming at the given quality.
     Lossy(LossyQuality),
@@ -51,6 +52,7 @@ impl Coder {
 /// same container as a whole-image encode; a decoder can start on the first
 /// group before the last one is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RowGroups {
     /// Pixel columns per group; `u32::MAX` for the full width.
     pub columns: u32,
@@ -95,29 +97,7 @@ pub struct ImiEncoderConfig {
     row_groups: Option<RowGroups>,
     prefer_streaming: Option<bool>,
     lossless: Option<Box<LosslessTuning>>,
-    lossy: Option<Box<LossyOptions>>,
-}
-
-#[derive(Clone, Debug)]
-struct LossyOptions {
-    tuning: LossyTuning,
-    ac_scale: f32,
-    local_ans_contexts: bool,
-    coding_defaults: bool,
-    model_references: bool,
-    dc_coverage: Option<Vec<Vec<u32>>>,
-}
-impl Default for LossyOptions {
-    fn default() -> Self {
-        Self {
-            tuning: LossyTuning::default(),
-            ac_scale: 1.0,
-            local_ans_contexts: false,
-            coding_defaults: false,
-            model_references: false,
-            dc_coverage: None,
-        }
-    }
+    lossy: Option<Box<LossyTuning>>,
 }
 
 impl Default for ImiEncoderConfig {
@@ -227,10 +207,12 @@ impl ImiEncoderConfig {
     /// others XYB) regardless of [`LossyTuning::color`].
     ///
     /// For V4 lossless encoding:
-    /// - [`DecodeSpeed::Fastest`]: fast SIMD Zstd filter groups (`L1..=L3`) and
-    ///   Baseline V4 (skips rANS V2 and shared dictionaries).
-    /// - [`DecodeSpeed::Fast`]: compact 3-way hybrid (`l1_compact` rANS V2,
-    ///   fast SIMD Zstd `L4..=L6`, Baseline V4).
+    /// - [`DecodeSpeed::Fastest`]: multi-GP/s V4 Tag-2 zero-alloc LZ77 Fast-LZ
+    ///   (`Heavy`/`Light`/`UltraFast` by effort on admitted exact formats; falls
+    ///   back to fast SIMD Zstd `L1..=L3` + Baseline on non-Tag-2 formats).
+    /// - [`DecodeSpeed::Fast`]: ~1+ GP/s V4 Tag-2 entropy-coded Fast-LZ
+    ///   (`Compact`/`CompactFast` by effort on admitted exact formats; falls
+    ///   back to fast SIMD Zstd `L4..=L6` + Baseline on non-Tag-2 formats).
     /// - [`DecodeSpeed::Balanced`]: balanced 3-way hybrid (`log_m = 9`, `8`
     ///   contexts, full Zstd `L12..=L15` + shared dictionary, Baseline V4).
     /// - [`DecodeSpeed::Compact`]: maximum-ratio 3-way hybrid (`log_m = 9`,
@@ -299,69 +281,8 @@ impl ImiEncoderConfig {
     /// Expert settings for the lossy coder (unset = derived from effort and
     /// decode speed).
     pub fn with_lossy_tuning(mut self, tuning: LossyTuning) -> Self {
-        self.lossy.get_or_insert_with(Default::default).tuning = tuning;
+        self.lossy = Some(Box::new(tuning));
         self
-    }
-
-    /// Opt into independent ANS AC-unit models (Lossy 0.5). Default off.
-    /// Requires explicit RunLevel coding without automatic decode-tier selection.
-    /// Existing stripe/column geometry sets each context's extent; 8 block rows
-    /// gives 64 pixel rows. Every unit may retain the shared model when smaller.
-    /// This affects lossy coding; lossless and quick coding ignore the setting.
-    pub fn with_local_ans_contexts(mut self, enabled: bool) -> Self {
-        self.lossy
-            .get_or_insert_with(Default::default)
-            .local_ans_contexts = enabled;
-        self
-    }
-
-    /// Re-express existing lossy transform choices through scoped defaults.
-    /// Default off; this changes representation, not quantization or pixels.
-    pub fn with_coding_defaults(mut self, enabled: bool) -> Self {
-        self.lossy
-            .get_or_insert_with(Default::default)
-            .coding_defaults = enabled;
-        self
-    }
-
-    /// Opt into typed independent DC/AC model references. The whole-image
-    /// encoder may train shared AC candidates; DC retains its root model.
-    /// This is an offline search, not causal one-pass model training.
-    pub fn with_model_references(mut self, enabled: bool) -> Self {
-        self.lossy
-            .get_or_insert_with(Default::default)
-            .model_references = enabled;
-        self
-    }
-
-    /// Consecutive AC-stripe counts covered by each DC rectangle. One list
-    /// shares boundaries across columns; otherwise supply one per column group.
-    /// Counts must be positive and each list must cover the whole image.
-    pub fn with_dc_coverage(mut self, counts: Vec<Vec<u32>>) -> Self {
-        self.lossy.get_or_insert_with(Default::default).dc_coverage = Some(counts);
-        self
-    }
-
-    /// Whether independent ANS AC-unit models are enabled (default false).
-    pub fn local_ans_contexts(&self) -> bool {
-        self.lossy
-            .as_ref()
-            .is_some_and(|options| options.local_ans_contexts)
-    }
-
-    /// Uniform AC step multiplier, leaving DC steps unchanged. Supported values
-    /// are 0.25, 0.5, 1, 2 and 4. Invalid or unrepresentable combinations fail
-    /// when encoding. Default 1 preserves the existing bytes. This image-level
-    /// control uses the existing channel/DC header fields, never an AQ map.
-    /// It applies to every group; lossless/quick coding ignores it.
-    pub fn with_ac_scale(mut self, scale: f32) -> Self {
-        self.lossy.get_or_insert_with(Default::default).ac_scale = scale;
-        self
-    }
-
-    /// The uniform AC step multiplier (default 1).
-    pub fn ac_scale(&self) -> f32 {
-        self.lossy.as_ref().map_or(1.0, |options| options.ac_scale)
     }
 
     /// Adjusts the lossless coder's expert settings in place, starting from
@@ -375,7 +296,7 @@ impl ImiEncoderConfig {
     /// Adjusts the lossy coder's expert settings in place, starting from the
     /// defaults when none are set: `cfg.tune_lossy(|t| t.color = LossyColor::YCoCg)`.
     pub fn tune_lossy(mut self, f: impl FnOnce(&mut LossyTuning)) -> Self {
-        f(&mut self.lossy.get_or_insert_with(Default::default).tuning);
+        f(self.lossy.get_or_insert_with(Default::default));
         self
     }
 
@@ -438,7 +359,7 @@ impl ImiEncoderConfig {
         self.lossless.as_deref()
     }
     pub fn lossy_tuning(&self) -> Option<&LossyTuning> {
-        self.lossy.as_deref().map(|options| &options.tuning)
+        self.lossy.as_deref()
     }
 
     /// `true` when decoding reproduces every stored sample bit: a lossless
@@ -482,15 +403,7 @@ impl ImiEncoderConfig {
     /// the `Lossy` target, or the default scale for a lossless coding.
     pub(crate) fn lossy_config(&self) -> LossyConfig {
         let mut cfg = match &self.lossy {
-            Some(t) => {
-                let mut cfg = t.tuning.lowered();
-                cfg.ac_scale = t.ac_scale;
-                cfg.local_ans_contexts = t.local_ans_contexts;
-                cfg.coding_defaults = t.coding_defaults;
-                cfg.model_references = t.model_references;
-                cfg.dc_coverage = t.dc_coverage.clone();
-                cfg
-            }
+            Some(t) => t.lowered(),
             None => LossyConfig::default(),
         };
         if let Coder::Lossy(quality) = self.coder {
@@ -726,6 +639,7 @@ pub(crate) enum Lowered {
 /// `LosslessTuning { palette: false, ..Default::default() }`, or use
 /// [`ImiEncoderConfig::tune_lossless`].
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct LosslessTuning {
     /// Rows per stripe; `None` = automatic.
     pub stripe_rows: Option<u32>,
@@ -763,10 +677,13 @@ pub struct LosslessTuning {
     pub allow_rans_v2: bool,
     /// Allow V4 bounded single-segment Zstd filter groups (`FEATURE_ZSTD_GROUPS`).
     pub allow_zstd_groups: bool,
-    /// Optional V4 fast-LZ tier (`FEATURE_FAST_LZ`: bounded Planar Green-Delta + `misa77`).
-    /// When set on exact lossless U8/U16/F16 Gray/RGB/RGBA images, emits a compact
-    /// 0-byte-tag fast-LZ V4 stream directly without baseline rANS analysis.
+    /// Optional V4 fast-LZ tier (`FEATURE_FAST_LZ`). When set on exact lossless
+    /// admitted formats, overrides `DecodeSpeed` and emits a fast-LZ V4 stream.
     pub fast_lz: Option<crate::v4::FastLzPreset>,
+    /// Wire backend selector for V4 fast-LZ groups (`Auto`, `Misa77`, `Minlz`).
+    pub fast_lz_backend: crate::v4::FastLzBackend,
+    /// Per-group byte-filter search policy for V4 fast-LZ groups.
+    pub fast_lz_filters: crate::v4::FastLzFilterSearch,
     /// Use V4 north-context rANS for exact Gray, RGB and RGBA U8/U16/F16 images.
     ///
     /// With a Fast LZ preset, the writer chooses the smaller body in each group.
@@ -812,6 +729,8 @@ impl Default for LosslessTuning {
             allow_rans_v2: d.allow_rans_v2,
             allow_zstd_groups: d.allow_zstd_groups,
             fast_lz: d.fast_lz,
+            fast_lz_backend: d.fast_lz_backend,
+            fast_lz_filters: d.fast_lz_filters,
             rans_nctx: d.rans_nctx,
             rans_nctx_adaptive_color: d.rans_nctx_adaptive_color,
             raw_bytes_only: d.raw_bytes_only,
@@ -865,9 +784,21 @@ impl LosslessTuning {
         self.allow_zstd_groups = enabled;
         self
     }
-    /// Select a V4 fast-LZ lossless preset (`None` disables fast-LZ).
+    /// Select a V4 fast-LZ lossless preset (`None` lets `DecodeSpeed` decide).
     pub fn with_fast_lz(mut self, preset: Option<crate::v4::FastLzPreset>) -> Self {
         self.fast_lz = preset;
+        self
+    }
+
+    /// Select the V4 fast-LZ wire backend (`Auto`, `Misa77`, or `Minlz`).
+    pub fn with_fast_lz_backend(mut self, backend: crate::v4::FastLzBackend) -> Self {
+        self.fast_lz_backend = backend;
+        self
+    }
+
+    /// Select the V4 fast-LZ per-group byte-filter search policy.
+    pub fn with_fast_lz_filters(mut self, filters: crate::v4::FastLzFilterSearch) -> Self {
+        self.fast_lz_filters = filters;
         self
     }
 
@@ -910,6 +841,8 @@ impl LosslessTuning {
             allow_rans_v2: t.allow_rans_v2,
             allow_zstd_groups: t.allow_zstd_groups,
             fast_lz: t.fast_lz,
+            fast_lz_backend: t.fast_lz_backend,
+            fast_lz_filters: t.fast_lz_filters,
             rans_nctx: t.rans_nctx,
             rans_nctx_adaptive_color: t.rans_nctx_adaptive_color,
             raw_bytes_only: t.raw_bytes_only,
@@ -931,6 +864,7 @@ impl LosslessTuning {
 /// `LossyTuning { color: LossyColor::YCoCg, ..Default::default() }`, or use
 /// [`ImiEncoderConfig::tune_lossy`].
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct LossyTuning {
     /// Color coding: XYB (default) or YCoCg.
     pub color: crate::LossyColor,
@@ -962,18 +896,23 @@ pub struct LossyTuning {
     /// Explicit color transform; `None` = automatic. Needs `color ==
     /// LossyColor::YCoCg`; [`Self::with_color_transform`] sets that.
     pub color_transform: Option<crate::lossy::ColorTransform>,
-    #[doc(hidden)]
-    pub round: f32,
-    #[doc(hidden)]
-    pub max_ac_tables: usize,
-    #[doc(hidden)]
-    pub channel_mul: Option<[f32; 3]>,
-    #[doc(hidden)]
-    pub aq_gamma: f32,
-    #[doc(hidden)]
-    pub aq_r0: f32,
-    #[doc(hidden)]
-    pub matrix: u8,
+    /// Uniform AC step multiplier, leaving DC steps unchanged (`0.25`, `0.5`,
+    /// `1`, `2`, or `4`; default `1.0`).
+    pub ac_scale: f32,
+    /// Opt into independent ANS AC-unit models (Lossy 0.5; default `false`).
+    pub local_ans_contexts: bool,
+    /// Re-express existing lossy transform choices through scoped defaults.
+    pub coding_defaults: bool,
+    /// Opt into typed independent DC/AC model references.
+    pub model_references: bool,
+    /// Consecutive AC-stripe counts covered by each DC rectangle.
+    pub dc_coverage: Option<Vec<Vec<u32>>>,
+    pub(crate) round: f32,
+    pub(crate) max_ac_tables: usize,
+    pub(crate) channel_mul: Option<[f32; 3]>,
+    pub(crate) aq_gamma: f32,
+    pub(crate) aq_r0: f32,
+    pub(crate) matrix: u8,
     #[cfg(feature = "lab")]
     #[doc(hidden)]
     pub lab: Box<LossyLab>,
@@ -1015,6 +954,11 @@ impl Default for LossyTuning {
             freq_zero_bias: d.freq_zero_bias,
             adaptive_partitions: d.adaptive_partitions,
             color_transform: d.color_transform,
+            ac_scale: d.ac_scale,
+            local_ans_contexts: d.local_ans_contexts,
+            coding_defaults: d.coding_defaults,
+            model_references: d.model_references,
+            dc_coverage: d.dc_coverage,
             round: d.round,
             max_ac_tables: d.max_ac_tables,
             channel_mul: d.channel_mul,
@@ -1075,6 +1019,107 @@ impl LossyTuning {
         self.adaptive_partitions = enabled;
         self
     }
+    /// Uniform AC step multiplier (`0.25`, `0.5`, `1`, `2`, or `4`; default `1.0`).
+    pub fn with_ac_scale(mut self, scale: f32) -> Self {
+        self.ac_scale = scale;
+        self
+    }
+    /// The uniform AC step multiplier (default `1.0`).
+    pub const fn ac_scale(&self) -> f32 {
+        self.ac_scale
+    }
+    /// Opt into independent ANS AC-unit models (Lossy 0.5; default `false`).
+    pub fn with_local_ans_contexts(mut self, enabled: bool) -> Self {
+        self.local_ans_contexts = enabled;
+        self
+    }
+    /// Whether independent ANS AC-unit models are enabled (default `false`).
+    pub const fn local_ans_contexts(&self) -> bool {
+        self.local_ans_contexts
+    }
+    /// Re-express existing lossy transform choices through scoped defaults.
+    pub fn with_coding_defaults(mut self, enabled: bool) -> Self {
+        self.coding_defaults = enabled;
+        self
+    }
+    /// Opt into typed independent DC/AC model references.
+    pub fn with_model_references(mut self, enabled: bool) -> Self {
+        self.model_references = enabled;
+        self
+    }
+    /// Consecutive AC-stripe counts covered by each DC rectangle.
+    pub fn with_dc_coverage(mut self, counts: Vec<Vec<u32>>) -> Self {
+        self.dc_coverage = Some(counts);
+        self
+    }
+    #[doc(hidden)]
+    pub fn with_round(mut self, round: f32) -> Self {
+        self.round = round;
+        self
+    }
+    #[doc(hidden)]
+    pub fn set_round(&mut self, round: f32) -> &mut Self {
+        self.round = round;
+        self
+    }
+    #[doc(hidden)]
+    pub const fn round(&self) -> f32 {
+        self.round
+    }
+    #[doc(hidden)]
+    pub fn with_max_ac_tables(mut self, max_ac_tables: usize) -> Self {
+        self.max_ac_tables = max_ac_tables;
+        self
+    }
+    #[doc(hidden)]
+    pub fn set_max_ac_tables(&mut self, max_ac_tables: usize) -> &mut Self {
+        self.max_ac_tables = max_ac_tables;
+        self
+    }
+    #[doc(hidden)]
+    pub fn with_channel_mul(mut self, channel_mul: Option<[f32; 3]>) -> Self {
+        self.channel_mul = channel_mul;
+        self
+    }
+    #[doc(hidden)]
+    pub fn set_channel_mul(&mut self, channel_mul: Option<[f32; 3]>) -> &mut Self {
+        self.channel_mul = channel_mul;
+        self
+    }
+    #[doc(hidden)]
+    pub fn with_aq_gamma(mut self, aq_gamma: f32) -> Self {
+        self.aq_gamma = aq_gamma;
+        self
+    }
+    #[doc(hidden)]
+    pub fn set_aq_gamma(&mut self, aq_gamma: f32) -> &mut Self {
+        self.aq_gamma = aq_gamma;
+        self
+    }
+    #[doc(hidden)]
+    pub const fn aq_gamma(&self) -> f32 {
+        self.aq_gamma
+    }
+    #[doc(hidden)]
+    pub fn with_aq_r0(mut self, aq_r0: f32) -> Self {
+        self.aq_r0 = aq_r0;
+        self
+    }
+    #[doc(hidden)]
+    pub fn set_aq_r0(&mut self, aq_r0: f32) -> &mut Self {
+        self.aq_r0 = aq_r0;
+        self
+    }
+    #[doc(hidden)]
+    pub fn with_matrix(mut self, matrix: u8) -> Self {
+        self.matrix = matrix;
+        self
+    }
+    #[doc(hidden)]
+    pub fn set_matrix(&mut self, matrix: u8) -> &mut Self {
+        self.matrix = matrix;
+        self
+    }
     /// An explicit color transform needs YCoCg coding: setting one switches
     /// `color` to `YCoCg`, and `Identity` gives every channel unit weight
     /// unless `channel_mul` is already set.
@@ -1102,6 +1147,11 @@ impl LossyTuning {
             freq_zero_bias: t.freq_zero_bias,
             adaptive_partitions: t.adaptive_partitions,
             color_transform: t.color_transform,
+            ac_scale: t.ac_scale,
+            local_ans_contexts: t.local_ans_contexts,
+            coding_defaults: t.coding_defaults,
+            model_references: t.model_references,
+            dc_coverage: t.dc_coverage,
             round: t.round,
             max_ac_tables: t.max_ac_tables,
             channel_mul: t.channel_mul,

@@ -167,13 +167,17 @@
           <legend>Lossy</legend>
           <div class="field" data-key="quality"><label for="quality">Quality</label><output for="quality" id="quality-out"></output>
             <input type="range" id="quality" min="0" max="100" step="1" value="80"></div>
-          <div class="field" data-key="speed"><label for="speed">Decode speed</label>
-            <select id="speed"><option value="">Encoder choice</option><option value="compact">Compact (smallest)</option><option value="balanced">Balanced</option><option value="fast">Fast</option><option value="fastest">Fastest</option></select>
-            <span class="hint">A decode speed picks the entropy coder; Fastest also uses YCoCg color.</span></div>
           <div class="field" data-key="color"><label for="color">Color</label>
             <select id="color"><option value="xyb">XYB</option><option value="ycocg">YCoCg</option><option value="identity">Original channels</option></select></div>
           <div class="field" data-key="entropy"><label for="entropy">Entropy coder</label>
             <select id="entropy"><option value="runlevel">Run-level rANS</option><option value="splithuf">Split Huffman</option></select></div>
+        </fieldset>
+
+        <fieldset data-modes="lossy lossless">
+          <legend>Decode speed</legend>
+          <div class="field" data-key="speed"><label for="speed">Decode speed</label>
+            <select id="speed"><option value="">Encoder choice</option><option value="compact">Compact (smallest)</option><option value="balanced">Balanced</option><option value="fast">Fast</option><option value="fastest">Fastest</option></select>
+            <span class="hint" id="speed-hint">A decode speed picks the entropy/LZ tier; Fastest uses YCoCg (lossy) or zero-alloc LZ77 (lossless).</span></div>
         </fieldset>
 
         <fieldset data-modes="near">
@@ -234,8 +238,6 @@
             <div class="field" data-key="groups"><label for="groups">Column groups</label>
               <select id="groups"><option value="">Encoder choice</option><option value="none">None</option><option value="64">64 px</option><option value="256">256 px</option><option value="1024">1024 px</option></select>
               <span class="hint">Narrower groups allow smaller region reads, at some size cost.</span></div>
-            <div class="field" data-key="ordinals"><label for="ordinals">Group IDs</label>
-              <select id="ordinals" disabled><option value="off">Always (V4)</option><option value="on">Always (V4)</option></select></div>
           </fieldset>
         </details>
 
@@ -434,11 +436,17 @@
       setAvail('expand', s.sample !== '' && s.sample !== 'u8', 'Only applies when widening samples');
       const hints = {
         lossy: 'Transform coding: small files, some error. Quality trades size for fidelity.',
-        lossless: 'Exact samples. Effort trades encoding time for size.',
+        lossless: 'Exact samples. Decode speed selects rANS/Zstd hybrid (Compact/Balanced) or Fast-LZ (Fast/Fastest).',
         near: 'Lossless coding of samples quantized to a guaranteed error bound.',
-        quick: 'Single-pass lossless coding with very low encoder cost; larger files.',
+        quick: 'Minimal-analysis streaming lossless coder (best for 16-bit bit-smarts); use Lossless + Fast/Fastest for fast photo decode.',
       };
       $('mode-hint').textContent = hints[s.mode];
+      const sh = $('speed-hint');
+      if (sh) {
+        sh.textContent = s.mode === 'lossless'
+          ? 'Compact/Balanced: rANS+Zstd hybrid; Fast: entropy Fast-LZ (~1+ GP/s); Fastest: zero-alloc LZ77 (~1.5–2.4 GP/s).'
+          : 'A decode speed picks the entropy coder; Fastest also uses YCoCg color.';
+      }
       const start = optStart?.settings;
       document.querySelectorAll('.field[data-key]').forEach(f => f.classList.toggle('changed', !!start && optRunning && String(start[f.dataset.key]) !== String(s[f.dataset.key])));
       updateObjectives();
@@ -474,11 +482,11 @@
         if (Math.abs(Number(s.round) - 0.4) > 1e-9) a.push('--round', String(s.round));
       } else {
         a.push('--lossless', '--effort', String(s.effort));
+        if (s.mode === 'lossless' && s.speed) a.push('--decode-speed', s.speed);
         if (s.palette === 'off') a.push('--palette', 'off');
         if (s.mode === 'near') a.push('--max-error', String(s.maxerr));
       }
       if (s.groups) a.push('--column-groups', s.groups);
-      if (s.ordinals === 'on') a.push('--unit-ordinals', 'on');
       return a;
     }
     const commandLine = s => `imij-wasm ${encodeArgs(s).join(' ')} < ${input ? input.label.replace(/\s/g, '_') + (input.label.endsWith('.png') ? '' : '.png') : 'input.png'} > out.imi`;

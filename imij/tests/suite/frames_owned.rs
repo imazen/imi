@@ -25,9 +25,10 @@ fn random(info: &ImageInfo, mut state: u32) -> Vec<u8> {
 }
 
 fn metadata(index: usize) -> Metadata {
-    Metadata {
-        exif: Some(vec![index as u8]),
-        ..Default::default()
+    {
+        let mut _m = Metadata::default();
+        _m.exif = Some(vec![index as u8]);
+        _m
     }
 }
 

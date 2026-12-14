@@ -327,10 +327,10 @@ fn small_transforms_with_aq_exact_blocks_and_the_trellis() {
         ("aq", {
             let mut c = imij::ImiEncoderConfig::lossy(40.0);
             c = c.tune_lossy(|t| {
-                t.aq_gamma = 0.5;
+                t.set_aq_gamma(0.5);
             });
             c = c.tune_lossy(|t| {
-                t.aq_r0 = 1.0;
+                t.set_aq_r0(1.0);
             });
             c
         }),

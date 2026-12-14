@@ -184,7 +184,7 @@ fn every_configuration_encodes_and_the_trellis_runs_on_xyb_run_level_and_split_h
     // Adaptive quantization: the trellis uses each block's scaled steps.
     let mut aq = base.clone();
     aq = aq.tune_lossy(|t| {
-        t.aq_gamma = 0.5;
+        t.set_aq_gamma(0.5);
     });
     cfgs.push(("aq".into(), aq, Some(true)));
     let mut grouped = base.clone();

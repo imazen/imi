@@ -349,14 +349,16 @@ fn frame_encoder_decoder_inter_roundtrip_all_tiers_formats_and_threads() {
         (
             "fastlz_minlz_superfast",
             ImiEncoderConfig::lossless().tune_lossless(|t| {
-                t.fast_lz = Some(FastLzPreset::MinlzSuperFast);
+                t.fast_lz = Some(FastLzPreset::UltraFast);
+                t.fast_lz_backend = crate::FastLzBackend::Minlz;
                 t.stripe_rows = Some(32);
             }),
         ),
         (
             "fastlz_minlz_adaptive",
             ImiEncoderConfig::lossless().tune_lossless(|t| {
-                t.fast_lz = Some(FastLzPreset::MinlzAdaptive);
+                t.fast_lz = Some(FastLzPreset::Heavy);
+                t.fast_lz_backend = crate::FastLzBackend::Minlz;
                 t.stripe_rows = Some(32);
             }),
         ),
@@ -508,13 +510,14 @@ fn sequence_encoder_pages_lz_inter_roundtrip_all_tiers_and_formats() {
             "fastlz_minlz_adaptive",
             true,
             ImiEncoderConfig::lossless().tune_lossless(|t| {
-                t.fast_lz = Some(FastLzPreset::MinlzAdaptive);
+                t.fast_lz = Some(FastLzPreset::Heavy);
+                t.fast_lz_backend = crate::FastLzBackend::Minlz;
                 t.stripe_rows = Some(32);
             }),
         ),
         (
             "tier1_fastest",
-            false,
+            true,
             ImiEncoderConfig::lossless()
                 .with_decode_speed(DecodeSpeed::Fastest)
                 .tune_lossless(|t| {

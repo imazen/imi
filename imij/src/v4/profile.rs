@@ -165,9 +165,10 @@ mod tests {
             .map(|i| (i * 53 + i / 9) as u8)
             .collect();
         for entropy in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf] {
-            let preset = ImiEncoderConfig::lossy_fixed_8x8_photo(85.0)
-                .with_ac_scale(2.0)
-                .tune_lossy(|tuning| tuning.entropy = entropy);
+            let preset = ImiEncoderConfig::lossy_fixed_8x8_photo(85.0).tune_lossy(|tuning| {
+                tuning.ac_scale = 2.0;
+                tuning.entropy = entropy;
+            });
             let file = encode(&info, &pixels, &preset);
             let fixed = CodingProfile::Fixed8x8Photo;
             let (_, expected) = crate::decode(&file).unwrap();

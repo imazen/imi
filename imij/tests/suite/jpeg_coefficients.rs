@@ -8,7 +8,7 @@ fn config(entropy: LossyEntropy) -> ImiEncoderConfig {
         t.entropy = entropy;
     });
     cfg = cfg.tune_lossy(|t| {
-        t.channel_mul = Some([1.0; 3]);
+        t.set_channel_mul(Some([1.0; 3]));
     });
     cfg = cfg.with_column_groups(Some(0));
     cfg = cfg.tune_lossy(|t| {
@@ -102,7 +102,7 @@ fn coefficient_input_rejects_stages_that_need_source_pixels() {
     let cfg = config(LossyEntropy::RunLevel);
     let mut aq = cfg.clone();
     aq = aq.tune_lossy(|t| {
-        t.aq_gamma = 0.5;
+        t.set_aq_gamma(0.5);
     });
     let mut exact = cfg.clone();
     exact = exact.tune_lossy(|t| {

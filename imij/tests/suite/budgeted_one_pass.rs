@@ -9,7 +9,7 @@ fn configuration() -> ImiEncoderConfig {
         .with_effort(0.0)
         .with_checksum(false)
         .tune_lossy(|t| {
-            t.aq_gamma = 0.0;
+            t.set_aq_gamma(0.0);
             t.stripe_block_rows = 1;
         })
 }
@@ -29,9 +29,10 @@ fn frame_cap_refuses_a_large_header_before_exposing_output() {
         write!(&mut xml, "{:02x}", state as u8).unwrap();
     }
     xml.push_str("</data></x:xmpmeta>");
-    let metadata = Metadata {
-        xmp: Some(xml.into_bytes()),
-        ..Metadata::default()
+    let metadata = {
+        let mut _m = Metadata::default();
+        _m.xmp = Some(xml.into_bytes());
+        _m
     };
     let mut session = BoundedLossySession::one_pass_budgeted(
         info,

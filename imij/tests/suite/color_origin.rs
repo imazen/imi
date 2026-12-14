@@ -33,9 +33,10 @@ fn historical_carriers_do_not_change_pixels_or_active_color() {
         )
         .unwrap();
     for origin in origins() {
-        let mut metadata = Metadata {
-            orientation: 1,
-            ..Default::default()
+        let mut metadata = {
+            let mut _m = Metadata::default();
+            _m.orientation = 1;
+            _m
         };
         metadata.set_color_origin(Some(&origin)).unwrap();
         assert_eq!(metadata.color_origin().unwrap().as_ref(), Some(&origin));
@@ -122,12 +123,13 @@ fn typed_reader_validates_record_and_setter_replaces_only_origin() {
         vec![1, 0, 0, 2, 1, 13, 0, 2],
         vec![1, 0, 0, 0, 7],
     ] {
-        let meta = Metadata {
-            chunks: vec![Chunk {
+        let meta = {
+            let mut _m = Metadata::default();
+            _m.chunks = vec![Chunk {
                 tag: *b"cORg",
                 data: bytes,
-            }],
-            ..Default::default()
+            }];
+            _m
         };
         assert!(matches!(meta.color_origin(), Err(Error::Corrupt(_))));
     }
@@ -137,22 +139,24 @@ fn typed_reader_validates_record_and_setter_replaces_only_origin() {
         vec![1, 0, 2, 0],
         vec![1, 0, 0, 4],
     ] {
-        let meta = Metadata {
-            chunks: vec![Chunk {
+        let meta = {
+            let mut _m = Metadata::default();
+            _m.chunks = vec![Chunk {
                 tag: *b"cORg",
                 data: bytes,
-            }],
-            ..Default::default()
+            }];
+            _m
         };
         assert!(matches!(meta.color_origin(), Err(Error::Unsupported(_))));
     }
-    let mut meta = Metadata {
-        icc: Some(vec![9]),
-        chunks: vec![Chunk {
+    let mut meta = {
+        let mut _m = Metadata::default();
+        _m.icc = Some(vec![9]);
+        _m.chunks = vec![Chunk {
             tag: *b"tEXt",
             data: vec![42],
-        }],
-        ..Default::default()
+        }];
+        _m
     };
     meta.set_color_origin(Some(&ColorOrigin::assumed()))
         .unwrap();
@@ -311,9 +315,10 @@ fn shared_animation_job_retains_historical_color_without_active_icc() {
 fn historical_cicp_does_not_override_current_icc() {
     let mut info = ImageInfo::new(1, 1, Channels::Rgb, SampleType::U8);
     info.cicp = imij::Cicp::UNSPECIFIED;
-    let mut metadata = Metadata {
-        icc: Some(vec![7; 128]),
-        ..Default::default()
+    let mut metadata = {
+        let mut _m = Metadata::default();
+        _m.icc = Some(vec![7; 128]);
+        _m
     };
     metadata
         .set_color_origin(Some(&ColorOrigin::from_cicp(Cicp::BT2100_PQ)))

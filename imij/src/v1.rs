@@ -304,6 +304,10 @@ pub(crate) struct EncodeConfig {
     pub allow_zstd_groups: bool,
     /// Optional V4 fast-LZ lossless tier (`Feature::FastLz`). Default `None`.
     pub fast_lz: Option<crate::v4::FastLzPreset>,
+    /// Wire backend selector for V4 fast-LZ groups (`Auto`, `Misa77`, `Minlz`).
+    pub fast_lz_backend: crate::v4::FastLzBackend,
+    /// Per-group byte-filter search policy for V4 fast-LZ groups.
+    pub fast_lz_filters: crate::v4::FastLzFilterSearch,
     pub rans_nctx: bool,
     pub rans_nctx_adaptive_color: bool,
     pub raw_bytes_only: bool,
@@ -349,6 +353,8 @@ impl Default for EncodeConfig {
             allow_rans_v2: true,
             allow_zstd_groups: true,
             fast_lz: None,
+            fast_lz_backend: crate::v4::FastLzBackend::Auto,
+            fast_lz_filters: crate::v4::FastLzFilterSearch::Auto,
             rans_nctx: false,
             rans_nctx_adaptive_color: false,
             raw_bytes_only: false,
@@ -669,8 +675,28 @@ fn encode_v4_frame_inner(
             pulse,
         );
     }
+    let effective_fast_lz = cfg.fast_lz.or_else(|| {
+        if cfg.max_error != [0; 4] || cfg.raw_bytes_only {
+            return None;
+        }
+        match cfg.decode_speed {
+            Some(crate::DecodeSpeed::Fast) => Some(if cfg.effort >= 5.0 {
+                crate::v4::FastLzPreset::Compact
+            } else {
+                crate::v4::FastLzPreset::CompactFast
+            }),
+            Some(crate::DecodeSpeed::Fastest) => Some(if cfg.effort >= 5.0 {
+                crate::v4::FastLzPreset::Heavy
+            } else if cfg.effort >= 1.5 {
+                crate::v4::FastLzPreset::Light
+            } else {
+                crate::v4::FastLzPreset::UltraFast
+            }),
+            _ => None,
+        }
+    });
     if cfg.max_error == [0; 4]
-        && let Some(preset) = cfg.fast_lz
+        && let Some(preset) = effective_fast_lz
         && crate::v4::fast_lz::supports_format(info.channels, info.sample)
     {
         return crate::v4::fast_lz::encode_direct_inter(

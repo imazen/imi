@@ -198,11 +198,12 @@ fn metadata(index: usize) -> Metadata {
         "index".into(),
         imij::item_metadata::Value::Unsigned(index as u64),
     );
-    let mut meta = Metadata {
-        orientation: 1,
-        exif: Some(vec![index as u8]),
-        xmp: Some(b"<frame/>".to_vec()),
-        ..Default::default()
+    let mut meta = {
+        let mut _m = Metadata::default();
+        _m.orientation = 1;
+        _m.exif = Some(vec![index as u8]);
+        _m.xmp = Some(b"<frame/>".to_vec());
+        _m
     };
     values.write_metadata(&mut meta).unwrap();
     meta

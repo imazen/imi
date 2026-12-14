@@ -112,8 +112,8 @@ fn lossy_atlas_traces_models_settings_dependencies_and_checksum_outcomes() {
         let config = ImiEncoderConfig::lossy(71.0)
             .with_checksum(true)
             .with_column_groups(Some(16))
-            .with_coding_defaults(true)
             .tune_lossy(|t| {
+                t.coding_defaults = true;
                 t.entropy = entropy;
                 t.stripe_block_rows = 2;
             });

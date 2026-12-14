@@ -327,14 +327,15 @@ fn open_data_charges_both_actual_model_and_record_visits() {
 fn chunks_and_metadata_after_data_share_cumulative_budgets() {
     let info = ImageInfo::new(1, 1, Channels::Gray, SampleType::U8);
     let px = pixels(&info);
-    let meta = Metadata {
-        chunks: (0..11)
+    let meta = {
+        let mut _m = Metadata::default();
+        _m.chunks = (0..11)
             .map(|_| imij::Chunk {
                 tag: *b"teST",
                 data: vec![42; 7],
             })
-            .collect(),
-        ..Default::default()
+            .collect();
+        _m
     };
     let mut file = imij::ImiEncoderConfig::default()
         .encode_samples(imij::ImageRef::new(&px, 1, &info), &meta)

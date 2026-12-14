@@ -58,10 +58,11 @@ fn padded_baseline_frames_match_native_lossless_and_lossy_encoding() {
             matrix_coefficients: cicp.matrix_coefficients,
             full_range: cicp.full_range,
         };
-        let native_meta = imij::Metadata {
-            xmp: Some(b"<animation/>".to_vec()),
-            orientation: 1,
-            ..Default::default()
+        let native_meta = {
+            let mut _m = imij::Metadata::default();
+            _m.xmp = Some(b"<animation/>".to_vec());
+            _m.orientation = 1;
+            _m
         };
         let common_meta = Metadata::none().with_xmp(&b"<animation/>"[..]);
         let lossless = {

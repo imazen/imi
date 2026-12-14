@@ -238,13 +238,11 @@ fn malformed_categories_are_corrupt_but_pixels_decode() {
     let good = with_records(&info, &land_cover());
     let catg = good.chunks.iter().position(|c| c.tag == *b"cATG").unwrap();
     let parse = |chunks: Vec<Chunk>| {
-        ScienceRecords::from_metadata(
-            &info,
-            &Metadata {
-                chunks,
-                ..Default::default()
-            },
-        )
+        ScienceRecords::from_metadata(&info, &{
+            let mut _m = Metadata::default();
+            _m.chunks = chunks;
+            _m
+        })
     };
     let data = &good.chunks[catg].data;
     for n in 0..data.len() {
@@ -255,9 +253,10 @@ fn malformed_categories_are_corrupt_but_pixels_decode() {
             "prefix {n}"
         );
         if n % 9 == 0 {
-            let meta = Metadata {
-                chunks,
-                ..Default::default()
+            let meta = {
+                let mut _m = Metadata::default();
+                _m.chunks = chunks;
+                _m
             };
             let file = lossless()
                 .encode_samples(imij::ImageRef::new(&px, 40, &info), &meta)

@@ -2,7 +2,7 @@
 //! encoder's own validation reports invalid combinations.
 
 use imij::{
-    ChannelSampling, Channels, Cicp, DecodeSpeed, ImiEncoderConfig, LosslessTuning,
+    ChannelSampling, Channels, Cicp, DecodeSpeed, FastLzBackend, ImiEncoderConfig, LosslessTuning,
     LossyChannelLayout, LossyColor, LossyEntropy, LossyTransform, LossyTuning, SampleType,
 };
 
@@ -248,6 +248,19 @@ impl EncodeArgs {
                 "--predictor-mask" => {
                     ll.predictor_mask = u32v(val!("--predictor-mask"), "predictor-mask")? as u8
                 }
+                "--fast-lz-backend" => {
+                    ll = ll.with_fast_lz_backend(match val!("--fast-lz-backend") {
+                        "auto" => FastLzBackend::Auto,
+                        "misa77" => FastLzBackend::Misa77,
+                        "minlz" => FastLzBackend::Minlz,
+                        b => {
+                            return Err(format!("bad fast-lz-backend {b:?} (auto|misa77|minlz)"));
+                        }
+                    });
+                }
+                "--rans-nctx" => {
+                    ll = ll.with_rans_nctx(onoff(val!("--rans-nctx"), "rans-nctx")?);
+                }
                 "--max-error" => {
                     let v = val!("--max-error");
                     let parts: Vec<&str> = v.split(',').collect();
@@ -309,12 +322,18 @@ impl EncodeArgs {
                 "--stripe-block-rows" => {
                     ly.stripe_block_rows = u32v(val!("--stripe-block-rows"), "stripe-block-rows")?
                 }
-                "--aq-gamma" => ly.aq_gamma = f32v(val!("--aq-gamma"), "aq-gamma")?,
-                "--aq-r0" => ly.aq_r0 = f32v(val!("--aq-r0"), "aq-r0")?,
+                "--aq-gamma" => {
+                    ly.set_aq_gamma(f32v(val!("--aq-gamma"), "aq-gamma")?);
+                }
+                "--aq-r0" => {
+                    ly.set_aq_r0(f32v(val!("--aq-r0"), "aq-r0")?);
+                }
                 "--layout-1" => ly.channel_layouts[0] = layout(val!("--layout-1"))?,
                 "--layout-2" => ly.channel_layouts[1] = layout(val!("--layout-2"))?,
                 "--layout-3" => ly.channel_layouts[2] = layout(val!("--layout-3"))?,
-                "--round" => ly.round = f32v(val!("--round"), "round")?,
+                "--round" => {
+                    ly.set_round(f32v(val!("--round"), "round")?);
+                }
                 "--zero-bias" => {
                     ly.freq_zero_bias = onoff(val!("--zero-bias"), "zero-bias")?;
                 }
@@ -323,7 +342,7 @@ impl EncodeArgs {
                         onoff(val!("--adaptive-partitions"), "adaptive-partitions")?;
                 }
                 "--max-ac-tables" => {
-                    ly.max_ac_tables = u32v(val!("--max-ac-tables"), "max-ac-tables")? as usize
+                    ly.set_max_ac_tables(u32v(val!("--max-ac-tables"), "max-ac-tables")? as usize);
                 }
                 "--channel-mul" => {
                     let v = val!("--channel-mul");
@@ -331,13 +350,15 @@ impl EncodeArgs {
                     if p.len() != 3 {
                         return Err(format!("bad --channel-mul {v:?} (F,F,F)"));
                     }
-                    ly.channel_mul = Some([
+                    ly.set_channel_mul(Some([
                         f32v(p[0], "channel-mul")?,
                         f32v(p[1], "channel-mul")?,
                         f32v(p[2], "channel-mul")?,
-                    ]);
+                    ]));
                 }
-                "--matrix" => ly.matrix = u32v(val!("--matrix"), "matrix")? as u8,
+                "--matrix" => {
+                    ly.set_matrix(u32v(val!("--matrix"), "matrix")? as u8);
+                }
                 other => return Err(format!("unknown option {other:?}")),
             }
         }
@@ -355,7 +376,9 @@ impl EncodeArgs {
                 .with_column_groups(column_groups.flatten().unwrap_or(0))
         } else {
             match (seen_lossless, seen_lossy) {
-                (true, false) => ImiEncoderConfig::lossless().with_lossless_tuning(ll),
+                (true, false) => ImiEncoderConfig::lossless()
+                    .with_decode_speed(decode_speed)
+                    .with_lossless_tuning(ll),
                 (false, true) => ImiEncoderConfig::lossy(quality.unwrap_or(90.0))
                     .with_decode_speed(decode_speed)
                     .with_lossy_tuning(ly),

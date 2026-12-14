@@ -43,23 +43,24 @@ fn lossy(meta: &Metadata, cfg: &ImiEncoderConfig) -> Vec<u8> {
 
 fn full_meta() -> Metadata {
     let gm_img = lossless(&Metadata::default());
-    Metadata {
-        icc: Some(vec![1, 2, 3]),
-        exif: Some(b"MM\0*exif".to_vec()),
-        xmp: Some(b"<x:xmpmeta/>".to_vec()),
-        mastering_display: Some([7; 24]),
-        diffuse_white: Some(zenpixels::hdr::DiffuseWhite::BT2408),
-        content_light_level: Some([0, 15, 66, 64, 0, 7, 161, 32]),
-        orientation: 6,
-        gain_map: Some(GainMap {
+    {
+        let mut _m = Metadata::default();
+        _m.icc = Some(vec![1, 2, 3]);
+        _m.exif = Some(b"MM\0*exif".to_vec());
+        _m.xmp = Some(b"<x:xmpmeta/>".to_vec());
+        _m.mastering_display = Some([7; 24]);
+        _m.diffuse_white = Some(zenpixels::hdr::DiffuseWhite::BT2408);
+        _m.content_light_level = Some([0, 15, 66, 64, 0, 7, 161, 32]);
+        _m.orientation = 6;
+        _m.gain_map = Some(GainMap {
             params: params(),
             alt_cicp: Some(Cicp::BT2100_PQ),
             alt_parametric_cicp: None,
             alt_icc: Some(vec![9; 40]),
             image: gm_img,
-        }),
-        resource_hint: None,
-        chunks: vec![
+        });
+        _m.resource_hint = None;
+        _m.chunks = vec![
             Chunk {
                 tag: *b"vnDr",
                 data: b"vendor".to_vec(),
@@ -68,7 +69,8 @@ fn full_meta() -> Metadata {
                 tag: *b"abcd",
                 data: vec![],
             },
-        ],
+        ];
+        _m
     }
 }
 
@@ -93,9 +95,10 @@ fn orientation_defaults_to_one_and_is_checked() {
     assert_eq!(header(&f).unwrap().orientation, 1);
     assert_eq!(probe(&f).unwrap().1.orientation, 1);
     let (info, px) = image(4, 4);
-    let bad = Metadata {
-        orientation: 9,
-        ..Default::default()
+    let bad = {
+        let mut _m = Metadata::default();
+        _m.orientation = 9;
+        _m
     };
     assert!(matches!(
         imij::ImiEncoderConfig::default()
@@ -108,9 +111,10 @@ fn orientation_defaults_to_one_and_is_checked() {
 fn extra_chunk_tags_must_be_ancillary_and_unused() {
     let (info, px) = image(4, 4);
     for tag in [*b"Abcd", *b"eXIf", *b"ab1d"] {
-        let m = Metadata {
-            chunks: vec![Chunk { tag, data: vec![] }],
-            ..Default::default()
+        let m = {
+            let mut _m = Metadata::default();
+            _m.chunks = vec![Chunk { tag, data: vec![] }];
+            _m
         };
         assert!(
             matches!(
@@ -147,9 +151,10 @@ fn unknown_chunks_skipped_or_rejected_by_case() {
 
 #[test]
 fn open_data_with_trailing_chunks() {
-    let meta = Metadata {
-        exif: Some(b"exif-after-pixels".to_vec()),
-        ..Default::default()
+    let meta = {
+        let mut _m = Metadata::default();
+        _m.exif = Some(b"exif-after-pixels".to_vec());
+        _m
     };
     for f in [
         lossless(&Metadata::default()),
@@ -310,15 +315,16 @@ fn compact_is_never_larger_than_run_level() {
 #[test]
 fn gain_map_params_are_checked_and_bad_chunks_tolerated() {
     let (info, px) = image(8, 8);
-    let gm = |p: GainMapParams, image: Vec<u8>| Metadata {
-        gain_map: Some(GainMap {
+    let gm = |p: GainMapParams, image: Vec<u8>| {
+        let mut _m = Metadata::default();
+        _m.gain_map = Some(GainMap {
             params: p,
             alt_cicp: None,
             alt_parametric_cicp: None,
             alt_icc: None,
             image,
-        }),
-        ..Default::default()
+        });
+        _m
     };
     // Invalid parameters (max below min) and a non-imij image are refused.
     let mut bad = params();
@@ -354,10 +360,11 @@ fn gain_map_params_are_checked_and_bad_chunks_tolerated() {
 fn header_rejects_damaged_metadata_like_the_decoder() {
     let info = ImageInfo::new(8, 4, Channels::Rgb, SampleType::U8);
     let px = vec![7u8; info.row_bytes() * 4];
-    let meta = Metadata {
-        icc: Some((0..4096u32).map(|i| (i * 7 % 251) as u8).collect()),
-        xmp: Some(b"<x:xmpmeta/>".repeat(400)),
-        ..Default::default()
+    let meta = {
+        let mut _m = Metadata::default();
+        _m.icc = Some((0..4096u32).map(|i| (i * 7 % 251) as u8).collect());
+        _m.xmp = Some(b"<x:xmpmeta/>".repeat(400));
+        _m
     };
     let plain = imij::ImiEncoderConfig::default()
         .encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &meta)
@@ -416,16 +423,17 @@ fn remux_reads_every_lossy_head_record() {
             }
         }
     }
-    let meta = Metadata {
-        xmp: Some(b"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>".repeat(40)),
-        ..Metadata::default()
+    let meta = {
+        let mut _m = Metadata::default();
+        _m.xmp = Some(b"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>".repeat(40));
+        _m
     };
     let lossy = |cfg: ImiEncoderConfig| {
         cfg.encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &meta)
             .unwrap()
     };
     let aq = imij::ImiEncoderConfig::lossy(60.0).tune_lossy(|t| {
-        t.aq_gamma = 0.5;
+        t.set_aq_gamma(0.5);
     });
     let exact = imij::ImiEncoderConfig::lossy(80.0)
         .with_decode_speed(DecodeSpeed::Compact)

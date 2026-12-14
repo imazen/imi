@@ -264,7 +264,7 @@ fn tiers_and_inputs_without_exact_blocks_are_unchanged() {
     assert_eq!(enc(&wpx, &wide, &cfg), enc(&wpx, &wide, &off(&cfg)));
     let mut aq = cfg.clone();
     aq = aq.tune_lossy(|t| {
-        t.aq_gamma = 0.5;
+        t.set_aq_gamma(0.5);
     });
     assert_eq!(enc(&px, &info, &aq), enc(&px, &info, &off(&aq)));
 }

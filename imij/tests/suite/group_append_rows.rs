@@ -41,10 +41,11 @@ fn appending_complete_and_partial_stripes_matches_fresh_encode() {
         let pixels: Vec<u8> = (0..new.checked_buffer_len().unwrap())
             .map(|i| (i * 73 + i / 3 * 17) as u8)
             .collect();
-        let meta = Metadata {
-            orientation: 3,
-            xmp: Some(b"<row-append/>".to_vec()),
-            ..Metadata::default()
+        let meta = {
+            let mut _m = Metadata::default();
+            _m.orientation = 3;
+            _m.xmp = Some(b"<row-append/>".to_vec());
+            _m
         };
         let cfg = imij::ImiEncoderConfig::default()
             .with_row_groups(Some(imij::RowGroups::new(3, 2, WORKING)));

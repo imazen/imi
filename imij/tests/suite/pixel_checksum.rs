@@ -346,9 +346,10 @@ fn tables_validate_known_syntax_and_unknown_versions_remain_unverified() {
 #[test]
 fn metadata_only_remux_preserves_coverage_and_encoded_checksum_is_independent() {
     let (info, pixels) = image(19, 5, Channels::Rgb);
-    let meta = Metadata {
-        xmp: Some(b"metadata ".repeat(512)),
-        ..Default::default()
+    let meta = {
+        let mut _m = Metadata::default();
+        _m.xmp = Some(b"metadata ".repeat(512));
+        _m
     };
     let original = imij::ImiEncoderConfig::default()
         .with_checksum(true)
@@ -479,15 +480,16 @@ fn nested_preview_and_gain_map_checksums_attest_their_own_images() {
         channel.max = 2.0;
     }
     params.alternate_hdr_headroom = 2.0;
-    let metadata = Metadata {
-        gain_map: Some(GainMap {
+    let metadata = {
+        let mut _m = Metadata::default();
+        _m.gain_map = Some(GainMap {
             params,
             alt_cicp: None,
             alt_parametric_cicp: None,
             alt_icc: None,
             image: nested.clone(),
-        }),
-        ..Default::default()
+        });
+        _m
     };
     let mut outer = imij::ImiEncoderConfig::default()
         .encode_samples(

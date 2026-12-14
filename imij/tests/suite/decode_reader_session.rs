@@ -89,9 +89,10 @@ impl std::io::Read for Trickle<'_> {
 }
 
 fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
-    let meta = Metadata {
-        exif: Some(vec![7u8; 3000]),
-        ..Metadata::default()
+    let meta = {
+        let mut _m = Metadata::default();
+        _m.exif = Some(vec![7u8; 3000]);
+        _m
     };
     vec![
         (
@@ -194,9 +195,10 @@ fn input_budget_stops_reading_at_the_cap() {
 
 #[test]
 fn metadata_budget_rejects_large_retained_chunks() {
-    let meta = Metadata {
-        exif: Some(vec![7u8; 3000]),
-        ..Metadata::default()
+    let meta = {
+        let mut _m = Metadata::default();
+        _m.exif = Some(vec![7u8; 3000]);
+        _m
     };
     let file = lossless(64, 40, Channels::Rgba, SampleType::U16, &meta, 16);
     let mut tight = DecodeSession::new(DecodePolicy::default().with_max_metadata_bytes(1000));
@@ -211,9 +213,10 @@ fn metadata_budget_rejects_large_retained_chunks() {
 
 #[test]
 fn chunk_budget_counts_every_chunk() {
-    let meta = Metadata {
-        exif: Some(vec![1u8; 10]),
-        ..Metadata::default()
+    let meta = {
+        let mut _m = Metadata::default();
+        _m.exif = Some(vec![1u8; 10]);
+        _m
     };
     let front = lossless(16, 16, Channels::Rgb, SampleType::U8, &meta, 8);
     let info = ImageInfo::new(16, 16, Channels::Rgb, SampleType::U8);

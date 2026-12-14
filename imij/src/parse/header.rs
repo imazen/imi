@@ -78,19 +78,30 @@ impl Coding {
 #[repr(u8)]
 #[non_exhaustive]
 pub enum DecodeSpeed {
-    /// Smallest files: XYB with superblocks below effort `9.0` and full
-    /// adaptive superblock + 4x4 partitions with 9-context map DP from effort
-    /// `9.0` onward (8-bit images with longer side `>= 128 px`).
+    /// Smallest files:
+    /// - **Lossy:** XYB with superblocks below effort `9.0` and full adaptive
+    ///   superblock + 4x4 partitions with 9-context map DP from effort `9.0`
+    ///   onward (8-bit images with longer side `>= 128 px`).
+    /// - **Lossless:** maximum-ratio 3-way V4 hybrid (16-context adaptive rANS
+    ///   V2, Zstd L16–L19 + shared dictionary, and Baseline V4).
     Compact = 0,
-    /// Fixed 8x8 XYB blocks with faster entropy decoding for a small size
-    /// trade-off (default).
+    /// Default size/speed balance:
+    /// - **Lossy:** fixed 8x8 XYB blocks with faster entropy decoding.
+    /// - **Lossless:** balanced 3-way V4 hybrid (8-context adaptive rANS V2,
+    ///   Zstd L12–L15 + shared dictionary, and Baseline V4).
     #[default]
     Balanced = 1,
-    /// Fixed 8x8 XYB blocks with static Huffman side information: fastest XYB
-    /// entropy decoding.
+    /// Fast decode (~1+ GP/s native 1t, fast WASM128):
+    /// - **Lossy:** fixed 8x8 XYB blocks with static SplitHuf entropy coding.
+    /// - **Lossless:** V4 Tag-2 entropy-coded Fast-LZ (`Compact` / `CompactFast`
+    ///   on admitted exact formats; falls back to fast Zstd L4–L6 + Baseline on
+    ///   non-Tag-2 formats).
     Fast = 2,
-    /// Fixed 8x8 blocks skipping the XYB color transform (YCoCg): fastest
-    /// decoding, largest files at equal quality.
+    /// Fastest decode (multi-GP/s native 1t, ~1 GP/s WASM128):
+    /// - **Lossy:** fixed 8x8 YCoCg blocks skipping the XYB color transform.
+    /// - **Lossless:** V4 Tag-2 zero-alloc LZ77 Fast-LZ (`Heavy` / `Light` /
+    ///   `UltraFast` by effort on admitted exact formats; falls back to fast
+    ///   Zstd L1–L3 + Baseline on non-Tag-2 formats).
     Fastest = 3,
 }
 

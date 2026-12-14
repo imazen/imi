@@ -27,10 +27,11 @@ fn strided_groups_preserve_full_storage_and_all_decode_rows() {
                 let raw: Vec<_> = (0..info.checked_buffer_len().unwrap())
                     .map(|i| ((i * 73 + i / 7 * 11 + 255) % 256) as u8)
                     .collect();
-                let meta = Metadata {
-                    orientation: 6,
-                    content_light_level: Some([1, 2, 3, 4, 5, 6, 7, 8]),
-                    ..Default::default()
+                let meta = {
+                    let mut _m = Metadata::default();
+                    _m.orientation = 6;
+                    _m.content_light_level = Some([1, 2, 3, 4, 5, 6, 7, 8]);
+                    _m
                 };
                 let mut encoder = GroupEncoder::new(
                     Vec::new(),

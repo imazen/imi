@@ -66,9 +66,10 @@ fn roundtrip(w: u32, h: u32, ch: Channels, st: SampleType, kind: u8, cfg: &V1Con
         (w as u64) << 20 | h as u64 | (kind as u64) << 40,
         kind,
     );
-    let meta = Metadata {
-        content_light_level: Some([0, 0, 39, 16, 0, 0, 78, 32]),
-        ..Default::default()
+    let meta = {
+        let mut _m = Metadata::default();
+        _m.content_light_level = Some([0, 0, 39, 16, 0, 0, 78, 32]);
+        _m
     };
     let enc = cfg
         .encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &meta)

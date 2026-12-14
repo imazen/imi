@@ -289,12 +289,13 @@ fn final_index_hashing_also_obeys_checksum_scratch_budget() {
         e.write_group(&[7], 1)?;
         e.finish().map(|(v, _, _)| v)
     }
-    let mut meta = Metadata {
-        chunks: vec![imij::Chunk {
+    let mut meta = {
+        let mut _m = Metadata::default();
+        _m.chunks = vec![imij::Chunk {
             tag: *b"vnDr",
             data: vec![0; 500],
-        }],
-        ..Default::default()
+        }];
+        _m
     };
     let first = encode(&meta, 1000).unwrap();
     let (before, _, _) = checksum(&first);

@@ -255,9 +255,10 @@ fn malformed_records_are_corrupt_but_pixels_decode() {
         .unwrap();
     let pixels = imij::decode(&plain).unwrap();
     let parse = |chunks: Vec<Chunk>| {
-        let meta = Metadata {
-            chunks,
-            ..Default::default()
+        let meta = {
+            let mut _m = Metadata::default();
+            _m.chunks = chunks;
+            _m
         };
         ScienceRecords::from_metadata(&info, &meta)
     };
@@ -274,9 +275,10 @@ fn malformed_records_are_corrupt_but_pixels_decode() {
             );
             // A decoder still decodes the image carrying it.
             if n % 7 == 0 {
-                let meta = Metadata {
-                    chunks,
-                    ..Default::default()
+                let meta = {
+                    let mut _m = Metadata::default();
+                    _m.chunks = chunks;
+                    _m
                 };
                 let file = lossless()
                     .encode_samples(imij::ImageRef::new(&px, 10, &info), &meta)

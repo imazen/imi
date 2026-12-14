@@ -86,10 +86,11 @@ fn check(file: &[u8], what: &str) {
 
 #[test]
 fn reader_matches_in_memory_decode() {
-    let meta = Metadata {
-        exif: Some(b"exif".to_vec()),
-        orientation: 3,
-        ..Default::default()
+    let meta = {
+        let mut _m = Metadata::default();
+        _m.exif = Some(b"exif".to_vec());
+        _m.orientation = 3;
+        _m
     };
     for (w, h) in [(1u32, 1u32), (37, 21), (130, 75)] {
         for (ch, st) in [

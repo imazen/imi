@@ -110,7 +110,8 @@ def prepare(args):
         candidate.mkdir()
         catalog_path = work / "image.json"
         catalog_path.write_text(json.dumps(catalog))
-        package(base, dist, base / "codestream-atlas", candidate / "site",
+        atlas = args.atlas.resolve() if args.atlas else base / "codestream-atlas"
+        package(base, dist, atlas, candidate / "site",
                 revision or "retained", catalog_path)
         write_manifest(candidate / "site")
         (candidate / "base.SHA256SUMS").write_bytes(base_inventory)
@@ -214,6 +215,7 @@ def main():
     stage.add_argument("--base", type=Path, help="current production stage (defaults to IMI_SITE)",
                        default=Path(os.environ.get("IMI_SITE", Path.home() / "tmp/imi-site")))
     stage.add_argument("--dist", type=Path, help="qualified Wasm packages, if replacing the decoder")
+    stage.add_argument("--atlas", type=Path, help="optional qualified Codestream Atlas directory")
     stage.add_argument("--codec-source", help="source revision of the replacement Wasm")
     stage.add_argument("--catalog", type=Path, help="optional replacement image.json with updated R2 archive entries")
     preview = commands.add_parser("preview", help="publish the asset and verify a Pages preview")

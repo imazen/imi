@@ -29,10 +29,11 @@ fn content_light_precision_and_legacy_routes() {
         (u32::MAX, 655_350_001),
     ] {
         let expected = clli(values.0, values.1);
-        let metadata = Metadata {
-            content_light_level: Some(expected),
-            orientation: 1,
-            ..Default::default()
+        let metadata = {
+            let mut _m = Metadata::default();
+            _m.content_light_level = Some(expected);
+            _m.orientation = 1;
+            _m
         };
         let file = imij::ImiEncoderConfig::default()
             .with_checksum(true)
@@ -131,10 +132,11 @@ fn diffuse_white_preserves_bits_pixels_and_remux() {
     assert_eq!(imij::probe(&plain).unwrap().1.diffuse_white, None);
     for value in [f32::from_bits(1), 100.0, 203.0, 203.25, f32::MAX] {
         let white = zenpixels::hdr::DiffuseWhite::new(value);
-        let meta = Metadata {
-            diffuse_white: Some(white),
-            orientation: 1,
-            ..Default::default()
+        let meta = {
+            let mut _m = Metadata::default();
+            _m.diffuse_white = Some(white);
+            _m.orientation = 1;
+            _m
         };
         let file = imij::ImiEncoderConfig::default()
             .with_checksum(true)
@@ -214,12 +216,13 @@ fn invalid_or_duplicate_diffuse_white_is_rejected() {
         imij::probe(&common::join(&head, &chunks, false)),
         Err(imij::Error::Corrupt(_))
     ));
-    let illegal = Metadata {
-        chunks: vec![imij::Chunk {
+    let illegal = {
+        let mut _m = Metadata::default();
+        _m.chunks = vec![imij::Chunk {
             tag: *b"dWHI",
             data: 203f32.to_be_bytes().to_vec(),
-        }],
-        ..Default::default()
+        }];
+        _m
     };
     assert!(matches!(
         imij::ImiEncoderConfig::default()
@@ -252,13 +255,11 @@ fn authoritative_cicp_precedence_and_hdr_diffuse_white() {
         info.cicp = cicp;
         assert!(info.has_specified_cicp());
         let file = imij::ImiEncoderConfig::default()
-            .encode_samples(
-                imij::ImageRef::new(&pixels, info.row_bytes(), &info),
-                &Metadata {
-                    icc: Some(icc_bytes.clone()),
-                    ..Default::default()
-                },
-            )
+            .encode_samples(imij::ImageRef::new(&pixels, info.row_bytes(), &info), &{
+                let mut _m = Metadata::default();
+                _m.icc = Some(icc_bytes.clone());
+                _m
+            })
             .unwrap();
         let out = imij::codec::DecodeConfig::default()
             .job()

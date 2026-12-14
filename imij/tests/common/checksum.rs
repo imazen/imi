@@ -27,14 +27,15 @@ pub fn image(w: u32, h: u32, channels: Channels) -> (ImageInfo, Vec<u8>) {
 }
 
 pub fn meta() -> Metadata {
-    Metadata {
-        icc: Some(b"icc profile bytes".repeat(3)),
-        exif: Some(b"MM\0*exif".to_vec()),
-        chunks: vec![Chunk {
+    {
+        let mut _m = Metadata::default();
+        _m.icc = Some(b"icc profile bytes".repeat(3));
+        _m.exif = Some(b"MM\0*exif".to_vec());
+        _m.chunks = vec![Chunk {
             tag: *b"vnDr",
             data: b"opaque vendor payload".to_vec(),
-        }],
-        ..Default::default()
+        }];
+        _m
     }
 }
 

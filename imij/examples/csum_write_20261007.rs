@@ -186,15 +186,16 @@ fn half(info: &ImageInfo, px: &[u8]) -> (ImageInfo, Vec<u8>) {
 fn corpus(info: &ImageInfo, px: &[u8], out: &Path) {
     let (info, px) = crop(info, px, 128, 96);
     let rb = info.row_bytes();
-    let meta = Metadata {
-        icc: Some(b"icc profile bytes for the corpus".repeat(4)),
-        exif: Some(b"MM\0*corpus exif".to_vec()),
-        xmp: Some(b"<x:xmpmeta/>".to_vec()),
-        chunks: vec![Chunk {
+    let meta = {
+        let mut _m = Metadata::default();
+        _m.icc = Some(b"icc profile bytes for the corpus".repeat(4));
+        _m.exif = Some(b"MM\0*corpus exif".to_vec());
+        _m.xmp = Some(b"<x:xmpmeta/>".to_vec());
+        _m.chunks = vec![Chunk {
             tag: *b"vnDr",
             data: b"vendor".to_vec(),
-        }],
-        ..Default::default()
+        }];
+        _m
     };
     let write = |name: &str, bytes: &[u8]| std::fs::write(out.join(name), bytes).unwrap();
     let variants = [("off", false), ("on", true)];
@@ -339,15 +340,16 @@ fn corpus(info: &ImageInfo, px: &[u8], out: &Path) {
             ch.max = 2.0;
         }
         params.alternate_hdr_headroom = 2.0;
-        let gm = Metadata {
-            gain_map: Some(GainMap {
+        let gm = {
+            let mut _m = meta.clone();
+            _m.gain_map = Some(GainMap {
                 params,
                 alt_cicp: None,
                 alt_parametric_cicp: None,
                 alt_icc: None,
                 image: gain.clone(),
-            }),
-            ..meta.clone()
+            });
+            _m
         };
         write(
             &format!("gain-{v}.imi"),

@@ -25,9 +25,10 @@ fn preparation_defers_native_allocations_and_moves_existing_metadata() {
                 let cfg = ImiEncoderConfig::lossy(70.0).with_decode_speed(DecodeSpeed::Fast);
                 // Pre-existing caller metadata is moved, with its allocation
                 // retained. Its construction is deliberately outside the scope.
-                let metadata = Metadata {
-                    exif: Some(vec![1, 2, 3, 4]),
-                    ..Metadata::default()
+                let metadata = {
+                    let mut _m = Metadata::default();
+                    _m.exif = Some(vec![1, 2, 3, 4]);
+                    _m
                 };
                 let ptr = metadata.exif.as_ref().unwrap().as_ptr();
                 let mut plan = None;

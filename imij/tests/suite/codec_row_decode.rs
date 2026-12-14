@@ -56,11 +56,12 @@ fn fixture(sample: SampleType, checksum: bool) -> (Vec<u8>, ImageInfo, Vec<u8>, 
         padded[y * stride..y * stride + row].copy_from_slice(&bytes);
         tight.extend_from_slice(&bytes);
     }
-    let metadata = Metadata {
-        orientation: 1,
-        exif: Some(b"native exif".to_vec()),
-        xmp: Some(b"<rows/>".to_vec()),
-        ..Default::default()
+    let metadata = {
+        let mut _m = Metadata::default();
+        _m.orientation = 1;
+        _m.exif = Some(b"native exif".to_vec());
+        _m.xmp = Some(b"<rows/>".to_vec());
+        _m
     };
     let file = {
         let mut cfg = imij::ImiEncoderConfig::default();
@@ -429,9 +430,10 @@ fn exact_nested_records_and_merged_blocks_survive_owned_offsets() {
 #[test]
 fn owned_input_reservation_applies_during_metadata_admission() {
     let info = ImageInfo::new(8, 8, Channels::Gray, SampleType::U8);
-    let metadata = Metadata {
-        xmp: Some(vec![b'x'; 64 << 10]),
-        ..Default::default()
+    let metadata = {
+        let mut _m = Metadata::default();
+        _m.xmp = Some(vec![b'x'; 64 << 10]);
+        _m
     };
     let mut file = imij::ImiEncoderConfig::default()
         .encode_samples(imij::ImageRef::new(&[7; 64], 8, &info), &metadata)

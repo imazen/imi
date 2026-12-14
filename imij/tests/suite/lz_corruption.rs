@@ -21,19 +21,19 @@
 
 use imij::decode_resources::{DecodePolicy, DecodeSession};
 use imij::{
-    Channels, Error, FastLzPreset, ImageInfo, ImageRef, ImiEncoderConfig, Limits, Metadata,
-    SampleType, StreamDecoder, decode_into_threads_with_limits, decode_with_limits,
+    Channels, Error, FastLzBackend, FastLzPreset, ImageInfo, ImageRef, ImiEncoderConfig, Limits,
+    Metadata, SampleType, StreamDecoder, decode_into_threads_with_limits, decode_with_limits,
 };
 
-const PRESETS: [FastLzPreset; 8] = [
-    FastLzPreset::UltraFast,
-    FastLzPreset::Light,
-    FastLzPreset::Heavy,
-    FastLzPreset::CompactFast,
-    FastLzPreset::Compact,
-    FastLzPreset::MinlzSuperFast,
-    FastLzPreset::MinlzFastestSimd,
-    FastLzPreset::MinlzAdaptive,
+const PRESETS: [(FastLzPreset, FastLzBackend); 8] = [
+    (FastLzPreset::UltraFast, FastLzBackend::Misa77),
+    (FastLzPreset::Light, FastLzBackend::Misa77),
+    (FastLzPreset::Heavy, FastLzBackend::Misa77),
+    (FastLzPreset::CompactFast, FastLzBackend::Misa77),
+    (FastLzPreset::Compact, FastLzBackend::Auto),
+    (FastLzPreset::UltraFast, FastLzBackend::Minlz),
+    (FastLzPreset::Heavy, FastLzBackend::Minlz),
+    (FastLzPreset::CompactFast, FastLzBackend::Minlz),
 ];
 
 const FORMATS: [(Channels, SampleType); 7] = [
@@ -100,14 +100,15 @@ struct Case {
 fn encode(
     info: &ImageInfo,
     px: &[u8],
-    preset: FastLzPreset,
+    preset: (FastLzPreset, FastLzBackend),
     stripe: u32,
     checksum: bool,
 ) -> Vec<u8> {
     let file = ImiEncoderConfig::lossless()
         .with_checksum(checksum)
         .tune_lossless(|t| {
-            t.fast_lz = Some(preset);
+            t.fast_lz = Some(preset.0);
+            t.fast_lz_backend = preset.1;
             t.stripe_rows = Some(stripe);
         })
         .encode_samples(ImageRef::packed(px, info), &Metadata::default())
@@ -902,13 +903,14 @@ fn nctx_matrix(full: bool) -> Vec<Case> {
                         *b = acc;
                     }
                 }
-                let preset = PRESETS[(fi + coder) % PRESETS.len()];
+                let (preset, backend) = PRESETS[(fi + coder) % PRESETS.len()];
                 let stripe = 1 + ((fi + coder) as u32 % 4);
                 for checksum in [true, false] {
                     let file = ImiEncoderConfig::lossless()
                         .with_checksum(checksum)
                         .tune_lossless(|t| {
                             t.fast_lz = (coder != 0).then_some(preset);
+                            t.fast_lz_backend = backend;
                             t.rans_nctx = true;
                             t.rans_nctx_adaptive_color = coder == 2;
                             t.stripe_rows = Some(stripe);

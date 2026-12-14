@@ -33,7 +33,7 @@ mod numeric;
 mod numeric_stream;
 pub(crate) mod planar_pred;
 #[cfg(feature = "encode")]
-pub use fast_lz::FastLzPreset;
+pub use fast_lz::{FastLzBackend, FastLzFilterSearch, FastLzPreset};
 #[cfg(feature = "encode")]
 pub(crate) mod tier1;
 pub(crate) mod zstd_filter;

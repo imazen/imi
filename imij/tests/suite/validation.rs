@@ -152,15 +152,16 @@ fn gain_maps_and_every_plane_tile_are_decoded() {
     use imij::planes::*;
     let primary = image();
     let info = ImageInfo::new(1, 1, Channels::Gray, SampleType::U8);
-    let metadata = Metadata {
-        gain_map: Some(imij::GainMap {
+    let metadata = {
+        let mut _m = Metadata::default();
+        _m.gain_map = Some(imij::GainMap {
             params: imij::GainMapParams::default(),
             alt_cicp: None,
             alt_parametric_cicp: None,
             alt_icc: None,
             image: primary.clone(),
-        }),
-        ..Default::default()
+        });
+        _m
     };
     let gain = ImiEncoderConfig::default()
         .encode_samples(ImageRef::new(&[7], 1, &info), &metadata)

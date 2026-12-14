@@ -263,9 +263,10 @@ fn baseline_build_writes_multi_unit_extended_files() {
         });
         cfg
     };
-    let meta = Metadata {
-        xmp: Some(b"<x:xmpmeta/>".repeat(64)),
-        ..Default::default()
+    let meta = {
+        let mut _m = Metadata::default();
+        _m.xmp = Some(b"<x:xmpmeta/>".repeat(64));
+        _m
     };
     let enc = cfg
         .encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &meta)

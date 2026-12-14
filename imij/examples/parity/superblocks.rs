@@ -151,7 +151,7 @@ pub fn generate(dir: &Path) {
             let px = samples(&info);
             let mut cfg = imij::ImiEncoderConfig::lossy(q);
             cfg = cfg.tune_lossy(|t| {
-                t.aq_gamma = 0.5;
+                t.set_aq_gamma(0.5);
             });
             cfg = cfg.tune_lossy(|t| t.lab.switches.superblocks = Some(true));
             save(&mut f, format!("sb-aq-z{i}-q{q}"), &info, &px, &cfg, 7);

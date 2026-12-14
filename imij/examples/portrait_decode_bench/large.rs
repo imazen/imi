@@ -61,7 +61,7 @@ fn encode(m: &Value, root: &Path) {
                 };
                 t.stripe_block_rows = case["group_height"].as_u64().unwrap() as u32 / 8;
                 t.compact_streams = false;
-                t.aq_gamma = 0.0;
+                t.set_aq_gamma(0.0);
                 t.small_transforms = false;
                 t.adaptive_partitions = false;
                 t.exact_blocks = Some(0.0);

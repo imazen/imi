@@ -119,10 +119,11 @@ fn document() -> Vec<Page> {
         page(bilevel, Metadata::default(), lossless(), 1),
         page(
             gray12,
-            Metadata {
-                icc: Some(b"gray icc".to_vec()),
-                xmp: Some(b"<x/>".to_vec()),
-                ..Default::default()
+            {
+                let mut _m = Metadata::default();
+                _m.icc = Some(b"gray icc".to_vec());
+                _m.xmp = Some(b"<x/>".to_vec());
+                _m
             },
             lossless(),
             2,
@@ -135,10 +136,11 @@ fn document() -> Vec<Page> {
         ),
         page(
             rgba16,
-            Metadata {
-                exif: Some(b"exif page 4".to_vec()),
-                orientation: 6,
-                ..Default::default()
+            {
+                let mut _m = Metadata::default();
+                _m.exif = Some(b"exif page 4".to_vec());
+                _m.orientation = 6;
+                _m
             },
             lossless(),
             4,
@@ -448,9 +450,10 @@ fn feature_required_even_for_one_page() {
 /// 2026-10-09: every such prefix was `Corrupt`.)
 #[test]
 fn prefix_before_anim_reads_like_any_file() {
-    let meta = Metadata {
-        icc: Some(b"probe icc profile bytes".repeat(8)),
-        ..Default::default()
+    let meta = {
+        let mut _m = Metadata::default();
+        _m.icc = Some(b"probe icc profile bytes".repeat(8));
+        _m
     };
     let p1 = ImageInfo::new(16, 8, Channels::Gray, SampleType::U8);
     let pages = vec![

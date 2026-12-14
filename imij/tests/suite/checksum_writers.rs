@@ -117,12 +117,13 @@ fn metadata_survives_and_the_chunk_is_not_returned_as_metadata() {
 #[test]
 fn applications_cannot_write_the_tag_as_their_own_chunk() {
     let (info, px) = image(4, 4, Channels::Rgb);
-    let m = Metadata {
-        chunks: vec![Chunk {
+    let m = {
+        let mut _m = Metadata::default();
+        _m.chunks = vec![Chunk {
             tag: *b"cSUM",
             data: vec![0; 9],
-        }],
-        ..Default::default()
+        }];
+        _m
     };
     assert!(matches!(
         imij::ImiEncoderConfig::default()
@@ -381,14 +382,16 @@ fn checksum_piece_size_boundaries_settle() {
         tag: *b"vnDr",
         data: noise(n, 99),
     };
-    let bulk_only = |n: usize| Metadata {
-        chunks: vec![bulk(n)],
-        ..Default::default()
+    let bulk_only = |n: usize| {
+        let mut _m = Metadata::default();
+        _m.chunks = vec![bulk(n)];
+        _m
     };
-    let with_xmp = |n: usize| Metadata {
-        xmp: Some(b"<rdf:li>region</rdf:li>".repeat(4000)),
-        chunks: vec![bulk(n)],
-        ..Default::default()
+    let with_xmp = |n: usize| {
+        let mut _m = Metadata::default();
+        _m.xmp = Some(b"<rdf:li>region</rdf:li>".repeat(4000));
+        _m.chunks = vec![bulk(n)];
+        _m
     };
     let mut hangs = Vec::new();
     for log2 in 20..=23u32 {

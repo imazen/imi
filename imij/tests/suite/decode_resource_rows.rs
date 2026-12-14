@@ -150,7 +150,7 @@ fn lossy_entropy_nested_dc_alpha_aq_and_nondefault_layouts() {
             t.stripe_block_rows = 2;
         });
         cfg = cfg.tune_lossy(|t| {
-            t.aq_gamma = 0.5;
+            t.set_aq_gamma(0.5);
         });
         cfg = cfg.tune_lossy(|t| {
             t.entropy = entropy;
@@ -272,7 +272,7 @@ fn nested_streaming_capacity_rejects_before_callbacks() {
         t.stripe_block_rows = 3;
     });
     cfg = cfg.tune_lossy(|t| {
-        t.aq_gamma = 0.5;
+        t.set_aq_gamma(0.5);
     });
     let file = cfg
         .encode_samples(
@@ -500,7 +500,7 @@ fn cancellation_inside_nested_alpha_and_group_rows_suppresses_callback() {
     let mut cfg = imij::ImiEncoderConfig::lossy(55.0);
     cfg = cfg.with_column_groups(Some(8));
     cfg = cfg.tune_lossy(|t| {
-        t.aq_gamma = 0.5;
+        t.set_aq_gamma(0.5);
     });
     let file = cfg
         .encode_samples(

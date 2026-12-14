@@ -7,9 +7,10 @@ fn standalone_v4_rejects_structural_chunks_in_metadata() {
     let pixels = vec![53; info.checked_buffer_len().unwrap()];
     let image = ImageRef::packed(&pixels, &info);
     for tag in [*b"uIDX", *b"sDEF"] {
-        let meta = Metadata {
-            chunks: vec![imij::Chunk { tag, data: vec![] }],
-            ..Metadata::default()
+        let meta = {
+            let mut _m = Metadata::default();
+            _m.chunks = vec![imij::Chunk { tag, data: vec![] }];
+            _m
         };
         for checksum in [false, true] {
             for config in [

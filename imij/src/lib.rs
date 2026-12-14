@@ -1,9 +1,10 @@
-//! imij — experimental fast lossless image format.
+//! imij — fast lossless, lossy, planar, and scientific image format (IMI V4).
 //!
-//! Design goals: QOI-class decode speed (>1 GB/s of output on one core),
-//! better compression than QOI on photos and screen content, 8-bit, 16-bit
-//! and f16/f32 samples (signed integers and 32-/64-bit decoding with the
-//! `extended` feature), CICP color signaling and HDR metadata. See `SPEC.md`.
+//! Design goals: multi-GB/s SIMD decode across x86-64, aarch64, and wasm32,
+//! competitive lossy XYB/YCoCg and lossless rANS/Zstd/Fast-LZ compression,
+//! 8/16/32/64-bit integer and f16/f32/f64 samples (`extended` feature for
+//! signed and 32-/64-bit), authoritative CICP + parametric color signaling,
+//! planar YCbCr/multispectral images, and seekable gigapixel pyramids. See `SPEC.md` and `SPEC_V4.md`.
 #![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
 // Lane-indexed loops mirror the SIMD kernels they reference; kernel entry
@@ -36,7 +37,7 @@ pub use config::LossyLab;
 pub use config::{Coder, ImiEncoderConfig, LosslessTuning, LossyTuning, RowGroups};
 pub use hash::{Digest, HashAlgorithm, Hasher};
 #[cfg(feature = "encode")]
-pub use v4::FastLzPreset;
+pub use v4::{FastLzBackend, FastLzFilterSearch, FastLzPreset};
 mod image_ref;
 pub use image_ref::ImageRef;
 mod color_origin;
@@ -140,7 +141,7 @@ pub mod stream_encode;
 mod tokens;
 mod trace;
 mod v1;
-/// Version 4 wire components. Production reader/writer integration is in progress.
+/// Version 4 wire components (container, tiles, directories, profiles, and coders).
 pub mod v4;
 mod wide;
 
@@ -496,7 +497,8 @@ pub(crate) fn mask_of(bits: u32) -> u32 {
 pub struct Cicp {
     pub color_primaries: u8,
     pub transfer_characteristics: u8,
-    /// Always 0 (RGB/identity) for this format: samples are not YCbCr.
+    /// Matrix coefficients (0 = RGB/identity for packed images; YCbCr/ICtCp matrices
+    /// are supported on planar `Feature::Planar` images).
     pub matrix_coefficients: u8,
     pub full_range: bool,
 }
@@ -533,6 +535,7 @@ impl Cicp {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ImageInfo {
     pub width: u32,
     pub height: u32,
@@ -565,6 +568,18 @@ impl ImageInfo {
             significant_bits: [0; 4],
             parametric_cicp: None,
         }
+    }
+    /// Set header CICP color signaling.
+    #[must_use]
+    pub const fn with_cicp(mut self, cicp: Cicp) -> Self {
+        self.cicp = cicp;
+        self
+    }
+    /// Set alpha interpretation for formats with a stored alpha channel.
+    #[must_use]
+    pub const fn with_alpha_mode(mut self, alpha_mode: AlphaMode) -> Self {
+        self.alpha_mode = alpha_mode;
+        self
     }
     /// Attach parametric CICP extension parameters (`HEADER_PARAMETRIC_CICP = 31`).
     #[must_use]
@@ -767,6 +782,7 @@ impl DecoderMemoryLimit {
 
 /// Optional metadata blocks.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct Metadata {
     pub icc: Option<Vec<u8>>,
     pub exif: Option<Vec<u8>>,
@@ -792,6 +808,69 @@ pub struct Metadata {
     /// Ancillary chunks kept in file order. Typed optional records include
     /// [`Metadata::color_origin`] and [`item_metadata::ItemMetadata`].
     pub chunks: Vec<Chunk>,
+}
+
+impl Metadata {
+    /// Attach an ICC color profile (`iCCP` chunk).
+    #[must_use]
+    pub fn with_icc(mut self, icc: Vec<u8>) -> Self {
+        self.icc = Some(icc);
+        self
+    }
+    /// Attach raw EXIF payload (`eXIf` chunk).
+    #[must_use]
+    pub fn with_exif(mut self, exif: Vec<u8>) -> Self {
+        self.exif = Some(exif);
+        self
+    }
+    /// Attach XMP XML bytes (`iTXt`/`xMP ` chunk).
+    #[must_use]
+    pub fn with_xmp(mut self, xmp: Vec<u8>) -> Self {
+        self.xmp = Some(xmp);
+        self
+    }
+    /// Set EXIF orientation (`1..=8`).
+    #[must_use]
+    pub const fn with_orientation(mut self, orientation: u8) -> Self {
+        self.orientation = orientation;
+        self
+    }
+    /// Attach an upfront metadata resource hint (`HEADER_RESOURCE_HINT = 8`).
+    #[must_use]
+    pub const fn with_resource_hint(mut self, hint: ResourceHint) -> Self {
+        self.resource_hint = Some(hint);
+        self
+    }
+    /// Attach SMPTE ST 2086 mastering display metadata (`mDCV`).
+    #[must_use]
+    pub const fn with_mastering_display(mut self, mdcv: [u8; 24]) -> Self {
+        self.mastering_display = Some(mdcv);
+        self
+    }
+    /// Attach content light level metadata (`cLLI`).
+    #[must_use]
+    pub const fn with_content_light_level(mut self, clli: [u8; 8]) -> Self {
+        self.content_light_level = Some(clli);
+        self
+    }
+    /// Attach diffuse white luminance (`dWHI`).
+    #[must_use]
+    pub const fn with_diffuse_white(mut self, dw: zenpixels::hdr::DiffuseWhite) -> Self {
+        self.diffuse_white = Some(dw);
+        self
+    }
+    /// Attach an ISO 21496-1 gain map (`gMAP`).
+    #[must_use]
+    pub fn with_gain_map(mut self, gain_map: GainMap) -> Self {
+        self.gain_map = Some(gain_map);
+        self
+    }
+    /// Attach ancillary chunks.
+    #[must_use]
+    pub fn with_chunks(mut self, chunks: Vec<Chunk>) -> Self {
+        self.chunks = chunks;
+        self
+    }
 }
 
 /// A codec error. `#[non_exhaustive]`: a later version may add a class;

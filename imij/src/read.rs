@@ -406,13 +406,12 @@ impl<R: Input> Src<R> {
         if n > self.max {
             return Err(Error::TooLarge);
         }
+        let len = usize::try_from(n).map_err(|_| Error::TooLarge)?;
         // A declared record that crosses DATA must fail before reserving its
         // buffer, even if it fits the caller's per-read byte limit.
         self.read_end(n)?;
         let start = out.len();
-        if let Ok(len) = usize::try_from(n)
-            && out.capacity() - start >= len
-        {
+        if out.capacity() - start >= len {
             out.resize(start + len, 0);
             let r = self.exact_async(&mut out[start..]).await;
             if r.is_err() {

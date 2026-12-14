@@ -182,7 +182,7 @@ pub fn generate(dir: &Path) {
             for a in [0usize, 4] {
                 let mut cfg = imij::ImiEncoderConfig::lossy(q);
                 cfg = cfg.tune_lossy(|t| {
-                    t.aq_gamma = 0.5;
+                    t.set_aq_gamma(0.5);
                 });
                 arm(&mut cfg, a);
                 save(&mut f, format!("st-aq-a{a}-z{i}-q{q}"), &info, &px, &cfg, a);

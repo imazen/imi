@@ -512,7 +512,8 @@ fn raw_bytes_only_hint_roundtrips_zstd_and_fast_lz_with_zero_wire_change() {
             .with_lossless_tuning(LosslessTuning::default().with_raw_bytes_only(true)),
         ImiEncoderConfig::lossless().with_lossless_tuning(
             LosslessTuning::default()
-                .with_fast_lz(Some(FastLzPreset::MinlzSuperFast))
+                .with_fast_lz(Some(FastLzPreset::UltraFast))
+                .with_fast_lz_backend(imij::FastLzBackend::Minlz)
                 .with_raw_bytes_only(true),
         ),
         ImiEncoderConfig::lossless().with_lossless_tuning(

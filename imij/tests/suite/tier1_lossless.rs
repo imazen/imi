@@ -8,7 +8,7 @@ use imij::planes::{Rect, SliceReader};
 use imij::region::RegionReader;
 use imij::v4::CodingProfile;
 use imij::{
-    Channels, DecodeSpeed, DecoderMemoryLimit, Error, Feature, ImageInfo, ImageRef,
+    Channels, DecodeSpeed, DecoderMemoryLimit, Error, FastLzBackend, Feature, ImageInfo, ImageRef,
     ImiEncoderConfig, Limits, Metadata, SampleType, StreamDecoder, decode, decode_into_threads,
     decode_reader, header, previews,
 };
@@ -316,7 +316,8 @@ fn tier1_formats_decode_speeds_toggles_metadata_previews_and_memory_limits() {
         verify_all_routes(&file, &info, &px);
     }
 
-    // All 4 DecodeSpeed tiers and effort thresholds never exceed Baseline V4.
+    // Balanced/Compact stay <= Baseline V4; Fast/Fastest select Tag 2 Fast-LZ
+    // for high-speed decode while remaining bit-exact.
     let info = ImageInfo::new(128, 128, Channels::Rgb, SampleType::U8);
     let px = photo_rgb(128, 128);
     let baseline = ImiEncoderConfig::lossless()
@@ -326,12 +327,7 @@ fn tier1_formats_decode_speeds_toggles_metadata_previews_and_memory_limits() {
         })
         .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
         .unwrap();
-    for speed in [
-        DecodeSpeed::Fastest,
-        DecodeSpeed::Fast,
-        DecodeSpeed::Balanced,
-        DecodeSpeed::Compact,
-    ] {
+    for speed in [DecodeSpeed::Balanced, DecodeSpeed::Compact] {
         let file = ImiEncoderConfig::lossless()
             .with_decode_speed(speed)
             .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
@@ -341,6 +337,17 @@ fn tier1_formats_decode_speeds_toggles_metadata_previews_and_memory_limits() {
             "{speed:?}: {} > baseline {}",
             file.len(),
             baseline.len()
+        );
+        assert_eq!(decode(&file).unwrap().1, px);
+    }
+    for speed in [DecodeSpeed::Fast, DecodeSpeed::Fastest] {
+        let file = ImiEncoderConfig::lossless()
+            .with_decode_speed(speed)
+            .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
+            .unwrap();
+        assert!(
+            header(&file).unwrap().features.contains(Feature::FastLz),
+            "{speed:?}: expected Feature::FastLz"
         );
         assert_eq!(decode(&file).unwrap().1, px);
     }
@@ -397,10 +404,11 @@ fn tier1_formats_decode_speeds_toggles_metadata_previews_and_memory_limits() {
     // Metadata + previews + cSUM checksum compose seamlessly with Tier-1 default.
     let p_info = ImageInfo::new(64, 64, Channels::Rgb, SampleType::U8);
     let p_px = photo_rgb(64, 64);
-    let meta = Metadata {
-        exif: Some(b"Exif\0\0tier1-test".to_vec()),
-        icc: Some(vec![0x11, 0x22, 0x33, 0x44]),
-        ..Default::default()
+    let meta = {
+        let mut _m = Metadata::default();
+        _m.exif = Some(b"Exif\0\0tier1-test".to_vec());
+        _m.icc = Some(vec![0x11, 0x22, 0x33, 0x44]);
+        _m
     };
     let with_p = ImiEncoderConfig::lossless()
         .with_checksum(true)
@@ -507,28 +515,32 @@ fn fast_lz_v4_tiers_roundtrip_profiles_limits_previews_and_cancel() {
 
     let info = ImageInfo::new(256, 192, Channels::Rgb, SampleType::U8);
     let px = photo_rgb(256, 192);
-    let meta = Metadata {
-        exif: Some(b"Exif\0\0fastlz-test".to_vec()),
-        icc: Some(vec![1, 2, 3, 4]),
-        ..Default::default()
+    let meta = {
+        let mut _m = Metadata::default();
+        _m.exif = Some(b"Exif\0\0fastlz-test".to_vec());
+        _m.icc = Some(vec![1, 2, 3, 4]);
+        _m
     };
     let p_info = ImageInfo::new(64, 48, Channels::Rgb, SampleType::U8);
     let p_px = photo_rgb(64, 48);
 
-    for preset in [
-        FastLzPreset::UltraFast,
-        FastLzPreset::Light,
-        FastLzPreset::Heavy,
-        FastLzPreset::CompactFast,
-        FastLzPreset::Compact,
-        FastLzPreset::MinlzSuperFast,
-        FastLzPreset::MinlzFastestSimd,
-        FastLzPreset::MinlzAdaptive,
+    for (preset, backend) in [
+        (FastLzPreset::UltraFast, FastLzBackend::Misa77),
+        (FastLzPreset::Light, FastLzBackend::Misa77),
+        (FastLzPreset::Heavy, FastLzBackend::Misa77),
+        (FastLzPreset::CompactFast, FastLzBackend::Misa77),
+        (FastLzPreset::Compact, FastLzBackend::Auto),
+        (FastLzPreset::UltraFast, FastLzBackend::Minlz),
+        (FastLzPreset::Heavy, FastLzBackend::Minlz),
+        (FastLzPreset::CompactFast, FastLzBackend::Minlz),
     ] {
         let cfg = ImiEncoderConfig::lossless()
             .with_checksum(true)
             .with_threads(4)
-            .tune_lossless(|t| t.fast_lz = Some(preset));
+            .tune_lossless(|t| {
+                t.fast_lz = Some(preset);
+                t.fast_lz_backend = backend;
+            });
         let file = cfg
             .encode_samples_with_previews(
                 ImageRef::packed(&px, &info),
@@ -583,14 +595,17 @@ fn fast_lz_v4_tiers_roundtrip_profiles_limits_previews_and_cancel() {
     {
         use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
         let mut perm_cases = vec![(px.clone(), bounded.clone())];
-        for preset in [
-            FastLzPreset::Compact,
-            FastLzPreset::MinlzSuperFast,
-            FastLzPreset::MinlzFastestSimd,
-            FastLzPreset::MinlzAdaptive,
+        for (preset, backend) in [
+            (FastLzPreset::Compact, FastLzBackend::Auto),
+            (FastLzPreset::UltraFast, FastLzBackend::Minlz),
+            (FastLzPreset::Heavy, FastLzBackend::Minlz),
+            (FastLzPreset::CompactFast, FastLzBackend::Minlz),
         ] {
             let pfile = ImiEncoderConfig::lossless()
-                .tune_lossless(|t| t.fast_lz = Some(preset))
+                .tune_lossless(|t| {
+                    t.fast_lz = Some(preset);
+                    t.fast_lz_backend = backend;
+                })
                 .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
                 .unwrap();
             perm_cases.push((px.clone(), pfile));
@@ -632,13 +647,43 @@ fn fast_lz_v4_tiers_roundtrip_profiles_limits_previews_and_cancel() {
             perm_cases.push((ppx, pfile));
         }
         #[cfg(feature = "extended")]
-        for (ch, st, preset) in [
-            (Channels::Rgb, SampleType::U32, FastLzPreset::MinlzSuperFast),
-            (Channels::Rgba, SampleType::I32, FastLzPreset::CompactFast),
-            (Channels::Gray, SampleType::F32, FastLzPreset::CompactFast),
-            (Channels::Rgb, SampleType::U64, FastLzPreset::MinlzSuperFast),
-            (Channels::Rgba, SampleType::I64, FastLzPreset::CompactFast),
-            (Channels::Gray, SampleType::F64, FastLzPreset::CompactFast),
+        for (ch, st, preset, backend) in [
+            (
+                Channels::Rgb,
+                SampleType::U32,
+                FastLzPreset::UltraFast,
+                FastLzBackend::Minlz,
+            ),
+            (
+                Channels::Rgba,
+                SampleType::I32,
+                FastLzPreset::CompactFast,
+                FastLzBackend::Auto,
+            ),
+            (
+                Channels::Gray,
+                SampleType::F32,
+                FastLzPreset::CompactFast,
+                FastLzBackend::Auto,
+            ),
+            (
+                Channels::Rgb,
+                SampleType::U64,
+                FastLzPreset::UltraFast,
+                FastLzBackend::Minlz,
+            ),
+            (
+                Channels::Rgba,
+                SampleType::I64,
+                FastLzPreset::CompactFast,
+                FastLzBackend::Auto,
+            ),
+            (
+                Channels::Gray,
+                SampleType::F64,
+                FastLzPreset::CompactFast,
+                FastLzBackend::Auto,
+            ),
         ] {
             let pinfo = ImageInfo::new(41, 19, ch, st);
             let bpp = pinfo.bytes_per_pixel();
@@ -646,7 +691,10 @@ fn fast_lz_v4_tiers_roundtrip_profiles_limits_previews_and_cancel() {
                 .map(|i| ((i / bpp) * 13 + (i % bpp) * 29 + (i / (41 * bpp)) * 7) as u8)
                 .collect();
             let pfile = ImiEncoderConfig::lossless()
-                .tune_lossless(|t| t.fast_lz = Some(preset))
+                .tune_lossless(|t| {
+                    t.fast_lz = Some(preset);
+                    t.fast_lz_backend = backend;
+                })
                 .encode_samples(ImageRef::packed(&ppx, &pinfo), &Metadata::default())
                 .unwrap();
             perm_cases.push((ppx, pfile));

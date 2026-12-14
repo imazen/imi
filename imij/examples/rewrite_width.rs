@@ -224,10 +224,11 @@ mod tests {
             expected.extend_from_slice(&old_row);
             expected.extend_from_slice(&added_row);
         }
-        let metadata = Metadata {
-            orientation: 3,
-            xmp: Some(b"<width-test/>".to_vec()),
-            ..Metadata::default()
+        let metadata = {
+            let mut _m = Metadata::default();
+            _m.orientation = 3;
+            _m.xmp = Some(b"<width-test/>".to_vec());
+            _m
         };
         let mut source = IndexedGroupEncoder::new(
             Vec::new(),

@@ -35,9 +35,10 @@ bitness):
         cICP overrides the sRGB default when present
 
 Quick (--quick): --stripe-rows N --column-groups N --quick-bits off|packed|packets
-Lossless (--lossless): --effort F --stripe-rows N --lanes N
-  --column-groups auto|none|N --palette on|off --decor-mask N
-  --predictor-mask N
+Lossless (--lossless): --effort F --decode-speed compact|balanced|fast|fastest
+  --stripe-rows N --lanes N --column-groups auto|none|N --palette on|off
+  --decor-mask N --predictor-mask N --fast-lz-backend auto|misa77|minlz
+  --rans-nctx on|off
 Lossy (--lossy): --quality F --effort F --color xyb|ycocg
   --entropy runlevel|splithuf
   --decode-speed compact|balanced|fast|fastest  (overrides --entropy)

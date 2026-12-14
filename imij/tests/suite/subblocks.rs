@@ -127,7 +127,7 @@ fn each_channel_can_use_every_transform_and_sampling() {
                     .tune_lossy(|t| t.channel_layouts = layouts)
                     .tune_lossy(|t| t.compact_streams = true);
                 cfg = cfg.tune_lossy(|t| {
-                    t.aq_gamma = if (ti + si) % 2 == 0 { 0.4 } else { 0.0 };
+                    t.set_aq_gamma(if (ti + si) % 2 == 0 { 0.4 } else { 0.0 });
                 });
                 let file = encode(&info, &source, &cfg);
                 assert!(is_lossy(&file));
@@ -159,7 +159,7 @@ fn mixed_layouts_cross_groups_stripes_channels_and_sample_formats() {
                 .tune_lossy(|t| t.channel_layouts = layouts)
                 .tune_lossy(|t| t.compact_streams = true);
             cfg = cfg.tune_lossy(|t| {
-                t.aq_gamma = 0.5;
+                t.set_aq_gamma(0.5);
             });
             for (group, stripe_rows) in [(0, 1), (16, 3)] {
                 cfg = cfg.with_column_groups(Some(group));
@@ -211,10 +211,11 @@ fn crop_views_and_metadata_do_not_change_pixel_phase() {
                 Layout::new(Transform::Adaptive4, Sampling::HalfHorizontal),
             ]
         });
-    let meta = Metadata {
-        exif: Some(b"subblock crop test".to_vec()),
-        orientation: 6,
-        ..Metadata::default()
+    let meta = {
+        let mut _m = Metadata::default();
+        _m.exif = Some(b"subblock crop test".to_vec());
+        _m.orientation = 6;
+        _m
     };
     let packed = cfg
         .encode_samples(imij::ImageRef::new(&source, info.row_bytes(), &info), &meta)

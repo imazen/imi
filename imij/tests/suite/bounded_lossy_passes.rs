@@ -340,9 +340,10 @@ fn retained_native_plan_keeps_declaration_metadata_and_lowered_configuration() {
             .with_checksum(true);
         let original_cfg = cfg.clone();
         let src = graphic(&info);
-        let metadata = Metadata {
-            xmp: Some(b"<xmp>retained plan</xmp>".to_vec()),
-            ..Metadata::default()
+        let metadata = {
+            let mut _m = Metadata::default();
+            _m.xmp = Some(b"<xmp>retained plan</xmp>".to_vec());
+            _m
         };
         let original_metadata = metadata.clone();
         let metadata_pointer = metadata.xmp.as_ref().unwrap().as_ptr();

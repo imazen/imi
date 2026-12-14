@@ -68,12 +68,12 @@ fn main() {
     }
     if let Ok(m) = std::env::var("YCOCGQ_MATRIX") {
         c = c.tune_lossy(|t| {
-            t.matrix = m.parse().unwrap();
+            t.set_matrix(m.parse().unwrap());
         });
     }
     if let Ok(r) = std::env::var("YCOCGQ_ROUND") {
         c = c.tune_lossy(|t| {
-            t.round = r.parse().unwrap();
+            t.set_round(r.parse().unwrap());
         });
     }
     c = c.tune_lossy(|t| {

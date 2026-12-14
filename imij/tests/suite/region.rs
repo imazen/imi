@@ -366,11 +366,12 @@ fn metadata_kb(exif_kb: usize) -> Metadata {
             })
             .collect()
     };
-    Metadata {
-        icc: Some(fill(3 * 1024)),
-        exif: Some(fill(exif_kb * 1024)),
-        xmp: Some(fill(200 * 1024)),
-        ..Default::default()
+    {
+        let mut _m = Metadata::default();
+        _m.icc = Some(fill(3 * 1024));
+        _m.exif = Some(fill(exif_kb * 1024));
+        _m.xmp = Some(fill(200 * 1024));
+        _m
     }
 }
 
@@ -445,9 +446,10 @@ fn region_reads_follow_the_chunk_rules() {
     let cfg = lossless_cfg(16, Some(128));
     // Noise Exif keeps its bytes; the text XMP compresses into an mCMP
     // chunk past the first 64 KiB.
-    let meta = Metadata {
-        xmp: Some(b"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf/></x:xmpmeta>".repeat(4000)),
-        ..metadata_kb(100)
+    let meta = {
+        let mut _m = metadata_kb(100);
+        _m.xmp = Some(b"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf/></x:xmpmeta>".repeat(4000));
+        _m
     };
     let plain = cfg
         .encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &meta)
@@ -861,9 +863,10 @@ fn checksums_and_the_locator_agree() {
         assert_eq!(got, want, "{what}: region");
     };
     // Compressible XMP, so the remux below rewrites the chunks before DATA.
-    let meta = Metadata {
-        xmp: Some(b"<rdf:li>region</rdf:li>".repeat(4000)),
-        ..metadata_kb(10)
+    let meta = {
+        let mut _m = metadata_kb(10);
+        _m.xmp = Some(b"<rdf:li>region</rdf:li>".repeat(4000));
+        _m
     };
     let file = cfg
         .encode_samples(imij::ImageRef::new(&px, rb, &info), &meta)

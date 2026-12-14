@@ -165,10 +165,10 @@
       </tbody>
     </table>
 
-    <h2>3. Self-identifying V4 groups and retained V3 unit ordinals</h2>
-    <p>V4 group IDs are baseline syntax. Its front/tail directory names spatial tiles and immutable model dependencies; one tile range can supply several decode workers. The feature-26 unit-ordinal layout and request-count observations below describe retained V3 files.</p>
+    <h2>3. Self-identifying V4 groups and front/tail directories</h2>
+    <p>V4 group IDs are baseline syntax. Every group carries its own self-identifying header, and the front/tail directory maps spatial tiles and immutable model dependencies directly so one HTTP range request can supply several decode workers without scanning intermediate records.</p>
     <p>
-      When serving a single large <code>.imi</code> file over HTTP byte ranges using an untrusted trailing unit table (<code>uTAB</code>), Feature 26 (<code>unit_ordinals</code>, Head Record 37) prefixes each main unit record with its 0-based LEB128 varint ordinal. Region readers verify fetched spans locally in <strong>2 HTTP requests (405 ms at 12.5 MB/s)</strong> instead of scanning all 352 record headers across the file (7,446 ms), at a cost of just <strong>+595 bytes (+0.020%)</strong> on a 3.01 MB file.
+      In single-file remote range reads (such as gigapixel tiles or ROI extraction), the directory locates exact byte spans upfront and each group's header verifies locally against its expected tile coordinates and optional XXH3-128 checksum — reducing cold ROI fetches from hundreds of header scans to <strong>2 HTTP requests</strong> at negligible framing overhead.
     </p>
 
     <h2>4. Candid Format Self-Critique: What Excels vs. Which Compression Methods Are "So-So"</h2>
@@ -200,9 +200,9 @@
           <td>Cuts dithered/indexed graphic size by <strong>2.90×</strong> (0.51–0.60× bytes) and speeds up 1-bit decode (1.27× Zen 4). However, because stripe selection currently compares bytes only without a decode-cost penalty, multi-color template stripes (<code>k = 3..5</code>) also win on 23/24 screenshots for ~1% byte savings at a ~7% 1-thread decode slowdown (0.925× aggregate).</td>
         </tr>
         <tr>
-          <td><strong>Retained V3 Unit Ordinals + Morton Pyramid Sets</strong> (<code>Feature 26</code>, <code>imij-set</code>)</td>
+          <td><strong>V4 Self-Identifying Groups + Morton Pyramid Sets</strong> (<code>SPEC_V4</code>, <code>imij-set</code>)</td>
           <td><strong style="color:var(--accent)">★ Core Strength</strong></td>
-          <td>Eliminates the 352-request cold ROI header verification storm (down to 2 requests, 18.4× faster) for +0.020% file size.</td>
+          <td>Replaces sequential record header scanning with direct front/tail directory offsets and self-verifying tiles (2 HTTP requests cold ROI) at negligible framing overhead.</td>
         </tr>
         <tr>
           <td><strong>Lossy DCT AC Coefficient Coding vs. JPEG XL VarDCT</strong></td>
@@ -215,9 +215,9 @@
           <td>The wire syntax supports per-block AQ maps (<code>HEAD_AQ</code>), but across our paired SSIMULACRA2 + CVVDP studies with and without trellis quantization, no tested AQ heuristic improved both metrics simultaneously. Default <code>aq_gamma</code> is therefore <code>0</code> until a multi-metric masking model is tuned.</td>
         </tr>
         <tr>
-          <td><strong>Quick Packets on 8-Bit Natural Photographs</strong> (<code>SPEC §2.13</code>)</td>
-          <td><strong style="color:var(--warm)">Great on UI / 16b Shifts; So-So on 8b Photos</strong></td>
-          <td>Quick mode excels on UI screenshots (1.69 bpp, 1.46 GP/s), pixel art (0.29 bpp), and shifted/replicated 16-bit sensors (<code>--quick-bits</code> saves 2.0×). On noisy 8-bit natural photos, however, Quick gets 10.72 bpp (2.24:1) at 163 MP/s (1T), whereas <strong>IMI Lossless Effort 0 (16-lane rANS)</strong> achieves <strong>6.07 bpp (1.77× smaller)</strong> and decodes faster at <strong>270 MP/s (1T) / 1,121 MP/s (8T)</strong>.</td>
+          <td><strong>Quick Packets vs. V4 Fast-LZ on 8-Bit Natural Photographs</strong> (<code>SPEC_V4</code>)</td>
+          <td><strong style="color:var(--warm)">Quick Excels on UI / 16b Shifts; Fast-LZ Wins 8b Photos</strong></td>
+          <td>Quick mode excels on UI screenshots (1.69 bpp, 1.46 GP/s), pixel art (0.29 bpp), and shifted/replicated 16-bit sensors (<code>--quick-bits</code> saves 2.0×). On noisy 8-bit natural photos, however, Quick gets ~10.6 bpp (~286 MP/s 1T), whereas <strong>V4 Fast-LZ</strong> (selected automatically by <code>DecodeSpeed::Fast</code> / <code>Fastest</code> on 8-bit lossless) delivers <strong>8.82 bpp at ~1,020 MP/s (1T)</strong> (Compact) up to <strong>2.4 GP/s (1T)</strong> (Light) and <strong>rANS Lossless</strong> reaches <strong>6.0–7.6 bpp</strong>.</td>
         </tr>
         <tr>
           <td><strong>Smooth 32-Bit IEEE Float Grids (ERA5 CF Fields)</strong></td>

@@ -57,9 +57,10 @@ fn animation_roundtrip() {
             let lossless = coding.coder().is_lossless();
             let mut cfg = FrameConfig::new(coding);
             cfg.loop_count = 3;
-            let meta = Metadata {
-                exif: Some(b"exif".to_vec()),
-                ..Default::default()
+            let meta = {
+                let mut _m = Metadata::default();
+                _m.exif = Some(b"exif".to_vec());
+                _m
             };
             let mut e = FrameEncoder::animation(info.clone(), meta.clone(), cfg);
             let frames: Vec<Vec<u8>> = (0..6).map(|t| frame(w, h, nch, t)).collect();

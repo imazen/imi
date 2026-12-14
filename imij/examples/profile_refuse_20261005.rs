@@ -125,7 +125,7 @@ fn main() {
                 .collect();
             let mut cfg = imij::ImiEncoderConfig::lossy(85.0);
             cfg = cfg.tune_lossy(|t| {
-                t.aq_gamma = 0.5;
+                t.set_aq_gamma(0.5);
             });
             let enc = cfg
                 .encode_samples(
