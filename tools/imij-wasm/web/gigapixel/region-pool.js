@@ -4,7 +4,9 @@ import {relaxedSimdSupported} from '../src/relaxed.js';
 export const regionVariant=relaxedSimdSupported()?'relaxed':'simd';
 export class RegionPool extends DecoderPool {
   constructor(count,options={}){
-  super({...options,maxWorkers:count,variant:options.variant||regionVariant,workerUrl:new URL('./decode-worker.js',import.meta.url)});
+  const workerUrl=new URL('./decode-worker.js',import.meta.url);
+  if(options.pkg)workerUrl.searchParams.set('pkg',options.pkg);
+  super({...options,maxWorkers:count,variant:options.variant||regionVariant,workerUrl});
   this.contexts=new WeakMap();this.activity=new Map();
   const hardware=(typeof navigator!=='undefined'&&navigator.hardwareConcurrency)||4;
   this._regionMaximum=options.allowOversubscription?Infinity:Math.max(1,hardware-1);

@@ -1,10 +1,12 @@
 import {requestModule} from '../src/compiled-module.js';
-import {explorerWasm,nativeOnly} from './wasm-package.js';
+import {explorerWasm,generalWasm,nativeOnly} from './wasm-package.js';
 // One synchronous SIMD decoder per worker. HTTP and shared caches stay in the coordinator.
 import {captureBootstrap,copyRgbRows} from './codec-input.js';
 import {HttpRangeSource} from './range-source.js';
 const params=new URLSearchParams(location.search);
 const variant=params.get('variant')||'simd';
+const useGeneral=params.get('pkg')==='general';
+const wasmAsset=useGeneral?generalWasm:explorerWasm;
 const threads=variant.includes('threads')?Number(params.get('threads')||1):1;
 let wasm,RangeImage,RangePyramid,decode,decodeSealedTile;const contexts=new Map();
 const littleEndian=new Uint8Array(Uint32Array.of(1).buffer)[0]===1;
@@ -53,9 +55,9 @@ function canvasContext(existing,existingCtx,width,height){
 const ready=(async()=>{
   if(!['simd','relaxed','threads','relaxed-threads'].includes(variant))throw Error('Unknown Explorer package');
   if(variant.includes('threads')&&!crossOriginIsolated)throw Error('Rayon mode requires cross-origin isolation');
-  const m=await import(explorerWasm(variant,'imij.js'));
+  const m=await import(wasmAsset(variant,'imij.js'));
   RangeImage=m.RangeImage;RangePyramid=m.RangePyramid;decode=m.decode;decodeSealedTile=m.decodeSealedTile;
-  const module=params.get('compiled-module')==='1'?await requestModule(variant,explorerWasm(variant,'imij_bg.wasm')):undefined;
+  const module=params.get('compiled-module')==='1'?await requestModule(variant,wasmAsset(variant,'imij_bg.wasm')):undefined;
   const instance=await m.default(module?{module_or_path:module}:undefined);
   if(variant.includes('threads'))await m.initThreadPool(threads);
   wasm=instance;
@@ -65,7 +67,7 @@ let chain=Promise.resolve();
 async function run({id,job}){
   await ready;
   if(!wasm)throw Error('decoder initialization failed');
-  if(nativeOnly&&job.kind==='tiles')throw Error('Explorer requires V4 native IMI images');
+  if(nativeOnly&&!useGeneral&&job.kind!=='native'&&job.kind!=='pixels')throw Error('Explorer requires V4 native IMI images');
   if(job.kind==='index'){const result=captureBootstrap(new Uint8Array(job.encoded),job.sha256,RangeImage,job.regions||[]);postMessage({type:'result',id,...result,encoded:job.encoded,contextKeys:[],worker:location.href,wasmBytes:wasm.memory.buffer.byteLength},[result.bootstrap,job.encoded]);return;}
   let rgb,rgba,missing=[],ms=0;const decodeSpans=[];
   if(job.kind==='pixels'){if(job.rgba)rgba=new Uint8ClampedArray(job.rgba);else rgb=new Uint8Array(job.rgb);}

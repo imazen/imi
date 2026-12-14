@@ -6,3 +6,7 @@ export function explorerWasm(variant, asset) {
   const root = nativeOnly ? '../dist/explorer/' : '../dist/';
   return new URL(`${root}pkg-${variant}/${asset}`, import.meta.url).href;
 }
+
+export function generalWasm(variant, asset) {
+  return new URL(`../dist/pkg-${variant}/${asset}`, import.meta.url).href;
+}

@@ -52,7 +52,7 @@ export class ImiDecoder {
 export class ImiRegionDecoder {
  constructor(workers,{trace=false,variant}={}){
   if(![1,2,4,8,16].includes(workers))throw Error('benchmark worker count');
-  this.pools=Array.from({length:workers},()=>new RegionPool(1,{allowOversubscription:true,variant}));this.seq=0;this.workers=workers;this.trace=trace;this.closed=false;this._liveBands=new Set();
+  this.pools=Array.from({length:workers},()=>new RegionPool(1,{allowOversubscription:true,variant,pkg:'general'}));this.seq=0;this.workers=workers;this.trace=trace;this.closed=false;this._liveBands=new Set();
   this.ready=Promise.all(this.pools.map(pool=>pool.ready())).then(groups=>{const info=groups.flat();if(info.length!==workers||info.some(r=>!r.ok||r.tier!=='wasm128'))throw Error('benchmark SIMD workers unavailable');return info;});
  }
  _trackBand(bitmap,failed){
