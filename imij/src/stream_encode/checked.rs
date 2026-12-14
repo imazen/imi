@@ -222,7 +222,7 @@ mod tests {
                 let digests = pieces.digests.into_inner().into_inner();
                 let expected: Vec<_> = bytes
                     .chunks(1024)
-                    .flat_map(|b| xxhash_rust::xxh3::xxh3_128(b).to_le_bytes())
+                    .flat_map(|b| xxhash_rust::xxh3::xxh3_128(b).to_be_bytes())
                     .collect();
                 assert_eq!(digests, expected, "size {size} chunk {chunk}");
             }

@@ -167,7 +167,7 @@ fn each_piece_detects_its_own_bytes() {
             let d = xxhash_rust::xxh3::xxh3_128(&cov[p * 1024..((p + 1) * 1024).min(cov.len())]);
             let first = b - pieces * width as usize;
             bad[first + p * width as usize..][..width as usize]
-                .copy_from_slice(&d.to_le_bytes()[..width as usize]);
+                .copy_from_slice(&d.to_be_bytes()[..width as usize]);
             // (`probe` checks the container and the table, not the pixels.)
             assert!(probe(&bad).is_ok(), "piece {p} repaired");
         }

@@ -16,7 +16,9 @@ do not provide the mapping required by a random-access reader.
 
 Each append segment has an algorithm for its blobs, index pages, and footer.
 The footer names its IMIJ digest algorithm ID (IMIJ SPEC 1.4.2).
-IDs 0 and 1 are XXH3-64 and XXH3-128, with XXH3-128 as the writer default.
+IDs 0 and 1 are XXH3-64 and XXH3-128 in upstream xxHash canonical big-endian
+wire order (`XXH64_canonicalFromHash` / `XXH128_canonicalFromHash`), with
+XXH3-128 as the writer default.
 The optional BLAKE3 and SHA-2 implementations enable IDs 2–6. A reader
 refuses algorithms its build does not support.
 

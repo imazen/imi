@@ -982,9 +982,11 @@ Algorithm reference: [xxHash](https://github.com/Cyan4973/xxHash).
 Every table that stores digests names its algorithm with one byte. A reader
 verifies the algorithms it knows and skips (never reports as verified) a table
 whose algorithm it does not. Image digest tables carry 8 to 128 result
-bytes. XXH3 values are little-endian. Cryptographic hashes are stored in
-algorithm output order. Fixed archive slots retain their 32-byte layout
-and support only full results that fit that layout.
+bytes. XXH3 values use the upstream xxHash canonical big-endian representation
+(`XXH64_canonicalFromHash` / `XXH128_canonicalFromHash`: `high64` big-endian in
+bytes `0..8`, `low64` big-endian in bytes `8..16`). Cryptographic hashes are
+stored in algorithm output order. Fixed archive slots retain their 32-byte
+layout and support only full results that fit that layout.
 
 | id | algorithm | width |
 |---|---|---|

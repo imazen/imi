@@ -825,7 +825,7 @@ mod tests {
         oracle.extend_from_slice(fields);
         assert_eq!(
             &end.body[fields.len()..],
-            xxhash_rust::xxh3::xxh3_128(&oracle).to_le_bytes()
+            xxhash_rust::xxh3::xxh3_128(&oracle).to_be_bytes()
         );
     }
 

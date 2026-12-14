@@ -724,7 +724,7 @@ mod tests {
             .map(|i| (i * 37) as u8)
             .collect();
         let canonical = [&descriptor(&info, 0)[..], &pixels].concat();
-        let expected = xxhash_rust::xxh3::xxh3_64(&canonical).to_le_bytes();
+        let expected = xxhash_rust::xxh3::xxh3_64(&canonical).to_be_bytes();
         let table = Table::Known(&expected, HashAlgorithm::Xxh3_64);
         let mut checks = 0;
         table
@@ -937,7 +937,7 @@ mod tests {
                         digest(&info, 0, &pixels, info.row_bytes())
                             .unwrap()
                             .as_bytes(),
-                        xxhash_rust::xxh3::xxh3_128(&input).to_le_bytes()
+                        xxhash_rust::xxh3::xxh3_128(&input).to_be_bytes()
                     );
                     let be: Vec<u8> = canonical
                         .chunks_exact(sample.bytes())

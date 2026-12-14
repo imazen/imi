@@ -179,7 +179,12 @@ impl Digest {
 
     /// The low 64 bits (the whole digest for XXH3-64).
     pub fn low_u64(&self) -> u64 {
-        u64::from_le_bytes(self.bytes[..8].try_into().unwrap())
+        match self.algo {
+            HashAlgorithm::Xxh3_64 => u64::from_be_bytes(self.bytes[..8].try_into().unwrap()),
+            HashAlgorithm::Xxh3_128 => u64::from_be_bytes(self.bytes[8..16].try_into().unwrap()),
+            #[cfg(any(feature = "blake3", feature = "sha2"))]
+            _ => u64::from_le_bytes(self.bytes[..8].try_into().unwrap()),
+        }
     }
 }
 
@@ -266,9 +271,9 @@ impl Hasher {
         let mut bytes = [0u8; Digest::STORAGE_WIDTH];
         match &self.state {
             State::Xxh3(hash) if self.algo == HashAlgorithm::Xxh3_64 => {
-                bytes[..8].copy_from_slice(&hash.digest().to_le_bytes())
+                bytes[..8].copy_from_slice(&hash.digest().to_be_bytes())
             }
-            State::Xxh3(hash) => bytes[..16].copy_from_slice(&hash.digest128().to_le_bytes()),
+            State::Xxh3(hash) => bytes[..16].copy_from_slice(&hash.digest128().to_be_bytes()),
             #[cfg(feature = "blake3")]
             State::Blake3(hash) => hash.finalize_xof().fill(&mut bytes[..self.algo.width()]),
             #[cfg(feature = "sha2")]
@@ -308,9 +313,19 @@ mod tests {
     fn digests_match_the_one_shot_functions_and_round_trip_through_slots() {
         let data = b"hello world";
         let a = HashAlgorithm::Xxh3_64.digest(data);
-        assert_eq!(a.as_bytes(), zenhash::xxh3_64(data).to_le_bytes());
+        assert_eq!(a.as_bytes(), zenhash::xxh3_64(data).to_be_bytes());
+        assert_eq!(a.low_u64(), zenhash::xxh3_64(data));
+        assert_eq!(
+            alloc::format!("{a:x}"),
+            alloc::format!("{:016x}", zenhash::xxh3_64(data))
+        );
         let b = HashAlgorithm::Xxh3_128.digest(data);
-        assert_eq!(b.as_bytes(), zenhash::xxh3_128(data).to_le_bytes());
+        assert_eq!(b.as_bytes(), zenhash::xxh3_128(data).to_be_bytes());
+        assert_eq!(b.low_u64(), zenhash::xxh3_128(data) as u64);
+        assert_eq!(
+            alloc::format!("{b:x}"),
+            alloc::format!("{:032x}", zenhash::xxh3_128(data))
+        );
         assert_eq!(
             Digest::from_slot(HashAlgorithm::Xxh3_128, &b.to_slot()),
             Some(b)

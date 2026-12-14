@@ -57,7 +57,7 @@ def identity(path):
     with path.open("rb") as source:
         for part in iter(lambda: source.read(1 << 20), b""):
             digest.update(part)
-    return {"id": 1, "bytes": digest.intdigest().to_bytes(16, "little").hex()}
+    return {"id": 1, "bytes": digest.hexdigest()}
 
 
 def thumbnail(source, target):

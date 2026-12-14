@@ -453,11 +453,11 @@ mod tests {
         preimage.extend_from_slice(&[2, 8]);
         assert_eq!(
             &result[..8],
-            &xxhash_rust::xxh3::xxh3_64(&preimage).to_le_bytes()
+            &xxhash_rust::xxh3::xxh3_64(&preimage).to_be_bytes()
         );
         assert_eq!(
             &result[8..],
-            &xxhash_rust::xxh3::xxh3_128(&preimage).to_le_bytes()
+            &xxhash_rust::xxh3::xxh3_128(&preimage).to_be_bytes()
         );
     }
 

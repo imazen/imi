@@ -92,7 +92,7 @@ fn independent_hashes_cover_header_groups_and_trailing_index() {
                     let stop = ((i + 1) << k).min(covered.len() as u64) as usize;
                     assert_eq!(
                         &table[i as usize * 16..][..16],
-                        &xxhash_rust::xxh3::xxh3_128(&covered[start..stop]).to_le_bytes()
+                        &xxhash_rust::xxh3::xxh3_128(&covered[start..stop]).to_be_bytes()
                     );
                 }
                 assert_eq!(common::decode_all(&file, &info), raw);

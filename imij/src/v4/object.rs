@@ -133,7 +133,7 @@ impl SetupContext {
         Ok(Self::from_parts(&fields, immutable_setup))
     }
 
-    /// Canonical little-endian context bytes.
+    /// Canonical big-endian context bytes.
     pub const fn as_bytes(&self) -> &[u8; WIDTH] {
         &self.0
     }
@@ -517,13 +517,13 @@ mod tests {
         expected.extend_from_slice(&bytes[..end]);
         assert_eq!(
             &bytes[end..],
-            xxhash_rust::xxh3::xxh3_128(&expected).to_le_bytes()
+            xxhash_rust::xxh3::xxh3_128(&expected).to_be_bytes()
         );
         let mut setup = b"IMI/v4/setup\0".to_vec();
         setup.extend_from_slice(b"setup");
         assert_eq!(
             ctx.as_bytes(),
-            &xxhash_rust::xxh3::xxh3_128(&setup).to_le_bytes()
+            &xxhash_rust::xxh3::xxh3_128(&setup).to_be_bytes()
         );
     }
 

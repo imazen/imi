@@ -155,7 +155,7 @@ pub fn table_chunk(cov: &[u8], k: u8, width: u8) -> Vec<u8> {
     let size = usize::try_from(1u64 << k).unwrap_or(usize::MAX);
     for piece in cov.chunks(size) {
         let d = xxhash_rust::xxh3::xxh3_128(piece);
-        payload.extend_from_slice(&d.to_le_bytes()[..width as usize]);
+        payload.extend_from_slice(&d.to_be_bytes()[..width as usize]);
     }
     let mut c = b"cSUM".to_vec();
     put_varint(&mut c, payload.len() as u64 + 1);

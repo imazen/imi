@@ -366,7 +366,9 @@ canonical uvarints: first_record_id, page_record_count, data_start, data_bytes
 exact packed pIPG body
 ```
 
-The root's digest is the 128-bit XXH3 integer in little-endian byte order.
+The root's digest is the 128-bit XXH3 digest in upstream xxHash canonical
+big-endian byte order (`XXH128_canonicalFromHash`: `high64` big-endian in bytes
+`0..8`, `low64` big-endian in bytes `8..16`).
 The selected pREC must then carry the requested ID and expected native header.
 A forged root cannot silently redirect one tile to another valid tile merely
 by supplying its offset. This is an accidental-corruption/consistency check,
@@ -1259,7 +1261,8 @@ model switching or change Quick's algorithms.
 Modes 1 and 2 append exactly 16 XXH3-128 bytes to every framed model, unit,
 tile marker and ignorable object. Record length includes the trailer; the hash
 covers the encoded tag/length and body, excluding its own trailer. Bytes use
-the existing canonical little-endian digest representation. Mode 0 adds none.
+the canonical big-endian XXH3-128 digest representation
+(`XXH128_canonicalFromHash`). Mode 0 adds none.
 
 Object hash input is `IMI/v4/object`, a zero byte, the 16-byte setup context,
 then the exact encoded prefix/body. The context is XXH3-128 of `IMI/v4/setup`,
@@ -1325,8 +1328,8 @@ callers may use tighter envelope limits. IDs do not size allocations.
 
 | Suite | Meaning | Result bytes | Parameters |
 |---|---|---|---|
-| 0 | XXH3-64, unseeded/default secret, little-endian | 8 | empty |
-| 1 | XXH3-128, unseeded/default secret, little-endian | 16 | empty |
+| 0 | XXH3-64, unseeded/default secret, canonical big-endian (`XXH64_canonicalFromHash`) | 8 | empty |
+| 1 | XXH3-128, unseeded/default secret, canonical big-endian (`XXH128_canonicalFromHash`) | 16 | empty |
 | 2 | Unkeyed BLAKE3-256, in output order | 32 | empty |
 | 3 | Reserved for keyed BLAKE3 MAC | 32 | opaque |
 | 4 | Reserved for Ed25519 signature | 64 | opaque |
