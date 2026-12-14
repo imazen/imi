@@ -227,7 +227,7 @@ fn with_decoded_pixels<R>(
         }
         session.reset_usage();
         let res = session
-            .decode_into(data, &mut pixels[..total], stride)
+            .decode_into_threads(data, &mut pixels[..total], stride, 1)
             .map_err(js_err)
             .and_then(|info| f(&info, &pixels[..total]));
         if pixels.capacity() > MAX_RETAINED_DECODE_PIXELS {

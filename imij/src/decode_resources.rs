@@ -248,7 +248,8 @@ impl<C> DerefMut for V4ScratchGuard<'_, C> {
 
 impl<C> Drop for V4ScratchGuard<'_, C> {
     fn drop(&mut self) {
-        if let Some(s) = self.scratch.take() {
+        if let Some(mut s) = self.scratch.take() {
+            s.release_charge();
             let mut slot = self.session.v4_scratch.borrow_mut();
             if slot.is_none() {
                 *slot = Some(s);
@@ -733,6 +734,24 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         crate::v4::decode::into(data, out, stride, self).map(|(header, _)| header.info)
     }
 
+    /// Decode primary pixels directly into caller storage using up to `threads`
+    /// workers (`threads <= 1` runs serially directly into `out`, reusing this
+    /// session's retained decode scratch without an intermediate row-band copy).
+    /// Stride is in bytes.
+    pub fn decode_into_threads(
+        &mut self,
+        data: &[u8],
+        out: &mut [u8],
+        stride: usize,
+        threads: usize,
+    ) -> Result<ImageInfo, Error> {
+        self.begin(data)?;
+        crate::parse::header::header_version(data)?;
+        let _input = self.v4_precharged()?;
+        crate::v4::decode::run(data, out, stride, self, None, threads.max(1))
+            .map(|(header, _)| header.info)
+    }
+
     /// [`Self::decode_into`] reporting each lossless unit to a live `pulse`.
     pub(crate) fn decode_into_observed(
         &mut self,
@@ -1022,7 +1041,7 @@ impl Drop for V4Retained {
 /// must cover every buffer that can stay allocated across calls for that key.
 pub(crate) struct V4Scratch<T, K> {
     value: T,
-    live: Option<(K, V4Retained)>,
+    live: Option<(K, Option<V4Retained>)>,
 }
 
 impl<T: Default, K> Default for V4Scratch<T, K> {
@@ -1034,6 +1053,16 @@ impl<T: Default, K> Default for V4Scratch<T, K> {
     }
 }
 
+impl<T, K> V4Scratch<T, K> {
+    /// Release the active call's retained memory charge while keeping warm
+    /// backing buffers intact for the next call with the same shape key.
+    pub(crate) fn release_charge(&mut self) {
+        if let Some((_, charge)) = &mut self.live {
+            *charge = None;
+        }
+    }
+}
+
 impl<T: Default, K: PartialEq> V4Scratch<T, K> {
     pub(crate) fn prepare<C: Fn() -> bool + Sync>(
         &mut self,
@@ -1041,12 +1070,24 @@ impl<T: Default, K: PartialEq> V4Scratch<T, K> {
         bytes: u128,
         session: &DecodeSession<C>,
     ) -> Result<&mut T, Error> {
-        if !self.live.as_ref().is_some_and(|(old, _)| *old == key) {
-            // Drop old buffers before refunding their charge or admitting a
-            // different shape. Even on a failed decode all live buffers stay charged.
-            *self = Self::default();
-            self.live = Some((key, session.v4_working(bytes)?.retain()?));
+        if let Some((old, charge)) = &mut self.live
+            && *old == key
+        {
+            if charge.is_none() {
+                match session.v4_working(bytes).and_then(V4Working::retain) {
+                    Ok(retained) => *charge = Some(retained),
+                    Err(err) => {
+                        *self = Self::default();
+                        return Err(err);
+                    }
+                }
+            }
+            return Ok(&mut self.value);
         }
+        // Drop old buffers before refunding their charge or admitting a
+        // different shape. Even on a failed decode all live buffers stay charged.
+        *self = Self::default();
+        self.live = Some((key, Some(session.v4_working(bytes)?.retain()?)));
         Ok(&mut self.value)
     }
 }

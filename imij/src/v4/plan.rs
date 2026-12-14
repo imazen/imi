@@ -679,6 +679,9 @@ impl<'a> Rows<'a> {
     pub(crate) fn info(&self) -> &ImageInfo {
         &self.plan.info
     }
+    pub(crate) fn scratch_mut(&mut self) -> &mut super::decode::DecodeScratch {
+        &mut self.scratch
+    }
     pub(crate) fn description(&self) -> (crate::Header, crate::Metadata) {
         (self.plan.header.clone(), self.plan.metadata.clone())
     }

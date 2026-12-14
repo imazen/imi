@@ -90,6 +90,13 @@ pub(crate) struct DecodeScratch {
     pub(crate) lossy: crate::lossy::v4::LossyAcScratch,
 }
 
+impl DecodeScratch {
+    pub(crate) fn release_charge(&mut self) {
+        self.numeric.release_charge();
+        self.lossy.release_charge();
+    }
+}
+
 impl GroupWork<'_> {
     pub(crate) fn id(&self) -> u64 {
         match self {
@@ -169,7 +176,6 @@ impl GroupWork<'_> {
     }
 }
 impl<'a, 's, C: Fn() -> bool + Sync> ImageFile<'a, 's, C> {
-    #[cfg(feature = "std")]
     fn open(data: &'a [u8], session: &'s DecodeSession<C>) -> Result<Self, Error> {
         let file = super::file::parse_file(data, session)?;
         Self::from_parsed(file, data.len(), session, None)
@@ -290,6 +296,8 @@ pub(crate) fn observed<C: Fn() -> bool + Sync>(
         }
         Ok(())
     };
+    let mut scratch_guard = session.v4_scratch_guard();
+    core::mem::swap(&mut *scratch_guard, rows.scratch_mut());
     let result = (|| {
         for y in 0..info.height as usize {
             let row = &mut output[y * stride..][..info.row_bytes()];
@@ -303,6 +311,8 @@ pub(crate) fn observed<C: Fn() -> bool + Sync>(
         check()?;
         Ok(rows.description())
     })();
+    core::mem::swap(&mut *scratch_guard, rows.scratch_mut());
+    drop(scratch_guard);
     session.v4_restore(rows.resume())?;
     result
 }
@@ -323,8 +333,7 @@ pub(crate) fn parsed_into<C: Fn() -> bool + Sync>(
     run_file(file, output, stride, session, None, workers).map(|(header, _)| header.info)
 }
 
-#[cfg(feature = "std")]
-fn run<C: Fn() -> bool + Sync>(
+pub(crate) fn run<C: Fn() -> bool + Sync>(
     data: &[u8],
     output: &mut [u8],
     stride: usize,
@@ -332,6 +341,7 @@ fn run<C: Fn() -> bool + Sync>(
     pulse: Option<&dyn Pulse>,
     requested: usize,
 ) -> Result<(Header, Metadata), Error> {
+    let _models = session.v4_model_scope();
     let file = ImageFile::open(data, session)?;
     run_file(file, output, stride, session, pulse, requested)
 }
