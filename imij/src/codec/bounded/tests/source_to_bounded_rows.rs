@@ -42,7 +42,9 @@ fn scratch(dir: &Path) -> (usize, u64) {
     std::fs::read_dir(dir)
         .unwrap()
         .fold((0, 0), |(files, bytes), entry| {
-            (files + 1, bytes + entry.unwrap().metadata().unwrap().len())
+            // Windows directory entries can cache the size of an open file.
+            let file = std::fs::File::open(entry.unwrap().path()).unwrap();
+            (files + 1, bytes + file.metadata().unwrap().len())
         })
 }
 
