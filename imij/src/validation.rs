@@ -801,11 +801,17 @@ fn gain_image(
     zenmeta::gainmap::parse_iso21496_metadata(&metadata, zenmeta::gainmap::Iso21496Format::JxlJhgm)
         .map_err(|_| Error::Corrupt("gain map parameters"))?;
     let flags = r.varint()?;
-    if flags & !3 != 0 {
+    if flags & !7 != 0 {
         return Err(Error::Unsupported("unknown gain map fields"));
     }
-    if flags & 1 != 0 && r.bytes(4)?[3] > 1 {
-        return Err(Error::Corrupt("gain map range flag"));
+    if flags & 1 != 0 {
+        let cicp = crate::container::gain_map_cicp(r.bytes(4)?.try_into().unwrap())?;
+        if flags & 4 != 0 {
+            let len = usize::try_from(r.varint()?).map_err(|_| Error::TooLarge)?;
+            crate::ParametricCicp::parse(r.bytes(len)?)?.validate_color_fields(cicp, true)?;
+        }
+    } else if flags & 4 != 0 {
+        return Err(Error::Corrupt("gMAP alt_parametric_cicp requires alt_cicp"));
     }
     if flags & 2 != 0 {
         let n = r.varint()?;

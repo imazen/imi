@@ -667,6 +667,17 @@ fn gain_map_and_planeset_parametric_cicp_parity() {
     );
     assert_eq!(gm.alt_icc.as_deref(), Some(&[1u8, 2, 3, 4][..]));
 
+    #[cfg(feature = "std")]
+    let validate = |bytes: &[u8]| {
+        imij::validation::validate(
+            &mut imij::planes::SliceReader::new(bytes),
+            &mut std::io::Cursor::new(Vec::new()),
+            &imij::validation::ValidationLimits::default(),
+        )
+    };
+    #[cfg(feature = "std")]
+    assert_eq!(validate(&encoded).unwrap().images, 2);
+
     // gMAP bit 2 without bit 0 -> Corrupt.
     let (head, mut chunks) = common::parts(&encoded);
     let gmap_chunk = chunks.iter_mut().find(|(t, _)| t == b"gMAP").unwrap();
@@ -687,6 +698,9 @@ fn gain_map_and_planeset_parametric_cicp_parity() {
         imij::probe(&bad_file).map_err(|err| err.decompose().0),
         Err(Error::Corrupt(_))
     ));
+
+    #[cfg(feature = "std")]
+    assert!(matches!(validate(&bad_file), Err(Error::Corrupt(_))));
 
     // PlaneSet per-plane parametric_cicp + YCbCr-role planes with MC != 0.
     let mut pb = imij::planes::PlaneSetBuilder::new(&gm_img).unwrap();

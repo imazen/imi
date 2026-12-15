@@ -760,6 +760,18 @@ fn gain_map_bytes(g: &GainMap) -> Result<Vec<u8>, Error> {
     Ok(b)
 }
 
+pub(crate) fn gain_map_cicp(c: &[u8; 4]) -> Result<Cicp, Error> {
+    if c[3] > 1 {
+        return Err(Error::Corrupt("gMAP alt_cicp range"));
+    }
+    Ok(Cicp {
+        color_primaries: c[0],
+        transfer_characteristics: c[1],
+        matrix_coefficients: c[2],
+        full_range: c[3] != 0,
+    })
+}
+
 /// A gain map chunk; `Ok(None)` for a version this decoder does not know or
 /// metadata it cannot parse (the chunk is ancillary: the base image still
 /// decodes, and the bytes are kept as a raw chunk). Explicit `alt_parametric_cicp`
@@ -798,15 +810,7 @@ fn parse_gain_map(body: &[u8]) -> Result<Option<GainMap>, Error> {
         let Ok(c) = r.bytes(4) else {
             return Ok(None);
         };
-        if c[3] > 1 {
-            return Err(Error::Corrupt("gMAP alt_cicp range"));
-        }
-        Some(Cicp {
-            color_primaries: c[0],
-            transfer_characteristics: c[1],
-            matrix_coefficients: c[2],
-            full_range: c[3] != 0,
-        })
+        Some(gain_map_cicp(c.try_into().unwrap())?)
     } else {
         None
     };
