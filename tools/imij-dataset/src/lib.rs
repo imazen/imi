@@ -101,26 +101,28 @@ impl<S: ReadAt> Dataset<S> {
             return Err(invalid("encoded image exceeds the dataset limit"));
         }
         #[cfg(feature = "native")]
-        if let Some(cache) = &self.cache
+        let writable_cache = if let Some(cache) = &self.cache
             && entry.access_policy().is_none()
         {
             // Admit access through the archive before consulting the shared disk cache.
             self.reader.entry_source(entry).map_err(traced)?;
-            if let Ok(Some(data)) = cache.get(entry, &how_far::NoPulse) {
-                return Ok(data);
+            match cache.get(entry, &how_far::NoPulse) {
+                Ok(Some(data)) => return Ok(data),
+                Ok(None) => Some(cache),
+                Err(_) => None,
             }
-        }
+        } else {
+            None
+        };
         let data = self
             .reader
             .read_entry_bounded(entry, self.max_encoded)
             .map_err(traced)?;
         #[cfg(feature = "native")]
-        if let Some(cache) = &self.cache
-            && entry.access_policy().is_none()
-        {
+        if let Some(cache) = writable_cache {
             // The archive has already verified these bytes. Scoring can
             // continue if the optional cache filesystem is unavailable.
-            let _ = cache.put(entry, &data);
+            let _ = cache.put(entry, &data, cache::LockWait::Scoring, &how_far::NoPulse);
         }
         Ok(data)
     }
@@ -140,9 +142,15 @@ impl<S: ReadAt> Dataset<S> {
         {
             self.reader.entry_source(&entry).map_err(traced)?;
             check_stop(pulse)?;
-            let cached = cache.get(&entry, pulse);
+            let cached = match cache.get(&entry, pulse) {
+                Ok(data) => data,
+                Err(error) if error.error().kind() == io::ErrorKind::Interrupted => {
+                    return Err(error);
+                }
+                Err(_) => None,
+            };
             check_stop(pulse)?;
-            if let Ok(Some(data)) = cached {
+            if let Some(data) = cached {
                 for chunk in data.chunks(64 * 1024) {
                     check_stop(pulse)?;
                     sink.write_all(chunk).map_err(traced)?;
@@ -175,7 +183,7 @@ impl<S: ReadAt> Dataset<S> {
                 if !cache.admits(&entry) {
                     continue;
                 }
-                let stored = if cache.contains(&entry)? {
+                let stored = if cache.contains(&entry, pulse)? {
                     true
                 } else if entry.len() <= self.max_encoded as u64 {
                     let data = self
@@ -183,9 +191,9 @@ impl<S: ReadAt> Dataset<S> {
                         .read_entry_bounded(&entry, self.max_encoded)
                         .map_err(traced)?;
                     check_stop(pulse)?;
-                    cache.put(&entry, &data)?
+                    cache.put(&entry, &data, cache::LockWait::Explicit, pulse)?
                 } else {
-                    cache.fill(&entry, |sink| {
+                    cache.fill(&entry, pulse, |sink| {
                         self.reader
                             .copy_to_with_pulse(&entry, sink, pulse)
                             .map_err(traced)
