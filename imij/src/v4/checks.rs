@@ -346,12 +346,29 @@ impl OwnedChecks {
         bytes: &[u8],
         session: &crate::decode_resources::DecodeSession<C>,
     ) -> Result<Option<Arc<Self>>, Error> {
-        if bytes.is_empty() {
-            return Ok(None);
-        }
-        let (checks, used) = Checks::read(bytes, CheckLimits::default())?;
+        let (checks, used) = if bytes.is_empty() {
+            (Checks::default(), 0)
+        } else {
+            Checks::read(bytes, CheckLimits::default())?
+        };
         if used != bytes.len() {
             return Err(Error::Corrupt("V4 integrity setup trailing bytes"));
+        }
+        if let Some((scope, suite_id)) = session.v4_required_scoped_check() {
+            let list = checks.list(scope);
+            session.adapter_work(list.len() as u128)?;
+            let descriptor = list
+                .iter()
+                .find(|check| check.suite_id == suite_id)
+                .ok_or(Error::Unsupported("required V4 integrity suite is absent"))?;
+            if descriptor.algorithm().is_none() {
+                return Err(Error::Unsupported(
+                    "required V4 integrity suite is unsupported",
+                ));
+            }
+        }
+        if bytes.is_empty() {
+            return Ok(None);
         }
         #[cfg(all(feature = "lab", feature = "std"))]
         if crate::trace::on() {

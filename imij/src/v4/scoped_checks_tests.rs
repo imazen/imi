@@ -37,6 +37,23 @@ fn manifest(flags: u8) -> Vec<u8> {
     .unwrap();
     bytes
 }
+
+fn declaration_offset(encoded: &[u8], flags: u8) -> usize {
+    let declarations = manifest(flags);
+    let session = DecodeSession::new(DecodePolicy::default());
+    let file = super::file::parse_file(encoded, &session).unwrap();
+    let mut data = crate::ByteReader::new(file.data);
+    let len = data.var_usize().unwrap();
+    let setup = data.bytes(len).unwrap();
+    let mut positions = setup
+        .windows(declarations.len())
+        .enumerate()
+        .filter_map(|(i, bytes)| (bytes == declarations).then_some(i));
+    let at = setup.as_ptr() as usize - encoded.as_ptr() as usize + positions.next().unwrap();
+    assert_eq!(positions.next(), None);
+    at
+}
+
 fn fixture(
     sample: SampleType,
     quick: bool,
@@ -339,11 +356,23 @@ fn scoped_lossy_tags_hash_reconstruction_and_preserve_both_entropy_coders() {
             .unwrap();
         let expected = crate::v1::decode(&original).unwrap().1;
         assert_ne!(source, expected);
+        let required =
+            DecodePolicy::default().with_required_scoped_check(CheckScope::GroupPixels, 1);
+        assert!(matches!(
+            DecodeSession::new(required).decode_raw(&original),
+            Err(Error::Unsupported("required V4 integrity suite is absent"))
+        ));
         for flags in 1..8 {
             let bytes = manifest(flags);
             let checks = Checks::read(&bytes, CheckLimits::default()).unwrap().0;
             let session = DecodeSession::new(DecodePolicy::default());
             let encoded = add_scoped_checks(&original, checks, &session, 8 << 20).unwrap();
+            if flags & 1 != 0 {
+                assert_eq!(
+                    DecodeSession::new(required).decode_raw(&encoded).unwrap().1,
+                    expected
+                );
+            }
             for workers in [1, 2, 4, 8] {
                 let mut output = vec![0xa7; expected.len()];
                 crate::v1::decode_into_threads(&encoded, &mut output, info.row_bytes(), workers)
@@ -512,19 +541,7 @@ fn strict_validation_requires_all_scoped_checks() {
             ))
         ));
 
-        let declarations = manifest(flag);
-        let session = DecodeSession::new(DecodePolicy::default());
-        let file = super::file::parse_file(&encoded, &session).unwrap();
-        let mut data = crate::ByteReader::new(file.data);
-        let len = data.var_usize().unwrap();
-        let setup = data.bytes(len).unwrap();
-        let mut positions = setup
-            .windows(declarations.len())
-            .enumerate()
-            .filter_map(|(i, bytes)| (bytes == declarations).then_some(i));
-        let manifest_at =
-            setup.as_ptr() as usize - encoded.as_ptr() as usize + positions.next().unwrap();
-        assert_eq!(positions.next(), None);
+        let manifest_at = declaration_offset(&encoded, flag);
         let mut unknown = encoded;
         unknown[manifest_at + 2] = 99;
         unknown[manifest_at + 5] = 100;
@@ -535,6 +552,98 @@ fn strict_validation_requires_all_scoped_checks() {
                 "V4 integrity suite in strict validation"
             ))
         );
+    }
+}
+
+#[test]
+fn caller_required_suite_checks_presence_support_and_results_within_limits() {
+    const ABSENT: Error = Error::Unsupported("required V4 integrity suite is absent");
+    const UNSUPPORTED: Error = Error::Unsupported("required V4 integrity suite is unsupported");
+
+    for (flag, scope) in [
+        (1, CheckScope::GroupPixels),
+        (2, CheckScope::TilePixels),
+        (4, CheckScope::EncodedObject),
+    ] {
+        let encode = |flags| fixture(SampleType::U8, false, flags, ObjectIntegrity::None);
+        let (info, pixels, stride, valid) = encode(flag);
+        let row_bytes = info.row_bytes();
+        let packed: Vec<_> = (0..info.height as usize)
+            .flat_map(|y| pixels[y * stride..][..row_bytes].iter().copied())
+            .collect();
+        let (_, _, _, bare) = encode(0);
+        let (_, _, _, other_scope) = encode(7 ^ flag);
+        let mut unsupported = valid.clone();
+        let at = declaration_offset(&unsupported, flag);
+        // Replace suite 1 with an opaque suite of the same width. The
+        // supported XXH3-64 sibling must not satisfy a requirement for it.
+        unsupported[at + 5] = 99;
+        let mut corrupt = valid.clone();
+        corrupt_tag(&mut corrupt, scope);
+        let mismatch = if scope == CheckScope::EncodedObject {
+            Error::Corrupt("V4 encoded check mismatch")
+        } else {
+            Error::Corrupt("V4 pixel check mismatch")
+        };
+        let policy = DecodePolicy::default()
+            .with_max_input_bytes(64 << 10)
+            .with_max_header_bytes(4 << 10)
+            .with_max_metadata_bytes(8 << 10)
+            .with_max_units(512)
+            .with_max_work_units(1 << 24)
+            .with_max_working_bytes(8 << 20)
+            .with_output_limits(crate::Limits {
+                max_pixels: 41 * 31,
+                max_bytes: packed.len() as u64,
+                verify_checksum: false,
+            });
+
+        for (file, suite, expected) in [
+            (&bare, 1, Some(ABSENT)),
+            (&other_scope, 1, Some(ABSENT)),
+            (&unsupported, 1, Some(ABSENT)),
+            (&unsupported, 99, Some(UNSUPPORTED)),
+            (&corrupt, 1, Some(mismatch)),
+            (&valid, 1, None),
+        ] {
+            let policy = policy
+                .with_required_scoped_check(scope, suite)
+                .with_scoped_pixel_checks(false, false);
+            for workers in [1, 2] {
+                let mut output = vec![0xa7; packed.len()];
+                let mut session = DecodeSession::new(policy);
+                let result = session.decode_into_threads_raw(file, &mut output, row_bytes, workers);
+                assert_eq!(result.as_ref().err(), expected.as_ref(), "{scope:?}");
+                if expected.is_none() {
+                    assert_eq!(output, packed);
+                } else if expected == Some(ABSENT) || expected == Some(UNSUPPORTED) {
+                    assert!(output.iter().all(|&byte| byte == 0xa7));
+                }
+            }
+
+            let mut output = Vec::new();
+            let mut session = DecodeSession::new(policy);
+            let result = session.decode_reader_raw(&file[..], |_, _, row| {
+                output.extend_from_slice(row);
+                Ok(())
+            });
+            assert_eq!(result.as_ref().err(), expected.as_ref(), "{scope:?}");
+            if expected.is_none() {
+                assert_eq!(output, packed);
+            } else if expected == Some(ABSENT) || expected == Some(UNSUPPORTED) {
+                assert!(output.is_empty());
+            }
+        }
+        let mut opaque = unsupported;
+        opaque[at + 2] = 98;
+        let mut permissive = DecodeSession::new(policy);
+        assert_eq!(permissive.decode_raw(&opaque).unwrap().1, packed);
+        let mut too_tight = DecodeSession::new(
+            policy
+                .with_required_scoped_check(scope, 1)
+                .with_max_input_bytes(valid.len() as u64 - 1),
+        );
+        assert!(matches!(too_tight.decode_raw(&valid), Err(Error::TooLarge)));
     }
 }
 

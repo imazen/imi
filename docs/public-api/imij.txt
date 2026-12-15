@@ -183,6 +183,7 @@ pub fn imij::decode_resources::DecodePolicy::with_max_work_units(self, u64) -> S
 pub fn imij::decode_resources::DecodePolicy::with_max_working_bytes(self, u64) -> Self
 pub fn imij::decode_resources::DecodePolicy::with_metadata_limits(self, imij::MetadataLimits) -> Self
 pub fn imij::decode_resources::DecodePolicy::with_output_limits(self, imij::Limits) -> Self
+pub fn imij::decode_resources::DecodePolicy::with_required_scoped_check(self, imij::v4::CheckScope, u64) -> Self
 pub fn imij::decode_resources::DecodePolicy::with_scoped_pixel_checks(self, bool, bool) -> Self
 pub fn imij::decode_resources::DecodePolicy::with_security_profile(self, imij::SecurityProfile) -> Self
 pub fn imij::decode_resources::DecodePolicy::with_v4_profile(self, imij::v4::CodingProfile) -> Self
