@@ -47,8 +47,8 @@ The [PyTorch pair loader](examples/torch_pairs.py) produces a
 spawned DataLoader with one native reader per worker and one read call per
 minibatch. For remote scoring, give every worker the same quoted strong ETag
 from the selected archive generation. The native reader checks it on the first
-HTTP request as well as later reads. If using a disk cache in a multiprocess
-caller, give each cache owner a separate directory.
+HTTP request as well as later reads. Multiprocess callers can share one local
+disk cache by giving each worker the same directory and limits.
 
 ## Rust
 
@@ -84,10 +84,24 @@ positional source, typically from a worker with access to the host range broker.
 
 ## Cache and prefetch
 
-A `DiskCache` is optional and has one process owner. Its limits count files and
-logical payload bytes, including in-progress writes. Pass a shared cache to the
-native Rust readers, or set `cache_dir` and `cache_bytes` in Python. Use a
-dedicated directory for data eligible for disk storage. `prefetch_entries`
-accepts explicit archive keys and caches whole verified entries. It can run on
-a separate reader or Python thread. The current sparse sequence path continues
-to use positional reads, including when a whole entry was prefetched.
+The optional `DiskCache` stores verified archive entries in up to eight pack
+files. The total is at most 12 files per cache, including locks, the cache tag
+and a staging file. Old packs rotate out as new entries fill the cache.
+The byte quota covers stored and staged payloads. Pack headers add at most
+41 bytes per record plus fixed headers. Each hit checks the archive digest.
+
+Use one local root and matching quotas across workers. Set `cache_dir`,
+`cache_bytes` (default 1 GiB) and `cache_entries` (default 262,144) in Python.
+Rust callers can open or clone a `DiskCache` with the same limits. The managed
+`imij-cache-v2` child carries `CACHEDIR.TAG`. Use a directory for data eligible
+for disk storage. For a new budget, choose a new root or clear the cache with
+all readers stopped. Choose a fresh root when switching from the earlier
+one-file-per-entry cache.
+
+`prefetch_entries` accepts explicit archive keys and caches whole verified
+entries. A separate reader or Python thread can prefetch concurrently.
+The returned count reports admissions. A streaming fill reserves the one
+staging file until the archive verifies the entry or the writer gives up.
+Scoring can read through to the original archive when the optional cache
+filesystem is unavailable. Prefetch reports cache I/O failures to its caller.
+The sparse sequence path continues to use positional reads.
