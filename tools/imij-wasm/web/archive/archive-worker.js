@@ -1,14 +1,13 @@
-import init, {RangeArchive, decodeRgba} from '../dist/pkg-simd/imij.js';
+import init, {RangeArchive, decodeRgba} from '../dist/pkg-archive/imij.js';
 import {HttpRangeSource} from '../gigapixel/range-source.js';
 import {mergeAdjacent} from '../gigapixel/prefetch.js';
 import {ARCHIVE_CACHE_BYTES, rangeDemand} from './range-demand.js';
 import {PROFILE, CATALOG_BYTES, PAGE_BYTES, ITEM_BYTES, THUMBNAIL_BYTES,
-        attribute, parseCatalog, parsePage, pageKey, key} from './catalog.js';
+        attribute, isImi, parseCatalog, parsePage, pageKey, key} from './catalog.js';
 
 const ready = init();
 const options = {cacheMode: 'default', multipart: false, capacity: ARCHIVE_CACHE_BYTES};
 const previews = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/bmp', 'image/avif']);
-const imijMimes = new Set(['image/imi', 'image/imij', 'image/x-imi', 'application/vnd.imij']);
 let session;
 
 async function openSource(input) {
@@ -57,8 +56,7 @@ function mime(entry) {
 function imijPreview(entry, media) {
   if (!entry.width || !entry.height) return false;
   const name = attribute(entry, 'format') || entry.name || '';
-  return !media || imijMimes.has(media) ||
-    (media === 'application/octet-stream' && /(?:^|\.)imij?$/i.test(name));
+  return !media || isImi(media, name);
 }
 
 function requireEntry(entry, asset) {
@@ -136,6 +134,13 @@ const handlers = {
     const [entry] = await session.entries([asset.key]);
     requireEntry(entry, asset);
     return fetchAsset(asset, true);
+  },
+  async png(asset) {
+    const [entry] = await session.entries([asset.key]);
+    requireEntry(entry, asset);
+    const ordinal = asset.ordinal === undefined ? undefined : key(asset.ordinal);
+    const bytes = await session.demand(() => session.reader.exportPng(key(asset.key), ordinal));
+    return {bytes};
   },
   async pair(pair) {
     const assets = [pair.reference, pair.distorted];

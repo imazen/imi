@@ -185,38 +185,8 @@ impl RangeArchive {
         include_icc: Option<bool>,
         raw_layout: Option<bool>,
     ) -> Result<Object, JsError> {
-        let entry = self.entry(key)?;
-        let mut limits = imij::Limits::DEFAULT;
-        limits.max_bytes = MAX_PAYLOAD as u64;
-        let index = match SequenceIndexRef::from_metadata(entry.metadata()) {
-            Ok(index) => index,
-            Err(_)
-                if matches!(
-                    entry.metadata().attributes().get("imij.sequence-index"),
-                    Some(Value::Bytes(bytes)) if bytes.len() == 25 && bytes[0] == 1
-                ) =>
-            {
-                None
-            }
-            Err(error) => return Err(js_err(error)),
-        };
-        let (info, pixels, icc) = if index.is_some() && include_icc == Some(true) {
-            self.reader
-                .decode_indexed_item_verified_with_icc(&entry, ordinal, 16, MAX_PAYLOAD, &limits, 1)
-                .map_err(js_err)?
-        } else if index.is_some() {
-            let (info, pixels) = self
-                .reader
-                .decode_indexed_item_verified(&entry, ordinal, 16, MAX_PAYLOAD, &limits, 1)
-                .map_err(js_err)?;
-            (info, pixels, None)
-        } else {
-            let file = self
-                .reader
-                .read_entry_bounded(&entry, MAX_PAYLOAD)
-                .map_err(js_err)?;
-            decode_buffered_item(&file, ordinal, &limits).map_err(js_err)?
-        };
+        let ((info, pixels, icc), indexed) =
+            self.read_item(key, ordinal, include_icc == Some(true))?;
         let result = Object::new();
         set_info(&result, &info);
         set(&result, "stride", info.row_bytes() as u32);
@@ -248,7 +218,7 @@ impl RangeArchive {
         } else if include_icc == Some(true) || raw_layout == Some(true) {
             if raw_layout == Some(true)
                 && include_icc != Some(true)
-                && index.is_some()
+                && indexed
                 && !info.has_specified_cicp()
             {
                 set(&result, "needsIccLookup", true);
@@ -258,9 +228,66 @@ impl RangeArchive {
         }
         Ok(result)
     }
+
+    /// Encode native scoring samples. A required profile lookup must complete
+    /// before creating a PNG, even when the raw download could omit the profile.
+    #[cfg(feature = "archive-png")]
+    #[wasm_bindgen(js_name = exportPng)]
+    pub fn export_png(&mut self, key: u64, ordinal: Option<u64>) -> Result<Vec<u8>, JsError> {
+        let (info, pixels, icc) = if let Some(ordinal) = ordinal {
+            self.read_item(key, ordinal, true)?.0
+        } else {
+            let file = self.read_entry(key, MAX_PAYLOAD)?;
+            let mut limits = imij::Limits::DEFAULT;
+            limits.max_bytes = MAX_PAYLOAD as u64;
+            decode_buffered_item(&file, 0, &limits).map_err(js_err)?
+        };
+        crate::archive_png::encode(&info, &pixels, icc).map_err(js_err)
+    }
 }
 
 impl RangeArchive {
+    fn read_item(
+        &mut self,
+        key: u64,
+        ordinal: u64,
+        include_icc: bool,
+    ) -> Result<(DecodedItem, bool), JsError> {
+        let entry = self.entry(key)?;
+        let mut limits = imij::Limits::DEFAULT;
+        limits.max_bytes = MAX_PAYLOAD as u64;
+        let index = match SequenceIndexRef::from_metadata(entry.metadata()) {
+            Ok(index) => index,
+            Err(_)
+                if matches!(
+                    entry.metadata().attributes().get("imij.sequence-index"),
+                    Some(Value::Bytes(bytes)) if bytes.len() == 25 && bytes[0] == 1
+                ) =>
+            {
+                None
+            }
+            Err(error) => return Err(js_err(error)),
+        };
+        let item = if index.is_some() && include_icc {
+            self.reader
+                .decode_indexed_item_verified_with_icc(&entry, ordinal, 16, MAX_PAYLOAD, &limits, 1)
+                .map_err(js_err)?
+        } else if index.is_some() {
+            let (info, pixels) = self
+                .reader
+                .decode_indexed_item_verified(&entry, ordinal, 16, MAX_PAYLOAD, &limits, 1)
+                .map_err(js_err)?;
+            (info, pixels, None)
+        } else {
+            let file = self
+                .reader
+                .read_entry_bounded(&entry, MAX_PAYLOAD)
+                .map_err(js_err)?;
+            decode_buffered_item(&file, ordinal, &limits).map_err(js_err)?
+        };
+        Ok((item, index.is_some()))
+    }
+
     fn entry(&mut self, key: u64) -> Result<Entry, JsError> {
         self.reader
             .get(key)
