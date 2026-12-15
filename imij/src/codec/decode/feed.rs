@@ -27,7 +27,7 @@ struct Shared {
     start: usize,
     capacity: usize,
     eof: bool,
-    row: Option<PixelBuffer>,
+    row: Option<PixelBuf>,
     ready: bool,
     y: u32,
     image: Option<ImageInfo>,
@@ -125,20 +125,39 @@ impl Rows for Transport {
         if buffer.is_none() {
             // Color metadata may follow DATA. Describe storage, without assigning
             // CICP or ICC authority before final metadata is available.
-            let (_, mut descriptor) = common_info(info, &Metadata::default())?;
-            descriptor.transfer = zenpixels::TransferFunction::Unknown;
-            descriptor.primaries = zenpixels::ColorPrimaries::Unknown;
-            let bytes = descriptor
-                .aligned_stride(info.width)
-                .checked_add(descriptor.min_alignment() - 1)
+            let (_, format) = common_info(info, &Metadata::default())?;
+            let layout = format.layout();
+            let alpha = format.alpha();
+            let provisional_color = match info.channels {
+                crate::Channels::Oklab | crate::Channels::OklabAlpha => ColorSpace::oklab(alpha),
+                crate::Channels::Cmyk => ColorSpace::cmyk(false, alpha, None),
+                crate::Channels::Gray | crate::Channels::GrayAlpha => ColorSpace::gray(
+                    Transfer::Unknown,
+                    format.range().unwrap_or(SignalRange::Full),
+                    alpha,
+                    None,
+                ),
+                _ => ColorSpace::rgb(
+                    Primaries::Unknown,
+                    Transfer::Unknown,
+                    format.range().unwrap_or(SignalRange::Full),
+                    alpha,
+                    None,
+                ),
+            };
+            let provisional = PixelFormat::new(layout, provisional_color)
+                .map_err(|_| Error::Unsupported("provisional pixel format"))?;
+            let bytes = layout
+                .aligned_stride(info.width, zenpixels::RowAlign::Tight)
+                .map_err(|_| Error::TooLarge)?
+                .checked_add(layout.min_alignment() - 1)
                 .ok_or(Error::TooLarge)?;
             self.budget.capacity(bytes)?;
-            buffer =
-                Some(PixelBuffer::try_new(info.width, 1, descriptor).map_err(|_| Error::TooLarge)?);
+            buffer = Some(PixelBuf::new(info.width, 1, provisional).map_err(|_| Error::TooLarge)?);
         }
         self.budget.copy_work(pixels.len())?;
         let mut buffer = buffer.unwrap();
-        buffer.as_slice_mut().row_mut(0).copy_from_slice(pixels);
+        buffer.as_view_mut().row_mut(0).copy_from_slice(pixels);
         {
             let mut s = self.shared.lock().map_err(|_| Error::Cancelled)?;
             s.image = Some(info.clone());
@@ -180,7 +199,7 @@ pub struct FeedDecoder {
     job: DecodeRequest,
     transport: Transport,
     operation: Option<Operation>,
-    row: Option<PixelBuffer>,
+    row: Option<PixelBuf>,
     status: FeedStatus,
     info: Option<zencodec::ImageInfo>,
     native: Option<DecodedMetadata>,
@@ -201,7 +220,7 @@ impl DecodeRequest {
             policy = policy.cap_working(max);
         }
         let limits = policy.output_limits();
-        let budget = Budget::new(policy, self.stop.clone(), self.limits)?;
+        let budget = Budget::new(policy, self.pulse.clone(), self.limits)?;
         budget.capacity(size_of::<FeedDecoder>() + size_of::<Shared>() + 128)?;
         budget.capacity(input_capacity)?;
         let mut input = Vec::new();
@@ -400,9 +419,9 @@ impl FeedDecoder {
         Ok(self.status)
     }
     /// Borrow the current provisional row until the next mutable operation.
-    pub fn row(&mut self) -> Result<Option<zenpixels::PixelSlice<'_>>, DecodeError> {
+    pub fn row(&mut self) -> Result<Option<zenpixels::PixelView<'_>>, DecodeError> {
         self.check()?;
-        Ok(self.row.as_ref().map(PixelBuffer::as_slice))
+        Ok(self.row.as_ref().map(PixelBuf::as_view))
     }
     /// Parsed native storage and dimensions. Color metadata is not final yet.
     pub fn native_header(&self) -> Option<ImageInfo> {
@@ -472,10 +491,7 @@ mod tests {
                         assert_eq!(y, row);
                         row += 1;
                         let px = decoder.row().unwrap().unwrap();
-                        assert_eq!(
-                            px.descriptor().transfer,
-                            zenpixels::TransferFunction::Unknown
-                        );
+                        assert_eq!(px.format().transfer(), Some(zenpixels::Transfer::Unknown));
                         out.extend_from_slice(px.row(0));
                         assert!(decoder.info().is_none());
                     }
@@ -552,14 +568,14 @@ mod waiting_tests {
         }
     }
     #[test]
-    // Also checks the legacy job `with_stop`, deprecated in zencodec 0.2; imij keeps it.
-    #[allow(deprecated)]
     fn caller_feed_cancel_waiting_input_or_output_stays_cancelled() {
         for output in [false, true] {
             let flag = Flag(Arc::new(AtomicBool::new(false)));
             let mut d = DecodeConfig::default()
                 .job()
-                .with_stop(StopToken::new(flag.clone()))
+                .with_pulse(how_far::SharedPulse::new(how_far::StopOnly::new(
+                    flag.clone(),
+                )))
                 .feed_decoder(1024)
                 .unwrap();
             if output {

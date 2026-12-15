@@ -4,11 +4,22 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
+use zencodec::animation::FrameDuration as CodecFrameDuration;
 use zencodec::encode::{AnimationFrameEncoder, EncodeJob, EncoderConfig};
-use zencodec::{Metadata, MetadataPolicy, ResourceLimits, StopToken, ThreadingPolicy};
-use zenpixels::{ColorContext, PixelDescriptor, PixelSlice};
+use zencodec::{Metadata, ResourceLimits, ThreadingPolicy};
+use zenpixels::{AlphaMode, ColorSpace, PixelFormat, PixelView, RenderingIntent, SampleLayout};
 
-fn padded(desc: PixelDescriptor, frame: usize) -> (Vec<u8>, usize, Vec<u8>) {
+fn minimal_rgb_icc(len: usize) -> Vec<u8> {
+    let len = len.max(132);
+    let mut icc = vec![0u8; len];
+    icc[0..4].copy_from_slice(&(len as u32).to_be_bytes());
+    icc[12..16].copy_from_slice(b"mntr");
+    icc[16..20].copy_from_slice(b"RGB ");
+    icc[36..40].copy_from_slice(b"acsp");
+    icc
+}
+
+fn padded(desc: &PixelFormat, frame: usize) -> (Vec<u8>, usize, Vec<u8>) {
     let row = 33 * desc.bytes_per_pixel();
     let stride = row + 3 * desc.bytes_per_pixel();
     let mut bytes = vec![0xee; stride * 17];
@@ -37,20 +48,19 @@ fn native_frames(file: &[u8]) -> Vec<Vec<u8>> {
 }
 
 #[test]
-#[allow(deprecated)] // Explicit legacy metadata setter compatibility control.
 fn padded_baseline_frames_match_native_lossless_and_lossy_encoding() {
     fn send_static<T: Send + 'static>(value: T) -> T {
         value
     }
     for (desc, sample) in [
-        (PixelDescriptor::RGB8_SRGB, imij::SampleType::U8),
-        (PixelDescriptor::RGB16_SRGB, imij::SampleType::U16),
-        (PixelDescriptor::RGBF32_LINEAR, imij::SampleType::F32),
+        (PixelFormat::RGB8_SRGB, imij::SampleType::U8),
+        (PixelFormat::RGB16_SRGB, imij::SampleType::U16),
+        (PixelFormat::RGBF32_LINEAR, imij::SampleType::F32),
     ] {
         let sources: Vec<_> = (0..3)
-            .map(|i| padded(desc, if i == 2 { 1 } else { i }))
+            .map(|i| padded(&desc, if i == 2 { 1 } else { i }))
             .collect();
-        let cicp = zencodec::Cicp::from_descriptor(&desc).unwrap();
+        let cicp = desc.color().to_cicp_lossy().unwrap();
         let mut info = imij::ImageInfo::new(33, 17, imij::Channels::Rgb, sample);
         info.cicp = imij::Cicp {
             color_primaries: cicp.color_primaries,
@@ -93,20 +103,28 @@ fn padded_baseline_frames_match_native_lossless_and_lossy_encoding() {
                 cfg.job()
                     .with_canvas_size(33, 17)
                     .with_loop_count(Some(3))
-                    .with_metadata_policy(common_meta.clone(), MetadataPolicy::PreserveExact)
+                    .with_unfiltered_metadata(common_meta.clone())
                     .with_limits(ResourceLimits::none().with_threading(ThreadingPolicy::Sequential))
                     .animation_frame_encoder()
                     .unwrap(),
             );
             for (i, (bytes, stride, _)) in sources.iter().enumerate() {
                 let ms = [33, 0, 7][i];
+                let dur = CodecFrameDuration::from_millis(ms);
                 native
-                    .push_frame(bytes, *stride, FrameDuration::from_millis(ms))
+                    .push_frame(
+                        bytes,
+                        *stride,
+                        FrameDuration {
+                            num: dur.numerator(),
+                            den: dur.denominator(),
+                        },
+                    )
                     .unwrap();
                 adapter
                     .push_frame(
-                        PixelSlice::new(bytes, 33, 17, *stride, desc).unwrap(),
-                        ms,
+                        PixelView::new(bytes, 33, 17, *stride, desc.clone()).unwrap(),
+                        dur,
                         None,
                     )
                     .unwrap();
@@ -133,9 +151,13 @@ fn padded_baseline_frames_match_native_lossless_and_lossy_encoding() {
             assert_eq!(decoder.frame_count(), 3);
             assert_eq!(decoder.metadata().xmp, native_meta.xmp);
             for ms in [33, 0, 7] {
+                let dur = CodecFrameDuration::from_millis(ms);
                 assert_eq!(
                     decoder.next_frame().unwrap().unwrap().duration,
-                    FrameDuration::from_millis(ms)
+                    FrameDuration {
+                        num: dur.numerator(),
+                        den: dur.denominator(),
+                    }
                 );
             }
             assert!(decoder.next_frame().unwrap().is_none());
@@ -145,7 +167,7 @@ fn padded_baseline_frames_match_native_lossless_and_lossy_encoding() {
 
 #[test]
 fn first_frame_establishes_canvas_and_empty_finish_rejects() {
-    let (bytes, stride, tight) = padded(PixelDescriptor::RGB8_SRGB, 0);
+    let (bytes, stride, tight) = padded(&PixelFormat::RGB8_SRGB, 0);
     let mut encoder = imij::ImiEncoderConfig::default()
         .job()
         .with_loop_count(Some(0))
@@ -153,8 +175,8 @@ fn first_frame_establishes_canvas_and_empty_finish_rejects() {
         .unwrap();
     encoder
         .push_frame(
-            PixelSlice::new(&bytes, 33, 17, stride, PixelDescriptor::RGB8_SRGB).unwrap(),
-            0,
+            PixelView::new(&bytes, 33, 17, stride, PixelFormat::RGB8_SRGB).unwrap(),
+            CodecFrameDuration::from_millis(0),
             None,
         )
         .unwrap();
@@ -173,30 +195,50 @@ fn first_frame_establishes_canvas_and_empty_finish_rejects() {
 
 #[test]
 fn dimension_descriptor_and_color_changes_fail_stickily() {
-    let (bytes, stride, _) = padded(PixelDescriptor::RGB8_SRGB, 0);
-    let original = PixelSlice::new(&bytes, 33, 17, stride, PixelDescriptor::RGB8_SRGB).unwrap();
+    let (bytes, stride, _) = padded(&PixelFormat::RGB8_SRGB, 0);
+    let original = PixelView::new(&bytes, 33, 17, stride, PixelFormat::RGB8_SRGB).unwrap();
+    let icc_fmt = PixelFormat::new(
+        SampleLayout::RGB8,
+        ColorSpace::icc(
+            Arc::from(minimal_rgb_icc(132)),
+            3,
+            AlphaMode::None,
+            RenderingIntent::Perceptual,
+        ),
+    )
+    .unwrap();
     let mismatches = [
-        PixelSlice::new(&bytes, 32, 17, stride, PixelDescriptor::RGB8_SRGB).unwrap(),
-        PixelSlice::new(
+        PixelView::new(&bytes, 32, 17, stride, PixelFormat::RGB8_SRGB).unwrap(),
+        PixelView::new(
             &bytes,
             33,
             17,
             stride,
-            PixelDescriptor::RGB8_SRGB.with_transfer(zenpixels::TransferFunction::Linear),
+            PixelFormat::RGB8_SRGB
+                .with_transfer(zenpixels::Transfer::Linear)
+                .unwrap(),
         )
         .unwrap(),
-        original
-            .clone()
-            .with_color_context(Arc::new(ColorContext::from_icc(&b"distinct ICC"[..]))),
+        PixelView::new(&bytes, 33, 17, stride, icc_fmt).unwrap(),
     ];
     for bad in mismatches {
         let mut encoder = imij::ImiEncoderConfig::default()
             .job()
             .animation_frame_encoder()
             .unwrap();
-        encoder.push_frame(original.clone(), 1, None).unwrap();
-        assert!(encoder.push_frame(bad, 1, None).is_err());
-        assert!(encoder.push_frame(original.clone(), 1, None).is_err());
+        encoder
+            .push_frame(original.clone(), CodecFrameDuration::from_millis(1), None)
+            .unwrap();
+        assert!(
+            encoder
+                .push_frame(bad, CodecFrameDuration::from_millis(1), None)
+                .is_err()
+        );
+        assert!(
+            encoder
+                .push_frame(original.clone(), CodecFrameDuration::from_millis(1), None)
+                .is_err()
+        );
         assert!(encoder.finish(None).is_err());
     }
     let mut encoder = imij::ImiEncoderConfig::default()
@@ -204,15 +246,19 @@ fn dimension_descriptor_and_color_changes_fail_stickily() {
         .with_canvas_size(32, 17)
         .animation_frame_encoder()
         .unwrap();
-    assert!(encoder.push_frame(original, 1, None).is_err());
+    assert!(
+        encoder
+            .push_frame(original, CodecFrameDuration::from_millis(1), None)
+            .is_err()
+    );
     assert!(encoder.finish(None).is_err());
 }
 
 #[test]
 fn cumulative_limits_and_final_output_bound_are_enforced() {
-    let (bytes, stride, _) = padded(PixelDescriptor::RGB8_SRGB, 0);
-    let image = PixelSlice::new(&bytes, 33, 17, stride, PixelDescriptor::RGB8_SRGB).unwrap();
-    let input = image.as_strided_bytes().len() as u64;
+    let (bytes, stride, _) = padded(&PixelFormat::RGB8_SRGB, 0);
+    let image = PixelView::new(&bytes, 33, 17, stride, PixelFormat::RGB8_SRGB).unwrap();
+    let input = image.to_strided_bytes().unwrap().0.len() as u64;
     for limits in [
         ResourceLimits::none().with_max_frames(1),
         ResourceLimits::none().with_max_input_bytes(input * 2 - 1),
@@ -224,12 +270,18 @@ fn cumulative_limits_and_final_output_bound_are_enforced() {
             .with_limits(limits)
             .animation_frame_encoder()
             .unwrap();
-        encoder.push_frame(image.clone(), 33, None).unwrap();
+        encoder
+            .push_frame(image.clone(), CodecFrameDuration::from_millis(33), None)
+            .unwrap();
         assert!(matches!(
-            encoder.push_frame(image.clone(), 33, None),
+            encoder.push_frame(image.clone(), CodecFrameDuration::from_millis(33), None),
             Err(Error::TooLarge)
         ));
-        assert!(encoder.push_frame(image.clone(), 0, None).is_err());
+        assert!(
+            encoder
+                .push_frame(image.clone(), CodecFrameDuration::from_millis(0), None)
+                .is_err()
+        );
         assert!(encoder.finish(None).is_err());
     }
     let mut encoder = imij::ImiEncoderConfig::default()
@@ -244,7 +296,9 @@ fn cumulative_limits_and_final_output_bound_are_enforced() {
         .animation_frame_encoder()
         .unwrap();
     for _ in 0..2 {
-        encoder.push_frame(image.clone(), 33, None).unwrap();
+        encoder
+            .push_frame(image.clone(), CodecFrameDuration::from_millis(33), None)
+            .unwrap();
     }
     let output = encoder.finish(None).unwrap();
     for (cap, succeeds) in [
@@ -257,7 +311,9 @@ fn cumulative_limits_and_final_output_bound_are_enforced() {
             .animation_frame_encoder()
             .unwrap();
         for _ in 0..2 {
-            encoder.push_frame(image.clone(), 33, None).unwrap();
+            encoder
+                .push_frame(image.clone(), CodecFrameDuration::from_millis(33), None)
+                .unwrap();
         }
         let result = encoder.finish(None);
         if succeeds {
@@ -277,10 +333,10 @@ fn cumulative_limits_and_final_output_bound_are_enforced() {
 
 #[derive(Clone)]
 struct Flag(Arc<AtomicBool>);
-impl zencodec::enough::Stop for Flag {
-    fn check(&self) -> Result<(), zencodec::enough::StopReason> {
+impl how_far::Stop for Flag {
+    fn check(&self) -> Result<(), how_far::StopReason> {
         if self.0.load(Ordering::SeqCst) {
-            Err(zencodec::enough::StopReason::Cancelled)
+            Err(how_far::StopReason::Cancelled)
         } else {
             Ok(())
         }
@@ -288,41 +344,47 @@ impl zencodec::enough::Stop for Flag {
 }
 
 #[test]
-// Also checks the legacy job `with_stop`, deprecated in zencodec 0.2; imij keeps it.
-#[allow(deprecated)]
 fn cancellation_before_and_after_native_push_is_sticky() {
-    let (bytes, stride, _) = padded(PixelDescriptor::RGB8_SRGB, 0);
-    let image = PixelSlice::new(&bytes, 33, 17, stride, PixelDescriptor::RGB8_SRGB).unwrap();
+    let (bytes, stride, _) = padded(&PixelFormat::RGB8_SRGB, 0);
+    let image = PixelView::new(&bytes, 33, 17, stride, PixelFormat::RGB8_SRGB).unwrap();
     for job_stop in [false, true] {
         let flag = Flag(Arc::new(AtomicBool::new(false)));
         let job = imij::ImiEncoderConfig::default().job();
         let job = if job_stop {
-            job.with_stop(StopToken::new(flag.clone()))
+            job.with_pulse(how_far::SharedPulse::new(how_far::StopOnly::new(
+                flag.clone(),
+            )))
         } else {
             job
         };
         let mut encoder = job.animation_frame_encoder().unwrap();
-        encoder.push_frame(image.clone(), 1, None).unwrap();
+        encoder
+            .push_frame(image.clone(), CodecFrameDuration::from_millis(1), None)
+            .unwrap();
         flag.0.store(true, Ordering::SeqCst);
         assert!(matches!(
             encoder.push_frame(
                 image.clone(),
-                1,
+                CodecFrameDuration::from_millis(1),
                 (!job_stop).then_some(&how_far::StopOnly::borrowed(&flag) as &dyn zencodec::Pulse)
             ),
             Err(Error::Cancelled)
         ));
         flag.0.store(false, Ordering::SeqCst);
-        assert!(encoder.push_frame(image.clone(), 1, None).is_err());
+        assert!(
+            encoder
+                .push_frame(image.clone(), CodecFrameDuration::from_millis(1), None)
+                .is_err()
+        );
         assert!(encoder.finish(None).is_err());
     }
     struct After(AtomicUsize);
-    impl zencodec::enough::Stop for After {
-        fn check(&self) -> Result<(), zencodec::enough::StopReason> {
+    impl how_far::Stop for After {
+        fn check(&self) -> Result<(), how_far::StopReason> {
             if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
                 Ok(())
             } else {
-                Err(zencodec::enough::StopReason::Cancelled)
+                Err(how_far::StopReason::Cancelled)
             }
         }
     }
@@ -332,11 +394,19 @@ fn cancellation_before_and_after_native_push_is_sticky() {
         .unwrap();
     let after = After(AtomicUsize::new(0));
     assert!(matches!(
-        encoder.push_frame(image.clone(), 1, Some(&how_far::StopOnly::borrowed(&after))),
+        encoder.push_frame(
+            image.clone(),
+            CodecFrameDuration::from_millis(1),
+            Some(&how_far::StopOnly::borrowed(&after))
+        ),
         Err(Error::Cancelled)
     ));
     assert!(after.0.load(Ordering::SeqCst) >= 2);
-    assert!(encoder.push_frame(image, 1, None).is_err());
+    assert!(
+        encoder
+            .push_frame(image, CodecFrameDuration::from_millis(1), None)
+            .is_err()
+    );
     assert!(encoder.finish(None).is_err());
 
     let flag = Flag(Arc::new(AtomicBool::new(false)));
@@ -346,8 +416,8 @@ fn cancellation_before_and_after_native_push_is_sticky() {
         .unwrap();
     encoder
         .push_frame(
-            PixelSlice::new(&bytes, 33, 17, stride, PixelDescriptor::RGB8_SRGB).unwrap(),
-            1,
+            PixelView::new(&bytes, 33, 17, stride, PixelFormat::RGB8_SRGB).unwrap(),
+            CodecFrameDuration::from_millis(1),
             None,
         )
         .unwrap();
@@ -359,7 +429,7 @@ fn cancellation_before_and_after_native_push_is_sticky() {
     assert!(matches!(
         imij::ImiEncoderConfig::default()
             .job()
-            .with_stop(StopToken::new(flag))
+            .with_pulse(how_far::SharedPulse::new(how_far::StopOnly::new(flag)))
             .animation_frame_encoder(),
         Err(Error::Cancelled)
     ));
@@ -377,17 +447,15 @@ fn exact_common_timing_roundtrips_strided_pixels_and_native_durations() {
         Duration::new(0, 100).unwrap(),
         Duration::new(u64::MAX, 1).unwrap(),
     ];
-    let (bytes, stride, tight) = padded(PixelDescriptor::RGB8_SRGB, 0);
-    let image = PixelSlice::new(&bytes, 33, 17, stride, PixelDescriptor::RGB8_SRGB).unwrap();
+    let (bytes, stride, tight) = padded(&PixelFormat::RGB8_SRGB, 0);
+    let image = PixelView::new(&bytes, 33, 17, stride, PixelFormat::RGB8_SRGB).unwrap();
     let mut encoder = imij::ImiEncoderConfig::default()
         .job()
         .with_limits(ResourceLimits::none())
         .animation_frame_encoder()
         .unwrap();
     for duration in durations {
-        encoder
-            .push_frame_timed(image.clone(), duration, None)
-            .unwrap();
+        encoder.push_frame(image.clone(), duration, None).unwrap();
     }
     let file = encoder.finish(None).unwrap().into_vec();
     assert_eq!(native_frames(&file), vec![tight; durations.len()]);
@@ -418,22 +486,20 @@ fn exact_common_timing_roundtrips_strided_pixels_and_native_durations() {
 fn exact_timing_admission_rounds_up_without_changing_encoded_time() {
     use zencodec::animation::FrameDuration as Duration;
     let raw = [3, 4, 5];
-    let image = PixelSlice::new(&raw, 1, 1, 3, PixelDescriptor::RGB8_SRGB).unwrap();
+    let image = PixelView::new(&raw, 1, 1, 3, PixelFormat::RGB8_SRGB).unwrap();
     let duration = Duration::new(1, 2000).unwrap();
     let mut encoder = imij::ImiEncoderConfig::default()
         .job()
         .with_limits(ResourceLimits::none().with_max_animation_ms(1))
         .animation_frame_encoder()
         .unwrap();
-    encoder
-        .push_frame_timed(image.clone(), duration, None)
-        .unwrap();
+    encoder.push_frame(image.clone(), duration, None).unwrap();
     assert!(matches!(
-        encoder.push_frame_timed(image.clone(), duration, None),
+        encoder.push_frame(image.clone(), duration, None),
         Err(Error::TooLarge)
     ));
     assert!(matches!(
-        encoder.push_frame_timed(image.clone(), Duration::from_millis(0), None),
+        encoder.push_frame(image.clone(), Duration::from_millis(0), None),
         Err(Error::TooLarge)
     ));
     assert!(matches!(encoder.finish(None), Err(Error::TooLarge)));
@@ -443,7 +509,7 @@ fn exact_timing_admission_rounds_up_without_changing_encoded_time() {
         .animation_frame_encoder()
         .unwrap();
     assert!(matches!(
-        encoder.push_frame_timed(image, Duration::new(u64::MAX, 1).unwrap(), None),
+        encoder.push_frame(image, Duration::new(u64::MAX, 1).unwrap(), None),
         Err(Error::TooLarge)
     ));
 }
@@ -453,11 +519,11 @@ fn lossless_animation_progress_counts_completed_intra_inter_and_empty_frames() {
     use how_far::{Complete, Outcome, Pulse};
     use how_far_along::{FnPulse, Status};
     for descriptor in [
-        PixelDescriptor::RGB8_SRGB,
-        PixelDescriptor::RGB16_SRGB,
-        PixelDescriptor::RGBF32_LINEAR,
+        PixelFormat::RGB8_SRGB,
+        PixelFormat::RGB16_SRGB,
+        PixelFormat::RGBF32_LINEAR,
     ] {
-        let (base, stride, _) = padded(descriptor, 0);
+        let (base, stride, _) = padded(&descriptor, 0);
         let mut changed = base.clone();
         // A small update requires the inter candidate, then repeats as empty.
         changed[stride + descriptor.bytes_per_pixel()] ^= 31;
@@ -480,9 +546,13 @@ fn lossless_animation_progress_counts_completed_intra_inter_and_empty_frames() {
             .animation_frame_encoder()
             .unwrap();
         for (i, bytes) in inputs.into_iter().enumerate() {
-            let pixels = PixelSlice::new(bytes, 33, 17, stride, descriptor).unwrap();
-            ordinary.push_frame(pixels.clone(), 7, None).unwrap();
-            observed.push_frame(pixels, 7, None).unwrap();
+            let pixels = PixelView::new(bytes, 33, 17, stride, descriptor.clone()).unwrap();
+            ordinary
+                .push_frame(pixels.clone(), CodecFrameDuration::from_millis(7), None)
+                .unwrap();
+            observed
+                .push_frame(pixels, CodecFrameDuration::from_millis(7), None)
+                .unwrap();
             let snapshot = observer.snapshot();
             assert_eq!(snapshot.completed, (i + 1) as u64);
             assert!(snapshot.children.is_empty());
@@ -511,13 +581,11 @@ fn lossless_animation_progress_counts_completed_intra_inter_and_empty_frames() {
 }
 
 #[test]
-// Also checks the legacy job `with_stop`, deprecated in zencodec 0.2; imij keeps it.
-#[allow(deprecated)]
 fn animation_progress_cancellation_and_per_frame_stop_are_sticky() {
     use how_far::{Outcome, Pulse, StopReason};
     use how_far_along::FnPulse;
-    let (bytes, stride, _) = padded(PixelDescriptor::RGB8_SRGB, 0);
-    let pixels = || PixelSlice::new(&bytes, 33, 17, stride, PixelDescriptor::RGB8_SRGB).unwrap();
+    let (bytes, stride, _) = padded(&PixelFormat::RGB8_SRGB, 0);
+    let pixels = || PixelView::new(&bytes, 33, 17, stride, PixelFormat::RGB8_SRGB).unwrap();
     let pulse = FnPulse::new("frames", |checkpoint| {
         if checkpoint.snapshot().completed == 1 {
             Err(StopReason::Cancelled)
@@ -532,12 +600,16 @@ fn animation_progress_cancellation_and_per_frame_stop_are_sticky() {
         .animation_frame_encoder()
         .unwrap();
     assert_eq!(
-        encoder.push_frame(pixels(), 1, None).unwrap_err(),
+        encoder
+            .push_frame(pixels(), CodecFrameDuration::from_millis(1), None)
+            .unwrap_err(),
         Error::Cancelled
     );
     assert_eq!(observer.snapshot().completed, 1);
     assert_eq!(
-        encoder.push_frame(pixels(), 1, None).unwrap_err(),
+        encoder
+            .push_frame(pixels(), CodecFrameDuration::from_millis(1), None)
+            .unwrap_err(),
         Error::Cancelled
     );
     assert_eq!(encoder.finish(None).unwrap_err(), Error::Cancelled);
@@ -557,18 +629,24 @@ fn animation_progress_cancellation_and_per_frame_stop_are_sticky() {
         let stop = Arc::new(StopAfter(AtomicUsize::new(0)));
         let mut job = imij::ImiEncoderConfig::default().job();
         if !per_frame {
-            job = job.with_stop(StopToken::new(stop.clone()));
+            job = job.with_pulse(how_far::SharedPulse::new(how_far::StopOnly::new(
+                stop.clone(),
+            )));
         }
         let mut encoder = job.animation_frame_encoder().unwrap();
         let call = how_far::StopOnly::borrowed(&*stop);
         let local = per_frame.then_some(&call as &dyn how_far::Pulse);
         assert_eq!(
-            encoder.push_frame(pixels(), 1, local).unwrap_err(),
+            encoder
+                .push_frame(pixels(), CodecFrameDuration::from_millis(1), local)
+                .unwrap_err(),
             Error::Cancelled
         );
         assert_eq!(stop.0.load(Ordering::SeqCst), 9);
         assert_eq!(
-            encoder.push_frame(pixels(), 1, None).unwrap_err(),
+            encoder
+                .push_frame(pixels(), CodecFrameDuration::from_millis(1), None)
+                .unwrap_err(),
             Error::Cancelled
         );
         assert_eq!(encoder.finish(None).unwrap_err(), Error::Cancelled);
@@ -579,7 +657,7 @@ fn animation_progress_cancellation_and_per_frame_stop_are_sticky() {
 fn lossy_animation_progress_matches_native_frames_and_is_cancellable() {
     use how_far::{Complete, Outcome, Pulse, StopReason};
     use how_far_along::{FnPulse, Status};
-    let (base, stride, _) = padded(PixelDescriptor::RGB8_SRGB, 0);
+    let (base, stride, _) = padded(&PixelFormat::RGB8_SRGB, 0);
     let mut changed = base.clone();
     changed[stride + 3] ^= 31;
     let inputs = [&base, &changed, &changed, &base];
@@ -598,10 +676,13 @@ fn lossy_animation_progress_matches_native_frames_and_is_cancellable() {
             .animation_frame_encoder()
             .unwrap();
         for (i, bytes) in inputs.into_iter().enumerate() {
-            let pixels =
-                PixelSlice::new(bytes, 33, 17, stride, PixelDescriptor::RGB8_SRGB).unwrap();
-            ordinary.push_frame(pixels.clone(), 7, None).unwrap();
-            observed.push_frame(pixels, 7, None).unwrap();
+            let pixels = PixelView::new(bytes, 33, 17, stride, PixelFormat::RGB8_SRGB).unwrap();
+            ordinary
+                .push_frame(pixels.clone(), CodecFrameDuration::from_millis(7), None)
+                .unwrap();
+            observed
+                .push_frame(pixels, CodecFrameDuration::from_millis(7), None)
+                .unwrap();
             let snapshot = observer.snapshot();
             assert_eq!(snapshot.completed, (i + 1) as u64);
             assert!(snapshot.children.is_empty());
@@ -633,14 +714,18 @@ fn lossy_animation_progress_matches_native_frames_and_is_cancellable() {
             .with_progress(pulse.share().unwrap())
             .animation_frame_encoder()
             .unwrap();
-        let pixels = PixelSlice::new(&base, 33, 17, stride, PixelDescriptor::RGB8_SRGB).unwrap();
+        let pixels = PixelView::new(&base, 33, 17, stride, PixelFormat::RGB8_SRGB).unwrap();
         assert_eq!(
-            encoder.push_frame(pixels.clone(), 1, None).unwrap_err(),
+            encoder
+                .push_frame(pixels.clone(), CodecFrameDuration::from_millis(1), None)
+                .unwrap_err(),
             Error::Cancelled
         );
         assert_eq!(observer.snapshot().completed, 1);
         assert_eq!(
-            encoder.push_frame(pixels, 1, None).unwrap_err(),
+            encoder
+                .push_frame(pixels, CodecFrameDuration::from_millis(1), None)
+                .unwrap_err(),
             Error::Cancelled
         );
         assert_eq!(encoder.finish(None).unwrap_err(), Error::Cancelled);

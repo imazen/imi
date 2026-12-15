@@ -1,13 +1,12 @@
 //! Executable controls for imij's zencodec Pulse adapters, for validation runs (not a CI test).
 //!
 //! One-shot stops: a stop that reports `TimedOut` on exactly its k-th check, for every k up to
-//! the number of checks the uncancelled operation makes, through the legacy job `with_stop` and
-//! through `with_pulse(SharedPulse::new(StopOnly::new(..)))`. Every k should fail the operation;
+//! the number of checks the uncancelled operation makes, through
+//! `with_pulse(SharedPulse::new(StopOnly::new(..)))`. Every k should fail the operation;
 //! a k after which it still succeeds means some check consumed the stop without honouring it.
 //!
 //! Quiet pulses (`may_report() == false`): planning (split calls and the parts they request) is
-//! counted apart from cancellation polls, for a quiet pulse that may stop and one that cannot,
-//! beside the polls the legacy stop sees.
+//! counted apart from cancellation polls, for a quiet pulse that may stop and one that cannot.
 //!
 //! `cargo run --release -p imij --example pulse_controls` (`just pulse-controls`). Prints one line
 //! per control and exits with status 1 if any one-shot stop was swallowed.
@@ -21,10 +20,9 @@ use imij::{Channels, ImageInfo, ImageRef, ImiEncoderConfig, Metadata, SampleType
 use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use zencodec::StopToken;
 use zencodec::decode::{Decode, DecodeJob, DecoderConfig};
 use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
-use zenpixels::{PixelDescriptor, PixelSlice};
+use zenpixels::{PixelFormat, PixelView};
 
 const W: u32 = 97;
 const H: u32 = 41;
@@ -134,31 +132,6 @@ impl Op {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Path {
-    Legacy,
-    Pulse,
-}
-impl Path {
-    fn name(self) -> &'static str {
-        match self {
-            Path::Legacy => "legacy with_stop",
-            Path::Pulse => "with_pulse(StopOnly)",
-        }
-    }
-    fn control(self, stop: impl Stop + 'static) -> Control {
-        match self {
-            Path::Legacy => Control::Legacy(StopToken::new(stop)),
-            Path::Pulse => Control::Pulse(SharedPulse::new(StopOnly::new(stop))),
-        }
-    }
-}
-
-enum Control {
-    Legacy(StopToken),
-    Pulse(SharedPulse),
-}
-
 struct Inputs {
     raw: Vec<u8>,
     lossless: Vec<u8>,
@@ -205,22 +178,19 @@ fn inputs() -> Inputs {
     }
 }
 
-/// Runs `op` under `control`; the error is rendered with its zencodec category.
-#[allow(deprecated)] // The legacy job `with_stop` is one of the two paths under test.
-fn run(op: Op, inputs: &Inputs, control: Control) -> Result<(), String> {
-    use zencodec::CategorizedError;
+/// Runs `op` under `pulse`; the error is rendered with its zencodec category.
+fn run(op: Op, inputs: &Inputs, pulse: SharedPulse) -> Result<(), String> {
+    use zencodec::errors::CategorizedError;
     match op {
         Op::DecodeLossless | Op::DecodeLossy => {
             let file = match op {
                 Op::DecodeLossless => &inputs.lossless,
                 _ => &inputs.lossy,
             };
-            let job = DecodeConfig::default().job();
-            let job = match control {
-                Control::Legacy(stop) => job.with_stop(stop),
-                Control::Pulse(pulse) => job.with_pulse(pulse),
-            };
-            job.decoder(Cow::Borrowed(&file[..]), &[])
+            DecodeConfig::default()
+                .job()
+                .with_pulse(pulse)
+                .decoder(Cow::Borrowed(&file[..]), &[])
                 .and_then(|decoder| decoder.decode())
                 .map(|_| ())
                 .map_err(|e| format!("{e:?} as {:?}", e.category()))
@@ -230,20 +200,12 @@ fn run(op: Op, inputs: &Inputs, control: Control) -> Result<(), String> {
                 Op::EncodeLossless => lossless_config(),
                 _ => lossy_config(),
             };
-            let pixels = PixelSlice::new(
-                &inputs.raw,
-                W,
-                H,
-                W as usize * 3,
-                PixelDescriptor::RGB8_SRGB,
-            )
-            .unwrap();
-            let job = config.job();
-            let job = match control {
-                Control::Legacy(stop) => job.with_stop(stop),
-                Control::Pulse(pulse) => job.with_pulse(pulse),
-            };
-            job.encoder()
+            let pixels =
+                PixelView::new(&inputs.raw, W, H, W as usize * 3, PixelFormat::RGB8_SRGB).unwrap();
+            config
+                .job()
+                .with_pulse(pulse)
+                .encoder()
                 .and_then(|encoder| encoder.encode(pixels))
                 .map(|_| ())
                 .map_err(|e| format!("{e:?} as {:?}", e.category()))
@@ -258,13 +220,13 @@ struct Sweep {
 }
 
 /// One run per check position k of the uncancelled operation, stopping only at k.
-fn one_shot(op: Op, path: Path, inputs: &Inputs) -> Sweep {
+fn one_shot(op: Op, inputs: &Inputs) -> Sweep {
     let calls = Arc::new(AtomicUsize::new(0));
     let stop = OneShot {
         at: 0,
         calls: calls.clone(),
     };
-    run(op, inputs, path.control(stop)).expect("uncancelled run succeeds");
+    run(op, inputs, SharedPulse::new(StopOnly::new(stop))).expect("uncancelled run succeeds");
     let checks = calls.load(Ordering::SeqCst);
     let mut swallowed = Vec::new();
     let mut first_error = None;
@@ -273,7 +235,7 @@ fn one_shot(op: Op, path: Path, inputs: &Inputs) -> Sweep {
             at,
             calls: Arc::new(AtomicUsize::new(0)),
         };
-        match run(op, inputs, path.control(stop)) {
+        match run(op, inputs, SharedPulse::new(StopOnly::new(stop))) {
             Ok(()) => swallowed.push(at),
             Err(error) => {
                 if first_error.is_none() {
@@ -289,17 +251,6 @@ fn one_shot(op: Op, path: Path, inputs: &Inputs) -> Sweep {
     }
 }
 
-/// Polls through the legacy stop.
-fn legacy_checks(op: Op, inputs: &Inputs) -> usize {
-    let calls = Arc::new(AtomicUsize::new(0));
-    let stop = Counted {
-        calls: calls.clone(),
-        may_stop: true,
-    };
-    run(op, inputs, Path::Legacy.control(stop)).expect("legacy run succeeds");
-    calls.load(Ordering::SeqCst)
-}
-
 /// (split calls, parts requested, checks) through a quiet pulse.
 fn quiet(op: Op, inputs: &Inputs, may_stop: bool) -> (usize, usize, usize) {
     let calls = Arc::new(AtomicUsize::new(0));
@@ -310,7 +261,7 @@ fn quiet(op: Op, inputs: &Inputs, may_stop: bool) -> (usize, usize, usize) {
         may_stop,
     };
     let pulse = SharedPulse::new(Quiet::new(stop, splits.clone(), parts.clone()));
-    run(op, inputs, Control::Pulse(pulse)).expect("quiet run succeeds");
+    run(op, inputs, pulse).expect("quiet run succeeds");
     (
         splits.load(Ordering::SeqCst),
         parts.load(Ordering::SeqCst),
@@ -327,28 +278,23 @@ fn main() {
         Op::EncodeLossless,
         Op::EncodeLossy,
     ] {
-        for path in [Path::Legacy, Path::Pulse] {
-            let sweep = one_shot(op, path, &inputs);
-            swallowed_any |= !sweep.swallowed.is_empty();
-            let shown = &sweep.swallowed[..sweep.swallowed.len().min(16)];
-            println!(
-                "one-shot {} via {}: checks={} swallowed={}/{} at k={:?} first error: {}",
-                op.name(),
-                path.name(),
-                sweep.checks,
-                sweep.swallowed.len(),
-                sweep.checks,
-                shown,
-                sweep.first_error.as_deref().unwrap_or("none"),
-            );
-        }
-        let legacy = legacy_checks(op, &inputs);
+        let sweep = one_shot(op, &inputs);
+        swallowed_any |= !sweep.swallowed.is_empty();
+        let shown = &sweep.swallowed[..sweep.swallowed.len().min(16)];
+        println!(
+            "one-shot {} via with_pulse(StopOnly): checks={} swallowed={}/{} at k={:?} first error: {}",
+            op.name(),
+            sweep.checks,
+            sweep.swallowed.len(),
+            sweep.checks,
+            shown,
+            sweep.first_error.as_deref().unwrap_or("none"),
+        );
         let (splits, parts, checks) = quiet(op, &inputs, true);
         let (splits_off, parts_off, checks_off) = quiet(op, &inputs, false);
         println!(
-            "quiet {}: legacy stop checks={legacy}; quiet pulse that may stop: splits={splits} \
-             parts={parts} checks={checks}; quiet pulse that cannot stop: splits={splits_off} \
-             parts={parts_off} checks={checks_off}",
+            "quiet {}: quiet pulse that may stop: splits={splits} parts={parts} checks={checks}; \
+             quiet pulse that cannot stop: splits={splits_off} parts={parts_off} checks={checks_off}",
             op.name(),
         );
     }

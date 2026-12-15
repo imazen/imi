@@ -17,7 +17,7 @@ path = "src/bin/imitab.rs"
 
 [dependencies]
 bytemuck = { version = "1.25.2", default-features = false, features = ["extern_crate_alloc"] }
-how-far = { version = "0.1.0", git = "https://github.com/imazen/how-far", rev = "571bf1a2fc92e5b99c3777f8ff81bafab7666a75" }
+how-far = "0.1.0"
 imij = { path = "../imij", default-features = false, features = ["std", "encode", "extended", "rayon"] }
 imij-set = { path = "../imij-set" }
 rayon = "1.12.0"

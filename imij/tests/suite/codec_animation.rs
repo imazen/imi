@@ -9,9 +9,9 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
-use zencodec::decode::{AnimationFrameDecoder, DecodeJob, DecodeRowSink, DecoderConfig};
-use zencodec::{ResourceLimits, StopToken};
-use zenpixels::{PixelDescriptor, PixelSlice, PixelSliceMut};
+use zencodec::ResourceLimits;
+use zencodec::decode::{AnimationFrameDecoder, DecodeJob, DecodeRowSink, DecoderConfig, RowStrip};
+use zenpixels::{PixelFormat, PixelView, PixelViewMut};
 
 fn config() -> FrameConfig {
     FrameConfig::new({
@@ -146,10 +146,10 @@ fn lossy_unified_items_use_returned_reconstructed_earlier_reference() {
 #[test]
 fn cooperative_render_cancellation_after_multiple_checks_is_sticky() {
     struct CountStop(AtomicUsize);
-    impl zencodec::enough::Stop for CountStop {
-        fn check(&self) -> Result<(), zencodec::enough::StopReason> {
+    impl how_far::Stop for CountStop {
+        fn check(&self) -> Result<(), how_far::StopReason> {
             if self.0.fetch_add(1, Ordering::SeqCst) + 1 >= 5 {
-                Err(zencodec::enough::StopReason::Cancelled)
+                Err(how_far::StopReason::Cancelled)
             } else {
                 Ok(())
             }
@@ -209,12 +209,9 @@ fn metadata(index: usize) -> Metadata {
     meta
 }
 
-fn assert_pixels(actual: &PixelSlice<'_>, info: &ImageInfo, expected: &[u8]) {
-    assert_eq!((actual.width(), actual.rows()), (info.width, info.height));
-    assert_eq!(
-        actual.descriptor().bytes_per_pixel(),
-        info.bytes_per_pixel()
-    );
+fn assert_pixels(actual: &PixelView<'_>, info: &ImageInfo, expected: &[u8]) {
+    assert_eq!((actual.width(), actual.height()), (info.width, info.height));
+    assert_eq!(actual.format().bytes_per_pixel(), info.bytes_per_pixel());
     for y in 0..info.height {
         let row = info.row_bytes();
         assert_eq!(
@@ -265,8 +262,6 @@ fn unified(sample: SampleType) -> (Vec<u8>, ImageInfo, Vec<Vec<u8>>) {
 }
 
 #[test]
-// Also checks zencodec's deprecated millisecond accessor, which callers still use.
-#[allow(deprecated)]
 fn native_frames_own_input_preserve_timing_metadata_and_color_context() {
     fn send_static<T: Send + 'static>(value: T) -> T {
         value
@@ -296,7 +291,6 @@ fn native_frames_own_input_preserve_timing_metadata_and_color_context() {
                 let owned = decoder.render_next_frame_owned(None).unwrap().unwrap();
                 assert_pixels(&owned.pixels(), &info, expected);
                 assert_eq!(owned.frame_index(), i as u32);
-                assert_eq!(owned.duration_ms(), [33, 0, 0][i]);
                 let extras = owned.extras::<DecodedFrameMetadata>().unwrap();
                 assert_eq!(
                     owned.duration(),
@@ -323,14 +317,13 @@ fn native_frames_own_input_preserve_timing_metadata_and_color_context() {
                 let current = decoder.frame_metadata().unwrap();
                 assert_eq!(current.metadata, extras.metadata);
                 assert_eq!(current.duration, extras.duration);
-                assert!(owned.pixels().color_context().is_some());
                 assert!(decoder.usage().work_units > previous_work);
                 previous_work = decoder.usage().work_units;
             }
             assert!(decoder.render_next_frame(None).unwrap().is_none());
             assert!(decoder.render_next_frame_owned(None).unwrap().is_none());
         }
-        // Borrowed and owned rendering must retain the same actual color context.
+        // Borrowed and owned rendering must retain the same actual pixel format.
         let mut borrowed = DecodeConfig::default()
             .job()
             .animation_frame_decoder(Cow::Borrowed(&file), &[])
@@ -341,7 +334,7 @@ fn native_frames_own_input_preserve_timing_metadata_and_color_context() {
             .unwrap();
         let a = borrowed.render_next_frame(None).unwrap().unwrap();
         let b = owned.render_next_frame_owned(None).unwrap().unwrap();
-        assert_eq!(a.pixels().color_context(), b.pixels().color_context());
+        assert_eq!(a.pixels().format(), b.pixels().format());
     }
     // The executor survives destruction of the caller's borrowed allocation.
     let mut decoder = {
@@ -357,8 +350,6 @@ fn native_frames_own_input_preserve_timing_metadata_and_color_context() {
 }
 
 #[test]
-// Also checks zencodec's deprecated millisecond accessor, which callers still use.
-#[allow(deprecated)]
 fn legacy_crop_and_empty_updates_are_full_displayed_frames() {
     let info = ImageInfo::new(129, 33, Channels::Rgb, SampleType::U8);
     let first = pixels(&info, 711);
@@ -385,7 +376,10 @@ fn legacy_crop_and_empty_updates_are_full_displayed_frames() {
         let frame = decoder.render_next_frame(None).unwrap().unwrap();
         assert_pixels(frame.pixels(), &info, expected);
         assert_eq!(frame.frame_index(), i as u32);
-        assert_eq!(frame.duration_ms(), 33);
+        assert_eq!(
+            frame.duration(),
+            zencodec::animation::FrameDuration::new(1, 30).unwrap()
+        );
     }
     assert!(decoder.render_next_frame(None).unwrap().is_none());
 }
@@ -402,12 +396,7 @@ struct Sink {
     fail: Option<&'static str>,
 }
 impl DecodeRowSink for Sink {
-    fn begin(
-        &mut self,
-        w: u32,
-        h: u32,
-        d: PixelDescriptor,
-    ) -> Result<(), zencodec::decode::SinkError> {
+    fn begin(&mut self, w: u32, h: u32, d: PixelFormat) -> Result<(), zencodec::decode::SinkError> {
         self.begins += 1;
         if self.fail == Some("begin") {
             return Err(Box::new(std::io::Error::other("begin")));
@@ -421,11 +410,10 @@ impl DecodeRowSink for Sink {
     }
     fn provide_next_buffer(
         &mut self,
-        y: u32,
-        h: u32,
-        w: u32,
-        d: PixelDescriptor,
-    ) -> Result<PixelSliceMut<'_>, zencodec::decode::SinkError> {
+        strip: RowStrip,
+        d: &PixelFormat,
+    ) -> Result<PixelViewMut<'_>, zencodec::decode::SinkError> {
+        let (y, h, w) = (strip.y, strip.height, strip.width);
         assert_eq!(y, self.next);
         assert_eq!(w, self.width);
         assert!(h > 0 && y + h <= self.rows);
@@ -433,12 +421,12 @@ impl DecodeRowSink for Sink {
             return Err(Box::new(std::io::Error::other("buffer")));
         }
         self.next += h;
-        Ok(PixelSliceMut::new(
+        Ok(PixelViewMut::new(
             &mut self.bytes[y as usize * self.stride..(y + h) as usize * self.stride],
             w,
             h,
             self.stride,
-            d,
+            d.clone(),
         )
         .unwrap())
     }
@@ -514,10 +502,10 @@ fn sink_accepts_padding_and_preserves_lifecycle_errors() {
 
 #[derive(Clone)]
 struct Flag(Arc<AtomicBool>);
-impl zencodec::enough::Stop for Flag {
-    fn check(&self) -> Result<(), zencodec::enough::StopReason> {
+impl how_far::Stop for Flag {
+    fn check(&self) -> Result<(), how_far::StopReason> {
         if self.0.load(Ordering::SeqCst) {
-            Err(zencodec::enough::StopReason::Cancelled)
+            Err(how_far::StopReason::Cancelled)
         } else {
             Ok(())
         }
@@ -525,8 +513,6 @@ impl zencodec::enough::Stop for Flag {
 }
 
 #[test]
-// Also checks the legacy job `with_stop`, deprecated in zencodec 0.2; imij keeps it.
-#[allow(deprecated)]
 fn job_and_per_call_cancellation_are_sticky() {
     let (file, _, _) = unified(SampleType::U8);
     for per_call in [false, true] {
@@ -535,7 +521,9 @@ fn job_and_per_call_cancellation_are_sticky() {
         let job = if per_call {
             job
         } else {
-            job.with_stop(StopToken::new(flag.clone()))
+            job.with_pulse(how_far::SharedPulse::new(how_far::StopOnly::new(
+                flag.clone(),
+            )))
         };
         let mut decoder = job
             .animation_frame_decoder(Cow::Borrowed(&file), &[])
@@ -644,8 +632,6 @@ fn admitted_work_is_cumulative_between_frames() {
 }
 
 #[test]
-// Also checks zencodec's deprecated millisecond accessor, which callers still use.
-#[allow(deprecated)]
 fn still_is_one_frame_and_pages_are_explicitly_unsupported() {
     let info = ImageInfo::new(7, 5, Channels::Rgb, SampleType::U8);
     let raw = pixels(&info, 71);
@@ -662,7 +648,10 @@ fn still_is_one_frame_and_pages_are_explicitly_unsupported() {
     assert_eq!(decoder.frame_count(), Some(1));
     let frame = decoder.render_next_frame(None).unwrap().unwrap();
     assert_pixels(frame.pixels(), &info, &raw);
-    assert_eq!(frame.duration_ms(), 0);
+    assert_eq!(
+        frame.duration(),
+        zencodec::animation::FrameDuration::from_millis(0)
+    );
     assert!(decoder.render_next_frame(None).unwrap().is_none());
     let mut legacy = FrameEncoder::pages(info.clone(), metadata(0), config());
     legacy.push_page(&raw, info.row_bytes(), &info).unwrap();
@@ -681,8 +670,6 @@ fn still_is_one_frame_and_pages_are_explicitly_unsupported() {
 }
 
 #[test]
-// Also checks zencodec's deprecated millisecond accessor, which callers still use.
-#[allow(deprecated)]
 fn common_timing_preserves_full_native_u64_range() {
     let info = ImageInfo::new(1, 1, Channels::Rgb, SampleType::U8);
     let raw = [1, 2, 3];
@@ -719,7 +706,6 @@ fn common_timing_preserves_full_native_u64_range() {
             .animation_frame_decoder(Cow::Borrowed(&file), &[])
             .unwrap();
         let frame = decoder.render_next_frame_owned(None).unwrap().unwrap();
-        assert_eq!(frame.duration_ms(), u32::MAX);
         assert_eq!(
             frame.duration(),
             zencodec::animation::FrameDuration::new(duration.num, duration.den).unwrap()

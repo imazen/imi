@@ -798,7 +798,7 @@ fn gain_image(
     }
     let n = r.varint()?;
     let metadata = r.vector(n, cap)?;
-    zencodec::gainmap::parse_iso21496_fmt(&metadata, zencodec::Iso21496Format::JxlJhgm)
+    zenmeta::gainmap::parse_iso21496_metadata(&metadata, zenmeta::gainmap::Iso21496Format::JxlJhgm)
         .map_err(|_| Error::Corrupt("gain map parameters"))?;
     let flags = r.varint()?;
     if flags & !3 != 0 {

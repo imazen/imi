@@ -1,14 +1,17 @@
 use imij::codec::FORMAT;
 use imij::{Error, ImiEncoderConfig, LossyQuality};
 use std::borrow::Cow;
+use zencodec::animation::FrameDuration as CodecFrameDuration;
 use zencodec::decode::{Decode, DecodeJob, DecoderConfig};
-use zencodec::encode::{AnimationFrameEncoder, EncodeJob, Encoder, EncoderConfig, Fidelity};
-use zencodec::{ImageFormatRegistry, Metadata, MetadataPolicy, ResourceLimits, ThreadingPolicy};
-use zenpixels::{AlphaMode, PixelDescriptor, PixelSlice};
+use zencodec::encode::{
+    AnimationFrameEncoder, EncodeDeclaration, EncodeJob, Encoder, EncoderConfig, Fidelity,
+};
+use zencodec::{ImageFormatRegistry, Metadata, ResourceLimits, ThreadingPolicy};
+use zenpixels::{AlphaMode, PixelFormat, PixelView, SampleLayout};
 
 #[test]
 fn native_strides_and_all_baseline_storage_roundtrip() {
-    for &desc in ImiEncoderConfig::supported_descriptors() {
+    for desc in ImiEncoderConfig::supported_pixel_formats() {
         let row = 13 * desc.bytes_per_pixel();
         let stride = row + 2 * desc.bytes_per_pixel();
         let mut data = vec![0; stride * 7];
@@ -20,7 +23,7 @@ fn native_strides_and_all_baseline_storage_roundtrip() {
             expected.extend_from_slice(&data[y * stride..y * stride + row]);
             data[y * stride + row..(y + 1) * stride].fill(0xee);
         }
-        let pixels = PixelSlice::new(&data, 13, 7, stride, desc).unwrap();
+        let pixels = PixelView::new(&data, 13, 7, stride, desc.clone()).unwrap();
         let config = imij::ImiEncoderConfig::default().with_generic_effort(0);
         let output = config
             .clone()
@@ -50,9 +53,9 @@ fn native_strides_and_all_baseline_storage_roundtrip() {
 
 #[test]
 fn generic_quality_and_fidelity_use_native_calibrations() {
-    let desc = PixelDescriptor::RGB8_SRGB;
+    let desc = PixelFormat::RGB8_SRGB;
     let data: Vec<u8> = (0..32 * 19 * 3).map(|i| (i * 29) as u8).collect();
-    let pixels = PixelSlice::new(&data, 32, 19, 96, desc).unwrap();
+    let pixels = PixelView::new(&data, 32, 19, 96, desc).unwrap();
     let info = imij::ImageInfo::new(32, 19, imij::Channels::Rgb, imij::SampleType::U8);
     for (target, quality) in [
         (Fidelity::ssim2(55.0), LossyQuality::Ssim2(55.0)),
@@ -87,10 +90,7 @@ fn generic_quality_and_fidelity_use_native_calibrations() {
             .unwrap();
         assert_eq!(out.data(), direct);
     }
-    let config = imij::ImiEncoderConfig::default()
-        .with_generic_quality(62.0)
-        .with_lossless(false);
-    assert_eq!(config.generic_quality(), Some(62.0));
+    let config = imij::ImiEncoderConfig::default().with_fidelity(Fidelity::ssim2(62.0));
     assert_eq!(
         config.resolved_target_fidelity(),
         Some(Fidelity::ssim2(62.0))
@@ -102,7 +102,12 @@ fn generic_quality_and_fidelity_use_native_calibrations() {
             .resolved_target_fidelity(),
         config.resolved_target_fidelity()
     );
-    assert_eq!(config.with_lossless(true).is_lossless(), Some(true));
+    assert_eq!(
+        config
+            .with_fidelity(Fidelity::Lossless)
+            .resolved_target_fidelity(),
+        Some(Fidelity::Lossless)
+    );
     assert_eq!(
         imij::ImiEncoderConfig::lossy(80.0)
             .with_quality(LossyQuality::JpegQuality(77.0))
@@ -110,22 +115,20 @@ fn generic_quality_and_fidelity_use_native_calibrations() {
         None
     );
     let near = imij::ImiEncoderConfig::default().tune_lossless(|t| t.max_error = [2; 4]);
-    assert_eq!(near.is_lossless(), Some(false));
     assert_eq!(near.resolved_target_fidelity(), None);
 }
 
 #[test]
-#[allow(deprecated)] // Explicit legacy metadata setter compatibility control.
 fn metadata_policy_and_color_checks_preserve_meaning() {
     let data = [8u8; 18];
-    let pixels = PixelSlice::new(&data, 3, 2, 9, PixelDescriptor::RGB8_SRGB).unwrap();
+    let pixels = PixelView::new(&data, 3, 2, 9, PixelFormat::RGB8_SRGB).unwrap();
     let meta = Metadata::none()
         .with_xmp(&b"xmp"[..])
         .with_content_light_level(zencodec::ContentLightLevel::new(50_000, 2000))
         .with_orientation(zencodec::Orientation::Rotate90);
     let out = imij::ImiEncoderConfig::default()
         .job()
-        .with_metadata_policy(meta.clone(), MetadataPolicy::PreserveExact)
+        .with_unfiltered_metadata(meta.clone())
         .encoder()
         .unwrap()
         .encode(pixels.clone())
@@ -143,21 +146,21 @@ fn metadata_policy_and_color_checks_preserve_meaning() {
     assert!(matches!(
         imij::ImiEncoderConfig::default()
             .job()
-            .with_metadata_policy(wrong, MetadataPolicy::PreserveExact)
+            .with_unfiltered_metadata(wrong)
             .encoder()
             .unwrap()
             .encode(pixels.clone()),
         Err(Error::InvalidInput(_))
     ));
     // The original RGB8 + Undefined declaration has no physical fourth slot.
-    // The paired pixel API now rejects it before an encoder can receive it.
-    let invalid = pixels.descriptor().with_alpha(Some(AlphaMode::Undefined));
-    let error = PixelSlice::new(&data, 3, 2, 9, invalid).unwrap_err();
-    assert!(matches!(
-        error.error(),
-        zenpixels::BufferError::InvalidDescriptor(_)
-    ));
-    let white = pixels.with_diffuse_white(zenpixels::hdr::DiffuseWhite::BT2408);
+    // The paired pixel API rejects it at format construction time.
+    assert!(
+        PixelFormat::RGB8_SRGB
+            .with_alpha(AlphaMode::Undefined)
+            .is_err()
+    );
+    let white_fmt = PixelFormat::RGB8_SRGB.with_diffuse_white(zenpixels::hdr::DiffuseWhite::BT2408);
+    let white = PixelView::new(&data, 3, 2, 9, white_fmt).unwrap();
     let encoded = imij::ImiEncoderConfig::default()
         .job()
         .encoder()
@@ -196,7 +199,10 @@ fn native_undefined_slot_preserves_differing_padding() {
             .unwrap();
         let (decoded_info, decoded) = imij::decode(&file).unwrap();
         assert_eq!(decoded_info.alpha_mode, AlphaMode::Undefined);
-        assert!(!decoded_info.alpha_mode.has_alpha());
+        assert!(!matches!(
+            decoded_info.alpha_mode,
+            AlphaMode::Straight | AlphaMode::Premultiplied
+        ));
         let tight: Vec<u8> = bytes
             .as_chunks::<16>()
             .0
@@ -221,72 +227,70 @@ fn native_undefined_slot_preserves_differing_padding() {
 
 #[test]
 fn shared_undefined_slots_preserve_bytes_and_ignore_row_padding() {
-    for desc in [
-        PixelDescriptor::RGBX8_SRGB,
-        PixelDescriptor::RGBA8_SRGB.with_alpha(Some(AlphaMode::Undefined)),
+    // zenpixels 0.6 requires an explicit padding layout (RGBX) for AlphaMode::Undefined.
+    assert!(
+        PixelFormat::RGBA8_SRGB
+            .with_alpha(AlphaMode::Undefined)
+            .is_err()
+    );
+    let desc = PixelFormat::RGBX8_SRGB;
+    for config in [
+        ImiEncoderConfig::default().with_generic_effort(0),
+        ImiEncoderConfig::default().with_row_groups(Some(imij::RowGroups::new(5, 1, 16 << 20))),
     ] {
-        for config in [
-            ImiEncoderConfig::default().with_generic_effort(0),
-            ImiEncoderConfig::default().with_row_groups(Some(imij::RowGroups::new(5, 1, 16 << 20))),
-        ] {
-            let encode = |bytes: &[u8]| {
-                let view = PixelSlice::new(bytes, 3, 2, 16, desc).unwrap();
-                assert_eq!(view.descriptor().alpha(), Some(AlphaMode::Undefined));
-                assert!(!view.descriptor().has_alpha());
-                config
-                    .clone()
-                    .job()
-                    .encoder()
-                    .unwrap()
-                    .encode(view)
-                    .unwrap()
-            };
-            let mut files = Vec::new();
-            for x in [0x00, 0xa5] {
-                let bytes = strided_undefined(x, 0xee);
-                let file = encode(&bytes);
-                let (native_info, decoded) = imij::decode(file.data()).unwrap();
-                assert_eq!(native_info.alpha_mode, AlphaMode::Undefined);
-                assert!(!native_info.alpha_mode.has_alpha());
-                let tight: Vec<u8> = bytes
-                    .as_chunks::<16>()
-                    .0
-                    .iter()
-                    .flat_map(|row| row[..12].iter().copied())
-                    .collect();
-                assert_eq!(decoded, tight);
-                let shared = imij::codec::DecodeConfig::default()
-                    .job()
-                    .decoder(Cow::Borrowed(file.data()), &[])
-                    .unwrap()
-                    .decode()
-                    .unwrap();
+        let encode = |bytes: &[u8]| {
+            let view = PixelView::new(bytes, 3, 2, 16, desc.clone()).unwrap();
+            assert_eq!(view.format().alpha(), AlphaMode::Undefined);
+            config
+                .clone()
+                .job()
+                .encoder()
+                .unwrap()
+                .encode(view)
+                .unwrap()
+        };
+        let mut files = Vec::new();
+        for x in [0x00, 0xa5] {
+            let bytes = strided_undefined(x, 0xee);
+            let file = encode(&bytes);
+            let (native_info, decoded) = imij::decode(file.data()).unwrap();
+            assert_eq!(native_info.alpha_mode, AlphaMode::Undefined);
+            let tight: Vec<u8> = bytes
+                .as_chunks::<16>()
+                .0
+                .iter()
+                .flat_map(|row| row[..12].iter().copied())
+                .collect();
+            assert_eq!(decoded, tight);
+            let shared = imij::codec::DecodeConfig::default()
+                .job()
+                .decoder(Cow::Borrowed(file.data()), &[])
+                .unwrap()
+                .decode()
+                .unwrap();
+            assert_eq!(shared.pixels().format().alpha(), AlphaMode::Undefined);
+            assert_eq!(shared.pixels().format().layout(), SampleLayout::RGBX8);
+            assert!(!shared.info().has_alpha);
+            for y in 0..2 {
                 assert_eq!(
-                    shared.pixels().descriptor().alpha(),
-                    Some(AlphaMode::Undefined)
+                    shared.pixels().row(y),
+                    &tight[y as usize * 12..(y as usize + 1) * 12]
                 );
-                assert!(!shared.info().has_alpha);
-                for y in 0..2 {
-                    assert_eq!(
-                        shared.pixels().row(y),
-                        &tight[y as usize * 12..(y as usize + 1) * 12]
-                    );
-                }
-                // Only the per-pixel X slots survive; inter-row padding is ignored.
-                let different_row_padding = strided_undefined(x, 0x31);
-                assert_eq!(file.data(), encode(&different_row_padding).data());
-                files.push(file);
             }
-            // The RGB samples match; opaque stored X bytes distinguish the files.
-            assert_ne!(files[0].data(), files[1].data());
+            // Only the per-pixel X slots survive; inter-row padding is ignored.
+            let different_row_padding = strided_undefined(x, 0x31);
+            assert_eq!(file.data(), encode(&different_row_padding).data());
+            files.push(file);
         }
+        // The RGB samples match; opaque stored X bytes distinguish the files.
+        assert_ne!(files[0].data(), files[1].data());
     }
 }
 
 #[test]
 fn limits_and_unavailable_operations_fail_explicitly() {
     let data = [0u8; 24];
-    let pixels = PixelSlice::new(&data, 4, 2, 12, PixelDescriptor::RGB8_SRGB).unwrap();
+    let pixels = PixelView::new(&data, 4, 2, 12, PixelFormat::RGB8_SRGB).unwrap();
     for limits in [
         ResourceLimits::none().with_max_pixels(7),
         ResourceLimits::none().with_max_width(3),
@@ -314,26 +318,25 @@ fn limits_and_unavailable_operations_fail_explicitly() {
             .unwrap_err(),
         Error::TooLarge
     );
-    let mut encoder = imij::ImiEncoderConfig::default().job().encoder().unwrap();
+    let decl = EncodeDeclaration::new(4, 2, PixelFormat::RGB8_SRGB);
     assert!(matches!(
-        encoder.push_rows(pixels.clone()),
+        imij::ImiEncoderConfig::default().job().row_encoder(&decl),
         Err(Error::Unsupported(_))
     ));
-    assert!(matches!(encoder.finish(), Err(Error::Unsupported(_))));
     let mut animation = imij::ImiEncoderConfig::default()
         .job()
         .animation_frame_encoder()
         .unwrap();
-    animation.push_frame(pixels.clone(), 10, None).unwrap();
+    animation
+        .push_frame(pixels.clone(), CodecFrameDuration::from_millis(10), None)
+        .unwrap();
     let output = animation.finish(None).unwrap();
     let (_, reconstructed) = imij::decode(output.data()).unwrap();
     assert_eq!(reconstructed, data);
     assert!(ImiEncoderConfig::capabilities().animation());
     assert!(!ImiEncoderConfig::capabilities().stop());
     assert!(!ImiEncoderConfig::capabilities().enforces_max_memory());
-    let bad = imij::ImiEncoderConfig::default()
-        .with_lossless(false)
-        .with_generic_quality(f32::NAN);
+    let bad = imij::ImiEncoderConfig::lossy(f32::NAN);
     assert!(matches!(
         bad.job().encoder().unwrap().encode(pixels.clone()),
         Err(Error::InvalidInput(_))
@@ -346,14 +349,12 @@ fn limits_and_unavailable_operations_fail_explicitly() {
 }
 
 #[test]
-// Also checks the legacy job `with_stop`, deprecated in zencodec 0.2; imij keeps it.
-#[allow(deprecated)]
 fn cancellation_before_and_after_codec_never_returns_output() {
+    use how_far::{SharedPulse, Stop, StopOnly, StopReason};
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
-    use zencodec::enough::{Stop, StopReason};
     #[derive(Clone)]
     struct After {
         count: Arc<AtomicUsize>,
@@ -369,15 +370,15 @@ fn cancellation_before_and_after_codec_never_returns_output() {
         }
     }
     let data = [3u8; 24];
-    let pixels = PixelSlice::new(&data, 4, 2, 12, PixelDescriptor::RGB8_SRGB).unwrap();
+    let pixels = PixelView::new(&data, 4, 2, 12, PixelFormat::RGB8_SRGB).unwrap();
     for limit in 0..3 {
         let count = Arc::new(AtomicUsize::new(0));
         let job = imij::ImiEncoderConfig::default()
             .job()
-            .with_stop(zencodec::StopToken::new(After {
+            .with_pulse(SharedPulse::new(StopOnly::new(After {
                 count: count.clone(),
                 limit,
-            }));
+            })));
         let result = job.encoder().and_then(|enc| enc.encode(pixels.clone()));
         assert!(matches!(result, Err(Error::Cancelled)));
         assert_eq!(count.load(Ordering::SeqCst), limit + 1);
@@ -385,11 +386,12 @@ fn cancellation_before_and_after_codec_never_returns_output() {
 }
 
 #[test]
-#[allow(deprecated)] // Explicit legacy metadata setter compatibility control.
 fn mastering_metadata_and_premultiplied_alpha_survive() {
     let data = [7u8; 24];
-    let desc = PixelDescriptor::RGBA8_SRGB.with_alpha(Some(AlphaMode::Premultiplied));
-    let pixels = PixelSlice::new(&data, 3, 2, 12, desc).unwrap();
+    let desc = PixelFormat::RGBA8_SRGB
+        .with_alpha(AlphaMode::Premultiplied)
+        .unwrap();
+    let pixels = PixelView::new(&data, 3, 2, 12, desc).unwrap();
     let mastering = zencodec::MasteringDisplay::new(
         [[0.64, 0.33], [0.3, 0.6], [0.15, 0.06]],
         [0.3127, 0.329],
@@ -399,7 +401,7 @@ fn mastering_metadata_and_premultiplied_alpha_survive() {
     let meta = Metadata::none().with_mastering_display(mastering);
     let out = imij::ImiEncoderConfig::default()
         .job()
-        .with_metadata_policy(meta, MetadataPolicy::PreserveExact)
+        .with_unfiltered_metadata(meta)
         .encoder()
         .unwrap()
         .encode(pixels.clone())
@@ -416,10 +418,7 @@ fn mastering_metadata_and_premultiplied_alpha_survive() {
     assert!(matches!(
         imij::ImiEncoderConfig::default()
             .job()
-            .with_metadata_policy(
-                Metadata::none().with_mastering_display(bad),
-                MetadataPolicy::PreserveExact
-            )
+            .with_unfiltered_metadata(Metadata::none().with_mastering_display(bad))
             .encoder()
             .unwrap()
             .encode(pixels),
@@ -428,23 +427,23 @@ fn mastering_metadata_and_premultiplied_alpha_survive() {
 }
 
 #[test]
-#[allow(deprecated)] // Explicit legacy metadata setter compatibility control.
 fn diffuse_white_context_and_job_agree_or_fail() {
     let data = [8u8; 18];
-    let pixels = PixelSlice::new(&data, 3, 2, 9, PixelDescriptor::RGB8_SRGB).unwrap();
-    let white = zenpixels::hdr::DiffuseWhite::new(187.25);
+    let white = zenpixels::hdr::DiffuseWhite::new(187.25).unwrap();
     for (context, metadata) in [
         (None, Some(white)),
         (Some(white), None),
         (Some(white), Some(white)),
     ] {
-        let pixels =
-            context.map_or_else(|| pixels.clone(), |w| pixels.clone().with_diffuse_white(w));
+        let fmt = context.map_or(PixelFormat::RGB8_SRGB, |w| {
+            PixelFormat::RGB8_SRGB.with_diffuse_white(w)
+        });
+        let pixels = PixelView::new(&data, 3, 2, 9, fmt).unwrap();
         let mut meta = Metadata::none();
         meta.diffuse_white = metadata;
         let out = imij::ImiEncoderConfig::default()
             .job()
-            .with_metadata_policy(meta, MetadataPolicy::PreserveExact)
+            .with_unfiltered_metadata(meta)
             .encoder()
             .unwrap()
             .encode(pixels)
@@ -455,15 +454,14 @@ fn diffuse_white_context_and_job_agree_or_fail() {
         );
         assert_eq!(imij::decode(out.data()).unwrap().1, data);
     }
+    let bt2408_fmt =
+        PixelFormat::RGB8_SRGB.with_diffuse_white(zenpixels::hdr::DiffuseWhite::BT2408);
     let result = imij::ImiEncoderConfig::default()
         .job()
-        .with_metadata_policy(
-            Metadata::none().with_diffuse_white(white),
-            MetadataPolicy::PreserveExact,
-        )
+        .with_unfiltered_metadata(Metadata::none().with_diffuse_white(white))
         .encoder()
         .unwrap()
-        .encode(pixels.with_diffuse_white(zenpixels::hdr::DiffuseWhite::BT2408));
+        .encode(PixelView::new(&data, 3, 2, 9, bt2408_fmt).unwrap());
     assert_eq!(
         result.unwrap_err(),
         Error::InvalidInput("metadata and pixel diffuse white disagree")

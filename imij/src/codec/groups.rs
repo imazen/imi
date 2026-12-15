@@ -1,10 +1,10 @@
 //! Caller-drained encoding with the same common job description and limits.
 
-use super::{EncodeRequest, encode_description, encode_description_for};
+use super::{EncodeRequest, encode_description, encode_description_for, format_icc};
 use crate::stream_encode::{GroupEncodeSession, GroupRect};
 use crate::{Error, ImageInfo, Metadata};
 use how_far::Report;
-use zenpixels::{PixelDescriptor, PixelSlice};
+use zenpixels::{PixelFormat, PixelView};
 
 /// Caller-driven lossless groups with bounded input and output storage.
 ///
@@ -16,7 +16,7 @@ use zenpixels::{PixelDescriptor, PixelSlice};
 pub struct GroupEncoder {
     job: EncodeRequest,
     session: GroupEncodeSession,
-    descriptor: PixelDescriptor,
+    format: PixelFormat,
     info: ImageInfo,
     metadata: Metadata,
     input: u64,
@@ -28,11 +28,11 @@ impl EncodeRequest {
     /// Start caller-drained fixed-group lossless encoding.
     ///
     /// Select [`crate::ImiEncoderConfig::with_row_groups`], canvas dimensions and an input
-    /// descriptor first. Color carriers belong in job metadata; each supplied
-    /// group's descriptor/context must describe that same image. The common
-    /// configuration, metadata policy, limits, stop token and progress apply.
+    /// pixel format first. Color carriers belong in job metadata or the pixel format; each
+    /// supplied group's format must describe that same image. The common
+    /// configuration, metadata policy, limits, and pulse apply.
     /// The configured working allowance includes one encoded group/header;
-    /// unlike `Encoder::finish`, this executor never accumulates encoded output.
+    /// unlike `RowEncoder::finish`, this executor never accumulates encoded output.
     /// Progress counts completed encoded rows. Cancellation is checked between
     /// groups and transfers, not inside the native group kernel.
     pub fn group_encoder(self) -> Result<GroupEncoder, Error> {
@@ -41,9 +41,10 @@ impl EncodeRequest {
         let (width, height) = self
             .canvas
             .ok_or(Error::InvalidInput("group canvas required"))?;
-        let descriptor = self
-            .input_descriptor
-            .ok_or(Error::InvalidInput("group descriptor required"))?;
+        let format = self
+            .input_format
+            .clone()
+            .ok_or(Error::InvalidInput("group format required"))?;
         if width == 0 || height == 0 {
             return Err(Error::InvalidInput("zero group canvas"));
         }
@@ -56,7 +57,7 @@ impl EncodeRequest {
         self.limits.check_frames(1).map_err(|_| Error::TooLarge)?;
         let input = u64::from(width)
             .checked_mul(u64::from(height))
-            .and_then(|n| n.checked_mul(descriptor.bytes_per_pixel() as u64))
+            .and_then(|n| n.checked_mul(format.bytes_per_pixel() as u64))
             .ok_or(Error::TooLarge)?;
         self.limits
             .check_input_size(input)
@@ -70,11 +71,10 @@ impl EncodeRequest {
         {
             return Err(Error::TooLarge);
         }
-        admit_carriers(&self, None, cfg.max_working_bytes)?;
+        admit_carriers(&self, &format, cfg.max_working_bytes)?;
         let (info, metadata) = encode_description_for(
-            descriptor,
+            &format,
             (width, height),
-            None,
             &self.metadata,
             &self.policy,
             self.color_origin.as_ref(),
@@ -88,7 +88,7 @@ impl EncodeRequest {
         Ok(GroupEncoder {
             job: self,
             session,
-            descriptor,
+            format,
             info,
             metadata,
             input: 0,
@@ -140,24 +140,26 @@ impl GroupEncoder {
     }
 
     /// Submit exactly the requested rectangle, with native row stride support.
-    pub fn push_group(&mut self, pixels: PixelSlice<'_>) -> Result<(), Error> {
+    pub fn push_group(&mut self, pixels: PixelView<'_>) -> Result<(), Error> {
         self.check()?;
         let result = self.push(pixels);
         self.retain(result)
     }
 
-    fn push(&mut self, pixels: PixelSlice<'_>) -> Result<(), Error> {
+    fn push(&mut self, pixels: PixelView<'_>) -> Result<(), Error> {
         let rect = self.session.next_group().ok_or(Error::InvalidInput(
             "group needs output drainage or is finished",
         ))?;
-        if (pixels.width(), pixels.rows(), pixels.descriptor())
-            != (rect.width, rect.height, self.descriptor)
+        if pixels.width() != rect.width
+            || pixels.height() != rect.height
+            || pixels.format() != &self.format
         {
-            return Err(Error::InvalidInput("group shape or descriptor mismatch"));
+            return Err(Error::InvalidInput("group shape or format mismatch"));
         }
+        let (strided, stride) = pixels.to_strided_bytes().map_err(|_| Error::TooLarge)?;
         let input = self
             .input
-            .checked_add(pixels.as_strided_bytes().len() as u64)
+            .checked_add(strided.len() as u64)
             .ok_or(Error::TooLarge)?;
         self.job
             .limits
@@ -167,11 +169,7 @@ impl GroupEncoder {
             .job
             .group_config("group encoding mode")?
             .max_working_bytes;
-        admit_carriers(
-            &self.job,
-            pixels.color_context().map(AsRef::as_ref),
-            working,
-        )?;
+        admit_carriers(&self.job, pixels.format(), working)?;
         let (mut info, metadata) = encode_description(
             &pixels,
             &self.job.metadata,
@@ -183,8 +181,7 @@ impl GroupEncoder {
         if info != self.info || metadata != self.metadata {
             return Err(Error::InvalidInput("group description changed"));
         }
-        self.session
-            .push_group(pixels.as_strided_bytes(), pixels.stride())?;
+        self.session.push_group(&strided, stride)?;
         let produced = self
             .produced
             .checked_add(self.session.output().len() as u64)
@@ -217,35 +214,20 @@ impl GroupEncoder {
 
 // Bound copies before materializing native metadata, both at open and when a
 // later group offers a context. Historical ICC is independent of active ICC.
-fn admit_carriers(
-    job: &EncodeRequest,
-    context: Option<&zenpixels::ColorContext>,
-    working: usize,
-) -> Result<(), Error> {
+fn admit_carriers(job: &EncodeRequest, format: &PixelFormat, working: usize) -> Result<(), Error> {
     let active = job
         .metadata
         .icc_profile
         .as_ref()
         .map_or(0, |v| v.len())
-        .max(context.and_then(|c| c.icc.as_ref()).map_or(0, |v| v.len()));
-    let origin = if job.policy.embed_icc == Some(false) {
-        0
-    } else {
-        job.color_origin
-            .as_ref()
-            .and_then(|o| o.icc.as_ref())
-            .map_or(0, |v| v.len())
-    };
-    let exif = if job.policy.embed_exif == Some(false) {
-        0
-    } else {
-        job.metadata.exif.as_ref().map_or(0, |v| v.len())
-    };
-    let xmp = if job.policy.embed_xmp == Some(false) {
-        0
-    } else {
-        job.metadata.xmp.as_ref().map_or(0, |v| v.len())
-    };
+        .max(format_icc(format).map_or(0, |v| v.len()));
+    let origin = job
+        .color_origin
+        .as_ref()
+        .and_then(|o| o.icc())
+        .map_or(0, |v| v.len());
+    let exif = job.metadata.exif.as_ref().map_or(0, |v| v.len());
+    let xmp = job.metadata.xmp.as_ref().map_or(0, |v| v.len());
     let bytes = [active, origin, exif, xmp]
         .into_iter()
         .try_fold(0usize, |n, v| n.checked_add(v))

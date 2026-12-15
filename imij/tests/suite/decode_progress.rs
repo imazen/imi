@@ -293,8 +293,8 @@ fn animation_decode_advances_one_per_frame() {
 /// Push decoders advance the job's pulse by one per row the sink receives.
 #[test]
 fn push_decode_advances_one_per_row() {
-    use zencodec::decode::DecodeRowSink;
-    use zenpixels::{PixelDescriptor, PixelSliceMut};
+    use zencodec::decode::{DecodeRowSink, RowStrip};
+    use zenpixels::{PixelFormat, PixelViewMut};
     struct Rows {
         bytes: Vec<u8>,
         stride: usize,
@@ -307,7 +307,7 @@ fn push_decode_advances_one_per_row() {
             &mut self,
             width: u32,
             height: u32,
-            descriptor: PixelDescriptor,
+            descriptor: PixelFormat,
         ) -> Result<(), zencodec::decode::SinkError> {
             self.stride = width as usize * descriptor.bytes_per_pixel();
             self.bytes = vec![0; self.stride * height as usize];
@@ -316,20 +316,18 @@ fn push_decode_advances_one_per_row() {
         }
         fn provide_next_buffer(
             &mut self,
-            y: u32,
-            _height: u32,
-            width: u32,
-            descriptor: PixelDescriptor,
-        ) -> Result<PixelSliceMut<'_>, zencodec::decode::SinkError> {
+            strip: RowStrip,
+            format: &PixelFormat,
+        ) -> Result<PixelViewMut<'_>, zencodec::decode::SinkError> {
             // Rows before this one are already reported.
             self.seen.push(self.observer.snapshot().completed);
-            let at = y as usize * self.stride;
-            Ok(PixelSliceMut::new(
+            let at = strip.y as usize * self.stride;
+            Ok(PixelViewMut::new(
                 &mut self.bytes[at..at + self.stride],
-                width,
+                strip.width,
                 1,
                 self.stride,
-                descriptor,
+                format.clone(),
             )
             .unwrap())
         }

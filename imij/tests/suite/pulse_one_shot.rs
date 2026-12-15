@@ -14,10 +14,11 @@ use imij::{Channels, ImageInfo, ImageRef, ImiEncoderConfig, Metadata, SampleType
 use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use zencodec::ErrorCategory;
 use zencodec::decode::{Decode, DecodeJob, DecoderConfig};
 use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
-use zencodec::{CategorizedError, ErrorCategory, StopToken};
-use zenpixels::{PixelDescriptor, PixelSlice};
+use zencodec::errors::CategorizedError;
+use zenpixels::{PixelFormat, PixelView};
 
 const W: u32 = 97;
 const H: u32 = 41;
@@ -56,14 +57,8 @@ enum Op {
 
 #[derive(Clone, Copy, Debug)]
 enum Control {
-    LegacyStop,
     QuietPulse,
     ReportingTree,
-}
-
-enum Applied {
-    Stop(StopToken),
-    Pulse(SharedPulse),
 }
 
 struct Fixture {
@@ -110,7 +105,6 @@ fn fixture() -> Fixture {
 
 /// Runs `op` with `stop` given through `control`. Returns the error category on
 /// failure and, for a reporting tree, its final snapshot.
-#[allow(deprecated)] // The legacy job `with_stop` is one of the controls under test.
 fn run(
     f: &Fixture,
     op: Op,
@@ -120,10 +114,9 @@ fn run(
     let tree = matches!(control, Control::ReportingTree)
         .then(|| PulseTree::new(Phase::new("operation", Total::Unknown), stop.clone()));
     let observer = tree.as_ref().map(|t| t.observer());
-    let applied = match (control, &tree) {
-        (Control::LegacyStop, _) => Applied::Stop(StopToken::new(stop)),
-        (Control::QuietPulse, _) => Applied::Pulse(SharedPulse::new(StopOnly::new(stop))),
-        (Control::ReportingTree, Some(tree)) => Applied::Pulse(tree.share().unwrap()),
+    let pulse: SharedPulse = match (control, &tree) {
+        (Control::QuietPulse, _) => SharedPulse::new(StopOnly::new(stop)),
+        (Control::ReportingTree, Some(tree)) => tree.share().unwrap(),
         (Control::ReportingTree, None) => unreachable!(),
     };
     let result = match op {
@@ -132,12 +125,10 @@ fn run(
                 Op::DecodeLossless => &f.lossless,
                 _ => &f.lossy,
             };
-            let job = DecodeConfig::default().job();
-            let job = match applied {
-                Applied::Stop(stop) => job.with_stop(stop),
-                Applied::Pulse(pulse) => job.with_pulse(pulse),
-            };
-            job.decoder(Cow::Borrowed(&file[..]), &[])
+            DecodeConfig::default()
+                .job()
+                .with_pulse(pulse)
+                .decoder(Cow::Borrowed(&file[..]), &[])
                 .and_then(|decoder| decoder.decode())
                 .map(|_| ())
                 .map_err(|e| e.category())
@@ -148,13 +139,11 @@ fn run(
                 _ => lossy_config(),
             };
             let pixels =
-                PixelSlice::new(&f.raw, W, H, W as usize * 3, PixelDescriptor::RGB8_SRGB).unwrap();
-            let job = config.job();
-            let job = match applied {
-                Applied::Stop(stop) => job.with_stop(stop),
-                Applied::Pulse(pulse) => job.with_pulse(pulse),
-            };
-            job.encoder()
+                PixelView::new(&f.raw, W, H, W as usize * 3, PixelFormat::RGB8_SRGB).unwrap();
+            config
+                .job()
+                .with_pulse(pulse)
+                .encoder()
                 .and_then(|encoder| encoder.encode(pixels))
                 .map(|_| ())
                 .map_err(|e| e.category())
@@ -192,11 +181,7 @@ fn one_shot_stops_fail_every_operation_through_every_control() {
         Op::EncodeLossless,
         Op::EncodeLossy,
     ] {
-        for control in [
-            Control::LegacyStop,
-            Control::QuietPulse,
-            Control::ReportingTree,
-        ] {
+        for control in [Control::QuietPulse, Control::ReportingTree] {
             let count = OneShot::at(0);
             let (result, _) = run(&f, op, control, count.clone());
             assert_eq!(result, Ok(()), "{op:?} {control:?}: uncancelled run");

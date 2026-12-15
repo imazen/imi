@@ -23,8 +23,9 @@ use std::time::Instant;
 use imij::planes::{LevelDescriptor, PlaneDescriptor, PlaneRole, PlaneSetBuilder};
 use imij::science::{ChannelCalibration, ScienceRecords};
 use imij::{
-    Channels, Chunk, FrameConfig, FrameDuration, FrameEncoder, GainMap, GainMapParams, ImageInfo,
-    ImageRef, Metadata, SampleType,
+    Channels, Chunk, FrameConfig, FrameDuration, FrameEncoder, GainMap, GainMapChannels,
+    GainMapColorSpace, GainMapComponent, GainMapMetadata, ImageInfo, ImageRef, Metadata,
+    SampleType,
 };
 
 fn read_ppm(path: &str) -> (ImageInfo, Vec<u8>) {
@@ -334,12 +335,22 @@ fn corpus(info: &ImageInfo, px: &[u8], out: &Path) {
             &format!("planes-science-{v}.imi"),
             &planes(Some(plane_records)),
         );
-        let mut params = GainMapParams::default();
-        for ch in &mut params.channels {
-            ch.min = 0.0;
-            ch.max = 2.0;
-        }
-        params.alternate_hdr_headroom = 2.0;
+        let params = GainMapMetadata::new(
+            GainMapChannels::Shared(
+                GainMapComponent::new(
+                    zenpixels::SignedFraction::ZERO,
+                    zenpixels::SignedFraction::try_new(2, 1).unwrap(),
+                    zenpixels::UnsignedFraction::ONE,
+                    zenpixels::SignedFraction::ONE_64TH,
+                    zenpixels::SignedFraction::ONE_64TH,
+                )
+                .unwrap(),
+            ),
+            zenpixels::UnsignedFraction::ZERO,
+            zenpixels::UnsignedFraction::try_new(2, 1).unwrap(),
+            GainMapColorSpace::Base,
+        )
+        .unwrap();
         let gm = {
             let mut _m = meta.clone();
             _m.gain_map = Some(GainMap {

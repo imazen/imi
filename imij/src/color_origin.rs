@@ -1,7 +1,7 @@
 //! Historical color description, separate from the current rendering contract.
 use crate::{ByteReader, Chunk, Error, Metadata};
 use alloc::vec::Vec;
-use zenpixels::{Cicp, ColorAuthority, ColorOrigin, ColorProvenance};
+use zenpixels::{Cicp, ColorOrigin, OriginKind};
 
 const TAG: [u8; 4] = *b"cORg";
 
@@ -24,42 +24,49 @@ impl Metadata {
         if input.u8()? != 1 {
             return Err(Error::Unsupported("color origin version"));
         }
-        let provenance = match input.u8()? {
-            0 => ColorProvenance::Assumed,
-            1 => ColorProvenance::Icc,
-            2 => ColorProvenance::Cicp,
-            3 => ColorProvenance::GamaChrm,
-            _ => return Err(Error::Unsupported("color provenance")),
-        };
-        let authority = match input.u8()? {
-            0 => ColorAuthority::Icc,
-            1 => ColorAuthority::Cicp,
-            _ => return Err(Error::Unsupported("color origin authority")),
-        };
+        let provenance = input.u8()?;
+        if provenance > 4 {
+            return Err(Error::Unsupported("color provenance"));
+        }
+        let authority = input.u8()?;
+        if authority > 1 {
+            return Err(Error::Unsupported("color origin authority"));
+        }
         let flags = input.varint()?;
         if flags & !3 != 0 {
             return Err(Error::Unsupported("color origin fields"));
         }
-        let mut origin = ColorOrigin::assumed().with_color_authority(authority);
-        origin.provenance = provenance;
-        if flags & 2 != 0 {
+        let cicp = if flags & 2 != 0 {
             let bytes = input.bytes(4)?;
             if bytes[3] > 1 {
                 return Err(Error::Corrupt("color origin range"));
             }
-            origin.cicp = Some(Cicp::new(bytes[0], bytes[1], bytes[2], bytes[3] != 0));
-        }
-        if flags & 1 != 0 {
+            Some(Cicp::new(bytes[0], bytes[1], bytes[2], bytes[3] != 0))
+        } else {
+            None
+        };
+        let icc = if flags & 1 != 0 {
             let bytes = input.bytes(input.remaining())?;
             let mut icc = Vec::new();
             icc.try_reserve_exact(bytes.len())
                 .map_err(|_| Error::TooLarge)?;
             icc.extend_from_slice(bytes);
-            origin.icc = Some(icc.into());
-        }
+            Some(alloc::sync::Arc::from(icc))
+        } else {
+            None
+        };
         if input.remaining() != 0 {
             return Err(Error::Corrupt("color origin trailing bytes"));
         }
+        let origin = match (provenance, icc, cicp) {
+            (_, Some(icc), Some(cicp)) => ColorOrigin::from_icc_and_cicp(icc, cicp),
+            (_, Some(icc), None) => ColorOrigin::from_icc(icc),
+            (_, None, Some(cicp)) => ColorOrigin::from_cicp(cicp),
+            (3, None, None) => ColorOrigin::gama_chrm(),
+            (0, None, None) => ColorOrigin::assumed(),
+            (1 | 2 | 4, None, None) => return Err(Error::Corrupt("color origin missing carrier")),
+            _ => return Err(Error::Unsupported("color provenance")),
+        };
         Ok(Some(origin))
     }
 
@@ -83,30 +90,29 @@ impl Metadata {
 }
 
 fn serialize(origin: &ColorOrigin) -> Result<Vec<u8>, Error> {
-    let provenance = match origin.provenance {
-        ColorProvenance::Assumed => 0,
-        ColorProvenance::Icc => 1,
-        ColorProvenance::Cicp => 2,
-        ColorProvenance::GamaChrm => 3,
+    let provenance = match origin.kind() {
+        OriginKind::Assumed => 0,
+        OriginKind::Icc => 1,
+        OriginKind::Cicp => 2,
+        OriginKind::GamaChrm => 3,
+        OriginKind::IccAndCicp => 4,
         _ => return Err(Error::Unsupported("color provenance")),
     };
-    let authority = match origin.color_authority {
-        ColorAuthority::Icc => 0,
-        ColorAuthority::Cicp => 1,
-        _ => return Err(Error::Unsupported("color authority")),
-    };
+    let authority = u8::from(origin.cicp().is_some());
+    let cicp = origin.cicp();
+    let icc = origin.icc();
     let size = 4usize
-        .checked_add(usize::from(origin.cicp.is_some()) * 4)
-        .and_then(|n| n.checked_add(origin.icc.as_ref().map_or(0, |icc| icc.len())))
+        .checked_add(usize::from(cicp.is_some()) * 4)
+        .and_then(|n| n.checked_add(icc.map_or(0, |icc| icc.len())))
         .ok_or(Error::TooLarge)?;
     let mut data = Vec::new();
     data.try_reserve_exact(size).map_err(|_| Error::TooLarge)?;
     data.extend_from_slice(&[1, provenance, authority]);
     crate::put_varint(
         &mut data,
-        u64::from(origin.icc.is_some()) | (u64::from(origin.cicp.is_some()) << 1),
+        u64::from(icc.is_some()) | (u64::from(cicp.is_some()) << 1),
     );
-    if let Some(c) = origin.cicp {
+    if let Some(c) = cicp {
         data.extend_from_slice(&[
             c.color_primaries,
             c.transfer_characteristics,
@@ -114,7 +120,7 @@ fn serialize(origin: &ColorOrigin) -> Result<Vec<u8>, Error> {
             u8::from(c.full_range),
         ]);
     }
-    if let Some(icc) = &origin.icc {
+    if let Some(icc) = icc {
         data.extend_from_slice(icc);
     }
     Ok(data)

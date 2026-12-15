@@ -475,11 +475,22 @@ fn nested_preview_and_gain_map_checksums_attest_their_own_images() {
     let (info, source) = image(17, 5, Channels::Rgb);
     let (small, pixels) = image(3, 2, Channels::Gray);
     let nested = add_pixel_checksum(plain(&small, &pixels, false)).unwrap();
-    let mut params = GainMapParams::default();
-    for channel in &mut params.channels {
-        channel.max = 2.0;
-    }
-    params.alternate_hdr_headroom = 2.0;
+    let params = GainMapMetadata::new(
+        GainMapChannels::Shared(
+            GainMapComponent::new(
+                zenpixels::SignedFraction::ZERO,
+                zenpixels::SignedFraction::try_new(2, 1).unwrap(),
+                zenpixels::UnsignedFraction::ONE,
+                zenpixels::SignedFraction::ONE_64TH,
+                zenpixels::SignedFraction::ONE_64TH,
+            )
+            .unwrap(),
+        ),
+        zenpixels::UnsignedFraction::ZERO,
+        zenpixels::UnsignedFraction::try_new(2, 1).unwrap(),
+        GainMapColorSpace::Base,
+    )
+    .unwrap();
     let metadata = {
         let mut _m = Metadata::default();
         _m.gain_map = Some(GainMap {

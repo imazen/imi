@@ -16,7 +16,7 @@ use crate::{
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use zencodec::encode::{Fidelity, LossyTarget};
-use zenpixels::PixelSlice;
+use zenpixels::PixelView;
 
 /// The effort an untouched configuration encodes at.
 pub const DEFAULT_EFFORT: f32 = 7.5;
@@ -455,12 +455,10 @@ impl ImiEncoderConfig {
     /// pixels' color context is embedded when `meta` has none. For
     /// cancellation, progress, resource limits and streaming output use the
     /// zencodec job: `config.job()`.
-    pub fn encode(&self, pixels: &PixelSlice<'_>, meta: &Metadata) -> Result<Vec<u8>, Error> {
+    pub fn encode(&self, pixels: &PixelView<'_>, meta: &Metadata) -> Result<Vec<u8>, Error> {
         let (info, meta) = crate::codec::native_description(pixels, meta)?;
-        self.encode_samples(
-            ImageRef::new(pixels.as_strided_bytes(), pixels.stride(), &info),
-            &meta,
-        )
+        let (bytes, stride) = pixels.to_strided_bytes().map_err(|_| Error::TooLarge)?;
+        self.encode_samples(ImageRef::new(&bytes, stride, &info), &meta)
     }
 
     /// [`Self::encode`] plus preview layers (for example a 50% downscale
@@ -469,25 +467,26 @@ impl ImiEncoderConfig {
     /// Previews are coded with the lossless coder.
     pub fn encode_with_previews(
         &self,
-        pixels: &PixelSlice<'_>,
+        pixels: &PixelView<'_>,
         meta: &Metadata,
-        previews: &[PixelSlice<'_>],
+        previews: &[PixelView<'_>],
     ) -> Result<Vec<u8>, Error> {
         let (info, meta) = crate::codec::native_description(pixels, meta)?;
+        let (bytes, stride) = pixels.to_strided_bytes().map_err(|_| Error::TooLarge)?;
         let infos = previews
             .iter()
             .map(ImageInfo::from_pixels)
             .collect::<Result<Vec<_>, _>>()?;
-        let views: Vec<ImageRef<'_>> = previews
+        let preview_bufs = previews
+            .iter()
+            .map(|p| p.to_strided_bytes().map_err(|_| Error::TooLarge))
+            .collect::<Result<Vec<_>, _>>()?;
+        let views: Vec<ImageRef<'_>> = preview_bufs
             .iter()
             .zip(&infos)
-            .map(|(p, i)| ImageRef::new(p.as_strided_bytes(), p.stride(), i))
+            .map(|((b, s), i)| ImageRef::new(b, *s, i))
             .collect();
-        self.encode_samples_with_previews(
-            ImageRef::new(pixels.as_strided_bytes(), pixels.stride(), &info),
-            &meta,
-            &views,
-        )
+        self.encode_samples_with_previews(ImageRef::new(&bytes, stride, &info), &meta, &views)
     }
 
     /// [`Self::encode`] for raw samples described by an [`ImageInfo`].

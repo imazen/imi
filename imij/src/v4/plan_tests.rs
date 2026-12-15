@@ -278,7 +278,7 @@ fn changed_bitmap_digest_fails_at_final_row_and_stays_failed() {
 #[test]
 fn common_row_decoder_preserves_v4_pixels_metadata_and_owned_thread_transfer() {
     use zencodec::decode::{DecoderConfig, StreamingDecode};
-    use zenpixels::PixelDescriptor;
+    use zenpixels::PixelFormat;
     let info = crate::ImageInfo::new(41, 31, Channels::Rgba, SampleType::U8);
     let pixels: Vec<u8> = (0..info.checked_buffer_len().unwrap())
         .map(|i| (i * 73) as u8)
@@ -299,7 +299,7 @@ fn common_row_decoder_preserves_v4_pixels_metadata_and_owned_thread_transfer() {
         let expected = crate::decode(&file).unwrap().1;
         let mut decoder = crate::codec::DecodeConfig::default()
             .job()
-            .owned_row_decoder(file, &[PixelDescriptor::RGBA8_SRGB])
+            .owned_row_decoder(file, &[PixelFormat::RGBA8_SRGB])
             .unwrap();
         let expected_xmp = metadata.xmp.clone();
         let height = info.height;
@@ -310,7 +310,7 @@ fn common_row_decoder_preserves_v4_pixels_metadata_and_owned_thread_transfer() {
             let mut y = 0;
             while let Some((at, row)) = decoder.next_batch().unwrap() {
                 assert_eq!(at, y);
-                assert_eq!(row.rows(), 1);
+                assert_eq!(row.height(), 1);
                 result.extend_from_slice(row.row(0));
                 y += 1;
             }

@@ -4,7 +4,7 @@ use imij::Error;
 use imij::ImiEncoderConfig;
 use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
 use zencodec::{ResourceLimits, ThreadingPolicy};
-use zenpixels::{PixelDescriptor, PixelSlice};
+use zenpixels::{PixelFormat, PixelView};
 
 fn phase<'a>(snapshot: &'a Snapshot, name: &str) -> Option<&'a Snapshot> {
     if snapshot.name == name {
@@ -28,7 +28,7 @@ fn all_succeeded(snapshot: &Snapshot) {
 
 #[test]
 fn observed_lossless_preserves_all_baseline_bits_and_completes_children() {
-    for &descriptor in ImiEncoderConfig::supported_descriptors() {
+    for descriptor in ImiEncoderConfig::supported_pixel_formats() {
         let row = 13 * descriptor.bytes_per_pixel();
         let stride = row + 2 * descriptor.bytes_per_pixel();
         let mut input = vec![0xee; stride * 19];
@@ -39,7 +39,7 @@ fn observed_lossless_preserves_all_baseline_bits_and_completes_children() {
             }
             expected.extend_from_slice(&input[y * stride..y * stride + row]);
         }
-        let pixels = PixelSlice::new(&input, 13, 19, stride, descriptor).unwrap();
+        let pixels = PixelView::new(&input, 13, 19, stride, descriptor.clone()).unwrap();
         let native = {
             let mut cfg = imij::ImiEncoderConfig::default();
             cfg = cfg.tune_lossless(|t| {
@@ -82,7 +82,7 @@ fn observed_lossless_preserves_all_baseline_bits_and_completes_children() {
 #[test]
 fn cancellation_during_mapping_and_entropy_preserves_phase_outcomes() {
     let input: Vec<u8> = (0..97 * 41 * 3).map(|i| (i * 29 + i / 131) as u8).collect();
-    let pixels = PixelSlice::new(&input, 97, 41, 291, PixelDescriptor::RGB8_SRGB).unwrap();
+    let pixels = PixelView::new(&input, 97, 41, 291, PixelFormat::RGB8_SRGB).unwrap();
     for target in ["pixel analysis", "unit coding"] {
         for parallel in [false, true] {
             let pulse = FnPulse::new("encode", move |checkpoint| {
@@ -132,11 +132,9 @@ fn cancellation_during_mapping_and_entropy_preserves_phase_outcomes() {
 }
 
 #[test]
-// Also checks the legacy job `with_stop`, deprecated in zencodec 0.2; imij keeps it.
-#[allow(deprecated)]
-fn progress_does_not_hide_native_failure_or_legacy_stop() {
+fn progress_does_not_hide_native_failure_or_pulse_stop() {
     let input = [0u8; 12];
-    let pixels = PixelSlice::new(&input, 2, 2, 6, PixelDescriptor::RGB8_SRGB).unwrap();
+    let pixels = PixelView::new(&input, 2, 2, 6, PixelFormat::RGB8_SRGB).unwrap();
     let pulse = FnPulse::new("encode", |_| Ok(()));
     let observer = pulse.observer();
     let native = {
@@ -169,32 +167,29 @@ fn progress_does_not_hide_native_failure_or_legacy_stop() {
             Err(StopReason::Cancelled)
         }
     }
-    let pulse = FnPulse::new("stop", |_| Ok(()));
     assert!(matches!(
         imij::ImiEncoderConfig::default()
             .job()
-            .with_progress(pulse.share().unwrap())
-            .with_stop(zencodec::StopToken::new(StopNow))
+            .with_pulse(how_far::SharedPulse::new(how_far::StopOnly::new(StopNow)))
             .encoder(),
         Err(Error::Cancelled)
     ));
-    pulse.finish(Outcome::Cancelled).unwrap();
 }
 
 #[test]
 fn observed_lossy_preserves_bytes_and_completes_phases() {
     for descriptor in [
-        PixelDescriptor::RGB8_SRGB,
-        PixelDescriptor::RGBA8_SRGB,
-        PixelDescriptor::RGB16_SRGB,
-        PixelDescriptor::RGBF32_LINEAR,
+        PixelFormat::RGB8_SRGB,
+        PixelFormat::RGBA8_SRGB,
+        PixelFormat::RGB16_SRGB,
+        PixelFormat::RGBF32_LINEAR,
     ] {
         let row = 33 * descriptor.bytes_per_pixel();
         let stride = row + 2 * descriptor.bytes_per_pixel();
         let mut input = vec![0xee; stride * 65];
         for y in 0..65 {
             let out = &mut input[y * stride..y * stride + row];
-            if descriptor == PixelDescriptor::RGBF32_LINEAR {
+            if descriptor == PixelFormat::RGBF32_LINEAR {
                 for (x, bytes) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                     bytes
                         .copy_from_slice(&(((x * 37 + y * 51) % 257) as f32 / 256.0).to_ne_bytes());
@@ -205,7 +200,7 @@ fn observed_lossy_preserves_bytes_and_completes_phases() {
                 }
             }
         }
-        let pixels = PixelSlice::new(&input, 33, 65, stride, descriptor).unwrap();
+        let pixels = PixelView::new(&input, 33, 65, stride, descriptor.clone()).unwrap();
         for entropy in [imij::LossyEntropy::RunLevel, imij::LossyEntropy::SplitHuf] {
             let config = imij::ImiEncoderConfig::lossy(90.0)
                 .tune_lossy(|t| t.entropy = entropy)
@@ -245,7 +240,7 @@ fn observed_lossy_preserves_bytes_and_completes_phases() {
 #[test]
 fn lossy_cancellation_during_transform_and_coding_retains_phase_outcomes() {
     let input: Vec<u8> = (0..97 * 65 * 3).map(|i| (i * 29 + i / 131) as u8).collect();
-    let pixels = PixelSlice::new(&input, 97, 65, 291, PixelDescriptor::RGB8_SRGB).unwrap();
+    let pixels = PixelView::new(&input, 97, 65, 291, PixelFormat::RGB8_SRGB).unwrap();
     for entropy in [imij::LossyEntropy::RunLevel, imij::LossyEntropy::SplitHuf] {
         for target in ["transform rows", "coefficient coding"] {
             for parallel in [false, true] {
@@ -300,7 +295,7 @@ fn lossy_cancellation_during_transform_and_coding_retains_phase_outcomes() {
 #[test]
 fn disabled_checksum_is_reported_as_skipped() {
     let input = [0u8; 12];
-    let pixels = PixelSlice::new(&input, 2, 2, 6, PixelDescriptor::RGB8_SRGB).unwrap();
+    let pixels = PixelView::new(&input, 2, 2, 6, PixelFormat::RGB8_SRGB).unwrap();
     let pulse = FnPulse::new("encode", |_| Ok(()));
     let observer = pulse.observer();
     let native = {
@@ -323,9 +318,7 @@ fn disabled_checksum_is_reported_as_skipped() {
 }
 
 #[test]
-// Also checks the legacy job `with_stop`, deprecated in zencodec 0.2; imij keeps it.
-#[allow(deprecated)]
-fn legacy_stop_is_checked_during_native_lossless_work() {
+fn pulse_stop_is_checked_during_native_lossless_work() {
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -343,11 +336,13 @@ fn legacy_stop_is_checked_during_native_lossless_work() {
     }
     let calls = Arc::new(AtomicUsize::new(0));
     let data = [17u8; 8 * 8 * 3];
-    let pixels = PixelSlice::new(&data, 8, 8, 24, PixelDescriptor::RGB8_SRGB).unwrap();
+    let pixels = PixelView::new(&data, 8, 8, 24, PixelFormat::RGB8_SRGB).unwrap();
     let result = imij::ImiEncoderConfig::default()
         .job()
         .with_limits(ResourceLimits::none().with_threading(ThreadingPolicy::Sequential))
-        .with_stop(zencodec::StopToken::new(AfterTen(calls.clone())))
+        .with_pulse(how_far::SharedPulse::new(how_far::StopOnly::new(AfterTen(
+            calls.clone(),
+        ))))
         .encoder()
         .unwrap()
         .encode(pixels);
@@ -356,9 +351,7 @@ fn legacy_stop_is_checked_during_native_lossless_work() {
 }
 
 #[test]
-// Also checks the legacy job `with_stop`, deprecated in zencodec 0.2; imij keeps it.
-#[allow(deprecated)]
-fn legacy_stop_is_checked_during_native_lossy_work() {
+fn pulse_stop_is_checked_during_native_lossy_work() {
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -376,12 +369,13 @@ fn legacy_stop_is_checked_during_native_lossy_work() {
     }
     let calls = Arc::new(AtomicUsize::new(0));
     let data = [17u8; 8 * 8 * 3];
-    let pixels = PixelSlice::new(&data, 8, 8, 24, PixelDescriptor::RGB8_SRGB).unwrap();
-    let result = imij::ImiEncoderConfig::default()
-        .with_lossless(false)
+    let pixels = PixelView::new(&data, 8, 8, 24, PixelFormat::RGB8_SRGB).unwrap();
+    let result = imij::ImiEncoderConfig::lossy(80.0)
         .job()
         .with_limits(ResourceLimits::none().with_threading(ThreadingPolicy::Sequential))
-        .with_stop(zencodec::StopToken::new(AfterTen(calls.clone())))
+        .with_pulse(how_far::SharedPulse::new(how_far::StopOnly::new(AfterTen(
+            calls.clone(),
+        ))))
         .encoder()
         .unwrap()
         .encode(pixels);

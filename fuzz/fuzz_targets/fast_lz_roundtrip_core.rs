@@ -35,8 +35,8 @@
 use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
 use imij::decode_resources::{DecodePolicy, DecodeSession};
 use imij::{
-    Channels, FastLzPreset, ImageInfo, ImageRef, ImiEncoderConfig, Limits, Metadata, SampleType,
-    StreamDecoder, decode_into_threads_with_limits, decode_with_limits,
+    Channels, FastLzBackend, FastLzPreset, ImageInfo, ImageRef, ImiEncoderConfig, Limits, Metadata,
+    SampleType, StreamDecoder, decode_into_threads_with_limits, decode_with_limits,
 };
 use xxhash_rust::xxh3::{Xxh3, xxh3_128};
 
@@ -135,15 +135,15 @@ pub const FORMATS: [(Channels, SampleType); 88] = [
     (Channels::Scalar, SampleType::F64),
 ];
 
-const PRESETS: [FastLzPreset; 8] = [
-    FastLzPreset::UltraFast,
-    FastLzPreset::Light,
-    FastLzPreset::Heavy,
-    FastLzPreset::CompactFast,
-    FastLzPreset::Compact,
-    FastLzPreset::MinlzSuperFast,
-    FastLzPreset::MinlzFastestSimd,
-    FastLzPreset::MinlzAdaptive,
+const PRESETS: [(FastLzPreset, FastLzBackend); 8] = [
+    (FastLzPreset::UltraFast, FastLzBackend::Misa77),
+    (FastLzPreset::Light, FastLzBackend::Misa77),
+    (FastLzPreset::Heavy, FastLzBackend::Misa77),
+    (FastLzPreset::CompactFast, FastLzBackend::Misa77),
+    (FastLzPreset::Compact, FastLzBackend::Misa77),
+    (FastLzPreset::UltraFast, FastLzBackend::Minlz),
+    (FastLzPreset::Heavy, FastLzBackend::Minlz),
+    (FastLzPreset::Compact, FastLzBackend::Minlz),
 ];
 
 const PAD: u8 = 0x77;
@@ -261,7 +261,7 @@ pub fn run_with(data: &[u8], compress: Compress<'_>, tiers: bool) {
     let width = 1 + u32::from(u16::from_le_bytes([data[0], data[1]])) % 320;
     let height = 1 + u32::from(data[2]) % 96;
     let (ch, st) = FORMATS[data[3] as usize % FORMATS.len()];
-    let preset = PRESETS[data[4] as usize % PRESETS.len()];
+    let (preset, backend) = PRESETS[data[4] as usize % PRESETS.len()];
     let coder = (data[4] / 8) % 4;
     let stripe = data[5];
     let cols = data[6];
@@ -300,6 +300,7 @@ pub fn run_with(data: &[u8], compress: Compress<'_>, tiers: bool) {
         .with_column_groups(col_groups)
         .tune_lossless(|t| {
             t.fast_lz = (coder != 1).then_some(preset);
+            t.fast_lz_backend = backend;
             t.rans_nctx = coder != 0;
             t.rans_nctx_adaptive_color = adaptive;
             t.stripe_rows = (stripe != 0).then(|| 1 + u32::from(stripe) % 64);

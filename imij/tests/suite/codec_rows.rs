@@ -5,15 +5,25 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
-use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
-use zencodec::{ResourceLimits, StopToken};
-use zenpixels::{ColorContext, PixelDescriptor, PixelFormat, PixelSlice};
+use zencodec::ResourceLimits;
+use zencodec::encode::{EncodeDeclaration, EncodeJob, Encoder, EncoderConfig, RowEncoder};
+use zenpixels::{AlphaMode, ColorSpace, PixelFormat, PixelView, RenderingIntent, SampleLayout};
 
 const WIDTH: u32 = 19;
 const HEIGHT: u32 = 7;
 const WORKING: usize = 16 << 20;
 
-fn source(desc: PixelDescriptor, sample: SampleType) -> (Vec<u8>, usize, Vec<u8>) {
+fn minimal_rgb_icc(len: usize) -> Vec<u8> {
+    let len = len.max(132);
+    let mut icc = vec![0u8; len];
+    icc[0..4].copy_from_slice(&(len as u32).to_be_bytes());
+    icc[12..16].copy_from_slice(b"mntr");
+    icc[16..20].copy_from_slice(b"RGB ");
+    icc[36..40].copy_from_slice(b"acsp");
+    icc
+}
+
+fn source(desc: &PixelFormat, sample: SampleType) -> (Vec<u8>, usize, Vec<u8>) {
     let row = WIDTH as usize * desc.bytes_per_pixel();
     let stride = row + 3 * desc.bytes_per_pixel();
     let mut bytes = vec![0xee; stride * HEIGHT as usize];
@@ -45,15 +55,15 @@ fn drain(session: &mut GroupEncodeSession, output: &mut Vec<u8>) {
 }
 
 #[test]
-fn padded_batches_full_and_pull_match_native_group_bytes_for_baseline_storage() {
+fn padded_batches_and_full_match_native_group_bytes_for_baseline_storage() {
     for (desc, sample) in [
-        (PixelDescriptor::RGB8_SRGB, SampleType::U8),
-        (PixelDescriptor::RGB16_SRGB, SampleType::U16),
-        (PixelFormat::RgbF16.descriptor(), SampleType::F16),
-        (PixelDescriptor::RGBF32_LINEAR, SampleType::F32),
+        (PixelFormat::RGB8_SRGB, SampleType::U8),
+        (PixelFormat::RGB16_SRGB, SampleType::U16),
+        (PixelFormat::RGBF16_LINEAR, SampleType::F16),
+        (PixelFormat::RGBF32_LINEAR, SampleType::F32),
     ] {
-        let (bytes, stride, tight) = source(desc, sample);
-        let whole = PixelSlice::new(&bytes, WIDTH, HEIGHT, stride, desc).unwrap();
+        let (bytes, stride, tight) = source(&desc, sample);
+        let whole = PixelView::new(&bytes, WIDTH, HEIGHT, stride, desc.clone()).unwrap();
         let full = imij::ImiEncoderConfig::default()
             .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
             .job()
@@ -84,12 +94,13 @@ fn padded_batches_full_and_pull_match_native_group_bytes_for_baseline_storage() 
         }
         native.finish().unwrap();
         assert_eq!(full.data(), expected);
+        let decl = EncodeDeclaration::new(WIDTH, HEIGHT, desc.clone());
         for batch in [1, 2, 4, HEIGHT] {
             let mut encoder = imij::ImiEncoderConfig::default()
                 .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
                 .job()
                 .with_canvas_size(WIDTH, HEIGHT)
-                .encoder()
+                .row_encoder(&decl)
                 .unwrap();
             assert_eq!(encoder.preferred_strip_height(), 1);
             let mut y = 0;
@@ -97,12 +108,12 @@ fn padded_batches_full_and_pull_match_native_group_bytes_for_baseline_storage() 
                 let rows = batch.min(HEIGHT - y);
                 encoder
                     .push_rows(
-                        PixelSlice::new(
+                        PixelView::new(
                             &bytes[y as usize * stride..(y + rows) as usize * stride],
                             WIDTH,
                             rows,
                             stride,
-                            desc,
+                            desc.clone(),
                         )
                         .unwrap(),
                     )
@@ -113,30 +124,6 @@ fn padded_batches_full_and_pull_match_native_group_bytes_for_baseline_storage() 
             assert_eq!(out.data(), expected);
             assert_eq!(imij::decode(out.data()).unwrap().1, tight);
         }
-        let mut calls = 0;
-        let mut callback = |y: u32, mut out: zenpixels::PixelSliceMut<'_>| {
-            assert_eq!(y, calls);
-            assert_eq!(
-                (out.width(), out.rows(), out.descriptor()),
-                (WIDTH, 1, desc)
-            );
-            out.row_mut(0).copy_from_slice(
-                &tight[y as usize * info.row_bytes()..(y as usize + 1) * info.row_bytes()],
-            );
-            calls += 1;
-            1
-        };
-        let pull = imij::ImiEncoderConfig::default()
-            .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
-            .job()
-            .with_input_descriptor(desc)
-            .with_canvas_size(WIDTH, HEIGHT)
-            .encoder()
-            .unwrap()
-            .encode_from(&mut callback)
-            .unwrap();
-        assert_eq!(calls, HEIGHT);
-        assert_eq!(pull.data(), expected);
         for y in 0..HEIGHT as usize {
             assert!(
                 bytes[y * stride + info.row_bytes()..(y + 1) * stride]
@@ -149,9 +136,9 @@ fn padded_batches_full_and_pull_match_native_group_bytes_for_baseline_storage() 
 
 #[test]
 fn exact_output_limit_accepts_and_one_byte_short_fails_during_push() {
-    let desc = PixelDescriptor::RGB8_SRGB;
-    let (bytes, stride, _) = source(desc, SampleType::U8);
-    let whole = PixelSlice::new(&bytes, WIDTH, HEIGHT, stride, desc).unwrap();
+    let desc = PixelFormat::RGB8_SRGB;
+    let (bytes, stride, _) = source(&desc, SampleType::U8);
+    let whole = PixelView::new(&bytes, WIDTH, HEIGHT, stride, desc.clone()).unwrap();
     let output = imij::ImiEncoderConfig::default()
         .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
         .job()
@@ -160,12 +147,13 @@ fn exact_output_limit_accepts_and_one_byte_short_fails_during_push() {
         .encode(whole.clone())
         .unwrap();
     let final_len = output.data().len() as u64;
+    let decl = EncodeDeclaration::new(WIDTH, HEIGHT, desc.clone());
     let mut exact = imij::ImiEncoderConfig::default()
         .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
         .job()
         .with_limits(ResourceLimits::none().with_max_output(final_len))
         .with_canvas_size(WIDTH, HEIGHT)
-        .encoder()
+        .row_encoder(&decl)
         .unwrap();
     exact.push_rows(whole.clone()).unwrap();
     assert_eq!(exact.finish().unwrap().data(), output.data());
@@ -174,125 +162,100 @@ fn exact_output_limit_accepts_and_one_byte_short_fails_during_push() {
         .job()
         .with_limits(ResourceLimits::none().with_max_output(final_len - 1))
         .with_canvas_size(WIDTH, HEIGHT)
-        .encoder()
+        .row_encoder(&decl)
         .unwrap();
-    let first = PixelSlice::new(&bytes[..stride], WIDTH, 1, stride, desc).unwrap();
+    let first = PixelView::new(&bytes[..stride], WIDTH, 1, stride, desc.clone()).unwrap();
     // The cap admits the header and initial groups; failure must occur as
     // later encoded bytes are drained, before finish returns a file.
     short.push_rows(first).unwrap();
-    let remaining = PixelSlice::new(&bytes[stride..], WIDTH, HEIGHT - 1, stride, desc).unwrap();
+    let remaining = PixelView::new(&bytes[stride..], WIDTH, HEIGHT - 1, stride, desc).unwrap();
     assert!(matches!(short.push_rows(remaining), Err(Error::TooLarge)));
     assert!(short.finish().is_err());
 }
 
 #[test]
-// Also checks the legacy job `with_stop`, deprecated in zencodec 0.2; imij keeps it.
-#[allow(deprecated)]
-fn pull_denial_precedes_callback_and_push_checks_explicit_descriptor() {
-    let desc = PixelDescriptor::RGB8_SRGB;
+fn row_encoder_checks_explicit_input_format_and_limits() {
+    let desc = PixelFormat::RGB8_SRGB;
+    let decl = EncodeDeclaration::new(WIDTH, HEIGHT, desc.clone());
     for limits in [
         ResourceLimits::none().with_max_frames(0),
         ResourceLimits::none().with_max_pixels(u64::from(WIDTH * HEIGHT) - 1),
         ResourceLimits::none().with_max_memory(1),
-        ResourceLimits::none().with_max_input_bytes(0),
     ] {
-        let mut callbacks = 0;
-        let mut source = |_: u32, mut row: zenpixels::PixelSliceMut<'_>| {
-            callbacks += 1;
-            row.row_mut(0).fill(7);
-            1
-        };
-        match imij::ImiEncoderConfig::default()
-            .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
-            .job()
-            .with_limits(limits)
-            .with_input_descriptor(desc)
-            .with_canvas_size(WIDTH, HEIGHT)
-            .encoder()
-        {
-            Err(e) => assert!(matches!(e, Error::TooLarge)),
-            Ok(encoder) => assert!(matches!(
-                encoder.encode_from(&mut source),
-                Err(Error::TooLarge)
-            )),
-        }
-        assert_eq!(callbacks, 0);
+        assert!(matches!(
+            imij::ImiEncoderConfig::default()
+                .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
+                .job()
+                .with_limits(limits)
+                .with_input_format(desc.clone())
+                .with_canvas_size(WIDTH, HEIGHT)
+                .row_encoder(&decl),
+            Err(Error::TooLarge)
+        ));
     }
     #[derive(Clone)]
     struct Cancel;
-    impl zencodec::enough::Stop for Cancel {
-        fn check(&self) -> Result<(), zencodec::enough::StopReason> {
-            Err(zencodec::enough::StopReason::Cancelled)
+    impl how_far::Stop for Cancel {
+        fn check(&self) -> Result<(), how_far::StopReason> {
+            Err(how_far::StopReason::Cancelled)
         }
     }
-    let mut callbacks = 0;
-    let mut cancelled_source = |_: u32, _: zenpixels::PixelSliceMut<'_>| {
-        callbacks += 1;
-        1
-    };
-    match imij::ImiEncoderConfig::default()
-        .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
-        .job()
-        .with_stop(StopToken::new(Cancel))
-        .with_input_descriptor(desc)
-        .with_canvas_size(WIDTH, HEIGHT)
-        .encoder()
-    {
-        Err(e) => assert!(matches!(e, Error::Cancelled)),
-        Ok(encoder) => assert!(matches!(
-            encoder.encode_from(&mut cancelled_source),
-            Err(Error::Cancelled)
-        )),
-    }
-    assert_eq!(callbacks, 0);
-    let (bytes, stride, _) = source(desc, SampleType::U8);
-    let mut encoder = imij::ImiEncoderConfig::default()
-        .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
-        .job()
-        .with_input_descriptor(PixelDescriptor::RGB16_SRGB)
-        .with_canvas_size(WIDTH, HEIGHT)
-        .encoder()
-        .unwrap();
     assert!(matches!(
-        encoder.push_rows(PixelSlice::new(&bytes, WIDTH, HEIGHT, stride, desc).unwrap()),
+        imij::ImiEncoderConfig::default()
+            .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
+            .job()
+            .with_pulse(how_far::SharedPulse::new(how_far::StopOnly::new(Cancel)))
+            .with_input_format(desc.clone())
+            .with_canvas_size(WIDTH, HEIGHT)
+            .row_encoder(&decl),
+        Err(Error::Cancelled)
+    ));
+    assert!(matches!(
+        imij::ImiEncoderConfig::default()
+            .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
+            .job()
+            .with_input_format(PixelFormat::RGB16_SRGB)
+            .with_canvas_size(WIDTH, HEIGHT)
+            .row_encoder(&decl),
         Err(Error::InvalidInput(_))
     ));
-    assert!(encoder.finish().is_err());
 }
 
 #[test]
 fn row_contract_errors_are_sticky() {
-    let desc = PixelDescriptor::RGB8_SRGB;
-    let (bytes, stride, _) = source(desc, SampleType::U8);
-    let row = PixelSlice::new(&bytes[..stride], WIDTH, 1, stride, desc).unwrap();
-    let mut missing = imij::ImiEncoderConfig::default()
-        .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
-        .job()
-        .encoder()
-        .unwrap();
-    assert!(matches!(
-        missing.push_rows(row.clone()),
-        Err(Error::InvalidInput(_))
-    ));
-    assert!(missing.finish().is_err());
+    let desc = PixelFormat::RGB8_SRGB;
+    let (bytes, stride, _) = source(&desc, SampleType::U8);
+    let row = PixelView::new(&bytes[..stride], WIDTH, 1, stride, desc.clone()).unwrap();
+    let icc_fmt = PixelFormat::new(
+        SampleLayout::RGB8,
+        ColorSpace::icc(
+            Arc::from(minimal_rgb_icc(132)),
+            3,
+            AlphaMode::None,
+            RenderingIntent::Perceptual,
+        ),
+    )
+    .unwrap();
+    let decl = EncodeDeclaration::new(WIDTH, HEIGHT, desc.clone());
     for bad in [
-        PixelSlice::new(&bytes[..stride], WIDTH - 1, 1, stride, desc).unwrap(),
-        PixelSlice::new(
+        PixelView::new(&bytes[..stride], WIDTH - 1, 1, stride, desc.clone()).unwrap(),
+        PixelView::new(
             &bytes[..stride],
             WIDTH,
             1,
             stride,
-            desc.with_transfer(zenpixels::TransferFunction::Linear),
+            desc.clone()
+                .with_transfer(zenpixels::Transfer::Linear)
+                .unwrap(),
         )
         .unwrap(),
-        row.clone()
-            .with_color_context(Arc::new(ColorContext::from_icc(&b"new profile"[..]))),
+        PixelView::new(&bytes[..stride], WIDTH, 1, stride, icc_fmt).unwrap(),
     ] {
         let mut encoder = imij::ImiEncoderConfig::default()
             .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
             .job()
             .with_canvas_size(WIDTH, HEIGHT)
-            .encoder()
+            .row_encoder(&decl)
             .unwrap();
         encoder.push_rows(row.clone()).unwrap();
         assert!(matches!(
@@ -306,15 +269,16 @@ fn row_contract_errors_are_sticky() {
         .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
         .job()
         .with_canvas_size(WIDTH, HEIGHT)
-        .encoder()
+        .row_encoder(&decl)
         .unwrap();
     short.push_rows(row.clone()).unwrap();
     assert!(matches!(short.finish(), Err(Error::InvalidInput(_))));
+    let decl_1 = EncodeDeclaration::new(WIDTH, 1, desc);
     let mut extra = imij::ImiEncoderConfig::default()
         .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
         .job()
         .with_canvas_size(WIDTH, 1)
-        .encoder()
+        .row_encoder(&decl_1)
         .unwrap();
     extra.push_rows(row.clone()).unwrap();
     assert!(matches!(extra.push_rows(row), Err(Error::InvalidInput(_))));
@@ -322,55 +286,12 @@ fn row_contract_errors_are_sticky() {
 }
 
 #[test]
-fn pull_requires_description_and_exactly_one_row_per_call() {
-    let desc = PixelDescriptor::RGB8_SRGB;
-    let mut callback = |_: u32, _: zenpixels::PixelSliceMut<'_>| -> usize {
-        panic!("incomplete pull description must reject before callback")
-    };
-    for encoder in [
-        imij::ImiEncoderConfig::default()
-            .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
-            .job()
-            .with_canvas_size(WIDTH, HEIGHT)
-            .encoder()
-            .unwrap(),
-        imij::ImiEncoderConfig::default()
-            .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
-            .job()
-            .with_input_descriptor(desc)
-            .encoder()
-            .unwrap(),
-    ] {
-        assert!(encoder.encode_from(&mut callback).is_err());
-    }
-    for returned in [0, 2] {
-        let mut calls = 0;
-        let mut source = |_: u32, mut out: zenpixels::PixelSliceMut<'_>| {
-            calls += 1;
-            out.row_mut(0).fill(7);
-            returned
-        };
-        let encoder = imij::ImiEncoderConfig::default()
-            .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
-            .job()
-            .with_input_descriptor(desc)
-            .with_canvas_size(WIDTH, HEIGHT)
-            .encoder()
-            .unwrap();
-        assert!(matches!(
-            encoder.encode_from(&mut source),
-            Err(Error::InvalidInput(_))
-        ));
-        assert_eq!(calls, 1);
-    }
-}
-
-#[test]
 fn limits_are_checked_during_push_including_exposed_input_padding() {
-    let desc = PixelDescriptor::RGB8_SRGB;
-    let (bytes, stride, _) = source(desc, SampleType::U8);
-    let batch = PixelSlice::new(&bytes[..stride * 2], WIDTH, 2, stride, desc).unwrap();
-    let charge = batch.as_strided_bytes().len() as u64;
+    let desc = PixelFormat::RGB8_SRGB;
+    let (bytes, stride, _) = source(&desc, SampleType::U8);
+    let batch = PixelView::new(&bytes[..stride * 2], WIDTH, 2, stride, desc.clone()).unwrap();
+    let charge = batch.to_strided_bytes().unwrap().0.len() as u64;
+    let decl = EncodeDeclaration::new(WIDTH, HEIGHT, desc.clone());
     for limits in [
         ResourceLimits::none().with_max_width(WIDTH - 1),
         ResourceLimits::none().with_max_pixels(u64::from(WIDTH * HEIGHT) - 1),
@@ -384,7 +305,7 @@ fn limits_are_checked_during_push_including_exposed_input_padding() {
             .job()
             .with_limits(limits)
             .with_canvas_size(WIDTH, HEIGHT)
-            .encoder()
+            .row_encoder(&decl)
         {
             Err(e) => assert!(matches!(e, Error::TooLarge)),
             Ok(mut encoder) => {
@@ -401,30 +322,26 @@ fn limits_are_checked_during_push_including_exposed_input_padding() {
         .job()
         .with_limits(ResourceLimits::none().with_max_input_bytes(charge * 2 - 1))
         .with_canvas_size(WIDTH, HEIGHT)
-        .encoder()
+        .row_encoder(&decl)
         .unwrap();
     encoder.push_rows(batch.clone()).unwrap();
     assert!(matches!(encoder.push_rows(batch), Err(Error::TooLarge)));
     assert!(encoder.finish().is_err());
-    let mut encoder = imij::ImiEncoderConfig::default()
-        .with_row_groups(Some(imij::RowGroups::new(5, 1, 1)))
-        .job()
-        .with_canvas_size(WIDTH, HEIGHT)
-        .encoder()
-        .unwrap();
     assert!(matches!(
-        encoder.push_rows(PixelSlice::new(&bytes, WIDTH, HEIGHT, stride, desc).unwrap()),
+        imij::ImiEncoderConfig::default()
+            .with_row_groups(Some(imij::RowGroups::new(5, 1, 1)))
+            .job()
+            .with_canvas_size(WIDTH, HEIGHT)
+            .row_encoder(&decl),
         Err(Error::TooLarge)
     ));
-    assert!(encoder.finish().is_err());
 }
 
 #[test]
 fn explicit_incompatible_requests_remain_unsupported() {
     assert!(matches!(
-        imij::ImiEncoderConfig::default()
+        imij::ImiEncoderConfig::lossy(80.0)
             .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
-            .with_lossless(false)
             .job()
             .encoder(),
         Err(Error::Unsupported(_))
@@ -447,30 +364,31 @@ fn explicit_incompatible_requests_remain_unsupported() {
 }
 
 #[test]
-// Also checks the legacy job `with_stop`, deprecated in zencodec 0.2; imij keeps it.
-#[allow(deprecated)]
 fn cancellation_between_groups_and_following_calls_is_sticky() {
     #[derive(Clone)]
     struct Flag(Arc<AtomicBool>);
-    impl zencodec::enough::Stop for Flag {
-        fn check(&self) -> Result<(), zencodec::enough::StopReason> {
+    impl how_far::Stop for Flag {
+        fn check(&self) -> Result<(), how_far::StopReason> {
             if self.0.load(Ordering::SeqCst) {
-                Err(zencodec::enough::StopReason::Cancelled)
+                Err(how_far::StopReason::Cancelled)
             } else {
                 Ok(())
             }
         }
     }
     let flag = Flag(Arc::new(AtomicBool::new(false)));
-    let desc = PixelDescriptor::RGB8_SRGB;
-    let (bytes, stride, _) = source(desc, SampleType::U8);
-    let row = PixelSlice::new(&bytes[..stride], WIDTH, 1, stride, desc).unwrap();
+    let desc = PixelFormat::RGB8_SRGB;
+    let (bytes, stride, _) = source(&desc, SampleType::U8);
+    let row = PixelView::new(&bytes[..stride], WIDTH, 1, stride, desc.clone()).unwrap();
+    let decl = EncodeDeclaration::new(WIDTH, HEIGHT, desc.clone());
     let mut encoder = imij::ImiEncoderConfig::default()
         .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
         .job()
-        .with_stop(StopToken::new(flag.clone()))
+        .with_pulse(how_far::SharedPulse::new(how_far::StopOnly::new(
+            flag.clone(),
+        )))
         .with_canvas_size(WIDTH, HEIGHT)
-        .encoder()
+        .row_encoder(&decl)
         .unwrap();
     encoder.push_rows(row.clone()).unwrap();
     flag.0.store(true, Ordering::SeqCst);
@@ -483,10 +401,10 @@ fn cancellation_between_groups_and_following_calls_is_sticky() {
     assert!(encoder.finish().is_err());
 
     struct CountStop(AtomicUsize);
-    impl zencodec::enough::Stop for CountStop {
-        fn check(&self) -> Result<(), zencodec::enough::StopReason> {
+    impl how_far::Stop for CountStop {
+        fn check(&self) -> Result<(), how_far::StopReason> {
             if self.0.fetch_add(1, Ordering::SeqCst) + 1 >= 12 {
-                Err(zencodec::enough::StopReason::Cancelled)
+                Err(how_far::StopReason::Cancelled)
             } else {
                 Ok(())
             }
@@ -495,20 +413,22 @@ fn cancellation_between_groups_and_following_calls_is_sticky() {
     let stop = Arc::new(CountStop(AtomicUsize::new(0)));
     #[derive(Clone)]
     struct CountToken(Arc<CountStop>);
-    impl zencodec::enough::Stop for CountToken {
-        fn check(&self) -> Result<(), zencodec::enough::StopReason> {
-            zencodec::enough::Stop::check(self.0.as_ref())
+    impl how_far::Stop for CountToken {
+        fn check(&self) -> Result<(), how_far::StopReason> {
+            how_far::Stop::check(self.0.as_ref())
         }
     }
     let mut encoder = imij::ImiEncoderConfig::default()
         .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
         .job()
-        .with_stop(StopToken::new(CountToken(stop.clone())))
+        .with_pulse(how_far::SharedPulse::new(how_far::StopOnly::new(
+            CountToken(stop.clone()),
+        )))
         .with_canvas_size(WIDTH, HEIGHT)
-        .encoder()
+        .row_encoder(&decl)
         .unwrap();
     assert!(matches!(
-        encoder.push_rows(PixelSlice::new(&bytes, WIDTH, HEIGHT, stride, desc).unwrap()),
+        encoder.push_rows(PixelView::new(&bytes, WIDTH, HEIGHT, stride, desc).unwrap()),
         Err(Error::Cancelled)
     ));
     assert!(stop.0.load(Ordering::SeqCst) >= 12);
@@ -516,17 +436,17 @@ fn cancellation_between_groups_and_following_calls_is_sticky() {
 }
 
 #[test]
-fn progress_counts_encoded_rows_for_push_full_and_pull_without_changing_bytes() {
+fn progress_counts_encoded_rows_for_push_and_full_without_changing_bytes() {
     use how_far::{Complete, Outcome, Pulse};
     use how_far_along::{FnPulse, Status};
     for (desc, sample) in [
-        (PixelDescriptor::RGB8_SRGB, SampleType::U8),
-        (PixelDescriptor::RGB16_SRGB, SampleType::U16),
-        (PixelFormat::RgbF16.descriptor(), SampleType::F16),
-        (PixelDescriptor::RGBF32_LINEAR, SampleType::F32),
+        (PixelFormat::RGB8_SRGB, SampleType::U8),
+        (PixelFormat::RGB16_SRGB, SampleType::U16),
+        (PixelFormat::RGBF16_LINEAR, SampleType::F16),
+        (PixelFormat::RGBF32_LINEAR, SampleType::F32),
     ] {
-        let (bytes, stride, tight) = source(desc, sample);
-        let pixels = PixelSlice::new(&bytes, WIDTH, HEIGHT, stride, desc).unwrap();
+        let (bytes, stride, tight) = source(&desc, sample);
+        let pixels = PixelView::new(&bytes, WIDTH, HEIGHT, stride, desc.clone()).unwrap();
         let ordinary = imij::ImiEncoderConfig::default()
             .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
             .job()
@@ -534,30 +454,29 @@ fn progress_counts_encoded_rows_for_push_full_and_pull_without_changing_bytes() 
             .unwrap()
             .encode(pixels.clone())
             .unwrap();
-        for route in 0..3 {
+        let decl = EncodeDeclaration::new(WIDTH, HEIGHT, desc.clone());
+        for route in 0..2 {
             let pulse = FnPulse::new("encoded rows", |_| Ok(()));
             let observer = pulse.observer();
-            let encoder = imij::ImiEncoderConfig::default()
+            let job = imij::ImiEncoderConfig::default()
                 .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
                 .job()
                 .with_canvas_size(WIDTH, HEIGHT)
-                .with_input_descriptor(desc)
-                .with_progress(pulse.share().unwrap())
-                .encoder()
-                .unwrap();
+                .with_input_format(desc.clone())
+                .with_progress(pulse.share().unwrap());
             let output = match route {
-                0 => encoder.encode(pixels.clone()).unwrap(),
-                1 => {
-                    let mut encoder = encoder;
+                0 => job.encoder().unwrap().encode(pixels.clone()).unwrap(),
+                _ => {
+                    let mut encoder = job.row_encoder(&decl).unwrap();
                     for y in 0..HEIGHT {
                         encoder
                             .push_rows(
-                                PixelSlice::new(
+                                PixelView::new(
                                     &bytes[y as usize * stride..],
                                     WIDTH,
                                     1,
                                     stride,
-                                    desc,
+                                    desc.clone(),
                                 )
                                 .unwrap(),
                             )
@@ -567,21 +486,6 @@ fn progress_counts_encoded_rows_for_push_full_and_pull_without_changing_bytes() 
                         assert!(!matches!(snapshot.status, Status::Finished(_)));
                     }
                     encoder.finish().unwrap()
-                }
-                _ => {
-                    let mut calls = 0;
-                    let output = encoder
-                        .encode_from(&mut |y, mut row| {
-                            assert_eq!(observer.snapshot().completed, u64::from(y));
-                            let start = y as usize * row.row_mut(0).len();
-                            let len = row.row_mut(0).len();
-                            row.row_mut(0).copy_from_slice(&tight[start..start + len]);
-                            calls += 1;
-                            1
-                        })
-                        .unwrap();
-                    assert_eq!(calls, HEIGHT);
-                    output
                 }
             };
             assert_eq!(output.data(), ordinary.data(), "route {route}, {desc:?}");
@@ -601,61 +505,48 @@ fn progress_counts_encoded_rows_for_push_full_and_pull_without_changing_bytes() 
 }
 
 #[test]
-fn row_progress_cancellation_stops_the_next_source_and_is_sticky() {
+fn row_progress_cancellation_stops_and_is_sticky() {
     use how_far::{Complete, Outcome, Pulse, StopReason};
     use how_far_along::{FnPulse, Status};
-    let desc = PixelDescriptor::RGB8_SRGB;
-    let (bytes, stride, _) = source(desc, SampleType::U8);
-    for pull in [false, true] {
-        let pulse = FnPulse::new("encoded rows", |checkpoint| {
-            if checkpoint.snapshot().completed >= 2 {
-                Err(StopReason::Cancelled)
-            } else {
-                Ok(())
-            }
-        });
-        let observer = pulse.observer();
-        let mut encoder = imij::ImiEncoderConfig::default()
-            .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
-            .job()
-            .with_canvas_size(WIDTH, HEIGHT)
-            .with_input_descriptor(desc)
-            .with_progress(pulse.share().unwrap())
-            .encoder()
-            .unwrap();
-        let result = if pull {
-            let mut calls = 0;
-            let result = encoder.encode_from(&mut |y, mut row| {
-                assert_eq!(y, calls);
-                row.row_mut(0).fill(7);
-                calls += 1;
-                1
-            });
-            assert_eq!(calls, 2);
-            result
+    let desc = PixelFormat::RGB8_SRGB;
+    let (bytes, stride, _) = source(&desc, SampleType::U8);
+    let decl = EncodeDeclaration::new(WIDTH, HEIGHT, desc.clone());
+    let pulse = FnPulse::new("encoded rows", |checkpoint| {
+        if checkpoint.snapshot().completed >= 2 {
+            Err(StopReason::Cancelled)
         } else {
-            let pixels = PixelSlice::new(&bytes, WIDTH, HEIGHT, stride, desc).unwrap();
-            assert!(matches!(
-                encoder.push_rows(pixels.clone()),
-                Err(Error::Cancelled)
-            ));
-            assert!(matches!(encoder.push_rows(pixels), Err(Error::Cancelled)));
-            encoder.finish()
-        };
-        assert!(matches!(pulse.complete(result), Err(Error::Cancelled)));
-        let snapshot = observer.snapshot();
-        assert_eq!(snapshot.completed, 2);
-        assert_eq!(snapshot.status, Status::Finished(Outcome::Cancelled));
-    }
+            Ok(())
+        }
+    });
+    let observer = pulse.observer();
+    let mut encoder = imij::ImiEncoderConfig::default()
+        .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
+        .job()
+        .with_canvas_size(WIDTH, HEIGHT)
+        .with_input_format(desc.clone())
+        .with_progress(pulse.share().unwrap())
+        .row_encoder(&decl)
+        .unwrap();
+    let pixels = PixelView::new(&bytes, WIDTH, HEIGHT, stride, desc).unwrap();
+    assert!(matches!(
+        encoder.push_rows(pixels.clone()),
+        Err(Error::Cancelled)
+    ));
+    assert!(matches!(encoder.push_rows(pixels), Err(Error::Cancelled)));
+    let result = encoder.finish();
+    assert!(matches!(pulse.complete(result), Err(Error::Cancelled)));
+    let snapshot = observer.snapshot();
+    assert_eq!(snapshot.completed, 2);
+    assert_eq!(snapshot.status, Status::Finished(Outcome::Cancelled));
 }
 
 #[test]
 fn failed_group_emission_does_not_count_a_row() {
     use how_far::{Complete, Outcome, Pulse};
     use how_far_along::{FnPulse, Status};
-    let desc = PixelDescriptor::RGB8_SRGB;
-    let (bytes, stride, _) = source(desc, SampleType::U8);
-    let pixels = PixelSlice::new(&bytes, WIDTH, HEIGHT, stride, desc).unwrap();
+    let desc = PixelFormat::RGB8_SRGB;
+    let (bytes, stride, _) = source(&desc, SampleType::U8);
+    let pixels = PixelView::new(&bytes, WIDTH, HEIGHT, stride, desc).unwrap();
     let full = imij::ImiEncoderConfig::default()
         .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
         .job()
@@ -700,30 +591,29 @@ fn drain_common(encoder: &mut imij::codec::GroupEncoder, out: &mut Vec<u8>) {
 }
 
 #[test]
-#[allow(deprecated)] // Explicit legacy metadata setter compatibility control.
 fn caller_drained_groups_match_buffered_bytes_and_raw_baseline_samples() {
     for (desc, sample) in [
-        (PixelDescriptor::RGB8_SRGB, SampleType::U8),
-        (PixelDescriptor::RGB16_SRGB, SampleType::U16),
-        (PixelFormat::RgbF16.descriptor(), SampleType::F16),
-        (PixelDescriptor::RGBF32_LINEAR, SampleType::F32),
+        (PixelFormat::RGB8_SRGB, SampleType::U8),
+        (PixelFormat::RGB16_SRGB, SampleType::U16),
+        (PixelFormat::RGBF16_LINEAR, SampleType::F16),
+        (PixelFormat::RGBF32_LINEAR, SampleType::F32),
     ] {
-        let (bytes, stride, tight) = source(desc, sample);
+        let (bytes, stride, tight) = source(&desc, sample);
         let metadata = zencodec::Metadata::none().with_xmp(&b"group metadata"[..]);
         let cfg = imij::ImiEncoderConfig::default()
             .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)));
         let expected = cfg
             .clone()
             .job()
-            .with_metadata_policy(metadata.clone(), zencodec::MetadataPolicy::PreserveExact)
+            .with_unfiltered_metadata(metadata.clone())
             .encoder()
             .unwrap()
-            .encode(PixelSlice::new(&bytes, WIDTH, HEIGHT, stride, desc).unwrap())
+            .encode(PixelView::new(&bytes, WIDTH, HEIGHT, stride, desc.clone()).unwrap())
             .unwrap();
         let mut encoder = cfg
             .job()
-            .with_metadata_policy(metadata, zencodec::MetadataPolicy::PreserveExact)
-            .with_input_descriptor(desc)
+            .with_unfiltered_metadata(metadata)
+            .with_input_format(desc.clone())
             .with_canvas_size(WIDTH, HEIGHT)
             .with_limits(
                 ResourceLimits::none()
@@ -740,8 +630,14 @@ fn caller_drained_groups_match_buffered_bytes_and_raw_baseline_samples() {
             let end = start + rect.width as usize * desc.bytes_per_pixel();
             encoder
                 .push_group(
-                    PixelSlice::new(&bytes[start..end], rect.width, rect.height, stride, desc)
-                        .unwrap(),
+                    PixelView::new(
+                        &bytes[start..end],
+                        rect.width,
+                        rect.height,
+                        stride,
+                        desc.clone(),
+                    )
+                    .unwrap(),
                 )
                 .unwrap();
             assert!(encoder.next_group().is_none());
@@ -760,8 +656,8 @@ fn caller_drained_groups_match_buffered_bytes_and_raw_baseline_samples() {
 
 #[test]
 fn drained_group_limits_are_cumulative_and_failures_are_sticky() {
-    let desc = PixelDescriptor::RGB8_SRGB;
-    let (bytes, stride, _) = source(desc, SampleType::U8);
+    let desc = PixelFormat::RGB8_SRGB;
+    let (bytes, stride, _) = source(&desc, SampleType::U8);
     let cfg = imij::ImiEncoderConfig::default()
         .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)));
     let expected = cfg
@@ -769,12 +665,12 @@ fn drained_group_limits_are_cumulative_and_failures_are_sticky() {
         .job()
         .encoder()
         .unwrap()
-        .encode(PixelSlice::new(&bytes, WIDTH, HEIGHT, stride, desc).unwrap())
+        .encode(PixelView::new(&bytes, WIDTH, HEIGHT, stride, desc.clone()).unwrap())
         .unwrap();
     let mut encoder = cfg
         .clone()
         .job()
-        .with_input_descriptor(desc)
+        .with_input_format(desc.clone())
         .with_canvas_size(WIDTH, HEIGHT)
         .with_limits(ResourceLimits::none().with_max_output(expected.data().len() as u64 - 1))
         .group_encoder()
@@ -785,9 +681,9 @@ fn drained_group_limits_are_cumulative_and_failures_are_sticky() {
     while let Some(rect) = encoder.next_group() {
         let start = rect.y as usize * stride + rect.x as usize * desc.bytes_per_pixel();
         let end = start + rect.width as usize * desc.bytes_per_pixel();
-        match encoder
-            .push_group(PixelSlice::new(&bytes[start..end], rect.width, 1, stride, desc).unwrap())
-        {
+        match encoder.push_group(
+            PixelView::new(&bytes[start..end], rect.width, 1, stride, desc.clone()).unwrap(),
+        ) {
             Ok(()) => drain_common(&mut encoder, &mut transferred),
             Err(Error::TooLarge) => {
                 failed = true;
@@ -810,7 +706,7 @@ fn drained_group_limits_are_cumulative_and_failures_are_sticky() {
         assert!(matches!(
             cfg.clone()
                 .job()
-                .with_input_descriptor(desc)
+                .with_input_format(desc.clone())
                 .with_canvas_size(WIDTH, HEIGHT)
                 .with_limits(limits)
                 .group_encoder(),
@@ -824,7 +720,7 @@ fn drained_group_limits_are_cumulative_and_failures_are_sticky() {
         let mut huge = cfg
             .clone()
             .job()
-            .with_input_descriptor(desc)
+            .with_input_format(desc.clone())
             .with_canvas_size(1_000_000, height)
             .with_limits(ResourceLimits::none().with_max_memory((WORKING + 4096) as u64))
             .group_encoder()
@@ -833,7 +729,7 @@ fn drained_group_limits_are_cumulative_and_failures_are_sticky() {
         huge.consume_output(header).unwrap();
         let rect = huge.next_group().unwrap();
         assert_eq!((rect.width, rect.height), (5, 1));
-        huge.push_group(PixelSlice::new(&[0; 15], 5, 1, 15, desc).unwrap())
+        huge.push_group(PixelView::new(&[0; 15], 5, 1, 15, desc.clone()).unwrap())
             .unwrap();
         assert!(huge.output().unwrap().len() < 4096);
         assert!(matches!(huge.finish(), Err(Error::InvalidInput(_))));
@@ -843,7 +739,7 @@ fn drained_group_limits_are_cumulative_and_failures_are_sticky() {
     let overflow = cfg
         .clone()
         .job()
-        .with_input_descriptor(desc)
+        .with_input_format(desc)
         .with_canvas_size(u32::MAX, u32::MAX)
         .with_limits(ResourceLimits::none().with_max_memory((WORKING + 4096) as u64))
         .group_encoder();
@@ -851,15 +747,13 @@ fn drained_group_limits_are_cumulative_and_failures_are_sticky() {
 }
 
 #[test]
-// Also checks the legacy job `with_stop`, deprecated in zencodec 0.2; imij keeps it.
-#[allow(deprecated)]
 fn drained_group_stop_is_sticky_even_if_the_token_is_cleared() {
     #[derive(Clone)]
     struct Flag(Arc<AtomicBool>);
-    impl zencodec::enough::Stop for Flag {
-        fn check(&self) -> Result<(), zencodec::enough::StopReason> {
+    impl how_far::Stop for Flag {
+        fn check(&self) -> Result<(), how_far::StopReason> {
             if self.0.load(Ordering::SeqCst) {
-                Err(zencodec::enough::StopReason::Cancelled)
+                Err(how_far::StopReason::Cancelled)
             } else {
                 Ok(())
             }
@@ -870,8 +764,10 @@ fn drained_group_stop_is_sticky_even_if_the_token_is_cleared() {
         .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
         .job()
         .with_canvas_size(WIDTH, HEIGHT)
-        .with_input_descriptor(PixelDescriptor::RGB8_SRGB)
-        .with_stop(StopToken::new(flag.clone()))
+        .with_input_format(PixelFormat::RGB8_SRGB)
+        .with_pulse(how_far::SharedPulse::new(how_far::StopOnly::new(
+            flag.clone(),
+        )))
         .group_encoder()
         .unwrap();
     flag.0.store(true, Ordering::SeqCst);
@@ -883,34 +779,40 @@ fn drained_group_stop_is_sticky_even_if_the_token_is_cleared() {
 
 #[test]
 fn drained_groups_reject_changed_color_and_invalid_transfers_stickily() {
-    let desc = PixelDescriptor::RGB8_SRGB;
+    let desc = PixelFormat::RGB8_SRGB;
     let open = || {
         imij::ImiEncoderConfig::default()
             .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
             .job()
             .with_canvas_size(WIDTH, HEIGHT)
-            .with_input_descriptor(desc)
+            .with_input_format(desc.clone())
             .group_encoder()
             .unwrap()
     };
+    let icc_fmt = PixelFormat::new(
+        SampleLayout::RGB8,
+        ColorSpace::icc(
+            Arc::from(minimal_rgb_icc(132)),
+            3,
+            AlphaMode::None,
+            RenderingIntent::Perceptual,
+        ),
+    )
+    .unwrap();
     for mode in 0..4 {
         let mut encoder = open();
         let header = encoder.output().unwrap().len();
         let result = if mode == 0 {
             encoder.consume_output(header + 1)
         } else if mode == 1 {
-            encoder.push_group(PixelSlice::new(&[0; 15], 5, 1, 15, desc).unwrap())
+            encoder.push_group(PixelView::new(&[0; 15], 5, 1, 15, desc.clone()).unwrap())
         } else {
             encoder.consume_output(header).unwrap();
-            let pixels = PixelSlice::new(&[0; 15], 5, 1, 15, desc).unwrap();
             if mode == 2 {
-                encoder.push_group(pixels.with_color_context(Arc::new(ColorContext::from_icc(
-                    &b"different profile"[..],
-                ))))
+                encoder.push_group(PixelView::new(&[0; 15], 5, 1, 15, icc_fmt.clone()).unwrap())
             } else {
-                let wrong =
-                    zenpixels::PixelBuffer::try_new(5, 1, PixelDescriptor::RGB16_SRGB).unwrap();
-                encoder.push_group(wrong.as_slice())
+                let wrong = zenpixels::PixelBuf::new(5, 1, PixelFormat::RGB16_SRGB).unwrap();
+                encoder.push_group(wrong.as_view())
             }
         };
         assert!(matches!(result, Err(Error::InvalidInput(_))));
@@ -918,32 +820,45 @@ fn drained_groups_reject_changed_color_and_invalid_transfers_stickily() {
         assert!(matches!(encoder.finish(), Err(Error::InvalidInput(_))));
     }
     // Both current and historical carrier copies are admitted before copying.
-    let large = vec![0u8; WORKING / 4 + 1];
+    let large = minimal_rgb_icc(WORKING / 4 + 1);
     assert!(matches!(
         imij::ImiEncoderConfig::default()
             .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
             .job()
             .with_canvas_size(WIDTH, HEIGHT)
-            .with_input_descriptor(desc)
-            .with_color_origin(zenpixels::ColorOrigin::from_icc(large.as_slice()))
+            .with_input_format(desc.clone())
+            .with_color_origin(zenpixels::ColorOrigin::from_icc(Arc::from(
+                large.as_slice()
+            )))
             .group_encoder(),
         Err(Error::TooLarge)
     ));
-    let mut encoder = open();
-    let header = encoder.output().unwrap().len();
-    encoder.consume_output(header).unwrap();
-    let pixels = PixelSlice::new(&[0; 15], 5, 1, 15, desc)
-        .unwrap()
-        .with_color_context(Arc::new(ColorContext::from_icc(large.as_slice())));
-    assert!(matches!(encoder.push_group(pixels), Err(Error::TooLarge)));
-    assert!(matches!(encoder.output(), Err(Error::TooLarge)));
+    let large_icc_fmt = PixelFormat::new(
+        SampleLayout::RGB8,
+        ColorSpace::icc(
+            Arc::from(large.as_slice()),
+            3,
+            AlphaMode::None,
+            RenderingIntent::Perceptual,
+        ),
+    )
+    .unwrap();
+    assert!(matches!(
+        imij::ImiEncoderConfig::default()
+            .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
+            .job()
+            .with_canvas_size(WIDTH, HEIGHT)
+            .with_input_format(large_icc_fmt)
+            .group_encoder(),
+        Err(Error::TooLarge)
+    ));
 }
 
 #[test]
 fn drained_group_progress_counts_rows_and_cancels_after_completed_groups() {
     use how_far::{Pulse, StopReason};
     use how_far_along::FnPulse;
-    let desc = PixelDescriptor::RGB8_SRGB;
+    let desc = PixelFormat::RGB8_SRGB;
     let pulse = FnPulse::new("encoded rows", |checkpoint| {
         if checkpoint.snapshot().completed >= 2 {
             Err(StopReason::Cancelled)
@@ -956,7 +871,7 @@ fn drained_group_progress_counts_rows_and_cancels_after_completed_groups() {
         .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
         .job()
         .with_canvas_size(WIDTH, HEIGHT)
-        .with_input_descriptor(desc)
+        .with_input_format(desc.clone())
         .with_progress(pulse.share().unwrap())
         .group_encoder()
         .unwrap();
@@ -966,8 +881,14 @@ fn drained_group_progress_counts_rows_and_cancels_after_completed_groups() {
     while let Some(rect) = encoder.next_group() {
         assert_eq!(observer.snapshot().completed, u64::from(rect.y));
         let row = [0; 15];
-        let pixels =
-            PixelSlice::new(&row[..rect.width as usize * 3], rect.width, 1, 15, desc).unwrap();
+        let pixels = PixelView::new(
+            &row[..rect.width as usize * 3],
+            rect.width,
+            1,
+            15,
+            desc.clone(),
+        )
+        .unwrap();
         supplied += 1;
         let result = encoder.push_group(pixels);
         if supplied == 8 {

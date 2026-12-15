@@ -198,12 +198,12 @@ mod tests {
     fn working_plan_uses_the_callers_actual_pool() {
         use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
         use zencodec::{ResourceLimits, ThreadingPolicy};
-        use zenpixels::{PixelDescriptor, PixelSlice};
+        use zenpixels::{PixelFormat, PixelView};
         let info = ImageInfo::new(33, 17, Channels::Rgb, SampleType::U8);
         let public = crate::ImiEncoderConfig::default().tune_lossless(|t| t.stripe_rows = Some(1));
         let cfg = public.lossless_config();
         let data: alloc::vec::Vec<u8> = (0..33 * 17 * 3).map(|i| (i * 31) as u8).collect();
-        let pixels = PixelSlice::new(&data, 33, 17, 99, PixelDescriptor::RGB8_SRGB).unwrap();
+        let pixels = PixelView::new(&data, 33, 17, 99, PixelFormat::RGB8_SRGB).unwrap();
         let mut reference = None;
         for threads in [1, 4] {
             let pool = rayon::ThreadPoolBuilder::new()
@@ -243,20 +243,20 @@ mod tests {
     fn working_plan_exact_limit_and_owned_metadata() {
         use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
         use zencodec::{ResourceLimits, ThreadingPolicy};
-        use zenpixels::{PixelDescriptor, PixelSlice};
+        use zenpixels::{PixelFormat, PixelView};
         let info = ImageInfo::new(17, 5, Channels::Rgb, SampleType::U8);
         let public = crate::ImiEncoderConfig::default();
         let cfg = public.lossless_config();
         let bytes = lossless_bytes(&info, &cfg, 0).unwrap();
         let data = [47; 17 * 5 * 3];
-        let pixels = PixelSlice::new(&data, 17, 5, 51, PixelDescriptor::RGB8_SRGB).unwrap();
+        let pixels = PixelView::new(&data, 17, 5, 51, PixelFormat::RGB8_SRGB).unwrap();
         let limits = ResourceLimits::none().with_threading(ThreadingPolicy::Sequential);
         let run = |cap, metadata| {
             public
                 .clone()
                 .job()
                 .with_limits(limits.with_max_memory(cap))
-                .with_metadata_policy(metadata, zencodec::MetadataPolicy::PreserveExact)
+                .with_unfiltered_metadata(metadata)
                 .encoder()
                 .unwrap()
                 .encode(pixels.clone())

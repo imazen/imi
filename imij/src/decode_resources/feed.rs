@@ -1,7 +1,7 @@
 //! Owned accounting for a suspended executor. Blocking sessions keep Cell.
 use super::*;
+use how_far::Stop;
 use std::sync::{Arc, Mutex};
-use zencodec::enough::Stop;
 
 type Session = DecodeSession<Box<dyn Fn() -> bool + Send + Sync>>;
 struct State {
@@ -17,16 +17,16 @@ pub(crate) struct Budget {
 impl Budget {
     pub(crate) fn new(
         policy: DecodePolicy,
-        stop: Option<zencodec::StopToken>,
+        pulse: Option<how_far::SharedPulse>,
         limits: zencodec::ResourceLimits,
     ) -> Result<Self, Error> {
         // Check the fixed owner/cancellation allocation before constructing it.
         let fixed =
-            size_of::<State>() + 2 * size_of::<usize>() + size_of::<Option<zencodec::StopToken>>();
+            size_of::<State>() + 2 * size_of::<usize>() + size_of::<Option<how_far::SharedPulse>>();
         policy.reserve_working(fixed as u64)?;
         let session: Session = DecodeSession::with_cancel(
             policy,
-            Box::new(move || stop.as_ref().is_some_and(|s| s.check().is_err())),
+            Box::new(move || pulse.as_ref().is_some_and(|p| p.check().is_err())),
         );
         session.memory(fixed as u128)?;
         Ok(Self {

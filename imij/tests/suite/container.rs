@@ -5,19 +5,29 @@
 use crate::common;
 use common::{join, parts, put_varint, read_varint};
 use imij::{
-    Channels, Chunk, Cicp, Coding, DecodeSpeed, Error, GainMap, GainMapParams, ImageInfo,
-    ImiEncoderConfig, Metadata, SampleType, decode, header, probe,
+    Channels, Chunk, Cicp, Coding, DecodeSpeed, Error, GainMap, GainMapChannels, GainMapColorSpace,
+    GainMapComponent, GainMapMetadata, ImageInfo, ImiEncoderConfig, Metadata, SampleType, decode,
+    header, probe,
 };
 
 /// HDR gain map parameters: base SDR, alternate 2 stops brighter.
-fn params() -> GainMapParams {
-    let mut p = GainMapParams::default();
-    for c in &mut p.channels {
-        c.min = 0.0;
-        c.max = 2.0;
-    }
-    p.alternate_hdr_headroom = 2.0;
-    p
+fn params() -> GainMapMetadata {
+    GainMapMetadata::new(
+        GainMapChannels::Shared(
+            GainMapComponent::new(
+                zenpixels::SignedFraction::ZERO,
+                zenpixels::SignedFraction::try_new(2, 1).unwrap(),
+                zenpixels::UnsignedFraction::ONE,
+                zenpixels::SignedFraction::ONE_64TH,
+                zenpixels::SignedFraction::ONE_64TH,
+            )
+            .unwrap(),
+        ),
+        zenpixels::UnsignedFraction::ZERO,
+        zenpixels::UnsignedFraction::try_new(2, 1).unwrap(),
+        GainMapColorSpace::Base,
+    )
+    .unwrap()
 }
 
 fn image(w: u32, h: u32) -> (ImageInfo, Vec<u8>) {
@@ -315,7 +325,7 @@ fn compact_is_never_larger_than_run_level() {
 #[test]
 fn gain_map_params_are_checked_and_bad_chunks_tolerated() {
     let (info, px) = image(8, 8);
-    let gm = |p: GainMapParams, image: Vec<u8>| {
+    let gm = |p: GainMapMetadata, image: Vec<u8>| {
         let mut _m = Metadata::default();
         _m.gain_map = Some(GainMap {
             params: p,
@@ -326,17 +336,24 @@ fn gain_map_params_are_checked_and_bad_chunks_tolerated() {
         });
         _m
     };
-    // Invalid parameters (max below min) and a non-imij image are refused.
-    let mut bad = params();
-    bad.channels[0].max = -3.0;
-    let img = lossless(&Metadata::default());
-    for m in [gm(bad, img.clone()), gm(params(), vec![1, 2, 3])] {
-        assert!(matches!(
-            imij::ImiEncoderConfig::default()
-                .encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &m),
-            Err(Error::InvalidInput(_))
-        ));
-    }
+    // Invalid parameters (max below min) are rejected at construction by GainMapComponent::new;
+    // a non-imij gain map image is refused at encode.
+    assert!(
+        GainMapComponent::new(
+            zenpixels::SignedFraction::ZERO,
+            zenpixels::SignedFraction::try_new(-3, 1).unwrap(),
+            zenpixels::UnsignedFraction::ONE,
+            zenpixels::SignedFraction::ONE_64TH,
+            zenpixels::SignedFraction::ONE_64TH,
+        )
+        .is_none()
+    );
+    let m = gm(params(), vec![1, 2, 3]);
+    assert!(matches!(
+        imij::ImiEncoderConfig::default()
+            .encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &m),
+        Err(Error::InvalidInput(_))
+    ));
     // A gMAP chunk this decoder cannot parse: the image still decodes and
     // the chunk comes back raw.
     let f = lossless(&Metadata::default());

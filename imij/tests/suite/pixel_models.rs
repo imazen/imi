@@ -255,28 +255,22 @@ fn native_sequence_references_and_mixed_pages_retain_model_identity() {
 }
 
 #[test]
-#[allow(deprecated)] // Explicit legacy metadata setter compatibility control.
 fn shared_models_keep_native_descriptors_and_icc_without_rgb_relabelling() {
     use std::borrow::Cow;
+    use zencodec::color::ColorAuthority;
     use zencodec::decode::{Decode, DecodeJob, DecoderConfig};
     use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
-    use zenpixels::{ColorPrimaries, PixelDescriptor, PixelSlice};
-    for descriptor in [
-        PixelDescriptor::OKLABF32,
-        PixelDescriptor::OKLABAF32,
-        PixelDescriptor::CMYK8.with_primaries(ColorPrimaries::Unknown),
-    ] {
+    use zenpixels::{AlphaMode, ColorSpace, PixelFormat, PixelView, SampleLayout};
+    let cmyk8 = PixelFormat::new_const(
+        SampleLayout::CMYK8,
+        ColorSpace::cmyk(false, AlphaMode::None, None),
+    );
+    for descriptor in [PixelFormat::OKLAB_F32, PixelFormat::OKLABA_F32, cmyk8] {
         for with_icc in [false, true] {
-            let expected_authority =
-                if with_icc && descriptor.layout() == zenpixels::ChannelLayout::Cmyk {
-                    zencodec::ColorAuthority::Icc
-                } else {
-                    zencodec::ColorAuthority::Cicp
-                };
-            let expected_descriptor = if descriptor.layout() == zenpixels::ChannelLayout::Cmyk {
-                descriptor.with_primaries(ColorPrimaries::Unknown)
+            let expected_authority = if with_icc && descriptor.layout() == SampleLayout::CMYK8 {
+                ColorAuthority::Icc
             } else {
-                descriptor
+                ColorAuthority::Cicp
             };
             let mut metadata = zencodec::Metadata::none();
             if with_icc {
@@ -287,12 +281,18 @@ fn shared_models_keep_native_descriptors_and_icc_without_rgb_relabelling() {
                 .collect();
             let encoded = imij::ImiEncoderConfig::default()
                 .job()
-                .with_metadata_policy(metadata, zencodec::MetadataPolicy::PreserveExact)
+                .with_unfiltered_metadata(metadata)
                 .encoder()
                 .unwrap()
                 .encode(
-                    PixelSlice::new(&bytes, 11, 5, 11 * descriptor.bytes_per_pixel(), descriptor)
-                        .unwrap(),
+                    PixelView::new(
+                        &bytes,
+                        11,
+                        5,
+                        11 * descriptor.bytes_per_pixel(),
+                        descriptor.clone(),
+                    )
+                    .unwrap(),
                 )
                 .unwrap();
             let output = imij::codec::DecodeConfig::default()
@@ -301,14 +301,17 @@ fn shared_models_keep_native_descriptors_and_icc_without_rgb_relabelling() {
                 .unwrap()
                 .decode()
                 .unwrap();
-            assert_eq!(output.pixels().descriptor(), expected_descriptor);
+            assert_eq!(output.pixels().format(), &descriptor);
             assert_eq!(
                 output.info().has_alpha,
-                descriptor.alpha().is_some_and(|mode| mode.has_alpha())
+                matches!(
+                    descriptor.alpha(),
+                    AlphaMode::Straight | AlphaMode::Premultiplied
+                )
             );
             let color = &output.info().source_color;
             assert_eq!(color.cicp.unwrap().transfer_characteristics, 2);
-            if descriptor.layout() == zenpixels::ChannelLayout::Cmyk {
+            if descriptor.layout() == SampleLayout::CMYK8 {
                 assert_eq!(color.cicp.unwrap().color_primaries, 2);
             }
             assert_eq!(color.color_authority, expected_authority);
@@ -331,29 +334,14 @@ fn shared_models_keep_native_descriptors_and_icc_without_rgb_relabelling() {
 
 #[test]
 fn native_descriptors_refuse_conflicting_rgb_color_labels() {
-    use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
-    use zenpixels::{ColorPrimaries, PixelDescriptor, PixelSlice, TransferFunction};
-    for descriptor in [
-        PixelDescriptor::CMYK8,
-        PixelDescriptor::OKLABF32,
-        PixelDescriptor::OKLABAF32,
+    use zenpixels::{ColorSpace, PixelFormat, SampleLayout};
+    for layout in [
+        SampleLayout::CMYK8,
+        SampleLayout::OKLABF32,
+        SampleLayout::OKLABAF32,
     ] {
-        for bad in [
-            descriptor.with_primaries(ColorPrimaries::Bt2020),
-            descriptor.with_transfer(TransferFunction::Srgb),
-        ] {
-            let bytes = vec![0; 3 * 2 * bad.bytes_per_pixel()];
-            let result = imij::ImiEncoderConfig::default()
-                .job()
-                .encoder()
-                .unwrap()
-                .encode(PixelSlice::new(&bytes, 3, 2, 3 * bad.bytes_per_pixel(), bad).unwrap());
-            assert!(matches!(
-                result,
-                Err(Error::InvalidInput(
-                    "RGB color labels on native pixel model"
-                ))
-            ));
+        for bad in [ColorSpace::SRGB, ColorSpace::BT2100_PQ] {
+            assert!(PixelFormat::new(layout, bad).is_err());
         }
     }
 }

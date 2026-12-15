@@ -10,9 +10,9 @@ pub use imij::decode_resources::{DecodePolicy, DecodeSession};
 pub use imij::planes::*;
 pub use imij::{
     Channels, Chunk, Error, FrameConfig, FrameDecoder, FrameDuration, FrameEncoder, GainMap,
-    GainMapParams, ImageInfo, ImageRef, ImiEncoderConfig, Limits, Metadata, SampleType,
-    StreamDecoder, decode, decode_into_threads, decode_into_threads_with_limits, decode_reader,
-    decode_with_limits, header, previews, probe,
+    GainMapChannels, GainMapColorSpace, GainMapComponent, GainMapMetadata, ImageInfo, ImageRef,
+    ImiEncoderConfig, Limits, Metadata, SampleType, StreamDecoder, decode, decode_into_threads,
+    decode_into_threads_with_limits, decode_reader, decode_with_limits, header, previews, probe,
 };
 
 pub const MISMATCH: Error = Error::Corrupt("file checksum mismatch");

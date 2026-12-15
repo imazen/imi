@@ -191,7 +191,7 @@ pub(crate) fn diffuse_white(payload: &[u8]) -> Result<zenpixels::hdr::DiffuseWhi
     if !nits.is_finite() || nits <= 0.0 {
         return Err(Error::Corrupt("bad dWHI"));
     }
-    Ok(zenpixels::hdr::DiffuseWhite::new(nits))
+    zenpixels::hdr::DiffuseWhite::new(nits).ok_or(Error::Corrupt("bad dWHI"))
 }
 
 /// What a chunk is, for the reader that met it.

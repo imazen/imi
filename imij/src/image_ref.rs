@@ -5,7 +5,7 @@ use crate::ImageInfo;
 /// Raw samples with an IMI [`ImageInfo`]: rows of `info.width` pixels,
 /// `stride` bytes apart, never copied.
 ///
-/// The ordinary input is a [`zenpixels::PixelSlice`]; this view is for what zenpixels
+/// The ordinary input is a [`zenpixels::PixelView`]; this view is for what zenpixels
 /// cannot describe yet (32- and 64-bit integers, signed integers, `F64`,
 /// significant-bit declarations). V4 group decoding also uses it for decoded
 /// dependencies. The view is available in decoder-only builds.

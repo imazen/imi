@@ -1,12 +1,12 @@
 use crate::{Error, ImageInfo, Metadata, SampleType};
 use alloc::{borrow::Cow, sync::Arc, vec::Vec};
+use how_far::Stop;
 use zencodec::decode::{
     Decode, DecodeCapabilities, DecodeJob, DecodeOutput, DecodeRowSink, DecoderConfig, OutputInfo,
-    StreamingDecode,
+    RowStrip, StreamingDecode,
 };
-use zencodec::enough::Stop;
-use zencodec::{ImageFormat, ResourceLimits, StopToken};
-use zenpixels::{PixelBuffer, PixelDescriptor};
+use zencodec::{ImageFormat, ResourceLimits};
+use zenpixels::{AlphaMode, ColorSpace, PixelBuf, PixelFormat, Primaries, SignalRange, Transfer};
 mod animation;
 #[cfg(feature = "std")]
 mod feed;
@@ -44,14 +44,14 @@ impl core::error::Error for DecodeError {
         })
     }
 }
-impl zencodec::CategorizedError for DecodeError {
+impl zencodec::errors::CategorizedError for DecodeError {
     fn codec_name(&self) -> Option<&'static str> {
         Some("imij")
     }
     fn category(&self) -> zencodec::ErrorCategory {
         match self {
             Self::Codec(e) => e.category(),
-            Self::Sink(_) => zencodec::ErrorCategory::Io(zencodec::CodecIoKind::opaque()),
+            Self::Sink(_) => zencodec::ErrorCategory::Io(zencodec::errors::CodecIoKind::opaque()),
         }
     }
 }
@@ -104,12 +104,12 @@ impl DecoderConfig for DecodeConfig {
     fn formats() -> &'static [ImageFormat] {
         &FORMATS
     }
-    fn supported_descriptors() -> &'static [PixelDescriptor] {
+    fn supported_pixel_formats() -> &'static [PixelFormat] {
         if cfg!(feature = "extended") {
-            super::DESCRIPTORS
+            super::PIXEL_FORMATS
         } else {
             // F32 formats and Oklab occupy the tail of the shared list.
-            super::DESCRIPTORS.split_at(super::BASELINE_DESCRIPTORS).0
+            super::PIXEL_FORMATS.split_at(super::BASELINE_FORMATS).0
         }
     }
     fn capabilities() -> &'static DecodeCapabilities {
@@ -118,7 +118,6 @@ impl DecoderConfig for DecodeConfig {
     fn job<'a>(self) -> Self::Job<'a> {
         DecodeRequest {
             config: self,
-            stop: None,
             pulse: None,
             limits: ResourceLimits::none(),
             policy: zencodec::decode::DecodePolicy::none(),
@@ -131,9 +130,7 @@ impl DecoderConfig for DecodeConfig {
 /// row plus codec working buffers, never a hidden whole-image pixel buffer.
 pub struct DecodeRequest {
     config: DecodeConfig,
-    stop: Option<StopToken>,
-    /// Progress for a primary-image decode: one child per lossless unit
-    /// when the pulse is live. Cancellation goes through `stop`.
+    /// Progress and cancellation for primary-image, row, and animation decode.
     pulse: Option<how_far::SharedPulse>,
     limits: ResourceLimits,
     policy: zencodec::decode::DecodePolicy,
@@ -142,17 +139,17 @@ struct Description {
     native: ImageInfo,
     metadata: Metadata,
     info: zencodec::ImageInfo,
-    descriptor: PixelDescriptor,
+    format: PixelFormat,
     retained: u64,
 }
 impl Description {
     fn output(&self) -> OutputInfo {
-        OutputInfo::full_decode(self.native.width, self.native.height, self.descriptor)
+        OutputInfo::full_decode(self.native.width, self.native.height, self.format.clone())
     }
 }
 impl DecodeRequest {
     fn check(&self) -> Result<(), Error> {
-        if self.stop.as_ref().is_some_and(|s| s.check().is_err()) {
+        if self.pulse.as_ref().is_some_and(|p| p.check().is_err()) {
             Err(Error::Cancelled)
         } else {
             Ok(())
@@ -190,13 +187,13 @@ impl DecodeRequest {
             || self.check().is_err(),
         ))
     }
-    fn describe(&self, data: &[u8], preferred: &[PixelDescriptor]) -> Result<Description, Error> {
+    fn describe(&self, data: &[u8], preferred: &[PixelFormat]) -> Result<Description, Error> {
         self.describe_reserved(data, preferred, 0)
     }
     fn describe_reserved(
         &self,
         data: &[u8],
-        preferred: &[PixelDescriptor],
+        preferred: &[PixelFormat],
         reserved: u64,
     ) -> Result<Description, Error> {
         let hdr = self.header(data)?;
@@ -227,9 +224,6 @@ impl DecodeRequest {
         self.limits
             .check_frames(u32::try_from(count).map_err(|_| Error::TooLarge)?)
             .map_err(|_| Error::TooLarge)?;
-        // Native metadata and common Arc carriers may coexist. Reserve two
-        // payload copies plus descriptor/list overhead already charged by the
-        // container planner. This is a conservative capacity plan, not RSS.
         let retained = session
             .usage()
             .metadata_bytes
@@ -239,7 +233,7 @@ impl DecodeRequest {
         self.limits
             .check_memory(retained.checked_add(reserved).ok_or(Error::TooLarge)?)
             .map_err(|_| Error::TooLarge)?;
-        let (mut info, descriptor) = common_info(&native, &metadata)?;
+        let (mut info, format) = common_info(&native, &metadata)?;
         info.sequence = match kind {
             crate::FrameKind::Still => zencodec::ImageSequence::Single,
             crate::FrameKind::Animation => zencodec::ImageSequence::Animation {
@@ -252,38 +246,33 @@ impl DecodeRequest {
                 random_access: false,
             },
         };
-        // Preferences are optional: preserve the exact native descriptor when
-        // no offered descriptor matches; no conversion or relabelling occurs.
-        let descriptor = preferred
+        let format = preferred
             .iter()
-            .copied()
-            .find(|d| *d == descriptor)
-            .unwrap_or(descriptor);
+            .find(|f| *f == &format)
+            .cloned()
+            .unwrap_or(format);
         self.check()?;
         Ok(Description {
             native,
             metadata,
             info,
-            descriptor,
+            format,
             retained,
         })
     }
 }
+
+fn alpha_mode_has_alpha(mode: AlphaMode) -> bool {
+    matches!(mode, AlphaMode::Straight | AlphaMode::Premultiplied)
+}
+
 impl<'a> DecodeJob<'a> for DecodeRequest {
     type Error = DecodeError;
     type Dec = ImageDecoder<'a>;
     type StreamDec = BufferedPullDecoder;
     type AnimationFrameDec = AnimationDecoder;
-    fn with_stop(mut self, stop: StopToken) -> Self {
-        self.stop = Some(stop);
-        self
-    }
-    /// Cancellation and progress: a primary-image decode reports each unit
-    /// (lossless or lossy stripe or column group, native JPEG band) as a
-    /// child of the pulse; push and row decoders advance it by one per
-    /// delivered row, animation decoders by one per decoded frame.
+
     fn with_pulse(mut self, pulse: how_far::SharedPulse) -> Self {
-        self.stop = Some(StopToken::new(pulse.clone()));
         self.pulse = Some(pulse);
         self
     }
@@ -291,20 +280,23 @@ impl<'a> DecodeJob<'a> for DecodeRequest {
         self.limits = limits;
         self
     }
-    fn with_policy(mut self, policy: zencodec::decode::DecodePolicy) -> Self {
+    fn try_set_policy(
+        &mut self,
+        policy: zencodec::decode::DecodePolicy,
+    ) -> Result<(), zencodec::UnsupportedOperation> {
         self.policy = policy;
-        self
+        Ok(())
     }
     fn probe(&self, data: &[u8]) -> Result<zencodec::ImageInfo, DecodeError> {
         let header = self.header(data)?;
-        // Header-only probe deliberately does not guess ICC authority, frame
-        // count, or ancillary HDR fields. probe_full supplies those fields.
         let mut info = zencodec::ImageInfo::new(
             header.info.width,
             header.info.height,
             ImageFormat::Custom(&super::FORMAT),
         )
-        .with_alpha(header.info.channels.has_alpha() && header.info.alpha_mode.has_alpha())
+        .with_alpha(
+            header.info.channels.has_alpha() && alpha_mode_has_alpha(header.info.alpha_mode),
+        )
         .with_bit_depth(header.info.sample.depth() as u8)
         .with_channel_count(header.info.channels.count() as u8)
         .with_orientation(zencodec::Orientation::from_exif(header.orientation).unwrap_or_default());
@@ -321,7 +313,7 @@ impl<'a> DecodeJob<'a> for DecodeRequest {
     fn decoder(
         self,
         data: Cow<'a, [u8]>,
-        preferred: &[PixelDescriptor],
+        preferred: &[PixelFormat],
     ) -> Result<ImageDecoder<'a>, DecodeError> {
         let description = self.describe(&data, preferred)?;
         Ok(ImageDecoder {
@@ -330,11 +322,14 @@ impl<'a> DecodeJob<'a> for DecodeRequest {
             description,
         })
     }
+    fn wrap_sink_error(err: zencodec::decode::SinkError) -> DecodeError {
+        DecodeError::Sink(err)
+    }
     fn push_decoder(
         self,
         data: Cow<'a, [u8]>,
         sink: &mut dyn DecodeRowSink,
-        preferred: &[PixelDescriptor],
+        preferred: &[PixelFormat],
     ) -> Result<OutputInfo, DecodeError> {
         let description = self.describe(&data, preferred)?;
         let native = &description.native;
@@ -350,27 +345,27 @@ impl<'a> DecodeJob<'a> for DecodeRequest {
         row.try_reserve_exact(row_bytes)
             .map_err(|_| Error::TooLarge)?;
         row.resize(row_bytes, 0);
-        let descriptor = description.descriptor;
+        let format = description.format.clone();
         self.check()?;
         let mut sink_error = None;
-        // One completed row on the job's pulse per row the sink receives.
         let pulse = self.pulse.as_ref().map(|p| p.as_pulse());
         let decoded = session.decode_rows(&data, &mut row, |_, y, bytes| {
             if y == 0 {
-                if let Err(e) = sink.begin(native.width, native.height, descriptor) {
+                if let Err(e) = sink.begin(native.width, native.height, format.clone()) {
                     sink_error = Some(e);
                     return Err(Error::Read);
                 }
                 self.check()?;
             }
-            let mut out = match sink.provide_next_buffer(y, 1, native.width, descriptor) {
+            let mut out = match sink.provide_next_buffer(RowStrip::new(y, native.width, 1), &format)
+            {
                 Ok(out) => out,
                 Err(e) => {
                     sink_error = Some(e);
                     return Err(Error::Read);
                 }
             };
-            if out.width() != native.width || out.rows() < 1 || out.descriptor() != descriptor {
+            if out.width() != native.width || out.height() < 1 || out.format() != &format {
                 return Err(Error::InvalidInput("row sink output description"));
             }
             self.check()?;
@@ -392,48 +387,40 @@ impl<'a> DecodeJob<'a> for DecodeRequest {
     fn streaming_decoder(
         self,
         data: Cow<'a, [u8]>,
-        preferred: &[PixelDescriptor],
+        preferred: &[PixelFormat],
     ) -> Result<Self::StreamDec, DecodeError> {
-        // StreamingDecode permits a complete-image batch. Reuse the admitted,
-        // cancellable owned decode, preserving all output memory accounting.
-        let stop = self.stop.clone();
+        let pulse = self.pulse.clone();
         let output = self.decoder(data, preferred)?.decode()?;
         Ok(BufferedPullDecoder {
             output,
-            stop,
+            pulse,
             yielded: false,
         })
     }
     fn animation_frame_decoder(
         self,
         data: Cow<'a, [u8]>,
-        preferred: &[PixelDescriptor],
+        preferred: &[PixelFormat],
     ) -> Result<Self::AnimationFrameDec, DecodeError> {
         AnimationDecoder::new(self, data, preferred)
     }
 }
 
 /// A zencodec pull executor that owns one complete decoded primary image.
-/// Construction decodes under the job's limits and cancellation policy, then
-/// releases compressed input. `next_batch` yields the full image once at y=0.
-/// For bounded output buffering use [`DecodeRequest::push_decoder`] instead.
-/// This does not accept incremental compressed input or iterate animation frames.
 pub struct BufferedPullDecoder {
     output: DecodeOutput,
-    stop: Option<StopToken>,
+    pulse: Option<how_far::SharedPulse>,
     yielded: bool,
 }
 impl BufferedPullDecoder {
-    /// Full decoded output, including exact native metadata extras. This remains
-    /// available after the batch has been consumed; pixel storage is not copied.
     pub fn output(&self) -> &DecodeOutput {
         &self.output
     }
 }
 impl StreamingDecode for BufferedPullDecoder {
     type Error = DecodeError;
-    fn next_batch(&mut self) -> Result<Option<(u32, zenpixels::PixelSlice<'_>)>, DecodeError> {
-        if self.stop.as_ref().is_some_and(|s| s.check().is_err()) {
+    fn next_batch(&mut self) -> Result<Option<(u32, zenpixels::PixelView<'_>)>, DecodeError> {
+        if self.pulse.as_ref().is_some_and(|p| p.check().is_err()) {
             return Err(Error::Cancelled.into());
         }
         if self.yielded {
@@ -457,11 +444,12 @@ impl Decode for ImageDecoder<'_> {
     type Error = DecodeError;
     fn decode(self) -> Result<DecodeOutput, DecodeError> {
         let d = self.description;
-        let bytes = d
-            .descriptor
-            .aligned_stride(d.native.width)
+        let layout = d.format.layout();
+        let bytes = layout
+            .aligned_stride(d.native.width, zenpixels::RowAlign::Tight)
+            .map_err(|_| Error::TooLarge)?
             .checked_mul(d.native.height as usize)
-            .and_then(|n| n.checked_add(d.descriptor.min_alignment() - 1))
+            .and_then(|n| n.checked_add(layout.min_alignment() - 1))
             .ok_or(Error::TooLarge)?;
         let reserved = d
             .retained
@@ -469,13 +457,11 @@ impl Decode for ImageDecoder<'_> {
             .ok_or(Error::TooLarge)?;
         let mut session = self.job.session(reserved)?;
         self.job.check()?;
-        let pixels = PixelBuffer::try_new(d.native.width, d.native.height, d.descriptor)
+        let mut pixels = PixelBuf::new(d.native.width, d.native.height, d.format.clone())
             .map_err(|_| Error::TooLarge)?;
-        let mut pixels =
-            pixels.with_color_context(Arc::new(d.info.source_color.to_color_context()));
-        let stride = pixels.stride();
-        let mut slice = pixels.as_slice_mut();
-        let target = slice.as_strided_bytes_mut();
+        let (target, stride) = pixels
+            .as_strided_mut()
+            .ok_or(Error::InvalidInput("banded pixel buffer"))?;
         match &self.job.pulse {
             Some(pulse) => {
                 session.decode_into_observed(&self.data, target, stride, pulse.as_pulse())?
@@ -492,29 +478,51 @@ impl Decode for ImageDecoder<'_> {
     }
 }
 
+fn native_sample_layout(
+    channels: crate::Channels,
+    sample: SampleType,
+    alpha_mode: AlphaMode,
+) -> Result<zenpixels::SampleLayout, Error> {
+    let order = match channels {
+        crate::Channels::Gray => zenpixels::ChannelOrder::Gray,
+        crate::Channels::GrayAlpha => zenpixels::ChannelOrder::GrayAlpha,
+        crate::Channels::Rgb => zenpixels::ChannelOrder::Rgb,
+        crate::Channels::Rgba if alpha_mode == AlphaMode::Undefined => {
+            zenpixels::ChannelOrder::Rgbx
+        }
+        crate::Channels::Rgba => zenpixels::ChannelOrder::Rgba,
+        crate::Channels::Oklab => zenpixels::ChannelOrder::Oklab,
+        crate::Channels::OklabAlpha => zenpixels::ChannelOrder::OklabA,
+        crate::Channels::Cmyk => zenpixels::ChannelOrder::Cmyk,
+        _ => return Err(Error::Unsupported("zencodec pixel channel layout")),
+    };
+    let st = match sample {
+        SampleType::U8 => zenpixels::SampleType::U8,
+        SampleType::U16 => zenpixels::SampleType::U16,
+        SampleType::F16 => zenpixels::SampleType::F16,
+        SampleType::F32 => zenpixels::SampleType::F32,
+        _ => return Err(Error::Unsupported("zencodec signed/wide pixel storage")),
+    };
+    if channels.is_native_model()
+        && !matches!(
+            (channels, sample),
+            (
+                crate::Channels::Oklab | crate::Channels::OklabAlpha,
+                SampleType::F32
+            ) | (crate::Channels::Cmyk, SampleType::U8)
+        )
+    {
+        return Err(Error::Unsupported("zencodec native model sample type"));
+    }
+    zenpixels::SampleLayout::try_new(st, order)
+        .map_err(|_| Error::Unsupported("zencodec pixel sample layout"))
+}
+
 fn common_info(
     native: &ImageInfo,
     metadata: &Metadata,
-) -> Result<(zencodec::ImageInfo, PixelDescriptor), Error> {
-    let format = match (native.channels, native.sample) {
-        (crate::Channels::Oklab, SampleType::F32) => zenpixels::PixelFormat::OklabF32,
-        (crate::Channels::OklabAlpha, SampleType::F32) => zenpixels::PixelFormat::OklabaF32,
-        (crate::Channels::Cmyk, SampleType::U8) => zenpixels::PixelFormat::Cmyk8,
-        (channels, _) if channels.is_native_model() => {
-            return Err(Error::Unsupported("zencodec native model sample type"));
-        }
-        _ => {
-            let index = match native.sample {
-                SampleType::U8 => 0,
-                SampleType::U16 => 4,
-                SampleType::F32 => super::BASELINE_DESCRIPTORS,
-                SampleType::F16 => 8,
-                _ => return Err(Error::Unsupported("zencodec signed/wide pixel storage")),
-            } + native.channels.count()
-                - 1;
-            super::DESCRIPTORS[index].format
-        }
-    };
+) -> Result<(zencodec::ImageInfo, PixelFormat), Error> {
+    let layout = native_sample_layout(native.channels, native.sample, native.alpha_mode)?;
     let cicp = zencodec::Cicp::new(
         native.cicp.color_primaries,
         native.cicp.transfer_characteristics,
@@ -532,43 +540,101 @@ fn common_info(
         ));
     }
     let icc_authoritative = native.is_icc_authoritative(metadata.icc.is_some());
-    let mut descriptor = if icc_authoritative || native.channels == crate::Channels::Cmyk {
-        PixelDescriptor::from_pixel_format(format)
-            .with_primaries(zenpixels::ColorPrimaries::Unknown)
+    let alpha = if native.channels.has_alpha() {
+        native.alpha_mode
     } else {
-        // `Cicp::to_descriptor`'s mapping, spelled out (that helper is deprecated
-        // from zenpixels 0.2.17): unmapped codes stay `Unknown` here and keep
-        // their raw values in the image's source CICP.
-        PixelDescriptor::from_pixel_format(format)
-            .with_transfer(cicp.transfer_function_enum())
-            .with_primaries(cicp.color_primaries_enum())
+        AlphaMode::None
     };
-    descriptor.signal_range = if native.cicp.full_range {
-        zenpixels::SignalRange::Full
+    let range = if native.cicp.full_range {
+        SignalRange::Full
     } else {
-        zenpixels::SignalRange::Narrow
+        SignalRange::Narrow
     };
-    if native.channels.has_alpha() {
-        descriptor.alpha = Some(native.alpha_mode);
+    let diffuse_white = metadata.diffuse_white.or_else(|| {
+        (!icc_authoritative && matches!(native.cicp.transfer_characteristics, 16 | 18))
+            .then_some(zenpixels::hdr::DiffuseWhite::BT2408)
+    });
+    let icc_arc = metadata.icc.as_deref().map(Arc::from);
+    let format = match native.channels {
+        crate::Channels::Oklab | crate::Channels::OklabAlpha => {
+            PixelFormat::new(layout, ColorSpace::oklab(alpha))
+        }
+        crate::Channels::Cmyk => {
+            PixelFormat::new(layout, ColorSpace::cmyk(false, alpha, icc_arc.clone()))
+                .or_else(|_| PixelFormat::new(layout, ColorSpace::cmyk(false, alpha, None)))
+        }
+        _ if icc_authoritative => {
+            let color_ch = if matches!(
+                native.channels,
+                crate::Channels::Gray | crate::Channels::GrayAlpha
+            ) {
+                1
+            } else {
+                3
+            };
+            PixelFormat::new(
+                layout,
+                ColorSpace::icc(
+                    icc_arc.clone().unwrap(),
+                    color_ch,
+                    alpha,
+                    zenpixels::RenderingIntent::Perceptual,
+                ),
+            )
+            .or_else(|_| {
+                let fallback = if color_ch == 1 {
+                    ColorSpace::gray(Transfer::Unknown, range, alpha, diffuse_white)
+                } else {
+                    ColorSpace::rgb(
+                        Primaries::Unknown,
+                        Transfer::Unknown,
+                        range,
+                        alpha,
+                        diffuse_white,
+                    )
+                };
+                PixelFormat::new(layout, fallback)
+            })
+        }
+        crate::Channels::Gray | crate::Channels::GrayAlpha => {
+            let transfer =
+                Transfer::from_cicp(cicp.transfer_characteristics).unwrap_or(Transfer::Unknown);
+            PixelFormat::new(
+                layout,
+                ColorSpace::gray(transfer, range, alpha, diffuse_white),
+            )
+        }
+        _ => {
+            let primaries =
+                Primaries::from_cicp(cicp.color_primaries).unwrap_or(Primaries::Unknown);
+            let transfer =
+                Transfer::from_cicp(cicp.transfer_characteristics).unwrap_or(Transfer::Unknown);
+            PixelFormat::new(
+                layout,
+                ColorSpace::rgb(primaries, transfer, range, alpha, diffuse_white),
+            )
+        }
     }
+    .map_err(|_| Error::Unsupported("pixel format color/layout combination"))?;
+
     let mut color = zencodec::SourceColor::default()
         .with_cicp(cicp)
         .with_bit_depth(native.sample.depth() as u8)
         .with_channel_count(native.channels.count() as u8)
         .with_color_authority(if icc_authoritative {
-            zencodec::ColorAuthority::Icc
+            zencodec::color::ColorAuthority::Icc
         } else {
-            zencodec::ColorAuthority::Cicp
+            zencodec::color::ColorAuthority::Cicp
         });
-    if let Some(ref icc) = metadata.icc {
-        color.icc_profile = Some(Arc::from(icc.as_slice()));
+    if let Some(icc) = icc_arc {
+        color.icc_profile = Some(icc);
     }
     let mut info = zencodec::ImageInfo::new(
         native.width,
         native.height,
         ImageFormat::Custom(&super::FORMAT),
     )
-    .with_alpha(native.channels.has_alpha() && native.alpha_mode.has_alpha())
+    .with_alpha(native.channels.has_alpha() && alpha_mode_has_alpha(native.alpha_mode))
     .with_orientation(zencodec::Orientation::from_exif(metadata.orientation).unwrap_or_default());
     if let Some(cll) = metadata.content_light_level {
         let cll = u32::from_be_bytes(cll[..4].try_into().unwrap());
@@ -600,13 +666,7 @@ fn common_info(
             (u32::from_be_bytes(m[20..24].try_into().unwrap()) as f32) / 10_000.0,
         ));
     }
-    // The wire retains absence. The shared view supplies the HDR reference-white
-    // convention whenever CICP is authoritative for PQ or HLG (even if an
-    // ancillary iCCP chunk is attached).
-    color.diffuse_white = metadata.diffuse_white.or_else(|| {
-        (!icc_authoritative && matches!(native.cicp.transfer_characteristics, 16 | 18))
-            .then_some(zenpixels::hdr::DiffuseWhite::BT2408)
-    });
+    color.diffuse_white = diffuse_white;
     info.source_color = color;
     if let Some(ref exif) = metadata.exif {
         info.embedded_metadata.exif = Some(Arc::from(exif.as_slice()));
@@ -614,5 +674,5 @@ fn common_info(
     if let Some(ref xmp) = metadata.xmp {
         info.embedded_metadata.xmp = Some(Arc::from(xmp.as_slice()));
     }
-    Ok((info, descriptor))
+    Ok((info, format))
 }

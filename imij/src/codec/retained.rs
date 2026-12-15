@@ -6,18 +6,20 @@
 //! remains separate from provisional output publication.
 
 use super::bounded::{Budget, Memory, Store, codec_error};
-use super::{EncodeRequest, FORMAT, ImageEncoder, encode_description_for, image_info_for};
+use super::{
+    EncodeRequest, FORMAT, RowPushEncoder, encode_description_for, format_icc, image_info_for,
+};
 use crate::Error;
 use crate::stream_encode::{
     BoundedLossyPlan, BoundedLossySession, BoundedLossyStep, BoundedStream,
 };
-use alloc::{boxed::Box, sync::Arc};
+use alloc::boxed::Box;
 use std::io::{Read, Seek, SeekFrom, Write};
 use zencodec::encode::{
     ColorCarriers, EncodeDeclaration, EncodeOutput, EncodePlan, EncodeRows, OutputPhase,
     OutputTiming, PullProgress, RowDemand, SourcePasses,
 };
-use zenpixels::{ColorContext, PixelDescriptor, PixelSliceMut, sample::ExactDepth};
+use zenpixels::{PixelFormat, PixelView, PixelViewMut, sample::ExactDepth};
 
 // This is the native coding pass in lossy/bounded.rs, not a generic scheduler
 // interpretation of RowDemand::label. Every other native traversal precedes it.
@@ -26,27 +28,24 @@ const CODING_PASS: u8 = 2;
 struct Declaration {
     width: u32,
     height: u32,
-    descriptor: PixelDescriptor,
-    color: Option<Arc<ColorContext>>,
+    pixel_format: PixelFormat,
     access: zencodec::output_patch::OutputAccess,
     exact_depth: Option<ExactDepth>,
 }
 impl Declaration {
-    fn new(d: &EncodeDeclaration<'_>) -> Self {
+    fn new(d: &EncodeDeclaration) -> Self {
         Self {
             width: d.width,
             height: d.height,
-            descriptor: d.descriptor,
-            color: d.color.map(|c| Arc::new(c.clone())),
+            pixel_format: d.pixel_format.clone(),
             access: d.access,
             exact_depth: d.exact_depth,
         }
     }
-    fn matches(&self, d: &EncodeDeclaration<'_>) -> bool {
+    fn matches(&self, d: &EncodeDeclaration) -> bool {
         self.width == d.width
             && self.height == d.height
-            && self.descriptor == d.descriptor
-            && self.color.as_deref() == d.color
+            && self.pixel_format == d.pixel_format
             && self.access == d.access
             && self.exact_depth == d.exact_depth
     }
@@ -61,7 +60,7 @@ pub(super) struct Prepared {
 }
 
 impl EncodeRequest {
-    pub(super) fn plan_retained(&self, d: &EncodeDeclaration<'_>) -> Result<EncodePlan, Error> {
+    pub(super) fn plan_retained(&self, d: &EncodeDeclaration) -> Result<EncodePlan, Error> {
         self.validate()?;
         if !self.is_bounded() {
             return Err(Error::Unsupported(
@@ -82,13 +81,18 @@ impl EncodeRequest {
                 ))
             };
         }
+        d.validate_format()
+            .map_err(|_| Error::InvalidInput("invalid pixel format declaration"))?;
         d.validate_exact_depth()
             .map_err(|_| Error::Unsupported("exact-depth declaration"))?;
         if d.width == 0 || d.height == 0 {
             return Err(Error::InvalidInput("empty image"));
         }
         if self.canvas.is_some_and(|c| c != (d.width, d.height))
-            || self.input_descriptor.is_some_and(|p| p != d.descriptor)
+            || self
+                .input_format
+                .as_ref()
+                .is_some_and(|p| p != &d.pixel_format)
         {
             return Err(Error::InvalidInput("job and encode declaration disagree"));
         }
@@ -101,34 +105,50 @@ impl EncodeRequest {
         self.limits.check_frames(1).map_err(|_| Error::TooLarge)?;
         let bytes = u64::from(d.width)
             .checked_mul(u64::from(d.height))
-            .and_then(|v| v.checked_mul(d.descriptor.bytes_per_pixel() as u64))
+            .and_then(|v| v.checked_mul(d.pixel_format.bytes_per_pixel() as u64))
             .ok_or(Error::TooLarge)?;
         self.limits
             .check_input_size(bytes)
             .map_err(|_| Error::TooLarge)?;
 
-        // Keep the shared native prototype's admitted color domain until a
-        // broader route has its own native qualification. Ordinary encode still
-        // supports its existing formats. In particular, opaque ICC must not be
-        // treated as proof that the bounded transform sees sRGB samples.
-        let desc = d.descriptor;
-        if !matches!(
-            desc.channel_type(),
-            zenpixels::ChannelType::U8 | zenpixels::ChannelType::U16
-        ) || !matches!(
-            desc.layout(),
-            zenpixels::ChannelLayout::Gray
-                | zenpixels::ChannelLayout::GrayAlpha
-                | zenpixels::ChannelLayout::Rgb
-                | zenpixels::ChannelLayout::Rgba
-        ) || desc.transfer() != zenpixels::TransferFunction::Srgb
-            || desc.primaries != zenpixels::ColorPrimaries::Bt709
-            || desc.signal_range != zenpixels::SignalRange::Full
-            || desc
-                .alpha()
-                .is_some_and(|a| a != zenpixels::AlphaMode::Straight)
-            || d.color
-                .is_some_and(|c| c.icc.is_some() || c.cicp != Some(zencodec::Cicp::SRGB))
+        let fmt = &d.pixel_format;
+        let layout = fmt.layout();
+        let valid_color = match fmt.color() {
+            zenpixels::ColorSpace::Rgb {
+                primaries: zenpixels::Primaries::Bt709,
+                transfer: zenpixels::Transfer::Srgb,
+                range: zenpixels::SignalRange::Full,
+                alpha,
+                ..
+            } => matches!(
+                alpha,
+                zenpixels::AlphaMode::None | zenpixels::AlphaMode::Straight
+            ),
+            zenpixels::ColorSpace::Gray {
+                transfer: zenpixels::Transfer::Srgb,
+                range: zenpixels::SignalRange::Full,
+                alpha,
+                ..
+            } => matches!(
+                alpha,
+                zenpixels::AlphaMode::None | zenpixels::AlphaMode::Straight
+            ),
+            _ => false,
+        };
+        if layout.packing() != zenpixels::BitPacking::Full
+            || !matches!(
+                layout.sample(),
+                zenpixels::SampleType::U8 | zenpixels::SampleType::U16
+            )
+            || !matches!(
+                layout.order(),
+                zenpixels::ChannelOrder::Gray
+                    | zenpixels::ChannelOrder::GrayAlpha
+                    | zenpixels::ChannelOrder::Rgb
+                    | zenpixels::ChannelOrder::Rgba
+            )
+            || !valid_color
+            || format_icc(fmt).is_some()
             || self.metadata.icc_profile.is_some()
         {
             return Err(Error::Unsupported(
@@ -136,38 +156,26 @@ impl EncodeRequest {
             ));
         }
         // Current color comes from the declaration, never from job metadata.
-        let current = image_info_for(d.descriptor, (d.width, d.height), d.color, None)?;
-        let signaled = image_info_for(
-            d.descriptor,
-            (d.width, d.height),
-            d.color,
-            self.metadata.cicp,
-        )?;
+        let current = image_info_for(fmt, (d.width, d.height), None)?;
+        let signaled = image_info_for(fmt, (d.width, d.height), self.metadata.cicp)?;
         if current != signaled
             || self
                 .metadata
                 .diffuse_white
-                .is_some_and(|white| d.color.and_then(|c| c.diffuse_white) != Some(white))
+                .is_some_and(|white| fmt.diffuse_white() != Some(white))
         {
             return Err(Error::InvalidInput(
                 "job metadata would override current color",
             ));
         }
-        // The old blocking estimate does not cover the retained session and
-        // metadata owner. Refuse this route's unqualified cap, leaving ordinary
-        // bounded encode behavior unchanged. No total-memory bound is inferred.
         if self.limits.max_memory_bytes.is_some() {
             return Err(Error::Unsupported("retained session working-memory limit"));
         }
         let budget = Budget::new(u64::MAX);
         let limit = u64::MAX;
-        // Shared metadata uses Arc payloads; native Metadata owns Vec payloads.
-        // This performs one explicit fallible conversion per accepted plan.
-        // Repeated plans and startup never clone those native payloads.
         let (info, metadata) = encode_description_for(
-            d.descriptor,
+            fmt,
             (d.width, d.height),
-            d.color,
             &self.metadata,
             &self.policy,
             self.color_origin.as_ref(),
@@ -247,20 +255,13 @@ pub(super) struct Active {
     done: bool,
 }
 
-impl ImageEncoder {
-    pub(super) fn begin_retained(
+impl EncodeRequest {
+    pub(super) fn take_retained(
         &mut self,
-        d: &EncodeDeclaration<'_>,
-    ) -> Result<EncodePlan, Error> {
-        if let Some(e) = &self.failed {
-            return Err(e.clone());
-        }
-        if self.rows.is_some() || self.spool.is_some() || self.retained.is_some() {
-            return Err(Error::InvalidInput("encoding already started"));
-        }
-        self.job.check_stop()?;
+        d: &EncodeDeclaration,
+    ) -> Result<(EncodePlan, Box<Active>), Error> {
+        self.check_stop()?;
         let cache = self
-            .job
             .prepared
             .get_mut()
             .map_err(|_| Error::InvalidInput("poisoned preparation"))?;
@@ -271,14 +272,11 @@ impl ImageEncoder {
             return Err(Error::InvalidInput("startup declaration differs from plan"));
         }
         let scratch = self
-            .job
             .scratch
             .as_ref()
             .ok_or(Error::InvalidInput("missing scratch"))?;
-        // Prepare fallible I/O before consuming the admitted owner. On refusal
-        // files are removed and the cached native preparation remains intact.
         let index = Store::open(scratch, p.budget.clone())?;
-        let checksum = if self.job.config.checksum() {
+        let checksum = if self.config.checksum() {
             Some(Store::open(scratch, p.budget.clone())?)
         } else {
             None
@@ -288,7 +286,7 @@ impl ImageEncoder {
             .take()
             .ok_or(Error::InvalidInput("missing preparation"))?;
         let facts = p.facts;
-        self.retained = Some(Box::new(Active {
+        let active = Box::new(Active {
             declaration: p.declaration,
             prepared: Some(p.native),
             session: None,
@@ -299,16 +297,16 @@ impl ImageEncoder {
             published: 0,
             streaming: p.streaming,
             pending_source: false,
-            max_output: self.job.limits.max_output_bytes,
+            max_output: self.limits.max_output_bytes,
             label: None,
             ordinal: 0,
             done: false,
-        }));
-        // Materialization is deferred to first pull: begin is transactionally
-        // unchanged on error, while a native startup error is terminal execution.
-        Ok(facts)
+        });
+        Ok((facts, active))
     }
+}
 
+impl RowPushEncoder {
     pub(super) fn pull_retained(
         &mut self,
         rows: &mut dyn EncodeRows,
@@ -398,17 +396,15 @@ impl Active {
                     }
                     let d = &self.declaration;
                     let stride = (d.width as usize)
-                        .checked_mul(d.descriptor.bytes_per_pixel())
+                        .checked_mul(d.pixel_format.bytes_per_pixel())
                         .ok_or(Error::TooLarge)?;
                     if stride == 0 || bytes.len() % stride != 0 {
                         return Err(Error::InvalidInput("native band layout"));
                     }
                     let count = u32::try_from(bytes.len() / stride).map_err(|_| Error::TooLarge)?;
-                    let mut view = PixelSliceMut::new(bytes, d.width, count, stride, d.descriptor)
-                        .map_err(|_| Error::InvalidInput("native band layout"))?;
-                    if let Some(c) = &d.color {
-                        view = view.with_color_context(Arc::clone(c));
-                    }
+                    let view =
+                        PixelViewMut::new(bytes, d.width, count, stride, d.pixel_format.clone())
+                            .map_err(|_| Error::InvalidInput("native band layout"))?;
                     rows.fill(
                         RowDemand::new(self.ordinal, y0, view)
                             .with_label(pass)
@@ -422,7 +418,7 @@ impl Active {
                     // driver still retains its own more detailed typed cause.
                     if let Some(exact) = d.exact_depth {
                         let view =
-                            zenpixels::PixelSlice::new(bytes, d.width, count, stride, d.descriptor)
+                            PixelView::new(bytes, d.width, count, stride, d.pixel_format.clone())
                                 .map_err(|_| Error::InvalidInput("native band layout"))?;
                         if !exact
                             .holds_for(&view)

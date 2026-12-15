@@ -3,15 +3,33 @@
 use imij::codec::Scratch;
 use imij::{DecodeSpeed, Error, ImiEncoderConfig};
 use std::path::PathBuf;
-use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
-use zencodec::{ResourceLimits, StopToken};
-use zenpixels::{PixelDescriptor, PixelSlice};
+use zencodec::ResourceLimits;
+use zencodec::encode::{
+    EncodeDeclaration, EncodeJob, EncodeRows, Encoder, EncoderConfig, PullProgress, RowDemand,
+    RowEncoder, RowFillError,
+};
+use zenpixels::{PixelFormat, PixelView};
 
 const W: u32 = 300;
 const H: u32 = 170;
 
+struct SliceRows<'a> {
+    bytes: &'a [u8],
+    stride: usize,
+}
+impl EncodeRows for SliceRows<'_> {
+    fn fill(&mut self, mut demand: RowDemand<'_>) -> Result<(), RowFillError> {
+        for y in 0..demand.rows.height() {
+            let src = (demand.first + y) as usize * self.stride;
+            let row = demand.rows.row_mut(y);
+            row.copy_from_slice(&self.bytes[src..src + row.len()]);
+        }
+        Ok(())
+    }
+}
+
 /// Smooth gradients, edges and texture, rows of `stride` bytes.
-fn source(desc: PixelDescriptor, stride: usize) -> Vec<u8> {
+fn source(desc: &PixelFormat, stride: usize) -> Vec<u8> {
     let bpp = desc.bytes_per_pixel();
     let mut bytes = vec![0x5a; stride * H as usize];
     for y in 0..H as usize {
@@ -29,8 +47,8 @@ fn lossy() -> ImiEncoderConfig {
     imij::ImiEncoderConfig::lossy(70.0).with_decode_speed(DecodeSpeed::Fast)
 }
 
-fn whole_pixels(desc: PixelDescriptor, bytes: &[u8], stride: usize) -> Vec<u8> {
-    let pixels = PixelSlice::new(bytes, W, H, stride, desc).unwrap();
+fn whole_pixels(desc: &PixelFormat, bytes: &[u8], stride: usize) -> Vec<u8> {
+    let pixels = PixelView::new(bytes, W, H, stride, desc.clone()).unwrap();
     let out = lossy().job().encoder().unwrap().encode(pixels).unwrap();
     imij::decode(out.data()).unwrap().1
 }
@@ -48,15 +66,16 @@ fn entries(dir: &PathBuf) -> usize {
 
 #[test]
 fn encode_push_and_pull_decode_to_the_whole_image_pixels() {
-    for desc in [PixelDescriptor::RGB8_SRGB, PixelDescriptor::RGBA8_SRGB] {
+    for desc in [PixelFormat::RGB8_SRGB, PixelFormat::RGBA8_SRGB] {
         let stride = (W as usize + 2) * desc.bytes_per_pixel();
-        let bytes = source(desc, stride);
-        let expected = whole_pixels(desc, &bytes, stride);
+        let bytes = source(&desc, stride);
+        let expected = whole_pixels(&desc, &bytes, stride);
         let dir = scratch_dir(&format!("codec_bounded_{}", desc.bytes_per_pixel()));
+        let decl = EncodeDeclaration::new(W, H, desc.clone());
         for scratch in [Scratch::Memory, Scratch::Dir(dir.clone())] {
             let config = lossy();
             // In place.
-            let pixels = PixelSlice::new(&bytes, W, H, stride, desc).unwrap();
+            let pixels = PixelView::new(&bytes, W, H, stride, desc.clone()).unwrap();
             let file = config
                 .clone()
                 .job()
@@ -76,34 +95,33 @@ fn encode_push_and_pull_decode_to_the_whole_image_pixels() {
                 .job()
                 .with_scratch(scratch.clone())
                 .with_canvas_size(W, H)
-                .encoder()
+                .row_encoder(&decl)
                 .unwrap();
             let mut y = 0;
             for n in [1u32, 37, 64, 68] {
                 let rows = &bytes[y as usize * stride..];
-                let batch = PixelSlice::new(rows, W, n, stride, desc).unwrap();
+                let batch = PixelView::new(rows, W, n, stride, desc.clone()).unwrap();
                 enc.push_rows(batch).unwrap();
                 y += n;
             }
             assert_eq!(y, H);
             let pushed = enc.finish().unwrap();
             assert_eq!(pushed.data(), file.data(), "push vs in place, {scratch:?}");
-            // Pulled.
-            let pulled = config
+            // Declared pull (replay).
+            let pull_job = config
                 .clone()
                 .job()
                 .with_scratch(scratch.clone())
                 .with_canvas_size(W, H)
-                .with_input_descriptor(desc)
-                .encoder()
-                .unwrap()
-                .encode_from(&mut |row, mut out| {
-                    let r = row as usize * stride;
-                    let n = W as usize * desc.bytes_per_pixel();
-                    out.row_mut(0)[..n].copy_from_slice(&bytes[r..r + n]);
-                    1
-                })
-                .unwrap();
+                .with_input_format(desc.clone());
+            pull_job.plan_encode(&decl).unwrap();
+            let mut pull_enc = pull_job.row_encoder(&decl).unwrap();
+            let mut rows = SliceRows {
+                bytes: &bytes,
+                stride,
+            };
+            while pull_enc.pull_rows(&mut rows, None).unwrap() != PullProgress::Done {}
+            let pulled = pull_enc.finish().unwrap();
             assert_eq!(pulled.data(), file.data(), "pull vs in place, {scratch:?}");
         }
         // Every temporary file is gone.
@@ -113,12 +131,12 @@ fn encode_push_and_pull_decode_to_the_whole_image_pixels() {
 
 #[test]
 fn checksummed_output_uses_codec_scratch() {
-    let desc = PixelDescriptor::RGB8_SRGB;
+    let desc = PixelFormat::RGB8_SRGB;
     let stride = W as usize * 3;
-    let bytes = source(desc, stride);
+    let bytes = source(&desc, stride);
     let dir = scratch_dir("codec_bounded_checksum");
     let config = lossy().with_checksum(true);
-    let pixels = PixelSlice::new(&bytes, W, H, stride, desc).unwrap();
+    let pixels = PixelView::new(&bytes, W, H, stride, desc.clone()).unwrap();
     let file = config
         .job()
         .with_scratch(Scratch::Dir(dir.clone()))
@@ -128,17 +146,17 @@ fn checksummed_output_uses_codec_scratch() {
         .unwrap();
     assert_eq!(
         imij::decode(file.data()).unwrap().1,
-        whole_pixels(desc, &bytes, stride)
+        whole_pixels(&desc, &bytes, stride)
     );
     assert_eq!(entries(&dir), 0);
 }
 
 #[test]
 fn memory_limit_admits_the_working_bound() {
-    let desc = PixelDescriptor::RGB8_SRGB;
+    let desc = PixelFormat::RGB8_SRGB;
     let stride = W as usize * 3;
-    let bytes = source(desc, stride);
-    let pixels = PixelSlice::new(&bytes, W, H, stride, desc).unwrap();
+    let bytes = source(&desc, stride);
+    let pixels = PixelView::new(&bytes, W, H, stride, desc.clone()).unwrap();
     let encode = |cap: u64, scratch: Scratch| {
         lossy()
             .job()
@@ -156,12 +174,13 @@ fn memory_limit_admits_the_working_bound() {
     // Pushed rows spooled to the heap count against the limit too.
     let raster = (stride * H as usize) as u64;
     let bound = 64 << 20;
+    let decl = EncodeDeclaration::new(W, H, desc);
     let mut enc = lossy()
         .job()
         .with_scratch(Scratch::Memory)
         .with_canvas_size(W, H)
         .with_limits(ResourceLimits::none().with_max_memory(bound))
-        .encoder()
+        .row_encoder(&decl)
         .unwrap();
     enc.push_rows(pixels.clone()).unwrap();
     assert!(enc.finish().is_ok());
@@ -170,10 +189,10 @@ fn memory_limit_admits_the_working_bound() {
 
 #[test]
 fn whole_image_configurations_and_lossless_fidelity_are_refused() {
-    let desc = PixelDescriptor::RGB8_SRGB;
+    let desc = PixelFormat::RGB8_SRGB;
     let stride = W as usize * 3;
-    let bytes = source(desc, stride);
-    let pixels = PixelSlice::new(&bytes, W, H, stride, desc).unwrap();
+    let bytes = source(&desc, stride);
+    let pixels = PixelView::new(&bytes, W, H, stride, desc.clone()).unwrap();
     let mut small = lossy();
     small = small.tune_lossy(|t| {
         t.small_transforms = true;
@@ -186,16 +205,22 @@ fn whole_image_configurations_and_lossless_fidelity_are_refused() {
         .unwrap()
         .encode(pixels.clone());
     assert!(matches!(r, Err(Error::Unsupported(_))), "{r:?}");
-    // Refused at the first pushed batch, before spooling the raster.
-    let mut enc = small
+    // Refused at row_encoder or first pushed batch, before spooling the raster.
+    let decl = EncodeDeclaration::new(W, H, desc.clone());
+    match small
         .job()
         .with_scratch(Scratch::Memory)
         .with_canvas_size(W, H)
-        .encoder()
-        .unwrap();
-    let first = PixelSlice::new(&bytes, W, 1, stride, desc).unwrap();
-    assert!(matches!(enc.push_rows(first), Err(Error::Unsupported(_))));
-    let lossless = lossy().with_lossless(true);
+        .row_encoder(&decl)
+    {
+        Err(Error::Unsupported(_)) => {}
+        Ok(mut enc) => {
+            let first = PixelView::new(&bytes, W, 1, stride, desc).unwrap();
+            assert!(matches!(enc.push_rows(first), Err(Error::Unsupported(_))));
+        }
+        Err(e) => panic!("unexpected error: {e:?}"),
+    }
+    let lossless = lossy().with_fidelity(zencodec::encode::Fidelity::Lossless);
     assert!(matches!(
         lossless.job().with_scratch(Scratch::Memory).encoder().err(),
         Some(Error::Unsupported(_))
@@ -203,13 +228,11 @@ fn whole_image_configurations_and_lossless_fidelity_are_refused() {
 }
 
 #[test]
-// Also checks the legacy job `with_stop`, deprecated in zencodec 0.2; imij keeps it.
-#[allow(deprecated)]
 fn a_stop_during_the_encode_cancels() {
-    let desc = PixelDescriptor::RGB8_SRGB;
+    let desc = PixelFormat::RGB8_SRGB;
     let stride = W as usize * 3;
-    let bytes = source(desc, stride);
-    let pixels = PixelSlice::new(&bytes, W, H, stride, desc).unwrap();
+    let bytes = source(&desc, stride);
+    let pixels = PixelView::new(&bytes, W, H, stride, desc).unwrap();
     // Allow the job's own checks before the encode starts, then stop at the
     // encoder's first band reads.
     for allowed in [2usize, 6] {
@@ -217,7 +240,9 @@ fn a_stop_during_the_encode_cancels() {
         let r = lossy()
             .job()
             .with_scratch(Scratch::Memory)
-            .with_stop(StopToken::new(After(left)))
+            .with_pulse(how_far::SharedPulse::new(how_far::StopOnly::new(After(
+                left,
+            ))))
             .encoder()
             .and_then(|e| e.encode(pixels.clone()));
         assert!(matches!(r, Err(Error::Cancelled)), "{:?}", r.err());
@@ -226,11 +251,11 @@ fn a_stop_during_the_encode_cancels() {
 
 #[derive(Clone)]
 struct After(std::sync::Arc<std::sync::atomic::AtomicUsize>);
-impl zencodec::enough::Stop for After {
-    fn check(&self) -> Result<(), zencodec::enough::StopReason> {
+impl how_far::Stop for After {
+    fn check(&self) -> Result<(), how_far::StopReason> {
         use std::sync::atomic::Ordering;
         if self.0.load(Ordering::SeqCst) == 0 {
-            return Err(zencodec::enough::StopReason::Cancelled);
+            return Err(how_far::StopReason::Cancelled);
         }
         self.0.fetch_sub(1, Ordering::SeqCst);
         Ok(())
@@ -239,10 +264,10 @@ impl zencodec::enough::Stop for After {
 
 #[test]
 fn output_limit_applies_to_heap_and_directory_scratch() {
-    let desc = PixelDescriptor::RGB8_SRGB;
+    let desc = PixelFormat::RGB8_SRGB;
     let stride = W as usize * 3;
-    let bytes = source(desc, stride);
-    let pixels = PixelSlice::new(&bytes, W, H, stride, desc).unwrap();
+    let bytes = source(&desc, stride);
+    let pixels = PixelView::new(&bytes, W, H, stride, desc).unwrap();
     let dir = scratch_dir("codec_bounded_output_limit");
     for scratch in [Scratch::Memory, Scratch::Dir(dir.clone())] {
         let config = lossy();
@@ -282,15 +307,16 @@ fn output_limit_applies_to_heap_and_directory_scratch() {
 
 #[test]
 fn failed_spool_is_not_reusable() {
-    let desc = PixelDescriptor::RGB8_SRGB;
+    let desc = PixelFormat::RGB8_SRGB;
     let stride = W as usize * 3;
-    let bytes = source(desc, stride);
-    let pixels = PixelSlice::new(&bytes, W, H, stride, desc).unwrap();
+    let bytes = source(&desc, stride);
+    let pixels = PixelView::new(&bytes, W, H, stride, desc.clone()).unwrap();
+    let decl = EncodeDeclaration::new(W, H, desc);
     let mut encoder = lossy()
         .job()
         .with_scratch(Scratch::Memory)
         .with_canvas_size(W, H)
-        .encoder()
+        .row_encoder(&decl)
         .unwrap();
     encoder.push_rows(pixels.clone()).unwrap();
     assert!(encoder.push_rows(pixels.clone()).is_err());

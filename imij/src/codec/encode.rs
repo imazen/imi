@@ -2,9 +2,9 @@
 
 use super::{EncodeRequest, FORMAT, encode_description};
 use crate::{Error, FrameConfig, FrameDuration, FrameEncoder, ImageInfo, Metadata};
+use how_far::Stop;
 use zencodec::encode::{AnimationFrameEncoder, EncodeOutput};
-use zencodec::enough::Stop;
-use zenpixels::{PixelDescriptor, PixelSlice};
+use zenpixels::{PixelFormat, PixelView};
 
 /// Full-canvas animation executor using the native frame encoder.
 ///
@@ -17,7 +17,7 @@ use zenpixels::{PixelDescriptor, PixelSlice};
 pub struct AnimationEncoder {
     job: EncodeRequest,
     encoder: Option<FrameEncoder>,
-    description: Option<(PixelDescriptor, ImageInfo, Metadata)>,
+    description: Option<(PixelFormat, ImageInfo, Metadata)>,
     frames: u32,
     input_bytes: u64,
     total_pixels: u64,
@@ -68,7 +68,7 @@ impl AnimationEncoder {
 
     fn push(
         &mut self,
-        pixels: PixelSlice<'_>,
+        pixels: PixelView<'_>,
         frame_duration: FrameDuration,
         stop: Option<&dyn zencodec::Pulse>,
     ) -> Result<(), Error> {
@@ -77,21 +77,22 @@ impl AnimationEncoder {
         if self
             .job
             .canvas
-            .is_some_and(|size| size != (pixels.width(), pixels.rows()))
+            .is_some_and(|size| size != (pixels.width(), pixels.height()))
         {
             return Err(Error::InvalidInput("animation canvas mismatch"));
         }
         limits
-            .check_dimensions(pixels.width(), pixels.rows())
+            .check_dimensions(pixels.width(), pixels.height())
             .map_err(|_| Error::TooLarge)?;
+        let (strided, stride) = pixels.to_strided_bytes().map_err(|_| Error::TooLarge)?;
         let frames = self.frames.checked_add(1).ok_or(Error::TooLarge)?;
         let input = self
             .input_bytes
-            .checked_add(pixels.as_strided_bytes().len() as u64)
+            .checked_add(strided.len() as u64)
             .ok_or(Error::TooLarge)?;
         let total = self
             .total_pixels
-            .checked_add(u64::from(pixels.width()) * u64::from(pixels.rows()))
+            .checked_add(u64::from(pixels.width()) * u64::from(pixels.height()))
             .ok_or(Error::TooLarge)?;
         let duration = self
             .duration_ms
@@ -111,7 +112,7 @@ impl AnimationEncoder {
             &self.job.policy,
             self.job.color_origin.as_ref(),
         )?;
-        let description = (pixels.descriptor(), info, metadata);
+        let description = (pixels.format().clone(), info, metadata);
         if let Some(first) = &self.description {
             if first != &description {
                 return Err(Error::InvalidInput("animation pixel description changed"));
@@ -131,20 +132,14 @@ impl AnimationEncoder {
             .progress
             .as_ref()
             .map_or(&how_far::NoPulse as &dyn how_far::Pulse, |p| p.as_pulse());
-        let job_stop = how_far::WithStop::borrowed(progress, &self.job.stop);
-        let frame_stop = how_far::WithStop::borrowed(&job_stop, &stop);
+        let frame_stop = how_far::WithStop::borrowed(progress, &stop);
         // Native stages retain cancellation without consuming the caller's
         // completed-frame count or splitting its leaf repeatedly.
         let native = how_far::WithStop::borrowed(&how_far::NoPulse, &frame_stop);
         self.encoder
             .as_mut()
             .ok_or(Error::InvalidInput("missing animation encoder"))?
-            .push_frame_checked(
-                pixels.as_strided_bytes(),
-                pixels.stride(),
-                frame_duration,
-                &native,
-            )?;
+            .push_frame_checked(&strided, stride, frame_duration, &native)?;
         self.check_stop(stop)?;
         self.frames = frames;
         self.input_bytes = input;
@@ -163,19 +158,7 @@ impl AnimationFrameEncoder for AnimationEncoder {
     }
     fn push_frame(
         &mut self,
-        pixels: PixelSlice<'_>,
-        duration_ms: u32,
-        stop: Option<&dyn zencodec::Pulse>,
-    ) -> Result<(), Error> {
-        let result = self.push(pixels, FrameDuration::from_millis(duration_ms), stop);
-        if let Err(error) = &result {
-            self.failed = Some(error.clone());
-        }
-        result
-    }
-    fn push_frame_timed(
-        &mut self,
-        pixels: PixelSlice<'_>,
+        pixels: PixelView<'_>,
         duration: zencodec::animation::FrameDuration,
         stop: Option<&dyn zencodec::Pulse>,
     ) -> Result<zencodec::animation::FrameDuration, Error> {
@@ -200,14 +183,13 @@ impl AnimationFrameEncoder for AnimationEncoder {
             .progress
             .as_ref()
             .map_or(&how_far::NoPulse as &dyn how_far::Pulse, |p| p.as_pulse());
-        let job_stop = how_far::WithStop::borrowed(progress, &self.job.stop);
-        let stop = how_far::WithStop::borrowed(&job_stop, &stop);
+        let combined = how_far::WithStop::borrowed(progress, &stop);
         let data = self
             .encoder
             .take()
             .ok_or(Error::InvalidInput("no frames"))?
-            .finish_checked(&stop)?;
-        stop.check().map_err(|_| Error::Cancelled)?;
+            .finish_checked(&combined)?;
+        combined.check().map_err(|_| Error::Cancelled)?;
         self.job
             .limits
             .check_output_size(data.len() as u64)

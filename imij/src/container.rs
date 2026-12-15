@@ -25,8 +25,8 @@ use crate::{ByteReader, Channels, Cicp, Error, ImageInfo, SampleType, put_varint
 #[derive(Clone, Debug, PartialEq)]
 pub struct GainMap {
     /// ISO 21496-1 gain map metadata (stored in its binary form, the bare
-    /// payload JXL's `jhgm` also carries; zencodec parses and writes it).
-    pub params: zencodec::GainMapParams,
+    /// payload JXL's `jhgm` also carries; zenmeta parses and writes it).
+    pub params: zenpixels::GainMapMetadata,
     /// Color of the alternate rendition, when it differs from the base.
     pub alt_cicp: Option<Cicp>,
     /// Optional parametric CICP extension for the alternate rendition (`gMAP` flags bit 2).
@@ -450,7 +450,10 @@ fn write_head_form(
         put_chunk(out, &XMP, x);
     }
     if let Some(g) = &meta.gain_map {
-        if g.params.validate().is_err() {
+        if zenmeta::gainmap::IsoGainMapRecord::from_metadata(&g.params)
+            .validate()
+            .is_err()
+        {
             return Err(Error::InvalidInput("invalid gain map parameters"));
         }
         if g.image.get(..8) != Some(&SIGNATURE[..]) {
@@ -625,7 +628,10 @@ pub(crate) fn write_planar_head(
         put_chunk(out, &XMP, x);
     }
     if let Some(g) = &meta.gain_map {
-        if g.params.validate().is_err() {
+        if zenmeta::gainmap::IsoGainMapRecord::from_metadata(&g.params)
+            .validate()
+            .is_err()
+        {
             return Err(Error::InvalidInput("invalid gain map parameters"));
         }
         if g.image.get(..8) != Some(&SIGNATURE[..]) {
@@ -688,8 +694,11 @@ fn gain_map_bytes(g: &GainMap) -> Result<Vec<u8>, Error> {
     };
     let mut b = Vec::with_capacity(g.image.len() + 128);
     b.push(0); // version
-    let meta =
-        zencodec::gainmap::serialize_iso21496_fmt(&g.params, zencodec::Iso21496Format::JxlJhgm);
+    let meta = zenmeta::gainmap::serialize_iso21496_metadata(
+        &g.params,
+        zenmeta::gainmap::Iso21496Format::JxlJhgm,
+    )
+    .map_err(|_| Error::InvalidInput("gain map parameters"))?;
     put_varint(&mut b, meta.len() as u64);
     b.extend_from_slice(&meta);
     put_varint(
@@ -741,9 +750,10 @@ fn gain_map_inner(body: &[u8]) -> Result<Option<GainMap>, Error> {
     let Ok(meta_bytes) = r.bytes(n) else {
         return Ok(None);
     };
-    let Ok(params) =
-        zencodec::gainmap::parse_iso21496_fmt(meta_bytes, zencodec::Iso21496Format::JxlJhgm)
-    else {
+    let Ok(params) = zenmeta::gainmap::parse_iso21496_metadata(
+        meta_bytes,
+        zenmeta::gainmap::Iso21496Format::JxlJhgm,
+    ) else {
         return Ok(None);
     };
     let Ok(flags) = r.varint() else {

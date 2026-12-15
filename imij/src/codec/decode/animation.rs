@@ -28,8 +28,8 @@ pub struct AnimationDecoder {
     job: DecodeRequest,
     decoder: crate::FrameDecoder<'static>,
     info: zencodec::ImageInfo,
-    canvas: Option<PixelBuffer>,
-    references: Vec<Option<PixelBuffer>>,
+    canvas: Option<PixelBuf>,
+    references: Vec<Option<PixelBuf>>,
     retained_references: usize,
     last_uses: Vec<Option<usize>>,
     durations: Vec<crate::FrameDuration>,
@@ -42,19 +42,24 @@ pub struct AnimationDecoder {
     pixel_capacity: u64,
 }
 
-fn check(stop: Option<&StopToken>, call: Option<&dyn zencodec::Pulse>) -> Result<(), Error> {
-    if stop.is_some_and(|s| s.check().is_err()) || call.is_some_and(|s| s.check().is_err()) {
+fn check(
+    pulse: Option<&how_far::SharedPulse>,
+    call: Option<&dyn zencodec::Pulse>,
+) -> Result<(), Error> {
+    if pulse.is_some_and(|p| p.check().is_err()) || call.is_some_and(|s| s.check().is_err()) {
         Err(Error::Cancelled)
     } else {
         Ok(())
     }
 }
 
-fn pixel_capacity(info: &ImageInfo, descriptor: PixelDescriptor) -> Result<u64, Error> {
-    descriptor
-        .aligned_stride(info.width)
+fn pixel_capacity(info: &ImageInfo, format: &PixelFormat) -> Result<u64, Error> {
+    let layout = format.layout();
+    layout
+        .aligned_stride(info.width, zenpixels::RowAlign::Tight)
+        .map_err(|_| Error::TooLarge)?
         .checked_mul(info.height as usize)
-        .and_then(|n| n.checked_add(descriptor.min_alignment() - 1))
+        .and_then(|n| n.checked_add(layout.min_alignment() - 1))
         .map(|n| n as u64)
         .ok_or(Error::TooLarge)
 }
@@ -80,13 +85,13 @@ fn metadata(job: &DecodeRequest, info: &ImageInfo, source: &Metadata) -> Result<
 }
 
 fn copy_pixels(
-    source: &PixelBuffer,
-    target: &mut PixelBuffer,
+    source: &PixelBuf,
+    target: &mut PixelBuf,
     check: &impl Fn() -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let source = source.as_slice();
-    let mut target = target.as_slice_mut();
-    for y in 0..source.rows() {
+    let source = source.as_view();
+    let mut target = target.as_view_mut();
+    for y in 0..source.height() {
         for (dst, src) in target
             .row_mut(y)
             .chunks_mut(64 * 1024)
@@ -103,9 +108,9 @@ impl AnimationDecoder {
     pub(super) fn new(
         job: DecodeRequest,
         data: Cow<'_, [u8]>,
-        _preferred: &[PixelDescriptor],
+        _preferred: &[PixelFormat],
     ) -> Result<Self, DecodeError> {
-        // Output preferences remain hints; preserve the exact native descriptor.
+        // Output preferences remain hints; preserve the exact native format.
         job.header(&data)?;
         let input_capacity = match &data {
             Cow::Borrowed(bytes) => bytes.len(),
@@ -118,8 +123,8 @@ impl AnimationDecoder {
         if let Some(max) = job.limits.max_memory_bytes {
             policy = policy.cap_working(max.checked_sub(input_capacity).ok_or(Error::TooLarge)?);
         }
-        let stop = job.stop.clone();
-        let session = DecodeSession::with_cancel(policy, || check(stop.as_ref(), None).is_err());
+        let pulse = job.pulse.clone();
+        let session = DecodeSession::with_cancel(policy, || check(pulse.as_ref(), None).is_err());
         session.admit_input(&data)?;
         let data = match data {
             Cow::Owned(bytes) => bytes,
@@ -142,7 +147,7 @@ impl AnimationDecoder {
                 .cap_working(max.checked_sub(input_capacity).ok_or(Error::TooLarge)?);
         }
         let session = DecodeSession::resume(policy, session.usage(), || {
-            check(stop.as_ref(), None).is_err()
+            check(pulse.as_ref(), None).is_err()
         });
         let admission = session.admission();
         let decoder =
@@ -173,7 +178,7 @@ impl AnimationDecoder {
         crate::codec::timing::check_limit(ms, &job.limits)?;
         let slots = decoder
             .frame_count()
-            .checked_mul(core::mem::size_of::<Option<PixelBuffer>>())
+            .checked_mul(core::mem::size_of::<Option<PixelBuf>>())
             .ok_or(Error::TooLarge)?;
         admission.hint(slots)?;
         // Native metadata, per-frame extras and common Arc carriers can coexist.
@@ -184,7 +189,7 @@ impl AnimationDecoder {
             .ok_or(Error::TooLarge)?;
         admission.hint(usize::try_from(metadata_capacity).map_err(|_| Error::TooLarge)?)?;
         let meta = metadata(&job, native, decoder.metadata())?;
-        let (mut info, descriptor) = common_info(native, &meta)?;
+        let (mut info, format) = common_info(native, &meta)?;
         info.sequence = if decoder.kind() == crate::FrameKind::Still {
             zencodec::ImageSequence::Single
         } else {
@@ -194,7 +199,7 @@ impl AnimationDecoder {
                 random_access: false,
             }
         };
-        let pixel_capacity = pixel_capacity(native, descriptor)?;
+        let pixel_capacity = pixel_capacity(native, &format)?;
         let fixed_capacity = session.usage().peak_planned_working_bytes;
         let reserved = input_capacity
             .checked_add(fixed_capacity)
@@ -208,9 +213,8 @@ impl AnimationDecoder {
             .try_reserve_exact(count as usize)
             .map_err(|_| Error::TooLarge)?;
         references.resize_with(count as usize, || None);
-        let canvas = PixelBuffer::try_new(native.width, native.height, descriptor)
-            .map_err(|_| Error::TooLarge)?
-            .with_color_context(Arc::new(info.source_color.to_color_context()));
+        let canvas =
+            PixelBuf::new(native.width, native.height, format).map_err(|_| Error::TooLarge)?;
         job.check()?;
         let usage = session.usage();
         Ok(Self {
@@ -279,8 +283,8 @@ impl AnimationDecoder {
         owned_copy: bool,
         copy_output: bool,
     ) -> Result<Option<usize>, Error> {
-        let stop = self.job.stop.clone();
-        let check = || check(stop.as_ref(), call);
+        let pulse = self.job.pulse.clone();
+        let check = || check(pulse.as_ref(), call);
         check()?;
         if self.next == self.durations.len() {
             return Ok(None);
@@ -347,15 +351,14 @@ impl AnimationDecoder {
                     .frame_metadata()
                     .ok_or(Error::Corrupt("missing frame metadata"))?,
             )?;
-            let (info, descriptor) = common_info(&native, &meta)?;
+            let (_, format) = common_info(&native, &meta)?;
             // Same sample layout; color authority may change with item metadata.
             let canvas = self
                 .canvas
                 .take()
                 .ok_or(Error::Corrupt("missing animation canvas"))?
-                .reinterpret(descriptor)
-                .map_err(|_| Error::InvalidInput("animation pixel layout changes"))?
-                .with_color_context(Arc::new(info.source_color.to_color_context()));
+                .relabel_format(format.clone())
+                .map_err(|_| Error::InvalidInput("animation pixel layout changes"))?;
             self.canvas = Some(canvas);
             let canvas = self.canvas.as_mut().unwrap();
             if let Some(reference) = reference
@@ -368,13 +371,11 @@ impl AnimationDecoder {
                     .ok_or(Error::Corrupt("missing earlier reference"))?;
                 copy_pixels(previous, canvas, &check)?;
             }
-            let stride = canvas.stride();
-            self.decoder.decode_into_admitted(
-                canvas.as_slice_mut().as_strided_bytes_mut(),
-                stride,
-                &admission,
-                &check,
-            )?;
+            let (target, stride) = canvas
+                .as_strided_mut()
+                .ok_or(Error::InvalidInput("banded animation canvas"))?;
+            self.decoder
+                .decode_into_admitted(target, stride, &admission, &check)?;
             if let Some(reference) = reference
                 && self.last_uses[reference] == Some(index)
                 && self.references[reference].take().is_some()
@@ -382,7 +383,7 @@ impl AnimationDecoder {
                 self.retained_references -= 1;
             }
             if keep {
-                let mut copy = PixelBuffer::try_new(native.width, native.height, descriptor)
+                let mut copy = PixelBuf::new(native.width, native.height, format)
                     .map_err(|_| Error::TooLarge)?;
                 copy_pixels(canvas, &mut copy, &check)?;
                 self.references[index] = Some(copy);
@@ -430,7 +431,7 @@ impl AnimationFrameDecoder for AnimationDecoder {
             return Ok(None);
         };
         Ok(Some(AnimationFrame::with_duration(
-            self.canvas.as_ref().unwrap().as_slice(),
+            self.canvas.as_ref().unwrap().as_view(),
             crate::codec::timing::common(self.durations[index])?,
             index as u32,
         )))
@@ -444,13 +445,10 @@ impl AnimationFrameDecoder for AnimationDecoder {
         };
         let result: Result<_, Error> = (|| {
             let source = self.canvas.as_ref().unwrap();
-            let pixels = source.as_slice();
-            let mut copy = PixelBuffer::try_new(pixels.width(), pixels.rows(), pixels.descriptor())
+            let pixels = source.as_view();
+            let mut copy = PixelBuf::new(pixels.width(), pixels.height(), pixels.format().clone())
                 .map_err(|_| Error::TooLarge)?;
-            if let Some(context) = source.color_context() {
-                copy = copy.with_color_context(Arc::clone(context));
-            }
-            copy_pixels(source, &mut copy, &|| check(self.job.stop.as_ref(), stop))?;
+            copy_pixels(source, &mut copy, &|| check(self.job.pulse.as_ref(), stop))?;
             Ok(OwnedAnimationFrame::with_duration(
                 copy,
                 crate::codec::timing::common(self.durations[index])?,
@@ -476,33 +474,34 @@ impl AnimationFrameDecoder for AnimationDecoder {
             return Ok(None);
         };
         let result = (|| {
-            let pixels = self.canvas.as_ref().unwrap().as_slice();
-            let (width, height, descriptor) = (pixels.width(), pixels.rows(), pixels.descriptor());
-            check(self.job.stop.as_ref(), stop)?;
-            sink.begin(width, height, descriptor)
+            let pixels = self.canvas.as_ref().unwrap().as_view();
+            let (width, height, format) =
+                (pixels.width(), pixels.height(), pixels.format().clone());
+            check(self.job.pulse.as_ref(), stop)?;
+            sink.begin(width, height, format.clone())
                 .map_err(DecodeError::Sink)?;
             for y in 0..height {
-                check(self.job.stop.as_ref(), stop)?;
+                check(self.job.pulse.as_ref(), stop)?;
                 let mut row = sink
-                    .provide_next_buffer(y, 1, width, descriptor)
+                    .provide_next_buffer(RowStrip::new(y, width, 1), &format)
                     .map_err(DecodeError::Sink)?;
-                if row.width() != width || row.rows() < 1 || row.descriptor() != descriptor {
+                if row.width() != width || row.height() < 1 || row.format() != &format {
                     return Err(Error::InvalidInput("row sink output description").into());
                 }
-                check(self.job.stop.as_ref(), stop)?;
+                check(self.job.pulse.as_ref(), stop)?;
                 for (dst, src) in row
                     .row_mut(0)
                     .chunks_mut(64 * 1024)
                     .zip(pixels.row(y).chunks(64 * 1024))
                 {
-                    check(self.job.stop.as_ref(), stop)?;
+                    check(self.job.pulse.as_ref(), stop)?;
                     dst.copy_from_slice(src);
                 }
             }
-            check(self.job.stop.as_ref(), stop)?;
+            check(self.job.pulse.as_ref(), stop)?;
             sink.finish().map_err(DecodeError::Sink)?;
-            check(self.job.stop.as_ref(), stop)?;
-            Ok(Some(OutputInfo::full_decode(width, height, descriptor)))
+            check(self.job.pulse.as_ref(), stop)?;
+            Ok(Some(OutputInfo::full_decode(width, height, format)))
         })();
         if result.is_err() {
             self.failure = Some(Error::Read);

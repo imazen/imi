@@ -261,14 +261,14 @@ impl PlaneDescriptor {
         self.cicp != Cicp::UNSPECIFIED || self.parametric_cicp.is_some()
     }
     /// Active color authority for this plane under the V4 authoritative-CICP rule.
-    pub fn color_authority(&self) -> zenpixels::ColorAuthority {
+    pub fn color_authority(&self) -> zencodec::color::ColorAuthority {
         if !self.has_specified_cicp()
             && self.role != PlaneRole::Scalar
             && self.icc_profile.is_some()
         {
-            zenpixels::ColorAuthority::Icc
+            zencodec::color::ColorAuthority::Icc
         } else {
-            zenpixels::ColorAuthority::Cicp
+            zencodec::color::ColorAuthority::Cicp
         }
     }
     /// Right-aligned significant integer bits for newly encoded native levels.

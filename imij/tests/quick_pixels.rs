@@ -433,11 +433,11 @@ fn zencodec_configuration_progress_and_color_storage() {
         use how_far::{Complete, Outcome, Pulse};
         use how_far_along::{FnPulse, Status};
         use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
-        use zenpixels::PixelSlice;
-        for &descriptor in imij::ImiEncoderConfig::supported_descriptors() {
-            let row = 13 * descriptor.bytes_per_pixel();
+        use zenpixels::PixelView;
+        for format in imij::ImiEncoderConfig::supported_pixel_formats() {
+            let row = 13 * format.bytes_per_pixel();
             let input: Vec<u8> = (0..row * 7).map(|i| (i * 79) as u8).collect();
-            let pixels = PixelSlice::new(&input, 13, 7, row, descriptor).unwrap();
+            let pixels = PixelView::new(&input, 13, 7, row, format.clone()).unwrap();
             let pulse = FnPulse::new("quick", |_| Ok(()));
             let observer = pulse.observer();
             let result = {
@@ -468,15 +468,15 @@ fn quick_zencodec_rows_match_whole_group_encoding() {
         QuickBitSmarts::Packed,
         QuickBitSmarts::Packets,
     ] {
-        use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
-        use zenpixels::{PixelDescriptor, PixelSlice};
-        for descriptor in [
-            PixelDescriptor::RGB8_SRGB,
-            PixelDescriptor::RGB16_SRGB,
-            PixelDescriptor::RGBF32_LINEAR,
+        use zencodec::encode::{EncodeDeclaration, EncodeJob, Encoder, EncoderConfig, RowEncoder};
+        use zenpixels::{PixelFormat, PixelView};
+        for format in [
+            PixelFormat::RGB8_SRGB,
+            PixelFormat::RGB16_SRGB,
+            PixelFormat::RGBF32_LINEAR,
         ] {
-            let row = 19 * descriptor.bytes_per_pixel();
-            let stride = row + 3 * descriptor.bytes_per_pixel();
+            let row = 19 * format.bytes_per_pixel();
+            let stride = row + 3 * format.bytes_per_pixel();
             let input: Vec<u8> = (0..stride * 7).map(|i| (i * 79) as u8).collect();
             let cfg = imij::ImiEncoderConfig::quick()
                 .with_quick(policy)
@@ -486,7 +486,7 @@ fn quick_zencodec_rows_match_whole_group_encoding() {
                 .job()
                 .encoder()
                 .unwrap()
-                .encode(PixelSlice::new(&input, 19, 7, stride, descriptor).unwrap())
+                .encode(PixelView::new(&input, 19, 7, stride, format.clone()).unwrap())
                 .unwrap();
             let expected: Vec<u8> = input
                 .chunks_exact(stride)
@@ -494,18 +494,19 @@ fn quick_zencodec_rows_match_whole_group_encoding() {
                 .collect();
             assert_eq!(decode(full.data()).unwrap().1, expected);
             for batch in [1, 2, 4, 7] {
-                let mut encoder = cfg.clone().job().with_canvas_size(19, 7).encoder().unwrap();
+                let decl = EncodeDeclaration::new(19, 7, format.clone());
+                let mut encoder = cfg.clone().job().row_encoder(&decl).unwrap();
                 let mut y = 0;
                 while y < 7 {
                     let rows = batch.min(7 - y);
                     encoder
                         .push_rows(
-                            PixelSlice::new(
+                            PixelView::new(
                                 &input[y as usize * stride..],
                                 19,
                                 rows,
                                 stride,
-                                descriptor,
+                                format.clone(),
                             )
                             .unwrap(),
                         )

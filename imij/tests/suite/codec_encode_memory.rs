@@ -4,22 +4,18 @@ use imij::ImiEncoderConfig;
 use imij::{DecoderMemoryLimit, Error};
 use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
 use zencodec::{Metadata, ResourceLimits, ThreadingPolicy};
-use zenpixels::{PixelDescriptor, PixelSlice};
+use zenpixels::{PixelFormat, PixelView};
 
 #[test]
-#[allow(deprecated)] // Explicit legacy metadata setter compatibility control.
 fn denial_precedes_analysis_and_metadata_copy() {
     let input = [7; 24];
-    let pixels = PixelSlice::new(&input, 4, 2, 12, PixelDescriptor::RGB8_SRGB).unwrap();
+    let pixels = PixelView::new(&input, 4, 2, 12, PixelFormat::RGB8_SRGB).unwrap();
     for cap in [0, 1, 1024] {
         let pulse = FnPulse::new("encode", |_| Ok(()));
         let observer = pulse.observer();
         let result = imij::ImiEncoderConfig::default()
             .job()
-            .with_metadata_policy(
-                Metadata::none().with_exif(vec![0x42; 65536]),
-                zencodec::MetadataPolicy::PreserveExact,
-            )
+            .with_unfiltered_metadata(Metadata::none().with_exif(vec![0x42; 65536]))
             .with_limits(ResourceLimits::none().with_max_memory(cap))
             .with_progress(pulse.share().unwrap())
             .encoder()
@@ -31,9 +27,8 @@ fn denial_precedes_analysis_and_metadata_copy() {
 }
 
 #[test]
-#[allow(deprecated)] // Explicit legacy metadata setter compatibility control.
 fn admitted_baseline_storage_and_strides_keep_identical_bytes() {
-    for &desc in ImiEncoderConfig::supported_descriptors() {
+    for desc in ImiEncoderConfig::supported_pixel_formats() {
         let row = 19 * desc.bytes_per_pixel();
         let stride = row + 2 * desc.bytes_per_pixel();
         let mut input = vec![0xee; stride * 9];
@@ -44,7 +39,7 @@ fn admitted_baseline_storage_and_strides_keep_identical_bytes() {
             }
             expected.extend_from_slice(&input[y * stride..y * stride + row]);
         }
-        let pixels = PixelSlice::new(&input, 19, 9, stride, desc).unwrap();
+        let pixels = PixelView::new(&input, 19, 9, stride, desc.clone()).unwrap();
         for (effort, lanes, groups) in [(0.0, 1, 0), (7.5, 16, 7)] {
             let config = {
                 let mut cfg = imij::ImiEncoderConfig::default();
@@ -67,7 +62,7 @@ fn admitted_baseline_storage_and_strides_keep_identical_bytes() {
                 .clone()
                 .job()
                 .with_limits(limits)
-                .with_metadata_policy(metadata.clone(), zencodec::MetadataPolicy::PreserveExact)
+                .with_unfiltered_metadata(metadata.clone())
                 .encoder()
                 .unwrap()
                 .encode(pixels.clone())
@@ -75,7 +70,7 @@ fn admitted_baseline_storage_and_strides_keep_identical_bytes() {
             let admitted = config
                 .job()
                 .with_limits(limits.with_max_memory(256 << 20))
-                .with_metadata_policy(metadata, zencodec::MetadataPolicy::PreserveExact)
+                .with_unfiltered_metadata(metadata)
                 .encoder()
                 .unwrap()
                 .encode(pixels.clone())
@@ -98,7 +93,7 @@ fn near_palette_and_decoder_target_keep_identical_bytes() {
             [v, v, v, (i % 256) as u8]
         })
         .collect();
-    let pixels = PixelSlice::new(&input, 257, 19, 257 * 4, PixelDescriptor::RGBA8_SRGB).unwrap();
+    let pixels = PixelView::new(&input, 257, 19, 257 * 4, PixelFormat::RGBA8_SRGB).unwrap();
     for max_error in [[0; 4], [3, 3, 3, 0]] {
         let native = {
             let mut cfg = imij::ImiEncoderConfig::default();
@@ -143,8 +138,7 @@ fn near_palette_and_decoder_target_keep_identical_bytes() {
 fn uncovered_executors_still_refuse_working_caps() {
     let limits = ResourceLimits::none().with_max_memory(256 << 20);
     assert!(matches!(
-        imij::ImiEncoderConfig::default()
-            .with_lossless(false)
+        imij::ImiEncoderConfig::lossy(80.0)
             .job()
             .with_limits(limits)
             .encoder(),

@@ -75,12 +75,22 @@ fn metadata_survives_and_the_chunk_is_not_returned_as_metadata() {
             &Metadata::default(),
         )
         .unwrap();
-    let mut params = GainMapParams::default();
-    for c in &mut params.channels {
-        c.min = 0.0;
-        c.max = 2.0;
-    }
-    params.alternate_hdr_headroom = 2.0;
+    let params = zenpixels::GainMapMetadata::new(
+        zenpixels::GainMapChannels::Shared(
+            zenpixels::GainMapComponent::new(
+                zenpixels::SignedFraction::ZERO,
+                zenpixels::SignedFraction::try_new(2, 1).unwrap(),
+                zenpixels::UnsignedFraction::ONE,
+                zenpixels::SignedFraction::ZERO,
+                zenpixels::SignedFraction::ZERO,
+            )
+            .unwrap(),
+        ),
+        zenpixels::UnsignedFraction::ZERO,
+        zenpixels::UnsignedFraction::try_new(2, 1).unwrap(),
+        zenpixels::GainMapColorSpace::Base,
+    )
+    .unwrap();
     let mut m = meta();
     m.xmp = Some(b"<x:xmpmeta/>".to_vec());
     m.mastering_display = Some([3; 24]);

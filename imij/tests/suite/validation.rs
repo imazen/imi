@@ -155,7 +155,22 @@ fn gain_maps_and_every_plane_tile_are_decoded() {
     let metadata = {
         let mut _m = Metadata::default();
         _m.gain_map = Some(imij::GainMap {
-            params: imij::GainMapParams::default(),
+            params: imij::GainMapMetadata::new(
+                imij::GainMapChannels::Shared(
+                    imij::GainMapComponent::new(
+                        zenpixels::SignedFraction::ZERO,
+                        zenpixels::SignedFraction::try_new(2, 1).unwrap(),
+                        zenpixels::UnsignedFraction::ONE,
+                        zenpixels::SignedFraction::ONE_64TH,
+                        zenpixels::SignedFraction::ONE_64TH,
+                    )
+                    .unwrap(),
+                ),
+                zenpixels::UnsignedFraction::ZERO,
+                zenpixels::UnsignedFraction::try_new(2, 1).unwrap(),
+                imij::GainMapColorSpace::Base,
+            )
+            .unwrap(),
             alt_cicp: None,
             alt_parametric_cicp: None,
             alt_icc: None,

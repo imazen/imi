@@ -12,7 +12,7 @@ use super::*;
 pub struct RowDecoder<'a> {
     job: DecodeRequest,
     state: crate::decode_resources::AdmittedRows<'a>,
-    pixels: PixelBuffer,
+    pixels: PixelBuf,
     info: zencodec::ImageInfo,
     native: DecodedMetadata,
     usage: crate::decode_resources::DecodeUsage,
@@ -28,7 +28,7 @@ impl DecodeRequest {
     pub fn row_decoder<'a>(
         self,
         data: &'a [u8],
-        preferred: &[PixelDescriptor],
+        preferred: &[PixelFormat],
     ) -> Result<RowDecoder<'a>, DecodeError> {
         self.rows_from(Cow::Borrowed(data), preferred)
     }
@@ -43,7 +43,7 @@ impl DecodeRequest {
     pub fn owned_row_decoder(
         self,
         data: Vec<u8>,
-        preferred: &[PixelDescriptor],
+        preferred: &[PixelFormat],
     ) -> Result<RowDecoder<'static>, DecodeError> {
         self.rows_from(Cow::Owned(data), preferred)
     }
@@ -51,7 +51,7 @@ impl DecodeRequest {
     fn rows_from<'a>(
         self,
         data: Cow<'a, [u8]>,
-        preferred: &[PixelDescriptor],
+        preferred: &[PixelFormat],
     ) -> Result<RowDecoder<'a>, DecodeError> {
         let input_capacity = match &data {
             Cow::Borrowed(_) => 0,
@@ -61,10 +61,11 @@ impl DecodeRequest {
             .check_memory(input_capacity)
             .map_err(|_| Error::TooLarge)?;
         let d = self.describe_reserved(&data, preferred, input_capacity)?;
-        let row_bytes = d
-            .descriptor
-            .aligned_stride(d.native.width)
-            .checked_add(d.descriptor.min_alignment() - 1)
+        let layout = d.format.layout();
+        let row_bytes = layout
+            .aligned_stride(d.native.width, zenpixels::RowAlign::Tight)
+            .map_err(|_| Error::TooLarge)?
+            .checked_add(layout.min_alignment() - 1)
             .ok_or(Error::TooLarge)?;
         let reserved = d
             .retained
@@ -79,9 +80,8 @@ impl DecodeRequest {
         let usage = session.usage();
         drop(session);
         self.check()?;
-        let pixels = PixelBuffer::try_new(d.native.width, 1, d.descriptor)
-            .map_err(|_| Error::TooLarge)?
-            .with_color_context(Arc::new(d.info.source_color.to_color_context()));
+        let pixels =
+            PixelBuf::new(d.native.width, 1, d.format.clone()).map_err(|_| Error::TooLarge)?;
         Ok(RowDecoder {
             job: self,
             state,
@@ -117,18 +117,18 @@ impl RowDecoder<'_> {
 
 impl StreamingDecode for RowDecoder<'_> {
     type Error = DecodeError;
-    fn next_batch(&mut self) -> Result<Option<(u32, zenpixels::PixelSlice<'_>)>, DecodeError> {
+    fn next_batch(&mut self) -> Result<Option<(u32, zenpixels::PixelView<'_>)>, DecodeError> {
         let y = self.state.rows_decoded();
         let job = &self.job;
         if self
             .state
-            .next(self.pixels.as_slice_mut().row_mut(0), &|| job.check())?
+            .next(self.pixels.as_view_mut().row_mut(0), &|| job.check())?
         {
             // One completed row on the job's pulse per row yielded.
             if let Some(pulse) = &job.pulse {
                 pulse.as_pulse().advance(1);
             }
-            Ok(Some((y, self.pixels.as_slice())))
+            Ok(Some((y, self.pixels.as_view())))
         } else {
             Ok(None)
         }

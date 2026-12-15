@@ -6,16 +6,16 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use zencodec::ResourceLimits;
 use zencodec::decode::{DecodeJob, DecoderConfig, StreamingDecode};
-use zencodec::{ResourceLimits, StopToken};
-use zenpixels::PixelDescriptor;
+use zenpixels::PixelFormat;
 
 trait OpenRows {
     fn test_rows<'a>(
         self,
         owned: bool,
         file: &'a [u8],
-        preferred: &[PixelDescriptor],
+        preferred: &[PixelFormat],
     ) -> Result<imij::codec::RowDecoder<'a>, DecodeError>;
 }
 impl OpenRows for imij::codec::DecodeRequest {
@@ -23,7 +23,7 @@ impl OpenRows for imij::codec::DecodeRequest {
         self,
         owned: bool,
         file: &'a [u8],
-        preferred: &[PixelDescriptor],
+        preferred: &[PixelFormat],
     ) -> Result<imij::codec::RowDecoder<'a>, DecodeError> {
         if owned {
             self.owned_row_decoder(file.to_vec(), preferred)
@@ -105,26 +105,18 @@ fn compare_rows(file: &[u8], owned: bool) {
     let usage = decoder.usage();
     assert!(usage.work_units > 0);
     let mut descriptor = None;
-    let mut context = None;
     for y in 0..info.height {
         let (actual_y, pixels) = decoder.next_batch().unwrap().unwrap();
         assert_eq!(actual_y, y);
-        assert_eq!((pixels.width(), pixels.rows()), (info.width, 1));
+        assert_eq!((pixels.width(), pixels.height()), (info.width, 1));
         assert_eq!(
             pixels.row(0),
             &expected[y as usize * info.row_bytes()..(y as usize + 1) * info.row_bytes()]
         );
-        if let Some(first) = descriptor {
-            assert_eq!(pixels.descriptor(), first);
+        if let Some(first) = &descriptor {
+            assert_eq!(pixels.format(), first);
         } else {
-            descriptor = Some(pixels.descriptor());
-        }
-        let color = pixels.color_context().cloned();
-        assert!(color.is_some());
-        if y == 0 {
-            context = color;
-        } else {
-            assert_eq!(color, context);
+            descriptor = Some(pixels.format().clone());
         }
         assert_eq!(decoder.rows_decoded(), y + 1);
         assert_eq!(
@@ -242,16 +234,14 @@ fn memory_limit_can_admit_rows_while_excluding_the_full_raster() {
 }
 
 #[test]
-// Also checks the legacy job `with_stop`, deprecated in zencodec 0.2; imij keeps it.
-#[allow(deprecated)]
 fn cancellation_after_a_delivered_row_is_sticky() {
     for owned in [false, true] {
         #[derive(Clone)]
         struct Flag(Arc<AtomicBool>);
-        impl zencodec::enough::Stop for Flag {
-            fn check(&self) -> Result<(), zencodec::enough::StopReason> {
+        impl how_far::Stop for Flag {
+            fn check(&self) -> Result<(), how_far::StopReason> {
                 if self.0.load(Ordering::SeqCst) {
-                    Err(zencodec::enough::StopReason::Cancelled)
+                    Err(how_far::StopReason::Cancelled)
                 } else {
                     Ok(())
                 }
@@ -261,7 +251,9 @@ fn cancellation_after_a_delivered_row_is_sticky() {
         let flag = Flag(Arc::new(AtomicBool::new(false)));
         let mut decoder = DecodeConfig::default()
             .job()
-            .with_stop(StopToken::new(flag.clone()))
+            .with_pulse(how_far::SharedPulse::new(how_far::StopOnly::new(
+                flag.clone(),
+            )))
             .test_rows(owned, &file, &[])
             .unwrap();
         let (y, row) = decoder.next_batch().unwrap().unwrap();
@@ -365,10 +357,10 @@ fn complete_container_checks_and_limits_precede_pixels() {
         ));
         let mut preferred = DecodeConfig::default()
             .job()
-            .test_rows(owned, &file, &[PixelDescriptor::GRAY8_SRGB])
+            .test_rows(owned, &file, &[PixelFormat::GRAY8_SRGB])
             .unwrap();
         let (_, row) = preferred.next_batch().unwrap().unwrap();
-        assert_eq!(row.descriptor(), PixelDescriptor::RGBA8_SRGB);
+        assert_eq!(row.format(), &PixelFormat::RGBA8_SRGB);
     }
 }
 

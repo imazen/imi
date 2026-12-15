@@ -18,7 +18,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
 };
-use zenpixels::{PixelDescriptor, PixelSlice};
+use zenpixels::{PixelFormat, PixelView};
 
 /// Where [`super::EncodeRequest::with_scratch`] keeps what it does not hold
 /// in working memory: the unit index and spooled records, the file-checksum
@@ -135,9 +135,6 @@ impl Memory {
         count
     }
 
-    pub(super) fn bytes_mut(&mut self) -> &mut [u8] {
-        self.cursor.get_mut()
-    }
     pub(super) fn into_vec(mut self) -> Vec<u8> {
         self.budget.release(self.cursor.get_ref().capacity());
         core::mem::take(self.cursor.get_mut())
@@ -340,7 +337,6 @@ impl EncodeRequest {
             .progress
             .as_ref()
             .map_or(&how_far::NoPulse as &dyn how_far::Pulse, |p| p.as_pulse());
-        let pulse = how_far::WithStop::borrowed(pulse, &self.stop);
         let (out, _, _) = crate::v4::encode_lossy_bounded(
             source,
             output,
@@ -350,7 +346,7 @@ impl EncodeRequest {
             meta,
             &self.config,
             cfg,
-            &pulse,
+            pulse,
         )
         .map_err(codec_error)?;
         let data = out.memory.into_vec();
@@ -361,16 +357,17 @@ impl EncodeRequest {
     }
 
     /// `Encoder::encode` for a bounded job: the caller's pixels in place.
-    pub(super) fn encode_bounded_slice(&self, pixels: &PixelSlice<'_>) -> Result<Vec<u8>, Error> {
+    pub(super) fn encode_bounded_slice(&self, pixels: &PixelView<'_>) -> Result<Vec<u8>, Error> {
         let (info, meta) = encode_description(
             pixels,
             &self.metadata,
             &self.policy,
             self.color_origin.as_ref(),
         )?;
-        let mut source = Cursor::new(pixels.as_strided_bytes());
+        let (strided, stride) = pixels.to_strided_bytes().map_err(|_| Error::TooLarge)?;
+        let mut source = Cursor::new(strided.as_ref());
         let budget = self.bounded_budget(&info)?;
-        self.encode_bounded(&mut source, pixels.stride(), info, &meta, budget)
+        self.encode_bounded(&mut source, stride, info, &meta, budget)
     }
 }
 
@@ -378,35 +375,14 @@ impl EncodeRequest {
 pub(super) struct RowSpool {
     store: Store,
     budget: Budget,
-    descriptor: PixelDescriptor,
+    format: PixelFormat,
     info: ImageInfo,
     metadata: Metadata,
     rows: u32,
 }
 
 impl RowSpool {
-    pub(super) fn new(job: &EncodeRequest, pixels: &PixelSlice<'_>) -> Result<Self, Error> {
-        let scratch = job.scratch().ok_or(Error::InvalidInput("not bounded"))?;
-        let (width, height) = job.canvas.ok_or(Error::InvalidInput(
-            "row encoding requires canvas dimensions",
-        ))?;
-        if pixels.width() != width || pixels.rows() > height {
-            return Err(Error::InvalidInput("row canvas mismatch"));
-        }
-        let (mut info, metadata) = encode_description(
-            pixels,
-            &job.metadata,
-            &job.policy,
-            job.color_origin.as_ref(),
-        )?;
-        info.height = height;
-        Self::start(job, scratch, pixels.descriptor(), info, metadata)
-    }
-
-    pub(super) fn declared(
-        job: &EncodeRequest,
-        descriptor: PixelDescriptor,
-    ) -> Result<Self, Error> {
+    pub(super) fn declared(job: &EncodeRequest, format: PixelFormat) -> Result<Self, Error> {
         let canvas = job.canvas.ok_or(Error::InvalidInput("pull canvas"))?;
         job.limits
             .check_dimensions(canvas.0, canvas.1)
@@ -415,21 +391,20 @@ impl RowSpool {
             .check_total_pixels(u64::from(canvas.0) * u64::from(canvas.1))
             .map_err(|_| Error::TooLarge)?;
         let (info, metadata) = encode_description_for(
-            descriptor,
+            &format,
             canvas,
-            None,
             &job.metadata,
             &job.policy,
             job.color_origin.as_ref(),
         )?;
         let scratch = job.scratch().ok_or(Error::InvalidInput("not bounded"))?;
-        Self::start(job, scratch, descriptor, info, metadata)
+        Self::start(job, scratch, format, info, metadata)
     }
 
     fn start(
         job: &EncodeRequest,
         scratch: &Scratch,
-        descriptor: PixelDescriptor,
+        format: PixelFormat,
         info: ImageInfo,
         metadata: Metadata,
     ) -> Result<Self, Error> {
@@ -437,18 +412,11 @@ impl RowSpool {
         Ok(Self {
             store: Store::open(scratch, budget.clone())?,
             budget,
-            descriptor,
+            format,
             info,
             metadata,
             rows: 0,
         })
-    }
-
-    pub(super) fn pull_buffer(&self, len: usize) -> Result<Memory, Error> {
-        let mut memory = Memory::new(self.budget.clone());
-        memory.reserve_end(len).map_err(|_| Error::TooLarge)?;
-        memory.cursor.get_mut().resize(len, 0);
-        Ok(memory)
     }
 
     pub(super) fn rows(&self) -> u32 {
@@ -458,14 +426,14 @@ impl RowSpool {
     pub(super) fn push(
         &mut self,
         job: &EncodeRequest,
-        pixels: &PixelSlice<'_>,
+        pixels: &PixelView<'_>,
     ) -> Result<(), Error> {
-        if pixels.descriptor() != self.descriptor || pixels.width() != self.info.width {
-            return Err(Error::InvalidInput("input descriptor mismatch"));
+        if pixels.format() != &self.format || pixels.width() != self.info.width {
+            return Err(Error::InvalidInput("input format mismatch"));
         }
         let rows = self
             .rows
-            .checked_add(pixels.rows())
+            .checked_add(pixels.height())
             .filter(|&r| r <= self.info.height)
             .ok_or(Error::InvalidInput("rows past the canvas height"))?;
         let rb = self.info.row_bytes();
@@ -476,7 +444,7 @@ impl RowSpool {
                 .reserve_end(end)
                 .map_err(|e| codec_error(StreamEncodeError::Write(e)))?;
         }
-        for y in 0..pixels.rows() {
+        for y in 0..pixels.height() {
             job.check_stop()?;
             self.store
                 .write_all(&pixels.row(y)[..rb])

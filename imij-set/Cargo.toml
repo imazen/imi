@@ -18,7 +18,7 @@ path = "src/bin/imij-set.rs"
 required-features = ["cli"]
 
 [dependencies]
-how-far = { version = "0.1.0", git = "https://github.com/imazen/how-far", rev = "571bf1a2fc92e5b99c3777f8ff81bafab7666a75" }
+how-far = "0.1.0"
 imij = { path = "../imij", default-features = false, features = ["std", "near-lossless"] }
 whereat = "0.1.5"
 zenhash = { git = "https://github.com/imazen/zenhash", rev = "ce2bbdf669b90513d30d8dd86ad764ee3de68c6e", default-features = false, features = ["std"] }

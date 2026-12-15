@@ -2,10 +2,13 @@ use imij::ImiEncoderConfig;
 use imij::codec::{DecodeConfig, DecodeError, DecodedMetadata};
 use imij::{Channels, Error, ImageInfo, Metadata, SampleType};
 use std::borrow::Cow;
-use zencodec::decode::{Decode, DecodeJob, DecodeRowSink, DecoderConfig, StreamingDecode};
+use zencodec::ResourceLimits;
+use zencodec::color::ColorAuthority;
+use zencodec::decode::{
+    Decode, DecodeJob, DecodeRowSink, DecoderConfig, RowStrip, StreamingDecode,
+};
 use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
-use zencodec::{ResourceLimits, StopToken};
-use zenpixels::{PixelDescriptor, PixelSlice, PixelSliceMut};
+use zenpixels::{ColorSpace, PixelFormat, PixelView, PixelViewMut, Primaries, Transfer};
 
 fn file(info: &ImageInfo, meta: &Metadata) -> (Vec<u8>, Vec<u8>) {
     let raw: Vec<u8> = (0..info.checked_buffer_len().unwrap())
@@ -26,7 +29,7 @@ struct Sink {
     width: u32,
     rows: u32,
     count: u32,
-    descriptor: PixelDescriptor,
+    descriptor: PixelFormat,
     finished: bool,
     bad: bool,
     fail: bool,
@@ -41,7 +44,7 @@ impl Default for Sink {
             width: 0,
             rows: 0,
             count: 0,
-            descriptor: PixelDescriptor::RGB8_SRGB,
+            descriptor: PixelFormat::RGB8_SRGB,
             finished: false,
             bad: false,
             fail: false,
@@ -55,7 +58,7 @@ impl DecodeRowSink for Sink {
         &mut self,
         width: u32,
         height: u32,
-        descriptor: PixelDescriptor,
+        descriptor: PixelFormat,
     ) -> Result<(), zencodec::decode::SinkError> {
         if self.fail_begin {
             return Err(Box::new(std::io::Error::other("begin witness")));
@@ -69,26 +72,25 @@ impl DecodeRowSink for Sink {
     }
     fn provide_next_buffer(
         &mut self,
-        y: u32,
-        height: u32,
-        width: u32,
-        descriptor: PixelDescriptor,
-    ) -> Result<PixelSliceMut<'_>, zencodec::decode::SinkError> {
+        strip: RowStrip,
+        descriptor: &PixelFormat,
+    ) -> Result<PixelViewMut<'_>, zencodec::decode::SinkError> {
+        let (y, height, width) = (strip.y, strip.height, strip.width);
         assert_eq!(y, self.count);
         assert_eq!(height, 1);
         assert_eq!(width, self.width);
-        assert_eq!(descriptor, self.descriptor);
+        assert_eq!(descriptor, &self.descriptor);
         if self.fail {
             return Err(Box::new(std::io::Error::other("sink witness")));
         }
         self.count += 1;
         let width = if self.bad { width - 1 } else { width };
-        Ok(PixelSliceMut::new(
+        Ok(PixelViewMut::new(
             &mut self.bytes[y as usize * self.stride..(y + 1) as usize * self.stride],
             width,
             1,
             self.stride,
-            descriptor,
+            descriptor.clone(),
         )
         .unwrap())
     }
@@ -102,7 +104,7 @@ impl DecodeRowSink for Sink {
 }
 #[test]
 fn all_native_baseline_descriptors_owned_borrowed_and_padded_sink() {
-    for &desc in ImiEncoderConfig::supported_descriptors() {
+    for desc in ImiEncoderConfig::supported_pixel_formats() {
         let stride = 13 * desc.bytes_per_pixel();
         let raw: Vec<u8> = (0..stride * 7).map(|i| (i * 37 + i / 7) as u8).collect();
         let enc = imij::ImiEncoderConfig::default()
@@ -110,7 +112,7 @@ fn all_native_baseline_descriptors_owned_borrowed_and_padded_sink() {
             .job()
             .encoder()
             .unwrap()
-            .encode(PixelSlice::new(&raw, 13, 7, stride, desc).unwrap())
+            .encode(PixelView::new(&raw, 13, 7, stride, desc.clone()).unwrap())
             .unwrap();
         for data in [Cow::Borrowed(enc.data()), Cow::Owned(enc.data().to_vec())] {
             let mut pull = DecodeConfig::default()
@@ -128,8 +130,8 @@ fn all_native_baseline_descriptors_owned_borrowed_and_padded_sink() {
                 13
             );
             let (y, batch) = pull.next_batch().unwrap().unwrap();
-            assert_eq!((y, batch.width(), batch.rows()), (0, 13, 7));
-            assert_eq!(batch.descriptor(), desc);
+            assert_eq!((y, batch.width(), batch.height()), (0, 13, 7));
+            assert_eq!(batch.format(), desc);
             for row in 0..7 {
                 assert_eq!(
                     batch.row(row),
@@ -145,7 +147,7 @@ fn all_native_baseline_descriptors_owned_borrowed_and_padded_sink() {
                 .unwrap()
                 .decode()
                 .unwrap();
-            assert_eq!(out.pixels().descriptor(), desc);
+            assert_eq!(out.pixels().format(), desc);
             for y in 0..7 {
                 assert_eq!(
                     out.pixels().row(y),
@@ -204,8 +206,8 @@ fn lossy_and_native_metadata_are_not_reinterpreted() {
     assert_eq!(out.info().source_color.content_light_level, None);
     assert!(!out.info().warnings.is_empty());
     assert_eq!(
-        out.pixels().descriptor().alpha,
-        Some(zenpixels::AlphaMode::Premultiplied)
+        out.pixels().format().alpha(),
+        zenpixels::AlphaMode::Premultiplied
     );
     for y in 0..11 {
         assert_eq!(
@@ -236,8 +238,6 @@ fn lossy_and_native_metadata_are_not_reinterpreted() {
     }
 }
 #[test]
-// Also checks the legacy job `with_policy`, deprecated in zencodec 0.2; imij enforces it.
-#[allow(deprecated)]
 fn metadata_policy_and_compressed_expansion_admission() {
     let info = ImageInfo::new(3, 2, Channels::Rgb, SampleType::U8);
     let meta = {
@@ -260,7 +260,8 @@ fn metadata_policy_and_compressed_expansion_admission() {
     ));
     let out = DecodeConfig::default()
         .job()
-        .with_policy(zencodec::decode::DecodePolicy::strict())
+        .try_with_policy(zencodec::decode::DecodePolicy::untrusted_minimal())
+        .unwrap()
         .decoder(Cow::Borrowed(&enc), &[])
         .unwrap()
         .decode()
@@ -282,20 +283,17 @@ fn metadata_policy_and_compressed_expansion_admission() {
         .unwrap();
     assert_eq!(
         out.info().source_color.color_authority,
-        zencodec::ColorAuthority::Cicp
+        ColorAuthority::Cicp
     );
-    assert_eq!(
-        out.pixels().descriptor().transfer,
-        zenpixels::TransferFunction::Srgb
-    );
-    assert_eq!(
-        out.pixels().descriptor().primaries,
-        zenpixels::ColorPrimaries::Bt709
-    );
-    assert_eq!(
-        out.pixels().color_context().unwrap().cicp,
-        Some(zenpixels::Cicp::SRGB)
-    );
+    assert!(matches!(
+        out.pixels().format().color(),
+        ColorSpace::Rgb {
+            primaries: Primaries::Bt709,
+            transfer: Transfer::Srgb,
+            ..
+        }
+    ));
+    assert_eq!(out.info().source_color.cicp, Some(zenpixels::Cicp::SRGB));
     assert_eq!(
         out.info().source_color.icc_profile.as_deref(),
         Some(&[0u8; 128][..])
@@ -303,7 +301,8 @@ fn metadata_policy_and_compressed_expansion_admission() {
     // Strict policy strips ancillary iCCP cleanly when CICP is authoritative.
     let strict_out = DecodeConfig::default()
         .job()
-        .with_policy(zencodec::decode::DecodePolicy::strict())
+        .try_with_policy(zencodec::decode::DecodePolicy::untrusted_minimal())
+        .unwrap()
         .decoder(Cow::Borrowed(&ancillary_icc), &[])
         .unwrap()
         .decode()
@@ -311,7 +310,7 @@ fn metadata_policy_and_compressed_expansion_admission() {
     assert!(strict_out.info().source_color.icc_profile.is_none());
     assert_eq!(
         strict_out.info().source_color.color_authority,
-        zencodec::ColorAuthority::Cicp
+        ColorAuthority::Cicp
     );
 
     // Explicit Cicp::UNSPECIFIED + iCCP makes ICC authoritative.
@@ -328,26 +327,28 @@ fn metadata_policy_and_compressed_expansion_admission() {
         .unwrap()
         .decode()
         .unwrap();
+    assert_eq!(out.info().source_color.color_authority, ColorAuthority::Icc);
+    assert!(matches!(
+        out.pixels().format().color(),
+        ColorSpace::Rgb {
+            transfer: Transfer::Unknown,
+            ..
+        }
+    ));
     assert_eq!(
-        out.info().source_color.color_authority,
-        zencodec::ColorAuthority::Icc
+        out.info().source_color.cicp,
+        Some(zenpixels::Cicp::new(2, 2, 0, true))
     );
-    assert_eq!(
-        out.pixels().descriptor().transfer,
-        zenpixels::TransferFunction::Unknown
-    );
-    assert!(out.pixels().color_context().unwrap().cicp.is_none());
     assert!(matches!(
         DecodeConfig::default()
             .job()
-            .with_policy(zencodec::decode::DecodePolicy::strict())
+            .try_with_policy(zencodec::decode::DecodePolicy::untrusted_minimal())
+            .unwrap()
             .probe_full(&icc),
         Err(DecodeError::Codec(Error::Unsupported(_)))
     ));
 }
 #[test]
-// Also checks the legacy job `with_stop`, deprecated in zencodec 0.2; imij keeps it.
-#[allow(deprecated)]
 fn limits_cancellation_and_sink_errors() {
     let info = ImageInfo::new(33, 17, Channels::Rgb, SampleType::U8);
     let (enc, _) = file(&info, &Metadata::default());
@@ -400,16 +401,16 @@ fn limits_cancellation_and_sink_errors() {
     assert!(!fail.finished);
     #[derive(Clone)]
     struct Cancel;
-    impl zencodec::enough::Stop for Cancel {
-        fn check(&self) -> Result<(), zencodec::enough::StopReason> {
-            Err(zencodec::enough::StopReason::Cancelled)
+    impl how_far::Stop for Cancel {
+        fn check(&self) -> Result<(), how_far::StopReason> {
+            Err(how_far::StopReason::Cancelled)
         }
     }
     let mut sink = Sink::default();
     assert!(matches!(
         DecodeConfig::default()
             .job()
-            .with_stop(StopToken::new(Cancel))
+            .with_pulse(how_far::SharedPulse::new(how_far::StopOnly::new(Cancel)))
             .push_decoder(Cow::Borrowed(&enc), &mut sink, &[]),
         Err(DecodeError::Codec(Error::Cancelled))
     ));
@@ -455,8 +456,6 @@ fn primary_page_decode_reports_full_sequence_without_returning_later_pixels() {
 }
 
 #[test]
-// Also checks the legacy job `with_stop`, deprecated in zencodec 0.2; imij keeps it.
-#[allow(deprecated)]
 fn cancellation_during_rows_does_not_finish_or_write_the_cancelled_row() {
     use std::sync::{
         Arc,
@@ -464,10 +463,10 @@ fn cancellation_during_rows_does_not_finish_or_write_the_cancelled_row() {
     };
     #[derive(Clone)]
     struct Flag(Arc<AtomicBool>);
-    impl zencodec::enough::Stop for Flag {
-        fn check(&self) -> Result<(), zencodec::enough::StopReason> {
+    impl how_far::Stop for Flag {
+        fn check(&self) -> Result<(), how_far::StopReason> {
             if self.0.load(Ordering::SeqCst) {
-                Err(zencodec::enough::StopReason::Cancelled)
+                Err(how_far::StopReason::Cancelled)
             } else {
                 Ok(())
             }
@@ -482,21 +481,19 @@ fn cancellation_during_rows_does_not_finish_or_write_the_cancelled_row() {
             &mut self,
             w: u32,
             h: u32,
-            d: PixelDescriptor,
+            d: PixelFormat,
         ) -> Result<(), zencodec::decode::SinkError> {
             self.sink.begin(w, h, d)
         }
         fn provide_next_buffer(
             &mut self,
-            y: u32,
-            h: u32,
-            w: u32,
-            d: PixelDescriptor,
-        ) -> Result<PixelSliceMut<'_>, zencodec::decode::SinkError> {
-            if y == 1 {
+            strip: RowStrip,
+            d: &PixelFormat,
+        ) -> Result<PixelViewMut<'_>, zencodec::decode::SinkError> {
+            if strip.y == 1 {
                 self.flag.0.store(true, Ordering::SeqCst);
             }
-            self.sink.provide_next_buffer(y, h, w, d)
+            self.sink.provide_next_buffer(strip, d)
         }
         fn finish(&mut self) -> Result<(), zencodec::decode::SinkError> {
             self.sink.finish()
@@ -512,7 +509,7 @@ fn cancellation_during_rows_does_not_finish_or_write_the_cancelled_row() {
     assert!(matches!(
         DecodeConfig::default()
             .job()
-            .with_stop(StopToken::new(flag))
+            .with_pulse(how_far::SharedPulse::new(how_far::StopOnly::new(flag)))
             .push_decoder(Cow::Borrowed(&enc), &mut sink, &[]),
         Err(DecodeError::Codec(Error::Cancelled))
     ));
@@ -636,8 +633,6 @@ fn sink_lifecycle_errors_and_reconstruction_cap_precede_begin() {
 }
 
 #[test]
-// Also checks the legacy job `with_stop`, deprecated in zencodec 0.2; imij keeps it.
-#[allow(deprecated)]
 fn buffered_pull_limits_and_cancellation_precede_batch_delivery() {
     use std::sync::{
         Arc,
@@ -645,10 +640,10 @@ fn buffered_pull_limits_and_cancellation_precede_batch_delivery() {
     };
     #[derive(Clone)]
     struct Flag(Arc<AtomicBool>);
-    impl zencodec::enough::Stop for Flag {
-        fn check(&self) -> Result<(), zencodec::enough::StopReason> {
+    impl how_far::Stop for Flag {
+        fn check(&self) -> Result<(), how_far::StopReason> {
             if self.0.load(Ordering::SeqCst) {
-                Err(zencodec::enough::StopReason::Cancelled)
+                Err(how_far::StopReason::Cancelled)
             } else {
                 Ok(())
             }
@@ -671,7 +666,9 @@ fn buffered_pull_limits_and_cancellation_precede_batch_delivery() {
     let flag = Flag(Arc::new(AtomicBool::new(false)));
     let mut pull = DecodeConfig::default()
         .job()
-        .with_stop(StopToken::new(flag.clone()))
+        .with_pulse(how_far::SharedPulse::new(how_far::StopOnly::new(
+            flag.clone(),
+        )))
         .streaming_decoder(Cow::Owned(encoded), &[])
         .unwrap();
     flag.0.store(true, Ordering::SeqCst);
@@ -693,7 +690,10 @@ fn buffered_pull_limits_and_cancellation_precede_batch_delivery() {
 fn diffuse_white_native_absence_and_shared_hdr_convention_are_distinct() {
     for transfer in [1, 13, 16, 18, 2] {
         for icc in [None, Some(vec![0; 128])] {
-            for explicit in [None, Some(zenpixels::hdr::DiffuseWhite::new(187.25))] {
+            for explicit in [
+                None,
+                Some(zenpixels::hdr::DiffuseWhite::new(187.25).unwrap()),
+            ] {
                 let mut info = ImageInfo::new(3, 2, Channels::Rgb, SampleType::U8);
                 info.cicp.transfer_characteristics = transfer;
                 let meta = {
@@ -726,10 +726,7 @@ fn diffuse_white_native_absence_and_shared_hdr_convention_are_distinct() {
                         .diffuse_white,
                     explicit
                 );
-                assert_eq!(
-                    out.pixels().color_context().unwrap().diffuse_white,
-                    expected
-                );
+                assert_eq!(out.pixels().format().diffuse_white(), expected);
                 for y in 0..2 {
                     assert_eq!(
                         out.pixels().row(y),

@@ -225,8 +225,10 @@ pub use v1::simd_tier;
 pub use v1::{StreamDecoder, decode, decode_into, decode_with_limits, header, previews, probe};
 #[cfg(feature = "std")]
 pub use v1::{decode_into_threads, decode_into_threads_with_limits};
-/// Gain map parameter types (ISO 21496-1), from zencodec.
-pub use zencodec::{GainMapChannel, GainMapParams};
+/// Gain map parameter types (ISO 21496-1), from zenpixels.
+pub use zenpixels::{
+    GainMapChannels, GainMapColorSpace, GainMapComponent, GainMapDirection, GainMapMetadata,
+};
 
 #[cfg(feature = "lab")]
 pub use encode::{Analysis, AnalysisConfig, analyze, default_lanes};

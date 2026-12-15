@@ -7,8 +7,8 @@ use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
 
 #[test]
 fn every_shared_alpha_mode_preserves_strided_baseline_samples_and_descriptors() {
-    for &desc in imij::ImiEncoderConfig::supported_descriptors() {
-        if desc.alpha().is_none() {
+    for desc in imij::ImiEncoderConfig::supported_pixel_formats() {
+        if desc.alpha() == AlphaMode::None {
             continue;
         }
         for mode in [
@@ -17,7 +17,20 @@ fn every_shared_alpha_mode_preserves_strided_baseline_samples_and_descriptors() 
             AlphaMode::Opaque,
             AlphaMode::Undefined,
         ] {
-            let desc = desc.with_alpha(Some(mode));
+            let desc = if mode == AlphaMode::Undefined {
+                if desc.layout().order() != zenpixels::ChannelOrder::Rgba {
+                    continue;
+                }
+                let rgbx = zenpixels::SampleLayout::try_new(
+                    desc.layout().sample(),
+                    zenpixels::ChannelOrder::Rgbx,
+                )
+                .unwrap();
+                desc.with_layout_adapting_alpha(rgbx, AlphaMode::Straight)
+                    .unwrap()
+            } else {
+                desc.clone().with_alpha(mode).unwrap()
+            };
             let row = 13 * desc.bytes_per_pixel();
             let stride = row + desc.bytes_per_pixel() * 2;
             let mut input = vec![0xee; stride * 7];
@@ -28,12 +41,12 @@ fn every_shared_alpha_mode_preserves_strided_baseline_samples_and_descriptors() 
                 }
                 // Opaque is a source promise; construct a valid promise for every storage type.
                 if mode == AlphaMode::Opaque {
-                    let size = desc.bytes_per_channel();
-                    let one = match desc.channel_type() {
-                        zenpixels::ChannelType::U8 => vec![255],
-                        zenpixels::ChannelType::U16 => u16::MAX.to_ne_bytes().to_vec(),
-                        zenpixels::ChannelType::F16 => 0x3c00u16.to_ne_bytes().to_vec(),
-                        zenpixels::ChannelType::F32 => 1f32.to_ne_bytes().to_vec(),
+                    let size = desc.layout().sample().byte_size();
+                    let one = match desc.layout().sample() {
+                        zenpixels::SampleType::U8 => vec![255],
+                        zenpixels::SampleType::U16 => u16::MAX.to_ne_bytes().to_vec(),
+                        zenpixels::SampleType::F16 => 0x3c00u16.to_ne_bytes().to_vec(),
+                        zenpixels::SampleType::F32 => 1f32.to_ne_bytes().to_vec(),
                         _ => unreachable!(),
                     };
                     for pixel in
@@ -45,6 +58,7 @@ fn every_shared_alpha_mode_preserves_strided_baseline_samples_and_descriptors() 
                 }
                 tight.extend_from_slice(&input[y * stride..y * stride + row]);
             }
+            let has_alpha = matches!(mode, AlphaMode::Straight | AlphaMode::Premultiplied);
             for config in [
                 imij::ImiEncoderConfig::default().with_generic_effort(0),
                 imij::ImiEncoderConfig::default().with_row_groups(Some(imij::RowGroups::new(
@@ -57,7 +71,7 @@ fn every_shared_alpha_mode_preserves_strided_baseline_samples_and_descriptors() 
                     .job()
                     .encoder()
                     .unwrap()
-                    .encode(zenpixels::PixelSlice::new(&input, 13, 7, stride, desc).unwrap())
+                    .encode(zenpixels::PixelView::new(&input, 13, 7, stride, desc.clone()).unwrap())
                     .unwrap();
                 let info = imij::probe(file.data()).unwrap().0;
                 assert_eq!(info.alpha_mode, mode);
@@ -68,15 +82,15 @@ fn every_shared_alpha_mode_preserves_strided_baseline_samples_and_descriptors() 
                     .unwrap()
                     .decode()
                     .unwrap();
-                assert_eq!(out.pixels().descriptor().alpha(), Some(mode));
-                assert_eq!(out.info().has_alpha, mode.has_alpha());
+                assert_eq!(out.pixels().format().alpha(), mode);
+                assert_eq!(out.info().has_alpha, has_alpha);
                 assert_eq!(
                     imij::codec::DecodeConfig::default()
                         .job()
                         .probe(file.data())
                         .unwrap()
                         .has_alpha,
-                    mode.has_alpha()
+                    has_alpha
                 );
                 for y in 0..7 {
                     assert_eq!(

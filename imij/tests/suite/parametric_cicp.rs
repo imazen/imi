@@ -5,9 +5,10 @@ use crate::common;
 
 use imij::decode_resources::{DecodePolicy, DecodeSession};
 use imij::{
-    Channels, Chromaticity, Cicp, CustomPrimaries, Error, Feature, GainMap, GainMapParams, Gamma,
-    HlgRendering, ImageInfo, ImageRef, ImiEncoderConfig, Metadata, MetadataLimits, ParametricCicp,
-    PerceptualSpace, ResourceHint, ResourceProfileTier, SampleType, SecurityProfile,
+    Channels, Chromaticity, Cicp, CustomPrimaries, Error, Feature, GainMap, GainMapChannels,
+    GainMapColorSpace, GainMapComponent, GainMapMetadata, Gamma, HlgRendering, ImageInfo, ImageRef,
+    ImiEncoderConfig, Metadata, MetadataLimits, ParametricCicp, PerceptualSpace, ResourceHint,
+    ResourceProfileTier, SampleType, SecurityProfile,
 };
 
 fn put_varint(out: &mut Vec<u8>, mut v: u64) {
@@ -259,7 +260,7 @@ fn parametric_cicp_all_five_bits_roundtrip_and_authoritative_icc() {
             .unwrap();
         assert_eq!(
             out.info().source_color.color_authority,
-            zencodec::ColorAuthority::Cicp
+            zencodec::color::ColorAuthority::Cicp
         );
     }
 
@@ -600,8 +601,22 @@ fn gain_map_and_planeset_parametric_cicp_parity() {
             &Metadata::default(),
         )
         .unwrap();
-    let mut params = GainMapParams::default();
-    params.alternate_hdr_headroom = 2.0;
+    let params = GainMapMetadata::new(
+        GainMapChannels::Shared(
+            GainMapComponent::new(
+                zenpixels::SignedFraction::ZERO,
+                zenpixels::SignedFraction::try_new(2, 1).unwrap(),
+                zenpixels::UnsignedFraction::ONE,
+                zenpixels::SignedFraction::ONE_64TH,
+                zenpixels::SignedFraction::ONE_64TH,
+            )
+            .unwrap(),
+        ),
+        zenpixels::UnsignedFraction::ZERO,
+        zenpixels::UnsignedFraction::try_new(2, 1).unwrap(),
+        GainMapColorSpace::Base,
+    )
+    .unwrap();
     let alt_param = ParametricCicp::from_custom_primaries(CustomPrimaries::ACES_AP0);
     let meta = {
         let mut _m = Metadata::default();
@@ -638,8 +653,11 @@ fn gain_map_and_planeset_parametric_cicp_parity() {
     let (head, mut chunks) = common::parts(&encoded);
     let gmap_chunk = chunks.iter_mut().find(|(t, _)| t == b"gMAP").unwrap();
     // Construct a minimal gMAP with version 0, valid params, flags = 0x04 (bit 2 without bit 0).
-    let meta_bin =
-        zencodec::gainmap::serialize_iso21496_fmt(&params, zencodec::Iso21496Format::JxlJhgm);
+    let meta_bin = zenmeta::gainmap::serialize_iso21496_metadata(
+        &params,
+        zenmeta::gainmap::Iso21496Format::JxlJhgm,
+    )
+    .unwrap();
     let mut bad_gmap = vec![0u8];
     put_varint(&mut bad_gmap, meta_bin.len() as u64);
     bad_gmap.extend_from_slice(&meta_bin);

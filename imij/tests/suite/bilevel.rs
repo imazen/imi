@@ -77,9 +77,9 @@ fn gray8(bits: &[bool], ink: u8, paper: u8) -> Vec<u8> {
 fn adaptive_working_cap_preserves_selected_bilevel() {
     use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
     use zencodec::{ResourceLimits, ThreadingPolicy};
-    use zenpixels::{PixelDescriptor, PixelSlice};
+    use zenpixels::{PixelFormat, PixelView};
     let pixels = gray8(&page(300, 200, 60000), 0, 255);
-    let view = PixelSlice::new(&pixels, 300, 200, 300, PixelDescriptor::GRAY8_SRGB).unwrap();
+    let view = PixelView::new(&pixels, 300, 200, 300, PixelFormat::GRAY8_SRGB).unwrap();
     let config = no_palettes();
     let mut outputs = Vec::new();
     for cap in [None, Some(256 << 20)] {
