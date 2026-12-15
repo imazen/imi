@@ -34,6 +34,7 @@ pub struct DecodePolicy {
     structure_only: bool,
     group_pixels: bool,
     tile_pixels: bool,
+    required_scoped_check: Option<(crate::v4::CheckScope, u64)>,
     output: Limits,
     metadata_limits: crate::MetadataLimits,
     input: u64,
@@ -52,6 +53,7 @@ impl Default for DecodePolicy {
             structure_only: false,
             group_pixels: true,
             tile_pixels: true,
+            required_scoped_check: None,
             output: Limits::DEFAULT,
             metadata_limits: crate::MetadataLimits::default(),
             input: 1 << 30,
@@ -82,10 +84,31 @@ impl DecodePolicy {
     }
     /// Select independent V4 pixel-check scopes. Both default to enabled.
     /// Disabling a scope keeps its framing/bounds checks, but does not establish
-    /// pixel integrity for that scope. Encoded-object checks remain enabled.
+    /// pixel integrity for that scope. A required scope and encoded-object
+    /// checks remain enabled.
     pub fn with_scoped_pixel_checks(mut self, groups: bool, tiles: bool) -> Self {
         self.group_pixels = groups;
         self.tile_pixels = tiles;
+        self
+    }
+
+    /// Require the given V4 scoped integrity suite at each decoded DATA setup.
+    ///
+    /// The setup must declare the suite in the selected scope and the build
+    /// must support it. This enables verification of that scope even when
+    /// selected off by [`Self::with_scoped_pixel_checks`]. A later call
+    /// replaces the requirement. Other scopes retain their existing policy.
+    ///
+    /// Complete decode success verifies the required results for the decoded
+    /// image. Rows and caller-owned output remain provisional until success.
+    /// Inspection and partial reads do not certify unread data. An unkeyed
+    /// checksum does not authenticate the source.
+    pub fn with_required_scoped_check(
+        mut self,
+        scope: crate::v4::CheckScope,
+        suite_id: u64,
+    ) -> Self {
+        self.required_scoped_check = Some((scope, suite_id));
         self
     }
 
@@ -342,8 +365,17 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         }
     }
 
-    /// V4 numeric definitions contain tables, not image-wide unit schedules.
+    pub(crate) fn v4_required_scoped_check(&self) -> Option<(crate::v4::CheckScope, u64)> {
+        self.policy.required_scoped_check
+    }
+
     pub(crate) fn v4_pixel_checks(&self, scope: crate::v4::CheckScope) -> bool {
+        if self
+            .v4_required_scoped_check()
+            .is_some_and(|(required_scope, _)| required_scope == scope)
+        {
+            return true;
+        }
         match scope {
             crate::v4::CheckScope::GroupPixels => self.policy.group_pixels,
             crate::v4::CheckScope::TilePixels => self.policy.tile_pixels,
