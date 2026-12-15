@@ -361,6 +361,12 @@ a JSON layout. When the selected item relies on an ICC profile, the JSON
 names a separate `.icc` download. Standard and parametric CICP take precedence
 over an attached profile. The download preserves sample values without a
 color transform. Use `exact` for each asset if you need its profile.
+A primary image with unspecified CICP can have a profile after the sequence's
+frame chunks. For indexed primary images awaiting profile discovery, the
+browser obtains the verified pixels first and uses the remaining range budget
+for the lookup. A layout with no applicable profile records `"iccStatus": "absent"`.
+If the lookup reaches its limit, the layout records `"iccStatus": "unavailable"`
+and the exact pixels are still available for download.
 
 ### Qualification
 
