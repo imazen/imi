@@ -42,9 +42,9 @@ rayon = ["std", "dep:rayon"]
 avx512 = ["misa77/avx512", "zenhash/avx512"]
 
 [dependencies]
-blake3 = { version = "1.8.7", default-features = false, optional = true, features = ["pure"] }
+blake3 = { version = "1.8.9", default-features = false, optional = true, features = ["pure"] }
 bytemuck = { version = "1.25.2", default-features = false, features = ["extern_crate_alloc"] }
-sha2 = { version = "0.11.1", default-features = false, optional = true }
+sha2 = { version = "0.11.3", default-features = false, optional = true }
 # Portable primitive math when no dependency links std. Std call sites retain
 # their inherent operations; these are already present in the resolved graph.
 libm = { version = "0.2.16", default-features = false }
@@ -68,10 +68,9 @@ allocation-counter = "0.8.1"
 # zencodec conformance checks (streaming output honesty).
 zencodec-testkit = "0.2.0"
 how-far-along = "0.1.0"
-fast-ssim2 = { version = "0.8.2", features = ["imgref"] }
+fast-ssim2 = "0.10.1"
 # Independent XXH3 implementation: the reference the `cSUM` digests are checked against.
-xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
-imgref = "1.12.3"
+xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
 rayon = "1.12.0"
 # Lets token-permutation tests disable compile-time-guaranteed tokens (NEON on
 # aarch64), so their scalar arms really run. Test, example and bench builds
@@ -81,10 +80,10 @@ archmage = { version = "0.9.33", default-features = false, features = ["testable
 # Callgrind runs on native hosts; keeping it out of WASM lets the same
 # parity example build there without a copied checker in a second crate.
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
-gungraun = "0.20.0"
+gungraun = "0.20.1"
 zenbench = "0.1.12"
-serde_json = "1.0.151"
-sha2 = "0.11.1"
+serde_json = "1.0.157"
+sha2 = "0.11.3"
 
 # Instruction counts under callgrind (gungraun; needs `cargo install
 # gungraun-runner@0.20.0`). Valgrind has no AVX-512: this measures the AVX2

@@ -37,4 +37,4 @@ zenhash = { version = "0.1.0", default-features = false, features = ["std"] }
 [dev-dependencies]
 # Archive tests and examples generate their own image fixtures.
 imij = { version = "0.1.0", path = "../imij", default-features = false, features = ["std", "encode", "extended"] }
-xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
+xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
