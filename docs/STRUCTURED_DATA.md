@@ -45,7 +45,7 @@ A valid 9 MiB CBOR byte-string witness exceeded the strict default and passed
 with a 32 MiB metadata budget. See [the normative metadata grammar](../SPEC.md#15-science-records-calb-axes-cord-smdt-catg)
 and [scoped checks](../SPEC_V4.md#62-counted-scoped-checks).
 
-The two executable results and build logs are retained locally on r5900xt
+The two executable results and build logs are retained locally on Zen 3 test system
 under `~/tmp/imi-metadata-audit-20261118.kiOJgb/`. The witness uses an isolated
 `std,encode` release build and writes no encoded fixture into the repository.
 
@@ -82,8 +82,8 @@ verifier with a required-suite policy remain open. The array format and
 archive integration are companion work in
 [issue 94](https://github.com/imazen/zqi/issues/94).
 
-The [32-bit Parquet storage comparison](../benchmarks/scientific_storage_2026-10-13/README.md)
-measures feature values. The [access comparison](../benchmarks/scientific_access_2026-10-13/README.md)
+The 32-bit Parquet storage comparison
+measures feature values. The access comparison
 adds bit-exact full and 64-column reads for one real row group. Neither is a
 full metadata-preserving manifest or an end-to-end training measurement, so
 they do not settle this design's storage/access tradeoff.
@@ -139,7 +139,7 @@ For a reproducible run, build the array_chunk example with the std, encode
 and extended features. Run the Python witness with NumPy and a fresh output
 directory. Optional native-control input points at a retained native browser
 fixture containing image.json, lossless.imi and source.rgb.
-The measured witness is under `~/tmp/imi-array-20261118/` on r5900xt,
+The measured witness is under `~/tmp/imi-array-20261118/` on Zen 3 test system,
 with `qualified-cells.jsonl` and `qualified-run.log`. The resource wrapper observed
 0.04 GiB peak RSS for this small witness.
 

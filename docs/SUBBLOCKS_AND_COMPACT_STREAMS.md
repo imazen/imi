@@ -10,7 +10,7 @@ are mutually exclusive. Record 19 describes near-lossless bounds, not layouts.
 Dct2 and independent sampling are available through channel layouts; availability
 is not evidence of a corpus RD or native speed advantage.
 
-Compact streams follow the [measured default policy](EVAL_FAST_DEFAULT_2026-10-04.md);
+Compact streams follow the [measured default policy](archive/EVAL_FAST_DEFAULT_2026-10-04.md);
 `with_compact_streams(false)` keeps full rANS restart states. The original
 0x81 payload was removed on 2026-10-06, and format version 2 dropped the
 payload version byte on 2026-10-10.
@@ -231,7 +231,7 @@ a canonical bank-ID varint, a canonical asset-length varint, then exactly that
 many bytes of a validated version-1 asset. This separates logical identity from
 the legacy inner header. The registry keeps its bounded 14-entry capacity;
 a huge ID does not allocate a huge lookup table. See
-[bank IDs and single-pass boundaries](DEFAULTS_AND_SINGLE_PASS.md).
+[bank IDs and single-pass boundaries](archive/DEFAULTS_AND_SINGLE_PASS.md).
 
 The encoder writes bank 1 selectors by default. Per table it takes the seed
 with the fewest estimated coded bits when that, with its index, is cheaper

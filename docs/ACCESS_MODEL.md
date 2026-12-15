@@ -8,9 +8,9 @@ publication under observed browser/edge caching. The owner prioritizes serial
 round trips over bytes. These actual observations are distinct from the offline
 network-cost model below; its hypothetical RTT is not an HTTP/3 benchmark.
 
-The [I/O layout decision plan](IO_LAYOUT_DECISIONS.md) separates measured layout
+The [I/O layout decision plan](archive/IO_LAYOUT_DECISIONS.md) separates measured layout
 comparisons from proposed front directories and the remaining size/rate sweep.
-The subsequent [syntax recommendation](IO_SYNTAX_PROPOSAL.md) includes the
+The subsequent [syntax recommendation](archive/IO_SYNTAX_PROPOSAL.md) includes the
 completed real-image group/quality, coalescing, flat-level and directory-scale
 controls, with their unmeasured browser/CPU limits.
 
@@ -24,7 +24,7 @@ known original pixels, including strided row padding.
 This is a format/access-cost model, not a replacement decoder or a browser speed
 benchmark. No production API, wire grammar or browser behavior changes.
 
-The [initial browser-derived smoke study](../benchmarks/access_model_2026-10-19.md)
+The initial browser-derived smoke study
 records exact inputs, policies, results and the remaining coverage limits.
 
 ## Inputs and outputs
@@ -77,7 +77,7 @@ the rectangle is in that level's stored samples. `pyramid:7/42` first selects a
 nested image item. `serial` reads native region ranges; `batch` stages the
 selected whole tile entries within 16 MiB. Both compare decoded samples and
 header interpretation with the native reference. See the executing
-[spatial selection contract and measured scope](SPATIAL_SELECTION.md).
+[spatial selection contract and measured scope](archive/SPATIAL_SELECTION.md).
 
 ### Captured browser demand
 
@@ -152,7 +152,7 @@ input identities and policies; distinguish improvements to file layout from
 transport caching or scheduling. The captured small-level fixture is a repeatable
 smoke study, not qualification of every gigapixel image or million-entry archive.
 
-The [portrait-group pilot](../benchmarks/portrait_groups_2026-11-12.md)
+The portrait-group pilot
 separates a portrait tile/file from its native entropy groups. Its 92 cells
 establish size and pixel correctness only. Current lossy ROI reconstructs
 whole intersected native groups before cropping; current V3 also caps their
@@ -164,7 +164,7 @@ provisional because resource gates flagged both timing runs. This measures
 resident-byte decoding and actual `ReadAt` calls, not physical network delay,
 archive lookup or an outer-tile throughput comparison.
 
-The [native 16K follow-up](../benchmarks/portrait_groups_16k_2026-11-13.md)
+The native 16K follow-up
 checks a 268-MP crop from the retained gigapixel rendering, including 64
 interior phone-sized viewport positions. Both coders reconstruct whole units;
 entropy interleaving is not a spatial index. At q90 the 512×64 control saves
@@ -309,7 +309,7 @@ Current limits: no within-view HTTP/decode overlap, cancellation, automatic
 worker tuning, browser/CDN cache eviction heuristic, or native multi-plane
 `pIDX` selection in this companion. Network time remains simulated, CPU time is
 measured on named machines, and the camera trajectory remains scripted. The
-[CPU/pyramid study](../benchmarks/access_cpu_pyramid_2026-10-19.md) reports these
+CPU/pyramid study reports these
 separately. The current matrix's high RTT is 160 ms; earlier sealed studies used
 80 ms and are unchanged.
 

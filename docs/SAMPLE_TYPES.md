@@ -5,7 +5,7 @@ u32, i32 and f32: **i8 and i16** (FITS `BITPIX = 16` is the commonest
 astronomy integer, DICOM CT is signed 16-bit), **f64** (climate, simulation,
 processed astronomy), **u64 and i64**, and **complex** samples as a pair of
 planes. This implements recommendation 5 of
-[SCIENCE_GAPS_2026-10-07.md](SCIENCE_GAPS_2026-10-07.md).
+[SCIENCE_GAPS_2026-10-07.md](archive/SCIENCE_GAPS_2026-10-07.md).
 [SPEC.md](../SPEC.md) sections 0, 1.0, 2.1, 2.2 and 4 are normative; this page
 explains the design, the profile choice and the measurements.
 
@@ -185,7 +185,7 @@ predates the roles rejects such a plane set as an unknown role.
 
 ## Measurements
 
-[benchmarks/samples_2026-10-08](../benchmarks/samples_2026-10-08/README.md)
+benchmarks/samples_2026-10-08
 has the tables, sources and method: 80 arrays from DSS2 and SDSS FITS
 frames (i16), MSD spleen CT (i16 and the float32 HU it is stored as),
 background-subtracted fluorescence microscopy (i16),
@@ -205,7 +205,7 @@ compared bit for bit.
 - **Native f64 simulation output** (Miranda) codes at 47.1 bits per sample
   (pcodec 0.94x, zfp-reversible 1.01x, blosc2 1.03x, FITS GZIP_2 1.15x).
 
-Decode speed on r7900x (Zen 4, five load-gated rounds, paired ratios of
+Decode speed on Zen 4 test system (Zen 4, five load-gated rounds, paired ratios of
 the same arrays decoded back to back):
 
 - **i16** decodes at 0.99x the speed of the same data as u16 at one thread
@@ -247,13 +247,13 @@ mode, and every decode path must return the source.
 `imij/src/samples_writer_tests.rs` compares the dispatched SIMD output
 writer with the scalar one for random map mixes in every layout.
 
-Where they ran (2026-10-08): x86-64 natively (AVX2 dispatch on r5900xt);
+Where they ran (2026-10-08): x86-64 natively (AVX2 dispatch on Zen 3 test system);
 under Intel SDE on Sandy Bridge (no AVX2) and Sapphire Rapids (AVX-512
 VBMI); aarch64 natively (Apple M4 Pro) and under qemu; WASI under wasmtime,
 scalar and with SIMD128; the no-default-features `std` build. An earlier
 version of `samples.rs` (without the frame, session, palette and mutation
 tests) also ran with `IMIJ_SCALAR=1` and under SDE on Haswell and
-Skylake-X. The decode-speed bench on r7900x (AVX-512, Zen 4) compares every
+Skylake-X. The decode-speed bench on Zen 4 test system (AVX-512, Zen 4) compares every
 decoded array with its source.
 
 `experiments/samples_2026-10-08/` (old/new parity): 858 fixtures of the

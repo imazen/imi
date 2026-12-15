@@ -84,15 +84,15 @@ Use a covering design (all pairs at least) over these axes when the full product
   512 × 512, 1000 × 1000, 2000 × 2000 and 4000 × 3000. Retain the
   1, 2, 4 and 8 worker results for independently decodable units and the
   one-thread result for whole-image WebP.
-- **Threads 1, 2, 4 and 8** for every decode-speed claim, on **r7900x (Zen 4)** and **mac (native ARM; record the measured CPU)**; add Neoverse N1
-  (n1) for anything touching the two-stripe path or ARM kernels. Hold `local-scratch/imij-host.lock` on r7900x and mac
-  for every timing and compute job; never time on r5900xt.
+- **Threads 1, 2, 4 and 8** for every decode-speed claim, on **Zen 4 test system (Zen 4)** and **mac (native ARM; record the measured CPU)**; add Neoverse N1
+  (n1) for anything touching the two-stripe path or ARM kernels. Hold `local-scratch/imij-host.lock` on Zen 4 test system and mac
+  for every timing and compute job; never time on Zen 3 test system.
 - Sizes 256², 1024², 4096² at least (plus 64² and a >8K-wide image when geometry changes); quality q5, q20, q50,
   q90 at least; one file per process; the same harness and build flags for both arms; no `target-cpu=native`.
 - Report decode time ratios (feature / baseline) per thread count and size, medians and the worst cell, plus
   first-row latency and peak memory for streaming routes.
 - **No-regression gates use a layout-randomized A/A** (changes that should not move decode speed, such as
-  refactors; measured 2026-10-09). Function placement alone moves decode speed. On r7900x, main relinked with lld
+  refactors; measured 2026-10-09). Function placement alone moves decode speed. On Zen 4 test system, main relinked with lld
   `--shuffle-sections` flagged 33-39 of 232 cells as slower than their spread against main itself, where the
   same binary flagged 18, at identical instruction counts. So:
   - Trust four-thread effects only after **24 paired rounds with an A/A arm**: a 12-round four-thread run can
@@ -101,7 +101,7 @@ Use a covering design (all pairs at least) over these axes when the full product
     `benchmarks/decode_wave_ab_2026-10-05/`).
   - Link main and the change k >= 3 ways each (`-C link-arg=-Wl,--shuffle-sections=.text*=<seed>`, the same seeds
     on both sides). The noise floor is main against main relinked. Time the change against main once per layout,
-    all in one session on r7900x.
+    all in one session on Zen 4 test system.
   - A change passes when:
     - (a) callgrind instruction counts (`imij/benches/cg_decode.rs`) are within ±0.05% of main on whole-image
       routes and within +0.5% on the others;
@@ -115,7 +115,7 @@ Use a covering design (all pairs at least) over these axes when the full product
       report. List the consistent cells either way.
   - Report the mean count of cells slower than their spread, against the main-vs-main range, but it does not
     decide.
-  - **Known layout-sensitive cell: photo-4096-q20 at 1 thread, AVX-512** (r7900x, 2026-10-09). Between two builds
+  - **Known layout-sensitive cell: photo-4096-q20 at 1 thread, AVX-512** (Zen 4 test system, 2026-10-09). Between two builds
     with the same instructions (4.4389 G user-mode instructions for 12 decodes) the cycles differ by 0.9-1.6%,
     with about 10% more 64-byte-crossing loads (main 256-266 M, the parse layer's step 8 284-288 M). The
     difference survives relinking with `.text` and `.rodata` shuffled and 64-byte alignment of heap blocks, so a

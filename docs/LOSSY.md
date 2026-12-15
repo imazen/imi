@@ -1,6 +1,6 @@
 # imij lossy mode — design draft
 
-PR91 proposes opt-in [local ANS AC contexts](LOCAL_ANS_CONTEXTS.md), with an
+PR91 proposes opt-in [local ANS AC contexts](archive/LOCAL_ANS_CONTEXTS.md), with an
 explicit per-unit shared fallback (Lossy 0.5). Existing defaults retain shared
 contexts and the existing wire grammar.
 
@@ -11,8 +11,8 @@ original proposal, kept for the reasoning; where they disagree with "Format
 as built", the latter is current. Work after E18 (column groups, DC-group
 work items, blockwise decode, low-frequency AC prediction, keep blocks for
 animation) is in [EXPERIMENTS.md](EXPERIMENTS.md) sections 4-5,
-[WIDE_IMAGES.md](WIDE_IMAGES.md) and [FRAMES_AND_INTRA.md](FRAMES_AND_INTRA.md);
-simplification candidates in [SIMPLIFICATION.md](SIMPLIFICATION.md).
+[WIDE_IMAGES.md](archive/WIDE_IMAGES.md) and [FRAMES_AND_INTRA.md](FRAMES_AND_INTRA.md);
+simplification candidates in [SIMPLIFICATION.md](archive/SIMPLIFICATION.md).
 
 ## Goals
 
@@ -481,7 +481,7 @@ neighbors), one lossless stripe per lossy stripe.
   The math of these families - the transforms' error gain, the axis
   alignment, the measured TRAIN coefficient spectra, the Annex K chroma
   table's 4:2:0 design, and the ranked proposals for better tables - is
-  [QUANT_TABLES.md](QUANT_TABLES.md). The DC (position 0)
+  [QUANT_TABLES.md](archive/QUANT_TABLES.md). The DC (position 0)
   step is then multiplied by a per-plane `dc/64` from the head parameters
   (presence bit 3), default 0.75 on all XYB planes, 0.25 on YCoCg luma and 0.5
   on its chroma, floored at 1/64 (2026-10-06: the base DC steps shifted flat
@@ -618,7 +618,7 @@ rejects the file at the header with `Unsupported`.
   6-9, matrix-5 variants the tablemath study measured and rejected; a
   default build rejects those ids as unknown. The table math, the measured
   TRAIN statistics and the ranked follow-up proposals are
-  [QUANT_TABLES.md](QUANT_TABLES.md).
+  [QUANT_TABLES.md](archive/QUANT_TABLES.md).
 * **Explicit tables** (id 63, record 13): a header byte (bits 0-1 share mode:
   0 three tables, 1 channel 2 shares channel 1's, 2 one table; bits 2-4
   precision p; bits 5-7 zero) and then each table's 64 values in zigzag order
@@ -675,7 +675,7 @@ Done: E1-E5 (E4/E5 below). Summaries: `benchmarks/lossy_*`.
 
 ### E4/E5: real files and decode speed (2026-10-02)
 
-15 photos at 1024px, one thread on r5900xt, zenjpeg 4:4:4 as reference.
+15 photos at 1024px, one thread on Zen 3 test system, zenjpeg 4:4:4 as reference.
 Correction: zenjpeg's `EncoderConfig::ycbcr` defaults to progressive, so the
 zenjpeg sizes below are progressive files (its smallest) and the zenjpeg
 decode speeds are progressive decodes, which are much slower than baseline.
@@ -956,7 +956,7 @@ ratios only): cvvdp with a diffmap takes 0.55-0.75x butteraugli's time,
 
 ### E10: memory, latency and entropy structure (2026-10-02)
 
-Profiled with perf on Zen 3 (r5900xt, loaded) and Zen 4 (7900X, idle;
+Profiled with perf on Zen 3 (Zen 3 test system, loaded) and Zen 4 (7900X, idle;
 perf, valgrind, gungraun-runner installed there), A/B in-process.
 
 * **Where the time goes (Zen 4, AVX-512, 1 thread, 2048px XYB q85):**
@@ -1439,4 +1439,4 @@ AC-group range stream. Eligible groups use it when it is smaller than
 the other settings forms. The stream resets at every AC group boundary,
 so positional ROI reads retain their independent decode boundaries.
 [Wire format](../SPEC_V4.md#31-joint-partition-and-44-range-form) ·
-[Native decode measurements](V4_V5_DECODER_COSTS.md#joint-settings-native-decode)
+[Native decode measurements](archive/V4_V5_DECODER_COSTS.md#joint-settings-native-decode)

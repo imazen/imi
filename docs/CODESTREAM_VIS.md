@@ -120,7 +120,7 @@ just atlas-review-check http://localhost:3318/codestream-atlas/ FRESH_RESULTS
 ```
 
 The active review service and exact local artifact paths are recorded in
-[the current review triage](V4_REVIEW_TRIAGE_2026-11-16.md).
+[the current review triage](archive/V4_REVIEW_TRIAGE_2026-11-16.md).
 
 ### Production trace coverage
 

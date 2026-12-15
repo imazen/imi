@@ -95,7 +95,7 @@ Local checks: `just web-recorder-test` and `just web-recorder-browser WEB URL PA
 The latter is explicitly scripted acceptance, including real WASM/HTTP, selection
 switching, canvas equality, copy/save, stop/restart, and narrow layout.
 
-[2026-10-19 local and public acceptance evidence](../benchmarks/viewer_recorder_2026-10-19.pointer.md)
+2026-10-19 local and public acceptance evidence
 records the exact source, live bundle, fault/cancellation checks and preserved
 traces. These tests establish functionality, not representative browsing speeds.
 
@@ -104,7 +104,7 @@ Older captures from bundle `d350fdd2a8e1c40b` include pyramid-assisted previews;
 they cannot establish Original-only performance. The compact reader still accepts
 those historical events.
 
-[Compact retention and historical preview acceptance](../benchmarks/viewer_compact_preview_2026-10-19.pointer.md)
+Compact retention and historical preview acceptance
 records exact size/roundtrip results and the superseded deployment evidence.
 
 ### Observed transfer wait (2026-10-19)

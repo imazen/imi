@@ -12,7 +12,7 @@ is fetched; outer checksum pieces under those headers can add encoded reads.
 The historical V2/V3 design and measurements below retain their own guarantees.
 
 **Format version 2 (2026-10-10).** The unit table is now the unit table
-hint: head record 10 of a payload ([SPEC 2.7](../SPEC.md#27-unit-records)),
+hint: head record 10 of a payload ([SPEC 2.7](../SPEC.md)),
 one entry per span (a main unit record plus its side record), checked by
 every decoder; every unit record carries its own `id` and length, so the
 length-prefixed layout and the table flag are gone, and the hint needs no
@@ -44,7 +44,7 @@ per record (8,193 sequential reads for a 16384x16384 lossless file).
 ## Streaming writers: reserved and trailing unit tables
 
 Added 2026-10-11 (maintainer decision, first format release;
-[SPEC 2.7](../SPEC.md#27-unit-records)). A writer that emits each unit
+[SPEC 2.7](../SPEC.md)). A writer that emits each unit
 record as it finishes it (a low-memory encoder of a very large image, a
 pipe, a one-pass upload) writes the `DATA` head before the records, so it
 cannot put head record 10 there. Two ignorable additions keep the region
@@ -258,9 +258,9 @@ head's own table length names the same end (and the table can be filled by
 the head's records), so a stale or forged prefix costs no more reads than
 walking.
 
-## Measurements (r7900x, 2026-10-08)
+## Measurements (Zen 4 test system, 2026-10-08)
 
-[benchmarks/unit_table_2026-10-08](../benchmarks/unit_table_2026-10-08/README.md)
+benchmarks/unit_table_2026-10-08
 has the tables, commands and hashes. Synthetic 8-bit gray (ramp plus
 seeded noise), lossless default and lossy quality 30, centred 256x256
 region, simulated remote source: 50 ms per round trip plus 100 MB/s per
@@ -334,7 +334,7 @@ from the table did not measurably speed up threaded decoding.
 - This branch decodes main's 4,893 + 582 `parity generate` /
   `generate-extra` fixtures to identical pixels at 1 and 8 threads.
 - Main 5e71ba68 reads this branch's `parity generate` / `generate-extra`
-  fixtures ([old_reader](../experiments/unit_table_2026-10-08/old_reader.rs)):
+  fixtures (old_reader):
   the 247 + 152 single-unit files (byte-identical to main's) decode to
   identical pixels, and all 4,646 + 430 files with a table are rejected
   with `Unsupported("unsupported profile version")` on every route tried

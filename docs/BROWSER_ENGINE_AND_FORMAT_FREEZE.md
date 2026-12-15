@@ -31,8 +31,8 @@ Source anchors: [region reader](../imij/src/region.rs),
 [plane reader](../imij/src/planes/decode.rs),
 [caller-fed decoder](../imij/src/codec/decode/feed.rs),
 [named planes](PLANES_AND_ROI.md), [SPEC](../SPEC.md).
-The older [explorer ideas](FORMAT_IDEAS_FROM_THE_EXPLORER_2026-10-17.md)
-and [issue triage](ISSUE_TRIAGE_2026-10-17.md) are dated proposals; an old
+The older [explorer ideas](archive/FORMAT_IDEAS_FROM_THE_EXPLORER_2026-10-17.md)
+and [issue triage](archive/ISSUE_TRIAGE_2026-10-17.md) are dated proposals; an old
 "missing" statement is not evidence that today's implementation lacks it.
 
 ## Browser responsibilities
@@ -51,7 +51,7 @@ Separate four lifetimes:
 4. **Display:** reuse decoded crops and resized previews, compose without seams,
    and keep current-view progress separate from background work and histories.
 
-[Verified Original behavior](../benchmarks/viewer_strict_original_2026-10-19.pointer.md)
+Verified Original behavior
 uses only the original-resolution representation: no lower-pyramid
 fetching, decoding, cached display fallback or background overview prefetch.
 It can resize pixels decoded from Original and retain those screen-sized results
@@ -60,7 +60,7 @@ order within each batch; HTTP retains adjacent storage order and its 32 MiB
 pipeline budget. This ordering does not reduce the source pixels requested.
 The earlier pyramid-assisted behavior was withdrawn after the user clarified
 Original's purpose. Its historical evidence remains in
-[the earlier study](../benchmarks/viewer_compact_preview_2026-10-19.pointer.md).
+the earlier study.
 
 Current change: `downloadPipeline` drives independent producer/consumer loops.
 The producer reserves planned compressed bytes before each HTTP batch, retaining
@@ -142,10 +142,10 @@ No new record IDs, feature bits or compatibility guarantees are assigned here.
 
 The [native access model](ACCESS_MODEL.md) now makes request ranges, dependency
 rounds, batching and cache/latency assumptions executable against real readers
-and decoded pixels. Its [initial browser-derived study](../benchmarks/access_model_2026-10-19.md)
+and decoded pixels. Its initial browser-derived study
 is a small-level baseline; use larger matched traces before deciding native
 container layout or first-display paging policy.
-The [packed-pyramid comparison](../benchmarks/access_layout_model_2026-10-19.md)
+The packed-pyramid comparison
 extends that control to both index placements and physical object segmentation,
 with one shared cache allowance and original decoded-output checks. It does
 not yet qualify the browser container integration or native multi-plane levels.
@@ -208,7 +208,7 @@ existing focused range/admission/ownership/view tests remain green: 99 passed,
 0 failed, 0 skipped. This validates HTTP/1.1 semantics; it does not claim browser
 HTTP/2, CDN, WAN throughput or a browser memory bound.
 
-Resource wrapper (Node v24.18.0, r7900x):
+Resource wrapper (Node v24.18.0, Zen 4 test system):
 `rc=0 1s | peak-RSS 0.09GiB | min-avail 16166MiB | peak-load 0.22`.
 
 Implications for shared IO proposals:
@@ -232,7 +232,7 @@ Implications for shared IO proposals:
 The native rerun uses current zencodec `c3a5ddd1` via export-only patches, with
 one shared zencodec type graph. `just test-io-contracts` passes all selected
 region, bounded encode, row decode, streaming-output, animation encode/decode,
-and archive access-model tests. [Full output](../benchmarks/io_contracts_2026-10-24/native.log)
+and archive access-model tests. Full output
 records 97 passed / 0 failed / 0 skipped across these seven targets. Region
 checks cover exact output, strided views and declared range coverage; the
 transport access model covers cache/whole-file/segmented layouts with actual

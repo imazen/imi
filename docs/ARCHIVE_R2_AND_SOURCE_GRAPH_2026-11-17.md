@@ -24,7 +24,7 @@ that total WAN timings alone hide.
 | 4096² image center 1024² viewport | 67 → 5 | 14,062.1 → 1,278.8 ms |
 | 4096² full region | 67 → 14 | 14,114.4 → 3,441.5 ms |
 
-The [complete 24-row table](../benchmarks/archive_r2_v3_v4_2026-11-17.tsv)
+The complete 24-row table
 retains every slower median and byte increase. ROI improvements follow the
 current V4 layout/coalescing; ordinary selection and metadata retain the outer
 archive's opening/tree dependencies. Equal request counts are not evidence of
@@ -43,7 +43,7 @@ below are client wall time in milliseconds, with three observations per version.
 The sources are one 126-image 512x384 RGB8 family and one 4096² witness, not a
 corpus-wide CPU study. The metadata controls query dimensions; they do not
 qualify CICP, filename or compound typed-attribute browsing.
-The [24-row detail table](../benchmarks/archive_r2_v3_v4_details_2026-11-17.tsv)
+The 24-row detail table
 preserves six-decimal medians/deltas, observed minima/maxima, same-numbered
 trial signs, request counts and body-byte deltas. Positions are zero-based
 0/1/63/125 (first/second/middle/last of the 126-image family). A three-access
@@ -168,7 +168,7 @@ exercise **no read_many_at batch**. The bridge forwards batches as a whole, but
 this witness is not a transport-concurrency measurement. It maps source errors
 back to the legacy fixed imij::Error and cannot expose as_slice through that
 trait. Complete typed-error/zero-copy adoption is therefore **not implemented**.
-The [preceding contract review](ARCHIVE_READER_AND_BROWSER_2026-11-17.md#best-unreleased-zencodec-source-surface)
+The [preceding contract review](ARCHIVE_READER_AND_BROWSER_2026-11-17.md#zencodec-source-surface)
 records that batch overrides may issue independent HTTP requests concurrently;
 the trait does not require per-URL serialization or supply a concurrent client.
 
@@ -196,13 +196,13 @@ no new encoded-length field or header backpatch is required.
 
 ## Reproduction and resource scope
 
-Use the [sealed receipt](../benchmarks/archive_r2_v3_v4_2026-11-17.pointer.md)
+Use the sealed receipt
 for configs, full stdout/stderr, raw cells, upload readbacks, exact lockfiles,
 manifest changes and both native binaries. Signed URL files stay outside it.
 The controller audit checks 144 unique cells, all 24 source/query identities
 across versions, stable request/body counts across trials and all client exits.
 
-On i265, run-heavy records: current client build **22 s / peak RSS 1.80 GiB**;
+On test system C, run-heavy records: current client build **22 s / peak RSS 1.80 GiB**;
 review graph check **10 s / 0.78 GiB**; 88-test gate **31 s / 1.31 GiB**;
 bridge build **1 s / 0.41 GiB**; actual debug bridge exercise **31 s / 0.07 GiB**.
 The local network controller records **484 s / 0.03 GiB**.

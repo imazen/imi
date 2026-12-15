@@ -24,7 +24,7 @@ sets before reconstruction. Their owners must rebuild nested bindings/indexes;
 this limitation does not remove existing collection/plane functionality. Direct bounded lossy check generation and production gallery migration
 remain separate work. Native image views and paged/forward plane storage are
 defined in [SPEC_V4 sections 1.2–1.3](../SPEC_V4.md#12-native-image-views). New qualification receipts are recorded in
-[V4 implementation coverage](V4_IMPLEMENTATION.md#counted-scoped-checks-2026-11-17).
+[V4 implementation coverage](V4_IMPLEMENTATION.md).
 
 ## 1. Resolve key 0 through a declared archive profile
 
@@ -447,7 +447,7 @@ eventually select a future 8-byte rapidhash entry, without enabling it
 under a moving upstream label. Its eventual ID must identify an immutable
 corrected standard-v3 byte function, seed, secret and endian/output convention.
 Micro/Nano, protected modes or later changed functions need distinct identities.
-See the [stability review](HASH_FORMAT_STABILITY_2026-11-17.md). No persistent
+See the [stability review](archive/HASH_FORMAT_STABILITY_2026-11-17.md). No persistent
 algorithm ID or hash implementation is added by this proposal.
 
 The extensible lists also permit future fixed 32-byte BLAKE3-256, SHA-256,
@@ -470,7 +470,7 @@ The current bounded pilot reuses zenhash's existing portable zenbench at frozen
 four wasm32 feature sets. It includes amortized batch-buffer preparation and
 uses Wasmtime rather than browsers. Real preallocated group/tile buffers and
 browser-engine coverage remain required before choosing an encoding default.
-The completed [Wasmtime pilot](PIXEL_HASH_WASM_2026-11-17.md) reports all 30
+The completed [Wasmtime pilot](archive/PIXEL_HASH_WASM_2026-11-17.md) reports all 30
 cells and retains rejected placement attempts and original resource flags.
 
 ## 5. Production acceptance before freeze
@@ -532,7 +532,7 @@ Part validation and publication mapping survive removal of a duplicate tile
 offset table. No matched public V4 counterpart for Big Pine was present in
 the inspected catalog.
 
-Witness data are in `~/tmp/imi-array-20261118/` on r5900xt, under
+Witness data are in `~/tmp/imi-array-20261118/` on Zen 3 test system, under
 `deployed-verified.json` and the native-control row of `qualified-cells.jsonl`.
 
 ### Compressing the offset table
@@ -575,7 +575,7 @@ while increasing bytes for a cold point lookup. Multi-page viewport locality,
 browser elapsed time and bit-unpacking CPU cost remain unmeasured.
 
 Reproduce with `just archive-offset-layout PACKER LOSSLESS_INDEX LOSSY_INDEX`.
-The retained run `~/tmp/imi-offsets-20261118/` on r5900xt has the two
+The retained run `~/tmp/imi-offsets-20261118/` on Zen 3 test system has the two
 catalog-verified index objects, `public-inputs.json` and
 `offsets-final.jsonl`. The wrapper observed 0.04 GiB peak RSS on this study.
 

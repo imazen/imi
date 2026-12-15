@@ -63,7 +63,7 @@ up to 2^16 for other encoders.
 
 Decode cost grows with the table. Synthetic 1024x1024 RGB f16 images (each channel a
 smooth sweep through K scattered halves with a little noise; `examples/value_table_sizes.rs`)
-decoded with tables against the same images with regular maps, r7900x, worst of three
+decoded with tables against the same images with regular maps, Zen 4 test system, worst of three
 rounds, median of 7 per process. AVX-512 lookup:
 
 | K (index bits) | 1t | 2t | 4t | 8t |
@@ -93,7 +93,7 @@ is not established). With the size data above, 2^14 is the cap that keeps the ga
 bounds that cost.
 
 **Encode cost.** One-thread encodes of the timing files below (8 per set, default
-settings, median of 5 per process, worst of three rounds, r7900x), tables allowed against
+settings, median of 5 per process, worst of three rounds, Zen 4 test system), tables allowed against
 tables off: SI-HDR 0.949 of the time, IRCCyN 1.030, Rousselot 1.085, UPIQ 1.122 (worst
 file 1.361), KADID-10k 0.983 (8-bit, no tables). The added work is the distinct-value pass
 per channel, the window estimates (two plus one per candidate channel) and the reduction to
@@ -102,7 +102,7 @@ indices; the coding that follows works on narrower values. No profile split thes
 ## Size
 
 Native value tables against the same encoder with tables off (default settings, one
-thread), on the files of the [value-table study](../experiments/value_table_2026-10-15/README.md)
+thread), on the files of the value-table study
 (40 per dataset, 120 of CID22, 14 of TMQI-DB; all decoded and compared bit for bit).
 "Oracle" keeps, per file, the smaller of tables off and tables forced on every candidate
 (8-bit words included). "With 8-bit tables" is the first version's encoder.
@@ -137,7 +137,7 @@ pixels over aggregate time. "Worst file" is the lowest single-file ratio at any 
 count. The KADID-10k files carry 8-bit tables from the first encoder version (the current
 encoder writes them only in the lab's forced mode); they measure the 8-bit writer.
 
-r7900x (Zen 4), 8 files per set, AVX-512:
+Zen 4 test system (Zen 4), 8 files per set, AVX-512:
 
 | set | sample | 1t | 2t | 4t | 8t | worst file |
 |---|---|---:|---:|---:|---:|---:|
@@ -159,7 +159,7 @@ The same files with AVX-512 disabled (`IMIJ_NO_AVX512=1`, the AVX2 writers):
 
 On AVX2 the f16 table files decode at 0.90-0.99 of the speed of the feature's first
 version (`f4f9c3c7`, the scalar lookup on every tier), although Callgrind counts 0.4% fewer
-instructions on two of them (r7900x cycles on one SI-HDR file: 2.40-2.48 G before,
+instructions on two of them (Zen 4 test system cycles on one SI-HDR file: 2.40-2.48 G before,
 2.57-2.63 G now). That is code placement: the same file decoded by one source linked with
 three section-shuffle seeds takes 2.45-2.62 G cycles, and this code at its best seed
 2.44 G. The entropy decoder, whose source did not change, takes 44% of the difference.
@@ -185,10 +185,10 @@ a scalar loop (`block_src`), then transpose and interleave as before. Against th
 lookup on every tier (the feature's first version, same files and runs) the AVX-512
 writers decode f16 table files 1.01-1.09x and u8 1.11-1.21x faster. Earlier versions:
 expansion in the scalar output path ran at 0.45-0.59 of regular maps on f16 and u8; the
-scalar block lookup alone at 0.80-0.87 on f16 and 0.84-0.90 on u8 (r7900x).
+scalar block lookup alone at 0.80-0.87 on f16 and 0.84-0.90 on u8 (Zen 4 test system).
 
 Files without tables decode at main's speed. The same 40 images coded with regular maps
-(r7900x, AVX-512, same linker, three rounds): 0.990 / 0.989 / 0.999 / 0.980 of main's time
+(Zen 4 test system, AVX-512, same linker, three rounds): 0.990 / 0.989 / 0.999 / 0.980 of main's time
 at 1 / 2 / 4 / 8 threads (aggregate), against 0.981 / 0.997 / 0.997 / 0.988 for main's
 binary timed twice; the geomean over the 160 file and thread cells is 0.990 for both. With
 section-shuffled links (main and this code each at three seeds, main also unshuffled; 24
@@ -204,7 +204,7 @@ copies, and the AVX2 writers run an instance without the lookup; before that cha
 feature added 0.165% there and the AVX-512 lookup 0.200%.
 
 Absolute one-thread speeds differ more than the ratios: SI-HDR with tables off decodes at
-205 MPx/s on r7900x and 36 MPx/s on the M4 Pro (u8 KADID-10k 243 and 61, f32 IRCCyN 175
+205 MPx/s on Zen 4 test system and 36 MPx/s on the M4 Pro (u8 KADID-10k 243 and 61, f32 IRCCyN 175
 and 56). The M4 profile puts 90% of the time in the lossless row decoder
 (`v1::decode_row`); the cause is not established here.
 
@@ -212,9 +212,9 @@ and 56). The M4 profile puts 90% of the time in the lossless row decoder
 
 External study archive `value_table_2026-10-15/` (verified 2026-10-15): `native/` and `native2/` (sizes,
 `summarize_native.py`), `timing/` (per-process decode
-timings: `r7900x-scalar-output.tsv` for the first version, `r7900x-block-lookup.tsv`,
-`mac-block-lookup.tsv`, `r7900x-table-sizes.tsv` with its file list, `r7900x-encode.tsv`,
-`r7900x-regular-maps-vs-main.tsv`; `files-*.txt` list the files, each id the first 12 hex digits of the
+timings: `Zen 4 test system-scalar-output.tsv` for the first version, `Zen 4 test system-block-lookup.tsv`,
+`mac-block-lookup.tsv`, `Zen 4 test system-table-sizes.tsv` with its file list, `Zen 4 test system-encode.tsv`,
+`Zen 4 test system-regular-maps-vs-main.tsv`; `files-*.txt` list the files, each id the first 12 hex digits of the
 SHA-256 of the image's library path; `vt_time.sh` ran them and `vt_sum.py` summarizes them).
 The encoded files and pixels those timings decoded (`<id>.off.imi`, `<id>.auto.imi` with the
 first encoder's choices, `<id>.raw`, 200 images of five sets) are archived under

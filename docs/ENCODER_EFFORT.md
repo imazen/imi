@@ -5,7 +5,7 @@ Both encoders accept finite `f32` effort in **0..=10**, including fractions.
 validates it before allocating image scratch. NaN, infinities and out-of-range
 values return `InvalidInput`.
 
-Default **7.5** follows the [36-image native policy evaluation](EVAL_FAST_DEFAULT_2026-10-04.md).
+Default **7.5** follows the [36-image native policy evaluation](archive/EVAL_FAST_DEFAULT_2026-10-04.md).
 Lossless encode throughput improves 1.26× at +0.65% complete-file bytes; lossy q90
 improves 1.036× at +0.29% bytes with compact streams enabled. These are geometric
 means on the exposed RGB8 set, with unchanged pixels, not general HDR claims.
@@ -171,7 +171,7 @@ not effort budgets, predictor choices, reference behavior or stream syntax.
 The full-search implementation remains the unit-test oracle across slot depths,
 alpha/HI–LO slots, decorrelations, lane tails and nonzero stripe origins.
 
-The [current three-photo comparison](../benchmarks/fixed_w_encode_2026-10-12/README.md)
+The current three-photo comparison
 measures effort 0 at 16.4 → 20.0 MPx/s with identical encoded files. Higher-effort
 changes are within observed timing noise. This does not establish QOI parity
 or replace the historical broader policy evaluation.

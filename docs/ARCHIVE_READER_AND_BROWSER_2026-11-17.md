@@ -44,7 +44,7 @@ but **not the viewer's actual transport behavior**. Its same-URL queue, validato
 HEAD discovery, CORS preflights and application compressed cache were absent.
 Do not use that cache delta as a complete viewer-level single/split verdict.
 
-The new [14-row witness](../benchmarks/viewer_transport_2026-11-17.tsv) imports
+The new 14-row witness imports
 HttpRangeSource from the deployed immutable bundle 6a2b3177c9a57361. It uses
 cache default, the worker's automatic capacity, eight application admission
 slots, multipart off, same-URL serialization, response/ETag validation and the
@@ -168,7 +168,7 @@ No part size or application HTTP-limit change is adopted here.
 
 ## Receipt
 
-[Raw evidence](../benchmarks/archive_reader_2026-11-17.pointer.md) retains native
+Raw evidence retains native
 logs/binary, both browser attempts, failed logging pilot, exact bodies and source
 snapshots. The final 14 rows and all 88 native checks pass. Reader source is
 qualified independently of the deployed older browser codec. Host holder

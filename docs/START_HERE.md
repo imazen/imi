@@ -1,19 +1,20 @@
 # Using IMI V4
 
-Start with the [README](../README.md) for the browser demonstrations, Rust
-example, and archive CLI. Ordinary writers emit V4.
+[Build the workspace or install a CLI](BUILDING.md). The [IMI API guide](API_SURFACE.md)
+covers native samples, Cargo features, and the common codec adapter.
 
-| Task | Guide |
+| What you want to do | Where to start |
 | --- | --- |
-| Choose lossless, Quick, or lossy coding | [Sample formats](SAMPLE_TYPES.md), [lossy coding](LOSSY.md), [Quick](QUICK_PIXELS.md) |
-| Read crops, tiles, or reduced-resolution views | [Native images and pyramids](PLANES_AND_ROI.md#native-original-and-pyramid-views-v4), [region reads](UNIT_TABLE_AND_ROI.md) |
-| Encode or decode with bounded I/O | [Streaming and archives](STREAMING_AND_SETS.md), [decoder budgets](DECODE_RESOURCE_POLICY.md), [zencodec adapters](ZENCODEC.md) |
-| Store multiple images and metadata | [Frames and pages](FRAMES_AND_INTRA.md), [structured metadata](STRUCTURED_DATA.md), [science metadata](SCIENCE_METADATA.md) |
-| Pack and browse an IQA dataset | [Archive guide](../imij-set/README.md), [IQA browser](../tools/imij-wasm/web/README.md#iqa-archive-browser) |
-| Verify files and inspect codestreams | [Strict validation](VALIDATION.md), [Codestream Atlas](CODESTREAM_VIS.md) |
-| Implement a reader | [V4 wire specification](../SPEC_V4.md), [archive format](../imij-set/FORMAT.md) |
+| Read or write the entire primary image in memory | `imij::decode` and `ImiEncoderConfig` in the [API guide](API_SURFACE.md). Use `decode_into` when you own the output buffer. |
+| Read a crop of the primary image | `RegionReader` in the [region guide](PLANES_AND_ROI.md). It uses positional reads to get the required encoded units. |
+| Read an existing reduced level or named view inside one image file | `PlaneSetReader` in the [native pyramid guide](PLANES_AND_ROI.md#native-original-and-pyramid-views-v4). Choose a stored level and then a region. |
+| Encode or decode native planar components such as subsampled YCbCr | [`Feature::Planar` and its wire declaration](../SPEC_V4.md). Use `PlanarInfo` and `PlaneSlice` to describe components, sampling, and siting. |
+| Pack many images or blobs, or select a pyramid level stored as an archive entry | [imij-set](../imij-set/README.md). Select the archive level and open its entry source before passing it to the image reader. |
+| Write or query typed columns | [imij-table](../imij-table/README.md) and the [tabular convention](TABULAR_CONVENTION.md). Enable Arrow interoperability if needed. |
+| Stream rows, pages, or frames | [Streaming](STREAMING_AND_SETS.md), [frame and page controls](FRAMES_AND_INTRA.md), and [decoder budgets](DECODE_RESOURCE_POLICY.md). |
+| Attach structured or scientific metadata | [Structured data](STRUCTURED_DATA.md) and [scientific metadata](SCIENCE_METADATA.md). |
+| Verify a whole file or implement a reader | [Strict validation](VALIDATION.md), the [V4 wire specification](../SPEC_V4.md), and the [archive format](../imij-set/FORMAT.md). |
 
-[Implementation coverage](V4_IMPLEMENTATION.md) records the tested feature
-combinations and open qualification work. [Shipping status](SHIPPING_STATUS.md)
-tracks the release gates. The [archive](archive/README.md) collects earlier
-format references and research.
+For compression choices, see [lossy coding](LOSSY.md), [Quick lossless](QUICK_PIXELS.md),
+and [sample types](SAMPLE_TYPES.md). For release qualification, see
+[shipping status](SHIPPING_STATUS.md) and [implementation coverage](V4_IMPLEMENTATION.md).

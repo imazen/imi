@@ -31,7 +31,7 @@ the caller and partitions larger raw rasters into contiguous bands. Packet
 units retain dynamic scheduling because their reconstruction costs can differ
 across the image. Checksum workers are accounted for separately. This policy
 is an implementation choice, with measured allocation/reused-buffer tradeoffs
-in the [locality study](../benchmarks/quick_pixels_locality_2026-10-14.md).
+in the locality study.
 
 The same `ImiEncoderConfig::quick()` drives the zencodec job and, through
 `FrameConfig::new`, animation and pages. Generic lossy fidelity is
@@ -92,10 +92,10 @@ The independent oracle adds all storage-width/channel combinations.
 The decoder shares packet reconstruction between its byte-row route and
 fixed pixel slots for RGB8/RGBA8. It tracks cache slots and fills runs without
 changing the packet grammar or crossing row padding. The
-[packet profiling study](../benchmarks/quick_pixels_profiler_2026-10-14.md)
+packet profiling study
 records the QOI comparison, slower cells and remaining attribution limits.
 
-[Production encode/decode and bpp measurements](../benchmarks/quick_pixels_production_2026-10-14.md)
+Production encode/decode and bpp measurements
 compare quick mode with adaptive efforts and zenbitmaps QOI, including browser
 results and the limits of the measured frontier.
 

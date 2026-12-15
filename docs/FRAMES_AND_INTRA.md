@@ -18,7 +18,7 @@ Status 2026-10-03: frames, pages and inter coding are **implemented**
 (`imij/src/frames.rs`, SPEC.md 1.3, docs/LOSSY.md "Keep blocks"). Intra
 prediction beyond what lossless already does was measured as an
 encoder-side experiment only (part b). Measurements:
-[benchmarks/frames_inter_2026-10-03.md](../benchmarks/frames_inter_2026-10-03.md),
+benchmarks/frames_inter_2026-10-03.md,
 ledger entries F1-F3 and W7-W8 in [EXPERIMENTS.md](EXPERIMENTS.md).
 
 ## (a) Frames and pages: what was built
@@ -50,7 +50,7 @@ and empty-frame semantics also remain checked when that frame is reached.
 
 The admission review found that both nested-header errors and frame-control
 errors were being discarded, letting earlier frames decode first. The
-constructor regressions in [the frame tests](../imij/tests/frames.rs) are
+constructor regressions in the frame tests are
 `later_frame_headers_are_admitted_at_construction` (reserved 17, unknown 18,
 63, 64 and 300, malformed headers and known undeclared features),
 `later_frame_controls_are_admitted_at_construction` (unknown presence bit,
@@ -137,7 +137,7 @@ beyond the canvas**.
 | scroll (12 px/frame) | -1.8% | -1.4% | 697 -> 720 |
 | slideshow (identical frames) | unchanged (empty frames either way) | unchanged | unchanged |
 
-Decode on r7900x (Zen 4), encode on r5900xt.
+Decode on Zen 4 test system (Zen 4), encode on Zen 3 test system.
 
 ### Not done, and why
 
@@ -245,12 +245,12 @@ compatibility gate; no new inter predictor or bilevel coding is implemented.
 Bilevel pages in such documents code as Gray u8 with one significant bit (or
 0/255 samples; the encoder finds the bit). On 62 patent pages that is 1.35x
 CCITT G4's bytes and about 2x JBIG2 generic's, with decoding about as fast as
-libtiff's G4 ([BILEVEL.md](../benchmarks/pages_2026-10-08/BILEVEL.md)).
+libtiff's G4 (BILEVEL.md).
 
 ## Z-stacks: pages, inter frames, plane sets (2026-10-08, measured)
 
-[benchmarks/pages_2026-10-08](../benchmarks/pages_2026-10-08/STACKS.md), 17
-public stacks (u16 fluorescence, CT, MRI; f32 simulation), lossless, r7900x:
+benchmarks/pages_2026-10-08, 17
+public stacks (u16 fluorescence, CT, MRI; f32 simulation), lossless, Zen 4 test system:
 
 * Coding slices as animation frames with inter prediction saves 6-8% on thin
   slices with smooth changes (heart MRI, a 168-slice CT) and 0-4.2% on
@@ -262,7 +262,7 @@ public stacks (u16 fluorescence, CT, MRI; f32 simulation), lossless, r7900x:
   plane API.
 * The writer at this study revision did not select 32-bit inter predictors.
   An estimate (each slice coded as
-  its difference from the previous one, [INTER32.md](../benchmarks/pages_2026-10-08/INTER32.md))
+  its difference from the previous one, INTER32.md)
   gives the same gain for the same data in u16 or u32 containers, and on
   smooth float data finds more than predictors 7-9 do (Miranda density
   rounded to f16: -27.4% vs -12.6% for real inter). Proposal, not built: a

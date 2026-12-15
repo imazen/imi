@@ -100,5 +100,5 @@ geometry, channel groups, tables and index counts also matter.
 
 A 32768 × 32768 GrayU8 image was fully decoded and its independently generated
 XXH3-128 pixel checksum verified with zero raster scratch bytes and 4,124 KiB
-maximum RSS on r5900xt. This is one procedural case, not a general memory bound.
-[Commands, binary identities and resource-wrapper output](../benchmarks/strict_validation_2026-10-26.md).
+maximum RSS on Zen 3 test system. This is one procedural case, not a general memory bound.
+Commands, binary identities and resource-wrapper output.

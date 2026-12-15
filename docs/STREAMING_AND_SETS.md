@@ -13,7 +13,7 @@ lookup, streaming latest-wins listing, byte-identical extraction, bounded
 ReadAt views for ROI, checksum-verified compaction and bounded torn-append
 recovery. Unknown-length encoders can write directly into an entry through
 `insert_stream`; the index records its final length and digest afterwards.
-The private [live-entry gate](../benchmarks/video_latency_2026-11-08/live_archive.md)
+The private live-entry gate
 proves decoded bands before later source input and native completion before
 archive commit, including a buffered sink. Its explicit entry announcement is
 an application control; the archive has no per-blob framing and ordinary readers
@@ -27,13 +27,13 @@ The archive implementation has bounded per-leaf string dictionaries and
 width/height, exact-CICP and exact-filename bounds that prune disjoint index
 branches. Filename matches still compare the complete leaf value; typed-attribute
 predicates scan index entries. The
-[CICP overhead study](../benchmarks/set_cicp_2026-10-13.md) measures the
+CICP overhead study measures the
 eight-byte branch addition, and the
-[CICP HTTP study](../benchmarks/set_cicp_http_2026-10-13.md) checks remote
+CICP HTTP study checks remote
 range requests on a LAN. Object manifest CAS and
-cross-object listing remain open. A [same-result HTTP 206 dimension study](../benchmarks/set_dimension_http_2026-10-13.md)
+cross-object listing remain open. A same-result HTTP 206 dimension study
 measures local transport plus fixed response delay; the
-[LAN repeat](../benchmarks/set_dimension_lan_2026-10-13.md) uses separate
+LAN repeat uses separate
 server and client hosts. Neither is a WAN/cloud object-store comparison. The
 archive adds no image pixel kernel or SIMD permutation; tests
 cover append/recovery/index depth and the existing IMI ROI adapter separately.
@@ -119,7 +119,7 @@ The retired native-component experiment used MCU-row bands. Any new native
 component binding must define bounded band publication and interpolation
 dependencies; a full-image coefficient API alone is insufficient. This does
 not reactivate the retired v2 syntax. Current decisions are tracked in
-[the video wire audit](VIDEO_WIRE_DECISIONS.md).
+[the video wire audit](archive/VIDEO_WIRE_DECISIONS.md).
 
 ### First bounded mode: one pass, compression tradeoff accepted
 
@@ -137,7 +137,7 @@ uses caller-owned index scratch. The taller-group forward-raster adapter
 reorders one band at a time through caller-owned seekable scratch. The
 known-size bounded lossy adapter reads a seekable raster in two passes.
 The separate lab one-pass profile follows arriving bands under its documented
-restrictions; see [native streaming](VIDEO_STREAMING_DESIGN.md). The checked
+restrictions; see [native streaming](archive/VIDEO_STREAMING_DESIGN.md). The checked
 Write adapter below also spools file checksums. This is not completion of all #14 modes.
 
 Start with the existing lossless stripe **and column-group** grammar (SPEC
@@ -193,11 +193,11 @@ The forward-only known-size source paths are
 reads one column group at a time without a full-row buffer. The second
 reuses explicit caller-owned scratch for a full-width band and feeds taller
 groups. Both check physical stride and source/index limits before consuming
-input. The [one-row resource study](../benchmarks/group_forward_rows_2026-10-13.md)
-and [band-scratch study](../benchmarks/group_forward_bands_2026-10-13.md)
+input. The one-row resource study
+and band-scratch study
 check exact 1 MP/64 MP/1 GP pixels; the latter also matches the earlier
 indexed writer's complete files and index bytes. On three
-[preserved real-photo crops](../benchmarks/group_forward_real_2026-10-13.md),
+preserved real-photo crops,
 one-row groups at the same 256-column width wrote 31–54% more bytes than
 16-row groups. The band adapter recovers those exact 16-row bytes with
 49,152 bytes of reused scratch per 1024² crop. Neither path bounds an
@@ -264,7 +264,7 @@ row-local; small transforms are chosen by the merge selector under the same whol
 budget narrows the geometry as `encode_lossy` does. Still refused: AQ (a hidden switch) and explicit quantization
 tables. At 1 GP it ran in 41 MB max RSS against 18.4 GB for `encode_lossy`, took 1.29x
 the time and wrote 0.16% more bytes, with identical decoded pixels.
-[Measurements](../benchmarks/bounded_lossy_2026-10-17.md).
+Measurements.
 
 Three entry points share one async core (`lossy::bounded::encode_lossy_bounded_io` over source rows and positioned
 writes and reads on the output, index and checksum streams):
@@ -273,7 +273,7 @@ writes and reads on the output, index and checksum streams):
 - `stream_encode::BoundedLossySession`: sans-IO. The caller answers each step (fill this band's rows, write these bytes
   at this offset, read this scratch range back), so any transport or runtime can drive it without threads. Its bytes
   equal the blocking form's; at 8192² its time matched within run-to-run noise
-  ([measurements](../benchmarks/bounded_lossy_2026-10-17.md#sans-io-session-and-the-async-core)).
+  (measurements).
 - `EncodeRequest::with_scratch` (`ImiEncoderConfig::lossy(q).job().with_scratch(..)`): the zencodec job, with codec-owned heap or temporary-file scratch
   (PR 71, under review).
 
@@ -305,10 +305,10 @@ must match its original decoded samples. Use the existing zenbench PR 33 process
 harness and worst of three for reported timings. Current image source inventory is
 81 references and 10,125 distortions; resolve the dataset path on the executing
 host rather than assuming a fixed mount path. The complete
-[storage and access comparison](../benchmarks/iqa_storage_2026-10-12/README.md)
+storage and access comparison
 verifies all 10,206 images: pristine-reference pages inside imij-set save 24.54%
 versus independent IMI files, including archive and sequence-index overhead.
-The [local SeaweedFS check](../benchmarks/seaweed_cross_image_2026-10-13.md)
+The local SeaweedFS check
 uploads and reads back one complete 126-image group in both forms, also testing
 whole-object Zstd. Reference pages save 25.13% of archived bytes for that group;
 the current single-group entry requires a full 21 MB fetch for a selected image.
@@ -320,14 +320,14 @@ existing multi-GB **32-bit** zensim feature Parquet tables against scientific
 IMI, Parquet, Zarr with Blosc2/Bitshuffle, and SafeTensors with Zstd. Disk size
 is the primary objective; access cost and training impact determine whether a
 smaller representation is useful. Another format may be the better choice.
-The [first 32-bit comparison](../benchmarks/scientific_storage_2026-10-13/README.md)
+The first 32-bit comparison
 reconstructed all 944 Float32 feature columns bit-for-bit and measured stored
 sizes for IMI, Parquet feature payloads, Zarr with Blosc, separate Blosc2 N-D
 files and SafeTensors with Zstd. It excluded the other 15 Parquet columns, so
 the alternatives are not complete table replacements. The
-[IMI-only region study](../benchmarks/scientific_region_2026-10-13/README.md)
+IMI-only region study
 measured indexed group geometry on one real row group. The
-[matched access study](../benchmarks/scientific_access_2026-10-13/README.md)
+matched access study
 now compares full-feature and 64-column by 1,024-row reads of that same group
 across IMI, Parquet, Zarr/Blosc, Blosc2 N-D and SafeTensors/Zstd, with exact
 Float32 bits. Its warm-cache Python paths and IMI slice/region paths are not
@@ -410,7 +410,7 @@ generated synthetic source. The gigapixel encode took 28.704124971 seconds.
 These are synthetic encoder observations, not real-photo compression results.
 All three files passed full streamed pixel verification; the independent oracle
 also verified the 1024² file.
-[Preserved evidence and provenance limits](../benchmarks/group_encoder_2026-10-12/data.pointer.md)
+Preserved evidence and provenance limits
 are recorded with the original measurements.
 
 Example (a group-addressable producer supplies each requested rectangle):
@@ -480,7 +480,7 @@ Lossy mode and source reordering remain separate work. File checksums use the
 checked adapter below. The original
 no-index session and writer retain their byte stream and allocation policy.
 
-[Validation and indexed gigapixel resource observations](../benchmarks/group_index_2026-10-12.md)
+Validation and indexed gigapixel resource observations
 are bound to `c27a3a89`; they do not extend the old basic-writer timings.
 
 ### Growing dimensions

@@ -43,6 +43,6 @@ The feature detects disagreements with reference reconstruction; a common bug
 shared by encoder reconstruction and decoder can still pass. XXH3 is not an
 authentication mechanism.
 
-The [measured cost report](../benchmarks/pixel_checksum_2026-10-11/README.md)
+The measured cost report
 records synthetic-grid slice/streaming decode and additive finalizer costs,
 with the corresponding correctness evidence and measurement limits.

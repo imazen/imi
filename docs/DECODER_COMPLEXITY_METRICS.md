@@ -12,7 +12,7 @@ them into one weighted score would hide choices such as fewer tags introducing
 more state. No universal difficulty weights or acceptance thresholds are set.
 
 Reproduce with `just v4-decoder-complexity --json`. The small
-[receipt](../benchmarks/decoder_complexity_2026-11-12.json) records input
+receipt records input
 XXH3-128 identities, per-function counts, the reviewed constraint inventory and
 the finite witnesses. No codec execution, timing or new image data is involved.
 
@@ -131,7 +131,7 @@ Shared stripe ownership is `[1,1,3]`; the middle stripe is consumed by units
 1, 2 and 3. Retention after successive units is `[0,1,1,0]`. Unit-local packing
 eliminates those dependencies while adding one independent stripe in this geometry.
 These are calculated ownership counts, not memory estimates or a population
-result. The existing [historical study](../benchmarks/exact_blocks_per_unit_2026-10-11/README.md)
+result. The existing historical study
 supplies the actual size/speed tradeoff; these structural counts do not replace it.
 
 The same approach can derive DC-span fan-out and retention directly from each

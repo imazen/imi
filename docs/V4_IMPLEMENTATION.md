@@ -90,7 +90,7 @@ policy. The Rust reader requires both memory-only attestations,
 interactive approval, and a durable audit acknowledgement before opening
 the nested archive. The transport and audit endpoint are supplied by the
 application. The encryption prototype remains available at `d4d040ec`
-with its [historical timings](../benchmarks/sealed_scope_access_2026-11-20.md).
+with its historical timings.
 A future profile can define encrypted blob framing.
 
 Native archive tests pass with default features and with BLAKE3 and SHA-2
@@ -174,7 +174,7 @@ public-key verification remain deferred.
   matched V3/V4 performance remain unqualified.
 - Historical Quick 8-worker photo speed fell 721.41 to 440.47 MP/s. It remains
   unresolved. Group-local dense settings now have a matched V4 size and
-  [decode study](../benchmarks/v4_range_settings_2026-11-19.md). Optional
+  decode study. Optional
   scoped-check throughput remains unmeasured.
 
 Live dependency check on 2026-11-18: zencodec main remains 119f3133 and
@@ -190,7 +190,7 @@ Metadata remux now uses the declared V4 header and DATA driver. Recompression
 preserves interpretation, exact reconstructed pixels, framed pixel objects and
 their local digests, then rebuilds encoded-file checksums. Lossless and lossy
 cases, with encoded checksums enabled and disabled, pass the new idempotent remux
-regression. The seven selected metadata unit tests pass on r7900x (100 s,
+regression. The seven selected metadata unit tests pass on Zen 4 test system (100 s,
 run-heavy peak RSS 3.24 GiB, minimum available 13,593 MiB, peak load 2.69).
 The full regression gates below include this repair and the completed admission,
 inspection, progress and retained-wire corrections.
@@ -238,23 +238,23 @@ changed behavior or a specific remaining correctness/resource concern.
 **The base production V4 code and local integration are available for review in PR92.**
 The [2026-11-17 pre-freeze requirements](V4_PREFREEZE_NATIVE_DIRECTORIES_AND_PIXEL_SUMS.md)
 add scoped decoded-pixel check lists and native pyramid-directory work.
-[Counted checks](#counted-scoped-checks-2026-11-17) are now integrated separately
+[Counted checks](#counted-scoped-checks--2026-11-17) are now integrated separately
 from the earlier base-V4 evidence. Cryptographic verification remains deferred; opaque signature-capable framing
 is available. Native view/paging/forward extensions are implemented separately
 from the earlier base receipts. The native Explorer/producer route has a local
 qualification below. Public assets still need their own qualification.
 The pyramid preparer now reserves native catalog key 0 and starts tile keys at 1;
 generic archive key 0 remains data. The separate
-[30-cell Wasmtime hash pilot](PIXEL_HASH_WASM_2026-11-17.md) informs algorithm
+[30-cell Wasmtime hash pilot](archive/PIXEL_HASH_WASM_2026-11-17.md) informs algorithm
 selection without changing the production hash pin or persistent IDs.
 The public gigapixel/Atlas validation exercise remains outstanding; its separate
 completion gate and current deployment observations are recorded below.
 The owner also requires pre-freeze review of decoder performance, archive
-access/filtering and manifests; [the current triage](V4_REVIEW_TRIAGE_2026-11-16.md)
+access/filtering and manifests; [the current triage](archive/V4_REVIEW_TRIAGE_2026-11-16.md)
 separates proven correctness repairs from those unresolved design decisions.
-The [current native decode baseline](../benchmarks/v4_decode_2026-11-16.md)
+The current native decode baseline
 now records 492 accepted x86 file/worker cells on 123 fresh V4 files.
-The [worker-discovery candidate](../experiments/v4-worker-discovery-20261116/README.md)
+The worker-discovery candidate
 is preserved as an experimental patch; it has not changed this production
 runtime or established a general no-regression result.
 The full native gate passes on x86 and ARM. The original 170 failures in 53
@@ -318,9 +318,9 @@ Final module identities use **XXH3-128**:
 | WASI engine | 4,869,699 | `1da18d19a38b9e6b951d1b1fa62ea230` |
 
 Complete logs and bounded fixture/module artifacts remain under
-`~/tmp/imi-v4-browser-20261114/` on r7900x and r5900xt,
-`~/tmp/imi-v4-20261113/` on r5900xt, and
-`~/tmp/imi-v4-final-20261114-fd375f41/` on mac. `just v4-workspace-test`,
+`~/tmp/imi-v4-browser-20261114/` on Zen 4 test system and Zen 3 test system,
+`~/tmp/imi-v4-20261113/` on Zen 3 test system, and
+`~/tmp/imi-v4-final-20261114-fd375f41/` on the macOS test system. `just v4-workspace-test`,
 `v4-workspace-clippy`, `v4-admission-test`, `v4-rust-test-i686`,
 `v4-rust-check-core`, `v4-browser-fixtures`, `v4-browser-test`,
 `v4-viewer-test` and `site-package-v4` name reproducible gates with explicit
@@ -328,7 +328,7 @@ source/output directories. These retained artifacts are local; no metric maps,
 additional corpus download or storage-server mirror was created.
 
 The complete, undeployed site stage is
-`~/tmp/imi-v4-site-20261114-ship/` on r5900xt: 128 files, including 40 retained
+`~/tmp/imi-v4-site-20261114-ship/` on Zen 3 test system: 128 files, including 40 retained
 Atlas examples and eight V4 examples. Its `BUILD.json` identifies the frozen
 codec source above. `site-check` and `check-site-package` pass, including changed
 origin/document identities, old-bundle byte preservation and collision refusal.
@@ -412,7 +412,7 @@ selected runs, reduces the batch if compressed working admission fails, and
 reconciles every tile separately before scheduling its independent groups.
 Lossy tiles retain the previous single-tile policy. Every fetched tile still undergoes
 its existing directory, object, tile and applicable outer integrity checks.
-[Measured controls and qualification limits](ARCHIVE_NETWORK_2026-11-16.md)
+[Measured controls and qualification limits](archive/ARCHIVE_NETWORK_2026-11-16.md)
 remain the authority for performance claims.
 
 Native x86 workspace verification of this policy: 1464 passed,
@@ -514,7 +514,7 @@ V4 does not introduce alternate default values or a second merged kernel.
 
 Source `79261a3421bc0b93b3ec8f6cb08d38fee984a8d8` passes the complete fast-release
 native library gate: **587 passed, zero failures, four unchanged ignores**.
-Log: `~/tmp/imi-v4-20261113/reconstruction.library.1.log` on r5900xt.
+Log: `~/tmp/imi-v4-20261113/reconstruction.library.1.log` on Zen 3 test system.
 Resource receipt: `rc=0 130s | peak-RSS 2.70GiB | min-avail 44937MiB |
 peak-load 3.65`. This is build/test evidence, not a decoder speed or RSS result.
 The current shared dependency main tips were checked on 2026-11-13 and match
@@ -529,7 +529,7 @@ reconstruction.coredecode.1.log: run-heavy: done rc=0 5s | peak-RSS 0.51GiB | mi
 reconstruction.coreencode.1.log: run-heavy: done rc=0 7s | peak-RSS 0.69GiB | min-avail 46859MiB | peak-load 1.36
 ```
 
-Frozen normal-release test binary on r5900xt:
+Frozen normal-release test binary on Zen 3 test system:
 `~/tmp/imi-v4-20261113/frozen/normal-143f608e-c93908d5248d1643cbb07b92708ec533`,
 102,560,432 bytes, XXH3-128 `c93908d5248d1643cbb07b92708ec533`.
 The profile is debug1, one codegen unit and thin LTO, with locked
@@ -598,7 +598,7 @@ eventually denies another definition; releasing them permits the failed ID to
 be retried. This checks planned live ownership, not allocator RSS. Framed input
 and actual parse/work remain cumulative and are never refunded by model expiry.
 
-Logs on r5900xt:
+Logs on Zen 3 test system:
 `~/tmp/imi-v4-20261113/lossy-{pixels.test.5,setup.library.1,setup.clippy.4,setup.coredecode.2,setup.coreencode.2,setup.i686.2}.log`.
 Native binary receipt: `lossy-setup.binary.json` in that directory; mutable
 Cargo binary 27,208,488 bytes, XXH3-128
@@ -662,7 +662,7 @@ table selectors) are exercised. This is not a rate, reconstructed-quality or
 pixel-route result. Unknown banks, truncated definitions, denied working
 capacity, invalid strides and cancellation reject.
 
-Logs on r5900xt:
+Logs on Zen 3 test system:
 `~/tmp/imi-v4-20261113/ac.{test.1,library.1,clippy.1,coredecode.1,coredecode.2,coreencode.1,i686.1}.log`.
 
 ```text
@@ -708,7 +708,7 @@ AC Huffman scratch correction and passes all **50 V4 tests** natively and on
 i686, with strict native/no_std encode/decode Clippy. The correction changes
 only the AC working plan; it leaves the previously checked arithmetic intact.
 
-Logs on r5900xt: `~/tmp/imi-v4-20261113/rect.{library.1,test.2,clippy.2,coredecode.1,coreencode.1,i686.1}.log`.
+Logs on Zen 3 test system: `~/tmp/imi-v4-20261113/rect.{library.1,test.2,clippy.2,coredecode.1,coreencode.1,i686.1}.log`.
 
 ```text
 native library: rc=0 129s | peak-RSS 2.71GiB | min-avail 44552MiB | peak-load 3.16
@@ -752,7 +752,7 @@ singleton edges, every plan code, complete-prefix validation before callbacks,
 unknown IDs, cancellation and denied capacity/work. Existing numeric tile
 read/worker witnesses are included. No throughput claim follows from these.
 
-Logs on r5900xt:
+Logs on Zen 3 test system:
 `~/tmp/imi-v4-20261113/settings.{test.3,clippy.1,coredecode.1,coreencode.1,i686.1}.log`.
 The native fast-release binary is 26,767,088 bytes, XXH3-128
 `cd2f2e3631868b0112b237b50bcfe6fc`; `settings.binary.json` records its compiled
@@ -811,7 +811,7 @@ first 9 by 7 group. This does not allocate that canvas. The previous native
 i686 attempt failed at linking because the host lacks 32-bit libc; the
 retained cross-container run executes the actual 32-bit tests.
 
-Logs on r5900xt: `~/tmp/imi-v4-20261113/header.i686.{1,2}.log` and
+Logs on Zen 3 test system: `~/tmp/imi-v4-20261113/header.i686.{1,2}.log` and
 `header.clippy.1.log`. The controlled cross run uses an immutable Rust 1.99.1
 SDK, four CPUs, an 8 GiB Docker memory limit without swap and low priority.
 Its host wrapper reports `rc=0 91s | peak-RSS 0.08GiB | min-avail 44667MiB |
@@ -869,7 +869,7 @@ The shared header reader also now uses the ordinary prefix wrapper in its legacy
 instantiation, preserving the strict decoder-only no_std build without a dead-code
 allowance. No decoder throughput or RSS claim follows from these receipts.
 
-Logs on r5900xt: `~/tmp/imi-v4-20261113/file.{test.1,test.2,library.1,coredecode.2,coreencode.1}.log`.
+Logs on Zen 3 test system: `~/tmp/imi-v4-20261113/file.{test.1,test.2,library.1,coredecode.2,coreencode.1}.log`.
 
 ```text
 native library: rc=0 111s | peak-RSS 2.62GiB | min-avail 44433MiB | peak-load 2.98
@@ -905,7 +905,7 @@ finished pipe result afterward. Destination failures poison the writer;
 insufficient output/scratch limits and scratch read failures cannot report
 successful finalization. No older expectation is weakened.
 
-Logs: `~/tmp/imi-v4-20261113/writer.{test.1,clippy.1,i686.1}.log` on r5900xt.
+Logs: `~/tmp/imi-v4-20261113/writer.{test.1,clippy.1,i686.1}.log` on Zen 3 test system.
 
 ```text
 native new writer tests: rc=0 70s | peak-RSS 2.68GiB | min-avail 44478MiB | peak-load 2.70
@@ -930,10 +930,10 @@ partition coverage, stable IDs, physical non-raster order, invalid geometry and
 extreme skinny grids. No entropy or pixel decoder coverage is implied.
 
 Commands: `just v4-rust-test TARGET LOG` and `just v4-rust-clippy TARGET LOG`.
-Complete retained logs on r5900xt are
-`/home/lilith/tmp/imi-v4-20261113/{objects.test,layout.clippy,objects.clippy}.log`.
+Complete retained logs on Zen 3 test system are
+`~/tmp/imi-v4-20261113/{objects.test,layout.clippy,objects.clippy}.log`.
 The current object test run includes the five layout tests; its receipt follows.
-Live stage and identities are in `/home/lilith/tmp/imi-v4-20261113/PROGRESS.json`.
+Live stage and identities are in `~/tmp/imi-v4-20261113/PROGRESS.json`.
 
 ```text
 test: rc=0 272s | peak-RSS 3.71GiB | min-avail 43082MiB | peak-load 1.49
@@ -978,7 +978,7 @@ witnesses with opaque synthetic child bodies, not production pixel, real-pipe,
 HTTP or parallel-decode measurements. Shared root models remain separately
 indexed dependencies. Actual pixel routes remain required by the matrix above.
 
-Complete logs: `/home/lilith/tmp/imi-v4-20261113/tiles.{test.2,clippy.1}.log`.
+Complete logs: `~/tmp/imi-v4-20261113/tiles.{test.2,clippy.1}.log`.
 The test build disables LTO, uses 16 codegen units and incremental compilation;
 there is no codec speed claim from that build. Final integration still requires
 the ordinary release configuration.
@@ -1011,7 +1011,7 @@ The current borrowed implementation scans the compact index, charging every
 visit. It is not constant-time random access or a measured HTTP implementation;
 a separately admitted lookup accelerator remains an implementation option.
 
-Logs: `/home/lilith/tmp/imi-v4-20261113/{index.test.1,index.clippy.2}.log`.
+Logs: `~/tmp/imi-v4-20261113/{index.test.1,index.clippy.2}.log`.
 Tests use the same explicitly fast build profile as the tile component.
 
 ```text
@@ -1048,7 +1048,7 @@ temporary working-capacity reservation. This is planned admission, not RSS.
 Unknown banks, malformed/truncated definitions, invalid output strides and
 cancellation reject; the complete model-lifetime driver remains missing.
 
-Logs: `/home/lilith/tmp/imi-v4-20261113/{numeric.test.3,numeric.clippy.1,numeric.library.release.1}.log`.
+Logs: `~/tmp/imi-v4-20261113/{numeric.test.3,numeric.clippy.1,numeric.library.release.1}.log`.
 
 ```text
 focused (fast profile): rc=0 53s | peak-RSS 2.20GiB | min-avail 44724MiB | peak-load 2.57
@@ -1097,7 +1097,7 @@ front/tail directory/file integration, final reconciliation and encoded-domain
 migration remain missing. Its component API does not claim aggregate admission
 for independently budgeted worker sessions or complete-file validation.
 
-Logs: `/home/lilith/tmp/imi-v4-20261113/{payload.test.2,payload.library.release.1,payload.clippy.2,payload.core.decode.1,payload.core.encode.1}.log`.
+Logs: `~/tmp/imi-v4-20261113/{payload.test.2,payload.library.release.1,payload.clippy.2,payload.core.decode.1,payload.core.encode.1}.log`.
 
 ```text
 focused (before the final added bank-rejection witness): rc=0 54s | peak-RSS 2.16GiB | min-avail 44724MiB | peak-load 2.24
@@ -1147,7 +1147,7 @@ using both fixed-model lossless and Quick coding. Earlier whole-library
 normal-release receipts remain source-specific; no new current whole-library
 count is inferred from the focused results.
 
-Logs: `/home/lilith/tmp/imi-v4-20261113/{storage.test.3,storage.clippy.1,storage.core.decode.1,storage.core.encode.1}.log`.
+Logs: `~/tmp/imi-v4-20261113/{storage.test.3,storage.clippy.1,storage.core.decode.1,storage.core.encode.1}.log`.
 
 ```text
 focused: rc=0 45s | peak-RSS 2.05GiB | min-avail 44730MiB | peak-load 2.37
@@ -1182,7 +1182,7 @@ The native oracle now routes all 42 baseline source/coder/AQ/restart configurati
 through real V4 headers, object streams and tail directories, checking every
 output bit and strided padding. It also retains every ready job beyond complete
 traversal and registry destruction before decoding. Focused native log:
-`~/tmp/imi-v4-20261113/lossy-file.test.2.log` on r5900xt.
+`~/tmp/imi-v4-20261113/lossy-file.test.2.log` on Zen 3 test system.
 
 ```text
 rc=0 71s | peak-RSS 2.73GiB | min-avail 44946MiB | peak-load 3.04
@@ -1226,7 +1226,7 @@ three columns, both AC coders, AQ off/on and keep off/on (eight configurations).
 Kept pixels use an explicit strided native reference; omitting it rejects.
 These checks retain source-native entropy and quantizer parameters.
 
-Focused native logs on r5900xt:
+Focused native logs on Zen 3 test system:
 
 ```text
 lossy-mixed.test.1.log: rc=0 71s | peak-RSS 2.72GiB | min-avail 44959MiB | peak-load 2.72
@@ -1251,7 +1251,7 @@ still recomputes every source/table identity and requires one artifact per row;
 no numerical tolerance, omitted artifact or ignored assertion was introduced.
 Legacy seed-bank compatibility vectors retain their established identities.
 
-The updated gate passes in `bundle-identities.2.log` on r5900xt:
+The updated gate passes in `bundle-identities.2.log` on Zen 3 test system:
 `rc=0 72s | peak-RSS 2.71GiB | min-avail 44779MiB | peak-load 3.30`.
 The subsequent complete native library run passes 598 tests with zero failures
 and the four unchanged ignores; its receipt is recorded with migration below.
@@ -1335,7 +1335,7 @@ production source, with table-content lookup rather than source-location lookup.
 Native test binary receipt `~/tmp/imi-v4-20261113/migrate.binary.json` names
 the earlier full-regression source, build profile and mutable Cargo output:
 27,497,512 bytes, XXH3-128 `b8adc27d050ec66ef5a8fd1982e64e44`. Logs and
-receipts live on r5900xt under `~/tmp/imi-v4-20261113/`. No speed, decoder-RSS,
+receipts live on Zen 3 test system under `~/tmp/imi-v4-20261113/`. No speed, decoder-RSS,
 ARM/browser or complete-V4 claim follows from these checks.
 
 
@@ -1767,8 +1767,8 @@ opaque. Production Rust remains the pixel and model-expansion implementation.
 Compiled source `90a280d96f0e799b8686bf61a1d17c0c027cd8ee` passes 619 native
 library tests (four existing ignores unchanged), all 85 V4 i686 tests, strict
 native Clippy and decoder/encode no_std Clippy. The independent Python control
-audit passes all 17 checks. Retained logs on r5900xt:
-`/home/lilith/tmp/imi-v4-20261113/model-index.*.log`.
+audit passes all 17 checks. Retained logs on Zen 3 test system:
+`~/tmp/imi-v4-20261113/model-index.*.log`.
 
 ```text
 native: rc=0 132s | peak-RSS 3.16GiB | min-avail 44250MiB | peak-load 5.92
@@ -1853,7 +1853,7 @@ no_std decoder: rc=0 5s | peak-RSS 0.56GiB | min-avail 46987MiB | peak-load 2.88
 no_std encode: rc=0 7s | peak-RSS 0.72GiB | min-avail 46821MiB | peak-load 2.73
 ```
 
-Retained logs: `/home/lilith/tmp/imi-v4-20261113/sparse-lossy.{library.1,coredecode.1,coreencode.1}.log`.
+Retained logs: `~/tmp/imi-v4-20261113/sparse-lossy.{library.1,coredecode.1,coreencode.1}.log`.
 Native strict Clippy found an empty line after a native-component cfg attribute
 in the copied API comments; that documentation-only correction is being rechecked.
 Legacy positional-reader integration and i686 checks remain pending for this
@@ -1925,7 +1925,7 @@ it passes for bounded/open DATA with both numeric coders. This does not qualify 
 native focused: rc=0 115s | peak-RSS 3.36GiB | min-avail 44088MiB | peak-load 3.22
 ```
 
-Log: `/home/lilith/tmp/imi-v4-20261113/unindexed-roi.test.1.log` on r5900xt.
+Log: `~/tmp/imi-v4-20261113/unindexed-roi.test.1.log` on Zen 3 test system.
 
 Final compiled source `caa3a2def42004e0694abbcb101fe55d53b47fa3` passes all
 90 V4 tests natively and on i686. Strict native Clippy and decoder-only/encode
@@ -1940,7 +1940,7 @@ no_std decoder: rc=0 5s | peak-RSS 0.56GiB | min-avail 47102MiB | peak-load 0.92
 no_std encode: rc=0 7s | peak-RSS 0.72GiB | min-avail 46767MiB | peak-load 0.92
 ```
 
-Logs on r5900xt: `/home/lilith/tmp/imi-v4-20261113/unindexed-roi.{test.2,i686.1,clippy.2,coredecode.1,coreencode.1}.log`.
+Logs on Zen 3 test system: `~/tmp/imi-v4-20261113/unindexed-roi.{test.2,i686.1,clippy.2,coredecode.1,coreencode.1}.log`.
 Native Clippy reused its unchanged compiled source; Docker child RSS is excluded
 from the i686 wrapper receipt and has its own 8 GiB hard/no-swap cap. These are
 correctness/access/build checks, not speed or decoder process-memory measurements.
@@ -2010,7 +2010,7 @@ i686: rc=0 117s | peak-RSS 0.08GiB | min-avail 44363MiB | peak-load 3.11
 native Clippy: rc=0 9s | peak-RSS 0.98GiB | min-avail 46491MiB | peak-load 0.66
 ```
 
-Logs on r5900xt: `/home/lilith/tmp/imi-v4-20261113/frame-records.{library.1,integrations.3,i686.1,clippy.4}.log`.
+Logs on Zen 3 test system: `~/tmp/imi-v4-20261113/frame-records.{library.1,integrations.3,i686.1,clippy.4}.log`.
 The wrapper RSS excludes Docker children, with their separate 8 GiB hard/no-swap
 cap. These are correctness/build receipts, not codec speed or process-RSS claims.
 The no_std checks found an unused direct session accessor; its original std-only
@@ -2045,7 +2045,7 @@ explicit metadata-only numeric tile adapter still refuses collections.
 The current native focused gate passes 96 tests, including new mixed and uniform
 HDR pages, dependent animations, V4 children in a V3 outer file, previews, gain
 maps, checksum on/off, owned/borrowed reconstruction, depth denial, byte-stable
-re-upgrade and primary sparse crops at 1/2/4/8 workers. Logs on r5900xt:
+re-upgrade and primary sparse crops at 1/2/4/8 workers. Logs on Zen 3 test system:
 `~/tmp/imi-v4-20261113/collections.test.3.log`.
 `run-heavy: done rc=0 98s | peak-RSS 3.40GiB | min-avail 44061MiB | peak-load 3.36`.
 This is build/test resource evidence, not codec speed or decoder memory.
@@ -2056,7 +2056,7 @@ adapters. The top-level entire-V4 completion gate remains open.
 The same Rust inputs pass all 96 V4 tests on i686, all 100 existing frame/sequence/
 region integration tests and all eight existing V2/V3 migration tests. Strict
 native and true no_std decoder/encoder Clippy pass. No old expectation changed.
-Logs share `~/tmp/imi-v4-20261113/collections.` on r5900xt:
+Logs share `~/tmp/imi-v4-20261113/collections.` on Zen 3 test system:
 
 ```text
 i686.1.log: rc=0 151s | wrapper peak-RSS 0.08GiB | min-avail 44351MiB | peak-load 3.84
@@ -2085,7 +2085,7 @@ The focused native gate passes 98 V4 tests. Added witnesses compare the retained
 V2 plane-set seed's complete levels/attachments and new lossless/both-lossy-coder
 clipped tiles, ROI crops/padding, cSUM on/off, primary threaded ROI, direct builder
 extension and byte-stable re-upgrades. No raster is reconstructed by migration.
-Log: `~/tmp/imi-v4-20261113/planes.test.3.log` on r5900xt.
+Log: `~/tmp/imi-v4-20261113/planes.test.3.log` on Zen 3 test system.
 `run-heavy: done rc=0 99s | peak-RSS 3.45GiB | min-avail 44003MiB | peak-load 3.23`.
 This is build/test evidence, not decoder performance. Strict native and true
 no_std decoder/encoder Clippy pass after correcting a new module feature gate.
@@ -2130,7 +2130,7 @@ primary callback/reader/feed routes on uniform/mixed pages and animations,
 including Quick and both lossy coders, a 17-byte feed queue, padding, final cSUM
 completion and exact consumed-input accounting.
 
-Native log: `~/tmp/imi-v4-20261113/reference-rows.test.2.log` on r5900xt.
+Native log: `~/tmp/imi-v4-20261113/reference-rows.test.2.log` on Zen 3 test system.
 `run-heavy: done rc=0 99s | peak-RSS 3.48GiB | min-avail 43986MiB | peak-load 3.04`.
 i686: `reference-rows.i686.1.log`,
 `rc=0 128s | wrapper peak-RSS 0.08GiB | min-avail 44212MiB | peak-load 4.10`.
@@ -2183,7 +2183,7 @@ New checked-file witnesses cover both numeric coders, XXH3-64/128, piece log2
 sparse regions, blocking/caller-fed rows, metadata corruption, output denial,
 scratch exhaustion, sticky output failure and preserved scratch Read errors.
 
-Logs on r5900xt under `~/tmp/imi-v4-20261113/`:
+Logs on Zen 3 test system under `~/tmp/imi-v4-20261113/`:
 
 ```text
 forward-checksums.test.1.log: rc=0 101s | peak-RSS 3.41GiB | min-avail 44045MiB | peak-load 2.97
@@ -2237,7 +2237,7 @@ No timing or process-memory conclusion follows from these checks.
 The full native library passes 637 tests with four pre-existing ignores unchanged.
 Strict native and true no_std decoder/encoder Clippy pass. All 23 existing public
 bounded/session/allocation/pass-count/codec tests pass with unchanged assertions.
-Logs on r5900xt under `~/tmp/imi-v4-20261113/`:
+Logs on Zen 3 test system under `~/tmp/imi-v4-20261113/`:
 
 ```text
 bounded-lossy.test.1.log: rc=0 48s | peak-RSS 1.80GiB | min-avail 45589MiB | peak-load 2.03
@@ -2322,7 +2322,7 @@ copy work are admitted before growth. Explicit retired native-component rejectio
 precedes payload parsing, retaining the established failure contract even for a
 header-only input.
 
-Logs on r5900xt under `~/tmp/imi-v4-20261113/`:
+Logs on Zen 3 test system under `~/tmp/imi-v4-20261113/`:
 
 ```text
 default-producers.library.8.log: rc=0 146s | peak-RSS 3.41GiB | min-avail 43837MiB | peak-load 3.32
@@ -2526,7 +2526,7 @@ The no-attachment early-return omission was caught and corrected before landing.
 Strict library Clippy passes. Existing Quick-in-plane production is explicitly
 unsupported and the new tests use supported lossless plane construction.
 
-Receipt on r5900xt: `~/tmp/imi-v4-directories-20261118/`.
+Receipt on Zen 3 test system: `~/tmp/imi-v4-directories-20261118/`.
 `TEST-planes-native-views-3.log`: **113 s**, peak RSS **3.65 GiB**, min available
 41,704 MiB, peak load 3.42. `CLIPPY-views-final.log`: **61 s** including the
 shared build-directory wait, peak RSS **0.97 GiB**, min available 43,189 MiB.
@@ -2598,7 +2598,7 @@ measurement covers compilation/tests and is not a gigapixel writer RSS claim.
 The earlier failing full run (registry declaration omission) is retained;
 its assertion was fixed by supplying the missing normative declarations.
 Further gates and immutable identities are in the
-[receipt pointer](../benchmarks/v4_native_directory_2026-11-18.pointer.md).
+receipt pointer.
 
 Current strict native library Clippy passes (10 s / peak RSS 0.97 GiB), as does
 no_std + alloc encode Clippy (8 s / 0.70 GiB). The wasm32-unknown-unknown
@@ -2654,7 +2654,7 @@ The split layout avoids HEAD and adds 7–9 range GETs across the two observatio
 transport serializes cacheable GETs to the same URL as an application policy.
 This exercise did not measure HTTP/2 or HTTP/3 negotiation, CDN cache hits,
 paired V3/V4 throughput or a real gigapixel source. No split-size or speed
-verdict follows. [Receipts](../benchmarks/v4_native_browser_2026-11-18.pointer.md).
+verdict follows. Receipts.
 
 
 ### Positional batch qualification

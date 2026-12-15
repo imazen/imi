@@ -57,7 +57,7 @@ saving was 156 ms. Both paths retained range, ETag and pixel checks, and all
 515 unsegmented representations have the necessary catalog values.
 
 Raw timings, network events, scripts and controls are in
-`~/tmp/imi-explorer-startup-20261120/` on dev. The browser probe took 62 s
+`~/tmp/imi-explorer-startup-20261120/` on the development system. The browser probe took 62 s
 with 0.18 GiB wrapper peak RSS. The transport check took 20 s and 0.14 GiB.
 
 ### Published offsets startup
@@ -90,7 +90,7 @@ The next dependency to remove is the wait for coordinator Wasm before the
 sidecar GET. A worker can start a bounded foreground sidecar fetch after
 planning a view from the catalog, then verify the digest before parsing the
 offsets. This overlaps the download with Wasm compilation without speculating
-on another quality, level, or payload. See [Wasm decoder size and scope](EXPLORER_WASM_SIZE_2026-11-20.md).
+on another quality, level, or payload. See [Wasm decoder size and scope](archive/EXPLORER_WASM_SIZE_2026-11-20.md).
 
 ### Native Milky Way opening
 
@@ -305,8 +305,8 @@ segmented source already receives length/part geometry from its catalog.
 
 The archive avoids a full sidecar download but pays three dependent index reads
 before payload for first/middle keys. Known length or suffix bootstrap is an
-adapter concern, not a new entropy/image-directory field. The [historical layout
-study](../benchmarks/io_syntax_design_2026-10-19.md) also separates request count
+adapter concern, not a new entropy/image-directory field. The historical layout
+study also separates request count
 from dependency depth, but uses a simulated network clock.
 
 ## HTTP/3 and current Cloudflare policy
@@ -329,11 +329,11 @@ HTTP/3, Origin Range Requests, object names or uploaded objects.
 
 ## Qualification and stopping receipt
 
-The [88-row table](../benchmarks/directory_network_2026-11-17.tsv) retains all
+The 88-row table retains all
 successful observations and warm repeats. All paired encoded-body/page-byte
 checks and nine native pixel checks pass. The initial SigV2 presign 401 and
 two forced QUIC failures remain; SigV4 signing repairs access without changing
-reader contracts. Signed URLs stay outside the [sealed receipts](../benchmarks/directory_network_2026-11-17.pointer.md).
+reader contracts. Signed URLs stay outside the sealed receipts.
 
 No paired A/A, cache purge, controlled packet loss, full-view paint or
 cross-device cohort is claimed. This does not qualify all IQA queries or a
@@ -345,7 +345,7 @@ Run-heavy wrapper receipts: index **4 s / peak RSS 0.20 GiB**; layout **27 s /
 Cache diagnostic **5 s / 0.20 GiB**. Nine-cell native controller **20 s / 0.03 GiB**,
 with remote receipts separate.
 These are wrapper/process scopes, not total browser/decoder memory guarantees.
-i265 holder 2437745 exited and all three locks were independently verified
+test system C holder 2437745 exited and all three locks were independently verified
 unheld at **04:05:05 UTC**. No build, new upload, purge, NAS copy, production wire
 change or deployment occurred. This pass stops with measured cache/round-trip
 trade-offs and a paging recommendation; no further campaign is queued.

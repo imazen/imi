@@ -10,8 +10,8 @@ how to use the records and how the common science formats map onto them.
 The records never change the samples. A decoder that does not know them
 skips them and decodes the same pixels, so they need no profile and add no
 decoder obligations (SPEC section 0). They implement recommendations 2, 4 and
-7 of [SCIENCE_GAPS_2026-10-07.md](SCIENCE_GAPS_2026-10-07.md), and the
-categorical record of [TIFF_HDF5_REVIEW_2026-10-08.md](TIFF_HDF5_REVIEW_2026-10-08.md)
+7 of [SCIENCE_GAPS_2026-10-07.md](archive/SCIENCE_GAPS_2026-10-07.md), and the
+categorical record of [TIFF_HDF5_REVIEW_2026-10-08.md](archive/TIFF_HDF5_REVIEW_2026-10-08.md)
 (ranked item 3).
 
 The [structured-data proposal](STRUCTURED_DATA.md) separates these native

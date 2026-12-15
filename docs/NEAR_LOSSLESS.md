@@ -193,7 +193,7 @@ infinities, subnormals) at every width.
 
 `experiments/science_bitround_2026-10-07` (1024x1024 Gray f32 smooth field,
 ±3 with noise 0.05, 523,034 negative samples, BitRound to nearest), every
-encode decoded bit-exact. Sizes are deterministic; decode speed is r7900x
+encode decoded bit-exact. Sizes are deterministic; decode speed is Zen 4 test system
 (Zen 4), 1 thread, median of 7, under the host lock; the same file measured
 twice in this run differs by up to 5%
 (`benchmarks/near_lossless_2026-10-07/bitround_floatshift_r7900x.txt`).
@@ -311,7 +311,7 @@ encoder-side only and adds no format feature: the files need Lossless 0.1
 
 ### Float recipe measurements
 
-The [float comparison](../benchmarks/float_recipe_2026-10-08/README.md) covers
+The float comparison covers
 14 CF/DEM fields and 54 field/bound combinations, each with near 0, 1, 2 and 4.
 All 216 IMI recipe cases met the binary64 calibration bound. Near 0 produced
 the smallest file in 25 combinations, near 2 in six, and near 4 in 23.
@@ -320,12 +320,12 @@ On the 28 field/bound cells where LERC with zstd met the requested bound, the
 smallest IMI recipe file (calibration sidecar included) was 0.34-0.67 times the
 LERC+zstd file, median 0.46 (computed from the per-cell tables `imij.tsv` and
 `lerc.tsv`, archived outside git: see the
-[pointer](../benchmarks/float_recipe_2026-10-08/DATA.pointer.md)).
+pointer).
 
 The LERC oracle retained every file and measured error at the requested bound,
 without a tolerance. It failed that strict gate in 52 of 108 lossy cases, by
 at most 0.1% of the bound (median 0.006%: binary32 rounding of its output);
-[the full tables](../benchmarks/float_recipe_2026-10-08/summary.md) mark those rows
+the full tables mark those rows
 and exclude them from equal-bound ratios. LERC reconstructs binary32, while
 IMI's guaranteed calibration formula returns binary64. The IMI totals include a
 standalone calibration TSV sidecar, with codestream and sidecar bytes also
@@ -383,10 +383,10 @@ entropy (imij codes each slot with at most 4 contexts; JPEG-LS has 365 plus
 its run mode).
 
 **Decode speed.** imij decodes 5-11x faster than CharLS at one thread
-(lossless, medians on r7900x: 573-587 against 62-108 Mpx/s on 16-bit gray,
+(lossless, medians on Zen 4 test system: 573-587 against 62-108 Mpx/s on 16-bit gray,
 251 against 22 on 16-bit RGB photos). Near-lossless files decode at
 0.93-0.96x the speed of lossless ones on 16-bit plates, fluorescence,
-Sentinel-2 and photos (medians per class and bound, r7900x, 1 thread),
+Sentinel-2 and photos (medians per class and bound, Zen 4 test system, 1 thread),
 although they are 13-61% smaller; SDSS frames decode 1.05-1.11x faster and
 8-bit photos at 1.00-1.02x. With 8 threads (plates and Sentinel-2,
 `summary.md`) near files decode at 0.89-1.09x lossless on 0.8-67 MP images

@@ -1,39 +1,80 @@
-# Building independent source snapshots
+# Build and verify IMI
 
-For compile-cost measurements, run `just audit-builds NEW-OUTPUT-DIRECTORY`
-through the resource wrapper. It builds the native default library, the native
-`std,extended` library and the browser SIMD module in separate empty Cargo target
-directories, saving full logs, Cargo timing reports, maximum RSS and the browser
-artifact hash. Dependencies are already downloaded; this measures cold Cargo
-outputs, not a cold filesystem cache or dependency download.
+Install Rust 1.89 or newer. From the workspace root, build the libraries and
+install either CLI directly from the checkout.
 
-The [2026-10-27 results](../benchmarks/build_audit_2026-10-27.md) and
-[feature assessment](API_SURFACE.md#feature-assessment) distinguish source
-compilation cost from final WASM size. The browser measurement uses stable and
-prebuilt std; it does not replace the pinned-nightly/build-std production recipe.
+```sh
+cargo build --locked --workspace
+cargo install --locked --path imij-set --features cli
+cargo install --locked --path imij-table --bin imitab
+```
 
-Use a separate `CARGO_TARGET_DIR` for each workspace or frozen source tree.
-Do not treat changing the working directory as isolation of Cargo outputs.
+For an application outside the workspace, use a Cargo path dependency on the
+checkout's `imij/`, `imij-set/`, or `imij-table/` directory. For example,
+if the application and the checkout are siblings, put this in the
+application's manifest.
 
-On 2026-10-08, the minimal-feature gate for the seed-study merge
-(`7776a4bc`, including trellis `31c197cd`) reused an older library from the
-profile-review workspace in a shared target. Two unchanged trellis tests
-failed because their linked library had no production trellis. A fresh
-target built from the same source passed all four tests. The failing
-binary's debug strings named the old workspace; its counterpart from the
-fresh target contained the trellis implementation and only the current
-workspace path. The library and integration-test Cargo fingerprint JSON
-values matched between targets despite the different linked binaries.
+```toml
+[dependencies]
+imij = { version = "0.1.0", path = "../imi/imij" }
+```
 
-For comparisons, preserve the source revision and binary hash together.
-If switching sources in a shared target is unavoidable, remove that
-package's inactive Cargo outputs before rebuilding. Keep reference
-binaries outside target directories before cleanup.
+The three 0.1.0 manifests have publication disabled. Path installs and
+dependencies are available before registry publication.
 
-The preserved binaries, hashes and full logs for this investigation are
-under `local-scratch/imij-integration-20261008/seed-minimal-*`; no codec expectation was
-changed to make the tests pass.
+## Feature matrix
 
-Run `just check-docs` under the heavy-job wrapper to validate public
-documentation with warnings treated as errors, including unresolved
-intra-doc links. The command respects `CARGO_TARGET_DIR`.
+| Configuration | Command from the workspace root |
+| --- | --- |
+| Native `std`, default image features | `cargo +1.89 check --locked -p imij` |
+| Native decoder with `no_std + alloc` | `cargo +1.89 check --locked -p imij --no-default-features` |
+| Browser-target decoder with `no_std + alloc` | `cargo +1.89 check --locked -p imij --target wasm32-unknown-unknown --no-default-features` |
+| Archive `cli` with `std` | `cargo +1.89 check --locked -p imij-set --features cli` |
+| Table with optional Arrow conversion and `std` | `cargo +1.89 check --locked -p imij-table --features arrow` |
+
+Install the WebAssembly target with
+`rustup target add --toolchain 1.89 wasm32-unknown-unknown`.
+The table binary needs no feature flag. Add `encode` or `extended` explicitly
+to a no-default image build when the application requires writers or wide
+samples.
+
+## Release verification
+
+Run the commands on the candidate revision and retain the logs with its commit
+ID. Give each checkout its own Cargo target directory. Where available, use
+`run-heavy` for builds and tests.
+
+```sh
+cargo test --locked -p imij --all-targets
+cargo test --locked -p imij --doc
+cargo test --locked -p imij --features encode,__fuzz --test lz_corruption_hooks
+cargo test --locked -p imij-set --all-features
+cargo test --locked -p imij-table --all-features --features arrow
+cargo +1.89 check --locked --workspace --all-features
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-deps
+cargo fmt --check
+just api-doc-check
+cargo package --locked -p imij --no-verify
+cargo package --locked -p imij-set --no-verify \
+  --config 'patch.crates-io.imij.path="imij"'
+cargo package --locked -p imij-table --no-verify \
+  --config 'patch.crates-io.imij.path="imij"' \
+  --config 'patch.crates-io.imij-set.path="imij-set"'
+```
+
+The command-line path patches let Cargo assemble the archive and table crates
+before their dependencies are published. The packaged manifests still declare
+registry dependency versions. Inspect each package with
+`cargo package --locked -p <crate> --list`.
+[CI](../.github/workflows/ci.yml) also runs the platform and coverage gates.
+
+For `just api-doc` and `just api-doc-check`, install
+`cargo-public-api 0.52.0` and the pinned `nightly-2026-12-03` toolchain.
+The recipes generate all-feature signatures for `x86_64-unknown-linux-gnu`.
+Install that target for the pinned toolchain if the host uses another target.
+The check compares regenerated signatures without rewriting the snapshots.
+
+## Historical build measurements
+
+The [build audit](archive/BUILD_AUDIT_2026-10-27.md) describes earlier cold
+build measurements and why independent target directories matter.

@@ -76,7 +76,7 @@ while the 64-bit test still requires its larger representable allowance; runtime
 arithmetic was unchanged by that correction.
 
 Evidence key: `output/imij/encoder_memory_2026-10-12`, on the canonical archive
-store and r7900x. The 31 preserved files (866,713,871 bytes) include five source
+store and Zen 4 test system. The 31 preserved files (866,713,871 bytes) include five source
 snapshots, every attempted gate log/return code, toolchain information and all
 13 final executed test programs. `source-proof.json` verifies all 2,403 archived
 source files against the executed checkout. Manifest SHA-256:
@@ -121,7 +121,7 @@ std-dependent test/benchmark targets. The corrected recipe checks those harnesse
 with std and separately checks the no_std library.
 
 Evidence key: `output/imij/encoder_analysis_2026-10-12`, independently verified
-on the canonical archive store and r7900x. Its 19 files (568,392,539 bytes) include
+on the canonical archive store and Zen 4 test system. Its 19 files (568,392,539 bytes) include
 all source archives, original/final gate logs and status files, and native/i686
 test binaries. `source-proof.json` verifies every archived source member against
 the executed checkout. `SHA256SUMS` SHA-256:

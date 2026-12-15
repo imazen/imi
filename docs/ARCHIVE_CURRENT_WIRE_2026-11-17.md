@@ -28,7 +28,7 @@ R2 upload, public deployment or codec-quality study was performed here.
 
 Runtime `9f239dfa` and explicit-policy client XXH3-128
 `38145124d289eb71f200262104aedce7` read the same frozen V3/V4 inputs as the
-[previous study](ARCHIVE_NETWORK_2026-11-16.md). The server and client run on
+[previous study](archive/ARCHIVE_NETWORK_2026-11-16.md). The server and client run on
 separate hosts. The 288-cell cohort covers 48 operation/profile comparisons,
 three trials per side, preserving the original prefetch policy throughout.
 Every source pixel/query identity and server/client request/body ledger agrees.
@@ -38,7 +38,7 @@ or response bytes; eight reduce requests and four reduce bytes**. V3 controls
 retain identical request/byte counts. Against V3, zero comparisons increase
 requests, **22 still transfer more bytes and 15 have higher observed median
 time**. All cells, including those slower observations, are in the
-[48-row table](../benchmarks/archive_current_wire_2026-11-17.tsv).
+48-row table.
 
 | Region in 4096² image | V3 requests / bytes | Current V4 requests / bytes | Previous V4 requests |
 |---|---:|---:|---:|
@@ -173,7 +173,7 @@ extrapolated from this 4K census.
 ## Hash decision
 
 The separate **Sol high** review is committed in
-[Hash format stability](HASH_FORMAT_STABILITY_2026-11-17.md). Current zenhash
+[Hash format stability](archive/HASH_FORMAT_STABILITY_2026-11-17.md). Current zenhash
 has the corrected standard rapidhash v3; the product's older pin has no
 rapidhash API. Upstream changed 5–7-byte outputs while reissuing the v3 tag,
 and Standard/Micro/Nano/protected variants are distinct functions. Rapidhash
@@ -206,10 +206,10 @@ available 46,169 MiB, peak load 0.46. Browser wrapper **78 s / 0.43 GiB**,
 minimum available 44,021 MiB, peak load 1.70; that wrapper is not total browser
 memory. Client receipts remain separate; none is a decoder-only RSS bound.
 
-All owned i265 compute stopped and its three locks were verified released at
+All owned test system C compute stopped and its three locks were verified released at
 **2026-11-17T03:27:31Z**. Reference binaries were retained before deleting the
 inactive 568 MiB and 1.6 GiB Cargo targets. No metric maps, NAS copy, new upload,
-main merge or public deployment occurred. The [evidence pointer](../benchmarks/archive_current_wire_2026-11-17.pointer.md)
+main merge or public deployment occurred. The evidence pointer
 records the new seal; earlier evidence remains immutable. The bounded outcome
 is implemented coalescing, qualified tool policies, actual remote witnesses
 and a priced starting point for directory/hash review—not universal optimality.

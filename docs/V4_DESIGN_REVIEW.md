@@ -6,7 +6,7 @@ An agy Carbon High instance reviewed frozen PR92 source
 historical positive/negative cells, ROI/plane contracts and imij-set format.
 The review was read-only. No codec, wire decision, feature removal, benchmark
 or implementation acceptance follows from it. V4 was unimplemented at that
-frozen source; [current resolution and open decisions](V4_REVIEW_TRIAGE_2026-11-16.md)
+frozen source; [current resolution and open decisions](archive/V4_REVIEW_TRIAGE_2026-11-16.md)
 separate the production work from the remaining pre-freeze review.
 This document preserves the useful proposals and source-checked findings,
 with corrections to the review's unsupported claims.
@@ -65,19 +65,19 @@ alone therefore does not establish single-pass forward decoding.
 
 The historical evidence still constrains the choices:
 
-* The [unit-local exact study](../benchmarks/exact_blocks_per_unit_2026-10-11/README.md)
+* The unit-local exact study
   already shared models. Default unit-local storage added 2.171218% mean
   per-file bytes in 2,502 exact cases; its aggregate byte increase was
   0.449699%. Historical 1-thread throughput ratios were 0.994 on x86 and
   0.978 on the then-current Mac. Timing covered 61 files, not all 2,502 cells.
   Narrower lanes saved bytes but slowed decoding. A new adaptive-lane proposal
   has no measured result.
-* [AC/DC reuse evidence](DC_AC_WIRE_STUDY.md) shows AC size gains with substantial
+* [AC/DC reuse evidence](archive/DC_AC_WIRE_STUDY.md) shows AC size gains with substantial
   encoder work, and much weaker DC gains with slower cold component decode.
   That supports conservative encoder defaults. It does not prove that DC
   flexibility should be removed from the release grammar, or that a new head
   catalog preserves every measured file's final byte count.
-* The [access-layout study](IO_SYNTAX_PROPOSAL.md) records the historical
+* The [access-layout study](archive/IO_SYNTAX_PROPOSAL.md) records the historical
   ordinal-enabled cold-open reduction from 352 requests to 2 for 595 extra
   bytes. Its modeled link times are not CPU timings. New framing must account
   for that access value rather than make a whole-image metadata walk implicit.
@@ -113,7 +113,7 @@ Several strong claims in the raw review do not describe the frozen proposal:
 
 ## Native 16K evidence for local unit identity (2026-11-13)
 
-The [16K geometry/access study](../benchmarks/portrait_groups_16k_2026-11-13.md)
+The 16K geometry/access study
 measures the global record-head validation path on a real native crop. At
 q20/ANS, 512×1152 groups open with 84,696 bytes across 959 logical ranges;
 512×64 groups use 249,776 bytes across 9,213 ranges. After the initial 64-KiB
@@ -132,7 +132,7 @@ physical-HTTP performance result.
 
 ## Questions a final design must answer
 
-The [second Carbon review](V4_FUTURE_REVIEW_2026-11-13.md) reads the broader
+The [second Carbon review](archive/V4_FUTURE_REVIEW_2026-11-13.md) reads the broader
 Markdown corpus at `4eca7c74` and checks future extension, metadata and
 collection boundaries. Its synthesis retains useful candidates and explicitly
 rejects unsupported caps, size estimates and local-index proof claims. Neither
@@ -165,14 +165,14 @@ V4 grammar or an implemented writer.
 
 | Suggested removal/change | Historical record and current boundary | Conclusion |
 |---|---|---|
-| AC local/shared models and backward reuse | [Full-image attribution](../benchmarks/native_model_attribution_2026-11-11.md): root-only 147,879 B versus catalog 145,124 B on the 1024-square q50 photo; mixed 379,834 → 368,804 B at q90. Inline, catalog and mixed are distinct measured arms. The bounded writer currently compares causal root versus inline; it does not establish causal shared-reuse value. | Keep root, transient and reusable capabilities. No proof that head-catalog-only placement preserves every mixed result or causal writer option. |
-| DC model switching | [Native DC table](../benchmarks/native_dc_models_2026-11-11.md): carrier 444,003 → 440,407 B with references, versus 440,898 B with a catalog and 441,612 B inline. Cold component decode is slower. Six other witnesses find no gain or 27 B. | Root-only is a sensible default; removing switching is not a zero-byte-cost capability cut. These are private carrier sizes, not final V4 files. |
+| AC local/shared models and backward reuse | Full-image attribution: root-only 147,879 B versus catalog 145,124 B on the 1024-square q50 photo; mixed 379,834 → 368,804 B at q90. Inline, catalog and mixed are distinct measured arms. The bounded writer currently compares causal root versus inline; it does not establish causal shared-reuse value. | Keep root, transient and reusable capabilities. No proof that head-catalog-only placement preserves every mixed result or causal writer option. |
+| DC model switching | Native DC table: carrier 444,003 → 440,407 B with references, versus 440,898 B with a catalog and 441,612 B inline. Cold component decode is slower. Six other witnesses find no gain or 27 B. | Root-only is a sensible default; removing switching is not a zero-byte-cost capability cut. These are private carrier sizes, not final V4 files. |
 | Nonuniform DC coverage | [Current integration tests](../imij/src/lossy/dc_coverage.rs) cover per-column spans with whole/row/indexed pixel parity. No measured nonuniform throughput or rate advantage. Existing uniform factor-16 witnesses saved 0.904–3.382%, with slower eight-worker encode. | Keep the uniform short form and explicit-span alternative. Unmeasured nonuniform benefit is not proof of no future value; uniform grouping results do not qualify it. |
-| Unit-local exact payloads | [Historical exact study](../benchmarks/exact_blocks_per_unit_2026-10-11/README.md): shared models were already present; default unit-local mean +2.171218% bytes, with 1-thread throughput 0.994/0.978. | Preserve shared packing unless a separately priced alternative wins. A new dictionary alone does not remove restart cost. |
+| Unit-local exact payloads | Historical exact study: shared models were already present; default unit-local mean +2.171218% bytes, with 1-thread throughput 0.994/0.978. | Preserve shared packing unless a separately priced alternative wins. A new dictionary alone does not remove restart cost. |
 | Dense partition/split maps | [Superblock and small-transform decisions](METRIC_DECISIONS.md): merges saved 3.92% VALIDATE / 3.36% TEST under their matched-quality rule; later 4×4 Compact saved 1.58% / 1.53% at SSIM2 80–99, with measured decode cost. | Preserve the algorithms and an efficiently coded dense-map representation. Sparse-default coding is not a measured replacement for dense maps. |
-| Channel-layout transforms | The [October 4 policies](MECHANISM_TRADEOFFS_2026-10-09.md) lost, but the [October 11 study](../benchmarks/smallxf_2026-10-11/README.md) explicitly distinguishes its adopted f32 butterfly from the old dense-matrix 4×4. [Integration](SMALL_TRANSFORMS_INTEGRATION.md) retains record 27 as well as record 23. | Do not equate all 4×4 paths or delete a transform because another path lost. Removing old record-27 layouts remains a capability/compatibility choice, not proved costless. |
-| Self-identifying units and indexes | [Actual-reader I/O study](../benchmarks/io_syntax_design_2026-10-19.md): ordinal-enabled cold open/crop 352 → 2 requests for +595 B. Network times were modeled. Fixed reservations additionally support front-table patching; check-tail controls forward span retention. | Keep identity, sparse access and writer/finalization functions. A different index encoding must preserve these behaviors explicitly. |
-| Packed/Split entropy and native components | [Historical tradeoffs](MECHANISM_TRADEOFFS_2026-10-09.md): Packed lost in measured size/speed; Split retained a 1.8–3.6% byte advantage over Huffman in an older comparison. Both are already reserved/rejected by the current grammar. [Native components](DECODER_COMPLEXITY.md) are already excluded from V3 and isolated for V2 research. | Keep their identifiers reserved. V4 gets no new shipping simplification credit for removals already made. Retain historical evidence/compatibility boundaries. |
+| Channel-layout transforms | The [October 4 policies](archive/MECHANISM_TRADEOFFS_2026-10-09.md) lost, but the October 11 study explicitly distinguishes its adopted f32 butterfly from the old dense-matrix 4×4. [Integration](archive/SMALL_TRANSFORMS_INTEGRATION.md) retains record 27 as well as record 23. | Do not equate all 4×4 paths or delete a transform because another path lost. Removing old record-27 layouts remains a capability/compatibility choice, not proved costless. |
+| Self-identifying units and indexes | Actual-reader I/O study: ordinal-enabled cold open/crop 352 → 2 requests for +595 B. Network times were modeled. Fixed reservations additionally support front-table patching; check-tail controls forward span retention. | Keep identity, sparse access and writer/finalization functions. A different index encoding must preserve these behaviors explicitly. |
+| Packed/Split entropy and native components | [Historical tradeoffs](archive/MECHANISM_TRADEOFFS_2026-10-09.md): Packed lost in measured size/speed; Split retained a 1.8–3.6% byte advantage over Huffman in an older comparison. Both are already reserved/rejected by the current grammar. [Native components](archive/DECODER_COMPLEXITY.md) are already excluded from V3 and isolated for V2 research. | Keep their identifiers reserved. V4 gets no new shipping simplification credit for removals already made. Retain historical evidence/compatibility boundaries. |
 | Alpha/exact local model selection | These are V4 additions beyond implemented V3 DC/AC references, without their own selection-rate study. | Neither a proven win nor a proved free removal. Define ownership first; root-only use need not pay repeated selector bytes under the amendment below. |
 
 ### Amendment A: omit redundant unit prefixes without an added header byte
@@ -340,7 +340,7 @@ image-codec profiles remain separate.
 
 ### 4×4 does not establish a near-lossless size advantage
 
-The [direct crossover comparison](../experiments/reference_transforms_2026-10-21/README.md#the-small-transforms-studys-ladders-against-lossless-2026-10-23)
+The direct crossover comparison
 checks 218 imazen-26 VALIDATE renditions, 20 historical arms and scales through
 116 against exactly decoded lossless sizes. One matched pair, XYB/run-level,
 effort 10 and AQ 0.5, has these counts of renditions reaching the target below
@@ -356,7 +356,7 @@ their own lossless size:
 Across all 20 arms, no rendition reaches 98, 99 or 99.5 below lossless size.
 That is strong evidence for choosing exact coding in this historical top
 band, not proof that 4×4 loses to lossless at every useful lossy quality.
-The separate [IQA storage tables](../experiments/reference_transforms_2026-10-21/README.md#bytes-at-ssimulacra2-targets)
+The separate IQA storage tables
 put the small4-enabled family, with per-image lossless fallback, at 0.580
 of lossless bytes for KADID target 95, versus Compact's 0.586; at 97 it is
 slightly worse (0.958 versus 0.957). Its incremental gain is narrow even

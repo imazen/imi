@@ -30,8 +30,8 @@ std threads; only spawning differs. On browser WASM
 pool; the wrapper crate (`tools/imij-wasm/web/`) initializes that pool before
 any decode. WASI builds stay serial: requesting several threads does not call
 unsupported native spawn functions. See
-[the refactoring constraints](VALIDATION_PLAN.md#refactor-sequence-and-invariants)
-and the [embedded execution TODO](VALIDATION_PLAN.md#embedded-execution-todo).
+[the refactoring constraints](archive/VALIDATION_PLAN.md#refactor-sequence-and-invariants)
+and the [embedded execution TODO](archive/VALIDATION_PLAN.md#embedded-execution-todo).
 The lossless threaded decoder's two scope sites also go through `par::scoped`:
 native builds keep scoped std threads unchanged; browser WASM uses the pool.
 The codec error implements `core::error::Error` in all builds.
@@ -205,7 +205,7 @@ magetypes `#[magetypes(...)]` generates per-tier copies of width-generic
 kernels (IDCT, color, encoder transforms). Hand-written per-tier kernels
 remain for the entropy decoders (AVX2 / AVX-512 / NEON for run-level,
 AVX2 / AVX-512 for the split payload's unpack) and the lossless row kernels, which is
-where most duplication sits (see [SIMPLIFICATION.md](SIMPLIFICATION.md)).
+where most duplication sits (see [SIMPLIFICATION.md](archive/SIMPLIFICATION.md)).
 Every kernel is tested bit-exact against the scalar reference
 (`IMIJ_SCALAR=1` forces it at run time).
 

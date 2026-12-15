@@ -226,7 +226,7 @@ applies the rules before its plane-chunk scan) and the region and plane readers 
    chunk sizes.
 
 Measured value and cost of every optional mechanism, with the removal candidates that shrink the test matrix
-most for the least measured loss: [MECHANISM_TRADEOFFS_2026-10-09.md](MECHANISM_TRADEOFFS_2026-10-09.md).
+most for the least measured loss: [MECHANISM_TRADEOFFS_2026-10-09.md](archive/MECHANISM_TRADEOFFS_2026-10-09.md).
 
 ## 9. Migration plan
 

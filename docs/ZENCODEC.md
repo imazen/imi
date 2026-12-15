@@ -1,20 +1,48 @@
 # zencodec integration
 
-The workspace pins zencodec **0.2.0 at `119f3133`** and zenpixels at
-`3286169c`. The codec uses the `Config → Job → Encoder/Decoder` contract:
-`ImiEncoderConfig` and `codec::DecodeConfig` are reusable configuration; jobs
-hold per-operation metadata, limits and cancellation; executors own the work.
-Use this surface for codec-independent image/animation pipelines. The decoder
-adapter currently advertises one worker and uses the serial cancellable session;
-native parallel decode is a separate entry point. Register `codec::FORMAT` as a
-custom format rather than requiring an IMI variant in the shared format enum.
+The IMI codec uses crates.io `zencodec 0.2.0` and `zenpixels 0.6.0`.
+Use the [build guide](BUILDING.md) to add the IMI path dependency, then add
+these registry dependencies to your application.
 
-Native planes/region access, archive editing and whole-file strict validation
-remain format-specific operations. The common adapter must preserve sample bits,
-stride, metadata and error identity, and report unsupported requests explicitly.
-The [API scope audit](API_SURFACE.md) describes what should stay distinct and the
-encoder feature boundary. No new shared zencodec trait is needed for
-the validator.
+```toml
+[dependencies]
+zencodec = "0.2.0"
+zenpixels = "0.6.0"
+```
+
+A configuration is reusable. Create a job for each operation and use its
+encoder or decoder with shared pixel descriptors and typed errors.
+
+```rust
+use imij::{ImiEncoderConfig, codec::DecodeConfig};
+use std::borrow::Cow;
+use zencodec::decode::{Decode, DecodeJob, DecoderConfig};
+use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
+use zenpixels::{PixelFormat, PixelView};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let bytes = [127u8; 48];
+    let pixels = PixelView::new(&bytes, 4, 4, 12, PixelFormat::RGB8_SRGB)?;
+    let encoded = ImiEncoderConfig::lossless().job().encoder()?.encode(pixels)?;
+    let decoded = DecodeConfig::default()
+        .job()
+        .decoder(Cow::Borrowed(encoded.data()), &[])?
+        .decode()?;
+    assert_eq!(decoded.pixels().row(0), &bytes[..12]);
+    Ok(())
+}
+```
+
+The adapter preserves native sample precision, stride, and metadata where the
+shared types can represent them. Decode errors carry `At<DecodeError>`, and
+encode errors carry `At<Error>`. Register `imij::codec::FORMAT` as a custom
+format. The decoder adapter uses a serial cancellable session. Native image
+APIs expose parallel decoding and format-specific plane and region access.
+
+Use [strict validation](VALIDATION.md) to verify the whole file.
+A primary-image or region decode verifies the records it reads.
+The [historical pin notes](archive/ZENCODEC_PIN_HISTORY.md) document earlier
+shared API revisions and proposed selection contracts.
 
 ### Positional sources for native pyramids and archives
 
@@ -45,99 +73,6 @@ reads. Transport version binding, validators and the per-URL cache queue
 belong to the browser adapter. The shared trait does not establish a
 snapshot or a transport scheduling policy.
 
-### Applying the pipeline with other codecs
-
-The `119f3133` shared API already supplies `ReadAt::read_many_at`, a known
-length hint, sync and async byte-demand drivers, and `DecodeRowSink` for
-caller-owned pixel storage. The sync and async drivers already bound
-buffered input and in-flight ranges with `IoLimits`. The 0.3 collection
-proposal supplies the candidate shared contract for item, level and region
-selection. A qualifier should run the same selected-crop workload through
-IMI and TIFF with the existing I/O driver, hold a decode result, and require
-the next selection's reads to start. Preserve verified cached ranges for
-the same source identity and check pixel and metadata outcomes separately
-from request counts, bytes and latency. [0.3 selection proposal](https://github.com/imazen/zencodec/blob/119f31336e3d9a32aa7d78290cfc17035b78f050/docs/minimal-0.3.md#the-small-additions-that-earn-their-place).
-
-The native adapter work has concrete controls:
-
-- **zentiff** (`a5e7926`) opens complete input slices through an I/O cursor.
-  Use the checked IFD and tile/strip offsets to request selected spans
-  through `read_many_at`. Test tiled and stripped files with page-specific
-  interpretation and metadata. Keep the whole-image decode as a pixel oracle.
-- **zenpng** (`a5eeadd`) has a true row path and a
-  `decode_into_rgb8` convenience that collects an owned raster and copies
-  it. Try driving the existing row path into a reused strided destination
-  for eligible non-interlaced inputs. Verify color, padding and terminal
-  errors against the current path.
-- **zenjpeg** (`762fa712`) already has direct native output and a native
-  row-sink adapter. Compare the common row sink with native `decode_into`
-  on matching inputs and explain each extra clear, copy or header pass.
-  Measure configurations with crop, deblocking or color conversion
-  separately because they have different output requirements.
-- **zenwebp** (`162e05d`) has a native VP8 row path and a full-decode VP8L
-  fallback through the same push interface. Use that pair to check that
-  caller storage and completion timing are qualified alongside functional
-  support. Record whether each route retains a frame.
-
-Keep the whole-image convenience, retained row state and optional image
-selection contracts usable through the normal registry. The IMI
-`DecodeConfig` path currently uses the serial session. It is a direct
-candidate for a shared-API versus native benchmark before carrying
-parallel scheduling into the adapter.
-
-### Historical release target and later contracts
-
-As checked on 2026-10-27, the [published version is 0.1.26](https://docs.rs/crate/zencodec/0.1.26),
-while [upstream main at `a20e4dd3`](https://github.com/imazen/zencodec/tree/a20e4dd3318cf2703ed383a7619819a7c32d6b7f)
-still declares 0.1.27. Our exact revision is older than that main. All three
-IMI workspaces pin it consistently; the version number alone does not identify
-the contract. The pinned zenpixels revision is `789d69db`.
-
-The recommended intermediate release target is the implemented 0.1.27-line
-contract, qualified against a selected exact revision and its conformance
-suite before replacing the pin with a published dependency. This is not a
-publication approval. Downgrading to published 0.1.26 would require adapter
-changes: IMI already uses additions including rational animation timing,
-`StreamingDecode::next_batch`, streaming output timing and shared progress.
-
-The longer-term target is the
-[minimal 0.3 design](https://github.com/imazen/zencodec/blob/a20e4dd3318cf2703ed383a7619819a7c32d6b7f/docs/minimal-0.3.md),
-which explicitly names the IMI explorer and TIFF as qualification consumers.
-It proposes item/page/level/region selection, checked requirements and pixel
-interpretation, and bounded driver admission. It is a proposal, not an
-implemented or published 0.3 API. Current upstream already has the incremental
-byte-demand and I/O-driver protocols; those do not by themselves provide page
-or pyramid enumeration. Keep the native IMI APIs until their shared replacements
-preserve dimensions, precision, color, stride, range access and bounded storage
-under real viewport tests. Strict whole-file validation remains an independent
-operation; successfully decoding a selected region is not whole-file validation.
-
-Whole-file [strict v3 validation](VALIDATION.md) is a separate native operation,
-`imij::validation::validate_v3`. A zencodec primary-image or selected-region decode
-verifies what it reads; it does not claim to validate every page, preview, gain map
-or plane tile in the source.
-
-`imij::ImiEncoderConfig`, the same configuration the native entry points
-take, implements zencodec's reusable configuration and per-operation job
-contract. `imij::codec::FORMAT` is a downstream format
-registration; callers can add it to `ImageFormatRegistry` without modifying
-zencodec's built-in enum.
-
-```rust
-use imij::ImiEncoderConfig;
-use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
-use zenpixels::{PixelDescriptor, PixelSlice};
-
-let bytes = [127u8; 3 * 16 * 16];
-let pixels = PixelSlice::new(&bytes, 16, 16, 16 * 3,
-    PixelDescriptor::RGB8_SRGB)?;
-let config = ImiEncoderConfig::default()
-    .with_generic_quality(70.0)
-    .with_generic_effort(5);
-let output = config.job().encoder()?.encode(pixels)?;
-# Ok::<(), Box<dyn std::error::Error>>(())
-```
-
 The default is lossless. Generic quality selects IMI's calibrated
 SSIMULACRA2 target; explicit SSIMULACRA2 and Butteraugli max-norm fidelity
 use their existing mappings. Codec-specific fidelity names the native
@@ -151,7 +86,8 @@ Near-lossless native settings similarly do not report lossless fidelity.
 The adapter supports strided Gray/GrayAlpha/RGB/RGBA U8/U16/F16/F32 input,
 Oklab/OklabAlpha F32 and CMYK U8, preserving raw sample bits in lossless mode
 and all four shared alpha modes. No conversion or channel removal is hidden in the
-adapter. Caller-supplied CICP must agree with known pixel descriptor fields;
+adapter. Caller-supplied coding-independent code points (CICP) must agree with
+known pixel format fields;
 conflicting pixel-context and job color data are errors. ICC, EXIF, XMP,
 orientation, whole-nit CLL (converted exactly to the wire's 0.0001-nit units)
 and mastering display metadata are supported. Explicit diffuse-white metadata
@@ -186,8 +122,8 @@ compressed-input decoder.
 Validation recipe: `just test-codec-adapter`. It checks strided sample bits,
 byte identity to native quality/fidelity calls, configuration reuse, metadata,
 limits, explicit unsupported modes, cancellation boundaries, default/no_std
-builds, strict Clippy, WASM compilation and docs. The complete gate passed on `094fc4be`;
-[logs and exact scope](../benchmarks/api_integration_2026-10-12/README.md).
+builds, strict Clippy, WASM compilation and docs. The complete gate passed on
+`094fc4be`.
 
 ### Lossless progress
 
@@ -196,9 +132,8 @@ caller's progress tree to a lossless job. Use `Pulse::share()` on a
 `how-far-along` tree or callback pulse. Keep the root owner and finish it with the
 encode result after the executor returns; IMI finishes only its child phases.
 `with_stop` remains additive: either the shared pulse or the legacy zencodec stop
-token can cancel. `how-far` is the production protocol dependency; the tracker is
-only a test/application dependency. The pinned 0.1.0 source shares enough 0.4.5
-with zencodec rather than introducing an incompatible stop type.
+token can cancel. The workspace uses the published `how-far 0.1.0` protocol, and
+the tracker is a test or application dependency.
 
 Whole-image phases cover lossless payload, unit index, locator and file checksum. Payload
 children report mapped rows and completed entropy-coded units. Totals are unknown
@@ -260,8 +195,7 @@ can be dropped between steps; a running step is still synchronous.
 observed/unobserved bytes, caller-owned completion, actual row/unit cancellation,
 legacy stop tokens and sticky animation failure. Broad runtime/profile checks
 passed at `294fd09f`; the test-only fixed-array followup `0a283b77` passes affected
-default/lab/minimal tests, strict Clippy, WASM compilation and docs. See the
-[validation and byte/cost comparison](../benchmarks/api_integration_2026-10-12/lossy-progress.md).
+default/lab/minimal tests, strict Clippy, WASM compilation and docs.
 
 ### Decode progress
 
@@ -301,7 +235,7 @@ push/full/pull byte and baseline-bit parity, callback cancellation and sticky
 errors, partial-row output failure, retained animation/group routes, independent
 lossless oracle, strict lab Clippy, no_std WASM and docs. All 145 checked source,
 manifest, lock, test and recipe hashes matched after execution. The normal
-r7900x 12 GiB/8-job wrapper passed in 115 s, peak RSS 1.10 GiB, minimum available
+Zen 4 test system 12 GiB/8-job wrapper passed in 115 s, peak RSS 1.10 GiB, minimum available
 21,358 MiB, peak load 2.72; these are build/test metrics, not encoder cost.
 Progress callback and extra checkpoint throughput remain unmeasured.
 Evidence key `row_progress_2026-10-12/` is archived externally; `SHA256SUMS` is
@@ -336,11 +270,12 @@ does not create workers in this serial executor.
 
 `probe` reads only the fixed header and does not guess color authority or frame
 count. `probe_full` walks the container, verifies its file checksum and admits
-metadata before decompression. It does not verify reconstructed pixels. ICC is
-authoritative when present: pixel descriptors keep unknown transfer/primaries
-and carry the ICC context. A policy forbidding an authoritative ICC rejects the
-file rather than relabelling it as the fallback CICP color space. EXIF/XMP
-exclusions apply to both common fields and native extras.
+metadata before decompression. It leaves reconstructed-pixel verification to
+decode or strict validation. A file with unspecified CICP and an authoritative
+ICC carries that ICC context with unknown transfer and primaries in the pixel
+format. Specified CICP and parametric CICP retain their declared authority.
+The metadata policy rejects a file if it forbids the authoritative ICC.
+EXIF and XMP exclusions apply to both common fields and native extras.
 
 `DecodeOutput::extras::<codec::DecodedMetadata>()` retains native image and
 metadata values. Fractional or wide CLL values remain there without truncation;
@@ -358,8 +293,7 @@ is checked against `max_frames` even when only primary pixels are requested.
 
 Validation recipe: `just test-codec-decode`, passed on `30ddd51c`: default/no_std
 adapter routes, frame/mixed-page/malformed/resource regressions, strict lab
-Clippy, WASM no_std compilation and docs. See the
-[preserved validation report](../benchmarks/api_integration_2026-10-12/decoder.md).
+Clippy, WASM no_std compilation and docs.
 
 
 ## PNG/APNG transcode jobs
@@ -369,8 +303,7 @@ with native IMI encoding, retaining exact native HDR payloads. Its reusable
 `TranscodeConfig` is consumed into a `TranscodeJob`; the job owns zencodec
 `ResourceLimits` and `StopToken`, and its `transcoder` borrows complete input.
 The executor consumes itself to return image bytes, a separate APNG poster and
-source metadata. zencodec 0.1.26 has no transcode trait; inherent methods use its
-ownership conventions without inventing a parallel codec registry or pixel type.
+source metadata. The tool uses inherent methods and the shared job types.
 A combined memory cap is explicitly unsupported. This composition buffers whole
 images and does not claim incremental encoded-input support.
 
@@ -380,9 +313,8 @@ images and does not claim incremental encoded-input support.
 with one complete-image batch. Construction performs the same admitted,
 cancellable decode as `decoder(...).decode()`, releases the compressed input,
 and retains the owned pixels. `next_batch` returns `(0, full_image)` once, then
-`None`. This is the full-image batch explicitly allowed by zencodec 0.1.26;
-it is not incremental compressed-input or bounded row buffering. Use
-`push_decoder` when the output must be delivered one row at a time.
+`None`. Use `push_decoder` for row-wise output or `feed_decoder` when the
+application supplies compressed input incrementally.
 
 The executor is `Send + 'static` for borrowed and owned input, without a
 self-referential buffer or repeated parsing. Its `output()` retains native
@@ -392,8 +324,7 @@ checked throughout construction and again before a batch is exposed. Tests use
 all native baseline descriptors, both input ownership modes, repeated end of
 stream, memory/input denial and cancellation before delivery.
 
-Validation passed on `b00ef426` through `just test-codec-decode`; see the
-[buffered-pull report](../benchmarks/api_integration_2026-10-12/pull.md).
+Validation passed on `b00ef426` through `just test-codec-decode`.
 
 ## Composited animation decoder
 
@@ -488,7 +419,7 @@ whole-image palette/float-shift analysis or emit a unit index/checksum. Lossy
 fidelity, explicit generic effort tuning and animation are refused in this mode.
 
 For pushed input, set `job.with_canvas_size(width, height)`, create its encoder,
-then `push_rows(PixelSlice)` in any batch sizes and `finish()`. The first batch
+then `push_rows(PixelView)` in any batch sizes and `finish()`. The first batch
 establishes the descriptor and color context; subsequent batches must agree.
 Exactly the declared height is required. Each strided row is split into column
 groups directly, without copying or retaining the full raster. Failure is sticky.
@@ -558,7 +489,7 @@ when `with_checksum(true)` is set, and pushed or pulled rows.
   not charged as heap; the output still is. `max_output_bytes` is checked
   before each output write, including positioned writes.
 - The native working estimate was checked against the recorded heaptrack
-  cases ([measurements](../benchmarks/bounded_lossy_2026-10-17.md#working-memory-bound));
+  cases (measurements);
   those observations do not prove a process RSS ceiling. Allocator overhead,
   filesystem cache, and caller-owned input remain outside this accounting.
 - A failed pushed batch poisons the encoder and drops its spool; callers must
@@ -673,7 +604,7 @@ A configuration with row groups (`with_row_groups`) makes a job that can create
 `group_encoder()` after `with_canvas_size` and `with_input_descriptor`. Supply
 color carriers through the job metadata. Drain `output()` using
 `consume_output(n)`, then submit the exact `next_group()` rectangle as a strided
-`PixelSlice`. `finish()` confirms that every group and output byte was consumed.
+`PixelView`. `finish()` confirms that every group and output byte was consumed.
 The common metadata policy, limits, stop token and row progress apply.
 
 This executor retains one native header/group and its working state, without a
@@ -689,9 +620,8 @@ height-independent memory to the adaptive whole-image encoders.
 ## Caller-fed compressed input
 
 The std-only `DecodeRequest::feed_decoder(input_capacity)` accepts compressed
-input through the existing Config → Job path. The pinned zencodec `675c472b`
-factories and `StreamingDecode` trait require complete encoded input and have no
-`NeedInput` contract; those factories retain their existing meanings.
+input through the Config → Job path. Use this IMI extension for `NeedInput`
+and use the common `StreamingDecode` factories with complete encoded input.
 
 Call `advance` until it reports one of:
 
@@ -733,7 +663,7 @@ boundaries, so no maximum cancellation latency is promised.
 `just test-codec-feed` passes on `81aa41de`, including default/lab/minimal routes,
 resource boundaries, cross-thread suspension, raw baseline sample bits, late
 metadata, checksums, malformed input, strict Clippy, no_std WASM compilation and
-docs. See [validation and measured scope](../benchmarks/api_integration_2026-10-12/caller-feed.md).
+docs. See validation and measured scope.
 
 ### Quick pixel encoding
 

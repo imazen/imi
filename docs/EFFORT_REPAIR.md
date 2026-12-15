@@ -35,8 +35,8 @@ is a source-backed hypothesis, not a stage-profile attribution.
 
 ## Selected lossless repair
 
-The [frozen eight-policy experiment](EVAL_EFFORT_REPAIR_2026-10-04.md) measured
-36 exposed sources on r7900x with 12 shuffled paired rounds per process.
+The [frozen eight-policy experiment](archive/EVAL_EFFORT_REPAIR_2026-10-04.md) measured
+36 exposed sources on Zen 4 test system with 12 shuffled paired rounds per process.
 All original processes passed admission, hashes, resource gates and reliability
 checks; no retry or sample blending was needed. The production selection is:
 
@@ -68,11 +68,11 @@ flag is added. Low-effort declared-precision RGB can now use the existing
 common-width map selector when its effective decorrelation allows it; HDR
 performance is not qualified by this RGB8 study.
 
-The [production byte oracle](../experiments/effort_repair/policy-qualification.json)
+The production byte oracle
 passes all 144 source/effort cells: efforts 0/2.5 equal the frozen selected
 candidate files, and 5/7.5 equal the previous controls. Each cell also passes
 exact source/header decoding, repeated encoding and 1/4-worker byte identity.
-The [integration receipt](../experiments/effort_repair/integration-validation.json)
+The integration receipt
 records 251 passing workspace tests, three existing ignores, strict Clippy,
 baseline-only effort tests and a no-std WebAssembly build. Unsupported F32
 reconstruction is excluded only in the baseline-only effort test; full-feature
@@ -85,7 +85,7 @@ tradeoffs above. Follow up with stage profiling and fixed-pixel complete files.
 ## Decode target
 
 About 400 MPix/s is a target on specified one-thread hardware and image settings,
-not current uniform throughput. The archived r7900x per-image medians are:
+not current uniform throughput. The archived Zen 4 test system per-image medians are:
 
 | Quality | RunLevel effort 10, legacy streams | Split-Huffman effort 5, compact streams |
 |---|---:|---:|
@@ -110,7 +110,7 @@ diagnostics in its report.
 Current RGB8 AVX-512 already uses exact polynomial-fit correction and VBMI
 packing. The older inverse-FMA study found a median whole-decode change of
 −0.04% and changed pixels in 153/252 fixed-file comparisons; repeating it is
-not a justified route to the target. See [the retained study](../benchmarks/encoder_aan_2026-10-03.md).
+not a justified route to the target. See the retained study.
 
 Three source-backed hypotheses merit fresh assembly/stage checks before edits:
 
@@ -137,7 +137,7 @@ single-photo measurements and need refreshing.
 
 ## Reproduction
 
-[`effort_dominance.py`](../experiments/fast_default/effort_dominance.py) validates
+`effort_dominance.py` validates
 the original analysis/admission hash link and selects the direct effort-5 pairs.
 It emits every comparison, CI orientation, drift and descriptive throughput:
 
@@ -148,5 +148,5 @@ python3 experiments/fast_default/effort_dominance.py \
   local-scratch/zqi-fast-precision-20261004/effort-dominance-v1.json
 ```
 
-Original [study provenance](../experiments/fast_default/artifacts.json) and
-[native report](EVAL_FAST_DEFAULT_2026-10-04.md) remain unchanged.
+Original study provenance and
+[native report](archive/EVAL_FAST_DEFAULT_2026-10-04.md) remain unchanged.

@@ -10,10 +10,10 @@ Dated delivery sections retain their original deployment links.
 native preview gallery selectable during WASM loading, quality 70 default,
 parallel catalog/WASM startup and separated HEAD/index/parse timings.
 All 34 deployed assets and actual Chrome startup checks passed.
-[Measurements and format-feedback limits](../benchmarks/explorer_cloudflare_gallery_2026-10-17.md).
+Measurements and format-feedback limits.
 
 Lossy target 90 (effort 10) is selectable for every level of the three scenes, with target 70
-still the default: [report](../benchmarks/explorer_q90_2026-10-17.md).
+still the default: report.
 
 ## Browser benchmark
 
@@ -79,7 +79,7 @@ Remaining work:
 - Continue browser decoder-size tracking; the deployed strict SIMD WASM remains
   1,341,749 uncompressed bytes. An image polyfill has not been shipped.
 
-The earlier [matched streaming comparison](../benchmarks/viewer_border_streaming_2026-10-15.md#streaming-decision)
+The earlier matched streaming comparison
 compared slice/feed decoding on six inputs in each engine, with exact pixels,
 truncation rejection and eleven paired batched observations. Its evidence supports
 keeping bounded slice tiles and indexed random reads for that measured scope.
@@ -97,7 +97,7 @@ Published source `f708cfdd` adds direct1-worker and indexed1/2/4/8/16-worker
 IMI cases on both tables. Worker variants reuse each trial's downloaded input,
 keep band retries on their assigned worker, and verify native RGB hashes outside
 the clock. Bitmap assembly remains inside the clock. See the
-[worker measurements and limits](../benchmarks/browser_workers_2026-10-16.md).
+worker measurements and limits.
 
 The [current Pages bundle](https://imazen.github.io/zqi/gigapixel/?v=493f3ce2bdc0b285)
 contains the1341682-byte strict SIMD decoder. All25 published asset hashes were
@@ -107,7 +107,7 @@ three-trial UI passed Chromium, Firefox and WebKit. The additional strictWebKit
 native RGB sample hashes passed. Local checks provided the source verification
 for this pre-publication bundle.
 
-The [pinned attribution study](../benchmarks/wasm_lossy_probe_2026-10-16.md)
+The pinned attribution study
 landed in `32d3c808`: the tested4K effort pairs show no large decode cliff,
 but preview conversion/copy is substantial. Named-module profiles identify
 lossy color conversion and lossless rANS decoding as the main codec targets.
@@ -119,7 +119,7 @@ or claim an8K direct-call attribution result.
 Source `8cdfcd5b` specializes the whole-image RGB8 preview path. The same
 4K lossy, effort 10 input measures 103 ms versus 181 ms for decode-plus-RGBA; raw
 codec time remains about 90 ms. Indexed-region decoding is unchanged. See the
-[before/after report](../benchmarks/wasm_preview_fast_2026-10-16.md).
+before/after report.
 
 [Updated Pages bundle](https://imazen.github.io/zqi/gigapixel/?v=f4310eeddac3fd40)
 `f4310eeddac3fd40` passed deployment `38880548904`; all 25 public assets were
@@ -131,7 +131,7 @@ crate release.
 Source `532054a6` reduces serial RGB assembly in the benchmark. Independent
 full-image work scales much better than one image split into bands; run-level
 and SplitHuf both expose the shared per-image limit. The
-[scaling report](../benchmarks/browser_scaling_2026-10-16.md) retains observed
+scaling report retains observed
 slower cells and missing coverage. No format mode or decoder dependency is added.
 
 [Current demo](https://imazen.github.io/zqi/gigapixel/?v=e3eacdbede6648c9) passed

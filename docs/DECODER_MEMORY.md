@@ -19,7 +19,7 @@ let file = cfg.encode_samples(imij::ImageRef::new(&pixels, stride, &info), &meta
 The default remains no memory target and the existing geometry. A roomy
 budget preserves that configuration and its encoded bytes. A budget does not
 automatically enlarge stripes: request taller stripes to explore the
-[measured low-rate size/memory tradeoff](../benchmarks/low_quality_stripes_2026-10-03.md).
+measured low-rate size/memory tradeoff.
 
 When the requested layout exceeds the budget:
 
@@ -86,10 +86,10 @@ limit, or protection against arbitrary external files. `Limits` still bounds
 image/output sizes only. Opt-in serial primary-image slice admission is now
 available through [`DecodeSession`](DECODE_RESOURCE_POLICY.md), with separate
 input, metadata, work and planned-capacity limits. The two budget numbers are
-not interchangeable: [reconciliation](DECODER_MEMORY_RECONCILIATION.md) records
+not interchangeable: [reconciliation](archive/DECODER_MEMORY_RECONCILIATION.md) records
 actual allocation rules and the remaining scope differences. Reader, frame,
 indexed ROI and concurrent execution coverage remain outstanding; the
-[hostile-input review](HOSTILE_INPUTS.md) still applies.
+[hostile-input review](archive/HOSTILE_INPUTS.md) still applies.
 Keep the planner and its memory probes in step with future decoder changes.
 
 ## Tests and experiments
@@ -110,7 +110,7 @@ previously omitted 22 KiB allocation. A unit test checks the shared charge at
 one/four threads, alpha-only declarations, and rejection of a one-pixel image
 whose budget cannot accommodate the table even at the smallest layout.
 
-The [initial corpus and heap validation](../benchmarks/decoder_memory_budget_2026-10-03.md)
+The initial corpus and heap validation
 records 25 encodes, 75 cases and six fresh-process memory probes. These checks
 exercise the policy; they do not qualify a universal allocation bound.
 
@@ -121,7 +121,7 @@ with more threads is valid as a separate performance experiment, but does not
 test adherence to that profile's budget. Use fresh-process heap probes;
 instrumented execution does not qualify a speed claim.
 
-The [AV2 adoption review](AV2_INTRA_ADOPTION.md) reinforces two future budget
+The [AV2 adoption review](archive/AV2_INTRA_ADOPTION.md) reinforces two future budget
 requirements: repetition history must remain bounded within an independent
 unit, and DC-to-AC prediction must account for any DC halo and task subdivision.
 Neither feature is included in this implementation or its current estimates.

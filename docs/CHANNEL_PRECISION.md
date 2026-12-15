@@ -64,7 +64,7 @@ those internal ranges would not change the original RGB source declaration.
 
 For that unaltered lifting transform, 6,641,088 of the 16,777,216 RGB8 inputs
 (39.584%) require Co or Cg outside signed 8-bit range. The exact
-[range census](../experiments/hdr_precision/headroom.py) counts every input;
+range census counts every input;
 it is not an estimate of photographic frequency. Simply clipping or wrapping
 those chroma values while retaining the original lifting equations corrupts
 colors. A deliberately designed modular transform is a different reversible
@@ -83,7 +83,7 @@ baseline-only builds reject such an encode explicitly.
 XYB does not acquire an integer reversibility guarantee by allocating extra
 bits. The current exhaustive RGB8 color-only audit recovers all 16,777,216
 colors, but U16 HDR counterexamples lose precision before DCT. See
-[EVAL_COLOR_PRECISION_2026-10-04.md](EVAL_COLOR_PRECISION_2026-10-04.md) for
+[EVAL_COLOR_PRECISION_2026-10-04.md](archive/EVAL_COLOR_PRECISION_2026-10-04.md) for
 separate color, transfer, DCT, and quantization diagnostics. These tests are
 arithmetic evidence, not photographic RD or throughput measurements. Exact
 storage remains a lossless guarantee.
@@ -131,5 +131,5 @@ tests alone do not establish competitive HDR RD or performance neutrality.
 The U32/row extension passes 249 all-feature tests (three existing ignores),
 strict workspace Clippy, and 19 new integration tests under both scalar and
 SIMD128 WASI. Five no-default precision tests include explicit rejection of
-U32 encoding without the existing extended feature. [Validation receipts](../experiments/u32_rows/validation.json)
+U32 encoding without the existing extended feature. Validation receipts
 retain the initial test-isolation and lint failures as well as corrected runs.

@@ -118,8 +118,8 @@ Both native runs used Rust 1.99.1, the normal release optimization settings,
 
 | Gate | Result | Log in the run host's `~/tmp` |
 |---|---|---|
-| r5900xt full library | 534 passed, 0 failed, 4 pre-existing ignored | `imi-wire-full-release-v3.log` |
-| mac native ARM full library | 530 passed, 0 failed, 4 pre-existing ignored | `imi-wire-arm-c0bb5faf.log` (also copied to r5900xt) |
+| Zen 3 test system full library | 534 passed, 0 failed, 4 pre-existing ignored | `imi-wire-full-release-v3.log` |
+| mac native ARM full library | 530 passed, 0 failed, 4 pre-existing ignored | `imi-wire-arm-c0bb5faf.log` (also copied to Zen 3 test system) |
 | WASM decoder, no default features | Warning-free compile | `imi-wire-wasm-check-v3.log` |
 | i686, `std,encode,extended`, no default features | Warning-free compile | `imi-wire-i686-check-v2.log` |
 | Registry / SPEC / independent oracle agreement | Pass, with five deliberate compile-failure controls | `imi-wire-registry-v2.log` |
@@ -128,11 +128,11 @@ Both native runs used Rust 1.99.1, the normal release optimization settings,
 
 Native test binary XXH3-128 identities:
 
-- r5900xt: `2639b1980bf73e8cd4156c01cc18c6be`.
+- Zen 3 test system: `2639b1980bf73e8cd4156c01cc18c6be`.
 - mac: `913e47802d58171641dd98bf2c788d15`.
 
-The full build/test wrappers reported peak RSS 2.95 GiB on r5900xt and
-4.00 GiB on mac. These are build/test process peaks, not decoder-only memory
+The full build/test wrappers reported peak RSS 2.95 GiB on Zen 3 test system and
+4.00 GiB on the macOS test system. These are build/test process peaks, not decoder-only memory
 measurements. The Mac wrapper uses a monitored RSS guard, not a cgroup cap.
 The independent oracle's registry agrees; its lossy decoding remains unsupported.
 The initial lab rustdoc phase exposed stale/private links; the documentation-only

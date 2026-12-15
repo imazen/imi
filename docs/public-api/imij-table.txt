@@ -1,0 +1,565 @@
+pub mod imij_table
+pub use imij_table::At
+pub use imij_table::HashAlgorithm
+pub use imij_table::MetadataLimits
+pub use imij_table::NoPulse
+pub use imij_table::Pulse
+pub use imij_table::SecurityProfile
+pub use imij_table::Stop
+pub use imij_table::Unstoppable
+pub mod imij_table::arrow_bridge
+pub fn imij_table::arrow_bridge::column_batch_to_record_batch(&imij_table::ColumnBatch) -> imij_table::TableResult<arrow_array::record_batch::RecordBatch>
+pub fn imij_table::arrow_bridge::record_batch_to_column_batch(&arrow_array::record_batch::RecordBatch) -> imij_table::TableResult<imij_table::ColumnBatch>
+pub fn imij_table::arrow_bridge::schema_from_arrow(&arrow_schema::schema::Schema) -> imij_table::TableResult<imij_table::TableSchema>
+pub fn imij_table::arrow_bridge::schema_to_arrow(&imij_table::TableSchema) -> imij_table::TableResult<arrow_schema::schema::Schema>
+pub mod imij_table::manifest
+#[non_exhaustive] #[repr(u8)] pub enum imij_table::manifest::ChunkEncoding
+pub imij_table::manifest::ChunkEncoding::AllNull = 0
+pub imij_table::manifest::ChunkEncoding::ConstantInline = 1
+pub imij_table::manifest::ChunkEncoding::ImiBilevel = 3
+pub imij_table::manifest::ChunkEncoding::ImiCatgDict = 4
+pub imij_table::manifest::ChunkEncoding::ImiPlanarDec128 = 7
+pub imij_table::manifest::ChunkEncoding::ImiPlanarMasked = 6
+pub imij_table::manifest::ChunkEncoding::ImiPlanarVarByte = 5
+pub imij_table::manifest::ChunkEncoding::ImiScalar = 2
+impl imij_table::manifest::ChunkEncoding
+pub const fn imij_table::manifest::ChunkEncoding::emits_blob(self) -> bool
+pub fn imij_table::manifest::ChunkEncoding::from_wire(u64) -> imij_table::TableResult<Self>
+#[non_exhaustive] pub enum imij_table::manifest::ScalarValue
+pub imij_table::manifest::ScalarValue::Bool(bool)
+pub imij_table::manifest::ScalarValue::Bytes(alloc::vec::Vec<u8>)
+pub imij_table::manifest::ScalarValue::Dec128(i128)
+pub imij_table::manifest::ScalarValue::F16(u16)
+pub imij_table::manifest::ScalarValue::F32(f32)
+pub imij_table::manifest::ScalarValue::F64(f64)
+pub imij_table::manifest::ScalarValue::Signed(i64)
+pub imij_table::manifest::ScalarValue::Unsigned(u64)
+pub imij_table::manifest::ScalarValue::Utf8(alloc::string::String)
+#[non_exhaustive] pub struct imij_table::manifest::ColChunkMeta
+impl imij_table::manifest::ColChunkMeta
+pub const fn imij_table::manifest::ColChunkMeta::blob_key(&self) -> core::option::Option<u64>
+pub const fn imij_table::manifest::ColChunkMeta::col_id(&self) -> u16
+pub const fn imij_table::manifest::ColChunkMeta::compressed_bytes(&self) -> u64
+pub const fn imij_table::manifest::ColChunkMeta::distinct(&self) -> core::option::Option<u64>
+pub const fn imij_table::manifest::ColChunkMeta::encoding(&self) -> imij_table::manifest::ChunkEncoding
+pub const fn imij_table::manifest::ColChunkMeta::fold_width(&self) -> core::option::Option<u32>
+pub fn imij_table::manifest::ColChunkMeta::inline_val(&self) -> core::option::Option<&imij_table::manifest::ScalarValue>
+pub fn imij_table::manifest::ColChunkMeta::max(&self) -> core::option::Option<&imij_table::manifest::ScalarValue>
+pub fn imij_table::manifest::ColChunkMeta::min(&self) -> core::option::Option<&imij_table::manifest::ScalarValue>
+pub const fn imij_table::manifest::ColChunkMeta::nans(&self) -> core::option::Option<u64>
+pub const fn imij_table::manifest::ColChunkMeta::nulls(&self) -> u64
+pub const fn imij_table::manifest::ColChunkMeta::raw_bytes(&self) -> u64
+#[non_exhaustive] pub struct imij_table::manifest::RowGroupMeta
+impl imij_table::manifest::RowGroupMeta
+pub fn imij_table::manifest::RowGroupMeta::col_by_id(&self, u16) -> core::option::Option<&imij_table::manifest::ColChunkMeta>
+pub fn imij_table::manifest::RowGroupMeta::cols(&self) -> &[imij_table::manifest::ColChunkMeta]
+pub const fn imij_table::manifest::RowGroupMeta::id(&self) -> u32
+pub const fn imij_table::manifest::RowGroupMeta::row_offset(&self) -> u64
+pub const fn imij_table::manifest::RowGroupMeta::rows(&self) -> u64
+#[non_exhaustive] pub struct imij_table::manifest::TableManifest
+impl imij_table::manifest::TableManifest
+pub fn imij_table::manifest::TableManifest::decode_cbor(&[u8], imij::resource_hint::MetadataLimits) -> imij_table::TableResult<Self>
+pub fn imij_table::manifest::TableManifest::decode_packed(&[u8], imij::resource_hint::MetadataLimits) -> imij_table::TableResult<Self>
+pub fn imij_table::manifest::TableManifest::encode_cbor(&self) -> imij_table::TableResult<alloc::vec::Vec<u8>>
+pub fn imij_table::manifest::TableManifest::encode_packed(&self) -> imij_table::TableResult<alloc::vec::Vec<u8>>
+pub fn imij_table::manifest::TableManifest::global_dicts(&self) -> &alloc::collections::btree::map::BTreeMap<u16, u64>
+pub const fn imij_table::manifest::TableManifest::key_base(&self) -> u64
+pub fn imij_table::manifest::TableManifest::meta(&self) -> &alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
+pub fn imij_table::manifest::TableManifest::row_groups(&self) -> &[imij_table::manifest::RowGroupMeta]
+pub fn imij_table::manifest::TableManifest::schema(&self) -> &imij_table::TableSchema
+pub const fn imij_table::manifest::TableManifest::total_rows(&self) -> u64
+pub const fn imij_table::manifest::TableManifest::version(&self) -> u64
+pub const imij_table::manifest::MANIFEST_ATTR_KEY: &str
+pub const imij_table::manifest::MANIFEST_ATTR_VALUE: &str
+pub const imij_table::manifest::TABLE_MANIFEST_KEY: u64
+pub const imij_table::manifest::TABLE_NAME_ATTR_KEY: &str
+pub fn imij_table::manifest::chunk_key(u64, u32, u16) -> imij_table::TableResult<u64>
+#[non_exhaustive] pub enum imij_table::BinaryCol<'a>
+pub imij_table::BinaryCol::Dict
+pub imij_table::BinaryCol::Dict::codes: &'a [u32]
+pub imij_table::BinaryCol::Dict::dict: &'a [alloc::vec::Vec<u8>]
+pub imij_table::BinaryCol::Dict::nullable: bool
+pub imij_table::BinaryCol::Fixed
+pub imij_table::BinaryCol::Fixed::data: &'a [u8]
+pub imij_table::BinaryCol::Fixed::len: usize
+pub imij_table::BinaryCol::Fixed::valid: core::option::Option<&'a [u8]>
+pub imij_table::BinaryCol::Plain
+pub imij_table::BinaryCol::Plain::data: &'a [u8]
+pub imij_table::BinaryCol::Plain::offsets: &'a [u64]
+pub imij_table::BinaryCol::Plain::valid: core::option::Option<&'a [u8]>
+impl<'a> imij_table::BinaryCol<'a>
+pub fn imij_table::BinaryCol<'a>::get(&self, usize) -> core::option::Option<&'a [u8]>
+pub fn imij_table::BinaryCol<'a>::is_empty(&self) -> bool
+pub fn imij_table::BinaryCol<'a>::len(&self) -> usize
+#[non_exhaustive] #[repr(u8)] pub enum imij_table::ChunkEncoding
+pub imij_table::ChunkEncoding::AllNull = 0
+pub imij_table::ChunkEncoding::ConstantInline = 1
+pub imij_table::ChunkEncoding::ImiBilevel = 3
+pub imij_table::ChunkEncoding::ImiCatgDict = 4
+pub imij_table::ChunkEncoding::ImiPlanarDec128 = 7
+pub imij_table::ChunkEncoding::ImiPlanarMasked = 6
+pub imij_table::ChunkEncoding::ImiPlanarVarByte = 5
+pub imij_table::ChunkEncoding::ImiScalar = 2
+impl imij_table::manifest::ChunkEncoding
+pub const fn imij_table::manifest::ChunkEncoding::emits_blob(self) -> bool
+pub fn imij_table::manifest::ChunkEncoding::from_wire(u64) -> imij_table::TableResult<Self>
+#[non_exhaustive] pub enum imij_table::ColumnData
+pub imij_table::ColumnData::Binary
+pub imij_table::ColumnData::Binary::data: alloc::vec::Vec<u8>
+pub imij_table::ColumnData::Binary::offsets: alloc::vec::Vec<u64>
+pub imij_table::ColumnData::Binary::valid: imij_table::Validity
+pub imij_table::ColumnData::Bool
+pub imij_table::ColumnData::Bool::valid: imij_table::Validity
+pub imij_table::ColumnData::Bool::values: alloc::vec::Vec<u8>
+pub imij_table::ColumnData::Decimal128
+pub imij_table::ColumnData::Decimal128::valid: imij_table::Validity
+pub imij_table::ColumnData::Decimal128::values: alloc::vec::Vec<i128>
+pub imij_table::ColumnData::DictBinary
+pub imij_table::ColumnData::DictBinary::codes: alloc::vec::Vec<u32>
+pub imij_table::ColumnData::DictBinary::dict: alloc::vec::Vec<alloc::vec::Vec<u8>>
+pub imij_table::ColumnData::DictBinary::nullable: bool
+pub imij_table::ColumnData::DictUtf8
+pub imij_table::ColumnData::DictUtf8::codes: alloc::vec::Vec<u32>
+pub imij_table::ColumnData::DictUtf8::dict: alloc::vec::Vec<alloc::string::String>
+pub imij_table::ColumnData::DictUtf8::nullable: bool
+pub imij_table::ColumnData::F16
+pub imij_table::ColumnData::F16::bits: alloc::vec::Vec<u16>
+pub imij_table::ColumnData::F16::valid: imij_table::Validity
+pub imij_table::ColumnData::F32
+pub imij_table::ColumnData::F32::valid: imij_table::Validity
+pub imij_table::ColumnData::F32::values: alloc::vec::Vec<f32>
+pub imij_table::ColumnData::F64
+pub imij_table::ColumnData::F64::valid: imij_table::Validity
+pub imij_table::ColumnData::F64::values: alloc::vec::Vec<f64>
+pub imij_table::ColumnData::FixedBinary
+pub imij_table::ColumnData::FixedBinary::data: alloc::vec::Vec<u8>
+pub imij_table::ColumnData::FixedBinary::len: u32
+pub imij_table::ColumnData::FixedBinary::valid: imij_table::Validity
+pub imij_table::ColumnData::FixedSizeList
+pub imij_table::ColumnData::FixedSizeList::data: alloc::vec::Vec<u8>
+pub imij_table::ColumnData::FixedSizeList::item: imij_table::ScalarKind
+pub imij_table::ColumnData::FixedSizeList::len: u32
+pub imij_table::ColumnData::FixedSizeList::valid: imij_table::Validity
+pub imij_table::ColumnData::I16
+pub imij_table::ColumnData::I16::valid: imij_table::Validity
+pub imij_table::ColumnData::I16::values: alloc::vec::Vec<i16>
+pub imij_table::ColumnData::I32
+pub imij_table::ColumnData::I32::valid: imij_table::Validity
+pub imij_table::ColumnData::I32::values: alloc::vec::Vec<i32>
+pub imij_table::ColumnData::I64
+pub imij_table::ColumnData::I64::valid: imij_table::Validity
+pub imij_table::ColumnData::I64::values: alloc::vec::Vec<i64>
+pub imij_table::ColumnData::I8
+pub imij_table::ColumnData::I8::valid: imij_table::Validity
+pub imij_table::ColumnData::I8::values: alloc::vec::Vec<i8>
+pub imij_table::ColumnData::U16
+pub imij_table::ColumnData::U16::valid: imij_table::Validity
+pub imij_table::ColumnData::U16::values: alloc::vec::Vec<u16>
+pub imij_table::ColumnData::U32
+pub imij_table::ColumnData::U32::valid: imij_table::Validity
+pub imij_table::ColumnData::U32::values: alloc::vec::Vec<u32>
+pub imij_table::ColumnData::U64
+pub imij_table::ColumnData::U64::valid: imij_table::Validity
+pub imij_table::ColumnData::U64::values: alloc::vec::Vec<u64>
+pub imij_table::ColumnData::U8
+pub imij_table::ColumnData::U8::valid: imij_table::Validity
+pub imij_table::ColumnData::U8::values: alloc::vec::Vec<u8>
+pub imij_table::ColumnData::Utf8
+pub imij_table::ColumnData::Utf8::data: alloc::vec::Vec<u8>
+pub imij_table::ColumnData::Utf8::offsets: alloc::vec::Vec<u64>
+pub imij_table::ColumnData::Utf8::valid: imij_table::Validity
+impl imij_table::ColumnData
+pub fn imij_table::ColumnData::from_binary<'a>(impl core::iter::traits::collect::IntoIterator<Item = &'a [u8]>) -> Self
+pub fn imij_table::ColumnData::from_nullable_binary<'a>(impl core::iter::traits::collect::IntoIterator<Item = core::option::Option<&'a [u8]>>) -> Self
+pub fn imij_table::ColumnData::from_nullable_utf8<'a>(impl core::iter::traits::collect::IntoIterator<Item = core::option::Option<&'a str>>) -> Self
+pub fn imij_table::ColumnData::from_utf8<'a>(impl core::iter::traits::collect::IntoIterator<Item = &'a str>) -> Self
+pub fn imij_table::ColumnData::is_empty(&self) -> bool
+pub fn imij_table::ColumnData::len(&self) -> usize
+pub fn imij_table::ColumnData::raw_bytes(&self) -> u64
+pub fn imij_table::ColumnData::slice(&self, usize, usize) -> Self
+#[non_exhaustive] pub enum imij_table::ColumnType
+pub imij_table::ColumnType::Binary
+pub imij_table::ColumnType::Bool
+pub imij_table::ColumnType::Cbor
+pub imij_table::ColumnType::Date32
+pub imij_table::ColumnType::Decimal128
+pub imij_table::ColumnType::Decimal128::precision: u8
+pub imij_table::ColumnType::Decimal128::scale: i8
+pub imij_table::ColumnType::Decimal64
+pub imij_table::ColumnType::Decimal64::precision: u8
+pub imij_table::ColumnType::Decimal64::scale: i8
+pub imij_table::ColumnType::Dictionary
+pub imij_table::ColumnType::Dictionary::binary: bool
+pub imij_table::ColumnType::Dictionary::index: imij_table::DictIndex
+pub imij_table::ColumnType::Duration
+pub imij_table::ColumnType::Duration::unit: imij_table::TimeUnit
+pub imij_table::ColumnType::F16
+pub imij_table::ColumnType::F32
+pub imij_table::ColumnType::F64
+pub imij_table::ColumnType::FixedBinary
+pub imij_table::ColumnType::FixedBinary::len: u32
+pub imij_table::ColumnType::FixedSizeList
+pub imij_table::ColumnType::FixedSizeList::item: imij_table::ScalarKind
+pub imij_table::ColumnType::FixedSizeList::len: u32
+pub imij_table::ColumnType::I16
+pub imij_table::ColumnType::I32
+pub imij_table::ColumnType::I64
+pub imij_table::ColumnType::I8
+pub imij_table::ColumnType::Json
+pub imij_table::ColumnType::Time64
+pub imij_table::ColumnType::Time64::unit: imij_table::TimeUnit
+pub imij_table::ColumnType::Timestamp
+pub imij_table::ColumnType::Timestamp::tz: core::option::Option<alloc::string::String>
+pub imij_table::ColumnType::Timestamp::unit: imij_table::TimeUnit
+pub imij_table::ColumnType::U16
+pub imij_table::ColumnType::U32
+pub imij_table::ColumnType::U64
+pub imij_table::ColumnType::U8
+pub imij_table::ColumnType::Utf8
+pub imij_table::ColumnType::Uuid
+impl imij_table::ColumnType
+pub const fn imij_table::ColumnType::default_null_policy(&self) -> imij_table::NullPolicy
+pub const fn imij_table::ColumnType::fixed_byte_width(&self) -> core::option::Option<usize>
+pub const fn imij_table::ColumnType::scalar_sample_type(&self) -> core::option::Option<imij::SampleType>
+pub const fn imij_table::ColumnType::tag(&self) -> &'static str
+#[non_exhaustive] pub enum imij_table::ColumnView<'a>
+pub imij_table::ColumnView::Binary(imij_table::BinaryCol<'a>)
+pub imij_table::ColumnView::Bool(imij_table::NullableBool<'a>)
+pub imij_table::ColumnView::Decimal128(imij_table::NullableSlice<'a, i128>)
+pub imij_table::ColumnView::F16(imij_table::NullableSlice<'a, u16>)
+pub imij_table::ColumnView::F32(imij_table::NullableSlice<'a, f32>)
+pub imij_table::ColumnView::F64(imij_table::NullableSlice<'a, f64>)
+pub imij_table::ColumnView::FixedList(imij_table::FixedListView<'a>)
+pub imij_table::ColumnView::I16(imij_table::NullableSlice<'a, i16>)
+pub imij_table::ColumnView::I32(imij_table::NullableSlice<'a, i32>)
+pub imij_table::ColumnView::I64(imij_table::NullableSlice<'a, i64>)
+pub imij_table::ColumnView::I8(imij_table::NullableSlice<'a, i8>)
+pub imij_table::ColumnView::U16(imij_table::NullableSlice<'a, u16>)
+pub imij_table::ColumnView::U32(imij_table::NullableSlice<'a, u32>)
+pub imij_table::ColumnView::U64(imij_table::NullableSlice<'a, u64>)
+pub imij_table::ColumnView::U8(imij_table::NullableSlice<'a, u8>)
+pub imij_table::ColumnView::Utf8(imij_table::StringCol<'a>)
+#[non_exhaustive] pub enum imij_table::DictIndex
+pub imij_table::DictIndex::U16
+pub imij_table::DictIndex::U32
+pub imij_table::DictIndex::U8
+impl imij_table::DictIndex
+pub const fn imij_table::DictIndex::sample_type(self) -> imij::SampleType
+#[non_exhaustive] pub enum imij_table::NullPolicy
+pub imij_table::NullPolicy::FloatBits(u64)
+pub imij_table::NullPolicy::IntSentinelSigned(i64)
+pub imij_table::NullPolicy::IntSentinelUnsigned(u64)
+pub imij_table::NullPolicy::MaskPlane
+pub imij_table::NullPolicy::Nan
+#[non_exhaustive] pub enum imij_table::Predicate
+pub imij_table::Predicate::And(alloc::vec::Vec<imij_table::Predicate>)
+pub imij_table::Predicate::Between
+pub imij_table::Predicate::Between::col: alloc::string::String
+pub imij_table::Predicate::Between::high: imij_table::manifest::ScalarValue
+pub imij_table::Predicate::Between::low: imij_table::manifest::ScalarValue
+pub imij_table::Predicate::Eq(alloc::string::String, imij_table::manifest::ScalarValue)
+pub imij_table::Predicate::Ge(alloc::string::String, imij_table::manifest::ScalarValue)
+pub imij_table::Predicate::Gt(alloc::string::String, imij_table::manifest::ScalarValue)
+pub imij_table::Predicate::IsNotNull(alloc::string::String)
+pub imij_table::Predicate::IsNull(alloc::string::String)
+pub imij_table::Predicate::Le(alloc::string::String, imij_table::manifest::ScalarValue)
+pub imij_table::Predicate::Lt(alloc::string::String, imij_table::manifest::ScalarValue)
+pub imij_table::Predicate::Ne(alloc::string::String, imij_table::manifest::ScalarValue)
+pub imij_table::Predicate::Not(alloc::boxed::Box<imij_table::Predicate>)
+pub imij_table::Predicate::Or(alloc::vec::Vec<imij_table::Predicate>)
+impl imij_table::Predicate
+pub fn imij_table::Predicate::and(impl core::iter::traits::collect::IntoIterator<Item = imij_table::Predicate>) -> Self
+pub fn imij_table::Predicate::between(impl core::convert::Into<alloc::string::String>, imij_table::manifest::ScalarValue, imij_table::manifest::ScalarValue) -> Self
+pub fn imij_table::Predicate::eq(impl core::convert::Into<alloc::string::String>, imij_table::manifest::ScalarValue) -> Self
+pub fn imij_table::Predicate::ge(impl core::convert::Into<alloc::string::String>, imij_table::manifest::ScalarValue) -> Self
+pub fn imij_table::Predicate::gt(impl core::convert::Into<alloc::string::String>, imij_table::manifest::ScalarValue) -> Self
+pub fn imij_table::Predicate::is_not_null(impl core::convert::Into<alloc::string::String>) -> Self
+pub fn imij_table::Predicate::is_null(impl core::convert::Into<alloc::string::String>) -> Self
+pub fn imij_table::Predicate::le(impl core::convert::Into<alloc::string::String>, imij_table::manifest::ScalarValue) -> Self
+pub fn imij_table::Predicate::lt(impl core::convert::Into<alloc::string::String>, imij_table::manifest::ScalarValue) -> Self
+pub fn imij_table::Predicate::ne(impl core::convert::Into<alloc::string::String>, imij_table::manifest::ScalarValue) -> Self
+pub fn imij_table::Predicate::negate(imij_table::Predicate) -> Self
+pub fn imij_table::Predicate::or(impl core::iter::traits::collect::IntoIterator<Item = imij_table::Predicate>) -> Self
+impl core::ops::bit::Not for imij_table::Predicate
+pub type imij_table::Predicate::Output = imij_table::Predicate
+pub fn imij_table::Predicate::not(self) -> Self::Output
+#[non_exhaustive] pub enum imij_table::ScalarKind
+pub imij_table::ScalarKind::F16
+pub imij_table::ScalarKind::F32
+pub imij_table::ScalarKind::F64
+pub imij_table::ScalarKind::I16
+pub imij_table::ScalarKind::I32
+pub imij_table::ScalarKind::I64
+pub imij_table::ScalarKind::I8
+pub imij_table::ScalarKind::U16
+pub imij_table::ScalarKind::U32
+pub imij_table::ScalarKind::U64
+pub imij_table::ScalarKind::U8
+impl imij_table::ScalarKind
+pub const fn imij_table::ScalarKind::byte_width(self) -> usize
+pub fn imij_table::ScalarKind::from_tag(&str) -> imij_table::TableResult<Self>
+pub const fn imij_table::ScalarKind::sample_type(self) -> imij::SampleType
+pub const fn imij_table::ScalarKind::tag(self) -> &'static str
+#[non_exhaustive] pub enum imij_table::ScalarValue
+pub imij_table::ScalarValue::Bool(bool)
+pub imij_table::ScalarValue::Bytes(alloc::vec::Vec<u8>)
+pub imij_table::ScalarValue::Dec128(i128)
+pub imij_table::ScalarValue::F16(u16)
+pub imij_table::ScalarValue::F32(f32)
+pub imij_table::ScalarValue::F64(f64)
+pub imij_table::ScalarValue::Signed(i64)
+pub imij_table::ScalarValue::Unsigned(u64)
+pub imij_table::ScalarValue::Utf8(alloc::string::String)
+#[non_exhaustive] pub enum imij_table::StringCol<'a>
+pub imij_table::StringCol::Dict
+pub imij_table::StringCol::Dict::codes: &'a [u32]
+pub imij_table::StringCol::Dict::dict: &'a [alloc::string::String]
+pub imij_table::StringCol::Dict::nullable: bool
+pub imij_table::StringCol::Plain
+pub imij_table::StringCol::Plain::data: &'a [u8]
+pub imij_table::StringCol::Plain::offsets: &'a [u64]
+pub imij_table::StringCol::Plain::valid: core::option::Option<&'a [u8]>
+impl<'a> imij_table::StringCol<'a>
+pub fn imij_table::StringCol<'a>::get(&self, usize) -> core::option::Option<&'a str>
+pub fn imij_table::StringCol<'a>::is_empty(&self) -> bool
+pub fn imij_table::StringCol<'a>::len(&self) -> usize
+#[non_exhaustive] pub enum imij_table::TableCompression
+pub imij_table::TableCompression::Balanced
+pub imij_table::TableCompression::Compact
+pub imij_table::TableCompression::Fast
+pub imij_table::TableCompression::Instant
+#[non_exhaustive] pub enum imij_table::TableError
+pub imij_table::TableError::Cancelled
+pub imij_table::TableError::ColumnNotFound(alloc::string::String)
+pub imij_table::TableError::Corrupt(alloc::string::String)
+pub imij_table::TableError::Imij(imij::Error)
+pub imij_table::TableError::InvalidInput(alloc::string::String)
+pub imij_table::TableError::InvalidSchema(alloc::string::String)
+pub imij_table::TableError::Io(core::io::error::Error)
+pub imij_table::TableError::Set(imij_set::SetError)
+pub imij_table::TableError::TooLarge(alloc::string::String)
+pub imij_table::TableError::TypeMismatch(alloc::string::String)
+pub imij_table::TableError::Unsupported(alloc::string::String)
+impl core::error::Error for imij_table::TableError
+pub fn imij_table::TableError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Display for imij_table::TableError
+pub fn imij_table::TableError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl enough::reason::AsStopReason for imij_table::TableError
+pub fn imij_table::TableError::as_stop_reason(&self) -> core::option::Option<enough::reason::StopReason>
+#[non_exhaustive] pub enum imij_table::TimeUnit
+pub imij_table::TimeUnit::Micros
+pub imij_table::TimeUnit::Millis
+pub imij_table::TimeUnit::Nanos
+pub imij_table::TimeUnit::Seconds
+pub struct imij_table::BatchBuilder
+impl imij_table::BatchBuilder
+pub fn imij_table::BatchBuilder::build(self) -> imij_table::TableResult<imij_table::ColumnBatch>
+pub fn imij_table::BatchBuilder::new(alloc::rcs::arc::Arc<imij_table::TableSchema>) -> Self
+pub fn imij_table::BatchBuilder::set_column(self, &str, imij_table::ColumnData) -> imij_table::TableResult<Self>
+pub struct imij_table::BatchIter<'a, S: imij::planes::io::ReadAt>
+impl<S: imij::planes::io::ReadAt> core::iter::traits::iterator::Iterator for imij_table::BatchIter<'_, S>
+pub type imij_table::BatchIter<'_, S>::Item = core::result::Result<imij_table::ColumnBatch, whereat::at::At<imij_table::TableError>>
+pub fn imij_table::BatchIter<'_, S>::next(&mut self) -> core::option::Option<Self::Item>
+#[non_exhaustive] pub struct imij_table::ColChunkMeta
+impl imij_table::manifest::ColChunkMeta
+pub const fn imij_table::manifest::ColChunkMeta::blob_key(&self) -> core::option::Option<u64>
+pub const fn imij_table::manifest::ColChunkMeta::col_id(&self) -> u16
+pub const fn imij_table::manifest::ColChunkMeta::compressed_bytes(&self) -> u64
+pub const fn imij_table::manifest::ColChunkMeta::distinct(&self) -> core::option::Option<u64>
+pub const fn imij_table::manifest::ColChunkMeta::encoding(&self) -> imij_table::manifest::ChunkEncoding
+pub const fn imij_table::manifest::ColChunkMeta::fold_width(&self) -> core::option::Option<u32>
+pub fn imij_table::manifest::ColChunkMeta::inline_val(&self) -> core::option::Option<&imij_table::manifest::ScalarValue>
+pub fn imij_table::manifest::ColChunkMeta::max(&self) -> core::option::Option<&imij_table::manifest::ScalarValue>
+pub fn imij_table::manifest::ColChunkMeta::min(&self) -> core::option::Option<&imij_table::manifest::ScalarValue>
+pub const fn imij_table::manifest::ColChunkMeta::nans(&self) -> core::option::Option<u64>
+pub const fn imij_table::manifest::ColChunkMeta::nulls(&self) -> u64
+pub const fn imij_table::manifest::ColChunkMeta::raw_bytes(&self) -> u64
+pub struct imij_table::ColumnBatch
+impl imij_table::ColumnBatch
+pub fn imij_table::ColumnBatch::binary(&self, &str) -> imij_table::TableResult<imij_table::BinaryCol<'_>>
+pub fn imij_table::ColumnBatch::column(&self, &str) -> imij_table::TableResult<imij_table::ColumnView<'_>>
+pub fn imij_table::ColumnBatch::columns(&self) -> &[imij_table::ColumnData]
+pub fn imij_table::ColumnBatch::decimal128(&self, &str) -> imij_table::TableResult<imij_table::NullableSlice<'_, i128>>
+pub fn imij_table::ColumnBatch::f16(&self, &str) -> imij_table::TableResult<&[u16]>
+pub fn imij_table::ColumnBatch::f32(&self, &str) -> imij_table::TableResult<&[f32]>
+pub fn imij_table::ColumnBatch::f64(&self, &str) -> imij_table::TableResult<&[f64]>
+pub fn imij_table::ColumnBatch::fixed_list(&self, &str) -> imij_table::TableResult<imij_table::FixedListView<'_>>
+pub fn imij_table::ColumnBatch::i16(&self, &str) -> imij_table::TableResult<&[i16]>
+pub fn imij_table::ColumnBatch::i32(&self, &str) -> imij_table::TableResult<&[i32]>
+pub fn imij_table::ColumnBatch::i64(&self, &str) -> imij_table::TableResult<&[i64]>
+pub fn imij_table::ColumnBatch::i8(&self, &str) -> imij_table::TableResult<&[i8]>
+pub fn imij_table::ColumnBatch::new(alloc::rcs::arc::Arc<imij_table::TableSchema>, alloc::vec::Vec<imij_table::ColumnData>) -> imij_table::TableResult<Self>
+pub fn imij_table::ColumnBatch::nullable_bool(&self, &str) -> imij_table::TableResult<imij_table::NullableBool<'_>>
+pub fn imij_table::ColumnBatch::nullable_f16(&self, &str) -> imij_table::TableResult<imij_table::NullableSlice<'_, u16>>
+pub fn imij_table::ColumnBatch::nullable_f32(&self, &str) -> imij_table::TableResult<imij_table::NullableSlice<'_, f32>>
+pub fn imij_table::ColumnBatch::nullable_f64(&self, &str) -> imij_table::TableResult<imij_table::NullableSlice<'_, f64>>
+pub fn imij_table::ColumnBatch::nullable_i32(&self, &str) -> imij_table::TableResult<imij_table::NullableSlice<'_, i32>>
+pub fn imij_table::ColumnBatch::nullable_i64(&self, &str) -> imij_table::TableResult<imij_table::NullableSlice<'_, i64>>
+pub fn imij_table::ColumnBatch::nullable_u32(&self, &str) -> imij_table::TableResult<imij_table::NullableSlice<'_, u32>>
+pub fn imij_table::ColumnBatch::nullable_u64(&self, &str) -> imij_table::TableResult<imij_table::NullableSlice<'_, u64>>
+pub const fn imij_table::ColumnBatch::num_rows(&self) -> usize
+pub fn imij_table::ColumnBatch::schema(&self) -> &imij_table::TableSchema
+pub fn imij_table::ColumnBatch::schema_arc(&self) -> alloc::rcs::arc::Arc<imij_table::TableSchema>
+pub fn imij_table::ColumnBatch::slice(&self, usize, usize) -> Self
+pub fn imij_table::ColumnBatch::u16(&self, &str) -> imij_table::TableResult<&[u16]>
+pub fn imij_table::ColumnBatch::u32(&self, &str) -> imij_table::TableResult<&[u32]>
+pub fn imij_table::ColumnBatch::u64(&self, &str) -> imij_table::TableResult<&[u64]>
+pub fn imij_table::ColumnBatch::u8(&self, &str) -> imij_table::TableResult<&[u8]>
+pub fn imij_table::ColumnBatch::utf8(&self, &str) -> imij_table::TableResult<imij_table::StringCol<'_>>
+#[non_exhaustive] pub struct imij_table::Field
+impl imij_table::Field
+pub fn imij_table::Field::col_type(&self) -> &imij_table::ColumnType
+pub const fn imij_table::Field::id(&self) -> u16
+pub const fn imij_table::Field::is_nullable(&self) -> bool
+pub fn imij_table::Field::meta(&self) -> &alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
+pub fn imij_table::Field::name(&self) -> &str
+pub fn imij_table::Field::new(impl core::convert::Into<alloc::string::String>, imij_table::ColumnType) -> Self
+pub const fn imij_table::Field::null_policy(&self) -> imij_table::NullPolicy
+pub fn imij_table::Field::nullable(self) -> Self
+pub fn imij_table::Field::nullable_with(self, imij_table::NullPolicy) -> Self
+pub fn imij_table::Field::unit(&self) -> core::option::Option<&str>
+pub fn imij_table::Field::with_attr(self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn imij_table::Field::with_id(self, u16) -> Self
+pub fn imij_table::Field::with_unit(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub struct imij_table::FixedListView<'a>
+impl<'a> imij_table::FixedListView<'a>
+pub const fn imij_table::FixedListView<'a>::item(&self) -> imij_table::ScalarKind
+pub const fn imij_table::FixedListView<'a>::list_len(&self) -> usize
+pub fn imij_table::FixedListView<'a>::num_rows(&self) -> usize
+pub fn imij_table::FixedListView<'a>::row_bytes(&self, usize) -> core::option::Option<&'a [u8]>
+pub fn imij_table::FixedListView<'a>::row_f32(&self, usize) -> core::option::Option<alloc::vec::Vec<f32>>
+pub struct imij_table::NullableBool<'a>
+impl<'a> imij_table::NullableBool<'a>
+pub fn imij_table::NullableBool<'a>::get(&self, usize) -> core::option::Option<bool>
+pub const fn imij_table::NullableBool<'a>::is_empty(&self) -> bool
+pub const fn imij_table::NullableBool<'a>::len(&self) -> usize
+pub struct imij_table::NullableSlice<'a, T>
+impl<'a, T: core::marker::Copy> imij_table::NullableSlice<'a, T>
+pub fn imij_table::NullableSlice<'a, T>::get(&self, usize) -> core::option::Option<T>
+pub const fn imij_table::NullableSlice<'a, T>::is_empty(&self) -> bool
+pub fn imij_table::NullableSlice<'a, T>::is_valid(&self, usize) -> bool
+pub const fn imij_table::NullableSlice<'a, T>::len(&self) -> usize
+pub const fn imij_table::NullableSlice<'a, T>::new(&'a [T], core::option::Option<&'a [u8]>) -> Self
+pub const fn imij_table::NullableSlice<'a, T>::raw_values(&self) -> &'a [T]
+pub const fn imij_table::NullableSlice<'a, T>::validity(&self) -> core::option::Option<&'a [u8]>
+#[non_exhaustive] pub struct imij_table::QueryEstimate
+impl imij_table::QueryEstimate
+pub const fn imij_table::QueryEstimate::compressed_bytes(&self) -> u64
+pub const fn imij_table::QueryEstimate::matched_row_groups(&self) -> usize
+pub const fn imij_table::QueryEstimate::matched_rows(&self) -> u64
+pub const fn imij_table::QueryEstimate::peak_ram_bytes(&self) -> u64
+pub const fn imij_table::QueryEstimate::raw_bytes(&self) -> u64
+pub const fn imij_table::QueryEstimate::total_row_groups(&self) -> usize
+#[non_exhaustive] pub struct imij_table::RowGroupMeta
+impl imij_table::manifest::RowGroupMeta
+pub fn imij_table::manifest::RowGroupMeta::col_by_id(&self, u16) -> core::option::Option<&imij_table::manifest::ColChunkMeta>
+pub fn imij_table::manifest::RowGroupMeta::cols(&self) -> &[imij_table::manifest::ColChunkMeta]
+pub const fn imij_table::manifest::RowGroupMeta::id(&self) -> u32
+pub const fn imij_table::manifest::RowGroupMeta::row_offset(&self) -> u64
+pub const fn imij_table::manifest::RowGroupMeta::rows(&self) -> u64
+#[non_exhaustive] pub struct imij_table::TableLimits
+impl imij_table::TableLimits
+pub fn imij_table::TableLimits::from_profile(imij::resource_hint::SecurityProfile) -> Self
+pub const fn imij_table::TableLimits::max_batch_bytes(&self) -> u64
+pub const fn imij_table::TableLimits::max_row_groups(&self) -> usize
+pub const fn imij_table::TableLimits::metadata_limits(&self) -> imij::resource_hint::MetadataLimits
+pub const fn imij_table::TableLimits::with_archive_limits(self, imij_set::reader::Limits) -> Self
+pub const fn imij_table::TableLimits::with_max_batch_bytes(self, u64) -> Self
+pub const fn imij_table::TableLimits::with_max_discovery_entries(self, usize) -> Self
+pub const fn imij_table::TableLimits::with_max_row_groups(self, usize) -> Self
+pub const fn imij_table::TableLimits::with_metadata_limits(self, imij::resource_hint::MetadataLimits) -> Self
+pub const fn imij_table::TableLimits::with_security_profile(self, imij::resource_hint::SecurityProfile) -> Self
+impl core::default::Default for imij_table::TableLimits
+pub fn imij_table::TableLimits::default() -> Self
+#[non_exhaustive] pub struct imij_table::TableManifest
+impl imij_table::manifest::TableManifest
+pub fn imij_table::manifest::TableManifest::decode_cbor(&[u8], imij::resource_hint::MetadataLimits) -> imij_table::TableResult<Self>
+pub fn imij_table::manifest::TableManifest::decode_packed(&[u8], imij::resource_hint::MetadataLimits) -> imij_table::TableResult<Self>
+pub fn imij_table::manifest::TableManifest::encode_cbor(&self) -> imij_table::TableResult<alloc::vec::Vec<u8>>
+pub fn imij_table::manifest::TableManifest::encode_packed(&self) -> imij_table::TableResult<alloc::vec::Vec<u8>>
+pub fn imij_table::manifest::TableManifest::global_dicts(&self) -> &alloc::collections::btree::map::BTreeMap<u16, u64>
+pub const fn imij_table::manifest::TableManifest::key_base(&self) -> u64
+pub fn imij_table::manifest::TableManifest::meta(&self) -> &alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
+pub fn imij_table::manifest::TableManifest::row_groups(&self) -> &[imij_table::manifest::RowGroupMeta]
+pub fn imij_table::manifest::TableManifest::schema(&self) -> &imij_table::TableSchema
+pub const fn imij_table::manifest::TableManifest::total_rows(&self) -> u64
+pub const fn imij_table::manifest::TableManifest::version(&self) -> u64
+pub struct imij_table::TableQuery<'a, S: imij::planes::io::ReadAt>
+impl<'a, S: imij::planes::io::ReadAt> imij_table::TableQuery<'a, S>
+pub fn imij_table::TableQuery<'a, S>::batches(self) -> imij_table::BatchIter<'a, S>
+pub fn imij_table::TableQuery<'a, S>::estimate(&self) -> imij_table::TableResult<imij_table::QueryEstimate>
+pub fn imij_table::TableQuery<'a, S>::filter(self, imij_table::Predicate) -> Self
+pub fn imij_table::TableQuery<'a, S>::project(self, &[&str]) -> imij_table::TableResult<Self>
+pub fn imij_table::TableQuery<'a, S>::with_pulse(self, &'a dyn how_far::pulse::Pulse) -> Self
+pub fn imij_table::TableQuery<'a, S>::with_row_groups(self, impl core::iter::traits::collect::IntoIterator<Item = usize>) -> Self
+pub fn imij_table::TableQuery<'a, S>::with_stop(self, &'a dyn enough::Stop) -> Self
+pub const fn imij_table::TableQuery<'a, S>::with_threads(self, usize) -> Self
+pub struct imij_table::TableReader<S: imij::planes::io::ReadAt>
+impl imij_table::TableReader<imij::planes::io::SeekReader<std::fs::File>>
+pub fn imij_table::TableReader<imij::planes::io::SeekReader<std::fs::File>>::open_named_path(impl core::convert::AsRef<std::path::Path>, &str, imij_table::TableLimits) -> imij_table::TableResult<Self>
+pub fn imij_table::TableReader<imij::planes::io::SeekReader<std::fs::File>>::open_path(impl core::convert::AsRef<std::path::Path>, imij_table::TableLimits) -> imij_table::TableResult<Self>
+pub fn imij_table::TableReader<imij::planes::io::SeekReader<std::fs::File>>::recover_path(impl core::convert::AsRef<std::path::Path>, u64, imij_table::TableLimits) -> imij_table::TableResult<Self>
+impl<S: imij::planes::io::ReadAt> imij_table::TableReader<S>
+pub fn imij_table::TableReader<S>::list_tables(S) -> imij_table::TableResult<alloc::vec::Vec<alloc::string::String>>
+pub fn imij_table::TableReader<S>::list_tables_with_limits(S, imij_table::TableLimits) -> imij_table::TableResult<alloc::vec::Vec<alloc::string::String>>
+pub fn imij_table::TableReader<S>::manifest(&self) -> &imij_table::manifest::TableManifest
+pub fn imij_table::TableReader<S>::num_row_groups(&self) -> usize
+pub fn imij_table::TableReader<S>::open(S, imij_table::TableLimits) -> imij_table::TableResult<Self>
+pub fn imij_table::TableReader<S>::open_named(S, &str, imij_table::TableLimits) -> imij_table::TableResult<Self>
+pub fn imij_table::TableReader<S>::query(&self) -> imij_table::TableQuery<'_, S>
+pub fn imij_table::TableReader<S>::schema(&self) -> &imij_table::TableSchema
+pub const fn imij_table::TableReader<S>::total_rows(&self) -> u64
+pub struct imij_table::TableSchema
+impl imij_table::TableSchema
+pub fn imij_table::TableSchema::builder() -> imij_table::TableSchemaBuilder
+pub fn imij_table::TableSchema::field(&self, usize) -> core::option::Option<&imij_table::Field>
+pub fn imij_table::TableSchema::field_by_name(&self, &str) -> core::option::Option<&imij_table::Field>
+pub fn imij_table::TableSchema::fields(&self) -> &[imij_table::Field]
+pub fn imij_table::TableSchema::from_fields(alloc::vec::Vec<imij_table::Field>) -> imij_table::TableResult<Self>
+pub fn imij_table::TableSchema::index_of(&self, &str) -> core::option::Option<usize>
+pub fn imij_table::TableSchema::is_empty(&self) -> bool
+pub fn imij_table::TableSchema::len(&self) -> usize
+pub fn imij_table::TableSchema::project(&self, &[&str]) -> imij_table::TableResult<(Self, alloc::vec::Vec<usize>)>
+pub struct imij_table::TableSchemaBuilder
+impl imij_table::TableSchemaBuilder
+pub fn imij_table::TableSchemaBuilder::build(self) -> imij_table::TableResult<imij_table::TableSchema>
+pub fn imij_table::TableSchemaBuilder::field(self, imij_table::Field) -> Self
+pub fn imij_table::TableSchemaBuilder::push(&mut self, imij_table::Field) -> &mut Self
+pub struct imij_table::TableWriter<W: core::io::write::Write>
+impl imij_table::TableWriter<alloc::io::buffered::bufwriter::BufWriter<std::fs::File>>
+pub fn imij_table::TableWriter<alloc::io::buffered::bufwriter::BufWriter<std::fs::File>>::append_path(impl core::convert::AsRef<std::path::Path>, imij_table::TableWriterConfig) -> imij_table::TableResult<Self>
+pub fn imij_table::TableWriter<alloc::io::buffered::bufwriter::BufWriter<std::fs::File>>::create_path(impl core::convert::AsRef<std::path::Path>, imij_table::TableSchema, imij_table::TableWriterConfig) -> imij_table::TableResult<Self>
+impl<W: core::io::write::Write> imij_table::TableWriter<W>
+pub fn imij_table::TableWriter<W>::create(W, imij_table::TableSchema, imij_table::TableWriterConfig) -> imij_table::TableResult<Self>
+pub fn imij_table::TableWriter<W>::finish(self, &dyn enough::Stop) -> imij_table::TableResult<imij_table::manifest::TableManifest>
+pub fn imij_table::TableWriter<W>::finish_into_inner(self, &dyn enough::Stop) -> imij_table::TableResult<(W, imij_table::manifest::TableManifest)>
+pub fn imij_table::TableWriter<W>::schema(&self) -> &imij_table::TableSchema
+pub fn imij_table::TableWriter<W>::write_batch(&mut self, &imij_table::ColumnBatch, &dyn enough::Stop) -> imij_table::TableResult<()>
+pub fn imij_table::TableWriter<W>::write_into_archive(&mut imij_set::writer::Writer<W>, imij_table::TableSchema, imij_table::TableWriterConfig, &[imij_table::ColumnBatch], &dyn enough::Stop) -> imij_table::TableResult<imij_table::manifest::TableManifest>
+#[non_exhaustive] pub struct imij_table::TableWriterConfig
+impl imij_table::TableWriterConfig
+pub const fn imij_table::TableWriterConfig::checksum(&self) -> imij::hash::HashAlgorithm
+pub const fn imij_table::TableWriterConfig::compression(&self) -> imij_table::TableCompression
+pub const fn imij_table::TableWriterConfig::key_base(&self) -> u64
+pub const fn imij_table::TableWriterConfig::manifest_key(&self) -> u64
+pub fn imij_table::TableWriterConfig::new() -> Self
+pub const fn imij_table::TableWriterConfig::row_group_rows(&self) -> usize
+pub fn imij_table::TableWriterConfig::table_name(&self) -> core::option::Option<&str>
+pub const fn imij_table::TableWriterConfig::threads(&self) -> usize
+pub const fn imij_table::TableWriterConfig::with_checksum(self, imij::hash::HashAlgorithm) -> Self
+pub fn imij_table::TableWriterConfig::with_colocated_table(self, impl core::convert::Into<alloc::string::String>, u64, u64) -> Self
+pub const fn imij_table::TableWriterConfig::with_compression(self, imij_table::TableCompression) -> Self
+pub fn imij_table::TableWriterConfig::with_meta(self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
+pub const fn imij_table::TableWriterConfig::with_row_group_rows(self, usize) -> Self
+pub const fn imij_table::TableWriterConfig::with_threads(self, usize) -> Self
+impl core::default::Default for imij_table::TableWriterConfig
+pub fn imij_table::TableWriterConfig::default() -> Self
+pub const imij_table::DEFAULT_ROW_GROUP_ROWS: usize
+pub const imij_table::MANIFEST_ATTR_KEY: &str
+pub const imij_table::MANIFEST_ATTR_VALUE: &str
+pub const imij_table::TABLE_MANIFEST_KEY: u64
+pub const imij_table::TABLE_NAME_ATTR_KEY: &str
+pub fn imij_table::can_prune_row_group(&imij_table::Predicate, &imij_table::TableSchema, &imij_table::manifest::RowGroupMeta) -> bool
+pub fn imij_table::chunk_key(u64, u32, u16) -> imij_table::TableResult<u64>
+pub type imij_table::TableResult<T> = core::result::Result<T, whereat::at::At<imij_table::TableError>>
+pub type imij_table::Validity = core::option::Option<alloc::vec::Vec<u8>>

@@ -4,7 +4,7 @@ Study `wasmrelax`. Goal: can the relaxed-SIMD
 ops *other than* fused madd make the wasm decoder faster without changing a
 pixel or an encoded byte? (Relaxed madd is excluded: it changes decoded pixels
 on IDCT and XYB and an engine may or may not fuse it — see
-[WASM_RELAXED_FMA_2026-10-10.md](WASM_RELAXED_FMA_2026-10-10.md).)
+[WASM_RELAXED_FMA_2026-10-10.md](archive/WASM_RELAXED_FMA_2026-10-10.md).)
 
 **Answer: yes — the lossy color/transfer paths decode 11-15% faster at one
 thread on Zen 4 (Chromium), ARM and the AVX-512 lossless paths are neutral —
@@ -97,7 +97,7 @@ pre-rebase comparison build, same module size). The module bytes themselves
 differ (data-segment ordering), which never affected behavior; browser parity
 on the strict packages passes in all three engines.
 
-## Package sizes (r5900xt, `wasm-opt -O3`, brotli q11)
+## Package sizes (Zen 3 test system, `wasm-opt -O3`, brotli q11)
 
 | package | bytes | brotli | vs strict |
 |---|---|---|---|
@@ -128,12 +128,12 @@ both relaxed packages is ~12 KB, brotli ~1.3 KB.)
   24 adversarial plane rows = the scalar reference, bit for bit.
 * **Browser parity + pool lifecycle**: `npx playwright test
   tests/parity.spec.ts tests/pool.spec.ts` — 102/102 tests in Chromium 153,
-  Firefox 155 and WebKit 26 on the rebased tree (r5900xt, ~4.5 min): every
+  Firefox 155 and WebKit 26 on the rebased tree (Zen 3 test system, ~4.5 min): every
   fixture of both frozen sets (4,893 + 582) decoded byte-identically on all
   four packages, the auto-selection policy on both server profiles, and the
   worker-pool lifecycle suite (load failure, terminate, concurrent decodes).
 * **Native gates**: `just integration-core`, `just check-docs`,
-  `just test-profiles`, `just check-exact-profiles` all pass on r5900xt.
+  `just test-profiles`, `just check-exact-profiles` all pass on Zen 3 test system.
 * **Encoded bytes**: no encoder change; the FDCT study below is a lab arm, not
   production.
 
@@ -163,7 +163,7 @@ there is nothing for the relaxed forms to save. Worst cells +2.7% (4 MP
 lossless, 12t) and +1.4% (4 MP split, 1t) sit within or at the edge of the
 spread; no cell lost more than 2.7%.
 
-### r7900x (Zen 4, Chromium 153; Firefox not timed) — the x86 engine case
+### Zen 4 test system (Zen 4, Chromium 153; Firefox not timed) — the x86 engine case
 
 The controller acquired the host lock between the holder's validation grids and ran the
 Chromium half of the harness (the repo's `playwright.config.ts` ignores
@@ -226,7 +226,7 @@ of 5 (Node/wasmtime) or 3 (Chromium), M4:
 |---|---|---|---|
 | wasmtime 40.0.1 (Cranelift) | 21.74 → 19.89 ms (-8.5%) | 26.24 → 24.49 (-6.7%) | 28.21 → 26.32 (-6.7%) |
 | Chromium 153 (V8, browser WASI shim) | 22.40 → 20.30 (-9.4%) | 25.40 → 23.30 (-8.3%) | 27.80 → 25.60 (-7.9%) |
-| Chromium 153, r7900x (Zen 4, V8; the controller's run, median 3) | 37.30 → 33.60 (-9.9%) | 38.50 → 37.90 (-1.6%) | 40.20 → 39.50 (-1.7%) |
+| Chromium 153, Zen 4 test system (Zen 4, V8; the controller's run, median 3) | 37.30 → 33.60 (-9.9%) | 38.50 → 37.90 (-1.6%) | 40.20 → 39.50 (-1.7%) |
 | Node 26 (V8, `node:wasi`; the shim path adds ~20 ms overhead that dilutes the ratio) | 42.00 → 41.04 (-2.3%) | 47.23 → 46.15 (-2.3%) | 50.34 → 49.01 (-2.6%) |
 
 Dropping the contract buys ~7-9% of a wasm encode on the M4 engines tested;

@@ -194,8 +194,8 @@ negative percent means fewer bytes at matched quality. This interpolation
 is explicitly not the cubic/PCHIP estimator used by some other BD tools.
 Curves are grouped by the source artifact path and remaining profile fields;
 combine runs only after reconciling artifact identities and provenance.
-See [NUMERICS.md](NUMERICS.md) for precision and near-ceiling caveats.
-The [CVVDP FHD / VMAF follow-up](../benchmarks/encoder_metrics_2026-10-03.md)
+See [NUMERICS.md](archive/NUMERICS.md) for precision and near-ceiling caveats.
+The CVVDP FHD / VMAF follow-up
 re-scores 1,188 saved forward/inverse cases and records saturated curves
 explicitly. Source provenance now includes sibling dirty-file hashes; retain
 the actual build snapshot as well as invocation-time source observations.
@@ -208,17 +208,17 @@ cannot be joined into that claim:
 
 | Evidence | Coverage | Limit |
 |---|---|---|
-| `codec_cmp_2026-10-02/*.tsv` | Six 2048px photos, IMI/JXL/AVIF lossy; 23 RGB8 lossless images for IMI/JXL | Old builds; JXL default effort, AVIF SVT speed 6 and 4:2:0; encode times are single measurements on loaded r5900xt; decode times are best-of-N |
+| `codec_cmp_2026-10-02/*.tsv` | Six 2048px photos, IMI/JXL/AVIF lossy; 23 RGB8 lossless images for IMI/JXL | Old builds; JXL default effort, AVIF SVT speed 6 and 4:2:0; encode times are single measurements on loaded Zen 3 test system; decode times are best-of-N |
 | Separate zenjpeg and zenpng reports in `benchmarks/INDEX.md` | Earlier JPEG lossy and PNG lossless comparisons | Different snapshots, cases and timing methods; no unified effort/time table |
-| `encoder_effort_*_2026-10-03.tsv` | IMI effort 0/2.5/5/7.5/9.9/10, 1/4 threads, idle r7900x | Small RGB8 selection; exact matched-pixel bytes, not cross-codec BD-rate |
+| `encoder_effort_*_2026-10-03.tsv` | IMI effort 0/2.5/5/7.5/9.9/10, 1/4 threads, idle Zen 4 test system | Small RGB8 selection; exact matched-pixel bytes, not cross-codec BD-rate |
 | `encoder_metrics_2026-10-03*` | Six RGB8 images, dense numerical grids, CVVDP FHD/VMAF plus SSIMULACRA2/Butteraugli | Numerical A/B only, not external codecs or a representative corpus |
 | LZ entropy experiment | Eight source/rendition cases, 24 coefficient streams, LZ4/zstd/LzTurbo | Isolated reversible entropy experiment, no integrated file mode or qualified end-to-end timing |
 
-The [effort scatter](../benchmarks/encoder_effort_scatter_2026-10-03.svg)
+The effort scatter
 plots the balanced three-image ~1 MP subset, with effort as color, content as
 shape, and separate entropy/thread panels. All 170 speed/size joins are saved
 in `encoder_effort_plot_2026-10-03.tsv`. The
-[historical RD curves](../benchmarks/codec_rd_historical_2026-10-03.svg)
+historical RD curves
 show the six original photo curves without combining images or using their
 encode times. Both plots are reproduced by
 `python3 benchmarks/plot_tradeoffs_2026-10-03.py`; input hashes accompany them.
@@ -231,7 +231,7 @@ Before a new fleet run:
    microbenchmark is not a full-file result. Count dictionaries, tables, framing,
    lossless alpha and metadata; report encode/decode scratch separately.
 2. Register a source/family-aware corpus selection and its renditions using the
-   existing imazen-26 registry; see [the corpus audit](DATA_AND_TOOLS.md#rd-corpus-audit-2026-10-03).
+   existing imazen-26 registry; see [the corpus audit](archive/DATA_AND_TOOLS.md#rd-corpus-audit-2026-10-03).
    Save the manifest, source and pixel hashes, canonical split, family, selection
    reason, original/processed dimensions, color/alpha metadata, and transforms.
    Keep tuning, validation, and untouched test families distinct. Existing IMI
@@ -260,7 +260,7 @@ Before a new fleet run:
    exact alpha where promised, and document hidden-RGB semantics.
 6. Fleet machines may encode and score; their heterogeneous wall times are not
    the native speed comparison. Rerun selected configurations with shuffled
-   interleaved zenbench trials on idle **r7900x and mac**, separately by
+   interleaved zenbench trials on idle **Zen 4 test system and mac**, separately by
    host and 1/4/available physical-core threads. Hold the controller performance
    lock across the remote run. Retain achieved rounds, CIs and gate status.
    dev remains builds/correctness only. Measure RSS and simultaneous live
@@ -337,7 +337,7 @@ gates disabled for the smoke checks; they establish no performance ranking.
 The separate exhaustive color test checked all 16,777,216 RGB8 inputs with
 zero color-stage round-trip errors. Core and matrix Clippy checks passed.
 
-The subsequent [encoder/numerics study](../benchmarks/encoder_aan_2026-10-03.md)
+The subsequent encoder/numerics study
 adds complete forward-transform quality grids, fixed-file inverse comparisons,
 size buckets and production before/after timing. Its saved results distinguish
 the preliminary small-image regression from the final presence-scan fix.

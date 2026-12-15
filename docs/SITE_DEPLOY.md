@@ -271,7 +271,7 @@ checks. The canonical Chromium pan check matched six reference crops.
 The stage retained 822 immutable assets from the outgoing site.
 [Preview](https://98f97e98.imi-8zh.pages.dev) ·
 [Production deployment](https://fc11fe30.imi-8zh.pages.dev) ·
-[Pipeline measurements](DECODE_SPEED_HISTORY.md#visible-range-pipelining-and-v4-worker-queues-2026-11-22).
+[Pipeline measurements](archive/DECODE_SPEED_HISTORY.md#visible-range-pipelining-and-v4-worker-queues-2026-11-22).
 
 ### Published Milky Way warmup, 2026-11-21
 
@@ -591,7 +591,7 @@ redirect responses. The public browser check covered the first view in
 Chromium, Firefox and WebKit, the three direct 206 reads and Original
 resolution across parts. [Preview](https://c052dd51.imi-8zh.pages.dev),
 [production](https://9366455b.imi-8zh.pages.dev) and
-[paired measurements](EXPLORER_WASM_SIZE_2026-11-20.md#first-use-native-decode-2026-11-21).
+[paired measurements](archive/EXPLORER_WASM_SIZE_2026-11-20.md#first-use-native-decode-2026-11-21).
 
 ### Native Milky Way direct prefetch, 2026-11-20
 
@@ -820,7 +820,7 @@ fallback) and a proxy of the real data origin. With the fixed stage, the
 redirecting data origin and the explorer catalog on the proxied data origin,
 every section from both origins ends on the page origin with working
 thumbnails, encoder input and explorer tiles in Chromium, Firefox and WebKit.
-Headless Firefox on r5900xt has no WebGL, so the Atlas raises "Error creating
+Headless Firefox on Zen 3 test system has no WebGL, so the Atlas raises "Error creating
 WebGL context" there; the live production Atlas raises the same error, and
 `IMI_ORIGIN_NO_WEBGL=firefox` records it as an environment note.
 
@@ -980,7 +980,7 @@ rendering or complete network-failure coverage; those remain publication gates.
 Bundle `6a2b3177c9a57361` replaces the retained older explorer decoder on
 2026-10-28. Both SIMD variants have matched JS/WASM pairs and pass current-grammar
 pixel fixtures in all three browser engines. Earlier immutable URLs remain
-available. The [delivery report](../benchmarks/browser_delivery_2026-10-28.md)
+available. The delivery report
 separates measured CDN response bytes from local Brotli quality-11 artifact sizes;
 `just site-transfer-size STAGE ORIGIN OUTPUT` reproduces the byte-verified
 network measurement. The Atlas engine is retained.

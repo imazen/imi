@@ -1,0 +1,236 @@
+pub mod imij_set
+pub use imij_set::At
+pub use imij_set::Digest
+pub use imij_set::EntryMetadata
+pub use imij_set::HashAlgorithm
+pub use imij_set::NoPulse
+pub use imij_set::Pulse
+pub use imij_set::Stop
+pub use imij_set::Unstoppable
+pub use imij_set::Value
+pub mod imij_set::pyramid
+#[non_exhaustive] pub enum imij_set::pyramid::TileOrder
+pub imij_set::pyramid::TileOrder::Morton = 1
+pub imij_set::pyramid::TileOrder::RowMajor = 0
+#[non_exhaustive] pub struct imij_set::pyramid::PyramidCatalog
+impl imij_set::pyramid::PyramidCatalog
+pub fn imij_set::pyramid::PyramidCatalog::decode(&[u8]) -> imij_set::SetResult<Self>
+pub fn imij_set::pyramid::PyramidCatalog::encode(&self) -> alloc::vec::Vec<u8>
+pub fn imij_set::pyramid::PyramidCatalog::level(&self, u32) -> core::option::Option<&imij_set::pyramid::PyramidLevel>
+pub fn imij_set::pyramid::PyramidCatalog::levels(&self) -> &[imij_set::pyramid::PyramidLevel]
+pub fn imij_set::pyramid::PyramidCatalog::new(alloc::vec::Vec<imij_set::pyramid::PyramidLevel>) -> imij_set::SetResult<Self>
+#[non_exhaustive] pub struct imij_set::pyramid::PyramidLevel
+pub imij_set::pyramid::PyramidLevel::height: u32
+pub imij_set::pyramid::PyramidLevel::key_base: u64
+pub imij_set::pyramid::PyramidLevel::level_id: u32
+pub imij_set::pyramid::PyramidLevel::order: imij_set::pyramid::TileOrder
+pub imij_set::pyramid::PyramidLevel::tile_height: u32
+pub imij_set::pyramid::PyramidLevel::tile_width: u32
+pub imij_set::pyramid::PyramidLevel::width: u32
+impl imij_set::pyramid::PyramidLevel
+pub fn imij_set::pyramid::PyramidLevel::cols(&self) -> u32
+pub fn imij_set::pyramid::PyramidLevel::key_bounds(&self) -> imij_set::SetResult<(u64, u64)>
+pub fn imij_set::pyramid::PyramidLevel::keys_for_rect(&self, u32, u32, u32, u32) -> imij_set::SetResult<alloc::vec::Vec<u64>>
+pub fn imij_set::pyramid::PyramidLevel::new(u32, u32, u32, u32, u32, imij_set::pyramid::TileOrder, u64) -> imij_set::SetResult<Self>
+pub fn imij_set::pyramid::PyramidLevel::rows(&self) -> u32
+pub fn imij_set::pyramid::PyramidLevel::tile_count(&self) -> u64
+pub fn imij_set::pyramid::PyramidLevel::tile_index(&self, u32, u32) -> imij_set::SetResult<u64>
+pub fn imij_set::pyramid::PyramidLevel::tile_key(&self, u32, u32) -> imij_set::SetResult<u64>
+pub const imij_set::pyramid::CATALOG_KEY: u64
+pub const imij_set::pyramid::CATALOG_MAGIC: &[u8; 8]
+pub fn imij_set::pyramid::morton_decode_2d(u64) -> (u32, u32)
+pub fn imij_set::pyramid::morton_encode_2d(u32, u32) -> u64
+pub enum imij_set::AccessDecision<'a>
+pub imij_set::AccessDecision::Denied
+pub imij_set::AccessDecision::Granted
+pub imij_set::AccessDecision::Granted::approval_id: &'a str
+#[non_exhaustive] pub enum imij_set::EvaluationPurpose
+pub imij_set::EvaluationPurpose::FinalEvaluation
+pub imij_set::EvaluationPurpose::Inspection
+pub imij_set::EvaluationPurpose::TrainingOrTuningOverride
+#[non_exhaustive] pub enum imij_set::IndexPlacement
+pub imij_set::IndexPlacement::AtCommit
+pub imij_set::IndexPlacement::Interleaved
+#[non_exhaustive] pub enum imij_set::SetError
+pub imij_set::SetError::Cancelled
+pub imij_set::SetError::Io(core::io::error::Error)
+impl imij_set::SetError
+pub fn imij_set::SetError::into_io(whereat::at::At<Self>) -> core::io::error::Error
+pub fn imij_set::SetError::kind(&self) -> core::io::error::ErrorKind
+impl core::convert::From<core::io::error::Error> for imij_set::SetError
+pub fn imij_set::SetError::from(core::io::error::Error) -> Self
+impl core::error::Error for imij_set::SetError
+pub fn imij_set::SetError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Display for imij_set::SetError
+pub fn imij_set::SetError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl enough::reason::AsStopReason for imij_set::SetError
+pub fn imij_set::SetError::as_stop_reason(&self) -> core::option::Option<enough::reason::StopReason>
+#[non_exhaustive] pub enum imij_set::TileOrder
+pub imij_set::TileOrder::Morton = 1
+pub imij_set::TileOrder::RowMajor = 0
+pub struct imij_set::CicpListing(_)
+impl imij_set::CicpListing
+pub fn imij_set::CicpListing::next<S: imij::planes::io::ReadAt>(&mut self, &mut imij_set::Reader<S>) -> imij_set::SetResult<core::option::Option<imij_set::Entry>>
+pub struct imij_set::DimensionListing
+impl imij_set::DimensionListing
+pub fn imij_set::DimensionListing::next<S: imij::planes::io::ReadAt>(&mut self, &mut imij_set::Reader<S>) -> imij_set::SetResult<core::option::Option<imij_set::Entry>>
+pub struct imij_set::Entry
+impl imij_set::Entry
+pub fn imij_set::Entry::access_policy(&self) -> core::option::Option<(u64, &str)>
+pub fn imij_set::Entry::checksum(&self) -> imij::hash::Digest
+pub fn imij_set::Entry::head_size(&self) -> u64
+pub fn imij_set::Entry::is_empty(&self) -> bool
+pub fn imij_set::Entry::key(&self) -> u64
+pub fn imij_set::Entry::len(&self) -> u64
+pub fn imij_set::Entry::metadata(&self) -> &imij::item_metadata::ItemMetadata
+pub fn imij_set::Entry::offset(&self) -> u64
+pub fn imij_set::Entry::summary(&self) -> imij_set::Summary
+pub struct imij_set::EntrySource<'a, S>
+impl<S: imij::planes::io::ReadAt> imij::planes::io::ReadAt for imij_set::EntrySource<'_, S>
+pub fn imij_set::EntrySource<'_, S>::len(&mut self) -> core::result::Result<u64, imij::Error>
+pub fn imij_set::EntrySource<'_, S>::read_exact_at(&mut self, u64, &mut [u8]) -> core::result::Result<(), imij::Error>
+pub fn imij_set::EntrySource<'_, S>::read_many_at(&mut self, &mut [(u64, &mut [u8])]) -> core::result::Result<(), imij::Error>
+pub struct imij_set::EvaluationRun<'a>
+pub imij_set::EvaluationRun::actor: &'a str
+pub imij_set::EvaluationRun::frozen_revision: &'a str
+pub imij_set::EvaluationRun::purpose: imij_set::EvaluationPurpose
+pub imij_set::EvaluationRun::reason: &'a str
+pub imij_set::EvaluationRun::run_id: &'a str
+pub struct imij_set::FilenameListing(_)
+impl imij_set::FilenameListing
+pub fn imij_set::FilenameListing::next<S: imij::planes::io::ReadAt>(&mut self, &mut imij_set::Reader<S>) -> imij_set::SetResult<core::option::Option<imij_set::Entry>>
+#[non_exhaustive] pub struct imij_set::Limits
+pub imij_set::Limits::max_batch_keys: usize
+pub imij_set::Limits::max_batch_pages: usize
+pub imij_set::Limits::max_batch_read_bytes: u64
+pub imij_set::Limits::max_merged_range_bytes: u64
+pub imij_set::Limits::max_segments: usize
+pub imij_set::Limits::page_gap: u64
+impl core::default::Default for imij_set::Limits
+pub fn imij_set::Limits::default() -> Self
+pub struct imij_set::Listing
+impl imij_set::Listing
+pub fn imij_set::Listing::next<S: imij::planes::io::ReadAt>(&mut self, &mut imij_set::Reader<S>) -> imij_set::SetResult<core::option::Option<imij_set::Entry>>
+pub fn imij_set::Listing::next_matching<S: imij::planes::io::ReadAt>(&mut self, &mut imij_set::Reader<S>, impl core::ops::function::FnMut(&imij_set::Entry) -> bool) -> imij_set::SetResult<core::option::Option<imij_set::Entry>>
+#[non_exhaustive] pub struct imij_set::PyramidCatalog
+impl imij_set::pyramid::PyramidCatalog
+pub fn imij_set::pyramid::PyramidCatalog::decode(&[u8]) -> imij_set::SetResult<Self>
+pub fn imij_set::pyramid::PyramidCatalog::encode(&self) -> alloc::vec::Vec<u8>
+pub fn imij_set::pyramid::PyramidCatalog::level(&self, u32) -> core::option::Option<&imij_set::pyramid::PyramidLevel>
+pub fn imij_set::pyramid::PyramidCatalog::levels(&self) -> &[imij_set::pyramid::PyramidLevel]
+pub fn imij_set::pyramid::PyramidCatalog::new(alloc::vec::Vec<imij_set::pyramid::PyramidLevel>) -> imij_set::SetResult<Self>
+#[non_exhaustive] pub struct imij_set::PyramidLevel
+pub imij_set::PyramidLevel::height: u32
+pub imij_set::PyramidLevel::key_base: u64
+pub imij_set::PyramidLevel::level_id: u32
+pub imij_set::PyramidLevel::order: imij_set::pyramid::TileOrder
+pub imij_set::PyramidLevel::tile_height: u32
+pub imij_set::PyramidLevel::tile_width: u32
+pub imij_set::PyramidLevel::width: u32
+impl imij_set::pyramid::PyramidLevel
+pub fn imij_set::pyramid::PyramidLevel::cols(&self) -> u32
+pub fn imij_set::pyramid::PyramidLevel::key_bounds(&self) -> imij_set::SetResult<(u64, u64)>
+pub fn imij_set::pyramid::PyramidLevel::keys_for_rect(&self, u32, u32, u32, u32) -> imij_set::SetResult<alloc::vec::Vec<u64>>
+pub fn imij_set::pyramid::PyramidLevel::new(u32, u32, u32, u32, u32, imij_set::pyramid::TileOrder, u64) -> imij_set::SetResult<Self>
+pub fn imij_set::pyramid::PyramidLevel::rows(&self) -> u32
+pub fn imij_set::pyramid::PyramidLevel::tile_count(&self) -> u64
+pub fn imij_set::pyramid::PyramidLevel::tile_index(&self, u32, u32) -> imij_set::SetResult<u64>
+pub fn imij_set::pyramid::PyramidLevel::tile_key(&self, u32, u32) -> imij_set::SetResult<u64>
+pub struct imij_set::Reader<S>
+impl<S: imij::planes::io::ReadAt> imij_set::Reader<S>
+pub fn imij_set::Reader<S>::audit_receipt(&self) -> core::option::Option<&str>
+pub fn imij_set::Reader<S>::cicp_listing(&mut self, core::option::Option<imij::Cicp>) -> imij_set::SetResult<imij_set::CicpListing>
+pub fn imij_set::Reader<S>::copy_to<W: core::io::write::Write>(&mut self, &imij_set::Entry, &mut W) -> imij_set::SetResult<()>
+pub fn imij_set::Reader<S>::copy_to_with_pulse(&mut self, &imij_set::Entry, &mut dyn core::io::write::Write, &dyn how_far::pulse::Pulse) -> imij_set::SetResult<()>
+pub fn imij_set::Reader<S>::dimension_listing(&mut self, core::ops::range::RangeInclusive<u32>, core::ops::range::RangeInclusive<u32>) -> imij_set::SetResult<imij_set::DimensionListing>
+pub fn imij_set::Reader<S>::entry_source<'a>(&'a mut self, &imij_set::Entry) -> imij_set::SetResult<imij_set::EntrySource<'a, S>>
+pub fn imij_set::Reader<S>::filename_listing(&mut self, &str) -> imij_set::SetResult<imij_set::FilenameListing>
+pub fn imij_set::Reader<S>::get(&mut self, u64) -> imij_set::SetResult<core::option::Option<imij_set::Entry>>
+pub fn imij_set::Reader<S>::get_many(&mut self, &[u64]) -> imij_set::SetResult<alloc::vec::Vec<core::option::Option<imij_set::Entry>>>
+pub fn imij_set::Reader<S>::get_many_with_stop(&mut self, &[u64], &dyn enough::Stop) -> imij_set::SetResult<alloc::vec::Vec<core::option::Option<imij_set::Entry>>>
+pub fn imij_set::Reader<S>::into_inner(self) -> S
+pub fn imij_set::Reader<S>::listing(&mut self) -> imij_set::SetResult<imij_set::Listing>
+pub fn imij_set::Reader<S>::listing_from(&mut self, u64) -> imij_set::SetResult<imij_set::Listing>
+pub fn imij_set::Reader<S>::open(S) -> imij_set::SetResult<Self>
+pub fn imij_set::Reader<S>::open_governed_scope(&mut self, u64, imij_set::EvaluationRun<'_>, &mut impl imij_set::HeldOutAccess) -> imij_set::SetResult<imij_set::Reader<imij_set::EntrySource<'_, S>>>
+pub fn imij_set::Reader<S>::open_with_tail(S, u64) -> imij_set::SetResult<Self>
+pub fn imij_set::Reader<S>::read_entry_bounded(&mut self, &imij_set::Entry, usize) -> imij_set::SetResult<alloc::vec::Vec<u8>>
+pub fn imij_set::Reader<S>::read_entry_bounded_with_stop(&mut self, &imij_set::Entry, usize, &dyn enough::Stop) -> imij_set::SetResult<alloc::vec::Vec<u8>>
+pub fn imij_set::Reader<S>::recover(S, u64) -> imij_set::SetResult<Self>
+pub fn imij_set::Reader<S>::snapshot(&self) -> &imij_set::Snapshot
+pub fn imij_set::Reader<S>::with_limits(self, imij_set::Limits) -> Self
+impl<S: imij::planes::io::ReadAt> imij_set::Reader<S>
+pub fn imij_set::Reader<S>::decode_indexed_item(&mut self, &imij_set::Entry, u64, usize, usize, &imij::Limits, usize) -> imij_set::SetResult<(imij::ImageInfo, alloc::vec::Vec<u8>)>
+pub fn imij_set::Reader<S>::decode_indexed_item_verified(&mut self, &imij_set::Entry, u64, usize, usize, &imij::Limits, usize) -> imij_set::SetResult<(imij::ImageInfo, alloc::vec::Vec<u8>)>
+#[non_exhaustive] pub struct imij_set::ScopeAccess<'a>
+pub imij_set::ScopeAccess::archive_generation: u64
+pub imij_set::ScopeAccess::entry_digest: imij::hash::Digest
+pub imij_set::ScopeAccess::entry_key: u64
+pub imij_set::ScopeAccess::run: imij_set::EvaluationRun<'a>
+pub imij_set::ScopeAccess::split_policy: &'a str
+pub struct imij_set::SequenceIndex<S>
+impl<S: imij::planes::io::ReadAt> imij_set::SequenceIndex<S>
+pub fn imij_set::SequenceIndex<S>::get(&mut self, u64) -> imij_set::SetResult<imij_set::SequenceLocation>
+pub fn imij_set::SequenceIndex<S>::image_count(&self) -> u64
+pub fn imij_set::SequenceIndex<S>::into_inner(self) -> S
+pub fn imij_set::SequenceIndex<S>::open(S, u64, imij::hash::Digest) -> imij_set::SetResult<Self>
+pub struct imij_set::SequenceIndexRef
+impl imij_set::SequenceIndexRef
+pub fn imij_set::SequenceIndexRef::checksum(&self) -> imij::hash::Digest
+pub fn imij_set::SequenceIndexRef::encoded_len(&self) -> u64
+pub fn imij_set::SequenceIndexRef::from_metadata(&imij::item_metadata::ItemMetadata) -> imij_set::SetResult<core::option::Option<Self>>
+pub fn imij_set::SequenceIndexRef::key(&self) -> u64
+pub fn imij_set::SequenceIndexRef::open<'a, S: imij::planes::io::ReadAt>(&self, &'a mut imij_set::Reader<S>, &imij_set::Entry) -> imij_set::SetResult<imij_set::SequenceIndex<imij_set::EntrySource<'a, S>>>
+pub fn imij_set::SequenceIndexRef::write_metadata(self, &mut imij::item_metadata::ItemMetadata) -> imij_set::SetResult<()>
+#[non_exhaustive] pub struct imij_set::SequenceLocation
+pub imij_set::SequenceLocation::controls: core::option::Option<core::ops::range::Range<u64>>
+pub imij_set::SequenceLocation::encoded: core::option::Option<core::ops::range::Range<u64>>
+pub imij_set::SequenceLocation::index: u64
+pub imij_set::SequenceLocation::reference_hash: core::option::Option<imij::hash::Digest>
+pub imij_set::SequenceLocation::reference_index: core::option::Option<u64>
+pub struct imij_set::Snapshot
+impl imij_set::Snapshot
+pub fn imij_set::Snapshot::algorithm(&self) -> imij::hash::HashAlgorithm
+pub fn imij_set::Snapshot::end(&self) -> u64
+pub fn imij_set::Snapshot::footer_len(&self) -> u64
+pub fn imij_set::Snapshot::generation(&self) -> u64
+pub fn imij_set::Snapshot::segment_entries(&self) -> u64
+#[non_exhaustive] pub struct imij_set::Summary
+pub imij_set::Summary::channels: u8
+pub imij_set::Summary::cicp: core::option::Option<imij::Cicp>
+pub imij_set::Summary::coding: u8
+pub imij_set::Summary::features: u64
+pub imij_set::Summary::height: u32
+pub imij_set::Summary::image_count: core::option::Option<u64>
+pub imij_set::Summary::sample: u8
+pub imij_set::Summary::width: u32
+pub struct imij_set::Writer<W>
+impl<W: core::io::write::Write> imij_set::Writer<W>
+pub fn imij_set::Writer<W>::append(W, &imij_set::Snapshot, u64) -> imij_set::SetResult<Self>
+pub fn imij_set::Writer<W>::finish(self) -> imij_set::SetResult<(W, imij_set::Snapshot)>
+pub fn imij_set::Writer<W>::hash_algorithm(&self) -> imij::hash::HashAlgorithm
+pub fn imij_set::Writer<W>::insert<R: alloc::io::read::Read>(&mut self, u64, u64, u64, imij_set::Summary, &mut R) -> imij_set::SetResult<()>
+pub fn imij_set::Writer<W>::insert_governed_scope<F>(&mut self, u64, &str, F) -> imij_set::SetResult<u64> where F: core::ops::function::FnOnce(&mut dyn core::io::write::Write) -> core::io::error::Result<()>
+pub fn imij_set::Writer<W>::insert_stream<F>(&mut self, u64, u64, imij_set::Summary, F) -> imij_set::SetResult<u64> where F: core::ops::function::FnOnce(&mut dyn core::io::write::Write) -> core::io::error::Result<()>
+pub fn imij_set::Writer<W>::insert_stream_with_metadata<F>(&mut self, u64, u64, imij_set::Summary, &imij::item_metadata::ItemMetadata, F) -> imij_set::SetResult<u64> where F: core::ops::function::FnOnce(&mut dyn core::io::write::Write) -> core::io::error::Result<()>
+pub fn imij_set::Writer<W>::insert_with_metadata<R: alloc::io::read::Read>(&mut self, u64, u64, u64, imij_set::Summary, &imij::item_metadata::ItemMetadata, &mut R) -> imij_set::SetResult<()>
+pub fn imij_set::Writer<W>::insert_with_stop<R: alloc::io::read::Read>(&mut self, u64, u64, u64, imij_set::Summary, &imij::item_metadata::ItemMetadata, &mut R, &dyn enough::Stop) -> imij_set::SetResult<()>
+pub fn imij_set::Writer<W>::new(W) -> Self
+pub fn imij_set::Writer<W>::with_hash_algorithm(self, imij::hash::HashAlgorithm) -> imij_set::SetResult<Self>
+pub fn imij_set::Writer<W>::with_index_placement(self, imij_set::IndexPlacement) -> imij_set::SetResult<Self>
+impl<W: core::io::write::Write> imij_set::Writer<W>
+pub fn imij_set::Writer<W>::insert_sequence_index(&mut self, u64, &[u8], &imij::Limits) -> imij_set::SetResult<imij_set::SequenceIndexRef>
+pub const imij_set::CATALOG_KEY: u64
+pub const imij_set::CATALOG_MAGIC: &[u8; 8]
+pub trait imij_set::HeldOutAccess
+pub fn imij_set::HeldOutAccess::append_scope_access_decision_to_the_durable_audit_log(&mut self, &imij_set::ScopeAccess<'_>, imij_set::AccessDecision<'_>) -> core::io::error::Result<alloc::string::String>
+pub fn imij_set::HeldOutAccess::attest_that_encoded_images_and_decoded_pixels_stay_only_in_memory(&mut self, &imij_set::ScopeAccess<'_>) -> core::io::error::Result<()>
+pub fn imij_set::HeldOutAccess::attest_that_human_ratings_and_other_associated_scores_stay_only_in_memory(&mut self, &imij_set::ScopeAccess<'_>) -> core::io::error::Result<()>
+pub fn imij_set::HeldOutAccess::obtain_interactive_user_approval_for_this_held_out_run(&mut self, &imij_set::ScopeAccess<'_>) -> core::io::error::Result<alloc::string::String>
+pub fn imij_set::compact<S: imij::planes::io::ReadAt, W: core::io::write::Write>(&mut imij_set::Reader<S>, W) -> imij_set::SetResult<(W, imij_set::Snapshot)>
+pub fn imij_set::compact_with_pulse<S: imij::planes::io::ReadAt, W: core::io::write::Write>(&mut imij_set::Reader<S>, W, &dyn how_far::pulse::Pulse) -> imij_set::SetResult<(W, imij_set::Snapshot)>
+pub fn imij_set::compact_with_stop<S: imij::planes::io::ReadAt, W: core::io::write::Write>(&mut imij_set::Reader<S>, W, &dyn enough::Stop) -> imij_set::SetResult<(W, imij_set::Snapshot)>
+pub fn imij_set::morton_decode_2d(u64) -> (u32, u32)
+pub fn imij_set::morton_encode_2d(u32, u32) -> u64
+pub fn imij_set::upgrade_container<S: imij::planes::io::ReadAt, W: core::io::write::Write>(&mut imij_set::Reader<S>, W) -> imij_set::SetResult<(W, imij_set::Snapshot)>
+pub type imij_set::SetResult<T> = core::result::Result<T, whereat::at::At<imij_set::SetError>>

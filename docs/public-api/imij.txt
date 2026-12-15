@@ -1,0 +1,2521 @@
+pub mod imij
+pub use imij::AlphaMode
+pub use imij::At
+pub use imij::GainMapChannels
+pub use imij::GainMapColorSpace
+pub use imij::GainMapComponent
+pub use imij::GainMapDirection
+pub use imij::GainMapMetadata
+pub use imij::SizeReport
+pub use imij::encode_huffman
+pub use imij::encode_report
+pub mod imij::codec
+#[non_exhaustive] pub enum imij::codec::DecodeError
+pub imij::codec::DecodeError::Codec(imij::Error)
+pub imij::codec::DecodeError::Sink(zencodec::sink::SinkError)
+impl core::convert::From<imij::Error> for imij::codec::DecodeError
+pub fn imij::codec::DecodeError::from(imij::Error) -> Self
+impl core::error::Error for imij::codec::DecodeError
+pub fn imij::codec::DecodeError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Display for imij::codec::DecodeError
+pub fn imij::codec::DecodeError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl zencodec::error::CategorizedError for imij::codec::DecodeError
+pub fn imij::codec::DecodeError::category(&self) -> zencodec::error::ErrorCategory
+pub fn imij::codec::DecodeError::codec_name(&self) -> core::option::Option<&'static str>
+#[non_exhaustive] pub enum imij::codec::FeedStatus
+pub imij::codec::FeedStatus::Complete
+pub imij::codec::FeedStatus::NeedInput
+pub imij::codec::FeedStatus::Row
+pub imij::codec::FeedStatus::Row::y: u32
+#[non_exhaustive] pub enum imij::codec::Scratch
+pub imij::codec::Scratch::Dir(std::path::PathBuf)
+pub imij::codec::Scratch::Memory
+pub struct imij::codec::AnimationDecoder
+impl imij::codec::AnimationDecoder
+pub fn imij::codec::AnimationDecoder::frame_metadata(&self) -> core::option::Option<&imij::codec::DecodedFrameMetadata>
+pub fn imij::codec::AnimationDecoder::usage(&self) -> imij::decode_resources::DecodeUsage
+impl zencodec::traits::decoder::AnimationFrameDecoder for imij::codec::AnimationDecoder
+pub type imij::codec::AnimationDecoder::Error = whereat::at::At<imij::codec::DecodeError>
+pub fn imij::codec::AnimationDecoder::frame_count(&self) -> core::option::Option<u32>
+pub fn imij::codec::AnimationDecoder::info(&self) -> &zencodec::info::ImageInfo
+pub fn imij::codec::AnimationDecoder::loop_count(&self) -> core::option::Option<u32>
+pub fn imij::codec::AnimationDecoder::render_next_frame(&mut self, core::option::Option<&dyn how_far::pulse::Pulse>) -> core::result::Result<core::option::Option<zencodec::output::AnimationFrame<'_>>, whereat::at::At<imij::codec::DecodeError>>
+pub fn imij::codec::AnimationDecoder::render_next_frame_owned(&mut self, core::option::Option<&dyn how_far::pulse::Pulse>) -> core::result::Result<core::option::Option<zencodec::output::OwnedAnimationFrame>, whereat::at::At<imij::codec::DecodeError>>
+pub fn imij::codec::AnimationDecoder::render_next_frame_to_sink(&mut self, core::option::Option<&dyn how_far::pulse::Pulse>, &mut dyn zencodec::sink::DecodeRowSink) -> core::result::Result<core::option::Option<zencodec::output_info::OutputInfo>, whereat::at::At<imij::codec::DecodeError>>
+pub fn imij::codec::AnimationDecoder::wrap_sink_error(zencodec::sink::SinkError) -> whereat::at::At<imij::codec::DecodeError>
+pub struct imij::codec::AnimationEncoder
+impl zencodec::traits::encoder::AnimationFrameEncoder for imij::codec::AnimationEncoder
+pub type imij::codec::AnimationEncoder::Error = whereat::at::At<imij::Error>
+pub fn imij::codec::AnimationEncoder::finish(self, core::option::Option<&dyn how_far::pulse::Pulse>) -> core::result::Result<zencodec::output::EncodeOutput, whereat::at::At<imij::Error>>
+pub fn imij::codec::AnimationEncoder::push_frame(&mut self, zenpixels::pixel::view::PixelView<'_>, zencodec::animation::FrameDuration, core::option::Option<&dyn how_far::pulse::Pulse>) -> core::result::Result<zencodec::animation::FrameDuration, whereat::at::At<imij::Error>>
+pub fn imij::codec::AnimationEncoder::reject(zencodec::capabilities::UnsupportedOperation) -> whereat::at::At<imij::Error>
+pub struct imij::codec::BufferedPullDecoder
+impl imij::codec::BufferedPullDecoder
+pub fn imij::codec::BufferedPullDecoder::output(&self) -> &zencodec::output::DecodeOutput
+impl zencodec::traits::decoder::StreamingDecode for imij::codec::BufferedPullDecoder
+pub type imij::codec::BufferedPullDecoder::Error = whereat::at::At<imij::codec::DecodeError>
+pub fn imij::codec::BufferedPullDecoder::info(&self) -> &zencodec::info::ImageInfo
+pub fn imij::codec::BufferedPullDecoder::next_batch(&mut self) -> core::result::Result<core::option::Option<(u32, zenpixels::pixel::view::PixelView<'_>)>, whereat::at::At<imij::codec::DecodeError>>
+pub struct imij::codec::DecodeConfig
+impl imij::codec::DecodeConfig
+pub fn imij::codec::DecodeConfig::with_admission(self, imij::decode_resources::DecodePolicy) -> Self
+impl zencodec::traits::decoding::DecoderConfig for imij::codec::DecodeConfig
+pub type imij::codec::DecodeConfig::Error = whereat::at::At<imij::codec::DecodeError>
+pub type imij::codec::DecodeConfig::Job<'a> = imij::codec::DecodeRequest
+pub fn imij::codec::DecodeConfig::capabilities() -> &'static zencodec::capabilities::DecodeCapabilities
+pub fn imij::codec::DecodeConfig::formats() -> &'static [zencodec::format::ImageFormat]
+pub fn imij::codec::DecodeConfig::job<'a>(self) -> Self::Job
+pub fn imij::codec::DecodeConfig::supported_pixel_formats() -> &'static [zenpixels::color::PixelFormat]
+pub struct imij::codec::DecodeRequest
+impl imij::codec::DecodeRequest
+pub fn imij::codec::DecodeRequest::feed_decoder(self, usize) -> core::result::Result<imij::codec::FeedDecoder, whereat::at::At<imij::codec::DecodeError>>
+impl imij::codec::DecodeRequest
+pub fn imij::codec::DecodeRequest::owned_row_decoder(self, alloc::vec::Vec<u8>, &[zenpixels::color::PixelFormat]) -> core::result::Result<imij::codec::RowDecoder<'static>, whereat::at::At<imij::codec::DecodeError>>
+pub fn imij::codec::DecodeRequest::row_decoder<'a>(self, &'a [u8], &[zenpixels::color::PixelFormat]) -> core::result::Result<imij::codec::RowDecoder<'a>, whereat::at::At<imij::codec::DecodeError>>
+impl<'a> zencodec::traits::decoding::DecodeJob<'a> for imij::codec::DecodeRequest
+pub type imij::codec::DecodeRequest::AnimationFrameDec = imij::codec::AnimationDecoder
+pub type imij::codec::DecodeRequest::Dec = imij::codec::ImageDecoder<'a>
+pub type imij::codec::DecodeRequest::Error = whereat::at::At<imij::codec::DecodeError>
+pub type imij::codec::DecodeRequest::StreamDec = imij::codec::BufferedPullDecoder
+pub fn imij::codec::DecodeRequest::animation_frame_decoder(self, alloc::borrow::Cow<'a, [u8]>, &[zenpixels::color::PixelFormat]) -> core::result::Result<Self::AnimationFrameDec, whereat::at::At<imij::codec::DecodeError>>
+pub fn imij::codec::DecodeRequest::decoder(self, alloc::borrow::Cow<'a, [u8]>, &[zenpixels::color::PixelFormat]) -> core::result::Result<imij::codec::ImageDecoder<'a>, whereat::at::At<imij::codec::DecodeError>>
+pub fn imij::codec::DecodeRequest::output_info(&self, &[u8]) -> core::result::Result<zencodec::output_info::OutputInfo, whereat::at::At<imij::codec::DecodeError>>
+pub fn imij::codec::DecodeRequest::probe(&self, &[u8]) -> core::result::Result<zencodec::info::ImageInfo, whereat::at::At<imij::codec::DecodeError>>
+pub fn imij::codec::DecodeRequest::probe_full(&self, &[u8]) -> core::result::Result<zencodec::info::ImageInfo, whereat::at::At<imij::codec::DecodeError>>
+pub fn imij::codec::DecodeRequest::push_decoder(self, alloc::borrow::Cow<'a, [u8]>, &mut dyn zencodec::sink::DecodeRowSink, &[zenpixels::color::PixelFormat]) -> core::result::Result<zencodec::output_info::OutputInfo, whereat::at::At<imij::codec::DecodeError>>
+pub fn imij::codec::DecodeRequest::streaming_decoder(self, alloc::borrow::Cow<'a, [u8]>, &[zenpixels::color::PixelFormat]) -> core::result::Result<Self::StreamDec, whereat::at::At<imij::codec::DecodeError>>
+pub fn imij::codec::DecodeRequest::try_set_policy(&mut self, zencodec::policy::DecodePolicy) -> core::result::Result<(), zencodec::capabilities::UnsupportedOperation>
+pub fn imij::codec::DecodeRequest::with_limits(self, zencodec::limits::ResourceLimits) -> Self
+pub fn imij::codec::DecodeRequest::with_pulse(self, how_far::pulse::SharedPulse) -> Self
+pub fn imij::codec::DecodeRequest::wrap_sink_error(zencodec::sink::SinkError) -> whereat::at::At<imij::codec::DecodeError>
+#[non_exhaustive] pub struct imij::codec::DecodedFrameMetadata
+pub imij::codec::DecodedFrameMetadata::duration: imij::FrameDuration
+pub imij::codec::DecodedFrameMetadata::image: imij::ImageInfo
+pub imij::codec::DecodedFrameMetadata::metadata: imij::Metadata
+pub imij::codec::DecodedFrameMetadata::reference_index: core::option::Option<usize>
+#[non_exhaustive] pub struct imij::codec::DecodedMetadata
+pub imij::codec::DecodedMetadata::image: imij::ImageInfo
+pub imij::codec::DecodedMetadata::metadata: imij::Metadata
+pub struct imij::codec::EncodeRequest
+impl imij::codec::EncodeRequest
+pub fn imij::codec::EncodeRequest::group_encoder(self) -> core::result::Result<imij::codec::GroupEncoder, imij::Error>
+impl imij::codec::EncodeRequest
+pub fn imij::codec::EncodeRequest::with_color_origin(self, zenpixels::color::ColorOrigin) -> Self
+pub fn imij::codec::EncodeRequest::with_input_format(self, zenpixels::color::PixelFormat) -> Self
+pub fn imij::codec::EncodeRequest::with_progress(self, how_far::pulse::SharedPulse) -> Self
+pub fn imij::codec::EncodeRequest::with_scratch(self, imij::codec::Scratch) -> Self
+impl zencodec::traits::encoding::EncodeJob for imij::codec::EncodeRequest
+pub type imij::codec::EncodeRequest::AnimationFrameEnc = imij::codec::AnimationEncoder
+pub type imij::codec::EncodeRequest::Enc = imij::codec::ImageEncoder
+pub type imij::codec::EncodeRequest::Error = whereat::at::At<imij::Error>
+pub type imij::codec::EncodeRequest::RowEnc = imij::codec::RowPushEncoder
+pub fn imij::codec::EncodeRequest::animation_frame_encoder(self) -> core::result::Result<imij::codec::AnimationEncoder, whereat::at::At<imij::Error>>
+pub fn imij::codec::EncodeRequest::encoder(self) -> core::result::Result<imij::codec::ImageEncoder, whereat::at::At<imij::Error>>
+pub fn imij::codec::EncodeRequest::plan_encode(&self, &zencodec::encode_plan::EncodeDeclaration) -> core::result::Result<zencodec::encode_plan::EncodePlan, zencodec::traits::BoxedError>
+pub fn imij::codec::EncodeRequest::resource_limits(&self) -> core::option::Option<zencodec::limits::ResourceLimits>
+pub fn imij::codec::EncodeRequest::row_encoder(self, &zencodec::encode_plan::EncodeDeclaration) -> core::result::Result<imij::codec::RowPushEncoder, whereat::at::At<imij::Error>>
+pub fn imij::codec::EncodeRequest::try_set_policy(&mut self, zencodec::policy::EncodePolicy) -> core::result::Result<(), zencodec::capabilities::UnsupportedOperation>
+pub fn imij::codec::EncodeRequest::with_canvas_size(self, u32, u32) -> Self
+pub fn imij::codec::EncodeRequest::with_limits(self, zencodec::limits::ResourceLimits) -> Self
+pub fn imij::codec::EncodeRequest::with_loop_count(self, core::option::Option<u32>) -> Self
+pub fn imij::codec::EncodeRequest::with_pulse(self, how_far::pulse::SharedPulse) -> Self
+pub fn imij::codec::EncodeRequest::with_unfiltered_metadata(self, zencodec::metadata::Metadata) -> Self
+pub struct imij::codec::FeedDecoder
+impl imij::codec::FeedDecoder
+pub fn imij::codec::FeedDecoder::advance(&mut self) -> core::result::Result<imij::codec::FeedStatus, whereat::at::At<imij::codec::DecodeError>>
+pub fn imij::codec::FeedDecoder::finish_input(&mut self) -> core::result::Result<(), whereat::at::At<imij::codec::DecodeError>>
+pub fn imij::codec::FeedDecoder::info(&self) -> core::option::Option<&zencodec::info::ImageInfo>
+pub fn imij::codec::FeedDecoder::native_header(&self) -> core::option::Option<imij::ImageInfo>
+pub fn imij::codec::FeedDecoder::native_metadata(&self) -> core::option::Option<&imij::codec::DecodedMetadata>
+pub fn imij::codec::FeedDecoder::push(&mut self, &[u8]) -> core::result::Result<usize, whereat::at::At<imij::codec::DecodeError>>
+pub fn imij::codec::FeedDecoder::row(&mut self) -> core::result::Result<core::option::Option<zenpixels::pixel::view::PixelView<'_>>, whereat::at::At<imij::codec::DecodeError>>
+pub fn imij::codec::FeedDecoder::usage(&self) -> imij::decode_resources::DecodeUsage
+pub struct imij::codec::GroupEncoder
+impl imij::codec::GroupEncoder
+pub fn imij::codec::GroupEncoder::bytes_produced(&self) -> u64
+pub fn imij::codec::GroupEncoder::consume_output(&mut self, usize) -> core::result::Result<(), imij::Error>
+pub fn imij::codec::GroupEncoder::finish(self) -> core::result::Result<(), imij::Error>
+pub fn imij::codec::GroupEncoder::next_group(&self) -> core::option::Option<imij::stream_encode::GroupRect>
+pub fn imij::codec::GroupEncoder::output(&mut self) -> core::result::Result<&[u8], imij::Error>
+pub fn imij::codec::GroupEncoder::push_group(&mut self, zenpixels::pixel::view::PixelView<'_>) -> core::result::Result<(), imij::Error>
+pub struct imij::codec::ImageDecoder<'a>
+impl zencodec::traits::decoder::Decode for imij::codec::ImageDecoder<'_>
+pub type imij::codec::ImageDecoder<'_>::Error = whereat::at::At<imij::codec::DecodeError>
+pub fn imij::codec::ImageDecoder<'_>::decode(self) -> core::result::Result<zencodec::output::DecodeOutput, whereat::at::At<imij::codec::DecodeError>>
+pub struct imij::codec::ImageEncoder
+impl zencodec::traits::encoder::Encoder for imij::codec::ImageEncoder
+pub type imij::codec::ImageEncoder::Error = whereat::at::At<imij::Error>
+pub fn imij::codec::ImageEncoder::encode(self, zenpixels::pixel::view::PixelView<'_>) -> core::result::Result<zencodec::output::EncodeOutput, whereat::at::At<imij::Error>>
+pub fn imij::codec::ImageEncoder::reject(zencodec::capabilities::UnsupportedOperation) -> whereat::at::At<imij::Error>
+pub struct imij::codec::RowDecoder<'a>
+impl imij::codec::RowDecoder<'_>
+pub fn imij::codec::RowDecoder<'_>::native_metadata(&self) -> &imij::codec::DecodedMetadata
+pub fn imij::codec::RowDecoder<'_>::pixel_checksum_status(&self) -> imij::PixelChecksumStatus
+pub fn imij::codec::RowDecoder<'_>::rows_decoded(&self) -> u32
+pub fn imij::codec::RowDecoder<'_>::usage(&self) -> imij::decode_resources::DecodeUsage
+impl zencodec::traits::decoder::StreamingDecode for imij::codec::RowDecoder<'_>
+pub type imij::codec::RowDecoder<'_>::Error = whereat::at::At<imij::codec::DecodeError>
+pub fn imij::codec::RowDecoder<'_>::info(&self) -> &zencodec::info::ImageInfo
+pub fn imij::codec::RowDecoder<'_>::next_batch(&mut self) -> core::result::Result<core::option::Option<(u32, zenpixels::pixel::view::PixelView<'_>)>, whereat::at::At<imij::codec::DecodeError>>
+pub struct imij::codec::RowPushEncoder
+impl zencodec::traits::encoder::RowEncoder for imij::codec::RowPushEncoder
+pub type imij::codec::RowPushEncoder::Error = whereat::at::At<imij::Error>
+pub fn imij::codec::RowPushEncoder::consume_output(&mut self, usize)
+pub fn imij::codec::RowPushEncoder::finish_output(self) -> core::result::Result<zencodec::output_patch::OutputFinish<zencodec::output::EncodeOutput>, whereat::at::At<imij::Error>>
+pub fn imij::codec::RowPushEncoder::pending_output(&self) -> &[u8]
+pub fn imij::codec::RowPushEncoder::plan(&self) -> &zencodec::encode_plan::EncodePlan
+pub fn imij::codec::RowPushEncoder::preferred_strip_height(&self) -> u32
+pub fn imij::codec::RowPushEncoder::pull_rows(&mut self, &mut dyn zencodec::encode_pull::EncodeRows, core::option::Option<&dyn how_far::pulse::Pulse>) -> core::result::Result<zencodec::encode_pull::PullProgress, whereat::at::At<imij::Error>>
+pub fn imij::codec::RowPushEncoder::push_rows(&mut self, zenpixels::pixel::view::PixelView<'_>) -> core::result::Result<(), whereat::at::At<imij::Error>>
+pub fn imij::codec::RowPushEncoder::reject(zencodec::capabilities::UnsupportedOperation) -> whereat::at::At<imij::Error>
+pub fn imij::codec::RowPushEncoder::take_output(&mut self, &mut alloc::vec::Vec<u8>)
+pub static imij::codec::FORMAT: zencodec::format::ImageFormatDefinition
+pub mod imij::decode_resources
+#[non_exhaustive] pub struct imij::decode_resources::DecodePolicy
+impl imij::decode_resources::DecodePolicy
+pub fn imij::decode_resources::DecodePolicy::metadata_limits(&self) -> imij::MetadataLimits
+pub fn imij::decode_resources::DecodePolicy::with_max_chunks(self, u64) -> Self
+pub fn imij::decode_resources::DecodePolicy::with_max_header_bytes(self, u64) -> Self
+pub fn imij::decode_resources::DecodePolicy::with_max_input_bytes(self, u64) -> Self
+pub fn imij::decode_resources::DecodePolicy::with_max_metadata_bytes(self, u64) -> Self
+pub fn imij::decode_resources::DecodePolicy::with_max_units(self, u64) -> Self
+pub fn imij::decode_resources::DecodePolicy::with_max_work_units(self, u64) -> Self
+pub fn imij::decode_resources::DecodePolicy::with_max_working_bytes(self, u64) -> Self
+pub fn imij::decode_resources::DecodePolicy::with_metadata_limits(self, imij::MetadataLimits) -> Self
+pub fn imij::decode_resources::DecodePolicy::with_output_limits(self, imij::Limits) -> Self
+pub fn imij::decode_resources::DecodePolicy::with_scoped_pixel_checks(self, bool, bool) -> Self
+pub fn imij::decode_resources::DecodePolicy::with_security_profile(self, imij::SecurityProfile) -> Self
+pub fn imij::decode_resources::DecodePolicy::with_v4_profile(self, imij::v4::CodingProfile) -> Self
+impl core::default::Default for imij::decode_resources::DecodePolicy
+pub fn imij::decode_resources::DecodePolicy::default() -> Self
+pub struct imij::decode_resources::DecodeSession<C>
+impl imij::decode_resources::DecodeSession
+pub fn imij::decode_resources::DecodeSession::new(imij::decode_resources::DecodePolicy) -> Self
+impl<C: core::ops::function::Fn() -> bool + core::marker::Sync> imij::decode_resources::DecodeSession<C>
+pub fn imij::decode_resources::DecodeSession<C>::decode(&mut self, &[u8]) -> core::result::Result<(imij::ImageInfo, alloc::vec::Vec<u8>), whereat::at::At<imij::Error>>
+pub fn imij::decode_resources::DecodeSession<C>::decode_into(&mut self, &[u8], &mut [u8], usize) -> core::result::Result<imij::ImageInfo, whereat::at::At<imij::Error>>
+pub fn imij::decode_resources::DecodeSession<C>::decode_into_threads(&mut self, &[u8], &mut [u8], usize, usize) -> core::result::Result<imij::ImageInfo, whereat::at::At<imij::Error>>
+pub fn imij::decode_resources::DecodeSession<C>::decode_reader<R, F>(&mut self, R, F) -> core::result::Result<(imij::ImageInfo, imij::Metadata), whereat::at::At<imij::Error>> where R: alloc::io::read::Read, F: core::ops::function::FnMut(&imij::ImageInfo, u32, &[u8]) -> core::result::Result<(), imij::Error>
+pub fn imij::decode_resources::DecodeSession<C>::decode_rows<F>(&mut self, &[u8], &mut [u8], F) -> core::result::Result<imij::ImageInfo, whereat::at::At<imij::Error>> where F: core::ops::function::FnMut(&imij::ImageInfo, u32, &[u8]) -> core::result::Result<(), imij::Error>
+pub fn imij::decode_resources::DecodeSession<C>::reset_usage(&mut self)
+pub fn imij::decode_resources::DecodeSession<C>::usage(&self) -> imij::decode_resources::DecodeUsage
+pub fn imij::decode_resources::DecodeSession<C>::with_cancel(imij::decode_resources::DecodePolicy, C) -> Self
+#[non_exhaustive] pub struct imij::decode_resources::DecodeUsage
+pub imij::decode_resources::DecodeUsage::chunks: u64
+pub imij::decode_resources::DecodeUsage::input_bytes: u64
+pub imij::decode_resources::DecodeUsage::metadata_bytes: u64
+pub imij::decode_resources::DecodeUsage::peak_planned_working_bytes: u64
+pub imij::decode_resources::DecodeUsage::units: u64
+pub imij::decode_resources::DecodeUsage::work_units: u64
+pub mod imij::hash
+#[non_exhaustive] pub enum imij::hash::HashAlgorithm
+pub imij::hash::HashAlgorithm::Blake3_1024
+pub imij::hash::HashAlgorithm::Blake3_256
+pub imij::hash::HashAlgorithm::Blake3_512
+pub imij::hash::HashAlgorithm::Sha256
+pub imij::hash::HashAlgorithm::Sha512
+pub imij::hash::HashAlgorithm::Xxh3_128
+pub imij::hash::HashAlgorithm::Xxh3_64
+impl imij::hash::HashAlgorithm
+pub const imij::hash::HashAlgorithm::DEFAULT: Self
+pub fn imij::hash::HashAlgorithm::digest(self, &[u8]) -> imij::hash::Digest
+pub const fn imij::hash::HashAlgorithm::from_wire(u8) -> core::option::Option<Self>
+pub const fn imij::hash::HashAlgorithm::width(self) -> usize
+pub const fn imij::hash::HashAlgorithm::wire(self) -> u8
+impl core::default::Default for imij::hash::HashAlgorithm
+pub fn imij::hash::HashAlgorithm::default() -> Self
+pub struct imij::hash::Digest
+impl imij::hash::Digest
+pub const imij::hash::Digest::MAX_RESULT_WIDTH: usize
+pub const imij::hash::Digest::MAX_WIDTH: usize
+pub const fn imij::hash::Digest::algorithm(&self) -> imij::hash::HashAlgorithm
+pub fn imij::hash::Digest::as_bytes(&self) -> &[u8]
+pub fn imij::hash::Digest::from_bytes(imij::hash::HashAlgorithm, &[u8]) -> core::option::Option<Self>
+pub fn imij::hash::Digest::from_slot(imij::hash::HashAlgorithm, &[u8; 32]) -> core::option::Option<Self>
+pub fn imij::hash::Digest::low_u64(&self) -> u64
+pub fn imij::hash::Digest::matches_prefix(&self, &[u8]) -> bool
+pub const fn imij::hash::Digest::to_slot(&self) -> [u8; 32]
+pub const fn imij::hash::Digest::try_to_slot(&self) -> core::option::Option<[u8; 32]>
+impl core::fmt::Debug for imij::hash::Digest
+pub fn imij::hash::Digest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::LowerHex for imij::hash::Digest
+pub fn imij::hash::Digest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct imij::hash::Hasher
+impl imij::hash::Hasher
+pub const fn imij::hash::Hasher::algorithm(&self) -> imij::hash::HashAlgorithm
+pub fn imij::hash::Hasher::finish(&self) -> imij::hash::Digest
+pub fn imij::hash::Hasher::new(imij::hash::HashAlgorithm) -> Self
+pub fn imij::hash::Hasher::reset(&mut self)
+pub fn imij::hash::Hasher::update(&mut self, &[u8])
+pub mod imij::item_metadata
+#[non_exhaustive] pub enum imij::item_metadata::Value
+pub imij::item_metadata::Value::Bool(bool)
+pub imij::item_metadata::Value::Bytes(alloc::vec::Vec<u8>)
+pub imij::item_metadata::Value::Float(f64)
+pub imij::item_metadata::Value::Integer(i64)
+pub imij::item_metadata::Value::Text(alloc::string::String)
+pub imij::item_metadata::Value::Unsigned(u64)
+#[non_exhaustive] pub struct imij::item_metadata::ItemMetadata
+impl imij::item_metadata::ItemMetadata
+pub fn imij::item_metadata::ItemMetadata::attributes(&self) -> &alloc::collections::btree::map::BTreeMap<alloc::string::String, imij::item_metadata::Value>
+pub fn imij::item_metadata::ItemMetadata::filename(&self) -> core::option::Option<&str>
+pub fn imij::item_metadata::ItemMetadata::from_bytes(&[u8]) -> core::result::Result<Self, imij::Error>
+pub fn imij::item_metadata::ItemMetadata::from_metadata(&imij::Metadata) -> core::result::Result<Self, imij::Error>
+pub fn imij::item_metadata::ItemMetadata::from_metadata_with_byte_limit(&imij::Metadata, usize) -> core::result::Result<Self, imij::Error>
+pub fn imij::item_metadata::ItemMetadata::from_metadata_with_limits(&imij::Metadata, imij::MetadataLimits) -> core::result::Result<Self, imij::Error>
+pub fn imij::item_metadata::ItemMetadata::insert(&mut self, alloc::string::String, imij::item_metadata::Value) -> core::option::Option<imij::item_metadata::Value>
+pub fn imij::item_metadata::ItemMetadata::is_empty(&self) -> bool
+pub fn imij::item_metadata::ItemMetadata::remove(&mut self, &str) -> core::option::Option<imij::item_metadata::Value>
+pub fn imij::item_metadata::ItemMetadata::set_filename(&mut self, core::option::Option<alloc::string::String>)
+pub fn imij::item_metadata::ItemMetadata::to_bytes(&self) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::item_metadata::ItemMetadata::write_metadata(&self, &mut imij::Metadata) -> core::result::Result<(), imij::Error>
+pub fn imij::item_metadata::ItemMetadata::write_metadata_with_byte_limit(&self, &mut imij::Metadata, usize) -> core::result::Result<(), imij::Error>
+pub fn imij::item_metadata::ItemMetadata::write_metadata_with_limits(&self, &mut imij::Metadata, imij::MetadataLimits) -> core::result::Result<(), imij::Error>
+pub mod imij::mapping
+#[non_exhaustive] #[repr(u8)] pub enum imij::mapping::MapMode
+pub imij::mapping::MapMode::Const = 4
+pub imij::mapping::MapMode::F16InF32 = 5
+pub imij::mapping::MapMode::FloatShift = 8
+pub imij::mapping::MapMode::Lsb = 0
+pub imij::mapping::MapMode::Offset = 7
+pub imij::mapping::MapMode::Replicate = 2
+pub imij::mapping::MapMode::Scale = 3
+pub imij::mapping::MapMode::Shift = 1
+pub imij::mapping::MapMode::Table = 9
+pub imij::mapping::MapMode::UnormF32 = 6
+pub struct imij::mapping::ChannelMap
+pub imij::mapping::ChannelMap::bits: u8
+pub imij::mapping::ChannelMap::mode: imij::mapping::MapMode
+pub imij::mapping::ChannelMap::value: u32
+impl imij::mapping::ChannelMap
+pub fn imij::mapping::ChannelMap::expand(&self, u32, u32) -> u32
+pub fn imij::mapping::ChannelMap::identity(u32) -> Self
+pub fn imij::mapping::ChannelMap::is_identity(&self, u32) -> bool
+pub fn imij::mapping::ChannelMap::lut(&self, u32) -> alloc::vec::Vec<u32>
+pub fn imij::mapping::ChannelMap::reduce(&self, u32, u32) -> u32
+pub fn imij::mapping::detect(&[bool], u32, bool) -> imij::mapping::ChannelMap
+pub fn imij::mapping::detect32(&[u32], bool, bool) -> imij::mapping::ChannelMap
+pub fn imij::mapping::f16_order(u16) -> u16
+pub fn imij::mapping::f32_order(u32) -> u32
+pub fn imij::mapping::presence(u32) -> alloc::vec::Vec<bool>
+pub mod imij::planar
+#[non_exhaustive] #[repr(u8)] pub enum imij::planar::ChromaSiting
+pub imij::planar::ChromaSiting::Bottom = 6
+pub imij::planar::ChromaSiting::BottomLeft = 5
+pub imij::planar::ChromaSiting::Center = 1
+pub imij::planar::ChromaSiting::Left = 2
+pub imij::planar::ChromaSiting::Top = 4
+pub imij::planar::ChromaSiting::TopLeft = 3
+pub imij::planar::ChromaSiting::Unknown = 0
+#[non_exhaustive] pub enum imij::planar::PlanarRole
+pub imij::planar::PlanarRole::Alpha
+pub imij::planar::PlanarRole::B
+pub imij::planar::PlanarRole::Cb
+pub imij::planar::PlanarRole::Cr
+pub imij::planar::PlanarRole::Cyan
+pub imij::planar::PlanarRole::G
+pub imij::planar::PlanarRole::Generic(u16)
+pub imij::planar::PlanarRole::Key
+pub imij::planar::PlanarRole::Magenta
+pub imij::planar::PlanarRole::R
+pub imij::planar::PlanarRole::Y
+pub imij::planar::PlanarRole::Yellow
+impl imij::planar::PlanarRole
+pub const fn imij::planar::PlanarRole::generic_id(self) -> u16
+pub const fn imij::planar::PlanarRole::wire_kind(self) -> u8
+#[repr(u8)] pub enum imij::planar::PlaneMode
+pub imij::planar::PlaneMode::Inter = 1
+pub imij::planar::PlaneMode::Intra = 0
+pub imij::planar::PlaneMode::Skip = 2
+pub struct imij::planar::PlanarFrameDecoder<'a>
+impl<'a> imij::PlanarFrameDecoder<'a>
+pub fn imij::PlanarFrameDecoder<'a>::canvas_info(&self) -> &imij::planar::PlanarInfo
+pub fn imij::PlanarFrameDecoder<'a>::decode_into(&mut self, &mut imij::planar::PlanarImage) -> core::result::Result<(), imij::Error>
+pub fn imij::PlanarFrameDecoder<'a>::decode_into_with_reference(&mut self, &mut imij::planar::PlanarImage, core::option::Option<&imij::planar::PlanarImage>) -> core::result::Result<(), imij::Error>
+pub fn imij::PlanarFrameDecoder<'a>::frame_count(&self) -> usize
+pub fn imij::PlanarFrameDecoder<'a>::is_unified(&self) -> bool
+pub fn imij::PlanarFrameDecoder<'a>::kind(&self) -> imij::FrameKind
+pub fn imij::PlanarFrameDecoder<'a>::loop_count(&self) -> u32
+pub fn imij::PlanarFrameDecoder<'a>::new(&'a [u8]) -> core::result::Result<Self, imij::Error>
+pub fn imij::PlanarFrameDecoder<'a>::next_frame(&mut self) -> core::result::Result<core::option::Option<imij::PlanarFrameHeader>, imij::Error>
+pub fn imij::PlanarFrameDecoder<'a>::pixel_checksum_status(&self) -> imij::PixelChecksumStatus
+pub fn imij::PlanarFrameDecoder<'a>::with_limits(&'a [u8], imij::Limits) -> core::result::Result<Self, imij::Error>
+pub struct imij::planar::PlanarFrameEncoder
+impl imij::PlanarFrameEncoder
+pub fn imij::PlanarFrameEncoder::finish(self) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::PlanarFrameEncoder::new(imij::planar::PlanarInfo, imij::Metadata, imij::FrameConfig) -> core::result::Result<Self, imij::Error>
+pub fn imij::PlanarFrameEncoder::push_frame(&mut self, &[imij::planar::PlaneSlice<'_>], imij::FrameDuration) -> core::result::Result<(), imij::Error>
+pub fn imij::PlanarFrameEncoder::push_frame_with_progress(&mut self, &[imij::planar::PlaneSlice<'_>], imij::FrameDuration, &dyn how_far::pulse::Pulse) -> core::result::Result<(), imij::Error>
+pub fn imij::PlanarFrameEncoder::with_plane_configs(imij::planar::PlanarInfo, imij::Metadata, imij::FrameConfig, alloc::vec::Vec<imij::ImiEncoderConfig>) -> core::result::Result<Self, imij::Error>
+#[non_exhaustive] pub struct imij::planar::PlanarFrameHeader
+pub imij::planar::PlanarFrameHeader::coding: core::option::Option<imij::Coding>
+pub imij::planar::PlanarFrameHeader::duration: imij::FrameDuration
+pub imij::planar::PlanarFrameHeader::height: u32
+pub imij::planar::PlanarFrameHeader::index: usize
+pub imij::planar::PlanarFrameHeader::reference_hash: core::option::Option<imij::hash::Digest>
+pub imij::planar::PlanarFrameHeader::reference_index: core::option::Option<usize>
+pub imij::planar::PlanarFrameHeader::uses_previous: bool
+pub imij::planar::PlanarFrameHeader::width: u32
+pub imij::planar::PlanarFrameHeader::x0: u32
+pub imij::planar::PlanarFrameHeader::y0: u32
+#[non_exhaustive] pub struct imij::planar::PlanarImage
+impl imij::planar::PlanarImage
+pub fn imij::planar::PlanarImage::info(&self) -> &imij::planar::PlanarInfo
+pub fn imij::planar::PlanarImage::plane(&self, usize) -> core::option::Option<&imij::planar::PlaneBuffer>
+pub fn imij::planar::PlanarImage::plane_slices(&self) -> alloc::vec::Vec<imij::planar::PlaneSlice<'_>>
+pub fn imij::planar::PlanarImage::planes(&self) -> &[imij::planar::PlaneBuffer]
+pub fn imij::planar::PlanarImage::planes_mut(&mut self) -> &mut [imij::planar::PlaneBuffer]
+pub fn imij::planar::PlanarImage::zeroed(imij::planar::PlanarInfo) -> core::result::Result<Self, imij::Error>
+#[non_exhaustive] pub struct imij::planar::PlanarInfo
+impl imij::planar::PlanarInfo
+pub const fn imij::planar::PlanarInfo::alpha_mode(&self) -> zenpixels::color::AlphaMode
+pub const fn imij::planar::PlanarInfo::chroma_siting(&self) -> imij::planar::ChromaSiting
+pub const fn imij::planar::PlanarInfo::cicp(&self) -> imij::Cicp
+pub const fn imij::planar::PlanarInfo::crop_origin(&self) -> (u32, u32)
+pub fn imij::planar::PlanarInfo::effective_plane_coding(&self, usize, imij::Coding) -> imij::Coding
+pub fn imij::planar::PlanarInfo::has_alpha(&self) -> bool
+pub const fn imij::planar::PlanarInfo::has_per_plane_coding(&self) -> bool
+pub fn imij::planar::PlanarInfo::has_specified_cicp(&self) -> bool
+pub const fn imij::planar::PlanarInfo::height(&self) -> u32
+pub fn imij::planar::PlanarInfo::new(u32, u32, alloc::vec::Vec<imij::planar::PlaneSpec>) -> Self
+pub const fn imij::planar::PlanarInfo::parametric_cicp(&self) -> core::option::Option<&imij::ParametricCicp>
+pub fn imij::planar::PlanarInfo::plane_buffer_len(&self, usize) -> core::result::Result<usize, imij::Error>
+pub fn imij::planar::PlanarInfo::plane_count(&self) -> usize
+pub fn imij::planar::PlanarInfo::plane_dimensions(&self, usize) -> core::result::Result<(u32, u32), imij::Error>
+pub fn imij::planar::PlanarInfo::plane_row_bytes(&self, usize) -> core::result::Result<usize, imij::Error>
+pub fn imij::planar::PlanarInfo::planes(&self) -> &[imij::planar::PlaneSpec]
+pub fn imij::planar::PlanarInfo::total_buffer_len_u64(&self) -> core::option::Option<u64>
+pub const fn imij::planar::PlanarInfo::width(&self) -> u32
+pub const fn imij::planar::PlanarInfo::with_alpha_mode(self, zenpixels::color::AlphaMode) -> Self
+pub const fn imij::planar::PlanarInfo::with_chroma_siting(self, imij::planar::ChromaSiting) -> Self
+pub const fn imij::planar::PlanarInfo::with_cicp(self, imij::Cicp) -> Self
+pub const fn imij::planar::PlanarInfo::with_crop_origin(self, u32, u32) -> Self
+pub const fn imij::planar::PlanarInfo::with_parametric_cicp(self, imij::ParametricCicp) -> Self
+pub struct imij::planar::PlanarSequenceEncoder
+impl imij::PlanarSequenceEncoder
+pub fn imij::PlanarSequenceEncoder::finish(self) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::PlanarSequenceEncoder::finish_with_psum(self, imij::hash::HashAlgorithm) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::PlanarSequenceEncoder::new(imij::SequenceKind, imij::FrameConfig) -> Self
+pub fn imij::PlanarSequenceEncoder::push(&mut self, &imij::planar::PlanarInfo, &[imij::planar::PlaneSlice<'_>], core::option::Option<&imij::Metadata>, imij::FrameDuration, core::option::Option<(usize, &imij::planar::PlanarImage)>, core::option::Option<&[imij::ImiEncoderConfig]>) -> core::result::Result<imij::planar::PlanarImage, imij::Error>
+#[non_exhaustive] pub struct imij::planar::PlaneBuffer
+impl imij::planar::PlaneBuffer
+pub fn imij::planar::PlaneBuffer::as_slice(&self) -> imij::planar::PlaneSlice<'_>
+pub fn imij::planar::PlaneBuffer::data(&self) -> &[u8]
+pub fn imij::planar::PlaneBuffer::data_mut(&mut self) -> &mut [u8]
+pub const fn imij::planar::PlaneBuffer::height(&self) -> u32
+pub const fn imij::planar::PlaneBuffer::spec(&self) -> imij::planar::PlaneSpec
+pub const fn imij::planar::PlaneBuffer::stride(&self) -> usize
+pub const fn imij::planar::PlaneBuffer::width(&self) -> u32
+pub struct imij::planar::PlaneSlice<'a>
+impl<'a> imij::planar::PlaneSlice<'a>
+pub const fn imij::planar::PlaneSlice<'a>::data(&self) -> &'a [u8]
+pub const fn imij::planar::PlaneSlice<'a>::new(&'a [u8], usize) -> Self
+pub const fn imij::planar::PlaneSlice<'a>::packed(&'a [u8], usize) -> Self
+pub const fn imij::planar::PlaneSlice<'a>::stride(&self) -> usize
+#[non_exhaustive] pub struct imij::planar::PlaneSpec
+impl imij::planar::PlaneSpec
+pub const fn imij::planar::PlaneSpec::coding(self) -> core::option::Option<imij::Coding>
+pub fn imij::planar::PlaneSpec::effective_bits(self) -> u8
+pub const fn imij::planar::PlaneSpec::hx(self) -> u8
+pub const fn imij::planar::PlaneSpec::new(imij::planar::PlanarRole, imij::SampleType) -> Self
+pub const fn imij::planar::PlaneSpec::role(self) -> imij::planar::PlanarRole
+pub const fn imij::planar::PlaneSpec::sample(self) -> imij::SampleType
+pub const fn imij::planar::PlaneSpec::significant_bits(self) -> u8
+pub const fn imij::planar::PlaneSpec::vy(self) -> u8
+pub const fn imij::planar::PlaneSpec::with_coding(self, imij::Coding) -> Self
+pub fn imij::planar::PlaneSpec::with_significant_bits(self, u8) -> Self
+pub const fn imij::planar::PlaneSpec::with_subsampling(self, u8, u8) -> Self
+pub fn imij::planar::decode_planar(&[u8]) -> core::result::Result<imij::planar::PlanarImage, whereat::at::At<imij::Error>>
+pub fn imij::planar::decode_planar_threads(&[u8], usize, &imij::Limits) -> core::result::Result<imij::planar::PlanarImage, whereat::at::At<imij::Error>>
+pub fn imij::planar::decode_planar_with_limits(&[u8], &imij::Limits) -> core::result::Result<imij::planar::PlanarImage, whereat::at::At<imij::Error>>
+pub fn imij::planar::decode_planar_with_session<C: core::ops::function::Fn() -> bool + core::marker::Sync>(&[u8], &mut imij::decode_resources::DecodeSession<C>) -> core::result::Result<imij::planar::PlanarImage, whereat::at::At<imij::Error>>
+pub fn imij::planar::decode_plane(&[u8], usize) -> core::result::Result<imij::planar::PlaneBuffer, whereat::at::At<imij::Error>>
+pub fn imij::planar::decode_plane_with_session<C: core::ops::function::Fn() -> bool + core::marker::Sync>(&[u8], usize, &mut imij::decode_resources::DecodeSession<C>) -> core::result::Result<imij::planar::PlaneBuffer, whereat::at::At<imij::Error>>
+pub fn imij::planar::encode_planar(&imij::planar::PlanarInfo, &[imij::planar::PlaneSlice<'_>], &imij::Metadata, &imij::ImiEncoderConfig) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<imij::Error>>
+pub fn imij::planar::encode_planar_with_configs(&imij::planar::PlanarInfo, &[imij::planar::PlaneSlice<'_>], &imij::Metadata, &[imij::ImiEncoderConfig], imij::v4::DirectoryPlacement, bool) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<imij::Error>>
+pub fn imij::planar::validate_planar_subrect(&imij::planar::PlanarInfo, &imij::planar::PlanarInfo, u32, u32) -> core::result::Result<alloc::vec::Vec<(u32, u32, u32, u32)>, imij::Error>
+pub mod imij::planes
+#[non_exhaustive] pub enum imij::planes::ImageViewRole
+pub imij::planes::ImageViewRole::Original
+pub imij::planes::ImageViewRole::Preview
+pub imij::planes::ImageViewRole::Reduced
+#[non_exhaustive] pub enum imij::planes::LevelSource
+pub imij::planes::LevelSource::DirectFromOriginal
+pub imij::planes::LevelSource::SuppliedReference
+#[non_exhaustive] pub enum imij::planes::PlaneRole
+pub imij::planes::PlaneRole::Alpha
+pub imij::planes::PlaneRole::Auxiliary
+pub imij::planes::PlaneRole::Blue
+pub imij::planes::PlaneRole::ChromaCb
+pub imij::planes::PlaneRole::ChromaCr
+pub imij::planes::PlaneRole::ComplexImaginary
+pub imij::planes::PlaneRole::ComplexReal
+pub imij::planes::PlaneRole::Confidence
+pub imij::planes::PlaneRole::Custom(alloc::string::String)
+pub imij::planes::PlaneRole::Depth
+pub imij::planes::PlaneRole::Disparity
+pub imij::planes::PlaneRole::Green
+pub imij::planes::PlaneRole::Luma
+pub imij::planes::PlaneRole::PortraitMatte
+pub imij::planes::PlaneRole::Raw
+pub imij::planes::PlaneRole::Red
+pub imij::planes::PlaneRole::Scalar
+pub imij::planes::PlaneRole::Segmentation
+#[non_exhaustive] pub enum imij::planes::ViewBacking
+pub imij::planes::ViewBacking::Level
+pub imij::planes::ViewBacking::Level::level: u32
+pub imij::planes::ViewBacking::Level::plane: imij::planes::PlaneId
+pub imij::planes::ViewBacking::Primary
+pub struct imij::planes::AttachmentDescriptor
+impl imij::planes::AttachmentDescriptor
+pub fn imij::planes::AttachmentDescriptor::group(&self) -> u32
+pub fn imij::planes::AttachmentDescriptor::mime_type(&self) -> &str
+pub fn imij::planes::AttachmentDescriptor::name(&self) -> &str
+pub fn imij::planes::AttachmentDescriptor::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn imij::planes::AttachmentDescriptor::timing(&self) -> core::option::Option<imij::planes::AttachmentTiming>
+pub fn imij::planes::AttachmentDescriptor::with_group(self, u32) -> Self
+pub fn imij::planes::AttachmentDescriptor::with_timing(self, imij::planes::AttachmentTiming) -> Self
+pub struct imij::planes::AttachmentId(_)
+impl imij::planes::AttachmentId
+pub fn imij::planes::AttachmentId::index(self) -> u32
+pub struct imij::planes::AttachmentTiming
+impl imij::planes::AttachmentTiming
+pub fn imij::planes::AttachmentTiming::duration(self) -> (u64, u32)
+pub fn imij::planes::AttachmentTiming::new(i64, u32, u64, u32) -> core::result::Result<Self, imij::Error>
+pub fn imij::planes::AttachmentTiming::start(self) -> (i64, u32)
+pub struct imij::planes::AxisRegistration
+impl imij::planes::AxisRegistration
+pub fn imij::planes::AxisRegistration::new(u64, u64, i64, u64) -> core::result::Result<Self, imij::Error>
+pub fn imij::planes::AxisRegistration::offset(self) -> (i64, u64)
+pub fn imij::planes::AxisRegistration::scale(self) -> (u64, u64)
+#[non_exhaustive] pub struct imij::planes::ChecksumCoverage
+pub imij::planes::ChecksumCoverage::checking: bool
+pub imij::planes::ChecksumCoverage::unverified_bytes: u64
+pub imij::planes::ChecksumCoverage::verified_bytes: u64
+pub struct imij::planes::ImageDirectory
+impl imij::planes::ImageDirectory
+pub fn imij::planes::ImageDirectory::new(u64, alloc::vec::Vec<imij::planes::ImageView>) -> core::result::Result<Self, imij::Error>
+pub fn imij::planes::ImageDirectory::new_with_limits(u64, alloc::vec::Vec<imij::planes::ImageView>, imij::planes::PlaneSetLimits) -> core::result::Result<Self, imij::Error>
+pub fn imij::planes::ImageDirectory::original(&self) -> u64
+pub fn imij::planes::ImageDirectory::view(&self, u64) -> core::option::Option<&imij::planes::ImageView>
+pub fn imij::planes::ImageDirectory::views(&self) -> &[imij::planes::ImageView]
+pub struct imij::planes::ImageView
+impl imij::planes::ImageView
+pub fn imij::planes::ImageView::backing(&self) -> imij::planes::ViewBacking
+pub fn imij::planes::ImageView::id(&self) -> u64
+pub fn imij::planes::ImageView::name(&self) -> &str
+pub fn imij::planes::ImageView::new(u64, impl core::convert::Into<alloc::string::String>, imij::planes::ImageViewRole, imij::planes::ViewBacking) -> Self
+pub fn imij::planes::ImageView::registration(&self) -> core::option::Option<imij::planes::ViewRegistration>
+pub fn imij::planes::ImageView::role(&self) -> imij::planes::ImageViewRole
+pub fn imij::planes::ImageView::with_registration(self, imij::planes::ViewRegistration) -> Self
+pub struct imij::planes::LevelDescriptor
+impl imij::planes::LevelDescriptor
+pub fn imij::planes::LevelDescriptor::coding(&self) -> imij::Coding
+pub fn imij::planes::LevelDescriptor::component(&self) -> u8
+pub fn imij::planes::LevelDescriptor::height(&self) -> u32
+pub fn imij::planes::LevelDescriptor::new(u32, u32, u32, u32) -> Self
+pub fn imij::planes::LevelDescriptor::source(&self) -> imij::planes::LevelSource
+pub fn imij::planes::LevelDescriptor::tile_channels(&self) -> imij::Channels
+pub fn imij::planes::LevelDescriptor::tile_height(&self) -> u32
+pub fn imij::planes::LevelDescriptor::tile_width(&self) -> u32
+pub fn imij::planes::LevelDescriptor::width(&self) -> u32
+pub fn imij::planes::LevelDescriptor::with_source(self, imij::planes::LevelSource) -> Self
+pub struct imij::planes::OriginalPlane<'a>
+impl<'a> imij::planes::OriginalPlane<'a>
+pub fn imij::planes::OriginalPlane<'a>::height(self) -> u32
+pub fn imij::planes::OriginalPlane<'a>::new(&'a [u8], u32, u32, usize, imij::SampleType) -> core::result::Result<Self, imij::Error>
+pub fn imij::planes::OriginalPlane<'a>::pixels(self) -> &'a [u8]
+pub fn imij::planes::OriginalPlane<'a>::sample_type(self) -> imij::SampleType
+pub fn imij::planes::OriginalPlane<'a>::stride_bytes(self) -> usize
+pub fn imij::planes::OriginalPlane<'a>::width(self) -> u32
+pub struct imij::planes::PlaneDescriptor
+impl imij::planes::PlaneDescriptor
+pub fn imij::planes::PlaneDescriptor::calibration(&self) -> core::option::Option<imij::planes::AttachmentId>
+pub fn imij::planes::PlaneDescriptor::cicp(&self) -> imij::Cicp
+pub fn imij::planes::PlaneDescriptor::color_authority(&self) -> zencodec::info::ColorAuthority
+pub fn imij::planes::PlaneDescriptor::group(&self) -> u32
+pub fn imij::planes::PlaneDescriptor::has_specified_cicp(&self) -> bool
+pub fn imij::planes::PlaneDescriptor::icc_profile(&self) -> core::option::Option<imij::planes::AttachmentId>
+pub fn imij::planes::PlaneDescriptor::levels(&self) -> &[imij::planes::LevelDescriptor]
+pub fn imij::planes::PlaneDescriptor::name(&self) -> &str
+pub fn imij::planes::PlaneDescriptor::new(impl core::convert::Into<alloc::string::String>, imij::SampleType) -> Self
+pub fn imij::planes::PlaneDescriptor::origin(&self) -> (i64, i64)
+pub fn imij::planes::PlaneDescriptor::parametric_cicp(&self) -> core::option::Option<&imij::ParametricCicp>
+pub fn imij::planes::PlaneDescriptor::precision_bits(&self) -> u8
+pub fn imij::planes::PlaneDescriptor::reference_size(&self) -> core::option::Option<(u32, u32)>
+pub fn imij::planes::PlaneDescriptor::role(&self) -> &imij::planes::PlaneRole
+pub fn imij::planes::PlaneDescriptor::sample_type(&self) -> imij::SampleType
+pub fn imij::planes::PlaneDescriptor::units(&self) -> core::option::Option<&str>
+pub fn imij::planes::PlaneDescriptor::with_calibration(self, imij::planes::AttachmentId) -> Self
+pub fn imij::planes::PlaneDescriptor::with_cicp(self, imij::Cicp) -> Self
+pub fn imij::planes::PlaneDescriptor::with_group(self, u32) -> Self
+pub fn imij::planes::PlaneDescriptor::with_icc_profile(self, imij::planes::AttachmentId) -> Self
+pub fn imij::planes::PlaneDescriptor::with_origin(self, i64, i64) -> Self
+pub fn imij::planes::PlaneDescriptor::with_parametric_cicp(self, imij::ParametricCicp) -> Self
+pub fn imij::planes::PlaneDescriptor::with_precision(self, u8) -> Self
+pub fn imij::planes::PlaneDescriptor::with_role(self, imij::planes::PlaneRole) -> Self
+pub fn imij::planes::PlaneDescriptor::with_units(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub struct imij::planes::PlaneId(_)
+impl imij::planes::PlaneId
+pub fn imij::planes::PlaneId::index(self) -> u32
+pub struct imij::planes::PlaneSetBuilder
+impl imij::planes::PlaneSetBuilder
+pub fn imij::planes::PlaneSetBuilder::add_attachment(&mut self, imij::planes::AttachmentDescriptor, &[u8]) -> core::result::Result<imij::planes::AttachmentId, imij::Error>
+pub fn imij::planes::PlaneSetBuilder::add_color_level(&mut self, &[imij::planes::PlaneId], imij::planes::LevelDescriptor, &[u8], usize, imij::Channels, imij::ImiEncoderConfig) -> core::result::Result<alloc::vec::Vec<u32>, imij::Error>
+pub fn imij::planes::PlaneSetBuilder::add_level(&mut self, imij::planes::PlaneId, imij::planes::LevelDescriptor, &[u8], usize, imij::ImiEncoderConfig) -> core::result::Result<u32, imij::Error>
+pub fn imij::planes::PlaneSetBuilder::add_plane(&mut self, imij::planes::PlaneDescriptor) -> core::result::Result<imij::planes::PlaneId, imij::Error>
+pub fn imij::planes::PlaneSetBuilder::finish(self) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::planes::PlaneSetBuilder::new(&[u8]) -> core::result::Result<Self, imij::Error>
+pub fn imij::planes::PlaneSetBuilder::new_with_limits(&[u8], imij::planes::PlaneSetLimits) -> core::result::Result<Self, imij::Error>
+pub fn imij::planes::PlaneSetBuilder::planes(&self) -> &[imij::planes::PlaneDescriptor]
+pub fn imij::planes::PlaneSetBuilder::set_record_pages(&mut self, u32) -> core::result::Result<(), imij::Error>
+pub fn imij::planes::PlaneSetBuilder::set_science(&mut self, core::option::Option<imij::planes::PlaneId>, imij::science::ScienceRecords) -> core::result::Result<(), imij::Error>
+pub fn imij::planes::PlaneSetBuilder::with_limits(self, imij::planes::PlaneSetLimits) -> core::result::Result<Self, imij::Error>
+impl imij::planes::PlaneSetBuilder
+pub fn imij::planes::PlaneSetBuilder::add_level_from_original(&mut self, imij::planes::PlaneId, &imij::planes::OriginalPlane<'_>, imij::planes::LevelDescriptor, imij::ImiEncoderConfig, impl core::ops::function::FnOnce(&imij::planes::OriginalPlane<'_>, u32, u32, &mut [u8], usize) -> core::result::Result<(), imij::Error>) -> core::result::Result<(), imij::Error>
+impl imij::planes::PlaneSetBuilder
+pub fn imij::planes::PlaneSetBuilder::set_image_directory(&mut self, imij::planes::ImageDirectory) -> core::result::Result<(), imij::Error>
+pub struct imij::planes::PlaneSetLimits
+impl imij::planes::PlaneSetLimits
+pub fn imij::planes::PlaneSetLimits::index_bytes(self) -> usize
+pub fn imij::planes::PlaneSetLimits::tile_bytes(self) -> u64
+pub fn imij::planes::PlaneSetLimits::with_attachment_bytes(self, u64) -> Self
+pub fn imij::planes::PlaneSetLimits::with_attachments(self, usize) -> Self
+pub fn imij::planes::PlaneSetLimits::with_checksum_round_out(self, bool) -> Self
+pub fn imij::planes::PlaneSetLimits::with_checksum_verification(self, bool) -> Self
+pub fn imij::planes::PlaneSetLimits::with_file_bytes(self, u64) -> Self
+pub fn imij::planes::PlaneSetLimits::with_index_bytes(self, usize) -> Self
+pub fn imij::planes::PlaneSetLimits::with_label_bytes(self, usize) -> Self
+pub fn imij::planes::PlaneSetLimits::with_levels(self, usize) -> Self
+pub fn imij::planes::PlaneSetLimits::with_plane_pixels(self, u64) -> Self
+pub fn imij::planes::PlaneSetLimits::with_planes(self, usize) -> Self
+pub fn imij::planes::PlaneSetLimits::with_record_bytes(self, u64) -> Self
+pub fn imij::planes::PlaneSetLimits::with_records(self, usize) -> Self
+pub fn imij::planes::PlaneSetLimits::with_tile_bytes(self, u64) -> Self
+pub fn imij::planes::PlaneSetLimits::with_v4_profile(self, imij::v4::CodingProfile) -> Self
+pub fn imij::planes::PlaneSetLimits::with_views(self, usize) -> Self
+pub fn imij::planes::PlaneSetLimits::with_work_bytes(self, u64, u64) -> Self
+impl core::default::Default for imij::planes::PlaneSetLimits
+pub fn imij::planes::PlaneSetLimits::default() -> Self
+pub struct imij::planes::PlaneSetReader<R: imij::planes::ReadAt>
+impl<R: imij::planes::ReadAt> imij::planes::PlaneSetReader<R>
+pub fn imij::planes::PlaneSetReader<R>::attachment_id(&self, usize) -> core::option::Option<imij::planes::AttachmentId>
+pub fn imij::planes::PlaneSetReader<R>::attachment_len(&self, imij::planes::AttachmentId) -> core::result::Result<u64, imij::Error>
+pub fn imij::planes::PlaneSetReader<R>::attachments(&self) -> &[imij::planes::AttachmentDescriptor]
+pub fn imij::planes::PlaneSetReader<R>::checksum_coverage(&self) -> imij::planes::ChecksumCoverage
+pub fn imij::planes::PlaneSetReader<R>::decode_color_levels(&mut self, &[(imij::planes::PlaneId, u32)], imij::planes::Rect, &mut [u8], usize) -> core::result::Result<(), imij::Error>
+pub fn imij::planes::PlaneSetReader<R>::decode_color_region(&mut self, &[imij::planes::PlaneId], u32, imij::planes::Rect, &mut [u8], usize) -> core::result::Result<(), imij::Error>
+pub fn imij::planes::PlaneSetReader<R>::decode_region(&mut self, imij::planes::PlaneId, u32, imij::planes::Rect, &mut [u8], usize) -> core::result::Result<(), imij::Error>
+pub fn imij::planes::PlaneSetReader<R>::has_record_pages(&self) -> bool
+pub fn imij::planes::PlaneSetReader<R>::into_inner(self) -> R
+pub fn imij::planes::PlaneSetReader<R>::open(R, imij::planes::PlaneSetLimits) -> core::result::Result<Self, imij::Error>
+pub fn imij::planes::PlaneSetReader<R>::open_with_length(R, u64, imij::planes::PlaneSetLimits) -> core::result::Result<Self, imij::Error>
+pub fn imij::planes::PlaneSetReader<R>::plane_id(&self, usize) -> core::option::Option<imij::planes::PlaneId>
+pub fn imij::planes::PlaneSetReader<R>::planes(&self) -> &[imij::planes::PlaneDescriptor]
+pub fn imij::planes::PlaneSetReader<R>::primary_len(&self) -> u64
+pub fn imij::planes::PlaneSetReader<R>::read_attachment(&mut self, imij::planes::AttachmentId) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::planes::PlaneSetReader<R>::read_attachment_into_range(&mut self, imij::planes::AttachmentId, u64, &mut [u8]) -> core::result::Result<(), imij::Error>
+pub fn imij::planes::PlaneSetReader<R>::science(&mut self, imij::planes::PlaneId) -> core::result::Result<imij::science::ScienceRecords, imij::Error>
+impl<R: imij::planes::ReadAt> imij::planes::PlaneSetReader<R>
+pub fn imij::planes::PlaneSetReader<R>::decode_view_region(&mut self, u64, imij::planes::Rect, &mut [u8], usize) -> core::result::Result<(), imij::Error>
+pub fn imij::planes::PlaneSetReader<R>::image_directory(&self) -> core::option::Option<&imij::planes::ImageDirectory>
+pub fn imij::planes::PlaneSetReader<R>::primary_header(&mut self) -> core::result::Result<imij::Header, imij::Error>
+pub fn imij::planes::PlaneSetReader<R>::view_info(&mut self, u64) -> core::result::Result<imij::ImageInfo, imij::Error>
+impl<R: imij::planes::ReadAt> imij::planes::PlaneSetReader<R>
+pub fn imij::planes::PlaneSetReader<R>::view_region_pages(&self, u64, imij::planes::Rect) -> core::result::Result<alloc::vec::Vec<core::ops::range::Range<u64>>, imij::Error>
+pub fn imij::planes::PlaneSetReader<R>::view_region_ranges(&mut self, u64, imij::planes::Rect) -> core::result::Result<alloc::vec::Vec<core::ops::range::Range<u64>>, imij::Error>
+pub struct imij::planes::PlaneSetWriter<W, S>
+impl<W: core::io::write::Write, S: alloc::io::read::Read + core::io::write::Write + core::io::seek::Seek> imij::planes::PlaneSetWriter<W, S>
+pub fn imij::planes::PlaneSetWriter<W, S>::add_plane(&mut self, imij::planes::PlaneDescriptor) -> core::result::Result<imij::planes::PlaneId, imij::Error>
+pub fn imij::planes::PlaneSetWriter<W, S>::bytes_written(&self) -> u64
+pub fn imij::planes::PlaneSetWriter<W, S>::declare_attachment(&mut self, imij::planes::AttachmentDescriptor) -> core::result::Result<imij::planes::AttachmentId, imij::Error>
+pub fn imij::planes::PlaneSetWriter<W, S>::declare_color_level(&mut self, &[imij::planes::PlaneId], imij::planes::LevelDescriptor, imij::Channels, imij::Coding) -> core::result::Result<alloc::vec::Vec<u32>, imij::Error>
+pub fn imij::planes::PlaneSetWriter<W, S>::declare_level(&mut self, imij::planes::PlaneId, imij::planes::LevelDescriptor, imij::Coding) -> core::result::Result<u32, imij::Error>
+pub fn imij::planes::PlaneSetWriter<W, S>::finish(self) -> core::result::Result<(W, S), imij::stream_encode::StreamEncodeError>
+pub fn imij::planes::PlaneSetWriter<W, S>::new(&[u8], W, S, imij::planes::PlaneSetLimits, u32, u64) -> core::result::Result<Self, imij::stream_encode::StreamEncodeError>
+pub fn imij::planes::PlaneSetWriter<W, S>::next_record(&self) -> core::option::Option<u32>
+pub fn imij::planes::PlaneSetWriter<W, S>::record_range(&self, imij::planes::PlaneId, u32) -> core::result::Result<core::ops::range::Range<u32>, imij::Error>
+pub fn imij::planes::PlaneSetWriter<W, S>::set_image_directory(&mut self, imij::planes::ImageDirectory) -> core::result::Result<(), imij::Error>
+pub fn imij::planes::PlaneSetWriter<W, S>::write_attachment(&mut self, imij::planes::AttachmentId, &[u8]) -> core::result::Result<(), imij::stream_encode::StreamEncodeError>
+pub fn imij::planes::PlaneSetWriter<W, S>::write_tile(&mut self, u32, &[u8]) -> core::result::Result<(), imij::stream_encode::StreamEncodeError>
+pub struct imij::planes::Rect
+impl imij::planes::Rect
+pub fn imij::planes::Rect::height(self) -> u32
+pub fn imij::planes::Rect::new(u32, u32, u32, u32) -> Self
+pub fn imij::planes::Rect::width(self) -> u32
+pub fn imij::planes::Rect::x(self) -> u32
+pub fn imij::planes::Rect::y(self) -> u32
+pub struct imij::planes::SeekReader<R>
+impl<R> imij::planes::SeekReader<R>
+pub fn imij::planes::SeekReader<R>::into_inner(self) -> R
+pub fn imij::planes::SeekReader<R>::new(R) -> Self
+impl<R: alloc::io::read::Read + core::io::seek::Seek> imij::planes::ReadAt for imij::planes::SeekReader<R>
+pub fn imij::planes::SeekReader<R>::is_empty(&mut self) -> core::result::Result<bool, imij::Error>
+pub fn imij::planes::SeekReader<R>::len(&mut self) -> core::result::Result<u64, imij::Error>
+pub fn imij::planes::SeekReader<R>::read_exact_at(&mut self, u64, &mut [u8]) -> core::result::Result<(), imij::Error>
+pub fn imij::planes::SeekReader<R>::read_many_at(&mut self, &mut [(u64, &mut [u8])]) -> core::result::Result<(), imij::Error>
+pub struct imij::planes::SliceReader<'a>
+impl<'a> imij::planes::SliceReader<'a>
+pub fn imij::planes::SliceReader<'a>::new(&'a [u8]) -> Self
+impl imij::planes::ReadAt for imij::planes::SliceReader<'_>
+pub fn imij::planes::SliceReader<'_>::is_empty(&mut self) -> core::result::Result<bool, imij::Error>
+pub fn imij::planes::SliceReader<'_>::len(&mut self) -> core::result::Result<u64, imij::Error>
+pub fn imij::planes::SliceReader<'_>::read_exact_at(&mut self, u64, &mut [u8]) -> core::result::Result<(), imij::Error>
+pub fn imij::planes::SliceReader<'_>::read_many_at(&mut self, &mut [(u64, &mut [u8])]) -> core::result::Result<(), imij::Error>
+pub struct imij::planes::ViewRegistration
+pub imij::planes::ViewRegistration::x: imij::planes::AxisRegistration
+pub imij::planes::ViewRegistration::y: imij::planes::AxisRegistration
+impl imij::planes::ViewRegistration
+pub fn imij::planes::ViewRegistration::resized(u32, u32, u32, u32) -> core::result::Result<Self, imij::Error>
+pub struct imij::planes::ZencodecReadAt<S, F>
+impl<S, F> imij::planes::ZencodecReadAt<S, F>
+pub fn imij::planes::ZencodecReadAt<S, F>::new(S, F) -> Self
+impl<S, F> imij::planes::ReadAt for imij::planes::ZencodecReadAt<S, F> where S: zencodec::source::ReadAt, F: core::ops::function::FnMut(<S as zencodec::source::ReadAt>::Error) -> imij::Error
+pub fn imij::planes::ZencodecReadAt<S, F>::is_empty(&mut self) -> core::result::Result<bool, imij::Error>
+pub fn imij::planes::ZencodecReadAt<S, F>::len(&mut self) -> core::result::Result<u64, imij::Error>
+pub fn imij::planes::ZencodecReadAt<S, F>::read_exact_at(&mut self, u64, &mut [u8]) -> core::result::Result<(), imij::Error>
+pub fn imij::planes::ZencodecReadAt<S, F>::read_many_at(&mut self, &mut [(u64, &mut [u8])]) -> core::result::Result<(), imij::Error>
+pub trait imij::planes::ReadAt
+pub fn imij::planes::ReadAt::is_empty(&mut self) -> core::result::Result<bool, imij::Error>
+pub fn imij::planes::ReadAt::len(&mut self) -> core::result::Result<u64, imij::Error>
+pub fn imij::planes::ReadAt::read_exact_at(&mut self, u64, &mut [u8]) -> core::result::Result<(), imij::Error>
+pub fn imij::planes::ReadAt::read_many_at(&mut self, &mut [(u64, &mut [u8])]) -> core::result::Result<(), imij::Error>
+impl imij::planes::ReadAt for imij::planes::SliceReader<'_>
+pub fn imij::planes::SliceReader<'_>::is_empty(&mut self) -> core::result::Result<bool, imij::Error>
+pub fn imij::planes::SliceReader<'_>::len(&mut self) -> core::result::Result<u64, imij::Error>
+pub fn imij::planes::SliceReader<'_>::read_exact_at(&mut self, u64, &mut [u8]) -> core::result::Result<(), imij::Error>
+pub fn imij::planes::SliceReader<'_>::read_many_at(&mut self, &mut [(u64, &mut [u8])]) -> core::result::Result<(), imij::Error>
+impl<R: alloc::io::read::Read + core::io::seek::Seek> imij::planes::ReadAt for imij::planes::SeekReader<R>
+pub fn imij::planes::SeekReader<R>::is_empty(&mut self) -> core::result::Result<bool, imij::Error>
+pub fn imij::planes::SeekReader<R>::len(&mut self) -> core::result::Result<u64, imij::Error>
+pub fn imij::planes::SeekReader<R>::read_exact_at(&mut self, u64, &mut [u8]) -> core::result::Result<(), imij::Error>
+pub fn imij::planes::SeekReader<R>::read_many_at(&mut self, &mut [(u64, &mut [u8])]) -> core::result::Result<(), imij::Error>
+impl<S, F> imij::planes::ReadAt for imij::planes::ZencodecReadAt<S, F> where S: zencodec::source::ReadAt, F: core::ops::function::FnMut(<S as zencodec::source::ReadAt>::Error) -> imij::Error
+pub fn imij::planes::ZencodecReadAt<S, F>::is_empty(&mut self) -> core::result::Result<bool, imij::Error>
+pub fn imij::planes::ZencodecReadAt<S, F>::len(&mut self) -> core::result::Result<u64, imij::Error>
+pub fn imij::planes::ZencodecReadAt<S, F>::read_exact_at(&mut self, u64, &mut [u8]) -> core::result::Result<(), imij::Error>
+pub fn imij::planes::ZencodecReadAt<S, F>::read_many_at(&mut self, &mut [(u64, &mut [u8])]) -> core::result::Result<(), imij::Error>
+pub mod imij::region
+#[non_exhaustive] pub struct imij::region::ReadStats
+pub imij::region::ReadStats::batches: u64
+pub imij::region::ReadStats::bytes: u64
+pub imij::region::ReadStats::reads: u64
+pub struct imij::region::RegionReader<R: imij::planes::ReadAt>
+impl<R: imij::planes::ReadAt> imij::region::RegionReader<R>
+pub fn imij::region::RegionReader<R>::decode_region(&mut self, imij::planes::Rect, &mut [u8], usize) -> core::result::Result<(), imij::Error>
+pub fn imij::region::RegionReader<R>::decode_region_observed(&mut self, imij::planes::Rect, &mut [u8], usize, usize, &dyn how_far::pulse::Pulse) -> core::result::Result<(), imij::Error>
+pub fn imij::region::RegionReader<R>::decode_region_threads(&mut self, imij::planes::Rect, &mut [u8], usize, usize) -> core::result::Result<(), imij::Error>
+pub fn imij::region::RegionReader<R>::decode_region_with_float_guarantees(&mut self, imij::planes::Rect, &mut [u8], usize, usize) -> core::result::Result<(), imij::Error>
+pub fn imij::region::RegionReader<R>::file_checksum_chunk(&self) -> core::option::Option<core::ops::range::Range<u64>>
+pub fn imij::region::RegionReader<R>::has_file_checksum(&self) -> bool
+pub fn imij::region::RegionReader<R>::has_unit_table(&self) -> bool
+pub fn imij::region::RegionReader<R>::header(&self) -> &imij::Header
+pub fn imij::region::RegionReader<R>::info(&self) -> &imij::ImageInfo
+pub fn imij::region::RegionReader<R>::into_inner(self) -> R
+pub fn imij::region::RegionReader<R>::is_unified_sequence(&self) -> bool
+pub fn imij::region::RegionReader<R>::open(R) -> core::result::Result<Self, imij::Error>
+pub fn imij::region::RegionReader<R>::open_v4_profile(R, &imij::Limits, imij::v4::CodingProfile) -> core::result::Result<Self, imij::Error>
+pub fn imij::region::RegionReader<R>::open_with_limits(R, &imij::Limits) -> core::result::Result<Self, imij::Error>
+pub fn imij::region::RegionReader<R>::pixel_checksum_for(&mut self, usize) -> core::result::Result<core::option::Option<imij::hash::Digest>, imij::Error>
+pub fn imij::region::RegionReader<R>::pixel_checksum_status(&self) -> imij::PixelChecksumStatus
+pub fn imij::region::RegionReader<R>::primary_end(&self) -> u64
+pub fn imij::region::RegionReader<R>::read_stats(&self) -> imij::region::ReadStats
+pub fn imij::region::RegionReader<R>::read_verified_at(&mut self, u64, &mut [u8]) -> core::result::Result<(), imij::Error>
+pub fn imij::region::RegionReader<R>::region_ranges(&mut self, imij::planes::Rect) -> core::result::Result<alloc::vec::Vec<core::ops::range::Range<u64>>, imij::Error>
+pub fn imij::region::RegionReader<R>::reset_read_stats(&mut self)
+pub fn imij::region::RegionReader<R>::resolve_sequence_metadata(&mut self, &imij::ImageInfo, imij::Metadata, usize) -> core::result::Result<imij::Metadata, imij::Error>
+pub fn imij::region::RegionReader<R>::used_locator(&self) -> bool
+pub fn imij::region::RegionReader<R>::verify_indexed_pixels(&mut self, usize, &imij::ImageInfo, &[u8], usize) -> core::result::Result<bool, imij::Error>
+pub fn imij::region::decode_region(&[u8], imij::planes::Rect, &mut [u8], usize) -> core::result::Result<imij::ImageInfo, whereat::at::At<imij::Error>>
+pub fn imij::region::decode_region_threads(&[u8], imij::planes::Rect, &mut [u8], usize, usize) -> core::result::Result<imij::ImageInfo, whereat::at::At<imij::Error>>
+pub mod imij::science
+#[non_exhaustive] pub enum imij::science::AxisBinding
+pub imij::science::AxisBinding::Channels
+pub imij::science::AxisBinding::Columns
+pub imij::science::AxisBinding::Coordinate
+pub imij::science::AxisBinding::Frames
+pub imij::science::AxisBinding::Rows
+#[non_exhaustive] pub enum imij::science::AxisKind
+pub imij::science::AxisKind::Channel
+pub imij::science::AxisKind::Other(alloc::string::String)
+pub imij::science::AxisKind::Space
+pub imij::science::AxisKind::Time
+#[non_exhaustive] pub enum imij::science::CborEvent<'a>
+pub imij::science::CborEvent::Array(usize)
+pub imij::science::CborEvent::Bool(bool)
+pub imij::science::CborEvent::Bytes(&'a [u8])
+pub imij::science::CborEvent::End
+pub imij::science::CborEvent::Float16(u16)
+pub imij::science::CborEvent::Float32(u32)
+pub imij::science::CborEvent::Float64(u64)
+pub imij::science::CborEvent::Key(&'a str)
+pub imij::science::CborEvent::Map(usize)
+pub imij::science::CborEvent::Negative(u64)
+pub imij::science::CborEvent::Null
+pub imij::science::CborEvent::Text(&'a str)
+pub imij::science::CborEvent::Unsigned(u64)
+#[non_exhaustive] pub enum imij::science::FloatBitsNodata
+pub imij::science::FloatBitsNodata::F16(alloc::vec::Vec<u16>)
+pub imij::science::FloatBitsNodata::F32(alloc::vec::Vec<u32>)
+pub imij::science::FloatBitsNodata::F64(alloc::vec::Vec<u64>)
+impl imij::science::FloatBitsNodata
+pub fn imij::science::FloatBitsNodata::is_empty(&self) -> bool
+pub fn imij::science::FloatBitsNodata::len(&self) -> usize
+pub enum imij::science::IntegerNodata
+pub imij::science::IntegerNodata::Signed(alloc::vec::Vec<i64>)
+pub imij::science::IntegerNodata::Unsigned(alloc::vec::Vec<u64>)
+#[non_exhaustive] pub enum imij::science::IntegerValidRange
+pub imij::science::IntegerValidRange::Signed
+pub imij::science::IntegerValidRange::Signed::max: core::option::Option<i64>
+pub imij::science::IntegerValidRange::Signed::min: core::option::Option<i64>
+pub imij::science::IntegerValidRange::Unsigned
+pub imij::science::IntegerValidRange::Unsigned::max: core::option::Option<u64>
+pub imij::science::IntegerValidRange::Unsigned::min: core::option::Option<u64>
+#[non_exhaustive] pub enum imij::science::StructuredFormat
+pub imij::science::StructuredFormat::Cbor
+pub imij::science::StructuredFormat::Json
+pub imij::science::StructuredFormat::Text
+#[non_exhaustive] pub struct imij::science::Axes
+pub imij::science::Axes::affine: core::option::Option<alloc::vec::Vec<f64>>
+pub imij::science::Axes::axes: alloc::vec::Vec<imij::science::Axis>
+pub imij::science::Axes::downsampling: core::option::Option<alloc::string::String>
+pub imij::science::Axes::levels: alloc::vec::Vec<imij::science::AxisLevel>
+pub imij::science::Axes::pixel_is_area: bool
+impl imij::science::Axes
+pub fn imij::science::Axes::new(alloc::vec::Vec<imij::science::Axis>) -> Self
+pub fn imij::science::Axes::to_physical(&self, usize, &[f64]) -> core::option::Option<alloc::vec::Vec<f64>>
+#[non_exhaustive] pub struct imij::science::Axis
+pub imij::science::Axis::binding: imij::science::AxisBinding
+pub imij::science::Axis::kind: imij::science::AxisKind
+pub imij::science::Axis::name: alloc::string::String
+pub imij::science::Axis::unit: core::option::Option<alloc::string::String>
+impl imij::science::Axis
+pub fn imij::science::Axis::new(impl core::convert::Into<alloc::string::String>, imij::science::AxisKind, imij::science::AxisBinding) -> Self
+#[non_exhaustive] pub struct imij::science::AxisLevel
+pub imij::science::AxisLevel::scale: alloc::vec::Vec<f64>
+pub imij::science::AxisLevel::translation: alloc::vec::Vec<f64>
+impl imij::science::AxisLevel
+pub fn imij::science::AxisLevel::new(alloc::vec::Vec<f64>, alloc::vec::Vec<f64>) -> Self
+#[non_exhaustive] pub struct imij::science::Category
+pub imij::science::Category::color: core::option::Option<[u16; 4]>
+pub imij::science::Category::description: core::option::Option<alloc::string::String>
+pub imij::science::Category::name: core::option::Option<alloc::string::String>
+pub imij::science::Category::raw_name: core::option::Option<alloc::vec::Vec<u8>>
+pub imij::science::Category::unsigned_value: core::option::Option<u64>
+pub imij::science::Category::value: i64
+impl imij::science::Category
+pub fn imij::science::Category::new(i64) -> Self
+pub fn imij::science::Category::new_unsigned(u64) -> Self
+pub fn imij::science::Category::with_name(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn imij::science::Category::with_raw_name(self, alloc::vec::Vec<u8>) -> Self
+pub struct imij::science::CborLimits
+pub imij::science::CborLimits::max_bytes: usize
+pub imij::science::CborLimits::max_depth: usize
+pub imij::science::CborLimits::max_items: usize
+pub imij::science::CborLimits::max_string_bytes: usize
+impl imij::science::CborLimits
+pub const fn imij::science::CborLimits::unbounded() -> Self
+impl core::default::Default for imij::science::CborLimits
+pub fn imij::science::CborLimits::default() -> Self
+pub struct imij::science::CborMapBuilder<'a>
+impl<'a> imij::science::CborMapBuilder<'a>
+pub fn imij::science::CborMapBuilder<'a>::finish(self, &mut imij::science::CborWriter) -> core::result::Result<(), imij::Error>
+pub fn imij::science::CborMapBuilder<'a>::insert(&mut self, impl core::convert::Into<alloc::borrow::Cow<'a, str>>, impl core::ops::function::FnOnce(&mut imij::science::CborWriter))
+pub fn imij::science::CborMapBuilder<'a>::insert_raw(&mut self, impl core::convert::Into<alloc::borrow::Cow<'a, str>>, alloc::vec::Vec<u8>)
+pub fn imij::science::CborMapBuilder<'a>::into_bytes(self) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::science::CborMapBuilder<'a>::is_empty(&self) -> bool
+pub fn imij::science::CborMapBuilder<'a>::len(&self) -> usize
+pub const fn imij::science::CborMapBuilder<'a>::new() -> Self
+pub fn imij::science::CborMapBuilder<'a>::with_capacity(usize) -> Self
+pub struct imij::science::CborReader<'a>
+impl<'a> imij::science::CborReader<'a>
+pub fn imij::science::CborReader<'a>::new(&'a [u8], imij::science::CborLimits) -> core::result::Result<Self, imij::Error>
+pub fn imij::science::CborReader<'a>::next_event(&mut self) -> core::result::Result<core::option::Option<imij::science::CborEvent<'a>>, imij::Error>
+pub struct imij::science::CborWriter
+impl imij::science::CborWriter
+pub fn imij::science::CborWriter::as_bytes(&self) -> &[u8]
+pub fn imij::science::CborWriter::clear(&mut self)
+pub fn imij::science::CborWriter::into_bytes(self) -> alloc::vec::Vec<u8>
+pub fn imij::science::CborWriter::is_empty(&self) -> bool
+pub fn imij::science::CborWriter::len(&self) -> usize
+pub const fn imij::science::CborWriter::new() -> Self
+pub fn imij::science::CborWriter::with_capacity(usize) -> Self
+pub fn imij::science::CborWriter::write_array_header(&mut self, usize)
+pub fn imij::science::CborWriter::write_bool(&mut self, bool)
+pub fn imij::science::CborWriter::write_bytes(&mut self, &[u8])
+pub fn imij::science::CborWriter::write_f16_bits(&mut self, u16)
+pub fn imij::science::CborWriter::write_f32(&mut self, f32)
+pub fn imij::science::CborWriter::write_f64(&mut self, f64)
+pub fn imij::science::CborWriter::write_i64(&mut self, i64)
+pub fn imij::science::CborWriter::write_map<K: core::convert::AsRef<str>>(&mut self, &mut [(K, alloc::vec::Vec<u8>)]) -> core::result::Result<(), imij::Error>
+pub fn imij::science::CborWriter::write_map_header(&mut self, usize)
+pub fn imij::science::CborWriter::write_negative(&mut self, u64)
+pub fn imij::science::CborWriter::write_null(&mut self)
+pub fn imij::science::CborWriter::write_raw(&mut self, &[u8])
+pub fn imij::science::CborWriter::write_text(&mut self, &str)
+pub fn imij::science::CborWriter::write_unsigned(&mut self, u64)
+#[non_exhaustive] pub struct imij::science::ChannelCalibration
+pub imij::science::ChannelCalibration::float_bits_nodata: core::option::Option<imij::science::FloatBitsNodata>
+pub imij::science::ChannelCalibration::integer_nodata: core::option::Option<imij::science::IntegerNodata>
+pub imij::science::ChannelCalibration::integer_valid_range: core::option::Option<imij::science::IntegerValidRange>
+pub imij::science::ChannelCalibration::mask_plane: core::option::Option<u32>
+pub imij::science::ChannelCalibration::nan_is_missing: bool
+pub imij::science::ChannelCalibration::nodata: alloc::vec::Vec<f64>
+pub imij::science::ChannelCalibration::offset: f64
+pub imij::science::ChannelCalibration::quantity: core::option::Option<alloc::string::String>
+pub imij::science::ChannelCalibration::quantity_is_standard_name: bool
+pub imij::science::ChannelCalibration::slope: f64
+pub imij::science::ChannelCalibration::unit: core::option::Option<alloc::string::String>
+pub imij::science::ChannelCalibration::valid_max: core::option::Option<f64>
+pub imij::science::ChannelCalibration::valid_min: core::option::Option<f64>
+impl imij::science::ChannelCalibration
+pub fn imij::science::ChannelCalibration::is_missing(&self, f64) -> bool
+pub fn imij::science::ChannelCalibration::is_missing_f16_bits(&self, u16) -> bool
+pub fn imij::science::ChannelCalibration::is_missing_f32_bits(&self, u32) -> bool
+pub fn imij::science::ChannelCalibration::is_missing_f64_bits(&self, u64) -> bool
+pub fn imij::science::ChannelCalibration::is_missing_i64(&self, i64) -> bool
+pub fn imij::science::ChannelCalibration::is_missing_u64(&self, u64) -> bool
+pub fn imij::science::ChannelCalibration::physical(&self, f64) -> f64
+impl core::default::Default for imij::science::ChannelCalibration
+pub fn imij::science::ChannelCalibration::default() -> Self
+#[non_exhaustive] pub struct imij::science::ScienceRecords
+pub imij::science::ScienceRecords::axes: core::option::Option<imij::science::Axes>
+pub imij::science::ScienceRecords::calibration: alloc::vec::Vec<imij::science::ChannelCalibration>
+pub imij::science::ScienceRecords::categories: alloc::vec::Vec<alloc::vec::Vec<imij::science::Category>>
+pub imij::science::ScienceRecords::coordinates: alloc::vec::Vec<i64>
+pub imij::science::ScienceRecords::structured: alloc::vec::Vec<imij::science::StructuredMetadata>
+impl imij::science::ScienceRecords
+pub fn imij::science::ScienceRecords::from_metadata(&imij::ImageInfo, &imij::Metadata) -> core::result::Result<Self, imij::Error>
+pub fn imij::science::ScienceRecords::from_metadata_with_limits(&imij::ImageInfo, &imij::Metadata, imij::MetadataLimits) -> core::result::Result<Self, imij::Error>
+pub fn imij::science::ScienceRecords::from_planar_metadata(&imij::planar::PlanarInfo, &imij::Metadata, imij::MetadataLimits) -> core::result::Result<Self, imij::Error>
+pub fn imij::science::ScienceRecords::is_empty(&self) -> bool
+pub fn imij::science::ScienceRecords::write_metadata(&self, &imij::ImageInfo, &mut imij::Metadata) -> core::result::Result<(), imij::Error>
+pub fn imij::science::ScienceRecords::write_planar_metadata(&self, &imij::planar::PlanarInfo, &mut imij::Metadata) -> core::result::Result<(), imij::Error>
+#[non_exhaustive] pub struct imij::science::StructuredIdentity<'a>
+pub imij::science::StructuredIdentity::format: imij::science::StructuredFormat
+pub imij::science::StructuredIdentity::instance_key: core::option::Option<&'a str>
+pub imij::science::StructuredIdentity::schema: &'a str
+#[non_exhaustive] pub struct imij::science::StructuredMetadata
+pub imij::science::StructuredMetadata::data: alloc::vec::Vec<u8>
+pub imij::science::StructuredMetadata::format: imij::science::StructuredFormat
+pub imij::science::StructuredMetadata::instance_key: core::option::Option<alloc::string::String>
+pub imij::science::StructuredMetadata::schema: alloc::string::String
+impl imij::science::StructuredMetadata
+pub fn imij::science::StructuredMetadata::cbor_events(&self, imij::science::CborLimits) -> core::result::Result<imij::science::CborReader<'_>, imij::Error>
+pub fn imij::science::StructuredMetadata::new(impl core::convert::Into<alloc::string::String>, imij::science::StructuredFormat, alloc::vec::Vec<u8>) -> Self
+pub fn imij::science::StructuredMetadata::with_instance_key(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn imij::science::cmp_cbor_key(&str, &str) -> core::cmp::Ordering
+pub fn imij::science::pack_metadata(&[u8]) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::science::structured_identity(&[u8]) -> core::result::Result<core::option::Option<imij::science::StructuredIdentity<'_>>, imij::Error>
+pub fn imij::science::unpack_metadata(&[u8], imij::MetadataLimits) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::science::unpacked_metadata_len(&[u8]) -> core::result::Result<usize, imij::Error>
+pub mod imij::stream_encode
+#[non_exhaustive] pub enum imij::stream_encode::BoundedLossyStep<'a>
+pub imij::stream_encode::BoundedLossyStep::Done
+pub imij::stream_encode::BoundedLossyStep::Done::len: u64
+pub imij::stream_encode::BoundedLossyStep::Read
+pub imij::stream_encode::BoundedLossyStep::Read::buf: &'a mut [u8]
+pub imij::stream_encode::BoundedLossyStep::Read::offset: u64
+pub imij::stream_encode::BoundedLossyStep::Read::stream: imij::stream_encode::BoundedStream
+pub imij::stream_encode::BoundedLossyStep::Rows
+pub imij::stream_encode::BoundedLossyStep::Rows::pass: u8
+pub imij::stream_encode::BoundedLossyStep::Rows::rows: &'a mut [u8]
+pub imij::stream_encode::BoundedLossyStep::Rows::y0: u32
+pub imij::stream_encode::BoundedLossyStep::Write
+pub imij::stream_encode::BoundedLossyStep::Write::bytes: &'a [u8]
+pub imij::stream_encode::BoundedLossyStep::Write::offset: u64
+pub imij::stream_encode::BoundedLossyStep::Write::stream: imij::stream_encode::BoundedStream
+#[non_exhaustive] pub enum imij::stream_encode::BoundedStream
+pub imij::stream_encode::BoundedStream::ChecksumScratch
+pub imij::stream_encode::BoundedStream::IndexScratch
+pub imij::stream_encode::BoundedStream::Output
+#[non_exhaustive] pub enum imij::stream_encode::StreamEncodeError
+pub imij::stream_encode::StreamEncodeError::Codec(imij::Error)
+pub imij::stream_encode::StreamEncodeError::Read(core::io::error::Error)
+pub imij::stream_encode::StreamEncodeError::Write(core::io::error::Error)
+impl core::convert::From<core::io::error::Error> for imij::stream_encode::StreamEncodeError
+pub fn imij::stream_encode::StreamEncodeError::from(core::io::error::Error) -> Self
+impl core::convert::From<imij::Error> for imij::stream_encode::StreamEncodeError
+pub fn imij::stream_encode::StreamEncodeError::from(imij::Error) -> Self
+impl core::error::Error for imij::stream_encode::StreamEncodeError
+pub fn imij::stream_encode::StreamEncodeError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Display for imij::stream_encode::StreamEncodeError
+pub fn imij::stream_encode::StreamEncodeError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct imij::stream_encode::AppendRowsEncoder<R, W, S>
+impl<R: alloc::io::read::Read + core::io::seek::Seek, W: core::io::write::Write, S: alloc::io::read::Read + core::io::write::Write + core::io::seek::Seek> imij::stream_encode::AppendRowsEncoder<R, W, S>
+pub fn imij::stream_encode::AppendRowsEncoder<R, W, S>::finish(self) -> core::result::Result<(W, S, R), imij::stream_encode::StreamEncodeError>
+pub fn imij::stream_encode::AppendRowsEncoder<R, W, S>::new(R, W, S, u32, &imij::ImiEncoderConfig, u64, imij::decode_resources::DecodePolicy) -> core::result::Result<Self, imij::stream_encode::StreamEncodeError>
+pub fn imij::stream_encode::AppendRowsEncoder<R, W, S>::next_group(&self) -> core::option::Option<imij::stream_encode::GroupRect>
+pub fn imij::stream_encode::AppendRowsEncoder<R, W, S>::write_group(&mut self, &[u8], usize) -> core::result::Result<(), imij::stream_encode::StreamEncodeError>
+#[non_exhaustive] pub struct imij::stream_encode::BoundedLossyPasses
+pub imij::stream_encode::BoundedLossyPasses::band_rows: u32
+pub imij::stream_encode::BoundedLossyPasses::max: u32
+pub imij::stream_encode::BoundedLossyPasses::min: u32
+pub struct imij::stream_encode::BoundedLossyPlan
+impl imij::stream_encode::BoundedLossyPlan
+pub fn imij::stream_encode::BoundedLossyPlan::info(&self) -> &imij::ImageInfo
+pub fn imij::stream_encode::BoundedLossyPlan::metadata(&self) -> &imij::Metadata
+pub fn imij::stream_encode::BoundedLossyPlan::new(imij::ImageInfo, imij::Metadata, &imij::ImiEncoderConfig, u64) -> core::result::Result<Self, imij::stream_encode::StreamEncodeError>
+pub fn imij::stream_encode::BoundedLossyPlan::passes(&self) -> imij::stream_encode::BoundedLossyPasses
+pub fn imij::stream_encode::BoundedLossyPlan::start(self) -> core::result::Result<imij::stream_encode::BoundedLossySession, imij::stream_encode::StreamEncodeError>
+pub fn imij::stream_encode::BoundedLossyPlan::with_directory(imij::ImageInfo, imij::Metadata, &imij::ImiEncoderConfig, imij::v4::DirectoryPlacement, u64, u64) -> core::result::Result<Self, imij::stream_encode::StreamEncodeError>
+pub struct imij::stream_encode::BoundedLossySession
+impl imij::stream_encode::BoundedLossySession
+pub fn imij::stream_encode::BoundedLossySession::fail(&mut self, imij::stream_encode::StreamEncodeError)
+pub fn imij::stream_encode::BoundedLossySession::new(imij::ImageInfo, &imij::Metadata, &imij::ImiEncoderConfig, u64) -> core::result::Result<Self, imij::stream_encode::StreamEncodeError>
+pub fn imij::stream_encode::BoundedLossySession::one_pass(imij::ImageInfo, &imij::Metadata, &imij::ImiEncoderConfig, u64, u64) -> core::result::Result<Self, imij::stream_encode::StreamEncodeError>
+pub fn imij::stream_encode::BoundedLossySession::one_pass_budgeted(imij::ImageInfo, &imij::Metadata, &imij::ImiEncoderConfig, u64, u64, u64, u64) -> core::result::Result<Self, imij::stream_encode::StreamEncodeError>
+pub fn imij::stream_encode::BoundedLossySession::passes(&self) -> imij::stream_encode::BoundedLossyPasses
+pub fn imij::stream_encode::BoundedLossySession::step(&mut self) -> core::result::Result<imij::stream_encode::BoundedLossyStep<'_>, imij::stream_encode::StreamEncodeError>
+pub fn imij::stream_encode::BoundedLossySession::with_directory(imij::ImageInfo, &imij::Metadata, &imij::ImiEncoderConfig, imij::v4::DirectoryPlacement, u64, u64) -> core::result::Result<Self, imij::stream_encode::StreamEncodeError>
+#[non_exhaustive] pub struct imij::stream_encode::ChecksummedGroupConfig
+pub imij::stream_encode::ChecksummedGroupConfig::encoder: imij::ImiEncoderConfig
+pub imij::stream_encode::ChecksummedGroupConfig::max_checksum_bytes: u64
+pub imij::stream_encode::ChecksummedGroupConfig::max_index_bytes: u64
+pub imij::stream_encode::ChecksummedGroupConfig::piece_log2: u8
+impl imij::stream_encode::ChecksummedGroupConfig
+pub fn imij::stream_encode::ChecksummedGroupConfig::new(imij::ImiEncoderConfig, u64, u8, u64) -> Self
+pub struct imij::stream_encode::ChecksummedGroupEncoder<W, I, C>
+impl<W: core::io::write::Write, I: alloc::io::read::Read + core::io::write::Write + core::io::seek::Seek, C: alloc::io::read::Read + core::io::write::Write + core::io::seek::Seek> imij::stream_encode::ChecksummedGroupEncoder<W, I, C>
+pub fn imij::stream_encode::ChecksummedGroupEncoder<W, I, C>::finish(self) -> core::result::Result<(W, I, C), imij::stream_encode::StreamEncodeError>
+pub fn imij::stream_encode::ChecksummedGroupEncoder<W, I, C>::new(W, I, C, imij::ImageInfo, &imij::Metadata, imij::stream_encode::ChecksummedGroupConfig) -> core::result::Result<Self, imij::stream_encode::StreamEncodeError>
+pub fn imij::stream_encode::ChecksummedGroupEncoder<W, I, C>::next_group(&self) -> core::option::Option<imij::stream_encode::GroupRect>
+pub fn imij::stream_encode::ChecksummedGroupEncoder<W, I, C>::write_group(&mut self, &[u8], usize) -> core::result::Result<(), imij::stream_encode::StreamEncodeError>
+#[non_exhaustive] pub struct imij::stream_encode::ForwardBandConfig
+pub imij::stream_encode::ForwardBandConfig::encoder: imij::ImiEncoderConfig
+pub imij::stream_encode::ForwardBandConfig::max_band_scratch_bytes: u64
+pub imij::stream_encode::ForwardBandConfig::max_index_bytes: u64
+pub imij::stream_encode::ForwardBandConfig::max_source_buffer_bytes: usize
+pub imij::stream_encode::ForwardBandConfig::max_source_bytes: u64
+pub imij::stream_encode::ForwardBandConfig::source_stride_bytes: u64
+impl imij::stream_encode::ForwardBandConfig
+pub fn imij::stream_encode::ForwardBandConfig::new(imij::ImiEncoderConfig, u64, usize, u64, u64, u64) -> Self
+#[non_exhaustive] pub struct imij::stream_encode::ForwardRowConfig
+pub imij::stream_encode::ForwardRowConfig::encoder: imij::ImiEncoderConfig
+pub imij::stream_encode::ForwardRowConfig::max_index_bytes: u64
+pub imij::stream_encode::ForwardRowConfig::max_source_buffer_bytes: usize
+pub imij::stream_encode::ForwardRowConfig::max_source_bytes: u64
+pub imij::stream_encode::ForwardRowConfig::source_stride_bytes: u64
+impl imij::stream_encode::ForwardRowConfig
+pub fn imij::stream_encode::ForwardRowConfig::new(imij::ImiEncoderConfig, u64, usize, u64, u64) -> Self
+pub struct imij::stream_encode::GroupEncodeSession
+impl imij::stream_encode::GroupEncodeSession
+pub fn imij::stream_encode::GroupEncodeSession::consume_output(&mut self, usize) -> core::result::Result<(), imij::Error>
+pub fn imij::stream_encode::GroupEncodeSession::finish(self) -> core::result::Result<(), imij::Error>
+pub fn imij::stream_encode::GroupEncodeSession::is_finished(&self) -> bool
+pub fn imij::stream_encode::GroupEncodeSession::new(imij::ImageInfo, &imij::Metadata, &imij::ImiEncoderConfig) -> core::result::Result<Self, imij::Error>
+pub fn imij::stream_encode::GroupEncodeSession::new_with_float_guarantees(imij::ImageInfo, &imij::Metadata, &imij::ImiEncoderConfig, [imij::FloatGuarantees; 4]) -> core::result::Result<Self, imij::Error>
+pub fn imij::stream_encode::GroupEncodeSession::next_group(&self) -> core::option::Option<imij::stream_encode::GroupRect>
+pub fn imij::stream_encode::GroupEncodeSession::output(&self) -> &[u8]
+pub fn imij::stream_encode::GroupEncodeSession::push_group(&mut self, &[u8], usize) -> core::result::Result<(), imij::Error>
+pub struct imij::stream_encode::GroupEncoder<W>
+impl<W: core::io::write::Write> imij::stream_encode::GroupEncoder<W>
+pub fn imij::stream_encode::GroupEncoder<W>::finish(self) -> core::result::Result<W, imij::stream_encode::StreamEncodeError>
+pub fn imij::stream_encode::GroupEncoder<W>::new(W, imij::ImageInfo, &imij::Metadata, &imij::ImiEncoderConfig) -> core::result::Result<Self, imij::stream_encode::StreamEncodeError>
+pub fn imij::stream_encode::GroupEncoder<W>::next_group(&self) -> core::option::Option<imij::stream_encode::GroupRect>
+pub fn imij::stream_encode::GroupEncoder<W>::write_group(&mut self, &[u8], usize) -> core::result::Result<(), imij::stream_encode::StreamEncodeError>
+#[non_exhaustive] pub struct imij::stream_encode::GroupRect
+pub imij::stream_encode::GroupRect::height: u32
+pub imij::stream_encode::GroupRect::width: u32
+pub imij::stream_encode::GroupRect::x: u32
+pub imij::stream_encode::GroupRect::y: u32
+pub struct imij::stream_encode::GrowingHeightGroupEncoder<W, D, I>
+impl<W: core::io::write::Write, D: alloc::io::read::Read + core::io::write::Write + core::io::seek::Seek, I: alloc::io::read::Read + core::io::write::Write + core::io::seek::Seek> imij::stream_encode::GrowingHeightGroupEncoder<W, D, I>
+pub fn imij::stream_encode::GrowingHeightGroupEncoder<W, D, I>::finish(self) -> core::result::Result<(W, D, I), imij::stream_encode::StreamEncodeError>
+pub fn imij::stream_encode::GrowingHeightGroupEncoder<W, D, I>::new(W, D, I, imij::ImageInfo, &imij::Metadata, &imij::ImiEncoderConfig, u64, u64) -> core::result::Result<Self, imij::stream_encode::StreamEncodeError>
+pub fn imij::stream_encode::GrowingHeightGroupEncoder<W, D, I>::next_group(&self) -> core::option::Option<imij::stream_encode::GroupRect>
+pub fn imij::stream_encode::GrowingHeightGroupEncoder<W, D, I>::set_final_height(&mut self, u32) -> core::result::Result<(), imij::stream_encode::StreamEncodeError>
+pub fn imij::stream_encode::GrowingHeightGroupEncoder<W, D, I>::write_group(&mut self, &[u8], usize) -> core::result::Result<(), imij::stream_encode::StreamEncodeError>
+pub struct imij::stream_encode::IndexedGroupEncoder<W, S>
+impl<W: core::io::write::Write, S: alloc::io::read::Read + core::io::write::Write + core::io::seek::Seek> imij::stream_encode::IndexedGroupEncoder<W, S>
+pub fn imij::stream_encode::IndexedGroupEncoder<W, S>::finish(self) -> core::result::Result<(W, S), imij::stream_encode::StreamEncodeError>
+pub fn imij::stream_encode::IndexedGroupEncoder<W, S>::new(W, S, imij::ImageInfo, &imij::Metadata, &imij::ImiEncoderConfig, u64) -> core::result::Result<Self, imij::stream_encode::StreamEncodeError>
+pub fn imij::stream_encode::IndexedGroupEncoder<W, S>::next_group(&self) -> core::option::Option<imij::stream_encode::GroupRect>
+pub fn imij::stream_encode::IndexedGroupEncoder<W, S>::write_group(&mut self, &[u8], usize) -> core::result::Result<(), imij::stream_encode::StreamEncodeError>
+pub fn imij::stream_encode::encode_forward_bands_indexed<R: alloc::io::read::Read, W: core::io::write::Write, S: alloc::io::read::Read + core::io::write::Write + core::io::seek::Seek, B: alloc::io::read::Read + core::io::write::Write + core::io::seek::Seek>(&mut R, W, S, B, imij::ImageInfo, &imij::Metadata, imij::stream_encode::ForwardBandConfig) -> core::result::Result<(W, S, B), imij::stream_encode::StreamEncodeError>
+pub fn imij::stream_encode::encode_forward_rows_indexed<R: alloc::io::read::Read, W: core::io::write::Write, S: alloc::io::read::Read + core::io::write::Write + core::io::seek::Seek>(&mut R, W, S, imij::ImageInfo, &imij::Metadata, imij::stream_encode::ForwardRowConfig) -> core::result::Result<(W, S), imij::stream_encode::StreamEncodeError>
+pub mod imij::v4
+pub enum imij::v4::CheckScope
+pub imij::v4::CheckScope::EncodedObject = 2
+pub imij::v4::CheckScope::GroupPixels = 0
+pub imij::v4::CheckScope::TilePixels = 1
+#[non_exhaustive] pub enum imij::v4::CodingProfile
+pub imij::v4::CodingProfile::Complete
+pub imij::v4::CodingProfile::ExactNumeric
+pub imij::v4::CodingProfile::Fixed8x8Photo
+pub imij::v4::CodingProfile::NarrowStill
+impl imij::v4::CodingProfile
+pub const fn imij::v4::CodingProfile::name(self) -> &'static str
+impl core::str::traits::FromStr for imij::v4::CodingProfile
+pub type imij::v4::CodingProfile::Err = imij::Error
+pub fn imij::v4::CodingProfile::from_str(&str) -> core::result::Result<Self, Self::Err>
+#[non_exhaustive] pub enum imij::v4::DirectoryPlacement
+pub imij::v4::DirectoryPlacement::Front
+pub imij::v4::DirectoryPlacement::None
+pub imij::v4::DirectoryPlacement::Tail
+impl imij::v4::DirectoryPlacement
+pub const fn imij::v4::DirectoryPlacement::wire_value(self) -> u64
+impl core::convert::TryFrom<u64> for imij::v4::DirectoryPlacement
+pub type imij::v4::DirectoryPlacement::Error = imij::Error
+pub fn imij::v4::DirectoryPlacement::try_from(u64) -> core::result::Result<Self, imij::Error>
+#[non_exhaustive] #[repr(u8)] pub enum imij::v4::EntryKind
+pub imij::v4::EntryKind::Ignorable = 4
+pub imij::v4::EntryKind::Model = 1
+pub imij::v4::EntryKind::NextModel = 5
+pub imij::v4::EntryKind::TileBegin = 2
+pub imij::v4::EntryKind::TileEnd = 3
+pub imij::v4::EntryKind::Unit = 0
+impl core::convert::TryFrom<u64> for imij::v4::EntryKind
+pub type imij::v4::EntryKind::Error = imij::Error
+pub fn imij::v4::EntryKind::try_from(u64) -> core::result::Result<Self, imij::Error>
+#[non_exhaustive] pub enum imij::v4::FastLzBackend
+pub imij::v4::FastLzBackend::Auto
+pub imij::v4::FastLzBackend::Minlz
+pub imij::v4::FastLzBackend::Misa77
+#[non_exhaustive] pub enum imij::v4::FastLzFilterSearch
+pub imij::v4::FastLzFilterSearch::Auto
+pub imij::v4::FastLzFilterSearch::Exact
+pub imij::v4::FastLzFilterSearch::Sampled
+pub imij::v4::FastLzFilterSearch::Single
+#[non_exhaustive] pub enum imij::v4::FastLzPreset
+pub imij::v4::FastLzPreset::Compact
+pub imij::v4::FastLzPreset::CompactFast
+pub imij::v4::FastLzPreset::Heavy
+pub imij::v4::FastLzPreset::Light
+pub imij::v4::FastLzPreset::UltraFast
+pub enum imij::v4::LossyEvent<'a>
+pub imij::v4::LossyEvent::Ancillary
+pub imij::v4::LossyEvent::Ancillary::body: &'a [u8]
+pub imij::v4::LossyEvent::Ancillary::entry: imij::v4::LocatedEntry
+pub imij::v4::LossyEvent::Ancillary::kind: u64
+pub imij::v4::LossyEvent::Begin
+pub imij::v4::LossyEvent::Begin::entry: imij::v4::LocatedEntry
+pub imij::v4::LossyEvent::Begin::exact: core::option::Option<alloc::rcs::arc::Arc<imij::v4::ExactPlan>>
+pub imij::v4::LossyEvent::Begin::tile: imij::v4::SpatialTile
+pub imij::v4::LossyEvent::Definition
+pub imij::v4::LossyEvent::Definition::entry: imij::v4::LocatedEntry
+pub imij::v4::LossyEvent::End
+pub imij::v4::LossyEvent::End::entry: imij::v4::LocatedEntry
+pub imij::v4::LossyEvent::End::pixel_results: &'a [u8]
+pub imij::v4::LossyEvent::End::tile: imij::v4::TileExtent
+pub imij::v4::LossyEvent::Unit
+pub imij::v4::LossyEvent::Unit::entry: imij::v4::LocatedEntry
+pub imij::v4::LossyEvent::Unit::work: imij::v4::LossyUnit<'a>
+impl imij::v4::LossyEvent<'_>
+pub fn imij::v4::LossyEvent<'_>::entry(&self) -> imij::v4::LocatedEntry
+#[non_exhaustive] pub enum imij::v4::NumericEvent<'a>
+pub imij::v4::NumericEvent::Ancillary
+pub imij::v4::NumericEvent::Ancillary::body: &'a [u8]
+pub imij::v4::NumericEvent::Ancillary::entry: imij::v4::LocatedEntry
+pub imij::v4::NumericEvent::Ancillary::kind: u64
+pub imij::v4::NumericEvent::Begin
+pub imij::v4::NumericEvent::Begin::entry: imij::v4::LocatedEntry
+pub imij::v4::NumericEvent::Begin::tile: imij::v4::SpatialTile
+pub imij::v4::NumericEvent::End
+pub imij::v4::NumericEvent::End::entry: imij::v4::LocatedEntry
+pub imij::v4::NumericEvent::End::pixel_results: &'a [u8]
+pub imij::v4::NumericEvent::End::tile: imij::v4::TileExtent
+pub imij::v4::NumericEvent::Group(imij::v4::NumericWork<'a>)
+impl imij::v4::NumericEvent<'_>
+pub const fn imij::v4::NumericEvent<'_>::entry(&self) -> imij::v4::LocatedEntry
+#[non_exhaustive] pub enum imij::v4::ObjectIntegrity
+pub imij::v4::ObjectIntegrity::None
+pub imij::v4::ObjectIntegrity::Objects
+pub imij::v4::ObjectIntegrity::ObjectsAndTiles
+impl imij::v4::ObjectIntegrity
+pub const fn imij::v4::ObjectIntegrity::trailer_len(self) -> usize
+pub const fn imij::v4::ObjectIntegrity::wire_value(self) -> u64
+impl core::convert::TryFrom<u64> for imij::v4::ObjectIntegrity
+pub type imij::v4::ObjectIntegrity::Error = imij::Error
+pub fn imij::v4::ObjectIntegrity::try_from(u64) -> core::result::Result<Self, Self::Error>
+pub enum imij::v4::TileEvent<'a>
+pub imij::v4::TileEvent::Begin
+pub imij::v4::TileEvent::Begin::exact_plan: &'a [u8]
+pub imij::v4::TileEvent::Begin::extent: imij::v4::ObjectExtent
+pub imij::v4::TileEvent::End
+pub imij::v4::TileEvent::End::extent: imij::v4::ObjectExtent
+pub imij::v4::TileEvent::End::pixel_results: &'a [u8]
+pub imij::v4::TileEvent::End::tile: imij::v4::TileExtent
+pub imij::v4::TileEvent::Object
+pub imij::v4::TileEvent::Object::extent: imij::v4::ObjectExtent
+pub imij::v4::TileEvent::Object::object: imij::v4::Object<'a>
+#[non_exhaustive] pub enum imij::v4::TileOrder
+pub imij::v4::TileOrder::Morton
+pub imij::v4::TileOrder::Raster
+impl imij::v4::TileOrder
+pub const fn imij::v4::TileOrder::wire_value(self) -> u64
+impl core::convert::TryFrom<u64> for imij::v4::TileOrder
+pub type imij::v4::TileOrder::Error = imij::Error
+pub fn imij::v4::TileOrder::try_from(u64) -> core::result::Result<Self, Self::Error>
+pub struct imij::v4::AcModel
+impl imij::v4::AcModel
+pub const fn imij::v4::AcModel::coder(&self) -> imij::LossyEntropy
+pub fn imij::v4::AcModel::decode_into<C: core::ops::function::Fn() -> bool + core::marker::Sync>(&self, u32, u32, bool, &[u8], &mut [i32], usize, &imij::decode_resources::DecodeSession<C>) -> core::result::Result<(), imij::Error>
+pub fn imij::v4::AcModel::read<C: core::ops::function::Fn() -> bool + core::marker::Sync>(imij::LossyEntropy, u64, &[u8], &imij::decode_resources::DecodeSession<C>) -> core::result::Result<Self, imij::Error>
+#[non_exhaustive] pub struct imij::v4::BoundedLossyConfig
+pub imij::v4::BoundedLossyConfig::directory: imij::v4::DirectoryPlacement
+pub imij::v4::BoundedLossyConfig::front_capacity_bytes: u64
+pub imij::v4::BoundedLossyConfig::max_index_bytes: u64
+pub imij::v4::BoundedLossyConfig::source_stride_bytes: u64
+impl imij::v4::BoundedLossyConfig
+pub const fn imij::v4::BoundedLossyConfig::new(u64, u64) -> Self
+pub const fn imij::v4::BoundedLossyConfig::with_front_directory(self, u64) -> Self
+pub const fn imij::v4::BoundedLossyConfig::without_directory(self) -> Self
+pub struct imij::v4::CellSettings
+impl imij::v4::CellSettings
+pub const fn imij::v4::CellSettings::ac_codes(self) -> [u8; 4]
+pub const fn imij::v4::CellSettings::partition(self) -> u8
+pub const fn imij::v4::CellSettings::plane_plans(self) -> [u8; 12]
+pub struct imij::v4::CheckCoverage
+pub imij::v4::CheckCoverage::skipped: usize
+pub imij::v4::CheckCoverage::unsupported: usize
+pub imij::v4::CheckCoverage::verified: usize
+pub struct imij::v4::CheckDescriptor<'a>
+pub imij::v4::CheckDescriptor::parameters: &'a [u8]
+pub imij::v4::CheckDescriptor::result_bytes: usize
+pub imij::v4::CheckDescriptor::suite_id: u64
+impl imij::v4::CheckDescriptor<'_>
+pub fn imij::v4::CheckDescriptor<'_>::verify_bytes(self, &[u8], &[u8]) -> core::result::Result<(), imij::Error>
+pub fn imij::v4::CheckDescriptor<'_>::xxh3(imij::hash::HashAlgorithm) -> core::result::Result<Self, imij::Error>
+#[non_exhaustive] pub struct imij::v4::CheckLimits
+pub imij::v4::CheckLimits::checks: usize
+pub imij::v4::CheckLimits::parameter_bytes: usize
+pub imij::v4::CheckLimits::result_bytes: usize
+impl core::default::Default for imij::v4::CheckLimits
+pub fn imij::v4::CheckLimits::default() -> Self
+pub struct imij::v4::CheckList<'a>
+impl<'a> imij::v4::CheckList<'a>
+pub const fn imij::v4::CheckList<'a>::is_empty(self) -> bool
+pub fn imij::v4::CheckList<'a>::iter(self) -> impl core::iter::traits::iterator::Iterator<Item = imij::v4::CheckDescriptor<'a>>
+pub const fn imij::v4::CheckList<'a>::len(self) -> usize
+pub const fn imij::v4::CheckList<'a>::result_bytes(self) -> usize
+pub fn imij::v4::CheckList<'a>::results(self, &'a [u8]) -> core::result::Result<impl core::iter::traits::iterator::Iterator<Item = imij::v4::CheckResult<'a>>, imij::Error>
+pub struct imij::v4::CheckResult<'a>
+pub imij::v4::CheckResult::bytes: &'a [u8]
+pub imij::v4::CheckResult::check: imij::v4::CheckDescriptor<'a>
+pub struct imij::v4::Checks<'a>
+impl<'a> imij::v4::Checks<'a>
+pub fn imij::v4::Checks<'a>::append(&mut alloc::vec::Vec<u8>, [&[imij::v4::CheckDescriptor<'_>]; 3], imij::v4::CheckLimits) -> core::result::Result<(), imij::Error>
+pub const fn imij::v4::Checks<'a>::list(self, imij::v4::CheckScope) -> imij::v4::CheckList<'a>
+pub fn imij::v4::Checks<'a>::read(&'a [u8], imij::v4::CheckLimits) -> core::result::Result<(Self, usize), imij::Error>
+pub struct imij::v4::ChecksummedNumericFileEncoder<W, I, C>
+impl<W: core::io::write::Write, I: alloc::io::read::Read + core::io::write::Write + core::io::seek::Seek, C: alloc::io::read::Read + core::io::write::Write + core::io::seek::Seek> imij::v4::ChecksummedNumericFileEncoder<W, I, C>
+pub fn imij::v4::ChecksummedNumericFileEncoder<W, I, C>::begin_tile(&mut self) -> core::result::Result<imij::v4::LocatedEntry, imij::stream_encode::StreamEncodeError>
+pub fn imij::v4::ChecksummedNumericFileEncoder<W, I, C>::bytes_written(&self) -> u64
+pub fn imij::v4::ChecksummedNumericFileEncoder<W, I, C>::end_tile(&mut self) -> core::result::Result<imij::v4::TileExtent, imij::stream_encode::StreamEncodeError>
+pub fn imij::v4::ChecksummedNumericFileEncoder<W, I, C>::finish(self) -> core::result::Result<(W, I, C), imij::stream_encode::StreamEncodeError>
+pub fn imij::v4::ChecksummedNumericFileEncoder<W, I, C>::layout(&self) -> imij::v4::TileLayout
+pub fn imij::v4::ChecksummedNumericFileEncoder<W, I, C>::new(imij::ImageInfo, &imij::Metadata, imij::v4::SpatialConfig, W, I, C, imij::stream_encode::ChecksummedGroupConfig, u64) -> core::result::Result<Self, imij::stream_encode::StreamEncodeError>
+pub fn imij::v4::ChecksummedNumericFileEncoder<W, I, C>::new_checked(imij::ImageInfo, &imij::Metadata, imij::v4::SpatialConfig, W, I, C, imij::stream_encode::ChecksummedGroupConfig, u64, imij::v4::Checks<'_>) -> core::result::Result<Self, imij::stream_encode::StreamEncodeError>
+pub fn imij::v4::ChecksummedNumericFileEncoder<W, I, C>::next_group(&self) -> core::option::Option<imij::stream_encode::GroupRect>
+pub fn imij::v4::ChecksummedNumericFileEncoder<W, I, C>::push_group(&mut self, &[u8], usize) -> core::result::Result<imij::v4::LocatedEntry, imij::stream_encode::StreamEncodeError>
+pub struct imij::v4::Directory<'a>
+impl<'a> imij::v4::Directory<'a>
+pub const fn imij::v4::Directory<'a>::entry_count(&self) -> u64
+pub fn imij::v4::Directory<'a>::find<C: core::ops::function::Fn() -> bool + core::marker::Sync>(&self, imij::v4::EntryKind, u8, u64, core::option::Option<u64>, &imij::decode_resources::DecodeSession<C>) -> core::result::Result<imij::v4::LocatedEntry, imij::Error>
+pub const fn imij::v4::Directory<'a>::objects_len(&self) -> u64
+pub fn imij::v4::Directory<'a>::read<C: core::ops::function::Fn() -> bool + core::marker::Sync>(&'a [u8], imij::v4::TileLayout, imij::v4::ObjectIntegrity, u64, &imij::decode_resources::DecodeSession<C>) -> core::result::Result<Self, imij::Error>
+pub fn imij::v4::Directory<'a>::tile<C: core::ops::function::Fn() -> bool + core::marker::Sync>(&self, u64, &imij::decode_resources::DecodeSession<C>) -> core::result::Result<imij::v4::TileExtent, imij::Error>
+pub fn imij::v4::Directory<'a>::visit<C: core::ops::function::Fn() -> bool + core::marker::Sync>(&self, &imij::decode_resources::DecodeSession<C>, impl core::ops::function::FnMut(imij::v4::LocatedEntry, core::option::Option<imij::v4::TileExtent>) -> core::result::Result<bool, imij::Error>) -> core::result::Result<(), imij::Error>
+pub struct imij::v4::DirectoryPrefix<'a>
+pub imij::v4::DirectoryPrefix::encoded_len: usize
+pub imij::v4::DirectoryPrefix::front: core::option::Option<&'a [u8]>
+pub imij::v4::DirectoryPrefix::front_offset: usize
+pub imij::v4::DirectoryPrefix::placement: imij::v4::DirectoryPlacement
+pub imij::v4::DirectoryPrefix::reserved_bytes: u64
+impl<'a> imij::v4::DirectoryPrefix<'a>
+pub fn imij::v4::DirectoryPrefix<'a>::read<C: core::ops::function::Fn() -> bool + core::marker::Sync>(&'a [u8], &imij::decode_resources::DecodeSession<C>) -> core::result::Result<Self, imij::Error>
+pub struct imij::v4::DirectoryWriter
+impl imij::v4::DirectoryWriter
+pub fn imij::v4::DirectoryWriter::finish(&self) -> core::result::Result<(u64, u64), imij::Error>
+pub fn imij::v4::DirectoryWriter::new(imij::v4::TileLayout, imij::v4::ObjectIntegrity) -> Self
+pub fn imij::v4::DirectoryWriter::push(&mut self, imij::v4::Entry, &mut [u8; 40]) -> core::result::Result<usize, imij::Error>
+pub struct imij::v4::Entry
+pub imij::v4::Entry::id: u64
+pub imij::v4::Entry::kind: imij::v4::EntryKind
+pub imij::v4::Entry::record_len: u64
+pub imij::v4::Entry::role: u8
+impl imij::v4::Entry
+pub fn imij::v4::Entry::encode(self, &mut [u8; 40]) -> usize
+pub struct imij::v4::ExactPlan
+impl imij::v4::ExactPlan
+pub fn imij::v4::ExactPlan::blocks_per_stripe(&self) -> u64
+pub fn imij::v4::ExactPlan::carried_by(&self, u64) -> core::result::Result<core::ops::range::Range<u64>, imij::Error>
+pub fn imij::v4::ExactPlan::group_blocks(&self, u64) -> core::result::Result<core::ops::range::Range<u64>, imij::Error>
+pub fn imij::v4::ExactPlan::stripe_count(&self) -> u64
+pub fn imij::v4::ExactPlan::stripe_rect(&self, u64) -> core::result::Result<imij::planes::Rect, imij::Error>
+pub struct imij::v4::Group
+pub imij::v4::Group::id: u64
+pub imij::v4::Group::x: u32
+pub imij::v4::Group::y: u32
+pub struct imij::v4::GroupEncodeSession
+impl imij::stream_encode::GroupEncodeSession
+pub fn imij::stream_encode::GroupEncodeSession::consume_output(&mut self, usize) -> core::result::Result<(), imij::Error>
+pub fn imij::stream_encode::GroupEncodeSession::finish(self) -> core::result::Result<(), imij::Error>
+pub fn imij::stream_encode::GroupEncodeSession::is_finished(&self) -> bool
+pub fn imij::stream_encode::GroupEncodeSession::new(imij::ImageInfo, &imij::Metadata, &imij::ImiEncoderConfig) -> core::result::Result<Self, imij::Error>
+pub fn imij::stream_encode::GroupEncodeSession::new_with_float_guarantees(imij::ImageInfo, &imij::Metadata, &imij::ImiEncoderConfig, [imij::FloatGuarantees; 4]) -> core::result::Result<Self, imij::Error>
+pub fn imij::stream_encode::GroupEncodeSession::next_group(&self) -> core::option::Option<imij::stream_encode::GroupRect>
+pub fn imij::stream_encode::GroupEncodeSession::output(&self) -> &[u8]
+pub fn imij::stream_encode::GroupEncodeSession::push_group(&mut self, &[u8], usize) -> core::result::Result<(), imij::Error>
+pub struct imij::v4::Groups
+impl core::iter::traits::iterator::Iterator for imij::v4::Groups
+pub type imij::v4::Groups::Item = imij::v4::Group
+pub fn imij::v4::Groups::next(&mut self) -> core::option::Option<Self::Item>
+pub fn imij::v4::Groups::size_hint(&self) -> (usize, core::option::Option<usize>)
+impl core::iter::traits::marker::FusedIterator for imij::v4::Groups
+pub struct imij::v4::LocatedEntry
+pub imij::v4::LocatedEntry::entry: imij::v4::Entry
+pub imij::v4::LocatedEntry::offset: u64
+pub imij::v4::LocatedEntry::tile_id: core::option::Option<u64>
+impl imij::v4::LocatedEntry
+pub fn imij::v4::LocatedEntry::bind<'a>(self, imij::v4::Object<'a>) -> core::result::Result<&'a [u8], imij::Error>
+pub struct imij::v4::LossyFile<'a, 's, C>
+impl<'a, 's, C: core::ops::function::Fn() -> bool + core::marker::Sync> imij::v4::LossyFile<'a, 's, C>
+pub fn imij::v4::LossyFile<'a, 's, C>::decode_into(self, &mut [u8], usize) -> core::result::Result<(imij::Header, imij::Metadata), imij::Error>
+pub fn imij::v4::LossyFile<'a, 's, C>::decode_with_reference(self, &mut [u8], usize, core::option::Option<imij::ImageRef<'_>>) -> core::result::Result<(imij::Header, imij::Metadata), imij::Error>
+pub fn imij::v4::LossyFile<'a, 's, C>::header(&self) -> &imij::Header
+pub fn imij::v4::LossyFile<'a, 's, C>::metadata(&self) -> core::result::Result<imij::Metadata, imij::Error>
+pub fn imij::v4::LossyFile<'a, 's, C>::open(&'a [u8], imij::v4::TileLimits, &'s imij::decode_resources::DecodeSession<C>) -> core::result::Result<Self, imij::Error>
+pub fn imij::v4::LossyFile<'a, 's, C>::visit_groups(self, impl core::ops::function::FnMut(imij::v4::LossyWork<'a>) -> core::result::Result<(), imij::Error>) -> core::result::Result<(imij::Header, imij::Metadata), imij::Error>
+pub struct imij::v4::LossyGroupDecoder<'s, C>
+impl<'s, C: core::ops::function::Fn() -> bool + core::marker::Sync> imij::v4::LossyGroupDecoder<'s, C>
+pub fn imij::v4::LossyGroupDecoder<'s, C>::finish_structure(&self) -> core::result::Result<(), imij::Error>
+pub fn imij::v4::LossyGroupDecoder<'s, C>::new(imij::ImageInfo, imij::LossyColor, imij::Features, &[u8], imij::v4::TileLimits, &'s imij::decode_resources::DecodeSession<C>) -> core::result::Result<(Self, usize), imij::Error>
+pub fn imij::v4::LossyGroupDecoder<'s, C>::read<'a>(&mut self, &'a [u8]) -> core::result::Result<imij::v4::LossyEvent<'a>, imij::Error>
+pub fn imij::v4::LossyGroupDecoder<'s, C>::setup(&self) -> &imij::v4::LossySetup
+pub struct imij::v4::LossyGroupInputs<'a>
+pub imij::v4::LossyGroupInputs::alpha: core::option::Option<imij::ImageRef<'a>>
+pub imij::v4::LossyGroupInputs::dc: imij::ImageRef<'a>
+pub imij::v4::LossyGroupInputs::exact: core::option::Option<imij::ImageRef<'a>>
+pub imij::v4::LossyGroupInputs::reference: core::option::Option<imij::ImageRef<'a>>
+pub struct imij::v4::LossyModels<'s, C>
+impl<'s, C: core::ops::function::Fn() -> bool + core::marker::Sync> imij::v4::LossyModels<'s, C>
+pub fn imij::v4::LossyModels<'s, C>::define(&mut self, &[u8]) -> core::result::Result<(), imij::Error>
+pub fn imij::v4::LossyModels<'s, C>::finish(&self) -> core::result::Result<(), imij::Error>
+pub fn imij::v4::LossyModels<'s, C>::new(alloc::rcs::arc::Arc<imij::v4::LossySetup>, &'s imij::decode_resources::DecodeSession<C>) -> Self
+pub fn imij::v4::LossyModels<'s, C>::setup(&self) -> &imij::v4::LossySetup
+impl<C: core::ops::function::Fn() -> bool + core::marker::Sync> imij::v4::LossyModels<'_, C>
+pub fn imij::v4::LossyModels<'_, C>::unit<'a>(&mut self, u8, &'a [u8]) -> core::result::Result<imij::v4::LossyUnit<'a>, imij::Error>
+pub struct imij::v4::LossySettings
+impl imij::v4::LossySettings
+pub const fn imij::v4::LossySettings::image(&self) -> imij::v4::CellSettings
+pub fn imij::v4::LossySettings::read<C: core::ops::function::Fn() -> bool + core::marker::Sync>(&[u8], &imij::decode_resources::DecodeSession<C>) -> core::result::Result<Self, imij::Error>
+pub fn imij::v4::LossySettings::visit_unit<C: core::ops::function::Fn() -> bool + core::marker::Sync>(&self, &[u8], u32, u32, imij::Features, &imij::decode_resources::DecodeSession<C>, impl core::ops::function::FnMut(u32, u32, imij::v4::CellSettings) -> core::result::Result<(), imij::Error>) -> core::result::Result<(), imij::Error>
+pub struct imij::v4::LossySetup
+impl imij::v4::LossySetup
+pub fn imij::v4::LossySetup::checks(&self) -> imij::v4::Checks<'_>
+pub const fn imij::v4::LossySetup::coder(&self) -> imij::LossyEntropy
+pub fn imij::v4::LossySetup::dc_for_group(&self, u64) -> core::result::Result<(u64, imij::planes::Rect), imij::Error>
+pub fn imij::v4::LossySetup::group_rect(&self, u64) -> core::result::Result<imij::planes::Rect, imij::Error>
+pub fn imij::v4::LossySetup::info(&self) -> &imij::ImageInfo
+pub const fn imij::v4::LossySetup::integrity(&self) -> imij::v4::ObjectIntegrity
+pub const fn imij::v4::LossySetup::layout(&self) -> imij::v4::TileLayout
+pub fn imij::v4::LossySetup::numeric_geometry(&self, u64) -> core::option::Option<&imij::v4::NumericGeometry>
+pub fn imij::v4::LossySetup::read<C: core::ops::function::Fn() -> bool + core::marker::Sync>(imij::ImageInfo, imij::LossyColor, imij::Features, &[u8], &imij::decode_resources::DecodeSession<C>) -> core::result::Result<Self, imij::Error>
+pub fn imij::v4::LossySetup::settings(&self) -> &imij::v4::LossySettings
+pub struct imij::v4::LossyUnit<'a>
+impl imij::v4::LossyUnit<'_>
+pub fn imij::v4::LossyUnit<'_>::decode_into<C: core::ops::function::Fn() -> bool + core::marker::Sync>(&self, imij::v4::LossyGroupInputs<'_>, &mut [u8], usize, &imij::decode_resources::DecodeSession<C>) -> core::result::Result<imij::planes::Rect, imij::Error>
+pub fn imij::v4::LossyUnit<'_>::decode_numeric_into<C: core::ops::function::Fn() -> bool + core::marker::Sync>(&self, imij::planes::Rect, &mut [u8], usize, &imij::decode_resources::DecodeSession<C>) -> core::result::Result<(), imij::Error>
+pub const fn imij::v4::LossyUnit<'_>::id(&self) -> u64
+pub const fn imij::v4::LossyUnit<'_>::role(&self) -> u8
+pub fn imij::v4::LossyUnit<'_>::setup(&self) -> &imij::v4::LossySetup
+pub struct imij::v4::LossyWork<'a>
+impl imij::v4::LossyWork<'_>
+pub fn imij::v4::LossyWork<'_>::decode_into<C: core::ops::function::Fn() -> bool + core::marker::Sync>(&self, &mut [u8], usize, &imij::decode_resources::DecodeSession<C>) -> core::result::Result<imij::planes::Rect, imij::Error>
+pub fn imij::v4::LossyWork<'_>::decode_with_reference<C: core::ops::function::Fn() -> bool + core::marker::Sync>(&self, &mut [u8], usize, core::option::Option<imij::ImageRef<'_>>, &imij::decode_resources::DecodeSession<C>) -> core::result::Result<imij::planes::Rect, imij::Error>
+pub fn imij::v4::LossyWork<'_>::rect(&self) -> core::result::Result<imij::planes::Rect, imij::Error>
+pub struct imij::v4::NumericFile<'a, 's, C>
+impl<'a, 's, C: core::ops::function::Fn() -> bool + core::marker::Sync> imij::v4::NumericFile<'a, 's, C>
+pub fn imij::v4::NumericFile<'a, 's, C>::checks(&self) -> imij::v4::Checks<'_>
+pub fn imij::v4::NumericFile<'a, 's, C>::decode_into(self, &mut [u8], usize) -> core::result::Result<(imij::Header, imij::Metadata), imij::Error>
+pub fn imij::v4::NumericFile<'a, 's, C>::header(&self) -> &imij::Header
+pub fn imij::v4::NumericFile<'a, 's, C>::metadata(&self) -> core::result::Result<imij::Metadata, imij::Error>
+pub fn imij::v4::NumericFile<'a, 's, C>::open(&'a [u8], imij::v4::TileLimits, &'s imij::decode_resources::DecodeSession<C>) -> core::result::Result<Self, imij::Error>
+pub fn imij::v4::NumericFile<'a, 's, C>::visit_groups(self, impl core::ops::function::FnMut(imij::v4::NumericWork<'a>) -> core::result::Result<(), imij::Error>) -> core::result::Result<(imij::Header, imij::Metadata), imij::Error>
+pub struct imij::v4::NumericFileEncoder<W, S>
+impl<W: core::io::write::Write, S: alloc::io::read::Read + core::io::write::Write + core::io::seek::Seek> imij::v4::NumericFileEncoder<W, S>
+pub fn imij::v4::NumericFileEncoder<W, S>::begin_tile(&mut self) -> core::result::Result<imij::v4::LocatedEntry, imij::stream_encode::StreamEncodeError>
+pub const fn imij::v4::NumericFileEncoder<W, S>::bytes_written(&self) -> u64
+pub fn imij::v4::NumericFileEncoder<W, S>::end_tile(&mut self) -> core::result::Result<imij::v4::TileExtent, imij::stream_encode::StreamEncodeError>
+pub fn imij::v4::NumericFileEncoder<W, S>::finish(self) -> core::result::Result<(W, S), imij::stream_encode::StreamEncodeError>
+pub fn imij::v4::NumericFileEncoder<W, S>::layout(&self) -> imij::v4::TileLayout
+pub fn imij::v4::NumericFileEncoder<W, S>::new(imij::ImageInfo, &imij::Metadata, &imij::ImiEncoderConfig, imij::v4::SpatialConfig, W, S, u64, u64) -> core::result::Result<Self, imij::stream_encode::StreamEncodeError>
+pub fn imij::v4::NumericFileEncoder<W, S>::new_checked(imij::ImageInfo, &imij::Metadata, &imij::ImiEncoderConfig, imij::v4::SpatialConfig, W, S, u64, u64, imij::v4::Checks<'_>) -> core::result::Result<Self, imij::stream_encode::StreamEncodeError>
+pub fn imij::v4::NumericFileEncoder<W, S>::next_group(&self) -> core::option::Option<imij::stream_encode::GroupRect>
+pub fn imij::v4::NumericFileEncoder<W, S>::push_group(&mut self, &[u8], usize) -> core::result::Result<imij::v4::LocatedEntry, imij::stream_encode::StreamEncodeError>
+#[non_exhaustive] pub struct imij::v4::NumericGeometry
+pub imij::v4::NumericGeometry::group_columns: u32
+pub imij::v4::NumericGeometry::info: imij::ImageInfo
+pub imij::v4::NumericGeometry::lanes: u8
+pub imij::v4::NumericGeometry::stripe_rows: u32
+impl imij::v4::NumericGeometry
+pub fn imij::v4::NumericGeometry::new(imij::ImageInfo, u8, u32, u32) -> core::result::Result<Self, imij::Error>
+pub struct imij::v4::NumericGroupDecoder<'s, C>
+impl<'s, C: core::ops::function::Fn() -> bool + core::marker::Sync> imij::v4::NumericGroupDecoder<'s, C>
+pub fn imij::v4::NumericGroupDecoder<'s, C>::at_tile(self, u64, u64, u64) -> core::result::Result<Self, imij::Error>
+pub fn imij::v4::NumericGroupDecoder<'s, C>::finish_structure(&self) -> core::result::Result<(), imij::Error>
+pub fn imij::v4::NumericGroupDecoder<'s, C>::info(&self) -> &imij::ImageInfo
+pub const fn imij::v4::NumericGroupDecoder<'s, C>::integrity(&self) -> imij::v4::ObjectIntegrity
+pub const fn imij::v4::NumericGroupDecoder<'s, C>::layout(&self) -> imij::v4::TileLayout
+pub fn imij::v4::NumericGroupDecoder<'s, C>::new(imij::ImageInfo, imij::Features, &[u8], imij::v4::TileLimits, &'s imij::decode_resources::DecodeSession<C>) -> core::result::Result<(Self, usize), imij::Error>
+pub fn imij::v4::NumericGroupDecoder<'s, C>::read<'a>(&mut self, &'a [u8]) -> core::result::Result<imij::v4::NumericEvent<'a>, imij::Error>
+pub struct imij::v4::NumericGroupEncoder
+impl imij::v4::NumericGroupEncoder
+pub fn imij::v4::NumericGroupEncoder::begin_tile(&mut self) -> core::result::Result<imij::v4::LocatedEntry, imij::Error>
+pub fn imij::v4::NumericGroupEncoder::consume_output(&mut self, usize) -> core::result::Result<(), imij::Error>
+pub fn imij::v4::NumericGroupEncoder::end_tile(&mut self) -> core::result::Result<(imij::v4::LocatedEntry, imij::v4::TileExtent), imij::Error>
+pub fn imij::v4::NumericGroupEncoder::end_tile_with_pixels(&mut self, imij::ImageRef<'_>) -> core::result::Result<(imij::v4::LocatedEntry, imij::v4::TileExtent), imij::Error>
+pub fn imij::v4::NumericGroupEncoder::finish(&self) -> core::result::Result<(), imij::Error>
+pub const fn imij::v4::NumericGroupEncoder::layout(&self) -> imij::v4::TileLayout
+pub fn imij::v4::NumericGroupEncoder::new(imij::ImageInfo, &imij::ImiEncoderConfig, imij::v4::SpatialConfig) -> core::result::Result<(Self, alloc::vec::Vec<u8>), imij::Error>
+pub fn imij::v4::NumericGroupEncoder::new_checked(imij::ImageInfo, &imij::ImiEncoderConfig, imij::v4::SpatialConfig, imij::v4::Checks<'_>) -> core::result::Result<(Self, alloc::vec::Vec<u8>), imij::Error>
+pub fn imij::v4::NumericGroupEncoder::next_group(&self) -> core::option::Option<imij::stream_encode::GroupRect>
+pub fn imij::v4::NumericGroupEncoder::output(&self) -> &[u8]
+pub fn imij::v4::NumericGroupEncoder::push_group(&mut self, &[u8], usize) -> core::result::Result<imij::v4::LocatedEntry, imij::Error>
+pub struct imij::v4::NumericModel
+impl imij::v4::NumericModel
+pub fn imij::v4::NumericModel::checks(&self) -> imij::v4::Checks<'_>
+pub fn imij::v4::NumericModel::decode_group<C: core::ops::function::Fn() -> bool + core::marker::Sync>(&self, u64, &[u8], &mut [u8], usize, &imij::decode_resources::DecodeSession<C>) -> core::result::Result<imij::planes::Rect, imij::Error>
+pub fn imij::v4::NumericModel::decode_rectangle<C: core::ops::function::Fn() -> bool + core::marker::Sync>(&self, imij::planes::Rect, &[u8], &mut [u8], usize, &imij::decode_resources::DecodeSession<C>) -> core::result::Result<(), imij::Error>
+pub fn imij::v4::NumericModel::group_count(&self) -> u64
+pub fn imij::v4::NumericModel::group_rect(&self, u64) -> core::result::Result<imij::planes::Rect, imij::Error>
+pub fn imij::v4::NumericModel::info(&self) -> &imij::ImageInfo
+pub fn imij::v4::NumericModel::read<C: core::ops::function::Fn() -> bool + core::marker::Sync>(imij::v4::NumericGeometry, &[u8], u64, imij::Features, &imij::decode_resources::DecodeSession<C>) -> core::result::Result<Self, imij::Error>
+pub struct imij::v4::NumericTileReader<'s, R, C>
+impl<'s, R: imij::planes::ReadAt, C: core::ops::function::Fn() -> bool + core::marker::Sync> imij::v4::NumericTileReader<'s, R, C>
+pub fn imij::v4::NumericTileReader<'s, R, C>::header(&self) -> &imij::Header
+pub fn imij::v4::NumericTileReader<'s, R, C>::into_inner(self) -> R
+pub fn imij::v4::NumericTileReader<'s, R, C>::open(R, imij::v4::TileLimits, &'s imij::decode_resources::DecodeSession<C>) -> core::result::Result<Self, imij::Error>
+pub fn imij::v4::NumericTileReader<'s, R, C>::read_tile<'a>(&mut self, u64, &'a mut alloc::vec::Vec<u8>, impl core::ops::function::FnMut(imij::v4::NumericWork<'a>) -> core::result::Result<(), imij::Error>) -> core::result::Result<imij::v4::TileExtent, imij::Error>
+pub fn imij::v4::NumericTileReader<'s, R, C>::tile_range(&self, u64) -> core::result::Result<core::ops::range::Range<u64>, imij::Error>
+pub struct imij::v4::NumericWork<'a>
+pub imij::v4::NumericWork::entry: imij::v4::LocatedEntry
+pub imij::v4::NumericWork::integrity_verified: bool
+impl imij::v4::NumericWork<'_>
+pub fn imij::v4::NumericWork<'_>::decode_into<C: core::ops::function::Fn() -> bool + core::marker::Sync>(&self, &mut [u8], usize, &imij::decode_resources::DecodeSession<C>) -> core::result::Result<imij::planes::Rect, imij::Error>
+pub fn imij::v4::NumericWork<'_>::rect(&self) -> core::result::Result<imij::planes::Rect, imij::Error>
+pub struct imij::v4::Object<'a>
+pub imij::v4::Object::body: &'a [u8]
+pub imij::v4::Object::encoded_len: usize
+pub imij::v4::Object::integrity_verified: bool
+pub imij::v4::Object::kind: u64
+pub struct imij::v4::ObjectExtent
+pub imij::v4::ObjectExtent::kind: u64
+pub imij::v4::ObjectExtent::len: u64
+pub imij::v4::ObjectExtent::offset: u64
+pub imij::v4::ObjectExtent::tile_id: core::option::Option<u64>
+pub struct imij::v4::ObjectReader<'s, C>
+impl<'s, C: core::ops::function::Fn() -> bool + core::marker::Sync> imij::v4::ObjectReader<'s, C>
+pub fn imij::v4::ObjectReader<'s, C>::new(imij::v4::ObjectIntegrity, imij::v4::SetupContext, &'s imij::decode_resources::DecodeSession<C>, u64) -> Self
+pub fn imij::v4::ObjectReader<'s, C>::read<'a>(&self, &'a [u8]) -> core::result::Result<imij::v4::Object<'a>, imij::Error>
+pub struct imij::v4::PixelCheckIdentity
+pub imij::v4::PixelCheckIdentity::id: u64
+pub imij::v4::PixelCheckIdentity::image: u64
+pub imij::v4::PixelCheckIdentity::x: u32
+pub imij::v4::PixelCheckIdentity::y: u32
+pub struct imij::v4::PixelChecks<'a>
+impl<'a> imij::v4::PixelChecks<'a>
+pub fn imij::v4::PixelChecks<'a>::new(imij::v4::CheckList<'a>, imij::v4::CheckScope, imij::v4::PixelCheckIdentity, &imij::ImageInfo) -> core::result::Result<Self, imij::Error>
+pub fn imij::v4::PixelChecks<'a>::results(&mut self) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::v4::PixelChecks<'a>::rows(&mut self, imij::ImageRef<'_>) -> core::result::Result<(), imij::Error>
+pub fn imij::v4::PixelChecks<'a>::rows_checked(&mut self, imij::ImageRef<'_>, impl core::ops::function::FnMut() -> core::result::Result<(), imij::Error>) -> core::result::Result<(), imij::Error>
+pub fn imij::v4::PixelChecks<'a>::verify(&mut self, &[u8]) -> core::result::Result<imij::v4::CheckCoverage, imij::Error>
+pub struct imij::v4::SetupContext(_, _)
+impl imij::v4::SetupContext
+pub const fn imij::v4::SetupContext::as_bytes(&self) -> &[u8; 16]
+pub fn imij::v4::SetupContext::from_declaration(&[u8]) -> Self
+pub fn imij::v4::SetupContext::from_image_declaration(&imij::ImageInfo, imij::Coding, core::option::Option<imij::LossyColor>, &[u8]) -> core::result::Result<Self, imij::Error>
+pub struct imij::v4::SpatialConfig
+pub imij::v4::SpatialConfig::integrity: imij::v4::ObjectIntegrity
+pub imij::v4::SpatialConfig::limits: imij::v4::TileLimits
+pub imij::v4::SpatialConfig::order: imij::v4::TileOrder
+pub imij::v4::SpatialConfig::tile_columns: u32
+pub imij::v4::SpatialConfig::tile_rows: u32
+pub struct imij::v4::SpatialTile
+pub imij::v4::SpatialTile::group_x: u32
+pub imij::v4::SpatialTile::group_y: u32
+pub imij::v4::SpatialTile::groups_high: u32
+pub imij::v4::SpatialTile::groups_wide: u32
+pub imij::v4::SpatialTile::id: u64
+impl imij::v4::SpatialTile
+pub const fn imij::v4::SpatialTile::group_count(self) -> u64
+pub struct imij::v4::TileExtent
+pub imij::v4::TileExtent::child_count: u64
+pub imij::v4::TileExtent::len: u64
+pub imij::v4::TileExtent::offset: u64
+pub imij::v4::TileExtent::tile_id: u64
+pub struct imij::v4::TileLayout
+impl imij::v4::TileLayout
+pub const fn imij::v4::TileLayout::group_count(self) -> u64
+pub const fn imij::v4::TileLayout::group_grid(self) -> (u32, u32)
+pub fn imij::v4::TileLayout::groups(self, u64) -> core::result::Result<imij::v4::Groups, imij::Error>
+pub fn imij::v4::TileLayout::new(u32, u32, u32, u32, imij::v4::TileOrder) -> core::result::Result<Self, imij::Error>
+pub const fn imij::v4::TileLayout::order(self) -> imij::v4::TileOrder
+pub fn imij::v4::TileLayout::tile(self, u64) -> core::result::Result<imij::v4::SpatialTile, imij::Error>
+pub fn imij::v4::TileLayout::tile_at(self, u64) -> core::result::Result<imij::v4::SpatialTile, imij::Error>
+pub const fn imij::v4::TileLayout::tile_count(self) -> u64
+pub fn imij::v4::TileLayout::tile_for_group(self, u64) -> core::result::Result<imij::v4::SpatialTile, imij::Error>
+pub const fn imij::v4::TileLayout::tile_grid(self) -> (u32, u32)
+pub fn imij::v4::TileLayout::tile_ordinal(self, u64) -> core::result::Result<u64, imij::Error>
+pub const fn imij::v4::TileLayout::tile_shape(self) -> (u32, u32)
+pub struct imij::v4::TileLimits
+pub imij::v4::TileLimits::max_object_bytes: u64
+pub imij::v4::TileLimits::max_tile_bytes: u64
+pub struct imij::v4::TileReader<'s, C>
+impl<'s, C: core::ops::function::Fn() -> bool + core::marker::Sync> imij::v4::TileReader<'s, C>
+pub fn imij::v4::TileReader<'s, C>::at_tile(self, u64, u64) -> core::result::Result<Self, imij::Error>
+pub fn imij::v4::TileReader<'s, C>::finish(&self) -> core::result::Result<(), imij::Error>
+pub fn imij::v4::TileReader<'s, C>::new(imij::v4::TileLayout, imij::v4::ObjectIntegrity, imij::v4::SetupContext, imij::v4::TileLimits, &'s imij::decode_resources::DecodeSession<C>) -> Self
+pub fn imij::v4::TileReader<'s, C>::read<'a>(&mut self, &'a [u8]) -> core::result::Result<imij::v4::TileEvent<'a>, imij::Error>
+pub struct imij::v4::TileWriter
+impl imij::v4::TileWriter
+pub fn imij::v4::TileWriter::append(&mut self, u64, &[u8]) -> core::result::Result<imij::v4::ObjectExtent, imij::Error>
+pub fn imij::v4::TileWriter::begin(&mut self, &[u8]) -> core::result::Result<imij::v4::ObjectExtent, imij::Error>
+pub fn imij::v4::TileWriter::consume_output(&mut self, usize) -> core::result::Result<(), imij::Error>
+pub fn imij::v4::TileWriter::end(&mut self) -> core::result::Result<(imij::v4::ObjectExtent, imij::v4::TileExtent), imij::Error>
+pub fn imij::v4::TileWriter::finish(&self) -> core::result::Result<(), imij::Error>
+pub fn imij::v4::TileWriter::new(imij::v4::TileLayout, imij::v4::ObjectIntegrity, imij::v4::SetupContext, imij::v4::TileLimits) -> Self
+pub fn imij::v4::TileWriter::output(&self) -> &[u8]
+pub fn imij::v4::add_scoped_checks<C: core::ops::function::Fn() -> bool + core::marker::Sync>(&[u8], imij::v4::Checks<'_>, &imij::decode_resources::DecodeSession<C>, usize) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::v4::append_directory_prefix(&mut alloc::vec::Vec<u8>, imij::v4::DirectoryPlacement, u64, core::option::Option<&[u8]>, u64) -> core::result::Result<(), imij::Error>
+pub fn imij::v4::append_object(&mut alloc::vec::Vec<u8>, u64, &[u8], imij::v4::ObjectIntegrity, imij::v4::SetupContext, u64) -> core::result::Result<(), imij::Error>
+pub fn imij::v4::encode_lossy_bounded<R, W, S>(&mut R, W, S, core::option::Option<S>, imij::ImageInfo, &imij::Metadata, &imij::ImiEncoderConfig, imij::v4::BoundedLossyConfig, &dyn how_far::pulse::Pulse) -> core::result::Result<(W, S, core::option::Option<S>), imij::stream_encode::StreamEncodeError> where R: alloc::io::read::Read + core::io::seek::Seek, W: core::io::write::Write, S: alloc::io::read::Read + core::io::write::Write + core::io::seek::Seek
+pub fn imij::v4::encode_lossy_bounded_seekable<R, W, S>(&mut R, W, S, core::option::Option<S>, imij::ImageInfo, &imij::Metadata, &imij::ImiEncoderConfig, imij::v4::BoundedLossyConfig, &dyn how_far::pulse::Pulse) -> core::result::Result<(W, S, core::option::Option<S>), imij::stream_encode::StreamEncodeError> where R: alloc::io::read::Read + core::io::seek::Seek, W: core::io::write::Write + core::io::seek::Seek, S: alloc::io::read::Read + core::io::write::Write + core::io::seek::Seek
+pub fn imij::v4::encode_numeric(imij::ImageInfo, &[u8], usize, &imij::Metadata, &imij::ImiEncoderConfig, imij::v4::SpatialConfig) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::v4::encode_numeric_checked(imij::ImageInfo, &[u8], usize, &imij::Metadata, &imij::ImiEncoderConfig, imij::v4::SpatialConfig, imij::v4::Checks<'_>) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::v4::header(&[u8], u64) -> core::result::Result<imij::Header, imij::Error>
+pub mod imij::validation
+#[non_exhaustive] pub struct imij::validation::ValidationLimits
+pub imij::validation::ValidationLimits::decode: imij::decode_resources::DecodePolicy
+pub imij::validation::ValidationLimits::max_chunks: usize
+pub imij::validation::ValidationLimits::max_decoded_pixels: u64
+pub imij::validation::ValidationLimits::max_depth: usize
+pub imij::validation::ValidationLimits::max_file_bytes: u64
+pub imij::validation::ValidationLimits::max_header_bytes: usize
+pub imij::validation::ValidationLimits::max_images: u64
+pub imij::validation::ValidationLimits::max_metadata_bytes: usize
+pub imij::validation::ValidationLimits::max_scratch_bytes: u64
+pub imij::validation::ValidationLimits::max_units: usize
+pub imij::validation::ValidationLimits::planes: imij::planes::PlaneSetLimits
+impl core::default::Default for imij::validation::ValidationLimits
+pub fn imij::validation::ValidationLimits::default() -> Self
+#[non_exhaustive] pub struct imij::validation::ValidationReport
+pub imij::validation::ValidationReport::decoded_pixels: u64
+pub imij::validation::ValidationReport::file_checksums: u64
+pub imij::validation::ValidationReport::images: u64
+pub imij::validation::ValidationReport::opaque_chunks: u64
+pub imij::validation::ValidationReport::pixel_checksums: u64
+pub imij::validation::ValidationReport::reference_checksums: u64
+pub imij::validation::ValidationReport::scratch_bytes: u64
+pub fn imij::validation::validate<R: imij::planes::ReadAt, S: alloc::io::read::Read + core::io::write::Write + core::io::seek::Seek>(&mut R, &mut S, &imij::validation::ValidationLimits) -> core::result::Result<imij::validation::ValidationReport, imij::Error>
+#[non_exhaustive] pub enum imij::ButteraugliNorm
+pub imij::ButteraugliNorm::Max
+pub imij::ButteraugliNorm::P3
+#[non_exhaustive] pub enum imij::ChannelSampling
+pub imij::ChannelSampling::Full
+pub imij::ChannelSampling::HalfBoth
+pub imij::ChannelSampling::HalfHorizontal
+pub imij::ChannelSampling::HalfVertical
+#[non_exhaustive] #[repr(u8)] pub enum imij::Channels
+pub imij::Channels::Cmyk = 5
+pub imij::Channels::Gray = 1
+pub imij::Channels::GrayAlpha = 2
+pub imij::Channels::Oklab = 6
+pub imij::Channels::OklabAlpha = 7
+pub imij::Channels::Perceptual = 9
+pub imij::Channels::PerceptualAlpha = 10
+pub imij::Channels::Rgb = 3
+pub imij::Channels::Rgba = 4
+pub imij::Channels::Scalar = 8
+impl imij::Channels
+pub fn imij::Channels::color_count(self) -> usize
+pub const fn imij::Channels::count(self) -> usize
+pub const fn imij::Channels::has_alpha(self) -> bool
+#[non_exhaustive] #[repr(u8)] pub enum imij::ChromaSiting
+pub imij::ChromaSiting::Bottom = 6
+pub imij::ChromaSiting::BottomLeft = 5
+pub imij::ChromaSiting::Center = 1
+pub imij::ChromaSiting::Left = 2
+pub imij::ChromaSiting::Top = 4
+pub imij::ChromaSiting::TopLeft = 3
+pub imij::ChromaSiting::Unknown = 0
+#[non_exhaustive] pub enum imij::Coder
+pub imij::Coder::Lossless
+pub imij::Coder::Lossy(imij::LossyQuality)
+pub imij::Coder::Quick(imij::QuickBitSmarts)
+impl imij::Coder
+pub const fn imij::Coder::is_lossless(self) -> bool
+#[non_exhaustive] #[repr(u8)] pub enum imij::Coding
+pub imij::Coding::Lossless = 0
+pub imij::Coding::Lossy = 1
+impl imij::Coding
+pub const fn imij::Coding::is_lossy(self) -> bool
+#[non_exhaustive] #[repr(u8)] pub enum imij::DecodeSpeed
+pub imij::DecodeSpeed::Balanced = 1
+pub imij::DecodeSpeed::Compact = 0
+pub imij::DecodeSpeed::Fast = 2
+pub imij::DecodeSpeed::Fastest = 3
+#[non_exhaustive] pub enum imij::Error
+pub imij::Error::Cancelled
+pub imij::Error::Corrupt(&'static str)
+pub imij::Error::InvalidInput(&'static str)
+pub imij::Error::NotImij
+pub imij::Error::Read
+pub imij::Error::TooLarge
+pub imij::Error::Unsupported(&'static str)
+impl imij::Error
+pub const fn imij::Error::is_malformed(&self) -> bool
+pub const fn imij::Error::is_unsupported(&self) -> bool
+impl core::convert::From<imij::Error> for imij::codec::DecodeError
+pub fn imij::codec::DecodeError::from(imij::Error) -> Self
+impl core::convert::From<imij::Error> for imij::stream_encode::StreamEncodeError
+pub fn imij::stream_encode::StreamEncodeError::from(imij::Error) -> Self
+impl core::convert::From<imij::Error> for whereat::at::At<imij::codec::DecodeError>
+pub fn whereat::at::At<imij::codec::DecodeError>::from(imij::Error) -> Self
+impl core::error::Error for imij::Error
+pub fn imij::Error::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Display for imij::Error
+pub fn imij::Error::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl enough::reason::AsStopReason for imij::Error
+pub fn imij::Error::as_stop_reason(&self) -> core::option::Option<enough::reason::StopReason>
+impl zencodec::error::CategorizedError for imij::Error
+pub fn imij::Error::category(&self) -> zencodec::error::ErrorCategory
+pub fn imij::Error::codec_name(&self) -> core::option::Option<&'static str>
+#[non_exhaustive] pub enum imij::FastLzBackend
+pub imij::FastLzBackend::Auto
+pub imij::FastLzBackend::Minlz
+pub imij::FastLzBackend::Misa77
+#[non_exhaustive] pub enum imij::FastLzFilterSearch
+pub imij::FastLzFilterSearch::Auto
+pub imij::FastLzFilterSearch::Exact
+pub imij::FastLzFilterSearch::Sampled
+pub imij::FastLzFilterSearch::Single
+#[non_exhaustive] pub enum imij::FastLzPreset
+pub imij::FastLzPreset::Compact
+pub imij::FastLzPreset::CompactFast
+pub imij::FastLzPreset::Heavy
+pub imij::FastLzPreset::Light
+pub imij::FastLzPreset::UltraFast
+#[non_exhaustive] pub enum imij::Feature
+pub imij::Feature::AdaptiveColor = 32
+pub imij::Feature::AdaptiveModels = 33
+pub imij::Feature::AlphaInterpretation = 20
+pub imij::Feature::Bilevel = 13
+pub imij::Feature::ChannelLayouts = 14
+pub imij::Feature::CodingDefaults = 29
+pub imij::Feature::ColorTransform = 10
+pub imij::Feature::DcCoverage = 31
+pub imij::Feature::DequantPresets = 7
+pub imij::Feature::ExactBlocks = 1
+pub imij::Feature::ExplicitTables = 8
+pub imij::Feature::FastLz = 36
+pub imij::Feature::FloatShift = 5
+pub imij::Feature::LocalAnsContexts = 27
+pub imij::Feature::Lossy = 16
+pub imij::Feature::MixedPages = 6
+pub imij::Feature::ModelReferences = 30
+pub imij::Feature::NearLossless = 4
+pub imij::Feature::OffsetMap = 11
+pub imij::Feature::ParametricCicp = 37
+pub imij::Feature::PixelModels = 21
+pub imij::Feature::Planar = 38
+pub imij::Feature::QuickBitSmarts = 23
+pub imij::Feature::QuickPixels = 22
+pub imij::Feature::ReconBias = 9
+pub imij::Feature::Samples32 = 15
+pub imij::Feature::SeedBank1 = 0
+pub imij::Feature::SeedBankIds = 28
+pub imij::Feature::SequenceItems = 19
+pub imij::Feature::SignedSamples = 2
+pub imij::Feature::SmallTransforms = 17
+pub imij::Feature::Superblocks = 12
+pub imij::Feature::TemplatePalettes = 24
+pub imij::Feature::UnitOrdinals = 26
+pub imij::Feature::ValueTables = 25
+pub imij::Feature::WideSamples = 3
+pub imij::Feature::ZstdDict = 35
+pub imij::Feature::ZstdGroups = 34
+impl imij::Feature
+pub const fn imij::Feature::id(self) -> u8
+pub const fn imij::Feature::name(self) -> &'static str
+#[non_exhaustive] pub enum imij::FrameKind
+pub imij::FrameKind::Animation
+pub imij::FrameKind::MixedPages
+pub imij::FrameKind::Pages
+pub imij::FrameKind::Still
+#[non_exhaustive] pub enum imij::GainMapColor<'a>
+pub imij::GainMapColor::Cicp(imij::Cicp, core::option::Option<&'a imij::ParametricCicp>)
+pub imij::GainMapColor::Icc(&'a [u8])
+#[non_exhaustive] pub enum imij::HashAlgorithm
+pub imij::HashAlgorithm::Blake3_1024
+pub imij::HashAlgorithm::Blake3_256
+pub imij::HashAlgorithm::Blake3_512
+pub imij::HashAlgorithm::Sha256
+pub imij::HashAlgorithm::Sha512
+pub imij::HashAlgorithm::Xxh3_128
+pub imij::HashAlgorithm::Xxh3_64
+impl imij::hash::HashAlgorithm
+pub const imij::hash::HashAlgorithm::DEFAULT: Self
+pub fn imij::hash::HashAlgorithm::digest(self, &[u8]) -> imij::hash::Digest
+pub const fn imij::hash::HashAlgorithm::from_wire(u8) -> core::option::Option<Self>
+pub const fn imij::hash::HashAlgorithm::width(self) -> usize
+pub const fn imij::hash::HashAlgorithm::wire(self) -> u8
+impl core::default::Default for imij::hash::HashAlgorithm
+pub fn imij::hash::HashAlgorithm::default() -> Self
+#[non_exhaustive] pub enum imij::LossyColor
+pub imij::LossyColor::Xyb = 0
+pub imij::LossyColor::YCoCg = 1
+#[non_exhaustive] pub enum imij::LossyEntropy
+pub imij::LossyEntropy::RunLevel = 0
+pub imij::LossyEntropy::SplitHuf = 3
+#[non_exhaustive] pub enum imij::LossyQuality
+pub imij::LossyQuality::Butteraugli
+pub imij::LossyQuality::Butteraugli::distance: f32
+pub imij::LossyQuality::Butteraugli::norm: imij::ButteraugliNorm
+pub imij::LossyQuality::JpegQuality(f32)
+pub imij::LossyQuality::JxlDistance(f32)
+pub imij::LossyQuality::Scale(f32)
+pub imij::LossyQuality::Ssim2(f32)
+impl imij::LossyQuality
+pub fn imij::LossyQuality::approx_butteraugli(self, imij::ButteraugliNorm, imij::LossyColor, u32, u32) -> f32
+pub fn imij::LossyQuality::approx_jpeg_quality(self, imij::LossyColor, u32, u32) -> f32
+pub fn imij::LossyQuality::approx_jxl_distance(self, imij::LossyColor, u32, u32) -> f32
+pub fn imij::LossyQuality::approx_ssim2(self, imij::LossyColor, u32, u32) -> f32
+pub fn imij::LossyQuality::to_scale(self, imij::LossyColor, u32, u32) -> f32
+impl core::convert::From<f32> for imij::LossyQuality
+pub fn imij::LossyQuality::from(f32) -> Self
+#[non_exhaustive] pub enum imij::LossyTransform
+pub imij::LossyTransform::Adaptive4
+pub imij::LossyTransform::Dct2
+pub imij::LossyTransform::Dct4
+pub imij::LossyTransform::Dct8
+#[non_exhaustive] #[repr(u8)] pub enum imij::PerceptualSpace
+pub imij::PerceptualSpace::CieLab = 1
+pub imij::PerceptualSpace::CieLch = 2
+pub imij::PerceptualSpace::Hsl = 5
+pub imij::PerceptualSpace::Hsv = 6
+pub imij::PerceptualSpace::Jzazbz = 3
+pub imij::PerceptualSpace::Jzczhz = 4
+pub imij::PerceptualSpace::Oklch = 0
+impl imij::PerceptualSpace
+pub const fn imij::PerceptualSpace::from_wire(u8) -> core::result::Result<Self, imij::Error>
+#[non_exhaustive] pub enum imij::PixelChecksumStatus
+pub imij::PixelChecksumStatus::Absent
+pub imij::PixelChecksumStatus::Pending
+pub imij::PixelChecksumStatus::Unsupported
+pub imij::PixelChecksumStatus::Verified
+#[non_exhaustive] pub enum imij::PlanarRole
+pub imij::PlanarRole::Alpha
+pub imij::PlanarRole::B
+pub imij::PlanarRole::Cb
+pub imij::PlanarRole::Cr
+pub imij::PlanarRole::Cyan
+pub imij::PlanarRole::G
+pub imij::PlanarRole::Generic(u16)
+pub imij::PlanarRole::Key
+pub imij::PlanarRole::Magenta
+pub imij::PlanarRole::R
+pub imij::PlanarRole::Y
+pub imij::PlanarRole::Yellow
+impl imij::planar::PlanarRole
+pub const fn imij::planar::PlanarRole::generic_id(self) -> u16
+pub const fn imij::planar::PlanarRole::wire_kind(self) -> u8
+#[repr(u8)] pub enum imij::PlaneMode
+pub imij::PlaneMode::Inter = 1
+pub imij::PlaneMode::Intra = 0
+pub imij::PlaneMode::Skip = 2
+#[non_exhaustive] pub enum imij::Profile
+pub imij::Profile::Bilevel = 5
+pub imij::Profile::Compact = 3
+pub imij::Profile::Extended = 1
+pub imij::Profile::Lossless = 0
+pub imij::Profile::Lossy = 2
+pub imij::Profile::Scientific = 4
+#[non_exhaustive] pub enum imij::QuickBitSmarts
+pub imij::QuickBitSmarts::Off
+pub imij::QuickBitSmarts::Packed
+pub imij::QuickBitSmarts::Packets
+#[non_exhaustive] #[repr(u8)] pub enum imij::ResourceProfileTier
+pub imij::ResourceProfileTier::Extended = 1
+pub imij::ResourceProfileTier::Large = 2
+pub imij::ResourceProfileTier::WebCompact = 0
+impl imij::ResourceProfileTier
+pub const fn imij::ResourceProfileTier::from_wire(u8) -> core::result::Result<Self, imij::Error>
+#[non_exhaustive] #[repr(u8)] pub enum imij::SampleType
+pub imij::SampleType::F16 = 2
+pub imij::SampleType::F32 = 5
+pub imij::SampleType::F64 = 10
+pub imij::SampleType::I16 = 7
+pub imij::SampleType::I32 = 4
+pub imij::SampleType::I64 = 9
+pub imij::SampleType::I8 = 6
+pub imij::SampleType::U16 = 1
+pub imij::SampleType::U32 = 3
+pub imij::SampleType::U64 = 8
+pub imij::SampleType::U8 = 0
+impl imij::SampleType
+pub const fn imij::SampleType::bytes(self) -> usize
+pub const fn imij::SampleType::is_float(self) -> bool
+pub const fn imij::SampleType::is_signed(self) -> bool
+pub fn imij::SampleType::tier(self) -> imij::Tier
+#[non_exhaustive] pub enum imij::SecurityProfile
+pub imij::SecurityProfile::LocalTrusted
+pub imij::SecurityProfile::Unbounded
+pub imij::SecurityProfile::WebUntrusted
+impl imij::SecurityProfile
+pub const fn imij::SecurityProfile::metadata_limits(self) -> imij::MetadataLimits
+pub enum imij::SequenceKind
+pub imij::SequenceKind::Animation
+pub imij::SequenceKind::Pages
+#[non_exhaustive] pub enum imij::Tier
+pub imij::Tier::Baseline
+pub imij::Tier::Extended
+pub struct imij::Analysis
+pub imij::Analysis::h: usize
+pub imij::Analysis::hs: usize
+pub imij::Analysis::res: alloc::vec::Vec<alloc::vec::Vec<u32>>
+pub imij::Analysis::row_pred: alloc::vec::Vec<u8>
+pub imij::Analysis::stripe_decor: alloc::vec::Vec<u8>
+pub imij::Analysis::sw: usize
+pub imij::Analysis::w: usize
+impl imij::Analysis
+pub fn imij::Analysis::coded_planes(&self) -> &[alloc::vec::Vec<u32>]
+pub fn imij::Analysis::maps(&self) -> &[imij::mapping::ChannelMap]
+pub fn imij::Analysis::slot_bits(&self) -> &[u32]
+pub struct imij::AnalysisConfig
+pub imij::AnalysisConfig::ctx_cross: bool
+pub imij::AnalysisConfig::decor_mask: u8
+pub imij::AnalysisConfig::float_shift: bool
+pub imij::AnalysisConfig::guide: core::option::Option<alloc::rcs::arc::Arc<alloc::vec::Vec<alloc::vec::Vec<u16>>>>
+pub imij::AnalysisConfig::k_high: u32
+pub imij::AnalysisConfig::k_low: u32
+pub imij::AnalysisConfig::lanes: u32
+pub imij::AnalysisConfig::max_code_len: u32
+pub imij::AnalysisConfig::max_ctx: u32
+pub imij::AnalysisConfig::max_error: [u32; 4]
+pub imij::AnalysisConfig::msb_bits: u32
+pub imij::AnalysisConfig::predictor_mask: u8
+pub imij::AnalysisConfig::run_k: u32
+pub imij::AnalysisConfig::run_min: u32
+pub imij::AnalysisConfig::run_msb_bits: u32
+pub imij::AnalysisConfig::stripe_rows: core::option::Option<u32>
+pub imij::AnalysisConfig::threads: usize
+pub imij::AnalysisConfig::value_tables: bool
+impl core::default::Default for imij::AnalysisConfig
+pub fn imij::AnalysisConfig::default() -> Self
+pub struct imij::Chromaticity
+impl imij::Chromaticity
+pub const imij::Chromaticity::C: Self
+pub const imij::Chromaticity::D50: Self
+pub const imij::Chromaticity::D60: Self
+pub const imij::Chromaticity::D65: Self
+pub const imij::Chromaticity::DCI: Self
+pub const imij::Chromaticity::E: Self
+pub const fn imij::Chromaticity::from_s15fixed16(i32, i32) -> core::option::Option<Self>
+pub const fn imij::Chromaticity::from_s15fixed16_unbounded_primary(i32, i32) -> core::option::Option<Self>
+pub const fn imij::Chromaticity::from_wire_bytes([u8; 8]) -> core::option::Option<Self>
+pub const fn imij::Chromaticity::new(f32, f32) -> core::option::Option<Self>
+pub const fn imij::Chromaticity::new_unbounded_primary(f32, f32) -> core::option::Option<Self>
+pub const fn imij::Chromaticity::to_s15fixed16(self) -> (i32, i32)
+pub const fn imij::Chromaticity::to_wire_bytes(self) -> [u8; 8]
+pub const fn imij::Chromaticity::x(self) -> f32
+pub const fn imij::Chromaticity::xy(self) -> (f32, f32)
+pub const fn imij::Chromaticity::y(self) -> f32
+impl core::cmp::Eq for imij::Chromaticity
+impl core::cmp::PartialEq for imij::Chromaticity
+pub fn imij::Chromaticity::eq(&self, &Self) -> bool
+impl core::hash::Hash for imij::Chromaticity
+pub fn imij::Chromaticity::hash<H: core::hash::Hasher>(&self, &mut H)
+pub struct imij::Chunk
+pub imij::Chunk::data: alloc::vec::Vec<u8>
+pub imij::Chunk::tag: [u8; 4]
+pub struct imij::Cicp
+pub imij::Cicp::color_primaries: u8
+pub imij::Cicp::full_range: bool
+pub imij::Cicp::matrix_coefficients: u8
+pub imij::Cicp::transfer_characteristics: u8
+impl imij::Cicp
+pub const imij::Cicp::BT2100_HLG: imij::Cicp
+pub const imij::Cicp::BT2100_PQ: imij::Cicp
+pub const imij::Cicp::SRGB: imij::Cicp
+pub const imij::Cicp::UNSPECIFIED: imij::Cicp
+pub struct imij::CustomPrimaries
+impl imij::CustomPrimaries
+pub const imij::CustomPrimaries::ACES_AP0: Self
+pub const imij::CustomPrimaries::ACES_CG: Self
+pub const imij::CustomPrimaries::ADOBE_RGB: Self
+pub const imij::CustomPrimaries::PROPHOTO_RGB: Self
+pub const fn imij::CustomPrimaries::blue(self) -> imij::Chromaticity
+pub const fn imij::CustomPrimaries::from_cicp_extension_bytes([u8; 32]) -> core::option::Option<Self>
+pub const fn imij::CustomPrimaries::from_s15fixed16([i32; 8]) -> core::option::Option<Self>
+pub const fn imij::CustomPrimaries::green(self) -> imij::Chromaticity
+pub const fn imij::CustomPrimaries::new((f32, f32), (f32, f32), (f32, f32), (f32, f32)) -> core::option::Option<Self>
+pub const fn imij::CustomPrimaries::red(self) -> imij::Chromaticity
+pub const fn imij::CustomPrimaries::to_cicp_extension_bytes(self) -> [u8; 32]
+pub const fn imij::CustomPrimaries::to_s15fixed16(self) -> [i32; 8]
+pub const fn imij::CustomPrimaries::white_point(self) -> imij::Chromaticity
+#[non_exhaustive] pub struct imij::DecoderMemoryLimit
+pub imij::DecoderMemoryLimit::max_bytes: u64
+pub imij::DecoderMemoryLimit::threads: usize
+impl imij::DecoderMemoryLimit
+pub const fn imij::DecoderMemoryLimit::new(u64) -> Self
+pub const fn imij::DecoderMemoryLimit::with_threads(self, usize) -> Self
+pub struct imij::Digest
+impl imij::hash::Digest
+pub const imij::hash::Digest::MAX_RESULT_WIDTH: usize
+pub const imij::hash::Digest::MAX_WIDTH: usize
+pub const fn imij::hash::Digest::algorithm(&self) -> imij::hash::HashAlgorithm
+pub fn imij::hash::Digest::as_bytes(&self) -> &[u8]
+pub fn imij::hash::Digest::from_bytes(imij::hash::HashAlgorithm, &[u8]) -> core::option::Option<Self>
+pub fn imij::hash::Digest::from_slot(imij::hash::HashAlgorithm, &[u8; 32]) -> core::option::Option<Self>
+pub fn imij::hash::Digest::low_u64(&self) -> u64
+pub fn imij::hash::Digest::matches_prefix(&self, &[u8]) -> bool
+pub const fn imij::hash::Digest::to_slot(&self) -> [u8; 32]
+pub const fn imij::hash::Digest::try_to_slot(&self) -> core::option::Option<[u8; 32]>
+impl core::fmt::Debug for imij::hash::Digest
+pub fn imij::hash::Digest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::LowerHex for imij::hash::Digest
+pub fn imij::hash::Digest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct imij::Features
+impl imij::Features
+pub const imij::Features::EMPTY: imij::Features
+pub const fn imij::Features::bits(self) -> u64
+pub const fn imij::Features::contains(self, imij::Feature) -> bool
+pub const fn imij::Features::covers(self, imij::Features) -> bool
+pub const fn imij::Features::from_bits(u64) -> core::option::Option<imij::Features>
+pub const fn imij::Features::is_empty(self) -> bool
+pub fn imij::Features::iter(self) -> impl core::iter::traits::iterator::Iterator<Item = imij::Feature>
+pub struct imij::FloatGuarantees(_)
+impl imij::FloatGuarantees
+pub const imij::FloatGuarantees::NONE: Self
+pub const imij::FloatGuarantees::NO_INFINITY: Self
+pub const imij::FloatGuarantees::NO_NAN: Self
+pub const imij::FloatGuarantees::NO_SUBNORMAL: Self
+pub const fn imij::FloatGuarantees::contains(self, Self) -> bool
+pub const fn imij::FloatGuarantees::union(self, Self) -> Self
+#[non_exhaustive] pub struct imij::FloatQuantization
+pub imij::FloatQuantization::near: u32
+pub imij::FloatQuantization::offset: f64
+pub imij::FloatQuantization::sample: imij::SampleType
+pub imij::FloatQuantization::slope: f64
+pub imij::FloatQuantization::valid_min: core::option::Option<f64>
+impl imij::FloatQuantization
+pub fn imij::FloatQuantization::from_bounds(f64, f64, bool, f64, u32) -> core::result::Result<Self, imij::Error>
+pub fn imij::FloatQuantization::quantize<T: core::marker::Copy + core::convert::Into<f64>>(&[T], core::option::Option<f64>, f64, u32) -> core::result::Result<(Self, alloc::vec::Vec<u8>), imij::Error>
+pub fn imij::FloatQuantization::quantize_into<T: core::marker::Copy + core::convert::Into<f64>>(&self, &[T], core::option::Option<f64>, f64, &mut alloc::vec::Vec<u8>) -> core::result::Result<(), imij::Error>
+pub fn imij::FloatQuantization::value(&self, u32) -> core::option::Option<f64>
+#[non_exhaustive] pub struct imij::FrameConfig
+pub imij::FrameConfig::coding: imij::ImiEncoderConfig
+pub imij::FrameConfig::inter: bool
+pub imij::FrameConfig::keyframe_interval: u32
+pub imij::FrameConfig::loop_count: u32
+impl imij::FrameConfig
+pub fn imij::FrameConfig::new(imij::ImiEncoderConfig) -> imij::FrameConfig
+pub struct imij::FrameDecoder<'a>
+impl imij::FrameDecoder<'static>
+pub fn imij::FrameDecoder<'static>::from_owned(alloc::vec::Vec<u8>, &imij::Limits) -> core::result::Result<Self, imij::Error>
+impl<'a> imij::FrameDecoder<'a>
+pub fn imij::FrameDecoder<'a>::decode_into(&mut self, &mut [u8], usize, usize) -> core::result::Result<(), imij::Error>
+pub fn imij::FrameDecoder<'a>::decode_into_with_reference(&mut self, &[u8], usize, &mut [u8], usize, usize) -> core::result::Result<(), imij::Error>
+pub fn imij::FrameDecoder<'a>::frame_count(&self) -> usize
+pub fn imij::FrameDecoder<'a>::frame_info(&self) -> core::option::Option<imij::ImageInfo>
+pub fn imij::FrameDecoder<'a>::frame_metadata(&self) -> core::option::Option<&imij::Metadata>
+pub fn imij::FrameDecoder<'a>::frame_seek_info(&self, usize) -> core::result::Result<imij::FrameSeekInfo, imij::Error>
+pub fn imij::FrameDecoder<'a>::info(&self) -> &imij::ImageInfo
+pub fn imij::FrameDecoder<'a>::kind(&self) -> imij::FrameKind
+pub fn imij::FrameDecoder<'a>::loop_count(&self) -> u32
+pub fn imij::FrameDecoder<'a>::metadata(&self) -> &imij::Metadata
+pub fn imij::FrameDecoder<'a>::new(&'a [u8]) -> core::result::Result<imij::FrameDecoder<'a>, imij::Error>
+pub fn imij::FrameDecoder<'a>::next_frame(&mut self) -> core::result::Result<core::option::Option<imij::FrameHeader>, imij::Error>
+pub fn imij::FrameDecoder<'a>::pixel_checksum_status(&self) -> imij::PixelChecksumStatus
+pub fn imij::FrameDecoder<'a>::reference_index(&self) -> core::option::Option<usize>
+pub fn imij::FrameDecoder<'a>::resolved_frame_metadata(&self, usize) -> core::result::Result<core::option::Option<imij::Metadata>, imij::Error>
+pub fn imij::FrameDecoder<'a>::seek_frame(&mut self, usize) -> core::result::Result<imij::FrameHeader, imij::Error>
+pub fn imij::FrameDecoder<'a>::with_limits(&'a [u8], &imij::Limits) -> core::result::Result<imij::FrameDecoder<'a>, imij::Error>
+pub struct imij::FrameDuration
+pub imij::FrameDuration::den: u32
+pub imij::FrameDuration::num: u64
+impl imij::FrameDuration
+pub const imij::FrameDuration::ZERO: imij::FrameDuration
+pub const fn imij::FrameDuration::from_millis(u32) -> imij::FrameDuration
+pub struct imij::FrameEncoder
+impl imij::FrameEncoder
+pub fn imij::FrameEncoder::animation(imij::ImageInfo, imij::Metadata, imij::FrameConfig) -> imij::FrameEncoder
+pub fn imij::FrameEncoder::finish(self) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::FrameEncoder::mixed_pages(imij::FrameConfig) -> imij::FrameEncoder
+pub fn imij::FrameEncoder::pages(imij::ImageInfo, imij::Metadata, imij::FrameConfig) -> imij::FrameEncoder
+pub fn imij::FrameEncoder::push_frame(&mut self, &[u8], usize, imij::FrameDuration) -> core::result::Result<(), imij::Error>
+pub fn imij::FrameEncoder::push_page(&mut self, &[u8], usize, &imij::ImageInfo) -> core::result::Result<(), imij::Error>
+pub fn imij::FrameEncoder::push_page_with(&mut self, &[u8], usize, &imij::ImageInfo, &imij::Metadata, &imij::ImiEncoderConfig) -> core::result::Result<(), imij::Error>
+pub struct imij::FrameHeader
+pub imij::FrameHeader::coding: core::option::Option<imij::Coding>
+pub imij::FrameHeader::duration: imij::FrameDuration
+pub imij::FrameHeader::height: u32
+pub imij::FrameHeader::index: usize
+pub imij::FrameHeader::uses_previous: bool
+pub imij::FrameHeader::width: u32
+pub imij::FrameHeader::x0: u32
+pub imij::FrameHeader::y0: u32
+#[non_exhaustive] pub struct imij::FrameSeekInfo
+pub imij::FrameSeekInfo::controls: core::option::Option<core::ops::range::Range<u64>>
+pub imij::FrameSeekInfo::encoded: core::option::Option<core::ops::range::Range<u64>>
+pub imij::FrameSeekInfo::index: usize
+pub imij::FrameSeekInfo::reference_hash: core::option::Option<imij::hash::Digest>
+pub imij::FrameSeekInfo::reference_index: core::option::Option<usize>
+pub struct imij::GainMap
+pub imij::GainMap::alt_cicp: core::option::Option<imij::Cicp>
+pub imij::GainMap::alt_icc: core::option::Option<alloc::vec::Vec<u8>>
+pub imij::GainMap::alt_parametric_cicp: core::option::Option<imij::ParametricCicp>
+pub imij::GainMap::image: alloc::vec::Vec<u8>
+pub imij::GainMap::params: zenpixels::color::GainMapMetadata
+impl imij::GainMap
+pub fn imij::GainMap::alternate_color<'a>(&'a self, &'a imij::ImageInfo, &'a imij::Metadata) -> imij::GainMapColor<'a>
+pub struct imij::Gamma(_)
+impl imij::Gamma
+pub const imij::Gamma::ADOBE_RGB: Self
+pub const imij::Gamma::DCI_2_6: Self
+pub const imij::Gamma::GAMMA_1_8: Self
+pub const imij::Gamma::GAMMA_2_2: Self
+pub const imij::Gamma::GAMMA_2_8: Self
+pub const fn imij::Gamma::exponent(self) -> f32
+pub const fn imij::Gamma::from_be_bytes([u8; 4]) -> core::option::Option<Self>
+pub const fn imij::Gamma::new(f32) -> core::option::Option<Self>
+pub const fn imij::Gamma::to_be_bytes(self) -> [u8; 4]
+impl core::fmt::Debug for imij::Gamma
+pub fn imij::Gamma::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct imij::Hasher
+impl imij::hash::Hasher
+pub const fn imij::hash::Hasher::algorithm(&self) -> imij::hash::HashAlgorithm
+pub fn imij::hash::Hasher::finish(&self) -> imij::hash::Digest
+pub fn imij::hash::Hasher::new(imij::hash::HashAlgorithm) -> Self
+pub fn imij::hash::Hasher::reset(&mut self)
+pub fn imij::hash::Hasher::update(&mut self, &[u8])
+#[non_exhaustive] pub struct imij::Header
+pub imij::Header::coding: imij::Coding
+pub imij::Header::decode_speed: imij::DecodeSpeed
+pub imij::Header::features: imij::Features
+pub imij::Header::float_guarantees: [imij::FloatGuarantees; 4]
+pub imij::Header::info: imij::ImageInfo
+pub imij::Header::lossy_color: core::option::Option<imij::LossyColor>
+pub imij::Header::orientation: u8
+pub imij::Header::planar: core::option::Option<imij::planar::PlanarInfo>
+pub imij::Header::profiles: alloc::vec::Vec<imij::ProfileVersion>
+pub imij::Header::resource_hint: core::option::Option<imij::ResourceHint>
+pub imij::Header::version: u8
+impl imij::Header
+pub fn imij::Header::verify_float_guarantees(&self, imij::ImageRef<'_>) -> core::result::Result<(), imij::Error>
+pub struct imij::HlgRendering
+impl imij::HlgRendering
+pub const imij::HlgRendering::REFERENCE_1000_NIT: Self
+pub const fn imij::HlgRendering::black_nits(self) -> f32
+pub const fn imij::HlgRendering::from_wire_bytes([u8; 12]) -> core::option::Option<Self>
+pub const fn imij::HlgRendering::new(f32, f32, f32) -> core::option::Option<Self>
+pub const fn imij::HlgRendering::peak_nits(self) -> f32
+pub const fn imij::HlgRendering::system_gamma(self) -> f32
+pub const fn imij::HlgRendering::to_wire_bytes(self) -> [u8; 12]
+impl core::fmt::Debug for imij::HlgRendering
+pub fn imij::HlgRendering::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+#[non_exhaustive] pub struct imij::ImageInfo
+impl imij::ImageInfo
+pub const fn imij::ImageInfo::alpha_mode(&self) -> zenpixels::color::AlphaMode
+pub fn imij::ImageInfo::bytes_per_pixel(&self) -> usize
+pub fn imij::ImageInfo::channel_bits(&self, usize) -> core::option::Option<u8>
+pub const fn imij::ImageInfo::channels(&self) -> imij::Channels
+pub fn imij::ImageInfo::checked_buffer_len(&self) -> core::option::Option<usize>
+pub const fn imij::ImageInfo::cicp(&self) -> imij::Cicp
+pub fn imij::ImageInfo::has_specified_cicp(&self) -> bool
+pub const fn imij::ImageInfo::height(&self) -> u32
+pub fn imij::ImageInfo::new(u32, u32, imij::Channels, imij::SampleType) -> Self
+pub fn imij::ImageInfo::parametric_cicp(&self) -> core::option::Option<&imij::ParametricCicp>
+pub fn imij::ImageInfo::row_bytes(&self) -> usize
+pub const fn imij::ImageInfo::sample(&self) -> imij::SampleType
+pub fn imij::ImageInfo::set_alpha_mode(&mut self, zenpixels::color::AlphaMode)
+pub fn imij::ImageInfo::set_cicp(&mut self, imij::Cicp)
+pub fn imij::ImageInfo::set_dimensions(&mut self, u32, u32)
+pub fn imij::ImageInfo::set_parametric_cicp(&mut self, core::option::Option<imij::ParametricCicp>)
+pub const fn imij::ImageInfo::significant_bits(&self) -> [u8; 4]
+pub const fn imij::ImageInfo::width(&self) -> u32
+pub const fn imij::ImageInfo::with_alpha_mode(self, zenpixels::color::AlphaMode) -> Self
+pub const fn imij::ImageInfo::with_cicp(self, imij::Cicp) -> Self
+pub fn imij::ImageInfo::with_parametric_cicp(self, imij::ParametricCicp) -> Self
+pub fn imij::ImageInfo::with_significant_bits(self, &[u8]) -> core::result::Result<Self, imij::Error>
+impl imij::ImageInfo
+pub fn imij::ImageInfo::from_pixels(&zenpixels::pixel::view::PixelView<'_>) -> core::result::Result<Self, imij::Error>
+pub struct imij::ImageRef<'a>
+pub imij::ImageRef::info: &'a imij::ImageInfo
+pub imij::ImageRef::pixels: &'a [u8]
+pub imij::ImageRef::stride: usize
+impl<'a> imij::ImageRef<'a>
+pub const fn imij::ImageRef<'a>::new(&'a [u8], usize, &'a imij::ImageInfo) -> Self
+pub fn imij::ImageRef<'a>::packed(&'a [u8], &'a imij::ImageInfo) -> Self
+pub struct imij::ImageReference<'a>
+pub imij::ImageReference::index: usize
+pub imij::ImageReference::pixels: &'a [u8]
+pub imij::ImageReference::stride: usize
+#[non_exhaustive] pub struct imij::ImiEncoderConfig
+impl imij::ImiEncoderConfig
+pub const fn imij::ImiEncoderConfig::checksum(&self) -> bool
+pub const fn imij::ImiEncoderConfig::checksum_algorithm(&self) -> core::option::Option<imij::hash::HashAlgorithm>
+pub const fn imij::ImiEncoderConfig::coder(&self) -> imij::Coder
+pub const fn imij::ImiEncoderConfig::column_groups(&self) -> core::option::Option<u32>
+pub const fn imij::ImiEncoderConfig::decode_speed(&self) -> core::option::Option<imij::DecodeSpeed>
+pub const fn imij::ImiEncoderConfig::decoder_memory_limit(&self) -> core::option::Option<imij::DecoderMemoryLimit>
+pub const fn imij::ImiEncoderConfig::effort(&self) -> f32
+pub fn imij::ImiEncoderConfig::encode(&self, &zenpixels::pixel::view::PixelView<'_>, &imij::Metadata) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<imij::Error>>
+pub fn imij::ImiEncoderConfig::encode_samples(&self, imij::ImageRef<'_>, &imij::Metadata) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<imij::Error>>
+pub fn imij::ImiEncoderConfig::encode_samples_with_float_guarantees(&self, imij::ImageRef<'_>, &imij::Metadata, [imij::FloatGuarantees; 4]) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<imij::Error>>
+pub fn imij::ImiEncoderConfig::encode_samples_with_previews(&self, imij::ImageRef<'_>, &imij::Metadata, &[imij::ImageRef<'_>]) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<imij::Error>>
+pub fn imij::ImiEncoderConfig::encode_samples_with_progress(&self, imij::ImageRef<'_>, &imij::Metadata, &dyn how_far::pulse::Pulse) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<imij::Error>>
+pub fn imij::ImiEncoderConfig::encode_with_previews(&self, &zenpixels::pixel::view::PixelView<'_>, &imij::Metadata, &[zenpixels::pixel::view::PixelView<'_>]) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<imij::Error>>
+pub fn imij::ImiEncoderConfig::estimated_decoder_memory(&self, &imij::ImageInfo) -> core::result::Result<u64, imij::Error>
+pub fn imij::ImiEncoderConfig::fidelity(&self) -> core::option::Option<zencodec::fidelity::Fidelity>
+pub const fn imij::ImiEncoderConfig::hash_algorithm(&self) -> imij::hash::HashAlgorithm
+pub fn imij::ImiEncoderConfig::is_exact(&self) -> bool
+pub fn imij::ImiEncoderConfig::lossless() -> Self
+pub fn imij::ImiEncoderConfig::lossless_tuning(&self) -> core::option::Option<&imij::LosslessTuning>
+pub fn imij::ImiEncoderConfig::lossy(impl core::convert::Into<imij::LossyQuality>) -> Self
+pub fn imij::ImiEncoderConfig::lossy_fixed_8x8_photo(impl core::convert::Into<imij::LossyQuality>) -> Self
+pub fn imij::ImiEncoderConfig::lossy_tuning(&self) -> core::option::Option<&imij::LossyTuning>
+pub fn imij::ImiEncoderConfig::quick() -> Self
+pub const fn imij::ImiEncoderConfig::row_groups(&self) -> core::option::Option<imij::RowGroups>
+pub fn imij::ImiEncoderConfig::scale_for(&self, imij::LossyColor, u32, u32) -> core::option::Option<f32>
+pub const fn imij::ImiEncoderConfig::threads(&self) -> core::option::Option<usize>
+pub fn imij::ImiEncoderConfig::tune_lossless(self, impl core::ops::function::FnOnce(&mut imij::LosslessTuning)) -> Self
+pub fn imij::ImiEncoderConfig::tune_lossy(self, impl core::ops::function::FnOnce(&mut imij::LossyTuning)) -> Self
+pub fn imij::ImiEncoderConfig::with_checksum(self, bool) -> Self
+pub fn imij::ImiEncoderConfig::with_coder(self, imij::Coder) -> Self
+pub fn imij::ImiEncoderConfig::with_column_groups(self, impl core::convert::Into<core::option::Option<u32>>) -> Self
+pub fn imij::ImiEncoderConfig::with_decode_speed(self, impl core::convert::Into<core::option::Option<imij::DecodeSpeed>>) -> Self
+pub fn imij::ImiEncoderConfig::with_decoder_memory_limit(self, impl core::convert::Into<core::option::Option<imij::DecoderMemoryLimit>>) -> Self
+pub fn imij::ImiEncoderConfig::with_effort(self, f32) -> Self
+pub fn imij::ImiEncoderConfig::with_hash_algorithm(self, imij::hash::HashAlgorithm) -> Self
+pub fn imij::ImiEncoderConfig::with_lossless_tuning(self, imij::LosslessTuning) -> Self
+pub fn imij::ImiEncoderConfig::with_lossy_tuning(self, imij::LossyTuning) -> Self
+pub fn imij::ImiEncoderConfig::with_quality(self, impl core::convert::Into<imij::LossyQuality>) -> Self
+pub fn imij::ImiEncoderConfig::with_quick(self, imij::QuickBitSmarts) -> Self
+pub fn imij::ImiEncoderConfig::with_row_groups(self, impl core::convert::Into<core::option::Option<imij::RowGroups>>) -> Self
+pub fn imij::ImiEncoderConfig::with_threads(self, usize) -> Self
+impl core::default::Default for imij::ImiEncoderConfig
+pub fn imij::ImiEncoderConfig::default() -> Self
+impl zencodec::traits::encoding::EncoderConfig for imij::ImiEncoderConfig
+pub type imij::ImiEncoderConfig::Error = whereat::at::At<imij::Error>
+pub type imij::ImiEncoderConfig::Job = imij::codec::EncodeRequest
+pub fn imij::ImiEncoderConfig::capabilities() -> &'static zencodec::capabilities::EncodeCapabilities
+pub fn imij::ImiEncoderConfig::format() -> zencodec::format::ImageFormat
+pub fn imij::ImiEncoderConfig::generic_effort(&self) -> core::option::Option<i32>
+pub fn imij::ImiEncoderConfig::job(self) -> imij::codec::EncodeRequest
+pub fn imij::ImiEncoderConfig::prefers_streaming(&self) -> core::option::Option<bool>
+pub fn imij::ImiEncoderConfig::resolved_target_fidelity(&self) -> core::option::Option<zencodec::fidelity::Fidelity>
+pub fn imij::ImiEncoderConfig::supported_pixel_formats() -> &'static [zenpixels::color::PixelFormat]
+pub fn imij::ImiEncoderConfig::with_fidelity(self, zencodec::fidelity::Fidelity) -> Self
+pub fn imij::ImiEncoderConfig::with_generic_effort(self, i32) -> Self
+pub fn imij::ImiEncoderConfig::with_prefer_streaming(self, bool) -> Self
+pub struct imij::IndexedAttribute(_)
+impl imij::IndexedAttribute
+pub fn imij::IndexedAttribute::range(&self) -> core::ops::range::Range<u64>
+pub fn imij::IndexedAttribute::read(&self, &mut dyn imij::planes::ReadAt, usize) -> core::result::Result<imij::item_metadata::Value, imij::Error>
+pub struct imij::IndexedMetadataQuery<'a>
+pub imij::IndexedMetadataQuery::attribute: core::option::Option<&'a str>
+pub imij::IndexedMetadataQuery::structured: core::option::Option<(&'a str, core::option::Option<&'a str>)>
+#[non_exhaustive] pub struct imij::IndexedMetadataSummary
+pub imij::IndexedMetadataSummary::attribute: core::option::Option<imij::IndexedAttribute>
+pub imij::IndexedMetadataSummary::filename: core::option::Option<alloc::string::String>
+pub imij::IndexedMetadataSummary::info: imij::ImageInfo
+pub imij::IndexedMetadataSummary::orientation: u8
+pub imij::IndexedMetadataSummary::structured: core::option::Option<core::ops::range::Range<u64>>
+pub struct imij::IndexedReference<'a>
+pub imij::IndexedReference::hash: imij::hash::Digest
+pub imij::IndexedReference::index: u64
+pub imij::IndexedReference::info: &'a imij::ImageInfo
+pub imij::IndexedReference::pixels: &'a [u8]
+pub imij::IndexedReference::stride: usize
+#[non_exhaustive] pub struct imij::Limits
+pub imij::Limits::max_bytes: u64
+pub imij::Limits::max_pixels: u64
+pub imij::Limits::verify_checksum: bool
+impl imij::Limits
+pub const imij::Limits::DEFAULT: imij::Limits
+pub const imij::Limits::NONE: imij::Limits
+pub const fn imij::Limits::with_checksum_verification(self, bool) -> Self
+impl core::default::Default for imij::Limits
+pub fn imij::Limits::default() -> Self
+#[non_exhaustive] pub struct imij::LosslessTuning
+impl imij::LosslessTuning
+pub fn imij::LosslessTuning::allow_rans_v2(&self) -> bool
+pub fn imij::LosslessTuning::allow_zstd_groups(&self) -> bool
+pub fn imij::LosslessTuning::ctx_cross(&self) -> bool
+pub fn imij::LosslessTuning::decor_mask(&self) -> u8
+pub fn imij::LosslessTuning::fast_lz(&self) -> core::option::Option<imij::FastLzPreset>
+pub fn imij::LosslessTuning::fast_lz_backend(&self) -> imij::FastLzBackend
+pub fn imij::LosslessTuning::fast_lz_filters(&self) -> imij::FastLzFilterSearch
+pub fn imij::LosslessTuning::float_shift(&self) -> bool
+pub fn imij::LosslessTuning::guide(&self) -> core::option::Option<&alloc::rcs::arc::Arc<alloc::vec::Vec<alloc::vec::Vec<u16>>>>
+pub fn imij::LosslessTuning::k_high(&self) -> u32
+pub fn imij::LosslessTuning::k_low(&self) -> u32
+pub fn imij::LosslessTuning::lanes(&self) -> core::option::Option<u32>
+pub fn imij::LosslessTuning::m(&self) -> u32
+pub fn imij::LosslessTuning::max_ctx(&self) -> usize
+pub fn imij::LosslessTuning::max_error(&self) -> [u32; 4]
+pub fn imij::LosslessTuning::palette(&self) -> bool
+pub fn imij::LosslessTuning::predictor_mask(&self) -> u8
+pub fn imij::LosslessTuning::rans_nctx(&self) -> bool
+pub fn imij::LosslessTuning::rans_nctx_adaptive_color(&self) -> bool
+pub fn imij::LosslessTuning::raw_bytes_only(&self) -> bool
+pub fn imij::LosslessTuning::run_min(&self) -> u32
+pub fn imij::LosslessTuning::seed_bank(&self) -> u64
+pub fn imij::LosslessTuning::seed_exact(&self) -> bool
+pub fn imij::LosslessTuning::set_allow_rans_v2(&mut self, bool)
+pub fn imij::LosslessTuning::set_allow_zstd_groups(&mut self, bool)
+pub fn imij::LosslessTuning::set_ctx_cross(&mut self, bool)
+pub fn imij::LosslessTuning::set_decor_mask(&mut self, u8)
+pub fn imij::LosslessTuning::set_fast_lz(&mut self, core::option::Option<imij::FastLzPreset>)
+pub fn imij::LosslessTuning::set_fast_lz_backend(&mut self, imij::FastLzBackend)
+pub fn imij::LosslessTuning::set_fast_lz_filters(&mut self, imij::FastLzFilterSearch)
+pub fn imij::LosslessTuning::set_float_shift(&mut self, bool)
+pub fn imij::LosslessTuning::set_guide(&mut self, core::option::Option<alloc::rcs::arc::Arc<alloc::vec::Vec<alloc::vec::Vec<u16>>>>)
+pub fn imij::LosslessTuning::set_k_high(&mut self, u32)
+pub fn imij::LosslessTuning::set_k_low(&mut self, u32)
+pub fn imij::LosslessTuning::set_lanes(&mut self, core::option::Option<u32>)
+pub fn imij::LosslessTuning::set_m(&mut self, u32)
+pub fn imij::LosslessTuning::set_max_ctx(&mut self, usize)
+pub fn imij::LosslessTuning::set_max_error(&mut self, [u32; 4])
+pub fn imij::LosslessTuning::set_palette(&mut self, bool)
+pub fn imij::LosslessTuning::set_predictor_mask(&mut self, u8)
+pub fn imij::LosslessTuning::set_rans_nctx(&mut self, bool)
+pub fn imij::LosslessTuning::set_rans_nctx_adaptive_color(&mut self, bool)
+pub fn imij::LosslessTuning::set_raw_bytes_only(&mut self, bool)
+pub fn imij::LosslessTuning::set_run_min(&mut self, u32)
+pub fn imij::LosslessTuning::set_seed_bank(&mut self, u64)
+pub fn imij::LosslessTuning::set_seed_exact(&mut self, bool)
+pub fn imij::LosslessTuning::set_stripe_rows(&mut self, core::option::Option<u32>)
+pub fn imij::LosslessTuning::set_value_tables(&mut self, bool)
+pub fn imij::LosslessTuning::stripe_rows(&self) -> core::option::Option<u32>
+pub fn imij::LosslessTuning::value_tables(&self) -> bool
+pub fn imij::LosslessTuning::with_allow_rans_v2(self, bool) -> Self
+pub fn imij::LosslessTuning::with_allow_zstd_groups(self, bool) -> Self
+pub fn imij::LosslessTuning::with_channel_max_errors(self, [u32; 4]) -> Self
+pub fn imij::LosslessTuning::with_decor_mask(self, u8) -> Self
+pub fn imij::LosslessTuning::with_fast_lz(self, core::option::Option<imij::FastLzPreset>) -> Self
+pub fn imij::LosslessTuning::with_fast_lz_backend(self, imij::FastLzBackend) -> Self
+pub fn imij::LosslessTuning::with_fast_lz_filters(self, imij::FastLzFilterSearch) -> Self
+pub fn imij::LosslessTuning::with_lanes(self, core::option::Option<u32>) -> Self
+pub fn imij::LosslessTuning::with_max_error(self, u32) -> Self
+pub fn imij::LosslessTuning::with_palette(self, bool) -> Self
+pub fn imij::LosslessTuning::with_predictor_mask(self, u8) -> Self
+pub fn imij::LosslessTuning::with_rans_nctx(self, bool) -> Self
+pub fn imij::LosslessTuning::with_rans_nctx_adaptive_color(self, bool) -> Self
+pub fn imij::LosslessTuning::with_raw_bytes_only(self, bool) -> Self
+pub fn imij::LosslessTuning::with_stripe_rows(self, core::option::Option<u32>) -> Self
+impl core::default::Default for imij::LosslessTuning
+pub fn imij::LosslessTuning::default() -> Self
+pub struct imij::LossyChannelLayout
+impl imij::LossyChannelLayout
+pub const fn imij::LossyChannelLayout::new(imij::LossyTransform, imij::ChannelSampling) -> Self
+pub const fn imij::LossyChannelLayout::sampling(self) -> imij::ChannelSampling
+pub const fn imij::LossyChannelLayout::transform(self) -> imij::LossyTransform
+#[non_exhaustive] pub struct imij::LossyTuning
+impl imij::LossyTuning
+pub const fn imij::LossyTuning::ac_scale(&self) -> f32
+pub fn imij::LossyTuning::adaptive_partitions(&self) -> bool
+pub fn imij::LossyTuning::channel_layouts(&self) -> [imij::LossyChannelLayout; 3]
+pub fn imij::LossyTuning::coding_defaults(&self) -> bool
+pub fn imij::LossyTuning::color(&self) -> imij::LossyColor
+pub fn imij::LossyTuning::color_transform(&self) -> core::option::Option<crate::lossy::ColorTransform>
+pub fn imij::LossyTuning::compact_streams(&self) -> bool
+pub fn imij::LossyTuning::dc_coverage(&self) -> core::option::Option<&[alloc::vec::Vec<u32>]>
+pub fn imij::LossyTuning::entropy(&self) -> imij::LossyEntropy
+pub fn imij::LossyTuning::exact_blocks(&self) -> core::option::Option<f32>
+pub fn imij::LossyTuning::freq_zero_bias(&self) -> bool
+pub fn imij::LossyTuning::lab(&self) -> &LossyLab
+pub fn imij::LossyTuning::lab_mut(&mut self) -> &mut LossyLab
+pub const fn imij::LossyTuning::local_ans_contexts(&self) -> bool
+pub fn imij::LossyTuning::model_references(&self) -> bool
+pub fn imij::LossyTuning::set_ac_scale(&mut self, f32)
+pub fn imij::LossyTuning::set_adaptive_partitions(&mut self, bool)
+pub fn imij::LossyTuning::set_channel_layouts(&mut self, [imij::LossyChannelLayout; 3])
+pub fn imij::LossyTuning::set_coding_defaults(&mut self, bool)
+pub fn imij::LossyTuning::set_color(&mut self, imij::LossyColor)
+pub fn imij::LossyTuning::set_color_transform(&mut self, core::option::Option<crate::lossy::ColorTransform>)
+pub fn imij::LossyTuning::set_compact_streams(&mut self, bool)
+pub fn imij::LossyTuning::set_dc_coverage(&mut self, core::option::Option<alloc::vec::Vec<alloc::vec::Vec<u32>>>)
+pub fn imij::LossyTuning::set_entropy(&mut self, imij::LossyEntropy)
+pub fn imij::LossyTuning::set_exact_blocks(&mut self, core::option::Option<f32>)
+pub fn imij::LossyTuning::set_freq_zero_bias(&mut self, bool)
+pub fn imij::LossyTuning::set_local_ans_contexts(&mut self, bool)
+pub fn imij::LossyTuning::set_model_references(&mut self, bool)
+pub fn imij::LossyTuning::set_small_transforms(&mut self, bool)
+pub fn imij::LossyTuning::set_stripe_block_rows(&mut self, u32)
+pub fn imij::LossyTuning::small_transforms(&self) -> bool
+pub fn imij::LossyTuning::stripe_block_rows(&self) -> u32
+pub fn imij::LossyTuning::with_ac_scale(self, f32) -> Self
+pub fn imij::LossyTuning::with_adaptive_partitions(self, bool) -> Self
+pub fn imij::LossyTuning::with_channel_layouts(self, [imij::LossyChannelLayout; 3]) -> Self
+pub fn imij::LossyTuning::with_coding_defaults(self, bool) -> Self
+pub fn imij::LossyTuning::with_color(self, imij::LossyColor) -> Self
+pub fn imij::LossyTuning::with_color_transform(self, core::option::Option<crate::lossy::ColorTransform>) -> Self
+pub fn imij::LossyTuning::with_compact_streams(self, bool) -> Self
+pub fn imij::LossyTuning::with_dc_coverage(self, alloc::vec::Vec<alloc::vec::Vec<u32>>) -> Self
+pub fn imij::LossyTuning::with_entropy(self, imij::LossyEntropy) -> Self
+pub fn imij::LossyTuning::with_exact_blocks(self, core::option::Option<f32>) -> Self
+pub fn imij::LossyTuning::with_freq_zero_bias(self, bool) -> Self
+pub fn imij::LossyTuning::with_local_ans_contexts(self, bool) -> Self
+pub fn imij::LossyTuning::with_model_references(self, bool) -> Self
+pub fn imij::LossyTuning::with_small_transforms(self, bool) -> Self
+pub fn imij::LossyTuning::with_stripe_block_rows(self, u32) -> Self
+impl core::default::Default for imij::LossyTuning
+pub fn imij::LossyTuning::default() -> Self
+#[non_exhaustive] pub struct imij::Metadata
+impl imij::Metadata
+pub const fn imij::Metadata::chunks(&self) -> &[imij::Chunk]
+pub const fn imij::Metadata::content_light_level(&self) -> core::option::Option<[u8; 8]>
+pub const fn imij::Metadata::diffuse_white(&self) -> core::option::Option<zenpixels::hdr::DiffuseWhite>
+pub fn imij::Metadata::exif(&self) -> core::option::Option<&[u8]>
+pub const fn imij::Metadata::gain_map(&self) -> core::option::Option<&imij::GainMap>
+pub fn imij::Metadata::icc(&self) -> core::option::Option<&[u8]>
+pub const fn imij::Metadata::mastering_display(&self) -> core::option::Option<[u8; 24]>
+pub const fn imij::Metadata::orientation(&self) -> u8
+pub fn imij::Metadata::push_chunk(&mut self, imij::Chunk)
+pub const fn imij::Metadata::resource_hint(&self) -> core::option::Option<imij::ResourceHint>
+pub fn imij::Metadata::set_chunks(&mut self, alloc::vec::Vec<imij::Chunk>)
+pub fn imij::Metadata::set_content_light_level(&mut self, core::option::Option<[u8; 8]>)
+pub fn imij::Metadata::set_diffuse_white(&mut self, core::option::Option<zenpixels::hdr::DiffuseWhite>)
+pub fn imij::Metadata::set_exif(&mut self, core::option::Option<alloc::vec::Vec<u8>>)
+pub fn imij::Metadata::set_gain_map(&mut self, core::option::Option<imij::GainMap>)
+pub fn imij::Metadata::set_icc(&mut self, core::option::Option<alloc::vec::Vec<u8>>)
+pub fn imij::Metadata::set_mastering_display(&mut self, core::option::Option<[u8; 24]>)
+pub fn imij::Metadata::set_orientation(&mut self, u8)
+pub fn imij::Metadata::set_resource_hint(&mut self, core::option::Option<imij::ResourceHint>)
+pub fn imij::Metadata::set_xmp(&mut self, core::option::Option<alloc::vec::Vec<u8>>)
+pub fn imij::Metadata::with_chunks(self, alloc::vec::Vec<imij::Chunk>) -> Self
+pub const fn imij::Metadata::with_content_light_level(self, [u8; 8]) -> Self
+pub const fn imij::Metadata::with_diffuse_white(self, zenpixels::hdr::DiffuseWhite) -> Self
+pub fn imij::Metadata::with_exif(self, alloc::vec::Vec<u8>) -> Self
+pub fn imij::Metadata::with_gain_map(self, imij::GainMap) -> Self
+pub fn imij::Metadata::with_icc(self, alloc::vec::Vec<u8>) -> Self
+pub const fn imij::Metadata::with_mastering_display(self, [u8; 24]) -> Self
+pub const fn imij::Metadata::with_orientation(self, u8) -> Self
+pub const fn imij::Metadata::with_resource_hint(self, imij::ResourceHint) -> Self
+pub fn imij::Metadata::with_xmp(self, alloc::vec::Vec<u8>) -> Self
+pub fn imij::Metadata::xmp(&self) -> core::option::Option<&[u8]>
+impl imij::Metadata
+pub fn imij::Metadata::color_origin(&self) -> core::result::Result<core::option::Option<zenpixels::color::ColorOrigin>, imij::Error>
+pub fn imij::Metadata::set_color_origin(&mut self, core::option::Option<&zenpixels::color::ColorOrigin>) -> core::result::Result<(), imij::Error>
+#[non_exhaustive] pub struct imij::MetadataLimits
+impl imij::MetadataLimits
+pub const fn imij::MetadataLimits::admit_hint(&self, &imij::ResourceHint) -> core::result::Result<(), imij::Error>
+pub const fn imij::MetadataLimits::cbor_limits(&self) -> imij::science::CborLimits
+pub const fn imij::MetadataLimits::check_expansion(&self, usize, usize) -> core::result::Result<(), imij::Error>
+pub const fn imij::MetadataLimits::from_profile(imij::SecurityProfile) -> Self
+pub const fn imij::MetadataLimits::max_cbor_depth(&self) -> u32
+pub const fn imij::MetadataLimits::max_cbor_items(&self) -> u64
+pub const fn imij::MetadataLimits::max_expansion_ratio(&self) -> core::option::Option<u32>
+pub const fn imij::MetadataLimits::max_metadata_bytes(&self) -> u64
+pub const fn imij::MetadataLimits::max_single_chunk_bytes(&self) -> u64
+pub const fn imij::MetadataLimits::max_string_bytes(&self) -> u64
+pub const fn imij::MetadataLimits::with_max_cbor_depth(self, u32) -> Self
+pub const fn imij::MetadataLimits::with_max_cbor_items(self, u64) -> Self
+pub const fn imij::MetadataLimits::with_max_expansion_ratio(self, core::option::Option<u32>) -> Self
+pub const fn imij::MetadataLimits::with_max_metadata_bytes(self, u64) -> Self
+pub const fn imij::MetadataLimits::with_max_single_chunk_bytes(self, u64) -> Self
+pub const fn imij::MetadataLimits::with_max_string_bytes(self, u64) -> Self
+impl core::default::Default for imij::MetadataLimits
+pub fn imij::MetadataLimits::default() -> Self
+#[non_exhaustive] pub struct imij::ParametricCicp
+impl imij::ParametricCicp
+pub const fn imij::ParametricCicp::custom_gamma(&self) -> core::option::Option<imij::Gamma>
+pub const fn imij::ParametricCicp::custom_primaries(&self) -> core::option::Option<imij::CustomPrimaries>
+pub const fn imij::ParametricCicp::from_custom_primaries(imij::CustomPrimaries) -> Self
+pub const fn imij::ParametricCicp::from_gamma(imij::Gamma) -> Self
+pub const fn imij::ParametricCicp::from_hlg_rendering(imij::HlgRendering) -> Self
+pub const fn imij::ParametricCicp::from_perceptual_space(imij::PerceptualSpace) -> Self
+pub const fn imij::ParametricCicp::from_white_point(imij::Chromaticity) -> Self
+pub const fn imij::ParametricCicp::hlg_rendering(&self) -> core::option::Option<imij::HlgRendering>
+pub const fn imij::ParametricCicp::is_empty(&self) -> bool
+pub const fn imij::ParametricCicp::new() -> Self
+pub const fn imij::ParametricCicp::perceptual_space(&self) -> core::option::Option<imij::PerceptualSpace>
+pub const fn imij::ParametricCicp::white_point(&self) -> core::option::Option<imij::Chromaticity>
+pub const fn imij::ParametricCicp::with_custom_gamma(self, imij::Gamma) -> Self
+pub const fn imij::ParametricCicp::with_custom_primaries(self, imij::CustomPrimaries) -> Self
+pub const fn imij::ParametricCicp::with_hlg_rendering(self, imij::HlgRendering) -> Self
+pub const fn imij::ParametricCicp::with_perceptual_space(self, imij::PerceptualSpace) -> Self
+pub const fn imij::ParametricCicp::with_white_point(self, imij::Chromaticity) -> Self
+pub struct imij::PlanarFrameDecoder<'a>
+impl<'a> imij::PlanarFrameDecoder<'a>
+pub fn imij::PlanarFrameDecoder<'a>::canvas_info(&self) -> &imij::planar::PlanarInfo
+pub fn imij::PlanarFrameDecoder<'a>::decode_into(&mut self, &mut imij::planar::PlanarImage) -> core::result::Result<(), imij::Error>
+pub fn imij::PlanarFrameDecoder<'a>::decode_into_with_reference(&mut self, &mut imij::planar::PlanarImage, core::option::Option<&imij::planar::PlanarImage>) -> core::result::Result<(), imij::Error>
+pub fn imij::PlanarFrameDecoder<'a>::frame_count(&self) -> usize
+pub fn imij::PlanarFrameDecoder<'a>::is_unified(&self) -> bool
+pub fn imij::PlanarFrameDecoder<'a>::kind(&self) -> imij::FrameKind
+pub fn imij::PlanarFrameDecoder<'a>::loop_count(&self) -> u32
+pub fn imij::PlanarFrameDecoder<'a>::new(&'a [u8]) -> core::result::Result<Self, imij::Error>
+pub fn imij::PlanarFrameDecoder<'a>::next_frame(&mut self) -> core::result::Result<core::option::Option<imij::PlanarFrameHeader>, imij::Error>
+pub fn imij::PlanarFrameDecoder<'a>::pixel_checksum_status(&self) -> imij::PixelChecksumStatus
+pub fn imij::PlanarFrameDecoder<'a>::with_limits(&'a [u8], imij::Limits) -> core::result::Result<Self, imij::Error>
+pub struct imij::PlanarFrameEncoder
+impl imij::PlanarFrameEncoder
+pub fn imij::PlanarFrameEncoder::finish(self) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::PlanarFrameEncoder::new(imij::planar::PlanarInfo, imij::Metadata, imij::FrameConfig) -> core::result::Result<Self, imij::Error>
+pub fn imij::PlanarFrameEncoder::push_frame(&mut self, &[imij::planar::PlaneSlice<'_>], imij::FrameDuration) -> core::result::Result<(), imij::Error>
+pub fn imij::PlanarFrameEncoder::push_frame_with_progress(&mut self, &[imij::planar::PlaneSlice<'_>], imij::FrameDuration, &dyn how_far::pulse::Pulse) -> core::result::Result<(), imij::Error>
+pub fn imij::PlanarFrameEncoder::with_plane_configs(imij::planar::PlanarInfo, imij::Metadata, imij::FrameConfig, alloc::vec::Vec<imij::ImiEncoderConfig>) -> core::result::Result<Self, imij::Error>
+#[non_exhaustive] pub struct imij::PlanarFrameHeader
+pub imij::PlanarFrameHeader::coding: core::option::Option<imij::Coding>
+pub imij::PlanarFrameHeader::duration: imij::FrameDuration
+pub imij::PlanarFrameHeader::height: u32
+pub imij::PlanarFrameHeader::index: usize
+pub imij::PlanarFrameHeader::reference_hash: core::option::Option<imij::hash::Digest>
+pub imij::PlanarFrameHeader::reference_index: core::option::Option<usize>
+pub imij::PlanarFrameHeader::uses_previous: bool
+pub imij::PlanarFrameHeader::width: u32
+pub imij::PlanarFrameHeader::x0: u32
+pub imij::PlanarFrameHeader::y0: u32
+#[non_exhaustive] pub struct imij::PlanarImage
+impl imij::planar::PlanarImage
+pub fn imij::planar::PlanarImage::info(&self) -> &imij::planar::PlanarInfo
+pub fn imij::planar::PlanarImage::plane(&self, usize) -> core::option::Option<&imij::planar::PlaneBuffer>
+pub fn imij::planar::PlanarImage::plane_slices(&self) -> alloc::vec::Vec<imij::planar::PlaneSlice<'_>>
+pub fn imij::planar::PlanarImage::planes(&self) -> &[imij::planar::PlaneBuffer]
+pub fn imij::planar::PlanarImage::planes_mut(&mut self) -> &mut [imij::planar::PlaneBuffer]
+pub fn imij::planar::PlanarImage::zeroed(imij::planar::PlanarInfo) -> core::result::Result<Self, imij::Error>
+#[non_exhaustive] pub struct imij::PlanarInfo
+impl imij::planar::PlanarInfo
+pub const fn imij::planar::PlanarInfo::alpha_mode(&self) -> zenpixels::color::AlphaMode
+pub const fn imij::planar::PlanarInfo::chroma_siting(&self) -> imij::planar::ChromaSiting
+pub const fn imij::planar::PlanarInfo::cicp(&self) -> imij::Cicp
+pub const fn imij::planar::PlanarInfo::crop_origin(&self) -> (u32, u32)
+pub fn imij::planar::PlanarInfo::effective_plane_coding(&self, usize, imij::Coding) -> imij::Coding
+pub fn imij::planar::PlanarInfo::has_alpha(&self) -> bool
+pub const fn imij::planar::PlanarInfo::has_per_plane_coding(&self) -> bool
+pub fn imij::planar::PlanarInfo::has_specified_cicp(&self) -> bool
+pub const fn imij::planar::PlanarInfo::height(&self) -> u32
+pub fn imij::planar::PlanarInfo::new(u32, u32, alloc::vec::Vec<imij::planar::PlaneSpec>) -> Self
+pub const fn imij::planar::PlanarInfo::parametric_cicp(&self) -> core::option::Option<&imij::ParametricCicp>
+pub fn imij::planar::PlanarInfo::plane_buffer_len(&self, usize) -> core::result::Result<usize, imij::Error>
+pub fn imij::planar::PlanarInfo::plane_count(&self) -> usize
+pub fn imij::planar::PlanarInfo::plane_dimensions(&self, usize) -> core::result::Result<(u32, u32), imij::Error>
+pub fn imij::planar::PlanarInfo::plane_row_bytes(&self, usize) -> core::result::Result<usize, imij::Error>
+pub fn imij::planar::PlanarInfo::planes(&self) -> &[imij::planar::PlaneSpec]
+pub fn imij::planar::PlanarInfo::total_buffer_len_u64(&self) -> core::option::Option<u64>
+pub const fn imij::planar::PlanarInfo::width(&self) -> u32
+pub const fn imij::planar::PlanarInfo::with_alpha_mode(self, zenpixels::color::AlphaMode) -> Self
+pub const fn imij::planar::PlanarInfo::with_chroma_siting(self, imij::planar::ChromaSiting) -> Self
+pub const fn imij::planar::PlanarInfo::with_cicp(self, imij::Cicp) -> Self
+pub const fn imij::planar::PlanarInfo::with_crop_origin(self, u32, u32) -> Self
+pub const fn imij::planar::PlanarInfo::with_parametric_cicp(self, imij::ParametricCicp) -> Self
+pub struct imij::PlanarSequenceEncoder
+impl imij::PlanarSequenceEncoder
+pub fn imij::PlanarSequenceEncoder::finish(self) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::PlanarSequenceEncoder::finish_with_psum(self, imij::hash::HashAlgorithm) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::PlanarSequenceEncoder::new(imij::SequenceKind, imij::FrameConfig) -> Self
+pub fn imij::PlanarSequenceEncoder::push(&mut self, &imij::planar::PlanarInfo, &[imij::planar::PlaneSlice<'_>], core::option::Option<&imij::Metadata>, imij::FrameDuration, core::option::Option<(usize, &imij::planar::PlanarImage)>, core::option::Option<&[imij::ImiEncoderConfig]>) -> core::result::Result<imij::planar::PlanarImage, imij::Error>
+#[non_exhaustive] pub struct imij::PlaneBuffer
+impl imij::planar::PlaneBuffer
+pub fn imij::planar::PlaneBuffer::as_slice(&self) -> imij::planar::PlaneSlice<'_>
+pub fn imij::planar::PlaneBuffer::data(&self) -> &[u8]
+pub fn imij::planar::PlaneBuffer::data_mut(&mut self) -> &mut [u8]
+pub const fn imij::planar::PlaneBuffer::height(&self) -> u32
+pub const fn imij::planar::PlaneBuffer::spec(&self) -> imij::planar::PlaneSpec
+pub const fn imij::planar::PlaneBuffer::stride(&self) -> usize
+pub const fn imij::planar::PlaneBuffer::width(&self) -> u32
+pub struct imij::PlaneSlice<'a>
+impl<'a> imij::planar::PlaneSlice<'a>
+pub const fn imij::planar::PlaneSlice<'a>::data(&self) -> &'a [u8]
+pub const fn imij::planar::PlaneSlice<'a>::new(&'a [u8], usize) -> Self
+pub const fn imij::planar::PlaneSlice<'a>::packed(&'a [u8], usize) -> Self
+pub const fn imij::planar::PlaneSlice<'a>::stride(&self) -> usize
+#[non_exhaustive] pub struct imij::PlaneSpec
+impl imij::planar::PlaneSpec
+pub const fn imij::planar::PlaneSpec::coding(self) -> core::option::Option<imij::Coding>
+pub fn imij::planar::PlaneSpec::effective_bits(self) -> u8
+pub const fn imij::planar::PlaneSpec::hx(self) -> u8
+pub const fn imij::planar::PlaneSpec::new(imij::planar::PlanarRole, imij::SampleType) -> Self
+pub const fn imij::planar::PlaneSpec::role(self) -> imij::planar::PlanarRole
+pub const fn imij::planar::PlaneSpec::sample(self) -> imij::SampleType
+pub const fn imij::planar::PlaneSpec::significant_bits(self) -> u8
+pub const fn imij::planar::PlaneSpec::vy(self) -> u8
+pub const fn imij::planar::PlaneSpec::with_coding(self, imij::Coding) -> Self
+pub fn imij::planar::PlaneSpec::with_significant_bits(self, u8) -> Self
+pub const fn imij::planar::PlaneSpec::with_subsampling(self, u8, u8) -> Self
+pub struct imij::ProfileVersion
+pub imij::ProfileVersion::major: u8
+pub imij::ProfileVersion::minor: u8
+pub imij::ProfileVersion::profile: imij::Profile
+impl imij::ProfileVersion
+pub fn imij::ProfileVersion::features(self) -> core::option::Option<imij::Features>
+#[non_exhaustive] pub struct imij::ResourceHint
+impl imij::ResourceHint
+pub const fn imij::ResourceHint::is_empty(&self) -> bool
+pub const fn imij::ResourceHint::max_cbor_depth(&self) -> core::option::Option<u32>
+pub const fn imij::ResourceHint::max_single_metadata_raw_bytes(&self) -> core::option::Option<u64>
+pub const fn imij::ResourceHint::new() -> Self
+pub const fn imij::ResourceHint::profile_tier(&self) -> core::option::Option<imij::ResourceProfileTier>
+pub const fn imij::ResourceHint::total_metadata_raw_bytes(&self) -> core::option::Option<u64>
+pub const fn imij::ResourceHint::with_max_cbor_depth(self, u32) -> Self
+pub const fn imij::ResourceHint::with_max_single_metadata_raw_bytes(self, u64) -> Self
+pub const fn imij::ResourceHint::with_profile_tier(self, imij::ResourceProfileTier) -> Self
+pub const fn imij::ResourceHint::with_total_metadata_raw_bytes(self, u64) -> Self
+#[non_exhaustive] pub struct imij::RowGroups
+pub imij::RowGroups::columns: u32
+pub imij::RowGroups::max_working_bytes: usize
+pub imij::RowGroups::rows: u32
+impl imij::RowGroups
+pub const fn imij::RowGroups::new(u32, u32, usize) -> Self
+pub struct imij::SequenceEncoder
+impl imij::SequenceEncoder
+pub fn imij::SequenceEncoder::finish(self) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::SequenceEncoder::finish_checked(self, &dyn enough::Stop) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::SequenceEncoder::new(imij::SequenceKind, imij::FrameConfig) -> Self
+pub fn imij::SequenceEncoder::push(&mut self, imij::SequenceItem<'_>) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::SequenceEncoder::push_with_pulse(&mut self, imij::SequenceItem<'_>, &dyn how_far::pulse::Pulse) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::SequenceEncoder::set_metadata_defaults(&mut self, &[imij::Chunk]) -> core::result::Result<(), imij::Error>
+pub struct imij::SequenceItem<'a>
+impl<'a> imij::SequenceItem<'a>
+pub fn imij::SequenceItem<'a>::new(&'a [u8], usize, &'a imij::ImageInfo) -> Self
+pub fn imij::SequenceItem<'a>::with_coding(self, &'a imij::ImiEncoderConfig) -> Self
+pub fn imij::SequenceItem<'a>::with_duration(self, imij::FrameDuration) -> Self
+pub fn imij::SequenceItem<'a>::with_metadata(self, &'a imij::Metadata) -> Self
+pub fn imij::SequenceItem<'a>::with_reference(self, imij::ImageReference<'a>) -> Self
+pub struct imij::StreamDecoder<'a>
+impl<'a> imij::StreamDecoder<'a>
+pub fn imij::StreamDecoder<'a>::info(&self) -> &imij::ImageInfo
+pub fn imij::StreamDecoder<'a>::new(&'a [u8]) -> core::result::Result<Self, whereat::at::At<imij::Error>>
+pub fn imij::StreamDecoder<'a>::next_row(&mut self, &mut [u8]) -> core::result::Result<bool, whereat::at::At<imij::Error>>
+pub fn imij::StreamDecoder<'a>::pixel_checksum_status(&self) -> imij::PixelChecksumStatus
+pub fn imij::StreamDecoder<'a>::rows_decoded(&self) -> u32
+pub fn imij::StreamDecoder<'a>::with_limits(&'a [u8], &imij::Limits) -> core::result::Result<Self, whereat::at::At<imij::Error>>
+pub fn imij::add_pixel_checksum(alloc::vec::Vec<u8>) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::add_pixel_checksum_with(alloc::vec::Vec<u8>, imij::hash::HashAlgorithm) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::add_planar_pixel_checksum(alloc::vec::Vec<u8>) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::add_planar_pixel_checksum_with(alloc::vec::Vec<u8>, imij::hash::HashAlgorithm) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::analyze(&[u8], usize, &imij::ImageInfo, &imij::AnalysisConfig) -> core::result::Result<imij::Analysis, imij::Error>
+pub fn imij::check_indexed_frame_prefix(&[u8], u8, u64, u64, core::option::Option<(u64, imij::hash::Digest)>) -> core::result::Result<(), imij::Error>
+pub fn imij::compress_metadata(&[u8], usize) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::decode(&[u8]) -> core::result::Result<(imij::ImageInfo, alloc::vec::Vec<u8>), whereat::at::At<imij::Error>>
+pub fn imij::decode_indexed_nested(&[u8], &imij::Header, core::option::Option<imij::IndexedReference<'_>>, &mut [u8], usize, usize) -> core::result::Result<imij::ImageInfo, imij::Error>
+pub fn imij::decode_indexed_nested_with_metadata(&[u8], &imij::Header, core::option::Option<imij::IndexedReference<'_>>, &mut [u8], usize, usize, core::option::Option<imij::planes::Rect>) -> core::result::Result<(imij::ImageInfo, imij::Metadata), imij::Error>
+pub fn imij::decode_into(&[u8], &mut [u8], usize) -> core::result::Result<imij::ImageInfo, whereat::at::At<imij::Error>>
+pub fn imij::decode_into_threads(&[u8], &mut [u8], usize, usize) -> core::result::Result<imij::ImageInfo, whereat::at::At<imij::Error>>
+pub fn imij::decode_into_threads_with_limits(&[u8], &mut [u8], usize, usize, &imij::Limits) -> core::result::Result<imij::ImageInfo, whereat::at::At<imij::Error>>
+pub fn imij::decode_planar(&[u8]) -> core::result::Result<imij::planar::PlanarImage, whereat::at::At<imij::Error>>
+pub fn imij::decode_planar_threads(&[u8], usize, &imij::Limits) -> core::result::Result<imij::planar::PlanarImage, whereat::at::At<imij::Error>>
+pub fn imij::decode_planar_with_limits(&[u8], &imij::Limits) -> core::result::Result<imij::planar::PlanarImage, whereat::at::At<imij::Error>>
+pub fn imij::decode_planar_with_session<C: core::ops::function::Fn() -> bool + core::marker::Sync>(&[u8], &mut imij::decode_resources::DecodeSession<C>) -> core::result::Result<imij::planar::PlanarImage, whereat::at::At<imij::Error>>
+pub fn imij::decode_plane(&[u8], usize) -> core::result::Result<imij::planar::PlaneBuffer, whereat::at::At<imij::Error>>
+pub fn imij::decode_plane_with_session<C: core::ops::function::Fn() -> bool + core::marker::Sync>(&[u8], usize, &mut imij::decode_resources::DecodeSession<C>) -> core::result::Result<imij::planar::PlaneBuffer, whereat::at::At<imij::Error>>
+pub fn imij::decode_reader<R: alloc::io::read::Read>(R, &imij::Limits, impl core::ops::function::FnMut(&imij::ImageInfo, u32, &[u8]) -> core::result::Result<(), imij::Error>) -> core::result::Result<(imij::ImageInfo, imij::Metadata), whereat::at::At<imij::Error>>
+pub fn imij::decode_with_limits(&[u8], &imij::Limits) -> core::result::Result<(imij::ImageInfo, alloc::vec::Vec<u8>), whereat::at::At<imij::Error>>
+pub fn imij::default_lanes(u32) -> u32
+pub fn imij::digest_planar(imij::hash::HashAlgorithm, &imij::planar::PlanarInfo, u64, &[imij::planar::PlaneSlice<'_>]) -> core::result::Result<imij::hash::Digest, imij::Error>
+pub fn imij::encode_planar(&imij::planar::PlanarInfo, &[imij::planar::PlaneSlice<'_>], &imij::Metadata, &imij::ImiEncoderConfig) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<imij::Error>>
+pub fn imij::encode_planar_with_configs(&imij::planar::PlanarInfo, &[imij::planar::PlaneSlice<'_>], &imij::Metadata, &[imij::ImiEncoderConfig], imij::v4::DirectoryPlacement, bool) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<imij::Error>>
+pub fn imij::header(&[u8]) -> core::result::Result<imij::Header, whereat::at::At<imij::Error>>
+pub fn imij::previews(&[u8]) -> core::result::Result<alloc::vec::Vec<&[u8]>, whereat::at::At<imij::Error>>
+pub fn imij::probe(&[u8]) -> core::result::Result<(imij::ImageInfo, imij::Metadata), whereat::at::At<imij::Error>>
+pub fn imij::probe_indexed_nested(&[u8], &imij::Header) -> core::result::Result<(imij::ImageInfo, imij::Metadata), imij::Error>
+pub fn imij::probe_indexed_nested_summary(&mut dyn imij::planes::ReadAt, u64, &[u8], &imij::Header, imij::IndexedMetadataQuery<'_>, imij::decode_resources::DecodePolicy) -> core::result::Result<imij::IndexedMetadataSummary, imij::Error>
+pub fn imij::supported_features() -> imij::Features
+pub fn imij::supported_profiles() -> &'static [imij::ProfileVersion]
+pub fn imij::validate_planar_subrect(&imij::planar::PlanarInfo, &imij::planar::PlanarInfo, u32, u32) -> core::result::Result<alloc::vec::Vec<(u32, u32, u32, u32)>, imij::Error>

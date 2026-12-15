@@ -4,7 +4,7 @@
 provides resource admission and cooperative cancellation for serial slice
 decoding of the primary image, including synchronous caller-buffer row delivery. The implementation is in
 [`decode_resources.rs`](../imij/src/decode_resources.rs); public behavior is
-covered by [`decode_resources.rs` integration tests](../imij/tests/decode_resources.rs).
+covered by [`decode_resources.rs` integration tests](../imij/tests/suite/decode_resources.rs).
 
 The policy combines input, metadata, chunk, unit and work allowances with a
 conservative plan for codec working capacity. The plan is checked before
@@ -319,13 +319,13 @@ runtime path. Strict focused Clippy passed for the tests and the fresh-process
 These are deterministic regressions and parity checks. They are not a
 coverage-guided fuzzing campaign, an independent allocation proof or a universal
 DoS-resistance qualification. The broader review and remaining validation work
-are described in [HOSTILE_INPUTS.md](HOSTILE_INPUTS.md) and
-[VALIDATION_PLAN.md](VALIDATION_PLAN.md).
+are described in [HOSTILE_INPUTS.md](archive/HOSTILE_INPUTS.md) and
+[VALIDATION_PLAN.md](archive/VALIDATION_PLAN.md).
 
 The row-session extension is covered by 13 integration tests, including
 simultaneous nested groups, exact admission boundaries, suffix validation and
 cancellation within group/alpha delivery. All execute under scalar and SIMD128
-WASI as well as native builds. [Combined validation](../experiments/u32_rows/validation.json)
+WASI as well as native builds. Combined validation
 records 249 all-feature passes and strict Clippy. No new native timing or live
 allocator-peak qualification is claimed for this extension.
 

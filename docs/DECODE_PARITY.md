@@ -105,7 +105,7 @@ historical: they use the pre-`IMI` signature (`0x89 'z' 'q' 'i'`, files named
 `*.zqi`), which the current decoder rejects, and their directories
 (`local-scratch/zqi-parity-2026-10-03`, `local-scratch/zqi-parity-extra-2026-10-03`,
 `local-scratch/zqi-effort-2026-10-03`) were archived externally on 2026-10-09. Execution records of that run stay
-in [benchmarks/decode_parity_2026-10-03.json](../benchmarks/decode_parity_2026-10-03.json).
+in benchmarks/decode_parity_2026-10-03.json.
 The browser suite regenerates and seals its own copies with
 `tools/imij-wasm/web/scripts/prepare-fixtures.sh`, which runs
 `imij/examples/parity.rs generate` / `generate-extra` / `generate-superblocks`
@@ -116,7 +116,7 @@ Subsequent execution of the same 4,893 frozen files passed Wasmtime SIMD128
 and explicitly compiled scalar WASM, M4 Pro native NEON, and Wasmtime on that
 Mac. The fixed `IMIJ_SCALAR` wrappers also pass. These results establish decoded
 sample parity, not native-JPEG speed parity. Machine/scorer hashes are retained
-in [the execution records](../benchmarks/decode_parity_2026-10-03.json) and the
+in the execution records and the
 the portable-decoder WASM artifact directory.
 
 `generate-extra NEW_DIR` creates a separate extension: **582 fixtures**,
@@ -128,7 +128,7 @@ Both sets stay immutable. The extension passes native four-thread decode and
 the repaired scalar path after parser hardening. Combined working-tree checks
 pass all 5,475 fixtures at four threads on native, forced AVX2 and full scalar.
 The portable-decoder study additionally reports the extension passing NEON and both WASM builds;
-see its [portable-decoder report](../benchmarks/decoder_wasm_portable_2026-10-03.md)
+see its portable-decoder report
 for the tested snapshot and execution evidence. The extension generated in that
 run is historical like the base set above (pre-`IMI` signature; its
 scratch directory now holds only a `MOVED.txt`, the files moved to the
@@ -155,11 +155,11 @@ Checks of the version 2 sets, every fixture passing:
 
 | Backend | Host | Threads | Base | Extra |
 |---|---|---:|---|---|
-| native (AVX2 tier) | r5900xt (Ryzen 9 5900XT) | 4 | 4,893 | 582 |
-| forced AVX2 | r5900xt | 1 | 4,893 | 582 |
-| scalar | r5900xt | 1 | 4,893 | 582 |
-| AVX-512 tier, Intel SDE (Sapphire Rapids) | r5900xt | 4 | 4,893 | 582 |
-| wasm32-wasip1 + SIMD128 (wasmtime) | r5900xt | 4 requested, serial | 4,893 | 582 |
+| native (AVX2 tier) | Zen 3 test system (Ryzen 9 5900XT) | 4 | 4,893 | 582 |
+| forced AVX2 | Zen 3 test system | 1 | 4,893 | 582 |
+| scalar | Zen 3 test system | 1 | 4,893 | 582 |
+| AVX-512 tier, Intel SDE (Sapphire Rapids) | Zen 3 test system | 4 | 4,893 | 582 |
+| wasm32-wasip1 + SIMD128 (wasmtime) | Zen 3 test system | 4 requested, serial | 4,893 | 582 |
 | native NEON | mac (Apple M4 Pro) | 4 | 4,893 | 582 |
 | scalar | mac (Apple M4 Pro) | 1 | 4,893 | 582 |
 
@@ -174,7 +174,7 @@ also pass in actual 32-bit WASI execution, and the `core + alloc` decoder
 compiles for `wasm32-unknown-unknown`. These compile checks still emit existing
 platform-specific unused-code warnings; strict Clippy passes on the default
 native profile. See the combined
-[validation record](../benchmarks/decoder_validation_2026-10-03.json.pointer.md).
+validation record.
 The final integrated snapshot also passes both immutable sets on the M4 Pro
 at four native threads, with reported `neon` and forced `scalar` tiers, using
 the original example source.
@@ -183,7 +183,7 @@ This is not every possible image/pattern or every 32-bit neighbor tuple.
 Individually forced wire fixtures for reference predictors 7–9, all no_std runtime paths,
 concurrent calls, full stage-specific dispatch evidence and coverage-guided
 malformed-input testing need additional gates. The targeted malformed regressions
-and outstanding resource limits are described in [HOSTILE_INPUTS.md](HOSTILE_INPUTS.md).
+and outstanding resource limits are described in [HOSTILE_INPUTS.md](archive/HOSTILE_INPUTS.md).
 
 ## Superblock set (2026-10-10, folded into the frozen set)
 
@@ -216,12 +216,12 @@ longer match main. Every fixture passes:
 
 | Backend | Host | Threads | Superblocks | Base | Extra |
 |---|---|---:|---|---|---|
-| native (AVX-512 tier) | r7900x (Ryzen 9 7900X) | 4 and 1 | 228 | 3,741 | 518 |
-| forced AVX2 | r7900x | 1 | 228 | 3,741 | 518 |
-| scalar | r7900x | 1 | 228 | 3,741 | 518 |
-| native (AVX2 tier) | r5900xt (Ryzen 9 5900XT) | 4 | 228 | 3,741 | 518 |
-| forced AVX2 | r5900xt | 1 | 228 | 3,741 | 518 |
-| scalar | r5900xt | 1 | 228 | 3,741 | 518 |
+| native (AVX-512 tier) | Zen 4 test system (Ryzen 9 7900X) | 4 and 1 | 228 | 3,741 | 518 |
+| forced AVX2 | Zen 4 test system | 1 | 228 | 3,741 | 518 |
+| scalar | Zen 4 test system | 1 | 228 | 3,741 | 518 |
+| native (AVX2 tier) | Zen 3 test system (Ryzen 9 5900XT) | 4 | 228 | 3,741 | 518 |
+| forced AVX2 | Zen 3 test system | 1 | 228 | 3,741 | 518 |
+| scalar | Zen 3 test system | 1 | 228 | 3,741 | 518 |
 | native NEON | mac (Apple M4 Pro) | 4 | 228 | 3,741 | 518 |
 | scalar | mac | 1 | 228 | 3,741 | 518 |
 | wasm32-wasip1 + SIMD128 (wasmtime) | mac | 4 requested, serial | 228 | 3,741 | 518 |
@@ -243,7 +243,7 @@ unchanged: the current decoder reads each file under its stored version 2
 header and exercises the version 2 translation path.
 
 Validation on 2026-10-26, on version 3 implementation `c156b506`, on
-r5900xt: `just check-parity` with the native release example (AVX2, one
+Zen 3 test system: `just check-parity` with the native release example (AVX2, one
 thread) and the sealed
 `parity-v2.3-2026-10-11/{base,extra,sb}` sets matched all 4,503 frozen outputs
 (3,741 base, 534 extra, 228 superblock). `IMIJ_FIXTURES=<sealed-root> just
@@ -293,12 +293,12 @@ streaming-row decodes each compared byte-for-byte with the frozen output:
 
 | Backend | Host | Threads | Base | Extra | Sb |
 |---|---|---:|---|---|---|
-| native (AVX2 tier) | r5900xt (Ryzen 9 5900XT) | 4 | 3,741 | 518 | 228 |
-| forced AVX2 | r5900xt | 1 | 3,741 | 518 | 228 |
-| scalar | r5900xt | 1 | 3,741 | 518 | 228 |
-| AVX-512 tier, Intel SDE (Sapphire Rapids) | r5900xt | 4 | 3,741 | 518 | 228 |
-| wasm32-wasip1 + SIMD128 (wasmtime) | r5900xt | 4 requested, serial | 3,741 | 518 | 228 |
-| wasm32-wasip1, SIMD128 compiled out | r5900xt | 4 requested, serial | 3,741 | 518 | 228 |
+| native (AVX2 tier) | Zen 3 test system (Ryzen 9 5900XT) | 4 | 3,741 | 518 | 228 |
+| forced AVX2 | Zen 3 test system | 1 | 3,741 | 518 | 228 |
+| scalar | Zen 3 test system | 1 | 3,741 | 518 | 228 |
+| AVX-512 tier, Intel SDE (Sapphire Rapids) | Zen 3 test system | 4 | 3,741 | 518 | 228 |
+| wasm32-wasip1 + SIMD128 (wasmtime) | Zen 3 test system | 4 requested, serial | 3,741 | 518 | 228 |
+| wasm32-wasip1, SIMD128 compiled out | Zen 3 test system | 4 requested, serial | 3,741 | 518 | 228 |
 | native NEON | mac (Apple M4 Pro) | 4 | 3,741 | 518 | 228 |
 | scalar | mac (Apple M4 Pro) | 1 | 3,741 | 518 | 228 |
 
@@ -345,18 +345,18 @@ Checks of the v2.2 sets, every fixture passing:
 
 | Backend | Host | Threads | Base | Extra | Sb |
 |---|---|---:|---|---|---|
-| native (AVX2 tier) | r5900xt (Ryzen 9 5900XT) | 4 | 3,741 | 518 | 228 |
-| forced AVX2 | r5900xt | 1 | 3,741 | 518 | 228 |
-| scalar | r5900xt | 1 | 3,741 | 518 | 228 |
-| native (AVX-512 tier) | r7900x (Ryzen 9 7900X) | 4 | v2.1 files | v2.1 files | 228 |
-| scalar | r7900x | 1 | v2.1 files | v2.1 files | 228 |
+| native (AVX2 tier) | Zen 3 test system (Ryzen 9 5900XT) | 4 | 3,741 | 518 | 228 |
+| forced AVX2 | Zen 3 test system | 1 | 3,741 | 518 | 228 |
+| scalar | Zen 3 test system | 1 | 3,741 | 518 | 228 |
+| native (AVX-512 tier) | Zen 4 test system (Ryzen 9 7900X) | 4 | v2.1 files | v2.1 files | 228 |
+| scalar | Zen 4 test system | 1 | v2.1 files | v2.1 files | 228 |
 | native NEON | mac (Apple M4 Pro) | 4 | v2.1 files | v2.1 files | 228 |
 | scalar | mac (Apple M4 Pro) | 1 | v2.1 files | v2.1 files | 228 |
 | wasm32-wasip1 + SIMD128 (wasmtime) | mac | 4 requested, serial | v2.1 files | v2.1 files | 228 |
 | wasm32-wasip1, SIMD128 compiled out | mac | 4 requested, serial | v2.1 files | v2.1 files | 228 |
 
 "v2.1 files": byte-identical to the v2.1 set's, which passed those
-backends above; the tiers beyond r5900xt checked the regenerated `sb` set.
+backends above; the tiers beyond Zen 3 test system checked the regenerated `sb` set.
 The route matrix (`imij/tests/matrix.rs`) shows the same change: the region
 routes of the exact-block cases now decode, and a flipped byte in an exact
 record is one `Corrupt` outcome on every route.
@@ -404,7 +404,7 @@ isolates the registry changes. `tools/compare-parity-generations.py` verifies
 both seals, records every domain ID and encoded change, and fails on any
 matched raw change. The inherited domain must also remain identical.
 
-All 4,503 fixtures pass each backend below on r5900xt. Still files
+All 4,503 fixtures pass each backend below on Zen 3 test system. Still files
 check allocating, padded/threaded and row-streaming output against sealed raw
 bytes; animations/pages check their frame routes.
 
@@ -439,7 +439,7 @@ or seal rewrite was needed for the admission repair.
 Constructor rejection and borrowed-scan regressions are documented in
 [FRAMES_AND_INTRA.md](FRAMES_AND_INTRA.md). Full final source/binary provenance,
 the preserved failure log, gate logs and zero-change byte inventories are in
-[the validation pointer](REGISTRY_VALIDATION_2026-10-11.pointer.md#final-admission-recheck).
+[the validation pointer](archive/REGISTRY_VALIDATION_2026-10-11.pointer.md#final-admission-recheck).
 These final checks establish no native ARM, macOS, Windows or i686 execution
 and no independent reconstruction of lossy pixels. Earlier platform evidence
 above remains specific to its named historical generations.
@@ -495,14 +495,14 @@ every fixture passing:
 
 | Backend | Host | Threads | Base (v2.2) | Extra (v2.2) | Sb (v2.2) | Small |
 |---|---|---:|---|---|---|---|
-| native (AVX2 tier) | r5900xt (Ryzen 9 5900XT) | 4 | 3,741 | 518 | 228 | 312 |
-| forced AVX2 | r5900xt | 1 | 3,741 | 518 | 228 | 312 |
-| scalar | r5900xt | 1 | 3,741 | 518 | 228 | 312 |
-| AVX-512 tier, Intel SDE (Sapphire Rapids) | r5900xt | 4 | 3,741 | 518 | 228 | 312 |
-| wasm32-wasip1 + SIMD128 (wasmtime) | r5900xt | 4 requested, serial | 3,741 | 518 | 228 | 312 |
-| wasm32-wasip1, SIMD128 compiled out | r5900xt | 4 requested, serial | 3,741 | 518 | 228 | 312 |
+| native (AVX2 tier) | Zen 3 test system (Ryzen 9 5900XT) | 4 | 3,741 | 518 | 228 | 312 |
+| forced AVX2 | Zen 3 test system | 1 | 3,741 | 518 | 228 | 312 |
+| scalar | Zen 3 test system | 1 | 3,741 | 518 | 228 | 312 |
+| AVX-512 tier, Intel SDE (Sapphire Rapids) | Zen 3 test system | 4 | 3,741 | 518 | 228 | 312 |
+| wasm32-wasip1 + SIMD128 (wasmtime) | Zen 3 test system | 4 requested, serial | 3,741 | 518 | 228 | 312 |
+| wasm32-wasip1, SIMD128 compiled out | Zen 3 test system | 4 requested, serial | 3,741 | 518 | 228 | 312 |
 | native NEON | mac (Apple M4 Pro) | 4 | 3,741 | 518 | 228 | 312 |
 | scalar | mac (Apple M4 Pro) | 1 | 3,741 | 518 | 228 | 312 |
 
 
-Generated study inputs over 50 KB are preserved in the [sealed evidence archive](../benchmarks/final_squash_evidence_2026-10-19.pointer.md). Restore the exact inventory before running commands that use their original paths.
+Generated study inputs over 50 KB are preserved in the sealed evidence archive. Restore the exact inventory before running commands that use their original paths.

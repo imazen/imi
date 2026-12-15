@@ -7,26 +7,26 @@ fully decodes every recognized image and verifies declared checksums; a successf
 header probe or region decode alone does not validate the whole file. The dated
 study sections below describe their original revisions.
 
-Current encoder work: [measured fast defaults](../EVAL_FAST_DEFAULT_2026-10-04.md),
+Current encoder work: [measured fast defaults](EVAL_FAST_DEFAULT_2026-10-04.md),
 [fractional effort](../ENCODER_EFFORT.md),
 [histogram/setup speed and memory measurements](../../benchmarks/encoder_entropy_2026-10-03.md),
 and the [unified benchmark matrix](../BENCH_MATRIX.md).
 The [decode parity suite](../DECODE_PARITY.md) records exhaustive domains,
 frozen hashes and the remaining coverage limits.
-The [hostile-input review](../HOSTILE_INPUTS.md) records parser fixes, measured
+The [hostile-input review](HOSTILE_INPUTS.md) records parser fixes, measured
 valid-file memory amplification. Opt-in [decode sessions](../DECODE_RESOURCE_POLICY.md)
 now admit serial primary-image slice decoding; reader, frame and indexed-plane
-budgets remain open. The [active backlog](../BACKLOG.md) tracks current execution.
+budgets remain open. The [active backlog](BACKLOG.md) tracks current execution.
 The [perceptual-metric follow-up](../../benchmarks/encoder_metrics_2026-10-03.md)
 adds CVVDP FHD and VMAF to the numerical-format rate–distortion comparisons.
 For low-quality AVIF competition, see the [measured stripe overhead](../../benchmarks/low_quality_stripes_2026-10-03.md)
-and [low-bitrate research shortlist](../LOW_BITRATE_RESEARCH_2026-10-03.md).
-The [AV2 adoption review](../AV2_INTRA_ADOPTION.md) ranks additional experiments.
+and [low-bitrate research shortlist](LOW_BITRATE_RESEARCH_2026-10-03.md).
+The [AV2 adoption review](AV2_INTRA_ADOPTION.md) ranks additional experiments.
 An [encoder decoder-memory target](../DECODER_MEMORY.md) now adjusts existing
 geometry for explicit aggregate working-buffer and decoder-thread budgets;
 the separate decode-session policy checks incoming primary-image slice files.
 The October 5–6 optimization wave is recorded in
-[OPTIMIZATION_WAVE_2026-10-05.md](../OPTIMIZATION_WAVE_2026-10-05.md) and its
+[OPTIMIZATION_WAVE_2026-10-05.md](OPTIMIZATION_WAVE_2026-10-05.md) and its
 paired-timing evidence under `benchmarks/` (`decode_wave_ab_2026-10-05`,
 `encode_simd_ab_2026-10-05`, `encode_d1d2_ab_2026-10-05`,
 `encode_wave3_ab_2026-10-06`, `encode_b3_ab_2026-10-06`,
@@ -46,21 +46,21 @@ in these docs names the file it came from so it can be checked.
 3. [EXPERIMENTS.md](../EXPERIMENTS.md): every experiment with its data,
    machine, result, decision and a validity note. Read section 6
    (methodology lessons) before measuring anything.
-4. [DATA_AND_TOOLS.md](../DATA_AND_TOOLS.md): the data sets behind those
+4. [DATA_AND_TOOLS.md](DATA_AND_TOOLS.md): the data sets behind those
    experiments, the machines, and how to rerun the tools.
-5. [SIMPLIFICATION.md](../SIMPLIFICATION.md): what could go, and what each
+5. [SIMPLIFICATION.md](SIMPLIFICATION.md): what could go, and what each
    removal would cost.
 6. Then as needed: [SPEC.md](../../SPEC.md) (bitstream), [LOSSY.md](../LOSSY.md)
-   (lossy design and E1-E18 in depth), [WIDE_IMAGES.md](../WIDE_IMAGES.md),
+   (lossy design and E1-E18 in depth), [WIDE_IMAGES.md](WIDE_IMAGES.md),
    [FRAMES_AND_INTRA.md](../FRAMES_AND_INTRA.md),
    [benchmarks/INDEX.md](../../benchmarks/INDEX.md).
-7. [CODEC_WALKTHROUGH.md](../CODEC_WALKTHROUGH.md): stream and memory diagrams,
+7. [CODEC_WALKTHROUGH.md](CODEC_WALKTHROUGH.md): stream and memory diagrams,
    color precision, alpha, edge blocks and encoder optimization candidates.
 8. [BENCH_MATRIX.md](../BENCH_MATRIX.md): shared permutation cases for output
    checks, interleaved zenbench timing, quality curves and isolated heap/RSS probes.
-9. [NUMERICS.md](../NUMERICS.md): coefficient ranges, arithmetic precision,
+9. [NUMERICS.md](NUMERICS.md): coefficient ranges, arithmetic precision,
    FMA contracts and BD-rate interpretation.
-10. [VALIDATION_PLAN.md](../VALIDATION_PLAN.md): audited defects, retained
+10. [VALIDATION_PLAN.md](VALIDATION_PLAN.md): audited defects, retained
     subset and the gates for validation and maintainable refactoring.
 
 ## Solid, provisional, untested
@@ -85,7 +85,7 @@ machine):
   the corpus, not on real wide images (L24, W6).
 * Inter-coded frames: synthetic animations built from still images (F1).
   No real GIF/WebP/APNG content was tested.
-* Most timings are on Zen 4 (r7900x). Zen 5 has only early lossy numbers;
+* Most timings are on Zen 4 (Zen 4 test system). Zen 5 has only early lossy numbers;
   Intel hardware remains unmeasured. The subsequent
   [portable-decoder study](../../benchmarks/decoder_wasm_portable_2026-10-03.md)
   adds M4 Pro execution and exploratory ARM timings; its individual experiments
@@ -130,7 +130,7 @@ machine):
    rANS modes are decided: packed and split are retired reserved wire
    values; run-level and split-Huffman stay. Gather removal has
    a measured cost and must be separate from neutral refactoring. See
-   [VALIDATION_PLAN.md](../VALIDATION_PLAN.md) and SIMPLIFICATION.md.
+   [VALIDATION_PLAN.md](VALIDATION_PLAN.md) and SIMPLIFICATION.md.
 3. **Low-frequency AC from DC** (W7): -0.4..-0.6% overall, -0.6..-1.5% on
    photos, pixels unchanged; decode cost unmeasured. Adopt or delete.
 4. **Motion for animations.** No motion vectors: scrolling and panning gain
@@ -147,7 +147,7 @@ machine):
 10. **Embedded feasibility**: run the shared `core + alloc` decoder under
     [esp-emulator](https://github.com/espressif/esp-emulator), with hashed output
     checks and constrained scratch/stack/heap. See the concrete
-    [embedded execution TODO](../VALIDATION_PLAN.md#embedded-execution-todo).
+    [embedded execution TODO](VALIDATION_PLAN.md#embedded-execution-todo).
 
 ## What was excluded, and how sure that is
 
@@ -173,4 +173,4 @@ lossless (L20).
 Source precision and transform headroom are separate contracts:
 [Channel precision](../CHANNEL_PRECISION.md),
 [plane precision binding](../PLANE_PRECISION.md), and
-[color precision measurements](../EVAL_COLOR_PRECISION_2026-10-04.md).
+[color precision measurements](EVAL_COLOR_PRECISION_2026-10-04.md).

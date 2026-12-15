@@ -2726,3 +2726,29 @@ iqa-browser-test base fixtures dataset screenshot engine="chromium":
 
 iqa-preview-test base archive engine="chromium":
     node tools/imij-wasm/web/scripts/check-iqa-entry-previews.mjs {{quote(base)}} {{quote(archive)}} {{quote(engine)}}
+
+# Snapshot the full feature surface using a fixed rustdoc JSON schema and target.
+api-doc:
+    just _api-doc write
+
+# Regenerate in scratch storage and compare with the committed snapshots.
+api-doc-check:
+    just _api-doc check
+
+_api-doc mode:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    scratch=$(mktemp -d)
+    trap 'rm -rf -- "$scratch"' EXIT
+    for crate in imij imij-set imij-table; do
+        cargo +nightly-2026-12-03 public-api -p "$crate" --all-features --target x86_64-unknown-linux-gnu -sss --color never > "$scratch/$crate.txt"
+        test -s "$scratch/$crate.txt"
+    done
+    for crate in imij imij-set imij-table; do
+        output="docs/public-api/$crate.txt"
+        if [ "{{mode}}" = check ]; then
+            diff -u "$output" "$scratch/$crate.txt"
+        else
+            cp "$scratch/$crate.txt" "$output"
+        fi
+    done
