@@ -1,0 +1,30 @@
+[package]
+name = "imij-migrate"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Verified offline migration of historical IMI archives to canonical V4"
+
+[workspace]
+
+[dependencies]
+imij = { path = "../../imij", features = ["lab"] }
+imij-set = { path = "../../imij-set" }
+legacy-imij = { package = "imij", git = "https://github.com/imazen/imi", rev = "4803f40aa4ca8e4d67859685eeae536540368ec4", default-features = false, features = ["std", "extended", "avx512", "rayon", "native-jpeg"] }
+legacy-set = { package = "imij-set", git = "https://github.com/imazen/imi", rev = "4803f40aa4ca8e4d67859685eeae536540368ec4" }
+whereat = "0.1.5"
+zenpixels = { version = "0.6", default-features = false }
+zenmeta = { version = "0.1", default-features = false, features = ["gainmap"] }
+legacy-zencodec = { package = "zencodec", git = "https://github.com/imazen/zencodec", rev = "119f31336e3d9a32aa7d78290cfc17035b78f050", default-features = false }
+
+[dev-dependencies]
+legacy-imij = { package = "imij", git = "https://github.com/imazen/imi", rev = "4803f40aa4ca8e4d67859685eeae536540368ec4", default-features = false, features = ["encode"] }
+
+[profile.release]
+codegen-units = 16
+
+[patch.crates-io]
+# The historical zencodec expects the matching unpublished pixel types.
+zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "3286169c7ef5b1e66ac841c3d8204eb54e390f8c" }
+how-far = { git = "https://github.com/imazen/how-far", rev = "571bf1a2fc92e5b99c3777f8ff81bafab7666a75" }
