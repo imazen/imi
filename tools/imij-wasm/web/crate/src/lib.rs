@@ -22,6 +22,8 @@ use wasm_bindgen::prelude::*;
 
 #[cfg(feature = "full")]
 mod archive;
+#[cfg(feature = "archive-png")]
+mod archive_png;
 mod buffers;
 #[cfg(any(feature = "full", feature = "polyfill"))]
 mod encode_img;

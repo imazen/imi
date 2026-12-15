@@ -1,12 +1,13 @@
 # imij in the browser
 
-Four WebAssembly packages of the imij decoder, a worker pool that picks the
-right one, and a Playwright suite that decodes the frozen parity fixtures in
-Chromium, Firefox and WebKit and compares every sample byte-for-byte with the
-native decoder.
+The worker pool chooses among four WebAssembly decoder packages. The archive
+browser uses a separate build with PNG export. The Playwright suite compares
+decoded samples byte for byte with the native decoder in Chromium, Firefox
+and WebKit.
 
 | package | what it is | needs |
 |---|---|---|
+| `dist/pkg-archive/` | single-threaded archive browser with zenpng export | WebAssembly SIMD128 |
 | `dist/pkg-simd/` | single-threaded SIMD128 build | WebAssembly SIMD128 |
 | `dist/pkg-threads/` | the same decoder with rayon on Web Workers (wasm-bindgen-rayon): the native stripe/group schedule runs on the pool, one decode spread over `initThreadPool(N)` workers | cross-origin isolation (`COOP: same-origin` + `COEP: require-corp`), SharedArrayBuffer |
 | `dist/pkg-relaxed/`, `dist/pkg-relaxed-threads/` | the same two builds with `+relaxed-simd`: lane select, clamped float-to-int and finite min/max operations retain identical pixels; speed depends on workload and engine | relaxed SIMD; the threaded build also needs cross-origin isolation and SharedArrayBuffer |
@@ -14,8 +15,8 @@ native decoder.
 Browser packages support IMI V4 images (the sole wire format; archive container
 version support in `imij-set` is independent). The baseline browser builds
 decode U8, U16 and F16. Add `extended` to the build features for signed and
-32-/64-bit sample coding, including F32. The browser runtime omits the `encode`
-feature. The Rust binding tests enable it to generate fixtures.
+32-/64-bit sample coding, including F32. The browser runtime omits the IMI
+`encode` feature. The Rust binding tests enable it to generate fixtures.
 
 The Gigapixel Explorer range-reads both V4 tile archives and standalone
 V4 pyramid images. For tile archives it gets item offsets from the
@@ -23,7 +24,7 @@ published sidecar and passes the resulting `.imi` tile payloads to
 `decodeSealedTile`. The IQA archive page uses `RangeArchive` to browse
 an arbitrary `.imijset` and fetch its entries.
 
-All four builds produce identical pixels; `src/pool.js` prefers a relaxed
+All four decoder builds produce identical pixels; `src/pool.js` prefers a relaxed
 package when `WebAssembly.validate` accepts every relaxed op the module
 contains (`src/relaxed.js`), picks `threads` when `crossOriginIsolated` is
 true and `simd` otherwise. Missing relaxed SIMD or isolation selects the strict
@@ -316,7 +317,8 @@ measurements; compare corresponding artifacts.
 
 ## IQA archive browser
 
-Build the standard SIMD browser package. Serve this repository's web root
+Run `npm ci` and `scripts/build-wasm.sh archive` here, or build all packages
+with `just web-build` at the repository root. Serve this repository's web root
 and open `/archive/`. The worker accepts an `.imijset` file or an HTTP URL
 with range support, length and a strong ETag. Cross-origin sources also need
 CORS access to their range and validator headers. Production site packaging
@@ -355,10 +357,25 @@ record identifies their media type and digest. Indexed sequence locators
 select one item and return native samples with their layout. Use original
 color interpretation when preparing metric inputs.
 
-The **Download reference** and **Download distorted** buttons call
-`client.exact(asset)`. For indexed sequence items they save raw samples and
-a JSON layout. When the selected item relies on an ICC profile, the JSON
-names a separate `.icc` download. Standard and parametric CICP take precedence
+**Download entry** retrieves the original file by offset and length and verifies
+its archive digest. A sequence occupies one entry. Its primary image shares
+the outer file, and later pages may depend on earlier pixels. For one image,
+choose **Save reference PNG** or **Save distorted PNG** in the pair view, or
+**Save first image as PNG** on an IMI entry. The equivalent
+`await client.png(asset)` returns PNG bytes.
+
+The archive worker uses zenpng with fast, lossless compression and no
+quantization. It preserves full-width 8- and 16-bit gray, RGB and straight
+RGBA samples, including RGB at zero alpha. It carries standard CICP or, when
+unspecified, the source ICC profile if present. PNG export fails if a required
+profile lookup exceeds its budget, or if the sample layout or parametric
+color description would need conversion. It does not copy other metadata. To run the PNG round-trip and refusal tests,
+use `cargo test --locked --features archive-png --lib` in `crate/`.
+
+The original download buttons call `client.exact(asset)`. For indexed
+sequence items **Download reference samples** and **Download distorted samples**
+save raw samples and a JSON layout. When the selected item relies on an ICC
+profile, the JSON names a separate `.icc` download. Standard and parametric CICP take precedence
 over an attached profile. The download preserves sample values without a
 color transform. Use `exact` for each asset if you need its profile.
 A primary image with unspecified CICP can have a profile after the sequence's
@@ -415,8 +432,8 @@ scan visits the entire tree.
 
 `just web-build-explorer` builds the strict and relaxed SIMD pyramid
 packages under `dist/explorer/`. They export the native range reader,
-view progress and build/hash helpers. The general browser packages under
-`dist/` serve the IQA archive browser and codec benchmark tools.
+view progress and build/hash helpers. `dist/pkg-archive/` serves the IQA archive browser. The general decoder
+packages serve the codec benchmark tools.
 
 The Explorer retains exact numeric and DCT decoding within the baseline
 sample tier. The general packages

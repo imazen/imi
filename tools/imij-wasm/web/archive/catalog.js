@@ -25,6 +25,11 @@ export function key(value) {
 export function attribute(entry, name) {
   return entry?.attributes.find(value => value.name === name)?.value;
 }
+const imiTypes = new Set(['image/imi', 'image/imij', 'image/x-imi', 'application/vnd.imij']);
+export function isImi(media, name) {
+  return imiTypes.has(media) ||
+    ((!media || media === 'application/octet-stream') && /(?:^|\.)imij?$/i.test(name));
+}
 export function parseCatalog(bytes) {
   const root = JSON.parse(decoder.decode(bytes));
   if (root?.schema !== PROFILE || !string(root.dataset?.id, 128) || !string(root.dataset?.name) ||

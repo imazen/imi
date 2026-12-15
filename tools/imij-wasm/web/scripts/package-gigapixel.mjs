@@ -68,6 +68,7 @@ const siteText=text=>text.replaceAll('__PAGE_ORIGIN__',pageOrigin).replaceAll('_
 const assets=[];
 const archiveBrowser=existsSync(resolve(web,'archive/index.html'));
 if(archiveBrowser)for(const name of ['index.html','archive.css','browser.js','catalog.js','client.js','archive-worker.js'])assets.push([`archive/${name}`,resolve(web,'archive',name)]);
+if(archiveBrowser)for(const name of ['imij.js','imij_bg.wasm'])assets.push([`dist/pkg-archive/${name}`,resolve(pkg,'../pkg-archive',name)]);
 if(archiveBrowser&&existsSync(resolve(web,'archive/range-demand.js')))assets.push(['archive/range-demand.js',resolve(web,'archive/range-demand.js')]);
 for(const name of ['style.css','interaction-recorder.js','compact-trace.js','recorder-panel.js','gallery.js','tile-index.js','viewer.js','worker.js','range-source.js','decode-meter.js','transfer-meter.js','browser-memory.js','session-history.js','http-status.js','http-admission.js','range-broker.js','region-pool.js','decode-worker.js','view-plan.js','view-scheduler.js','overview-cache.js','download-pipeline.js','gestures.js','view-metrics.js','prefetch.js','codec-benchmark.js','codec-benchmark-worker.js','worker-tuner.js','codec-results.js','codec-implementations.js','codec-input.js','codec-imij.js','codec-fixtures.json'])assets.push([`gigapixel/${name}`,resolve(web,'gigapixel',name)]);
 if(nativeOnly||existsSync(resolve(web,'gigapixel/wasm-package.js')))assets.push(['gigapixel/wasm-package.js',resolve(web,'gigapixel/wasm-package.js')]);
