@@ -59,7 +59,8 @@ fn indexed_scalar_sequence_preserves_item_metadata_and_per_ordinal_hashes() {
     let a = vec![0; info.row_bytes() * info.height() as usize];
     let b: Vec<u8> = (0..a.len() as u8).collect();
     let metadata_a = item_metadata(&info, "first");
-    let metadata_b = item_metadata(&info, "second");
+    let hint = imij::ResourceHint::new().with_total_metadata_raw_bytes(1024);
+    let metadata_b = item_metadata(&info, "second").with_resource_hint(hint);
     let mut sequence = SequenceEncoder::new(
         SequenceKind::Pages,
         FrameConfig::new(ImiEncoderConfig::lossless().with_checksum(true)),
@@ -128,6 +129,8 @@ fn indexed_scalar_sequence_preserves_item_metadata_and_per_ordinal_hashes() {
     )
     .unwrap();
     assert_eq!(out, b);
+    assert_eq!(decoded_metadata.resource_hint(), Some(hint));
+    assert_eq!(probe_meta.resource_hint(), decoded_metadata.resource_hint());
     assert_eq!(
         ScienceRecords::from_metadata(&info, &decoded_metadata).unwrap(),
         observed

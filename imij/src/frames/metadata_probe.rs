@@ -6,8 +6,8 @@ use core::ops::Range;
 use crate::decode_resources::{DecodePolicy, DecodeSession};
 use crate::item_metadata::{self, Value};
 use crate::parse::{
-    chunks::{self, Kind, Rules},
-    header::{self, Feature},
+    chunks::{self, Kind},
+    header,
     limits::Admission,
     payload::HeadInput,
     positional::Cursor,
@@ -85,6 +85,8 @@ impl ReadAt for AdmittedSource<'_> {
 /// prefix and enclosing controls to one snapshot before calling. This walk
 /// does not verify an enclosing checksum, unpack a body, or scan after DATA.
 /// `policy` bounds prefix/header bytes, fetched bytes, chunks and work.
+/// Its string limit applies to v2 filenames and keys. Values are skipped
+/// by length and read under the separate [`IndexedAttribute::read`] limit.
 pub fn probe_indexed_nested_summary(
     source: &mut dyn ReadAt,
     nested_len: u64,
@@ -114,15 +116,20 @@ pub fn probe_indexed_nested_summary(
     if head > header_limit {
         return Err(Error::TooLarge);
     }
-    input.pos = 0;
-    let bytes = input.vector(header_end, usize::MAX)?;
-    let parsed = header::read_versioned(&mut ByteReader::new(&bytes), header_limit)?;
-    admission.header(&parsed.header.info, parsed.len)?;
-    if !outer.features.covers(parsed.declared) {
-        return Err(Error::Corrupt(super::FRAME_UNDECLARED));
+    if header_end > nested_len {
+        return Err(Error::Corrupt("truncated image"));
     }
-    let mut rules = Rules::new(parsed.mixed_pages(), false)
-        .with_sequence_items(parsed.declared.contains(Feature::SequenceItems));
+    // The signature and minimal varint are already known. Rewinding would
+    // fetch and charge those bytes twice on a cold or partial prefix.
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(usize::try_from(header_end).map_err(|_| Error::TooLarge)?)
+        .map_err(|_| Error::TooLarge)?;
+    bytes.extend_from_slice(&header::SIGNATURE);
+    crate::put_varint(&mut bytes, head);
+    bytes.extend_from_slice(input.bytes(head as usize)?);
+    let parsed = header::read_versioned(&mut ByteReader::new(&bytes), header_limit)?;
+    let mut rules = super::indexed_probe_rules(&parsed, outer, &admission)?;
     let mut summary = IndexedMetadataSummary {
         info: parsed.header.info,
         orientation: parsed.header.orientation,
@@ -161,7 +168,13 @@ pub fn probe_indexed_nested_summary(
                 return Err(Error::Corrupt("repeated item metadata"));
             }
             attributes_seen = true;
-            read_attributes(&mut input, end, query.attribute, &mut summary)?;
+            read_attributes(
+                &mut input,
+                end,
+                query.attribute,
+                policy.metadata_limits(),
+                &mut summary,
+            )?;
         }
         if &tag == b"sMDT"
             && let Some(selector) = query.structured
@@ -175,10 +188,13 @@ pub fn probe_indexed_nested_summary(
     }
 }
 
-fn read_text(input: &mut Cursor<'_>, max: usize) -> Result<String, Error> {
+fn read_text(input: &mut Cursor<'_>, max: usize, policy_max: u64) -> Result<String, Error> {
     let len = usize::try_from(input.varint()?).map_err(|_| Error::TooLarge)?;
     if !(1..=max).contains(&len) {
         return Err(Error::Corrupt("indexed metadata name length"));
+    }
+    if len as u64 > policy_max {
+        return Err(Error::TooLarge);
     }
     let text = core::str::from_utf8(input.bytes(len)?)
         .map_err(|_| Error::Corrupt("indexed metadata UTF-8"))?;
@@ -193,9 +209,11 @@ fn read_attributes(
     input: &mut Cursor<'_>,
     end: u64,
     key: Option<&str>,
+    limits: crate::MetadataLimits,
     summary: &mut IndexedMetadataSummary,
 ) -> Result<(), Error> {
-    match input.u8()? {
+    let version = input.u8()?;
+    match version {
         1 if end - input.pos > item_metadata::MAX_INDEX_METADATA as u64 => {
             return Err(Error::Corrupt("index metadata size"));
         }
@@ -205,19 +223,33 @@ fn read_attributes(
     if input.pos == end {
         return Ok(());
     }
+    let read_name = |input: &mut Cursor<'_>, v1_max| {
+        if version == 1 {
+            read_text(input, v1_max, u64::MAX)
+        } else {
+            read_text(
+                input,
+                usize::MAX,
+                limits
+                    .max_string_bytes()
+                    .min(limits.max_single_chunk_bytes())
+                    .min(limits.max_metadata_bytes()),
+            )
+        }
+    };
     match input.u8()? {
         0 => {}
-        1 => summary.filename = Some(read_text(input, 4096)?),
+        1 => summary.filename = Some(read_name(input, 4096)?),
         _ => return Err(Error::Corrupt("index filename flag")),
     }
     let count = input.varint()?;
-    if count > 64 {
+    if (version == 1 && count > 64) || count > (end - input.pos) / 3 {
         return Err(Error::Corrupt("too many index attributes"));
     }
     let Some(key) = key else { return Ok(()) };
     let mut previous: Option<String> = None;
     for _ in 0..count {
-        let name = read_text(input, 128)?;
+        let name = read_name(input, 128)?;
         if previous.as_ref().is_some_and(|last| last >= &name) {
             return Err(Error::Corrupt("index attribute order/duplicate"));
         }
@@ -253,9 +285,9 @@ fn read_structured(
     if !matches!(version, 1 | 2) || input.u8()? > 2 {
         return Ok(false);
     }
-    let name = read_text(input, 64)?;
+    let name = read_text(input, 64, u64::MAX)?;
     let instance = if version == 2 {
-        Some(read_text(input, 64)?)
+        Some(read_text(input, 64, u64::MAX)?)
     } else {
         None
     };
@@ -290,6 +322,134 @@ mod tests {
         fn read_exact_at(&mut self, at: u64, out: &mut [u8]) -> Result<(), Error> {
             self.reads.push(at..at + out.len() as u64);
             SliceReader::new(self.file).read_exact_at(at, out)
+        }
+    }
+
+    fn check_v2_map(filename: &str, key: &str, extra: usize) {
+        let info = ImageInfo::new(8, 8, Channels::Gray, SampleType::U8);
+        let mut map = item_metadata::ItemMetadata::default();
+        map.set_filename(Some(filename.into()));
+        for i in 0..extra {
+            map.insert(alloc::format!("a{i}"), Value::Bool(false));
+        }
+        map.insert(key.into(), Value::Unsigned(42));
+        assert!(map.to_bytes().is_err());
+        let mut metadata = Metadata::default();
+        map.write_metadata(&mut metadata).unwrap();
+        let payload = &metadata.chunks[0].data;
+        assert_eq!(payload[0], 2);
+        let mut file = ImiEncoderConfig::lossless()
+            .encode_samples_raw(ImageRef::packed(&[31; 64], &info), &metadata)
+            .unwrap();
+        let outer = crate::v1::header(&file).unwrap();
+        let (_, full) = super::super::probe_indexed_nested(&file, &outer).unwrap();
+        assert_eq!(
+            item_metadata::ItemMetadata::from_metadata(&full).unwrap(),
+            map
+        );
+        let probe = |data: &[u8], prefix, policy| {
+            probe_indexed_nested_summary(
+                &mut SliceReader::new(data),
+                data.len() as u64,
+                &data[..prefix],
+                &outer,
+                IndexedMetadataQuery {
+                    attribute: Some(key),
+                    ..Default::default()
+                },
+                policy,
+            )
+        };
+        for prefix in [0, file.len()] {
+            let summary = probe(&file, prefix, DecodePolicy::default()).unwrap();
+            assert_eq!(summary.filename.as_deref(), Some(filename));
+            let value = summary
+                .attribute
+                .unwrap()
+                .read(&mut SliceReader::new(&file), 9)
+                .unwrap();
+            assert_eq!(value, Value::Unsigned(42));
+        }
+        let limit = filename.len().max(key.len()) as u64 - 1;
+        let limits = crate::MetadataLimits::default().with_max_string_bytes(limit);
+        assert!(matches!(
+            probe(
+                &file,
+                0,
+                DecodePolicy::default().with_metadata_limits(limits)
+            ),
+            Err(Error::TooLarge)
+        ));
+
+        // The same map is outside the v1 grammar, even below 16 KiB.
+        let start = file
+            .windows(payload.len())
+            .position(|w| w == payload)
+            .unwrap();
+        file[start] = 1;
+        assert!(matches!(
+            probe(&file, 0, DecodePolicy::default()),
+            Err(Error::Corrupt(_))
+        ));
+    }
+
+    #[test]
+    fn v2_long_filename() {
+        check_v2_map(&"f".repeat(4097), "z", 0);
+    }
+
+    #[test]
+    fn v2_long_key() {
+        check_v2_map("f", &"z".repeat(129), 0);
+    }
+
+    #[test]
+    fn v2_many_attributes() {
+        check_v2_map("f", "zzz", 64);
+    }
+
+    #[test]
+    fn cached_prefix_never_counts_twice() {
+        let info = ImageInfo::new(8, 8, Channels::Gray, SampleType::U8);
+        let file = ImiEncoderConfig::lossless()
+            .encode_samples_raw(ImageRef::packed(&[31; 64], &info), &Metadata::default())
+            .unwrap();
+        let outer = crate::v1::header(&file).unwrap();
+        let data = file.windows(4).position(|w| w == b"DATA").unwrap();
+        let mut reader = ByteReader::new(&file[data..]);
+        chunks::read_head(&mut reader).unwrap();
+        let budget = data + reader.pos;
+        assert!(matches!(
+            probe_indexed_nested_summary(
+                &mut SliceReader::new(&file),
+                file.len() as u64,
+                &[],
+                &outer,
+                IndexedMetadataQuery::default(),
+                DecodePolicy::default().with_max_input_bytes(budget as u64 - 1),
+            ),
+            Err(Error::TooLarge)
+        ));
+        for prefix in 0..=budget {
+            let mut source = Tracked {
+                file: &file,
+                reads: Vec::new(),
+            };
+            probe_indexed_nested_summary(
+                &mut source,
+                file.len() as u64,
+                &file[..prefix],
+                &outer,
+                IndexedMetadataQuery::default(),
+                DecodePolicy::default().with_max_input_bytes(budget as u64),
+            )
+            .unwrap();
+            let mut end = prefix as u64;
+            for read in source.reads {
+                assert!(read.start >= end);
+                end = read.end;
+            }
+            assert_eq!(end, budget as u64);
         }
     }
 

@@ -1159,7 +1159,7 @@ fn parse_checked_version<'a, const V4: bool>(
     })
 }
 
-fn check_resource_hint_bytes(
+pub(crate) fn check_resource_hint_bytes(
     hint: crate::ResourceHint,
     tag: [u8; 4],
     payload: &[u8],
@@ -1230,16 +1230,6 @@ pub(crate) fn check_resource_hint_extent(
         return Err(Error::Corrupt("metadata exceeds header resource hint"));
     }
     Ok(())
-}
-
-#[cfg(feature = "std")]
-pub(crate) fn check_resource_hint_bytes_pub(
-    hint: crate::ResourceHint,
-    tag: [u8; 4],
-    payload: &[u8],
-    running_total: &mut u64,
-) -> Result<(), Error> {
-    check_resource_hint_bytes(hint, tag, payload, running_total)
 }
 
 pub(crate) fn check_resource_hint_cbor(
@@ -1396,14 +1386,6 @@ impl File<'_> {
 /// rules) in `meta`: an `mCMP` record expanded into the chunk it
 /// compresses, a gain map parsed (kept raw when it does not parse), and
 /// unknown ancillary chunks as [`Chunk`]s.
-pub(crate) fn keep_metadata(
-    meta: &mut crate::Metadata,
-    tag: [u8; 4],
-    payload: &[u8],
-) -> Result<(), Error> {
-    keep_metadata_with_limits(meta, tag, payload, None)
-}
-
 pub(crate) fn keep_metadata_with_limits(
     meta: &mut crate::Metadata,
     tag: [u8; 4],

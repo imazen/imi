@@ -4,12 +4,12 @@ This is a design proposal, not a new wire rule or a claim that IMI is already
 an N-dimensional array container. The existing formats have useful pieces:
 
 - V4 writes `kVAL`. Readers also accept the legacy tag `kVMD`.
-  `kVAL` and imij-set entry metadata share one bounded, flat typed map. It has
-  a filename and up to 64 ordered attributes; values are text, bytes, integer,
+  `kVAL` and imij-set entry metadata share a flat typed map. It has
+  an optional filename and ordered attributes. Values are text, bytes, integer,
   finite f64 or boolean ([SPEC 1.3](../SPEC.md),
   [archive format](../imij-set/FORMAT.md)). The archive can
   filter those entries, but currently scans index leaves.
-- `sMDT` carries a schema name and packed text, JSON or CBOR, up to 16 MiB.
+- `sMDT` carries a schema name and packed text, JSON or CBOR.
   Unknown schemas survive byte-for-byte; the image decoder does not interpret
   their nested contents ([SPEC 1.5](../SPEC.md)).
 - `cALB`, `aXES`, `cORD` and `cATG` have native, validated meanings for
@@ -20,23 +20,24 @@ an N-dimensional array container. The existing formats have useful pieces:
 
 Unified sequence items and mixed pages can carry independent science records.
 One runtime witness stored two CBOR records on each of two sequence items
-and strictly validated item 1 against its earlier reference. Writers allow up
-to 64 distinct `(schema, instance_key)` identities per item. An instance key
+and strictly validated item 1 against its earlier reference. Structured records
+on an item need distinct `(schema, instance_key)` identities. An instance key
 can distinguish multiple records with the same schema. The positional
 `probe_indexed_nested_summary` reads that identity and can select one
 attribute or structured record before DATA. It skips other bodies. The
 `ScienceRecords::from_metadata` helper still expands recognized bodies.
 
 The `kVAL` and archive attribute bodies use the same typed map. Image chunk
-version 1 keeps the archive's 16 KiB body limit. Larger standalone maps use
+version 1 keeps all the archive's limits. Maps exceeding any of them use
 image chunk version 2 and the caller's metadata budget. The archive index
 retains its smaller budget because each entry must fit within a bounded page.
 Legacy image tag `kVMD` uses the same grammar and remains readable.
 
 | Limit | Current boundary |
 |---|---|
-| Image attributes | 16 MiB default payload admission for v2, configurable by the caller. Up to 64 keys, 128 bytes per key and 4 KiB for a filename. |
-| Structured metadata | Up to 64 records and 16 MiB expanded per packed body. Strict validation separately defaults to a combined 16 MiB packed-plus-expanded metadata budget. |
+| Archive attributes and image `kVAL` v1 | 16 KiB body, 64 keys, 128 bytes per key and 4 KiB for a filename. |
+| Image `kVAL` v2 | The image attribute API defaults to a 16 MiB payload limit. The selective probe applies the caller's string limit to filenames and keys and skips values by length. |
+| Structured metadata | Caller limits bound expanded bodies. Sequence defaults (`sDEF`) allow up to 64 distinct structured identities. |
 | Native directory | 16–4,096 records per page, at most 64 KiB per packed or expanded leaf and a configurable 4 MiB default index budget. |
 | Plane set | Defaults to 1,024 planes, 2^46 file bytes and 2^40 pixels per plane. Request and index work have separate limits. |
 | Scoped V4 checks | Default admission is 1,024 descriptors, 128 KiB of parameters and 128 KiB of result widths. |

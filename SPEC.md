@@ -783,19 +783,20 @@ share one per-image slot. The payload starts with version byte 1 or 2, then the 
 filename flag 0/1, optional length-prefixed UTF-8 filename,
 attribute count varint, then ordered unique nonempty UTF-8 keys, type byte and
 value. Types are 0=text and 1=bytes (length-prefixed), 2=u64 LE, 3=i64 LE,
-4=finite IEEE f64 LE, 5=boolean byte 0/1. Keys are at most 128 bytes, filename
-at most 4096 bytes, and there are at most 64 attributes. Names exclude NUL.
+4=finite IEEE f64 LE, 5=boolean byte 0/1. Filenames and keys must be nonempty
+and exclude NUL.
 Empty metadata may have an empty representation
 following the version. Pixel readers may ignore this ancillary record;
 attribute readers reject malformed/duplicate chunks and report unknown versions
 as `Unsupported`.
 
-Version 1 has the imij-set entry-metadata body's 16,384-byte ceiling, excluding
-the version byte. Version 2 uses the same map grammar with the image reader's
-metadata admission policy. The reference image attribute API defaults to
+Version 1 has the imij-set entry-metadata limits of 16,384 body bytes (excluding
+the version byte), 64 attributes, 128 bytes per key and 4096 filename bytes.
+Version 2 uses the same map grammar with the image reader's metadata admission
+policy in place of those four limits. The reference image attribute API defaults to
 16 MiB including the version byte and allows an explicit caller byte limit.
 Aggregate decode and validation metadata budgets also apply. Writers use v1
-when the body fits 16,384 bytes and v2 for larger maps. Archive entry metadata
+when all four limits hold and v2 otherwise. Archive entry metadata
 remains a separately bounded caller-supplied summary.
 
 A positional item reader can skip attribute values by their wire lengths and

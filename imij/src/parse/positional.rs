@@ -50,6 +50,7 @@ impl<'a> Cursor<'a> {
         self.pos = end;
         Ok(())
     }
+    #[cfg(feature = "std")]
     pub fn vector(&mut self, n: u64, limit: usize) -> Result<Vec<u8>, Error> {
         let n = usize::try_from(n).map_err(|_| Error::TooLarge)?;
         if n > limit {
@@ -82,7 +83,13 @@ impl HeadInput for Cursor<'_> {
                 .try_reserve_exact(count)
                 .map_err(|_| Error::TooLarge)?;
             self.buffer.resize(count, 0);
-            self.source.read_exact_at(self.pos, &mut self.buffer)?;
+            // A field can straddle the cached prefix. Fetch only its suffix.
+            let cached = (self.prefix.len() as u64).saturating_sub(self.pos) as usize;
+            if cached != 0 {
+                self.buffer[..cached].copy_from_slice(&self.prefix[self.pos as usize..]);
+            }
+            self.source
+                .read_exact_at(self.pos + cached as u64, &mut self.buffer[cached..])?;
             self.buffer_at = self.pos;
         }
         let start = (self.pos - self.buffer_at) as usize;

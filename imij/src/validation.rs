@@ -636,7 +636,7 @@ impl<S: Read + Write + Seek> Validator<'_, S> {
                     if metadata_bytes > self.limits.max_metadata_bytes {
                         return Err(Error::TooLarge);
                     }
-                    crate::container::keep_metadata(&mut metadata, tag, &bytes)?;
+                    crate::container::keep_metadata_with_limits(&mut metadata, tag, &bytes, None)?;
                 }
                 _ => self.report.opaque_chunks += 1,
             }

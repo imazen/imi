@@ -191,6 +191,26 @@ pub struct IndexedReference<'a> {
     pub stride: usize,
 }
 
+fn indexed_probe_rules(
+    parsed: &crate::parse::header::ParsedHeader,
+    outer: &crate::Header,
+    admission: &impl crate::parse::limits::Admission,
+) -> Result<crate::parse::chunks::Rules, Error> {
+    admission.coding_profile(&parsed.header)?;
+    admission.header(&parsed.header.info, parsed.len)?;
+    if let Some(hint) = parsed.header.resource_hint {
+        admission.resource_hint(&hint)?;
+    }
+    if !outer.features.covers(parsed.declared) {
+        return Err(Error::Corrupt(FRAME_UNDECLARED));
+    }
+    Ok(
+        crate::parse::chunks::Rules::new(parsed.mixed_pages(), false)
+            .with_sequence_items(parsed.declared.contains(Feature::SequenceItems))
+            .with_metadata_limits(admission.metadata_limits()),
+    )
+}
+
 /// Read an indexed item's image declaration and metadata through its DATA
 /// header. The prefix can end immediately after that header. The caller
 /// binds the prefix to the outer file and its index, as for indexed decode.
@@ -199,7 +219,7 @@ pub fn probe_indexed_nested(
     outer: &crate::Header,
 ) -> Result<(ImageInfo, Metadata), Error> {
     use crate::decode_resources::{DecodePolicy, DecodeSession};
-    use crate::parse::chunks::{self, Kind, Rules};
+    use crate::parse::chunks::{self, Kind};
     use crate::parse::limits::Admission;
 
     let session = DecodeSession::new(DecodePolicy::default());
@@ -208,16 +228,14 @@ pub fn probe_indexed_nested(
     let mut input = ByteReader::new(nested_head);
     let parsed =
         crate::parse::header::read_versioned(&mut input, session.v4_resume().header_limit())?;
-    admission.header(&parsed.header.info, parsed.len)?;
-    if !outer.features.covers(parsed.declared) {
-        return Err(Error::Corrupt(FRAME_UNDECLARED));
-    }
+    let mut rules = indexed_probe_rules(&parsed, outer, &admission)?;
+    let limits = admission.metadata_limits();
+    let mut hint_total_raw = 0;
     let mut metadata = Metadata {
         orientation: parsed.header.orientation,
+        resource_hint: parsed.header.resource_hint,
         ..Metadata::default()
     };
-    let mut rules = Rules::new(parsed.mixed_pages(), false)
-        .with_sequence_items(parsed.declared.contains(Feature::SequenceItems));
     loop {
         let (tag, len) = chunks::read_head(&mut input)?;
         admission.chunk_start()?;
@@ -232,10 +250,16 @@ pub fn probe_indexed_nested(
                 if kind.has_body_rules(&tag) {
                     rules.identity(tag, body)?;
                 }
+                if let Some(hint) = metadata.resource_hint {
+                    container::check_resource_hint_bytes(hint, tag, body, &mut hint_total_raw)?;
+                }
                 admission.chunk(tag, body)?;
-                chunks::record(tag, body)?;
+                chunks::record_with_limits(tag, body, limits)?;
+                if let Some(hint) = metadata.resource_hint {
+                    container::check_resource_hint_cbor(hint, tag, body, limits)?;
+                }
                 if kind == Kind::Meta {
-                    container::keep_metadata(&mut metadata, tag, body)?;
+                    container::keep_metadata_with_limits(&mut metadata, tag, body, limits)?;
                 }
             }
         }

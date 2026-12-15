@@ -848,7 +848,7 @@ async fn read_file<R: Input, A: crate::parse::limits::Admission>(
                 rules.identity(tag, &payload)?;
             }
             if let Some(hint) = header.resource_hint {
-                container::check_resource_hint_bytes_pub(hint, tag, &payload, &mut hint_total_raw)?;
+                container::check_resource_hint_bytes(hint, tag, &payload, &mut hint_total_raw)?;
             }
             admission.chunk(tag, &payload)?;
             chunks::record_with_limits(tag, &payload, metadata_limits)?;

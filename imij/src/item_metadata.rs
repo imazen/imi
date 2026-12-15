@@ -53,13 +53,13 @@ pub enum Value {
 
 /// Optional application metadata on an image/item or in an archive index.
 /// Index values are caller-provided summaries, not authoritative blob metadata.
-/// Keys are unique, nonempty UTF-8 strings of at most 128 bytes. Both
-/// representations allow up to 64 attributes. An archive index entry is
-/// limited to 16 KiB. Image chunks use the image metadata byte policy.
+/// Keys are unique, nonempty UTF-8 strings. Archive entries and v1 image
+/// chunks allow 64 attributes, 128-byte keys and a 4096-byte filename in a
+/// 16 KiB body. V2 image chunks use the caller's metadata limits.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct ItemMetadata {
-    /// Display/search name, at most 4096 UTF-8 bytes. Never an extraction path.
+    /// Display/search name. Never an extraction path.
     pub(crate) filename: Option<String>,
     pub(crate) attributes: BTreeMap<String, Value>,
 }

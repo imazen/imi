@@ -813,6 +813,10 @@ fn header_resource_hint_roundtrip_admission_and_anti_deception() {
     assert_eq!(hdr.resource_hint, Some(hint));
     // Default probe uses WebUntrusted 16 MiB budget -> O(1) TooLarge!
     assert_eq!(imij::probe(&file), Err(Error::TooLarge.into()));
+    assert_eq!(
+        imij::probe_indexed_nested(&file, &hdr),
+        Err(Error::TooLarge)
+    );
 
     // 2. O(1) header-time Error::TooLarge under WebUntrusted, passes under LocalTrusted / Unbounded.
     let mut web_session = DecodeSession::new(
@@ -856,6 +860,10 @@ fn header_resource_hint_roundtrip_admission_and_anti_deception() {
         .unwrap();
     assert!(matches!(
         imij::decode(&deceptive_file).map_err(|err| err.decompose().0),
+        Err(Error::Corrupt("metadata exceeds header resource hint"))
+    ));
+    assert!(matches!(
+        imij::probe_indexed_nested(&deceptive_file, &hdr),
         Err(Error::Corrupt("metadata exceeds header resource hint"))
     ));
     let mut sess = DecodeSession::new(
@@ -915,6 +923,10 @@ fn header_resource_hint_roundtrip_admission_and_anti_deception() {
         imij::decode(&bad_cbor_file).map_err(|err| err.decompose().0),
         Err(Error::Corrupt("metadata exceeds header resource hint"))
     ));
+    assert!(matches!(
+        imij::probe_indexed_nested(&bad_cbor_file, &hdr),
+        Err(Error::Corrupt("metadata exceeds header resource hint"))
+    ));
     // Truthful max_cbor_depth = 4 passes cleanly.
     let ok_cbor_meta = {
         let mut _m = Metadata::default();
@@ -967,4 +979,32 @@ fn header_resource_hint_roundtrip_admission_and_anti_deception() {
             .map_err(|err| err.decompose().0),
         Err(Error::Corrupt(_))
     ));
+}
+
+#[test]
+fn indexed_summary_applies_hint_before_fetching_metadata() {
+    let info = ImageInfo::new(4, 3, Channels::Gray, SampleType::U8);
+    let hint = ResourceHint::new().with_total_metadata_raw_bytes(4096);
+    let mut meta = Metadata::default().with_resource_hint(hint);
+    meta.set_icc(Some(vec![1; 128]));
+    let file = ImiEncoderConfig::lossless()
+        .encode_samples(ImageRef::packed(&[9; 12], &info), &meta)
+        .unwrap();
+    let outer = imij::header(&file).unwrap();
+    let probe = |source: &[u8], max| {
+        imij::probe_indexed_nested_summary(
+            &mut imij::planes::SliceReader::new(source),
+            file.len() as u64,
+            &[],
+            &outer,
+            imij::IndexedMetadataQuery::default(),
+            DecodePolicy::default().with_max_metadata_bytes(max),
+        )
+    };
+    let header = file
+        .windows(4)
+        .position(|w| w == b"iCCP" || w == b"mCMP")
+        .unwrap();
+    assert!(matches!(probe(&file[..header], 4095), Err(Error::TooLarge)));
+    assert_eq!(probe(&file, 4096).unwrap().info, info);
 }
