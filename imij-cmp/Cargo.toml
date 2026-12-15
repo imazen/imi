@@ -15,7 +15,7 @@ jxl-encoder = { version = "0.3.4", default-features = false, features = ["std", 
 zenjxl-decoder = { version = "0.4.0", features = ["threads"] }
 # zenavif main with the zenav1-svt (pure-Rust SVT-AV1) encode backend; decode
 # is rav1d-safe.
-zenavif = { git = "https://github.com/imazen/zenavif", rev = "b5be33bd244e48187dd4a0b3a1605876109b0640", features = ["zenav1-svt"] }
+zenavif = { git = "https://github.com/imazen/zenavif", rev = "3460d91b1a3a10fd6167f5cda317dac5a41100f4", features = ["zenav1-svt"] }
 zenpng = { version = "0.2.0", features = ["_dev"] }
 zenpixels = "0.6.0"
 zenpixels-convert = "0.6.1"
@@ -31,7 +31,7 @@ archmage = "0.9.33"
 
 zenjpeg = { version = "0.9.0", features = ["__test-utils"] }
 cvvdp = "0.1.0"
-# Awaits crates.io vmaf + zenavif 0.2 (zencodec 0.2) + jxl-encoder (with_fast_decode).
+# VMAF is unpublished. Keep the comparator on its recorded metric revision.
 vmaf = { git = "https://github.com/imazen/zenmetrics.git", rev = "85953482b22ba4203cc7edff302eeaf669b45226" }
 zenyuv = "=0.1.3"
 serde = { version = "1", features = ["derive"] }
@@ -42,7 +42,7 @@ kamadak-exif = "0.6.1"
 
 [patch.crates-io]
 # zenavif's unpublished 0.2.0 muxer (zenavif's own workspace patches it the same way).
-zenavif-serialize = { git = "https://github.com/imazen/zenavif", rev = "b5be33bd244e48187dd4a0b3a1605876109b0640" }
+zenavif-serialize = { git = "https://github.com/imazen/zenavif", rev = "3460d91b1a3a10fd6167f5cda317dac5a41100f4" }
 
 [profile.release]
 debug = 1

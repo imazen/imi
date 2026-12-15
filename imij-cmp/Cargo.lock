@@ -3,6 +3,15 @@
 version = 4
 
 [[package]]
+name = "aho-corasick"
+version = "1.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c982642fa9e8606056828ee9a8505737230110bb1099153c79efe865c59d12ba"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "aligned"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -37,9 +46,9 @@ dependencies = [
 
 [[package]]
 name = "almost-enough"
-version = "0.4.4"
+version = "0.4.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a2040cad221332dbe816267e6f2b55032f53a297ceb4d97f8e612df471aa6dbc"
+checksum = "1a21c2c51df646d0b968287162262608d29a13571cda4e314976c9ff49e99080"
 dependencies = [
  "enough",
 ]
@@ -338,7 +347,7 @@ dependencies = [
  "rayon",
  "serde_json",
  "zenpixels 0.6.0",
- "zenpixels-convert 0.6.1",
+ "zenpixels-convert",
 ]
 
 [[package]]
@@ -430,22 +439,22 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "garb"
-version = "0.2.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b968bb36272be4662f264fd123e96915e7dd51c8ca529c2d35f621817ff4207"
-dependencies = [
- "archmage",
- "bytemuck",
- "paste",
-]
-
-[[package]]
-name = "garb"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5ce29d5e0ef3d0073d8925ac410f010313e7a402436b0cbbf7e42eec95f751c1"
 dependencies = [
  "archmage",
+]
+
+[[package]]
+name = "generator"
+version = "0.8.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f4c75492d92a9ef4d26223a3d35070a9a652e5ad0c8bec7af0fdea63797c344"
+dependencies = [
+ "libc",
+ "log",
+ "windows-link 0.101.0",
 ]
 
 [[package]]
@@ -566,7 +575,7 @@ dependencies = [
  "zenjpeg 0.9.0",
  "zenjxl-decoder",
  "zenpixels 0.6.0",
- "zenpixels-convert 0.6.1",
+ "zenpixels-convert",
  "zenpng",
  "zensim",
  "zenyuv 0.1.3",
@@ -648,6 +657,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "lazy_static"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
+
+[[package]]
 name = "leb128"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -674,6 +689,15 @@ name = "libm"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
+
+[[package]]
+name = "likely_stable"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d61f7017d8abea1fc23ff7f01a8147b2656dea3aeb24d519aab6e2177eaf671c"
+dependencies = [
+ "rustc_version",
+]
 
 [[package]]
 name = "linear-srgb"
@@ -721,6 +745,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
+name = "loom"
+version = "0.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1611ddbf89dc6ae42cfbd51fc207836140130257646eab8d6d2fb16577db2d2"
+dependencies = [
+ "cfg-if",
+ "generator",
+ "scoped-tls",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "loop9"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -753,6 +790,15 @@ checksum = "c97530899f0a93eebffd5e8a9ce8e733e35236e7349ada63ad4126142014bf45"
 dependencies = [
  "archmage",
  "rustversion",
+]
+
+[[package]]
+name = "matchers"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d1525a2a28c7f4fa0fc98bb91ae755d1e2d1505079e05539e35bc876b5d65ae9"
+dependencies = [
+ "regex-automata",
 ]
 
 [[package]]
@@ -814,6 +860,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0676bb32a98c1a483ce53e500a81ad9c3d5b3f7c920c28c24e9cb0980d0b5bc8"
 
 [[package]]
+name = "nu-ansi-term"
+version = "0.50.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
+dependencies = [
+ "windows-sys",
+]
+
+[[package]]
 name = "num-derive"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -871,14 +926,8 @@ dependencies = [
  "libc",
  "redox_syscall",
  "smallvec",
- "windows-link",
+ "windows-link 0.2.1",
 ]
-
-[[package]]
-name = "paste"
-version = "1.0.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
 name = "pastey"
@@ -891,6 +940,12 @@ name = "pastey"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
+
+[[package]]
+name = "pin-project-lite"
+version = "0.2.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "ppv-lite86"
@@ -987,18 +1042,19 @@ dependencies = [
 
 [[package]]
 name = "rav1d-disjoint-mut"
-version = "0.3.1"
-source = "git+https://github.com/imazen/rav1d-safe?rev=e73811f5d4dad81b75195ca18554fd8a5df19515#e73811f5d4dad81b75195ca18554fd8a5df19515"
+version = "0.4.1"
+source = "git+https://github.com/imazen/rav1d-safe?rev=95f219b9619691d5c18c3cb8c969c349753922ae#95f219b9619691d5c18c3cb8c969c349753922ae"
 dependencies = [
  "aligned",
- "aligned-vec",
+ "loom",
+ "spin",
  "zerocopy",
 ]
 
 [[package]]
 name = "rav1d-safe"
-version = "0.6.0"
-source = "git+https://github.com/imazen/rav1d-safe?rev=e73811f5d4dad81b75195ca18554fd8a5df19515#e73811f5d4dad81b75195ca18554fd8a5df19515"
+version = "0.8.0"
+source = "git+https://github.com/imazen/rav1d-safe?rev=95f219b9619691d5c18c3cb8c969c349753922ae#95f219b9619691d5c18c3cb8c969c349753922ae"
 dependencies = [
  "aligned",
  "archmage",
@@ -1008,9 +1064,11 @@ dependencies = [
  "cc",
  "cfg-if",
  "enough",
+ "how-far",
+ "likely_stable",
  "nasm-rs",
  "parking_lot",
- "paste",
+ "pastey 0.2.3",
  "rav1d-disjoint-mut",
  "raw-cpuid",
  "safe_unaligned_simd",
@@ -1059,6 +1117,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "regex-automata"
+version = "0.4.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41d60ef07df457506a0a1a2073112eb4aae5733dbd2813c3da77d1b0fd441158"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-syntax",
+]
+
+[[package]]
+name = "regex-syntax"
+version = "0.8.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
 name = "rgb"
 version = "0.8.53"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1074,6 +1149,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "rustc_version"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
+dependencies = [
+ "semver",
 ]
 
 [[package]]
@@ -1111,10 +1195,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f9c874fb993656d484725d58fbfddb39dfcf98ebcadc1a1d09568aa6b39bafba"
 
 [[package]]
+name = "scoped-tls"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1cf6437eb19a8f4a6cc0f7dca544973b0b78843adbfeb3683d1a94a0024a294"
+
+[[package]]
 name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "semver"
+version = "1.0.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "serde"
@@ -1168,6 +1264,15 @@ dependencies = [
  "cfg-if",
  "cpufeatures",
  "digest",
+]
+
+[[package]]
+name = "sharded-slab"
+version = "0.1.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f40ca3c46823713e0d4209592e8d6e826aa57e928f09752619fc696c499637f6"
+dependencies = [
+ "lazy_static",
 ]
 
 [[package]]
@@ -1267,6 +1372,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "thread_local"
+version = "1.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
+dependencies = [
+ "cfg-if",
+]
+
+[[package]]
 name = "tinyvec"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1277,6 +1391,54 @@ name = "to_method"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c7c4ceeeca15c8384bbc3e011dbd8fccb7f068a440b752b7d9b32ceb0ca0e2e8"
+
+[[package]]
+name = "tracing"
+version = "0.1.45"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9261c4c33832b1ab2d4467efefbcb48b616461db0bc85dbbb398ef8058d71e77"
+dependencies = [
+ "pin-project-lite",
+ "tracing-core",
+]
+
+[[package]]
+name = "tracing-core"
+version = "0.1.37"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
+dependencies = [
+ "valuable",
+]
+
+[[package]]
+name = "tracing-log"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee855f1f400bd0e5c02d150ae5de3840039a3f54b025156404e34c23c03f47c3"
+dependencies = [
+ "log",
+ "once_cell",
+ "tracing-core",
+]
+
+[[package]]
+name = "tracing-subscriber"
+version = "0.3.24"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e98ad6ef3fc67ef03a0d0907ced80cb96de58862a9bcca4cb7b97405178c213"
+dependencies = [
+ "matchers",
+ "nu-ansi-term",
+ "once_cell",
+ "regex-automata",
+ "sharded-slab",
+ "smallvec",
+ "thread_local",
+ "tracing",
+ "tracing-core",
+ "tracing-log",
+]
 
 [[package]]
 name = "typenum"
@@ -1298,22 +1460,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ultrahdr-core"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d65bd22a90785bb7360076b599ffbc201aef2c5817d2e5f37f37357829d476e"
-dependencies = [
- "bytemuck",
- "enough",
- "half",
- "linear-srgb 0.6.12",
- "thiserror",
- "wide",
- "zencodec 0.1.26",
- "zenpixels 0.2.16",
-]
-
-[[package]]
 name = "unicode-ident"
 version = "1.0.26"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1331,6 +1477,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "valuable"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
+
+[[package]]
 name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1339,7 +1491,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "vmaf"
 version = "0.1.0"
-source = "git+https://github.com/imazen/zenmetrics.git?rev=d8b1dec57745c58c260821b27e5e200ba2732ac7#d8b1dec57745c58c260821b27e5e200ba2732ac7"
+source = "git+https://github.com/imazen/zenmetrics.git?rev=85953482b22ba4203cc7edff302eeaf669b45226#85953482b22ba4203cc7edff302eeaf669b45226"
 dependencies = [
  "serde_json",
  "zenmetrics-abstractions",
@@ -1428,12 +1580,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
 
 [[package]]
+name = "windows-link"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
+
+[[package]]
 name = "windows-sys"
 version = "0.61.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -1453,20 +1611,23 @@ dependencies = [
 
 [[package]]
 name = "zenav1-svt"
-version = "0.1.0"
-source = "git+https://github.com/imazen/zenav1-svt?rev=2255a34264de6052651ae9f448e461abbcd5df9e#2255a34264de6052651ae9f448e461abbcd5df9e"
+version = "0.1.1"
+source = "git+https://github.com/imazen/zenav1-svt?rev=9fd4828241509c50cb749ded42c65800a4b6c08a#9fd4828241509c50cb749ded42c65800a4b6c08a"
 dependencies = [
  "almost-enough",
  "enough",
+ "how-far",
+ "whereat",
  "zenav1-svt-dsp",
  "zenav1-svt-encoder",
  "zenav1-svt-types",
+ "zenpixels 0.6.0",
 ]
 
 [[package]]
 name = "zenav1-svt-dsp"
 version = "0.1.0"
-source = "git+https://github.com/imazen/zenav1-svt?rev=2255a34264de6052651ae9f448e461abbcd5df9e#2255a34264de6052651ae9f448e461abbcd5df9e"
+source = "git+https://github.com/imazen/zenav1-svt?rev=9fd4828241509c50cb749ded42c65800a4b6c08a#9fd4828241509c50cb749ded42c65800a4b6c08a"
 dependencies = [
  "archmage",
  "magetypes",
@@ -1475,61 +1636,64 @@ dependencies = [
 
 [[package]]
 name = "zenav1-svt-encoder"
-version = "0.1.0"
-source = "git+https://github.com/imazen/zenav1-svt?rev=2255a34264de6052651ae9f448e461abbcd5df9e#2255a34264de6052651ae9f448e461abbcd5df9e"
+version = "0.1.1"
+source = "git+https://github.com/imazen/zenav1-svt?rev=9fd4828241509c50cb749ded42c65800a4b6c08a#9fd4828241509c50cb749ded42c65800a4b6c08a"
 dependencies = [
  "almost-enough",
  "archmage",
+ "bytemuck",
  "enough",
  "magetypes",
  "smallvec",
  "whereat",
  "zenav1-svt-dsp",
  "zenav1-svt-types",
+ "zenpixels 0.6.0",
 ]
 
 [[package]]
 name = "zenav1-svt-types"
 version = "0.1.0"
-source = "git+https://github.com/imazen/zenav1-svt?rev=2255a34264de6052651ae9f448e461abbcd5df9e#2255a34264de6052651ae9f448e461abbcd5df9e"
+source = "git+https://github.com/imazen/zenav1-svt?rev=9fd4828241509c50cb749ded42c65800a4b6c08a#9fd4828241509c50cb749ded42c65800a4b6c08a"
 dependencies = [
  "enough",
  "whereat",
+ "zenpixels 0.6.0",
 ]
 
 [[package]]
 name = "zenavif"
 version = "0.2.0"
-source = "git+https://github.com/imazen/zenavif?rev=b5be33bd244e48187dd4a0b3a1605876109b0640#b5be33bd244e48187dd4a0b3a1605876109b0640"
+source = "git+https://github.com/imazen/zenavif?rev=3460d91b1a3a10fd6167f5cda317dac5a41100f4#3460d91b1a3a10fd6167f5cda317dac5a41100f4"
 dependencies = [
  "almost-enough",
  "archmage",
  "bytemuck",
  "enough",
  "imgref",
- "linear-srgb 0.6.12",
+ "linear-srgb 0.7.1",
  "log",
  "magetypes",
  "rav1d-safe",
  "rgb",
  "safe_unaligned_simd",
  "thiserror",
- "ultrahdr-core 0.5.0",
  "whereat",
- "yuv",
  "zenav1-svt",
  "zenavif-parse",
- "zenavif-serialize 0.2.0 (git+https://github.com/imazen/zenavif?rev=b5be33bd244e48187dd4a0b3a1605876109b0640)",
+ "zenavif-serialize",
  "zencodec 0.2.0",
- "zenpixels 0.2.16",
- "zenpixels-convert 0.2.16",
+ "zencodec-coroutine",
+ "zenmeta",
+ "zenpixels 0.6.0",
+ "zenpixels-convert",
  "zenravif",
 ]
 
 [[package]]
 name = "zenavif-parse"
 version = "0.7.0"
-source = "git+https://github.com/imazen/zenavif?rev=b5be33bd244e48187dd4a0b3a1605876109b0640#b5be33bd244e48187dd4a0b3a1605876109b0640"
+source = "git+https://github.com/imazen/zenavif?rev=3460d91b1a3a10fd6167f5cda317dac5a41100f4#3460d91b1a3a10fd6167f5cda317dac5a41100f4"
 dependencies = [
  "arrayvec",
  "bitreader",
@@ -1545,16 +1709,7 @@ dependencies = [
 [[package]]
 name = "zenavif-serialize"
 version = "0.2.0"
-source = "git+https://github.com/imazen/zenavif?rev=98c8a5011e1ac573770a8889a8b5a4a68587de90#98c8a5011e1ac573770a8889a8b5a4a68587de90"
-dependencies = [
- "arrayvec",
- "whereat",
-]
-
-[[package]]
-name = "zenavif-serialize"
-version = "0.2.0"
-source = "git+https://github.com/imazen/zenavif?rev=b5be33bd244e48187dd4a0b3a1605876109b0640#b5be33bd244e48187dd4a0b3a1605876109b0640"
+source = "git+https://github.com/imazen/zenavif?rev=3460d91b1a3a10fd6167f5cda317dac5a41100f4#3460d91b1a3a10fd6167f5cda317dac5a41100f4"
 dependencies = [
  "arrayvec",
  "whereat",
@@ -1583,6 +1738,18 @@ dependencies = [
  "how-far",
  "spin",
  "whereat",
+ "zenpixels 0.6.0",
+]
+
+[[package]]
+name = "zencodec-coroutine"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7bcbf9ff2659ff4fef4867952c4471ef1c6b0e6580b88d99353df3b627feb01f"
+dependencies = [
+ "enough",
+ "spin",
+ "zencodec 0.2.0",
  "zenpixels 0.6.0",
 ]
 
@@ -1625,7 +1792,7 @@ dependencies = [
  "safe_unaligned_simd",
  "thiserror",
  "tinyvec",
- "ultrahdr-core 0.4.1",
+ "ultrahdr-core",
  "whereat",
  "wide",
  "yuv",
@@ -1643,7 +1810,7 @@ dependencies = [
  "archmage",
  "bytemuck",
  "enough",
- "garb 0.3.0",
+ "garb",
  "how-far",
  "imgref",
  "linear-srgb 0.7.1",
@@ -1719,7 +1886,7 @@ dependencies = [
 [[package]]
 name = "zenmetrics-abstractions"
 version = "0.0.1"
-source = "git+https://github.com/imazen/zenmetrics.git?rev=d8b1dec57745c58c260821b27e5e200ba2732ac7#d8b1dec57745c58c260821b27e5e200ba2732ac7"
+source = "git+https://github.com/imazen/zenmetrics.git?rev=85953482b22ba4203cc7edff302eeaf669b45226#85953482b22ba4203cc7edff302eeaf669b45226"
 dependencies = [
  "bytemuck",
  "enough",
@@ -1756,25 +1923,6 @@ dependencies = [
 
 [[package]]
 name = "zenpixels-convert"
-version = "0.2.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf516a64a98f08fa2aa19e86f1389e49894f750441044d65369687cf88a1b8dd"
-dependencies = [
- "archmage",
- "bytemuck",
- "garb 0.2.8",
- "libm",
- "linear-srgb 0.6.12",
- "magetypes",
- "once_cell",
- "paste",
- "rgb",
- "whereat",
- "zenpixels 0.2.16",
-]
-
-[[package]]
-name = "zenpixels-convert"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba6cb037b9ac2b1813d3e389d001555d8b76255957ebfb83c87479e319e1ef69"
@@ -1782,7 +1930,7 @@ dependencies = [
  "archmage",
  "bytemuck",
  "enough",
- "garb 0.3.0",
+ "garb",
  "how-far",
  "libm",
  "linear-srgb 0.7.1",
@@ -1803,7 +1951,7 @@ dependencies = [
  "archmage",
  "bytemuck",
  "enough",
- "garb 0.3.0",
+ "garb",
  "how-far",
  "imgref",
  "linear-srgb 0.7.1",
@@ -1818,7 +1966,7 @@ dependencies = [
  "zenflate",
  "zenmeta",
  "zenpixels 0.6.0",
- "zenpixels-convert 0.6.1",
+ "zenpixels-convert",
  "zenquant",
 ]
 
@@ -1841,7 +1989,7 @@ dependencies = [
 [[package]]
 name = "zenrav1e"
 version = "0.2.0"
-source = "git+https://github.com/imazen/zenrav1e?rev=1447c200fd083916c69ac72c1335079ba4624b2e#1447c200fd083916c69ac72c1335079ba4624b2e"
+source = "git+https://github.com/imazen/zenrav1e?rev=7302935a9ca83f9ccdd82419008f2174a792bd83#7302935a9ca83f9ccdd82419008f2174a792bd83"
 dependencies = [
  "aligned-vec",
  "arbitrary",
@@ -1852,6 +2000,7 @@ dependencies = [
  "built",
  "cfg-if",
  "enough",
+ "how-far",
  "interpolate_name",
  "itertools",
  "libfuzzer-sys",
@@ -1874,15 +2023,16 @@ dependencies = [
 [[package]]
 name = "zenravif"
 version = "0.2.0"
-source = "git+https://github.com/imazen/cavif-rs?rev=7f55b540fdf40ee9b37a7060c8d327747e842345#7f55b540fdf40ee9b37a7060c8d327747e842345"
+source = "git+https://github.com/imazen/zenavif?rev=3460d91b1a3a10fd6167f5cda317dac5a41100f4#3460d91b1a3a10fd6167f5cda317dac5a41100f4"
 dependencies = [
  "almost-enough",
+ "how-far",
  "imgref",
  "loop9",
  "quick-error",
  "rgb",
  "whereat",
- "zenavif-serialize 0.2.0 (git+https://github.com/imazen/zenavif?rev=98c8a5011e1ac573770a8889a8b5a4a68587de90)",
+ "zenavif-serialize",
  "zenrav1e",
 ]
 
