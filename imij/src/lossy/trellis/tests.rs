@@ -599,6 +599,8 @@ fn huf_trellis_limits() {
 
 #[test]
 fn shared_prefix_and_pruning_match_the_plain_search() {
+    // Token permutations are process-wide. Keep tiers stable from detection through use.
+    let _tokens = archmage::testing::lock_token_testing();
     let mut seed = 5u64;
     for (dense, s1) in [
         (0.45, 14.5),

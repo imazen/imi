@@ -1,5 +1,6 @@
 use super::*;
 use alloc::vec::Vec;
+use zenpixels::{PixelFormat, PixelView};
 
 // Exercise the available caller-buffer API in each build. The no_std codec
 // has no public threaded entry point; its scalar/SIMD checks still run here.
@@ -33,34 +34,15 @@ pub(crate) fn test_image(w: u32, h: u32, seed: u32) -> Vec<u8> {
     px
 }
 
-/// SSIMULACRA2 of 8-bit sRGB (`nch` 3) or gray (`nch` 1) samples.
-fn ssim2(a: &[u8], b: &[u8], w: u32, nch: usize) -> f64 {
-    let (w, h) = (w as usize, a.len() / nch / w as usize);
-    let r = if nch == 1 {
-        fast_ssim2::compute_ssimulacra2(imgref::Img::new(a, w, h), imgref::Img::new(b, w, h))
-    } else {
-        let (pa, pb) = (a.as_chunks::<3>().0, b.as_chunks::<3>().0);
-        fast_ssim2::compute_ssimulacra2(imgref::Img::new(pa, w, h), imgref::Img::new(pb, w, h))
-    };
-    r.unwrap()
-}
-
-/// SSIMULACRA2 of native-endian 16-bit RGB samples, read as sRGB.
-fn ssim2_16(a: &[u8], b: &[u8], w: u32) -> f64 {
-    let px = |s: &[u8]| -> Vec<[u16; 3]> {
-        s.as_chunks::<6>()
-            .0
-            .iter()
-            .map(|p| core::array::from_fn(|c| u16::from_ne_bytes([p[2 * c], p[2 * c + 1]])))
-            .collect()
-    };
-    let (pa, pb) = (px(a), px(b));
-    let (w, h) = (w as usize, pa.len() / w as usize);
-    fast_ssim2::compute_ssimulacra2(
-        imgref::Img::new(&pa[..], w, h),
-        imgref::Img::new(&pb[..], w, h),
-    )
-    .unwrap()
+/// Compare packed sRGB samples in their original precision.
+fn ssim2(a: &[u8], b: &[u8], w: u32, format: PixelFormat) -> f64 {
+    let stride = w as usize * format.bytes_per_pixel();
+    assert_eq!(a.len(), b.len());
+    assert_eq!(a.len() % stride, 0);
+    let h = u32::try_from(a.len() / stride).unwrap();
+    let source = PixelView::new(a, w, h, stride, format.clone()).unwrap();
+    let decoded = PixelView::new(b, w, h, stride, format).unwrap();
+    fast_ssim2::compute_ssimulacra2(&source, &decoded).unwrap()
 }
 
 fn roundtrip(w: u32, h: u32, cfg: &LossyConfig) -> (Vec<u8>, Vec<u8>, usize) {
@@ -80,7 +62,7 @@ fn quality_increases_with_q() {
         for q in [30.0, 60.0, 90.0, 100.0, 108.0] {
             let cfg = LossyConfig::new(q).with_color(color);
             let (a, b, n) = roundtrip(160, 96, &cfg);
-            let p = ssim2(&a, &b, 160, 3);
+            let p = ssim2(&a, &b, 160, PixelFormat::RGB8_SRGB);
             assert!(p > last - 1.0, "{color:?} q{q}: ssim2 {p} after {last}");
             last = p;
             if q >= 100.0 {
@@ -104,7 +86,7 @@ fn odd_sizes_and_stripes() {
         for sb in [1, 3, 8] {
             let cfg = LossyConfig::new(92.0).with_stripe_block_rows(sb);
             let (a, b, _) = roundtrip(w, h, &cfg);
-            let p = ssim2(&a, &b, w, 3);
+            let p = ssim2(&a, &b, w, PixelFormat::RGB8_SRGB);
             // This content scores ~57-58 at q92 when a side is <= 70 px
             // (steep gradients and edge texture per pixel); ~97 on thin strips.
             assert!(p > 50.0, "{w}x{h} sb{sb}: ssim2 {p}");
@@ -329,7 +311,7 @@ fn sixteen_bit_roundtrip() {
             };
             let (di, out) = crate::v1::decode(&enc).unwrap();
             assert_eq!(di.sample, SampleType::U16);
-            let p = ssim2_16(&px, &out, w);
+            let p = ssim2(&px, &out, w, PixelFormat::RGB16_SRGB);
             // Monotone in q, except 1x1: one DC sample per channel, where
             // nearly equal steps (q90 vs q100 under the jpegli DC base) round
             // either way by chance.
@@ -557,7 +539,7 @@ fn gray_and_alpha_layouts() {
             }
             // Gray stays close to the source (integer samples).
             if ch == Channels::Gray && sample == SampleType::U8 {
-                let p = ssim2(&px, &out, w, 1);
+                let p = ssim2(&px, &out, w, PixelFormat::GRAY8_SRGB);
                 assert!(p > 90.0, "gray: ssim2 {p}");
             }
             let (a, b) = both(&enc);
@@ -597,7 +579,7 @@ fn adaptive_quantization() {
         assert!(f.has_aq());
     }
     let (_, out) = crate::v1::decode(&enc).unwrap();
-    let p = ssim2(&px, &out, w, 3);
+    let p = ssim2(&px, &out, w, PixelFormat::RGB8_SRGB);
     assert!(p > 70.0, "aq: ssim2 {p}");
     let (a, b) = both(&enc);
     assert_eq!(a.unwrap(), b.unwrap());
@@ -1295,8 +1277,11 @@ fn caller_aq_map() {
         let fine = enc(&fine).unwrap();
         assert!(fine.len() > unit.len());
         let (_, fine_px) = crate::v1::decode(&fine).unwrap();
-        assert!(ssim2(&px, &fine_px, w, 3) > ssim2(&px, &plain_px, w, 3));
-        assert!(ssim2(&px, &out, w, 3) > 30.0);
+        assert!(
+            ssim2(&px, &fine_px, w, PixelFormat::RGB8_SRGB)
+                > ssim2(&px, &plain_px, w, PixelFormat::RGB8_SRGB)
+        );
+        assert!(ssim2(&px, &out, w, PixelFormat::RGB8_SRGB) > 30.0);
     }
     // Wrong length, a zero code, or a map together with the activity rule.
     for (map, gamma) in [

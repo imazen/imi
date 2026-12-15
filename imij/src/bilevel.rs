@@ -527,6 +527,8 @@ mod tests {
 
     #[test]
     fn every_tier_matches_the_definition() {
+        // Token permutations are process-wide. Keep tiers stable from detection through use.
+        let _tokens = archmage::testing::lock_token_testing();
         let mut checked = 0;
         for kind in 0..8 {
             for &(w, h, hs, lanes) in &[

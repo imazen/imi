@@ -1807,6 +1807,8 @@ mod tests {
     /// decoded differently; the files are the encoder's, unchanged).
     #[test]
     fn fast_tiers_match_the_reference() {
+        // Token permutations are process-wide. Keep tiers stable from detection through use.
+        let _tokens = archmage::testing::lock_token_testing();
         let mut checked = 0;
         for n in [2u32, 3, 4, 5, 9, 17, 32] {
             for &(w, h) in &[
@@ -1912,6 +1914,7 @@ mod tests {
     /// never repeat; a bitmap with padding bits set is rejected.
     #[test]
     fn typical_rows_every_decoder_and_tier() {
+        let _tokens = archmage::testing::lock_token_testing();
         let mut checked = 0;
         for n in [2u32, 3, 7, 32] {
             for &(w, h) in &[(1, 1), (5, 9), (17, 40), (64, 70), (233, 37), (515, 20)] {
@@ -1980,6 +1983,7 @@ mod tests {
     /// every fast decoder (and fast-kernel tier) reproduce every image.
     #[test]
     fn rank_variant_roundtrip() {
+        let _tokens = archmage::testing::lock_token_testing();
         for n in [2u32, 3, 5, 9, 17, 32] {
             for &(w, h) in &[(1, 1), (3, 7), (17, 9), (40, 33), (233, 21), (300, 70)] {
                 let px = image(w, h, n, (n as u64) * 31 + w as u64 * 3 + h as u64);

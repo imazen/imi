@@ -178,6 +178,8 @@ fn kernel_decode(
 /// back from the SPEC reference and from every kernel tier.
 #[test]
 fn tiers_and_reference_reconstruct_the_encoder_planes() {
+    // Token permutations are process-wide. Keep tiers stable from detection through use.
+    let _tokens = archmage::testing::lock_token_testing();
     let mut checked = 0;
     for n in [1usize, 2, 3, 4, 5, 9, 17, 64, 256] {
         for &(gw, rows) in &[

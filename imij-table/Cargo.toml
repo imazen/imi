@@ -33,6 +33,6 @@ rayon = "1.12.0"
 whereat = "0.1.5"
 
 # Strictly optional Apache Arrow interop (never enabled in default features).
-arrow-array = { version = "59.3.3", default-features = false, optional = true }
-arrow-buffer = { version = "59.3.3", default-features = false, optional = true }
-arrow-schema = { version = "59.3.3", default-features = false, optional = true }
+arrow-array = { version = "60.2.0", default-features = false, optional = true }
+arrow-buffer = { version = "60.2.0", default-features = false, optional = true }
+arrow-schema = { version = "60.2.0", default-features = false, optional = true }
