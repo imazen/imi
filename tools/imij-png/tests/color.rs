@@ -37,10 +37,9 @@ fn legacy_policy_and_precedence() {
     assert_eq!((c.color_primaries, c.transfer_characteristics), (9, 16));
     assert!(m.icc.is_none());
     let origin = m.color_origin().unwrap().unwrap();
-    assert_eq!(origin.icc.as_deref(), Some(&[1, 2, 3][..]));
-    assert_eq!(origin.cicp, p.cicp);
-    assert_eq!(origin.color_authority, zenpixels::ColorAuthority::Cicp);
-    assert_eq!(origin.provenance, zenpixels::ColorProvenance::Cicp);
+    assert_eq!(origin.icc().map(AsRef::as_ref), Some(&[1, 2, 3][..]));
+    assert_eq!(origin.cicp(), p.cicp);
+    assert_eq!(origin.kind(), zenpixels::OriginKind::IccAndCicp);
     p.cicp.as_mut().unwrap().full_range = false;
     assert!(color_metadata(&p).is_err());
 }
@@ -114,6 +113,6 @@ fn legacy_and_assumed_origins_are_distinct_from_active_cicp() {
     assert_eq!(active, imij::Cicp::SRGB);
     assert_eq!(
         meta.color_origin().unwrap(),
-        Some(zenpixels::ColorOrigin::from_gama_chrm())
+        Some(zenpixels::ColorOrigin::gama_chrm())
     );
 }

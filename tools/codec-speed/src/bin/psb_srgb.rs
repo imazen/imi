@@ -3,10 +3,9 @@
 #![forbid(unsafe_code)]
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
-use zenpixels_convert::cms::PluggableCms;
-use zenpixels_convert::cms_moxcms::MoxCms;
-use zenpixels_convert::{ColorProfileSource, ConvertOptions, NamedProfile, PixelFormat};
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+#[path = "../icc.rs"]
+mod icc;
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 fn u32be(b: &[u8]) -> u32 {
     u32::from_be_bytes(b.try_into().unwrap())
 }
@@ -83,15 +82,7 @@ fn main() -> Result<()> {
     }
     let mut source = File::open(&a[1])?;
     let (width, height, offset, icc) = header(&mut source)?;
-    let mut transform = MoxCms
-        .build_source_transform(
-            ColorProfileSource::Icc(&icc),
-            ColorProfileSource::Named(NamedProfile::Srgb),
-            PixelFormat::Rgb8,
-            PixelFormat::Rgb8,
-            &ConvertOptions::permissive(),
-        )
-        .ok_or("CMS declined")??;
+    let transform = icc::rgb_to_srgb(&icc)?;
     let mut profile = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -118,7 +109,7 @@ fn main() -> Result<()> {
                 input[x * 3 + channel as usize] = v;
             }
         }
-        transform.transform_row(&input, &mut output, width);
+        transform.transform_row(&input, &mut output, width)?;
         out.write_all(&output)?;
         if y % 4096 == 0 {
             eprintln!("converted {y}/{height} rows");

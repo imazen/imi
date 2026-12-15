@@ -8,13 +8,14 @@
 #![allow(unsafe_code)]
 
 use crate::{Codec, RGB8};
-use zencodec::encode::DynEncoder;
-use zenpixels::PixelSlice;
+use zencodec::encode::{DynEncodeJob, DynRowEncoder, EncodeDeclaration};
+use zenpixels::PixelView;
 
 /// One encode: the encoder, then (after `finish` or a one-shot encode) the
 /// remaining bytes.
 pub struct Session {
-    encoder: Option<Box<dyn DynEncoder>>,
+    job: Option<Box<dyn DynEncodeJob + Send>>,
+    encoder: Option<Box<dyn DynRowEncoder>>,
     tail: Vec<u8>,
     tail_sent: usize,
 }
@@ -31,14 +32,12 @@ pub unsafe extern "C" fn sh_new(codec: *const u8, codec_len: usize, width: u32) 
     let Some(codec) = std::str::from_utf8(name).ok().and_then(Codec::parse) else {
         return std::ptr::null_mut();
     };
-    match codec.encoder(width) {
-        Ok(enc) => Box::into_raw(Box::new(Session {
-            encoder: Some(enc),
-            tail: Vec::new(),
-            tail_sent: 0,
-        })),
-        Err(_) => std::ptr::null_mut(),
-    }
+    Box::into_raw(Box::new(Session {
+        job: Some(codec.job(width)),
+        encoder: None,
+        tail: Vec::new(),
+        tail_sent: 0,
+    }))
 }
 
 /// `begin`: the lag in rows when output streams, -1 when it arrives at
@@ -50,10 +49,15 @@ pub unsafe extern "C" fn sh_new(codec: *const u8, codec_len: usize, width: u32) 
 pub unsafe extern "C" fn sh_begin(s: *mut Session, width: u32, height: u32) -> i64 {
     // SAFETY: the caller guarantees a live session.
     let s = unsafe { &mut *s };
-    match s.encoder.as_mut().map(|e| e.begin(width, height, RGB8)) {
-        Some(Ok(t)) => t.lag_rows().map_or(-1, i64::from),
-        _ => -2,
-    }
+    let Some(job) = s.job.take() else {
+        return -2;
+    };
+    let Ok(encoder) = job.into_row_encoder(&EncodeDeclaration::new(width, height, RGB8)) else {
+        return -2;
+    };
+    let lag = encoder.plan().timing.lag_rows().map_or(-1, i64::from);
+    s.encoder = Some(encoder);
+    lag
 }
 
 /// Push `rows` rows of RGB8 (`stride` bytes apart, `len` bytes in all) of a
@@ -72,7 +76,7 @@ pub unsafe extern "C" fn sh_push(
 ) -> i32 {
     // SAFETY: the caller guarantees a live session and `len` bytes.
     let (s, px) = unsafe { (&mut *s, std::slice::from_raw_parts(pixels, len)) };
-    let Ok(slice) = PixelSlice::new(px, width, rows, stride, RGB8) else {
+    let Ok(slice) = PixelView::new(px, width, rows, stride, RGB8) else {
         return -1;
     };
     match s.encoder.as_mut().map(|e| e.push_rows(slice)) {
@@ -147,10 +151,10 @@ pub unsafe extern "C" fn sh_encode(
 ) -> i32 {
     // SAFETY: the caller guarantees a live session and `len` bytes.
     let (s, px) = unsafe { (&mut *s, std::slice::from_raw_parts(pixels, len)) };
-    let Ok(slice) = PixelSlice::new(px, width, height, stride, RGB8) else {
+    let Ok(slice) = PixelView::new(px, width, height, stride, RGB8) else {
         return -1;
     };
-    match s.encoder.take().map(|e| e.encode(slice)) {
+    match s.job.take().map(|job| job.into_encoder()?.encode(slice)) {
         Some(Ok(out)) => {
             s.tail = out.into_vec();
             s.tail_sent = 0;

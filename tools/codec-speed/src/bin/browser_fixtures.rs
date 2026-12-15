@@ -67,7 +67,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_max_memory(1 << 30),
         &Unstoppable,
     )?;
-    if decoded.pixels.copy_to_contiguous_bytes() != raw {
+    if !decoded.pixels.as_view().tight_bytes_eq(&raw) {
         return Err("PNG lossless mismatch".into());
     }
     Ok(())

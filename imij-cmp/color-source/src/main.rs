@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
-use zenpixels_convert::{ColorPrimaries, ColorPrimariesExt, TransferFunction, TransferFunctionExt};
+use zenpixels_convert::{GamutMatrix, Primaries, SampleLayout};
 const REVIEWED_ICC_SHA256: &str =
     "b5ff90cbab6d61fe6b6fe7bc9be835bd92838c02754ed606af7814353f801903";
 fn hash(p: &[u8]) -> String {
@@ -32,7 +32,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::write(Path::new(&args[2]).with_extension("icc"), icc)?;
     let adapter = reviewed_adapter(icc)?;
     let identification = "exact reviewed 8029 ICC hash; RGB/XYZ matrix-shaper near Display P3, three sRGB parametric curves, no LUT/chad/unknown tags; exact source ICC coefficients used";
-    let original = decoded.pixels.copy_to_contiguous_bytes();
+    if decoded.pixels.format().layout() != SampleLayout::RGB8 {
+        return Err("requires RGB8".into());
+    }
+    let original = decoded.pixels.into_vec::<u8>()?;
     let sw = decoded.info.width;
     let sh = decoded.info.height;
     if decoded.info.bit_depth != 8 || original.len() != sw as usize * sh as usize * 3 {
@@ -89,7 +92,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &zenpng::PngDecodeConfig::default(),
         &enough::Unstoppable,
     )?;
-    if roundtrip.pixels.copy_to_contiguous_bytes() != corrected
+    if !roundtrip.pixels.as_view().tight_bytes_eq(&corrected)
         || roundtrip.info.icc_profile.is_some()
     {
         return Err("converted PNG roundtrip/metadata differs".into());
@@ -99,7 +102,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::write(output.join("source-srgb.rgb8"), &corrected)?;
     let png_path = output.join("8029-p3-to-srgb-clipped.png");
     fs::write(&png_path, &encoded)?;
-    let result = json!({"class":entry["class"],"family":"8029-p3-to-srgb-clipped","original_family":entry["family"],"path":png_path,"sha256":hash(&encoded),"source_width":w,"source_height":h,"crop":{"x":0,"y":0,"width":w,"height":h},"original_entry":entry,"original_icc_sha256":hash(icc),"original_crop_sha256":hash(&input),"corrected_rgb_sha256":hash(&corrected),"conversion":{"source":"Display P3 D65 with sRGB transfer","target":"sRGB BT.709 D65 with sRGB transfer","icc_identification":identification,"implementation":"explicit ICC matrix/TRC adapter; zenpixels-convert gamut and precise transfer routines", "clipped_channel_samples":clipped_channels,"icc_max_named_colorant_deviation":adapter.max_deviation,"clip_out_of_gamut":true,"quantization":"RGB8","resize":false,"order":"exact crop then per-pixel conversion"}});
+    let result = json!({"class":entry["class"],"family":"8029-p3-to-srgb-clipped","original_family":entry["family"],"path":png_path,"sha256":hash(&encoded),"source_width":w,"source_height":h,"crop":{"x":0,"y":0,"width":w,"height":h},"original_entry":entry,"original_icc_sha256":hash(icc),"original_crop_sha256":hash(&input),"corrected_rgb_sha256":hash(&corrected),"conversion":{"source":"Display P3 D65 with sRGB transfer","target":"sRGB BT.709 D65 with sRGB transfer","icc_identification":identification,"implementation":"explicit ICC matrix/TRC adapter; zenpixels-convert gamut and linear-srgb precise transfer", "clipped_channel_samples":clipped_channels,"icc_max_named_colorant_deviation":adapter.max_deviation,"clip_out_of_gamut":true,"quantization":"RGB8","resize":false,"order":"exact crop then per-pixel conversion"}});
     fs::write(
         output.join("entry.json"),
         serde_json::to_vec_pretty(&result)?,
@@ -133,10 +136,10 @@ fn convert_pixel(source: [u8; 3], adapter: &IccAdapter) -> ([u8; 3], usize) {
             p[3] * x + p[6]
         } as f32;
     }
-    zenpixels_convert::apply_matrix_f32(&mut linear, &adapter.matrix);
+    let linear = GamutMatrix::from_rows(adapter.matrix).apply(linear);
     let clips = linear.iter().filter(|x| !(0.0..=1.0).contains(*x)).count();
     let pixel = linear.map(|x| {
-        (TransferFunction::Srgb.delinearize(x.clamp(0.0, 1.0)) * 255.0)
+        (linear_srgb::precise::linear_to_srgb(x.clamp(0.0, 1.0)) * 255.0)
             .round()
             .clamp(0.0, 255.0) as u8
     });
@@ -214,7 +217,9 @@ fn validate_p3_matrix_trc(data: &[u8]) -> Result<IccAdapter, Box<dyn std::error:
     };
     let a = mul(&bradford, d65);
     let b = mul(&bradford, white);
-    let p3 = ColorPrimaries::DisplayP3.to_xyz_matrix().ok_or_else(fail)?;
+    let p3 = GamutMatrix::to_xyz(Primaries::DisplayP3)
+        .ok_or_else(fail)?
+        .rows();
     let mut colorants = [[0f64; 3]; 3];
     let mut max_deviation = 0f64;
     for (c, key) in [b"rXYZ", b"gXYZ", b"bXYZ"].into_iter().enumerate() {
@@ -278,7 +283,9 @@ fn validate_p3_matrix_trc(data: &[u8]) -> Result<IccAdapter, Box<dyn std::error:
     if tags.contains_key(b"chad".as_slice()) {
         return Err("unrecognized ICC chad route requires CMS".into());
     }
-    let srgb = ColorPrimaries::Bt709.from_xyz_matrix().ok_or_else(fail)?;
+    let srgb = GamutMatrix::from_xyz(Primaries::Bt709)
+        .ok_or_else(fail)?
+        .rows();
     let mut matrix = [[0f32; 3]; 3];
     for c in 0..3 {
         let cone = mul(

@@ -31,7 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if w < SIDE || h < SIDE || src.info.bit_depth != 8 || src.info.color_type != 2 {
             return Err("expected an RGB8 photograph at least 1024 square".into());
         }
-        let full = src.pixels.copy_to_contiguous_bytes();
+        let full = src.pixels.into_vec::<u8>()?;
         assert_eq!(full.len(), w * h * 3);
         let x = (w - SIDE) / 2;
         let y = (h - SIDE) / 2;
@@ -145,7 +145,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         &Unstoppable,
                     )?
                     .pixels
-                    .copy_to_contiguous_bytes(),
+                    .into_vec::<u8>()?,
                     _ => unreachable!(),
                 };
                 assert_eq!(pixels.len(), raw.len());

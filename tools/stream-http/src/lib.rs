@@ -1,23 +1,24 @@
 //! End-to-end streaming encode over HTTP.
 //!
 //! One codec table ([`Codec`]), one source image ([`Source`]) and one encode
-//! loop ([`stream_encode`] for zencodec's `begin`/`pending_output`,
+//! loop ([`stream_encode`] for zencodec's row startup and `pending_output`,
 //! [`one_shot`] for `encode`), shared by the Rust server (`bin/server.rs`),
 //! the load client (`bin/client.rs`) and the C ABI the ASP.NET server loads
-//! (`ffi.rs`). Every encoder is reached through `DynEncoder`, as a
-//! codec-agnostic server would.
+//! (`ffi.rs`). Both routes use zencodec's type-erased encode job.
 
 #![deny(unsafe_code)]
 
 pub mod ffi;
 
-use zencodec::encode::{DynEncoder, EncodeJob, EncoderConfig, OutputTiming};
-use zenpixels::{PixelDescriptor, PixelSlice};
+use zencodec::encode::{
+    DynEncodeJob, DynRowEncoder, EncodeDeclaration, EncodeJob, EncoderConfig, OutputTiming,
+};
+use zenpixels::{PixelFormat, PixelView};
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
 /// RGB8 sRGB, the only layout the bench feeds.
-pub const RGB8: PixelDescriptor = PixelDescriptor::RGB8_SRGB;
+pub const RGB8: PixelFormat = PixelFormat::RGB8_SRGB;
 
 /// Working-storage allowance for the IMIJ row encoders.
 const IMIJ_WORKING: usize = 64 << 20;
@@ -86,8 +87,8 @@ impl Codec {
         }
     }
 
-    /// A fresh encoder for a `width`-wide image.
-    pub fn encoder(self, width: u32) -> Result<Box<dyn DynEncoder>, Error> {
+    /// A fresh encode job for a `width`-wide image.
+    pub fn job(self, width: u32) -> Box<dyn DynEncodeJob + Send> {
         use zenpng::{Compression, DowncastFlags, PngEncoderConfig};
         let png = |effort| {
             PngEncoderConfig::new()
@@ -97,27 +98,27 @@ impl Codec {
         };
         let jpeg =
             zenjpeg::JpegEncoderConfig::ycbcr(85.0, zenjpeg::encoder::ChromaSubsampling::Quarter);
-        Ok(match self {
+        match self {
             Codec::ImijQuick => imij::ImiEncoderConfig::quick()
                 .with_row_groups(Some(imij::RowGroups::new(width, 1, IMIJ_WORKING)))
                 .job()
-                .dyn_encoder()?,
+                .into_dyn_job(),
             Codec::ImijGroup => imij::ImiEncoderConfig::default()
                 .with_row_groups(Some(imij::RowGroups::new(width, 1, IMIJ_WORKING)))
                 .job()
-                .dyn_encoder()?,
+                .into_dyn_job(),
             Codec::JpegFixed => jpeg
                 .with_progressive(false)
                 .with_huffman(false)
                 .job()
-                .dyn_encoder()?,
-            Codec::JpegDefault => jpeg.job().dyn_encoder()?,
-            Codec::PngE0 => png(0).job().dyn_encoder()?,
-            Codec::PngE1 => png(1).job().dyn_encoder()?,
-            Codec::PngE5 => png(5).job().dyn_encoder()?,
-            Codec::Ppm => zenbitmaps::PnmEncoderConfig::new().job().dyn_encoder()?,
-            Codec::Qoi => zenbitmaps::QoiEncoderConfig::new().job().dyn_encoder()?,
-        })
+                .into_dyn_job(),
+            Codec::JpegDefault => jpeg.job().into_dyn_job(),
+            Codec::PngE0 => png(0).job().into_dyn_job(),
+            Codec::PngE1 => png(1).job().into_dyn_job(),
+            Codec::PngE5 => png(5).job().into_dyn_job(),
+            Codec::Ppm => zenbitmaps::PnmEncoderConfig::new().job().into_dyn_job(),
+            Codec::Qoi => zenbitmaps::QoiEncoderConfig::new().job().into_dyn_job(),
+        }
     }
 }
 
@@ -146,15 +147,13 @@ impl Source {
                 .decode()?
         };
         let px = out.pixels();
-        if px.descriptor().layout() != RGB8.layout()
-            || px.descriptor().channel_type() != RGB8.channel_type()
-        {
-            return Err(format!("decoded {:?}, want RGB8", px.descriptor()).into());
+        if px.format().layout() != RGB8.layout() {
+            return Err(format!("decoded {:?}, want RGB8", px.format()).into());
         }
         Ok(Source {
             width: px.width(),
-            height: px.rows(),
-            pixels: px.contiguous_bytes().into_owned(),
+            height: px.height(),
+            pixels: out.into_buffer().into_vec::<u8>()?,
         })
     }
 
@@ -181,11 +180,11 @@ impl Source {
     }
 
     /// Rows `y..y + rows` of the top-left `width`-wide crop.
-    pub fn rows(&self, width: u32, y: u32, rows: u32) -> PixelSlice<'_> {
+    pub fn rows(&self, width: u32, y: u32, rows: u32) -> PixelView<'_> {
         let stride = self.stride();
         let start = y as usize * stride;
         let end = start + (rows as usize - 1) * stride + width as usize * 3;
-        PixelSlice::new(&self.pixels[start..end], width, rows, stride, RGB8)
+        PixelView::new(&self.pixels[start..end], width, rows, stride, RGB8)
             .expect("crop within the source")
     }
 
@@ -195,9 +194,8 @@ impl Source {
     }
 }
 
-/// Encode the `width` x `height` crop through `begin`/`push_rows`/
-/// `pending_output`, `strip` rows per push, handing every pending byte to
-/// `sink` as soon as it exists. Returns `begin`'s timing and the bytes sent.
+/// Encode the `width` x `height` crop, passing pending bytes to `sink` at
+/// startup and after every `strip` rows. Returns the plan timing and bytes sent.
 pub fn stream_encode(
     codec: Codec,
     src: &Source,
@@ -205,10 +203,12 @@ pub fn stream_encode(
     strip: u32,
     sink: &mut dyn FnMut(&[u8]) -> Result<(), Error>,
 ) -> Result<(OutputTiming, u64), Error> {
-    let mut enc = codec.encoder(width)?;
-    let timing = enc.begin(width, height, RGB8)?;
+    let mut enc = codec
+        .job(width)
+        .into_row_encoder(&EncodeDeclaration::new(width, height, RGB8))?;
+    let timing = enc.plan().timing;
     let mut sent = 0u64;
-    let mut drain = |enc: &mut Box<dyn DynEncoder>| -> Result<(), Error> {
+    let mut drain = |enc: &mut dyn DynRowEncoder| -> Result<(), Error> {
         let pending = enc.pending_output();
         if !pending.is_empty() {
             let n = pending.len();
@@ -218,12 +218,12 @@ pub fn stream_encode(
         }
         Ok(())
     };
-    drain(&mut enc)?;
+    drain(enc.as_mut())?;
     let mut y = 0;
     while y < height {
         let rows = strip.min(height - y);
         enc.push_rows(src.rows(width, y, rows))?;
-        drain(&mut enc)?;
+        drain(enc.as_mut())?;
         y += rows;
     }
     let tail = enc.finish()?;
@@ -233,6 +233,6 @@ pub fn stream_encode(
 
 /// One-shot `encode` of the `width` x `height` crop.
 pub fn one_shot(codec: Codec, src: &Source, (width, height): (u32, u32)) -> Result<Vec<u8>, Error> {
-    let enc = codec.encoder(width)?;
+    let enc = codec.job(width).into_encoder()?;
     Ok(enc.encode(src.rows(width, 0, height))?.into_vec())
 }

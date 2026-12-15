@@ -1,14 +1,15 @@
 //! Exact rendered-sample export through the typed zenpng encoder.
 use crate::TranscodeError;
 use enough::{Stop, Unstoppable};
-use imij::ImiEncoderConfig;
+use how_far::{SharedPulse, StopOnly};
 use imij::codec::{DecodeConfig, DecodedFrameMetadata, DecodedMetadata};
 use imij::{Error, ImageInfo, Metadata, SampleType};
 use std::borrow::Cow;
 use zencodec::decode::{AnimationFrameDecoder, Decode, DecodeJob, DecoderConfig};
 use zencodec::encode::{AnimationFrameEncoder, EncodeJob, Encoder, EncoderConfig};
-use zencodec::{ColorEmitPolicy, MetadataPolicy, ResourceLimits, StopToken};
-use zenpixels::PixelSlice;
+use zencodec::{ColorEmitPolicy, MetadataPolicy, ResourceLimits};
+use zenmeta::exif::{Exif, TextEncoding};
+use zenpixels::{ColorSpace, PixelFormat, PixelView, RenderingIntent};
 
 /// Reusable PNG compression settings for exact U8/U16 image export.
 /// Samples are never quantized, color-converted, unpremultiplied or rescaled.
@@ -49,15 +50,15 @@ impl ExportConfig {
 pub struct ExportJob {
     config: ExportConfig,
     limits: ResourceLimits,
-    stop: Option<StopToken>,
+    stop: Option<SharedPulse>,
 }
 impl ExportJob {
     pub fn with_limits(mut self, limits: ResourceLimits) -> Self {
         self.limits = limits;
         self
     }
-    pub fn with_stop(mut self, stop: StopToken) -> Self {
-        self.stop = Some(stop);
+    pub fn with_stop(mut self, stop: impl Stop + 'static) -> Self {
+        self.stop = Some(SharedPulse::new(StopOnly::new(stop)));
         self
     }
     /// Borrow an IMI still or animation. Pages require a separate export per page.
@@ -81,7 +82,7 @@ impl ExportJob {
     fn decode_job(&self) -> imij::codec::DecodeRequest {
         let mut job = self.config.decode.clone().job().with_limits(self.limits);
         if let Some(stop) = &self.stop {
-            job = job.with_stop(stop.clone());
+            job = job.with_pulse(stop.clone());
         }
         job
     }
@@ -103,14 +104,14 @@ impl ExportJob {
         if let Some(exif) = &meta.exif {
             // Preserve opaque EXIF bytes when its orientation agrees. Rewriting
             // arbitrary camera offsets requires an explicit metadata edit policy.
-            let parsed = zencodec::exif::Exif::parse(exif)
-                .ok_or(Error::Unsupported("malformed EXIF in PNG export"))?;
+            let parsed =
+                Exif::parse(exif).ok_or(Error::Unsupported("malformed EXIF in PNG export"))?;
             if parsed.orientation().unwrap_or_default() != orientation {
                 return Err(Error::Unsupported("IMIJ/EXIF orientation disagreement").into());
             }
             metadata = metadata.with_exif(exif.as_slice());
         } else if orientation != zencodec::Orientation::Identity {
-            let mut exif = zencodec::exif::Exif::new(zencodec::exif::TextEncoding::Ascii);
+            let mut exif = Exif::new(TextEncoding::Ascii);
             exif.set_orientation(orientation);
             metadata = metadata.with_exif(exif.to_bytes());
         }
@@ -154,14 +155,15 @@ impl ExportJob {
             .with_unknown_chunks(unknowns);
         let mut job = config
             .job()
-            .with_metadata_policy(metadata, MetadataPolicy::PreserveExact)
-            .with_policy(
-                zencodec::encode::EncodePolicy::none()
-                    .with_color(ColorEmitPolicy::Verbatim),
+            .try_with_metadata_policy(metadata, MetadataPolicy::PreserveExact)
+            .map_err(TranscodeError::Png)?
+            .try_with_policy(
+                zencodec::encode::EncodePolicy::none().with_color(ColorEmitPolicy::Verbatim),
             )
+            .map_err(png_error)?
             .with_limits(self.limits);
         if let Some(stop) = &self.stop {
-            job = job.with_stop(stop.clone());
+            job = job.with_pulse(stop.clone());
         }
         Ok(job)
     }
@@ -191,6 +193,7 @@ impl Exporter<'_> {
                 .extras::<DecodedFrameMetadata>()
                 .ok_or(Error::Corrupt("missing native frame metadata"))?
                 .clone();
+            let format = export_format(first.pixels().format(), &metadata.metadata)?;
             let mut encoder = self
                 .job
                 .encode_job(&metadata.image, &metadata.metadata)?
@@ -201,7 +204,7 @@ impl Exporter<'_> {
                 .animation_frame_encoder()
                 .map_err(png_error)?;
             encoder
-                .push_frame_timed(detached(first.pixels())?, first.duration(), None)
+                .push_frame_exact(detached(first.pixels(), &format)?, first.duration(), None)
                 .map_err(png_error)?;
             while let Some(frame) = decoder.render_next_frame_owned(None)? {
                 self.job.check()?;
@@ -214,7 +217,7 @@ impl Exporter<'_> {
                     );
                 }
                 encoder
-                    .push_frame_timed(detached(frame.pixels())?, frame.duration(), None)
+                    .push_frame_exact(detached(frame.pixels(), &format)?, frame.duration(), None)
                     .map_err(png_error)?;
             }
             encoder.finish(None).map_err(png_error)?
@@ -230,11 +233,12 @@ impl Exporter<'_> {
             let metadata = decoded
                 .extras::<DecodedMetadata>()
                 .ok_or(Error::Corrupt("missing native image metadata"))?;
+            let format = export_format(decoded.pixels().format(), &metadata.metadata)?;
             self.job
                 .encode_job(&metadata.image, &metadata.metadata)?
                 .encoder()
                 .map_err(png_error)?
-                .encode(detached(decoded.pixels())?)
+                .encode(detached(decoded.pixels(), &format)?)
                 .map_err(png_error)?
         };
         self.job.check()?;
@@ -249,17 +253,35 @@ fn png_error(error: impl std::error::Error + Send + Sync + 'static) -> Transcode
     TranscodeError::Png(Box::new(error))
 }
 
-// Metadata is resolved once above. Do not let an IMI ICC fallback CICP from
-// the pixel context re-enter the PNG encoder and override the authoritative ICC.
-fn detached(pixels: PixelSlice<'_>) -> Result<PixelSlice<'_>, TranscodeError> {
-    PixelSlice::new(
-        pixels.as_strided_bytes(),
-        pixels.width(),
-        pixels.rows(),
-        pixels.stride(),
-        pixels.descriptor(),
+// An explicit IMI ICC describes the stored codes even when the decoded view
+// carries the file header's fallback CICP. Bind that ICC to the PNG input view.
+fn export_format(format: &PixelFormat, meta: &Metadata) -> Result<PixelFormat, TranscodeError> {
+    let Some(icc) = &meta.icc else {
+        return Ok(format.clone());
+    };
+    let color = ColorSpace::from_icc(
+        icc.as_slice().into(),
+        format.alpha(),
+        RenderingIntent::default(),
     )
-    .map_err(|_| Error::InvalidInput("PNG export pixel layout").into())
+    .map_err(png_error)?;
+    PixelFormat::new(format.layout(), color).map_err(png_error)
+}
+
+// Build the PNG input from the stored sample rows with the selected active
+// color. Historical color provenance stays in the IMI metadata.
+fn detached<'a>(
+    pixels: PixelView<'a>,
+    format: &'a PixelFormat,
+) -> Result<PixelView<'a>, TranscodeError> {
+    if format.layout() != pixels.format().layout() {
+        return Err(Error::InvalidInput("PNG export pixel layout").into());
+    }
+    let (bytes, stride) = pixels
+        .as_strided()
+        .ok_or(Error::InvalidInput("PNG export pixel layout"))?;
+    PixelView::new(bytes, pixels.width(), pixels.height(), stride, format)
+        .map_err(|_| Error::InvalidInput("PNG export pixel layout").into())
 }
 
 fn validate(image: &ImageInfo, meta: &Metadata) -> Result<(), TranscodeError> {

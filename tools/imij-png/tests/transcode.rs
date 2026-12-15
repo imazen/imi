@@ -86,7 +86,7 @@ fn check(bytes: &[u8]) -> imij_png::TranscodeOutput {
         (png.pixels.width(), png.pixels.height())
     );
     for y in 0..info.height {
-        let row = png.pixels.as_slice().row(y).to_vec();
+        let row = png.pixels.row(y).to_vec();
         assert_eq!(
             &raw[y as usize * info.row_bytes()..(y as usize + 1) * info.row_bytes()],
             row
@@ -180,7 +180,7 @@ fn adam7_odd_edges_and_exact_hdr_orientation() {
             }
         }
     }
-    let mut exif = zencodec::exif::Exif::default();
+    let mut exif = zenmeta::exif::Exif::new(zenmeta::exif::TextEncoding::Ascii);
     exif.set_orientation(zencodec::Orientation::Rotate90);
     let cll = [0xff, 0xff, 0xff, 0xff, 0, 0, 0, 1];
     let mut mdcv = vec![0; 24];
@@ -295,11 +295,12 @@ fn apng_canvases_disposals_blend_timing_and_distinct_fallback() {
             let poster =
                 zenpng::decode(&input, &zenpng::PngDecodeConfig::default(), &Unstoppable).unwrap();
             let out = transcode(&input, &config(), &Unstoppable).unwrap();
-            let still = imij::decode(out.fallback.as_ref().unwrap()).unwrap().1;
+            let (still_info, still) = imij::decode(out.fallback.as_ref().unwrap()).unwrap();
+            let row_bytes = still_info.row_bytes();
             for y in 0..3 {
                 assert_eq!(
-                    &still[y * poster.pixels.stride()..(y + 1) * poster.pixels.stride()],
-                    poster.pixels.as_slice().row(y as u32)
+                    &still[y * row_bytes..(y + 1) * row_bytes],
+                    poster.pixels.row(y as u32)
                 );
             }
             let mut native = imij::FrameDecoder::new(&out.image).unwrap();
@@ -321,7 +322,7 @@ fn apng_canvases_disposals_blend_timing_and_distinct_fallback() {
                     .decode_into(&mut canvas, info.row_bytes(), 1)
                     .unwrap();
                 for y in 0..3 {
-                    let row = frame.pixels.as_slice().row(y).to_vec();
+                    let row = frame.pixels.row(y).to_vec();
                     assert_eq!(
                         &canvas[y as usize * info.row_bytes()..(y as usize + 1) * info.row_bytes()],
                         row
@@ -398,7 +399,7 @@ fn precision_policy_limits_and_cancellation_are_explicit() {
 
 #[test]
 fn zencodec_job_limits_and_owned_cancellation() {
-    use zencodec::{ResourceLimits, StopToken, ThreadingPolicy};
+    use zencodec::{ResourceLimits, ThreadingPolicy};
     let source = png(2, 2, 8, 0, 0, &scan(&[1, 2, 3, 4], 2), &[]);
     for limits in [
         ResourceLimits::default().with_max_input_bytes(1),
@@ -427,7 +428,7 @@ fn zencodec_job_limits_and_owned_cancellation() {
     let result = reusable
         .clone()
         .job()
-        .with_stop(StopToken::new(Unstoppable))
+        .with_stop(Unstoppable)
         .with_limits(
             ResourceLimits::default()
                 .with_max_pixels(4)
@@ -464,10 +465,7 @@ fn zencodec_job_limits_and_owned_cancellation() {
         }
     }
     assert!(matches!(
-        reusable
-            .job()
-            .with_stop(StopToken::new(Cancel))
-            .transcoder(&source),
+        reusable.job().with_stop(Cancel).transcoder(&source),
         Err(imij_png::TranscodeError::Stopped(
             enough::StopReason::Cancelled
         ))
@@ -483,10 +481,7 @@ fn job_keeps_timeout_reason() {
         }
     }
     assert!(matches!(
-        config()
-            .job()
-            .with_stop(zencodec::StopToken::new(Timeout))
-            .transcoder(&[]),
+        config().job().with_stop(Timeout).transcoder(&[]),
         Err(imij_png::TranscodeError::Stopped(
             enough::StopReason::TimedOut
         ))
@@ -557,7 +552,7 @@ fn unknown_safe_ancillary_chunks_keep_idat_side_unsafe_dropped() {
     );
     for y in 0..3u32 {
         assert_eq!(
-            exported.pixels.as_slice().row(y).to_vec(),
+            exported.pixels.row(y).to_vec(),
             raw[y as usize * 21..(y as usize + 1) * 21]
         );
     }

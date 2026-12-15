@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
-use zenresize::{Filter, PixelDescriptor, ResizeConfig, StreamingResize};
+use zenresize::{Filter, PixelFormat, ResizeConfig, StreamingResize};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const TW: u32 = 512;
 const TH: u32 = 256;
@@ -317,7 +317,7 @@ fn levels(mut raster: Raster, out: &Path, rasters_only: bool) -> Result<()> {
         let mut raw = BufWriter::new(fresh(&rawpath)?);
         let config = ResizeConfig::builder(raster.width, raster.height, w, h)
             .filter(Filter::Lanczos)
-            .format(PixelDescriptor::RGB8_SRGB)
+            .format(PixelFormat::RGB8_SRGB)
             .linear()
             .build();
         let mut resize = StreamingResize::new(&config);
@@ -594,7 +594,7 @@ fn main() -> Result<()> {
     let qh = h.div_ceil(4);
     let config = ResizeConfig::builder(w, h, qw, qh)
         .filter(Filter::Lanczos)
-        .format(PixelDescriptor::RGB8_SRGB)
+        .format(PixelFormat::RGB8_SRGB)
         .linear()
         .build();
     let mut resize = StreamingResize::new(&config);

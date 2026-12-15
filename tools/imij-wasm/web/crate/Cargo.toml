@@ -42,8 +42,8 @@ imij-set = { path = "../../../../imij-set", default-features = false, optional =
 # js-sys 0.3.104 pairs with it exactly. Bump both together with the CLI.
 wasm-bindgen = "=0.2.127"
 js-sys = "=0.3.104"
-zencodec = { git = "https://github.com/imazen/zencodec", rev = "119f31336e3d9a32aa7d78290cfc17035b78f050", default-features = false }
-how-far-along = { git = "https://github.com/imazen/how-far", rev = "571bf1a2fc92e5b99c3777f8ff81bafab7666a75" }
+zencodec = { version = "0.2", default-features = false }
+how-far-along = "0.1"
 wasm-bindgen-rayon = { version = "1.3.0", features = ["no-bundler"], optional = true }
 # Direct dep only for the `rayonThreads` diagnostic (the pool size the decoder
 # actually got); wasm-bindgen-rayon already pulls rayon in.
@@ -64,10 +64,3 @@ debug = false
 [profile.wasm-polyfill]
 inherits = "wasm-release"
 opt-level = "z"
-
-# Separate workspaces must resolve the same pixel types as zencodec.
-[patch.crates-io]
-how-far = { git = "https://github.com/imazen/how-far", rev = "571bf1a2fc92e5b99c3777f8ff81bafab7666a75" }
-# Exact common animation timing; coordinated with zenpng's native-color APIs.
-zencodec = { git = "https://github.com/imazen/zencodec", rev = "119f31336e3d9a32aa7d78290cfc17035b78f050" }
-zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "3286169c7ef5b1e66ac841c3d8204eb54e390f8c" }

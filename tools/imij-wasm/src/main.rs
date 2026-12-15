@@ -16,6 +16,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use imij::{Channels, Cicp, ImageInfo, Metadata, SampleType};
+use zenpixels::{ChannelOrder, SampleType as PixelSample};
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -147,18 +148,18 @@ fn load_and_convert(a: &args::EncodeArgs, input: Vec<u8>) -> Result<Converted, S
         None => {
             let out = zenpng::decode(&input, &Default::default(), &enough::Unstoppable)
                 .map_err(|e| format!("png: {e:?}"))?;
-            let d = out.pixels.descriptor();
-            let channels = match d.layout() as u8 {
-                L_GRAY => Channels::Gray,
-                L_GRAY_ALPHA => Channels::GrayAlpha,
-                L_RGB => Channels::Rgb,
-                L_RGBA => Channels::Rgba,
-                other => return Err(format!("png: unsupported channel layout {other}")),
+            let layout = out.pixels.format().layout();
+            let channels = match layout.order() {
+                ChannelOrder::Gray => Channels::Gray,
+                ChannelOrder::GrayAlpha => Channels::GrayAlpha,
+                ChannelOrder::Rgb => Channels::Rgb,
+                ChannelOrder::Rgba => Channels::Rgba,
+                other => return Err(format!("png: unsupported channel layout {other:?}")),
             };
-            let sample = match d.channel_type() as u8 {
-                T_U8 => SampleType::U8,
-                T_U16 => SampleType::U16,
-                other => return Err(format!("png: unsupported channel type {other}")),
+            let sample = match layout.sample() {
+                PixelSample::U8 => SampleType::U8,
+                PixelSample::U16 => SampleType::U16,
+                other => return Err(format!("png: unsupported channel type {other:?}")),
             };
             let mut info = ImageInfo::new(out.info.width, out.info.height, channels, sample);
             if let Some(c) = out.info.cicp {
@@ -177,7 +178,9 @@ fn load_and_convert(a: &args::EncodeArgs, input: Vec<u8>) -> Result<Converted, S
                 _m
             };
             (
-                out.pixels.copy_to_contiguous_bytes(),
+                out.pixels
+                    .into_vec::<u8>()
+                    .map_err(|e| format!("png: {e}"))?,
                 info.row_bytes(),
                 info,
                 meta,
@@ -314,13 +317,3 @@ fn decode_raw_cmd() -> Result<(), String> {
     );
     stdout_bytes(&pixels)
 }
-
-// zenpng's pixel descriptor enums live in zenpixels, which is not a direct
-// dependency; the enums are `#[repr(u8)]` fieldless, so compare the u8
-// discriminants instead of naming the types.
-const L_GRAY: u8 = 1;
-const L_GRAY_ALPHA: u8 = 2;
-const L_RGB: u8 = 3;
-const L_RGBA: u8 = 4;
-const T_U8: u8 = 1;
-const T_U16: u8 = 2;

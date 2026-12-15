@@ -28,7 +28,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             )?;
             assert_eq!(decoded.info.bit_depth, 8);
             assert_eq!(decoded.info.color_type, 2);
-            let raw = decoded.pixels.copy_to_contiguous_bytes();
+            let raw = decoded.pixels.into_vec::<u8>()?;
             fresh(&a[3])?.write_all(&raw)?;
             println!("RGB8 {} {} {}", decoded.info.width, decoded.info.height, raw.len());
         }

@@ -63,7 +63,7 @@ fn load(table: &Path, images: &Path, log: &mut dyn Write) -> Result<Vec<Image>> 
             imij::Channels::Rgb,
             imij::SampleType::U8,
         );
-        let pixels = decoded.pixels.copy_to_contiguous_bytes();
+        let pixels = decoded.pixels.into_vec::<u8>()?;
         assert_eq!(pixels.len(), info.checked_buffer_len().unwrap());
         let mut values = ItemMetadata::default();
         values.filename = Some(name.into());

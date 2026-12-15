@@ -128,13 +128,11 @@ fn exact_hdr_and_orientation_are_preserved() {
     let mut light = [0; 8];
     light[..4].copy_from_slice(&u32::MAX.to_be_bytes());
     light[7] = 1;
-    let meta = Metadata {
-        mastering_display: Some(master),
-        content_light_level: Some(light),
-        orientation: 6,
-        xmp: Some(b"<x:xmpmeta/>".to_vec()),
-        ..Default::default()
-    };
+    let mut meta = Metadata::default();
+    meta.mastering_display = Some(master);
+    meta.content_light_level = Some(light);
+    meta.orientation = 6;
+    meta.xmp = Some(b"<x:xmpmeta/>".to_vec());
     let bytes = export(&encode(&info, &meta, &codes(&info, 17)));
     let oracle = png::Decoder::new(Cursor::new(&bytes)).read_info().unwrap();
     assert_eq!(
@@ -154,7 +152,7 @@ fn exact_hdr_and_orientation_are_preserved() {
     assert_eq!(native.content_light_level_raw, Some([u32::MAX, 1]));
     assert_eq!(native.xmp, meta.xmp);
     assert_eq!(
-        zencodec::exif::Exif::parse(oracle.info().exif_metadata.as_ref().unwrap())
+        zenmeta::exif::Exif::parse(oracle.info().exif_metadata.as_ref().unwrap())
             .unwrap()
             .orientation()
             .unwrap()
@@ -231,10 +229,8 @@ fn unsupported_meanings_and_job_limits_are_explicit() {
 fn explicit_icc_is_authoritative_in_still_and_animation() {
     let info = ImageInfo::new(3, 2, Channels::Rgba, SampleType::U8);
     let icc = zenpixels_convert::icc_profiles::DISPLAY_P3_V4;
-    let meta = Metadata {
-        icc: Some(icc.to_vec()),
-        ..Default::default()
-    };
+    let mut meta = Metadata::default();
+    meta.icc = Some(icc.to_vec());
     let raw = codes(&info, 29);
     let mut encoder = FrameEncoder::animation(
         info.clone(),
@@ -285,13 +281,10 @@ fn per_frame_metadata_and_cancellation_are_not_silently_lost() {
         FrameConfig::new(imij::ImiEncoderConfig::default()),
     );
     for orientation in [1, 6] {
+        let mut meta = Metadata::default();
+        meta.orientation = orientation;
         encoder
-            .push(
-                SequenceItem::new(&raw, info.row_bytes(), &info).with_metadata(&Metadata {
-                    orientation,
-                    ..Default::default()
-                }),
-            )
+            .push(SequenceItem::new(&raw, info.row_bytes(), &info).with_metadata(&meta))
             .unwrap();
     }
     let file = encoder.finish().unwrap();
@@ -312,7 +305,7 @@ fn per_frame_metadata_and_cancellation_are_not_silently_lost() {
     assert!(matches!(
         ExportConfig::default()
             .job()
-            .with_stop(zencodec::StopToken::new(Cancel))
+            .with_stop(Cancel)
             .exporter(&file),
         Err(imij_png::TranscodeError::Stopped(
             enough::StopReason::Cancelled
@@ -323,10 +316,8 @@ fn per_frame_metadata_and_cancellation_are_not_silently_lost() {
 #[test]
 fn explicit_diffuse_white_is_not_silently_dropped() {
     let info = ImageInfo::new(2, 2, Channels::Rgb, SampleType::U8);
-    let meta = Metadata {
-        diffuse_white: Some(zenpixels::DiffuseWhite::BT2408),
-        ..Default::default()
-    };
+    let mut meta = Metadata::default();
+    meta.diffuse_white = Some(zenpixels::DiffuseWhite::BT2408);
     let file = encode(&info, &meta, &codes(&info, 3));
     let error = ExportConfig::default()
         .job()
@@ -369,7 +360,7 @@ fn historical_icc_never_reenters_png_active_color() {
     let mut metadata = Metadata::default();
     metadata
         .set_color_origin(Some(&zenpixels::ColorOrigin::from_icc(
-            zenpixels_convert::icc_profiles::DISPLAY_P3_V4,
+            zenpixels_convert::icc_profiles::DISPLAY_P3_V4.into(),
         )))
         .unwrap();
     let file = encode(&info, &metadata, &raw);

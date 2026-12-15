@@ -1,7 +1,7 @@
 # stream-http
 
 End-to-end streaming encode over HTTP. It compares zencodec's streaming
-output (`Encoder::begin` / `push_rows` / `pending_output`, chunked transfer)
+output (`DynEncodeJob::into_row_encoder` / `push_rows` / `pending_output`, chunked transfer)
 with one-shot `encode` (`Content-Length`), for every codec that adopted it.
 It does so from a Rust hyper server and from an ASP.NET Core server that
 drives the same encoders through a C ABI and writes into

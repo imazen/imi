@@ -13,23 +13,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let raw = fs::read(&a[2])?;
         let w: u32 = a[3].parse()?;
         let h: u32 = a[4].parse()?;
-        let source = fast_ssim2::PixelSlice::new(
+        let source = fast_ssim2::PixelView::new(
             &raw,
             w,
             h,
             w as usize * 3,
-            fast_ssim2::PixelDescriptor::RGB8_SRGB,
+            fast_ssim2::PixelFormat::RGB8_SRGB,
         )?;
         let reference = fast_ssim2::Ssimulacra2Reference::new(&source)?;
         for line in io::stdin().lock().lines() {
             let path = line?;
             let pixels = fs::read(path)?;
-            let image = fast_ssim2::PixelSlice::new(
+            let image = fast_ssim2::PixelView::new(
                 &pixels,
                 w,
                 h,
                 w as usize * 3,
-                fast_ssim2::PixelDescriptor::RGB8_SRGB,
+                fast_ssim2::PixelFormat::RGB8_SRGB,
             )?;
             let score = reference.compare(&image)?;
             if !score.is_finite() {

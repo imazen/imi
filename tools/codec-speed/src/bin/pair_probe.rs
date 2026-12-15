@@ -150,7 +150,8 @@ fn pixels(codec: &str, bytes: &[u8], threads: usize, pool: &rayon::ThreadPool) -
         )
         .unwrap()
         .pixels
-        .copy_to_contiguous_bytes(),
+        .into_vec::<u8>()
+        .unwrap(),
         _ => panic!("unknown codec"),
     }
 }

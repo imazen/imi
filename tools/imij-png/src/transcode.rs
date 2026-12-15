@@ -1,8 +1,10 @@
 //! Rendered-sample PNG/APNG import through zenpng's public decode APIs.
 use enough::{Stop, Unstoppable};
+use how_far::{SharedPulse, StopOnly};
 use imij::{Channels, FrameConfig, FrameDuration, FrameEncoder, ImageInfo, SampleType};
-use zencodec::{LimitExceeded, ResourceLimits, StopToken};
-use zenpixels::{ChannelLayout, ChannelType, PixelSlice};
+use zencodec::{LimitExceeded, ResourceLimits};
+use zenmeta::exif::Exif;
+use zenpixels::{ChannelOrder, PixelView, SampleType as PixelSample};
 
 /// A PNG decode, IMI encode, input-policy or cancellation failure.
 #[derive(Debug)]
@@ -78,20 +80,20 @@ impl TranscodeConfig {
     }
 }
 
-/// Per-operation settings using zencodec's shared limits and owned stop token.
+/// Per-operation settings using zencodec's shared limits and an owned stop policy.
 /// This composes a decoder and encoder; zencodec has no transcode trait.
 pub struct TranscodeJob {
     config: TranscodeConfig,
     limits: ResourceLimits,
-    stop: Option<StopToken>,
+    stop: Option<SharedPulse>,
 }
 impl TranscodeJob {
     pub fn with_limits(mut self, limits: ResourceLimits) -> Self {
         self.limits = limits;
         self
     }
-    pub fn with_stop(mut self, stop: StopToken) -> Self {
-        self.stop = Some(stop);
+    pub fn with_stop(mut self, stop: impl Stop + 'static) -> Self {
+        self.stop = Some(SharedPulse::new(StopOnly::new(stop)));
         self
     }
     /// Borrow complete encoded input. This does not perform file or network I/O.
@@ -116,7 +118,7 @@ impl Transcoder<'_> {
     pub fn transcode(mut self) -> Result<TranscodeOutput, TranscodeError> {
         if !self.job.limits.threading.is_parallel() {
             self.job.config.png.max_threads = 1;
-            self.job.config.imij.threads = 1;
+            self.job.config.imij = self.job.config.imij.with_threads(1);
         }
         // Unknown-chunk preservation is the transcoder's semantics, not a
         // caller knob: collection is opt-in at the zenpng layer because it
@@ -185,7 +187,7 @@ fn transcode_impl(
     limits.check_total_pixels(total)?;
     check_stop(stop)?;
     drop(head);
-    if config.imij.max_error != [0; 4] {
+    if !config.imij.is_exact() {
         return Err(
             imij::Error::InvalidInput("PNG transcode requires exact lossless settings").into(),
         );
@@ -218,18 +220,20 @@ fn transcode_impl(
     }
     validate_sbit(&decoded.info)?;
     if let Some(ref bytes) = meta.exif {
-        let exif = zencodec::exif::Exif::parse(bytes).ok_or(imij::Error::Unsupported(
+        let exif = Exif::parse(bytes).ok_or(imij::Error::Unsupported(
             "malformed PNG EXIF cannot establish orientation",
         ))?;
         meta.orientation = exif.orientation().unwrap_or_default().to_exif();
     }
-    let pixels = decoded.pixels.as_slice();
+    let pixels = decoded.pixels.as_view();
     let info = description(&pixels, cicp)?;
+    let (bytes, stride) = pixels
+        .as_strided()
+        .ok_or(imij::Error::Unsupported("PNG decoder banded output"))?;
     check_stop(stop)?;
-    let still = config.imij.encode_samples(
-        imij::ImageRef::new(pixels.as_strided_bytes(), pixels.stride(), &info),
-        &meta,
-    )?;
+    let still = config
+        .imij
+        .encode_samples(imij::ImageRef::new(bytes, stride, &info), &meta)?;
     check_stop(stop)?;
     limits.check_output_size(still.len() as u64)?;
     if !decoded.info.sequence.is_animation() {
@@ -249,14 +253,14 @@ fn transcode_impl(
         .frames
         .first()
         .ok_or(imij::Error::Corrupt("APNG has no animation frames"))?;
-    let canvas = description(&first.pixels.as_slice(), cicp)?;
+    let canvas = description(&first.pixels.as_view(), cicp)?;
     let mut frames = FrameConfig::new(config.imij.clone());
     frames.loop_count = animation.num_plays;
     let mut encoder = FrameEncoder::animation(canvas.clone(), meta, frames);
     let mut duration_ms = 0u64;
     for frame in animation.frames {
         check_stop(stop)?;
-        let pixels = frame.pixels.as_slice();
+        let pixels = frame.pixels.as_view();
         if description(&pixels, cicp)? != canvas {
             return Err(imij::Error::Corrupt("APNG canvas format changes").into());
         }
@@ -274,7 +278,10 @@ fn transcode_impl(
             .checked_add((duration.num * 1000).div_ceil(u64::from(duration.den)))
             .ok_or(imij::Error::TooLarge)?;
         limits.check_animation_ms(duration_ms)?;
-        encoder.push_frame(pixels.as_strided_bytes(), pixels.stride(), duration)?;
+        let (bytes, stride) = pixels
+            .as_strided()
+            .ok_or(imij::Error::Unsupported("APNG decoder banded output"))?;
+        encoder.push_frame(bytes, stride, duration)?;
         check_stop(stop)?;
     }
     let image = encoder.finish()?;
@@ -297,21 +304,21 @@ fn transcode_impl(
 fn check_stop(stop: &dyn Stop) -> Result<(), TranscodeError> {
     stop.check().map_err(TranscodeError::Stopped)
 }
-fn description(pixels: &PixelSlice<'_>, cicp: imij::Cicp) -> Result<ImageInfo, imij::Error> {
-    let descriptor = pixels.descriptor();
-    let sample = match descriptor.channel_type() {
-        ChannelType::U8 => SampleType::U8,
-        ChannelType::U16 => SampleType::U16,
+fn description(pixels: &PixelView<'_>, cicp: imij::Cicp) -> Result<ImageInfo, imij::Error> {
+    let layout = pixels.format().layout();
+    let sample = match layout.sample() {
+        PixelSample::U8 => SampleType::U8,
+        PixelSample::U16 => SampleType::U16,
         _ => return Err(imij::Error::Unsupported("PNG decoder sample type")),
     };
-    let channels = match descriptor.layout() {
-        ChannelLayout::Gray => Channels::Gray,
-        ChannelLayout::GrayAlpha => Channels::GrayAlpha,
-        ChannelLayout::Rgb => Channels::Rgb,
-        ChannelLayout::Rgba => Channels::Rgba,
+    let channels = match layout.order() {
+        ChannelOrder::Gray => Channels::Gray,
+        ChannelOrder::GrayAlpha => Channels::GrayAlpha,
+        ChannelOrder::Rgb => Channels::Rgb,
+        ChannelOrder::Rgba => Channels::Rgba,
         _ => return Err(imij::Error::Unsupported("PNG decoder channel layout")),
     };
-    let mut info = ImageInfo::new(pixels.width(), pixels.rows(), channels, sample);
+    let mut info = ImageInfo::new(pixels.width(), pixels.height(), channels, sample);
     info.cicp = cicp;
     // PNG sBIT describes source precision in expanded storage codes. It is
     // not IMI's right-aligned code grid. Keep full reconstructed storage bits

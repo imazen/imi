@@ -6,13 +6,13 @@ Palette identity and original frame rectangles are not retained.
 
 ```rust,no_run
 use imij_png::TranscodeConfig;
-use zencodec::{ResourceLimits, StopToken, enough::Unstoppable};
+use zencodec::{ResourceLimits, Unstoppable};
 
 # fn example(png_bytes: &[u8]) -> Result<(), imij_png::TranscodeError> {
 let config = TranscodeConfig::default();
 let output = config.clone().job()
     .with_limits(ResourceLimits::none().with_max_pixels(16_000_000))
-    .with_stop(StopToken::new(Unstoppable))
+    .with_stop(Unstoppable)
     .transcoder(png_bytes)?
     .transcode()?;
 // Keep output.fallback alongside an animation: it can be a distinct poster.
@@ -21,9 +21,9 @@ let output = config.clone().job()
 # }
 ```
 
-Config → job → borrowed-input executor follows zencodec's ownership conventions;
-zencodec currently has no transcode trait. Jobs use its `ResourceLimits` and
-`StopToken`. This executor takes a complete encoded slice and performs no I/O.
+The config creates a job that borrows the complete encoded slice and performs
+no I/O. Jobs use zencodec's `ResourceLimits` and accept an owned `enough::Stop`
+policy.
 It buffers complete images/animation canvases; it is not incremental or a
 bounded-memory encoder. A requested combined memory cap returns `Unsupported`.
 Native zenpng decode limits still apply. Dimensions, input bytes, frame count and

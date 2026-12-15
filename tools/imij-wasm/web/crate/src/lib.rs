@@ -793,7 +793,7 @@ fn now_ms() -> f64 {
 
 #[cfg(all(test, any(feature = "full", feature = "polyfill")))]
 mod polyfill_16bpp_alpha_tests {
-    use super::{decode_owned, decode_preview_pixels, encode_img};
+    use super::{decode_preview_pixels, encode_img, with_decoded_pixels};
     use imij::{
         Channels, ImageInfo, ImageRef, ImiEncoderConfig, LossyQuality, Metadata, SampleType,
     };
@@ -870,7 +870,10 @@ mod polyfill_16bpp_alpha_tests {
             let encoded = cfg
                 .encode_samples(ImageRef::packed(&raw, &info), &Metadata::default())
                 .unwrap();
-            let (dinfo, dpx) = decode_owned(&encoded, 1).unwrap();
+            let (dinfo, dpx) = with_decoded_pixels(&encoded, 1, |info, pixels| {
+                Ok((info.clone(), pixels.to_vec()))
+            })
+            .unwrap();
             assert_eq!(dinfo.width, w);
             assert_eq!(dinfo.height, h);
             assert_eq!(dinfo.channels, ch);

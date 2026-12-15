@@ -322,13 +322,9 @@ fn load_crop(path: &str) -> Result<Vec<u8>, String> {
     let data = std::fs::read(path).map_err(|e| e.to_string())?;
     let out = zenpng::decode(&data, &Default::default(), &enough::Unstoppable)
         .map_err(|e| format!("{e:?}"))?;
-    let d = out.pixels.descriptor();
-    if d.layout() as u8 != 3 || d.channel_type() as u8 != 2 {
-        return Err(format!(
-            "expected RGB16 png, got layout {} type {}",
-            d.layout() as u8,
-            d.channel_type() as u8
-        ));
+    let layout = out.pixels.format().layout();
+    if layout != zenpixels::SampleLayout::RGB16 {
+        return Err(format!("expected RGB16 png, got {layout:?}"));
     }
     let (w, h) = (64usize, 48usize);
     let (sw, sh) = (out.info.width as usize, out.info.height as usize);
@@ -338,8 +334,7 @@ fn load_crop(path: &str) -> Result<Vec<u8>, String> {
     // Centre crop, native-endian u16 -> big-endian.
     let (x0, y0) = ((sw - w) / 2, (sh - h) / 2);
     let stride = sw * 6;
-    let src = out.pixels.copy_to_contiguous_bytes();
-    let src = src.as_slice();
+    let src = out.pixels.into_vec::<u8>().map_err(|e| e.to_string())?;
     let mut v = vec![0u8; w * h * 6];
     for y in 0..h {
         let srow = &src[(y0 + y) * stride + x0 * 6..];

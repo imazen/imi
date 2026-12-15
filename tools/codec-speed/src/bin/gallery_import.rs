@@ -39,10 +39,13 @@ use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 use std::fs::OpenOptions;
 use std::io::{BufWriter, Write};
-use zenpixels_convert::cms::PluggableCms;
-use zenpixels_convert::cms_moxcms::MoxCms;
-use zenpixels_convert::{ColorProfileSource, ConvertOptions, NamedProfile, PixelFormat};
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+use zenpixels_convert::PixelFormat;
+use zenpixels_convert::cms::CmsTransform;
+
+#[path = "../icc.rs"]
+mod icc;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const STRIP_ROWS: usize = 64;
 const SRGB_MARKER: &[u8] = b"sRGB IEC61966-2.1";
 
@@ -157,20 +160,10 @@ fn jpeg(source: &str, raster: &str, record: &str) -> Result<()> {
         return Err("EXIF orientation is not 1".into());
     }
     let srgb = m.icc.windows(SRGB_MARKER.len()).any(|w| w == SRGB_MARKER);
-    let mut transform = if m.icc.is_empty() || srgb {
+    let transform = if m.icc.is_empty() || srgb {
         None
     } else {
-        Some(
-            MoxCms
-                .build_source_transform(
-                    ColorProfileSource::Icc(&m.icc),
-                    ColorProfileSource::Named(NamedProfile::Srgb),
-                    PixelFormat::Rgb8,
-                    PixelFormat::Rgb8,
-                    &ConvertOptions::permissive(),
-                )
-                .ok_or("CMS declined")??,
-        )
+        Some(icc::rgb_to_srgb(&m.icc)?)
     };
     // Streaming MCU strips keep memory bounded by the compressed file plus a few strips, so the
     // 120 MP default pixel limit (a whole-image guard) is raised to the 3-gigapixel import bound.
@@ -194,8 +187,8 @@ fn jpeg(source: &str, raster: &str, record: &str) -> Result<()> {
             return Err("decoder returned no rows".into());
         }
         for row in strip[..n * w * 3].chunks_exact_mut(w * 3) {
-            if let Some(t) = transform.as_mut() {
-                t.transform_row(row, &mut converted, w as u32);
+            if let Some(t) = transform.as_deref() {
+                t.transform_row(row, &mut converted, w as u32)?;
                 row.copy_from_slice(&converted);
             }
         }
@@ -378,20 +371,10 @@ fn tiff(source: &str, raster: &str, record: &str) -> Result<()> {
         .find_tag_unsigned_vec::<u8>(Tag::IccProfile)?
         .unwrap_or_default();
     let srgb = icc.windows(SRGB_MARKER.len()).any(|x| x == SRGB_MARKER);
-    let mut transform = if icc.is_empty() || srgb {
+    let transform = if icc.is_empty() || srgb {
         None
     } else {
-        Some(
-            MoxCms
-                .build_source_transform(
-                    ColorProfileSource::Icc(&icc),
-                    ColorProfileSource::Named(NamedProfile::Srgb),
-                    PixelFormat::Rgb8,
-                    PixelFormat::Rgb8,
-                    &ConvertOptions::permissive(),
-                )
-                .ok_or("CMS declined")??,
-        )
+        Some(icc::rgb_to_srgb(&icc)?)
     };
     let tiled = dec.get_chunk_type() == ChunkType::Tile;
     let (cw, ch) = dec.chunk_dimensions();
@@ -439,7 +422,7 @@ fn tiff(source: &str, raster: &str, record: &str) -> Result<()> {
                     spp,
                     &mut rgb_row,
                     &mut converted,
-                    transform.as_mut(),
+                    transform.as_deref(),
                     &mut alpha_counts,
                     &mut source_hash,
                     &mut raw_hash,
@@ -493,7 +476,7 @@ fn tiff(source: &str, raster: &str, record: &str) -> Result<()> {
                     spp,
                     &mut rgb_row,
                     &mut converted,
-                    transform.as_mut(),
+                    transform.as_deref(),
                     &mut alpha_counts,
                     &mut source_hash,
                     &mut raw_hash,
@@ -546,7 +529,7 @@ fn finish_row(
     spp: usize,
     rgb_row: &mut [u8],
     converted: &mut [u8],
-    transform: Option<&mut Box<dyn zenpixels_convert::cms::RowTransformMut>>,
+    transform: Option<&dyn CmsTransform>,
     alpha_counts: &mut [u64; 3],
     source_hash: &mut Sha256,
     raw_hash: &mut Sha256,
@@ -571,7 +554,7 @@ fn finish_row(
         rgb_row.copy_from_slice(row);
     }
     let line: &[u8] = if let Some(t) = transform {
-        t.transform_row(rgb_row, converted, (rgb_row.len() / 3) as u32);
+        t.transform_row(rgb_row, converted, (rgb_row.len() / 3) as u32)?;
         converted
     } else {
         rgb_row
@@ -647,7 +630,7 @@ fn raw_grid(
 }
 
 fn png(source: &str, raster: &str, record: &str) -> Result<()> {
-    use zencodec_png::decode::{DecodeJob, DecoderConfig, StreamingDecode};
+    use zencodec::decode::{DecodeJob, DecoderConfig, StreamingDecode};
     let data = std::fs::read(source)?;
     let source_sha = hex(&Sha256::digest(&data));
     if data.get(..8) != Some(b"\x89PNG\r\n\x1a\n".as_slice())
@@ -683,13 +666,13 @@ fn png(source: &str, raster: &str, record: &str) -> Result<()> {
     // so the default whole-image pixel guard is raised to the 3-gigapixel import bound.
     let mut decoder = zenpng::PngDecoderConfig::new()
         .job()
-        .with_limits(zencodec_png::ResourceLimits::none().with_max_pixels(3_000_000_000))
+        .with_limits(zencodec::ResourceLimits::none().with_max_pixels(3_000_000_000))
         .streaming_decoder(data.into(), &[])?;
     let mut out = BufWriter::new(fresh(raster)?);
     let mut raw_hash = Sha256::new();
     let mut rows = 0;
     while let Some((_, batch)) = decoder.next_batch()? {
-        for y in 0..batch.rows() {
+        for y in 0..batch.height() {
             let row = batch.row(y);
             if row.len() != w * 3 {
                 return Err("decoded row is not RGB8".into());
@@ -698,7 +681,7 @@ fn png(source: &str, raster: &str, record: &str) -> Result<()> {
             out.write_all(row)?;
             rows += 1;
         }
-        if rows % 4096 < batch.rows() as usize {
+        if rows % 4096 < batch.height() as usize {
             eprintln!("decoded {rows}/{h} rows");
         }
     }
@@ -717,7 +700,7 @@ fn png(source: &str, raster: &str, record: &str) -> Result<()> {
 }
 
 fn thumb(level: &str, w: u32, h: u32, max_side: u32, out: &str) -> Result<()> {
-    use zenresize::{Filter, PixelDescriptor, ResizeConfig, StreamingResize};
+    use zenresize::{Filter, ResizeConfig, StreamingResize};
     let raw = std::fs::read(level)?;
     if raw.len() as u64 != u64::from(w) * u64::from(h) * 3 {
         return Err("level raster extent".into());
@@ -733,7 +716,7 @@ fn thumb(level: &str, w: u32, h: u32, max_side: u32, out: &str) -> Result<()> {
     };
     let config = ResizeConfig::builder(w, h, tw, th)
         .filter(Filter::Lanczos)
-        .format(PixelDescriptor::RGB8_SRGB)
+        .format(PixelFormat::RGB8_SRGB)
         .linear()
         .build();
     let mut resize = StreamingResize::new(&config);

@@ -113,7 +113,7 @@ impl Setting {
         cfg = cfg.tune_lossy(|t| t.lab.switches.dc_nearest = self.dc_nearest);
         cfg = cfg.tune_lossy(|t| t.lab.switches.dc_step = self.dc_step);
         cfg = cfg.tune_lossy(|t| {
-            t.aq_gamma = self.aq_gamma;
+            t.set_aq_gamma(self.aq_gamma);
         });
         cfg = cfg.tune_lossy(|t| {
             t.lab.aq_field = self.aq_field;
