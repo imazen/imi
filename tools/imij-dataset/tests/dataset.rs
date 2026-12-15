@@ -89,9 +89,11 @@ fn batch_order_and_exact_pixels_survive_cache_eviction() {
     );
     let capacity = first.max(second);
     let published = cache.used_bytes();
-    assert!(DiskCache::open(&dir.0, capacity, 1).is_err());
-    drop((loader, batch, cache));
-    let partial = dir.0.join("imij-cache-v1/interrupted.part");
+    let second_opener = DiskCache::open(&dir.0, capacity, 1).unwrap();
+    assert_eq!(second_opener.used_bytes(), published);
+    assert!(DiskCache::open(&dir.0, capacity + 1, 1).is_err());
+    drop((loader, batch, cache, second_opener));
+    let partial = dir.0.join("imij-cache-v2/stage.part");
     fs::write(&partial, [0; 8]).unwrap();
     let cache = DiskCache::open(&dir.0, capacity, 1).unwrap();
     assert_eq!(cache.used_bytes(), published);
@@ -107,19 +109,187 @@ fn failed_archive_digest_leaves_no_cache_payload() {
     bytes[0] ^= 1;
     fs::write(&path, bytes).unwrap();
     let cache = DiskCache::open(&dir.0, 1 << 20, 1).unwrap();
-    let mut reader = Dataset::open(
-        NativeSource::file(path).unwrap(),
-        1 << 20,
+    for bound in [1, 1 << 20] {
+        let mut reader =
+            Dataset::open(NativeSource::file(&path).unwrap(), bound, Limits::default())
+                .unwrap()
+                .with_disk_cache(cache.clone());
+        assert!(reader.prefetch_entries(&[0], &how_far::NoPulse).is_err());
+    }
+    assert_eq!(cache.used_bytes(), 0);
+    assert_eq!(
+        fs::read_dir(dir.0.join("imij-cache-v2")).unwrap().count(),
+        3
+    );
+}
+
+#[test]
+fn cache_publishes_verified_streams_and_recovers_partial_packs() {
+    use std::io::{Read, Seek, SeekFrom, Write};
+
+    let dir = Scratch::new("packs");
+    let (source, first, second) = archive(&dir);
+    let byte_limit = first + second;
+    let cache = DiskCache::open(&dir.0, byte_limit, 2).unwrap();
+    let mut prefetch = Dataset::open(source.clone(), 1, Limits::default())
+        .unwrap()
+        .with_disk_cache(cache.clone());
+    assert_eq!(
+        prefetch
+            .prefetch_entries(&[0, 1], &how_far::NoPulse)
+            .unwrap(),
+        2
+    );
+    assert_eq!(cache.used_bytes(), first + second);
+    let root = dir.0.join("imij-cache-v2");
+    assert_eq!(
+        &fs::read(root.join("CACHEDIR.TAG")).unwrap()[..43],
+        b"Signature: 8a477f597d28d172789f06886806bc55"
+    );
+    assert!(fs::read_dir(&root).unwrap().count() <= 12);
+    assert!(!root.join("stage.part").exists());
+
+    // Damage a cached payload and leave an incomplete suffix. Verified reads
+    // still get the original pixels, and the next append repairs the tail.
+    let pack = root.join("0.pack");
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&pack)
+        .unwrap();
+    let mut last = [0];
+    file.seek(SeekFrom::End(-1)).unwrap();
+    file.read_exact(&mut last).unwrap();
+    file.seek(SeekFrom::End(-1)).unwrap();
+    file.write_all(&[last[0] ^ 1]).unwrap();
+    file.write_all(&[1; 11]).unwrap();
+    drop(file);
+    let reopened = DiskCache::open(&dir.0, byte_limit, 2).unwrap();
+    let mut reader = Dataset::open(source, 1 << 20, Limits::default())
+        .unwrap()
+        .with_disk_cache(reopened);
+    let (_, bytes) = reader.decode(Sample::Still(0)).unwrap();
+    assert_eq!(bytes, [11; 384]);
+    assert!(cache.used_bytes() <= byte_limit);
+}
+
+#[test]
+fn streaming_reservation_is_shared_without_blocking_other_readers() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    struct PausedSource {
+        source: NativeSource,
+        stage: PathBuf,
+        paused: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+    }
+
+    impl ReadAt for PausedSource {
+        fn len(&mut self) -> Result<u64, imij::Error> {
+            self.source.len()
+        }
+
+        fn read_exact_at(&mut self, at: u64, out: &mut [u8]) -> Result<(), imij::Error> {
+            if self.stage.exists()
+                && let Some((ready, resume)) = self.paused.take()
+            {
+                ready.send(()).unwrap();
+                resume.recv_timeout(Duration::from_secs(5)).unwrap();
+            }
+            self.source.read_exact_at(at, out)
+        }
+    }
+
+    let dir = Scratch::new("streaming");
+    let (source, first, second) = archive(&dir);
+    let limit = first.max(second);
+    let cache = DiskCache::open(&dir.0, limit, 1).unwrap();
+    let (ready, waiting) = mpsc::channel();
+    let (resume, paused) = mpsc::channel();
+    let path = dir.0.join("imij-cache-v2/stage.part");
+    let mut producer = Dataset::open(
+        PausedSource {
+            source: source.clone(),
+            stage: path.clone(),
+            paused: Some((ready, paused)),
+        },
+        1,
         Limits::default(),
     )
     .unwrap()
-    .with_disk_cache(cache.clone());
-    assert!(reader.prefetch_entries(&[0], &how_far::NoPulse).is_err());
-    assert_eq!(cache.used_bytes(), 0);
-    assert_eq!(
-        fs::read_dir(dir.0.join("imij-cache-v1")).unwrap().count(),
-        1
-    );
+    .with_disk_cache(cache);
+    let running = std::thread::spawn(move || {
+        assert_eq!(
+            producer.prefetch_entries(&[0], &how_far::NoPulse).unwrap(),
+            1
+        );
+    });
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    let other = DiskCache::open(&dir.0, limit, 1).unwrap();
+    assert_eq!(other.used_bytes(), first);
+    let mut consumer = Dataset::open(source, 1 << 20, Limits::default())
+        .unwrap()
+        .with_disk_cache(other.clone());
+    assert_eq!(consumer.decode(Sample::Still(1)).unwrap().1, [29; 384]);
+    assert_eq!(other.used_bytes(), first);
+    resume.send(()).unwrap();
+    running.join().unwrap();
+    assert!(!path.exists());
+    assert_eq!(other.used_bytes(), first);
+}
+
+#[test]
+fn a_held_control_lock_times_out_and_scoring_reads_the_archive() {
+    use how_far::{Stop, StopOnly, StopReason};
+    use std::io::ErrorKind;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    struct StopAfterRetry(AtomicUsize);
+    impl Stop for StopAfterRetry {
+        fn check(&self) -> std::result::Result<(), StopReason> {
+            if self.0.fetch_add(1, Ordering::Relaxed) == 2 {
+                return Err(StopReason::Cancelled);
+            }
+            Ok(())
+        }
+    }
+
+    let dir = Scratch::new("lock-wait");
+    let (source, _, _) = archive(&dir);
+    let cache = DiskCache::open(&dir.0, 1 << 20, 2).unwrap();
+    let control = dir.0.join("imij-cache-v2/control");
+    let (ready, locked) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(control)
+            .unwrap();
+        file.lock().unwrap();
+        ready.send(()).unwrap();
+        wait.recv_timeout(Duration::from_secs(15)).unwrap();
+    });
+    locked.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    let mut reader = Dataset::open(source, 1 << 20, Limits::default())
+        .unwrap()
+        .with_disk_cache(cache);
+    assert_eq!(reader.decode(Sample::Still(0)).unwrap().1, [11; 384]);
+    let stopped = StopOnly::new(StopAfterRetry(AtomicUsize::new(0)));
+    let mut sink = Vec::new();
+    let error = reader.copy_entry(0, &mut sink, &stopped).unwrap_err();
+    assert_eq!(error.error().kind(), ErrorKind::Interrupted);
+    assert!(sink.is_empty());
+    let error = reader
+        .prefetch_entries(&[0], &how_far::NoPulse)
+        .unwrap_err();
+    assert_eq!(error.error().kind(), ErrorKind::TimedOut);
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    assert_eq!(reader.prefetch_entries(&[0], &how_far::NoPulse).unwrap(), 1);
 }
 
 #[test]
