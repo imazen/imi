@@ -400,14 +400,12 @@ impl<W: Write> TableWriter<W> {
         }
         let packed_manifest = self.manifest.encode_packed()?;
         let mut entry_meta = EntryMetadata::default();
-        entry_meta.attributes.insert(
+        entry_meta.insert(
             MANIFEST_ATTR_KEY.into(),
             Value::Text(MANIFEST_ATTR_VALUE.into()),
         );
         if let Some(name) = &self.config.table_name {
-            entry_meta
-                .attributes
-                .insert(TABLE_NAME_ATTR_KEY.into(), Value::Text(name.clone()));
+            entry_meta.insert(TABLE_NAME_ATTR_KEY.into(), Value::Text(name.clone()));
         }
         let mut slice = packed_manifest.as_slice();
         self.archive
@@ -510,13 +508,11 @@ impl<W: Write> TableWriter<W> {
 
         let packed_manifest = manifest.encode_packed()?;
         let mut entry_meta = EntryMetadata::default();
-        entry_meta.attributes.insert(
+        entry_meta.insert(
             MANIFEST_ATTR_KEY.into(),
             Value::Text(MANIFEST_ATTR_VALUE.into()),
         );
-        entry_meta
-            .attributes
-            .insert(TABLE_NAME_ATTR_KEY.into(), Value::Text(table_name));
+        entry_meta.insert(TABLE_NAME_ATTR_KEY.into(), Value::Text(table_name));
         let mut slice = packed_manifest.as_slice();
         archive
             .insert_with_stop(

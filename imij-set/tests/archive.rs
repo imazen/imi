@@ -530,7 +530,7 @@ fn exact_filename_query_prunes_and_checks_colliding_prefixes_and_replacements() 
     let mut writer = Writer::new(Vec::new());
     for key in 0..100_000u64 {
         let mut metadata = EntryMetadata::default();
-        metadata.filename = Some(
+        metadata.set_filename(Some(
             if key < 256 {
                 target
             } else if key < 512 {
@@ -539,7 +539,7 @@ fn exact_filename_query_prunes_and_checks_colliding_prefixes_and_replacements() 
                 "other/image.imij"
             }
             .into(),
-        );
+        ));
         writer
             .insert_with_metadata(key, 1, 0, Summary::default(), &metadata, &mut &b"x"[..])
             .unwrap();
@@ -581,11 +581,11 @@ fn exact_filename_query_prunes_and_checks_colliding_prefixes_and_replacements() 
     let start = archive.len() as u64;
     let mut writer = Writer::append(&mut archive, &snapshot, start).unwrap();
     let mut metadata = EntryMetadata::default();
-    metadata.filename = Some(collision.into());
+    metadata.set_filename(Some(collision.into()));
     writer
         .insert_with_metadata(10, 1, 0, Summary::default(), &metadata, &mut &b"y"[..])
         .unwrap();
-    metadata.filename = Some(target.into());
+    metadata.set_filename(Some(target.into()));
     writer
         .insert_with_metadata(100_000, 1, 0, Summary::default(), &metadata, &mut &b"z"[..])
         .unwrap();
@@ -603,25 +603,13 @@ fn exact_filename_query_prunes_and_checks_colliding_prefixes_and_replacements() 
 fn indexed_metadata_roundtrips_replaces_filters_and_compacts() {
     use imij_set::{EntryMetadata, Value};
     let mut metadata = EntryMetadata::default();
-    metadata.filename = Some("photos/猫.imij".into());
-    metadata
-        .attributes
-        .insert("codec".into(), Value::Text("zenjpeg".into()));
-    metadata
-        .attributes
-        .insert("quality".into(), Value::Float(72.5));
-    metadata
-        .attributes
-        .insert("source".into(), Value::Bytes(vec![0, 255, 42]));
-    metadata
-        .attributes
-        .insert("attempt".into(), Value::Unsigned(u64::MAX));
-    metadata
-        .attributes
-        .insert("offset".into(), Value::Integer(i64::MIN));
-    metadata
-        .attributes
-        .insert("selected".into(), Value::Bool(true));
+    metadata.set_filename(Some("photos/猫.imij".into()));
+    metadata.insert("codec".into(), Value::Text("zenjpeg".into()));
+    metadata.insert("quality".into(), Value::Float(72.5));
+    metadata.insert("source".into(), Value::Bytes(vec![0, 255, 42]));
+    metadata.insert("attempt".into(), Value::Unsigned(u64::MAX));
+    metadata.insert("offset".into(), Value::Integer(i64::MIN));
+    metadata.insert("selected".into(), Value::Bool(true));
     let mut summary = Summary::default();
     summary.width = 840;
     summary.height = 940;
@@ -643,7 +631,7 @@ fn indexed_metadata_roundtrips_replaces_filters_and_compacts() {
     let mut list = reader.listing().unwrap();
     let e = list
         .next_matching(&mut reader, |e| {
-            e.metadata().filename.as_deref() == Some("photos/猫.imij")
+            e.metadata().filename() == Some("photos/猫.imij")
         })
         .unwrap()
         .unwrap();
@@ -654,7 +642,7 @@ fn indexed_metadata_roundtrips_replaces_filters_and_compacts() {
     assert_eq!(filenames.next(&mut reader).unwrap().unwrap().key(), 9);
     assert!(filenames.next(&mut reader).unwrap().is_none());
     assert!(
-        list.next_matching(&mut reader, |e| e.metadata().filename.is_some())
+        list.next_matching(&mut reader, |e| e.metadata().filename().is_some())
             .unwrap()
             .is_none()
     );
@@ -679,12 +667,10 @@ fn indexed_metadata_roundtrips_replaces_filters_and_compacts() {
 fn metadata_admission_precedes_output_and_pages_stay_bounded() {
     use imij_set::{EntryMetadata, Value};
     let mut metadata = EntryMetadata::default();
-    metadata
-        .attributes
-        .insert("large".into(), Value::Bytes(vec![37; 15_000]));
+    metadata.insert("large".into(), Value::Bytes(vec![37; 15_000]));
     let mut w = Writer::new(Vec::new());
     let mut invalid = metadata.clone();
-    invalid.filename = Some("x".repeat(4097));
+    invalid.set_filename(Some("x".repeat(4097)));
     assert!(
         w.insert_stream_with_metadata(0, 0, Summary::default(), &invalid, |_| panic!(
             "invalid metadata reached callback"
@@ -849,7 +835,7 @@ fn mixed_digest_generations_and_legacy_footer_use_their_own_format() {
         // More than one leaf exercises branch and prefetched-leaf parsing.
         for key in 0..300 {
             let mut metadata = imij_set::EntryMetadata::default();
-            metadata.filename = Some(format!("{key}.imi"));
+            metadata.set_filename(Some(format!("{key}.imi")));
             writer
                 .insert_with_metadata(key, 1, 0, Summary::default(), &metadata, &mut &[7][..])
                 .unwrap();
@@ -931,8 +917,8 @@ fn upgrade_preserves_generation_history_metadata_and_digest_identities() {
         .with_hash_algorithm(imij::HashAlgorithm::Xxh3_64)
         .unwrap();
     let mut meta = imij_set::EntryMetadata::default();
-    meta.filename = Some("old-name".into());
-    meta.attributes.insert(
+    meta.set_filename(Some("old-name".into()));
+    meta.insert(
         "opaque.future.attribute".into(),
         imij_set::Value::Bytes(vec![0, 255]),
     );

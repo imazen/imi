@@ -26,7 +26,7 @@ const PIXEL_LIMITS: Limits = {
     limits
 };
 
-fn codec(error: imij::Error) -> io::Error {
+fn codec(error: impl std::error::Error + Send + Sync + 'static) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error)
 }
 fn invalid(message: &'static str) -> io::Error {
@@ -87,7 +87,7 @@ fn materialize(
             .checked_buffer_len()
             .ok_or_else(|| invalid("raster size overflow"))?;
         if size as u64 > limits.max_bytes
-            || u64::from(info.width) * u64::from(info.height) > limits.max_pixels
+            || u64::from(info.width()) * u64::from(info.height()) > limits.max_pixels
         {
             return Err(invalid("raster exceeds extraction limit"));
         }

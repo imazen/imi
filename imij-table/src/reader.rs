@@ -126,7 +126,7 @@ const fn trusted_statistics(profile: SecurityProfile) -> bool {
 }
 
 fn manifest_entry(entry: &Entry) -> bool {
-    matches!(entry.metadata().attributes.get(MANIFEST_ATTR_KEY), Some(Value::Text(tag)) if tag == MANIFEST_ATTR_VALUE)
+    matches!(entry.metadata().attributes().get(MANIFEST_ATTR_KEY), Some(Value::Text(tag)) if tag == MANIFEST_ATTR_VALUE)
 }
 
 fn budget_error() -> whereat::At<TableError> {
@@ -313,8 +313,8 @@ impl<S: ReadAt> TableReader<S> {
             };
             if manifest_entry(&entry)
                 && let Some(Value::Text(name)) =
-                    entry.metadata().attributes.get(TABLE_NAME_ATTR_KEY)
-                && let Some(result) = visit(name, entry.key())
+                    entry.metadata().attributes().get(TABLE_NAME_ATTR_KEY)
+                && let Some(result) = visit(name.as_str(), entry.key())
             {
                 return Ok(Some(result));
             }

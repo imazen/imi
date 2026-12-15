@@ -32,7 +32,7 @@ fn pixels<R: imij::planes::ReadAt>(
     reader: &mut RegionReader<R>,
     rect: Rect,
 ) -> Result<Vec<u8>, Failure> {
-    let pixel_bytes = reader.info().channels.count() * reader.info().sample.bytes();
+    let pixel_bytes = reader.info().channels().count() * reader.info().sample().bytes();
     let stride = (rect.width() as usize)
         .checked_mul(pixel_bytes)
         .ok_or("stride overflow")?;
@@ -214,11 +214,13 @@ fn main() -> Result<(), Failure> {
                                 return Err("batched entry checksum mismatch".into());
                             }
                             let mut region = RegionReader::open(SliceReader::new(&buffers[i]))?;
-                            let rect = Rect::new(0, 0, region.info().width, region.info().height);
+                            let rect =
+                                Rect::new(0, 0, region.info().width(), region.info().height());
                             (pixels(&mut region, rect)?, rect)
                         } else {
                             let mut region = RegionReader::open(reader.entry_source(entry)?)?;
-                            let rect = Rect::new(0, 0, region.info().width, region.info().height);
+                            let rect =
+                                Rect::new(0, 0, region.info().width(), region.info().height());
                             (pixels(&mut region, rect)?, rect)
                         };
                         // Direct immutable-file reader, outside modeled transport.

@@ -7,7 +7,7 @@ use imij::{ImageInfo, Metadata, MetadataLimits, SampleType, decode_planar_with_s
 use whereat::at;
 
 use crate::batch::{ColumnData, Validity};
-use crate::error::{TableError, TableResult, from_imij};
+use crate::error::{TableError, TableResult, from_imij, from_imij_at};
 use crate::manifest::{ChunkEncoding, ColChunkMeta, ScalarValue};
 use crate::schema::{ColumnType, Field};
 
@@ -191,7 +191,7 @@ pub(crate) fn decode_column_chunk(
         .ok_or_else(|| at!(TableError::Corrupt("missing fold width".into())))?;
     let physical_width = match &header.planar {
         Some(planar) => planar.plane_dimensions(0).map_err(|e| at!(from_imij(e)))?.0,
-        None => info.width,
+        None => info.width(),
     };
     if physical_width != fw {
         return Err(at!(TableError::Corrupt(
@@ -213,20 +213,20 @@ pub(crate) fn decode_column_chunk(
         let valid_sample = match encoding {
             ChunkEncoding::ImiBilevel => {
                 matches!(field.col_type(), ColumnType::Bool)
-                    && info.sample == SampleType::U8
+                    && info.sample() == SampleType::U8
                     && info.channel_bits(0) == Some(1)
             }
             ChunkEncoding::ImiCatgDict => matches!(
-                info.sample,
+                info.sample(),
                 SampleType::U8 | SampleType::U16 | SampleType::U32
             ),
             _ => match field.col_type() {
-                ColumnType::FixedSizeList { item, .. } => item.sample_type() == info.sample,
-                ty => ty.scalar_sample_type().unwrap_or(SampleType::U8) == info.sample,
+                ColumnType::FixedSizeList { item, .. } => item.sample_type() == info.sample(),
+                ty => ty.scalar_sample_type().unwrap_or(SampleType::U8) == info.sample(),
             },
         };
-        if info.channels != imij::Channels::Scalar
-            || info.height as usize != expected_height
+        if info.channels() != imij::Channels::Scalar
+            || info.height() as usize != expected_height
             || header.planar.is_some()
             || !valid_sample
         {
@@ -304,7 +304,7 @@ fn decode_imi_with_meta(
             out.extend_from_slice(row);
             Ok(())
         })
-        .map_err(|e| at!(from_imij(e)))?;
+        .map_err(from_imij_at)?;
     Ok((info, out, meta))
 }
 
@@ -769,7 +769,7 @@ fn decode_catg_dict_chunk(
             "ImiCatgDict missing cATG record".into()
         ))
     })?;
-    let codes: Vec<u32> = match info.sample {
+    let codes: Vec<u32> = match info.sample() {
         SampleType::U8 => {
             if px.len() < rows {
                 return Err(at!(TableError::Corrupt("short u8 dict codes".into())));
@@ -862,7 +862,7 @@ fn decode_varbyte_chunk(
     budget: ChunkBudget<'_>,
 ) -> TableResult<ColumnData> {
     let mut session = budget.session(bytes.len());
-    let planar = decode_planar_with_session(bytes, &mut session).map_err(|e| at!(from_imij(e)))?;
+    let planar = decode_planar_with_session(bytes, &mut session).map_err(from_imij_at)?;
     if planar.planes().len() != 2 {
         return Err(at!(TableError::Corrupt(
             "ImiPlanarVarByte requires 2 planes".into()
@@ -980,7 +980,7 @@ fn decode_masked_chunk(
     budget: ChunkBudget<'_>,
 ) -> TableResult<ColumnData> {
     let mut session = budget.session(bytes.len());
-    let planar = decode_planar_with_session(bytes, &mut session).map_err(|e| at!(from_imij(e)))?;
+    let planar = decode_planar_with_session(bytes, &mut session).map_err(from_imij_at)?;
     if planar.planes().len() != 2 {
         return Err(at!(TableError::Corrupt(
             "ImiPlanarMasked requires 2 planes".into()
@@ -1104,7 +1104,7 @@ fn decode_dec128_chunk(
     budget: ChunkBudget<'_>,
 ) -> TableResult<ColumnData> {
     let mut session = budget.session(bytes.len());
-    let planar = decode_planar_with_session(bytes, &mut session).map_err(|e| at!(from_imij(e)))?;
+    let planar = decode_planar_with_session(bytes, &mut session).map_err(from_imij_at)?;
     let nplanes = planar.planes().len();
     if nplanes != 2 && nplanes != 3 {
         return Err(at!(TableError::Corrupt(

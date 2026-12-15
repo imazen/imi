@@ -83,9 +83,8 @@ fn archive_with_hash(image: &[u8], algorithm: HashAlgorithm) -> (Vec<u8>, Sequen
         .insert_sequence_index(10, image, &Limits::DEFAULT)
         .unwrap();
     let mut meta = EntryMetadata::default();
-    meta.filename = Some("variants.imij".into());
-    meta.attributes
-        .insert("group".into(), Value::Text("original".into()));
+    meta.set_filename(Some("variants.imij".into()));
+    meta.insert("group".into(), Value::Text("original".into()));
     reference.write_metadata(&mut meta).unwrap();
     writer
         .insert_with_metadata(
@@ -204,7 +203,7 @@ fn optional_index_matches_native_locations_and_survives_compaction() {
     for bytes in [&bytes, &flat] {
         let mut reader = Reader::open(SliceReader::new(bytes)).unwrap();
         let entry = reader.get(20).unwrap().unwrap();
-        assert_eq!(entry.metadata().filename.as_deref(), Some("variants.imij"));
+        assert_eq!(entry.metadata().filename(), Some("variants.imij"));
         assert_eq!(
             SequenceIndexRef::from_metadata(entry.metadata()).unwrap(),
             Some(reference)
@@ -337,7 +336,7 @@ fn indexed_nested_file_decodes_with_exact_reference_pixels() {
     let mut ranged_pristine = vec![0; pristine.len()];
     primary
         .decode_region_threads(
-            Rect::new(0, 0, info.width, info.height),
+            Rect::new(0, 0, info.width(), info.height()),
             &mut ranged_pristine,
             info.row_bytes(),
             1,
@@ -783,7 +782,7 @@ fn malformed_indices_reject_before_using_coordinates() {
         Value::Bytes(vec![1; 24]),
         Value::Bytes(vec![2; 25]),
     ] {
-        meta.attributes.insert("imij.sequence-index".into(), value);
+        meta.insert("imij.sequence-index".into(), value);
         assert!(SequenceIndexRef::from_metadata(&meta).is_err());
     }
 }

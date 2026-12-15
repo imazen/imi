@@ -173,7 +173,7 @@ mod tests {
     #[test]
     fn all_metadata_types_share_strings_without_changing_item_bytes() {
         let mut meta = EntryMetadata::default();
-        meta.filename = Some("variants/猫.imij".into());
+        meta.set_filename(Some("variants/猫.imij".into()));
         for (key, value) in [
             ("codec", Value::Text("zenjpeg".into())),
             ("alpha", Value::Bool(true)),
@@ -184,7 +184,7 @@ mod tests {
             ("empty", Value::Text(String::new())),
             ("null-in-text", Value::Text("x\0y".into())),
         ] {
-            meta.attributes.insert(key.into(), value);
+            meta.insert(key.into(), value);
         }
         let original = crate::metadata::encode(&meta).unwrap();
         let mut column = Vec::new();

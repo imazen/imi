@@ -39,14 +39,12 @@ fn main() -> io::Result<()> {
             ));
         };
         let mut meta = EntryMetadata::default();
-        meta.filename = Some((*name).into());
+        meta.set_filename(Some((*name).into()));
         if !media.is_empty() {
-            meta.attributes
-                .insert("media_type".into(), Value::Text((*media).into()));
+            meta.insert("media_type".into(), Value::Text((*media).into()));
         }
         if !profile.is_empty() {
-            meta.attributes
-                .insert("imij.profile".into(), Value::Text((*profile).into()));
+            meta.insert("imij.profile".into(), Value::Text((*profile).into()));
         }
         let mut summary = Summary::default();
         summary.width = number(width)?;

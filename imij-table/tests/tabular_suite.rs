@@ -974,7 +974,7 @@ fn negative_corrupt_manifests_unsupported_versions_and_limits() {
     let mut broken = Vec::new();
     let mut aw = ArchiveWriter::new(&mut broken);
     let mut metadata = EntryMetadata::default();
-    metadata.attributes.insert(
+    metadata.insert(
         imij_table::MANIFEST_ATTR_KEY.into(),
         imij_set::Value::Text(imij_table::MANIFEST_ATTR_VALUE.into()),
     );

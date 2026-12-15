@@ -79,7 +79,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for (i, level) in levels.iter().enumerate() {
             let mut file = File::open(level)?;
             let mut metadata = EntryMetadata::default();
-            metadata.filename = Some(format!("level-{i}.imiset"));
+            metadata.set_filename(Some(format!("level-{i}.imiset")));
             writer.insert_with_metadata(
                 i as u64,
                 file.metadata()?.len(),

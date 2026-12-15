@@ -1163,7 +1163,7 @@ impl DimensionScan {
                     && height.0 <= entry.summary.height
                     && entry.summary.height <= height.1
                     && cicp.is_none_or(|key| key == CicpBounds::key(entry.summary.cicp))
-                    && filename.is_none_or(|name| entry.metadata.filename.as_deref() == Some(name))
+                    && filename.is_none_or(|name| entry.metadata.filename() == Some(name))
                 {
                     return Ok(Some(entry.bind(&reader.owner)));
                 }
@@ -1379,7 +1379,7 @@ mod structural_tests {
         for i in 0..2u64 {
             let offset = if overlap { 0 } else { i };
             let mut metadata = crate::EntryMetadata::default();
-            metadata.filename = Some("legacy.imij".into());
+            metadata.set_filename(Some("legacy.imij".into()));
             let data = leaf(&[Entry {
                 owner: None,
                 key: i + 1,
@@ -1523,7 +1523,7 @@ mod structural_tests {
     #[test]
     fn fetched_leaf_rejects_forged_filename_bounds() {
         let mut metadata = crate::EntryMetadata::default();
-        metadata.filename = Some("actual.imij".into());
+        metadata.set_filename(Some("actual.imij".into()));
         let bytes = leaf(&[Entry {
             owner: None,
             key: 1,

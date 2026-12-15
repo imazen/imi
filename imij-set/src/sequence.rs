@@ -25,7 +25,7 @@ const MAX_SUFFIX: usize = Digest::MAX_RESULT_WIDTH - SLOT;
 const MAX_RECORD: usize = RECORD as usize + MAX_SUFFIX;
 const KEY: &str = "imij.sequence-index";
 
-fn codec(error: imij::Error) -> io::Error {
+fn codec(error: impl std::error::Error + Send + Sync + 'static) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error)
 }
 fn word(bytes: &[u8], at: usize) -> u64 {
@@ -80,7 +80,7 @@ impl SequenceIndexRef {
     /// Read the reserved typed index attribute, without fetching the index blob.
     pub fn from_metadata(metadata: &EntryMetadata) -> crate::SetResult<Option<Self>> {
         crate::trace_io(|| {
-            let Some(value) = metadata.attributes.get(KEY) else {
+            let Some(value) = metadata.attributes().get(KEY) else {
                 return Ok(None);
             };
             let Value::Bytes(bytes) = value else {
@@ -132,7 +132,7 @@ impl SequenceIndexRef {
                 bytes.extend_from_slice(&digest_slot(self.checksum));
             }
             let mut candidate = metadata.clone();
-            candidate.attributes.insert(KEY.into(), Value::Bytes(bytes));
+            candidate.insert(KEY.into(), Value::Bytes(bytes));
             crate::metadata::encode(&candidate)?;
             *metadata = candidate;
             Ok(())
@@ -482,7 +482,7 @@ impl<S: ReadAt> Reader<S> {
             let (row, mut pixels) = bounded_raster(&info, limits)?;
             primary
                 .decode_region_threads(
-                    Rect::new(0, 0, info.width, info.height),
+                    Rect::new(0, 0, info.width(), info.height()),
                     &mut pixels,
                     row,
                     threads,
@@ -571,14 +571,14 @@ impl<S: ReadAt> Reader<S> {
 }
 
 fn bounded_raster(info: &ImageInfo, limits: &imij::Limits) -> io::Result<(usize, Vec<u8>)> {
-    let pixels = (info.width as u64)
-        .checked_mul(info.height as u64)
+    let pixels = (info.width() as u64)
+        .checked_mul(info.height() as u64)
         .ok_or_else(|| bad("indexed raster dimensions"))?;
-    let row = (info.width as usize)
+    let row = (info.width() as usize)
         .checked_mul(info.bytes_per_pixel())
         .ok_or_else(|| bad("indexed raster row"))?;
     let len = row
-        .checked_mul(info.height as usize)
+        .checked_mul(info.height() as usize)
         .ok_or_else(|| bad("indexed raster length"))?;
     if pixels > limits.max_pixels || len as u64 > limits.max_bytes {
         return Err(io::Error::other("indexed raster exceeds decoder limits"));

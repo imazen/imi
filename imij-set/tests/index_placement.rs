@@ -67,7 +67,7 @@ fn archive(placement: IndexPlacement) -> Vec<u8> {
         summary.height = 256;
         let mut meta = EntryMetadata::default();
         if k % 97 == 0 {
-            meta.filename = Some(format!("cell-{k}.imi"));
+            meta.set_filename(Some(format!("cell-{k}.imi")));
         }
         w.insert_with_metadata(k * 3, 200, 0, summary, &meta, &mut data.as_slice())
             .unwrap();

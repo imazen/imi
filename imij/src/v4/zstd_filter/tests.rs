@@ -767,6 +767,10 @@ fn high_level_verify_guard_checks_l12_plus_and_skips_low_levels() {
     );
 
     // High levels (>= 12) verify every emitted frame and increment `checked`.
+    #[cfg(feature = "std")]
+    let _guard = VERIFY_STATS_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let before = dict::zstd_verify_stats();
     for level in [12, 15, 16, 18, 19] {
         let mut comp = dict::GroupCompressor::new(level);
@@ -784,8 +788,15 @@ fn high_level_verify_guard_checks_l12_plus_and_skips_low_levels() {
     );
 }
 
+#[cfg(feature = "std")]
+static VERIFY_STATS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn verified_fallback_and_raw_safety_net_roundtrip_exact() {
+    #[cfg(feature = "std")]
+    let _guard = VERIFY_STATS_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // 1. Direct fallback ladder (plain & dictionary) at L19 -> L15 and L13 -> L9.
     let len = 40_000usize;
     let source: Vec<u8> = (0..len)
@@ -1067,6 +1078,10 @@ fn generic_split_and_geometry_generalized_tag1_roundtrip_all_formats() {
 #[cfg(feature = "lab")]
 #[test]
 fn zenzstd_023_l12_to_l19_stress_buffers_have_zero_verify_fallbacks() {
+    #[cfg(feature = "std")]
+    let _guard = VERIFY_STATS_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     dict::reset_zstd_verify_stats();
     let sizes = [16_384usize, 131_072, 262_144, 393_216, 600_000];
     let mut scratch = ZstdFilterScratch::default();

@@ -222,14 +222,13 @@ fn decode_tile<S: ReadAt>(
         (level.width - x).min(level.tile_width),
         (level.height - y).min(level.tile_height),
     );
-    if tile.info().width != width || tile.info().height != height {
+    if tile.info().width() != width || tile.info().height() != height {
         return Err(invalid("tile geometry disagrees with catalog"));
     }
     let mut info = tile.info().clone();
-    info.width = request.width();
-    info.height = request.height();
+    info.set_dimensions(request.width(), request.height());
     let orientation = tile.header().orientation;
-    let bpp = info.channels.count() * info.sample.bytes();
+    let bpp = info.channels().count() * info.sample().bytes();
     if let Some(previous) = output {
         if previous.info != info || previous.orientation != orientation {
             return Err(invalid("inconsistent tile sample interpretation"));

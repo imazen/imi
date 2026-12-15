@@ -146,7 +146,7 @@ fn pack(algorithm: HashAlgorithm, output: &Path, paths: Vec<PathBuf>) -> io::Res
             ));
         }
         let mut metadata = EntryMetadata::default();
-        metadata.filename = Some(name);
+        metadata.set_filename(Some(name));
         writer
             .insert_with_metadata(
                 key as u64,
@@ -193,7 +193,7 @@ fn inspect(path: &Path, verify: bool, out: &mut impl Write) -> io::Result<()> {
                 .iter()
                 .find(|(_, algorithm)| *algorithm == digest.algorithm())
                 .map_or("unknown", |(name, _)| *name);
-            let name = entry.metadata().filename.as_deref().unwrap_or("");
+            let name = entry.metadata().filename().unwrap_or("");
             writeln!(
                 out,
                 "{}\t{}\t{}\t{:x}\t{:?}",

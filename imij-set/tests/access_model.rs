@@ -77,7 +77,7 @@ fn fixture() -> (Vec<u8>, Vec<u8>) {
         .collect::<Vec<_>>();
     let mut c = imij::ImiEncoderConfig::default();
     c = c.tune_lossless(|t| {
-        t.stripe_rows = Some(8);
+        t.set_stripe_rows(Some(8));
     });
     c = c.with_column_groups(Some(32));
     (
@@ -614,8 +614,8 @@ fn provider_sized_parts_use_u64_offsets_without_giant_allocations() {
 #[test]
 fn recorded_interaction_classes_preserve_pixels_across_group_geometry() {
     let info = ImageInfo::new(769, 513, Channels::Rgb, SampleType::U8);
-    let stride = info.width as usize * 3;
-    let raw: Vec<u8> = (0..stride * info.height as usize)
+    let stride = info.width() as usize * 3;
+    let raw: Vec<u8> = (0..stride * info.height() as usize)
         .map(|i| ((i * 13 + i / 997) % 251) as u8)
         .collect();
     let trajectory = [
@@ -630,7 +630,7 @@ fn recorded_interaction_classes_preserve_pixels_across_group_geometry() {
         let mut encode = imij::ImiEncoderConfig::default();
         encode = encode.with_column_groups(Some(columns));
         encode = encode.tune_lossless(|t| {
-            t.stripe_rows = Some(rows);
+            t.set_stripe_rows(Some(rows));
         });
         let file = encode
             .encode_samples(
@@ -685,8 +685,8 @@ fn recorded_interaction_classes_preserve_pixels_across_group_geometry() {
 #[test]
 fn flat_morton_pyramid_catalog_roundtrips() {
     let info = ImageInfo::new(769, 513, Channels::Rgb, SampleType::U8);
-    let stride = info.width as usize * 3;
-    let raw: Vec<u8> = (0..stride * info.height as usize)
+    let stride = info.width() as usize * 3;
+    let raw: Vec<u8> = (0..stride * info.height() as usize)
         .map(|i| ((i * 13 + i / 997) % 251) as u8)
         .collect();
 
@@ -777,7 +777,7 @@ fn flat_morton_pyramid_catalog_roundtrips() {
             .read_entry_bounded(&entry, entry.len() as usize)
             .unwrap();
         let (decoded_info, _) = imij::decode(&bytes).unwrap();
-        assert_eq!(decoded_info.width, entry.summary().width);
-        assert_eq!(decoded_info.height, entry.summary().height);
+        assert_eq!(decoded_info.width(), entry.summary().width);
+        assert_eq!(decoded_info.height(), entry.summary().height);
     }
 }

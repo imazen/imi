@@ -42,7 +42,7 @@ fn archive(manifest: &TableManifest, blobs: &[Vec<u8>]) -> Vec<u8> {
             .unwrap();
     }
     let mut metadata = EntryMetadata::default();
-    metadata.attributes.insert(
+    metadata.insert(
         MANIFEST_ATTR_KEY.into(),
         Value::Text(MANIFEST_ATTR_VALUE.into()),
     );
@@ -294,7 +294,7 @@ fn prefixes_and_unknown_nan_counts_match_unpruned_rows() {
 
 #[test]
 fn rejects_wide_bilevel_and_out_of_range_inline_integer() {
-    let mut ima = imij::ImageInfo::new(2, 1, imij::Channels::Scalar, imij::SampleType::U8);
+    let ima = imij::ImageInfo::new(2, 1, imij::Channels::Scalar, imij::SampleType::U8);
     let raw = [0, 1];
     let encode = |info: &imij::ImageInfo| {
         imij::ImiEncoderConfig::lossless()
@@ -305,7 +305,7 @@ fn rejects_wide_bilevel_and_out_of_range_inline_integer() {
             .unwrap()
     };
     let wide = encode(&ima);
-    ima.significant_bits[0] = 1;
+    let ima = ima.with_significant_bits(&[1]).unwrap();
     let narrow = encode(&ima);
     let chunk = scalar_chunk(
         0,

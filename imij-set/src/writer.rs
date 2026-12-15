@@ -232,11 +232,11 @@ impl<W: Write> Writer<W> {
         F: FnOnce(&mut dyn Write) -> io::Result<()>,
     {
         let mut metadata = EntryMetadata::default();
-        metadata.attributes.insert(
+        metadata.insert(
             crate::policy::PROFILE.into(),
             crate::Value::Unsigned(crate::policy::PLAINTEXT),
         );
-        metadata.attributes.insert(
+        metadata.insert(
             crate::policy::POLICY.into(),
             crate::Value::Text(split_policy.into()),
         );

@@ -15,7 +15,7 @@ use imij::{
 use whereat::at;
 
 use crate::batch::ColumnData;
-use crate::error::{TableError, TableResult, from_imij};
+use crate::error::{TableError, TableResult, from_imij, from_imij_at};
 use crate::manifest::ColChunkMeta;
 use crate::schema::Field;
 
@@ -338,7 +338,7 @@ pub(super) fn encode_scalar_imi(
     cfg: &ImiEncoderConfig,
 ) -> TableResult<Vec<u8>> {
     cfg.encode_samples(ImageRef::packed(pixels, info), meta)
-        .map_err(|e| at!(from_imij(e)))
+        .map_err(from_imij_at)
 }
 
 pub(super) fn build_single_calb_meta(
@@ -397,7 +397,7 @@ pub(super) fn encode_planar_masked_imi(
         imij::v4::DirectoryPlacement::None,
         false,
     )
-    .map_err(|e| at!(from_imij(e)))
+    .map_err(from_imij_at)
 }
 
 pub(super) fn pad_repeat_le<T: Copy>(

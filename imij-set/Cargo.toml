@@ -30,11 +30,11 @@ required-features = ["cli"]
 
 [dependencies]
 how-far = "0.1.0"
-imij = { path = "../imij", default-features = false, features = ["std", "near-lossless"] }
+imij = { version = "0.1.0", path = "../imij", default-features = false, features = ["std", "near-lossless"] }
 whereat = "0.1.5"
 zenhash = { version = "0.1.0", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 # Archive tests and examples generate their own image fixtures.
-imij = { path = "../imij", default-features = false, features = ["std", "encode", "extended"] }
+imij = { version = "0.1.0", path = "../imij", default-features = false, features = ["std", "encode", "extended"] }
 xxhash-rust = { version = "0.8.19", features = ["xxh3"] }

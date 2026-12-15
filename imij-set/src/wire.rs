@@ -236,13 +236,13 @@ impl FilenameBounds {
         u128::from_be_bytes(prefix)
     }
     pub fn from_entries(entries: &[Entry]) -> Option<Self> {
-        let first = Self::key(entries.first()?.metadata.filename.as_deref());
+        let first = Self::key(entries.first()?.metadata.filename());
         let mut out = Self {
             min: first,
             max: first,
         };
         for entry in &entries[1..] {
-            let key = Self::key(entry.metadata.filename.as_deref());
+            let key = Self::key(entry.metadata.filename());
             out.min = out.min.min(key);
             out.max = out.max.max(key);
         }
@@ -592,7 +592,7 @@ pub(crate) fn leaf(entries: &[Entry]) -> Vec<u8> {
     });
     let governed = entries
         .iter()
-        .any(|e| e.metadata.attributes.contains_key(crate::policy::PROFILE));
+        .any(|e| e.metadata.attributes().contains_key(crate::policy::PROFILE));
     let kind = if governed {
         crate::policy::LEAF_KIND
     } else if extended {
@@ -862,9 +862,8 @@ mod dictionary_tests {
         expected.extend_from_slice(&[0; 22]);
         assert_eq!(basic, expected);
         let mut meta = EntryMetadata::default();
-        meta.filename = Some("variants/photo.imij".into());
-        meta.attributes
-            .insert("codec-name".into(), Value::Text("zenjpeg".into()));
+        meta.set_filename(Some("variants/photo.imij".into()));
+        meta.insert("codec-name".into(), Value::Text("zenjpeg".into()));
         let original: Vec<_> = (0..256).map(|key| entry(key, meta.clone())).collect();
         let bytes = leaf(&original);
         assert_eq!(bytes[0], 3);
@@ -883,12 +882,8 @@ mod dictionary_tests {
 
         let algo = HashAlgorithm::Xxh3_128;
         let mut metadata = EntryMetadata::default();
-        metadata
-            .attributes
-            .insert(PROFILE.into(), Value::Unsigned(1));
-        metadata
-            .attributes
-            .insert(POLICY.into(), Value::Text("test revision 1".into()));
+        metadata.insert(PROFILE.into(), Value::Unsigned(1));
+        metadata.insert(POLICY.into(), Value::Text("test revision 1".into()));
         let mut page = leaf(&[
             entry(0, metadata.clone()),
             entry(1, EntryMetadata::default()),
@@ -900,11 +895,11 @@ mod dictionary_tests {
         page[0] = 2;
         assert!(entries(&page, 2, algo).is_err());
 
-        metadata.attributes.remove(POLICY);
+        metadata.remove(POLICY);
         assert!(entries(&leaf(&[entry(0, metadata)]), 1, algo).is_err());
 
         let mut metadata = EntryMetadata::default();
-        metadata.filename = Some("ordinary".into());
+        metadata.set_filename(Some("ordinary".into()));
         let mut page = leaf(&[entry(0, metadata)]);
         assert_eq!(page[0], 2);
         page[0] = LEAF_KIND;

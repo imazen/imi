@@ -106,14 +106,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         if filename_query {
             let mut metadata = EntryMetadata::default();
-            metadata.filename = Some(
+            metadata.set_filename(Some(
                 if k < 256 {
                     "variants/longname-A.imij"
                 } else {
                     "other/image.imij"
                 }
                 .into(),
-            );
+            ));
             w.insert_with_metadata(k, 16, 0, summary, &metadata, &mut value.as_slice())?;
         } else {
             w.insert(k, 16, 0, summary, &mut value.as_slice())?;
@@ -146,7 +146,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if filename_query {
                 let mut metadata = EntryMetadata::default();
-                metadata.filename = Some("other/image.imij".into());
+                metadata.set_filename(Some("other/image.imij".into()));
                 appended.insert_with_metadata(
                     k,
                     16,
@@ -218,7 +218,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else if cicp_query {
                 entry.summary().cicp == Some(imij::Cicp::SRGB)
             } else {
-                entry.metadata().filename.as_deref() == Some("variants/longname-A.imij")
+                entry.metadata().filename() == Some("variants/longname-A.imij")
             }
         })? {
             assert_eq!(entry.key(), matches);

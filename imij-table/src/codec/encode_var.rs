@@ -11,7 +11,7 @@ use imij::{
 use whereat::at;
 
 use super::{EncodedChunk, TableCompression, encode_scalar_imi, fold_1d, pad_mask};
-use crate::error::{TableError, TableResult, from_imij};
+use crate::error::{TableError, TableResult, from_imij, from_imij_at};
 use crate::manifest::{ChunkEncoding, ColChunkMeta, ScalarValue};
 use crate::schema::{ColumnType, DictIndex, Field};
 
@@ -330,7 +330,7 @@ pub(super) fn encode_varbyte_or_dict_chunk<'a>(
         imij::v4::DirectoryPlacement::None,
         false,
     )
-    .map_err(|e| at!(from_imij(e)))?;
+    .map_err(from_imij_at)?;
     let cb = blob.len() as u64;
     Ok(EncodedChunk {
         meta: ColChunkMeta::new(
@@ -511,7 +511,7 @@ pub(super) fn encode_dec128_chunk(
             imij::v4::DirectoryPlacement::None,
             false,
         )
-        .map_err(|e| at!(from_imij(e)))?
+        .map_err(from_imij_at)?
     } else {
         let pinfo = PlanarInfo::new(
             fw,
@@ -537,7 +537,7 @@ pub(super) fn encode_dec128_chunk(
             imij::v4::DirectoryPlacement::None,
             false,
         )
-        .map_err(|e| at!(from_imij(e)))?
+        .map_err(from_imij_at)?
     };
     let cb = blob.len() as u64;
     Ok(EncodedChunk {
@@ -680,7 +680,7 @@ pub(super) fn encode_fixed_chunk(
             imij::v4::DirectoryPlacement::None,
             false,
         )
-        .map_err(|e| at!(from_imij(e)))?;
+        .map_err(from_imij_at)?;
         let cb = blob.len() as u64;
         return Ok(EncodedChunk {
             meta: ColChunkMeta::new(

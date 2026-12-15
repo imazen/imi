@@ -281,12 +281,8 @@ fn protected_payloads_cannot_use_public_entry_paths_or_foreign_descriptors() {
 fn unknown_profiles_remain_discoverable_and_fail_closed() {
     let mut writer = Writer::new(Vec::new());
     let mut metadata = EntryMetadata::default();
-    metadata
-        .attributes
-        .insert("imij.access-profile".into(), Value::Unsigned(42));
-    metadata
-        .attributes
-        .insert("imij.split-policy".into(), Value::Text(POLICY.into()));
+    metadata.insert("imij.access-profile".into(), Value::Unsigned(42));
+    metadata.insert("imij.split-policy".into(), Value::Text(POLICY.into()));
     writer
         .insert_stream_with_metadata(1, 0, Summary::default(), &metadata, |out| {
             out.write_all(&nested())

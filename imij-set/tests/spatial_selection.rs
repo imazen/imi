@@ -59,10 +59,9 @@ fn fixture(
                     (level.height - y).min(level.tile_height),
                 );
                 let mut tile_info = info.clone();
-                tile_info.width = w;
-                tile_info.height = h;
+                tile_info.set_dimensions(w, h);
                 if bad && level.level_id == 0 && tx == 1 && ty == 0 {
-                    tile_info.cicp = imij::Cicp::BT2100_PQ;
+                    tile_info.set_cicp(imij::Cicp::BT2100_PQ);
                 }
                 let stride = w as usize * bpp + 7;
                 let mut pixels = vec![0xa5; stride * h as usize];
@@ -73,7 +72,7 @@ fn fixture(
                 }
                 let encoder = imij::ImiEncoderConfig::default()
                     .with_column_groups(Some(32))
-                    .tune_lossless(|t| t.stripe_rows = Some(8));
+                    .tune_lossless(|t| t.set_stripe_rows(Some(8)));
                 let image = imij::ImageRef::new(&pixels, stride, &tile_info);
                 let bytes = encoder.encode_samples(image, &Default::default()).unwrap();
                 payloads.push((level.tile_key(tx, ty).unwrap(), bytes));
@@ -99,10 +98,10 @@ fn fixture(
     (writer.finish().unwrap().0, references)
 }
 fn crop(info: &ImageInfo, bytes: &[u8], r: Rect) -> Vec<u8> {
-    let bpp = info.channels.count() * info.sample.bytes();
+    let bpp = info.channels().count() * info.sample().bytes();
     (0..r.height() as usize)
         .flat_map(|y| {
-            let start = ((r.y() as usize + y) * info.width as usize + r.x() as usize) * bpp;
+            let start = ((r.y() as usize + y) * info.width() as usize + r.x() as usize) * bpp;
             bytes[start..start + r.width() as usize * bpp]
                 .iter()
                 .copied()
@@ -153,10 +152,10 @@ fn selected_level_regions_match_full_level_samples_across_delivery_and_cache_mod
                         assert_eq!(
                             output.stride,
                             selection.rect.width() as usize
-                                * info.channels.count()
-                                * info.sample.bytes()
+                                * info.channels().count()
+                                * info.sample().bytes()
                         );
-                        assert_eq!(output.info.sample, sample);
+                        assert_eq!(output.info.sample(), sample);
                     }
                     let l = ledger.borrow();
                     assert_eq!(

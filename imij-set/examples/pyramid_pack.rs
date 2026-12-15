@@ -9,7 +9,7 @@ fn pack<W: io::Write, R: Read>(sink: W, inputs: &mut [(String, u64, R)]) -> io::
     let mut writer = Writer::new(sink);
     for (key, (name, length, source)) in inputs.iter_mut().enumerate() {
         let mut metadata = EntryMetadata::default();
-        metadata.filename = Some(name.clone());
+        metadata.set_filename(Some(name.clone()));
         writer
             .insert_with_metadata(
                 key as u64,
@@ -69,7 +69,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             entry.offset(),
             entry.len(),
             entry.checksum(),
-            entry.metadata().filename.as_deref().unwrap_or("")
+            entry.metadata().filename().unwrap_or("")
         );
     }
     Ok(())
@@ -103,7 +103,7 @@ mod tests {
         let mut reader = Reader::open(SliceReader::new(&bytes)).unwrap();
         for (key, (name, _, original)) in inputs.iter().enumerate() {
             let entry = reader.get(key as u64).unwrap().unwrap();
-            assert_eq!(entry.metadata().filename.as_deref(), Some(name.as_str()));
+            assert_eq!(entry.metadata().filename(), Some(name.as_str()));
             assert_eq!(
                 reader
                     .read_entry_bounded(&entry, original.get_ref().len())

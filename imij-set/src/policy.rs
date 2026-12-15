@@ -9,14 +9,14 @@ pub(crate) const LEAF_KIND: u8 = 7;
 
 pub(crate) fn declaration(metadata: &crate::EntryMetadata) -> io::Result<Option<(u64, &str)>> {
     match (
-        metadata.attributes.get(PROFILE),
-        metadata.attributes.get(POLICY),
+        metadata.attributes().get(PROFILE),
+        metadata.attributes().get(POLICY),
     ) {
         (None, None) => Ok(None),
         (Some(Value::Unsigned(profile)), Some(Value::Text(policy)))
             if *profile != 0 && !policy.trim().is_empty() =>
         {
-            Ok(Some((*profile, policy)))
+            Ok(Some((*profile, policy.as_str())))
         }
         _ => Err(bad("invalid governed scope declaration")),
     }

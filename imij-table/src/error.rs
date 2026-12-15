@@ -81,6 +81,10 @@ pub(crate) fn from_imij(err: imij::Error) -> TableError {
     }
 }
 
+pub(crate) fn from_imij_at(err: At<imij::Error>) -> At<TableError> {
+    err.map_error(from_imij).at_crate(crate::at_crate_info())
+}
+
 pub(crate) fn from_set(err: At<imij_set::SetError>) -> At<TableError> {
     err.map_error(|inner| match inner {
         imij_set::SetError::Cancelled => TableError::Cancelled,

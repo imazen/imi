@@ -12,7 +12,7 @@ use super::{
     EncodedChunk, TableCompression, build_single_calb_meta, encode_planar_masked_imi,
     encode_scalar_imi, fold_1d, pad_mask, pad_repeat_le,
 };
-use crate::error::{TableResult, from_imij};
+use crate::error::{TableResult, from_imij, from_imij_at};
 use crate::manifest::{ChunkEncoding, ColChunkMeta, ScalarValue, f16_to_f32_bits};
 use crate::schema::{Field, NullPolicy};
 
@@ -1048,8 +1048,9 @@ pub(super) fn encode_bool_chunk(
         }
         let last = *buf.last().unwrap_or(&0);
         buf.resize(total, last);
-        let mut info = ImageInfo::new(fw, fh, Channels::Scalar, SampleType::U8);
-        info.significant_bits[0] = 1;
+        let info = ImageInfo::new(fw, fh, Channels::Scalar, SampleType::U8)
+            .with_significant_bits(&[1])
+            .map_err(|e| at!(from_imij(e)))?;
         let blob = encode_scalar_imi(
             &info,
             &buf,
@@ -1121,7 +1122,7 @@ pub(super) fn encode_bool_chunk(
             imij::v4::DirectoryPlacement::None,
             false,
         )
-        .map_err(|e| at!(from_imij(e)))?;
+        .map_err(from_imij_at)?;
         let cb = blob.len() as u64;
         return Ok(EncodedChunk {
             meta: ColChunkMeta::new(
@@ -1153,8 +1154,9 @@ pub(super) fn encode_bool_chunk(
     }
     let last = *buf.last().unwrap_or(&2);
     buf.resize(total, last);
-    let mut info = ImageInfo::new(fw, fh, Channels::Scalar, SampleType::U8);
-    info.significant_bits[0] = 2;
+    let info = ImageInfo::new(fw, fh, Channels::Scalar, SampleType::U8)
+        .with_significant_bits(&[2])
+        .map_err(|e| at!(from_imij(e)))?;
     let mut cal = ChannelCalibration::default();
     cal.integer_nodata = Some(IntegerNodata::Unsigned(vec![2]));
     let meta = build_single_calb_meta(&info, cal)?;

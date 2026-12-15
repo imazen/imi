@@ -110,9 +110,9 @@ remain valid. `Entry::metadata` exposes the values without opening the blob.
 ```rust
 use imij_set::{EntryMetadata, Summary, Value, Writer};
 let mut metadata = EntryMetadata::default();
-metadata.filename = Some("variants/jpeg-q70.imij".into());
-metadata.attributes.insert("codec".into(), Value::Text("zenjpeg".into()));
-metadata.attributes.insert("quality".into(), Value::Unsigned(70));
+metadata.set_filename(Some("variants/jpeg-q70.imij".into()));
+metadata.insert("codec".into(), Value::Text("zenjpeg".into()));
+metadata.insert("quality".into(), Value::Unsigned(70));
 let mut summary = Summary::default();
 summary.width = 840;
 summary.height = 940;

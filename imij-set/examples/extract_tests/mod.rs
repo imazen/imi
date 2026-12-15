@@ -45,14 +45,13 @@ fn sequence(sample: SampleType) -> (Vec<u8>, ImageInfo, Vec<Vec<u8>>, Vec<Metada
         .map(|i| {
             let mut m = {
                 let mut _m = Metadata::default();
-                _m.xmp = Some(format!("frame-{i}").into_bytes());
-                _m.orientation = 6;
-                _m.content_light_level = Some([0, 0, 0, i, 0, 0, 0, 2]);
+                _m.set_xmp(Some(format!("frame-{i}").into_bytes()));
+                _m.set_orientation(6);
+                _m.set_content_light_level(Some([0, 0, 0, i, 0, 0, 0, 2]));
                 _m
             };
             let mut kv = EntryMetadata::default();
-            kv.attributes
-                .insert("variant".into(), Value::Unsigned(i.into()));
+            kv.insert("variant".into(), Value::Unsigned(i.into()));
             kv.write_metadata(&mut m).unwrap();
             m
         })
@@ -239,10 +238,8 @@ fn corrupt_archive_copy_retains_only_partial_blob_and_manifest() {
 fn archive(bytes: &[u8]) -> Vec<u8> {
     let mut writer = Writer::new(Vec::new());
     let mut metadata = EntryMetadata::default();
-    metadata.filename = Some("../do-not-use-as-a-path.imij".into());
-    metadata
-        .attributes
-        .insert("quality".into(), Value::Unsigned(30));
+    metadata.set_filename(Some("../do-not-use-as-a-path.imij".into()));
+    metadata.insert("quality".into(), Value::Unsigned(30));
     writer
         .insert_with_metadata(
             42,
@@ -291,11 +288,8 @@ fn default_extraction_is_standalone_and_keep_sequences_is_byte_exact() {
     }
     assert_eq!(fs::read(standalone.join("43.bin")).unwrap(), b"abc");
     let meta = EntryMetadata::from_bytes(&fs::read(standalone.join("42.kvmd")).unwrap()).unwrap();
-    assert_eq!(
-        meta.filename.as_deref(),
-        Some("../do-not-use-as-a-path.imij")
-    );
-    assert_eq!(meta.attributes["quality"], Value::Unsigned(30));
+    assert_eq!(meta.filename(), Some("../do-not-use-as-a-path.imij"));
+    assert_eq!(meta.attributes()["quality"], Value::Unsigned(30));
     assert!(standalone.join("images.tsv").is_file());
     assert!(
         extract(
