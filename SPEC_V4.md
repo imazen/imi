@@ -1538,7 +1538,7 @@ Its 15 checks establish structural cases and counterexamples, not V4 pixels.
   is now resolved by the exact descriptor's `packed_block_width`/`exact_rows`
   and tile-local plans above. The historical Python subset still raises
   `SpecGap`; it is not a decoder for those newer exact-plane declarations.
-  Historical evidence already exists: the [2026-10-11 unit-local study](benchmarks/exact_blocks_per_unit_2026-10-11/README.md)
+  Historical evidence already exists: the 2026-10-11 unit-local study
   rejected that shared-model prototype on measured size/speed tradeoffs.
   Its raw tables were rechecked on 2026-11-12; it is not a V4 measurement.
 - **Indexed definitions need a framing proof.** Matching the selected record's

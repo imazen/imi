@@ -241,6 +241,7 @@ impl<R: ReadAt> IndexedFile<R> {
             session,
             self.limits.max_object_bytes,
         )
+        .with_checks(setup.checks.clone())
         .read_admitted(bytes)?;
         entry.bind(object)?;
         let definition = self.validate_definition(object.body, entry)?;

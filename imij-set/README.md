@@ -80,7 +80,7 @@ single-writer exclusion and their own durability policy.
 `Reader::listing` merges segments, returning the latest entry for each key.
 Filter its returned summaries to list without fetching blobs. It fetches up to
 16 independent leaf pages per batch, retaining their validated decoded entries
-instead of parsing metadata twice. The [listing comparison](../benchmarks/archive_listing_review_2026-10-13.md)
+instead of parsing metadata twice. The 2026-10-13 archive listing comparison
 records CPU savings and the measured memory tradeoff. Reader memory grows with the number of
 append segments, not the number of entries; the default segment limit is 64.
 Compact with `compact` before long segment chains make lookup expensive.
@@ -138,9 +138,9 @@ Results
 are newest-segment first, then ascending by key within each segment; use
 `listing` when global key order or full index verification is required. Width
 and height are cached declarations, not substitutes for the image header.
-The [million-entry request-latency probe](../benchmarks/imij_set_latency_2026-10-13/README.md)
+The 2026-10-13 million-entry request-latency probe
 records one 50 ms-per-batch case; it does not simulate an HTTP transport.
-A [separate 1,000-entry append probe](../benchmarks/imij_set_append_2026-10-13/README.md)
+A separate 2026-10-13 1,000-entry append probe
 checks the unchanged old prefix, latest listing and local append cost.
 Index descriptions are caller declarations: the contained image's header and
 metadata remain authoritative. CICP absence means unknown, not implicit sRGB;
@@ -186,7 +186,7 @@ already-standalone stills remain byte-for-byte copies.
 just extract-imij-set archive.imijset new-directory 7.5
 ```
 
-[Measured effort/speed/size tradeoffs and optimization targets](../benchmarks/extract_effort_2026-10-14.md)
+Measured effort/speed/size tradeoffs and optimization targets (2026-10-14 study)
 cover real photos, graphics, grayscale and F32 fields on native and browser WASM.
 
 `--keep-sequences` cannot be combined with `--effort`, because it does no
@@ -251,20 +251,20 @@ unindexed tiny blobs. See the
 Current limits: integer keys, one writer, in-process synchronous I/O. This first
 implementation prunes width/height ranges, exact CICP declarations and exact
 filenames; typed attributes and other predicates still scan index entries.
-The [million-entry CICP study](../benchmarks/set_cicp_2026-10-13.md) measures
+The 2026-10-13 million-entry CICP study measures
 the added branch bytes and selective reads; the
-[HTTP repeat](../benchmarks/set_cicp_http_2026-10-13.md) checks the same keys
+HTTP repeat checks the same keys
 locally and across a LAN. The
-[filename study](../benchmarks/set_filename_2026-10-13.md) measures kind-6
+filename study measures kind-6
 branch overhead and a same-result million-entry query. HTTP/object-store clients implement
 `ReadAt` externally.
 Immutable segment objects work as independent archives, but manifest CAS and
-cross-object merging are not implemented here. A [same-image I01 study](../benchmarks/iqa_container_compare_2026-10-13/README.md)
+cross-object merging are not implemented here. A 2026-10-13 same-image I01 study
 compares container bytes and exact payload readback. A
-[two-image HTTP pilot](../benchmarks/iqa_http_access_2026-10-13/README.md)
+two-image HTTP pilot
 measures range requests and injected per-request delay for imij-set, ZIP,
 plain tar, Parquet and Zarr; WAN access and complete metadata-query comparison
-remain unmeasured. A [million-entry HTTP middle-key probe](../benchmarks/imij_set_http_million_2026-10-13/README.md)
+remain unmeasured. A million-entry HTTP middle-key probe
 checks five requests and a complete tiny-blob digest on the sealed synthetic
 archive. These are remaining parts of
 [issue 13](https://github.com/imazen/zqi/issues/13).

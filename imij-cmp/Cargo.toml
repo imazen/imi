@@ -31,7 +31,8 @@ archmage = "0.9.33"
 
 zenjpeg = { version = "0.9.0", features = ["__test-utils"] }
 cvvdp = "0.1.0"
-vmaf = { git = "https://github.com/imazen/zenmetrics.git", rev = "d8b1dec57745c58c260821b27e5e200ba2732ac7" }
+# Awaits crates.io vmaf + zenavif 0.2 (zencodec 0.2) + jxl-encoder (with_fast_decode).
+vmaf = { git = "https://github.com/imazen/zenmetrics.git", rev = "85953482b22ba4203cc7edff302eeaf669b45226" }
 zenyuv = "=0.1.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

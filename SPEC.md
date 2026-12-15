@@ -1536,7 +1536,7 @@ FloatShift each describe one regular sparse set of values, a table any.
 Half floats from tone-mapping inverses and network outputs, and single
 floats decoded from Radiance RGBE files, use a few hundred to a few
 thousand distinct values per channel; their indices predict like a smooth
-image ([value-table study](experiments/value_table_2026-10-15/README.md)).
+image (historical 2026-10-15 value-table study).
 
 ### 2.2 Slots
 

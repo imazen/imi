@@ -707,3 +707,57 @@ fn blake3_checks_round_trip_and_reject_corruption_in_each_scope() {
         );
     }
 }
+
+#[cfg(all(feature = "std", feature = "encode"))]
+#[test]
+fn front_directory_lossy_with_scoped_checks_region_matches_oneshot() {
+    use std::io::Cursor;
+
+    let info = ImageInfo::new(40, 32, Channels::Rgb, SampleType::U8);
+    let stride = info.row_bytes();
+    let pixels: Vec<u8> = (0..stride * info.height() as usize)
+        .map(|i| ((i * 29 + i / 7) & 0xff) as u8)
+        .collect();
+    let (out, _, _) = crate::v4::encode_lossy_bounded_seekable(
+        &mut Cursor::new(&pixels),
+        Cursor::new(Vec::new()),
+        Cursor::new(Vec::new()),
+        None,
+        info.clone(),
+        &Metadata::default(),
+        &crate::ImiEncoderConfig::lossy(85.0),
+        crate::v4::BoundedLossyConfig::new(stride as u64, 4 << 20).with_front_directory(4096),
+        &how_far::NoPulse,
+    )
+    .unwrap();
+    let base = out.into_inner();
+    let group = [CheckDescriptor::xxh3(HashAlgorithm::Xxh3_64).unwrap()];
+    let wide = [CheckDescriptor::xxh3(HashAlgorithm::Xxh3_128).unwrap()];
+    let mut decl = Vec::new();
+    Checks::append(
+        &mut decl,
+        [&group[..], &wide[..], &wide[..]],
+        CheckLimits::default(),
+    )
+    .unwrap();
+    let (checks, _) = Checks::read(&decl, CheckLimits::default()).unwrap();
+    let session = DecodeSession::new(DecodePolicy::default());
+    let checked = crate::v4::add_scoped_checks(&base, checks, &session, 4 << 20).unwrap();
+
+    let (oneshot_info, oneshot_px) = crate::decode(&checked).unwrap();
+    assert_eq!(oneshot_info.width(), info.width());
+    assert_eq!(oneshot_info.height(), info.height());
+
+    let mut region =
+        crate::region::RegionReader::open(crate::planes::SliceReader::new(&checked)).unwrap();
+    let mut full = vec![0u8; oneshot_px.len()];
+    region
+        .decode_region_threads(
+            crate::planes::Rect::new(0, 0, info.width(), info.height()),
+            &mut full,
+            stride,
+            1,
+        )
+        .unwrap();
+    assert_eq!(full, oneshot_px);
+}

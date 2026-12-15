@@ -75,7 +75,7 @@ pub fn check(input: &[u8]) {
         encoder.finish().unwrap().0
     };
 
-    if placement != imij::v4::DirectoryPlacement::Front {
+    {
         let groups = [CheckDescriptor::xxh3(HashAlgorithm::Xxh3_64).unwrap()];
         let wide = [CheckDescriptor::xxh3(HashAlgorithm::Xxh3_128).unwrap()];
         let scopes = control(input, 3);
