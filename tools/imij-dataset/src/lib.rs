@@ -3,6 +3,7 @@
 use imij::planes::ReadAt;
 use imij::{Channels, ImageInfo, Limits, SampleType};
 use imij_set::{Entry, Reader};
+use std::collections::HashMap;
 use std::io::{self, Write};
 
 whereat::define_at_crate_info!();
@@ -21,7 +22,7 @@ pub use native::{BatchReader, NativeSource};
 
 pub type Result<T> = std::result::Result<T, whereat::At<io::Error>>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Sample {
     Still(u64),
@@ -196,6 +197,7 @@ impl<S: ReadAt> Dataset<S> {
     }
 
     /// Write homogeneous packed RGB8 storage codes in input order.
+    /// Reuse verified output slots for repeated samples in this batch.
     /// A failed batch can leave some output slots written.
     pub fn read_rgb8_into(
         &mut self,
@@ -225,9 +227,19 @@ impl<S: ReadAt> Dataset<S> {
                 Err(invalid("sample does not match the requested RGB8 shape"))
             }
         };
-        for (sample, slot) in samples.iter().zip(out.chunks_exact_mut(size)) {
+        let mut decoded = HashMap::new();
+        if samples.len() > 1 {
+            decoded.try_reserve(samples.len()).map_err(traced)?;
+        }
+        for (index, &sample) in samples.iter().enumerate() {
+            let start = index * size;
+            if let Some(&earlier) = decoded.get(&sample) {
+                out.copy_within(earlier..earlier + size, start);
+                continue;
+            }
+            let slot = &mut out[start..start + size];
             let entry = self.entry(sample.key())?;
-            match *sample {
+            match sample {
                 Sample::Still(_) => {
                     let data = self.encoded(&entry)?;
                     check(&imij::header(&data).map_err(traced)?.info)?;
@@ -239,6 +251,9 @@ impl<S: ReadAt> Dataset<S> {
                     check(&info)?;
                     slot.copy_from_slice(&pixels);
                 }
+            }
+            if samples.len() > 1 {
+                decoded.insert(sample, start);
             }
         }
         Ok(())

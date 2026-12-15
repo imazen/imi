@@ -25,8 +25,15 @@ batch = torch.from_numpy(images).permute(0, 3, 1, 2)
 ```
 
 Use `(key, None)` for a standalone image. Call `read_rgb8` with a complete batch
-of one resolution. In a multiprocess DataLoader, open the reader inside each
-worker process and give each cache owner a separate directory.
+of one resolution.
+
+The [PyTorch pair loader](examples/torch_pairs.py) produces a
+`(pairs, 2, 3, height, width)` CPU tensor for full-reference scoring. It uses a
+spawned DataLoader with one native reader per worker and one read call per
+minibatch. For remote scoring, give every worker the same quoted strong ETag
+from the selected archive generation. The native reader checks it on the first
+HTTP request as well as later reads. If using a disk cache in a multiprocess
+caller, give each cache owner a separate directory.
 
 ## Rust
 
@@ -36,6 +43,8 @@ worker process and give each cache owner a separate directory.
 for fixed-size packed batches. `BatchReader` is the native parallel version of the
 batch method. Its workers reuse readers over the same source and fill a
 caller-owned buffer in sample order. Each worker decodes with one codec thread.
+It copies previously verified samples from earlier output slots within a
+worker's part of a batch.
 
 ```rust
 use imij_dataset::{BatchReader, NativeSource, Sample};

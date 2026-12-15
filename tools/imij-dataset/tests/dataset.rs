@@ -1,8 +1,9 @@
 #![cfg(feature = "native")]
+use imij::planes::ReadAt;
 use imij::{Channels, ImageInfo, ImageRef, ImiEncoderConfig, Limits, SampleType};
 use imij_dataset::{BatchReader, Dataset, DiskCache, NativeSource, Sample};
 use imij_set::{Summary, Writer};
-use std::{fs, num::NonZeroUsize, path::PathBuf};
+use std::{cell::Cell, fs, num::NonZeroUsize, path::PathBuf};
 
 struct Scratch(PathBuf);
 
@@ -119,4 +120,42 @@ fn failed_archive_digest_leaves_no_cache_payload() {
         fs::read_dir(dir.0.join("imij-cache-v1")).unwrap().count(),
         1
     );
+}
+
+#[test]
+fn repeated_samples_add_no_source_reads() {
+    struct Counted<'a>(NativeSource, &'a Cell<usize>);
+
+    impl ReadAt for Counted<'_> {
+        fn len(&mut self) -> Result<u64, imij::Error> {
+            self.0.len()
+        }
+
+        fn read_exact_at(&mut self, offset: u64, out: &mut [u8]) -> Result<(), imij::Error> {
+            self.1.set(self.1.get() + 1);
+            self.0.read_exact_at(offset, out)
+        }
+    }
+
+    let dir = Scratch::new("repeats");
+    let (source, _, _) = archive(&dir);
+    let run = |keys: &[Sample], output: &mut [u8]| {
+        let calls = Cell::new(0);
+        let mut dataset =
+            Dataset::open(Counted(source.clone(), &calls), 1 << 20, Limits::default()).unwrap();
+        dataset.read_rgb8_into(keys, 16, 8, output).unwrap();
+        calls.get()
+    };
+    let first = Sample::Still(0);
+    let second = Sample::Still(1);
+    let mut distinct = [0; 768];
+    let expected_calls = run(&[first, second], &mut distinct);
+    let mut repeated = [0; 1536];
+    assert_eq!(
+        run(&[first, second, second, first], &mut repeated),
+        expected_calls
+    );
+    assert_eq!(&repeated[..768], &distinct);
+    assert_eq!(&repeated[768..1152], &distinct[384..]);
+    assert_eq!(&repeated[1152..], &distinct[..384]);
 }

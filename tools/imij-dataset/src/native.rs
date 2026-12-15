@@ -74,16 +74,35 @@ impl NativeSource {
 
     /// Open a seekable immutable HTTP representation with a strong ETag.
     pub fn http(url: &str, concurrent_requests: NonZeroUsize) -> Result<Self> {
+        Self::open_http(url, concurrent_requests, None)
+    }
+
+    /// Require the same strong ETag at open, including across separate processes.
+    pub fn http_with_etag(
+        url: &str,
+        concurrent_requests: NonZeroUsize,
+        expected_etag: &str,
+    ) -> Result<Self> {
+        Self::open_http(url, concurrent_requests, Some(expected_etag))
+    }
+
+    fn open_http(
+        url: &str,
+        concurrent_requests: NonZeroUsize,
+        expected_etag: Option<&str>,
+    ) -> Result<Self> {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(30)))
             .build()
             .into();
-        let mut response = agent
+        let mut probe = agent
             .get(url)
             .header("Accept-Encoding", "identity")
-            .header("Range", "bytes=0-0")
-            .call()
-            .map_err(traced)?;
+            .header("Range", "bytes=0-0");
+        if let Some(etag) = expected_etag {
+            probe = probe.header("If-Match", etag);
+        }
+        let mut response = probe.call().map_err(traced)?;
         let etag = response
             .headers()
             .get("ETag")
@@ -91,6 +110,9 @@ impl NativeSource {
             .filter(|tag| tag.len() >= 2 && tag.starts_with('"') && tag.ends_with('"'))
             .ok_or_else(|| traced(bad_response()))?
             .to_owned();
+        if expected_etag.is_some_and(|expected| expected != etag) {
+            return Err(traced(bad_response()));
+        }
         let len = check_range(&response, 0, 1).map_err(traced)?;
         read_body(&mut response, &mut [0]).map_err(traced)?;
         let pool = rayon::ThreadPoolBuilder::new()

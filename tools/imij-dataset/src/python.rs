@@ -21,7 +21,7 @@ struct PyDataset {
 #[pymethods]
 impl PyDataset {
     #[new]
-    #[pyo3(signature = (source, *, workers=1, requests=4, max_encoded_bytes=67108864, max_batch_bytes=268435456, cache_dir=None, cache_bytes=1073741824))]
+    #[pyo3(signature = (source, *, workers=1, requests=4, max_encoded_bytes=67108864, max_batch_bytes=268435456, cache_dir=None, cache_bytes=1073741824, expected_etag=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -32,6 +32,7 @@ impl PyDataset {
         max_batch_bytes: usize,
         cache_dir: Option<PathBuf>,
         cache_bytes: u64,
+        expected_etag: Option<String>,
     ) -> PyResult<Self> {
         py.detach(|| {
             let workers =
@@ -39,8 +40,14 @@ impl PyDataset {
             let requests =
                 NonZeroUsize::new(requests).ok_or_else(|| py_error("requests must be positive"))?;
             let source = if source.starts_with("https://") || source.starts_with("http://") {
-                NativeSource::http(&source, requests)
+                match expected_etag {
+                    Some(etag) => NativeSource::http_with_etag(&source, requests, &etag),
+                    None => NativeSource::http(&source, requests),
+                }
             } else {
+                if expected_etag.is_some() {
+                    return Err(py_error("expected_etag requires an HTTP source"));
+                }
                 NativeSource::file(&source)
             }
             .map_err(py_error)?;
