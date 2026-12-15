@@ -474,6 +474,8 @@ impl RowSpool {
 
 #[cfg(all(test, feature = "encode"))]
 mod tests {
+    mod source_to_bounded_rows;
+
     use super::*;
 
     #[test]

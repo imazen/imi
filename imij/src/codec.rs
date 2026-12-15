@@ -679,11 +679,7 @@ impl RowEncoder for RowPushEncoder {
                 self.job.check_stop()?;
                 #[cfg(feature = "std")]
                 if self.job.is_bounded() {
-                    let res = self.push_bounded(&pixels);
-                    if res.is_err() {
-                        self.spool = None;
-                    }
-                    return res;
+                    return self.push_bounded(&pixels);
                 }
                 let rows = self
                     .rows
@@ -692,6 +688,10 @@ impl RowEncoder for RowPushEncoder {
                 rows.push(&self.job, pixels, 0)
             })();
             if let Err(error) = &result {
+                #[cfg(feature = "std")]
+                {
+                    self.spool = None;
+                }
                 self.failed = Some(error.clone());
             }
             result.map_err(|error| error.traced())
