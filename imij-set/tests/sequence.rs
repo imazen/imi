@@ -460,20 +460,26 @@ fn indexed_item_fetches_and_decodes_only_its_dependency_chain() {
             .1,
         expected,
     );
-    let mut damaged = archive_bytes.clone();
     let tag = summed.windows(4).position(|tag| tag == b"pSUM").unwrap();
     let length = usize::from(summed[tag + 4]) - 1;
     assert!(length < 127);
-    damaged[entry.offset() as usize + tag + 4 + length] ^= 1;
-    let mut reader = Reader::open(SliceReader::new(&damaged)).unwrap();
-    let entry = reader.get(20).unwrap().unwrap();
-    assert!(
-        reader
-            .decode_indexed_item_verified(&entry, 2, 2, 1 << 20, &Limits::DEFAULT, 1)
-            .unwrap_err()
-            .to_string()
-            .contains("pixel checksum mismatch")
-    );
+    let last = entry.offset() as usize + tag + 4 + length;
+    // Item 2 references item 0. Check both ends of that chain, including
+    // a direct read of the primary through the archive API.
+    let primary = last - 2 * HashAlgorithm::DEFAULT.width();
+    for (byte, ordinal) in [(last, 2), (primary, 2), (primary, 0)] {
+        let mut damaged = archive_bytes.clone();
+        damaged[byte] ^= 1;
+        let mut reader = Reader::open(SliceReader::new(&damaged)).unwrap();
+        let entry = reader.get(20).unwrap().unwrap();
+        assert!(
+            reader
+                .decode_indexed_item_verified(&entry, ordinal, 2, 1 << 20, &Limits::DEFAULT, 1)
+                .unwrap_err()
+                .to_string()
+                .contains("pixel checksum mismatch")
+        );
+    }
 
     let info = ImageInfo::new(16, 16, Channels::Rgb, SampleType::U8);
     let pixels = vec![7; info.checked_buffer_len().unwrap()];
