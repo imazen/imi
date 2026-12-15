@@ -163,6 +163,20 @@ fn set_lossless_mode(config: ImiEncoderConfig, lossless: bool) -> ImiEncoderConf
     }
 }
 
+#[cfg(feature = "encode")]
+#[track_caller]
+fn trace_encode_result<T>(
+    run: impl FnOnce() -> Result<T, crate::At<Error>>,
+) -> Result<T, crate::At<Error>> {
+    run().map_err(|error| {
+        if error.frame_count() == 0 {
+            error.set_crate_info(crate::at_crate_info()).at()
+        } else {
+            error
+        }
+    })
+}
+
 /// Generic quality maps to IMI's calibrated SSIMULACRA2 target and switches
 /// the coder to lossy; the codec-specific target is IMI's quantizer scale. A
 /// zensim target has no IMI calibration: it keeps the configuration's lossy
@@ -170,7 +184,7 @@ fn set_lossless_mode(config: ImiEncoderConfig, lossless: bool) -> ImiEncoderConf
 /// `resolved_target_fidelity`, as zencodec's best-effort API requires.
 #[cfg(feature = "encode")]
 impl EncoderConfig for ImiEncoderConfig {
-    type Error = Error;
+    type Error = crate::At<Error>;
     type Job = EncodeRequest;
 
     fn format() -> ImageFormat {
@@ -273,7 +287,7 @@ pub struct EncodeRequest {
 
 #[cfg(feature = "encode")]
 impl EncodeJob for EncodeRequest {
-    type Error = Error;
+    type Error = crate::At<Error>;
     type Enc = ImageEncoder;
     type RowEnc = RowPushEncoder;
     type AnimationFrameEnc = AnimationEncoder;
@@ -333,92 +347,102 @@ impl EncodeJob for EncodeRequest {
             .map_err(|e| alloc::boxed::Box::new(e) as zencodec::encode::BoxedError)
     }
 
-    fn encoder(self) -> Result<ImageEncoder, Error> {
-        self.validate()?;
-        Ok(ImageEncoder { job: self })
+    fn encoder(self) -> Result<ImageEncoder, crate::At<Error>> {
+        trace_encode_result(|| {
+            self.validate()?;
+            Ok(ImageEncoder { job: self })
+        })
     }
-    fn row_encoder(mut self, declaration: &EncodeDeclaration) -> Result<RowPushEncoder, Error> {
-        self.validate()?;
-        declaration
-            .validate_format()
-            .map_err(|_| Error::InvalidInput("invalid pixel format declaration"))?;
-        declaration
-            .validate_exact_depth()
-            .map_err(|_| Error::Unsupported("exact-depth declaration"))?;
-        let width = declaration.width;
-        let height = declaration.height;
-        if width == 0 || height == 0 {
-            return Err(Error::InvalidInput("zero image width or height"));
-        }
-        if self.canvas.is_some_and(|c| c != (width, height)) {
-            return Err(Error::InvalidInput("row canvas mismatch"));
-        }
-        if self
-            .input_format
-            .as_ref()
-            .is_some_and(|f| f != &declaration.pixel_format)
-        {
-            return Err(Error::InvalidInput("input format mismatch"));
-        }
+    fn row_encoder(
+        mut self,
+        declaration: &EncodeDeclaration,
+    ) -> Result<RowPushEncoder, crate::At<Error>> {
+        trace_encode_result(|| {
+            self.validate()?;
+            declaration
+                .validate_format()
+                .map_err(|_| Error::InvalidInput("invalid pixel format declaration"))?;
+            declaration
+                .validate_exact_depth()
+                .map_err(|_| Error::Unsupported("exact-depth declaration"))?;
+            let width = declaration.width;
+            let height = declaration.height;
+            if width == 0 || height == 0 {
+                return Err(Error::InvalidInput("zero image width or height").into());
+            }
+            if self.canvas.is_some_and(|c| c != (width, height)) {
+                return Err(Error::InvalidInput("row canvas mismatch").into());
+            }
+            if self
+                .input_format
+                .as_ref()
+                .is_some_and(|f| f != &declaration.pixel_format)
+            {
+                return Err(Error::InvalidInput("input format mismatch").into());
+            }
 
-        #[cfg(feature = "std")]
-        if self.is_bounded() {
-            let has_prepared = self
-                .prepared
-                .get_mut()
-                .unwrap_or_else(|e| e.into_inner())
-                .is_some();
-            if has_prepared {
-                let (plan, active) = self.take_retained(declaration)?;
+            #[cfg(feature = "std")]
+            if self.is_bounded() {
+                let has_prepared = self
+                    .prepared
+                    .get_mut()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_some();
+                if has_prepared {
+                    let (plan, active) = self.take_retained(declaration)?;
+                    return Ok(RowPushEncoder {
+                        job: self,
+                        plan,
+                        rows: None,
+                        spool: None,
+                        retained: Some(active),
+                        failed: None,
+                    });
+                }
+                self.canvas = Some((width, height));
+                self.input_format = Some(declaration.pixel_format.clone());
+                self.configure_threads();
+                let spool = bounded::RowSpool::declared(&self, declaration.pixel_format.clone())?;
+                let plan = EncodePlan::rows(OutputTiming::AT_FINISH)
+                    .with_retention(InputRetention::FullFrame);
                 return Ok(RowPushEncoder {
                     job: self,
                     plan,
                     rows: None,
-                    spool: None,
-                    retained: Some(active),
+                    spool: Some(spool),
+                    retained: None,
                     failed: None,
                 });
             }
+
+            if self.config.row_groups().is_none() {
+                return Err(Error::Unsupported(
+                    zencodec::UnsupportedOperation::RowLevelEncode.name(),
+                )
+                .into());
+            }
             self.canvas = Some((width, height));
             self.input_format = Some(declaration.pixel_format.clone());
-            self.configure_threads();
-            let spool = bounded::RowSpool::declared(&self, declaration.pixel_format.clone())?;
-            let plan =
-                EncodePlan::rows(OutputTiming::AT_FINISH).with_retention(InputRetention::FullFrame);
-            return Ok(RowPushEncoder {
+            let rows = rows::RowEncoder::declared(&self, declaration.pixel_format.clone(), 0)?;
+            let plan = EncodePlan::rows(OutputTiming::streaming(0))
+                .with_retention(InputRetention::BoundedStrip { max_rows: 1 });
+            Ok(RowPushEncoder {
                 job: self,
                 plan,
-                rows: None,
-                spool: Some(spool),
+                rows: Some(rows),
+                #[cfg(feature = "std")]
+                spool: None,
+                #[cfg(feature = "std")]
                 retained: None,
                 failed: None,
-            });
-        }
-
-        if self.config.row_groups().is_none() {
-            return Err(Error::Unsupported(
-                zencodec::UnsupportedOperation::RowLevelEncode.name(),
-            ));
-        }
-        self.canvas = Some((width, height));
-        self.input_format = Some(declaration.pixel_format.clone());
-        let rows = rows::RowEncoder::declared(&self, declaration.pixel_format.clone(), 0)?;
-        let plan = EncodePlan::rows(OutputTiming::streaming(0))
-            .with_retention(InputRetention::BoundedStrip { max_rows: 1 });
-        Ok(RowPushEncoder {
-            job: self,
-            plan,
-            rows: Some(rows),
-            #[cfg(feature = "std")]
-            spool: None,
-            #[cfg(feature = "std")]
-            retained: None,
-            failed: None,
+            })
         })
     }
-    fn animation_frame_encoder(mut self) -> Result<AnimationEncoder, Error> {
-        self.invalidate_preparation();
-        AnimationEncoder::new(self)
+    fn animation_frame_encoder(mut self) -> Result<AnimationEncoder, crate::At<Error>> {
+        trace_encode_result(|| {
+            self.invalidate_preparation();
+            AnimationEncoder::new(self).map_err(|error| error.traced())
+        })
     }
 }
 
@@ -628,10 +652,10 @@ pub struct RowPushEncoder {
 
 #[cfg(feature = "encode")]
 impl RowEncoder for RowPushEncoder {
-    type Error = Error;
+    type Error = crate::At<Error>;
 
-    fn reject(op: zencodec::UnsupportedOperation) -> Error {
-        Error::Unsupported(op.name())
+    fn reject(op: zencodec::UnsupportedOperation) -> crate::At<Error> {
+        Error::Unsupported(op.name()).traced()
     }
     fn plan(&self) -> &EncodePlan {
         &self.plan
@@ -639,45 +663,50 @@ impl RowEncoder for RowPushEncoder {
     fn preferred_strip_height(&self) -> u32 {
         1
     }
-    fn push_rows(&mut self, pixels: PixelView<'_>) -> Result<(), Error> {
-        if let Some(error) = &self.failed {
-            return Err(error.clone());
-        }
-        #[cfg(feature = "std")]
-        if self.retained.take().is_some() {
-            let error = Error::InvalidInput("push after declared pull");
-            self.failed = Some(error.clone());
-            return Err(error);
-        }
-        self.job.invalidate_preparation();
-        let result = (|| {
-            self.job.check_stop()?;
-            #[cfg(feature = "std")]
-            if self.job.is_bounded() {
-                let res = self.push_bounded(&pixels);
-                if res.is_err() {
-                    self.spool = None;
-                }
-                return res;
+    fn push_rows(&mut self, pixels: PixelView<'_>) -> Result<(), crate::At<Error>> {
+        trace_encode_result(|| {
+            if let Some(error) = &self.failed {
+                return Err(error.clone().traced());
             }
-            let rows = self
-                .rows
-                .as_mut()
-                .ok_or(Error::InvalidInput("missing row encoder"))?;
-            rows.push(&self.job, pixels, 0)
-        })();
-        if let Err(error) = &result {
-            self.failed = Some(error.clone());
-        }
-        result
+            #[cfg(feature = "std")]
+            if self.retained.take().is_some() {
+                let error = Error::InvalidInput("push after declared pull");
+                self.failed = Some(error.clone());
+                return Err(error.traced());
+            }
+            self.job.invalidate_preparation();
+            let result = (|| {
+                self.job.check_stop()?;
+                #[cfg(feature = "std")]
+                if self.job.is_bounded() {
+                    let res = self.push_bounded(&pixels);
+                    if res.is_err() {
+                        self.spool = None;
+                    }
+                    return res;
+                }
+                let rows = self
+                    .rows
+                    .as_mut()
+                    .ok_or(Error::InvalidInput("missing row encoder"))?;
+                rows.push(&self.job, pixels, 0)
+            })();
+            if let Err(error) = &result {
+                self.failed = Some(error.clone());
+            }
+            result.map_err(|error| error.traced())
+        })
     }
     #[cfg(feature = "std")]
     fn pull_rows(
         &mut self,
         rows: &mut dyn zencodec::encode::EncodeRows,
         pulse: Option<&dyn zencodec::Pulse>,
-    ) -> Result<zencodec::encode::PullProgress, Error> {
-        self.pull_retained(rows, pulse)
+    ) -> Result<zencodec::encode::PullProgress, crate::At<Error>> {
+        trace_encode_result(|| {
+            self.pull_retained(rows, pulse)
+                .map_err(|error| error.traced())
+        })
     }
     fn pending_output(&self) -> &[u8] {
         #[cfg(feature = "std")]
@@ -706,132 +735,144 @@ impl RowEncoder for RowPushEncoder {
             rows.take(into);
         }
     }
-    fn finish_output(mut self) -> Result<OutputFinish<EncodeOutput>, Error> {
-        if let Some(error) = self.failed {
-            return Err(error);
-        }
-        self.job.check_stop()?;
-        #[cfg(feature = "std")]
-        if let Some(active) = self.retained.take() {
-            return (*active).finish().map(OutputFinish::forward);
-        }
-        #[cfg(feature = "std")]
-        if self.job.is_bounded() {
-            let spool = self.spool.take().ok_or(Error::InvalidInput("no rows"))?;
-            let data = spool.finish(&self.job)?;
+    fn finish_output(mut self) -> Result<OutputFinish<EncodeOutput>, crate::At<Error>> {
+        trace_encode_result(|| {
+            if let Some(error) = self.failed {
+                return Err(error.traced());
+            }
             self.job.check_stop()?;
-            return Ok(OutputFinish::forward(EncodeOutput::new(
+            #[cfg(feature = "std")]
+            if let Some(active) = self.retained.take() {
+                return (*active)
+                    .finish()
+                    .map(OutputFinish::forward)
+                    .map_err(|error| error.traced());
+            }
+            #[cfg(feature = "std")]
+            if self.job.is_bounded() {
+                let spool = self.spool.take().ok_or(Error::InvalidInput("no rows"))?;
+                let data = spool.finish(&self.job)?;
+                self.job.check_stop()?;
+                return Ok(OutputFinish::forward(EncodeOutput::new(
+                    data,
+                    ImageFormat::Custom(&FORMAT),
+                )));
+            }
+            let data = self
+                .rows
+                .take()
+                .ok_or(Error::InvalidInput("no rows"))?
+                .finish()?;
+            self.job.check_stop()?;
+            Ok(OutputFinish::forward(EncodeOutput::new(
                 data,
                 ImageFormat::Custom(&FORMAT),
-            )));
-        }
-        let data = self
-            .rows
-            .take()
-            .ok_or(Error::InvalidInput("no rows"))?
-            .finish()?;
-        self.job.check_stop()?;
-        Ok(OutputFinish::forward(EncodeOutput::new(
-            data,
-            ImageFormat::Custom(&FORMAT),
-        )))
+            )))
+        })
     }
 }
 
 #[cfg(feature = "encode")]
 impl Encoder for ImageEncoder {
-    type Error = Error;
-    fn reject(op: zencodec::UnsupportedOperation) -> Error {
-        Error::Unsupported(op.name())
+    type Error = crate::At<Error>;
+    fn reject(op: zencodec::UnsupportedOperation) -> crate::At<Error> {
+        Error::Unsupported(op.name()).traced()
     }
-    fn encode(mut self, pixels: PixelView<'_>) -> Result<EncodeOutput, Error> {
-        self.job.invalidate_preparation();
-        if self.job.config.row_groups().is_some() {
-            if self
-                .job
-                .canvas
-                .is_some_and(|c| c != (pixels.width(), pixels.height()))
-            {
-                return Err(Error::InvalidInput("row canvas mismatch"));
-            }
-            let decl =
-                EncodeDeclaration::new(pixels.width(), pixels.height(), pixels.format().clone());
-            let mut row_enc = self.job.row_encoder(&decl)?;
-            row_enc.push_rows(pixels)?;
-            return row_enc.finish();
-        }
-        let job = &mut self.job;
-        job.check_stop()?;
-        job.limits
-            .check_dimensions(pixels.width(), pixels.height())
-            .map_err(|_| Error::TooLarge)?;
-        job.limits
-            .check_total_pixels(u64::from(pixels.width()) * u64::from(pixels.height()))
-            .map_err(|_| Error::TooLarge)?;
-        job.limits.check_frames(1).map_err(|_| Error::TooLarge)?;
-        let (strided, stride) = pixels.to_strided_bytes().map_err(|_| Error::TooLarge)?;
-        job.limits
-            .check_input_size(strided.len() as u64)
-            .map_err(|_| Error::TooLarge)?;
-        job.configure_threads();
-        #[cfg(feature = "std")]
-        if job.is_bounded() {
-            let data = job.encode_bounded_slice(&pixels)?;
-            job.check_stop()?;
-            return Ok(EncodeOutput::new(data, ImageFormat::Custom(&FORMAT)));
-        }
-        if let Some(limit) = job.limits.max_memory_bytes {
-            let (channels, sample) = encode_storage(pixels.format())?;
-            let shape = ImageInfo::new(pixels.width(), pixels.height(), channels, sample);
-            let context_icc = format_icc(pixels.format());
-            let metadata_bytes = [
-                job.metadata.icc_profile.as_deref(),
-                job.metadata.exif.as_deref(),
-                job.metadata.xmp.as_deref(),
-                context_icc,
-                job.color_origin
-                    .as_ref()
-                    .and_then(|o| o.icc())
-                    .map(AsRef::as_ref),
-            ]
-            .iter()
-            .flatten()
-            .map(|v| v.len() as u128)
-            .sum();
-            let planned = match job.config.coder() {
-                Coder::Quick(_) => {
-                    crate::quick::working_bytes(&shape, &job.config.quick_config(), metadata_bytes)?
+    fn encode(mut self, pixels: PixelView<'_>) -> Result<EncodeOutput, crate::At<Error>> {
+        trace_encode_result(|| {
+            self.job.invalidate_preparation();
+            if self.job.config.row_groups().is_some() {
+                if self
+                    .job
+                    .canvas
+                    .is_some_and(|c| c != (pixels.width(), pixels.height()))
+                {
+                    return Err(Error::InvalidInput("row canvas mismatch").into());
                 }
-                _ => u128::from(memory::lossless_bytes(
-                    &shape,
-                    &job.config.lossless_config(),
-                    metadata_bytes,
-                )?),
-            };
-            if planned > u128::from(limit) {
-                return Err(Error::TooLarge);
+                let decl = EncodeDeclaration::new(
+                    pixels.width(),
+                    pixels.height(),
+                    pixels.format().clone(),
+                );
+                let mut row_enc = self.job.row_encoder(&decl)?;
+                row_enc.push_rows(pixels)?;
+                return row_enc.finish();
             }
-        }
-        let (info, meta) = encode_description(
-            &pixels,
-            &job.metadata,
-            &job.policy,
-            job.color_origin.as_ref(),
-        )?;
-        let pulse = job
-            .progress
-            .as_ref()
-            .map_or(&how_far::NoPulse as &dyn how_far::Pulse, |p| p.as_pulse());
-        let data = job.config.encode_samples_with_progress(
-            crate::ImageRef::new(&strided, stride, &info),
-            &meta,
-            pulse,
-        )?;
-        job.check_stop()?;
-        job.limits
-            .check_output_size(data.len() as u64)
-            .map_err(|_| Error::TooLarge)?;
-        Ok(EncodeOutput::new(data, ImageFormat::Custom(&FORMAT)))
+            let job = &mut self.job;
+            job.check_stop()?;
+            job.limits
+                .check_dimensions(pixels.width(), pixels.height())
+                .map_err(|_| Error::TooLarge)?;
+            job.limits
+                .check_total_pixels(u64::from(pixels.width()) * u64::from(pixels.height()))
+                .map_err(|_| Error::TooLarge)?;
+            job.limits.check_frames(1).map_err(|_| Error::TooLarge)?;
+            let (strided, stride) = pixels.to_strided_bytes().map_err(|_| Error::TooLarge)?;
+            job.limits
+                .check_input_size(strided.len() as u64)
+                .map_err(|_| Error::TooLarge)?;
+            job.configure_threads();
+            #[cfg(feature = "std")]
+            if job.is_bounded() {
+                let data = job.encode_bounded_slice(&pixels)?;
+                job.check_stop()?;
+                return Ok(EncodeOutput::new(data, ImageFormat::Custom(&FORMAT)));
+            }
+            if let Some(limit) = job.limits.max_memory_bytes {
+                let (channels, sample) = encode_storage(pixels.format())?;
+                let shape = ImageInfo::new(pixels.width(), pixels.height(), channels, sample);
+                let context_icc = format_icc(pixels.format());
+                let metadata_bytes = [
+                    job.metadata.icc_profile.as_deref(),
+                    job.metadata.exif.as_deref(),
+                    job.metadata.xmp.as_deref(),
+                    context_icc,
+                    job.color_origin
+                        .as_ref()
+                        .and_then(|o| o.icc())
+                        .map(AsRef::as_ref),
+                ]
+                .iter()
+                .flatten()
+                .map(|v| v.len() as u128)
+                .sum();
+                let planned = match job.config.coder() {
+                    Coder::Quick(_) => crate::quick::working_bytes(
+                        &shape,
+                        &job.config.quick_config(),
+                        metadata_bytes,
+                    )?,
+                    _ => u128::from(memory::lossless_bytes(
+                        &shape,
+                        &job.config.lossless_config(),
+                        metadata_bytes,
+                    )?),
+                };
+                if planned > u128::from(limit) {
+                    return Err(Error::TooLarge.into());
+                }
+            }
+            let (info, meta) = encode_description(
+                &pixels,
+                &job.metadata,
+                &job.policy,
+                job.color_origin.as_ref(),
+            )?;
+            let pulse = job
+                .progress
+                .as_ref()
+                .map_or(&how_far::NoPulse as &dyn how_far::Pulse, |p| p.as_pulse());
+            let data = job.config.encode_samples_with_progress_raw(
+                crate::ImageRef::new(&strided, stride, &info),
+                &meta,
+                pulse,
+            )?;
+            job.check_stop()?;
+            job.limits
+                .check_output_size(data.len() as u64)
+                .map_err(|_| Error::TooLarge)?;
+            Ok(EncodeOutput::new(data, ImageFormat::Custom(&FORMAT)))
+        })
     }
 }
 

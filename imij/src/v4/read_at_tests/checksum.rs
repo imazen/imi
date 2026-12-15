@@ -33,8 +33,8 @@ fn move_checksum_after_data(file: &[u8]) -> Vec<u8> {
     output.extend_from_slice(index);
     // Moving the excluded chunk retains the exact covered byte sequence.
     assert_eq!(
-        crate::decode(&output).unwrap().1,
-        crate::decode(file).unwrap().1
+        crate::v1::decode(&output).unwrap().1,
+        crate::v1::decode(file).unwrap().1
     );
     output
 }
@@ -54,8 +54,8 @@ fn placement(file: &[u8], placement: DirectoryPlacement, open: bool) -> Vec<u8> 
     let changed = crate::v4::file_tests::rewrite_placement(&unsealed, placement, open);
     let sealed = crate::checksum::refinish(changed).unwrap();
     assert_eq!(
-        crate::decode(&sealed).unwrap().1,
-        crate::decode(file).unwrap().1
+        crate::v1::decode(&sealed).unwrap().1,
+        crate::v1::decode(file).unwrap().1
     );
     sealed
 }

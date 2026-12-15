@@ -15,9 +15,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn raster(info: &ImageInfo, stride: usize) -> Vec<u8> {
     let (w, h, n) = (
-        info.width as usize,
-        info.height as usize,
-        info.channels.count(),
+        info.width() as usize,
+        info.height() as usize,
+        info.channels().count(),
     );
     let mut out = vec![0xEEu8; stride * h];
     for y in 0..h {
@@ -326,7 +326,7 @@ fn bounded_lossy_reports_injected_io_failures() {
         .with_decode_speed(DecodeSpeed::Fast)
         .with_checksum(true);
     lossy = lossy.tune_lossy(|t| {
-        t.exact_blocks = Some(1.5);
+        t.set_exact_blocks(Some(1.5));
     });
     let ok = FnPulse::new("io", |_| Ok(()));
     let cfg = BoundedLossyConfig::new(info.row_bytes() as u64, 1 << 20).with_front_directory(4096);

@@ -60,11 +60,11 @@ fn encode_forced_adapt(px: &[u8], info: &ImageInfo, column_groups: Option<u32>) 
     let mut cfg = ImiEncoderConfig::default()
         .with_effort(7.5)
         .tune_lossless(|t| {
-            t.decor_mask = 1 << 4;
-            t.palette = false;
-            t.stripe_rows = Some(16);
-            t.allow_rans_v2 = false;
-            t.allow_zstd_groups = false;
+            t.set_decor_mask(1 << 4);
+            t.set_palette(false);
+            t.set_stripe_rows(Some(16));
+            t.set_allow_rans_v2(false);
+            t.set_allow_zstd_groups(false);
         });
     if let Some(g) = column_groups {
         cfg = cfg.with_column_groups(Some(g));
@@ -156,7 +156,7 @@ fn adaptive_color_roundtrip_widths_channels_and_streaming() {
 #[test]
 fn adaptive_color_column_groups_and_region_crop() {
     let info = ImageInfo::new(137, 45, Channels::Rgb, SampleType::U8);
-    let px = synthetic_pattern(info.width, info.height, info.channels, false);
+    let px = synthetic_pattern(info.width(), info.height(), info.channels(), false);
     let file = encode_forced_adapt(&px, &info, Some(48));
     assert!(
         header(&file)
@@ -176,7 +176,7 @@ fn adaptive_color_column_groups_and_region_crop() {
         let sx = crop.x() as usize;
         assert_eq!(
             &out[dy * rw * 3..(dy + 1) * rw * 3],
-            &px[(sy * info.width as usize + sx) * 3..(sy * info.width as usize + sx + rw) * 3],
+            &px[(sy * info.width() as usize + sx) * 3..(sy * info.width() as usize + sx + rw) * 3],
             "region crop mismatch row {dy}"
         );
     }
@@ -186,7 +186,7 @@ fn adaptive_color_column_groups_and_region_crop() {
 fn adaptive_color_non_plain_u8_layouts_scalar_fallback() {
     // U16 RGB with 8-bit replicated samples -> layout has 8-bit color slots with Replicate map.
     let info16 = ImageInfo::new(67, 29, Channels::Rgb, SampleType::U16);
-    let px8 = synthetic_pattern(info16.width, info16.height, Channels::Rgb, false);
+    let px8 = synthetic_pattern(info16.width(), info16.height(), Channels::Rgb, false);
     let px16: Vec<u8> = px8
         .iter()
         .flat_map(|&v| (u16::from(v) * 257).to_ne_bytes())
@@ -204,7 +204,7 @@ fn adaptive_color_non_plain_u8_layouts_scalar_fallback() {
     #[cfg(feature = "extended")]
     for ch in [Channels::Rgb, Channels::Rgba] {
         let info_i8 = ImageInfo::new(67, 29, ch, SampleType::I8);
-        let px_i8 = synthetic_pattern(info_i8.width, info_i8.height, ch, false);
+        let px_i8 = synthetic_pattern(info_i8.width(), info_i8.height(), ch, false);
         let file_i8 = encode_forced_adapt(&px_i8, &info_i8, None);
         assert!(
             header(&file_i8)
@@ -219,14 +219,14 @@ fn adaptive_color_non_plain_u8_layouts_scalar_fallback() {
 #[test]
 fn adaptive_color_effort_gating_and_no_over_declaration() {
     let info = ImageInfo::new(128, 64, Channels::Rgb, SampleType::U8);
-    let px = synthetic_pattern(info.width, info.height, Channels::Rgb, false);
+    let px = synthetic_pattern(info.width(), info.height(), Channels::Rgb, false);
 
     // Effort < 7.0 must not emit adaptive_color.
     let low = ImiEncoderConfig::default()
         .with_effort(5.0)
         .tune_lossless(|t| {
-            t.allow_rans_v2 = false;
-            t.allow_zstd_groups = false;
+            t.set_allow_rans_v2(false);
+            t.set_allow_zstd_groups(false);
         })
         .encode_samples(
             ImageRef::new(&px, info.row_bytes(), &info),
@@ -245,9 +245,9 @@ fn adaptive_color_effort_gating_and_no_over_declaration() {
     let fixed = ImiEncoderConfig::default()
         .with_effort(10.0)
         .tune_lossless(|t| {
-            t.decor_mask = 0x0f;
-            t.allow_rans_v2 = false;
-            t.allow_zstd_groups = false;
+            t.set_decor_mask(0x0f);
+            t.set_allow_rans_v2(false);
+            t.set_allow_zstd_groups(false);
         })
         .encode_samples(
             ImageRef::new(&px, info.row_bytes(), &info),
@@ -266,8 +266,8 @@ fn adaptive_color_effort_gating_and_no_over_declaration() {
     let auto = ImiEncoderConfig::default()
         .with_effort(7.5)
         .tune_lossless(|t| {
-            t.allow_rans_v2 = false;
-            t.allow_zstd_groups = false;
+            t.set_allow_rans_v2(false);
+            t.set_allow_zstd_groups(false);
         })
         .encode_samples(
             ImageRef::new(&px, info.row_bytes(), &info),
@@ -319,7 +319,7 @@ fn adaptive_color_effort_gating_and_no_over_declaration() {
 #[test]
 fn adaptive_color_corrupt_wire_inputs_are_rejected() {
     let info = ImageInfo::new(48, 24, Channels::Rgb, SampleType::U8);
-    let px = synthetic_pattern(info.width, info.height, Channels::Rgb, false);
+    let px = synthetic_pattern(info.width(), info.height(), Channels::Rgb, false);
     let valid = encode_forced_adapt(&px, &info, None);
     assert_eq!(decode(&valid).unwrap().1, px);
 
@@ -345,7 +345,7 @@ fn adaptive_color_corrupt_wire_inputs_are_rejected() {
         let err = decode(&stripped).unwrap_err();
         assert_eq!(
             err,
-            Error::Corrupt("adaptive color stripe without the feature adaptive_color"),
+            Error::Corrupt("adaptive color stripe without the feature adaptive_color").into(),
             "missing feature bit 32 must be rejected with missing-feature error, got {err:?}"
         );
     }
@@ -363,12 +363,12 @@ fn adaptive_color_corrupt_wire_inputs_are_rejected() {
     let small_cfg = ImiEncoderConfig::default()
         .with_effort(7.5)
         .tune_lossless(|t| {
-            t.lanes = Some(1);
-            t.decor_mask = 1 << 4;
-            t.palette = false;
-            t.stripe_rows = Some(8);
-            t.allow_rans_v2 = false;
-            t.allow_zstd_groups = false;
+            t.set_lanes(Some(1));
+            t.set_decor_mask(1 << 4);
+            t.set_palette(false);
+            t.set_stripe_rows(Some(8));
+            t.set_allow_rans_v2(false);
+            t.set_allow_zstd_groups(false);
         });
     // 2c. Test V4 roundtrip, weight -128 / nonzero pad-bit rejection, & feature-bit stripping.
     let small_v4 = small_cfg
@@ -392,7 +392,7 @@ fn adaptive_color_corrupt_wire_inputs_are_rejected() {
             bad_w[stripe_decor_pos + 2] |= 0x01;
             let err = decode(&bad_w).unwrap_err();
             assert!(
-                matches!(err, Error::Corrupt(_)),
+                matches!(err.error(), Error::Corrupt(_)),
                 "weight -128 must be Corrupt, got {err:?}"
             );
         }
@@ -404,7 +404,7 @@ fn adaptive_color_corrupt_wire_inputs_are_rejected() {
             bad_pad[stripe_decor_pos + 2] = 0xC2;
             let err = decode(&bad_pad).unwrap_err();
             assert!(
-                matches!(err, Error::Corrupt(_)),
+                matches!(err.error(), Error::Corrupt(_)),
                 "nonzero pad bit must be Corrupt, got {err:?}"
             );
         }

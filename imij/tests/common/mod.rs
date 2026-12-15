@@ -138,7 +138,7 @@ pub fn listed_beyond_table(file: &[u8]) -> Vec<ProfileVersion> {
 /// agree; returns the pixels.
 pub fn decode_all(file: &[u8], info: &ImageInfo) -> Vec<u8> {
     let (di, out) = imij::decode(file).unwrap();
-    assert_eq!((di.width, di.height), (info.width, info.height));
+    assert_eq!((di.width(), di.height()), (info.width(), info.height()));
     let rb = info.row_bytes();
     let mut o = vec![0u8; out.len()];
     imij::decode_into(file, &mut o, rb).unwrap();
@@ -155,7 +155,7 @@ pub fn decode_all(file: &[u8], info: &ImageInfo) -> Vec<u8> {
         assert!(row[..] == out[y * rb..(y + 1) * rb], "stream row {y}");
         y += 1;
     }
-    assert_eq!(y, info.height as usize);
+    assert_eq!(y, info.height() as usize);
     let mut rows = vec![0u8; out.len()];
     imij::decode_reader(std::io::Cursor::new(file), &Limits::DEFAULT, |_, y, r| {
         rows[y as usize * rb..(y as usize + 1) * rb].copy_from_slice(r);
@@ -940,10 +940,10 @@ pub fn payload_head(d: &[u8], info: &ImageInfo, lossy: bool) -> Payload {
         at += 1; // lanes
         read_varint(d, &mut at); // stripe rows
         read_varint(d, &mut at); // column group width
-        let words = if info.sample.bytes() == 8 { 2 } else { 1 };
-        let value = if info.sample.bytes() >= 4 { 4 } else { 2 };
+        let words = if info.sample().bytes() == 8 { 2 } else { 1 };
+        let value = if info.sample().bytes() >= 4 { 4 } else { 2 };
         if present & 8 == 0 {
-            for _ in 0..info.channels.count() * words {
+            for _ in 0..info.channels().count() * words {
                 // Map 9 (SPEC 2.1): its table's varints follow the value.
                 let (mode, entries) = (d[at], u16::from_le_bytes([d[at + 2], d[at + 3]]));
                 at += 2 + value;
@@ -976,7 +976,7 @@ pub fn payload_head(d: &[u8], info: &ImageInfo, lossy: bool) -> Payload {
     let mut nested = Vec::new();
     if lossy {
         let exact = head_records.iter().any(|r| r.0 == 5);
-        for _ in 0..1 + usize::from(info.channels.has_alpha()) + usize::from(exact) {
+        for _ in 0..1 + usize::from(info.channels().has_alpha()) + usize::from(exact) {
             let n = read_varint(d, &mut at) as usize;
             nested.push(at..at + n);
             at += n;
@@ -1102,7 +1102,7 @@ pub fn lossy_units(file: &[u8]) -> Vec<(usize, usize)> {
     let sb = d[0] as usize;
     let mut at = 1;
     let gcols = read_varint(d, &mut at) as usize;
-    let (w, ht) = (h.info.width as usize, h.info.height as usize);
+    let (w, ht) = (h.info.width() as usize, h.info.height() as usize);
     let (bw, bh) = (w.div_ceil(8), ht.div_ceil(8));
     let groups: Vec<usize> = if gcols == 0 {
         vec![bw]

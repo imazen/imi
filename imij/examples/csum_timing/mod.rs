@@ -74,7 +74,7 @@ pub fn dtime(paths: &[DecodePath], files: &[(String, Vec<u8>)], reps: usize, thr
             println!(
                 "{path}\t{name}\t{}\t{}\t{}\t{}",
                 data.len(),
-                info.width as u64 * info.height as u64,
+                info.width() as u64 * info.height() as u64,
                 t[0],
                 t[t.len() / 2]
             );

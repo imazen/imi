@@ -139,7 +139,10 @@ fn planar_subsampling_samples_coders_siting_cmyka_generic_and_open_data() {
         assert!(hdr.features.contains(Feature::Planar));
         assert_eq!(hdr.planar.as_ref().unwrap(), &info);
         // Packed decode refuses planar cleanly.
-        assert!(matches!(imij::decode(&file), Err(Error::Unsupported(_))));
+        assert!(matches!(
+            imij::decode(&file).map_err(|err| err.decompose().0),
+            Err(Error::Unsupported(_))
+        ));
         let decoded = decode_planar(&file).unwrap();
         assert_eq!(decoded.info(), &info);
         for (got, want) in decoded.planes().iter().zip(&bufs) {
@@ -419,12 +422,12 @@ fn planar_subsampling_samples_coders_siting_cmyka_generic_and_open_data() {
     too_small_bytes.max_bytes = 100;
     assert_eq!(
         decode_planar_with_limits(&gen_file, &too_small_bytes),
-        Err(Error::TooLarge)
+        Err(Error::TooLarge.into())
     );
     let mut tight_work = DecodeSession::new(DecodePolicy::default().with_max_work_units(10));
     assert_eq!(
         decode_planar_with_session(&gen_file, &mut tight_work),
-        Err(Error::TooLarge)
+        Err(Error::TooLarge.into())
     );
 }
 
@@ -899,7 +902,8 @@ fn planar_exhaustive_negative_header_data_and_inter_tests() {
             &valid_rec,
             &[0],
             false
-        )),
+        ))
+        .map_err(|err| err.decompose().0),
         Err(Error::Corrupt(_))
     ));
     assert!(matches!(
@@ -917,7 +921,8 @@ fn planar_exhaustive_negative_header_data_and_inter_tests() {
             &valid_rec,
             &[0],
             false
-        )),
+        ))
+        .map_err(|err| err.decompose().0),
         Err(Error::Corrupt(_))
     ));
     assert!(matches!(
@@ -935,7 +940,8 @@ fn planar_exhaustive_negative_header_data_and_inter_tests() {
             &valid_rec,
             &[0],
             false
-        )),
+        ))
+        .map_err(|err| err.decompose().0),
         Err(Error::Corrupt(_))
     ));
 
@@ -955,7 +961,8 @@ fn planar_exhaustive_negative_header_data_and_inter_tests() {
             &valid_rec,
             &[0],
             false
-        )),
+        ))
+        .map_err(|err| err.decompose().0),
         Err(Error::Corrupt(_))
     ));
 
@@ -975,7 +982,8 @@ fn planar_exhaustive_negative_header_data_and_inter_tests() {
             &valid_rec,
             &[0],
             false
-        )),
+        ))
+        .map_err(|err| err.decompose().0),
         Err(Error::Corrupt(_))
     ));
 
@@ -995,7 +1003,8 @@ fn planar_exhaustive_negative_header_data_and_inter_tests() {
             &valid_rec,
             &[0],
             false
-        )),
+        ))
+        .map_err(|err| err.decompose().0),
         Err(Error::Corrupt(_))
     ));
 
@@ -1030,7 +1039,8 @@ fn planar_exhaustive_negative_header_data_and_inter_tests() {
                     rec,
                     &[0],
                     false
-                )),
+                ))
+                .map_err(|err| err.decompose().0),
                 Err(Error::Corrupt(_))
             ),
             "expected Corrupt for rec {rec:?}"
@@ -1058,7 +1068,8 @@ fn planar_exhaustive_negative_header_data_and_inter_tests() {
                     rec,
                     &[0],
                     false
-                )),
+                ))
+                .map_err(|err| err.decompose().0),
                 Err(Error::Unsupported(_))
             ),
             "expected Unsupported for rec {rec:?}"
@@ -1078,7 +1089,10 @@ fn planar_exhaustive_negative_header_data_and_inter_tests() {
     let (vh, mut vchunks) = common::parts(&valid_file);
     vchunks.push((*b"uIDX", vec![0; 16]));
     let with_uidx = common::join(&vh, &vchunks, false);
-    assert!(matches!(decode_planar(&with_uidx), Err(Error::Corrupt(_))));
+    assert!(matches!(
+        decode_planar(&with_uidx).map_err(|err| err.decompose().0),
+        Err(Error::Corrupt(_))
+    ));
 
     // 7. Tail directory inside a planar sub-plane -> Corrupt.
     let tail_sub = imij::v4::encode_numeric(
@@ -1107,7 +1121,7 @@ fn planar_exhaustive_negative_header_data_and_inter_tests() {
     let (_, mut vchunks2) = common::parts(&valid_file);
     vchunks2.iter_mut().find(|(t, _)| t == b"DATA").unwrap().1 = bad_tail_planar_data;
     assert!(matches!(
-        decode_planar(&common::join(&vh, &vchunks2, false)),
+        decode_planar(&common::join(&vh, &vchunks2, false)).map_err(|err| err.decompose().0),
         Err(Error::Corrupt(_))
     ));
 
@@ -1127,9 +1141,15 @@ fn planar_exhaustive_negative_header_data_and_inter_tests() {
         vc.iter_mut().find(|(t, _)| t == b"DATA").unwrap().1 = bad_data;
         let f = common::join(&vh, &vc, false);
         if expect_unsupported {
-            assert!(matches!(decode_planar(&f), Err(Error::Unsupported(_))));
+            assert!(matches!(
+                decode_planar(&f).map_err(|err| err.decompose().0),
+                Err(Error::Unsupported(_))
+            ));
         } else {
-            assert!(matches!(decode_planar(&f), Err(Error::Corrupt(_))));
+            assert!(matches!(
+                decode_planar(&f).map_err(|err| err.decompose().0),
+                Err(Error::Corrupt(_))
+            ));
         }
     }
 

@@ -35,16 +35,16 @@ fn encode(args: &[String], tiled: bool) -> Result {
         .with_threads(2)
         .with_column_groups(Some(256))
         .tune_lossy(|tuning| {
-            tuning.color = LossyColor::Xyb;
-            tuning.entropy = entropy;
-            tuning.exact_blocks = Some(0.0);
-            tuning.stripe_block_rows = 16;
+            tuning.set_color(LossyColor::Xyb);
+            tuning.set_entropy(entropy);
+            tuning.set_exact_blocks(Some(0.0));
+            tuning.set_stripe_block_rows(16);
             if tiled {
-                tuning.adaptive_partitions = true;
-                tuning.lab.switches.dc_stripes = Some(1);
+                tuning.set_adaptive_partitions(true);
+                tuning.lab_mut().switches.dc_stripes = Some(1);
             } else {
-                tuning.lab.switches.superblocks = Some(true);
-                tuning.lab.switches.small = Some(Box::new(SmallLab::on()));
+                tuning.lab_mut().switches.superblocks = Some(true);
+                tuning.lab_mut().switches.small = Some(Box::new(SmallLab::on()));
             }
         });
     if tiled {
@@ -68,8 +68,8 @@ fn encode(args: &[String], tiled: bool) -> Result {
 }
 
 fn crop(route: &str, info: &ImageInfo) -> Rect {
-    let w = info.width;
-    let h = info.height;
+    let w = info.width();
+    let h = info.height();
     match route {
         "whole" => Rect::new(0, 0, w, h),
         "roi-small" => {
@@ -122,7 +122,7 @@ fn verify_feed(file: &[u8], pixels: &[u8], info: &ImageInfo) -> Result {
                 rows += 1;
             }
             FeedStatus::Complete => {
-                assert_eq!(rows, info.height);
+                assert_eq!(rows, info.height());
                 assert_eq!(decoder.usage().input_bytes, file.len() as u64);
                 return Ok(());
             }
@@ -170,7 +170,7 @@ fn verify(base: &[u8], joint: &[u8]) -> Result {
     }
     println!(
         "{}",
-        json!({"width":info.width,"height":info.height,"pixels_xxh3_128":format!("{hash:032x}"),"base_bytes":base.len(),"joint_bytes":joint.len()})
+        json!({"width":info.width(),"height":info.height(),"pixels_xxh3_128":format!("{hash:032x}"),"base_bytes":base.len(),"joint_bytes":joint.len()})
     );
     Ok(())
 }

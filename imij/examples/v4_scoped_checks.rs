@@ -12,7 +12,7 @@ use imij::{
 fn verify(file: &[u8], pixels: &[u8], info: &ImageInfo) {
     let mut decoder = imij::StreamDecoder::new(file).unwrap();
     let mut row = vec![0xa7; info.row_bytes() + 17];
-    for y in 0..info.height as usize {
+    for y in 0..info.height() as usize {
         assert!(decoder.next_row(&mut row).unwrap());
         assert_eq!(
             &row[..info.row_bytes()],
@@ -32,12 +32,12 @@ fn verify(file: &[u8], pixels: &[u8], info: &ImageInfo) {
             Ok(())
         })
         .unwrap();
-    assert_eq!(y, info.height as usize);
+    assert_eq!(y, info.height() as usize);
 }
 fn main() {
     let descriptors = [
-        CheckDescriptor::xxh3(HashAlgorithm::Xxh3_64),
-        CheckDescriptor::xxh3(HashAlgorithm::Xxh3_128),
+        CheckDescriptor::xxh3(HashAlgorithm::Xxh3_64).unwrap(),
+        CheckDescriptor::xxh3(HashAlgorithm::Xxh3_128).unwrap(),
     ];
     let mut receipt = Hasher::new(HashAlgorithm::Xxh3_128);
     let mut cases = 0;
@@ -76,8 +76,8 @@ fn main() {
                 .map(|i| (i * 73 + i / 11) as u8)
                 .collect();
             let stride = info.row_bytes() + 13;
-            let mut strided = vec![0xa7; stride * info.height as usize];
-            for y in 0..info.height as usize {
+            let mut strided = vec![0xa7; stride * info.height() as usize];
+            for y in 0..info.height() as usize {
                 strided[y * stride..][..info.row_bytes()]
                     .copy_from_slice(&packed[y * info.row_bytes()..][..info.row_bytes()]);
             }
@@ -122,8 +122,8 @@ fn main() {
             let original = ImiEncoderConfig::lossy(71.0)
                 .with_column_groups(Some(16))
                 .tune_lossy(|t| {
-                    t.entropy = coder;
-                    t.stripe_block_rows = 2;
+                    t.set_entropy(coder);
+                    t.set_stripe_block_rows(2);
                 })
                 .encode_samples(ImageRef::packed(&source, &info), &Metadata::default())
                 .unwrap();

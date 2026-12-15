@@ -18,7 +18,7 @@ fn plain(info: &ImageInfo, pixels: &[u8], csum: bool) -> Vec<u8> {
         let mut cfg = imij::ImiEncoderConfig::default();
         cfg = cfg.with_checksum(csum);
         cfg = cfg.tune_lossless(|t| {
-            t.stripe_rows = Some(16);
+            t.set_stripe_rows(Some(16));
         });
         cfg = cfg.with_column_groups(Some(32));
         cfg
@@ -52,12 +52,12 @@ fn check_routes(file: &[u8], info: &ImageInfo, expected: Option<&[u8]>) {
     let result = decode(file);
     match expected {
         Some(want) => assert_eq!(result.unwrap().1, want),
-        None => assert_eq!(result.err(), Some(MISMATCH)),
+        None => assert_eq!(result.err(), Some(Into::into(MISMATCH))),
     }
     let rb = info.row_bytes();
     let stride = rb + 11;
     for threads in [1, 2, 4, 8] {
-        let mut pixels = vec![0xa5; stride * info.height as usize];
+        let mut pixels = vec![0xa5; stride * info.height() as usize];
         let result = decode_into_threads(file, &mut pixels, stride, threads);
         match expected {
             Some(want) => {
@@ -67,23 +67,23 @@ fn check_routes(file: &[u8], info: &ImageInfo, expected: Option<&[u8]>) {
                     assert!(row[rb..].iter().all(|&x| x == 0xa5));
                 }
             }
-            None => assert_eq!(result.err(), Some(MISMATCH)),
+            None => assert_eq!(result.err(), Some(Into::into(MISMATCH))),
         }
     }
-    let mut output = vec![0; rb * info.height as usize];
+    let mut output = vec![0; rb * info.height() as usize];
     let result = decode_into(file, &mut output, rb);
     match expected {
         Some(want) => {
             result.unwrap();
             assert_eq!(output, want);
         }
-        None => assert_eq!(result.err(), Some(MISMATCH)),
+        None => assert_eq!(result.err(), Some(Into::into(MISMATCH))),
     }
     let mut session = DecodeSession::new(DecodePolicy::default());
     let result = session.decode(file);
     match expected {
         Some(want) => assert_eq!(result.unwrap().1, want),
-        None => assert_eq!(result.err(), Some(MISMATCH)),
+        None => assert_eq!(result.err(), Some(Into::into(MISMATCH))),
     }
     let result = session.decode_into(file, &mut output, rb);
     match expected {
@@ -91,7 +91,7 @@ fn check_routes(file: &[u8], info: &ImageInfo, expected: Option<&[u8]>) {
             result.unwrap();
             assert_eq!(output, want);
         }
-        None => assert_eq!(result.err(), Some(MISMATCH)),
+        None => assert_eq!(result.err(), Some(Into::into(MISMATCH))),
     }
     let mut row = vec![0; rb];
     let mut got = Vec::new();
@@ -104,7 +104,7 @@ fn check_routes(file: &[u8], info: &ImageInfo, expected: Option<&[u8]>) {
             result.unwrap();
             assert_eq!(got, want);
         }
-        None => assert_eq!(result.err(), Some(MISMATCH)),
+        None => assert_eq!(result.err(), Some(Into::into(MISMATCH))),
     }
     let mut got = Vec::new();
     let result = decode_reader(file, &Limits::DEFAULT, |_, _, row| {
@@ -116,14 +116,14 @@ fn check_routes(file: &[u8], info: &ImageInfo, expected: Option<&[u8]>) {
             result.unwrap();
             assert_eq!(got, want);
         }
-        None => assert_eq!(result.err(), Some(MISMATCH)),
+        None => assert_eq!(result.err(), Some(Into::into(MISMATCH))),
     }
     let result = session.decode_reader(file, |_, _, _| Ok(()));
     match expected {
         Some(_) => {
             result.unwrap();
         }
-        None => assert_eq!(result.err(), Some(MISMATCH)),
+        None => assert_eq!(result.err(), Some(Into::into(MISMATCH))),
     }
     let mut frames = FrameDecoder::new(file).unwrap();
     frames.next_frame().unwrap();
@@ -152,15 +152,15 @@ fn actual_outputs_all_routes_and_final_row_failure_is_sticky() {
     let mut stream = StreamDecoder::new(&bad).unwrap();
     let mut row = vec![0; info.row_bytes()];
     assert_eq!(stream.pixel_checksum_status(), PixelChecksumStatus::Pending);
-    for _ in 0..info.height - 1 {
+    for _ in 0..info.height() - 1 {
         assert!(stream.next_row(&mut row).unwrap());
     }
     assert_eq!(stream.pixel_checksum_status(), PixelChecksumStatus::Pending);
-    assert_eq!(stream.next_row(&mut row), Err(MISMATCH));
-    assert_eq!(stream.next_row(&mut row), Err(MISMATCH));
+    assert_eq!(stream.next_row(&mut row), Err(MISMATCH.into()));
+    assert_eq!(stream.next_row(&mut row), Err(MISMATCH.into()));
     assert_eq!(stream.pixel_checksum_status(), PixelChecksumStatus::Pending);
     let mut stream = StreamDecoder::new(&file).unwrap();
-    for _ in 0..info.height {
+    for _ in 0..info.height() {
         assert!(stream.next_row(&mut row).unwrap());
     }
     assert_eq!(
@@ -213,7 +213,7 @@ fn lossy_and_near_lossless_hash_reconstruction() {
         )
         .unwrap();
     let near = imij::ImiEncoderConfig::default()
-        .tune_lossless(|t| t.max_error = [11; 4])
+        .tune_lossless(|t| t.set_max_error([11; 4]))
         .encode_samples(
             imij::ImageRef::new(&pixels, info.row_bytes(), &info),
             &Metadata::default(),
@@ -257,7 +257,7 @@ fn canvas_table_checks_cropped_updates_and_empty_frames() {
     decoder.decode_into(&mut canvas, rb, 2).unwrap();
     assert_eq!(canvas, first);
     let crop = decoder.next_frame().unwrap().unwrap();
-    assert!(crop.width < info.width);
+    assert!(crop.width < info.width());
     assert!(crop.uses_previous);
     canvas[0] ^= 1; // Wrong reference OUTSIDE the update, file bytes unchanged.
     assert_eq!(decoder.decode_into(&mut canvas, rb, 4), Err(MISMATCH));
@@ -296,10 +296,17 @@ fn tables_validate_known_syntax_and_unknown_versions_remain_unverified() {
         ],
     ] {
         let bad = with_payload(&file, &body);
-        assert!(matches!(decode(&bad), Err(Error::Corrupt(_))), "{body:?}");
         assert!(
             matches!(
-                decode_reader(bad.as_slice(), &Limits::DEFAULT, |_, _, _| Ok(())),
+                decode(&bad).map_err(|err| err.decompose().0),
+                Err(Error::Corrupt(_))
+            ),
+            "{body:?}"
+        );
+        assert!(
+            matches!(
+                decode_reader(bad.as_slice(), &Limits::DEFAULT, |_, _, _| Ok(()))
+                    .map_err(|err| err.decompose().0),
                 Err(Error::Corrupt(_))
             ),
             "reader {body:?}"
@@ -333,13 +340,16 @@ fn tables_validate_known_syntax_and_unknown_versions_remain_unverified() {
         .unwrap();
     let mut duplicate = file.clone();
     duplicate.splice(at..at, file[at..end].iter().copied());
-    assert!(matches!(decode(&duplicate), Err(Error::Corrupt(_))));
+    assert!(matches!(
+        decode(&duplicate).map_err(|err| err.decompose().0),
+        Err(Error::Corrupt(_))
+    ));
     let mut after = file.clone();
     let chunk: Vec<_> = after.drain(at..end).collect();
     after.extend(chunk);
     assert_eq!(
         decode(&after).err(),
-        Some(Error::Corrupt("pSUM after DATA"))
+        Some(Into::into(Error::Corrupt("pSUM after DATA")))
     );
 }
 
@@ -348,7 +358,7 @@ fn metadata_only_remux_preserves_coverage_and_encoded_checksum_is_independent() 
     let (info, pixels) = image(19, 5, Channels::Rgb);
     let meta = {
         let mut _m = Metadata::default();
-        _m.xmp = Some(b"metadata ".repeat(512));
+        _m.set_xmp(Some(b"metadata ".repeat(512)));
         _m
     };
     let original = imij::ImiEncoderConfig::default()
@@ -361,7 +371,7 @@ fn metadata_only_remux_preserves_coverage_and_encoded_checksum_is_independent() 
     assert_eq!(&file[payload(&file)], &packed[payload(&packed)]);
     assert_eq!(decode(&packed).unwrap().1, pixels);
     let (_, metadata) = probe(&packed).unwrap();
-    assert!(metadata.chunks.iter().all(|c| c.tag != *b"pSUM"));
+    assert!(metadata.chunks().iter().all(|c| c.tag != *b"pSUM"));
     let reencoded = imij::ImiEncoderConfig::default()
         .encode_samples(
             imij::ImageRef::new(&pixels, info.row_bytes(), &info),
@@ -379,20 +389,21 @@ fn metadata_only_remux_preserves_coverage_and_encoded_checksum_is_independent() 
     bad[range.end - 1] ^= 1;
     assert_eq!(
         decode(&bad).err(),
-        Some(Error::Corrupt("file checksum mismatch"))
+        Some(Into::into(Error::Corrupt("file checksum mismatch")))
     );
     assert_eq!(
         decode_with_limits(&bad, &Limits::DEFAULT.with_checksum_verification(false)).err(),
-        Some(MISMATCH)
+        Some(Into::into(MISMATCH))
     );
     let mut meta = Metadata::default();
-    meta.chunks.push(Chunk {
+    meta.push_chunk(Chunk {
         tag: *b"pSUM",
         data: vec![2],
     });
     assert!(matches!(
         imij::ImiEncoderConfig::default()
-            .encode_samples(imij::ImageRef::new(&pixels, info.row_bytes(), &info), &meta),
+            .encode_samples(imij::ImageRef::new(&pixels, info.row_bytes(), &info), &meta)
+            .map_err(|err| err.decompose().0),
         Err(Error::InvalidInput(_))
     ));
 }
@@ -442,7 +453,7 @@ fn uniform_and_mixed_pages_use_each_page_descriptor_and_ordinal() {
             let fh = decoder.next_frame().unwrap().unwrap();
             assert_eq!(fh.index, ordinal);
             let stride = info.row_bytes() + 9;
-            let mut out = vec![0xa5; stride * info.height as usize];
+            let mut out = vec![0xa5; stride * info.height() as usize];
             decoder.decode_into(&mut out, stride, 4).unwrap();
             for (row, source) in out.chunks(stride).zip(source.chunks(info.row_bytes())) {
                 assert_eq!(&row[..info.row_bytes()], source);
@@ -493,13 +504,13 @@ fn nested_preview_and_gain_map_checksums_attest_their_own_images() {
     .unwrap();
     let metadata = {
         let mut _m = Metadata::default();
-        _m.gain_map = Some(GainMap {
+        _m.set_gain_map(Some(GainMap {
             params,
             alt_cicp: None,
             alt_parametric_cicp: None,
             alt_icc: None,
             image: nested.clone(),
-        });
+        }));
         _m
     };
     let mut outer = imij::ImiEncoderConfig::default()
@@ -523,12 +534,13 @@ fn nested_preview_and_gain_map_checksums_attest_their_own_images() {
     let previews = previews(&outer).unwrap();
     assert_eq!(previews.len(), 1);
     assert_eq!(decode(previews[0]).unwrap().1, pixels);
-    let gain = probe(&outer).unwrap().1.gain_map.unwrap();
+    let outer_meta = probe(&outer).unwrap().1;
+    let gain = outer_meta.gain_map().unwrap();
     assert_eq!(decode(&gain.image).unwrap().1, pixels);
     let mut bad = nested.clone();
     let at = payload(&bad).end - 1;
     bad[at] ^= 1;
-    assert_eq!(decode(&bad).err(), Some(MISMATCH));
+    assert_eq!(decode(&bad).err(), Some(Into::into(MISMATCH)));
 }
 
 #[test]
@@ -601,9 +613,9 @@ fn sessions_admit_hash_bytes_before_pixels_and_cancel_before_success() {
     let base = imij::ImiEncoderConfig::default()
         .with_column_groups(Some(32))
         .tune_lossless(|t| {
-            t.stripe_rows = Some(16);
-            t.allow_rans_v2 = false;
-            t.allow_zstd_groups = false;
+            t.set_stripe_rows(Some(16));
+            t.set_allow_rans_v2(false);
+            t.set_allow_zstd_groups(false);
         })
         .encode_samples(
             imij::ImageRef::new(&source, info.row_bytes(), &info),
@@ -615,7 +627,7 @@ fn sessions_admit_hash_bytes_before_pixels_and_cancel_before_success() {
     let at = payload(&future).start;
     future[at] = 2;
     let expected_work =
-        (info.width as u64 * info.height as u64 * info.bytes_per_pixel() as u64) + 34;
+        (info.width() as u64 * info.height() as u64 * info.bytes_per_pixel() as u64) + 34;
     for mode in 0..4 {
         let callbacks = AtomicUsize::new(0);
         let run = |session: &mut DecodeSession, data: &[u8], out: &mut [u8]| match mode {
@@ -636,7 +648,7 @@ fn sessions_admit_hash_bytes_before_pixels_and_cancel_before_success() {
                 })
                 .map(|_| ()),
         };
-        let mut out = vec![0xa5; (info.row_bytes() + 7) * info.height as usize];
+        let mut out = vec![0xa5; (info.row_bytes() + 7) * info.height() as usize];
         let mut known = DecodeSession::new(DecodePolicy::default());
         run(&mut known, &file, &mut out).unwrap();
         let mut unknown = DecodeSession::new(DecodePolicy::default());
@@ -650,10 +662,13 @@ fn sessions_admit_hash_bytes_before_pixels_and_cancel_before_success() {
         );
         out.fill(0xa5);
         callbacks.store(0, Ordering::SeqCst);
-        assert_eq!(run(&mut limited, &file, &mut out), Err(Error::TooLarge));
+        assert_eq!(
+            run(&mut limited, &file, &mut out),
+            Err(Error::TooLarge.into())
+        );
         // Read charges consumed-input work after row delivery. This budget
         // admits hashing, then fails that later charge after all five rows.
-        let delivered = if mode == 3 { info.height as usize } else { 0 };
+        let delivered = if mode == 3 { info.height() as usize } else { 0 };
         assert_eq!(callbacks.load(Ordering::SeqCst), delivered);
         assert!(
             out.iter().all(|&b| b == 0xa5),
@@ -672,7 +687,7 @@ fn sessions_admit_hash_bytes_before_pixels_and_cancel_before_success() {
                 Ok(())
             })
             .err(),
-        Some(Error::TooLarge),
+        Some(Into::into(Error::TooLarge)),
     );
     assert_eq!(callbacks.load(Ordering::SeqCst), 0);
     assert_eq!(limited.usage().input_bytes, payload(&file).end as u64);
@@ -683,7 +698,7 @@ fn sessions_admit_hash_bytes_before_pixels_and_cancel_before_success() {
             false
         });
         let stride = info.row_bytes() + 7;
-        let mut out = vec![0xa5; stride * info.height as usize];
+        let mut out = vec![0xa5; stride * info.height() as usize];
         if into {
             probe.decode_into(&file, &mut out, stride).unwrap();
         } else {
@@ -699,7 +714,7 @@ fn sessions_admit_hash_bytes_before_pixels_and_cancel_before_success() {
         } else {
             cancelled.decode(&file).map(|_| ())
         };
-        assert_eq!(result, Err(Error::Cancelled));
+        assert_eq!(result, Err(Error::Cancelled.into()));
         if into {
             for (row, expected) in out.chunks(stride).zip(source.chunks(info.row_bytes())) {
                 assert_eq!(
@@ -718,7 +733,7 @@ fn sessions_admit_hash_bytes_before_pixels_and_cancel_before_success() {
             DecodeSession::with_cancel(DecodePolicy::default(), || stop.load(Ordering::SeqCst));
         let mut row = vec![0; info.row_bytes()];
         let on_row = |_: &ImageInfo, y, _: &[u8]| {
-            if y + 1 == info.height {
+            if y + 1 == info.height() {
                 stop.store(true, Ordering::SeqCst);
             }
             Ok(())
@@ -728,6 +743,6 @@ fn sessions_admit_hash_bytes_before_pixels_and_cancel_before_success() {
         } else {
             session.decode_rows(&file, &mut row, on_row).map(|_| ())
         };
-        assert_eq!(result, Err(Error::Cancelled));
+        assert_eq!(result, Err(Error::Cancelled.into()));
     }
 }

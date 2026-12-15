@@ -42,7 +42,7 @@ fn single_image_round_trips_lossless_and_lossy() {
         // probe: the container returns the records as ordinary ancillary
         // chunks, exactly as a decoder that does not know them would.
         let (pinfo, pmeta) = imij::probe(&with).unwrap();
-        assert_eq!(pmeta.chunks, meta.chunks);
+        assert_eq!(pmeta.chunks(), meta.chunks());
         assert_eq!(
             ScienceRecords::from_metadata(&pinfo, &pmeta).unwrap(),
             records
@@ -257,15 +257,15 @@ fn malformed_records_are_corrupt_but_pixels_decode() {
     let parse = |chunks: Vec<Chunk>| {
         let meta = {
             let mut _m = Metadata::default();
-            _m.chunks = chunks;
+            _m.set_chunks(chunks);
             _m
         };
         ScienceRecords::from_metadata(&info, &meta)
     };
     // Every strict prefix of every record is malformed; flips never panic.
-    for (i, c) in good.chunks.iter().enumerate() {
+    for (i, c) in good.chunks().iter().enumerate() {
         for n in 0..c.data.len() {
-            let mut chunks = good.chunks.clone();
+            let mut chunks = good.chunks().to_vec();
             chunks[i].data.truncate(n);
             let got = parse(chunks.clone());
             assert!(
@@ -277,7 +277,7 @@ fn malformed_records_are_corrupt_but_pixels_decode() {
             if n % 7 == 0 {
                 let meta = {
                     let mut _m = Metadata::default();
-                    _m.chunks = chunks;
+                    _m.set_chunks(chunks);
                     _m
                 };
                 let file = lossless()
@@ -288,12 +288,12 @@ fn malformed_records_are_corrupt_but_pixels_decode() {
         }
         for at in 1..c.data.len() {
             for bit in 0..8 {
-                let mut chunks = good.chunks.clone();
+                let mut chunks = good.chunks().to_vec();
                 chunks[i].data[at] ^= 1 << bit;
                 let _ = parse(chunks);
             }
         }
-        let mut chunks = good.chunks.clone();
+        let mut chunks = good.chunks().to_vec();
         chunks[i].data.push(0);
         assert!(parse(chunks).is_err(), "{:?} trailing byte", c.tag);
     }
@@ -336,11 +336,11 @@ fn malformed_records_are_corrupt_but_pixels_decode() {
     chunks[0].data[0] = 2;
     assert!(parse(chunks).unwrap().is_empty());
     // Repeated records, repeated schemas, bad UTF-8, bad packing.
-    let mut twice = good.chunks.clone();
-    twice.push(good.chunks[0].clone());
+    let mut twice = good.chunks().to_vec();
+    twice.push(good.chunks()[0].clone());
     assert_eq!(parse(twice), Err(Error::Corrupt("repeated science record")));
-    let mut twice = good.chunks.clone();
-    twice.push(good.chunks[3].clone());
+    let mut twice = good.chunks().to_vec();
+    twice.push(good.chunks()[3].clone());
     assert_eq!(
         parse(twice),
         Err(Error::Corrupt("structured metadata schema"))
@@ -377,7 +377,7 @@ fn writer_rejects_invalid_records() {
             matches!(e, Error::InvalidInput(_) | Error::TooLarge),
             "{e:?}"
         );
-        assert!(meta.chunks.is_empty());
+        assert!(meta.chunks().is_empty());
     };
     bad(&|r| r.calibration.push(ChannelCalibration::default()));
     bad(&|r| r.calibration[0].slope = 0.0);
@@ -481,9 +481,9 @@ fn cf_calibration_bytes() {
     want.extend_from_slice(&273.15f64.to_le_bytes());
     want.extend_from_slice(b"\x01K\x0fair_temperature\x01");
     want.extend_from_slice(&65535f64.to_le_bytes());
-    assert_eq!(meta.chunks.len(), 1);
-    assert_eq!(meta.chunks[0].tag, *b"cALB");
-    assert_eq!(meta.chunks[0].data, want);
+    assert_eq!(meta.chunks().len(), 1);
+    assert_eq!(meta.chunks()[0].tag, *b"cALB");
+    assert_eq!(meta.chunks()[0].data, want);
     assert_eq!(want.len(), 46);
 }
 

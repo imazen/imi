@@ -13,14 +13,14 @@ const RUN_CAP: u32 = 1 << 15;
 fn cfg(run_min: u32, threads: usize) -> ImiEncoderConfig {
     let mut cfg = imij::ImiEncoderConfig::default();
     cfg = cfg.tune_lossless(|t| {
-        t.run_min = run_min;
+        t.set_run_min(run_min);
     });
     cfg = cfg.with_threads(threads);
     cfg = cfg.tune_lossless(|t| {
-        t.stripe_rows = Some(1024);
+        t.set_stripe_rows(Some(1024));
     });
     cfg = cfg.tune_lossless(|t| {
-        t.palette = false;
+        t.set_palette(false);
     });
     cfg
 }
@@ -38,7 +38,7 @@ fn rt(px: &[u8], w: u32, h: u32, c: &ImiEncoderConfig) -> Vec<u8> {
         dec,
         px,
         "roundtrip {w}x{h} run_min={}",
-        c.lossless_tuning().cloned().unwrap_or_default().run_min
+        c.lossless_tuning().cloned().unwrap_or_default().run_min()
     );
     enc
 }

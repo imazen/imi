@@ -53,7 +53,7 @@ fn encode(list: &str, out: &str, efforts: &[String]) {
         let mut info = imij::ImageInfo::new(w, h, channels(f[1]), sample);
         if let Some(b) = f.get(6) {
             let n: u8 = b.parse().unwrap();
-            let count = info.channels.count();
+            let count = info.channels().count();
             info = info.with_significant_bits(&vec![n; count]).unwrap();
         }
         let raw = std::fs::read(f[4]).unwrap();
@@ -121,11 +121,11 @@ fn time(file: &str, raw: &str, threads: usize, reps: usize, pulse: bool) {
         ms.push(start.elapsed().as_secs_f64() * 1000.0);
         assert!(out == raw, "not exact (timed)");
     }
-    let px = info.width as f64 * info.height as f64;
+    let px = info.width() as f64 * info.height() as f64;
     let m = median(ms);
     println!(
         "{file}\t{threads}\t{}\t{m:.4}\t{:.1}",
-        info.width as u64 * info.height as u64,
+        info.width() as u64 * info.height() as u64,
         px / (m / 1000.0) / 1e6
     );
 }
@@ -153,7 +153,7 @@ fn encode_time(file: &str, raw: &str, reps: usize) {
         ms.push(start.elapsed().as_secs_f64() * 1000.0);
         assert!(again == out, "encode not deterministic");
     }
-    let px = info.width as f64 * info.height as f64;
+    let px = info.width() as f64 * info.height() as f64;
     let m = median(ms);
     println!(
         "{file}\t{}\t{m:.3}\t{:.2}",

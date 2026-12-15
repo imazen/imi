@@ -1322,9 +1322,19 @@ pub fn encode_planar(
     planes: &[PlaneSlice<'_>],
     meta: &Metadata,
     cfg: &crate::ImiEncoderConfig,
+) -> Result<Vec<u8>, crate::At<Error>> {
+    encode_planar_raw(info, planes, meta, cfg).map_err(|error| error.traced())
+}
+
+#[cfg(feature = "encode")]
+pub(crate) fn encode_planar_raw(
+    info: &PlanarInfo,
+    planes: &[PlaneSlice<'_>],
+    meta: &Metadata,
+    cfg: &crate::ImiEncoderConfig,
 ) -> Result<Vec<u8>, Error> {
     let configs = vec![cfg.clone(); info.plane_count()];
-    encode_planar_with_configs(
+    encode_planar_with_configs_raw(
         info,
         planes,
         meta,
@@ -1338,6 +1348,19 @@ pub fn encode_planar(
 /// (`None` or `Front`), and bounded or open-length `DATA` framing.
 #[cfg(feature = "encode")]
 pub fn encode_planar_with_configs(
+    info: &PlanarInfo,
+    planes: &[PlaneSlice<'_>],
+    meta: &Metadata,
+    plane_configs: &[crate::ImiEncoderConfig],
+    directory: DirectoryPlacement,
+    open_data: bool,
+) -> Result<Vec<u8>, crate::At<Error>> {
+    encode_planar_with_configs_raw(info, planes, meta, plane_configs, directory, open_data)
+        .map_err(|error| error.traced())
+}
+
+#[cfg(feature = "encode")]
+pub(crate) fn encode_planar_with_configs_raw(
     info: &PlanarInfo,
     planes: &[PlaneSlice<'_>],
     meta: &Metadata,
@@ -1395,19 +1418,40 @@ pub fn encode_planar_with_configs(
 }
 
 /// Decode a planar V4 image with [`Limits::DEFAULT`].
-pub fn decode_planar(data: &[u8]) -> Result<PlanarImage, Error> {
-    decode_planar_with_limits(data, &Limits::DEFAULT)
+pub fn decode_planar(data: &[u8]) -> Result<PlanarImage, crate::At<Error>> {
+    decode_planar_raw(data).map_err(|error| error.traced())
+}
+
+pub(crate) fn decode_planar_raw(data: &[u8]) -> Result<PlanarImage, Error> {
+    decode_planar_with_limits_raw(data, &Limits::DEFAULT)
 }
 
 /// Decode a planar V4 image under explicit [`Limits`].
-pub fn decode_planar_with_limits(data: &[u8], limits: &Limits) -> Result<PlanarImage, Error> {
+pub fn decode_planar_with_limits(
+    data: &[u8],
+    limits: &Limits,
+) -> Result<PlanarImage, crate::At<Error>> {
+    decode_planar_with_limits_raw(data, limits).map_err(|error| error.traced())
+}
+
+pub(crate) fn decode_planar_with_limits_raw(
+    data: &[u8],
+    limits: &Limits,
+) -> Result<PlanarImage, Error> {
     let mut session = DecodeSession::new(DecodePolicy::default().with_output_limits(*limits));
-    decode_planar_with_session(data, &mut session)
+    decode_planar_with_session_raw(data, &mut session)
 }
 
 /// Decode a planar V4 image under a caller-owned [`DecodeSession`] (enforcing memory,
 /// work, metadata, resource-hint, and cancellation budgets BEFORE allocating output planes).
 pub fn decode_planar_with_session<C: Fn() -> bool + Sync>(
+    data: &[u8],
+    session: &mut DecodeSession<C>,
+) -> Result<PlanarImage, crate::At<Error>> {
+    decode_planar_with_session_raw(data, session).map_err(|error| error.traced())
+}
+
+pub(crate) fn decode_planar_with_session_raw<C: Fn() -> bool + Sync>(
     data: &[u8],
     session: &mut DecodeSession<C>,
 ) -> Result<PlanarImage, Error> {
@@ -1464,9 +1508,18 @@ pub fn decode_planar_threads(
     data: &[u8],
     threads: usize,
     limits: &Limits,
+) -> Result<PlanarImage, crate::At<Error>> {
+    decode_planar_threads_raw(data, threads, limits).map_err(|error| error.traced())
+}
+
+#[cfg(feature = "std")]
+pub(crate) fn decode_planar_threads_raw(
+    data: &[u8],
+    threads: usize,
+    limits: &Limits,
 ) -> Result<PlanarImage, Error> {
     if threads <= 1 {
-        return decode_planar_with_limits(data, limits);
+        return decode_planar_with_limits_raw(data, limits);
     }
     let session = DecodeSession::new(DecodePolicy::default().with_output_limits(*limits));
     session.admit_input(data)?;
@@ -1518,13 +1571,25 @@ pub fn decode_planar_threads(
 }
 
 /// Decode a single plane `plane_index` from a planar V4 image without decoding sibling planes.
-pub fn decode_plane(data: &[u8], plane_index: usize) -> Result<PlaneBuffer, Error> {
+pub fn decode_plane(data: &[u8], plane_index: usize) -> Result<PlaneBuffer, crate::At<Error>> {
+    decode_plane_raw(data, plane_index).map_err(|error| error.traced())
+}
+
+pub(crate) fn decode_plane_raw(data: &[u8], plane_index: usize) -> Result<PlaneBuffer, Error> {
     let mut session = DecodeSession::new(DecodePolicy::default());
-    decode_plane_with_session(data, plane_index, &mut session)
+    decode_plane_with_session_raw(data, plane_index, &mut session)
 }
 
 /// Decode a single plane `plane_index` under a caller-owned [`DecodeSession`].
 pub fn decode_plane_with_session<C: Fn() -> bool + Sync>(
+    data: &[u8],
+    plane_index: usize,
+    session: &mut DecodeSession<C>,
+) -> Result<PlaneBuffer, crate::At<Error>> {
+    decode_plane_with_session_raw(data, plane_index, session).map_err(|error| error.traced())
+}
+
+pub(crate) fn decode_plane_with_session_raw<C: Fn() -> bool + Sync>(
     data: &[u8],
     plane_index: usize,
     session: &mut DecodeSession<C>,

@@ -262,10 +262,10 @@ fn region_bitmap_checksums_crop_limits_and_late_failure_retain_their_scope() {
             .with_column_groups(Some(16))
             .with_checksum(checksum);
             let file = config
-                .encode_samples(crate::ImageRef::packed(&pixels, &info), &Default::default())
+                .encode_samples_raw(crate::ImageRef::packed(&pixels, &info), &Default::default())
                 .unwrap();
             let file = crate::pixelsum::add_pixel_checksum(file).unwrap();
-            let expected = crate::decode(&file).unwrap().1;
+            let expected = crate::v1::decode(&file).unwrap().1;
             let limits = crate::Limits {
                 max_pixels: 100,
                 max_bytes: 64 << 20,
@@ -378,7 +378,7 @@ fn observed_regions_stop_before_io_and_preserve_unwritten_output() {
         } else {
             ImiEncoderConfig::lossless()
         }
-        .encode_samples(crate::ImageRef::packed(&pixels, &info), &Default::default())
+        .encode_samples_raw(crate::ImageRef::packed(&pixels, &info), &Default::default())
         .unwrap();
         let mut reader = crate::region::RegionReader::open(SliceReader::new(&file)).unwrap();
         let pulse = how_far::StopOnly::new(Stopped);
@@ -405,7 +405,7 @@ fn observed_regions_stop_before_io_and_preserve_unwritten_output() {
                 info.row_bytes(),
             )
             .unwrap();
-        assert_eq!(output, crate::decode(&file).unwrap().1);
+        assert_eq!(output, crate::v1::decode(&file).unwrap().1);
     }
 }
 
@@ -438,10 +438,10 @@ fn unindexed_and_indexed_regions_share_pixels_models_and_late_checksums() {
             }
             .with_checksum(checksum);
             let base = config
-                .encode_samples(crate::ImageRef::packed(&source, &info), &Default::default())
+                .encode_samples_raw(crate::ImageRef::packed(&source, &info), &Default::default())
                 .unwrap();
             let base = crate::pixelsum::add_pixel_checksum(base).unwrap();
-            let expected = crate::decode(&base).unwrap().1;
+            let expected = crate::v1::decode(&base).unwrap().1;
             for placement in [
                 DirectoryPlacement::None,
                 DirectoryPlacement::Front,
@@ -449,7 +449,7 @@ fn unindexed_and_indexed_regions_share_pixels_models_and_late_checksums() {
             ] {
                 for open in [false, true] {
                     let file = super::file_tests::rewrite_placement(&base, placement, open);
-                    assert_eq!(crate::decode(&file).unwrap().1, expected);
+                    assert_eq!(crate::v1::decode(&file).unwrap().1, expected);
                     check_index(
                         &file,
                         &expected,
@@ -518,7 +518,7 @@ fn completed_numeric_images_keep_tiny_regions_in_one_native_unit() {
         .with_column_groups(Some(128))
         .tune_lossless(|t| t.stripe_rows = Some(64));
         let file = config
-            .encode_samples(
+            .encode_samples_raw(
                 crate::ImageRef::new(&pixels, info.row_bytes(), &info),
                 &Default::default(),
             )
@@ -585,7 +585,7 @@ fn ordinary_numeric_region_coalesces_selected_neighbors_without_reading_gaps() {
         .with_checksum(false)
         .with_column_groups(Some(128))
         .tune_lossless(|t| t.stripe_rows = Some(64))
-        .encode_samples(crate::ImageRef::packed(&pixels, &info), &Default::default())
+        .encode_samples_raw(crate::ImageRef::packed(&pixels, &info), &Default::default())
         .unwrap();
     let session = crate::decode_resources::DecodeSession::new(Default::default());
     let numeric = NumericFile::open(

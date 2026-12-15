@@ -293,7 +293,7 @@ pub(super) fn append(f: &mut Fixtures<'_>) {
 
     // 3. Shared Zstd dictionary (`Feature::ZstdDict`)
     let d_info = ImageInfo::new(256, 256, Channels::Rgb, SampleType::U8);
-    let d_cfg = ImiEncoderConfig::lossless().tune_lossless(|t| t.stripe_rows = Some(16));
+    let d_cfg = ImiEncoderConfig::lossless().tune_lossless(|t| t.set_stripe_rows(Some(16)));
     save_tier1(
         f,
         "tier1-zstd-dict-rgb8",
@@ -345,7 +345,7 @@ pub(super) fn append(f: &mut Fixtures<'_>) {
     let hyb_info = ImageInfo::new(513, 384, Channels::Rgb, SampleType::U8);
     let mut hyb_px = photo_u8(513, 256, 3, false);
     hyb_px.extend_from_slice(&ui_u8(513, 128, 3, true));
-    let hyb_cfg = ImiEncoderConfig::lossless().tune_lossless(|t| t.stripe_rows = Some(64));
+    let hyb_cfg = ImiEncoderConfig::lossless().tune_lossless(|t| t.set_stripe_rows(Some(64)));
     let hyb_enc = hyb_cfg
         .encode_samples(
             imij::ImageRef::new(&hyb_px, hyb_info.row_bytes(), &hyb_info),

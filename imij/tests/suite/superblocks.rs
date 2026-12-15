@@ -17,9 +17,9 @@ use imij::{
 /// Smooth ramps (merge territory), a textured band and hard edges.
 fn image(info: &ImageInfo) -> Vec<u8> {
     let (w, h, n) = (
-        info.width as usize,
-        info.height as usize,
-        info.channels.count(),
+        info.width() as usize,
+        info.height() as usize,
+        info.channels().count(),
     );
     let mut px = vec![0u8; info.row_bytes() * h];
     for y in 0..h {
@@ -80,7 +80,7 @@ fn compact_merges_and_every_route_agrees() {
                 let what = format!("{w}x{h} {channels:?} q{q}");
                 let mut cfg = compact(q);
                 cfg = cfg.tune_lossy(|t| {
-                    t.exact_blocks = Some(0.0);
+                    t.set_exact_blocks(Some(0.0));
                 });
                 let file = enc(&px, &info, &cfg);
                 assert_eq!(feature_mask(&file) & SUPERBLOCKS, SUPERBLOCKS, "{what}");
@@ -187,7 +187,7 @@ fn only_compact_merges_and_not_below_128_px() {
 /// (exact-block territory: every 8x8 block there holds both), a smooth ramp
 /// elsewhere (merge territory).
 fn ink_and_ramp(info: &ImageInfo, ink_x0: usize) -> Vec<u8> {
-    let (w, h) = (info.width as usize, info.height as usize);
+    let (w, h) = (info.width() as usize, info.height() as usize);
     let mut px = vec![0u8; w * h * 3];
     for y in 0..h {
         for x in 0..w {
@@ -253,11 +253,11 @@ fn lab_files() -> Vec<(String, Vec<u8>)> {
                 for (rows, group) in [(2u32, 0u32), (3, 0), (8, 0), (2, 16), (4, 40), (1, 24)] {
                     for q in [5.0f32, 30.0, 90.0] {
                         let mut cfg = imij::ImiEncoderConfig::lossy(q)
-                            .tune_lossy(|t| t.color = color)
-                            .tune_lossy(|t| t.entropy = entropy)
-                            .tune_lossy(|t| t.stripe_block_rows = rows);
+                            .tune_lossy(|t| t.set_color(color))
+                            .tune_lossy(|t| t.set_entropy(entropy))
+                            .tune_lossy(|t| t.set_stripe_block_rows(rows));
                         cfg = cfg.with_column_groups(Some(group));
-                        cfg = cfg.tune_lossy(|t| t.lab.switches.superblocks = Some(true));
+                        cfg = cfg.tune_lossy(|t| t.lab_mut().switches.superblocks = Some(true));
                         let file = enc(&px, &info, &cfg);
                         let name = format!(
                             "{w}x{h}-{ch:?}-{sample:?}-{color:?}-{entropy:?}-r{rows}-g{group}-q{q}"
@@ -337,13 +337,16 @@ fn malformed_superblock_files_are_rejected() {
     let info = ImageInfo::new(160, 128, Channels::Rgb, SampleType::U8);
     let px = image(&info);
     let cfg = compact(20.0).tune_lossy(|t| {
-        t.exact_blocks = Some(0.0);
+        t.set_exact_blocks(Some(0.0));
     });
     let file = enc(&px, &info, &cfg);
     assert_ne!(feature_mask(&file) & SUPERBLOCKS, 0);
     // Without the feature bit: superblock merges in V4 units fail closed.
     let no_bit = common::with_feature_mask(&file, Some(feature_mask(&file) & !SUPERBLOCKS));
-    assert!(matches!(decode(&no_bit), Err(Error::Corrupt(_))));
+    assert!(matches!(
+        decode(&no_bit).map_err(|err| err.decompose().0),
+        Err(Error::Corrupt(_))
+    ));
 }
 
 /// With superblocks on and nothing merged, the file is the plain file: no
@@ -376,7 +379,7 @@ fn files_without_merges_are_the_plain_files() {
             }
             plain += 1;
             let mut off = compact(q);
-            off = off.tune_lossy(|t| t.lab.switches.superblocks = Some(false));
+            off = off.tune_lossy(|t| t.lab_mut().switches.superblocks = Some(false));
             assert!(on == enc(&px, &info, &off), "{w}x{h} q{q}");
         }
     }

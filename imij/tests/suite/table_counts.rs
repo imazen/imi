@@ -17,9 +17,9 @@ use imij::{
 /// Smooth ramps, texture and hard edges (as `tests/trellis_lab_switches.rs`).
 fn image(info: &ImageInfo) -> Vec<u8> {
     let (w, h, n) = (
-        info.width as usize,
-        info.height as usize,
-        info.channels.count(),
+        info.width() as usize,
+        info.height() as usize,
+        info.channels().count(),
     );
     let mut px = vec![0u8; info.row_bytes() * h];
     for y in 0..h {
@@ -41,18 +41,18 @@ fn image(info: &ImageInfo) -> Vec<u8> {
 fn configs(q: f32, effort: f32) -> Vec<(&'static str, ImiEncoderConfig, bool)> {
     let base = || imij::ImiEncoderConfig::lossy(q).with_effort(effort);
     let mut noseed = base();
-    noseed = noseed.tune_lossy(|t| t.lab.seed_bank = 0);
+    noseed = noseed.tune_lossy(|t| t.lab_mut().seed_bank = 0);
     vec![
         ("xyb run-level", base(), true),
         ("xyb run-level, no seeds", noseed, true),
         (
             "ycocg run-level",
-            base().tune_lossy(|t| t.color = LossyColor::YCoCg),
+            base().tune_lossy(|t| t.set_color(LossyColor::YCoCg)),
             true,
         ),
         (
             "xyb split-Huffman",
-            base().tune_lossy(|t| t.entropy = LossyEntropy::SplitHuf),
+            base().tune_lossy(|t| t.set_entropy(LossyEntropy::SplitHuf)),
             true,
         ),
         (

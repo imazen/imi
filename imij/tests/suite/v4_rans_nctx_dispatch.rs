@@ -6,7 +6,7 @@ fn north_context_rans_scalar_and_simd_agree() {
 
     let cfg = ImiEncoderConfig::lossless()
         .with_threads(1)
-        .tune_lossless(|t| t.rans_nctx = true);
+        .tune_lossless(|t| t.set_rans_nctx(true));
     let build = |pixels: &[u8], info: &ImageInfo| {
         cfg.encode_samples(ImageRef::packed(pixels, info), &Metadata::default())
             .unwrap()

@@ -513,6 +513,15 @@ pub fn decode_region(
     rect: Rect,
     out: &mut [u8],
     stride: usize,
+) -> Result<ImageInfo, crate::At<Error>> {
+    decode_region_raw(data, rect, out, stride).map_err(|error| error.traced())
+}
+
+pub(crate) fn decode_region_raw(
+    data: &[u8],
+    rect: Rect,
+    out: &mut [u8],
+    stride: usize,
 ) -> Result<ImageInfo, Error> {
     let mut r = RegionReader::open(crate::planes::SliceReader::new(data))?;
     r.decode_region(rect, out, stride)?;
@@ -521,6 +530,16 @@ pub fn decode_region(
 
 /// [`decode_region`] on up to `threads` threads.
 pub fn decode_region_threads(
+    data: &[u8],
+    rect: Rect,
+    out: &mut [u8],
+    stride: usize,
+    threads: usize,
+) -> Result<ImageInfo, crate::At<Error>> {
+    decode_region_threads_raw(data, rect, out, stride, threads).map_err(|error| error.traced())
+}
+
+pub(crate) fn decode_region_threads_raw(
     data: &[u8],
     rect: Rect,
     out: &mut [u8],

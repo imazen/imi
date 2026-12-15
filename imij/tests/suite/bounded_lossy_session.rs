@@ -13,11 +13,11 @@ use std::io::Cursor;
 /// and text-like strokes.
 fn raster(info: &ImageInfo) -> Vec<u8> {
     let (w, h, n) = (
-        info.width as usize,
-        info.height as usize,
-        info.channels.count(),
+        info.width() as usize,
+        info.height() as usize,
+        info.channels().count(),
     );
-    let bps = info.sample.bytes();
+    let bps = info.sample().bytes();
     let mut out = vec![0u8; w * h * n * bps];
     for y in 0..h {
         for x in 0..w {
@@ -153,7 +153,7 @@ fn sessions_write_the_blocking_encoders_bytes() {
     let compact = imij::ImiEncoderConfig::lossy(70.0).with_decode_speed(DecodeSpeed::Compact);
     let mut exact = fast.clone();
     exact = exact.tune_lossy(|t| {
-        t.exact_blocks = Some(1.5);
+        t.set_exact_blocks(Some(1.5));
     });
     let cases = [
         (
@@ -243,7 +243,7 @@ fn sessions_write_the_blocking_encoders_bytes() {
                     y += n as u32;
                 }
             }
-            assert_eq!(y, info.height, "{name}: pass {pass}");
+            assert_eq!(y, info.height(), "{name}: pass {pass}");
         }
         assert_eq!(
             imij::decode(&got).unwrap().1,
@@ -304,7 +304,7 @@ fn sessions_refuse_what_the_encoder_refuses_before_any_step() {
     let info = ImageInfo::new(300, 200, Channels::Rgb, SampleType::U8);
     let mut small = imij::ImiEncoderConfig::lossy(70.0);
     small = small.tune_lossy(|t| {
-        t.small_transforms = true;
+        t.set_small_transforms(true);
     });
     let r = BoundedLossySession::new(info, &Metadata::default(), &small, 1 << 20);
     assert!(matches!(
@@ -402,7 +402,7 @@ fn single_pass_sessions_move_after_answered_source_without_replaying_it() {
     let cfg = ImiEncoderConfig::lossy(70.0)
         .with_effort(0.0)
         .with_checksum(true)
-        .tune_lossy(|t| t.stripe_block_rows = 1);
+        .tune_lossy(|t| t.set_stripe_block_rows(1));
     for budgeted in [false, true] {
         let make = || {
             if budgeted {

@@ -27,7 +27,7 @@ fn random(info: &ImageInfo, mut state: u32) -> Vec<u8> {
 fn metadata(index: usize) -> Metadata {
     {
         let mut _m = Metadata::default();
-        _m.exif = Some(vec![index as u8]);
+        _m.set_exif(Some(vec![index as u8]));
         _m
     }
 }
@@ -35,8 +35,8 @@ fn metadata(index: usize) -> Metadata {
 fn padded(info: &ImageInfo, pixels: &[u8], padding: usize) -> (Vec<u8>, usize) {
     let row = info.row_bytes();
     let stride = row + padding;
-    let mut out = vec![0xa5; stride * info.height as usize];
-    for y in 0..info.height as usize {
+    let mut out = vec![0xa5; stride * info.height() as usize];
+    for y in 0..info.height() as usize {
         out[y * stride..y * stride + row].copy_from_slice(&pixels[y * row..(y + 1) * row]);
     }
     (out, stride)
@@ -89,7 +89,7 @@ fn compare(file: Vec<u8>, expected: &[(ImageInfo, Vec<u8>)], references: &[Optio
             owned.decode_into(&mut right, stride, 2).unwrap();
         }
         assert_eq!(left, right);
-        for y in 0..info.height as usize {
+        for y in 0..info.height() as usize {
             let row = info.row_bytes();
             assert_eq!(
                 &right[y * stride..y * stride + row],
@@ -113,8 +113,8 @@ fn compare(file: Vec<u8>, expected: &[(ImageInfo, Vec<u8>)], references: &[Optio
             canvas = right;
         } else {
             assert_eq!(
-                owned.frame_metadata().unwrap().exif,
-                Some(vec![index as u8])
+                owned.frame_metadata().unwrap().exif(),
+                Some(&[index as u8][..])
             );
         }
     }
@@ -139,7 +139,7 @@ fn owned_legacy_cropped_and_empty_animation() {
     let mut witness = FrameDecoder::new(&file).unwrap();
     witness.next_frame().unwrap().unwrap();
     let crop = witness.next_frame().unwrap().unwrap();
-    assert!(crop.width < info.width && crop.height < info.height);
+    assert!(crop.width < info.width() && crop.height < info.height());
     let empty = witness.next_frame().unwrap().unwrap();
     assert!(empty.coding.is_none());
     assert!(empty.uses_previous);

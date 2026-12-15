@@ -5,6 +5,103 @@
 //! 8/16/32/64-bit integer and f16/f32/f64 samples (`extended` feature for
 //! signed and 32-/64-bit), authoritative CICP + parametric color signaling,
 //! planar YCbCr/multispectral images, and seekable gigapixel pyramids. See `SPEC.md` and `SPEC_V4.md`.
+//!
+//! # Packed pixels
+//!
+//! Use a byte stride for padded rows. The packed constructor derives it from
+//! the image declaration. Enable `encode` to write images.
+//!
+//! ```rust
+//! # #[cfg(feature = "encode")]
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! use imij::{Channels, ImageInfo, ImageRef, ImiEncoderConfig, Metadata, SampleType};
+//!
+//! let info = ImageInfo::new(2, 1, Channels::Gray, SampleType::U8);
+//! let file = ImiEncoderConfig::lossless()
+//!     .encode_samples(ImageRef::packed(&[17, 23], &info), &Metadata::default())?;
+//! assert_eq!(imij::decode(&file)?.1, [17, 23]);
+//! # Ok(())
+//! # }
+//! # #[cfg(not(feature = "encode"))] fn main() {}
+//! ```
+//!
+//! # Rows and caller-fed input
+//!
+//! For `std::io::Read`, `decode_reader` calls a closure for every complete
+//! native row. Use `codec::FeedDecoder` when your application supplies bytes,
+//! such as from a network event loop. Rows are provisional until completion.
+//!
+//! ```rust
+//! # #[cfg(all(feature = "encode", feature = "std"))]
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! use imij::codec::{DecodeConfig, FeedStatus};
+//! use imij::{Channels, ImageInfo, ImageRef, ImiEncoderConfig, Metadata, SampleType};
+//! use zencodec::decode::DecoderConfig;
+//!
+//! let info = ImageInfo::new(1, 1, Channels::Gray, SampleType::U8);
+//! let file = ImiEncoderConfig::lossless()
+//!     .encode_samples(ImageRef::packed(&[17], &info), &Metadata::default())?;
+//! let mut decoder = DecodeConfig::default().job().feed_decoder(file.len())?;
+//! assert_eq!(decoder.push(&file)?, file.len());
+//! decoder.finish_input()?;
+//! assert_eq!(decoder.advance()?, FeedStatus::Row { y: 0 });
+//! assert_eq!(decoder.row()?.unwrap().row(0), &[17]);
+//! assert_eq!(decoder.advance()?, FeedStatus::Complete);
+//! # Ok(())
+//! # }
+//! # #[cfg(not(all(feature = "encode", feature = "std")))] fn main() {}
+//! ```
+//!
+//! # Positional regions and pyramids
+//!
+//! [`region::RegionReader`] reads a crop from the primary image.
+//! [`planes::PlaneSetReader`] reads stored levels through the same positional
+//! source abstraction. Choose the returned level ID for the desired resolution.
+//!
+//! ```rust
+//! # #[cfg(feature = "encode")]
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! use imij::planes::{LevelDescriptor, PlaneDescriptor, PlaneSetBuilder,
+//!     PlaneSetLimits, PlaneSetReader, Rect, SliceReader};
+//! use imij::{Channels, ImageInfo, ImageRef, ImiEncoderConfig, Metadata, SampleType};
+//!
+//! let info = ImageInfo::new(2, 2, Channels::Gray, SampleType::U8);
+//! let pixels = [1, 2, 3, 4];
+//! let config = ImiEncoderConfig::lossless();
+//! let primary = config.encode_samples(ImageRef::packed(&pixels, &info), &Metadata::default())?;
+//! let mut builder = PlaneSetBuilder::new(&primary)?;
+//! let plane = builder.add_plane(PlaneDescriptor::new("gray", SampleType::U8))?;
+//! builder.add_level(plane, LevelDescriptor::new(2, 2, 2, 2), &pixels, 2, config.clone())?;
+//! let overview = builder.add_level(plane, LevelDescriptor::new(1, 1, 1, 1), &[2], 1, config)?;
+//! let file = builder.finish()?;
+//! let mut reader = PlaneSetReader::open(SliceReader::new(&file), PlaneSetLimits::default())?;
+//! let mut crop = [0];
+//! reader.decode_region(plane, overview, Rect::new(0, 0, 1, 1), &mut crop, 1)?;
+//! assert_eq!(crop, [2]);
+//! # Ok(())
+//! # }
+//! # #[cfg(not(feature = "encode"))] fn main() {}
+//! ```
+//!
+//! # Planar components
+//!
+//! Use native planes to store components with their own sample type and stride.
+//! Assign explicit subsampling and chroma siting for subsampled color.
+//!
+//! ```rust
+//! # #[cfg(feature = "encode")]
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! use imij::{ImiEncoderConfig, Metadata, PlaneSlice, PlaneSpec, PlanarInfo,
+//!     PlanarRole, SampleType};
+//!
+//! let info = PlanarInfo::new(1, 1, vec![PlaneSpec::new(PlanarRole::Y, SampleType::U8)]);
+//! let file = imij::encode_planar(&info, &[PlaneSlice::packed(&[50], 1)],
+//!     &Metadata::default(), &ImiEncoderConfig::lossless())?;
+//! assert_eq!(imij::decode_planar(&file)?.planes()[0].data(), &[50]);
+//! # Ok(())
+//! # }
+//! # #[cfg(not(feature = "encode"))] fn main() {}
+//! ```
 #![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
 // Lane-indexed loops mirror the SIMD kernels they reference; kernel entry
@@ -17,10 +114,14 @@
 
 extern crate alloc;
 
+whereat::define_at_crate_info!(path = "imij/");
+pub use whereat::At;
+
 /// Shared alpha interpretation, including explicit opacity and undefined padding.
 pub use zenpixels::AlphaMode;
 
 mod adapt_color;
+mod api;
 mod bilevel;
 #[cfg_attr(not(feature = "encode"), allow(dead_code))]
 mod bits;
@@ -170,8 +271,13 @@ pub mod lab_rice;
 
 use alloc::vec::Vec;
 
-pub use container::{Chunk, GainMap};
+pub use container::{Chunk, GainMap, GainMapColor};
 
+#[cfg(feature = "std")]
+pub use api::decode_reader;
+pub use api::{decode, decode_into, decode_with_limits, header, previews, probe};
+#[cfg(feature = "std")]
+pub use api::{decode_into_threads, decode_into_threads_with_limits};
 pub use float_quant::FloatQuantization;
 #[cfg(feature = "encode")]
 pub use frames::{
@@ -218,13 +324,9 @@ pub use pixelsum::{
     PixelChecksumStatus, add_pixel_checksum, add_pixel_checksum_with, add_planar_pixel_checksum,
     add_planar_pixel_checksum_with, digest_planar,
 };
-#[cfg(feature = "std")]
-pub use read::decode_reader;
+pub use v1::StreamDecoder;
 #[doc(hidden)]
 pub use v1::simd_tier;
-pub use v1::{StreamDecoder, decode, decode_into, decode_with_limits, header, previews, probe};
-#[cfg(feature = "std")]
-pub use v1::{decode_into_threads, decode_into_threads_with_limits};
 /// Gain map parameter types (ISO 21496-1), from zenpixels.
 pub use zenpixels::{
     GainMapChannels, GainMapColorSpace, GainMapComponent, GainMapDirection, GainMapMetadata,
@@ -539,26 +641,68 @@ impl Cicp {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ImageInfo {
-    pub width: u32,
-    pub height: u32,
-    pub channels: Channels,
-    pub sample: SampleType,
-    pub cicp: Cicp,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) channels: Channels,
+    pub(crate) sample: SampleType,
+    pub(crate) cicp: Cicp,
     /// Interpretation of the stored final slot in GrayAlpha/Rgba/OklabAlpha images.
     /// Lossless coding preserves all slot bytes, including undefined padding.
     /// Straight and premultiplied retain their original wire representation.
-    pub alpha_mode: AlphaMode,
+    pub(crate) alpha_mode: AlphaMode,
     /// Right-aligned significant integer bits, in memory channel order.
     /// Zero means the complete storage width; unused entries must be zero.
     /// Lossless coding preserves every storage bit, including padding. Lossy
     /// coding requires unsigned samples within the declared range and returns
     /// that same code grid. Floats always use their complete representation.
     /// Prefer [`Self::with_significant_bits`] to construct this declaration.
-    pub significant_bits: [u8; 4],
+    pub(crate) significant_bits: [u8; 4],
     parametric_cicp: Option<ParametricCicp>,
 }
 
 impl ImageInfo {
+    /// Update the raster dimensions while retaining its sample and color declarations.
+    pub fn set_dimensions(&mut self, width: u32, height: u32) {
+        self.width = width;
+        self.height = height;
+    }
+
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub const fn height(&self) -> u32 {
+        self.height
+    }
+
+    pub const fn channels(&self) -> Channels {
+        self.channels
+    }
+
+    pub const fn sample(&self) -> SampleType {
+        self.sample
+    }
+
+    pub const fn cicp(&self) -> Cicp {
+        self.cicp
+    }
+
+    pub fn set_cicp(&mut self, cicp: Cicp) {
+        self.cicp = cicp;
+    }
+
+    pub const fn alpha_mode(&self) -> AlphaMode {
+        self.alpha_mode
+    }
+
+    pub fn set_alpha_mode(&mut self, alpha_mode: AlphaMode) {
+        self.alpha_mode = alpha_mode;
+    }
+
+    pub const fn significant_bits(&self) -> [u8; 4] {
+        self.significant_bits
+    }
+
     pub fn new(width: u32, height: u32, channels: Channels, sample: SampleType) -> Self {
         Self {
             width,
@@ -606,7 +750,6 @@ impl ImageInfo {
     /// Returns `true` when an attached `iCCP` chunk is the authoritative color
     /// description (only when header CICP is unspecified and the channel model
     /// is not non-color `Scalar`).
-    #[cfg_attr(not(any(feature = "encode", feature = "std")), allow(dead_code))]
     pub(crate) fn is_icc_authoritative(&self, has_icc: bool) -> bool {
         has_icc && !self.has_specified_cicp() && self.channels != Channels::Scalar
     }
@@ -786,33 +929,117 @@ impl DecoderMemoryLimit {
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct Metadata {
-    pub icc: Option<Vec<u8>>,
-    pub exif: Option<Vec<u8>>,
-    pub xmp: Option<Vec<u8>>,
+    pub(crate) icc: Option<Vec<u8>>,
+    pub(crate) exif: Option<Vec<u8>>,
+    pub(crate) xmp: Option<Vec<u8>>,
     /// SMPTE ST 2086 mastering display color volume, as the 24-byte
     /// big-endian payload used by PNG `mDCV` / ISOBMFF `mdcv`.
-    pub mastering_display: Option<[u8; 24]>,
+    pub(crate) mastering_display: Option<[u8; 24]>,
     /// Content light level (MaxCLL, MaxFALL): two big-endian `u32` values,
     /// each in 0.0001 cd/m² units, matching PNG third-edition `cLLI`.
-    /// Zero means unknown. Readers convert legacy four-byte whole-nit
-    /// records into these units; writers always emit eight bytes.
-    pub content_light_level: Option<[u8; 8]>,
+    /// Zero means unknown. The V4 payload is exactly eight bytes.
+    pub(crate) content_light_level: Option<[u8; 8]>,
     /// Absolute luminance of relative-linear white, in cd/m².
     /// Stored bit-exactly in `dWHI`; absence stays distinct from a renderer default.
-    pub diffuse_white: Option<zenpixels::hdr::DiffuseWhite>,
+    pub(crate) diffuse_white: Option<zenpixels::hdr::DiffuseWhite>,
     /// EXIF orientation 1..=8 (0 is written as 1). Stored in the header;
     /// decoders return pixels as stored.
-    pub orientation: u8,
+    pub(crate) orientation: u8,
     /// ISO 21496-1 gain map.
-    pub gain_map: Option<GainMap>,
+    pub(crate) gain_map: Option<GainMap>,
     /// Optional upfront metadata resource hint emitted as `HEADER_RESOURCE_HINT = 8`.
-    pub resource_hint: Option<ResourceHint>,
+    pub(crate) resource_hint: Option<ResourceHint>,
     /// Ancillary chunks kept in file order. Typed optional records include
     /// [`Metadata::color_origin`] and [`item_metadata::ItemMetadata`].
-    pub chunks: Vec<Chunk>,
+    pub(crate) chunks: Vec<Chunk>,
 }
 
 impl Metadata {
+    pub fn icc(&self) -> Option<&[u8]> {
+        self.icc.as_deref()
+    }
+
+    pub fn set_icc(&mut self, icc: Option<Vec<u8>>) {
+        self.icc = icc;
+    }
+
+    pub fn exif(&self) -> Option<&[u8]> {
+        self.exif.as_deref()
+    }
+
+    pub fn set_exif(&mut self, exif: Option<Vec<u8>>) {
+        self.exif = exif;
+    }
+
+    pub fn xmp(&self) -> Option<&[u8]> {
+        self.xmp.as_deref()
+    }
+
+    pub fn set_xmp(&mut self, xmp: Option<Vec<u8>>) {
+        self.xmp = xmp;
+    }
+
+    pub const fn mastering_display(&self) -> Option<[u8; 24]> {
+        self.mastering_display
+    }
+
+    pub fn set_mastering_display(&mut self, mastering_display: Option<[u8; 24]>) {
+        self.mastering_display = mastering_display;
+    }
+
+    pub const fn content_light_level(&self) -> Option<[u8; 8]> {
+        self.content_light_level
+    }
+
+    pub fn set_content_light_level(&mut self, content_light_level: Option<[u8; 8]>) {
+        self.content_light_level = content_light_level;
+    }
+
+    pub const fn diffuse_white(&self) -> Option<zenpixels::hdr::DiffuseWhite> {
+        self.diffuse_white
+    }
+
+    pub fn set_diffuse_white(&mut self, diffuse_white: Option<zenpixels::hdr::DiffuseWhite>) {
+        self.diffuse_white = diffuse_white;
+    }
+
+    pub const fn orientation(&self) -> u8 {
+        self.orientation
+    }
+
+    pub fn set_orientation(&mut self, orientation: u8) {
+        self.orientation = orientation;
+    }
+
+    pub const fn gain_map(&self) -> Option<&GainMap> {
+        self.gain_map.as_ref()
+    }
+
+    pub fn set_gain_map(&mut self, gain_map: Option<GainMap>) {
+        self.gain_map = gain_map;
+    }
+
+    pub const fn resource_hint(&self) -> Option<ResourceHint> {
+        self.resource_hint
+    }
+
+    pub fn set_resource_hint(&mut self, resource_hint: Option<ResourceHint>) {
+        self.resource_hint = resource_hint;
+    }
+
+    pub const fn chunks(&self) -> &[Chunk] {
+        self.chunks.as_slice()
+    }
+
+    /// Append one ancillary chunk in file order.
+    pub fn push_chunk(&mut self, chunk: Chunk) {
+        self.chunks.push(chunk);
+    }
+
+    pub fn set_chunks(&mut self, chunks: Vec<Chunk>) {
+        self.chunks = chunks;
+    }
+
     /// Attach an ICC color profile (`iCCP` chunk).
     #[must_use]
     pub fn with_icc(mut self, icc: Vec<u8>) -> Self {
@@ -894,6 +1121,13 @@ pub enum Error {
     Unsupported(&'static str),
     /// The reader passed to `decode_reader` returned an error.
     Read,
+}
+
+impl Error {
+    #[track_caller]
+    pub(crate) fn traced(self) -> At<Self> {
+        whereat::at!(self)
+    }
 }
 
 impl core::fmt::Display for Error {

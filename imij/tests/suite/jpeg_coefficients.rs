@@ -5,26 +5,26 @@ use imij::{
 fn config(entropy: LossyEntropy) -> ImiEncoderConfig {
     let mut cfg = imij::ImiEncoderConfig::lossy(50.0);
     cfg = cfg.tune_lossy(|t| {
-        t.entropy = entropy;
+        t.set_entropy(entropy);
     });
     cfg = cfg.tune_lossy(|t| {
         t.set_channel_mul(Some([1.0; 3]));
     });
     cfg = cfg.with_column_groups(Some(0));
     cfg = cfg.tune_lossy(|t| {
-        t.exact_blocks = Some(0.0);
+        t.set_exact_blocks(Some(0.0));
     });
     cfg = cfg.tune_lossy(|t| {
-        t.lab.switches = LossyLabSwitches::defaults();
+        t.lab_mut().switches = LossyLabSwitches::defaults();
     });
-    cfg = cfg.tune_lossy(|t| t.lab.switches.dc_step = Some([64; 2]));
+    cfg = cfg.tune_lossy(|t| t.lab_mut().switches.dc_step = Some([64; 2]));
     cfg = cfg.tune_lossy(|t| {
-        t.lab.switches.explicit_matrix = Some(Box::new(core::array::from_fn(|ch| {
+        t.lab_mut().switches.explicit_matrix = Some(Box::new(core::array::from_fn(|ch| {
             core::array::from_fn(|i| (1 + i * 3 + ch * 97) as f32)
         })))
     });
-    cfg = cfg.tune_lossy(|t| t.lab.switches.dering = Some(false));
-    cfg = cfg.tune_lossy(|t| t.lab.switches.superblocks = Some(false));
+    cfg = cfg.tune_lossy(|t| t.lab_mut().switches.dering = Some(false));
+    cfg = cfg.tune_lossy(|t| t.lab_mut().switches.superblocks = Some(false));
     cfg
 }
 
@@ -33,8 +33,8 @@ fn imported_file_completion_matches_pixel_encoder_with_stride_and_checksum() {
     for channels in [Channels::Rgb, Channels::Gray] {
         let info = ImageInfo::new(19, 73, channels, SampleType::U8);
         let stride = info.row_bytes() + 11;
-        let mut pixels = vec![0; stride * info.height as usize];
-        for y in 0..info.height as usize {
+        let mut pixels = vec![0; stride * info.height() as usize];
+        for y in 0..info.height() as usize {
             for x in 0..info.row_bytes() {
                 pixels[y * stride + x] = ((x * 17 + y * 23) % 256) as u8;
             }
@@ -43,7 +43,7 @@ fn imported_file_completion_matches_pixel_encoder_with_stride_and_checksum() {
             for checksum in [false, true] {
                 let mut cfg = config(entropy);
                 cfg = cfg.tune_lossy(|t| {
-                    t.color = imij::LossyColor::YCoCg;
+                    t.set_color(imij::LossyColor::YCoCg);
                 });
                 cfg = cfg.with_checksum(checksum);
                 let normal = cfg
@@ -106,14 +106,14 @@ fn coefficient_input_rejects_stages_that_need_source_pixels() {
     });
     let mut exact = cfg.clone();
     exact = exact.tune_lossy(|t| {
-        t.exact_blocks = Some(1.0);
+        t.set_exact_blocks(Some(1.0));
     });
     let mut rdoq = cfg.clone();
     rdoq = rdoq.tune_lossy(|t| {
-        t.lab.rdoq_lambda = 1.0;
+        t.lab_mut().rdoq_lambda = 1.0;
     });
     let mut centroid = cfg.clone();
-    centroid = centroid.tune_lossy(|t| t.lab.switches.recon_bias_centroid = Some(64));
+    centroid = centroid.tune_lossy(|t| t.lab_mut().switches.recon_bias_centroid = Some(64));
     for bad in [aq, exact, rdoq, centroid] {
         assert!(imij::lab::encode_lossy_quantized(&info, &Metadata::default(), &bad, &q).is_err());
     }

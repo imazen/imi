@@ -118,7 +118,7 @@ fn lossy_atlas_traces_models_settings_dependencies_and_checksum_outcomes() {
                 t.stripe_block_rows = 2;
             });
         let file = config
-            .encode_samples(ImageRef::packed(&pixels, &info), &Metadata::default())
+            .encode_samples_raw(ImageRef::packed(&pixels, &info), &Metadata::default())
             .unwrap();
         let trace = checked(&file);
         let nodes = trace["nodes"].as_array().unwrap();
@@ -183,7 +183,7 @@ fn native_plane_atlas_distinguishes_records_pages_and_locator() {
         PlaneSetBuilder, ViewBacking,
     };
     let primary = ImiEncoderConfig::lossless()
-        .encode_samples(
+        .encode_samples_raw(
             ImageRef::packed(
                 &[42; 20],
                 &ImageInfo::new(5, 4, Channels::Gray, SampleType::U8),
@@ -269,8 +269,8 @@ fn atlas_attributes_scoped_check_results_to_their_exact_widths() {
         .map(|x| (x * 61) as u8)
         .collect();
     let descriptor = [
-        CheckDescriptor::xxh3(HashAlgorithm::Xxh3_64),
-        CheckDescriptor::xxh3(HashAlgorithm::Xxh3_128),
+        CheckDescriptor::xxh3(HashAlgorithm::Xxh3_64).unwrap(),
+        CheckDescriptor::xxh3(HashAlgorithm::Xxh3_128).unwrap(),
     ];
     let mut definition = Vec::new();
     Checks::append(&mut definition, [&descriptor; 3], CheckLimits::default()).unwrap();
@@ -278,7 +278,7 @@ fn atlas_attributes_scoped_check_results_to_their_exact_widths() {
     let session = DecodeSession::new(DecodePolicy::default());
     for config in [ImiEncoderConfig::lossless(), ImiEncoderConfig::lossy(80.0)] {
         let encoded = config
-            .encode_samples(ImageRef::packed(&pixels, &info), &Metadata::default())
+            .encode_samples_raw(ImageRef::packed(&pixels, &info), &Metadata::default())
             .unwrap();
         let output = add_scoped_checks(&encoded, checks, &session, 8 << 20).unwrap();
         let trace = checked(&output);

@@ -25,7 +25,7 @@ static SWITCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn encode(px: &[u8], info: &ImageInfo, q: f32, color: LossyColor, on: bool) -> Vec<u8> {
     let _g = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
-    let cfg = ImiEncoderConfig::lossy(q).tune_lossy(|t| t.color = color);
+    let cfg = ImiEncoderConfig::lossy(q).tune_lossy(|t| t.set_color(color));
     imij::lab::set_lossy_dering(on);
     let f = cfg
         .encode_samples(

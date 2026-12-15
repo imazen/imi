@@ -5,7 +5,7 @@
 use imij::{Channels, ImageInfo, LossyColor, LossyEntropy, Metadata, SampleType};
 
 fn image(info: &ImageInfo) -> Vec<u8> {
-    let (w, h) = (info.width as usize, info.height as usize);
+    let (w, h) = (info.width() as usize, info.height() as usize);
     let mut px = vec![0u8; info.row_bytes() * h];
     for y in 0..h {
         for x in 0..w {
@@ -34,16 +34,16 @@ fn table_stats_match_the_written_files() {
         (LossyColor::YCoCg, LossyEntropy::SplitHuf, None),
     ] {
         let mut cfg = imij::ImiEncoderConfig::lossy(30.0)
-            .tune_lossy(|t| t.color = color)
-            .tune_lossy(|t| t.entropy = entropy)
+            .tune_lossy(|t| t.set_color(color))
+            .tune_lossy(|t| t.set_entropy(entropy))
             .with_effort(7.5)
             .with_threads(1);
         if let Some(k) = k {
-            cfg = cfg.tune_lossy(|t| t.lab.switches.table_k_mode = Some(k));
+            cfg = cfg.tune_lossy(|t| t.lab_mut().switches.table_k_mode = Some(k));
         }
         let file = cfg
             .encode_samples(
-                imij::ImageRef::new(&px, info.width as usize * 3, &info),
+                imij::ImageRef::new(&px, info.width() as usize * 3, &info),
                 &Metadata::default(),
             )
             .expect("encode");

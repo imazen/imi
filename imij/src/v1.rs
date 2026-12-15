@@ -6844,13 +6844,17 @@ impl<'a> StreamDecoder<'a> {
     /// stripes: before a stripe's first row, every piece up to the stripe's
     /// last record; the last row checks the rest of the file. No row is
     /// returned from bytes that were not verified.
-    pub fn new(data: &'a [u8]) -> Result<Self, Error> {
-        Self::open(data, true, &crate::parse::limits::Unrestricted)
+    pub fn new(data: &'a [u8]) -> Result<Self, crate::At<Error>> {
+        Self::open(data, true, &crate::parse::limits::Unrestricted).map_err(|error| error.traced())
     }
 
     /// [`Self::new`] under `limits`, which also set whether a file checksum
     /// is verified ([`crate::Limits::verify_checksum`]).
-    pub fn with_limits(data: &'a [u8], limits: &crate::Limits) -> Result<Self, Error> {
+    pub fn with_limits(data: &'a [u8], limits: &crate::Limits) -> Result<Self, crate::At<Error>> {
+        Self::with_limits_raw(data, limits).map_err(|error| error.traced())
+    }
+
+    pub(crate) fn with_limits_raw(data: &'a [u8], limits: &crate::Limits) -> Result<Self, Error> {
         Self::open(
             data,
             limits.verify_checksum,
@@ -6878,7 +6882,7 @@ impl<'a> StreamDecoder<'a> {
                 pixel_status,
             });
         }
-        Err(Error::Unsupported("enable the v3 feature for V2/V3 images"))
+        Err(Error::Unsupported("only V4 images are supported"))
     }
 
     pub fn info(&self) -> &ImageInfo {
@@ -6903,7 +6907,11 @@ impl<'a> StreamDecoder<'a> {
 
     /// Decodes the next row into `out` (at least `row_bytes()` long).
     /// Returns `Ok(false)` once all rows were produced.
-    pub fn next_row(&mut self, out: &mut [u8]) -> Result<bool, Error> {
+    pub fn next_row(&mut self, out: &mut [u8]) -> Result<bool, crate::At<Error>> {
+        self.next_row_raw(out).map_err(|error| error.traced())
+    }
+
+    pub(crate) fn next_row_raw(&mut self, out: &mut [u8]) -> Result<bool, Error> {
         if let Some(c) = &self.pixel_check {
             c.before()?;
         }
@@ -6989,7 +6997,7 @@ pub fn decode_with_limits(
     crate::decode_resources::DecodeSession::new(
         crate::decode_resources::DecodePolicy::default().with_output_limits(*limits),
     )
-    .decode(data)
+    .decode_raw(data)
 }
 
 /// Decodes using up to `threads` threads (stripes are independent).

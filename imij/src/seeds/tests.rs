@@ -263,8 +263,8 @@ fn ab(px: &[u8], info: &ImageInfo, cfg: &LossyConfig) -> (usize, usize, u8) {
     assert_eq!(cfg.seed_bank, 1);
     let b = crate::v1::without_hint(|| enc(cfg));
     let (_, seed) = lossy_entropy_seed(&b).unwrap();
-    let da = crate::decode(&a).unwrap().1;
-    let db = crate::decode(&b).unwrap().1;
+    let da = crate::v1::decode(&a).unwrap().1;
+    let db = crate::v1::decode(&b).unwrap().1;
     assert_eq!(da, db, "seeded file decodes differently ({cfg:?})");
     let (s, r) = both(&b);
     assert_eq!(s.unwrap(), r.unwrap());
@@ -285,8 +285,8 @@ fn ab(px: &[u8], info: &ImageInfo, cfg: &LossyConfig) -> (usize, usize, u8) {
     // With a unit table hint (two or more units) the declaration is the same;
     // seeds still never make the file larger.
     let (ta, tb) = (enc(&off), enc(cfg));
-    assert_eq!(crate::decode(&ta).unwrap().1, da);
-    assert_eq!(crate::decode(&tb).unwrap().1, db);
+    assert_eq!(crate::v1::decode(&ta).unwrap().1, da);
+    assert_eq!(crate::v1::decode(&tb).unwrap().1, db);
     if ta == a {
         assert_eq!(tb, b, "one unit: no table either way");
     }
@@ -421,7 +421,7 @@ fn seeded_corrupt_streams_do_not_panic() {
             if i % 7 == 0 {
                 d.truncate((s as usize >> 3) % d.len());
             }
-            let _ = crate::decode(&d);
+            let _ = crate::v1::decode(&d);
             let _ = both(&d);
         }
     }
@@ -447,18 +447,19 @@ fn unknown_bank_is_corrupt_and_scopes_are_checked() {
         .find(|&i| {
             let mut d = enc.clone();
             d[i] = (seed & 0xF0) | 2;
-            crate::decode(&d).err() == Some(crate::Error::Corrupt("seed bank without its feature"))
+            crate::v1::decode(&d).err()
+                == Some(crate::Error::Corrupt("seed bank without its feature"))
         })
         .expect("seed byte position");
     let mut d = enc.clone();
     d[at] = seed & 0x0F;
-    assert!(crate::decode(&d).is_err(), "no scope bits");
+    assert!(crate::v1::decode(&d).is_err(), "no scope bits");
     let mut d = enc.clone();
     d[at] = seed | 0x80;
-    assert!(crate::decode(&d).is_err(), "reserved bit");
+    assert!(crate::v1::decode(&d).is_err(), "reserved bit");
     let mut d = enc.clone();
     d[at] = seed | SCOPE_ALPHA;
-    assert!(crate::decode(&d).is_err(), "alpha scope without alpha");
+    assert!(crate::v1::decode(&d).is_err(), "alpha scope without alpha");
 }
 
 /// Gray pages and low-contrast noise give DC slots token schemes the bank

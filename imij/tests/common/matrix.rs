@@ -104,7 +104,7 @@ fn rows(
     let mut wrong = false;
     let r = f(&mut |info, y, row| {
         let rb = row.len();
-        if rb == case.info.row_bytes() && info.width == case.info.width {
+        if rb == case.info.row_bytes() && info.width() == case.info.width() {
             let at = y as usize * rb;
             if case.reference.get(at..at + rb) != Some(row) {
                 wrong = true;
@@ -128,7 +128,7 @@ fn stream<'a>(case: &'a Case, open: impl FnOnce() -> Result<StreamDecoder<'a>, E
         }
         let mut row = vec![0u8; info.row_bytes()];
         let mut y = 0;
-        while d.next_row(&mut row)? {
+        while d.next_row(&mut row).map_err(|err| err.decompose().0)? {
             sink(&info, y, &row)?;
             y += 1;
         }
@@ -139,7 +139,7 @@ fn stream<'a>(case: &'a Case, open: impl FnOnce() -> Result<StreamDecoder<'a>, E
 fn threads(case: &Case, n: usize) -> Run {
     let mut out = buffer(case);
     let r = imij::decode_into_threads(&case.file, &mut out, case.info.row_bytes(), n);
-    Run::of(r.map(|_| Out::Pixels(out)))
+    Run::of(r.map(|_| Out::Pixels(out)).map_err(|err| err.decompose().0))
 }
 
 fn threads_limits(case: &Case, verify: bool) -> Run {
@@ -151,7 +151,7 @@ fn threads_limits(case: &Case, verify: bool) -> Run {
         4,
         &limits(case, verify),
     );
-    Run::of(r.map(|_| Out::Pixels(out)))
+    Run::of(r.map(|_| Out::Pixels(out)).map_err(|err| err.decompose().0))
 }
 
 fn reader(case: &Case, verify: bool, chunked: bool) -> Run {
@@ -162,7 +162,7 @@ fn reader(case: &Case, verify: bool, chunked: bool) -> Run {
         } else {
             imij::decode_reader(Cursor::new(&case.file), &l, sink)
         };
-        r.map(|_| ())
+        r.map(|_| ()).map_err(|err| err.decompose().0)
     })
 }
 
@@ -175,6 +175,7 @@ fn session_reader(case: &Case, verify: bool) -> Run {
         session(case, verify)
             .decode_reader(Chunked::new(&case.file), sink)
             .map(|_| ())
+            .map_err(|err| err.decompose().0)
     })
 }
 
@@ -190,6 +191,7 @@ fn session_rows(case: &Case) -> Run {
         session(case, true)
             .decode_rows(&case.file, &mut row, sink)
             .map(|_| ())
+            .map_err(|err| err.decompose().0)
     })
 }
 
@@ -235,7 +237,7 @@ fn region_tiles(case: &Case, verify: bool) -> Run {
     let r = (|| {
         let src = SeekReader::new(Cursor::new(case.file.as_slice()));
         let mut rr = RegionReader::open_with_limits(src, &limits(case, verify))?;
-        let (w, h) = (case.info.width, case.info.height);
+        let (w, h) = (case.info.width(), case.info.height());
         let rb = case.info.row_bytes();
         let bpp = rb / w as usize;
         let mut out = buffer(case);
@@ -256,14 +258,14 @@ fn region_tiles(case: &Case, verify: bool) -> Run {
 
 fn region_whole(case: &Case, threads: usize) -> Run {
     let mut out = buffer(case);
-    let rect = Rect::new(0, 0, case.info.width, case.info.height);
+    let rect = Rect::new(0, 0, case.info.width(), case.info.height());
     let rb = case.info.row_bytes();
     let r = if threads == 1 {
         decode_region(&case.file, rect, &mut out, rb)
     } else {
         decode_region_threads(&case.file, rect, &mut out, rb, threads)
     };
-    Run::of(r.map(|_| Out::Pixels(out)))
+    Run::of(r.map(|_| Out::Pixels(out)).map_err(|err| err.decompose().0))
 }
 
 /// A reader delivering 1..=7 bytes per call.
@@ -313,18 +315,30 @@ const fn route(name: &'static str, class: Class, run: RouteFn) -> Route {
 /// verification off; routes that take [`Limits`] use the case's.
 pub const ROUTES: &[Route] = &[
     route("decode", Class::Primary, |c| {
-        Run::of(imij::decode(&c.file).map(|d| Out::Pixels(d.1)))
+        Run::of(
+            imij::decode(&c.file)
+                .map(|d| Out::Pixels(d.1))
+                .map_err(|err| err.decompose().0),
+        )
     }),
     route("decode_with_limits", Class::Primary, |c| {
-        Run::of(imij::decode_with_limits(&c.file, &limits(c, true)).map(|d| Out::Pixels(d.1)))
+        Run::of(
+            imij::decode_with_limits(&c.file, &limits(c, true))
+                .map(|d| Out::Pixels(d.1))
+                .map_err(|err| err.decompose().0),
+        )
     }),
     route("decode_with_limits-off", Class::Primary, |c| {
-        Run::of(imij::decode_with_limits(&c.file, &limits(c, false)).map(|d| Out::Pixels(d.1)))
+        Run::of(
+            imij::decode_with_limits(&c.file, &limits(c, false))
+                .map(|d| Out::Pixels(d.1))
+                .map_err(|err| err.decompose().0),
+        )
     }),
     route("decode_into", Class::Primary, |c| {
         let mut out = buffer(c);
         let r = imij::decode_into(&c.file, &mut out, c.info.row_bytes());
-        Run::of(r.map(|_| Out::Pixels(out)))
+        Run::of(r.map(|_| Out::Pixels(out)).map_err(|err| err.decompose().0))
     }),
     route("threads1", Class::Primary, |c| threads(c, 1)),
     route("threads3", Class::Primary, |c| threads(c, 3)),
@@ -336,27 +350,43 @@ pub const ROUTES: &[Route] = &[
         threads_limits(c, false)
     }),
     route("stream", Class::Primary, |c| {
-        stream(c, || StreamDecoder::new(&c.file))
+        stream(c, || {
+            StreamDecoder::new(&c.file).map_err(|err| err.decompose().0)
+        })
     }),
     route("stream_limits", Class::Primary, |c| {
-        stream(c, || StreamDecoder::with_limits(&c.file, &limits(c, true)))
+        stream(c, || {
+            StreamDecoder::with_limits(&c.file, &limits(c, true)).map_err(|err| err.decompose().0)
+        })
     }),
     route("stream_limits-off", Class::Primary, |c| {
-        stream(c, || StreamDecoder::with_limits(&c.file, &limits(c, false)))
+        stream(c, || {
+            StreamDecoder::with_limits(&c.file, &limits(c, false)).map_err(|err| err.decompose().0)
+        })
     }),
     route("reader", Class::Primary, |c| reader(c, true, false)),
     route("reader_chunked", Class::Primary, |c| reader(c, true, true)),
     route("reader-off", Class::Primary, |c| reader(c, false, false)),
     route("session_decode", Class::Primary, |c| {
-        Run::of(session(c, true).decode(&c.file).map(|d| Out::Pixels(d.1)))
+        Run::of(
+            session(c, true)
+                .decode(&c.file)
+                .map(|d| Out::Pixels(d.1))
+                .map_err(|err| err.decompose().0),
+        )
     }),
     route("session_decode-off", Class::Primary, |c| {
-        Run::of(session(c, false).decode(&c.file).map(|d| Out::Pixels(d.1)))
+        Run::of(
+            session(c, false)
+                .decode(&c.file)
+                .map(|d| Out::Pixels(d.1))
+                .map_err(|err| err.decompose().0),
+        )
     }),
     route("session_decode_into", Class::Primary, |c| {
         let mut out = buffer(c);
         let r = session(c, true).decode_into(&c.file, &mut out, c.info.row_bytes());
-        Run::of(r.map(|_| Out::Pixels(out)))
+        Run::of(r.map(|_| Out::Pixels(out)).map_err(|err| err.decompose().0))
     }),
     route("session_rows", Class::Primary, session_rows),
     route("session_reader", Class::Primary, |c| {
@@ -381,13 +411,25 @@ pub const ROUTES: &[Route] = &[
         region_tiles(c, false)
     }),
     route("header", Class::Header, |c| {
-        Run::of(imij::header(&c.file).map(|_| Out::Meta))
+        Run::of(
+            imij::header(&c.file)
+                .map(|_| Out::Meta)
+                .map_err(|err| err.decompose().0),
+        )
     }),
     route("probe", Class::Header, |c| {
-        Run::of(imij::probe(&c.file).map(|_| Out::Meta))
+        Run::of(
+            imij::probe(&c.file)
+                .map(|_| Out::Meta)
+                .map_err(|err| err.decompose().0),
+        )
     }),
     route("previews", Class::Header, |c| {
-        Run::of(imij::previews(&c.file).map(|_| Out::Meta))
+        Run::of(
+            imij::previews(&c.file)
+                .map(|_| Out::Meta)
+                .map_err(|err| err.decompose().0),
+        )
     }),
     // Writers that read a finished file: the metadata remux and the plane
     // set builder (its primary).

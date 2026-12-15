@@ -261,7 +261,8 @@ fn adaptive_partitions_roundtrip_exact_and_cross_isa_parity() {
                 #[cfg(feature = "std")]
                 {
                     let mut dec_mt = vec![0u8; dec_simd.len()];
-                    crate::decode_into_threads(&encoded, &mut dec_mt, info.row_bytes(), 4).unwrap();
+                    crate::v1::decode_into_threads(&encoded, &mut dec_mt, info.row_bytes(), 4)
+                        .unwrap();
                     assert_eq!(
                         dec_mt, dec_simd,
                         "4T vs 1T decode mismatch on {ent:?} e{effort} q{q}"
@@ -704,8 +705,8 @@ fn bounded_and_whole_image_parity_with_dc_rdo_and_lambda_aq() {
             &how_far::NoPulse,
         )
         .unwrap();
-        let dec_whole = crate::decode(&whole).unwrap().1;
-        let dec_bounded = crate::decode(&bounded).unwrap().1;
+        let dec_whole = crate::v1::decode(&whole).unwrap().1;
+        let dec_bounded = crate::v1::decode(&bounded).unwrap().1;
         assert_eq!(
             dec_whole, dec_bounded,
             "{name}: bounded streaming decoded pixels diverged from whole-image encode"
@@ -778,8 +779,8 @@ fn bounded_and_whole_image_parity_lab_trellis_huf_rate_false() {
             &how_far::NoPulse,
         )
         .unwrap();
-        let dec_whole = crate::decode(&whole).unwrap().1;
-        let dec_bounded = crate::decode(&bounded).unwrap().1;
+        let dec_whole = crate::v1::decode(&whole).unwrap().1;
+        let dec_bounded = crate::v1::decode(&bounded).unwrap().1;
         assert_eq!(
             dec_whole, dec_bounded,
             "{name}: bounded decoded pixels diverged from whole-image encode under trellis_huf_rate=false"

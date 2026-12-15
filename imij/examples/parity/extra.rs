@@ -10,7 +10,7 @@ fn frame_pixels(file: &[u8], threads: usize, padding: usize) -> (Vec<u8>, String
     let info = decoder.info().clone();
     let bpp = info.bytes_per_pixel();
     let mut stride = info.row_bytes() + padding;
-    let mut canvas = vec![0xa5; stride * info.height as usize];
+    let mut canvas = vec![0xa5; stride * info.height() as usize];
     let mut pixels = Vec::new();
     let mut headers = String::new();
     let mut history: Vec<(Vec<u8>, usize)> = Vec::new();
@@ -25,7 +25,7 @@ fn frame_pixels(file: &[u8], threads: usize, padding: usize) -> (Vec<u8>, String
             canvas = vec![0xa5; stride * header.height as usize];
             (header.width, header.height)
         } else {
-            (info.width, info.height)
+            (info.width(), info.height())
         };
         if let Some(index) = decoder.reference_index() {
             let (reference, reference_stride) = &history[index];
@@ -90,9 +90,9 @@ pub(super) fn save_frames(
     if lossless {
         assert_eq!(expected, original, "{name}: original frames");
     }
-    if info.channels.has_alpha() {
+    if info.channels().has_alpha() {
         let bpp = info.bytes_per_pixel();
-        let bps = info.sample.bytes();
+        let bps = info.sample().bytes();
         for (a, b) in original.chunks_exact(bpp).zip(expected.chunks_exact(bpp)) {
             assert_eq!(&a[bpp - bps..], &b[bpp - bps..], "{name}: frame alpha");
         }
@@ -101,7 +101,10 @@ pub(super) fn save_frames(
     fs::write(f.dir.join(format!("{name}.raw")), expected).unwrap();
     f.manifest.push_str(&format!(
         "{name}\t{}\t{}\t{:?}\t{:?}\t{lossless}\t{kind:?}\t{headers}\n",
-        info.width, info.height, info.channels, info.sample
+        info.width(),
+        info.height(),
+        info.channels(),
+        info.sample()
     ));
     f.count += 1;
 }
@@ -121,7 +124,7 @@ pub(super) fn generate(dir: &Path) {
                 }
                 let info = ImageInfo::new(257, 19, channels, sample);
                 let bpp = info.bytes_per_pixel();
-                let mut px = vec![0; info.row_bytes() * info.height as usize];
+                let mut px = vec![0; info.row_bytes() * info.height() as usize];
                 for (i, p) in px.chunks_exact_mut(bpp).enumerate() {
                     let value = ((i * 37) % count) as u32;
                     for (c, byte) in p.iter_mut().enumerate() {
@@ -132,11 +135,11 @@ pub(super) fn generate(dir: &Path) {
                     let cfg = {
                         let mut cfg = imij::ImiEncoderConfig::default();
                         cfg = cfg.tune_lossless(|t| {
-                            t.palette = true;
+                            t.set_palette(true);
                         });
                         cfg = cfg.with_column_groups(groups);
                         cfg = cfg.tune_lossless(|t| {
-                            t.stripe_rows = Some(7);
+                            t.set_stripe_rows(Some(7));
                         });
                         cfg
                     };
@@ -162,10 +165,10 @@ pub(super) fn generate(dir: &Path) {
             let mut codings = vec![{
                 let mut cfg = imij::ImiEncoderConfig::default();
                 cfg = cfg.tune_lossless(|t| {
-                    t.palette = false;
+                    t.set_palette(false);
                 });
                 cfg = cfg.tune_lossless(|t| {
-                    t.stripe_rows = Some(7);
+                    t.set_stripe_rows(Some(7));
                 });
                 cfg = cfg.with_column_groups(Some(16));
                 cfg
@@ -173,7 +176,7 @@ pub(super) fn generate(dir: &Path) {
             if !matches!(sample, SampleType::U32 | SampleType::I32) {
                 for entropy in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf] {
                     codings.push(
-                        imij::ImiEncoderConfig::lossy(85.0).tune_lossy(|t| t.entropy = entropy),
+                        imij::ImiEncoderConfig::lossy(85.0).tune_lossy(|t| t.set_entropy(entropy)),
                     );
                 }
             }
@@ -235,8 +238,7 @@ pub(super) fn generate(dir: &Path) {
             let mut pages = Vec::new();
             for (width, height) in [(37, 29), (1, 1), (7, 9), (17, 15)] {
                 let mut page = info.clone();
-                page.width = width;
-                page.height = height;
+                page.set_dimensions(width, height);
                 let px = pixels(&page, 7, false);
                 encoder.push_page(&px, page.row_bytes(), &page).unwrap();
                 pages.push(px);
@@ -305,7 +307,7 @@ fn bilevel(f: &mut Fixtures<'_>) {
                     let mut cfg = imij::ImiEncoderConfig::default();
                     cfg = cfg.with_column_groups(groups);
                     cfg = cfg.tune_lossless(|t| {
-                        t.stripe_rows = Some(24);
+                        t.set_stripe_rows(Some(24));
                     });
                     cfg
                 };

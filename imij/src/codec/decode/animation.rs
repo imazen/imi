@@ -410,9 +410,9 @@ impl AnimationDecoder {
 }
 
 impl AnimationFrameDecoder for AnimationDecoder {
-    type Error = DecodeError;
-    fn wrap_sink_error(error: zencodec::decode::SinkError) -> DecodeError {
-        DecodeError::Sink(error)
+    type Error = crate::At<DecodeError>;
+    fn wrap_sink_error(error: zencodec::decode::SinkError) -> crate::At<DecodeError> {
+        whereat::at!(DecodeError::Sink(error))
     }
     fn info(&self) -> &zencodec::ImageInfo {
         &self.info
@@ -426,7 +426,7 @@ impl AnimationFrameDecoder for AnimationDecoder {
     fn render_next_frame(
         &mut self,
         stop: Option<&dyn zencodec::Pulse>,
-    ) -> Result<Option<AnimationFrame<'_>>, DecodeError> {
+    ) -> Result<Option<AnimationFrame<'_>>, crate::At<DecodeError>> {
         let Some(index) = self.advance(stop, false, false)? else {
             return Ok(None);
         };
@@ -439,7 +439,7 @@ impl AnimationFrameDecoder for AnimationDecoder {
     fn render_next_frame_owned(
         &mut self,
         stop: Option<&dyn zencodec::Pulse>,
-    ) -> Result<Option<OwnedAnimationFrame>, DecodeError> {
+    ) -> Result<Option<OwnedAnimationFrame>, crate::At<DecodeError>> {
         let Some(index) = self.advance(stop, true, true)? else {
             return Ok(None);
         };
@@ -469,7 +469,7 @@ impl AnimationFrameDecoder for AnimationDecoder {
         &mut self,
         stop: Option<&dyn zencodec::Pulse>,
         sink: &mut dyn DecodeRowSink,
-    ) -> Result<Option<OutputInfo>, DecodeError> {
+    ) -> Result<Option<OutputInfo>, crate::At<DecodeError>> {
         let Some(_) = self.advance(stop, false, true)? else {
             return Ok(None);
         };

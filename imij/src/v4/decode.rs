@@ -1063,9 +1063,9 @@ mod tests {
         }
         .with_checksum(checksum);
         let file = config
-            .encode_samples(ImageRef::packed(&pixels, &info), &Metadata::default())
+            .encode_samples_raw(ImageRef::packed(&pixels, &info), &Metadata::default())
             .unwrap();
-        let expected = crate::decode(&file).unwrap().1;
+        let expected = crate::v1::decode(&file).unwrap().1;
         (file, expected, info)
     }
     #[test]
@@ -1073,16 +1073,16 @@ mod tests {
         for lossy in [false, true] {
             for checksum in [false, true] {
                 let (file, expected, info) = fixture(lossy, checksum);
-                assert_eq!(crate::header(&file).unwrap().version, 4);
-                assert_eq!(crate::decode(&file).unwrap().1, expected);
+                assert_eq!(crate::v1::header(&file).unwrap().version, 4);
+                assert_eq!(crate::v1::decode(&file).unwrap().1, expected);
                 let mut session = DecodeSession::new(
                     DecodePolicy::default().with_max_input_bytes(2 * file.len() as u64),
                 );
-                assert_eq!(session.decode(&file).unwrap().1, expected);
+                assert_eq!(session.decode_raw(&file).unwrap().1, expected);
                 assert_eq!(session.usage().input_bytes, file.len() as u64);
                 let stride = info.row_bytes() + 13;
                 let mut output = vec![0x9C; stride * info.height as usize];
-                session.decode_into(&file, &mut output, stride).unwrap();
+                session.decode_into_raw(&file, &mut output, stride).unwrap();
                 assert_eq!(session.usage().input_bytes, 2 * file.len() as u64);
                 for y in 0..info.height as usize {
                     assert_eq!(
@@ -1095,14 +1095,17 @@ mod tests {
                             .all(|&b| b == 0x9C)
                     );
                 }
-                assert!(matches!(session.decode(&file), Err(Error::TooLarge)));
+                assert!(matches!(session.decode_raw(&file), Err(Error::TooLarge)));
                 let mut probe = DecodeSession::new(DecodePolicy::default());
                 let inspection = probe.inspect(&file, |_| Ok(true)).unwrap();
                 assert_eq!(inspection.info, info);
                 assert_eq!(probe.usage().input_bytes, file.len() as u64);
                 let cancelled =
                     DecodeSession::with_cancel(DecodePolicy::default(), || true).decode(&file);
-                assert!(matches!(cancelled, Err(Error::Cancelled)));
+                assert!(matches!(
+                    cancelled.map_err(|err| err.decompose().0),
+                    Err(Error::Cancelled)
+                ));
             }
         }
     }
@@ -1149,14 +1152,14 @@ mod tests {
                 }
                 .with_checksum(checksum);
                 let file = config
-                    .encode_samples(ImageRef::packed(&pixels, &info), &Metadata::default())
+                    .encode_samples_raw(ImageRef::packed(&pixels, &info), &Metadata::default())
                     .unwrap();
-                let expected = crate::decode(&file).unwrap().1;
+                let expected = crate::v1::decode(&file).unwrap().1;
                 let stride = info.row_bytes() + 19;
                 for threads in [1, 2, 4, 8, usize::MAX] {
                     let mut output = vec![0xA7; stride * info.height as usize];
                     assert_eq!(
-                        crate::decode_into_threads_with_limits(
+                        crate::v1::decode_into_threads_with_limits(
                             &file,
                             &mut output,
                             stride,
@@ -1192,15 +1195,15 @@ mod tests {
         let file = ImiEncoderConfig::lossy(71.0)
             .with_lossy_tuning(crate::LossyTuning::default().with_stripe_block_rows(2))
             .with_column_groups(None)
-            .encode_samples(ImageRef::packed(&pixels, &info), &Metadata::default())
+            .encode_samples_raw(ImageRef::packed(&pixels, &info), &Metadata::default())
             .unwrap();
-        let expected = crate::decode(&file).unwrap().1;
+        let expected = crate::v1::decode(&file).unwrap().1;
         let stride = info.row_bytes() + 19;
         let mut output = vec![0xa7; info.checked_stride_len(stride).unwrap()];
         let session = DecodeSession::new(DecodePolicy::default());
         let decoded = ImageFile::open(&file, &session).unwrap();
         assert_eq!(decoded.layout().group_grid(), (1, 4));
-        crate::decode_into_threads(&file, &mut output, stride, 4).unwrap();
+        crate::v1::decode_into_threads(&file, &mut output, stride, 4).unwrap();
         for (row, expected) in output.chunks(stride).zip(expected.chunks(info.row_bytes())) {
             assert_eq!(&row[..info.row_bytes()], expected);
             assert!(row[info.row_bytes()..].iter().all(|&p| p == 0xa7));
@@ -1217,9 +1220,9 @@ mod tests {
         broken[at] = b'Z';
         let mut session =
             DecodeSession::new(DecodePolicy::default().with_max_input_bytes(2 * file.len() as u64));
-        assert!(session.decode(&broken).is_err());
+        assert!(session.decode_raw(&broken).is_err());
         assert_eq!(session.usage().input_bytes, file.len() as u64);
-        session.decode(&file).unwrap();
+        session.decode_raw(&file).unwrap();
         assert_eq!(session.usage().input_bytes, 2 * file.len() as u64);
     }
     #[test]
@@ -1250,13 +1253,13 @@ mod tests {
             spatial,
         )
         .unwrap();
-        assert_eq!(crate::decode(&file).unwrap().1, pixels);
+        assert_eq!(crate::v1::decode(&file).unwrap().1, pixels);
         let check = DecodeSession::new(DecodePolicy::default());
         let parsed = crate::v4::file::parse_file(&file, &check).unwrap();
         assert!(parsed.checksum.and_then(|sum| sum.pieces).is_some());
         let mut broken = file.clone();
         let last = broken.len() - 1;
         broken[last] ^= 1;
-        assert!(crate::decode(&broken).is_err());
+        assert!(crate::v1::decode(&broken).is_err());
     }
 }

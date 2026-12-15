@@ -264,7 +264,7 @@ mod tests {
             ImiEncoderConfig::lossy(85.0),
         ] {
             let bytes = config
-                .encode_samples(
+                .encode_samples_raw(
                     ImageRef::new(&pixels, info.row_bytes(), &info),
                     &Metadata::default(),
                 )

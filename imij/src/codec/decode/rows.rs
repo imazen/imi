@@ -29,8 +29,9 @@ impl DecodeRequest {
         self,
         data: &'a [u8],
         preferred: &[PixelFormat],
-    ) -> Result<RowDecoder<'a>, DecodeError> {
+    ) -> Result<RowDecoder<'a>, crate::At<DecodeError>> {
         self.rows_from(Cow::Borrowed(data), preferred)
+            .map_err(|error| whereat::at!(error))
     }
 
     /// Own complete compressed input and pull one row at a time.
@@ -44,8 +45,9 @@ impl DecodeRequest {
         self,
         data: Vec<u8>,
         preferred: &[PixelFormat],
-    ) -> Result<RowDecoder<'static>, DecodeError> {
+    ) -> Result<RowDecoder<'static>, crate::At<DecodeError>> {
         self.rows_from(Cow::Owned(data), preferred)
+            .map_err(|error| whereat::at!(error))
     }
 
     fn rows_from<'a>(
@@ -116,8 +118,10 @@ impl RowDecoder<'_> {
 }
 
 impl StreamingDecode for RowDecoder<'_> {
-    type Error = DecodeError;
-    fn next_batch(&mut self) -> Result<Option<(u32, zenpixels::PixelView<'_>)>, DecodeError> {
+    type Error = crate::At<DecodeError>;
+    fn next_batch(
+        &mut self,
+    ) -> Result<Option<(u32, zenpixels::PixelView<'_>)>, crate::At<DecodeError>> {
         let y = self.state.rows_decoded();
         let job = &self.job;
         if self

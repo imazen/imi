@@ -37,6 +37,39 @@ pub struct GainMap {
     pub image: Vec<u8>,
 }
 
+/// Authoritative color for a gain map's reconstructed alternate rendition.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum GainMapColor<'a> {
+    Cicp(Cicp, Option<&'a crate::ParametricCicp>),
+    Icc(&'a [u8]),
+}
+
+impl GainMap {
+    /// Resolve alternate color, including the base inheritance rule.
+    /// Ancillary carriers remain available for exact remuxing.
+    pub fn alternate_color<'a>(
+        &'a self,
+        base: &'a ImageInfo,
+        metadata: &'a crate::Metadata,
+    ) -> GainMapColor<'a> {
+        match self.alt_cicp {
+            Some(Cicp::UNSPECIFIED) if self.alt_parametric_cicp.is_none() => {
+                if let Some(icc) = self.alt_icc.as_deref() {
+                    GainMapColor::Icc(icc)
+                } else {
+                    GainMapColor::Cicp(Cicp::UNSPECIFIED, None)
+                }
+            }
+            Some(cicp) => GainMapColor::Cicp(cicp, self.alt_parametric_cicp.as_ref()),
+            None => match &metadata.icc {
+                Some(icc) if base.is_icc_authoritative(true) => GainMapColor::Icc(icc),
+                _ => GainMapColor::Cicp(base.cicp, base.parametric_cicp()),
+            },
+        }
+    }
+}
+
 /// A chunk the library does not interpret (written and read back as is).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Chunk {
@@ -733,10 +766,6 @@ fn gain_map_bytes(g: &GainMap) -> Result<Vec<u8>, Error> {
 /// wire violations (e.g. bit 2 without bit 0, or invalid parametric payload) return
 /// `Err(Error::Corrupt)`.
 fn parse_gain_map(body: &[u8]) -> Result<Option<GainMap>, Error> {
-    gain_map_inner(body)
-}
-
-fn gain_map_inner(body: &[u8]) -> Result<Option<GainMap>, Error> {
     let mut r = ByteReader::new(body);
     let Ok(version) = r.u8() else {
         return Ok(None);
@@ -803,8 +832,7 @@ fn gain_map_inner(body: &[u8]) -> Result<Option<GainMap>, Error> {
     let Ok(img_bytes) = r.bytes(r.remaining()) else {
         return Ok(None);
     };
-    let image = img_bytes.to_vec();
-    if image.get(..8) != Some(&SIGNATURE[..]) {
+    if img_bytes.get(..8) != Some(&SIGNATURE[..]) {
         return Ok(None);
     }
     Ok(Some(GainMap {
@@ -812,7 +840,7 @@ fn gain_map_inner(body: &[u8]) -> Result<Option<GainMap>, Error> {
         alt_cicp,
         alt_parametric_cicp,
         alt_icc,
-        image,
+        image: img_bytes.to_vec(),
     }))
 }
 
@@ -1181,14 +1209,23 @@ fn check_resource_hint_bytes(
         }
         _ => payload.len() as u64,
     };
+    check_resource_hint_extent(hint, raw_len, *running_total)?;
+    *running_total = running_total.saturating_add(raw_len);
+    Ok(())
+}
+
+pub(crate) fn check_resource_hint_extent(
+    hint: crate::ResourceHint,
+    raw_len: u64,
+    running_total: u64,
+) -> Result<(), Error> {
     if let Some(single_limit) = hint.max_single_metadata_raw_bytes()
         && raw_len > single_limit
     {
         return Err(Error::Corrupt("metadata exceeds header resource hint"));
     }
-    *running_total = running_total.saturating_add(raw_len);
     if let Some(total_limit) = hint.total_metadata_raw_bytes()
-        && *running_total > total_limit
+        && running_total.saturating_add(raw_len) > total_limit
     {
         return Err(Error::Corrupt("metadata exceeds header resource hint"));
     }
@@ -1395,20 +1432,7 @@ pub(crate) fn keep_metadata_with_limits(
         XMP => meta.xmp = Some(payload.to_vec()),
         DWHI => meta.diffuse_white = Some(chunks::diffuse_white(payload)?),
         MDCV => meta.mastering_display = payload.try_into().ok(),
-        CLLI => {
-            meta.content_light_level = match payload {
-                // Pre-freeze files stored whole nits in two u16 words.
-                [a, b, c, d] => {
-                    let max_cll = u32::from(u16::from_be_bytes([*a, *b])) * 10_000;
-                    let max_fall = u32::from(u16::from_be_bytes([*c, *d])) * 10_000;
-                    let mut bytes = [0; 8];
-                    bytes[..4].copy_from_slice(&max_cll.to_be_bytes());
-                    bytes[4..].copy_from_slice(&max_fall.to_be_bytes());
-                    Some(bytes)
-                }
-                _ => payload.try_into().ok(), // length checked by Rules
-            };
-        }
+        CLLI => meta.content_light_level = payload.try_into().ok(),
         GMAP => match parse_gain_map(payload)? {
             Some(g) => meta.gain_map = Some(g),
             None => meta.chunks.push(Chunk {

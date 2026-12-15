@@ -26,18 +26,23 @@ fn routes(file: &[u8]) -> Vec<(&'static str, Result<Vec<u8>, Error>)> {
     let info = imij::header(file).unwrap().info;
     let rb = info.row_bytes();
     let n = info.checked_buffer_len().unwrap();
-    let mut out = Vec::new();
-    out.push(("decode", imij::decode(file).map(|d| d.1)));
+    let mut out: Vec<(_, Result<Vec<u8>, Error>)> = Vec::new();
+    out.push((
+        "decode",
+        imij::decode(file).map(|d| d.1).map_err(|e| e.decompose().0),
+    ));
     out.push(("decode_into", {
         let mut px = vec![0u8; n];
-        imij::decode_into_threads(file, &mut px, rb, 1).map(|_| px)
+        imij::decode_into_threads(file, &mut px, rb, 1)
+            .map(|_| px)
+            .map_err(|e| e.decompose().0)
     }));
     out.push(("stream", {
         (|| {
-            let mut d = StreamDecoder::new(file)?;
+            let mut d = StreamDecoder::new(file).map_err(|err| err.decompose().0)?;
             let mut row = vec![0u8; rb];
             let mut px = Vec::new();
-            while d.next_row(&mut row)? {
+            while d.next_row(&mut row).map_err(|err| err.decompose().0)? {
                 px.extend_from_slice(&row);
             }
             Ok(px)
@@ -50,11 +55,14 @@ fn routes(file: &[u8]) -> Vec<(&'static str, Result<Vec<u8>, Error>)> {
             Ok(())
         })
         .map(|_| px)
+        .map_err(|e| e.decompose().0)
     }));
     out.push(("region", {
         let mut px = vec![0u8; n];
-        let rect = Rect::new(0, 0, info.width, info.height);
-        imij::region::decode_region(file, rect, &mut px, rb).map(|_| px)
+        let rect = Rect::new(0, 0, info.width(), info.height());
+        imij::region::decode_region(file, rect, &mut px, rb)
+            .map(|_| px)
+            .map_err(|err| err.decompose().0)
     }));
     out.push(("frames", {
         (|| {

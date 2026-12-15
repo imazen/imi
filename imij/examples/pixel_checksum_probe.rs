@@ -4,8 +4,8 @@ use std::{fs, hint::black_box, path::Path, time::Instant};
 
 fn source(info: &ImageInfo) -> Vec<u8> {
     let mut pixels = Vec::with_capacity(info.checked_buffer_len().unwrap());
-    for y in 0..info.height {
-        for x in 0..info.width {
+    for y in 0..info.height() {
+        for x in 0..info.width() {
             pixels.extend_from_slice(&[
                 (x.wrapping_mul(7).wrapping_add(y * 3)) as u8,
                 (x.wrapping_mul(3).wrapping_add(y * 11)) as u8,
@@ -29,7 +29,8 @@ fn encode(kind: &str, pixels: &[u8], info: &ImageInfo, threads: usize) -> Vec<u8
         )
         .unwrap(),
         "near" => {
-            let mut cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.max_error = [5; 4]);
+            let mut cfg =
+                imij::ImiEncoderConfig::default().tune_lossless(|t| t.set_max_error([5; 4]));
             cfg = cfg.with_threads(threads);
             cfg
         }

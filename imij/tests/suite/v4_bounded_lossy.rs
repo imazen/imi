@@ -7,10 +7,10 @@ use imij::{
 use std::io::Cursor;
 
 fn raster(info: &ImageInfo, stride: usize) -> Vec<u8> {
-    let mut source = vec![0xee; stride * info.height as usize];
-    for y in 0..info.height as usize {
-        for x in 0..info.width as usize {
-            for c in 0..info.channels.count() {
+    let mut source = vec![0xee; stride * info.height() as usize];
+    for y in 0..info.height() as usize {
+        for x in 0..info.width() as usize {
+            for c in 0..info.channels().count() {
                 let v = match (x / 23 + y / 17) % 4 {
                     0 => 240,
                     1 if (x + y) % 3 == 0 => 20,
@@ -18,8 +18,8 @@ fn raster(info: &ImageInfo, stride: usize) -> Vec<u8> {
                     2 => ((x * 7 + y * 13 + c * 91) % 251) as u8,
                     _ => ((x * 3 + y * 2 + c * 50) % 256) as u8,
                 };
-                let at = y * stride + (x * info.channels.count() + c) * info.sample.bytes();
-                match info.sample {
+                let at = y * stride + (x * info.channels().count() + c) * info.sample().bytes();
+                match info.sample() {
                     SampleType::U8 => source[at] = v,
                     SampleType::U16 => {
                         source[at..at + 2].copy_from_slice(&(u16::from(v) * 257).to_ne_bytes())
@@ -205,21 +205,24 @@ fn check_source(
     // Verify the emitted V4 quantizer bit 5 matches SPEC_V4.md eligibility:
     // set iff full-precision sRGB U8/U16 XYB; clear on YCoCg, U32/F16/F32, or non-sRGB.
     let expected_power = hdr.lossy_color == Some(imij::LossyColor::Xyb)
-        && matches!(info.sample, SampleType::U8 | SampleType::U16)
-        && info.cicp == imij::Cicp::SRGB
-        && info.significant_bits == [0; 4];
+        && matches!(info.sample(), SampleType::U8 | SampleType::U16)
+        && info.cicp() == imij::Cicp::SRGB
+        && info.significant_bits() == [0; 4];
     let wire_power = v4_quantizer_power_bit(&file);
     assert_eq!(
-        wire_power, expected_power,
+        wire_power,
+        expected_power,
         "V4 quantizer bit 5 mismatch for {:?} {:?} {:?}",
-        hdr.lossy_color, info.sample, info.cicp
+        hdr.lossy_color,
+        info.sample(),
+        info.cicp()
     );
     // Whole-image V4 oracle: bounded encoding reconstructs identical pixels
     // when whole-image supports the same coding configuration.
     let whole_cfg = config.clone().tune_lossy(|t| {
-        t.local_ans_contexts = false;
-        t.model_references = false;
-        t.coding_defaults = false;
+        t.set_local_ans_contexts(false);
+        t.set_model_references(false);
+        t.set_coding_defaults(false);
     });
     let whole = whole_cfg
         .encode_samples(
@@ -231,15 +234,15 @@ fn check_source(
     assert_eq!(actual.0, expected.0);
     if !config
         .lossy_tuning()
-        .is_some_and(|t| t.exact_blocks.is_some_and(|r| r > 0.0))
+        .is_some_and(|t| t.exact_blocks().is_some_and(|r| r > 0.0))
         && config.decode_speed() != Some(DecodeSpeed::Compact)
     {
         assert_eq!(actual.1, expected.1);
     }
-    if info.channels.has_alpha() {
+    if info.channels().has_alpha() {
         let bpp = info.bytes_per_pixel();
-        let bps = info.sample.bytes();
-        for y in 0..info.height as usize {
+        let bps = info.sample().bytes();
+        for y in 0..info.height() as usize {
             let src_row = &source[y * stride..][..info.row_bytes()];
             let got_row = &actual.1[y * info.row_bytes()..][..info.row_bytes()];
             for (s, g) in src_row.chunks_exact(bpp).zip(got_row.chunks_exact(bpp)) {
@@ -254,9 +257,9 @@ fn check_source(
     }
     for threads in [1, 2, 4, 8] {
         let stride = info.row_bytes() + 13;
-        let mut out = vec![0xa7; stride * info.height as usize];
+        let mut out = vec![0xa7; stride * info.height() as usize];
         imij::decode_into_threads(&file, &mut out, stride, threads).unwrap();
-        for y in 0..info.height as usize {
+        for y in 0..info.height() as usize {
             assert_eq!(
                 &out[y * stride..][..info.row_bytes()],
                 &actual.1[y * info.row_bytes()..][..info.row_bytes()]
@@ -293,9 +296,9 @@ fn bounded_v4_matches_native_samples_coders_alpha_and_checksums() {
                         .with_column_groups(Some(32))
                         .with_checksum(checksum)
                         .tune_lossy(|t| {
-                            t.entropy = coder;
-                            t.stripe_block_rows = 2;
-                            t.exact_blocks = Some(0.0);
+                            t.set_entropy(coder);
+                            t.set_stripe_block_rows(2);
+                            t.set_exact_blocks(Some(0.0));
                         });
                     check(&info, &config);
                 }
@@ -309,9 +312,9 @@ fn bounded_v4_matches_native_samples_coders_alpha_and_checksums() {
             .with_effort(0.0)
             .with_column_groups(Some(32))
             .tune_lossy(|t| {
-                t.color = imij::LossyColor::YCoCg;
-                t.stripe_block_rows = 2;
-                t.exact_blocks = Some(0.0);
+                t.set_color(imij::LossyColor::YCoCg);
+                t.set_stripe_block_rows(2);
+                t.set_exact_blocks(Some(0.0));
             });
         check(&info, &config);
     }
@@ -330,7 +333,7 @@ fn bounded_v4_preserves_tiers_exact_small_layouts_and_local_models() {
                 .with_decode_speed(speed)
                 .with_column_groups(Some(32))
                 .with_checksum(true)
-                .tune_lossy(|t| t.entropy = coder);
+                .tune_lossy(|t| t.set_entropy(coder));
             check(&info, &config);
         }
         for mode in 0..4 {
@@ -338,12 +341,12 @@ fn bounded_v4_preserves_tiers_exact_small_layouts_and_local_models() {
                 .with_effort(7.5)
                 .with_column_groups(Some(32))
                 .tune_lossy(|t| {
-                    t.local_ans_contexts = mode == 1 && coder == LossyEntropy::RunLevel;
-                    t.model_references = mode == 2;
-                    t.coding_defaults = mode == 3;
-                    t.entropy = coder;
-                    t.exact_blocks = Some(1000.0);
-                    t.stripe_block_rows = 2;
+                    t.set_local_ans_contexts(mode == 1 && coder == LossyEntropy::RunLevel);
+                    t.set_model_references(mode == 2);
+                    t.set_coding_defaults(mode == 3);
+                    t.set_entropy(coder);
+                    t.set_exact_blocks(Some(1000.0));
+                    t.set_stripe_block_rows(2);
                 });
             check(&info, &config);
         }
@@ -380,10 +383,10 @@ fn bounded_v4_preserves_fixed_adaptive_and_sampled_plane_layouts() {
                         .with_effort(0.0)
                         .with_column_groups(Some(16))
                         .tune_lossy(|t| {
-                            t.entropy = coder;
-                            t.exact_blocks = Some(0.0);
-                            t.stripe_block_rows = 2;
-                            t.channel_layouts = [Layout::new(transform, sampling); 3];
+                            t.set_entropy(coder);
+                            t.set_exact_blocks(Some(0.0));
+                            t.set_stripe_block_rows(2);
+                            t.set_channel_layouts([Layout::new(transform, sampling); 3]);
                         });
                     check(&info, &config);
                 }
@@ -400,8 +403,8 @@ fn bounded_v4_dc_bands_are_distinct_contiguous_spatial_tiles() {
         .with_decode_speed(DecodeSpeed::Fastest)
         .with_column_groups(Some(32))
         .tune_lossy(|t| {
-            t.exact_blocks = Some(0.0);
-            t.stripe_block_rows = 2;
+            t.set_exact_blocks(Some(0.0));
+            t.set_stripe_block_rows(2);
         });
     let file = check(&info, &config);
     let trace: serde_json::Value =
@@ -441,7 +444,7 @@ fn bounded_v4_front_tail_and_none_preserve_pixels_rows_regions_and_scratch() {
                 .with_decode_speed(DecodeSpeed::Compact)
                 .with_column_groups(Some(32))
                 .with_checksum(checksum)
-                .tune_lossy(|t| t.entropy = coder);
+                .tune_lossy(|t| t.set_entropy(coder));
             let baseline = check(&info, &coding);
             let expected = imij::decode(&baseline).unwrap().1;
             let cfg = Config::new(stride as u64, 8 << 20);
@@ -555,8 +558,8 @@ fn bounded_v4_front_admission_and_short_reservation_never_finalize() {
 fn bounded_v4_exercises_inline_models_on_changing_band_statistics() {
     let info = ImageInfo::new(1025, 131, Channels::Rgba, SampleType::U8);
     let stride = info.row_bytes() + 13;
-    let mut source = vec![0xa7; stride * info.height as usize];
-    for y in 0..info.height as usize {
+    let mut source = vec![0xa7; stride * info.height() as usize];
+    for y in 0..info.height() as usize {
         for x in 0..info.row_bytes() {
             let raw = (x * 997 + y * 7907 + x * y * 11) & 255;
             source[y * stride + x] = if y < 64 { 63 + raw / 16 } else { raw } as u8;
@@ -569,10 +572,10 @@ fn bounded_v4_exercises_inline_models_on_changing_band_statistics() {
                 .with_effort(0.0)
                 .with_column_groups(Some(512))
                 .tune_lossy(|t| {
-                    t.local_ans_contexts = !references;
-                    t.model_references = references;
-                    t.stripe_block_rows = 8;
-                    t.exact_blocks = Some(0.0);
+                    t.set_local_ans_contexts(!references);
+                    t.set_model_references(references);
+                    t.set_stripe_block_rows(8);
+                    t.set_exact_blocks(Some(0.0));
                 });
             let file = check_source(&info, &config, &source, stride);
             let trace: serde_json::Value =
@@ -628,9 +631,9 @@ fn bounded_v4_xyb_power_matches_exact_frozen_pixels() {
             .with_effort(0.0)
             .with_column_groups(Some(32))
             .tune_lossy(|t| {
-                t.entropy = coder;
-                t.stripe_block_rows = 2;
-                t.exact_blocks = Some(0.0);
+                t.set_entropy(coder);
+                t.set_stripe_block_rows(2);
+                t.set_exact_blocks(Some(0.0));
             });
         let file = check_source(&info, &config, &source, stride);
         assert!(v4_quantizer_power_bit(&file));
@@ -660,7 +663,7 @@ fn bounded_v4_adaptive_partitions_and_compact_match_whole_and_regions() {
     let info = ImageInfo::new(293, 244, Channels::Rgb, SampleType::U8);
     let stride = info.row_bytes() + 19;
     let source = raster(&info, stride);
-    let packed: Vec<u8> = (0..info.height as usize)
+    let packed: Vec<u8> = (0..info.height() as usize)
         .flat_map(|y| source[y * stride..][..info.row_bytes()].iter().copied())
         .collect();
 
@@ -675,8 +678,8 @@ fn bounded_v4_adaptive_partitions_and_compact_match_whole_and_regions() {
                 .with_column_groups(Some(128))
                 .with_checksum(true)
                 .tune_lossy(|t| {
-                    t.entropy = coder;
-                    t.adaptive_partitions = adaptive;
+                    t.set_entropy(coder);
+                    t.set_adaptive_partitions(adaptive);
                 });
             if compact {
                 config = config.with_decode_speed(DecodeSpeed::Compact);

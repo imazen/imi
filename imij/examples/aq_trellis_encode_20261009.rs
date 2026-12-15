@@ -26,7 +26,7 @@ fn main() {
     if let Some(f) = a.get(7).filter(|f| *f != "off") {
         let p: Vec<&str> = f.split(',').collect();
         cfg = cfg.tune_lossy(|t| {
-            t.lab.aq_field = Some(imij::LossyAqField {
+            t.lab_mut().aq_field = Some(imij::LossyAqField {
                 strength: p[0].parse().unwrap(),
                 levels: p[1].parse().unwrap(),
                 cell: p[2].parse().unwrap(),
@@ -40,9 +40,9 @@ fn main() {
     }
     match a.get(9).map(String::as_str) {
         None | Some("rl") => {}
-        Some("sh") => cfg = cfg.tune_lossy(|t| t.entropy = imij::LossyEntropy::SplitHuf),
+        Some("sh") => cfg = cfg.tune_lossy(|t| t.set_entropy(imij::LossyEntropy::SplitHuf)),
         Some("sh-huf") => {
-            cfg = cfg.tune_lossy(|t| t.entropy = imij::LossyEntropy::SplitHuf);
+            cfg = cfg.tune_lossy(|t| t.set_entropy(imij::LossyEntropy::SplitHuf));
             imij::lab::set_trellis_huf_rate(true);
         }
         Some(e) => panic!("entropy {e}"),

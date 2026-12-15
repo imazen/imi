@@ -80,6 +80,11 @@ pub(crate) trait Admission {
         Ok(())
     }
     #[inline]
+    #[cfg(feature = "std")]
+    fn metadata_buffer(&self, _encoded: u64, _retained: u128) -> Result<(), Error> {
+        Ok(())
+    }
+    #[inline]
     fn chunk(&self, _tag: [u8; 4], _payload: &[u8]) -> Result<(), Error> {
         Ok(())
     }
@@ -207,6 +212,11 @@ impl<A: Admission> Admission for Limited<'_, A> {
     #[inline]
     fn chunk_start(&self) -> Result<(), Error> {
         self.1.chunk_start()
+    }
+    #[inline]
+    #[cfg(feature = "std")]
+    fn metadata_buffer(&self, encoded: u64, retained: u128) -> Result<(), Error> {
+        self.1.metadata_buffer(encoded, retained)
     }
     #[inline]
     fn chunk(&self, tag: [u8; 4], payload: &[u8]) -> Result<(), Error> {

@@ -28,6 +28,13 @@ impl From<Error> for DecodeError {
         Self::Codec(error)
     }
 }
+impl From<Error> for crate::At<DecodeError> {
+    #[track_caller]
+    fn from(error: Error) -> Self {
+        whereat::at!(DecodeError::Codec(error))
+    }
+}
+
 impl core::fmt::Display for DecodeError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
@@ -99,7 +106,7 @@ const CAPS: DecodeCapabilities = DecodeCapabilities::new()
     .with_enforces_max_memory(true)
     .with_threads_supported_range(1, 1);
 impl DecoderConfig for DecodeConfig {
-    type Error = DecodeError;
+    type Error = crate::At<DecodeError>;
     type Job<'a> = DecodeRequest;
     fn formats() -> &'static [ImageFormat] {
         &FORMATS
@@ -267,7 +274,7 @@ fn alpha_mode_has_alpha(mode: AlphaMode) -> bool {
 }
 
 impl<'a> DecodeJob<'a> for DecodeRequest {
-    type Error = DecodeError;
+    type Error = crate::At<DecodeError>;
     type Dec = ImageDecoder<'a>;
     type StreamDec = BufferedPullDecoder;
     type AnimationFrameDec = AnimationDecoder;
@@ -287,7 +294,7 @@ impl<'a> DecodeJob<'a> for DecodeRequest {
         self.policy = policy;
         Ok(())
     }
-    fn probe(&self, data: &[u8]) -> Result<zencodec::ImageInfo, DecodeError> {
+    fn probe(&self, data: &[u8]) -> Result<zencodec::ImageInfo, crate::At<DecodeError>> {
         let header = self.header(data)?;
         let mut info = zencodec::ImageInfo::new(
             header.info.width,
@@ -304,17 +311,17 @@ impl<'a> DecodeJob<'a> for DecodeRequest {
             .push("header-only probe; color authority and sequence require probe_full".into());
         Ok(info)
     }
-    fn probe_full(&self, data: &[u8]) -> Result<zencodec::ImageInfo, DecodeError> {
+    fn probe_full(&self, data: &[u8]) -> Result<zencodec::ImageInfo, crate::At<DecodeError>> {
         Ok(self.describe(data, &[])?.info)
     }
-    fn output_info(&self, data: &[u8]) -> Result<OutputInfo, DecodeError> {
+    fn output_info(&self, data: &[u8]) -> Result<OutputInfo, crate::At<DecodeError>> {
         Ok(self.describe(data, &[])?.output())
     }
     fn decoder(
         self,
         data: Cow<'a, [u8]>,
         preferred: &[PixelFormat],
-    ) -> Result<ImageDecoder<'a>, DecodeError> {
+    ) -> Result<ImageDecoder<'a>, crate::At<DecodeError>> {
         let description = self.describe(&data, preferred)?;
         Ok(ImageDecoder {
             job: self,
@@ -322,15 +329,15 @@ impl<'a> DecodeJob<'a> for DecodeRequest {
             description,
         })
     }
-    fn wrap_sink_error(err: zencodec::decode::SinkError) -> DecodeError {
-        DecodeError::Sink(err)
+    fn wrap_sink_error(err: zencodec::decode::SinkError) -> crate::At<DecodeError> {
+        whereat::at!(DecodeError::Sink(err))
     }
     fn push_decoder(
         self,
         data: Cow<'a, [u8]>,
         sink: &mut dyn DecodeRowSink,
         preferred: &[PixelFormat],
-    ) -> Result<OutputInfo, DecodeError> {
+    ) -> Result<OutputInfo, crate::At<DecodeError>> {
         let description = self.describe(&data, preferred)?;
         let native = &description.native;
         let row_bytes = (native.width as usize)
@@ -349,7 +356,7 @@ impl<'a> DecodeJob<'a> for DecodeRequest {
         self.check()?;
         let mut sink_error = None;
         let pulse = self.pulse.as_ref().map(|p| p.as_pulse());
-        let decoded = session.decode_rows(&data, &mut row, |_, y, bytes| {
+        let decoded = session.decode_rows_raw(&data, &mut row, |_, y, bytes| {
             if y == 0 {
                 if let Err(e) = sink.begin(native.width, native.height, format.clone()) {
                     sink_error = Some(e);
@@ -376,7 +383,7 @@ impl<'a> DecodeJob<'a> for DecodeRequest {
             Ok(())
         });
         if let Some(e) = sink_error {
-            return Err(DecodeError::Sink(e));
+            return Err(whereat::at!(DecodeError::Sink(e)));
         }
         decoded?;
         self.check()?;
@@ -388,7 +395,7 @@ impl<'a> DecodeJob<'a> for DecodeRequest {
         self,
         data: Cow<'a, [u8]>,
         preferred: &[PixelFormat],
-    ) -> Result<Self::StreamDec, DecodeError> {
+    ) -> Result<Self::StreamDec, crate::At<DecodeError>> {
         let pulse = self.pulse.clone();
         let output = self.decoder(data, preferred)?.decode()?;
         Ok(BufferedPullDecoder {
@@ -401,8 +408,8 @@ impl<'a> DecodeJob<'a> for DecodeRequest {
         self,
         data: Cow<'a, [u8]>,
         preferred: &[PixelFormat],
-    ) -> Result<Self::AnimationFrameDec, DecodeError> {
-        AnimationDecoder::new(self, data, preferred)
+    ) -> Result<Self::AnimationFrameDec, crate::At<DecodeError>> {
+        AnimationDecoder::new(self, data, preferred).map_err(|error| whereat::at!(error))
     }
 }
 
@@ -418,8 +425,10 @@ impl BufferedPullDecoder {
     }
 }
 impl StreamingDecode for BufferedPullDecoder {
-    type Error = DecodeError;
-    fn next_batch(&mut self) -> Result<Option<(u32, zenpixels::PixelView<'_>)>, DecodeError> {
+    type Error = crate::At<DecodeError>;
+    fn next_batch(
+        &mut self,
+    ) -> Result<Option<(u32, zenpixels::PixelView<'_>)>, crate::At<DecodeError>> {
         if self.pulse.as_ref().is_some_and(|p| p.check().is_err()) {
             return Err(Error::Cancelled.into());
         }
@@ -441,8 +450,8 @@ pub struct ImageDecoder<'a> {
     description: Description,
 }
 impl Decode for ImageDecoder<'_> {
-    type Error = DecodeError;
-    fn decode(self) -> Result<DecodeOutput, DecodeError> {
+    type Error = crate::At<DecodeError>;
+    fn decode(self) -> Result<DecodeOutput, crate::At<DecodeError>> {
         let d = self.description;
         let layout = d.format.layout();
         let bytes = layout
@@ -466,7 +475,7 @@ impl Decode for ImageDecoder<'_> {
             Some(pulse) => {
                 session.decode_into_observed(&self.data, target, stride, pulse.as_pulse())?
             }
-            None => session.decode_into(&self.data, target, stride)?,
+            None => session.decode_into_raw(&self.data, target, stride)?,
         };
         self.job.check()?;
         Ok(

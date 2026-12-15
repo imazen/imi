@@ -43,17 +43,15 @@ pub struct CheckDescriptor<'a> {
 
 impl CheckDescriptor<'_> {
     /// A built-in XXH3 declaration, using its frozen seed/default secret.
-    /// Panics when passed a non-XXH3 algorithm.
-    pub fn xxh3(algorithm: HashAlgorithm) -> Self {
-        assert!(matches!(
-            algorithm,
-            HashAlgorithm::Xxh3_64 | HashAlgorithm::Xxh3_128
-        ));
-        Self {
+    pub fn xxh3(algorithm: HashAlgorithm) -> Result<Self, Error> {
+        if !matches!(algorithm, HashAlgorithm::Xxh3_64 | HashAlgorithm::Xxh3_128) {
+            return Err(Error::InvalidInput("V4 check requires an XXH3 algorithm"));
+        }
+        Ok(Self {
             suite_id: u64::from(algorithm.wire()),
             result_bytes: algorithm.width(),
             parameters: &[],
-        }
+        })
     }
 
     pub(crate) fn algorithm(self) -> Option<HashAlgorithm> {
@@ -637,8 +635,8 @@ mod tests {
 
     #[test]
     fn independent_scopes_match_the_wire_example_and_keep_following_setup() {
-        let group = [CheckDescriptor::xxh3(HashAlgorithm::Xxh3_64)];
-        let tile = [CheckDescriptor::xxh3(HashAlgorithm::Xxh3_128)];
+        let group = [CheckDescriptor::xxh3(HashAlgorithm::Xxh3_64).unwrap()];
+        let tile = [CheckDescriptor::xxh3(HashAlgorithm::Xxh3_128).unwrap()];
         let mut encoded = Vec::new();
         Checks::append(&mut encoded, [&group, &tile, &[]], CheckLimits::default()).unwrap();
         assert_eq!(encoded, [3, 1, 0, 8, 0, 1, 1, 16, 0]);
@@ -684,7 +682,7 @@ mod tests {
     #[test]
     fn opaque_64_byte_signature_slots_do_not_claim_verification() {
         let descriptors = [
-            CheckDescriptor::xxh3(HashAlgorithm::Xxh3_64),
+            CheckDescriptor::xxh3(HashAlgorithm::Xxh3_64).unwrap(),
             CheckDescriptor {
                 suite_id: 1 << 40,
                 result_bytes: 64,
@@ -747,7 +745,7 @@ mod tests {
             Err(Error::TooLarge)
         ));
         let mut out = vec![0xaa];
-        let duplicate = [CheckDescriptor::xxh3(HashAlgorithm::Xxh3_64); 2];
+        let duplicate = [CheckDescriptor::xxh3(HashAlgorithm::Xxh3_64).unwrap(); 2];
         assert!(Checks::append(&mut out, [&duplicate, &[], &[]], CheckLimits::default()).is_err());
         assert_eq!(out, [0xaa]);
     }
@@ -779,16 +777,27 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "blake3")]
+    #[test]
+    fn xxh3_constructor_refuses_other_families() {
+        assert!(matches!(
+            CheckDescriptor::xxh3(HashAlgorithm::Blake3_256),
+            Err(Error::InvalidInput(_))
+        ));
+    }
+
     #[test]
     fn both_xxh3_definitions_check_actual_bytes_and_reject_corruption() {
         let input = b"canonical native sample bytes";
         for algorithm in [HashAlgorithm::Xxh3_64, HashAlgorithm::Xxh3_128] {
             let expected = algorithm.digest(input);
             CheckDescriptor::xxh3(algorithm)
+                .unwrap()
                 .verify_bytes(input, expected.as_bytes())
                 .unwrap();
             assert!(
                 CheckDescriptor::xxh3(algorithm)
+                    .unwrap()
                     .verify_bytes(b"altered pixels", expected.as_bytes())
                     .is_err()
             );
@@ -796,6 +805,7 @@ mod tests {
             corrupt[0] ^= 1;
             assert!(
                 CheckDescriptor::xxh3(algorithm)
+                    .unwrap()
                     .verify_bytes(input, &corrupt)
                     .is_err()
             );

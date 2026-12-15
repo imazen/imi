@@ -74,7 +74,7 @@ fn every_shared_alpha_mode_preserves_strided_baseline_samples_and_descriptors() 
                     .encode(zenpixels::PixelView::new(&input, 13, 7, stride, desc.clone()).unwrap())
                     .unwrap();
                 let info = imij::probe(file.data()).unwrap().0;
-                assert_eq!(info.alpha_mode, mode);
+                assert_eq!(info.alpha_mode(), mode);
                 assert_eq!(imij::decode(file.data()).unwrap().1, tight);
                 let out = imij::codec::DecodeConfig::default()
                     .job()
@@ -128,7 +128,7 @@ fn new_alpha_modes_keep_payloads_and_all_decode_routes() {
             .unwrap();
         let payload = common::v4_strip_numeric_data_integrity(&plain[common::data_payload(&plain)]);
         for mode in [AlphaMode::Opaque, AlphaMode::Undefined] {
-            info.alpha_mode = mode;
+            info.set_alpha_mode(mode);
             let file = imij::ImiEncoderConfig::default()
                 .encode_samples(
                     imij::ImageRef::new(&pixels, info.row_bytes(), &info),
@@ -161,7 +161,7 @@ fn new_alpha_modes_keep_payloads_and_all_decode_routes() {
             );
             assert_eq!(
                 imij::probe(&undeclared),
-                Err(Error::Corrupt("alpha mode needs its feature"))
+                Err(Error::Corrupt("alpha mode needs its feature").into())
             );
             let mut callbacks = 0;
             assert_eq!(
@@ -169,7 +169,7 @@ fn new_alpha_modes_keep_payloads_and_all_decode_routes() {
                     callbacks += 1;
                     Ok(())
                 }),
-                Err(Error::Corrupt("alpha mode needs its feature"))
+                Err(Error::Corrupt("alpha mode needs its feature").into())
             );
             assert_eq!(callbacks, 0);
             let (mut header, chunks) = common::parts(&file);
@@ -179,31 +179,27 @@ fn new_alpha_modes_keep_payloads_and_all_decode_routes() {
             no_slot[layout.features.end] = Channels::Rgb as u8;
             assert_eq!(
                 imij::probe(&common::join(&no_slot, &chunks, false)),
-                Err(Error::Corrupt(
-                    "alpha interpretation needs a stored alpha slot"
-                ))
+                Err(Error::Corrupt("alpha interpretation needs a stored alpha slot").into())
             );
             let at = layout.dims - 1;
             for value in [4, 255] {
                 header[at] = value;
                 assert_eq!(
                     imij::probe(&common::join(&header, &chunks, false)),
-                    Err(Error::Corrupt("reserved header bits"))
+                    Err(Error::Corrupt("reserved header bits").into())
                 );
             }
         }
     }
     for mode in [AlphaMode::Opaque, AlphaMode::Undefined] {
         let mut info = ImageInfo::new(1, 1, Channels::Rgb, SampleType::U8);
-        info.alpha_mode = mode;
+        info.set_alpha_mode(mode);
         assert_eq!(
             imij::ImiEncoderConfig::default().encode_samples(
                 imij::ImageRef::new(&[1, 2, 3], 3, &info),
                 &Metadata::default()
             ),
-            Err(Error::InvalidInput(
-                "alpha interpretation needs a stored alpha slot"
-            ))
+            Err(Error::InvalidInput("alpha interpretation needs a stored alpha slot").into())
         );
     }
 }
@@ -213,7 +209,7 @@ fn lossy_reconstruction_and_animation_keep_alpha_interpretation() {
     use imij::{FrameConfig, FrameDecoder, FrameDuration, FrameEncoder};
     for mode in [AlphaMode::Opaque, AlphaMode::Undefined] {
         let mut info = ImageInfo::new(19, 11, Channels::Rgba, SampleType::U8);
-        info.alpha_mode = mode;
+        info.set_alpha_mode(mode);
         let raw: Vec<u8> = (0..info.checked_buffer_len().unwrap())
             .map(|i| {
                 if mode == AlphaMode::Opaque && i % 4 == 3 {
@@ -270,7 +266,7 @@ fn lossy_reconstruction_and_animation_keep_alpha_interpretation() {
             assert_eq!(out, raw);
         }
         assert!(decoder.next_frame().unwrap().is_none());
-        assert_eq!(imij::probe(&file).unwrap().0.alpha_mode, mode);
+        assert_eq!(imij::probe(&file).unwrap().0.alpha_mode(), mode);
     }
 }
 
@@ -280,7 +276,7 @@ fn mixed_page_alpha_modes_are_declared_and_uniform_pages_refuse_relabeling() {
     let info = ImageInfo::new(7, 3, Channels::Rgba, SampleType::U8);
     let raw = vec![255; info.checked_buffer_len().unwrap()];
     let mut padded = info.clone();
-    padded.alpha_mode = AlphaMode::Undefined;
+    padded.set_alpha_mode(AlphaMode::Undefined);
     let config = FrameConfig::new(imij::ImiEncoderConfig::default());
     let mut uniform = FrameEncoder::pages(info.clone(), Metadata::default(), config.clone());
     uniform.push_page(&raw, info.row_bytes(), &info).unwrap();

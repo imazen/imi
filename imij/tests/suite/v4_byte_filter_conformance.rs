@@ -95,16 +95,16 @@ fn positive_vectors_match_expected_xxh3_across_all_simd_tiers() {
 
             let (info, px) = imij::decode(v.bytes)
                 .unwrap_or_else(|e| panic!("{} failed on {perm}: {e:?}", v.name));
-            assert_eq!(info.width, v.width, "{} width on {perm}", v.name);
-            assert_eq!(info.height, v.height, "{} height on {perm}", v.name);
+            assert_eq!(info.width(), v.width, "{} width on {perm}", v.name);
+            assert_eq!(info.height(), v.height, "{} height on {perm}", v.name);
             assert_eq!(
-                info.channels,
+                info.channels(),
                 channels_from_code(v.channels_code),
                 "{} channels on {perm}",
                 v.name
             );
             assert_eq!(
-                info.sample,
+                info.sample(),
                 sample_from_code(v.sample_code),
                 "{} sample on {perm}",
                 v.name
@@ -136,7 +136,7 @@ fn positive_vectors_match_across_strided_stream_profile_and_threads() {
         let rb = info.row_bytes();
         let pad = 17usize;
         let stride = rb + pad;
-        let h = info.height as usize;
+        let h = info.height() as usize;
         let mut strided = vec![0x5au8; h * stride];
         let mut sess = DecodeSession::new(DecodePolicy::default());
         let got_info = sess
@@ -181,10 +181,10 @@ fn positive_vectors_match_across_strided_stream_profile_and_threads() {
             assert_eq!(ppx, packed, "{} profile {profile:?}", v.name);
         }
         let narrow_ok = matches!(
-            info.channels,
+            info.channels(),
             Channels::Gray | Channels::GrayAlpha | Channels::Rgb | Channels::Rgba
         ) && matches!(
-            info.sample,
+            info.sample(),
             SampleType::U8 | SampleType::U16 | SampleType::F16
         );
         let mut ns =
@@ -196,7 +196,10 @@ fn positive_vectors_match_across_strided_stream_profile_and_threads() {
             assert_eq!(npx, packed, "{} NarrowStill", v.name);
         } else {
             assert!(
-                matches!(ns.decode(v.bytes), Err(Error::Unsupported(_))),
+                matches!(
+                    ns.decode(v.bytes).map_err(|err| err.decompose().0),
+                    Err(Error::Unsupported(_))
+                ),
                 "{} NarrowStill must reject non-narrow format",
                 v.name
             );
@@ -205,7 +208,10 @@ fn positive_vectors_match_across_strided_stream_profile_and_threads() {
             DecodePolicy::default().with_v4_profile(CodingProfile::Fixed8x8Photo),
         );
         assert!(
-            matches!(fs.decode(v.bytes), Err(Error::Unsupported(_))),
+            matches!(
+                fs.decode(v.bytes).map_err(|err| err.decompose().0),
+                Err(Error::Unsupported(_))
+            ),
             "{} Fixed8x8Photo must reject lossless",
             v.name
         );
@@ -258,7 +264,7 @@ fn negative_vectors_fail_with_exact_expected_error_class() {
             v.name
         ));
         assert!(
-            matches_neg(expect, &err),
+            matches_neg(expect, err.error()),
             "negative vector {}: expected {:?}, got {err:?}",
             v.name,
             expect
@@ -270,7 +276,7 @@ fn negative_vectors_fail_with_exact_expected_error_class() {
             .decode(bytes)
             .expect_err(&format!("negative vector {} succeeded in session", v.name));
         assert!(
-            matches_neg(expect, &serr),
+            matches_neg(expect, serr.error()),
             "negative vector {} (session): expected {:?}, got {serr:?}",
             v.name,
             expect
@@ -278,10 +284,10 @@ fn negative_vectors_fail_with_exact_expected_error_class() {
 
         // 3. StreamDecoder must also fail with the exact same error class (never panic).
         let stream_res: Result<(), Error> = (|| {
-            let mut s = StreamDecoder::new(bytes)?;
+            let mut s = StreamDecoder::new(bytes).map_err(|err| err.decompose().0)?;
             let rb = s.info().row_bytes();
             let mut row = vec![0u8; rb];
-            while s.next_row(&mut row)? {}
+            while s.next_row(&mut row).map_err(|err| err.decompose().0)? {}
             Ok(())
         })();
         let st_err = stream_res.expect_err(&format!(
@@ -307,12 +313,14 @@ fn caller_output_invalid_extent_returns_invalid_input() {
     let mut sess = DecodeSession::new(DecodePolicy::default());
     let mut short = vec![0u8; rb * v.height as usize - 1];
     assert!(matches!(
-        sess.decode_into(v.bytes, &mut short, rb),
+        sess.decode_into(v.bytes, &mut short, rb)
+            .map_err(|err| err.decompose().0),
         Err(Error::InvalidInput(_))
     ));
     let mut wide_enough = vec![0u8; rb * v.height as usize];
     assert!(matches!(
-        sess.decode_into(v.bytes, &mut wide_enough, rb - 1),
+        sess.decode_into(v.bytes, &mut wide_enough, rb - 1)
+            .map_err(|err| err.decompose().0),
         Err(Error::InvalidInput(_))
     ));
 }
@@ -323,7 +331,10 @@ fn tight_working_memory_policy_refuses_before_decode_as_too_large() {
         let v = POS_VECTORS.iter().find(|v| v.name == name).unwrap();
         let mut sess = DecodeSession::new(DecodePolicy::default().with_max_working_bytes(4096));
         assert!(
-            matches!(sess.decode(v.bytes), Err(Error::TooLarge)),
+            matches!(
+                sess.decode(v.bytes).map_err(|err| err.decompose().0),
+                Err(Error::TooLarge)
+            ),
             "{name} should fail TooLarge under 4 KiB working budget"
         );
     }
@@ -366,17 +377,17 @@ fn inter_positive_vectors_match_expected_xxh3_across_simd_strided_and_threads() 
             let mut dec = FrameDecoder::new(v.bytes)
                 .unwrap_or_else(|e| panic!("{} FrameDecoder::new on {perm}: {e:?}", v.name));
             let info = dec.info().clone();
-            assert_eq!(info.width, v.width, "{} width", v.name);
-            assert_eq!(info.height, v.height, "{} height", v.name);
+            assert_eq!(info.width(), v.width, "{} width", v.name);
+            assert_eq!(info.height(), v.height, "{} height", v.name);
             assert_eq!(
-                info.channels,
+                info.channels(),
                 channels_from_code(v.channels_code),
                 "{}",
                 v.name
             );
-            assert_eq!(info.sample, sample_from_code(v.sample_code), "{}", v.name);
+            assert_eq!(info.sample(), sample_from_code(v.sample_code), "{}", v.name);
             let rb = info.row_bytes();
-            let h = info.height as usize;
+            let h = info.height() as usize;
             let stride = rb + 13;
             let mut canvas = vec![0x5Au8; h * stride];
 
@@ -423,7 +434,7 @@ fn inter_positive_vectors_match_expected_xxh3_across_simd_strided_and_threads() 
             let mut dec = FrameDecoder::new(v.bytes).unwrap();
             let info = dec.info().clone();
             let rb = info.row_bytes();
-            let h = info.height as usize;
+            let h = info.height() as usize;
             let stride = rb + 17;
             let mut canvas = vec![0xA5u8; h * stride];
             for (fi, &want_hash) in [v.frame0_xxh3_128, v.frame1_xxh3_128].iter().enumerate() {
@@ -461,7 +472,7 @@ fn inter_negative_vectors_fail_with_exact_expected_error_class() {
             let mut dec = FrameDecoder::new(v.bytes)?;
             let info = dec.info().clone();
             let rb = info.row_bytes();
-            let mut canvas = vec![0u8; rb * info.height as usize];
+            let mut canvas = vec![0u8; rb * info.height() as usize];
             while dec.next_frame()?.is_some() {
                 dec.decode_into(&mut canvas, rb, 1)?;
             }

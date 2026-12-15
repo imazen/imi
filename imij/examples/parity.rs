@@ -44,12 +44,12 @@ const SAMPLES: [SampleType; 6] = [
 
 #[cfg(feature = "encode")]
 fn pixels(info: &ImageInfo, pattern: usize, lossy: bool) -> Vec<u8> {
-    let mut out = Vec::with_capacity(info.row_bytes() * info.height as usize);
-    let nch = info.channels.count();
-    for y in 0..info.height as usize {
-        for x in 0..info.width as usize {
+    let mut out = Vec::with_capacity(info.row_bytes() * info.height() as usize);
+    let nch = info.channels().count();
+    for y in 0..info.height() as usize {
+        for x in 0..info.width() as usize {
             for c in 0..nch {
-                let i = y * info.width as usize + x;
+                let i = y * info.width() as usize + x;
                 let value = match pattern {
                     0 => 0,
                     1 => u32::MAX,
@@ -71,7 +71,7 @@ fn pixels(info: &ImageInfo, pattern: usize, lossy: bool) -> Vec<u8> {
                         0x007fffff, 0x00800000, 0x7f800000, 0xff800000, 0x7fc01234, 0x80000001,
                     ][(i + c) % 14],
                 };
-                match info.sample {
+                match info.sample() {
                     SampleType::U8 => out.push(value as u8),
                     SampleType::U16 => out.extend_from_slice(&(value as u16).to_ne_bytes()),
                     SampleType::F16 => {
@@ -134,9 +134,9 @@ impl Fixtures<'_> {
         if lossless {
             assert_eq!(expected, source, "{name}: lossless samples");
         }
-        if info.channels.has_alpha() {
+        if info.channels().has_alpha() {
             let bpp = info.bytes_per_pixel();
-            let bps = info.sample.bytes();
+            let bps = info.sample().bytes();
             for (a, b) in source.chunks_exact(bpp).zip(expected.chunks_exact(bpp)) {
                 assert_eq!(&a[bpp - bps..], &b[bpp - bps..], "{name}: alpha");
             }
@@ -145,7 +145,10 @@ impl Fixtures<'_> {
         fs::write(self.dir.join(format!("{name}.raw")), expected).unwrap();
         self.manifest.push_str(&format!(
             "{name}\t{}\t{}\t{:?}\t{:?}\t{lossless}\tstill\t\n",
-            info.width, info.height, info.channels, info.sample
+            info.width(),
+            info.height(),
+            info.channels(),
+            info.sample()
         ));
         self.count += 1;
     }
@@ -174,16 +177,16 @@ fn generate(dir: &Path) {
                     let cfg = {
                         let mut cfg = imij::ImiEncoderConfig::default();
                         cfg = cfg.tune_lossless(|t| {
-                            t.predictor_mask = 1 << pred;
+                            t.set_predictor_mask(1 << pred);
                         });
                         cfg = cfg.tune_lossless(|t| {
-                            t.decor_mask = 1 << decor;
+                            t.set_decor_mask(1 << decor);
                         });
                         cfg = cfg.tune_lossless(|t| {
-                            t.palette = false;
+                            t.set_palette(false);
                         });
                         cfg = cfg.tune_lossless(|t| {
-                            t.stripe_rows = Some(7);
+                            t.set_stripe_rows(Some(7));
                         });
                         cfg = cfg.with_column_groups(Some(16));
                         cfg
@@ -210,13 +213,13 @@ fn generate(dir: &Path) {
             let cfg = {
                 let mut cfg = imij::ImiEncoderConfig::default();
                 cfg = cfg.tune_lossless(|t| {
-                    t.predictor_mask = 1 << pred;
+                    t.set_predictor_mask(1 << pred);
                 });
                 cfg = cfg.tune_lossless(|t| {
-                    t.palette = false;
+                    t.set_palette(false);
                 });
                 cfg = cfg.tune_lossless(|t| {
-                    t.stripe_rows = Some(17);
+                    t.set_stripe_rows(Some(17));
                 });
                 cfg
             };
@@ -248,10 +251,10 @@ fn generate(dir: &Path) {
                 let cfg = {
                     let mut cfg = imij::ImiEncoderConfig::default();
                     cfg = cfg.tune_lossless(|t| {
-                        t.lanes = Some(((di * 24 + ci * 6 + si) % 16 + 1) as u32);
+                        t.set_lanes(Some(((di * 24 + ci * 6 + si) % 16 + 1) as u32));
                     });
                     cfg = cfg.tune_lossless(|t| {
-                        t.stripe_rows = Some(3);
+                        t.set_stripe_rows(Some(3));
                     });
                     cfg
                 };
@@ -288,8 +291,8 @@ fn generate(dir: &Path) {
                             [LossyColor::YCoCg, LossyColor::Xyb].into_iter().enumerate()
                         {
                             let mut cfg = imij::ImiEncoderConfig::lossy(quality)
-                                .tune_lossy(|t| t.color = color)
-                                .tune_lossy(|t| t.entropy = entropy);
+                                .tune_lossy(|t| t.set_color(color))
+                                .tune_lossy(|t| t.set_entropy(entropy));
                             cfg = cfg.with_column_groups(Some(16));
                             let px = pixels(&info, pattern, true);
                             let enc = cfg
@@ -336,7 +339,10 @@ fn check(dir: &Path, threads: usize, validate: bool) {
         let file = fs::read(dir.join(format!("{name}.imi"))).unwrap();
         if retired_entropy(name) {
             assert!(
-                matches!(imij::decode(&file), Err(imij::Error::Unsupported(_))),
+                matches!(
+                    imij::decode(&file).map_err(|err| err.decompose().0),
+                    Err(imij::Error::Unsupported(_))
+                ),
                 "{name}: retired entropy mode must be Unsupported"
             );
             checked += 1;
@@ -362,7 +368,7 @@ fn check(dir: &Path, threads: usize, validate: bool) {
         assert_eq!(got, expected, "{name}: allocating decode");
         let rb = info.row_bytes();
         let stride = rb + 13;
-        let mut padded = vec![0xa5; stride * info.height as usize];
+        let mut padded = vec![0xa5; stride * info.height() as usize];
         imij::decode_into_threads(&file, &mut padded, stride, threads).unwrap();
         for (row, expected) in padded.chunks_exact(stride).zip(expected.chunks_exact(rb)) {
             assert_eq!(&row[..rb], expected, "{name}: padded/threaded decode");

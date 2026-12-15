@@ -53,8 +53,8 @@ fn maps_and_inter(f: &[u8]) -> (Vec<(u8, u8)>, bool) {
     at += 1; // lanes
     let rows = read_varint(head, &mut at) as u32;
     read_varint(head, &mut at); // column groups (none here)
-    let value = if info.sample.bytes() >= 4 { 4 } else { 2 };
-    let maps = (0..info.channels.count())
+    let value = if info.sample().bytes() >= 4 { 4 } else { 2 };
+    let maps = (0..info.channels().count())
         .map(|c| (head[at + c * (2 + value)], head[at + c * (2 + value) + 1]))
         .collect();
     let mut inter = false;
@@ -63,7 +63,7 @@ fn maps_and_inter(f: &[u8]) -> (Vec<(u8, u8)>, bool) {
         if rec[0] == 0x80 {
             continue; // a palette stripe
         }
-        let n = rows.min(info.height - s as u32 * rows) as usize;
+        let n = rows.min(info.height() - s as u32 * rows) as usize;
         inter |= (0..n).any(|i| (rec[1 + i / 2] >> (4 * (i % 2)) & 15) >= 7);
     }
     (maps, inter)
@@ -73,9 +73,9 @@ fn maps_and_inter(f: &[u8]) -> (Vec<(u8, u8)>, bool) {
 /// to its source, and returns the frames' (maps, uses reference) in order.
 fn round_trip(info: &ImageInfo, frames: &[Vec<u8>]) -> Vec<(Vec<(u8, u8)>, bool)> {
     let c = imij::ImiEncoderConfig::default().tune_lossless(|t| {
-        t.stripe_rows = Some(STRIPE);
-        t.allow_rans_v2 = false;
-        t.allow_zstd_groups = false;
+        t.set_stripe_rows(Some(STRIPE));
+        t.set_allow_rans_v2(false);
+        t.set_allow_zstd_groups(false);
     });
     let mut cfg = FrameConfig::new(c);
     cfg.inter = true;
@@ -87,11 +87,11 @@ fn round_trip(info: &ImageInfo, frames: &[Vec<u8>]) -> Vec<(Vec<(u8, u8)>, bool)
     let file = e.finish().unwrap();
     let mut d = FrameDecoder::new(&file).unwrap();
     let rb = info.row_bytes();
-    let mut canvas = vec![0u8; rb * info.height as usize];
+    let mut canvas = vec![0u8; rb * info.height() as usize];
     let mut t = 0;
     while let Some(h) = d.next_frame().unwrap() {
         d.decode_into(&mut canvas, rb, 2).unwrap();
-        assert!(canvas == frames[t], "{:?} frame {t}", info.sample);
+        assert!(canvas == frames[t], "{:?} frame {t}", info.sample());
         assert_eq!(h.uses_previous, t > 0);
         t += 1;
     }
@@ -140,7 +140,7 @@ fn u16_maps_change_between_inter_frames() {
     assert_eq!(got[0].0, [(1, 8)], "Shift 8");
     assert_eq!(got[1].0, [(0, 16)], "Lsb 16");
     assert_eq!(got[2].0, [(2, 8)], "Replicate 8");
-    assert_cross_map_inter(info.sample, &got);
+    assert_cross_map_inter(info.sample(), &got);
 }
 
 #[test]
@@ -160,7 +160,7 @@ fn u8_maps_change_between_inter_frames() {
     let got = round_trip(&info, &frames);
     assert_eq!(got[0].0, [(1, 7); 3], "Shift 7");
     assert_eq!(got[1].0, [(0, 8); 3], "Lsb 8");
-    assert_cross_map_inter(info.sample, &got);
+    assert_cross_map_inter(info.sample(), &got);
 }
 
 #[test]
@@ -200,5 +200,5 @@ fn f16_maps_change_between_inter_frames() {
         m0 == 8 || m0 == 9,
         "first frame should be FloatShift (8) or Table (9), got {m0}"
     );
-    assert_cross_map_inter(info.sample, &got);
+    assert_cross_map_inter(info.sample(), &got);
 }

@@ -216,7 +216,7 @@ mod row_group_adapter_tests {
                         .with_row_groups(crate::RowGroups::new(32, 8, 16 << 20));
                     let metadata = Metadata::default();
                     let encoded = cfg
-                        .encode_samples(crate::ImageRef::new(&pixels, stride, &info), &metadata)
+                        .encode_samples_raw(crate::ImageRef::new(&pixels, stride, &info), &metadata)
                         .unwrap();
                     let mut streamed = Vec::new();
                     let mut writer =
@@ -228,7 +228,7 @@ mod row_group_adapter_tests {
                     }
                     writer.finish().unwrap();
                     assert_eq!(encoded, streamed);
-                    let (decoded_info, decoded) = crate::decode(&encoded).unwrap();
+                    let (decoded_info, decoded) = crate::v1::decode(&encoded).unwrap();
                     assert_eq!(decoded_info, info);
                     assert_eq!(decoded, expected);
                 }
@@ -249,7 +249,7 @@ mod row_group_adapter_tests {
                 .with_checksum(true)
                 .with_hash_algorithm(algorithm);
             let encoded = cfg
-                .encode_samples(
+                .encode_samples_raw(
                     crate::ImageRef::new(&pixels, 65, &info),
                     &Metadata::default(),
                 )
@@ -263,18 +263,18 @@ mod row_group_adapter_tests {
                 parsed.checksum.unwrap().announced.algorithm(),
                 Some(algorithm)
             );
-            assert_eq!(crate::decode(&encoded).unwrap().1, pixels);
+            assert_eq!(crate::v1::decode(&encoded).unwrap().1, pixels);
             let data_at = crate::container::data_at(&encoded).unwrap();
             let mut changed_csum = encoded.clone();
             changed_csum[data_at - 1] ^= 1;
             assert!(matches!(
-                crate::decode(&changed_csum),
+                crate::v1::decode(&changed_csum),
                 Err(Error::Corrupt("file checksum mismatch"))
             ));
             let mut changed_tail = encoded;
             *changed_tail.last_mut().unwrap() ^= 1;
             assert!(matches!(
-                crate::decode(&changed_tail),
+                crate::v1::decode(&changed_tail),
                 Err(Error::Corrupt(_))
             ));
         }

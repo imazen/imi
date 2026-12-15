@@ -170,50 +170,50 @@ fn ext32_configs_and_threads() {
         {
             let mut cfg = imij::ImiEncoderConfig::default();
             cfg = cfg.tune_lossless(|t| {
-                t.lanes = Some(1);
+                t.set_lanes(Some(1));
             });
             cfg
         },
         {
             let mut cfg = imij::ImiEncoderConfig::default();
             cfg = cfg.tune_lossless(|t| {
-                t.stripe_rows = Some(5);
+                t.set_stripe_rows(Some(5));
             });
             cfg = cfg.tune_lossless(|t| {
-                t.max_ctx = 1;
+                t.set_max_ctx(1);
             });
             cfg = cfg.tune_lossless(|t| {
-                t.run_min = 0;
-            });
-            cfg
-        },
-        {
-            let mut cfg = imij::ImiEncoderConfig::default();
-            cfg = cfg.tune_lossless(|t| {
-                t.k_high = 2;
-            });
-            cfg = cfg.tune_lossless(|t| {
-                t.m = 1;
+                t.set_run_min(0);
             });
             cfg
         },
         {
             let mut cfg = imij::ImiEncoderConfig::default();
             cfg = cfg.tune_lossless(|t| {
-                t.predictor_mask = 1 << 5;
+                t.set_k_high(2);
             });
             cfg = cfg.tune_lossless(|t| {
-                t.decor_mask = 1 << 3;
+                t.set_m(1);
             });
             cfg
         },
         {
             let mut cfg = imij::ImiEncoderConfig::default();
             cfg = cfg.tune_lossless(|t| {
-                t.predictor_mask = 1 << 2;
+                t.set_predictor_mask(1 << 5);
             });
             cfg = cfg.tune_lossless(|t| {
-                t.decor_mask = 1 << 2;
+                t.set_decor_mask(1 << 3);
+            });
+            cfg
+        },
+        {
+            let mut cfg = imij::ImiEncoderConfig::default();
+            cfg = cfg.tune_lossless(|t| {
+                t.set_predictor_mask(1 << 2);
+            });
+            cfg = cfg.tune_lossless(|t| {
+                t.set_decor_mask(1 << 2);
             });
             cfg
         },
@@ -286,10 +286,10 @@ fn ext32_every_predictor_and_decor() {
             let cfg = {
                 let mut cfg = imij::ImiEncoderConfig::default();
                 cfg = cfg.tune_lossless(|t| {
-                    t.predictor_mask = 1 << p;
+                    t.set_predictor_mask(1 << p);
                 });
                 cfg = cfg.tune_lossless(|t| {
-                    t.decor_mask = 1 << decor;
+                    t.set_decor_mask(1 << decor);
                 });
                 cfg
             };

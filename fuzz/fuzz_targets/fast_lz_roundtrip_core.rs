@@ -180,7 +180,7 @@ fn first_bad_row(route: &str, src: &[u8], got: &[u8], rb: usize) -> ! {
 /// (digest `want`).
 pub fn check_routes(file: &[u8], info: &ImageInfo, src: &[u8], want: u128, tiers: bool) {
     let rb = info.row_bytes();
-    let h = info.height as usize;
+    let h = info.height() as usize;
 
     let (got_info, px) = decode_with_limits(file, &limits())
         .unwrap_or_else(|e| panic!("serial decode refused our own file: {e:?}"));
@@ -299,11 +299,11 @@ pub fn run_with(data: &[u8], compress: Compress<'_>, tiers: bool) {
         .with_checksum(checksum)
         .with_column_groups(col_groups)
         .tune_lossless(|t| {
-            t.fast_lz = (coder != 1).then_some(preset);
-            t.fast_lz_backend = backend;
-            t.rans_nctx = coder != 0;
-            t.rans_nctx_adaptive_color = adaptive;
-            t.stripe_rows = (stripe != 0).then(|| 1 + u32::from(stripe) % 64);
+            t.set_fast_lz((coder != 1).then_some(preset));
+            t.set_fast_lz_backend(backend);
+            t.set_rans_nctx(coder != 0);
+            t.set_rans_nctx_adaptive_color(adaptive);
+            t.set_stripe_rows((stripe != 0).then(|| 1 + u32::from(stripe) % 64));
         })
         .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
         .unwrap_or_else(|e| {

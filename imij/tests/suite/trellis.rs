@@ -17,11 +17,11 @@ const BELOW: f32 = 8.99;
 /// Smooth ramps, texture and hard edges (photo-like at every quality).
 fn image(info: &ImageInfo) -> Vec<u8> {
     let (w, h, n) = (
-        info.width as usize,
-        info.height as usize,
-        info.channels.count(),
+        info.width() as usize,
+        info.height() as usize,
+        info.channels().count(),
     );
-    let bps = info.sample.bytes();
+    let bps = info.sample().bytes();
     let mut px = vec![0u8; info.row_bytes() * h];
     for y in 0..h {
         for x in 0..w {
@@ -47,6 +47,7 @@ fn encode(px: &[u8], info: &ImageInfo, cfg: &ImiEncoderConfig) -> Result<Vec<u8>
         imij::ImageRef::new(px, info.row_bytes(), info),
         &Metadata::default(),
     )
+    .map_err(|err| err.decompose().0)
 }
 
 fn mse(a: &[u8], b: &[u8]) -> f64 {
@@ -69,8 +70,12 @@ fn encode_checked(
     let file4 = encode(px, info, &cfg.clone().with_threads(4)).unwrap();
     assert_eq!(file, file4, "{what}: bytes depend on threads");
     let (h, dec) = imij::decode(&file).unwrap();
-    assert_eq!((h.width, h.height), (info.width, info.height), "{what}");
-    let (r, rows) = (info.row_bytes(), info.height as usize);
+    assert_eq!(
+        (h.width(), h.height()),
+        (info.width(), info.height()),
+        "{what}"
+    );
+    let (r, rows) = (info.row_bytes(), info.height() as usize);
     let mut out = vec![0u8; (r + 7) * rows];
     imij::decode_into_threads(&file, &mut out, r + 7, 4).unwrap();
     for y in 0..rows {
@@ -99,8 +104,8 @@ fn trellis_files_decode_and_ignore_thread_count() {
             for group in [0, 136, 16] {
                 for q in [5.0, 20.0, 70.0, 95.0] {
                     let mut cfg = imij::ImiEncoderConfig::lossy(q)
-                        .tune_lossy(|t| t.color = color)
-                        .tune_lossy(|t| t.stripe_block_rows = 3)
+                        .tune_lossy(|t| t.set_color(color))
+                        .tune_lossy(|t| t.set_stripe_block_rows(3))
                         .with_effort(BELOW);
                     cfg = cfg.with_column_groups(Some(group));
                     let off = encode(&px, &info, &cfg).unwrap();
@@ -147,7 +152,7 @@ fn pixels_change_only_from_the_trellis_effort() {
 fn every_configuration_encodes_and_the_trellis_runs_on_xyb_run_level_and_split_huffman() {
     let info = ImageInfo::new(71, 43, Channels::Rgb, SampleType::U8);
     let px = image(&info);
-    let base = imij::ImiEncoderConfig::lossy(40.0).tune_lossy(|t| t.stripe_block_rows = 2);
+    let base = imij::ImiEncoderConfig::lossy(40.0).tune_lossy(|t| t.set_stripe_block_rows(2));
     let pixels =
         |cfg: &ImiEncoderConfig| imij::decode(&encode(&px, &info, cfg).unwrap()).unwrap().1;
     // (name, configuration, Some(whether the trellis runs) or None when the
@@ -156,7 +161,7 @@ fn every_configuration_encodes_and_the_trellis_runs_on_xyb_run_level_and_split_h
     for entropy in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf] {
         cfgs.push((
             format!("{entropy:?}"),
-            base.clone().tune_lossy(|t| t.entropy = entropy),
+            base.clone().tune_lossy(|t| t.set_entropy(entropy)),
             Some(true),
         ));
     }
@@ -178,7 +183,7 @@ fn every_configuration_encodes_and_the_trellis_runs_on_xyb_run_level_and_split_h
     }
     cfgs.push((
         "YCoCg".into(),
-        base.clone().tune_lossy(|t| t.color = LossyColor::YCoCg),
+        base.clone().tune_lossy(|t| t.set_color(LossyColor::YCoCg)),
         Some(false),
     ));
     // Adaptive quantization: the trellis uses each block's scaled steps.
@@ -202,7 +207,7 @@ fn every_configuration_encodes_and_the_trellis_runs_on_xyb_run_level_and_split_h
     ] {
         cfgs.push((
             "layouts".into(),
-            base.clone().tune_lossy(|t| t.channel_layouts = layouts),
+            base.clone().tune_lossy(|t| t.set_channel_layouts(layouts)),
             Some(false),
         ));
     }
@@ -298,7 +303,7 @@ mod lab {
         let below = pixels(&cfg.clone().with_effort(BELOW));
         let mut off = cfg.clone().with_effort(10.0);
         off = off.tune_lossy(|t| {
-            t.lab.trellis = Some(LossyTrellis {
+            t.lab_mut().trellis = Some(LossyTrellis {
                 passes: 0,
                 ..LossyTrellis::default()
             });
@@ -307,17 +312,17 @@ mod lab {
         // The override also runs where the effort's trellis does not.
         let shuf = cfg
             .clone()
-            .tune_lossy(|t| t.entropy = LossyEntropy::SplitHuf);
+            .tune_lossy(|t| t.set_entropy(LossyEntropy::SplitHuf));
         let mut forced = shuf.clone().with_effort(10.0);
         forced = forced.tune_lossy(|t| {
-            t.lab.trellis = Some(LossyTrellis::default());
+            t.lab_mut().trellis = Some(LossyTrellis::default());
         });
         assert_ne!(pixels(&forced), pixels(&shuf.with_effort(10.0)));
         // Below its quality, the override keeps the default quantization:
         // byte-identical to the same effort without the override.
         let mut gated = cfg.clone().with_effort(5.0);
         gated = gated.tune_lossy(|t| {
-            t.lab.trellis = Some(LossyTrellis {
+            t.lab_mut().trellis = Some(LossyTrellis {
                 min_quality: 50.0,
                 ..LossyTrellis::default()
             });
@@ -347,14 +352,14 @@ mod lab {
                 for group in [0, 136, 16] {
                     for q in [5.0, 20.0, 70.0, 95.0] {
                         let mut cfg = imij::ImiEncoderConfig::lossy(q)
-                            .tune_lossy(|t| t.color = color)
-                            .tune_lossy(|t| t.stripe_block_rows = 3);
+                            .tune_lossy(|t| t.set_color(color))
+                            .tune_lossy(|t| t.set_stripe_block_rows(3));
                         cfg = cfg.with_column_groups(Some(group));
                         let off = encode(&px, &info, &cfg).unwrap();
                         let (_, dec_off) = imij::decode(&off).unwrap();
                         for (passes, aq) in [(1, 0.0), (2, 0.0), (1, -4.0), (1, 4.0)] {
                             cfg = cfg.tune_lossy(|t| {
-                                t.lab.trellis = Some(LossyTrellis {
+                                t.lab_mut().trellis = Some(LossyTrellis {
                                     passes,
                                     aq_coupling: aq,
                                     ..LossyTrellis::default()
@@ -378,7 +383,7 @@ mod lab {
     /// Flat regions with sparse edges and a little noise: few tokens, the
     /// content small tier images most often code with split-Huffman.
     fn graphic(info: &ImageInfo) -> Vec<u8> {
-        let (w, h) = (info.width as usize, info.height as usize);
+        let (w, h) = (info.width() as usize, info.height() as usize);
         let mut px = vec![0u8; w * h * 3];
         for y in 0..h {
             for x in 0..w {
@@ -454,7 +459,7 @@ mod lab {
         // since DC rounding and deringing changed, so it is not run here.)
         let mut c = base.clone();
         c = c.tune_lossy(|t| {
-            t.lab.aq_map = Some((0..16).map(|i| [48u8, 64, 96, 128][i % 4]).collect());
+            t.lab_mut().aq_map = Some((0..16).map(|i| [48u8, 64, 96, 128][i % 4]).collect());
         });
         encode_checked(&px, &info, &c, "aq_map");
     }
@@ -465,7 +470,7 @@ mod lab {
         let px = image(&info);
         let with = |t: LossyTrellis| {
             let mut c = imij::ImiEncoderConfig::lossy(70.0);
-            c = c.tune_lossy(|tuning| tuning.lab.trellis = Some(t));
+            c = c.tune_lossy(|tuning| tuning.lab_mut().trellis = Some(t));
             c
         };
         for t in [
@@ -558,7 +563,7 @@ fn lossy_encode_bytes_identical_across_token_permutations() {
             ImageInfo::new(w, h, ch, st),
             imij::ImiEncoderConfig::lossy(q)
                 .with_effort(e)
-                .tune_lossy(|t| t.color = color),
+                .tune_lossy(|t| t.set_color(color)),
         )
     })
     .collect();
@@ -580,8 +585,8 @@ fn lossy_encode_bytes_identical_across_token_permutations() {
                 .with_column_groups(Some(56))
                 .with_threads(1)
                 .tune_lossy(|t| {
-                    t.entropy = ent;
-                    t.adaptive_partitions = true;
+                    t.set_entropy(ent);
+                    t.set_adaptive_partitions(true);
                 }),
         ));
     }

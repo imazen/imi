@@ -390,8 +390,8 @@ mod tests {
     use crate::{Channels, HashAlgorithm, SampleType};
     fn declaration() -> Vec<u8> {
         let descriptors = [
-            CheckDescriptor::xxh3(HashAlgorithm::Xxh3_64),
-            CheckDescriptor::xxh3(HashAlgorithm::Xxh3_128),
+            CheckDescriptor::xxh3(HashAlgorithm::Xxh3_64).unwrap(),
+            CheckDescriptor::xxh3(HashAlgorithm::Xxh3_128).unwrap(),
         ];
         let mut bytes = Vec::new();
         Checks::append(

@@ -157,18 +157,22 @@ fn image(
 /// Every decode path returns `px`: allocating, padded caller buffers at 1
 /// and 4 threads, row streaming and the reader.
 fn check(file: &[u8], info: &ImageInfo, px: &[u8]) {
-    if !available(info.sample) {
-        assert!(matches!(decode(file), Err(Error::Unsupported(_))));
+    if !available(info.sample()) {
+        assert!(matches!(
+            decode(file).map_err(|err| err.decompose().0),
+            Err(Error::Unsupported(_))
+        ));
         let mut out = vec![0xa7; px.len()];
         for threads in [1, 4] {
             assert!(matches!(
-                imij::decode_into_threads(file, &mut out, info.row_bytes(), threads),
+                imij::decode_into_threads(file, &mut out, info.row_bytes(), threads)
+                    .map_err(|err| err.decompose().0),
                 Err(Error::Unsupported(_))
             ));
             assert!(out.iter().all(|&v| v == 0xa7));
         }
         assert!(matches!(
-            StreamDecoder::new(file),
+            StreamDecoder::new(file).map_err(|err| err.decompose().0),
             Err(Error::Unsupported(_))
         ));
         let mut callbacks = 0;
@@ -176,7 +180,8 @@ fn check(file: &[u8], info: &ImageInfo, px: &[u8]) {
             imij::decode_reader(file, &imij::Limits::DEFAULT, |_, _, _| {
                 callbacks += 1;
                 Ok(())
-            }),
+            })
+            .map_err(|err| err.decompose().0),
             Err(Error::Unsupported(_))
         ));
         assert_eq!(callbacks, 0);
@@ -184,9 +189,14 @@ fn check(file: &[u8], info: &ImageInfo, px: &[u8]) {
     }
     let (got_info, got) = decode(file).unwrap_or_else(|error| panic!("{info:?}: {error}"));
     assert_eq!(got_info, *info);
-    assert!(got == px, "{:?} {:?} decode", info.sample, info.channels);
+    assert!(
+        got == px,
+        "{:?} {:?} decode",
+        info.sample(),
+        info.channels()
+    );
     let row = info.row_bytes();
-    let height = info.height as usize;
+    let height = info.height() as usize;
     let stride = row + 5;
     for threads in [1, 4] {
         let mut out = vec![0xa7; stride * height + 3];
@@ -260,20 +270,20 @@ fn configs_lanes_stripes_groups_threads() {
                     {
                         let mut cfg = imij::ImiEncoderConfig::default();
                         cfg = cfg.tune_lossless(|t| {
-                            t.stripe_rows = Some(1);
+                            t.set_stripe_rows(Some(1));
                         });
                         cfg = cfg.tune_lossless(|t| {
-                            t.lanes = Some(1);
+                            t.set_lanes(Some(1));
                         });
                         cfg
                     },
                     {
                         let mut cfg = imij::ImiEncoderConfig::default();
                         cfg = cfg.tune_lossless(|t| {
-                            t.stripe_rows = Some(13);
+                            t.set_stripe_rows(Some(13));
                         });
                         cfg = cfg.tune_lossless(|t| {
-                            t.lanes = Some(5);
+                            t.set_lanes(Some(5));
                         });
                         cfg = cfg.with_threads(4);
                         cfg
@@ -282,7 +292,7 @@ fn configs_lanes_stripes_groups_threads() {
                         let mut cfg = imij::ImiEncoderConfig::default();
                         cfg = cfg.with_column_groups(Some(64));
                         cfg = cfg.tune_lossless(|t| {
-                            t.stripe_rows = Some(7);
+                            t.set_stripe_rows(Some(7));
                         });
                         cfg = cfg.with_threads(3);
                         cfg
@@ -290,7 +300,7 @@ fn configs_lanes_stripes_groups_threads() {
                     {
                         let mut cfg = imij::ImiEncoderConfig::default();
                         cfg = cfg.tune_lossless(|t| {
-                            t.palette = false;
+                            t.set_palette(false);
                         });
                         cfg = cfg.with_effort(0.0);
                         cfg
@@ -322,13 +332,13 @@ fn every_predictor_and_decorrelation() {
                     let cfg = {
                         let mut cfg = imij::ImiEncoderConfig::default();
                         cfg = cfg.tune_lossless(|t| {
-                            t.predictor_mask = 1 << p;
+                            t.set_predictor_mask(1 << p);
                         });
                         cfg = cfg.tune_lossless(|t| {
-                            t.decor_mask = 1 | (1 << d);
+                            t.set_decor_mask(1 | (1 << d));
                         });
                         cfg = cfg.tune_lossless(|t| {
-                            t.palette = false;
+                            t.set_palette(false);
                         });
                         cfg = cfg.with_effort(10.0);
                         cfg
@@ -394,8 +404,8 @@ fn signed_ramps_cost_like_unsigned() {
             }
         }
         let cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| {
-            t.allow_rans_v2 = false;
-            t.allow_zstd_groups = false;
+            t.set_allow_rans_v2(false);
+            t.set_allow_zstd_groups(false);
         });
         let a = enc(&info, &s, &cfg);
         let b = enc(&uinfo, &u, &cfg);
@@ -430,7 +440,7 @@ fn f64_and_f32(kind: u8) -> (usize, usize) {
     let same_maps = {
         let mut cfg = imij::ImiEncoderConfig::default();
         cfg = cfg.tune_lossless(|t| {
-            t.float_shift = false;
+            t.set_float_shift(false);
         });
         cfg
     };
@@ -526,28 +536,46 @@ fn files_declare_their_feature() {
         // Without the feature the file is corrupt.
         let rest = mask & !feature;
         let bad = common::with_feature_mask(&file, (rest != 0).then_some(rest));
-        assert!(matches!(decode(&bad), Err(Error::Corrupt(_))), "{st:?}");
-        assert!(matches!(imij::probe(&bad), Err(Error::Corrupt(_))));
+        assert!(
+            matches!(
+                decode(&bad).map_err(|err| err.decompose().0),
+                Err(Error::Corrupt(_))
+            ),
+            "{st:?}"
+        );
+        assert!(matches!(
+            imij::probe(&bad).map_err(|err| err.decompose().0),
+            Err(Error::Corrupt(_))
+        ));
         // The other sample feature is not enough either.
         let other = common::with_feature_mask(
             &file,
             Some(rest | (SIGNED_SAMPLES ^ WIDE_SAMPLES ^ feature)),
         );
-        assert!(matches!(decode(&other), Err(Error::Corrupt(_))), "{st:?}");
+        assert!(
+            matches!(
+                decode(&other).map_err(|err| err.decompose().0),
+                Err(Error::Corrupt(_))
+            ),
+            "{st:?}"
+        );
     }
     // Existing sample types declare nothing. Pin the baseline coder: a group
     // coder such as Zstd may win on this tiny image and declare its own feature.
     let info = ImageInfo::new(9, 5, Channels::Gray, SampleType::U16);
     let baseline = imij::ImiEncoderConfig::default().tune_lossless(|t| {
-        t.allow_rans_v2 = false;
-        t.allow_zstd_groups = false;
+        t.set_allow_rans_v2(false);
+        t.set_allow_zstd_groups(false);
     });
     let file = enc(&info, &[7; 90], &baseline);
     assert_eq!(header_record(&file), &[4, 10, 1, 1, 9, 5]);
     // A sample type this decoder does not know is unsupported.
     let mut future = file.clone();
     future[9 + 2] = 11;
-    assert!(matches!(decode(&future), Err(Error::Unsupported(_))));
+    assert!(matches!(
+        decode(&future).map_err(|err| err.decompose().0),
+        Err(Error::Unsupported(_))
+    ));
 }
 
 /// Every way to state lossy quality: the bare scale and each `LossyQuality`
@@ -586,7 +614,10 @@ fn lossy_rejects_new_samples() {
                     &Metadata::default(),
                 );
                 assert!(
-                    matches!(r, Err(Error::Unsupported(_))),
+                    matches!(
+                        r.as_ref().map_err(|err| err.error()),
+                        Err(Error::Unsupported(_))
+                    ),
                     "{st:?} {ch:?} {:?}: {r:?}",
                     cfg.coder()
                 );
@@ -669,7 +700,7 @@ fn palette_stripes_on_wide_words() {
         let off = enc(&info, &px, &{
             let mut cfg = imij::ImiEncoderConfig::default();
             cfg = cfg.tune_lossless(|t| {
-                t.palette = false;
+                t.set_palette(false);
             });
             cfg
         });

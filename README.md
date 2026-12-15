@@ -92,11 +92,6 @@ cargo run --locked --release -p imij --example validate -- image.imi validation.
 
 Sustainably maintained by [Imazen](https://www.imazen.io). Our business, for the last 15 years, has been entirely focused on providing reliable OSS libraries, tools, and imaging servers to developers. Your support, through commercial licenses and support plans, enables this.
 
-Dual-licensed under a [commercial permissive license](https://github.com/imazen/imi/blob/main/LICENSE-COMMERCIAL) or [AGPL-3.0](https://github.com/imazen/imi/blob/main/LICENSE-AGPL3):
-
-- **Commercial permissive — All Products Pack ($1+):** For as little as $1 (startup/OSS tiers, sliding scale by org size, 40% off for charities), buy a permissive-style (Apache-ish) license to use **ALL** of our products — every `zen*` crate, [Imageflow](https://github.com/imazen/imageflow), and [ImageResizer](https://github.com/imazen/resizer) — in closed-source and SaaS projects with no source-sharing requirement. [Pricing & 60-day free trial →](https://www.imazen.io/pricing)
-- **AGPL-3.0:** Free for open use; requires sharing source if you distribute or serve over a network/SaaS.
-
 Project-authored source and documentation are available under either the
 [MIT License](https://github.com/imazen/imi/blob/main/LICENSE-MIT) or [Apache License 2.0](https://github.com/imazen/imi/blob/main/LICENSE-APACHE), at your
 option. Third-party material carries its applicable terms and notices.

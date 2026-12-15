@@ -57,7 +57,7 @@ impl<R: Read + Seek, W: Write, S: Read + Write + Seek> AppendRowsEncoder<R, W, S
         let file_len = source.seek(SeekFrom::End(0)).map_err(|_| Error::Read)?;
         source.seek(SeekFrom::Start(0)).map_err(|_| Error::Read)?;
         let mut validation = DecodeSession::new(decode_policy);
-        let (old_info, metadata) = validation.decode_reader(&mut source, |_, _, _| Ok(()))?;
+        let (old_info, metadata) = validation.decode_reader_raw(&mut source, |_, _, _| Ok(()))?;
         if source.seek(SeekFrom::End(0)).map_err(|_| Error::Read)? != file_len {
             return Err(Error::Corrupt("append source length changed").into());
         }

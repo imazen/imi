@@ -9,7 +9,7 @@ fn standalone_v4_rejects_structural_chunks_in_metadata() {
     for tag in [*b"uIDX", *b"sDEF"] {
         let meta = {
             let mut _m = Metadata::default();
-            _m.chunks = vec![imij::Chunk { tag, data: vec![] }];
+            _m.set_chunks(vec![imij::Chunk { tag, data: vec![] }]);
             _m
         };
         for checksum in [false, true] {
@@ -20,7 +20,10 @@ fn standalone_v4_rejects_structural_chunks_in_metadata() {
             ] {
                 let result = config.with_checksum(checksum).encode_samples(image, &meta);
                 assert!(
-                    matches!(result, Err(imij::Error::InvalidInput(_))),
+                    matches!(
+                        result.as_ref().map_err(|err| err.error()),
+                        Err(imij::Error::InvalidInput(_))
+                    ),
                     "{tag:?}: {result:?}"
                 );
             }
@@ -59,7 +62,10 @@ fn all_native_numeric_types_encode_and_migrate_without_extended_decoder() {
                 assert_eq!(decoded_px, pixels);
             } else {
                 assert!(
-                    matches!(imij::decode(&output), Err(imij::Error::Unsupported(_))),
+                    matches!(
+                        imij::decode(&output).map_err(|err| err.decompose().0),
+                        Err(imij::Error::Unsupported(_))
+                    ),
                     "baseline build must refuse decoding extended sample {sample:?}"
                 );
             }

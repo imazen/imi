@@ -53,7 +53,7 @@ mod tests {
                 let parsed = header(&encoded, 64 << 10).unwrap();
                 assert_eq!(parsed.version, 4);
                 assert_eq!(parsed.info, info);
-                assert_eq!(crate::header(&encoded).unwrap().version, 4);
+                assert_eq!(crate::v1::header(&encoded).unwrap().version, 4);
                 assert!(matches!(header(&encoded, 1), Err(Error::TooLarge)));
                 // The bounded V3 path must retain the exact old header bytes.
             }

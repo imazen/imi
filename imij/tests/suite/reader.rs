@@ -35,7 +35,7 @@ impl Read for Failing {
 
 fn pixels(info: &ImageInfo, seed: u32) -> Vec<u8> {
     let mut s = seed | 1;
-    let (w, h) = (info.width as usize, info.height as usize);
+    let (w, h) = (info.width() as usize, info.height() as usize);
     let rb = info.row_bytes();
     let mut px = vec![0u8; rb * h];
     for y in 0..h {
@@ -48,7 +48,7 @@ fn pixels(info: &ImageInfo, seed: u32) -> Vec<u8> {
             px[y * rb + i] = (base + (s & 15)) as u8;
         }
     }
-    if info.sample == SampleType::F16 {
+    if info.sample() == SampleType::F16 {
         // Finite half floats in [0, 1).
         for c in px.as_chunks_mut::<2>().0 {
             let v = u16::from_ne_bytes([c[0], c[1]]) & 0x3BFF;
@@ -88,8 +88,8 @@ fn check(file: &[u8], what: &str) {
 fn reader_matches_in_memory_decode() {
     let meta = {
         let mut _m = Metadata::default();
-        _m.exif = Some(b"exif".to_vec());
-        _m.orientation = 3;
+        _m.set_exif(Some(b"exif".to_vec()));
+        _m.set_orientation(3);
         _m
     };
     for (w, h) in [(1u32, 1u32), (37, 21), (130, 75)] {
@@ -116,8 +116,8 @@ fn reader_matches_in_memory_decode() {
                 (
                     75.0,
                     imij::ImiEncoderConfig::lossy(75.0)
-                        .tune_lossy(|t| t.color = LossyColor::YCoCg)
-                        .tune_lossy(|t| t.stripe_block_rows = 3),
+                        .tune_lossy(|t| t.set_color(LossyColor::YCoCg))
+                        .tune_lossy(|t| t.set_stripe_block_rows(3)),
                 ),
             ] {
                 let Ok(ly) =
@@ -147,7 +147,7 @@ fn reader_errors() {
         assert!(r.is_err(), "cut at {cut}");
     }
     assert!(matches!(
-        decode_reader(Failing, &Limits::DEFAULT, ok),
+        decode_reader(Failing, &Limits::DEFAULT, ok).map_err(|err| err.decompose().0),
         Err(Error::Read)
     ));
     let tight = {
@@ -156,7 +156,7 @@ fn reader_errors() {
         limits
     };
     assert!(matches!(
-        decode_reader(&f[..], &tight, ok),
+        decode_reader(&f[..], &tight, ok).map_err(|err| err.decompose().0),
         Err(Error::TooLarge)
     ));
     // A callback error stops decoding and is returned.
@@ -167,7 +167,7 @@ fn reader_errors() {
             Ok(())
         }
     });
-    assert_eq!(r.unwrap_err(), Error::InvalidInput("stop"));
+    assert_eq!(r.unwrap_err(), Error::InvalidInput("stop").into());
 }
 
 /// `Limits::max_bytes` bounds the whole decoded buffer, the reader's
@@ -205,6 +205,9 @@ fn max_bytes_refuses_the_reader_before_any_row() {
             rows += 1;
             Ok(())
         });
-        assert_eq!((r.err(), rows), (Some(Error::TooLarge), 0));
+        assert_eq!(
+            (r.err().map(|e| e.decompose().0), rows),
+            (Some(Error::TooLarge), 0)
+        );
     }
 }

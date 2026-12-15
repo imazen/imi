@@ -120,12 +120,12 @@ fn main() {
             Channels::Rgb,
             SampleType::U8,
         );
-        assert_eq!(px.len(), info.row_bytes() * info.height as usize);
+        assert_eq!(px.len(), info.row_bytes() * info.height() as usize);
         for &e in &efforts {
             let mut cfg = imij::ImiEncoderConfig::lossy(quality);
             cfg = cfg.with_effort(e);
             cfg = cfg.tune_lossy(|t| {
-                t.entropy = entropy;
+                t.set_entropy(entropy);
             });
             cfg = cfg.with_threads(threads);
             // Warm up once so the timed encode is not first-touch.
@@ -154,7 +154,7 @@ fn main() {
                 fs::write(Path::new(&out).join(format!("{base}-e{e}.imi")), &enc).unwrap();
             }
             if time_mode {
-                let mpx = info.width as f64 * info.height as f64 * 1e3 / best as f64;
+                let mpx = info.width() as f64 * info.height() as f64 * 1e3 / best as f64;
                 println!("{label}#e{e}: {mpx:.3} Mpx/s bytes={}", enc.len());
             } else {
                 println!("{label}\t{e}\t{}\t{best}", enc.len());

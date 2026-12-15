@@ -11,8 +11,8 @@ fn raw(info: &ImageInfo) -> Vec<u8> {
         0xff80_0000,
         0x0123_4567_89ab_cdef,
     ];
-    (0..info.width as usize * info.height as usize * info.channels.count())
-        .flat_map(|i| words[i % words.len()].to_ne_bytes()[..info.sample.bytes()].to_vec())
+    (0..info.width() as usize * info.height() as usize * info.channels().count())
+        .flat_map(|i| words[i % words.len()].to_ne_bytes()[..info.sample().bytes()].to_vec())
         .collect()
 }
 fn config() -> ImiEncoderConfig {
@@ -46,7 +46,7 @@ fn native_models_preserve_all_storage_bits_and_routes() {
             let info = ImageInfo::new(19, 7, channels, sample);
             let pixels = raw(&info);
             let stride = info.row_bytes() + sample.bytes() * 3;
-            let mut padded = vec![0xee; stride * info.height as usize];
+            let mut padded = vec![0xee; stride * info.height() as usize];
             for (y, row) in pixels.chunks_exact(info.row_bytes()).enumerate() {
                 padded[y * stride..y * stride + row.len()].copy_from_slice(row);
             }
@@ -101,14 +101,16 @@ fn native_model_admission_precedes_output_and_lossy_transform() {
                 calls += 1;
                 Ok(())
             }),
-            Err(Error::Corrupt("pixel model needs its feature"))
+            Err(Error::Corrupt("pixel model needs its feature").into())
         );
         assert_eq!(calls, 0);
         assert!(matches!(
-            imij::ImiEncoderConfig::lossy(80.0).encode_samples(
-                imij::ImageRef::new(&pixels, info.row_bytes(), &info),
-                &Metadata::default()
-            ),
+            imij::ImiEncoderConfig::lossy(80.0)
+                .encode_samples(
+                    imij::ImageRef::new(&pixels, info.row_bytes(), &info),
+                    &Metadata::default()
+                )
+                .map_err(|err| err.decompose().0),
             Err(Error::Unsupported(_))
         ));
     }
@@ -132,8 +134,8 @@ fn cmyk_black_is_color_and_native_models_keep_grouped_plane_components() {
             ids.push(
                 builder
                     .add_plane(
-                        PlaneDescriptor::new(format!("c{component}"), info.sample)
-                            .with_cicp(info.cicp),
+                        PlaneDescriptor::new(format!("c{component}"), info.sample())
+                            .with_cicp(info.cicp()),
                     )
                     .unwrap(),
             );

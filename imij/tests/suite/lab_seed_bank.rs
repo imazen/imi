@@ -37,12 +37,12 @@ fn registered_bank_registers_once_and_seeds_standalone_lossless() {
         .collect();
     let info = ImageInfo::new(w, h, Channels::Rgb, SampleType::U8);
     let off = imij::ImiEncoderConfig::default().tune_lossless(|t| {
-        t.allow_rans_v2 = false;
-        t.allow_zstd_groups = false;
+        t.set_allow_rans_v2(false);
+        t.set_allow_zstd_groups(false);
     });
     let mut on = off.clone();
     on = on.tune_lossless(|t| {
-        t.seed_bank = u64::from(ID);
+        t.set_seed_bank(u64::from(ID));
     });
     let a = off
         .encode_samples(
@@ -90,7 +90,7 @@ fn full_width_bank_ids_roundtrip_without_masking_or_policy_bits() {
         u64::MAX,
     ];
     let info = ImageInfo::new(96, 64, Channels::Rgb, SampleType::U8);
-    let pixels: Vec<u8> = (0..info.row_bytes() * info.height as usize)
+    let pixels: Vec<u8> = (0..info.row_bytes() * info.height() as usize)
         .map(|i| ((i * 37 + i / 17) ^ (i / 193)) as u8)
         .collect();
     for id in ids {
@@ -105,10 +105,10 @@ fn full_width_bank_ids_roundtrip_without_masking_or_policy_bits() {
             let cfg = imij::ImiEncoderConfig::lossy(5.0)
                 .with_effort(0.0)
                 .tune_lossy(|t| {
-                    t.entropy = entropy;
+                    t.set_entropy(entropy);
                     t.set_aq_gamma(0.0);
-                    t.exact_blocks = Some(0.0);
-                    t.lab.seed_bank = id;
+                    t.set_exact_blocks(Some(0.0));
+                    t.lab_mut().seed_bank = id;
                 });
             let file = cfg
                 .encode_samples(
@@ -121,7 +121,7 @@ fn full_width_bank_ids_roundtrip_without_masking_or_policy_bits() {
             assert_ne!(scope, 0);
             let unseeded = cfg
                 .clone()
-                .tune_lossy(|t| t.lab.seed_bank = 0)
+                .tune_lossy(|t| t.lab_mut().seed_bank = 0)
                 .encode_samples(
                     imij::ImageRef::new(&pixels, info.row_bytes(), &info),
                     &Metadata::default(),
@@ -134,9 +134,9 @@ fn full_width_bank_ids_roundtrip_without_masking_or_policy_bits() {
             let expected = imij::decode(&unseeded).unwrap().1;
             for threads in [1, 2, 4, 8] {
                 let stride = info.row_bytes() + 13;
-                let mut out = vec![0xa7; stride * info.height as usize];
+                let mut out = vec![0xa7; stride * info.height() as usize];
                 imij::decode_into_threads(&file, &mut out, stride, threads).unwrap();
-                for y in 0..info.height as usize {
+                for y in 0..info.height() as usize {
                     assert_eq!(
                         &out[y * stride..y * stride + info.row_bytes()],
                         &expected[y * info.row_bytes()..(y + 1) * info.row_bytes()]
@@ -150,10 +150,10 @@ fn full_width_bank_ids_roundtrip_without_masking_or_policy_bits() {
             }
         }
         let off = imij::ImiEncoderConfig::lossless().tune_lossless(|t| {
-            t.allow_rans_v2 = false;
-            t.allow_zstd_groups = false;
+            t.set_allow_rans_v2(false);
+            t.set_allow_zstd_groups(false);
         });
-        let on = off.clone().tune_lossless(|t| t.seed_bank = id);
+        let on = off.clone().tune_lossless(|t| t.set_seed_bank(id));
         let a = off
             .encode_samples(
                 imij::ImageRef::new(&pixels, info.row_bytes(), &info),

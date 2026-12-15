@@ -988,9 +988,9 @@ mod tests {
             source.extend_from_slice(&original[body_start..body_end]);
             source.extend_from_slice(&extensions);
             source.extend_from_slice(&original[body_end..]);
-            assert_eq!(crate::decode(&source).unwrap().1, pixels);
+            assert_eq!(crate::v1::decode(&source).unwrap().1, pixels);
             let finished = finish_file(source, Some(HashAlgorithm::Xxh3_128)).unwrap();
-            assert_eq!(crate::decode(&finished).unwrap().1, pixels);
+            assert_eq!(crate::v1::decode(&finished).unwrap().1, pixels);
             let mut r = ByteReader::new(&finished[8..]);
             let written_n = r.var_usize().unwrap();
             let written_start = 8 + r.pos;
@@ -1013,14 +1013,14 @@ mod tests {
             without_table.extend_from_slice(&finished[chunk_start + c.pos..]);
             let remuxed = refinish(without_table).unwrap();
             assert_eq!(remuxed, finished);
-            assert_eq!(crate::decode(&remuxed).unwrap().1, pixels);
+            assert_eq!(crate::v1::decode(&remuxed).unwrap().1, pixels);
 
             // Strict ordering must still reject an extension moved after id 10.
             let checksum_at = written_start + n + insert_offset;
             let mut unordered = finished.clone();
             unordered[checksum_at] = 10;
             assert_eq!(
-                crate::header(&unordered).err(),
+                crate::v1::header(&unordered).err(),
                 Some(Error::Corrupt("header records out of order"))
             );
         }

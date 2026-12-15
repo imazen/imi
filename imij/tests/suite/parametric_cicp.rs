@@ -225,7 +225,7 @@ fn parametric_cicp_all_five_bits_roundtrip_and_authoritative_icc() {
     // 1. Adobe RGB (custom primaries + custom gamma 563/256) with CP=2, TC=2.
     {
         let mut info = ImageInfo::new(4, 3, Channels::Rgb, SampleType::U8);
-        info.cicp = Cicp::UNSPECIFIED;
+        info.set_cicp(Cicp::UNSPECIFIED);
         let param = ParametricCicp::from_custom_primaries(CustomPrimaries::ADOBE_RGB)
             .with_custom_gamma(Gamma::ADOBE_RGB);
         info.set_parametric_cicp(Some(param));
@@ -233,7 +233,7 @@ fn parametric_cicp_all_five_bits_roundtrip_and_authoritative_icc() {
         let file = ImiEncoderConfig::default()
             .encode_samples(ImageRef::new(&px_rgb, info.row_bytes(), &info), &{
                 let mut _m = Metadata::default();
-                _m.icc = Some(vec![0x55; 32]);
+                _m.set_icc(Some(vec![0x55; 32]));
                 _m
             })
             .unwrap();
@@ -285,12 +285,12 @@ fn parametric_cicp_all_five_bits_roundtrip_and_authoritative_icc() {
         (11, 2, ParametricCicp::from_gamma(Gamma::DCI_2_6)),
     ] {
         let mut info = ImageInfo::new(4, 3, Channels::Rgb, SampleType::U8);
-        info.cicp = Cicp {
+        info.set_cicp(Cicp {
             color_primaries: cp,
             transfer_characteristics: tc,
             matrix_coefficients: 0,
             full_range: true,
-        };
+        });
         info.set_parametric_cicp(Some(param));
         let file = ImiEncoderConfig::default()
             .encode_samples(
@@ -316,7 +316,7 @@ fn parametric_cicp_all_five_bits_roundtrip_and_authoritative_icc() {
         HlgRendering::new(600.0, 0.05, 1.15).unwrap(),
     ] {
         let mut info = ImageInfo::new(4, 3, Channels::Rgb, SampleType::U8);
-        info.cicp = Cicp::BT2100_HLG;
+        info.set_cicp(Cicp::BT2100_HLG);
         info.set_parametric_cicp(Some(ParametricCicp::from_hlg_rendering(hlg)));
         let file = ImiEncoderConfig::default()
             .encode_samples(
@@ -339,12 +339,12 @@ fn parametric_cicp_all_five_bits_roundtrip_and_authoritative_icc() {
         Chromaticity::new(0.33, 0.34).unwrap(),
     ] {
         let mut xyz_info = ImageInfo::new(4, 3, Channels::Rgb, SampleType::U8);
-        xyz_info.cicp = Cicp {
+        xyz_info.set_cicp(Cicp {
             color_primaries: 10,
             transfer_characteristics: 8,
             matrix_coefficients: 0,
             full_range: true,
-        };
+        });
         xyz_info.set_parametric_cicp(Some(ParametricCicp::from_white_point(wp)));
         let file = ImiEncoderConfig::default()
             .encode_samples(
@@ -365,12 +365,12 @@ fn parametric_cicp_all_five_bits_roundtrip_and_authoritative_icc() {
         );
 
         let mut gray_info = ImageInfo::new(4, 3, Channels::Gray, SampleType::U8);
-        gray_info.cicp = Cicp {
+        gray_info.set_cicp(Cicp {
             color_primaries: 2,
             transfer_characteristics: 13,
             matrix_coefficients: 0,
             full_range: true,
-        };
+        });
         gray_info.set_parametric_cicp(Some(ParametricCicp::from_white_point(wp)));
         let gfile = ImiEncoderConfig::default()
             .encode_samples(
@@ -417,7 +417,7 @@ fn parametric_cicp_all_five_bits_roundtrip_and_authoritative_icc() {
             assert!(hdr.features.contains(Feature::ParametricCicp));
             let (dec_info, dec_px) = imij::decode(&file).unwrap();
             assert_eq!(dec_px, *px);
-            assert_eq!(dec_info.channels, ch);
+            assert_eq!(dec_info.channels(), ch);
             assert_eq!(
                 dec_info.parametric_cicp().unwrap().perceptual_space(),
                 Some(space)
@@ -439,7 +439,7 @@ fn parametric_cicp_negative_validation() {
 
     // 1. Missing Feature::ParametricCicp gate -> Corrupt.
     let mut adobe_info = ImageInfo::new(4, 3, Channels::Rgb, SampleType::U8);
-    adobe_info.cicp = Cicp::UNSPECIFIED;
+    adobe_info.set_cicp(Cicp::UNSPECIFIED);
     adobe_info.set_parametric_cicp(Some(ParametricCicp::from_custom_primaries(
         CustomPrimaries::ADOBE_RGB,
     )));
@@ -452,19 +452,22 @@ fn parametric_cicp_negative_validation() {
     let hdr_bits = imij::header(&adobe_file).unwrap().features.bits();
     let stripped_feat = patch_header_record(&adobe_file, 999, None, Some(hdr_bits & !(1u64 << 37)));
     assert!(matches!(
-        imij::header(&stripped_feat),
+        imij::header(&stripped_feat).map_err(|err| err.decompose().0),
         Err(Error::Corrupt(_))
     ));
 
     let with_feat37 = Some(hdr_bits | (1u64 << 37));
     // 2. flags == 0 -> Corrupt.
     let bad_empty = patch_header_record(&base_rgb, 31, Some(&[0]), with_feat37);
-    assert!(matches!(imij::header(&bad_empty), Err(Error::Corrupt(_))));
+    assert!(matches!(
+        imij::header(&bad_empty).map_err(|err| err.decompose().0),
+        Err(Error::Corrupt(_))
+    ));
 
     // 3. Unknown flag bit (0x20) -> Unsupported.
     let bad_flag = patch_header_record(&base_rgb, 31, Some(&[0x20]), with_feat37);
     assert!(matches!(
-        imij::header(&bad_flag),
+        imij::header(&bad_flag).map_err(|err| err.decompose().0),
         Err(Error::Unsupported(_))
     ));
 
@@ -473,7 +476,9 @@ fn parametric_cicp_negative_validation() {
     gamma_payload.extend_from_slice(&2.2f32.to_be_bytes());
     gamma_payload.push(0x00); // trailing byte
     let mut tc2_info = ImageInfo::new(4, 3, Channels::Rgb, SampleType::U8);
-    tc2_info.cicp.transfer_characteristics = 2;
+    let mut cicp = tc2_info.cicp();
+    cicp.transfer_characteristics = 2;
+    tc2_info.set_cicp(cicp);
     let tc2_file = ImiEncoderConfig::default()
         .encode_samples(
             ImageRef::new(&px, tc2_info.row_bytes(), &tc2_info),
@@ -481,7 +486,10 @@ fn parametric_cicp_negative_validation() {
         )
         .unwrap();
     let bad_trail = patch_header_record(&tc2_file, 31, Some(&gamma_payload), with_feat37);
-    assert!(matches!(imij::header(&bad_trail), Err(Error::Corrupt(_))));
+    assert!(matches!(
+        imij::header(&bad_trail).map_err(|err| err.decompose().0),
+        Err(Error::Corrupt(_))
+    ));
 
     // 5. Mutual exclusions: bit0 + bit3, bit1 + bit2, bit4 + bit0 -> Corrupt.
     let mut b0_b3 = vec![0x01 | 0x08];
@@ -493,7 +501,8 @@ fn parametric_cicp_negative_validation() {
             31,
             Some(&b0_b3),
             with_feat37
-        )),
+        ))
+        .map_err(|err| err.decompose().0),
         Err(Error::Corrupt(_))
     ));
     let mut b1_b2 = vec![0x02 | 0x04];
@@ -505,7 +514,8 @@ fn parametric_cicp_negative_validation() {
             31,
             Some(&b1_b2),
             with_feat37
-        )),
+        ))
+        .map_err(|err| err.decompose().0),
         Err(Error::Corrupt(_))
     ));
 
@@ -518,7 +528,8 @@ fn parametric_cicp_negative_validation() {
             31,
             Some(&cp_rec),
             with_feat37
-        )),
+        ))
+        .map_err(|err| err.decompose().0),
         Err(Error::Corrupt(_))
     ));
     let mut g_rec = vec![0x02];
@@ -529,7 +540,8 @@ fn parametric_cicp_negative_validation() {
             31,
             Some(&g_rec),
             with_feat37
-        )),
+        ))
+        .map_err(|err| err.decompose().0),
         Err(Error::Corrupt(_))
     ));
     let mut hlg_rec = vec![0x04];
@@ -540,7 +552,8 @@ fn parametric_cicp_negative_validation() {
             31,
             Some(&hlg_rec),
             with_feat37
-        )),
+        ))
+        .map_err(|err| err.decompose().0),
         Err(Error::Corrupt(_))
     ));
 
@@ -572,21 +585,26 @@ fn parametric_cicp_negative_validation() {
     let p_bits = imij::header(&p_file).unwrap().features.bits();
     let bad_ps = patch_header_record(&p_file, 31, Some(&[0x10, 7]), Some(p_bits));
     assert!(matches!(
-        imij::header(&bad_ps),
+        imij::header(&bad_ps).map_err(|err| err.decompose().0),
         Err(Error::Unsupported("unknown perceptual color space"))
     ));
     // Perceptual channels without HEADER_PARAMETRIC_CICP -> Corrupt.
     let missing_ps = patch_header_record(&p_file, 31, None, Some(p_bits));
-    assert!(matches!(imij::header(&missing_ps), Err(Error::Corrupt(_))));
+    assert!(matches!(
+        imij::header(&missing_ps).map_err(|err| err.decompose().0),
+        Err(Error::Corrupt(_))
+    ));
 
     // 9. Scalar/Cmyk/Oklab reject HEADER_PARAMETRIC_CICP.
     let s_info = ImageInfo::new(4, 3, Channels::Scalar, SampleType::U8)
         .with_parametric_cicp(ParametricCicp::from_gamma(Gamma::GAMMA_2_2));
     assert!(matches!(
-        ImiEncoderConfig::default().encode_samples(
-            ImageRef::new(&[0u8; 12], s_info.row_bytes(), &s_info),
-            &Metadata::default(),
-        ),
+        ImiEncoderConfig::default()
+            .encode_samples(
+                ImageRef::new(&[0u8; 12], s_info.row_bytes(), &s_info),
+                &Metadata::default(),
+            )
+            .map_err(|err| err.decompose().0),
         Err(Error::InvalidInput(_))
     ));
 }
@@ -620,7 +638,7 @@ fn gain_map_and_planeset_parametric_cicp_parity() {
     let alt_param = ParametricCicp::from_custom_primaries(CustomPrimaries::ACES_AP0);
     let meta = {
         let mut _m = Metadata::default();
-        _m.gain_map = Some(GainMap {
+        _m.set_gain_map(Some(GainMap {
             params: params.clone(),
             alt_cicp: Some(Cicp {
                 color_primaries: 2,
@@ -631,14 +649,14 @@ fn gain_map_and_planeset_parametric_cicp_parity() {
             alt_parametric_cicp: Some(alt_param),
             alt_icc: Some(vec![1, 2, 3, 4]),
             image: gm_img.clone(),
-        });
+        }));
         _m
     };
     let encoded = ImiEncoderConfig::default()
         .encode_samples(ImageRef::new(&px, base_info.row_bytes(), &base_info), &meta)
         .unwrap();
     let (_, probed_meta) = imij::probe(&encoded).unwrap();
-    let gm = probed_meta.gain_map.unwrap();
+    let gm = probed_meta.gain_map().unwrap();
     assert_eq!(
         gm.alt_parametric_cicp
             .unwrap()
@@ -665,7 +683,10 @@ fn gain_map_and_planeset_parametric_cicp_parity() {
     bad_gmap.extend_from_slice(&gm_img);
     gmap_chunk.1 = bad_gmap;
     let bad_file = common::join(&head, &chunks, false);
-    assert!(matches!(imij::probe(&bad_file), Err(Error::Corrupt(_))));
+    assert!(matches!(
+        imij::probe(&bad_file).map_err(|err| err.decompose().0),
+        Err(Error::Corrupt(_))
+    ));
 
     // PlaneSet per-plane parametric_cicp + YCbCr-role planes with MC != 0.
     let mut pb = imij::planes::PlaneSetBuilder::new(&gm_img).unwrap();
@@ -760,8 +781,8 @@ fn header_resource_hint_roundtrip_admission_and_anti_deception() {
     let compact_file = ImiEncoderConfig::default()
         .encode_samples(ImageRef::new(&px, info.row_bytes(), &info), &{
             let mut _m = Metadata::default();
-            _m.icc = Some(vec![1u8; 128]);
-            _m.resource_hint = Some(compact_hint);
+            _m.set_icc(Some(vec![1u8; 128]));
+            _m.set_resource_hint(Some(compact_hint));
             _m
         })
         .unwrap();
@@ -770,7 +791,7 @@ fn header_resource_hint_roundtrip_admission_and_anti_deception() {
         Some(compact_hint)
     );
     assert_eq!(
-        imij::probe(&compact_file).unwrap().1.resource_hint,
+        imij::probe(&compact_file).unwrap().1.resource_hint(),
         Some(compact_hint)
     );
 
@@ -781,8 +802,8 @@ fn header_resource_hint_roundtrip_admission_and_anti_deception() {
         .with_profile_tier(ResourceProfileTier::Extended);
     let meta = {
         let mut _m = Metadata::default();
-        _m.icc = Some(vec![1u8; 128]);
-        _m.resource_hint = Some(hint);
+        _m.set_icc(Some(vec![1u8; 128]));
+        _m.set_resource_hint(Some(hint));
         _m
     };
     let file = ImiEncoderConfig::default()
@@ -791,13 +812,13 @@ fn header_resource_hint_roundtrip_admission_and_anti_deception() {
     let hdr = imij::header(&file).unwrap();
     assert_eq!(hdr.resource_hint, Some(hint));
     // Default probe uses WebUntrusted 16 MiB budget -> O(1) TooLarge!
-    assert_eq!(imij::probe(&file), Err(Error::TooLarge));
+    assert_eq!(imij::probe(&file), Err(Error::TooLarge.into()));
 
     // 2. O(1) header-time Error::TooLarge under WebUntrusted, passes under LocalTrusted / Unbounded.
     let mut web_session = DecodeSession::new(
         DecodePolicy::default().with_security_profile(SecurityProfile::WebUntrusted),
     );
-    assert_eq!(web_session.decode(&file), Err(Error::TooLarge));
+    assert_eq!(web_session.decode(&file), Err(Error::TooLarge.into()));
     // Verify O(1) rejection happened before reading any metadata chunk!
     assert_eq!(web_session.usage().chunks, 0);
     assert_eq!(web_session.usage().metadata_bytes, 0);
@@ -817,14 +838,14 @@ fn header_resource_hint_roundtrip_admission_and_anti_deception() {
     let mut cbor_session = DecodeSession::new(DecodePolicy::default().with_metadata_limits(
         MetadataLimits::from_profile(SecurityProfile::LocalTrusted).with_max_cbor_depth(16),
     ));
-    assert_eq!(cbor_session.decode(&file), Err(Error::TooLarge));
+    assert_eq!(cbor_session.decode(&file), Err(Error::TooLarge.into()));
     assert_eq!(cbor_session.usage().chunks, 0);
 
     // 3. Anti-deception: understated total_metadata_raw_bytes -> Error::Corrupt!
     let deceptive_total = {
         let mut _m = Metadata::default();
-        _m.icc = Some(vec![7u8; 256]);
-        _m.resource_hint = Some(ResourceHint::new().with_total_metadata_raw_bytes(100));
+        _m.set_icc(Some(vec![7u8; 256]));
+        _m.set_resource_hint(Some(ResourceHint::new().with_total_metadata_raw_bytes(100)));
         _m
     };
     let deceptive_file = ImiEncoderConfig::default()
@@ -834,26 +855,27 @@ fn header_resource_hint_roundtrip_admission_and_anti_deception() {
         )
         .unwrap();
     assert!(matches!(
-        imij::decode(&deceptive_file),
+        imij::decode(&deceptive_file).map_err(|err| err.decompose().0),
         Err(Error::Corrupt("metadata exceeds header resource hint"))
     ));
     let mut sess = DecodeSession::new(
         DecodePolicy::default().with_security_profile(SecurityProfile::Unbounded),
     );
     assert!(matches!(
-        sess.decode(&deceptive_file),
+        sess.decode(&deceptive_file)
+            .map_err(|err| err.decompose().0),
         Err(Error::Corrupt("metadata exceeds header resource hint"))
     ));
 
     // Anti-deception: understated max_single_metadata_raw_bytes -> Error::Corrupt!
     let deceptive_single = {
         let mut _m = Metadata::default();
-        _m.icc = Some(vec![7u8; 200]);
-        _m.resource_hint = Some(
+        _m.set_icc(Some(vec![7u8; 200]));
+        _m.set_resource_hint(Some(
             ResourceHint::new()
                 .with_total_metadata_raw_bytes(500)
                 .with_max_single_metadata_raw_bytes(100),
-        );
+        ));
         _m
     };
     let deceptive_single_file = ImiEncoderConfig::default()
@@ -863,7 +885,7 @@ fn header_resource_hint_roundtrip_admission_and_anti_deception() {
         )
         .unwrap();
     assert!(matches!(
-        imij::decode(&deceptive_single_file),
+        imij::decode(&deceptive_single_file).map_err(|err| err.decompose().0),
         Err(Error::Corrupt("metadata exceeds header resource hint"))
     ));
 
@@ -879,28 +901,28 @@ fn header_resource_hint_roundtrip_admission_and_anti_deception() {
     smdt_payload.extend_from_slice(&[0x81, 0x81, 0x81, 0x81, 0x00]);
     let smdt_meta = {
         let mut _m = Metadata::default();
-        _m.resource_hint = Some(ResourceHint::new().with_max_cbor_depth(2));
-        _m.chunks = vec![imij::Chunk {
+        _m.set_resource_hint(Some(ResourceHint::new().with_max_cbor_depth(2)));
+        _m.set_chunks(vec![imij::Chunk {
             tag: *b"sMDT",
             data: smdt_payload.clone(),
-        }];
+        }]);
         _m
     };
     let bad_cbor_file = ImiEncoderConfig::default()
         .encode_samples(ImageRef::new(&px, info.row_bytes(), &info), &smdt_meta)
         .unwrap();
     assert!(matches!(
-        imij::decode(&bad_cbor_file),
+        imij::decode(&bad_cbor_file).map_err(|err| err.decompose().0),
         Err(Error::Corrupt("metadata exceeds header resource hint"))
     ));
     // Truthful max_cbor_depth = 4 passes cleanly.
     let ok_cbor_meta = {
         let mut _m = Metadata::default();
-        _m.resource_hint = Some(ResourceHint::new().with_max_cbor_depth(4));
-        _m.chunks = vec![imij::Chunk {
+        _m.set_resource_hint(Some(ResourceHint::new().with_max_cbor_depth(4)));
+        _m.set_chunks(vec![imij::Chunk {
             tag: *b"sMDT",
             data: smdt_payload,
-        }];
+        }]);
         _m
     };
     let ok_cbor_file = ImiEncoderConfig::default()
@@ -917,27 +939,32 @@ fn header_resource_hint_roundtrip_admission_and_anti_deception() {
         .unwrap();
     // flags == 0 -> Corrupt.
     assert!(matches!(
-        imij::header(&patch_header_record(&plain, 8, Some(&[0]), None)),
+        imij::header(&patch_header_record(&plain, 8, Some(&[0]), None))
+            .map_err(|err| err.decompose().0),
         Err(Error::Corrupt(_))
     ));
     // flags & !0x0F != 0 -> Unsupported.
     assert!(matches!(
-        imij::header(&patch_header_record(&plain, 8, Some(&[0x10]), None)),
+        imij::header(&patch_header_record(&plain, 8, Some(&[0x10]), None))
+            .map_err(|err| err.decompose().0),
         Err(Error::Unsupported(_))
     ));
     // profile_tier > 2 -> Unsupported.
     assert!(matches!(
-        imij::header(&patch_header_record(&plain, 8, Some(&[0x08, 3]), None)),
+        imij::header(&patch_header_record(&plain, 8, Some(&[0x08, 3]), None))
+            .map_err(|err| err.decompose().0),
         Err(Error::Unsupported(_))
     ));
     // Trailing byte -> Corrupt.
     assert!(matches!(
-        imij::header(&patch_header_record(&plain, 8, Some(&[0x08, 0, 0]), None)),
+        imij::header(&patch_header_record(&plain, 8, Some(&[0x08, 0, 0]), None))
+            .map_err(|err| err.decompose().0),
         Err(Error::Corrupt(_))
     ));
     // max_single > total -> Corrupt.
     assert!(matches!(
-        imij::header(&patch_header_record(&plain, 8, Some(&[0x03, 10, 20]), None)),
+        imij::header(&patch_header_record(&plain, 8, Some(&[0x03, 10, 20]), None))
+            .map_err(|err| err.decompose().0),
         Err(Error::Corrupt(_))
     ));
 }

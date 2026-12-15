@@ -30,9 +30,6 @@
 //! Lab variants that did not qualify (trellis-aware pricing, more passes)
 //! are not ported; the study's README records them.
 
-#[cfg(not(feature = "std"))]
-use num_traits::Float as _;
-
 mod classic;
 mod coder;
 mod rdo;

@@ -30,16 +30,16 @@ fn main() {
     }
     let info = imij::ImageInfo::new(w, h, imij::Channels::Rgb, imij::SampleType::U8);
     let mut c = imij::ImiEncoderConfig::lossy(q)
-        .tune_lossy(|t| t.color = imij::LossyColor::Xyb)
-        .tune_lossy(|t| t.entropy = imij::LossyEntropy::RunLevel)
+        .tune_lossy(|t| t.set_color(imij::LossyColor::Xyb))
+        .tune_lossy(|t| t.set_entropy(imij::LossyEntropy::RunLevel))
         .with_effort(effort)
         .with_threads(env_or("COEFGAP_ENC_THREADS", 4));
     c = c.tune_lossy(|t| {
-        t.stripe_block_rows = a.get(8).map_or(0, |v| v.parse().unwrap());
+        t.set_stripe_block_rows(a.get(8).map_or(0, |v| v.parse().unwrap()));
     });
     if env_or("COEFGAP_SEEDS", 1) == 0 {
         c = c.tune_lossy(|t| {
-            t.lab.seed_bank = 0;
+            t.lab_mut().seed_bank = 0;
         });
     }
     if let Ok(t) = std::env::var("COEFGAP_TIER") {

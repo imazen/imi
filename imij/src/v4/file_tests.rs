@@ -73,7 +73,7 @@ fn numeric_files_preserve_native_bits_metadata_and_strides() {
                             encode_numeric(info.clone(), &pixels, stride, &meta, &cfg, spatial)
                                 .unwrap();
                         assert_eq!(header(&bytes, 64 << 10).unwrap().version, 4);
-                        assert_eq!(crate::header(&bytes).unwrap().version, 4);
+                        assert_eq!(crate::v1::header(&bytes).unwrap().version, 4);
                         let session = DecodeSession::new(DecodePolicy::default());
                         let file = NumericFile::open(&bytes, spatial.limits, &session).unwrap();
                         let out_stride = row + 17;

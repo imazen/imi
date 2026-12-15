@@ -24,12 +24,12 @@ fn main() {
         for q in [1.0, 5.0, 12.0, 30.0, 70.0, 100.0] {
             let base = decode(
                 &imij::ImiEncoderConfig::lossy(q)
-                    .tune_lossy(|t| t.color = color)
+                    .tune_lossy(|t| t.set_color(color))
                     .with_effort(8.99),
             );
             for effort in [0.0, 5.0, 7.5, 8.99, 9.0, 9.9, 10.0] {
                 let cfg = imij::ImiEncoderConfig::lossy(q)
-                    .tune_lossy(|t| t.color = color)
+                    .tune_lossy(|t| t.set_color(color))
                     .with_effort(effort);
                 let got = decode(&cfg);
                 let different = got.iter().zip(&base).filter(|(a, b)| a != b).count();
@@ -41,7 +41,7 @@ fn main() {
                 {
                     let mut cfg = cfg.clone();
                     cfg = cfg.tune_lossy(|t| {
-                        t.lab.trellis = Some(imij::LossyTrellis {
+                        t.lab_mut().trellis = Some(imij::LossyTrellis {
                             passes: 0,
                             ..Default::default()
                         });
@@ -58,12 +58,15 @@ fn main() {
                 let target = LossyQuality::Ssim2(70.0);
                 let a = imij::ImiEncoderConfig::lossy(90.0)
                     .with_quality(target)
-                    .tune_lossy(|t| t.color = color)
+                    .tune_lossy(|t| t.set_color(color))
                     .with_effort(effort);
-                let b =
-                    imij::ImiEncoderConfig::lossy(target.to_scale(color, info.width, info.height))
-                        .tune_lossy(|t| t.color = color)
-                        .with_effort(effort);
+                let b = imij::ImiEncoderConfig::lossy(target.to_scale(
+                    color,
+                    info.width(),
+                    info.height(),
+                ))
+                .tune_lossy(|t| t.set_color(color))
+                .with_effort(effort);
                 assert_eq!(encode(&a), encode(&b));
             }
         }
@@ -75,11 +78,11 @@ fn main() {
         for q in [1.0, 5.0, 12.0, 30.0, 70.0, 100.0] {
             for effort in [7.5, 9.0, 9.9, 10.0] {
                 let cfg = imij::ImiEncoderConfig::lossy(q)
-                    .tune_lossy(|t| t.color = color)
+                    .tune_lossy(|t| t.set_color(color))
                     .with_effort(effort);
-                let base = decode(&cfg.clone().tune_lossy(|t| t.stripe_block_rows = 8));
+                let base = decode(&cfg.clone().tune_lossy(|t| t.set_stripe_block_rows(8)));
                 for rows in [1, 2, 8] {
-                    let got = decode(&cfg.clone().tune_lossy(|t| t.stripe_block_rows = rows));
+                    let got = decode(&cfg.clone().tune_lossy(|t| t.set_stripe_block_rows(rows)));
                     let different = got.iter().zip(&base).filter(|(a, b)| a != b).count();
                     println!(
                         "{color:?}\t{q}\t{effort}\t{rows}\t{different}\t{}",

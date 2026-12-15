@@ -29,10 +29,10 @@ fn prepare(dir: &Path) {
                 {
                     let mut cfg = imij::ImiEncoderConfig::default();
                     cfg = cfg.tune_lossless(|t| {
-                        t.lanes = Some(lanes);
+                        t.set_lanes(Some(lanes));
                     });
                     cfg = cfg.tune_lossless(|t| {
-                        t.palette = false;
+                        t.set_palette(false);
                     });
                     cfg = cfg.with_column_groups(Some(0));
                     cfg
@@ -67,11 +67,11 @@ fn prepare(dir: &Path) {
                 {
                     let mut cfg = imij::ImiEncoderConfig::default();
                     cfg = cfg.tune_lossless(|t| {
-                        t.stripe_rows = Some(if tiny { 1 } else { 64 });
+                        t.set_stripe_rows(Some(if tiny { 1 } else { 64 }));
                     });
                     cfg = cfg.with_column_groups(Some(if tiny { 1 } else { 0 }));
                     cfg = cfg.tune_lossless(|t| {
-                        t.palette = false;
+                        t.set_palette(false);
                     });
                     cfg
                 },
@@ -82,12 +82,14 @@ fn prepare(dir: &Path) {
         let info = ImageInfo::new(1, 1, Channels::Gray, SampleType::U8);
         let meta = {
             let mut _m = Metadata::default();
-            _m.chunks = (0..count)
-                .map(|_| Chunk {
-                    tag: *b"teST",
-                    data: vec![0; 64],
-                })
-                .collect();
+            _m.set_chunks(
+                (0..count)
+                    .map(|_| Chunk {
+                        tag: *b"teST",
+                        data: vec![0; 64],
+                    })
+                    .collect(),
+            );
             _m
         };
         let file = imij::ImiEncoderConfig::default()
@@ -107,7 +109,7 @@ fn main() {
             let expected = info.checked_buffer_len().unwrap();
             let limits = {
                 let mut limits = Limits::DEFAULT;
-                limits.max_pixels = info.width as u64 * info.height as u64;
+                limits.max_pixels = info.width() as u64 * info.height() as u64;
                 // 256 permits the tiny metadata fixture's model/record reads.
                 limits.max_bytes = (expected as u64).max(256);
                 limits
@@ -125,7 +127,7 @@ fn main() {
                         Ok(())
                     })
                     .unwrap();
-                    retained_metadata = meta.chunks.iter().map(|c| c.data.len()).sum();
+                    retained_metadata = meta.chunks().iter().map(|c| c.data.len()).sum();
                 }
                 "stream" => {
                     let mut decoder = StreamDecoder::new(&file).unwrap();

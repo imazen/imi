@@ -76,18 +76,18 @@ fn main() {
                     ),
                 ] {
                     let mut cfg = imij::ImiEncoderConfig::lossy(q)
-                        .tune_lossy(|t| t.color = color)
+                        .tune_lossy(|t| t.set_color(color))
                         .with_effort(10.0)
-                        .tune_lossy(|t| t.stripe_block_rows = 8);
+                        .tune_lossy(|t| t.set_stripe_block_rows(8));
                     if let Some(speed) = speed {
                         // The tier's own stripe heights.
                         cfg = cfg.with_decode_speed(speed);
                         cfg = cfg.tune_lossy(|t| {
-                            t.stripe_block_rows = 0;
+                            t.set_stripe_block_rows(0);
                         });
                     }
                     cfg = cfg.tune_lossy(|t| {
-                        t.lab.trellis = trellis;
+                        t.lab_mut().trellis = trellis;
                     });
                     let t = Instant::now();
                     let file = cfg

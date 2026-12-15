@@ -25,7 +25,7 @@ fn routes(file: &[u8], info: &ImageInfo, raw: &[u8]) {
     assert_eq!(decode(file).unwrap(), (info.clone(), raw.to_vec()));
     let stride = info.row_bytes() + 7;
     for threads in [1, 2, 4, 8] {
-        let mut out = vec![0xa5; stride * info.height as usize];
+        let mut out = vec![0xa5; stride * info.height() as usize];
         #[cfg(feature = "std")]
         decode_into_threads(file, &mut out, stride, threads).unwrap();
         #[cfg(not(feature = "std"))]
@@ -53,7 +53,7 @@ fn routes(file: &[u8], info: &ImageInfo, raw: &[u8]) {
     let mut session = DecodeSession::new(DecodePolicy::default());
     assert_eq!(session.decode(file).unwrap().1, raw);
     let mut region = RegionReader::open(SliceReader::new(file)).unwrap();
-    let rect = Rect::new(1, 1, info.width - 2, info.height - 2);
+    let rect = Rect::new(1, 1, info.width() - 2, info.height() - 2);
     let rb = rect.width() as usize * info.bytes_per_pixel();
     let mut cropped = vec![0; rb * rect.height() as usize];
     region.decode_region(rect, &mut cropped, rb).unwrap();
@@ -109,7 +109,7 @@ fn storage_bits_padding_checksums_and_independent_units() {
                 }
                 let mut cfg = imij::ImiEncoderConfig::quick();
                 cfg = cfg.tune_lossless(|t| {
-                    t.stripe_rows = Some(7);
+                    t.set_stripe_rows(Some(7));
                 });
                 cfg = cfg.with_column_groups(Some(9));
                 cfg = cfg.with_checksum(true);
@@ -146,7 +146,7 @@ fn contiguous_bands_keep_partial_rows_and_checksum_schedules() {
                 for checksummed in [false, true] {
                     let mut cfg = imij::ImiEncoderConfig::quick();
                     cfg = cfg.tune_lossless(|t| {
-                        t.stripe_rows = Some(7);
+                        t.set_stripe_rows(Some(7));
                     });
                     cfg = cfg.with_checksum(checksummed);
                     let file = cfg
@@ -211,7 +211,7 @@ fn large_raw_bands_keep_partial_stripes_padding_and_checksums() {
             decode_into_threads(&file, &mut tight, info.row_bytes(), threads).unwrap();
             assert_eq!(tight, raw);
             let stride = info.row_bytes() + 17;
-            let extent = (info.height as usize - 1) * stride + info.row_bytes();
+            let extent = (info.height() as usize - 1) * stride + info.row_bytes();
             let mut padded = vec![0xa5; extent];
             decode_into_threads(&file, &mut padded, stride, threads).unwrap();
             for (got, expected) in padded.chunks(stride).zip(raw.chunks(info.row_bytes())) {
@@ -233,7 +233,7 @@ fn rgb_units_match_independent_rows_and_padding() {
                 let raw = source(&info, kind);
                 let mut cfg = imij::ImiEncoderConfig::quick();
                 cfg = cfg.tune_lossless(|t| {
-                    t.stripe_rows = Some(5);
+                    t.set_stripe_rows(Some(5));
                 });
                 cfg = cfg.with_checksum(true);
                 let file = add_pixel_checksum(
@@ -307,7 +307,7 @@ fn session_budget_denies_before_output() {
     let mut out = vec![0xa5; raw.len()];
     assert_eq!(
         session.decode_into(&file, &mut out, info.row_bytes()),
-        Err(Error::TooLarge)
+        Err(Error::TooLarge.into())
     );
     assert!(out.iter().all(|&v| v == 0xa5));
 }
@@ -327,7 +327,7 @@ fn animation_crops_empty_frames_and_pages_keep_exact_canvas() {
         let mut cfg = imij::ImiEncoderConfig::quick();
         cfg = cfg.with_quick(policy);
         cfg = cfg.tune_lossless(|t| {
-            t.stripe_rows = Some(5);
+            t.set_stripe_rows(Some(5));
         });
         let mut enc = FrameEncoder::animation(
             info.clone(),
@@ -380,7 +380,7 @@ fn indexed_append_keeps_old_units_and_matches_fresh_file() {
             .with_quick(policy);
         let fixed = |h| {
             let mut i = info.clone();
-            i.height = h;
+            i.set_dimensions(i.width(), h);
             let mut e = IndexedGroupEncoder::new(
                 Vec::new(),
                 Cursor::new(Vec::new()),
@@ -450,7 +450,9 @@ fn zencodec_configuration_progress_and_color_storage() {
             .encoder()
             .unwrap()
             .encode(pixels);
-            let file = pulse.complete(result).unwrap();
+            let file = pulse
+                .complete(result.map_err(|err| err.decompose().0))
+                .unwrap();
             assert_eq!(decode(file.data()).unwrap().1, input);
             assert_eq!(
                 observer.snapshot().status,
@@ -529,8 +531,8 @@ fn significant_bits_and_padding_declarations_do_not_discard_storage() {
         for bits in 2..=7 {
             for sample in [SampleType::U8, SampleType::U16] {
                 let mut info = ImageInfo::new(37, 11, Channels::Rgba, sample);
-                info.significant_bits = [bits; 4];
-                info.alpha_mode = AlphaMode::Undefined;
+                info = info.with_significant_bits(&[bits; 4]).unwrap();
+                info.set_alpha_mode(AlphaMode::Undefined);
                 // Keep bits outside the declaration too: significance is metadata,
                 // not authorization for a lossless encoder to clear caller storage.
                 let raw = source(&info, 2);
@@ -592,7 +594,7 @@ fn bit_smart_policies_preserve_all_storage_bits_and_routes() {
                     })
                     .collect();
                 let stride = info.row_bytes() + 7;
-                let mut padded = vec![0x67; stride * info.height as usize];
+                let mut padded = vec![0x67; stride * info.height() as usize];
                 for (dst, src) in padded
                     .chunks_exact_mut(stride)
                     .zip(raw.chunks_exact(info.row_bytes()))
@@ -601,7 +603,7 @@ fn bit_smart_policies_preserve_all_storage_bits_and_routes() {
                 }
                 let mut cfg = imij::ImiEncoderConfig::quick();
                 cfg = cfg.tune_lossless(|t| {
-                    t.stripe_rows = Some(3);
+                    t.set_stripe_rows(Some(3));
                 });
                 cfg = cfg.with_column_groups(Some(17));
                 cfg = cfg.with_quick(bits);
@@ -693,10 +695,12 @@ fn bit_smart_bounded_group_writer_and_reader_budget() {
         let mut callbacks = 0;
         let mut session = DecodeSession::new(DecodePolicy::default().with_max_work_units(1));
         assert!(matches!(
-            session.decode_reader(file.as_slice(), |_, _, _| {
-                callbacks += 1;
-                Ok(())
-            }),
+            session
+                .decode_reader(file.as_slice(), |_, _, _| {
+                    callbacks += 1;
+                    Ok(())
+                })
+                .map_err(|err| err.decompose().0),
             Err(Error::TooLarge)
         ));
         assert_eq!(callbacks, 0);
@@ -737,10 +741,12 @@ fn bit_smart_reader_denies_specific_preprocessing_work_before_data() {
     let mut limited = DecodeSession::new(DecodePolicy::default().with_max_work_units(extra - 1));
     let mut callbacks = 0;
     assert!(matches!(
-        limited.decode_reader(smart.as_slice(), |_, _, _| {
-            callbacks += 1;
-            Ok(())
-        }),
+        limited
+            .decode_reader(smart.as_slice(), |_, _, _| {
+                callbacks += 1;
+                Ok(())
+            })
+            .map_err(|err| err.decompose().0),
         Err(Error::TooLarge)
     ));
     assert_eq!(callbacks, 0);
@@ -769,7 +775,7 @@ fn bit_smart_discovered_height_matches_fixed_indexed_bytes() {
         )
         .unwrap();
         let mut unknown = info.clone();
-        unknown.height = 0;
+        unknown.set_dimensions(unknown.width(), 0);
         let mut growing = GrowingHeightGroupEncoder::new(
             Vec::new(),
             Cursor::new(Vec::new()),

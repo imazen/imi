@@ -34,11 +34,11 @@ fn base(w: usize, h: usize, n: usize) -> Vec<u8> {
 /// `base` in sample type `sample` (16-bit: x 257; floats: linear 0..1).
 fn samples(info: &ImageInfo) -> Vec<u8> {
     let b = base(
-        info.width as usize,
-        info.height as usize,
-        info.channels.count(),
+        info.width() as usize,
+        info.height() as usize,
+        info.channels().count(),
     );
-    match info.sample {
+    match info.sample() {
         SampleType::U16 => b
             .iter()
             .flat_map(|&v| (v as u16 * 257).to_ne_bytes())
@@ -121,12 +121,12 @@ pub fn generate(dir: &Path) {
                     let info = ImageInfo::new(w, h, ch, sample);
                     let px = samples(&info);
                     let mut cfg = imij::ImiEncoderConfig::lossy(q)
-                        .tune_lossy(|t| t.color = color)
-                        .tune_lossy(|t| t.entropy = entropy)
-                        .tune_lossy(|t| t.stripe_block_rows = rows);
+                        .tune_lossy(|t| t.set_color(color))
+                        .tune_lossy(|t| t.set_entropy(entropy))
+                        .tune_lossy(|t| t.set_stripe_block_rows(rows));
                     cfg = cfg.with_column_groups(Some(group));
-                    cfg = cfg.tune_lossy(|t| t.lab.switches.superblocks = Some(true));
-                    cfg = cfg.tune_lossy(|t| t.lab.switches.superblock_shapes = Some(mask));
+                    cfg = cfg.tune_lossy(|t| t.lab_mut().switches.superblocks = Some(true));
+                    cfg = cfg.tune_lossy(|t| t.lab_mut().switches.superblock_shapes = Some(mask));
                     let name = format!(
                         "sb-m{mask}-z{wi}-c{ci}-s{si}-col{}-e{}-r{rows}-g{group}-q{q}",
                         color as u8, entropy as u8
@@ -153,7 +153,7 @@ pub fn generate(dir: &Path) {
             cfg = cfg.tune_lossy(|t| {
                 t.set_aq_gamma(0.5);
             });
-            cfg = cfg.tune_lossy(|t| t.lab.switches.superblocks = Some(true));
+            cfg = cfg.tune_lossy(|t| t.lab_mut().switches.superblocks = Some(true));
             save(&mut f, format!("sb-aq-z{i}-q{q}"), &info, &px, &cfg, 7);
             // Text-like ink on a flat page above the ramp: exact blocks.
             let mut page = px.clone();
@@ -170,7 +170,7 @@ pub fn generate(dir: &Path) {
                 }
             }
             let mut cfg = imij::ImiEncoderConfig::lossy(q).with_decode_speed(DecodeSpeed::Compact);
-            cfg = cfg.tune_lossy(|t| t.lab.switches.superblocks = Some(true));
+            cfg = cfg.tune_lossy(|t| t.lab_mut().switches.superblocks = Some(true));
             save(&mut f, format!("sb-exact-z{i}-q{q}"), &info, &page, &cfg, 7);
             // A reconstruction bias (Lossy 0.4) beside merges: 8x8 blocks
             // take it, merged blocks do not (SPEC 2.9).
@@ -180,16 +180,16 @@ pub fn generate(dir: &Path) {
             {
                 let mut cfg = imij::ImiEncoderConfig::lossy(q)
                     .tune_lossy(|t| {
-                        t.color = if e == 0 {
+                        t.set_color(if e == 0 {
                             LossyColor::Xyb
                         } else {
                             LossyColor::YCoCg
-                        }
+                        })
                     })
-                    .tune_lossy(|t| t.entropy = entropy);
-                cfg = cfg.tune_lossy(|t| t.lab.switches.superblocks = Some(true));
+                    .tune_lossy(|t| t.set_entropy(entropy));
+                cfg = cfg.tune_lossy(|t| t.lab_mut().switches.superblocks = Some(true));
                 cfg = cfg.tune_lossy(|t| {
-                    t.lab.switches.recon_bias = Some(imij::ReconBias {
+                    t.lab_mut().switches.recon_bias = Some(imij::ReconBias {
                         k: 10,
                         b: [
                             [[64, 48], [32, 16]],

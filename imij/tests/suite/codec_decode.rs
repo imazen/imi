@@ -126,7 +126,7 @@ fn all_native_baseline_descriptors_owned_borrowed_and_padded_sink() {
                     .extras::<DecodedMetadata>()
                     .unwrap()
                     .image
-                    .width,
+                    .width(),
                 13
             );
             let (y, batch) = pull.next_batch().unwrap().unwrap();
@@ -154,7 +154,7 @@ fn all_native_baseline_descriptors_owned_borrowed_and_padded_sink() {
                     &raw[y as usize * stride..(y as usize + 1) * stride]
                 );
             }
-            assert_eq!(out.extras::<DecodedMetadata>().unwrap().image.width, 13);
+            assert_eq!(out.extras::<DecodedMetadata>().unwrap().image.width(), 13);
         }
         let mut sink = Sink::default();
         DecodeConfig::default()
@@ -181,16 +181,16 @@ fn lossy_and_native_metadata_are_not_reinterpreted() {
     let mut info = ImageInfo::new(19, 11, Channels::Rgba, SampleType::U16)
         .with_significant_bits(&[10; 4])
         .unwrap();
-    info.alpha_mode = imij::AlphaMode::Premultiplied;
+    info.set_alpha_mode(imij::AlphaMode::Premultiplied);
     let mut cll = [0; 8];
     cll[..4].copy_from_slice(&1_234_567u32.to_be_bytes());
     cll[4..].copy_from_slice(&u32::MAX.to_be_bytes());
     let meta = {
         let mut _m = Metadata::default();
-        _m.orientation = 6;
-        _m.content_light_level = Some(cll);
-        _m.exif = Some(b"Exif\0\0".to_vec());
-        _m.xmp = Some(b"<x>value</x>".to_vec());
+        _m.set_orientation(6);
+        _m.set_content_light_level(Some(cll));
+        _m.set_exif(Some(b"Exif\0\0".to_vec()));
+        _m.set_xmp(Some(b"<x>value</x>".to_vec()));
         _m
     };
     let (enc, raw) = file(&info, &meta);
@@ -242,8 +242,8 @@ fn metadata_policy_and_compressed_expansion_admission() {
     let info = ImageInfo::new(3, 2, Channels::Rgb, SampleType::U8);
     let meta = {
         let mut _m = Metadata::default();
-        _m.exif = Some(vec![42; 10000]);
-        _m.xmp = Some(vec![43; 9000]);
+        _m.set_exif(Some(vec![42; 10000]));
+        _m.set_xmp(Some(vec![43; 9000]));
         _m
     };
     let (enc, _) = file(&info, &meta);
@@ -255,7 +255,7 @@ fn metadata_policy_and_compressed_expansion_admission() {
         )
         .job();
     assert!(matches!(
-        job.probe_full(&enc),
+        job.probe_full(&enc).map_err(|err| err.decompose().0),
         Err(DecodeError::Codec(Error::TooLarge))
     ));
     let out = DecodeConfig::default()
@@ -268,11 +268,11 @@ fn metadata_policy_and_compressed_expansion_admission() {
         .unwrap();
     assert!(out.info().embedded_metadata.is_empty());
     let native = out.extras::<DecodedMetadata>().unwrap();
-    assert!(native.metadata.exif.is_none() && native.metadata.xmp.is_none());
+    assert!(native.metadata.exif().is_none() && native.metadata.xmp().is_none());
     // Specified header CICP (default sRGB) is authoritative over ancillary iCCP.
     let (ancillary_icc, _) = file(&info, &{
         let mut _m = Metadata::default();
-        _m.icc = Some(vec![0; 128]);
+        _m.set_icc(Some(vec![0; 128]));
         _m
     });
     let out = DecodeConfig::default()
@@ -315,10 +315,10 @@ fn metadata_policy_and_compressed_expansion_admission() {
 
     // Explicit Cicp::UNSPECIFIED + iCCP makes ICC authoritative.
     let mut unspec = info.clone();
-    unspec.cicp = imij::Cicp::UNSPECIFIED;
+    unspec.set_cicp(imij::Cicp::UNSPECIFIED);
     let (icc, _) = file(&unspec, &{
         let mut _m = Metadata::default();
-        _m.icc = Some(vec![0; 128]);
+        _m.set_icc(Some(vec![0; 128]));
         _m
     });
     let out = DecodeConfig::default()
@@ -344,7 +344,8 @@ fn metadata_policy_and_compressed_expansion_admission() {
             .job()
             .try_with_policy(zencodec::decode::DecodePolicy::untrusted_minimal())
             .unwrap()
-            .probe_full(&icc),
+            .probe_full(&icc)
+            .map_err(|err| err.decompose().0),
         Err(DecodeError::Codec(Error::Unsupported(_)))
     ));
 }
@@ -365,7 +366,8 @@ fn limits_cancellation_and_sink_errors() {
             DecodeConfig::default()
                 .job()
                 .with_limits(limits)
-                .push_decoder(Cow::Borrowed(&enc), &mut sink, &[]),
+                .push_decoder(Cow::Borrowed(&enc), &mut sink, &[])
+                .map_err(|err| err.decompose().0),
             Err(DecodeError::Codec(Error::TooLarge))
         ));
         assert_eq!(sink.count, 0);
@@ -378,7 +380,8 @@ fn limits_cancellation_and_sink_errors() {
     assert!(matches!(
         DecodeConfig::default()
             .job()
-            .push_decoder(Cow::Borrowed(&enc), &mut bad, &[]),
+            .push_decoder(Cow::Borrowed(&enc), &mut bad, &[])
+            .map_err(|err| err.decompose().0),
         Err(DecodeError::Codec(Error::InvalidInput(_)))
     ));
     assert!(!bad.finished);
@@ -391,7 +394,7 @@ fn limits_cancellation_and_sink_errors() {
         .job()
         .push_decoder(Cow::Borrowed(&enc), &mut fail, &[])
         .unwrap_err();
-    match e {
+    match e.decompose().0 {
         DecodeError::Sink(e) => assert_eq!(
             e.downcast_ref::<std::io::Error>().unwrap().to_string(),
             "sink witness"
@@ -411,7 +414,8 @@ fn limits_cancellation_and_sink_errors() {
         DecodeConfig::default()
             .job()
             .with_pulse(how_far::SharedPulse::new(how_far::StopOnly::new(Cancel)))
-            .push_decoder(Cow::Borrowed(&enc), &mut sink, &[]),
+            .push_decoder(Cow::Borrowed(&enc), &mut sink, &[])
+            .map_err(|err| err.decompose().0),
         Err(DecodeError::Codec(Error::Cancelled))
     ));
     assert!(sink.bytes.is_empty());
@@ -434,7 +438,8 @@ fn primary_page_decode_reports_full_sequence_without_returning_later_pixels() {
         DecodeConfig::default()
             .job()
             .with_limits(ResourceLimits::none().with_max_frames(1))
-            .probe_full(&enc),
+            .probe_full(&enc)
+            .map_err(|err| err.decompose().0),
         Err(DecodeError::Codec(Error::TooLarge))
     ));
     let job = DecodeConfig::default().job();
@@ -510,7 +515,8 @@ fn cancellation_during_rows_does_not_finish_or_write_the_cancelled_row() {
         DecodeConfig::default()
             .job()
             .with_pulse(how_far::SharedPulse::new(how_far::StopOnly::new(flag)))
-            .push_decoder(Cow::Borrowed(&enc), &mut sink, &[]),
+            .push_decoder(Cow::Borrowed(&enc), &mut sink, &[])
+            .map_err(|err| err.decompose().0),
         Err(DecodeError::Codec(Error::Cancelled))
     ));
     assert_eq!(sink.sink.count, 2);
@@ -577,7 +583,8 @@ fn float_payloads_and_exact_limit_boundaries() {
             DecodeConfig::default()
                 .job()
                 .with_limits(ResourceLimits::none().with_max_height(1))
-                .probe(&enc),
+                .probe(&enc)
+                .map_err(|err| err.decompose().0),
             Err(DecodeError::Codec(Error::TooLarge))
         ));
     }
@@ -600,7 +607,7 @@ fn sink_lifecycle_errors_and_reconstruction_cap_precede_begin() {
             .job()
             .push_decoder(Cow::Borrowed(&enc), &mut sink, &[])
             .unwrap_err();
-        match err {
+        match err.decompose().0 {
             DecodeError::Sink(e) => assert_eq!(
                 e.downcast_ref::<std::io::Error>().unwrap().to_string(),
                 message
@@ -624,7 +631,8 @@ fn sink_lifecycle_errors_and_reconstruction_cap_precede_begin() {
         DecodeConfig::default()
             .job()
             .with_limits(limits)
-            .push_decoder(Cow::Borrowed(&enc), &mut sink, &[]),
+            .push_decoder(Cow::Borrowed(&enc), &mut sink, &[])
+            .map_err(|err| err.decompose().0),
         Err(DecodeError::Codec(Error::TooLarge))
     ));
     assert!(sink.bytes.is_empty());
@@ -659,7 +667,8 @@ fn buffered_pull_limits_and_cancellation_precede_batch_delivery() {
             DecodeConfig::default()
                 .job()
                 .with_limits(limits)
-                .streaming_decoder(Cow::Borrowed(&encoded), &[]),
+                .streaming_decoder(Cow::Borrowed(&encoded), &[])
+                .map_err(|err| err.decompose().0),
             Err(DecodeError::Codec(Error::TooLarge))
         ));
     }
@@ -673,11 +682,11 @@ fn buffered_pull_limits_and_cancellation_precede_batch_delivery() {
         .unwrap();
     flag.0.store(true, Ordering::SeqCst);
     assert!(matches!(
-        pull.next_batch(),
+        pull.next_batch().map_err(|err| err.decompose().0),
         Err(DecodeError::Codec(Error::Cancelled))
     ));
     assert!(matches!(
-        pull.next_batch(),
+        pull.next_batch().map_err(|err| err.decompose().0),
         Err(DecodeError::Codec(Error::Cancelled))
     ));
     assert_eq!(pull.info().width, 19);
@@ -695,11 +704,13 @@ fn diffuse_white_native_absence_and_shared_hdr_convention_are_distinct() {
                 Some(zenpixels::hdr::DiffuseWhite::new(187.25).unwrap()),
             ] {
                 let mut info = ImageInfo::new(3, 2, Channels::Rgb, SampleType::U8);
-                info.cicp.transfer_characteristics = transfer;
+                let mut cicp = info.cicp();
+                cicp.transfer_characteristics = transfer;
+                info.set_cicp(cicp);
                 let meta = {
                     let mut _m = Metadata::default();
-                    _m.diffuse_white = explicit;
-                    _m.icc = icc.clone();
+                    _m.set_diffuse_white(explicit);
+                    _m.set_icc(icc.clone());
                     _m
                 };
                 // Specified header CICP (CP=1) is authoritative over ancillary iCCP,
@@ -723,7 +734,7 @@ fn diffuse_white_native_absence_and_shared_hdr_convention_are_distinct() {
                     out.extras::<DecodedMetadata>()
                         .unwrap()
                         .metadata
-                        .diffuse_white,
+                        .diffuse_white(),
                     explicit
                 );
                 assert_eq!(out.pixels().format().diffuse_white(), expected);

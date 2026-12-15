@@ -9,7 +9,10 @@
 
 include!("common_core.rs");
 
-use imij::{Channels, ImageInfo, LossyChannelLayout, LossyColor, LossyEntropy, LossyTransform, ChannelSampling, Metadata, SampleType, StreamDecoder, decode_with_limits};
+use imij::{
+    ChannelSampling, Channels, ImageInfo, LossyChannelLayout, LossyColor, LossyEntropy,
+    LossyTransform, Metadata, SampleType, StreamDecoder, decode_with_limits,
+};
 
 const SAMPLES: [SampleType; 5] = [
     SampleType::U8,
@@ -59,7 +62,8 @@ fn pixels(w: u32, h: u32, bpp: usize, data: &[u8], seed: u8) -> Vec<u8> {
         let b = if i >= 2 * bpp && i % 4 == 0 {
             v[i - 2 * bpp].wrapping_add(3)
         } else {
-            d.wrapping_mul(37).wrapping_add((i as u8).wrapping_add(seed))
+            d.wrapping_mul(37)
+                .wrapping_add((i as u8).wrapping_add(seed))
         };
         v.push(b);
     }
@@ -115,26 +119,36 @@ pub fn run(input: &[u8]) {
     let quality = 1.0 + (case.flags & 0x7f) as f32 % 116.0;
     let mut cfg = imij::ImiEncoderConfig::lossy(quality);
     cfg = cfg.with_effort(EFFORTS[((case.flags >> 7) & 3) as usize]);
-    cfg = cfg.tune_lossy(|t| { t.color = if case.flags & (1 << 9) != 0 {
-        LossyColor::YCoCg
-    } else {
-        LossyColor::Xyb
-    }; });
+    cfg = cfg.tune_lossy(|t| {
+        t.set_color(if case.flags & (1 << 9) != 0 {
+            LossyColor::YCoCg
+        } else {
+            LossyColor::Xyb
+        });
+    });
     // Packed and Split are retired (SPEC 2.8: both are reserved values),
     // so only the two surviving modes are exercised.
-    cfg = cfg.tune_lossy(|t| { t.entropy = if case.flags & (1 << 10) != 0 {
-        LossyEntropy::SplitHuf
-    } else {
-        LossyEntropy::RunLevel
-    }; });
-    cfg = cfg.tune_lossy(|t| { t.channel_layouts = layouts((case.flags >> 12) as usize & 3); });
-    cfg = cfg.tune_lossy(|t| { t.compact_streams = case.flags & (1 << 2) != 0; });
+    cfg = cfg.tune_lossy(|t| {
+        t.set_entropy(if case.flags & (1 << 10) != 0 {
+            LossyEntropy::SplitHuf
+        } else {
+            LossyEntropy::RunLevel
+        });
+    });
+    cfg = cfg.tune_lossy(|t| {
+        t.set_channel_layouts(layouts((case.flags >> 12) as usize & 3));
+    });
+    cfg = cfg.tune_lossy(|t| {
+        t.set_compact_streams(case.flags & (1 << 2) != 0);
+    });
     cfg = cfg.with_checksum(case.flags & (1 << 3) != 0);
-    cfg = cfg.tune_lossy(|t| { t.stripe_block_rows = if case.flags & (1 << 4) != 0 {
-        1 + (((case.flags >> 5) as u32) % 4)
-    } else {
-        0
-    }; });
+    cfg = cfg.tune_lossy(|t| {
+        t.set_stripe_block_rows(if case.flags & (1 << 4) != 0 {
+            1 + (((case.flags >> 5) as u32) % 4)
+        } else {
+            0
+        });
+    });
     cfg = cfg.with_column_groups(if case.flags & (1 << 14) != 0 {
         Some(0)
     } else if case.flags & (1 << 15) != 0 {
@@ -154,11 +168,13 @@ pub fn run(input: &[u8]) {
         );
     }
     cfg = cfg.with_threads(1);
-    let encoded =
-        cfg.encode_samples(imij::ImageRef::new(&px, rb, &info), &Metadata::default()).expect("lossy encode of a generated image");
+    let encoded = cfg
+        .encode_samples(imij::ImageRef::new(&px, rb, &info), &Metadata::default())
+        .expect("lossy encode of a generated image");
     // Determinism: the same input and configuration must encode to the same
     // bytes.
-    let again = cfg.encode_samples(imij::ImageRef::new(&px, rb, &info), &Metadata::default())
+    let again = cfg
+        .encode_samples(imij::ImageRef::new(&px, rb, &info), &Metadata::default())
         .expect("second lossy encode of the same input");
     assert_eq!(encoded, again, "lossy encode is not deterministic");
 
@@ -166,7 +182,12 @@ pub fn run(input: &[u8]) {
     let (dinfo, dpx) =
         decode_with_limits(&encoded, &limits).expect("decode of an encoded lossy image");
     assert_eq!(
-        (dinfo.width, dinfo.height, dinfo.channels, dinfo.sample),
+        (
+            dinfo.width(),
+            dinfo.height(),
+            dinfo.channels(),
+            dinfo.sample()
+        ),
         (w, h, channels, sample),
         "decoded lossy header differs from the source"
     );

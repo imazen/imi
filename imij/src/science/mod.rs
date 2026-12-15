@@ -4,7 +4,7 @@
 //! The records describe stored samples; they never change them, and no
 //! decoder needs them to produce pixels. In a single file they are ancillary,
 //! unsafe-to-copy chunks (`cALB`, `aXES`, `cORD`, `sMDT`, `cATG`) that the
-//! container keeps in [`Metadata::chunks`](crate::Metadata) like any other
+//! container keeps in [`crate::Metadata::chunks`] like any other
 //! ancillary chunk, so every encoder, decoder, frame and reader path carries
 //! them unchanged.
 //! [`ScienceRecords::write_metadata`](crate::science::ScienceRecords::write_metadata)
@@ -14,7 +14,7 @@
 //! (`PlaneSetBuilder::set_science`, `PlaneSetReader::science`).
 //!
 //! The typed reader is strict: a malformed record is
-//! [`Error::Corrupt`](crate::Error), while a record of an unknown version or
+//! [`crate::Error::Corrupt`], while a record of an unknown version or
 //! structured format is skipped. Image decoding never reads these records.
 //!
 //! ```
@@ -54,7 +54,7 @@
 //! let back = ScienceRecords::from_metadata(&info, &meta)?; // Corrupt if malformed
 //! assert_eq!(back, records);
 //! # }
-//! # Ok::<(), imij::Error>(())
+//! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
 use alloc::{string::String, vec::Vec};

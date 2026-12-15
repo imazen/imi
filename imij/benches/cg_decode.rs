@@ -61,8 +61,8 @@ fn input_ent(w: u32, h: u32, lossy: Option<(f32, LossyColor, LossyEntropy)>) -> 
     let enc = match lossy {
         Some((q, color, entropy)) => {
             let cfg = imij::ImiEncoderConfig::lossy(q)
-                .tune_lossy(|t| t.color = color)
-                .tune_lossy(|t| t.entropy = entropy);
+                .tune_lossy(|t| t.set_color(color))
+                .tune_lossy(|t| t.set_entropy(entropy));
             cfg.encode_samples(imij::ImageRef::new(&px, rb, &info), &Metadata::default())
         }
         None => imij::ImiEncoderConfig::default()
@@ -84,7 +84,7 @@ fn input_compact(w: u32, h: u32, q: f32, color: LossyColor) -> Input {
     // The tier sets a color; `color` overrides it.
     let cfg = imij::ImiEncoderConfig::lossy(q)
         .with_decode_speed(DecodeSpeed::Compact)
-        .tune_lossy(|t| t.color = color);
+        .tune_lossy(|t| t.set_color(color));
     let enc = cfg
         .encode_samples(imij::ImageRef::new(&px, rb, &info), &Metadata::default())
         .unwrap();

@@ -30,10 +30,10 @@ fn public_api_odd_geometry_exact() {
                     let info = ImageInfo::new(width as u32, rows as u32, channels, sample);
                     let file = ImiEncoderConfig::lossless()
                         .tune_lossless(|t| t.rans_nctx = true)
-                        .encode_samples(ImageRef::packed(&pixels, &info), &Metadata::default())
+                        .encode_samples_raw(ImageRef::packed(&pixels, &info), &Metadata::default())
                         .unwrap();
                     assert!(
-                        crate::header(&file)
+                        crate::v1::header(&file)
                             .unwrap()
                             .features
                             .contains(crate::Feature::AdaptiveModels)
@@ -41,7 +41,7 @@ fn public_api_odd_geometry_exact() {
                     let stride = width * bpp + 3;
                     for threads in [1, 8] {
                         let mut dst = vec![211; stride * rows];
-                        crate::decode_into_threads(&file, &mut dst, stride, threads).unwrap();
+                        crate::v1::decode_into_threads(&file, &mut dst, stride, threads).unwrap();
                         for (want, got) in pixels
                             .chunks_exact(width * bpp)
                             .zip(dst.chunks_exact(stride))
@@ -399,9 +399,9 @@ fn strided_input_region_and_row_routes() {
             t.rans_nctx = true;
             t.stripe_rows = Some(17);
         })
-        .encode_samples(ImageRef::new(&strided, stride, &info), &Metadata::default())
+        .encode_samples_raw(ImageRef::new(&strided, stride, &info), &Metadata::default())
         .unwrap();
-    assert_eq!(crate::decode(&wire).unwrap().1, pixels);
+    assert_eq!(crate::v1::decode(&wire).unwrap().1, pixels);
     let mut stream = crate::StreamDecoder::new(&wire).unwrap();
     let mut row = vec![0; row_bytes];
     for expected in pixels.chunks_exact(row_bytes) {
@@ -439,7 +439,7 @@ fn numeric_file_decodes_fast_lz_and_north_context_groups_together() {
     let small = ImageInfo::new(width as u32, rows as u32, Channels::Rgb, SampleType::U8);
     let fast_file = ImiEncoderConfig::lossless()
         .tune_lossless(|t| t.fast_lz = Some(crate::v4::FastLzPreset::UltraFast))
-        .encode_samples(
+        .encode_samples_raw(
             ImageRef::packed(&pixels[rows * stride..], &small),
             &Metadata::default(),
         )
@@ -483,7 +483,7 @@ fn numeric_file_decodes_fast_lz_and_north_context_groups_together() {
     let mixed = write(north.clone(), fast.clone());
     for threads in [1, 8] {
         let mut output = vec![0; pixels.len()];
-        crate::decode_into_threads(&mixed, &mut output, stride, threads).unwrap();
+        crate::v1::decode_into_threads(&mixed, &mut output, stride, threads).unwrap();
         assert_eq!(output, pixels);
     }
     // Retired/reserved group tags (3, 4, 5) must fail closed as Corrupt.
@@ -492,7 +492,7 @@ fn numeric_file_decodes_fast_lz_and_north_context_groups_together() {
         bad[0] = bad_tag;
         let bad_file = write(bad, fast.clone());
         assert!(
-            matches!(crate::decode(&bad_file), Err(Error::Corrupt(_))),
+            matches!(crate::v1::decode(&bad_file), Err(Error::Corrupt(_))),
             "tag {bad_tag} should be Corrupt"
         );
     }
@@ -575,7 +575,7 @@ fn mixed_writer_keeps_the_smaller_body_in_each_group() {
     };
     let encode_file = |north, fast| {
         cfg(north, fast)
-            .encode_samples(img, &Metadata::default())
+            .encode_samples_raw(img, &Metadata::default())
             .unwrap()
     };
     let pure_fast = encode_file(false, true);
@@ -596,10 +596,10 @@ fn mixed_writer_keeps_the_smaller_body_in_each_group() {
         tags.push(tag);
     }
     assert_eq!(tags, [GROUP_TAG_FAST_LZ, GROUP_TAG_BASELINE]);
-    let header = crate::header(&mixed).unwrap();
+    let header = crate::v1::header(&mixed).unwrap();
     assert!(header.features.contains(crate::Feature::AdaptiveModels));
     assert!(header.features.contains(crate::Feature::FastLz));
     let mut output = vec![0; pixels.len()];
-    crate::decode_into_threads(&mixed, &mut output, stride, 8).unwrap();
+    crate::v1::decode_into_threads(&mixed, &mut output, stride, 8).unwrap();
     assert_eq!(output, pixels);
 }

@@ -19,8 +19,8 @@ fn spatial(mode: ObjectIntegrity) -> SpatialConfig {
 }
 fn manifest(flags: u8) -> Vec<u8> {
     let both = [
-        CheckDescriptor::xxh3(HashAlgorithm::Xxh3_64),
-        CheckDescriptor::xxh3(HashAlgorithm::Xxh3_128),
+        CheckDescriptor::xxh3(HashAlgorithm::Xxh3_64).unwrap(),
+        CheckDescriptor::xxh3(HashAlgorithm::Xxh3_128).unwrap(),
     ];
     let mut bytes = Vec::new();
     Checks::append(
@@ -108,7 +108,9 @@ fn numeric_row_budget_includes_group_verification_alongside_scratch() {
     let mut output = vec![0xa7; pixels.len()];
     let mut denied = DecodeSession::new(DecodePolicy::default().with_max_working_bytes(limit - 1));
     assert!(matches!(
-        denied.decode_into(&encoded, &mut output, info.row_bytes()),
+        denied
+            .decode_into(&encoded, &mut output, info.row_bytes())
+            .map_err(|err| err.decompose().0),
         Err(Error::TooLarge)
     ));
     assert!(output.iter().all(|&byte| byte == 0xa7));
@@ -141,7 +143,8 @@ fn scoped_numeric_files_all_scopes_storage_bits_strides_and_worker_counts() {
                 for threads in [1, 2, 4, 8] {
                     let out_stride = info.row_bytes() + 17;
                     let mut output = vec![0xa7; out_stride * info.height as usize];
-                    crate::decode_into_threads(&encoded, &mut output, out_stride, threads).unwrap();
+                    crate::v1::decode_into_threads(&encoded, &mut output, out_stride, threads)
+                        .unwrap();
                     for y in 0..info.height as usize {
                         assert_eq!(
                             &output[y * out_stride..][..info.row_bytes()],
@@ -200,7 +203,7 @@ fn scoped_pixel_tampering_is_rejected_without_an_outer_or_legacy_checksum() {
         for threads in [1, 2, 4, 8] {
             let mut output = vec![0; info.row_bytes() * info.height as usize];
             let error =
-                crate::decode_into_threads(&encoded, &mut output, info.row_bytes(), threads)
+                crate::v1::decode_into_threads(&encoded, &mut output, info.row_bytes(), threads)
                     .unwrap_err();
             assert!(
                 matches!(
@@ -251,7 +254,7 @@ fn scoped_checks_survive_reader_feed_and_owned_row_suspensions() {
             session
                 .decode_reader(&encoded[..], |_, _, _| Ok(()))
                 .unwrap_err(),
-            Error::Corrupt("V4 pixel check mismatch")
+            Error::Corrupt("V4 pixel check mismatch").into()
         );
         let mut session = DecodeSession::new(DecodePolicy::default());
         let mut state = session.row_state(&encoded).unwrap();
@@ -329,12 +332,12 @@ fn scoped_lossy_tags_hash_reconstruction_and_preserve_both_entropy_coders() {
                 t.entropy = coder;
                 t.stripe_block_rows = 2;
             })
-            .encode_samples(
+            .encode_samples_raw(
                 crate::ImageRef::packed(&source, &info),
                 &Metadata::default(),
             )
             .unwrap();
-        let expected = crate::decode(&original).unwrap().1;
+        let expected = crate::v1::decode(&original).unwrap().1;
         assert_ne!(source, expected);
         for flags in 1..8 {
             let bytes = manifest(flags);
@@ -343,7 +346,7 @@ fn scoped_lossy_tags_hash_reconstruction_and_preserve_both_entropy_coders() {
             let encoded = add_scoped_checks(&original, checks, &session, 8 << 20).unwrap();
             for workers in [1, 2, 4, 8] {
                 let mut output = vec![0xa7; expected.len()];
-                crate::decode_into_threads(&encoded, &mut output, info.row_bytes(), workers)
+                crate::v1::decode_into_threads(&encoded, &mut output, info.row_bytes(), workers)
                     .unwrap();
                 assert_eq!(output, expected);
             }
@@ -377,7 +380,7 @@ fn group_and_tile_validation_are_independent_caller_choices() {
                 let policy = DecodePolicy::default().with_scoped_pixel_checks(groups, tiles);
                 let mut session = DecodeSession::new(policy);
                 let mut output = vec![0; info.checked_buffer_len().unwrap()];
-                let result = session.decode_into(&encoded, &mut output, info.row_bytes());
+                let result = session.decode_into_raw(&encoded, &mut output, info.row_bytes());
                 let required = match scope {
                     CheckScope::GroupPixels => groups,
                     _ => tiles,
@@ -437,7 +440,7 @@ fn scoped_checks_match_across_routes_and_directory_placements() {
             for open in [false, true] {
                 let file = super::file_tests::rewrite_placement(&original, placement, open);
                 let mut whole = vec![0; expected.len()];
-                crate::decode_into_threads(&file, &mut whole, info.row_bytes(), 4).unwrap();
+                crate::v1::decode_into_threads(&file, &mut whole, info.row_bytes(), 4).unwrap();
                 assert_eq!(whole, expected);
                 super::feed_tests::check_stream(&file, &expected, &info);
                 assert_eq!(validate_file(&file).unwrap().images, 1);
@@ -458,7 +461,7 @@ fn scoped_checks_match_across_routes_and_directory_placements() {
                 if flags == 7 {
                     let mut damaged = file;
                     corrupt_tag(&mut damaged, CheckScope::EncodedObject);
-                    assert!(crate::decode(&damaged).is_err());
+                    assert!(crate::v1::decode(&damaged).is_err());
                     assert!(super::feed_tests::feed(&damaged, 17).is_err());
                     assert!(validate_file(&damaged).is_err());
                     let region =
@@ -525,7 +528,7 @@ fn strict_validation_requires_all_scoped_checks() {
         let mut unknown = encoded;
         unknown[manifest_at + 2] = 99;
         unknown[manifest_at + 5] = 100;
-        crate::decode(&unknown).unwrap();
+        crate::v1::decode(&unknown).unwrap();
         assert_eq!(
             validate_file(&unknown),
             Err(Error::Unsupported(
@@ -674,7 +677,7 @@ fn blake3_checks_round_trip_and_reject_corruption_in_each_scope() {
         .unwrap()
     };
     let file = encode([&group, &tile, &encoded]);
-    assert_eq!(crate::decode(&file).unwrap().1, pixels);
+    assert_eq!(crate::v1::decode(&file).unwrap().1, pixels);
     super::feed_tests::check_stream(&file, &pixels, &info);
     let mut session = DecodeSession::new(DecodePolicy::default());
     let mut output = vec![0; pixels.len()];
@@ -697,10 +700,10 @@ fn blake3_checks_round_trip_and_reject_corruption_in_each_scope() {
         let mut scopes = [&[][..]; 3];
         scopes[scope as usize] = descriptors;
         let mut file = encode(scopes);
-        assert_eq!(crate::decode(&file).unwrap().1, pixels);
+        assert_eq!(crate::v1::decode(&file).unwrap().1, pixels);
         corrupt_tag(&mut file, scope);
         assert!(
-            matches!(crate::decode(&file), Err(Error::Corrupt(message)) if message == mismatch)
+            matches!(crate::v1::decode(&file), Err(Error::Corrupt(message)) if message == mismatch)
         );
     }
 }

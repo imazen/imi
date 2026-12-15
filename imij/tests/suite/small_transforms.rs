@@ -19,11 +19,11 @@ use imij::{Channels, Error, ImageInfo, ImiEncoderConfig, Metadata, SampleType, d
 /// Smooth ramps, a textured band and hard edges.
 fn image(info: &ImageInfo) -> Vec<u8> {
     let (w, h, n) = (
-        info.width as usize,
-        info.height as usize,
-        info.channels.count(),
+        info.width() as usize,
+        info.height() as usize,
+        info.channels().count(),
     );
-    let bps = info.sample.bytes();
+    let bps = info.sample().bytes();
     let mut px = vec![0u8; info.row_bytes() * h];
     for y in 0..h {
         for x in 0..w {
@@ -41,7 +41,7 @@ fn image(info: &ImageInfo) -> Vec<u8> {
                 };
                 let v = (ramp + tex + edge).clamp(0.0, 255.0);
                 let o = ((y * w + x) * n + c) * bps;
-                match info.sample {
+                match info.sample() {
                     SampleType::U8 => px[o] = v as u8,
                     SampleType::U16 => px[o..o + 2]
                         .copy_from_slice(&((v * 257.0) as u16 + (x % 7) as u16).to_ne_bytes()),
@@ -75,7 +75,7 @@ fn fnv(b: &[u8]) -> u64 {
 /// crops of the full decode.
 fn every_route(file: &[u8], info: &ImageInfo) -> Vec<u8> {
     let dec = common::decode_all(file, info);
-    let (w, h) = (info.width, info.height);
+    let (w, h) = (info.width(), info.height());
     let bpp = info.row_bytes() / w as usize;
     let fit = |x: u32, y: u32, rw: u32, rh: u32| {
         let (x, y) = (x.min(w - 1), y.min(h - 1));
@@ -155,13 +155,16 @@ fn small_transforms_without_the_feature_are_corrupt() {
     let cfg = imij::ImiEncoderConfig::lossy(95.0)
         .with_decode_speed(DecodeSpeed::Compact)
         .tune_lossy(|t| {
-            t.exact_blocks = Some(0.0);
-            t.small_transforms = true;
+            t.set_exact_blocks(Some(0.0));
+            t.set_small_transforms(true);
         });
     let file = enc(&px, &info, &cfg);
     assert_ne!(feature_mask(&file) & SMALL_TRANSFORMS, 0);
     let no_bit = common::with_feature_mask(&file, Some(feature_mask(&file) & !SMALL_TRANSFORMS));
-    assert!(matches!(decode(&no_bit), Err(Error::Corrupt(_))));
+    assert!(matches!(
+        decode(&no_bit).map_err(|err| err.decompose().0),
+        Err(Error::Corrupt(_))
+    ));
 }
 
 // ---- inherited encoder study arms (lab builds) ----
@@ -170,12 +173,12 @@ fn small_transforms_without_the_feature_are_corrupt() {
 fn small_cfg(cfg: ImiEncoderConfig, force: Option<u8>, merges: bool) -> ImiEncoderConfig {
     let mut c = cfg;
     c = c.tune_lossy(|t| {
-        t.lab.switches.small = Some(Box::new(imij::SmallLab {
+        t.lab_mut().switches.small = Some(Box::new(imij::SmallLab {
             split: force,
             ..imij::SmallLab::on()
         }))
     });
-    c = c.tune_lossy(|t| t.lab.switches.superblocks = Some(merges));
+    c = c.tune_lossy(|t| t.lab_mut().switches.superblocks = Some(merges));
     c
 }
 
@@ -201,9 +204,9 @@ fn lab_files() -> Vec<(String, Vec<u8>)> {
                 for (force, merges) in [(None, false), (Some(7u8), false), (None, true)] {
                     for q in [8.0f32, 50.0, 97.0] {
                         let mut cfg = imij::ImiEncoderConfig::lossy(q)
-                            .tune_lossy(|t| t.color = color)
-                            .tune_lossy(|t| t.entropy = entropy)
-                            .tune_lossy(|t| t.stripe_block_rows = rows);
+                            .tune_lossy(|t| t.set_color(color))
+                            .tune_lossy(|t| t.set_entropy(entropy))
+                            .tune_lossy(|t| t.set_stripe_block_rows(rows));
                         cfg = cfg.with_column_groups(Some(groups));
                         let cfg = small_cfg(cfg, force, merges);
                         let file = enc(&px, &info, &cfg);
@@ -257,7 +260,7 @@ fn files_without_splits_are_the_plain_files() {
         assert_eq!(feature_mask(&on) & SMALL_TRANSFORMS, 0, "q{q}");
         let mut off = imij::ImiEncoderConfig::lossy(q);
         off = off.tune_lossy(|t| {
-            t.lab.switches.small = Some(Box::new(imij::SmallLab {
+            t.lab_mut().switches.small = Some(Box::new(imij::SmallLab {
                 on: Some(false),
                 ..imij::SmallLab::default()
             }))
@@ -278,13 +281,14 @@ fn small_transform_pixels_do_not_depend_on_effort() {
     let bases = [
         (
             "xyb-rl",
-            imij::ImiEncoderConfig::lossy(60.0).tune_lossy(|t| t.entropy = LossyEntropy::RunLevel),
+            imij::ImiEncoderConfig::lossy(60.0)
+                .tune_lossy(|t| t.set_entropy(LossyEntropy::RunLevel)),
         ),
         (
             "ycocg-huf",
             imij::ImiEncoderConfig::lossy(60.0)
-                .tune_lossy(|t| t.color = LossyColor::YCoCg)
-                .tune_lossy(|t| t.entropy = LossyEntropy::SplitHuf),
+                .tune_lossy(|t| t.set_color(LossyColor::YCoCg))
+                .tune_lossy(|t| t.set_entropy(LossyEntropy::SplitHuf)),
         ),
         (
             "balanced",
@@ -343,7 +347,7 @@ fn small_transforms_with_aq_exact_blocks_and_the_trellis() {
             "e10-huf",
             imij::ImiEncoderConfig::lossy(40.0)
                 .with_effort(10.0)
-                .tune_lossy(|t| t.entropy = LossyEntropy::SplitHuf),
+                .tune_lossy(|t| t.set_entropy(LossyEntropy::SplitHuf)),
         ),
     ] {
         for force in [None, Some(7u8)] {
@@ -370,18 +374,20 @@ fn production_compact_opt_in_selects_4x4_and_supports_stride() {
     let px = image(&info);
     let mut plain_cfg = imij::ImiEncoderConfig::lossy(95.0).with_decode_speed(DecodeSpeed::Compact);
     plain_cfg = plain_cfg.tune_lossy(|t| {
-        t.exact_blocks = Some(0.0);
+        t.set_exact_blocks(Some(0.0));
     });
     assert!(
         !plain_cfg
             .lossy_tuning()
             .cloned()
             .unwrap_or_default()
-            .small_transforms
+            .small_transforms()
     );
     let plain = enc(&px, &info, &plain_cfg);
     assert_eq!(feature_mask(&plain) & SMALL_TRANSFORMS, 0);
-    let cfg = plain_cfg.clone().tune_lossy(|t| t.small_transforms = true);
+    let cfg = plain_cfg
+        .clone()
+        .tune_lossy(|t| t.set_small_transforms(true));
     let file = enc(&px, &info, &cfg);
     assert_ne!(feature_mask(&file) & SMALL_TRANSFORMS, 0);
     let reference = every_route(&file, &info);
@@ -396,7 +402,7 @@ fn production_compact_opt_in_selects_4x4_and_supports_stride() {
     }
     let rb = info.row_bytes();
     let stride = rb + 19;
-    let mut padded = vec![0xa5; stride * info.height as usize];
+    let mut padded = vec![0xa5; stride * info.height() as usize];
     for (row, src) in padded.chunks_exact_mut(stride).zip(px.chunks_exact(rb)) {
         row[..rb].copy_from_slice(src);
     }
@@ -418,15 +424,15 @@ fn production_compact_opt_in_selects_4x4_and_supports_stride() {
         enc(
             &px,
             &info,
-            &cfg.clone().tune_lossy(|t| t.small_transforms = false)
+            &cfg.clone().tune_lossy(|t| t.set_small_transforms(false))
         ),
         plain
     );
     #[cfg(feature = "lab")]
     {
         let mut lab_cfg = plain_cfg;
-        lab_cfg =
-            lab_cfg.tune_lossy(|t| t.lab.switches.small = Some(Box::new(imij::SmallLab::on())));
+        lab_cfg = lab_cfg
+            .tune_lossy(|t| t.lab_mut().switches.small = Some(Box::new(imij::SmallLab::on())));
         assert_eq!(enc(&px, &info, &lab_cfg), file, "same inherited selector");
     }
 }
@@ -447,9 +453,9 @@ fn production_intra_frames_and_pages_opt_in() {
     let sources = [first, second];
     let mut cfg = imij::ImiEncoderConfig::lossy(95.0)
         .with_decode_speed(DecodeSpeed::Compact)
-        .tune_lossy(|t| t.small_transforms = true);
+        .tune_lossy(|t| t.set_small_transforms(true));
     cfg = cfg.tune_lossy(|t| {
-        t.exact_blocks = Some(0.0);
+        t.set_exact_blocks(Some(0.0));
     });
     let references: Vec<_> = sources
         .iter()
@@ -508,7 +514,7 @@ fn production_intra_frames_and_pages_opt_in() {
                 let header = decoder.next_frame().unwrap().unwrap();
                 assert_eq!(header.index, index);
                 assert!(!header.uses_previous, "{kind:?} inter={inter}");
-                let mut got = vec![0xa5; stride * info.height as usize];
+                let mut got = vec![0xa5; stride * info.height() as usize];
                 decoder.decode_into(&mut got, stride, threads).unwrap();
                 for ((row, expected), original) in got
                     .chunks_exact(stride)
@@ -562,9 +568,9 @@ fn production_opt_in_rejects_unsupported_configuration() {
     let px = image(&info);
     let compact = imij::ImiEncoderConfig::lossy(90.0)
         .with_decode_speed(DecodeSpeed::Compact)
-        .tune_lossy(|t| t.small_transforms = true);
+        .tune_lossy(|t| t.set_small_transforms(true));
     for cfg in [
-        imij::ImiEncoderConfig::lossy(90.0).tune_lossy(|t| t.small_transforms = true),
+        imij::ImiEncoderConfig::lossy(90.0).tune_lossy(|t| t.set_small_transforms(true)),
         compact.clone().with_decode_speed(DecodeSpeed::Balanced),
         compact.clone().with_decode_speed(DecodeSpeed::Fast),
         compact.clone().with_decode_speed(DecodeSpeed::Fastest),
@@ -581,10 +587,12 @@ fn production_opt_in_rejects_unsupported_configuration() {
         {
             let mut cfg = compact.clone();
             cfg = cfg.tune_lossy(|t| {
-                t.channel_layouts[0] = imij::LossyChannelLayout::new(
+                let mut layouts = t.channel_layouts();
+                layouts[0] = imij::LossyChannelLayout::new(
                     imij::LossyTransform::Dct4,
                     imij::ChannelSampling::Full,
-                )
+                );
+                t.set_channel_layouts(layouts);
             });
             cfg
         },
@@ -595,18 +603,20 @@ fn production_opt_in_rejects_unsupported_configuration() {
                 &Metadata::default()
             )
             .err(),
-            Some(Error::Unsupported(
+            Some(Into::into(Error::Unsupported(
                 "small transforms require Compact U8 stills with default layouts, effort below 9 and no trellis"
-            ))
+            )))
         );
     }
     let wide = ImageInfo::new(16, 16, Channels::Rgb, SampleType::U16);
     let pixels = image(&wide);
     assert!(matches!(
-        compact.encode_samples(
-            imij::ImageRef::new(&pixels, wide.row_bytes(), &wide),
-            &Metadata::default()
-        ),
+        compact
+            .encode_samples(
+                imij::ImageRef::new(&pixels, wide.row_bytes(), &wide),
+                &Metadata::default()
+            )
+            .map_err(|err| err.decompose().0),
         Err(Error::Unsupported(_))
     ));
 }

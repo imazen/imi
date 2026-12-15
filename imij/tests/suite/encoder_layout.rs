@@ -2,10 +2,12 @@
 use imij::{Channels, Error, ImageInfo, Metadata, SampleType};
 
 fn encode(pixels: &[u8], stride: usize, info: &ImageInfo) -> Result<Vec<u8>, Error> {
-    imij::ImiEncoderConfig::default().encode_samples(
-        imij::ImageRef::new(pixels, stride, info),
-        &Metadata::default(),
-    )
+    imij::ImiEncoderConfig::default()
+        .encode_samples(
+            imij::ImageRef::new(pixels, stride, info),
+            &Metadata::default(),
+        )
+        .map_err(|err| err.decompose().0)
 }
 
 #[test]
@@ -57,7 +59,7 @@ fn padding_and_oversized_stripe_preserve_samples_and_bytes() {
         let cfg = {
             let mut cfg = imij::ImiEncoderConfig::default();
             cfg = cfg.tune_lossless(|t| {
-                t.stripe_rows = Some(stripe_rows);
+                t.set_stripe_rows(Some(stripe_rows));
             });
             cfg
         };

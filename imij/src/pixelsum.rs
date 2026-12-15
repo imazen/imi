@@ -577,13 +577,16 @@ pub fn add_pixel_checksum_with(mut file: Vec<u8>, algo: HashAlgorithm) -> Result
     payload.extend_from_slice(&[1, algo.wire(), algo.width() as u8, 0]);
     crate::put_varint(&mut payload, count);
     if f.anim.is_none() {
-        let mut decoder = crate::StreamDecoder::new(&file)?;
+        let mut decoder = crate::StreamDecoder::new(&file).map_err(|err| err.decompose().0)?;
         let mut raster = Raster::new(algo, decoder.info(), 0)?;
         let mut row = Vec::new();
         row.try_reserve_exact(raster.width)
             .map_err(|_| Error::TooLarge)?;
         row.resize(raster.width, 0);
-        while decoder.next_row(&mut row)? {
+        while decoder
+            .next_row(&mut row)
+            .map_err(|err| err.decompose().0)?
+        {
             raster.row(&row)?;
         }
         payload.extend_from_slice(raster.finish()?.as_bytes());
@@ -974,10 +977,10 @@ mod tests {
                 .unwrap()
                 .pixelsum
         };
-        let (_, mut decoded) = crate::decode(&file).unwrap();
+        let (_, mut decoded) = crate::v1::decode(&file).unwrap();
         decoded[17] ^= 1;
         assert_eq!(pixelsum.verify(0, &info, &decoded, 17), Err(MISMATCH));
         assert_eq!(zenhash::xxh3_64(&file), before);
-        assert_eq!(crate::decode(&file).unwrap().1, pixels);
+        assert_eq!(crate::v1::decode(&file).unwrap().1, pixels);
     }
 }

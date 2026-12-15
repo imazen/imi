@@ -37,7 +37,7 @@ fn random(info: &ImageInfo, seed: u32) -> Vec<u8> {
             state as u8
         })
         .collect();
-    if info.sample == SampleType::F32 {
+    if info.sample() == SampleType::F32 {
         for (out, bits) in bytes.as_chunks_mut::<4>().0.iter_mut().zip([
             0x8000_0000u32, // negative zero
             0x7f80_0000,    // positive infinity
@@ -52,17 +52,13 @@ fn random(info: &ImageInfo, seed: u32) -> Vec<u8> {
 }
 fn item_meta(index: usize) -> Metadata {
     let mut values = ItemMetadata::default();
-    values.filename = Some(format!("variant-{index}.png"));
-    values
-        .attributes
-        .insert("quality".into(), Value::Unsigned(index as u64));
-    values
-        .attributes
-        .insert("codec".into(), Value::Text("imij".into()));
+    values.set_filename(Some(format!("variant-{index}.png")));
+    values.insert("quality".into(), Value::Unsigned(index as u64));
+    values.insert("codec".into(), Value::Text("imij".into()));
     let mut meta = {
         let mut _m = Metadata::default();
-        _m.exif = Some(vec![index as u8]);
-        _m.orientation = (index % 8 + 1) as u8;
+        _m.set_exif(Some(vec![index as u8]));
+        _m.set_orientation((index % 8 + 1) as u8);
         _m
     };
     values.write_metadata(&mut meta).unwrap();
@@ -135,15 +131,15 @@ fn arbitrary_earlier_references_and_metadata_share_one_strided_renderer() {
                         }
                     );
                     let meta = decoder.frame_metadata().unwrap();
-                    assert_eq!(meta.exif, Some(vec![i as u8]));
-                    assert_eq!(meta.orientation, (i % 8 + 1) as u8);
+                    assert_eq!(meta.exif(), Some(&[i as u8][..]));
+                    assert_eq!(meta.orientation(), (i % 8 + 1) as u8);
                     assert_eq!(
                         ItemMetadata::from_metadata(meta).unwrap(),
                         ItemMetadata::from_metadata(&item_meta(i)).unwrap()
                     );
                     assert_eq!(decoder.reference_index(), (i == 2).then_some(0));
                     let stride = info.row_bytes() + 17;
-                    let mut out = vec![0xa5; stride * info.height as usize];
+                    let mut out = vec![0xa5; stride * info.height() as usize];
                     if i == 2 {
                         let original_out = out.clone();
                         assert_eq!(
@@ -152,8 +148,8 @@ fn arbitrary_earlier_references_and_metadata_share_one_strided_renderer() {
                         );
                         assert_eq!(out, original_out);
                         let ref_stride = info.row_bytes() + 9;
-                        let mut reference = vec![0x5a; ref_stride * info.height as usize];
-                        for y in 0..info.height as usize {
+                        let mut reference = vec![0x5a; ref_stride * info.height() as usize];
+                        for y in 0..info.height() as usize {
                             reference[y * ref_stride..y * ref_stride + info.row_bytes()]
                                 .copy_from_slice(
                                     &expected[0][y * info.row_bytes()..(y + 1) * info.row_bytes()],
@@ -165,7 +161,7 @@ fn arbitrary_earlier_references_and_metadata_share_one_strided_renderer() {
                     } else {
                         decoder.decode_into(&mut out, stride, 2).unwrap();
                     }
-                    for y in 0..info.height as usize {
+                    for y in 0..info.height() as usize {
                         assert_eq!(
                             &out[y * stride..y * stride + info.row_bytes()],
                             &image[y * info.row_bytes()..(y + 1) * info.row_bytes()]
@@ -342,10 +338,10 @@ fn grouped_32_bit_references_preserve_raw_samples_across_threads() {
                     let mut cfg = imij::ImiEncoderConfig::default();
                     cfg = cfg.with_column_groups(Some(32));
                     cfg = cfg.tune_lossless(|t| {
-                        t.stripe_rows = Some(4);
+                        t.set_stripe_rows(Some(4));
                     });
                     cfg = cfg.tune_lossless(|t| {
-                        t.palette = false;
+                        t.set_palette(false);
                     });
                     cfg = cfg.with_effort(4.0);
                     cfg = cfg.with_threads(1);
@@ -402,13 +398,13 @@ fn random_selection_preserves_reference_admission_metadata_and_checksums() {
                 &file[..4]
             );
             assert_eq!(decoder.seek_frame(2).unwrap().index, 2);
-            assert_eq!(decoder.frame_metadata().unwrap().exif, Some(vec![2]));
+            assert_eq!(decoder.frame_metadata().unwrap().exif(), Some(&[2][..]));
             assert_eq!(
                 decoder.pixel_checksum_status(),
                 imij::PixelChecksumStatus::Pending
             );
             let stride = info.row_bytes() + 11;
-            let mut out = vec![0xa5; stride * info.height as usize];
+            let mut out = vec![0xa5; stride * info.height() as usize];
             let before = out.clone();
             assert_eq!(
                 decoder.decode_into(&mut out, stride, 1),
@@ -416,15 +412,15 @@ fn random_selection_preserves_reference_admission_metadata_and_checksums() {
             );
             assert_eq!(out, before);
             let ref_stride = info.row_bytes() + 7;
-            let mut reference = vec![0x5a; ref_stride * info.height as usize];
-            for y in 0..info.height as usize {
+            let mut reference = vec![0x5a; ref_stride * info.height() as usize];
+            for y in 0..info.height() as usize {
                 reference[y * ref_stride..y * ref_stride + info.row_bytes()]
                     .copy_from_slice(&pixels[0][y * info.row_bytes()..(y + 1) * info.row_bytes()]);
             }
             decoder
                 .decode_into_with_reference(&reference, ref_stride, &mut out, stride, 4)
                 .unwrap();
-            for y in 0..info.height as usize {
+            for y in 0..info.height() as usize {
                 assert_eq!(
                     &out[y * stride..y * stride + info.row_bytes()],
                     &pixels[2][y * info.row_bytes()..(y + 1) * info.row_bytes()]
@@ -446,11 +442,11 @@ fn random_selection_preserves_reference_admission_metadata_and_checksums() {
                 decoder.frame_seek_info(0).unwrap().encoded,
                 Some(0..file.len() as u64)
             );
-            assert_eq!(decoder.frame_metadata().unwrap().exif, Some(vec![2]));
+            assert_eq!(decoder.frame_metadata().unwrap().exif(), Some(&[2][..]));
             for _ in 0..2 {
                 assert_eq!(decoder.seek_frame(0).unwrap().index, 0);
                 assert_eq!(decoder.reference_index(), None);
-                assert_eq!(decoder.frame_metadata().unwrap().exif, Some(vec![0]));
+                assert_eq!(decoder.frame_metadata().unwrap().exif(), Some(&[0][..]));
                 let mut out = vec![0; pixels[0].len()];
                 decoder.decode_into(&mut out, info.row_bytes(), 1).unwrap();
                 assert_eq!(out, pixels[0]);
@@ -528,8 +524,8 @@ fn page_selection_changes_dimensions_format_and_metadata() {
         decoder.seek_frame(index).unwrap();
         assert_eq!(decoder.frame_info().unwrap(), descriptions[index]);
         assert_eq!(
-            decoder.frame_metadata().unwrap().exif,
-            Some(vec![index as u8])
+            decoder.frame_metadata().unwrap().exif(),
+            Some(&[index as u8][..])
         );
         let mut out = vec![0; pixels[index].len()];
         decoder

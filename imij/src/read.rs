@@ -805,13 +805,46 @@ async fn read_file<R: Input, A: crate::parse::limits::Admission>(
                 continue;
             }
             let body_at = src.pos;
-            src.take_async(n, &mut payload).await?;
+            if kind == Kind::Meta {
+                if n > src.max {
+                    return Err(Error::TooLarge);
+                }
+                src.read_end(n)?;
+                let encoded = n.max(payload.capacity() as u64);
+                if tag == chunks::MCMP {
+                    admission.metadata_buffer(encoded, 0)?;
+                    let prefix = n.min(4 + crate::metadata_pack::ADMISSION_PREFIX);
+                    src.take_async(prefix, &mut payload).await?;
+                    rules.identity(tag, &payload)?;
+                    let expected =
+                        crate::metadata_pack::admit_prefix(&payload[4..], n - 4, metadata_limits)?
+                            as u64;
+                    if let Some(hint) = header.resource_hint {
+                        container::check_resource_hint_extent(hint, expected, hint_total_raw)?;
+                    }
+                    admission.metadata_buffer(encoded, u128::from(expected))?;
+                } else {
+                    if metadata_limits.is_some_and(|limits| n > limits.max_single_chunk_bytes()) {
+                        return Err(Error::TooLarge);
+                    }
+                    if let Some(hint) = header.resource_hint
+                        && !matches!(&tag, b"sMDT" | b"cATG")
+                    {
+                        container::check_resource_hint_extent(hint, n, hint_total_raw)?;
+                    }
+                    let retained = if tag == chunks::GMAP {
+                        2 * u128::from(n)
+                    } else {
+                        u128::from(n)
+                    };
+                    admission.metadata_buffer(encoded, retained)?;
+                }
+            }
+            src.take_async(n - payload.len() as u64, &mut payload)
+                .await?;
             crate::trace::tfield!("payload", alloc::format!("{n} bytes"), body_at, src.pos);
-            // Retained metadata (and compressed-metadata expansion) is charged
-            // once its bytes arrived and the rules its first bytes show
-            // passed; the read itself is bounded by the per-read limit and the
-            // input budget.
-            if kind.has_body_rules(&tag) {
+            // Commit the retained charge once full syntax is available.
+            if tag != chunks::MCMP && kind.has_body_rules(&tag) {
                 rules.identity(tag, &payload)?;
             }
             if let Some(hint) = header.resource_hint {

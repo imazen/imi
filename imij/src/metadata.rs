@@ -195,16 +195,16 @@ mod tests {
                 }
                 .with_checksum(checksum);
                 let file = config
-                    .encode_samples(crate::ImageRef::packed(&pixels, &info), &metadata)
+                    .encode_samples_raw(crate::ImageRef::packed(&pixels, &info), &metadata)
                     .unwrap();
-                let expected = crate::decode(&file).unwrap();
+                let expected = crate::v1::decode(&file).unwrap();
                 let packed = compress_metadata(&file, 1 << 20).unwrap();
                 assert!(
                     packed.len() < file.len(),
                     "compressible metadata must be packed"
                 );
-                assert_eq!(crate::header(&packed).unwrap().version, 4);
-                assert_eq!(crate::decode(&packed).unwrap(), expected);
+                assert_eq!(crate::v1::header(&packed).unwrap().version, 4);
+                assert_eq!(crate::v1::decode(&packed).unwrap(), expected);
                 let session = crate::decode_resources::DecodeSession::new(Default::default());
                 let before = crate::v4::file::parse_file(&file, &session).unwrap();
                 let after = crate::v4::file::parse_file(&packed, &session).unwrap();
@@ -252,8 +252,8 @@ mod tests {
         let packed = compress_metadata(&original, 16384).unwrap();
         assert!(packed.len() < original.len());
         assert_eq!(
-            crate::decode(&packed).unwrap(),
-            crate::decode(&original).unwrap()
+            crate::v1::decode(&packed).unwrap(),
+            crate::v1::decode(&original).unwrap()
         );
         let before = crate::v1::parse_header(&original).unwrap();
         let after = crate::v1::parse_header(&packed).unwrap();
@@ -291,7 +291,7 @@ mod tests {
     #[test]
     fn open_data_and_trailing_metadata_keep_pixel_framing_exact() {
         let baseline = image(&Metadata::default());
-        let hdr = crate::header(&baseline).unwrap();
+        let hdr = crate::v1::header(&baseline).unwrap();
         let (info, _, data) = crate::v1::parse_header(&baseline).unwrap();
         let mut original = Vec::new();
         let head_res = if hdr.features.is_empty() {
@@ -322,8 +322,8 @@ mod tests {
         container::put_chunk(&mut original, b"tESt", &[9, 8, 7]);
         let packed = compress_metadata(&original, 16384).unwrap();
         assert_eq!(
-            crate::decode(&packed).unwrap(),
-            crate::decode(&original).unwrap()
+            crate::v1::decode(&packed).unwrap(),
+            crate::v1::decode(&original).unwrap()
         );
         let mut before = Vec::new();
         let mut after = Vec::new();

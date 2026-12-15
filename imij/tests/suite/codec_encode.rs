@@ -114,7 +114,7 @@ fn generic_quality_and_fidelity_use_native_calibrations() {
             .resolved_target_fidelity(),
         None
     );
-    let near = imij::ImiEncoderConfig::default().tune_lossless(|t| t.max_error = [2; 4]);
+    let near = imij::ImiEncoderConfig::default().tune_lossless(|t| t.set_max_error([2; 4]));
     assert_eq!(near.resolved_target_fidelity(), None);
 }
 
@@ -134,10 +134,10 @@ fn metadata_policy_and_color_checks_preserve_meaning() {
         .encode(pixels.clone())
         .unwrap();
     let metadata = imij::probe(out.data()).unwrap().1;
-    assert_eq!(metadata.xmp.as_deref(), Some(&b"xmp"[..]));
-    assert_eq!(metadata.orientation, 6);
+    assert_eq!(metadata.xmp(), Some(&b"xmp"[..]));
+    assert_eq!(metadata.orientation(), 6);
     assert_eq!(
-        metadata.content_light_level.unwrap(),
+        metadata.content_light_level().unwrap(),
         [500_000_000u32.to_be_bytes(), 20_000_000u32.to_be_bytes()]
             .concat()
             .as_slice()
@@ -149,7 +149,8 @@ fn metadata_policy_and_color_checks_preserve_meaning() {
             .with_unfiltered_metadata(wrong)
             .encoder()
             .unwrap()
-            .encode(pixels.clone()),
+            .encode(pixels.clone())
+            .map_err(|err| err.decompose().0),
         Err(Error::InvalidInput(_))
     ));
     // The original RGB8 + Undefined declaration has no physical fourth slot.
@@ -168,7 +169,7 @@ fn metadata_policy_and_color_checks_preserve_meaning() {
         .encode(white)
         .unwrap();
     assert_eq!(
-        imij::probe(encoded.data()).unwrap().1.diffuse_white,
+        imij::probe(encoded.data()).unwrap().1.diffuse_white(),
         Some(zenpixels::hdr::DiffuseWhite::BT2408)
     );
 }
@@ -186,7 +187,7 @@ fn strided_undefined(x: u8, row_padding: u8) -> [u8; 32] {
 #[test]
 fn native_undefined_slot_preserves_differing_padding() {
     let mut info = imij::ImageInfo::new(3, 2, imij::Channels::Rgba, imij::SampleType::U8);
-    info.alpha_mode = AlphaMode::Undefined;
+    info.set_alpha_mode(AlphaMode::Undefined);
     let config = imij::ImiEncoderConfig::default().with_generic_effort(0);
     let mut files = Vec::new();
     for x in [0x00, 0xa5] {
@@ -198,9 +199,9 @@ fn native_undefined_slot_preserves_differing_padding() {
             )
             .unwrap();
         let (decoded_info, decoded) = imij::decode(&file).unwrap();
-        assert_eq!(decoded_info.alpha_mode, AlphaMode::Undefined);
+        assert_eq!(decoded_info.alpha_mode(), AlphaMode::Undefined);
         assert!(!matches!(
-            decoded_info.alpha_mode,
+            decoded_info.alpha_mode(),
             AlphaMode::Straight | AlphaMode::Premultiplied
         ));
         let tight: Vec<u8> = bytes
@@ -254,7 +255,7 @@ fn shared_undefined_slots_preserve_bytes_and_ignore_row_padding() {
             let bytes = strided_undefined(x, 0xee);
             let file = encode(&bytes);
             let (native_info, decoded) = imij::decode(file.data()).unwrap();
-            assert_eq!(native_info.alpha_mode, AlphaMode::Undefined);
+            assert_eq!(native_info.alpha_mode(), AlphaMode::Undefined);
             let tight: Vec<u8> = bytes
                 .as_chunks::<16>()
                 .0
@@ -305,7 +306,7 @@ fn limits_and_unavailable_operations_fail_explicitly() {
                 .unwrap()
                 .encode(pixels.clone())
                 .unwrap_err(),
-            Error::TooLarge
+            Error::TooLarge.into()
         );
     }
     assert_eq!(
@@ -316,11 +317,14 @@ fn limits_and_unavailable_operations_fail_explicitly() {
             .unwrap()
             .encode(pixels.clone())
             .unwrap_err(),
-        Error::TooLarge
+        Error::TooLarge.into()
     );
     let decl = EncodeDeclaration::new(4, 2, PixelFormat::RGB8_SRGB);
     assert!(matches!(
-        imij::ImiEncoderConfig::default().job().row_encoder(&decl),
+        imij::ImiEncoderConfig::default()
+            .job()
+            .row_encoder(&decl)
+            .map_err(|err| err.decompose().0),
         Err(Error::Unsupported(_))
     ));
     let mut animation = imij::ImiEncoderConfig::default()
@@ -338,12 +342,20 @@ fn limits_and_unavailable_operations_fail_explicitly() {
     assert!(!ImiEncoderConfig::capabilities().enforces_max_memory());
     let bad = imij::ImiEncoderConfig::lossy(f32::NAN);
     assert!(matches!(
-        bad.job().encoder().unwrap().encode(pixels.clone()),
+        bad.job()
+            .encoder()
+            .unwrap()
+            .encode(pixels.clone())
+            .map_err(|err| err.decompose().0),
         Err(Error::InvalidInput(_))
     ));
     let bad = imij::ImiEncoderConfig::default().with_generic_effort(11);
     assert!(matches!(
-        bad.job().encoder().unwrap().encode(pixels.clone()),
+        bad.job()
+            .encoder()
+            .unwrap()
+            .encode(pixels.clone())
+            .map_err(|err| err.decompose().0),
         Err(Error::InvalidInput(_))
     ));
 }
@@ -380,7 +392,10 @@ fn cancellation_before_and_after_codec_never_returns_output() {
                 limit,
             })));
         let result = job.encoder().and_then(|enc| enc.encode(pixels.clone()));
-        assert!(matches!(result, Err(Error::Cancelled)));
+        assert!(matches!(
+            result.map_err(|err| err.decompose().0),
+            Err(Error::Cancelled)
+        ));
         assert_eq!(count.load(Ordering::SeqCst), limit + 1);
     }
 }
@@ -407,13 +422,13 @@ fn mastering_metadata_and_premultiplied_alpha_survive() {
         .encode(pixels.clone())
         .unwrap();
     let (info, meta) = imij::probe(out.data()).unwrap();
-    assert_eq!(info.alpha_mode, imij::AlphaMode::Premultiplied);
+    assert_eq!(info.alpha_mode(), imij::AlphaMode::Premultiplied);
     assert_eq!(imij::decode(out.data()).unwrap().1, data);
     let values: [u16; 8] = [32000, 16500, 15000, 30000, 7500, 3000, 15635, 16450];
     let mut expected: Vec<u8> = values.into_iter().flat_map(u16::to_be_bytes).collect();
     expected.extend_from_slice(&10_000_000u32.to_be_bytes());
     expected.extend_from_slice(&0u32.to_be_bytes());
-    assert_eq!(meta.mastering_display.unwrap().as_slice(), expected);
+    assert_eq!(meta.mastering_display().unwrap().as_slice(), expected);
     let bad = zencodec::MasteringDisplay::new([[f32::NAN, 0.0]; 3], [0.0; 2], 0.0, 0.0);
     assert!(matches!(
         imij::ImiEncoderConfig::default()
@@ -421,7 +436,8 @@ fn mastering_metadata_and_premultiplied_alpha_survive() {
             .with_unfiltered_metadata(Metadata::none().with_mastering_display(bad))
             .encoder()
             .unwrap()
-            .encode(pixels),
+            .encode(pixels)
+            .map_err(|err| err.decompose().0),
         Err(Error::InvalidInput(_))
     ));
 }
@@ -449,7 +465,7 @@ fn diffuse_white_context_and_job_agree_or_fail() {
             .encode(pixels)
             .unwrap();
         assert_eq!(
-            imij::probe(out.data()).unwrap().1.diffuse_white,
+            imij::probe(out.data()).unwrap().1.diffuse_white(),
             Some(white)
         );
         assert_eq!(imij::decode(out.data()).unwrap().1, data);
@@ -464,6 +480,6 @@ fn diffuse_white_context_and_job_agree_or_fail() {
         .encode(PixelView::new(&data, 3, 2, 9, bt2408_fmt).unwrap());
     assert_eq!(
         result.unwrap_err(),
-        Error::InvalidInput("metadata and pixel diffuse white disagree")
+        Error::InvalidInput("metadata and pixel diffuse white disagree").into()
     );
 }

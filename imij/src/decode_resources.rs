@@ -53,7 +53,7 @@ impl Default for DecodePolicy {
             group_pixels: true,
             tile_pixels: true,
             output: Limits::DEFAULT,
-            metadata_limits: crate::MetadataLimits::default().with_max_expansion_ratio(None),
+            metadata_limits: crate::MetadataLimits::default(),
             input: 1 << 30,
             header: 64 << 10,
             metadata: DEFAULT_METADATA_BYTES as u64,
@@ -713,7 +713,11 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
     }
 
     /// Decode primary pixels into a new tightly packed, native-endian buffer.
-    pub fn decode(&mut self, data: &[u8]) -> Result<(ImageInfo, Vec<u8>), Error> {
+    pub fn decode(&mut self, data: &[u8]) -> Result<(ImageInfo, Vec<u8>), crate::At<Error>> {
+        self.decode_raw(data).map_err(|error| error.traced())
+    }
+
+    pub(crate) fn decode_raw(&mut self, data: &[u8]) -> Result<(ImageInfo, Vec<u8>), Error> {
         self.begin(data)?;
         crate::parse::header::header_version(data)?;
         let _input = self.v4_precharged()?;
@@ -723,6 +727,16 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
     /// Decode primary pixels into caller storage. Stride is in bytes. Budget
     /// admission completes before output mutation; later errors are not atomic.
     pub fn decode_into(
+        &mut self,
+        data: &[u8],
+        out: &mut [u8],
+        stride: usize,
+    ) -> Result<ImageInfo, crate::At<Error>> {
+        self.decode_into_raw(data, out, stride)
+            .map_err(|error| error.traced())
+    }
+
+    pub(crate) fn decode_into_raw(
         &mut self,
         data: &[u8],
         out: &mut [u8],
@@ -739,6 +753,17 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
     /// session's retained decode scratch without an intermediate row-band copy).
     /// Stride is in bytes.
     pub fn decode_into_threads(
+        &mut self,
+        data: &[u8],
+        out: &mut [u8],
+        stride: usize,
+        threads: usize,
+    ) -> Result<ImageInfo, crate::At<Error>> {
+        self.decode_into_threads_raw(data, out, stride, threads)
+            .map_err(|error| error.traced())
+    }
+
+    pub(crate) fn decode_into_threads_raw(
         &mut self,
         data: &[u8],
         out: &mut [u8],
@@ -776,6 +801,19 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
     /// the caller row may be partially written on a late error. Callback work
     /// and allocations belong to the application and are outside this policy.
     pub fn decode_rows<F>(
+        &mut self,
+        data: &[u8],
+        row: &mut [u8],
+        on_row: F,
+    ) -> Result<ImageInfo, crate::At<Error>>
+    where
+        F: FnMut(&ImageInfo, u32, &[u8]) -> Result<(), Error>,
+    {
+        self.decode_rows_raw(data, row, on_row)
+            .map_err(|error| error.traced())
+    }
+
+    pub(crate) fn decode_rows_raw<F>(
         &mut self,
         data: &[u8],
         row: &mut [u8],
@@ -829,6 +867,20 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
     pub fn decode_reader<R, F>(
         &mut self,
         reader: R,
+        on_row: F,
+    ) -> Result<(ImageInfo, crate::Metadata), crate::At<Error>>
+    where
+        R: std::io::Read,
+        F: FnMut(&ImageInfo, u32, &[u8]) -> Result<(), Error>,
+    {
+        self.decode_reader_raw(reader, on_row)
+            .map_err(|error| error.traced())
+    }
+
+    #[cfg(feature = "std")]
+    pub(crate) fn decode_reader_raw<R, F>(
+        &mut self,
+        reader: R,
         mut on_row: F,
     ) -> Result<(ImageInfo, crate::Metadata), Error>
     where
@@ -877,6 +929,12 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
     }
 
     fn memory(&self, bytes: u128) -> Result<(), Error> {
+        let next = self.planned_memory(bytes)?;
+        self.working.set(next);
+        Ok(())
+    }
+
+    fn planned_memory(&self, bytes: u128) -> Result<u64, Error> {
         let retained = self
             .retained
             .borrow()
@@ -885,11 +943,10 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         let limit = self.policy.working.min(isize::MAX as u64);
         let next = add(self.working.get(), bytes, limit)?;
         let total = add(next, retained as u128, limit)?;
-        self.working.set(next);
         let mut usage = self.usage.get();
         usage.peak_planned_working_bytes = usage.peak_planned_working_bytes.max(total);
         self.usage.set(usage);
-        Ok(())
+        Ok(next)
     }
 
     fn work(&self, amount: u128) -> Result<(), Error> {
@@ -1207,6 +1264,19 @@ impl<C: Fn() -> bool + Sync> Admission for RequestAdmission<'_, C> {
         self.session.usage.set(usage);
         // Borrowed lists/unknown chunk descriptors, including Vec growth.
         self.session.memory(128)
+    }
+
+    #[cfg(feature = "std")]
+    fn metadata_buffer(&self, encoded: u64, retained: u128) -> Result<(), Error> {
+        self.check()?;
+        add(
+            self.session.usage.get().metadata_bytes,
+            retained,
+            self.session.policy.metadata,
+        )?;
+        self.session
+            .planned_memory(u128::from(encoded) + retained)
+            .map(drop)
     }
 
     fn chunk(&self, tag: [u8; 4], payload: &[u8]) -> Result<(), Error> {

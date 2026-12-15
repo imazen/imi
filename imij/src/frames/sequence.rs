@@ -628,7 +628,7 @@ mod tests {
             ))
         ));
         assert!(matches!(
-            crate::decode(&missing),
+            crate::v1::decode(&missing),
             Err(Error::Corrupt(
                 "aNIM kind 4 needs the feature sequence_items"
             ))

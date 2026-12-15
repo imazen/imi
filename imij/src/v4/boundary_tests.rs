@@ -15,13 +15,13 @@ fn unindexed_open_data_retains_later_metadata_and_exact_pixels() {
         ImiEncoderConfig::lossy(73.0).with_column_groups(Some(16)),
     ] {
         let original = config
-            .encode_samples(ImageRef::packed(&pixels, &info), &Metadata::default())
+            .encode_samples_raw(ImageRef::packed(&pixels, &info), &Metadata::default())
             .unwrap();
-        let expected = crate::decode(&original).unwrap().1;
+        let expected = crate::v1::decode(&original).unwrap().1;
         let mut file =
             super::file_tests::rewrite_placement(&original, DirectoryPlacement::None, true);
         crate::container::put_chunk(&mut file, b"xTRA", b"after open DATA");
-        assert_eq!(crate::decode(&file).unwrap().1, expected);
+        assert_eq!(crate::v1::decode(&file).unwrap().1, expected);
         let metadata =
             crate::v4::file::parse_file(&file, &DecodeSession::new(DecodePolicy::default()))
                 .unwrap()
@@ -110,16 +110,16 @@ fn bounded_data_keeps_post_tile_objects_while_open_data_ends_at_tile() {
         DirectoryPlacement::None,
     ] {
         let bounded = super::file_tests::rewrite_placement(&extended, placement, false);
-        assert_eq!(crate::decode(&bounded).unwrap().1, pixels);
+        assert_eq!(crate::v1::decode(&bounded).unwrap().1, pixels);
         super::feed_tests::check_stream(&bounded, &pixels, &info);
         let open = super::file_tests::rewrite_placement(&extended, placement, true);
         assert!(matches!(
-            crate::decode(&open),
+            crate::v1::decode(&open),
             Err(crate::Error::Corrupt(_))
         ));
         let mut output = vec![0; pixels.len()];
         assert!(
-            crate::decode_reader(open.as_slice(), &crate::Limits::DEFAULT, |_, y, row| {
+            crate::read::decode_reader(open.as_slice(), &crate::Limits::DEFAULT, |_, y, row| {
                 let at = y as usize * info.row_bytes();
                 output[at..at + row.len()].copy_from_slice(row);
                 Ok(())

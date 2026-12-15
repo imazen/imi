@@ -17,7 +17,7 @@ fn exact_blocks_with_production_trellis_preserve_pixels_and_decoder_parity() {
                     .with_decode_speed(DecodeSpeed::Compact)
                     .with_effort(effort);
                 cfg = cfg.tune_lossy(|t| {
-                    t.exact_blocks = Some(3.0);
+                    t.set_exact_blocks(Some(3.0));
                 });
                 cfg = cfg.with_column_groups(groups);
                 let file = enc(&px, &info, &cfg);
@@ -47,11 +47,11 @@ fn source_exact_count(src: &[u8], got: &[u8], w: usize, h: usize, n: usize) -> u
 #[cfg(feature = "lab")]
 fn selected(file: &[u8]) -> Vec<bool> {
     let (info, dc, _) = imij::lab::lossy_dc_image(file).unwrap();
-    assert_eq!(info.channels, Channels::Rgba);
-    let bytes = info.sample.bytes();
+    assert_eq!(info.channels(), Channels::Rgba);
+    let bytes = info.sample().bytes();
     dc.chunks_exact(4 * bytes)
         .map(|pixel| {
-            let code = match info.sample {
+            let code = match info.sample() {
                 SampleType::U16 => u16::from_ne_bytes(pixel[6..8].try_into().unwrap()) as i32,
                 SampleType::I32 => i32::from_ne_bytes(pixel[12..16].try_into().unwrap()),
                 other => panic!("unexpected DC type {other:?}"),
@@ -70,9 +70,9 @@ fn assert_selected_pixels(file: &[u8], info: &ImageInfo, src: &[u8], got: &[u8])
     let mask = selected(file);
     assert!(mask.contains(&true));
     let (w, h, n) = (
-        info.width as usize,
-        info.height as usize,
-        info.channels.count(),
+        info.width() as usize,
+        info.height() as usize,
+        info.channels().count(),
     );
     assert_eq!(mask.len(), w.div_ceil(8) * h.div_ceil(8));
     for (b, chosen) in mask.into_iter().enumerate() {
@@ -100,13 +100,13 @@ fn non_exact_blocks_receive_trellis_search() {
     // No tier competition: run-level coding with the same exact-block policy.
     let mut cfg = imij::ImiEncoderConfig::lossy(40.0).with_effort(9.0);
     cfg = cfg.tune_lossy(|t| {
-        t.exact_blocks = Some(3.0);
+        t.set_exact_blocks(Some(3.0));
     });
     let on = enc(&px, &info, &cfg);
     let on_px = decode_all(&on, &info);
     assert_selected_pixels(&on, &info, &px, &on_px);
     cfg = cfg.tune_lossy(|t| {
-        t.lab.trellis = Some(imij::LossyTrellis {
+        t.lab_mut().trellis = Some(imij::LossyTrellis {
             passes: 0,
             ..Default::default()
         });

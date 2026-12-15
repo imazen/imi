@@ -86,7 +86,7 @@ fn named_u32_shared_color_and_scalar_roi_preserve_ranges_and_alpha() {
                         &pixels,
                         stride,
                         Channels::Rgba,
-                        imij::ImiEncoderConfig::lossy(75.0).tune_lossy(|t| t.color = color),
+                        imij::ImiEncoderConfig::lossy(75.0).tune_lossy(|t| t.set_color(color)),
                     )
                     .unwrap();
                 let file = builder.finish().unwrap();

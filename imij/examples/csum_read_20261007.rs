@@ -35,25 +35,29 @@ fn show<T>(r: Result<T, imij::Error>, f: impl FnOnce(T) -> String) -> String {
 
 fn hash_file(data: &[u8]) -> Vec<(&'static str, String)> {
     const SEED: u64 = 0xcbf2_9ce4_8422_2325;
-    let decode = show(imij::decode(data), |(_, px)| {
-        let mut h = SEED;
-        fnv(&mut h, &px);
-        format!("{h:016x}")
-    });
+    let decode = show(
+        imij::decode(data).map_err(|err| err.decompose().0),
+        |(_, px)| {
+            let mut h = SEED;
+            fnv(&mut h, &px);
+            format!("{h:016x}")
+        },
+    );
     let mut h = SEED;
     let reader = show(
         imij::decode_reader(data, &imij::Limits::DEFAULT, |_, _, row| {
             fnv(&mut h, row);
             Ok(())
-        }),
+        })
+        .map_err(|err| err.decompose().0),
         |_| format!("{h:016x}"),
     );
     let stream = show(
         (|| {
-            let mut s = imij::StreamDecoder::new(data)?;
+            let mut s = imij::StreamDecoder::new(data).map_err(|err| err.decompose().0)?;
             let mut row = vec![0u8; s.info().row_bytes()];
             let mut h = SEED;
-            while s.next_row(&mut row)? {
+            while s.next_row(&mut row).map_err(|err| err.decompose().0)? {
                 fnv(&mut h, &row);
             }
             Ok(h)
@@ -77,7 +81,7 @@ fn hash_file(data: &[u8]) -> Vec<(&'static str, String)> {
                     d.decode_into(&mut page, info.row_bytes(), 1)?;
                     fnv(&mut h, &page);
                 } else if pages {
-                    let bpp = rb / d.info().width as usize;
+                    let bpp = rb / d.info().width() as usize;
                     let stride = fh.width as usize * bpp;
                     let mut page = vec![0u8; stride * fh.height as usize];
                     d.decode_into(&mut page, stride, 1)?;
@@ -92,14 +96,17 @@ fn hash_file(data: &[u8]) -> Vec<(&'static str, String)> {
         })(),
         |(n, h)| format!("{n} frames {h:016x}"),
     );
-    let chunks = show(imij::probe(data), |(_, m)| {
-        let tags: Vec<String> = m
-            .chunks
-            .iter()
-            .map(|c| String::from_utf8_lossy(&c.tag).into_owned())
-            .collect();
-        format!("[{}]", tags.join(","))
-    });
+    let chunks = show(
+        imij::probe(data).map_err(|err| err.decompose().0),
+        |(_, m)| {
+            let tags: Vec<String> = m
+                .chunks()
+                .iter()
+                .map(|c| String::from_utf8_lossy(&c.tag).into_owned())
+                .collect();
+            format!("[{}]", tags.join(","))
+        },
+    );
     let planes = show(
         (|| {
             let mut r = imij::planes::PlaneSetReader::open(
@@ -127,7 +134,7 @@ fn hash_file(data: &[u8]) -> Vec<(&'static str, String)> {
     );
     let science = show(
         (|| {
-            let (info, meta) = imij::probe(data)?;
+            let (info, meta) = imij::probe(data).map_err(|err| err.decompose().0)?;
             let mut h = SEED;
             let image = imij::science::ScienceRecords::from_metadata(&info, &meta)?;
             fnv(&mut h, format!("{image:?}").as_bytes());

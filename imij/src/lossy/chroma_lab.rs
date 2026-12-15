@@ -43,7 +43,7 @@ pub fn checked_geometry(
 
 fn checked_file_geometry(file: &[u8]) -> Result<(), Error> {
     // Header-only parsing avoids nested DC/AC allocations on oversized files.
-    let info = crate::header(file)?.info;
+    let info = crate::v1::header(file)?.info;
     checked_geometry(info.width as usize, info.height as usize)?;
     Ok(())
 }

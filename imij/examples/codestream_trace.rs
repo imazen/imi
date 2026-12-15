@@ -15,7 +15,7 @@ fn main() {
     println!("{json}");
     if let Some(i) = args.iter().position(|a| a == "--rgba") {
         let (info, px) = imij::decode(&data).expect("decode");
-        let px: Vec<u8> = match info.sample {
+        let px: Vec<u8> = match info.sample() {
             imij::SampleType::U8 => px,
             imij::SampleType::U16 => px
                 .as_chunks::<2>()
@@ -28,7 +28,7 @@ fn main() {
                 Vec::new()
             }
         };
-        let n = info.channels.count();
+        let n = info.channels().count();
         let rgba: Vec<u8> = px
             .chunks_exact(n)
             .flat_map(|p| match n {

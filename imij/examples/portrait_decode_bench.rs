@@ -154,8 +154,8 @@ fn access(input: &Input, workload: &Value, threads: usize) -> Value {
         let words: Vec<_> = u.name.split_whitespace().collect();
         let s: u64 = words[1].parse().unwrap();
         let g: u64 = words[3].parse().unwrap();
-        let width = gw.min(u64::from(input.info.width) - g * gw);
-        let height = gh.min(u64::from(input.info.height) - s * gh);
+        let width = gw.min(u64::from(input.info.width()) - g * gw);
+        let height = gh.min(u64::from(input.info.height()) - s * gh);
         reconstructed += width * height;
         units.push(json!({"name":u.name,"stripe":s,"group":g,"width":width,"height":height}));
     }
@@ -196,7 +196,7 @@ fn main() {
         let file = std::fs::read(case["file"].as_str().unwrap()).unwrap();
         assert_eq!(hash(&file), case["file_xxh3_128"].as_str().unwrap());
         let (info, pixels) = imij::decode(&file).unwrap();
-        assert_eq!((info.width, info.height), (3072, 3072));
+        assert_eq!((info.width(), info.height()), (3072, 3072));
         assert_eq!(info.bytes_per_pixel(), 3);
         assert_eq!(hash(&pixels), case["pixels_xxh3_128"].as_str().unwrap());
         inputs.push(Input {

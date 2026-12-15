@@ -70,7 +70,7 @@ fn layout(file: &[u8]) -> [usize; 9] {
 }
 
 fn decode_all(d: &[u8]) -> Result<Vec<u8>, crate::Error> {
-    let a = crate::decode(d).map(|x| x.1);
+    let a = crate::v1::decode(d).map(|x| x.1);
     let (s, r) = both(d);
     // SIMD and scalar must agree on success.
     assert_eq!(s.is_ok(), r.is_ok());
@@ -301,7 +301,10 @@ fn tiers_never_larger() {
                             encode_lossy(&px, w as usize * 3, &info, &Metadata::default(), &cfg)
                                 .unwrap();
                         cells += 1;
-                        assert_eq!(crate::decode(&a).unwrap().1, crate::decode(&b).unwrap().1);
+                        assert_eq!(
+                            crate::v1::decode(&a).unwrap().1,
+                            crate::v1::decode(&b).unwrap().1
+                        );
                         if b.len() > a.len() {
                             grown.push((w, h, seed, q, color, speed, a.len(), b.len()));
                         }
@@ -374,7 +377,10 @@ fn scope_coverage() {
                     let g = encode_lossy(&px, w as usize * 4, &info, &Metadata::default(), &off)
                         .unwrap();
                     assert!(f.len() <= g.len());
-                    assert_eq!(crate::decode(&f).unwrap().1, crate::decode(&g).unwrap().1);
+                    assert_eq!(
+                        crate::v1::decode(&f).unwrap().1,
+                        crate::v1::decode(&g).unwrap().1
+                    );
                     let (s, r) = both(&f);
                     assert_eq!(s.unwrap(), r.unwrap(), "SIMD and scalar decodes differ");
                     let (_, sb) = selector(&f).unwrap();
@@ -409,7 +415,10 @@ fn scope_coverage() {
             off.seed_bank = 0;
             let g = encode_lossy(&lowcon, 96 * 4, &info, &Metadata::default(), &off).unwrap();
             assert!(f.len() <= g.len());
-            assert_eq!(crate::decode(&f).unwrap().1, crate::decode(&g).unwrap().1);
+            assert_eq!(
+                crate::v1::decode(&f).unwrap().1,
+                crate::v1::decode(&g).unwrap().1
+            );
             for s in cap.seeds {
                 *used.entry((s.role, s.kind, s.tc)).or_default() += 1;
             }
@@ -435,7 +444,10 @@ fn scope_coverage() {
             off.seed_bank = 0;
             let g = encode_lossy(&flat, 96 * 3, &info, &Metadata::default(), &off).unwrap();
             assert!(f.len() <= g.len());
-            assert_eq!(crate::decode(&f).unwrap().1, crate::decode(&g).unwrap().1);
+            assert_eq!(
+                crate::v1::decode(&f).unwrap().1,
+                crate::v1::decode(&g).unwrap().1
+            );
             for s in cap.seeds {
                 *used.entry((s.role, s.kind, s.tc)).or_default() += 1;
             }
@@ -498,7 +510,10 @@ fn u16_seeds() {
                             .unwrap()
                     });
                     assert!(b.len() <= a.len());
-                    assert_eq!(crate::decode(&a).unwrap().1, crate::decode(&b).unwrap().1);
+                    assert_eq!(
+                        crate::v1::decode(&a).unwrap().1,
+                        crate::v1::decode(&b).unwrap().1
+                    );
                     let (s, r) = both(&b);
                     assert_eq!(s.unwrap(), r.unwrap());
                     n += 1;

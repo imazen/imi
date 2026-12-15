@@ -294,26 +294,26 @@ pub fn run(input: &[u8]) {
             _ => cfg,
         };
         cfg = cfg.tune_lossless(|t| {
-            t.palette = case.flags & (1 << 7) != 0;
+            t.set_palette(case.flags & (1 << 7) != 0);
             // Keep default Tier-1 enabled on 75% of fuzz cases; toggle individually on 25%.
             let tier1_mode = (case.seed >> 5) & 3;
-            t.allow_rans_v2 = tier1_mode != 1;
-            t.allow_zstd_groups = tier1_mode != 2;
+            t.set_allow_rans_v2(tier1_mode != 1);
+            t.set_allow_zstd_groups(tier1_mode != 2);
         });
         cfg = cfg.with_checksum(case.flags & (1 << 8) != 0);
         cfg = cfg.tune_lossless(|t| {
-            t.lanes = if case.flags & (1 << 9) != 0 {
+            t.set_lanes(if case.flags & (1 << 9) != 0 {
                 Some(1)
             } else {
                 None
-            };
+            });
         });
         cfg = cfg.tune_lossless(|t| {
-            t.stripe_rows = if case.flags & (1 << 10) != 0 {
+            t.set_stripe_rows(if case.flags & (1 << 10) != 0 {
                 Some(1 + ((case.flags >> 11) as u32) % 16)
             } else {
                 None
-            };
+            });
         });
         cfg = cfg.with_column_groups(if case.flags & (1 << 3) != 0 {
             Some(0)
@@ -325,7 +325,7 @@ pub fn run(input: &[u8]) {
         cfg
     };
     let cfg = if max_error > 0 {
-        cfg.tune_lossless(|t| t.max_error = [max_error; 4])
+        cfg.tune_lossless(|t| t.set_max_error([max_error; 4]))
     } else {
         cfg
     };
@@ -337,7 +337,12 @@ pub fn run(input: &[u8]) {
     let (dinfo, dpx) =
         decode_with_limits(&encoded, &limits).expect("decode of an encoded small image");
     assert_eq!(
-        (dinfo.width, dinfo.height, dinfo.channels, dinfo.sample),
+        (
+            dinfo.width(),
+            dinfo.height(),
+            dinfo.channels(),
+            dinfo.sample()
+        ),
         (w, h, channels, sample),
         "decoded header differs from the source"
     );
@@ -379,7 +384,7 @@ pub fn run(input: &[u8]) {
         assert_eq!(found.len(), 1);
         let (pinfo, decoded_preview) =
             decode_with_limits(found[0], &limits).expect("decode of the preview layer");
-        assert_eq!((pinfo.width, pinfo.height), (pw, ph));
+        assert_eq!((pinfo.width(), pinfo.height()), (pw, ph));
         assert_eq!(decoded_preview, ppx, "preview layer changed pixels");
     }
 }

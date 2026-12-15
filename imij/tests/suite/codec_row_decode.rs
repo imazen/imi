@@ -27,8 +27,10 @@ impl OpenRows for imij::codec::DecodeRequest {
     ) -> Result<imij::codec::RowDecoder<'a>, DecodeError> {
         if owned {
             self.owned_row_decoder(file.to_vec(), preferred)
+                .map_err(|err| err.decompose().0)
         } else {
             self.row_decoder(file, preferred)
+                .map_err(|err| err.decompose().0)
         }
     }
 }
@@ -37,13 +39,13 @@ fn fixture(sample: SampleType, checksum: bool) -> (Vec<u8>, ImageInfo, Vec<u8>, 
     let info = ImageInfo::new(19, 17, Channels::Rgba, sample);
     let row = info.row_bytes();
     let stride = row + 3 * info.bytes_per_pixel();
-    let mut padded = vec![0xee; stride * info.height as usize];
+    let mut padded = vec![0xee; stride * info.height() as usize];
     let mut tight = Vec::new();
     let floats = [
         0u32, 0x80000000, 1, 0x3f800000, 0x7f800000, 0xff800000, 0x7f800001, 0x7fc12abc,
     ];
     let half = [0u16, 0x8000, 1, 0x3c00, 0x7c00, 0xfc00, 0x7c01, 0x7eab];
-    for y in 0..info.height as usize {
+    for y in 0..info.height() as usize {
         let bytes: Vec<_> = match sample {
             SampleType::F32 => (0..row / 4)
                 .flat_map(|x| floats[(x + y) % 8].to_ne_bytes())
@@ -58,16 +60,16 @@ fn fixture(sample: SampleType, checksum: bool) -> (Vec<u8>, ImageInfo, Vec<u8>, 
     }
     let metadata = {
         let mut _m = Metadata::default();
-        _m.orientation = 1;
-        _m.exif = Some(b"native exif".to_vec());
-        _m.xmp = Some(b"<rows/>".to_vec());
+        _m.set_orientation(1);
+        _m.set_exif(Some(b"native exif".to_vec()));
+        _m.set_xmp(Some(b"<rows/>".to_vec()));
         _m
     };
     let file = {
         let mut cfg = imij::ImiEncoderConfig::default();
         cfg = cfg.with_effort(0.0);
         cfg = cfg.tune_lossless(|t| {
-            t.stripe_rows = Some(3);
+            t.set_stripe_rows(Some(3));
         });
         cfg = cfg.with_column_groups(Some(7));
         cfg = cfg.with_checksum(checksum);
@@ -75,7 +77,7 @@ fn fixture(sample: SampleType, checksum: bool) -> (Vec<u8>, ImageInfo, Vec<u8>, 
     }
     .encode_samples(imij::ImageRef::new(&padded, stride, &info), &metadata)
     .unwrap();
-    for y in 0..info.height as usize {
+    for y in 0..info.height() as usize {
         assert!(
             padded[y * stride + row..(y + 1) * stride]
                 .iter()
@@ -105,10 +107,10 @@ fn compare_rows(file: &[u8], owned: bool) {
     let usage = decoder.usage();
     assert!(usage.work_units > 0);
     let mut descriptor = None;
-    for y in 0..info.height {
+    for y in 0..info.height() {
         let (actual_y, pixels) = decoder.next_batch().unwrap().unwrap();
         assert_eq!(actual_y, y);
-        assert_eq!((pixels.width(), pixels.height()), (info.width, 1));
+        assert_eq!((pixels.width(), pixels.height()), (info.width(), 1));
         assert_eq!(
             pixels.row(0),
             &expected[y as usize * info.row_bytes()..(y as usize + 1) * info.row_bytes()]
@@ -121,7 +123,7 @@ fn compare_rows(file: &[u8], owned: bool) {
         assert_eq!(decoder.rows_decoded(), y + 1);
         assert_eq!(
             decoder.pixel_checksum_status(),
-            if y + 1 == info.height {
+            if y + 1 == info.height() {
                 PixelChecksumStatus::Verified
             } else {
                 PixelChecksumStatus::Pending
@@ -154,7 +156,7 @@ fn baseline_raw_bits_metadata_and_psum_survive_one_row_batches() {
             assert_eq!(decoder.native_metadata().metadata, metadata);
             assert_eq!(
                 decoder.info().embedded_metadata.exif.as_deref(),
-                metadata.exif.as_deref()
+                metadata.exif()
             );
             compare_rows(&file, owned);
         }
@@ -193,10 +195,10 @@ fn memory_limit_can_admit_rows_while_excluding_the_full_raster() {
             let mut cfg = imij::ImiEncoderConfig::default();
             cfg = cfg.with_effort(0.0);
             cfg = cfg.tune_lossless(|t| {
-                t.stripe_rows = Some(1);
+                t.set_stripe_rows(Some(1));
             });
             cfg = cfg.tune_lossless(|t| {
-                t.palette = false;
+                t.set_palette(false);
             });
             cfg
         }
@@ -224,7 +226,7 @@ fn memory_limit_can_admit_rows_while_excluding_the_full_raster() {
             });
         assert_eq!(decoder.rows_decoded(), 0);
         assert!(decoder.usage().peak_planned_working_bytes <= cap);
-        for y in 0..info.height {
+        for y in 0..info.height() {
             let (actual_y, row) = decoder.next_batch().unwrap().unwrap();
             assert_eq!(actual_y, y);
             assert!(row.row(0).iter().all(|&b| b == 37));
@@ -261,7 +263,7 @@ fn cancellation_after_a_delivered_row_is_sticky() {
         assert_eq!(row.row(0), &pixels[..info.row_bytes()]);
         flag.0.store(true, Ordering::SeqCst);
         assert!(matches!(
-            decoder.next_batch(),
+            decoder.next_batch().map_err(|err| err.decompose().0),
             Err(DecodeError::Codec(Error::Cancelled))
         ));
         flag.0.store(false, Ordering::SeqCst);
@@ -287,7 +289,7 @@ fn incorrect_psum_fails_on_final_row_and_remains_failed() {
             .job()
             .test_rows(owned, &file, &[])
             .unwrap();
-        for y in 0..info.height - 1 {
+        for y in 0..info.height() - 1 {
             let (actual_y, row) = decoder.next_batch().unwrap().unwrap();
             assert_eq!(actual_y, y);
             assert_eq!(
@@ -296,13 +298,13 @@ fn incorrect_psum_fails_on_final_row_and_remains_failed() {
             );
         }
         assert!(matches!(
-            decoder.next_batch(),
+            decoder.next_batch().map_err(|err| err.decompose().0),
             Err(DecodeError::Codec(Error::Corrupt(
                 "pixel checksum mismatch"
             )))
         ));
         assert!(matches!(
-            decoder.next_batch(),
+            decoder.next_batch().map_err(|err| err.decompose().0),
             Err(DecodeError::Codec(Error::Corrupt(
                 "pixel checksum mismatch"
             )))
@@ -335,7 +337,7 @@ fn complete_container_checks_and_limits_precede_pixels() {
         }
         for limits in [
             ResourceLimits::none().with_max_input_bytes(file.len() as u64 - 1),
-            ResourceLimits::none().with_max_pixels(u64::from(info.width * info.height) - 1),
+            ResourceLimits::none().with_max_pixels(u64::from(info.width() * info.height()) - 1),
             ResourceLimits::none().with_max_memory(1),
         ] {
             assert!(matches!(
@@ -384,7 +386,8 @@ fn owned_input_can_outlive_the_caller_and_reserves_actual_capacity() {
         DecodeConfig::default()
             .job()
             .with_limits(ResourceLimits::none().with_max_memory(cap))
-            .owned_row_decoder(file, &[]),
+            .owned_row_decoder(file, &[])
+            .map_err(|err| err.decompose().0),
         Err(DecodeError::Codec(Error::TooLarge))
     ));
 }
@@ -424,7 +427,7 @@ fn owned_input_reservation_applies_during_metadata_admission() {
     let info = ImageInfo::new(8, 8, Channels::Gray, SampleType::U8);
     let metadata = {
         let mut _m = Metadata::default();
-        _m.xmp = Some(vec![b'x'; 64 << 10]);
+        _m.set_xmp(Some(vec![b'x'; 64 << 10]));
         _m
     };
     let mut file = imij::ImiEncoderConfig::default()
@@ -447,7 +450,8 @@ fn owned_input_reservation_applies_during_metadata_admission() {
         config
             .job()
             .with_limits(ResourceLimits::none().with_max_memory(cap))
-            .owned_row_decoder(file, &[]),
+            .owned_row_decoder(file, &[])
+            .map_err(|err| err.decompose().0),
         Err(DecodeError::Codec(Error::TooLarge))
     ));
 }

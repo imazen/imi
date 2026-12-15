@@ -29,8 +29,8 @@ fn strided_groups_preserve_full_storage_and_all_decode_rows() {
                     .collect();
                 let meta = {
                     let mut _m = Metadata::default();
-                    _m.orientation = 6;
-                    _m.content_light_level = Some([1, 2, 3, 4, 5, 6, 7, 8]);
+                    _m.set_orientation(6);
+                    _m.set_content_light_level(Some([1, 2, 3, 4, 5, 6, 7, 8]));
                     _m
                 };
                 let mut encoder = GroupEncoder::new(

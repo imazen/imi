@@ -4,6 +4,11 @@
 //! WASM128 (`Wasm128Token`), and a portable scalar fallback, all under
 //! `#![forbid(unsafe_code)]` and `#![no_std]`.
 
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "wasm32"
+))]
 use archmage::prelude::*;
 
 /// Per-row filter modes for 2-bit and 4-bit row selectors.

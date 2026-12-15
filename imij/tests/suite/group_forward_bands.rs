@@ -10,15 +10,16 @@ use std::io::{self, Cursor, Read};
 const WORKING: usize = 32 << 20;
 
 fn config(info: &ImageInfo, columns: u32, rows: u32, stride: u64) -> ForwardBandConfig {
-    let group_bytes =
-        columns.min(info.width) as usize * rows.min(info.height) as usize * info.bytes_per_pixel();
+    let group_bytes = columns.min(info.width()) as usize
+        * rows.min(info.height()) as usize
+        * info.bytes_per_pixel();
     ForwardBandConfig::new(
         imij::ImiEncoderConfig::default()
             .with_row_groups(Some(imij::RowGroups::new(columns, rows, WORKING))),
         stride,
         group_bytes,
-        stride * u64::from(info.height),
-        u64::from(rows.min(info.height)) * info.row_bytes() as u64,
+        stride * u64::from(info.height()),
+        u64::from(rows.min(info.height())) * info.row_bytes() as u64,
         100_000,
     )
 }
@@ -58,7 +59,7 @@ fn forward_bands_match_direct_groups_and_all_pixels() {
             let mut physical = Vec::new();
             for (y, pixels) in raw.chunks_exact(row).enumerate() {
                 physical.extend_from_slice(pixels);
-                if y + 1 < info.height as usize {
+                if y + 1 < info.height() as usize {
                     physical.extend_from_slice(&[0xa5; 7]);
                 }
             }
@@ -177,7 +178,7 @@ fn band_admission_precedes_source_and_output() {
     assert!(sink.is_empty());
 
     let mut cfg = config(&info, 7, 3, row as u64);
-    cfg.max_source_bytes = row as u64 * u64::from(info.height) - 1;
+    cfg.max_source_bytes = row as u64 * u64::from(info.height()) - 1;
     assert!(matches!(
         encode_forward_bands_indexed(
             &mut source,

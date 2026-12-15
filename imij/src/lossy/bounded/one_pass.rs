@@ -567,7 +567,7 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(n, live.output.len() as u64);
-        assert_eq!(crate::header(&live.output).unwrap().version, 4);
+        assert_eq!(crate::v1::header(&live.output).unwrap().version, 4);
         assert_eq!(live.source, original, "source and padding are immutable");
         assert_eq!(
             live.calls.iter().map(|x| x.1).sum::<usize>(),
@@ -588,17 +588,17 @@ mod tests {
             &how_far::NoPulse,
         )
         .unwrap();
-        let expected = crate::decode(&whole).unwrap();
+        let expected = crate::v1::decode(&whole).unwrap();
         assert_eq!(live.decoded, expected.1, "incremental decoder");
         assert_eq!(
-            crate::decode(&live.output).unwrap(),
+            crate::v1::decode(&live.output).unwrap(),
             expected,
             "full decoder"
         );
         for threads in [1, 2, 4, 8] {
             let mut out = vec![0x6d; stride * (info.height as usize - 1) + rb];
             let decoded_info =
-                crate::decode_into_threads(&live.output, &mut out, stride, threads).unwrap();
+                crate::v1::decode_into_threads(&live.output, &mut out, stride, threads).unwrap();
             assert_eq!(decoded_info, expected.0);
             for y in 0..info.height as usize {
                 assert_eq!(&out[y * stride..][..rb], &expected.1[y * rb..][..rb]);

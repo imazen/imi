@@ -29,13 +29,13 @@ fn fixture(info: &ImageInfo, stride: usize) -> Vec<u8> {
         u32::MAX - 1,
         u32::MAX,
     ];
-    let mut pixels = vec![0xbd; stride * info.height as usize];
-    for y in 0..info.height as usize {
-        for x in 0..info.width as usize {
-            for c in 0..info.channels.count() {
+    let mut pixels = vec![0xbd; stride * info.height() as usize];
+    for y in 0..info.height() as usize {
+        for x in 0..info.width() as usize {
+            for c in 0..info.channels().count() {
                 let v = boundary[(x + 3 * y + c) % boundary.len()]
                     & max_code(info.channel_bits(c).unwrap());
-                pixels[y * stride + (x * info.channels.count() + c) * 4..][..4]
+                pixels[y * stride + (x * info.channels().count() + c) * 4..][..4]
                     .copy_from_slice(&v.to_ne_bytes());
             }
         }
@@ -46,14 +46,14 @@ fn fixture(info: &ImageInfo, stride: usize) -> Vec<u8> {
 fn assert_paths(file: &[u8], info: &ImageInfo, source: &[u8], source_stride: usize) {
     let (actual_info, decoded) = imij::decode(file).unwrap();
     assert_eq!(&actual_info, info);
-    let nc = info.channels.count();
+    let nc = info.channels().count();
     let values = words(&decoded);
     for (i, value) in values.into_iter().enumerate() {
         assert!(value <= max_code(info.channel_bits(i % nc).unwrap()));
-        if info.channels.has_alpha() && i % nc == nc - 1 {
+        if info.channels().has_alpha() && i % nc == nc - 1 {
             let pixel = i / nc;
-            let y = pixel / info.width as usize;
-            let x = pixel % info.width as usize;
+            let y = pixel / info.width() as usize;
+            let x = pixel % info.width() as usize;
             let off = y * source_stride + (x * nc + nc - 1) * 4;
             assert_eq!(
                 value,
@@ -63,7 +63,7 @@ fn assert_paths(file: &[u8], info: &ImageInfo, source: &[u8], source_stride: usi
     }
     let stride = info.row_bytes() + 13;
     for threads in [1, 4] {
-        let mut output = vec![0xac; stride * info.height as usize];
+        let mut output = vec![0xac; stride * info.height() as usize];
         #[cfg(feature = "std")]
         imij::decode_into_threads(file, &mut output, stride, threads).unwrap();
         #[cfg(not(feature = "std"))]
@@ -131,13 +131,14 @@ fn boundaries_unequal_ranges_hdr_cropped_strides_and_all_decode_paths() {
         backing.extend(fixture(&info, stride));
         let pixels = &backing[prefix..];
         for cicp in [Cicp::SRGB, Cicp::BT2100_PQ, Cicp::BT2100_HLG] {
-            info.cicp = cicp;
+            info.set_cicp(cicp);
             for color in [LossyColor::YCoCg, LossyColor::Xyb] {
-                let mut cfg = imij::ImiEncoderConfig::lossy(100.0).tune_lossy(|t| t.color = color);
+                let mut cfg =
+                    imij::ImiEncoderConfig::lossy(100.0).tune_lossy(|t| t.set_color(color));
                 cfg = cfg.with_effort(0.0);
                 cfg = cfg.with_column_groups(Some(16));
                 cfg = cfg.tune_lossy(|t| {
-                    t.stripe_block_rows = 3;
+                    t.set_stripe_block_rows(3);
                 });
                 let file = cfg
                     .encode_samples(
@@ -168,7 +169,7 @@ fn all_declared_depths_normalize_white_without_claiming_code_exactness() {
             .unwrap();
         let max = max_code(bits);
         for color in [LossyColor::YCoCg, LossyColor::Xyb] {
-            let mut cfg = imij::ImiEncoderConfig::lossy(116.0).tune_lossy(|t| t.color = color);
+            let mut cfg = imij::ImiEncoderConfig::lossy(116.0).tune_lossy(|t| t.set_color(color));
             cfg = cfg.with_effort(0.0);
             let pixels: Vec<_> = (0..63).flat_map(|_| max.to_ne_bytes()).collect();
             let file = cfg
@@ -199,10 +200,10 @@ fn full_storage_and_entropy_envelopes_preserve_u32_alpha() {
             let mut cfg = imij::ImiEncoderConfig::lossy(75.0);
             cfg = cfg.with_effort(0.0);
             cfg = cfg.tune_lossy(|t| {
-                t.compact_streams = compact;
+                t.set_compact_streams(compact);
             });
             cfg = cfg.tune_lossy(|t| {
-                t.entropy = entropy;
+                t.set_entropy(entropy);
             });
             let file = cfg
                 .encode_samples(
@@ -260,8 +261,10 @@ fn invalid_ranges_cicp_and_unknown_xyb_transfer_are_rejected() {
     let info = ImageInfo::new(1, 1, Channels::Rgb, SampleType::U32);
     for matrix in [0, 1] {
         let mut bad = info.clone();
-        bad.cicp.matrix_coefficients = matrix;
-        bad.cicp.full_range = matrix != 0;
+        let mut cicp = bad.cicp();
+        cicp.matrix_coefficients = matrix;
+        cicp.full_range = matrix != 0;
+        bad.set_cicp(cicp);
         assert!(
             imij::ImiEncoderConfig::lossy(90.0)
                 .encode_samples(imij::ImageRef::new(&pixels, 12, &bad), &Metadata::default())
@@ -269,7 +272,9 @@ fn invalid_ranges_cicp_and_unknown_xyb_transfer_are_rejected() {
         );
     }
     let mut unknown = info;
-    unknown.cicp.transfer_characteristics = 2;
+    let mut cicp = unknown.cicp();
+    cicp.transfer_characteristics = 2;
+    unknown.set_cicp(cicp);
     assert!(
         imij::ImiEncoderConfig::lossy(90.0)
             .encode_samples(
@@ -280,7 +285,7 @@ fn invalid_ranges_cicp_and_unknown_xyb_transfer_are_rejected() {
     );
     assert!(
         imij::ImiEncoderConfig::lossy(90.0)
-            .tune_lossy(|t| t.color = LossyColor::YCoCg)
+            .tune_lossy(|t| t.set_color(LossyColor::YCoCg))
             .encode_samples(
                 imij::ImageRef::new(&pixels, 12, &unknown),
                 &Metadata::default()

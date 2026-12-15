@@ -210,7 +210,15 @@ impl DecodeRequest {
     /// queued bytes. Common job limits/cancellation and native admission apply.
     /// Accepted bytes count immediately; codec/transport capacity is charged
     /// before allocation. A zero queue capacity is invalid.
-    pub fn feed_decoder(self, input_capacity: usize) -> Result<FeedDecoder, DecodeError> {
+    pub fn feed_decoder(
+        self,
+        input_capacity: usize,
+    ) -> Result<FeedDecoder, crate::At<DecodeError>> {
+        self.feed_decoder_raw(input_capacity)
+            .map_err(|error| whereat::at!(error))
+    }
+
+    fn feed_decoder_raw(self, input_capacity: usize) -> Result<FeedDecoder, DecodeError> {
         self.check()?;
         if input_capacity == 0 {
             return Err(Error::InvalidInput("zero feed capacity").into());
@@ -288,7 +296,11 @@ impl FeedDecoder {
     }
     /// Copy an accepted prefix; return its byte count. Zero means queue full.
     /// The unaccepted suffix remains caller-owned. Call `advance` to drain.
-    pub fn push(&mut self, bytes: &[u8]) -> Result<usize, DecodeError> {
+    pub fn push(&mut self, bytes: &[u8]) -> Result<usize, crate::At<DecodeError>> {
+        self.push_raw(bytes).map_err(|error| whereat::at!(error))
+    }
+
+    fn push_raw(&mut self, bytes: &[u8]) -> Result<usize, DecodeError> {
         self.check()?;
         let result = (|| {
             let mut s = self.transport.shared.lock().map_err(|_| Error::Cancelled)?;
@@ -311,7 +323,11 @@ impl FeedDecoder {
         }
     }
     /// Mark EOF after all accepted input. Further nonempty or empty pushes fail.
-    pub fn finish_input(&mut self) -> Result<(), DecodeError> {
+    pub fn finish_input(&mut self) -> Result<(), crate::At<DecodeError>> {
+        self.finish_input_raw().map_err(|error| whereat::at!(error))
+    }
+
+    fn finish_input_raw(&mut self) -> Result<(), DecodeError> {
         self.check()?;
         self.transport
             .shared
@@ -321,7 +337,11 @@ impl FeedDecoder {
         Ok(())
     }
     /// Acknowledge the previous row and progress to one row, input wait or completion.
-    pub fn advance(&mut self) -> Result<FeedStatus, DecodeError> {
+    pub fn advance(&mut self) -> Result<FeedStatus, crate::At<DecodeError>> {
+        self.advance_raw().map_err(|error| whereat::at!(error))
+    }
+
+    fn advance_raw(&mut self) -> Result<FeedStatus, DecodeError> {
         self.check()?;
         if self.status == FeedStatus::Complete {
             return Ok(self.status);
@@ -419,7 +439,11 @@ impl FeedDecoder {
         Ok(self.status)
     }
     /// Borrow the current provisional row until the next mutable operation.
-    pub fn row(&mut self) -> Result<Option<zenpixels::PixelView<'_>>, DecodeError> {
+    pub fn row(&mut self) -> Result<Option<zenpixels::PixelView<'_>>, crate::At<DecodeError>> {
+        self.row_raw().map_err(|error| whereat::at!(error))
+    }
+
+    fn row_raw(&mut self) -> Result<Option<zenpixels::PixelView<'_>>, DecodeError> {
         self.check()?;
         Ok(self.row.as_ref().map(PixelBuf::as_view))
     }
@@ -516,19 +540,22 @@ mod tests {
             .unwrap();
         assert_eq!(d.push(b"IMI").unwrap(), 3);
         assert!(matches!(
-            d.push(b"J"),
+            d.push(b"J").map_err(|err| err.decompose().0),
             Err(DecodeError::Codec(Error::TooLarge))
         ));
         assert!(matches!(
-            d.advance(),
+            d.advance().map_err(|err| err.decompose().0),
             Err(DecodeError::Codec(Error::TooLarge))
         ));
         assert_eq!(d.usage().input_bytes, 3);
         assert!(matches!(
-            d.finish_input(),
+            d.finish_input().map_err(|err| err.decompose().0),
             Err(DecodeError::Codec(Error::TooLarge))
         ));
-        assert!(matches!(d.row(), Err(DecodeError::Codec(Error::TooLarge))));
+        assert!(matches!(
+            d.row().map_err(|err| err.decompose().0),
+            Err(DecodeError::Codec(Error::TooLarge))
+        ));
     }
     #[test]
     fn caller_feed_truncation_is_terminal() {
@@ -541,13 +568,15 @@ mod tests {
             d.push(&file[..cut]).unwrap();
             d.finish_input().unwrap();
             let error = loop {
-                match d.advance() {
+                match d.advance().map_err(|err| err.decompose().0) {
                     Ok(FeedStatus::Row { .. }) => {}
                     Err(DecodeError::Codec(e)) => break e,
                     other => panic!("truncated input did not fail: {other:?}"),
                 }
             };
-            assert!(matches!(d.advance(), Err(DecodeError::Codec(e)) if e == error));
+            assert!(
+                matches!(d.advance().map_err(|err| err.decompose().0), Err(DecodeError::Codec(e)) if e == error)
+            );
         }
     }
 }
@@ -594,14 +623,17 @@ mod waiting_tests {
                 assert_eq!(d.advance().unwrap(), FeedStatus::NeedInput);
             }
             flag.0.store(true, Ordering::SeqCst);
-            assert!(matches!(d.row(), Err(DecodeError::Codec(Error::Cancelled))));
+            assert!(matches!(
+                d.row().map_err(|err| err.decompose().0),
+                Err(DecodeError::Codec(Error::Cancelled))
+            ));
             flag.0.store(false, Ordering::SeqCst);
             assert!(matches!(
-                d.advance(),
+                d.advance().map_err(|err| err.decompose().0),
                 Err(DecodeError::Codec(Error::Cancelled))
             ));
             assert!(matches!(
-                d.push(&[]),
+                d.push(&[]).map_err(|err| err.decompose().0),
                 Err(DecodeError::Codec(Error::Cancelled))
             ));
             assert!(d.operation.is_none());
@@ -613,7 +645,8 @@ mod waiting_tests {
             DecodeConfig::default()
                 .job()
                 .with_limits(ResourceLimits::none().with_max_memory(1))
-                .feed_decoder(1),
+                .feed_decoder(1)
+                .map_err(|err| err.decompose().0),
             Err(DecodeError::Codec(Error::TooLarge))
         ));
         let p = crate::decode_resources::DecodePolicy::default().with_max_header_bytes(1);
@@ -626,7 +659,7 @@ mod waiting_tests {
         crate::put_varint(&mut head, 65535);
         d.push(&head).unwrap();
         assert!(matches!(
-            d.advance(),
+            d.advance().map_err(|err| err.decompose().0),
             Err(DecodeError::Codec(Error::TooLarge))
         ));
         assert_eq!(d.usage().input_bytes, head.len() as u64);
@@ -646,7 +679,7 @@ mod waiting_tests {
         .unwrap();
         d.finish_input().unwrap();
         assert!(matches!(
-            d.advance(),
+            d.advance().map_err(|err| err.decompose().0),
             Err(DecodeError::Codec(Error::NotImij))
         ));
     }
@@ -656,15 +689,18 @@ mod waiting_tests {
 mod coverage_tests {
     use super::*;
     fn run(file: &[u8], config: DecodeConfig) -> Result<(Vec<u8>, DecodedMetadata), Error> {
-        let mut d = config.job().feed_decoder(17).map_err(|e| match e {
-            DecodeError::Codec(e) => e,
-            _ => panic!("no sink"),
-        })?;
+        let mut d = config
+            .job()
+            .feed_decoder(17)
+            .map_err(|e| match e.decompose().0 {
+                DecodeError::Codec(e) => e,
+                _ => panic!("no sink"),
+            })?;
         let mut at = 0;
         let mut output = Vec::new();
         let mut eof = false;
         loop {
-            match d.advance() {
+            match d.advance().map_err(|err| err.decompose().0) {
                 Ok(FeedStatus::NeedInput) => {
                     assert!(!eof);
                     if at == file.len() {

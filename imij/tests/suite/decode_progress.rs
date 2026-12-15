@@ -16,7 +16,7 @@ fn image(column_groups: Option<u32>) -> (ImageInfo, Vec<u8>, Vec<u8>) {
         let mut cfg = imij::ImiEncoderConfig::default();
         cfg = cfg.with_effort(0.0);
         cfg = cfg.tune_lossless(|t| {
-            t.stripe_rows = Some(8);
+            t.set_stripe_rows(Some(8));
         });
         cfg = cfg.with_column_groups(column_groups);
         cfg
@@ -74,14 +74,14 @@ fn zencodec_decode_reports_every_unit_with_exact_pixels() {
             .decode();
         let out = out.unwrap();
         tree.finish(Outcome::Succeeded).unwrap();
-        for y in 0..info.height {
+        for y in 0..info.height() {
             let row = info.row_bytes();
             assert_eq!(
                 out.pixels().row(y),
                 &raw[y as usize * row..(y as usize + 1) * row]
             );
         }
-        check_units(&observer.snapshot(), expected, u64::from(info.height));
+        check_units(&observer.snapshot(), expected, u64::from(info.height()));
     }
 }
 
@@ -139,7 +139,7 @@ fn threaded_decode_reports_every_unit_with_exact_pixels() {
             let decoded = decoded.finish_phase(tree).unwrap();
             assert_eq!(decoded, info);
             assert_eq!(out, raw);
-            check_units(&observer.snapshot(), expected, u64::from(info.height));
+            check_units(&observer.snapshot(), expected, u64::from(info.height()));
         }
     }
 }
@@ -149,7 +149,7 @@ fn threaded_decode_reports_every_unit_with_exact_pixels() {
 fn threaded_quick_decode_reports_every_stripe() {
     let (info, raw, _) = image(None);
     let mut cfg = imij::ImiEncoderConfig::quick();
-    cfg = cfg.tune_lossless(|t| t.stripe_rows = Some(8));
+    cfg = cfg.tune_lossless(|t| t.set_stripe_rows(Some(8)));
     let file = cfg
         .encode_samples(
             imij::ImageRef::new(&raw, info.row_bytes(), &info),
@@ -169,7 +169,7 @@ fn threaded_quick_decode_reports_every_stripe() {
         );
         decoded.finish_phase(tree).unwrap();
         assert_eq!(out, raw);
-        check_units(&observer.snapshot(), 6, u64::from(info.height));
+        check_units(&observer.snapshot(), 6, u64::from(info.height()));
     }
 }
 
@@ -189,7 +189,7 @@ fn lossy_image(column_groups: Option<u32>) -> (ImageInfo, Vec<u8>) {
         .collect();
     let mut cfg = imij::ImiEncoderConfig::lossy(80.0);
     cfg = cfg.tune_lossy(|t| {
-        t.stripe_block_rows = 1;
+        t.set_stripe_block_rows(1);
     });
     cfg = cfg.with_column_groups(column_groups);
     let file = cfg
@@ -221,10 +221,10 @@ fn zencodec_lossy_decode_reports_every_unit_with_the_same_pixels() {
             .decode()
             .unwrap();
         tree.finish(Outcome::Succeeded).unwrap();
-        for y in 0..info.height {
+        for y in 0..info.height() {
             assert_eq!(out.pixels().row(y), plain.pixels().row(y));
         }
-        check_units(&observer.snapshot(), expected, u64::from(info.height));
+        check_units(&observer.snapshot(), expected, u64::from(info.height()));
     }
 }
 
@@ -249,7 +249,7 @@ fn threaded_lossy_decode_reports_every_unit_with_the_same_pixels() {
             .finish_phase(tree)
             .unwrap();
             assert_eq!(out, plain);
-            check_units(&observer.snapshot(), expected, u64::from(info.height));
+            check_units(&observer.snapshot(), expected, u64::from(info.height()));
         }
     }
 }
@@ -350,8 +350,11 @@ fn push_decode_advances_one_per_row() {
         .push_decoder(std::borrow::Cow::Borrowed(&file[..]), &mut sink, &[])
         .unwrap();
     assert_eq!(sink.bytes, raw);
-    assert_eq!(sink.seen, (0..u64::from(info.height)).collect::<Vec<_>>());
-    assert_eq!(tree.observer().snapshot().completed, u64::from(info.height));
+    assert_eq!(sink.seen, (0..u64::from(info.height())).collect::<Vec<_>>());
+    assert_eq!(
+        tree.observer().snapshot().completed,
+        u64::from(info.height())
+    );
     tree.finish(Outcome::Succeeded).unwrap();
 }
 
@@ -373,7 +376,7 @@ fn row_decode_advances_one_per_row() {
         got.extend_from_slice(slice.row(0));
     }
     assert_eq!(got, raw);
-    assert_eq!(observer.snapshot().completed, u64::from(info.height));
+    assert_eq!(observer.snapshot().completed, u64::from(info.height()));
     drop(rows);
     tree.finish(Outcome::Succeeded).unwrap();
 }

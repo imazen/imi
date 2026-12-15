@@ -206,7 +206,8 @@ fn output_limit_counts_bytes_already_sent() {
             .clone()
             .job()
             .with_limits(ResourceLimits::none().with_max_output(max))
-            .row_encoder(&decl)?;
+            .row_encoder(&decl)
+            .map_err(|err| err.decompose().0)?;
         for y in 0..h {
             let n = enc.pending_output().len();
             enc.consume_output(n);
@@ -218,9 +219,9 @@ fn output_limit_counts_bytes_already_sent() {
                 PixelFormat::RGB8_SRGB,
             )
             .unwrap();
-            enc.push_rows(s)?;
+            enc.push_rows(s).map_err(|err| err.decompose().0)?;
         }
-        enc.finish().map(|_| ())
+        enc.finish().map(|_| ()).map_err(|err| err.decompose().0)
     };
     assert!(run(file.len() as u64).is_ok());
     assert!(run(file.len() as u64 - 1).is_err());

@@ -1707,7 +1707,7 @@ mod tests {
             .with_effort(0.0)
             .with_checksum(true);
         let plain = cfg
-            .encode_samples(
+            .encode_samples_raw(
                 crate::ImageRef::packed(&[1, 2, 3, 4], &info),
                 &crate::Metadata::default(),
             )
@@ -1726,7 +1726,7 @@ mod tests {
             )
         };
         assert_eq!(profile(&sealed), Ok(()));
-        assert_eq!(crate::decode(&sealed).unwrap().1, [1, 2, 3, 4]);
+        assert_eq!(crate::v1::decode(&sealed).unwrap().1, [1, 2, 3, 4]);
         // A one-bit change to the pSUM digest also invalidates cSUM.
         let at = sealed.windows(4).position(|tag| tag == b"pSUM").unwrap();
         sealed[at + 10] ^= 1;

@@ -25,7 +25,7 @@ fn check_rows(file: &[u8]) {
             Ok(())
         })
         .unwrap();
-    assert_eq!(next, info.height);
+    assert_eq!(next, info.height());
     assert!(row[info.row_bytes()..].iter().all(|&b| b == 0xa7));
     assert_eq!(session.usage().input_bytes, file.len() as u64);
     let mut decoded = Vec::new();
@@ -79,7 +79,7 @@ fn collection_primary_rows_and_feed_preserve_coders_late_checksums_and_padding()
         ImiEncoderConfig::lossless(),
         ImiEncoderConfig::quick(),
         ImiEncoderConfig::lossy(73.0),
-        ImiEncoderConfig::lossy(73.0).tune_lossy(|t| t.entropy = LossyEntropy::SplitHuf),
+        ImiEncoderConfig::lossy(73.0).tune_lossy(|t| t.set_entropy(LossyEntropy::SplitHuf)),
     ] {
         let config = FrameConfig::new(coding.with_checksum(true).with_column_groups(Some(32)));
         let mut pages = FrameEncoder::pages(info.clone(), Metadata::default(), config.clone());

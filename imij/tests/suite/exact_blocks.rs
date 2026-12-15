@@ -63,7 +63,7 @@ fn enc(px: &[u8], info: &ImageInfo, cfg: &ImiEncoderConfig) -> Vec<u8> {
 fn off(cfg: &ImiEncoderConfig) -> ImiEncoderConfig {
     let mut c = cfg.clone();
     c = c.tune_lossy(|t| {
-        t.exact_blocks = Some(0.0);
+        t.set_exact_blocks(Some(0.0));
     });
     c
 }
@@ -80,7 +80,7 @@ fn decode_all(file: &[u8], info: &ImageInfo) -> Vec<u8> {
     }
     // Strided output: padding bytes stay as they were.
     let stride = rb + 5;
-    let mut out = vec![0xA5u8; stride * info.height as usize];
+    let mut out = vec![0xA5u8; stride * info.height() as usize];
     decode_into_threads(file, &mut out, stride, 2).unwrap();
     for (y, row) in out.chunks(stride).enumerate() {
         assert_eq!(&row[..rb], &px[y * rb..][..rb], "strided row {y}");
@@ -168,7 +168,7 @@ fn exact_blocks_are_exact_and_decoders_agree() {
                     cfg = cfg.with_decode_speed(s);
                 }
                 cfg = cfg.tune_lossy(|t| {
-                    t.exact_blocks = ratio;
+                    t.set_exact_blocks(ratio);
                 });
                 cfg = cfg.with_column_groups(groups);
                 // Compact merges 8-bit blocks from 128 px (superblocks), and
@@ -183,7 +183,7 @@ fn exact_blocks_are_exact_and_decoders_agree() {
                 // superblock parity set's `sb-exact-*` fixtures.
                 #[cfg(feature = "lab")]
                 if name == "compact" {
-                    cfg = cfg.tune_lossy(|t| t.lab.switches.superblocks = Some(false));
+                    cfg = cfg.tune_lossy(|t| t.lab_mut().switches.superblocks = Some(false));
                 }
                 let strict = cfg!(feature = "lab") || name != "compact";
                 let file = enc(&px, &info, &cfg);
@@ -281,7 +281,7 @@ fn mutated_exact_files_do_not_panic() {
         let mut cfg = imij::ImiEncoderConfig::lossy(80.0).with_decode_speed(DecodeSpeed::Compact);
         cfg = cfg.with_column_groups(groups);
         cfg = cfg.tune_lossy(|t| {
-            t.exact_blocks = Some(3.0);
+            t.set_exact_blocks(Some(3.0));
         });
         let file = enc(&page(w, h, ch), &info, &cfg);
         assert_ne!(file, enc(&page(w, h, ch), &info, &off(&cfg)));
@@ -338,7 +338,7 @@ fn every_byte_flip_and_truncation_of_a_small_exact_file_is_safe() {
         let info = ImageInfo::new(w as u32, h as u32, ch, SampleType::U8);
         let mut cfg = imij::ImiEncoderConfig::lossy(80.0).with_decode_speed(DecodeSpeed::Compact);
         cfg = cfg.tune_lossy(|t| {
-            t.exact_blocks = Some(3.0);
+            t.set_exact_blocks(Some(3.0));
         });
         let file = enc(&page(w, h, ch), &info, &cfg);
         assert_ne!(file, enc(&page(w, h, ch), &info, &off(&cfg)));
@@ -408,24 +408,31 @@ fn exact_files_declare_exact_blocks() {
 /// Every decode entry point fails on `file` with `want`.
 fn rejected_everywhere(file: &[u8], info: &ImageInfo, want: &imij::Error) {
     let rb = info.row_bytes();
-    let mut out = vec![0u8; rb * info.height as usize];
+    let mut out = vec![0u8; rb * info.height() as usize];
     let w = Some(want);
-    assert_eq!(decode(file).err().as_ref(), w, "decode");
+    assert_eq!(decode(file).err().as_ref().map(|e| e.error()), w, "decode");
     assert_eq!(
         imij::decode_with_limits(file, &Limits::DEFAULT)
             .err()
-            .as_ref(),
+            .as_ref()
+            .map(|e| e.error()),
         w,
         "decode_with_limits"
     );
     assert_eq!(
-        imij::decode_into(file, &mut out, rb).err().as_ref(),
+        imij::decode_into(file, &mut out, rb)
+            .err()
+            .as_ref()
+            .map(|e| e.error()),
         w,
         "decode_into"
     );
     for t in [1, 4] {
         assert_eq!(
-            decode_into_threads(file, &mut out, rb, t).err().as_ref(),
+            decode_into_threads(file, &mut out, rb, t)
+                .err()
+                .as_ref()
+                .map(|e| e.error()),
             w,
             "decode_into_threads {t}"
         );
@@ -435,15 +442,27 @@ fn rejected_everywhere(file: &[u8], info: &ImageInfo, want: &imij::Error) {
         while sd.next_row(&mut row)? {}
         Ok(())
     });
-    assert_eq!(streamed.err().as_ref(), w, "StreamDecoder");
+    assert_eq!(
+        streamed.err().as_ref().map(|e| e.error()),
+        w,
+        "StreamDecoder"
+    );
     let read = decode_reader(std::io::Cursor::new(file), &Limits::DEFAULT, |_, _, _| {
         Ok(())
     });
-    assert_eq!(read.err().as_ref(), w, "decode_reader");
+    assert_eq!(read.err().as_ref().map(|e| e.error()), w, "decode_reader");
     let session = || DecodeSession::new(DecodePolicy::default());
-    assert_eq!(session().decode(file).err().as_ref(), w, "session decode");
     assert_eq!(
-        session().decode_into(file, &mut out, rb).err().as_ref(),
+        session().decode(file).err().as_ref().map(|e| e.error()),
+        w,
+        "session decode"
+    );
+    assert_eq!(
+        session()
+            .decode_into(file, &mut out, rb)
+            .err()
+            .as_ref()
+            .map(|e| e.error()),
         w,
         "session decode_into"
     );
@@ -452,7 +471,8 @@ fn rejected_everywhere(file: &[u8], info: &ImageInfo, want: &imij::Error) {
         session()
             .decode_rows(file, &mut row, |_, _, _| Ok(()))
             .err()
-            .as_ref(),
+            .as_ref()
+            .map(|e| e.error()),
         w,
         "session decode_rows"
     );
@@ -460,7 +480,8 @@ fn rejected_everywhere(file: &[u8], info: &ImageInfo, want: &imij::Error) {
         session()
             .decode_reader(std::io::Cursor::new(file), |_, _, _| Ok(()))
             .err()
-            .as_ref(),
+            .as_ref()
+            .map(|e| e.error()),
         w,
         "session decode_reader"
     );
@@ -579,7 +600,7 @@ fn exact_files_without_the_feature_are_corrupt() {
         cfg = cfg.with_decode_speed(speed);
         cfg = cfg.with_column_groups(groups);
         cfg = cfg.tune_lossy(|t| {
-            t.exact_blocks = ratio;
+            t.set_exact_blocks(ratio);
         });
         let file = enc(&page(w, h, ch), &info, &cfg);
         assert_ne!(file, enc(&page(w, h, ch), &info, &off(&cfg)), "{w}x{h}");
@@ -602,7 +623,7 @@ fn exact_files_without_the_feature_are_corrupt() {
         let info = ImageInfo::new(w as u32, h as u32, Channels::Rgb, SampleType::U8);
         let mut cfg = imij::ImiEncoderConfig::lossy(80.0).with_decode_speed(DecodeSpeed::Compact);
         cfg = cfg.tune_lossy(|t| {
-            t.lab.seed_bank = 0;
+            t.lab_mut().seed_bank = 0;
         });
         let file = enc(&page(w, h, Channels::Rgb), &info, &cfg);
         assert_eq!(features(&file), EXACT);
@@ -632,7 +653,7 @@ fn files_may_declare_exact_blocks_without_using_them() {
 fn all_frames(file: &[u8], info: &ImageInfo, threads: usize) -> Result<Vec<Vec<u8>>, imij::Error> {
     let rb = info.row_bytes();
     let mut fd = imij::FrameDecoder::new(file)?;
-    let mut canvas = vec![0u8; rb * info.height as usize];
+    let mut canvas = vec![0u8; rb * info.height() as usize];
     let mut out = Vec::new();
     while fd.next_frame()?.is_some() {
         fd.decode_into(&mut canvas, rb, threads)?;
@@ -649,7 +670,7 @@ fn frames_and_pages_with_exact_blocks_declare_the_feature() {
     let info = ImageInfo::new(w as u32, h as u32, Channels::Rgb, SampleType::U8);
     let mut cfg = imij::ImiEncoderConfig::lossy(80.0).with_decode_speed(DecodeSpeed::Compact);
     cfg = cfg.tune_lossy(|t| {
-        t.exact_blocks = Some(3.0);
+        t.set_exact_blocks(Some(3.0));
     });
     let a = page(w, h, Channels::Rgb);
     // Inverted: no block equals the previous frame's, so nothing is kept.
@@ -700,7 +721,7 @@ fn frames_and_pages_with_exact_blocks_declare_the_feature() {
         let undeclared = Some(imij::Error::Corrupt(
             "frame needs a feature the file does not declare",
         ));
-        assert_eq!(decode(&first).err(), undeclared);
+        assert_eq!(decode(&first).err(), undeclared.clone().map(Into::into));
         assert_eq!(all_frames(&first, &info, 2).err(), undeclared);
     }
 }
@@ -732,7 +753,7 @@ fn plane_tiles_with_exact_blocks_declare_the_feature() {
         .collect();
     let mut cfg = imij::ImiEncoderConfig::lossy(80.0).with_decode_speed(DecodeSpeed::Compact);
     cfg = cfg.tune_lossy(|t| {
-        t.exact_blocks = Some(3.0);
+        t.set_exact_blocks(Some(3.0));
     });
     // Two 48x64 tiles.
     b.add_color_level(

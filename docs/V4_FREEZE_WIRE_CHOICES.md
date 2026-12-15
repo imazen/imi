@@ -9,11 +9,9 @@ spec and tools. The digest and admission changes below are proposals. The
 ## Gigapixel admission and seek cost
 
 Native paging and forward writing already exist. The generic plane reader
-defaults still cap each level at one billion pixels, the physical file at 8
-GiB, the directory at 4 MiB and native records at 1,048,576. Callers such as
-the Explorer and native pyramid producer raise the pixel and file limits.
-Each limit has a separate effect. A 32,768 × 32,768 level crosses the default
-pixel limit before a crop is requested. With 32 × 32 tiles, that level uses all
+defaults cap each level at 2^40 pixels, the physical file at 2^46 bytes,
+the directory at 4 MiB and native records at 1,048,576. Each limit has a
+separate effect. With 32 × 32 tiles, a 32,768 × 32,768 level uses all
 1,048,576 record slots for one level alone. Adding an overview crosses the
 record cap even if the request reads a single tile.
 
@@ -39,7 +37,7 @@ Measure those choices with single and split objects, including a tile that
 crosses a split, before fixing a browser-facing policy.
 
 Qualify a greater-than-one-billion-pixel view with an independently checked
-crop, then exercise offsets beyond both 4 GiB and the default 8 GiB using a
+crop, then exercise offsets beyond both 4 GiB and 8 GiB using a
 sparse source. Check ordinary native and browser entry points, archive lookup,
 split-source boundary reads and write-only publication through finalization.
 Current evidence includes synthetic 16K and 1.07-gigapixel I/O and local
@@ -90,8 +88,9 @@ Fixed archive slot (32 bytes) --> BLAKE3-256 can fit after registry support
 Start with opt-in counted group, tile and encoded-object checks. Pin the
 preimages and qualify independent vectors, native and Wasm readers, forward
 writing and checks over exact reconstructed sample bits. Existing implicit
-XXH3 page or object checks keep their own grammar. BLAKE3 suite IDs and
-verification are still pending. Signature and MAC verification are separate.
+XXH3 page or object checks keep their own grammar. Suites 2 and 5 are assigned to BLAKE3-256 and BLAKE3 XOF, respectively.
+Both are implemented with the `blake3` feature. Signature and MAC
+verification are separate.
 
 ## FourCC and readable names
 

@@ -93,8 +93,8 @@ fn lossy(
 ) -> (Vec<u8>, u32, u32, ImiEncoderConfig) {
     let (px, w, h) = pixels(at, (1024, 768));
     let cfg = imij::ImiEncoderConfig::lossy(q)
-        .tune_lossy(|t| t.color = LossyColor::Xyb)
-        .tune_lossy(|t| t.entropy = entropy)
+        .tune_lossy(|t| t.set_color(LossyColor::Xyb))
+        .tune_lossy(|t| t.set_entropy(entropy))
         .with_threads(1);
     (px, w, h, cfg)
 }

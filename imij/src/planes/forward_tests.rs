@@ -27,7 +27,7 @@ fn primary(checksum: bool) -> Vec<u8> {
     let info = ImageInfo::new(5, 4, Channels::Gray, SampleType::U8);
     ImiEncoderConfig::lossless()
         .with_checksum(checksum)
-        .encode_samples(ImageRef::packed(&[33; 20], &info), &Metadata::default())
+        .encode_samples_raw(ImageRef::packed(&[33; 20], &info), &Metadata::default())
         .unwrap()
 }
 fn native_directory(plane: PlaneId) -> ImageDirectory {
@@ -703,7 +703,7 @@ fn native_tile_pixel_checksum_failure_keeps_that_tiles_pixels_private() {
     let cfg = ImiEncoderConfig::lossless().with_checksum(false);
     let seal = |pixels: &[u8; 4]| {
         let bytes = cfg
-            .encode_samples(ImageRef::packed(pixels, &info), &Metadata::default())
+            .encode_samples_raw(ImageRef::packed(pixels, &info), &Metadata::default())
             .unwrap();
         assert!(!bytes.windows(4).any(|tag| tag == b"cSUM"));
         crate::add_pixel_checksum(bytes).unwrap()

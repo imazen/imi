@@ -17,13 +17,13 @@ fn main() -> Result<(), Error> {
     let file = fs::read(&args[1]).map_err(|_| Error::Read)?;
     let (info, output, usage): (ImageInfo, Vec<u8>, DecodeUsage) = match args[3].as_str() {
         "legacy" => {
-            let (info, output) = imij::decode(&file)?;
+            let (info, output) = imij::decode(&file).map_err(|err| err.decompose().0)?;
             (info, output, DecodeUsage::default())
         }
         "bounded" => {
             let mut session =
                 DecodeSession::new(DecodePolicy::default().with_max_working_bytes(budget));
-            let (info, output) = session.decode(&file)?;
+            let (info, output) = session.decode(&file).map_err(|err| err.decompose().0)?;
             (info, output, session.usage())
         }
         _ => return Err(Error::InvalidInput("mode must be legacy or bounded")),
@@ -34,8 +34,8 @@ fn main() -> Result<(), Error> {
     println!(
         "mode={} width={} height={} input_bytes={} output_bytes={} output_fnv1a64={hash:016x} working_budget={} peak_planned_working_bytes={} charged_input_bytes={} chunks={} metadata_bytes={} units={} work_units={}",
         args[3],
-        info.width,
-        info.height,
+        info.width(),
+        info.height(),
         file.len(),
         output.len(),
         budget,

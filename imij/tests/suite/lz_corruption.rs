@@ -63,8 +63,8 @@ impl Rng {
 /// Image-like samples: a smooth field with noise and flat runs, so every
 /// LZ mode emits both matches and literals.
 fn pixels(info: &ImageInfo, seed: u64) -> Vec<u8> {
-    let (w, h) = (info.width as usize, info.height as usize);
-    let nch = info.channels.count();
+    let (w, h) = (info.width() as usize, info.height() as usize);
+    let nch = info.channels().count();
     let mut rng = Rng(seed | 1);
     let mut out = Vec::with_capacity(info.checked_buffer_len().unwrap());
     for y in 0..h {
@@ -74,7 +74,7 @@ fn pixels(info: &ImageInfo, seed: u64) -> Vec<u8> {
                 let base = (x * 3 + y * 5 + c * 40) as u32;
                 let noise = if flat { 0 } else { (rng.next() & 7) as u32 };
                 let v = base.wrapping_add(noise);
-                match info.sample {
+                match info.sample() {
                     SampleType::U8 => out.push(v as u8),
                     SampleType::U16 => out.extend_from_slice(&((v * 97) as u16).to_le_bytes()),
                     // Finite positive halves in [0.5, 2).
@@ -107,9 +107,9 @@ fn encode(
     let file = ImiEncoderConfig::lossless()
         .with_checksum(checksum)
         .tune_lossless(|t| {
-            t.fast_lz = Some(preset.0);
-            t.fast_lz_backend = preset.1;
-            t.stripe_rows = Some(stripe);
+            t.set_fast_lz(Some(preset.0));
+            t.set_fast_lz_backend(preset.1);
+            t.set_stripe_rows(Some(stripe));
         })
         .encode_samples(ImageRef::packed(px, info), &Metadata::default())
         .unwrap();
@@ -202,10 +202,10 @@ fn routes(file: &[u8]) -> Result<(ImageInfo, Vec<u8>), Error> {
             let mut s = DecodeSession::new(policy());
             assert!(s.decode(file).is_err(), "session accepted a refused file");
         }
-        return serial;
+        return serial.map_err(|err| err.decompose().0);
     };
     let rb = info.row_bytes();
-    let h = info.height as usize;
+    let h = info.height() as usize;
     for t in [1usize, 4] {
         let stride = rb + 5;
         let mut out = vec![0x77u8; stride * h];
@@ -238,7 +238,7 @@ fn routes(file: &[u8]) -> Result<(ImageInfo, Vec<u8>), Error> {
         y += 1;
     }
     assert_eq!(y, h, "stream ended early");
-    serial
+    serial.map_err(|err| err.decompose().0)
 }
 
 #[derive(Default, Debug)]
@@ -909,11 +909,11 @@ fn nctx_matrix(full: bool) -> Vec<Case> {
                     let file = ImiEncoderConfig::lossless()
                         .with_checksum(checksum)
                         .tune_lossless(|t| {
-                            t.fast_lz = (coder != 0).then_some(preset);
-                            t.fast_lz_backend = backend;
-                            t.rans_nctx = true;
-                            t.rans_nctx_adaptive_color = coder == 2;
-                            t.stripe_rows = Some(stripe);
+                            t.set_fast_lz((coder != 0).then_some(preset));
+                            t.set_fast_lz_backend(backend);
+                            t.set_rans_nctx(true);
+                            t.set_rans_nctx_adaptive_color(coder == 2);
+                            t.set_stripe_rows(Some(stripe));
                         })
                         .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
                         .unwrap_or_else(|e| panic!("{ch:?}/{st:?} {w}x{h} coder {coder}: {e:?}"));

@@ -62,16 +62,16 @@ fn padded_baseline_frames_match_native_lossless_and_lossy_encoding() {
             .collect();
         let cicp = desc.color().to_cicp_lossy().unwrap();
         let mut info = imij::ImageInfo::new(33, 17, imij::Channels::Rgb, sample);
-        info.cicp = imij::Cicp {
+        info.set_cicp(imij::Cicp {
             color_primaries: cicp.color_primaries,
             transfer_characteristics: cicp.transfer_characteristics,
             matrix_coefficients: cicp.matrix_coefficients,
             full_range: cicp.full_range,
-        };
+        });
         let native_meta = {
             let mut _m = imij::Metadata::default();
-            _m.xmp = Some(b"<animation/>".to_vec());
-            _m.orientation = 1;
+            _m.set_xmp(Some(b"<animation/>".to_vec()));
+            _m.set_orientation(1);
             _m
         };
         let common_meta = Metadata::none().with_xmp(&b"<animation/>"[..]);
@@ -149,7 +149,7 @@ fn padded_baseline_frames_match_native_lossless_and_lossy_encoding() {
             let mut decoder = FrameDecoder::new(output.data()).unwrap();
             assert_eq!(decoder.loop_count(), 3);
             assert_eq!(decoder.frame_count(), 3);
-            assert_eq!(decoder.metadata().xmp, native_meta.xmp);
+            assert_eq!(decoder.metadata().xmp(), native_meta.xmp());
             for ms in [33, 0, 7] {
                 let dur = CodecFrameDuration::from_millis(ms);
                 assert_eq!(
@@ -188,7 +188,8 @@ fn first_frame_establishes_canvas_and_empty_finish_rejects() {
             .job()
             .animation_frame_encoder()
             .unwrap()
-            .finish(None),
+            .finish(None)
+            .map_err(|err| err.decompose().0),
         Err(Error::InvalidInput(_))
     ));
 }
@@ -274,7 +275,9 @@ fn cumulative_limits_and_final_output_bound_are_enforced() {
             .push_frame(image.clone(), CodecFrameDuration::from_millis(33), None)
             .unwrap();
         assert!(matches!(
-            encoder.push_frame(image.clone(), CodecFrameDuration::from_millis(33), None),
+            encoder
+                .push_frame(image.clone(), CodecFrameDuration::from_millis(33), None)
+                .map_err(|err| err.decompose().0),
             Err(Error::TooLarge)
         ));
         assert!(
@@ -319,14 +322,18 @@ fn cumulative_limits_and_final_output_bound_are_enforced() {
         if succeeds {
             assert_eq!(result.unwrap().data(), output.data());
         } else {
-            assert!(matches!(result, Err(Error::TooLarge)));
+            assert!(matches!(
+                result.map_err(|err| err.decompose().0),
+                Err(Error::TooLarge)
+            ));
         }
     }
     assert!(matches!(
         imij::ImiEncoderConfig::default()
             .job()
             .with_limits(ResourceLimits::none().with_max_memory(64 << 20))
-            .animation_frame_encoder(),
+            .animation_frame_encoder()
+            .map_err(|err| err.decompose().0),
         Err(Error::Unsupported(_))
     ));
 }
@@ -363,11 +370,14 @@ fn cancellation_before_and_after_native_push_is_sticky() {
             .unwrap();
         flag.0.store(true, Ordering::SeqCst);
         assert!(matches!(
-            encoder.push_frame(
-                image.clone(),
-                CodecFrameDuration::from_millis(1),
-                (!job_stop).then_some(&how_far::StopOnly::borrowed(&flag) as &dyn zencodec::Pulse)
-            ),
+            encoder
+                .push_frame(
+                    image.clone(),
+                    CodecFrameDuration::from_millis(1),
+                    (!job_stop)
+                        .then_some(&how_far::StopOnly::borrowed(&flag) as &dyn zencodec::Pulse)
+                )
+                .map_err(|err| err.decompose().0),
             Err(Error::Cancelled)
         ));
         flag.0.store(false, Ordering::SeqCst);
@@ -394,11 +404,13 @@ fn cancellation_before_and_after_native_push_is_sticky() {
         .unwrap();
     let after = After(AtomicUsize::new(0));
     assert!(matches!(
-        encoder.push_frame(
-            image.clone(),
-            CodecFrameDuration::from_millis(1),
-            Some(&how_far::StopOnly::borrowed(&after))
-        ),
+        encoder
+            .push_frame(
+                image.clone(),
+                CodecFrameDuration::from_millis(1),
+                Some(&how_far::StopOnly::borrowed(&after))
+            )
+            .map_err(|err| err.decompose().0),
         Err(Error::Cancelled)
     ));
     assert!(after.0.load(Ordering::SeqCst) >= 2);
@@ -423,14 +435,17 @@ fn cancellation_before_and_after_native_push_is_sticky() {
         .unwrap();
     flag.0.store(true, Ordering::SeqCst);
     assert!(matches!(
-        encoder.finish(Some(&how_far::StopOnly::borrowed(&flag))),
+        encoder
+            .finish(Some(&how_far::StopOnly::borrowed(&flag)))
+            .map_err(|err| err.decompose().0),
         Err(Error::Cancelled)
     ));
     assert!(matches!(
         imij::ImiEncoderConfig::default()
             .job()
             .with_pulse(how_far::SharedPulse::new(how_far::StopOnly::new(flag)))
-            .animation_frame_encoder(),
+            .animation_frame_encoder()
+            .map_err(|err| err.decompose().0),
         Err(Error::Cancelled)
     ));
 }
@@ -495,21 +510,30 @@ fn exact_timing_admission_rounds_up_without_changing_encoded_time() {
         .unwrap();
     encoder.push_frame(image.clone(), duration, None).unwrap();
     assert!(matches!(
-        encoder.push_frame(image.clone(), duration, None),
+        encoder
+            .push_frame(image.clone(), duration, None)
+            .map_err(|err| err.decompose().0),
         Err(Error::TooLarge)
     ));
     assert!(matches!(
-        encoder.push_frame(image.clone(), Duration::from_millis(0), None),
+        encoder
+            .push_frame(image.clone(), Duration::from_millis(0), None)
+            .map_err(|err| err.decompose().0),
         Err(Error::TooLarge)
     ));
-    assert!(matches!(encoder.finish(None), Err(Error::TooLarge)));
+    assert!(matches!(
+        encoder.finish(None).map_err(|err| err.decompose().0),
+        Err(Error::TooLarge)
+    ));
     let mut encoder = imij::ImiEncoderConfig::default()
         .job()
         .with_limits(ResourceLimits::none().with_max_animation_ms(u64::MAX))
         .animation_frame_encoder()
         .unwrap();
     assert!(matches!(
-        encoder.push_frame(image, Duration::new(u64::MAX, 1).unwrap(), None),
+        encoder
+            .push_frame(image, Duration::new(u64::MAX, 1).unwrap(), None)
+            .map_err(|err| err.decompose().0),
         Err(Error::TooLarge)
     ));
 }
@@ -532,7 +556,7 @@ fn lossless_animation_progress_counts_completed_intra_inter_and_empty_frames() {
             let mut cfg = imij::ImiEncoderConfig::default();
             cfg = cfg.with_effort(0.0);
             cfg = cfg.tune_lossless(|t| {
-                t.stripe_rows = Some(4);
+                t.set_stripe_rows(Some(4));
             });
             cfg
         };
@@ -559,7 +583,9 @@ fn lossless_animation_progress_counts_completed_intra_inter_and_empty_frames() {
             assert!(!snapshot.overrun());
             assert!(!matches!(snapshot.status, Status::Finished(_)));
         }
-        let output = pulse.complete(observed.finish(None)).unwrap();
+        let output = pulse
+            .complete(observed.finish(None).map_err(|err| err.decompose().0))
+            .unwrap();
         assert_eq!(output.data(), ordinary.finish(None).unwrap().data());
         let frames = native_frames(output.data());
         for (actual, source) in frames.iter().zip(inputs) {
@@ -603,16 +629,16 @@ fn animation_progress_cancellation_and_per_frame_stop_are_sticky() {
         encoder
             .push_frame(pixels(), CodecFrameDuration::from_millis(1), None)
             .unwrap_err(),
-        Error::Cancelled
+        Error::Cancelled.into()
     );
     assert_eq!(observer.snapshot().completed, 1);
     assert_eq!(
         encoder
             .push_frame(pixels(), CodecFrameDuration::from_millis(1), None)
             .unwrap_err(),
-        Error::Cancelled
+        Error::Cancelled.into()
     );
-    assert_eq!(encoder.finish(None).unwrap_err(), Error::Cancelled);
+    assert_eq!(encoder.finish(None).unwrap_err(), Error::Cancelled.into());
     pulse.finish(Outcome::Cancelled).unwrap();
 
     struct StopAfter(AtomicUsize);
@@ -640,16 +666,16 @@ fn animation_progress_cancellation_and_per_frame_stop_are_sticky() {
             encoder
                 .push_frame(pixels(), CodecFrameDuration::from_millis(1), local)
                 .unwrap_err(),
-            Error::Cancelled
+            Error::Cancelled.into()
         );
         assert_eq!(stop.0.load(Ordering::SeqCst), 9);
         assert_eq!(
             encoder
                 .push_frame(pixels(), CodecFrameDuration::from_millis(1), None)
                 .unwrap_err(),
-            Error::Cancelled
+            Error::Cancelled.into()
         );
-        assert_eq!(encoder.finish(None).unwrap_err(), Error::Cancelled);
+        assert_eq!(encoder.finish(None).unwrap_err(), Error::Cancelled.into());
     }
 }
 
@@ -663,7 +689,7 @@ fn lossy_animation_progress_matches_native_frames_and_is_cancellable() {
     let inputs = [&base, &changed, &changed, &base];
     for entropy in [imij::LossyEntropy::RunLevel, imij::LossyEntropy::SplitHuf] {
         let config = imij::ImiEncoderConfig::lossy(90.0)
-            .tune_lossy(|t| t.entropy = entropy)
+            .tune_lossy(|t| t.set_entropy(entropy))
             .with_effort(2.5);
         let pulse = FnPulse::new("completed frames", |_| Ok(()));
         pulse.set_total(how_far::Total::Exact(4)).unwrap();
@@ -689,7 +715,9 @@ fn lossy_animation_progress_matches_native_frames_and_is_cancellable() {
             assert!(!snapshot.overrun());
             assert!(!matches!(snapshot.status, Status::Finished(_)));
         }
-        let output = pulse.complete(observed.finish(None)).unwrap();
+        let output = pulse
+            .complete(observed.finish(None).map_err(|err| err.decompose().0))
+            .unwrap();
         let ordinary = ordinary.finish(None).unwrap();
         assert_eq!(output.data(), ordinary.data());
         assert_eq!(native_frames(output.data()), native_frames(ordinary.data()));
@@ -719,16 +747,16 @@ fn lossy_animation_progress_matches_native_frames_and_is_cancellable() {
             encoder
                 .push_frame(pixels.clone(), CodecFrameDuration::from_millis(1), None)
                 .unwrap_err(),
-            Error::Cancelled
+            Error::Cancelled.into()
         );
         assert_eq!(observer.snapshot().completed, 1);
         assert_eq!(
             encoder
                 .push_frame(pixels, CodecFrameDuration::from_millis(1), None)
                 .unwrap_err(),
-            Error::Cancelled
+            Error::Cancelled.into()
         );
-        assert_eq!(encoder.finish(None).unwrap_err(), Error::Cancelled);
+        assert_eq!(encoder.finish(None).unwrap_err(), Error::Cancelled.into());
         pulse.finish(Outcome::Cancelled).unwrap();
     }
 }

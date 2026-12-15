@@ -72,10 +72,13 @@ fn image(
 
 /// Every decode path returns `px`.
 fn check(file: &[u8], info: &ImageInfo, px: &[u8]) {
-    if !cfg!(feature = "extended") && info.sample.tier() == imij::Tier::Extended {
-        assert!(matches!(decode(file), Err(imij::Error::Unsupported(_))));
+    if !cfg!(feature = "extended") && info.sample().tier() == imij::Tier::Extended {
         assert!(matches!(
-            StreamDecoder::new(file),
+            decode(file).map_err(|err| err.decompose().0),
+            Err(imij::Error::Unsupported(_))
+        ));
+        assert!(matches!(
+            StreamDecoder::new(file).map_err(|err| err.decompose().0),
             Err(imij::Error::Unsupported(_))
         ));
         return;
@@ -86,7 +89,7 @@ fn check(file: &[u8], info: &ImageInfo, px: &[u8]) {
     let row = info.row_bytes();
     let stride = row + 7;
     for threads in [1, 4] {
-        let mut out = vec![0x5a; stride * info.height as usize];
+        let mut out = vec![0x5a; stride * info.height() as usize];
         imij::decode_into_threads(file, &mut out, stride, threads).unwrap();
         for (y, expected) in px.chunks_exact(row).enumerate() {
             assert!(
@@ -126,18 +129,18 @@ fn every_forced_decorrelation_mode_is_used_and_exact() {
                     let cfg = {
                         let mut cfg = imij::ImiEncoderConfig::default();
                         cfg = cfg.tune_lossless(|t| {
-                            t.decor_mask = 1 << mode;
+                            t.set_decor_mask(1 << mode);
                         });
                         cfg = cfg.tune_lossless(|t| {
-                            t.stripe_rows = Some(rows);
+                            t.set_stripe_rows(Some(rows));
                         });
                         cfg = cfg.tune_lossless(|t| {
-                            t.lanes = lanes;
+                            t.set_lanes(lanes);
                         });
                         cfg = cfg.tune_lossless(|t| {
-                            t.palette = false;
-                            t.allow_rans_v2 = false;
-                            t.allow_zstd_groups = false;
+                            t.set_palette(false);
+                            t.set_allow_rans_v2(false);
+                            t.set_allow_zstd_groups(false);
                         });
                         cfg
                     };

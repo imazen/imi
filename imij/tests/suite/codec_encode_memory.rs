@@ -21,7 +21,7 @@ fn denial_precedes_analysis_and_metadata_copy() {
             .encoder()
             .unwrap()
             .encode(pixels.clone());
-        assert_eq!(result.unwrap_err(), Error::TooLarge);
+        assert_eq!(result.unwrap_err(), Error::TooLarge.into());
         assert!(observer.snapshot().children.is_empty());
     }
 }
@@ -45,10 +45,10 @@ fn admitted_baseline_storage_and_strides_keep_identical_bytes() {
                 let mut cfg = imij::ImiEncoderConfig::default();
                 cfg = cfg.with_effort(effort);
                 cfg = cfg.tune_lossless(|t| {
-                    t.lanes = Some(lanes);
+                    t.set_lanes(Some(lanes));
                 });
                 cfg = cfg.tune_lossless(|t| {
-                    t.stripe_rows = Some(3);
+                    t.set_stripe_rows(Some(3));
                 });
                 cfg = cfg.with_column_groups(Some(groups));
                 cfg = cfg.with_checksum(true);
@@ -98,7 +98,7 @@ fn near_palette_and_decoder_target_keep_identical_bytes() {
         let native = {
             let mut cfg = imij::ImiEncoderConfig::default();
             cfg = cfg.tune_lossless(|t| {
-                t.max_error = max_error;
+                t.set_max_error(max_error);
             });
             cfg = cfg.with_decoder_memory_limit(Some(DecoderMemoryLimit::new(16 << 20)));
             cfg = cfg.with_checksum(true);
@@ -141,14 +141,16 @@ fn uncovered_executors_still_refuse_working_caps() {
         imij::ImiEncoderConfig::lossy(80.0)
             .job()
             .with_limits(limits)
-            .encoder(),
+            .encoder()
+            .map_err(|err| err.decompose().0),
         Err(Error::Unsupported(_))
     ));
     assert!(matches!(
         imij::ImiEncoderConfig::default()
             .job()
             .with_limits(limits)
-            .animation_frame_encoder(),
+            .animation_frame_encoder()
+            .map_err(|err| err.decompose().0),
         Err(Error::Unsupported(_))
     ));
     assert!(!ImiEncoderConfig::capabilities().enforces_max_memory());
@@ -157,20 +159,24 @@ fn uncovered_executors_still_refuse_working_caps() {
         {
             let mut cfg = imij::ImiEncoderConfig::default();
             cfg = cfg.tune_lossless(|t| {
-                t.seed_bank = 1;
+                t.set_seed_bank(1);
             });
             cfg
         },
         {
             let mut cfg = imij::ImiEncoderConfig::default();
             cfg = cfg.tune_lossless(|t| {
-                t.guide = Some(std::sync::Arc::new(vec![]));
+                t.set_guide(Some(std::sync::Arc::new(vec![])));
             });
             cfg
         },
     ] {
         assert!(matches!(
-            native.job().with_limits(limits).encoder(),
+            native
+                .job()
+                .with_limits(limits)
+                .encoder()
+                .map_err(|err| err.decompose().0),
             Err(Error::Unsupported(_))
         ));
     }

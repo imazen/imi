@@ -17,15 +17,15 @@ use common::{anim_of, feature_mask, put_varint, varint, with_anim, with_feature_
 
 fn lossless() -> ImiEncoderConfig {
     imij::ImiEncoderConfig::default().tune_lossless(|t| {
-        t.allow_rans_v2 = false;
-        t.allow_zstd_groups = false;
+        t.set_allow_rans_v2(false);
+        t.set_allow_zstd_groups(false);
     })
 }
 
 /// Pixels of `info`: a different deterministic pattern per sample type,
 /// within each channel's significant bits.
 fn pixels(info: &ImageInfo, seed: u32) -> Vec<u8> {
-    let (w, h, nch) = (info.width, info.height, info.channels.count());
+    let (w, h, nch) = (info.width(), info.height(), info.channels().count());
     let mut v = Vec::with_capacity(info.row_bytes() * h as usize);
     for y in 0..h {
         for x in 0..w {
@@ -44,7 +44,7 @@ fn pixels(info: &ImageInfo, seed: u32) -> Vec<u8> {
                 } else {
                     (t * 37 + x * y) % (max.min(1 << 20) + 1)
                 };
-                match info.sample {
+                match info.sample() {
                     SampleType::U8 => v.push(code as u8),
                     SampleType::U16 => v.extend_from_slice(&(code as u16).to_ne_bytes()),
                     SampleType::F16 => {
@@ -107,13 +107,13 @@ fn document() -> Vec<Page> {
         .with_significant_bits(&[12])
         .unwrap();
     let mut p3 = ImageInfo::new(48, 40, Channels::Rgb, SampleType::U8);
-    p3.cicp = Cicp {
+    p3.set_cicp(Cicp {
         color_primaries: 12,
         ..Cicp::SRGB
-    };
+    });
     let rgba16 = ImageInfo::new(19, 23, Channels::Rgba, SampleType::U16);
     let mut pq = ImageInfo::new(21, 17, Channels::Rgb, SampleType::F16);
-    pq.cicp = Cicp::BT2100_PQ;
+    pq.set_cicp(Cicp::BT2100_PQ);
     let gray8 = ImageInfo::new(40, 24, Channels::Gray, SampleType::U8);
     vec![
         page(bilevel, Metadata::default(), lossless(), 1),
@@ -121,8 +121,8 @@ fn document() -> Vec<Page> {
             gray12,
             {
                 let mut _m = Metadata::default();
-                _m.icc = Some(b"gray icc".to_vec());
-                _m.xmp = Some(b"<x/>".to_vec());
+                _m.set_icc(Some(b"gray icc".to_vec()));
+                _m.set_xmp(Some(b"<x/>".to_vec()));
                 _m
             },
             lossless(),
@@ -138,8 +138,8 @@ fn document() -> Vec<Page> {
             rgba16,
             {
                 let mut _m = Metadata::default();
-                _m.exif = Some(b"exif page 4".to_vec());
-                _m.orientation = 6;
+                _m.set_exif(Some(b"exif page 4".to_vec()));
+                _m.set_orientation(6);
                 _m
             },
             lossless(),
@@ -149,7 +149,7 @@ fn document() -> Vec<Page> {
         page(
             gray8,
             Metadata::default(),
-            imij::ImiEncoderConfig::lossy(70.0).tune_lossy(|t| t.color = LossyColor::YCoCg),
+            imij::ImiEncoderConfig::lossy(70.0).tune_lossy(|t| t.set_color(LossyColor::YCoCg)),
             6,
         ),
     ]
@@ -183,11 +183,11 @@ fn decode_pages(file: &[u8]) -> Vec<(imij::FrameHeader, ImageInfo, Metadata, Vec
     while let Some(h) = d.next_frame().unwrap() {
         let info = d.frame_info().unwrap();
         let meta = d.frame_metadata().unwrap().clone();
-        assert_eq!((h.width, h.height), (info.width, info.height));
+        assert_eq!((h.width, h.height), (info.width(), info.height()));
         let rb = info.row_bytes();
         // A non-tight stride.
         let stride = rb + 5;
-        let mut px = vec![0u8; stride * info.height as usize];
+        let mut px = vec![0u8; stride * info.height() as usize];
         d.decode_into(&mut px, stride, 3).unwrap();
         let tight: Vec<u8> = px
             .chunks(stride)
@@ -219,7 +219,7 @@ fn quality_targets_resolve_per_page() {
         .iter()
         .map(|p| {
             target
-                .scale_for(LossyColor::Xyb, p.info.width, p.info.height)
+                .scale_for(LossyColor::Xyb, p.info.width(), p.info.height())
                 .unwrap()
         })
         .collect();
@@ -235,8 +235,8 @@ fn quality_targets_resolve_per_page() {
         assert!(
             *px == want.1,
             "{}x{} page vs standalone",
-            info.width,
-            info.height
+            info.width(),
+            info.height()
         );
         let by_scale = Page {
             coding: imij::ImiEncoderConfig::lossy(*scale),
@@ -247,8 +247,8 @@ fn quality_targets_resolve_per_page() {
         assert!(
             *px == standalone(&by_scale).1,
             "{}x{} page vs Scale({scale})",
-            info.width,
-            info.height
+            info.width(),
+            info.height()
         );
     }
 }
@@ -263,10 +263,10 @@ fn mixed_document_roundtrip() {
         assert_eq!(h.index, i);
         assert_eq!((h.x0, h.y0, h.uses_previous), (0, 0, false));
         assert_eq!(info, &p.info, "page {i}");
-        assert_eq!(meta.icc, p.meta.icc, "page {i}");
-        assert_eq!(meta.exif, p.meta.exif, "page {i}");
-        assert_eq!(meta.xmp, p.meta.xmp, "page {i}");
-        assert_eq!(meta.orientation, p.meta.orientation.max(1), "page {i}");
+        assert_eq!(meta.icc(), p.meta.icc(), "page {i}");
+        assert_eq!(meta.exif(), p.meta.exif(), "page {i}");
+        assert_eq!(meta.xmp(), p.meta.xmp(), "page {i}");
+        assert_eq!(meta.orientation(), p.meta.orientation().max(1), "page {i}");
         let (sinfo, spx) = standalone(p);
         assert_eq!(&sinfo, info);
         assert!(px == &spx, "page {i} differs from the page coded alone");
@@ -280,7 +280,7 @@ fn mixed_document_roundtrip() {
     assert!(p0 == pages[0].px);
     let d = FrameDecoder::new(&file).unwrap();
     assert_eq!(d.info(), &pages[0].info);
-    assert_eq!(d.metadata().icc, None);
+    assert_eq!(d.metadata().icc(), None);
 }
 
 #[test]
@@ -289,11 +289,11 @@ fn first_page_metadata_is_the_files() {
     pages.swap(0, 1);
     let file = encode_document(&pages);
     let d = FrameDecoder::new(&file).unwrap();
-    assert_eq!(d.metadata().icc.as_deref(), Some(&b"gray icc"[..]));
+    assert_eq!(d.metadata().icc(), Some(&b"gray icc"[..]));
     let got = decode_pages(&file);
-    assert_eq!(got[0].2.icc.as_deref(), Some(&b"gray icc"[..]));
+    assert_eq!(got[0].2.icc(), Some(&b"gray icc"[..]));
     // The bilevel page carries none.
-    assert_eq!(got[1].2.icc, None);
+    assert_eq!(got[1].2.icc(), None);
 }
 
 /// The nested file of page `i + 2` (after its `fRAM` header).
@@ -363,14 +363,20 @@ fn outer_mask_covers_every_page() {
     let unsignalled = with_feature_mask(&file, Some(SEED_BANK_1));
     let gated = Err(Error::Corrupt("aNIM kind 3 needs the feature mixed_pages"));
     assert_eq!(open(&unsignalled), gated);
-    assert_eq!(decode(&unsignalled).map(|_| ()), gated);
+    assert_eq!(
+        decode(&unsignalled).map(|_| ()),
+        gated.clone().map_err(Into::into)
+    );
     // Newly assigned kind 4 requires its own feature on primary and frame routes.
     let unified_unsignalled = with_anim(&file, &[4, 0, 6, 0, 1, 0]);
     let missing = Err(Error::Corrupt(
         "aNIM kind 4 needs the feature sequence_items",
     ));
     assert_eq!(open(&unified_unsignalled), missing);
-    assert_eq!(decode(&unified_unsignalled).map(|_| ()), missing);
+    assert_eq!(
+        decode(&unified_unsignalled).map(|_| ()),
+        missing.clone().map_err(Into::into)
+    );
     assert_eq!(
         imij::decode_reader(
             &unified_unsignalled[..],
@@ -378,7 +384,7 @@ fn outer_mask_covers_every_page() {
             |_, _, _| Ok(())
         )
         .map(|_| ()),
-        missing
+        missing.clone().map_err(Into::into)
     );
     // Bytes after the kind-3 fields.
     assert!(matches!(
@@ -392,7 +398,11 @@ fn outer_mask_covers_every_page() {
         let f = with_anim(&file, &[kind, 0, 6, 0, 1]);
         let unknown = Err(Error::Unsupported("unknown aNIM kind"));
         assert_eq!(open(&f), unknown, "kind {kind}");
-        assert_eq!(decode(&f).map(|_| ()), unknown, "kind {kind}");
+        assert_eq!(
+            decode(&f).map(|_| ()),
+            unknown.map_err(Into::into),
+            "kind {kind}"
+        );
         imij::header(&f).unwrap();
         imij::decode_reader(&f[..], &imij::Limits::default(), |_, _, _| Ok(())).unwrap();
     }
@@ -422,15 +432,15 @@ fn feature_required_even_for_one_page() {
     ] {
         let gated = Err(Error::Corrupt("aNIM kind 3 needs the feature mixed_pages"));
         assert_eq!(FrameDecoder::new(&bad).map(|_| ()), gated);
-        assert_eq!(decode(&bad).map(|_| ()), gated);
+        assert_eq!(decode(&bad).map(|_| ()), gated.clone().map_err(Into::into));
         assert_eq!(
             imij::decode_reader(&bad[..], &imij::Limits::default(), |_, _, _| Ok(())).map(|_| ()),
-            gated
+            gated.clone().map_err(Into::into)
         );
     }
     let unsupported = with_feature_mask(&file, Some(MIXED_PAGES | common::unassigned_feature()));
     assert!(matches!(
-        imij::header(&unsupported),
+        imij::header(&unsupported).map_err(|err| err.decompose().0),
         Err(Error::Unsupported(_))
     ));
     assert!(matches!(
@@ -438,7 +448,8 @@ fn feature_required_even_for_one_page() {
         Err(Error::Unsupported(_))
     ));
     assert!(matches!(
-        imij::decode_reader(&unsupported[..], &imij::Limits::default(), |_, _, _| Ok(())),
+        imij::decode_reader(&unsupported[..], &imij::Limits::default(), |_, _, _| Ok(()))
+            .map_err(|err| err.decompose().0),
         Err(Error::Unsupported(_))
     ));
 }
@@ -452,7 +463,7 @@ fn feature_required_even_for_one_page() {
 fn prefix_before_anim_reads_like_any_file() {
     let meta = {
         let mut _m = Metadata::default();
-        _m.icc = Some(b"probe icc profile bytes".repeat(8));
+        _m.set_icc(Some(b"probe icc profile bytes".repeat(8)));
         _m
     };
     let p1 = ImageInfo::new(16, 8, Channels::Gray, SampleType::U8);
@@ -503,7 +514,7 @@ fn reader_rejects_kind_3_without_the_feature_before_rows() {
     });
     assert_eq!(
         r.map(|_| ()),
-        Err(Error::Corrupt("aNIM kind 3 needs the feature mixed_pages"))
+        Err(Error::Corrupt("aNIM kind 3 needs the feature mixed_pages").into())
     );
     assert_eq!(rows, 0);
     let animation = with_anim(&file, &[1, 0, 2, 0, 1]);
@@ -611,8 +622,8 @@ fn extended_pages_declare_samples_32_in_the_outer_mask() {
             {
                 let mut cfg = imij::ImiEncoderConfig::default();
                 cfg = cfg.tune_lossless(|t| {
-                    t.value_tables = false;
-                    t.allow_zstd_groups = false;
+                    t.set_value_tables(false);
+                    t.set_allow_zstd_groups(false);
                 });
                 cfg
             },
@@ -653,7 +664,7 @@ fn lossy_page_with_32bit_dc_declares_its_features() {
         let gray = ImageInfo::new(8, 8, Channels::Gray, SampleType::U8);
         let mut e = FrameEncoder::mixed_pages(FrameConfig::new(lossless()));
         e.push_page(&[7u8; 64], 8, &gray).unwrap();
-        let coding = imij::ImiEncoderConfig::lossy(120.0).tune_lossy(|t| t.color = color);
+        let coding = imij::ImiEncoderConfig::lossy(120.0).tune_lossy(|t| t.set_color(color));
         e.push_page_with(&full, rgb.row_bytes(), &rgb, &Metadata::default(), &coding)
             .unwrap();
         let file = e.finish().unwrap();
@@ -847,10 +858,10 @@ fn corrupt_mixed_pages_do_not_panic() {
                 continue;
             };
             let rb = info.row_bytes();
-            if rb * info.height as usize > 1 << 24 {
+            if rb * info.height() as usize > 1 << 24 {
                 continue;
             }
-            let mut out = vec![0u8; rb * info.height as usize];
+            let mut out = vec![0u8; rb * info.height() as usize];
             let _ = d.decode_into(&mut out, rb, 2);
         }
     }
@@ -863,7 +874,9 @@ fn corrupt_mixed_pages_do_not_panic() {
 fn mixed_pages_checksum_orders_extensions_and_preserves_all_pages() {
     use common::checksum as cs;
     let mut pages = document();
-    pages[0].meta.icc = Some(b"acspmntrRGB XYZ rXYZgXYZbXYZrTRCgTRCbTRC".repeat(64));
+    pages[0]
+        .meta
+        .set_icc(Some(b"acspmntrRGB XYZ rXYZgXYZbXYZrTRCgTRCbTRC".repeat(64)));
     for count in [1, pages.len()] {
         let chosen = &pages[..count];
         let plain = encode_document(chosen);
@@ -918,7 +931,7 @@ fn mixed_pages_checksum_orders_extensions_and_preserves_all_pages() {
         let unordered = common::with_extensions(&file, &recs);
         assert_eq!(
             imij::header(&unordered).err(),
-            Some(Error::Corrupt("header records out of order"))
+            Some(Into::into(Error::Corrupt("header records out of order")))
         );
     }
 }
@@ -963,7 +976,7 @@ fn nested_page_checksums_follow_the_verify_flag() {
     let mut bad_nested = nested.clone();
     let (_, end) = cs::csum(&bad_nested);
     bad_nested[end - 1] ^= 1;
-    assert_eq!(decode(&bad_nested).err(), Some(cs::MISMATCH));
+    assert_eq!(decode(&bad_nested).err(), Some(Into::into(cs::MISMATCH)));
     let (_, want) = standalone(p);
     for (name, n) in [("good", &nested), ("bad", &bad_nested)] {
         let doc = with_page(&file, 0, n);

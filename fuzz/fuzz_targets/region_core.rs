@@ -47,14 +47,14 @@ pub fn run(data: &[u8]) {
         Err(_) => return,
     };
     let info = reader.info().clone();
-    if info.width == 0 || info.height == 0 {
+    if info.width() == 0 || info.height() == 0 {
         return;
     }
     let _ = reader.header();
     let _ = reader.has_unit_table();
     let _ = reader.used_locator();
     let bpp = info.bytes_per_pixel();
-    let (rect, rb) = rect_from(data, info.width, info.height, bpp);
+    let (rect, rb) = rect_from(data, info.width(), info.height(), bpp);
     let h = rect.height() as usize;
     let mut out = vec![0u8; rb * h];
     if reader.decode_region(rect, &mut out, rb).is_ok() {
@@ -84,10 +84,10 @@ pub fn run(data: &[u8]) {
 
         // Crop of the full decode, when it succeeds under the same limits.
         if let Ok((finfo, full)) = decode_with_limits(data, &limits)
-            && finfo.width == info.width
-            && finfo.height == info.height
-            && finfo.channels == info.channels
-            && finfo.sample == info.sample
+            && finfo.width() == info.width()
+            && finfo.height() == info.height()
+            && finfo.channels() == info.channels()
+            && finfo.sample() == info.sample()
         {
             let frb = finfo.row_bytes();
             let x0 = rect.x() as usize * bpp;
@@ -95,7 +95,10 @@ pub fn run(data: &[u8]) {
             for row in 0..h {
                 let region_row = &out[row * rb..row * rb + rb];
                 let full_row = &full[(y0 + row) * frb + x0..][..rb];
-                assert_eq!(region_row, full_row, "region differs from full decode, row {row}");
+                assert_eq!(
+                    region_row, full_row,
+                    "region differs from full decode, row {row}"
+                );
             }
         }
     }

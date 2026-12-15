@@ -60,8 +60,8 @@ pub enum Value {
 #[non_exhaustive]
 pub struct ItemMetadata {
     /// Display/search name, at most 4096 UTF-8 bytes. Never an extraction path.
-    pub filename: Option<String>,
-    pub attributes: BTreeMap<String, Value>,
+    pub(crate) filename: Option<String>,
+    pub(crate) attributes: BTreeMap<String, Value>,
 }
 
 pub(crate) fn name(s: &str, max: usize) -> Result<(), Error> {
@@ -122,6 +122,26 @@ pub(crate) fn decode_value(bytes: &[u8]) -> Result<Value, Error> {
     Ok(value)
 }
 impl ItemMetadata {
+    pub fn filename(&self) -> Option<&str> {
+        self.filename.as_deref()
+    }
+
+    pub fn set_filename(&mut self, filename: Option<String>) {
+        self.filename = filename;
+    }
+
+    pub fn attributes(&self) -> &BTreeMap<String, Value> {
+        &self.attributes
+    }
+
+    pub fn insert(&mut self, key: String, value: Value) -> Option<Value> {
+        self.attributes.insert(key, value)
+    }
+
+    pub fn remove(&mut self, key: &str) -> Option<Value> {
+        self.attributes.remove(key)
+    }
+
     /// Read the unique `kVAL` or legacy `kVMD` chunk under the default image metadata budget.
     pub fn from_metadata(metadata: &Metadata) -> Result<Self, Error> {
         Self::from_metadata_with_byte_limit(
@@ -555,11 +575,11 @@ mod tests {
             let mut metadata = Metadata::default();
             map.write_metadata(&mut metadata).unwrap();
             let file = crate::ImiEncoderConfig::lossless()
-                .encode_samples(crate::ImageRef::packed(&pixels, &info), &metadata)
+                .encode_samples_raw(crate::ImageRef::packed(&pixels, &info), &metadata)
                 .unwrap();
-            let (_, observed) = crate::probe(&file).unwrap();
+            let (_, observed) = crate::v1::probe(&file).unwrap();
             assert_eq!(ItemMetadata::from_metadata(&observed).unwrap(), map);
-            assert_eq!(crate::decode(&file).unwrap().1, pixels);
+            assert_eq!(crate::v1::decode(&file).unwrap().1, pixels);
 
             #[cfg(feature = "std")]
             if let Some(dir) = std::env::var_os("IMI_METADATA_RANGE_FIXTURES") {
@@ -579,15 +599,15 @@ mod tests {
         let mut metadata = Metadata::default();
         map.write_metadata(&mut metadata).unwrap();
         assert_eq!(metadata.chunks[0].tag, TAG);
-        let cases = alloc::vec![(config.encode_samples(input, &metadata).unwrap(), TAG)];
+        let cases = alloc::vec![(config.encode_samples_raw(input, &metadata).unwrap(), TAG)];
         for (file, tag) in cases {
-            let (_, observed) = crate::probe(&file).unwrap();
+            let (_, observed) = crate::v1::probe(&file).unwrap();
             assert_eq!(
                 observed.chunks.iter().find(|c| is_tag(&c.tag)).unwrap().tag,
                 tag
             );
             assert_eq!(ItemMetadata::from_metadata(&observed).unwrap(), map);
-            assert_eq!(crate::decode(&file).unwrap().1, pixels);
+            assert_eq!(crate::v1::decode(&file).unwrap().1, pixels);
         }
         metadata.chunks.push(crate::Chunk {
             tag: LEGACY_TAG,

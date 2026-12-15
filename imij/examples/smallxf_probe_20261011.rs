@@ -56,19 +56,19 @@ fn main() {
                     .with_effort(effort)
                     .with_threads(threads);
                 cfg = cfg.tune_lossy(|t| {
-                    t.lab.switches = imij::LossyLabSwitches::defaults();
+                    t.lab_mut().switches = imij::LossyLabSwitches::defaults();
                 });
                 match arm {
                     "b" => {}
                     "s" => {
                         cfg = cfg.tune_lossy(|t| {
-                            t.lab.switches.small = Some(Box::new(imij::SmallLab::on()))
+                            t.lab_mut().switches.small = Some(Box::new(imij::SmallLab::on()))
                         });
                     }
                     _ => {
-                        cfg = cfg.tune_lossy(|t| t.lab.switches.superblocks = Some(false));
+                        cfg = cfg.tune_lossy(|t| t.lab_mut().switches.superblocks = Some(false));
                         cfg = cfg.tune_lossy(|t| {
-                            t.lab.switches.small = Some(Box::new(imij::SmallLab {
+                            t.lab_mut().switches.small = Some(Box::new(imij::SmallLab {
                                 split: Some(7),
                                 ..imij::SmallLab::on()
                             }))

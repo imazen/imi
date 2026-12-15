@@ -66,18 +66,18 @@ fn decode_with_profile(file: &[u8], profile: CodingProfile) -> Result<(ImageInfo
 
 #[cfg(feature = "std")]
 fn assert_decodes_across_threads_and_simd(file: &[u8], expected: &[u8]) {
-    let info = crate::header(file).unwrap().info;
+    let info = crate::v1::header(file).unwrap().info;
     let stride = info.row_bytes();
     for threads in [1usize, 2, 4, 8] {
         let mut buf = vec![0u8; expected.len()];
-        crate::decode_into_threads(file, &mut buf, stride, threads).unwrap();
+        crate::v1::decode_into_threads(file, &mut buf, stride, threads).unwrap();
         assert_eq!(buf, expected, "mismatch at {threads}T");
     }
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     {
         use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
         let _ = for_each_token_permutation(CompileTimePolicy::Warn, |perm| {
-            let dec = crate::decode(file).unwrap();
+            let dec = crate::v1::decode(file).unwrap();
             assert_eq!(dec.1, expected, "SIMD perm mismatch: {perm}");
         });
     }
@@ -215,11 +215,11 @@ fn section8_pos_mixed_all_three_adaptive_families_and_compacted_012_tags() {
             &NoPulse,
         )
         .unwrap();
-        let hdr = crate::header(&file).unwrap();
+        let hdr = crate::v1::header(&file).unwrap();
         assert!(hdr.features.contains(Feature::AdaptiveModels));
         assert!(!hdr.features.contains(Feature::ZstdGroups));
         assert!(!hdr.features.contains(Feature::FastLz));
-        assert_eq!(crate::decode(&file).unwrap().1, rgb);
+        assert_eq!(crate::v1::decode(&file).unwrap().1, rgb);
         // Admitted by NarrowStill, ExactNumeric, and Complete V4 profiles.
         for prof in [
             CodingProfile::NarrowStill,
@@ -296,11 +296,11 @@ fn section8_pos_mixed_all_three_adaptive_families_and_compacted_012_tags() {
             &NoPulse,
         )
         .unwrap();
-        let hdr = crate::header(&file).unwrap();
+        let hdr = crate::v1::header(&file).unwrap();
         assert!(hdr.features.contains(Feature::AdaptiveModels));
         assert!(hdr.features.contains(Feature::ZstdGroups));
         assert!(hdr.features.contains(Feature::FastLz));
-        assert_eq!(crate::decode(&file).unwrap().1, rgb);
+        assert_eq!(crate::v1::decode(&file).unwrap().1, rgb);
         #[cfg(feature = "std")]
         assert_decodes_across_threads_and_simd(&file, &rgb);
 
@@ -320,7 +320,7 @@ fn section8_pos_mixed_all_three_adaptive_families_and_compacted_012_tags() {
             )
             .unwrap();
             assert!(
-                matches!(crate::decode(&bad_file), Err(Error::Corrupt(_))),
+                matches!(crate::v1::decode(&bad_file), Err(Error::Corrupt(_))),
                 "group tag {bad_tag} must fail closed as Corrupt"
             );
         }
@@ -370,9 +370,9 @@ fn section8_pos_nctx_const_slot_and_all_five_nctx5_preds_cross_simd() {
             t.stripe_rows = Some(16);
         });
         let file = cfg
-            .encode_samples(ImageRef::packed(&rgba8, &info_rgba8), &Metadata::default())
+            .encode_samples_raw(ImageRef::packed(&rgba8, &info_rgba8), &Metadata::default())
             .unwrap();
-        assert_eq!(crate::decode(&file).unwrap().1, rgba8);
+        assert_eq!(crate::v1::decode(&file).unwrap().1, rgba8);
         assert_eq!(
             decode_with_profile(&file, CodingProfile::NarrowStill)
                 .unwrap()
@@ -412,9 +412,9 @@ fn section8_pos_nctx_const_slot_and_all_five_nctx5_preds_cross_simd() {
             t.stripe_rows = Some(16);
         });
         let file = cfg
-            .encode_samples(ImageRef::packed(&raw, &info), &Metadata::default())
+            .encode_samples_raw(ImageRef::packed(&raw, &info), &Metadata::default())
             .unwrap();
-        assert_eq!(crate::decode(&file).unwrap().1, raw);
+        assert_eq!(crate::v1::decode(&file).unwrap().1, raw);
         assert_eq!(
             decode_with_profile(&file, CodingProfile::NarrowStill)
                 .unwrap()
@@ -747,7 +747,7 @@ fn section8_neg_unadmitted_wide_const_slot_and_memory_budget_caps() {
             t.fast_lz = None;
             t.rans_nctx = false;
         })
-        .encode_samples(ImageRef::packed(&rgb, &info_rgb), &Metadata::default())
+        .encode_samples_raw(ImageRef::packed(&rgb, &info_rgb), &Metadata::default())
         .unwrap();
     let tight_policy = DecodePolicy::default().with_max_working_bytes(8 * 1024);
     let tight_session = DecodeSession::new(tight_policy);
@@ -1163,7 +1163,7 @@ fn section8_pos_u16_f16_cres_and_mixed_all_three_u16_adaptive_families() {
             &NoPulse,
         )
         .unwrap();
-        assert_eq!(crate::decode(&file).unwrap().1, rgb16);
+        assert_eq!(crate::v1::decode(&file).unwrap().1, rgb16);
         #[cfg(feature = "std")]
         assert_decodes_across_threads_and_simd(&file, &rgb16);
     }

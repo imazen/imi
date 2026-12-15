@@ -72,13 +72,13 @@ fn lossless_config() -> ImiEncoderConfig {
     ImiEncoderConfig::default()
         .with_effort(0.0)
         .with_threads(1)
-        .tune_lossless(|t| t.stripe_rows = Some(8))
+        .tune_lossless(|t| t.set_stripe_rows(Some(8)))
 }
 
 fn lossy_config() -> ImiEncoderConfig {
     ImiEncoderConfig::lossy(80.0)
         .with_threads(1)
-        .tune_lossy(|t| t.stripe_block_rows = 1)
+        .tune_lossy(|t| t.set_stripe_block_rows(1))
 }
 
 fn fixture() -> Fixture {

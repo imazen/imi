@@ -264,7 +264,7 @@ fn origin_carriers_are_truthful_and_non_verbatim_policies_are_refused() {
         let mut rows = raster(&d.pixel_format);
         while enc.pull_rows(&mut rows, None).unwrap() != PullProgress::Done {}
         let output = enc.finish().unwrap();
-        let (info, metadata) = crate::probe(output.data()).unwrap();
+        let (info, metadata) = crate::v1::probe(output.data()).unwrap();
         assert!(metadata.icc.is_none());
         assert_eq!(
             carriers.cicp,
@@ -460,7 +460,7 @@ fn failed_fill_bad_samples_and_cancellation_are_terminal_without_publication() {
                 flag.clone(),
             ))));
             flag.store(true, std::sync::atomic::Ordering::SeqCst);
-            assert!(matches!(enc.finish(), Err(Error::Read)));
+            assert!(matches!(enc.finish(), Err(e) if *e.error() == Error::Read));
         } else {
             assert!(enc.finish().is_err());
         }
@@ -567,7 +567,7 @@ fn output_limit_and_mixed_protocol_are_terminal() {
     loop {
         match enc.pull_rows(&mut rows, None) {
             Ok(PullProgress::Filled) => {}
-            Err(Error::TooLarge) => break,
+            Err(e) if *e.error() == Error::TooLarge => break,
             other => panic!("expected output cap refusal, got {other:?}"),
         }
     }
@@ -598,7 +598,7 @@ fn absent_or_noop_call_control_cannot_disable_retained_job_cancellation() {
         let mut rows = raster(&d.pixel_format);
         assert!(matches!(
             encoder.pull_rows(&mut rows, call_control),
-            Err(Error::Cancelled)
+            Err(e) if *e.error() == Error::Cancelled
         ));
         assert_eq!(rows.calls, 0);
         assert!(encoder.retained.is_none());
@@ -772,7 +772,7 @@ mod streaming {
                     assert_eq!(output, expected, "shared/native byte disagreement");
                     decoder.finish_input().unwrap();
                     assert!(feed(&mut decoder, &[], &mut pixels, row_bytes));
-                    assert_eq!(pixels, crate::decode(&expected).unwrap().1);
+                    assert_eq!(pixels, crate::v1::decode(&expected).unwrap().1);
                 }
             }
         }
@@ -810,14 +810,22 @@ mod streaming {
                 source.fail = true;
                 Error::Read
             };
-            assert_eq!(enc.pull_rows(&mut source, None), Err(expected.clone()));
+            assert_eq!(
+                enc.pull_rows(&mut source, None)
+                    .map_err(|e| e.decompose().0),
+                Err(expected.clone())
+            );
             let calls = source.calls;
             assert!(enc.pending_output().is_empty());
-            assert_eq!(enc.pull_rows(&mut source, None), Err(expected.clone()));
+            assert_eq!(
+                enc.pull_rows(&mut source, None)
+                    .map_err(|e| e.decompose().0),
+                Err(expected.clone())
+            );
             assert_eq!(source.calls, calls);
-            assert!(matches!(enc.finish(), Err(e) if e == expected));
+            assert!(matches!(enc.finish(), Err(e) if *e.error() == expected));
             assert!(
-                crate::decode(&published).is_err(),
+                crate::v1::decode(&published).is_err(),
                 "prefix must not validate as complete"
             );
         }
@@ -860,15 +868,19 @@ mod streaming {
                     drained += n;
                     enc.consume_output(n);
                 }
-                Err(Error::TooLarge) => break,
+                Err(e) if *e.error() == Error::TooLarge => break,
                 other => panic!("must refuse total output cap: {other:?}"),
             }
         }
         assert!(drained > 0, "exercise a failure after actual publication");
         assert!(enc.pending_output().is_empty());
         let calls = source.calls;
-        assert_eq!(enc.pull_rows(&mut source, None), Err(Error::TooLarge));
+        assert_eq!(
+            enc.pull_rows(&mut source, None)
+                .map_err(|e| e.decompose().0),
+            Err(Error::TooLarge)
+        );
         assert_eq!(source.calls, calls);
-        assert!(matches!(enc.finish(), Err(Error::TooLarge)));
+        assert!(matches!(enc.finish(), Err(e) if *e.error() == Error::TooLarge));
     }
 }

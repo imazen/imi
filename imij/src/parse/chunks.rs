@@ -308,6 +308,7 @@ impl Rules {
             return Ok(Kind::Plane);
         }
         if tag == CSUM && !self.checksums {
+            self.once(&tag)?;
             return Ok(Kind::Ignored);
         }
         if tag == crate::pixelsum::PSUM {
@@ -349,7 +350,7 @@ impl Rules {
             FRAM => Kind::Frame,
             DWHI if len != Some(4) => return Err(Error::Corrupt("bad dWHI")),
             MDCV if len != Some(24) => return Err(Error::Corrupt("bad mDCv")),
-            CLLI if !matches!(len, Some(4 | 8)) => return Err(Error::Corrupt("bad cLLI")),
+            CLLI if len != Some(8) => return Err(Error::Corrupt("bad cLLI")),
             t if is_critical(&t) => return Err(Error::Unsupported("unknown critical chunk")),
             _ => Kind::Meta,
         })
@@ -503,7 +504,7 @@ mod tests {
     #[test]
     fn rules_over_chunk_sequences() {
         let mdcv = [0u8; 24];
-        let clli = [0u8; 4];
+        let clli = [0u8; 8];
         let ok = |chunks: &[Chunk<'_>]| run(false, true, chunks).map(|_| ());
         // A plain file, and every once-only chunk once.
         assert_eq!(ok(&[c(b"DATA", b"x")]), Ok(()));
@@ -575,7 +576,7 @@ mod tests {
             Err(Error::Corrupt("bad mDCv"))
         );
         assert_eq!(
-            ok(&[c(b"cLLI", &clli[..3]), c(b"DATA", b"d")]),
+            ok(&[c(b"cLLI", &clli[..4]), c(b"DATA", b"d")]),
             Err(Error::Corrupt("bad cLLI"))
         );
         // mCMP identity and syntax.
@@ -594,8 +595,7 @@ mod tests {
             huge.head(MCMP, Some(MAX_PACKED_METADATA_RECORD as u64 + 1)),
             Err(Error::TooLarge)
         );
-        // aNIM goes before DATA; plane chunks and cSUM with checksums off
-        // repeat freely.
+        // aNIM goes before DATA. cSUM stays unique with verification off.
         assert_eq!(
             ok(&[c(b"DATA", b"d"), c(b"aNIM", &[1])]),
             Err(Error::Corrupt("aNIM after DATA"))
@@ -606,7 +606,7 @@ mod tests {
                 false,
                 &[c(b"cSUM", b"1"), c(b"cSUM", b"2"), c(b"DATA", b"d")]
             ),
-            Ok(vec![Kind::Ignored, Kind::Ignored, Kind::Data])
+            Err(Error::Corrupt("repeated chunk"))
         );
         assert_eq!(
             ok(&[

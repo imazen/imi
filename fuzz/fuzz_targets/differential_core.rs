@@ -33,11 +33,11 @@ pub fn routes(data: &[u8]) -> Option<(Route, Route)> {
     let h = header(data).ok()?;
     let info = h.info;
     let len = info.checked_buffer_len()?;
-    if info.width as u64 * info.height as u64 > MAX_PIXELS || len as u64 > MAX_BYTES {
+    if info.width() as u64 * info.height() as u64 > MAX_PIXELS || len as u64 > MAX_BYTES {
         return None;
     }
     let rb = info.row_bytes();
-    let height = info.height as usize;
+    let height = info.height() as usize;
     let max_pad = (MAX_BYTES as usize / height.max(1)).saturating_sub(rb);
     let stride = rb + (data.get(2).copied().unwrap_or(0) as usize % 16).min(max_pad);
 

@@ -46,7 +46,7 @@ fn float_recipe_round_trips_within_the_bound() {
             let (q, ints) = FloatQuantization::quantize(&v, Some(-9999.0), e, near).unwrap();
             let info = ImageInfo::new(w as u32, h as u32, Channels::Gray, q.sample);
             let cfg =
-                imij::ImiEncoderConfig::default().tune_lossless(|t| t.max_error = [q.near; 4]);
+                imij::ImiEncoderConfig::default().tune_lossless(|t| t.set_max_error([q.near; 4]));
             let file = cfg
                 .encode_samples(
                     imij::ImageRef::new(&ints, info.row_bytes(), &info),
@@ -54,10 +54,14 @@ fn float_recipe_round_trips_within_the_bound() {
                 )
                 .unwrap();
             if q.sample == SampleType::U32 && !cfg!(feature = "extended") {
-                assert!(matches!(decode(&file), Err(Error::Unsupported(_))));
+                assert!(matches!(
+                    decode(&file).map_err(|err| err.decompose().0),
+                    Err(Error::Unsupported(_))
+                ));
                 let mut out = vec![0u8; ints.len()];
                 assert!(matches!(
-                    imij::decode_into_threads(&file, &mut out, info.row_bytes(), 4),
+                    imij::decode_into_threads(&file, &mut out, info.row_bytes(), 4)
+                        .map_err(|err| err.decompose().0),
                     Err(Error::Unsupported(_))
                 ));
                 continue;
@@ -152,7 +156,7 @@ fn streaming_from_bounds_and_bounded_groups_match_error_bound_and_reuse_buffer()
         let q = FloatQuantization::from_bounds(lo, hi, has_missing, e, near).unwrap();
         let info = ImageInfo::new(w as u32, h as u32, Channels::Gray, q.sample);
         let cfg = imij::ImiEncoderConfig::lossless()
-            .tune_lossless(|t| t.max_error = [q.near; 4])
+            .tune_lossless(|t| t.set_max_error([q.near; 4]))
             .with_row_groups(imij::RowGroups::new(w as u32, band_rows as u32, 16 << 20));
         let mut sess = GroupEncodeSession::new(info.clone(), &Metadata::default(), &cfg).unwrap();
         let mut file = Vec::new();

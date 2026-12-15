@@ -63,7 +63,7 @@ pub fn run(data: &[u8]) {
         return;
     };
     let rb = info.row_bytes();
-    let height = info.height as usize;
+    let height = info.height() as usize;
     let Some(flat) = rb.checked_mul(height) else {
         return;
     };

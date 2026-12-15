@@ -307,7 +307,7 @@ mod tests {
                         &encode_cfg,
                     )
                     .unwrap();
-                    let (decoded_info, decoded) = crate::decode(&encoded).unwrap();
+                    let (decoded_info, decoded) = crate::v1::decode(&encoded).unwrap();
                     assert_eq!(decoded_info, info);
                     assert_eq!(decoded, pixels);
                 }

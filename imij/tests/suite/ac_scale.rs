@@ -20,11 +20,11 @@ fn fixture(w: u32, h: u32) -> (ImageInfo, Vec<u8>, usize) {
 }
 fn config(q: f32, color: LossyColor, entropy: LossyEntropy) -> ImiEncoderConfig {
     ImiEncoderConfig::lossy(q).with_effort(5.0).tune_lossy(|t| {
-        t.color = color;
-        t.entropy = entropy;
-        t.small_transforms = false;
-        t.adaptive_partitions = false;
-        t.exact_blocks = Some(0.0);
+        t.set_color(color);
+        t.set_entropy(entropy);
+        t.set_small_transforms(false);
+        t.set_adaptive_partitions(false);
+        t.set_exact_blocks(Some(0.0));
     })
 }
 
@@ -37,20 +37,20 @@ fn default_ac_scale_preserves_bytes_and_configuration_budget() {
     assert_eq!(
         base.encode_samples(image, &meta).unwrap(),
         base.clone()
-            .tune_lossy(|t| t.ac_scale = 1.)
+            .tune_lossy(|t| t.set_ac_scale(1.))
             .encode_samples(image, &meta)
             .unwrap()
     );
-    assert_eq!(base.lossy_tuning().unwrap().ac_scale, 1.0);
+    assert_eq!(base.lossy_tuning().unwrap().ac_scale(), 1.0);
     assert_eq!(
         base.clone()
             .tune_lossy(|t| {
-                t.ac_scale = 0.5;
-                t.stripe_block_rows = 2;
+                t.set_ac_scale(0.5);
+                t.set_stripe_block_rows(2);
             })
             .lossy_tuning()
             .unwrap()
-            .ac_scale,
+            .ac_scale(),
         0.5
     );
     assert!(core::mem::size_of::<ImiEncoderConfig>() <= 128);
@@ -62,12 +62,12 @@ fn ac_control_matches_bounded_and_region_routes() {
     use imij::region::RegionReader;
     let (info, mut px, stride) = fixture(67, 43);
     // Stream source includes trailing row padding; raw API also admits its omission.
-    px.resize(stride * info.height as usize, 0xA7);
+    px.resize(stride * info.height() as usize, 0xA7);
     for color in [LossyColor::Xyb, LossyColor::YCoCg] {
         for entropy in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf] {
             for scale in [0.25, 0.5, 1., 2., 4.] {
                 let cfg = config(40., color, entropy)
-                    .tune_lossy(|t| t.ac_scale = scale)
+                    .tune_lossy(|t| t.set_ac_scale(scale))
                     .with_column_groups(Some(32));
                 let whole = cfg
                     .encode_samples(ImageRef::new(&px, stride, &info), &Metadata::default())
@@ -115,12 +115,15 @@ fn header_ac_scale_reproduces_constant_aq_pixels_without_fourth_channel() {
         for entropy in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf] {
             for q in [5., 10., 40., 90., 100.] {
                 let base = config(q, color, entropy);
-                let cfg = base.clone().tune_lossy(|t| t.ac_scale = 0.5);
-                let map =
-                    vec![32; info.width.div_ceil(8) as usize * info.height.div_ceil(8) as usize];
+                let cfg = base.clone().tune_lossy(|t| t.set_ac_scale(0.5));
+                let map = vec![
+                    32;
+                    info.width().div_ceil(8) as usize
+                        * info.height().div_ceil(8) as usize
+                ];
                 let old = base
                     .clone()
-                    .tune_lossy(|t| t.lab.aq_map = Some(map.into()))
+                    .tune_lossy(|t| t.lab_mut().aq_map = Some(map.into()))
                     .encode_samples(image, &Metadata::default())
                     .unwrap();
                 let new = cfg.encode_samples(image, &Metadata::default()).unwrap();
@@ -130,11 +133,19 @@ fn header_ac_scale_reproduces_constant_aq_pixels_without_fourth_channel() {
                     "q{q} {color:?} {entropy:?}"
                 );
                 assert_eq!(
-                    imij::lab::lossy_dc_image(&new).unwrap().0.channels.count(),
+                    imij::lab::lossy_dc_image(&new)
+                        .unwrap()
+                        .0
+                        .channels()
+                        .count(),
                     3
                 );
                 assert_eq!(
-                    imij::lab::lossy_dc_image(&old).unwrap().0.channels.count(),
+                    imij::lab::lossy_dc_image(&old)
+                        .unwrap()
+                        .0
+                        .channels()
+                        .count(),
                     4
                 );
             }
@@ -149,8 +160,8 @@ fn dc_compensation_refuses_fractional_or_overflowing_wire_codes() {
     let image = ImageRef::new(&px, stride, &info);
     for (scale, dc) in [(2.0, [47, 49]), (0.25, [255, 255])] {
         let cfg = ImiEncoderConfig::lossy(30.).tune_lossy(|t| {
-            t.ac_scale = scale;
-            t.lab.switches.dc_step = Some(dc);
+            t.set_ac_scale(scale);
+            t.lab_mut().switches.dc_step = Some(dc);
         });
         assert!(cfg.encode_samples(image, &Metadata::default()).is_err());
     }
@@ -171,7 +182,7 @@ fn ac_control_remains_decodable_with_tiers_trellis_and_alpha() {
                 let cfg = ImiEncoderConfig::lossy(40.)
                     .with_decode_speed(tier)
                     .with_effort(effort)
-                    .tune_lossy(|t| t.ac_scale = scale)
+                    .tune_lossy(|t| t.set_ac_scale(scale))
                     .with_checksum(true);
                 let file = cfg
                     .encode_samples(ImageRef::new(&px, stride, &info), &Metadata::default())
@@ -179,9 +190,9 @@ fn ac_control_remains_decodable_with_tiers_trellis_and_alpha() {
                 let (got, packed) = imij::decode(&file).unwrap();
                 assert_eq!(got, info);
                 let pitch = info.row_bytes() + 7;
-                let mut strided = vec![0xA7; pitch * info.height as usize];
+                let mut strided = vec![0xA7; pitch * info.height() as usize];
                 imij::decode_into_threads(&file, &mut strided, pitch, 2).unwrap();
-                for y in 0..info.height as usize {
+                for y in 0..info.height() as usize {
                     assert_eq!(
                         &strided[y * pitch..y * pitch + info.row_bytes()],
                         &packed[y * info.row_bytes()..(y + 1) * info.row_bytes()]
@@ -209,7 +220,7 @@ fn ac_control_remains_decodable_with_tiers_trellis_and_alpha() {
         }
     }
     let file = ImiEncoderConfig::lossy(30.)
-        .tune_lossy(|t| t.ac_scale = 0.5)
+        .tune_lossy(|t| t.set_ac_scale(0.5))
         .encode_samples(ImageRef::new(&px, stride, &rgba), &Metadata::default())
         .unwrap();
     let got = imij::decode(&file).unwrap().1;
@@ -303,7 +314,7 @@ fn one_pass_with_live_rows(
             }
             BoundedLossyStep::Done { len } => {
                 assert_eq!(len as usize, output.len());
-                assert_eq!(supplied, info.height);
+                assert_eq!(supplied, info.height());
                 break;
             }
             _ => panic!("unexpected session request"),
@@ -321,7 +332,7 @@ fn one_pass_with_live_rows(
             other => panic!("valid complete file did not finish: {other:?}"),
         }
     }
-    assert_eq!(row_count, info.height);
+    assert_eq!(row_count, info.height());
     assert_eq!(decoder.native_metadata().unwrap().image, *info);
     assert_eq!(imij::decode(&output).unwrap().1, published);
     (output, published)
@@ -347,7 +358,7 @@ fn ac_scale_one_pass_native_depths_keep_dc_alpha_and_pre_next_source_rows() {
             let stride = info.row_bytes() + 7;
             let mut source = vec![0xa7; stride * 18 + info.row_bytes()];
             let mut seed = 0x1469_a38du32;
-            let bps = info.sample.bytes();
+            let bps = info.sample().bytes();
             for y in 0..19usize {
                 for x in 0..35 * channels.count() {
                     seed ^= seed << 13;
@@ -371,17 +382,17 @@ fn ac_scale_one_pass_native_depths_keep_dc_alpha_and_pre_next_source_rows() {
                             .with_checksum(true)
                             .with_column_groups(Some(if stripe_rows == 1 { 16 } else { 32 }))
                             .tune_lossy(|t| {
-                                t.color = color;
-                                t.entropy = entropy;
+                                t.set_color(color);
+                                t.set_entropy(entropy);
                                 t.set_aq_gamma(0.0);
-                                t.stripe_block_rows = stripe_rows;
-                                t.small_transforms = false;
-                                t.adaptive_partitions = false;
+                                t.set_stripe_block_rows(stripe_rows);
+                                t.set_small_transforms(false);
+                                t.set_adaptive_partitions(false);
                             });
                         let (neutral, _) = one_pass_with_live_rows(&info, &source, stride, &base);
                         let dc = imij::lab::lossy_dc_image(&neutral).unwrap();
                         for scale in [0.25, 0.5, 1.0, 2.0, 4.0] {
-                            let cfg = base.clone().tune_lossy(|t| t.ac_scale = scale);
+                            let cfg = base.clone().tune_lossy(|t| t.set_ac_scale(scale));
                             let (file, rows) =
                                 one_pass_with_live_rows(&info, &source, stride, &cfg);
                             assert_eq!(
@@ -431,7 +442,7 @@ fn invalid_ac_scale_refuses_before_any_one_pass_source_request() {
         let cfg = ImiEncoderConfig::lossy(40.0)
             .with_effort(0.0)
             .tune_lossy(|t| {
-                t.ac_scale = scale;
+                t.set_ac_scale(scale);
                 t.set_aq_gamma(0.0);
             });
         assert!(matches!(

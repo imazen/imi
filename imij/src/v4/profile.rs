@@ -139,7 +139,7 @@ mod tests {
 
     fn encode(info: &ImageInfo, pixels: &[u8], config: &ImiEncoderConfig) -> Vec<u8> {
         config
-            .encode_samples(ImageRef::packed(pixels, info), &Metadata::default())
+            .encode_samples_raw(ImageRef::packed(pixels, info), &Metadata::default())
             .unwrap()
     }
 
@@ -155,7 +155,9 @@ mod tests {
     }
 
     fn decode(file: &[u8], profile: CodingProfile) -> Result<(ImageInfo, Vec<u8>), Error> {
-        DecodeSession::new(DecodePolicy::default().with_v4_profile(profile)).decode(file)
+        DecodeSession::new(DecodePolicy::default().with_v4_profile(profile))
+            .decode(file)
+            .map_err(|err| err.decompose().0)
     }
 
     #[test]
@@ -171,7 +173,7 @@ mod tests {
             });
             let file = encode(&info, &pixels, &preset);
             let fixed = CodingProfile::Fixed8x8Photo;
-            let (_, expected) = crate::decode(&file).unwrap();
+            let (_, expected) = crate::v1::decode(&file).unwrap();
             assert_eq!(decode(&file, fixed).unwrap().1, expected);
             assert_eq!(crop(&file, fixed).unwrap(), expected[..3]);
             let policy = DecodePolicy::default().with_v4_profile(fixed);
@@ -196,7 +198,7 @@ mod tests {
             );
             assert_eq!(
                 decode(&adaptive, CodingProfile::NarrowStill).unwrap().1,
-                crate::decode(&adaptive).unwrap().1
+                crate::v1::decode(&adaptive).unwrap().1
             );
             let refusal = Error::Unsupported("adaptive transforms outside V4 fixed-photo profile");
             assert_eq!(decode(&adaptive, fixed).unwrap_err(), refusal);
@@ -299,7 +301,7 @@ mod tests {
             });
         let adapt_file = encode(&info, &pixels, &adapt_cfg);
         assert!(
-            crate::header(&adapt_file)
+            crate::v1::header(&adapt_file)
                 .unwrap()
                 .features
                 .contains(crate::Feature::AdaptiveColor)
@@ -339,7 +341,7 @@ mod tests {
             .with_decode_speed(crate::DecodeSpeed::Compact)
             .with_effort(9.0);
         let compact_file = encode(&info, &mixed, &compact_cfg);
-        let (_, expected) = crate::decode(&compact_file).unwrap();
+        let (_, expected) = crate::v1::decode(&compact_file).unwrap();
         assert_eq!(
             decode(&compact_file, CodingProfile::NarrowStill).unwrap().1,
             expected
@@ -370,7 +372,7 @@ mod tests {
             &mixed,
             &ImiEncoderConfig::lossy_fixed_8x8_photo(70.0).with_effort(10.0),
         );
-        let (_, fixed_px) = crate::decode(&fixed_e10).unwrap();
+        let (_, fixed_px) = crate::v1::decode(&fixed_e10).unwrap();
         assert_eq!(
             decode(&fixed_e10, CodingProfile::Fixed8x8Photo).unwrap().1,
             fixed_px

@@ -8,11 +8,11 @@ use imij::{
 };
 
 fn pixels(info: &ImageInfo) -> Vec<u8> {
-    let count = info.width as usize * info.height as usize * info.channels.count();
+    let count = info.width() as usize * info.height() as usize * info.channels().count();
     let mut px = Vec::new();
     for i in 0..count {
         let value = (i as u32).wrapping_mul(1_003_003) ^ ((i / 13) as u32).wrapping_mul(71_911);
-        match info.sample {
+        match info.sample() {
             SampleType::U8 => px.push(value as u8),
             SampleType::U16 => px.extend((value as u16).to_ne_bytes()),
             SampleType::F16 => px.extend((0x3000u16 + (i % 1024) as u16).to_ne_bytes()),
@@ -32,11 +32,11 @@ fn encoded(info: &ImageInfo, cfg: &ImiEncoderConfig) -> Vec<u8> {
 fn grouped() -> ImiEncoderConfig {
     let mut cfg = imij::ImiEncoderConfig::default();
     cfg = cfg.tune_lossless(|t| {
-        t.stripe_rows = Some(3);
+        t.set_stripe_rows(Some(3));
     });
     cfg = cfg.with_column_groups(Some(7));
     cfg = cfg.tune_lossless(|t| {
-        t.palette = false;
+        t.set_palette(false);
     });
     cfg
 }
@@ -61,7 +61,7 @@ fn rows(file: &[u8]) -> (Vec<u8>, DecodeUsage) {
         })
         .unwrap();
     assert_eq!(returned, info);
-    assert_eq!(count, info.height);
+    assert_eq!(count, info.height());
     assert_eq!(actual, expected);
     assert!(row[info.row_bytes()..].iter().all(|&b| b == 0xa5));
     assert!(!stream.next_row(&mut stream_row).unwrap());
@@ -76,7 +76,7 @@ fn deny(file: &[u8], policy: DecodePolicy) {
             callbacks += 1;
             Ok(())
         }),
-        Err(Error::TooLarge)
+        Err(Error::TooLarge.into())
     );
     assert_eq!(callbacks, 0);
     assert!(row.iter().all(|&b| b == 0xa5));
@@ -100,7 +100,7 @@ fn all_lossless_samples_groups_lanes_and_native_row_order() {
             let cfg = {
                 let mut cfg = grouped();
                 cfg = cfg.tune_lossless(|t| {
-                    t.lanes = Some(lanes);
+                    t.set_lanes(Some(lanes));
                 });
                 cfg
             };
@@ -125,7 +125,7 @@ fn palette_and_narrow_mapped_f32_rows_match_slice() {
     let file = {
         let mut cfg = grouped();
         cfg = cfg.tune_lossless(|t| {
-            t.palette = true;
+            t.set_palette(true);
         });
         cfg
     }
@@ -147,13 +147,13 @@ fn lossy_entropy_nested_dc_alpha_aq_and_nondefault_layouts() {
         let mut cfg = imij::ImiEncoderConfig::lossy(55.0);
         cfg = cfg.with_column_groups(Some(8));
         cfg = cfg.tune_lossy(|t| {
-            t.stripe_block_rows = 2;
+            t.set_stripe_block_rows(2);
         });
         cfg = cfg.tune_lossy(|t| {
             t.set_aq_gamma(0.5);
         });
         cfg = cfg.tune_lossy(|t| {
-            t.entropy = entropy;
+            t.set_entropy(entropy);
         });
         let file = cfg
             .encode_samples(
@@ -176,14 +176,14 @@ fn lossy_entropy_nested_dc_alpha_aq_and_nondefault_layouts() {
     let mut cfg = imij::ImiEncoderConfig::lossy(55.0);
     cfg = cfg.with_column_groups(Some(8));
     cfg = cfg.tune_lossy(|t| {
-        t.channel_layouts = [
+        t.set_channel_layouts([
             imij::LossyChannelLayout::default(),
             imij::LossyChannelLayout::new(
                 imij::LossyTransform::Dct4,
                 imij::ChannelSampling::HalfBoth,
             ),
             imij::LossyChannelLayout::new(imij::LossyTransform::Dct2, imij::ChannelSampling::Full),
-        ];
+        ]);
     });
     let file = cfg
         .encode_samples(
@@ -241,7 +241,7 @@ fn simultaneous_group_capacity_rejects_before_rows_and_exact_boundary_passes() {
         let mut cfg = grouped();
         cfg = cfg.with_column_groups(Some(8));
         cfg = cfg.tune_lossless(|t| {
-            t.lanes = Some(1);
+            t.set_lanes(Some(1));
         });
         cfg
     });
@@ -269,7 +269,7 @@ fn nested_streaming_capacity_rejects_before_callbacks() {
     let mut cfg = imij::ImiEncoderConfig::lossy(50.0);
     cfg = cfg.with_column_groups(Some(8));
     cfg = cfg.tune_lossy(|t| {
-        t.stripe_block_rows = 3;
+        t.set_stripe_block_rows(3);
     });
     cfg = cfg.tune_lossy(|t| {
         t.set_aq_gamma(0.5);
@@ -296,10 +296,12 @@ fn short_row_and_full_image_limits_precede_mutation() {
     let mut calls = 0;
     let mut session = DecodeSession::new(DecodePolicy::default());
     assert!(matches!(
-        session.decode_rows(&file, &mut row, |_, _, _| {
-            calls += 1;
-            Ok(())
-        }),
+        session
+            .decode_rows(&file, &mut row, |_, _, _| {
+                calls += 1;
+                Ok(())
+            })
+            .map_err(|err| err.decompose().0),
         Err(Error::InvalidInput(_))
     ));
     assert_eq!(calls, 0);
@@ -310,7 +312,7 @@ fn short_row_and_full_image_limits_precede_mutation() {
         DecodePolicy::default().with_output_limits({
             let mut limits = Limits::DEFAULT;
             limits.max_pixels = u64::MAX;
-            limits.max_bytes = (info.row_bytes() * info.height as usize - 1) as u64;
+            limits.max_bytes = (info.row_bytes() * info.height() as usize - 1) as u64;
             limits
         }),
     );
@@ -360,7 +362,7 @@ fn callback_error_retains_charges_and_next_call_is_independent() {
                 Ok(())
             }
         }),
-        Err(Error::InvalidInput("caller stopped"))
+        Err(Error::InvalidInput("caller stopped").into())
     );
     assert_eq!(seen, [0, 1]);
     let failed = session.usage();
@@ -372,7 +374,7 @@ fn callback_error_retains_charges_and_next_call_is_independent() {
             Ok(())
         })
         .unwrap();
-    assert_eq!(calls, info.height);
+    assert_eq!(calls, info.height());
     assert_eq!(session.usage().input_bytes, 2 * failed.input_bytes);
     assert_eq!(session.usage().units, 2 * failed.units);
     assert_eq!(session.usage().work_units, 2 * failed.work_units);
@@ -405,7 +407,7 @@ fn cumulative_each_counter_denies_the_second_call_before_rows() {
                 calls += 1;
                 Ok(())
             }),
-            Err(Error::TooLarge)
+            Err(Error::TooLarge.into())
         );
         assert_eq!(calls, 0);
         assert!(row.iter().all(|&b| b == 0xa5));
@@ -441,7 +443,7 @@ fn cancellation_at_groups_never_delivers_an_incomplete_row() {
                 calls += 1;
                 Ok(())
             }),
-            Err(Error::Cancelled)
+            Err(Error::Cancelled.into())
         );
         assert_eq!(calls, 0);
         assert!(session.usage().units > 0);
@@ -458,7 +460,7 @@ fn cancellation_at_groups_never_delivers_an_incomplete_row() {
             cancelled.store(true, Ordering::Relaxed);
             Ok(())
         }),
-        Err(Error::Cancelled)
+        Err(Error::Cancelled.into())
     );
     assert_eq!(calls, 1);
     cancelled.store(false, Ordering::Relaxed);
@@ -473,7 +475,7 @@ fn pre_cancel_and_open_data_repeated_visits_preserve_counters() {
     let mut s = DecodeSession::with_cancel(DecodePolicy::default(), || true);
     assert_eq!(
         s.decode_rows(&file, &mut row, |_, _, _| panic!("pre-cancel callback")),
-        Err(Error::Cancelled)
+        Err(Error::Cancelled.into())
     );
     assert_eq!(s.usage(), DecodeUsage::default());
     assert!(row.iter().all(|&b| b == 0xa5));
@@ -534,7 +536,7 @@ fn cancellation_inside_nested_alpha_and_group_rows_suppresses_callback() {
                 calls += 1;
                 Ok(())
             }),
-            Err(Error::Cancelled)
+            Err(Error::Cancelled.into())
         );
         assert_eq!(calls, 0);
         assert!(session.usage().units > 0);

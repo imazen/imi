@@ -294,3 +294,34 @@ fn sparse_limits_corruption_and_metadata_keep_their_scope() {
     let session = DecodeSession::with_cancel(DecodePolicy::default(), || true);
     assert!(NumericTileReader::open(Source::new(bytes), spatial.limits, &session).is_err());
 }
+
+#[test]
+fn positional_open_admits_metadata_hint_before_reading_chunks() {
+    let info = ImageInfo::new(8, 8, Channels::Gray, SampleType::U8);
+    let metadata = crate::Metadata::default()
+        .with_resource_hint(crate::ResourceHint::new().with_total_metadata_raw_bytes(4096));
+    let storage = spatial(ObjectIntegrity::None, TileOrder::Raster);
+    let file = crate::v4::encode_numeric(
+        info,
+        &[19; 64],
+        8,
+        &metadata,
+        &ImiEncoderConfig::lossless().with_row_groups(RowGroups::new(8, 8, 8 << 20)),
+        storage,
+    )
+    .unwrap();
+    let mut prefix = crate::ByteReader::new(&file);
+    prefix.bytes(8).unwrap();
+    let header_len = prefix.var_usize().unwrap();
+    let header = prefix.pos + header_len;
+    let source = Source::new(file.clone());
+    let reads = Arc::clone(&source.reads);
+    let denied = DecodeSession::new(DecodePolicy::default().with_max_metadata_bytes(256));
+    assert!(matches!(
+        NumericTileReader::open(source, storage.limits, &denied),
+        Err(crate::Error::TooLarge)
+    ));
+    assert!(reads.lock().unwrap().last().unwrap().end <= header as u64);
+    let allowed = DecodeSession::new(DecodePolicy::default().with_max_metadata_bytes(4096));
+    NumericTileReader::open(Source::new(file), storage.limits, &allowed).unwrap();
+}

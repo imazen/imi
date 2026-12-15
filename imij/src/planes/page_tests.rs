@@ -44,7 +44,7 @@ fn fixture(paged: bool, checksum: bool) -> (Vec<u8>, ImageInfo, Vec<u8>) {
     let thumb = ImageInfo::new(5, 4, Channels::Gray, SampleType::U8);
     let primary = ImiEncoderConfig::lossless()
         .with_checksum(checksum)
-        .encode_samples(ImageRef::packed(&[33; 20], &thumb), &Metadata::default())
+        .encode_samples_raw(ImageRef::packed(&[33; 20], &thumb), &Metadata::default())
         .unwrap();
     let mut b = PlaneSetBuilder::new(&primary).unwrap();
     b.add_attachment(

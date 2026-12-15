@@ -124,7 +124,7 @@ fn independent_hashes_cover_header_groups_and_trailing_index() {
                 bad[payload + 3 + w] ^= 1;
                 assert_eq!(
                     imij::decode(&bad).err(),
-                    Some(Error::Corrupt("file checksum mismatch"))
+                    Some(Into::into(Error::Corrupt("file checksum mismatch")))
                 );
                 assert_eq!(
                     common::checksum::via_reader(bad.as_slice()).err(),
@@ -291,16 +291,18 @@ fn final_index_hashing_also_obeys_checksum_scratch_budget() {
     }
     let mut meta = {
         let mut _m = Metadata::default();
-        _m.chunks = vec![imij::Chunk {
+        _m.set_chunks(vec![imij::Chunk {
             tag: *b"vnDr",
             data: vec![0; 500],
-        }];
+        }]);
         _m
     };
     let first = encode(&meta, 1000).unwrap();
     let (before, _, _) = checksum(&first);
     assert!(before < 2044);
-    meta.chunks[0].data.resize(500 + 2044 - before, 0);
+    let mut chunks = meta.chunks().to_vec();
+    chunks[0].data.resize(500 + 2044 - before, 0);
+    meta.set_chunks(chunks);
     let full = encode(&meta, 1000).unwrap();
     assert_eq!(checksum(&full).0, 2044);
     // Only one complete 1024-byte piece precedes finish. Hashing the index

@@ -101,7 +101,7 @@ fn selected_unit(id: u64, model: u64) -> Vec<u8> {
 }
 
 fn check_v4_routes(file: &[u8], info: &ImageInfo) -> Vec<u8> {
-    let (got_info, expected) = crate::decode(file).unwrap();
+    let (got_info, expected) = crate::v1::decode(file).unwrap();
     assert_eq!(&got_info, info);
     #[cfg(feature = "std")]
     crate::v4::region_tests::check(file, &expected, info);
@@ -146,7 +146,7 @@ fn typed_models_enforce_roots_gaps_expiry_and_immediate_main_targets() {
             t.lab.seed_bank = 0;
         });
     let encoded = config
-        .encode_samples(ImageRef::packed(&source, &info), &Metadata::default())
+        .encode_samples_raw(ImageRef::packed(&source, &info), &Metadata::default())
         .unwrap();
     let session = DecodeSession::new(DecodePolicy::default().with_max_working_bytes(8 << 20));
     let (setup, roots) = setup_and_roots(&encoded, &session);
@@ -218,7 +218,7 @@ fn transient_capacity_follows_the_final_job_owner_and_can_be_reused() {
             t.lab.seed_bank = 0;
         });
     let encoded = config
-        .encode_samples(ImageRef::packed(&source, &info), &Metadata::default())
+        .encode_samples_raw(ImageRef::packed(&source, &info), &Metadata::default())
         .unwrap();
     let bound = u64::try_from(3 * decoder_table_bytes() + (1 << 20)).unwrap();
     let session = DecodeSession::new(DecodePolicy::default().with_max_working_bytes(bound));
@@ -290,16 +290,17 @@ fn v4_srgb_power_transfer_agrees_across_decode_routes() {
                     t.entropy = coder;
                     t.stripe_block_rows = 2;
                 });
-            let encoded = config.encode_samples(image, &metadata).unwrap();
+            let encoded = config.encode_samples_raw(image, &metadata).unwrap();
             let session = DecodeSession::new(DecodePolicy::default());
             let codec = LossyFile::open(&encoded, tile_limits(), &session).unwrap();
             assert!(codec.inspection_setup().parameters.xyb_power);
             assert!(codec.inspection_setup().parameters.xfer16.is_none());
-            let expected = crate::decode(&encoded).unwrap().1;
+            let expected = crate::v1::decode(&encoded).unwrap().1;
             #[cfg(feature = "std")]
             for workers in [1, 2, 4, 8] {
                 let mut full = vec![0; expected.len()];
-                crate::decode_into_threads(&encoded, &mut full, info.row_bytes(), workers).unwrap();
+                crate::v1::decode_into_threads(&encoded, &mut full, info.row_bytes(), workers)
+                    .unwrap();
                 assert_eq!(full, expected);
             }
             #[cfg(feature = "std")]
@@ -354,7 +355,7 @@ fn v4_lossy_groups_agree_across_samples_alpha_coders_and_restarts() {
                             t.lab.seed_bank = 0;
                         });
                     let v4 = config
-                        .encode_samples(ImageRef::packed(&source, &info), &Metadata::default())
+                        .encode_samples_raw(ImageRef::packed(&source, &info), &Metadata::default())
                         .unwrap();
                     let expected = check_v4_routes(&v4, &info);
                     #[cfg(feature = "std")]
@@ -447,7 +448,7 @@ fn complete_lossy_files_reject_late_damage_after_provisional_groups() {
             t.lab.seed_bank = 0;
         });
     let file = config
-        .encode_samples(ImageRef::packed(&source, &info), &Metadata::default())
+        .encode_samples_raw(ImageRef::packed(&source, &info), &Metadata::default())
         .unwrap();
     check_v4_routes(&file, &info);
     let session = DecodeSession::new(DecodePolicy::default());
@@ -568,7 +569,7 @@ fn complete_lossy_files_retain_channel_plans_and_mixed_partitions() {
                     }
                 });
             let v4 = config
-                .encode_samples(ImageRef::packed(&source, &info), &Metadata::default())
+                .encode_samples_raw(ImageRef::packed(&source, &info), &Metadata::default())
                 .unwrap();
             let expected = check_v4_routes(&v4, &info);
             #[cfg(feature = "std")]
@@ -603,7 +604,7 @@ fn exact_packing_shares_stripes_between_groups_without_delaying_unrelated_jobs()
                 t.lab.seed_bank = 0;
             });
         let v4 = config
-            .encode_samples(ImageRef::packed(&source, &info), &Metadata::default())
+            .encode_samples_raw(ImageRef::packed(&source, &info), &Metadata::default())
             .unwrap();
         let expected = check_v4_routes(&v4, &info);
         #[cfg(feature = "std")]
@@ -748,10 +749,10 @@ fn file_seed_policy_preserves_trellis_coefficients_and_pixels() {
                     t.stripe_block_rows = 8;
                     t.exact_blocks = Some(0.0);
                 });
-            let seeded = config.encode_samples(image, &meta).unwrap();
+            let seeded = config.encode_samples_raw(image, &meta).unwrap();
             let explicit = config
                 .tune_lossy(|t| t.lab.seed_bank = 0)
-                .encode_samples(image, &meta)
+                .encode_samples_raw(image, &meta)
                 .unwrap();
             let ctx = (quality, effort, coder, tier);
             assert_eq!(crate::parse::header::header_version(&seeded).unwrap(), 4);
@@ -760,7 +761,7 @@ fn file_seed_policy_preserves_trellis_coefficients_and_pixels() {
             let (_, _, explicit_q, _, _) = inspect_quantized(&explicit).unwrap();
             assert!(seeded_q == explicit_q, "coefficient disagreement: {ctx:?}");
             assert!(
-                crate::decode(&seeded).unwrap().1 == crate::decode(&explicit).unwrap().1,
+                crate::v1::decode(&seeded).unwrap().1 == crate::v1::decode(&explicit).unwrap().1,
                 "pixel disagreement: {ctx:?}",
             );
         }
@@ -792,7 +793,7 @@ fn seed_local_and_shared_model_files_keep_pixels_and_metadata() {
                         t.aq_gamma = 0.5;
                     });
                 let mut file = config
-                    .encode_samples(ImageRef::packed(&source, &info), &Metadata::default())
+                    .encode_samples_raw(ImageRef::packed(&source, &info), &Metadata::default())
                     .unwrap();
                 crate::container::put_chunk(&mut file, b"xTRA", b"retained ancillary bytes");
                 let expected = check_v4_routes(&file, &info);

@@ -36,15 +36,15 @@ fn appending_complete_and_partial_stripes_matches_fresh_encode() {
     for sample in [SampleType::U8, SampleType::U16, SampleType::F32] {
         let old = ImageInfo::new(7, 4, Channels::GrayAlpha, sample);
         let mut new = old.clone();
-        new.height = 7;
+        new.set_dimensions(new.width(), 7);
         let row = old.row_bytes();
         let pixels: Vec<u8> = (0..new.checked_buffer_len().unwrap())
             .map(|i| (i * 73 + i / 3 * 17) as u8)
             .collect();
         let meta = {
             let mut _m = Metadata::default();
-            _m.orientation = 3;
-            _m.xmp = Some(b"<row-append/>".to_vec());
+            _m.set_orientation(3);
+            _m.set_xmp(Some(b"<row-append/>".to_vec()));
             _m
         };
         let cfg = imij::ImiEncoderConfig::default()
@@ -63,7 +63,7 @@ fn appending_complete_and_partial_stripes_matches_fresh_encode() {
         .unwrap();
         let mut copied = 0;
         while let Some(g) = appended.next_group() {
-            assert!(g.y >= old.height);
+            assert!(g.y >= old.height());
             let at = g.y as usize * row + g.x as usize * old.bytes_per_pixel();
             appended.write_group(&pixels[at..], row).unwrap();
             copied += 1;
@@ -158,7 +158,7 @@ fn incompatible_or_corrupt_sources_leave_destination_empty() {
     assert!(output.is_empty());
 
     let mut short_info = info;
-    short_info.height = 3;
+    short_info.set_dimensions(short_info.width(), 3);
     let short = fixed(short_info, &Metadata::default(), cfg.clone(), &pixels[..21]);
     let mut output = Vec::new();
     let unaligned = AppendRowsEncoder::new(

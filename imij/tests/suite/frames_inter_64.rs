@@ -69,11 +69,11 @@ fn animation(st: SampleType, ch: Channels) -> (ImageInfo, Vec<Vec<u8>>, Vec<u8>)
     let cfg = FrameConfig::new({
         let mut cfg = imij::ImiEncoderConfig::default();
         cfg = cfg.tune_lossless(|t| {
-            t.stripe_rows = Some(ROWS);
+            t.set_stripe_rows(Some(ROWS));
         });
         cfg = cfg.tune_lossless(|t| {
-            t.palette = false;
-            t.allow_zstd_groups = false;
+            t.set_palette(false);
+            t.set_allow_zstd_groups(false);
         });
         cfg
     });
@@ -117,7 +117,7 @@ fn strip_inter_frame_and_find_predictors(file: &[u8]) -> (Vec<u8>, Vec<usize>) {
     let base = p + 1;
     let nested = &rewritten[base..end];
     let rect = imij::header(nested).unwrap().info;
-    assert!(rect.height >= 2 * ROWS, "{rect:?}");
+    assert!(rect.height() >= 2 * ROWS, "{rect:?}");
     let data = common::data_payload(nested);
     let (head_range, _, stripes) = common::v4_numeric_parts(&nested[data.clone()]);
     let head_parsed = common::payload_head(
@@ -126,7 +126,7 @@ fn strip_inter_frame_and_find_predictors(file: &[u8]) -> (Vec<u8>, Vec<usize>) {
         false,
     );
     assert_eq!(head_parsed.present & 1, 0, "palette flag");
-    assert_eq!(stripes.len(), rect.height.div_ceil(ROWS) as usize);
+    assert_eq!(stripes.len(), rect.height().div_ceil(ROWS) as usize);
     let offsets = stripes
         .iter()
         .map(|(_, r)| {

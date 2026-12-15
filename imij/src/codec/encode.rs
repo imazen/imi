@@ -152,51 +152,58 @@ impl AnimationEncoder {
 }
 
 impl AnimationFrameEncoder for AnimationEncoder {
-    type Error = Error;
-    fn reject(op: zencodec::UnsupportedOperation) -> Error {
-        Error::Unsupported(op.name())
+    type Error = crate::At<Error>;
+    fn reject(op: zencodec::UnsupportedOperation) -> crate::At<Error> {
+        Error::Unsupported(op.name()).traced()
     }
     fn push_frame(
         &mut self,
         pixels: PixelView<'_>,
         duration: zencodec::animation::FrameDuration,
         stop: Option<&dyn zencodec::Pulse>,
-    ) -> Result<zencodec::animation::FrameDuration, Error> {
-        let result = self.push(
-            pixels,
-            FrameDuration {
-                num: duration.numerator(),
-                den: duration.denominator(),
-            },
-            stop,
-        );
-        if let Err(error) = &result {
-            self.failed = Some(error.clone());
-        }
-        // IMIJ stores the rational duration as given: nothing is rounded.
-        result.map(|()| duration)
+    ) -> Result<zencodec::animation::FrameDuration, crate::At<Error>> {
+        super::trace_encode_result(|| {
+            let result = self.push(
+                pixels,
+                FrameDuration {
+                    num: duration.numerator(),
+                    den: duration.denominator(),
+                },
+                stop,
+            );
+            if let Err(error) = &result {
+                self.failed = Some(error.clone());
+            }
+            // IMIJ stores the rational duration as given: nothing is rounded.
+            result.map(|()| duration).map_err(|error| error.traced())
+        })
     }
-    fn finish(mut self, stop: Option<&dyn zencodec::Pulse>) -> Result<EncodeOutput, Error> {
-        self.check_stop(stop)?;
-        let progress = self
-            .job
-            .progress
-            .as_ref()
-            .map_or(&how_far::NoPulse as &dyn how_far::Pulse, |p| p.as_pulse());
-        let combined = how_far::WithStop::borrowed(progress, &stop);
-        let data = self
-            .encoder
-            .take()
-            .ok_or(Error::InvalidInput("no frames"))?
-            .finish_checked(&combined)?;
-        combined.check().map_err(|_| Error::Cancelled)?;
-        self.job
-            .limits
-            .check_output_size(data.len() as u64)
-            .map_err(|_| Error::TooLarge)?;
-        Ok(EncodeOutput::new(
-            data,
-            zencodec::ImageFormat::Custom(&FORMAT),
-        ))
+    fn finish(
+        mut self,
+        stop: Option<&dyn zencodec::Pulse>,
+    ) -> Result<EncodeOutput, crate::At<Error>> {
+        super::trace_encode_result(|| {
+            self.check_stop(stop)?;
+            let progress = self
+                .job
+                .progress
+                .as_ref()
+                .map_or(&how_far::NoPulse as &dyn how_far::Pulse, |p| p.as_pulse());
+            let combined = how_far::WithStop::borrowed(progress, &stop);
+            let data = self
+                .encoder
+                .take()
+                .ok_or(Error::InvalidInput("no frames"))?
+                .finish_checked(&combined)?;
+            combined.check().map_err(|_| Error::Cancelled)?;
+            self.job
+                .limits
+                .check_output_size(data.len() as u64)
+                .map_err(|_| Error::TooLarge)?;
+            Ok(EncodeOutput::new(
+                data,
+                zencodec::ImageFormat::Custom(&FORMAT),
+            ))
+        })
     }
 }

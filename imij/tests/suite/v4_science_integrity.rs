@@ -28,7 +28,7 @@ fn item_metadata(info: &ImageInfo, key: &str) -> Metadata {
     let mut metadata = Metadata::default();
     records.write_metadata(info, &mut metadata).unwrap();
     let mut attributes = imij::item_metadata::ItemMetadata::default();
-    attributes.filename = Some(key.into());
+    attributes.set_filename(Some(key.into()));
     attributes.write_metadata(&mut metadata).unwrap();
     metadata
 }
@@ -53,10 +53,10 @@ fn signed_nodata_preserves_adjacent_values_beyond_binary64_precision() {
 #[test]
 fn indexed_scalar_sequence_preserves_item_metadata_and_per_ordinal_hashes() {
     let info = ImageInfo::new(4, 3, Channels::Scalar, SampleType::U64);
-    assert_eq!(info.cicp, Cicp::UNSPECIFIED);
-    assert_eq!(info.channels.color_count(), 0);
-    assert!(!info.channels.has_alpha());
-    let a = vec![0; info.row_bytes() * info.height as usize];
+    assert_eq!(info.cicp(), Cicp::UNSPECIFIED);
+    assert_eq!(info.channels().color_count(), 0);
+    assert!(!info.channels().has_alpha());
+    let a = vec![0; info.row_bytes() * info.height() as usize];
     let b: Vec<u8> = (0..a.len() as u8).collect();
     let metadata_a = item_metadata(&info, "first");
     let metadata_b = item_metadata(&info, "second");
@@ -98,8 +98,7 @@ fn indexed_scalar_sequence_preserves_item_metadata_and_per_ordinal_hashes() {
     assert_eq!(
         imij::item_metadata::ItemMetadata::from_metadata(&probe_meta)
             .unwrap()
-            .filename
-            .as_deref(),
+            .filename(),
         Some("second"),
     );
     let observed = ScienceRecords::from_metadata(&probe_info, &probe_meta).unwrap();
@@ -108,7 +107,7 @@ fn indexed_scalar_sequence_preserves_item_metadata_and_per_ordinal_hashes() {
         ScienceRecords::from_metadata(&info, &metadata_b).unwrap()
     );
     let chunk = probe_meta
-        .chunks
+        .chunks()
         .iter()
         .find(|chunk| &chunk.tag == b"sMDT")
         .unwrap();
@@ -143,7 +142,7 @@ fn indexed_scalar_sequence_preserves_item_metadata_and_per_ordinal_hashes() {
         Some(Rect::new(1, 1, 1, 1)),
     )
     .unwrap();
-    assert_eq!((crop.width, crop.height), (1, 1));
+    assert_eq!((crop.width(), crop.height()), (1, 1));
     assert_eq!(&out[..8], &b[40..48]);
 }
 
@@ -164,7 +163,7 @@ fn scalar_plane_roles_survive_a_directory_beyond_the_previous_limit() {
     for i in 0..1_024 {
         let id = planes
             .add_plane(
-                PlaneDescriptor::new(format!("column-{i}"), info.sample)
+                PlaneDescriptor::new(format!("column-{i}"), info.sample())
                     .with_role(PlaneRole::Scalar),
             )
             .unwrap();

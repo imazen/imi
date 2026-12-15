@@ -9,7 +9,7 @@ fn decode(
     output: &mut [u8],
     stride: usize,
     threads: usize,
-) -> Result<imij::ImageInfo, imij::Error> {
+) -> Result<imij::ImageInfo, imij::At<imij::Error>> {
     if threads == 1 {
         imij::decode_into(encoded, output, stride)
     } else {

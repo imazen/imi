@@ -5,10 +5,10 @@ use imij::{
 };
 
 fn pixels(info: &ImageInfo) -> Vec<u8> {
-    (0..info.width as usize * info.height as usize * info.channels.count())
+    (0..info.width() as usize * info.height() as usize * info.channels().count())
         .flat_map(|i| {
             let n = (i * 37 + (i / 71) * 19) as u8;
-            match info.sample {
+            match info.sample() {
                 SampleType::U8 => vec![n],
                 SampleType::U16 => (u16::from(n) * 257).to_ne_bytes().to_vec(),
                 SampleType::F16 => (0x3000 + u16::from(n) * 12).to_ne_bytes().to_vec(),
@@ -42,7 +42,7 @@ fn parity(file: &[u8], info: &ImageInfo, expected: &[u8]) {
     #[cfg(feature = "std")]
     {
         let stride = info.row_bytes() + 11;
-        let mut out = vec![0xA5; stride * info.height as usize];
+        let mut out = vec![0xA5; stride * info.height() as usize];
         imij::decode_into_threads(file, &mut out, stride, 4).unwrap();
         for (r, expected) in out
             .chunks_exact(stride)
@@ -104,10 +104,10 @@ fn lossy_budget_preserves_pixels_and_nested_alpha() {
             for entropy in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf] {
                 // One-block-row stripes as the low-memory baseline.
                 let cfg = imij::ImiEncoderConfig::lossy(30.0)
-                    .tune_lossy(|t| t.entropy = entropy)
-                    .tune_lossy(|t| t.stripe_block_rows = 1);
+                    .tune_lossy(|t| t.set_entropy(entropy))
+                    .tune_lossy(|t| t.set_stripe_block_rows(1));
                 let bytes = cfg.estimated_decoder_memory(&info).unwrap();
-                let tall = cfg.tune_lossy(|t| t.stripe_block_rows = 8);
+                let tall = cfg.tune_lossy(|t| t.set_stripe_block_rows(8));
                 assert!(tall.estimated_decoder_memory(&info).unwrap() > bytes);
                 let original = tall
                     .encode_samples(
@@ -164,7 +164,7 @@ fn lossless_budget_preserves_samples_when_lanes_change() {
         let cfg = {
             let mut cfg = imij::ImiEncoderConfig::default();
             cfg = cfg.tune_lossless(|t| {
-                t.lanes = Some(1);
+                t.set_lanes(Some(1));
             });
             cfg
         }
@@ -188,7 +188,7 @@ fn budgets_can_select_groups_for_parallel_decode() {
         let mut cfg = imij::ImiEncoderConfig::default();
         cfg = cfg.with_column_groups(Some(256));
         cfg = cfg.tune_lossless(|t| {
-            t.palette = false;
+            t.set_palette(false);
         });
         cfg = cfg.with_decoder_memory_limit(Some(target));
         cfg
@@ -242,7 +242,9 @@ fn invalid_budgets_fail_before_touching_pixels() {
                 imij::ImageRef::new(&[], info.row_bytes(), &info),
                 &Metadata::default()
             ),
-            cfg.estimated_decoder_memory(&info).map(|_| Vec::new())
+            cfg.estimated_decoder_memory(&info)
+                .map(|_| Vec::new())
+                .map_err(Into::into)
         );
         let cfg = imij::ImiEncoderConfig::lossy(90.0).with_decoder_memory_limit(limit);
         assert_eq!(
@@ -250,7 +252,9 @@ fn invalid_budgets_fail_before_touching_pixels() {
                 imij::ImageRef::new(&[], info.row_bytes(), &info),
                 &Metadata::default()
             ),
-            cfg.estimated_decoder_memory(&info).map(|_| Vec::new())
+            cfg.estimated_decoder_memory(&info)
+                .map(|_| Vec::new())
+                .map_err(Into::into)
         );
     }
 }

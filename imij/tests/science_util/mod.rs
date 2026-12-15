@@ -106,5 +106,5 @@ pub fn assert_only_inserted(plain: &[u8], with: &[u8]) {
 }
 
 pub fn tags(meta: &Metadata) -> Vec<[u8; 4]> {
-    meta.chunks.iter().map(|c| c.tag).collect()
+    meta.chunks().iter().map(|c| c.tag).collect()
 }

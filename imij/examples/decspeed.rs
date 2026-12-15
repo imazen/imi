@@ -87,7 +87,7 @@ fn run_frames(files: &[String], iters: usize, threads: usize) {
         let d = imij::FrameDecoder::new(&data).unwrap();
         let info = d.info().clone();
         let rb = info.row_bytes();
-        let mut canvas = vec![0u8; rb * info.height as usize];
+        let mut canvas = vec![0u8; rb * info.height() as usize];
         let n = d.frame_count();
         let mut best = f64::MAX;
         for _ in 0..iters {
@@ -98,7 +98,7 @@ fn run_frames(files: &[String], iters: usize, threads: usize) {
             }
             best = best.min(t.elapsed().as_secs_f64());
         }
-        let px = info.width as f64 * info.height as f64 * n as f64;
+        let px = info.width() as f64 * info.height() as f64 * n as f64;
         println!(
             "{path}: {n} frames, {:.1} frames/s, {:.1} Mpx/s (canvas pixels)",
             n as f64 / best,
@@ -121,7 +121,7 @@ fn run_first_row(files: &[String], iters: usize) {
             while sd.next_row(&mut row).unwrap() {}
             all = all.min(t.elapsed().as_secs_f64());
         }
-        let px = info.width as f64 * info.height as f64;
+        let px = info.width() as f64 * info.height() as f64;
         println!(
             "{path}: first row {:.1} us, stream {:.1} Mpx/s",
             first * 1e6,
@@ -137,13 +137,13 @@ fn run_as_one(files: &[String], iters: usize, threads: usize) {
         .iter()
         .map(|d| {
             let (info, _) = imij::decode(d).unwrap();
-            let n = info.row_bytes() * info.height as usize;
+            let n = info.row_bytes() * info.height() as usize;
             (info, vec![0u8; n])
         })
         .collect();
     let px: f64 = bufs
         .iter()
-        .map(|(i, _)| i.width as f64 * i.height as f64)
+        .map(|(i, _)| i.width() as f64 * i.height() as f64)
         .sum();
     let mut best = f64::MAX;
     for _ in 0..iters {
@@ -177,7 +177,7 @@ fn run(files: &[String], iters: usize, threads: usize, stream: bool) {
     for path in files {
         let data = std::fs::read(path).unwrap();
         let (info, _) = imij::decode(&data).unwrap();
-        let mut buf = vec![0u8; info.row_bytes() * info.height as usize];
+        let mut buf = vec![0u8; info.row_bytes() * info.height() as usize];
         let mut best = f64::MAX;
         #[cfg(feature = "lab")]
         imij::lab::lossy_stage_ns();
@@ -198,7 +198,7 @@ fn run(files: &[String], iters: usize, threads: usize, stream: bool) {
             }
             imij::lab::set_stripe_pairs(0);
             imij::lab::set_stage_timers(true);
-            let px = info.width as f64 * info.height as f64;
+            let px = info.width() as f64 * info.height() as f64;
             let parts: Vec<String> = set
                 .iter()
                 .zip(&b)
@@ -224,7 +224,7 @@ fn run(files: &[String], iters: usize, threads: usize, stream: bool) {
             }
             imij::lab::set_dc_split(0);
             imij::lab::set_stage_timers(true);
-            let px = info.width as f64 * info.height as f64;
+            let px = info.width() as f64 * info.height() as f64;
             let parts: Vec<String> = set
                 .iter()
                 .zip(&b)
@@ -262,7 +262,7 @@ fn run(files: &[String], iters: usize, threads: usize, stream: bool) {
             }
             imij::lab::set_recon_chunk(0);
             imij::lab::set_stage_timers(true);
-            let px = info.width as f64 * info.height as f64;
+            let px = info.width() as f64 * info.height() as f64;
             let parts: Vec<String> = set
                 .iter()
                 .zip(&b)
@@ -285,7 +285,7 @@ fn run(files: &[String], iters: usize, threads: usize, stream: bool) {
                 }
             }
             imij::lab::set_avx512_gather(true);
-            let px = info.width as f64 * info.height as f64;
+            let px = info.width() as f64 * info.height() as f64;
             println!(
                 "{path}: gather {:.1} Mpx/s | no-gather {:.1} Mpx/s",
                 px / b[0] / 1e6,
@@ -304,7 +304,7 @@ fn run(files: &[String], iters: usize, threads: usize, stream: bool) {
             }
             best = best.min(t.elapsed().as_secs_f64());
         }
-        let px = info.width as f64 * info.height as f64;
+        let px = info.width() as f64 * info.height() as f64;
         total_px += px;
         total_t += best;
         println!(

@@ -57,7 +57,7 @@ pub(super) fn feed_with_policy(
     let mut at = 0;
     let mut output = Vec::new();
     loop {
-        match decoder.advance() {
+        match decoder.advance().map_err(|err| err.decompose().0) {
             Ok(FeedStatus::NeedInput) => {
                 if at == file.len() {
                     decoder.finish_input().unwrap();
@@ -144,7 +144,7 @@ fn numeric_reader_and_feed_preserve_bits_across_tile_order_and_placements() {
                     for open in [false, true] {
                         let file = super::file_tests::rewrite_placement(&original, placement, open);
                         let mut rows = Vec::new();
-                        let (actual, _) = crate::decode_reader(
+                        let (actual, _) = crate::read::decode_reader(
                             file.as_slice(),
                             &crate::Limits::DEFAULT,
                             |got, y, row| {
@@ -201,7 +201,7 @@ fn caller_feed_v4_known_group_bound_keeps_consumed_work_and_sticky_failure() {
         .unwrap();
     assert_eq!(decoder.push(&file).unwrap(), file.len());
     assert!(matches!(
-        decoder.advance(),
+        decoder.advance().map_err(|err| err.decompose().0),
         Err(crate::codec::DecodeError::Codec(crate::Error::TooLarge))
     ));
     let usage = decoder.usage();
@@ -225,12 +225,12 @@ fn lossy_feed_publishes_first_group_before_later_input() {
             t.exact_blocks = Some(0.0);
         });
         let file = config
-            .encode_samples(
+            .encode_samples_raw(
                 crate::ImageRef::packed(&pixels, &info),
                 &Metadata::default(),
             )
             .unwrap();
-        let expected = crate::decode(&file).unwrap().1;
+        let expected = crate::v1::decode(&file).unwrap().1;
         let prefix = super::file_tests::rewrite_placement(&file, DirectoryPlacement::Tail, true);
         let mut r = crate::ByteReader::new(&prefix);
         crate::parse::header::read_header_v4(&mut r, 64 << 10).unwrap();
@@ -332,11 +332,12 @@ fn numeric_feed_yields_first_group_before_tile_end_and_can_move_threads() {
         let (tx, rx) = mpsc::channel();
         let worker = std::thread::spawn(move || {
             let mut pixels = Vec::new();
-            let result = crate::decode_reader(consumer, &crate::Limits::DEFAULT, |_, y, row| {
-                pixels.extend_from_slice(row);
-                tx.send(y).unwrap();
-                Ok(())
-            });
+            let result =
+                crate::read::decode_reader(consumer, &crate::Limits::DEFAULT, |_, y, row| {
+                    pixels.extend_from_slice(row);
+                    tx.send(y).unwrap();
+                    Ok(())
+                });
             (result, pixels)
         });
         producer.write_all(&prefix[..stop]).unwrap();

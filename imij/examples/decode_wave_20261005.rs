@@ -57,12 +57,12 @@ fn encode(args: &[String]) {
         let f: Vec<u64> = v.split(',').map(|s| s.parse().unwrap()).collect();
         match k {
             "cicp" if f.len() == 4 => {
-                info.cicp = imij::Cicp {
+                info.set_cicp(imij::Cicp {
                     color_primaries: f[0] as u8,
                     transfer_characteristics: f[1] as u8,
                     matrix_coefficients: f[2] as u8,
                     full_range: f[3] != 0,
-                };
+                });
             }
             "sbit" => {
                 let bits: Vec<u8> = f.into_iter().map(|n| n as u8).collect();
@@ -82,18 +82,18 @@ fn encode(args: &[String]) {
     );
     let mut cfg = imij::ImiEncoderConfig::lossy(args[7].parse::<f32>().unwrap());
     cfg = cfg.tune_lossy(|t| {
-        t.entropy = match args[5].as_str() {
+        t.set_entropy(match args[5].as_str() {
             "runlevel" => imij::LossyEntropy::RunLevel,
             "splithuf" => imij::LossyEntropy::SplitHuf,
             m => panic!("mode {m}: expected runlevel|splithuf"),
-        };
+        });
     });
     cfg = cfg.tune_lossy(|t| {
-        t.color = match args[6].as_str() {
+        t.set_color(match args[6].as_str() {
             "xyb" => imij::LossyColor::Xyb,
             "ycocg" => imij::LossyColor::YCoCg,
             c => panic!("color {c}: expected xyb|ycocg"),
-        };
+        });
     });
     cfg = cfg.with_threads(args[8].parse::<usize>().unwrap());
     let enc = cfg
@@ -113,11 +113,11 @@ fn encode(args: &[String]) {
         args[7],
         args[5],
         args[8],
-        info.cicp.color_primaries,
-        info.cicp.transfer_characteristics,
-        info.cicp.matrix_coefficients,
-        u8::from(info.cicp.full_range),
-        (0..info.channels.count())
+        info.cicp().color_primaries,
+        info.cicp().transfer_characteristics,
+        info.cicp().matrix_coefficients,
+        u8::from(info.cicp().full_range),
+        (0..info.channels().count())
             .map(|c| info.channel_bits(c).unwrap())
             .collect::<Vec<_>>()
     );
@@ -128,21 +128,21 @@ fn pixels(args: &[String]) {
     for path in &args[1..] {
         let data = std::fs::read(path).unwrap();
         let (info, _) = imij::decode(&data).unwrap();
-        let mut buf = vec![0u8; info.row_bytes() * info.height as usize];
+        let mut buf = vec![0u8; info.row_bytes() * info.height() as usize];
         imij::decode_into_threads(&data, &mut buf, info.row_bytes(), threads).unwrap();
         let mut line = String::new();
         write!(
             line,
             "{path}: {}x{} {:?} {:?} cicp={},{},{},{} sbit={:?} fnv1a64={:016x}",
-            info.width,
-            info.height,
-            info.channels,
-            info.sample,
-            info.cicp.color_primaries,
-            info.cicp.transfer_characteristics,
-            info.cicp.matrix_coefficients,
-            u8::from(info.cicp.full_range),
-            (0..info.channels.count())
+            info.width(),
+            info.height(),
+            info.channels(),
+            info.sample(),
+            info.cicp().color_primaries,
+            info.cicp().transfer_characteristics,
+            info.cicp().matrix_coefficients,
+            u8::from(info.cicp().full_range),
+            (0..info.channels().count())
                 .map(|c| info.channel_bits(c).unwrap())
                 .collect::<Vec<_>>(),
             fnv1a64(&buf)
@@ -158,7 +158,7 @@ fn raws(args: &[String]) {
     for path in &args[2..] {
         let data = std::fs::read(path).unwrap();
         let (info, _) = imij::decode(&data).unwrap();
-        let mut buf = vec![0u8; info.row_bytes() * info.height as usize];
+        let mut buf = vec![0u8; info.row_bytes() * info.height() as usize];
         imij::decode_into_threads(&data, &mut buf, info.row_bytes(), threads).unwrap();
         let name = std::path::Path::new(path)
             .file_name()

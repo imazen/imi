@@ -136,14 +136,14 @@ fn colors_use_sixteen_bits_only_when_needed() {
     let mut r = ScienceRecords::default();
     r.categories
         .push(vec![cat(0, Some([0, 0, 128, 128]), None, None)]);
-    let narrow = with_records(&info, &r).chunks[0].data.clone();
+    let narrow = with_records(&info, &r).chunks()[0].data.clone();
     // version, flags 0, one channel, one entry, value 0, entry flags, RGBA.
     assert_eq!(narrow, [1, 0, 1, 1, 0, 1, 0, 0, 128, 128]);
     // A TIFF ColorMap component that is not a multiple of 257.
     r.categories[0][0].color = Some([0, 1, 32896, 65535]);
     let wide = with_records(&info, &r);
-    assert_eq!(wide.chunks[0].data[1], 1);
-    assert_eq!(wide.chunks[0].data.len(), narrow.len() + 4);
+    assert_eq!(wide.chunks()[0].data[1], 1);
+    assert_eq!(wide.chunks()[0].data.len(), narrow.len() + 4);
     assert_eq!(ScienceRecords::from_metadata(&info, &wide).unwrap(), r);
 }
 
@@ -162,8 +162,8 @@ fn ngff_image_label_example_bytes() {
     want.extend_from_slice(b"intercellular space");
     want.extend_from_slice(&[2, 3, 0, 128, 0, 128, 4]);
     want.extend_from_slice(b"cell");
-    assert_eq!(meta.chunks[0].tag, *b"cATG");
-    assert_eq!(meta.chunks[0].data, want);
+    assert_eq!(meta.chunks()[0].tag, *b"cATG");
+    assert_eq!(meta.chunks()[0].data, want);
     assert_eq!(want.len(), 41);
     assert_eq!(ScienceRecords::from_metadata(&info, &meta).unwrap(), r);
 }
@@ -236,17 +236,21 @@ fn malformed_categories_are_corrupt_but_pixels_decode() {
     let info = ImageInfo::new(40, 30, Channels::Gray, SampleType::U8);
     let px = class_map(40, 30);
     let good = with_records(&info, &land_cover());
-    let catg = good.chunks.iter().position(|c| c.tag == *b"cATG").unwrap();
+    let catg = good
+        .chunks()
+        .iter()
+        .position(|c| c.tag == *b"cATG")
+        .unwrap();
     let parse = |chunks: Vec<Chunk>| {
         ScienceRecords::from_metadata(&info, &{
             let mut _m = Metadata::default();
-            _m.chunks = chunks;
+            _m.set_chunks(chunks);
             _m
         })
     };
-    let data = &good.chunks[catg].data;
+    let data = &good.chunks()[catg].data;
     for n in 0..data.len() {
-        let mut chunks = good.chunks.clone();
+        let mut chunks = good.chunks().to_vec();
         chunks[catg].data.truncate(n);
         assert!(
             matches!(parse(chunks.clone()), Err(Error::Corrupt(_))),
@@ -255,7 +259,7 @@ fn malformed_categories_are_corrupt_but_pixels_decode() {
         if n % 9 == 0 {
             let meta = {
                 let mut _m = Metadata::default();
-                _m.chunks = chunks;
+                _m.set_chunks(chunks);
                 _m
             };
             let file = lossless()
@@ -266,7 +270,7 @@ fn malformed_categories_are_corrupt_but_pixels_decode() {
     }
     for at in 1..data.len() {
         for bit in 0..8 {
-            let mut chunks = good.chunks.clone();
+            let mut chunks = good.chunks().to_vec();
             chunks[catg].data[at] ^= 1 << bit;
             let _ = parse(chunks);
         }
@@ -296,13 +300,13 @@ fn malformed_categories_are_corrupt_but_pixels_decode() {
     // A categorical channel cannot also carry a slope or offset.
     let mut r = land_cover();
     r.calibration[0].slope = 2.0;
-    let mut chunks = good.chunks.clone();
+    let mut chunks = good.chunks().to_vec();
     chunks[0].data = {
         let mut m = Metadata::default();
         let mut c = ScienceRecords::default();
         c.calibration = r.calibration.clone();
         c.write_metadata(&info, &mut m).unwrap();
-        m.chunks[0].data.clone()
+        m.chunks()[0].data.clone()
     };
     assert_eq!(
         parse(chunks),
@@ -321,7 +325,7 @@ fn writer_rejects_invalid_categories() {
             r.write_metadata(&info, &mut meta),
             Err(Error::InvalidInput(_))
         ));
-        assert!(meta.chunks.is_empty());
+        assert!(meta.chunks().is_empty());
     };
     bad(&|r| r.categories[0].swap(0, 1));
     bad(&|r| r.categories[0][1].value = 11);
@@ -335,7 +339,11 @@ fn writer_rejects_invalid_categories() {
     let mut meta = Metadata::default();
     ok.write_metadata(&info, &mut meta).unwrap();
     assert_eq!(
-        meta.chunks.iter().find(|c| c.tag == *b"cATG").unwrap().data[0],
+        meta.chunks()
+            .iter()
+            .find(|c| c.tag == *b"cATG")
+            .unwrap()
+            .data[0],
         2
     );
     assert_eq!(ScienceRecords::from_metadata(&info, &meta).unwrap(), ok);

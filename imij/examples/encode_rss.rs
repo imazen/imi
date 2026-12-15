@@ -20,7 +20,7 @@ fn main() {
         #[cfg(feature = "lab")]
         {
             cfg = cfg.tune_lossy(|t| {
-                t.lab.trellis = Some(imij::LossyTrellis {
+                t.lab_mut().trellis = Some(imij::LossyTrellis {
                     passes: 0,
                     ..imij::LossyTrellis::default()
                 });

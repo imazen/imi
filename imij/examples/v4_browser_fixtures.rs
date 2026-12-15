@@ -8,10 +8,10 @@ use imij::{Channels, ImageInfo, ImageRef, ImiEncoderConfig, Metadata, SampleType
 use std::{fs, io::Cursor, path::Path};
 
 fn pixels(info: &ImageInfo) -> Vec<u8> {
-    (0..info.width * info.height)
+    (0..info.width() * info.height())
         .flat_map(|i| {
-            let x = i % info.width;
-            let y = i / info.width;
+            let x = i % info.width();
+            let y = i / info.width();
             [
                 (x.wrapping_mul(29) ^ y.wrapping_mul(13)) as u8,
                 (x / 7 + y / 5) as u8,
@@ -28,7 +28,7 @@ fn trace(dir: &Path, name: &str, file: &[u8], info: &ImageInfo, expected: &[u8])
     assert_eq!(value["checks"]["unattributed"], serde_json::json!([]));
     fs::write(dir.join(format!("{name}.json")), json).unwrap();
     let rgba: Vec<u8> = expected
-        .chunks_exact(info.channels.count())
+        .chunks_exact(info.channels().count())
         .flat_map(|p| [p[0], p[1], p[2], 255])
         .collect();
     fs::write(dir.join(format!("{name}.rgba")), rgba).unwrap();
@@ -99,7 +99,7 @@ fn main() {
         fs::write(dir.join(format!("{name}.imi")), &file).unwrap();
         fs::write(dir.join(format!("{name}.raw")), expected).unwrap();
         entries.push(
-            serde_json::json!({"name":name,"width":info.width,"height":info.height,"tiles":tiles}),
+            serde_json::json!({"name":name,"width":info.width(),"height":info.height(),"tiles":tiles}),
         );
         let small = ImageInfo::new(65, 97, Channels::Rgb, SampleType::U8);
         let raw = pixels(&small);
@@ -139,9 +139,9 @@ fn main() {
                 .with_column_groups(Some(32))
                 .with_checksum(true)
                 .tune_lossy(|t| {
-                    t.entropy = entropy;
-                    t.stripe_block_rows = 2;
-                    t.channel_layouts = [imij::LossyChannelLayout::new(transform, sampling); 3];
+                    t.set_entropy(entropy);
+                    t.set_stripe_block_rows(2);
+                    t.set_channel_layouts([imij::LossyChannelLayout::new(transform, sampling); 3]);
                 });
             let file = cfg
                 .encode_samples(ImageRef::packed(&raw, &info), &Metadata::default())
@@ -151,13 +151,14 @@ fn main() {
             fs::write(dir.join(format!("{name}.imi")), &file).unwrap();
             fs::write(dir.join(format!("{name}.raw")), &expected).unwrap();
             trace(&traces, &name, &file, &info, &expected);
-            entries.push(serde_json::json!({"name":name,"width":info.width,"height":info.height}));
+            entries
+                .push(serde_json::json!({"name":name,"width":info.width(),"height":info.height()}));
         }
         let info = ImageInfo::new(273, 259, Channels::Rgb, SampleType::U8);
         let mut raw = pixels(&info);
-        for y in 0..info.height {
+        for y in 0..info.height() {
             for x in 0..128 {
-                let at = (y * info.width + x) as usize * 3;
+                let at = (y * info.width() + x) as usize * 3;
                 raw[at..at + 3].copy_from_slice(&[
                     ((x + y) / 2) as u8,
                     (45 + x / 4) as u8,
@@ -169,11 +170,11 @@ fn main() {
             .with_column_groups(Some(256))
             .with_checksum(true)
             .tune_lossy(|t| {
-                t.entropy = entropy;
-                t.adaptive_partitions = true;
-                t.small_transforms = false;
-                t.exact_blocks = Some(0.0);
-                t.stripe_block_rows = 32;
+                t.set_entropy(entropy);
+                t.set_adaptive_partitions(true);
+                t.set_small_transforms(false);
+                t.set_exact_blocks(Some(0.0));
+                t.set_stripe_block_rows(32);
             });
         let file = cfg
             .encode_samples(ImageRef::packed(&raw, &info), &Metadata::default())
@@ -188,7 +189,7 @@ fn main() {
         fs::write(dir.join(format!("{name}.imi")), &file).unwrap();
         fs::write(dir.join(format!("{name}.raw")), &expected).unwrap();
         trace(&traces, &name, &file, &info, &expected);
-        entries.push(serde_json::json!({"name":name,"width":info.width,"height":info.height}));
+        entries.push(serde_json::json!({"name":name,"width":info.width(),"height":info.height()}));
     }
     fs::write(
         dir.join("manifest.json"),

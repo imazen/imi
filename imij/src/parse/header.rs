@@ -906,8 +906,7 @@ fn read_header_prefix_for<'a, const V4: bool>(
 }
 
 /// The only packed-header walk: readers and checksum writers share it.
-/// Header-only dispatch. Payload consumers still select their own explicit
-/// grammar; permitting a V4 declaration never admits V4 bytes to a V2/V3 parser.
+/// Read the V4 header before dispatching to a payload decoder.
 pub(crate) fn read_versioned(
     r: &mut ByteReader<'_>,
     max_header_bytes: u64,

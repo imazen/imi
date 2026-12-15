@@ -27,10 +27,10 @@ fn preparation_defers_native_allocations_and_moves_existing_metadata() {
                 // retained. Its construction is deliberately outside the scope.
                 let metadata = {
                     let mut _m = Metadata::default();
-                    _m.exif = Some(vec![1, 2, 3, 4]);
+                    _m.set_exif(Some(vec![1, 2, 3, 4]));
                     _m
                 };
-                let ptr = metadata.exif.as_ref().unwrap().as_ptr();
+                let ptr = metadata.exif().as_ref().unwrap().as_ptr();
                 let mut plan = None;
                 let stats = measure(|| {
                     plan = Some(BoundedLossyPlan::new(info, metadata, &cfg, 64 << 20).unwrap());
@@ -41,7 +41,7 @@ fn preparation_defers_native_allocations_and_moves_existing_metadata() {
                 );
                 assert_eq!(stats.bytes_total, 0);
                 let plan = plan.unwrap();
-                assert_eq!(plan.metadata().exif.as_ref().unwrap().as_ptr(), ptr);
+                assert_eq!(plan.metadata().exif().as_ref().unwrap().as_ptr(), ptr);
                 let passes = plan.passes();
                 let mut session = None;
                 let started = measure(|| session = Some(plan.start().unwrap()));

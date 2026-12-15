@@ -30,7 +30,7 @@ fn bits_mask_and_pixels() {
     for q in [20.0, 70.0] {
         let mut cfg = imij::ImiEncoderConfig::lossy(q);
         cfg = cfg.tune_lossy(|t| {
-            t.exact_blocks = Some(0.0);
+            t.set_exact_blocks(Some(0.0));
         });
         let plain = cfg
             .encode_samples(imij::ImageRef::new(&px, w * 3, &info), &Metadata::default())
@@ -117,7 +117,7 @@ fn exact_blocks_are_exact_and_the_rest_is_the_lossy_decode() {
         for q in [30.0, 70.0, 95.0] {
             let mut cfg = imij::ImiEncoderConfig::lossy(q);
             cfg = cfg.tune_lossy(|t| {
-                t.exact_blocks = Some(0.0);
+                t.set_exact_blocks(Some(0.0));
             });
             let plain = cfg
                 .encode_samples(imij::ImageRef::new(&px, w * 3, &info), &Metadata::default())
@@ -184,7 +184,7 @@ fn exact_blocks_under_every_dc_schedule() {
             .encode_samples(imij::ImageRef::new(&px, w * 3, &info), &Metadata::default())
             .unwrap();
         cfg = cfg.tune_lossy(|t| {
-            t.exact_blocks = Some(0.0);
+            t.set_exact_blocks(Some(0.0));
         });
         let plain = cfg
             .encode_samples(imij::ImageRef::new(&px, w * 3, &info), &Metadata::default())

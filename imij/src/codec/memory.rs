@@ -227,10 +227,10 @@ mod tests {
                         .unwrap()
                         .encode(pixels.clone())
                 };
-                assert_eq!(run(bytes - 1).unwrap_err(), Error::TooLarge);
+                assert_eq!(run(bytes - 1).unwrap_err().error(), &Error::TooLarge);
                 run(bytes).unwrap()
             });
-            assert_eq!(crate::decode(output.data()).unwrap().1, data);
+            assert_eq!(crate::v1::decode(output.data()).unwrap().1, data);
             if let Some(previous) = &reference {
                 assert_eq!(output.data(), previous);
             }
@@ -262,17 +262,22 @@ mod tests {
                 .encode(pixels.clone())
         };
         assert_eq!(
-            run(bytes - 1, zencodec::Metadata::none()).unwrap_err(),
-            Error::TooLarge
+            run(bytes - 1, zencodec::Metadata::none())
+                .unwrap_err()
+                .error(),
+            &Error::TooLarge
         );
         let admitted = run(bytes, zencodec::Metadata::none()).unwrap();
-        assert_eq!(crate::decode(admitted.data()).unwrap().1, data);
+        assert_eq!(crate::v1::decode(admitted.data()).unwrap().1, data);
         let meta = zencodec::Metadata::none().with_xmp(alloc::vec![3; 65536]);
-        assert_eq!(run(bytes, meta.clone()).unwrap_err(), Error::TooLarge);
+        assert_eq!(
+            run(bytes, meta.clone()).unwrap_err().error(),
+            &Error::TooLarge
+        );
         let with_metadata = lossless_bytes(&info, &cfg, 65536).unwrap();
         let output = run(with_metadata, meta).unwrap();
         assert_eq!(
-            crate::probe(output.data()).unwrap().1.xmp.as_deref(),
+            crate::v1::probe(output.data()).unwrap().1.xmp.as_deref(),
             Some(&[3; 65536][..])
         );
     }

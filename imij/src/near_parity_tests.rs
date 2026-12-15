@@ -197,7 +197,7 @@ fn near_recon_simd_matches_scalar() {
 
 /// Decoded coded values (per slot, image order) of a lossless file.
 fn decoded_coded(file: &[u8], layout: &Layout, info: &ImageInfo) -> Vec<Vec<u32>> {
-    let (_, px) = crate::decode(file).unwrap();
+    let (_, px) = crate::v1::decode(file).unwrap();
     let n = info.channels.count();
     let bps = info.sample.bytes();
     let depth = info.sample.depth();

@@ -41,10 +41,10 @@ fn setup(
         }
     };
     let mut cfg = imij::ImiEncoderConfig::lossy(q)
-        .tune_lossy(|t| t.color = LossyColor::Xyb)
+        .tune_lossy(|t| t.set_color(LossyColor::Xyb))
         .with_threads(1);
     cfg = cfg.tune_lossy(|t| {
-        t.lab.trellis = (passes > 0).then(|| LossyTrellis {
+        t.lab_mut().trellis = (passes > 0).then(|| LossyTrellis {
             passes,
             ..LossyTrellis::default()
         });

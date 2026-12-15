@@ -3091,7 +3091,7 @@ mod tests {
         }
 
         let mut session = DecodeSession::new(DecodePolicy::default());
-        let (_, px) = session.decode(file).unwrap();
+        let (_, px) = session.decode_raw(file).unwrap();
         assert_eq!(xxh3_128(&px), want, "session pixel identity");
         drop(px);
 
@@ -3453,7 +3453,7 @@ mod tests {
                         t.fast_lz_backend = backend;
                     });
                     let file = cfg
-                        .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
+                        .encode_samples_raw(ImageRef::packed(&px, &info), &Metadata::default())
                         .unwrap_or_else(|e| panic!("{channels:?} {sample:?} {preset:?}: {e}"));
                     assert!(
                         header(&file)
@@ -3498,7 +3498,7 @@ mod tests {
                         t.rans_nctx_adaptive_color = adaptive;
                     });
                     let file = cfg
-                        .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
+                        .encode_samples_raw(ImageRef::packed(&px, &info), &Metadata::default())
                         .unwrap_or_else(|e| {
                             panic!("{channels:?}/{sample:?} adaptive={adaptive}: {e}")
                         });
@@ -3529,7 +3529,7 @@ mod tests {
                 t.fast_lz_backend = FastLzBackend::Minlz;
             });
             let file = cfg
-                .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
+                .encode_samples_raw(ImageRef::packed(&px, &info), &Metadata::default())
                 .unwrap();
             assert!(
                 header(&file)
@@ -3698,7 +3698,7 @@ mod tests {
                             t.fast_lz_backend = backend;
                             t.stripe_rows = Some(8);
                         })
-                        .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
+                        .encode_samples_raw(ImageRef::packed(&px, &info), &Metadata::default())
                         .unwrap_or_else(|e| {
                             panic!("encode {channels:?}/{sample:?} {preset:?}: {e:?}")
                         });
@@ -3749,7 +3749,7 @@ mod tests {
                     t.fast_lz_backend = backend;
                 });
                 let file = cfg
-                    .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
+                    .encode_samples_raw(ImageRef::packed(&px, &info), &Metadata::default())
                     .unwrap();
                 assert!(
                     header(&file)
@@ -3779,7 +3779,7 @@ mod tests {
             let cfg = ImiEncoderConfig::lossless()
                 .tune_lossless(|t| t.fast_lz = Some(FastLzPreset::CompactFast));
             let file = cfg
-                .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
+                .encode_samples_raw(ImageRef::packed(&px, &info), &Metadata::default())
                 .unwrap();
             assert!(
                 header(&file)
@@ -3891,7 +3891,7 @@ mod tests {
             let file = ImiEncoderConfig::lossless()
                 .with_threads(1)
                 .tune_lossless(|t| t.fast_lz = Some(preset))
-                .encode_samples(ImageRef::packed(&rgba, &rgba_info), &Metadata::default())
+                .encode_samples_raw(ImageRef::packed(&rgba, &rgba_info), &Metadata::default())
                 .unwrap();
             let (got_info, got) = decode(&file).unwrap();
             assert_eq!(got_info, rgba_info);
@@ -3966,7 +3966,7 @@ mod tests {
             let file = ImiEncoderConfig::lossless()
                 .with_threads(1)
                 .tune_lossless(|t| t.fast_lz = Some(preset))
-                .encode_samples(ImageRef::packed(&rgb, &rgb_info), &Metadata::default())
+                .encode_samples_raw(ImageRef::packed(&rgb, &rgb_info), &Metadata::default())
                 .unwrap();
             let (got_info, got) = decode(&file).unwrap();
             assert_eq!(got_info, rgb_info);
@@ -4179,7 +4179,7 @@ mod tests {
         let file = ImiEncoderConfig::lossless()
             .with_threads(1)
             .tune_lossless(|t| t.fast_lz = Some(FastLzPreset::Compact))
-            .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
+            .encode_samples_raw(ImageRef::packed(&px, &info), &Metadata::default())
             .unwrap();
         let (got_info, got) = decode(&file).unwrap();
         assert_eq!(got_info, info);
@@ -4259,7 +4259,7 @@ mod tests {
                 let file = ImiEncoderConfig::lossless()
                     .with_threads(1)
                     .tune_lossless(|t| t.fast_lz = Some(preset))
-                    .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
+                    .encode_samples_raw(ImageRef::packed(&px, &info), &Metadata::default())
                     .unwrap();
                 let (got_info, got) = decode(&file).unwrap();
                 assert_eq!(got_info, info);

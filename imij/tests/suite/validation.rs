@@ -130,7 +130,7 @@ fn unified_references_and_legacy_rectangles_are_decoded() {
         assert_eq!(report.reference_checksums, 1);
         assert_eq!(
             report.scratch_bytes,
-            (info.row_bytes() * info.height as usize) as u64
+            (info.row_bytes() * info.height() as usize) as u64
         );
         let mut legacy = imij::FrameEncoder::animation(
             info.clone(),
@@ -154,7 +154,7 @@ fn gain_maps_and_every_plane_tile_are_decoded() {
     let info = ImageInfo::new(1, 1, Channels::Gray, SampleType::U8);
     let metadata = {
         let mut _m = Metadata::default();
-        _m.gain_map = Some(imij::GainMap {
+        _m.set_gain_map(Some(imij::GainMap {
             params: imij::GainMapMetadata::new(
                 imij::GainMapChannels::Shared(
                     imij::GainMapComponent::new(
@@ -175,7 +175,7 @@ fn gain_maps_and_every_plane_tile_are_decoded() {
             alt_parametric_cicp: None,
             alt_icc: None,
             image: primary.clone(),
-        });
+        }));
         _m
     };
     let gain = ImiEncoderConfig::default()

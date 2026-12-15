@@ -28,7 +28,7 @@ fn lossless(w: u32, h: u32, ch: Channels, s: SampleType, meta: &Metadata, rows: 
     let cfg = {
         let mut cfg = imij::ImiEncoderConfig::default();
         cfg = cfg.tune_lossless(|t| {
-            t.stripe_rows = Some(rows);
+            t.set_stripe_rows(Some(rows));
         });
         cfg
     };
@@ -72,7 +72,7 @@ fn session_rows(
         rows.push((y, r.to_vec()));
         Ok(())
     });
-    (r, rows)
+    (r.map_err(|err| err.decompose().0), rows)
 }
 
 /// One byte per read, so every internal read sees a short buffer.
@@ -91,7 +91,7 @@ impl std::io::Read for Trickle<'_> {
 fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
     let meta = {
         let mut _m = Metadata::default();
-        _m.exif = Some(vec![7u8; 3000]);
+        _m.set_exif(Some(vec![7u8; 3000]));
         _m
     };
     vec![
@@ -138,7 +138,7 @@ fn session_reader_matches_plain_reader() {
         let (got, rows) = session_rows(&mut session, Cursor::new(&file));
         let (ginfo, gmeta) = got.unwrap_or_else(|e| panic!("{name}: {e:?}"));
         assert_eq!(ginfo, info, "{name}");
-        assert_eq!(gmeta.exif, meta.exif, "{name}");
+        assert_eq!(gmeta.exif(), meta.exif(), "{name}");
         assert_eq!(rows, want, "{name}");
         let u = session.usage();
         assert_eq!(u.input_bytes, file.len() as u64, "{name}");
@@ -197,7 +197,7 @@ fn input_budget_stops_reading_at_the_cap() {
 fn metadata_budget_rejects_large_retained_chunks() {
     let meta = {
         let mut _m = Metadata::default();
-        _m.exif = Some(vec![7u8; 3000]);
+        _m.set_exif(Some(vec![7u8; 3000]));
         _m
     };
     let file = lossless(64, 40, Channels::Rgba, SampleType::U16, &meta, 16);
@@ -215,7 +215,7 @@ fn metadata_budget_rejects_large_retained_chunks() {
 fn chunk_budget_counts_every_chunk() {
     let meta = {
         let mut _m = Metadata::default();
-        _m.exif = Some(vec![1u8; 10]);
+        _m.set_exif(Some(vec![1u8; 10]));
         _m
     };
     let front = lossless(16, 16, Channels::Rgb, SampleType::U8, &meta, 8);
@@ -318,6 +318,48 @@ fn cancellation_stops_at_the_next_stripe() {
         Ok(())
     });
     assert!(stop.get());
-    assert_eq!(r.unwrap_err(), Error::Cancelled);
+    assert_eq!(r.unwrap_err(), Error::Cancelled.into());
     assert!((3..61).contains(&rows), "{rows} rows");
+}
+
+#[test]
+fn metadata_budget_refuses_before_reading_the_body_or_publishing_rows() {
+    use imij::codec::{DecodeConfig, DecodeError};
+    use zencodec::decode::DecoderConfig;
+
+    let metadata = Metadata::default().with_xmp((0..128u8).collect::<Vec<_>>().repeat(32));
+    let raw = lossless(4, 4, Channels::Rgb, SampleType::U8, &metadata, 4);
+    let packed = imij::compress_metadata(&raw, 1 << 20).unwrap();
+    let policy = DecodePolicy::default().with_max_metadata_bytes(256);
+    for (file, tag, prefix) in [(&raw, b"xMPp", 0), (&packed, b"mCMP", 30)] {
+        let mut at = file.windows(4).position(|w| w == tag).unwrap() + 4;
+        crate::common::read_varint(file, &mut at);
+        let end = at + prefix;
+        assert!(end < file.len());
+
+        let mut src = Cursor::new(file);
+        let mut decoder = DecodeSession::new(policy);
+        let error = decoder.decode_reader(&mut src, |_, _, _| panic!("unexpected row"));
+        assert_eq!(error, Err(Error::TooLarge.into()));
+        assert_eq!(src.position(), end as u64);
+
+        let mut row = [91; 12];
+        assert_eq!(
+            DecodeSession::new(policy)
+                .decode_rows(file, &mut row, |_, _, _| panic!("unexpected row")),
+            Err(Error::TooLarge.into())
+        );
+        assert_eq!(row, [91; 12]);
+
+        let mut feed = DecodeConfig::default()
+            .with_admission(policy)
+            .job()
+            .feed_decoder(end)
+            .unwrap();
+        assert_eq!(feed.push(&file[..end]).unwrap(), end);
+        assert!(matches!(
+            feed.advance().map_err(|err| err.decompose().0),
+            Err(DecodeError::Codec(Error::TooLarge))
+        ));
+    }
 }

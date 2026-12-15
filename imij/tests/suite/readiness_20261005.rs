@@ -145,7 +145,8 @@ fn rows_limited(file: &[u8], limits: &Limits) -> Result<Vec<u8>, Error> {
     decode_reader(&mut rd, limits, |_, _, row| {
         got.extend_from_slice(row);
         Ok(())
-    })?;
+    })
+    .map_err(|err| err.decompose().0)?;
     Ok(got)
 }
 
@@ -181,13 +182,16 @@ fn reader_rejects_record_count_beyond_bounded_data() {
         .decode_reader(&mut rd, |_, _, _| Ok(()))
         .err()
         .unwrap();
-    assert_eq!(err, Error::TooLarge);
+    assert_eq!(err, Error::TooLarge.into());
     assert_eq!(rd.position(), expect_pos as u64);
     let mut rd2 = Cursor::new(file);
     let err2 = decode_reader(&mut rd2, &Limits::DEFAULT, |_, _, _| Ok(()))
         .err()
         .unwrap();
-    assert!(matches!(err2, Error::Corrupt(_) | Error::TooLarge));
+    assert!(matches!(
+        err2.decompose().0,
+        Error::Corrupt(_) | Error::TooLarge
+    ));
 }
 
 #[test]
@@ -201,7 +205,7 @@ fn reader_open_data_records_fail_on_truncation() {
     let err = decode_reader(&mut rd, &Limits::DEFAULT, |_, _, _| Ok(()))
         .err()
         .unwrap();
-    assert_eq!(err, Error::Corrupt("truncated file"));
+    assert_eq!(err, Error::Corrupt("truncated file").into());
     assert_eq!(rd.position(), len);
 }
 
@@ -246,7 +250,7 @@ fn reader_mid_data_io_error_stays_read_error() {
     )
     .err()
     .unwrap();
-    assert_eq!(err, Error::Read);
+    assert_eq!(err, Error::Read.into());
 }
 
 #[test]
@@ -273,7 +277,7 @@ fn reader_bounded_data_trailing_garbage_rejected() {
     let err = decode_reader(&mut Cursor::new(&out), &Limits::DEFAULT, |_, _, _| Ok(()))
         .err()
         .unwrap();
-    assert!(matches!(err, Error::Corrupt(_)), "got {err:?}");
+    assert!(matches!(err.error(), Error::Corrupt(_)), "got {err:?}");
 }
 
 #[test]
@@ -298,7 +302,7 @@ fn reader_huge_declared_data_len_fails_closed() {
     let err = decode_reader(&mut Cursor::new(&out), &Limits::DEFAULT, |_, _, _| Ok(()))
         .err()
         .unwrap();
-    assert_eq!(err, Error::TooLarge);
+    assert_eq!(err, Error::TooLarge.into());
 }
 
 #[test]
@@ -371,7 +375,7 @@ fn reader_grouped_multi_stripe_decodes_identically() {
     let info = ImageInfo::new(w, h, Channels::Gray, SampleType::U8);
     let enc = imij::ImiEncoderConfig::default()
         .tune_lossless(|t| {
-            t.stripe_rows = Some(2);
+            t.set_stripe_rows(Some(2));
         })
         .with_column_groups(Some(4))
         .encode_samples(
@@ -394,7 +398,7 @@ fn reader_lossy_open_data_records_fail_on_truncation() {
     let err = decode_reader(&mut rd, &Limits::DEFAULT, |_, _, _| Ok(()))
         .err()
         .unwrap();
-    assert_eq!(err, Error::Corrupt("truncated file"));
+    assert_eq!(err, Error::Corrupt("truncated file").into());
     assert_eq!(rd.position(), len);
 }
 
@@ -417,7 +421,7 @@ fn reader_record_crossing_data_boundary_rejected() {
     let err = decode_reader(&mut rd, &Limits::DEFAULT, |_, _, _| Ok(()))
         .err()
         .unwrap();
-    assert_eq!(err, Error::Corrupt("read past DATA boundary"));
+    assert_eq!(err, Error::Corrupt("read past DATA boundary").into());
     assert_eq!(rd.position(), (at0 + nv.len()) as u64);
 }
 
@@ -447,11 +451,11 @@ fn reader_bounded_data_huge_record_early_eof_reserves_nothing() {
         .err()
         .unwrap();
     if usize::BITS >= 64 {
-        assert_eq!(err, Error::Corrupt("truncated file"));
+        assert_eq!(err, Error::Corrupt("truncated file").into());
         assert_eq!(rd.position(), len);
     } else {
         // These lengths can't be addressed: refused before reading the body.
-        assert_eq!(err, Error::TooLarge);
+        assert_eq!(err, Error::TooLarge.into());
         assert!(rd.position() < len);
     }
 }
@@ -472,13 +476,16 @@ fn reader_lossy_rejects_record_count_beyond_bounded_data() {
         .decode_reader(&mut rd, |_, _, _| Ok(()))
         .err()
         .unwrap();
-    assert_eq!(err, Error::TooLarge);
+    assert_eq!(err, Error::TooLarge.into());
     assert_eq!(rd.position(), expect_pos as u64);
     let mut rd2 = Cursor::new(file);
     let err2 = decode_reader(&mut rd2, &Limits::DEFAULT, |_, _, _| Ok(()))
         .err()
         .unwrap();
-    assert!(matches!(err2, Error::Corrupt(_) | Error::TooLarge));
+    assert!(matches!(
+        err2.decompose().0,
+        Error::Corrupt(_) | Error::TooLarge
+    ));
 }
 
 #[test]
@@ -491,7 +498,7 @@ fn reader_lossy_grouped_multi_stripe_decodes_identically() {
     let enc = imij::ImiEncoderConfig::lossy(70.0)
         .with_column_groups(Some(64))
         .tune_lossy(|t| {
-            t.stripe_block_rows = 1;
+            t.set_stripe_block_rows(1);
         })
         .encode_samples(
             imij::ImageRef::new(&px, info.row_bytes(), &info),
@@ -525,7 +532,7 @@ fn reader_lossy_alpha_decodes_identically() {
         let enc = imij::ImiEncoderConfig::lossy(80.0)
             .with_column_groups(Some(32))
             .tune_lossy(|t| {
-                t.stripe_block_rows = 1;
+                t.set_stripe_block_rows(1);
             })
             .encode_samples(
                 imij::ImageRef::new(&px, info.row_bytes(), &info),
@@ -553,12 +560,12 @@ fn reader_parity_matrix_sample_types_and_groups() {
         for groups in [None, Some(8)] {
             let info = ImageInfo::new(96, 24, ch, st);
             let rb = info.row_bytes();
-            let px: Vec<u8> = (0..info.height as usize * rb)
+            let px: Vec<u8> = (0..info.height() as usize * rb)
                 .map(|i| (i * 31 + 7) as u8)
                 .collect();
             let enc = imij::ImiEncoderConfig::default()
                 .tune_lossless(|t| {
-                    t.stripe_rows = Some(2);
+                    t.set_stripe_rows(Some(2));
                 })
                 .with_column_groups(groups)
                 .encode_samples(imij::ImageRef::new(&px, rb, &info), &Metadata::default())
@@ -575,15 +582,15 @@ fn reader_padded_stride_parity() {
     let info = ImageInfo::new(48, 16, Channels::Rgb, SampleType::U8);
     let rb = info.row_bytes();
     let stride = rb + 13;
-    let mut px = vec![0xEEu8; stride * info.height as usize];
-    for y in 0..info.height as usize {
+    let mut px = vec![0xEEu8; stride * info.height() as usize];
+    for y in 0..info.height() as usize {
         for x in 0..rb {
             px[y * stride + x] = (x + y * 7) as u8;
         }
     }
     let enc = imij::ImiEncoderConfig::default()
         .tune_lossless(|t| {
-            t.stripe_rows = Some(3);
+            t.set_stripe_rows(Some(3));
         })
         .with_column_groups(Some(8))
         .encode_samples(
@@ -592,7 +599,7 @@ fn reader_padded_stride_parity() {
         )
         .unwrap();
     let (_, want) = decode(&enc).unwrap();
-    let tight: Vec<u8> = (0..info.height as usize)
+    let tight: Vec<u8> = (0..info.height() as usize)
         .flat_map(|y| px[y * stride..y * stride + rb].to_vec())
         .collect();
     assert_eq!(want, tight);
@@ -623,7 +630,7 @@ fn reader_open_data_trailing_chunks_metadata() {
     })
     .unwrap();
     assert_eq!(ri, info);
-    assert_eq!(meta.exif.as_deref(), Some(&b"exif"[..]));
+    assert_eq!(meta.exif(), Some(&b"exif"[..]));
     let (_, want) = decode(&enc).unwrap();
     assert_eq!(got, want);
 }
@@ -651,6 +658,6 @@ fn reader_callback_error_aborts_decode() {
     })
     .err()
     .unwrap();
-    assert_eq!(err, Error::InvalidInput("stop"));
+    assert_eq!(err, Error::InvalidInput("stop").into());
     assert_eq!(n, 2);
 }

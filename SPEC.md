@@ -571,7 +571,8 @@ The table lists public chunk spellings across the supported versions. Version
 and container rules determine which chunks may appear together. Archive magic,
 inner numeric record kinds and V4 scoped check suites have separate registries.
 
-`iCCP`, `eXIf`, `xMPp`, `mDCv`, `cLLI`, `dWHI`, `gMAP`, `aNIM`, `cSUM`, `uIDX` and `DATA` occur at most once.
+`iCCP`, `eXIf`, `xMPp`, `mDCv`, `cLLI`, `dWHI`, `gMAP`, `aNIM`, `cSUM`, `uIDX` and `DATA` occur at most once. A reader that disables checksum verification still rejects
+a repeated `cSUM` chunk. V4 rejects historical four-byte `cLLI` payloads.
 Any other ancillary tag carries application data (libraries return it as is).
 Writers place metadata a streaming decoder needs early (`iCCP`, `gMAP`,
 `pRVW`) before `DATA`; anything may follow `DATA`, and a trailing unit index
@@ -658,7 +659,7 @@ meta_len     varint
 metadata     ISO 21496-1 gain map metadata in its binary form, the bare
              payload (no URN, no version byte; what JXL's jhgm bundle
              carries in gain_map_metadata). The reference library parses
-             and writes it with zencodec (GainMapParams).
+             and writes it with `zenmeta::gainmap`.
 flags        varint    bit 0: alternate CICP follows; bit 1: alternate ICC;
                        bit 2: alternate parametric CICP follows (requires bit 0, else Corrupt)
 alt_cicp     4 x u8    (bit 0) color of the alternate rendition
@@ -673,6 +674,22 @@ image        rest      the gain map image: a complete nested IMI file (any
 The `DATA` image is the base rendition; ISO 21496-1 defines how the
 metadata and gain map image produce the alternate rendition. Decoders that
 do not know `gMAP` show the base image.
+
+If alternate CICP is absent, the alternate inherits the base image's active
+color declaration, including any authoritative ICC, white point, and range.
+An alternate ICC carried without alternate CICP is ancillary. With alternate
+CICP present, that tuple and its parametric extension, if present, determine
+the alternate transfer, primaries, matrix, range and white point. There is no
+per-field inheritance. The alternate ICC is authoritative only with the
+explicit unspecified tuple `2/2/0/1` and no parametric extension. With neither
+an authoritative ICC nor a specified tuple, the alternate color is unspecified.
+The nested gain-map image's color fields do not supply the alternate color.
+
+Readers skip unknown versions or outer flags and unparseable ISO metadata.
+They may preserve skipped chunks as ancillary bytes. A recognized alternate
+CICP range byte must be 0 or 1. An invalid alternate parametric declaration,
+including bit 2 without bit 0, is `Corrupt`. A truncated non-parametric body
+or an image without the IMI signature may be skipped.
 
 ### 1.3 Frames and pages (`aNIM`, `fRAM`)
 

@@ -22,7 +22,7 @@ fn files() -> Vec<(&'static str, ImageInfo, Vec<u8>)> {
         let mut cfg = imij::ImiEncoderConfig::default();
         cfg = cfg.with_effort(0.0);
         cfg = cfg.tune_lossless(|t| {
-            t.stripe_rows = Some(16);
+            t.set_stripe_rows(Some(16));
         });
         cfg = cfg.with_column_groups(Some(64));
         cfg
@@ -55,7 +55,7 @@ fn units(snapshot: &Snapshot) -> Vec<&Snapshot> {
 fn observed_regions_report_each_unit_with_the_same_pixels() {
     let rect = Rect::new(70, 40, 150, 90);
     for (name, info, file) in files() {
-        let bpp = info.row_bytes() / info.width as usize;
+        let bpp = info.row_bytes() / info.width() as usize;
         let stride = rect.width() as usize * bpp;
         let mut expected = vec![0u8; stride * rect.height() as usize];
         RegionReader::open(SliceReader::new(&file))
@@ -105,7 +105,7 @@ fn observed_regions_cancel_between_units() {
             }
         });
         let observer = pulse.observer();
-        let mut out = vec![0u8; stride * info.height as usize];
+        let mut out = vec![0u8; stride * info.height() as usize];
         let r = RegionReader::open(SliceReader::new(&file))
             .unwrap()
             .decode_region_observed(rect, &mut out, stride, 1, &pulse);

@@ -44,8 +44,8 @@ fn feed(file: &[u8], pixels: &[u8], stride: usize) {
 fn check(native: &[u8], sparse: &[u8], range: &[u8]) {
     let (info, pixels) = imij::decode(native).unwrap();
     let row = info.row_bytes();
-    let x = info.width / 2 - 7;
-    let y = info.height / 2 - 11;
+    let x = info.width() / 2 - 7;
+    let y = info.height() / 2 - 11;
     let rect = Rect::new(x, y, 35, 33);
     let crop_row = rect.width() as usize * 3;
     let stride = crop_row + 7;
@@ -84,7 +84,7 @@ fn bench(sparse: Arc<[u8]>, range: Arc<[u8]>, workers: usize, id: &str, output: 
             config.min_iterations = 1;
             config.max_iterations = 1;
             group.throughput(zenbench::Throughput::Elements(
-                u64::from(info.width) * u64::from(info.height),
+                u64::from(info.width()) * u64::from(info.height()),
             ));
             for (name, file) in [
                 ("sparse", sparse.clone()),
@@ -121,10 +121,10 @@ fn main() {
                 .with_effort(7.5)
                 .with_column_groups(Some(256))
                 .tune_lossy(|t| {
-                    t.adaptive_partitions = true;
-                    t.small_transforms = false;
-                    t.exact_blocks = Some(0.0);
-                    t.stripe_block_rows = 32;
+                    t.set_adaptive_partitions(true);
+                    t.set_small_transforms(false);
+                    t.set_exact_blocks(Some(0.0));
+                    t.set_stripe_block_rows(32);
                 });
             let file = config
                 .encode_samples(ImageRef::packed(&pixels, &info), &Metadata::default())

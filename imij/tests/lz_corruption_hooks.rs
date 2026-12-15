@@ -234,7 +234,7 @@ fn fast_lz_roundtrip_oracle_reports_a_one_bit_difference() {
         .map(|i| (i * 7 % 251) as u8)
         .collect();
     let file = ImiEncoderConfig::lossless()
-        .tune_lossless(|t| t.fast_lz = Some(FastLzPreset::Light))
+        .tune_lossless(|t| t.set_fast_lz(Some(FastLzPreset::Light)))
         .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
         .unwrap();
     rt::check_routes(&file, &info, &px, xxhash_rust::xxh3::xxh3_128(&px), true);

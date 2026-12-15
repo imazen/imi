@@ -37,13 +37,13 @@ fn write_and_check(dir: &str, name: &str, mut enc: &[u8]) {
     }) {
         Ok((info, _)) => format!(
             "ok {}x{} ch={} sample={:?} rows={}",
-            info.width,
-            info.height,
-            info.channels.count(),
-            info.sample,
+            info.width(),
+            info.height(),
+            info.channels().count(),
+            info.sample(),
             rows
         ),
-        Err(e) => class(e),
+        Err(e) => class(e.decompose().0),
     };
     println!("{name}: {bytes} bytes; {verdict}");
 }
@@ -203,7 +203,7 @@ fn main() {
                 imij::ChannelSampling::HalfBoth,
             );
             let cfg = imij::ImiEncoderConfig::lossy(85.0)
-                .tune_lossy(|t| t.channel_layouts = [full, sub, sub]);
+                .tune_lossy(|t| t.set_channel_layouts([full, sub, sub]));
             let enc = cfg
                 .encode_samples(
                     imij::ImageRef::new(&px, info.row_bytes(), &info),
@@ -280,7 +280,7 @@ fn main() {
                 ) {
                     Ok((info, meta)) => {
                         let kept: Vec<String> = meta
-                            .chunks
+                            .chunks()
                             .iter()
                             .map(|c| String::from_utf8_lossy(&c.tag[..]).into_owned())
                             .collect();
@@ -288,22 +288,22 @@ fn main() {
                             "ok {}x{} ch={} sample={:?} rows={} kept=[{}] \
                              icc={} exif={} xmp={} mdcv={} clli={} \
                              gainmap={} orientation={}",
-                            info.width,
-                            info.height,
-                            info.channels.count(),
-                            info.sample,
+                            info.width(),
+                            info.height(),
+                            info.channels().count(),
+                            info.sample(),
                             rows,
                             kept.join(","),
-                            meta.icc.is_some(),
-                            meta.exif.is_some(),
-                            meta.xmp.is_some(),
-                            meta.mastering_display.is_some(),
-                            meta.content_light_level.is_some(),
-                            meta.gain_map.is_some(),
-                            meta.orientation,
+                            meta.icc().is_some(),
+                            meta.exif().is_some(),
+                            meta.xmp().is_some(),
+                            meta.mastering_display().is_some(),
+                            meta.content_light_level().is_some(),
+                            meta.gain_map().is_some(),
+                            meta.orientation(),
                         )
                     }
-                    Err(e) => class(e),
+                    Err(e) => class(e.decompose().0),
                 };
                 println!("{path}: {verdict}");
                 // Whole-buffer threaded entry point covers the second
@@ -313,10 +313,10 @@ fn main() {
                         Ok(())
                     })
                 {
-                    let mut out = vec![0u8; info.row_bytes() * info.height as usize];
+                    let mut out = vec![0u8; info.row_bytes() * info.height() as usize];
                     let v2 = match imij::decode_into_threads(&data, &mut out, info.row_bytes(), 0) {
-                        Ok(i) => format!("threads:ok {}x{}", i.width, i.height),
-                        Err(e) => format!("threads:{}", class(e)),
+                        Ok(i) => format!("threads:ok {}x{}", i.width(), i.height()),
+                        Err(e) => format!("threads:{}", class(e.decompose().0)),
                     };
                     println!("  {v2}");
                 }

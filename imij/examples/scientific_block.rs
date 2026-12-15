@@ -30,7 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         cfg = cfg.with_effort(effort);
         cfg = cfg.with_threads(threads);
         cfg = cfg.tune_lossless(|t| {
-            t.palette = false;
+            t.set_palette(false);
         });
         cfg
     };

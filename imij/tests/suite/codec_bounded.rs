@@ -167,7 +167,7 @@ fn memory_limit_admits_the_working_bound() {
             .encode(pixels.clone())
     };
     assert!(matches!(
-        encode(1 << 20, Scratch::Memory),
+        encode(1 << 20, Scratch::Memory).map_err(|err| err.decompose().0),
         Err(Error::TooLarge)
     ));
     assert!(encode(64 << 20, Scratch::Memory).is_ok());
@@ -195,7 +195,7 @@ fn whole_image_configurations_and_lossless_fidelity_are_refused() {
     let pixels = PixelView::new(&bytes, W, H, stride, desc.clone()).unwrap();
     let mut small = lossy();
     small = small.tune_lossy(|t| {
-        t.small_transforms = true;
+        t.set_small_transforms(true);
     });
     let r = small
         .clone()
@@ -204,7 +204,13 @@ fn whole_image_configurations_and_lossless_fidelity_are_refused() {
         .encoder()
         .unwrap()
         .encode(pixels.clone());
-    assert!(matches!(r, Err(Error::Unsupported(_))), "{r:?}");
+    assert!(
+        matches!(
+            r.as_ref().map_err(|err| err.error()),
+            Err(Error::Unsupported(_))
+        ),
+        "{r:?}"
+    );
     // Refused at row_encoder or first pushed batch, before spooling the raster.
     let decl = EncodeDeclaration::new(W, H, desc.clone());
     match small
@@ -212,17 +218,26 @@ fn whole_image_configurations_and_lossless_fidelity_are_refused() {
         .with_scratch(Scratch::Memory)
         .with_canvas_size(W, H)
         .row_encoder(&decl)
+        .map_err(|err| err.decompose().0)
     {
         Err(Error::Unsupported(_)) => {}
         Ok(mut enc) => {
             let first = PixelView::new(&bytes, W, 1, stride, desc).unwrap();
-            assert!(matches!(enc.push_rows(first), Err(Error::Unsupported(_))));
+            assert!(matches!(
+                enc.push_rows(first).map_err(|err| err.decompose().0),
+                Err(Error::Unsupported(_))
+            ));
         }
         Err(e) => panic!("unexpected error: {e:?}"),
     }
     let lossless = lossy().with_fidelity(zencodec::encode::Fidelity::Lossless);
     assert!(matches!(
-        lossless.job().with_scratch(Scratch::Memory).encoder().err(),
+        lossless
+            .job()
+            .with_scratch(Scratch::Memory)
+            .encoder()
+            .err()
+            .map(|e| e.decompose().0),
         Some(Error::Unsupported(_))
     ));
 }
@@ -245,7 +260,11 @@ fn a_stop_during_the_encode_cancels() {
             ))))
             .encoder()
             .and_then(|e| e.encode(pixels.clone()));
-        assert!(matches!(r, Err(Error::Cancelled)), "{:?}", r.err());
+        assert!(
+            matches!(r.as_ref().map_err(|err| err.error()), Err(Error::Cancelled)),
+            "{:?}",
+            r.err()
+        );
     }
 }
 
@@ -298,7 +317,8 @@ fn output_limit_applies_to_heap_and_directory_scratch() {
                 .with_limits(ResourceLimits::none().with_max_output(limit - 1))
                 .encoder()
                 .unwrap()
-                .encode(pixels.clone()),
+                .encode(pixels.clone())
+                .map_err(|err| err.decompose().0),
             Err(Error::TooLarge)
         ));
     }

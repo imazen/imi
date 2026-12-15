@@ -637,7 +637,7 @@ mod tier1_fuzz {
         let dict_info = ImageInfo::new(256, 256, Channels::Rgb, SampleType::U8);
         let dict_px = repeating_stripes_rgb8(256, 256);
         let f_dict = ImiEncoderConfig::lossless()
-            .tune_lossless(|t| t.stripe_rows = Some(16))
+            .tune_lossless(|t| t.set_stripe_rows(Some(16)))
             .encode_samples(ImageRef::packed(&dict_px, &dict_info), &meta)
             .unwrap();
         assert!(
@@ -668,7 +668,7 @@ mod tier1_fuzz {
         let mut hyb_px = photo_u8(512, 128, 3, false);
         hyb_px.extend_from_slice(&ui_u8(512, 128, 3, true));
         let f_hyb = ImiEncoderConfig::lossless()
-            .tune_lossless(|t| t.stripe_rows = Some(64))
+            .tune_lossless(|t| t.set_stripe_rows(Some(64)))
             .encode_samples(ImageRef::packed(&hyb_px, &hyb_info), &meta)
             .unwrap();
         let hfeats = header(&f_hyb).unwrap().features;
@@ -699,7 +699,7 @@ mod tier1_fuzz {
         let p_info = ImageInfo::new(512, 256, Channels::Rgb, SampleType::U8);
         let p_px = photo_u8(512, 256, 3, false);
         let f_rans = ImiEncoderConfig::lossless()
-            .tune_lossless(|t| t.allow_zstd_groups = false)
+            .tune_lossless(|t| t.set_allow_zstd_groups(false))
             .encode_samples(ImageRef::packed(&p_px, &p_info), &meta)
             .unwrap();
         assert!(
@@ -713,8 +713,8 @@ mod tier1_fuzz {
         let d_px = repeating_stripes_rgb8(256, 256);
         let f_dict = ImiEncoderConfig::lossless()
             .tune_lossless(|t| {
-                t.allow_rans_v2 = false;
-                t.stripe_rows = Some(16);
+                t.set_allow_rans_v2(false);
+                t.set_stripe_rows(Some(16));
             })
             .encode_samples(ImageRef::packed(&d_px, &d_info), &meta)
             .unwrap();
@@ -729,7 +729,7 @@ mod tier1_fuzz {
         let mut h_px = photo_u8(512, 128, 3, false);
         h_px.extend_from_slice(&ui_u8(512, 128, 3, true));
         let f_hyb = ImiEncoderConfig::lossless()
-            .tune_lossless(|t| t.stripe_rows = Some(64))
+            .tune_lossless(|t| t.set_stripe_rows(Some(64)))
             .encode_samples(ImageRef::packed(&h_px, &h_info), &meta)
             .unwrap();
         let hf = header(&f_hyb).unwrap().features;
@@ -774,7 +774,10 @@ mod tier1_fuzz {
                 let mutated =
                     replace_data_payload(&f_rans, &assemble_v4_data(&bad_setup, &objects));
                 assert!(
-                    matches!(decode(&mutated), Err(Error::Corrupt(_))),
+                    matches!(
+                        decode(&mutated).map_err(|err| err.decompose().0),
+                        Err(Error::Corrupt(_))
+                    ),
                     "expected Corrupt for AdaptiveModelTable {desc} (0x{bad_val:02x})"
                 );
                 replay_all_decode_fuzz_cores(&mutated);
@@ -820,7 +823,10 @@ mod tier1_fuzz {
                 let mutated =
                     replace_data_payload(&f_dict, &assemble_v4_data(&bad_setup, &objects));
                 assert!(
-                    matches!(decode(&mutated), Err(Error::Corrupt(_))),
+                    matches!(
+                        decode(&mutated).map_err(|err| err.decompose().0),
+                        Err(Error::Corrupt(_))
+                    ),
                     "expected Corrupt for SharedZstdContext flags=0x{bad_flag:02x}"
                 );
                 replay_all_decode_fuzz_cores(&mutated);
@@ -877,7 +883,7 @@ mod tier1_fuzz {
                 let mutated = replace_data_payload(&f_hyb, &assemble_v4_data(&setup, &bad_objs));
                 assert!(
                     matches!(
-                        decode(&mutated),
+                        decode(&mutated).map_err(|err| err.decompose().0),
                         Err(Error::Corrupt("V4 lossless group tag"))
                     ),
                     "expected Corrupt(\"V4 lossless group tag\") for reserved tag {reserved_tag}"
@@ -905,7 +911,7 @@ mod tier1_fuzz {
             tight_limits.max_bytes = 8 * 1024;
             assert!(
                 matches!(
-                    decode_with_limits(file, &tight_limits),
+                    decode_with_limits(file, &tight_limits).map_err(|err| err.decompose().0),
                     Err(Error::TooLarge)
                 ),
                 "expected TooLarge under 8 KiB max_bytes"
@@ -913,7 +919,10 @@ mod tier1_fuzz {
             let mut tight_session =
                 DecodeSession::new(DecodePolicy::default().with_max_working_bytes(8 * 1024));
             assert!(
-                matches!(tight_session.decode(file), Err(Error::TooLarge)),
+                matches!(
+                    tight_session.decode(file).map_err(|err| err.decompose().0),
+                    Err(Error::TooLarge)
+                ),
                 "expected TooLarge under 8 KiB max_working_bytes"
             );
         }
@@ -922,7 +931,10 @@ mod tier1_fuzz {
         let impossible = ImiEncoderConfig::lossless()
             .with_decoder_memory_limit(DecoderMemoryLimit::new(64 * 1024).with_threads(1))
             .encode_samples(ImageRef::packed(&p_px, &p_info), &meta);
-        assert!(matches!(impossible, Err(Error::InvalidInput(_))));
+        assert!(matches!(
+            impossible.map_err(|err| err.decompose().0),
+            Err(Error::InvalidInput(_))
+        ));
         let bounded = ImiEncoderConfig::lossless()
             .with_decoder_memory_limit(DecoderMemoryLimit::new(512 * 1024).with_threads(1))
             .encode_samples(ImageRef::packed(&p_px, &p_info), &meta)

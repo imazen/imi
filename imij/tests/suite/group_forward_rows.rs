@@ -15,7 +15,7 @@ fn config(info: &ImageInfo, columns: u32, stride: u64, source_cap: usize) -> For
             .with_row_groups(Some(imij::RowGroups::new(columns, 1, WORKING))),
         stride,
         source_cap,
-        stride * u64::from(info.height),
+        stride * u64::from(info.height()),
         100_000,
     )
 }
@@ -60,7 +60,7 @@ fn forward_strided_rows_match_direct_indexed_groups_and_decode_exactly() {
             let mut source = Vec::new();
             for (y, pixels) in raw.chunks_exact(row).enumerate() {
                 source.extend_from_slice(pixels);
-                if y + 1 < info.height as usize {
+                if y + 1 < info.height() as usize {
                     source.extend_from_slice(&[0xa5; 7]);
                 }
             }

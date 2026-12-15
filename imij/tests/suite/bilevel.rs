@@ -63,9 +63,9 @@ fn enc(px: &[u8], info: &ImageInfo, cfg: &ImiEncoderConfig) -> Vec<u8> {
 /// precision) usually win, except on large pages.
 fn no_palettes() -> ImiEncoderConfig {
     imij::ImiEncoderConfig::default().tune_lossless(|t| {
-        t.palette = false;
-        t.allow_rans_v2 = false;
-        t.allow_zstd_groups = false;
+        t.set_palette(false);
+        t.set_allow_rans_v2(false);
+        t.set_allow_zstd_groups(false);
     })
 }
 
@@ -195,10 +195,10 @@ fn geometry_lanes_stripes_and_column_groups() {
             let cfg = {
                 let mut cfg = no_palettes();
                 cfg = cfg.tune_lossless(|t| {
-                    t.lanes = lanes;
+                    t.set_lanes(lanes);
                 });
                 cfg = cfg.tune_lossless(|t| {
-                    t.stripe_rows = rows;
+                    t.set_stripe_rows(rows);
                 });
                 cfg = cfg.with_column_groups(groups);
                 cfg
@@ -253,7 +253,7 @@ fn files_without_the_feature_are_corrupt() {
     ] {
         assert_eq!(
             decode(&f).map(|_| ()),
-            Err(Error::Corrupt("bilevel table without the feature bilevel"))
+            Err(Error::Corrupt("bilevel table without the feature bilevel").into())
         );
     }
 }
@@ -343,7 +343,7 @@ fn two_color_images_use_two_entry_palette_stripes() {
             if ch != Channels::Rgb {
                 continue;
             }
-            cfg = cfg.tune_lossless(|t| t.max_error[..3].fill(2));
+            cfg = cfg.tune_lossless(|t| t.set_max_error([2, 2, 2, 0]));
             let file = check(&px, &info, &cfg);
             assert!(
                 !header(&file)

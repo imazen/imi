@@ -29,11 +29,11 @@ fn decode_all(file: &[u8]) -> (FrameKind, Vec<(imij::FrameHeader, Vec<u8>)>) {
     let mut d = FrameDecoder::new(file).unwrap();
     let info = d.info().clone();
     let rb = info.row_bytes();
-    let mut canvas = vec![0u8; rb * info.height as usize];
+    let mut canvas = vec![0u8; rb * info.height() as usize];
     let mut out = Vec::new();
     while let Some(h) = d.next_frame().unwrap() {
         if d.kind() == FrameKind::Pages {
-            let prb = rb / info.width as usize * h.width as usize;
+            let prb = rb / info.width() as usize * h.width as usize;
             let mut page = vec![0u8; prb * h.height as usize];
             d.decode_into(&mut page, prb, 3).unwrap();
             out.push((h, page));
@@ -59,7 +59,7 @@ fn animation_roundtrip() {
             cfg.loop_count = 3;
             let meta = {
                 let mut _m = Metadata::default();
-                _m.exif = Some(b"exif".to_vec());
+                _m.set_exif(Some(b"exif".to_vec()));
                 _m
             };
             let mut e = FrameEncoder::animation(info.clone(), meta.clone(), cfg);
@@ -85,7 +85,7 @@ fn animation_roundtrip() {
             assert_eq!(got[0].1, p0);
             let d = FrameDecoder::new(&file).unwrap();
             assert_eq!(d.loop_count(), 3);
-            assert_eq!(d.metadata().exif.as_deref(), Some(&b"exif"[..]));
+            assert_eq!(d.metadata().exif(), Some(&b"exif"[..]));
             for (t, (h, px)) in got.iter().enumerate() {
                 assert_eq!(h.index, t);
                 assert_eq!(
@@ -138,7 +138,7 @@ fn pages_roundtrip() {
     assert_eq!(kind, FrameKind::Pages);
     assert_eq!(got.len(), 3);
     for ((h, px), (info, want)) in got.iter().zip(&pages) {
-        assert_eq!((h.width, h.height), (info.width, info.height));
+        assert_eq!((h.width, h.height), (info.width(), info.height()));
         assert!(px == want);
     }
 }
@@ -264,7 +264,7 @@ fn corrupt_frames_do_not_panic() {
                 continue;
             };
             let rb = d.info().row_bytes();
-            let mut canvas = vec![0u8; rb * d.info().height as usize];
+            let mut canvas = vec![0u8; rb * d.info().height() as usize];
             while let Ok(Some(_)) = d.next_frame() {
                 let _ = d.decode_into(&mut canvas, rb, 2);
             }
@@ -317,7 +317,7 @@ fn lossless_inter_frames() {
                 let mut c = {
                     let mut cfg = imij::ImiEncoderConfig::default();
                     cfg = cfg.tune_lossless(|t| {
-                        t.stripe_rows = Some(16);
+                        t.set_stripe_rows(Some(16));
                     });
                     cfg
                 };
@@ -522,7 +522,7 @@ fn later_frame_headers_are_admitted_at_construction() {
                 let nested = common::with_feature_mask_bytes(&payload[at..], Some(&mask));
                 assert_eq!(
                     imij::header(&nested).err(),
-                    Some(Error::Unsupported("unknown feature"))
+                    Some(Into::into(Error::Unsupported("unknown feature")))
                 );
                 payload.truncate(at);
                 payload.extend_from_slice(&nested);
@@ -685,7 +685,7 @@ fn strided_animation_matches_packed_bit_for_bit_across_coders() {
         (
             Channels::Rgb,
             SampleType::U8,
-            imij::ImiEncoderConfig::lossless().tune_lossless(|t| t.max_error = [2, 2, 2, 0]),
+            imij::ImiEncoderConfig::lossless().tune_lossless(|t| t.set_max_error([2, 2, 2, 0])),
         ),
     ];
     for (ch, st, coding) in cases {

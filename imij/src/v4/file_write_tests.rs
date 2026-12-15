@@ -434,7 +434,7 @@ fn checked_forward_files_preserve_pixels_scratch_prefixes_and_sparse_checksums()
                     .position(|bytes| bytes == b"<checked-forward/>")
                     .unwrap();
                 corrupt[at] ^= 1;
-                assert_eq!(crate::decode(&corrupt), Err(crate::checksum::MISMATCH));
+                assert_eq!(crate::v1::decode(&corrupt), Err(crate::checksum::MISMATCH));
             }
         }
     }

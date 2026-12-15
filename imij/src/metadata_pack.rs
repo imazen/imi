@@ -172,7 +172,7 @@ fn walk(
     }
 }
 
-fn validate_zstd_frame(frame: &[u8], expected: usize) -> Result<(), Error> {
+fn zstd_header(frame: &[u8], expected: usize, max_window: u64) -> Result<ByteReader<'_>, Error> {
     let eof = |_| Error::Corrupt("metadata pack zstd truncated");
     let mut r = ByteReader::new(frame);
     if r.u32().map_err(eof)? != ZSTD_MAGIC {
@@ -185,11 +185,18 @@ fn validate_zstd_frame(frame: &[u8], expected: usize) -> Result<(), Error> {
     }
     let single_segment = (descriptor & 0x20) != 0;
     let fcs_flag = descriptor >> 6;
-    if !single_segment {
-        let _window_desc = r.u8().map_err(eof)?;
+    let window = if single_segment {
+        expected as u64
+    } else {
+        let wd = r.u8().map_err(eof)?;
         if fcs_flag == 0 {
             return Err(Error::Corrupt("metadata pack zstd missing content size"));
         }
+        let base = 1u64 << (10 + (wd >> 3));
+        base + (base / 8) * u64::from(wd & 7)
+    };
+    if window > max_window.min(128 << 20) {
+        return Err(Error::TooLarge);
     }
     let fcs = match fcs_flag {
         0 => u64::from(r.u8().map_err(eof)?),
@@ -200,6 +207,12 @@ fn validate_zstd_frame(frame: &[u8], expected: usize) -> Result<(), Error> {
     if fcs != expected as u64 {
         return Err(Error::Corrupt("metadata pack zstd content size mismatch"));
     }
+    Ok(r)
+}
+
+fn validate_zstd_frame(frame: &[u8], expected: usize, max_window: u64) -> Result<(), Error> {
+    let eof = |_| Error::Corrupt("metadata pack zstd truncated");
+    let mut r = zstd_header(frame, expected, max_window)?;
     loop {
         let [lo, mid, hi] = r.bytes(3).map_err(eof)?.try_into().unwrap();
         let header = u32::from_le_bytes([lo, mid, hi, 0]);
@@ -233,6 +246,35 @@ fn unpack_header(bytes: &[u8]) -> Result<(u8, usize, usize), Error> {
     }
     let expected = decoded_len(bytes, &mut pos)?;
     Ok((method, expected, pos))
+}
+
+/// Enough for the metadata method, decoded length, and complete Zstd frame header.
+#[cfg(feature = "std")]
+pub(crate) const ADMISSION_PREFIX: u64 = 1 + 1 + 10 + 14;
+
+#[cfg(feature = "std")]
+pub(crate) fn admit_prefix(
+    bytes: &[u8],
+    packed_len: u64,
+    limits: Option<crate::MetadataLimits>,
+) -> Result<usize, Error> {
+    let (method, expected, pos) = unpack_header(bytes)?;
+    let max_len = limits.map_or(crate::parse::chunks::MAX_PACKED_METADATA as u64, |l| {
+        l.max_single_chunk_bytes()
+    });
+    if let Some(limits) = limits {
+        limits.check_expansion(
+            usize::try_from(packed_len).map_err(|_| Error::TooLarge)?,
+            expected,
+        )?;
+    }
+    if expected as u64 > max_len {
+        return Err(Error::TooLarge);
+    }
+    if method == MODE_ZSTD {
+        zstd_header(&bytes[pos..], expected, max_len)?;
+    }
+    Ok(expected)
 }
 
 /// Declared expansion for admission; grammar validation still occurs in unpack.
@@ -278,7 +320,7 @@ fn checked(
             walk(block, expected, |_, _| {})?;
         }
         MODE_ZSTD => {
-            validate_zstd_frame(block, expected)?;
+            validate_zstd_frame(block, expected, max_len as u64)?;
         }
         _ => return Err(Error::Unsupported("metadata pack method")),
     }

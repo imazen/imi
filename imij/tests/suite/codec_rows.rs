@@ -73,7 +73,7 @@ fn padded_batches_and_full_match_native_group_bytes_for_baseline_storage() {
             .encode(whole.clone())
             .unwrap();
         let (info, metadata) = imij::probe(full.data()).unwrap();
-        assert_eq!(info.sample, sample);
+        assert_eq!(info.sample(), sample);
         assert_eq!(imij::decode(full.data()).unwrap().1, tight);
         // The adapter's emitted description is fed to the native
         // group primitive; group framing and entropy bytes must agree exactly.
@@ -169,7 +169,10 @@ fn exact_output_limit_accepts_and_one_byte_short_fails_during_push() {
     // later encoded bytes are drained, before finish returns a file.
     short.push_rows(first).unwrap();
     let remaining = PixelView::new(&bytes[stride..], WIDTH, HEIGHT - 1, stride, desc).unwrap();
-    assert!(matches!(short.push_rows(remaining), Err(Error::TooLarge)));
+    assert!(matches!(
+        short.push_rows(remaining).map_err(|err| err.decompose().0),
+        Err(Error::TooLarge)
+    ));
     assert!(short.finish().is_err());
 }
 
@@ -189,7 +192,8 @@ fn row_encoder_checks_explicit_input_format_and_limits() {
                 .with_limits(limits)
                 .with_input_format(desc.clone())
                 .with_canvas_size(WIDTH, HEIGHT)
-                .row_encoder(&decl),
+                .row_encoder(&decl)
+                .map_err(|err| err.decompose().0),
             Err(Error::TooLarge)
         ));
     }
@@ -207,7 +211,8 @@ fn row_encoder_checks_explicit_input_format_and_limits() {
             .with_pulse(how_far::SharedPulse::new(how_far::StopOnly::new(Cancel)))
             .with_input_format(desc.clone())
             .with_canvas_size(WIDTH, HEIGHT)
-            .row_encoder(&decl),
+            .row_encoder(&decl)
+            .map_err(|err| err.decompose().0),
         Err(Error::Cancelled)
     ));
     assert!(matches!(
@@ -216,7 +221,8 @@ fn row_encoder_checks_explicit_input_format_and_limits() {
             .job()
             .with_input_format(PixelFormat::RGB16_SRGB)
             .with_canvas_size(WIDTH, HEIGHT)
-            .row_encoder(&decl),
+            .row_encoder(&decl)
+            .map_err(|err| err.decompose().0),
         Err(Error::InvalidInput(_))
     ));
 }
@@ -259,7 +265,7 @@ fn row_contract_errors_are_sticky() {
             .unwrap();
         encoder.push_rows(row.clone()).unwrap();
         assert!(matches!(
-            encoder.push_rows(bad),
+            encoder.push_rows(bad).map_err(|err| err.decompose().0),
             Err(Error::InvalidInput(_))
         ));
         assert!(encoder.push_rows(row.clone()).is_err());
@@ -272,7 +278,10 @@ fn row_contract_errors_are_sticky() {
         .row_encoder(&decl)
         .unwrap();
     short.push_rows(row.clone()).unwrap();
-    assert!(matches!(short.finish(), Err(Error::InvalidInput(_))));
+    assert!(matches!(
+        short.finish().map_err(|err| err.decompose().0),
+        Err(Error::InvalidInput(_))
+    ));
     let decl_1 = EncodeDeclaration::new(WIDTH, 1, desc);
     let mut extra = imij::ImiEncoderConfig::default()
         .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
@@ -281,7 +290,10 @@ fn row_contract_errors_are_sticky() {
         .row_encoder(&decl_1)
         .unwrap();
     extra.push_rows(row.clone()).unwrap();
-    assert!(matches!(extra.push_rows(row), Err(Error::InvalidInput(_))));
+    assert!(matches!(
+        extra.push_rows(row).map_err(|err| err.decompose().0),
+        Err(Error::InvalidInput(_))
+    ));
     assert!(extra.finish().is_err());
 }
 
@@ -307,10 +319,12 @@ fn limits_are_checked_during_push_including_exposed_input_padding() {
             .with_canvas_size(WIDTH, HEIGHT)
             .row_encoder(&decl)
         {
-            Err(e) => assert!(matches!(e, Error::TooLarge)),
+            Err(e) => assert!(matches!(e.decompose().0, Error::TooLarge)),
             Ok(mut encoder) => {
                 assert!(matches!(
-                    encoder.push_rows(batch.clone()),
+                    encoder
+                        .push_rows(batch.clone())
+                        .map_err(|err| err.decompose().0),
                     Err(Error::TooLarge)
                 ));
                 assert!(encoder.finish().is_err());
@@ -325,14 +339,18 @@ fn limits_are_checked_during_push_including_exposed_input_padding() {
         .row_encoder(&decl)
         .unwrap();
     encoder.push_rows(batch.clone()).unwrap();
-    assert!(matches!(encoder.push_rows(batch), Err(Error::TooLarge)));
+    assert!(matches!(
+        encoder.push_rows(batch).map_err(|err| err.decompose().0),
+        Err(Error::TooLarge)
+    ));
     assert!(encoder.finish().is_err());
     assert!(matches!(
         imij::ImiEncoderConfig::default()
             .with_row_groups(Some(imij::RowGroups::new(5, 1, 1)))
             .job()
             .with_canvas_size(WIDTH, HEIGHT)
-            .row_encoder(&decl),
+            .row_encoder(&decl)
+            .map_err(|err| err.decompose().0),
         Err(Error::TooLarge)
     ));
 }
@@ -343,7 +361,8 @@ fn explicit_incompatible_requests_remain_unsupported() {
         imij::ImiEncoderConfig::lossy(80.0)
             .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
             .job()
-            .encoder(),
+            .encoder()
+            .map_err(|err| err.decompose().0),
         Err(Error::Unsupported(_))
     ));
     assert!(matches!(
@@ -351,14 +370,16 @@ fn explicit_incompatible_requests_remain_unsupported() {
             .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
             .with_generic_effort(0)
             .job()
-            .encoder(),
+            .encoder()
+            .map_err(|err| err.decompose().0),
         Err(Error::Unsupported(_))
     ));
     assert!(matches!(
         imij::ImiEncoderConfig::default()
             .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING)))
             .job()
-            .animation_frame_encoder(),
+            .animation_frame_encoder()
+            .map_err(|err| err.decompose().0),
         Err(Error::Unsupported(_))
     ));
 }
@@ -393,7 +414,9 @@ fn cancellation_between_groups_and_following_calls_is_sticky() {
     encoder.push_rows(row.clone()).unwrap();
     flag.0.store(true, Ordering::SeqCst);
     assert!(matches!(
-        encoder.push_rows(row.clone()),
+        encoder
+            .push_rows(row.clone())
+            .map_err(|err| err.decompose().0),
         Err(Error::Cancelled)
     ));
     flag.0.store(false, Ordering::SeqCst);
@@ -428,7 +451,9 @@ fn cancellation_between_groups_and_following_calls_is_sticky() {
         .row_encoder(&decl)
         .unwrap();
     assert!(matches!(
-        encoder.push_rows(PixelView::new(&bytes, WIDTH, HEIGHT, stride, desc).unwrap()),
+        encoder
+            .push_rows(PixelView::new(&bytes, WIDTH, HEIGHT, stride, desc).unwrap())
+            .map_err(|err| err.decompose().0),
         Err(Error::Cancelled)
     ));
     assert!(stop.0.load(Ordering::SeqCst) >= 12);
@@ -529,12 +554,20 @@ fn row_progress_cancellation_stops_and_is_sticky() {
         .unwrap();
     let pixels = PixelView::new(&bytes, WIDTH, HEIGHT, stride, desc).unwrap();
     assert!(matches!(
-        encoder.push_rows(pixels.clone()),
+        encoder
+            .push_rows(pixels.clone())
+            .map_err(|err| err.decompose().0),
         Err(Error::Cancelled)
     ));
-    assert!(matches!(encoder.push_rows(pixels), Err(Error::Cancelled)));
+    assert!(matches!(
+        encoder.push_rows(pixels).map_err(|err| err.decompose().0),
+        Err(Error::Cancelled)
+    ));
     let result = encoder.finish();
-    assert!(matches!(pulse.complete(result), Err(Error::Cancelled)));
+    assert!(matches!(
+        pulse.complete(result.map_err(|err| err.decompose().0)),
+        Err(Error::Cancelled)
+    ));
     let snapshot = observer.snapshot();
     assert_eq!(snapshot.completed, 2);
     assert_eq!(snapshot.status, Status::Finished(Outcome::Cancelled));
@@ -569,7 +602,10 @@ fn failed_group_emission_does_not_count_a_row() {
             .encoder()
             .unwrap()
             .encode(pixels.clone());
-        assert!(matches!(pulse.complete(result), Err(Error::TooLarge)));
+        assert!(matches!(
+            pulse.complete(result.map_err(|err| err.decompose().0)),
+            Err(Error::TooLarge)
+        ));
         assert_eq!(observer.snapshot().completed, completed);
         assert_eq!(
             observer.snapshot().status,
@@ -648,7 +684,7 @@ fn caller_drained_groups_match_buffered_bytes_and_raw_baseline_samples() {
         assert_eq!(encoded, expected.data());
         assert_eq!(imij::decode(&encoded).unwrap().1, tight);
         assert_eq!(
-            imij::probe(&encoded).unwrap().1.xmp.unwrap(),
+            imij::probe(&encoded).unwrap().1.xmp().unwrap(),
             b"group metadata"
         );
     }

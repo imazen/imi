@@ -159,7 +159,17 @@ expanded metadata requirements for O(1) header-time admission under caller
   - bit 1: `max_single_metadata_raw_bytes: varint`
   - bit 2: `max_cbor_depth: varint` (`u32`)
   - bit 3: `profile_tier: u8` (`0=WebCompact <=16 MiB`, `1=Extended <=256 MiB`, `2=Large >256 MiB`; `>2` → `Unsupported`).
-- Exceeding caller `SecurityProfile` / `MetadataLimits` returns `Error::TooLarge` at header parse before allocating metadata chunks. If actual expanded metadata or CBOR depth exceeds a present hint, decoders reject with `Error::Corrupt`.
+- Readers with caller `SecurityProfile` / `MetadataLimits` admit the header hint
+  before reading metadata bodies. Sequential and caller-fed readers admit each
+  metadata buffer before reading it. For `mCMP` they read a bounded prefix to
+  admit expansion and the Zstd window before buffering the rest. With no session
+  policy the compatibility decoder caps expanded `mCMP` at 16 MiB with no ratio
+  cap. The default session applies the WebUntrusted 100× ratio above 64 KiB.
+  Mode 2 limits the Zstd window to the smaller of the applicable single-record
+  limit and 128 MiB. Sparse readers can skip unused bodies, so opening does not
+  validate their actual expanded size or CBOR depth. Where checked, actual
+  metadata that exceeds a present hint is `Corrupt`; caller-policy failure is
+  `TooLarge`.
 - **Lifted wire limits & `metadata_pack` Mode 2 (Zstd):** Arbitrary wire caps on expanded metadata size (previously 16 MiB), `sMDT` count, `cATG` v2 entry counts/string lengths, and `kVAL` v2 attribute/string sizes are replaced by caller `SecurityProfile` / `MetadataLimits` (`Error::TooLarge` on overflow). `metadata_pack` Mode `2` (`2u8, unpacked_len:varint, Zstd_frame`) adds bounded single-frame Zstd validated before output allocation and auto-selected across `mCMP`, `sMDT`, `cATG` v2, and tabular manifests (`docs/TABULAR_CONVENTION.md`). `cALB` v3 adds `1..=255` plane calibration, bit 9 exact 64-bit integer `valid_min`/`valid_max`, bit 10 bitwise exact float nodata, and `Feature::Planar` `mask_plane` validation. `cATG` v2 adds `metadata_pack` compression, `1..=255` planes, `SparseSigned`/`SparseUnsigned`/`DenseUnsigned`/`DenseSigned`, `""` & `'\0'` strings, and raw-byte labels.
 
 **Native V4 Planar Images (`Feature::Planar = 38`, `HEADER_PLANAR = 33`, Option A `DATA`).**

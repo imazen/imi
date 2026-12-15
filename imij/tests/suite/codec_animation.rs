@@ -79,8 +79,8 @@ fn lossy_legacy_compositing_matches_native_and_keeps_exact_alpha() {
     for (index, frame) in expected.iter().enumerate() {
         let actual = decoder.render_next_frame(None).unwrap().unwrap();
         assert_pixels(actual.pixels(), &info, frame);
-        for y in 0..info.height {
-            for x in 0..info.width as usize {
+        for y in 0..info.height() {
+            for x in 0..info.width() as usize {
                 assert_eq!(
                     actual.pixels().row(y)[x * 4 + 3],
                     sources[index][y as usize * info.row_bytes() + x * 4 + 3]
@@ -162,7 +162,9 @@ fn cooperative_render_cancellation_after_multiple_checks_is_sticky() {
         .unwrap();
     let stop = CountStop(AtomicUsize::new(0));
     assert!(matches!(
-        decoder.render_next_frame(Some(&how_far::StopOnly::borrowed(&stop))),
+        decoder
+            .render_next_frame(Some(&how_far::StopOnly::borrowed(&stop)))
+            .map_err(|err| err.decompose().0),
         Err(DecodeError::Codec(Error::Cancelled))
     ));
     assert_eq!(stop.0.load(Ordering::SeqCst), 5);
@@ -173,7 +175,7 @@ fn cooperative_render_cancellation_after_multiple_checks_is_sticky() {
 }
 
 fn pixels(info: &ImageInfo, mut state: u32) -> Vec<u8> {
-    if info.sample == SampleType::F32 {
+    if info.sample() == SampleType::F32 {
         let bits = [
             0u32, 0x80000000, 1, 0x3f800000, 0x7f800000, 0xff800000, 0x7f800001, 0x7fc12abc,
         ];
@@ -193,16 +195,16 @@ fn pixels(info: &ImageInfo, mut state: u32) -> Vec<u8> {
 
 fn metadata(index: usize) -> Metadata {
     let mut values = imij::item_metadata::ItemMetadata::default();
-    values.filename = Some(format!("frame-{index}"));
-    values.attributes.insert(
+    values.set_filename(Some(format!("frame-{index}")));
+    values.insert(
         "index".into(),
         imij::item_metadata::Value::Unsigned(index as u64),
     );
     let mut meta = {
         let mut _m = Metadata::default();
-        _m.orientation = 1;
-        _m.exif = Some(vec![index as u8]);
-        _m.xmp = Some(b"<frame/>".to_vec());
+        _m.set_orientation(1);
+        _m.set_exif(Some(vec![index as u8]));
+        _m.set_xmp(Some(b"<frame/>".to_vec()));
         _m
     };
     values.write_metadata(&mut meta).unwrap();
@@ -210,9 +212,12 @@ fn metadata(index: usize) -> Metadata {
 }
 
 fn assert_pixels(actual: &PixelView<'_>, info: &ImageInfo, expected: &[u8]) {
-    assert_eq!((actual.width(), actual.height()), (info.width, info.height));
+    assert_eq!(
+        (actual.width(), actual.height()),
+        (info.width(), info.height())
+    );
     assert_eq!(actual.format().bytes_per_pixel(), info.bytes_per_pixel());
-    for y in 0..info.height {
+    for y in 0..info.height() {
         let row = info.row_bytes();
         assert_eq!(
             actual.row(y),
@@ -366,7 +371,7 @@ fn legacy_crop_and_empty_updates_are_full_displayed_frames() {
     let mut witness = FrameDecoder::new(&file).unwrap();
     witness.next_frame().unwrap();
     let crop = witness.next_frame().unwrap().unwrap();
-    assert!(crop.width < info.width && crop.height < info.height);
+    assert!(crop.width < info.width() && crop.height < info.height());
     assert!(witness.next_frame().unwrap().unwrap().coding.is_none());
     let mut decoder = DecodeConfig::default()
         .job()
@@ -455,7 +460,7 @@ fn sink_accepts_padding_and_preserves_lifecycle_errors() {
                 .unwrap()
                 .is_some()
         );
-        for y in 0..info.height as usize {
+        for y in 0..info.height() as usize {
             assert_eq!(
                 &sink.bytes[y * sink.stride..y * sink.stride + info.row_bytes()],
                 &expected[y * info.row_bytes()..(y + 1) * info.row_bytes()]
@@ -488,7 +493,7 @@ fn sink_accepts_padding_and_preserves_lifecycle_errors() {
             .render_next_frame_to_sink(None, &mut sink)
             .err()
             .unwrap();
-        match error {
+        match error.decompose().0 {
             DecodeError::Sink(e) => assert_eq!(
                 e.downcast_ref::<std::io::Error>().unwrap().to_string(),
                 stage
@@ -533,7 +538,9 @@ fn job_and_per_call_cancellation_are_sticky() {
         let call = how_far::StopOnly::borrowed(&flag);
         let stop = per_call.then_some(&call as &dyn zencodec::Pulse);
         assert!(matches!(
-            decoder.render_next_frame(stop),
+            decoder
+                .render_next_frame(stop)
+                .map_err(|err| err.decompose().0),
             Err(DecodeError::Codec(Error::Cancelled))
         ));
         flag.0.store(false, Ordering::SeqCst);
@@ -550,7 +557,7 @@ fn limits_include_owned_input_sequence_totals_and_rounded_timeline() {
         ResourceLimits::none().with_max_input_bytes(file.len() as u64 - 1),
         ResourceLimits::none().with_max_frames(2),
         ResourceLimits::none()
-            .with_max_total_pixels(u64::from(info.width) * u64::from(info.height) * 3 - 1),
+            .with_max_total_pixels(u64::from(info.width()) * u64::from(info.height()) * 3 - 1),
         ResourceLimits::none().with_max_animation_ms(33),
         ResourceLimits::none().with_max_animation_ms(34),
         ResourceLimits::none().with_max_memory(1),
@@ -562,7 +569,10 @@ fn limits_include_owned_input_sequence_totals_and_rounded_timeline() {
             .with_limits(limits)
             .animation_frame_decoder(Cow::Borrowed(&file), &[])
         {
-            Err(e) => assert!(matches!(e, DecodeError::Codec(Error::TooLarge))),
+            Err(e) => assert!(matches!(
+                e.decompose().0,
+                DecodeError::Codec(Error::TooLarge)
+            )),
             Ok(mut decoder) => {
                 let error = loop {
                     match decoder.render_next_frame(None) {
@@ -571,7 +581,10 @@ fn limits_include_owned_input_sequence_totals_and_rounded_timeline() {
                         Err(e) => break e,
                     }
                 };
-                assert!(matches!(error, DecodeError::Codec(Error::TooLarge)));
+                assert!(matches!(
+                    error.decompose().0,
+                    DecodeError::Codec(Error::TooLarge)
+                ));
                 assert!(decoder.render_next_frame(None).is_err());
             }
         }
@@ -579,7 +592,7 @@ fn limits_include_owned_input_sequence_totals_and_rounded_timeline() {
     let limits = ResourceLimits::none()
         .with_max_input_bytes(file.len() as u64)
         .with_max_frames(3)
-        .with_max_total_pixels(u64::from(info.width) * u64::from(info.height) * 3)
+        .with_max_total_pixels(u64::from(info.width()) * u64::from(info.height()) * 3)
         .with_max_animation_ms(35)
         .with_max_memory(64 << 20);
     let mut decoder = DecodeConfig::default()
@@ -597,9 +610,14 @@ fn limits_include_owned_input_sequence_totals_and_rounded_timeline() {
         .job()
         .animation_frame_decoder(Cow::Owned(file), &[])
     {
-        Err(e) => assert!(matches!(e, DecodeError::Codec(Error::TooLarge))),
+        Err(e) => assert!(matches!(
+            e.decompose().0,
+            DecodeError::Codec(Error::TooLarge)
+        )),
         Ok(mut decoder) => assert!(matches!(
-            decoder.render_next_frame(None),
+            decoder
+                .render_next_frame(None)
+                .map_err(|err| err.decompose().0),
             Err(DecodeError::Codec(Error::TooLarge))
         )),
     }
@@ -625,7 +643,9 @@ fn admitted_work_is_cumulative_between_frames() {
         .unwrap();
     assert!(decoder.render_next_frame(None).unwrap().is_some());
     assert!(matches!(
-        decoder.render_next_frame(None),
+        decoder
+            .render_next_frame(None)
+            .map_err(|err| err.decompose().0),
         Err(DecodeError::Codec(Error::TooLarge))
     ));
     assert!(decoder.render_next_frame(None).is_err());
@@ -663,7 +683,8 @@ fn still_is_one_frame_and_pages_are_explicitly_unsupported() {
         assert!(matches!(
             DecodeConfig::default()
                 .job()
-                .animation_frame_decoder(Cow::Owned(file), &[]),
+                .animation_frame_decoder(Cow::Owned(file), &[])
+                .map_err(|err| err.decompose().0),
             Err(DecodeError::Codec(Error::Unsupported(_)))
         ));
     }
@@ -718,7 +739,8 @@ fn common_timing_preserves_full_native_u64_range() {
             DecodeConfig::default()
                 .job()
                 .with_limits(ResourceLimits::none().with_max_animation_ms(1))
-                .animation_frame_decoder(Cow::Borrowed(&file), &[]),
+                .animation_frame_decoder(Cow::Borrowed(&file), &[])
+                .map_err(|err| err.decompose().0),
             Err(DecodeError::Codec(Error::TooLarge))
         ));
     }

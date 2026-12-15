@@ -24,7 +24,7 @@ fn save(
     fs::write(dir.join(format!("{name}.imi")), file).unwrap();
     fs::write(dir.join(format!("{name}.raw")), expected).unwrap();
     rows.push(format!(r#"{{"name":"{name}","width":{},"height":{},"channels":"{:?}","sample":"{:?}","frames":{frames}}}"#,
-        info.width, info.height, info.channels, info.sample));
+        info.width(), info.height(), info.channels(), info.sample()));
 }
 
 fn main() {
@@ -110,7 +110,7 @@ pub fn generate(dir: &Path) {
             let mut quick = imij::ImiEncoderConfig::quick();
             quick = quick.with_quick(policy);
             quick = quick.tune_lossless(|t| {
-                t.stripe_rows = Some(5);
+                t.set_stripe_rows(Some(5));
             });
             quick = quick.with_column_groups(Some(13));
             let file = imij::add_pixel_checksum(
@@ -141,7 +141,7 @@ pub fn generate(dir: &Path) {
         AlphaMode::Undefined,
     ] {
         let mut info = ImageInfo::new(33, 17, Channels::Rgba, SampleType::U8);
-        info.alpha_mode = mode;
+        info.set_alpha_mode(mode);
         let mut pixels = raw(&info);
         if mode == AlphaMode::Opaque {
             for pixel in pixels.as_chunks_mut::<4>().0 {

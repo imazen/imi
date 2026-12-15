@@ -2,8 +2,6 @@
 //! take the frozen defaults, the quantizer scale, then the fields that
 //! differ from their defaults in presence-bit order. Bit 4 says a head
 //! record list follows the entropy tables (the head parser reads it).
-#[cfg(all(feature = "encode", not(feature = "std")))]
-use num_traits::Float as _;
 
 use super::*;
 

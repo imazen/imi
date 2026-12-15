@@ -446,19 +446,19 @@ fn adaptive_geometry_and_shared_lut_cache_roundtrip() {
     let meta = Metadata::default();
     let auto_enc = ImiEncoderConfig::lossless()
         .with_effort(7.5)
-        .encode_samples(ImageRef::new(&px, rb, &info), &meta)
+        .encode_samples_raw(ImageRef::new(&px, rb, &info), &meta)
         .unwrap();
     let fixed_enc = ImiEncoderConfig::lossless()
         .with_effort(7.5)
         .tune_lossless(|t| t.stripe_rows = Some(64))
-        .encode_samples(ImageRef::new(&px, rb, &info), &meta)
+        .encode_samples_raw(ImageRef::new(&px, rb, &info), &meta)
         .unwrap();
 
     // Verify 0-bit exact decode at 1 thread and 4 threads for both.
     for enc in [&auto_enc, &fixed_enc] {
         for threads in [1, 4] {
             let mut out = vec![0u8; px.len()];
-            crate::decode_into_threads(enc, &mut out, rb, threads).unwrap();
+            crate::v1::decode_into_threads(enc, &mut out, rb, threads).unwrap();
             assert_eq!(out, px, "exact lossless mismatch at {threads}t");
         }
     }
@@ -483,8 +483,8 @@ fn adaptive_geometry_and_shared_lut_cache_roundtrip() {
     }
     let enc2 = ImiEncoderConfig::lossless()
         .with_effort(7.5)
-        .encode_samples(ImageRef::new(&px2, rb, &info), &meta)
+        .encode_samples_raw(ImageRef::new(&px2, rb, &info), &meta)
         .unwrap();
-    let (_, dec2) = crate::decode(&enc2).unwrap();
+    let (_, dec2) = crate::v1::decode(&enc2).unwrap();
     assert_eq!(dec2, px2);
 }

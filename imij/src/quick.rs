@@ -475,9 +475,9 @@ mod tests {
     fn bounded_packets_reject_missing_excess_and_unknown_syntax() {
         // Six initially black RGB pixels, crossing the row boundary.
         let valid = file(&[1, 0xc5], true);
-        assert_eq!(crate::decode(&valid).unwrap().1, alloc::vec![0;18]);
+        assert_eq!(crate::v1::decode(&valid).unwrap().1, alloc::vec![0;18]);
         assert_eq!(
-            crate::decode(&file(&[1, 0xc5], false)).err(),
+            crate::v1::decode(&file(&[1, 0xc5], false)).err(),
             Some(Error::Corrupt(
                 "quick pixels without the feature quick_pixels"
             ))
@@ -493,7 +493,7 @@ mod tests {
             &[1, 0xc5, 0],
         ] {
             let bad = file(body, true);
-            assert!(crate::decode(&bad).is_err(), "{body:?}");
+            assert!(crate::v1::decode(&bad).is_err(), "{body:?}");
             match StreamDecoder::new(&bad) {
                 Err(_) => {}
                 Ok(mut stream) => {
@@ -511,11 +511,11 @@ mod tests {
             }
         }
         assert_eq!(
-            crate::decode(&file(&[2], true)).err(),
+            crate::v1::decode(&file(&[2], true)).err(),
             Some(Error::Corrupt("quick bit planes without declaration"))
         );
         assert_eq!(
-            crate::decode(&file(&[3], true)).err(),
+            crate::v1::decode(&file(&[3], true)).err(),
             Some(Error::Unsupported("quick unit mode"))
         );
     }
@@ -540,19 +540,19 @@ mod tests {
             .with(crate::Feature::QuickBitSmarts);
         let valid = [2, 2, 2, 2, 2, 10, 7, 0, 7, 1];
         let file = smart(&valid, 24, features);
-        assert_eq!(crate::decode(&file).unwrap().1, alloc::vec![10;18]);
+        assert_eq!(crate::v1::decode(&file).unwrap().1, alloc::vec![10;18]);
         for (flags, f) in [
             (16, features),
             (24, crate::Features::EMPTY.with(crate::Feature::QuickPixels)),
             (8, features),
         ] {
             assert!(matches!(
-                crate::decode(&smart(&valid, flags, f)),
+                crate::v1::decode(&smart(&valid, flags, f)),
                 Err(Error::Corrupt(_))
             ));
         }
         assert_eq!(
-            crate::decode(&smart(&[2, 1, 2, 2, 8, 2, 10, 2, 10], 24, features)).err(),
+            crate::v1::decode(&smart(&[2, 1, 2, 2, 8, 2, 10, 2, 10], 24, features)).err(),
             Some(Error::Unsupported("unsupported quick plane mode"))
         );
         for body in [
@@ -561,7 +561,7 @@ mod tests {
             &[2, 2, 2, 2, 2, 10, 2, 10, 2, 10, 0],
         ] {
             assert!(matches!(
-                crate::decode(&smart(body, 24, features)),
+                crate::v1::decode(&smart(body, 24, features)),
                 Err(Error::Corrupt(_))
             ));
         }

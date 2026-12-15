@@ -67,7 +67,7 @@ fn big_cbor_over_20mib_roundtrips_mode2_zstd_and_rejects_web_untrusted_o1() {
     rec.write_metadata(&info, &mut meta).unwrap();
 
     // Verify sMDT selected metadata_pack Mode 2 (Zstd) and compressed dramatically.
-    let smdt_chunk = meta.chunks.iter().find(|c| c.tag == *b"sMDT").unwrap();
+    let smdt_chunk = meta.chunks().iter().find(|c| c.tag == *b"sMDT").unwrap();
     assert!(
         smdt_chunk.data.len() < 4 << 20,
         "Mode 2 Zstd should shrink >20 MiB CBOR below 4 MiB, got {}",
@@ -95,12 +95,12 @@ fn big_cbor_over_20mib_roundtrips_mode2_zstd_and_rejects_web_untrusted_o1() {
     let truncated_after_header = &file[..64.min(file.len())];
     assert_eq!(
         web_session.decode(truncated_after_header),
-        Err(Error::TooLarge)
+        Err(Error::TooLarge.into())
     );
     let mut web_session2 = DecodeSession::new(
         DecodePolicy::default().with_security_profile(SecurityProfile::WebUntrusted),
     );
-    assert_eq!(web_session2.decode(&file), Err(Error::TooLarge));
+    assert_eq!(web_session2.decode(&file), Err(Error::TooLarge.into()));
 
     // Passes under SecurityProfile::LocalTrusted & Unbounded.
     for profile in [SecurityProfile::LocalTrusted, SecurityProfile::Unbounded] {
@@ -145,7 +145,7 @@ fn big_cbor_over_20mib_roundtrips_mode2_zstd_and_rejects_web_untrusted_o1() {
     }
 
     // Plain imij::probe uses safe default limits (16 MiB) and rejects in O(1) via HEADER_RESOURCE_HINT.
-    assert_eq!(imij::probe(&file), Err(Error::TooLarge));
+    assert_eq!(imij::probe(&file), Err(Error::TooLarge.into()));
 }
 
 #[test]
@@ -164,7 +164,7 @@ fn catg_v2_over_100k_entries_long_empty_nul_raw_bytes_and_planar() {
 
     let mut meta = Metadata::default();
     rec.write_metadata(&info, &mut meta).unwrap();
-    let catg = meta.chunks.iter().find(|c| c.tag == *b"cATG").unwrap();
+    let catg = meta.chunks().iter().find(|c| c.tag == *b"cATG").unwrap();
     assert_eq!(catg.data[0], 2, "must emit cATG v2");
     assert_eq!(catg.data[1], 1, "1 channel");
     // DenseUnsigned + Mode 2 Zstd compresses 105k entries + 120 KiB string tightly!
@@ -259,8 +259,8 @@ fn calb_v3_exact_64bit_bounds_bitwise_float_null_and_planar_mask_plane() {
     urec.calibration.push(ucal);
     let mut umeta = Metadata::default();
     urec.write_metadata(&u64_info, &mut umeta).unwrap();
-    assert_eq!(umeta.chunks[0].tag, *b"cALB");
-    assert_eq!(umeta.chunks[0].data[0], 3, "must emit cALB v3");
+    assert_eq!(umeta.chunks()[0].tag, *b"cALB");
+    assert_eq!(umeta.chunks()[0].data[0], 3, "must emit cALB v3");
     let uback = ScienceRecords::from_metadata(&u64_info, &umeta).unwrap();
     assert_eq!(uback, urec);
     let cal = &uback.calibration[0];
@@ -302,7 +302,7 @@ fn calb_v3_exact_64bit_bounds_bitwise_float_null_and_planar_mask_plane() {
     frec.calibration.push(fcal);
     let mut fmeta = Metadata::default();
     frec.write_metadata(&f32_info, &mut fmeta).unwrap();
-    assert_eq!(fmeta.chunks[0].data[0], 3);
+    assert_eq!(fmeta.chunks()[0].data[0], 3);
     let fpx: Vec<u8> = [
         1.5f32.to_bits(),
         computed_nan_bits,
@@ -420,11 +420,11 @@ fn deceptive_understated_resource_hint_and_zip_bomb_rejection() {
     ));
     let mut meta = Metadata::default();
     rec.write_metadata(&info, &mut meta).unwrap();
-    meta.resource_hint = Some(
+    meta.set_resource_hint(Some(
         ResourceHint::new()
             .with_total_metadata_raw_bytes(128) // Lie! Actual is 4096.
             .with_max_single_metadata_raw_bytes(128),
-    );
+    ));
     let deceptive_bytes_file = ImiEncoderConfig::lossless()
         .encode_samples(ImageRef::packed(&pixels, &info), &meta)
         .unwrap();
@@ -432,7 +432,9 @@ fn deceptive_understated_resource_hint_and_zip_bomb_rejection() {
         DecodePolicy::default().with_security_profile(SecurityProfile::LocalTrusted),
     );
     assert!(matches!(
-        session.decode(&deceptive_bytes_file),
+        session
+            .decode(&deceptive_bytes_file)
+            .map_err(|err| err.decompose().0),
         Err(Error::Corrupt(_))
     ));
 
@@ -451,7 +453,7 @@ fn deceptive_understated_resource_hint_and_zip_bomb_rejection() {
     ));
     let mut meta2 = Metadata::default();
     rec2.write_metadata(&info, &mut meta2).unwrap();
-    meta2.resource_hint = Some(ResourceHint::new().with_max_cbor_depth(3)); // Lie! Actual depth is 8.
+    meta2.set_resource_hint(Some(ResourceHint::new().with_max_cbor_depth(3))); // Lie! Actual depth is 8.
     let deceptive_depth_file = ImiEncoderConfig::lossless()
         .encode_samples(ImageRef::packed(&pixels, &info), &meta2)
         .unwrap();
@@ -459,7 +461,9 @@ fn deceptive_understated_resource_hint_and_zip_bomb_rejection() {
         DecodePolicy::default().with_security_profile(SecurityProfile::LocalTrusted),
     );
     assert!(matches!(
-        session2.decode(&deceptive_depth_file),
+        session2
+            .decode(&deceptive_depth_file)
+            .map_err(|err| err.decompose().0),
         Err(Error::Corrupt(_))
     ));
 
@@ -481,7 +485,7 @@ fn deceptive_understated_resource_hint_and_zip_bomb_rejection() {
     let mut web = DecodeSession::new(
         DecodePolicy::default().with_security_profile(SecurityProfile::WebUntrusted),
     );
-    assert_eq!(web.decode(&bomb_file), Err(Error::TooLarge));
+    assert_eq!(web.decode(&bomb_file), Err(Error::TooLarge.into()));
     // LocalTrusted allows it cleanly.
     let mut local = DecodeSession::new(
         DecodePolicy::default().with_security_profile(SecurityProfile::LocalTrusted),

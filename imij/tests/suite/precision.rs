@@ -31,7 +31,7 @@ fn push_sample(out: &mut Vec<u8>, value: u32, sample: SampleType) {
 
 fn check(info: &ImageInfo, tight: &[u8], cfg: &ImiEncoderConfig) {
     let row = info.row_bytes();
-    let height = info.height as usize;
+    let height = info.height() as usize;
     let stride = row + 3;
     let mut input = vec![0xd9; stride * height];
     for y in 0..height {
@@ -100,7 +100,7 @@ fn all_meaningful_integer_depths_with_independent_channels() {
         let info = ImageInfo::new(19, 11, Channels::Rgba, sample);
         for bits in 1..=depth {
             let mut tight = Vec::new();
-            for index in 0..info.width * info.height {
+            for index in 0..info.width() * info.height() {
                 for channel in 0..4 {
                     let n = [
                         bits,
@@ -134,16 +134,16 @@ fn all_meaningful_integer_depths_with_independent_channels() {
             let cfg = {
                 let mut cfg = imij::ImiEncoderConfig::default();
                 cfg = cfg.tune_lossless(|t| {
-                    t.stripe_rows = Some(3);
+                    t.set_stripe_rows(Some(3));
                 });
                 cfg = cfg.tune_lossless(|t| {
-                    t.lanes = Some(3);
+                    t.set_lanes(Some(3));
                 });
                 cfg = cfg.tune_lossless(|t| {
-                    t.predictor_mask = 1 << (bits % 7);
+                    t.set_predictor_mask(1 << (bits % 7));
                 });
                 cfg = cfg.tune_lossless(|t| {
-                    t.decor_mask = 1 << (bits % 4);
+                    t.set_decor_mask(1 << (bits % 4));
                 });
                 cfg
             }
@@ -165,7 +165,7 @@ fn floating_precision_and_special_patterns_are_storage_exact() {
         let info = ImageInfo::new(37, 9, Channels::GrayAlpha, sample);
         for meaningful_fraction in 0..=mantissa {
             let mut tight = Vec::new();
-            for i in 0..info.width * info.height * 2 {
+            for i in 0..info.width() * info.height() * 2 {
                 let exponent = match i % 5 {
                     0 => 0,
                     1 => 1,
@@ -185,10 +185,10 @@ fn floating_precision_and_special_patterns_are_storage_exact() {
                 &{
                     let mut cfg = imij::ImiEncoderConfig::default();
                     cfg = cfg.tune_lossless(|t| {
-                        t.stripe_rows = Some(3);
+                        t.set_stripe_rows(Some(3));
                     });
                     cfg = cfg.tune_lossless(|t| {
-                        t.lanes = Some(2);
+                        t.set_lanes(Some(2));
                     });
                     cfg
                 }
@@ -211,7 +211,7 @@ fn modular_color_residuals_keep_all_significant_bits() {
         };
         let info = ImageInfo::new(23, 13, Channels::Rgb, sample);
         let mut tight = Vec::new();
-        for i in 0..info.width * info.height {
+        for i in 0..info.width() * info.height() {
             for channel in 0..3 {
                 let value = match i % 7 {
                     0 => 0,
@@ -232,19 +232,19 @@ fn modular_color_residuals_keep_all_significant_bits() {
                 &{
                     let mut cfg = imij::ImiEncoderConfig::default();
                     cfg = cfg.tune_lossless(|t| {
-                        t.palette = false;
+                        t.set_palette(false);
                     });
                     cfg = cfg.tune_lossless(|t| {
-                        t.stripe_rows = Some(3);
+                        t.set_stripe_rows(Some(3));
                     });
                     cfg = cfg.tune_lossless(|t| {
-                        t.lanes = Some(3);
+                        t.set_lanes(Some(3));
                     });
                     cfg = cfg.tune_lossless(|t| {
-                        t.predictor_mask = 1 << 3;
+                        t.set_predictor_mask(1 << 3);
                     });
                     cfg = cfg.tune_lossless(|t| {
-                        t.decor_mask = 1 << decor;
+                        t.set_decor_mask(1 << decor);
                     });
                     cfg
                 }

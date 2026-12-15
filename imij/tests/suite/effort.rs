@@ -1,10 +1,10 @@
 use imij::{Channels, Error, ImageInfo, LossyColor, LossyEntropy, Metadata, SampleType, decode};
 
 fn pixels(info: &ImageInfo) -> Vec<u8> {
-    (0..info.width as usize * info.height as usize * info.channels.count())
+    (0..info.width() as usize * info.height() as usize * info.channels().count())
         .flat_map(|i| {
             let n = (i * 37 + (i / 71) * 19) as u8;
-            match info.sample {
+            match info.sample() {
                 SampleType::U8 => vec![n],
                 SampleType::U16 => (n as u16 * 257).to_ne_bytes().to_vec(),
                 SampleType::F16 => (0x3000 + n as u16 * 12).to_ne_bytes().to_vec(),
@@ -58,9 +58,9 @@ fn low_effort_matches_qualified_masks_and_retains_higher_efforts() {
                 let mut cfg = imij::ImiEncoderConfig::default();
                 cfg = cfg.with_effort(effort);
                 cfg = cfg.tune_lossless(|t| {
-                    t.stripe_rows = Some(3);
-                    t.allow_rans_v2 = false;
-                    t.allow_zstd_groups = false;
+                    t.set_stripe_rows(Some(3));
+                    t.set_allow_rans_v2(false);
+                    t.set_allow_zstd_groups(false);
                 });
                 cfg = cfg.with_column_groups(Some(32));
                 cfg
@@ -75,10 +75,10 @@ fn low_effort_matches_qualified_masks_and_retains_higher_efforts() {
                 let mut config = cfg.clone();
                 config = config.with_effort(10.0);
                 config = config.tune_lossless(|t| {
-                    t.predictor_mask = predictors;
+                    t.set_predictor_mask(predictors);
                 });
                 config = config.tune_lossless(|t| {
-                    t.decor_mask = decors;
+                    t.set_decor_mask(decors);
                 });
                 config
             };
@@ -124,10 +124,10 @@ fn effort_preserves_pixels_and_alpha() {
                     && matches!(entropy, LossyEntropy::RunLevel | LossyEntropy::SplitHuf);
                 let reference_effort = if trellis { 8.99 } else { 10.0 };
                 let mut cfg = imij::ImiEncoderConfig::lossy(85.0)
-                    .tune_lossy(|t| t.entropy = entropy)
+                    .tune_lossy(|t| t.set_entropy(entropy))
                     .with_effort(reference_effort);
                 cfg = cfg.tune_lossy(|t| {
-                    t.color = LossyColor::YCoCg;
+                    t.set_color(LossyColor::YCoCg);
                 });
                 cfg = cfg.with_column_groups(Some(16));
                 let reference = cfg
@@ -192,13 +192,13 @@ fn lossless_effort_respects_candidate_masks_and_threads() {
                 let mut cfg = imij::ImiEncoderConfig::default();
                 cfg = cfg.with_effort(effort);
                 cfg = cfg.tune_lossless(|t| {
-                    t.decor_mask = decor_mask;
+                    t.set_decor_mask(decor_mask);
                 });
                 cfg = cfg.tune_lossless(|t| {
-                    t.predictor_mask = predictor_mask;
+                    t.set_predictor_mask(predictor_mask);
                 });
                 cfg = cfg.tune_lossless(|t| {
-                    t.stripe_rows = Some(3);
+                    t.set_stripe_rows(Some(3));
                 });
                 cfg = cfg.with_column_groups(Some(32));
                 cfg
@@ -232,7 +232,8 @@ fn invalid_effort_is_rejected_before_reading_pixels() {
             cfg.encode_samples(
                 imij::ImageRef::new(&[], info.row_bytes(), &info),
                 &Metadata::default()
-            ),
+            )
+            .map_err(|err| err.decompose().0),
             Err(Error::InvalidInput(_))
         ));
         let cfg = imij::ImiEncoderConfig::lossy(85.0).with_effort(effort);
@@ -240,7 +241,8 @@ fn invalid_effort_is_rejected_before_reading_pixels() {
             cfg.encode_samples(
                 imij::ImageRef::new(&[], info.row_bytes(), &info),
                 &Metadata::default()
-            ),
+            )
+            .map_err(|err| err.decompose().0),
             Err(Error::InvalidInput(_))
         ));
     }

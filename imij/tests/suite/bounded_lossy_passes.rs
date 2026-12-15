@@ -14,11 +14,11 @@ use imij::{Channels, DecodeSpeed, ImageInfo, ImiEncoderConfig, Metadata, SampleT
 /// and text-like strokes.
 fn graphic(info: &ImageInfo) -> Vec<u8> {
     let (w, h, n) = (
-        info.width as usize,
-        info.height as usize,
-        info.channels.count(),
+        info.width() as usize,
+        info.height() as usize,
+        info.channels().count(),
     );
-    let bps = info.sample.bytes();
+    let bps = info.sample().bytes();
     let mut out = vec![0u8; w * h * n * bps];
     for y in 0..h {
         for x in 0..w {
@@ -43,8 +43,8 @@ fn graphic(info: &ImageInfo) -> Vec<u8> {
 
 /// A smooth horizontal 8-bit gradient: no block qualifies as exact.
 fn gradient(info: &ImageInfo) -> Vec<u8> {
-    let (w, n) = (info.width as usize, info.channels.count());
-    (0..w * info.height as usize * n)
+    let (w, n) = (info.width() as usize, info.channels().count());
+    (0..w * info.height() as usize * n)
         .map(|i| ((i / n) % w * 200 / w) as u8)
         .collect()
 }
@@ -169,7 +169,7 @@ fn drive(info: &ImageInfo, src: &[u8], mut s: BoundedLossySession) -> Run {
                 .filter(|(p, _, _)| p == pass)
                 .map(|(_, _, n)| n)
                 .sum::<u32>(),
-            info.height
+            info.height()
         );
     }
     r
@@ -211,7 +211,7 @@ fn planned_passes_bound_every_encode_and_content_reaches_both_ends() {
     // More than 64 Ki pixels: bounded trellis efforts refuse smaller images.
     let trellis = ImageInfo::new(320, 240, Channels::Rgb, SampleType::U16);
     let fast = ImiEncoderConfig::lossy(70.0).with_decode_speed(DecodeSpeed::Fast);
-    let exact = fast.clone().tune_lossy(|t| t.exact_blocks = Some(1.5));
+    let exact = fast.clone().tune_lossy(|t| t.set_exact_blocks(Some(1.5)));
     let compact = ImiEncoderConfig::lossy(70.0).with_decode_speed(DecodeSpeed::Compact);
 
     // No exact blocks (off on these tiers, or not 8-bit) and no lab rate
@@ -238,7 +238,7 @@ fn planned_passes_bound_every_encode_and_content_reaches_both_ends() {
     for (name, info, cfg) in &fixed {
         let r = run(info, &graphic(info), cfg);
         assert_eq!(r.planned.min, r.planned.max, "{name}: {:?}", r.planned);
-        assert_eq!(check(name, &r, info.height), r.planned.min, "{name}");
+        assert_eq!(check(name, &r, info.height()), r.planned.min, "{name}");
         if name.starts_with("trellis") {
             assert!(r.passes.iter().any(|&p| p >= 10), "{name}: {:?}", r.passes);
         }
@@ -249,7 +249,7 @@ fn planned_passes_bound_every_encode_and_content_reaches_both_ends() {
     // stays within the plan.
     for content in [graphic(&rgb), gradient(&rgb)] {
         let r = run(&rgb, &content, &compact);
-        check("compact", &r, rgb.height);
+        check("compact", &r, rgb.height());
     }
 
     // Exact blocks on a tier whose DC stripes fit a work band: the nested
@@ -263,12 +263,12 @@ fn planned_passes_bound_every_encode_and_content_reaches_both_ends() {
     );
     assert_eq!(selected.planned.max, selected.planned.min + 1);
     assert_eq!(
-        check("exact, graphic", &selected, rgb.height),
+        check("exact, graphic", &selected, rgb.height()),
         selected.planned.max
     );
     assert!(selected.passes.contains(&3), "{:?}", selected.passes);
     assert_eq!(
-        check("exact, gradient", &none, rgb.height),
+        check("exact, gradient", &none, rgb.height()),
         none.planned.min
     );
     assert!(!none.passes.contains(&3), "{:?}", none.passes);
@@ -289,8 +289,8 @@ fn single_source_traversal_is_planned_for_plain_and_budgeted_streaming() {
                             .with_checksum(true)
                             .with_column_groups(columns)
                             .tune_lossy(|t| {
-                                t.stripe_block_rows = stripe;
-                                t.entropy = entropy;
+                                t.set_stripe_block_rows(stripe);
+                                t.set_entropy(entropy);
                             });
                         let src = graphic(&info);
                         for budgeted in [false, true] {
@@ -316,10 +316,10 @@ fn single_source_traversal_is_planned_for_plain_and_budgeted_streaming() {
                             .unwrap();
                             let r = drive(&info, &src, session);
                             assert_eq!((r.planned.min, r.planned.max), (1, 1));
-                            assert_eq!(r.planned.band_rows, (stripe * 8).min(info.height));
+                            assert_eq!(r.planned.band_rows, (stripe * 8).min(info.height()));
                             assert_eq!(r.passes, [2], "native pass label is not pass count");
                             assert!(r.last_analysis_rows.is_none());
-                            assert_eq!(check("single-pass", &r, info.height), 1);
+                            assert_eq!(check("single-pass", &r, info.height()), 1);
                         }
                     }
                 }
@@ -342,16 +342,16 @@ fn retained_native_plan_keeps_declaration_metadata_and_lowered_configuration() {
         let src = graphic(&info);
         let metadata = {
             let mut _m = Metadata::default();
-            _m.xmp = Some(b"<xmp>retained plan</xmp>".to_vec());
+            _m.set_xmp(Some(b"<xmp>retained plan</xmp>".to_vec()));
             _m
         };
         let original_metadata = metadata.clone();
-        let metadata_pointer = metadata.xmp.as_ref().unwrap().as_ptr();
+        let metadata_pointer = metadata.xmp().as_ref().unwrap().as_ptr();
         let plan = BoundedLossyPlan::new(info.clone(), metadata, &cfg, 64 << 20).unwrap();
         assert_eq!(plan.info(), &info);
         assert_eq!(plan.metadata(), &original_metadata);
         assert_eq!(
-            plan.metadata().xmp.as_ref().unwrap().as_ptr(),
+            plan.metadata().xmp().as_ref().unwrap().as_ptr(),
             metadata_pointer,
             "native preparation moves metadata without cloning its payload"
         );

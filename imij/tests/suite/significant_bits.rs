@@ -24,10 +24,10 @@ fn all_unsigned_depths_preserve_ranges_and_normalized_white() {
             for color in [LossyColor::YCoCg, LossyColor::Xyb] {
                 let mut cfg = imij::ImiEncoderConfig::lossy(116.0);
                 cfg = cfg.tune_lossy(|t| {
-                    t.color = color;
+                    t.set_color(color);
                 });
                 cfg = cfg.tune_lossy(|t| {
-                    t.compact_streams = true;
+                    t.set_compact_streams(true);
                 });
                 // Flat white must remain white independent of source storage width.
                 let pixels: Vec<u8> = (0..17 * 9 * 3)
@@ -72,7 +72,7 @@ fn mixed_ranges_hdr_alpha_strides_threads_and_streaming() {
             let mut info = ImageInfo::new(19, 17, Channels::Rgba, SampleType::U16)
                 .with_significant_bits(&bits)
                 .unwrap();
-            info.cicp = cicp;
+            info.set_cicp(cicp);
             let stride = info.row_bytes() + 7;
             let mut input = vec![0xab; stride * 17];
             for y in 0..17 {
@@ -91,10 +91,10 @@ fn mixed_ranges_hdr_alpha_strides_threads_and_streaming() {
             for color in [LossyColor::Xyb, LossyColor::YCoCg] {
                 let mut cfg = imij::ImiEncoderConfig::lossy(100.0);
                 cfg = cfg.tune_lossy(|t| {
-                    t.color = color;
+                    t.set_color(color);
                 });
                 cfg = cfg.tune_lossy(|t| {
-                    t.compact_streams = true;
+                    t.set_compact_streams(true);
                 });
                 cfg = cfg.with_column_groups(Some(16));
                 let file = cfg
@@ -160,8 +160,8 @@ fn declaration_never_silently_discards_storage_bits() {
     );
     let file = imij::ImiEncoderConfig::default()
         .tune_lossless(|t| {
-            t.allow_rans_v2 = false;
-            t.allow_zstd_groups = false;
+            t.set_allow_rans_v2(false);
+            t.set_allow_zstd_groups(false);
         })
         .encode_samples(
             imij::ImageRef::new(&pixels, info.row_bytes(), &info),
@@ -226,7 +226,7 @@ fn full_width_declarations_preserve_existing_bytes() {
         let pixels = vec![7; info.checked_buffer_len().unwrap()];
         for compact in [false, true] {
             let cfg =
-                imij::ImiEncoderConfig::lossy(80.0).tune_lossy(|t| t.compact_streams = compact);
+                imij::ImiEncoderConfig::lossy(80.0).tune_lossy(|t| t.set_compact_streams(compact));
             assert_eq!(
                 cfg.encode_samples(
                     imij::ImageRef::new(&pixels, info.row_bytes(), &info),
@@ -264,26 +264,34 @@ fn forged_float_precision_and_unknown_custom_transfer_are_rejected() {
         assert!(imij::header(&file).is_ok());
         for bits in [1, depth - 1] {
             file[14] = bits;
-            assert!(matches!(imij::header(&file), Err(imij::Error::Corrupt(_))));
+            assert!(matches!(
+                imij::header(&file).map_err(|err| err.decompose().0),
+                Err(imij::Error::Corrupt(_))
+            ));
             assert!(imij::decode(&file).is_err());
         }
     }
     for sample in [SampleType::U8, SampleType::U16] {
-        let mut info = ImageInfo::new(8, 8, Channels::Rgb, sample)
+        let info = ImageInfo::new(8, 8, Channels::Rgb, sample)
             .with_significant_bits(&[7; 3])
             .unwrap();
-        info.cicp.transfer_characteristics = 255;
+        let mut info = info;
+        let mut cicp = info.cicp();
+        cicp.transfer_characteristics = 255;
+        info.set_cicp(cicp);
         let pixels = vec![0; info.checked_buffer_len().unwrap()];
         assert!(matches!(
-            imij::ImiEncoderConfig::lossy(90.0).encode_samples(
-                imij::ImageRef::new(&pixels, info.row_bytes(), &info),
-                &Metadata::default()
-            ),
+            imij::ImiEncoderConfig::lossy(90.0)
+                .encode_samples(
+                    imij::ImageRef::new(&pixels, info.row_bytes(), &info),
+                    &Metadata::default()
+                )
+                .map_err(|err| err.decompose().0),
             Err(imij::Error::Unsupported(_))
         ));
         let mut cfg = imij::ImiEncoderConfig::lossy(90.0);
         cfg = cfg.tune_lossy(|t| {
-            t.color = LossyColor::YCoCg;
+            t.set_color(LossyColor::YCoCg);
         });
         let file = cfg
             .encode_samples(
@@ -311,7 +319,7 @@ fn gray_alpha_ranges_and_precision_aware_pages_and_animation() {
     for color in [LossyColor::Xyb, LossyColor::YCoCg] {
         let mut cfg = imij::ImiEncoderConfig::lossy(100.0);
         cfg = cfg.tune_lossy(|t| {
-            t.color = color;
+            t.set_color(color);
         });
         let file = cfg
             .encode_samples(
@@ -401,7 +409,7 @@ fn lossy_precision_animation_preserves_unchanged_blocks_and_pool_parity() {
     let mut info = ImageInfo::new(40, 24, Channels::Rgb, SampleType::U16)
         .with_significant_bits(&[9, 11, 13])
         .unwrap();
-    info.cicp = Cicp::BT2100_PQ;
+    info.set_cicp(Cicp::BT2100_PQ);
     let original: Vec<u8> = (0..40 * 24)
         .flat_map(|i| {
             [
@@ -427,7 +435,7 @@ fn lossy_precision_animation_preserves_unchanged_blocks_and_pool_parity() {
     for color in [LossyColor::Xyb, LossyColor::YCoCg] {
         let mut cfg = imij::ImiEncoderConfig::lossy(90.0);
         cfg = cfg.tune_lossy(|t| {
-            t.color = color;
+            t.set_color(color);
         });
         let mut encoder =
             FrameEncoder::animation(info.clone(), Metadata::default(), FrameConfig::new(cfg));

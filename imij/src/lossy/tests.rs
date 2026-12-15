@@ -5,11 +5,11 @@ use alloc::vec::Vec;
 // has no public threaded entry point; its scalar/SIMD checks still run here.
 fn decode_test_pool(data: &[u8], out: &mut [u8], stride: usize, threads: usize) {
     #[cfg(feature = "std")]
-    crate::decode_into_threads(data, out, stride, threads).unwrap();
+    crate::v1::decode_into_threads(data, out, stride, threads).unwrap();
     #[cfg(not(feature = "std"))]
     {
         let _ = threads;
-        crate::decode_into(data, out, stride).unwrap();
+        crate::v1::decode_into(data, out, stride).unwrap();
     }
 }
 
@@ -67,7 +67,7 @@ fn roundtrip(w: u32, h: u32, cfg: &LossyConfig) -> (Vec<u8>, Vec<u8>, usize) {
     let px = test_image(w, h, w * 31 + h);
     let info = ImageInfo::new(w, h, Channels::Rgb, SampleType::U8);
     let enc = encode_lossy(&px, w as usize * 3, &info, &Metadata::default(), cfg).unwrap();
-    let (di, out) = crate::decode(&enc).unwrap();
+    let (di, out) = crate::v1::decode(&enc).unwrap();
     assert_eq!(di.width, w);
     assert_eq!(di.height, h);
     (px, out, enc.len())
@@ -137,9 +137,9 @@ fn threads_do_not_change_output() {
             }
             #[cfg(feature = "std")]
             {
-                let (_, d1) = crate::decode(&e1).unwrap();
+                let (_, d1) = crate::v1::decode(&e1).unwrap();
                 let mut d4 = vec![0u8; d1.len()];
-                crate::decode_into_threads(&e1, &mut d4, info.row_bytes(), 4).unwrap();
+                crate::v1::decode_into_threads(&e1, &mut d4, info.row_bytes(), 4).unwrap();
                 assert_eq!(d1, d4);
             }
         }
@@ -170,21 +170,22 @@ fn corrupt_streams_do_not_panic() {
         if i % 7 == 0 {
             d.truncate((s as usize >> 3) % d.len());
         }
-        let _ = crate::decode(&d);
+        let _ = crate::v1::decode(&d);
     }
 }
 
 /// Decodes with the kernels and with the scalar reference.
 pub(crate) fn both(enc: &[u8]) -> (Result<Vec<u8>, Error>, Result<Vec<u8>, Error>) {
     {
-        let a = crate::decode(enc).map(|(_, px)| px);
+        let a = crate::v1::decode(enc).map(|(_, px)| px);
         let b = (|| -> Result<Vec<u8>, Error> {
-            let mut sd = crate::StreamDecoder::new(enc)?;
+            let mut sd = crate::StreamDecoder::new(enc).map_err(|err| err.decompose().0)?;
             let info = sd.info().clone();
             let rb = info.row_bytes();
             let mut out = vec![0u8; info.checked_buffer_len().ok_or(Error::TooLarge)?];
             for y in 0..info.height as usize {
-                sd.next_row(&mut out[y * rb..(y + 1) * rb])?;
+                sd.next_row(&mut out[y * rb..(y + 1) * rb])
+                    .map_err(|err| err.decompose().0)?;
             }
             Ok(out)
         })();
@@ -326,7 +327,7 @@ fn sixteen_bit_roundtrip() {
             ) else {
                 continue;
             };
-            let (di, out) = crate::decode(&enc).unwrap();
+            let (di, out) = crate::v1::decode(&enc).unwrap();
             assert_eq!(di.sample, SampleType::U16);
             let p = ssim2_16(&px, &out, w);
             // Monotone in q, except 1x1: one DC sample per channel, where
@@ -415,7 +416,7 @@ fn float_linear_roundtrip() {
                 &LossyConfig::new(q),
             )
             .unwrap();
-            let (di, out) = crate::decode(&enc).unwrap();
+            let (di, out) = crate::v1::decode(&enc).unwrap();
             assert_eq!(di.sample, sample);
             let dec: Vec<f32> = match sample {
                 SampleType::F32 => out
@@ -471,7 +472,7 @@ fn stream_matches_full_decode() {
                 .with_color(color)
                 .with_stripe_block_rows(sb);
             let enc = encode_lossy(&px, rb, &info, &Metadata::default(), &cfg).unwrap();
-            let (_, full) = crate::decode(&enc).unwrap();
+            let (_, full) = crate::v1::decode(&enc).unwrap();
             let mut sd = crate::StreamDecoder::new(&enc).unwrap();
             let mut row = vec![0u8; rb];
             let mut y = 0;
@@ -545,7 +546,7 @@ fn gray_and_alpha_layouts() {
                 &LossyConfig::new(95.0),
             )
             .unwrap();
-            let (di, out) = crate::decode(&enc).unwrap();
+            let (di, out) = crate::v1::decode(&enc).unwrap();
             assert_eq!((di.channels, di.sample), (ch, sample));
             // Alpha is lossless.
             if ch.has_alpha() {
@@ -595,7 +596,7 @@ fn adaptive_quantization() {
         let f = crate::lossy::v4::LossyFile::open(&enc, limits, &session).unwrap();
         assert!(f.has_aq());
     }
-    let (_, out) = crate::decode(&enc).unwrap();
+    let (_, out) = crate::v1::decode(&enc).unwrap();
     let p = ssim2(&px, &out, w, 3);
     assert!(p > 70.0, "aq: ssim2 {p}");
     let (a, b) = both(&enc);
@@ -655,10 +656,10 @@ fn entropy_modes_match_run_level() {
                 let Some(rl) = enc(LossyEntropy::RunLevel) else {
                     continue;
                 };
-                let a = crate::decode(&rl).unwrap().1;
+                let a = crate::v1::decode(&rl).unwrap().1;
                 let mode = LossyEntropy::SplitHuf;
                 let pk = enc(mode).unwrap();
-                let b = crate::decode(&pk).unwrap().1;
+                let b = crate::v1::decode(&pk).unwrap().1;
                 assert_eq!(a, b, "{w}x{h} {st:?} {color:?} q{q} {mode:?}");
                 let (s, r) = both(&pk);
                 assert_eq!(
@@ -709,7 +710,7 @@ fn corrupt_streams_case(mode: LossyEntropy) {
         if let (Ok(a), Ok(b)) = (a, b) {
             assert_eq!(a, b);
         }
-        let _ = crate::decode(&d);
+        let _ = crate::v1::decode(&d);
     }
 }
 
@@ -918,12 +919,12 @@ fn dc_group_split_agrees() {
         let info = ImageInfo::new(w, h, Channels::Rgb, SampleType::U8);
         let cfg = LossyConfig::new(80.0).with_stripe_block_rows(sb);
         let enc = encode_lossy(&px, w as usize * 3, &info, &Metadata::default(), &cfg).unwrap();
-        let (_, want) = crate::decode(&enc).unwrap();
+        let (_, want) = crate::v1::decode(&enc).unwrap();
         for split in [0usize, 1, 2, 3, 4] {
             super::set_dc_split(split);
             for threads in [2, 5, 12] {
                 let mut got = vec![0u8; want.len()];
-                crate::decode_into_threads(&enc, &mut got, w as usize * 3, threads).unwrap();
+                crate::v1::decode_into_threads(&enc, &mut got, w as usize * 3, threads).unwrap();
                 assert!(
                     got == want,
                     "{w}x{h} sb {sb} split {split} threads {threads}"
@@ -979,7 +980,7 @@ fn column_groups_same_pixels() {
                 else {
                     continue;
                 };
-                let (_, want) = crate::decode(&plain).unwrap();
+                let (_, want) = crate::v1::decode(&plain).unwrap();
                 for gcols in [8u32, 64, 96, 200] {
                     let mut cg = cfg.clone();
                     cg.column_groups = Some(gcols);
@@ -994,7 +995,7 @@ fn column_groups_same_pixels() {
                     }
                     assert!(stream_decode(&enc).unwrap() == want, "{what}: stream");
                     let mut got = Vec::new();
-                    crate::decode_reader(&enc[..], &crate::Limits::DEFAULT, |_, _, r| {
+                    crate::read::decode_reader(&enc[..], &crate::Limits::DEFAULT, |_, _, r| {
                         got.extend_from_slice(r);
                         Ok(())
                     })
@@ -1022,10 +1023,10 @@ fn column_groups_same_pixels() {
 fn decode_ways(enc: &[u8], simd: bool, threads: usize) -> Result<Vec<u8>, Error> {
     {
         let _ = simd;
-        let info = crate::header(enc)?.info;
+        let info = crate::v1::header(enc)?.info;
         let mut out = vec![0u8; info.checked_buffer_len().ok_or(Error::TooLarge)?];
         let rb = info.row_bytes();
-        crate::decode_into_threads(enc, &mut out, rb, threads)?;
+        crate::v1::decode_into_threads(enc, &mut out, rb, threads)?;
         Ok(out)
     }
 }
@@ -1033,12 +1034,13 @@ fn decode_ways(enc: &[u8], simd: bool, threads: usize) -> Result<Vec<u8>, Error>
 #[cfg(feature = "std")]
 fn stream_decode(enc: &[u8]) -> Result<Vec<u8>, Error> {
     {
-        let mut sd = crate::StreamDecoder::new(enc)?;
+        let mut sd = crate::StreamDecoder::new(enc).map_err(|err| err.decompose().0)?;
         let info = sd.info().clone();
         let rb = info.row_bytes();
         let mut out = vec![0u8; rb * info.height as usize];
         for y in 0..info.height as usize {
-            sd.next_row(&mut out[y * rb..(y + 1) * rb])?;
+            sd.next_row(&mut out[y * rb..(y + 1) * rb])
+                .map_err(|err| err.decompose().0)?;
         }
         Ok(out)
     }
@@ -1064,8 +1066,8 @@ fn column_groups_automatic() {
     let none = encode_lossy(&px, w as usize * 3, &info, &Metadata::default(), &c0).unwrap();
     assert!(auto != none);
     assert_eq!(
-        crate::decode(&auto).unwrap().1,
-        crate::decode(&none).unwrap().1
+        crate::v1::decode(&auto).unwrap().1,
+        crate::v1::decode(&none).unwrap().1
     );
 }
 
@@ -1137,7 +1139,7 @@ fn automatic_stripes_cap_stripe_area_per_decode_tier() {
             "300 wide: 64-row stripes (8 block rows)"
         );
     }
-    assert_eq!(crate::decode(&file).unwrap().1.len(), px.len());
+    assert_eq!(crate::v1::decode(&file).unwrap().1.len(), px.len());
 }
 
 /// LAB: jpegli's field as an AQ map (`aq_field`): codes reach the DC
@@ -1263,12 +1265,12 @@ fn caller_aq_map() {
             .with_color(color)
             .with_stripe_block_rows(2);
         let plain = enc(&base).unwrap();
-        let (_, plain_px) = crate::decode(&plain).unwrap();
+        let (_, plain_px) = crate::v1::decode(&plain).unwrap();
         let mut unit = base.clone();
         unit.aq_map = Some(vec![64u8; bw * bh].into());
         let unit = enc(&unit).unwrap();
         assert!(unit.len() > plain.len());
-        assert_eq!(crate::decode(&unit).unwrap().1, plain_px, "{color:?}");
+        assert_eq!(crate::v1::decode(&unit).unwrap().1, plain_px, "{color:?}");
         let map: Vec<u8> = (0..bw * bh)
             .map(|i| [32u8, 45, 64, 91, 128, 200][i * 7 % 6])
             .collect();
@@ -1287,12 +1289,12 @@ fn caller_aq_map() {
         let (a, b) = both(&file);
         assert_eq!(a.unwrap(), b.unwrap());
         // Finer steps where the map is below 64 cost bytes and buy fidelity.
-        let (_, out) = crate::decode(&file).unwrap();
+        let (_, out) = crate::v1::decode(&file).unwrap();
         let mut fine = base.clone();
         fine.aq_map = Some(vec![32u8; bw * bh].into());
         let fine = enc(&fine).unwrap();
         assert!(fine.len() > unit.len());
-        let (_, fine_px) = crate::decode(&fine).unwrap();
+        let (_, fine_px) = crate::v1::decode(&fine).unwrap();
         assert!(ssim2(&px, &fine_px, w, 3) > ssim2(&px, &plain_px, w, 3));
         assert!(ssim2(&px, &out, w, 3) > 30.0);
     }
@@ -1598,7 +1600,7 @@ fn signalled_color_transform_decodes_on_every_route() {
     let rb = info.row_bytes();
     let base = LossyConfig::new(70.0).with_color(LossyColor::YCoCg);
     let plain = encode_lossy(&px, rb, &info, &Metadata::default(), &base).unwrap();
-    let plain_px = crate::decode(&plain).unwrap().1;
+    let plain_px = crate::v1::decode(&plain).unwrap().1;
     let configs: Vec<(alloc::string::String, LossyConfig)> = Vec::new();
     #[cfg(feature = "lab")]
     let configs = {
@@ -1816,7 +1818,7 @@ fn freq_zero_bias_and_adaptive_partitions_roundtrip_all_modes_and_efforts() {
             let (d, s) = (d.unwrap(), s.unwrap());
             assert_eq!(d, s, "SIMD and scalar must match on {ent:?} e{effort}");
             let mut mt = vec![0u8; d.len()];
-            crate::decode_into_threads(&encoded, &mut mt, info.row_bytes(), 4).unwrap();
+            crate::v1::decode_into_threads(&encoded, &mut mt, info.row_bytes(), 4).unwrap();
             assert_eq!(mt, d, "4-thread decode must match on {ent:?} e{effort}");
         }
     }
@@ -1873,7 +1875,7 @@ fn raw_channel_identity_lossy_and_near_lossless_raw_channels_roundtrip() {
         &near_cfg,
     )
     .unwrap();
-    let (_di, near_dec) = crate::decode(&near_bytes).unwrap();
+    let (_di, near_dec) = crate::v1::decode(&near_bytes).unwrap();
     for (&a, &b) in px.iter().zip(near_dec.iter()) {
         assert!(
             a.abs_diff(b) <= 2,

@@ -148,6 +148,15 @@ impl Admission for Budget {
         })
     }
 
+    fn metadata_limits(&self) -> Option<crate::MetadataLimits> {
+        self.session
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .session
+            .admission()
+            .metadata_limits()
+    }
+
     fn chunk(&self, tag: [u8; 4], payload: &[u8]) -> Result<(), Error> {
         self.with(|session| {
             RequestAdmission {
@@ -171,7 +180,9 @@ impl Admission for Budget {
         check();
         coding_profile(header: &crate::Header);
 
+        resource_hint(hint: &crate::ResourceHint);
         chunk_start();
+        metadata_buffer(encoded: u64, retained: u128);
 
         model();
         ac_models(models:u128);

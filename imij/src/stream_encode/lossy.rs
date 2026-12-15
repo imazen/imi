@@ -264,16 +264,16 @@ impl BoundedLossyPlan {
     }
 }
 
-/// [`encode_lossy_bounded`] without I/O: a state machine that asks its caller
+/// [`crate::v4::encode_lossy_bounded`] without I/O: a state machine that asks its caller
 /// for every source band, output write and scratch access, so it runs over
 /// any transport (async runtimes, browser workers, remote storage) without
-/// threads or blocking. The bytes are those [`encode_lossy_bounded`] writes
+/// threads or blocking. The bytes are those [`crate::v4::encode_lossy_bounded`] writes
 /// for the same arguments.
 ///
 /// Call [`Self::step`] until it returns [`BoundedLossyStep::Done`]; handle
 /// each step before the next call. Progress is the `y0` of `Rows` steps;
 /// to cancel, stop stepping and drop the session. Working memory is that of
-/// [`encode_lossy_bounded`] plus one request buffer (a band's rows or one
+/// [`crate::v4::encode_lossy_bounded`] plus one request buffer (a band's rows or one
 /// record). The session is `Send`: handle the current request and end its
 /// borrow before moving the owner to another thread. This adds no worker bridge.
 pub struct BoundedLossySession {

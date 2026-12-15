@@ -41,9 +41,9 @@ fn main() {
                 .with_effort(effort)
                 .with_threads(threads);
             cfg = cfg.tune_lossy(|t| {
-                t.lab.switches = imij::LossyLabSwitches::defaults();
+                t.lab_mut().switches = imij::LossyLabSwitches::defaults();
             });
-            cfg = cfg.tune_lossy(|t| t.lab.switches.superblocks = sb);
+            cfg = cfg.tune_lossy(|t| t.lab_mut().switches.superblocks = sb);
             let mut best = f64::INFINITY;
             let mut file = Vec::new();
             for _ in 0..reps {

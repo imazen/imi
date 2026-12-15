@@ -455,10 +455,23 @@ impl ImiEncoderConfig {
     /// pixels' color context is embedded when `meta` has none. For
     /// cancellation, progress, resource limits and streaming output use the
     /// zencodec job: `config.job()`.
-    pub fn encode(&self, pixels: &PixelView<'_>, meta: &Metadata) -> Result<Vec<u8>, Error> {
+    pub fn encode(
+        &self,
+        pixels: &PixelView<'_>,
+        meta: &Metadata,
+    ) -> Result<Vec<u8>, crate::At<Error>> {
+        self.encode_raw(pixels, meta)
+            .map_err(|error| error.traced())
+    }
+
+    pub(crate) fn encode_raw(
+        &self,
+        pixels: &PixelView<'_>,
+        meta: &Metadata,
+    ) -> Result<Vec<u8>, Error> {
         let (info, meta) = crate::codec::native_description(pixels, meta)?;
         let (bytes, stride) = pixels.to_strided_bytes().map_err(|_| Error::TooLarge)?;
-        self.encode_samples(ImageRef::new(&bytes, stride, &info), &meta)
+        self.encode_samples_raw(ImageRef::new(&bytes, stride, &info), &meta)
     }
 
     /// [`Self::encode`] plus preview layers (for example a 50% downscale
@@ -466,6 +479,16 @@ impl ImiEncoderConfig {
     /// main image so a reader can show it from a prefix of the file.
     /// Previews are coded with the lossless coder.
     pub fn encode_with_previews(
+        &self,
+        pixels: &PixelView<'_>,
+        meta: &Metadata,
+        previews: &[PixelView<'_>],
+    ) -> Result<Vec<u8>, crate::At<Error>> {
+        self.encode_with_previews_raw(pixels, meta, previews)
+            .map_err(|error| error.traced())
+    }
+
+    pub(crate) fn encode_with_previews_raw(
         &self,
         pixels: &PixelView<'_>,
         meta: &Metadata,
@@ -486,12 +509,25 @@ impl ImiEncoderConfig {
             .zip(&infos)
             .map(|((b, s), i)| ImageRef::new(b, *s, i))
             .collect();
-        self.encode_samples_with_previews(ImageRef::new(&bytes, stride, &info), &meta, &views)
+        self.encode_samples_with_previews_raw(ImageRef::new(&bytes, stride, &info), &meta, &views)
     }
 
     /// [`Self::encode`] for raw samples described by an [`ImageInfo`].
-    pub fn encode_samples(&self, image: ImageRef<'_>, meta: &Metadata) -> Result<Vec<u8>, Error> {
-        self.encode_samples_with_progress(image, meta, &how_far::NoPulse)
+    pub fn encode_samples(
+        &self,
+        image: ImageRef<'_>,
+        meta: &Metadata,
+    ) -> Result<Vec<u8>, crate::At<Error>> {
+        self.encode_samples_raw(image, meta)
+            .map_err(|error| error.traced())
+    }
+
+    pub(crate) fn encode_samples_raw(
+        &self,
+        image: ImageRef<'_>,
+        meta: &Metadata,
+    ) -> Result<Vec<u8>, Error> {
+        self.encode_samples_with_progress_raw(image, meta, &how_far::NoPulse)
     }
 
     /// Encode an exact V4 image with checked per-channel float guarantees.
@@ -502,10 +538,20 @@ impl ImiEncoderConfig {
         image: ImageRef<'_>,
         meta: &Metadata,
         guarantees: [crate::FloatGuarantees; 4],
+    ) -> Result<Vec<u8>, crate::At<Error>> {
+        self.encode_samples_with_float_guarantees_raw(image, meta, guarantees)
+            .map_err(|error| error.traced())
+    }
+
+    pub(crate) fn encode_samples_with_float_guarantees_raw(
+        &self,
+        image: ImageRef<'_>,
+        meta: &Metadata,
+        guarantees: [crate::FloatGuarantees; 4],
     ) -> Result<Vec<u8>, Error> {
         use crate::float_guarantees as domain;
         if guarantees == domain::EMPTY {
-            return self.encode_samples(image, meta);
+            return self.encode_samples_raw(image, meta);
         }
         if !self.is_exact() {
             return Err(Error::Unsupported(
@@ -517,13 +563,23 @@ impl ImiEncoderConfig {
         let file = self
             .clone()
             .with_checksum(false)
-            .encode_samples(image, meta)?;
+            .encode_samples_raw(image, meta)?;
         let file = domain::write_header(file, image.info, guarantees)?;
         crate::checksum::finish_file(file, self.checksum_algorithm())
     }
 
     /// [`Self::encode_samples`] reporting progress through `pulse`.
     pub fn encode_samples_with_progress(
+        &self,
+        image: ImageRef<'_>,
+        meta: &Metadata,
+        pulse: &dyn how_far::Pulse,
+    ) -> Result<Vec<u8>, crate::At<Error>> {
+        self.encode_samples_with_progress_raw(image, meta, pulse)
+            .map_err(|error| error.traced())
+    }
+
+    pub(crate) fn encode_samples_with_progress_raw(
         &self,
         image: ImageRef<'_>,
         meta: &Metadata,
@@ -549,9 +605,19 @@ impl ImiEncoderConfig {
         image: ImageRef<'_>,
         meta: &Metadata,
         previews: &[ImageRef<'_>],
+    ) -> Result<Vec<u8>, crate::At<Error>> {
+        self.encode_samples_with_previews_raw(image, meta, previews)
+            .map_err(|error| error.traced())
+    }
+
+    pub(crate) fn encode_samples_with_previews_raw(
+        &self,
+        image: ImageRef<'_>,
+        meta: &Metadata,
+        previews: &[ImageRef<'_>],
     ) -> Result<Vec<u8>, Error> {
         if previews.is_empty() {
-            return self.encode_samples(image, meta);
+            return self.encode_samples_raw(image, meta);
         }
         if !matches!(self.coder, Coder::Lossless) || self.row_groups.is_some() {
             return Err(Error::Unsupported(
@@ -635,76 +701,76 @@ pub(crate) enum Lowered {
 /// coder would derive on its own; set only what you mean to override.
 ///
 /// Fields are added over time: write literals as
-/// `LosslessTuning { palette: false, ..Default::default() }`, or use
+/// `LosslessTuning::default().with_palette(false)`, or use
 /// [`ImiEncoderConfig::tune_lossless`].
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct LosslessTuning {
     /// Rows per stripe; `None` = automatic.
-    pub stripe_rows: Option<u32>,
+    pub(crate) stripe_rows: Option<u32>,
     /// rANS lanes per stripe; `None` = automatic.
-    pub lanes: Option<u32>,
+    pub(crate) lanes: Option<u32>,
     /// Golomb parameter for samples of 8 bits or fewer.
-    pub k_low: u32,
+    pub(crate) k_low: u32,
     /// Golomb parameter for wider samples.
-    pub k_high: u32,
+    pub(crate) k_high: u32,
     /// Context-model mixing parameter.
-    pub m: u32,
+    pub(crate) m: u32,
     /// Minimum run length for run coding.
-    pub run_min: u32,
+    pub(crate) run_min: u32,
     /// Context count cap.
-    pub max_ctx: usize,
+    pub(crate) max_ctx: usize,
     /// Cross-channel context modelling.
-    pub ctx_cross: bool,
+    pub(crate) ctx_cross: bool,
     /// Allowed color decorrelation modes, one bit each: bits 0..=3 are the
     /// fixed residual modes (none, R-G/B-G, R-G/B-R, R-G/B-avg(R,G)) and bit 4
     /// (`0x10`) is per-lane adaptive pixel color transform (8-bit RGB/RGBA).
-    pub decor_mask: u8,
+    pub(crate) decor_mask: u8,
     /// Allowed spatial predictors, one bit each.
-    pub predictor_mask: u8,
+    pub(crate) predictor_mask: u8,
     /// Try palette coding for images with few distinct colors.
-    pub palette: bool,
+    pub(crate) palette: bool,
     /// Near-lossless bound: the largest absolute error allowed per channel
     /// (memory order). All zero (default) is exact; anything else is lossy
     /// and reported so by [`ImiEncoderConfig::is_exact`].
-    pub max_error: [u32; 4],
+    pub(crate) max_error: [u32; 4],
     /// Shift float samples to their significant bits before coding.
-    pub float_shift: bool,
+    pub(crate) float_shift: bool,
     /// Try value-table coding for sparse sample alphabets.
-    pub value_tables: bool,
+    pub(crate) value_tables: bool,
     /// Allow V4 `ClusteredRes` adaptive rANS lossless models (`FEATURE_ADAPTIVE_MODELS`).
-    pub allow_rans_v2: bool,
+    pub(crate) allow_rans_v2: bool,
     /// Allow V4 bounded single-segment Zstd filter groups (`FEATURE_ZSTD_GROUPS`).
-    pub allow_zstd_groups: bool,
+    pub(crate) allow_zstd_groups: bool,
     /// Optional V4 fast-LZ tier (`FEATURE_FAST_LZ`). When set on exact lossless
     /// admitted formats, overrides `DecodeSpeed` and emits a fast-LZ V4 stream.
-    pub fast_lz: Option<crate::v4::FastLzPreset>,
+    pub(crate) fast_lz: Option<crate::v4::FastLzPreset>,
     /// Wire backend selector for V4 fast-LZ groups (`Auto`, `Misa77`, `Minlz`).
-    pub fast_lz_backend: crate::v4::FastLzBackend,
+    pub(crate) fast_lz_backend: crate::v4::FastLzBackend,
     /// Per-group byte-filter search policy for V4 fast-LZ groups.
-    pub fast_lz_filters: crate::v4::FastLzFilterSearch,
+    pub(crate) fast_lz_filters: crate::v4::FastLzFilterSearch,
     /// Use V4 north-context rANS for exact Gray, RGB and RGBA U8/U16/F16 images.
     ///
     /// With a Fast LZ preset, the writer chooses the smaller body in each group.
-    pub rans_nctx: bool,
+    pub(crate) rans_nctx: bool,
     /// Try per-lane adaptive color lifting on North-context RGB8 and RGBA8 groups.
-    pub rans_nctx_adaptive_color: bool,
+    pub(crate) rans_nctx_adaptive_color: bool,
     /// Encoder-only hint for non-image `U8` byte planes (UTF-8 strings, JSON,
     /// CBOR, opaque binary): skips 2D spatial pixel predictors (`Sub`/`Up`/
     /// `Paeth`/`RowMix`/`PGD`) and emits raw bytes directly into Zstd or
     /// Fast LZ (zero wire-format change).
-    pub raw_bytes_only: bool,
+    pub(crate) raw_bytes_only: bool,
     #[cfg(feature = "lab")]
     #[doc(hidden)]
-    pub guide: Option<alloc::sync::Arc<Vec<Vec<u16>>>>,
+    pub(crate) guide: Option<alloc::sync::Arc<Vec<Vec<u16>>>>,
     #[cfg(feature = "lab")]
     #[doc(hidden)]
     /// Lab bank identity; zero disables selection. No policy bits are packed here.
-    pub seed_bank: u64,
+    pub(crate) seed_bank: u64,
     #[cfg(feature = "lab")]
     #[doc(hidden)]
     /// Compare explicit candidates before choosing the smallest complete file.
-    pub seed_exact: bool,
+    pub(crate) seed_exact: bool,
 }
 
 impl Default for LosslessTuning {
@@ -744,6 +810,212 @@ impl Default for LosslessTuning {
 }
 
 impl LosslessTuning {
+    pub fn stripe_rows(&self) -> Option<u32> {
+        self.stripe_rows
+    }
+
+    pub fn set_stripe_rows(&mut self, stripe_rows: Option<u32>) {
+        self.stripe_rows = stripe_rows;
+    }
+
+    pub fn lanes(&self) -> Option<u32> {
+        self.lanes
+    }
+
+    pub fn set_lanes(&mut self, lanes: Option<u32>) {
+        self.lanes = lanes;
+    }
+
+    pub fn k_low(&self) -> u32 {
+        self.k_low
+    }
+
+    pub fn set_k_low(&mut self, k_low: u32) {
+        self.k_low = k_low;
+    }
+
+    pub fn k_high(&self) -> u32 {
+        self.k_high
+    }
+
+    pub fn set_k_high(&mut self, k_high: u32) {
+        self.k_high = k_high;
+    }
+
+    pub fn m(&self) -> u32 {
+        self.m
+    }
+
+    pub fn set_m(&mut self, m: u32) {
+        self.m = m;
+    }
+
+    pub fn run_min(&self) -> u32 {
+        self.run_min
+    }
+
+    pub fn set_run_min(&mut self, run_min: u32) {
+        self.run_min = run_min;
+    }
+
+    pub fn max_ctx(&self) -> usize {
+        self.max_ctx
+    }
+
+    pub fn set_max_ctx(&mut self, max_ctx: usize) {
+        self.max_ctx = max_ctx;
+    }
+
+    pub fn ctx_cross(&self) -> bool {
+        self.ctx_cross
+    }
+
+    pub fn set_ctx_cross(&mut self, ctx_cross: bool) {
+        self.ctx_cross = ctx_cross;
+    }
+
+    pub fn decor_mask(&self) -> u8 {
+        self.decor_mask
+    }
+
+    pub fn set_decor_mask(&mut self, decor_mask: u8) {
+        self.decor_mask = decor_mask;
+    }
+
+    pub fn predictor_mask(&self) -> u8 {
+        self.predictor_mask
+    }
+
+    pub fn set_predictor_mask(&mut self, predictor_mask: u8) {
+        self.predictor_mask = predictor_mask;
+    }
+
+    pub fn palette(&self) -> bool {
+        self.palette
+    }
+
+    pub fn set_palette(&mut self, palette: bool) {
+        self.palette = palette;
+    }
+
+    pub fn max_error(&self) -> [u32; 4] {
+        self.max_error
+    }
+
+    pub fn set_max_error(&mut self, max_error: [u32; 4]) {
+        self.max_error = max_error;
+    }
+
+    pub fn float_shift(&self) -> bool {
+        self.float_shift
+    }
+
+    pub fn set_float_shift(&mut self, float_shift: bool) {
+        self.float_shift = float_shift;
+    }
+
+    pub fn value_tables(&self) -> bool {
+        self.value_tables
+    }
+
+    pub fn set_value_tables(&mut self, value_tables: bool) {
+        self.value_tables = value_tables;
+    }
+
+    pub fn allow_rans_v2(&self) -> bool {
+        self.allow_rans_v2
+    }
+
+    pub fn set_allow_rans_v2(&mut self, allow_rans_v2: bool) {
+        self.allow_rans_v2 = allow_rans_v2;
+    }
+
+    pub fn allow_zstd_groups(&self) -> bool {
+        self.allow_zstd_groups
+    }
+
+    pub fn set_allow_zstd_groups(&mut self, allow_zstd_groups: bool) {
+        self.allow_zstd_groups = allow_zstd_groups;
+    }
+
+    pub fn fast_lz(&self) -> Option<crate::v4::FastLzPreset> {
+        self.fast_lz
+    }
+
+    pub fn set_fast_lz(&mut self, fast_lz: Option<crate::v4::FastLzPreset>) {
+        self.fast_lz = fast_lz;
+    }
+
+    pub fn fast_lz_backend(&self) -> crate::v4::FastLzBackend {
+        self.fast_lz_backend
+    }
+
+    pub fn set_fast_lz_backend(&mut self, fast_lz_backend: crate::v4::FastLzBackend) {
+        self.fast_lz_backend = fast_lz_backend;
+    }
+
+    pub fn fast_lz_filters(&self) -> crate::v4::FastLzFilterSearch {
+        self.fast_lz_filters
+    }
+
+    pub fn set_fast_lz_filters(&mut self, fast_lz_filters: crate::v4::FastLzFilterSearch) {
+        self.fast_lz_filters = fast_lz_filters;
+    }
+
+    pub fn rans_nctx(&self) -> bool {
+        self.rans_nctx
+    }
+
+    pub fn set_rans_nctx(&mut self, rans_nctx: bool) {
+        self.rans_nctx = rans_nctx;
+    }
+
+    pub fn rans_nctx_adaptive_color(&self) -> bool {
+        self.rans_nctx_adaptive_color
+    }
+
+    pub fn set_rans_nctx_adaptive_color(&mut self, rans_nctx_adaptive_color: bool) {
+        self.rans_nctx_adaptive_color = rans_nctx_adaptive_color;
+    }
+
+    pub fn raw_bytes_only(&self) -> bool {
+        self.raw_bytes_only
+    }
+
+    pub fn set_raw_bytes_only(&mut self, raw_bytes_only: bool) {
+        self.raw_bytes_only = raw_bytes_only;
+    }
+
+    #[cfg(feature = "lab")]
+    pub fn guide(&self) -> Option<&alloc::sync::Arc<Vec<Vec<u16>>>> {
+        self.guide.as_ref()
+    }
+
+    #[cfg(feature = "lab")]
+    pub fn set_guide(&mut self, guide: Option<alloc::sync::Arc<Vec<Vec<u16>>>>) {
+        self.guide = guide;
+    }
+
+    #[cfg(feature = "lab")]
+    pub fn seed_bank(&self) -> u64 {
+        self.seed_bank
+    }
+
+    #[cfg(feature = "lab")]
+    pub fn set_seed_bank(&mut self, seed_bank: u64) {
+        self.seed_bank = seed_bank;
+    }
+
+    #[cfg(feature = "lab")]
+    pub fn seed_exact(&self) -> bool {
+        self.seed_exact
+    }
+
+    #[cfg(feature = "lab")]
+    pub fn set_seed_exact(&mut self, seed_exact: bool) {
+        self.seed_exact = seed_exact;
+    }
+
     /// One error bound for every channel; see [`Self::max_error`].
     pub fn with_max_error(mut self, max_error: u32) -> Self {
         self.max_error = [max_error; 4];
@@ -860,52 +1132,52 @@ impl LosslessTuning {
 /// coder would derive from effort and decode speed on its own.
 ///
 /// Fields are added over time: write literals as
-/// `LossyTuning { color: LossyColor::YCoCg, ..Default::default() }`, or use
+/// `LossyTuning::default().with_color(LossyColor::YCoCg)`, or use
 /// [`ImiEncoderConfig::tune_lossy`].
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct LossyTuning {
     /// Color coding: XYB (default) or YCoCg.
-    pub color: crate::LossyColor,
+    pub(crate) color: crate::LossyColor,
     /// Per-color-plane transform and sampling.
-    pub channel_layouts: [crate::LossyChannelLayout; 3],
+    pub(crate) channel_layouts: [crate::LossyChannelLayout; 3],
     /// Compact rANS restart states where smaller (default on).
-    pub compact_streams: bool,
+    pub(crate) compact_streams: bool,
     /// Stripe height in block rows; 0 (default) = automatic per decode speed.
-    pub stripe_block_rows: u32,
+    pub(crate) stripe_block_rows: u32,
     /// AC entropy coding (ignored when a decode speed is set).
-    pub entropy: crate::LossyEntropy,
+    pub(crate) entropy: crate::LossyEntropy,
     /// Exact-block ratio; `None` = the decode-speed tier decides (`Compact`
     /// selects exact blocks automatically — at effort `>= 9.0`, only for
     /// quality scale `>= 60`; set `Some(ratio)` to force or `Some(0.0)` to
     /// disable).
-    pub exact_blocks: Option<f32>,
+    pub(crate) exact_blocks: Option<f32>,
     /// Explicit 4x4 sub-block transforms for `Compact` U8 stills below effort
     /// `9.0` (rejected at effort `>= 9.0`, where [`DecodeSpeed::Compact`] and
-    /// [`Self::adaptive_partitions`] enable 4x4 splits automatically).
-    pub small_transforms: bool,
+    /// [`Self::with_adaptive_partitions`] enable 4x4 splits automatically).
+    pub(crate) small_transforms: bool,
     /// Frequency-dependent dead-zone quantization bias (`0.46` at low AC
     /// frequencies tapering to `0.33` at high AC frequencies).
-    pub freq_zero_bias: bool,
+    pub(crate) freq_zero_bias: bool,
     /// Joint rate-distortion selection of `16x16`/`16x8`/`8x16` superblocks
     /// and `4x4` transforms with 9-context partition-map DP across all efforts
     /// and entropy modes (`RunLevel` and `SplitHuf`). [`DecodeSpeed::Compact`]
     /// enables the same adaptive RDO ladder automatically at effort `>= 9.0`.
-    pub adaptive_partitions: bool,
+    pub(crate) adaptive_partitions: bool,
     /// Explicit color transform; `None` = automatic. Needs `color ==
     /// LossyColor::YCoCg`; [`Self::with_color_transform`] sets that.
-    pub color_transform: Option<crate::lossy::ColorTransform>,
+    pub(crate) color_transform: Option<crate::lossy::ColorTransform>,
     /// Uniform AC step multiplier, leaving DC steps unchanged (`0.25`, `0.5`,
     /// `1`, `2`, or `4`; default `1.0`).
-    pub ac_scale: f32,
+    pub(crate) ac_scale: f32,
     /// Opt into independent ANS AC-unit models (Lossy 0.5; default `false`).
-    pub local_ans_contexts: bool,
+    pub(crate) local_ans_contexts: bool,
     /// Re-express existing lossy transform choices through scoped defaults.
-    pub coding_defaults: bool,
+    pub(crate) coding_defaults: bool,
     /// Opt into typed independent DC/AC model references.
-    pub model_references: bool,
+    pub(crate) model_references: bool,
     /// Consecutive AC-stripe counts covered by each DC rectangle.
-    pub dc_coverage: Option<Vec<Vec<u32>>>,
+    pub(crate) dc_coverage: Option<Vec<Vec<u32>>>,
     pub(crate) round: f32,
     pub(crate) max_ac_tables: usize,
     pub(crate) channel_mul: Option<[f32; 3]>,
@@ -914,7 +1186,7 @@ pub struct LossyTuning {
     pub(crate) matrix: u8,
     #[cfg(feature = "lab")]
     #[doc(hidden)]
-    pub lab: Box<LossyLab>,
+    pub(crate) lab: Box<LossyLab>,
 }
 
 /// Lab-only lossy switches, boxed so a `lab` build does not change the
@@ -982,6 +1254,132 @@ impl Default for LossyTuning {
 }
 
 impl LossyTuning {
+    pub fn color(&self) -> crate::LossyColor {
+        self.color
+    }
+
+    pub fn set_color(&mut self, color: crate::LossyColor) {
+        self.color = color;
+    }
+
+    pub fn channel_layouts(&self) -> [crate::LossyChannelLayout; 3] {
+        self.channel_layouts
+    }
+
+    pub fn set_channel_layouts(&mut self, channel_layouts: [crate::LossyChannelLayout; 3]) {
+        self.channel_layouts = channel_layouts;
+    }
+
+    pub fn compact_streams(&self) -> bool {
+        self.compact_streams
+    }
+
+    pub fn set_compact_streams(&mut self, compact_streams: bool) {
+        self.compact_streams = compact_streams;
+    }
+
+    pub fn stripe_block_rows(&self) -> u32 {
+        self.stripe_block_rows
+    }
+
+    pub fn set_stripe_block_rows(&mut self, stripe_block_rows: u32) {
+        self.stripe_block_rows = stripe_block_rows;
+    }
+
+    pub fn entropy(&self) -> crate::LossyEntropy {
+        self.entropy
+    }
+
+    pub fn set_entropy(&mut self, entropy: crate::LossyEntropy) {
+        self.entropy = entropy;
+    }
+
+    pub fn exact_blocks(&self) -> Option<f32> {
+        self.exact_blocks
+    }
+
+    pub fn set_exact_blocks(&mut self, exact_blocks: Option<f32>) {
+        self.exact_blocks = exact_blocks;
+    }
+
+    pub fn small_transforms(&self) -> bool {
+        self.small_transforms
+    }
+
+    pub fn set_small_transforms(&mut self, small_transforms: bool) {
+        self.small_transforms = small_transforms;
+    }
+
+    pub fn freq_zero_bias(&self) -> bool {
+        self.freq_zero_bias
+    }
+
+    pub fn set_freq_zero_bias(&mut self, freq_zero_bias: bool) {
+        self.freq_zero_bias = freq_zero_bias;
+    }
+
+    pub fn adaptive_partitions(&self) -> bool {
+        self.adaptive_partitions
+    }
+
+    pub fn set_adaptive_partitions(&mut self, adaptive_partitions: bool) {
+        self.adaptive_partitions = adaptive_partitions;
+    }
+
+    /// Set or clear the explicit YCoCg transform.
+    pub fn set_color_transform(&mut self, transform: Option<crate::lossy::ColorTransform>) {
+        if transform.is_some() {
+            self.color = crate::LossyColor::YCoCg;
+        }
+        self.color_transform = transform;
+    }
+
+    pub fn color_transform(&self) -> Option<crate::lossy::ColorTransform> {
+        self.color_transform
+    }
+
+    pub fn set_ac_scale(&mut self, ac_scale: f32) {
+        self.ac_scale = ac_scale;
+    }
+
+    pub fn set_local_ans_contexts(&mut self, local_ans_contexts: bool) {
+        self.local_ans_contexts = local_ans_contexts;
+    }
+
+    pub fn coding_defaults(&self) -> bool {
+        self.coding_defaults
+    }
+
+    pub fn set_coding_defaults(&mut self, coding_defaults: bool) {
+        self.coding_defaults = coding_defaults;
+    }
+
+    pub fn model_references(&self) -> bool {
+        self.model_references
+    }
+
+    pub fn set_model_references(&mut self, model_references: bool) {
+        self.model_references = model_references;
+    }
+
+    pub fn dc_coverage(&self) -> Option<&[Vec<u32>]> {
+        self.dc_coverage.as_deref()
+    }
+
+    pub fn set_dc_coverage(&mut self, dc_coverage: Option<Vec<Vec<u32>>>) {
+        self.dc_coverage = dc_coverage;
+    }
+
+    #[cfg(feature = "lab")]
+    pub fn lab(&self) -> &LossyLab {
+        &self.lab
+    }
+
+    #[cfg(feature = "lab")]
+    pub fn lab_mut(&mut self) -> &mut LossyLab {
+        &mut self.lab
+    }
+
     pub fn with_color(mut self, color: crate::LossyColor) -> Self {
         self.color = color;
         self

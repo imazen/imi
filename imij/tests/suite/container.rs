@@ -55,22 +55,22 @@ fn full_meta() -> Metadata {
     let gm_img = lossless(&Metadata::default());
     {
         let mut _m = Metadata::default();
-        _m.icc = Some(vec![1, 2, 3]);
-        _m.exif = Some(b"MM\0*exif".to_vec());
-        _m.xmp = Some(b"<x:xmpmeta/>".to_vec());
-        _m.mastering_display = Some([7; 24]);
-        _m.diffuse_white = Some(zenpixels::hdr::DiffuseWhite::BT2408);
-        _m.content_light_level = Some([0, 15, 66, 64, 0, 7, 161, 32]);
-        _m.orientation = 6;
-        _m.gain_map = Some(GainMap {
+        _m.set_icc(Some(vec![1, 2, 3]));
+        _m.set_exif(Some(b"MM\0*exif".to_vec()));
+        _m.set_xmp(Some(b"<x:xmpmeta/>".to_vec()));
+        _m.set_mastering_display(Some([7; 24]));
+        _m.set_diffuse_white(Some(zenpixels::hdr::DiffuseWhite::BT2408));
+        _m.set_content_light_level(Some([0, 15, 66, 64, 0, 7, 161, 32]));
+        _m.set_orientation(6);
+        _m.set_gain_map(Some(GainMap {
             params: params(),
             alt_cicp: Some(Cicp::BT2100_PQ),
             alt_parametric_cicp: None,
             alt_icc: Some(vec![9; 40]),
             image: gm_img,
-        });
-        _m.resource_hint = None;
-        _m.chunks = vec![
+        }));
+        _m.set_resource_hint(None);
+        _m.set_chunks(vec![
             Chunk {
                 tag: *b"vnDr",
                 data: b"vendor".to_vec(),
@@ -79,7 +79,7 @@ fn full_meta() -> Metadata {
                 tag: *b"abcd",
                 data: vec![],
             },
-        ];
+        ]);
         _m
     }
 }
@@ -94,8 +94,8 @@ fn metadata_round_trips() {
         let (_, m) = probe(&f).unwrap();
         assert_eq!(m, meta);
         // The gain map image is an IMI file of its own.
-        let g = m.gain_map.unwrap();
-        assert_eq!(decode(&g.image).unwrap().0.width, 37);
+        let g = m.gain_map().unwrap();
+        assert_eq!(decode(&g.image).unwrap().0.width(), 37);
     }
 }
 
@@ -103,16 +103,17 @@ fn metadata_round_trips() {
 fn orientation_defaults_to_one_and_is_checked() {
     let f = lossless(&Metadata::default());
     assert_eq!(header(&f).unwrap().orientation, 1);
-    assert_eq!(probe(&f).unwrap().1.orientation, 1);
+    assert_eq!(probe(&f).unwrap().1.orientation(), 1);
     let (info, px) = image(4, 4);
     let bad = {
         let mut _m = Metadata::default();
-        _m.orientation = 9;
+        _m.set_orientation(9);
         _m
     };
     assert!(matches!(
         imij::ImiEncoderConfig::default()
-            .encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &bad),
+            .encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &bad)
+            .map_err(|err| err.decompose().0),
         Err(Error::InvalidInput(_))
     ));
 }
@@ -123,13 +124,14 @@ fn extra_chunk_tags_must_be_ancillary_and_unused() {
     for tag in [*b"Abcd", *b"eXIf", *b"ab1d"] {
         let m = {
             let mut _m = Metadata::default();
-            _m.chunks = vec![Chunk { tag, data: vec![] }];
+            _m.set_chunks(vec![Chunk { tag, data: vec![] }]);
             _m
         };
         assert!(
             matches!(
                 imij::ImiEncoderConfig::default()
-                    .encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &m),
+                    .encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &m)
+                    .map_err(|err| err.decompose().0),
                 Err(Error::InvalidInput(_))
             ),
             "{tag:?}"
@@ -150,12 +152,21 @@ fn unknown_chunks_skipped_or_rejected_by_case() {
         chunks.push((*b"tAIl", vec![4]));
         let g = join(&head, &chunks, false);
         assert_eq!(decode(&g).unwrap(), want);
-        let tags: Vec<[u8; 4]> = probe(&g).unwrap().1.chunks.iter().map(|c| c.tag).collect();
+        let tags: Vec<[u8; 4]> = probe(&g)
+            .unwrap()
+            .1
+            .chunks()
+            .iter()
+            .map(|c| c.tag)
+            .collect();
         assert_eq!(tags, vec![*b"frOB", *b"tAIl"]);
         // A critical chunk this decoder does not know.
         chunks.insert(0, (*b"NEWS", vec![0]));
         let g = join(&head, &chunks, false);
-        assert!(matches!(decode(&g), Err(Error::Unsupported(_))));
+        assert!(matches!(
+            decode(&g).map_err(|err| err.decompose().0),
+            Err(Error::Unsupported(_))
+        ));
     }
 }
 
@@ -163,7 +174,7 @@ fn unknown_chunks_skipped_or_rejected_by_case() {
 fn open_data_with_trailing_chunks() {
     let meta = {
         let mut _m = Metadata::default();
-        _m.exif = Some(b"exif-after-pixels".to_vec());
+        _m.set_exif(Some(b"exif-after-pixels".to_vec()));
         _m
     };
     for f in [
@@ -177,10 +188,10 @@ fn open_data_with_trailing_chunks() {
         let want = decode(&f).unwrap();
         let (head, mut chunks) = parts(&f);
         // A streaming writer: DATA without a length, Exif after it.
-        chunks.push((*b"eXIf", meta.exif.clone().unwrap()));
+        chunks.push((*b"eXIf", meta.exif().unwrap().to_vec()));
         let g = join(&head, &chunks, true);
         assert_eq!(decode(&g).unwrap(), want);
-        assert_eq!(probe(&g).unwrap().1.exif, meta.exif);
+        assert_eq!(probe(&g).unwrap().1.exif(), meta.exif());
         let mut sd = imij::StreamDecoder::new(&g).unwrap();
         let mut row = vec![0u8; want.0.row_bytes()];
         let mut y = 0;
@@ -213,7 +224,7 @@ fn header_fields_can_be_appended() {
     assert_eq!(decode(&with_extension(&[14, 1, 9])).unwrap(), want);
     // An odd id must be understood: decoding stops instead of guessing.
     assert!(matches!(
-        decode(&with_extension(&[5, 1, 9])),
+        decode(&with_extension(&[5, 1, 9])).map_err(|err| err.decompose().0),
         Err(Error::Unsupported(_))
     ));
 }
@@ -244,10 +255,16 @@ fn signature_detects_text_mode_damage() {
     // CR LF -> LF, and a stripped high bit.
     let mut a = f.clone();
     a.remove(4);
-    assert!(matches!(decode(&a), Err(Error::NotImij)));
+    assert!(matches!(
+        decode(&a).map_err(|err| err.decompose().0),
+        Err(Error::NotImij)
+    ));
     let mut b = f.clone();
     b[6] &= 0x7F;
-    assert!(matches!(decode(&b), Err(Error::NotImij)));
+    assert!(matches!(
+        decode(&b).map_err(|err| err.decompose().0),
+        Err(Error::NotImij)
+    ));
 }
 
 #[test]
@@ -281,7 +298,7 @@ fn tiers_keep_run_level_where_it_decodes_as_fast() {
         // test is about the entropy mode alone.
         imij::ImiEncoderConfig::lossy(60.0)
             .with_decode_speed(speed)
-            .tune_lossy(|t| t.stripe_block_rows = 1)
+            .tune_lossy(|t| t.set_stripe_block_rows(1))
             .encode_samples(
                 imij::ImageRef::new(px, info.row_bytes(), &info),
                 &Metadata::default(),
@@ -327,13 +344,13 @@ fn gain_map_params_are_checked_and_bad_chunks_tolerated() {
     let (info, px) = image(8, 8);
     let gm = |p: GainMapMetadata, image: Vec<u8>| {
         let mut _m = Metadata::default();
-        _m.gain_map = Some(GainMap {
+        _m.set_gain_map(Some(GainMap {
             params: p,
             alt_cicp: None,
             alt_parametric_cicp: None,
             alt_icc: None,
             image,
-        });
+        }));
         _m
     };
     // Invalid parameters (max below min) are rejected at construction by GainMapComponent::new;
@@ -351,7 +368,8 @@ fn gain_map_params_are_checked_and_bad_chunks_tolerated() {
     let m = gm(params(), vec![1, 2, 3]);
     assert!(matches!(
         imij::ImiEncoderConfig::default()
-            .encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &m),
+            .encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &m)
+            .map_err(|err| err.decompose().0),
         Err(Error::InvalidInput(_))
     ));
     // A gMAP chunk this decoder cannot parse: the image still decodes and
@@ -363,8 +381,8 @@ fn gain_map_params_are_checked_and_bad_chunks_tolerated() {
     let g = join(&head, &chunks, false);
     assert_eq!(decode(&g).unwrap(), want);
     let m = probe(&g).unwrap().1;
-    assert!(m.gain_map.is_none());
-    assert_eq!(m.chunks.len(), 1);
+    assert!(m.gain_map().is_none());
+    assert_eq!(m.chunks().len(), 1);
 }
 
 /// A damaged chunk before `DATA` is rejected by `header` (a prefix read,
@@ -379,8 +397,8 @@ fn header_rejects_damaged_metadata_like_the_decoder() {
     let px = vec![7u8; info.row_bytes() * 4];
     let meta = {
         let mut _m = Metadata::default();
-        _m.icc = Some((0..4096u32).map(|i| (i * 7 % 251) as u8).collect());
-        _m.xmp = Some(b"<x:xmpmeta/>".repeat(400));
+        _m.set_icc(Some((0..4096u32).map(|i| (i * 7 % 251) as u8).collect()));
+        _m.set_xmp(Some(b"<x:xmpmeta/>".repeat(400)));
         _m
     };
     let plain = imij::ImiEncoderConfig::default()
@@ -399,11 +417,11 @@ fn header_rejects_damaged_metadata_like_the_decoder() {
             let d = decode(&bad).err();
             // header reads only the prefix: what it rejects, the decoder
             // rejects, the same way unless the decoder failed at the
-            // record's syntax first.
+            // record's syntax or exceeds the session's metadata budget.
             let at_record = matches!(
-                &d,
+                &d.as_ref().map(|e| e.error()),
                 Some(Error::Corrupt(m) | Error::Unsupported(m)) if m.contains("metadata")
-            );
+            ) || matches!(d.as_ref().map(|e| e.error()), Some(Error::TooLarge));
             if h.is_some() {
                 assert!(d.is_some(), "byte {off} ^ {x:#x}");
                 if !at_record {
@@ -442,7 +460,7 @@ fn remux_reads_every_lossy_head_record() {
     }
     let meta = {
         let mut _m = Metadata::default();
-        _m.xmp = Some(b"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>".repeat(40));
+        _m.set_xmp(Some(b"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>".repeat(40)));
         _m
     };
     let lossy = |cfg: ImiEncoderConfig| {
@@ -455,24 +473,24 @@ fn remux_reads_every_lossy_head_record() {
     let exact = imij::ImiEncoderConfig::lossy(80.0)
         .with_decode_speed(DecodeSpeed::Compact)
         .tune_lossy(|t| {
-            t.exact_blocks = Some(3.0);
+            t.set_exact_blocks(Some(3.0));
         });
     let layouts = {
         use imij::{ChannelSampling as S, LossyChannelLayout as L, LossyTransform as T};
         imij::ImiEncoderConfig::lossy(60.0).tune_lossy(|t| {
-            t.channel_layouts = [
+            t.set_channel_layouts([
                 L::new(T::Adaptive4, S::Full),
                 L::new(T::Dct8, S::HalfBoth),
                 L::new(T::Dct8, S::HalfBoth),
-            ]
+            ])
         })
     };
     let dc32 = imij::ImiEncoderConfig::lossy(116.0)
         .with_effort(0.0)
-        .tune_lossy(|t| t.color = imij::LossyColor::YCoCg);
+        .tune_lossy(|t| t.set_color(imij::LossyColor::YCoCg));
     let identity = imij::ImiEncoderConfig::lossy(60.0).tune_lossy(|t| {
-        t.color = imij::LossyColor::YCoCg;
-        t.color_transform = Some(imij::ColorTransform::Identity);
+        t.set_color(imij::LossyColor::YCoCg);
+        t.set_color_transform(Some(imij::ColorTransform::Identity));
     });
     let remuxed = |f: &[u8]| {
         let r = imij::compress_metadata(f, 1 << 20).unwrap();
@@ -491,4 +509,87 @@ fn remux_reads_every_lossy_head_record() {
         let r = remuxed(&f);
         assert_eq!(decode(&r).unwrap().1, decode(&f).unwrap().1, "{name}");
     }
+}
+
+#[test]
+fn alternate_gain_map_color_preserves_carriers_and_resolves_authority() {
+    use imij::{GainMapColor, Gamma, ParametricCicp};
+
+    let (info, px) = image(2, 2);
+    let base = info.with_cicp(Cicp::UNSPECIFIED);
+    let base_meta = Metadata::default().with_icc(vec![1, 2, 3]);
+    let alternate_icc = vec![8, 9];
+    let mut gain = GainMap {
+        params: params(),
+        alt_cicp: None,
+        alt_parametric_cicp: None,
+        alt_icc: Some(alternate_icc.clone()),
+        image: lossless(&Metadata::default()),
+    };
+    assert_eq!(
+        gain.alternate_color(&base, &base_meta),
+        GainMapColor::Icc(&[1, 2, 3])
+    );
+    gain.alt_cicp = Some(Cicp::UNSPECIFIED);
+    assert_eq!(
+        gain.alternate_color(&base, &base_meta),
+        GainMapColor::Icc(&alternate_icc)
+    );
+    gain.alt_cicp = Some(Cicp::BT2100_PQ);
+    assert_eq!(
+        gain.alternate_color(&base, &base_meta),
+        GainMapColor::Cicp(Cicp::BT2100_PQ, None)
+    );
+    gain.alt_cicp = Some(Cicp::UNSPECIFIED);
+    let parametric = ParametricCicp::from_gamma(Gamma::GAMMA_2_2);
+    gain.alt_parametric_cicp = Some(parametric);
+    let file = ImiEncoderConfig::lossless()
+        .encode_samples(
+            imij::ImageRef::packed(&px, &base),
+            &base_meta.with_gain_map(gain.clone()),
+        )
+        .unwrap();
+    let (decoded_base, decoded_metadata) = probe(&file).unwrap();
+    let decoded_gain = decoded_metadata.gain_map().unwrap();
+    assert_eq!(decoded_gain, &gain);
+    assert_eq!(
+        decoded_gain.alternate_color(&decoded_base, &decoded_metadata),
+        GainMapColor::Cicp(Cicp::UNSPECIFIED, Some(&parametric))
+    );
+
+    let (_, chunks) = parts(&file);
+    let payload = &chunks.iter().find(|(tag, _)| tag == b"gMAP").unwrap().1;
+    let mut at = 1;
+    assert_eq!(payload[0], 0);
+    let iso_len = read_varint(payload, &mut at) as usize;
+    at += iso_len;
+    let [a, b, c, d] = Gamma::GAMMA_2_2.to_be_bytes();
+    assert_eq!(
+        &payload[at..at + 14],
+        &[7, 2, 2, 0, 1, 5, 2, a, b, c, d, 2, 8, 9]
+    );
+    assert_eq!(&payload[at + 14..], gain.image);
+}
+
+#[test]
+fn repeated_checksum_is_corrupt_with_verification_off() {
+    let (head, mut chunks) = parts(&lossless(&Metadata::default()));
+    chunks.insert(0, (*b"cSUM", Vec::new()));
+    chunks.insert(0, (*b"cSUM", Vec::new()));
+    let file = join(&head, &chunks, false);
+    let mut limits = imij::Limits::DEFAULT;
+    limits.verify_checksum = false;
+    assert_eq!(
+        imij::decode_with_limits(&file, &limits)
+            .unwrap_err()
+            .error(),
+        &Error::Corrupt("repeated chunk")
+    );
+    #[cfg(feature = "std")]
+    assert_eq!(
+        imij::decode_reader(file.as_slice(), &limits, |_, _, _| panic!("unexpected row"))
+            .unwrap_err()
+            .error(),
+        &Error::Corrupt("repeated chunk")
+    );
 }

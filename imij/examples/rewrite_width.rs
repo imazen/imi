@@ -92,22 +92,22 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<(), Failure> {
         return Err("source must be one indexed lossless primary image".into());
     }
     let width = old_info
-        .width
+        .width()
         .checked_add(added_width)
         .ok_or("new width exceeds u32")?;
     let mut info: ImageInfo = old_info;
-    info.width = width;
-    let height = info.height;
+    info.set_dimensions(width, info.height());
+    let height = info.height();
     let bytes_per_pixel = info.bytes_per_pixel();
     let expected_added = u64::from(added_width)
-        .checked_mul(u64::from(info.height))
+        .checked_mul(u64::from(info.height()))
         .and_then(|v| v.checked_mul(bytes_per_pixel as u64))
         .ok_or("added source length overflow")?;
     if fs::metadata(&added_path)?.len() != expected_added {
         return Err("added source size differs from declared dimensions".into());
     }
     let group_bytes = usize::try_from(group_columns.min(width))?
-        .checked_mul(usize::try_from(group_rows.min(info.height))?)
+        .checked_mul(usize::try_from(group_rows.min(info.height()))?)
         .and_then(|v| v.checked_mul(bytes_per_pixel))
         .ok_or("group allocation overflow")?;
     const WORKING_LIMIT: usize = 32 << 20;
@@ -115,7 +115,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<(), Failure> {
         return Err("group exceeds the 32 MiB pixel-buffer cap".into());
     }
     let group_count = u64::from(width.div_ceil(group_columns))
-        .checked_mul(u64::from(info.height.div_ceil(group_rows)))
+        .checked_mul(u64::from(info.height().div_ceil(group_rows)))
         .ok_or("group count overflow")?;
     let max_index_bytes = group_count.checked_mul(10).ok_or("index cap overflow")?;
     let output_file = OpenOptions::new()
@@ -226,8 +226,8 @@ mod tests {
         }
         let metadata = {
             let mut _m = Metadata::default();
-            _m.orientation = 3;
-            _m.xmp = Some(b"<width-test/>".to_vec());
+            _m.set_orientation(3);
+            _m.set_xmp(Some(b"<width-test/>".to_vec()));
             _m
         };
         let mut source = IndexedGroupEncoder::new(
@@ -266,8 +266,8 @@ mod tests {
                 got.extend_from_slice(row);
                 Ok(())
             })?;
-        assert_eq!(wide_info.width, 10);
-        assert_eq!(wide_info.height, 5);
+        assert_eq!(wide_info.width(), 10);
+        assert_eq!(wide_info.height(), 5);
         assert_eq!(wide_meta, metadata);
         assert_eq!(got, expected);
         let mut region = RegionReader::open(SliceReader::new(&output))?;

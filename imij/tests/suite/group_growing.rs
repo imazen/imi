@@ -70,7 +70,7 @@ fn discovered_height_matches_fixed_height_bytes_and_region_pixels() {
         let mut meta = Metadata::default();
         if sample == SampleType::U16 {
             info = info.with_significant_bits(&[12, 10]).unwrap();
-            meta.orientation = 6;
+            meta.set_orientation(6);
         }
         let raw: Vec<_> = (0..info.checked_buffer_len().unwrap())
             .map(|i| ((i * 73 + i / 7 * 11 + 255) % 256) as u8)
@@ -87,7 +87,7 @@ fn discovered_height_matches_fixed_height_bytes_and_region_pixels() {
         )
         .unwrap();
         let mut unknown = info.clone();
-        unknown.height = 0;
+        unknown.set_dimensions(unknown.width(), 0);
         let mut growing = GrowingHeightGroupEncoder::new(
             Vec::new(),
             Cursor::new(b"data prefix".to_vec()),

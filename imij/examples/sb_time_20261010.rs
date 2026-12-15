@@ -20,7 +20,7 @@ fn main() {
     let path = file.expect("FILE");
     let data = std::fs::read(&path).unwrap();
     let info = imij::header(&data).unwrap().info;
-    let (w, h) = (info.width as usize, info.height as usize);
+    let (w, h) = (info.width() as usize, info.height() as usize);
     let stride = info.row_bytes();
     let mut out = vec![0u8; stride * h];
     let pool = rayon::ThreadPoolBuilder::new()

@@ -19,7 +19,7 @@ fn threaded_decodes_check_every_piece() {
             let mut cfg = imij::ImiEncoderConfig::default();
             cfg = cfg.with_checksum(true);
             cfg = cfg.tune_lossless(|t| {
-                t.stripe_rows = Some(16);
+                t.set_stripe_rows(Some(16));
             });
             cfg = cfg.with_column_groups(groups);
             cfg
@@ -79,12 +79,12 @@ fn streamed_decodes_stop_before_a_bad_piece() {
         &Limits::DEFAULT,
         |i, y, row| rows_into(i, &mut rows, y, row),
     );
-    assert_eq!(r.err(), Some(MISMATCH));
+    assert_eq!(r.err(), Some(Into::into(MISMATCH)));
     assert!(rows.len() < want.len(), "rows past the bad piece");
     assert_eq!(&rows[..], &want[..rows.len()]);
     // StreamDecoder: verifies checksum upfront or stops before a bad piece.
     match StreamDecoder::new(&bad) {
-        Err(e) => assert_eq!(e, MISMATCH),
+        Err(e) => assert_eq!(e, MISMATCH.into()),
         Ok(mut s) => {
             let mut row = vec![0u8; rb];
             let mut got = Vec::new();
@@ -95,7 +95,7 @@ fn streamed_decodes_stop_before_a_bad_piece() {
                     Err(e) => break e,
                 }
             };
-            assert_eq!(err, MISMATCH);
+            assert_eq!(err, MISMATCH.into());
             assert!(got.len() < want.len());
             assert_eq!(&got[..], &want[..got.len()]);
         }
@@ -159,7 +159,7 @@ fn each_piece_detects_its_own_bytes() {
             let at = if c < a { c } else { c + (b - a) };
             let mut bad = v.clone();
             bad[at] ^= 0x20;
-            assert_eq!(decode(&bad).err(), Some(MISMATCH), "piece {p}");
+            assert_eq!(decode(&bad).err(), Some(Into::into(MISMATCH)), "piece {p}");
             // Only piece p's digest disagrees: replacing it repairs the file.
             let mut cov = strip(&bad);
             let rec = record_at(&cov);
@@ -354,7 +354,7 @@ fn unknown_algorithms_are_skipped() {
                     probe(&v)
                         .unwrap()
                         .1
-                        .chunks
+                        .chunks()
                         .iter()
                         .all(|c| &c.tag != b"cSUM")
                 );
@@ -401,12 +401,13 @@ fn older_decoders_skip_it_as_unknown_ancillary() {
             // With verification on, the header record wants its table.
             assert_eq!(
                 probe(&old).err(),
-                Some(Error::Corrupt("missing file checksum"))
+                Some(Into::into(Error::Corrupt("missing file checksum")))
             );
             let kept = decode_reader(old.as_slice(), &OFF, |_, _, _| Ok(()))
                 .unwrap()
                 .1
-                .chunks;
+                .chunks()
+                .to_vec();
             assert!(kept.iter().any(|c| &c.tag == b"xSUM"), "{name} {what}");
         }
     }
@@ -419,24 +420,29 @@ fn rows_until_error(route: &str, f: &[u8]) -> (Vec<u8>, Result<(), Error>) {
         // Parsing reads the payload head and record lengths before any
         // piece is checked; a mismatch explains a parse error there, so it
         // is the error reported (mainfix W1).
-        "StreamDecoder" => StreamDecoder::new(f).and_then(|s| stream_rows(s, &mut rows)),
+        "StreamDecoder" => StreamDecoder::new(f)
+            .map_err(|err| err.decompose().0)
+            .and_then(|s| stream_rows(s, &mut rows)),
         "decode_reader" => decode_reader(
             Chunked { data: f, calls: 0 },
             &Limits::DEFAULT,
             |i, y, row| rows_into(i, &mut rows, y, row),
         )
-        .map(drop),
+        .map(drop)
+        .map_err(|err| err.decompose().0),
         "DecodeSession::decode_rows" => out_len(f).and_then(|(info, _)| {
             let mut row = vec![0u8; info.row_bytes()];
             session(Limits::DEFAULT)
                 .decode_rows(f, &mut row, |i, y, r| rows_into(i, &mut rows, y, r))
                 .map(drop)
+                .map_err(|err| err.decompose().0)
         }),
         "DecodeSession::decode_reader" => session(Limits::DEFAULT)
             .decode_reader(Chunked { data: f, calls: 0 }, |i, y, r| {
                 rows_into(i, &mut rows, y, r)
             })
-            .map(drop),
+            .map(drop)
+            .map_err(|err| err.decompose().0),
         _ => unreachable!(),
     };
     (rows, r)
@@ -465,7 +471,7 @@ fn row_routes_check_exact_records_before_their_stripe() {
             .with_decode_speed(imij::DecodeSpeed::Compact)
             .with_checksum(true);
         cfg = cfg.tune_lossy(|t| {
-            t.exact_blocks = Some(1000.0);
+            t.set_exact_blocks(Some(1000.0));
         });
         let f = cfg
             .encode_samples(

@@ -126,10 +126,10 @@ fn verify_all_routes(file: &[u8], info: &ImageInfo, packed: &[u8]) {
     let rb = info.row_bytes();
     let pad_stride = rb + 19;
     for threads in [1usize, 4] {
-        let mut out = vec![0x5au8; pad_stride * info.height as usize];
+        let mut out = vec![0x5au8; pad_stride * info.height() as usize];
         let got = decode_into_threads(file, &mut out, pad_stride, threads).unwrap();
         assert_eq!(&got, info);
-        for y in 0..info.height as usize {
+        for y in 0..info.height() as usize {
             assert_eq!(
                 &out[y * pad_stride..y * pad_stride + rb],
                 &packed[y * rb..(y + 1) * rb],
@@ -160,10 +160,10 @@ fn verify_all_routes(file: &[u8], info: &ImageInfo, packed: &[u8]) {
     assert_eq!(reader_out, packed);
 
     let mut region = RegionReader::open(SliceReader::new(file)).unwrap();
-    let rx = (info.width / 5).min(info.width.saturating_sub(1));
-    let ry = (info.height / 5).min(info.height.saturating_sub(1));
-    let rw = (info.width / 2).max(1).min(info.width - rx);
-    let rh = (info.height / 2).max(1).min(info.height - ry);
+    let rx = (info.width() / 5).min(info.width().saturating_sub(1));
+    let ry = (info.height() / 5).min(info.height().saturating_sub(1));
+    let rw = (info.width() / 2).max(1).min(info.width() - rx);
+    let rh = (info.height() / 2).max(1).min(info.height() - ry);
     let bpp = info.bytes_per_pixel();
     let rstride = rw as usize * bpp + 13;
     let mut rout = vec![0xa5u8; rstride * rh as usize];
@@ -183,15 +183,15 @@ fn verify_all_routes(file: &[u8], info: &ImageInfo, packed: &[u8]) {
 
 fn decode_with_profile(file: &[u8], profile: CodingProfile) -> Result<(ImageInfo, Vec<u8>), Error> {
     let mut session = DecodeSession::new(DecodePolicy::default().with_v4_profile(profile));
-    session.decode(file)
+    session.decode(file).map_err(|err| err.decompose().0)
 }
 
 #[test]
 fn default_lossless_selects_and_roundtrips_rans_v2_zstd_and_dict() {
     let default_cfg = ImiEncoderConfig::lossless();
     let baseline_cfg = ImiEncoderConfig::lossless().tune_lossless(|t| {
-        t.allow_rans_v2 = false;
-        t.allow_zstd_groups = false;
+        t.set_allow_rans_v2(false);
+        t.set_allow_zstd_groups(false);
     });
 
     // 1. Photographic RGB8: default effort 7.5 activates Feature::AdaptiveModels and beats Baseline V4.
@@ -252,7 +252,7 @@ fn default_lossless_selects_and_roundtrips_rans_v2_zstd_and_dict() {
     // 3. Repeating multi-stripe RGB8: default effort 7.5 with 16-row stripes activates ZstdDict.
     let d_info = ImageInfo::new(256, 256, Channels::Rgb, SampleType::U8);
     let d_px = repeating_stripes_rgb(256, 256);
-    let d_cfg = ImiEncoderConfig::lossless().tune_lossless(|t| t.stripe_rows = Some(16));
+    let d_cfg = ImiEncoderConfig::lossless().tune_lossless(|t| t.set_stripe_rows(Some(16)));
     let d_file = d_cfg
         .encode_samples(ImageRef::packed(&d_px, &d_info), &Metadata::default())
         .unwrap();
@@ -322,8 +322,8 @@ fn tier1_formats_decode_speeds_toggles_metadata_previews_and_memory_limits() {
     let px = photo_rgb(128, 128);
     let baseline = ImiEncoderConfig::lossless()
         .tune_lossless(|t| {
-            t.allow_rans_v2 = false;
-            t.allow_zstd_groups = false;
+            t.set_allow_rans_v2(false);
+            t.set_allow_zstd_groups(false);
         })
         .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
         .unwrap();
@@ -359,8 +359,8 @@ fn tier1_formats_decode_speeds_toggles_metadata_previews_and_memory_limits() {
         let base_e = ImiEncoderConfig::lossless()
             .with_effort(effort)
             .tune_lossless(|t| {
-                t.allow_rans_v2 = false;
-                t.allow_zstd_groups = false;
+                t.set_allow_rans_v2(false);
+                t.set_allow_zstd_groups(false);
             })
             .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
             .unwrap();
@@ -370,7 +370,7 @@ fn tier1_formats_decode_speeds_toggles_metadata_previews_and_memory_limits() {
 
     // Disabling individual coders respects feature toggles strictly.
     let no_rans = ImiEncoderConfig::lossless()
-        .tune_lossless(|t| t.allow_rans_v2 = false)
+        .tune_lossless(|t| t.set_allow_rans_v2(false))
         .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
         .unwrap();
     assert!(
@@ -384,7 +384,7 @@ fn tier1_formats_decode_speeds_toggles_metadata_previews_and_memory_limits() {
     let ui_info = ImageInfo::new(128, 128, Channels::Rgba, SampleType::U8);
     let ui_px = ui_rgba(128, 128);
     let no_zstd = ImiEncoderConfig::lossless()
-        .tune_lossless(|t| t.allow_zstd_groups = false)
+        .tune_lossless(|t| t.set_allow_zstd_groups(false))
         .encode_samples(ImageRef::packed(&ui_px, &ui_info), &Metadata::default())
         .unwrap();
     assert!(
@@ -406,8 +406,8 @@ fn tier1_formats_decode_speeds_toggles_metadata_previews_and_memory_limits() {
     let p_px = photo_rgb(64, 64);
     let meta = {
         let mut _m = Metadata::default();
-        _m.exif = Some(b"Exif\0\0tier1-test".to_vec());
-        _m.icc = Some(vec![0x11, 0x22, 0x33, 0x44]);
+        _m.set_exif(Some(b"Exif\0\0tier1-test".to_vec()));
+        _m.set_icc(Some(vec![0x11, 0x22, 0x33, 0x44]));
         _m
     };
     let with_p = ImiEncoderConfig::lossless()
@@ -490,7 +490,7 @@ fn tier1_lossless_encode_cancels_within_20ms() {
     );
     let done = std::time::Instant::now();
     let fired = stopper.join().unwrap();
-    assert_eq!(res, Err(Error::Cancelled));
+    assert_eq!(res, Err(Error::Cancelled.into()));
     let latency = done.saturating_duration_since(fired);
     assert!(
         latency <= std::time::Duration::from_millis(20),
@@ -506,7 +506,7 @@ fn tier1_lossless_encode_cancels_within_20ms() {
     let tree = PulseTree::new(Phase::new("tier1-cancel", Total::Unknown), pre_stop);
     let pre =
         cfg.encode_samples_with_progress(ImageRef::packed(&px, &info), &Metadata::default(), &tree);
-    assert_eq!(pre, Err(Error::Cancelled));
+    assert_eq!(pre, Err(Error::Cancelled.into()));
 }
 
 #[test]
@@ -517,8 +517,8 @@ fn fast_lz_v4_tiers_roundtrip_profiles_limits_previews_and_cancel() {
     let px = photo_rgb(256, 192);
     let meta = {
         let mut _m = Metadata::default();
-        _m.exif = Some(b"Exif\0\0fastlz-test".to_vec());
-        _m.icc = Some(vec![1, 2, 3, 4]);
+        _m.set_exif(Some(b"Exif\0\0fastlz-test".to_vec()));
+        _m.set_icc(Some(vec![1, 2, 3, 4]));
         _m
     };
     let p_info = ImageInfo::new(64, 48, Channels::Rgb, SampleType::U8);
@@ -538,8 +538,8 @@ fn fast_lz_v4_tiers_roundtrip_profiles_limits_previews_and_cancel() {
             .with_checksum(true)
             .with_threads(4)
             .tune_lossless(|t| {
-                t.fast_lz = Some(preset);
-                t.fast_lz_backend = backend;
+                t.set_fast_lz(Some(preset));
+                t.set_fast_lz_backend(backend);
             });
         let file = cfg
             .encode_samples_with_previews(
@@ -585,7 +585,7 @@ fn fast_lz_v4_tiers_roundtrip_profiles_limits_previews_and_cancel() {
     // Tight DecoderMemoryLimit auto-shrinks stripe height cleanly and decodes exact.
     let bounded = ImiEncoderConfig::lossless()
         .with_decoder_memory_limit(DecoderMemoryLimit::new(2 << 20).with_threads(1))
-        .tune_lossless(|t| t.fast_lz = Some(FastLzPreset::CompactFast))
+        .tune_lossless(|t| t.set_fast_lz(Some(FastLzPreset::CompactFast)))
         .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
         .unwrap();
     verify_all_routes(&bounded, &info, &px);
@@ -603,8 +603,8 @@ fn fast_lz_v4_tiers_roundtrip_profiles_limits_previews_and_cancel() {
         ] {
             let pfile = ImiEncoderConfig::lossless()
                 .tune_lossless(|t| {
-                    t.fast_lz = Some(preset);
-                    t.fast_lz_backend = backend;
+                    t.set_fast_lz(Some(preset));
+                    t.set_fast_lz_backend(backend);
                 })
                 .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
                 .unwrap();
@@ -626,7 +626,7 @@ fn fast_lz_v4_tiers_roundtrip_profiles_limits_previews_and_cancel() {
                 }
             }
             let ifile = ImiEncoderConfig::lossless()
-                .tune_lossless(|t| t.fast_lz = Some(FastLzPreset::Compact))
+                .tune_lossless(|t| t.set_fast_lz(Some(FastLzPreset::Compact)))
                 .encode_samples(ImageRef::packed(&ipx, &iinfo), &Metadata::default())
                 .unwrap();
             perm_cases.push((ipx, ifile));
@@ -641,7 +641,7 @@ fn fast_lz_v4_tiers_roundtrip_profiles_limits_previews_and_cancel() {
                 .map(|i| ((i / bpp) * 7 + (i % bpp) * 19) as u8)
                 .collect();
             let pfile = ImiEncoderConfig::lossless()
-                .tune_lossless(|t| t.fast_lz = Some(FastLzPreset::CompactFast))
+                .tune_lossless(|t| t.set_fast_lz(Some(FastLzPreset::CompactFast)))
                 .encode_samples(ImageRef::packed(&ppx, &pinfo), &Metadata::default())
                 .unwrap();
             perm_cases.push((ppx, pfile));
@@ -692,8 +692,8 @@ fn fast_lz_v4_tiers_roundtrip_profiles_limits_previews_and_cancel() {
                 .collect();
             let pfile = ImiEncoderConfig::lossless()
                 .tune_lossless(|t| {
-                    t.fast_lz = Some(preset);
-                    t.fast_lz_backend = backend;
+                    t.set_fast_lz(Some(preset));
+                    t.set_fast_lz_backend(backend);
                 })
                 .encode_samples(ImageRef::packed(&ppx, &pinfo), &Metadata::default())
                 .unwrap();
@@ -733,7 +733,7 @@ fn fast_lz_v4_tiers_roundtrip_profiles_limits_previews_and_cancel() {
     let pulse = StopOnly::new(stop);
     let cfg = ImiEncoderConfig::lossless()
         .with_threads(1)
-        .tune_lossless(|t| t.fast_lz = Some(FastLzPreset::Compact));
+        .tune_lossless(|t| t.set_fast_lz(Some(FastLzPreset::Compact)));
     let res = cfg.encode_samples_with_progress(
         ImageRef::packed(&big_px, &big_info),
         &Metadata::default(),
@@ -741,7 +741,7 @@ fn fast_lz_v4_tiers_roundtrip_profiles_limits_previews_and_cancel() {
     );
     let done = std::time::Instant::now();
     let fired = stopper.join().unwrap();
-    assert_eq!(res, Err(Error::Cancelled));
+    assert_eq!(res, Err(Error::Cancelled.into()));
     let latency = done.saturating_duration_since(fired);
     assert!(
         latency <= std::time::Duration::from_millis(20),

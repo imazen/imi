@@ -45,16 +45,16 @@ fn main() {
     };
     let info = imij::ImageInfo::new(w, h, imij::Channels::Rgb, sample);
     let mut c = imij::ImiEncoderConfig::lossy(q)
-        .tune_lossy(|t| t.color = color)
+        .tune_lossy(|t| t.set_color(color))
         .with_effort(effort)
         .with_threads(env_or("YCOCGQ_ENC_THREADS", 4));
     if let Ok(e) = std::env::var("YCOCGQ_ENTROPY") {
         c = c.tune_lossy(|t| {
-            t.entropy = match e.as_str() {
+            t.set_entropy(match e.as_str() {
                 "runlevel" => imij::LossyEntropy::RunLevel,
                 "splithuf" => imij::LossyEntropy::SplitHuf,
                 _ => panic!("YCOCGQ_ENTROPY: {e}"),
-            }
+            })
         });
     }
     if let Ok(t) = std::env::var("YCOCGQ_TIER") {
@@ -77,11 +77,11 @@ fn main() {
         });
     }
     c = c.tune_lossy(|t| {
-        t.lab.switches = imij::LossyLabSwitches::defaults();
+        t.lab_mut().switches = imij::LossyLabSwitches::defaults();
     });
     if std::env::var("YCOCGQ_SEED").is_ok_and(|v| v == "0") {
         c = c.tune_lossy(|t| {
-            t.lab.seed_bank = 0;
+            t.lab_mut().seed_bank = 0;
         });
     }
     if let Ok(b) = std::env::var("YCOCGQ_BIAS") {
@@ -89,12 +89,12 @@ fn main() {
         assert!(parts.len() == 3, "YCOCGQ_BIAS=K:B1:B2 or K:centroid");
         let k: u8 = parts[0].parse().unwrap();
         if parts[1] == "centroid" {
-            c = c.tune_lossy(|t| t.lab.switches.recon_bias_centroid = Some(k));
+            c = c.tune_lossy(|t| t.lab_mut().switches.recon_bias_centroid = Some(k));
         } else {
             let b1: i8 = parts[1].parse().unwrap();
             let b2: i8 = parts[2].parse().unwrap();
             c = c.tune_lossy(|t| {
-                t.lab.switches.recon_bias = Some(imij::ReconBias {
+                t.lab_mut().switches.recon_bias = Some(imij::ReconBias {
                     k,
                     b: [[[b1, b2], [b1, b2]]; 3],
                 })
@@ -103,7 +103,7 @@ fn main() {
     }
     if let Ok(t) = std::env::var("YCOCGQ_TRANSFORM") {
         c = c.tune_lossy(|tuning| {
-            tuning.lab.switches.color_transform = Some(match t.as_str() {
+            tuning.lab_mut().switches.color_transform = Some(match t.as_str() {
                 "identity" => imij::ColorTransform::Identity,
                 "bt601" => imij::ColorTransform::Bt601,
                 "bt709" => imij::ColorTransform::Bt709,
@@ -113,7 +113,7 @@ fn main() {
         });
     }
     c = c.tune_lossy(|t| {
-        t.stripe_block_rows = a.get(7).map_or(0, |v| v.parse().unwrap());
+        t.set_stripe_block_rows(a.get(7).map_or(0, |v| v.parse().unwrap()));
     });
     let iters = env_or("YCOCGQ_ENC_ITERS", 0);
     let encode = || {

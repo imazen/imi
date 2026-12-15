@@ -57,7 +57,7 @@ fn synth(w: u32, h: u32, ch: Channels, st: SampleType, seed: u64, kind: u8) -> V
 
 fn roundtrip(w: u32, h: u32, ch: Channels, st: SampleType, kind: u8, cfg: &V1Config) {
     let mut info = ImageInfo::new(w, h, ch, st);
-    info.cicp = Cicp::BT2100_PQ;
+    info.set_cicp(Cicp::BT2100_PQ);
     let px = synth(
         w,
         h,
@@ -68,7 +68,7 @@ fn roundtrip(w: u32, h: u32, ch: Channels, st: SampleType, kind: u8, cfg: &V1Con
     );
     let meta = {
         let mut _m = Metadata::default();
-        _m.content_light_level = Some([0, 0, 39, 16, 0, 0, 78, 32]);
+        _m.set_content_light_level(Some([0, 0, 39, 16, 0, 0, 78, 32]));
         _m
     };
     let enc = cfg
@@ -107,40 +107,40 @@ fn v1_roundtrip_configs() {
         {
             let mut cfg = V1Config::default();
             cfg = cfg.tune_lossless(|t| {
-                t.lanes = Some(1);
+                t.set_lanes(Some(1));
             });
             cfg
         },
         {
             let mut cfg = V1Config::default();
             cfg = cfg.tune_lossless(|t| {
-                t.lanes = Some(5);
+                t.set_lanes(Some(5));
             });
             cfg = cfg.tune_lossless(|t| {
-                t.stripe_rows = Some(3);
-            });
-            cfg
-        },
-        {
-            let mut cfg = V1Config::default();
-            cfg = cfg.tune_lossless(|t| {
-                t.max_ctx = 1;
-            });
-            cfg = cfg.tune_lossless(|t| {
-                t.run_min = 0;
+                t.set_stripe_rows(Some(3));
             });
             cfg
         },
         {
             let mut cfg = V1Config::default();
             cfg = cfg.tune_lossless(|t| {
-                t.k_low = 8;
+                t.set_max_ctx(1);
             });
             cfg = cfg.tune_lossless(|t| {
-                t.k_high = 6;
+                t.set_run_min(0);
+            });
+            cfg
+        },
+        {
+            let mut cfg = V1Config::default();
+            cfg = cfg.tune_lossless(|t| {
+                t.set_k_low(8);
             });
             cfg = cfg.tune_lossless(|t| {
-                t.m = 1;
+                t.set_k_high(6);
+            });
+            cfg = cfg.tune_lossless(|t| {
+                t.set_m(1);
             });
             cfg
         },
@@ -159,10 +159,10 @@ fn v1_every_predictor_and_decor() {
             let cfg = {
                 let mut cfg = V1Config::default();
                 cfg = cfg.tune_lossless(|t| {
-                    t.predictor_mask = 1 << p;
+                    t.set_predictor_mask(1 << p);
                 });
                 cfg = cfg.tune_lossless(|t| {
-                    t.decor_mask = 1 << decor;
+                    t.set_decor_mask(1 << decor);
                 });
                 cfg
             };
@@ -183,7 +183,7 @@ fn v1_threads_match_single() {
         let cfg = {
             let mut cfg = V1Config::default();
             cfg = cfg.tune_lossless(|t| {
-                t.stripe_rows = Some(rows);
+                t.set_stripe_rows(Some(rows));
             });
             cfg
         };
@@ -292,7 +292,7 @@ fn stream_decoder_matches() {
     let cfg = {
         let mut cfg = V1Config::default();
         cfg = cfg.tune_lossless(|t| {
-            t.stripe_rows = Some(40);
+            t.set_stripe_rows(Some(40));
         });
         cfg
     };
@@ -409,15 +409,15 @@ fn palette_stripes_roundtrip() {
                 let cfg = {
                     let mut cfg = V1Config::default();
                     cfg = cfg.tune_lossless(|t| {
-                        t.stripe_rows = Some(16);
+                        t.set_stripe_rows(Some(16));
                     });
                     cfg = cfg.tune_lossless(|t| {
-                        t.palette = palette;
+                        t.set_palette(palette);
                     });
                     cfg = cfg.tune_lossless(|t| {
-                        t.value_tables = false;
-                        t.allow_rans_v2 = false;
-                        t.allow_zstd_groups = false;
+                        t.set_value_tables(false);
+                        t.set_allow_rans_v2(false);
+                        t.set_allow_zstd_groups(false);
                     });
                     cfg
                 };
@@ -457,11 +457,11 @@ fn palette_stripes_roundtrip() {
                 // check sees the file whose size differed (the default
                 // encoder may pick another group coder for this content).
                 let cfg = V1Config::default().tune_lossless(|t| {
-                    t.stripe_rows = Some(16);
-                    t.palette = true;
-                    t.value_tables = false;
-                    t.allow_rans_v2 = false;
-                    t.allow_zstd_groups = false;
+                    t.set_stripe_rows(Some(16));
+                    t.set_palette(true);
+                    t.set_value_tables(false);
+                    t.set_allow_rans_v2(false);
+                    t.set_allow_zstd_groups(false);
                 });
                 let enc = cfg
                     .encode_samples(
@@ -515,7 +515,7 @@ fn palette_stripe_starting_with_all_ones_key() {
         let cfg = {
             let mut cfg = V1Config::default();
             cfg = cfg.tune_lossless(|t| {
-                t.stripe_rows = Some(rows);
+                t.set_stripe_rows(Some(rows));
             });
             cfg = cfg.with_column_groups(groups);
             cfg
@@ -560,7 +560,7 @@ fn column_groups_roundtrip() {
             let cfg = {
                 let mut cfg = V1Config::default();
                 cfg = cfg.tune_lossless(|t| {
-                    t.stripe_rows = Some(16);
+                    t.set_stripe_rows(Some(16));
                 });
                 cfg = cfg.with_column_groups(Some(g));
                 cfg
@@ -597,7 +597,7 @@ fn column_groups_roundtrip() {
             let plain = {
                 let mut cfg = V1Config::default();
                 cfg = cfg.tune_lossless(|t| {
-                    t.stripe_rows = Some(16);
+                    t.set_stripe_rows(Some(16));
                 });
                 cfg = cfg.with_column_groups(Some(0));
                 cfg

@@ -33,16 +33,17 @@ fn sample_capabilities_match_the_approved_split() {
             assert_eq!(out, pixels);
         } else {
             assert!(matches!(
-                imij::decode(&file),
+                imij::decode(&file).map_err(|err| err.decompose().0),
                 Err(imij::Error::Unsupported(_))
             ));
             assert!(matches!(
-                imij::decode_into_threads(&file, &mut out, info.row_bytes(), 4),
+                imij::decode_into_threads(&file, &mut out, info.row_bytes(), 4)
+                    .map_err(|err| err.decompose().0),
                 Err(imij::Error::Unsupported(_))
             ));
             assert_eq!(out, vec![0xa5; pixels.len()]);
             assert!(matches!(
-                imij::StreamDecoder::new(&file),
+                imij::StreamDecoder::new(&file).map_err(|err| err.decompose().0),
                 Err(imij::Error::Unsupported(_))
             ));
             assert!(matches!(
@@ -54,7 +55,8 @@ fn sample_capabilities_match_the_approved_split() {
                 imij::decode_reader(&file[..], &imij::Limits::default(), |_, _, _| {
                     callbacks += 1;
                     Ok(())
-                }),
+                })
+                .map_err(|err| err.decompose().0),
                 Err(imij::Error::Unsupported(_))
             ));
             assert_eq!(callbacks, 0);

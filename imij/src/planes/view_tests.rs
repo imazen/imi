@@ -45,7 +45,7 @@ fn native_image_views_reuse_primary_and_packed_levels_with_explicit_registration
         };
         let primary = ImiEncoderConfig::lossless()
             .with_checksum(checksummed)
-            .encode_samples(ImageRef::packed(&tp, &thumb), &metadata)
+            .encode_samples_raw(ImageRef::packed(&tp, &thumb), &metadata)
             .unwrap();
         let mut builder = PlaneSetBuilder::new(&primary).unwrap();
         let ids: Vec<_> = ["red", "green", "blue", "alpha"]
@@ -127,7 +127,7 @@ fn primary_original_needs_no_plane_records_and_all_native_scalar_bits_survive_vi
     let info = ImageInfo::new(7, 8, Channels::Gray, SampleType::U8);
     let source = pixels(&info, info.row_bytes());
     let primary = ImiEncoderConfig::lossless()
-        .encode_samples(ImageRef::packed(&source, &info), &Metadata::default())
+        .encode_samples_raw(ImageRef::packed(&source, &info), &Metadata::default())
         .unwrap();
     let mut builder = PlaneSetBuilder::new(&primary).unwrap();
     builder
@@ -220,7 +220,7 @@ fn native_views_bound_counts_resolve_ids_and_preserve_legacy_admission() {
     let info = ImageInfo::new(7, 8, Channels::Gray, SampleType::U8);
     let source = pixels(&info, info.row_bytes());
     let current = ImiEncoderConfig::lossless()
-        .encode_samples(ImageRef::packed(&source, &info), &Metadata::default())
+        .encode_samples_raw(ImageRef::packed(&source, &info), &Metadata::default())
         .unwrap();
     let mut builder = PlaneSetBuilder::new(&current).unwrap();
     assert!(

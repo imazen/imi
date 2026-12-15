@@ -52,7 +52,9 @@ fn models(f: impl FnOnce(&mut Bits)) -> Vec<u8> {
 }
 
 fn decode(file: &[u8]) -> Result<Vec<u8>, Error> {
-    imij::decode(file).map(|d| d.1)
+    imij::decode(file)
+        .map(|d| d.1)
+        .map_err(|err| err.decompose().0)
 }
 
 #[track_caller]

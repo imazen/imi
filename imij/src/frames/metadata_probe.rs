@@ -318,9 +318,9 @@ mod tests {
         );
         science.write_metadata(&info, &mut metadata).unwrap();
         let file = ImiEncoderConfig::lossless()
-            .encode_samples(ImageRef::packed(&[31; 64], &info), &metadata)
+            .encode_samples_raw(ImageRef::packed(&[31; 64], &info), &metadata)
             .unwrap();
-        let outer = crate::header(&file).unwrap();
+        let outer = crate::v1::header(&file).unwrap();
         let mut source = Tracked {
             file: &file,
             reads: Vec::new(),

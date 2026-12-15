@@ -94,7 +94,10 @@ fn every_sample_type_preserves_bits_with_output_backpressure() {
             let file = encode(&info, &pixels, 7);
             assert_eq!(imij::header(&file).unwrap().info, info);
             if sample.tier() == imij::Tier::Extended && !cfg!(feature = "extended") {
-                assert!(matches!(imij::decode(&file), Err(Error::Unsupported(_))));
+                assert!(matches!(
+                    imij::decode(&file).map_err(|err| err.decompose().0),
+                    Err(Error::Unsupported(_))
+                ));
                 continue;
             }
             assert_eq!(
@@ -244,7 +247,7 @@ fn bounded_groups_support_near_lossless_within_exact_bounds() {
                 }
             }
             let cfg = imij::ImiEncoderConfig::lossless()
-                .tune_lossless(|t| t.max_error = [max_err; 4])
+                .tune_lossless(|t| t.set_max_error([max_err; 4]))
                 .with_row_groups(imij::RowGroups::new(16, 8, 32 << 20));
             let mut sess =
                 GroupEncodeSession::new(info.clone(), &Metadata::default(), &cfg).unwrap();
@@ -300,7 +303,7 @@ fn bounded_groups_support_near_lossless_within_exact_bounds() {
     // Float samples and quick groups reject near-lossless cleanly.
     let f32_info = ImageInfo::new(8, 8, Channels::Gray, SampleType::F32);
     let near_cfg = imij::ImiEncoderConfig::lossless()
-        .tune_lossless(|t| t.max_error = [2; 4])
+        .tune_lossless(|t| t.set_max_error([2; 4]))
         .with_row_groups(imij::RowGroups::new(8, 8, 16 << 20));
     assert!(matches!(
         GroupEncodeSession::new(f32_info, &Metadata::default(), &near_cfg),
@@ -308,7 +311,7 @@ fn bounded_groups_support_near_lossless_within_exact_bounds() {
     ));
     let u8_info = ImageInfo::new(8, 8, Channels::Gray, SampleType::U8);
     let quick_near = imij::ImiEncoderConfig::quick()
-        .tune_lossless(|t| t.max_error = [2; 4])
+        .tune_lossless(|t| t.set_max_error([2; 4]))
         .with_row_groups(imij::RowGroups::new(8, 8, 16 << 20));
     assert!(matches!(
         GroupEncodeSession::new(u8_info, &Metadata::default(), &quick_near),
@@ -365,7 +368,7 @@ fn check_working_admits_1024x64_rgb8_in_20mib_and_bounds_worst_case_peak_allocs(
         // Binary-search the exact admitted floor for this geometry and config.
         let make_cfg = |budget: usize| {
             imij::ImiEncoderConfig::lossless()
-                .tune_lossless(|t| t.max_error = [near; 4])
+                .tune_lossless(|t| t.set_max_error([near; 4]))
                 .with_row_groups(imij::RowGroups::new(cols, rows, budget))
         };
         let (mut lo, mut hi) = (0usize, 128 << 20);

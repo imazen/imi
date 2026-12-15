@@ -69,10 +69,10 @@ fn still_records_preserve_indexes_pixels_checksums_and_owned_thread_transfer() {
         let base = coding
             .with_column_groups(Some(16))
             .with_checksum(true)
-            .encode_samples(ImageRef::packed(&source, &info), &Metadata::default())
+            .encode_samples_raw(ImageRef::packed(&source, &info), &Metadata::default())
             .unwrap();
         let base = crate::pixelsum::add_pixel_checksum(base).unwrap();
-        let expected = crate::decode(&base).unwrap().1;
+        let expected = crate::v1::decode(&base).unwrap().1;
         for placement in [
             crate::v4::DirectoryPlacement::None,
             crate::v4::DirectoryPlacement::Front,
@@ -103,7 +103,7 @@ fn still_records_preserve_indexes_pixels_checksums_and_owned_thread_transfer() {
 }
 
 fn check_v4_collection(file: &[u8]) {
-    assert_eq!(crate::header(file).unwrap().version, 4);
+    assert_eq!(crate::v1::header(file).unwrap().version, 4);
     let expected = frames(file);
     let parsed = crate::v4::file::parse_file(
         file,
@@ -112,10 +112,10 @@ fn check_v4_collection(file: &[u8]) {
     .unwrap();
     for frame in &parsed.frames {
         if let Some(nested) = frame_file(frame, 4).unwrap() {
-            assert_eq!(crate::header(nested).unwrap().version, 4);
+            assert_eq!(crate::v1::header(nested).unwrap().version, 4);
         }
     }
-    let primary = crate::decode(file).unwrap();
+    let primary = crate::v1::decode(file).unwrap();
     crate::v4::region_tests::check(file, &primary.1, &primary.0);
     let mut owned = FrameDecoder::from_owned(file.to_vec(), &crate::Limits::DEFAULT).unwrap();
     let mut out = Vec::new();
@@ -210,7 +210,7 @@ fn admitted_frame_reconstruction_preserves_unit_budget_and_failed_work() {
     let source = pixels(&info);
     let file = ImiEncoderConfig::lossless()
         .with_column_groups(Some(16))
-        .encode_samples(ImageRef::packed(&source, &info), &Metadata::default())
+        .encode_samples_raw(ImageRef::packed(&source, &info), &Metadata::default())
         .unwrap();
     let session = crate::decode_resources::DecodeSession::new(
         crate::decode_resources::DecodePolicy::default().with_max_units(0),
@@ -242,7 +242,7 @@ fn nested_output_limits_do_not_replace_the_separate_working_budget() {
     let source = pixels(&info);
     let base = ImiEncoderConfig::lossless()
         .with_column_groups(Some(16))
-        .encode_samples(ImageRef::packed(&source, &info), &Metadata::default())
+        .encode_samples_raw(ImageRef::packed(&source, &info), &Metadata::default())
         .unwrap();
     let file =
         crate::v4::file_tests::rewrite_placement(&base, crate::v4::DirectoryPlacement::None, true);

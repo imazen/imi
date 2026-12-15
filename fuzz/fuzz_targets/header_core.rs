@@ -11,12 +11,12 @@ use imij::{header, previews, probe, supported_profiles};
 
 pub fn run(data: &[u8]) {
     if let Ok(h) = header(data) {
-        let _ = h.info.width;
-        let _ = h.info.height;
-        let _ = h.info.channels;
-        let _ = h.info.sample;
-        let _ = h.info.cicp;
-        let _ = h.info.alpha_mode;
+        let _ = h.info.width();
+        let _ = h.info.height();
+        let _ = h.info.channels();
+        let _ = h.info.sample();
+        let _ = h.info.cicp();
+        let _ = h.info.alpha_mode();
         let _ = h.info.channel_bits(0);
         let _ = h.info.channel_bits(1);
         let _ = h.info.channel_bits(2);
@@ -33,19 +33,19 @@ pub fn run(data: &[u8]) {
         }
     }
     if let Ok((info, meta)) = probe(data) {
-        let _ = (info.width, info.height, info.channels, info.sample);
-        let _ = meta.icc.as_ref().map(|v| v.len());
-        let _ = meta.exif.as_ref().map(|v| v.len());
-        let _ = meta.xmp.as_ref().map(|v| v.len());
-        let _ = meta.mastering_display;
-        let _ = meta.content_light_level;
-        let _ = meta.orientation;
-        if let Some(g) = &meta.gain_map {
+        let _ = (info.width(), info.height(), info.channels(), info.sample());
+        let _ = meta.icc().as_ref().map(|v| v.len());
+        let _ = meta.exif().as_ref().map(|v| v.len());
+        let _ = meta.xmp().as_ref().map(|v| v.len());
+        let _ = meta.mastering_display();
+        let _ = meta.content_light_level();
+        let _ = meta.orientation();
+        if let Some(g) = &meta.gain_map() {
             let _ = g.image.len();
             let _ = g.alt_cicp;
             let _ = g.alt_icc.as_ref().map(|v| v.len());
         }
-        for c in &meta.chunks {
+        for c in meta.chunks() {
             let _ = c.tag;
             let _ = c.data.len();
         }

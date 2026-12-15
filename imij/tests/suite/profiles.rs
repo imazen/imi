@@ -66,7 +66,7 @@ fn signed_and_wide_samples_report_their_required_capabilities() {
         let cfg = {
             let mut cfg = imij::ImiEncoderConfig::default();
             cfg = cfg.tune_lossless(|t| {
-                t.value_tables = false;
+                t.set_value_tables(false);
             });
             cfg
         };
@@ -106,7 +106,8 @@ fn signed_and_wide_samples_report_their_required_capabilities() {
                     "64-bit samples (extended tier)"
                 } else {
                     "signed samples (extended tier)"
-                }))
+                })
+                .into())
             );
         }
     }
@@ -142,7 +143,7 @@ fn header_reports_the_declared_features() {
     let signed = enc(
         &gray(SampleType::I8),
         &[0x80, 0xff, 0, 1, 0x7f, 42],
-        &imij::ImiEncoderConfig::default().tune_lossless(|t| t.allow_zstd_groups = false),
+        &imij::ImiEncoderConfig::default().tune_lossless(|t| t.set_allow_zstd_groups(false)),
     );
     let f = header(&signed).unwrap().features;
     assert_eq!(f.iter().collect::<Vec<_>>(), [Feature::SignedSamples]);
@@ -152,9 +153,10 @@ fn header_reports_the_declared_features() {
         &ImageInfo::new(64, 16, Channels::Gray, SampleType::U8),
         &ramp,
         &{
-            let mut cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.max_error = [2; 4]);
+            let mut cfg =
+                imij::ImiEncoderConfig::default().tune_lossless(|t| t.set_max_error([2; 4]));
             cfg = cfg.tune_lossless(|t| {
-                t.palette = false;
+                t.set_palette(false);
             });
             cfg
         },
@@ -169,7 +171,7 @@ fn header_reports_the_declared_features() {
         } else {
             assert_eq!(
                 decode(file),
-                Err(imij::Error::Unsupported("signed samples (extended tier)"))
+                Err(imij::Error::Unsupported("signed samples (extended tier)").into())
             );
         }
     }

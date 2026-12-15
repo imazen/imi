@@ -59,8 +59,8 @@ fn rgb8(idx: &[usize]) -> Vec<u8> {
 fn enc(px: &[u8], info: &ImageInfo, cfg: &ImiEncoderConfig) -> Vec<u8> {
     cfg.clone()
         .tune_lossless(|t| {
-            t.allow_rans_v2 = false;
-            t.allow_zstd_groups = false;
+            t.set_allow_rans_v2(false);
+            t.set_allow_zstd_groups(false);
         })
         .encode_samples(
             imij::ImageRef::new(px, info.row_bytes(), info),
@@ -102,7 +102,7 @@ fn shared_and_own_entries_decode_on_every_route() {
     let cfg = {
         let mut cfg = imij::ImiEncoderConfig::default();
         cfg = cfg.tune_lossless(|t| {
-            t.stripe_rows = Some(32);
+            t.set_stripe_rows(Some(32));
         });
         cfg
     };
@@ -194,10 +194,10 @@ fn geometry_lanes_stripes_column_groups_and_regions() {
             let cfg = {
                 let mut cfg = imij::ImiEncoderConfig::default();
                 cfg = cfg.tune_lossless(|t| {
-                    t.lanes = lanes;
+                    t.set_lanes(lanes);
                 });
                 cfg = cfg.tune_lossless(|t| {
-                    t.stripe_rows = rows;
+                    t.set_stripe_rows(rows);
                 });
                 cfg = cfg.with_column_groups(groups);
                 cfg
@@ -240,9 +240,7 @@ fn more_than_256_colors_use_own_entries_per_unit() {
     f[d.start + u.start] = 0x84;
     assert_eq!(
         decode(&f).map(|_| ()),
-        Err(Error::Corrupt(
-            "shared template palette stripe without shared entries"
-        ))
+        Err(Error::Corrupt("shared template palette stripe without shared entries").into())
     );
 }
 
@@ -289,9 +287,7 @@ fn files_without_the_feature_are_corrupt() {
     ] {
         assert_eq!(
             decode(&f).map(|_| ()),
-            Err(Error::Corrupt(
-                "template tables without the feature template_palettes"
-            ))
+            Err(Error::Corrupt("template tables without the feature template_palettes").into())
         );
     }
 }
@@ -303,7 +299,7 @@ fn stripe_mutations_are_corrupt() {
     let cfg = {
         let mut cfg = imij::ImiEncoderConfig::default();
         cfg = cfg.tune_lossless(|t| {
-            t.stripe_rows = Some(32);
+            t.set_stripe_rows(Some(32));
         });
         cfg
     };
@@ -324,7 +320,7 @@ fn stripe_mutations_are_corrupt() {
     f[d.start + own.start] = 0x85;
     assert_eq!(
         decode(&f).map(|_| ()),
-        Err(Error::Corrupt("bad decorrelation mode"))
+        Err(Error::Corrupt("bad decorrelation mode").into())
     );
     // The record's id made even (ignorable): stripes without their tables.
     let table = p.head_record(35).unwrap();
@@ -334,9 +330,7 @@ fn stripe_mutations_are_corrupt() {
     f[id_at] = 34;
     assert_eq!(
         decode(&f).map(|_| ()),
-        Err(Error::Corrupt(
-            "template palette stripe without template tables"
-        ))
+        Err(Error::Corrupt("template palette stripe without template tables").into())
     );
 }
 
@@ -348,7 +342,7 @@ fn typical_row_bitmap_padding_is_corrupt() {
     let cfg = {
         let mut cfg = imij::ImiEncoderConfig::default();
         cfg = cfg.tune_lossless(|t| {
-            t.stripe_rows = Some(5);
+            t.set_stripe_rows(Some(5));
         });
         cfg
     };
@@ -366,7 +360,7 @@ fn typical_row_bitmap_padding_is_corrupt() {
     f[d.start + u.start + 1] |= 0x80;
     assert_eq!(
         decode(&f).map(|_| ()),
-        Err(Error::Corrupt("typical-row bitmap padding"))
+        Err(Error::Corrupt("typical-row bitmap padding").into())
     );
 }
 
@@ -385,7 +379,7 @@ fn unsuitable_images_keep_their_coding() {
     let cfg = {
         let mut cfg = imij::ImiEncoderConfig::default();
         cfg = cfg.tune_lossless(|t| {
-            t.palette = false;
+            t.set_palette(false);
         });
         cfg
     };
@@ -419,7 +413,9 @@ fn decode_budgets_cover_template_stripes() {
         let mut out = vec![0xA5; stride * h];
         let before = out.clone();
         assert!(matches!(
-            DecodeSession::new(policy).decode_into(&file, &mut out, stride),
+            DecodeSession::new(policy)
+                .decode_into(&file, &mut out, stride)
+                .map_err(|err| err.decompose().0),
             Err(Error::TooLarge)
         ));
         assert!(out == before, "admission denial must precede pixel writes");

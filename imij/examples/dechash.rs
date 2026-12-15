@@ -33,7 +33,7 @@ fn main() {
     for path in &rest[1..] {
         let data = std::fs::read(path).unwrap();
         let (info, _) = imij::decode(&data).unwrap();
-        let mut buf = vec![0u8; info.row_bytes() * info.height as usize];
+        let mut buf = vec![0u8; info.row_bytes() * info.height() as usize];
         imij::decode_into_threads(&data, &mut buf, info.row_bytes(), threads).unwrap();
         let name = std::path::Path::new(path)
             .file_name()

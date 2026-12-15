@@ -128,10 +128,10 @@ fn decode_small_region<R: ReadAt>(
     data: &[u8],
 ) -> Result<Vec<u8>, Error> {
     let info = reader.info().clone();
-    if info.width == 0 || info.height == 0 {
+    if info.width() == 0 || info.height() == 0 {
         return Err(Error::Corrupt("empty image"));
     }
-    let rect = rect_from(data, info.width, info.height);
+    let rect = rect_from(data, info.width(), info.height());
     let bpp = info.bytes_per_pixel();
     let rb = rect.width() as usize * bpp;
     let mut out = vec![0u8; rb * rect.height() as usize];
@@ -170,7 +170,7 @@ pub fn run(data: &[u8]) {
                 assert_eq!(row, reference[y * rb..y * rb + rb], "stream row {y}");
                 y += 1;
             }
-            assert_eq!(y, info.height as usize, "stream ended early");
+            assert_eq!(y, info.height() as usize, "stream ended early");
         }
     }
 

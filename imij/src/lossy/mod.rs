@@ -155,9 +155,6 @@ use qparams::QParams;
 pub(crate) use qparams::default_dc_step;
 pub use quality_scale::{ButteraugliNorm, LossyQuality};
 
-#[cfg(all(not(feature = "std"), feature = "encode"))]
-use num_traits::Float as _;
-
 #[cfg(feature = "encode")]
 use alloc::vec;
 use alloc::vec::Vec;

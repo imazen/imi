@@ -13,10 +13,10 @@ use common::{Rng, SCIENTIFIC_0_1, decode_all, listed_beyond_table, listed_profil
 
 /// Container sample `c` of pixel `i` as i64 (i32 signed, others unsigned).
 fn sample(px: &[u8], info: &ImageInfo, i: usize, c: usize) -> i64 {
-    let n = info.channels.count();
-    let b = info.sample.bytes();
+    let n = info.channels().count();
+    let b = info.sample().bytes();
     let o = (i * n + c) * b;
-    match info.sample {
+    match info.sample() {
         SampleType::U8 => px[o] as i64,
         SampleType::U16 | SampleType::F16 => u16::from_ne_bytes([px[o], px[o + 1]]) as i64,
         SampleType::I32 => i32::from_ne_bytes(px[o..o + 4].try_into().unwrap()) as i64,
@@ -25,8 +25,8 @@ fn sample(px: &[u8], info: &ImageInfo, i: usize, c: usize) -> i64 {
 }
 
 fn put(px: &mut [u8], info: &ImageInfo, i: usize, c: usize, v: i64) {
-    let n = info.channels.count();
-    let b = info.sample.bytes();
+    let n = info.channels().count();
+    let b = info.sample().bytes();
     let o = (i * n + c) * b;
     match b {
         1 => px[o] = v as u8,
@@ -38,8 +38,8 @@ fn put(px: &mut [u8], info: &ImageInfo, i: usize, c: usize, v: i64) {
 /// Largest absolute error per channel.
 fn max_err(a: &[u8], b: &[u8], info: &ImageInfo) -> [i64; 4] {
     let mut e = [0i64; 4];
-    for i in 0..(info.width * info.height) as usize {
-        for (c, ec) in e.iter_mut().enumerate().take(info.channels.count()) {
+    for i in 0..(info.width() * info.height()) as usize {
+        for (c, ec) in e.iter_mut().enumerate().take(info.channels().count()) {
             *ec = (*ec).max((sample(a, info, i, c) - sample(b, info, i, c)).abs());
         }
     }
@@ -49,12 +49,12 @@ fn max_err(a: &[u8], b: &[u8], info: &ImageInfo) -> [i64; 4] {
 /// A smooth field with noise (`noise` = amplitude) in `lo..=hi`.
 fn field(info: &ImageInfo, lo: i64, hi: i64, noise: i64, seed: u64) -> Vec<u8> {
     let mut r = Rng(seed | 1);
-    let (w, h) = (info.width as usize, info.height as usize);
+    let (w, h) = (info.width() as usize, info.height() as usize);
     let mut px = vec![0u8; info.row_bytes() * h];
     let span = (hi - lo) as f64;
     for y in 0..h {
         for x in 0..w {
-            for c in 0..info.channels.count() {
+            for c in 0..info.channels().count() {
                 let t = ((x as f64 * 0.05 + c as f64).sin() + (y as f64 * 0.07).cos() + 2.0) / 4.0;
                 let n = if noise > 0 {
                     (r.next() % (2 * noise as u64 + 1)) as i64 - noise
@@ -97,10 +97,10 @@ fn bound_holds_on_every_sample_type_layout_and_path() {
         ("lanes3-rows7", {
             let mut cfg = imij::ImiEncoderConfig::default();
             cfg = cfg.tune_lossless(|t| {
-                t.lanes = Some(3);
+                t.set_lanes(Some(3));
             });
             cfg = cfg.tune_lossless(|t| {
-                t.stripe_rows = Some(7);
+                t.set_stripe_rows(Some(7));
             });
             cfg
         }),
@@ -135,7 +135,7 @@ fn bound_holds_on_every_sample_type_layout_and_path() {
             let px = field(&info, lo, hi, (hi - lo) / 400, 7);
             for (name, cfg) in &cfgs {
                 for &delta in deltas {
-                    let cfg = cfg.clone().tune_lossless(|t| t.max_error = [delta; 4]);
+                    let cfg = cfg.clone().tune_lossless(|t| t.set_max_error([delta; 4]));
                     let enc = cfg
                         .encode_samples(
                             imij::ImageRef::new(&px, info.row_bytes(), &info),
@@ -177,7 +177,7 @@ fn bound_zero_is_plain_lossless() {
             )
             .unwrap();
         let zero = imij::ImiEncoderConfig::default()
-            .tune_lossless(|t| t.max_error = [0; 4])
+            .tune_lossless(|t| t.set_max_error([0; 4]))
             .encode_samples(
                 imij::ImageRef::new(&px, info.row_bytes(), &info),
                 &Metadata::default(),
@@ -194,7 +194,7 @@ fn per_channel_bounds_and_exact_channels() {
     let info = ImageInfo::new(150, 70, Channels::Rgba, SampleType::U16);
     let px = field(&info, 0, 65535, 300, 11);
     let bounds = [6, 0, 40, 0];
-    let cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.max_error = bounds);
+    let cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.set_max_error(bounds));
     let enc = cfg
         .encode_samples(
             imij::ImageRef::new(&px, info.row_bytes(), &info),
@@ -216,7 +216,7 @@ fn per_channel_bounds_and_exact_channels() {
     // Entries past the channel count are ignored.
     let gray = ImageInfo::new(64, 64, Channels::Gray, SampleType::U8);
     let gpx = field(&gray, 0, 255, 3, 2);
-    let cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.max_error = [2, 9, 9, 9]);
+    let cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.set_max_error([2, 9, 9, 9]));
     let enc = cfg
         .encode_samples(
             imij::ImageRef::new(&gpx, gray.row_bytes(), &gray),
@@ -232,7 +232,7 @@ fn larger_bounds_give_smaller_files() {
     let px = field(&info, 0, 65535, 200, 5);
     let mut last = usize::MAX;
     for delta in [0u32, 1, 2, 4, 8, 16] {
-        let cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.max_error = [delta; 4]);
+        let cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.set_max_error([delta; 4]));
         let enc = cfg
             .encode_samples(
                 imij::ImageRef::new(&px, info.row_bytes(), &info),
@@ -256,7 +256,7 @@ fn shift_mapped_channels_bound_in_sample_units() {
         }
     }
     for delta in [8u32, 15, 16, 40, 100] {
-        let cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.max_error = [delta; 4]);
+        let cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.set_max_error([delta; 4]));
         let enc = cfg
             .encode_samples(
                 imij::ImageRef::new(&px, info.row_bytes(), &info),
@@ -286,7 +286,7 @@ fn declared_precision_range_is_kept() {
         put(&mut px, &info, i, 2, if i % 3 == 0 { 512 } else { 0 });
     }
     for delta in [3u32, 600, 5000] {
-        let cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.max_error = [delta; 4]);
+        let cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.set_max_error([delta; 4]));
         let enc = cfg
             .encode_samples(
                 imij::ImageRef::new(&px, info.row_bytes(), &info),
@@ -310,7 +310,7 @@ fn signed_values_at_the_top_of_the_range_do_not_wrap() {
     let info = ImageInfo::new(70, 30, Channels::Gray, SampleType::I32);
     let px = field(&info, i32::MAX as i64 - 5000, i32::MAX as i64, 50, 8);
     for delta in [1u32, 100, 4000, 1 << 30] {
-        let cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.max_error = [delta; 4]);
+        let cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.set_max_error([delta; 4]));
         let enc = cfg
             .encode_samples(
                 imij::ImageRef::new(&px, info.row_bytes(), &info),
@@ -322,7 +322,7 @@ fn signed_values_at_the_top_of_the_range_do_not_wrap() {
     }
     let info = ImageInfo::new(70, 30, Channels::Gray, SampleType::I32);
     let px = field(&info, i32::MIN as i64, i32::MIN as i64 + 3000, 50, 8);
-    let cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.max_error = [77; 4]);
+    let cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.set_max_error([77; 4]));
     let enc = cfg
         .encode_samples(
             imij::ImageRef::new(&px, info.row_bytes(), &info),
@@ -354,11 +354,11 @@ fn palette_stripes_stay_exact_in_near_files() {
     let cfg = {
         let mut cfg = imij::ImiEncoderConfig::default();
         cfg = cfg.tune_lossless(|t| {
-            t.stripe_rows = Some(32);
+            t.set_stripe_rows(Some(32));
         });
         cfg
     }
-    .tune_lossless(|t| t.max_error = [3; 4]);
+    .tune_lossless(|t| t.set_max_error([3; 4]));
     let enc = cfg
         .encode_samples(
             imij::ImageRef::new(&px, info.row_bytes(), &info),
@@ -397,7 +397,7 @@ fn palette_only_images_stay_plain_lossless() {
         )
         .unwrap();
     let near = imij::ImiEncoderConfig::default()
-        .tune_lossless(|t| t.max_error = [4; 4])
+        .tune_lossless(|t| t.set_max_error([4; 4]))
         .encode_samples(
             imij::ImageRef::new(&px, info.row_bytes(), &info),
             &Metadata::default(),
@@ -425,12 +425,18 @@ fn floats_need_integer_quantization() {
         let info = ImageInfo::new(16, 16, Channels::Gray, st);
         let px = vec![0u8; info.row_bytes() * 16];
         let r = imij::ImiEncoderConfig::default()
-            .tune_lossless(|t| t.max_error = [1; 4])
+            .tune_lossless(|t| t.set_max_error([1; 4]))
             .encode_samples(
                 imij::ImageRef::new(&px, info.row_bytes(), &info),
                 &Metadata::default(),
             );
-        assert!(matches!(r, Err(Error::InvalidInput(_))), "{st:?}");
+        assert!(
+            matches!(
+                r.map_err(|err| err.decompose().0),
+                Err(Error::InvalidInput(_))
+            ),
+            "{st:?}"
+        );
     }
 }
 
@@ -450,9 +456,15 @@ fn near_lossless_is_defined_for_u8_u16_u32_i32_only() {
         let rb = info.row_bytes();
         let meta = Metadata::default();
         let near = imij::ImiEncoderConfig::default()
-            .tune_lossless(|t| t.max_error = [1; 4])
+            .tune_lossless(|t| t.set_max_error([1; 4]))
             .encode_samples(imij::ImageRef::new(&px, rb, &info), &meta);
-        assert!(matches!(near, Err(Error::InvalidInput(_))), "{st:?}");
+        assert!(
+            matches!(
+                near.map_err(|err| err.decompose().0),
+                Err(Error::InvalidInput(_))
+            ),
+            "{st:?}"
+        );
         let plain = imij::ImiEncoderConfig::default()
             .encode_samples(imij::ImageRef::new(&px, rb, &info), &meta)
             .unwrap();
@@ -462,7 +474,7 @@ fn near_lossless_is_defined_for_u8_u16_u32_i32_only() {
         } else {
             assert_eq!(
                 decode(&plain),
-                Err(Error::Unsupported("signed samples (extended tier)"))
+                Err(Error::Unsupported("signed samples (extended tier)").into())
             );
         }
     }
@@ -496,8 +508,9 @@ fn near_animation_frames_hold_the_bound() {
     let frames: Vec<Vec<u8>> = (0..4)
         .map(|i| field(&info, 0, 65535, 100, 30 + i))
         .collect();
-    let cfg =
-        FrameConfig::new(imij::ImiEncoderConfig::default().tune_lossless(|t| t.max_error = [5; 4]));
+    let cfg = FrameConfig::new(
+        imij::ImiEncoderConfig::default().tune_lossless(|t| t.set_max_error([5; 4])),
+    );
     let mut enc = FrameEncoder::animation(info.clone(), Metadata::default(), cfg);
     for f in &frames {
         enc.push_frame(f, info.row_bytes(), FrameDuration::from_millis(40))
@@ -532,8 +545,9 @@ fn outer_header_lists_profiles_frames_need() {
         put(&mut f0, &info, i, 0, v << 4);
     }
     let f1 = field(&info, 0, 65535, 300, 2);
-    let cfg =
-        FrameConfig::new(imij::ImiEncoderConfig::default().tune_lossless(|t| t.max_error = [9; 4]));
+    let cfg = FrameConfig::new(
+        imij::ImiEncoderConfig::default().tune_lossless(|t| t.set_max_error([9; 4])),
+    );
     let mut enc = FrameEncoder::pages(info.clone(), Metadata::default(), cfg);
     enc.push_page(&f0, info.row_bytes(), &info).unwrap();
     enc.push_page(&f1, info.row_bytes(), &info).unwrap();
@@ -555,7 +569,7 @@ fn outer_header_lists_profiles_frames_need() {
 fn malformed_near_heads_are_rejected() {
     let info = ImageInfo::new(64, 20, Channels::Rgb, SampleType::U8);
     let px = field(&info, 0, 255, 4, 6);
-    let cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.max_error = [2, 3, 4, 0]);
+    let cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.set_max_error([2, 3, 4, 0]));
     let enc = cfg
         .encode_samples(
             imij::ImageRef::new(&px, info.row_bytes(), &info),
@@ -570,7 +584,12 @@ fn malformed_near_heads_are_rejected() {
     let bounds = p.head_record(19).expect("a bounds record");
     let b = base + bounds.start;
     assert_eq!(&enc[b..b + 3], &[2, 3, 4]);
-    let corrupt = |f: &[u8]| matches!(decode(f), Err(Error::Corrupt(_)));
+    let corrupt = |f: &[u8]| {
+        matches!(
+            decode(f).map_err(|err| err.decompose().0),
+            Err(Error::Corrupt(_))
+        )
+    };
     // All bounds zero.
     let mut f = enc.clone();
     f[b..b + 3].copy_from_slice(&[0, 0, 0]);
@@ -586,7 +605,7 @@ fn malformed_near_heads_are_rejected() {
     f[id_at] = 23;
     assert_eq!(
         decode(&f).map(|_| ()),
-        Err(Error::Unsupported("unknown lossless head record"))
+        Err(Error::Unsupported("unknown lossless head record").into())
     );
     // A presence bit V4 does not define (bits 0..=8 are assigned; bit 9 = 512 is unknown).
     let (h_bytes, mut chunks) = common::parts(&enc);
@@ -612,7 +631,10 @@ fn malformed_near_heads_are_rejected() {
         }
     }
     let f = common::join(&h_bytes, &chunks, false);
-    assert!(matches!(decode(&f), Err(Error::Unsupported(_))));
+    assert!(matches!(
+        decode(&f).map_err(|err| err.decompose().0),
+        Err(Error::Unsupported(_))
+    ));
     // Without the record-list bit the list is misparsed and rejected.
     let mut f = enc.clone();
     f[base] &= !2;
@@ -626,7 +648,7 @@ fn near_lossless_files_declare_the_feature() {
     let info = ImageInfo::new(16, 16, Channels::Gray, SampleType::U8);
     let px = field(&info, 0, 255, 2, 1);
     let enc = imij::ImiEncoderConfig::default()
-        .tune_lossless(|t| t.max_error = [1; 4])
+        .tune_lossless(|t| t.set_max_error([1; 4]))
         .encode_samples(
             imij::ImageRef::new(&px, info.row_bytes(), &info),
             &Metadata::default(),
@@ -635,7 +657,10 @@ fn near_lossless_files_declare_the_feature() {
     let near = common::feature::NEAR_LOSSLESS;
     assert_eq!(common::feature_mask(&enc), near);
     let f = common::with_feature_mask(&enc, Some(near | common::unassigned_feature()));
-    assert_eq!(decode(&f), Err(Error::Unsupported("unknown feature")));
+    assert_eq!(
+        decode(&f),
+        Err(Error::Unsupported("unknown feature").into())
+    );
 }
 
 // ---- float map (FloatShift) ----------------------------------------------------
@@ -674,7 +699,7 @@ fn float_shift_codes_bitround_mixed_sign_floats_exactly_and_smaller() {
     let maps = {
         let mut cfg = imij::ImiEncoderConfig::default();
         cfg = cfg.tune_lossless(|t| {
-            t.value_tables = false;
+            t.set_value_tables(false);
         });
         cfg
     };
@@ -689,7 +714,7 @@ fn float_shift_codes_bitround_mixed_sign_floats_exactly_and_smaller() {
         let off = {
             let mut cfg = maps.clone();
             cfg = cfg.tune_lossless(|t| {
-                t.float_shift = false;
+                t.set_float_shift(false);
             });
             cfg
         }
@@ -761,8 +786,8 @@ fn float_shift_keeps_every_special_f32_pattern_bit_exact() {
     }
     let enc = imij::ImiEncoderConfig::default()
         .tune_lossless(|t| {
-            t.allow_rans_v2 = false;
-            t.allow_zstd_groups = false;
+            t.set_allow_rans_v2(false);
+            t.set_allow_zstd_groups(false);
         })
         .encode_samples(
             imij::ImageRef::new(&px, info.row_bytes(), &info),
@@ -795,8 +820,8 @@ fn float_shift_keeps_every_f16_pattern_bit_exact() {
     }
     let enc = imij::ImiEncoderConfig::default()
         .tune_lossless(|t| {
-            t.allow_rans_v2 = false;
-            t.allow_zstd_groups = false;
+            t.set_allow_rans_v2(false);
+            t.set_allow_zstd_groups(false);
         })
         .encode_samples(
             imij::ImageRef::new(&px, info.row_bytes(), &info),
@@ -851,7 +876,7 @@ fn plane_levels_carry_their_own_bound() {
     let id = b
         .add_plane(PlaneDescriptor::new("counts", SampleType::U16).with_units("adu"))
         .unwrap();
-    let near = imij::ImiEncoderConfig::default().tune_lossless(|t| t.max_error = [7; 4]);
+    let near = imij::ImiEncoderConfig::default().tune_lossless(|t| t.set_max_error([7; 4]));
     b.add_level(id, LevelDescriptor::new(200, 150, 64, 64), &px, 400, near)
         .unwrap();
     let exact = imij::ImiEncoderConfig::default();
@@ -909,11 +934,11 @@ fn corrupted_near_files_do_not_panic() {
         let cfg = {
             let mut cfg = imij::ImiEncoderConfig::default();
             cfg = cfg.tune_lossless(|t| {
-                t.stripe_rows = Some(8);
+                t.set_stripe_rows(Some(8));
             });
             cfg
         }
-        .tune_lossless(|t| t.max_error = [delta; 4]);
+        .tune_lossless(|t| t.set_max_error([delta; 4]));
         files.push(
             cfg.encode_samples(
                 imij::ImageRef::new(&px, info.row_bytes(), &info),
@@ -952,10 +977,11 @@ fn scientific_profile_survives_standalone_seed_candidates() {
     let px = field(&info, 0, 65535, 31, 19);
     for (seed_bank, seed_exact) in [(0, true), (1, true), (1, false)] {
         let cfg = {
-            let mut cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.max_error = [4; 4]);
+            let mut cfg =
+                imij::ImiEncoderConfig::default().tune_lossless(|t| t.set_max_error([4; 4]));
             cfg = cfg.tune_lossless(|t| {
-                t.seed_bank = seed_bank;
-                t.seed_exact = seed_exact;
+                t.set_seed_bank(seed_bank);
+                t.set_seed_exact(seed_exact);
             });
             cfg
         };

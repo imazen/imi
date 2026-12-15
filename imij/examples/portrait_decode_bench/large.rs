@@ -53,18 +53,18 @@ fn encode(m: &Value, root: &Path) {
             .with_checksum(false)
             .with_column_groups(Some(case["group_width"].as_u64().unwrap() as u32))
             .tune_lossy(|t| {
-                t.color = imij::LossyColor::Xyb;
-                t.entropy = if case["coder"] == "ans" {
+                t.set_color(imij::LossyColor::Xyb);
+                t.set_entropy(if case["coder"] == "ans" {
                     imij::LossyEntropy::RunLevel
                 } else {
                     imij::LossyEntropy::SplitHuf
-                };
-                t.stripe_block_rows = case["group_height"].as_u64().unwrap() as u32 / 8;
-                t.compact_streams = false;
+                });
+                t.set_stripe_block_rows(case["group_height"].as_u64().unwrap() as u32 / 8);
+                t.set_compact_streams(false);
                 t.set_aq_gamma(0.0);
-                t.small_transforms = false;
-                t.adaptive_partitions = false;
-                t.exact_blocks = Some(0.0);
+                t.set_small_transforms(false);
+                t.set_adaptive_partitions(false);
+                t.set_exact_blocks(Some(0.0));
             });
         let path = root.join(format!("{}.imi", case["name"].as_str().unwrap()));
         let scratch = root.join(format!("{}.index-scratch", case["name"].as_str().unwrap()));
@@ -139,7 +139,7 @@ fn load_cases(m: &Value) -> Vec<Input> {
         assert_eq!(hash(&file), case["file_xxh3_128"].as_str().unwrap());
         let (info, pixels) = imij::decode_with_limits(&file, &limits()).unwrap();
         assert_eq!(
-            (info.width, info.height, info.bytes_per_pixel()),
+            (info.width(), info.height(), info.bytes_per_pixel()),
             (16384, 16384, 3)
         );
         assert_eq!(hash(&pixels), case["pixels_xxh3_128"].as_str().unwrap());

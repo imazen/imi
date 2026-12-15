@@ -71,9 +71,9 @@ fn near_file() -> (ImageInfo, Vec<u8>) {
         .map(|x| ((x * 17 + x * x * 3 + x / 128 * 31) % 256) as u8)
         .collect();
     let cfg = {
-        let mut cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.max_error = [1; 4]);
+        let mut cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.set_max_error([1; 4]));
         cfg = cfg.tune_lossless(|t| {
-            t.palette = false;
+            t.set_palette(false);
         });
         cfg
     };
@@ -90,9 +90,9 @@ fn float_shift_file() -> (ImageInfo, Vec<u8>) {
         .flat_map(|x| ((x % 512) * 128).to_ne_bytes())
         .collect();
     let cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| {
-        t.palette = false;
-        t.allow_rans_v2 = false;
-        t.allow_zstd_groups = false;
+        t.set_palette(false);
+        t.set_allow_rans_v2(false);
+        t.set_allow_zstd_groups(false);
     });
     let file = cfg
         .encode_samples(imij::ImageRef::new(&px, 256, &info), &Metadata::default())
@@ -108,9 +108,9 @@ fn near_pages() -> (ImageInfo, Vec<u8>) {
     let (_, near) = near_file();
     let (_, busy) = decode(&near).unwrap();
     let cfg = FrameConfig::new({
-        let mut cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.max_error = [1; 4]);
+        let mut cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.set_max_error([1; 4]));
         cfg = cfg.tune_lossless(|t| {
-            t.palette = false;
+            t.set_palette(false);
         });
         cfg
     });
@@ -136,7 +136,7 @@ fn decode_pages(file: &[u8]) -> Result<usize, Error> {
             (_, None) => continue,
         };
         let rb = info.row_bytes();
-        buf.resize(rb * info.height as usize, 0);
+        buf.resize(rb * info.height() as usize, 0);
         d.decode_into(&mut buf, rb, 1)?;
     }
     Ok(n)
@@ -163,7 +163,7 @@ fn frames_and_pages_need_their_own_and_the_outer_declaration() {
     // V4 `decode` validates fRAM feature declarations via `admit_headers` too.
     corrupt(
         "outer without the record (decode)",
-        decode(&strip_record(&file)),
+        decode(&strip_record(&file)).map_err(|err| err.decompose().0),
     );
 }
 
@@ -175,9 +175,9 @@ fn near_animation_frames_need_their_declaration() {
     let mut px2 = px.clone();
     px2.reverse();
     let cfg = FrameConfig::new({
-        let mut cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.max_error = [1; 4]);
+        let mut cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.set_max_error([1; 4]));
         cfg = cfg.tune_lossless(|t| {
-            t.palette = false;
+            t.set_palette(false);
         });
         cfg
     });
@@ -213,9 +213,9 @@ fn plane_tiles_need_their_declaration() {
         .add_plane(PlaneDescriptor::new("counts", SampleType::U8))
         .unwrap();
     let coding = {
-        let mut cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.max_error = [1; 4]);
+        let mut cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.set_max_error([1; 4]));
         cfg = cfg.tune_lossless(|t| {
-            t.palette = false;
+            t.set_palette(false);
         });
         cfg
     };
@@ -248,13 +248,13 @@ fn mixed_pages_carry_scientific_in_the_outer_mask() {
     let (gray, near) = near_file();
     let (_, gray_px) = decode(&near).unwrap();
     let plain = imij::ImiEncoderConfig::default().tune_lossless(|t| {
-        t.allow_rans_v2 = false;
-        t.allow_zstd_groups = false;
+        t.set_allow_rans_v2(false);
+        t.set_allow_zstd_groups(false);
     });
     let near_cfg = {
-        let mut cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.max_error = [1; 4]);
+        let mut cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.set_max_error([1; 4]));
         cfg = cfg.tune_lossless(|t| {
-            t.palette = false;
+            t.set_palette(false);
         });
         cfg
     };
@@ -311,10 +311,10 @@ fn scientific_files_take_a_file_checksum() {
     flipped.reverse();
     let cfg = |checksum| {
         let mut cfg = imij::ImiEncoderConfig::default()
-            .tune_lossless(|t| t.max_error = [1; 4])
+            .tune_lossless(|t| t.set_max_error([1; 4]))
             .with_checksum(checksum);
         cfg = cfg.tune_lossless(|t| {
-            t.palette = false;
+            t.set_palette(false);
         });
         cfg
     };

@@ -10,7 +10,7 @@ fn configuration() -> ImiEncoderConfig {
         .with_checksum(false)
         .tune_lossy(|t| {
             t.set_aq_gamma(0.0);
-            t.stripe_block_rows = 1;
+            t.set_stripe_block_rows(1);
         })
 }
 
@@ -31,7 +31,7 @@ fn frame_cap_refuses_a_large_header_before_exposing_output() {
     xml.push_str("</data></x:xmpmeta>");
     let metadata = {
         let mut _m = Metadata::default();
-        _m.xmp = Some(xml.into_bytes());
+        _m.set_xmp(Some(xml.into_bytes()));
         _m
     };
     let mut session = BoundedLossySession::one_pass_budgeted(
@@ -69,7 +69,7 @@ fn frame_cap_refuses_a_large_header_before_exposing_output() {
 #[test]
 fn caller_supplied_aq_remains_an_explicit_refusal() {
     let info = ImageInfo::new(17, 17, Channels::Rgb, SampleType::U8);
-    let cfg = configuration().tune_lossy(|t| t.lab.aq_map = Some(vec![64u8; 9].into()));
+    let cfg = configuration().tune_lossy(|t| t.lab_mut().aq_map = Some(vec![64u8; 9].into()));
     assert!(matches!(
         BoundedLossySession::one_pass(info.clone(), &Metadata::default(), &cfg, 1 << 20, 32 << 20),
         Err(StreamEncodeError::Codec(Error::Unsupported(

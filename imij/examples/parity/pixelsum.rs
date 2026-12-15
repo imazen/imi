@@ -16,9 +16,9 @@ fn raw_bits(info: &ImageInfo) -> Vec<u8> {
         0x7c01,
         0x8000,
     ];
-    for i in 0..info.width as usize * info.height as usize * info.channels.count() {
+    for i in 0..info.width() as usize * info.height() as usize * info.channels().count() {
         let value = bits[i % bits.len()].rotate_left((i % 7) as u32);
-        match info.sample.bytes() {
+        match info.sample().bytes() {
             1 => out.push(value as u8),
             2 => out.extend_from_slice(&(value as u16).to_ne_bytes()),
             4 => out.extend_from_slice(&(value as u32).to_ne_bytes()),
@@ -37,7 +37,7 @@ fn near_config(channels: Channels) -> ImiEncoderConfig {
     {
         let mut cfg = imij::ImiEncoderConfig::default();
         cfg = cfg.tune_lossless(|t| {
-            t.max_error = max_error;
+            t.set_max_error(max_error);
         });
         cfg = cfg.with_threads(1);
         cfg
@@ -66,7 +66,7 @@ pub(super) fn generate(dir: &Path) {
                 let cfg = {
                     let mut cfg = imij::ImiEncoderConfig::default();
                     cfg = cfg.tune_lossless(|t| {
-                        t.stripe_rows = Some(16);
+                        t.set_stripe_rows(Some(16));
                     });
                     cfg = cfg.with_column_groups(Some(32));
                     cfg = cfg.with_threads(1);
@@ -106,10 +106,10 @@ pub(super) fn generate(dir: &Path) {
                     let source = pixels(&info, 6, true);
                     let mut cfg = imij::ImiEncoderConfig::lossy(20.0);
                     cfg = cfg.tune_lossy(|t| {
-                        t.color = color;
+                        t.set_color(color);
                     });
                     cfg = cfg.tune_lossy(|t| {
-                        t.entropy = entropy;
+                        t.set_entropy(entropy);
                     });
                     cfg = cfg.with_threads(1);
                     cfg = cfg.with_checksum(true);
@@ -142,11 +142,11 @@ pub(super) fn generate(dir: &Path) {
                     .with_threads(1)
                     .with_decode_speed(imij::DecodeSpeed::Compact);
                 cfg = cfg.tune_lossy(|t| {
-                    t.entropy = entropy;
+                    t.set_entropy(entropy);
                 });
                 cfg = cfg.with_effort(effort);
                 cfg = cfg.tune_lossy(|t| {
-                    t.exact_blocks = Some(10.0);
+                    t.set_exact_blocks(Some(10.0));
                 });
                 let file = cfg
                     .encode_samples(
@@ -290,7 +290,7 @@ mod tests {
         ] {
             let cfg = near_config(channels);
             cfg.clone()
-                .tune_lossless(|tuning| assert_eq!(tuning.max_error, bounds));
+                .tune_lossless(|tuning| assert_eq!(tuning.max_error(), bounds));
             let info = ImageInfo::new(17, 19, channels, SampleType::U8);
             let source = pixels(&info, 6, false);
             let encoded = cfg

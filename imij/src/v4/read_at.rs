@@ -338,6 +338,9 @@ impl<R: ReadAt> IndexedFile<R> {
             session.v4_header_limit(),
         )?;
         session.v4_setup_admitted(parsed.len)?;
+        if let Some(hint) = parsed.header.resource_hint {
+            session.admission().resource_hint(&hint)?;
+        }
         crate::parse::header::check_decodable(&parsed.header, parsed.declared)?;
         session.check_coding_profile(&parsed.header)?;
         let verify = session.v4_verify_mode() != crate::checksum::Verify::Off;

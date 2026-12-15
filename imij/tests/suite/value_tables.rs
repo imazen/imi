@@ -47,10 +47,10 @@ fn value_set(rng: &mut Rng, depth: u32, count: usize) -> Vec<u32> {
 /// coded word: what tone-mapping inverses and RGBE decodes look like to the
 /// coder. `count` values per word; `t` moves the field (frames).
 fn sparse(info: &ImageInfo, seed: u32, count: usize, t: u32) -> Vec<u8> {
-    let (w, h) = (info.width as usize, info.height as usize);
-    let nch = info.channels.count();
-    let words = info.sample.bytes().div_ceil(4);
-    let depth = 8 * info.sample.bytes().min(4) as u32;
+    let (w, h) = (info.width() as usize, info.height() as usize);
+    let nch = info.channels().count();
+    let words = info.sample().bytes().div_ceil(4);
+    let depth = 8 * info.sample().bytes().min(4) as u32;
     let mut rng = Rng(seed | 1);
     let sets: Vec<Vec<u32>> = (0..nch * words)
         .map(|_| value_set(&mut rng, depth, count))
@@ -71,12 +71,14 @@ fn sparse(info: &ImageInfo, seed: u32, count: usize, t: u32) -> Vec<u8> {
                     let i = (i + (rng.next() % 3) as usize).min(set.len() - 1);
                     set[i]
                 };
-                match info.sample.bytes() {
-                    1 => out.push(order(info.sample, word(0)) as u8),
-                    2 => out.extend_from_slice(&(order(info.sample, word(0)) as u16).to_ne_bytes()),
-                    4 => out.extend_from_slice(&order(info.sample, word(0)).to_ne_bytes()),
+                match info.sample().bytes() {
+                    1 => out.push(order(info.sample(), word(0)) as u8),
+                    2 => {
+                        out.extend_from_slice(&(order(info.sample(), word(0)) as u16).to_ne_bytes())
+                    }
+                    4 => out.extend_from_slice(&order(info.sample(), word(0)).to_ne_bytes()),
                     _ => {
-                        let hi = order(info.sample, word(0)) as u64;
+                        let hi = order(info.sample(), word(0)) as u64;
                         let lo = word(1) as u64;
                         out.extend_from_slice(&(hi << 32 | lo).to_ne_bytes());
                     }
@@ -137,7 +139,7 @@ fn routes(file: &[u8], info: &ImageInfo, raw: &[u8]) {
     let rb = info.row_bytes();
     let stride = rb + 7;
     for threads in [1, 2, 4, 8] {
-        let mut out = vec![0xa5; stride * info.height as usize];
+        let mut out = vec![0xa5; stride * info.height() as usize];
         #[cfg(feature = "std")]
         decode_into_threads(file, &mut out, stride, threads).unwrap();
         #[cfg(not(feature = "std"))]
@@ -165,7 +167,7 @@ fn routes(file: &[u8], info: &ImageInfo, raw: &[u8]) {
     let mut session = DecodeSession::new(DecodePolicy::default());
     assert_eq!(session.decode(file).unwrap().1, raw);
     let mut region = RegionReader::open(SliceReader::new(file)).unwrap();
-    let rect = Rect::new(1, 1, info.width - 2, info.height - 2);
+    let rect = Rect::new(1, 1, info.width() - 2, info.height() - 2);
     let bpp = info.bytes_per_pixel();
     let crb = rect.width() as usize * bpp;
     let mut cropped = vec![0; crb * rect.height() as usize];
@@ -202,7 +204,7 @@ fn sparse_channels_code_value_tables_on_every_sample_type_and_route() {
                     let mut cfg = imij::ImiEncoderConfig::default();
                     cfg = cfg.with_column_groups(Some(32));
                     cfg = cfg.tune_lossless(|t| {
-                        t.stripe_rows = Some(8);
+                        t.set_stripe_rows(Some(8));
                     });
                     cfg
                 },
@@ -227,7 +229,7 @@ fn sparse_channels_code_value_tables_on_every_sample_type_and_route() {
                 let off = {
                     let mut config = cfg;
                     config = config.tune_lossless(|t| {
-                        t.value_tables = false;
+                        t.set_value_tables(false);
                     });
                     config
                 };
@@ -340,7 +342,7 @@ fn near_lossless_channels_keep_regular_maps() {
     let _lock = encoder();
     let info = ImageInfo::new(97, 41, Channels::Rgb, SampleType::U16);
     let raw = sparse(&info, 5, 300, 0);
-    let cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.max_error = [0, 2, 0, 0]);
+    let cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.set_max_error([0, 2, 0, 0]));
     let file = cfg
         .encode_samples(
             imij::ImageRef::new(&raw, info.row_bytes(), &info),
@@ -398,7 +400,7 @@ fn malformed_value_tables_are_corrupt() {
         })
         .collect();
     let file = imij::ImiEncoderConfig::default()
-        .tune_lossless(|t| t.allow_zstd_groups = false)
+        .tune_lossless(|t| t.set_allow_zstd_groups(false))
         .encode_samples(
             imij::ImageRef::new(&raw, info.row_bytes(), &info),
             &Metadata::default(),
@@ -409,7 +411,7 @@ fn malformed_value_tables_are_corrupt() {
     assert_eq!(file[m + 1], 6, "40 entries take 6 index bits");
     let value = |f: &[u8]| u32::from_le_bytes(f[m + 2..m + 6].try_into().unwrap());
     assert_eq!(value(&file), 39);
-    let corrupt = |f: Vec<u8>| match decode(&f) {
+    let corrupt = |f: Vec<u8>| match decode(&f).map_err(|err| err.decompose().0) {
         Err(Error::Corrupt(m)) => m,
         other => panic!("{:?}", other.map(|d| d.0)),
     };

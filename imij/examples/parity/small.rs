@@ -43,11 +43,11 @@ fn base(w: usize, h: usize, n: usize) -> Vec<u8> {
 /// `base` in sample type `sample` (16-bit: x 257; floats: linear 0..1).
 fn samples(info: &ImageInfo) -> Vec<u8> {
     let b = base(
-        info.width as usize,
-        info.height as usize,
-        info.channels.count(),
+        info.width() as usize,
+        info.height() as usize,
+        info.channels().count(),
     );
-    match info.sample {
+    match info.sample() {
         SampleType::U16 => b
             .iter()
             .flat_map(|&v| (v as u16 * 257).to_ne_bytes())
@@ -69,11 +69,11 @@ fn samples(info: &ImageInfo) -> Vec<u8> {
 fn arm(cfg: &mut ImiEncoderConfig, arm: usize) {
     let split = [Some(7u8), Some(1), Some(6), None, None][arm];
     *cfg = cfg.clone().tune_lossy(|t| {
-        t.lab.switches.small = Some(Box::new(imij::SmallLab {
+        t.lab_mut().switches.small = Some(Box::new(imij::SmallLab {
             split,
             ..imij::SmallLab::on()
         }));
-        t.lab.switches.superblocks = Some(arm == 4);
+        t.lab_mut().switches.superblocks = Some(arm == 4);
     });
 }
 
@@ -152,9 +152,9 @@ pub fn generate(dir: &Path) {
                     let info = ImageInfo::new(w, h, ch, sample);
                     let px = samples(&info);
                     let mut cfg = imij::ImiEncoderConfig::lossy(q)
-                        .tune_lossy(|t| t.color = color)
-                        .tune_lossy(|t| t.entropy = entropy)
-                        .tune_lossy(|t| t.stripe_block_rows = rows);
+                        .tune_lossy(|t| t.set_color(color))
+                        .tune_lossy(|t| t.set_entropy(entropy))
+                        .tune_lossy(|t| t.set_stripe_block_rows(rows));
                     cfg = cfg.with_column_groups(Some(group));
                     arm(&mut cfg, a);
                     let name = format!(
@@ -230,16 +230,16 @@ pub fn generate(dir: &Path) {
             {
                 let mut cfg = imij::ImiEncoderConfig::lossy(q)
                     .tune_lossy(|t| {
-                        t.color = if e == 0 {
+                        t.set_color(if e == 0 {
                             LossyColor::Xyb
                         } else {
                             LossyColor::YCoCg
-                        }
+                        })
                     })
-                    .tune_lossy(|t| t.entropy = entropy);
+                    .tune_lossy(|t| t.set_entropy(entropy));
                 arm(&mut cfg, 0);
                 cfg = cfg.tune_lossy(|t| {
-                    t.lab.switches.recon_bias = Some(imij::ReconBias {
+                    t.lab_mut().switches.recon_bias = Some(imij::ReconBias {
                         k: 10,
                         b: [
                             [[64, 48], [32, 16]],

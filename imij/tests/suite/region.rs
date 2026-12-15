@@ -15,9 +15,9 @@ use imij::{
 /// Deterministic test content: gradients, noise and flat patches, so files
 /// mix predictors, runs and palette stripes.
 fn pixels(info: &ImageInfo, seed: u32) -> Vec<u8> {
-    let (w, h) = (info.width as usize, info.height as usize);
-    let nch = info.channels.count();
-    let bps = info.sample.bytes();
+    let (w, h) = (info.width() as usize, info.height() as usize);
+    let nch = info.channels().count();
+    let bps = info.sample().bytes();
     let mut s = seed.wrapping_mul(2_654_435_761).max(1);
     let mut out = Vec::with_capacity(w * h * nch * bps);
     for y in 0..h {
@@ -32,7 +32,7 @@ fn pixels(info: &ImageInfo, seed: u32) -> Vec<u8> {
                 } else {
                     ((x * 211 + y * 97 + c * 50) as u32 % 50_000) + (s % 2048)
                 };
-                match (info.sample, bps) {
+                match (info.sample(), bps) {
                     (SampleType::F16, _) => {
                         // Finite halves between 0 and about 2.
                         let half = 0x3C00u16.wrapping_sub(0x1800) + (v % 0x1800) as u16;
@@ -78,7 +78,7 @@ fn rects(w: u32, h: u32) -> Vec<Rect> {
 }
 
 fn crop(full: &[u8], info: &ImageInfo, r: Rect) -> Vec<u8> {
-    let bpp = info.row_bytes() / info.width as usize;
+    let bpp = info.row_bytes() / info.width() as usize;
     let rb = r.width() as usize * bpp;
     let mut out = Vec::with_capacity(rb * r.height() as usize);
     for y in r.y()..r.y() + r.height() {
@@ -92,10 +92,10 @@ fn crop(full: &[u8], info: &ImageInfo, r: Rect) -> Vec<u8> {
 /// point and source.
 fn check_regions(file: &[u8]) {
     let (info, full) = decode(file).unwrap();
-    let bpp = info.row_bytes() / info.width as usize;
+    let bpp = info.row_bytes() / info.width() as usize;
     let rd = RegionReader::open(SliceReader::new(file)).unwrap();
     assert!(rd.has_unit_table());
-    for r in rects(info.width, info.height) {
+    for r in rects(info.width(), info.height()) {
         let want = crop(&full, &info, r);
         let rb = r.width() as usize * bpp;
         for threads in [1, 3, 8] {
@@ -175,9 +175,9 @@ fn check_planned(file: &[u8], r: Rect, want: &[u8], rb: usize) {
 }
 
 fn check_disabled_extended_regions(file: &[u8], info: &ImageInfo) {
-    let want = if info.sample.bytes() == 8 {
+    let want = if info.sample().bytes() == 8 {
         "64-bit samples (extended tier)"
-    } else if info.sample.bytes() == 4 {
+    } else if info.sample().bytes() == 4 {
         "32-bit samples (extended tier)"
     } else {
         "signed samples (extended tier)"
@@ -186,11 +186,12 @@ fn check_disabled_extended_regions(file: &[u8], info: &ImageInfo) {
     fn unsupported<T>(result: Result<T, Error>, want: &'static str) {
         assert_eq!(result.err(), Some(Error::Unsupported(want)));
     }
-    unsupported(decode(file), want);
-    let mut full = vec![0xA5; info.row_bytes() * info.height as usize];
+    unsupported(decode(file).map_err(|err| err.decompose().0), want);
+    let mut full = vec![0xA5; info.row_bytes() * info.height() as usize];
     for threads in [1, 3, 8] {
         unsupported(
-            imij::decode_into_threads(file, &mut full, info.row_bytes(), threads),
+            imij::decode_into_threads(file, &mut full, info.row_bytes(), threads)
+                .map_err(|err| err.decompose().0),
             want,
         );
     }
@@ -199,14 +200,18 @@ fn check_disabled_extended_regions(file: &[u8], info: &ImageInfo) {
         RegionReader::open(SeekReader::new(std::io::Cursor::new(file))),
         want,
     );
-    for r in rects(info.width, info.height) {
-        let rb = r.width() as usize * info.channels.count() * info.sample.bytes();
+    for r in rects(info.width(), info.height()) {
+        let rb = r.width() as usize * info.channels().count() * info.sample().bytes();
         for stride in [rb, rb + 5] {
             let mut got = vec![0xA5; stride * r.height() as usize];
-            unsupported(decode_region(file, r, &mut got, stride), want);
+            unsupported(
+                decode_region(file, r, &mut got, stride).map_err(|err| err.decompose().0),
+                want,
+            );
             for threads in [1, 3, 8] {
                 unsupported(
-                    decode_region_threads(file, r, &mut got, stride, threads),
+                    decode_region_threads(file, r, &mut got, stride, threads)
+                        .map_err(|err| err.decompose().0),
                     want,
                 );
             }
@@ -217,7 +222,7 @@ fn check_disabled_extended_regions(file: &[u8], info: &ImageInfo) {
 fn lossless_cfg(stripe_rows: u32, groups: Option<u32>) -> ImiEncoderConfig {
     let mut cfg = imij::ImiEncoderConfig::default();
     cfg = cfg.tune_lossless(|t| {
-        t.stripe_rows = Some(stripe_rows);
+        t.set_stripe_rows(Some(stripe_rows));
     });
     cfg = cfg.with_column_groups(groups);
     cfg
@@ -307,11 +312,13 @@ fn lossy_regions_match_full_decode() {
     for (i, &(ch, st, w, h, rows, groups, speed)) in cases.iter().enumerate() {
         let mut info = ImageInfo::new(w, h, ch, st);
         if st == SampleType::F32 {
-            info.cicp.transfer_characteristics = 8;
+            let mut cicp = info.cicp();
+            cicp.transfer_characteristics = 8;
+            info.set_cicp(cicp);
         }
         let px = pixels(&info, i as u32 + 11);
         let mut cfg =
-            imij::ImiEncoderConfig::lossy(80.0).tune_lossy(|t| t.stripe_block_rows = rows);
+            imij::ImiEncoderConfig::lossy(80.0).tune_lossy(|t| t.set_stripe_block_rows(rows));
         cfg = cfg.with_column_groups(groups);
         if let Some(s) = speed {
             cfg = cfg.with_decode_speed(s);
@@ -368,9 +375,9 @@ fn metadata_kb(exif_kb: usize) -> Metadata {
     };
     {
         let mut _m = Metadata::default();
-        _m.icc = Some(fill(3 * 1024));
-        _m.exif = Some(fill(exif_kb * 1024));
-        _m.xmp = Some(fill(200 * 1024));
+        _m.set_icc(Some(fill(3 * 1024)));
+        _m.set_exif(Some(fill(exif_kb * 1024)));
+        _m.set_xmp(Some(fill(200 * 1024)));
         _m
     }
 }
@@ -448,7 +455,9 @@ fn region_reads_follow_the_chunk_rules() {
     // chunk past the first 64 KiB.
     let meta = {
         let mut _m = metadata_kb(100);
-        _m.xmp = Some(b"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf/></x:xmpmeta>".repeat(4000));
+        _m.set_xmp(Some(
+            b"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf/></x:xmpmeta>".repeat(1000),
+        ));
         _m
     };
     let plain = cfg
@@ -483,7 +492,7 @@ fn region_reads_follow_the_chunk_rules() {
     bad[payload + 4..end].fill(0xff);
     assert_eq!(
         decode(&bad).err(),
-        Some(Error::Unsupported("metadata pack method"))
+        Some(Into::into(Error::Unsupported("metadata pack method")))
     );
     let (got, bad_batches) = region(&bad).unwrap();
     assert_eq!((got.unwrap(), bad_batches), (want.clone(), batches));
@@ -495,7 +504,7 @@ fn region_reads_follow_the_chunk_rules() {
         .unwrap();
     twice[x..x + 4].copy_from_slice(b"eXIf");
     const REPEATED: Error = Error::Corrupt("repeated chunk");
-    assert_eq!(decode(&twice).err(), Some(REPEATED));
+    assert_eq!(decode(&twice).err(), Some(Into::into(REPEATED)));
     assert_eq!(region(&twice).err(), Some(REPEATED));
 }
 
@@ -550,7 +559,10 @@ fn the_region_reader_stops_at_the_end_of_data() {
     assert_eq!(decode(&extra).unwrap().1, px);
     let mut critical = file.clone();
     critical.extend_from_slice(b"ZZZz\x04abc");
-    assert!(matches!(decode(&critical), Err(Error::Unsupported(_))));
+    assert!(matches!(
+        decode(&critical).map_err(|err| err.decompose().0),
+        Err(Error::Unsupported(_))
+    ));
     let whole = Rect::new(0, 0, 256, 128);
     // V4 still-image RegionReader enforces trailing chunk rules consistently
     // with full decode: rejects a second DATA or unknown critical chunk, and
@@ -638,11 +650,12 @@ fn overflowing_output_stride_is_rejected_before_writing() {
     assert_eq!(out, [0xA5; 96]);
     // Regions outside the image and short buffers are input errors.
     assert!(matches!(
-        decode_region(&file, Rect::new(10, 0, 7, 1), &mut out, 48),
+        decode_region(&file, Rect::new(10, 0, 7, 1), &mut out, 48).map_err(|err| err.decompose().0),
         Err(Error::InvalidInput(_))
     ));
     assert!(matches!(
-        decode_region(&file, Rect::new(0, 0, 10, 10), &mut out[..10], 30),
+        decode_region(&file, Rect::new(0, 0, 10, 10), &mut out[..10], 30)
+            .map_err(|err| err.decompose().0),
         Err(Error::InvalidInput(_))
     ));
 }
@@ -700,11 +713,11 @@ fn exact_block_regions_match_full_decode() {
             cfg = cfg.with_decode_speed(s);
         }
         if rows != 0 {
-            cfg = cfg.tune_lossy(|t| t.stripe_block_rows = rows);
+            cfg = cfg.tune_lossy(|t| t.set_stripe_block_rows(rows));
         }
         cfg = cfg.with_column_groups(groups);
         cfg = cfg.tune_lossy(|t| {
-            t.exact_blocks = ratio;
+            t.set_exact_blocks(ratio);
         });
         let file = cfg
             .encode_samples(
@@ -724,8 +737,8 @@ fn exact_block_regions_match_full_decode() {
     let px = pixels(&info, 61);
     let file = imij::ImiEncoderConfig::lossy(80.0)
         .tune_lossy(|t| {
-            t.stripe_block_rows = 1;
-            t.exact_blocks = Some(1000.0);
+            t.set_stripe_block_rows(1);
+            t.set_exact_blocks(Some(1000.0));
         })
         .encode_samples(
             imij::ImageRef::new(&px, info.row_bytes(), &info),
@@ -769,7 +782,7 @@ fn mixed_pages_keep_header_extensions_in_order() {
     let mut seen = 0;
     while dec.next_frame().unwrap().is_some() {
         let info = dec.frame_info().unwrap();
-        let mut out = vec![0u8; info.row_bytes() * info.height as usize];
+        let mut out = vec![0u8; info.row_bytes() * info.height() as usize];
         dec.decode_into(&mut out, info.row_bytes(), 1).unwrap();
         assert_eq!(out, [&pa, &pb][seen][..]);
         seen += 1;
@@ -865,7 +878,7 @@ fn checksums_and_the_locator_agree() {
     // Compressible XMP, so the remux below rewrites the chunks before DATA.
     let meta = {
         let mut _m = metadata_kb(10);
-        _m.xmp = Some(b"<rdf:li>region</rdf:li>".repeat(4000));
+        _m.set_xmp(Some(b"<rdf:li>region</rdf:li>".repeat(1000)));
         _m
     };
     let file = cfg
@@ -880,7 +893,7 @@ fn checksums_and_the_locator_agree() {
     let mut bad = file.clone();
     bad[ck.start] ^= 1;
     assert!(matches!(
-        decode(&bad),
+        decode(&bad).map_err(|err| err.decompose().0),
         Err(Error::Corrupt(_) | Error::Unsupported(_))
     ));
     let remuxed = imij::compress_metadata(&file, 1 << 20).unwrap();
@@ -904,7 +917,7 @@ fn near_lossless_files_have_tables_and_regions() {
         let info = ImageInfo::new(260, 150, ch, st);
         let px = pixels(&info, 101);
         let cfg = lossless_cfg(16, Some(64)).tune_lossless(|t| {
-            t.max_error = [2; 4];
+            t.set_max_error([2; 4]);
         });
         let file = cfg
             .encode_samples(
@@ -918,7 +931,7 @@ fn near_lossless_files_have_tables_and_regions() {
         );
         let full = common::decode_all(&file, &info);
         let bps = st.bytes();
-        let span = info.width as usize * info.channels.count() * bps;
+        let span = info.width() as usize * info.channels().count() * bps;
         for (a, b) in full.chunks(bps).zip(px.chunks(bps)) {
             let (a, b) = if bps == 1 {
                 (a[0] as i64, b[0] as i64)
@@ -930,7 +943,7 @@ fn near_lossless_files_have_tables_and_regions() {
             };
             assert!((a - b).abs() <= 2, "{st:?}: bound");
         }
-        assert_eq!(full.len(), span * info.height as usize);
+        assert_eq!(full.len(), span * info.height() as usize);
         check_regions(&file);
     }
 }
@@ -964,7 +977,10 @@ fn payloads_without_a_table_reject_trailing_data_bytes() {
     for (what, file) in [("indexed", indexed), ("unindexed", unindexed)] {
         let bad = with_data_slack(&file, &[1, 2, 3]);
         assert!(
-            matches!(decode(&bad), Err(Error::Corrupt(_))),
+            matches!(
+                decode(&bad).map_err(|err| err.decompose().0),
+                Err(Error::Corrupt(_))
+            ),
             "{what}: decode"
         );
         assert!(
@@ -1031,10 +1047,10 @@ fn region_working_memory_is_charged_to_the_limits() {
         )
         .unwrap();
     let wide = common::with_dimensions(&file, 1 << 27, 2);
-    assert_eq!(decode(&wide).err(), Some(Error::TooLarge));
+    assert_eq!(decode(&wide).err(), Some(Into::into(Error::TooLarge)));
     let mut out = [0u8];
     assert!(matches!(
-        decode_region(&wide, Rect::new(5, 0, 1, 1), &mut out, 1),
+        decode_region(&wide, Rect::new(5, 0, 1, 1), &mut out, 1).map_err(|err| err.decompose().0),
         Err(Error::TooLarge | Error::Corrupt(_))
     ));
 }
@@ -1073,7 +1089,7 @@ fn lossy_region_working_memory_is_charged_to_the_limits() {
     // Header claims 2^22 columns.
     let wide = common::with_dimensions(&file, 1 << 22, 64);
     assert!(matches!(
-        decode_region(&wide, Rect::new(5, 0, 1, 1), &mut got, 4),
+        decode_region(&wide, Rect::new(5, 0, 1, 1), &mut got, 4).map_err(|err| err.decompose().0),
         Err(Error::TooLarge | Error::Corrupt(_))
     ));
 }
@@ -1125,7 +1141,7 @@ const MISMATCH: Error = Error::Corrupt("file checksum mismatch");
 /// `rect` of `file` through a region reader opened with `limits`.
 fn region_with(file: &[u8], rect: Rect, limits: &imij::Limits) -> Result<Vec<u8>, Error> {
     let mut rd = RegionReader::open_with_limits(SliceReader::new(file), limits)?;
-    let bpp = rd.info().row_bytes() / rd.info().width as usize;
+    let bpp = rd.info().row_bytes() / rd.info().width() as usize;
     let stride = rect.width() as usize * bpp;
     let mut out = vec![0u8; stride * rect.height() as usize];
     rd.decode_region(rect, &mut out, stride)?;
@@ -1246,7 +1262,11 @@ fn regions_verify_the_file_checksum() {
     for at in common::data_payload(&file).step_by(37) {
         let mut bad = file.clone();
         bad[at] ^= 0x10;
-        assert_eq!(decode(&bad).err(), Some(MISMATCH), "flip at {at}");
+        assert_eq!(
+            decode(&bad).err(),
+            Some(Into::into(MISMATCH)),
+            "flip at {at}"
+        );
         let got = region_with(&bad, whole, &on);
         assert!(
             got.is_err(),
@@ -1311,7 +1331,7 @@ fn region_checksums_cost_no_batch_and_follow_the_table() {
     let _ = stats(&moved, &imij::Limits::DEFAULT);
     let mut bad = moved.clone();
     bad[common::data_payload(&moved).end - 100] ^= 1;
-    assert_eq!(decode(&bad).err(), Some(MISMATCH));
+    assert_eq!(decode(&bad).err(), Some(Into::into(MISMATCH)));
     assert_eq!(
         region_with(&bad, Rect::new(0, 0, 640, 512), &imij::Limits::DEFAULT).err(),
         Some(MISMATCH)
@@ -1320,7 +1340,7 @@ fn region_checksums_cost_no_batch_and_follow_the_table() {
     let mut missing = file[..csum_at].to_vec();
     missing.extend_from_slice(&file[csum_end..]);
     let missing_err = Some(Error::Corrupt("missing file checksum"));
-    assert_eq!(decode(&missing).err(), missing_err);
+    assert_eq!(decode(&missing).err(), missing_err.clone().map(Into::into));
     assert_eq!(
         region_with(&missing, r, &imij::Limits::DEFAULT).err(),
         missing_err

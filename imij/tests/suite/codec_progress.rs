@@ -43,7 +43,7 @@ fn observed_lossless_preserves_all_baseline_bits_and_completes_children() {
         let native = {
             let mut cfg = imij::ImiEncoderConfig::default();
             cfg = cfg.tune_lossless(|t| {
-                t.stripe_rows = Some(4);
+                t.set_stripe_rows(Some(4));
             });
             cfg = cfg.with_checksum(true);
             cfg
@@ -69,7 +69,9 @@ fn observed_lossless_preserves_all_baseline_bits_and_completes_children() {
             .encode(pixels);
         // The job owns a shared view, never completion of the caller's root.
         assert!(!matches!(observer.snapshot().status, Status::Finished(_)));
-        let output = pulse.complete(result).unwrap();
+        let output = pulse
+            .complete(result.map_err(|err| err.decompose().0))
+            .unwrap();
         assert_eq!(output.data(), ordinary.data(), "{descriptor:?}");
         assert_eq!(imij::decode(output.data()).unwrap().1, expected);
         let snapshot = observer.snapshot();
@@ -99,7 +101,7 @@ fn cancellation_during_mapping_and_entropy_preserves_phase_outcomes() {
             let native = {
                 let mut cfg = imij::ImiEncoderConfig::default();
                 cfg = cfg.tune_lossless(|t| {
-                    t.stripe_rows = Some(4);
+                    t.set_stripe_rows(Some(4));
                 });
                 cfg
             };
@@ -110,7 +112,7 @@ fn cancellation_during_mapping_and_entropy_preserves_phase_outcomes() {
                 );
             }
             let result = job.encoder().unwrap().encode(pixels.clone());
-            assert_eq!(result.unwrap_err(), Error::Cancelled);
+            assert_eq!(result.unwrap_err(), Error::Cancelled.into());
             pulse.finish(Outcome::Cancelled).unwrap();
             let snapshot = observer.snapshot();
             let stopped = phase(&snapshot, target).unwrap();
@@ -148,8 +150,15 @@ fn progress_does_not_hide_native_failure_or_pulse_stop() {
         .encoder()
         .unwrap()
         .encode(pixels);
-    assert!(matches!(result, Err(Error::InvalidInput(_))));
-    assert!(pulse.complete(result).is_err());
+    assert!(matches!(
+        result.as_ref().map_err(|err| err.error()),
+        Err(Error::InvalidInput(_))
+    ));
+    assert!(
+        pulse
+            .complete(result.map_err(|err| err.decompose().0))
+            .is_err()
+    );
     let snapshot = observer.snapshot();
     assert_eq!(
         phase(&snapshot, "lossless payload").unwrap().status,
@@ -171,7 +180,8 @@ fn progress_does_not_hide_native_failure_or_pulse_stop() {
         imij::ImiEncoderConfig::default()
             .job()
             .with_pulse(how_far::SharedPulse::new(how_far::StopOnly::new(StopNow)))
-            .encoder(),
+            .encoder()
+            .map_err(|err| err.decompose().0),
         Err(Error::Cancelled)
     ));
 }
@@ -203,9 +213,9 @@ fn observed_lossy_preserves_bytes_and_completes_phases() {
         let pixels = PixelView::new(&input, 33, 65, stride, descriptor.clone()).unwrap();
         for entropy in [imij::LossyEntropy::RunLevel, imij::LossyEntropy::SplitHuf] {
             let config = imij::ImiEncoderConfig::lossy(90.0)
-                .tune_lossy(|t| t.entropy = entropy)
+                .tune_lossy(|t| t.set_entropy(entropy))
                 .with_effort(2.5)
-                .tune_lossy(|t| t.stripe_block_rows = 1)
+                .tune_lossy(|t| t.set_stripe_block_rows(1))
                 .with_checksum(true);
             let ordinary = config
                 .clone()
@@ -223,7 +233,9 @@ fn observed_lossy_preserves_bytes_and_completes_phases() {
                 .unwrap()
                 .encode(pixels.clone());
             assert!(!matches!(observer.snapshot().status, Status::Finished(_)));
-            let output = pulse.complete(result).unwrap();
+            let output = pulse
+                .complete(result.map_err(|err| err.decompose().0))
+                .unwrap();
             assert_eq!(output.data(), ordinary.data(), "{descriptor:?} {entropy:?}");
             assert_eq!(
                 imij::decode(output.data()).unwrap(),
@@ -255,9 +267,9 @@ fn lossy_cancellation_during_transform_and_coding_retains_phase_outcomes() {
                 });
                 let observer = pulse.observer();
                 let mut job = imij::ImiEncoderConfig::lossy(90.0)
-                    .tune_lossy(|t| t.entropy = entropy)
+                    .tune_lossy(|t| t.set_entropy(entropy))
                     .with_effort(2.5)
-                    .tune_lossy(|t| t.stripe_block_rows = 1)
+                    .tune_lossy(|t| t.set_stripe_block_rows(1))
                     .job()
                     .with_progress(pulse.share().unwrap());
                 if !parallel {
@@ -267,7 +279,7 @@ fn lossy_cancellation_during_transform_and_coding_retains_phase_outcomes() {
                 }
                 assert_eq!(
                     job.encoder().unwrap().encode(pixels.clone()).unwrap_err(),
-                    Error::Cancelled
+                    Error::Cancelled.into()
                 );
                 pulse.finish(Outcome::Cancelled).unwrap();
                 let snapshot = observer.snapshot();
@@ -309,7 +321,9 @@ fn disabled_checksum_is_reported_as_skipped() {
         .encoder()
         .unwrap()
         .encode(pixels);
-    let output = pulse.complete(result).unwrap();
+    let output = pulse
+        .complete(result.map_err(|err| err.decompose().0))
+        .unwrap();
     assert_eq!(imij::decode(output.data()).unwrap().1, input);
     assert_eq!(
         phase(&observer.snapshot(), "file checksum").unwrap().status,
@@ -346,7 +360,7 @@ fn pulse_stop_is_checked_during_native_lossless_work() {
         .encoder()
         .unwrap()
         .encode(pixels);
-    assert_eq!(result.unwrap_err(), Error::Cancelled);
+    assert_eq!(result.unwrap_err(), Error::Cancelled.into());
     assert_eq!(calls.load(Ordering::SeqCst), 11);
 }
 
@@ -379,6 +393,6 @@ fn pulse_stop_is_checked_during_native_lossy_work() {
         .encoder()
         .unwrap()
         .encode(pixels);
-    assert_eq!(result.unwrap_err(), Error::Cancelled);
+    assert_eq!(result.unwrap_err(), Error::Cancelled.into());
     assert_eq!(calls.load(Ordering::SeqCst), 11);
 }

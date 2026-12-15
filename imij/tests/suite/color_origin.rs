@@ -34,7 +34,7 @@ fn historical_carriers_do_not_change_pixels_or_active_color() {
     for origin in origins() {
         let mut metadata = {
             let mut _m = Metadata::default();
-            _m.orientation = 1;
+            _m.set_orientation(1);
             _m
         };
         metadata.set_color_origin(Some(&origin)).unwrap();
@@ -126,10 +126,10 @@ fn typed_reader_validates_record_and_setter_replaces_only_origin() {
     ] {
         let meta = {
             let mut _m = Metadata::default();
-            _m.chunks = vec![Chunk {
+            _m.set_chunks(vec![Chunk {
                 tag: *b"cORg",
                 data: bytes,
-            }];
+            }]);
             _m
         };
         assert!(matches!(meta.color_origin(), Err(Error::Corrupt(_))));
@@ -142,46 +142,46 @@ fn typed_reader_validates_record_and_setter_replaces_only_origin() {
     ] {
         let meta = {
             let mut _m = Metadata::default();
-            _m.chunks = vec![Chunk {
+            _m.set_chunks(vec![Chunk {
                 tag: *b"cORg",
                 data: bytes,
-            }];
+            }]);
             _m
         };
         assert!(matches!(meta.color_origin(), Err(Error::Unsupported(_))));
     }
     let mut meta = {
         let mut _m = Metadata::default();
-        _m.icc = Some(vec![9]);
-        _m.chunks = vec![Chunk {
+        _m.set_icc(Some(vec![9]));
+        _m.set_chunks(vec![Chunk {
             tag: *b"tEXt",
             data: vec![42],
-        }];
+        }]);
         _m
     };
     meta.set_color_origin(Some(&ColorOrigin::assumed()))
         .unwrap();
-    meta.chunks.push(meta.chunks[1].clone());
+    meta.push_chunk(meta.chunks()[1].clone());
     assert_eq!(
         meta.color_origin(),
         Err(Error::Corrupt("repeated color origin"))
     );
     meta.set_color_origin(Some(&ColorOrigin::gama_chrm()))
         .unwrap();
-    assert_eq!(meta.chunks.len(), 2);
+    assert_eq!(meta.chunks().len(), 2);
     assert_eq!(
         meta.color_origin().unwrap().unwrap().kind(),
         OriginKind::GamaChrm
     );
     meta.set_color_origin(None).unwrap();
     assert_eq!(
-        meta.chunks,
+        meta.chunks(),
         [Chunk {
             tag: *b"tEXt",
             data: vec![42]
         }]
     );
-    assert_eq!(meta.icc, Some(vec![9]));
+    assert_eq!(meta.icc(), Some(&[9][..]));
 }
 
 #[test]
@@ -205,8 +205,8 @@ fn shared_whole_and_group_jobs_carry_origin() {
             .encode(PixelView::new(&pixels, 7, 3, 21, PixelFormat::RGB8_SRGB).unwrap())
             .unwrap();
         let (info, meta) = imij::probe(out.data()).unwrap();
-        assert_eq!(info.cicp, imij::Cicp::SRGB);
-        assert!(meta.icc.is_none());
+        assert_eq!(info.cicp(), imij::Cicp::SRGB);
+        assert!(meta.icc().is_none());
         assert_eq!(meta.color_origin().unwrap(), Some(origin.clone()));
         assert_eq!(imij::decode(out.data()).unwrap().1, pixels);
     }
@@ -292,7 +292,7 @@ fn shared_animation_job_retains_historical_color_without_active_icc() {
     let file = encoder.finish(None).unwrap();
     let (_, metadata) = imij::probe(file.data()).unwrap();
     assert_eq!(metadata.color_origin().unwrap(), Some(origin));
-    assert!(metadata.icc.is_none());
+    assert!(metadata.icc().is_none());
     let mut native = imij::FrameDecoder::new(file.data()).unwrap();
     let mut canvas = vec![0; 63];
     for _ in 0..2 {
@@ -305,10 +305,10 @@ fn shared_animation_job_retains_historical_color_without_active_icc() {
 #[test]
 fn historical_cicp_does_not_override_current_icc() {
     let mut info = ImageInfo::new(1, 1, Channels::Rgb, SampleType::U8);
-    info.cicp = imij::Cicp::UNSPECIFIED;
+    info.set_cicp(imij::Cicp::UNSPECIFIED);
     let mut metadata = {
         let mut _m = Metadata::default();
-        _m.icc = Some(vec![7; 128]);
+        _m.set_icc(Some(vec![7; 128]));
         _m
     };
     metadata
@@ -334,7 +334,8 @@ fn historical_cicp_does_not_override_current_icc() {
             .job()
             .try_with_policy(zencodec::decode::DecodePolicy::untrusted_minimal())
             .unwrap()
-            .probe_full(&file),
+            .probe_full(&file)
+            .map_err(|err| err.decompose().0),
         Err(imij::codec::DecodeError::Codec(Error::Unsupported(_)))
     ));
 }

@@ -55,28 +55,33 @@ mod tests {
                 cfg.coding_defaults = defaults;
                 let baseline =
                     encode_lossy(&px, w as usize * 3, &info, &Metadata::default(), &cfg).unwrap();
-                let expected = crate::decode(&baseline).unwrap().1;
+                let expected = crate::v1::decode(&baseline).unwrap().1;
                 cfg.dc_coverage = Some(vec![vec![1, 3, 2, 1], vec![2, 1, 4], vec![3, 4]]);
                 let file =
                     encode_lossy(&px, w as usize * 3, &info, &Metadata::default(), &cfg).unwrap();
                 for threads in [1, 2, 4, 8] {
                     let mut out = vec![0; expected.len()];
                     #[cfg(feature = "std")]
-                    crate::decode_into_threads(&file, &mut out, w as usize * 3, threads).unwrap();
+                    crate::v1::decode_into_threads(&file, &mut out, w as usize * 3, threads)
+                        .unwrap();
                     #[cfg(not(feature = "std"))]
                     {
                         let _ = threads;
-                        crate::decode_into(&file, &mut out, w as usize * 3).unwrap();
+                        crate::v1::decode_into(&file, &mut out, w as usize * 3).unwrap();
                     }
                     assert_eq!(out, expected);
                 }
                 #[cfg(feature = "std")]
                 {
                     let mut rows = Vec::new();
-                    crate::decode_reader(file.as_slice(), &crate::Limits::NONE, |_, _, row| {
-                        rows.extend_from_slice(row);
-                        Ok(())
-                    })
+                    crate::read::decode_reader(
+                        file.as_slice(),
+                        &crate::Limits::NONE,
+                        |_, _, row| {
+                            rows.extend_from_slice(row);
+                            Ok(())
+                        },
+                    )
                     .unwrap();
                     assert_eq!(rows, expected);
                     for (x, y, rw, rh) in [(0, 19, 131, 57), (67, 33, 61, 47), (127, 89, 4, 8)] {

@@ -323,7 +323,7 @@ fn rgba_f16_512_square_splits_by_bytes_and_keeps_padded_bits() {
     for profile in [ZstdFilterProfile::FastSimd, ZstdFilterProfile::Full] {
         let file =
             encode_lossless_zstd_filter(image, &meta, h as u32, 2, profile, 1, &NoPulse).unwrap();
-        assert_eq!(crate::decode(&file).unwrap().1, expected);
+        assert_eq!(crate::v1::decode(&file).unwrap().1, expected);
         let session = crate::decode_resources::DecodeSession::new(
             crate::decode_resources::DecodePolicy::default(),
         );
@@ -348,7 +348,7 @@ fn rgba_f16_512_square_splits_by_bytes_and_keeps_padded_bits() {
         #[cfg(feature = "std")]
         {
             let mut output = vec![0xab; padded.len()];
-            crate::decode_into_threads(&file, &mut output, stride, 2).unwrap();
+            crate::v1::decode_into_threads(&file, &mut output, stride, 2).unwrap();
             assert_eq!(output, padded);
         }
     }
@@ -356,7 +356,7 @@ fn rgba_f16_512_square_splits_by_bytes_and_keeps_padded_bits() {
         t.allow_rans_v2 = false;
         t.allow_zstd_groups = false;
     });
-    let baseline = cfg.encode_samples(image, &meta).unwrap();
+    let baseline = cfg.encode_samples_raw(image, &meta).unwrap();
     let hybrid = encode_lossless_hybrid_zstd(
         image,
         &meta,
@@ -369,7 +369,7 @@ fn rgba_f16_512_square_splits_by_bytes_and_keeps_padded_bits() {
     )
     .unwrap();
     assert!(hybrid.len() <= baseline.len());
-    assert_eq!(crate::decode(&hybrid).unwrap().1, expected);
+    assert_eq!(crate::v1::decode(&hybrid).unwrap().1, expected);
 }
 
 #[test]
@@ -393,7 +393,7 @@ fn wide_hybrid_keeps_the_untagged_baseline_when_zstd_loses() {
             t.allow_rans_v2 = false;
             t.allow_zstd_groups = false;
         });
-    let baseline = config.encode_samples(image, &meta).unwrap();
+    let baseline = config.encode_samples_raw(image, &meta).unwrap();
     let (_, zstd) = select_group_candidate_rect(
         &pixels,
         image.stride,
@@ -852,9 +852,9 @@ fn compact_max_effort_roundtrips_multigroup_rgb8_exact() {
         .with_decode_speed(crate::DecodeSpeed::Compact)
         .with_effort(10.0);
     let encoded = cfg
-        .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
+        .encode_samples_raw(ImageRef::packed(&px, &info), &Metadata::default())
         .unwrap();
-    let (dec_info, dec_px) = crate::decode(&encoded).unwrap();
+    let (dec_info, dec_px) = crate::v1::decode(&encoded).unwrap();
     assert_eq!(dec_info.width, w);
     assert_eq!(dec_info.height, h);
     assert_eq!(dec_px, px);
@@ -989,8 +989,8 @@ fn generic_split_and_geometry_generalized_tag1_roundtrip_all_formats() {
                 &how_far::NoPulse,
             )
             .unwrap_or_else(|e| panic!("encode_direct {ch:?}/{sample:?}: {e:?}"));
-            let (dec_info, dec_px) =
-                crate::decode(&file).unwrap_or_else(|e| panic!("decode {ch:?}/{sample:?}: {e:?}"));
+            let (dec_info, dec_px) = crate::v1::decode(&file)
+                .unwrap_or_else(|e| panic!("decode {ch:?}/{sample:?}: {e:?}"));
             assert_eq!(dec_info, info);
             assert_eq!(dec_px, px, "direct Zstd mismatch {ch:?}/{sample:?}");
 

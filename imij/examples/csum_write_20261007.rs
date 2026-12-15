@@ -157,7 +157,7 @@ fn table_last(f: &[u8]) -> Vec<u8> {
 }
 
 fn crop(info: &ImageInfo, px: &[u8], w: u32, h: u32) -> (ImageInfo, Vec<u8>) {
-    let (w, h) = (w.min(info.width), h.min(info.height));
+    let (w, h) = (w.min(info.width()), h.min(info.height()));
     let rb = info.row_bytes();
     let mut out = Vec::with_capacity((w * h * 3) as usize);
     for y in 0..h as usize {
@@ -167,7 +167,7 @@ fn crop(info: &ImageInfo, px: &[u8], w: u32, h: u32) -> (ImageInfo, Vec<u8>) {
 }
 
 fn half(info: &ImageInfo, px: &[u8]) -> (ImageInfo, Vec<u8>) {
-    let (w, h) = (info.width / 2, info.height / 2);
+    let (w, h) = (info.width() / 2, info.height() / 2);
     let rb = info.row_bytes();
     let mut out = Vec::with_capacity((w * h * 3) as usize);
     for y in 0..h as usize {
@@ -189,13 +189,13 @@ fn corpus(info: &ImageInfo, px: &[u8], out: &Path) {
     let rb = info.row_bytes();
     let meta = {
         let mut _m = Metadata::default();
-        _m.icc = Some(b"icc profile bytes for the corpus".repeat(4));
-        _m.exif = Some(b"MM\0*corpus exif".to_vec());
-        _m.xmp = Some(b"<x:xmpmeta/>".to_vec());
-        _m.chunks = vec![Chunk {
+        _m.set_icc(Some(b"icc profile bytes for the corpus".repeat(4)));
+        _m.set_exif(Some(b"MM\0*corpus exif".to_vec()));
+        _m.set_xmp(Some(b"<x:xmpmeta/>".to_vec()));
+        _m.set_chunks(vec![Chunk {
             tag: *b"vnDr",
             data: b"vendor".to_vec(),
-        }];
+        }]);
         _m
     };
     let write = |name: &str, bytes: &[u8]| std::fs::write(out.join(name), bytes).unwrap();
@@ -271,8 +271,13 @@ fn corpus(info: &ImageInfo, px: &[u8], out: &Path) {
         let mut e = FrameEncoder::mixed_pages(FrameConfig::new(ll.clone()));
         e.push_page_with(&px, rb, &info, &meta, &ll.clone())
             .unwrap();
-        let ginfo = ImageInfo::new(pinfo.width, pinfo.height, Channels::Gray, SampleType::U16);
-        let gray: Vec<u8> = (0..pinfo.width * pinfo.height)
+        let ginfo = ImageInfo::new(
+            pinfo.width(),
+            pinfo.height(),
+            Channels::Gray,
+            SampleType::U16,
+        );
+        let gray: Vec<u8> = (0..pinfo.width() * pinfo.height())
             .flat_map(|n| ((n * 37) as u16).to_ne_bytes())
             .collect();
         e.push_page_with(
@@ -353,13 +358,13 @@ fn corpus(info: &ImageInfo, px: &[u8], out: &Path) {
         .unwrap();
         let gm = {
             let mut _m = meta.clone();
-            _m.gain_map = Some(GainMap {
+            _m.set_gain_map(Some(GainMap {
                 params,
                 alt_cicp: None,
                 alt_parametric_cicp: None,
                 alt_icc: None,
                 image: gain.clone(),
-            });
+            }));
             _m
         };
         write(

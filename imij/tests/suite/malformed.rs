@@ -164,8 +164,8 @@ fn palette_reference_predictors_are_rejected_before_dispatch() {
         .collect();
     let file = imij::ImiEncoderConfig::default()
         .tune_lossless(|t| {
-            t.allow_rans_v2 = false;
-            t.allow_zstd_groups = false;
+            t.set_allow_rans_v2(false);
+            t.set_allow_zstd_groups(false);
         })
         .encode_samples(imij::ImageRef::new(&px, 111, &info), &Metadata::default())
         .unwrap();
@@ -221,10 +221,10 @@ fn nested_frame_color_is_inherited_from_the_canvas() {
     nested_header.extend([1, 16, 0, 1]);
     nested_header.extend(&header[layout.dims..]);
     let mut pq_info = info.clone();
-    pq_info.cicp.color_primaries = 1;
-    pq_info.cicp.transfer_characteristics = 16;
-    pq_info.cicp.matrix_coefficients = 0;
-    pq_info.cicp.full_range = true;
+    pq_info.set_cicp(imij::Cicp {
+        transfer_characteristics: 16,
+        ..imij::Cicp::SRGB
+    });
     {
         use imij::decode_resources::{DecodePolicy, DecodeSession};
         use imij::v4::{

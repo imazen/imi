@@ -127,7 +127,7 @@ fn main() {
         s => panic!("speed {s}"),
     }
     cfg = cfg.tune_lossy(|t| {
-        t.exact_blocks = opt("--exact=").map(|k| k.parse().unwrap());
+        t.set_exact_blocks(opt("--exact=").map(|k| k.parse().unwrap()));
     });
     let bps = sample_type.bytes() as u64;
     let float = sample_type == SampleType::F32;

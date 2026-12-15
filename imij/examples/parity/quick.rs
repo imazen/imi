@@ -33,7 +33,7 @@ pub(super) fn generate(dir: &Path) {
                     .collect();
                 let mut cfg = imij::ImiEncoderConfig::quick();
                 cfg = cfg.tune_lossless(|t| {
-                    t.stripe_rows = Some(16);
+                    t.set_stripe_rows(Some(16));
                 });
                 cfg = cfg.with_column_groups(Some(31));
                 cfg = cfg.with_threads(2);
@@ -101,7 +101,7 @@ pub(super) fn generate_bits(dir: &Path) {
                     let mut cfg = imij::ImiEncoderConfig::quick();
                     cfg = cfg.with_quick(policy);
                     cfg = cfg.tune_lossless(|t| {
-                        t.stripe_rows = Some(16);
+                        t.set_stripe_rows(Some(16));
                     });
                     cfg = cfg.with_column_groups(Some(31));
                     cfg = cfg.with_threads(2);
@@ -133,7 +133,7 @@ pub(super) fn generate_bits(dir: &Path) {
             let mut cfg = imij::ImiEncoderConfig::quick();
             cfg = cfg.with_quick(policy);
             cfg = cfg.tune_lossless(|t| {
-                t.stripe_rows = Some(32);
+                t.set_stripe_rows(Some(32));
             });
             let file = cfg
                 .encode_samples(

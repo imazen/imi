@@ -269,14 +269,14 @@ mod tests {
             let config = ImiEncoderConfig::lossless().with_checksum(true);
             let guaranteed = flags(F::NO_NAN, F::NO_SUBNORMAL);
             let file = config
-                .encode_samples_with_float_guarantees(image, &Metadata::default(), guaranteed)
+                .encode_samples_with_float_guarantees_raw(image, &Metadata::default(), guaranteed)
                 .unwrap();
             let head = crate::container::data_at(&file).unwrap();
-            let header = crate::header(&file[..head]).unwrap();
+            let header = crate::v1::header(&file[..head]).unwrap();
             assert_eq!(header.float_guarantees, guaranteed);
             assert!(header.float_guarantees[0].contains(F::NO_NAN));
             assert!(!header.float_guarantees[0].contains(F::NO_INFINITY));
-            let (decoded_info, decoded) = crate::decode(&file).unwrap();
+            let (decoded_info, decoded) = crate::v1::decode(&file).unwrap();
             let expected = pixels
                 .chunks(stride)
                 .flat_map(|row| row[..info.row_bytes()].iter().copied())
@@ -299,7 +299,7 @@ mod tests {
                 flags(F::NONE, F::NO_NAN),
             ] {
                 assert_eq!(
-                    config.encode_samples_with_float_guarantees(
+                    config.encode_samples_with_float_guarantees_raw(
                         image,
                         &Metadata::default(),
                         invalid
@@ -317,9 +317,9 @@ mod tests {
         pixels[10 * 4..11 * 4].copy_from_slice(&0x7fc0_0123u32.to_ne_bytes());
         let cfg = ImiEncoderConfig::lossless().with_row_groups(RowGroups::new(8, 8, 8 << 20));
         let file = cfg
-            .encode_samples(ImageRef::packed(&pixels, &info), &Metadata::default())
+            .encode_samples_raw(ImageRef::packed(&pixels, &info), &Metadata::default())
             .unwrap();
-        assert_eq!(crate::header(&file).unwrap().float_guarantees, EMPTY);
+        assert_eq!(crate::v1::header(&file).unwrap().float_guarantees, EMPTY);
         let file = write_header(
             file,
             &info,
@@ -365,7 +365,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            crate::header(writer.output()).unwrap().float_guarantees,
+            crate::v1::header(writer.output()).unwrap().float_guarantees,
             declared
         );
         let mut encoded = writer.output().to_vec();
@@ -387,7 +387,7 @@ mod tests {
             writer.consume_output(writer.output().len()).unwrap();
         }
         writer.finish().unwrap();
-        let (_, pixels) = crate::decode(&encoded).unwrap();
+        let (_, pixels) = crate::v1::decode(&encoded).unwrap();
         assert_eq!(pixels, samples.repeat(2));
     }
 

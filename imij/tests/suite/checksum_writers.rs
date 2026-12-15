@@ -92,17 +92,17 @@ fn metadata_survives_and_the_chunk_is_not_returned_as_metadata() {
     )
     .unwrap();
     let mut m = meta();
-    m.xmp = Some(b"<x:xmpmeta/>".to_vec());
-    m.mastering_display = Some([3; 24]);
-    m.content_light_level = Some([0, 15, 66, 64, 0, 7, 161, 32]);
-    m.orientation = 6;
-    m.gain_map = Some(GainMap {
+    m.set_xmp(Some(b"<x:xmpmeta/>".to_vec()));
+    m.set_mastering_display(Some([3; 24]));
+    m.set_content_light_level(Some([0, 15, 66, 64, 0, 7, 161, 32]));
+    m.set_orientation(6);
+    m.set_gain_map(Some(GainMap {
         params,
         alt_cicp: None,
         alt_parametric_cicp: None,
         alt_icc: None,
         image: gain,
-    });
+    }));
     let (info, px) = image(9, 5, Channels::Rgb);
     let f = imij::ImiEncoderConfig::default()
         .with_checksum(true)
@@ -120,7 +120,7 @@ fn metadata_survives_and_the_chunk_is_not_returned_as_metadata() {
         let (_, unchecked) = decode_reader(f.as_slice(), &OFF, |_, _, _| Ok(())).unwrap();
         assert_eq!(unchecked, m, "{what}");
         // The gain map image is nested: covered by the outer table only.
-        assert!(find(&got.gain_map.unwrap().image, b"cSUM").is_none());
+        assert!(find(&got.gain_map().unwrap().image, b"cSUM").is_none());
     }
 }
 
@@ -129,15 +129,16 @@ fn applications_cannot_write_the_tag_as_their_own_chunk() {
     let (info, px) = image(4, 4, Channels::Rgb);
     let m = {
         let mut _m = Metadata::default();
-        _m.chunks = vec![Chunk {
+        _m.set_chunks(vec![Chunk {
             tag: *b"cSUM",
             data: vec![0; 9],
-        }];
+        }]);
         _m
     };
     assert!(matches!(
         imij::ImiEncoderConfig::default()
-            .encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &m),
+            .encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &m)
+            .map_err(|err| err.decompose().0),
         Err(Error::InvalidInput(_))
     ));
 }
@@ -155,8 +156,8 @@ fn previews_are_nested_and_covered_by_the_outer_table() {
         let cfg = imij::ImiEncoderConfig::default()
             .with_checksum(checksum)
             .tune_lossless(|t| {
-                t.allow_rans_v2 = false;
-                t.allow_zstd_groups = false;
+                t.set_allow_rans_v2(false);
+                t.set_allow_zstd_groups(false);
             });
         cfg.encode_samples_with_previews(
             imij::ImageRef::new(&px, info.row_bytes(), &info),
@@ -177,14 +178,14 @@ fn previews_are_nested_and_covered_by_the_outer_table() {
     let pr = find(&f, b"pRVW").unwrap().1;
     let mut bad = f.clone();
     bad[pr.start + 100] ^= 0x40;
-    assert_eq!(decode(&bad).err(), Some(MISMATCH));
+    assert_eq!(decode(&bad).err(), Some(Into::into(MISMATCH)));
     let base = strip(&f);
     let early = with_table(&base, 10, 8, Place::Chunk(0));
     let pr = find(&early, b"pRVW").unwrap().1;
     let mut bad = early.clone();
     bad[pr.start + 100] ^= 0x40;
     assert!(previews(&early).is_ok());
-    assert_eq!(previews(&bad).err(), Some(MISMATCH));
+    assert_eq!(previews(&bad).err(), Some(Into::into(MISMATCH)));
     // `header` reads a prefix and checks nothing.
     assert_eq!(header(&bad).unwrap(), header(&early).unwrap());
 }
@@ -305,9 +306,11 @@ fn animations_and_pages_carry_one_outer_table() {
 fn metadata_remux_recomputes_the_table() {
     let (info, px) = image(9, 9, Channels::Rgb);
     let mut m = meta();
-    m.orientation = 1;
-    m.icc = Some(b"acspmntrRGB XYZ rXYZgXYZbXYZrTRCgTRCbTRC".repeat(64));
-    m.xmp = Some(b"<rdf:Description xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\"/>".repeat(40));
+    m.set_orientation(1);
+    m.set_icc(Some(b"acspmntrRGB XYZ rXYZgXYZbXYZrTRCgTRCbTRC".repeat(64)));
+    m.set_xmp(Some(
+        b"<rdf:Description xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\"/>".repeat(40),
+    ));
     let plain = imij::ImiEncoderConfig::default()
         .encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &m)
         .unwrap();
@@ -382,7 +385,7 @@ fn checksum_piece_size_boundaries_settle() {
     let cfg = {
         let mut cfg = imij::ImiEncoderConfig::default();
         cfg = cfg.tune_lossless(|t| {
-            t.stripe_rows = Some(16);
+            t.set_stripe_rows(Some(16));
         });
         cfg
     };
@@ -394,13 +397,13 @@ fn checksum_piece_size_boundaries_settle() {
     };
     let bulk_only = |n: usize| {
         let mut _m = Metadata::default();
-        _m.chunks = vec![bulk(n)];
+        _m.set_chunks(vec![bulk(n)]);
         _m
     };
     let with_xmp = |n: usize| {
         let mut _m = Metadata::default();
-        _m.xmp = Some(b"<rdf:li>region</rdf:li>".repeat(4000));
-        _m.chunks = vec![bulk(n)];
+        _m.set_xmp(Some(b"<rdf:li>region</rdf:li>".repeat(1000)));
+        _m.set_chunks(vec![bulk(n)]);
         _m
     };
     let mut hangs = Vec::new();
@@ -606,7 +609,7 @@ fn plane_set_science_attachment_is_covered() {
     let last = chunks(&f).into_iter().rfind(|c| &c.1 == b"pDAT").unwrap().2;
     let mut bad = f.clone();
     bad[last.start + last.len() / 2] ^= 1;
-    assert_eq!(decode(&bad).err(), Some(MISMATCH));
+    assert_eq!(decode(&bad).err(), Some(Into::into(MISMATCH)));
     let science = |limits| plane_reader(&bad, limits).and_then(|mut r| r.science(id));
     assert_eq!(science(full).err(), Some(MISMATCH));
     let off = full.with_checksum_verification(false);
@@ -757,7 +760,7 @@ fn plane_sets_put_the_table_in_the_primary_and_verify_reads() {
     let records: Vec<_> = cs.iter().filter(|c| &c.1 == b"pDAT").collect();
     let mut bad = f.clone();
     bad[records[0].2.start + 1] ^= 0x10;
-    assert_eq!(decode(&bad).err(), Some(MISMATCH));
+    assert_eq!(decode(&bad).err(), Some(Into::into(MISMATCH)));
     assert_ne!(read_region(&bad, id, partial).err(), Some(MISMATCH));
     assert_eq!(read_region(&bad, id, full).err(), Some(MISMATCH));
     // Coverage: a tile read verifies every byte it used by default; the
@@ -844,7 +847,11 @@ fn plane_readers_apply_the_chunk_rules_to_the_primary() {
     ] {
         let mut bad = f.clone();
         bad[at..at + 4].copy_from_slice(tag);
-        assert_eq!(decode(&bad).err(), Some(want.clone()), "{tag:?}");
+        assert_eq!(
+            decode(&bad).err(),
+            Some(Into::into(want.clone())),
+            "{tag:?}"
+        );
         assert_eq!(
             plane_reader(&bad, PlaneSetLimits::default()).err(),
             Some(want),

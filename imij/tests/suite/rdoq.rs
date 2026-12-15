@@ -14,9 +14,9 @@ fn opt_in_roundtrip_alpha_threads_and_decode_apis() {
         ] {
             for extreme_blocks in [false, true] {
                 let info = ImageInfo::new(139, 25, channels, SampleType::U8);
-                let pixels: Vec<u8> = (0..info.row_bytes() * info.height as usize)
+                let pixels: Vec<u8> = (0..info.row_bytes() * info.height() as usize)
                     .map(|i| {
-                        let x = i / channels.count() % info.width as usize;
+                        let x = i / channels.count() % info.width() as usize;
                         let y = i / info.row_bytes();
                         // Include complete white/black blocks and sharp edges so
                         // pass-1 deringing and nearest-DC rounding are exercised.
@@ -32,7 +32,7 @@ fn opt_in_roundtrip_alpha_threads_and_decode_apis() {
                     })
                     .collect();
                 let input_stride = info.row_bytes() + 13;
-                let mut strided = vec![0xa5; input_stride * info.height as usize];
+                let mut strided = vec![0xa5; input_stride * info.height() as usize];
                 for (src, dst) in pixels
                     .chunks_exact(info.row_bytes())
                     .zip(strided.chunks_exact_mut(input_stride))
@@ -42,8 +42,8 @@ fn opt_in_roundtrip_alpha_threads_and_decode_apis() {
                 for color in [LossyColor::Xyb, LossyColor::YCoCg] {
                     for group in [0, 136, 16] {
                         let mut cfg = imij::ImiEncoderConfig::lossy(70.0)
-                            .tune_lossy(|t| t.color = color)
-                            .tune_lossy(|t| t.stripe_block_rows = 3);
+                            .tune_lossy(|t| t.set_color(color))
+                            .tune_lossy(|t| t.set_stripe_block_rows(3));
                         cfg = cfg.with_column_groups(Some(group));
                         let enc = |cfg: &ImiEncoderConfig| {
                             cfg.encode_samples(
@@ -54,11 +54,11 @@ fn opt_in_roundtrip_alpha_threads_and_decode_apis() {
                         };
                         let baseline = enc(&cfg);
                         cfg = cfg.tune_lossy(|t| {
-                            t.lab.rdoq_lambda = 0.0;
+                            t.lab_mut().rdoq_lambda = 0.0;
                         });
                         assert_eq!(enc(&cfg), baseline);
                         cfg = cfg.tune_lossy(|t| {
-                            t.lab.rdoq_lambda = 0.2;
+                            t.lab_mut().rdoq_lambda = 0.2;
                         });
                         let encoded = enc(&cfg);
                         assert_eq!(
@@ -81,7 +81,7 @@ fn opt_in_roundtrip_alpha_threads_and_decode_apis() {
                             }
                         }
                         let stride = info.row_bytes() + 11;
-                        let mut padded = vec![0xa5; stride * info.height as usize];
+                        let mut padded = vec![0xa5; stride * info.height() as usize];
                         imij::decode_into_threads(&encoded, &mut padded, stride, 4).unwrap();
                         for (a, b) in padded
                             .chunks_exact(stride)
@@ -128,40 +128,52 @@ fn unsupported_policies_and_invalid_lambda_fail_early() {
     for lambda in [f32::NAN, f32::INFINITY, -0.1, 4.1] {
         let mut cfg = imij::ImiEncoderConfig::lossy(90.0);
         cfg = cfg.tune_lossy(|t| {
-            t.lab.rdoq_lambda = lambda;
+            t.lab_mut().rdoq_lambda = lambda;
         });
-        assert!(matches!(fails(cfg, &info), Err(Error::InvalidInput(_))));
+        assert!(matches!(
+            fails(cfg, &info).map_err(|err| err.decompose().0),
+            Err(Error::InvalidInput(_))
+        ));
     }
     {
         let mut cfg = imij::ImiEncoderConfig::lossy(90.0);
         cfg = cfg.tune_lossy(|t| {
-            t.lab.rdoq_lambda = 0.1;
+            t.lab_mut().rdoq_lambda = 0.1;
         });
         cfg = cfg.tune_lossy(|t| {
-            t.entropy = LossyEntropy::SplitHuf;
+            t.set_entropy(LossyEntropy::SplitHuf);
         });
-        assert!(matches!(fails(cfg, &info), Err(Error::Unsupported(_))));
+        assert!(matches!(
+            fails(cfg, &info).map_err(|err| err.decompose().0),
+            Err(Error::Unsupported(_))
+        ));
     }
     for sample in [SampleType::U16, SampleType::F16, SampleType::F32] {
         let info = ImageInfo::new(8, 8, Channels::Rgb, sample);
         let mut cfg = imij::ImiEncoderConfig::lossy(90.0);
         cfg = cfg.tune_lossy(|t| {
-            t.lab.rdoq_lambda = 0.1;
+            t.lab_mut().rdoq_lambda = 0.1;
         });
-        assert!(matches!(fails(cfg, &info), Err(Error::Unsupported(_))));
+        assert!(matches!(
+            fails(cfg, &info).map_err(|err| err.decompose().0),
+            Err(Error::Unsupported(_))
+        ));
     }
     for case in 0..3 {
         let mut cfg = imij::ImiEncoderConfig::lossy(90.0);
         cfg = cfg.tune_lossy(|t| {
-            t.lab.rdoq_lambda = 0.1;
+            t.lab_mut().rdoq_lambda = 0.1;
         });
         cfg = match case {
             0 => cfg.tune_lossy(|t| {
                 t.set_aq_gamma(0.5);
             }),
             1 => cfg.with_decode_speed(imij::DecodeSpeed::Fast),
-            _ => cfg.tune_lossy(|t| t.lab.lf_pred = 1),
+            _ => cfg.tune_lossy(|t| t.lab_mut().lf_pred = 1),
         };
-        assert!(matches!(fails(cfg, &info), Err(Error::Unsupported(_))));
+        assert!(matches!(
+            fails(cfg, &info).map_err(|err| err.decompose().0),
+            Err(Error::Unsupported(_))
+        ));
     }
 }

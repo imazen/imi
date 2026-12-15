@@ -1601,9 +1601,9 @@ fn cres_roundtrips_all_profiles_layouts_odd_widths_and_simd_perms() {
                 &NoPulse,
             )
             .unwrap();
-            let hdr = crate::header(&file).unwrap();
+            let hdr = crate::v1::header(&file).unwrap();
             assert!(hdr.features.contains(crate::Feature::AdaptiveModels));
-            let (got_info, got_px) = crate::decode(&file).unwrap();
+            let (got_info, got_px) = crate::v1::decode(&file).unwrap();
             assert_eq!(got_info, info);
             assert_eq!(got_px, px, "cfg[{ci}] ch={ch:?} opaque={opaque}");
             if ci <= 2 {
@@ -1625,7 +1625,7 @@ fn cres_roundtrips_all_profiles_layouts_odd_widths_and_simd_perms() {
                 &NoPulse,
             )
             .unwrap();
-            let (_, got) = crate::decode(&file).unwrap();
+            let (_, got) = crate::v1::decode(&file).unwrap();
             assert_eq!(got, px, "width={width} ch={ch:?}");
         }
     }
@@ -1636,7 +1636,7 @@ fn cres_roundtrips_all_profiles_layouts_odd_widths_and_simd_perms() {
         use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
         let report = for_each_token_permutation(CompileTimePolicy::Warn, |perm| {
             for (info, expected, file) in &files {
-                let (_, got) = crate::decode(file)
+                let (_, got) = crate::v1::decode(file)
                     .unwrap_or_else(|e| panic!("cres decode failed on {perm}: {e}"));
                 assert_eq!(&got, expected, "SIMD perm {perm} mismatch on {info:?}");
             }
@@ -1647,7 +1647,7 @@ fn cres_roundtrips_all_profiles_layouts_odd_widths_and_simd_perms() {
             for threads in [1usize, 2, 4, 8] {
                 let stride = info.row_bytes() + 11;
                 let mut out = vec![0x5Au8; stride * info.height as usize];
-                crate::decode_into_threads(file, &mut out, stride, threads).unwrap();
+                crate::v1::decode_into_threads(file, &mut out, stride, threads).unwrap();
                 for y in 0..info.height as usize {
                     assert_eq!(
                         &out[y * stride..y * stride + info.row_bytes()],
@@ -1682,7 +1682,7 @@ fn cres_unified_nsum_cres_zstd_hybrid_and_compacted_tags() {
         &NoPulse,
     )
     .unwrap();
-    assert_eq!(crate::decode(&auto_file).unwrap().1, rgb);
+    assert_eq!(crate::v1::decode(&auto_file).unwrap().1, rgb);
 
     // Build baseline P_NSUM_STD models + P_CRES_L8 models + Zstd candidate for 3 stripes of 64 rows.
     let lowered = crate::ImiEncoderConfig::lossless()
@@ -1761,10 +1761,10 @@ fn cres_unified_nsum_cres_zstd_hybrid_and_compacted_tags() {
             &NoPulse,
         )
         .unwrap();
-        let hdr = crate::header(&file).unwrap();
+        let hdr = crate::v1::header(&file).unwrap();
         assert!(hdr.features.contains(crate::Feature::AdaptiveModels));
         assert!(!hdr.features.contains(crate::Feature::ZstdGroups));
-        assert_eq!(crate::decode(&file).unwrap().1, rgb);
+        assert_eq!(crate::v1::decode(&file).unwrap().1, rgb);
     }
 
     // 2. Hybrid 2-coder file (compacted tags 0 = Adaptive [P_NSUM_STD + P_CRES_L8], 1 = Zstd)!
@@ -1827,7 +1827,7 @@ fn cres_unified_nsum_cres_zstd_hybrid_and_compacted_tags() {
             &NoPulse,
         )
         .unwrap();
-        assert_eq!(crate::decode(&file).unwrap().1, rgb);
+        assert_eq!(crate::v1::decode(&file).unwrap().1, rgb);
 
         #[cfg(feature = "std")]
         {
@@ -2456,14 +2456,14 @@ fn cres_gating_unadmitted_profiles_inter_refusal_mixed_l8_l9_and_terminal_checks
                 t.stripe_rows = Some(64);
                 t.allow_zstd_groups = false;
             })
-            .encode_samples(
+            .encode_samples_raw(
                 crate::ImageRef::packed(&mix_px, &mix_info),
                 &crate::Metadata::default(),
             )
             .unwrap();
-        let mhdr = crate::header(&mix_file).unwrap();
+        let mhdr = crate::v1::header(&mix_file).unwrap();
         assert!(mhdr.features.contains(crate::Feature::AdaptiveModels));
-        assert_eq!(crate::decode(&mix_file).unwrap().1, mix_px);
+        assert_eq!(crate::v1::decode(&mix_file).unwrap().1, mix_px);
 
         // Special stripe with nonzero model_id must be rejected as Corrupt.
         let mut bad_special = Vec::new();
@@ -2634,16 +2634,16 @@ fn nsum_u16_f16_multibucket_encoder_selection() {
         t.allow_zstd_groups = true;
     });
     let f1 = cfg_1b
-        .encode_samples(ImageRef::packed(&px_rgb, &info_rgb), &Metadata::default())
+        .encode_samples_raw(ImageRef::packed(&px_rgb, &info_rgb), &Metadata::default())
         .unwrap();
     let f4 = cfg_4b
-        .encode_samples(ImageRef::packed(&px_rgb, &info_rgb), &Metadata::default())
+        .encode_samples_raw(ImageRef::packed(&px_rgb, &info_rgb), &Metadata::default())
         .unwrap();
     let fh = cfg_hyb
-        .encode_samples(ImageRef::packed(&px_rgb, &info_rgb), &Metadata::default())
+        .encode_samples_raw(ImageRef::packed(&px_rgb, &info_rgb), &Metadata::default())
         .unwrap();
-    let h1 = crate::header(&f1).unwrap();
-    let h4 = crate::header(&f4).unwrap();
+    let h1 = crate::v1::header(&f1).unwrap();
+    let h4 = crate::v1::header(&f4).unwrap();
     assert!(!h1.features.contains(crate::Feature::AdaptiveModels));
     assert!(
         h4.features.contains(crate::Feature::AdaptiveModels),
@@ -2661,7 +2661,7 @@ fn nsum_u16_f16_multibucket_encoder_selection() {
             assert_eq!(sess.decode(data).unwrap().1, px_rgb);
         }
         let mut out = vec![0u8; px_rgb.len()];
-        crate::decode_into_threads(data, &mut out, info_rgb.row_bytes(), 4).unwrap();
+        crate::v1::decode_into_threads(data, &mut out, info_rgb.row_bytes(), 4).unwrap();
         assert_eq!(out, px_rgb);
     }
 
@@ -2707,15 +2707,15 @@ fn nsum_u16_f16_multibucket_encoder_selection() {
             t.allow_zstd_groups = false;
         });
     let fa = cfg_adapt
-        .encode_samples(
+        .encode_samples_raw(
             ImageRef::packed(&px_u16_8b, &info_rgb),
             &Metadata::default(),
         )
         .unwrap();
-    let ha = crate::header(&fa).unwrap();
+    let ha = crate::v1::header(&fa).unwrap();
     assert!(ha.features.contains(crate::Feature::AdaptiveModels));
     assert!(ha.features.contains(crate::Feature::AdaptiveColor));
-    assert_eq!(crate::decode(&fa).unwrap().1, px_u16_8b);
+    assert_eq!(crate::v1::decode(&fa).unwrap().1, px_u16_8b);
 
     // 3. U16 RGBA with 8-bit varying alpha (mixed slot depths: [16, 16, 16, 8])
     //    and constant alpha (MapMode::Const).
@@ -2732,15 +2732,15 @@ fn nsum_u16_f16_multibucket_encoder_selection() {
     }
     for px in [&px_mixed, &px_const_a] {
         let enc = cfg_4b
-            .encode_samples(ImageRef::packed(px, &info_rgba), &Metadata::default())
+            .encode_samples_raw(ImageRef::packed(px, &info_rgba), &Metadata::default())
             .unwrap();
         assert!(
-            crate::header(&enc)
+            crate::v1::header(&enc)
                 .unwrap()
                 .features
                 .contains(crate::Feature::AdaptiveModels)
         );
-        assert_eq!(crate::decode(&enc).unwrap().1, *px);
+        assert_eq!(crate::v1::decode(&enc).unwrap().1, *px);
     }
 
     // 4. F16 RGB heterogeneous stripes.
@@ -2753,19 +2753,19 @@ fn nsum_u16_f16_multibucket_encoder_selection() {
         px_f16.extend_from_slice(&hf.to_ne_bytes());
     }
     let f16_1 = cfg_1b
-        .encode_samples(ImageRef::packed(&px_f16, &info_f16), &Metadata::default())
+        .encode_samples_raw(ImageRef::packed(&px_f16, &info_f16), &Metadata::default())
         .unwrap();
     let f16_4 = cfg_4b
-        .encode_samples(ImageRef::packed(&px_f16, &info_f16), &Metadata::default())
+        .encode_samples_raw(ImageRef::packed(&px_f16, &info_f16), &Metadata::default())
         .unwrap();
     assert!(
-        crate::header(&f16_4)
+        crate::v1::header(&f16_4)
             .unwrap()
             .features
             .contains(crate::Feature::AdaptiveModels)
     );
     assert!(f16_4.len() < f16_1.len());
-    assert_eq!(crate::decode(&f16_4).unwrap().1, px_f16);
+    assert_eq!(crate::v1::decode(&f16_4).unwrap().1, px_f16);
 }
 
 #[cfg(feature = "encode")]
@@ -2981,14 +2981,14 @@ fn cres_u16_f16_roundtrips_const_alpha_odd_widths_simd_perms_and_negatives() {
             &NoPulse,
         )
         .unwrap();
-        let hdr = crate::header(&file).unwrap();
+        let hdr = crate::v1::header(&file).unwrap();
         assert!(hdr.features.contains(crate::Feature::AdaptiveModels));
         assert!(!hdr.features.contains(crate::Feature::AdaptiveColor));
         // 1T & 4T decode + ExactNumeric/NarrowStill session checks.
         for threads in [1usize, 4] {
             let mut out = vec![0u8; px.len()];
             let di =
-                crate::decode_into_threads(&file, &mut out, info.row_bytes(), threads).unwrap();
+                crate::v1::decode_into_threads(&file, &mut out, info.row_bytes(), threads).unwrap();
             assert_eq!(di, info);
             assert_eq!(
                 out, px,
@@ -3064,7 +3064,7 @@ fn cres_u16_f16_roundtrips_const_alpha_odd_widths_simd_perms_and_negatives() {
             &NoPulse,
         )
         .unwrap();
-        let (_, out) = crate::decode(&file).unwrap();
+        let (_, out) = crate::v1::decode(&file).unwrap();
         assert_eq!(out, px, "const-alpha mismatch for {sample:?}");
         perm_files.push((file, px));
     }
@@ -3085,9 +3085,9 @@ fn cres_u16_f16_roundtrips_const_alpha_odd_widths_simd_perms_and_negatives() {
         }
         let enc = ImiEncoderConfig::lossless()
             .with_effort(7.5)
-            .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
+            .encode_samples_raw(ImageRef::packed(&px, &info), &Metadata::default())
             .unwrap();
-        assert_eq!(crate::decode(&enc).unwrap().1, px);
+        assert_eq!(crate::v1::decode(&enc).unwrap().1, px);
         perm_files.push((enc, px));
     }
 
@@ -3096,7 +3096,7 @@ fn cres_u16_f16_roundtrips_const_alpha_odd_widths_simd_perms_and_negatives() {
         archmage::testing::CompileTimePolicy::Warn,
         |_perm| {
             for (file, expected) in &perm_files {
-                let (_, out) = crate::decode(file).unwrap();
+                let (_, out) = crate::v1::decode(file).unwrap();
                 assert_eq!(&out, expected);
             }
         },

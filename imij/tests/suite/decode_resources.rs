@@ -39,10 +39,12 @@ fn legacy_lossless(info: &ImageInfo, cfg: &ImiEncoderConfig) -> (Vec<u8>, Vec<u8
 fn assert_denied_without_output(file: &[u8], policy: DecodePolicy) {
     let info = imij::header(file).unwrap().info;
     let stride = info.row_bytes() + 13;
-    let mut output = vec![0xA5; stride * info.height as usize];
+    let mut output = vec![0xA5; stride * info.height() as usize];
     let before = output.clone();
     assert!(matches!(
-        DecodeSession::new(policy).decode_into(file, &mut output, stride),
+        DecodeSession::new(policy)
+            .decode_into(file, &mut output, stride)
+            .map_err(|err| err.decompose().0),
         Err(Error::TooLarge)
     ));
     assert_eq!(output, before, "admission denial must precede pixel writes");
@@ -53,7 +55,7 @@ fn assert_parity(file: &[u8], expected: &[u8]) {
     let (info, actual) = session.decode(file).unwrap();
     assert_eq!(actual, expected);
     let stride = info.row_bytes() + 13;
-    let mut output = vec![0xA5; stride * info.height as usize];
+    let mut output = vec![0xA5; stride * info.height() as usize];
     session.decode_into(file, &mut output, stride).unwrap();
     for (row, expected) in output
         .chunks_exact(stride)
@@ -73,7 +75,7 @@ fn identity_u16_does_not_require_an_expansion_table_budget() {
     let config = {
         let mut cfg = imij::ImiEncoderConfig::default();
         cfg = cfg.tune_lossless(|t| {
-            t.palette = false;
+            t.set_palette(false);
         });
         cfg
     };
@@ -109,14 +111,14 @@ fn bounded_decode_preserves_lossless_samples_and_padding() {
             let (file, px) = lossless(&info, &{
                 let mut cfg = imij::ImiEncoderConfig::default();
                 cfg = cfg.tune_lossless(|t| {
-                    t.lanes = Some(lanes);
+                    t.set_lanes(Some(lanes));
                 });
                 cfg = cfg.tune_lossless(|t| {
-                    t.stripe_rows = Some(3);
+                    t.set_stripe_rows(Some(3));
                 });
                 cfg = cfg.with_column_groups(Some(7));
                 cfg = cfg.tune_lossless(|t| {
-                    t.palette = false;
+                    t.set_palette(false);
                 });
                 cfg
             });
@@ -132,8 +134,8 @@ fn bounded_lossy_matches_legacy_and_preserves_nested_alpha() {
         let px = pixels(&info);
         // One-block-row stripes: the unit count below assumes three.
         let mut cfg = imij::ImiEncoderConfig::lossy(55.0)
-            .tune_lossy(|t| t.entropy = entropy)
-            .tune_lossy(|t| t.stripe_block_rows = 1);
+            .tune_lossy(|t| t.set_entropy(entropy))
+            .tune_lossy(|t| t.set_stripe_block_rows(1));
         cfg = cfg.with_column_groups(Some(8));
         let file = cfg
             .encode_samples(
@@ -178,10 +180,10 @@ fn exact_block_stripes_share_the_unit_cap() {
             p[..3].copy_from_slice(&[10, 20, 80]);
         }
     }
-    let mut cfg = imij::ImiEncoderConfig::lossy(70.0).tune_lossy(|t| t.stripe_block_rows = 1);
+    let mut cfg = imij::ImiEncoderConfig::lossy(70.0).tune_lossy(|t| t.set_stripe_block_rows(1));
     cfg = cfg.with_column_groups(Some(16));
     cfg = cfg.tune_lossy(|t| {
-        t.exact_blocks = Some(3.0);
+        t.set_exact_blocks(Some(3.0));
     });
     let file = cfg
         .encode_samples(
@@ -190,7 +192,7 @@ fn exact_block_stripes_share_the_unit_cap() {
         )
         .unwrap();
     cfg = cfg.tune_lossy(|t| {
-        t.exact_blocks = Some(0.0);
+        t.set_exact_blocks(Some(0.0));
     });
     let plain = cfg
         .encode_samples(
@@ -227,22 +229,22 @@ fn physical_lane_padding_is_charged_separately_from_output() {
     let mut cfg = {
         let mut cfg = imij::ImiEncoderConfig::default();
         cfg = cfg.tune_lossless(|t| {
-            t.palette = false;
-            t.allow_rans_v2 = false;
-            t.allow_zstd_groups = false;
+            t.set_palette(false);
+            t.set_allow_rans_v2(false);
+            t.set_allow_zstd_groups(false);
         });
         cfg = cfg.with_column_groups(Some(0));
         cfg
     };
     cfg = cfg.tune_lossless(|t| {
-        t.lanes = Some(16);
+        t.set_lanes(Some(16));
     });
     let (compact, px) = lossless(&info, &cfg);
     let mut session = DecodeSession::new(DecodePolicy::default());
     session.decode(&compact).unwrap();
     let compact_working = session.usage().peak_planned_working_bytes;
     cfg = cfg.tune_lossless(|t| {
-        t.lanes = Some(1);
+        t.set_lanes(Some(1));
     });
     let (padded, _) = lossless(&info, &cfg);
     let mut session = DecodeSession::new(DecodePolicy::default());
@@ -269,15 +271,15 @@ fn one_pixel_units_are_counted_before_output_mutation() {
     let (file, px) = lossless(&info, &{
         let mut cfg = imij::ImiEncoderConfig::default();
         cfg = cfg.tune_lossless(|t| {
-            t.stripe_rows = Some(1);
+            t.set_stripe_rows(Some(1));
         });
         cfg = cfg.with_column_groups(Some(1));
         cfg = cfg.tune_lossless(|t| {
-            t.palette = false;
+            t.set_palette(false);
         });
         cfg
     });
-    let units = u64::from(info.width) * u64::from(info.height);
+    let units = u64::from(info.width()) * u64::from(info.height());
     let mut session = DecodeSession::new(DecodePolicy::default().with_max_units(units));
     assert_eq!(session.decode(&file).unwrap().1, px);
     assert_eq!(session.usage().units, units);
@@ -290,10 +292,10 @@ fn open_data_charges_both_actual_model_and_record_visits() {
     let (file, px) = legacy_lossless(&info, &{
         let mut cfg = imij::ImiEncoderConfig::default();
         cfg = cfg.tune_lossless(|t| {
-            t.stripe_rows = Some(3);
+            t.set_stripe_rows(Some(3));
         });
         cfg = cfg.tune_lossless(|t| {
-            t.palette = false;
+            t.set_palette(false);
         });
         cfg
     });
@@ -329,12 +331,14 @@ fn chunks_and_metadata_after_data_share_cumulative_budgets() {
     let px = pixels(&info);
     let meta = {
         let mut _m = Metadata::default();
-        _m.chunks = (0..11)
-            .map(|_| imij::Chunk {
-                tag: *b"teST",
-                data: vec![42; 7],
-            })
-            .collect();
+        _m.set_chunks(
+            (0..11)
+                .map(|_| imij::Chunk {
+                    tag: *b"teST",
+                    data: vec![42; 7],
+                })
+                .collect(),
+        );
         _m
     };
     let mut file = imij::ImiEncoderConfig::default()
@@ -419,7 +423,7 @@ fn all_scalar_budget_boundaries_reject_before_output_writes() {
     let (file, px) = lossless(&info, &{
         let mut cfg = imij::ImiEncoderConfig::default();
         cfg = cfg.tune_lossless(|t| {
-            t.palette = false;
+            t.set_palette(false);
         });
         cfg
     });
@@ -472,7 +476,7 @@ fn sequential_images_share_input_metadata_unit_and_work_allowances() {
     let (mut file, px) = legacy_lossless(&info, &{
         let mut cfg = imij::ImiEncoderConfig::default();
         cfg = cfg.tune_lossless(|t| {
-            t.palette = false;
+            t.set_palette(false);
         });
         cfg
     });
@@ -491,9 +495,11 @@ fn sequential_images_share_input_metadata_unit_and_work_allowances() {
         let mut session = DecodeSession::new(policy);
         assert_eq!(session.decode(&file).unwrap().1, px);
         let stride = info.row_bytes() + 13;
-        let mut output = vec![0xA5; stride * info.height as usize];
+        let mut output = vec![0xA5; stride * info.height() as usize];
         assert!(matches!(
-            session.decode_into(&file, &mut output, stride),
+            session
+                .decode_into(&file, &mut output, stride)
+                .map_err(|err| err.decompose().0),
             Err(Error::TooLarge)
         ));
         assert!(output.iter().all(|&b| b == 0xA5));
@@ -506,7 +512,7 @@ fn truncation_is_an_error_for_every_bounded_prefix() {
     let (file, _) = lossless(&info, &{
         let mut cfg = imij::ImiEncoderConfig::default();
         cfg = cfg.tune_lossless(|t| {
-            t.palette = false;
+            t.set_palette(false);
         });
         cfg
     });
@@ -534,7 +540,9 @@ fn cancellation_is_checked_before_admission_and_during_chunk_scan() {
     let mut output = [0xA5];
     let mut session = DecodeSession::with_cancel(DecodePolicy::default(), || true);
     assert!(matches!(
-        session.decode_into(&file, &mut output, 1),
+        session
+            .decode_into(&file, &mut output, 1)
+            .map_err(|err| err.decompose().0),
         Err(Error::Cancelled)
     ));
     assert_eq!(output, [0xA5]);
@@ -544,7 +552,9 @@ fn cancellation_is_checked_before_admission_and_during_chunk_scan() {
         next >= 12
     });
     assert!(matches!(
-        session.decode_into(&file, &mut output, 1),
+        session
+            .decode_into(&file, &mut output, 1)
+            .map_err(|err| err.decompose().0),
         Err(Error::Cancelled)
     ));
     assert_eq!(checkpoints.load(Ordering::Relaxed), 12);
@@ -557,31 +567,33 @@ fn cancellation_can_interrupt_reconstruction_and_leave_padding_intact() {
     let (file, _) = lossless(&info, &{
         let mut cfg = imij::ImiEncoderConfig::default();
         cfg = cfg.tune_lossless(|t| {
-            t.stripe_rows = Some(1);
+            t.set_stripe_rows(Some(1));
         });
         cfg = cfg.tune_lossless(|t| {
-            t.palette = false;
+            t.set_palette(false);
         });
         cfg
     });
     let checkpoints = AtomicUsize::new(0);
     let stride = info.row_bytes() + 13;
-    let mut output = vec![0xA5; stride * info.height as usize];
+    let mut output = vec![0xA5; stride * info.height() as usize];
     let mut probe = DecodeSession::with_cancel(DecodePolicy::default(), || {
         checkpoints.fetch_add(1, Ordering::Relaxed);
         false
     });
     probe.decode_into(&file, &mut output, stride).unwrap();
     let all_checkpoints = checkpoints.load(Ordering::Relaxed);
-    assert!(all_checkpoints > info.height as usize);
-    let stop_at = all_checkpoints - info.height as usize / 2;
+    assert!(all_checkpoints > info.height() as usize);
+    let stop_at = all_checkpoints - info.height() as usize / 2;
     checkpoints.store(0, Ordering::Relaxed);
     let mut session = DecodeSession::with_cancel(DecodePolicy::default(), || {
         checkpoints.fetch_add(1, Ordering::Relaxed) + 1 >= stop_at
     });
     output.fill(0xA5);
     assert!(matches!(
-        session.decode_into(&file, &mut output, stride),
+        session
+            .decode_into(&file, &mut output, stride)
+            .map_err(|err| err.decompose().0),
         Err(Error::Cancelled)
     ));
     assert!(
@@ -607,7 +619,7 @@ fn lossy_cancellation_reaches_nested_alpha_rows() {
         )
         .unwrap();
     let stride = info.row_bytes() + 13;
-    let mut output = vec![0xA5; stride * info.height as usize];
+    let mut output = vec![0xA5; stride * info.height() as usize];
     let checkpoints = AtomicUsize::new(0);
     let mut probe = DecodeSession::with_cancel(DecodePolicy::default(), || {
         checkpoints.fetch_add(1, Ordering::Relaxed);
@@ -616,14 +628,16 @@ fn lossy_cancellation_reaches_nested_alpha_rows() {
     probe.decode_into(&file, &mut output, stride).unwrap();
     let all_checkpoints = checkpoints.load(Ordering::Relaxed);
     // Row checks inside lossless alpha add at least one per source row.
-    assert!(all_checkpoints > info.height as usize);
+    assert!(all_checkpoints > info.height() as usize);
     checkpoints.store(0, Ordering::Relaxed);
     let mut session = DecodeSession::with_cancel(DecodePolicy::default(), || {
         checkpoints.fetch_add(1, Ordering::Relaxed) + 1 >= all_checkpoints - 5
     });
     output.fill(0xA5);
     assert!(matches!(
-        session.decode_into(&file, &mut output, stride),
+        session
+            .decode_into(&file, &mut output, stride)
+            .map_err(|err| err.decompose().0),
         Err(Error::Cancelled)
     ));
     assert!(

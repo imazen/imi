@@ -22,7 +22,7 @@ fn only_wire_version_four_is_accepted() {
     RegionReader::open(SliceReader::new(V4))
         .unwrap()
         .decode_region(
-            Rect::new(0, 0, info.width, info.height),
+            Rect::new(0, 0, info.width(), info.height()),
             &mut cropped,
             stride,
         )
@@ -39,11 +39,17 @@ fn only_wire_version_four_is_accepted() {
         let mut bad = V4.to_vec();
         bad[9] = version;
         assert!(
-            matches!(imij::header(&bad), Err(Error::Unsupported(_))),
+            matches!(
+                imij::header(&bad).map_err(|err| err.decompose().0),
+                Err(Error::Unsupported(_))
+            ),
             "header version {version}"
         );
         assert!(
-            matches!(imij::decode(&bad), Err(Error::Unsupported(_))),
+            matches!(
+                imij::decode(&bad).map_err(|err| err.decompose().0),
+                Err(Error::Unsupported(_))
+            ),
             "decode version {version}"
         );
         assert!(
@@ -54,7 +60,10 @@ fn only_wire_version_four_is_accepted() {
             "region version {version}"
         );
         assert!(
-            matches!(imij::StreamDecoder::new(&bad), Err(Error::Unsupported(_))),
+            matches!(
+                imij::StreamDecoder::new(&bad).map_err(|err| err.decompose().0),
+                Err(Error::Unsupported(_))
+            ),
             "stream version {version}"
         );
         assert!(

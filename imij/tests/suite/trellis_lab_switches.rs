@@ -10,9 +10,9 @@ use imij::{
 /// Smooth ramps, texture and hard edges (as `tests/trellis.rs`).
 fn image(info: &ImageInfo) -> Vec<u8> {
     let (w, h, n) = (
-        info.width as usize,
-        info.height as usize,
-        info.channels.count(),
+        info.width() as usize,
+        info.height() as usize,
+        info.channels().count(),
     );
     let mut px = vec![0u8; info.row_bytes() * h];
     for y in 0..h {
@@ -41,7 +41,7 @@ fn encode(px: &[u8], info: &ImageInfo, cfg: &ImiEncoderConfig) -> Vec<u8> {
 fn decoded(file: &[u8], info: &ImageInfo, what: &str) -> Vec<u8> {
     let (_, dec) = imij::decode(file).unwrap();
     let r = info.row_bytes();
-    let mut out = vec![0u8; r * info.height as usize];
+    let mut out = vec![0u8; r * info.height() as usize];
     imij::decode_into_threads(file, &mut out, r, 4).unwrap();
     assert_eq!(out, dec, "{what}: threaded decode");
     let mut streamed = Vec::with_capacity(dec.len());
@@ -62,7 +62,7 @@ fn trellis_lab_switches() {
     // The lambda exponent per AQ multiplier moves AQ files and only them.
     let mut aq = imij::ImiEncoderConfig::lossy(50.0).with_effort(10.0);
     aq = aq.tune_lossy(|t| {
-        t.lab.aq_field = Some(LossyAqField {
+        t.lab_mut().aq_field = Some(LossyAqField {
             strength: 1.0,
             levels: 4,
             cell: 1,
@@ -84,7 +84,7 @@ fn trellis_lab_switches() {
     // The same exponent moves split-Huffman AQ files.
     let aq_sh = aq
         .clone()
-        .tune_lossy(|t| t.entropy = LossyEntropy::SplitHuf);
+        .tune_lossy(|t| t.set_entropy(LossyEntropy::SplitHuf));
     let plain_sh = encode(&px, &info, &aq_sh);
     imij::lab::set_trellis_aq_lambda_exp(2.0);
     let exp_sh = encode(&px, &info, &aq_sh);
@@ -100,12 +100,12 @@ fn trellis_lab_switches() {
             for effort in [9.0, 10.0] {
                 let what = format!("{color:?} q{q} e{effort}");
                 let sh = imij::ImiEncoderConfig::lossy(q)
-                    .tune_lossy(|t| t.color = color)
-                    .tune_lossy(|t| t.entropy = LossyEntropy::SplitHuf)
+                    .tune_lossy(|t| t.set_color(color))
+                    .tune_lossy(|t| t.set_entropy(LossyEntropy::SplitHuf))
                     .with_effort(effort);
                 let rl = sh
                     .clone()
-                    .tune_lossy(|t| t.entropy = LossyEntropy::RunLevel);
+                    .tune_lossy(|t| t.set_entropy(LossyEntropy::RunLevel));
                 let on = encode(&px, &info, &sh);
                 let on4 = encode(&px, &info, &sh.clone().with_threads(4));
                 let rl_on = encode(&px, &info, &rl);
@@ -156,7 +156,8 @@ fn trellis_lab_switches() {
                 // The rule before 2026-10-09 predates superblocks (Compact
                 // merges below effort 9 from 128 px): the reference without.
                 let mut below_cfg = cfg.clone().with_effort(8.99);
-                below_cfg = below_cfg.tune_lossy(|t| t.lab.switches.superblocks = Some(false));
+                below_cfg =
+                    below_cfg.tune_lossy(|t| t.lab_mut().switches.superblocks = Some(false));
                 let below = encode(&px, &info, &below_cfg);
                 imij::lab::set_trellis_huf_rate(true);
                 let (mode, ..) = imij::seeds::lossy_entropy_seed(&on).unwrap();

@@ -36,14 +36,14 @@ fn ba(distance: f32, norm: ButteraugliNorm) -> LossyQuality {
 fn bare_number_is_the_scale_unchanged() {
     for q in [1.0, 7.5, 30.0, 50.0, 90.0, 104.0] {
         for color in ALL {
-            let a = imij::ImiEncoderConfig::lossy(q).tune_lossy(|t| t.color = color);
+            let a = imij::ImiEncoderConfig::lossy(q).tune_lossy(|t| t.set_color(color));
             let b = imij::ImiEncoderConfig::lossy(90.0)
                 .with_quality(q)
-                .tune_lossy(|t| t.color = color);
+                .tune_lossy(|t| t.set_color(color));
             let c = imij::ImiEncoderConfig::lossy(90.0)
                 .with_quality(LossyQuality::Ssim2(70.0))
                 .with_quality(LossyQuality::Scale(q))
-                .tune_lossy(|t| t.color = color);
+                .tune_lossy(|t| t.set_color(color));
             assert!(matches!(
                 b.coder(),
                 imij::Coder::Lossy(LossyQuality::Scale(_))
@@ -71,12 +71,12 @@ fn targets_resolve_against_the_encoding_color() {
         for color in ALL {
             let before = imij::ImiEncoderConfig::lossy(90.0)
                 .with_quality(target)
-                .tune_lossy(|t| t.color = color);
+                .tune_lossy(|t| t.set_color(color));
             let after = imij::ImiEncoderConfig::lossy(90.0)
-                .tune_lossy(|t| t.color = color)
+                .tune_lossy(|t| t.set_color(color))
                 .with_quality(target);
             let explicit = imij::ImiEncoderConfig::lossy(target.to_scale(color, 61, 43))
-                .tune_lossy(|t| t.color = color);
+                .tune_lossy(|t| t.set_color(color));
             assert_eq!(enc(&before), enc(&after));
             assert_eq!(enc(&before), enc(&explicit));
         }
@@ -240,8 +240,11 @@ fn targets_follow_the_image_size() {
     let (info, px) = image();
     let target = LossyQuality::Ssim2(70.0);
     let cfg = imij::ImiEncoderConfig::lossy(90.0).with_quality(target);
-    let explicit =
-        imij::ImiEncoderConfig::lossy(target.to_scale(LossyColor::Xyb, info.width, info.height));
+    let explicit = imij::ImiEncoderConfig::lossy(target.to_scale(
+        LossyColor::Xyb,
+        info.width(),
+        info.height(),
+    ));
     let meta = Metadata::default();
     assert_eq!(
         cfg.encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &meta)
@@ -281,7 +284,7 @@ fn calibration_effort_does_not_change_rgb8_pixels() {
     for color in ALL {
         for q in [1.0, 5.0, 12.0, 30.0, 70.0, 100.0] {
             let reference = enc(&imij::ImiEncoderConfig::lossy(q)
-                .tune_lossy(|t| t.color = color)
+                .tune_lossy(|t| t.set_color(color))
                 .with_effort(8.99));
             let expected = decode(&reference).unwrap().1;
             let efforts: &[f32] = if color == LossyColor::YCoCg {
@@ -291,7 +294,7 @@ fn calibration_effort_does_not_change_rgb8_pixels() {
             };
             for &effort in efforts {
                 let e = enc(&imij::ImiEncoderConfig::lossy(q)
-                    .tune_lossy(|t| t.color = color)
+                    .tune_lossy(|t| t.set_color(color))
                     .with_effort(effort));
                 assert_eq!(
                     decode(&e).unwrap().1,
@@ -310,10 +313,10 @@ fn calibration_pixels_match_at_every_effort_with_trellis_off() {
         for q in [1.0, 5.0, 12.0, 30.0, 70.0, 100.0] {
             let config = |effort| {
                 let mut cfg = imij::ImiEncoderConfig::lossy(q)
-                    .tune_lossy(|t| t.color = color)
+                    .tune_lossy(|t| t.set_color(color))
                     .with_effort(effort);
                 cfg = cfg.tune_lossy(|t| {
-                    t.lab.trellis = Some(imij::LossyTrellis {
+                    t.lab_mut().trellis = Some(imij::LossyTrellis {
                         passes: 0,
                         ..Default::default()
                     });
@@ -383,11 +386,11 @@ fn lab_trellis_min_quality_follows_the_resolved_scale() {
         let scale = target.to_scale(LossyColor::Xyb, 61, 43);
         let mut by_target = imij::ImiEncoderConfig::lossy(raw).with_quality(target);
         by_target = by_target.tune_lossy(|t| {
-            t.lab.trellis = Some(trellis);
+            t.lab_mut().trellis = Some(trellis);
         });
         let mut by_scale = imij::ImiEncoderConfig::lossy(scale);
         by_scale = by_scale.tune_lossy(|t| {
-            t.lab.trellis = Some(trellis);
+            t.lab_mut().trellis = Some(trellis);
         });
         assert_eq!(
             enc(&by_target),
@@ -399,11 +402,11 @@ fn lab_trellis_min_quality_follows_the_resolved_scale() {
     let scale = LossyQuality::JpegQuality(90.0).to_scale(LossyColor::Xyb, 61, 43);
     let mut on = imij::ImiEncoderConfig::lossy(scale);
     on = on.tune_lossy(|t| {
-        t.lab.trellis = Some(trellis);
+        t.lab_mut().trellis = Some(trellis);
     });
     let mut off = imij::ImiEncoderConfig::lossy(scale);
     off = off.tune_lossy(|t| {
-        t.lab.trellis = Some(imij::LossyTrellis {
+        t.lab_mut().trellis = Some(imij::LossyTrellis {
             passes: 0,
             ..Default::default()
         });

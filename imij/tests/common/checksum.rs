@@ -29,12 +29,12 @@ pub fn image(w: u32, h: u32, channels: Channels) -> (ImageInfo, Vec<u8>) {
 pub fn meta() -> Metadata {
     {
         let mut _m = Metadata::default();
-        _m.icc = Some(b"icc profile bytes".repeat(3));
-        _m.exif = Some(b"MM\0*exif".to_vec());
-        _m.chunks = vec![Chunk {
+        _m.set_icc(Some(b"icc profile bytes".repeat(3)));
+        _m.set_exif(Some(b"MM\0*exif".to_vec()));
+        _m.set_chunks(vec![Chunk {
             tag: *b"vnDr",
             data: b"opaque vendor payload".to_vec(),
-        }];
+        }]);
         _m
     }
 }
@@ -45,7 +45,7 @@ pub fn lossless_sized(w: u32, h: u32, checksum: bool) -> Vec<u8> {
         let mut cfg = imij::ImiEncoderConfig::default();
         cfg = cfg.with_checksum(checksum);
         cfg = cfg.tune_lossless(|t| {
-            t.stripe_rows = Some(16);
+            t.set_stripe_rows(Some(16));
         });
         cfg
     };
@@ -217,7 +217,8 @@ pub fn rows_into(info: &ImageInfo, out: &mut Vec<u8>, y: u32, row: &[u8]) -> Res
 
 pub fn via_reader_limits(r: impl Read, limits: &Limits) -> Result<Vec<u8>, Error> {
     let mut out = Vec::new();
-    decode_reader(r, limits, |i, y, row| rows_into(i, &mut out, y, row))?;
+    decode_reader(r, limits, |i, y, row| rows_into(i, &mut out, y, row))
+        .map_err(|err| err.decompose().0)?;
     Ok(out)
 }
 
@@ -228,7 +229,7 @@ pub fn via_reader(r: impl Read) -> Result<Vec<u8>, Error> {
 /// Output size from the (unverified) header, capped: changed-byte tests
 /// must not allocate what a damaged header claims.
 pub fn out_len(f: &[u8]) -> Result<(ImageInfo, usize), Error> {
-    let info = header(f)?.info;
+    let info = header(f).map_err(|err| err.decompose().0)?.info;
     match info.checked_buffer_len() {
         Some(n) if n <= 1 << 24 => Ok((info, n)),
         _ => Err(Error::TooLarge),
@@ -238,20 +239,21 @@ pub fn out_len(f: &[u8]) -> Result<(ImageInfo, usize), Error> {
 pub fn via_threads_n(f: &[u8], threads: usize) -> Result<Vec<u8>, Error> {
     let (info, n) = out_len(f)?;
     let mut out = vec![0u8; n];
-    decode_into_threads(f, &mut out, info.row_bytes(), threads)?;
+    decode_into_threads(f, &mut out, info.row_bytes(), threads).map_err(|err| err.decompose().0)?;
     Ok(out)
 }
 
 pub fn via_threads_limits(f: &[u8], threads: usize, limits: &Limits) -> Result<Vec<u8>, Error> {
     let (info, n) = out_len(f)?;
     let mut out = vec![0u8; n];
-    decode_into_threads_with_limits(f, &mut out, info.row_bytes(), threads, limits)?;
+    decode_into_threads_with_limits(f, &mut out, info.row_bytes(), threads, limits)
+        .map_err(|err| err.decompose().0)?;
     Ok(out)
 }
 
 pub fn stream_rows(mut s: StreamDecoder<'_>, rows: &mut Vec<u8>) -> Result<(), Error> {
     let mut row = vec![0u8; s.info().row_bytes()];
-    while s.next_row(&mut row)? {
+    while s.next_row(&mut row).map_err(|err| err.decompose().0)? {
         rows.extend_from_slice(&row);
     }
     Ok(())
@@ -259,13 +261,19 @@ pub fn stream_rows(mut s: StreamDecoder<'_>, rows: &mut Vec<u8>) -> Result<(), E
 
 pub fn via_stream(f: &[u8]) -> Result<Vec<u8>, Error> {
     let mut out = Vec::new();
-    stream_rows(StreamDecoder::new(f)?, &mut out)?;
+    stream_rows(
+        StreamDecoder::new(f).map_err(|err| err.decompose().0)?,
+        &mut out,
+    )?;
     Ok(out)
 }
 
 pub fn via_stream_limits(f: &[u8], limits: &Limits) -> Result<Vec<u8>, Error> {
     let mut out = Vec::new();
-    stream_rows(StreamDecoder::with_limits(f, limits)?, &mut out)?;
+    stream_rows(
+        StreamDecoder::with_limits(f, limits).map_err(|err| err.decompose().0)?,
+        &mut out,
+    )?;
     Ok(out)
 }
 
@@ -277,15 +285,19 @@ pub fn via_session_rows(f: &[u8], limits: Limits) -> Result<Vec<u8>, Error> {
     let (info, _) = out_len(f)?;
     let mut row = vec![0u8; info.row_bytes()];
     let mut out = Vec::new();
-    session(limits).decode_rows(f, &mut row, |i, y, r| rows_into(i, &mut out, y, r))?;
+    session(limits)
+        .decode_rows(f, &mut row, |i, y, r| rows_into(i, &mut out, y, r))
+        .map_err(|err| err.decompose().0)?;
     Ok(out)
 }
 
 pub fn via_session_reader(f: &[u8], limits: Limits) -> Result<Vec<u8>, Error> {
     let mut out = Vec::new();
-    session(limits).decode_reader(Chunked { data: f, calls: 0 }, |i, y, r| {
-        rows_into(i, &mut out, y, r)
-    })?;
+    session(limits)
+        .decode_reader(Chunked { data: f, calls: 0 }, |i, y, r| {
+            rows_into(i, &mut out, y, r)
+        })
+        .map_err(|err| err.decompose().0)?;
     Ok(out)
 }
 
@@ -303,9 +315,13 @@ pub type Path = (&'static str, fn(&[u8]) -> Result<Vec<u8>, Error>);
 /// Every decoder that reads the whole file, with checksums verified; `probe`
 /// yields no pixels.
 pub const PATHS: [Path; 14] = [
-    ("decode", |f| decode(f).map(|d| d.1)),
+    ("decode", |f| {
+        decode(f).map(|d| d.1).map_err(|err| err.decompose().0)
+    }),
     ("decode_with_limits", |f| {
-        decode_with_limits(f, &Limits::DEFAULT).map(|d| d.1)
+        decode_with_limits(f, &Limits::DEFAULT)
+            .map(|d| d.1)
+            .map_err(|err| err.decompose().0)
     }),
     ("decode_into_threads(1)", |f| via_threads_n(f, 1)),
     ("decode_into_threads(3)", |f| via_threads_n(f, 3)),
@@ -317,7 +333,10 @@ pub const PATHS: [Path; 14] = [
         via_stream_limits(f, &Limits::DEFAULT)
     }),
     ("DecodeSession::decode", |f| {
-        session(Limits::DEFAULT).decode(f).map(|d| d.1)
+        session(Limits::DEFAULT)
+            .decode(f)
+            .map(|d| d.1)
+            .map_err(|err| err.decompose().0)
     }),
     ("DecodeSession::decode_rows", |f| {
         via_session_rows(f, Limits::DEFAULT)
@@ -330,13 +349,19 @@ pub const PATHS: [Path; 14] = [
         via_reader(Chunked { data: f, calls: 0 })
     }),
     ("FrameDecoder", |f| via_frames_limits(f, &Limits::DEFAULT)),
-    ("probe", |f| probe(f).map(|_| Vec::new())),
+    ("probe", |f| {
+        probe(f)
+            .map(|_| Vec::new())
+            .map_err(|err| err.decompose().0)
+    }),
 ];
 
 /// The same paths with verification off.
 pub const OFF_PATHS: [Path; 10] = [
     ("decode_with_limits", |f| {
-        decode_with_limits(f, &OFF).map(|d| d.1)
+        decode_with_limits(f, &OFF)
+            .map(|d| d.1)
+            .map_err(|err| err.decompose().0)
     }),
     ("decode_into_threads_with_limits(1)", |f| {
         via_threads_limits(f, 1, &OFF)
@@ -346,7 +371,10 @@ pub const OFF_PATHS: [Path; 10] = [
     }),
     ("StreamDecoder::with_limits", |f| via_stream_limits(f, &OFF)),
     ("DecodeSession::decode", |f| {
-        session(OFF).decode(f).map(|d| d.1)
+        session(OFF)
+            .decode(f)
+            .map(|d| d.1)
+            .map_err(|err| err.decompose().0)
     }),
     ("DecodeSession::decode_rows", |f| via_session_rows(f, OFF)),
     ("DecodeSession::decode_reader (chunked)", |f| {

@@ -28,13 +28,13 @@ const TRANSFORMS: [Transform; 4] = [
 ];
 
 fn pixels(info: &ImageInfo) -> Vec<u8> {
-    let mut out = Vec::with_capacity(info.row_bytes() * info.height as usize);
-    for y in 0..info.height as usize {
-        for x in 0..info.width as usize {
-            for c in 0..info.channels.count() {
+    let mut out = Vec::with_capacity(info.row_bytes() * info.height() as usize);
+    for y in 0..info.height() as usize {
+        for x in 0..info.width() as usize {
+            for c in 0..info.channels().count() {
                 let v =
                     ((x * (17 + c * 7) + y * (11 + c * 13) + ((x / 3) ^ (y / 5)) * 23) % 256) as u8;
-                match info.sample {
+                match info.sample() {
                     SampleType::U8 => out.push(v),
                     SampleType::U16 => out.extend_from_slice(&(u16::from(v) * 257).to_ne_bytes()),
                     SampleType::F16 => {
@@ -61,16 +61,16 @@ fn parity(file: &[u8], source: &[u8], info: &ImageInfo) -> Vec<u8> {
     let (got_info, expected) = imij::decode(file).unwrap();
     assert_eq!(&got_info, info);
     assert_eq!(expected.len(), source.len());
-    if info.channels.has_alpha() {
+    if info.channels().has_alpha() {
         let bpp = info.bytes_per_pixel();
-        let bps = info.sample.bytes();
+        let bps = info.sample().bytes();
         for (a, b) in source.chunks_exact(bpp).zip(expected.chunks_exact(bpp)) {
             assert_eq!(&a[bpp - bps..], &b[bpp - bps..], "lossless alpha");
         }
     }
     for threads in [1, 4] {
         let stride = info.row_bytes() + 13;
-        let mut padded = vec![0xa5; stride * info.height as usize];
+        let mut padded = vec![0xa5; stride * info.height() as usize];
         imij::decode_into_threads(file, &mut padded, stride, threads).unwrap();
         for (a, b) in padded
             .chunks_exact(stride)
@@ -117,15 +117,15 @@ fn each_channel_can_use_every_transform_and_sampling() {
                 let mut cfg = imij::ImiEncoderConfig::lossy(83.0)
                     .with_effort(0.0)
                     .tune_lossy(|t| {
-                        t.color = if ti % 2 == 0 {
+                        t.set_color(if ti % 2 == 0 {
                             LossyColor::Xyb
                         } else {
                             LossyColor::YCoCg
-                        }
+                        })
                     })
-                    .tune_lossy(|t| t.entropy = ENTROPY[(channel + ti + si) % ENTROPY.len()])
-                    .tune_lossy(|t| t.channel_layouts = layouts)
-                    .tune_lossy(|t| t.compact_streams = true);
+                    .tune_lossy(|t| t.set_entropy(ENTROPY[(channel + ti + si) % ENTROPY.len()]))
+                    .tune_lossy(|t| t.set_channel_layouts(layouts))
+                    .tune_lossy(|t| t.set_compact_streams(true));
                 cfg = cfg.tune_lossy(|t| {
                     t.set_aq_gamma(if (ti + si) % 2 == 0 { 0.4 } else { 0.0 });
                 });
@@ -155,16 +155,16 @@ fn mixed_layouts_cross_groups_stripes_channels_and_sample_formats() {
             let source = pixels(&info);
             let mut cfg = imij::ImiEncoderConfig::lossy(75.0)
                 .with_effort(0.0)
-                .tune_lossy(|t| t.entropy = entropy)
-                .tune_lossy(|t| t.channel_layouts = layouts)
-                .tune_lossy(|t| t.compact_streams = true);
+                .tune_lossy(|t| t.set_entropy(entropy))
+                .tune_lossy(|t| t.set_channel_layouts(layouts))
+                .tune_lossy(|t| t.set_compact_streams(true));
             cfg = cfg.tune_lossy(|t| {
                 t.set_aq_gamma(0.5);
             });
             for (group, stripe_rows) in [(0, 1), (16, 3)] {
                 cfg = cfg.with_column_groups(Some(group));
                 cfg = cfg.tune_lossy(|t| {
-                    t.stripe_block_rows = stripe_rows;
+                    t.set_stripe_block_rows(stripe_rows);
                 });
                 let file = encode(&info, &source, &cfg);
                 parity(&file, &source, &info);
@@ -185,14 +185,14 @@ fn mixed_layouts_cross_groups_stripes_channels_and_sample_formats() {
             let cfg = imij::ImiEncoderConfig::lossy(90.0)
                 .with_effort(0.0)
                 .tune_lossy(|t| {
-                    t.color = if sample == SampleType::U16 {
+                    t.set_color(if sample == SampleType::U16 {
                         LossyColor::YCoCg
                     } else {
                         LossyColor::Xyb
-                    }
+                    })
                 })
-                .tune_lossy(|t| t.channel_layouts = layouts)
-                .tune_lossy(|t| t.compact_streams = true);
+                .tune_lossy(|t| t.set_channel_layouts(layouts))
+                .tune_lossy(|t| t.set_compact_streams(true));
             parity(&encode(&info, &source, &cfg), &source, &info);
         }
     }
@@ -205,16 +205,16 @@ fn crop_views_and_metadata_do_not_change_pixel_phase() {
     let cfg = imij::ImiEncoderConfig::lossy(88.0)
         .with_effort(0.0)
         .tune_lossy(|t| {
-            t.channel_layouts = [
+            t.set_channel_layouts([
                 Layout::new(Transform::Dct2, Sampling::Full),
                 Layout::new(Transform::Dct4, Sampling::HalfBoth),
                 Layout::new(Transform::Adaptive4, Sampling::HalfHorizontal),
-            ]
+            ])
         });
     let meta = {
         let mut _m = Metadata::default();
-        _m.exif = Some(b"subblock crop test".to_vec());
-        _m.orientation = 6;
+        _m.set_exif(Some(b"subblock crop test".to_vec()));
+        _m.set_orientation(6);
         _m
     };
     let packed = cfg
@@ -222,10 +222,10 @@ fn crop_views_and_metadata_do_not_change_pixel_phase() {
         .unwrap();
     for oy in 0..8 {
         for ox in 0..8 {
-            let stride = (info.width as usize + 9) * info.bytes_per_pixel() + 3;
+            let stride = (info.width() as usize + 9) * info.bytes_per_pixel() + 3;
             let start = oy * stride + ox * info.bytes_per_pixel();
-            let mut storage = vec![0x5a; start + stride * info.height as usize];
-            for y in 0..info.height as usize {
+            let mut storage = vec![0x5a; start + stride * info.height() as usize];
+            for y in 0..info.height() as usize {
                 storage[start + y * stride..start + y * stride + info.row_bytes()]
                     .copy_from_slice(&source[y * info.row_bytes()..(y + 1) * info.row_bytes()]);
             }
@@ -247,24 +247,24 @@ fn full_restart_states_and_default_compaction_keep_pixels() {
             let info = ImageInfo::new(17, 9, Channels::Rgb, SampleType::U8);
             for source in [
                 pixels(&info),
-                vec![128; info.row_bytes() * info.height as usize],
+                vec![128; info.row_bytes() * info.height() as usize],
             ] {
                 let cfg = imij::ImiEncoderConfig::lossy(80.0)
                     .with_effort(0.0)
-                    .tune_lossy(|t| t.color = color)
-                    .tune_lossy(|t| t.entropy = entropy);
+                    .tune_lossy(|t| t.set_color(color))
+                    .tune_lossy(|t| t.set_entropy(entropy));
                 let original = encode(
                     &info,
                     &source,
-                    &cfg.clone().tune_lossy(|t| t.compact_streams = false),
+                    &cfg.clone().tune_lossy(|t| t.set_compact_streams(false)),
                 );
                 assert!(is_lossy(&original));
                 let explicit = cfg
                     .clone()
                     .tune_lossy(|t| {
-                        t.channel_layouts = [Layout::new(Transform::Dct8, Sampling::Full); 3]
+                        t.set_channel_layouts([Layout::new(Transform::Dct8, Sampling::Full); 3])
                     })
-                    .tune_lossy(|t| t.compact_streams = false);
+                    .tune_lossy(|t| t.set_compact_streams(false));
                 assert_eq!(encode(&info, &source, &explicit), original);
                 let compact = encode(&info, &source, &cfg);
                 assert_eq!(
@@ -272,7 +272,7 @@ fn full_restart_states_and_default_compaction_keep_pixels() {
                     encode(
                         &info,
                         &source,
-                        &cfg.tune_lossy(|t| t.compact_streams = true)
+                        &cfg.tune_lossy(|t| t.set_compact_streams(true))
                     )
                 );
                 assert!(is_lossy(&compact));
@@ -305,9 +305,9 @@ fn unsampled_small_transforms_retain_high_quality_colored_edges() {
     let info = ImageInfo::new(31, 27, Channels::Rgb, SampleType::U8);
     for transform in [Transform::Dct4, Transform::Dct2, Transform::Adaptive4] {
         for pattern in 0..2 {
-            let mut source = vec![0; info.row_bytes() * info.height as usize];
-            for y in 0..info.height as usize {
-                for x in 0..info.width as usize {
+            let mut source = vec![0; info.row_bytes() * info.height() as usize];
+            for y in 0..info.height() as usize {
+                for x in 0..info.width() as usize {
                     let rgb = if pattern == 0 {
                         [
                             (x * 255 / 30) as u8,
@@ -325,8 +325,8 @@ fn unsampled_small_transforms_retain_high_quality_colored_edges() {
             }
             let cfg = imij::ImiEncoderConfig::lossy(116.0)
                 .with_effort(0.0)
-                .tune_lossy(|t| t.color = LossyColor::YCoCg)
-                .tune_lossy(|t| t.channel_layouts = [Layout::new(transform, Sampling::Full); 3]);
+                .tune_lossy(|t| t.set_color(LossyColor::YCoCg))
+                .tune_lossy(|t| t.set_channel_layouts([Layout::new(transform, Sampling::Full); 3]));
             let file = cfg
                 .encode_samples(
                     imij::ImageRef::new(&source, info.row_bytes(), &info),
@@ -402,8 +402,8 @@ fn retired_entropy_values_are_unsupported() {
     let info = ImageInfo::new(3, 5, Channels::Rgb, SampleType::U8);
     let cfg = imij::ImiEncoderConfig::lossy(75.0)
         .with_effort(0.0)
-        .tune_lossy(|t| t.entropy = LossyEntropy::SplitHuf)
-        .tune_lossy(|t| t.compact_streams = true);
+        .tune_lossy(|t| t.set_entropy(LossyEntropy::SplitHuf))
+        .tune_lossy(|t| t.set_compact_streams(true));
     let file = encode(&info, &pixels(&info), &cfg);
     let (_, _, coder_at, _, _, _, _) = v4_lossy_setup_offsets(&file);
     assert_eq!(file[coder_at], LossyEntropy::SplitHuf as u8);
@@ -411,10 +411,14 @@ fn retired_entropy_values_are_unsupported() {
         let mut bad = file.clone();
         bad[coder_at] = v;
         let want = Err(imij::Error::Unsupported("V4 AC coder"));
-        assert_eq!(imij::decode(&bad).map(|_| ()), want, "entropy {v}");
+        assert_eq!(
+            imij::decode(&bad).map(|_| ()),
+            want.clone().map_err(Into::into),
+            "entropy {v}"
+        );
         assert_eq!(
             imij::decode_reader(&bad[..], &imij::Limits::DEFAULT, |_, _, _| Ok(())).map(|_| ()),
-            want,
+            want.clone().map_err(Into::into),
             "entropy {v}"
         );
         let stream = imij::StreamDecoder::new(&bad).and_then(|mut decoder| {
@@ -422,7 +426,7 @@ fn retired_entropy_values_are_unsupported() {
             while decoder.next_row(&mut row)? {}
             Ok(())
         });
-        assert_eq!(stream, want, "entropy {v}");
+        assert_eq!(stream, want.map_err(Into::into), "entropy {v}");
     }
 }
 
@@ -431,9 +435,9 @@ fn truncations_and_bad_envelope_fields_are_rejected() {
     let info = ImageInfo::new(3, 5, Channels::Rgb, SampleType::U8);
     let cfg = imij::ImiEncoderConfig::lossy(75.0)
         .with_effort(0.0)
-        .tune_lossy(|t| t.entropy = LossyEntropy::SplitHuf)
-        .tune_lossy(|t| t.channel_layouts = [Layout::new(Transform::Dct4, Sampling::Full); 3])
-        .tune_lossy(|t| t.compact_streams = true);
+        .tune_lossy(|t| t.set_entropy(LossyEntropy::SplitHuf))
+        .tune_lossy(|t| t.set_channel_layouts([Layout::new(Transform::Dct4, Sampling::Full); 3]))
+        .tune_lossy(|t| t.set_compact_streams(true));
     let file = encode(&info, &pixels(&info), &cfg);
     for cut in 0..file.len() {
         rejected(&file[..cut]);
