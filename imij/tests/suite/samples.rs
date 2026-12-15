@@ -659,14 +659,17 @@ fn baseline_build_rejects_64_bit() {
     let (info, px) = image(8, 8, Channels::Gray, SampleType::I16, 1, 1);
     let signed = enc(&info, &px, &imij::ImiEncoderConfig::default());
     assert_eq!(
-        decode(&signed),
+        decode(&signed).map_err(|err| err.decompose().0),
         Err(Error::Unsupported("signed samples (extended tier)"))
     );
-    assert_eq!(imij::probe(&signed).unwrap().0.sample, SampleType::I16);
+    assert_eq!(imij::probe(&signed).unwrap().0.sample(), SampleType::I16);
     let (info, px) = image(8, 8, Channels::Gray, SampleType::F64, 1, 1);
     let file = enc(&info, &px, &imij::ImiEncoderConfig::default());
-    assert!(matches!(decode(&file), Err(Error::Unsupported(_))));
-    assert_eq!(imij::probe(&file).unwrap().0.sample, SampleType::F64);
+    assert!(matches!(
+        decode(&file).unwrap_err().error(),
+        Error::Unsupported(_)
+    ));
+    assert_eq!(imij::probe(&file).unwrap().0.sample(), SampleType::F64);
 }
 
 /// Few-color 64-bit images: every word fits 16 bits, so palette stripes

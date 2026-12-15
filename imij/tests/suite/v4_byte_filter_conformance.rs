@@ -86,7 +86,7 @@ fn positive_vectors_match_expected_xxh3_across_all_simd_tiers() {
                 let err = imij::decode(v.bytes)
                     .expect_err(&format!("{} must fail without extended", v.name));
                 assert!(
-                    matches!(err, Error::Unsupported(_)),
+                    matches!(err.error(), Error::Unsupported(_)),
                     "{} without extended: expected Unsupported, got {err:?}",
                     v.name
                 );
@@ -359,7 +359,7 @@ fn inter_positive_vectors_match_expected_xxh3_across_simd_strided_and_threads() 
                 let res = (|| -> Result<(), Error> {
                     let mut dec = FrameDecoder::new(v.bytes)?;
                     let info = dec.info().clone();
-                    let mut buf = vec![0u8; info.row_bytes() * info.height as usize];
+                    let mut buf = vec![0u8; info.row_bytes() * info.height() as usize];
                     while dec.next_frame()?.is_some() {
                         dec.decode_into(&mut buf, info.row_bytes(), 1)?;
                     }

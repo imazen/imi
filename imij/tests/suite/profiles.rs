@@ -36,7 +36,7 @@ fn extended_header_is_inspectable_in_every_build() {
     assert_eq!(decode(&file).unwrap().1, pixels);
     #[cfg(not(feature = "extended"))]
     assert_eq!(
-        decode(&file),
+        decode(&file).map_err(|err| err.decompose().0),
         Err(imij::Error::Unsupported("32-bit samples (extended tier)"))
     );
 }

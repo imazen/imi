@@ -244,9 +244,12 @@ fn baseline_build_rejects_extended() {
             &Metadata::default(),
         )
         .unwrap();
-    assert!(matches!(decode(&enc), Err(imij::Error::Unsupported(_))));
+    assert!(matches!(
+        decode(&enc).unwrap_err().error(),
+        imij::Error::Unsupported(_)
+    ));
     // Probing still reports the header.
-    assert_eq!(imij::probe(&enc).unwrap().0.sample, SampleType::U32);
+    assert_eq!(imij::probe(&enc).unwrap().0.sample(), SampleType::U32);
 }
 
 /// A baseline-only build still writes (and remuxes) extended files with two
@@ -256,26 +259,22 @@ fn baseline_build_rejects_extended() {
 #[test]
 fn baseline_build_writes_multi_unit_extended_files() {
     let (info, px) = image(300, 200, Channels::Rgb, SampleType::U32, 1, 1);
-    let cfg = {
-        let mut cfg = imij::ImiEncoderConfig::default();
-        cfg = cfg.tune_lossless(|t| {
-            t.stripe_rows = Some(16);
-        });
-        cfg
-    };
-    let meta = {
-        let mut _m = Metadata::default();
-        _m.xmp = Some(b"<x:xmpmeta/>".repeat(64));
-        _m
-    };
+    let cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.set_stripe_rows(Some(16)));
+    let meta = Metadata::default().with_xmp(b"<x:xmpmeta/>".repeat(64));
     let enc = cfg
         .encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &meta)
         .unwrap();
-    assert!(matches!(decode(&enc), Err(imij::Error::Unsupported(_))));
-    assert_eq!(imij::probe(&enc).unwrap().0.sample, SampleType::U32);
+    assert!(matches!(
+        decode(&enc).unwrap_err().error(),
+        imij::Error::Unsupported(_)
+    ));
+    assert_eq!(imij::probe(&enc).unwrap().0.sample(), SampleType::U32);
     let remuxed = imij::compress_metadata(&enc, 1 << 16).unwrap();
-    assert!(matches!(decode(&remuxed), Err(imij::Error::Unsupported(_))));
-    assert_eq!(imij::probe(&remuxed).unwrap().1.xmp, meta.xmp);
+    assert!(matches!(
+        decode(&remuxed).unwrap_err().error(),
+        imij::Error::Unsupported(_)
+    ));
+    assert_eq!(imij::probe(&remuxed).unwrap().1.xmp(), meta.xmp());
 }
 
 #[cfg(feature = "extended")]

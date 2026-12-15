@@ -727,7 +727,7 @@ fn build_without_extended_rejects_extended_pages_at_open() {
                 "mixed pages need a profile this build does not decode"
             ))
         );
-        assert_eq!(imij::header(&file).unwrap().info.sample, first_sample);
+        assert_eq!(imij::header(&file).unwrap().info.sample(), first_sample);
     }
 }
 
