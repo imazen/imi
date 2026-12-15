@@ -53,14 +53,12 @@ fn traced(error: impl std::error::Error + Send + Sync + 'static) -> whereat::At<
     whereat::at!(io::Error::other(error))
 }
 
-fn rgb8_len(width: u32, height: u32) -> Result<usize> {
-    if width == 0 || height == 0 {
+fn packed_len(info: &ImageInfo) -> Result<usize> {
+    if info.width() == 0 || info.height() == 0 {
         return Err(invalid("empty image dimensions"));
     }
-    (width as usize)
-        .checked_mul(height as usize)
-        .and_then(|pixels| pixels.checked_mul(3))
-        .ok_or_else(|| invalid("RGB8 extent exceeds address space"))
+    info.checked_buffer_len()
+        .ok_or_else(|| invalid("packed image extent exceeds address space"))
 }
 
 impl<S: ReadAt> Dataset<S> {
@@ -206,8 +204,32 @@ impl<S: ReadAt> Dataset<S> {
         height: u32,
         out: &mut [u8],
     ) -> Result<()> {
-        let stride = rgb8_len(width, 1)?;
-        let size = rgb8_len(width, height)?;
+        let info = ImageInfo::new(width, height, Channels::Rgb, SampleType::U8);
+        self.read_packed(samples, &info, out, false)
+    }
+
+    /// Write native-endian samples matching the expected image descriptor.
+    /// Storage codes, color and precision declarations are matched exactly.
+    /// A failed batch can leave some output slots written.
+    pub fn read_packed_into(
+        &mut self,
+        samples: &[Sample],
+        expected: &ImageInfo,
+        out: &mut [u8],
+    ) -> Result<()> {
+        self.read_packed(samples, expected, out, true)
+    }
+
+    fn read_packed(
+        &mut self,
+        samples: &[Sample],
+        expected: &ImageInfo,
+        out: &mut [u8],
+        match_descriptor: bool,
+    ) -> Result<()> {
+        let (width, height) = (expected.width(), expected.height());
+        let size = packed_len(expected)?;
+        let stride = expected.row_bytes();
         if size as u64 > self.limits.max_bytes
             || u64::from(width) * u64::from(height) > self.limits.max_pixels
             || size.checked_mul(samples.len()) != Some(out.len())
@@ -219,12 +241,15 @@ impl<S: ReadAt> Dataset<S> {
         let check = |info: &ImageInfo| {
             if info.width() == width
                 && info.height() == height
-                && info.channels() == Channels::Rgb
-                && info.sample() == SampleType::U8
+                && info.channels() == expected.channels()
+                && info.sample() == expected.sample()
+                && (!match_descriptor || info == expected)
             {
                 Ok(())
             } else {
-                Err(invalid("sample does not match the requested RGB8 shape"))
+                Err(invalid(
+                    "sample does not match the requested image descriptor",
+                ))
             }
         };
         let mut decoded = HashMap::new();

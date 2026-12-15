@@ -236,6 +236,7 @@ dependencies = [
 name = "imij-dataset"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "how-far",
  "imij",
  "imij-set",

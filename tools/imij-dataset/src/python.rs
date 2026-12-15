@@ -1,4 +1,8 @@
-use crate::{BatchReader, Dataset, DiskCache, Limits, NativeSource, Sample, rgb8_len};
+use crate::{
+    BatchReader, Channels, Dataset, DiskCache, ImageInfo, Limits, NativeSource, Sample, SampleType,
+    packed_len,
+};
+use imij::Cicp;
 use numpy::{IntoPyArray, PyArray4, ndarray::Array4};
 use pyo3::{exceptions::PyValueError, prelude::*};
 use std::{
@@ -16,6 +20,53 @@ struct PyDataset {
     batch: Mutex<BatchReader>,
     prefetch: Option<Mutex<Dataset<NativeSource>>>,
     max_batch_bytes: usize,
+}
+
+type Items = Vec<(u64, Option<u64>)>;
+
+impl PyDataset {
+    fn packed_array<'py, T: numpy::Element + bytemuck::Pod + Send>(
+        &self,
+        py: Python<'py>,
+        items: Items,
+        info: ImageInfo,
+        match_descriptor: bool,
+    ) -> PyResult<Bound<'py, PyArray4<T>>> {
+        let count = items.len();
+        let size = packed_len(&info).map_err(py_error)?;
+        let bytes = size
+            .checked_mul(count)
+            .filter(|n| *n <= self.max_batch_bytes)
+            .ok_or_else(|| py_error("batch exceeds max_batch_bytes"))?;
+        let shape = (count, info.height() as usize, info.width() as usize, 3);
+        let data = py.detach(|| {
+            let samples: Vec<_> = items
+                .into_iter()
+                .map(|(key, ordinal)| match ordinal {
+                    Some(ordinal) => Sample::Item { key, ordinal },
+                    None => Sample::Still(key),
+                })
+                .collect();
+            let len = bytes / size_of::<T>();
+            let mut data = Vec::new();
+            data.try_reserve_exact(len).map_err(py_error)?;
+            data.resize(len, T::zeroed());
+            self.batch
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .read_packed(
+                    &samples,
+                    &info,
+                    bytemuck::cast_slice_mut(&mut data),
+                    match_descriptor,
+                )
+                .map_err(py_error)?;
+            Ok::<_, PyErr>(data)
+        })?;
+        Ok(Array4::from_shape_vec(shape, data)
+            .map_err(py_error)?
+            .into_pyarray(py))
+    }
 }
 
 #[pymethods]
@@ -84,37 +135,60 @@ impl PyDataset {
     fn read_rgb8<'py>(
         &self,
         py: Python<'py>,
-        items: Vec<(u64, Option<u64>)>,
+        items: Items,
         width: u32,
         height: u32,
     ) -> PyResult<Bound<'py, PyArray4<u8>>> {
-        let count = items.len();
-        let size = rgb8_len(width, height).map_err(py_error)?;
-        let n = size
-            .checked_mul(count)
-            .filter(|n| *n <= self.max_batch_bytes)
-            .ok_or_else(|| py_error("batch exceeds max_batch_bytes"))?;
-        let data = py.detach(|| {
-            let samples: Vec<_> = items
-                .into_iter()
-                .map(|(key, ordinal)| match ordinal {
-                    Some(ordinal) => Sample::Item { key, ordinal },
-                    None => Sample::Still(key),
-                })
-                .collect();
-            let mut data = Vec::new();
-            data.try_reserve_exact(n).map_err(py_error)?;
-            data.resize(n, 0);
-            self.batch
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .read_rgb8_into(&samples, width, height, &mut data)
-                .map_err(py_error)?;
-            Ok::<_, PyErr>(data)
-        })?;
-        let array = Array4::from_shape_vec((count, height as usize, width as usize, 3), data)
-            .map_err(py_error)?;
-        Ok(array.into_pyarray(py))
+        self.packed_array(
+            py,
+            items,
+            ImageInfo::new(width, height, Channels::Rgb, SampleType::U8),
+            false,
+        )
+    }
+
+    /// Return native RGB samples with the caller's expected standard CICP and precision.
+    #[pyo3(signature = (items, width, height, *, dtype, cicp, significant_bits=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn read_rgb<'py>(
+        &self,
+        py: Python<'py>,
+        items: Items,
+        width: u32,
+        height: u32,
+        dtype: &str,
+        cicp: (u8, u8, u8, bool),
+        significant_bits: Option<[u8; 3]>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let sample = match dtype {
+            "uint8" => SampleType::U8,
+            "uint16" => SampleType::U16,
+            "float16" => SampleType::F16,
+            "float32" => SampleType::F32,
+            _ => return Err(py_error("dtype must be uint8, uint16, float16, or float32")),
+        };
+        let cicp = Cicp {
+            color_primaries: cicp.0,
+            transfer_characteristics: cicp.1,
+            matrix_coefficients: cicp.2,
+            full_range: cicp.3,
+        };
+        if cicp == Cicp::UNSPECIFIED {
+            return Err(py_error("RGB batch requires specified CICP"));
+        }
+        let mut info = ImageInfo::new(width, height, Channels::Rgb, sample).with_cicp(cicp);
+        if let Some(bits) = significant_bits {
+            info = info.with_significant_bits(&bits).map_err(py_error)?;
+        }
+        match sample {
+            SampleType::U8 => Ok(self.packed_array::<u8>(py, items, info, true)?.into_any()),
+            SampleType::U16 => Ok(self.packed_array::<u16>(py, items, info, true)?.into_any()),
+            SampleType::F16 => self
+                .packed_array::<u16>(py, items, info, true)?
+                .call_method1("view", ("float16",)),
+            SampleType::F32 => Ok(self.packed_array::<f32>(py, items, info, true)?.into_any()),
+            _ => unreachable!(),
+        }
     }
 
     /// Run from a separate Python thread to overlap cache fills with scoring.

@@ -159,3 +159,101 @@ fn repeated_samples_add_no_source_reads() {
     assert_eq!(&repeated[768..1152], &distinct[384..]);
     assert_eq!(&repeated[1152..], &distinct[..384]);
 }
+
+#[test]
+fn packed_hdr_batches_preserve_native_codes_and_require_the_declared_color() {
+    use imij::{Cicp, FrameConfig, Metadata, SequenceEncoder, SequenceItem, SequenceKind};
+    use imij_set::EntryMetadata;
+
+    let linear = Cicp {
+        transfer_characteristics: 8,
+        ..Cicp::BT2100_PQ
+    };
+    let dir = Scratch::new("hdr");
+    for (sample, cicp, codes) in [
+        (
+            SampleType::U16,
+            Cicp::BT2100_PQ,
+            [0, 64, 1023].map(u16::to_ne_bytes).concat(),
+        ),
+        (
+            SampleType::F16,
+            linear,
+            [0x8000, 0xb800, 0x4900].map(u16::to_ne_bytes).concat(),
+        ),
+        (
+            SampleType::F32,
+            linear,
+            [-0.0, -0.5, 10.0].map(f32::to_ne_bytes).concat(),
+        ),
+    ] {
+        let mut info = ImageInfo::new(16, 8, Channels::Rgb, sample).with_cicp(cicp);
+        if sample == SampleType::U16 {
+            info = info.with_significant_bits(&[10; 3]).unwrap();
+        }
+        let first = codes.repeat(16 * 8);
+        let mut second = first.clone();
+        second.rotate_left(sample.bytes());
+        let path = dir.0.join(format!("{sample:?}.imijset"));
+        let mut writer = Writer::new(fs::File::create(&path).unwrap());
+        let mut encoder = SequenceEncoder::new(
+            SequenceKind::Pages,
+            FrameConfig::new(ImiEncoderConfig::lossless()),
+        );
+        for pixels in [&first, &second] {
+            encoder
+                .push(SequenceItem::new(pixels, info.row_bytes(), &info))
+                .unwrap();
+        }
+        let sequence = encoder.finish().unwrap();
+        let index = writer
+            .insert_sequence_index(0, &sequence, &Limits::default())
+            .unwrap();
+        let mut meta = EntryMetadata::default();
+        index.write_metadata(&mut meta).unwrap();
+        writer
+            .insert_with_metadata(
+                1,
+                sequence.len() as u64,
+                0,
+                Summary::default(),
+                &meta,
+                &mut sequence.as_slice(),
+            )
+            .unwrap();
+        let still = ImiEncoderConfig::lossless()
+            .encode_samples(ImageRef::packed(&first, &info), &Metadata::default())
+            .unwrap();
+        writer
+            .insert(
+                2,
+                still.len() as u64,
+                0,
+                Summary::default(),
+                &mut still.as_slice(),
+            )
+            .unwrap();
+        writer.finish().unwrap();
+
+        let mut reader = BatchReader::open(
+            NativeSource::file(path).unwrap(),
+            NonZeroUsize::new(2).unwrap(),
+            1 << 20,
+            Limits::default(),
+            None,
+        )
+        .unwrap();
+        let samples = [Sample::Item { key: 1, ordinal: 1 }, Sample::Still(2)];
+        let mut output = vec![0; first.len() * samples.len()];
+        reader
+            .read_packed_into(&samples, &info, &mut output)
+            .unwrap();
+        assert_eq!(&output[..first.len()], second);
+        assert_eq!(&output[first.len()..], first);
+        assert!(
+            reader
+                .read_packed_into(&samples, &info.with_cicp(Cicp::SRGB), &mut output)
+                .is_err()
+        );
+    }
+}

@@ -6,7 +6,7 @@ from torch.utils.data import DataLoader
 
 
 class PairBatches:
-    def __init__(self, source, pairs, width, height, batch_size, expected_etag):
+    def __init__(self, source, pairs, width, height, batch_size, expected_etag, rgb):
         if width <= 0 or height <= 0 or batch_size <= 0:
             raise ValueError("batch size and image dimensions must be positive")
         self.source = str(source)
@@ -17,6 +17,10 @@ class PairBatches:
         self.height = height
         self.batch_size = batch_size
         self.expected_etag = expected_etag
+        self.rgb = rgb
+        self.sample_bytes = {"uint8": 1, "uint16": 2, "float16": 2, "float32": 4}[
+            rgb["dtype"] if rgb else "uint8"
+        ]
         self.reader = None
 
     def __getstate__(self):
@@ -35,19 +39,22 @@ class PairBatches:
                 self.source,
                 workers=1,
                 requests=1,
-                max_batch_bytes=2 * self.batch_size * self.width * self.height * 3,
+                max_batch_bytes=2 * self.batch_size * self.width * self.height * 3 * self.sample_bytes,
                 expected_etag=self.expected_etag,
             )
         items = [item for key, ordinal in pairs for item in ((key, 0), (key, ordinal))]
-        rgb = self.reader.read_rgb8(items, self.width, self.height)
+        if self.rgb:
+            rgb = self.reader.read_rgb(items, self.width, self.height, **self.rgb)
+        else:
+            rgb = self.reader.read_rgb8(items, self.width, self.height)
         images = torch.from_numpy(rgb).view(len(pairs), 2, self.height, self.width, 3)
         return images.permute(0, 1, 4, 2, 3)
 
 
-def pair_loader(source, pairs, width, height, *, batch_size=4, expected_etag=None):
-    """Accept (archive key, distortion ordinal) pairs with reference ordinal zero."""
+def pair_loader(source, pairs, width, height, *, batch_size=4, expected_etag=None, rgb=None):
+    """Read pairs with reference ordinal zero and optional Dataset.read_rgb keywords."""
     return DataLoader(
-        PairBatches(source, pairs, width, height, batch_size, expected_etag),
+        PairBatches(source, pairs, width, height, batch_size, expected_etag, rgb),
         batch_size=None,
         num_workers=2,
         multiprocessing_context="spawn",

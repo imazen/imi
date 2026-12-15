@@ -16,7 +16,7 @@ crate-type = ["rlib", "cdylib"]
 [features]
 default = ["native"]
 native = ["dep:rayon", "dep:ureq"]
-python = ["native", "dep:pyo3", "dep:numpy"]
+python = ["native", "dep:bytemuck", "dep:pyo3", "dep:numpy"]
 
 [dependencies]
 imij = { path = "../../imij", default-features = false, features = ["std", "extended"] }
@@ -25,6 +25,7 @@ how-far = "0.1"
 whereat = "0.1.5"
 rayon = { version = "1.12", optional = true }
 ureq = { version = "3.6", default-features = false, features = ["rustls"], optional = true }
+bytemuck = { version = "1.25.2", optional = true }
 numpy = { version = "0.30", optional = true }
 pyo3 = { version = "0.30.1", optional = true }
 

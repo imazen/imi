@@ -1,4 +1,7 @@
-use crate::{Dataset, DiskCache, Limits, Result, Sample, invalid, rgb8_len, traced};
+use crate::{
+    Channels, Dataset, DiskCache, ImageInfo, Limits, Result, Sample, SampleType, invalid,
+    packed_len, traced,
+};
 use imij::planes::ReadAt;
 use rayon::prelude::*;
 use std::{
@@ -274,7 +277,28 @@ impl BatchReader {
         height: u32,
         out: &mut [u8],
     ) -> Result<()> {
-        let size = rgb8_len(width, height)?;
+        let info = ImageInfo::new(width, height, Channels::Rgb, SampleType::U8);
+        self.read_packed(samples, &info, out, false)
+    }
+
+    /// Fill a packed batch with native-endian samples and exact descriptors.
+    pub fn read_packed_into(
+        &mut self,
+        samples: &[Sample],
+        expected: &ImageInfo,
+        out: &mut [u8],
+    ) -> Result<()> {
+        self.read_packed(samples, expected, out, true)
+    }
+
+    pub(super) fn read_packed(
+        &mut self,
+        samples: &[Sample],
+        expected: &ImageInfo,
+        out: &mut [u8],
+        match_descriptor: bool,
+    ) -> Result<()> {
+        let size = packed_len(expected)?;
         if size.checked_mul(samples.len()) != Some(out.len()) {
             return Err(invalid("batch output extent"));
         }
@@ -291,7 +315,7 @@ impl BatchReader {
                         .zip(out.par_chunks_mut(chunk * size)),
                 )
                 .try_for_each(|(reader, (samples, out))| {
-                    reader.read_rgb8_into(samples, width, height, out)
+                    reader.read_packed(samples, expected, out, match_descriptor)
                 })
         })
     }

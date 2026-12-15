@@ -27,6 +27,21 @@ batch = torch.from_numpy(images).permute(0, 3, 1, 2)
 Use `(key, None)` for a standalone image. Call `read_rgb8` with a complete batch
 of one resolution.
 
+Use `read_rgb` when scoring native HDR samples. It takes the dtype and the
+expected standard CICP from the scoring manifest and matches every sample
+against it. Accepted dtypes are `uint8`, `uint16`, `float16`, and `float32`.
+For example, a full-range, 10-bit BT.2100 PQ dataset stored in `uint16` uses
+
+```python
+rgb = {"dtype": "uint16", "cicp": (9, 16, 0, True), "significant_bits": (10, 10, 10)}
+images = reader.read_rgb([(24, 0), (24, 120)], width=512, height=384, **rgb)
+```
+
+The CICP tuple gives primaries, transfer, matrix and full range. Omit
+`significant_bits` for full storage precision. Pass the same options as
+`rgb=rgb` to the pair loader. Keep luminance calibration and any ICC-based
+preparation in the scoring pipeline. The reader returns stored codes.
+
 The [PyTorch pair loader](examples/torch_pairs.py) produces a
 `(pairs, 2, 3, height, width)` CPU tensor for full-reference scoring. It uses a
 spawned DataLoader with one native reader per worker and one read call per
@@ -45,6 +60,8 @@ batch method. Its workers reuse readers over the same source and fill a
 caller-owned buffer in sample order. Each worker decodes with one codec thread.
 It copies previously verified samples from earlier output slots within a
 worker's part of a batch.
+`read_packed_into` matches an expected `ImageInfo`, including the standard
+or parametric CICP, alpha interpretation and significant-bit declarations.
 
 ```rust
 use imij_dataset::{BatchReader, NativeSource, Sample};
