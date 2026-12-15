@@ -125,14 +125,6 @@ fn has_tables(file: &[u8]) -> bool {
         .contains(Feature::ValueTables)
 }
 
-/// The lab's encoder switches are process-wide: every test in this binary
-/// that encodes holds this lock.
-static ENCODER: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn encoder() -> std::sync::MutexGuard<'static, ()> {
-    ENCODER.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 /// Every public decode route returns `raw`.
 fn routes(file: &[u8], info: &ImageInfo, raw: &[u8]) {
     assert_eq!(decode(file).unwrap(), (info.clone(), raw.to_vec()));
@@ -190,7 +182,6 @@ fn routes(file: &[u8], info: &ImageInfo, raw: &[u8]) {
 
 #[test]
 fn sparse_channels_code_value_tables_on_every_sample_type_and_route() {
-    let _lock = encoder();
     // 8-bit words keep regular maps (docs/VALUE_TABLES.md); see
     // `eight_bit_words_keep_regular_maps_unless_forced`.
     for sample in samples().into_iter().filter(|s| s.bytes() > 1) {
@@ -250,7 +241,10 @@ fn sparse_channels_code_value_tables_on_every_sample_type_and_route() {
 /// every route decodes them.
 #[test]
 fn eight_bit_words_keep_regular_maps_unless_forced() {
-    let _lock = encoder();
+    #[cfg(feature = "lab")]
+    if !crate::lab_child(eight_bit_words_keep_regular_maps_unless_forced) {
+        return;
+    }
     for sample in samples().into_iter().filter(|s| s.bytes() == 1) {
         for channels in [Channels::Gray, Channels::Rgb, Channels::Rgba] {
             let info = ImageInfo::new(97, 41, channels, sample);
@@ -281,7 +275,6 @@ fn eight_bit_words_keep_regular_maps_unless_forced() {
 
 #[test]
 fn tables_are_absent_on_dense_channels() {
-    let _lock = encoder();
     for sample in [
         SampleType::U8,
         SampleType::U16,
@@ -303,7 +296,6 @@ fn tables_are_absent_on_dense_channels() {
 
 #[test]
 fn inter_frames_reduce_references_outside_their_tables() {
-    let _lock = encoder();
     for (channels, sample) in [
         (Channels::Gray, SampleType::U16),
         (Channels::Rgb, SampleType::F16),
@@ -339,7 +331,6 @@ fn inter_frames_reduce_references_outside_their_tables() {
 
 #[test]
 fn near_lossless_channels_keep_regular_maps() {
-    let _lock = encoder();
     let info = ImageInfo::new(97, 41, Channels::Rgb, SampleType::U16);
     let raw = sparse(&info, 5, 300, 0);
     let cfg = imij::ImiEncoderConfig::default().tune_lossless(|t| t.set_max_error([0, 2, 0, 0]));
@@ -387,7 +378,6 @@ fn first_map(file: &[u8]) -> usize {
 #[cfg(feature = "std")]
 #[test]
 fn malformed_value_tables_are_corrupt() {
-    let _lock = encoder();
     // Gray f32: mode, bits, a u32 value, then the table's varints. Forty
     // ordered values from 2^31 (negative floats), so the first entry's
     // varint takes five bytes.

@@ -10,6 +10,30 @@ mod common;
 #[path = "../science_util/mod.rs"]
 mod science_util;
 
+// Lab switches are process-wide. A mutex in one test module cannot protect
+// concurrent encodes in the rest of this binary. Re-run just the switch
+// owner in a fresh process and require that the exact filter ran one test.
+#[cfg(feature = "lab")]
+fn lab_child(test: impl Fn()) -> bool {
+    const CHILD: &str = "IMIJ_LAB_TEST";
+    let (_, name) = std::any::type_name_of_val(&test).split_once("::").unwrap();
+    if std::env::var(CHILD).as_deref() == Ok(name) {
+        return true;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--test-threads=1"])
+        .env(CHILD, name)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{name}: {stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
 mod ac_scale;
 #[cfg(feature = "lab")]
 mod ac_table_stats;

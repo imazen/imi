@@ -20,11 +20,7 @@ fn text_on_white(w: usize, h: usize, nch: usize) -> Vec<u8> {
     v
 }
 
-/// The deringing switch is process-global and tests run on parallel threads.
-static SWITCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 fn encode(px: &[u8], info: &ImageInfo, q: f32, color: LossyColor, on: bool) -> Vec<u8> {
-    let _g = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
     let cfg = ImiEncoderConfig::lossy(q).tune_lossy(|t| t.set_color(color));
     imij::lab::set_lossy_dering(on);
     let f = cfg
@@ -39,6 +35,9 @@ fn encode(px: &[u8], info: &ImageInfo, q: f32, color: LossyColor, on: bool) -> V
 
 #[test]
 fn white_stays_white_at_least_as_often() {
+    if !crate::lab_child(white_stays_white_at_least_as_often) {
+        return;
+    }
     let (w, h) = (96, 64);
     let info = ImageInfo::new(w as u32, h as u32, Channels::Rgb, SampleType::U8);
     let px = text_on_white(w, h, 3);
@@ -63,6 +62,9 @@ fn white_stays_white_at_least_as_often() {
 
 #[test]
 fn every_integer_layout_round_trips() {
+    if !crate::lab_child(every_integer_layout_round_trips) {
+        return;
+    }
     let (w, h) = (40, 24);
     for (channels, nch) in [
         (Channels::Gray, 1),
@@ -89,6 +91,9 @@ fn every_integer_layout_round_trips() {
 
 #[test]
 fn float_inputs_are_not_reshaped() {
+    if !crate::lab_child(float_inputs_are_not_reshaped) {
+        return;
+    }
     let (w, h) = (32, 16);
     let px8 = text_on_white(w, h, 3);
     let pxf: Vec<u8> = px8

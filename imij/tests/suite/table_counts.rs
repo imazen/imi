@@ -102,6 +102,9 @@ fn decoded_everywhere(name: &str, file: &[u8], info: &ImageInfo) -> Vec<u8> {
 
 #[test]
 fn table_counts_by_coded_size() {
+    if !crate::lab_child(table_counts_by_coded_size) {
+        return;
+    }
     // Small images, where the tables weigh (64 px: the study's largest gain).
     let shapes = [(64, 48), (37, 64)];
     let (mut searched, mut run_level, mut run_level_changed) = (0, 0, 0);

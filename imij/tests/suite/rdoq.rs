@@ -4,6 +4,9 @@ use imij::{
 
 #[test]
 fn opt_in_roundtrip_alpha_threads_and_decode_apis() {
+    if !crate::lab_child(opt_in_roundtrip_alpha_threads_and_decode_apis) {
+        return;
+    }
     for fdct in [0, 1, 2] {
         imij::lab::set_fdct_mode(fdct);
         for channels in [

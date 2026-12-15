@@ -56,6 +56,9 @@ fn decoded(file: &[u8], info: &ImageInfo, what: &str) -> Vec<u8> {
 
 #[test]
 fn trellis_lab_switches() {
+    if !crate::lab_child(trellis_lab_switches) {
+        return;
+    }
     let info = ImageInfo::new(170, 122, Channels::Rgb, SampleType::U8);
     let px = image(&info);
 

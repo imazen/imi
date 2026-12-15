@@ -41,11 +41,11 @@ samples.
 ## Release verification
 
 Run the commands on the candidate revision and retain the logs with its commit
-ID. Give each checkout its own Cargo target directory. Where available, use
-`run-heavy` for builds and tests.
+ID. Give each checkout its own Cargo target directory.
 
 ```sh
 cargo test --locked -p imij --all-targets
+cargo test --locked --workspace --all-features --all-targets
 cargo test --locked -p imij --doc
 cargo test --locked -p imij --features encode,__fuzz --test lz_corruption_hooks
 cargo test --locked -p imij-set --all-features

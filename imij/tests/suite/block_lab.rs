@@ -17,12 +17,8 @@ fn scene(w: usize, h: usize) -> Vec<u8> {
         .collect()
 }
 
-/// `set_lossy_exact_blocks` is process-global; tests here run serially.
-static SWITCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[test]
 fn bits_mask_and_pixels() {
-    let _g = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
     let (w, h) = (100, 60);
     let px = scene(w, h);
     let info = ImageInfo::new(w as u32, h as u32, Channels::Rgb, SampleType::U8);
@@ -108,7 +104,9 @@ fn page(w: usize, h: usize) -> Vec<u8> {
 
 #[test]
 fn exact_blocks_are_exact_and_the_rest_is_the_lossy_decode() {
-    let _g = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+    if !crate::lab_child(exact_blocks_are_exact_and_the_rest_is_the_lossy_decode) {
+        return;
+    }
     // 600x530: over 512 exact blocks, so several nested stripes, packed
     // rows narrower than the image (64 of 75 blocks), stripes sharing them.
     for (w, h) in [(100usize, 60usize), (64, 64), (203, 37), (600, 530)] {
@@ -174,7 +172,9 @@ fn exact_blocks_are_exact_and_the_rest_is_the_lossy_decode() {
 /// one DC stripe spans several lossy stripes (Compact, up to 65,536 pixels).
 #[test]
 fn exact_blocks_under_every_dc_schedule() {
-    let _g = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+    if !crate::lab_child(exact_blocks_under_every_dc_schedule) {
+        return;
+    }
     for (w, h) in [(256usize, 200usize), (480, 120)] {
         let px = page(w, h);
         let info = ImageInfo::new(w as u32, h as u32, Channels::Rgb, SampleType::U8);
