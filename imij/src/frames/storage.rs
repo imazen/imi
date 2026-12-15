@@ -17,6 +17,7 @@ pub(super) fn span(source: &[u8], bytes: &[u8]) -> Result<Range<usize>, Error> {
 pub(super) enum PixelTable {
     Absent,
     Unknown,
+    Skipped,
     Known(Range<usize>, crate::HashAlgorithm),
 }
 impl PixelTable {
@@ -24,6 +25,7 @@ impl PixelTable {
         Ok(match table {
             crate::pixelsum::Table::Absent => Self::Absent,
             crate::pixelsum::Table::Unknown => Self::Unknown,
+            crate::pixelsum::Table::Skipped => Self::Skipped,
             crate::pixelsum::Table::Known(bytes, algo) => Self::Known(span(source, bytes)?, algo),
         })
     }
@@ -31,6 +33,7 @@ impl PixelTable {
         match self {
             Self::Absent => crate::pixelsum::Table::Absent,
             Self::Unknown => crate::pixelsum::Table::Unknown,
+            Self::Skipped => crate::pixelsum::Table::Skipped,
             Self::Known(range, algo) => {
                 crate::pixelsum::Table::Known(&source[range.clone()], *algo)
             }

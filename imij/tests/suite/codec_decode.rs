@@ -118,7 +118,7 @@ fn all_native_baseline_descriptors_owned_borrowed_and_padded_sink() {
             let mut pull = DecodeConfig::default()
                 .job()
                 .with_limits(ResourceLimits::none().with_max_memory(16 << 20))
-                .streaming_decoder(data.clone(), &[])
+                .buffered_pull_decoder(data.clone(), &[])
                 .unwrap();
             assert_eq!(pull.info().width, 13);
             assert_eq!(
@@ -667,7 +667,7 @@ fn buffered_pull_limits_and_cancellation_precede_batch_delivery() {
             DecodeConfig::default()
                 .job()
                 .with_limits(limits)
-                .streaming_decoder(Cow::Borrowed(&encoded), &[])
+                .buffered_pull_decoder(Cow::Borrowed(&encoded), &[])
                 .map_err(|err| err.decompose().0),
             Err(DecodeError::Codec(Error::TooLarge))
         ));
@@ -678,7 +678,7 @@ fn buffered_pull_limits_and_cancellation_precede_batch_delivery() {
         .with_pulse(how_far::SharedPulse::new(how_far::StopOnly::new(
             flag.clone(),
         )))
-        .streaming_decoder(Cow::Owned(encoded), &[])
+        .buffered_pull_decoder(Cow::Owned(encoded), &[])
         .unwrap();
     flag.0.store(true, Ordering::SeqCst);
     assert!(matches!(

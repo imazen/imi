@@ -2,6 +2,7 @@
 
 use super::{EncodeRequest, FORMAT, encode_description};
 use crate::{Error, FrameConfig, FrameDuration, FrameEncoder, ImageInfo, Metadata};
+use alloc::borrow::Cow;
 use how_far::Stop;
 use zencodec::encode::{AnimationFrameEncoder, EncodeOutput};
 use zenpixels::{PixelFormat, PixelView};
@@ -84,11 +85,18 @@ impl AnimationEncoder {
         limits
             .check_dimensions(pixels.width(), pixels.height())
             .map_err(|_| Error::TooLarge)?;
-        let (strided, stride) = pixels.to_strided_bytes().map_err(|_| Error::TooLarge)?;
+        let direct = pixels.as_strided();
+        let source_bytes = match direct {
+            Some((bytes, _)) => bytes.len(),
+            None => pixels
+                .row_bytes()
+                .checked_mul(pixels.height() as usize)
+                .ok_or(Error::TooLarge)?,
+        };
         let frames = self.frames.checked_add(1).ok_or(Error::TooLarge)?;
         let input = self
             .input_bytes
-            .checked_add(strided.len() as u64)
+            .checked_add(source_bytes as u64)
             .ok_or(Error::TooLarge)?;
         let total = self
             .total_pixels
@@ -127,6 +135,10 @@ impl AnimationEncoder {
             ));
             self.description = Some(description);
         }
+        let (strided, stride) = match direct {
+            Some((bytes, stride)) => (Cow::Borrowed(bytes), stride),
+            None => pixels.to_strided_bytes().map_err(|_| Error::TooLarge)?,
+        };
         let progress = self
             .job
             .progress

@@ -484,10 +484,14 @@ impl OwnedChecks {
         session: &crate::decode_resources::DecodeSession<C>,
     ) -> Result<(), Error> {
         let list = self.get().list(CheckScope::EncodedObject);
+        let results = list.results(values)?;
+        if !session.v4_pixel_checks(CheckScope::EncodedObject) {
+            return Ok(());
+        }
         if !list.is_empty() {
             session.adapter_work(list.len() as u128)?;
         }
-        for result in list.results(values)? {
+        for result in results {
             if let Some(algorithm) = result.check.algorithm() {
                 let mut hash = crate::Hasher::new(algorithm);
                 hash.update(b"IMI/v4/encoded-check\0");

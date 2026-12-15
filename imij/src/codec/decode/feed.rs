@@ -309,9 +309,14 @@ impl FeedDecoder {
             }
             let n = bytes.len().min(s.capacity - (s.input.len() - s.start));
             self.transport.budget.input(n)?;
-            if s.start != 0 {
-                let at = s.start;
-                s.input.drain(..at);
+            if s.start == s.input.len() {
+                s.input.clear();
+                s.start = 0;
+            } else if n > s.capacity - s.input.len() {
+                let start = s.start;
+                let remaining = s.input.len() - start;
+                s.input.copy_within(start.., 0);
+                s.input.truncate(remaining);
                 s.start = 0;
             }
             s.input.extend_from_slice(&bytes[..n]);

@@ -89,12 +89,7 @@ pub fn validate<R: ReadAt, S: Read + Write + Seek>(
 ) -> Result<ValidationReport, Error> {
     let start = scratch.seek(SeekFrom::End(0)).map_err(|_| Error::Read)?;
     let mut limits = *limits;
-    let mut output = limits.decode.output_limits();
-    output.verify_checksum = true;
-    limits.decode = limits
-        .decode
-        .with_output_limits(output)
-        .with_scoped_pixel_checks(true, true);
+    limits.decode = limits.decode.with_integrity_checks(true);
     let mut validator = Validator {
         scratch,
         start,

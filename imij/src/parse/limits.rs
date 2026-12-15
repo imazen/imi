@@ -20,6 +20,10 @@ pub(crate) fn check_limits(info: &ImageInfo, limits: &Limits) -> Result<(), Erro
 
 /// Coarse parser checkpoints; the unrestricted instantiation compiles away.
 pub(crate) trait Admission {
+    fn verifies_bitmap_checks(&self) -> bool {
+        true
+    }
+
     /// A V4 object/row step owns its request while suspended. Concrete request
     /// policies retain their cumulative counters and live model account.
     fn v4_resume(&self) -> crate::decode_resources::V4Resume {
