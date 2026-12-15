@@ -247,7 +247,7 @@ impl RangeImage {
         )
         .map_err(super::js_err)?;
         let info = reader.info();
-        if info.channels != imij::Channels::Rgb || info.sample != imij::SampleType::U8 {
+        if info.channels() != imij::Channels::Rgb || info.sample() != imij::SampleType::U8 {
             return Err(JsError::new("range viewer requires RGB8"));
         }
         Ok(Self { reader })
@@ -300,8 +300,7 @@ impl RangeImage {
     ) -> Result<Uint8ClampedArray, JsError> {
         let pixels = self.region_pixels(x, y, width, height)?;
         let mut info = self.reader.info().clone();
-        info.width = width;
-        info.height = height;
+        info.set_dimensions(width, height);
         let rgba = super::to_rgba8(&info, &pixels).map_err(super::js_err)?;
         Ok(Uint8ClampedArray::from(rgba.as_slice()))
     }

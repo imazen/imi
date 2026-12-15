@@ -35,7 +35,7 @@ fn rans_cases(class: &str, imgs: &[corpus::Img]) -> Vec<RCase> {
         )
         .unwrap();
         bits = a.slot_bits().to_vec();
-        cs = im.info.channels.color_count();
+        cs = im.info.channels().color_count();
         px += im.pixels_count();
         all.extend(lab::lane_stripes(&a).iter().map(lab_rans::interleave));
     }
@@ -114,7 +114,7 @@ fn cases_for(class: &str, imgs: &[corpus::Img]) -> Vec<Case> {
             )
             .unwrap();
             bits = a.slot_bits().to_vec();
-            color_slots = im.info.channels.color_count();
+            color_slots = im.info.channels().color_count();
             px += im.pixels_count();
             all.extend(lab::lane_stripes(&a));
         }

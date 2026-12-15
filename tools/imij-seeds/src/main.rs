@@ -141,13 +141,13 @@ fn color_name(c: LossyColor) -> &'static str {
 
 fn config(color: LossyColor, mode: &str, effort: f32, q: f32) -> ImiEncoderConfig {
     let cfg = imij::ImiEncoderConfig::lossy(q)
-        .tune_lossy(|t| t.color = color)
+        .tune_lossy(|t| t.set_color(color))
         .with_effort(effort)
         .with_threads(1);
     match mode {
-        "sh" => cfg.tune_lossy(|t| t.entropy = LossyEntropy::SplitHuf),
+        "sh" => cfg.tune_lossy(|t| t.set_entropy(LossyEntropy::SplitHuf)),
         "tier" => cfg.with_decode_speed(DecodeSpeed::Balanced),
-        _ => cfg.tune_lossy(|t| t.entropy = LossyEntropy::RunLevel),
+        _ => cfg.tune_lossy(|t| t.set_entropy(LossyEntropy::RunLevel)),
     }
 }
 
@@ -175,7 +175,7 @@ fn collect(args: &[String]) {
         // Explicit tables only: the training data are what the encoder
         // builds before any seed replaces a table.
         cfg = cfg.tune_lossy(|t| {
-            t.lab.seed_bank = 0;
+            t.lab_mut().seed_bank = 0;
         });
         let (bytes, cap) = imij::seeds::capture(|| {
             cfg.encode_samples(
@@ -435,9 +435,9 @@ fn eval(args: &[String]) {
         // encoder without seed tables.
         let mut on = config(color, mode, effort, q);
         if g.bank != 1 {
-            on = on.tune_lossy(|t| t.lab.seed_bank = g.bank);
+            on = on.tune_lossy(|t| t.lab_mut().seed_bank = g.bank);
         }
-        let off = on.clone().tune_lossy(|t| t.lab.seed_bank = 0);
+        let off = on.clone().tune_lossy(|t| t.lab_mut().seed_bank = 0);
         let t0 = std::time::Instant::now();
         let a = off
             .encode_samples(
@@ -505,11 +505,11 @@ fn etime(args: &[String]) {
     let (w, h, px) = read_ppm();
     let info = ImageInfo::new(w, h, Channels::Rgb, SampleType::U8);
     cells(&g, |color, mode, effort, q| {
-        let off = config(color, mode, effort, q).tune_lossy(|t| t.lab.seed_bank = 0);
-        let exact = off.clone().tune_lossy(|t| t.lab.seed_bank = g.bank);
+        let off = config(color, mode, effort, q).tune_lossy(|t| t.lab_mut().seed_bank = 0);
+        let exact = off.clone().tune_lossy(|t| t.lab_mut().seed_bank = g.bank);
         let est = exact.clone().tune_lossy(|t| {
-            t.lab.seed_bank = g.bank;
-            t.lab.seed_exact = false;
+            t.lab_mut().seed_bank = g.bank;
+            t.lab_mut().seed_exact = false;
         });
         // Interleaved, minimum of each.
         let mut best = [u64::MAX; 3];
@@ -714,7 +714,7 @@ fn lleval(args: &[String]) {
     let off = imij::ImiEncoderConfig::default();
     let mut on = off.clone();
     on = on.tune_lossless(|t| {
-        t.seed_bank = bank;
+        t.set_seed_bank(bank);
     });
     let enc = |cfg: &imij::ImiEncoderConfig| {
         let t = std::time::Instant::now();

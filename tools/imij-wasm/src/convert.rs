@@ -224,9 +224,9 @@ pub fn convert(
     info: ImageInfo,
     a: &EncodeArgs,
 ) -> Result<(Vec<u8>, ImageInfo), String> {
-    let dst_ch = a.channels.unwrap_or(info.channels);
-    let dst_s = a.sample.unwrap_or(info.sample);
-    if dst_ch == info.channels && dst_s == info.sample {
+    let dst_ch = a.channels.unwrap_or(info.channels());
+    let dst_s = a.sample.unwrap_or(info.sample());
+    if dst_ch == info.channels() && dst_s == info.sample() {
         return Ok((pixels.to_vec(), info));
     }
     let display = |c: Channels| {
@@ -235,15 +235,15 @@ pub fn convert(
             Channels::Gray | Channels::GrayAlpha | Channels::Rgb | Channels::Rgba
         )
     };
-    if !display(info.channels) || !display(dst_ch) {
+    if !display(info.channels()) || !display(dst_ch) {
         return Err(
             "channel conversion supports Gray, GrayAlpha, RGB and RGBA only; native CMYK/Oklab \
              needs a color-managed converter and Scalar has no color meaning"
                 .into(),
         );
     }
-    let (w, h) = (info.width as usize, info.height as usize);
-    let (snc, sbytes) = (info.channels.count(), info.sample.bytes());
+    let (w, h) = (info.width() as usize, info.height() as usize);
+    let (snc, sbytes) = (info.channels().count(), info.sample().bytes());
     let (dnc, dbytes) = (dst_ch.count(), dst_s.bytes());
     let row_len = w
         .checked_mul(snc)
@@ -253,10 +253,10 @@ pub fn convert(
         return Err(format!(
             "input buffer {} too small for {}x{} {:?} {:?} at stride {stride}",
             pixels.len(),
-            info.width,
-            info.height,
-            info.channels,
-            info.sample
+            info.width(),
+            info.height(),
+            info.channels(),
+            info.sample()
         ));
     }
     let mut out = vec![0u8; w * dnc * dbytes * h];
@@ -268,8 +268,8 @@ pub fn convert(
             // Sample conversion in the source channel count.
             for (c, slot) in src_px.iter_mut().enumerate().take(snc) {
                 *slot = convert_sample(
-                    read_code(srow, (x * snc + c) * sbytes, info.sample),
-                    info.sample,
+                    read_code(srow, (x * snc + c) * sbytes, info.sample()),
+                    info.sample(),
                     dst_s,
                     &a.expand,
                 );
@@ -281,8 +281,8 @@ pub fn convert(
             }
         }
     }
-    let mut out_info = ImageInfo::new(info.width, info.height, dst_ch, dst_s);
-    out_info.cicp = info.cicp; // --cicp overrides are applied by the caller
+    let mut out_info = ImageInfo::new(info.width(), info.height(), dst_ch, dst_s);
+    out_info.set_cicp(info.cicp()); // --cicp overrides are applied by the caller
     Ok((out, out_info))
 }
 

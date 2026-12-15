@@ -11,10 +11,8 @@
 "mDCv"
 "cLLI"
 "pRVW"
-"gMAP"
 "aNIM"
 "fRAM"
-"mCMP"
 "cSUM"
 "pSUM"
 "kVAL"
@@ -99,10 +97,28 @@
 "\x81"
 "\x82"
 "\x83"
-# cSUM / pSUM algorithm bytes (SPEC 1.4.2): 1 = XXH3-64, 2 = XXH3-128, 3 = BLAKE3.
-"\x01"
-"\x02"
-"\x03"
+# Registered digest IDs for cSUM/pSUM, scoped checks and archive v2.
+digest_xxh3_64="\x00"
+digest_xxh3_128="\x01"
+digest_blake3_256="\x02"
+
+# V4 header records 31 (parametric CICP) and 33 (planar layout).
+parametric_cicp_record="\x1f"
+planar_layout_record="\x21"
+parametric_cicp_feature="\x80\x80\x80\x80\x80\x04"
+planar_feature="\x80\x80\x80\x80\x80\x08"
+unit_directory="uIDX"
+gain_map="gMAP"
+metadata_compression="mCMP"
+
+# Archive footer and deterministic tabular-manifest CBOR text keys.
+set_footer_v2="IMIJSET\x02"
+table_format="imi.tabular.v1"
+table_schema="\x66schema"
+table_groups="\x63rgs"
+table_collections="\x64cols"
+table_global_dictionaries="\x66gdicts"
+table_raw_bytes="\x62rb"
 
 # V4 fast-LZ (Feature::FastLz, id 36) and the next middle tier (id 37):
 # feature-mask bits, the lossless head presence H_QUICK | H_FAST_LZ, its

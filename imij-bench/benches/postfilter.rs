@@ -74,18 +74,18 @@ fn raw_apply(a: &[String]) -> Result<()> {
 fn load(encoded_path: &str) -> Result<(Vec<u8>, imij::ImageInfo, Vec<u8>, Layout)> {
     let encoded = fs::read(encoded_path)?;
     let (info, pixels) = imij::decode(&encoded)?;
-    if info.sample != imij::SampleType::U8
-        || ![imij::Channels::Rgb, imij::Channels::Rgba].contains(&info.channels)
+    if info.sample() != imij::SampleType::U8
+        || ![imij::Channels::Rgb, imij::Channels::Rgba].contains(&info.channels())
     {
         return Err("timing requires RGB8/RGBA8".into());
     }
-    if info.alpha_mode == imij::AlphaMode::Premultiplied {
+    if info.alpha_mode() == imij::AlphaMode::Premultiplied {
         return Err("filter requires straight RGBA8".into());
     }
     let l = Layout {
-        width: info.width as usize,
-        height: info.height as usize,
-        channels: info.channels.count(),
+        width: info.width() as usize,
+        height: info.height() as usize,
+        channels: info.channels().count(),
         stride_bytes: info.row_bytes(),
         origin: (0, 0),
     };
@@ -122,7 +122,7 @@ fn time(a: &[String]) -> Result<()> {
     save(
         &format!("{}.metadata.json", a[2]),
         &serde_json::json!({
-            "encoded":a[1],"width":info.width,"height":info.height,"channels":l.channels,
+            "encoded":a[1],"width":info.width(),"height":info.height(),"channels":l.channels,
             "origin":[0,0],"decode_threads":threads,"filter_threads":1,"requested_rounds":rounds,
             "lab_instrumentation":cfg!(feature="lab"),"debug_assertions":cfg!(debug_assertions),
             "scratch_peak_bytes":0,"scratch_retained_bytes":0,"decoded_bytes":pixels.len(),
@@ -188,8 +188,8 @@ fn probe(a: &[String]) -> Result<()> {
     // separately. Do not prepare or score images in this process.
     let bytes = fs::read(&a[1])?;
     let info = imij::header(&bytes)?.info;
-    if info.sample != imij::SampleType::U8
-        || ![imij::Channels::Rgb, imij::Channels::Rgba].contains(&info.channels)
+    if info.sample() != imij::SampleType::U8
+        || ![imij::Channels::Rgb, imij::Channels::Rgba].contains(&info.channels())
     {
         return Err("probe requires RGB8/RGBA8".into());
     }
@@ -199,9 +199,9 @@ fn probe(a: &[String]) -> Result<()> {
         return Err("positive threads/repetitions required".into());
     }
     let l = Layout {
-        width: info.width as usize,
-        height: info.height as usize,
-        channels: info.channels.count(),
+        width: info.width() as usize,
+        height: info.height() as usize,
+        channels: info.channels().count(),
         stride_bytes: info.row_bytes(),
         origin: (0, 0),
     };

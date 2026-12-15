@@ -241,13 +241,15 @@ impl EncodeArgs {
                 }
                 // Lossless-only.
                 "--stripe-rows" => {
-                    ll.stripe_rows = Some(u32v(val!("--stripe-rows"), "stripe-rows")?)
+                    ll.set_stripe_rows(Some(u32v(val!("--stripe-rows"), "stripe-rows")?))
                 }
-                "--lanes" => ll.lanes = Some(u32v(val!("--lanes"), "lanes")?),
-                "--palette" => ll.palette = onoff(val!("--palette"), "palette")?,
-                "--decor-mask" => ll.decor_mask = u32v(val!("--decor-mask"), "decor-mask")? as u8,
+                "--lanes" => ll.set_lanes(Some(u32v(val!("--lanes"), "lanes")?)),
+                "--palette" => ll.set_palette(onoff(val!("--palette"), "palette")?),
+                "--decor-mask" => {
+                    ll.set_decor_mask(u32v(val!("--decor-mask"), "decor-mask")? as u8)
+                }
                 "--predictor-mask" => {
-                    ll.predictor_mask = u32v(val!("--predictor-mask"), "predictor-mask")? as u8
+                    ll.set_predictor_mask(u32v(val!("--predictor-mask"), "predictor-mask")? as u8)
                 }
                 "--fast-lz" => {
                     ll = ll.with_fast_lz(match val!("--fast-lz") {
@@ -306,10 +308,10 @@ impl EncodeArgs {
                     )?);
                 }
                 "--value-tables" => {
-                    ll.value_tables = onoff(val!("--value-tables"), "value-tables")?;
+                    ll.set_value_tables(onoff(val!("--value-tables"), "value-tables")?);
                 }
                 "--float-shift" => {
-                    ll.float_shift = onoff(val!("--float-shift"), "float-shift")?;
+                    ll.set_float_shift(onoff(val!("--float-shift"), "float-shift")?);
                 }
                 "--raw-bytes-only" => {
                     ll = ll.with_raw_bytes_only(onoff(val!("--raw-bytes-only"), "raw-bytes-only")?);
@@ -334,12 +336,12 @@ impl EncodeArgs {
                 "--color" => {
                     match val!("--color") {
                         "xyb" => {
-                            ly.color = LossyColor::Xyb;
-                            ly.color_transform = None;
+                            ly.set_color(LossyColor::Xyb);
+                            ly.set_color_transform(None);
                         }
                         "ycocg" => {
-                            ly.color = LossyColor::YCoCg;
-                            ly.color_transform = None;
+                            ly.set_color(LossyColor::YCoCg);
+                            ly.set_color_transform(None);
                         }
                         "identity" | "raw" | "none" => {
                             ly = ly.with_color_transform(Some(imij::ColorTransform::Identity));
@@ -348,13 +350,13 @@ impl EncodeArgs {
                     };
                 }
                 "--entropy" => {
-                    ly.entropy = match val!("--entropy") {
+                    ly.set_entropy(match val!("--entropy") {
                         "runlevel" => LossyEntropy::RunLevel,
                         "splithuf" => LossyEntropy::SplitHuf,
                         e => {
                             return Err(format!("bad entropy {e:?} (runlevel|splithuf)"));
                         }
-                    };
+                    });
                 }
                 "--decode-speed" => {
                     decode_speed = Some(match val!("--decode-speed") {
@@ -370,29 +372,42 @@ impl EncodeArgs {
                     });
                 }
                 "--compact-streams" => {
-                    ly.compact_streams = onoff(val!("--compact-streams"), "compact-streams")?
+                    ly.set_compact_streams(onoff(val!("--compact-streams"), "compact-streams")?)
                 }
-                "--stripe-block-rows" => {
-                    ly.stripe_block_rows = u32v(val!("--stripe-block-rows"), "stripe-block-rows")?
-                }
+                "--stripe-block-rows" => ly
+                    .set_stripe_block_rows(u32v(val!("--stripe-block-rows"), "stripe-block-rows")?),
                 "--aq-gamma" => {
                     ly.set_aq_gamma(f32v(val!("--aq-gamma"), "aq-gamma")?);
                 }
                 "--aq-r0" => {
                     ly.set_aq_r0(f32v(val!("--aq-r0"), "aq-r0")?);
                 }
-                "--layout-1" => ly.channel_layouts[0] = layout(val!("--layout-1"))?,
-                "--layout-2" => ly.channel_layouts[1] = layout(val!("--layout-2"))?,
-                "--layout-3" => ly.channel_layouts[2] = layout(val!("--layout-3"))?,
+                "--layout-1" => {
+                    let mut layouts = ly.channel_layouts();
+                    layouts[0] = layout(val!("--layout-1"))?;
+                    ly.set_channel_layouts(layouts);
+                }
+                "--layout-2" => {
+                    let mut layouts = ly.channel_layouts();
+                    layouts[1] = layout(val!("--layout-2"))?;
+                    ly.set_channel_layouts(layouts);
+                }
+                "--layout-3" => {
+                    let mut layouts = ly.channel_layouts();
+                    layouts[2] = layout(val!("--layout-3"))?;
+                    ly.set_channel_layouts(layouts);
+                }
                 "--round" => {
                     ly.set_round(f32v(val!("--round"), "round")?);
                 }
                 "--zero-bias" => {
-                    ly.freq_zero_bias = onoff(val!("--zero-bias"), "zero-bias")?;
+                    ly.set_freq_zero_bias(onoff(val!("--zero-bias"), "zero-bias")?);
                 }
                 "--adaptive-partitions" => {
-                    ly.adaptive_partitions =
-                        onoff(val!("--adaptive-partitions"), "adaptive-partitions")?;
+                    ly.set_adaptive_partitions(onoff(
+                        val!("--adaptive-partitions"),
+                        "adaptive-partitions",
+                    )?);
                 }
                 "--max-ac-tables" => {
                     ly.set_max_ac_tables(u32v(val!("--max-ac-tables"), "max-ac-tables")? as usize);
@@ -417,18 +432,20 @@ impl EncodeArgs {
                     if ![0.25f32, 0.5, 1.0, 2.0, 4.0].contains(&s) {
                         return Err(format!("bad ac-scale {s} (0.25|0.5|1|2|4)"));
                     }
-                    ly.ac_scale = s;
+                    ly.set_ac_scale(s);
                 }
                 "--exact-blocks" => {
-                    ly.exact_blocks = match val!("--exact-blocks") {
+                    ly.set_exact_blocks(match val!("--exact-blocks") {
                         "auto" => None,
                         "off" => Some(0.0),
                         v => Some(f32v(v, "exact-blocks")?),
-                    };
+                    });
                 }
                 "--local-ans-contexts" => {
-                    ly.local_ans_contexts =
-                        onoff(val!("--local-ans-contexts"), "local-ans-contexts")?;
+                    ly.set_local_ans_contexts(onoff(
+                        val!("--local-ans-contexts"),
+                        "local-ans-contexts",
+                    )?);
                 }
                 other => return Err(format!("unknown option {other:?}")),
             }
@@ -443,7 +460,7 @@ impl EncodeArgs {
         let mut mode = if seen_quick {
             ImiEncoderConfig::quick()
                 .with_quick(quick_bits)
-                .tune_lossless(|t| t.stripe_rows = Some(ll.stripe_rows.unwrap_or(64)))
+                .tune_lossless(|t| t.set_stripe_rows(Some(ll.stripe_rows().unwrap_or(64))))
                 .with_column_groups(column_groups.flatten().unwrap_or(0))
         } else {
             match (seen_lossless, seen_lossy) {
@@ -533,16 +550,16 @@ mod quick_bits_tests {
         ])
         .unwrap();
         let ll = p.mode.lossless_tuning().unwrap();
-        assert_eq!(ll.fast_lz, Some(FastLzPreset::Heavy));
-        assert_eq!(ll.fast_lz_backend, FastLzBackend::Minlz);
-        assert_eq!(ll.fast_lz_filters, FastLzFilterSearch::Exact);
-        assert!(!ll.allow_rans_v2);
-        assert!(ll.allow_zstd_groups);
-        assert!(ll.rans_nctx);
-        assert!(!ll.rans_nctx_adaptive_color);
-        assert!(!ll.value_tables);
-        assert!(!ll.float_shift);
-        assert!(ll.raw_bytes_only);
+        assert_eq!(ll.fast_lz(), Some(FastLzPreset::Heavy));
+        assert_eq!(ll.fast_lz_backend(), FastLzBackend::Minlz);
+        assert_eq!(ll.fast_lz_filters(), FastLzFilterSearch::Exact);
+        assert!(!ll.allow_rans_v2());
+        assert!(ll.allow_zstd_groups());
+        assert!(ll.rans_nctx());
+        assert!(!ll.rans_nctx_adaptive_color());
+        assert!(!ll.value_tables());
+        assert!(!ll.float_shift());
+        assert!(ll.raw_bytes_only());
 
         let ly = parse(&[
             "--lossy",
@@ -556,9 +573,9 @@ mod quick_bits_tests {
             "on",
         ])
         .unwrap();
-        assert_eq!(ly.mode.lossy_tuning().unwrap().ac_scale, 0.5);
-        assert_eq!(ly.mode.lossy_tuning().unwrap().exact_blocks, Some(0.25));
-        assert!(ly.mode.lossy_tuning().unwrap().local_ans_contexts);
+        assert_eq!(ly.mode.lossy_tuning().unwrap().ac_scale(), 0.5);
+        assert_eq!(ly.mode.lossy_tuning().unwrap().exact_blocks(), Some(0.25));
+        assert!(ly.mode.lossy_tuning().unwrap().local_ans_contexts());
 
         for bad in [
             &["--lossless", "--fast-lz", "bogus"][..],

@@ -407,8 +407,8 @@ fn main() -> Result<()> {
         let mut region = imij::region::RegionReader::open(archive.entry_source(&entry)?)?;
         let info = region.info();
         let stride = (w as usize)
-            .checked_mul(info.channels.count())
-            .and_then(|n| n.checked_mul(info.sample.bytes()))
+            .checked_mul(info.channels().count())
+            .and_then(|n| n.checked_mul(info.sample().bytes()))
             .ok_or("ROI row overflow")?;
         let size = stride
             .checked_mul(h as usize)
@@ -467,8 +467,8 @@ fn main() -> Result<()> {
             .join(",");
         println!(
             "{{\"key\":{key},\"width\":{},\"height\":{},\"decoded_bytes\":{},\"requests\":{},\"body_bytes\":{},\"ranges\":[{ranges}],\"wall_ms\":{},\"pixel_sha256\":\"{sha256}\"}}",
-            info.width,
-            info.height,
+            info.width(),
+            info.height(),
             pixels.len(),
             requests.get(),
             body_bytes.get(),
@@ -532,8 +532,8 @@ fn main() -> Result<()> {
             .join(",");
         println!(
             "{{\"key\":{key},\"ordinal\":{ordinal},\"width\":{},\"height\":{},\"decoded_bytes\":{},\"requests\":{},\"body_bytes\":{},\"ranges\":[{ranges}],\"wall_ms\":{},\"pixel_sha256\":\"{sha256}\",\"operations\":[{operations}]}}",
-            info.width,
-            info.height,
+            info.width(),
+            info.height(),
             decoded_bytes,
             requests.get(),
             body_bytes.get(),

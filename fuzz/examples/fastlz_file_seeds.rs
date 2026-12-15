@@ -71,12 +71,12 @@ fn main() {
         }
         let base = ImiEncoderConfig::lossless()
             .tune_lossless(|t| {
-                t.fast_lz = Some(if fi.is_multiple_of(2) {
+                t.set_fast_lz(Some(if fi.is_multiple_of(2) {
                     FastLzPreset::Light
                 } else {
                     FastLzPreset::CompactFast
-                });
-                t.stripe_rows = Some(rows as u32);
+                }));
+                t.set_stripe_rows(Some(rows as u32));
             })
             .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
             .unwrap();
@@ -134,7 +134,7 @@ fn rebuild_raw(
     for (kind, _) in &objs {
         if *kind == 59 {
             let y0 = stripe * rows;
-            let y1 = (y0 + rows).min(info.height as usize);
+            let y1 = (y0 + rows).min(info.height() as usize);
             groups.push(px[y0 * rb..y1 * rb].to_vec());
             stripe += 1;
         }

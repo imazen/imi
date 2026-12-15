@@ -83,12 +83,12 @@ fn bytes(vals: &[i64], tag: u8) -> Result<Vec<u8>> {
 fn source_info(case: &Case) -> Result<ImageInfo> {
     let mut info = ImageInfo::new(case.width, case.height, Channels::Rgb, sample(case.sample)?)
         .with_significant_bits(&[case.bits; 3])?;
-    info.cicp = Cicp {
+    info.set_cicp(Cicp {
         color_primaries: case.cicp[0],
         transfer_characteristics: case.cicp[1],
         matrix_coefficients: case.cicp[2],
         full_range: case.cicp[3] != 0,
-    };
+    });
     Ok(info)
 }
 fn encode_native(raw: &[u8], info: &ImageInfo, effort: f32) -> Result<Vec<u8>> {
@@ -127,7 +127,7 @@ fn transformed(raw: &[u8], case: &Case, layout: u8, effort: f32) -> Result<Vec<u
     let mut add = |vals: &[i64], tag: u8, channels: Channels, sig: &[u8]| -> Result<()> {
         let mut info = ImageInfo::new(case.width, case.height, channels, sample(tag)?)
             .with_significant_bits(sig)?;
-        info.cicp = UNSPECIFIED;
+        info.set_cicp(UNSPECIFIED);
         let native = encode_native(&bytes(vals, tag)?, &info, effort)?;
         let mut descriptor = [0u8; 16];
         descriptor[..8].copy_from_slice(&(native.len() as u64).to_le_bytes());
@@ -280,7 +280,7 @@ fn decode_wrapper(raw: &[u8]) -> Result<(ImageInfo, Vec<u8>, usize, Vec<usize>)>
         )?;
         let mut expected = ImageInfo::new(width, height, channels, sample(expected_tag)?)
             .with_significant_bits(&sig)?;
-        expected.cicp = UNSPECIFIED;
+        expected.set_cicp(UNSPECIFIED);
         let (info, decoded) = imij::decode(&raw[cursor..end])?;
         need(info == expected, "nested info differs")?;
         planes.push(values(&decoded, expected_tag)?);
@@ -328,7 +328,7 @@ fn run(plan: &Path, dest: &Path) -> Result<()> {
         let raw = fs::read(&case.source)?;
         let info = source_info(&case)?;
         need(
-            raw.len() == info.row_bytes() * info.height as usize,
+            raw.len() == info.row_bytes() * info.height() as usize,
             "source geometry/stride differs",
         )?;
         for effort in [7.5, 10.0] {

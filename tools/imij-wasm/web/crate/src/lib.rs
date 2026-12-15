@@ -86,22 +86,22 @@ fn color_space_name(cicp: &imij::Cicp) -> &'static str {
 }
 
 fn set_info(out: &js_sys::Object, info: &imij::ImageInfo) {
-    set(out, "width", info.width);
-    set(out, "height", info.height);
-    set(out, "channels", format!("{:?}", info.channels));
-    set(out, "sample", format!("{:?}", info.sample));
+    set(out, "width", info.width());
+    set(out, "height", info.height());
+    set(out, "channels", format!("{:?}", info.channels()));
+    set(out, "sample", format!("{:?}", info.sample()));
     set(out, "bytesPerPixel", info.bytes_per_pixel() as u32);
     let cicp = js_sys::Object::new();
-    set(&cicp, "primaries", u32::from(info.cicp.color_primaries));
+    set(&cicp, "primaries", u32::from(info.cicp().color_primaries));
     set(
         &cicp,
         "transfer",
-        u32::from(info.cicp.transfer_characteristics),
+        u32::from(info.cicp().transfer_characteristics),
     );
-    set(&cicp, "matrix", u32::from(info.cicp.matrix_coefficients));
-    set(&cicp, "fullRange", info.cicp.full_range);
+    set(&cicp, "matrix", u32::from(info.cicp().matrix_coefficients));
+    set(&cicp, "fullRange", info.cicp().full_range);
     set(out, "cicp", cicp);
-    set(out, "colorSpace", color_space_name(&info.cicp));
+    set(out, "colorSpace", color_space_name(&info.cicp()));
 }
 
 /// Runtime capability summary for this compiled Wasm bundle.
@@ -274,10 +274,10 @@ pub fn decode_sealed_tile(data: &[u8]) -> Result<js_sys::Object, JsError> {
     let header = imij::header(data).map_err(js_err)?;
     let info = header.info;
     if header.version != 4
-        || info.width > 512
-        || info.height > 256
-        || info.channels != imij::Channels::Rgb
-        || info.sample != imij::SampleType::U8
+        || info.width() > 512
+        || info.height() > 256
+        || info.channels() != imij::Channels::Rgb
+        || info.sample() != imij::SampleType::U8
     {
         return Err(js_err(imij::Error::InvalidInput("Explorer V4 RGB8 tile")));
     }
@@ -326,12 +326,12 @@ fn decode_preview_pixels<'a>(
     info: &imij::ImageInfo,
     pixels: &'a [u8],
 ) -> Result<(usize, std::borrow::Cow<'a, [u8]>), imij::Error> {
-    if info.sample == imij::SampleType::U8 && info.channels == imij::Channels::Rgb {
+    if info.sample() == imij::SampleType::U8 && info.channels() == imij::Channels::Rgb {
         return Ok((3, std::borrow::Cow::Borrowed(pixels)));
     }
-    if info.sample == imij::SampleType::U8
-        && info.channels == imij::Channels::Rgba
-        && info.alpha_mode == imij::AlphaMode::Straight
+    if info.sample() == imij::SampleType::U8
+        && info.channels() == imij::Channels::Rgba
+        && info.alpha_mode() == imij::AlphaMode::Straight
     {
         return Ok((4, std::borrow::Cow::Borrowed(pixels)));
     }
@@ -356,10 +356,10 @@ pub fn decode_to_bmp(
         let (channels, preview) = decode_preview_pixels(info, pixels).map_err(js_err)?;
         let bmp = encode_img::encode_bmp(
             &preview,
-            info.width,
-            info.height,
+            info.width(),
+            info.height(),
             channels,
-            encode_img::is_display_p3(&info.cicp),
+            encode_img::is_display_p3(&info.cicp()),
             embed_icc,
         )
         .map_err(js_err)?;
@@ -391,10 +391,10 @@ pub fn decode_to_png(
         let (channels, preview) = decode_preview_pixels(info, pixels).map_err(js_err)?;
         let png = encode_img::encode_store_png(
             &preview,
-            info.width,
-            info.height,
+            info.width(),
+            info.height(),
             channels,
-            info.cicp,
+            info.cicp(),
             include_iccp,
         )
         .map_err(js_err)?;
@@ -500,8 +500,7 @@ fn decode_region_owned(
     // A crop leaves the whole-image pixel checksum Pending; only a region
     // covering the whole primary image can verify it.
     let checksum = format!("{:?}", reader.pixel_checksum_status());
-    info.width = width;
-    info.height = height;
+    info.set_dimensions(width, height);
     Ok((info, out, checksum))
 }
 
@@ -672,8 +671,8 @@ fn decode_frames_rgba_owned(data: &[u8], threads: u32) -> Result<RgbaFramesResul
         let rgba = to_rgba8(&frame_info, &canvas)?;
         buffers::reserve_result(&mut rgba_all, rgba.len())?;
         rgba_all.extend_from_slice(&rgba);
-        buffers::try_push_bounded(&mut widths, frame_info.width, MAX_RGBA_FRAMES)?;
-        buffers::try_push_bounded(&mut heights, frame_info.height, MAX_RGBA_FRAMES)?;
+        buffers::try_push_bounded(&mut widths, frame_info.width(), MAX_RGBA_FRAMES)?;
+        buffers::try_push_bounded(&mut heights, frame_info.height(), MAX_RGBA_FRAMES)?;
         let dur_ms = if header.duration.den > 0 && header.duration.num > 0 {
             let den = u64::from(header.duration.den);
             let num_ms = header
@@ -690,7 +689,7 @@ fn decode_frames_rgba_owned(data: &[u8], threads: u32) -> Result<RgbaFramesResul
         buffers::try_push_bounded(&mut durations_ms, dur_ms, MAX_RGBA_FRAMES)?;
         buffers::try_push_bounded(
             &mut color_spaces,
-            color_space_name(&frame_info.cicp),
+            color_space_name(&frame_info.cicp()),
             MAX_RGBA_FRAMES,
         )?;
         let hist_start = raw_history.len();
@@ -745,7 +744,7 @@ fn decode_frames_owned(
             canvas = buffers::filled(size, 0xa5)?;
             (header.width, header.height)
         } else {
-            (info.width, info.height)
+            (info.width(), info.height())
         };
         if let Some(index) = decoder.reference_index() {
             let reference = &pixels[history[index].clone()];
@@ -816,12 +815,12 @@ mod polyfill_16bpp_alpha_tests {
         for (ch, st, is_lossy) in cases {
             let (w, h) = (32u32, 24u32);
             let mut info = ImageInfo::new(w, h, ch, st);
-            info.cicp = imij::Cicp {
+            info.set_cicp(imij::Cicp {
                 color_primaries: 12,
                 transfer_characteristics: 13,
                 matrix_coefficients: 0,
                 full_range: true,
-            };
+            });
             let nc = ch.count();
             let mut raw = Vec::new();
             for y in 0..h {
@@ -874,11 +873,11 @@ mod polyfill_16bpp_alpha_tests {
                 Ok((info.clone(), pixels.to_vec()))
             })
             .unwrap();
-            assert_eq!(dinfo.width, w);
-            assert_eq!(dinfo.height, h);
-            assert_eq!(dinfo.channels, ch);
-            assert_eq!(dinfo.sample, st);
-            assert_eq!(dinfo.cicp, info.cicp);
+            assert_eq!(dinfo.width(), w);
+            assert_eq!(dinfo.height(), h);
+            assert_eq!(dinfo.channels(), ch);
+            assert_eq!(dinfo.sample(), st);
+            assert_eq!(dinfo.cicp(), info.cicp());
             if !is_lossy {
                 assert_eq!(dpx, raw, "lossless pixel mismatch for {ch:?}/{st:?}");
             }
@@ -890,7 +889,7 @@ mod polyfill_16bpp_alpha_tests {
                 assert!(alphas.iter().any(|&a| a < 100) && alphas.iter().any(|&a| a > 180));
             }
             let png =
-                encode_img::encode_store_png(&preview, w, h, out_ch, dinfo.cicp, true).unwrap();
+                encode_img::encode_store_png(&preview, w, h, out_ch, dinfo.cicp(), true).unwrap();
             assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n");
             let bmp = encode_img::encode_bmp(&preview, w, h, out_ch, true, true).unwrap();
             assert_eq!(&bmp[0..2], b"BM");

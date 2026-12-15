@@ -50,15 +50,15 @@ pub(super) fn score(index: &Path, output: &Path) -> Result<()> {
                     .collect::<Vec<_>>(),
             )?;
             let vmaf = perceptual::vmaf_still(&original, &decoded, w, h)?;
-            let descriptor = fast_ssim2::PixelDescriptor::RGB8_SRGB;
-            let source = fast_ssim2::PixelSlice::new(
+            let descriptor = zenpixels::PixelFormat::RGB8_SRGB;
+            let source = zenpixels::PixelView::new(
                 &original,
                 info.width,
                 info.height,
                 info.row_bytes(),
                 descriptor,
             )?;
-            let distorted = fast_ssim2::PixelSlice::new(
+            let distorted = zenpixels::PixelView::new(
                 &decoded,
                 info.width,
                 info.height,

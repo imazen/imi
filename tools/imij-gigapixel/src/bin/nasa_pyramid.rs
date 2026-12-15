@@ -185,14 +185,14 @@ impl ImageTiles {
                 };
                 let (decoded_info, decoded) = imij::decode(&encoded)?;
                 if self.lossless && decoded != raw {
-                    return Err(imij::Error::InvalidInput("lossless tile pixels"));
+                    return Err(imij::Error::InvalidInput("lossless tile pixels").into());
                 }
                 if decoded_info != info(cw, rows) {
-                    return Err(imij::Error::InvalidInput("tile geometry"));
+                    return Err(imij::Error::InvalidInput("tile geometry").into());
                 }
                 Ok((encoded, Sha256::digest(&decoded).into(), cw))
             })
-            .collect::<std::result::Result<_, imij::Error>>()?;
+            .collect::<std::result::Result<_, imij::At<imij::Error>>>()?;
         for (encoded, hash, cw) in cells {
             let mut summary = imij_set::Summary::default();
             summary.width = cw;

@@ -36,13 +36,13 @@ threads = ["imij/rayon", "dep:wasm-bindgen-rayon", "dep:rayon"]
 # Shared code-value preview and SIMD RGB8->RGBA8 expansion; no color-management machinery.
 garb = { version = "0.2.8", default-features = false }
 # V4 baseline browser decoder. Full-width fixtures opt in to extended.
-imij = { path = "../../../../imij", default-features = false, features = ["std"] }
-imij-set = { path = "../../../../imij-set", default-features = false, optional = true }
+imij = { version = "0.1.0", path = "../../../../imij", default-features = false, features = ["std"] }
+imij-set = { version = "0.1.0", path = "../../../../imij-set", default-features = false, optional = true }
 # Pinned to the wasm-bindgen CLI version the build script installs (0.2.127);
 # js-sys 0.3.104 pairs with it exactly. Bump both together with the CLI.
 wasm-bindgen = "=0.2.127"
 js-sys = "=0.3.104"
-zencodec = { version = "0.2", default-features = false }
+zencodec = { version = "0.2.0", default-features = false }
 how-far-along = "0.1"
 wasm-bindgen-rayon = { version = "1.3.0", features = ["no-bundler"], optional = true }
 # Direct dep only for the `rayonThreads` diagnostic (the pool size the decoder
@@ -51,7 +51,7 @@ rayon = { version = "1.12.0", optional = true }
 
 # Tests create input images; production browser builds remain decoder-only.
 [dev-dependencies]
-imij = { path = "../../../../imij", default-features = false, features = ["std", "extended", "encode"] }
+imij = { version = "0.1.0", path = "../../../../imij", default-features = false, features = ["std", "extended", "encode"] }
 
 [profile.wasm-release]
 inherits = "release"

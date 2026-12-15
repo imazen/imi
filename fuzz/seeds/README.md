@@ -1,7 +1,7 @@
 # Fuzz seeds
 
-Top-level `*.imi` files are whole images, replayed by `imij/tests/fuzz_regression.rs`
-through every file-level target and the scalar/AVX2 tier hash check, and used as
+Top-level `*.imi` files are whole images, replayed by `imij/tests/suite/fuzz_regression.rs`
+through the shared file-level replay and the scalar/AVX2 tier hash check, and used as
 starting corpora for `decode`, `differential`, `region`, `frames` and `checksum`.
 
 - `60-seed-v4-fastlz-misa77-*`: encoder output, fast-LZ groups with the format's
@@ -18,3 +18,7 @@ Subdirectories hold raw inputs of the non-file targets and are replayed by
   levels (`cargo +nightly run --release --example minlz_seeds`, curated).
 - `fast_lz_group/`: `fast_lz_group` target inputs (geometry, format, filter,
   codec, mode bytes, payload).
+
+From the repository root, replay whole files with
+`cargo test --locked -p imij --test suite fuzz_regression::`. Replay raw target
+inputs with `cargo test --locked -p imij --features __fuzz --test lz_corruption_hooks`.

@@ -6,7 +6,7 @@ publish = false
 [workspace]
 [dependencies]
 linear-srgb = "0.7.1"
-zenpixels-convert = { version = "0.6", default-features = false, features = ["std"] }
+zenpixels-convert = { version = "0.6.1", default-features = false, features = ["std"] }
 zenpng = "0.2.0"
 serde_json = "1"
 sha2 = "0.10"

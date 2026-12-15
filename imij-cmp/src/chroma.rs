@@ -370,19 +370,19 @@ fn quality(
         }
         let (reference, reference_stride) = representable(refpx, reference_stride, w, h);
         let (image, image_stride) = representable(img, image_stride, w, h);
-        let r = fast_ssim2::PixelSlice::new(
+        let r = zenpixels::PixelView::new(
             reference.as_ref(),
             w as u32,
             h as u32,
             reference_stride,
-            fast_ssim2::PixelDescriptor::RGB8_SRGB,
+            zenpixels::PixelFormat::RGB8_SRGB,
         )?;
-        let d = fast_ssim2::PixelSlice::new(
+        let d = zenpixels::PixelView::new(
             image.as_ref(),
             w as u32,
             h as u32,
             image_stride,
-            fast_ssim2::PixelDescriptor::RGB8_SRGB,
+            zenpixels::PixelFormat::RGB8_SRGB,
         )?;
         // Full-image metric, without retaining a reference pyramid between arms.
         let evaluate = || fast_ssim2::compute_ssimulacra2(&r, &d);
@@ -726,7 +726,7 @@ fn png_rgb(img: &zenpng::PngDecodeOutput) -> Result<Vec<u8>> {
     if img.info.bit_depth != 8 {
         return Err("PNG not 8-bit".into());
     }
-    let px = img.pixels.copy_to_contiguous_bytes();
+    let px = img.pixels.as_view().to_contiguous_bytes()?.into_owned();
     let n = img.info.width as usize * img.info.height as usize;
     match px.len().checked_div(n).ok_or("empty PNG")? {
         3 => Ok(px),
@@ -1679,20 +1679,20 @@ mod tests {
                     image[(y * w + x) * 3] = image[(y * w + x) * 3].wrapping_add(7);
                 }
             }
-            let r = fast_ssim2::PixelSlice::new(
+            let r = zenpixels::PixelView::new(
                 &reference,
                 w as u32,
                 h as u32,
                 w * 3,
-                fast_ssim2::PixelDescriptor::RGB8_SRGB,
+                zenpixels::PixelFormat::RGB8_SRGB,
             )
             .unwrap();
-            let d = fast_ssim2::PixelSlice::new(
+            let d = zenpixels::PixelView::new(
                 &image,
                 w as u32,
                 h as u32,
                 w * 3,
-                fast_ssim2::PixelDescriptor::RGB8_SRGB,
+                zenpixels::PixelFormat::RGB8_SRGB,
             )
             .unwrap();
             let cached = fast_ssim2::Ssimulacra2Reference::new(&r)

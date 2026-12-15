@@ -59,10 +59,10 @@ fn main() {
             }
             let file = ImiEncoderConfig::lossless()
                 .tune_lossless(|t| {
-                    t.fast_lz = fast;
-                    t.rans_nctx = true;
-                    t.rans_nctx_adaptive_color = adaptive;
-                    t.stripe_rows = Some(8);
+                    t.set_fast_lz(fast);
+                    t.set_rans_nctx(true);
+                    t.set_rans_nctx_adaptive_color(adaptive);
+                    t.set_stripe_rows(Some(8));
                 })
                 .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
                 .unwrap();

@@ -31,11 +31,14 @@ fn legacy_policy_and_precedence() {
     p.srgb_intent = Some(0);
     assert_eq!(color_metadata(&p).unwrap().0, imij::Cicp::SRGB);
     p.icc_profile = Some(vec![1, 2, 3]);
-    assert_eq!(color_metadata(&p).unwrap().1.icc, p.icc_profile);
+    assert_eq!(
+        color_metadata(&p).unwrap().1.icc(),
+        p.icc_profile.as_deref()
+    );
     p.cicp = Some(zencodec::Cicp::new(9, 16, 0, true));
     let (c, m) = color_metadata(&p).unwrap();
     assert_eq!((c.color_primaries, c.transfer_characteristics), (9, 16));
-    assert!(m.icc.is_none());
+    assert!(m.icc().is_none());
     let origin = m.color_origin().unwrap().unwrap();
     assert_eq!(origin.icc().map(AsRef::as_ref), Some(&[1, 2, 3][..]));
     assert_eq!(origin.cicp(), p.cicp);
@@ -50,18 +53,18 @@ fn raw_hdr_survives_imij() {
         parsed(zenpng::EncodeConfig::default().with_content_light_level_raw(Some([u32::MAX, 1])));
     let (c, m) = color_metadata(&p).unwrap();
     assert_eq!(
-        m.content_light_level,
+        m.content_light_level(),
         Some([255, 255, 255, 255, 0, 0, 0, 1])
     );
     let mut info = imij::ImageInfo::new(2, 2, imij::Channels::Rgb, imij::SampleType::U8);
-    info.cicp = c;
+    info.set_cicp(c);
     let pixels = [7, 19, 43].repeat(4);
     let file = imij::ImiEncoderConfig::default()
         .encode_samples(imij::ImageRef::new(&pixels, 6, &info), &m)
         .unwrap();
     assert_eq!(
-        imij::probe(&file).unwrap().1.content_light_level,
-        m.content_light_level
+        imij::probe(&file).unwrap().1.content_light_level(),
+        m.content_light_level()
     );
     assert_eq!(imij::decode(&file).unwrap().1, pixels);
 }

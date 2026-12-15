@@ -55,7 +55,9 @@ fn decode_buffered_item(
             return Err(imij::Error::Unsupported("indexed item pixel checksum"));
         }
     }
-    let icc = decoder.frame_metadata().and_then(|meta| meta.icc.clone());
+    let icc = decoder
+        .frame_metadata()
+        .and_then(|meta| meta.icc().map(<[u8]>::to_vec));
     Ok((info, pixels, icc))
 }
 
@@ -66,7 +68,7 @@ fn describe(entry: &Entry) -> Object {
     set(&item, "key", entry.key().to_string());
     set(&item, "offset", entry.offset() as f64);
     set(&item, "bytes", entry.len() as f64);
-    set(&item, "name", meta.filename.as_deref().unwrap_or(""));
+    set(&item, "name", meta.filename().unwrap_or(""));
     set(&item, "width", summary.width);
     set(&item, "height", summary.height);
     set(&item, "sample", u32::from(summary.sample));
@@ -91,7 +93,7 @@ fn describe(entry: &Entry) -> Object {
         set(&item, "cicp", color);
     }
     let attributes = Array::new();
-    for (name, value) in &meta.attributes {
+    for (name, value) in meta.attributes() {
         let attr = Object::new();
         set(&attr, "name", name.as_str());
         match value {
@@ -184,7 +186,7 @@ impl RangeArchive {
             Ok(index) => index,
             Err(_)
                 if matches!(
-                    entry.metadata().attributes.get("imij.sequence-index"),
+                    entry.metadata().attributes().get("imij.sequence-index"),
                     Some(Value::Bytes(bytes)) if bytes.len() == 25 && bytes[0] == 1
                 ) =>
             {
@@ -209,15 +211,15 @@ impl RangeArchive {
         set_info(&result, &info);
         set(&result, "stride", info.row_bytes() as u32);
         let color = Array::of4(
-            &JsValue::from(info.cicp.color_primaries),
-            &JsValue::from(info.cicp.transfer_characteristics),
-            &JsValue::from(info.cicp.matrix_coefficients),
-            &JsValue::from(info.cicp.full_range),
+            &JsValue::from(info.cicp().color_primaries),
+            &JsValue::from(info.cicp().transfer_characteristics),
+            &JsValue::from(info.cicp().matrix_coefficients),
+            &JsValue::from(info.cicp().full_range),
         );
         set(&result, "cicp", color);
-        set(&result, "alphaMode", format!("{:?}", info.alpha_mode));
+        set(&result, "alphaMode", format!("{:?}", info.alpha_mode()));
         let bits = Array::new();
-        for channel in 0..info.channels.count() {
+        for channel in 0..info.channels().count() {
             bits.push(&JsValue::from(info.channel_bits(channel).unwrap()));
         }
         set(&result, "significantBits", bits);

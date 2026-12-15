@@ -133,11 +133,11 @@ impl Cell<'_> {
         );
         let file = if let Some(q) = quality {
             let config = imij::ImiEncoderConfig::lossy(q)
-                .tune_lossy(|t| t.color = color)
+                .tune_lossy(|t| t.set_color(color))
                 .with_threads(1)
                 .with_effort(10.0)
-                .tune_lossy(|t| t.entropy = LossyEntropy::RunLevel)
-                .tune_lossy(|t| t.compact_streams = true);
+                .tune_lossy(|t| t.set_entropy(LossyEntropy::RunLevel))
+                .tune_lossy(|t| t.set_compact_streams(true));
             config.encode_samples(
                 imij::ImageRef::new(self.input, self.info.row_bytes(), self.info),
                 &Metadata::default(),
@@ -232,7 +232,7 @@ fn run(input: &Path, output: &Path) -> Result<()> {
             matrix_coefficients: c.matrix_coefficients,
             full_range: c.full_range,
         };
-        let packed = decoded.pixels.copy_to_contiguous_bytes();
+        let packed = decoded.pixels.into_vec::<u8>().expect("packed pixel bytes");
         need(
             packed.len() == width * height * 6,
             "unexpected native pixel layout",
@@ -278,7 +278,7 @@ fn run(input: &Path, output: &Path) -> Result<()> {
                 let mut info =
                     ImageInfo::new(SIDE as u32, SIDE as u32, Channels::Rgb, SampleType::U16)
                         .with_significant_bits(&[declared; 3])?;
-                info.cicp = cicp;
+                info.set_cicp(cicp);
                 let cell = Cell {
                     image,
                     bits,

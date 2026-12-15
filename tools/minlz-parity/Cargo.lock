@@ -9,15 +9,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
-name = "almost-enough"
-version = "0.4.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a21c2c51df646d0b968287162262608d29a13571cda4e314976c9ff49e99080"
-dependencies = [
- "enough",
-]
-
-[[package]]
 name = "archmage"
 version = "0.9.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -146,14 +137,15 @@ dependencies = [
 [[package]]
 name = "how-far"
 version = "0.1.0"
-source = "git+https://github.com/imazen/how-far?rev=571bf1a2fc92e5b99c3777f8ff81bafab7666a75#571bf1a2fc92e5b99c3777f8ff81bafab7666a75"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "090dfeab9752b8574ff7b6fcfc96af46f4e4fc5b2cd0a3462e6d419b076eb7d1"
 dependencies = [
  "enough",
 ]
 
 [[package]]
 name = "imij"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "archmage",
  "bytemuck",
@@ -163,8 +155,10 @@ dependencies = [
  "misa77",
  "num-traits",
  "rayon",
+ "whereat",
  "zencodec",
- "zenhash 0.1.0 (git+https://github.com/imazen/zenhash?rev=ce2bbdf669b90513d30d8dd86ad764ee3de68c6e)",
+ "zenhash",
+ "zenmeta",
  "zenpixels",
  "zenzstd",
 ]
@@ -237,9 +231,9 @@ dependencies = [
 
 [[package]]
 name = "misa77"
-version = "0.1.2"
+version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f5c454a6ad5bc6558d05409fb3752f8b9adddf98afd8501286bef129c6f961fe"
+checksum = "3de9c2649ce7fc6e39be25245d91e224e17ce336a62afaae1510ddfb2ec029ed"
 dependencies = [
  "archmage",
  "bytemuck",
@@ -413,12 +407,12 @@ checksum = "550a2b930b62486a393c52d5c3b84bff264b28aa437ed64694d31e93b1757af7"
 [[package]]
 name = "zencodec"
 version = "0.2.0"
-source = "git+https://github.com/imazen/zencodec?rev=119f31336e3d9a32aa7d78290cfc17035b78f050#119f31336e3d9a32aa7d78290cfc17035b78f050"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dab4e272f3da44a1570399832108007da33b25651b5ede25f52aaeb0cd4b8848"
 dependencies = [
- "almost-enough",
+ "bytemuck",
  "enough",
  "how-far",
- "libm",
  "spin",
  "whereat",
  "zenpixels",
@@ -427,36 +421,39 @@ dependencies = [
 [[package]]
 name = "zenhash"
 version = "0.1.0"
-source = "git+https://github.com/imazen/zenhash?rev=98c385a4e54a#98c385a4e54a1d41870610e13a614295c538275c"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7bea930ffe448288370027407f7e996a9c478c7101b6b802f7c72bc5761b2902"
 dependencies = [
  "archmage",
  "whereat",
 ]
 
 [[package]]
-name = "zenhash"
+name = "zenmeta"
 version = "0.1.0"
-source = "git+https://github.com/imazen/zenhash?rev=ce2bbdf669b90513d30d8dd86ad764ee3de68c6e#ce2bbdf669b90513d30d8dd86ad764ee3de68c6e"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f48f9eb3cc5b843c3fdb6186e3fb06b4f08f602c94a7d6d5d1fff0c971afe0f7"
 dependencies = [
- "archmage",
- "whereat",
+ "zencodec",
+ "zenpixels",
 ]
 
 [[package]]
 name = "zenpixels"
-version = "0.3.1"
-source = "git+https://github.com/imazen/zenpixels?rev=3286169c7ef5b1e66ac841c3d8204eb54e390f8c#3286169c7ef5b1e66ac841c3d8204eb54e390f8c"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f655a3e7017a7ea205a3cf821c94273d81b5297b41c7ebfb7541e29aa800f6e"
 dependencies = [
  "bytemuck",
  "whereat",
- "zenhash 0.1.0 (git+https://github.com/imazen/zenhash?rev=98c385a4e54a)",
+ "zenhash",
 ]
 
 [[package]]
 name = "zenzstd"
-version = "0.2.1"
+version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "afab8d42104113537a6597cf466b3f8c6b625f3160ad0721196a74637d411a80"
+checksum = "8e5deca4223732a3b7608fc56b3366ff86c395c113ae97f23691f3bfe99e41ae"
 dependencies = [
  "archmage",
  "enough",

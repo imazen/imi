@@ -113,10 +113,10 @@ impl Prepared {
         let mut cfg = imij::ImiEncoderConfig::lossy(90.0);
         cfg = cfg.with_quality(q);
         cfg = cfg.tune_lossy(|t| {
-            t.color = self.color;
+            t.set_color(self.color);
         });
         cfg = cfg.tune_lossy(|t| {
-            t.entropy = LossyEntropy::RunLevel;
+            t.set_entropy(LossyEntropy::RunLevel);
         });
         cfg = cfg.with_threads(6);
         cfg = cfg.with_column_groups(Some(0));
@@ -128,6 +128,7 @@ impl Prepared {
             ),
             &Metadata::default(),
         )
+        .map_err(|e| e.decompose().0)
     }
     pub fn encode(
         &self,
@@ -465,7 +466,7 @@ pub fn decode(file: &[u8]) -> Result<Vec<u8>, String> {
     };
     let inner = &file[36 + nmap..];
     let info = imij::header(inner).map_err(|e| e.to_string())?.info;
-    if info.width as usize != w || info.height as usize != h {
+    if info.width() as usize != w || info.height() as usize != h {
         return Err("inner geometry".into());
     }
     let q = chroma_lab::unpack(inner).map_err(|e| e.to_string())?;

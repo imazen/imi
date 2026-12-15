@@ -30,14 +30,14 @@ fn production(rgb: &[u8], stride: usize, w: usize, h: usize, q: f32, color: Loss
     let mut cfg = imij::ImiEncoderConfig::lossy(90.0);
     cfg = cfg.with_quality(q);
     cfg = cfg.tune_lossy(|t| {
-        t.color = color;
+        t.set_color(color);
     });
     cfg = cfg.with_threads(6);
     cfg = cfg.tune_lossy(|t| {
-        t.stripe_block_rows = 1;
+        t.set_stripe_block_rows(1);
     });
     cfg = cfg.tune_lossy(|t| {
-        t.entropy = LossyEntropy::RunLevel;
+        t.set_entropy(LossyEntropy::RunLevel);
     });
     cfg = cfg.with_column_groups(Some(0));
     cfg.encode_samples(

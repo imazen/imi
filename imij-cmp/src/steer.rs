@@ -164,15 +164,15 @@ impl Spec {
 
     fn cfg(&self, q: f64, map: Option<Arc<[u8]>>) -> imij::ImiEncoderConfig {
         let mut c = imij::ImiEncoderConfig::lossy(q as f32)
-            .tune_lossy(|t| t.color = self.color)
-            .tune_lossy(|t| t.entropy = imij::LossyEntropy::RunLevel)
+            .tune_lossy(|t| t.set_color(self.color))
+            .tune_lossy(|t| t.set_entropy(imij::LossyEntropy::RunLevel))
             .with_effort(self.effort)
             .with_threads(self.threads);
         c = c.tune_lossy(|t| {
-            t.stripe_block_rows = self.stripe_block_rows;
+            t.set_stripe_block_rows(self.stripe_block_rows);
         });
         c = c.tune_lossy(|t| {
-            t.lab.aq_map = map;
+            t.lab_mut().aq_map = map;
         });
         c
     }
@@ -309,15 +309,9 @@ impl Metrics {
             &self.zensim_ref,
             &zensim::RgbSlice::new(px3(dec), self.w, self.h),
         )?;
-        fn slice(px: &[u8], w: usize, h: usize) -> Result<fast_ssim2::PixelSlice<'_>> {
-            let d = fast_ssim2::PixelDescriptor::RGB8_SRGB;
-            Ok(fast_ssim2::PixelSlice::new(
-                px,
-                w as u32,
-                h as u32,
-                w * 3,
-                d,
-            )?)
+        fn slice(px: &[u8], w: usize, h: usize) -> Result<zenpixels::PixelView<'_>> {
+            let d = zenpixels::PixelFormat::RGB8_SRGB;
+            Ok(zenpixels::PixelView::new(px, w as u32, h as u32, w * 3, d)?)
         }
         let ssim2 = fast_ssim2::Ssimulacra2Reference::new(&slice(&self.src, self.w, self.h)?)?
             .compare(&slice(dec, self.w, self.h)?)?;
@@ -551,7 +545,7 @@ fn rate_weights(state: &MapState, data: &[u8]) -> Result<Vec<f64>> {
 /// file's DC stripe height).
 pub(crate) fn aq_channel_bytes(data: &[u8]) -> Result<Value> {
     let (info, px, hs) = imij::lab::lossy_dc_image(data)?;
-    if info.channels != imij::Channels::Rgba {
+    if info.channels() != imij::Channels::Rgba {
         return Ok(json!({"dc4": Value::Null, "dc3": Value::Null, "aq": 0}));
     }
     let enc = |info: &imij::ImageInfo, px: &[u8]| -> Result<usize> {
@@ -559,7 +553,7 @@ pub(crate) fn aq_channel_bytes(data: &[u8]) -> Result<Value> {
             let mut cfg = imij::ImiEncoderConfig::default();
             cfg = cfg.with_effort(10.0);
             cfg = cfg.tune_lossless(|t| {
-                t.stripe_rows = Some(hs);
+                t.set_stripe_rows(Some(hs));
             });
             cfg = cfg.with_threads(1);
             cfg = cfg.with_column_groups(Some(0));
@@ -572,12 +566,17 @@ pub(crate) fn aq_channel_bytes(data: &[u8]) -> Result<Value> {
             )?
             .len())
     };
-    let bps = info.sample.bytes();
+    let bps = info.sample().bytes();
     let rgb: Vec<u8> = px
         .chunks_exact(4 * bps)
         .flat_map(|p| p[..3 * bps].to_vec())
         .collect();
-    let info3 = imij::ImageInfo::new(info.width, info.height, imij::Channels::Rgb, info.sample);
+    let info3 = imij::ImageInfo::new(
+        info.width(),
+        info.height(),
+        imij::Channels::Rgb,
+        info.sample(),
+    );
     let (dc4, dc3) = (enc(&info, &px)?, enc(&info3, &rgb)?);
     Ok(json!({"dc4": dc4, "dc3": dc3, "aq": dc4 as i64 - dc3 as i64}))
 }
@@ -757,7 +756,7 @@ fn read_rgb8(path: &Path) -> Result<Vec<u8>> {
     if img.info.bit_depth != 8 {
         return Err("PNG source must be 8-bit".into());
     }
-    let px = img.pixels.copy_to_contiguous_bytes();
+    let px = img.pixels.into_vec::<u8>()?;
     let n = img.info.width as usize * img.info.height as usize;
     Ok(match px.len() / n {
         3 => px,
@@ -858,7 +857,7 @@ pub(crate) fn aq_cost(a: &[String]) -> Result<()> {
 pub(crate) fn aq_cost_row(data: &[u8]) -> Result<Option<Value>> {
     {
         let (info, px, hs) = imij::lab::lossy_dc_image(data)?;
-        if info.channels != imij::Channels::Rgba {
+        if info.channels() != imij::Channels::Rgba {
             return Ok(None);
         }
         let enc = |info: &imij::ImageInfo, px: &[u8]| -> Result<usize> {
@@ -866,7 +865,7 @@ pub(crate) fn aq_cost_row(data: &[u8]) -> Result<Option<Value>> {
                 let mut cfg = imij::ImiEncoderConfig::default();
                 cfg = cfg.with_effort(10.0);
                 cfg = cfg.tune_lossless(|t| {
-                    t.stripe_rows = Some(hs);
+                    t.set_stripe_rows(Some(hs));
                 });
                 cfg = cfg.with_threads(1);
                 cfg = cfg.with_column_groups(Some(0));
@@ -879,8 +878,8 @@ pub(crate) fn aq_cost_row(data: &[u8]) -> Result<Option<Value>> {
                 )?
                 .len())
         };
-        let (bw, bh) = (info.width as usize, info.height as usize);
-        let bps = info.sample.bytes();
+        let (bw, bh) = (info.width() as usize, info.height() as usize);
+        let bps = info.sample().bytes();
         let codes: Vec<u8> = px
             .chunks_exact(4 * bps)
             .map(|p| {
@@ -913,7 +912,12 @@ pub(crate) fn aq_cost_row(data: &[u8]) -> Result<Option<Value>> {
             .chunks_exact(4 * bps)
             .flat_map(|p| p[..3 * bps].to_vec())
             .collect();
-        let info3 = imij::ImageInfo::new(info.width, info.height, imij::Channels::Rgb, info.sample);
+        let info3 = imij::ImageInfo::new(
+            info.width(),
+            info.height(),
+            imij::Channels::Rgb,
+            info.sample(),
+        );
         let gray = |w: usize, h: usize| {
             imij::ImageInfo::new(
                 w as u32,

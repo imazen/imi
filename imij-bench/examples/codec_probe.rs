@@ -51,7 +51,7 @@ enum Config {
 }
 impl Config {
     fn encode(&self, pixels: &[u8], info: &ImageInfo) -> Vec<u8> {
-        let stride = info.width as usize * 3;
+        let stride = info.width() as usize * 3;
         match self {
             Self::Lossless(c) => c.encode_samples(
                 imij::ImageRef::new(pixels, stride, info),
@@ -65,26 +65,37 @@ impl Config {
         .expect("admitted encode failed")
     }
     fn json(&self) -> serde_json::Value {
+        let lossless = imij::LosslessTuning::default();
+        let lossy = imij::LossyTuning::default();
         match self {
-            Self::Lossless(c) => serde_json::json!({
-                "coding":"lossless", "aliases":["default","effort10"],
-                "stripe_rows":c.stripe_rows,"lanes":c.lanes,"k_low":c.k_low,
-                "k_high":c.k_high,"m":c.m,"run_min":c.run_min,"max_ctx":c.max_ctx,
-                "ctx_cross":c.ctx_cross,"decor_mask":c.decor_mask,
-                "predictor_mask":c.predictor_mask,"threads":c.threads,
-                "effort":c.effort,"palette":c.palette,"column_groups":c.column_groups,
-                "decoder_memory_limit":null,"lab_guide":null
-            }),
-            Self::Lossy(c) => serde_json::json!({
-                "coding":"lossy","quality":c.quality,"color":"xyb",
-                "channel_layouts":["full8","full8","full8"],
-                "compact_streams":c.compact_streams,"stripe_block_rows":c.stripe_block_rows,
-                "threads":c.threads,"effort":c.effort,"round":c.round,
-                "max_ac_tables":c.max_ac_tables,"channel_mul":c.channel_mul,
-                "aq_gamma":c.aq_gamma,"aq_r0":c.aq_r0,"entropy":"runlevel",
-                "decode_speed":null,"matrix":c.matrix,"column_groups":c.column_groups,
-                "decoder_memory_limit":null,"lab_lf_pred":0,"lab_rdoq_lambda":0
-            }),
+            Self::Lossless(c) => {
+                let tuning = c.lossless_tuning().unwrap_or(&lossless);
+                serde_json::json!({
+                    "coding":"lossless", "aliases":["default","effort10"],
+                    "stripe_rows":tuning.stripe_rows(),"lanes":tuning.lanes(),"k_low":tuning.k_low(),
+                    "k_high":tuning.k_high(),"m":tuning.m(),"run_min":tuning.run_min(),"max_ctx":tuning.max_ctx(),
+                    "ctx_cross":tuning.ctx_cross(),"decor_mask":tuning.decor_mask(),
+                    "predictor_mask":tuning.predictor_mask(),"threads":c.threads(),
+                    "effort":c.effort(),"palette":tuning.palette(),"column_groups":c.column_groups(),
+                    "decoder_memory_limit":null,"lab_guide":null
+                })
+            }
+            Self::Lossy(c) => {
+                let tuning = c.lossy_tuning().unwrap_or(&lossy);
+                let imij::Coder::Lossy(imij::LossyQuality::Scale(quality)) = c.coder() else {
+                    panic!("probe requires scale quality")
+                };
+                serde_json::json!({
+                    "coding":"lossy","quality":quality,"color":"xyb",
+                    "channel_layouts":["full8","full8","full8"],
+                    "compact_streams":tuning.compact_streams(),"stripe_block_rows":tuning.stripe_block_rows(),
+                    "threads":c.threads(),"effort":c.effort(),"round":tuning.round(),
+                    "max_ac_tables":16,"channel_mul":Option::<[f32; 3]>::None,
+                    "aq_gamma":tuning.aq_gamma(),"aq_r0":1.0,"entropy":"runlevel",
+                    "decode_speed":null,"matrix":255,"column_groups":c.column_groups(),
+                    "decoder_memory_limit":null,"lab_lf_pred":0,"lab_rdoq_lambda":0
+                })
+            }
         }
     }
 }
@@ -182,16 +193,17 @@ fn admit(spec: &mut Spec, base: &Path, out: &Path) -> Result<Admitted> {
         let expected = Arc::new(read_exact_file(&q.legacy_decoded, length)?);
         for compact in [false, true] {
             let cfg = imij::ImiEncoderConfig::lossy(q.quality)
-                .tune_lossy(|t| t.color = LossyColor::Xyb)
-                .tune_lossy(|t| t.entropy = LossyEntropy::RunLevel)
-                .tune_lossy(|t| t.stripe_block_rows = 1)
+                .tune_lossy(|t| t.set_color(LossyColor::Xyb))
+                .tune_lossy(|t| t.set_entropy(LossyEntropy::RunLevel))
+                .tune_lossy(|t| t.set_stripe_block_rows(1))
                 .with_threads(1)
                 .tune_lossy(|t| {
-                    t.channel_layouts =
-                        [LossyChannelLayout::new(LossyTransform::Dct8, ChannelSampling::Full); 3]
+                    t.set_channel_layouts(
+                        [LossyChannelLayout::new(LossyTransform::Dct8, ChannelSampling::Full); 3],
+                    )
                 })
                 .with_effort(10.0)
-                .tune_lossy(|t| t.compact_streams = compact);
+                .tune_lossy(|t| t.set_compact_streams(compact));
             let config = Config::Lossy(cfg);
             let encoded = config.encode(&pixels, &info);
             if !compact && encoded != old {
@@ -212,7 +224,7 @@ fn admit(spec: &mut Spec, base: &Path, out: &Path) -> Result<Admitted> {
         }
     }
     let default = imij::ImiEncoderConfig::default();
-    if default.threads != 1 || default.effort != 10.0 {
+    if default.threads().unwrap_or(1) != 1 || default.effort() != 10.0 {
         return Err("lossless default profile changed".into());
     }
     let config = Config::Lossless(default.clone());
@@ -257,14 +269,14 @@ fn standalone_decode(input: &Path, output: &Path) -> Result<()> {
         limits.max_bytes = 16_777_216;
         limits
     })?;
-    if info.channels != Channels::Rgb || info.sample != SampleType::U8 {
+    if info.channels() != Channels::Rgb || info.sample() != SampleType::U8 {
         return Err("RSS command requires RGB8".into());
     }
     fs::write(output, &pixels)?;
     save(
         output.with_extension("raw.json"),
         &serde_json::json!({
-            "width":info.width,"height":info.height,"stride_bytes":info.width as usize*3,
+            "width":info.width(),"height":info.height(),"stride_bytes":info.width() as usize*3,
             "decoded_bytes":pixels.len(),"threads":1,
             "memory_scope":"whole process: runtime, compressed input, allocated output and codec scratch; not a codec working-memory cap"
         }),

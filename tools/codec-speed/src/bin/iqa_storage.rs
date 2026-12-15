@@ -66,27 +66,23 @@ fn load(table: &Path, images: &Path, log: &mut dyn Write) -> Result<Vec<Image>> 
         let pixels = decoded.pixels.into_vec::<u8>()?;
         assert_eq!(pixels.len(), info.checked_buffer_len().unwrap());
         let mut values = ItemMetadata::default();
-        values.filename = Some(name.into());
+        values.set_filename(Some(name.into()));
         for (key, value) in [
             ("reference", fields[1]),
             ("dmos", fields[2]),
             ("variance", fields[3]),
         ] {
             if !value.is_empty() {
-                values
-                    .attributes
-                    .insert(key.into(), Value::Text(value.into()));
+                values.insert(key.into(), Value::Text(value.into()));
             }
         }
-        values
-            .attributes
-            .insert("is_reference".into(), Value::Bool(fields[6] == "1"));
+        values.insert("is_reference".into(), Value::Bool(fields[6] == "1"));
         if fields[6] == "0" {
-            values.attributes.insert(
+            values.insert(
                 "distortion_type".into(),
                 Value::Unsigned(fields[4].parse()?),
             );
-            values.attributes.insert(
+            values.insert(
                 "distortion_level".into(),
                 Value::Unsigned(fields[5].parse()?),
             );
@@ -100,8 +96,8 @@ fn load(table: &Path, images: &Path, log: &mut dyn Write) -> Result<Vec<Image>> 
             hash(&encoded),
             pixels.len(),
             hash(&pixels),
-            info.width,
-            info.height
+            info.width(),
+            info.height()
         )?;
         result.push(Image {
             info,
@@ -241,7 +237,7 @@ fn generate(table: &Path, source: &Path, output: &Path) -> Result<()> {
     }
     let pixels: u64 = images
         .iter()
-        .map(|i| u64::from(i.info.width) * u64::from(i.info.height))
+        .map(|i| u64::from(i.info.width()) * u64::from(i.info.height()))
         .sum();
     writeln!(results, "independent\t{total}\t{seconds}\t0\t{pixels}\t-")?;
     for (arm, kind, policy) in [
@@ -639,7 +635,7 @@ fn archive_batch(
             let locations: Vec<_> = targets
                 .iter()
                 .map(|&target| index.get(target as u64))
-                .collect::<std::io::Result<_>>()?;
+                .collect::<imij_set::SetResult<_>>()?;
             lookup_ms += start.elapsed().as_secs_f64() * 1000.0;
             let start = Instant::now();
             let file = reader.read_entry_bounded(&entry, MAX_ENTRY_BYTES)?;
@@ -803,11 +799,11 @@ fn pack(list: &Path, output: &Path, indexed: bool) -> Result<()> {
         let info = decoder.frame_info().unwrap();
         let mut metadata = ItemMetadata::from_metadata(decoder.frame_metadata().unwrap())?;
         let mut summary = imij_set::Summary::default();
-        summary.width = info.width;
-        summary.height = info.height;
-        summary.channels = info.channels as u8;
-        summary.sample = info.sample as u8;
-        summary.cicp = Some(info.cicp);
+        summary.width = info.width();
+        summary.height = info.height();
+        summary.channels = info.channels() as u8;
+        summary.sample = info.sample() as u8;
+        summary.cicp = Some(info.cicp());
         let header = imij::header(&bytes)?;
         summary.coding = header.coding as u8;
         summary.features = header.features.bits();

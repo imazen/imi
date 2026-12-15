@@ -43,7 +43,7 @@ fn pngs(spec: &str, sizes: &[u32]) -> Vec<Input> {
         )
         .unwrap();
         let (w, h) = (image.info.width, image.info.height);
-        let px = image.pixels.copy_to_contiguous_bytes();
+        let px = image.pixels.into_vec::<u8>().expect("packed pixel bytes");
         assert_eq!(px.len(), (w * h * 3) as usize, "{path}: not RGB8");
         let stem = std::path::Path::new(path)
             .file_name()
@@ -106,12 +106,12 @@ fn bench(suite: &mut Suite) {
                     g.bench(arm, move |b| {
                         let info = ImageInfo::new(w, h, Channels::Rgb, SampleType::U8);
                         let mut cfg = imij::ImiEncoderConfig::lossy(q)
-                            .tune_lossy(|t| t.color = LossyColor::Xyb)
+                            .tune_lossy(|t| t.set_color(LossyColor::Xyb))
                             .with_effort(effort)
                             .with_threads(threads)
-                            .tune_lossy(|t| t.stripe_block_rows = 8);
+                            .tune_lossy(|t| t.set_stripe_block_rows(8));
                         cfg = cfg.tune_lossy(|t| {
-                            t.lab.trellis = trellis;
+                            t.lab_mut().trellis = trellis;
                         });
                         b.iter(|| {
                             cfg.encode_samples(

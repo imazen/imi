@@ -95,12 +95,11 @@ fn center_crop(
     w: u32,
     h: u32,
 ) -> (Vec<u8>, usize, ImageInfo) {
-    let (w, h) = (w.min(info.width), h.min(info.height));
-    let (x0, y0) = ((info.width - w) / 2, (info.height - h) / 2);
+    let (w, h) = (w.min(info.width()), h.min(info.height()));
+    let (x0, y0) = ((info.width() - w) / 2, (info.height() - h) / 2);
     let mut out = info.clone();
-    out.width = w;
-    out.height = h;
-    let px = info.row_bytes() / info.width as usize;
+    out.set_dimensions(w, h);
+    let px = info.row_bytes() / info.width() as usize;
     let rb = out.row_bytes();
     let mut v = Vec::with_capacity(rb * h as usize);
     for y in y0..y0 + h {
@@ -163,18 +162,18 @@ fn load_and_convert(a: &args::EncodeArgs, input: Vec<u8>) -> Result<Converted, S
             };
             let mut info = ImageInfo::new(out.info.width, out.info.height, channels, sample);
             if let Some(c) = out.info.cicp {
-                info.cicp = Cicp {
+                info.set_cicp(Cicp {
                     color_primaries: c.color_primaries,
                     transfer_characteristics: c.transfer_characteristics,
                     matrix_coefficients: c.matrix_coefficients,
                     full_range: c.full_range,
-                };
+                });
             }
             let meta = {
                 let mut _m = Metadata::default();
-                _m.icc = out.info.icc_profile;
-                _m.exif = out.info.exif;
-                _m.xmp = out.info.xmp;
+                _m.set_icc(out.info.icc_profile);
+                _m.set_exif(out.info.exif);
+                _m.set_xmp(out.info.xmp);
                 _m
             };
             (
@@ -203,7 +202,7 @@ fn load_and_convert(a: &args::EncodeArgs, input: Vec<u8>) -> Result<Converted, S
         // A single value applies to every channel (the UI form offers one
         // number); a list must name each channel of the *converted* format.
         let bits = if bits.len() == 1 {
-            vec![bits[0]; info.channels.count()]
+            vec![bits[0]; info.channels().count()]
         } else {
             bits.clone()
         };
@@ -211,13 +210,13 @@ fn load_and_convert(a: &args::EncodeArgs, input: Vec<u8>) -> Result<Converted, S
             .with_significant_bits(&bits)
             .map_err(|e| format!("sbits: {e}"))?;
     }
-    info.alpha_mode = if a.premultiplied {
+    info.set_alpha_mode(if a.premultiplied {
         imij::AlphaMode::Premultiplied
     } else {
         imij::AlphaMode::Straight
-    };
+    });
     if let Some(cicp) = a.cicp {
-        info.cicp = cicp;
+        info.set_cicp(cicp);
     }
     Ok(Converted {
         pixels,
@@ -247,10 +246,10 @@ fn encode_cmd(argv: &[String]) -> Result<(), String> {
     eprintln!(
         "{{\"input\":\"{}\",\"format\":\"{:?}x{:?}\",\"w\":{},\"h\":{},\"in_bytes\":{},\"bitmap_bytes\":{},\"out_bytes\":{},\"ratio\":{:.4},\"encode_ms\":{ms:.2},\"mode\":\"{}\"}}",
         c.src_desc,
-        c.info.channels,
-        c.info.sample,
-        c.info.width,
-        c.info.height,
+        c.info.channels(),
+        c.info.sample(),
+        c.info.width(),
+        c.info.height(),
         c.src_len,
         c.pixels.len(),
         out.len(),
@@ -287,7 +286,10 @@ fn convert_raw_cmd(argv: &[String]) -> Result<(), String> {
     let c = load_and_convert(&a, input)?;
     eprintln!(
         "{{\"format\":\"{:?}x{:?}\",\"w\":{},\"h\":{}}}",
-        c.info.channels, c.info.sample, c.info.width, c.info.height
+        c.info.channels(),
+        c.info.sample(),
+        c.info.width(),
+        c.info.height()
     );
     stdout_bytes(&c.pixels)
 }
@@ -298,10 +300,10 @@ fn decode_rgba_cmd() -> Result<(), String> {
     let rgba = convert::to_rgba8(&info, &pixels)?;
     eprintln!(
         "{{\"format\":\"{:?}x{:?}\",\"w\":{},\"h\":{},\"note\":\"{}\"}}",
-        info.channels,
-        info.sample,
-        info.width,
-        info.height,
+        info.channels(),
+        info.sample(),
+        info.width(),
+        info.height(),
         convert::TONING_NOTE
     );
     stdout_bytes(&rgba)
@@ -313,7 +315,10 @@ fn decode_raw_cmd() -> Result<(), String> {
     let (info, pixels) = imij::decode(&data).map_err(|e| format!("decode: {e}"))?;
     eprintln!(
         "{{\"format\":\"{:?}x{:?}\",\"w\":{},\"h\":{}}}",
-        info.channels, info.sample, info.width, info.height
+        info.channels(),
+        info.sample(),
+        info.width(),
+        info.height()
     );
     stdout_bytes(&pixels)
 }

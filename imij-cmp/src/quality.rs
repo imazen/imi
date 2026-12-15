@@ -21,12 +21,12 @@ impl WarmScorer {
         crate::rd::check_rgb(&original, width, height)?;
         let mut cv = perceptual::cvvdp_fhd(width, height)?;
         cv.warm_reference(&original)?;
-        let source = fast_ssim2::PixelSlice::new(
+        let source = zenpixels::PixelView::new(
             &original,
             width,
             height,
             width as usize * 3,
-            fast_ssim2::PixelDescriptor::RGB8_SRGB,
+            zenpixels::PixelFormat::RGB8_SRGB,
         )?;
         let ssim = fast_ssim2::Ssimulacra2Reference::new(&source)?;
         let ba = butteraugli::ButteraugliReference::new(
@@ -84,8 +84,8 @@ impl WarmScorer {
             )?;
         }
         let vmaf = perceptual::vmaf_still(original, &decoded, w, h)?;
-        let descriptor = fast_ssim2::PixelDescriptor::RGB8_SRGB;
-        let distorted = fast_ssim2::PixelSlice::new(&decoded, width, height, w * 3, descriptor)?;
+        let descriptor = zenpixels::PixelFormat::RGB8_SRGB;
+        let distorted = zenpixels::PixelView::new(&decoded, width, height, w * 3, descriptor)?;
         let ssim2 = self.ssim.compare(&distorted)?;
         let ba = if maps {
             if self.ba_maps.is_none() {

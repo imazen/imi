@@ -98,7 +98,7 @@ fn main() -> Result<()> {
         None => ImiEncoderConfig::lossless(),
         Some(q) => ImiEncoderConfig::lossy(LossyQuality::JpegQuality(q))
             .with_decode_speed(DecodeSpeed::Fast)
-            .tune_lossy(|t| t.adaptive_partitions = false),
+            .tune_lossy(|t| t.set_adaptive_partitions(false)),
     }
     .with_effort(10.)
     .with_threads(1)
@@ -152,13 +152,13 @@ fn main() -> Result<()> {
             .map(|(i, w, h, bytes)| {
                 let header = imij::header(&bytes)?;
                 if header.coding != imij::Coding::Lossless {
-                    return Err(imij::Error::InvalidInput("source tile must be lossless"));
+                    return Err(imij::Error::InvalidInput("source tile must be lossless").into());
                 }
                 let (info, pixels) = imij::decode(&bytes)?;
-                if (info.width, info.height, info.channels, info.sample)
+                if (info.width(), info.height(), info.channels(), info.sample())
                     != (w, h, Channels::Rgb, SampleType::U8)
                 {
-                    return Err(imij::Error::InvalidInput("source RGB8 tile geometry"));
+                    return Err(imij::Error::InvalidInput("source RGB8 tile geometry").into());
                 }
                 let encoded = config.encode_samples(
                     ImageRef::new(&pixels, info.row_bytes(), &info),
@@ -170,11 +170,11 @@ fn main() -> Result<()> {
                     || reconstructed != info
                     || (quality.is_none() && pixels != bytes)
                 {
-                    return Err(imij::Error::InvalidInput("V4 tile reconstruction"));
+                    return Err(imij::Error::InvalidInput("V4 tile reconstruction").into());
                 }
                 Ok((i, w, h, encoded))
             })
-            .collect::<std::result::Result<Vec<_>, imij::Error>>()?;
+            .collect::<std::result::Result<Vec<_>, imij::At<imij::Error>>>()?;
         for (i, w, h, encoded) in output {
             let mut summary = Summary::default();
             summary.width = w;

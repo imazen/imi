@@ -18,8 +18,22 @@ impl Img {
         self.pixels.len()
     }
     pub fn pixels_count(&self) -> usize {
-        self.info.width as usize * self.info.height as usize
+        self.info.width() as usize * self.info.height() as usize
     }
+}
+
+pub fn with_sample(info: &ImageInfo, sample: SampleType) -> ImageInfo {
+    let mut result = ImageInfo::new(info.width(), info.height(), info.channels(), sample)
+        .with_cicp(info.cicp())
+        .with_alpha_mode(info.alpha_mode());
+    result.set_parametric_cicp(info.parametric_cicp().cloned());
+    let bits = info.significant_bits();
+    if bits != [0; 4] {
+        result = result
+            .with_significant_bits(&bits[..info.channels().count()])
+            .expect("precision supported by destination samples");
+    }
+    result
 }
 
 pub fn load_png(class: &str, path: &Path) -> Result<Img, String> {
@@ -32,7 +46,10 @@ pub fn load_png(class: &str, path: &Path) -> Result<Img, String> {
     .map_err(|e| format!("{}: {e:?}", path.display()))?;
     let w = out.info.width;
     let h = out.info.height;
-    let bytes = out.pixels.copy_to_contiguous_bytes();
+    let bytes = out
+        .pixels
+        .into_vec::<u8>()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     let depth16 = out.info.bit_depth == 16;
     let bpp = bytes.len() / (w as usize * h as usize);
     let nch = if depth16 { bpp / 2 } else { bpp };
@@ -50,12 +67,12 @@ pub fn load_png(class: &str, path: &Path) -> Result<Img, String> {
     };
     let mut info = ImageInfo::new(w, h, channels, sample);
     if let Some(c) = out.info.cicp {
-        info.cicp = Cicp {
+        info.set_cicp(Cicp {
             color_primaries: c.color_primaries,
             transfer_characteristics: c.transfer_characteristics,
             matrix_coefficients: c.matrix_coefficients,
             full_range: c.full_range,
-        };
+        });
     }
     Ok(Img {
         class: class.to_string(),
@@ -150,8 +167,8 @@ pub fn variants(img: &Img) -> Vec<Img> {
         pixels,
         png_bytes: 0,
     };
-    match img.info.sample {
-        SampleType::U16 if img.info.channels == Channels::Rgb => {
+    match img.info.sample() {
+        SampleType::U16 if img.info.channels() == Channels::Rgb => {
             // 10/12-bit in 16-bit containers (from the top bits of the source).
             let shift10 = from_u16s(u16s(&img.pixels).map(|v| (v >> 6) << 6));
             out.push(mk(".pq10msb", "hdr10", img.info.clone(), shift10));
@@ -167,18 +184,16 @@ pub fn variants(img: &Img) -> Vec<Img> {
                 u16s(&img.pixels)
                     .map(|v| f32_to_f16(pq_eotf(v as f32 / 65535.0) * (10000.0 / 203.0))),
             );
-            let mut fi = img.info.clone();
-            fi.sample = SampleType::F16;
-            fi.cicp = Cicp {
+            let mut fi = with_sample(&img.info, SampleType::F16);
+            fi.set_cicp(Cicp {
                 color_primaries: 1,
                 transfer_characteristics: 8,
                 matrix_coefficients: 0,
                 full_range: true,
-            };
+            });
             out.push(mk(".linf16", "hdrf16", fi, lin));
             if std::env::var_os("IMIJ_EXT32").is_some() {
-                let mut i32i = img.info.clone();
-                i32i.sample = SampleType::F32;
+                let i32i = with_sample(&img.info, SampleType::F32);
                 let linf32: Vec<u8> = u16s(&img.pixels)
                     .flat_map(|v| {
                         (pq_eotf(v as f32 / 65535.0) * (10000.0 / 203.0))
@@ -191,7 +206,7 @@ pub fn variants(img: &Img) -> Vec<Img> {
                     .flat_map(|v| (v as f32 / 65535.0).to_bits().to_ne_bytes())
                     .collect();
                 out.push(mk(".f32unorm16", "ext_hdr_f32unorm16", i32i.clone(), un16));
-                i32i.sample = SampleType::U32;
+                let i32i = with_sample(&i32i, SampleType::U32);
                 let sh: Vec<u8> = u16s(&img.pixels)
                     .flat_map(|v| ((v as u32) << 16).to_ne_bytes())
                     .collect();
@@ -199,17 +214,16 @@ pub fn variants(img: &Img) -> Vec<Img> {
             }
         }
         SampleType::U8
-            if img.info.channels == Channels::Rgb && std::env::var_os("IMIJ_EXT32").is_some() =>
+            if img.info.channels() == Channels::Rgb && std::env::var_os("IMIJ_EXT32").is_some() =>
         {
-            let mut fi = img.info.clone();
-            fi.sample = SampleType::F32;
+            let fi = with_sample(&img.info, SampleType::F32);
             let f: Vec<u8> = img
                 .pixels
                 .iter()
                 .flat_map(|&v| (v as f32 / 255.0).to_bits().to_ne_bytes())
                 .collect();
             out.push(mk(".f32unorm8", "ext_photo_f32unorm8", fi.clone(), f));
-            fi.sample = SampleType::U32;
+            let fi = with_sample(&fi, SampleType::U32);
             let u: Vec<u8> = img
                 .pixels
                 .iter()
@@ -217,9 +231,8 @@ pub fn variants(img: &Img) -> Vec<Img> {
                 .collect();
             out.push(mk(".u32rep8", "ext_photo_u32rep8", fi, u));
         }
-        SampleType::U8 if img.info.channels == Channels::Rgba => {
-            let mut fi = img.info.clone();
-            fi.sample = SampleType::U16;
+        SampleType::U8 if img.info.channels() == Channels::Rgba => {
+            let fi = with_sample(&img.info, SampleType::U16);
             let p16 = from_u16s(img.pixels.iter().map(|&v| v as u16 * 257));
             out.push(mk(".x257", "alpha16", fi, p16));
         }

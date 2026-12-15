@@ -93,15 +93,15 @@ impl ExportJob {
     ) -> Result<zenpng::PngEncodeJob, TranscodeError> {
         validate(image, meta)?;
         let mut metadata = zencodec::Metadata::none();
-        if let Some(icc) = &meta.icc {
-            metadata = metadata.with_icc(icc.as_slice());
+        if let Some(icc) = meta.icc() {
+            metadata = metadata.with_icc(icc);
         }
-        if let Some(xmp) = &meta.xmp {
-            metadata = metadata.with_xmp(xmp.as_slice());
+        if let Some(xmp) = meta.xmp() {
+            metadata = metadata.with_xmp(xmp);
         }
-        let orientation = zencodec::Orientation::from_exif(meta.orientation.max(1))
+        let orientation = zencodec::Orientation::from_exif(meta.orientation().max(1))
             .ok_or(Error::Unsupported("PNG orientation"))?;
-        if let Some(exif) = &meta.exif {
+        if let Some(exif) = meta.exif() {
             // Preserve opaque EXIF bytes when its orientation agrees. Rewriting
             // arbitrary camera offsets requires an explicit metadata edit policy.
             let parsed =
@@ -109,20 +109,20 @@ impl ExportJob {
             if parsed.orientation().unwrap_or_default() != orientation {
                 return Err(Error::Unsupported("IMIJ/EXIF orientation disagreement").into());
             }
-            metadata = metadata.with_exif(exif.as_slice());
+            metadata = metadata.with_exif(exif);
         } else if orientation != zencodec::Orientation::Identity {
             let mut exif = Exif::new(TextEncoding::Ascii);
             exif.set_orientation(orientation);
             metadata = metadata.with_exif(exif.to_bytes());
         }
         metadata.orientation = orientation;
-        let cicp = (meta.icc.is_none()).then_some(zencodec::Cicp::new(
-            image.cicp.color_primaries,
-            image.cicp.transfer_characteristics,
-            image.cicp.matrix_coefficients,
-            image.cicp.full_range,
+        let cicp = (meta.icc().is_none()).then_some(zencodec::Cicp::new(
+            image.cicp().color_primaries,
+            image.cicp().transfer_characteristics,
+            image.cicp().matrix_coefficients,
+            image.cicp().full_range,
         ));
-        let clli = meta.content_light_level.map(|v| {
+        let clli = meta.content_light_level().map(|v| {
             [
                 u32::from_be_bytes(v[..4].try_into().unwrap()),
                 u32::from_be_bytes(v[4..].try_into().unwrap()),
@@ -134,7 +134,7 @@ impl ExportJob {
         // names are dropped because the encode changes critical image data.
         let mut side = zenpng::AncillaryPosition::BeforeIdat;
         let mut unknowns = Vec::new();
-        for c in &meta.chunks {
+        for c in meta.chunks() {
             if c.tag == crate::PNG_IDAT_BOUNDARY {
                 side = zenpng::AncillaryPosition::AfterIdat;
             } else if c.tag != *b"cORg" && c.tag[3] & 0x20 != 0 {
@@ -151,7 +151,7 @@ impl ExportJob {
             .with_preserve_transparent_rgb(true)
             .with_cicp(cicp)
             .with_content_light_level_raw(clli)
-            .with_mastering_display_raw(meta.mastering_display)
+            .with_mastering_display_raw(meta.mastering_display())
             .with_unknown_chunks(unknowns);
         let mut job = config
             .job()
@@ -256,15 +256,11 @@ fn png_error(error: impl std::error::Error + Send + Sync + 'static) -> Transcode
 // An explicit IMI ICC describes the stored codes even when the decoded view
 // carries the file header's fallback CICP. Bind that ICC to the PNG input view.
 fn export_format(format: &PixelFormat, meta: &Metadata) -> Result<PixelFormat, TranscodeError> {
-    let Some(icc) = &meta.icc else {
+    let Some(icc) = meta.icc() else {
         return Ok(format.clone());
     };
-    let color = ColorSpace::from_icc(
-        icc.as_slice().into(),
-        format.alpha(),
-        RenderingIntent::default(),
-    )
-    .map_err(png_error)?;
+    let color = ColorSpace::from_icc(icc.into(), format.alpha(), RenderingIntent::default())
+        .map_err(png_error)?;
     PixelFormat::new(format.layout(), color).map_err(png_error)
 }
 
@@ -286,7 +282,7 @@ fn detached<'a>(
 
 fn validate(image: &ImageInfo, meta: &Metadata) -> Result<(), TranscodeError> {
     if !matches!(
-        image.channels,
+        image.channels(),
         imij::Channels::Gray
             | imij::Channels::GrayAlpha
             | imij::Channels::Rgb
@@ -294,26 +290,26 @@ fn validate(image: &ImageInfo, meta: &Metadata) -> Result<(), TranscodeError> {
     ) {
         return Err(Error::Unsupported("PNG cannot store native CMYK or Oklab").into());
     }
-    if !matches!(image.sample, SampleType::U8 | SampleType::U16)
-        || (image.alpha_mode != imij::AlphaMode::Straight)
-        || (0..image.channels.count())
-            .any(|c| image.channel_bits(c) != Some((image.sample.bytes() * 8) as u8))
+    if !matches!(image.sample(), SampleType::U8 | SampleType::U16)
+        || (image.alpha_mode() != imij::AlphaMode::Straight)
+        || (0..image.channels().count())
+            .any(|c| image.channel_bits(c) != Some((image.sample().bytes() * 8) as u8))
     {
         return Err(
             Error::Unsupported("PNG export requires full-range straight U8/U16 samples").into(),
         );
     }
-    if image.cicp.matrix_coefficients != 0 || !image.cicp.full_range {
+    if image.cicp().matrix_coefficients != 0 || !image.cicp().full_range {
         return Err(Error::Unsupported("PNG CICP matrix/range").into());
     }
-    if meta.mastering_display.is_some() && meta.icc.is_some() {
+    if meta.mastering_display().is_some() && meta.icc().is_some() {
         return Err(Error::Unsupported("PNG mastering display requires authoritative CICP").into());
     }
-    if meta.diffuse_white.is_some() {
+    if meta.diffuse_white().is_some() {
         return Err(Error::Unsupported("explicit diffuse white has no PNG carrier").into());
     }
-    if meta.gain_map.is_some()
-        || meta.chunks.iter().any(|c| {
+    if meta.gain_map().is_some()
+        || meta.chunks().iter().any(|c| {
             // The `idat` boundary marker and `cORg` provenance are
             // IMI-internal; unsafe-to-copy ancillary names are dropped
             // across the re-encode. Any other chunk must be a legal
@@ -332,7 +328,7 @@ fn validate(image: &ImageInfo, meta: &Metadata) -> Result<(), TranscodeError> {
     // superseded carriers into PNG, where they could change precedence.
     meta.color_origin()?;
     if meta
-        .xmp
+        .xmp()
         .as_ref()
         .is_some_and(|bytes| std::str::from_utf8(bytes).is_err())
     {

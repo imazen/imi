@@ -8,17 +8,17 @@ publish = false
 [workspace]
 
 [dependencies]
-imij = { path = "../../imij" }
+imij = { version = "0.1.0", path = "../../imij" }
 zenpng = { version = "0.2.0", default-features = false }
 
 enough = "0.4.4"
 how-far = "0.1"
-zencodec = { version = "0.2", default-features = false }
-zenmeta = { version = "0.1", default-features = false }
-zenpixels = { version = "0.6", default-features = false }
+zencodec = { version = "0.2.0", default-features = false }
+zenmeta = { version = "0.1.0", default-features = false }
+zenpixels = { version = "0.6.0", default-features = false }
 
 [dev-dependencies]
-zenpixels-convert = { version = "0.6", default-features = false }
+zenpixels-convert = { version = "0.6.1", default-features = false }
 png = "0.18.1"
 imgref = "1.12.3"
 rgb = "0.8.53"

@@ -130,18 +130,18 @@ pub fn encode(
     let mut cfg = imij::ImiEncoderConfig::lossy(90.0);
     cfg = cfg.with_quality(quality);
     cfg = cfg.tune_lossy(|t| {
-        t.color = color;
+        t.set_color(color);
     });
     cfg = cfg.with_threads(6);
     cfg = cfg.tune_lossy(|t| {
-        t.stripe_block_rows = 1;
+        t.set_stripe_block_rows(1);
     });
     cfg = cfg.tune_lossy(|t| {
-        t.entropy = LossyEntropy::RunLevel;
+        t.set_entropy(LossyEntropy::RunLevel);
     });
     cfg = cfg.with_column_groups(Some(0));
     cfg = cfg.tune_lossy(|t| {
-        t.lab.lf_pred = 0;
+        t.lab_mut().lf_pred = 0;
     });
     let inner = if enabled {
         let mut planes = chroma_lab::planes(rgb, stride, width, height, color)?;
@@ -157,7 +157,11 @@ pub fn encode(
                         planes[channel][(by * 8 + i / 8) * pw + bx * 8 + i % 8]
                     });
                     let forward = chroma_lab::forward8(&block);
-                    let quantized = chroma_lab::quantize8(&forward, &steps[channel], cfg.round);
+                    let quantized = chroma_lab::quantize8(
+                        &forward,
+                        &steps[channel],
+                        cfg.lossy_tuning().unwrap().round(),
+                    );
                     coefficients[offset + channel * 64..offset + (channel + 1) * 64]
                         .copy_from_slice(&quantized);
                 }
@@ -169,7 +173,8 @@ pub fn encode(
         cfg.encode_samples(
             imij::ImageRef::new(rgb, stride, &info),
             &Metadata::default(),
-        )?
+        )
+        .map_err(|e| e.decompose().0)?
     };
     let len = inner
         .len()
@@ -205,16 +210,16 @@ fn profile(wrapper: &[u8]) -> Result<Profile<'_>, Error> {
         return Err(Error::Corrupt("Gaborish lab flags"));
     }
     let inner = &wrapper[HEADER_BYTES..];
-    let header = imij::header(inner)?;
+    let header = imij::header(inner).map_err(|e| e.decompose().0)?;
     let info = header.info;
-    let width = info.width as usize;
-    let height = info.height as usize;
+    let width = info.width() as usize;
+    let height = info.height() as usize;
     let (_, _, pw, ph, pixels) = chroma_lab::checked_geometry(width, height)?;
     if header.coding != Coding::Lossy
-        || info.channels != Channels::Rgb
-        || info.sample != SampleType::U8
-        || info.cicp != imij::Cicp::SRGB
-        || (info.alpha_mode == imij::AlphaMode::Premultiplied)
+        || info.channels() != Channels::Rgb
+        || info.sample() != SampleType::U8
+        || info.cicp() != imij::Cicp::SRGB
+        || (info.alpha_mode() == imij::AlphaMode::Premultiplied)
         || header.orientation != 1
     {
         return Err(Error::Unsupported("Gaborish lab requires RGB8 sRGB"));
@@ -258,8 +263,8 @@ fn reconstruct(p: &Profile<'_>) -> Result<PaddedPlanes, Error> {
         }
     }
     Ok(PaddedPlanes {
-        width: p.info.width as usize,
-        height: p.info.height as usize,
+        width: p.info.width() as usize,
+        height: p.info.height() as usize,
         padded_width: p.pw,
         padded_height: p.ph,
         stride: p.pw,
@@ -278,11 +283,11 @@ pub fn pre_gaborish_planes(wrapper: &[u8]) -> Result<PaddedPlanes, Error> {
 /// profile. Header-only geometry validation precedes nested entropy parsing.
 pub fn decode(wrapper: &[u8]) -> Result<RgbImage, Error> {
     let p = profile(wrapper)?;
-    let width = p.info.width as usize;
-    let height = p.info.height as usize;
+    let width = p.info.width() as usize;
+    let height = p.info.height() as usize;
     let stride = width.checked_mul(3).ok_or(Error::TooLarge)?;
     if !p.enabled {
-        let (decoded_info, pixels) = imij::decode(p.inner)?;
+        let (decoded_info, pixels) = imij::decode(p.inner).map_err(|e| e.decompose().0)?;
         if decoded_info != p.info {
             return Err(Error::Corrupt("Gaborish lab decoded geometry"));
         }

@@ -112,10 +112,10 @@ impl RangePyramid {
             );
             let edge_aligned = role == ImageViewRole::Original
                 || ViewRegistration::resized(
-                    original.width,
-                    original.height,
-                    info.width,
-                    info.height,
+                    original.width(),
+                    original.height(),
+                    info.width(),
+                    info.height(),
                 )
                 .ok()
                 .is_some_and(|expected| registration == Some(expected));
@@ -175,7 +175,7 @@ impl RangePyramid {
     ) -> Result<usize, JsError> {
         let rect = region_rect(x, y, width, height)?;
         let info = self.reader.view_info(id).map_err(super::js_err)?;
-        if info.channels != imij::Channels::Rgb || info.sample != imij::SampleType::U8 {
+        if info.channels() != imij::Channels::Rgb || info.sample() != imij::SampleType::U8 {
             return Err(JsError::new("native range viewer requires RGB8"));
         }
         let stride = width as usize * 3;

@@ -14,10 +14,10 @@ use rayon::prelude::*;
 use corpus::Img;
 
 fn qoi_size(img: &Img) -> Option<usize> {
-    if img.info.sample != SampleType::U8 {
+    if img.info.sample() != SampleType::U8 {
         return None;
     }
-    let layout = match img.info.channels {
+    let layout = match img.info.channels() {
         Channels::Rgb => zenbitmaps::PixelLayout::Rgb8,
         Channels::Rgba => zenbitmaps::PixelLayout::Rgba8,
         Channels::Gray => {
@@ -25,8 +25,8 @@ fn qoi_size(img: &Img) -> Option<usize> {
             let rgb: Vec<u8> = img.pixels.iter().flat_map(|&v| [v, v, v]).collect();
             return zenbitmaps::encode_qoi(
                 &rgb,
-                img.info.width,
-                img.info.height,
+                img.info.width(),
+                img.info.height(),
                 zenbitmaps::PixelLayout::Rgb8,
                 enough::Unstoppable,
             )
@@ -41,19 +41,20 @@ fn qoi_size(img: &Img) -> Option<usize> {
                 .collect();
             return zenbitmaps::encode_qoi(
                 &rgba,
-                img.info.width,
-                img.info.height,
+                img.info.width(),
+                img.info.height(),
                 zenbitmaps::PixelLayout::Rgba8,
                 enough::Unstoppable,
             )
             .ok()
             .map(|v| v.len());
         }
+        _ => return None,
     };
     zenbitmaps::encode_qoi(
         &img.pixels,
-        img.info.width,
-        img.info.height,
+        img.info.width(),
+        img.info.height(),
         layout,
         enough::Unstoppable,
     )
@@ -198,7 +199,11 @@ fn cmd_sizes(manifest: &str, filter: Option<&str>, out_path: &str) {
                         .collect();
                     eprintln!(
                         "{} {} {}x{} {:?}",
-                        im.class, im.name, im.info.width, im.info.height, maps
+                        im.class,
+                        im.name,
+                        im.info.width(),
+                        im.info.height(),
+                        maps
                     );
                     (
                         im.class.clone(),
@@ -559,7 +564,7 @@ fn cmd_labprof(path: &str, coder: &str, iters: usize) {
         run_min: 4,
         max_ctx: 4,
         cross: true,
-        color_slots: im.info.channels.color_count(),
+        color_slots: im.info.channels().color_count(),
     };
     let enc = lab::encode(&st, a.slot_bits(), cfg);
     let mut outs: Vec<Vec<Vec<u16>>> = st
@@ -569,8 +574,8 @@ fn cmd_labprof(path: &str, coder: &str, iters: usize) {
     // QOI reference on the same image.
     let qoi = zenbitmaps::encode_qoi(
         &im.pixels,
-        im.info.width,
-        im.info.height,
+        im.info.width(),
+        im.info.height(),
         zenbitmaps::PixelLayout::Rgb8,
         enough::Unstoppable,
     )
@@ -697,7 +702,7 @@ fn cmd_ransprof(path: &str, iters: usize) {
     let enc = lab_rans::encode(
         &st,
         a.slot_bits(),
-        im.info.channels.color_count(),
+        im.info.channels().color_count(),
         10,
         4,
         2,
@@ -720,7 +725,7 @@ fn cmd_ransprof(path: &str, iters: usize) {
     let px = im.pixels_count() as f64;
     let mode = std::env::var("IMIJ_MODE").unwrap_or_default();
     if mode == "rice" {
-        let renc = imij::lab_rice::encode(&st, a.slot_bits(), im.info.channels.color_count());
+        let renc = imij::lab_rice::encode(&st, a.slot_bits(), im.info.channels().color_count());
         let mut o: Vec<Vec<Vec<u16>>> = st
             .iter()
             .map(|s| s.u.iter().map(|v| vec![0u16; v.len()]).collect())
@@ -750,8 +755,8 @@ fn cmd_ransprof(path: &str, iters: usize) {
     if mode == "qoi" {
         let qoi = zenbitmaps::encode_qoi(
             &im.pixels,
-            im.info.width,
-            im.info.height,
+            im.info.width(),
+            im.info.height(),
             zenbitmaps::PixelLayout::Rgb8,
             enough::Unstoppable,
         )
@@ -882,14 +887,24 @@ fn cmd_v1(manifest: &str, filter: Option<&str>, iters: usize) {
         for im in imgs {
             let mut vcfg = imij::ImiEncoderConfig::default();
             if let Ok(k) = std::env::var("IMIJ_K") {
-                vcfg = vcfg.tune_lossless(|t| { t.k_low = k.parse().unwrap(); });
-                vcfg = vcfg.tune_lossless(|t| { t.k_high = t.k_low; });
+                vcfg = vcfg.tune_lossless(|t| {
+                    t.set_k_low(k.parse().unwrap());
+                });
+                vcfg = vcfg.tune_lossless(|t| {
+                    t.set_k_high(t.k_low());
+                });
             }
             if std::env::var_os("IMIJ_NOCROSS").is_some() {
-                vcfg = vcfg.tune_lossless(|t| { t.ctx_cross = false; });
+                vcfg = vcfg.tune_lossless(|t| {
+                    t.set_ctx_cross(false);
+                });
             }
-            let enc = vcfg.encode_samples(imij::ImageRef::new(&im.pixels, im.info.row_bytes(), &im.info), &Metadata::default())
-            .unwrap();
+            let enc = vcfg
+                .encode_samples(
+                    imij::ImageRef::new(&im.pixels, im.info.row_bytes(), &im.info),
+                    &Metadata::default(),
+                )
+                .unwrap();
             let (_, dec) = imij::decode(&enc).unwrap();
             assert!(dec == im.pixels, "roundtrip mismatch {}", im.name);
             let mut buf = vec![0u8; im.pixels.len()];
@@ -898,17 +913,18 @@ fn cmd_v1(manifest: &str, filter: Option<&str>, iters: usize) {
             });
             let (qsz, t_q) = match qoi_size(&im) {
                 Some(_)
-                    if im.info.channels == Channels::Rgb || im.info.channels == Channels::Rgba =>
+                    if im.info.channels() == Channels::Rgb
+                        || im.info.channels() == Channels::Rgba =>
                 {
-                    let layout = if im.info.channels == Channels::Rgb {
+                    let layout = if im.info.channels() == Channels::Rgb {
                         zenbitmaps::PixelLayout::Rgb8
                     } else {
                         zenbitmaps::PixelLayout::Rgba8
                     };
                     let q = zenbitmaps::encode_qoi(
                         &im.pixels,
-                        im.info.width,
-                        im.info.height,
+                        im.info.width(),
+                        im.info.height(),
                         layout,
                         enough::Unstoppable,
                     )
@@ -982,10 +998,10 @@ fn cmd_tiny(manifest: &str, filter: Option<&str>) {
         let Ok(img) = corpus::load_png(class, Path::new(path)) else {
             continue;
         };
-        if img.info.sample != SampleType::U8 || img.info.channels.color_count() != 3 {
+        if img.info.sample() != SampleType::U8 || img.info.channels().color_count() != 3 {
             continue;
         }
-        let (w, h) = (img.info.width as usize, img.info.height as usize);
+        let (w, h) = (img.info.width() as usize, img.info.height() as usize);
         let bpp = img.info.bytes_per_pixel();
         for &s in &sizes {
             if s > w || s > h {
@@ -997,10 +1013,13 @@ fn cmd_tiny(manifest: &str, filter: Option<&str>) {
                 px.extend_from_slice(&img.pixels[(y * w + x0) * bpp..(y * w + x0 + s) * bpp]);
             }
             let mut info = img.info.clone();
-            info.width = s as u32;
-            info.height = s as u32;
-            let z = imij::ImiEncoderConfig::default().encode_samples(imij::ImageRef::new(&px, s * bpp, &info), &Metadata::default())
-            .unwrap();
+            info.set_dimensions(s as u32, s as u32);
+            let z = imij::ImiEncoderConfig::default()
+                .encode_samples(
+                    imij::ImageRef::new(&px, s * bpp, &info),
+                    &Metadata::default(),
+                )
+                .unwrap();
             let layout = if bpp == 3 {
                 zenbitmaps::PixelLayout::Rgb8
             } else {
@@ -1040,8 +1059,13 @@ fn cmd_dump(path: &str, class: &str, dir: &str) {
         .map(|v| v.parse().unwrap())
         .unwrap_or(1);
     for im in imgs {
-        let enc = imij::ImiEncoderConfig::default().with_threads(threads).encode_samples(imij::ImageRef::new(&im.pixels, im.info.row_bytes(), &im.info), &Metadata::default())
-        .unwrap();
+        let enc = imij::ImiEncoderConfig::default()
+            .with_threads(threads)
+            .encode_samples(
+                imij::ImageRef::new(&im.pixels, im.info.row_bytes(), &im.info),
+                &Metadata::default(),
+            )
+            .unwrap();
         let out = format!("{dir}/{}.imi", im.name);
         std::fs::write(&out, &enc).unwrap();
         println!("{out} {} bytes", enc.len());
@@ -1052,7 +1076,7 @@ fn cmd_dump(path: &str, class: &str, dir: &str) {
 fn cmd_decprof(path: &str, iters: usize, threads: usize) {
     let data = std::fs::read(path).unwrap();
     let (info, _) = imij::decode(&data).unwrap();
-    let mut buf = vec![0u8; info.row_bytes() * info.height as usize];
+    let mut buf = vec![0u8; info.row_bytes() * info.height() as usize];
     let t = time_best(iters, || {
         imij::decode_into_threads(&data, &mut buf, info.row_bytes(), threads).unwrap();
     });
@@ -1078,18 +1102,27 @@ fn cmd_encspeed(manifest: &str, filter: Option<&str>) {
             .ok()
             .map(|v| v.parse().unwrap())
             .unwrap_or(10.0);
-        let cfg = imij::ImiEncoderConfig::default().with_threads(threads).with_effort(effort);
-        let size = cfg.encode_samples(imij::ImageRef::new(&im.pixels, im.info.row_bytes(), &im.info), &Metadata::default())
-        .unwrap()
-        .len();
+        let cfg = imij::ImiEncoderConfig::default()
+            .with_threads(threads)
+            .with_effort(effort);
+        let size = cfg
+            .encode_samples(
+                imij::ImageRef::new(&im.pixels, im.info.row_bytes(), &im.info),
+                &Metadata::default(),
+            )
+            .unwrap()
+            .len();
         print!("{:.3} bpp  ", size as f64 * 8.0 / im.pixels_count() as f64);
         let t = time_best(2, || {
             std::hint::black_box(
-                cfg.encode_samples(imij::ImageRef::new(&im.pixels, im.info.row_bytes(), &im.info), &Metadata::default())
+                cfg.encode_samples(
+                    imij::ImageRef::new(&im.pixels, im.info.row_bytes(), &im.info),
+                    &Metadata::default(),
+                )
                 .unwrap(),
             );
         });
-        let layout = if im.info.channels == Channels::Rgb {
+        let layout = if im.info.channels() == Channels::Rgb {
             zenbitmaps::PixelLayout::Rgb8
         } else {
             zenbitmaps::PixelLayout::Rgba8
@@ -1098,8 +1131,8 @@ fn cmd_encspeed(manifest: &str, filter: Option<&str>) {
             std::hint::black_box(
                 zenbitmaps::encode_qoi(
                     &im.pixels,
-                    im.info.width,
-                    im.info.height,
+                    im.info.width(),
+                    im.info.height(),
                     layout,
                     enough::Unstoppable,
                 )
@@ -1144,32 +1177,44 @@ fn cmd_pyramid(manifest: &str, filter: Option<&str>) {
         .par_iter()
         .filter_map(|(class, path)| {
             let im = corpus::load_png(class, Path::new(path)).ok()?;
-            if im.info.sample != SampleType::U8 || im.info.channels != Channels::Rgb {
+            if im.info.sample() != SampleType::U8 || im.info.channels() != Channels::Rgb {
                 return None;
             }
-            let (w, h) = (im.info.width as usize, im.info.height as usize);
+            let (w, h) = (im.info.width() as usize, im.info.height() as usize);
             let (bw, bh) = (w.div_ceil(2), h.div_ceil(2));
             let rc = zenresize::ResizeConfig::builder(w as u32, h as u32, bw as u32, bh as u32)
                 .filter(zenresize::Filter::Mitchell)
-                .format(zenresize::PixelDescriptor::RGB8_SRGB)
+                .format(zenresize::PixelFormat::RGB8_SRGB)
                 .build();
             let base = zenresize::Resizer::new(&rc).resize(&im.pixels);
             let mut binfo = im.info.clone();
-            binfo.width = bw as u32;
-            binfo.height = bh as u32;
+            binfo.set_dimensions(bw as u32, bh as u32);
             let cfg = imij::ImiEncoderConfig::default();
-            let plain = cfg.encode_samples(imij::ImageRef::new(&im.pixels, im.info.row_bytes(), &im.info), &Metadata::default())
-            .unwrap()
-            .len();
-            let base_sz =
-                cfg.encode_samples(imij::ImageRef::new(&base, binfo.row_bytes(), &binfo), &Metadata::default())
-                    .unwrap()
-                    .len();
+            let plain = cfg
+                .encode_samples(
+                    imij::ImageRef::new(&im.pixels, im.info.row_bytes(), &im.info),
+                    &Metadata::default(),
+                )
+                .unwrap()
+                .len();
+            let base_sz = cfg
+                .encode_samples(
+                    imij::ImageRef::new(&base, binfo.row_bytes(), &binfo),
+                    &Metadata::default(),
+                )
+                .unwrap()
+                .len();
             let guide = upsample2x(&base, bw, bh, w, h);
-            let gcfg = imij::ImiEncoderConfig::default().tune_lossless(|t| { t.guide = Some(std::sync::Arc::new(guide)); });
-            let guided = gcfg.encode_samples(imij::ImageRef::new(&im.pixels, im.info.row_bytes(), &im.info), &Metadata::default())
-            .unwrap()
-            .len();
+            let gcfg = imij::ImiEncoderConfig::default().tune_lossless(|t| {
+                t.set_guide(Some(std::sync::Arc::new(guide)));
+            });
+            let guided = gcfg
+                .encode_samples(
+                    imij::ImageRef::new(&im.pixels, im.info.row_bytes(), &im.info),
+                    &Metadata::default(),
+                )
+                .unwrap()
+                .len();
             eprintln!(
                 "{} {} plain {} base {} guided {}",
                 class, im.name, plain, base_sz, guided
@@ -1243,29 +1288,38 @@ fn cmd_squeeze(manifest: &str, filter: Option<&str>) {
         .par_iter()
         .filter_map(|(class, path)| {
             let im = corpus::load_png(class, Path::new(path)).ok()?;
-            if im.info.sample != SampleType::U8 || im.info.channels != Channels::Rgb {
+            if im.info.sample() != SampleType::U8 || im.info.channels() != Channels::Rgb {
                 return None;
             }
-            let (w, h) = (im.info.width as usize, im.info.height as usize);
+            let (w, h) = (im.info.width() as usize, im.info.height() as usize);
             let cfg = imij::ImiEncoderConfig::default();
-            let plain = cfg.encode_samples(imij::ImageRef::new(&im.pixels, im.info.row_bytes(), &im.info), &Metadata::default())
-            .unwrap()
-            .len();
-            let (ll, bands, bw, bh) = squeeze(&im.pixels, w, h);
-            let mut binfo = im.info.clone();
-            binfo.width = bw as u32;
-            binfo.height = bh as u32;
-            let ll_sz = cfg.encode_samples(imij::ImageRef::new(&ll, binfo.row_bytes(), &binfo), &Metadata::default())
+            let plain = cfg
+                .encode_samples(
+                    imij::ImageRef::new(&im.pixels, im.info.row_bytes(), &im.info),
+                    &Metadata::default(),
+                )
                 .unwrap()
                 .len();
-            let mut dinfo = binfo.clone();
-            dinfo.sample = SampleType::U16;
+            let (ll, bands, bw, bh) = squeeze(&im.pixels, w, h);
+            let mut binfo = im.info.clone();
+            binfo.set_dimensions(bw as u32, bh as u32);
+            let ll_sz = cfg
+                .encode_samples(
+                    imij::ImageRef::new(&ll, binfo.row_bytes(), &binfo),
+                    &Metadata::default(),
+                )
+                .unwrap()
+                .len();
+            let dinfo = corpus::with_sample(&binfo, SampleType::U16);
             let det: usize = bands
                 .iter()
                 .map(|b| {
-                    cfg.encode_samples(imij::ImageRef::new(b, dinfo.row_bytes(), &dinfo), &Metadata::default())
-                        .unwrap()
-                        .len()
+                    cfg.encode_samples(
+                        imij::ImageRef::new(b, dinfo.row_bytes(), &dinfo),
+                        &Metadata::default(),
+                    )
+                    .unwrap()
+                    .len()
                 })
                 .sum();
             Some((class.clone(), w * h, [plain, ll_sz, det]))
@@ -1296,7 +1350,7 @@ fn mitchell_half(px: &[u8], w: u32, h: u32) -> (Vec<u8>, u32, u32) {
     let (bw, bh) = (w.div_ceil(2), h.div_ceil(2));
     let rc = zenresize::ResizeConfig::builder(w, h, bw, bh)
         .filter(zenresize::Filter::Mitchell)
-        .format(zenresize::PixelDescriptor::RGB8_SRGB)
+        .format(zenresize::PixelFormat::RGB8_SRGB)
         .build();
     (zenresize::Resizer::new(&rc).resize(px), bw, bh)
 }
@@ -1304,31 +1358,40 @@ fn mitchell_half(px: &[u8], w: u32, h: u32) -> (Vec<u8>, u32, u32) {
 /// Writes <dir>/<stem>.{full.imi,half.imi,qoi} for an RGB8 PNG.
 fn cmd_serveprep(path: &str, dir: &str) {
     let im = corpus::load_png("x", Path::new(path)).unwrap();
-    assert_eq!(im.info.channels, Channels::Rgb);
+    assert_eq!(im.info.channels(), Channels::Rgb);
     std::fs::create_dir_all(dir).unwrap();
     let cfg = imij::ImiEncoderConfig::default().with_threads(8);
-    let full = cfg.encode_samples(imij::ImageRef::new(&im.pixels, im.info.row_bytes(), &im.info), &Metadata::default())
-    .unwrap();
-    let (half, bw, bh) = mitchell_half(&im.pixels, im.info.width, im.info.height);
+    let full = cfg
+        .encode_samples(
+            imij::ImageRef::new(&im.pixels, im.info.row_bytes(), &im.info),
+            &Metadata::default(),
+        )
+        .unwrap();
+    let (half, bw, bh) = mitchell_half(&im.pixels, im.info.width(), im.info.height());
     let mut hi = im.info.clone();
-    hi.width = bw;
-    hi.height = bh;
-    let halfz = cfg.encode_samples(imij::ImageRef::new(&half, hi.row_bytes(), &hi), &Metadata::default()).unwrap();
+    hi.set_dimensions(bw, bh);
+    let halfz = cfg
+        .encode_samples(
+            imij::ImageRef::new(&half, hi.row_bytes(), &hi),
+            &Metadata::default(),
+        )
+        .unwrap();
     let q = zenbitmaps::encode_qoi(
         &im.pixels,
-        im.info.width,
-        im.info.height,
+        im.info.width(),
+        im.info.height(),
         zenbitmaps::PixelLayout::Rgb8,
         enough::Unstoppable,
     )
     .unwrap();
-    let prev = imij::Preview {
-        pixels: &half,
-        stride: hi.row_bytes(),
-        info: &hi,
-    };
-    let withprev = cfg.encode_samples_with_previews(imij::ImageRef::new(&im.pixels, im.info.row_bytes(), &im.info), &Metadata::default(), &[prev])
-    .unwrap();
+    let prev = imij::ImageRef::packed(&half, &hi);
+    let withprev = cfg
+        .encode_samples_with_previews(
+            imij::ImageRef::new(&im.pixels, im.info.row_bytes(), &im.info),
+            &Metadata::default(),
+            &[prev],
+        )
+        .unwrap();
     let stem = format!("{dir}/{}", im.name);
     std::fs::write(format!("{stem}.withprev.imi"), &withprev).unwrap();
     std::fs::write(format!("{stem}.full.imi"), &full).unwrap();
@@ -1336,8 +1399,8 @@ fn cmd_serveprep(path: &str, dir: &str) {
     std::fs::write(format!("{stem}.qoi"), &q).unwrap();
     println!(
         "{stem}: {}x{} full {} B, half {} B (+{:.1}%), qoi {} B",
-        im.info.width,
-        im.info.height,
+        im.info.width(),
+        im.info.height(),
         full.len(),
         halfz.len(),
         halfz.len() as f64 * 100.0 / full.len() as f64,
@@ -1355,7 +1418,7 @@ fn serve_once(mode: &str, stem: &str, full: &[u8], half: &[u8], qoi: &[u8]) -> u
         }
         "full_resize" => {
             let (info, px) = imij::decode(full).unwrap();
-            let (o, _, _) = mitchell_half(&px, info.width, info.height);
+            let (o, _, _) = mitchell_half(&px, info.width(), info.height());
             o[o.len() / 2] as u64
         }
         "qoi_full_resize" => {
@@ -1375,10 +1438,10 @@ fn serve_once(mode: &str, stem: &str, full: &[u8], half: &[u8], qoi: &[u8]) -> u
         "stream_resize" => {
             let mut d = imij::StreamDecoder::new(full).unwrap();
             let info = d.info().clone();
-            let (bw, bh) = (info.width.div_ceil(2), info.height.div_ceil(2));
-            let rc = zenresize::ResizeConfig::builder(info.width, info.height, bw, bh)
+            let (bw, bh) = (info.width().div_ceil(2), info.height().div_ceil(2));
+            let rc = zenresize::ResizeConfig::builder(info.width(), info.height(), bw, bh)
                 .filter(zenresize::Filter::Mitchell)
-                .format(zenresize::PixelDescriptor::RGB8_SRGB)
+                .format(zenresize::PixelFormat::RGB8_SRGB)
                 .build();
             let mut rs = zenresize::StreamingResize::new(&rc);
             let ol = rs.output_row_len();
@@ -1473,7 +1536,7 @@ fn load_rgb8(manifest: &str, filter: Option<&str>) -> Vec<Img> {
     corpus::load_manifest(manifest, filter)
         .iter()
         .filter_map(|(class, path)| corpus::load_png(class, Path::new(path)).ok())
-        .filter(|i| i.info.channels == Channels::Rgb && i.info.sample == SampleType::U8)
+        .filter(|i| i.info.channels() == Channels::Rgb && i.info.sample() == SampleType::U8)
         .collect()
 }
 
@@ -1516,7 +1579,7 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
                     jq.iter()
                         .map(|&q| {
                             let mut c = mk(Xform::Float, true, Quant::jpeg(q, 2.0));
-                            c = c.tune_lossy(|t| { t.round = r; });
+                            c.round = r;
                             (format!("q{q}"), c)
                         })
                         .collect(),
@@ -1550,7 +1613,7 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
                     qs.iter()
                         .map(|&q| {
                             let mut c = mk(Xform::Float, true, quant(q));
-                            c = c.tune_lossy(|t| { t.color = color; });
+                            c.color = color;
                             (format!("q{q}"), c)
                         })
                         .collect(),
@@ -1583,7 +1646,7 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
                     jq.iter()
                         .map(|&q| {
                             let mut c = mk(Xform::Float, true, Quant::jpeg3(q, [1.0, mx, mb]));
-                            c = c.tune_lossy(|t| { t.color = lossy::Color::Xyb { x_gain: xg }; });
+                            c.color = lossy::Color::Xyb { x_gain: xg };
                             (format!("q{q}"), c)
                         })
                         .collect(),
@@ -1611,7 +1674,7 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
                     jq.iter()
                         .map(|&q| {
                             let mut c = mk(Xform::Float, true, Quant::jpeg3(q, [1.0, mx, mb]));
-                            c = c.tune_lossy(|t| { t.color = lossy::Color::Xyb { x_gain: xg }; });
+                            c.color = lossy::Color::Xyb { x_gain: xg };
                             (format!("q{q}"), c)
                         })
                         .collect(),
@@ -1726,7 +1789,7 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
             ] {
                 for q in [80u32, 90, 95, 98, 100] {
                     let mut c = mk(Xform::Float, true, Quant::jpeg(q, 2.0));
-                    c = c.tune_lossy(|t| { t.color = color; });
+                    c.color = color;
                     let rows: Vec<Vec<f64>> = imgs
                         .par_iter()
                         .map(|im| {
@@ -1845,7 +1908,7 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
             ] {
                 for q in [70u32, 80, 90, 95, 98] {
                     let mut c = mk(Xform::Float, true, Quant::jpeg(q, 2.0));
-                    c = c.tune_lossy(|t| { t.color = color; });
+                    c.color = color;
                     let rows: Vec<Vec<f64>> = imgs
                         .par_iter()
                         .map(|im| {
@@ -1904,7 +1967,7 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
             ] {
                 for q in [50u32, 70, 80, 90, 95, 98] {
                     let mut c = mk(Xform::Float, true, Quant::jpeg(q, 2.0));
-                    c = c.tune_lossy(|t| { t.color = color; });
+                    c.color = color;
                     let rows: Vec<Vec<f64>> = imgs
                         .par_iter()
                         .map(|im| {
@@ -1950,7 +2013,7 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
             ] {
                 for q in [80u32, 90, 95, 98, 100] {
                     let mut c = mk(Xform::Float, true, Quant::jpeg(q, 2.0));
-                    c = c.tune_lossy(|t| { t.color = color; });
+                    c.color = color;
                     let rows: Vec<[f64; 6]> = imgs
                         .par_iter()
                         .map(|im| {
@@ -1999,7 +2062,7 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
             for (name, color) in [("xyb8", lossy::Color::Xyb { x_gain: 8.0 })] {
                 for q in [80u32, 90, 95, 98] {
                     let mut c = mk(Xform::Float, true, Quant::jpeg(q, 1.0));
-                    c = c.tune_lossy(|t| { t.color = color; });
+                    c.color = color;
                     let rows: Vec<Vec<(f64, f64)>> = imgs
                         .par_iter()
                         .map(|im| {
@@ -2049,9 +2112,18 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
                     let mut px = 0usize;
                     let mut secs = 0.0;
                     for img in &imgs {
-                        let c = imij::ImiEncoderConfig::lossy(q).tune_lossy(|t| t.stripe_block_rows = sb);
-                        let enc = c.encode_samples(imij::ImageRef::new(&img.pixels, img.info.width as usize * 3, &img.info), &imij::Metadata::default())
-                        .unwrap();
+                        let c = imij::ImiEncoderConfig::lossy(q)
+                            .tune_lossy(|t| t.set_stripe_block_rows(sb));
+                        let enc = c
+                            .encode_samples(
+                                imij::ImageRef::new(
+                                    &img.pixels,
+                                    img.info.width() as usize * 3,
+                                    &img.info,
+                                ),
+                                &imij::Metadata::default(),
+                            )
+                            .unwrap();
                         secs += time_best(5, || {
                             std::hint::black_box(imij::decode(&enc).unwrap());
                         });
@@ -2071,16 +2143,22 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
             let imgs: Vec<Img> = corpus::load_manifest(manifest, filter)
                 .iter()
                 .filter_map(|(class, path)| corpus::load_png(class, Path::new(path)).ok())
-                .filter(|i| i.info.channels == Channels::Rgb && i.info.sample == SampleType::U16)
+                .filter(|i| {
+                    i.info.channels() == Channels::Rgb && i.info.sample() == SampleType::U16
+                })
                 .collect();
             println!("{} images (16-bit RGB)", imgs.len());
             let px: usize = imgs.iter().map(|i| i.pixels_count()).sum();
             let ll: usize = imgs
                 .iter()
                 .map(|im| {
-                    imij::ImiEncoderConfig::default().encode_samples(imij::ImageRef::new(&im.pixels, im.info.row_bytes(), &im.info), &imij::Metadata::default())
-                    .unwrap()
-                    .len()
+                    imij::ImiEncoderConfig::default()
+                        .encode_samples(
+                            imij::ImageRef::new(&im.pixels, im.info.row_bytes(), &im.info),
+                            &imij::Metadata::default(),
+                        )
+                        .unwrap()
+                        .len()
                 })
                 .sum();
             println!("lossless {:.3} bpp", ll as f64 * 8.0 / px as f64);
@@ -2088,8 +2166,12 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
                 let mut bytes = 0usize;
                 let mut secs = 0.0;
                 for im in &imgs {
-                    let enc = imij::ImiEncoderConfig::lossy(q).encode_samples(imij::ImageRef::new(&im.pixels, im.info.row_bytes(), &im.info), &imij::Metadata::default())
-                    .unwrap();
+                    let enc = imij::ImiEncoderConfig::lossy(q)
+                        .encode_samples(
+                            imij::ImageRef::new(&im.pixels, im.info.row_bytes(), &im.info),
+                            &imij::Metadata::default(),
+                        )
+                        .unwrap();
                     secs += time_best(3, || {
                         std::hint::black_box(imij::decode(&enc).unwrap());
                     });
@@ -2108,7 +2190,9 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
             let imgs: Vec<Img> = corpus::load_manifest(manifest, filter)
                 .iter()
                 .filter_map(|(class, path)| corpus::load_png(class, Path::new(path)).ok())
-                .filter(|i| i.info.channels == Channels::Rgb && i.info.sample == SampleType::U16)
+                .filter(|i| {
+                    i.info.channels() == Channels::Rgb && i.info.sample() == SampleType::U16
+                })
                 .collect();
             let pq_eotf = |e: f64| -> f64 {
                 let (m1, m2, c1, c2, c3) =
@@ -2132,10 +2216,13 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
                             ((pq_eotf(v as f64 / 65535.0) * 10000.0 / 203.0) as f32).to_ne_bytes()
                         })
                         .collect();
-                    let mut info = im.info.clone();
-                    info.sample = SampleType::F32;
-                    let enc = imij::ImiEncoderConfig::lossy(q).encode_samples(imij::ImageRef::new(&lin, info.row_bytes(), &info), &imij::Metadata::default())
-                    .unwrap();
+                    let info = corpus::with_sample(&im.info, SampleType::F32);
+                    let enc = imij::ImiEncoderConfig::lossy(q)
+                        .encode_samples(
+                            imij::ImageRef::new(&lin, info.row_bytes(), &info),
+                            &imij::Metadata::default(),
+                        )
+                        .unwrap();
                     secs += time_best(3, || {
                         std::hint::black_box(imij::decode(&enc).unwrap());
                     });
@@ -2155,7 +2242,9 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
             let imgs: Vec<Img> = corpus::load_manifest(manifest, filter)
                 .iter()
                 .filter_map(|(class, path)| corpus::load_png(class, Path::new(path)).ok())
-                .filter(|i| i.info.channels == Channels::Rgb && i.info.sample == SampleType::U16)
+                .filter(|i| {
+                    i.info.channels() == Channels::Rgb && i.info.sample() == SampleType::U16
+                })
                 .collect();
             let pq_eotf = |e: f64| -> f64 {
                 let (m1, m2, c1, c2, c3) =
@@ -2172,7 +2261,7 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
             for q in [60.0f32, 70.0, 80.0, 90.0, 95.0, 100.0, 104.0, 108.0] {
                 let (mut b16, mut s16, mut bl, mut sl) = (0usize, 0.0, 0usize, 0.0);
                 for im in &imgs {
-                    let (w, h) = (im.info.width as usize, im.info.height as usize);
+                    let (w, h) = (im.info.width() as usize, im.info.height() as usize);
                     let codes: Vec<u16> = im
                         .pixels
                         .chunks_exact(2)
@@ -2183,8 +2272,12 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
                         .map(|&v| pq_eotf(v as f64 / 65535.0) as f32)
                         .collect();
                     // 16-bit PQ path
-                    let e16 = imij::ImiEncoderConfig::lossy(q).encode_samples(imij::ImageRef::new(&im.pixels, im.info.row_bytes(), &im.info), &imij::Metadata::default())
-                    .unwrap();
+                    let e16 = imij::ImiEncoderConfig::lossy(q)
+                        .encode_samples(
+                            imij::ImageRef::new(&im.pixels, im.info.row_bytes(), &im.info),
+                            &imij::Metadata::default(),
+                        )
+                        .unwrap();
                     let (_, d16) = imij::decode(&e16).unwrap();
                     let n16: Vec<f32> = d16
                         .chunks_exact(2)
@@ -2196,14 +2289,17 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
                         .score();
                     b16 += e16.len();
                     // linear path (1.0 = 203 nits)
-                    let mut info = im.info.clone();
-                    info.sample = SampleType::F32;
+                    let info = corpus::with_sample(&im.info, SampleType::F32);
                     let lin: Vec<u8> = nits
                         .iter()
                         .flat_map(|&n| (n / 203.0).to_ne_bytes())
                         .collect();
-                    let el = imij::ImiEncoderConfig::lossy(q).encode_samples(imij::ImageRef::new(&lin, info.row_bytes(), &info), &imij::Metadata::default())
-                    .unwrap();
+                    let el = imij::ImiEncoderConfig::lossy(q)
+                        .encode_samples(
+                            imij::ImageRef::new(&lin, info.row_bytes(), &info),
+                            &imij::Metadata::default(),
+                        )
+                        .unwrap();
                     let (_, dl) = imij::decode(&el).unwrap();
                     let nl: Vec<f32> = dl
                         .chunks_exact(4)
@@ -2232,7 +2328,9 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
             let imgs: Vec<Img> = corpus::load_manifest(manifest, filter)
                 .iter()
                 .filter_map(|(class, path)| corpus::load_png(class, Path::new(path)).ok())
-                .filter(|i| i.info.channels == Channels::Rgb && i.info.sample == SampleType::U16)
+                .filter(|i| {
+                    i.info.channels() == Channels::Rgb && i.info.sample() == SampleType::U16
+                })
                 .collect();
             let pq_nits = |e: f64| -> f64 {
                 let (m1, m2, c1, c2, c3) =
@@ -2259,19 +2357,24 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
                 for color in [imij::LossyColor::YCoCg, imij::LossyColor::Xyb] {
                     let (mut bytes, mut s2, mut zs, mut secs) = (0usize, 0.0, 0.0, 0.0);
                     for im in &imgs {
-                        let (w, h) = (im.info.width, im.info.height);
+                        let (w, h) = (im.info.width(), im.info.height());
                         let mut info = im.info.clone();
-                        info.cicp = imij::Cicp::BT2100_PQ;
-                        let enc = imij::ImiEncoderConfig::lossy(q).tune_lossy(|t| t.color = color).encode_samples(imij::ImageRef::new(&im.pixels, info.row_bytes(), &info), &imij::Metadata::default())
-                        .unwrap();
+                        info.set_cicp(imij::Cicp::BT2100_PQ);
+                        let enc = imij::ImiEncoderConfig::lossy(q)
+                            .tune_lossy(|t| t.set_color(color))
+                            .encode_samples(
+                                imij::ImageRef::new(&im.pixels, info.row_bytes(), &info),
+                                &imij::Metadata::default(),
+                            )
+                            .unwrap();
                         let (_, dec) = imij::decode(&enc).unwrap();
                         secs += time_best(3, || {
                             std::hint::black_box(imij::decode(&enc).unwrap());
                         });
-                        let d = fast_ssim2::PixelDescriptor::RGB16_BT2100_PQ;
-                        let a = fast_ssim2::PixelSlice::new(&im.pixels, w, h, w as usize * 6, d)
-                            .unwrap();
-                        let b = fast_ssim2::PixelSlice::new(&dec, w, h, w as usize * 6, d).unwrap();
+                        let d = zenpixels::PixelFormat::RGB16_BT2100_PQ;
+                        let a =
+                            zenpixels::PixelView::new(&im.pixels, w, h, w as usize * 6, d).unwrap();
+                        let b = zenpixels::PixelView::new(&dec, w, h, w as usize * 6, d).unwrap();
                         s2 += fast_ssim2::compute_ssimulacra2_pu(&a, &b).unwrap();
                         let nits = |p: &[u8]| -> Vec<f32> {
                             p.chunks_exact(2)
@@ -2314,7 +2417,10 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
                 for im in &imgs {
                     let c = imij::ImiEncoderConfig::lossy(q).with_threads(threads);
                     std::hint::black_box(
-                        c.encode_samples(imij::ImageRef::new(&im.pixels, im.info.width as usize * 3, &im.info), &imij::Metadata::default())
+                        c.encode_samples(
+                            imij::ImageRef::new(&im.pixels, im.info.width() as usize * 3, &im.info),
+                            &imij::Metadata::default(),
+                        )
                         .unwrap(),
                     );
                 }
@@ -2363,14 +2469,14 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
             }
             println!("{head}");
             for img in &imgs {
-                let (w, h) = (img.info.width as usize, img.info.height as usize);
+                let (w, h) = (img.info.width() as usize, img.info.height() as usize);
                 let npx = (w * h) as f64;
-                let refslice = fast_ssim2::PixelSlice::new(
+                let refslice = zenpixels::PixelView::new(
                     &img.pixels,
-                    img.info.width,
-                    img.info.height,
+                    img.info.width(),
+                    img.info.height(),
                     w * 3,
-                    fast_ssim2::PixelDescriptor::RGB8_SRGB,
+                    zenpixels::PixelFormat::RGB8_SRGB,
                 )
                 .unwrap();
                 let reference = fast_ssim2::Ssimulacra2Reference::new(&refslice).unwrap();
@@ -2490,7 +2596,7 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
             let rows: Vec<String> = imgs
                 .par_iter()
                 .map(|img| {
-                    let (w, h) = (img.info.width as usize, img.info.height as usize);
+                    let (w, h) = (img.info.width() as usize, img.info.height() as usize);
                     let npx = (w * h) as f64;
                     let ze = lossy::imij_lossy(img, zq, imij::LossyColor::Xyb);
                     let zb = ze.len() as f64 * 8.0 / npx;
@@ -2628,12 +2734,12 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
                 .par_iter()
                 .enumerate()
                 .flat_map(|(ii, img)| {
-                    let refslice = fast_ssim2::PixelSlice::new(
+                    let refslice = zenpixels::PixelView::new(
                         &img.pixels,
-                        img.info.width,
-                        img.info.height,
-                        img.info.width as usize * 3,
-                        fast_ssim2::PixelDescriptor::RGB8_SRGB,
+                        img.info.width(),
+                        img.info.height(),
+                        img.info.width() as usize * 3,
+                        zenpixels::PixelFormat::RGB8_SRGB,
                     )
                     .unwrap();
                     let reference = fast_ssim2::Ssimulacra2Reference::new(&refslice).unwrap();
@@ -2666,7 +2772,9 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
                     for (name, m) in &variants {
                         for &q in qs.iter() {
                             let mut c = imij::ImiEncoderConfig::lossy(q);
-                            c = c.tune_lossy(|t| { t.matrix = *m; });
+                            c = c.tune_lossy(|t| {
+                                t.set_matrix(*m);
+                            });
                             let enc = lossy::imij_lossy_cfg(img, &c);
                             let (_, dec) = imij::decode(&enc).unwrap();
                             add(name, format!("q{q}"), enc.len(), &dec);
@@ -2699,7 +2807,7 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
                 .par_iter()
                 .enumerate()
                 .flat_map(|(ii, img)| {
-                    let w = img.info.width as usize;
+                    let w = img.info.width() as usize;
                     let mut res = Vec::new();
                     for &q in &qs {
                         let mut dec: Vec<(String, Vec<u8>)> = Vec::new();
@@ -2712,7 +2820,8 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
                             ("xyb", imij::LossyColor::Xyb),
                             ("ycocg", imij::LossyColor::YCoCg),
                         ] {
-                            let c = imij::ImiEncoderConfig::lossy(q).tune_lossy(|t| t.color = color);
+                            let c =
+                                imij::ImiEncoderConfig::lossy(q).tune_lossy(|t| t.set_color(color));
                             let e = lossy::imij_lossy_cfg(img, &c);
                             dec.push((format!("imij-{cn}444"), imij::decode(&e).unwrap().1));
                         }
@@ -2804,10 +2913,10 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
             for img in &imgs {
                 let enc = lossy::imij_lossy_cfg(img, &imij::ImiEncoderConfig::lossy(60.0));
                 let dec = imij::decode(&enc).unwrap().1;
-                let (w, h) = (img.info.width, img.info.height);
-                fn slice(p: &[u8], w: u32, h: u32) -> fast_ssim2::PixelSlice<'_> {
-                    let d = fast_ssim2::PixelDescriptor::RGB8_SRGB;
-                    fast_ssim2::PixelSlice::new(p, w, h, w as usize * 3, d).unwrap()
+                let (w, h) = (img.info.width(), img.info.height());
+                fn slice(p: &[u8], w: u32, h: u32) -> zenpixels::PixelView<'_> {
+                    let d = zenpixels::PixelFormat::RGB8_SRGB;
+                    zenpixels::PixelView::new(p, w, h, w as usize * 3, d).unwrap()
                 }
                 let t_s2 = time_best(3, || {
                     let r =
@@ -2876,12 +2985,12 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
                 .par_iter()
                 .enumerate()
                 .flat_map(|(ii, img)| {
-                    let refslice = fast_ssim2::PixelSlice::new(
+                    let refslice = zenpixels::PixelView::new(
                         &img.pixels,
-                        img.info.width,
-                        img.info.height,
-                        img.info.width as usize * 3,
-                        fast_ssim2::PixelDescriptor::RGB8_SRGB,
+                        img.info.width(),
+                        img.info.height(),
+                        img.info.width() as usize * 3,
+                        zenpixels::PixelFormat::RGB8_SRGB,
                     )
                     .unwrap();
                     let reference = fast_ssim2::Ssimulacra2Reference::new(&refslice).unwrap();
@@ -2914,8 +3023,12 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
                     for (name, m) in &variants {
                         for &q in qs.iter() {
                             let mut c = imij::ImiEncoderConfig::lossy(q);
-                            c = c.tune_lossy(|t| { t.channel_mul = Some(*m); });
-                            c = c.tune_lossy(|t| { t.matrix = base_matrix; });
+                            c = c.tune_lossy(|t| {
+                                t.set_channel_mul(Some(*m));
+                            });
+                            c = c.tune_lossy(|t| {
+                                t.set_matrix(base_matrix);
+                            });
                             let enc = lossy::imij_lossy_cfg(img, &c);
                             let (_, dec) = imij::decode(&enc).unwrap();
                             add(name, format!("q{q}"), enc.len(), &dec);
@@ -2949,12 +3062,12 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
                 .par_iter()
                 .enumerate()
                 .flat_map(|(ii, img)| {
-                    let refslice = fast_ssim2::PixelSlice::new(
+                    let refslice = zenpixels::PixelView::new(
                         &img.pixels,
-                        img.info.width,
-                        img.info.height,
-                        img.info.width as usize * 3,
-                        fast_ssim2::PixelDescriptor::RGB8_SRGB,
+                        img.info.width(),
+                        img.info.height(),
+                        img.info.width() as usize * 3,
+                        zenpixels::PixelFormat::RGB8_SRGB,
                     )
                     .unwrap();
                     let reference = fast_ssim2::Ssimulacra2Reference::new(&refslice).unwrap();
@@ -2987,8 +3100,12 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
                     for (name, m) in &variants {
                         for &q in &qs {
                             let mut c = imij::ImiEncoderConfig::lossy(q);
-                            c = c.tune_lossy(|t| { t.aq_gamma = m[0]; });
-                            c = c.tune_lossy(|t| { t.aq_r0 = m[1]; });
+                            c = c.tune_lossy(|t| {
+                                t.set_aq_gamma(m[0]);
+                            });
+                            c = c.tune_lossy(|t| {
+                                t.set_aq_r0(m[1]);
+                            });
                             let enc = lossy::imij_lossy_cfg(img, &c);
                             let (_, dec) = imij::decode(&enc).unwrap();
                             add(name, format!("q{q}"), enc.len(), &dec);
@@ -3008,8 +3125,17 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
                         .par_iter()
                         .map(|im| {
                             let mut c = imij::ImiEncoderConfig::lossy(q);
-                            c = c.tune_lossy(|t| { t.max_ac_tables = nt; });
-                            c.encode_samples(imij::ImageRef::new(&im.pixels, im.info.width as usize * 3, &im.info), &imij::Metadata::default())
+                            c = c.tune_lossy(|t| {
+                                t.set_max_ac_tables(nt);
+                            });
+                            c.encode_samples(
+                                imij::ImageRef::new(
+                                    &im.pixels,
+                                    im.info.width() as usize * 3,
+                                    &im.info,
+                                ),
+                                &imij::Metadata::default(),
+                            )
                             .unwrap()
                             .len()
                         })
@@ -3028,7 +3154,7 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
             ] {
                 for q in [80u32, 90, 95, 98, 100] {
                     let mut c = mk(Xform::Float, true, Quant::jpeg(q, 2.0));
-                    c = c.tune_lossy(|t| { t.color = color; });
+                    c.color = color;
                     let r: Vec<_> = imgs.par_iter().map(|im| lossy::run(im, &c)).collect();
                     let n = r.len() as f64;
                     let mut line = format!(
@@ -3128,7 +3254,7 @@ fn main() {
         Some("lossyenc16pq") => {
             // 16-bit PNG input tagged PQ, encoded lossy (XYB through the PQ transfer).
             let mut img = corpus::load_png("x", Path::new(&args[2])).unwrap();
-            img.info.cicp = imij::Cicp::BT2100_PQ;
+            img.info.set_cicp(imij::Cicp::BT2100_PQ);
             let q: f32 = args[3].parse().unwrap();
             std::fs::write(
                 &args[4],
@@ -3171,10 +3297,10 @@ fn main() {
                 let Ok(img) = corpus::load_png(&class, Path::new(&path)) else {
                     continue;
                 };
-                if img.info.channels != Channels::Rgb || img.info.sample != SampleType::U8 {
+                if img.info.channels() != Channels::Rgb || img.info.sample() != SampleType::U8 {
                     continue;
                 }
-                let (w, h) = (img.info.width as usize, img.info.height as usize);
+                let (w, h) = (img.info.width() as usize, img.info.height() as usize);
                 let key = |i: usize| {
                     let p = &img.pixels[i * 3..i * 3 + 3];
                     (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32
@@ -3212,13 +3338,21 @@ fn main() {
                 let Ok(img) = corpus::load_png(&class, Path::new(&path)) else {
                     continue;
                 };
-                let px = img.info.width as f64 * img.info.height as f64;
+                let px = img.info.width() as f64 * img.info.height() as f64;
                 let mut row = format!("{class}\t{}\t{px}", img.name);
                 let mut cols = Vec::new();
                 for palette in [false, true] {
-                    let cfg = imij::ImiEncoderConfig::default().with_threads(8).tune_lossless(|t| { t.palette = palette; });
-                    let enc = cfg.encode_samples(imij::ImageRef::new(&img.pixels, img.info.row_bytes(), &img.info), &Metadata::default())
-                    .unwrap();
+                    let cfg = imij::ImiEncoderConfig::default()
+                        .with_threads(8)
+                        .tune_lossless(|t| {
+                            t.set_palette(palette);
+                        });
+                    let enc = cfg
+                        .encode_samples(
+                            imij::ImageRef::new(&img.pixels, img.info.row_bytes(), &img.info),
+                            &Metadata::default(),
+                        )
+                        .unwrap();
                     let mut out = vec![0u8; img.pixels.len()];
                     let mut best = f64::MAX;
                     for _ in 0..7 {
@@ -3248,7 +3382,7 @@ fn main() {
             // (global palette, <= 256 colors) coded as lossless Gray8; prints
             // index-plane bytes and palette bytes.
             let img = corpus::load_png("x", Path::new(&args[2])).unwrap();
-            let (w, h) = (img.info.width as usize, img.info.height as usize);
+            let (w, h) = (img.info.width() as usize, img.info.height() as usize);
             let mut cols: Vec<[u8; 3]> = img.pixels.as_chunks::<3>().0.to_vec();
             cols.sort_unstable();
             cols.dedup();
@@ -3267,8 +3401,10 @@ fn main() {
                 .map(|c| idx[c])
                 .collect();
             let info = imij::ImageInfo::new(w as u32, h as u32, Channels::Gray, SampleType::U8);
-            let enc = imij::ImiEncoderConfig::default().with_threads(8).encode_samples(imij::ImageRef::new(&plane, w, &info), &Metadata::default())
-            .unwrap();
+            let enc = imij::ImiEncoderConfig::default()
+                .with_threads(8)
+                .encode_samples(imij::ImageRef::new(&plane, w, &info), &Metadata::default())
+                .unwrap();
             std::fs::write(&args[3], &enc).unwrap();
             println!("{}\t{}\t{}", args[2], enc.len(), cols.len() * 3);
         }
@@ -3281,8 +3417,8 @@ fn main() {
             std::fs::create_dir_all(dir).unwrap();
             let rgb = |path: &str| -> (usize, usize, Vec<u8>) {
                 let img = corpus::load_png("x", Path::new(path)).unwrap();
-                let n = img.info.channels.count();
-                assert!(img.info.sample == SampleType::U8 && n >= 3);
+                let n = img.info.channels().count();
+                assert!(img.info.sample() == SampleType::U8 && n >= 3);
                 let px: Vec<u8> = img
                     .pixels
                     .chunks_exact(n)
@@ -3297,7 +3433,7 @@ fn main() {
                         }
                     })
                     .collect();
-                (img.info.width as usize, img.info.height as usize, px)
+                (img.info.width() as usize, img.info.height() as usize, px)
             };
             let crop = |src: &(usize, usize, Vec<u8>),
                         x0: usize,
@@ -3324,9 +3460,8 @@ fn main() {
                 }
             };
             let photo = rgb("local-scratch/llb-data/2048/png-high/1407.png");
-            let clip = rgb(
-                "imazen-26/9000-lilith-ai-clipart/9007_gen_clipart_boba-tea-cup_1024x1024.png",
-            );
+            let clip =
+                rgb("imazen-26/9000-lilith-ai-clipart/9007_gen_clipart_boba-tea-cup_1024x1024.png");
             let shot = rgb(
                 "imazen-26/8100-lilith-web-screenshots/1440x900/8100_web-screenshots_archive-wayback-search_dpr1_page1_1440x900.png",
             );
@@ -3429,14 +3564,8 @@ fn main() {
                 let info =
                     imij::ImageInfo::new(*w as u32, *h as u32, Channels::Rgb, SampleType::U8);
                 for (cname, coding) in [
-                    (
-                        "ll",
-                        imij::ImiEncoderConfig::default().with_threads(8),
-                    ),
-                    (
-                        "ly",
-                        imij::ImiEncoderConfig::lossy(85.0).with_threads(8),
-                    ),
+                    ("ll", imij::ImiEncoderConfig::default().with_threads(8)),
+                    ("ly", imij::ImiEncoderConfig::lossy(85.0).with_threads(8)),
                 ] {
                     for inter in [false, true] {
                         let mut cfg = imij::FrameConfig::new(coding.clone());
@@ -3471,11 +3600,13 @@ fn main() {
                 .iter()
                 .map(|f| corpus::load_png("x", Path::new(f)).unwrap())
                 .collect();
-            let w: usize = imgs.iter().map(|i| i.info.width as usize).sum();
+            let w: usize = imgs.iter().map(|i| i.info.width() as usize).sum();
             let mut px = Vec::with_capacity(w * rows * 3);
             for y in 0..rows {
                 for i in &imgs {
-                    assert!(i.info.channels == Channels::Rgb && i.info.sample == SampleType::U8);
+                    assert!(
+                        i.info.channels() == Channels::Rgb && i.info.sample() == SampleType::U8
+                    );
                     let rb = i.info.row_bytes();
                     px.extend_from_slice(&i.pixels[y * rb..(y + 1) * rb]);
                 }
@@ -3489,8 +3620,12 @@ fn main() {
                     let mut cfg = imij::ImiEncoderConfig::lossy(85.0).with_threads(8);
                     cfg = cfg.with_column_groups(Some(g));
                     let t = std::time::Instant::now();
-                    let e =
-                        cfg.encode_samples(imij::ImageRef::new(&px, w * 3, &info), &Metadata::default()).unwrap();
+                    let e = cfg
+                        .encode_samples(
+                            imij::ImageRef::new(&px, w * 3, &info),
+                            &Metadata::default(),
+                        )
+                        .unwrap();
                     let ms = t.elapsed().as_secs_f64() * 1e3;
                     std::fs::write(format!("{}_ly_g{g}.imi", args[2]), &e).unwrap();
                     println!(
@@ -3526,16 +3661,23 @@ fn main() {
                             Channels::Rgb,
                             SampleType::U8,
                         );
-                        let e = imij::ImiEncoderConfig::lossy(85.0).with_threads(8).encode_samples(imij::ImageRef::new(&sp, gw * 3, &si), &Metadata::default())
-                        .unwrap();
+                        let e = imij::ImiEncoderConfig::lossy(85.0)
+                            .with_threads(8)
+                            .encode_samples(
+                                imij::ImageRef::new(&sp, gw * 3, &si),
+                                &Metadata::default(),
+                            )
+                            .unwrap();
                         total += e.len();
                         std::fs::write(format!("{}_ly_s{g}_{i:03}.imi", args[2]), &e).unwrap();
                     }
                     println!("{w}x{rows}: lossy strips {g}: {total} B");
                 }
             }
-            let ly = imij::ImiEncoderConfig::lossy(85.0).with_threads(8).encode_samples(imij::ImageRef::new(&px, w * 3, &info), &Metadata::default())
-            .unwrap();
+            let ly = imij::ImiEncoderConfig::lossy(85.0)
+                .with_threads(8)
+                .encode_samples(imij::ImageRef::new(&px, w * 3, &info), &Metadata::default())
+                .unwrap();
             std::fs::write(format!("{}_ly.imi", args[2]), &ly).unwrap();
             println!("{w}x{rows}: lossy {} B", ly.len());
             for g in std::env::var("IMIJ_GROUPS")
@@ -3544,8 +3686,11 @@ fn main() {
             {
                 let g: u32 = g.parse().unwrap();
                 let t = std::time::Instant::now();
-                let ll = imij::ImiEncoderConfig::default().with_threads(8).with_column_groups(Some(g)).encode_samples(imij::ImageRef::new(&px, w * 3, &info), &Metadata::default())
-                .unwrap();
+                let ll = imij::ImiEncoderConfig::default()
+                    .with_threads(8)
+                    .with_column_groups(Some(g))
+                    .encode_samples(imij::ImageRef::new(&px, w * 3, &info), &Metadata::default())
+                    .unwrap();
                 let ms = t.elapsed().as_secs_f64() * 1e3;
                 std::fs::write(format!("{}_ll_g{g}.imi", args[2]), &ll).unwrap();
                 println!(
@@ -3569,16 +3714,22 @@ fn main() {
                 let Ok(img) = corpus::load_png(&class, Path::new(&path)) else {
                     continue;
                 };
-                if img.info.channels != Channels::Rgb || img.info.sample != SampleType::U8 {
+                if img.info.channels() != Channels::Rgb || img.info.sample() != SampleType::U8 {
                     continue;
                 }
                 for q in [30.0f32, 50.0, 70.0, 85.0, 95.0] {
                     let mut row = format!("{class}\t{}\t{q}", img.name);
                     for &m in &modes {
                         let mut cfg = imij::ImiEncoderConfig::lossy(q).with_threads(8);
-                        cfg = cfg.tune_lossy(|t| { t.lab.lf_pred = m; });
-                        let e = cfg.encode_samples(imij::ImageRef::new(&img.pixels, img.info.row_bytes(), &img.info), &Metadata::default())
-                        .unwrap();
+                        cfg = cfg.tune_lossy(|t| {
+                            t.lab_mut().lf_pred = m;
+                        });
+                        let e = cfg
+                            .encode_samples(
+                                imij::ImageRef::new(&img.pixels, img.info.row_bytes(), &img.info),
+                                &Metadata::default(),
+                            )
+                            .unwrap();
                         row += &format!("\t{}", e.len());
                     }
                     println!("{row}");
@@ -3592,8 +3743,8 @@ fn main() {
             let img = corpus::load_png("x", Path::new(&args[2])).unwrap();
             let n: usize = args[3].parse().unwrap();
             let rb = img.info.row_bytes();
-            let h = args.get(5).map_or(img.info.height as usize, |r| {
-                r.parse::<usize>().unwrap().min(img.info.height as usize)
+            let h = args.get(5).map_or(img.info.height() as usize, |r| {
+                r.parse::<usize>().unwrap().min(img.info.height() as usize)
             });
             let mut px = Vec::with_capacity(rb * n * h);
             for y in 0..h {
@@ -3602,10 +3753,10 @@ fn main() {
                 }
             }
             let info = imij::ImageInfo::new(
-                img.info.width * n as u32,
+                img.info.width() * n as u32,
                 h as u32,
-                img.info.channels,
-                img.info.sample,
+                img.info.channels(),
+                img.info.sample(),
             );
             // IMIJ_GROUPS=0,4096,...: lossless only, one file per column
             // group width (OUTPREFIX_ll_gG.imi; 0 = no groups).
@@ -3613,29 +3764,45 @@ fn main() {
                 for g in list.split(',') {
                     let g: u32 = g.parse().unwrap();
                     let t = std::time::Instant::now();
-                    let ll = imij::ImiEncoderConfig::default().with_threads(8).with_column_groups(Some(g)).encode_samples(imij::ImageRef::new(&px, rb * n, &info), &Metadata::default())
-                    .unwrap();
+                    let ll = imij::ImiEncoderConfig::default()
+                        .with_threads(8)
+                        .with_column_groups(Some(g))
+                        .encode_samples(
+                            imij::ImageRef::new(&px, rb * n, &info),
+                            &Metadata::default(),
+                        )
+                        .unwrap();
                     let ms = t.elapsed().as_secs_f64() * 1e3;
                     std::fs::write(format!("{}_ll_g{g}.imi", args[4]), &ll).unwrap();
                     println!(
                         "{}x{} groups {g}: {} B, encode {ms:.0} ms (8 threads)",
-                        info.width,
-                        info.height,
+                        info.width(),
+                        info.height(),
                         ll.len()
                     );
                 }
                 return;
             }
-            let ll = imij::ImiEncoderConfig::default().with_threads(8).encode_samples(imij::ImageRef::new(&px, rb * n, &info), &Metadata::default())
-            .unwrap();
+            let ll = imij::ImiEncoderConfig::default()
+                .with_threads(8)
+                .encode_samples(
+                    imij::ImageRef::new(&px, rb * n, &info),
+                    &Metadata::default(),
+                )
+                .unwrap();
             std::fs::write(format!("{}_ll.imi", args[4]), &ll).unwrap();
-            let ly = imij::ImiEncoderConfig::lossy(85.0).with_threads(8).encode_samples(imij::ImageRef::new(&px, rb * n, &info), &Metadata::default())
-            .unwrap();
+            let ly = imij::ImiEncoderConfig::lossy(85.0)
+                .with_threads(8)
+                .encode_samples(
+                    imij::ImageRef::new(&px, rb * n, &info),
+                    &Metadata::default(),
+                )
+                .unwrap();
             std::fs::write(format!("{}_ly.imi", args[4]), &ly).unwrap();
             println!(
                 "{}x{}: lossless {} B, lossy {} B",
-                info.width,
-                info.height,
+                info.width(),
+                info.height(),
                 ll.len(),
                 ly.len()
             );
@@ -3651,8 +3818,17 @@ fn main() {
             // Lossless with a given stripe height: llenc FILE ROWS OUT
             // (IMIJ_PALETTE=0: no palette stripes).
             let img = corpus::load_png("x", Path::new(&args[2])).unwrap();
-            let enc = imij::ImiEncoderConfig::default().with_threads(8).tune_lossless(|t| { t.stripe_rows = Some(args[3].parse().unwrap()); t.palette = std::env::var("IMIJ_PALETTE").map_or(true, |v| v != "0"); }).encode_samples(imij::ImageRef::new(&img.pixels, img.info.row_bytes(), &img.info), &Metadata::default())
-            .unwrap();
+            let enc = imij::ImiEncoderConfig::default()
+                .with_threads(8)
+                .tune_lossless(|t| {
+                    t.set_stripe_rows(Some(args[3].parse().unwrap()));
+                    t.set_palette(std::env::var("IMIJ_PALETTE").map_or(true, |v| v != "0"));
+                })
+                .encode_samples(
+                    imij::ImageRef::new(&img.pixels, img.info.row_bytes(), &img.info),
+                    &Metadata::default(),
+                )
+                .unwrap();
             std::fs::write(&args[4], enc).unwrap();
         }
         Some("memdec") => {

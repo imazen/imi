@@ -120,7 +120,7 @@ fn encode(codec: &str, raw: &[u8], stride: usize, s: Shape, rows: usize) -> Resu
             imij::ImiEncoderConfig::quick()
                 .with_quick(bits)
                 .with_threads(rayon::current_num_threads())
-                .tune_lossless(|t| t.stripe_rows = Some(rows as u32))
+                .tune_lossless(|t| t.set_stripe_rows(Some(rows as u32)))
                 .encode_samples(
                     imij::ImageRef::new(raw, stride, &info),
                     &imij::Metadata::default(),
@@ -134,7 +134,7 @@ fn encode(codec: &str, raw: &[u8], stride: usize, s: Shape, rows: usize) -> Resu
             imij::ImiEncoderConfig::default()
                 .with_effort(effort)
                 .with_threads(rayon::current_num_threads())
-                .tune_lossless(|t| t.stripe_rows = Some(rows as u32))
+                .tune_lossless(|t| t.set_stripe_rows(Some(rows as u32)))
                 .encode_samples(
                     imij::ImageRef::new(raw, stride, &info),
                     &imij::Metadata::default(),

@@ -30,16 +30,16 @@ required-features = ["encode"]
 
 [dependencies]
 fast-ssim2 = "0.10.1"
-zencodec = { version = "0.2", default-features = false }
-imij = { path = "../../imij" }
-imij-set = { path = "../../imij-set" }
+zencodec = { version = "0.2.0", default-features = false }
+imij = { version = "0.1.0", path = "../../imij" }
+imij-set = { version = "0.1.0", path = "../../imij-set" }
 zenjpeg = { version = "0.9.0", default-features = false, features = ["parallel"] }
 zenpng = { version = "0.2.0", default-features = false }
 zenbitmaps = { version = "0.2.0", default-features = false, features = ["qoi"] }
 enough = "0.4.4"
 tiff = { version = "0.11.3", default-features = false, features = ["deflate", "lzw"] }
 zenresize = "0.4.0"
-zenpixels-convert = { version = "0.6", default-features = false, features = ["std", "cms-moxcms"] }
+zenpixels-convert = { version = "0.6.1", default-features = false, features = ["std", "cms-moxcms"] }
 imgref = "1.12.3"
 rgb = "0.8.53"
 rayon = "1.12.0"

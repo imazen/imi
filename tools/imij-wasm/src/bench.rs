@@ -14,8 +14,8 @@ fn pattern(info: &ImageInfo) -> Vec<u8> {
     // Smooth gradients (compression-realistic) plus a deterministic hash
     // texture; a low-amplitude third channel keeps the lossy path from
     // quantizing to flat blocks.
-    let (w, h) = (info.width, info.height);
-    let mut out = Vec::with_capacity(info.row_bytes() * info.height as usize);
+    let (w, h) = (info.width(), info.height());
+    let mut out = Vec::with_capacity(info.row_bytes() * info.height() as usize);
     for y in 0..h {
         for x in 0..w {
             let r = (x * 255 / w.max(1) + y / 4) & 0xff;
@@ -79,7 +79,8 @@ pub fn emit(argv: &[String]) -> Result<(), String> {
         // explicit SplitHuffman stream is what the portable unpack kernels
         // (and their A/Bs) actually exercise.
         let explicit = |entropy: imij::LossyEntropy, what: &str| -> Result<Vec<u8>, String> {
-            let mut cfg = imij::ImiEncoderConfig::lossy(80.0).tune_lossy(|t| t.entropy = entropy);
+            let mut cfg =
+                imij::ImiEncoderConfig::lossy(80.0).tune_lossy(|t| t.set_entropy(entropy));
             cfg = cfg.with_threads(t);
             cfg.encode_samples(
                 imij::ImageRef::new(&px, info.row_bytes(), &info),

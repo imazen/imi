@@ -53,15 +53,15 @@ pub(crate) fn input_info(cfg: &Value, w: u32, h: u32) -> Result<imij::ImageInfo>
     let (channels, sample, _) = input_layout(input)?;
     let mut info = imij::ImageInfo::new(w, h, channels, sample);
     if input == "u16" && cfg.get("transfer").and_then(Value::as_str) == Some("pq") {
-        info.cicp = imij::Cicp::BT2100_PQ;
+        info.set_cicp(imij::Cicp::BT2100_PQ);
     }
     if input == "f32" {
-        info.cicp = imij::Cicp {
+        info.set_cicp(imij::Cicp {
             color_primaries: 1,
             transfer_characteristics: 8,
             matrix_coefficients: 0,
             full_range: true,
-        };
+        });
     }
     Ok(info)
 }
@@ -184,7 +184,7 @@ fn source(png: &Path, crop: &Path, output: &Path) -> Result<()> {
     }) {
         return Err("source-rgb refuses non-sRGB CICP".into());
     }
-    let pixels = image.pixels.copy_to_contiguous_bytes();
+    let pixels = image.pixels.into_vec::<u8>()?;
     let (sw, sh) = (image.info.width, image.info.height);
     if image.info.bit_depth != 8 {
         return Err("requires RGB8 PNG".into());
@@ -357,7 +357,7 @@ pub(crate) fn center_crop(
 pub(crate) fn decode_cell(cfg: &Value, data: &[u8], w: u32, h: u32) -> Result<Vec<u8>> {
     if cfg["codec"].as_str() == Some("imij") && input_key(cfg)? != "rgb8" {
         let (header, p) = imij::decode(data)?;
-        if header.width != w || header.height != h {
+        if header.width() != w || header.height() != h {
             return Err("IMIJ dimensions mismatch".into());
         }
         let (channels, _, bps) = input_layout(input_key(cfg)?)?;
@@ -405,7 +405,7 @@ pub(crate) fn encode_cell(
             } else {
                 let info = input_info(cfg, w, h)?;
                 check_input(raw, w, h, cfg)?;
-                let stride = w as usize * info.channels.count() * info.sample.bytes();
+                let stride = w as usize * info.channels().count() * info.sample().bytes();
                 (info, stride)
             };
             let pixels: &[u8] = widened.as_deref().unwrap_or(raw);
@@ -427,34 +427,37 @@ pub(crate) fn encode_cell(
                     .with_effort(effort)
                     .with_threads(imij_threads),
             );
-            c.tuning.color = color;
-            c.tuning.entropy = entropy;
-            c.tuning.stripe_block_rows = u32::try_from(
+            c.tuning.set_color(color);
+            c.tuning.set_entropy(entropy);
+            c.tuning.set_stripe_block_rows(u32::try_from(
                 cfg["stripe_block_rows"]
                     .as_u64()
                     .ok_or("stripe rows missing")?,
-            )?;
-            c.tuning.lab.rdoq_lambda = cfg["rdoq_lambda"].as_f64().ok_or("lambda missing")? as f32;
+            )?);
+            c.tuning.lab_mut().rdoq_lambda =
+                cfg["rdoq_lambda"].as_f64().ok_or("lambda missing")? as f32;
             // Lab switches travel with this encode (`LossyConfig::lab`), every
             // one set (at production behaviour unless the cell says otherwise),
             // so cells encoding on other threads at the same time never see
             // them. Never call `imij::lab::set_*` here: those are process-global
             // (benchmarks/raceaudit_2026-10-09; the `no_process_global_lab_switches`
             // test).
-            c.tuning.lab.switches = imij::LossyLabSwitches::defaults();
+            c.tuning.lab_mut().switches = imij::LossyLabSwitches::defaults();
             if cfg["experiment"] == "encoder-ablation" {
                 let (dc_step, dering, dc_nearest) = ablation(cfg)?;
-                c.tuning.lab.switches.dc_step = Some(dc_step);
-                c.tuning.lab.switches.dering = Some(dering);
-                c.tuning.lab.switches.dc_nearest = Some(dc_nearest);
-                c.tuning.lab.trellis = trellis_knob(cfg)?;
+                c.tuning.lab_mut().switches.dc_step = Some(dc_step);
+                c.tuning.lab_mut().switches.dering = Some(dering);
+                c.tuning.lab_mut().switches.dc_nearest = Some(dc_nearest);
+                c.tuning.lab_mut().trellis = trellis_knob(cfg)?;
                 aq_knobs(cfg, &mut c)?;
             }
             if cfg["experiment"] == "subblocks-v2" {
-                c.tuning.channel_layouts = channel_layouts(cfg)?;
-                c.tuning.compact_streams = cfg["compact_streams"]
-                    .as_bool()
-                    .ok_or("compact_streams required")?;
+                c.tuning.set_channel_layouts(channel_layouts(cfg)?);
+                c.tuning.set_compact_streams(
+                    cfg["compact_streams"]
+                        .as_bool()
+                        .ok_or("compact_streams required")?,
+                );
             }
             let data = c.finish().encode_samples(
                 imij::ImageRef::new(pixels, stride, &info),
@@ -653,7 +656,7 @@ fn aq_knobs_check(cfg: &Value, mut c: Option<&mut LossyCell>) -> Result<()> {
             return Err("aq_field_levels and aq_field_cell must be integers".into());
         }
         if let Some(c) = c.as_deref_mut() {
-            c.tuning.lab.aq_field = Some(imij::LossyAqField {
+            c.tuning.lab_mut().aq_field = Some(imij::LossyAqField {
                 strength: strength as f32,
                 levels: levels as u8,
                 cell: cell as u8,
@@ -675,7 +678,7 @@ fn aq_knobs_check(cfg: &Value, mut c: Option<&mut LossyCell>) -> Result<()> {
     if let Some(k) = num("trellis_aq_exp", -4.0, 4.0)?
         && let Some(c) = c.as_deref_mut()
     {
-        c.tuning.lab.switches.trellis_aq_lambda_exp = Some(k as f32);
+        c.tuning.lab_mut().switches.trellis_aq_lambda_exp = Some(k as f32);
     }
     match (num("aq_gamma", -4.0, 4.0)?, num("aq_r0", 0.0, 64.0)?) {
         (Some(g), Some(r0)) => {
@@ -683,8 +686,8 @@ fn aq_knobs_check(cfg: &Value, mut c: Option<&mut LossyCell>) -> Result<()> {
                 return Err("aq_gamma excludes aq_field".into());
             }
             if let Some(c) = c.as_deref_mut() {
-                c.tuning.aq_gamma = g as f32;
-                c.tuning.aq_r0 = r0 as f32;
+                c.tuning.set_aq_gamma(g as f32);
+                c.tuning.set_aq_r0(r0 as f32);
             }
         }
         (None, None) => {}
@@ -713,13 +716,13 @@ fn aq_knobs_check(cfg: &Value, mut c: Option<&mut LossyCell>) -> Result<()> {
     if let Some(r) = num("exact_blocks", 0.0, 64.0)?
         && let Some(c) = c.as_deref_mut()
     {
-        c.tuning.exact_blocks = Some(r as f32);
+        c.tuning.set_exact_blocks(Some(r as f32));
     }
     match cfg.get("trellis_rate").map(Value::as_str) {
         None => {}
         Some(Some("none")) => {
             if let Some(c) = c.as_deref_mut() {
-                c.tuning.lab.switches.trellis_huf_rate = Some(false);
+                c.tuning.lab_mut().switches.trellis_huf_rate = Some(false);
             }
         }
         Some(Some("huf")) => {
@@ -729,7 +732,7 @@ fn aq_knobs_check(cfg: &Value, mut c: Option<&mut LossyCell>) -> Result<()> {
                 );
             }
             if let Some(c) = c.as_deref_mut() {
-                c.tuning.lab.switches.trellis_huf_rate = Some(true);
+                c.tuning.lab_mut().switches.trellis_huf_rate = Some(true);
             }
         }
         _ => return Err("trellis_rate must be huf or none".into()),
@@ -749,12 +752,12 @@ fn aq_knobs_check(cfg: &Value, mut c: Option<&mut LossyCell>) -> Result<()> {
         _ => return Err("table_k_search and table_k_mode exclude each other".into()),
     };
     if let (Some(m), Some(c)) = (mode, c.as_deref_mut()) {
-        c.tuning.lab.switches.table_k_mode = Some(m);
+        c.tuning.lab_mut().switches.table_k_mode = Some(m);
     }
     if let Some(v) = cfg.get("superblocks") {
         let on = v.as_bool().ok_or("superblocks must be a bool")?;
         if let Some(c) = c.as_deref_mut() {
-            c.tuning.lab.switches.superblocks = Some(on);
+            c.tuning.lab_mut().switches.superblocks = Some(on);
         }
     }
     if let Some(v) = cfg.get("superblock_shapes") {
@@ -763,7 +766,7 @@ fn aq_knobs_check(cfg: &Value, mut c: Option<&mut LossyCell>) -> Result<()> {
             .filter(|m| (1..=7).contains(m))
             .ok_or("superblock_shapes must be 1..=7")? as u8;
         if let Some(c) = c.as_deref_mut() {
-            c.tuning.lab.switches.superblock_shapes = Some(m);
+            c.tuning.lab_mut().switches.superblock_shapes = Some(m);
         }
     }
     let mut small = imij::SmallLab::default();
@@ -805,7 +808,7 @@ fn aq_knobs_check(cfg: &Value, mut c: Option<&mut LossyCell>) -> Result<()> {
     if small != imij::SmallLab::default()
         && let Some(c) = c.as_deref_mut()
     {
-        c.tuning.lab.switches.small = Some(Box::new(small));
+        c.tuning.lab_mut().switches.small = Some(Box::new(small));
     }
     if let Some(v) = cfg.get("r19_transform") {
         let t = match v.as_str() {
@@ -818,8 +821,9 @@ fn aq_knobs_check(cfg: &Value, mut c: Option<&mut LossyCell>) -> Result<()> {
             return Err("r19_transform excludes small_transforms".into());
         }
         if let Some(c) = c.as_deref_mut() {
-            c.tuning.channel_layouts =
-                [imij::LossyChannelLayout::new(t, imij::ChannelSampling::Full); 3];
+            c.tuning.set_channel_layouts(
+                [imij::LossyChannelLayout::new(t, imij::ChannelSampling::Full); 3],
+            );
         }
     }
     if let Some(v) = cfg.get("seed_bank") {
@@ -828,7 +832,7 @@ fn aq_knobs_check(cfg: &Value, mut c: Option<&mut LossyCell>) -> Result<()> {
             .filter(|b| *b <= 1)
             .ok_or("seed_bank must be 0 (no seed tables) or 1")?;
         if let Some(c) = c.as_deref_mut() {
-            c.tuning.lab.seed_bank = b;
+            c.tuning.lab_mut().seed_bank = b;
         }
     }
     if let Some(v) = cfg.get("high_quality") {
@@ -852,7 +856,7 @@ fn aq_knobs_check(cfg: &Value, mut c: Option<&mut LossyCell>) -> Result<()> {
             *d = x as f32;
         }
         if let Some(c) = c.as_deref_mut() {
-            c.tuning.lab.switches.trellis_channel_shift = Some(shift);
+            c.tuning.lab_mut().switches.trellis_channel_shift = Some(shift);
         }
     }
     // Lossy 0.4 dequantization knobs (base-table and bias study).
@@ -865,7 +869,7 @@ fn aq_knobs_check(cfg: &Value, mut c: Option<&mut LossyCell>) -> Result<()> {
             return Err("matrix must be 0..=9, 63 or 255".into());
         }
         if let Some(c) = c.as_deref_mut() {
-            c.tuning.matrix = m;
+            c.tuning.set_matrix(m);
         }
     }
     if let Some(v) = cfg.get("channel_mul") {
@@ -882,7 +886,7 @@ fn aq_knobs_check(cfg: &Value, mut c: Option<&mut LossyCell>) -> Result<()> {
             *d = x as f32;
         }
         if let Some(c) = c.as_deref_mut() {
-            c.tuning.channel_mul = Some(m);
+            c.tuning.set_channel_mul(Some(m));
         }
     }
     if let Some(v) = cfg.get("quant_round") {
@@ -891,7 +895,7 @@ fn aq_knobs_check(cfg: &Value, mut c: Option<&mut LossyCell>) -> Result<()> {
             return Err("quant_round out of range or not f32-exact".into());
         }
         if let Some(c) = c.as_deref_mut() {
-            c.tuning.round = x as f32;
+            c.tuning.set_round(x as f32);
         }
     }
     if let Some(v) = cfg.get("explicit_matrix") {
@@ -899,14 +903,14 @@ fn aq_knobs_check(cfg: &Value, mut c: Option<&mut LossyCell>) -> Result<()> {
         let q = cfg["quality"].as_f64().ok_or("quality missing")? as f32;
         let tables = explicit_catalog(name, q)?;
         if let Some(c) = c.as_deref_mut() {
-            c.tuning.lab.switches.explicit_matrix = Some(Box::new(tables));
+            c.tuning.lab_mut().switches.explicit_matrix = Some(Box::new(tables));
         }
     }
     if let Some(v) = cfg.get("recon_bias") {
         let (bias, centroid) = recon_bias_value(v)?;
         if let Some(c) = c.as_deref_mut() {
-            c.tuning.lab.switches.recon_bias = bias;
-            c.tuning.lab.switches.recon_bias_centroid = centroid;
+            c.tuning.lab_mut().switches.recon_bias = bias;
+            c.tuning.lab_mut().switches.recon_bias_centroid = centroid;
         }
     }
     if let Some(v) = cfg.get("u16") {
@@ -959,7 +963,7 @@ fn aq_knobs_check(cfg: &Value, mut c: Option<&mut LossyCell>) -> Result<()> {
             return Err("color_transform excludes u16".into());
         }
         if let Some(c) = c {
-            c.tuning.lab.switches.color_transform = Some(t);
+            c.tuning.lab_mut().switches.color_transform = Some(t);
         }
     }
     Ok(())
@@ -1230,7 +1234,7 @@ pub(crate) fn decode_rgb(codec: &str, data: &[u8], w: u32, h: u32) -> Result<Vec
     let decoded = match codec {
         "imij" => {
             let (header, p) = imij::decode(data)?;
-            if header.width != w || header.height != h {
+            if header.width() != w || header.height() != h {
                 return Err("IMIJ dimensions mismatch".into());
             }
             p
@@ -1239,7 +1243,10 @@ pub(crate) fn decode_rgb(codec: &str, data: &[u8], w: u32, h: u32) -> Result<Vec
         // to 8-bit codes for metrics.
         "imij-u16" => {
             let (header, p) = imij::decode(data)?;
-            if header.width != w || header.height != h || header.sample != imij::SampleType::U16 {
+            if header.width() != w
+                || header.height() != h
+                || header.sample() != imij::SampleType::U16
+            {
                 return Err("IMIJ u16 dimensions/sample mismatch".into());
             }
             p.as_chunks::<2>()
@@ -2130,8 +2137,8 @@ mod preset_tests {
         assert_eq!(input_info(&pq, 8, 8).unwrap().cicp, imij::Cicp::BT2100_PQ);
         let lin = json!({"input":"f32","transfer":"pq"});
         let info = input_info(&lin, 8, 8).unwrap();
-        assert_eq!(info.sample, imij::SampleType::F32);
-        assert_eq!(info.cicp.transfer_characteristics, 8);
+        assert_eq!(info.sample(), imij::SampleType::F32);
+        assert_eq!(info.cicp().transfer_characteristics, 8);
         assert!(check_input(&[0u8; 8 * 8 * 12], 8, 8, &lin).is_ok());
         assert!(check_input(&[0u8; 8 * 8 * 3], 8, 8, &lin).is_err());
     }

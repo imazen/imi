@@ -41,7 +41,7 @@ fn bench(suite: &mut Suite) {
                         &Metadata::default(),
                     )
                     .unwrap();
-                let qoi = match (im.info.sample, im.info.channels) {
+                let qoi = match (im.info.sample(), im.info.channels()) {
                     (SampleType::U8, Channels::Rgb) => Some(zenbitmaps::PixelLayout::Rgb8),
                     (SampleType::U8, Channels::Rgba) => Some(zenbitmaps::PixelLayout::Rgba8),
                     _ => None,
@@ -49,8 +49,8 @@ fn bench(suite: &mut Suite) {
                 .map(|l| {
                     zenbitmaps::encode_qoi(
                         &im.pixels,
-                        im.info.width,
-                        im.info.height,
+                        im.info.width(),
+                        im.info.height(),
                         l,
                         enough::Unstoppable,
                     )

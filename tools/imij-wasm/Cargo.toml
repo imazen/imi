@@ -13,8 +13,8 @@ publish = false
 [dependencies]
 # Shared code-value preview; no color-management machinery.
 garb = { version = "0.2.8", default-features = false }
-imij = { path = "../../imij", features = ["encode", "lab"] }
-zenpixels = { version = "0.6", default-features = false }
+imij = { version = "0.1.0", path = "../../imij", features = ["encode", "lab"] }
+zenpixels = { version = "0.6.0", default-features = false }
 zenpng = "0.2.0"
 enough = "0.4.2"
 # Decode profiling (profile-decode).

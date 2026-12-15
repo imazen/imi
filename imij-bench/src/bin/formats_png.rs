@@ -16,10 +16,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::write(&args[1], &img.pixels)?;
     println!(
         "{} {} {} {}",
-        img.info.width,
-        img.info.height,
-        img.info.channels.count(),
-        match img.info.sample {
+        img.info.width(),
+        img.info.height(),
+        img.info.channels().count(),
+        match img.info.sample() {
             imij::SampleType::U8 => "u8",
             imij::SampleType::U16 => "u16",
             _ => return Err("unexpected PNG sample type".into()),

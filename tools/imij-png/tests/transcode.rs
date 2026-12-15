@@ -82,10 +82,10 @@ fn check(bytes: &[u8]) -> imij_png::TranscodeOutput {
     assert!(result.fallback.is_none());
     let (info, raw) = imij::decode(&result.image).unwrap();
     assert_eq!(
-        (info.width, info.height),
+        (info.width(), info.height()),
         (png.pixels.width(), png.pixels.height())
     );
-    for y in 0..info.height {
+    for y in 0..info.height() {
         let row = png.pixels.row(y).to_vec();
         assert_eq!(
             &raw[y as usize * info.row_bytes()..(y as usize + 1) * info.row_bytes()],
@@ -204,11 +204,11 @@ fn adam7_odd_edges_and_exact_hdr_orientation() {
     let (info, pixels) = imij::decode(&out.image).unwrap();
     assert_eq!(pixels, raw);
     assert!(out.source.interlaced);
-    assert_eq!(info.cicp.transfer_characteristics, 16);
+    assert_eq!(info.cicp().transfer_characteristics, 16);
     let (_, meta) = imij::probe(&out.image).unwrap();
-    assert_eq!(meta.orientation, 6);
-    assert_eq!(meta.content_light_level, Some(cll));
-    assert_eq!(meta.mastering_display, Some(mdcv.try_into().unwrap()));
+    assert_eq!(meta.orientation(), 6);
+    assert_eq!(meta.content_light_level(), Some(cll));
+    assert_eq!(meta.mastering_display(), Some(mdcv.try_into().unwrap()));
 }
 
 #[allow(clippy::too_many_arguments)] // Explicit fcTL wire fields in this fixture writer.
@@ -352,7 +352,10 @@ fn precision_policy_limits_and_cancellation_are_explicit() {
     let source = png(4, 1, 8, 0, 0, &scan, &[(*b"sBIT", vec![5])]);
     let out = check(&source);
     assert_eq!(imij::decode(&out.image).unwrap().1, raw);
-    assert_eq!(imij::probe(&out.image).unwrap().0.significant_bits, [0; 4]);
+    assert_eq!(
+        imij::probe(&out.image).unwrap().0.significant_bits(),
+        [0; 4]
+    );
     for bits in [vec![0], vec![9], vec![1, 2, 3]] {
         assert!(
             transcode(
@@ -368,7 +371,7 @@ fn precision_policy_limits_and_cancellation_are_explicit() {
     let lossy = config().with_imij({
         let mut cfg = imij::ImiEncoderConfig::default();
         cfg = cfg.tune_lossless(|t| {
-            t.max_error = [1; 4];
+            t.set_max_error([1; 4]);
         });
         cfg
     });
@@ -505,7 +508,7 @@ fn unknown_safe_ancillary_chunks_keep_idat_side_unsafe_dropped() {
     let decoder = imij::FrameDecoder::new(&result.image).unwrap();
     let stored: Vec<(&[u8; 4], &[u8])> = decoder
         .metadata()
-        .chunks
+        .chunks()
         .iter()
         .map(|c| (&c.tag, c.data.as_slice()))
         .collect();
@@ -574,7 +577,13 @@ fn interpreted_chunks_are_not_duplicated_through_unknown_retention() {
     let source = png(7, 3, 8, 2, 0, &scan(&raw, 21), &[(*b"eXIf", exif)]);
     let result = check(&source);
     let decoder = imij::FrameDecoder::new(&result.image).unwrap();
-    assert!(decoder.metadata().chunks.iter().all(|c| c.tag != *b"eXIf"));
+    assert!(
+        decoder
+            .metadata()
+            .chunks()
+            .iter()
+            .all(|c| c.tag != *b"eXIf")
+    );
     let bytes = imij_png::ExportConfig::default()
         .job()
         .exporter(&result.image)

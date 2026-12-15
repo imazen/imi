@@ -54,7 +54,7 @@ pub fn decode_streaming(data: &[u8], chunk_bytes: u32) -> Result<js_sys::Object,
         .native_header()
         .ok_or_else(|| JsError::new("stream header missing"))?;
     let (_, total) = super::buffers::layout(&info, 0).map_err(super::js_err)?;
-    if rows != info.height || pixels.len() != total || at != data.len() {
+    if rows != info.height() || pixels.len() != total || at != data.len() {
         return Err(JsError::new("stream output extent"));
     }
     let out = js_sys::Object::new();

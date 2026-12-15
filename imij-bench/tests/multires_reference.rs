@@ -1,7 +1,7 @@
 //! Exact one-step resize references and mixed coding in indexed levels.
 use imij::planes::*;
 use imij::{Channels, Error, ImageInfo, ImiEncoderConfig, LossyColor, Metadata, SampleType};
-use zenresize::{Filter, PixelDescriptor, ResizeConfig, Resizer};
+use zenresize::{Filter, PixelFormat, ResizeConfig, Resizer};
 
 fn primary() -> Vec<u8> {
     imij::ImiEncoderConfig::default()
@@ -16,7 +16,7 @@ fn primary() -> Vec<u8> {
         )
         .unwrap()
 }
-fn resize(input: &[u8], w: u32, h: u32, tw: u32, th: u32, format: PixelDescriptor) -> Vec<u8> {
+fn resize(input: &[u8], w: u32, h: u32, tw: u32, th: u32, format: PixelFormat) -> Vec<u8> {
     let config = ResizeConfig::builder(w, h, tw, th)
         .filter(Filter::Lanczos)
         .format(format)
@@ -44,7 +44,7 @@ fn independent_lossless_levels_equal_one_step_original_resize() {
         .unwrap();
     let mut expected = Vec::new();
     for (tw, th) in [(80, 53), (31, 21), (17, 11)] {
-        let reference = resize(&pixels, w, h, tw, th, PixelDescriptor::GRAY8_SRGB);
+        let reference = resize(&pixels, w, h, tw, th, PixelFormat::GRAY8_SRGB);
         builder
             .add_level_from_original(
                 plane,
@@ -61,7 +61,7 @@ fn independent_lossless_levels_equal_one_step_original_resize() {
                         h,
                         rw,
                         rh,
-                        PixelDescriptor::GRAY8_SRGB,
+                        PixelFormat::GRAY8_SRGB,
                     ));
                     Ok(())
                 },
@@ -71,7 +71,7 @@ fn independent_lossless_levels_equal_one_step_original_resize() {
     }
     // The fixtures expose cascade drift, so this test would catch accidentally
     // using the previous level as the source of a later resize.
-    let cascade = resize(&expected[0].2, 80, 53, 31, 21, PixelDescriptor::GRAY8_SRGB);
+    let cascade = resize(&expected[0].2, 80, 53, 31, 21, PixelFormat::GRAY8_SRGB);
     assert_ne!(cascade, expected[1].2);
     let encoded = builder.finish().unwrap();
     let mut reader =
@@ -132,13 +132,13 @@ fn packed_color_levels_mix_lossless_and_lossy_with_exact_alpha() {
     let mut references = Vec::new();
     for (i, (tw, th)) in [(80, 53), (31, 21)].into_iter().enumerate() {
         // Color and alpha filtering happen together, directly from the original.
-        let reference = resize(&rgba, w, h, tw, th, PixelDescriptor::RGBA8_SRGB);
+        let reference = resize(&rgba, w, h, tw, th, PixelFormat::RGBA8_SRGB);
         let coding = if i == 0 {
             imij::ImiEncoderConfig::default().with_effort(0.0)
         } else {
             let mut cfg = imij::ImiEncoderConfig::lossy(80.0);
             cfg = cfg.tune_lossy(|t| {
-                t.color = LossyColor::YCoCg;
+                t.set_color(LossyColor::YCoCg);
             });
             cfg
         };

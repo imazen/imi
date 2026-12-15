@@ -188,7 +188,7 @@ checksum = "6e44b0a4eaa4c82f441d50a963f2d5f05a787240aeee097597033e72accfd22f"
 
 [[package]]
 name = "imij"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "archmage",
  "bytemuck",
@@ -198,8 +198,9 @@ dependencies = [
  "misa77",
  "num-traits",
  "rayon",
+ "whereat",
  "zencodec",
- "zenhash 0.1.0 (git+https://github.com/imazen/zenhash?rev=ce2bbdf669b90513d30d8dd86ad764ee3de68c6e)",
+ "zenhash",
  "zenmeta",
  "zenpixels",
  "zenzstd",
@@ -222,12 +223,12 @@ dependencies = [
 
 [[package]]
 name = "imij-set"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "how-far",
  "imij",
  "whereat",
- "zenhash 0.1.0 (git+https://github.com/imazen/zenhash?rev=ce2bbdf669b90513d30d8dd86ad764ee3de68c6e)",
+ "zenhash",
 ]
 
 [[package]]
@@ -527,15 +528,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "zenhash"
-version = "0.1.0"
-source = "git+https://github.com/imazen/zenhash?rev=ce2bbdf669b90513d30d8dd86ad764ee3de68c6e#ce2bbdf669b90513d30d8dd86ad764ee3de68c6e"
-dependencies = [
- "archmage",
- "whereat",
-]
-
-[[package]]
 name = "zenmeta"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -555,7 +547,7 @@ dependencies = [
  "imgref",
  "rgb",
  "whereat",
- "zenhash 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenhash",
 ]
 
 [[package]]

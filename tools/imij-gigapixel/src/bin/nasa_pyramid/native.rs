@@ -110,7 +110,7 @@ pub(super) fn pack_tiles(args: &[String]) -> Result<()> {
             return Err("smallest-level tile geometry or color declaration".into());
         }
         let mut limits = imij::Limits::DEFAULT;
-        limits.max_pixels = u64::from(expected.width) * u64::from(expected.height);
+        limits.max_pixels = u64::from(expected.width()) * u64::from(expected.height());
         limits.max_bytes = expected.checked_buffer_len().ok_or("tile extent")? as u64;
         let (_, decoded) = imij::decode_with_limits(payload, &limits)?;
         for (row, src) in decoded.chunks_exact(expected.row_bytes()).enumerate() {

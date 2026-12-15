@@ -20,7 +20,7 @@ fn main() {
     let stride = info.row_bytes();
     assert_eq!(
         Some(raw.len()),
-        stride.checked_mul(info.height as usize),
+        stride.checked_mul(info.height() as usize),
         "reference raster extent"
     );
     let mut out = vec![0; raw.len()];

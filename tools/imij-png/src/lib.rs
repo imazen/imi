@@ -40,16 +40,16 @@ pub(crate) const PNG_IDAT_BOUNDARY: [u8; 4] = *b"idat";
 /// values are not retained.
 pub fn color_metadata(png: &zenpng::PngInfo) -> Result<(Cicp, Metadata), Error> {
     let mut meta = Metadata::default();
-    meta.exif = png.exif.clone();
-    meta.xmp = png.xmp.clone();
-    meta.mastering_display = png.mastering_display_raw;
-    meta.content_light_level = png.content_light_level_raw.map(|values| {
+    meta.set_exif(png.exif.clone());
+    meta.set_xmp(png.xmp.clone());
+    meta.set_mastering_display(png.mastering_display_raw);
+    meta.set_content_light_level(png.content_light_level_raw.map(|values| {
         let mut bytes = [0; 8];
         bytes[..4].copy_from_slice(&values[0].to_be_bytes());
         bytes[4..].copy_from_slice(&values[1].to_be_bytes());
         bytes
-    });
-    meta.orientation = 1;
+    }));
+    meta.set_orientation(1);
     let cicp = if let Some(c) = png.cicp {
         if c.matrix_coefficients != 0 || !c.full_range {
             return Err(Error::Unsupported("PNG CICP matrix/range"));
@@ -61,7 +61,7 @@ pub fn color_metadata(png: &zenpng::PngInfo) -> Result<(Cicp, Metadata), Error> 
             full_range: true,
         }
     } else if let Some(icc) = &png.icc_profile {
-        meta.icc = Some(icc.clone());
+        meta.set_icc(Some(icc.clone()));
         // The active ICC supplies color meaning. This fallback header value
         // is not a claim that the ICC describes sRGB.
         Cicp::SRGB

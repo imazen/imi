@@ -158,17 +158,17 @@ fn main() -> Result<()> {
     }
     let bytes = fs::read(&args[1])?;
     let (info, pixels) = imij::decode(&bytes)?;
-    if info.sample != imij::SampleType::U8
-        || !matches!(info.channels, imij::Channels::Rgb | imij::Channels::Rgba)
-        || (info.alpha_mode == imij::AlphaMode::Premultiplied)
+    if info.sample() != imij::SampleType::U8
+        || !matches!(info.channels(), imij::Channels::Rgb | imij::Channels::Rgba)
+        || (info.alpha_mode() == imij::AlphaMode::Premultiplied)
     {
         return Err("requires SDR RGB8/straightRGBA8".into());
     }
     let l = Layout {
-        width: info.width as usize,
-        height: info.height as usize,
+        width: info.width() as usize,
+        height: info.height() as usize,
         stride_bytes: info.row_bytes(),
-        channels: info.channels.count(),
+        channels: info.channels().count(),
         origin: (0, 0),
     };
     let raw = fs::read(&args[2])?;

@@ -12,7 +12,8 @@ use zenpixels::{ChannelOrder, PixelView, SampleType as PixelSample};
 pub enum TranscodeError {
     Png(Box<dyn std::error::Error + Send + Sync>),
     Imij(imij::Error),
-    Decode(imij::codec::DecodeError),
+    ImijTrace(imij::At<imij::Error>),
+    Decode(imij::At<imij::codec::DecodeError>),
     Limit(LimitExceeded),
     Stopped(enough::StopReason),
 }
@@ -21,6 +22,7 @@ impl core::fmt::Display for TranscodeError {
         match self {
             Self::Png(e) => e.fmt(f),
             Self::Imij(e) => e.fmt(f),
+            Self::ImijTrace(e) => e.fmt(f),
             Self::Decode(e) => e.fmt(f),
             Self::Limit(e) => e.fmt(f),
             Self::Stopped(e) => e.fmt(f),
@@ -32,6 +34,7 @@ impl std::error::Error for TranscodeError {
         Some(match self {
             Self::Png(e) => e.as_ref(),
             Self::Imij(e) => e,
+            Self::ImijTrace(e) => e,
             Self::Decode(e) => e,
             Self::Limit(e) => e,
             Self::Stopped(_) => return None,
@@ -207,23 +210,23 @@ fn transcode_impl(
             continue;
         }
         if chunk.position == zenpng::AncillaryPosition::AfterIdat && !marked_after_idat {
-            meta.chunks.push(imij::Chunk {
+            meta.push_chunk(imij::Chunk {
                 tag: crate::PNG_IDAT_BOUNDARY,
                 data: Vec::new(),
             });
             marked_after_idat = true;
         }
-        meta.chunks.push(imij::Chunk {
+        meta.push_chunk(imij::Chunk {
             tag: chunk.tag,
             data: chunk.data.clone(),
         });
     }
     validate_sbit(&decoded.info)?;
-    if let Some(ref bytes) = meta.exif {
+    if let Some(ref bytes) = meta.exif() {
         let exif = Exif::parse(bytes).ok_or(imij::Error::Unsupported(
             "malformed PNG EXIF cannot establish orientation",
         ))?;
-        meta.orientation = exif.orientation().unwrap_or_default().to_exif();
+        meta.set_orientation(exif.orientation().unwrap_or_default().to_exif());
     }
     let pixels = decoded.pixels.as_view();
     let info = description(&pixels, cicp)?;
@@ -319,7 +322,7 @@ fn description(pixels: &PixelView<'_>, cicp: imij::Cicp) -> Result<ImageInfo, im
         _ => return Err(imij::Error::Unsupported("PNG decoder channel layout")),
     };
     let mut info = ImageInfo::new(pixels.width(), pixels.height(), channels, sample);
-    info.cicp = cicp;
+    info.set_cicp(cicp);
     // PNG sBIT describes source precision in expanded storage codes. It is
     // not IMI's right-aligned code grid. Keep full reconstructed storage bits
     // here, including new intermediate values created by APNG composition.
@@ -348,8 +351,14 @@ fn validate_sbit(info: &zenpng::PngInfo) -> Result<(), imij::Error> {
     Ok(())
 }
 
-impl From<imij::codec::DecodeError> for TranscodeError {
-    fn from(error: imij::codec::DecodeError) -> Self {
+impl From<imij::At<imij::Error>> for TranscodeError {
+    fn from(error: imij::At<imij::Error>) -> Self {
+        Self::ImijTrace(error)
+    }
+}
+
+impl From<imij::At<imij::codec::DecodeError>> for TranscodeError {
+    fn from(error: imij::At<imij::codec::DecodeError>) -> Self {
         Self::Decode(error)
     }
 }

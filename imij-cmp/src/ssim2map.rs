@@ -297,10 +297,10 @@ mod tests {
                 .map(|(i, &v)| v.saturating_add((i % 13) as u8).saturating_sub(5))
                 .collect();
             let m = ssim2_map(&src, &dst, w, h);
-            let d = fast_ssim2::PixelDescriptor::RGB8_SRGB;
+            let d = zenpixels::PixelFormat::RGB8_SRGB;
             let (a, b) = (
-                fast_ssim2::PixelSlice::new(&src, w as u32, h as u32, w * 3, d).unwrap(),
-                fast_ssim2::PixelSlice::new(&dst, w as u32, h as u32, w * 3, d).unwrap(),
+                zenpixels::PixelView::new(&src, w as u32, h as u32, w * 3, d).unwrap(),
+                zenpixels::PixelView::new(&dst, w as u32, h as u32, w * 3, d).unwrap(),
             );
             let expected = fast_ssim2::Ssimulacra2Reference::new(&a)
                 .unwrap()

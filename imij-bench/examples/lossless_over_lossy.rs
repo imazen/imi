@@ -87,7 +87,7 @@ fn load(class: &'static str, id: &str, path: &str) -> Result<Src, String> {
         )
         .map_err(|e| format!("{path}: {e:?}"))?;
         let (w, h) = (out.info.width as usize, out.info.height as usize);
-        let bytes = out.pixels.copy_to_contiguous_bytes();
+        let bytes = out.pixels.into_vec::<u8>().expect("packed pixel bytes");
         let wide = out.info.bit_depth == 16;
         let bpp = bytes.len() / (w * h);
         let nch = if wide { bpp / 2 } else { bpp };
@@ -453,13 +453,13 @@ struct Metrics {
     cvvdp: f64,
 }
 
-fn slice(v: &[u8], w: usize, h: usize) -> fast_ssim2::PixelSlice<'_> {
-    fast_ssim2::PixelSlice::new(
+fn slice(v: &[u8], w: usize, h: usize) -> zenpixels::PixelView<'_> {
+    zenpixels::PixelView::new(
         v,
         w as u32,
         h as u32,
         w * 3,
-        fast_ssim2::PixelDescriptor::RGB8_SRGB,
+        zenpixels::PixelFormat::RGB8_SRGB,
     )
     .unwrap()
 }
@@ -640,16 +640,20 @@ fn main() {
                 for sp in [None, Some(imij::DecodeSpeed::Compact)] {
                     let mut cfg = imij::ImiEncoderConfig::lossy(q);
                     // `IMIJ_ENC_THREADS`: encoder threads (default 1).
-                    cfg = cfg.with_threads(std::env::var("IMIJ_ENC_THREADS")
-                        .ok()
-                        .and_then(|v| v.parse().ok())
-                        .unwrap_or(1));
+                    cfg = cfg.with_threads(
+                        std::env::var("IMIJ_ENC_THREADS")
+                            .ok()
+                            .and_then(|v| v.parse().ok())
+                            .unwrap_or(1),
+                    );
                     if let Some(sp) = sp {
                         cfg = cfg.with_decode_speed(sp);
                     }
                     let time = |exact: Option<f32>| {
                         let mut c = cfg.clone();
-                        c = c.tune_lossy(|t| { t.exact_blocks = exact; });
+                        c = c.tune_lossy(|t| {
+                            t.exact_blocks = exact;
+                        });
                         let mut best = f64::MAX;
                         let mut len = 0;
                         for _ in 0..3 {

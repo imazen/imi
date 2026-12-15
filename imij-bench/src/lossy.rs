@@ -441,10 +441,10 @@ pub struct LossyResult {
 
 /// Encode-model + reconstruct an RGB8 image.
 pub fn run(img: &Img, cfg: &LossyCfg) -> LossyResult {
-    assert_eq!(img.info.channels, imij::Channels::Rgb);
-    assert_eq!(img.info.sample, imij::SampleType::U8);
-    let w = img.info.width as usize;
-    let h = img.info.height as usize;
+    assert_eq!(img.info.channels(), imij::Channels::Rgb);
+    assert_eq!(img.info.sample(), imij::SampleType::U8);
+    let w = img.info.width() as usize;
+    let h = img.info.height() as usize;
     let bw = w.div_ceil(8);
     let bh = h.div_ceil(8);
     let pw = bw * 8;
@@ -724,13 +724,13 @@ pub fn run(img: &Img, cfg: &LossyCfg) -> LossyResult {
 }
 
 pub fn ssim2(reference: &fast_ssim2::Ssimulacra2Reference, img: &Img, px: &[u8]) -> f64 {
-    let w = img.info.width;
-    let s = fast_ssim2::PixelSlice::new(
+    let w = img.info.width();
+    let s = zenpixels::PixelView::new(
         px,
         w,
-        img.info.height,
+        img.info.height(),
         w as usize * 3,
-        fast_ssim2::PixelDescriptor::RGB8_SRGB,
+        zenpixels::PixelFormat::RGB8_SRGB,
     )
     .unwrap();
     reference.compare(&s).unwrap()
@@ -752,7 +752,7 @@ pub fn jpeg_encode_sub(img: &Img, q: f32, quarter: bool) -> Vec<u8> {
     // ycbcr() defaults to progressive, which omits restart markers.
     let cfg = EncoderConfig::ycbcr(q, sub).progressive(false);
     let mut enc = cfg
-        .encode_from_bytes(img.info.width, img.info.height, PixelLayout::Rgb8Srgb)
+        .encode_from_bytes(img.info.width(), img.info.height(), PixelLayout::Rgb8Srgb)
         .unwrap();
     enc.push_packed(&img.pixels, Unstoppable).unwrap();
     enc.finish().unwrap()
@@ -767,7 +767,7 @@ pub fn jpeg_encode_chroma(img: &Img, q: f32, quarter: bool) -> Vec<u8> {
         ChromaSubsampling::None
     };
     let mut enc = EncoderConfig::ycbcr(q, sub)
-        .encode_from_bytes(img.info.width, img.info.height, PixelLayout::Rgb8Srgb)
+        .encode_from_bytes(img.info.width(), img.info.height(), PixelLayout::Rgb8Srgb)
         .unwrap();
     enc.push_packed(&img.pixels, Unstoppable).unwrap();
     enc.finish().unwrap()
@@ -778,7 +778,7 @@ pub fn jpeg_encode_aq(img: &Img, q: f32, aq: bool) -> Vec<u8> {
     use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout, Unstoppable};
     let cfg = EncoderConfig::ycbcr(q, ChromaSubsampling::None).aq_enabled(aq);
     let mut enc = cfg
-        .encode_from_bytes(img.info.width, img.info.height, PixelLayout::Rgb8Srgb)
+        .encode_from_bytes(img.info.width(), img.info.height(), PixelLayout::Rgb8Srgb)
         .unwrap();
     enc.push_packed(&img.pixels, Unstoppable).unwrap();
     enc.finish().unwrap()
@@ -812,8 +812,8 @@ pub struct Point {
 /// Butteraugli (3-norm, max-norm) of an RGB8 reconstruction, default
 /// parameters (80-nit intensity target).
 pub fn butteraugli_scores(img: &Img, px: &[u8]) -> (f64, f64) {
-    let w = img.info.width as usize;
-    let h = img.info.height as usize;
+    let w = img.info.width() as usize;
+    let h = img.info.height() as usize;
     let to = |b: &[u8]| -> Vec<butteraugli::RGB8> {
         b.chunks_exact(3)
             .map(|c| butteraugli::RGB8::new(c[0], c[1], c[2]))
@@ -842,7 +842,7 @@ pub fn cvvdp_fhd(w: u32, h: u32) -> cvvdp::Cvvdp {
 
 /// JOD (FHD) of an RGB8 reconstruction, with its per-pixel diffmap.
 pub fn cvvdp_jod_map(img: &Img, px: &[u8], map: &mut Vec<f32>) -> f64 {
-    let mut c = cvvdp_fhd(img.info.width, img.info.height);
+    let mut c = cvvdp_fhd(img.info.width(), img.info.height());
     c.score_with_diffmap(&img.pixels, px, map).unwrap() as f64
 }
 
@@ -964,8 +964,8 @@ pub fn metric_tables(pts: &[Point], nimg: usize, base: &str) -> String {
 }
 
 pub fn zensim_score(img: &Img, px: &[u8]) -> f64 {
-    let w = img.info.width as usize;
-    let h = img.info.height as usize;
+    let w = img.info.width() as usize;
+    let h = img.info.height() as usize;
     let a: Vec<[u8; 3]> = img
         .pixels
         .chunks_exact(3)
@@ -989,12 +989,12 @@ pub fn sweep(
     imgs.par_iter()
         .enumerate()
         .flat_map(|(ii, img)| {
-            let refslice = fast_ssim2::PixelSlice::new(
+            let refslice = zenpixels::PixelView::new(
                 &img.pixels,
-                img.info.width,
-                img.info.height,
-                img.info.width as usize * 3,
-                fast_ssim2::PixelDescriptor::RGB8_SRGB,
+                img.info.width(),
+                img.info.height(),
+                img.info.width() as usize * 3,
+                zenpixels::PixelFormat::RGB8_SRGB,
             )
             .unwrap();
             let reference = fast_ssim2::Ssimulacra2Reference::new(&refslice).unwrap();
@@ -1349,14 +1349,14 @@ pub fn model_bits(r: &LossyResult, cc: CtxCfg) -> (f64, f64, f64) {
 }
 
 pub fn imij_lossy(img: &Img, q: f32, color: imij::LossyColor) -> Vec<u8> {
-    let mut cfg = imij::ImiEncoderConfig::lossy(q).tune_lossy(|t| t.color = color);
+    let mut cfg = imij::ImiEncoderConfig::lossy(q).tune_lossy(|t| t.set_color(color));
     // IMIJ_SPLITHUF=1 selects split with Huffman side information.
     if std::env::var_os("IMIJ_SPLITHUF").is_some() {
-        cfg = cfg.tune_lossy(|t| t.entropy = imij::LossyEntropy::SplitHuf);
+        cfg = cfg.tune_lossy(|t| t.set_entropy(imij::LossyEntropy::SplitHuf));
     }
     // IMIJ_SB overrides the stripe height in block rows.
     if let Ok(v) = std::env::var("IMIJ_SB") {
-        cfg = cfg.tune_lossy(|t| t.stripe_block_rows = v.parse().unwrap());
+        cfg = cfg.tune_lossy(|t| t.set_stripe_block_rows(v.parse().unwrap()));
     }
     cfg.encode_samples(
         imij::ImageRef::new(&img.pixels, img.info.row_bytes(), &img.info),
@@ -1375,12 +1375,12 @@ pub fn sweep_real(
     imgs.par_iter()
         .enumerate()
         .flat_map(|(ii, img)| {
-            let refslice = fast_ssim2::PixelSlice::new(
+            let refslice = zenpixels::PixelView::new(
                 &img.pixels,
-                img.info.width,
-                img.info.height,
-                img.info.width as usize * 3,
-                fast_ssim2::PixelDescriptor::RGB8_SRGB,
+                img.info.width(),
+                img.info.height(),
+                img.info.width() as usize * 3,
+                zenpixels::PixelFormat::RGB8_SRGB,
             )
             .unwrap();
             let reference = fast_ssim2::Ssimulacra2Reference::new(&refslice).unwrap();

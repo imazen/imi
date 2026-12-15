@@ -163,11 +163,11 @@ fn repack_v4_lossy_tile(input: &[u8]) -> Result<Vec<u8>> {
         return Err(format!("expected V4 tile, got V{}", hdr.version).into());
     }
     let full_precision =
-        (0..hdr.info.channels.count()).all(|c| hdr.info.channel_bits(c) == Some(8));
+        (0..hdr.info.channels().count()).all(|c| hdr.info.channel_bits(c) == Some(8));
     if hdr.coding != Coding::Lossy
         || hdr.lossy_color != Some(LossyColor::Xyb)
-        || hdr.info.sample != SampleType::U8
-        || hdr.info.cicp != Cicp::SRGB
+        || hdr.info.sample() != SampleType::U8
+        || hdr.info.cicp() != Cicp::SRGB
         || !full_precision
     {
         return Err("tile is not full-precision V4 sRGB8 XYB lossy".into());
@@ -274,9 +274,9 @@ fn repack_v4_lossy_tile(input: &[u8]) -> Result<Vec<u8>> {
     let groups = if columns == 0 {
         1
     } else {
-        hdr.info.width.div_ceil(columns)
+        hdr.info.width().div_ceil(columns)
     };
-    let stripes = hdr.info.height.div_ceil(8).div_ceil(rows);
+    let stripes = hdr.info.height().div_ceil(8).div_ceil(rows);
     let layout = TileLayout::new(groups, stripes, tile_columns, tile_rows, order)?;
 
     let q_len = usize::try_from(read_varint(old_setup, &mut sp)?)?;
@@ -786,7 +786,7 @@ fn repack_native_pyramid(source: &Path, output_dir: &Path) -> Result<()> {
     // If primary is itself lossy sRGB8 XYB, repack it too; otherwise keep lossless verbatim
     if prim_hdr.coding == Coding::Lossy
         && prim_hdr.lossy_color == Some(LossyColor::Xyb)
-        && prim_hdr.info.sample == SampleType::U8
+        && prim_hdr.info.sample() == SampleType::U8
     {
         primary = repack_v4_lossy_tile(&primary)?;
     }
@@ -798,7 +798,7 @@ fn repack_native_pyramid(source: &Path, output_dir: &Path) -> Result<()> {
         levels.push((div, ld.width(), ld.height()));
         div = div.checked_mul(2).ok_or("divisor overflow")?;
     }
-    levels.push((div, prim_hdr.info.width, prim_hdr.info.height));
+    levels.push((div, prim_hdr.info.width(), prim_hdr.info.height()));
     let thumb_div = div;
 
     let mut total_records = 0u64;

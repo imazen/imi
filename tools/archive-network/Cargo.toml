@@ -11,8 +11,8 @@ name = "iqa_http_access"
 path = "../codec-speed/src/bin/iqa_http_access.rs"
 
 [dependencies]
-imij = { path = "../../imij" }
-imij-set = { path = "../../imij-set" }
+imij = { version = "0.1.0", path = "../../imij" }
+imij-set = { version = "0.1.0", path = "../../imij-set" }
 sha2 = "0.11.0"
 ureq = { version = "3.4.2", default-features = false, features = ["rustls"] }
 xxhash-rust = { version = "0.8.19", features = ["xxh3"] }

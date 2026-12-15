@@ -17,16 +17,16 @@ fn save(path: &str, value: &impl serde::Serialize) -> Result<()> {
 fn load(path: &str) -> Result<(Vec<u8>, Vec<u8>, Layout)> {
     let encoded = fs::read(path)?;
     let (info, pixels) = imij::decode(&encoded)?;
-    if info.sample != imij::SampleType::U8
-        || ![imij::Channels::Rgb, imij::Channels::Rgba].contains(&info.channels)
-        || (info.alpha_mode == imij::AlphaMode::Premultiplied)
+    if info.sample() != imij::SampleType::U8
+        || ![imij::Channels::Rgb, imij::Channels::Rgba].contains(&info.channels())
+        || (info.alpha_mode() == imij::AlphaMode::Premultiplied)
     {
         return Err("requires SDR RGB8 or straight RGBA8".into());
     }
     let l = Layout {
-        width: info.width as usize,
-        height: info.height as usize,
-        channels: info.channels.count(),
+        width: info.width() as usize,
+        height: info.height() as usize,
+        channels: info.channels().count(),
         stride_bytes: info.row_bytes(),
         origin: (0, 0),
     };

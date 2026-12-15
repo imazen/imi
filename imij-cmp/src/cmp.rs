@@ -194,8 +194,8 @@ fn jxl_lossless(img: &Img, effort: u8, fast: bool) -> Vec<u8> {
     }
     c.encode(
         &img.pixels,
-        img.info.width,
-        img.info.height,
+        img.info.width(),
+        img.info.height(),
         jxl_encoder::PixelLayout::Rgb8,
     )
     .unwrap()
@@ -205,8 +205,8 @@ fn jxl_lossy(img: &Img, distance: f32) -> Vec<u8> {
     jxl_encoder::LossyConfig::new(distance)
         .encode(
             &img.pixels,
-            img.info.width,
-            img.info.height,
+            img.info.width(),
+            img.info.height(),
             jxl_encoder::PixelLayout::Rgb8,
         )
         .unwrap()
@@ -220,7 +220,7 @@ fn avif_svt(img: &Img, quality: f32, speed: u8) -> Vec<u8> {
         .iter()
         .map(|c| rgb::RGB8::new(c[0], c[1], c[2]))
         .collect();
-    let im = imgref::Img::new(px, img.info.width as usize, img.info.height as usize);
+    let im = imgref::Img::new(px, img.info.width() as usize, img.info.height() as usize);
     let cfg = zenavif::EncoderConfig::new()
         .backend(zenavif::Av1Backend::Zenav1Svt)
         .chroma_subsampling(zenavif::EncodeChromaSubsampling::Yuv420)
@@ -328,7 +328,7 @@ fn settings_all(kind: &str) -> Vec<(String, String, &'static str, Enc)> {
                 metrics::imij_lossy(
                     i,
                     &imij::ImiEncoderConfig::lossy(q)
-                        .tune_lossy(|t| t.entropy = imij::LossyEntropy::SplitHuf)
+                        .tune_lossy(|t| t.set_entropy(imij::LossyEntropy::SplitHuf))
                         .with_threads(8),
                 )
             }),
@@ -391,7 +391,7 @@ pub fn cmd_enc(imgs: &[Img], dir: &str, kind: &str) {
         .build()
         .unwrap();
     for img in imgs {
-        let (w, h) = (img.info.width, img.info.height);
+        let (w, h) = (img.info.width(), img.info.height());
         let s2ref = if kind == "lossy" {
             Some(metrics::ssim2_ref(img))
         } else {

@@ -57,21 +57,21 @@ fn code_to_f32(v: u64, s: imij::SampleType) -> f32 {
 
 pub(crate) fn to_rgba8(info: &imij::ImageInfo, pixels: &[u8]) -> Result<Vec<u8>, imij::Error> {
     if matches!(
-        info.channels,
+        info.channels(),
         imij::Channels::Cmyk | imij::Channels::Oklab | imij::Channels::OklabAlpha
     ) {
         return Err(imij::Error::Unsupported(
             "native color preview requires a color transform",
         ));
     }
-    if info.channels.has_alpha() && info.alpha_mode == imij::AlphaMode::Premultiplied {
+    if info.channels().has_alpha() && info.alpha_mode() == imij::AlphaMode::Premultiplied {
         return Err(imij::Error::Unsupported(
             "premultiplied preview requires an alpha transform",
         ));
     }
     use imij::SampleType as S;
-    let (w, h) = (info.width as usize, info.height as usize);
-    let (nc, sb) = (info.channels.count(), info.sample.bytes());
+    let (w, h) = (info.width() as usize, info.height() as usize);
+    let (nc, sb) = (info.channels().count(), info.sample().bytes());
     let size = w
         .checked_mul(h)
         .and_then(|n| n.checked_mul(4))
@@ -88,17 +88,17 @@ pub(crate) fn to_rgba8(info: &imij::ImageInfo, pixels: &[u8]) -> Result<Vec<u8>,
     out.resize(size, 0);
     // Decoded RGB8 is already in preview code values. Keep sample-type and
     // channel dispatch outside the pixel loop on the common browser path.
-    if info.sample == S::U8 && info.channels == imij::Channels::Rgb {
+    if info.sample() == S::U8 && info.channels() == imij::Channels::Rgb {
         garb::bytes::rgb_to_rgba(pixels, &mut out)
             .map_err(|_| imij::Error::Corrupt("preview raster length"))?;
         return Ok(out);
     }
     let tone = |v: u64| -> u8 {
-        match info.sample {
+        match info.sample() {
             S::U8 => v as u8,
             S::U16 => (v >> 8) as u8,
             S::F16 | S::F32 | S::F64 => {
-                (code_to_f32(v, info.sample).clamp(0.0, 1.0) * 255.0).round_ties_even() as u8
+                (code_to_f32(v, info.sample()).clamp(0.0, 1.0) * 255.0).round_ties_even() as u8
             }
             S::U32 => (v >> 24) as u8,
             S::U64 => (v >> 56) as u8,
@@ -114,24 +114,24 @@ pub(crate) fn to_rgba8(info: &imij::ImageInfo, pixels: &[u8]) -> Result<Vec<u8>,
             let base = (y * w + x) * nc * sb;
             let ch = |c: usize| -> u64 {
                 if c < nc {
-                    read_code(&pixels[base..], c * sb, info.sample)
+                    read_code(&pixels[base..], c * sb, info.sample())
                 } else {
                     0
                 }
             };
             let (r, g, b, a) = match nc {
-                1 => (ch(0), ch(0), ch(0), int_max(info.sample)),
+                1 => (ch(0), ch(0), ch(0), int_max(info.sample())),
                 2 => (ch(0), ch(0), ch(0), ch(1)),
-                3 => (ch(0), ch(1), ch(2), int_max(info.sample)),
+                3 => (ch(0), ch(1), ch(2), int_max(info.sample())),
                 _ => (ch(0), ch(1), ch(2), ch(3)),
             };
             let o = (y * w + x) * 4;
             out[o] = tone(r);
             out[o + 1] = tone(g);
             out[o + 2] = tone(b);
-            out[o + 3] = if !info.channels.has_alpha()
+            out[o + 3] = if !info.channels().has_alpha()
                 || matches!(
-                    info.alpha_mode,
+                    info.alpha_mode(),
                     imij::AlphaMode::Opaque | imij::AlphaMode::Undefined
                 ) {
                 255
@@ -202,12 +202,12 @@ mod preview_tests {
         );
         let mut info = ImageInfo::new(1, 1, Channels::Rgba, SampleType::U8);
         for mode in [AlphaMode::Opaque, AlphaMode::Undefined] {
-            info.alpha_mode = mode;
+            info.set_alpha_mode(mode);
             assert_eq!(to_rgba8(&info, &[7, 21, 99, 0]).unwrap(), [7, 21, 99, 255]);
         }
-        info.alpha_mode = AlphaMode::Straight;
+        info.set_alpha_mode(AlphaMode::Straight);
         assert_eq!(to_rgba8(&info, &[7, 21, 99, 0]).unwrap(), [7, 21, 99, 0]);
-        info.alpha_mode = AlphaMode::Premultiplied;
+        info.set_alpha_mode(AlphaMode::Premultiplied);
         assert!(matches!(
             to_rgba8(&info, &[7, 21, 99, 128]),
             Err(imij::Error::Unsupported(_))

@@ -12,9 +12,14 @@ cargo-fuzz = true
 members = ["."]
 
 [dependencies]
+imij-set = { version = "0.1.0", path = "../imij-set" }
+imij-table = { version = "0.1.0", path = "../imij-table" }
+how-far = "0.1.0"
+zencodec = { version = "0.2.0", default-features = false }
 libfuzzer-sys = "0.4"
 
 [dependencies.imij]
+version = "0.1.0"
 path = "../imij"
 features = ["__fuzz"]
 
@@ -27,7 +32,7 @@ features = ["std", "testable_dispatch"]
 
 # Same misa77 as imij, to build valid fast-LZ groups.
 [dependencies.misa77]
-version = "0.1.2"
+version = "0.1.3"
 default-features = false
 features = ["alloc", "simd", "compress"]
 
@@ -42,12 +47,6 @@ features = ["xxh3"]
 git = "https://github.com/minio/minlz-rs.git"
 rev = "9b77da205298da13908227deef36f4a798e0b416"
 features = ["reference"]
-
-# Same pins as the root workspace (standalone workspaces do not inherit them).
-[patch.crates-io]
-zencodec = { git = "https://github.com/imazen/zencodec", rev = "119f31336e3d9a32aa7d78290cfc17035b78f050" }
-zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "3286169c7ef5b1e66ac841c3d8204eb54e390f8c" }
-how-far = { git = "https://github.com/imazen/how-far", rev = "571bf1a2fc92e5b99c3777f8ff81bafab7666a75" }
 
 [profile.release]
 debug = 1
@@ -145,5 +144,23 @@ doc = false
 [[bin]]
 name = "rans_nctx_group"
 path = "fuzz_targets/rans_nctx_group.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "v4_container_parity"
+path = "fuzz_targets/v4_container_parity.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "v4_planar_color"
+path = "fuzz_targets/v4_planar_color.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "archive_table_structured"
+path = "fuzz_targets/archive_table_structured.rs"
 test = false
 doc = false

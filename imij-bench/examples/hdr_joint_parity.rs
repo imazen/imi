@@ -23,7 +23,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let mut cfg = imij::ImiEncoderConfig::default().with_effort(effort);
         if image == "synthetic-no-decor" {
             cfg = cfg.tune_lossless(|t| {
-                t.decor_mask = 1;
+                t.set_decor_mask(1);
             });
         }
         let actual = cfg.encode_samples(

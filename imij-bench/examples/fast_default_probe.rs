@@ -76,56 +76,68 @@ impl Config {
         .expect("admitted encode failed")
     }
     fn description(&self) -> serde_json::Value {
+        let lossless = imij::LosslessTuning::default();
+        let lossy = imij::LossyTuning::default();
         match self {
-            Self::Lossy(c, p) => json!({"coding":"lossy","policy":p,"quality":c.quality,
+            Self::Lossy(c, p) => {
+                let tuning = c.lossy_tuning().unwrap_or(&lossy);
+                let imij::Coder::Lossy(imij::LossyQuality::Scale(quality)) = c.coder() else {
+                    panic!("probe requires scale quality")
+                };
+                json!({"coding":"lossy","policy":p,"quality":quality,
                 "color":"xyb","channel_layouts":["full8","full8","full8"],
-                "compact_streams":c.compact_streams,"effort":c.effort,"threads":c.threads,
-                "stripe_block_rows":c.stripe_block_rows,"max_ac_tables":c.max_ac_tables,
-                "round":c.round,"matrix":c.matrix,"channel_mul":c.channel_mul,
-                "aq_gamma":c.aq_gamma,"aq_r0":c.aq_r0,"entropy_configured":format!("{:?}",c.entropy),
-                "decode_speed":c.decode_speed.map(|v|format!("{v:?}")),
-                "column_groups":c.column_groups,"decoder_memory_limit":null,"rdoq":0}),
-            Self::Lossless(c) => json!({"coding":"lossless","effort":c.effort,"threads":c.threads,
-                "stripe_rows":c.stripe_rows,"lanes":c.lanes,"k_low":c.k_low,"k_high":c.k_high,
-                "m":c.m,"run_min":c.run_min,"max_ctx":c.max_ctx,"ctx_cross":c.ctx_cross,
-                "decor_mask":c.decor_mask,"predictor_mask":c.predictor_mask,"palette":c.palette,
-                "column_groups":c.column_groups,"decoder_memory_limit":null}),
+                "compact_streams":tuning.compact_streams(),"effort":c.effort(),"threads":c.threads(),
+                "stripe_block_rows":tuning.stripe_block_rows(),"max_ac_tables":16,
+                "round":tuning.round(),"matrix":255,"channel_mul":Option::<[f32; 3]>::None,
+                "aq_gamma":tuning.aq_gamma(),"aq_r0":1.0,"entropy_configured":format!("{:?}",tuning.entropy()),
+                "decode_speed":c.decode_speed().map(|v|format!("{v:?}")),
+                "column_groups":c.column_groups(),"decoder_memory_limit":null,"rdoq":0})
+            }
+            Self::Lossless(c) => {
+                let tuning = c.lossless_tuning().unwrap_or(&lossless);
+                json!({"coding":"lossless","effort":c.effort(),"threads":c.threads(),
+                "stripe_rows":tuning.stripe_rows(),"lanes":tuning.lanes(),"k_low":tuning.k_low(),"k_high":tuning.k_high(),
+                "m":tuning.m(),"run_min":tuning.run_min(),"max_ctx":tuning.max_ctx(),"ctx_cross":tuning.ctx_cross(),
+                "decor_mask":tuning.decor_mask(),"predictor_mask":tuning.predictor_mask(),"palette":tuning.palette(),
+                "column_groups":c.column_groups(),"decoder_memory_limit":null})
+            }
         }
     }
 }
 fn lossy(policy: &Policy, quality: f32) -> Config {
     let mut c = imij::ImiEncoderConfig::lossy(quality)
-        .tune_lossy(|t| t.color = LossyColor::Xyb)
+        .tune_lossy(|t| t.set_color(LossyColor::Xyb))
         .with_threads(1)
         .with_effort(policy.effort)
-        .tune_lossy(|t| t.compact_streams = policy.compact_streams)
-        .tune_lossy(|t| t.stripe_block_rows = 1)
-        .tune_lossy(|t| t.entropy = LossyEntropy::RunLevel)
+        .tune_lossy(|t| t.set_compact_streams(policy.compact_streams))
+        .tune_lossy(|t| t.set_stripe_block_rows(1))
+        .tune_lossy(|t| t.set_entropy(LossyEntropy::RunLevel))
         .tune_lossy(|t| {
-            t.channel_layouts =
-                [LossyChannelLayout::new(LossyTransform::Dct8, ChannelSampling::Full); 3]
+            t.set_channel_layouts(
+                [LossyChannelLayout::new(LossyTransform::Dct8, ChannelSampling::Full); 3],
+            )
         });
     c = c.tune_lossy(|t| {
-        t.round = 0.4;
+        t.set_round(0.4);
     });
     c = c.tune_lossy(|t| {
-        t.max_ac_tables = 16;
+        t.set_max_ac_tables(16);
     });
     c = c.tune_lossy(|t| {
-        t.channel_mul = None;
+        t.set_channel_mul(None);
     });
     c = c.tune_lossy(|t| {
-        t.matrix = 255;
+        t.set_matrix(255);
     });
     c = c.tune_lossy(|t| {
-        t.aq_gamma = 0.;
+        t.set_aq_gamma(0.);
     });
     c = c.tune_lossy(|t| {
-        t.aq_r0 = 1.;
+        t.set_aq_r0(1.);
     });
     match policy.mode {
         Mode::Runlevel => {}
-        Mode::Huffman => c = c.tune_lossy(|t| t.entropy = LossyEntropy::SplitHuf),
+        Mode::Huffman => c = c.tune_lossy(|t| t.set_entropy(LossyEntropy::SplitHuf)),
         Mode::Balanced => c = c.with_decode_speed(DecodeSpeed::Balanced),
         Mode::Fast => c = c.with_decode_speed(DecodeSpeed::Fast),
     }

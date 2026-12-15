@@ -10,7 +10,7 @@ publish = false
 [workspace]
 
 [dependencies]
-imij = { path = "../../imij", features = ["lab"] }
+imij = { version = "0.1.0", path = "../../imij", features = ["lab"] }
 serde_json = "1.0.151"
 
 [profile.release]

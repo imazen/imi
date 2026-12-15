@@ -343,15 +343,15 @@ fn coef_cfg(
 ) -> imij::ImiEncoderConfig {
     let mut c = imij::ImiEncoderConfig::lossy(50.0);
     c = c.tune_lossy(|t| {
-        t.channel_mul = Some([1.0, 1.0, 1.0]);
+        t.set_channel_mul(Some([1.0, 1.0, 1.0]));
     });
     c = c.tune_lossy(|t| {
-        t.entropy = entropy;
+        t.set_entropy(entropy);
     });
     c = c.with_decode_speed(None);
     c = c.with_column_groups(Some(0));
     c = c.tune_lossy(|t| {
-        t.exact_blocks = Some(0.0);
+        t.set_exact_blocks(Some(0.0));
     });
     let mut lab = imij::LossyLabSwitches::defaults();
     lab.dc_step = Some([64, 64]);
@@ -360,7 +360,7 @@ fn coef_cfg(
     // The decode-time filter would move the pixel oracle, not coefficients.
     lab.dering = Some(false);
     c = c.tune_lossy(|t| {
-        t.lab.switches = lab;
+        t.lab_mut().switches = lab;
     });
     c
 }
@@ -476,8 +476,8 @@ fn pixel_oracle(
         return "imij-decode-err".into();
     };
     let want = reference_rgb(dec, tq);
-    if info.width != dec.width || info.height != dec.height || pix.len() != want.len() {
-        return format!("dim {}x{}", info.width, info.height);
+    if info.width() != dec.width || info.height() != dec.height || pix.len() != want.len() {
+        return format!("dim {}x{}", info.width(), info.height());
     }
     let (mut max, mut over) = (0i32, 0usize);
     for (&a, &b) in pix.iter().zip(&want) {
@@ -1006,10 +1006,10 @@ fn ppm(path: &str, out: &str) -> Result<()> {
 /// coefficients remain outside this route's contract.
 fn verify_fallback(file: &[u8], expected: &imij::ImageInfo, pixels: &[u8]) -> Result<()> {
     let (info, decoded) = imij::decode(file)?;
-    if info.width != expected.width
-        || info.height != expected.height
-        || info.channels != expected.channels
-        || info.sample != expected.sample
+    if info.width() != expected.width()
+        || info.height() != expected.height()
+        || info.channels() != expected.channels()
+        || info.sample() != expected.sample()
         || decoded != pixels
     {
         return Err("fallback lossless roundtrip differs from decoded JPEG pixels".into());
@@ -1059,8 +1059,8 @@ fn fallback_check(out: &str, paths: &[String]) -> Result<()> {
             class,
             head.precision,
             u8::from(head.arithmetic),
-            info.width,
-            info.height,
+            info.width(),
+            info.height(),
             file.len(),
             sha256(pixels)
         )?;

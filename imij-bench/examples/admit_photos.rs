@@ -223,8 +223,8 @@ fn main() -> Result<()> {
         .max_pixels(50_000_000)
         .max_memory(512 << 20)
         .decode(&jpeg, Unstoppable)?;
-    if (decoded.width, decoded.height) != (spec.width, spec.height)
-        || decoded.format != PixelFormat::Rgb
+    if (decoded.width(), decoded.height()) != (spec.width, spec.height)
+        || decoded.format() != PixelFormat::Rgb
     {
         return Err("stored-raster geometry/type changed".into());
     }
@@ -260,7 +260,7 @@ fn main() -> Result<()> {
         &Unstoppable,
     )?;
     let round = zenpng::decode(&png, &zenpng::PngDecodeConfig::default(), &Unstoppable)?;
-    if round.pixels.copy_to_contiguous_bytes() != raw
+    if round.pixels.into_vec::<u8>().expect("packed pixel bytes") != raw
         || round.info.width != w
         || round.info.height != h
     {

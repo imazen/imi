@@ -53,8 +53,8 @@ fn native_sample_models_export_without_precision_or_alpha_loss() {
             let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
             let mut decoded = vec![0; reader.output_buffer_size().unwrap()];
             let output = reader.next_frame(&mut decoded).unwrap();
-            assert_eq!(output.width, info.width);
-            assert_eq!(output.height, info.height);
+            assert_eq!(output.width, info.width());
+            assert_eq!(output.height, info.height());
             assert_eq!(output.bit_depth as u8, (sample.bytes() * 8) as u8);
             assert_eq!(&decoded[..output.buffer_size()], png_endian(&raw, sample));
         }
@@ -102,7 +102,7 @@ fn animation_exact_delays_loops_and_hidden_samples_survive() {
             assert_eq!(control.dispose_op, png::DisposeOp::None);
             let bpp = info.bytes_per_pixel();
             for y in 0..control.height as usize {
-                let dst = ((control.y_offset as usize + y) * info.width as usize
+                let dst = ((control.y_offset as usize + y) * info.width() as usize
                     + control.x_offset as usize)
                     * bpp;
                 let src = y * control.width as usize * bpp;
@@ -117,8 +117,7 @@ fn animation_exact_delays_loops_and_hidden_samples_survive() {
 #[test]
 fn exact_hdr_and_orientation_are_preserved() {
     let mut info = ImageInfo::new(2, 3, Channels::Rgb, SampleType::U16);
-    info.cicp.color_primaries = 9;
-    info.cicp.transfer_characteristics = 16;
+    info.set_cicp(imij::Cicp::BT2100_PQ);
     let mut master = [0u8; 24];
     for (i, item) in master[..16].as_chunks_mut::<2>().0.iter_mut().enumerate() {
         item.copy_from_slice(&(123u16 + i as u16 * 153).to_be_bytes());
@@ -129,10 +128,10 @@ fn exact_hdr_and_orientation_are_preserved() {
     light[..4].copy_from_slice(&u32::MAX.to_be_bytes());
     light[7] = 1;
     let mut meta = Metadata::default();
-    meta.mastering_display = Some(master);
-    meta.content_light_level = Some(light);
-    meta.orientation = 6;
-    meta.xmp = Some(b"<x:xmpmeta/>".to_vec());
+    meta.set_mastering_display(Some(master));
+    meta.set_content_light_level(Some(light));
+    meta.set_orientation(6);
+    meta.set_xmp(Some(b"<x:xmpmeta/>".to_vec()));
     let bytes = export(&encode(&info, &meta, &codes(&info, 17)));
     let oracle = png::Decoder::new(Cursor::new(&bytes)).read_info().unwrap();
     assert_eq!(
@@ -150,7 +149,7 @@ fn exact_hdr_and_orientation_are_preserved() {
     let native = zenpng::probe(&bytes).unwrap();
     assert_eq!(native.mastering_display_raw, Some(master));
     assert_eq!(native.content_light_level_raw, Some([u32::MAX, 1]));
-    assert_eq!(native.xmp, meta.xmp);
+    assert_eq!(native.xmp.as_deref(), meta.xmp());
     assert_eq!(
         zenmeta::exif::Exif::parse(oracle.info().exif_metadata.as_ref().unwrap())
             .unwrap()
@@ -182,11 +181,11 @@ fn unsupported_meanings_and_job_limits_are_explicit() {
         let mut changed = info.clone();
         let mut meta = Metadata::default();
         match mutate {
-            0 => changed.alpha_mode = imij::AlphaMode::Premultiplied,
-            1 => changed.significant_bits = [7; 4],
-            2 => meta.xmp = Some(vec![255]),
-            3 => changed.alpha_mode = imij::AlphaMode::Opaque,
-            _ => changed.alpha_mode = imij::AlphaMode::Undefined,
+            0 => changed.set_alpha_mode(imij::AlphaMode::Premultiplied),
+            1 => changed = changed.with_significant_bits(&[7; 4]).unwrap(),
+            2 => meta.set_xmp(Some(vec![255])),
+            3 => changed.set_alpha_mode(imij::AlphaMode::Opaque),
+            _ => changed.set_alpha_mode(imij::AlphaMode::Undefined),
         }
         let file = encode(&changed, &meta, &raw);
         assert!(
@@ -230,7 +229,7 @@ fn explicit_icc_is_authoritative_in_still_and_animation() {
     let info = ImageInfo::new(3, 2, Channels::Rgba, SampleType::U8);
     let icc = zenpixels_convert::icc_profiles::DISPLAY_P3_V4;
     let mut meta = Metadata::default();
-    meta.icc = Some(icc.to_vec());
+    meta.set_icc(Some(icc.to_vec()));
     let raw = codes(&info, 29);
     let mut encoder = FrameEncoder::animation(
         info.clone(),
@@ -282,7 +281,7 @@ fn per_frame_metadata_and_cancellation_are_not_silently_lost() {
     );
     for orientation in [1, 6] {
         let mut meta = Metadata::default();
-        meta.orientation = orientation;
+        meta.set_orientation(orientation);
         encoder
             .push(SequenceItem::new(&raw, info.row_bytes(), &info).with_metadata(&meta))
             .unwrap();
@@ -317,7 +316,7 @@ fn per_frame_metadata_and_cancellation_are_not_silently_lost() {
 fn explicit_diffuse_white_is_not_silently_dropped() {
     let info = ImageInfo::new(2, 2, Channels::Rgb, SampleType::U8);
     let mut meta = Metadata::default();
-    meta.diffuse_white = Some(zenpixels::DiffuseWhite::BT2408);
+    meta.set_diffuse_white(Some(zenpixels::DiffuseWhite::BT2408));
     let file = encode(&info, &meta, &codes(&info, 3));
     let error = ExportConfig::default()
         .job()

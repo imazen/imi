@@ -52,7 +52,7 @@ fn load(class: &'static str, id: &str, path: &str) -> Result<Src, String> {
         )
         .map_err(|e| format!("{path}: {e:?}"))?;
         let (w, h) = (out.info.width as usize, out.info.height as usize);
-        let bytes = out.pixels.copy_to_contiguous_bytes();
+        let bytes = out.pixels.into_vec::<u8>().expect("packed pixel bytes");
         let wide = out.info.bit_depth == 16;
         let bpp = bytes.len() / (w * h);
         let nch = if wide { bpp / 2 } else { bpp };

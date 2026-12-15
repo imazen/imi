@@ -19,7 +19,7 @@ fn tier_config(codec: &str, quality: f32) -> imij::ImiEncoderConfig {
         "imij-compact" => cfg.with_decode_speed(imij::DecodeSpeed::Compact),
         "imij-balanced" => cfg.with_decode_speed(imij::DecodeSpeed::Balanced),
         "imij-fast" => cfg.with_decode_speed(imij::DecodeSpeed::Fast),
-        "imij-huffman" => cfg.tune_lossy(|t| t.entropy = imij::LossyEntropy::SplitHuf),
+        "imij-huffman" => cfg.tune_lossy(|t| t.set_entropy(imij::LossyEntropy::SplitHuf)),
         "imij-default" => cfg,
         _ => panic!("unknown policy"),
     }

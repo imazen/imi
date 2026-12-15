@@ -35,13 +35,13 @@ mod probe {
     }
     fn set_policy(cfg: &mut ImiEncoderConfig, policy: u8) -> Result<()> {
         need(policy <= 4, "invalid probe policy")?;
-        cfg = cfg.tune_lossy(|t| {
-            t.lab.rdoq_policy = policy;
+        *cfg = core::mem::take(cfg).tune_lossy(|t| {
+            t.lab_mut().rdoq_policy = policy;
         });
         Ok(())
     }
     fn input(info: &ImageInfo, pattern: usize) -> Vec<u8> {
-        (0..info.row_bytes() * info.height as usize)
+        (0..info.row_bytes() * info.height() as usize)
             .map(|i| match pattern {
                 0 => 0,
                 1 => 255,
@@ -80,13 +80,13 @@ mod probe {
                     for lambda in [0.0, 0.08] {
                         for compact in [false, true] {
                             let mut cfg = imij::ImiEncoderConfig::lossy(quality)
-                                .tune_lossy(|t| t.color = color)
+                                .tune_lossy(|t| t.set_color(color))
                                 .with_effort(7.5)
-                                .tune_lossy(|t| t.compact_streams = compact)
-                                .tune_lossy(|t| t.stripe_block_rows = 3);
+                                .tune_lossy(|t| t.set_compact_streams(compact))
+                                .tune_lossy(|t| t.set_stripe_block_rows(3));
                             cfg = cfg.with_column_groups(Some(16));
                             cfg = cfg.tune_lossy(|t| {
-                                t.lab.rdoq_lambda = lambda;
+                                t.lab_mut().rdoq_lambda = lambda;
                             });
                             set_policy(&mut cfg, 0)?;
                             let file = encode(&raw, &info, &cfg)?;
@@ -116,7 +116,7 @@ mod probe {
         need(actual == *info, "image info differs")?;
         let stride = info.row_bytes() + 11;
         for threads in [1, 4] {
-            let mut padded = vec![0xa5; stride * info.height as usize];
+            let mut padded = vec![0xa5; stride * info.height() as usize];
             imij::decode_into_threads(file, &mut padded, stride, threads)?;
             for (a, b) in padded
                 .chunks_exact(stride)
@@ -162,10 +162,10 @@ mod probe {
                         for quality in [30.0, 80.0, 81.0, 100.0, 116.0] {
                             let mut cfg = imij::ImiEncoderConfig::lossy(quality)
                                 .with_effort(7.5)
-                                .tune_lossy(|t| t.stripe_block_rows = 3);
+                                .tune_lossy(|t| t.set_stripe_block_rows(3));
                             cfg = cfg.with_column_groups(Some(group));
                             cfg = cfg.tune_lossy(|t| {
-                                t.lab.rdoq_lambda = 0.08;
+                                t.lab_mut().rdoq_lambda = 0.08;
                             });
                             set_policy(&mut cfg, policy)?;
                             let file = encode(&raw, &info, &cfg)?;
@@ -174,7 +174,7 @@ mod probe {
                             need(encode(&raw, &info, &cfg)? == file, "encoder threads differ")?;
                             cfg = cfg.with_threads(1);
                             cfg = cfg.tune_lossy(|t| {
-                                t.lab.rdoq_lambda = 0.0;
+                                t.lab_mut().rdoq_lambda = 0.0;
                             });
                             let disabled = encode(&raw, &info, &cfg)?;
                             if quality > 80.0 {
@@ -202,10 +202,10 @@ mod probe {
             for lambda in [0.0, 0.08] {
                 let mut cfg = imij::ImiEncoderConfig::lossy(30.0);
                 cfg = cfg.tune_lossy(|t| {
-                    t.lab.rdoq_policy = policy;
+                    t.lab_mut().rdoq_policy = policy;
                 });
                 cfg = cfg.tune_lossy(|t| {
-                    t.lab.rdoq_lambda = lambda;
+                    t.lab_mut().rdoq_lambda = lambda;
                 });
                 need(encode(&raw, &rgb, &cfg).is_err(), "invalid policy accepted")?;
                 count += 1;
@@ -215,10 +215,10 @@ mod probe {
             for quality in [30.0, 90.0] {
                 let mut cfg = imij::ImiEncoderConfig::lossy(quality);
                 cfg = cfg.tune_lossy(|t| {
-                    t.lab.rdoq_policy = policy;
+                    t.lab_mut().rdoq_policy = policy;
                 });
                 cfg = cfg.tune_lossy(|t| {
-                    t.lab.rdoq_lambda = 0.08;
+                    t.lab_mut().rdoq_lambda = 0.08;
                 });
                 for channels in [Channels::Rgba, Channels::Gray, Channels::GrayAlpha] {
                     let info = ImageInfo::new(3, 5, channels, SampleType::U8);
@@ -229,29 +229,35 @@ mod probe {
                     count += 1;
                 }
                 let mut unsupported = cfg.clone();
-                unsupported = unsupported.tune_lossy(|t| { t.color = LossyColor::YCoCg; });
+                unsupported = unsupported.tune_lossy(|t| {
+                    t.set_color(LossyColor::YCoCg);
+                });
                 need(
                     encode(&raw, &rgb, &unsupported).is_err(),
                     "bounded non-XYB accepted",
                 )?;
                 count += 1;
                 let mut non_srgb = rgb.clone();
-                non_srgb.cicp = imij::Cicp::BT2100_PQ;
+                non_srgb.set_cicp(imij::Cicp::BT2100_PQ);
                 need(
                     encode(&raw, &non_srgb, &cfg).is_err(),
                     "bounded non-sRGB accepted",
                 )?;
                 count += 1;
                 let mut unsupported = cfg.clone();
-                unsupported = unsupported.tune_lossy(|t| { t.aq_gamma = 1.0; });
+                unsupported = unsupported.tune_lossy(|t| {
+                    t.set_aq_gamma(1.0);
+                });
                 need(encode(&raw, &rgb, &unsupported).is_err(), "AQ accepted")?;
                 count += 1;
                 let mut unsupported = cfg.clone();
-                unsupported.lf_pred = 1;
+                unsupported = unsupported.tune_lossy(|t| t.lab_mut().lf_pred = 1);
                 need(encode(&raw, &rgb, &unsupported).is_err(), "LF accepted")?;
                 count += 1;
                 let mut unsupported = cfg.clone();
-                unsupported = unsupported.tune_lossy(|t| { t.entropy = imij::LossyEntropy::SplitHuf; });
+                unsupported = unsupported.tune_lossy(|t| {
+                    t.set_entropy(imij::LossyEntropy::SplitHuf);
+                });
                 need(
                     encode(&raw, &rgb, &unsupported).is_err(),
                     "SplitHuf accepted",
@@ -383,10 +389,10 @@ mod probe {
                     cfg = cfg
                         .with_decoder_memory_limit(Some(imij::DecoderMemoryLimit::new(32 << 20)));
                     cfg = cfg.tune_lossy(|t| {
-                        t.lab.rdoq_lambda = lambda;
+                        t.lab_mut().rdoq_lambda = lambda;
                     });
                     cfg = cfg.tune_lossy(|t| {
-                        t.lab.rdoq_policy = policy;
+                        t.lab_mut().rdoq_policy = policy;
                     });
                     let file = encode(&raw, &info, &cfg)?;
                     let (encoded, encoded_hash) = blob(blobs, "encoded", "imij", &file)?;

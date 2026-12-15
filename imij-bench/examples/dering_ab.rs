@@ -36,7 +36,7 @@ fn load(class: &str, path: &str) -> Result<Src, String> {
     )
     .map_err(|e| format!("{path}: {e:?}"))?;
     let (w, h) = (out.info.width as usize, out.info.height as usize);
-    let bytes = out.pixels.copy_to_contiguous_bytes();
+    let bytes = out.pixels.into_vec::<u8>().expect("packed pixel bytes");
     let wide = out.info.bit_depth == 16;
     let bpp = bytes.len() / (w * h);
     let nch = if wide { bpp / 2 } else { bpp };
@@ -100,13 +100,13 @@ fn zensim(a: &[u8], b: &[u8], w: usize, h: usize) -> f64 {
         .unwrap_or(f64::NAN)
 }
 
-fn slice(v: &[u8], w: usize, h: usize) -> fast_ssim2::PixelSlice<'_> {
-    fast_ssim2::PixelSlice::new(
+fn slice(v: &[u8], w: usize, h: usize) -> zenpixels::PixelView<'_> {
+    zenpixels::PixelView::new(
         v,
         w as u32,
         h as u32,
         w * 3,
-        fast_ssim2::PixelDescriptor::RGB8_SRGB,
+        zenpixels::PixelFormat::RGB8_SRGB,
     )
     .unwrap()
 }
@@ -166,12 +166,14 @@ fn gallery(a: &[String]) {
     let s = load(class, path).unwrap();
     let (w, h, px) = crop(&s, side.parse().unwrap());
     let info = ImageInfo::new(w as u32, h as u32, Channels::Rgb, SampleType::U8);
-    let mut cfg = imij::ImiEncoderConfig::lossy(q.parse().unwrap());
-    cfg.color = if color == "YCoCg" {
-        LossyColor::YCoCg
-    } else {
-        LossyColor::Xyb
-    };
+    let mut cfg = imij::ImiEncoderConfig::lossy(q.parse::<f32>().unwrap());
+    cfg = cfg.tune_lossy(|tuning| {
+        tuning.set_color(if color == "YCoCg" {
+            LossyColor::YCoCg
+        } else {
+            LossyColor::Xyb
+        })
+    });
     let mut dec = Vec::new();
     for on in [false, true] {
         imij::lab::set_lossy_dering(on);
@@ -343,10 +345,11 @@ fn colors(a: &[String]) {
             load(class, path).map_err(|e| eprintln!("skip {e}")).ok()
         })
         .collect();
-    let m1 = zenpixels_convert::oklab::rgb_to_lms_matrix(zenpixels::ColorPrimaries::Bt709).unwrap();
+    let m1 =
+        zenpixels_convert::oklab::OklabSpace::for_primaries(zenpixels::Primaries::Bt709).unwrap();
     let lab = |c: [f32; 3]| {
         let l = c.map(linear_srgb::default::srgb_to_linear);
-        zenpixels_convert::oklab::rgb_to_oklab(l[0], l[1], l[2], &m1)
+        m1.from_rgb(l)
     };
     let de = |a: [f32; 3], b: [f32; 3]| {
         let (x, y) = (lab(a), lab(b));
@@ -390,7 +393,7 @@ fn colors(a: &[String]) {
         for color in [LossyColor::Xyb, LossyColor::YCoCg] {
             for q in qualities() {
                 let mut cfg = imij::ImiEncoderConfig::lossy(q);
-                cfg = cfg.tune_lossy(|t| { t.color = color; });
+                cfg = cfg.tune_lossy(|t| { t.set_color(color); });
                 let file = cfg.encode_samples(imij::ImageRef::new(&px, w * 3, &info), &Metadata::default()).unwrap();
                 let (_, dec) = imij::decode(&file).unwrap();
                 for (rank, (c, n)) in top.iter().enumerate() {
@@ -530,7 +533,7 @@ fn main() {
             for q in qualities() {
                 {
                     let mut cfg = imij::ImiEncoderConfig::lossy(q);
-                    cfg = cfg.tune_lossy(|t| { t.color = color; });
+                    cfg = cfg.tune_lossy(|t| { t.set_color(color); });
                     let file = cfg.encode_samples(imij::ImageRef::new(&px, w * 3, &info), &Metadata::default());
                     let file = match file {
                         Ok(f) => f,

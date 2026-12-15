@@ -18,13 +18,13 @@ use imij::{ImageInfo, Limits};
     test
 ))]
 pub(super) fn layout(info: &ImageInfo, padding: usize) -> Result<(usize, usize), Error> {
-    let pixels = u64::from(info.width) * u64::from(info.height);
-    let row = (info.width as usize)
+    let pixels = u64::from(info.width()) * u64::from(info.height());
+    let row = (info.width() as usize)
         .checked_mul(info.bytes_per_pixel())
         .ok_or(Error::TooLarge)?;
     let stride = row.checked_add(padding).ok_or(Error::TooLarge)?;
     let size = stride
-        .checked_mul(info.height as usize)
+        .checked_mul(info.height() as usize)
         .ok_or(Error::TooLarge)?;
     if pixels > Limits::DEFAULT.max_pixels || size as u64 > Limits::DEFAULT.max_bytes {
         return Err(Error::TooLarge);

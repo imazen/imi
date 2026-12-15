@@ -61,12 +61,12 @@ impl Scorer {
             cv.warm_reference(&original).ok()?;
             Some(cv)
         });
-        let source = fast_ssim2::PixelSlice::new(
+        let source = zenpixels::PixelView::new(
             &original,
             w,
             h,
             w as usize * 3,
-            fast_ssim2::PixelDescriptor::RGB8_SRGB,
+            zenpixels::PixelFormat::RGB8_SRGB,
         )?;
         let ssim = fast_ssim2::Ssimulacra2Reference::new(&source)?;
         let ba = butteraugli::ButteraugliReference::new(
@@ -99,12 +99,12 @@ impl Scorer {
         let vmaf = perceptual::vmaf_still(&self.original, decoded, w as usize, h as usize)
             .ok()
             .flatten();
-        let distorted = fast_ssim2::PixelSlice::new(
+        let distorted = zenpixels::PixelView::new(
             decoded,
             w,
             h,
             w as usize * 3,
-            fast_ssim2::PixelDescriptor::RGB8_SRGB,
+            zenpixels::PixelFormat::RGB8_SRGB,
         )?;
         let ssim2 = self.ssim.compare(&distorted)?;
         let ba = self.ba.compare(decoded)?;
@@ -134,7 +134,7 @@ fn load_png_source(entry: &Entry) -> Result<PngSource> {
         &enough::Unstoppable,
     )?;
     let (w, h) = (image.info.width, image.info.height);
-    let bytes = image.pixels.copy_to_contiguous_bytes();
+    let bytes = image.pixels.into_vec::<u8>()?;
     let bps = match image.info.bit_depth {
         8 => 1,
         16 => 2,

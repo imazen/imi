@@ -46,7 +46,7 @@ fn pixels(w: usize, h: usize) -> Vec<u8> {
 fn image(path: &Path, w: u32, h: u32, expected: &[u8]) {
     let file = fs::read(path).unwrap();
     let declared = imij::v4::header(&file, 64 << 10).unwrap();
-    assert_eq!((declared.info.width, declared.info.height), (w, h));
+    assert_eq!((declared.info.width(), declared.info.height()), (w, h));
     assert_eq!(imij::decode(&file).unwrap().1, expected);
     let mut reader = imij::region::RegionReader::open(SliceReader::new(&file)).unwrap();
     assert!(reader.has_unit_table());

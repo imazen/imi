@@ -30,8 +30,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &Default::default(),
         )?;
         let mut summary = imij_set::Summary::default();
-        summary.width = info.width;
-        summary.height = info.height;
+        summary.width = info.width();
+        summary.height = info.height();
         for path in [&a[5], &a[6]] {
             let mut writer = imij_set::Writer::new(BufWriter::new(File::create_new(path)?));
             writer.insert(1, current.len() as u64, 0, summary, &mut current.as_slice())?;
@@ -48,8 +48,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         File::create_new(&a[4])?.write_all(&pixels)?;
         println!(
             "{} {} {} {}",
-            info.width,
-            info.height,
+            info.width(),
+            info.height(),
             info.row_bytes(),
             pixels.len()
         );

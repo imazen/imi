@@ -42,10 +42,10 @@ fn policies() -> Vec<Policy> {
         // emulates a future candidate policy; it is not literal effort 2.5.
         let mut config = imij::ImiEncoderConfig::default().with_effort(10.);
         config = config.tune_lossless(|t| {
-            t.predictor_mask = pred;
+            t.set_predictor_mask(pred);
         });
         config = config.tune_lossless(|t| {
-            t.decor_mask = decor;
+            t.set_decor_mask(decor);
         });
         values.push(Policy { name, config });
     }
@@ -54,11 +54,13 @@ fn policies() -> Vec<Policy> {
 
 fn description(policy: &Policy) -> serde_json::Value {
     let c = &policy.config;
-    json!({"name":policy.name,"effort":c.effort,"predictor_mask":c.predictor_mask,
-        "decor_mask":c.decor_mask,"threads":c.threads,"stripe_rows":c.stripe_rows,
-        "lanes":c.lanes,"k_low":c.k_low,"k_high":c.k_high,"m":c.m,
-        "run_min":c.run_min,"max_ctx":c.max_ctx,"ctx_cross":c.ctx_cross,
-        "palette":c.palette,"column_groups":c.column_groups,"decoder_memory_limit":null,
+    let defaults = imij::LosslessTuning::default();
+    let tuning = c.lossless_tuning().unwrap_or(&defaults);
+    json!({"name":policy.name,"effort":c.effort(),"predictor_mask":tuning.predictor_mask(),
+        "decor_mask":tuning.decor_mask(),"threads":c.threads(),"stripe_rows":tuning.stripe_rows(),
+        "lanes":tuning.lanes(),"k_low":tuning.k_low(),"k_high":tuning.k_high(),"m":tuning.m(),
+        "run_min":tuning.run_min(),"max_ctx":tuning.max_ctx(),"ctx_cross":tuning.ctx_cross(),
+        "palette":tuning.palette(),"column_groups":c.column_groups(),"decoder_memory_limit":null,
         "effective_masks_explicit":policy.name.starts_with("fixed-"),"metadata":"empty"})
 }
 

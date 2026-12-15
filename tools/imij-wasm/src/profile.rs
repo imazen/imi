@@ -52,7 +52,7 @@ pub fn run(argv: &[String]) -> Result<(), String> {
     } else {
         sorted[sorted.len() / 2]
     };
-    let pixels = f64::from(info.width) * f64::from(info.height);
+    let pixels = f64::from(info.width()) * f64::from(info.height());
 
     let profiler = Profiler::new(StdClock::new(), 1 << 16);
     let pulse = DiagnosticPulse::new(

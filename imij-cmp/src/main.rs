@@ -39,7 +39,7 @@ fn load_png(path: &Path) -> Option<Img> {
     )
     .unwrap();
     let (w, h) = (out.info.width, out.info.height);
-    let bytes = out.pixels.copy_to_contiguous_bytes();
+    let bytes = out.pixels.into_vec::<u8>().ok()?;
     if out.info.bit_depth != 8 || bytes.len() != w as usize * h as usize * 3 {
         return None;
     }
@@ -93,14 +93,14 @@ pub mod metrics {
     }
 
     pub fn ssim2_ref(img: &Img) -> fast_ssim2::Ssimulacra2Reference {
-        let (w, h) = (img.info.width as usize, img.info.height as usize);
+        let (w, h) = (img.info.width() as usize, img.info.height() as usize);
         fast_ssim2::Ssimulacra2Reference::new(
-            &fast_ssim2::PixelSlice::new(
+            &zenpixels::PixelView::new(
                 &img.pixels,
                 w as u32,
                 h as u32,
                 w * 3,
-                fast_ssim2::PixelDescriptor::RGB8_SRGB,
+                zenpixels::PixelFormat::RGB8_SRGB,
             )
             .unwrap(),
         )
@@ -108,14 +108,14 @@ pub mod metrics {
     }
 
     pub fn ssim2(r: &fast_ssim2::Ssimulacra2Reference, img: &Img, px: &[u8]) -> f64 {
-        let (w, h) = (img.info.width as usize, img.info.height as usize);
+        let (w, h) = (img.info.width() as usize, img.info.height() as usize);
         r.compare(
-            &fast_ssim2::PixelSlice::new(
+            &zenpixels::PixelView::new(
                 px,
                 w as u32,
                 h as u32,
                 w * 3,
-                fast_ssim2::PixelDescriptor::RGB8_SRGB,
+                zenpixels::PixelFormat::RGB8_SRGB,
             )
             .unwrap(),
         )
@@ -124,7 +124,7 @@ pub mod metrics {
 
     /// zensim 0.2.7 (PreviewV0_2 profile, the published default).
     pub fn zensim(img: &Img, px: &[u8]) -> f64 {
-        let (w, h) = (img.info.width as usize, img.info.height as usize);
+        let (w, h) = (img.info.width() as usize, img.info.height() as usize);
         let z = zensim::Zensim::new(zensim::ZensimProfile::PreviewV0_2);
         z.compute(
             &zensim::RgbSlice::new(px3(&img.pixels), w, h),
@@ -136,7 +136,7 @@ pub mod metrics {
 
     /// Butteraugli (3-norm, max-norm), default parameters.
     pub fn butteraugli(img: &Img, px: &[u8]) -> (f64, f64) {
-        let (w, h) = (img.info.width as usize, img.info.height as usize);
+        let (w, h) = (img.info.width() as usize, img.info.height() as usize);
         let to = |b: &[u8]| -> Vec<butteraugli::RGB8> {
             px3(b)
                 .iter()
