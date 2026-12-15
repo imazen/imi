@@ -1487,6 +1487,9 @@ pub fn imij::v4::encode_numeric(imij::ImageInfo, &[u8], usize, &imij::Metadata, 
 pub fn imij::v4::encode_numeric_checked(imij::ImageInfo, &[u8], usize, &imij::Metadata, &imij::ImiEncoderConfig, imij::v4::SpatialConfig, imij::v4::Checks<'_>) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
 pub fn imij::v4::header(&[u8], u64) -> core::result::Result<imij::Header, imij::Error>
 pub mod imij::validation
+pub mod imij::validation::inventory
+pub const imij::validation::inventory::MAX_FILE: u64
+pub fn imij::validation::inventory::inspect(&mut dyn imij::planes::ReadAt) -> core::result::Result<zencodec::inventory::Inventory, whereat::at::At<imij::Error>>
 #[non_exhaustive] pub struct imij::validation::ValidationLimits
 pub imij::validation::ValidationLimits::decode: imij::decode_resources::DecodePolicy
 pub imij::validation::ValidationLimits::max_chunks: usize

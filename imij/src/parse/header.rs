@@ -793,6 +793,9 @@ pub(crate) struct ParsedHeader {
     /// File offset of the first header record (the header record's end when
     /// it has none).
     pub ext_at: usize,
+    /// Presence mask and position of the first field after the feature mask.
+    #[cfg(feature = "inventory")]
+    pub fields: (u64, usize),
     /// The file checksum record (header record 2, SPEC 1.4), if any.
     pub checksum: Option<ChecksumRecord>,
 }
@@ -949,6 +952,8 @@ fn read_header_sized_for<const V4: bool>(
     let declared = Features::from_bits(low)
         .filter(|_| !high)
         .ok_or(Error::Unsupported("unknown feature"))?;
+    #[cfg(feature = "inventory")]
+    let fields = (present, head_at + h.pos);
     let coding_byte = if has(F_CODING) {
         tfd!("coding", h, h.u8()?, |v: &u8| d::coding(*v))
     } else {
@@ -1229,6 +1234,8 @@ fn read_header_sized_for<const V4: bool>(
         mask,
         len: n as usize,
         ext_at,
+        #[cfg(feature = "inventory")]
+        fields,
         checksum,
     })
 }

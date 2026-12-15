@@ -78,7 +78,22 @@ impl Scan {
 }
 
 pub(crate) fn scan(source: &mut dyn ReadAt, limits: ScanLimits) -> Result<Scan, Error> {
-    let len = source.len()?;
+    scan_inner(source, limits, false)
+}
+
+/// Keep a recognizable suffix outside the checked file extent so the caller
+/// can account for those bytes and report a failed inventory.
+#[cfg(feature = "inventory")]
+pub(crate) fn scan_inventory(source: &mut dyn ReadAt, limits: ScanLimits) -> Result<Scan, Error> {
+    scan_inner(source, limits, true)
+}
+
+fn scan_inner(
+    source: &mut dyn ReadAt,
+    limits: ScanLimits,
+    report_trailer: bool,
+) -> Result<Scan, Error> {
+    let mut len = source.len()?;
     if len > limits.file {
         return Err(Error::TooLarge);
     }
@@ -114,7 +129,18 @@ pub(crate) fn scan(source: &mut dyn ReadAt, limits: ScanLimits) -> Result<Scan, 
             return Err(Error::TooLarge);
         }
         let start = r.pos;
+        if report_trailer
+            && rules.data_seen()
+            && (len - start < 4 || result.chunks.last().is_some_and(|c| c.tag == chunks::UIDX))
+        {
+            len = start;
+            break;
+        }
         let tag: [u8; 4] = r.bytes(4)?.try_into().unwrap();
+        if report_trailer && rules.data_seen() && !tag.iter().all(u8::is_ascii_alphabetic) {
+            len = start;
+            break;
+        }
         if !tag[2].is_ascii_uppercase() {
             return Err(Error::Corrupt("reserved chunk tag bit"));
         }

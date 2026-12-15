@@ -18,6 +18,7 @@ include = ["/src", "/Cargo.toml", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE
 all-features = true
 
 [features]
+inventory = ["std"]
 # Encoding is optional. Whole-image writers emit V4 directly.
 encode = ["near-lossless", "misa77/compress"]
 blake3 = ["dep:blake3"]
@@ -274,3 +275,13 @@ required-features = ["std", "lab"]
 [[test]]
 name = "suite"
 required-features = ["encode"]
+
+[[bin]]
+name = "imi-inventory"
+path = "inventory/main.rs"
+required-features = ["inventory"]
+
+[[test]]
+name = "inventory"
+path = "inventory/tests.rs"
+required-features = ["inventory", "encode"]

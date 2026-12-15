@@ -18,7 +18,11 @@ let report = validate(&mut input, &mut scratch, &ValidationLimits::default())?;
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-The command-line example does the same work:
+For a byte-by-byte breakdown of a V4 still, use the optional
+[structural inventory](../imij/inventory/README.md). It identifies metadata
+and compressed image ranges without reconstructing pixels.
+
+The command-line validation example does the same checks as `validate`.
 
 ```sh
 cargo run --locked --release -p imij --example validate -- image.imi new-scratch-file
