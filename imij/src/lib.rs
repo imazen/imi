@@ -291,8 +291,8 @@ pub use frames::{
 pub use frames::{
     FrameDecoder, FrameDuration, FrameHeader, FrameKind, FrameSeekInfo, IndexedAttribute,
     IndexedMetadataQuery, IndexedMetadataSummary, IndexedReference, check_indexed_frame_prefix,
-    decode_indexed_nested, decode_indexed_nested_with_metadata, probe_indexed_nested,
-    probe_indexed_nested_summary,
+    decode_indexed_nested, decode_indexed_nested_with_icc, decode_indexed_nested_with_metadata,
+    probe_indexed_nested, probe_indexed_nested_summary,
 };
 pub use lossy::ColorTransform;
 #[cfg(feature = "lab")]
@@ -755,6 +755,14 @@ impl ImageInfo {
     pub(crate) fn is_icc_authoritative(&self, has_icc: bool) -> bool {
         has_icc && !self.has_specified_cicp() && self.channels != Channels::Scalar
     }
+
+    // Native perceptual models keep their own interpretation even with
+    // unspecified CICP. CMYK can use an embedded profile.
+    pub(crate) fn accepts_icc_profile(&self) -> bool {
+        self.is_icc_authoritative(true)
+            && (!self.channels.is_native_model() || self.channels == Channels::Cmyk)
+    }
+
     /// Declares each channel's right-aligned integer code range. This does
     /// not truncate samples or describe color-transform intermediate widths.
     pub fn with_significant_bits(mut self, bits: &[u8]) -> Result<Self, Error> {

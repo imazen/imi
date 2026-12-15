@@ -319,6 +319,15 @@ impl<S: ReadAt> SequenceIndex<S> {
     }
 }
 
+type ItemWithIcc = (ImageInfo, Vec<u8>, Option<Vec<u8>>);
+
+#[derive(Clone, Copy, PartialEq)]
+enum ItemMode {
+    Pixels,
+    Verified,
+    VerifiedWithIcc,
+}
+
 impl<S: ReadAt> Reader<S> {
     /// Decode a selected unified-sequence item through its indexed byte spans.
     ///
@@ -345,9 +354,10 @@ impl<S: ReadAt> Reader<S> {
                 ordinal,
                 max_chain,
                 max_compressed_bytes,
-                (limits, false),
+                (limits, ItemMode::Pixels),
                 threads,
             )
+            .map(|(info, pixels, _)| (info, pixels))
         })
     }
 
@@ -369,7 +379,34 @@ impl<S: ReadAt> Reader<S> {
                 ordinal,
                 max_chain,
                 max_compressed_bytes,
-                (limits, true),
+                (limits, ItemMode::Verified),
+                threads,
+            )
+            .map(|(info, pixels, _)| (info, pixels))
+        })
+    }
+
+    /// Like [`Self::decode_indexed_item_verified`], also returning the selected
+    /// item's authoritative ICC bytes, if any. Specified or parametric CICP
+    /// takes precedence. No profile is inherited from references.
+    /// The decoded profile is bounded by `limits.max_bytes`. Finding a primary
+    /// profile can require reading the trailing chunk headers.
+    pub fn decode_indexed_item_verified_with_icc(
+        &mut self,
+        image: &Entry,
+        ordinal: u64,
+        max_chain: usize,
+        max_compressed_bytes: usize,
+        limits: &imij::Limits,
+        threads: usize,
+    ) -> crate::SetResult<ItemWithIcc> {
+        crate::trace_io(|| {
+            self.decode_indexed_item_inner(
+                image,
+                ordinal,
+                max_chain,
+                max_compressed_bytes,
+                (limits, ItemMode::VerifiedWithIcc),
                 threads,
             )
         })
@@ -381,9 +418,15 @@ impl<S: ReadAt> Reader<S> {
         ordinal: u64,
         max_chain: usize,
         max_compressed_bytes: usize,
-        (limits, verify_outer): (&imij::Limits, bool),
+        (limits, mode): (&imij::Limits, ItemMode),
         threads: usize,
-    ) -> io::Result<(ImageInfo, Vec<u8>)> {
+    ) -> io::Result<ItemWithIcc> {
+        let verify_outer = mode != ItemMode::Pixels;
+        if verify_outer && !limits.verify_checksum {
+            return Err(bad(
+                "verified indexed access requires checksum verification enabled",
+            ));
+        }
         let binding = SequenceIndexRef::from_metadata(image.metadata())
             .map_err(crate::SetError::into_io)?
             .ok_or_else(|| bad("missing sequence index"))?;
@@ -404,11 +447,15 @@ impl<S: ReadAt> Reader<S> {
             chain
         };
 
-        let mut primary = imij::region::RegionReader::open_with_limits(
-            self.entry_source(image).map_err(crate::SetError::into_io)?,
-            limits,
-        )
-        .map_err(codec)?;
+        let source = self.entry_source(image).map_err(crate::SetError::into_io)?;
+        let (mut primary, mut icc) = if ordinal == 0 && mode == ItemMode::VerifiedWithIcc {
+            imij::region::RegionReader::open_with_icc(source, limits).map_err(codec)?
+        } else {
+            (
+                imij::region::RegionReader::open_with_limits(source, limits).map_err(codec)?,
+                None,
+            )
+        };
         let outer = primary.header().clone();
         if ordinal != 0 && !primary.is_unified_sequence() {
             return Err(bad("indexed item requires unified sequence"));
@@ -419,11 +466,6 @@ impl<S: ReadAt> Reader<S> {
                 || primary.has_file_checksum())
         {
             return Err(bad("indexed item needs outer checksum verification"));
-        }
-        if verify_outer && !limits.verify_checksum {
-            return Err(bad(
-                "verified indexed access requires checksum verification enabled",
-            ));
         }
         let primary_end = primary.primary_end();
         let mut previous: Option<(u64, ImageInfo, Vec<u8>)> = None;
@@ -506,8 +548,21 @@ impl<S: ReadAt> Reader<S> {
                 }
                 None => None,
             };
-            imij::decode_indexed_nested(nested, &outer, reference, &mut pixels, row, threads)
+            if location.index == ordinal && mode == ItemMode::VerifiedWithIcc {
+                (_, icc) = imij::decode_indexed_nested_with_icc(
+                    nested,
+                    &outer,
+                    reference,
+                    &mut pixels,
+                    row,
+                    threads,
+                    usize::try_from(limits.max_bytes).unwrap_or(usize::MAX),
+                )
                 .map_err(codec)?;
+            } else {
+                imij::decode_indexed_nested(nested, &outer, reference, &mut pixels, row, threads)
+                    .map_err(codec)?;
+            }
             if verify_outer {
                 let ordinal = usize::try_from(location.index).map_err(io::Error::other)?;
                 primary
@@ -517,7 +572,7 @@ impl<S: ReadAt> Reader<S> {
             previous = Some((location.index, info, pixels));
         }
         let (_, info, pixels) = previous.ok_or_else(|| bad("empty sequence chain"))?;
-        Ok((info, pixels))
+        Ok((info, pixels, icc))
     }
 }
 
