@@ -1026,7 +1026,7 @@ impl<'a> FixedListView<'a> {
         Some(&self.data[start..end])
     }
 
-    /// Zero-copy `f32` row slice when `item == ScalarKind::F32` (alignment checked via `bytemuck`).
+    /// Decode a present `ScalarKind::F32` row into an owned vector of native floats.
     #[must_use]
     pub fn row_f32(&self, row: usize) -> Option<Vec<f32>> {
         if self.item != ScalarKind::F32 {

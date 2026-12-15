@@ -187,7 +187,6 @@ dependencies = [
 name = "imij-table"
 version = "0.1.0"
 dependencies = [
- "bytemuck",
  "how-far",
  "imij",
  "imij-set",

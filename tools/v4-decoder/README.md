@@ -59,7 +59,7 @@ also needs future units' exact-block counts before the first group.
 Recommendation: consider independent exact payloads per unit, with geometry
 derived from that unit's selected blocks. That removes the global counts,
 stripe ownership and byte-length lookup. However, the recovered
-[2026-10-11 study](../../benchmarks/exact_blocks_per_unit_2026-10-11/README.md)
+2026-10-11 study
 measured this approach with shared models already: default lanes cost +2.17%
 mean per-file size (+0.45% aggregate bytes), with a +10.52% class/size mean.
 Two-lane coding saved bytes but reached 0.841x/0.713x one-thread decode speed

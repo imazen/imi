@@ -1,10 +1,5 @@
 # <img src="https://raw.githubusercontent.com/imazen/imi/main/assets/icon.svg" width="32" height="32" align="absmiddle" alt=""> imi
 
-<!-- crates.io:skip-start -->
-[![crates.io](https://img.shields.io/crates/v/imi?style=flat-square)](https://crates.io/crates/imi)
-[![deps.rs](https://deps.rs/crate/imi/latest/status.svg?style=flat-square)](https://deps.rs/crate/imi)
-<!-- crates.io:skip-end -->
-
 <a href="#license--support">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://www.imazen.io/badges/imi-dark.svg">
@@ -22,8 +17,9 @@ samples up to 64 bits, named planes, multiple pages, ICC profiles, HDR metadata,
 and tiled pyramids. V4 also stores timed frame sequences for animation and
 video and carries structured CBOR metadata.
 
-The Rust codec, `imij`, writes `.imi` files using V4. V4 is implemented and
-remains experimental.
+The [`imij`](imij/README.md) codec writes experimental V4 `.imi` files.
+[`imij-set`](imij-set/README.md) packs them into indexed archives.
+[`imij-table`](imij-table/README.md) stores typed columns in those archives.
 
 ## What V4 supports
 
@@ -40,7 +36,11 @@ remains experimental.
 ```rust
 use imij::{Channels, ImageInfo, ImageRef, ImiEncoderConfig, Metadata, SampleType};
 
-fn roundtrip_rgb8(pixels: &[u8], width: u32, height: u32) -> Result<(), imij::Error> {
+fn roundtrip_rgb8(
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<(), imij::At<imij::Error>> {
     let info = ImageInfo::new(width, height, Channels::Rgb, SampleType::U8);
     let image = ImageRef::packed(pixels, &info);
     let file = ImiEncoderConfig::lossless().encode_samples(image, &Metadata::default())?;

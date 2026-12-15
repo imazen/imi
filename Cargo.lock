@@ -740,7 +740,6 @@ dependencies = [
  "arrow-array",
  "arrow-buffer",
  "arrow-schema",
- "bytemuck",
  "how-far",
  "imij",
  "imij-set",
