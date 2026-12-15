@@ -22,17 +22,21 @@ fn image_with_fillers_raw(fillers: u8) -> Vec<u8> {
     image_with_reference_hash(fillers, HashAlgorithm::DEFAULT)
 }
 
-fn image_with_reference_hash(fillers: u8, algorithm: HashAlgorithm) -> Vec<u8> {
-    let info = ImageInfo::new(129, 33, Channels::Rgb, SampleType::U8);
+fn sample_pixels(info: &ImageInfo) -> Vec<u8> {
     let mut state = 711u32;
-    let first: Vec<u8> = (0..info.checked_buffer_len().unwrap())
+    (0..info.checked_buffer_len().unwrap())
         .map(|_| {
             state ^= state << 13;
             state ^= state >> 17;
             state ^= state << 5;
             state as u8
         })
-        .collect();
+        .collect()
+}
+
+fn image_with_reference_hash(fillers: u8, algorithm: HashAlgorithm) -> Vec<u8> {
+    let info = ImageInfo::new(129, 33, Channels::Rgb, SampleType::U8);
+    let first = sample_pixels(&info);
     let mut changed = first.clone();
     changed[20] ^= 1;
     let mut encoder = SequenceEncoder::new(
@@ -919,4 +923,175 @@ fn compaction_preserves_sequence_digest_identities_or_refuses_before_writing() {
             3
         );
     }
+}
+
+#[test]
+fn indexed_download_keeps_only_the_selected_authoritative_profile() {
+    let rgb = ImageInfo::new(129, 33, Channels::Rgb, SampleType::U8);
+    let unspecified = rgb.clone().with_cicp(imij::Cicp::UNSPECIFIED);
+    let gamma = unspecified
+        .clone()
+        .with_parametric_cicp(imij::ParametricCicp::from_gamma(imij::Gamma::GAMMA_2_2));
+    let first = sample_pixels(&rgb);
+    let mut changed = first.clone();
+    changed[20] ^= 1;
+    for info in [&unspecified, &rgb, &gamma] {
+        let profiles = [
+            Some(b"primary".to_vec()),
+            Some(b"independent".to_vec()),
+            Some(b"target".to_vec()),
+            None,
+        ];
+        let mut encoder = SequenceEncoder::new(
+            SequenceKind::Pages,
+            FrameConfig::new(
+                imij::ImiEncoderConfig::default()
+                    .with_effort(4.)
+                    .with_checksum(true),
+            ),
+        );
+        let images = [&first, &first, &changed, &changed];
+        for (i, pixels) in images.iter().enumerate() {
+            let mut metadata = Metadata::default();
+            metadata.set_icc(profiles[i].clone());
+            let mut item =
+                SequenceItem::new(pixels, info.row_bytes(), info).with_metadata(&metadata);
+            if i >= 2 {
+                item = item.with_reference(ImageReference {
+                    index: 0,
+                    pixels: &first,
+                    stride: info.row_bytes(),
+                });
+            }
+            encoder.push(item).unwrap();
+        }
+        let image = imij::add_pixel_checksum(encoder.finish().unwrap()).unwrap();
+        let (bytes, binding) = archive(&image);
+        let mut reader = Reader::open(SliceReader::new(&bytes)).unwrap();
+        let entry = reader.get(20).unwrap().unwrap();
+        for (i, expected) in images.iter().enumerate() {
+            let ordinal = i as u64;
+            let location = binding
+                .open(&mut reader, &entry)
+                .unwrap()
+                .get(ordinal)
+                .unwrap();
+            assert_eq!(location.reference_index, (i >= 2).then_some(0));
+            let (got, pixels, profile) = reader
+                .decode_indexed_item_verified_with_icc(
+                    &entry,
+                    ordinal,
+                    2,
+                    1 << 20,
+                    &Limits::DEFAULT,
+                    1,
+                )
+                .unwrap();
+            assert_eq!(&got, info);
+            assert_eq!(&pixels, *expected);
+            assert_eq!(
+                profile.as_ref(),
+                if info == &unspecified {
+                    profiles[i].as_ref()
+                } else {
+                    None
+                }
+            );
+        }
+        let mut damaged = bytes.clone();
+        let pos = image.windows(7).position(|s| s == b"primary").unwrap();
+        damaged[entry.offset() as usize + pos] ^= 1;
+        let mut reader = Reader::open(SliceReader::new(&damaged)).unwrap();
+        let entry = reader.get(20).unwrap().unwrap();
+        assert!(
+            reader
+                .decode_indexed_item_verified_with_icc(&entry, 0, 1, 1 << 20, &Limits::DEFAULT, 1)
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn indexed_primary_icc_checks_packed_size() {
+    let info =
+        ImageInfo::new(8, 8, Channels::Rgb, SampleType::U8).with_cicp(imij::Cicp::UNSPECIFIED);
+    let pixels = [3; 192];
+    // Repetition fits the packed metadata ratio cap and crosses 64 KiB.
+    let profile = sample_pixels(&ImageInfo::new(64, 32, Channels::Rgb, SampleType::U8)).repeat(24);
+    let mut encoder = SequenceEncoder::new(
+        SequenceKind::Pages,
+        FrameConfig::new(imij::ImiEncoderConfig::default()),
+    );
+    let metadata = Metadata::default().with_icc(profile.clone());
+    encoder
+        .push(SequenceItem::new(&pixels, 24, &info).with_metadata(&metadata))
+        .unwrap();
+    encoder.push(SequenceItem::new(&pixels, 24, &info)).unwrap();
+    let packed = imij::compress_metadata(&encoder.finish().unwrap(), profile.len()).unwrap();
+    assert!(packed.windows(4).any(|tag| tag == b"mCMP"));
+    let (bytes, _) = archive(&packed);
+    let mut reader = Reader::open(SliceReader::new(&bytes)).unwrap();
+    let entry = reader.get(20).unwrap().unwrap();
+    let mut limits = Limits::DEFAULT;
+    limits.max_bytes = profile.len() as u64 - 1;
+    assert!(
+        reader
+            .decode_indexed_item_verified(&entry, 0, 1, 1 << 20, &limits, 1)
+            .is_ok()
+    );
+    assert!(
+        reader
+            .decode_indexed_item_verified_with_icc(&entry, 0, 1, 1 << 20, &limits, 1)
+            .is_err()
+    );
+    limits.max_bytes += 1;
+    let (_, got, icc) = reader
+        .decode_indexed_item_verified_with_icc(&entry, 0, 1, 1 << 20, &limits, 1)
+        .unwrap();
+    assert_eq!(got, pixels);
+    assert_eq!(icc.unwrap(), profile);
+}
+
+#[test]
+fn download_finds_a_trailing_primary_profile_and_bounds_a_packed_nested_profile() {
+    let info =
+        ImageInfo::new(8, 8, Channels::Rgb, SampleType::U8).with_cicp(imij::Cicp::UNSPECIFIED);
+    let pixels = [3; 192];
+    let config = imij::ImiEncoderConfig::default();
+    let mut encoder = SequenceEncoder::new(SequenceKind::Pages, FrameConfig::new(config.clone()));
+    for _ in 0..2 {
+        encoder.push(SequenceItem::new(&pixels, 24, &info)).unwrap();
+    }
+    let mut image = encoder.finish().unwrap();
+    image.extend_from_slice(b"iCCP\x05late");
+    let (bytes, _) = archive(&image);
+    let mut reader = Reader::open(SliceReader::new(&bytes)).unwrap();
+    let entry = reader.get(20).unwrap().unwrap();
+    let (_, got, icc) = reader
+        .decode_indexed_item_verified_with_icc(&entry, 0, 1, 1 << 20, &Limits::DEFAULT, 1)
+        .unwrap();
+    assert_eq!(got, pixels);
+    assert_eq!(icc.as_deref(), Some(b"late".as_slice()));
+
+    let profile = vec![1; 4096];
+    let file = config
+        .encode_samples(
+            imij::ImageRef::packed(&pixels, &info),
+            &Metadata::default().with_icc(profile.clone()),
+        )
+        .unwrap();
+    let packed = imij::compress_metadata(&file, profile.len()).unwrap();
+    assert!(packed.windows(4).any(|tag| tag == b"mCMP"));
+    let outer = imij::header(&image).unwrap();
+    let decode = |out: &mut [u8], cap| {
+        imij::decode_indexed_nested_with_icc(&packed, &outer, None, out, 24, 1, cap)
+    };
+    let mut out = [0; 192];
+    assert!(matches!(
+        decode(&mut out, profile.len() - 1),
+        Err(imij::Error::TooLarge)
+    ));
+    let (_, icc) = decode(&mut out, profile.len()).unwrap();
+    assert_eq!(out, pixels);
+    assert_eq!(icc.unwrap(), profile);
 }

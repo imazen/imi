@@ -69,9 +69,9 @@ function requireEntry(entry, asset) {
   }
 }
 
-async function fetchAsset(asset) {
+async function fetchAsset(asset, includeIcc = false) {
   if (asset.ordinal !== undefined) {
-    return session.demand(() => session.reader.decodeItem(key(asset.key), key(asset.ordinal)));
+    return session.demand(() => session.reader.decodeItem(key(asset.key), key(asset.ordinal), includeIcc));
   }
   return {bytes: await session.load(asset.key, ITEM_BYTES)};
 }
@@ -125,7 +125,7 @@ const handlers = {
   async exact(asset) {
     const [entry] = await session.entries([asset.key]);
     requireEntry(entry, asset);
-    return fetchAsset(asset);
+    return fetchAsset(asset, true);
   },
   async pair(pair) {
     const assets = [pair.reference, pair.distorted];

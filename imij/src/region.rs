@@ -70,6 +70,7 @@ pub struct ReadStats {
 }
 
 mod v4;
+use crate::v4::read_at::OpenMode;
 
 /// Reads native pixel regions through the grammar selected by the file version.
 /// V2/V3 retain their global record-head index check. V4 uses spatial tile
@@ -133,10 +134,46 @@ impl<R: ReadAt> RegionReader<R> {
         Self::open_profiled(src, limits, Some(profile))
     }
 
+    /// Open as in [`Self::open_with_limits`] and fetch the primary ICC profile
+    /// only when it is authoritative (unspecified CICP, no parametric CICP).
+    /// This can scan trailing chunk headers when no profile precedes DATA.
+    /// Both stored and expanded sizes are bounded by `limits.max_bytes`.
+    /// A declared file checksum must be available for the profile read.
+    pub fn open_with_icc(src: R, limits: &Limits) -> Result<(Self, Option<Vec<u8>>), Error> {
+        let mut span = None;
+        let mut reader = Self::open_inner(src, limits, None, OpenMode::WithIcc(&mut span))?;
+        let Some(span) = span else {
+            return Ok((reader, None));
+        };
+        let metadata = crate::MetadataLimits::default();
+        let max = limits.max_bytes.min(metadata.max_single_chunk_bytes());
+        if span.len > limits.max_bytes || (!span.packed && span.len > max) {
+            return Err(Error::TooLarge);
+        }
+        let mut bytes = buffer(usize::try_from(span.len).map_err(|_| Error::TooLarge)?)?;
+        reader.read_verified_at(span.at, &mut bytes)?;
+        if span.packed {
+            bytes = crate::metadata_pack::unpack_with_limits(
+                &bytes[4..],
+                metadata.with_max_single_chunk_bytes(max),
+            )?;
+        }
+        Ok((reader, Some(bytes)))
+    }
+
     pub(crate) fn open_profiled(
+        src: R,
+        limits: &Limits,
+        profile: Option<crate::v4::CodingProfile>,
+    ) -> Result<Self, Error> {
+        Self::open_inner(src, limits, profile, OpenMode::Regions)
+    }
+
+    fn open_inner(
         mut src: R,
         limits: &Limits,
         profile: Option<crate::v4::CodingProfile>,
+        mode: OpenMode<'_>,
     ) -> Result<Self, Error> {
         let mut stats = ReadStats::default();
         let file_len = src.len()?;
@@ -156,7 +193,7 @@ impl<R: ReadAt> RegionReader<R> {
             if header_end > WINDOW {
                 return Err(Error::TooLarge);
             }
-            return v4::Reader::open(src, win, stats, *limits, profile).map(|reader| Self {
+            return v4::Reader::open(src, win, stats, *limits, profile, mode).map(|reader| Self {
                 backend: Backend::V4(reader),
             });
         }

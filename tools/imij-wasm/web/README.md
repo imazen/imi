@@ -355,6 +355,13 @@ record identifies their media type and digest. Indexed sequence locators
 select one item and return native samples with their layout. Use original
 color interpretation when preparing metric inputs.
 
+The **Download reference** and **Download distorted** buttons call
+`client.exact(asset)`. For indexed sequence items they save raw samples and
+a JSON layout. When the selected item relies on an ICC profile, the JSON
+names a separate `.icc` download. Standard and parametric CICP take precedence
+over an attached profile. The download preserves sample values without a
+color transform. Use `exact` for each asset if you need its profile.
+
 ### Qualification
 
 Chromium 153, Firefox 155 and WebKit 26.6 passed the actual browser workflow

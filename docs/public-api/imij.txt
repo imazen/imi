@@ -715,6 +715,7 @@ pub fn imij::region::RegionReader<R>::into_inner(self) -> R
 pub fn imij::region::RegionReader<R>::is_unified_sequence(&self) -> bool
 pub fn imij::region::RegionReader<R>::open(R) -> core::result::Result<Self, imij::Error>
 pub fn imij::region::RegionReader<R>::open_v4_profile(R, &imij::Limits, imij::v4::CodingProfile) -> core::result::Result<Self, imij::Error>
+pub fn imij::region::RegionReader<R>::open_with_icc(R, &imij::Limits) -> core::result::Result<(Self, core::option::Option<alloc::vec::Vec<u8>>), imij::Error>
 pub fn imij::region::RegionReader<R>::open_with_limits(R, &imij::Limits) -> core::result::Result<Self, imij::Error>
 pub fn imij::region::RegionReader<R>::pixel_checksum_for(&mut self, usize) -> core::result::Result<core::option::Option<imij::hash::Digest>, imij::Error>
 pub fn imij::region::RegionReader<R>::pixel_checksum_status(&self) -> imij::PixelChecksumStatus
@@ -2498,6 +2499,7 @@ pub fn imij::check_indexed_frame_prefix(&[u8], u8, u64, u64, core::option::Optio
 pub fn imij::compress_metadata(&[u8], usize) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
 pub fn imij::decode(&[u8]) -> core::result::Result<(imij::ImageInfo, alloc::vec::Vec<u8>), whereat::at::At<imij::Error>>
 pub fn imij::decode_indexed_nested(&[u8], &imij::Header, core::option::Option<imij::IndexedReference<'_>>, &mut [u8], usize, usize) -> core::result::Result<imij::ImageInfo, imij::Error>
+pub fn imij::decode_indexed_nested_with_icc(&[u8], &imij::Header, core::option::Option<imij::IndexedReference<'_>>, &mut [u8], usize, usize, usize) -> core::result::Result<(imij::ImageInfo, core::option::Option<alloc::vec::Vec<u8>>), imij::Error>
 pub fn imij::decode_indexed_nested_with_metadata(&[u8], &imij::Header, core::option::Option<imij::IndexedReference<'_>>, &mut [u8], usize, usize, core::option::Option<imij::planes::Rect>) -> core::result::Result<(imij::ImageInfo, imij::Metadata), imij::Error>
 pub fn imij::decode_into(&[u8], &mut [u8], usize) -> core::result::Result<imij::ImageInfo, whereat::at::At<imij::Error>>
 pub fn imij::decode_into_threads(&[u8], &mut [u8], usize, usize) -> core::result::Result<imij::ImageInfo, whereat::at::At<imij::Error>>

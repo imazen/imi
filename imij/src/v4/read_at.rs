@@ -272,7 +272,7 @@ impl<'s, R: ReadAt, C: Fn() -> bool + Sync> NumericTileReader<'s, R, C> {
         limits: TileLimits,
         session: &'s DecodeSession<C>,
     ) -> Result<Self, Error> {
-        let owned = IndexedFile::open(source, limits, session, true)?;
+        let owned = IndexedFile::open(source, limits, session, OpenMode::NumericTiles)?;
         if owned.header.coding != crate::Coding::Lossless {
             return Err(Error::Unsupported("V4 sparse numeric coding"));
         }
@@ -297,13 +297,38 @@ impl<'s, R: ReadAt, C: Fn() -> bool + Sync> NumericTileReader<'s, R, C> {
     }
 }
 
+pub(crate) enum OpenMode<'a> {
+    NumericTiles,
+    Regions,
+    WithIcc(&'a mut Option<IccSpan>),
+}
+
+pub(crate) struct IccSpan {
+    pub at: u64,
+    pub len: u64,
+    pub packed: bool,
+}
+
+impl OpenMode<'_> {
+    // The chunk rules already checked identity and uniqueness. Keep only the
+    // location until the checksum table has been admitted.
+    fn locate_icc(&mut self, tag: [u8; 4], prefix: &[u8], at: u64, len: u64) {
+        let Self::WithIcc(span) = self else { return };
+        let packed = tag == chunks::MCMP && prefix.starts_with(&chunks::ICCP);
+        if packed || tag == chunks::ICCP {
+            **span = Some(IccSpan { at, len, packed });
+        }
+    }
+}
+
 impl<R: ReadAt> IndexedFile<R> {
     pub(crate) fn open<C: Fn() -> bool + Sync>(
         mut source: R,
         limits: TileLimits,
         session: &DecodeSession<C>,
-        numeric_tiles_only: bool,
+        mut mode: OpenMode<'_>,
     ) -> Result<Self, Error> {
+        let numeric_tiles_only = matches!(mode, OpenMode::NumericTiles);
         let length = source.len()?;
         let mut input = Cursor {
             source: &mut source,
@@ -352,6 +377,9 @@ impl<R: ReadAt> IndexedFile<R> {
             used.push(0, input.at, session)?;
             input.used = Some(used);
         }
+        if matches!(mode, OpenMode::WithIcc(_)) && !parsed.header.info.accepts_icc_profile() {
+            mode = OpenMode::Regions;
+        }
         let mut checksum = None;
         let mut sequence_defaults = None;
         let mut pixel_expected = None;
@@ -395,6 +423,7 @@ impl<R: ReadAt> IndexedFile<R> {
             if kind.has_body_rules(&tag) {
                 rules.identity(tag, &bytes[..prefix])?;
             }
+            mode.locate_icc(tag, &bytes[..prefix], input.at - prefix as u64, len);
             if tag == crate::pixelsum::PSUM {
                 pixel_status = crate::PixelChecksumStatus::Unsupported;
                 if let Some((count, offset, algo)) = crate::pixelsum::prefix(&bytes[..prefix], len)?
@@ -586,7 +615,10 @@ impl<R: ReadAt> IndexedFile<R> {
         // aNIM and pSUM precede DATA, so their interpretation is known here.
         // Retain the complete walk when checksum discovery/count validation
         // needs it, and for the stricter numeric-tile reader.
+        // A requested profile may follow DATA. Scan trailing headers only
+        // if its location is still unknown.
         let primary_sequence_only = !numeric_tiles_only
+            && !matches!(mode, OpenMode::WithIcc(None))
             && unified_sequence
             && announced.is_none()
             && checksum.is_none()
@@ -623,6 +655,7 @@ impl<R: ReadAt> IndexedFile<R> {
             if kind.has_body_rules(&tag) {
                 rules.identity(tag, &bytes[..prefix])?;
             }
+            mode.locate_icc(tag, &bytes[..prefix], input.at - prefix as u64, len);
             if tag == crate::pixelsum::PSUM {
                 pixel_status = crate::PixelChecksumStatus::Unsupported;
                 if let Some((count, offset, algo)) = crate::pixelsum::prefix(&bytes[..prefix], len)?
