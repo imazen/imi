@@ -58,16 +58,18 @@ impl<W: Write> Writer<W> {
     }
     /// The sink must be positioned at `start`, at or beyond the committed end.
     /// No old byte is rewritten. Trailing incomplete writes can be left in place.
-    pub fn append(sink: W, previous: &Snapshot, start: u64) -> io::Result<Self> {
-        if start < previous.end {
-            return Err(bad("append would overwrite committed bytes"));
-        }
-        Ok(Self::at(
-            sink,
-            start,
-            previous.end,
-            add(previous.generation, 1)?,
-        ))
+    pub fn append(sink: W, previous: &Snapshot, start: u64) -> crate::SetResult<Self> {
+        crate::trace_io(|| {
+            if start < previous.end {
+                return Err(bad("append would overwrite committed bytes"));
+            }
+            Ok(Self::at(
+                sink,
+                start,
+                previous.end,
+                add(previous.generation, 1)?,
+            ))
+        })
     }
     fn at(sink: W, pos: u64, previous: u64, generation: u64) -> Self {
         Self {
@@ -88,23 +90,27 @@ impl<W: Write> Writer<W> {
     }
     /// The digest algorithm of this segment's blobs, pages and footer
     /// ([`HashAlgorithm::DEFAULT`] unless set); before the first entry.
-    pub fn with_hash_algorithm(mut self, algorithm: HashAlgorithm) -> io::Result<Self> {
-        if self.count != 0 {
-            return Err(bad("hash algorithm after the first entry"));
-        }
-        self.algo = algorithm;
-        Ok(self)
+    pub fn with_hash_algorithm(mut self, algorithm: HashAlgorithm) -> crate::SetResult<Self> {
+        crate::trace_io(|| {
+            if self.count != 0 {
+                return Err(bad("hash algorithm after the first entry"));
+            }
+            self.algo = algorithm;
+            Ok(self)
+        })
     }
     pub fn hash_algorithm(&self) -> HashAlgorithm {
         self.algo
     }
     /// Choose where this segment's index pages go; before the first insert.
-    pub fn with_index_placement(mut self, placement: IndexPlacement) -> io::Result<Self> {
-        if self.count != 0 {
-            return Err(bad("index placement after the first entry"));
-        }
-        self.placement = placement;
-        Ok(self)
+    pub fn with_index_placement(mut self, placement: IndexPlacement) -> crate::SetResult<Self> {
+        crate::trace_io(|| {
+            if self.count != 0 {
+                return Err(bad("index placement after the first entry"));
+            }
+            self.placement = placement;
+            Ok(self)
+        })
     }
     fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
         let end = add(self.pos, bytes.len() as u64)?;
@@ -122,7 +128,7 @@ impl<W: Write> Writer<W> {
         head_size: u64,
         summary: Summary,
         source: &mut R,
-    ) -> io::Result<()> {
+    ) -> crate::SetResult<()> {
         self.insert_with_metadata(
             key,
             length,
@@ -142,7 +148,7 @@ impl<W: Write> Writer<W> {
         summary: Summary,
         metadata: &EntryMetadata,
         source: &mut R,
-    ) -> io::Result<()> {
+    ) -> crate::SetResult<()> {
         self.insert_stream_with_metadata(key, head_size, summary, metadata, |out| {
             let mut remaining = length;
             let mut buffer = [0u8; 64 * 1024];
@@ -189,7 +195,7 @@ impl<W: Write> Writer<W> {
         if cancelled {
             return Err(whereat::at!(crate::SetError::Cancelled));
         }
-        res.map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+        res?;
         Ok(())
     }
 
@@ -201,7 +207,7 @@ impl<W: Write> Writer<W> {
         head_size: u64,
         summary: Summary,
         write_blob: F,
-    ) -> io::Result<u64>
+    ) -> crate::SetResult<u64>
     where
         F: FnOnce(&mut dyn Write) -> io::Result<()>,
     {
@@ -221,7 +227,7 @@ impl<W: Write> Writer<W> {
         key: u64,
         split_policy: &str,
         write_archive: F,
-    ) -> io::Result<u64>
+    ) -> crate::SetResult<u64>
     where
         F: FnOnce(&mut dyn Write) -> io::Result<()>,
     {
@@ -245,65 +251,67 @@ impl<W: Write> Writer<W> {
         summary: Summary,
         metadata: &EntryMetadata,
         write_blob: F,
-    ) -> io::Result<u64>
+    ) -> crate::SetResult<u64>
     where
         F: FnOnce(&mut dyn Write) -> io::Result<()>,
     {
-        if self.poisoned {
-            return Err(bad("writer failed earlier"));
-        }
-        if summary.image_count == Some(0) {
-            return Err(bad("zero image count"));
-        }
-        crate::policy::declaration(metadata)?;
-        let encoded_metadata = crate::metadata::encode(metadata)?;
-        // Keep existing leaf placement for narrow algorithms. For wider
-        // digests, budget all scalar columns at their largest encoded widths.
-        let digest_width = self.algo.width();
-        let overhead = if digest_width > SLOT {
-            81 + digest_width
-        } else {
-            96
-        };
-        let cost = overhead + encoded_metadata.len();
-        if self.last.is_some_and(|k| key <= k) {
-            return Err(bad("keys must increase within a segment"));
-        }
-        self.poisoned = true;
-        if self.leaf_budget + cost > MAX_PAGE {
-            self.flush_leaf()?;
-        }
-        let offset = self.pos;
-        let mut counted = BlobWriter {
-            sink: &mut self.sink,
-            length: 0,
-            hash: Hasher::new(self.algo),
-        };
-        write_blob(&mut counted)?;
-        let length = counted.length;
-        let checksum = counted.hash.finish();
-        if head_size > length {
-            return Err(bad("head size exceeds blob"));
-        }
-        self.pos = add(offset, length)?;
-        self.leaf.push(Entry {
-            owner: None,
-            key,
-            offset,
-            length,
-            head: head_size,
-            checksum,
-            summary,
-            metadata: metadata.clone(),
-        });
-        self.leaf_budget += cost;
-        self.last = Some(key);
-        self.count = add(self.count, 1)?;
-        if self.leaf.len() == LEAF {
-            self.flush_leaf()?;
-        }
-        self.poisoned = false;
-        Ok(length)
+        crate::trace_io(|| {
+            if self.poisoned {
+                return Err(bad("writer failed earlier"));
+            }
+            if summary.image_count == Some(0) {
+                return Err(bad("zero image count"));
+            }
+            crate::policy::declaration(metadata)?;
+            let encoded_metadata = crate::metadata::encode(metadata)?;
+            // Keep existing leaf placement for narrow algorithms. For wider
+            // digests, budget all scalar columns at their largest encoded widths.
+            let digest_width = self.algo.width();
+            let overhead = if digest_width > SLOT {
+                81 + digest_width
+            } else {
+                96
+            };
+            let cost = overhead + encoded_metadata.len();
+            if self.last.is_some_and(|k| key <= k) {
+                return Err(bad("keys must increase within a segment"));
+            }
+            self.poisoned = true;
+            if self.leaf_budget + cost > MAX_PAGE {
+                self.flush_leaf()?;
+            }
+            let offset = self.pos;
+            let mut counted = BlobWriter {
+                sink: &mut self.sink,
+                length: 0,
+                hash: Hasher::new(self.algo),
+            };
+            write_blob(&mut counted)?;
+            let length = counted.length;
+            let checksum = counted.hash.finish();
+            if head_size > length {
+                return Err(bad("head size exceeds blob"));
+            }
+            self.pos = add(offset, length)?;
+            self.leaf.push(Entry {
+                owner: None,
+                key,
+                offset,
+                length,
+                head: head_size,
+                checksum,
+                summary,
+                metadata: metadata.clone(),
+            });
+            self.leaf_budget += cost;
+            self.last = Some(key);
+            self.count = add(self.count, 1)?;
+            if self.leaf.len() == LEAF {
+                self.flush_leaf()?;
+            }
+            self.poisoned = false;
+            Ok(length)
+        })
     }
     fn page(
         &mut self,
@@ -399,42 +407,44 @@ impl<W: Write> Writer<W> {
         )
     }
     /// Commit one segment. Flushes the sink; durability/fsync is the caller's policy.
-    pub fn finish(mut self) -> io::Result<(W, Snapshot)> {
-        if self.poisoned {
-            return Err(bad("writer failed earlier"));
-        }
-        if !self.leaf.is_empty() || self.count == 0 {
-            self.flush_leaf()?;
-        }
-        if self.placement == IndexPlacement::AtCommit {
-            return self.finish_at_commit();
-        }
-        let mut level = 0;
-        loop {
-            let higher = self.levels.iter().skip(level + 1).any(|v| !v.is_empty());
-            if !higher && self.levels[level].len() == 1 {
-                break;
+    pub fn finish(mut self) -> crate::SetResult<(W, Snapshot)> {
+        crate::trace_io(|| {
+            if self.poisoned {
+                return Err(bad("writer failed earlier"));
             }
-            if !self.levels[level].is_empty() {
-                let n = self.flush_level(level)?;
-                self.push(level + 1, n)?;
+            if !self.leaf.is_empty() || self.count == 0 {
+                self.flush_leaf()?;
             }
-            level += 1;
-        }
-        let root = self.levels[level][0];
-        let snapshot = Snapshot {
-            end: add(self.pos, FOOTER as u64)?,
-            previous: self.previous,
-            root,
-            entries: self.count,
-            level: level as u8,
-            generation: self.generation,
-            algo: self.algo,
-            footer_len: FOOTER,
-        };
-        self.write(&snapshot.encode()?)?;
-        self.sink.flush()?;
-        Ok((self.sink, snapshot))
+            if self.placement == IndexPlacement::AtCommit {
+                return self.finish_at_commit();
+            }
+            let mut level = 0;
+            loop {
+                let higher = self.levels.iter().skip(level + 1).any(|v| !v.is_empty());
+                if !higher && self.levels[level].len() == 1 {
+                    break;
+                }
+                if !self.levels[level].is_empty() {
+                    let n = self.flush_level(level)?;
+                    self.push(level + 1, n)?;
+                }
+                level += 1;
+            }
+            let root = self.levels[level][0];
+            let snapshot = Snapshot {
+                end: add(self.pos, FOOTER as u64)?,
+                previous: self.previous,
+                root,
+                entries: self.count,
+                level: level as u8,
+                generation: self.generation,
+                algo: self.algo,
+                footer_len: FOOTER,
+            };
+            self.write(&snapshot.encode()?)?;
+            self.sink.flush()?;
+            Ok((self.sink, snapshot))
+        })
     }
     /// [`IndexPlacement::AtCommit`]: the held leaves, then each branch level
     /// in level order (the same chunks of 128 children the interleaved

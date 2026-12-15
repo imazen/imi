@@ -69,18 +69,20 @@ impl PyramidLevel {
         tile_height: u32,
         order: TileOrder,
         key_base: u64,
-    ) -> io::Result<Self> {
-        let level = Self {
-            level_id,
-            width,
-            height,
-            tile_width,
-            tile_height,
-            order,
-            key_base,
-        };
-        level.validate()?;
-        Ok(level)
+    ) -> crate::SetResult<Self> {
+        crate::trace_io(|| {
+            let level = Self {
+                level_id,
+                width,
+                height,
+                tile_width,
+                tile_height,
+                order,
+                key_base,
+            };
+            level.validate()?;
+            Ok(level)
+        })
     }
 
     pub fn cols(&self) -> u32 {
@@ -95,53 +97,70 @@ impl PyramidLevel {
         u64::from(self.cols()) * u64::from(self.rows())
     }
 
-    pub fn tile_index(&self, tx: u32, ty: u32) -> io::Result<u64> {
-        if tx >= self.cols() || ty >= self.rows() {
-            return Err(bad("pyramid tile coordinates out of bounds"));
-        }
-        Ok(match self.order {
-            TileOrder::RowMajor => u64::from(ty) * u64::from(self.cols()) + u64::from(tx),
-            TileOrder::Morton => morton_encode_2d(tx, ty),
+    pub fn tile_index(&self, tx: u32, ty: u32) -> crate::SetResult<u64> {
+        crate::trace_io(|| {
+            if tx >= self.cols() || ty >= self.rows() {
+                return Err(bad("pyramid tile coordinates out of bounds"));
+            }
+            Ok(match self.order {
+                TileOrder::RowMajor => u64::from(ty) * u64::from(self.cols()) + u64::from(tx),
+                TileOrder::Morton => morton_encode_2d(tx, ty),
+            })
         })
     }
 
-    pub fn tile_key(&self, tx: u32, ty: u32) -> io::Result<u64> {
-        add(self.key_base, self.tile_index(tx, ty)?)
+    pub fn tile_key(&self, tx: u32, ty: u32) -> crate::SetResult<u64> {
+        crate::trace_io(|| {
+            add(
+                self.key_base,
+                self.tile_index(tx, ty).map_err(crate::SetError::into_io)?,
+            )
+        })
     }
 
-    pub fn key_bounds(&self) -> io::Result<(u64, u64)> {
-        self.validate()?;
-        let max_index = match self.order {
-            TileOrder::RowMajor => self.tile_count() - 1,
-            TileOrder::Morton => morton_encode_2d(self.cols() - 1, self.rows() - 1),
-        };
-        Ok((self.key_base, add(self.key_base, max_index)?))
+    pub fn key_bounds(&self) -> crate::SetResult<(u64, u64)> {
+        crate::trace_io(|| {
+            self.validate()?;
+            let max_index = match self.order {
+                TileOrder::RowMajor => self.tile_count() - 1,
+                TileOrder::Morton => morton_encode_2d(self.cols() - 1, self.rows() - 1),
+            };
+            Ok((self.key_base, add(self.key_base, max_index)?))
+        })
     }
 
-    pub fn keys_for_rect(&self, x: u32, y: u32, width: u32, height: u32) -> io::Result<Vec<u64>> {
-        if width == 0
-            || height == 0
-            || x.checked_add(width).is_none_or(|e| e > self.width)
-            || y.checked_add(height).is_none_or(|e| e > self.height)
-        {
-            return Err(bad("pyramid region outside level bounds"));
-        }
-        let tx0 = x / self.tile_width;
-        let tx1 = (x + width - 1) / self.tile_width + 1;
-        let ty0 = y / self.tile_height;
-        let ty1 = (y + height - 1) / self.tile_height + 1;
-        let count = usize::try_from(u64::from(tx1 - tx0) * u64::from(ty1 - ty0))
-            .ok()
-            .filter(|&n| n <= 4096)
-            .ok_or_else(|| bad("pyramid region exceeds 4096 tiles"))?;
-        let mut keys = Vec::with_capacity(count);
-        for ty in ty0..ty1 {
-            for tx in tx0..tx1 {
-                keys.push(self.tile_key(tx, ty)?);
+    pub fn keys_for_rect(
+        &self,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    ) -> crate::SetResult<Vec<u64>> {
+        crate::trace_io(|| {
+            if width == 0
+                || height == 0
+                || x.checked_add(width).is_none_or(|e| e > self.width)
+                || y.checked_add(height).is_none_or(|e| e > self.height)
+            {
+                return Err(bad("pyramid region outside level bounds"));
             }
-        }
-        keys.sort_unstable();
-        Ok(keys)
+            let tx0 = x / self.tile_width;
+            let tx1 = (x + width - 1) / self.tile_width + 1;
+            let ty0 = y / self.tile_height;
+            let ty1 = (y + height - 1) / self.tile_height + 1;
+            let count = usize::try_from(u64::from(tx1 - tx0) * u64::from(ty1 - ty0))
+                .ok()
+                .filter(|&n| n <= 4096)
+                .ok_or_else(|| bad("pyramid region exceeds 4096 tiles"))?;
+            let mut keys = Vec::with_capacity(count);
+            for ty in ty0..ty1 {
+                for tx in tx0..tx1 {
+                    keys.push(self.tile_key(tx, ty).map_err(crate::SetError::into_io)?);
+                }
+            }
+            keys.sort_unstable();
+            Ok(keys)
+        })
     }
 
     fn validate(&self) -> io::Result<()> {
@@ -164,26 +183,28 @@ pub struct PyramidCatalog {
 }
 
 impl PyramidCatalog {
-    pub fn new(levels: Vec<PyramidLevel>) -> io::Result<Self> {
-        if levels.is_empty() || levels.len() > MAX_LEVELS {
-            return Err(bad("pyramid catalog level count"));
-        }
-        let mut bounds = Vec::with_capacity(levels.len());
-        let mut prev_id = None;
-        for level in &levels {
-            if prev_id.is_some_and(|p| level.level_id <= p) {
-                return Err(bad("pyramid level IDs must strictly increase"));
+    pub fn new(levels: Vec<PyramidLevel>) -> crate::SetResult<Self> {
+        crate::trace_io(|| {
+            if levels.is_empty() || levels.len() > MAX_LEVELS {
+                return Err(bad("pyramid catalog level count"));
             }
-            prev_id = Some(level.level_id);
-            bounds.push(level.key_bounds()?);
-        }
-        bounds.sort_unstable_by_key(|&(start, _)| start);
-        for pair in bounds.windows(2) {
-            if pair[0].1 >= pair[1].0 {
-                return Err(bad("overlapping pyramid level key domains"));
+            let mut bounds = Vec::with_capacity(levels.len());
+            let mut prev_id = None;
+            for level in &levels {
+                if prev_id.is_some_and(|p| level.level_id <= p) {
+                    return Err(bad("pyramid level IDs must strictly increase"));
+                }
+                prev_id = Some(level.level_id);
+                bounds.push(level.key_bounds().map_err(crate::SetError::into_io)?);
             }
-        }
-        Ok(Self { levels })
+            bounds.sort_unstable_by_key(|&(start, _)| start);
+            for pair in bounds.windows(2) {
+                if pair[0].1 >= pair[1].0 {
+                    return Err(bad("overlapping pyramid level key domains"));
+                }
+            }
+            Ok(Self { levels })
+        })
     }
 
     pub fn levels(&self) -> &[PyramidLevel] {
@@ -210,35 +231,38 @@ impl PyramidCatalog {
         out
     }
 
-    pub fn decode(bytes: &[u8]) -> io::Result<Self> {
-        if bytes.len() > 64 * 1024 {
-            return Err(bad("pyramid catalog exceeds 64 KiB"));
-        }
-        let mut c = Cursor(bytes);
-        if c.take(8)? != CATALOG_MAGIC {
-            return Err(bad("pyramid catalog magic"));
-        }
-        let count = usize::try_from(c.var()?)
-            .ok()
-            .filter(|&n| (1..=MAX_LEVELS).contains(&n))
-            .ok_or_else(|| bad("pyramid catalog level count"))?;
-        let mut levels = Vec::with_capacity(count);
-        let u32_var = |c: &mut Cursor<'_>| -> io::Result<u32> {
-            u32::try_from(c.var()?).map_err(|_| bad("pyramid dimension overflow"))
-        };
-        for _ in 0..count {
-            let level = PyramidLevel::new(
-                u32_var(&mut c)?,
-                u32_var(&mut c)?,
-                u32_var(&mut c)?,
-                u32_var(&mut c)?,
-                u32_var(&mut c)?,
-                TileOrder::from_byte(c.byte()?)?,
-                c.var()?,
-            )?;
-            levels.push(level);
-        }
-        c.end()?;
-        Self::new(levels)
+    pub fn decode(bytes: &[u8]) -> crate::SetResult<Self> {
+        crate::trace_io(|| {
+            if bytes.len() > 64 * 1024 {
+                return Err(bad("pyramid catalog exceeds 64 KiB"));
+            }
+            let mut c = Cursor(bytes);
+            if c.take(8)? != CATALOG_MAGIC {
+                return Err(bad("pyramid catalog magic"));
+            }
+            let count = usize::try_from(c.var()?)
+                .ok()
+                .filter(|&n| (1..=MAX_LEVELS).contains(&n))
+                .ok_or_else(|| bad("pyramid catalog level count"))?;
+            let mut levels = Vec::with_capacity(count);
+            let u32_var = |c: &mut Cursor<'_>| -> io::Result<u32> {
+                u32::try_from(c.var()?).map_err(|_| bad("pyramid dimension overflow"))
+            };
+            for _ in 0..count {
+                let level = PyramidLevel::new(
+                    u32_var(&mut c)?,
+                    u32_var(&mut c)?,
+                    u32_var(&mut c)?,
+                    u32_var(&mut c)?,
+                    u32_var(&mut c)?,
+                    TileOrder::from_byte(c.byte()?)?,
+                    c.var()?,
+                )
+                .map_err(crate::SetError::into_io)?;
+                levels.push(level);
+            }
+            c.end()?;
+            Self::new(levels).map_err(crate::SetError::into_io)
+        })
     }
 }

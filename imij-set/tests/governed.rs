@@ -215,7 +215,11 @@ fn images_and_scores_require_both_promises_approval_and_audit() {
         assert_eq!(&out, &SCORES[..5]);
         let mut exported = Vec::new();
         assert_eq!(
-            scope.copy_to(&scores, &mut exported).unwrap_err().kind(),
+            scope
+                .copy_to(&scores, &mut exported)
+                .unwrap_err()
+                .error()
+                .kind(),
             io::ErrorKind::PermissionDenied
         );
         assert!(exported.is_empty());
@@ -246,12 +250,17 @@ fn protected_payloads_cannot_use_public_entry_paths_or_foreign_descriptors() {
         reader
             .read_entry_bounded(&scope, usize::MAX)
             .unwrap_err()
+            .error()
             .kind(),
         io::ErrorKind::PermissionDenied
     );
     let mut exported = Vec::new();
     assert_eq!(
-        reader.copy_to(&scope, &mut exported).unwrap_err().kind(),
+        reader
+            .copy_to(&scope, &mut exported)
+            .unwrap_err()
+            .error()
+            .kind(),
         io::ErrorKind::PermissionDenied
     );
     assert!(exported.is_empty());
@@ -294,7 +303,7 @@ fn unknown_profiles_remain_discoverable_and_fail_closed() {
         purpose: RUN.purpose,
     };
     let error = reader.open_governed_scope(1, RUN, &mut gate).err().unwrap();
-    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    assert_eq!(error.error().kind(), io::ErrorKind::Unsupported);
     assert!(gate.order.is_empty());
     assert!(reader.entry_source(&entry).is_err());
 }

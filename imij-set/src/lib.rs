@@ -2,10 +2,24 @@
 //!
 //! See the crate README and FORMAT.md for the append and recovery contract.
 //! Numeric keys increase within each append batch. Latest generation wins.
+//!
+//! ```
+//! use imij::planes::SliceReader;
+//! use imij_set::{Reader, Summary, Writer};
+//!
+//! let payload = b"archive entry";
+//! let mut writer = Writer::new(Vec::new());
+//! writer.insert(7, payload.len() as u64, 0, Summary::default(), &mut &payload[..])?;
+//! let (bytes, _) = writer.finish()?;
+//! let mut reader = Reader::open(SliceReader::new(&bytes))?;
+//! let entry = reader.get(7)?.unwrap();
+//! assert_eq!(reader.read_entry_bounded(&entry, 64)?, payload);
+//! # Ok::<(), imij_set::At<imij_set::SetError>>(())
+//! ```
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
-whereat::define_at_crate_info!();
+whereat::define_at_crate_info!(path = "imij-set/");
 
 mod dictionary;
 mod metadata;
@@ -75,6 +89,29 @@ impl how_far::AsStopReason for SetError {
 /// Result alias carrying a `whereat` location trace.
 pub type SetResult<T> = Result<T, At<SetError>>;
 
+#[track_caller]
+fn trace_io<T>(operation: impl FnOnce() -> std::io::Result<T>) -> SetResult<T> {
+    match operation() {
+        Ok(value) => Ok(value),
+        Err(error) => Err(whereat::at!(SetError::Io(error))),
+    }
+}
+
+impl SetError {
+    /// Adapt a traced error for an I/O callback while retaining the trace.
+    pub fn into_io(error: At<Self>) -> std::io::Error {
+        std::io::Error::new(error.error().kind(), error)
+    }
+
+    /// The underlying I/O kind, or `Interrupted` for cancellation.
+    pub fn kind(&self) -> std::io::ErrorKind {
+        match self {
+            Self::Io(error) => error.kind(),
+            Self::Cancelled => std::io::ErrorKind::Interrupted,
+        }
+    }
+}
+
 pub(crate) fn check_stop(stop: &dyn Stop) -> SetResult<()> {
     stop.check().map_err(|_| whereat::at!(SetError::Cancelled))
 }
@@ -95,13 +132,8 @@ pub fn compact_with_pulse<S: imij::planes::ReadAt, W: std::io::Write>(
     check_pulse(pulse)?;
     let mut algorithm = None;
     let mut mixed = false;
-    let mut listing = reader
-        .listing()
-        .map_err(|e| whereat::at!(SetError::Io(e)))?;
-    while let Some(entry) = listing
-        .next(reader)
-        .map_err(|e| whereat::at!(SetError::Io(e)))?
-    {
+    let mut listing = reader.listing()?;
+    while let Some(entry) = listing.next(reader)? {
         check_pulse(pulse)?;
         let next = entry.checksum().algorithm();
         mixed |= algorithm.is_some_and(|prior| prior != next);
@@ -109,17 +141,10 @@ pub fn compact_with_pulse<S: imij::planes::ReadAt, W: std::io::Write>(
     }
     if mixed {
         let mut required = None;
-        let mut listing = reader
-            .listing()
-            .map_err(|e| whereat::at!(SetError::Io(e)))?;
-        while let Some(entry) = listing
-            .next(reader)
-            .map_err(|e| whereat::at!(SetError::Io(e)))?
-        {
+        let mut listing = reader.listing()?;
+        while let Some(entry) = listing.next(reader)? {
             check_pulse(pulse)?;
-            if let Some(reference) = SequenceIndexRef::from_metadata(entry.metadata())
-                .map_err(|e| whereat::at!(SetError::Io(e)))?
-            {
+            if let Some(reference) = SequenceIndexRef::from_metadata(entry.metadata())? {
                 for next in [
                     entry.checksum().algorithm(),
                     reference.checksum().algorithm(),
@@ -136,16 +161,10 @@ pub fn compact_with_pulse<S: imij::planes::ReadAt, W: std::io::Write>(
         }
         algorithm = required;
     }
-    let mut writer = Writer::new(sink)
-        .with_hash_algorithm(algorithm.unwrap_or(HashAlgorithm::DEFAULT))
-        .map_err(|e| whereat::at!(SetError::Io(e)))?;
-    let mut listing = reader
-        .listing()
-        .map_err(|e| whereat::at!(SetError::Io(e)))?;
-    while let Some(entry) = listing
-        .next(reader)
-        .map_err(|e| whereat::at!(SetError::Io(e)))?
-    {
+    let mut writer =
+        Writer::new(sink).with_hash_algorithm(algorithm.unwrap_or(HashAlgorithm::DEFAULT))?;
+    let mut listing = reader.listing()?;
+    while let Some(entry) = listing.next(reader)? {
         pulse
             .step(1)
             .map_err(|_| whereat::at!(SetError::Cancelled))?;
@@ -182,10 +201,10 @@ pub fn compact_with_pulse<S: imij::planes::ReadAt, W: std::io::Write>(
         if cancelled {
             return Err(whereat::at!(SetError::Cancelled));
         }
-        res.map_err(|e| whereat::at!(SetError::Io(e)))?;
+        res?;
     }
     check_pulse(pulse)?;
-    writer.finish().map_err(|e| whereat::at!(SetError::Io(e)))
+    writer.finish()
 }
 
 /// Cooperatively cancellable, `whereat`-traced variant of [`compact`] taking a [`Stop`] token.
@@ -208,57 +227,13 @@ pub fn compact_with_stop<S: imij::planes::ReadAt, W: std::io::Write>(
 pub fn compact<S: imij::planes::ReadAt, W: std::io::Write>(
     reader: &mut Reader<S>,
     sink: W,
-) -> std::io::Result<(W, Snapshot)> {
-    // Homogeneous archives keep their digest identity, including legacy XXH3-64.
-    // A mixed archive can still compact if all sequence bindings require one
-    // common algorithm. Preflight metadata before writing any destination bytes.
-    let mut algorithm = None;
-    let mut mixed = false;
-    let mut listing = reader.listing()?;
-    while let Some(entry) = listing.next(reader)? {
-        let next = entry.checksum().algorithm();
-        mixed |= algorithm.is_some_and(|prior| prior != next);
-        algorithm.get_or_insert(next);
-    }
-    if mixed {
-        let mut required = None;
-        let mut listing = reader.listing()?;
-        while let Some(entry) = listing.next(reader)? {
-            if let Some(reference) = SequenceIndexRef::from_metadata(entry.metadata())? {
-                for next in [
-                    entry.checksum().algorithm(),
-                    reference.checksum().algorithm(),
-                ] {
-                    if required.is_some_and(|prior| prior != next) {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::Unsupported,
-                            "sequence bindings need different digest algorithms; use upgrade_container to retain generations",
-                        ));
-                    }
-                    required = Some(next);
-                }
-            }
-        }
-        algorithm = required;
-    }
-    let mut writer =
-        Writer::new(sink).with_hash_algorithm(algorithm.unwrap_or(HashAlgorithm::DEFAULT))?;
-    let mut listing = reader.listing()?;
-    while let Some(entry) = listing.next(reader)? {
-        writer.insert_stream_with_metadata(
-            entry.key(),
-            entry.head_size(),
-            entry.summary(),
-            entry.metadata(),
-            |out| reader.copy_to(&entry, &mut { out }),
-        )?;
-    }
-    writer.finish()
+) -> SetResult<(W, Snapshot)> {
+    compact_with_pulse(reader, sink, &NoPulse)
 }
 
 /// Rewrite every committed generation using the current archive container format.
 ///
-/// Accepts the container versions supported by [`Reader`] (currently v1 and v2).
+/// Accepts v2 archive containers supported by [`Reader`].
 /// Rebuilds index pages and footers while retaining keys, summaries, metadata,
 /// append generations and each generation's digest algorithm. All blobs,
 /// including superseded entries, are copied and their original digests checked.
@@ -292,12 +267,12 @@ pub fn compact<S: imij::planes::ReadAt, W: std::io::Write>(
 /// let (mut output, snapshot) = upgrade_container(&mut reader, BufWriter::new(staging))?;
 /// output.get_mut().sync_all()?;
 /// assert_eq!(snapshot.end(), output.get_ref().metadata()?.len());
-/// # Ok::<(), std::io::Error>(())
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn upgrade_container<S: imij::planes::ReadAt, W: std::io::Write>(
     reader: &mut Reader<S>,
     sink: W,
-) -> std::io::Result<(W, Snapshot)> {
+) -> SetResult<(W, Snapshot)> {
     reader.upgrade_container_into(sink)
 }
 

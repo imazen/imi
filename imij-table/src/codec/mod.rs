@@ -19,7 +19,7 @@ use crate::error::{TableError, TableResult, from_imij};
 use crate::manifest::ColChunkMeta;
 use crate::schema::Field;
 
-pub(crate) use decode::decode_column_chunk;
+pub(crate) use decode::{ChunkBudget, column_bounds, decode_column_chunk, reserved};
 use encode_numeric::{
     encode_bool_chunk, encode_f16_chunk, encode_f32_chunk, encode_f64_chunk, encode_signed_chunk,
     encode_unsigned_chunk,

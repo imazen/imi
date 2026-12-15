@@ -82,20 +82,14 @@ pub(crate) fn from_imij(err: imij::Error) -> TableError {
 }
 
 pub(crate) fn from_set(err: At<imij_set::SetError>) -> At<TableError> {
-    let (inner, _trace) = err.decompose();
-    match inner {
-        imij_set::SetError::Cancelled => whereat::at!(TableError::Cancelled),
-        other => whereat::at!(TableError::Set(other)),
-    }
+    err.map_error(|inner| match inner {
+        imij_set::SetError::Cancelled => TableError::Cancelled,
+        other => TableError::Set(other),
+    })
+    .at_crate(crate::at_crate_info())
 }
 
 pub(crate) fn check_stop(stop: &dyn how_far::Stop) -> TableResult<()> {
     stop.check()
-        .map_err(|_| whereat::at!(TableError::Cancelled))
-}
-
-pub(crate) fn check_pulse(pulse: &dyn how_far::Pulse) -> TableResult<()> {
-    pulse
-        .check()
         .map_err(|_| whereat::at!(TableError::Cancelled))
 }

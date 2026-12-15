@@ -61,7 +61,7 @@ let entry = reader.get(42)?.unwrap();
 let mut extracted = Vec::new();
 reader.copy_to(&entry, &mut extracted)?;
 assert_eq!(extracted, b"abc");
-# Ok::<(), std::io::Error>(())
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 `Reader` retains validated index buffers across point/batch lookups, bounded
@@ -121,7 +121,7 @@ summary.image_count = Some(1);
 let mut writer = Writer::new(Vec::new());
 writer.insert_with_metadata(42, 3, 0, summary, &metadata, &mut &b"abc"[..])?;
 let (bytes, _) = writer.finish()?;
-# Ok::<(), std::io::Error>(())
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 `Listing::next_matching` accepts a predicate over each latest entry's summary

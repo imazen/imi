@@ -33,8 +33,6 @@ For a table with manifest `key_base` (`0` for standalone `.imitab`):
 - **Row-group column-chunk blobs** (for `rg_id >= 0`, `col_id in 0..65_536`):
   - `chunk_key = key_base + ((rg_id as u64 + 1) << 16) + (col_id as u64)`
   - Strictly increasing in `(rg_id, col_id)` order inside every write/append segment (written streaming directly to disk as each row group flushes, with O(1-row-group) RAM!).
-- **Global dictionary blobs** (optional, shared `cATG` v2 dicts):
-  - High range `dict_key = manifest_key - 65_536 + (col_id as u64)` (written right before the manifest so newly observed values during a streaming write/append batch are committed in strictly ascending key order with zero buffering of prior row groups!).
 - **Manifest blob key**:
   - `TABLE_MANIFEST_KEY = u64::MAX` for standalone `.imitab` (written **last** in every write or append segment — strictly greater than every chunk and dict key).
 
@@ -42,25 +40,25 @@ For a table with manifest `key_base` (`0` for standalone `.imitab`):
 Built directly on `imij_set::Writer::append(sink, &previous_snapshot, start_offset)`:
 1. Open existing `.imitab` with `imij_set::Reader::open`, read `TABLE_MANIFEST_KEY`, validate schema compatibility, and get `next_rg_id = manifest.row_groups.len()`, `next_row_offset = manifest.total_rows`.
 2. Start `imij_set::Writer::append` at `previous.end` (`IndexPlacement::AtCommit`).
-3. Stream only the new row groups' `.imi` column-chunk blobs (`key >= key_base + ((next_rg_id + 1) << 16)`), then any updated global dictionaries, then the updated manifest blob at `manifest_key`.
-4. Call `writer.finish()` → commits a single atomic 136-byte `IMIJSET\x02` footer. Prior gigabytes are never touched; crash mid-append leaves the prior generation intact (`imij_set::Reader::recover`).
+3. Stream only the new row groups' `.imi` column-chunk blobs (`key >= key_base + ((next_rg_id + 1) << 16)`), then the updated manifest blob at `manifest_key`.
+4. Call `writer.finish()` to write the 136-byte footer and flush the sink. A torn append may leave the previous generation recoverable via `imij_set::Reader::recover`. The caller serializes appenders and syncs the file before acknowledging durability. For atomic publication of a new or replaced file, finish and sync a staging file on the destination filesystem, then rename it and sync the containing directory where supported.
 5. Call `imij_set::compact()` / `compact_with_pulse()` periodically after many append generations to collapse segments into one sorted segment and reclaim superseded manifests.
 
 ---
 
 ## 3. Exact `imi.tabular.v1` Deterministic CBOR Manifest Schema
 
-The manifest blob is encoded as **one `metadata_pack` record** (Mode `0` raw, Mode `1` seeded LZ4, or Mode `2` bounded single-frame `zenzstd`; **no arbitrary wire-level size cap** — bounded strictly by caller `SecurityProfile` / `MetadataLimits` before allocation) wrapping **one canonical RFC 8949 §4.2.1 deterministic CBOR map** emitted by `imij::science::CborWriter` and validated by `imij::science::CborReader`.
+The manifest blob is encoded as **one `metadata_pack` record** (Mode `0` raw, Mode `1` seeded LZ4, or Mode `2` bounded single-frame `zenzstd`; **no arbitrary wire-level size cap** — bounded strictly by caller `SecurityProfile` / `MetadataLimits` before allocation) wrapping **one canonical RFC 8949 `4.2.1 deterministic CBOR map** emitted by `imij::science::CborWriter` and validated by `imij::science::CborReader`.
 
 ### 3.1 Top-Level Map Keys
 | Key | CBOR Type | Required | Semantics |
 |---|---|---|---|
 | `"v"` | `Unsigned(1)` | Yes | Profile version (`1` = `imi.tabular.v1`; `> 1` → `Unsupported`) |
 | `"kb"` | `Unsigned` | No (`0`) | `key_base` for co-located `.imiset` tables (`0` for `.imitab`) |
-| `"rows"` | `Unsigned` | Yes | Authoritative `total_rows` across all row groups (`O(1)` open) |
+| `"rows"` | `Unsigned` | Yes | Authoritative `total_rows` across all row groups (`O(1)` lookup after open) |
 | `"schema"` | `Array<Map>` | Yes | Ordered column definitions (`1..=65_535` fields) |
-| `"meta"` | `Map<Text, Value>` | No | Optional table metadata (`created_by`, provenance, git SHA) |
-| `"gdicts"` | `Map<Text, Unsigned>` | No | Optional `col_id_decimal -> archive_blob_key` for shared global `cATG` v2 dicts |
+| `"meta"` | `Map<Text, Text>` | No | Optional table metadata (`created_by`, provenance, git SHA) |
+| `"gdicts"` | `Map<Text, Unsigned>` | No | Reserved in v1. Must be absent or an empty map |
 | `"rgs"` | `Array<Map>` | Yes | Ordered `RowGroupMeta` entries (`sum(rg.rows) == total_rows`) |
 
 ### 3.2 Field Definition Map (`schema[i]`)
@@ -76,7 +74,7 @@ The manifest blob is encoded as **one `metadata_pack` record** (Mode `0` raw, Mo
 | `"dec"` | `[Unsigned, Int]` | If `dec*` | `[precision, scale]` for `dec64` / `dec128` |
 | `"len"` | `Unsigned` | If `fixed_*` | Fixed byte length `N` (`fixed_bin`) or element count `N` (`fixed_list`) |
 | `"item"` | `Text` | If `fixed_list` | Element scalar type (`"u8".."f64"`) for `fixed_list` |
-| `"meta"` | `Map<Text, Value>` | No | Per-column application attributes |
+| `"meta"` | `Map<Text, Text>` | No | Per-column application attributes |
 
 ### 3.3 Row Group & Column Chunk Maps (`rgs[g]` & `rgs[g].cols[c]`)
 - `RowGroupMeta`: `{"id": u32, "off": u64 (row_offset), "rows": u64 (>0), "cols": Array<ColChunkMeta>}`
@@ -85,7 +83,7 @@ The manifest blob is encoded as **one `metadata_pack` record** (Mode `0` raw, Mo
   - `"enc"`: `u8` (`0 = AllNull`, `1 = ConstantInline`, `2 = ImiScalar`, `3 = ImiBilevel`, `4 = ImiCatgDict`, `5 = ImiPlanarVarByte`, `6 = ImiPlanarMasked`, `7 = ImiPlanarDec128`, `>7` → `Unsupported`)
   - `"k"`: `u64` (archive blob key; omitted iff `enc in {0, 1}`)
   - `"fw"`: `u32` (explicit 2D `fold_width`; omitted iff `enc in {0, 1}`)
-  - `"cb"`, `"rb"`: `u64` (compressed bytes, uncompressed logical bytes)
+  - `"cb"`, `"rb"`: `u64` (compressed and logical byte-count hints)
   - `"nulls"`: `u64` (`0..=rg.rows`)
   - `"nans"`: `u64` (optional, float columns only — non-null IEEE NaN count)
   - `"dist"`: `u64` (optional, exact distinct count for `ConstantInline`/`ImiCatgDict`)
@@ -93,6 +91,21 @@ The manifest blob is encoded as **one `metadata_pack` record** (Mode `0` raw, Mo
   - `"val"`: literal CBOR value (present iff `enc == 1` `ConstantInline`, `<= 256 B`, requires `nulls == 0`)
 
 ---
+
+Schema IDs are unique. Every row group covers exactly those IDs, once each.
+Row counts, structure, logical types, `enc`, `fw` and the deterministic
+`k` binding are authoritative and validated. Referenced keys must precede the
+manifest key. Readers use indexed archive-entry lengths and checked layout
+geometry for admission. The `cb` and `rb` hints do not authorize allocation or
+I/O.
+
+Zone-map values and counts are hints from the producer. An absent statistic
+means unknown, including an absent `nans` count. A truncated binary or text
+minimum may use its prefix. A truncated maximum requires a lexicographically
+greater prefix. Omit the upper bound if its prefix cannot be incremented.
+Readers using the untrusted security profile do not prune using these
+unauthenticated hints. In trusted mode, `filter` prunes entire row groups,
+and callers still evaluate the predicate on individual rows.
 
 ## 4. Physical Cell Encoding & Configurable Null Policy (`cALB`)
 
@@ -141,10 +154,10 @@ Zero (`0`) is **never** a default numeric null sentinel. Every nullable column d
    - `mode = 2u8`, `unpacked_len: canonical_ULEB128`, followed by one dictionary-free, checksum-free RFC 8878 Zstd frame with explicit `Frame_Content_Size == unpacked_len`.
    - Validated (length, expansion ratio, block framing) BEFORE output allocation; auto-selected across `sMDT`, `cATG` v2, `mCMP`, and tabular manifests whenever it beats Mode 0 and Mode 1.
 3. **`CborWriter` (`imij::science::CborWriter` & `CborMapBuilder`):**
-   - `#![forbid(unsafe_code)]`, `no_std + alloc` canonical RFC 8949 §4.2.1 encoder guaranteed accepted by `CborReader`.
-4. **`cATG` v2 (`SPEC.md §1.5`):**
+   - `#![forbid(unsafe_code)]`, `no_std + alloc` canonical RFC 8949 `4.2.1 encoder guaranteed accepted by `CborReader`.
+4. **`cATG` v2 (`SPEC.md `1.5`):**
    - Packed via `metadata_pack` Mode 0/1/2, `1..=255` planes, `SparseSigned`/`SparseUnsigned`/`DenseUnsigned`/`DenseSigned`, allows `""`, `'\0'`, arbitrary lengths, and raw byte labels (`flags bit 1`).
-5. **`cALB` v3 (`SPEC.md §1.5`):**
+5. **`cALB` v3 (`SPEC.md `1.5`):**
    - `1..=255` planes, bit 9 exact 64-bit `u64`/`i64` `valid_min`/`valid_max`, bit 10 bitwise exact float nodata (`[u8; n * sample.bytes()]`), and `mask_plane` on `Feature::Planar`.
 6. **Encoder-only `LosslessTuning::raw_bytes_only`:**
    - Skips 2D spatial predictors on non-image 1-channel `U8` byte planes across Tag 1 Zstd and Tag 2 Fast LZ (zero wire-format change).
@@ -153,7 +166,7 @@ Zero (`0`) is **never** a default numeric null sentinel. Every nullable column d
 
 ## 6. Standardized Rust API (`imij-table`) & `imitab` CLI
 
-- **Crate:** `imij-table` (`#![forbid(unsafe_code)]`, Edition 2024, MSRV 1.85), `whereat` (`At<TableError>`), `how-far` (`&dyn Stop` / `&dyn Pulse`, `<= 20 ms` checkpoints), private fields + builders/setters + `#[non_exhaustive]`.
+- **Crate:** `imij-table` (`#![forbid(unsafe_code)]`, Edition 2024, MSRV 1.89), `whereat` (`At<TableError>`), `how-far` (`&dyn Stop` / `&dyn Pulse`, `<= 20 ms` checkpoints), private fields + builders/setters + `#[non_exhaustive]`.
 - **Zero Arrow/Parquet default dependency**; optional `--features arrow` adds `RecordBatch` ↔ `ColumnBatch` interop.
 - **CLI (`imitab`):** `inspect`, `head`, `convert` (CSV/TSV/JSONL → `.imitab`), `export` (`.imitab` → CSV/JSONL).
 

@@ -53,15 +53,17 @@ fn main() -> io::Result<()> {
         summary.height = number(height)?;
         let file = File::open(path)?;
         let length = file.metadata()?.len();
-        writer.insert_with_metadata(
-            number(key)?,
-            length,
-            0,
-            summary,
-            &meta,
-            &mut BufReader::new(file),
-        )?;
+        writer
+            .insert_with_metadata(
+                number(key)?,
+                length,
+                0,
+                summary,
+                &meta,
+                &mut BufReader::new(file),
+            )
+            .map_err(imij_set::SetError::into_io)?;
     }
-    let (mut sink, _) = writer.finish()?;
+    let (mut sink, _) = writer.finish().map_err(imij_set::SetError::into_io)?;
     sink.flush()
 }

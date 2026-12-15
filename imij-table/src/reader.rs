@@ -1,22 +1,23 @@
-//! O(1)-open `.imitab` / `.imiset` reader with projection pushdown, exact zone-map
+//! `.imitab` / `.imiset` reader with projection pushdown, exact zone-map
 //! predicate pruning, peak-RAM query estimation, and parallel batch decoding.
 
 use std::fs::File;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use how_far::{NoPulse, Pulse, Stop};
+use how_far::{Pulse, Stop, StopReason};
 use imij::planes::{ReadAt, SeekReader};
 use imij::{MetadataLimits, SecurityProfile};
-use imij_set::{Reader as ArchiveReader, Value};
+use imij_set::{Entry, Reader as ArchiveReader, Value};
 use rayon::prelude::*;
 use whereat::at;
 
 use crate::batch::ColumnBatch;
-use crate::codec::decode_column_chunk;
-use crate::error::{TableError, TableResult, check_pulse, from_set};
+use crate::codec::{ChunkBudget, column_bounds, decode_column_chunk, reserved};
+use crate::error::{TableError, TableResult, check_stop, from_set};
 use crate::manifest::{
-    MANIFEST_ATTR_KEY, MANIFEST_ATTR_VALUE, TABLE_MANIFEST_KEY, TABLE_NAME_ATTR_KEY, TableManifest,
+    ColChunkMeta, MANIFEST_ATTR_KEY, MANIFEST_ATTR_VALUE, RowGroupMeta, TABLE_MANIFEST_KEY,
+    TABLE_NAME_ATTR_KEY, TableManifest,
 };
 use crate::predicate::{Predicate, can_prune_row_group};
 use crate::schema::TableSchema;
@@ -28,6 +29,8 @@ pub struct TableLimits {
     metadata_limits: MetadataLimits,
     max_batch_bytes: u64,
     max_row_groups: usize,
+    max_discovery_entries: usize,
+    trust_statistics: bool,
     archive_limits: imij_set::Limits,
 }
 
@@ -43,13 +46,10 @@ impl TableLimits {
     pub fn from_profile(profile: SecurityProfile) -> Self {
         Self {
             metadata_limits: profile.metadata_limits(),
-            max_batch_bytes: match profile {
-                SecurityProfile::WebUntrusted => 64 << 20,
-                SecurityProfile::LocalTrusted => 1 << 30,
-                SecurityProfile::Unbounded => u64::MAX,
-                _ => 256 << 20,
-            },
+            max_batch_bytes: profile_batch_bytes(profile),
             max_row_groups: 1_000_000,
+            max_discovery_entries: 65_536,
+            trust_statistics: trusted_statistics(profile),
             archive_limits: imij_set::Limits::default(),
         }
     }
@@ -57,6 +57,8 @@ impl TableLimits {
     #[must_use]
     pub const fn with_security_profile(mut self, profile: SecurityProfile) -> Self {
         self.metadata_limits = profile.metadata_limits();
+        self.max_batch_bytes = profile_batch_bytes(profile);
+        self.trust_statistics = trusted_statistics(profile);
         self
     }
 
@@ -75,6 +77,13 @@ impl TableLimits {
     #[must_use]
     pub const fn with_max_row_groups(mut self, max: usize) -> Self {
         self.max_row_groups = max;
+        self
+    }
+
+    /// Bound the number of archive entries visited during named-table discovery.
+    #[must_use]
+    pub const fn with_max_discovery_entries(mut self, entries: usize) -> Self {
+        self.max_discovery_entries = entries;
         self
     }
 
@@ -100,6 +109,66 @@ impl TableLimits {
     }
 }
 
+const fn profile_batch_bytes(profile: SecurityProfile) -> u64 {
+    match profile {
+        SecurityProfile::WebUntrusted => 64 << 20,
+        SecurityProfile::LocalTrusted => 1 << 30,
+        SecurityProfile::Unbounded => usize::MAX as u64,
+        _ => 256 << 20,
+    }
+}
+
+const fn trusted_statistics(profile: SecurityProfile) -> bool {
+    matches!(
+        profile,
+        SecurityProfile::LocalTrusted | SecurityProfile::Unbounded
+    )
+}
+
+fn manifest_entry(entry: &Entry) -> bool {
+    matches!(entry.metadata().attributes.get(MANIFEST_ATTR_KEY), Some(Value::Text(tag)) if tag == MANIFEST_ATTR_VALUE)
+}
+
+fn budget_error() -> whereat::At<TableError> {
+    at!(TableError::TooLarge(
+        "row group exceeds simultaneous batch budget".into()
+    ))
+}
+
+fn budget_add(a: u64, b: u64) -> TableResult<u64> {
+    a.checked_add(b).ok_or_else(budget_error)
+}
+
+struct QueryStop<'a>(Option<&'a dyn Stop>, Option<&'a dyn Pulse>);
+
+impl Stop for QueryStop<'_> {
+    fn check(&self) -> Result<(), StopReason> {
+        if let Some(stop) = self.0 {
+            stop.check()?;
+        }
+        if let Some(pulse) = self.1 {
+            pulse.check()?;
+        }
+        Ok(())
+    }
+    fn may_stop(&self) -> bool {
+        self.0.is_some_and(Stop::may_stop) || self.1.is_some_and(|pulse| pulse.may_stop())
+    }
+}
+
+struct PlannedColumn<'a> {
+    meta: &'a ColChunkMeta,
+    entry: Option<Entry>,
+    workspace: u64,
+}
+
+struct BatchPlan<'a> {
+    columns: Vec<PlannedColumn<'a>>,
+    compressed: u64,
+    logical: u64,
+    peak: u64,
+}
+
 /// Upfront resource estimate returned by [`TableQuery::estimate`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -113,6 +182,9 @@ pub struct QueryEstimate {
 }
 
 impl QueryEstimate {
+    /// Admitted peak per batch, including retained column blobs, output,
+    /// padded rasters, metadata conversion and worker allocations. Excludes
+    /// the already-open manifest, archive index cache and caller-held batches.
     #[must_use]
     pub const fn peak_ram_bytes(&self) -> u64 {
         self.peak_ram_bytes
@@ -123,6 +195,8 @@ impl QueryEstimate {
         self.compressed_bytes
     }
 
+    /// Schema-derived output allowance before variable bytes and dictionary
+    /// labels are known. The peak allowance includes their decoder budgets.
     #[must_use]
     pub const fn raw_bytes(&self) -> u64 {
         self.raw_bytes
@@ -144,7 +218,7 @@ impl QueryEstimate {
     }
 }
 
-/// O(1)-open reader over standalone `.imitab` or co-located `.imiset` tables.
+/// Reader over standalone `.imitab` or co-located `.imiset` tables.
 pub struct TableReader<S: ReadAt> {
     archive: Mutex<ArchiveReader<S>>,
     manifest: TableManifest,
@@ -177,8 +251,8 @@ impl TableReader<SeekReader<File>> {
         limits: TableLimits,
     ) -> TableResult<Self> {
         let file = File::open(path.as_ref()).map_err(|e| at!(TableError::Io(e)))?;
-        let mut archive = ArchiveReader::recover(SeekReader::new(file), max_scan_bytes)
-            .map_err(|e| at!(TableError::Io(e)))?;
+        let mut archive =
+            ArchiveReader::recover(SeekReader::new(file), max_scan_bytes).map_err(from_set)?;
         archive = archive.with_limits(limits.archive_limits);
         Self::from_archive_key(archive, TABLE_MANIFEST_KEY, limits)
     }
@@ -188,7 +262,7 @@ impl<S: ReadAt> TableReader<S> {
     /// Open a standalone `.imitab` archive from any positional [`ReadAt`] source.
     pub fn open(source: S, limits: TableLimits) -> TableResult<Self> {
         let archive = ArchiveReader::open(source)
-            .map_err(|e| at!(TableError::Io(e)))?
+            .map_err(from_set)?
             .with_limits(limits.archive_limits);
         Self::from_archive_key(archive, TABLE_MANIFEST_KEY, limits)
     }
@@ -196,49 +270,58 @@ impl<S: ReadAt> TableReader<S> {
     /// Open a named table co-located inside an `.imiset` archive alongside images.
     pub fn open_named(source: S, table_name: &str, limits: TableLimits) -> TableResult<Self> {
         let mut archive = ArchiveReader::open(source)
-            .map_err(|e| at!(TableError::Io(e)))?
+            .map_err(from_set)?
             .with_limits(limits.archive_limits);
-        let mut listing = archive.listing().map_err(|e| at!(TableError::Io(e)))?;
-        let mut found_key = None;
-        while let Some(entry) = listing
-            .next(&mut archive)
-            .map_err(|e| at!(TableError::Io(e)))?
-        {
-            let attrs = &entry.metadata().attributes;
-            let is_manifest =
-                attrs.get(MANIFEST_ATTR_KEY) == Some(&Value::Text(MANIFEST_ATTR_VALUE.to_owned()));
-            let matches_name =
-                attrs.get(TABLE_NAME_ATTR_KEY) == Some(&Value::Text(table_name.to_owned()));
-            if is_manifest && matches_name {
-                found_key = Some(entry.key());
-                break;
-            }
-        }
-        let key = found_key.ok_or_else(|| {
+        let key = Self::visit_named(&mut archive, limits, |name, key| {
+            (name == table_name).then_some(key)
+        })?
+        .ok_or_else(|| {
             at!(TableError::InvalidInput(format!(
-                "named table {table_name:?} not found in archive"
+                "named table {table_name:?} not found"
             )))
         })?;
         Self::from_archive_key(archive, key, limits)
     }
 
-    /// List all co-located named tables present in an `.imiset` archive.
+    /// List co-located tables using the default discovery allowance.
     pub fn list_tables(source: S) -> TableResult<Vec<String>> {
-        let mut archive = ArchiveReader::open(source).map_err(|e| at!(TableError::Io(e)))?;
-        let mut listing = archive.listing().map_err(|e| at!(TableError::Io(e)))?;
+        Self::list_tables_with_limits(source, TableLimits::default())
+    }
+
+    /// List co-located tables using an explicit discovery allowance.
+    pub fn list_tables_with_limits(source: S, limits: TableLimits) -> TableResult<Vec<String>> {
+        let mut archive = ArchiveReader::open(source)
+            .map_err(from_set)?
+            .with_limits(limits.archive_limits);
         let mut names = Vec::new();
-        while let Some(entry) = listing
-            .next(&mut archive)
-            .map_err(|e| at!(TableError::Io(e)))?
-        {
-            let attrs = &entry.metadata().attributes;
-            if attrs.get(MANIFEST_ATTR_KEY) == Some(&Value::Text(MANIFEST_ATTR_VALUE.to_owned()))
-                && let Some(Value::Text(name)) = attrs.get(TABLE_NAME_ATTR_KEY)
+        Self::visit_named::<()>(&mut archive, limits, |name, _| {
+            names.push(name.to_owned());
+            None
+        })?;
+        Ok(names)
+    }
+
+    fn visit_named<T>(
+        archive: &mut ArchiveReader<S>,
+        limits: TableLimits,
+        mut visit: impl FnMut(&str, u64) -> Option<T>,
+    ) -> TableResult<Option<T>> {
+        let mut listing = archive.listing().map_err(from_set)?;
+        for _ in 0..limits.max_discovery_entries {
+            let Some(entry) = listing.next(archive).map_err(from_set)? else {
+                return Ok(None);
+            };
+            if manifest_entry(&entry)
+                && let Some(Value::Text(name)) =
+                    entry.metadata().attributes.get(TABLE_NAME_ATTR_KEY)
+                && let Some(result) = visit(name, entry.key())
             {
-                names.push(name.clone());
+                return Ok(Some(result));
             }
         }
-        Ok(names)
+        Err(at!(TableError::TooLarge(
+            "named table discovery entry limit".into()
+        )))
     }
 
     fn from_archive_key(
@@ -248,12 +331,17 @@ impl<S: ReadAt> TableReader<S> {
     ) -> TableResult<Self> {
         let entry = archive
             .get(manifest_key)
-            .map_err(|e| at!(TableError::Io(e)))?
+            .map_err(from_set)?
             .ok_or_else(|| {
                 at!(TableError::Corrupt(format!(
                     "manifest key {manifest_key} not found in archive"
                 )))
             })?;
+        if !manifest_entry(&entry) {
+            return Err(at!(TableError::Corrupt(
+                "missing table manifest entry tag".into()
+            )));
+        }
         let max_bytes =
             usize::try_from(limits.metadata_limits.max_single_chunk_bytes()).unwrap_or(usize::MAX);
         if entry.len() > max_bytes as u64 {
@@ -263,11 +351,22 @@ impl<S: ReadAt> TableReader<S> {
         }
         let packed = archive
             .read_entry_bounded(&entry, max_bytes)
-            .map_err(|e| at!(TableError::Io(e)))?;
-        let manifest = TableManifest::decode_packed(&packed, limits.metadata_limits)?;
-        if manifest.row_groups().len() > limits.max_row_groups {
-            return Err(at!(TableError::TooLarge(
-                "row group count exceeds TableLimits::max_row_groups".into()
+            .map_err(from_set)?;
+        let manifest = TableManifest::decode_packed_bounded(
+            &packed,
+            limits.metadata_limits,
+            limits.max_row_groups,
+        )?;
+        if (manifest_key == TABLE_MANIFEST_KEY && manifest.key_base() != 0)
+            || manifest
+                .row_groups()
+                .iter()
+                .flat_map(RowGroupMeta::cols)
+                .filter_map(ColChunkMeta::blob_key)
+                .any(|key| key >= manifest_key)
+        {
+            return Err(at!(TableError::Corrupt(
+                "table keys outside manifest range".into()
             )));
         }
         let schema = Arc::new(manifest.schema().clone());
@@ -276,6 +375,75 @@ impl<S: ReadAt> TableReader<S> {
             manifest,
             schema,
             limits,
+        })
+    }
+
+    fn plan<'a>(
+        &self,
+        archive: &mut ArchiveReader<S>,
+        rg: &'a RowGroupMeta,
+        schema: &TableSchema,
+        stop: &dyn Stop,
+        workers: usize,
+    ) -> TableResult<BatchPlan<'a>> {
+        check_stop(stop)?;
+        let rows = usize::try_from(rg.rows()).map_err(|_| budget_error())?;
+        let count = schema.len();
+        // Charge the batch's bookkeeping and any explicitly sized Rayon stacks.
+        let overhead = budget_add((count as u64) * 512, workers as u64 * WORKER_STACK as u64)?;
+        let mut columns = reserved(count)?;
+        let mut keys = reserved(count)?;
+        let mut logical = 0;
+        let mut raster_space = 0;
+        for field in schema.fields() {
+            check_stop(stop)?;
+            let meta = rg
+                .col_by_id(field.id())
+                .ok_or_else(|| at!(TableError::Corrupt("missing projected column".into())))?;
+            let (output, raster) = column_bounds(field, meta, rows)?;
+            logical = budget_add(logical, output)?;
+            let workspace = raster.checked_mul(4).ok_or_else(budget_error)?;
+            raster_space = budget_add(raster_space, workspace)?;
+            if let Some(key) = meta.blob_key() {
+                keys.push(key);
+            }
+            columns.push(PlannedColumn {
+                meta,
+                workspace,
+                entry: None,
+            });
+        }
+        let base = budget_add(budget_add(overhead, logical)?, raster_space)?;
+        let mut free = self
+            .limits
+            .max_batch_bytes
+            .checked_sub(base)
+            .ok_or_else(budget_error)?;
+        let mut compressed = 0;
+        if !keys.is_empty() {
+            let entries = archive.get_many_with_stop(&keys, stop).map_err(from_set)?;
+            let extra = entries
+                .into_iter()
+                .zip(columns.iter_mut().filter(|c| c.meta.blob_key().is_some()));
+            for (entry, column) in extra {
+                check_stop(stop)?;
+                let entry =
+                    entry.ok_or_else(|| at!(TableError::Corrupt("missing column blob".into())))?;
+                compressed = budget_add(compressed, entry.len())?;
+                free = free.checked_sub(entry.len()).ok_or_else(budget_error)?;
+                column.entry = Some(entry);
+            }
+            let each = free / keys.len() as u64;
+            for column in columns.iter_mut().filter(|c| c.entry.is_some()) {
+                column.workspace = budget_add(column.workspace, each)?;
+            }
+            free -= each * keys.len() as u64;
+        }
+        Ok(BatchPlan {
+            columns,
+            compressed,
+            logical,
+            peak: self.limits.max_batch_bytes - free,
         })
     }
 
@@ -375,12 +543,12 @@ impl<'a, S: ReadAt> TableQuery<'a, S> {
             Some(list) => list.iter().copied().filter(|&i| i < rgs.len()).collect(),
             None => (0..rgs.len()).collect(),
         };
-        match &self.predicate {
-            None => candidates,
-            Some(pred) => candidates
+        match (&self.predicate, self.reader.limits.trust_statistics) {
+            (Some(pred), true) => candidates
                 .into_iter()
                 .filter(|&idx| !can_prune_row_group(pred, &self.reader.schema, &rgs[idx]))
                 .collect(),
+            _ => candidates,
         }
     }
 
@@ -405,22 +573,22 @@ impl<'a, S: ReadAt> TableQuery<'a, S> {
         let mut raw_bytes = 0u64;
         let mut peak_ram_bytes = 0u64;
         let mut matched_rows = 0u64;
+        let stop = QueryStop(self.stop, self.pulse);
+        let workers = worker_count(self.threads, proj_schema.len());
+        let mut archive = self
+            .reader
+            .archive
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         for &rg_idx in &matched {
             let rg = &rgs[rg_idx];
-            matched_rows = matched_rows.saturating_add(rg.rows());
-            let mut rg_ram = 0u64;
-            for f in proj_schema.fields() {
-                if let Some(cm) = rg.col_by_id(f.id()) {
-                    compressed_bytes = compressed_bytes.saturating_add(cm.compressed_bytes());
-                    raw_bytes = raw_bytes.saturating_add(cm.raw_bytes());
-                    rg_ram = rg_ram
-                        .saturating_add(cm.compressed_bytes())
-                        .saturating_add(cm.raw_bytes());
-                }
-            }
-            if rg_ram > peak_ram_bytes {
-                peak_ram_bytes = rg_ram;
-            }
+            matched_rows = budget_add(matched_rows, rg.rows())?;
+            let plan = self
+                .reader
+                .plan(&mut archive, rg, &proj_schema, &stop, workers)?;
+            compressed_bytes = budget_add(compressed_bytes, plan.compressed)?;
+            raw_bytes = budget_add(raw_bytes, plan.logical)?;
+            peak_ram_bytes = peak_ram_bytes.max(plan.peak);
         }
         Ok(QueryEstimate {
             peak_ram_bytes,
@@ -437,20 +605,13 @@ impl<'a, S: ReadAt> TableQuery<'a, S> {
     pub fn batches(self) -> BatchIter<'a, S> {
         let matched = self.selected_row_groups();
         let (proj_schema, _) = self.projected_schema_and_indices();
-        let pool = if self.threads > 1 && proj_schema.len() > 1 {
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(self.threads.min(proj_schema.len()))
-                .build()
-                .ok()
-        } else {
-            None
-        };
+        let workers = worker_count(self.threads, proj_schema.len());
         BatchIter {
             reader: self.reader,
             proj_schema,
             matched_rgs: matched,
             pos: 0,
-            pool,
+            workers,
             stop: self.stop,
             pulse: self.pulse,
         }
@@ -463,7 +624,7 @@ pub struct BatchIter<'a, S: ReadAt> {
     proj_schema: Arc<TableSchema>,
     matched_rgs: Vec<usize>,
     pos: usize,
-    pool: Option<rayon::ThreadPool>,
+    workers: usize,
     stop: Option<&'a dyn Stop>,
     pulse: Option<&'a dyn Pulse>,
 }
@@ -481,119 +642,88 @@ impl<S: ReadAt> Iterator for BatchIter<'_, S> {
     }
 }
 
+const WORKER_STACK: usize = 1 << 20;
+
+fn worker_count(requested: usize, columns: usize) -> usize {
+    let available = std::thread::available_parallelism().map_or(1, usize::from);
+    let count = requested.min(columns).min(available);
+    if count > 1 { count } else { 0 }
+}
+
 impl<S: ReadAt> BatchIter<'_, S> {
-    fn check_cancel(&self) -> TableResult<()> {
-        if let Some(s) = self.stop {
-            crate::error::check_stop(s)?;
-        }
-        if let Some(p) = self.pulse {
-            check_pulse(p)?;
-        }
-        Ok(())
-    }
-
     fn decode_row_group(&self, rg_idx: usize) -> TableResult<ColumnBatch> {
-        self.check_cancel()?;
+        let stop = QueryStop(self.stop, self.pulse);
+        check_stop(&stop)?;
         let rg = &self.reader.manifest.row_groups()[rg_idx];
-        let rows = usize::try_from(rg.rows())
-            .map_err(|_| at!(TableError::TooLarge("row group rows exceed usize".into())))?;
-        let fields = self.proj_schema.fields();
-
-        let mut chunk_metas = Vec::with_capacity(fields.len());
-        let mut keys_to_fetch = Vec::new();
-        let mut key_positions = Vec::new();
-        let mut est_raw = 0u64;
-
-        for (i, f) in fields.iter().enumerate() {
-            let cm = rg.col_by_id(f.id()).ok_or_else(|| {
-                at!(TableError::Corrupt(format!(
-                    "row group {} missing column id {}",
-                    rg.id(),
-                    f.id()
-                )))
-            })?;
-            est_raw = est_raw.saturating_add(cm.raw_bytes());
-            if let Some(k) = cm.blob_key() {
-                keys_to_fetch.push(k);
-                key_positions.push(i);
-            }
-            chunk_metas.push(cm);
-        }
-        if est_raw > self.reader.limits.max_batch_bytes {
-            return Err(at!(TableError::TooLarge(
-                "row group exceeds TableLimits::max_batch_bytes".into()
-            )));
-        }
-
-        // Batch-fetch only the projected column blobs from imij-set.
-        let mut blobs: Vec<Option<Vec<u8>>> = vec![None; fields.len()];
-        if !keys_to_fetch.is_empty() {
-            let stop_ref: &dyn Stop = self.stop.unwrap_or(&imij_set::Unstoppable);
+        let rows = usize::try_from(rg.rows()).map_err(|_| budget_error())?;
+        let (plan, blobs) = {
             let mut archive = self
                 .reader
                 .archive
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            let entries = archive
-                .get_many_with_stop(&keys_to_fetch, stop_ref)
-                .map_err(from_set)?;
-            let max_chunk =
-                usize::try_from(self.reader.limits.max_batch_bytes).unwrap_or(usize::MAX);
-            for ((pos_idx, key), entry_opt) in
-                key_positions.into_iter().zip(keys_to_fetch).zip(entries)
-            {
-                self.check_cancel()?;
-                let entry = entry_opt.ok_or_else(|| {
-                    at!(TableError::Corrupt(format!(
-                        "missing column chunk blob key {key}"
-                    )))
-                })?;
-                let bytes = archive
-                    .read_entry_bounded(&entry, max_chunk)
-                    .map_err(|e| at!(TableError::Io(e)))?;
-                blobs[pos_idx] = Some(bytes);
+            let plan =
+                self.reader
+                    .plan(&mut archive, rg, &self.proj_schema, &stop, self.workers)?;
+            let mut blobs = reserved(plan.columns.len())?;
+            for column in &plan.columns {
+                check_stop(&stop)?;
+                let bytes = column
+                    .entry
+                    .as_ref()
+                    .map(|entry| {
+                        let limit = usize::try_from(entry.len()).map_err(|_| budget_error())?;
+                        archive
+                            .read_entry_bounded_with_stop(entry, limit, &stop)
+                            .map_err(from_set)
+                    })
+                    .transpose()?;
+                blobs.push(bytes);
+            }
+            (plan, blobs)
+        };
+        let fields = self.proj_schema.fields();
+        let metadata = self.reader.limits.metadata_limits;
+        let decode = |i: usize| {
+            let column = &plan.columns[i];
+            decode_column_chunk(
+                &fields[i],
+                column.meta,
+                rows,
+                blobs[i].as_deref(),
+                ChunkBudget {
+                    metadata,
+                    space: column.workspace,
+                    stop: &stop,
+                },
+            )
+        };
+        let mut decoded = reserved(fields.len())?;
+        if self.workers > 1 {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(self.workers)
+                .stack_size(WORKER_STACK)
+                .build()
+                .map_err(|e| at!(TableError::Io(std::io::Error::other(e))))?;
+            let mut slots = reserved(fields.len())?;
+            slots.resize_with(fields.len(), || None);
+            pool.install(|| {
+                slots.par_iter_mut().enumerate().try_for_each(|(i, slot)| {
+                    *slot = Some(decode(i)?);
+                    Ok::<(), whereat::At<TableError>>(())
+                })
+            })?;
+            decoded.extend(slots.into_iter().flatten());
+        } else {
+            for i in 0..fields.len() {
+                decoded.push(decode(i)?);
             }
         }
-
-        let meta_limits = self.reader.limits.metadata_limits;
-        let stop_opt = self.stop;
-        let pulse_opt = self.pulse;
-        let decoded_cols: Vec<_> = if let Some(pool) = &self.pool {
-            pool.install(|| {
-                (0..fields.len())
-                    .into_par_iter()
-                    .map(|i| {
-                        if let Some(s) = stop_opt {
-                            crate::error::check_stop(s)?;
-                        }
-                        if let Some(p) = pulse_opt {
-                            check_pulse(p)?;
-                        }
-                        decode_column_chunk(
-                            &fields[i],
-                            chunk_metas[i],
-                            rows,
-                            blobs[i].as_deref(),
-                            meta_limits,
-                        )
-                    })
-                    .collect::<TableResult<Vec<_>>>()
-            })?
-        } else {
-            let mut out = Vec::with_capacity(fields.len());
-            for i in 0..fields.len() {
-                self.check_cancel()?;
-                out.push(decode_column_chunk(
-                    &fields[i],
-                    chunk_metas[i],
-                    rows,
-                    blobs[i].as_deref(),
-                    meta_limits,
-                )?);
-            }
-            out
-        };
-        let _ = NoPulse;
-        ColumnBatch::new(Arc::clone(&self.proj_schema), decoded_cols)
+        check_stop(&stop)?;
+        ColumnBatch::new(Arc::clone(&self.proj_schema), decoded)
     }
 }
+
+#[cfg(test)]
+#[path = "reader/admission_tests.rs"]
+mod admission_tests;

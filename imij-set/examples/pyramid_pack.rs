@@ -10,16 +10,18 @@ fn pack<W: io::Write, R: Read>(sink: W, inputs: &mut [(String, u64, R)]) -> io::
     for (key, (name, length, source)) in inputs.iter_mut().enumerate() {
         let mut metadata = EntryMetadata::default();
         metadata.filename = Some(name.clone());
-        writer.insert_with_metadata(
-            key as u64,
-            *length,
-            0,
-            Summary::default(),
-            &metadata,
-            source,
-        )?;
+        writer
+            .insert_with_metadata(
+                key as u64,
+                *length,
+                0,
+                Summary::default(),
+                &metadata,
+                source,
+            )
+            .map_err(imij_set::SetError::into_io)?;
     }
-    Ok(writer.finish()?.0)
+    Ok(writer.finish().map_err(imij_set::SetError::into_io)?.0)
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

@@ -14,8 +14,9 @@ pub fn flatten(
     output: &Path,
     placement: IndexPlacement,
 ) -> io::Result<Vec<u64>> {
-    let mut writer =
-        Writer::new(BufWriter::new(File::create_new(output)?)).with_index_placement(placement)?;
+    let mut writer = Writer::new(BufWriter::new(File::create_new(output)?))
+        .with_index_placement(placement)
+        .map_err(imij_set::SetError::into_io)?;
     let mut bases = Vec::new();
     let mut base = 0u64;
     for input in inputs {
@@ -24,42 +25,62 @@ pub fn flatten(
             input
                 .to_str()
                 .ok_or_else(|| io::Error::other("UTF-8 path"))?,
-        )?)?;
-        let mut listing = reader.listing()?;
+        )?)
+        .map_err(imij_set::SetError::into_io)?;
+        let mut listing = reader.listing().map_err(imij_set::SetError::into_io)?;
         let mut next = base;
-        while let Some(entry) = listing.next(&mut reader)? {
+        while let Some(entry) = listing
+            .next(&mut reader)
+            .map_err(imij_set::SetError::into_io)?
+        {
             let key = base
                 .checked_add(entry.key())
                 .ok_or_else(|| io::Error::other("flat key overflow"))?;
             next = key
                 .checked_add(1)
                 .ok_or_else(|| io::Error::other("flat key overflow"))?;
-            writer.insert_stream_with_metadata(
-                key,
-                entry.head_size(),
-                entry.summary(),
-                entry.metadata(),
-                |mut out| reader.copy_to(&entry, &mut out),
-            )?;
+            writer
+                .insert_stream_with_metadata(
+                    key,
+                    entry.head_size(),
+                    entry.summary(),
+                    entry.metadata(),
+                    |mut out| {
+                        reader
+                            .copy_to(&entry, &mut out)
+                            .map_err(imij_set::SetError::into_io)
+                    },
+                )
+                .map_err(imij_set::SetError::into_io)?;
         }
         base = next;
     }
-    writer.finish()?.0.flush()?;
+    writer
+        .finish()
+        .map_err(imij_set::SetError::into_io)?
+        .0
+        .flush()?;
     let mut flat = Reader::open(Input::open(
         output
             .to_str()
             .ok_or_else(|| io::Error::other("UTF-8 path"))?,
-    )?)?;
+    )?)
+    .map_err(imij_set::SetError::into_io)?;
     for (input, base) in inputs.iter().zip(&bases) {
         let mut reader = Reader::open(Input::open(
             input
                 .to_str()
                 .ok_or_else(|| io::Error::other("UTF-8 path"))?,
-        )?)?;
-        let mut listing = reader.listing()?;
-        while let Some(a) = listing.next(&mut reader)? {
+        )?)
+        .map_err(imij_set::SetError::into_io)?;
+        let mut listing = reader.listing().map_err(imij_set::SetError::into_io)?;
+        while let Some(a) = listing
+            .next(&mut reader)
+            .map_err(imij_set::SetError::into_io)?
+        {
             let b = flat
-                .get(base + a.key())?
+                .get(base + a.key())
+                .map_err(imij_set::SetError::into_io)?
                 .ok_or_else(|| io::Error::other("missing flat key"))?;
             if a.len() != b.len()
                 || a.checksum() != b.checksum()
@@ -69,7 +90,8 @@ pub fn flatten(
             {
                 return Err(io::Error::other("flatten changed entry"));
             }
-            flat.copy_to(&b, &mut io::sink())?;
+            flat.copy_to(&b, &mut io::sink())
+                .map_err(imij_set::SetError::into_io)?;
         }
     }
     Ok(bases)
@@ -82,18 +104,28 @@ pub fn repack(
     placement: IndexPlacement,
     inventory: &mut impl Write,
 ) -> io::Result<()> {
-    let mut reader = Reader::open(Input::open(input)?)?;
-    let mut writer =
-        Writer::new(BufWriter::new(File::create_new(output)?)).with_index_placement(placement)?;
-    let mut listing = reader.listing()?;
-    while let Some(entry) = listing.next(&mut reader)? {
-        writer.insert_stream_with_metadata(
-            entry.key(),
-            entry.head_size(),
-            entry.summary(),
-            entry.metadata(),
-            |mut out| reader.copy_to(&entry, &mut out),
-        )?;
+    let mut reader = Reader::open(Input::open(input)?).map_err(imij_set::SetError::into_io)?;
+    let mut writer = Writer::new(BufWriter::new(File::create_new(output)?))
+        .with_index_placement(placement)
+        .map_err(imij_set::SetError::into_io)?;
+    let mut listing = reader.listing().map_err(imij_set::SetError::into_io)?;
+    while let Some(entry) = listing
+        .next(&mut reader)
+        .map_err(imij_set::SetError::into_io)?
+    {
+        writer
+            .insert_stream_with_metadata(
+                entry.key(),
+                entry.head_size(),
+                entry.summary(),
+                entry.metadata(),
+                |mut out| {
+                    reader
+                        .copy_to(&entry, &mut out)
+                        .map_err(imij_set::SetError::into_io)
+                },
+            )
+            .map_err(imij_set::SetError::into_io)?;
         writeln!(
             inventory,
             "{input}\t{}\t{}\t{:016x}",
@@ -102,18 +134,29 @@ pub fn repack(
             entry.checksum()
         )?;
     }
-    writer.finish()?.0.flush()?;
+    writer
+        .finish()
+        .map_err(imij_set::SetError::into_io)?
+        .0
+        .flush()?;
     // Compare original and rebuilt blobs, key order, metadata and summaries independently
     // of a later demand trace, so unvisited entries are not silently dropped.
     let mut rebuilt = Reader::open(Input::open(
         output
             .to_str()
             .ok_or_else(|| io::Error::other("UTF-8 path"))?,
-    )?)?;
-    let mut left = reader.listing()?;
-    let mut right = rebuilt.listing()?;
+    )?)
+    .map_err(imij_set::SetError::into_io)?;
+    let mut left = reader.listing().map_err(imij_set::SetError::into_io)?;
+    let mut right = rebuilt.listing().map_err(imij_set::SetError::into_io)?;
     loop {
-        match (left.next(&mut reader)?, right.next(&mut rebuilt)?) {
+        match (
+            left.next(&mut reader)
+                .map_err(imij_set::SetError::into_io)?,
+            right
+                .next(&mut rebuilt)
+                .map_err(imij_set::SetError::into_io)?,
+        ) {
             (None, None) => break,
             (Some(a), Some(b))
                 if a.key() == b.key()
@@ -124,8 +167,12 @@ pub fn repack(
                     && a.metadata() == b.metadata() =>
             {
                 // Both complete blob digests, not just index declarations.
-                reader.copy_to(&a, &mut io::sink())?;
-                rebuilt.copy_to(&b, &mut io::sink())?;
+                reader
+                    .copy_to(&a, &mut io::sink())
+                    .map_err(imij_set::SetError::into_io)?;
+                rebuilt
+                    .copy_to(&b, &mut io::sink())
+                    .map_err(imij_set::SetError::into_io)?;
             }
             _ => return Err(io::Error::other("repack changed entries")),
         }

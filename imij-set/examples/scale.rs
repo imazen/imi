@@ -320,7 +320,7 @@ fn read_existing(path: &str, expected: u64) -> Result<(), Box<dyn std::error::Er
     let scan = || -> Result<u64, Box<dyn std::error::Error>> {
         let mut reader = Reader::open(SliceReader::new(&bytes))?;
         let mut listing = reader.listing()?;
-        let mut hash = zenhash::Xxh3::new();
+        let mut hash = xxhash_rust::xxh3::Xxh3::new();
         let mut count = 0;
         while let Some(entry) = listing.next(&mut reader)? {
             assert_eq!(entry.key(), count);

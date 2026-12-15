@@ -1,10 +1,21 @@
 [package]
 name = "imij-set"
-version = "0.0.1"
+version = "0.1.0"
 edition = "2024"
+rust-version = "1.89"
 license = "MIT OR Apache-2.0"
 publish = false
 description = "Append-only paged archives of standalone IMI images and tiny blobs"
+repository = "https://github.com/imazen/imi"
+homepage = "https://imi.imazen.org"
+documentation = "https://docs.rs/imij-set"
+readme = "README.md"
+keywords = ["image", "archive", "imi", "storage", "btree"]
+categories = ["multimedia::images", "filesystem", "data-structures"]
+include = ["/src/**", "/Cargo.toml", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 default = []
@@ -21,7 +32,7 @@ required-features = ["cli"]
 how-far = "0.1.0"
 imij = { path = "../imij", default-features = false, features = ["std", "near-lossless"] }
 whereat = "0.1.5"
-zenhash = { git = "https://github.com/imazen/zenhash", rev = "ce2bbdf669b90513d30d8dd86ad764ee3de68c6e", default-features = false, features = ["std"] }
+zenhash = { version = "0.1.0", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 # Archive tests and examples generate their own image fixtures.

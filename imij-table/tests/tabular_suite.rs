@@ -973,12 +973,17 @@ fn negative_corrupt_manifests_unsupported_versions_and_limits() {
     // Build an archive with ONLY the manifest (missing the data chunk key!).
     let mut broken = Vec::new();
     let mut aw = ArchiveWriter::new(&mut broken);
+    let mut metadata = EntryMetadata::default();
+    metadata.attributes.insert(
+        imij_table::MANIFEST_ATTR_KEY.into(),
+        imij_set::Value::Text(imij_table::MANIFEST_ATTR_VALUE.into()),
+    );
     aw.insert_with_stop(
         TABLE_MANIFEST_KEY,
         packed_manifest.len() as u64,
         0,
         Summary::default(),
-        &EntryMetadata::default(),
+        &metadata,
         &mut packed_manifest.as_slice(),
         &Unstoppable,
     )

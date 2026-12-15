@@ -64,11 +64,17 @@ pub struct PyramidReader<S> {
 }
 impl<S: ReadAt + Clone> PyramidReader<S> {
     pub fn open(source: S, limits: Limits) -> io::Result<Self> {
-        let mut archive = Reader::open(source.clone())?;
+        let mut archive = Reader::open(source.clone()).map_err(imij_set::SetError::into_io)?;
         let entry = archive
-            .get(imij_set::CATALOG_KEY)?
+            .get(imij_set::CATALOG_KEY)
+            .map_err(imij_set::SetError::into_io)?
             .ok_or_else(|| invalid("pyramid catalog missing"))?;
-        let catalog = PyramidCatalog::decode(&archive.read_entry_bounded(&entry, 64 * 1024)?)?;
+        let catalog = PyramidCatalog::decode(
+            &archive
+                .read_entry_bounded(&entry, 64 * 1024)
+                .map_err(imij_set::SetError::into_io)?,
+        )
+        .map_err(imij_set::SetError::into_io)?;
         Ok(Self {
             source,
             archive,
@@ -111,10 +117,13 @@ impl<S: ReadAt + Clone> PyramidReader<S> {
         if pixels > self.limits.output_bytes as u64 {
             return Err(invalid("spatial output allowance"));
         }
-        let keys = level.keys_for_rect(r.x(), r.y(), r.width(), r.height())?;
+        let keys = level
+            .keys_for_rect(r.x(), r.y(), r.width(), r.height())
+            .map_err(imij_set::SetError::into_io)?;
         let entries = self
             .archive
-            .get_many(&keys)?
+            .get_many(&keys)
+            .map_err(imij_set::SetError::into_io)?
             .into_iter()
             .map(|e| e.ok_or_else(|| invalid("pyramid tile missing")))
             .collect::<io::Result<Vec<_>>>()?;
@@ -123,7 +132,10 @@ impl<S: ReadAt + Clone> PyramidReader<S> {
             let mut total = 0usize;
             for entry in &entries {
                 // The native reader checks snapshot provenance and bounds.
-                let _source = self.archive.entry_source(entry)?;
+                let _source = self
+                    .archive
+                    .entry_source(entry)
+                    .map_err(imij_set::SetError::into_io)?;
                 let size =
                     usize::try_from(entry.len()).map_err(|_| invalid("tile length overflow"))?;
                 total = total
@@ -167,8 +179,12 @@ impl<S: ReadAt + Clone> PyramidReader<S> {
                     &mut output,
                 )?;
             } else {
-                let mut tile = RegionReader::open(self.archive.entry_source(entry)?)
-                    .map_err(io::Error::other)?;
+                let mut tile = RegionReader::open(
+                    self.archive
+                        .entry_source(entry)
+                        .map_err(imij_set::SetError::into_io)?,
+                )
+                .map_err(io::Error::other)?;
                 decode_tile(
                     &mut tile,
                     &level,

@@ -106,88 +106,96 @@ struct CachedIndex {
     bytes: Vec<u8>,
 }
 impl<S: ReadAt> Reader<S> {
-    pub fn open(source: S) -> io::Result<Self> {
+    pub fn open(source: S) -> crate::SetResult<Self> {
         Self::open_with_tail(source, MAX_PAGE as u64)
     }
     /// [`Self::open`] reading the last `tail_bytes` (at least 64 KiB) in its
     /// one read. Index pages inside the tail cost no further read; this
     /// memory is held while the reader lives.
-    pub fn open_with_tail(mut source: S, tail_bytes: u64) -> io::Result<Self> {
-        let len = source.len().map_err(source_error)?;
-        if len < FOOTER_V1 as u64 {
-            return Err(bad("archive has no committed footer"));
-        }
-        let want = tail_bytes.max(MAX_PAGE as u64);
-        let start = len.saturating_sub(want);
-        if usize::try_from(len - start).is_err() {
-            return Err(bad("tail read too large"));
-        }
-        let mut tail =
-            zeroed(usize::try_from(len - start).map_err(|_| bad("tail read too large"))?)?;
-        source
-            .read_exact_at(start, &mut tail)
-            .map_err(source_error)?;
-        let snapshot = Snapshot::parse_tail(&tail, len)?;
-        let mut out = Self {
-            source,
-            snapshot,
-            owner: Arc::new(()),
-            audit_receipt: None,
-            tail_start: start,
-            tail,
-            limits: Limits::default(),
-            index_cache: VecDeque::new(),
-            index_cache_bytes: 0,
-        };
-        out.page(&out.snapshot.clone(), out.snapshot.root, out.snapshot.level)?;
-        Ok(out)
+    pub fn open_with_tail(mut source: S, tail_bytes: u64) -> crate::SetResult<Self> {
+        crate::trace_io(|| {
+            let len = source.len().map_err(source_error)?;
+            if len < FOOTER_V1 as u64 {
+                return Err(bad("archive has no committed footer"));
+            }
+            let want = tail_bytes.max(MAX_PAGE as u64);
+            let start = len.saturating_sub(want);
+            if usize::try_from(len - start).is_err() {
+                return Err(bad("tail read too large"));
+            }
+            let mut tail =
+                zeroed(usize::try_from(len - start).map_err(|_| bad("tail read too large"))?)?;
+            source
+                .read_exact_at(start, &mut tail)
+                .map_err(source_error)?;
+            let snapshot = Snapshot::parse_tail(&tail, len)?;
+            let mut out = Self {
+                source,
+                snapshot,
+                owner: Arc::new(()),
+                audit_receipt: None,
+                tail_start: start,
+                tail,
+                limits: Limits::default(),
+                index_cache: VecDeque::new(),
+                index_cache_bytes: 0,
+            };
+            out.page(&out.snapshot.clone(), out.snapshot.root, out.snapshot.level)?;
+            Ok(out)
+        })
     }
     /// Find the last valid footer within an explicit tail scan budget after a torn append.
     /// No old bytes are changed. Callers may increase the budget or retain a known snapshot.
-    pub fn recover(mut source: S, max_scan_bytes: u64) -> io::Result<Self> {
-        let len = source.len().map_err(source_error)?;
-        let lower = len.saturating_sub(max_scan_bytes);
-        let mut end = len;
-        while end >= FOOTER_V1 as u64 && end > lower {
-            let start = end.saturating_sub(MAX_PAGE as u64).max(lower);
-            let mut bytes = vec![0; (end - start) as usize];
-            source
-                .read_exact_at(start, &mut bytes)
-                .map_err(source_error)?;
-            for i in (0..=bytes.len().saturating_sub(FOOTER_V1)).rev() {
-                let Some(footer_len) = bytes.get(i..).and_then(Snapshot::footer_len_of) else {
-                    continue;
-                };
-                let Some(footer) = bytes.get(i..i + footer_len) else {
-                    continue;
-                };
-                if let Ok(snapshot) = Snapshot::parse(footer, start + i as u64) {
-                    let root =
-                        match read_page(&mut source, &snapshot, snapshot.root, snapshot.level) {
+    pub fn recover(mut source: S, max_scan_bytes: u64) -> crate::SetResult<Self> {
+        crate::trace_io(|| {
+            let len = source.len().map_err(source_error)?;
+            let lower = len.saturating_sub(max_scan_bytes);
+            let mut end = len;
+            while end >= FOOTER_V1 as u64 && end > lower {
+                let start = end.saturating_sub(MAX_PAGE as u64).max(lower);
+                let mut bytes = vec![0; (end - start) as usize];
+                source
+                    .read_exact_at(start, &mut bytes)
+                    .map_err(source_error)?;
+                for i in (0..=bytes.len().saturating_sub(FOOTER_V1)).rev() {
+                    let Some(footer_len) = bytes.get(i..).and_then(Snapshot::footer_len_of) else {
+                        continue;
+                    };
+                    let Some(footer) = bytes.get(i..i + footer_len) else {
+                        continue;
+                    };
+                    if let Ok(snapshot) = Snapshot::parse(footer, start + i as u64) {
+                        let root = match read_page(
+                            &mut source,
+                            &snapshot,
+                            snapshot.root,
+                            snapshot.level,
+                        ) {
                             Ok((bytes, _)) => bytes,
                             Err(error) if error.kind() == io::ErrorKind::InvalidData => continue,
                             Err(error) => return Err(error),
                         };
-                    // Keep the checked top page; arbitrary damaged bytes are not retained.
-                    return Ok(Self {
-                        source,
-                        owner: Arc::new(()),
-                        audit_receipt: None,
-                        tail_start: snapshot.root.offset,
-                        tail: root,
-                        snapshot,
-                        limits: Limits::default(),
-                        index_cache: VecDeque::new(),
-                        index_cache_bytes: 0,
-                    });
+                        // Keep the checked top page; arbitrary damaged bytes are not retained.
+                        return Ok(Self {
+                            source,
+                            owner: Arc::new(()),
+                            audit_receipt: None,
+                            tail_start: snapshot.root.offset,
+                            tail: root,
+                            snapshot,
+                            limits: Limits::default(),
+                            index_cache: VecDeque::new(),
+                            index_cache_bytes: 0,
+                        });
+                    }
                 }
+                if start == lower {
+                    break;
+                }
+                end = add(start, (FOOTER_MAX - 1) as u64)?;
             }
-            if start == lower {
-                break;
-            }
-            end = add(start, (FOOTER_MAX - 1) as u64)?;
-        }
-        Err(bad("no committed footer in recovery budget"))
+            Err(bad("no committed footer in recovery budget"))
+        })
     }
     pub fn snapshot(&self) -> &Snapshot {
         &self.snapshot
@@ -296,8 +304,8 @@ impl<S: ReadAt> Reader<S> {
     pub(crate) fn upgrade_container_into<W: Write>(
         &mut self,
         mut sink: W,
-    ) -> io::Result<(W, Snapshot)> {
-        let segments = self.generation_snapshots()?;
+    ) -> crate::SetResult<(W, Snapshot)> {
+        let segments = crate::trace_io(|| self.generation_snapshots())?;
         let mut committed: Option<Snapshot> = None;
         for segment in segments.into_iter().rev() {
             let writer = match &committed {
@@ -306,13 +314,16 @@ impl<S: ReadAt> Reader<S> {
             };
             let mut writer = writer.with_hash_algorithm(segment.algo)?;
             let mut scan = Scan::new(segment);
-            while let Some(entry) = scan.next(self)? {
+            while let Some(entry) = crate::trace_io(|| scan.next(self))? {
                 writer.insert_stream_with_metadata(
                     entry.key(),
                     entry.head_size(),
                     entry.summary(),
                     entry.metadata(),
-                    |out| self.copy_to(&entry, &mut { out }),
+                    |out| {
+                        self.copy_to(&entry, &mut { out })
+                            .map_err(crate::SetError::into_io)
+                    },
                 )?;
             }
             let (output, snapshot) = writer.finish()?;
@@ -322,12 +333,12 @@ impl<S: ReadAt> Reader<S> {
         // The admitted chain always contains the reader's current snapshot.
         Ok((
             sink,
-            committed.ok_or_else(|| bad("empty generation chain"))?,
+            crate::trace_io(|| committed.ok_or_else(|| bad("empty generation chain")))?,
         ))
     }
     /// Latest key wins across segments. Each segment uses a bounded-depth index descent.
-    pub fn get(&mut self, key: u64) -> io::Result<Option<Entry>> {
-        self.get_at(&self.snapshot.clone(), key)
+    pub fn get(&mut self, key: u64) -> crate::SetResult<Option<Entry>> {
+        crate::trace_io(|| self.get_at(&self.snapshot.clone(), key))
     }
     pub(crate) fn get_at(&mut self, snapshot: &Snapshot, key: u64) -> io::Result<Option<Entry>> {
         let mut segment = snapshot.clone();
@@ -481,91 +492,8 @@ impl<S: ReadAt> Reader<S> {
     /// level's distinct pages in one `read_many_at` batch; pages inside the
     /// tail read at open cost no read. Latest key wins across segments, as
     /// with `get`: a key a newer segment lacks continues to older ones.
-    pub fn get_many(&mut self, keys: &[u64]) -> io::Result<Vec<Option<Entry>>> {
-        if keys.len() > self.limits.max_batch_keys {
-            return Err(bad("batch key limit"));
-        }
-        let mut out = reserved(keys.len())?;
-        out.resize_with(keys.len(), || None);
-        let mut pending = reserved(keys.len())?;
-        pending.extend(0..keys.len());
-        let mut budget = BatchBudget {
-            pages: self.limits.max_batch_pages,
-            bytes: self.limits.max_batch_read_bytes,
-            range_bytes: self.limits.max_merged_range_bytes,
-            gap: self.limits.page_gap,
-        };
-        if keys.is_empty() {
-            return Ok(out);
-        }
-        let mut segment = self.snapshot.clone();
-        for _ in 0..self.limits.max_segments {
-            if pending.is_empty() {
-                return Ok(out);
-            }
-            let mut unresolved = reserved(keys.len())?;
-            let mut frontier = reserved(1)?;
-            frontier.push((segment.root, pending));
-            let mut level = segment.level;
-            loop {
-                let mut nodes = reserved(frontier.len())?;
-                nodes.extend(frontier.iter().map(|f| f.0));
-                let pages = self.pages(&segment, &nodes, level, &mut budget)?;
-                let mut next = reserved(keys.len())?;
-                for ((_, wanted), page) in frontier.into_iter().zip(pages) {
-                    match page {
-                        Page::Leaf(entries) => {
-                            for i in wanted {
-                                match entries.binary_search_by_key(&keys[i], |e| e.key) {
-                                    Ok(j) => out[i] = Some(entries[j].clone().bind(&self.owner)),
-                                    Err(_) => unresolved.push(i),
-                                }
-                            }
-                        }
-                        Page::Branch(children) => {
-                            let mut groups = reserved(children.len())?;
-                            groups.resize_with(children.len(), Vec::new);
-                            for i in wanted {
-                                match children.iter().position(|n| n.max >= Some(keys[i])) {
-                                    Some(c) => {
-                                        groups[c].try_reserve(1).map_err(allocation_error)?;
-                                        groups[c].push(i);
-                                    }
-                                    None => unresolved.push(i),
-                                }
-                            }
-                            next.extend(
-                                children
-                                    .into_iter()
-                                    .zip(groups)
-                                    .filter(|(_, g)| !g.is_empty()),
-                            );
-                        }
-                    }
-                }
-                if next.is_empty() {
-                    break;
-                }
-                frontier = next;
-                level = level
-                    .checked_sub(1)
-                    .ok_or_else(|| bad("index level below leaves"))?;
-            }
-            pending = unresolved;
-            if pending.is_empty() {
-                return Ok(out);
-            }
-            if segment.previous != NONE {
-                budget.read(segment.previous.min(FOOTER_MAX as u64))?;
-            }
-            match self.previous(&segment)? {
-                Some(prev) => segment = prev,
-                None => return Ok(out),
-            }
-        }
-        Err(bad(
-            "segment limit; compact archive or raise explicit reader limit",
-        ))
+    pub fn get_many(&mut self, keys: &[u64]) -> crate::SetResult<Vec<Option<Entry>>> {
+        self.get_many_with_stop(keys, &how_far::Unstoppable)
     }
     /// Index pages `nodes` at `level`: those in the open tail from it, the
     /// rest in one `read_many_at` batch, each validated.
@@ -667,14 +595,14 @@ impl<S: ReadAt> Reader<S> {
     /// Begin sorted, latest-wins listing without reading blob payloads.
     /// Memory holds up to 16 decoded prefetched leaves, one current leaf and a bounded
     /// index stack per append segment.
-    pub fn listing(&mut self) -> io::Result<Listing> {
-        self.listing_at(None)
+    pub fn listing(&mut self) -> crate::SetResult<Listing> {
+        crate::trace_io(|| self.listing_at(None))
     }
 
     /// Begin a sorted latest-wins listing at the first key at or above `key`.
     /// Skips earlier index subtrees and reads no blob payloads.
-    pub fn listing_from(&mut self, key: u64) -> io::Result<Listing> {
-        self.listing_at(Some(key))
+    pub fn listing_from(&mut self, key: u64) -> crate::SetResult<Listing> {
+        crate::trace_io(|| self.listing_at(Some(key)))
     }
 
     fn listing_at(&mut self, key: Option<u64>) -> io::Result<Listing> {
@@ -718,46 +646,52 @@ impl<S: ReadAt> Reader<S> {
         &mut self,
         width: RangeInclusive<u32>,
         height: RangeInclusive<u32>,
-    ) -> io::Result<DimensionListing> {
-        let bounds = (
-            (*width.start(), *width.end()),
-            (*height.start(), *height.end()),
-        );
-        if bounds.0.0 > bounds.0.1 || bounds.1.0 > bounds.1.1 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "empty dimension range",
-            ));
-        }
-        self.filtered_listing(bounds.0, bounds.1, None, None)
+    ) -> crate::SetResult<DimensionListing> {
+        crate::trace_io(|| {
+            let bounds = (
+                (*width.start(), *width.end()),
+                (*height.start(), *height.end()),
+            );
+            if bounds.0.0 > bounds.0.1 || bounds.1.0 > bounds.1.1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "empty dimension range",
+                ));
+            }
+            self.filtered_listing(bounds.0, bounds.1, None, None)
+        })
     }
     /// Query entries declaring exactly this CICP value, or no CICP when `None`.
     /// Kind 5 branches prune disjoint code-point ranges; older pages are scanned.
     /// Declarations are cached index hints, not the contained image's authority.
-    pub fn cicp_listing(&mut self, cicp: Option<imij::Cicp>) -> io::Result<CicpListing> {
-        Ok(CicpListing(self.filtered_listing(
-            (0, u32::MAX),
-            (0, u32::MAX),
-            Some(CicpBounds::key(cicp)),
-            None,
-        )?))
+    pub fn cicp_listing(&mut self, cicp: Option<imij::Cicp>) -> crate::SetResult<CicpListing> {
+        crate::trace_io(|| {
+            Ok(CicpListing(self.filtered_listing(
+                (0, u32::MAX),
+                (0, u32::MAX),
+                Some(CicpBounds::key(cicp)),
+                None,
+            )?))
+        })
     }
     /// Query entries with an exact indexed filename. Kind 6 branch pages prune
     /// disjoint 16-byte UTF-8 prefix ranges; older pages are scanned. The leaf
     /// always checks the complete filename, including prefix collisions.
-    pub fn filename_listing(&mut self, filename: &str) -> io::Result<FilenameListing> {
-        if filename.is_empty() || filename.len() > 4096 || filename.contains('\0') {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid indexed filename",
-            ));
-        }
-        Ok(FilenameListing(self.filtered_listing(
-            (0, u32::MAX),
-            (0, u32::MAX),
-            None,
-            Some(filename.to_owned()),
-        )?))
+    pub fn filename_listing(&mut self, filename: &str) -> crate::SetResult<FilenameListing> {
+        crate::trace_io(|| {
+            if filename.is_empty() || filename.len() > 4096 || filename.contains('\0') {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "invalid indexed filename",
+                ));
+            }
+            Ok(FilenameListing(self.filtered_listing(
+                (0, u32::MAX),
+                (0, u32::MAX),
+                None,
+                Some(filename.to_owned()),
+            )?))
+        })
     }
     fn filtered_listing(
         &mut self,
@@ -836,59 +770,75 @@ impl<S: ReadAt> Reader<S> {
         Ok(())
     }
 
-    pub fn copy_to<W: Write>(&mut self, entry: &Entry, out: &mut W) -> io::Result<()> {
-        if self.audit_receipt.is_some() {
-            return Err(crate::policy::denied());
-        }
-        self.check_public_entry(entry)?;
-        let mut buffer = [0; 64 * 1024];
-        let mut hash = Hasher::new(entry.checksum.algorithm());
-        let mut pos = 0;
-        while pos < entry.length {
-            let n = (entry.length - pos).min(buffer.len() as u64) as usize;
-            self.source
-                .read_exact_at(add(entry.offset, pos)?, &mut buffer[..n])
-                .map_err(source_error)?;
-            hash.update(&buffer[..n]);
-            out.write_all(&buffer[..n])?;
-            pos += n as u64;
-        }
-        if hash.finish() != entry.checksum {
-            return Err(bad("entry checksum mismatch"));
-        }
-        Ok(())
+    pub fn copy_to<W: Write>(&mut self, entry: &Entry, out: &mut W) -> crate::SetResult<()> {
+        self.copy_to_with_pulse(entry, out, &how_far::NoPulse)
     }
     /// Read one entry into a single allocation, returning bytes only after its
     /// indexed digest verifies. The caller's limit is checked before reserving
     /// memory. Use [`Self::copy_to`] for larger entries or streaming sinks.
-    pub fn read_entry_bounded(&mut self, entry: &Entry, max_bytes: usize) -> io::Result<Vec<u8>> {
-        self.check_public_entry(entry)?;
-        let len = usize::try_from(entry.length)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "entry exceeds usize"))?;
-        if len > max_bytes {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "entry exceeds caller byte limit",
-            ));
-        }
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(len).map_err(io::Error::other)?;
-        bytes.resize(len, 0);
-        let mut hash = Hasher::new(entry.checksum.algorithm());
-        // The caller has already accepted the complete entry in memory. One
-        // positional read lets an HTTP ReadAt source use one range request.
-        // Keep the digest check before exposing any of the returned bytes.
-        if !bytes.is_empty() {
-            self.source
-                .read_exact_at(entry.offset, &mut bytes)
-                .map_err(source_error)?;
-        }
-        hash.update(&bytes);
-        if hash.finish() != entry.checksum {
-            return Err(bad("entry checksum mismatch"));
-        }
-        Ok(bytes)
+    pub fn read_entry_bounded(
+        &mut self,
+        entry: &Entry,
+        max_bytes: usize,
+    ) -> crate::SetResult<Vec<u8>> {
+        crate::trace_io(|| {
+            self.check_public_entry(entry)?;
+            let len = usize::try_from(entry.length)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "entry exceeds usize"))?;
+            if len > max_bytes {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "entry exceeds caller byte limit",
+                ));
+            }
+            let mut bytes = Vec::new();
+            bytes.try_reserve_exact(len).map_err(io::Error::other)?;
+            bytes.resize(len, 0);
+            let mut hash = Hasher::new(entry.checksum.algorithm());
+            // The caller has already accepted the complete entry in memory. One
+            // positional read lets an HTTP ReadAt source use one range request.
+            // Keep the digest check before exposing any of the returned bytes.
+            if !bytes.is_empty() {
+                self.source
+                    .read_exact_at(entry.offset, &mut bytes)
+                    .map_err(source_error)?;
+            }
+            hash.update(&bytes);
+            if hash.finish() != entry.checksum {
+                return Err(bad("entry checksum mismatch"));
+            }
+            Ok(bytes)
+        })
     }
+    /// Fetch and verify an entry under the caller's byte and cancellation limits.
+    /// With cancellation enabled, reads at most 64 KiB at a time. A source
+    /// read must return before the next cancellation check can run.
+    pub fn read_entry_bounded_with_stop(
+        &mut self,
+        entry: &Entry,
+        max_bytes: usize,
+        stop: &dyn how_far::Stop,
+    ) -> crate::SetResult<Vec<u8>> {
+        if !stop.may_stop() {
+            return self.read_entry_bounded(entry, max_bytes);
+        }
+        crate::check_stop(stop)?;
+        let len = usize::try_from(entry.length)
+            .ok()
+            .filter(|&len| len <= max_bytes)
+            .ok_or_else(|| {
+                whereat::at!(crate::SetError::Io(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "entry exceeds caller byte limit"
+                )))
+            })?;
+        let mut out = reserved(len).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+        let pulse = how_far::StopOnly::borrowed(stop);
+        self.copy_to_with_pulse(entry, &mut out, &pulse)?;
+        crate::check_stop(stop)?;
+        Ok(out)
+    }
+
     fn check_entry(&mut self, e: &Entry) -> io::Result<()> {
         if add(e.offset, e.length)? > self.snapshot.before() {
             return Err(bad("entry outside snapshot"));
@@ -899,7 +849,7 @@ impl<S: ReadAt> Reader<S> {
             .owner
             .as_ref()
             .is_some_and(|owner| Arc::ptr_eq(owner, &self.owner))
-            && self.get(e.key)?.as_ref() != Some(e)
+            && self.get_at(&self.snapshot.clone(), e.key)?.as_ref() != Some(e)
         {
             return Err(bad("entry belongs to another archive snapshot"));
         }
@@ -916,9 +866,11 @@ impl<S: ReadAt> Reader<S> {
 
     /// Bounded view of a standalone entry for IMI RegionReader or other ReadAt consumers.
     /// Partial reads do not verify the whole-blob digest; IMI's own piece checksums apply.
-    pub fn entry_source<'a>(&'a mut self, entry: &Entry) -> io::Result<EntrySource<'a, S>> {
-        self.check_public_entry(entry)?;
-        Ok(self.bounded_entry_source(entry))
+    pub fn entry_source<'a>(&'a mut self, entry: &Entry) -> crate::SetResult<EntrySource<'a, S>> {
+        crate::trace_io(|| {
+            self.check_public_entry(entry)?;
+            Ok(self.bounded_entry_source(entry))
+        })
     }
 
     fn bounded_entry_source(&mut self, entry: &Entry) -> EntrySource<'_, S> {
@@ -936,68 +888,72 @@ impl<S: ReadAt> Reader<S> {
         key: u64,
         run: crate::EvaluationRun<'_>,
         policy: &mut impl crate::HeldOutAccess,
-    ) -> io::Result<Reader<EntrySource<'_, S>>> {
-        use crate::{AccessDecision, ScopeAccess};
+    ) -> crate::SetResult<Reader<EntrySource<'_, S>>> {
+        crate::trace_io(|| {
+            use crate::{AccessDecision, ScopeAccess};
 
-        let entry = self
-            .get(key)?
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "governed scope key"))?;
-        let (profile, split_policy) = entry
-            .access_policy()
-            .ok_or_else(|| bad("entry has no governed scope declaration"))?;
-        if profile != crate::policy::PLAINTEXT {
-            return Err(io::Error::new(io::ErrorKind::Unsupported, "access profile"));
-        }
-        if [run.actor, run.run_id, run.frozen_revision, run.reason]
-            .iter()
-            .any(|field| field.trim().is_empty())
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "blank evaluation run field",
-            ));
-        }
-        let access = ScopeAccess {
-            run,
-            entry_key: key,
-            entry_digest: entry.checksum(),
-            archive_generation: self.snapshot.generation(),
-            split_policy,
-        };
-        let approval = (|| {
-            policy.attest_that_encoded_images_and_decoded_pixels_stay_only_in_memory(&access)?;
-            policy.attest_that_human_ratings_and_other_associated_scores_stay_only_in_memory(
+            let entry = self
+                .get_at(&self.snapshot.clone(), key)?
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "governed scope key"))?;
+            let (profile, split_policy) = entry
+                .access_policy()
+                .ok_or_else(|| bad("entry has no governed scope declaration"))?;
+            if profile != crate::policy::PLAINTEXT {
+                return Err(io::Error::new(io::ErrorKind::Unsupported, "access profile"));
+            }
+            if [run.actor, run.run_id, run.frozen_revision, run.reason]
+                .iter()
+                .any(|field| field.trim().is_empty())
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "blank evaluation run field",
+                ));
+            }
+            let access = ScopeAccess {
+                run,
+                entry_key: key,
+                entry_digest: entry.checksum(),
+                archive_generation: self.snapshot.generation(),
+                split_policy,
+            };
+            let approval = (|| {
+                policy
+                    .attest_that_encoded_images_and_decoded_pixels_stay_only_in_memory(&access)?;
+                policy.attest_that_human_ratings_and_other_associated_scores_stay_only_in_memory(
+                    &access,
+                )?;
+                let approval =
+                    policy.obtain_interactive_user_approval_for_this_held_out_run(&access)?;
+                if approval.trim().is_empty() {
+                    return Err(crate::policy::denied());
+                }
+                Ok(approval)
+            })();
+            let approval_id = match approval {
+                Ok(id) => id,
+                Err(error) => {
+                    policy.append_scope_access_decision_to_the_durable_audit_log(
+                        &access,
+                        AccessDecision::Denied,
+                    )?;
+                    return Err(error);
+                }
+            };
+            let receipt = policy.append_scope_access_decision_to_the_durable_audit_log(
                 &access,
+                AccessDecision::Granted {
+                    approval_id: &approval_id,
+                },
             )?;
-            let approval =
-                policy.obtain_interactive_user_approval_for_this_held_out_run(&access)?;
-            if approval.trim().is_empty() {
+            if receipt.trim().is_empty() {
                 return Err(crate::policy::denied());
             }
-            Ok(approval)
-        })();
-        let approval_id = match approval {
-            Ok(id) => id,
-            Err(error) => {
-                policy.append_scope_access_decision_to_the_durable_audit_log(
-                    &access,
-                    AccessDecision::Denied,
-                )?;
-                return Err(error);
-            }
-        };
-        let receipt = policy.append_scope_access_decision_to_the_durable_audit_log(
-            &access,
-            AccessDecision::Granted {
-                approval_id: &approval_id,
-            },
-        )?;
-        if receipt.trim().is_empty() {
-            return Err(crate::policy::denied());
-        }
-        let mut nested = Reader::open(self.bounded_entry_source(&entry))?;
-        nested.audit_receipt = Some(receipt);
-        Ok(nested)
+            let mut nested = Reader::open(self.bounded_entry_source(&entry))
+                .map_err(crate::SetError::into_io)?;
+            nested.audit_receipt = Some(receipt);
+            Ok(nested)
+        })
     }
 
     /// Durable authorization acknowledgement for an opened governed scope.
@@ -1257,13 +1213,15 @@ pub struct DimensionListing {
     failed: bool,
 }
 impl DimensionListing {
-    pub fn next<S: ReadAt>(&mut self, reader: &mut Reader<S>) -> io::Result<Option<Entry>> {
-        if self.failed {
-            return Err(bad("filtered listing failed earlier"));
-        }
-        let result = self.next_inner(reader);
-        self.failed = result.is_err();
-        result
+    pub fn next<S: ReadAt>(&mut self, reader: &mut Reader<S>) -> crate::SetResult<Option<Entry>> {
+        crate::trace_io(|| {
+            if self.failed {
+                return Err(bad("filtered listing failed earlier"));
+            }
+            let result = self.next_inner(reader);
+            self.failed = result.is_err();
+            result
+        })
     }
     fn next_inner<S: ReadAt>(&mut self, reader: &mut Reader<S>) -> io::Result<Option<Entry>> {
         if reader.snapshot.end != self.end || reader.snapshot.root.hash != self.root_hash {
@@ -1283,7 +1241,7 @@ impl DimensionListing {
             };
             if self.current == 0
                 || reader
-                    .get(candidate.key)?
+                    .get_at(&reader.snapshot.clone(), candidate.key)?
                     .is_some_and(|latest| latest.offset == candidate.offset)
             {
                 return Ok(Some(candidate));
@@ -1296,7 +1254,7 @@ impl DimensionListing {
 /// Results are not globally key-sorted across append segments.
 pub struct CicpListing(DimensionListing);
 impl CicpListing {
-    pub fn next<S: ReadAt>(&mut self, reader: &mut Reader<S>) -> io::Result<Option<Entry>> {
+    pub fn next<S: ReadAt>(&mut self, reader: &mut Reader<S>) -> crate::SetResult<Option<Entry>> {
         self.0.next(reader)
     }
 }
@@ -1304,7 +1262,7 @@ impl CicpListing {
 /// Results are not globally key-sorted across append segments.
 pub struct FilenameListing(DimensionListing);
 impl FilenameListing {
-    pub fn next<S: ReadAt>(&mut self, reader: &mut Reader<S>) -> io::Result<Option<Entry>> {
+    pub fn next<S: ReadAt>(&mut self, reader: &mut Reader<S>) -> crate::SetResult<Option<Entry>> {
         self.0.next(reader)
     }
 }
@@ -1325,7 +1283,7 @@ impl Listing {
         &mut self,
         reader: &mut Reader<S>,
         mut predicate: impl FnMut(&Entry) -> bool,
-    ) -> io::Result<Option<Entry>> {
+    ) -> crate::SetResult<Option<Entry>> {
         while let Some(entry) = self.next(reader)? {
             if predicate(&entry) {
                 return Ok(Some(entry));
@@ -1333,13 +1291,15 @@ impl Listing {
         }
         Ok(None)
     }
-    pub fn next<S: ReadAt>(&mut self, reader: &mut Reader<S>) -> io::Result<Option<Entry>> {
-        if self.failed {
-            return Err(bad("listing failed earlier"));
-        }
-        let result = self.next_inner(reader);
-        self.failed = result.is_err();
-        result
+    pub fn next<S: ReadAt>(&mut self, reader: &mut Reader<S>) -> crate::SetResult<Option<Entry>> {
+        crate::trace_io(|| {
+            if self.failed {
+                return Err(bad("listing failed earlier"));
+            }
+            let result = self.next_inner(reader);
+            self.failed = result.is_err();
+            result
+        })
     }
     fn next_inner<S: ReadAt>(&mut self, reader: &mut Reader<S>) -> io::Result<Option<Entry>> {
         if reader.snapshot.end != self.end || reader.snapshot.root.hash != self.root_hash {

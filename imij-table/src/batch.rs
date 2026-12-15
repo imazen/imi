@@ -853,6 +853,7 @@ impl<'a> NullableBool<'a> {
 
 /// Zero-copy borrowed UTF-8 string column view (handles Plain, `cATG` Dict, Constant, AllNull uniformly).
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub enum StringCol<'a> {
     Plain {
         offsets: &'a [u64],
@@ -915,6 +916,7 @@ impl<'a> StringCol<'a> {
 
 /// Zero-copy borrowed binary column view (handles Plain, `cATG` Dict, FixedBinary, Uuid uniformly).
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub enum BinaryCol<'a> {
     Plain {
         offsets: &'a [u64],

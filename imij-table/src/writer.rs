@@ -181,12 +181,11 @@ impl TableWriter<BufWriter<File>> {
     pub fn append_path(path: impl AsRef<Path>, config: TableWriterConfig) -> TableResult<Self> {
         let path = path.as_ref();
         let read_file = File::open(path).map_err(|e| at!(TableError::Io(e)))?;
-        let mut reader = imij_set::Reader::open(SeekReader::new(read_file))
-            .map_err(|e| at!(TableError::Io(e)))?;
+        let mut reader = imij_set::Reader::open(SeekReader::new(read_file)).map_err(from_set)?;
         let prev_snapshot = reader.snapshot().clone();
         let manifest_entry = reader
             .get(config.manifest_key)
-            .map_err(|e| at!(TableError::Io(e)))?
+            .map_err(from_set)?
             .ok_or_else(|| {
                 at!(TableError::Corrupt(
                     "existing .imitab missing TABLE_MANIFEST_KEY".into()
@@ -197,7 +196,7 @@ impl TableWriter<BufWriter<File>> {
             .unwrap_or(usize::MAX);
         let packed = reader
             .read_entry_bounded(&manifest_entry, max_manifest)
-            .map_err(|e| at!(TableError::Io(e)))?;
+            .map_err(from_set)?;
         let manifest = TableManifest::decode_packed(&packed, limits.metadata_limits())?;
         let schema = Arc::new(manifest.schema().clone());
         let next_rg_id = u32::try_from(manifest.row_groups().len())
@@ -217,11 +216,11 @@ impl TableWriter<BufWriter<File>> {
             .map_err(|e| at!(TableError::Io(e)))?;
         let archive =
             ArchiveWriter::append(BufWriter::new(write_file), &prev_snapshot, start_offset)
-                .map_err(|e| at!(TableError::Io(e)))?
+                .map_err(from_set)?
                 .with_hash_algorithm(cfg.checksum)
-                .map_err(|e| at!(TableError::Io(e)))?
+                .map_err(from_set)?
                 .with_index_placement(IndexPlacement::AtCommit)
-                .map_err(|e| at!(TableError::Io(e)))?;
+                .map_err(from_set)?;
 
         let pool = build_worker_pool(cfg.threads, schema.len())?;
         Ok(Self {
@@ -242,9 +241,9 @@ impl<W: Write> TableWriter<W> {
     pub fn create(sink: W, schema: TableSchema, config: TableWriterConfig) -> TableResult<Self> {
         let archive = ArchiveWriter::new(sink)
             .with_hash_algorithm(config.checksum)
-            .map_err(|e| at!(TableError::Io(e)))?
+            .map_err(from_set)?
             .with_index_placement(IndexPlacement::AtCommit)
-            .map_err(|e| at!(TableError::Io(e)))?;
+            .map_err(from_set)?;
         let manifest = TableManifest::new(config.key_base, schema.clone(), config.meta.clone());
         let pool = build_worker_pool(config.threads, schema.len())?;
         Ok(Self {
@@ -422,7 +421,7 @@ impl<W: Write> TableWriter<W> {
                 stop,
             )
             .map_err(from_set)?;
-        let (mut sink, _snapshot) = self.archive.finish().map_err(|e| at!(TableError::Io(e)))?;
+        let (mut sink, _snapshot) = self.archive.finish().map_err(from_set)?;
         sink.flush().map_err(|e| at!(TableError::Io(e)))?;
         Ok((sink, self.manifest))
     }

@@ -115,7 +115,11 @@ fn bounded_read_returns_only_verified_entry_bytes() {
     let entry = reader.get(1).unwrap().unwrap();
     assert_eq!(reader.read_entry_bounded(&entry, 4).unwrap(), b"data");
     assert_eq!(
-        reader.read_entry_bounded(&entry, 3).unwrap_err().kind(),
+        reader
+            .read_entry_bounded(&entry, 3)
+            .unwrap_err()
+            .error()
+            .kind(),
         io::ErrorKind::InvalidInput
     );
 
@@ -564,7 +568,12 @@ fn exact_filename_query_prunes_and_checks_colliding_prefixes_and_replacements() 
     assert!(query_reads < reads.get() - before);
     for invalid in ["", "bad\0name", &"x".repeat(4097)] {
         assert_eq!(
-            reader.filename_listing(invalid).err().unwrap().kind(),
+            reader
+                .filename_listing(invalid)
+                .err()
+                .unwrap()
+                .error()
+                .kind(),
             io::ErrorKind::InvalidInput
         );
     }

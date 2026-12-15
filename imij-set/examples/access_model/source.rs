@@ -87,10 +87,13 @@ impl<S: ReadAt + Clone> ArchiveTree<S> {
         let source = self.source(parent)?;
         let reader = self.reader(parent)?;
         let entry = reader
-            .get(path[path.len() - 1])?
+            .get(path[path.len() - 1])
+            .map_err(imij_set::SetError::into_io)?
             .ok_or_else(|| invalid("missing nested archive key"))?;
         // Let the production adapter validate snapshot bounds before retaining an owned view.
-        let _checked = reader.entry_source(&entry)?;
+        let _checked = reader
+            .entry_source(&entry)
+            .map_err(imij_set::SetError::into_io)?;
         let child = source
             .child(entry.offset(), entry.len())
             .map_err(io::Error::other)?;
@@ -100,7 +103,10 @@ impl<S: ReadAt + Clone> ArchiveTree<S> {
     pub fn reader(&mut self, path: &[u64]) -> io::Result<&mut Reader<Window<S>>> {
         if !self.readers.contains_key(path) {
             let source = self.source(path)?;
-            self.readers.insert(path.to_vec(), Reader::open(source)?);
+            self.readers.insert(
+                path.to_vec(),
+                Reader::open(source).map_err(imij_set::SetError::into_io)?,
+            );
         }
         Ok(self.readers.get_mut(path).unwrap())
     }

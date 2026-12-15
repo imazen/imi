@@ -131,7 +131,9 @@ fn pack(algorithm: HashAlgorithm, output: &Path, paths: Vec<PathBuf>) -> io::Res
         inputs.push((name.to_owned(), path));
     }
     let file = File::create_new(output).map_err(|error| path_error("create", output, error))?;
-    let mut writer = Writer::new(BufWriter::new(file)).with_hash_algorithm(algorithm)?;
+    let mut writer = Writer::new(BufWriter::new(file))
+        .with_hash_algorithm(algorithm)
+        .map_err(imij_set::SetError::into_io)?;
     for (key, (name, path)) in inputs.into_iter().enumerate() {
         let mut input = File::open(&path).map_err(|error| path_error("open", &path, error))?;
         let info = input
@@ -154,28 +156,34 @@ fn pack(algorithm: HashAlgorithm, output: &Path, paths: Vec<PathBuf>) -> io::Res
                 &metadata,
                 &mut input,
             )
-            .map_err(|error| path_error("pack", &path, error))?;
+            .map_err(|error| path_error("pack", &path, imij_set::SetError::into_io(error)))?;
     }
     writer
         .finish()
-        .map_err(|error| path_error("commit", output, error))?;
+        .map_err(|error| path_error("commit", output, imij_set::SetError::into_io(error)))?;
     Ok(())
 }
 
 fn inspect(path: &Path, verify: bool, out: &mut impl Write) -> io::Result<()> {
     let file = File::open(path).map_err(|error| path_error("open", path, error))?;
-    let mut reader =
-        Reader::open(SeekReader::new(file)).map_err(|error| path_error("read", path, error))?;
-    let mut listing = reader.listing()?;
+    let mut reader = Reader::open(SeekReader::new(file))
+        .map_err(|error| path_error("read", path, imij_set::SetError::into_io(error)))?;
+    let mut listing = reader.listing().map_err(imij_set::SetError::into_io)?;
     let mut count = 0u64;
     let mut bytes = 0u64;
     if !verify {
         writeln!(out, "key\tbytes\talgorithm\tdigest\tname")?;
     }
-    while let Some(entry) = listing.next(&mut reader)? {
+    while let Some(entry) = listing
+        .next(&mut reader)
+        .map_err(imij_set::SetError::into_io)?
+    {
         if verify {
             reader.copy_to(&entry, &mut io::sink()).map_err(|error| {
-                io::Error::new(error.kind(), format!("entry {}: {error}", entry.key()))
+                io::Error::new(
+                    error.error().kind(),
+                    format!("entry {}: {error}", entry.key()),
+                )
             })?;
             count += 1;
             bytes += entry.len();

@@ -732,7 +732,7 @@ fn malformed_indices_reject_before_using_coordinates() {
         bytes: &[u8],
         length: u64,
         digest: imij::Digest,
-    ) -> std::io::Result<SequenceIndex<SliceReader<'_>>> {
+    ) -> imij_set::SetResult<SequenceIndex<SliceReader<'_>>> {
         SequenceIndex::open(SliceReader::new(bytes), length, digest)
     }
     for length in [0, 95, 96, original.len() - 1] {
@@ -902,7 +902,7 @@ fn compaction_preserves_sequence_digest_identities_or_refuses_before_writing() {
     let mut reader = Reader::open(SliceReader::new(&bytes)).unwrap();
     let mut output = Vec::new();
     let error = imij_set::compact(&mut reader, &mut output).unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+    assert_eq!(error.error().kind(), std::io::ErrorKind::Unsupported);
     assert!(output.is_empty());
     // A history-preserving upgrade has no single-algorithm restriction.
     let (upgraded, _) = imij_set::upgrade_container(&mut reader, Vec::new()).unwrap();

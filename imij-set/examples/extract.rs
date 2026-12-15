@@ -136,8 +136,8 @@ fn extract<S: ReadAt>(
         manifest,
         "key\timage\tfile\tkind\tduration_num\tduration_den\tloop_count"
     )?;
-    let mut listing = reader.listing()?;
-    while let Some(entry) = listing.next(reader)? {
+    let mut listing = reader.listing().map_err(imij_set::SetError::into_io)?;
+    while let Some(entry) = listing.next(reader).map_err(imij_set::SetError::into_io)? {
         let key = entry.key();
         // Keep archive labels/typed attributes without interpreting a filename
         // as a path, or overwriting authoritative per-image metadata.
@@ -147,17 +147,24 @@ fn extract<S: ReadAt>(
         let mut signature = [0; 8];
         let n = entry.len().min(8) as usize;
         reader
-            .entry_source(&entry)?
+            .entry_source(&entry)
+            .map_err(imij_set::SetError::into_io)?
             .read_exact_at(0, &mut signature[..n])
             .map_err(codec)?;
         let image = n == 8 && signature == *b"IMIJ\r\n\x87\n";
         if keep || !image {
             let name = format!("{key}.{}", if image { "imij" } else { "bin" });
-            output(&directory.join(&name), |out| reader.copy_to(&entry, out))?;
+            output(&directory.join(&name), |out| {
+                reader
+                    .copy_to(&entry, out)
+                    .map_err(imij_set::SetError::into_io)
+            })?;
             writeln!(manifest, "{key}\t-\t{name}\tentry\t-\t-\t-")?;
             continue;
         }
-        let bytes = reader.read_entry_bounded(&entry, MAX_ENTRY)?;
+        let bytes = reader
+            .read_entry_bounded(&entry, MAX_ENTRY)
+            .map_err(imij_set::SetError::into_io)?;
         let decoder = FrameDecoder::with_limits(&bytes, &PIXEL_LIMITS).map_err(codec)?;
         let kind = decoder.kind();
         let loops = decoder.loop_count();
@@ -258,7 +265,8 @@ fn main() -> ExitCode {
         }
     };
     let result = (|| {
-        let mut reader = Reader::open(SeekReader::new(File::open(&options.source)?))?;
+        let mut reader = Reader::open(SeekReader::new(File::open(&options.source)?))
+            .map_err(imij_set::SetError::into_io)?;
         extract(
             &mut reader,
             &options.directory,

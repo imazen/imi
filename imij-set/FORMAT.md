@@ -50,10 +50,10 @@ The last 136 bytes of a complete generation contain:
 | 1 + 7 | digest algorithm id, then seven zero bytes |
 | 32 | digest slot of the preceding 104 bytes under that algorithm |
 
-Version 1 footers (80 bytes: `IMIJSET` byte 1, then the same fields with
-XXH3-64 digests in u64 fields and no algorithm byte, the last covering the
-preceding 72 bytes) are read; their generation's pages and blobs use XXH3-64.
-A backward scan looks for either magic.
+The V4 archive runtime contract is the v2 footer with canonical big-endian
+XXH3 digest bytes. Historical archives written with little-endian XXH3 fields
+require the standalone archive migration tooling before use. The v2 contract
+does not guarantee readability of historical v1 footers.
 
 A footer references only earlier bytes. Previous-generation end positions
 strictly decrease and generation numbers decrease by exactly one. A snapshot
@@ -61,6 +61,15 @@ is valid independently of any later, incomplete append. A reader may find it
 by backward scanning with an explicit byte budget; bytes after its end are
 uncommitted. Recovery checks the root page, not every descendant. Checksums
 provide accidental-corruption detection, not authenticity.
+
+The writer flushes its supplied sink on successful `finish`. Flush passes
+bytes to that sink's next layer and provides no durability guarantee. For a
+durable file, the caller must sync the file after finishing. To publish a newly
+built or replaced archive atomically, stage it on the destination filesystem,
+finish and sync it, atomically rename it, then sync the containing directory
+where supported. Serialize in-place appenders and sync the resulting file
+before acknowledging a durable commit. The footer marks the recovery boundary
+and may be torn in a failed write.
 
 ## Index pages
 
@@ -400,10 +409,9 @@ new output only. Source/sink aliasing is forbidden. A write or verification
 error leaves incomplete output; do not publish it even if an earlier rewritten
 generation can be opened. No filesystem rename or durability policy is implied.
 
-Validation: `just test-imij-set` covers v1/v2 and mixed XXH3-64/128 append
-chains, historical snapshots and metadata, sequence-index bindings, empty
-legacy generations, digest and sink failures, and a 64 MiB virtual blob with
-64 KiB input/output request caps. The virtual-blob test checks streaming I/O
+Validation includes mixed XXH3-64/128 append chains, snapshot and metadata
+preservation, sequence-index bindings, digest and sink failures, and a
+64 MiB virtual blob with 64 KiB input/output request caps. The virtual-blob test checks streaming I/O
 and exact bytes; it does not measure process RSS.
 
 Compaction differs: it keeps only the latest entry for each key in one segment.

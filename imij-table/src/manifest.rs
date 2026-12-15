@@ -96,39 +96,20 @@ impl ScalarValue {
         }
     }
 
-    /// Encode as a zone-map bound (strings/bytes truncated to `<= 32` prefix bytes).
-    pub(crate) fn write_zone_cbor(&self, w: &mut CborWriter, is_max: bool) {
-        match self {
-            Self::Utf8(s) => {
-                let prefix = truncate_prefix(s.as_bytes(), 32, is_max);
-                w.write_bytes(&prefix);
-            }
-            Self::Bytes(b) => {
-                let prefix = truncate_prefix(b, 32, is_max);
-                w.write_bytes(&prefix);
-            }
-            other => other.write_cbor(w),
+    fn zone_prefix(&self, upper: bool) -> Option<Vec<u8>> {
+        let bytes = match self {
+            Self::Utf8(s) => s.as_bytes(),
+            Self::Bytes(bytes) => bytes.as_slice(),
+            _ => return None,
+        };
+        let mut prefix = bytes[..bytes.len().min(32)].to_vec();
+        if upper && bytes.len() > 32 {
+            let i = prefix.iter().rposition(|&byte| byte < u8::MAX)?;
+            prefix[i] += 1;
+            prefix.truncate(i + 1);
         }
+        Some(prefix)
     }
-}
-
-/// Truncate a byte slice to at most `max_len` bytes, incrementing the upper
-/// bound lexicographically when truncated so zone-map `<= max` stays sound.
-fn truncate_prefix(bytes: &[u8], max_len: usize, upper: bool) -> Vec<u8> {
-    if bytes.len() <= max_len {
-        return bytes.to_vec();
-    }
-    let mut out = bytes[..max_len].to_vec();
-    if upper {
-        for b in out.iter_mut().rev() {
-            if *b < u8::MAX {
-                *b += 1;
-                return out;
-            }
-        }
-        // All 0xFF bytes: cannot increment in fixed width, keep max bytes.
-    }
-    out
 }
 
 /// Per-column chunk metadata inside a [`RowGroupMeta`].
@@ -253,7 +234,8 @@ pub struct RowGroupMeta {
 }
 
 impl RowGroupMeta {
-    pub(crate) fn new(id: u32, row_offset: u64, rows: u64, cols: Vec<ColChunkMeta>) -> Self {
+    pub(crate) fn new(id: u32, row_offset: u64, rows: u64, mut cols: Vec<ColChunkMeta>) -> Self {
+        cols.sort_unstable_by_key(ColChunkMeta::col_id);
         Self {
             id,
             row_offset,
@@ -284,7 +266,10 @@ impl RowGroupMeta {
 
     #[must_use]
     pub fn col_by_id(&self, col_id: u16) -> Option<&ColChunkMeta> {
-        self.cols.iter().find(|c| c.col_id == col_id)
+        self.cols
+            .binary_search_by_key(&col_id, ColChunkMeta::col_id)
+            .ok()
+            .map(|i| &self.cols[i])
     }
 }
 
@@ -412,96 +397,107 @@ impl TableManifest {
     /// Unpack and strictly validate a `metadata_pack` manifest blob under
     /// caller [`MetadataLimits`].
     pub fn decode_packed(bytes: &[u8], limits: MetadataLimits) -> TableResult<Self> {
+        Self::decode_packed_bounded(bytes, limits, 1_000_000)
+    }
+
+    pub(crate) fn decode_packed_bounded(
+        bytes: &[u8],
+        limits: MetadataLimits,
+        max_row_groups: usize,
+    ) -> TableResult<Self> {
         let raw = unpack_metadata(bytes, limits).map_err(|e| at!(from_imij(e)))?;
-        Self::decode_cbor(&raw, limits)
+        Self::decode_cbor_bounded(&raw, limits, max_row_groups)
     }
 
     /// Decode and strictly validate a canonical CBOR manifest payload.
     pub fn decode_cbor(bytes: &[u8], limits: MetadataLimits) -> TableResult<Self> {
-        let mut r = CborReader::new(bytes, limits.cbor_limits()).map_err(|e| at!(from_imij(e)))?;
-        let val = parse_value(&mut r)?;
+        Self::decode_cbor_bounded(bytes, limits, 1_000_000)
+    }
+
+    fn decode_cbor_bounded(
+        bytes: &[u8],
+        limits: MetadataLimits,
+        max_row_groups: usize,
+    ) -> TableResult<Self> {
+        // Canonical key order puts "rgs" before "schema". Validate and skip
+        // that array here, then decode one row group at a time with the schema.
+        let mut r = manifest_reader(bytes, limits)?;
+        let mut top = BTreeMap::new();
+        let mut schema = None;
+        let mut meta = BTreeMap::new();
+        while let Some(key) = map_key(&mut r)? {
+            match key {
+                "schema" => {
+                    let count = array_len(event(&mut r)?)?;
+                    if count > usize::from(u16::MAX) {
+                        return Err(at!(TableError::TooLarge("too many schema fields".into())));
+                    }
+                    let mut fields = reserve(count, bytes.len())?;
+                    for _ in 0..count {
+                        fields.push(decode_field(record(&mut r, true)?)?);
+                    }
+                    end(&mut r)?;
+                    schema = Some(TableSchema::from_fields(fields)?);
+                }
+                "rgs" => {
+                    let value = event(&mut r)?;
+                    if array_len(value)? > max_row_groups {
+                        return Err(at!(TableError::TooLarge("too many row groups".into())));
+                    }
+                    skip(&mut r, value)?;
+                }
+                "meta" => meta = text_map(record(&mut r, false)?)?,
+                "gdicts" => {
+                    if event(&mut r)? != CborEvent::Map(0) {
+                        return Err(at!(TableError::Unsupported(
+                            "v1 global dictionaries".into()
+                        )));
+                    }
+                    end(&mut r)?;
+                }
+                "v" | "kb" | "rows" => {
+                    top.insert(key.to_owned(), scalar(event(&mut r)?)?);
+                }
+                _ => {
+                    let value = event(&mut r)?;
+                    skip(&mut r, value)?;
+                }
+            }
+        }
         if r.next_event().map_err(|e| at!(from_imij(e)))?.is_some() {
             return Err(at!(TableError::Corrupt(
                 "trailing manifest CBOR data".into()
             )));
         }
-        let CborVal::Map(mut top) = val else {
-            return Err(at!(TableError::Corrupt(
-                "manifest root must be CBOR map".into()
-            )));
-        };
-
         let version = req_u64(&mut top, "v")?;
-        if version == 0 {
-            return Err(at!(TableError::Corrupt("manifest version 0".into())));
-        }
-        if version > 1 {
+        if version != 1 {
             return Err(at!(TableError::Unsupported(format!(
-                "unsupported tabular manifest version {version}"
+                "tabular manifest version {version}"
             ))));
         }
         let key_base = opt_u64(&mut top, "kb")?.unwrap_or(0);
         let total_rows = req_u64(&mut top, "rows")?;
+        let schema = schema.ok_or_else(|| at!(TableError::Corrupt("missing schema".into())))?;
+        let fields: BTreeMap<_, _> = schema.fields().iter().map(|f| (f.id(), f)).collect();
 
-        let schema_arr = req_array(&mut top, "schema")?;
-        let mut fields = Vec::with_capacity(schema_arr.len());
-        for item in schema_arr {
-            fields.push(decode_field(item)?);
-        }
-        let schema = TableSchema::from_fields(fields)?;
-
-        let mut meta = BTreeMap::new();
-        if let Some(mval) = top.remove("meta") {
-            let CborVal::Map(m) = mval else {
-                return Err(at!(TableError::Corrupt("manifest meta must be map".into())));
-            };
-            for (k, v) in m {
-                if let CborVal::Text(s) = v {
-                    meta.insert(k, s);
-                }
+        let mut r = manifest_reader(bytes, limits)?;
+        loop {
+            let key = map_key(&mut r)?
+                .ok_or_else(|| at!(TableError::Corrupt("missing row groups".into())))?;
+            if key == "rgs" {
+                break;
             }
+            let value = event(&mut r)?;
+            skip(&mut r, value)?;
         }
-
-        let mut global_dicts = BTreeMap::new();
-        if let Some(gval) = top.remove("gdicts") {
-            let CborVal::Map(m) = gval else {
-                return Err(at!(TableError::Corrupt(
-                    "manifest gdicts must be map".into()
-                )));
-            };
-            for (k, v) in m {
-                let col_id: u16 = k.parse().map_err(|_| {
-                    at!(TableError::Corrupt(format!("invalid gdicts col id {k:?}")))
-                })?;
-                let CborVal::Unsigned(blob_key) = v else {
-                    return Err(at!(TableError::Corrupt(
-                        "gdicts key must be unsigned".into()
-                    )));
-                };
-                global_dicts.insert(col_id, blob_key);
-            }
-        }
-
-        let rgs_arr = req_array(&mut top, "rgs")?;
-        let mut row_groups = Vec::with_capacity(rgs_arr.len());
+        let count = array_len(event(&mut r)?)?;
+        let mut row_groups = reserve(count, bytes.len())?;
         let mut sum_rows = 0u64;
-        for (idx, item) in rgs_arr.into_iter().enumerate() {
-            let rg = decode_row_group(item, &schema)?;
-            if rg.id as usize != idx {
-                return Err(at!(TableError::Corrupt(format!(
-                    "row group id mismatch: expected {idx}, got {}",
-                    rg.id
-                ))));
-            }
-            if rg.row_offset != sum_rows {
-                return Err(at!(TableError::Corrupt(format!(
-                    "row group offset mismatch: expected {sum_rows}, got {}",
-                    rg.row_offset
-                ))));
-            }
-            if rg.rows == 0 {
+        for idx in 0..count {
+            let rg = decode_row_group(&mut r, &fields, key_base)?;
+            if rg.id as usize != idx || rg.row_offset != sum_rows || rg.rows == 0 {
                 return Err(at!(TableError::Corrupt(
-                    "empty row group in manifest".into()
+                    "row group id, offset or size".into()
                 )));
             }
             sum_rows = sum_rows
@@ -521,7 +517,7 @@ impl TableManifest {
             total_rows,
             schema,
             meta,
-            global_dicts,
+            global_dicts: BTreeMap::new(),
             row_groups,
         })
     }
@@ -640,11 +636,16 @@ fn encode_col_chunk(col: &ColChunkMeta, out: &mut CborWriter) -> TableResult<()>
     if let Some(dist) = col.distinct {
         m.insert("dist", |w| w.write_unsigned(dist));
     }
-    if let Some(min) = &col.min {
-        m.insert("min", |w| min.write_zone_cbor(w, false));
-    }
-    if let Some(max) = &col.max {
-        m.insert("max", |w| max.write_zone_cbor(w, true));
+    for (key, value, upper) in [("min", &col.min, false), ("max", &col.max, true)] {
+        match value {
+            Some(value @ (ScalarValue::Utf8(_) | ScalarValue::Bytes(_))) => {
+                if let Some(prefix) = value.zone_prefix(upper) {
+                    m.insert(key, |w| w.write_bytes(&prefix));
+                }
+            }
+            Some(value) => m.insert(key, |w| value.write_cbor(w)),
+            None => {}
+        }
     }
     if let Some(val) = &col.inline_val {
         m.insert("val", |w| val.write_cbor(w));
@@ -668,56 +669,139 @@ enum CborVal {
     Float64(u64),
 }
 
-fn parse_value(r: &mut CborReader<'_>) -> TableResult<CborVal> {
-    let ev = r
-        .next_event()
-        .map_err(|e| at!(from_imij(e)))?
-        .ok_or_else(|| {
-            at!(TableError::Corrupt(
-                "unexpected EOF in CBOR manifest".into()
-            ))
-        })?;
-    parse_event(r, ev)
+fn manifest_reader(bytes: &[u8], limits: MetadataLimits) -> TableResult<CborReader<'_>> {
+    let mut limits = limits.cbor_limits();
+    limits.max_depth = limits.max_depth.min(16);
+    let mut r = CborReader::new(bytes, limits).map_err(|e| at!(from_imij(e)))?;
+    if !matches!(event(&mut r)?, CborEvent::Map(_)) {
+        return Err(at!(TableError::Corrupt(
+            "manifest root must be a map".into()
+        )));
+    }
+    Ok(r)
 }
 
-fn parse_event(r: &mut CborReader<'_>, ev: CborEvent<'_>) -> TableResult<CborVal> {
+fn event<'a>(r: &mut CborReader<'a>) -> TableResult<CborEvent<'a>> {
+    r.next_event()
+        .map_err(|e| at!(from_imij(e)))?
+        .ok_or_else(|| at!(TableError::Corrupt("unexpected end of manifest".into())))
+}
+
+fn map_key<'a>(r: &mut CborReader<'a>) -> TableResult<Option<&'a str>> {
+    match event(r)? {
+        CborEvent::Key(key) => Ok(Some(key)),
+        CborEvent::End => Ok(None),
+        _ => Err(at!(TableError::Corrupt("expected manifest map key".into()))),
+    }
+}
+
+fn end(r: &mut CborReader<'_>) -> TableResult<()> {
+    if event(r)? != CborEvent::End {
+        return Err(at!(TableError::Corrupt(
+            "expected end of manifest container".into()
+        )));
+    }
+    Ok(())
+}
+
+fn array_len(value: CborEvent<'_>) -> TableResult<usize> {
+    match value {
+        CborEvent::Array(count) => Ok(count),
+        _ => Err(at!(TableError::Corrupt("expected manifest array".into()))),
+    }
+}
+
+fn reserve<T>(count: usize, available: usize) -> TableResult<Vec<T>> {
+    let mut out = Vec::new();
+    // Every item consumes at least one wire byte.
+    if count > available || out.try_reserve_exact(count).is_err() {
+        return Err(at!(TableError::TooLarge("manifest collection".into())));
+    }
+    Ok(out)
+}
+
+fn skip(r: &mut CborReader<'_>, value: CborEvent<'_>) -> TableResult<()> {
+    let mut depth = usize::from(matches!(value, CborEvent::Map(_) | CborEvent::Array(_)));
+    while depth != 0 {
+        match event(r)? {
+            CborEvent::Map(_) | CborEvent::Array(_) => depth += 1,
+            CborEvent::End => depth -= 1,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn scalar(ev: CborEvent<'_>) -> TableResult<CborVal> {
     Ok(match ev {
         CborEvent::Unsigned(v) => CborVal::Unsigned(v),
         CborEvent::Negative(v) => CborVal::Negative(v),
-        CborEvent::Bytes(b) => CborVal::Bytes(b.to_vec()),
-        CborEvent::Text(s) => CborVal::Text(s.to_owned()),
-        CborEvent::Bool(b) => CborVal::Bool(b),
+        CborEvent::Bytes(bytes) => {
+            let mut out = reserve(bytes.len(), bytes.len())?;
+            out.extend_from_slice(bytes);
+            CborVal::Bytes(out)
+        }
+        CborEvent::Text(text) => {
+            let mut out = String::new();
+            out.try_reserve_exact(text.len())
+                .map_err(|_| at!(TableError::TooLarge("manifest text".into())))?;
+            out.push_str(text);
+            CborVal::Text(out)
+        }
+        CborEvent::Bool(v) => CborVal::Bool(v),
         CborEvent::Null => CborVal::Null,
-        CborEvent::Float16(b) => CborVal::Float16(b),
-        CborEvent::Float32(b) => CborVal::Float32(b),
-        CborEvent::Float64(b) => CborVal::Float64(b),
-        CborEvent::Array(n) => {
-            let mut items = Vec::with_capacity(n.min(4096));
-            for _ in 0..n {
-                items.push(parse_value(r)?);
-            }
-            match r.next_event().map_err(|e| at!(from_imij(e)))? {
-                Some(CborEvent::End) => CborVal::Array(items),
-                _ => return Err(at!(TableError::Corrupt("missing CBOR array end".into()))),
-            }
+        CborEvent::Float16(v) => CborVal::Float16(v),
+        CborEvent::Float32(v) => CborVal::Float32(v),
+        CborEvent::Float64(v) => CborVal::Float64(v),
+        _ => {
+            return Err(at!(TableError::Corrupt(
+                "expected scalar manifest value".into()
+            )));
         }
-        CborEvent::Map(n) => {
-            let mut map = BTreeMap::new();
-            for _ in 0..n {
-                let key = match r.next_event().map_err(|e| at!(from_imij(e)))? {
-                    Some(CborEvent::Key(k)) => k.to_owned(),
-                    _ => return Err(at!(TableError::Corrupt("expected CBOR map key".into()))),
-                };
-                let val = parse_value(r)?;
-                map.insert(key, val);
-            }
-            match r.next_event().map_err(|e| at!(from_imij(e)))? {
-                Some(CborEvent::End) => CborVal::Map(map),
-                _ => return Err(at!(TableError::Corrupt("missing CBOR map end".into()))),
-            }
-        }
-        _ => return Err(at!(TableError::Corrupt("unexpected CBOR event".into()))),
     })
+}
+
+fn scalar_map(r: &mut CborReader<'_>) -> TableResult<BTreeMap<String, CborVal>> {
+    let mut values = BTreeMap::new();
+    while let Some(key) = map_key(r)? {
+        values.insert(key.to_owned(), scalar(event(r)?)?);
+    }
+    Ok(values)
+}
+
+fn record(r: &mut CborReader<'_>, schema_field: bool) -> TableResult<BTreeMap<String, CborVal>> {
+    if !matches!(event(r)?, CborEvent::Map(_)) {
+        return Err(at!(TableError::Corrupt("expected manifest record".into())));
+    }
+    if !schema_field {
+        return scalar_map(r);
+    }
+    let mut values = BTreeMap::new();
+    while let Some(key) = map_key(r)? {
+        let value = match (key, event(r)?) {
+            ("meta" | "np", CborEvent::Map(_)) => CborVal::Map(scalar_map(r)?),
+            ("dec", CborEvent::Array(2)) => {
+                let pair = vec![scalar(event(r)?)?, scalar(event(r)?)?];
+                end(r)?;
+                CborVal::Array(pair)
+            }
+            (_, value) => scalar(value)?,
+        };
+        values.insert(key.to_owned(), value);
+    }
+    Ok(values)
+}
+
+fn text_map(values: BTreeMap<String, CborVal>) -> TableResult<BTreeMap<String, String>> {
+    values
+        .into_iter()
+        .map(|(key, value)| match value {
+            CborVal::Text(text) => Ok((key, text)),
+            _ => Err(at!(TableError::Corrupt(
+                "user metadata values must be text".into()
+            ))),
+        })
+        .collect()
 }
 
 fn cbor_to_i64(v: &CborVal) -> TableResult<i64> {
@@ -853,10 +937,7 @@ fn req_array(map: &mut BTreeMap<String, CborVal>, key: &str) -> TableResult<Vec<
     }
 }
 
-fn decode_field(val: CborVal) -> TableResult<Field> {
-    let CborVal::Map(mut m) = val else {
-        return Err(at!(TableError::Corrupt("schema field must be map".into())));
-    };
+fn decode_field(mut m: BTreeMap<String, CborVal>) -> TableResult<Field> {
     let id = u16::try_from(req_u64(&mut m, "id")?)
         .map_err(|_| at!(TableError::Corrupt("column id overflow".into())))?;
     let name = req_text(&mut m, "name")?;
@@ -1007,58 +1088,89 @@ fn decode_field(val: CborVal) -> TableResult<Field> {
         let CborVal::Map(mm) = meta_val else {
             return Err(at!(TableError::Corrupt("field meta must be map".into())));
         };
-        for (k, v) in mm {
-            if let CborVal::Text(s) = v {
-                field = field.with_attr(k, s);
-            }
+        for (k, v) in text_map(mm)? {
+            field = field.with_attr(k, v);
         }
     }
     Ok(field)
 }
 
-fn decode_row_group(val: CborVal, schema: &TableSchema) -> TableResult<RowGroupMeta> {
-    let CborVal::Map(mut m) = val else {
+fn decode_row_group(
+    reader: &mut CborReader<'_>,
+    fields: &BTreeMap<u16, &Field>,
+    key_base: u64,
+) -> TableResult<RowGroupMeta> {
+    if !matches!(event(reader)?, CborEvent::Map(_)) {
         return Err(at!(TableError::Corrupt("row group must be map".into())));
-    };
-    let id = u32::try_from(req_u64(&mut m, "id")?)
-        .map_err(|_| at!(TableError::Corrupt("rg id overflow".into())))?;
-    let row_offset = req_u64(&mut m, "off")?;
-    let rows = req_u64(&mut m, "rows")?;
-    let cols_arr = req_array(&mut m, "cols")?;
-    let mut cols = Vec::with_capacity(cols_arr.len());
-    for item in cols_arr {
-        cols.push(decode_col_chunk(item, rows, schema)?);
     }
-    Ok(RowGroupMeta {
-        id,
-        row_offset,
-        rows,
-        cols,
-    })
+    let mut scalars = BTreeMap::new();
+    let mut cols = None;
+    while let Some(key) = map_key(reader)? {
+        if key == "cols" {
+            let count = array_len(event(reader)?)?;
+            if count != fields.len() {
+                return Err(at!(TableError::Corrupt("row group schema coverage".into())));
+            }
+            let mut records = reserve(count, fields.len())?;
+            for _ in 0..count {
+                records.push(record(reader, false)?);
+            }
+            end(reader)?;
+            cols = Some(records);
+        } else {
+            scalars.insert(key.to_owned(), scalar(event(reader)?)?);
+        }
+    }
+    let id = u32::try_from(req_u64(&mut scalars, "id")?)
+        .map_err(|_| at!(TableError::Corrupt("rg id overflow".into())))?;
+    let row_offset = req_u64(&mut scalars, "off")?;
+    let rows = req_u64(&mut scalars, "rows")?;
+    let records =
+        cols.ok_or_else(|| at!(TableError::Corrupt("missing row group columns".into())))?;
+    let mut cols = reserve(records.len(), fields.len())?;
+    for record in records {
+        let chunk = decode_col_chunk(record, rows, fields)?;
+        if let Some(key) = chunk.blob_key
+            && key != chunk_key(key_base, id, chunk.col_id)?
+        {
+            return Err(at!(TableError::Corrupt(
+                "non-deterministic chunk key".into()
+            )));
+        }
+        cols.push(chunk);
+    }
+    let rg = RowGroupMeta::new(id, row_offset, rows, cols);
+    if rg
+        .cols
+        .windows(2)
+        .any(|pair| pair[0].col_id == pair[1].col_id)
+    {
+        return Err(at!(TableError::Corrupt(
+            "duplicate row group column id".into()
+        )));
+    }
+    Ok(rg)
 }
 
-fn decode_col_chunk(val: CborVal, rg_rows: u64, schema: &TableSchema) -> TableResult<ColChunkMeta> {
-    let CborVal::Map(mut m) = val else {
-        return Err(at!(TableError::Corrupt("col chunk must be map".into())));
-    };
+fn decode_col_chunk(
+    mut m: BTreeMap<String, CborVal>,
+    rg_rows: u64,
+    fields: &BTreeMap<u16, &Field>,
+) -> TableResult<ColChunkMeta> {
     let col_id = u16::try_from(req_u64(&mut m, "id")?)
         .map_err(|_| at!(TableError::Corrupt("chunk col_id overflow".into())))?;
-    let field = schema
-        .fields()
-        .iter()
-        .find(|f| f.id() == col_id)
-        .ok_or_else(|| {
-            at!(TableError::Corrupt(format!(
-                "unknown chunk col_id {col_id}"
-            )))
-        })?;
+    let field = fields.get(&col_id).ok_or_else(|| {
+        at!(TableError::Corrupt(format!(
+            "unknown chunk col_id {col_id}"
+        )))
+    })?;
     let encoding = ChunkEncoding::from_wire(req_u64(&mut m, "enc")?)?;
     let blob_key = opt_u64(&mut m, "k")?;
     let fold_width = opt_u64(&mut m, "fw")?
         .map(|v| u32::try_from(v).map_err(|_| at!(TableError::Corrupt("fw overflow".into()))))
         .transpose()?;
     if encoding.emits_blob() {
-        if blob_key.is_none() || fold_width.is_none() {
+        if blob_key.is_none() || fold_width.is_none_or(|width| width == 0) {
             return Err(at!(TableError::Corrupt(
                 "blob-backed chunk missing k or fw".into()
             )));
@@ -1082,6 +1194,7 @@ fn decode_col_chunk(val: CborVal, rg_rows: u64, schema: &TableSchema) -> TableRe
         .transpose()?;
     let max = m
         .remove("max")
+        .filter(|v| !matches!(v, CborVal::Bytes(bytes) if bytes.len() == 32 && bytes.iter().all(|&b| b == u8::MAX)))
         .map(|v| cbor_to_scalar(v, field.col_type()))
         .transpose()?;
     let inline_val = m
@@ -1089,9 +1202,11 @@ fn decode_col_chunk(val: CborVal, rg_rows: u64, schema: &TableSchema) -> TableRe
         .map(|v| cbor_to_scalar(v, field.col_type()))
         .transpose()?;
     if encoding == ChunkEncoding::ConstantInline {
-        if inline_val.is_none() || nulls != 0 {
+        let too_long = matches!(&inline_val, Some(ScalarValue::Utf8(text)) if text.len() > 256)
+            || matches!(&inline_val, Some(ScalarValue::Bytes(bytes)) if bytes.len() > 256);
+        if inline_val.is_none() || nulls != 0 || too_long {
             return Err(at!(TableError::Corrupt(
-                "ConstantInline requires val and nulls == 0".into()
+                "ConstantInline requires a bounded val and nulls == 0".into()
             )));
         }
     } else if inline_val.is_some() {

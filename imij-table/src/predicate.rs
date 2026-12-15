@@ -128,7 +128,12 @@ pub fn can_prune_row_group(pred: &Predicate, schema: &TableSchema, rg: &RowGroup
                 return true;
             }
             c.nulls() == 0
-                && c.nans().unwrap_or(0) == 0
+                && match schema.field_by_name(col).map(|field| field.col_type()) {
+                    Some(
+                        crate::ColumnType::F16 | crate::ColumnType::F32 | crate::ColumnType::F64,
+                    ) => c.nans() == Some(0),
+                    _ => true,
+                }
                 && matches!(
                     (c.min(), c.max()),
                     (Some(mn), Some(mx))

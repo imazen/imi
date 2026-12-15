@@ -1,11 +1,21 @@
 [package]
 name = "imij-table"
-version = "0.0.1"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
 publish = false
 description = "IMI Tabular Profile v1 (.imitab) columnar table reader, streaming writer, and CLI built on imij V4 and imij-set v2"
+repository = "https://github.com/imazen/imi"
+homepage = "https://imi.imazen.org"
+documentation = "https://docs.rs/imij-table"
+readme = "README.md"
+keywords = ["table", "columnar", "imi", "arrow", "dataset"]
+categories = ["database", "data-structures", "science"]
+include = ["/src/**", "/Cargo.toml", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 default = []
@@ -19,7 +29,7 @@ path = "src/bin/imitab.rs"
 bytemuck = { version = "1.25.2", default-features = false, features = ["extern_crate_alloc"] }
 how-far = "0.1.0"
 imij = { path = "../imij", default-features = false, features = ["std", "encode", "extended", "rayon"] }
-imij-set = { path = "../imij-set" }
+imij-set = { version = "0.1.0", path = "../imij-set" }
 rayon = "1.12.0"
 whereat = "0.1.5"
 

@@ -5,6 +5,7 @@
 //! Zero Arrow/Parquet dependencies in default features; optional `--features arrow`
 //! provides `RecordBatch` ↔ [`ColumnBatch`] interop.
 #![forbid(unsafe_code)]
+#![doc = include_str!("../README.md")]
 
 whereat::define_at_crate_info!();
 
