@@ -194,8 +194,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: coverage
-      - name: Collect workspace library coverage
-        run: cargo llvm-cov --locked --workspace --all-features --lib --lcov --output-path lcov.info
+      - name: Collect workspace library and inventory coverage
+        run: cargo llvm-cov --locked --workspace --all-features --lib --test inventory --lcov --output-path lcov.info
       - name: Upload LCOV
         if: github.repository == 'imazen/imi' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.5.5

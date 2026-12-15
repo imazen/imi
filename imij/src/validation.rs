@@ -8,6 +8,9 @@ use crate::{ByteReader, Digest, Error, FrameKind, HashAlgorithm, ImageInfo};
 use alloc::vec::Vec;
 use std::io::{Read, Seek, SeekFrom, Write};
 
+#[cfg(feature = "inventory")]
+pub mod inventory;
+
 /// Resource policy, separate from format validity. Exceeding any bound fails
 /// validation; no image is skipped and no partial success is returned.
 #[derive(Clone, Copy, Debug)]
@@ -591,7 +594,7 @@ impl<S: Read + Write + Seek> Validator<'_, S> {
                     self.image(&mut child, depth + 1, ImageContext::default())?;
                 }
                 chunks::GMAP => {
-                    let range = gain_image(source, chunk, self.limits.max_metadata_bytes)?;
+                    let (range, _) = gain_image(source, chunk, self.limits.max_metadata_bytes)?;
                     let mut child = RangeSource { source, range };
                     self.image(&mut child, depth + 1, ImageContext::default())?;
                 }
@@ -785,11 +788,12 @@ fn frame_prefix(
     r.pos = chunk.body.start;
     Ok((r.vector(end - r.pos, cap)?, end..chunk.body.end))
 }
+/// The nested file and the start offsets of the optional CICP and ICC fields.
 fn gain_image(
     source: &mut dyn ReadAt,
     chunk: &traversal::Chunk,
     cap: usize,
-) -> Result<core::ops::Range<u64>, Error> {
+) -> Result<(core::ops::Range<u64>, [u64; 2]), Error> {
     let mut r = Cursor::new(source, chunk.body.end);
     r.pos = chunk.body.start;
     r.limit_head(cap as u64);
@@ -804,6 +808,7 @@ fn gain_image(
     if flags & !7 != 0 {
         return Err(Error::Unsupported("unknown gain map fields"));
     }
+    let cicp_at = r.pos;
     if flags & 1 != 0 {
         let cicp = crate::container::gain_map_cicp(r.bytes(4)?.try_into().unwrap())?;
         if flags & 4 != 0 {
@@ -813,9 +818,10 @@ fn gain_image(
     } else if flags & 4 != 0 {
         return Err(Error::Corrupt("gMAP alt_parametric_cicp requires alt_cicp"));
     }
+    let icc_at = r.pos;
     if flags & 2 != 0 {
         let n = r.varint()?;
         r.vector(n, cap)?;
     }
-    Ok(r.pos..chunk.body.end)
+    Ok((r.pos..chunk.body.end, [cicp_at, icc_at]))
 }
