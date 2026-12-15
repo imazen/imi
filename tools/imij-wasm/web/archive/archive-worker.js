@@ -71,7 +71,17 @@ function requireEntry(entry, asset) {
 
 async function fetchAsset(asset, includeIcc = false) {
   if (asset.ordinal !== undefined) {
-    return session.demand(() => session.reader.decodeItem(key(asset.key), key(asset.ordinal), includeIcc));
+    const entry = key(asset.key);
+    const ordinal = key(asset.ordinal);
+    if (includeIcc && ordinal === 0n) {
+      const exact = await session.demand(() => session.reader.decodeItem(entry, ordinal, false, true), {
+        action: result => result.needsIccLookup ? session.reader.decodeItem(entry, ordinal, true) : result,
+        unavailable: result => ({...result, iccStatus: 'unavailable'}),
+      });
+      delete exact.needsIccLookup;
+      return exact;
+    }
+    return session.demand(() => session.reader.decodeItem(entry, ordinal, includeIcc));
   }
   return {bytes: await session.load(asset.key, ITEM_BYTES)};
 }

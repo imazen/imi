@@ -183,6 +183,7 @@ impl RangeArchive {
         key: u64,
         ordinal: u64,
         include_icc: Option<bool>,
+        raw_layout: Option<bool>,
     ) -> Result<Object, JsError> {
         let entry = self.entry(key)?;
         let mut limits = imij::Limits::DEFAULT;
@@ -236,7 +237,7 @@ impl RangeArchive {
         set(&result, "pixels", Uint8Array::from(pixels.as_slice()));
         // The display helper defaults to sRGB. Raw samples described by
         // an ICC profile or parametric CICP must not carry that label.
-        if include_icc == Some(true)
+        if (include_icc == Some(true) || raw_layout == Some(true))
             && (info.cicp() == imij::Cicp::UNSPECIFIED || info.parametric_cicp().is_some())
         {
             js_sys::Reflect::delete_property(&result, &"colorSpace".into())
@@ -244,6 +245,16 @@ impl RangeArchive {
         }
         if let Some(icc) = icc {
             set(&result, "icc", Uint8Array::from(icc.as_slice()));
+        } else if include_icc == Some(true) || raw_layout == Some(true) {
+            if raw_layout == Some(true)
+                && include_icc != Some(true)
+                && index.is_some()
+                && !info.has_specified_cicp()
+            {
+                set(&result, "needsIccLookup", true);
+            } else {
+                set(&result, "iccStatus", "absent");
+            }
         }
         Ok(result)
     }
