@@ -1,0 +1,122 @@
+#![cfg(feature = "native")]
+use imij::{Channels, ImageInfo, ImageRef, ImiEncoderConfig, Limits, SampleType};
+use imij_dataset::{BatchReader, Dataset, DiskCache, NativeSource, Sample};
+use imij_set::{Summary, Writer};
+use std::{fs, num::NonZeroUsize, path::PathBuf};
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("imij-dataset-{}-{name}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+fn archive(dir: &Scratch) -> (NativeSource, u64, u64) {
+    let path = dir.0.join("images.imijset");
+    let info = ImageInfo::new(16, 8, Channels::Rgb, SampleType::U8);
+    let config = ImiEncoderConfig::lossless();
+    let mut writer = Writer::new(fs::File::create(&path).unwrap());
+    let mut sizes = [0; 2];
+    for (key, pixel) in [11, 29].into_iter().enumerate() {
+        let data = config
+            .encode_samples(
+                ImageRef::packed(&[pixel; 16 * 8 * 3], &info),
+                &Default::default(),
+            )
+            .unwrap();
+        sizes[key] = data.len() as u64;
+        writer
+            .insert(
+                key as u64,
+                sizes[key],
+                0,
+                Summary::default(),
+                &mut data.as_slice(),
+            )
+            .unwrap();
+    }
+    writer.finish().unwrap();
+    (NativeSource::file(path).unwrap(), sizes[0], sizes[1])
+}
+
+#[test]
+fn batch_order_and_exact_pixels_survive_cache_eviction() {
+    let dir = Scratch::new("evict");
+    let (source, first, second) = archive(&dir);
+    let cache = DiskCache::open(&dir.0, first.max(second), 1).unwrap();
+    let mut loader = Dataset::open(source.clone(), 1 << 20, Limits::default())
+        .unwrap()
+        .with_disk_cache(cache.clone());
+    assert_eq!(loader.prefetch_entries(&[0], &how_far::NoPulse).unwrap(), 1);
+    assert_eq!(cache.used_bytes(), first);
+    assert_eq!(loader.prefetch_entries(&[1], &how_far::NoPulse).unwrap(), 1);
+    assert_eq!(cache.used_bytes(), second);
+    let mut batch = BatchReader::open(
+        source,
+        NonZeroUsize::new(2).unwrap(),
+        1 << 20,
+        Limits::default(),
+        Some(cache.clone()),
+    )
+    .unwrap();
+    let mut pixels = vec![0; 3 * 384];
+    batch
+        .read_rgb8_into(
+            &[Sample::Still(1), Sample::Still(0), Sample::Still(1)],
+            16,
+            8,
+            &mut pixels,
+        )
+        .unwrap();
+    assert_eq!(&pixels[..384], &[29; 384]);
+    assert_eq!(&pixels[384..768], &[11; 384]);
+    assert_eq!(&pixels[768..], &[29; 384]);
+    assert!(cache.used_bytes() <= first.max(second));
+    assert!(
+        batch
+            .read_rgb8_into(&[Sample::Still(0)], 8, 16, &mut pixels[..384])
+            .is_err()
+    );
+    let capacity = first.max(second);
+    let published = cache.used_bytes();
+    assert!(DiskCache::open(&dir.0, capacity, 1).is_err());
+    drop((loader, batch, cache));
+    let partial = dir.0.join("imij-cache-v1/interrupted.part");
+    fs::write(&partial, [0; 8]).unwrap();
+    let cache = DiskCache::open(&dir.0, capacity, 1).unwrap();
+    assert_eq!(cache.used_bytes(), published);
+    assert!(!partial.exists());
+}
+
+#[test]
+fn failed_archive_digest_leaves_no_cache_payload() {
+    let dir = Scratch::new("integrity");
+    archive(&dir);
+    let path = dir.0.join("images.imijset");
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[0] ^= 1;
+    fs::write(&path, bytes).unwrap();
+    let cache = DiskCache::open(&dir.0, 1 << 20, 1).unwrap();
+    let mut reader = Dataset::open(
+        NativeSource::file(path).unwrap(),
+        1 << 20,
+        Limits::default(),
+    )
+    .unwrap()
+    .with_disk_cache(cache.clone());
+    assert!(reader.prefetch_entries(&[0], &how_far::NoPulse).is_err());
+    assert_eq!(cache.used_bytes(), 0);
+    assert_eq!(
+        fs::read_dir(dir.0.join("imij-cache-v1")).unwrap().count(),
+        1
+    );
+}

@@ -1,0 +1,32 @@
+[package]
+name = "imij-dataset"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Bounded local and remote IMI dataset reads"
+
+[workspace]
+
+[lib]
+name = "imij_dataset"
+crate-type = ["rlib", "cdylib"]
+
+[features]
+default = ["native"]
+native = ["dep:rayon", "dep:ureq"]
+python = ["native", "dep:pyo3", "dep:numpy"]
+
+[dependencies]
+imij = { path = "../../imij", default-features = false, features = ["std", "extended"] }
+imij-set = { path = "../../imij-set" }
+how-far = "0.1"
+whereat = "0.1.5"
+rayon = { version = "1.12", optional = true }
+ureq = { version = "3.6", default-features = false, features = ["rustls"], optional = true }
+numpy = { version = "0.30", optional = true }
+pyo3 = { version = "0.30.1", optional = true }
+
+[dev-dependencies]
+imij = { path = "../../imij", default-features = false, features = ["encode"] }
