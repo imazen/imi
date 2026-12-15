@@ -105,3 +105,9 @@ staging file until the archive verifies the entry or the writer gives up.
 Scoring can read through to the original archive when the optional cache
 filesystem is unavailable. Prefetch reports cache I/O failures to its caller.
 The sparse sequence path continues to use positional reads.
+
+Scoring allows about 100 ms of retries per cache lock before reading from the
+archive. Explicit cache open and prefetch allow about five seconds of retries
+per lock and report a timeout if the lock stays busy. Open readers inside
+their worker processes, and stop every worker before removing or replacing
+a cache root.

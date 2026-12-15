@@ -1,11 +1,13 @@
 use crate::{Result, check_stop, invalid, traced};
+use how_far::{NoPulse, Pulse};
 use imij_set::{Digest, Entry};
 use std::{
     collections::HashMap,
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, TryLockError},
+    time::{Duration, Instant},
 };
 
 const PACKS: usize = 8;
@@ -15,6 +17,12 @@ const RECORD_BYTES: usize = LENGTH_AT + 8;
 const STAGE_PREFIX: u64 = EPOCH_BYTES + RECORD_BYTES as u64;
 const TAG: &[u8] =
     b"Signature: 8a477f597d28d172789f06886806bc55\n# Disposable IMI dataset cache.\n";
+
+#[derive(Clone, Copy)]
+pub(crate) enum LockWait {
+    Scoring,
+    Explicit,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Key([u8; RECORD_BYTES]);
@@ -133,7 +141,9 @@ impl DiskCache {
         }
 
         let control = open_lock(&dir.join("control")).map_err(traced)?;
-        control.lock().map_err(traced)?;
+        wait_for_lock(LockWait::Explicit, &NoPulse, || {
+            try_file_lock(&control, true)
+        })?;
         let mut has_packs = false;
         for item in fs::read_dir(&dir).map_err(traced)? {
             let item = item.map_err(traced)?;
@@ -181,7 +191,7 @@ impl DiskCache {
             remove(&temp).map_err(traced)?;
         }
         let stage_lock = open_lock(&dir.join("stage-lock")).map_err(traced)?;
-        if try_lock(&stage_lock)? {
+        if try_file_lock(&stage_lock, true)?.is_some() {
             remove(&dir.join("stage.part")).map_err(traced)?;
         }
         control.unlock().map_err(traced)?;
@@ -204,24 +214,29 @@ impl DiskCache {
         entry.len() <= self.0.capacity
     }
 
-    fn gate(&self, write: bool) -> Result<File> {
+    fn gate(&self, write: bool, wait: LockWait, pulse: &dyn Pulse) -> Result<File> {
         // A separate open gives each operation its own advisory lock.
         let lock = File::options()
             .read(true)
             .write(true)
             .open(self.0.dir.join("control"))
             .map_err(traced)?;
-        if write {
-            lock.lock()
-        } else {
-            lock.lock_shared()
-        }
-        .map_err(traced)?;
+        wait_for_lock(wait, pulse, || try_file_lock(&lock, write))?;
         Ok(lock)
     }
 
-    fn index(&self, control: &mut File, repair: bool) -> Result<MutexGuard<'_, Index>> {
-        let mut index = self.0.index.lock().unwrap_or_else(PoisonError::into_inner);
+    fn index(
+        &self,
+        control: &mut File,
+        repair: bool,
+        wait: LockWait,
+        pulse: &dyn Pulse,
+    ) -> Result<MutexGuard<'_, Index>> {
+        let mut index = wait_for_lock(wait, pulse, || match self.0.index.try_lock() {
+            Ok(index) => Ok(Some(index)),
+            Err(TryLockError::Poisoned(error)) => Ok(Some(error.into_inner())),
+            Err(TryLockError::WouldBlock) => Ok(None),
+        })?;
         let revision = revision(control)?;
         if !repair && index.revision == Some(revision) {
             return Ok(index);
@@ -248,21 +263,32 @@ impl DiskCache {
     }
 
     fn usage(&self) -> Result<u64> {
-        let mut gate = self.gate(false)?;
-        let index = self.index(&mut gate, false)?;
+        let mut gate = self.gate(false, LockWait::Scoring, &NoPulse)?;
+        let index = self.index(&mut gate, false, LockWait::Scoring, &NoPulse)?;
         let (bytes, _) = totals(&index.packs);
         Ok(bytes.saturating_add(self.pending()?.0))
     }
 
-    pub(crate) fn contains(&self, entry: &Entry) -> Result<bool> {
-        let mut gate = self.gate(false)?;
-        Ok(find(&self.index(&mut gate, false)?.packs, Key::entry(entry)).is_some())
+    pub(crate) fn contains(&self, entry: &Entry, pulse: &dyn Pulse) -> Result<bool> {
+        let mut gate = self.gate(false, LockWait::Explicit, pulse)?;
+        Ok(find(
+            &self
+                .index(&mut gate, false, LockWait::Explicit, pulse)?
+                .packs,
+            Key::entry(entry),
+        )
+        .is_some())
     }
 
-    pub(crate) fn get(&self, entry: &Entry, pulse: &dyn how_far::Pulse) -> Result<Option<Vec<u8>>> {
-        let mut gate = self.gate(false)?;
-        let Some((slot, start)) = find(&self.index(&mut gate, false)?.packs, Key::entry(entry))
-        else {
+    pub(crate) fn get(&self, entry: &Entry, pulse: &dyn Pulse) -> Result<Option<Vec<u8>>> {
+        let mut gate = self.gate(false, LockWait::Scoring, pulse)?;
+        let location = find(
+            &self
+                .index(&mut gate, false, LockWait::Scoring, pulse)?
+                .packs,
+            Key::entry(entry),
+        );
+        let Some((slot, start)) = location else {
             return Ok(None);
         };
         let len = usize::try_from(entry.len()).map_err(traced)?;
@@ -291,7 +317,7 @@ impl DiskCache {
         let stage = self.0.dir.join("stage.part");
         if stage.try_exists().map_err(traced)? {
             let stage_lock = open_lock(&self.0.dir.join("stage-lock")).map_err(traced)?;
-            if try_lock(&stage_lock)? {
+            if try_file_lock(&stage_lock, true)?.is_some() {
                 remove(&stage).map_err(traced)?;
             }
         }
@@ -321,12 +347,18 @@ impl DiskCache {
         Ok(true)
     }
 
-    pub(crate) fn put(&self, entry: &Entry, data: &[u8]) -> Result<bool> {
+    pub(crate) fn put(
+        &self,
+        entry: &Entry,
+        data: &[u8],
+        wait: LockWait,
+        pulse: &dyn Pulse,
+    ) -> Result<bool> {
         if data.len() as u64 != entry.len() {
             return Err(invalid("cache fill length disagrees with archive"));
         }
-        let mut gate = self.gate(true)?;
-        let mut index = self.index(&mut gate, true)?;
+        let mut gate = self.gate(true, wait, pulse)?;
+        let mut index = self.index(&mut gate, true, wait, pulse)?;
         let packs = &mut index.packs;
         let epoch = advance(&mut gate, packs)?;
         if !self.room(packs, entry.len())? {
@@ -362,10 +394,11 @@ impl DiskCache {
     pub(crate) fn fill(
         &self,
         entry: &Entry,
+        pulse: &dyn Pulse,
         write: impl FnOnce(&mut dyn Write) -> Result<()>,
     ) -> Result<bool> {
         let lock = open_lock(&self.0.dir.join("stage-lock")).map_err(traced)?;
-        if !try_lock(&lock)? {
+        if try_file_lock(&lock, true)?.is_none() {
             return Ok(false);
         }
         let stage = Stage {
@@ -373,9 +406,9 @@ impl DiskCache {
             _lock: lock,
         };
         let mut file = {
-            let mut gate = self.gate(true)?;
+            let mut gate = self.gate(true, LockWait::Explicit, pulse)?;
             remove(&stage.path).map_err(traced)?;
-            let mut index = self.index(&mut gate, true)?;
+            let mut index = self.index(&mut gate, true, LockWait::Explicit, pulse)?;
             let packs = &mut index.packs;
             if find(packs, Key::entry(entry)).is_some() {
                 return Ok(true);
@@ -404,8 +437,8 @@ impl DiskCache {
         }
 
         file.sync_data().map_err(traced)?;
-        let mut gate = self.gate(true)?;
-        let mut index = self.index(&mut gate, true)?;
+        let mut gate = self.gate(true, LockWait::Explicit, pulse)?;
+        let mut index = self.index(&mut gate, true, LockWait::Explicit, pulse)?;
         let packs = &mut index.packs;
         let epoch = advance(&mut gate, packs)?;
         file.seek(SeekFrom::Start(0)).map_err(traced)?;
@@ -515,12 +548,46 @@ fn open_lock(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-fn try_lock(file: &File) -> Result<bool> {
-    match file.try_lock() {
-        Ok(()) => Ok(true),
-        Err(std::fs::TryLockError::WouldBlock) => Ok(false),
+fn try_file_lock(file: &File, write: bool) -> Result<Option<()>> {
+    let acquired = if write {
+        file.try_lock()
+    } else {
+        file.try_lock_shared()
+    };
+    match acquired {
+        Ok(()) => Ok(Some(())),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
         Err(err) => Err(traced(err)),
     }
+}
+
+fn wait_for_lock<T>(
+    wait: LockWait,
+    pulse: &dyn Pulse,
+    mut attempt: impl FnMut() -> Result<Option<T>>,
+) -> Result<T> {
+    // The cache is optional. Give a local writer time to finish, but never
+    // wait indefinitely for a frozen worker or an inherited handle.
+    check_stop(pulse)?;
+    if let Some(lock) = attempt()? {
+        return Ok(lock);
+    }
+    let (budget, delay) = match wait {
+        LockWait::Scoring => (Duration::from_millis(100), Duration::from_millis(4)),
+        LockWait::Explicit => (Duration::from_secs(5), Duration::from_millis(1)),
+    };
+    let deadline = Instant::now() + budget;
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        std::thread::sleep(delay.min(remaining));
+        check_stop(pulse)?;
+        if let Some(lock) = attempt()? {
+            return Ok(lock);
+        }
+    }
+    Err(whereat::at!(io::Error::new(
+        io::ErrorKind::TimedOut,
+        "dataset cache lock is busy"
+    )))
 }
 
 fn remove(path: &Path) -> io::Result<()> {

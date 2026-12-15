@@ -239,6 +239,60 @@ fn streaming_reservation_is_shared_without_blocking_other_readers() {
 }
 
 #[test]
+fn a_held_control_lock_times_out_and_scoring_reads_the_archive() {
+    use how_far::{Stop, StopOnly, StopReason};
+    use std::io::ErrorKind;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    struct StopAfterRetry(AtomicUsize);
+    impl Stop for StopAfterRetry {
+        fn check(&self) -> std::result::Result<(), StopReason> {
+            if self.0.fetch_add(1, Ordering::Relaxed) == 2 {
+                return Err(StopReason::Cancelled);
+            }
+            Ok(())
+        }
+    }
+
+    let dir = Scratch::new("lock-wait");
+    let (source, _, _) = archive(&dir);
+    let cache = DiskCache::open(&dir.0, 1 << 20, 2).unwrap();
+    let control = dir.0.join("imij-cache-v2/control");
+    let (ready, locked) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(control)
+            .unwrap();
+        file.lock().unwrap();
+        ready.send(()).unwrap();
+        wait.recv_timeout(Duration::from_secs(15)).unwrap();
+    });
+    locked.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    let mut reader = Dataset::open(source, 1 << 20, Limits::default())
+        .unwrap()
+        .with_disk_cache(cache);
+    assert_eq!(reader.decode(Sample::Still(0)).unwrap().1, [11; 384]);
+    let stopped = StopOnly::new(StopAfterRetry(AtomicUsize::new(0)));
+    let mut sink = Vec::new();
+    let error = reader.copy_entry(0, &mut sink, &stopped).unwrap_err();
+    assert_eq!(error.error().kind(), ErrorKind::Interrupted);
+    assert!(sink.is_empty());
+    let error = reader
+        .prefetch_entries(&[0], &how_far::NoPulse)
+        .unwrap_err();
+    assert_eq!(error.error().kind(), ErrorKind::TimedOut);
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    assert_eq!(reader.prefetch_entries(&[0], &how_far::NoPulse).unwrap(), 1);
+}
+
+#[test]
 fn repeated_samples_add_no_source_reads() {
     struct Counted<'a>(NativeSource, &'a Cell<usize>);
 
