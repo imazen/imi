@@ -748,3 +748,55 @@ fn diffuse_white_native_absence_and_shared_hdr_convention_are_distinct() {
         }
     }
 }
+
+#[test]
+fn extended_samples_keep_their_native_type_across_the_codec_boundary() {
+    use zenpixels::{ChannelOrder, SampleLayout, SampleType as Storage};
+
+    for (native, storage) in [
+        (SampleType::I8, Storage::I8),
+        (SampleType::I16, Storage::I16),
+        (SampleType::I32, Storage::I32),
+        (SampleType::I64, Storage::I64),
+        (SampleType::U32, Storage::U32),
+        (SampleType::U64, Storage::U64),
+        (SampleType::F64, Storage::F64),
+    ] {
+        for order in [
+            ChannelOrder::Gray,
+            ChannelOrder::GrayAlpha,
+            ChannelOrder::Rgb,
+            ChannelOrder::Rgba,
+        ] {
+            let layout = SampleLayout::new(storage, order);
+            assert!(
+                ImiEncoderConfig::supported_pixel_formats()
+                    .iter()
+                    .any(|f| f.layout() == layout)
+            );
+            assert_eq!(
+                DecodeConfig::supported_pixel_formats()
+                    .iter()
+                    .any(|f| f.layout() == layout),
+                cfg!(feature = "extended")
+            );
+        }
+        if !cfg!(feature = "extended") {
+            continue;
+        }
+        let info = ImageInfo::new(13, 7, Channels::Rgba, native);
+        let (enc, raw) = file(&info, &Metadata::default());
+        let out = DecodeConfig::default()
+            .job()
+            .decoder(Cow::Borrowed(&enc), &[])
+            .unwrap()
+            .decode()
+            .unwrap();
+        let view = out.pixels();
+        assert_eq!(view.format().layout().sample(), storage);
+        assert_eq!(ImageInfo::from_pixels(&view).unwrap(), info);
+        for (y, row) in raw.chunks_exact(info.row_bytes()).enumerate() {
+            assert_eq!(view.row(y as u32), row);
+        }
+    }
+}
