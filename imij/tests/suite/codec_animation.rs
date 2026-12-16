@@ -289,23 +289,26 @@ fn expired_reference_storage_rotates_into_the_canvas_and_owned_output() {
         encoder.push(item).unwrap();
     }
     let file = imij::add_pixel_checksum(encoder.finish().unwrap()).unwrap();
-    let mut decoder = DecodeConfig::default()
-        .job()
-        .animation_frame_decoder(Cow::Owned(file), &[])
-        .unwrap();
-    let mut addresses = Vec::new();
-    for expected in &images[..4] {
-        let frame = decoder.render_next_frame(None).unwrap().unwrap();
-        assert_pixels(frame.pixels(), &info, expected);
-        addresses.push(frame.pixels().row(0).as_ptr());
+    for verify in [true, false] {
+        let mut decoder = DecodeConfig::default()
+            .with_integrity_checks(verify)
+            .job()
+            .animation_frame_decoder(Cow::Borrowed(&file), &[])
+            .unwrap();
+        let mut addresses = Vec::new();
+        for expected in &images[..4] {
+            let frame = decoder.render_next_frame(None).unwrap().unwrap();
+            assert_pixels(frame.pixels(), &info, expected);
+            addresses.push(frame.pixels().row(0).as_ptr());
+        }
+        assert_eq!(addresses[0], addresses[1]);
+        assert_ne!(addresses[1], addresses[2]);
+        assert_eq!(addresses[2], addresses[3]);
+        let last = decoder.render_next_frame_owned(None).unwrap().unwrap();
+        assert_pixels(&last.pixels(), &info, &images[4]);
+        assert_eq!(addresses[0], last.pixels().row(0).as_ptr());
+        assert!(decoder.render_next_frame(None).unwrap().is_none());
     }
-    assert_eq!(addresses[0], addresses[1]);
-    assert_ne!(addresses[1], addresses[2]);
-    assert_eq!(addresses[2], addresses[3]);
-    let last = decoder.render_next_frame_owned(None).unwrap().unwrap();
-    assert_pixels(&last.pixels(), &info, &images[4]);
-    assert_eq!(addresses[0], last.pixels().row(0).as_ptr());
-    assert!(decoder.render_next_frame(None).unwrap().is_none());
 }
 
 #[test]

@@ -493,6 +493,42 @@ mod tests {
         .unwrap();
         (file, pixels, info)
     }
+
+    #[test]
+    fn queue_compacts_only_when_the_tail_lacks_space() {
+        let mut decoder = DecodeConfig::default().job().feed_decoder(8).unwrap();
+        let mut transport = decoder.transport.clone();
+        let mut context = Context::from_waker(Waker::noop());
+        assert_eq!(decoder.push(b"abcdef").unwrap(), 6);
+        let mut first = [0; 2];
+        let read = core::pin::pin!(transport.read(&mut first)).poll(&mut context);
+        assert!(matches!(read, Poll::Ready(Ok(2))));
+        assert_eq!(&first, b"ab");
+
+        assert_eq!(decoder.push(b"g").unwrap(), 1);
+        assert_eq!(
+            transport
+                .shared
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .start,
+            2
+        );
+        assert_eq!(decoder.push(b"hij").unwrap(), 3);
+        assert_eq!(
+            transport
+                .shared
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .start,
+            0
+        );
+        let mut rest = [0; 8];
+        let read = core::pin::pin!(transport.read(&mut rest)).poll(&mut context);
+        assert!(matches!(read, Poll::Ready(Ok(8))));
+        assert_eq!(&rest, b"cdefghij");
+    }
+
     #[test]
     fn caller_feed_waits_rows_and_explicit_end() {
         fn send_static<T: Send + 'static>(_: &T) {}
