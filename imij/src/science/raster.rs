@@ -130,7 +130,9 @@ impl<'a> RasterF32Source<'a> {
     /// Encode using exact storage coding. A valid finite sample is always
     /// reconstructed within the requested error, including Float32 rounding.
     /// Preparation retains at most four additional sample bytes per cell,
-    /// excluding the output file, metadata and native codec working storage.
+    /// excluding encoded candidates, metadata and native codec working storage.
+    /// When a tight bound leaves all values exact and needs a U32 grid, positive
+    /// effort compares that grid with native Float32 and keeps the smaller file.
     pub fn encode(
         self,
         config: &ImiEncoderConfig,
@@ -215,12 +217,43 @@ impl<'a> RasterF32Source<'a> {
                     }
                 }
                 if accepted {
-                    return self.store(&codes, q.sample, Some((q.slope, q.offset)), config, pulse);
+                    let grid = Some((q.slope, q.offset));
+                    let nearest_zero = (min.max(-max).max(0.0)) as f32;
+                    let gap = f64::from(nearest_zero) - f64::from(nearest_zero.next_down());
+                    if q.sample == SampleType::U32 && self.max_error < gap && config.effort() > 0.0
+                    {
+                        use how_far::{Complete, PhaseSpec, Stages, Total};
+                        return Stages::new(
+                            pulse,
+                            &[
+                                PhaseSpec::new("encode integer grid", 1, Total::Unknown),
+                                PhaseSpec::new("encode exact Float32", 1, Total::Unknown),
+                            ],
+                        )
+                        .complete_with(|stages| {
+                            let integers =
+                                stages.run(|p| self.store(&codes, q.sample, grid, config, p))?;
+                            drop(codes);
+                            let exact = stages.run(|p| match self.store_exact(config, p) {
+                                Ok(bytes) => Ok(Some(bytes)),
+                                Err(Error::TooLarge) => Ok(None),
+                                Err(error) => Err(error),
+                            })?;
+                            Ok(exact
+                                .filter(|bytes| bytes.len() <= integers.len())
+                                .unwrap_or(integers))
+                        });
+                    }
+                    return self.store(&codes, q.sample, grid, config, pulse);
                 }
             }
         }
 
-        if self.validity.is_none() {
+        self.store_exact(config, pulse)
+    }
+
+    fn store_exact(self, config: &ImiEncoderConfig, pulse: &dyn Pulse) -> Result<Vec<u8>, Error> {
+        let Some(validity) = self.validity else {
             return self.store(
                 bytemuck::cast_slice(self.samples),
                 SampleType::F32,
@@ -228,19 +261,20 @@ impl<'a> RasterF32Source<'a> {
                 config,
                 pulse,
             );
-        }
+        };
         let mut bytes = byte_buffer(self.samples.len(), 4)?;
         for (i, (slot, value)) in bytes
             .as_chunks_mut::<4>()
             .0
             .iter_mut()
-            .zip(values)
+            .zip(self.samples.iter().zip(validity))
             .enumerate()
         {
             if i % 4096 == 0 {
                 cancelled(pulse)?;
             }
-            slot.copy_from_slice(&value.unwrap_or(MISSING).to_ne_bytes());
+            let (&sample, &valid) = value;
+            slot.copy_from_slice(&if valid { sample } else { MISSING }.to_ne_bytes());
         }
         self.store(&bytes, SampleType::F32, None, config, pulse)
     }
@@ -466,39 +500,76 @@ impl<'a> RasterF32Reader<'a> {
             pulse,
         )?;
 
-        // Expand U16 in reverse so each unread code remains intact.
-        for i in (0..cells).rev() {
-            if i % 4096 == 0 {
-                cancelled(pulse)?;
-            }
-            let value = match sample {
-                SampleType::F32 => values[i],
-                _ => {
-                    let code = if sample == SampleType::U16 {
-                        let bytes: &[u8] = bytemuck::cast_slice(&values);
-                        u32::from(u16::from_ne_bytes(
-                            bytes[2 * i..2 * i + 2].try_into().unwrap(),
-                        ))
-                    } else {
-                        values[i].to_bits()
-                    };
-                    if code == 0 {
-                        MISSING
-                    } else {
-                        self.calibration.physical(f64::from(code)) as f32
-                    }
-                }
-            };
-            if !value.is_finite() && value.to_bits() != MISSING.to_bits() {
-                return Err(Error::Corrupt("non-finite valid scientific sample"));
-            }
-            values[i] = value;
-        }
+        self.materialize(sample, &mut values, pulse)?;
         Ok(RasterF32 {
             rect,
             values,
             metadata: Arc::clone(&self.metadata),
         })
+    }
+
+    fn materialize(
+        &self,
+        sample: SampleType,
+        values: &mut [f32],
+        pulse: &dyn Pulse,
+    ) -> Result<(), Error> {
+        let calibrate = |code: u32| {
+            if code == 0 {
+                MISSING
+            } else {
+                self.calibration.physical(f64::from(code)) as f32
+            }
+        };
+        let max_code = match sample {
+            SampleType::U16 => {
+                // Each upper half's codes fit entirely in the lower half of
+                // the same allocation. Read and write disjoint slices and
+                // leave the lower half's codes intact for the next pass.
+                let mut remaining = &mut *values;
+                while remaining.len() > 1 {
+                    let mid = remaining.len().div_ceil(2);
+                    let (lower, upper) = remaining.split_at_mut(mid);
+                    let codes = &bytemuck::cast_slice::<f32, u16>(lower)[mid..mid + upper.len()];
+                    for (dst, src) in upper.chunks_mut(4096).zip(codes.chunks(4096)) {
+                        cancelled(pulse)?;
+                        for (output, &code) in dst.iter_mut().zip(src) {
+                            *output = calibrate(u32::from(code));
+                        }
+                    }
+                    remaining = lower;
+                }
+                let code = bytemuck::cast_slice::<f32, u16>(remaining)[0];
+                remaining[0] = calibrate(u32::from(code));
+                Some(u32::from(u16::MAX))
+            }
+            SampleType::U32 => {
+                let codes = bytemuck::cast_slice_mut::<f32, u32>(values);
+                for chunk in codes.chunks_mut(4096) {
+                    cancelled(pulse)?;
+                    for code in chunk {
+                        *code = calibrate(*code).to_bits();
+                    }
+                }
+                Some(u32::MAX)
+            }
+            _ => None,
+        };
+
+        // Positive-slope decoding is monotone, including the final Float32
+        // cast. Finite endpoints prove finiteness for every nonzero code.
+        if max_code.is_none_or(|limit| !calibrate(1).is_finite() || !calibrate(limit).is_finite()) {
+            for chunk in values.chunks(4096) {
+                cancelled(pulse)?;
+                if !chunk
+                    .iter()
+                    .all(|&x| x.is_finite() | (x.to_bits() == MISSING.to_bits()))
+                {
+                    return Err(Error::Corrupt("non-finite valid scientific sample"));
+                }
+            }
+        }
+        cancelled(pulse)
     }
 }
 

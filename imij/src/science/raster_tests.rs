@@ -190,6 +190,28 @@ fn rejects_malformed_declarations_and_misuse() {
 }
 
 #[test]
+fn a_sub_ulp_wide_grid_competes_with_exact_float_storage() {
+    let values: Vec<_> = (0..8192)
+        .map(|i| 280.0 + ((i % 128 * 53 + i / 128 * 61) % 2048) as f32 / 512.0)
+        .collect();
+    let source = RasterF32Source::new(128, 64, &values, "K").unwrap();
+    let exact = source.encode(&config(), &NoPulse).unwrap();
+    let bound = 0.00001;
+    let file = source
+        .with_max_error(bound)
+        .unwrap()
+        .encode(&config(), &NoPulse)
+        .unwrap();
+    assert!(file.len() <= exact.len());
+    let raster = RasterF32Reader::open(&file, Limits::DEFAULT, &NoPulse)
+        .unwrap()
+        .read_all(1, &NoPulse)
+        .unwrap();
+    assert_eq!(raster.metadata().max_error(), bound);
+    assert_eq!(raster.values(), values);
+}
+
+#[test]
 fn check_the_exact_error_when_the_difference_rounds_to_the_bound() {
     use super::within_bound;
     assert!(!within_bound(1.0, -f32::MIN_POSITIVE, 1.0));
@@ -200,7 +222,7 @@ fn check_the_exact_error_when_the_difference_rounds_to_the_bound() {
 }
 
 #[test]
-fn an_overflowing_physical_calibration_fails_on_read() {
+fn calibration_checks_actual_codes_when_a_type_endpoint_overflows() {
     let file = RasterF32Source::new(2, 1, &[0.0, 1.0], "K")
         .unwrap()
         .with_max_error(0.1)
@@ -210,6 +232,23 @@ fn an_overflowing_physical_calibration_fails_on_read() {
     let (info, data) = imij::decode(&file).unwrap();
     let (_, mut metadata) = imij::probe(&file).unwrap();
     let mut records = imij::science::ScienceRecords::from_metadata(&info, &metadata).unwrap();
+    let slope = f64::from(f32::MAX) / 8.0;
+    records.calibration[0].slope = slope;
+    records.write_metadata(&info, &mut metadata).unwrap();
+    let file = config()
+        .encode_samples(imij::ImageRef::packed(&data, &info), &metadata)
+        .unwrap();
+    let finite = RasterF32Reader::open(&file, Limits::DEFAULT, &NoPulse)
+        .unwrap()
+        .read_all(1, &NoPulse)
+        .unwrap();
+    let offset = records.calibration[0].offset;
+    for (code, actual) in data.as_chunks::<2>().0.iter().zip(finite.values()) {
+        let expected = (f64::from(u16::from_ne_bytes(*code)) * slope + offset) as f32;
+        assert!(expected.is_finite());
+        assert_eq!(actual.to_bits(), expected.to_bits());
+    }
+
     records.calibration[0].slope = f64::MAX;
     records.calibration[0].offset = f64::MAX;
     records.write_metadata(&info, &mut metadata).unwrap();
