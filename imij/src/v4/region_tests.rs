@@ -336,6 +336,33 @@ fn region_bitmap_checksums_crop_limits_and_late_failure_retain_their_scope() {
                 }
                 bad = crate::checksum::refinish(unsealed).unwrap();
             }
+            let session = crate::decode_resources::DecodeSession::new(
+                crate::decode_resources::DecodePolicy::default().with_integrity_checks(false),
+            );
+            let mut unchecked = read_at::IndexedFile::open(
+                SliceReader::new(&bad),
+                TileLimits {
+                    max_object_bytes: 1 << 20,
+                    max_tile_bytes: 16 << 20,
+                },
+                &session,
+                false,
+            )
+            .unwrap();
+            assert_eq!(
+                unchecked.pixel_status(),
+                crate::PixelChecksumStatus::Skipped
+            );
+            let (digest, table) = unchecked.pixel_checksum();
+            assert!(digest.is_none() && table.is_none());
+            unchecked
+                .verify_pixels(
+                    Rect::new(0, 0, info.width, info.height),
+                    &expected,
+                    info.row_bytes(),
+                    &session,
+                )
+                .unwrap();
             let mut reader = crate::region::RegionReader::open(SliceReader::new(&bad)).unwrap();
             reader
                 .decode_region(Rect::new(49, 33, 9, 9), &mut out, 9 * 4)

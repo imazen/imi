@@ -32,6 +32,8 @@ pub(crate) const DEFAULT_METADATA_BYTES: usize = 16 << 20;
 pub struct DecodePolicy {
     v4_profile: Option<crate::v4::CodingProfile>,
     structure_only: bool,
+    bitmap_checks: bool,
+    encoded_checks: bool,
     group_pixels: bool,
     tile_pixels: bool,
     required_scoped_check: Option<(crate::v4::CheckScope, u64)>,
@@ -51,6 +53,8 @@ impl Default for DecodePolicy {
         Self {
             v4_profile: None,
             structure_only: false,
+            bitmap_checks: true,
+            encoded_checks: true,
             group_pixels: true,
             tile_pixels: true,
             required_scoped_check: None,
@@ -82,10 +86,20 @@ impl DecodePolicy {
         self.v4_profile = profile;
         self
     }
+
+    /// Verify declared file, bitmap and V4 scoped checks by default.
+    /// Disabling them retains format validation, wire-required checks, reference
+    /// bindings and any caller-required V4 scope.
+    pub fn with_integrity_checks(mut self, verify: bool) -> Self {
+        self.output.verify_checksum = verify;
+        self.bitmap_checks = verify;
+        self.encoded_checks = verify;
+        self.with_scoped_pixel_checks(verify, verify)
+    }
     /// Select independent V4 pixel-check scopes. Both default to enabled.
     /// Disabling a scope keeps its framing/bounds checks, but does not establish
-    /// pixel integrity for that scope. A required scope and encoded-object
-    /// checks remain enabled.
+    /// pixel integrity for that scope. The encoded-object setting is independent.
+    /// A caller-required scope stays enabled.
     pub fn with_scoped_pixel_checks(mut self, groups: bool, tiles: bool) -> Self {
         self.group_pixels = groups;
         self.tile_pixels = tiles;
@@ -379,8 +393,12 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         match scope {
             crate::v4::CheckScope::GroupPixels => self.policy.group_pixels,
             crate::v4::CheckScope::TilePixels => self.policy.tile_pixels,
-            crate::v4::CheckScope::EncodedObject => true,
+            crate::v4::CheckScope::EncodedObject => self.policy.encoded_checks,
         }
+    }
+
+    pub(crate) fn verifies_bitmap_checks(&self) -> bool {
+        self.policy.bitmap_checks
     }
 
     pub(crate) fn v4_decodes(&self) -> bool {
@@ -1237,6 +1255,10 @@ struct RequestAdmission<'s, C> {
 impl<C: Fn() -> bool + Sync> Admission for RequestAdmission<'_, C> {
     fn decodes(&self) -> bool {
         self.session.v4_decodes()
+    }
+
+    fn verifies_bitmap_checks(&self) -> bool {
+        self.session.verifies_bitmap_checks()
     }
 
     fn v4_resume(&self) -> V4Resume {

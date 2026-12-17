@@ -59,6 +59,7 @@ pub fn imij::codec::BufferedPullDecoder::next_batch(&mut self) -> core::result::
 pub struct imij::codec::DecodeConfig
 impl imij::codec::DecodeConfig
 pub fn imij::codec::DecodeConfig::with_admission(self, imij::decode_resources::DecodePolicy) -> Self
+pub fn imij::codec::DecodeConfig::with_integrity_checks(self, bool) -> Self
 impl zencodec::traits::decoding::DecoderConfig for imij::codec::DecodeConfig
 pub type imij::codec::DecodeConfig::Error = whereat::at::At<imij::codec::DecodeError>
 pub type imij::codec::DecodeConfig::Job<'a> = imij::codec::DecodeRequest
@@ -68,6 +69,8 @@ pub fn imij::codec::DecodeConfig::job<'a>(self) -> Self::Job
 pub fn imij::codec::DecodeConfig::supported_pixel_formats() -> &'static [zenpixels::color::PixelFormat]
 pub struct imij::codec::DecodeRequest
 impl imij::codec::DecodeRequest
+pub fn imij::codec::DecodeRequest::buffered_pull_decoder(self, alloc::borrow::Cow<'_, [u8]>, &[zenpixels::color::PixelFormat]) -> core::result::Result<imij::codec::BufferedPullDecoder, whereat::at::At<imij::codec::DecodeError>>
+impl imij::codec::DecodeRequest
 pub fn imij::codec::DecodeRequest::feed_decoder(self, usize) -> core::result::Result<imij::codec::FeedDecoder, whereat::at::At<imij::codec::DecodeError>>
 impl imij::codec::DecodeRequest
 pub fn imij::codec::DecodeRequest::owned_row_decoder(self, alloc::vec::Vec<u8>, &[zenpixels::color::PixelFormat]) -> core::result::Result<imij::codec::RowDecoder<'static>, whereat::at::At<imij::codec::DecodeError>>
@@ -76,7 +79,7 @@ impl<'a> zencodec::traits::decoding::DecodeJob<'a> for imij::codec::DecodeReques
 pub type imij::codec::DecodeRequest::AnimationFrameDec = imij::codec::AnimationDecoder
 pub type imij::codec::DecodeRequest::Dec = imij::codec::ImageDecoder<'a>
 pub type imij::codec::DecodeRequest::Error = whereat::at::At<imij::codec::DecodeError>
-pub type imij::codec::DecodeRequest::StreamDec = imij::codec::BufferedPullDecoder
+pub type imij::codec::DecodeRequest::StreamDec = imij::codec::RowDecoder<'a>
 pub fn imij::codec::DecodeRequest::animation_frame_decoder(self, alloc::borrow::Cow<'a, [u8]>, &[zenpixels::color::PixelFormat]) -> core::result::Result<Self::AnimationFrameDec, whereat::at::At<imij::codec::DecodeError>>
 pub fn imij::codec::DecodeRequest::decoder(self, alloc::borrow::Cow<'a, [u8]>, &[zenpixels::color::PixelFormat]) -> core::result::Result<imij::codec::ImageDecoder<'a>, whereat::at::At<imij::codec::DecodeError>>
 pub fn imij::codec::DecodeRequest::output_info(&self, &[u8]) -> core::result::Result<zencodec::output_info::OutputInfo, whereat::at::At<imij::codec::DecodeError>>
@@ -174,6 +177,7 @@ pub mod imij::decode_resources
 #[non_exhaustive] pub struct imij::decode_resources::DecodePolicy
 impl imij::decode_resources::DecodePolicy
 pub fn imij::decode_resources::DecodePolicy::metadata_limits(&self) -> imij::MetadataLimits
+pub fn imij::decode_resources::DecodePolicy::with_integrity_checks(self, bool) -> Self
 pub fn imij::decode_resources::DecodePolicy::with_max_chunks(self, u64) -> Self
 pub fn imij::decode_resources::DecodePolicy::with_max_header_bytes(self, u64) -> Self
 pub fn imij::decode_resources::DecodePolicy::with_max_input_bytes(self, u64) -> Self
@@ -1708,6 +1712,7 @@ pub const fn imij::PerceptualSpace::from_wire(u8) -> core::result::Result<Self, 
 #[non_exhaustive] pub enum imij::PixelChecksumStatus
 pub imij::PixelChecksumStatus::Absent
 pub imij::PixelChecksumStatus::Pending
+pub imij::PixelChecksumStatus::Skipped
 pub imij::PixelChecksumStatus::Unsupported
 pub imij::PixelChecksumStatus::Verified
 #[non_exhaustive] pub enum imij::PlanarRole

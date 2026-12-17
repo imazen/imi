@@ -291,7 +291,19 @@ impl AnimationDecoder {
         }
         let index = self.next;
         let keep = self.last_uses[index].is_some_and(|last| last > index + 1);
-        let reserved = self.reserved(usize::from(keep) + usize::from(owned_copy))?;
+        // On its last use, an earlier reference can become the output canvas.
+        let recycle = if self.retained_references == 0 {
+            None
+        } else {
+            self.decoder
+                .frame_seek_info(index)?
+                .reference_index
+                .filter(|&reference| {
+                    self.last_uses[reference] == Some(index) && self.references[reference].is_some()
+                })
+        };
+        let allocate_reference = keep && recycle.is_none();
+        let reserved = self.reserved(usize::from(allocate_reference) + usize::from(owned_copy))?;
         self.job
             .limits
             .check_memory(reserved)
@@ -310,7 +322,9 @@ impl AnimationDecoder {
             )
             .and_then(|n| {
                 self.pixel_capacity
-                    .checked_mul((self.retained_references + usize::from(keep)) as u64)
+                    .checked_mul(
+                        (self.retained_references + usize::from(allocate_reference)) as u64,
+                    )
                     .and_then(|p| n.checked_add(p))
             })
             .ok_or(Error::TooLarge)?;
@@ -333,7 +347,9 @@ impl AnimationDecoder {
                 bytes
                     * (u128::from(keep)
                         + u128::from(copy_output)
-                        + u128::from(reference.is_some_and(|r| r + 1 != index))),
+                        + u128::from(
+                            reference.is_some_and(|r| r + 1 != index && Some(r) != recycle),
+                        )),
             )?;
             let expanded = session
                 .usage()
@@ -351,7 +367,16 @@ impl AnimationDecoder {
                     .frame_metadata()
                     .ok_or(Error::Corrupt("missing frame metadata"))?,
             )?;
-            let (_, format) = common_info(&native, &meta)?;
+            let (format, _) = common_color(&native, &meta)?;
+            let reusable = if let Some(reference) = recycle {
+                let previous = self.references[reference]
+                    .take()
+                    .ok_or(Error::Corrupt("missing earlier reference"))?;
+                self.retained_references -= 1;
+                self.canvas.replace(previous).filter(|_| keep)
+            } else {
+                None
+            };
             // Same sample layout; color authority may change with item metadata.
             let canvas = self
                 .canvas
@@ -363,6 +388,7 @@ impl AnimationDecoder {
             let canvas = self.canvas.as_mut().unwrap();
             if let Some(reference) = reference
                 && reference + 1 != index
+                && Some(reference) != recycle
             {
                 let previous = self
                     .references
@@ -383,8 +409,14 @@ impl AnimationDecoder {
                 self.retained_references -= 1;
             }
             if keep {
-                let mut copy = PixelBuf::new(native.width, native.height, format)
-                    .map_err(|_| Error::TooLarge)?;
+                let mut copy = if let Some(previous) = reusable {
+                    previous
+                        .relabel_format(format)
+                        .map_err(|_| Error::InvalidInput("animation pixel layout changes"))?
+                } else {
+                    PixelBuf::new(native.width, native.height, format)
+                        .map_err(|_| Error::TooLarge)?
+                };
                 copy_pixels(canvas, &mut copy, &check)?;
                 self.references[index] = Some(copy);
                 self.retained_references += 1;
@@ -440,17 +472,24 @@ impl AnimationFrameDecoder for AnimationDecoder {
         &mut self,
         stop: Option<&dyn zencodec::Pulse>,
     ) -> Result<Option<OwnedAnimationFrame>, crate::At<DecodeError>> {
-        let Some(index) = self.advance(stop, true, true)? else {
+        let final_frame = self.next == self.durations.len() - 1;
+        let Some(index) = self.advance(stop, !final_frame, !final_frame)? else {
             return Ok(None);
         };
         let result: Result<_, Error> = (|| {
-            let source = self.canvas.as_ref().unwrap();
-            let pixels = source.as_view();
-            let mut copy = PixelBuf::new(pixels.width(), pixels.height(), pixels.format().clone())
-                .map_err(|_| Error::TooLarge)?;
-            copy_pixels(source, &mut copy, &|| check(self.job.pulse.as_ref(), stop))?;
+            let pixels = if final_frame {
+                self.canvas.take().unwrap()
+            } else {
+                let source = self.canvas.as_ref().unwrap();
+                let pixels = source.as_view();
+                let mut copy =
+                    PixelBuf::new(pixels.width(), pixels.height(), pixels.format().clone())
+                        .map_err(|_| Error::TooLarge)?;
+                copy_pixels(source, &mut copy, &|| check(self.job.pulse.as_ref(), stop))?;
+                copy
+            };
             Ok(OwnedAnimationFrame::with_duration(
-                copy,
+                pixels,
                 crate::codec::timing::common(self.durations[index])?,
                 index as u32,
             )

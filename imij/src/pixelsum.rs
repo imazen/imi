@@ -27,12 +27,15 @@ pub enum PixelChecksumStatus {
     Pending,
     /// The complete image or current full animation canvas matched its digest.
     Verified,
+    /// The caller disabled verification of the declared bitmap checksum.
+    Skipped,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Table<'a> {
     Absent,
     Unknown,
+    Skipped,
     /// The digests and their algorithm.
     Known(&'a [u8], HashAlgorithm),
 }
@@ -74,7 +77,14 @@ impl Table<'_> {
         match self {
             Self::Absent => PixelChecksumStatus::Absent,
             Self::Unknown => PixelChecksumStatus::Unsupported,
+            Self::Skipped => PixelChecksumStatus::Skipped,
             Self::Known(..) => PixelChecksumStatus::Pending,
+        }
+    }
+    pub(crate) fn skip(self) -> Self {
+        match self {
+            Self::Absent => Self::Absent,
+            _ => Self::Skipped,
         }
     }
     pub(crate) fn check_count(self, count: u64) -> Result<(), Error> {

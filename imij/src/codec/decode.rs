@@ -87,6 +87,13 @@ impl DecodeConfig {
         self.admission = policy;
         self
     }
+
+    /// Enable or disable optional image integrity verification. Enabled by default.
+    /// Explicitly required scoped checks and sequence reference bindings still apply.
+    pub fn with_integrity_checks(mut self, verify: bool) -> Self {
+        self.admission = self.admission.with_integrity_checks(verify);
+        self
+    }
 }
 static FORMATS: [ImageFormat; 1] = [ImageFormat::Custom(&super::FORMAT)];
 const CAPS: DecodeCapabilities = DecodeCapabilities::new()
@@ -135,6 +142,8 @@ impl DecoderConfig for DecodeConfig {
 /// Per-operation decode, animation and metadata inspection.
 /// Input is a complete borrowed or owned encoded slice. Push output retains one
 /// row plus codec working buffers, never a hidden whole-image pixel buffer.
+/// The common streaming factory also retains one output row. Consume the last
+/// row successfully to complete any enabled primary bitmap checksum.
 pub struct DecodeRequest {
     config: DecodeConfig,
     /// Progress and cancellation for primary-image, row, and animation decode.
@@ -155,6 +164,22 @@ impl Description {
     }
 }
 impl DecodeRequest {
+    /// Decode the complete primary raster and yield it as one owned batch.
+    /// Use the common streaming factory when only a row at a time is needed.
+    pub fn buffered_pull_decoder(
+        self,
+        data: Cow<'_, [u8]>,
+        preferred: &[PixelFormat],
+    ) -> Result<BufferedPullDecoder, crate::At<DecodeError>> {
+        let pulse = self.pulse.clone();
+        let output = self.decoder(data, preferred)?.decode()?;
+        Ok(BufferedPullDecoder {
+            output,
+            pulse,
+            yielded: false,
+        })
+    }
+
     fn check(&self) -> Result<(), Error> {
         if self.pulse.as_ref().is_some_and(|p| p.check().is_err()) {
             Err(Error::Cancelled)
@@ -273,10 +298,21 @@ fn alpha_mode_has_alpha(mode: AlphaMode) -> bool {
     matches!(mode, AlphaMode::Straight | AlphaMode::Premultiplied)
 }
 
+#[expect(
+    clippy::ptr_arg,
+    reason = "only the owned input has capacity to charge"
+)]
+fn owned_input_capacity(data: &Cow<'_, [u8]>) -> u64 {
+    match data {
+        Cow::Borrowed(_) => 0,
+        Cow::Owned(bytes) => bytes.capacity() as u64,
+    }
+}
+
 impl<'a> DecodeJob<'a> for DecodeRequest {
     type Error = crate::At<DecodeError>;
     type Dec = ImageDecoder<'a>;
-    type StreamDec = BufferedPullDecoder;
+    type StreamDec = RowDecoder<'a>;
     type AnimationFrameDec = AnimationDecoder;
 
     fn with_pulse(mut self, pulse: how_far::SharedPulse) -> Self {
@@ -322,7 +358,7 @@ impl<'a> DecodeJob<'a> for DecodeRequest {
         data: Cow<'a, [u8]>,
         preferred: &[PixelFormat],
     ) -> Result<ImageDecoder<'a>, crate::At<DecodeError>> {
-        let description = self.describe(&data, preferred)?;
+        let description = self.describe_reserved(&data, preferred, owned_input_capacity(&data))?;
         Ok(ImageDecoder {
             job: self,
             data,
@@ -338,7 +374,8 @@ impl<'a> DecodeJob<'a> for DecodeRequest {
         sink: &mut dyn DecodeRowSink,
         preferred: &[PixelFormat],
     ) -> Result<OutputInfo, crate::At<DecodeError>> {
-        let description = self.describe(&data, preferred)?;
+        let input_capacity = owned_input_capacity(&data);
+        let description = self.describe_reserved(&data, preferred, input_capacity)?;
         let native = &description.native;
         let row_bytes = (native.width as usize)
             .checked_mul(native.bytes_per_pixel())
@@ -346,6 +383,7 @@ impl<'a> DecodeJob<'a> for DecodeRequest {
         let reserved = description
             .retained
             .checked_add(row_bytes as u64)
+            .and_then(|v| v.checked_add(input_capacity))
             .ok_or(Error::TooLarge)?;
         let mut session = self.session(reserved)?;
         let mut row = Vec::new();
@@ -396,13 +434,8 @@ impl<'a> DecodeJob<'a> for DecodeRequest {
         data: Cow<'a, [u8]>,
         preferred: &[PixelFormat],
     ) -> Result<Self::StreamDec, crate::At<DecodeError>> {
-        let pulse = self.pulse.clone();
-        let output = self.decoder(data, preferred)?.decode()?;
-        Ok(BufferedPullDecoder {
-            output,
-            pulse,
-            yielded: false,
-        })
+        self.rows_from(data, preferred)
+            .map_err(|error| whereat::at!(error))
     }
     fn animation_frame_decoder(
         self,
@@ -463,6 +496,7 @@ impl Decode for ImageDecoder<'_> {
         let reserved = d
             .retained
             .checked_add(bytes as u64)
+            .and_then(|v| v.checked_add(owned_input_capacity(&self.data)))
             .ok_or(Error::TooLarge)?;
         let mut session = self.job.session(reserved)?;
         self.job.check()?;
@@ -527,10 +561,10 @@ fn native_sample_layout(
         .map_err(|_| Error::Unsupported("zencodec pixel sample layout"))
 }
 
-fn common_info(
+fn common_color(
     native: &ImageInfo,
     metadata: &Metadata,
-) -> Result<(zencodec::ImageInfo, PixelFormat), Error> {
+) -> Result<(PixelFormat, zencodec::SourceColor), Error> {
     let layout = native_sample_layout(native.channels, native.sample, native.alpha_mode)?;
     let cicp = zencodec::Cicp::new(
         native.cicp.color_primaries,
@@ -638,6 +672,15 @@ fn common_info(
     if let Some(icc) = icc_arc {
         color.icc_profile = Some(icc);
     }
+    color.diffuse_white = diffuse_white;
+    Ok((format, color))
+}
+
+fn common_info(
+    native: &ImageInfo,
+    metadata: &Metadata,
+) -> Result<(zencodec::ImageInfo, PixelFormat), Error> {
+    let (format, mut color) = common_color(native, metadata)?;
     let mut info = zencodec::ImageInfo::new(
         native.width,
         native.height,
@@ -675,7 +718,6 @@ fn common_info(
             (u32::from_be_bytes(m[20..24].try_into().unwrap()) as f32) / 10_000.0,
         ));
     }
-    color.diffuse_white = diffuse_white;
     info.source_color = color;
     if let Some(ref exif) = metadata.exif {
         info.embedded_metadata.exif = Some(Arc::from(exif.as_slice()));

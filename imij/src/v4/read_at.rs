@@ -652,6 +652,11 @@ impl<R: ReadAt> IndexedFile<R> {
         if pixel_count.is_some_and(|n| n != frames + 1) {
             return Err(Error::Corrupt("pSUM image count"));
         }
+        if !session.verifies_bitmap_checks() && pixel_status != crate::PixelChecksumStatus::Absent {
+            pixel_expected = None;
+            pixel_table = None;
+            pixel_status = crate::PixelChecksumStatus::Skipped;
+        }
         let checked = Directory::read_admitted(
             &directory,
             root.layout(),

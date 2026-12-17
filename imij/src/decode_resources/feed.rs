@@ -108,6 +108,13 @@ macro_rules! forward {
     )*};
 }
 impl Admission for Budget {
+    fn verifies_bitmap_checks(&self) -> bool {
+        self.session
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .session
+            .verifies_bitmap_checks()
+    }
     fn v4_resume(&self) -> V4Resume {
         self.session
             .lock()

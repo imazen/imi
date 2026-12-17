@@ -1144,6 +1144,9 @@ fn parse_checked_version<'a, const V4: bool>(
             pixelsum.check_count(frames.len() as u64 + 1)?;
         }
     }
+    if !admission.verifies_bitmap_checks() {
+        pixelsum = pixelsum.skip();
+    }
     let encoded_len = data.len();
     let data = if prefix { &[][..] } else { body.unwrap() };
     Ok(File {

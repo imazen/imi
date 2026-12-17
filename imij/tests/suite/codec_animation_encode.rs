@@ -7,7 +7,10 @@ use std::sync::{
 use zencodec::animation::FrameDuration as CodecFrameDuration;
 use zencodec::encode::{AnimationFrameEncoder, EncodeJob, EncoderConfig};
 use zencodec::{Metadata, ResourceLimits, ThreadingPolicy};
-use zenpixels::{AlphaMode, ColorSpace, PixelFormat, PixelView, RenderingIntent, SampleLayout};
+use zenpixels::{
+    AlphaMode, BandSizing, ColorSpace, PixelBuf, PixelFormat, PixelView, RenderingIntent,
+    SampleLayout,
+};
 
 fn minimal_rgb_icc(len: usize) -> Vec<u8> {
     let len = len.max(132);
@@ -253,6 +256,37 @@ fn dimension_descriptor_and_color_changes_fail_stickily() {
             .is_err()
     );
     assert!(encoder.finish(None).is_err());
+}
+
+#[test]
+fn banded_frame_admission_precedes_packing() {
+    let pixels = PixelBuf::new_banded(
+        513,
+        257,
+        PixelFormat::RGB8_SRGB,
+        BandSizing::RowsPerBand(13),
+    )
+    .unwrap();
+    let view = pixels.as_view();
+    assert!(view.as_strided().is_none());
+    let bytes = view.row_bytes() as u64 * u64::from(view.height());
+    let mut encoder = imij::ImiEncoderConfig::default()
+        .job()
+        .with_limits(ResourceLimits::none().with_max_input_bytes(bytes - 1))
+        .animation_frame_encoder()
+        .unwrap();
+    let usage = allocation_counter::measure(|| {
+        assert!(matches!(
+            encoder
+                .push_frame(view, CodecFrameDuration::from_millis(33), None)
+                .map_err(|err| err.decompose().0),
+            Err(Error::TooLarge)
+        ));
+    });
+    assert!(
+        usage.bytes_max < bytes,
+        "packed a rejected frame: {usage:?}"
+    );
 }
 
 #[test]

@@ -2,6 +2,7 @@
 use crate::common;
 use imij::codec::{DecodeConfig, DecodeError};
 use imij::{Channels, Error, ImageInfo, Metadata, PixelChecksumStatus, SampleType};
+use std::borrow::Cow;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -209,10 +210,15 @@ fn memory_limit_can_admit_rows_while_excluding_the_full_raster() {
         .unwrap();
         let cap = 1 << 20;
         assert!(pixels.len() as u64 > cap);
+        let data = if owned {
+            Cow::Owned(file.clone())
+        } else {
+            Cow::Borrowed(file.as_slice())
+        };
         let mut decoder = DecodeConfig::default()
             .job()
             .with_limits(ResourceLimits::none().with_max_memory(cap))
-            .test_rows(owned, &file, &[])
+            .streaming_decoder(data, &[])
             .unwrap_or_else(|error| {
                 let probe = DecodeConfig::default()
                     .job()
@@ -313,13 +319,54 @@ fn incorrect_psum_fails_on_final_row_and_remains_failed() {
             decoder.pixel_checksum_status(),
             PixelChecksumStatus::Pending
         );
+        let mut unchecked = DecodeConfig::default()
+            .with_integrity_checks(false)
+            .job()
+            .test_rows(owned, &file, &[])
+            .unwrap();
+        assert_eq!(
+            unchecked.pixel_checksum_status(),
+            PixelChecksumStatus::Skipped
+        );
+        for (y, expected) in pixels.chunks_exact(info.row_bytes()).enumerate() {
+            let (actual_y, row) = unchecked.next_batch().unwrap().unwrap();
+            assert_eq!(actual_y as usize, y);
+            assert_eq!(row.row(0), expected);
+        }
+        assert!(unchecked.next_batch().unwrap().is_none());
+        assert_eq!(
+            unchecked.pixel_checksum_status(),
+            PixelChecksumStatus::Skipped
+        );
     }
 }
 
 #[test]
 fn complete_container_checks_and_limits_precede_pixels() {
     for owned in [false, true] {
-        let (file, info, _, _) = fixture(SampleType::U8, true);
+        let (file, info, pixels, _) = fixture(SampleType::U8, true);
+        let mut wrong_digest = file.clone();
+        let (_, _, end) = common::chunks(&wrong_digest)
+            .into_iter()
+            .find(|c| c.0 == *b"cSUM")
+            .unwrap();
+        wrong_digest[end - 1] ^= 1;
+        assert!(matches!(
+            DecodeConfig::default()
+                .job()
+                .test_rows(owned, &wrong_digest, &[]),
+            Err(DecodeError::Codec(Error::Corrupt("file checksum mismatch")))
+        ));
+        let mut unchecked = DecodeConfig::default()
+            .with_integrity_checks(false)
+            .job()
+            .test_rows(owned, &wrong_digest, &[])
+            .unwrap();
+        for expected in pixels.chunks_exact(info.row_bytes()) {
+            let (_, row) = unchecked.next_batch().unwrap().unwrap();
+            assert_eq!(row.row(0), expected);
+        }
+        assert!(unchecked.next_batch().unwrap().is_none());
         let mut bad_checksum = file.clone();
         let (at, _) = common::chunks(&file)
             .into_iter()

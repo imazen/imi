@@ -516,7 +516,7 @@ fn strict_validation_requires_all_scoped_checks() {
     use std::io::Cursor;
 
     let mut limits = ValidationLimits::default();
-    limits.decode = limits.decode.with_scoped_pixel_checks(false, false);
+    limits.decode = limits.decode.with_integrity_checks(false);
     let validate_file = |file: &[u8]| {
         validate(
             &mut SliceReader::new(file),
@@ -598,6 +598,19 @@ fn caller_required_suite_checks_presence_support_and_results_within_limits() {
                 verify_checksum: false,
             });
 
+        let mut unchecked = DecodeSession::new(policy.with_integrity_checks(false));
+        assert_eq!(
+            unchecked.decode_raw(&corrupt).unwrap().1,
+            packed,
+            "{scope:?}"
+        );
+        let mut checked = DecodeSession::new(policy.with_integrity_checks(true));
+        assert_eq!(
+            checked.decode_raw(&corrupt).unwrap_err(),
+            mismatch,
+            "{scope:?}"
+        );
+
         for (file, suite, expected) in [
             (&bare, 1, Some(ABSENT)),
             (&other_scope, 1, Some(ABSENT)),
@@ -608,7 +621,7 @@ fn caller_required_suite_checks_presence_support_and_results_within_limits() {
         ] {
             let policy = policy
                 .with_required_scoped_check(scope, suite)
-                .with_scoped_pixel_checks(false, false);
+                .with_integrity_checks(false);
             for workers in [1, 2] {
                 let mut output = vec![0xa7; packed.len()];
                 let mut session = DecodeSession::new(policy);

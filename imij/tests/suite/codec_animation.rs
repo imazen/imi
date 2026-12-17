@@ -267,6 +267,51 @@ fn unified(sample: SampleType) -> (Vec<u8>, ImageInfo, Vec<Vec<u8>>) {
 }
 
 #[test]
+fn expired_reference_storage_rotates_into_the_canvas_and_owned_output() {
+    let info = ImageInfo::new(129, 33, Channels::Rgb, SampleType::U8);
+    let first = pixels(&info, 711);
+    let mut third = first.clone();
+    third[13] ^= 3;
+    let mut fifth = third.clone();
+    fifth[19] ^= 7;
+    let images = [first, pixels(&info, 983), third, pixels(&info, 113), fifth];
+    let mut encoder = SequenceEncoder::new(SequenceKind::Animation, config());
+    for (index, image) in images.iter().enumerate() {
+        let mut item = SequenceItem::new(image, info.row_bytes(), &info)
+            .with_duration(FrameDuration { num: 1, den: 30 });
+        if index == 2 || index == 4 {
+            item = item.with_reference(ImageReference {
+                index: index - 2,
+                pixels: &images[index - 2],
+                stride: info.row_bytes(),
+            });
+        }
+        encoder.push(item).unwrap();
+    }
+    let file = imij::add_pixel_checksum(encoder.finish().unwrap()).unwrap();
+    for verify in [true, false] {
+        let mut decoder = DecodeConfig::default()
+            .with_integrity_checks(verify)
+            .job()
+            .animation_frame_decoder(Cow::Borrowed(&file), &[])
+            .unwrap();
+        let mut addresses = Vec::new();
+        for expected in &images[..4] {
+            let frame = decoder.render_next_frame(None).unwrap().unwrap();
+            assert_pixels(frame.pixels(), &info, expected);
+            addresses.push(frame.pixels().row(0).as_ptr());
+        }
+        assert_eq!(addresses[0], addresses[1]);
+        assert_ne!(addresses[1], addresses[2]);
+        assert_eq!(addresses[2], addresses[3]);
+        let last = decoder.render_next_frame_owned(None).unwrap().unwrap();
+        assert_pixels(&last.pixels(), &info, &images[4]);
+        assert_eq!(addresses[0], last.pixels().row(0).as_ptr());
+        assert!(decoder.render_next_frame(None).unwrap().is_none());
+    }
+}
+
+#[test]
 fn native_frames_own_input_preserve_timing_metadata_and_color_context() {
     fn send_static<T: Send + 'static>(value: T) -> T {
         value

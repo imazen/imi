@@ -23,8 +23,8 @@ impl DecodeRequest {
     ///
     /// The complete borrowed input is admitted before output; file checksums
     /// follow the job policy. Pixel checksum coverage becomes verified after the
-    /// last row. The existing `DecodeJob::streaming_decoder` factory remains the
-    /// explicitly buffered owned-output alternative.
+    /// last row. The common `DecodeJob::streaming_decoder` factory also accepts
+    /// either borrowed or owned input.
     pub fn row_decoder<'a>(
         self,
         data: &'a [u8],
@@ -50,15 +50,12 @@ impl DecodeRequest {
             .map_err(|error| whereat::at!(error))
     }
 
-    fn rows_from<'a>(
+    pub(super) fn rows_from<'a>(
         self,
         data: Cow<'a, [u8]>,
         preferred: &[PixelFormat],
     ) -> Result<RowDecoder<'a>, DecodeError> {
-        let input_capacity = match &data {
-            Cow::Borrowed(_) => 0,
-            Cow::Owned(v) => v.capacity() as u64,
-        };
+        let input_capacity = owned_input_capacity(&data);
         self.limits
             .check_memory(input_capacity)
             .map_err(|_| Error::TooLarge)?;

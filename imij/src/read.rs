@@ -769,20 +769,22 @@ async fn read_file<R: Input, A: crate::parse::limits::Admission>(
                 // Retain only a bounded header and digest 0, independent of
                 // the number of animation frames or pages. No table allocation.
                 let take = chunks::prefix_len(&tag, len);
-                admission.hint(core::mem::size_of::<crate::pixelsum::Raster>())?;
                 src.take_async(take, &mut payload).await?;
                 rules.identity(tag, &payload)?;
                 admission.chunk(tag, &payload)?;
                 if let Some((count, offset, algo)) = crate::pixelsum::prefix(&payload, n)? {
                     pixel_count = Some(count);
-                    admission.pixel_checksum(&info)?;
-                    let d = payload
-                        .get(offset..offset + crate::pixelsum::width_of(algo))
-                        .ok_or(Error::Corrupt("short pSUM"))?;
-                    pixel_check = crate::pixelsum::RowCheck::new(
-                        crate::pixelsum::Table::Known(d, algo),
-                        &info,
-                    )?;
+                    if admission.verifies_bitmap_checks() {
+                        admission.hint(core::mem::size_of::<crate::pixelsum::Raster>())?;
+                        admission.pixel_checksum(&info)?;
+                        let d = payload
+                            .get(offset..offset + crate::pixelsum::width_of(algo))
+                            .ok_or(Error::Corrupt("short pSUM"))?;
+                        pixel_check = crate::pixelsum::RowCheck::new(
+                            crate::pixelsum::Table::Known(d, algo),
+                            &info,
+                        )?;
+                    }
                 }
                 skip(src, n - take).await?;
                 continue;
