@@ -62,6 +62,7 @@ fn calibration(unit: &str, grid: Option<(f64, f64)>) -> ChannelCalibration {
 /// Tightly packed input values in physical units, with optional per-cell validity.
 #[cfg(feature = "encode")]
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct RasterF32Source<'a> {
     width: u32,
     height: u32,
@@ -297,6 +298,7 @@ fn within_bound(input: f32, output: f32, bound: f64) -> bool {
 
 /// Strict reader for a standalone physical Float32 raster. Opening checks the
 /// declarations and file framing. Each read checks the samples it returns.
+#[non_exhaustive]
 pub struct RasterF32Reader<'a> {
     reader: RegionReader<SliceReader<'a>>,
     calibration: ChannelCalibration,
@@ -501,6 +503,7 @@ impl<'a> RasterF32Reader<'a> {
 
 /// The physical interpretation and base grid of a scientific raster.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct RasterF32Metadata {
     width: u32,
     height: u32,
@@ -534,6 +537,7 @@ impl RasterF32Metadata {
 
 /// Validated physical Float32 samples of the requested base rectangle.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct RasterF32 {
     rect: Rect,
     values: Vec<f32>,

@@ -883,25 +883,25 @@ pub fn imij::science::ChannelCalibration::is_missing_u64(&self, u64) -> bool
 pub fn imij::science::ChannelCalibration::physical(&self, f64) -> f64
 impl core::default::Default for imij::science::ChannelCalibration
 pub fn imij::science::ChannelCalibration::default() -> Self
-pub struct imij::science::RasterF32
+#[non_exhaustive] pub struct imij::science::RasterF32
 impl imij::science::RasterF32
 pub fn imij::science::RasterF32::metadata(&self) -> &imij::science::RasterF32Metadata
 pub fn imij::science::RasterF32::rect(&self) -> imij::planes::Rect
 pub fn imij::science::RasterF32::validity(&self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = bool> + '_
 pub fn imij::science::RasterF32::values(&self) -> &[f32]
-pub struct imij::science::RasterF32Metadata
+#[non_exhaustive] pub struct imij::science::RasterF32Metadata
 impl imij::science::RasterF32Metadata
 pub fn imij::science::RasterF32Metadata::axes(&self) -> core::option::Option<&imij::science::Axes>
 pub fn imij::science::RasterF32Metadata::dimensions(&self) -> (u32, u32)
 pub fn imij::science::RasterF32Metadata::max_error(&self) -> f64
 pub fn imij::science::RasterF32Metadata::unit(&self) -> &str
-pub struct imij::science::RasterF32Reader<'a>
+#[non_exhaustive] pub struct imij::science::RasterF32Reader<'a>
 impl<'a> imij::science::RasterF32Reader<'a>
 pub fn imij::science::RasterF32Reader<'a>::metadata(&self) -> &imij::science::RasterF32Metadata
 pub fn imij::science::RasterF32Reader<'a>::open(&'a [u8], imij::Limits, &dyn how_far::pulse::Pulse) -> core::result::Result<Self, whereat::at::At<imij::Error>>
 pub fn imij::science::RasterF32Reader<'a>::read(&mut self, imij::planes::Rect, usize, &dyn how_far::pulse::Pulse) -> core::result::Result<imij::science::RasterF32, whereat::at::At<imij::Error>>
 pub fn imij::science::RasterF32Reader<'a>::read_all(&mut self, usize, &dyn how_far::pulse::Pulse) -> core::result::Result<imij::science::RasterF32, whereat::at::At<imij::Error>>
-pub struct imij::science::RasterF32Source<'a>
+#[non_exhaustive] pub struct imij::science::RasterF32Source<'a>
 impl<'a> imij::science::RasterF32Source<'a>
 pub fn imij::science::RasterF32Source<'a>::encode(self, &imij::ImiEncoderConfig, &dyn how_far::pulse::Pulse) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<imij::Error>>
 pub fn imij::science::RasterF32Source<'a>::new(u32, u32, &'a [f32], &'a str) -> core::result::Result<Self, whereat::at::At<imij::Error>>
