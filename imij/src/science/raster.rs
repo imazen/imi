@@ -356,11 +356,12 @@ impl<'a> RasterF32Reader<'a> {
             || declaration.format != StructuredFormat::Cbor
             || declaration.instance_key.is_some()
             || declarations.next().is_some()
-            || !records.categories.is_empty()
-            || !records.coordinates.is_empty()
             || records.axes.as_ref().is_some_and(|axes| !valid_axes(axes))
-            || (metadata.chunks.iter().any(|chunk| chunk.tag == super::AXES)
-                && records.axes.is_none())
+            || metadata.chunks.iter().any(|chunk| match chunk.tag {
+                super::CATG | super::CORD => true,
+                super::AXES => records.axes.is_none(),
+                _ => false,
+            })
         {
             return Err(Error::Corrupt("scientific raster declarations"));
         }

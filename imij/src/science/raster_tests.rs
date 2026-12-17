@@ -1,5 +1,5 @@
 use crate as imij;
-use alloc::vec::Vec;
+use alloc::{vec, vec::Vec};
 use how_far::NoPulse;
 use imij::planes::Rect;
 use imij::science::{
@@ -168,6 +168,15 @@ fn rejects_malformed_declarations_and_misuse() {
         .unwrap();
     assert!(RasterF32Reader::open(&plain, Limits::DEFAULT, &NoPulse).is_err());
     let (_, mut metadata) = imij::probe(&file).unwrap();
+    let mut chunks = metadata.chunks().to_vec();
+    chunks.push(imij::Chunk {
+        tag: super::super::CATG,
+        data: vec![255],
+    });
+    let categorical = config()
+        .encode_samples(image, &metadata.clone().with_chunks(chunks))
+        .unwrap();
+    assert!(RasterF32Reader::open(&categorical, Limits::DEFAULT, &NoPulse).is_err());
     let mut records = imij::science::ScienceRecords::from_metadata(&info, &metadata).unwrap();
     records.calibration[0].mask_plane = Some(1);
     records.write_metadata(&info, &mut metadata).unwrap();
