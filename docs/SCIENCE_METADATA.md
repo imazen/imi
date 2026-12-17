@@ -90,6 +90,61 @@ records. The record types are `#[non_exhaustive]` with public fields and a
 `Default` or `new` constructor. `ChannelCalibration::physical` and
 `is_missing`, and `Axes::to_physical`, implement the formulas below.
 
+### Checked physical Float32 rasters
+
+Use `imij::science::RasterF32Source` and `RasterF32Reader` for a standalone
+V4 scalar band with explicit physical semantics. Supply tightly packed
+Float32 values, a nonempty unit such as `"m"`, `"K"` or `"1"`, and an optional
+effective per-cell validity mask. Without a mask, every value must be finite.
+With a mask, each true value must be finite and each false value is ignored.
+
+```rust
+use how_far::NoPulse;
+use imij::{At, Error, ImiEncoderConfig, Limits};
+use imij::science::{RasterF32Reader, RasterF32Source};
+
+fn elevation() -> Result<(), At<Error>> {
+    let file = RasterF32Source::new(2, 2, &[10.02, 10.07, 0.0, 0.0], "m")?
+        .with_validity(&[true, true, true, false])?
+        .with_max_error(0.01)?
+        .encode(&ImiEncoderConfig::lossless(), &NoPulse)?;
+    let mut reader = RasterF32Reader::open(&file, Limits::DEFAULT, &NoPulse)?;
+    let raster = reader.read_all(1, &NoPulse)?;
+    assert_eq!(raster.metadata().unit(), "m");
+    assert_eq!(raster.validity().collect::<Vec<_>>(), [true, true, true, false]);
+    Ok(())
+}
+```
+
+Exact is the default and preserves all valid Float32 bits, including signed
+zero. A positive bound is an absolute error in the supplied unit, measured
+against each valid input Float32 **after** reconstruction and rounding back
+to Float32. The writer may store an exact Float32 raster when an integer
+grid cannot satisfy the bound. Positive error bounds apply to numeric
+values, so an integer grid can change a zero's sign. Invalid cells have a
+canonical NaN in the returned values and a false validity flag. The reader
+validates the declarations and the samples it returns. Verifying a writer's
+declared tolerance independently requires the original values.
+
+A crop keeps its origin and the original units and optional `Axes`. Supply
+`with_axes` for base-grid registration. The API encodes one physical Float32
+band and reads its base level. Apply external scale and offset before passing
+in physical values. The API validates unit labels as text. The caller is
+responsible for choosing the correct physical units, CRS, datum, and source
+precision, including any error introduced when converting inputs to Float32.
+Use exact native integer storage for QA bitfields, class labels, and packed
+counts that must survive storage unchanged.
+
+The profile uses existing V4 exact pixel coding and optional science records.
+Its unnamed-instance `sMDT` record with schema `imij-raster-f32/1` contains
+one CBOR binary64 item, a byte `0xfb` followed by the big-endian finite
+nonnegative absolute error. The single `cALB` entry specifies the unit.
+Stored Float32 is already physical and marks the canonical NaN missing.
+Stored U16/U32 reserves code zero for missing cells and uses positive slope
+and finite offset. Reconstruct valid codes with binary64 multiply followed
+by binary64 add, then round to Float32. Native IMI decode returns the stored
+samples. Use the scientific reader for physical values and effective validity.
+
 ## Semantics in one paragraph each
 
 **Calibration.** `physical = slope * stored + offset` in binary64, with
@@ -284,10 +339,14 @@ affine = [ GT5  GT4  GT3 ]     northing = GT3 + row * GT5 + col * GT4
          [ GT2  GT1  GT0 ]     easting  = GT0 + row * GT2 + col * GT1
 ```
 
-In a GeoTIFF `RasterPixelIsPoint` file the first pixel value sits at raster
-point (0, 0) ([OGC 19-008r4](https://docs.ogc.org/is/19-008r4/19-008r4.html),
-raster space), so its transform applies to integer indices as given, with
-pixel-is-area clear. Per-band GDAL scale, offset, unit and
+For `RasterPixelIsPoint`, a transform read directly from the GeoTIFF tags
+locates the sample at integer indices. With GDAL's corner-based
+`GetGeoTransform`, evaluate it at `(col + 0.5, row + 0.5)` when writing
+IMI point coordinates. Add `(GT1 + GT2) / 2` to the east origin and
+`(GT4 + GT5) / 2` to the north origin, with pixel-is-area clear.
+[GeoTIFF raster space](https://docs.ogc.org/is/19-008r4/19-008r4.html)
+and [GDAL RFC 33](https://gdal.org/en/stable/development/rfc/rfc33_gtiff_pixelispoint.html)
+define the two conventions. Per-band GDAL scale, offset, unit and
 nodata fill one `cALB` entry per channel; the `GDAL_NODATA` tag holds one
 value for all bands, so repeat it in every entry. A GDAL mask band (zero for
 nodata, nonzero for valid data:

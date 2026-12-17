@@ -78,6 +78,10 @@ pub(crate) const PLANE_SET_MIME: &str = "application/x.imij-science";
 pub(crate) const PLANE_SET_NAME: &str = "imij.science";
 
 mod cbor;
+mod raster;
+#[cfg(feature = "encode")]
+pub use raster::RasterF32Source;
+pub use raster::{RasterF32, RasterF32Metadata, RasterF32Reader};
 pub(crate) mod wire;
 
 pub use cbor::{CborEvent, CborLimits, CborMapBuilder, CborReader, CborWriter, cmp_cbor_key};
