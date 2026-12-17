@@ -127,7 +127,7 @@ validates the declarations and the samples it returns. Verifying a writer's
 declared tolerance independently requires the original values.
 
 A crop keeps its origin and the original units and optional `Axes`. Supply
-`with_axes` for base-grid registration. The API encodes one physical Float32
+`with_axes` with one base `AxisLevel` for grid registration. The API encodes one physical Float32
 band and reads its base level. Apply external scale and offset before passing
 in physical values. The API validates unit labels as text. The caller is
 responsible for choosing the correct physical units, CRS, datum, and source
@@ -351,8 +351,16 @@ nodata fill one `cALB` entry per channel; the `GDAL_NODATA` tag holds one
 value for all bands, so repeat it in every entry. A GDAL mask band (zero for
 nodata, nonzero for valid data:
 [RFC 15](https://gdal.org/en/stable/development/rfc/rfc15_nodatabitmask.html))
-becomes a mask plane. The CRS goes into
-`sMDT` `wkt2` (an EPSG code as its WKT2 text).
+becomes a mask plane. Store the CRS as WKT2 text in `sMDT` `wkt2`.
+
+For the checked Float32 API, resolve the effective validity from the
+individual band's mask before converting its samples. A valid pixel can
+have the same stored value as a nodata tag when an explicit mask takes
+precedence. GDAL's `RasterIO` returns the stored samples. Apply the band's
+scale and offset once to obtain the physical inputs for the API.
+[GDAL mask rules](https://gdal.org/en/stable/development/rfc/rfc15_nodatabitmask.html)
+and [GDAL band calibration](https://gdal.org/en/stable/doxygen/classGDALRasterBand.html#details)
+describe these operations.
 
 ### OME-TIFF / OME-XML
 

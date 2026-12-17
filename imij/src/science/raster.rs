@@ -1,15 +1,17 @@
 //! A checked, standalone scientific raster in physical Float32 units.
 use alloc::{string::String, sync::Arc, vec::Vec};
 
-use super::{Axes, ChannelCalibration, ScienceRecords, StructuredFormat, StructuredMetadata};
+use super::{Axes, ChannelCalibration, ScienceRecords, StructuredFormat};
 use crate::decode_resources::{DecodePolicy, DecodeSession};
 use crate::planes::{Rect, SliceReader};
 use crate::region::RegionReader;
-use crate::{At, Channels, Error, Feature, ImageInfo, Limits, SampleType};
+use crate::{At, Channels, Error, Feature, Limits, SampleType};
 use how_far::Pulse;
 
 #[cfg(feature = "encode")]
-use crate::{FloatQuantization, ImageRef, ImiEncoderConfig, Metadata};
+use super::StructuredMetadata;
+#[cfg(feature = "encode")]
+use crate::{FloatQuantization, ImageInfo, ImageRef, ImiEncoderConfig, Metadata};
 
 const SCHEMA: &str = "imij-raster-f32/1";
 const MISSING: f32 = f32::from_bits(0x7fc0_0000);
@@ -32,7 +34,7 @@ fn valid_unit(unit: &str) -> bool {
 }
 
 fn valid_axes(axes: &Axes) -> bool {
-    axes.levels.len() <= 1
+    axes.levels.len() == 1
         && axes.downsampling.is_none()
         && axes.axes.iter().all(|axis| {
             matches!(
@@ -227,7 +229,13 @@ impl<'a> RasterF32Source<'a> {
             );
         }
         let mut bytes = byte_buffer(self.samples.len(), 4)?;
-        for (i, (slot, value)) in bytes.chunks_exact_mut(4).zip(values).enumerate() {
+        for (i, (slot, value)) in bytes
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(values)
+            .enumerate()
+        {
             if i % 4096 == 0 {
                 cancelled(pulse)?;
             }
@@ -554,16 +562,6 @@ impl RasterF32 {
     }
 }
 
-#[cfg(all(test, feature = "encode"))]
-mod tests {
-    use super::within_bound;
-
-    #[test]
-    fn check_the_exact_error_when_the_difference_rounds_to_the_bound() {
-        assert!(!within_bound(1.0, -f32::MIN_POSITIVE, 1.0));
-        assert!(within_bound(1.0, f32::MIN_POSITIVE, 1.0));
-        assert!(!within_bound(-1.0, f32::MIN_POSITIVE, 1.0));
-        assert!(within_bound(-1.0, -f32::MIN_POSITIVE, 1.0));
-        assert!(within_bound(-1.0, 0.0, 1.0));
-    }
-}
+#[cfg(all(test, feature = "encode", feature = "extended"))]
+#[path = "raster_tests.rs"]
+mod tests;

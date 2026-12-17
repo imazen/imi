@@ -1,5 +1,5 @@
-#![cfg(all(feature = "encode", feature = "extended"))]
-
+use crate as imij;
+use alloc::vec::Vec;
 use how_far::NoPulse;
 use imij::planes::Rect;
 use imij::science::{
@@ -41,7 +41,7 @@ fn exact_float32_preserves_bits_and_explicit_validity() {
     for (i, (value, native)) in raster
         .values()
         .iter()
-        .zip(native.chunks_exact(4))
+        .zip(native.as_chunks::<4>().0)
         .enumerate()
     {
         let expected = if mask[i] {
@@ -50,7 +50,7 @@ fn exact_float32_preserves_bits_and_explicit_validity() {
             0x7fc0_0000
         };
         assert_eq!(value.to_bits(), expected);
-        assert_eq!(u32::from_ne_bytes(native.try_into().unwrap()), expected);
+        assert_eq!(u32::from_ne_bytes(*native), expected);
     }
 }
 
@@ -92,8 +92,8 @@ fn calibrated_bounds_mask_and_crops_match_under_each_worker_count() {
     assert_eq!(reader.metadata().max_error(), tolerance);
     let full = reader.read_all(1, &NoPulse).unwrap();
     assert_eq!(full.validity().collect::<Vec<_>>(), valid);
-    for (i, stored) in bytes.chunks_exact(2).enumerate() {
-        let code = u16::from_ne_bytes(stored.try_into().unwrap());
+    for (i, stored) in bytes.as_chunks::<2>().0.iter().enumerate() {
+        let code = u16::from_ne_bytes(*stored);
         assert_eq!(code != 0, valid[i]);
         if valid[i] {
             let expected = (f64::from(code) * c.slope + c.offset) as f32;
@@ -107,8 +107,10 @@ fn calibrated_bounds_mask_and_crops_match_under_each_worker_count() {
         let crop = reader.read(rect, workers, &NoPulse).unwrap();
         assert_eq!(crop.rect(), rect);
         assert_eq!(crop.metadata().unit(), "m");
-        assert_eq!(crop.metadata().axes(), Some(&axes));
-        for (y, row) in crop.values().chunks_exact(97).enumerate() {
+        let map = crop.metadata().axes().unwrap();
+        let origin = [f64::from(crop.rect().x()), f64::from(crop.rect().y())];
+        assert_eq!(map.to_physical(0, &origin).unwrap(), [122.5, 176.5]);
+        for (y, row) in crop.values().as_chunks::<97>().0.iter().enumerate() {
             let start = (8 + y) * width as usize + 11;
             for (actual, expected) in row.iter().zip(&full.values()[start..start + row.len()]) {
                 assert_eq!(actual.to_bits(), expected.to_bits());
@@ -176,4 +178,36 @@ fn rejects_malformed_declarations_and_misuse() {
         .read(Rect::new(u32::MAX, 0, 2, 2), 1, &NoPulse)
         .unwrap_err();
     assert!(matches!(error.error(), Error::InvalidInput(_)));
+}
+
+#[test]
+fn check_the_exact_error_when_the_difference_rounds_to_the_bound() {
+    use super::within_bound;
+    assert!(!within_bound(1.0, -f32::MIN_POSITIVE, 1.0));
+    assert!(within_bound(1.0, f32::MIN_POSITIVE, 1.0));
+    assert!(!within_bound(-1.0, f32::MIN_POSITIVE, 1.0));
+    assert!(within_bound(-1.0, -f32::MIN_POSITIVE, 1.0));
+    assert!(within_bound(-1.0, 0.0, 1.0));
+}
+
+#[test]
+fn an_overflowing_physical_calibration_fails_on_read() {
+    let file = RasterF32Source::new(2, 1, &[0.0, 1.0], "K")
+        .unwrap()
+        .with_max_error(0.1)
+        .unwrap()
+        .encode(&config(), &NoPulse)
+        .unwrap();
+    let (info, data) = imij::decode(&file).unwrap();
+    let (_, mut metadata) = imij::probe(&file).unwrap();
+    let mut records = imij::science::ScienceRecords::from_metadata(&info, &metadata).unwrap();
+    records.calibration[0].slope = f64::MAX;
+    records.calibration[0].offset = f64::MAX;
+    records.write_metadata(&info, &mut metadata).unwrap();
+    let file = config()
+        .encode_samples(imij::ImageRef::packed(&data, &info), &metadata)
+        .unwrap();
+    let mut reader = RasterF32Reader::open(&file, Limits::DEFAULT, &NoPulse).unwrap();
+    let error = reader.read_all(1, &NoPulse).unwrap_err();
+    assert!(matches!(error.error(), Error::Corrupt(_)));
 }

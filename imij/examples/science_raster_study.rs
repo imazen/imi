@@ -51,8 +51,8 @@ fn main() {
         .chunks_exact(width as usize * 4)
         .skip(y as usize)
         .take(h as usize)
-        .flat_map(|row| row[x as usize * 4..(x + w) as usize * 4].chunks_exact(4))
-        .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+        .flat_map(|row| row[x as usize * 4..(x + w) as usize * 4].as_chunks::<4>().0)
+        .map(|b| f32::from_le_bytes(*b))
         .collect::<Vec<_>>();
     let valid: Vec<_> = values.iter().map(|x| !x.is_nan()).collect();
     let cells = values.len();
@@ -194,5 +194,5 @@ fn main() {
             }
         });
     });
-    report.save(&output.join("timing.json")).unwrap();
+    report.save(output.join("timing.json")).unwrap();
 }

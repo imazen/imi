@@ -237,17 +237,18 @@ for f16) after the 64-bit samples; the payload would not change, only
 `v1::head_profiles` (which profile a file using map 8 lists) and the SPEC
 text.
 
-## Error-bounded floats (the LERC-parity recipe)
+## Error-bounded floats
 
-Near-lossless coding rejects floats, and Scientific needs no float payload
-for them: quantize the floats to integers with a declared step and offset,
-then code the integers losslessly or near-lossless. This is the FITS and CF
-practice (`BSCALE`/`BZERO`, `scale_factor`/`add_offset`) and what LERC does
-inside its own format with `MaxZError`. `imij::FloatQuantization` does it with
-the bound checked; the result decodes with any IMI decoder, and the
-calibration that turns the integers back into values travels in PR #3's `cALB`
-record (branch `science-records`, not merged yet: until then, carry slope,
-offset and valid minimum yourself).
+For a standalone scientific Float32 band, use the
+[checked physical raster API](SCIENCE_METADATA.md#checked-physical-float32-rasters).
+It keeps the effective validity, checks the error after rounding to Float32,
+and returns physical values with their units and grid.
+
+The lower-level `imij::FloatQuantization` produces an integer grid and checks
+its binary64 reconstruction against the input. The integer samples may be
+coded losslessly or with a chosen integer error bound. The corresponding
+`cALB` record carries the slope, offset, and valid minimum. Applications that
+use this helper manage metadata and any final output rounding explicitly.
 
 ```rust
 use imij::{Channels, FloatQuantization, ImageInfo, ImageRef, ImiEncoderConfig, Metadata};
