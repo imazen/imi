@@ -120,3 +120,49 @@ size, raw integer grid size and ideal fixed-width packed size. It checks
 each physical reconstruction against the source and checks stored and
 delivered parity across presets and workers. The four output files and
 integer grid allow independent level-3 Zstd sizing and V4 inventory inspection.
+
+## Float32 optimization follow-up
+
+At effort 2, three shifts of the nearly maximal grid saved at most 0.50%
+across 14 weather and terrain cases and four presets. Every finer grid
+that maximized horizontal runs was larger. Clamping a local median
+predictor into each finer grid's allowed interval won up to 2.90% on
+some Fastest cases and lost up to 16.94% overall. Native Float32
+power-of-two rounding and per-sample mantissa rounding both lost on
+all 68 looser-bound preset comparisons, including precipitation and
+column water vapor. Each candidate passed the Float32 bound and mask
+oracle. The coarsest verified uniform grid stays the ordinary default.
+
+The tight-bound case benefits from trying native Float32. When the
+bound is below the minimum neighboring Float32 spacing in a one-sided
+value range and the grid needs U32, positive effort compares both
+complete files. The selected file is at most the grid's size and
+preserves every valid value. The writer holds the first encoded
+candidate while it encodes the second. The candidate source is
+`fd486bd` over `4327c63`.
+
+| Tight bound and preset | Grid bytes | Selected bytes |
+|---|---:|---:|
+| Sea t12, 0.00001 K, Balanced 2 | 1,036,435 | 720,409 |
+| Sea t12, 0.00001 K, Fastest 2 | 1,492,630 | 1,351,663 |
+| Sea t12, 0.00001 K, Balanced 7.5 | 1,029,079 | 716,096 |
+| Rockies, 0.0001 m, Balanced 2 | 6,878,041 | 6,732,998 |
+
+The effort-2 Balanced sea encode went 219 → 439 ms on Ryzen and
+69 → 138 ms on Apple M6 in 24 paired rounds. The effort-zero path
+skips the size competition. The ordinary-bound sea and Rockies
+controls retained identical encoded bytes on each of the four presets.
+
+Paired physical reads kept every output bit on ten files. Median speed ratios
+at 1 / 2 / 4 / 8 workers follow. Ryzen used three shuffled link layouts.
+
+| Stored signal | Ryzen 7900X | Apple M6 |
+|---|---|---|
+| Exact Float32 | 1.14 / 1.18 / 1.25 / 1.25× | 1.09 / 1.11 / 1.13 / 1.15× |
+| Balanced grid | 1.42 / 1.65 / 1.88 / 2.13× | 1.23 / 1.42 / 1.69 / 1.95× |
+| Fastest grid | 2.36 / 2.58 / 2.57 / 2.53× | 2.70 / 3.05 / 3.01 / 3.01× |
+
+The final Ryzen matrix flagged 1 of 720 rounds. Exact air reached 0.92× at one worker and
+0.85× at four on different layouts. Earlier trials also had isolated slow cells.
+Apple M6 used unrestricted placement. Its sea Fastest A/A was 0.912× in the final
+matrix and 1.000× in a retry on the earlier build of the same reader.
