@@ -357,33 +357,25 @@ record identifies their media type and digest. Indexed sequence locators
 select one item and return native samples with their layout. Use original
 color interpretation when preparing metric inputs.
 
-**Download entry** retrieves the original file by offset and length and verifies
-its archive digest. A sequence occupies one entry. Its primary image shares
-the outer file, and later pages may depend on earlier pixels. For one image,
-choose **Save reference PNG** or **Save distorted PNG** in the pair view, or
-**Save first image as PNG** on an IMI entry. The equivalent
-`await client.png(asset)` returns PNG bytes.
+**Download entry** retrieves the original file and verifies its archive digest.
+In a pair, **Download reference** and **Download distorted** save the original
+file for a whole entry and a standalone lossless image for a selected sequence
+page. The equivalent `await client.exact(asset)` returns `bytes` and, for an
+encoded page, its `extension` (`png` or `imi`). A standalone IMI entry also
+offers **Save first image as PNG** through `client.png(asset)`.
 
-The archive worker uses zenpng with fast, lossless compression and no
-quantization. It preserves full-width 8- and 16-bit gray, RGB and straight
-RGBA samples, including RGB at zero alpha. It carries standard CICP or, when
-unspecified, the source ICC profile if present. PNG export fails if a required
-profile lookup exceeds its budget, or if the sample layout or parametric
-color description would need conversion. It does not copy other metadata. To run the PNG round-trip and refusal tests,
-use `cargo test --locked --features archive-png --lib` in `crate/`.
+The archive worker uses zenpng for full-width 8- and 16-bit gray, RGB and
+straight RGBA with PNG-compatible color signaling. Sample values are preserved,
+including RGB at zero alpha. Standard CICP goes into `cICP`. An authoritative
+ICC profile goes into `iCCP`. Layouts requiring native IMI, including floating
+point, narrower significant-bit grids and parametric CICP, use the lossless
+IMI encoder. The exported image carries its active color description. The
+export focuses on stored samples and color signaling.
 
-The original download buttons call `client.exact(asset)`. For indexed
-sequence items **Download reference samples** and **Download distorted samples**
-save raw samples and a JSON layout. When the selected item relies on an ICC
-profile, the JSON names a separate `.icc` download. Standard and parametric CICP take precedence
-over an attached profile. The download preserves sample values without a
-color transform. Use `exact` for each asset if you need its profile.
-A primary image with unspecified CICP can have a profile after the sequence's
-frame chunks. For indexed primary images awaiting profile discovery, the
-browser obtains the verified pixels first and uses the remaining range budget
-for the lookup. A layout with no applicable profile records `"iccStatus": "absent"`.
-If the lookup reaches its limit, the layout records `"iccStatus": "unavailable"`
-and the exact pixels are still available for download.
+Primary sequence reads use bounded read-ahead for trailing chunks. The worker
+reports an error if verification or profile discovery exceeds its range budget.
+Run the encoder tests with `cargo test --locked --features archive-png --lib`
+in `crate/`.
 
 ### Qualification
 
