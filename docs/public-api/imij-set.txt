@@ -218,6 +218,7 @@ pub fn imij_set::Writer<W>::insert_with_stop<R: alloc::io::read::Read>(&mut self
 pub fn imij_set::Writer<W>::new(W) -> Self
 pub fn imij_set::Writer<W>::with_hash_algorithm(self, imij::hash::HashAlgorithm) -> imij_set::SetResult<Self>
 pub fn imij_set::Writer<W>::with_index_placement(self, imij_set::IndexPlacement) -> imij_set::SetResult<Self>
+pub fn imij_set::Writer<W>::with_packed_index(self, bool) -> imij_set::SetResult<Self>
 impl<W: core::io::write::Write> imij_set::Writer<W>
 pub fn imij_set::Writer<W>::insert_sequence_index(&mut self, u64, &[u8], &imij::Limits) -> imij_set::SetResult<imij_set::SequenceIndexRef>
 pub const imij_set::CATALOG_KEY: u64

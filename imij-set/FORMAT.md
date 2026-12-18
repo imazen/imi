@@ -73,41 +73,41 @@ and may be torn in a failed write.
 
 ## Index pages
 
-Every page starts with kind u8 (0 basic leaf, 1 legacy branch, 2 metadata leaf,
-3 dictionary leaf, 4 dimension-bounded branch, 5 dimension/CICP-bounded branch,
-6 dimension/CICP/filename-bounded branch, 7 governed metadata leaf), level u8, count u16.
-Pages are at most 65,536 bytes. A parent records the full page digest.
-Branch pages have 1..128 children, leaf pages 0..256 entries (an empty leaf
-is the empty segment root). Children have strictly increasing maximum keys.
-All child page ranges end before their parent.
+A direct page starts with kind u8, level u8, and count u16. A stored page is
+either a direct page or a [packed index page](#packed-index-pages).
+The parent addresses and verifies the stored page bytes. Branches contain
+1..128 children with strictly increasing maximum keys. Leaves are level 0 and contain 0..256 entries. Only the empty segment root may have zero entries.
 
-A branch child is three u64 values, maximum key, page offset, page length,
-then the page digest at the algorithm's width. Its level is the parent level
-minus one. Writers build pages bottom-up
-with at most 127 pending child descriptors per level. No all-entry directory
-or all-page-offset vector is required.
+### Branch child descriptors
 
-Kind 4 appends four u32 values to each child descriptor (24 bytes plus the
-digest): minimum and
-maximum declared width, then minimum and maximum declared height. Bounds include
-zero for opaque/unknown entries and cover every descendant entry. Kind 5 adds
-two more u32 values to each child descriptor: minimum and maximum declared CICP
-key. Key zero means absent CICP; a present value is one plus the little-endian
-u32 formed from primaries, transfer, matrix and full-range 0/1 bytes. This key
-is an index ordering, not a new color code or image authority. Kind 6 adds two
-big-endian u128 values to each child descriptor: minimum and maximum filename
-keys. A key is the first 16 bytes of the UTF-8 filename, zero-padded on the
-right; absent filename has key zero. Valid filenames contain no NUL, so the
-absent key cannot collide with one. Different filenames may share a prefix key;
-leaves always compare the complete filename. Kind 6 descriptors are 80 bytes
-plus the digest (96 with XXH3-128).
-New writers emit kind 6 branch pages, including when all entries omit CICP or
-filenames; kinds 1, 4 and 5 remain readable. The footer and leaf grammar are
-unchanged. A fetched child checks advertised bounds against its actual leaf
-entries or descendants with matching declarations. A
-query may skip a disjoint child without fetching it, so skipped pages are not
-fully verified by that query. A complete listing still visits and validates
-every index page.
+Each child starts with maximum key, stored page offset, and stored page
+length (three u64 values), then the digest of those bytes at its full
+algorithm width. The child level is the parent level minus one. The child
+range ends before the parent. Across every child in a page, the kind selects
+the same cumulative suffix:
+
+| Kind | Dimension bounds | CICP bounds | Filename bounds | Bytes per child before digest width |
+|---|---|---|---|---|
+| 1 | — | — | — | 24 |
+| 4 | 4 × u32 | — | — | 40 |
+| 5 | 4 × u32 | 2 × u32 | — | 48 |
+| 6 | 4 × u32 | 2 × u32 | 2 × big-endian u128 | 80 |
+
+Dimension bounds store width min/max, then height min/max, including zero
+for opaque/unknown entries. The CICP key is zero when absent, otherwise one
+plus the little-endian u32 made from primaries, transfer, matrix and
+full-range 0/1 bytes. A filename key is the first 16 bytes of the UTF-8
+filename, right-padded with zeros. Absent filenames have key zero. Filenames
+contain no NUL. A leaf comparison uses the complete filename even when
+prefix keys collide.
+
+New writers use kind 6. Readers support all four kinds. A fetched child
+must match the bounds it advertises for its entries or descendants with
+matching declarations. A query may skip a disjoint child based on the
+branch descriptor. A complete listing validates every page. Writers build
+bottom-up with at most 127 pending child descriptors per level.
+
+### Leaf columns
 
 A basic leaf begins with six unsigned LEB128 column lengths, followed by the six
 columns. Each column has exactly `count` values, with no trailing bytes:
@@ -159,6 +159,25 @@ precedes range conversion/allocation. The page-size, level and count bounds
 apply before entry allocation. Full scans verify the segment entry count, key order and cross-leaf blob
 order/nonoverlap. Each fetched child page must match its advertised maximum;
 point lookup verifies the pages it traverses.
+
+### Packed index pages
+
+A packed page is byte `08` followed by one [byte pack](../docs/BYTE_PACK.md)
+using method 3. Its output is a complete direct page of kind 0..7, including
+its kind, level and count. Packed pages have no other header or trailer.
+Both stored length and decoded length are at most 65,536 bytes. The stored
+length includes byte `08`. Recursively packed pages are invalid.
+
+Use the stored range and digest in the parent descriptor or footer. Check
+that range and digest before reading the pack header or expanding bytes.
+The decoded page must pass the same kind, level, count, bounds and ordering
+checks as a direct page. Child offsets and blob offsets remain absolute from
+the start of the archive. Each packed page can be fetched and expanded
+independently, including at the root and across append generations.
+
+The writer's packed-index option only emits this form when it shrinks the
+whole stored page. Direct pages can coexist with packed pages. Readers that
+predate kind 8 reject it. Writers default to direct pages.
 
 ## Governed held-out scopes
 
@@ -300,19 +319,21 @@ bit. Entries without it keep their existing bytes.
 Replacing the index key with different length/digest makes the old reference
 fail. Compaction copies both entries and the reference unchanged.
 
-The blob has a 96-byte header: `IMIJSEQ` followed by version byte 3, 4, or 5,
-image-file length
-(u64), the index digest algorithm id and the image digest algorithm id (one
-byte each), reference digest suffix capacity (one byte), five zero bytes,
-the image-file digest in a 32-byte slot,
-positive image count (u64), then the header digest slot: the index algorithm's
-digest of the preceding 64 bytes. Versions 3 and 4 use zero suffix capacity.
-Version 5 uses 32 or 96 bytes per record, enough for a 64- or 128-byte
-reference digest. Length is exactly `96 + (96 + suffix_capacity) * count`,
-with checked arithmetic. The encoded image length and digest slot are checked
-against the expected length and complete digest of the image entry.
-(Version 1 and 2 blobs, with 48- and 96-byte records, are rejected and
-rebuilt; 2026-10-25.)
+The 96-byte header contains `IMIJSEQ` and its version byte, image-file
+length (u64), index digest algorithm ID (u8), image digest algorithm ID (u8),
+reference digest suffix capacity (u8), five zero bytes, image digest in a
+32-byte slot, positive image count (u64), and a 32-byte digest slot for the
+preceding 64 bytes. Check the image length and digest slot against the
+expected length and complete digest of the bound image entry.
+
+| Version | First u64 of each row | Suffix capacity | Row bytes |
+|---|---|---:|---:|
+| 3 | Nested image offset | 0 | 96 |
+| 4 | `fRAM` offset | 0 | 96 |
+| 5 | `fRAM` offset | 32 or 96 | 128 or 192 |
+
+The total blob length is exactly `96 + row_bytes * count` with checked
+arithmetic. Rebuild obsolete versions 1 and 2 before opening.
 
 Each record contains:
 
@@ -330,7 +351,7 @@ Each record contains:
 Writers use version 4 when reference digests fit the 32-byte slot and
 version 5 when any reference digest needs a suffix. The primary record covers the entire image file,
 has prefix length zero and is independent. Empty legacy updates also have
-prefix length zero. A nonempty version 4 nested record has a positive prefix
+prefix length zero. A nonempty version 4 or 5 nested record has a positive prefix
 length. The nested offset is computed with checked addition. Other
 nonempty ranges must lie within that file. Empty records require an earlier
 reference and zero length. Reference hashes require a reference; every reference
@@ -360,7 +381,7 @@ decoded reference. It fails when the caller disables checksum verification
 or a declared cSUM cannot be verified. These checks cover the selected spans
 and rasters. Full archive blob digest verification remains a separate operation.
 The selected nested file immediately follows its own `fRAM` controls. Their
-prefix is capped at 64 KiB by the selective reader. In version 4 the absolute
+prefix is capped at 64 KiB by the selective reader. In versions 4 and 5 the absolute
 offset skips ancillary chunks between items. A version 3 index uses the
 previous nested extent's end or the primary end and consequently needs
 adjacent items. The prefix length ends before the nested file. The reader

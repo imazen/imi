@@ -16,7 +16,7 @@ versions. They are not all new V4 wire records.
 | imij-set footer and paged index | Inside the archive; archive grammar | Committed generations, numeric keys, blob offsets/lengths/digests, item metadata and branch pruning. A standard Reader can use these without the web demo's flat sidecar. |
 | Native image planes/levels, `pIDX` / `sLOC` | Inside `.imi`; existing image extension | Independently typed/coded multiresolution levels and tiled ROI through PlaneSetReader. Current viewer does not expose this native route. |
 | Flat pyramid catalog, `IMIJPAT` version 1 | Optional archive entry at key 0; defined archive payload | Level dimensions, tile dimensions, raster/Morton ordering and key bases. The native implementation supports it; the current viewer's `kind=tiles` route uses a different external map. |
-| Sequence seek blob, `IMIJSEQ` version 3 | Ordinary archive blob, bound through `imij.sequence-index` metadata | Nested image offsets, earlier-image dependencies and digest bindings for selected access to a shared-reference sequence. It is part of the defined archive ecosystem, not a required loose HTTP sidecar. |
+| Sequence seek blob, `IMIJSEQ` versions 3–5 | Ordinary archive blob, bound through `imij.sequence-index` metadata | Item offsets, earlier-image dependencies and digest bindings for selected reads. Versions 4 and 5 address each `fRAM` directly. Version 5 retains wide reference digests. |
 
 See [image grammar](../SPEC_V4.md), [archive grammar](../imij-set/FORMAT.md),
 [native pyramid implementation](../imij-set/src/pyramid.rs) and

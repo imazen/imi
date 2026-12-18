@@ -984,7 +984,14 @@ fn validate_page(
     {
         return Err(bad("index page bounds/checksum"));
     }
-    page_header(bytes, level)?;
+    let expanded;
+    let bytes = if bytes[0] == PACKED_PAGE {
+        expanded = imij::byte_pack::unpack_minlz(&bytes[1..], MAX_PAGE)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        &expanded[..]
+    } else {
+        bytes
+    };
     let (actual, bounds, cicp_bounds, filename_bounds, page) = if level == 0 {
         let entries = entries(bytes, node.offset, algo)?;
         (
@@ -1370,6 +1377,68 @@ impl<S: ReadAt> ReadAt for EntrySource<'_, S> {
 mod structural_tests {
     use super::*;
     use imij::planes::SliceReader;
+
+    #[test]
+    fn packed_page_requires_one_bounded_direct_page() {
+        let algorithm = HashAlgorithm::DEFAULT;
+        let mut packer = imij::byte_pack::MinlzPacker::default();
+        let pack = |packer: &mut imij::byte_pack::MinlzPacker, page: &[u8]| {
+            let mut bytes = vec![PACKED_PAGE];
+            bytes.extend(packer.pack(page).unwrap().unwrap());
+            bytes
+        };
+        let wrapped = |bytes: &[u8], level| {
+            validate_page(
+                bytes,
+                Node {
+                    max: None,
+                    offset: 0,
+                    len: bytes.len() as u64,
+                    hash: algorithm.digest(bytes).into(),
+                    bounds: None,
+                    cicp_bounds: None,
+                    filename_bounds: None,
+                },
+                level,
+                MAX_PAGE as u64,
+                algorithm,
+            )
+        };
+        let entries = (0..256)
+            .map(|key| Entry {
+                owner: None,
+                key,
+                offset: 0,
+                length: 0,
+                head: 0,
+                checksum: algorithm.digest(b""),
+                summary: Summary::default(),
+                metadata: crate::EntryMetadata::default(),
+            })
+            .collect::<Vec<_>>();
+        let page = leaf(&entries);
+        let valid = pack(&mut packer, &page);
+        assert!(matches!(wrapped(&valid, 0), Ok(Page::Leaf(v)) if v.len() == 256));
+        assert!(wrapped(&valid, 1).is_err());
+
+        let mut wrong_method = valid.clone();
+        wrong_method[1] = 0;
+        let mut wrong_length = valid.clone();
+        wrong_length[2] ^= 1;
+        let mut trailing = valid.clone();
+        trailing.push(0);
+        let mut nested = valid;
+        nested.resize(1024, 0);
+        for bad in [
+            wrong_method,
+            wrong_length,
+            trailing,
+            pack(&mut packer, &nested),
+            pack(&mut packer, &vec![0; MAX_PAGE + 1]),
+        ] {
+            assert!(wrapped(&bad, 0).is_err());
+        }
+    }
 
     // Deliberately invalid index structures, with valid hashes at every layer.
     fn archive(wrong_max: bool, overlap: bool, branch_kind: u8) -> Vec<u8> {

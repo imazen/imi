@@ -1216,10 +1216,11 @@ v2 records can share a schema. IDs defined here:
 | `dicom-json` | JSON | a DICOM JSON Model object (PS3.18 F.2) |
 | `wkt2` | text | an OGC WKT2 coordinate reference system |
 
-Other ids are application-defined. The body is never interpreted by the
-codec. `sMDT` carries its own pack record instead of using `mCMP`, because
-decoders reject `mCMP` chunks whose inner identity is not `iCCP`, `eXIf`
-or `xMPp` (docs/METADATA_COMPRESSION.md).
+Other ids are application-defined. Decode the body using
+[byte pack methods 0, 1 or 2](docs/BYTE_PACK.md) and the caller's metadata
+limits. The application interprets the decoded body according to its schema.
+The separate [`mCMP` wrapper](docs/METADATA_COMPRESSION.md) permits only
+the original chunk identities `iCCP`, `eXIf` and `xMPp`.
 
 The opt-in deterministic CBOR event reader accepts one [RFC 8949 core
 deterministic](https://www.rfc-editor.org/rfc/rfc8949.html#section-4.2.1) value.
@@ -2909,8 +2910,9 @@ extensions and unknown odd ids `Unsupported`. The 37-byte `sLOC` footer is
 end-anchored and keeps its fixed layout, `PSET` and version bytes
 included. Ordinary primary decoders skip these ancillary chunks; indexed
 readers validate the requested records.
-[Metadata compression](docs/METADATA_COMPRESSION.md) specifies `mCMP` and the
-seeded pack record shared by metadata and plane directories. Neither extension
+[Metadata compression](docs/METADATA_COMPRESSION.md) specifies `mCMP`.
+[Bounded byte packing](docs/BYTE_PACK.md) defines the shared pack envelope,
+method IDs and codec profiles for metadata, directories and archive pages. Neither extension
 changes native image entropy or existing encoder defaults.
 
 ## Explicit source precision (2026-10-04)
@@ -2971,7 +2973,7 @@ normative; their decoding behavior is.
 | artifact | xxh3-128 | what it fixes |
 |---|---|---|
 | `imij/src/seeds/bank1.bin` | 705599fa656da80b0ff01dc1caa1ce2e | seed bank 1 ("Seed tables") |
-| `metadata_pack::SEED` (`imij/src/metadata_pack.rs`, 1,163 bytes) | eda1afab24fe358f0e9e04fd3d83ea76 | the `mCMP` seed ([Metadata compression](docs/METADATA_COMPRESSION.md)) |
+| `metadata_pack::SEED` (`imij/src/metadata_pack.rs`, 1,163 bytes) | eda1afab24fe358f0e9e04fd3d83ea76 | the method 1 seed ([Bounded byte packing](docs/BYTE_PACK.md)) |
 | `srgb_table::SRGB8_LOG` (`imij/src/lossy/srgb_table.rs`, 6,657 bytes) | fe64e8423205538f29a5f57d7d632f01 | linear light to 8-bit sRGB output (LOSSY.md "Output") |
 | `Transfer::Srgb.table()` (`imij/src/lossy/transfer.rs`, 5,633 f32) | 7ef8bcc45320ed55617ec35985612b59 | 16-bit sRGB code values to and from linear light (LOSSY.md "Input/output") |
 | `Transfer::Pq.table()` (5,633 f32) | 534bf144ab0c745a7aca9719dd578b35 | the same for PQ |

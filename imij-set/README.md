@@ -13,6 +13,14 @@ imij-set list images.imijset
 imij-set verify images.imijset
 ```
 
+Pass `--pack-index` to try independent MinLZ packing on each index page.
+This reduces stored index bytes for compressible pages. Readers need support
+for archive page kind 8. In Rust, call `Writer::with_packed_index(true)`
+before inserting the first entry. The option also works with
+`IndexPlacement::AtCommit` and when appending to an existing archive. See the
+[wire review](../docs/WIRE_ABLATION_REVIEW.md#archive-branches-and-packing)
+for measured index sizes and access checks.
+
 The CLI reads all supported hash algorithms. `list` prints full entry digests.
 `verify` checks the index and each latest entry's encoded bytes. For codec
 validation, run the image validator on the extracted images.
