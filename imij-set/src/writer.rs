@@ -39,6 +39,7 @@ pub struct Writer<W> {
     placement: IndexPlacement,
     /// [`IndexPlacement::AtCommit`]: encoded leaf pages and their descriptors.
     held: Vec<HeldLeaf>,
+    packer: Option<imij::byte_pack::MinlzPacker>,
     /// The digest algorithm of this segment's blobs, pages and footer.
     algo: HashAlgorithm,
 }
@@ -85,6 +86,7 @@ impl<W: Write> Writer<W> {
             poisoned: false,
             placement: IndexPlacement::Interleaved,
             held: Vec::new(),
+            packer: None,
             algo: HashAlgorithm::DEFAULT,
         }
     }
@@ -109,6 +111,19 @@ impl<W: Write> Writer<W> {
                 return Err(bad("index placement after the first entry"));
             }
             self.placement = placement;
+            Ok(self)
+        })
+    }
+    /// Enable independent MinLZ packing for index pages before the first entry.
+    ///
+    /// The writer emits a packed page only when the complete wrapper is
+    /// smaller. Readers need packed-page support to open or traverse one.
+    pub fn with_packed_index(mut self, enabled: bool) -> crate::SetResult<Self> {
+        crate::trace_io(|| {
+            if self.count != 0 {
+                return Err(bad("index packing after the first entry"));
+            }
+            self.packer = enabled.then(imij::byte_pack::MinlzPacker::default);
             Ok(self)
         })
     }
@@ -313,6 +328,20 @@ impl<W: Write> Writer<W> {
             Ok(length)
         })
     }
+    fn stored_page(&mut self, bytes: Vec<u8>) -> io::Result<Vec<u8>> {
+        if bytes.len() > MAX_PAGE {
+            return Err(bad("index page too large"));
+        }
+        if let Some(packer) = &mut self.packer
+            && let Some(mut packed) = packer.pack(&bytes).map_err(io::Error::other)?
+            && packed.len() + 1 < bytes.len()
+        {
+            packed.try_reserve(1).map_err(io::Error::other)?;
+            packed.insert(0, PACKED_PAGE);
+            return Ok(packed);
+        }
+        Ok(bytes)
+    }
     fn page(
         &mut self,
         bytes: Vec<u8>,
@@ -321,9 +350,6 @@ impl<W: Write> Writer<W> {
         cicp_bounds: Option<CicpBounds>,
         filename_bounds: Option<FilenameBounds>,
     ) -> io::Result<Node> {
-        if bytes.len() > MAX_PAGE {
-            return Err(bad("index page too large"));
-        }
         let n = Node {
             max: Some(max),
             offset: self.pos,
@@ -356,12 +382,10 @@ impl<W: Write> Writer<W> {
         let cicp_bounds = CicpBounds::from_entries(&self.leaf);
         let filename_bounds = FilenameBounds::from_entries(&self.leaf);
         let bytes = leaf(&self.leaf);
+        let bytes = self.stored_page(bytes)?;
         self.leaf.clear();
         self.leaf_budget = 128;
         if self.placement == IndexPlacement::AtCommit {
-            if bytes.len() > MAX_PAGE {
-                return Err(bad("index page too large"));
-            }
             self.held.push(HeldLeaf {
                 bytes,
                 max,
@@ -398,6 +422,7 @@ impl<W: Write> Writer<W> {
                 .expect("writer child filename bounds")
                 .write(&mut bytes);
         }
+        let bytes = self.stored_page(bytes)?;
         self.page(
             bytes,
             max,

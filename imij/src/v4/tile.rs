@@ -805,6 +805,45 @@ mod tests {
     }
 
     #[test]
+    fn removing_tile_boundaries_breaks_the_forward_contract() {
+        for mode in [ObjectIntegrity::None, ObjectIntegrity::ObjectsAndTiles] {
+            let (bytes, _) = fixture(mode);
+            for omit in [TILE_BEGIN, TILE_END] {
+                let session = DecodeSession::new(DecodePolicy::default());
+                let objects = ObjectReader::new(mode, context(), &session, 4096);
+                let mut changed = Vec::new();
+                let mut rest = bytes.as_slice();
+                while !rest.is_empty() {
+                    let object = objects.read(rest).unwrap();
+                    let (encoded, next) = rest.split_at(object.encoded_len);
+                    if object.kind != omit {
+                        changed.extend_from_slice(encoded);
+                    }
+                    rest = next;
+                }
+
+                let mut reader = TileReader::new(layout(), mode, context(), limits(), &session);
+                let mut rest = changed.as_slice();
+                let result = (|| {
+                    while !rest.is_empty() {
+                        let extent = match reader.read(rest)? {
+                            TileEvent::Begin { extent, .. }
+                            | TileEvent::End { extent, .. }
+                            | TileEvent::Object { extent, .. } => extent,
+                        };
+                        rest = &rest[extent.len as usize..];
+                    }
+                    reader.finish()
+                })();
+                assert!(
+                    matches!(result, Err(Error::Corrupt(_))),
+                    "{omit} {result:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn tile_digest_matches_independent_oracle_over_exact_wire_bytes() {
         let (bytes, tiles) = fixture(ObjectIntegrity::ObjectsAndTiles);
         let tile = tiles[0];

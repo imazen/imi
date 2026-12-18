@@ -140,8 +140,7 @@ chunk framing. `pDAT` is either one complete native tile file or opaque attachme
 bytes. Ordinary primary decoding skips these extensions; it does not validate
 the directory or all their contents.
 
-`pIDX` contains the bounded seeded pack record described in
-[METADATA_COMPRESSION.md](METADATA_COMPRESSION.md). Its expanded directory is
+`pIDX` uses [byte pack methods 0, 1 and 2](BYTE_PACK.md). Its expanded directory is
 a record list (SPEC.md section 1: `id varint, len varint, payload` each, ids
 increasing; an unknown even id is skipped, an unknown odd id is
 `Unsupported`, a missing record 91, 93 or 95 is `Corrupt`; files with header

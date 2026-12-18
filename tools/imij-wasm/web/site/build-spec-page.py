@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generates tools/imij-wasm/web/site/spec.html from SPEC.md and imij-set/FORMAT.md
+"""Generates tools/imij-wasm/web/site/spec.html from the image, archive and byte-pack specifications
 with inline nested-rectangle wire diagrams and literate spec-proof badges.
 
 Unified spec: diagrams are injected at the relevant spec sections, not in a
@@ -10,6 +10,7 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[4]
 spec_md = (root / "SPEC.md").read_text(encoding="utf-8")
 v4_md = (root / "SPEC_V4.md").read_text(encoding="utf-8")
+pack_md = (root / "docs" / "BYTE_PACK.md").read_text(encoding="utf-8")
 set_md = (root / "imij-set" / "FORMAT.md").read_text(encoding="utf-8")
 # Canonical page origin of the published site (pages are separate from the tile/data origin).
 page_origin = os.environ.get("IMI_PAGE_ORIGIN", "https://imi.imazen.org").rstrip("/")
@@ -39,6 +40,17 @@ def inline_fmt(text):
 
 def source_links(rendered):
     """Keep repository Markdown/source references usable in the static site."""
+    for path, anchor in (("docs/BYTE_PACK.md", "pack-bounded-byte-packing"),
+                         ("docs/BYTE_PACK.md#zstandard-frame", "pack-zstandard-frame"),
+                         ("docs/BYTE_PACK.md#minlz-block", "pack-minlz-block"),
+                         ("docs/BYTE_PACK.md#misa77-stream", "pack-misa77-stream"),
+                         ("../imij-set/FORMAT.md#packed-index-pages", "set-packed-index-pages"),
+                         ("../SPEC_V4.md#1223-single-segment-zstd-frame-constraints-frames",
+                          "v4-12-2-3-single-segment-zstd-frame-constraints-frame-s")):
+        # Prefix rewrites for section-local Markdown links run before this substitution.
+        rendered = rendered.replace(f'href="{path}"', f'href="#{anchor}"')
+        rendered = rendered.replace(f'href="../{path}"', f'href="#{anchor}"')
+    rendered = re.sub(r'href="\.\./((?:docs/|imij/)[^"]+)"', r'href="\1"', rendered)
     return re.sub(r'href="((?:SPEC[^"#]*\.md|docs/[^"#]+|imij/[^"#]+|imij-set/[^"#]+|tools/[^"#]+)(?:#[^"]*)?)"',
                   lambda m: 'href="https://github.com/imazen/imi/blob/main/' + m[1] + '"', rendered)
 
@@ -502,24 +514,235 @@ DIAGRAM_IMIJSET = r"""
 </div>
 """
 
+def wire(label, *rows):
+    """Use the spec's wire fields for ordered layouts and validation steps."""
+    out = [f'<figure class="wire-box b-file wire-layout" aria-label="{html.escape(label)}">',
+           f'<figcaption class="wire-label">{html.escape(label)}</figcaption>']
+    for fields in rows:
+        out.append('<div class="wire-row">')
+        for color, field, detail in fields:
+            out.append(f'<div class="wire-field b-{color}"><span class="f-label">'
+                       f'{html.escape(field)}</span><span class="f-size">'
+                       f'{html.escape(detail)}</span></div>')
+        out.append('</div>')
+    out.append('</figure>')
+    return "\n".join(out)
+
+
+PACK_DIAGRAMS = {
+    "pack-bounded-byte-packing": wire("Independent byte pack",
+        (("feat", "Method", "u8"), ("meta", "Seed ID", "u8 · method 1 only"),
+         ("len", "Decoded length", "canonical ULEB128"), ("data", "Byte payload", "rest of record")),
+        (("meta", "0 · Stored", "raw bytes"), ("feat", "1 · LZ4", "seed 1 + block"),
+         ("feat", "2 · Zstd", "one frame"), ("feat", "3 · MinLZ", "one block"))),
+    "pack-lz4-block-with-seed-1": wire("LZ4 sequences",
+        (("meta", "Seed 1", "external history"), ("feat", "Token", "literal + match lengths"),
+         ("data", "Literals", "new history"), ("len", "Offset + match extension", "repeat history"),
+         ("data", "Final literals", "zero match nibble"))),
+    "pack-zstandard-frame": wire("Zstandard frame",
+        (("sig", "Magic", "28 b5 2f fd"), ("feat", "Descriptor", "flags"),
+         ("len", "Window / dictionary / size", "presence depends on profile"),
+         ("data", "Blocks", "last flag ends the frame"))),
+    "pack-minlz-block": wire("MinLZ v1.1 block",
+        (("sig", "Block marker", "00"), ("len", "Decoded size", "match enclosing record"),
+         ("data", "Block body", "Literal, Classic or SIMD"))),
+    "pack-misa77-stream": wire("misa77 v0.9.0 stream",
+        (("meta", "Header", "8 bytes · includes decoded size"),
+         ("data", "One stream", "Light, Heavy or Entropy"))),
+}
+
+V4_HEADING_DIAGRAMS = {
+    "v4-1-version-boundary-and-unchanged-parts": wire("Image interpretation",
+        (("sig", "IMI signature", "container"), ("meta", "Version 4 header", "samples + required features"),
+         ("geom", "V4 DATA", "settings + ordered objects"))),
+    "v4-1-1-plane-set-composition": wire("Plane composition",
+        (("data", "Primary IMI", "native image"), ("data", "pDAT", "independent plane extents"),
+         ("meta", "pIDX", "plane directory"), ("len", "sLOC", "footer locates pIDX"))),
+    "v4-1-2-native-image-views": wire("Native view request",
+        (("meta", "Descriptor", "storage + interpretation"), ("geom", "Requested rectangle + planes", "sample-space geometry"),
+         ("data", "Selected native records", "decode into the requested view"))),
+    "v4-1-3-paged-native-records-and-forward-publication": wire("Paged native plane records",
+        (("data", "Forward plane records", "physical order"), ("meta", "pIPG", "bounded index pages"),
+         ("len", "pIDX + sLOC", "page references + locator"))),
+    "v4-1-4-reconstructed-floating-point-guarantees": wire("Floating-point reconstruction",
+        (("data", "Original samples", "bit patterns"), ("feat", "Numeric policy", "exact or declared quantization"),
+         ("data", "Reconstructed samples", "verify declared error bound"))),
+    "v4-2-payload-setup": wire("DATA setup",
+        (("feat", "Payload tag", "coding family"), ("meta", "Setup", "geometry, settings, model and check controls"),
+         ("data", "Objects", "selected grammar"))),
+    "v4-2-1-numeric-and-quick-setup": wire("Numeric and Quick",
+        (("geom", "Geometry", "group size and layout"), ("feat", "Numeric or Quick settings", "representation + coding"),
+         ("data", "Independent groups", "ordered samples"))),
+    "v4-2-2-lossy-setup": wire("Lossy defaults and reconstruction bias",
+        (("meta", "Typed setup records", "sorted IDs"), ("feat", "Record 15", "optional signed frequency bias; default zero"),
+         ("data", "Dequantize coefficients", "apply declared bias before inverse transform"))),
+    "v4-3-one-settings-grammar": wire("Settings resolution",
+        (("meta", "Payload defaults", "base"), ("meta", "Reusable setting", "selected by ID"),
+         ("feat", "Group overrides", "local"), ("feat", "Cell overrides", "local"))),
+    "v4-3-1-joint-partition-and-4-4-range-form": wire("Partition and local range",
+        (("geom", "Partition form", "settings resolve geometry"), ("len", "Cell range", "bounded coordinates"),
+         ("data", "Cell coding", "resolved settings"))),
+    "v4-4-one-model-definition-and-one-model-id-at-use": wire("Model definition and use",
+        (("meta", "Define model", "typed ID + lifetime + table"), ("feat", "Select model ID", "at group use"),
+         ("data", "Entropy stream", "uses immutable table"))),
+    "v4-5-one-authority-for-dc-geometry-and-unit-identity": wire("Unit identity and geometry",
+        (("geom", "Setup geometry", "derive legal grid"), ("feat", "Object identity", "select grid position"),
+         ("data", "DC and component groups", "validate role + extent"))),
+    "v4-5-1-spatial-tiles-and-physical-order": wire("Spatial tile · one stored range",
+        (("feat", "65 · Begin", "tile ID + optional exact-block plan"), ("data", "Child objects", "independent decode groups and models"),
+         ("feat", "67 · End", "tile ID + encoded bytes + child count + declared checks"))),
+    "v4-5-2-work-admission": wire("Work admission",
+        (("len", "Stored extent", "checked arithmetic"), ("geom", "Derived output", "admit space + work"),
+         ("data", "Group decode", "cancellation checkpoints"))),
+    "v4-6-one-index-schema-including-model-definitions": wire("V4 directory",
+        (("feat", "Placement", "none / front / tail"), ("meta", "Directory entries", "object + tile identities"),
+         ("len", "Offset + extent", "points to physical records"), ("data", "Fetch", "reconcile object framing"))),
+    "v4-6-1-object-and-spatial-tile-integrity": wire("Encoded integrity",
+        (("meta", "Integrity mode", "none / objects / objects and tiles"), ("geom", "Object identity and bytes", "check individual records"),
+         ("data", "Tile extent", "verify tile digest at End when declared"))),
+    "v4-6-2-counted-scoped-checks": wire("Counted scoped checks",
+        (("meta", "Check declarations", "scope + algorithm"), ("len", "Counted results", "bounded envelope"),
+         ("data", "Verified content", "encoded bytes or reconstructed sample scope"))),
+    "v4-7-decoder-structure-and-resource-contract": wire("Decoder admission",
+        (("meta", "Parsed setup", "version and feature checks"), ("len", "Bounded object", "admit work + storage"),
+         ("data", "Decode / publish", "verify required checks"))),
+    "v4-12-v4-lossless-filter-group-coders-zstd-groups-tag-1-and-fast-lz-groups-tag-2": wire("Lossless filter groups",
+        (("feat", "Tag 1", "one Zstd frame for ordinary groups"), ("feat", "Tag 2", "misa77 stream or MinLZ block"),
+         ("geom", "Group-local filter", "reverse to exact samples"))),
+    "v4-12-1-setup-feature-declarations-and-group-framing-tags-1-and-2": wire("Filtered-group framing",
+        (("feat", "Payload tag and feature bits", "admit declared grammar"), ("geom", "Tile / group identity", "position + dimensions"),
+         ("len", "Object length", "bounds one group"), ("data", "Group body", "filter, codec and bytes"))),
+    "v4-12-2-tag-1-zstd-filter-groups-zstd-groups-zstd-dict": wire("Tag 1 group",
+        (("feat", "Filter kind", "u8"), ("meta", "Kind-specific fields", "derive filtered length"),
+         ("data", "Zstd frame", "single segment; palette singleton omits frame"))),
+    "v4-12-3-tag-2-fast-lz-groups-fast-lz": wire("Tag 2 group",
+        (("feat", "Filter ID", "u8"), ("feat", "Codec ID", "u8 · 0 misa77 / 1 MinLZ"),
+         ("data", "Stream or block", "consumes remaining group bytes"))),
+    "v4-12-4-resource-limits-decoder-admission-order-and-error-classes": wire("Filter-group admission",
+        (("meta", "Declared format", "check tag, filter and codec"), ("len", "Filtered byte count", "cap before allocation"),
+         ("data", "Expand + invert", "validate exact output"))),
+}
+
+
 # Heading slug → diagram HTML to inject after it
 HEADING_DIAGRAMS = {
     "imi-1-container": DIAGRAM_CONTAINER,
     "imi-1-0-header": DIAGRAM_HEADER,
     "imi-1-1-chunks": DIAGRAM_CHUNKS,
     "imi-2-data-chunk": DIAGRAM_LOSSLESS,
-    "imi-2-8-lossy-payload-head": DIAGRAM_LOSSY,
+    "imi-2-8-lossy-quantization-and-matrix-5": DIAGRAM_LOSSY,
     "imi-3-entropy-coding-interleaved-rans": DIAGRAM_RANS,
+    "imi-0-primitives-features-and-profiles": wire("Interpretation before payload",
+        (("meta", "Primitive values", "canonical integers and byte order"), ("feat", "Required features", "capability admission"),
+         ("geom", "Profile", "covered syntax"))),
+    "imi-1-2-gain-map-gmap": wire("Gain-map composition",
+        (("data", "Base raster", "image samples"), ("meta", "gMAP parameters", "mapping and display range"),
+         ("data", "Gain-map raster", "associated samples"))),
+    "imi-1-3-frames-and-pages-anim-fram": wire("Frames and pages",
+        (("data", "Primary image", "canvas and first item"), ("meta", "aNIM", "collection declaration"),
+         ("geom", "fRAM", "item controls and earlier reference"), ("data", "Nested image", "next selected item"))),
+    "imi-1-4-file-checksum-csum": wire("Encoded-byte verification",
+        (("meta", "cSUM policy", "algorithm + piece layout"), ("data", "Covered file bytes", "declared spans"),
+         ("feat", "Piece digests", "verify covering pieces"))),
+    "imi-1-4-1-decoded-bitmap-checksum-psum": wire("Reconstructed sample verification",
+        (("meta", "pSUM declaration", "algorithm and raster scope"), ("data", "Canonical raster", "reconstructed samples"),
+         ("feat", "Digest", "compare after reconstruction"))),
+    "imi-1-5-science-records-calb-axes-cord-smdt-catg": wire("Science records and native samples",
+        (("meta", "cALB + aXES + cORD", "calibration, axes and coordinates"),
+         ("meta", "sMDT + cATG", "structured metadata and categories"), ("data", "Native DATA", "stored sample values"))),
+    "imi-2-1-channel-maps": wire("Channel maps",
+        (("data", "Coded values", "per channel"), ("meta", "Selected map", "interpret stored values"),
+         ("data", "Sample values", "native output"))),
+    "imi-2-2-slots": wire("Slots",
+        (("meta", "Slot roles", "channel representation"), ("data", "Slot payloads", "coded values"))),
+    "imi-2-3-stripes-and-lanes": wire("Stripe lanes",
+        (("geom", "Image rows", "one stripe"), ("geom", "Lane partition", "independent scan regions"),
+         ("data", "Lane samples", "reconstruct in order"))),
+    "imi-2-4-stripe-layout": wire("Stripe layout",
+        (("meta", "Stripe controls", "geometry and model selection"), ("data", "Lane payloads", "bounded coded streams"))),
+    "imi-2-4-1-adaptive-color-stripes-feature-adaptive-color": wire("Adaptive color",
+        (("feat", "Selected transform", "stripe declaration"), ("data", "Coded channels", "invert to image samples"))),
+    "imi-2-5-palette-stripes": wire("Palette stripe",
+        (("meta", "Palette", "sample tuples"), ("data", "Indices", "choose tuples"))),
+    "imi-2-6-near-lossless-images-feature-near-lossless": wire("Near-lossless samples",
+        (("meta", "Error bound", "declared sample-space limit"), ("data", "Bounded reconstruction", "spatial coding"),
+         ("feat", "Required exact components", "preserve exact values"))),
+    "imi-2-7-unit-records-v4-data-framing": wire("Framed DATA unit",
+        (("feat", "Kind", "ULEB128"), ("len", "Body length", "ULEB128"),
+         ("data", "Unit body", "role-specific grammar"), ("meta", "Checks", "as declared"))),
+    "imi-2-9-superblocks-feature-superblocks": wire("Superblock",
+        (("geom", "Superblock geometry", "partition layout"), ("data", "Local blocks", "individual coded components"))),
+    "imi-2-10-bilevel-stripes-feature-bilevel": wire("Bilevel stripe",
+        (("meta", "Bilevel representation", "two values"), ("data", "Bilevel stripe data", "reconstruct positions"))),
+    "imi-2-11-small-transforms-feature-small-transforms": wire("Small transforms",
+        (("geom", "Block partition", "select transform layout"), ("data", "Local coefficients", "inverse transform"))),
+    "imi-2-13-quick-pixel-units": wire("Quick-pixel unit",
+        (("feat", "Unit kind", "select packet grammar"), ("data", "Packets or raw samples", "exact reconstruction"))),
+    "imi-2-13-1-exact-bit-smart-quick-units": wire("Bit-smart Quick",
+        (("meta", "Bit layout", "sample depth and packing"), ("data", "Packed samples or packets", "exact reconstruction"))),
+    "imi-2-14-template-palette-stripes-feature-template-palettes": wire("Template palette",
+        (("meta", "Stripe palette", "exact sample tuples"), ("data", "Template and exception tokens", "reconstruct indices"))),
+    "imi-4-reconstruction": wire("Reconstruction",
+        (("data", "Coded samples", "decoded lane values"), ("geom", "Inverse map and prediction", "arithmetic contract"),
+         ("data", "Native raster", "declared sample representation"))),
+    "imi-unit-index-for-streaming-writers-2026-10-11": wire("uIDX positional access",
+        (("meta", "Front or tail index", "admitted placement"), ("len", "Unit range", "offset + extent"),
+         ("data", "Selected independently framed unit", "validate before use"))),
 }
 
 SET_HEADING_DIAGRAMS = {
     "set-imij-set-version-2-experimental-not-frozen": DIAGRAM_IMIJSET,
+    "set-commit-footer": wire("Archive footer · 136 bytes",
+        (("sig", "IMIJSET 02", "8 B"), ("len", "Commit and previous ends", "16 B"),
+         ("len", "Root offset + stored length", "16 B"), ("meta", "Root digest slot", "32 B")),
+        (("geom", "Entries + level + generation", "24 B"), ("feat", "Algorithm + zero padding", "8 B"),
+         ("meta", "Footer digest slot", "32 B"))),
+    "set-index-pages": wire("Direct page",
+        (("feat", "Kind", "u8 · leaf 0/2/3/7 or branch 1/4/5/6"), ("geom", "Level", "u8"), ("len", "Count", "u16"),
+         ("data", "Page body", "leaf columns or branch descriptors"))),
+    "set-branch-child-descriptors": wire("Branch descriptor · cumulative suffix",
+        (("len", "All kinds · max key, offset, length", "24 B"), ("meta", "Complete child digest", "algorithm width"),
+         ("geom", "+ Kind 4 · width/height bounds", "16 B"), ("geom", "+ Kind 5 · CICP bounds", "8 B"),
+         ("geom", "+ Kind 6 · filename bounds", "32 B"))),
+    "set-leaf-columns": wire("Leaf columns",
+        (("len", "Column lengths", "6 or 8 ULEB128s"), ("geom", "Keys + offsets + lengths + prefixes", "four columns"),
+         ("meta", "Digests + summaries", "two columns"), ("data", "CICP and metadata", "optional extra columns"))),
+    "set-packed-index-pages": wire("Packed page · kind 8",
+        (("feat", "08", "page kind"), ("feat", "03", "MinLZ pack method"),
+         ("len", "Decoded length", "canonical ULEB128 · ≤ 65,536 B"), ("data", "One MinLZ block", "starts with 00")),
+        (("meta", "Verify stored range and digest", "parent or root footer"),
+         ("data", "Expand direct page", "validate original kind, level and bounds"))),
+    "set-governed-held-out-scopes": wire("Governed scope",
+        (("meta", "Outer archive entry", "scope binding"), ("meta", "Inner directory", "scope images and related data"),
+         ("data", "Scope blob", "independent ranges"))),
+    "set-appending-and-scale": wire("Append chain",
+        (("data", "First segment", "blobs and pages"), ("meta", "Footer", "first committed end"),
+         ("data", "Next segment", "new or replacement keys"), ("meta", "New footer", "points back to prior end"))),
+    "set-per-leaf-string-dictionaries": wire("Dictionary leaf · kind 3",
+        (("meta", "Local strings", "per-leaf dictionary"), ("data", "Metadata column", "inline values or local references"),
+         ("feat", "Digest", "covers dictionary and entries together"))),
+    "set-optional-sequence-seek-blob": wire("Sequence seek · independent fixed-stride records",
+        (("meta", "Image metadata binding", "index key + length + complete digest"),
+         ("meta", "IMIJSEQ header", "96 B · image identity + count + suffix width")),
+        (("geom", "Offset + length + prior ordinal", "24 B"), ("meta", "Reference digest prefix", "32 B"),
+         ("feat", "Flags and fRAM prefix length", "8 B"), ("meta", "Reference digest suffix", "0 / 32 / 96 B"),
+         ("feat", "Ordinal-bound record digest", "32 B"))),
+    "set-optional-flat-pyramid-catalog-imijpat-x01": wire("Flat pyramid catalog",
+        (("sig", "IMIJPAT 01", "catalog identity"), ("geom", "Levels and grid", "spatial keys"),
+         ("data", "Tile entries", "address their encoded blobs"))),
+    "set-container-upgrade-contract": wire("Container upgrade",
+        (("meta", "Read generations", "resolve latest entries"), ("data", "Copy blobs exactly", "retain sidecar bindings"),
+         ("meta", "Rebuild index and footer", "current wire"))),
+    "set-iqa-browser-catalog-profile": wire("Browser catalog",
+        (("meta", "Catalog entries", "names and summaries"), ("len", "Pinned archive ranges", "selected image and score data"),
+         ("data", "Native decode", "selected image samples"))),
 }
 
 
 def render_markdown(md_text, prefix="", diagram_map=None):
     if diagram_map is None:
         diagram_map = {}
+    unplaced = set(diagram_map)
     lines = md_text.splitlines()
     in_code = False
     in_table = False
@@ -571,6 +794,7 @@ def render_markdown(md_text, prefix="", diagram_map=None):
             out.append(f'<{tag} id="{anchor}">{inline_fmt(title)}</{tag}>')
             if anchor in diagram_map:
                 out.append(diagram_map[anchor])
+                unplaced.discard(anchor)
             continue
 
         if line.strip().startswith("|") and line.strip().endswith("|"):
@@ -627,14 +851,17 @@ def render_markdown(md_text, prefix="", diagram_map=None):
         out.append("</tbody></table></div>")
     if in_code:
         out.append("</code></pre>")
+    if unplaced:
+        raise ValueError(f"Diagrams without matching headings: {sorted(unplaced)}")
     return "\n".join(out)
 
 
-v4_html = source_links(render_markdown(v4_md, "v4-"))
-v4_html = re.sub(r'href="#([^"]+)"', r'href="#v4-\1"', v4_html)
+v4_html = render_markdown(v4_md, "v4-", V4_HEADING_DIAGRAMS)
+v4_html = source_links(re.sub(r'href="#([^"]+)"', r'href="#v4-\1"', v4_html))
 spec_html = source_links(render_markdown(spec_md, "imi-", HEADING_DIAGRAMS).replace('href="docs/VALIDATION.md"', 'href="./validation.html"'))
-set_html = source_links(render_markdown(set_md, "set-", SET_HEADING_DIAGRAMS))
-set_html = re.sub(r'href="#([^"]+)"', r'href="#set-\1"', set_html)
+pack_html = source_links(render_markdown(pack_md, "pack-", PACK_DIAGRAMS))
+set_html = render_markdown(set_md, "set-", SET_HEADING_DIAGRAMS)
+set_html = source_links(re.sub(r'href="#([^"]+)"', r'href="#set-\1"', set_html))
 
 V4_WIRE = '''
 <section id="v4-overview" aria-label="V4 wire overview">
@@ -797,7 +1024,7 @@ WIRE_EXAMPLES_HTML = r"""
             <div class="wire-field b-feat"><span class="f-label">present=0x01</span></div>
             <div class="wire-field b-cod"><span class="f-label">coding=2</span><span class="f-size">YCoCg</span></div>
             <div class="wire-field b-geom"><span class="f-label">W H</span></div>
-            <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: <a href="#imi-2-8-lossy-payload-head" class="wire-link" style="color:#bbf7d0">lossy head</a> + DC/AC units</span></div>
+            <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: <a href="#imi-2-8-lossy-quantization-and-matrix-5" class="wire-link" style="color:#bbf7d0">lossy head</a> + DC/AC units</span></div>
           </div>
         </div>
       </div>
@@ -992,6 +1219,13 @@ page = f"""<!doctype html>
       gap: 4px;
       padding: 2px;
       align-items: stretch;
+    }}
+    .wire-layout {{ margin: 12px 0 18px; }}
+    .wire-layout .wire-row {{ flex-wrap: wrap; }}
+    .wire-layout .wire-field {{ flex: 1 1 110px; min-width: 0; }}
+    .wire-layout .f-label, .wire-layout .f-size {{
+      white-space: normal;
+      overflow-wrap: anywhere;
     }}
     .wire-field {{
       display: flex;
@@ -1379,6 +1613,7 @@ page = f"""<!doctype html>
         {WIRE_EXAMPLES_HTML}
         {spec_html}
         <hr style="border:0;border-top:1px solid var(--line);margin:48px 0">
+        {pack_html}
         {set_html}
       </div>
     </div>

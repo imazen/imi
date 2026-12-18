@@ -170,7 +170,7 @@ expanded metadata requirements for O(1) header-time admission under caller
   validate their actual expanded size or CBOR depth. Where checked, actual
   metadata that exceeds a present hint is `Corrupt`; caller-policy failure is
   `TooLarge`.
-- **Lifted wire limits & `metadata_pack` Mode 2 (Zstd):** Arbitrary wire caps on expanded metadata size (previously 16 MiB), `sMDT` count, `cATG` v2 entry counts/string lengths, and `kVAL` v2 attribute/string sizes are replaced by caller `SecurityProfile` / `MetadataLimits` (`Error::TooLarge` on overflow). `metadata_pack` Mode `2` (`2u8, unpacked_len:varint, Zstd_frame`) adds bounded single-frame Zstd validated before output allocation and auto-selected across `mCMP`, `sMDT`, `cATG` v2, and tabular manifests (`docs/TABULAR_CONVENTION.md`). `cALB` v3 adds `1..=255` plane calibration, bit 9 exact 64-bit integer `valid_min`/`valid_max`, bit 10 bitwise exact float nodata, and `Feature::Planar` `mask_plane` validation. `cATG` v2 adds `metadata_pack` compression, `1..=255` planes, `SparseSigned`/`SparseUnsigned`/`DenseUnsigned`/`DenseSigned`, `""` & `'\0'` strings, and raw-byte labels.
+- **Lifted wire limits & `metadata_pack` Mode 2 (Zstd):** Arbitrary wire caps on expanded metadata size (previously 16 MiB), `sMDT` count, `cATG` v2 entry counts/string lengths, and `kVAL` v2 attribute/string sizes are replaced by caller `SecurityProfile` / `MetadataLimits` (`Error::TooLarge` on overflow). [Byte pack method 2](docs/BYTE_PACK.md) adds bounded single-frame Zstd validated before output allocation and auto-selected across `mCMP`, `sMDT`, `cATG` v2, and tabular manifests (`docs/TABULAR_CONVENTION.md`). `cALB` v3 adds `1..=255` plane calibration, bit 9 exact 64-bit integer `valid_min`/`valid_max`, bit 10 bitwise exact float nodata, and `Feature::Planar` `mask_plane` validation. `cATG` v2 adds `metadata_pack` compression, `1..=255` planes, `SparseSigned`/`SparseUnsigned`/`DenseUnsigned`/`DenseSigned`, `""` & `'\0'` strings, and raw-byte labels.
 
 **Native V4 Planar Images (`Feature::Planar = 38`, `HEADER_PLANAR = 33`, Option A `DATA`).**
 Critical header record `33` (gated by feature `38`) declares a multi-plane image:
@@ -343,7 +343,7 @@ bounded independently of encoded file size. Readers may fetch independent
 selected leaves in one positional source batch. Each leaf still validates
 against its own root descriptor before its records are used.
 
-A pIPG body uses the existing `metadata_pack` envelope. Its expanded bytes
+A pIPG body uses [byte pack methods 0, 1 or 2](docs/BYTE_PACK.md). Its expanded bytes
 begin with `first_record_id, page_record_count`. Schema 1 then contains
 positive varint lengths. Schema 2 allows those same lengths or the packed
 form identified by a zero in the first length position.
@@ -1437,9 +1437,8 @@ removed):
   zero in V4.
 - **Pre-freeze Block2D lossless filter** (formerly Zstd kind 8 and Fast-LZ
   filter ID 18): removed before freeze; active IDs compacted with no gaps
-  (Tag 1 Zstd kinds `0..=10`, Tag 2 Fast-LZ filter IDs `0..=22` including `22`
-  `Span8Skip` sequential span/row repeat); unassigned IDs (`>= 11`, `>= 23`)
-  are rejected fail-closed as corrupt.
+  (the current registries are §12.2.5 and §12.3.3). Unassigned identifiers
+  are rejected as corrupt.
 - **Native JPEG/component experiment (former feature bit 18):** dropped from
   the V4 pre-freeze format; bit 18 is unassigned.
 
@@ -1447,6 +1446,9 @@ removed):
 images (subsampled YCbCr, independent component grids, and explicit chroma
 siting) are not part of the frozen V4 wire format and may be proposed as a
 post-freeze extension gated by a newly assigned feature bit if adopted later.
+
+The [wire ablation review](docs/WIRE_ABLATION_REVIEW.md) records the current
+tests for lossy record 15 and the spatial tile delimiters.
 
 ## 9. PR89 and PR90 scope
 
@@ -1786,8 +1788,7 @@ same file may also omit the dictionary (`dict_id_flag == 0`).
 #### 12.2.3 Single-segment Zstd frame constraints (`frame(S)`)
 
 Except for single-entry palettes (`C = 1`), every Tag 1 group carries exactly
-one [RFC 8878](https://www.rfc-editor.org/rfc/rfc8878.html) Zstandard frame,
-denoted `frame(S)`, where `S` is the exact filtered byte count required by the
+one [Zstandard frame](docs/BYTE_PACK.md#zstandard-frame), denoted `frame(S)`, where `S` is the exact filtered byte count required by the
 group's kind and dimensions. Every frame MUST satisfy all of the following
 constraints (any violation is `Corrupt`):
 
@@ -2026,10 +2027,10 @@ A group body shorter than 2 bytes is `Corrupt`. Bit 7 of `codec` (`0x80`,
 `0` (`Corrupt` if set). Only codec IDs `0` and `1` are assigned; `2..=255` are
 `Corrupt`:
 
-| `codec` | Stream / block grammar | Normative specification reference |
-|---|---|---|
-| `0` | One complete `misa77` stream (**Light** `0x00`, **Heavy** `0x01`/`0x05`, or **Entropy** `0x02`) | `misa77` v0.9.0 `docs/format.md` (`https://github.com/welcome-to-the-sunny-side/misa77`, commit `8d437fe4222ea83d3cccfd14067d209139ceb679`); pure-Rust crate `misa77` `0.1.2` (`src/header.rs`). |
-| `1` | One MinLZ v1.1 **single block** (Literal, Classic, or SIMD block), beginning with the block's leading `0x00` byte. Stream framing (stream identifier, chunk headers, CRCs, index, and search tables) is NOT used. | MinLZ specification v1.1 (`SPEC.md` and `SPEC_SIMD.md` of `https://github.com/minio/minlz`, tag `v1.3.3`, commit `abe94029793af949bd3e2ca2e22ea0d7efe61aa1`); in-repository pure-Rust block decoder at `imij/src/v4/minlz/mod.rs`, `classic.rs`, `simd_decode.rs`, and `pivco/`. |
+| `codec` | Payload |
+|---|---|
+| `0` | One [misa77 stream](docs/BYTE_PACK.md#misa77-stream) |
+| `1` | One [MinLZ block](docs/BYTE_PACK.md#minlz-block) |
 
 **Decompressed size and trailing-byte validation:**
 Let `max_cap = min(raw_len(w, h, ch, sample), 2,093,056)` from the filter
@@ -2416,11 +2417,15 @@ unadmitted work:
 
 ### 12.5 Conformance Vector Suite (Tags 1 and 2)
 
-Tiny `.imi` conformance vectors (standalone stills and 2-frame `aNIM`/`fRAM`
-dependent animations) live under `imij/tests/vectors/v4_byte_filters/`
-(`pos/`: 152 files — 112 standalone + 40 inter, max 14,903 B; `neg/`: 120 files
-— 104 standalone + 16 inter, max 4,668 B; manifests `MANIFEST_POS.tsv`,
-`MANIFEST_NEG.tsv`, `MANIFEST_INTER_POS.tsv`, and `MANIFEST_INTER_NEG.tsv`).
+The conformance manifests give every vector's identity, size, coverage and
+expected pixel digest or error class. Pixel digests are canonical XXH3-128
+over tightly packed little-endian sample bytes.
+
+| Scope | Positive vectors | Negative vectors |
+|---|---|---|
+| Standalone | [112 stills](imij/tests/vectors/v4_byte_filters/MANIFEST_POS.tsv) | [104 refusals](imij/tests/vectors/v4_byte_filters/MANIFEST_NEG.tsv) |
+| Inter-frame | [40 two-frame animations](imij/tests/vectors/v4_byte_filters/MANIFEST_INTER_POS.tsv) | [16 refusals](imij/tests/vectors/v4_byte_filters/MANIFEST_INTER_NEG.tsv) |
+
 They are embedded via `include_bytes!` and verified in:
 
 - `imij/tests/suite/v4_byte_filter_conformance.rs`: every `archmage` SIMD tier
@@ -2444,178 +2449,3 @@ keeping all channels at the same byte significance contiguous:
 - Tag 2 filters `4..=6` (`PGD_*16` / `SPLIT16_GRAY`): `[p0_hi, ..., p_{ch-1}_hi, p0_lo, ..., p_{ch-1}_lo]`, no zigzag.
 - Tag 2 filters `10..=12`, `18` (16-bit planar): `[p0_hi, ..., p_{ch-1}_hi, p0_lo, ..., p_{ch-1}_lo]`, with `zigzag16`.
 - Tag 2 filters `13..=14` (32/64-bit wide): `B` byte planes (`p = 0` is `byte_{B-1}` MSB, ..., `p = B-1` is `byte_0` LSB) over pixel-interleaved words, with total-order bijection and word-width `zigzag`.
-
-#### Standalone positive vectors (112 files; expected pixel XXH3-128 over little-endian tightly packed raster)
-
-| Vector (`pos/<name>.imi`) | Tag | Coverage | Format | `w×h` | Bytes | Expected pixel XXH3-128 |
-|---|---|---|---|---|---|---|
-| `t1_k0_rgb8_raw_planes` | T1 | kind 0 RawPlanes | Rgb U8 | 35×11 | 1213 | `f6f0802e16f728b635f6305969a733e0` |
-| `t1_k1_rgb8_pal_c1` | T1 | kind 1 PalettePacked C=1 (no frame) | Rgb U8 | 19×7 | 49 | `9fa5f846fe243f81b0a421d7c977ced3` |
-| `t1_k1_rgb8_pal_c2` | T1 | kind 1 PalettePacked C=2 (1 bpp) | Rgb U8 | 35×9 | 106 | `f517ce0f31ac5f1af00b0ca6bac0e2ac` |
-| `t1_k1_rgb8_pal_c3` | T1 | kind 1 PalettePacked C=3 (2 bpp) | Rgb U8 | 35×9 | 145 | `b4863be2a63609817f813f1928e1d33f` |
-| `t1_k1_rgb8_pal_c5` | T1 | kind 1 PalettePacked C=5 (4 bpp) | Rgb U8 | 35×9 | 235 | `39e01aee4619dfe682c86c83065ac55b` |
-| `t1_k1_rgb8_pal_c256` | T1 | kind 1 PalettePacked C=256 (8 bpp) | Rgb U8 | 19×15 | 1112 | `66dce43d292991dd8083b50e63aaa52c` |
-| `t1_k2_rgb8_pal_rowmix_c1` | T1 | kind 2 PaletteRowMix C=1 (no frame) | Rgb U8 | 17×7 | 49 | `29d17f3abc91da8191ef2e04579befa3` |
-| `t1_k2_rgb8_pal_rowmix` | T1 | kind 2 PaletteRowMix C=11 all M2 pal ops | Rgb U8 | 35×11 | 365 | `17d00583326cf469598f5fb7c96fb0eb` |
-| `t1_k3_rgb8_sg_sub_planes` | T1 | kind 3 SgSubPlanes | Rgb U8 | 35×11 | 1213 | `f6f0802e16f728b635f6305969a733e0` |
-| `t1_k4_rgb8_sg_rowmix_planes` | T1 | kind 4 SgRowMixPlanes M2 | Rgb U8 | 35×11 | 1216 | `f6f0802e16f728b635f6305969a733e0` |
-| `t1_k5_rgb8_packed_rowmix_nosg` | T1 | kind 5 PackedRowMix sg=0 | Rgb U8 | 35×11 | 1217 | `f6f0802e16f728b635f6305969a733e0` |
-| `t1_k5_rgb8_packed_rowmix_sg` | T1 | kind 5 PackedRowMix sg=1 | Rgb U8 | 35×11 | 1217 | `f6f0802e16f728b635f6305969a733e0` |
-| `t1_k6_rgb8_sg_rowmix6_planes` | T1 | kind 6 SgRowMix6Planes M4 0..=6 | Rgb U8 | 35×11 | 1219 | `f6f0802e16f728b635f6305969a733e0` |
-| `t1_k7_rgb8_packed_rowmix6_nosg` | T1 | kind 7 PackedRowMix6 sg=0 M4 0..=6 | Rgb U8 | 35×11 | 1189 | `f6f0802e16f728b635f6305969a733e0` |
-| `t1_k7_rgb8_packed_rowmix6_sg` | T1 | kind 7 PackedRowMix6 sg=1 M4 0..=6 | Rgb U8 | 35×11 | 1189 | `f6f0802e16f728b635f6305969a733e0` |
-| `t1_k8_s0_gray8_raw` | T1 | kind 8/0 Gray8 Raw | Gray U8 | 35×11 | 445 | `2fcf6b803fba5d043e01ddb42f62f1ce` |
-| `t1_k8_s1_gray8_rowmix` | T1 | kind 8/1 Gray8 RowMix M2 | Gray U8 | 35×11 | 448 | `2fcf6b803fba5d043e01ddb42f62f1ce` |
-| `t1_k9_s0_rgba8_opaque_rgb` | T1 | kind 9/0 RGBA8 OpaqueRgb(kind 4) | Rgba U8 | 35×11 | 1219 | `54400765b9a3609f52fb6d8a2d85fe3d` |
-| `t1_k9_s0_rgba8_opaque_c1` | T1 | kind 9/0 RGBA8 OpaqueRgb(kind 1 C=1) | Rgba U8 | 17×7 | 52 | `f7a895fb335646744926fb726534bce5` |
-| `t1_k9_s1_rgba8_pal_c1` | T1 | kind 9/1 RGBA8 Palette C=1 (no frame) | Rgba U8 | 17×7 | 52 | `3b4b8cee9b9b4d19374ebced9a7b4d16` |
-| `t1_k9_s1_rgba8_pal_rowmix` | T1 | kind 9/1 RGBA8 Palette C=9 rowmix | Rgba U8 | 35×11 | 361 | `2e6bf0f9f15f5f6ef05671161b644e9f` |
-| `t1_k9_s2_rgba8_4plane_nosg` | T1 | kind 9/2 RGBA8 4PlaneRowMix sg=0 | Rgba U8 | 35×11 | 1604 | `2e7136ddd1f5c664e6b09f05726588aa` |
-| `t1_k9_s2_rgba8_4plane_sg` | T1 | kind 9/2 RGBA8 4PlaneRowMix sg=1 | Rgba U8 | 35×11 | 1604 | `2e7136ddd1f5c664e6b09f05726588aa` |
-| `t1_k9_s3_rgba8_packed_nosg` | T1 | kind 9/3 RGBA8 PackedRowMix sg=0 | Rgba U8 | 35×11 | 1604 | `2e7136ddd1f5c664e6b09f05726588aa` |
-| `t1_k9_s3_rgba8_packed_sg` | T1 | kind 9/3 RGBA8 PackedRowMix sg=1 | Rgba U8 | 35×11 | 1604 | `2e7136ddd1f5c664e6b09f05726588aa` |
-| `t1_k10_gray16` | T1 | kind 10 Wide16Split sg=0 | Gray U16 | 35×11 | 834 | `f3d3e5ab689a8653295466fa51a6dc84` |
-| `t1_k10_rgb16_nosg` | T1 | kind 10 Wide16Split sg=0 | Rgb U16 | 35×11 | 2373 | `2a0cf45e32b3bead109f6e8691a89a26` |
-| `t1_k10_rgb16_sg` | T1 | kind 10 Wide16Split sg=1 | Rgb U16 | 35×11 | 2373 | `2a0cf45e32b3bead109f6e8691a89a26` |
-| `t1_k10_rgba16_sg` | T1 | kind 10 Wide16Split sg=1 | Rgba U16 | 35×11 | 3144 | `c34b858b7e8a7572f7c064f8ed668c99` |
-| `t1_k10_rgba_f16_specials` | T1 | kind 10 Wide16Split sg=1 F16 specials | Rgba F16 | 35×11 | 2094 | `2b5a5d0fc30d21c16acaa2daf7c13f8a` |
-| `t1_dict_mixed_frames` | T1 | `H_ZSTD_DICT` dict-ID + no-dict | Rgb U8 | 35×24 | 4667 | `f8c5319ce9776aaee6ce948676b986be` |
-| `t1_zstd_blocks_raw_rle_two` | T1 | Zstd raw + RLE + 2-block FCS8 frames | Rgb U8 | 35×24 | 1777 | `80cce043bf13efb588895cd2581c6b00` |
-| `t2_f0_raw_rgb8_misa_light` | T2 | filter 0 RAW (`misa77` Light) | Rgb U8 | 35×11 | 1211 | `f6f0802e16f728b635f6305969a733e0` |
-| `t2_f0_raw_gray16_minlz_lit` | T2 | filter 0 RAW (MinLZ Literal) | Gray U16 | 19×9 | 397 | `c069ff65e8017c92c3f6871413e9e05a` |
-| `t2_f0_raw_rgba_f32_misa` | T2 | filter 0 RAW (`extended`) | Rgba F32 | 19×7 | 1448 | `785dce8116a11010ae090bc94d5e0b1a` |
-| `t2_f1_pgd_rgb8_misa_heavy` | T2 | filter 1 PGD_RGB8 (`misa77` Heavy) | Rgb U8 | 35×11 | 1223 | `f6f0802e16f728b635f6305969a733e0` |
-| `t2_f1_pgd_rgb8_minlz_classic` | T2 | filter 1 PGD_RGB8 (MinLZ Classic) | Rgb U8 | 35×11 | 1208 | `f6f0802e16f728b635f6305969a733e0` |
-| `t2_f2_pgd_rgba8_misa` | T2 | filter 2 PGD_RGBA8 | Rgba U8 | 35×11 | 1608 | `2e7136ddd1f5c664e6b09f05726588aa` |
-| `t2_f3_vdelta_gray8_misa` | T2 | filter 3 VDELTA_GRAY8 | Gray U8 | 35×11 | 453 | `2fcf6b803fba5d043e01ddb42f62f1ce` |
-| `t2_f4_pgd_rgb16_u16` | T2 | filter 4 PGD_RGB16 | Rgb U16 | 35×11 | 2378 | `b985a462c74afbb1518a2a92175319c5` |
-| `t2_f4_pgd_rgb16_f16` | T2 | filter 4 PGD_RGB16 F16 (MinLZ Classic) | Rgb F16 | 35×11 | 1975 | `4f823d2e9f1c7b3a51ec2251195fc09a` |
-| `t2_f5_pgd_rgba16_u16` | T2 | filter 5 PGD_RGBA16 | Rgba U16 | 35×11 | 3149 | `a2246b4cb87e8cde17d336a1b2beb7a7` |
-| `t2_f6_split16_gray_f16` | T2 | filter 6 SPLIT16_GRAY F16 | Gray F16 | 35×11 | 696 | `bc668c31a8a881b14d6b00d6a176eeb1` |
-| `t2_f7_planar_rgb8_misa_entropy` | T2 | filter 7 PLANAR_RGB8 (`misa77` Entropy) | Rgb U8 | 35×11 | 1224 | `f6f0802e16f728b635f6305969a733e0` |
-| `t2_f7_planar_rgb8_minlz_simd` | T2 | filter 7 PLANAR_RGB8 (MinLZ SIMD block) | Rgb U8 | 128×96 | 8507 | `096bc64206b16b977214e4c27af30322` |
-| `t2_f8_planar_rgba8` | T2 | filter 8 PLANAR_RGBA8 | Rgba U8 | 35×11 | 1612 | `2e7136ddd1f5c664e6b09f05726588aa` |
-| `t2_f9_planar_gray8` | T2 | filter 9 PLANAR_GRAY8 | Gray U8 | 35×11 | 449 | `2fcf6b803fba5d043e01ddb42f62f1ce` |
-| `t2_f10_planar_rgb16_u16` | T2 | filter 10 PLANAR_RGB16 | Rgb U16 | 35×11 | 2380 | `c9e57aa35382f77a5ea7b3cfb64ab265` |
-| `t2_f11_planar_rgba16_f16` | T2 | filter 11 PLANAR_RGBA16 F16 specials | Rgba F16 | 35×11 | 2345 | `da9e8fbe06d4d22915c1ea8b2b46c03f` |
-| `t2_f12_planar_gray16_u16` | T2 | filter 12 PLANAR_GRAY16 | Gray U16 | 35×11 | 835 | `27638cd72c170bdf3b36db2998d35211` |
-| `t2_f13_ordered_u32_gray` | T2 | filter 13 ORDERED_WIDE (`extended`) | Gray U32 | 35×9 | 1053 | `5e838409dfee09f9599474af07a405be` |
-| `t2_f13_ordered_i32_grayalpha` | T2 | filter 13 ORDERED_WIDE (`extended`) | GrayAlpha I32 | 19×9 | 1150 | `aa01a0a0b45acb892df7de0f91c6b8f3` |
-| `t2_f13_ordered_f32_rgb` | T2 | filter 13 ORDERED_WIDE (`extended` specials) | Rgb F32 | 19×9 | 1404 | `b1dfab618cc8b5ae044a03622b4fdd1d` |
-| `t2_f13_ordered_u64_rgba` | T2 | filter 13 ORDERED_WIDE (`extended`) | Rgba U64 | 11×7 | 1619 | `0e88cb91d92153ad876e07b1d508d22c` |
-| `t2_f13_ordered_i64_scalar` | T2 | filter 13 ORDERED_WIDE (`extended`) | Scalar I64 | 19×7 | 788 | `f127bb40b2b72733c63eb23c210bcbc2` |
-| `t2_f13_ordered_f64_gray` | T2 | filter 13 ORDERED_WIDE (`extended`) | Gray F64 | 19×7 | 615 | `7f37387f820a30abfdbb43d47845e1e4` |
-| `t2_f14_planar_u32_rgba` | T2 | filter 14 PLANAR_WIDE (`extended`) | Rgba U32 | 19×9 | 2234 | `6e781d617365907746df6e1ea25cd1fb` |
-| `t2_f14_planar_i32_rgb` | T2 | filter 14 PLANAR_WIDE (`extended`) | Rgb I32 | 19×9 | 1730 | `ac4223c171374341d732a0d4b964ca0d` |
-| `t2_f14_planar_f32_grayalpha` | T2 | filter 14 PLANAR_WIDE (`extended` specials) | GrayAlpha F32 | 19×9 | 1051 | `d506f899eed806c5a326ab1550347fd5` |
-| `t2_f14_planar_u64_gray` | T2 | filter 14 PLANAR_WIDE (`extended`) | Gray U64 | 19×9 | 1203 | `d09fd18ea42dbd112a4d8dd222a3e77c` |
-| `t2_f14_planar_i64_rgb` | T2 | filter 14 PLANAR_WIDE (`extended`) | Rgb I64 | 11×9 | 1986 | `c86b6de9054eefdf98580f8fd68c7914` |
-| `t2_f14_planar_f64_rgba` | T2 | filter 14 PLANAR_WIDE (`extended`) | Rgba F64 | 11×9 | 1358 | `85b21f0456de074bbcb7e5a7d0cc515e` |
-| `t2_f15_rowmix_rgb8` | T2 | filter 15 ZSTD_ROWMIX | Rgb U8 | 35×11 | 1225 | `f6f0802e16f728b635f6305969a733e0` |
-| `t2_f15_rowmix_rgba8` | T2 | filter 15 ZSTD_ROWMIX | Rgba U8 | 35×11 | 1611 | `2e7136ddd1f5c664e6b09f05726588aa` |
-| `t2_f16_rowmix_sg_rgb8` | T2 | filter 16 ZSTD_ROWMIX_SG | Rgb U8 | 35×11 | 1225 | `f6f0802e16f728b635f6305969a733e0` |
-| `t2_f16_rowmix_sg_rgba8` | T2 | filter 16 ZSTD_ROWMIX_SG | Rgba U8 | 35×11 | 1611 | `2e7136ddd1f5c664e6b09f05726588aa` |
-| `t2_f17_pal_rgb8_c1` | T2 | filter 17 ZSTD_PALETTE C=1 | Rgb U8 | 19×7 | 60 | `9fa5f846fe243f81b0a421d7c977ced3` |
-| `t2_f17_pal_rgb8_c2` | T2 | filter 17 ZSTD_PALETTE C=2 | Rgb U8 | 35×9 | 116 | `be40057f9c13e75b2f12964a09da8929` |
-| `t2_f17_pal_rgb8_c4` | T2 | filter 17 ZSTD_PALETTE C=4 | Rgb U8 | 35×9 | 159 | `a5ca332e8a0f9c7b983152b62edc6b36` |
-| `t2_f17_pal_rgb8_c16` | T2 | filter 17 ZSTD_PALETTE C=16 | Rgb U8 | 35×9 | 278 | `866e4700714e67cf5632aafdfa2016dd` |
-| `t2_f17_pal_rgb8_c20` | T2 | filter 17 ZSTD_PALETTE C=20 | Rgb U8 | 35×9 | 443 | `ecf22f0e46e5b64854dd9936043642f1` |
-| `t2_f18_planar_plain_ga_u8` | T2 | filter 18 PLANAR_PLAIN | GrayAlpha U8 | 35×11 | 837 | `1ba6b657ad8cc389f9b416bbd2141fcc` |
-| `t2_f18_planar_plain_cmyk_u8` | T2 | filter 18 PLANAR_PLAIN | Cmyk U8 | 35×11 | 1612 | `4f667f1bb136421f7bec22d8614d465c` |
-| `t2_f18_planar_plain_oklab_u16` | T2 | filter 18 PLANAR_PLAIN | Oklab U16 | 35×11 | 2381 | `7ffe5f73b1793998cceebc64a72d14c6` |
-| `t2_f18_planar_plain_oklaba_f16` | T2 | filter 18 PLANAR_PLAIN F16 specials | OklabAlpha F16 | 35×11 | 2443 | `3743809d5273a7468d0732927f0517f3` |
-| `t2_f18_planar_plain_scalar_u16` | T2 | filter 18 PLANAR_PLAIN | Scalar U16 | 35×11 | 835 | `1742c9570bdd6cad92cd46d5070c8024` |
-| `t2_f18_planar_plain_rgb_i8` | T2 | filter 18 PLANAR_PLAIN (`extended` sign-flip) | Rgb I8 | 35×11 | 1225 | `3403cda4fe033c76917a7782bffe218c` |
-| `t2_f18_planar_plain_rgba_i16` | T2 | filter 18 PLANAR_PLAIN (`extended` sign-flip) | Rgba I16 | 35×11 | 3153 | `5772031f1946b2a9d0c7e8dbcf305992` |
-| `t2_f19_raw_planes_ga_u8` | T2 | filter 19 ZSTD_RAW_PLANES | GrayAlpha U8 | 35×11 | 838 | `83260d703abb4380e7f18347cb035de0` |
-| `t2_f19_raw_planes_rgb_u8` | T2 | filter 19 ZSTD_RAW_PLANES | Rgb U8 | 35×11 | 1222 | `1e259f796319d4ff31ca1e4a49b38924` |
-| `t2_f19_raw_planes_cmyk_u8` | T2 | filter 19 ZSTD_RAW_PLANES | Cmyk U8 | 35×11 | 1608 | `4f5430fb4b71e96cd23efe2184a1fc57` |
-| `t2_f19_raw_planes_rgba_i8` | T2 | filter 19 ZSTD_RAW_PLANES (`extended`) | Rgba I8 | 35×11 | 1609 | `97a4115515c29390456a69a3974defb0` |
-| `t2_f20_opaque_rgba_wrap_planar` | T2 | filter 20 OPAQUE_RGBA_RGB(7) | Rgba U8 | 35×11 | 1233 | `54400765b9a3609f52fb6d8a2d85fe3d` |
-| `t2_f20_opaque_rgba_wrap_pal_c1` | T2 | filter 20 OPAQUE_RGBA_RGB(17 C=1) | Rgba U8 | 19×7 | 62 | `f5ad4978e681ff59efa965d0e65ea28a` |
-| `t2_f21_pal_rowmix_rgb8_c1` | T2 | filter 21 ZSTD_PALETTE_ROWMIX C=1 | Rgb U8 | 19×7 | 60 | `9fa5f846fe243f81b0a421d7c977ced3` |
-| `t2_f21_pal_rowmix_rgb8` | T2 | filter 21 ZSTD_PALETTE_ROWMIX C=12 | Rgb U8 | 35×11 | 492 | `a916acdfe7c344f66c64f3474b9415e5` |
-| `t2_f21_pal_rowmix_rgba8_c1` | T2 | filter 21 ZSTD_PALETTE_ROWMIX C=1 | Rgba U8 | 19×7 | 62 | `e459dbc21451ae673d6725cb40768e11` |
-| `t2_f21_pal_rowmix_rgba8` | T2 | filter 21 ZSTD_PALETTE_ROWMIX C=12 | Rgba U8 | 35×11 | 505 | `5103bb06cb9cd5060cf8750e8d52eaef` |
-| `t2_f22_span8_rgb8` | T2 | filter 22 SPAN8_SKIP (`misa77` Light) | Rgb U8 | 133×13 | 1670 | `6979e0db5ba218f57f4888bfd590b70a` |
-| `t2_f22_span8_rgba8` | T2 | filter 22 SPAN8_SKIP (MinLZ Classic) | Rgba U8 | 69×13 | 1135 | `fa469e31400995231b840c08da79c681` |
-| `hyb_t1_t2_multigroup` | HYB | Tag 1 + Tag 2 multi-group (8 groups, 4 tiles) | Rgb U8 | 70×48 | 10266 | `e3af53c4a03c9deac51e1c253611c44b` |
-| `hyb_t1_t2_single_tag_used` | HYB | Tag 1 + Tag 2 setup using only tag 2 | Rgb U8 | 35×16 | 1771 | `1215fe21303812d956b22d43bdb7333d` |
-| `hyb_t1_t2_quick_t2_only_geom` | HYB | Quick Tag 1 + Tag 2 hybrid (fits Tag 2 only) | Rgba U8 | 256×2040 | 66 | `31bf3e4ae219a07f45022590e809261b` |
-| `t1_k8_s0_scalar_u8_raw` | T1 | kind 8/0 Scalar U8 Raw | Scalar U8 | 35×11 | 446 | `7c065e96a56ce5e1c1446ad8c91b3c85` |
-| `t1_k8_s1_scalar_u8_rowmix` | T1 | kind 8/1 Scalar U8 RowMix M2 | Scalar U8 | 35×11 | 449 | `7c065e96a56ce5e1c1446ad8c91b3c85` |
-| `t1_k10_scalar_u16` | T1 | kind 10 Wide16Split Scalar U16 sg=0 | Scalar U16 | 35×11 | 834 | `f32d06ee022763436645ddd46b2c5513` |
-| `t1_k15_f0_grayalpha8_raw` | T1 | kind 15 GenericSplit flags=0 raw | GrayAlpha U8 | 35×11 | 686 | `5096db85b03e7948c7e4a4dfd4bb0c11` |
-| `t1_k15_f1_grayalpha8_bplanes` | T1 | kind 15 GenericSplit flags=1 byte-planes | GrayAlpha U8 | 35×11 | 691 | `5096db85b03e7948c7e4a4dfd4bb0c11` |
-| `t1_k15_f2_grayalpha8_rowmix` | T1 | kind 15 GenericSplit flags=2 byte-planes+rowmix | GrayAlpha U8 | 35×11 | 683 | `5096db85b03e7948c7e4a4dfd4bb0c11` |
-| `t1_k15_f1_rgb_f32_bplanes` | T1 | kind 15 GenericSplit flags=1 (`extended`) | Rgb F32 | 19×9 | 2136 | `88fe2c32c826fedf22cf0c9a0ff2a838` |
-| `t1_k15_f2_gray_f64_rowmix` | T1 | kind 15 GenericSplit flags=2 (`extended`) | Gray F64 | 19×7 | 1151 | `69de9beba928c9693d3c6246c09d4e98` |
-| `t1_k15_f2_cmyk8_rowmix` | T1 | kind 15 GenericSplit flags=2 | Cmyk U8 | 35×11 | 1240 | `d104a68f076eb5d680fcec052683cc45` |
-| `t1_k0_perceptual8_raw_planes` | T1 | kind 0 RawPlanes Perceptual U8 | Perceptual U8 | 35×11 | 989 | `967d5bb902177f8bdc31784509c3d037` |
-| `t1_k10_grayalpha16` | T1 | kind 10 Wide16Split GrayAlpha U16 sg=0 | GrayAlpha U16 | 35×11 | 1244 | `77c5d40c560e8ad2bb7b3500025adb71` |
-| `t1_k10_cmyk_i16` | T1 | kind 10 Wide16Split Cmyk I16 sg=0 (`extended`) | Cmyk I16 | 35×11 | 2267 | `51858bd1aada7927d33cc7eb62679c60` |
-| `t2_f3_vdelta_scalar8` | T2 | filter 3 VDELTA_GRAY8 Scalar U8 | Scalar U8 | 35×11 | 477 | `f92c69490c7b50b13a520204d1273d05` |
-| `t2_f9_planar_scalar8` | T2 | filter 9 PLANAR_GRAY8 Scalar U8 | Scalar U8 | 35×11 | 455 | `1c33a0cd5e0b209e5948b4c51461b0b8` |
-| `t2_f22_span8_gray16` | T2 | filter 22 SPAN8_SKIP Gray U16 (`bpp=2`) | Gray U16 | 69×13 | 1751 | `b6bf5c4957622f46a4d91479c265080f` |
-| `t2_f22_span8_grayalpha8` | T2 | filter 22 SPAN8_SKIP GrayAlpha U8 (`bpp=2`) | GrayAlpha U8 | 69×13 | 1750 | `b1d1b031ec1ab43bea7e6587845dce66` |
-| `t2_f22_span8_scalar_u32` | T2 | filter 22 SPAN8_SKIP Scalar U32 (`bpp=4`, `extended`) | Scalar U32 | 69×13 | 3377 | `efc72980e95b0156761a76d213c5ecaf` |
-| `t2_f22_span8_scalar_f32` | T2 | filter 22 SPAN8_SKIP Scalar F32 (`bpp=4`, `extended`) | Scalar F32 | 69×13 | 3377 | `10a81b204d6f33124035bbe086d2f027` |
-| `t2_f19_raw_planes_perceptual8` | T2 | filter 19 ZSTD_RAW_PLANES Perceptual U8 | Perceptual U8 | 35×11 | 1251 | `5a29c268708d389eeb8595bb417a2b6f` |
-
-#### Inter-frame positive vectors (40 2-frame animations; full hashes in `MANIFEST_INTER_POS.tsv`)
-
-| Vector (`pos/<name>.imi`) | Tag | Coverage | Format | `w×h` | Bytes | Frame 1 pixel XXH3-128 |
-|---|---|---|---|---|---|---|
-| `inter_t1_k11_rgb8_temp_sub` | T1 | kind 11 TempSub (inter) | Rgb U8 | 35×13 | 2040 | `de1a318d24ee816143186a79e6220599` |
-| `inter_t1_k11_gray8_temp_sub` | T1 | kind 11 TempSub (inter) | Gray U8 | 35×13 | 811 | `5b695aa2a9e98e83dce246a7c3b72cc5` |
-| `inter_t1_k11_scalar_u8_temp_sub` | T1 | kind 11 TempSub (inter) | Scalar U8 | 35×13 | 803 | `cc03750d69970426e1fef7f9d504e9dc` |
-| `inter_t1_k11_rgb16_temp_sub` | T1 | kind 11 TempSub (inter) | Rgb U16 | 35×13 | 3873 | `a91d3aedf6b48fdfdd5d0a6ab2058bf8` |
-| `inter_t1_k11_scalar_f16_temp_sub` | T1 | kind 11 TempSub (inter) | Scalar F16 | 35×13 | 1441 | `947ee2d20d07a3a28df7595e043ac1f3` |
-| `inter_t1_k12_rgb8_sg_planar` | T1 | kind 12 TempSubSgPlanar (inter) | Rgb U8 | 35×13 | 2126 | `330be58936b0686af9cce06991532adf` |
-| `inter_t1_k12_rgba8_sg_planar` | T1 | kind 12 TempSubSgPlanar (inter) | Rgba U8 | 35×13 | 2796 | `ca5e0bc756dbed6af2ef5e11cc7fcd61` |
-| `inter_t1_k13_gray8_span8_up` | T1 | kind 13 TempSpan8Up (inter, bit0=1) | Gray U8 | 35×13 | 707 | `76bae9d7700415673cd68813212540ec` |
-| `inter_t1_k14_gray8_span8_delta` | T1 | kind 14 TempSpan8Delta (inter, y=0 delta) | Gray U8 | 35×13 | 713 | `b4c0e2f78a6f5f415741cbde5828ba0d` |
-| `inter_t1_k13_scalar_u8_span8_up` | T1 | kind 13 TempSpan8Up (inter, bit0=1) | Scalar U8 | 35×13 | 707 | `cc5f04d5482dae553533c2155f3eebcf` |
-| `inter_t1_k14_scalar_u8_span8_delta` | T1 | kind 14 TempSpan8Delta (inter, y=0 delta) | Scalar U8 | 35×13 | 713 | `638f24ba656e0a5aa41ace3465d76681` |
-| `inter_t1_k13_rgb8_span8_up` | T1 | kind 13 TempSpan8Up (inter, bit0=1) | Rgb U8 | 35×13 | 1798 | `5632cecc69e5dad288f66e99ad737c4c` |
-| `inter_t1_k14_rgb8_span8_delta` | T1 | kind 14 TempSpan8Delta (inter, y=0 delta) | Rgb U8 | 35×13 | 1744 | `007a011df3b49411e1d238c202814de4` |
-| `inter_t1_k13_rgba8_span8_up` | T1 | kind 13 TempSpan8Up (inter, bit0=1) | Rgba U8 | 35×13 | 2342 | `bcc506d2c2a2b00787fd4f3c3c34220a` |
-| `inter_t1_k14_rgba8_span8_delta` | T1 | kind 14 TempSpan8Delta (inter, y=0 delta) | Rgba U8 | 35×13 | 2260 | `877986146b0a94b4b3a5ed7d4cc88980` |
-| `inter_t2_f23_rgb8_misa` | T2 | filter 23 TempSub (misa77) | Rgb U8 | 35×13 | 2280 | `8cd9038a1544cb895271020851e2252b` |
-| `inter_t2_f23_scalar_u8_minlz` | T2 | filter 23 TempSub (MinLZ) | Scalar U8 | 35×13 | 810 | `53a47ac27d5054d73c821e82099dcede` |
-| `inter_t2_f23_rgb16_misa` | T2 | filter 23 TempSub (misa77) | Rgb U16 | 35×13 | 4248 | `b73c560b669bc69d50b8fcfe7d6f2c90` |
-| `inter_t2_f23_rgba_f32_misa` | T2 | filter 23 TempSub (misa77, ext) | Rgba F32 | 35×13 | 10592 | `bd5abbe5db1b510baa725aeedb477847` |
-| `inter_t2_f24_rgb8_misa` | T2 | filter 24 TempSubSgPlanar (misa77) | Rgb U8 | 35×13 | 2582 | `a5b47820d9a2fb231ea69f9f45dff270` |
-| `inter_t2_f24_rgba8_minlz` | T2 | filter 24 TempSubSgPlanar (MinLZ) | Rgba U8 | 35×13 | 2960 | `1111d848e79388d469daad34913f31bb` |
-| `inter_t2_f25_gray8_misa` | T2 | filter 25 TempSpan8Up (misa77, bit0=1) | Gray U8 | 35×13 | 721 | `a3bf704adbd36ccae38feda6c8661bb9` |
-| `inter_t2_f26_gray8_misa` | T2 | filter 26 TempSpan8Delta (misa77, y=0 delta) | Gray U8 | 35×13 | 781 | `43fce36fe3aacb27a18bef3afd5d100e` |
-| `inter_t2_f25_scalar_u8_minlz` | T2 | filter 25 TempSpan8Up (MinLZ, bit0=1) | Scalar U8 | 35×13 | 706 | `be30d264e17bc23dbedc03aa80e91979` |
-| `inter_t2_f26_scalar_u8_minlz` | T2 | filter 26 TempSpan8Delta (MinLZ, y=0 delta) | Scalar U8 | 35×13 | 721 | `d3581eebfe3b1195b8707993d2ba6582` |
-| `inter_t2_f25_rgb8_misa` | T2 | filter 25 TempSpan8Up (misa77, bit0=1) | Rgb U8 | 35×13 | 1824 | `83e60c0fbe7835c9dabe6fe769383df1` |
-| `inter_t2_f26_rgb8_misa` | T2 | filter 26 TempSpan8Delta (misa77, y=0 delta) | Rgb U8 | 35×13 | 1915 | `918350537a3f30be5779c428f03aea4a` |
-| `inter_t2_f25_rgba8_minlz` | T2 | filter 25 TempSpan8Up (MinLZ, bit0=1) | Rgba U8 | 35×13 | 2361 | `e276d5487f63c6b288933f06a5541617` |
-| `inter_t2_f26_rgba8_minlz` | T2 | filter 26 TempSpan8Delta (MinLZ, y=0 delta) | Rgba U8 | 35×13 | 2276 | `01b541a4d6cce5ed0b0494a3b1d673da` |
-| `inter_t2_f25_all_kept_rows_scalar_u8` | T2 | filter 25 TempSpan8Up all rows kept (coded_rows=0) | Scalar U8 | 19×11 | 358 | `e6789f6eb4cbee60fc12d7c241744471` |
-| `inter_hyb_t1_t2_multigroup_rgb8` | HYB | Tag 1 k11..14 + Tag 2 f23..26 multi-group (8 groups, 4 tiles) | Rgb U8 | 70×48 | 14903 | `f1592d94f9c946610263a13421416f09` |
-| `inter_t1_k11_grayalpha8_temp_sub` | T1 | kind 11 TempSub GrayAlpha U8 (inter) | GrayAlpha U8 | 35×13 | 1093 | `92fd1508227d847f746506b270ccd28d` |
-| `inter_t1_k11_rgb_f32_temp_sub` | T1 | kind 11 TempSub Rgb F32 (inter, `extended`) | Rgb F32 | 19×11 | 2832 | `51a17eb1ae65a30e5da956f64af7c2c6` |
-| `inter_t1_k13_gray16_span8_up` | T1 | kind 13 TempSpan8Up Gray U16 (`bpp=2`) | Gray U16 | 35×13 | 1197 | `fbcf60b8a78d462f8c644a7fea0401fa` |
-| `inter_t1_k14_grayalpha8_span8_delta` | T1 | kind 14 TempSpan8Delta GrayAlpha U8 (`bpp=2`) | GrayAlpha U8 | 35×13 | 1142 | `a645be3d6184936cb8d3e198728f9669` |
-| `inter_t1_k13_scalar_u32_span8_up` | T1 | kind 13 TempSpan8Up Scalar U32 (`bpp=4`, `extended`) | Scalar U32 | 35×13 | 2090 | `7b3a7d47234040d2ff36d014ef62e575` |
-| `inter_t2_f25_grayalpha8_span8_up` | T2 | filter 25 TempSpan8Up GrayAlpha U8 (`bpp=2`) | GrayAlpha U8 | 35×13 | 1408 | `de727ee7809e9023fd6efb19e7396797` |
-| `inter_t2_f26_gray16_span8_delta` | T2 | filter 26 TempSpan8Delta Gray U16 (`bpp=2`) | Gray U16 | 35×13 | 1349 | `e846e195f1ac36eb3c5d30e0fb1e2644` |
-| `inter_t2_f25_scalar_f32_span8_up` | T2 | filter 25 TempSpan8Up Scalar F32 (`bpp=4`, `extended`) | Scalar F32 | 35×13 | 2380 | `e4865f39aeee70621f7ce92821817817` |
-| `inter_t2_f26_scalar_u32_span8_delta` | T2 | filter 26 TempSpan8Delta Scalar U32 (`bpp=4`, `extended`) | Scalar U32 | 35×13 | 2268 | `745e4ec761326c75c26338f5830eb4aa` |
-
-#### Negative vectors (120 files: 104 standalone in `MANIFEST_NEG.tsv` + 16 inter in `MANIFEST_INTER_NEG.tsv`)
-
-| Category | Count | Expected error class | Examples (`neg/<name>.imi`) |
-|---|---|---|---|
-| Unknown / unassigned IDs, codecs, and tags | 13 | `Corrupt` | `neg_t1_unknown_kind_{16,255}`, `neg_t1_rgba8_opaque_old_block2d_k8`, `neg_t2_unknown_filter_{27,255}`, `neg_t2_unknown_codec_2`, `neg_t2_reserved_codec_bit7_0x80`, `neg_hyb_unknown_group_tag_{3,255}`, `neg_hyb_disabled_group_tag_0`, `neg_hyb_missing_group_tag` |
-| Inter-only IDs on intra frames & opaque wrappers | 12 | `Corrupt` | `neg_t1_k{11,12,13,14}_inter_false`, `neg_t1_unknown_kind_11`, `neg_t2_f{23,24,25,26}_inter_false`, `neg_t2_unknown_filter_23`, `neg_t1_k9_s0_opaque_inter_inner`, `neg_t2_f20_opaque_inter_inner` |
-| Wrong layout / geometry mismatch | 14 | `Corrupt` | `neg_t1_rgb_kind0_on_{gray8,rgba8}`, `neg_t1_wide16_sg_on_gray16`, `neg_t1_k9_s0_opaque_on_cmyk8`, `neg_t2_f1_rgb8_on_rgba8`, `neg_t2_f13_on_u8`, `neg_t2_f14_on_u8`, `neg_t2_f17_pal_on_rgba8`, `neg_t2_f19_rawplanes_on_gray8`, `neg_t2_f20_opaque_{wrap_rgba_f2,recursive_20,on_cmyk8}`, `neg_t2_f22_span8_on_{rgb16,rgba16}` |
-| Setup / feature gating / shared context | 14 | `Corrupt` (12), `Unsupported` (2) | `neg_setup_{t1,t2}_missing_feat{34,36}`, `neg_setup_t1_dict_{without_bit5,missing_feat35}`, `neg_setup_{t1,t2}_with_quick_bits`, `neg_setup_quick_lanes_2`, `neg_setup_unknown_present_bit9` (`Unsupported`), `neg_setup_unknown_feat39` (`Unsupported`), `neg_t1_dict_{flags_0,flags_reserved_0x02,bad_magic,trailing_byte,zero_id_in_shared_context}` |
-| Truncated packets & trailing bytes | 15 | `Corrupt` | `neg_t1_{empty_body,truncated_frame,trailing_byte_after_frame,concatenated_second_frame,pal_c1_trailing_byte,rgba_pal_c1_trailing_byte}`, `neg_t2_{empty_body,missing_codec_byte,misa_truncated,misa_trailing_byte,minlz_classic_truncated,minlz_classic_trailing_byte,minlz_simd_truncated,f17_pal_c1_trailing_byte,f21_pal_c1_trailing_byte}` |
-| Bad sizes, Zstd frame constraints, & geometry caps | 16 | `Corrupt` (11), `TooLarge` (5) | `neg_t1_{fcs_mismatch,non_single_segment,checksum_flag_set,reserved_block_type_3,dict_id_without_context,dict_id_zero_without_context,dict_id_zero_with_context,wrong_dict_id}`, `neg_t1_geometry_too_large` (`TooLarge`), `neg_t2_geometry_{pixels,bytes}_too_large` (`TooLarge`), `neg_hyb_t1_t2_quick_{t1,both}_geom_too_large` (`TooLarge`), `neg_t2_{misa_oversized_header,misa_wrong_fixed_len,minlz_wrong_fixed_len}` |
-| Invalid intra filter internals | 20 | `Corrupt` | `neg_t1_m2_{row0_up,nonzero_tail}`, `neg_t1_m4_{row0_paeth,invalid_mode_7,nonzero_tail}`, `neg_t1_{packed_rowmix,wide16}_bad_flags_2`, `neg_t1_k15_bad_flags_3`, `neg_t1_pal_{packed_nonzero_tail,packed_index_oob,rowmix_row0_xorup,rowmix_index_oob}`, `neg_t2_planar_{row0_north,nonzero_tail}`, `neg_t2_span8_{row0_copy,row_flags_tail,ops_tail,copy_up1_row0,copy_left8_x0,short_solids}` |
-| Invalid inter frames (`MANIFEST_INTER_NEG.tsv`) | 16 | `Corrupt` | `neg_inter_{t1_k13,t2_f25}_copy_up1_row0`, `neg_inter_{t1_k13,t2_f25}_row_flags_tail`, `neg_inter_{t1_k14,t2_f26}_ops_tail`, `neg_inter_{t1_k13,t2_f26}_bad_body_len`, `neg_inter_t1_k12_on_{gray8,grayalpha8}`, `neg_inter_t2_f24_on_scalar_u8`, `neg_inter_t1_k13_on_rgb16`, `neg_inter_t2_f25_on_rgba16`, `neg_inter_t2_f26_on_rgb16`, `neg_inter_{t1_k11,t2_f23}_wrong_len` |

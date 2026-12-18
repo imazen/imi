@@ -6,6 +6,7 @@ use std::sync::Arc;
 pub(crate) const FANOUT: usize = 128;
 pub(crate) const LEAF: usize = 256;
 pub(crate) const MAX_PAGE: usize = 64 * 1024;
+pub(crate) const PACKED_PAGE: u8 = 8;
 /// Version 2 footer: fixed 32-byte digest slots and the algorithm id.
 pub(crate) const FOOTER: usize = 136;
 pub(crate) const MAGIC: &[u8; 8] = b"IMIJSET\x02";
