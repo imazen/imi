@@ -233,10 +233,8 @@ dependencies = [
 name = "imij-web"
 version = "0.0.1"
 dependencies = [
- "bytemuck",
  "garb 0.2.8",
  "how-far-along",
- "imgref",
  "imij",
  "imij-set",
  "js-sys",
@@ -244,6 +242,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-rayon",
  "zencodec",
+ "zenpixels",
  "zenpng",
 ]
 

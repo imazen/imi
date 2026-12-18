@@ -240,6 +240,13 @@ raster hashes. Set explicit chain, compressed-item and decoded-raster limits.
 The partial path requires unified sequence items and rejects legacy animation
 semantics, empty updates and later items with supported outer pixel or file
 checksums; use the complete-file frame decoder for those.
+For a color-aware result, use `Reader::decode_indexed_raster`. It verifies
+any declared IMI file and pixel checksums for the reconstructed item and its
+references. `pixels()` supplies an exact Zenpixels view with the selected
+item's active ICC or CICP interpretation. `native()` supplies the original IMI
+descriptor, including significant-bit and parametric fields, and the selected
+ICC payload. Scientific scalar samples remain untagged numeric data.
+
 Selected nested files must immediately follow their `fRAM` controls, whose
 prefix is capped at 64 KiB.
 Partial reads do not verify the enclosing archive entry digest. Index creation

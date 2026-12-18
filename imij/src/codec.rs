@@ -37,7 +37,7 @@ mod timing;
 pub use bounded::Scratch;
 pub use decode::{
     AnimationDecoder, BufferedPullDecoder, DecodeConfig, DecodeError, DecodeRequest,
-    DecodedFrameMetadata, DecodedMetadata, ImageDecoder, RowDecoder,
+    DecodedFrameMetadata, DecodedMetadata, DecodedRaster, ImageDecoder, RowDecoder,
 };
 #[cfg(feature = "std")]
 pub use decode::{FeedDecoder, FeedStatus};

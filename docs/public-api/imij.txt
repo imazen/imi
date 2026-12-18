@@ -96,6 +96,11 @@ pub imij::codec::DecodedFrameMetadata::reference_index: core::option::Option<usi
 #[non_exhaustive] pub struct imij::codec::DecodedMetadata
 pub imij::codec::DecodedMetadata::image: imij::ImageInfo
 pub imij::codec::DecodedMetadata::metadata: imij::Metadata
+pub struct imij::codec::DecodedRaster
+impl imij::codec::DecodedRaster
+pub fn imij::codec::DecodedRaster::from_native(imij::ImageInfo, alloc::vec::Vec<u8>, imij::Metadata) -> core::result::Result<Self, whereat::at::At<imij::Error>>
+pub fn imij::codec::DecodedRaster::native(&self) -> &imij::codec::DecodedMetadata
+pub fn imij::codec::DecodedRaster::pixels(&self) -> zenpixels::pixel::view::PixelView<'_>
 pub struct imij::codec::EncodeRequest
 impl imij::codec::EncodeRequest
 pub fn imij::codec::EncodeRequest::group_encoder(self) -> core::result::Result<imij::codec::GroupEncoder, imij::Error>
