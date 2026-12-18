@@ -365,11 +365,16 @@ impl ImiEncoderConfig {
     /// `true` when decoding reproduces every stored sample bit: a lossless
     /// coding without a near-lossless error bound.
     pub fn is_exact(&self) -> bool {
-        self.coder.is_lossless()
-            && self
+        match self.coder {
+            Coder::Lossy(_) => false,
+            // Whole-image Quick ignores the prior coder's error bounds.
+            // Fixed row groups still check them during admission.
+            Coder::Quick(_) if self.row_groups.is_none() => true,
+            Coder::Lossless | Coder::Quick(_) => self
                 .lossless
                 .as_deref()
-                .is_none_or(|t| t.max_error == [0; 4])
+                .is_none_or(|t| t.max_error == [0; 4]),
+        }
     }
 
     /// zencodec's streaming preference, resolved into [`RowGroups`] at

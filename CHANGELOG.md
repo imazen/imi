@@ -7,6 +7,8 @@ the archive reader and writer, and the columnar table library.
 
 ### Images
 
+- Report exact fidelity when a whole-image encoder switches from bounded-error
+  coding to Quick.
 - Read and write V4 stills, sequences, and named image levels. The codec
   supports lossless, bounded-error, and lossy coding, packed and native planar
   samples, and indexed crop reads. The V2/V3 image paths and experimental native

@@ -72,6 +72,29 @@ fn routes(file: &[u8], info: &ImageInfo, raw: &[u8]) {
         assert_eq!(read, raw);
     }
 }
+
+#[test]
+fn whole_image_quick_reports_exact_after_switching_from_near_lossless() {
+    use zencodec::encode::{EncoderConfig, Fidelity};
+
+    let near = ImiEncoderConfig::lossless().tune_lossless(|tuning| tuning.set_max_error([2; 4]));
+    let quick = near.clone().with_quick(QuickBitSmarts::Off);
+    let info = ImageInfo::new(17, 19, Channels::Gray, SampleType::U8);
+    let raw = source(&info, 2);
+    let file = quick
+        .encode_samples(ImageRef::packed(&raw, &info), &Metadata::default())
+        .unwrap();
+    assert_eq!(decode(&file).unwrap(), (info, raw));
+    assert_eq!(quick.resolved_target_fidelity(), Some(Fidelity::Lossless));
+    assert!(quick.is_exact());
+    assert!(!quick.with_coder(Coder::Lossless).is_exact());
+
+    let grouped = near
+        .with_quick(QuickBitSmarts::Off)
+        .with_row_groups(RowGroups::new(8, 4, 2 << 20));
+    assert!(!grouped.is_exact());
+}
+
 #[test]
 fn storage_bits_padding_checksums_and_independent_units() {
     let mut samples = vec![
