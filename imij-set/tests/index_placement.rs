@@ -462,3 +462,51 @@ fn packed_pages_keep_listing_lookup_and_filename_pruning() {
         assert!(Reader::open(SliceReader::new(&damaged)).is_err());
     }
 }
+
+#[test]
+fn cancellation_checks_inside_a_packed_leaf_level() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CancelAfter(AtomicUsize);
+    impl imij_set::Stop for CancelAfter {
+        fn check(&self) -> Result<(), how_far::StopReason> {
+            if self.0.fetch_add(1, Ordering::Relaxed) >= 4 {
+                Err(how_far::StopReason::Cancelled)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    let mut writer = Writer::new(Vec::new()).with_packed_index(true).unwrap();
+    for key in 0..1024u64 {
+        writer
+            .insert(
+                key,
+                16,
+                0,
+                Summary::default(),
+                &mut [key as u8; 16].as_slice(),
+            )
+            .unwrap();
+    }
+    let bytes = writer.finish().unwrap().0;
+    let footer = &bytes[bytes.len() - 136..];
+    let root = u64::from_le_bytes(footer[24..32].try_into().unwrap()) as usize;
+    assert_eq!(bytes[root], 8, "fixture must use packed index pages");
+
+    let mut reader = Reader::open(SliceReader::new(&bytes)).unwrap();
+    let keys = [0, 256, 512, 768];
+    let found = reader
+        .get_many_with_stop(&keys, &imij_set::Unstoppable)
+        .unwrap();
+    assert!(found.iter().all(Option::is_some), "positive control");
+
+    let stopped = reader
+        .get_many_with_stop(&keys, &CancelAfter(AtomicUsize::new(0)))
+        .unwrap_err();
+    assert!(
+        matches!(stopped.error(), imij_set::SetError::Cancelled),
+        "cancellation must arrive inside the four-page leaf batch: {stopped}"
+    );
+}

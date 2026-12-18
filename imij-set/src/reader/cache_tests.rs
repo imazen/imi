@@ -154,3 +154,96 @@ fn retained_index_capacity_and_range_count_remain_bounded() {
         .unwrap();
     assert_eq!(reader.index_cache_bytes, before);
 }
+
+#[test]
+fn batch_page_validation_checks_cancellation_between_pages() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CancelAfter(AtomicUsize);
+    impl how_far::Stop for CancelAfter {
+        fn check(&self) -> Result<(), how_far::StopReason> {
+            if self.0.fetch_add(1, Ordering::Relaxed) >= 3 {
+                Err(how_far::StopReason::Cancelled)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    let bytes = archive();
+    let (mut reader, _) = reader(&bytes);
+    let snapshot = reader.snapshot.clone();
+    assert_eq!(snapshot.level, 1, "fixture must have one branch level");
+    let Page::Branch(children) = reader
+        .page(&snapshot, snapshot.root, snapshot.level)
+        .unwrap()
+    else {
+        panic!("root must be a branch")
+    };
+    assert!(children.len() >= 4, "fixture must fan out to many leaves");
+    let budget = |len: usize| BatchBudget {
+        pages: len,
+        bytes: len as u64 * MAX_PAGE as u64,
+        range_bytes: MAX_PAGE as u64,
+        gap: 0,
+    };
+
+    // Positive control: the same batch succeeds without a stop token.
+    let mut control = budget(children.len());
+    let pages = reader
+        .pages(&snapshot, &children, 0, &mut control, None)
+        .unwrap();
+    assert_eq!(pages.len(), children.len());
+
+    // A token cancelling after a few checks must interrupt the batch itself,
+    // not a later key-resolution loop: without per-page checks inside `pages`,
+    // this call returns Ok.
+    let mut limited = budget(children.len());
+    let error = reader
+        .pages(
+            &snapshot,
+            &children,
+            0,
+            &mut limited,
+            Some(&CancelAfter(AtomicUsize::new(0))),
+        )
+        .unwrap_err();
+    assert!(
+        is_batch_cancelled(&error),
+        "batch must stop during its own validation: {error}"
+    );
+}
+
+#[test]
+fn batch_page_budget_counts_cache_and_tail_hits() {
+    let bytes = archive();
+    let (mut reader, reads) = reader(&bytes);
+    // One key in each of eight distinct leaves, forcing eight leaf pages plus
+    // the root through every batch regardless of where the bytes come from.
+    let keys: Vec<u64> = [0u64, 10, 20, 30, 40, 50, 60, 70]
+        .map(|leaf| leaf * 256)
+        .to_vec();
+    let first = reader.get_many(&keys).unwrap();
+    assert!(first.iter().all(Option::is_some), "fixture keys exist");
+    let warm = reads.get();
+
+    // Positive control: with the index warm, the same batch needs no source IO.
+    assert_eq!(reader.get_many(&keys).unwrap(), first);
+    assert_eq!(reads.get(), warm, "warm batch must do zero source IO");
+
+    // Negative control: the page budget is charged per validated page even when
+    // every page is a cache or tail hit. Otherwise repeated expansion and parse
+    // work could bypass aggregate admission entirely.
+    let mut limited = reader.limits;
+    limited.max_batch_pages = 2;
+    let reader_limits = std::mem::replace(&mut reader.limits, limited);
+    let error = reader.get_many(&keys).unwrap_err().to_string();
+    assert!(
+        error.contains("page limit"),
+        "cached pages must still count: {error}"
+    );
+    assert_eq!(reads.get(), warm, "admission failure precedes any IO");
+    reader.limits = reader_limits;
+    assert_eq!(reader.get_many(&keys).unwrap(), first);
+    assert_eq!(reads.get(), warm);
+}
