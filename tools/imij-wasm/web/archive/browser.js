@@ -211,20 +211,14 @@ function download(data, filename, media = 'application/octet-stream') {
 async function downloadExact(asset) {
   status('Fetching exact scoring input…');
   const exact = await archive.exact(asset);
-  if (exact.bytes) {
-    download(exact.bytes, asset.name || `entry-${asset.key}.bin`);
+  const name = asset.name || `entry-${asset.key}`;
+  if (exact.extension) {
+    const filename = name.replace(/\.(?:imij?|png)$/i, '') + '.' + exact.extension;
+    download(exact.bytes, filename, exact.extension === 'png' ? 'image/png' : 'image/imi');
   } else {
-    const {pixels, icc, ...layout} = exact;
-    download(pixels, `${asset.name}.pixels`);
-    if (icc) {
-      layout.iccFile = `${asset.name}.icc`.split('/').at(-1);
-      download(icc, layout.iccFile);
-    }
-    download(JSON.stringify(layout, null, 2), `${asset.name}.pixels.json`, 'application/json');
+    download(exact.bytes, asset.name || `${name}.bin`);
   }
-  status(exact.iccStatus === 'unavailable'
-    ? 'Saved exact pixels. ICC profile unavailable within the browser range budget.'
-    : '');
+  status('');
 }
 
 function pngButton(asset, label) {
@@ -270,10 +264,10 @@ async function showPair(pair, region, version) {
     const actions = node('div', undefined, 'downloads');
     const role = caption.toLowerCase();
     const indexed = asset.ordinal !== undefined;
-    if (indexed || isImi(asset.mediaType, asset.name)) {
+    if (!indexed && isImi(asset.mediaType, asset.name)) {
       actions.append(pngButton(asset, `Save ${role} PNG`));
     }
-    actions.append(button(`Download ${role}${indexed ? ' samples' : ''}`, () => downloadExact(asset)));
+    actions.append(button(`Download ${role}`, () => downloadExact(asset)));
     figure.append(slot, node('figcaption', `${caption} · ${asset.name}`), actions);
     panel.append(figure);
   }

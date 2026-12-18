@@ -17,8 +17,8 @@ crate-type = ["cdylib", "rlib"]
 default = ["full"]
 # General image, sequence and archive bindings. The Explorer needs only pyramids.
 full = ["dep:imij-set", "near-lossless"]
-# Only the archive worker needs the PNG encoder (Rust 1.93 or newer).
-archive-png = ["full", "dep:zenpng", "dep:imgref", "dep:bytemuck"]
+# Only the archive worker needs the image encoders (Rust 1.93 or newer).
+archive-png = ["full", "extended", "imij/encode", "dep:zenpng", "dep:imgref", "dep:bytemuck"]
 # Compact still-image browser polyfill: V4 lossy & lossless up to 16bpp
 # (U8, U16, F16) with full alpha & Display-P3, omitting gigapixel range/pyramid/archive code.
 polyfill = []
