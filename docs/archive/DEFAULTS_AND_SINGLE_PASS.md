@@ -1,7 +1,7 @@
 # Scoped defaults, seed bank IDs and single-pass feature boundaries
 
 The proposed shipping grammar is now [V4](../../SPEC_V4.md), with
-[uniform AC scaling guidance](../../SPEC_V4.md#uniform-ac-scaling-encoder-guidance).
+[uniform AC scaling guidance](../spec/settings.md#uniform-ac-scaling-encoder-guidance).
 This document records existing V3 code and measured compatibility; the V4
 proposal does not turn unimplemented writer paths into supported paths.
 

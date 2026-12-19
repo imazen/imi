@@ -52,7 +52,7 @@ Each block has a valid type and a size of at most 128 KiB.
 Method 2 uses no dictionary ID, and frame content size equals the pack's
 decoded length. It admits explicit windows within the enclosing decoder's
 window budget (at most 128 MiB in the reference implementation).
-[V4 Tag 1](../SPEC_V4.md#1223-single-segment-zstd-frame-constraints-frames)
+[V4 Tag 1](spec/zstd.md#1223-single-segment-zstd-frame-constraints-frames)
 requires a single segment and defines its own size and dictionary rules.
 
 ## MinLZ block

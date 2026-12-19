@@ -60,7 +60,7 @@ their encoding. A metadata-only remux can keep the legacy representation.
 The `mDCv` IMI tag stays unchanged; its 24-byte payload corresponds to PNG's
 `mDCV` (uppercase final V). Mastering peak, content light levels, and HDR reference
 white have different meanings. Explicit HDR reference white now uses IMI's
-separate `dWHI` record (see [SPEC section 1.1](../SPEC.md#11-chunks)). It is
+separate `dWHI` record (see [SPEC section 1.1](spec/container.md#11-chunks)). It is
 retained through the shared pixel API. PNG export refuses an explicit anchor
 without a PNG carrier; it never encodes one as MaxCLL or mastering peak.
 Color-authority rules remain unchanged.

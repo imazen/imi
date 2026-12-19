@@ -114,7 +114,7 @@ The draft still needs this writer/finalization decision.
 Freeze existing arithmetic and IDs. A future transform, inverse arithmetic
 or sampling mode can use a new capability and critical length-delimited
 descriptor; it must never change an existing mode's decoded bits. The
-[existing extension rules](../../SPEC.md#01-features) already provide header
+[existing extension rules](../spec/primitives.md#01-features) already provide header
 admission and unknown-critical rejection. An extra mandatory arithmetic-version
 byte is not demonstrated necessary. Freeze any baseline/profile mapping;
 preserve baseline F32 and combinable requirements for smaller decoders.

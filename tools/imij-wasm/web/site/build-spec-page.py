@@ -12,17 +12,11 @@ from markdown_it import MarkdownIt
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[4]
-spec_md = (root / "SPEC.md").read_text(encoding="utf-8")
-v4_md = (root / "SPEC_V4.md").read_text(encoding="utf-8")
-pack_md = (root / "docs" / "BYTE_PACK.md").read_text(encoding="utf-8")
-set_md = (root / "imij-set" / "FORMAT.md").read_text(encoding="utf-8")
 # Canonical page origin of the published site (pages are separate from the tile/data origin).
 page_origin = os.environ.get("IMI_PAGE_ORIGIN", "https://imi.imazen.org").rstrip("/")
 out_path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent / "spec.html"
 
-toc = [
-    (1, "Read an image", "v4-overview"),
-]
+toc = []
 
 
 def slugify(text):
@@ -600,6 +594,12 @@ V4_HEADING_DIAGRAMS = {
 
 # Heading slug → diagram HTML to inject after it
 HEADING_DIAGRAMS = {
+    "imi-typed-map": wire("Typed attributes",
+        (("feat", "Filename flag", "0 or 1"), ("meta", "Optional filename", "varint length + UTF-8"),
+         ("len", "Attribute count", "varint"), ("data", "Key, type and value", "repeat in key order"))),
+    "imi-binding-a-target": wire("Archive attachment or score reference",
+        (("feat", "Digest algorithm", "1 byte"), ("meta", "Target key", "u64"),
+         ("len", "Blob length", "u64"), ("data", "Complete digest", "algorithm width"))),
     "imi-1-container": DIAGRAM_CONTAINER,
     "imi-1-0-header": DIAGRAM_HEADER,
     "imi-1-1-chunks": DIAGRAM_CHUNKS,
@@ -721,30 +721,54 @@ def highlight(code, _language, _attrs):
 
     return "".join(paint(m) if m.lastgroup else html.escape(m[0]) for m in re.finditer(
         r'(?P<comment>//[^\n]*|#[^\n]*)|(?P<string>"[^"\n]*")'
-        r'|(?P<keyword>\b(?:if|else|then|for|in|while|return|repeat|until|let|match|case)\b)'
+        r'|(?P<keyword>\b(?:if|else|then|for|in|while|return|repeat|until|let|match|case|mut)\b)'
         r'|(?P<type>\b(?:[uif](?:8|16|32|64|128)|u?varint|ULEB128|LEB128|bool|bytes)\b)'
         r'|(?P<number>\b(?:0x[\da-fA-F]+|\d+(?:\.\d+)?)\b)|(?P<op>==|!=|<=|>=|:=|=|->)'
         r'|[^#"/\w=<>!:\-]+|\w+|.', code))
 
 
 md = MarkdownIt("commonmark", {"html": False, "highlight": highlight}).enable("table")
-documents = [
-    ("SPEC_V4.md", "v4-", v4_md, V4_HEADING_DIAGRAMS),
-    ("SPEC.md", "imi-", spec_md, HEADING_DIAGRAMS),
-    ("docs/BYTE_PACK.md", "pack-", pack_md, PACK_DIAGRAMS),
-    ("imij-set/FORMAT.md", "set-", set_md, SET_HEADING_DIAGRAMS),
-]
+# The prefixes keep published deep links stable when a rule changes chapters.
+documents = {
+    "SPEC.md": "guide",
+    "imij-set/FORMAT.md": "set",
+    "docs/spec/metadata.md": "imi",
+    "imij-set/extensions.md": "set",
+    "docs/spec/container.md": "imi",
+    "docs/spec/primitives.md": "imi",
+    "SPEC_V4.md": "v4",
+    "docs/spec/streaming.md": "imi",
+    "docs/spec/planes.md": "v4",
+    "docs/spec/sequences.md": "imi",
+    "docs/spec/science.md": "imi",
+    "docs/spec/bounds.md": "v4",
+    "docs/spec/numeric.md": "v4",
+    "docs/spec/lossless.md": "imi",
+    "docs/spec/special.md": "imi",
+    "docs/spec/filters.md": "v4",
+    "docs/spec/zstd.md": "v4",
+    "docs/spec/fast-lz.md": "v4",
+    "docs/spec/settings.md": "v4",
+    "docs/spec/transforms.md": "imi",
+    "docs/spec/entropy.md": "imi",
+    "docs/BYTE_PACK.md": "pack",
+    "docs/spec/integrity.md": "imi",
+    "docs/spec/scopes.md": "v4",
+    "docs/spec/bundle.md": "imi",
+    "docs/spec/encoder.md": "imi",
+}
+diagrams = HEADING_DIAGRAMS | V4_HEADING_DIAGRAMS | PACK_DIAGRAMS | SET_HEADING_DIAGRAMS
 parsed = {}
 anchors = {}
 titles = {}
-for path, prefix, source, diagrams in documents:
-    tokens = parsed[path] = md.parse(source)
+for path, prefix in documents.items():
+    tokens = parsed[path] = md.parse((root / path).read_text(encoding="utf-8"))
     for i, token in enumerate(tokens):
         if token.type != "heading_open":
             continue
         heading = tokens[i + 1]
         title = heading.content
-        anchor = prefix + slugify(title)
+        anchor = prefix + "-" + slugify(title)
         if anchor in titles:
             raise ValueError(f"Duplicate heading: {anchor}")
         fragment = re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-")
@@ -773,12 +797,8 @@ def source_link(path, url):
     return "https://github.com/imazen/imi/blob/main/" + file + ("#" + fragment if fragment else "")
 
 
-def render_markdown(path, diagrams):
-    if path == "SPEC.md":
-        toc.extend([(1, "Shared reference", "shared-spec"),
-                    (2, "Wire examples by image type", "diag-examples")])
+def render_markdown(path):
     tokens = parsed[path]
-    unplaced = set(diagrams)
     for i, token in enumerate(tokens):
         if token.type == "inline":
             for child in token.children:
@@ -790,11 +810,8 @@ def render_markdown(path, diagrams):
             title = titles[anchor]
             toc.append((level, title, anchor))
             token.tag = tokens[i + 2].tag = f"h{level + 1}"
-            unplaced.discard(anchor)
         elif token.type == "heading_close":
             token.meta["after"] = diagrams.get(anchor, "")
-    if unplaced:
-        raise ValueError(f"Diagrams without matching headings: {sorted(unplaced)}")
     return md.renderer.render(tokens, md.options, {})
 
 
@@ -808,7 +825,11 @@ md.add_render_rule("heading_close", close_heading)
 md.add_render_rule("softbreak", lambda *_: " ")
 md.add_render_rule("table_open", lambda *_: '<div class="table-wrap"><table>\n')
 md.add_render_rule("table_close", lambda *_: '</table></div>\n')
-v4_html, spec_html, pack_html, set_html = [render_markdown(path, diagrams) for path, _, _, diagrams in documents]
+if missing := diagrams.keys() - titles.keys():
+    raise ValueError(f"Diagrams without matching headings: {sorted(missing)}")
+rendered = {path: render_markdown(path) for path in documents}
+toc.extend([(1, "Image layout diagram", "v4-overview"),
+            (1, "Wire examples by image type", "diag-examples")])
 
 
 # A term goes to a short explanation with a next step. A field name goes
@@ -847,6 +868,7 @@ terms = [
     ("CICP", "Coding-independent code points identify color primaries, transfer characteristics, matrix coefficients and range.", "imi-1-0-header"),
     ("Digest|digests", "A value computed over specified bytes. The reader compares it with the stored value to check those bytes.", "imi-1-4-2-digest"),
     ("Byte pack|byte packs", "A record containing a method, decoded length and payload. Its enclosing format limits which methods are valid.", "pack-bounded"),
+    ("Archive attachment|archive attachments", "A separately stored blob linked to an entry. The index records its key, length and digest.", "imi-binding-a-target"),
     ("Blob|blobs", "One sequence of bytes stored under a key in an archive. It can be a complete image.", "set-imij-set"),
     ("Segment|segments", "The entries, index and footer written together by one archive commit.", "set-appending"),
     ("Index page|index pages", "One independently addressable part of an archive index. A page can be a branch or a leaf.", "set-index-pages"),
@@ -858,9 +880,11 @@ fields = {
     "HEADER_RESOURCE_HINT": "v4-metadata-resource", "HEADER_PARAMETRIC_CICP parametric_cicp": "v4-parametric",
     "MODEL_DEFINITION": "v4-4-one", "TILE_BEGIN TILE_END": "v4-5-1-spatial",
     "UNIT_DC UNIT_ALPHA UNIT_AC UNIT_EXACT UNIT_STRIPE": "imi-2-7-unit",
+    "BlobMetadata": "imi-metadata-and-attachments", "SSIMULACRA2": "imi-named-archive",
+    "CBOR": "imi-smdt", "kVAL kVMD": "imi-image-attributes",
     "DATA": "imi-2-data", "uIDX": "v4-6-one", "pDAT pIDX sLOC": "imi-named-planes",
     "pIPG pREC": "v4-1-3-paged", "gMAP": "imi-1-2-gain", "cORg": "imi-1-1-1-historical",
-    "aNIM fRAM kVAL": "imi-1-3-frames", "sDEF": "imi-sequence-defaults",
+    "aNIM fRAM": "imi-1-3-frames", "sDEF": "imi-sequence-defaults",
     "cSUM": "imi-1-4-file", "pSUM": "imi-1-4-1-decoded", "cALB": "imi-calb",
     "aXES": "imi-axes", "cORD": "imi-cord", "sMDT": "imi-smdt", "cATG": "imi-catg",
     "IMIJSEQ": "set-optional-sequence", "IMIJSET": "set-commit-footer",
@@ -1177,6 +1201,16 @@ WIRE_EXAMPLES_HTML = r"""
 
 </section>
 """
+
+chapters = [
+    f'<article data-source="{path}">{link_terms(rendered[path], prefix)}</article>'
+    for path, prefix in documents.items()
+]
+chapters.extend([
+    f'<article>{link_terms(V4_WIRE)}</article>',
+    f'<article id="shared-spec">{link_terms(WIRE_EXAMPLES_HTML)}</article>',
+    f'<article><h2 id="glossary">Glossary</h2><dl class="glossary">{"".join(glossary)}</dl></article>',
+])
 
 page = f"""<!doctype html>
 <html lang="en">
@@ -1626,6 +1660,16 @@ page = f"""<!doctype html>
       .cc-grid {{ grid-template-columns: minmax(0, 1fr); }}
       .spec-body {{ overflow-wrap: anywhere; }}
     }}
+    .spec-body article > :first-child {{ margin-top: 0; }}
+    .spec-toc a[hidden] {{ display: none; }}
+    .spec-toc a[aria-current] {{ background: var(--panel-alt); color: white; }}
+    @media print {{
+      .spec-body article[hidden] {{ display: block; }}
+      .spec-layout {{ display: block; }}
+      .spec-toc, .paths, .find-term, .topbar {{ display: none !important; }}
+      article + article {{ break-before: page; }}
+      .spec-body pre {{ white-space: pre-wrap; }}
+    }}
     .find-term {{ display: none; }}
     .topbar {{ position: static; }}
     .spec-toc {{ top: 1rem; max-height: calc(100dvh - 2rem); padding: 0 12px 12px; }}
@@ -1711,11 +1755,13 @@ page = f"""<!doctype html>
         An <strong>.imijset</strong> archive stores many files and puts its index location at the end.
         Follow a linked term for a definition or the exact field layout.</p>
       <nav class="paths" aria-label="Start reading">
-        <a href="#v4-overview">Read an image</a>
+        <a href="#guide-reading-imi-images-and-archives">Guide</a>
+        <a href="#v4-overview">Image layout</a>
         <a href="#set-imij-set-version-2-experimental-not-frozen">Find an archive entry</a>
         <a href="#diag-examples">See example bytes</a>
-        <a href="#pack-bounded-byte-packing">Unpack bytes</a>
+        <a href="#imi-metadata-and-attachments">Blob metadata</a>
         <a href="#glossary">Glossary</a>
+        <a id="view-mode" href="?view=all">Complete reference</a>
       </nav>
     </section>
 
@@ -1725,17 +1771,7 @@ page = f"""<!doctype html>
         <div id="toc-links">{toc_html}</div>
       </aside>
       <div class="spec-body">
-        {link_terms(V4_WIRE)}
-        {link_terms(v4_html, 'v4')}
-        <hr style="border:0;border-top:1px solid var(--line);margin:48px 0">
-        <h2 id="shared-spec">Shared reference</h2>
-        {link_terms(WIRE_EXAMPLES_HTML)}
-        {link_terms(spec_html)}
-        <hr style="border:0;border-top:1px solid var(--line);margin:48px 0">
-        {link_terms(pack_html)}
-        {link_terms(set_html, 'set')}
-        <h2 id="glossary">Glossary</h2>
-        <dl class="glossary">{"".join(glossary)}</dl>
+        {"".join(chapters)}
       </div>
     </div>
     <a class="find-term" href="#toc-filter">Find a term ↑</a>
@@ -1744,10 +1780,40 @@ page = f"""<!doctype html>
     const input = document.getElementById('toc-filter');
     document.querySelector('.find-term').addEventListener('click', () => input.select());
     const links = [...document.querySelectorAll('#toc-links a')];
-    input.addEventListener('input', () => {{
+    const chapters = [...document.querySelectorAll('.spec-body > article')];
+    const target = hash => document.getElementById(
+      hash === '#imi-imi-format-shared-container-primitives-and-arithmetic-reference'
+        ? 'imi-image-header-and-chunks' : hash.slice(1));
+    const chapterOf = hash => target(hash)?.closest('article');
+    const full = new URLSearchParams(location.search).get('view') === 'all';
+    const mode = document.getElementById('view-mode');
+    let current = chapters[0];
+    function filter() {{
       const q = input.value.trim().toLowerCase();
-      for (const a of links) a.style.display = (q && !(a.textContent + ' ' + a.dataset.terms).toLowerCase().includes(q)) ? 'none' : '';
-    }});
+      for (const a of links) {{
+        const here = chapterOf(a.hash) === current;
+        const title = a.classList.contains('level-1');
+        a.hidden = q ? !(a.textContent + ' ' + a.dataset.terms).toLowerCase().includes(q)
+                     : !(full || title || here);
+        if ((title && here) || location.hash === a.hash) a.setAttribute('aria-current', 'location');
+        else a.removeAttribute('aria-current');
+      }}
+    }}
+    function showChapter() {{
+      if (location.hash === '#toc-filter') return;
+      current = chapterOf(location.hash) || chapters[0];
+      for (const chapter of chapters) chapter.hidden = !full && chapter !== current;
+      mode.href = (full ? '?view=chapter' : '?view=all') + location.hash;
+      mode.textContent = full ? 'One chapter at a time' : 'Complete reference';
+      filter();
+      const heading = current.querySelector('h2, h3');
+      document.title = full ? 'IMI complete reference' :
+        (heading?.textContent.replace(/#$/, '').trim() || 'Guide') + ' · IMI';
+      target(location.hash)?.scrollIntoView();
+    }}
+    input.addEventListener('input', filter);
+    window.addEventListener('hashchange', showChapter);
+    showChapter();
   </script>
 </body>
 </html>

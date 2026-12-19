@@ -1,0 +1,221 @@
+# File and pixel checksums
+
+[Format guide](../../SPEC.md)
+
+### 1.4 File checksum (`cSUM`)
+
+An optional checksum of the file in fixed-size pieces, so decoders verify
+it in parallel or as bytes stream in, and a decoder can check it with
+container parsing alone. The tag's letters make the chunk ancillary (a
+decoder that does not know it skips it), public, and unsafe to copy: an
+editor that rewrites the file recomputes it or drops it.
+
+```
+algo         u8        digest algorithm id (1.4.2); writers default to 1
+width        u8        digest bytes per piece: the algorithm's width, or a
+                       4-, 8- or 32-byte prefix that fits the algorithm
+piece_log2   u8        k, 10 ..= 40: pieces are 2^k bytes
+covered_len  varint    bytes covered (below)
+digests      ceil(covered_len / 2^k) x width bytes in algorithm order (1.4.2)
+```
+
+* **Coverage.** The covered bytes are the file with the whole `cSUM` chunk
+  (tag, length and payload) removed: the signature, `header_len`, the
+  header and every other chunk, nested files included. They are cut into
+  `2^k`-byte pieces, the last one short. Offsets do not depend on where the
+  chunk sits, so it may move between chunks without changing.
+* **Header record.** A file with a `cSUM` chunk carries header record 2
+  (even, ignorable): id 2, then a payload of `k` and the algorithm id
+  (length 2). It tells a streaming reader the piece size and the algorithm
+  before the table arrives and tells a reader that a table must be present:
+  a file with the record and no table (a stripped or truncated trailer), a
+  table without the record, or a table whose `k` or algorithm id differs
+  from the record's is corrupt (whether or not the reader knows the
+  algorithm), as is a record whose `k` is outside 10 ..= 40. Under header
+  version 2 only, a length-1 payload of `k` alone (written before
+  2026-10-25) names no algorithm: it admits a table of algorithm 0 or of an
+  algorithm the reader does not know (skipped, 1.4.2); a table of another
+  known algorithm is corrupt. Older readers skip the record and the chunk.
+* **Placement.** Anywhere among the chunks, at most once (a second one is
+  corrupt). Writers that hold the file in memory put it just before `DATA`
+  (this library does), so a streaming reader can check each piece before it
+  decodes bytes from it. A writer that streams puts it last, or just before
+  a trailing unit index (2.7), which stays the last chunk; readers then
+  check pieces as bytes arrive and report a mismatch when the table arrives.
+  An open `DATA` chunk (length 0) changes nothing: its bytes are covered
+  like any other, and a table after it is found once `DATA` ends.
+* **Validation.** A `width` the algorithm does not allow, `k` outside 10 ..= 40,
+  `covered_len` 0 or different from the file length minus the chunk, or a
+  digest count other than `ceil(covered_len / 2^k)` is corrupt. Another
+  `algo` byte: the chunk is skipped (not checked); the record and placement
+  rules still apply.
+* **Verification.** A mismatching piece is corrupt (`file checksum
+  mismatch`). The reference decoder verifies by default
+  (`Limits::verify_checksum`; `PlaneSetLimits::with_checksum_verification`);
+  turned off, it reads the file as a decoder without checksums would.
+  Verifying, it checks the header record with the header (a malformed
+  record is reported before the chunks are read, whether or not a table
+  follows). When the table comes before the failing bytes, a mismatch
+  explains any other error: when a chunk rule, parsing or decoding fails
+  before the pieces under the bytes read so far were checked, it checks
+  them and reports the mismatch in its place (the `std::io::Read` decoder
+  reads on to the end of the piece; rows it already delivered stay
+  delivered). When the table comes after them, the error stands: a decoder
+  does not read on to the table to explain it.
+  Slice decoders check every piece before the first pixel. A
+  multi-threaded decode checks them on its workers: lossy before decoding,
+  lossless before each unit the pieces under that unit's bytes, reporting
+  a mismatch after the output was written. `StreamDecoder` checks each
+  stripe's pieces just before its first row. The `std::io::Read` decoder
+  hashes pieces as bytes arrive; when the table came first it reads each
+  piece of up to 4 MiB ahead and checks it before decoding from it (a
+  larger piece is checked when it ends), and it compares a trailing table
+  when the table arrives, after the rows. `previews` checks the pieces wholly before `DATA` when the
+  table precedes them; `header` checks nothing. The region reader checks
+  every piece under a byte it uses before decoding from it: each fetch is
+  rounded out to whole pieces, and the table and the pieces under what
+  opening read come with the first region (a table after `DATA` is found
+  by reading the chunk headers after it). It charges the table and the
+  pieces to the region's byte limit with the records, before it fetches:
+  a region whose records and table exceed the limit is `TooLarge`, and
+  pieces that do not fit with them are hashed through a buffer within the
+  limit (at most 1 MiB), so a file's piece size never makes a small region
+  read or allocate more than its limit.
+* **Nested files.** Frames and pages after the first, previews and gain
+  map images are complete files and may carry a `cSUM` chunk (and header
+  record) of their own; this library's writers put none in them, and the
+  outer file's table covers their bytes. A decoder that verifies checks the
+  table of every complete file it parses, whether or not the outer file has
+  one (the reference `FrameDecoder` checks a frame's or page's own table
+  when it reaches it); one that does not verify skips nested and outer
+  tables alike. Plane tiles admit only `DATA`, so they carry none.
+* **Named planes.** In a plane set the chunk sits in the primary, before
+  its `DATA` chunk, and covers the whole plane set. The records, the `pIDX`
+  index and the `sLOC` locator keep their layout (records from the
+  primary's end to the index, the locator right after the index, its
+  `file_len` counting the whole file), so plane readers without checksums
+  read such files. When the header record announces a table, the indexed
+  reader finds it through the primary's chunk framing and checks the
+  pieces wholly inside each range it fetches, or with round-out every
+  piece a fetch overlaps (`PlaneSetLimits::with_checksum_round_out`).
+* **Reserved unit tables.** The pieces cover the `DATA` head, a unit table
+  reservation (2.7) included. A writer that fills the reservation in place
+  fills it first and then computes the digests of the pieces under it (or
+  recomputes them); the trailing unit index is covered like any chunk.
+* **Choosing k.** One piece covers files up to 64 KiB; files up to 16 MiB
+  get at most 16 pieces of 64 KiB to 1 MiB, larger files 1 MiB pieces
+  (benchmarks/csum_pieces_2026-10-07).
+  With one piece the table is the whole-file digest.
+
+### 1.4.1 Decoded bitmap checksum (`pSUM`)
+
+`pSUM` is optional, ancillary, public and unsafe to copy after pixels change.
+It needs no feature bit or numeric record. It occurs at most once, bounded,
+before `DATA`; an open, duplicate or after-`DATA` table is `Corrupt`.
+It attests native reconstructed pixels independently of `cSUM` encoded bytes.
+
+```
+version      u8        1
+algorithm    u8        digest algorithm id (1.4.2); writers default to 1
+width        u8        the algorithm's digest width
+reserved     varint    0 (canonical zero; no options defined)
+count        varint    images, frames or pages; 1 ..= 1,000,000
+digests      count x width bytes; ordinal order and algorithm byte order (1.4.2)
+```
+
+For version 1 and a known algorithm, count must equal the announced `aNIM`
+count (or 1 without `aNIM`) and the actual `fRAM` count plus 1. Payload length
+must be exactly the table header length plus `width * count`. Readers check
+bounds and length before allocating; primary-only readers may consume the table
+while retaining only digest 0. Unknown versions or algorithms are skipped and
+never reported as verified; placement, uniqueness and the 128,000,014-byte
+payload cap (the widest algorithm) still apply. Known malformed syntax and mismatching digests are `Corrupt`.
+
+Each digest hashes this fixed 34-byte descriptor followed by the raster:
+
+```
+domain       16 bytes  ASCII "IMIJ/pSUM/v1" followed by four zero bytes
+width        u32 LE    complete image/canvas width
+height       u32 LE    complete image/canvas height
+channels     u8        header channel-layout wire identity (1.0), not channel count
+sample       u8        header sample wire value
+ordinal      u64 LE    zero-based image/frame/page ordinal
+raster       bytes     rows top-to-bottom; pixels left-to-right
+```
+
+Raster channels follow the stored channel layout (1.0), including C/M/Y/K
+and L/a/b with optional alpha. Every storage bit
+of every sample is serialized little-endian; row padding is excluded. Integer
+bits and float NaN payloads, infinities and signed zeros are preserved exactly,
+without floating arithmetic. Hash before display color management, orientation,
+alpha conversion or gain-map display application. Color labels, significant-bit
+labels and display metadata are excluded; geometry and storage layout are included.
+Lossy and near-lossless digests describe normative reconstructed output, never
+original source pixels.
+
+Animation ordinal digests attest the entire codec canvas after each frame,
+including unchanged pixels outside cropped updates and every empty frame.
+An internal cropped-frame file's own digest, if supplied with the appropriate
+reference context, attests only its rectangle; it cannot replace the outer
+full-canvas table. Uniform and mixed pages each attest their own entire image
+with that page's dimensions and storage format. Preview and gain-map complete
+files carry independent tables when their writer explicitly opts in. A primary
+table in a plane set attests only the primary; named auxiliary planes and DATA-only
+tiles have no whole-image attestation from that table.
+
+The reference decoder verifies supported tables by default, independently of
+`Limits::verify_checksum` (which remains `cSUM`-only). Allocating, strided and
+threaded decoding checks actual final output. `StreamDecoder` checks the final
+row before returning it successfully; failure is sticky on retry, and stopping
+early leaves coverage `Pending`. Row callback decoders may already have delivered
+rows when a later mismatch occurs; only a successful whole call establishes
+primary verification. Primary-only decoders verify ordinal 0, not later frames.
+`FrameDecoder` verifies the caller's whole canvas/page after every current frame,
+even empty frames. Partial ROI reads remain `Pending`; a full-primary read may
+be `Verified` without force-decoding anything beyond the requested rectangle.
+Checking compressed pieces alone never establishes decoded bitmap verification.
+
+`add_pixel_checksum` is an explicit encoder finalizer, off by default: existing
+encoder output bytes are unchanged. It reconstructs still images row by row and
+animations/pages in a reusable fallibly allocated buffer. Standalone inter-frame
+updates without reference context, existing `pSUM` and indexed plane-set remux
+are refused. Known `cSUM` is verified, then recomputed after insertion and locator
+settling; unknown encoded checksum algorithms are refused. Seal a plane primary
+before constructing its indexes, and seal preview/gain-map files before embedding.
+Metadata-only compression retains the exact table because bitmap layout and pixels
+remain unchanged. Parsed `Metadata` never exports `pSUM` as an opaque chunk;
+encoders reserve the tag against stale caller injection. Pixel-changing editors
+must recompute or explicitly drop the unsafe-to-copy checksum.
+
+This is accidental-error and decoder-parity detection, not authentication.
+An encoder using the shared reference decoder catches independent decoder
+agreement failures; it cannot detect a common-mode error in that shared pipeline.
+Algorithm reference: [xxHash](https://github.com/Cyan4973/xxHash).
+
+### 1.4.2 Digest algorithms
+
+Every table that stores digests names its algorithm with one byte. A reader
+verifies the algorithms it knows and skips (never reports as verified) a table
+whose algorithm it does not. Image digest tables carry 8 to 128 result
+bytes. XXH3 values use the upstream xxHash canonical big-endian representation
+(`XXH64_canonicalFromHash` / `XXH128_canonicalFromHash`: `high64` big-endian in
+bytes `0..8`, `low64` big-endian in bytes `8..16`). Cryptographic hashes are
+stored in algorithm output order. Fixed archive slots retain their 32-byte
+layout and support only full results that fit that layout.
+
+| id | algorithm | width |
+|---|---|---|
+| 0 | XXH3-64, seed 0, default secret | 8 |
+| 1 | XXH3-128, seed 0, default secret (the default since 2026-10-25) | 16 |
+| 2 | Unkeyed BLAKE3, first 32 bytes | 32 |
+| 3 | SHA-256 | 32 |
+| 4 | SHA-512 | 64 |
+| 5 | Unkeyed BLAKE3 XOF, first 64 bytes | 64 |
+| 6 | Unkeyed BLAKE3 XOF, first 128 bytes | 128 |
+
+Optional BLAKE3 and SHA-2 support is selected by build features. The scoped
+V4 suite registry has separate IDs ([V4 §6.2](scopes.md#62-counted-scoped-checks)).
+A field that defines a truncated copy compares the declared prefix of the
+correct algorithm result over the same preimage. In particular, BLAKE3-256
+is the first 32 bytes of either longer unkeyed BLAKE3 result. A 32-byte prefix
+of SHA-512 is distinct from SHA-256.

@@ -31,7 +31,7 @@ trailing `uIDX` index ([below](#streaming-writers-reserved-and-trailing-unit-tab
 
 A file whose primary image has two or more units (stripe x column group)
 lists every record's length in a table at the head of its `DATA` payload,
-and its header carries a DATA locator ([SPEC 1.0](../SPEC.md#10-header))
+and its header carries a DATA locator ([SPEC 1.0](spec/container.md#10-header))
 that gives the length of every chunk before `DATA` and of `DATA`'s head. A
 reader with random access then opens such a file in two batches of reads and
 decodes any rectangle in one more, whatever the image size and however much

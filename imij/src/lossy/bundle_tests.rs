@@ -68,7 +68,7 @@ fn artifacts() -> Vec<(&'static str, Vec<u8>)> {
 
 /// The bundle table's rows: (first cell, XXH3-128 cell).
 fn spec_rows() -> Vec<(String, String)> {
-    let spec = include_str!("../../../SPEC.md");
+    let spec = include_str!("../../../docs/spec/bundle.md");
     let start = spec
         .find("\n## Normative bundle")
         .expect("SPEC has a normative bundle section");

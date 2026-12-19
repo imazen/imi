@@ -17,13 +17,13 @@ buffered/forward producers, a standalone lossy/numeric encoded-file editor,
 automatic group verification, complete-raster tile verification, reader/feed and
 suspended row paths, independent decode-scope policy and complete-tile ROI
 validation. Unknown suite parameters/results remain opaque; no crypto verifier,
-signer or trusted-key API is implemented. Exact grammar: [SPEC_V4 section 6.2](../SPEC_V4.md#62-counted-scoped-checks).
+signer or trusted-key API is implemented. Exact grammar: [SPEC_V4 section 6.2](spec/scopes.md#62-counted-scoped-checks).
 
 The new editor explicitly refuses existing scoped checks, collections and plane
 sets before reconstruction. Their owners must rebuild nested bindings/indexes;
 this limitation does not remove existing collection/plane functionality. Direct bounded lossy check generation and production gallery migration
 remain separate work. Native image views and paged/forward plane storage are
-defined in [SPEC_V4 sections 1.2–1.3](../SPEC_V4.md#12-native-image-views). New qualification receipts are recorded in
+defined in [SPEC_V4 sections 1.2–1.3](spec/planes.md#12-native-image-views). New qualification receipts are recorded in
 [V4 implementation coverage](V4_IMPLEMENTATION.md).
 
 ## 1. Resolve key 0 through a declared archive profile
@@ -86,7 +86,7 @@ V4 now assigns critical record 99 to paged native records and 101 to image
 views. Flat 93 and paged 99 are mutually exclusive; pREC has an explicit local
 ordinal and pIPG has a bounded, independently checked page envelope. The fixed
 sLOC locator is unchanged. Views map directly to one original without parent
-recursion. See the normative [wire grammar](../SPEC_V4.md#13-paged-native-records-and-forward-publication)
+recursion. See the normative [wire grammar](spec/planes.md#13-paged-native-records-and-forward-publication)
 and [implementation receipts](V4_IMPLEMENTATION.md).
 
 ## 3. Scoped integrity: decoded pixels and encoded objects
@@ -587,7 +587,7 @@ ways and chooses the smaller complete envelope. Plain leaves keep their
 existing encoding. A root uses schema 2 when at least one leaf uses
 base-plus-bit-packed lengths. The decoder bounds the width, byte count,
 padding and reconstructed extent before using the page. Format details are
-in [SPEC V4 §1.3](../SPEC_V4.md#13-paged-native-records-and-forward-publication).
+in [SPEC V4 §1.3](spec/planes.md#13-paged-native-records-and-forward-publication).
 
 On the published Big Pine lengths, standard QOI over three-channel
 representations of 24-bit length residuals used more bytes at 1,024 records

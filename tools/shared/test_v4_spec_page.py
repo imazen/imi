@@ -16,6 +16,7 @@ class Links(HTMLParser):
         self.ids = set()
         self.links = []
         self.diagrams = set()
+        self.sources = []
         self.terms = set()
         self.in_link = False
         self.active_diagram = None
@@ -23,6 +24,8 @@ class Links(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
+        if tag == "article" and "data-source" in attrs:
+            self.sources.append(attrs["data-source"])
         if "id" in attrs:
             if attrs["id"] in self.ids:
                 raise AssertionError(f"Duplicate anchor {attrs['id']}")
@@ -56,6 +59,13 @@ class SpecPage(unittest.TestCase):
             text = output.read_text()
             page = Links()
             page.feed(text)
+            expected = ["SPEC.md", "SPEC_V4.md", "docs/BYTE_PACK.md",
+                        "imij-set/FORMAT.md", "imij-set/extensions.md"]
+            expected.extend(str(p.relative_to(ROOT)) for p in (ROOT / "docs/spec").glob("*.md"))
+            self.assertCountEqual(page.sources, expected)
+            self.assertEqual(page.sources[0], "SPEC.md")
+            self.assertIn("?view=all", page.links)
+            self.assertIn("#imi-metadata-and-attachments", page.links)
             self.assertIn("v4-overview", page.ids)
             self.assertIn("shared-spec", page.ids)
             self.assertTrue(any(value.startswith("v4-6") for value in page.ids))
