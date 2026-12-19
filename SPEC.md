@@ -1,12 +1,11 @@
 # IMI format — shared container, primitives and arithmetic reference
 
-[Version 4](SPEC_V4.md) is the sole IMI wire format (header version byte **4**;
-every other header version is `Unsupported`). This reference specifies the
-container, feature/record registry, sample maps, lossless coding, quantizer
-presets (including Matrix 5), superblock/small-transform/bilevel/quick/template
-arithmetic, rANS entropy coding, reconstruction, and normative bundle shared
-with V4. The [archived V3 prototype](docs/archive/WIRE_DEFAULTS.md) records
-historical pre-V4 experiments.
+Start with the [header](#10-header) to learn what a file contains.
+Use the [chunk list](#11-chunks) to find image data, metadata and checksums.
+The [image rules](SPEC_V4.md) describe how to decode the groups inside DATA.
+
+The only supported header version is **4**. Reject any other version
+as `Unsupported`.
 
 The baseline decoder supports
 lossless U8, U16 and F16 samples. The reference decoder enables signed
@@ -29,10 +28,8 @@ byte, high bit = continuation), at most 10 bytes. A varint must use the
 minimal encoding: a varint of more than one byte whose last byte is zero is
 corrupt, so every value has exactly one encoding. Values are unsigned
 64-bit; a decoder that cannot hold a length in memory reports a resource
-limit, never a truncated value. `f32` is IEEE binary32. Fixed-width
-integers appear only where a reader starts from the end of the file (the
-plane locator, the trailing unit index's footer) or where a writer
-overwrites bytes in place (the unit table reservation; both 2.7). Bit
+limit, never a truncated value. `f32` is IEEE binary32. Use fixed-width integers where the layout specifies them, for example
+in the plane locator and the trailing directory footer. Bit
 streams are LSB-first.
 
 The 64-bit cap limits no extension point. The feature mask (1.0), which
@@ -56,8 +53,8 @@ simpler decoders.
 
 | id | name | declared when | gates |
 |---|---|---|---|
-| 0 | `seed_bank_1` | a table blob uses bank-1 seed selectors | the lossy seed field (2.8) and the selector bit in its table blobs |
-| 1 | `exact_blocks` | the lossy payload has exact blocks | lossy head record 5, block code 1 |
+| 0 | `seed_bank_1` | a table blob uses bank-1 seed selectors | the [bank list](SPEC_V4.md#22-lossy-setup) and the selector bit in its table blobs |
+| 1 | `exact_blocks` | the lossy payload has exact blocks | `block_control = 2`, block code 1 |
 | 2 | `signed_samples` | `sample` is 6 (i8) or 7 (i16) | those sample types |
 | 3 | `wide_samples` | `sample` is 8-10 (u64, i64, f64) | those sample types |
 | 4 | `near_lossless` | a lossless payload carries bounds | lossless head record 19 (2.6) |
@@ -68,12 +65,12 @@ simpler decoders.
 | 9 | `recon_bias` | the lossy payload has a reconstruction bias | lossy head record 15 |
 | 10 | `color_transform` | the lossy payload has a color transform | lossy head record 17 |
 | 11 | `offset_map` | a coded channel uses map mode 7 | that map mode (32- and 64-bit samples only) |
-| 12 | `superblocks` | the lossy payload uses superblocks (lossy head record 21) | that record, the partition map at the start of each lossy unit record and the merged blocks' reconstruction (2.9) |
+| 12 | `superblocks` | the lossy payload uses superblocks | partition settings and merged block reconstruction (2.9) |
 | 13 | `bilevel` | a lossless payload has bilevel stripes | lossless head record 25 and stripe layout bytes 0x81 and 0x82 (2.10) |
-| 14 | `channel_layouts` | the lossy payload has channel layouts (lossy head record 27) | that record: per-plane sampling, the smaller transforms and the adaptive selector (docs/LOSSY.md) |
-| 15 | `samples_32` | implied by `sample` 3-5 and 8-10; declared for an i32 DC image (lossy head record 11) and for frames or pages that need it | 32-bit sample coding: the 32-bit sample maps (2.1), `ctx_shift` (3.1/3.3), the second extra-bits pull (3.1), 32-bit arithmetic; lossy head record 11 |
+| 14 | `channel_layouts` | the lossy payload has channel layouts | [plane plans](SPEC_V4.md#3-one-settings-grammar) and per-plane sampling |
+| 15 | `samples_32` | implied by `sample` 3-5 and 8-10; declared for an i32 DC image (`dc_storage = 1`) and for frames or pages that need it | 32-bit sample coding: the 32-bit sample maps (2.1), `ctx_shift` (3.1/3.3), the second extra-bits pull (3.1), 32-bit arithmetic |
 | 16 | `lossy` | implied by `coding` 1 or 2; declared for frames or pages that are lossy when the outer header's `coding` is 0 | the lossy payload (2.8, docs/LOSSY.md) |
-| 17 | `small_transforms` | the lossy payload codes color planes as four 4x4 transforms (lossy head record 23) | that record, the joint partition map and 4x4 reconstruction (2.11) |
+| 17 | `small_transforms` | the lossy payload codes color planes as four 4x4 transforms | plane plans, joint partition map and 4x4 reconstruction (2.11) |
 | 19 | `sequence_items` | `aNIM` kind 4 | unified per-item metadata and optional earlier-image reference (1.3) |
 | 20 | `alpha_interpretation` | alpha mode 2 or 3 | explicit opaque alpha or undefined stored padding (1.0) |
 | 21 | `pixel_models` | channel layouts 5–8 | native CMYK/Oklab and Scalar storage and slot order (1.0, 2.2) |
@@ -81,12 +78,12 @@ simpler decoders.
 | 23 | `quick_bit_smarts` | lossless head presence bit 4 | exact byte-plane bit packing and optional packets (2.13.1) |
 | 24 | `template_palettes` | a lossless payload has template palette stripes | lossless head record 35 and stripe layout byte 0x83 (2.14) |
 | 25 | `value_tables` | a coded channel uses map mode 9 | that map mode and its table (2.1) |
-| 26 | `unit_ordinals` | a payload's main unit records carry 0-based ordinals | head record 37 and the leading ordinal varint of each main unit record (2.7) |
-| 27 | `local_ans_contexts` | each lossy AC unit selects shared or local ANS tables and its restart-state form | critical lossy head record 39 and the unit envelope (2.8) |
-| 28 | `seed_bank_ids` | full-width seed bank IDs and independent scope masks | lossy presence bit 9: two varints (2.8) |
-| 29 | `coding_defaults` | scoped partition and AC-scale defaults | critical lossy head record 41 and the AC settings prefix (2.15) |
-| 30 | `model_references` | typed root, catalog or first-use model selection | critical lossy head record 43 and DC/AC model selectors (2.16) |
-| 31 | `dc_coverage` | nonuniform consecutive DC coverage | critical lossy head record 45 and derived DC record ordering (2.17) |
+| 26 | `unit_ordinals` | Reserved. Must be zero. | Reject as `Corrupt`. |
+| 27 | `local_ans_contexts` | Reserved. Must be zero. | Reject as `Corrupt`. |
+| 28 | `seed_bank_ids` | Reserved. Must be zero. | Reject as `Corrupt`. |
+| 29 | `coding_defaults` | Reserved. Must be zero. | Reject as `Corrupt`. |
+| 30 | `model_references` | Reserved. Must be zero. | Reject as `Corrupt`. |
+| 31 | `dc_coverage` | Reserved. Must be zero. | Reject as `Corrupt`. |
 | 32 | `adaptive_color` | a lossless payload has adaptive pixel-color stripes | stripe layout byte 4 and its per-lane weight bitstream (2.4.1) |
 | 33 | `adaptive_models` | a V4 lossless payload uses the unified V4 Adaptive Model Table | V4 lossless head presence bit 7 and `AdaptiveModelTable` under group coder tag 0 |
 | 34 | `zstd_groups` | a V4 lossless payload uses bounded single-segment Zstd filter groups | V4 lossless head presence bit 5 and group coder tag 1 |
@@ -132,7 +129,7 @@ simpler decoders.
   decision 2026-10-10; [jpegli](https://github.com/google/jpegli)); Annex K
   (matrix 0) stays a valid option and XYB keeps matrix 2.
 
-* Feature ids 26–31 are reserved V3-era syntax bits (required zero in V4;
+* Feature ids 26–31 are reserved (required zero in V4;
   [SPEC_V4 §1](SPEC_V4.md#1-version-boundary-and-unchanged-parts)). Bit 18 is
   unassigned.
 
@@ -144,6 +141,9 @@ levels and the public API (`Header::profiles`, `supported_profiles`,
 implements every feature in its set. Versions are cumulative pre-release
 versions (`major.minor`, 0.x until the freeze).
 
+Profile membership describes capabilities. Bits 26–31 are always zero on the wire,
+even when a profile lists the corresponding names.
+
 Named wire profile membership and feature IDs below are frozen and are
 independent of Cargo build capabilities. The baseline decoder supports u8,
 u16 and f16. Decoding signed public samples, 32- or 64-bit public samples, or
@@ -154,12 +154,12 @@ structural inspection and remux support every sample type without `extended`.
 |---|---|---|---|
 | **Lossless** | 0.1 | none: container (section 1), header, chunks, frames and pages, lossless coding of u8, u16 and f16 samples (sections 2-4) | every file needs it |
 | | 0.2 | `signed_samples` (i8, i16: the sign-flip order map, 2.1) | |
-| | 0.3 | as 0.2 (0.3 named version 1's unit table; every version 2 or 3 decoder reads unit records, 2.7) | |
+| | 0.3 | same features as 0.2 | |
 | **Extended** | 0.1 | `samples_32` (u32, i32, f32 samples, 32-bit sample maps (2.1), `ctx_shift` (3.1/3.3), the second extra-bits pull (3.1), 32-bit arithmetic), `offset_map` | `samples_32` from a 32- or 64-bit sample type |
 | | 0.2 | + `wide_samples`: u64, i64, f64 coded as two 32-bit words (2.1, 2.2, 4) | |
 | **Lossy** | 0.1 | `lossy`: the lossy payload (2.8, docs/LOSSY.md) with its nested lossless DC and alpha images (so Lossy needs Lossless), AQ and keep blocks | `lossy` from lossy coding |
 | | 0.2 | + `seed_bank_1` | |
-| | 0.3 | as 0.2 (version 1's unit table) | |
+| | 0.3 | same features as 0.2 | |
 | | 0.4 | + `dequant_presets`, `explicit_tables`, `recon_bias`, `color_transform` | |
 | | 0.5 | + `local_ans_contexts` | |
 | | 0.6 | + `seed_bank_ids` | |
@@ -186,7 +186,7 @@ Ignorable data (even record ids, ancillary chunks) needs no feature.
 optionally Extended) and rejects lossy files with `Unsupported` from the
 header alone (their feature set has `lossy`). A lossy file's nested DC image
 is a lossless image whose samples are 16-bit when every quantized DC fits,
-else i32 (lossy head record 11), which needs `samples_32`: a lossy file whose
+else i32 (`dc_storage = 1`), which needs `samples_32`: a lossy file whose
 sample type does not imply it declares it. Encodes at quality above 100
 (near-lossless steps) can need i32 DC; on 2026-10-07 a 64x64 full-range
 probe needed it at q110 (YCoCg) and q116 (XYB) for u8 and u16 sources, and
@@ -216,12 +216,12 @@ decoded, so `Unsupported` never comes partway through a payload.
 | presence bits, feature bits, odd record ids of every list | open (even ids are skipped) |
 | lossless map mode (2.1) | closed (modes 7 and 8 are gated by features) |
 | lossy `entropy`, `matrix` (2.8) | open |
-| lossy seed bank id (2.8) | open varint namespace with `seed_bank_ids`; unknown IDs are `Unsupported`. The legacy packed field keeps its bank-1 gate. |
-| lossy channel layout bytes (record 27) | closed |
+| lossy seed bank id (2.8) | open varint namespace. Unknown IDs are `Unsupported`. |
+| lossy channel layout bytes | closed |
 | `aNIM` kind (1.3) | open |
 | plane directory sample type, role, level coding | open |
 | plane directory channels, level source, flags | closed |
-| unit table reservation state and width (2.7) | closed |
+| [directory placement](SPEC_V4.md#6-one-index-schema-including-model-definitions) | open |
 | `cSUM` algorithm (1.4) | ancillary: the chunk is skipped |
 
 ## 1. Container
@@ -482,9 +482,7 @@ a valid tag that is not DATA or an unknown critical tag, a length field
 that makes the chunk exactly its listed length, and the chunk after them
 must be DATA with a head that ends exactly at `prefix`. When anything
 disagrees (a stale locator after an editor changed the chunks, or any other
-mismatch), the reader ignores the locator and walks the chunks. The
-reference writers write a locator only when DATA's head carries the unit
-table hint or a unit table reservation (head records 10 and 12, 2.7). Writers rewrite the locator whenever
+mismatch), the reader ignores the locator and walks the chunks. Writers rewrite the locator whenever
 they change the chunks before DATA. A `cSUM` chunk before DATA (1.4) is
 listed like any other; the checksum covers the locator, so a writer settles
 the locator (with the chunk's length, which follows from the covered length)
@@ -777,8 +775,7 @@ to retain or fetch; imij-set may cache seek/dependency summaries, but the IMI
 file is authoritative for references and rendering.
 
 `kVAL` carries optional typed metadata on an ordinary V4 image or any
-sequence item. V2/V3 use the legacy FourCC `kVMD` for the same payload.
-V4 readers also accept that spelling for earlier V4 files. Both spellings
+sequence item. Readers also accept `kVMD` for the same payload. Both spellings
 share one per-image slot. The payload starts with version byte 1 or 2, then the attribute map:
 filename flag 0/1, optional length-prefixed UTF-8 filename,
 attribute count varint, then ordered unique nonempty UTF-8 keys, type byte and
@@ -1377,7 +1374,7 @@ kind-1 animations are unchanged.
 outer header's feature set covers every page's (0.1), what the page's fields
 imply included: a lossy page in a document whose first page is lossless
 needs `lossy` in the outer mask, and a page with 32-bit samples or an i32 DC
-image (lossy head record 11) `samples_32`. A decoder therefore knows from
+image (`dc_storage = 1`) `samples_32`. A decoder therefore knows from
 the outer header alone whether it decodes every page. A page whose set the
 outer one does not cover is `Corrupt`, found when the document is opened,
 before any page is decoded (the reference `FrameDecoder` reads every page's
@@ -1749,8 +1746,7 @@ after the prediction.
 
 ### 2.7 Unit records (V4 `DATA` framing)
 
-V4 replaces V2/V3 unit tables, reservations, and optional ordinals with the
-unified `DATA` framing defined in [SPEC_V4 §§4–6](SPEC_V4.md#4-one-model-definition-and-one-model-id-at-use).
+Use the `DATA` framing in [SPEC_V4 §§4–6](SPEC_V4.md#4-one-model-definition-and-one-model-id-at-use).
 The framed object kind IDs in `DATA` remain assigned from the canonical registry
 above: `51` (`UNIT_DC`), `53` (`UNIT_ALPHA`), `55` (`UNIT_AC`), `57`
 (`UNIT_EXACT`), `59` (`UNIT_STRIPE`), `63` (`MODEL_DEFINITION`), `65`
@@ -1766,8 +1762,7 @@ the file is `Corrupt`.
 ### 2.8 Lossy quantization and Matrix 5
 
 V4 lossy payload setup, settings inheritance, model definitions, and unit
-framing are specified in [SPEC_V4 §§2.2–6](SPEC_V4.md#22-lossy-setup) (replacing
-the earlier V2/V3 lossy payload head and head records 5/7/9/11/21/23/27/37/39/41/43/45).
+framing are specified in [SPEC_V4 §§2.2–6](SPEC_V4.md#22-lossy-setup).
 The shared lossy semantics below apply to V4 lossy payloads:
 
 - **Entropy modes:** `0` = run-level, `3` = split-Huffman (`1` and `2` are retired/Unsupported).
@@ -1922,30 +1917,26 @@ a merged block's coefficients travel in its parents' 64-slot units and
 DCs. The reference encoder uses superblocks in the Compact tier
 (docs/LOSSY.md "Superblocks").
 
-**Declaration.** Lossy head record 21 (critical, empty payload; a payload is
-`Corrupt`) says the payload uses superblocks. It is gated syntax of feature
-12 `superblocks` (0.1): in a file that does not declare the feature it is
-`Corrupt`. It combines with entropy 0 (run-level) and 3 (split-Huffman),
-the only entropy values (1 and 2 are reserved, `Unsupported`: 2.8). With record 9
-(keep blocks), record 27 (channel layouts) or record 23 (small transforms, whose
-joint map carries merges itself: 2.11) it is `Corrupt`. With record 5
-(exact blocks), 7 (AQ) and 11 (32-bit DC) it combines as below; with record
-15 (reconstruction bias, Lossy 0.4) the bias applies to 8x8 blocks only and
-merged blocks are dequantized without it (2.9.4), and a file may declare
-both features. Writers write the record only when some unit merges.
+A merged block requires feature 12 (`superblocks`). Reject a merge without
+that feature as `Corrupt`. Both run-level and split-Huffman coding support
+merges. Use the [resolved partition and plane plans](SPEC_V4.md#3-one-settings-grammar)
+to determine which parents merge. Reconstruction bias (record 15) applies
+only to ordinary 8×8 blocks. Dequantize merged blocks without that bias.
 
-**2.9.1 Units and groups.** A *unit* is the region of one lossy unit record
+#### 2.9.1 Units and transform cells
+
+A *unit* is the region of one lossy unit record
 (2.7): `R` block rows (its stripe's) by `C` block columns (its column
-group's; the whole width without groups), with unit-local block
-coordinates (row, column). Its *groups* are the aligned 2x2 parent squares
-at even (row, column), in raster order; a group's parents are top-left
+group's; the whole width without column groups), with unit-local block
+coordinates (row, column). Its *cells* are the aligned 2x2 parent squares
+at even (row, column), in raster order; a cell's parents are top-left
 (TL), top-right (TR, present when column + 1 < C), bottom-left (BL, row + 1
-< R) and bottom-right (BR, both). A group whose only parent is TL (the
+< R) and bottom-right (BR, both). A cell whose only parent is TL (the
 bottom-right corner of a unit with odd R and C) has no symbol and never
 merges. A merge never crosses a unit, so units stay independent and every
-stripe, column group and region decodes as before.
+stripe, column group and region can be decoded separately.
 
-Each group has one partition symbol:
+Each cell has one partition symbol:
 
 | symbol | partition | merged blocks (top-left parent) |
 |---|---|---|
@@ -1960,23 +1951,19 @@ Each group has one partition symbol:
 
 A symbol whose blocks need an absent parent is `Corrupt`.
 
-**2.9.2 The partition map.** With record 21, every lossy unit record (id 55)
-starts with its map, before the selector map of 2.8 record 27 (which a
-superblock payload never has) and before the entropy-coded data:
+#### 2.9.2 The partition map
 
-```
-map_len      varint    bytes of the map; 0: no group of the unit merges
-map          map_len bytes: the range-coded symbols
-```
+The [range form](SPEC_V4.md#3-one-settings-grammar) supplies the byte count
+and the partition bytes. Each aligned square of up to four parent blocks
+is one transform cell.
 
-A non-empty map codes every group's symbol in raster order with an
+A non-empty map codes every cell's symbol in raster order with an
 adaptive binary range coder (LZMA's). State: `range` (u32), `code` (u32),
 probabilities (u16, 12 bits) all starting at 2048: `any[9]` and
 `tree[8][9]` (nodes 1..=7 used). The decoder sets `range = 0xFFFFFFFF`,
 then `code = (code << 8) | next()` four times; `next()` returns the map's
-next byte, or 0 once the map's bytes are exhausted (it still counts the
-read). One bit with probability `p` (a reference to one of the
-probabilities):
+next byte. Reject a read past the supplied bytes. Decode one bit with
+probability `p` (a reference to one of the probabilities) as follows.
 
 ```
 bound = (range >> 12) * p
@@ -1985,23 +1972,19 @@ else:            bit = 1; code -= bound; range -= bound; p -= p >> 5
 while range < 2^24: range <<= 8; code = (code << 8) | next()
 ```
 
-(u32 arithmetic; `bound` never overflows.) The context of a group is `ctx
-= 3 class(left) + class(up)`, where `left` is the group two columns to the
-left and `up` the group two rows up in the same unit, and class is 0 when
-that group is absent, has no symbol or has symbol 0, 1 for symbol 1, 2 for
-any other symbol. Per group: `merged = bit(any[ctx])`; if 0 the symbol is
+(u32 arithmetic; `bound` never overflows.) The context of a cell is `ctx
+= 3 class(left) + class(up)`, where `left` is the cell two parent columns to the
+left and `up` the cell two parent rows up in the same unit, and class is 0 when
+that cell is absent, has no symbol or has symbol 0, 1 for symbol 1, 2 for
+any other symbol. Per cell: `merged = bit(any[ctx])`; if 0 the symbol is
 0; else `node = 1`, three times `node = 2 node + bit(tree[node][ctx])`, and
-the symbol is `node - 7` (node 15, tree value 7, is `Corrupt`). After the
-last group: a map that merged nothing, or whose bytes were not all read
-(`map_len` greater than the number of `next()` calls, the four initial ones
-included), is `Corrupt`; a map of a unit without groups is `Corrupt`.
-Writers drop the map's trailing zero bytes, which the decoder reads back as
-the zeros past its end (the reference encoder ends the coder with the value
-of the final interval that has the most trailing zero bits, flushes five
-bytes and drops the leading carry byte and the trailing zeros); zero bytes
-the decoding reads are valid either way.
+the symbol is `node - 7` (node 15, tree value 7, is `Corrupt`). For the
+partition-only range form, require at least one merge. Apply the
+[termination and byte-count rules](SPEC_V4.md#3-one-settings-grammar).
+In the [joint form](SPEC_V4.md#31-joint-partition-and-44-range-form),
+continue with the split flags in the same range stream.
 
-**2.9.3 Block codes.** With a fourth DC channel (records 5 or 7), every
+**2.9.3 Block codes.** With a fourth DC channel for exact blocks or AQ, every
 parent of a merged block must have the same block multiplier (the AQ
 multiplier `min(max(a, 0), 255) / 64`; with exact blocks 1 for code 0), and
 with exact blocks none may be an exact block (code 1); anything else is
@@ -2209,59 +2192,16 @@ same partition map carries superblock merges (2.9), so one payload combines
 both. Entropy coding, lanes, contexts and the DC image are unchanged: a 4x4
 plane's coefficients travel in the parent's 64-slot unit and DC.
 
-**Declaration.** Lossy head record 23 (critical, empty payload; a payload is
-`Corrupt`) says the payload uses small transforms. It is gated syntax of
-feature `small_transforms` (Compact 0.3): in a file that does not declare the
-feature it is `Corrupt`. With record 27 (channel layouts) or record 21
-(superblocks) it is `Corrupt`. It combines with records 5 (exact blocks), 7
-(AQ), 9 (keep blocks), 11 (32-bit DC), 15 (reconstruction bias: it applies to
-8x8 planes only, 2.11.3) and 17 (color transform), and with entropy 0
-(run-level) and 3 (split-Huffman). Writers write the record only when some
-unit splits a plane (a payload whose units only merge writes record 21).
+Splitting a plane into four 4×4 transforms requires feature 17
+(`small_transforms`). Reject a split without that feature as `Corrupt`.
+Both entropy coders support splits. Apply reconstruction bias only to
+ordinary 8×8 planes.
 
-**2.11.1 The joint partition map.** With record 23 every lossy unit record
-(id 55) starts with its map:
-
-```
-map_len      varint    bytes of the map; 0: no group merges and no plane splits
-map          map_len bytes: the range-coded symbols and flags
-```
-
-A non-empty map is one stream of 2.9.2's binary range coder (the same state,
-initialization, bit procedure, renormalization and reading of zero bytes past
-the map's end): a header of two bits, `merges` then `splits`, each coded with
-probability 2048 that does not adapt (a fresh 2048 for each), then the
-sections the header announces:
-
-1. **Merges** (when `merges` is 1): every group's partition symbol, in raster order of the groups,
-   coded exactly as 2.9.2 codes them (contexts, `any[9]`, `tree[8][9]`; a
-   symbol whose blocks need an absent parent, and tree value 7, are
-   `Corrupt`). Merged blocks are gated syntax of feature 12 `superblocks`: a
-   map of a file that does not declare it in which a symbol is not 0 is
-   `Corrupt`. Merged blocks follow 2.9.3 to 2.9.5.
-2. **Split flags** (when `splits` is 1): for every parent of the unit in raster order (unit-local
-   block rows, then columns) that is neither part of a merged block nor
-   *bypassed* (an exact block: record 5 and block code 1; a kept block:
-   record 9 and block code 0), one bit for each color plane `c` = 0, 1, 2, in
-   that order, that *has AC*: one of the plane's quantized values in slots 1
-   to 63 of its unit is nonzero (the unit record's coefficients are decoded
-   before its map is read). 1 codes the plane as four 4x4 transforms
-   (2.11.2), 0 as the 8x8 block of 2.8. A plane without AC has no flag and
-   is not split (both codings give it the same pixels, 2.11.4); merged and
-   bypassed parents have no flags and their planes are not split. Each bit
-   has probability `split[ctx]` (u16, 12 bits, 54 of them, all starting at
-   2048), `ctx = ((3 c + left) 3 + up) 2 + luma`: `left` and `up` are the
-   split of plane `c` of the parent to the left and of the parent above in
-   the same unit (1 split, 0 not split, a plane without AC included), or 2
-   when that parent is outside the unit, merged or bypassed; `luma` is this
-   parent's split of plane 0 for planes 1 and 2, and 0 for plane 0.
-
-A section the header announces must hold what it names: a merges section
-whose symbols are all 0, or a split-flags section whose flags are all 0, is
-`Corrupt`, and so is a header of two 0 bits; without a section its parents
-merge nothing (merges) or split no plane (splits). After the last bit: a map
-whose bytes were not all read (as 2.9.2 counts them) is `Corrupt`. Writers end
-the stream as 2.9.2 describes.
+**2.11.1 The joint partition map.** Resolve the
+[plane plan](SPEC_V4.md#3-one-settings-grammar) for each parent and color
+plane. Plan 1 selects four 4×4 transforms. The
+[joint range form](SPEC_V4.md#31-joint-partition-and-44-range-form)
+codes merges and split flags in one stream. A merged parent cannot split.
 
 **2.11.2 Coefficients of a 4x4 plane.** The plane's pixels form four tiles,
 tile (ty, tx) (ty, tx in {0, 1}) covering rows `4 ty..4 ty + 4` and columns
@@ -2868,34 +2808,30 @@ seeded blob every table starts with one bit: 0 explicit, 1 followed by a
 `ceil(log2 n)`-bit seed index. Seed and explicit forms with identical weights
 have identical decoding semantics.
 
-New files select the bank and AC/DC/alpha scope with presence bit 9 and feature
-`seed_bank_ids` (Lossy 0.6), as specified in 2.8. This is an open u64 varint
-namespace with one capability; unknown banks are Unsupported. Legacy bit 0 and
-`seed_bank_1` retain their packed-byte grammar and bank-1 validation. Nested
-files have their own declarations. Bank 1 remains the unchanged asset
-`imij/src/seeds/bank1.bin`; [layout, kinds and frozen identity](docs/SUBBLOCKS_AND_COMPACT_STREAMS.md#seed-tables).
+The [lossy setup](SPEC_V4.md#22-lossy-setup) lists the nonzero bank IDs
+available to this payload. Each [model definition](SPEC_V4.md#4-one-model-definition-and-one-model-id-at-use)
+selects a declared bank or uses 0 for unseeded tables. The plane determines
+the role. Unknown banks are `Unsupported`. Nested files have their own
+declarations. Bank 1 uses `imij/src/seeds/bank1.bin`.
+See the [table layout and identity](docs/SUBBLOCKS_AND_COMPACT_STREAMS.md#seed-tables).
+
 New bank IDs never change the meaning of old ones. The default encoder prices
 the complete file and retains the unseeded candidate when smaller. Standalone
 lossless use remains lab-only rather than a normative profile feature.
 
 ## Exact blocks in lossy files (2026-10-07)
 
-A lossy payload may code some 8x8 blocks losslessly: lossy head record 5,
-for 8-bit RGB and RGBA only, gated by feature `exact_blocks` (Compact 0.1),
-so a decoder without it fails with `Unsupported` from the header. Record 5
-in a file that does not declare the feature is `Corrupt`; a file may declare
-it without exact blocks. Previews, frames, gain maps and plane tiles are
-files with their own headers, so the rule applies to each. The DC image's
-fourth channel marks them (block code 1; 0 = lossy), their AC are coded as
-end-of-block, and their source pixels come from a nested lossless RGB image
-that lists the exact blocks in decode order, packed into rows of up to 64
-blocks. A nested stripe sits in the exact record (id 57, after the AC
-record) of the unit holding its first block; the exact head gives every
-unit's exact block count and every nested stripe's size, so a reader
-locates the stripes any unit needs from the head alone (region readers
-decode exact blocks from the head, their units' records and those
-stripes). The normative layout, decoding and validity rules are in
-[docs/LOSSY.md](docs/LOSSY.md) ("Format as built", "Exact blocks").
+For 8-bit RGB and RGBA, `block_control = 2` lets an encoder preserve selected
+8×8 blocks exactly. Declare `exact_blocks` (Compact 0.1) in each file that
+uses it. A missing declaration is `Corrupt`. A reader without the declared
+feature returns `Unsupported`.
+
+Block code 1 in the fourth DC channel marks an exact block. Its AC sequence
+ends immediately. Recover its RGB samples from the lossless exact plane.
+Use the [exact descriptor](SPEC_V4.md#22-lossy-setup) for packing geometry
+and the [tile plan](SPEC_V4.md#51-spatial-tiles-and-physical-order) for the
+counts and stripe locations. Each exact stripe follows the AC record of the
+group containing its first block.
 
 ## Named planes and compressed metadata (2026-10-04)
 
@@ -2942,19 +2878,18 @@ The design, the profile choice and measurements are in
 
 ## Unit index for streaming writers (2026-10-11)
 
-Maintainer decision of 2026-10-11, for the first format release: a writer
-that emits each unit record as it finishes it (a low-memory encoder of very
-large images, a pipe, a one-pass upload) can still give remote readers the
-unit table. Head record 12 (2.7) reserves room for it in the head; a
-seekable writer fills it in place after the records, and a writer that
-cannot (or a span that does not fit) marks it "check tail" and appends the
-`uIDX` chunk, the trailing unit index, as the file's last chunk. Both are
-ignorable: a decoder that knows neither walks the records, and the
-reference full decoders still need neither. Every reader that uses either
-checks it as it checks head record 10. The entropy models and tables cannot
-move after the records, since every record is coded with them. Layouts,
-reader rules and measurements:
-[Unit table, DATA locator and region decoding](docs/UNIT_TABLE_AND_ROI.md#streaming-writers-reserved-and-trailing-unit-tables).
+Choose the [directory placement](SPEC_V4.md#6-one-index-schema-including-model-definitions)
+immediately after setup. A file has at most one directory.
+
+| If the writer… | Choose | What to write |
+|---|---|---|
+| Needs no index | 0, none | Write the objects directly after the placement byte. |
+| Cannot seek back | 1, tail | Save entries as you write the objects. Finish with a `uIDX` chunk at the very end of the file. |
+| Can seek back and reserve enough space | 2, front | Reserve the declared capacity. Patch the length, directory body and zero padding in place. |
+
+A zero length in the front reservation means the file is unfinished.
+If the directory cannot fit, finalization fails. You cannot append a tail
+directory to a file that declares a front directory.
 
 ## Normative bundle
 
