@@ -5,9 +5,9 @@ through the shared file-level replay and the scalar/AVX2 tier hash check, and us
 starting corpora for `decode`, `differential`, `region`, `frames` and `checksum`.
 
 - `60-seed-v4-fastlz-misa77-*`: encoder output, fast-LZ groups with the format's
-  own filter and codec 0 (misa77).
+  own filter and method 4 (misa77).
 - `61-seed-v4-fastlz-{misa77-raw,minlz-classic,minlz-simd,minlz-simd-raw}-*`:
-  the same images with groups re-encoded (raw filter 0 and/or codec 1 MinLZ
+  the same images with groups re-encoded (raw filter 0 and/or method 3 MinLZ
   classic and SIMD blocks) and object integrity None. Generator:
   `cargo +nightly run --release --example fastlz_file_seeds -- <dir>` (from `fuzz/`).
 

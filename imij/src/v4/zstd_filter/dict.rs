@@ -490,13 +490,14 @@ fn frame_size(
 
 #[derive(Default)]
 pub(crate) struct ZstdFilterScratch {
-    data: Vec<u8>,
-    row_ring: Vec<u8>,
+    pub(super) data: Vec<u8>,
+    pub(super) filter: super::registry::FilterScratch,
     decoder: Option<zenzstd::Decompressor>,
     dict_decoder: Option<(u128, zenzstd::Decompressor)>,
 }
 
 impl ZstdFilterScratch {
+    #[cfg(feature = "encode")]
     pub(super) fn decompress_exact(
         &mut self,
         frame: &[u8],
@@ -504,31 +505,6 @@ impl ZstdFilterScratch {
         shared: Option<&SharedZstdContext>,
     ) -> Result<&mut [u8], Error> {
         self.decompress_bounded(frame, expected, expected, shared)
-    }
-
-    pub(super) fn decompress_exact_with_ring(
-        &mut self,
-        frame: &[u8],
-        expected: usize,
-        ring_len: usize,
-        shared: Option<&SharedZstdContext>,
-    ) -> Result<(&mut [u8], &mut [u8]), Error> {
-        let expected_dict_id = shared.map(|ctx| ctx.dict_id);
-        let size = frame_size(frame, expected, expected, expected_dict_id)?;
-        self.data
-            .try_reserve_exact(size.saturating_sub(self.data.len()))
-            .map_err(|_| Error::TooLarge)?;
-        self.data.resize(size, 0);
-        self.row_ring
-            .try_reserve_exact(ring_len.saturating_sub(self.row_ring.len()))
-            .map_err(|_| Error::TooLarge)?;
-        self.row_ring.resize(ring_len, 0);
-        self.row_ring.fill(0);
-        let actual = self.decompress_into_data(frame, shared)?;
-        if actual != size {
-            return Err(BAD_FRAME);
-        }
-        Ok((&mut self.data[..size], &mut self.row_ring[..ring_len]))
     }
 
     pub(super) fn decompress_bounded(
@@ -540,6 +516,9 @@ impl ZstdFilterScratch {
     ) -> Result<&mut [u8], Error> {
         let expected_dict_id = shared.map(|ctx| ctx.dict_id);
         let size = frame_size(frame, lower, upper, expected_dict_id)?;
+        if self.data.capacity() < size {
+            self.data = Vec::new();
+        }
         self.data
             .try_reserve_exact(size.saturating_sub(self.data.len()))
             .map_err(|_| Error::TooLarge)?;

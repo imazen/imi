@@ -124,10 +124,11 @@ fn header_reports_the_declared_features() {
         .unwrap()
     };
     // Implied by the fields: nothing declared.
+    // Exercise the baseline header layout even when a filtered group would be smaller.
     let plain = enc(
         &gray(SampleType::U8),
         &[1, 2, 3, 4, 5, 6],
-        &imij::ImiEncoderConfig::default(),
+        &imij::ImiEncoderConfig::default().tune_lossless(|t| t.set_allow_zstd_groups(false)),
     );
     assert_eq!(header(&plain).unwrap().features, Features::EMPTY);
     let u32s: Vec<u8> = (0..6u32).flat_map(u32::to_ne_bytes).collect();

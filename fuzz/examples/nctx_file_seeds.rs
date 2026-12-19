@@ -1,7 +1,7 @@
 //! Writes small V4 Adaptive `NorthOnly` rANS files (`P_NCTX_U8`/`P_NCTX_U16`,
 //! feature 33 `adaptive_models`) for the file-level targets (`decode`,
 //! `differential`, ...): every format × {NorthOnly only, mixed with a fast-LZ
-//! preset (per-group tag 0 / 2), mixed with adaptive color lifting}. Each output
+//! preset (baseline or byte-filter selector), mixed with adaptive color lifting}. Each output
 //! is checked to decode to its source pixels and to declare `AdaptiveModels`.
 //!
 //! `cargo +nightly run --release --example nctx_file_seeds -- <out dir>`

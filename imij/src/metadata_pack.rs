@@ -42,8 +42,10 @@ use crate::{At, ByteReader, Error, MetadataLimits};
 const SEED_ID: u8 = 1;
 const MODE_RAW: u8 = 0;
 const MODE_LZ4: u8 = 1;
-const MODE_ZSTD: u8 = 2;
-const MODE_MINLZ: u8 = 3;
+pub(crate) const MODE_ZSTD: u8 = 2;
+pub(crate) const MODE_MINLZ: u8 = 3;
+/// Pixel groups only. Metadata and index profiles reject this method.
+pub(crate) const MODE_MISA: u8 = 4;
 const ZSTD_MAGIC: u32 = 0xfd2f_b528;
 const ZSTD_MAX_BLOCK: usize = 128 * 1024;
 /// Threshold up to which Mode 2 emits a single-segment Zstd frame (well below

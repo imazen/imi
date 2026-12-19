@@ -25,9 +25,11 @@ stored bytes before expansion.
 | `mCMP`, `sMDT`, catalog values, packed table metadata, plane directory packing | 0, 1, 2 |
 | [IMIJ-set page kind 8](../imij-set/FORMAT.md#packed-index-pages) | 3 |
 
-The V4 pixel-group headers select byte codecs using their own registries.
-They apply geometry, filters and per-group bounds before interpreting the
-decoded bytes. They use the codec payloads below directly.
+[V4 pixel groups](spec/filters.md) use the same method numbers 2 and 3
+and add method 4 for [misa77](#misa77-stream). Only groups use the upper
+five bits for a [filter](spec/byte-filters.md). They derive bounds from
+geometry and consume the stream directly. In a byte pack, the upper bits
+must be zero and the decoded length is explicit.
 
 ## LZ4 block with seed 1
 
@@ -49,10 +51,10 @@ content-checksum flag are zero. The frame declares an explicit content size,
 and its final block ends exactly at the end of the enclosing payload.
 Each block has a valid type and a size of at most 128 KiB.
 
-Method 2 uses no dictionary ID, and frame content size equals the pack's
+In a byte pack, method 2 uses no dictionary ID, and frame content size equals the pack's
 decoded length. It admits explicit windows within the enclosing decoder's
 window budget (at most 128 MiB in the reference implementation).
-[V4 Tag 1](spec/zstd.md#1223-single-segment-zstd-frame-constraints-frames)
+[A Zstd pixel group](spec/zstd.md)
 requires a single segment and defines its own size and dictionary rules.
 
 ## MinLZ block

@@ -423,7 +423,7 @@ fn strided_input_region_and_row_routes() {
 
 #[test]
 fn numeric_file_decodes_fast_lz_and_north_context_groups_together() {
-    use crate::v4::{GROUP_TAG_BASELINE, GROUP_TAG_FAST_LZ};
+    use crate::v4::GROUP_TAG_BASELINE;
     use how_far::NoPulse;
 
     let (width, rows) = (53, 7);
@@ -459,8 +459,7 @@ fn numeric_file_decodes_fast_lz_and_north_context_groups_together() {
         )
         .unwrap(),
     );
-    let mut fast = vec![GROUP_TAG_FAST_LZ];
-    fast.extend_from_slice(fast_body);
+    let fast = fast_body.to_vec();
     let head = build_nctx_head(&info, rows, 0, crate::v1::H_FAST_LZ);
     let features = crate::v1::head_features(&info, &head);
     assert!(
@@ -540,7 +539,7 @@ fn group_bodies(file: &[u8]) -> Vec<&[u8]> {
 
 #[test]
 fn mixed_writer_keeps_the_smaller_body_in_each_group() {
-    use crate::v4::{FastLzPreset, GROUP_TAG_BASELINE, GROUP_TAG_FAST_LZ};
+    use crate::v4::{FastLzPreset, GROUP_TAG_BASELINE, MISA};
 
     let (width, rows) = (128, 128);
     let stride = width * 3;
@@ -587,15 +586,14 @@ fn mixed_writer_keeps_the_smaller_body_in_each_group() {
     assert_eq!((fast.len(), north.len(), actual.len()), (2, 2, 2));
     let mut tags = Vec::new();
     for ((fast, north), got) in fast.into_iter().zip(north).zip(actual) {
-        let (tag, body) = if north.len() < fast.len() {
-            (GROUP_TAG_BASELINE, north)
+        if north.len() + 1 < fast.len() {
+            assert_eq!((got[0], &got[1..]), (GROUP_TAG_BASELINE, north));
         } else {
-            (GROUP_TAG_FAST_LZ, fast)
-        };
-        assert_eq!((got[0], &got[1..]), (tag, body));
-        tags.push(tag);
+            assert_eq!(got, fast);
+        }
+        tags.push(got[0] & 7);
     }
-    assert_eq!(tags, [GROUP_TAG_FAST_LZ, GROUP_TAG_BASELINE]);
+    assert_eq!(tags, [MISA, GROUP_TAG_BASELINE]);
     let header = crate::v1::header(&mixed).unwrap();
     assert!(header.features.contains(crate::Feature::AdaptiveModels));
     assert!(header.features.contains(crate::Feature::FastLz));

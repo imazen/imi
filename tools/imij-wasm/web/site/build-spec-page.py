@@ -303,7 +303,7 @@ DIAGRAM_LOSSLESS = r"""
       </div>
     </div>
     <div class="wire-box b-stripe" style="flex:1 1 30%">
-      <div class="wire-label">Tag 0 &middot; rANS / Models</div>
+      <div class="wire-label">Baseline &middot; rANS / Models</div>
       <div class="wire-row" style="flex-wrap:wrap;gap:4px">
         <div class="wire-field b-pred" style="flex:1 1 100%">
           <a class="f-label wire-link" href="#imi-2-1-channel-maps" style="color:#c7d2fe">Baseline / ClusteredRes / Nctx</a>
@@ -316,30 +316,19 @@ DIAGRAM_LOSSLESS = r"""
       </div>
     </div>
     <div class="wire-box b-stripe" style="flex:1 1 30%">
-      <div class="wire-label">Tag 1 &middot; Zstd Filter Group</div>
-      <div class="wire-row" style="flex-wrap:wrap;gap:4px">
-        <div class="wire-field b-pred" style="flex:1 1 100%">
-          <span class="f-label">outer pixel/byte filter</span>
-          <span class="f-size">RowMix, Palette, Planar, Inter</span>
+      <div class="wire-label">Filtered samples &middot; one selector byte</div>
+      <div class="wire-row">
+        <div class="wire-field b-pred" style="flex:5">
+          <a class="f-label wire-link" href="#v4-12-3-shared-byte-filters">Filter ID</a>
+          <span class="f-size">bits 7–3</span>
         </div>
-        <div class="wire-field b-feat" style="flex:1 1 100%">
-          <span class="f-label">single-segment Zstd frame</span>
-          <span class="f-size">optional shared dict (UI/docs)</span>
-        </div>
-      </div>
-    </div>
-    <div class="wire-box b-stripe" style="flex:1 1 30%">
-      <div class="wire-label">Tag 2 &middot; Fast-LZ Group</div>
-      <div class="wire-row" style="flex-wrap:wrap;gap:4px">
-        <div class="wire-field b-pred" style="flex:1 1 100%">
-          <span class="f-label">27 outer SIMD byte filters</span>
-          <span class="f-size">PGD, Planar, Span8, TempSub</span>
-        </div>
-        <div class="wire-field b-data" style="flex:1 1 100%">
-          <span class="f-label">misa77 (0) or MinLZ (1)</span>
-          <span class="f-size">1&ndash;3.5 GP/s pure-safe SIMD</span>
+        <div class="wire-field b-feat" style="flex:3">
+          <a class="f-label wire-link" href="#v4-12-byte-filtered-groups">Method</a>
+          <span class="f-size">bits 2–0</span>
         </div>
       </div>
+      <div class="wire-field b-data"><span class="f-label">Zstd · MinLZ · misa77</span>
+        <span class="f-size">one compressed body</span></div>
     </div>
   </div>
 </div>
@@ -574,19 +563,18 @@ V4_HEADING_DIAGRAMS = {
     "v4-7-decoder-structure-and-resource-contract": wire("Decoder admission",
         (("meta", "Parsed setup", "version and DATA feature checks"), ("len", "Bounded object", "admit work + storage"),
          ("data", "Decode / publish", "verify required checks"))),
-    "v4-12-v4-lossless-filter-group-coders-zstd-groups-tag-1-and-fast-lz-groups-tag-2": wire("Lossless filter groups",
-        (("feat", "Tag 1", "one Zstd frame for ordinary groups"), ("feat", "Tag 2", "misa77 stream or MinLZ block"),
-         ("geom", "Group-local filter", "reverse to exact samples"))),
-    "v4-12-1-setup-feature-declarations-and-group-framing-tags-1-and-2": wire("Filtered-group framing",
-        (("feat", "Payload tag and feature bits", "admit declared grammar"), ("geom", "Tile / group identity", "position + dimensions"),
-         ("len", "Object length", "bounds one group"), ("data", "Group body", "filter, codec and bytes"))),
-    "v4-12-2-tag-1-zstd-filter-groups-zstd-groups-zstd-dict": wire("Tag 1 group",
-        (("feat", "Filter kind", "u8"), ("meta", "Kind-specific fields", "derive filtered length"),
-         ("data", "Zstd frame", "single segment; palette singleton omits frame"))),
-    "v4-12-3-tag-2-fast-lz-groups-fast-lz": wire("Tag 2 group",
-        (("feat", "Filter ID", "u8"), ("feat", "Codec ID", "u8 · 0 misa77 / 1 MinLZ"),
-         ("data", "Stream or block", "consumes remaining group bytes"))),
-    "v4-12-4-resource-limits-decoder-admission-order-and-error-classes": wire("Filter-group admission",
+    "v4-12-byte-filtered-groups": wire("One selector byte",
+        (("pred", "Filter ID", "bits 7–3 · 0 to 26"), ("feat", "Method", "bits 2–0 · 2 Zstd / 3 MinLZ / 4 misa77"))),
+    "v4-12-1-setup-and-group-boundaries": wire("Group boundaries",
+        (("geom", "Unit ID", "varint"), ("feat", "Selector", "1 byte"), ("data", "Compressed body", "one frame, block or stream"),
+         ("meta", "Pixel checks", "if declared"))),
+    "v4-12-2-zstd-frames": wire("One Zstd frame",
+        (("feat", "Magic + descriptor", "single segment"), ("meta", "Dictionary ID", "optional"), ("len", "Content size", "filtered bytes"),
+         ("data", "Blocks", "through final block"))),
+    "v4-12-3-shared-byte-filters": wire("Filter 17 after decompression",
+        (("len", "Colors minus one", "1 byte"), ("meta", "Palette", "3 bytes per color"),
+         ("data", "Packed indices", "row-aligned · empty for one color"))),
+    "v4-decoder-limits": wire("Filter-group admission",
         (("meta", "Declared format", "check Zstd or Fast-LZ method"), ("len", "Filtered byte count", "cap before allocation"),
          ("data", "Expand + invert", "validate exact output"))),
 }
@@ -747,7 +735,7 @@ documents = {
     "docs/spec/special.md": "imi",
     "docs/spec/filters.md": "v4",
     "docs/spec/zstd.md": "v4",
-    "docs/spec/fast-lz.md": "v4",
+    "docs/spec/byte-filters.md": "v4",
     "docs/spec/settings.md": "v4",
     "docs/spec/transforms.md": "imi",
     "docs/spec/entropy.md": "imi",
@@ -890,9 +878,10 @@ fields = {
     "IMIJSEQ": "set-optional-sequence", "IMIJSET": "set-commit-footer",
     "mCMP": "v4-metadata-limits", "LZ4": "pack-lz4", "MinLZ": "pack-minlz",
     "misa77": "pack-misa77", "Zstd Zstandard": "pack-zstandard",
-    "fast_lz Fast-LZ": "v4-12-3-tag", "zstd_groups": "v4-12-2-tag",
+    "fast_lz Fast-LZ": "v4-12-3-shared", "zstd_groups": "v4-12-2-zstd",
+    "Palette": "v4-palette-rows", "SubGreen": "v4-row-prediction", "M2 M4": "v4-row-prediction",
     "adaptive_models AdaptiveModelTable": "v4-2-1-1-unified",
-    "near_lossless": "imi-2-6-near", "H_ZSTD_DICT zstd_dict": "v4-12-2-2-shared",
+    "near_lossless": "imi-2-6-near", "H_ZSTD_DICT zstd_dict": "v4-12-2-1-shared",
     "Quick-pixel": "imi-2-13-quick", "sequence_items": "imi-unified-sequence",
     "exact_blocks": "imi-exact-blocks", "small_transforms": "imi-2-11-small",
     "scoped_checks": "v4-6-2-counted", "object_integrity": "v4-6-1-object",
@@ -1043,7 +1032,7 @@ WIRE_EXAMPLES_HTML = r"""
       <div class="ex-title">
         <span class="ex-tag ex-lossless">Fast-LZ</span>
         <strong>RGB u8 Fast / Fastest</strong>
-        <span class="ex-subtitle">misa77 or MinLZ + outer SIMD filter</span>
+        <span class="ex-subtitle">Shared filters with misa77 or MinLZ</span>
       </div>
       <div class="ex-wire">
         <div class="wire-box b-mini">
@@ -1053,11 +1042,11 @@ WIRE_EXAMPLES_HTML = r"""
             <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
             <div class="wire-field b-feat"><span class="f-label">features</span><span class="f-size">fast_lz (36)</span></div>
             <div class="wire-field b-geom"><span class="f-label">W H</span></div>
-            <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: Tag 2 filter + misa77/MinLZ</span></div>
+            <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: filter + misa77/MinLZ</span></div>
           </div>
         </div>
       </div>
-      <p class="ex-note">Pure-safe multi-GB/s lossless decode via outer SIMD byte filters (PGD/Planar/Span8) + standard <code>misa77</code> or MinLZ v1.1 blocks.</p>
+      <p class="ex-note">For packed rows with filter 15, <code>0x7b</code> selects MinLZ and <code>0x7c</code> selects misa77.</p>
     </div>
 
     <div class="example-card">
@@ -1074,11 +1063,11 @@ WIRE_EXAMPLES_HTML = r"""
             <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
             <div class="wire-field b-feat"><span class="f-label">features</span><span class="f-size">33+34+35</span></div>
             <div class="wire-field b-geom"><span class="f-label">W H</span></div>
-            <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: Tag 0 rANS + Tag 1 Zstd</span></div>
+            <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: rANS + Zstd</span></div>
           </div>
         </div>
       </div>
-      <p class="ex-note">Per-group optimal mix of 16-lane adaptive rANS (<code>adaptive_models</code>) and bounded single-segment Zstd filter groups (<code>zstd_groups</code>/<code>zstd_dict</code>).</p>
+      <p class="ex-note">A zero selector starts an rANS stripe. Selector <code>0x7a</code> uses the same packed rows as <code>0x7b</code> with a Zstd frame.</p>
     </div>
 
     <div class="example-card">

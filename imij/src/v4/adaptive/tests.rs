@@ -1795,11 +1795,11 @@ fn cres_unified_nsum_cres_zstd_hybrid_and_compacted_tags() {
         )
         .unwrap();
         let units = vec![
-            crate::v4::zstd_filter::prefix_tag(crate::v4::GROUP_TAG_BASELINE, &u0),
-            crate::v4::zstd_filter::prefix_tag(crate::v4::GROUP_TAG_BASELINE, &u1),
-            crate::v4::zstd_filter::prefix_tag(crate::v4::GROUP_TAG_ZSTD, &z2),
+            crate::v4::baseline_packet(&u0),
+            crate::v4::baseline_packet(&u1),
+            z2.clone(),
         ];
-        assert_eq!(crate::v4::GROUP_TAG_ZSTD, 1);
+        assert_eq!(crate::v4::ZSTD, 2);
         let head = build_adaptive_u8_head(
             &info,
             crate::v1::H_ADAPTIVE_MODELS | crate::v1::H_ZSTD_GROUPS,

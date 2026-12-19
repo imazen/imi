@@ -51,26 +51,24 @@ bitfield selects the available coders and shared dictionary.
 
 | Presence bit | Mask | Feature bit | Meaning |
 |---|---|---|---|
-| 5 (`H_ZSTD_GROUPS`) | `0x20` | 34 (`zstd_groups`) | Enables Zstd filter groups (compacted group tag `1`). |
+| 5 (`H_ZSTD_GROUPS`) | `0x20` | 34 (`zstd_groups`) | Enables Zstd filter groups (method 2). |
 | 6 (`H_ZSTD_DICT`) | `0x40` | 35 (`zstd_dict`) | Shared Zstd dictionary setup record. |
 | 7 (`H_ADAPTIVE_MODELS`) | `0x80` | 33 (`adaptive_models`) | Replaces root slot models with the V4 `AdaptiveModelTable` below. |
-| 8 (`H_FAST_LZ`) | `0x100` | 36 (`fast_lz`) | Enables Fast LZ groups (compacted group tag `2`). |
+| 8 (`H_FAST_LZ`) | `0x100` | 36 (`fast_lz`) | Enables MinLZ and misa77 (methods 3 and 4). |
 
 Presence bit 7 (`H_ADAPTIVE_MODELS`) is invalid in header versions 2 and 3 and
 in nested numeric heads. Setting bit 7 requires declaring feature 33
 (`adaptive_models`), clearing bits 2 (`H_LAB_BANK`), 3 (`H_QUICK`), and 4
 (`H_QUICK_BITS`), and setting `lanes = 16` whenever any declared model uses
 `ClusteredRes` or `NorthOnly`. Presence bit 9 (`0x200`) and higher, and
-feature bit 37 and higher, are unallocated (`Unsupported`).
+feature bit 39 and higher, are unallocated (`Unsupported`).
 
-##### Compacted kind-59 group coder tags
+##### Kind-59 group selector
 
-Up to three coder families may be enabled in one V4 standalone numeric setup:
-Adaptive/baseline rANS (`!H_QUICK`, tag `0`), Zstd filters (`H_ZSTD_GROUPS`,
-tag `1`), and Fast LZ (`H_FAST_LZ`, tag `2`). When two or more families are
-enabled, each kind-59 group begins with a 1-byte coder tag (`0`, `1`, or `2`);
-tags `3..=255` or any tag whose family is disabled are `Corrupt`. When only one
-family is enabled, the tag byte is omitted.
+When either bit 5 or 8 is set, read a [one-byte selector](filters.md).
+Zero selects baseline or adaptive rANS when enabled. For filtered groups,
+the low three bits name the [compression method](../BYTE_PACK.md) and the
+upper five bits name the [reversible transform](byte-filters.md).
 
 ##### `AdaptiveModelTable` setup grammar
 
