@@ -1,5 +1,5 @@
-//! `TempSpan8Up` (T2 = 25, T1 = 13) and `TempSpan8Delta` (T2 = 26, T1 = 14)
-//! generic in-place codecs for `Gray8`, `Scalar U8`, `RGB8`, and `RGBA8`.
+//! `TempSpan8Up` (filter 25) and `TempSpan8Delta` (filter 26)
+//! update packed pixels of one to four bytes in place.
 
 #[cfg(feature = "encode")]
 use alloc::vec::Vec;

@@ -1,18 +1,12 @@
 use super::*;
+use crate::ByteReader;
 #[cfg(any(feature = "lab", test))]
 use crate::v1::EncodeConfig;
 use crate::v1::{H_LAB_BANK, H_QUICK, H_ZSTD_DICT, H_ZSTD_GROUPS};
 #[cfg(any(feature = "lab", test))]
-use crate::v4::{GROUP_TAG_BASELINE, GROUP_TAG_ZSTD};
+use crate::v4::baseline_packet;
 
 type GroupRect = (usize, usize, usize, usize);
-
-pub(crate) fn prefix_tag(tag: u8, body: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(1 + body.len());
-    out.push(tag);
-    out.extend_from_slice(body);
-    out
-}
 
 pub(crate) struct BaselineGroups {
     pub(crate) present: u64,
@@ -110,14 +104,11 @@ impl BaselineGroups {
 /// Train and attach a shared formatted RFC 8878 Zstd dictionary when it saves
 /// at least 64 net bytes over plain per-group Zstd frames.
 ///
-/// `group_tag`: `None` for pure compact Zstd (0-byte tag), or
-/// `Some(GROUP_TAG_ZSTD)` for multi-coder hybrid containers (1-byte tag).
 pub(crate) fn attach_dictionary(
     units: &mut [Vec<u8>],
     candidates: &[(usize, &Candidate)],
     level: i32,
     threads: usize,
-    group_tag: Option<u8>,
     pulse: &dyn Pulse,
 ) -> Result<Option<Vec<u8>>, Error> {
     let non_empty: Vec<&[u8]> = candidates
@@ -162,10 +153,6 @@ pub(crate) fn attach_dictionary(
             .map(|(id, candidate)| {
                 check_cancel(pulse)?;
                 let pkt = candidate.emit_with(&mut compressor)?;
-                let pkt = match group_tag {
-                    Some(tag) => prefix_tag(tag, &pkt),
-                    None => pkt,
-                };
                 Ok((*id, pkt))
             })
             .collect::<Result<Vec<_>, Error>>()
@@ -308,7 +295,7 @@ pub(crate) fn encode_direct(
     let (candidates, mut units): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
     let dictionary = if allow_dict {
         let indexed: Vec<_> = candidates.iter().enumerate().collect();
-        attach_dictionary(&mut units, &indexed, level, threads, None, pulse)?
+        attach_dictionary(&mut units, &indexed, level, threads, pulse)?
     } else {
         None
     };
@@ -368,7 +355,7 @@ pub fn encode_lossless_hybrid_zstd(
             pulse,
         )?;
         Ok(
-            ((unit.len() as u128) * 1000 <= (baseline.units[id].len() as u128) * bias)
+            ((unit.len() as u128) * 1000 <= (baseline.units[id].len() as u128 + 1) * bias)
                 .then_some((candidate, unit)),
         )
     })
@@ -386,7 +373,7 @@ pub fn encode_lossless_hybrid_zstd(
             units.push(unit);
         }
         let indexed: Vec<_> = candidates.iter().map(|(id, c)| (*id, c)).collect();
-        let dictionary = attach_dictionary(&mut units, &indexed, level, threads, None, pulse)?;
+        let dictionary = attach_dictionary(&mut units, &indexed, level, threads, pulse)?;
         let compact = emit_compact(
             image.info,
             meta,
@@ -411,22 +398,15 @@ pub fn encode_lossless_hybrid_zstd(
             check_cancel(pulse)?;
             if let Some((candidate, unit)) = item {
                 candidates.push((id, candidate));
-                units.push(prefix_tag(GROUP_TAG_ZSTD, &unit));
+                units.push(unit);
             } else {
                 let unit = &baseline.units[id];
                 imi_units.push(unit.clone());
-                units.push(prefix_tag(GROUP_TAG_BASELINE, unit));
+                units.push(baseline_packet(unit));
             }
         }
         let indexed: Vec<_> = candidates.iter().map(|(id, c)| (*id, c)).collect();
-        let dictionary = attach_dictionary(
-            &mut units,
-            &indexed,
-            level,
-            threads,
-            Some(GROUP_TAG_ZSTD),
-            pulse,
-        )?;
+        let dictionary = attach_dictionary(&mut units, &indexed, level, threads, pulse)?;
         let mut head = Vec::new();
         let present =
             baseline.present | H_ZSTD_GROUPS | if dictionary.is_some() { H_ZSTD_DICT } else { 0 };

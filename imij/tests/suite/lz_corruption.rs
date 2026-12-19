@@ -657,7 +657,7 @@ fn fast_lz_group_swaps_and_extreme_lengths_fail_closed() {
 
 /// Per-group sweeps on integrity-free copies: every truncation of each
 /// group's bytes, every bit flip of each group's bytes (sampled for large
-/// groups), every codec byte and every filter byte. Mutations reach misa77
+/// groups), every selector and first payload byte. Mutations reach misa77
 /// directly; changed pixels are legal (no digest), panics and route
 /// disagreements are not.
 fn group_sweep(cases: &[Case], flip_all: bool) -> Tally {
@@ -758,7 +758,7 @@ fn fast_lz_group_bytes_full_sweep() {
 /// images (groups re-encoded as MinLZ classic and SIMD blocks by the upstream
 /// encoder; object integrity None, so mutations reach the MinLZ decoder).
 /// Every truncation, every group-byte bit flip (sampled for large groups),
-/// all 256 codec and filter bytes: no panic, all routes agree, `Ok` has the
+/// all 256 selector and first payload bytes: no panic, all routes agree, `Ok` has the
 /// declared geometry. A missing seed directory fails (no graceful skip).
 #[test]
 fn fast_lz_minlz_seed_files_corruption() {
@@ -817,7 +817,7 @@ fn fast_lz_minlz_seed_files_corruption() {
                 o[i].1 = b.to_vec();
                 with_bare_payload(&file, &assemble(&setup, &o))
             };
-            assert_eq!(body[q + 1], 1, "{label}: expected codec 1");
+            assert_eq!(body[q] & 7, 3, "{label}: expected MinLZ");
             let bits = (body.len() - q) * 8;
             let picks: Vec<usize> = if full || bits <= 8 * 96 {
                 (0..bits).collect()
@@ -955,7 +955,7 @@ fn rans_nctx_files_decode_exactly_and_fail_closed() {
     );
     assert!(tally.err > 0);
     // Group bytes without digests: every cut, bit flips, both leading body
-    // bytes (mixed: tag and filter / first predictor byte) at all 256
+    // bytes (mixed: selector and first payload byte) at all 256
     // values, trailing bytes. All routes agree; checksummed copies are
     // excluded (their digests reject everything).
     let tally = group_sweep(&cases, full);

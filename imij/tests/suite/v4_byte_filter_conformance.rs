@@ -1,5 +1,4 @@
-//! Conformance test suite for V4 Tag 1 (Zstd filter groups) and Tag 2 (Fast-LZ
-//! groups), corresponding to `SPEC_V4.md` Section 12.
+//! V4 shared group selector and byte filter conformance.
 //!
 //! Runs every committed positive `.imi` vector across:
 //! - every `archmage` SIMD token permutation (`scalar`, SSE/AVX2/AVX-512 on x86_64,

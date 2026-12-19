@@ -252,3 +252,6 @@ impl RansNctxGroup {
         )
     }
 }
+
+#[cfg(feature = "encode")]
+pub use crate::v4::zstd_filter::study::{FilterSizes, filter_matrix};

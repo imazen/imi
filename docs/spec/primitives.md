@@ -66,10 +66,10 @@ simpler decoders.
 | 30 | `model_references` | Reserved. Must be zero. | Reject as `Corrupt`. |
 | 31 | `dc_coverage` | Reserved. Must be zero. | Reject as `Corrupt`. |
 | 32 | `adaptive_color` | a lossless payload has adaptive pixel-color stripes | stripe layout byte 4 and its per-lane weight bitstream (2.4.1) |
-| 33 | `adaptive_models` | a V4 lossless payload uses the unified V4 Adaptive Model Table | V4 lossless head presence bit 7 and `AdaptiveModelTable` under group coder tag 0 |
-| 34 | `zstd_groups` | a V4 lossless payload uses bounded single-segment Zstd filter groups | V4 lossless head presence bit 5 and group coder tag 1 |
+| 33 | `adaptive_models` | a V4 lossless payload uses the unified V4 Adaptive Model Table | V4 lossless head presence bit 7 and `AdaptiveModelTable` for baseline groups |
+| 34 | `zstd_groups` | a V4 lossless payload uses bounded single-segment Zstd filter groups | V4 lossless head presence bit 5 and [method 2](filters.md) |
 | 35 | `zstd_dict` | a V4 lossless payload carries a shared Zstd context blob | V4 lossless head presence bit 6 and its flagged dictionary blob |
-| 36 | `fast_lz` | a V4 lossless payload uses bounded Planar Green-Delta fast-LZ groups | V4 lossless head presence bit 8 and group coder tag 2 |
+| 36 | `fast_lz` | a V4 lossless payload uses bounded MinLZ or misa77 groups | V4 lossless head presence bit 8 and [methods 3 and 4](filters.md) |
 | 37 | `parametric_cicp` | header record 31 or plane directory record 103 carries parametric CICP color parameters | critical header record 31 (`HEADER_PARAMETRIC_CICP`), `gMAP` bit 2, and plane directory record 103 |
 | 38 | `planar` | header record 33 declares a native multi-plane V4 image with Option A `DATA` framing | critical header record 33 (`HEADER_PLANAR`) and Option A per-plane `DATA` framing |
 

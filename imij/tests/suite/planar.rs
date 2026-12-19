@@ -196,7 +196,7 @@ fn planar_subsampling_samples_coders_siting_cmyka_generic_and_open_data() {
         }
     }
 
-    // 3. All V4 lossless coders: Tag 0 adaptive, Tag 1 Zstd (plain + dict), Tag 2 Fast LZ (MinLZ & misa77),
+    // 3. All V4 lossless coders: adaptive rANS, Zstd (plain + dict), fast LZ (MinLZ & misa77),
     //    plus DirectoryPlacement::Front and open-length DATA.
     let yuv_info = PlanarInfo::new(
         33,

@@ -1,6 +1,5 @@
-//! Independent clean-room V4 Tag 1 (Zstd filter groups) and Tag 2 (Fast-LZ
-//! groups) decoder written strictly from `SPEC_V4.md` Section 12 (and `SPEC.md`
-//! §1.0, RFC 8878 via `zenzstd`, `misa77`, and MinLZ v1.1 `SPEC.md`).
+//! Independent decoder for the shared group selector and byte filters.
+//! Uses zenzstd, misa77 and the MinLZ SIMD parity hook for codec payloads.
 //!
 //! Shares ZERO container, setup, framing, admission, or byte-filter code with
 //! `imij`. Decodes every positive conformance vector from raw `.imi` bytes and
@@ -9,18 +8,18 @@
 #![forbid(unsafe_code)]
 
 mod common;
+mod filters;
 #[path = "../common/v4_byte_filter_manifest.rs"]
 mod manifest;
-mod tag1;
-mod tag2;
+mod zstd;
 
 use common::*;
+use filters::decode_group;
 #[cfg(not(feature = "extended"))]
 use manifest::NegError;
 use manifest::{INTER_NEG_VECTORS, INTER_POS_VECTORS, NEG_VECTORS, POS_VECTORS};
-use tag1::{decode_t1_group, parse_shared_zstd_context};
-use tag2::decode_t2_group;
 use xxhash_rust::xxh3::xxh3_128;
+use zstd::parse_shared_zstd_context;
 
 // =========================================================================
 // Complete V4 standalone numeric file decoder (SPEC.md §1.0 + SPEC_V4.md §12)
@@ -156,14 +155,14 @@ pub fn decode_v4_filter_image_with_ref(
         return Err(corrupt("H_ZSTD_GROUPS without feature 34"));
     }
     if (zstd_dict && !zstd_groups)
-        || (zstd_groups && (quick_bits || !t1_supports_format(channels_code, sample_code)))
+        || (zstd_groups && (quick_bits || !supports_format(channels_code, sample_code)))
     {
         return Err(corrupt("H_ZSTD_GROUPS invalid setup"));
     }
     if fast_lz && (features & FEAT_FAST_LZ) == 0 {
         return Err(corrupt("H_FAST_LZ without feature 36"));
     }
-    if fast_lz && (quick_bits || !t2_supports_format(channels_code, sample_code)) {
+    if fast_lz && (quick_bits || !supports_format(channels_code, sample_code)) {
         return Err(corrupt("H_FAST_LZ invalid setup"));
     }
     if quick_bits && (!quick || (features & FEAT_QUICK_BIT_SMARTS) == 0) {
@@ -227,17 +226,13 @@ pub fn decode_v4_filter_image_with_ref(
         .checked_mul(height as usize)
         .ok_or(too_large("image overflow"))?;
     // Check group geometry admission before allocating output for oversized-group tests.
-    // Per SPEC_V4.md §12.4, a group rectangle is admitted if at least one enabled
-    // coder accepts its geometry; each group then enforces its own selected coder's
-    // bound (`t1_group_fits` or `t2_group_fits`).
     for gr in 0..g_rows {
         for gc in 0..g_cols {
             let gx = gc * gw;
             let gy = gr * stripe_rows;
             let rw = gw.min(width - gx) as usize;
             let rh = stripe_rows.min(height - gy) as usize;
-            let fits = (zstd_groups && t1_group_fits(rw, rh, bpp))
-                || (fast_lz && t2_group_fits(rw, rh, bpp));
+            let fits = group_fits(rw, rh, bpp);
             if !fits {
                 return Err(too_large("group geometry violates §12 bounds"));
             }
@@ -252,7 +247,6 @@ pub fn decode_v4_filter_image_with_ref(
         vec![0u8; total_out]
     };
 
-    let coder_count = usize::from(!quick) + usize::from(zstd_groups) + usize::from(fast_lz);
     let mut tiles_seen = 0u64;
     let mut in_tile = false;
     let mut cur_tile_id = 0u64;
@@ -315,15 +309,11 @@ pub fn decode_v4_filter_image_with_ref(
                 let rw = gw.min(width - gc * gw) as usize;
                 let rh = stripe_rows.min(height - gr * stripe_rows) as usize;
                 let payload = ur.rest();
-                let (tag, coder_body) = if coder_count == 1 {
-                    let t = if fast_lz { 2u8 } else { 1u8 };
-                    (t, payload)
-                } else {
-                    let (&t, rest) = payload
-                        .split_first()
-                        .ok_or(corrupt("missing explicit group tag"))?;
-                    (t, rest)
-                };
+                match payload.first().map(|v| v & 7) {
+                    Some(3 | 4) if fast_lz => {}
+                    Some(2) if zstd_groups => {}
+                    _ => return Err(corrupt("disabled or unknown compressor")),
+                }
                 let prev_group = reference.map(|_| {
                     let mut p = Vec::with_capacity(rh * rw * bpp);
                     for y in 0..rh {
@@ -332,26 +322,15 @@ pub fn decode_v4_filter_image_with_ref(
                     }
                     p
                 });
-                let group_px = match tag {
-                    1 if zstd_groups => decode_t1_group(
-                        rw,
-                        rh,
-                        channels_code,
-                        sample_code,
-                        coder_body,
-                        shared.as_ref(),
-                        prev_group.as_deref(),
-                    )?,
-                    2 if fast_lz => decode_t2_group(
-                        rw,
-                        rh,
-                        channels_code,
-                        sample_code,
-                        coder_body,
-                        prev_group.as_deref(),
-                    )?,
-                    _ => return Err(corrupt("disabled or unknown group tag")),
-                };
+                let group_px = decode_group(
+                    rw,
+                    rh,
+                    channels_code,
+                    sample_code,
+                    payload,
+                    shared.as_ref(),
+                    prev_group.as_deref(),
+                )?;
                 for y in 0..rh {
                     let dst = (gy + y) * out_row_bytes + gx * bpp;
                     image[dst..dst + rw * bpp]

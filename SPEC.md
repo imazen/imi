@@ -38,7 +38,7 @@ For independent grids, previews and reduced resolutions, see
 | When you see | Follow these rules |
 |---|---|
 | Numeric samples or Quick pixels | [Numeric setup](docs/spec/numeric.md), [lossless reconstruction](docs/spec/lossless.md) and [specialized modes](docs/spec/special.md) |
-| Byte-filtered samples | [Filter selection and limits](docs/spec/filters.md), then [Zstd](docs/spec/zstd.md) or [Fast-LZ](docs/spec/fast-lz.md) |
+| Byte-filtered samples | [One-byte selector](docs/spec/filters.md) · [Shared filters](docs/spec/byte-filters.md) · [Zstd frames](docs/spec/zstd.md) |
 | Transform coefficients | [Lossy settings](docs/spec/settings.md) and [transform arithmetic](docs/spec/transforms.md) |
 | Entropy-coded symbols | [rANS, tokens and tables](docs/spec/entropy.md) |
 | Packed metadata or archive pages | [Byte packing and codec payloads](docs/BYTE_PACK.md) |

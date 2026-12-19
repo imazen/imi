@@ -1,6 +1,5 @@
-//! Provisional Zstd-group survivor filters exposed through the shared fast-LZ
-//! registry. The byte layouts are self-contained: no Zstd-group kind byte,
-//! flags byte, or explicit expanded-length varint is carried here.
+//! Packed rows, palettes, channel planes and opaque-alpha transforms.
+//! Each body is independent of the compressor selected by the group.
 
 #[cfg(any(
     target_arch = "x86_64",
@@ -15,12 +14,12 @@ use alloc::vec::Vec;
 use how_far::Pulse;
 
 use super::super::zstd_filter;
-use super::FILTER_ZSTD_OPAQUE_RGBA_RGB;
+use super::FILTER_OPAQUE_RGBA_RGB;
 use super::registry::{FilterScratch, ensure_zeroed, lookup};
 #[cfg(feature = "encode")]
 use super::{
-    FILTER_PLANAR_RGB8, FILTER_ZSTD_PALETTE, FILTER_ZSTD_PALETTE_ROWMIX, FILTER_ZSTD_RAW_PLANES,
-    FILTER_ZSTD_ROWMIX, FILTER_ZSTD_ROWMIX_SG, MAX_FAST_LZ_GROUP_RAW_BYTES,
+    FILTER_PALETTE, FILTER_PALETTE_ROWMIX, FILTER_PLANAR8, FILTER_RAW_PLANES, FILTER_ROWMIX,
+    FILTER_ROWMIX_SG, MAX_FAST_LZ_GROUP_RAW_BYTES,
 };
 use crate::{Channels, Error, SampleType};
 
@@ -142,7 +141,7 @@ pub(crate) fn opaque_rgba_rgb_expanded_len(
         return Err(BAD_ZSTD_CANDIDATE);
     }
     let (&inner_id, inner_data) = data.split_first().ok_or(BAD_ZSTD_CANDIDATE)?;
-    if inner_id == FILTER_ZSTD_OPAQUE_RGBA_RGB {
+    if inner_id == FILTER_OPAQUE_RGBA_RGB {
         return Err(BAD_ZSTD_CANDIDATE);
     }
     let inner = lookup(inner_id).ok_or(BAD_ZSTD_CANDIDATE)?;
@@ -386,7 +385,7 @@ pub(crate) fn inverse_packed_palette_rgb8(
 }
 
 // =============================================================================
-// Study candidate 19: FILTER_ZSTD_RAW_PLANES (multi-channel 8-bit raw planes)
+// Study candidate 19: FILTER_RAW_PLANES (multi-channel 8-bit raw planes)
 // =============================================================================
 
 #[inline]
@@ -738,7 +737,7 @@ pub(crate) fn inverse_raw_planes_u8(
 }
 
 // =============================================================================
-// Study candidate 20: FILTER_ZSTD_OPAQUE_RGBA_RGB (opaque RGBA8 -> inner RGB8)
+// Study candidate 20: FILTER_OPAQUE_RGBA_RGB (opaque RGBA8 -> inner RGB8)
 // =============================================================================
 
 #[cfg(feature = "encode")]
@@ -780,12 +779,12 @@ pub(crate) fn forward_opaque_rgba_rgb(
     // Score the admitted RGB8 study filters and wrap the best inner body as
     // `[inner_id][inner_body]`.
     const INNER_CANDS: [u8; 6] = [
-        FILTER_PLANAR_RGB8,
-        FILTER_ZSTD_ROWMIX_SG,
-        FILTER_ZSTD_ROWMIX,
-        FILTER_ZSTD_PALETTE,
-        FILTER_ZSTD_PALETTE_ROWMIX,
-        FILTER_ZSTD_RAW_PLANES,
+        FILTER_PLANAR8,
+        FILTER_ROWMIX_SG,
+        FILTER_ROWMIX,
+        FILTER_PALETTE,
+        FILTER_PALETTE_ROWMIX,
+        FILTER_RAW_PLANES,
     ];
     let mut best_id: Option<u8> = None;
     let mut best_cost = u64::MAX;
@@ -874,7 +873,7 @@ pub(crate) fn inverse_opaque_rgba_rgb(
 }
 
 // =============================================================================
-// Production filter 21: FILTER_ZSTD_PALETTE_ROWMIX (RGB8 / RGBA8)
+// Production filter 21: FILTER_PALETTE_ROWMIX (RGB8 / RGBA8)
 // =============================================================================
 
 #[cfg(feature = "encode")]

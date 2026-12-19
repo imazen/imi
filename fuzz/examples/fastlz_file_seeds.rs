@@ -1,6 +1,6 @@
 //! Writes small V4 fast-LZ files for the file-level targets (`decode`,
 //! `differential`, ...): every format × its natural filter and the raw
-//! filter × codec 0 (misa77, from imij's encoder) and codec 1 (MinLZ blocks
+//! filter × method 4 (misa77, from imij's encoder) and method 3 (MinLZ blocks
 //! from the upstream encoder at a classic and a SIMD level).
 //!
 //! MinLZ files are made by decompressing each misa77 group to its filtered
@@ -157,11 +157,11 @@ fn rebuild_raw(
             }
         }
     });
-    // recode kept each group's filter byte; force filter 0.
+    // recode kept each group's filter bits; force filter 0.
     force_filter_zero(&file)
 }
 
-/// Stripe units whose group is a MinLZ SIMD block (codec 1, header varint >= 1 << 24).
+/// Stripe units whose group is a MinLZ SIMD block (method 3, header varint >= 1 << 24).
 fn count_simd_groups(file: &[u8]) -> usize {
     let (_, ps, pe) = data_chunk(file);
     let mut p = 0;
@@ -182,10 +182,10 @@ fn count_simd_groups(file: &[u8]) -> usize {
             let b = &b[..b.len() - trailer];
             let mut q = 0;
             read_varint(b, &mut q);
-            if b.len() < q + 4 || b[q + 1] != 1 || b[q + 2] != 0 {
+            if b.len() < q + 3 || b[q] & 7 != 3 || b[q + 1] != 0 {
                 return false;
             }
-            let mut r = q + 3;
+            let mut r = q + 2;
             read_varint(b, &mut r) >= 1 << 24
         })
         .count()

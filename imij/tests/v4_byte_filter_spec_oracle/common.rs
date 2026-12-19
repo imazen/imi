@@ -149,11 +149,7 @@ pub(crate) fn is_2b_sample(st: u8) -> bool {
     }
 }
 
-pub(crate) fn t1_supports_format(ch: u8, st: u8) -> bool {
-    t2_supports_format(ch, st)
-}
-
-pub(crate) fn t2_supports_format(ch: u8, st: u8) -> bool {
+pub(crate) fn supports_format(ch: u8, st: u8) -> bool {
     let ch_ok = matches!(ch, 1..=10);
     let st_ok = if cfg!(feature = "extended") {
         matches!(st, 0..=10)
@@ -163,17 +159,7 @@ pub(crate) fn t2_supports_format(ch: u8, st: u8) -> bool {
     ch_ok && st_ok
 }
 
-pub(crate) fn t1_group_fits(w: usize, h: usize, bpp: usize) -> bool {
-    w != 0
-        && h != 0
-        && w.checked_mul(h).is_some_and(|n| n <= MAX_PIXELS)
-        && w.checked_mul(bpp)
-            .and_then(|n| n.checked_add(16))
-            .and_then(|n| n.checked_mul(h))
-            .is_some_and(|n| n <= MAX_GROUP_RAW)
-}
-
-pub(crate) fn t2_group_fits(w: usize, h: usize, bpp: usize) -> bool {
+pub(crate) fn group_fits(w: usize, h: usize, bpp: usize) -> bool {
     w != 0
         && h != 0
         && w.checked_mul(h).is_some_and(|n| n <= MAX_PIXELS)

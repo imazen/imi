@@ -1,17 +1,17 @@
 name	expect	bytes	description
-neg_inter_t1_k13_copy_up1_row0	Corrupt	387	Tag 1 kind 13 TempSpan8Up COPY_UP1 on row 0
-neg_inter_t2_f25_copy_up1_row0	Corrupt	389	Tag 2 filter 25 TempSpan8Up COPY_UP1 on row 0
-neg_inter_t1_k13_row_flags_tail	Corrupt	223	Tag 1 kind 13 TempSpan8Up nonzero unused row_flags tail bit
-neg_inter_t2_f25_row_flags_tail	Corrupt	225	Tag 2 filter 25 TempSpan8Up nonzero unused row_flags tail bit
-neg_inter_t1_k14_ops_tail	Corrupt	387	Tag 1 kind 14 TempSpan8Delta nonzero unused ops tail bits
-neg_inter_t2_f26_ops_tail	Corrupt	220	Tag 2 filter 26 TempSpan8Delta nonzero unused ops tail bits
-neg_inter_t1_k13_bad_body_len	Corrupt	387	Tag 1 kind 13 TempSpan8Up trailing byte past expanded_len
-neg_inter_t2_f26_bad_body_len	Corrupt	391	Tag 2 filter 26 TempSpan8Delta truncated deltas stream
-neg_inter_t1_k12_on_gray8	Corrupt	223	Tag 1 kind 12 TempSubSgPlanar on Gray8
-neg_inter_t2_f24_on_scalar_u8	Corrupt	313	Tag 2 filter 24 TempSubSgPlanar on Scalar U8
-neg_inter_t1_k13_on_rgb16	Corrupt	626	Tag 1 kind 13 TempSpan8Up on RGB16
-neg_inter_t2_f26_on_rgb16	Corrupt	628	Tag 2 filter 26 TempSpan8Delta on RGB16
-neg_inter_t1_k11_wrong_len	Corrupt	386	Tag 1 kind 11 TempSub Zstd frame FCS != w*h*bpp
-neg_inter_t2_f23_wrong_len	Corrupt	624	Tag 2 filter 23 TempSub MinLZ decoded len != w*h*bpp
-neg_inter_t2_f25_on_rgba16	Corrupt	850	Tag 2 filter 25 TempSpan8Up on RGBA16 (bpp=8 > 4)
-neg_inter_t1_k12_on_grayalpha8	Corrupt	342	Tag 1 kind 12 TempSubSgPlanar on GrayAlpha U8 (ch=2)
+neg_inter_t1_k13_copy_up1_row0	Corrupt	386	filter 25 TempSpan8Up COPY_UP1 on row 0
+neg_inter_t2_f25_copy_up1_row0	Corrupt	387	filter 25 TempSpan8Up COPY_UP1 on row 0
+neg_inter_t1_k13_row_flags_tail	Corrupt	222	filter 25 TempSpan8Up nonzero unused row_flags tail bit
+neg_inter_t2_f25_row_flags_tail	Corrupt	223	filter 25 TempSpan8Up nonzero unused row_flags tail bit
+neg_inter_t1_k14_ops_tail	Corrupt	386	filter 26 TempSpan8Delta nonzero unused ops tail bits
+neg_inter_t2_f26_ops_tail	Corrupt	218	filter 26 TempSpan8Delta nonzero unused ops tail bits
+neg_inter_t1_k13_bad_body_len	Corrupt	386	filter 25 TempSpan8Up trailing byte past expanded_len
+neg_inter_t2_f26_bad_body_len	Corrupt	389	filter 26 TempSpan8Delta truncated deltas stream
+neg_inter_t1_k12_on_gray8	Corrupt	222	filter 24 TempSubSgPlanar on Gray8
+neg_inter_t2_f24_on_scalar_u8	Corrupt	311	filter 24 TempSubSgPlanar on Scalar U8
+neg_inter_t1_k13_on_rgb16	Corrupt	625	filter 25 TempSpan8Up on RGB16
+neg_inter_t2_f26_on_rgb16	Corrupt	626	filter 26 TempSpan8Delta on RGB16
+neg_inter_t1_k11_wrong_len	Corrupt	385	filter 23 TempSub Zstd frame FCS != w*h*bpp
+neg_inter_t2_f23_wrong_len	Corrupt	622	filter 23 TempSub MinLZ decoded len != w*h*bpp
+neg_inter_t2_f25_on_rgba16	Corrupt	848	filter 25 TempSpan8Up on RGBA16 (bpp=8 > 4)
+neg_inter_t1_k12_on_grayalpha8	Corrupt	341	filter 24 TempSubSgPlanar on GrayAlpha U8 (ch=2)
