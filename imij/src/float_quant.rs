@@ -310,7 +310,7 @@ impl FloatQuantization {
         Ok(())
     }
 
-    fn encode_valid(&self, x: f64, base: u64, max_error: f64) -> Option<u32> {
+    pub(crate) fn encode_valid(&self, x: f64, base: u64, max_error: f64) -> Option<u32> {
         let cap = if self.sample == SampleType::U16 {
             u16::MAX as i64
         } else {
