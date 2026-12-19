@@ -558,7 +558,7 @@ fn sequence_encoder_pages_lz_inter_roundtrip_all_tiers_and_formats() {
         let pages = [&p0, &p1, &p2];
 
         for (label, is_fast_lz, enc_cfg) in &configs {
-            // 64-bit inter uses Fast LZ natively; Tag 1/Tag 0 without Fast LZ encodes intra cleanly.
+            // 64-bit inter uses Fast LZ natively; Zstd or baseline coding encodes intra cleanly.
             let _ = is_fast_lz;
             let mut fcfg = FrameConfig::new(enc_cfg.clone());
             fcfg.inter = true;

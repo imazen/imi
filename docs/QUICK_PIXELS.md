@@ -70,7 +70,7 @@ residual prediction; sequence encoding uses independently coded image units.
 
 ## Wire and implementation
 
-[Feature bit 22 and section 2.13](../SPEC.md#213-quick-pixel-units)
+[Feature bit 22 and section 2.13](spec/special.md#213-quick-pixel-units)
 define the grammar. Lossless head bit 3 replaces channel maps and entropy models
 with independent raw/packet units; unit tables, locators, file checksums and
 pixel checksums remain standard IMI structures. Old decoders reject the new

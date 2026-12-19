@@ -22,6 +22,7 @@
 whereat::define_at_crate_info!(path = "imij-set/");
 
 mod dictionary;
+mod fields;
 mod metadata;
 mod policy;
 pub mod pyramid;
@@ -29,6 +30,7 @@ mod reader;
 mod sequence;
 mod wire;
 mod writer;
+pub use fields::{BlobMetadata, BlobRef, Score};
 use how_far::ProgressExt;
 pub use how_far::{NoPulse, Pulse, Stop, Unstoppable};
 pub use imij::{Digest, HashAlgorithm};
@@ -144,19 +146,22 @@ pub fn compact_with_pulse<S: imij::planes::ReadAt, W: std::io::Write>(
         let mut listing = reader.listing()?;
         while let Some(entry) = listing.next(reader)? {
             check_pulse(pulse)?;
-            if let Some(reference) = SequenceIndexRef::from_metadata(entry.metadata())? {
-                for next in [
-                    entry.checksum().algorithm(),
-                    reference.checksum().algorithm(),
-                ] {
-                    if required.is_some_and(|prior| prior != next) {
-                        return Err(whereat::at!(SetError::Io(std::io::Error::new(
-                            std::io::ErrorKind::Unsupported,
-                            "sequence bindings need different digest algorithms; use upgrade_container to retain generations",
-                        ))));
-                    }
-                    required = Some(next);
+            let sequence = SequenceIndexRef::from_metadata(entry.metadata())?;
+            let algorithms = sequence.into_iter().flat_map(|reference| {
+                [
+                    Ok(entry.checksum().algorithm()),
+                    Ok(reference.checksum().algorithm()),
+                ]
+            });
+            for next in algorithms.chain(entry.fields().binding_algorithms()) {
+                let next = next?;
+                if required.is_some_and(|prior| prior != next) {
+                    return Err(whereat::at!(SetError::Io(std::io::Error::new(
+                        std::io::ErrorKind::Unsupported,
+                        "bindings need different digest algorithms; use upgrade_container to retain generations",
+                    ))));
                 }
+                required = Some(next);
             }
         }
         algorithm = required;

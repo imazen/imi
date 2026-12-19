@@ -316,7 +316,7 @@ fn tier1_formats_decode_speeds_toggles_metadata_previews_and_memory_limits() {
         verify_all_routes(&file, &info, &px);
     }
 
-    // Balanced/Compact stay <= Baseline V4; Fast/Fastest select Tag 2 Fast-LZ
+    // Balanced/Compact stay <= Baseline V4; Fast/Fastest select Fast-LZ
     // for high-speed decode while remaining bit-exact.
     let info = ImageInfo::new(128, 128, Channels::Rgb, SampleType::U8);
     let px = photo_rgb(128, 128);

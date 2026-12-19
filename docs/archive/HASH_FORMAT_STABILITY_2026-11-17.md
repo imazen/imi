@@ -195,7 +195,7 @@ and domain separation explicitly; do not substitute seeds for domain prefixes.
 IMI storage-order lowercase hex is also different from canonical numeric hex
 used in diagnostic receipts; name the representation, not just “hex”.
 
-[V4 section 6.1](../../SPEC_V4.md#61-object-and-spatial-tile-integrity) fixes setup, object and tile
+[V4 section 6.1](../spec/scopes.md#61-object-and-spatial-tile-integrity) fixes setup, object and tile
 hashing to XXH3-128 with 16-byte trailers and separate `IMI/v4/setup\0`,
 `IMI/v4/object\0`, `IMI/v4/tile\0` domains. Integrity modes 1/2 are not generic
 hash algorithm IDs. A new `HashAlgorithm` value alone would not revise those

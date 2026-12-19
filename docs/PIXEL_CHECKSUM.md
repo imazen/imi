@@ -37,7 +37,7 @@ Metadata-only compression preserves bitmap coverage. Decoded `Metadata` does
 not carry the unsafe-to-copy table into a pixel-changing re-encode. Pixel edits
 must explicitly reseal the new output.
 
-The [wire specification](../SPEC.md#141-decoded-bitmap-checksum-psum) defines
+The [wire specification](spec/integrity.md#141-decoded-bitmap-checksum-psum) defines
 canonical raw bits, byte order, descriptors, ordinal scope and validation.
 The feature detects disagreements with reference reconstruction; a common bug
 shared by encoder reconstruction and decoder can still pass. XXH3 is not an

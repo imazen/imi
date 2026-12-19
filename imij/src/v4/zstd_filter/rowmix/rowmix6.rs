@@ -77,7 +77,7 @@ pub(in crate::v4::zstd_filter) fn build_three_planes_rowmix6(
         payload[2 * n + cur..2 * n + cur + width].copy_from_slice(&bufs2[best_m]);
     }
     Candidate {
-        header: vec![KIND_SG_ROWMIX6_PLANES],
+        filter: SG_PLANES_M4,
         body,
     }
 }
@@ -146,7 +146,7 @@ pub(in crate::v4::zstd_filter) fn build_packed_rgb_rowmix6(
         out[off..off + row_bytes].copy_from_slice(&bufs[best_m]);
     }
     Candidate {
-        header: vec![KIND_PACKED_ROWMIX6, u8::from(sg)],
+        filter: PACKED_M4 + u8::from(sg),
         body,
     }
 }

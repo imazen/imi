@@ -846,7 +846,7 @@ mod tier1_fuzz {
             }
         }
 
-        // C. Reserved multi-coder group tags 2..=255 in Adaptive+Zstd hybrid UNIT_STRIPE objects must fail closed.
+        // C. Reserved or disabled methods in Adaptive+Zstd hybrid UNIT_STRIPE objects must fail closed.
         {
             let (_, ps, pe) = find_data_chunk(&f_hyb);
             let (mut setup, mut objects) = split_v4_data(&f_hyb[ps..pe]);
@@ -875,9 +875,13 @@ mod tier1_fuzz {
                 q < ubody.len(),
                 "expected 1-byte group tag in multi-coder hybrid unit"
             );
-            assert!(ubody[q] <= 1, "valid tag should be 0/1, got {}", ubody[q]);
+            assert!(
+                ubody[q] == 0 || (ubody[q] & 7 == 2 && ubody[q] >> 3 <= 26),
+                "expected baseline or Zstd, got {}",
+                ubody[q]
+            );
 
-            for reserved_tag in [2u8, 3, 4, 15, 127, 255] {
+            for reserved_tag in [1u8, 3, 4, 5, 6, 7, 15, 127, 255] {
                 let mut bad_objs = objects.clone();
                 bad_objs[unit_idx].1[q] = reserved_tag;
                 let mutated = replace_data_payload(&f_hyb, &assemble_v4_data(&setup, &bad_objs));

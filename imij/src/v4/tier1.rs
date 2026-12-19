@@ -1,19 +1,15 @@
 //! Unified Tier-1 V4 lossless candidate planner and selector.
 //!
-//! Coordinates legacy Baseline V4 numeric coding, unified V4 Adaptive rANS
-//! models (`H_ADAPTIVE_MODELS`: `P_NSUM_STD`, `P_CRES_L8`, `P_CRES_L9`), and
-//! bounded single-segment Zstd filter groups (`H_ZSTD_GROUPS` / `H_ZSTD_DICT`)
-//! under compacted group-tag framing:
-//! - Single-coder files (Baseline-only, pure Adaptive rANS, pure Zstd): **0-byte tag**.
-//! - Multi-coder hybrid files: **1-byte tag** (`0 = Adaptive rANS`, `1 = Zstd`).
+//! A mixed file prefixes baseline groups with zero. Every Zstd packet
+//! already includes its selector, even when the file uses only Zstd.
 
 use alloc::{vec, vec::Vec};
 use how_far::Pulse;
 
 use super::adaptive::cres::{self, CresConfig};
 use super::adaptive::{self, TABLE_FLAG_PER_SLOT_SELECT, nsum, write_model_select};
+use super::baseline_packet;
 use super::zstd_filter::{self, BaselineGroups, MAX_SHARED_BLOB_BYTES, ZstdFilterProfile};
-use super::{GROUP_TAG_BASELINE, GROUP_TAG_ZSTD};
 use crate::adapt_color::DECOR_ADAPT_PIX;
 use crate::rans::NL;
 use crate::v1::{
@@ -324,7 +320,7 @@ pub(crate) fn select_for_config(
     let (mut rans_cfg, mut zstd_cfg, mut allow_coarse) =
         plan(image.info, cfg, baseline.lanes, baseline.columns);
     if reference.is_some() {
-        // ClusteredRes stays intra-only; Tag 1 Zstd groups are admitted on inter.
+        // ClusteredRes stays intra-only; Zstd groups are admitted on inter.
         rans_cfg = None;
     }
     let limit = cfg.decoder_memory_limit;
@@ -491,7 +487,6 @@ pub(crate) fn select_from_baseline(
 
     let maybe_attach_dict = |units: &mut [Vec<u8>],
                              ids: &[usize],
-                             group_tag: Option<u8>,
                              has_base: bool,
                              rc: Option<CresConfig>|
      -> Result<Option<Vec<u8>>, Error> {
@@ -506,7 +501,7 @@ pub(crate) fn select_from_baseline(
             .iter()
             .map(|&id| (id, &zopts[id].as_ref().unwrap().0))
             .collect();
-        zstd_filter::attach_dictionary(units, &candidates, level, threads, group_tag, pulse)
+        zstd_filter::attach_dictionary(units, &candidates, level, threads, pulse)
     };
 
     let mut best: Option<Vec<u8>> = None;
@@ -514,7 +509,7 @@ pub(crate) fn select_from_baseline(
     let mut zstd_wins_best = 0usize;
 
     // 1. Unified Adaptive rANS (`P_NSUM_STD` + `P_CRES_*` in ONE AdaptiveModelTable,
-    //    plus optional `H_ZSTD_GROUPS` tag 1).
+    //    plus optional `H_ZSTD_GROUPS` method 2).
     let mut rans_wins = 0usize;
     if let Some((rcfg, ref cres_enc)) = cres_parts {
         const PICK_NSUM: u8 = 0;
@@ -534,7 +529,7 @@ pub(crate) fn select_from_baseline(
                 .map_or(usize::MAX, |(_, u)| u.len());
             let rans_beats_imi =
                 rans_len < imi_len && (rans_len as u128) * 1000 <= (imi_len as u128) * gain_scale;
-            if zstd_len <= rans_len && zstd_len <= imi_len {
+            if zstd_len <= rans_len + 1 && zstd_len <= imi_len + 1 {
                 choice[id] = PICK_ZSTD;
                 z_indices.push(id);
             } else if rans_beats_imi {
@@ -629,10 +624,7 @@ pub(crate) fn select_from_baseline(
                                     ) {
                                         Ok(repacked) => {
                                             if multi {
-                                                units.push(zstd_filter::prefix_tag(
-                                                    GROUP_TAG_BASELINE,
-                                                    &repacked,
-                                                ));
+                                                units.push(baseline_packet(&repacked));
                                             } else {
                                                 units.push(repacked);
                                             }
@@ -647,7 +639,7 @@ pub(crate) fn select_from_baseline(
                                     write_model_select(model_count, per_slot, ns, &[0; 4], &mut u)?;
                                     u.extend_from_slice(&imi_units[id]);
                                     if multi {
-                                        units.push(zstd_filter::prefix_tag(GROUP_TAG_BASELINE, &u));
+                                        units.push(baseline_packet(&u));
                                     } else {
                                         units.push(u);
                                     }
@@ -660,25 +652,20 @@ pub(crate) fn select_from_baseline(
                                 let u =
                                     cres_enc.group_unit(id, model_count, per_slot, cres_offset)?;
                                 if multi {
-                                    units.push(zstd_filter::prefix_tag(GROUP_TAG_BASELINE, &u));
+                                    units.push(baseline_packet(&u));
                                 } else {
                                     units.push(u);
                                 }
                             }
                             _ => {
                                 let zu = &zstd_opts.as_ref().unwrap()[id].as_ref().unwrap().1;
-                                units.push(zstd_filter::prefix_tag(GROUP_TAG_ZSTD, zu));
+                                units.push(zu.clone());
                             }
                         }
                     }
                     if build_ok {
-                        let shared_blob = maybe_attach_dict(
-                            &mut units,
-                            &z_indices,
-                            Some(GROUP_TAG_ZSTD),
-                            true,
-                            Some(rcfg),
-                        )?;
+                        let shared_blob =
+                            maybe_attach_dict(&mut units, &z_indices, true, Some(rcfg))?;
                         let mut present = H_ADAPTIVE_MODELS;
                         if need_pal {
                             present |= H_PALETTE;
@@ -740,7 +727,7 @@ pub(crate) fn select_from_baseline(
                 check_cancel(pulse)?;
                 if let Some(opts) = &zstd_opts
                     && let Some((_, zu)) = &opts[id]
-                    && zu.len() < cres_enc.pure_unit_len(id)
+                    && zu.len() < cres_enc.pure_unit_len(id) + 1
                 {
                     picks_zstd[id] = true;
                     z_indices.push(id);
@@ -752,7 +739,7 @@ pub(crate) fn select_from_baseline(
                     let mut units: Vec<Vec<u8>> = (0..total_groups)
                         .map(|id| zstd_opts.as_ref().unwrap()[id].as_ref().unwrap().1.clone())
                         .collect();
-                    let shared_blob = maybe_attach_dict(&mut units, &z_indices, None, false, None)?;
+                    let shared_blob = maybe_attach_dict(&mut units, &z_indices, false, None)?;
                     let candidate = zstd_filter::emit_compact(
                         info,
                         meta,
@@ -789,26 +776,20 @@ pub(crate) fn select_from_baseline(
                     check_cancel(pulse)?;
                     if picks_zstd[id] {
                         let zu = &zstd_opts.as_ref().unwrap()[id].as_ref().unwrap().1;
-                        units.push(zstd_filter::prefix_tag(GROUP_TAG_ZSTD, zu));
+                        units.push(zu.clone());
                     } else {
                         if cres_enc.used_adapt[id] {
                             any_adapt = true;
                         }
                         let u = cres_enc.group_unit(id, nb, per_slot, 0)?;
                         if multi {
-                            units.push(zstd_filter::prefix_tag(GROUP_TAG_BASELINE, &u));
+                            units.push(baseline_packet(&u));
                         } else {
                             units.push(u);
                         }
                     }
                 }
-                let shared_blob = maybe_attach_dict(
-                    &mut units,
-                    &z_indices,
-                    Some(GROUP_TAG_ZSTD),
-                    false,
-                    Some(rcfg),
-                )?;
+                let shared_blob = maybe_attach_dict(&mut units, &z_indices, false, Some(rcfg))?;
                 let mut present = H_ADAPTIVE_MODELS;
                 if z_wins > 0 {
                     present |= H_ZSTD_GROUPS;
@@ -862,7 +843,7 @@ pub(crate) fn select_from_baseline(
             imi_sum = imi_sum.saturating_add(imi_units[id].len());
             if let Some((_, zu)) = &zopts[id] {
                 z_sum = z_sum.saturating_add(zu.len());
-                if zu.len() < imi_units[id].len() {
+                if zu.len() < imi_units[id].len() + 1 {
                     picks_zstd[id] = true;
                     z_indices.push(id);
                 }
@@ -878,7 +859,7 @@ pub(crate) fn select_from_baseline(
             let mut units: Vec<Vec<u8>> = (0..total_groups)
                 .map(|id| zopts[id].as_ref().unwrap().1.clone())
                 .collect();
-            let shared_blob = maybe_attach_dict(&mut units, &all_ids, None, false, None)?;
+            let shared_blob = maybe_attach_dict(&mut units, &all_ids, false, None)?;
             let candidate = zstd_filter::emit_compact(
                 info,
                 meta,
@@ -910,17 +891,13 @@ pub(crate) fn select_from_baseline(
             for id in 0..total_groups {
                 check_cancel(pulse)?;
                 if picks_zstd[id] {
-                    units.push(zstd_filter::prefix_tag(
-                        GROUP_TAG_ZSTD,
-                        &zopts[id].as_ref().unwrap().1,
-                    ));
+                    units.push(zopts[id].as_ref().unwrap().1.clone());
                 } else {
                     imi_only.push(imi_units[id].clone());
-                    units.push(zstd_filter::prefix_tag(GROUP_TAG_BASELINE, &imi_units[id]));
+                    units.push(baseline_packet(&imi_units[id]));
                 }
             }
-            let shared_blob =
-                maybe_attach_dict(&mut units, &z_indices, Some(GROUP_TAG_ZSTD), true, None)?;
+            let shared_blob = maybe_attach_dict(&mut units, &z_indices, true, None)?;
             let mut present = base_present | H_ZSTD_GROUPS;
             if shared_blob.is_some() {
                 present |= H_ZSTD_DICT;

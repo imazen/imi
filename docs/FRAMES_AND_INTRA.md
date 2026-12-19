@@ -84,7 +84,7 @@ malformed item clears it. `next_frame` then continues after the selected item.
 `frame_seek_info` reports outer-file coordinates and an earlier-image dependency
 without changing the current item. The first view covers the entire file; an
 empty legacy update has no encoded range. imij-set can store these hints in an
-[optional ordinary blob](../imij-set/FORMAT.md#optional-sequence-seek-blob), bound
+[optional ordinary blob](../imij-set/extensions.md#optional-sequence-seek-blob), bound
 to the encoded file identity. IMI owns admission and rendering. The native API
 still requires the complete compressed file; incremental input is separate work.
 

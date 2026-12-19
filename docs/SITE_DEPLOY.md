@@ -1,5 +1,8 @@
 # Site deployment
 
+The specification build uses `uv run --script` to load the pinned Markdown parser.
+Run `just v4-spec-page-test` to check the generated page and its internal links.
+
 ## Publish an Explorer update
 
 Set `IMI_SITE` to the current production stage or pass `--base` to

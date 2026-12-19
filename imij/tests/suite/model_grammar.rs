@@ -206,7 +206,9 @@ fn const_values_are_order_domain() {
         px.extend_from_slice(&(0x3C00 + i).to_ne_bytes());
         px.extend_from_slice(&0xFFFFu16.to_ne_bytes());
     }
+    // Exercise the baseline header layout even when a filtered group would be smaller.
     let f = imij::ImiEncoderConfig::default()
+        .tune_lossless(|t| t.set_allow_zstd_groups(false))
         .encode_samples(
             imij::ImageRef::new(&px, info.row_bytes(), &info),
             &Metadata::default(),

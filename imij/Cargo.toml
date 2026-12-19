@@ -284,3 +284,11 @@ required-features = ["inventory"]
 name = "inventory"
 path = "inventory/tests.rs"
 required-features = ["inventory", "encode"]
+
+[[example]]
+name = "filter_groups"
+required-features = ["std", "lab"]
+
+[[example]]
+name = "filter_matrix"
+required-features = ["std", "encode", "extended", "__fuzz"]

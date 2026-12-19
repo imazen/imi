@@ -72,12 +72,18 @@ fn image_with_reference_hash(fillers: u8, algorithm: HashAlgorithm) -> Vec<u8> {
     encoder.finish().unwrap()
 }
 fn archive(image: &[u8]) -> (Vec<u8>, SequenceIndexRef) {
-    archive_with_hash(image, HashAlgorithm::DEFAULT)
+    archive_with_hash(image, HashAlgorithm::DEFAULT, false)
 }
 
-fn archive_with_hash(image: &[u8], algorithm: HashAlgorithm) -> (Vec<u8>, SequenceIndexRef) {
+fn archive_with_hash(
+    image: &[u8],
+    algorithm: HashAlgorithm,
+    packed: bool,
+) -> (Vec<u8>, SequenceIndexRef) {
     let mut writer = Writer::new(Vec::new())
         .with_hash_algorithm(algorithm)
+        .unwrap()
+        .with_packed_index(packed)
         .unwrap();
     let reference = writer
         .insert_sequence_index(10, image, &Limits::DEFAULT)
@@ -124,8 +130,16 @@ fn check_wide_sequence(algorithm: HashAlgorithm) {
         .unwrap();
 
     // Wide reference hashes also work with the ordinary archive checksum.
-    for archive_algorithm in [HashAlgorithm::DEFAULT, algorithm] {
-        let (bytes, binding) = archive_with_hash(&image, archive_algorithm);
+    for (archive_algorithm, packed) in [HashAlgorithm::DEFAULT, algorithm]
+        .into_iter()
+        .flat_map(|algorithm| [(algorithm, false), (algorithm, true)])
+    {
+        let (bytes, binding) = archive_with_hash(&image, archive_algorithm, packed);
+        if packed {
+            let footer = &bytes[bytes.len() - 136..];
+            let root = u64::from_le_bytes(footer[24..32].try_into().unwrap()) as usize;
+            assert_eq!(&bytes[root..root + 2], &[8, 3]);
+        }
         let index = extracted(&bytes);
         assert_eq!(&index[..8], b"IMIJSEQ\x05");
         let suffix = algorithm.width() - 32;

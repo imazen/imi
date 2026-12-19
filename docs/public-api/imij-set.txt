@@ -68,6 +68,25 @@ pub fn imij_set::SetError::as_stop_reason(&self) -> core::option::Option<enough:
 #[non_exhaustive] pub enum imij_set::TileOrder
 pub imij_set::TileOrder::Morton = 1
 pub imij_set::TileOrder::RowMajor = 0
+pub struct imij_set::BlobMetadata
+impl imij_set::BlobMetadata
+pub fn imij_set::BlobMetadata::attribute(&self, &str) -> core::option::Option<&imij::item_metadata::Value>
+pub fn imij_set::BlobMetadata::attributes(&self) -> &alloc::collections::btree::map::BTreeMap<alloc::string::String, imij::item_metadata::Value>
+pub fn imij_set::BlobMetadata::cbor(&self, &str) -> imij_set::SetResult<core::option::Option<&[u8]>>
+pub fn imij_set::BlobMetadata::dimensions(&self) -> core::option::Option<(u32, u32)>
+pub fn imij_set::BlobMetadata::filename(&self) -> core::option::Option<&str>
+pub fn imij_set::BlobMetadata::from_summary(imij_set::Summary) -> Self
+pub fn imij_set::BlobMetadata::summary(&self) -> imij_set::Summary
+pub fn imij_set::BlobMetadata::with_attachment(self, &str, imij_set::BlobRef) -> imij_set::SetResult<Self>
+pub fn imij_set::BlobMetadata::with_attribute(self, &str, imij::item_metadata::Value) -> imij_set::SetResult<Self>
+pub fn imij_set::BlobMetadata::with_cbor(self, &str, alloc::vec::Vec<u8>) -> imij_set::SetResult<Self>
+pub fn imij_set::BlobMetadata::with_dimensions(self, u32, u32) -> imij_set::SetResult<Self>
+pub fn imij_set::BlobMetadata::with_filename(self, alloc::string::String) -> imij_set::SetResult<Self>
+pub fn imij_set::BlobMetadata::with_score(self, &str, f64, &str, imij_set::BlobRef) -> imij_set::SetResult<Self>
+pub struct imij_set::BlobRef
+impl imij_set::BlobRef
+pub fn imij_set::BlobRef::for_bytes(u64, imij::hash::HashAlgorithm, &[u8]) -> Self
+pub fn imij_set::BlobRef::key(self) -> u64
 pub struct imij_set::CicpListing(_)
 impl imij_set::CicpListing
 pub fn imij_set::CicpListing::next<S: imij::planes::io::ReadAt>(&mut self, &mut imij_set::Reader<S>) -> imij_set::SetResult<core::option::Option<imij_set::Entry>>
@@ -85,6 +104,9 @@ pub fn imij_set::Entry::len(&self) -> u64
 pub fn imij_set::Entry::metadata(&self) -> &imij::item_metadata::ItemMetadata
 pub fn imij_set::Entry::offset(&self) -> u64
 pub fn imij_set::Entry::summary(&self) -> imij_set::Summary
+impl imij_set::Entry
+pub fn imij_set::Entry::binding(&self) -> imij_set::BlobRef
+pub fn imij_set::Entry::fields(&self) -> &imij_set::BlobMetadata
 pub struct imij_set::EntrySource<'a, S>
 impl<S: imij::planes::io::ReadAt> imij::planes::io::ReadAt for imij_set::EntrySource<'_, S>
 pub fn imij_set::EntrySource<'_, S>::len(&mut self) -> core::result::Result<u64, imij::Error>
@@ -138,6 +160,9 @@ pub fn imij_set::pyramid::PyramidLevel::tile_index(&self, u32, u32) -> imij_set:
 pub fn imij_set::pyramid::PyramidLevel::tile_key(&self, u32, u32) -> imij_set::SetResult<u64>
 pub struct imij_set::Reader<S>
 impl<S: imij::planes::io::ReadAt> imij_set::Reader<S>
+pub fn imij_set::Reader<S>::attachment(&mut self, &imij_set::Entry, &str) -> imij_set::SetResult<core::option::Option<imij_set::Entry>>
+pub fn imij_set::Reader<S>::score<'a>(&mut self, &'a imij_set::Entry, &str) -> imij_set::SetResult<core::option::Option<imij_set::Score<'a>>>
+impl<S: imij::planes::io::ReadAt> imij_set::Reader<S>
 pub fn imij_set::Reader<S>::audit_receipt(&self) -> core::option::Option<&str>
 pub fn imij_set::Reader<S>::cicp_listing(&mut self, core::option::Option<imij::Cicp>) -> imij_set::SetResult<imij_set::CicpListing>
 pub fn imij_set::Reader<S>::copy_to<W: core::io::write::Write>(&mut self, &imij_set::Entry, &mut W) -> imij_set::SetResult<()>
@@ -168,6 +193,11 @@ pub imij_set::ScopeAccess::entry_digest: imij::hash::Digest
 pub imij_set::ScopeAccess::entry_key: u64
 pub imij_set::ScopeAccess::run: imij_set::EvaluationRun<'a>
 pub imij_set::ScopeAccess::split_policy: &'a str
+#[non_exhaustive] pub struct imij_set::Score<'a>
+impl imij_set::Score<'_>
+pub fn imij_set::Score<'_>::reference(&self) -> &imij_set::Entry
+pub fn imij_set::Score<'_>::value(&self) -> f64
+pub fn imij_set::Score<'_>::version(&self) -> &str
 pub struct imij_set::SequenceIndex<S>
 impl<S: imij::planes::io::ReadAt> imij_set::SequenceIndex<S>
 pub fn imij_set::SequenceIndex<S>::get(&mut self, u64) -> imij_set::SetResult<imij_set::SequenceLocation>
@@ -210,6 +240,8 @@ pub fn imij_set::Writer<W>::append(W, &imij_set::Snapshot, u64) -> imij_set::Set
 pub fn imij_set::Writer<W>::finish(self) -> imij_set::SetResult<(W, imij_set::Snapshot)>
 pub fn imij_set::Writer<W>::hash_algorithm(&self) -> imij::hash::HashAlgorithm
 pub fn imij_set::Writer<W>::insert<R: alloc::io::read::Read>(&mut self, u64, u64, u64, imij_set::Summary, &mut R) -> imij_set::SetResult<()>
+pub fn imij_set::Writer<W>::insert_blob(&mut self, u64, &imij_set::BlobMetadata, &[u8]) -> imij_set::SetResult<imij_set::BlobRef>
+pub fn imij_set::Writer<W>::insert_blob_stream<F>(&mut self, u64, u64, &imij_set::BlobMetadata, F) -> imij_set::SetResult<imij_set::BlobRef> where F: core::ops::function::FnOnce(&mut dyn core::io::write::Write) -> core::io::error::Result<()>
 pub fn imij_set::Writer<W>::insert_governed_scope<F>(&mut self, u64, &str, F) -> imij_set::SetResult<u64> where F: core::ops::function::FnOnce(&mut dyn core::io::write::Write) -> core::io::error::Result<()>
 pub fn imij_set::Writer<W>::insert_stream<F>(&mut self, u64, u64, imij_set::Summary, F) -> imij_set::SetResult<u64> where F: core::ops::function::FnOnce(&mut dyn core::io::write::Write) -> core::io::error::Result<()>
 pub fn imij_set::Writer<W>::insert_stream_with_metadata<F>(&mut self, u64, u64, imij_set::Summary, &imij::item_metadata::ItemMetadata, F) -> imij_set::SetResult<u64> where F: core::ops::function::FnOnce(&mut dyn core::io::write::Write) -> core::io::error::Result<()>
@@ -218,6 +250,7 @@ pub fn imij_set::Writer<W>::insert_with_stop<R: alloc::io::read::Read>(&mut self
 pub fn imij_set::Writer<W>::new(W) -> Self
 pub fn imij_set::Writer<W>::with_hash_algorithm(self, imij::hash::HashAlgorithm) -> imij_set::SetResult<Self>
 pub fn imij_set::Writer<W>::with_index_placement(self, imij_set::IndexPlacement) -> imij_set::SetResult<Self>
+pub fn imij_set::Writer<W>::with_packed_index(self, bool) -> imij_set::SetResult<Self>
 impl<W: core::io::write::Write> imij_set::Writer<W>
 pub fn imij_set::Writer<W>::insert_sequence_index(&mut self, u64, &[u8], &imij::Limits) -> imij_set::SetResult<imij_set::SequenceIndexRef>
 pub const imij_set::CATALOG_KEY: u64

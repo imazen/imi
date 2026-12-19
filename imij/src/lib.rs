@@ -163,6 +163,10 @@ pub mod mapping;
 mod mathx;
 mod metadata;
 mod metadata_pack;
+/// Bounded byte packing for independently readable container records.
+pub mod byte_pack {
+    pub use crate::metadata_pack::{MinlzPacker, unpack_minlz};
+}
 mod near;
 mod owned;
 mod par;

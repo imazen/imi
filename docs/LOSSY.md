@@ -141,7 +141,7 @@ XYB inverse for freshly encoded full-precision sRGB (`Cicp::SRGB`) XYB U8 and
 U16 outputs, including the bounded V4 writer. Previously encoded V4 files and
 V2/V3 migrations leave bit 5 clear and retain their established reconstruction
 and pixel checksums. The
-[wire specification](../SPEC_V4.md#srgb-xyb-power-reconstruction) defines the
+[wire specification](spec/settings.md#srgb-xyb-power-reconstruction) defines the
 exact non-FMA operation order, constants, rounding, and checksum semantics.
 
 - **U8 (`u8_dsqrt_d4`):** degree-4 Estrin polynomial in `t = sqrt(sqrt(a))`,
@@ -303,7 +303,7 @@ neighbors), one lossless stripe per lossy stripe.
   decodes to linear float, no transfer function). F32 implies `samples_32`
   for lossy coding too; the baseline decoder supports it, including its
   32-bit maps and nested signed I32 HDR DC. Named wire profiles remain
-  unchanged ([SPEC 0.2](../SPEC.md#02-profiles)). Gray is coded as R = G = B
+  unchanged ([SPEC 0.2](spec/primitives.md#02-profiles)). Gray is coded as R = G = B
   (chroma quantizes to exact zeros) and decodes from the green sample; alpha
   is a nested lossless gray image of the same sample type (after the DC
   image in the header), stripes aligned to the lossy stripes.
@@ -1438,5 +1438,5 @@ V4 can carry merge partitions and 4×4 plane flags in one self-contained
 AC-group range stream. Eligible groups use it when it is smaller than
 the other settings forms. The stream resets at every AC group boundary,
 so positional ROI reads retain their independent decode boundaries.
-[Wire format](../SPEC_V4.md#31-joint-partition-and-44-range-form) ·
+[Wire format](spec/settings.md#31-joint-partition-and-44-range-form) ·
 [Native decode measurements](archive/V4_V5_DECODER_COSTS.md#joint-settings-native-decode)

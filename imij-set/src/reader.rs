@@ -28,6 +28,28 @@ fn zeroed(len: usize) -> io::Result<Vec<u8>> {
     out.resize(len, 0);
     Ok(out)
 }
+#[derive(Debug)]
+struct BatchCancelled;
+impl std::fmt::Display for BatchCancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("batch index traversal cancelled")
+    }
+}
+impl std::error::Error for BatchCancelled {}
+fn batch_cancelled() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, BatchCancelled)
+}
+fn is_batch_cancelled(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|error| error.downcast_ref::<BatchCancelled>().is_some())
+}
+fn check_batch_stop(stop: Option<&dyn how_far::Stop>) -> io::Result<()> {
+    if let Some(stop) = stop {
+        stop.check().map_err(|_| batch_cancelled())?;
+    }
+    Ok(())
+}
 struct BatchBudget {
     pages: usize,
     bytes: u64,
@@ -372,7 +394,9 @@ impl<S: ReadAt> Reader<S> {
         ))
     }
     /// Cooperatively cancellable, `whereat`-traced variant of [`Self::get_many`].
-    /// Checks `stop` per append segment, per index level, and every 256 resolved keys.
+    /// Checks `stop` per append segment, per index level, per validated index
+    /// page, and every 256 resolved keys. Peak memory is one decoded page plus
+    /// the matched output: a wide level's pages are never retained together.
     pub fn get_many_with_stop(
         &mut self,
         keys: &[u64],
@@ -411,49 +435,66 @@ impl<S: ReadAt> Reader<S> {
                 let mut nodes =
                     reserved(frontier.len()).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
                 nodes.extend(frontier.iter().map(|f| f.0));
-                let pages = self
-                    .pages(&segment, &nodes, level, &mut budget)
-                    .map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
                 let mut next =
                     reserved(keys.len()).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
-                for ((_, wanted), page) in frontier.into_iter().zip(pages) {
-                    match page {
-                        Page::Leaf(entries) => {
-                            for (idx, i) in wanted.into_iter().enumerate() {
-                                if idx & 0xFF == 0 {
-                                    crate::check_stop(stop)?;
-                                }
-                                match entries.binary_search_by_key(&keys[i], |e| e.key) {
-                                    Ok(j) => out[i] = Some(entries[j].clone().bind(&self.owner)),
-                                    Err(_) => unresolved.push(i),
-                                }
-                            }
-                        }
-                        Page::Branch(children) => {
-                            let mut groups = reserved(children.len())
-                                .map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
-                            groups.resize_with(children.len(), Vec::new);
-                            for (idx, i) in wanted.into_iter().enumerate() {
-                                if idx & 0xFF == 0 {
-                                    crate::check_stop(stop)?;
-                                }
-                                match children.iter().position(|n| n.max >= Some(keys[i])) {
-                                    Some(c) => {
-                                        groups[c].try_reserve(1).map_err(|e| {
-                                            whereat::at!(crate::SetError::Io(allocation_error(e)))
-                                        })?;
-                                        groups[c].push(i);
+                // Validate and resolve one page at a time so a wide level never
+                // retains every parsed leaf at once: peak memory is one page
+                // plus the matched output, not the whole level.
+                let owner = self.owner.clone();
+                let mut order = frontier.into_iter();
+                let result = self.each_page(
+                    &segment,
+                    &nodes,
+                    level,
+                    &mut budget,
+                    Some(stop),
+                    |_, page| {
+                        let (_, wanted) = order.next().ok_or_else(|| bad("batch page order"))?;
+                        match page {
+                            Page::Leaf(entries) => {
+                                for (idx, i) in wanted.into_iter().enumerate() {
+                                    if idx & 0xFF == 0 {
+                                        check_batch_stop(Some(stop))?;
                                     }
-                                    None => unresolved.push(i),
+                                    match entries.binary_search_by_key(&keys[i], |e| e.key) {
+                                        Ok(j) => out[i] = Some(entries[j].clone().bind(&owner)),
+                                        Err(_) => unresolved.push(i),
+                                    }
                                 }
                             }
-                            next.extend(
-                                children
-                                    .into_iter()
-                                    .zip(groups)
-                                    .filter(|(_, g)| !g.is_empty()),
-                            );
+                            Page::Branch(children) => {
+                                let mut groups = reserved(children.len())?;
+                                groups.resize_with(children.len(), Vec::new);
+                                for (idx, i) in wanted.into_iter().enumerate() {
+                                    if idx & 0xFF == 0 {
+                                        check_batch_stop(Some(stop))?;
+                                    }
+                                    match children.iter().position(|n| n.max >= Some(keys[i])) {
+                                        Some(c) => {
+                                            groups[c].try_reserve(1).map_err(allocation_error)?;
+                                            groups[c].push(i);
+                                        }
+                                        None => unresolved.push(i),
+                                    }
+                                }
+                                next.extend(
+                                    children
+                                        .into_iter()
+                                        .zip(groups)
+                                        .filter(|(_, g)| !g.is_empty()),
+                                );
+                            }
                         }
+                        Ok(())
+                    },
+                );
+                match result {
+                    Ok(()) => {}
+                    Err(error) if is_batch_cancelled(&error) => {
+                        return Err(whereat::at!(crate::SetError::Cancelled));
+                    }
+                    Err(error) => {
+                        return Err(whereat::at!(crate::SetError::Io(error)));
                     }
                 }
                 if next.is_empty() {
@@ -503,7 +544,28 @@ impl<S: ReadAt> Reader<S> {
         nodes: &[Node],
         level: u8,
         budget: &mut BatchBudget,
+        stop: Option<&dyn how_far::Stop>,
     ) -> io::Result<Vec<Page>> {
+        let mut out = reserved(nodes.len())?;
+        self.each_page(segment, nodes, level, budget, stop, |_, page| {
+            out.push(page);
+            Ok(())
+        })?;
+        Ok(out)
+    }
+    /// Validate `nodes` one page at a time, invoking `visit` with each page
+    /// before the next is expanded and parsed. Callers that consume a page
+    /// immediately never retain the level's decoded pages simultaneously.
+    fn each_page(
+        &mut self,
+        segment: &Snapshot,
+        nodes: &[Node],
+        level: u8,
+        budget: &mut BatchBudget,
+        stop: Option<&dyn how_far::Stop>,
+        mut visit: impl FnMut(Node, Page) -> io::Result<()>,
+    ) -> io::Result<()> {
+        check_batch_stop(stop)?;
         budget.pages = budget
             .pages
             .checked_sub(nodes.len())
@@ -543,6 +605,7 @@ impl<S: ReadAt> Reader<S> {
         budget.read(bytes)?;
         let mut bufs = reserved(runs.len())?;
         for r in &runs {
+            check_batch_stop(stop)?;
             bufs.push(zeroed(
                 usize::try_from(r.1 - r.0).map_err(|_| bad("range size"))?,
             )?);
@@ -558,8 +621,9 @@ impl<S: ReadAt> Reader<S> {
                 .read_many_at(&mut requests)
                 .map_err(source_error)?;
         }
-        let mut pages = reserved(nodes.len())?;
+        check_batch_stop(stop)?;
         for node in nodes {
+            check_batch_stop(stop)?;
             let end = add(node.offset, node.len)?;
             let bytes = if node.offset >= self.tail_start && end <= tail_end {
                 let o = (node.offset - self.tail_start) as usize;
@@ -581,7 +645,8 @@ impl<S: ReadAt> Reader<S> {
                 &bufs[i][o..o + node.len as usize]
             };
             // Parse directly from the merged range, without a second raw-page buffer.
-            pages.push(validate_page(bytes, *node, level, before, segment.algo)?);
+            let page = validate_page(bytes, *node, level, before, segment.algo)?;
+            visit(*node, page)?;
         }
         // All requested bindings validate before any buffer can be evicted.
         for node in nodes {
@@ -590,7 +655,7 @@ impl<S: ReadAt> Reader<S> {
         for (range, bytes) in runs.iter().zip(bufs) {
             self.retain_index(range.0, bytes)?;
         }
-        Ok(pages)
+        Ok(())
     }
     /// Begin sorted, latest-wins listing without reading blob payloads.
     /// Memory holds up to 16 decoded prefetched leaves, one current leaf and a bounded
@@ -856,7 +921,7 @@ impl<S: ReadAt> Reader<S> {
         Ok(())
     }
 
-    fn check_public_entry(&mut self, entry: &Entry) -> io::Result<()> {
+    pub(crate) fn check_public_entry(&mut self, entry: &Entry) -> io::Result<()> {
         self.check_entry(entry)?;
         if entry.access_policy().is_some() {
             return Err(crate::policy::denied());
@@ -984,7 +1049,14 @@ fn validate_page(
     {
         return Err(bad("index page bounds/checksum"));
     }
-    page_header(bytes, level)?;
+    let expanded;
+    let bytes = if bytes[0] == PACKED_PAGE {
+        expanded = imij::byte_pack::unpack_minlz(&bytes[1..], MAX_PAGE)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        &expanded[..]
+    } else {
+        bytes
+    };
     let (actual, bounds, cicp_bounds, filename_bounds, page) = if level == 0 {
         let entries = entries(bytes, node.offset, algo)?;
         (
@@ -1119,7 +1191,7 @@ impl Scan {
                     gap: 0,
                 };
                 self.prefetched = reader
-                    .pages(&self.segment, &nodes, 0, &mut budget)?
+                    .pages(&self.segment, &nodes, 0, &mut budget, None)?
                     .into_iter();
             } else {
                 let Page::Branch(children) = reader.page(&self.segment, node, level)? else {
@@ -1158,12 +1230,12 @@ impl DimensionScan {
                 }
                 self.prior_end = add(entry.offset, entry.length)?;
                 self.last = Some(entry.key);
-                if width.0 <= entry.summary.width
-                    && entry.summary.width <= width.1
-                    && height.0 <= entry.summary.height
-                    && entry.summary.height <= height.1
-                    && cicp.is_none_or(|key| key == CicpBounds::key(entry.summary.cicp))
-                    && filename.is_none_or(|name| entry.metadata.filename() == Some(name))
+                if width.0 <= entry.fields.summary.width
+                    && entry.fields.summary.width <= width.1
+                    && height.0 <= entry.fields.summary.height
+                    && entry.fields.summary.height <= height.1
+                    && cicp.is_none_or(|key| key == CicpBounds::key(entry.fields.summary.cicp))
+                    && filename.is_none_or(|name| entry.fields.metadata.filename() == Some(name))
                 {
                     return Ok(Some(entry.bind(&reader.owner)));
                 }
@@ -1371,6 +1443,70 @@ mod structural_tests {
     use super::*;
     use imij::planes::SliceReader;
 
+    #[test]
+    fn packed_page_requires_one_bounded_direct_page() {
+        let algorithm = HashAlgorithm::DEFAULT;
+        let mut packer = imij::byte_pack::MinlzPacker::default();
+        let pack = |packer: &mut imij::byte_pack::MinlzPacker, page: &[u8]| {
+            let mut bytes = vec![PACKED_PAGE];
+            bytes.extend(packer.pack(page).unwrap().unwrap());
+            bytes
+        };
+        let wrapped = |bytes: &[u8], level| {
+            validate_page(
+                bytes,
+                Node {
+                    max: None,
+                    offset: 0,
+                    len: bytes.len() as u64,
+                    hash: algorithm.digest(bytes).into(),
+                    bounds: None,
+                    cicp_bounds: None,
+                    filename_bounds: None,
+                },
+                level,
+                MAX_PAGE as u64,
+                algorithm,
+            )
+        };
+        let entries = (0..256)
+            .map(|key| Entry {
+                owner: None,
+                key,
+                offset: 0,
+                length: 0,
+                head: 0,
+                checksum: algorithm.digest(b""),
+                fields: crate::BlobMetadata {
+                    summary: Summary::default(),
+                    metadata: crate::EntryMetadata::default(),
+                },
+            })
+            .collect::<Vec<_>>();
+        let page = leaf(&entries);
+        let valid = pack(&mut packer, &page);
+        assert!(matches!(wrapped(&valid, 0), Ok(Page::Leaf(v)) if v.len() == 256));
+        assert!(wrapped(&valid, 1).is_err());
+
+        let mut wrong_method = valid.clone();
+        wrong_method[1] = 0;
+        let mut wrong_length = valid.clone();
+        wrong_length[2] ^= 1;
+        let mut trailing = valid.clone();
+        trailing.push(0);
+        let mut nested = valid;
+        nested.resize(1024, 0);
+        for bad in [
+            wrong_method,
+            wrong_length,
+            trailing,
+            pack(&mut packer, &nested),
+            pack(&mut packer, &vec![0; MAX_PAGE + 1]),
+        ] {
+            assert!(wrapped(&bad, 0).is_err());
+        }
+    }
+
     // Deliberately invalid index structures, with valid hashes at every layer.
     fn archive(wrong_max: bool, overlap: bool, branch_kind: u8) -> Vec<u8> {
         assert!([1, 4, 5].contains(&branch_kind));
@@ -1388,8 +1524,10 @@ mod structural_tests {
                 head: 0,
                 checksum: HashAlgorithm::Xxh3_64
                     .digest(&bytes[offset as usize..offset as usize + 1]),
-                summary: Summary::default(),
-                metadata,
+                fields: crate::BlobMetadata {
+                    summary: Summary::default(),
+                    metadata,
+                },
             }]);
             nodes.push(Node {
                 max: Some(if wrong_max && i == 0 { 0 } else { i + 1 }),
@@ -1495,8 +1633,10 @@ mod structural_tests {
             length: 1,
             head: 0,
             checksum: HashAlgorithm::Xxh3_64.digest(b"x"),
-            summary,
-            metadata: crate::EntryMetadata::default(),
+            fields: crate::BlobMetadata {
+                summary,
+                metadata: crate::EntryMetadata::default(),
+            },
         }]);
         let node = Node {
             max: Some(1),
@@ -1531,8 +1671,10 @@ mod structural_tests {
             length: 1,
             head: 0,
             checksum: HashAlgorithm::Xxh3_64.digest(b"x"),
-            summary: Summary::default(),
-            metadata,
+            fields: crate::BlobMetadata {
+                summary: Summary::default(),
+                metadata,
+            },
         }]);
         let node = Node {
             max: Some(1),

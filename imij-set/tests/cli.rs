@@ -55,6 +55,7 @@ fn pack_list_and_verify_wide_digests() {
             "pack",
             "--hash",
             name,
+            "--pack-index",
             &archive,
             "first image.imij",
             "scores.json",
