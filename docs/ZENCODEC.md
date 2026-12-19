@@ -18,7 +18,7 @@ use imij::{ImiEncoderConfig, codec::DecodeConfig};
 use std::borrow::Cow;
 use zencodec::decode::{Decode, DecodeJob, DecoderConfig};
 use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
-use zenpixels::{PixelFormat, PixelView};
+use zenpixels::{ImageBuf, PixelFormat, PixelView};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bytes = [127u8; 48];
@@ -28,10 +28,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .job()
         .decoder(Cow::Borrowed(encoded.data()), &[])?
         .decode()?;
-    assert_eq!(decoded.pixels().row(0), &bytes[..12]);
+    let (primary, details) = decoded.into_parts();
+    let image = ImageBuf::from_primary(primary);
+    let view = image.as_view().primary().into_packed().unwrap();
+    assert_eq!(view.row(0), &bytes[..12]);
+    assert!(details.extensions.get::<imij::codec::DecodedMetadata>().is_some());
     Ok(())
 }
 ```
+
+`ImageBuf::from_primary` moves the decoded interleaved buffer into a general
+image without copying the raster. Keep `details` alongside it for source
+metadata and IMI-specific declarations. Decoding the primary alone does
+not load auxiliary planes or other pages.
 
 The adapter preserves native sample precision, stride, and metadata where the
 shared types can represent them. Decode errors carry `At<DecodeError>`, and
@@ -83,9 +92,11 @@ JPEG-quality/JXL-distance/P3 settings remain usable through the native config,
 but return no generic target because the trait cannot express them exactly.
 Near-lossless native settings similarly do not report lossless fidelity.
 
-The adapter supports strided Gray/GrayAlpha/RGB/RGBA U8/U16/F16/F32 input,
-Oklab/OklabAlpha F32 and CMYK U8, preserving raw sample bits in lossless mode
-and all four shared alpha modes. No conversion or channel removal is hidden in the
+For strided Gray, GrayAlpha, RGB and RGBA, lossless encoding accepts all
+eleven full-width zenpixels sample types. U8, U16 and F16 decode in every
+build. The default `extended` feature adds I8, I16, I32, I64, U32, U64, F32
+and F64 decoding. The adapter also supports Oklab/OklabAlpha F32 and CMYK U8.
+Lossless coding preserves the sample bits and all four shared alpha modes. No conversion or channel removal is hidden in the
 adapter. Caller-supplied coding-independent code points (CICP) must agree with
 known pixel format fields;
 conflicting pixel-context and job color data are errors. ICC, EXIF, XMP,

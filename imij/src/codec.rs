@@ -2,9 +2,10 @@
 //!
 //! Pixels are passed through with their native stride and sample bits; this
 //! adapter performs no color conversion or alpha ablation. Gray/GA/RGB/RGBA
-//! U8/U16/F16/F32, native Oklab/OklabAlpha F32, CMYK U8 and all four shared
-//! alpha modes are supported. Other layouts
-//! return `Unsupported` instead of being relabelled.
+//! accept all eleven full-width sample types for lossless coding. Decoding
+//! beyond U8/U16/F16 requires `extended`. Native Oklab/OklabAlpha F32, CMYK
+//! U8 and all four shared alpha modes are supported. Other layouts return
+//! `Unsupported` instead of being relabelled.
 //!
 //! Default executors use the existing whole-image encoders. Cancellation is checked
 //! within lossless pixel/unit and lossy transform/unit pipelines. Long refinement
@@ -36,7 +37,7 @@ mod timing;
 pub use bounded::Scratch;
 pub use decode::{
     AnimationDecoder, BufferedPullDecoder, DecodeConfig, DecodeError, DecodeRequest,
-    DecodedFrameMetadata, DecodedMetadata, ImageDecoder, RowDecoder,
+    DecodedFrameMetadata, DecodedMetadata, DecodedRaster, ImageDecoder, RowDecoder,
 };
 #[cfg(feature = "std")]
 pub use decode::{FeedDecoder, FeedStatus};
@@ -97,27 +98,49 @@ const GRAY_LINEAR_ALPHA: ColorSpace = ColorSpace::gray(
 const CMYK_NO_ICC: ColorSpace = ColorSpace::cmyk(false, AlphaMode::None, None);
 
 const BASELINE_FORMATS: usize = 13;
-const PIXEL_FORMATS: &[PixelFormat] = &[
-    PixelFormat::GRAY8_SRGB,
-    PixelFormat::GRAYA8_SRGB,
-    PixelFormat::RGB8_SRGB,
-    PixelFormat::RGBA8_SRGB,
-    PixelFormat::GRAY16_SRGB,
-    PixelFormat::new_const(SampleLayout::GRAYA16, GRAY_SRGB_ALPHA),
-    PixelFormat::RGB16_SRGB,
-    PixelFormat::RGBA16_SRGB,
-    PixelFormat::new_const(SampleLayout::GRAYF16, ColorSpace::GRAY_LINEAR),
-    PixelFormat::new_const(SampleLayout::GRAYAF16, GRAY_LINEAR_ALPHA),
-    PixelFormat::RGBF16_LINEAR,
-    PixelFormat::RGBAF16_LINEAR,
-    PixelFormat::new_const(SampleLayout::CMYK8, CMYK_NO_ICC),
-    PixelFormat::GRAYF32_LINEAR,
-    PixelFormat::new_const(SampleLayout::GRAYAF32, GRAY_LINEAR_ALPHA),
-    PixelFormat::RGBF32_LINEAR,
-    PixelFormat::RGBAF32_LINEAR,
-    PixelFormat::OKLAB_F32,
-    PixelFormat::OKLABA_F32,
-];
+// Keep the baseline prefix and preference order stable. Each additional
+// full-width storage type supports the same four linear layouts.
+macro_rules! pixel_formats {
+    ($($sample:ident),*) => {
+        &[
+            PixelFormat::GRAY8_SRGB,
+            PixelFormat::GRAYA8_SRGB,
+            PixelFormat::RGB8_SRGB,
+            PixelFormat::RGBA8_SRGB,
+            PixelFormat::GRAY16_SRGB,
+            PixelFormat::new_const(SampleLayout::GRAYA16, GRAY_SRGB_ALPHA),
+            PixelFormat::RGB16_SRGB,
+            PixelFormat::RGBA16_SRGB,
+            PixelFormat::new_const(SampleLayout::GRAYF16, ColorSpace::GRAY_LINEAR),
+            PixelFormat::new_const(SampleLayout::GRAYAF16, GRAY_LINEAR_ALPHA),
+            PixelFormat::RGBF16_LINEAR,
+            PixelFormat::RGBAF16_LINEAR,
+            PixelFormat::new_const(SampleLayout::CMYK8, CMYK_NO_ICC),
+            PixelFormat::GRAYF32_LINEAR,
+            PixelFormat::new_const(SampleLayout::GRAYAF32, GRAY_LINEAR_ALPHA),
+            PixelFormat::RGBF32_LINEAR,
+            PixelFormat::RGBAF32_LINEAR,
+            PixelFormat::OKLAB_F32,
+            PixelFormat::OKLABA_F32,
+            $(
+                linear(zenpixels::SampleType::$sample, ChannelOrder::Gray, ColorSpace::GRAY_LINEAR),
+                linear(zenpixels::SampleType::$sample, ChannelOrder::GrayAlpha, GRAY_LINEAR_ALPHA),
+                linear(zenpixels::SampleType::$sample, ChannelOrder::Rgb, ColorSpace::LINEAR_SRGB),
+                linear(zenpixels::SampleType::$sample, ChannelOrder::Rgba, ColorSpace::LINEAR_SRGB_ALPHA),
+            )*
+        ]
+    };
+}
+
+const fn linear(
+    sample: zenpixels::SampleType,
+    order: ChannelOrder,
+    color: ColorSpace,
+) -> PixelFormat {
+    PixelFormat::new_const(SampleLayout::new(sample, order), color)
+}
+
+const PIXEL_FORMATS: &[PixelFormat] = pixel_formats!(I8, I16, I32, I64, U32, U64, F64);
 
 #[cfg(feature = "encode")]
 const ENCODE_CAPS: EncodeCapabilities = EncodeCapabilities::new()
@@ -921,6 +944,13 @@ fn encode_storage(format: &PixelFormat) -> Result<(Channels, SampleType), Error>
         zenpixels::SampleType::U16 => SampleType::U16,
         zenpixels::SampleType::F16 => SampleType::F16,
         zenpixels::SampleType::F32 => SampleType::F32,
+        zenpixels::SampleType::I8 => SampleType::I8,
+        zenpixels::SampleType::I16 => SampleType::I16,
+        zenpixels::SampleType::I32 => SampleType::I32,
+        zenpixels::SampleType::I64 => SampleType::I64,
+        zenpixels::SampleType::U32 => SampleType::U32,
+        zenpixels::SampleType::U64 => SampleType::U64,
+        zenpixels::SampleType::F64 => SampleType::F64,
         _ => return Err(Error::Unsupported("pixel sample type in IMI adapter")),
     };
     Ok((channels, sample))

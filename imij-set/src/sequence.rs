@@ -447,6 +447,33 @@ impl<S: ReadAt> Reader<S> {
         })
     }
 
+    /// Reconstruct a selected image and verify its declared file and pixel checksums.
+    /// The returned Zenpixels raster carries the item's active color description.
+    /// Its native description retains IMI layout details and the bounded ICC, if present.
+    pub fn decode_indexed_raster(
+        &mut self,
+        image: &Entry,
+        ordinal: u64,
+        max_chain: usize,
+        max_compressed_bytes: usize,
+        limits: &imij::Limits,
+        threads: usize,
+    ) -> crate::SetResult<imij::codec::DecodedRaster> {
+        crate::trace_io(|| {
+            let (info, pixels, icc) = self.decode_indexed_item_inner(
+                image,
+                ordinal,
+                max_chain,
+                max_compressed_bytes,
+                (limits, ItemMode::VerifiedWithIcc),
+                threads,
+            )?;
+            let mut metadata = imij::Metadata::default();
+            metadata.set_icc(icc);
+            imij::codec::DecodedRaster::from_native(info, pixels, metadata).map_err(codec)
+        })
+    }
+
     fn decode_indexed_item_inner(
         &mut self,
         image: &Entry,

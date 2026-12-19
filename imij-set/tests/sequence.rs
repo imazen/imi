@@ -926,6 +926,54 @@ fn compaction_preserves_sequence_digest_identities_or_refuses_before_writing() {
 }
 
 #[test]
+fn typed_indexed_raster_keeps_referenced_samples_and_the_selected_icc() {
+    let info =
+        ImageInfo::new(65, 17, Channels::Rgb, SampleType::U8).with_cicp(imij::Cicp::UNSPECIFIED);
+    let first = sample_pixels(&info);
+    let mut second = first.clone();
+    second[20] ^= 1;
+    let mut profile = vec![0; 132];
+    profile[..4].copy_from_slice(&132u32.to_be_bytes());
+    profile[12..20].copy_from_slice(b"mntrRGB ");
+    profile[36..40].copy_from_slice(b"acsp");
+    let mut other_profile = profile.clone();
+    other_profile[82] = 1;
+    let metadata = Metadata::default().with_icc(profile.clone());
+    let other_metadata = Metadata::default().with_icc(other_profile);
+    let mut encoder = SequenceEncoder::new(
+        SequenceKind::Pages,
+        FrameConfig::new(imij::ImiEncoderConfig::lossless().with_checksum(true)),
+    );
+    let stride = info.row_bytes();
+    encoder
+        .push(SequenceItem::new(&first, stride, &info).with_metadata(&other_metadata))
+        .unwrap();
+    encoder
+        .push(
+            SequenceItem::new(&second, stride, &info)
+                .with_metadata(&metadata)
+                .with_reference(ImageReference {
+                    index: 0,
+                    pixels: &first,
+                    stride,
+                }),
+        )
+        .unwrap();
+    let image = imij::add_pixel_checksum(encoder.finish().unwrap()).unwrap();
+    let (bytes, _) = archive(&image);
+    let mut reader = Reader::open(SliceReader::new(&bytes)).unwrap();
+    let entry = reader.get(20).unwrap().unwrap();
+    let image = reader
+        .decode_indexed_raster(&entry, 1, 2, 1 << 20, &Limits::DEFAULT, 1)
+        .unwrap();
+    assert_eq!(image.native().image, info);
+    assert_eq!(image.native().metadata.icc(), Some(profile.as_slice()));
+    let pixels = image.pixels();
+    assert_eq!(pixels.origin().unwrap().icc().unwrap().as_ref(), &profile);
+    assert_eq!(pixels.as_strided(), Some((second.as_slice(), stride)));
+}
+
+#[test]
 fn indexed_download_keeps_only_the_selected_authoritative_profile() {
     let rgb = ImageInfo::new(129, 33, Channels::Rgb, SampleType::U8);
     let unspecified = rgb.clone().with_cicp(imij::Cicp::UNSPECIFIED);

@@ -1,10 +1,12 @@
 //! Lossless image export from native IMI samples in the archive worker.
 //! Never route scoring data through the display preview or a canvas.
-use imij::{AlphaMode, Channels, ImageInfo, SampleType};
-use zencodec::{Cicp, Metadata, Unstoppable};
-use zenpng::{Compression, DowncastFlags, EncodeConfig};
+use imij::{AlphaMode, Channels, SampleType, codec::DecodedRaster};
+use zencodec::encode::{EncodeJob, EncodePolicy, Encoder, EncoderConfig};
+use zencodec::{Cicp, ColorEmitPolicy};
+use zenpng::{Compression, DowncastFlags, PngEncoderConfig};
 
-fn png_layout(info: &ImageInfo) -> Result<(), &'static str> {
+fn png_layout(image: &DecodedRaster) -> Result<(), &'static str> {
+    let info = &image.native().image;
     let color = info.cicp();
     if info.parametric_cicp().is_some() || color.matrix_coefficients != 0 || !color.full_range {
         return Err("PNG cannot preserve this IMI color description.");
@@ -19,97 +21,95 @@ fn png_layout(info: &ImageInfo) -> Result<(), &'static str> {
     if !matches!(info.sample(), SampleType::U8 | SampleType::U16)
         || !matches!(
             info.channels(),
-            Channels::Gray | Channels::Rgb | Channels::Rgba
+            Channels::Gray | Channels::GrayAlpha | Channels::Rgb | Channels::Rgba
         )
     {
-        return Err("PNG export supports 8/16-bit gray, RGB and RGBA samples.");
+        return Err("PNG export supports 8/16-bit gray and RGB samples with optional alpha.");
+    }
+    if image.native().metadata.icc().is_some()
+        && !info.has_specified_cicp()
+        && !matches!(
+            image.pixels().format().color(),
+            zenpixels::ColorSpace::Icc { .. }
+        )
+    {
+        return Err("PNG export requires a valid ICC profile for these samples.");
     }
     Ok(())
 }
 
-pub(super) fn encode_image(
-    info: &ImageInfo,
-    pixels: &[u8],
-    icc: Option<Vec<u8>>,
-) -> Result<(&'static str, Vec<u8>), String> {
-    if png_layout(info).is_ok() {
-        return encode_png(info, pixels, icc).map(|bytes| ("png", bytes));
+pub(super) fn encode_image(image: &DecodedRaster) -> Result<(&'static str, Vec<u8>), String> {
+    if png_layout(image).is_ok() {
+        return encode_png(image).map(|bytes| ("png", bytes));
     }
-    let mut metadata = imij::Metadata::default();
-    if !info.has_specified_cicp() {
-        metadata.set_icc(icc);
-    }
+    let native = image.native();
+    let (pixels, stride) = image
+        .pixels()
+        .as_strided()
+        .ok_or("Expected a contiguous IMI raster.")?;
     let bytes = imij::ImiEncoderConfig::lossless()
         .with_effort(1.0)
         .with_threads(1)
         .encode_samples(
-            imij::ImageRef::new(pixels, info.row_bytes(), info),
-            &metadata,
+            imij::ImageRef::new(pixels, stride, &native.image),
+            &native.metadata,
         )
         .map_err(|error| error.to_string())?;
     Ok(("imi", bytes))
 }
 
-pub(super) fn encode(
-    info: &ImageInfo,
-    pixels: &[u8],
-    icc: Option<Vec<u8>>,
-) -> Result<Vec<u8>, String> {
-    png_layout(info)?;
-    encode_png(info, pixels, icc)
+pub(super) fn encode(image: &DecodedRaster) -> Result<Vec<u8>, String> {
+    png_layout(image)?;
+    encode_png(image)
 }
 
-fn encode_png(info: &ImageInfo, pixels: &[u8], icc: Option<Vec<u8>>) -> Result<Vec<u8>, String> {
-    if info.checked_buffer_len() != Some(pixels.len()) || pixels.is_empty() {
-        return Err("Invalid IMI sample buffer.".into());
-    }
+fn encode_png(image: &DecodedRaster) -> Result<Vec<u8>, String> {
+    let info = &image.native().image;
     let color = info.cicp();
-    let mut config = EncodeConfig::default()
+    let config = PngEncoderConfig::new()
         .with_compression(Compression::Fast)
-        .with_parallel(false)
+        .with_max_threads(1)
         .with_preserve_transparent_rgb(true)
-        .with_downcast(DowncastFlags::none());
-    let mut metadata = Metadata::none();
-    if info.has_specified_cicp() {
-        config = config.with_cicp(Some(Cicp::new(
+        .with_downcast(DowncastFlags::none())
+        .with_cicp(info.has_specified_cicp().then_some(Cicp::new(
             color.color_primaries,
             color.transfer_characteristics,
             0,
             color.full_range,
         )));
-    } else if let Some(profile) = icc {
-        metadata = metadata.with_icc(profile);
-    }
-
-    // The decoder produces tightly packed little-endian samples on Wasm.
-    macro_rules! pack {
-        ($encoder:ident) => {{
-            let samples =
-                bytemuck::try_cast_slice(pixels).map_err(|_| "Invalid PNG sample layout.")?;
-            let image = imgref::ImgRef::new(samples, info.width() as usize, info.height() as usize);
-            zenpng::$encoder(image, Some(&metadata), &config, &Unstoppable, &Unstoppable)
-        }};
-    }
-    match (info.channels(), info.sample()) {
-        (Channels::Gray, SampleType::U8) => pack!(encode_gray8),
-        (Channels::Rgb, SampleType::U8) => pack!(encode_rgb8),
-        (Channels::Rgba, SampleType::U8) => pack!(encode_rgba8),
-        (Channels::Gray, SampleType::U16) => pack!(encode_gray16),
-        (Channels::Rgb, SampleType::U16) => pack!(encode_rgb16),
-        (Channels::Rgba, SampleType::U16) => pack!(encode_rgba16),
-        _ => return Err("PNG export supports 8/16-bit gray, RGB and RGBA samples.".into()),
-    }
-    .map_err(|error| error.to_string())
+    let job = config
+        .job()
+        .try_with_policy(EncodePolicy::none().with_color(ColorEmitPolicy::Verbatim))
+        .map_err(|error| error.to_string())?;
+    let encoder = job.encoder().map_err(|error| error.to_string())?;
+    encoder
+        .encode(image.pixels())
+        .map(|output| output.into_vec())
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use imij::ImageInfo;
+    use zencodec::Unstoppable;
+
+    fn raster(info: &ImageInfo, pixels: &[u8], icc: Option<Vec<u8>>) -> DecodedRaster {
+        let mut metadata = imij::Metadata::default();
+        if !info.has_specified_cicp() {
+            metadata.set_icc(icc);
+        }
+        DecodedRaster::from_native(info.clone(), pixels.to_vec(), metadata).unwrap()
+    }
 
     #[test]
     fn lossless_samples_and_authoritative_cicp() {
-        for (channels, color_type) in [(Channels::Gray, 0), (Channels::Rgb, 2), (Channels::Rgba, 6)]
-        {
+        for (channels, color_type) in [
+            (Channels::Gray, 0),
+            (Channels::GrayAlpha, 4),
+            (Channels::Rgb, 2),
+            (Channels::Rgba, 6),
+        ] {
             for sample in [SampleType::U8, SampleType::U16] {
                 let info = ImageInfo::new(3, 2, channels, sample).with_cicp(imij::Cicp::BT2100_PQ);
                 let mut data: Vec<u8> = (0..info.checked_buffer_len().unwrap())
@@ -117,9 +117,10 @@ mod tests {
                     .collect();
                 if channels.has_alpha() {
                     // Invisible RGB is still part of the scoring input.
-                    data[3 * sample.bytes()..4 * sample.bytes()].fill(0);
+                    let alpha = (channels.count() - 1) * sample.bytes();
+                    data[alpha..alpha + sample.bytes()].fill(0);
                 }
-                let bytes = encode(&info, &data, Some(vec![42; 128])).unwrap();
+                let bytes = encode(&raster(&info, &data, Some(vec![42; 128]))).unwrap();
                 let png = zenpng::decode(&bytes, &zenpng::PngDecodeConfig::strict(), &Unstoppable)
                     .unwrap();
                 assert_eq!(png.info.cicp, Some(Cicp::BT2100_PQ_RGB));
@@ -128,7 +129,22 @@ mod tests {
                 assert_eq!(png.info.bit_depth as usize, sample.bytes() * 8);
                 for y in 0..info.height() {
                     let start = y as usize * info.row_bytes();
-                    assert_eq!(png.pixels.row(y), &data[start..start + info.row_bytes()]);
+                    let source = &data[start..start + info.row_bytes()];
+                    if channels == Channels::GrayAlpha && sample == SampleType::U8 {
+                        // ZenPNG's convenience decoder expands 8-bit gray with alpha to RGBA.
+                        let sample_bytes = sample.bytes();
+                        let mut rgba = Vec::new();
+                        for pixel in source.chunks_exact(2 * sample_bytes) {
+                            let (gray, alpha) = pixel.split_at(sample_bytes);
+                            rgba.extend_from_slice(gray);
+                            rgba.extend_from_slice(gray);
+                            rgba.extend_from_slice(gray);
+                            rgba.extend_from_slice(alpha);
+                        }
+                        assert_eq!(png.pixels.row(y), rgba);
+                    } else {
+                        assert_eq!(png.pixels.row(y), source);
+                    }
                 }
             }
         }
@@ -140,7 +156,7 @@ mod tests {
             ImageInfo::new(2, 1, Channels::Rgb, SampleType::U8).with_cicp(imij::Cicp::UNSPECIFIED);
         let icc = crate::encode_img::display_p3_icc_v4();
         for profile in [Some(icc), None] {
-            let bytes = encode(&info, &[1, 2, 3, 4, 5, 6], profile.clone()).unwrap();
+            let bytes = encode(&raster(&info, &[1, 2, 3, 4, 5, 6], profile.clone())).unwrap();
             let png =
                 zenpng::decode(&bytes, &zenpng::PngDecodeConfig::strict(), &Unstoppable).unwrap();
             assert_eq!(png.info.icc_profile, profile);
@@ -163,7 +179,8 @@ mod tests {
         let float = ImageInfo::new(2, 1, Channels::Gray, SampleType::F32);
         for info in [narrow, parametric, signed, float] {
             let pixels: Vec<u8> = (0..info.row_bytes()).map(|i| (i as u8 + 1) % 4).collect();
-            let (extension, encoded) = encode_image(&info, &pixels, Some(profile.clone())).unwrap();
+            let (extension, encoded) =
+                encode_image(&raster(&info, &pixels, Some(profile.clone()))).unwrap();
             assert_eq!(extension, "imi");
             let (decoded, actual) = imij::decode(&encoded).unwrap();
             assert_eq!(decoded, info);
@@ -178,7 +195,7 @@ mod tests {
     fn image_export_prefers_png_when_color_and_samples_fit() {
         let info = ImageInfo::new(2, 1, Channels::Rgb, SampleType::U8).with_cicp(imij::Cicp::SRGB);
         let pixels = [1, 2, 3, 4, 5, 6];
-        let (extension, encoded) = encode_image(&info, &pixels, None).unwrap();
+        let (extension, encoded) = encode_image(&raster(&info, &pixels, None)).unwrap();
         assert_eq!(extension, "png");
         let png =
             zenpng::decode(&encoded, &zenpng::PngDecodeConfig::strict(), &Unstoppable).unwrap();
@@ -189,7 +206,10 @@ mod tests {
     #[test]
     fn rejects_samples_that_need_conversion() {
         let rgba = ImageInfo::new(1, 1, Channels::Rgba, SampleType::U8);
-        assert!(encode(&rgba, &[1, 2, 3], None).is_err());
+        assert!(
+            DecodedRaster::from_native(rgba.clone(), vec![1, 2, 3], imij::Metadata::default())
+                .is_err()
+        );
         for info in [
             rgba.clone()
                 .with_cicp(imij::Cicp::UNSPECIFIED)
@@ -199,7 +219,7 @@ mod tests {
             ImageInfo::new(1, 1, Channels::Cmyk, SampleType::U8),
             ImageInfo::new(1, 1, Channels::Gray, SampleType::F16),
         ] {
-            assert!(encode(&info, &vec![0; info.row_bytes()], None).is_err());
+            assert!(encode(&raster(&info, &vec![0; info.row_bytes()], None)).is_err());
         }
     }
 }
