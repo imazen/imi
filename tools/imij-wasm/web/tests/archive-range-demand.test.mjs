@@ -9,7 +9,8 @@ function cache() {
   return {
     fetched,
     source: {read(start, length) {
-      return fetched.get(start) === start + length ? {start, length} : null;
+      return [...fetched].some(([from, to]) => from <= start && to >= start + length)
+        ? {start, length} : null;
     }},
     async ensure(spans) {
       for (const {start, end} of spans) fetched.set(start, end);
@@ -45,71 +46,53 @@ test('archive demand refuses a single oversized read before fetching', async () 
   assert.equal(fetched.size, 0);
 });
 
-function readHeaderChain(read, count) {
-  for (let i = 0; i < count; i++) {
-    if (!read(i, 1)) throw Error('missing range');
-  }
-}
-
-test('primary pixels remain available after an over-budget ICC search', async () => {
+test('a trailing profile beyond 16 reads fits within the existing 128 rounds', async () => {
   const {fetched, source, ensure} = cache();
   const {read, demand} = rangeDemand(source, ensure);
-  const pixels = Uint8Array.of(1, 2, 3);
-  const result = await demand(() => {
-    readHeaderChain(read, 4);
-    return {pixels, cicp: [2, 2, 0, true]};
-  }, {
-    action: () => readHeaderChain(read, 373),
-    unavailable: exact => ({...exact, iccStatus: 'unavailable'}),
-  });
-  assert.deepEqual(result, {pixels, cicp: [2, 2, 0, true], iccStatus: 'unavailable'});
-  assert.equal(fetched.size, 128);
-});
-
-test('trailing ICC discovery can use more than 16 reads within the shared 128-step budget', async () => {
-  const {fetched, source, ensure} = cache();
-  const {read, demand} = rangeDemand(source, ensure);
-  const pixels = Uint8Array.of(1, 2, 3);
   const icc = Uint8Array.of(4, 5, 6);
   const result = await demand(() => {
-    readHeaderChain(read, 4);
-    return {pixels};
-  }, {
-    action: exact => {
-      readHeaderChain(read, 127);
-      return {...exact, icc};
-    },
-    unavailable: () => assert.fail('trailing ICC fits in the shared budget'),
+    for (let i = 0; i < 127; i++) {
+      if (!read(i, 1)) throw Error('missing range');
+    }
+    return icc;
   });
-  assert.deepEqual(result, {pixels, icc});
+  assert.deepEqual(result, icc);
   assert.equal(fetched.size, 127);
 });
 
-test('optional ICC discovery shares the remaining byte budget', async () => {
+test('bounded read-ahead finishes a long header scan inside the selected entry', async () => {
   const {fetched, source, ensure} = cache();
   const {read, demand} = rangeDemand(source, ensure);
-  const result = await demand(() => {
-    if (!read(0, 32 * MiB) || !read(32 * MiB, 24 * MiB)) throw Error('missing range');
-    return {pixels: Uint8Array.of(1)};
-  }, {
-    action: () => {
-      if (!read(56 * MiB, 16 * MiB)) throw Error('missing range');
-      assert.fail('ICC request must not consume a separate byte budget');
-    },
-    unavailable: exact => ({...exact, iccStatus: 'unavailable'}),
-  });
-  assert.deepEqual(result, {pixels: Uint8Array.of(1), iccStatus: 'unavailable'});
-  assert.equal(fetched.size, 2);
+  const start = 1024;
+  const end = start + 373 * 3600;
+  const icc = Uint8Array.of(4, 5, 6);
+  const decode = () => {
+    for (let offset = start; offset < end; offset += 3600) {
+      if (!read(offset, 1)) throw Error('missing header');
+    }
+    return icc;
+  };
+  assert.deepEqual(await demand(decode, {start, end}), icc);
+  assert.ok(fetched.size < 40);
+  assert.ok([...fetched].every(([from, to]) => from >= start && to <= end));
 });
 
-test('optional ICC discovery propagates a verification failure', async () => {
+test('read-ahead retains the dependent-read cap for misses outside the selected entry', async () => {
+  const {fetched, source, ensure} = cache();
+  const {read, demand} = rangeDemand(source, ensure);
+  await assert.rejects(demand(() => {
+    for (let i = 0; i < 373; i++) {
+      if (!read(i, 1)) throw Error('missing range');
+    }
+  }, {start: 400, end: 500}), /dependent-read budget/);
+  assert.equal(fetched.size, 128);
+});
+
+test('read-ahead propagates a verification failure', async () => {
   const {source, ensure} = cache();
   const {read, demand} = rangeDemand(source, ensure);
-  await assert.rejects(demand(() => ({pixels: Uint8Array.of(1)}), {
-    action: () => {
-      if (!read(0, 1)) throw Error('missing range');
-      throw Error('file checksum mismatch');
-    },
-    unavailable: () => assert.fail('checksum errors must reach the caller'),
-  }), /file checksum mismatch/);
+  await assert.rejects(demand(() => {
+    if (!read(0, 1)) throw Error('missing range');
+    throw Error('file checksum mismatch');
+  }, {start: 0, end: 100}), /file checksum mismatch/);
 });

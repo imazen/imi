@@ -34,6 +34,7 @@ export class ArchiveClient {
   previews(keys, thumbnails = false) { return this.#call('previews', keys, thumbnails); }
   entry(key) { return this.#call('entry', key); }
   exact(asset) { return this.#call('exact', asset); }
+  async png(asset) { return (await this.#call('png', asset)).bytes; }
   stats() { return this.#call('stats'); }
 
   fetchPair(pair) { return this.#call('pair', pair); }
