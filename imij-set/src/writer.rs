@@ -270,6 +270,45 @@ impl<W: Write> Writer<W> {
     where
         F: FnOnce(&mut dyn Write) -> io::Result<()>,
     {
+        self.write_indexed_blob(key, head_size, summary, metadata, write_blob)
+            .map(|binding| binding.length)
+    }
+
+    /// Write the payload once and return its binding for later entries.
+    pub fn insert_blob(
+        &mut self,
+        key: u64,
+        fields: &crate::BlobMetadata,
+        bytes: &[u8],
+    ) -> crate::SetResult<crate::BlobRef> {
+        self.insert_blob_stream(key, 0, fields, |out| out.write_all(bytes))
+    }
+
+    /// Stream a payload of unknown length. Use zero if there is no prefix hint.
+    pub fn insert_blob_stream<F>(
+        &mut self,
+        key: u64,
+        head_size: u64,
+        fields: &crate::BlobMetadata,
+        write_blob: F,
+    ) -> crate::SetResult<crate::BlobRef>
+    where
+        F: FnOnce(&mut dyn Write) -> io::Result<()>,
+    {
+        self.write_indexed_blob(key, head_size, fields.summary, &fields.metadata, write_blob)
+    }
+
+    fn write_indexed_blob<F>(
+        &mut self,
+        key: u64,
+        head_size: u64,
+        summary: Summary,
+        metadata: &EntryMetadata,
+        write_blob: F,
+    ) -> crate::SetResult<crate::BlobRef>
+    where
+        F: FnOnce(&mut dyn Write) -> io::Result<()>,
+    {
         crate::trace_io(|| {
             if self.poisoned {
                 return Err(bad("writer failed earlier"));
@@ -315,8 +354,10 @@ impl<W: Write> Writer<W> {
                 length,
                 head: head_size,
                 checksum,
-                summary,
-                metadata: metadata.clone(),
+                fields: crate::BlobMetadata {
+                    summary,
+                    metadata: metadata.clone(),
+                },
             });
             self.leaf_budget += cost;
             self.last = Some(key);
@@ -325,7 +366,11 @@ impl<W: Write> Writer<W> {
                 self.flush_leaf()?;
             }
             self.poisoned = false;
-            Ok(length)
+            Ok(crate::BlobRef {
+                key,
+                length,
+                checksum,
+            })
         })
     }
     fn stored_page(&mut self, bytes: Vec<u8>) -> io::Result<Vec<u8>> {
