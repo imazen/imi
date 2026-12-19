@@ -9,6 +9,8 @@ channel count and sample type come from the group and image headers.
 Keep the broad search optional. Its largest savings came on screens, and
 the smallest stream can be much slower to decode.
 
+[Follow-up on MED and filters 7–9](#med-and-the-cost-of-extra-predictors)
+
 ## Complete files
 
 Compare `4ed7db8` with the shared selector in `78abb25` on eight 1024 × 512 RGB8 images.
@@ -65,15 +67,101 @@ Zstd at one worker. Earlier Exact runs overlapping builds were flagged
 and excluded from speed conclusions. Small changes need more repetitions
 on an isolated machine.
 
-The full-file Exact reductions include different choices of predictor and
-layout. Compression ratio alone cannot explain decoder cost. Measure the
-chosen filter mix on the intended data before trading away decode speed.
+The [predictor comparison](#med-and-the-cost-of-extra-predictors) below
+separates the cost of MED from the effect of filter selection.
 
 Linux x86-64, Ryzen 9 7900X, fast-test profile. Zenbench measured 15
 one-iteration decode rounds per cell and five encode rounds. Reported
 throughput uses the median elapsed time. The harness checks exact pixels
 at every worker count before measuring. These are in-memory codec calls.
 No network, disk reads or transport model enters the timed loop.
+
+## MED and the cost of extra predictors
+
+[One to eight workers](med_decode.csv) · [Complete file sizes](baseline.csv) · [Row predictors](../docs/spec/byte-filters.md#row-prediction)
+
+On the first eight images, two RGB reconstruction routines accounted for
+68% of sampled cycles in misa77 Exact and 74% in MinLZ Exact. The encoder
+had picked filters 7–9 in 18 and 31 of 64 groups respectively. These filters
+use a four-bit row mode (M4). It adds Paeth, median edge detection (MED)
+and Average to the four simpler choices.
+
+MED dominated the extra modes. Of 4,096 rows per codec, misa77 used MED
+on 891 rows, Paeth on 46 and Average on one. MinLZ used them on 1,113,
+230 and two. These rows reconstruct pixels from left to right. Each pixel
+depends on the one just written.
+
+### What changed
+
+The [MED implementation](../imij/src/v4/zstd_filter/simd.rs) now clips the
+upper-left byte to the interval between the left and upper bytes, then
+subtracts it from their sum. It avoids two data-dependent branches.
+An [exhaustive test](../imij/src/v4/zstd_filter/tests.rs) compares all
+16,777,216 triples with a signed, clamped gradient. The encoder emitted
+identical bytes in all 80 comparisons across the two sets and five settings.
+
+We also tried excluding filters 7–9 from Exact and Zstd Full. Filters
+6, 15 and 16 still offer the same three layouts with two-bit row modes.
+That trial keeps the decoder and all other candidates intact. It measures how
+filter choice affects decoding. Decoder code size was outside the trial.
+
+### Results
+
+Read the speed column from left to right as **original → optimized MED →
+filters 7–9 excluded**. Rates are for one worker. The last column gives the
+increase in total file bytes when excluding those filters.
+
+| First eight | Decode MP/s | Extra bytes |
+|---|---:|---:|
+| misa77 Exact | 420 → 724 → 1,179 | 0.51% |
+| MinLZ Exact | 349 → 575 → 1,223 | 0.50% |
+| Zstd Full | 309 → 444 → 688 | 0.49% |
+
+| Holdout | Decode MP/s | Extra bytes |
+|---|---:|---:|
+| misa77 Exact | 325 → 528 → 1,037 | 0.42% |
+| MinLZ Exact | 355 → 542 → 1,151 | 0.39% |
+| Zstd Full | 296 → 404 → 630 | 0.56% |
+
+The largest individual penalties on the first set were 2.12% on baby
+(misa77), 1.38% on terminal (MinLZ) and 2.18% on graph (Zstd). On the
+holdout, dog had the largest increase for each, up to 1.65% for Zstd.
+Auto chose none of these filters on either set. Its file bytes stayed
+identical, and its speed varied across runs.
+
+The branch-free MED change is in the codec. These results favor retiring
+7–9 together before freezing the format. That would remove the four-bit row syntax
+and three predictors. The current decoder still supports all three filters.
+
+### Measurement and reproduction
+
+Use the [same build and inputs](#reproduction) with control `f85f986`.
+The holdout uses GB82 bulb, dog, flowers and girl, then GB82-SC gmessages,
+gui, imac_dark and imac_g3 in the same eight positions. The historical
+control column in the size CSV only covers the original files.
+
+For the exclusion trial, skip IDs 7 through 9 before ranking candidates
+in [encode_group_exact](../imij/src/v4/fast_lz.rs) and
+[select_group_candidate_rect_with_mode](../imij/src/v4/zstd_filter/selector.rs).
+Re-encode with the same settings. Decode each set in memory using the
+[filter_groups](../imij/examples/filter_groups.rs) decode loop with the
+five cases in CSV order. Check every pixel at each worker count. The
+reported speed is the median of three runs of 15 rounds each.
+All 1,080 rounds in these six comparisons passed the zenbench resource
+checks. The exclusion and optimized MED trials used the same decoder binary.
+
+Two additional variants tested on the first eight files gave these
+one-worker medians in misa77, MinLZ and Zstd order.
+
+- Clipping the left byte between the two previous-row values gave
+  622, 474 and 368 MP/s. Ten of 180 rounds had resource warnings.
+- Moving predictor dispatch outside the pixel loop gave 747, 594 and
+  449 MP/s. The small advantage over the simpler change varied across
+  worker counts. Four-worker medians fell for all three codecs.
+
+These are exploratory Linux x86-64 results. The measurements cover RGB8
+and the named presets. They do not establish other platforms' speed or
+a bound on size loss for other images.
 
 ## Isolating the filter choice
 

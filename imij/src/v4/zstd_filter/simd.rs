@@ -42,13 +42,8 @@ pub(super) fn paeth_u8(a: u8, b: u8, c: u8) -> u8 {
 pub(super) fn med_u8(a: u8, b: u8, c: u8) -> u8 {
     let lo = a.min(b);
     let hi = a.max(b);
-    if c >= hi {
-        lo
-    } else if c <= lo {
-        hi
-    } else {
-        a.wrapping_add(b).wrapping_sub(c)
-    }
+    // Clipping the upper-left neighbor before subtracting keeps MED branchless.
+    a.wrapping_add(b).wrapping_sub(c.max(lo).min(hi))
 }
 
 #[inline(always)]

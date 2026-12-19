@@ -5,6 +5,19 @@ use how_far::NoPulse;
 
 use rowmix::*;
 
+#[test]
+fn med_matches_clamped_gradient_for_all_byte_neighbors() {
+    for w in 0..=u8::MAX {
+        for n in 0..=u8::MAX {
+            for nw in 0..=u8::MAX {
+                let gradient = i16::from(w) + i16::from(n) - i16::from(nw);
+                let expected = gradient.clamp(i16::from(w.min(n)), i16::from(w.max(n)));
+                assert_eq!(i16::from(simd::med_u8(w, n, nw)), expected, "{w} {n} {nw}");
+            }
+        }
+    }
+}
+
 fn filtered_roundtrip(
     candidate: &Candidate,
     channels: Channels,
