@@ -17,6 +17,32 @@ env:
   CI: true
 
 jobs:
+  dataset:
+    name: Dataset with Python (Rust 1.89)
+    if: github.repository_owner == 'imazen'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: tools/imij-dataset
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.89.0"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/imij-dataset
+      - name: Build the dataset reader with Python
+        run: cargo build --locked --all-features
+      - name: Test the dataset reader
+        run: cargo test --locked --all-features --test dataset
+
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
