@@ -1,5 +1,20 @@
 # IMIJ-set version 2 — experimental, not frozen
 
+An IMIJ-set stores whole images and other byte sequences, called **blobs**.
+The index maps numeric keys to blobs. To find one image, start at the end
+of the archive.
+
+1. Read the last 136 bytes. The [commit footer](#commit-footer) locates
+   the root [index page](#index-pages) of the newest segment.
+2. At each [branch](#branch-child-descriptors), choose the first child
+   whose maximum key is at least the requested key. For example, with
+   maxima 20, 50 and 90, look for key 37 in the second child.
+3. Check the [leaf](#leaf-columns) for an exact match. If the segment
+   lacks the key, follow the footer chain to the preceding segment.
+4. Use the matching entry's offset and length to read just the blob.
+   Verify each stored page before unpacking it and check the blob against
+   its digest.
+
 This is an outer format. It allocates no IMIJ feature bit or image record ID.
 Every current entry is an independent, byte-identical blob. Absolute offsets
 are u64; integers below are little-endian unless called unsigned LEB128.
@@ -340,7 +355,7 @@ Each record contains:
 1. Absolute offset of the `fRAM` tag relative to the outer IMIJ file, or u64::MAX for an empty legacy update (u64). Version 3 stores the nested image offset here.
 2. Encoded-image length (zero only for an empty update) (u64).
 3. Earlier reference-image ordinal, or u64::MAX for independent reconstruction (u64).
-4. Explicit reference-raster digest in a 32-byte slot, zero when absent (the digest of IMI frame record 111 (33 under IMI header version 2), under its own algorithm).
+4. Explicit reference-raster digest in a 32-byte slot, zero when absent (the digest of IMI frame record 111, under its own algorithm).
 5. Present (u8: 1 when field 4 is present), the reference digest's algorithm id (u8), the prefix length from `fRAM` to the nested image (u32), then two zero bytes. Version 3 sets all six bytes after the algorithm ID to zero.
 6. In version 5, the bytes of field 4's digest beyond its first 32 bytes,
    followed by zero padding up to the header's suffix capacity. The entire

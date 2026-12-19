@@ -1,28 +1,20 @@
 # IMI format, version 4
 
-**Status** — V4 is implemented on `main` and remains unreleased.
-[Implementation coverage](docs/V4_IMPLEMENTATION.md) records native x86 and
-ARM, i686 library, no_std, browser, gigapixel, and Atlas checks.
-The [structural decoder audit](tools/v4-decoder/README.md) originally identified
-exact-packing geometry and index proof obligations; section 11 records their
-resolution and the corresponding production validation.
-All image, row/group, frame/page, streaming-lossless and bounded-lossy writers
-emit header version 4, and the decoder accepts **only** wire version 4 (every
-other version byte returns `Unsupported`). Pre-freeze V2/V3 compatibility
-readers, writers, and `imij::upgrade_image` / `imij_set::upgrade` have been
-removed.
-Base-V4 browser pixel/range, explorer and Atlas trace/grid/encode checks pass
-in three engines for the frozen source recorded in the implementation report.
-Native-directory open and crop pass through the local production browser
-reader. Live CDN qualification and browser coverage for scoped checks remain
-separate. The complete site is packaged separately from deployment. Windows
-qualification and the other release-platform CI checks remain required before
-publication; these gates do not constitute a release.
-This document defines the V4 wire grammar. [SPEC.md](SPEC.md) supplies the
-shared container, feature/record registry, sample, transform, quantizer,
-entropy, and normative-bundle rules cited below.
-The [independent design review](docs/V4_DESIGN_REVIEW.md) records alternatives,
-access costs and corrections to the review; it adopts no grammar change.
+An IMI image starts with a [header](SPEC.md#10-header). It tells you the
+dimensions, sample type and features a reader needs. The [DATA chunk](SPEC.md#2-data-chunk)
+holds the coded image.
+
+To read a crop in an indexed image, start with the [directory](#6-one-index-schema-including-model-definitions).
+Use the image geometry to find the [spatial tiles](#51-spatial-tiles-and-physical-order)
+that intersect the crop. The directory gives their byte ranges.
+A tile brings nearby bytes together for one read. Within the tile, a decoder
+can distribute **groups** of work across threads.
+
+To check the whole image, also validate the objects outside the crop.
+[Validation scopes](#62-counted-scoped-checks) explain what each check covers.
+
+Version 4 is implemented and unreleased. See [implementation coverage](docs/V4_IMPLEMENTATION.md)
+for platform and test results.
 
 ### V4 coding profiles
 
@@ -51,32 +43,20 @@ bound to its content identity and view ID. Publishers should check every
 backing tile for that view. Decoder verification still covers the data
 selected by each request.
 
-**Pre-freeze additions, 2026-11-17:** section 6.2 specifies counted integrity
-lists and independent group/tile raster checks. XXH3-64/128 and optional
-BLAKE3 generation and verification are implemented. Keyed and public-key
-suites have opaque framing.
-The [native directory proposal](docs/V4_PREFREEZE_NATIVE_DIRECTORIES_AND_PIXEL_SUMS.md)
-still records separate pyramid-directory and public exercise work before freeze.
-See the [pre-freeze wire choices](docs/V4_FREEZE_WIRE_CHOICES.md) for the
-FourCC decision and the gigapixel and digest design tradeoffs.
-
-V4 makes defaults, model definitions and geometry part of one lossy grammar.
-They are no longer optional parallel ways of interpreting an AC prefix.
-Both AC coders and the existing transform choices remain available. Recovery
-of the original bytes of an input JPEG is outside the V4 format scope.
-
 ## 1. Version boundary and unchanged parts
 
-The signature is unchanged. The header version byte is **4** (sole wire format;
-any version byte `!= 4` returns `Unsupported`). Header fields,
-canonical u64 LEB128 integers, record framing, chunk framing, metadata, feature
-admission and checksum algorithms follow [SPEC.md](SPEC.md) unless overridden
-here. All integers introduced below are canonical uvarints. Fixed-width
-end-anchored locator fields remain fixed-width. IDs never size allocations.
+Read the [signature and header](SPEC.md#10-header) first. The version byte
+must equal **4**. Return `Unsupported` for any other value.
 
-V4 is the only supported wire format: pre-freeze V2 and V3 readers/writers and
-image-level upgrade APIs were removed before freeze. Archive-container upgrades
-remain available via `imij_set::upgrade_container`.
+Use the [shared rules](SPEC.md) for header fields, record and chunk framing,
+metadata, feature checks and checksums unless this document overrides them.
+Encode integers introduced here as shortest-form unsigned LEB128 values.
+Fixed-width end locators keep their stated widths. Never use an ID as an
+allocation size.
+
+For lossy images, both AC coders share the rules for defaults, model
+definitions and geometry. The format does not preserve the original bytes
+of an input JPEG.
 
 V4 writers use `kVAL` for [typed attributes](SPEC.md#13-frames-and-pages-anim-fram)
 on ordinary images, sequence items and inside `sDEF`. The attribute payload,
@@ -92,12 +72,10 @@ are codec access units, not transport parts; a part boundary may cross a tile.
 This imposes no advance encoded-length requirement on a streaming writer: its
 transport can finalize part count and total length when output completes.
 
-V3 feature bits 26–31 describe replaced syntax and are reserved, required zero
-in V4. Feature bit 32 (`adaptive_color`, [SPEC 2.4.1](SPEC.md#241-adaptive-color-stripes-feature-adaptive_color))
-and other feature declarations still gate actual algorithms: merged/small
-transforms, alternate sample maps, explicit quantization tables, adaptive
-pixel-color stripes, and so on. Core V4 syntax needs no second feature bit to
-turn it on. Profile versions remain human-facing feature bundles.
+Feature bits 26–31 are reserved and must be zero. Bit 18 is unassigned.
+Declare the [features](SPEC.md#01-features) the image uses, including
+[adaptive color stripes](SPEC.md#241-adaptive-color-stripes-feature-adaptive_color)
+when present. Core framing needs no additional feature bit.
 
 `samples_32` (feature bit 15) declares 32-bit sample coding. U32, I32,
 F32 and 64-bit sample declarations imply it, including when the actual
@@ -139,7 +117,9 @@ with no `HEADER_PARAMETRIC_CICP` record; encoders writing ICC-authoritative
 RGB/Gray images must explicitly emit `F_CICP = (2, 2, 0, 1)`. The same rule
 applies to `PlaneDescriptor` color declarations in plane sets.
 
-**Parametric CICP (`Feature::ParametricCicp = 37`, `HEADER_PARAMETRIC_CICP = 31`).**
+#### Parametric CICP
+
+`Feature::ParametricCicp = 37`, `HEADER_PARAMETRIC_CICP = 31`.
 Critical header record `31` (gated by feature `37`) extends header CICP to full
 `zenpixels 0.6.0` color parity without adding bytes to standard H.273 files:
 - `flags: varint` (`0` → `Corrupt`; `flags & !0x1F != 0` → `Unsupported`):
@@ -150,7 +130,9 @@ Critical header record `31` (gated by feature `37`) extends header CICP to full
   - bit 4: `perceptual_space` (1 B: `0=Oklch, 1=CieLab, 2=CieLch, 3=Jzazbz, 4=Jzczhz, 5=Hsl, 6=Hsv`; `>6` → `Unsupported`; mutually exclusive with bits `0..=3`; valid and required ONLY on `Channels::Perceptual (9)` / `PerceptualAlpha (10)` with `Cicp::UNSPECIFIED` and `Coding::Lossless`).
 - Plane sets may attach per-plane parametric CICP via critical directory record `103` (`DIRECTORY_PLANE_PARAMETRIC_CICP`, sorted `(plane_index, len, payload)` entries, bit 4 forbidden) and lift `MC != 0` on `Luma`/`ChromaCb`/`ChromaCr` planes.
 
-**Metadata Resource Hint (`HEADER_RESOURCE_HINT = 8`).**
+#### Metadata resource hint
+
+`HEADER_RESOURCE_HINT = 8`.
 Ignorable header record `8` (feature `none`, omitted when absent) advertises upfront
 expanded metadata requirements for O(1) header-time admission under caller
 `SecurityProfile::{WebUntrusted, LocalTrusted, Unbounded}` / `MetadataLimits`:
@@ -170,15 +152,96 @@ expanded metadata requirements for O(1) header-time admission under caller
   validate their actual expanded size or CBOR depth. Where checked, actual
   metadata that exceeds a present hint is `Corrupt`; caller-policy failure is
   `TooLarge`.
-- **Lifted wire limits & `metadata_pack` Mode 2 (Zstd):** Arbitrary wire caps on expanded metadata size (previously 16 MiB), `sMDT` count, `cATG` v2 entry counts/string lengths, and `kVAL` v2 attribute/string sizes are replaced by caller `SecurityProfile` / `MetadataLimits` (`Error::TooLarge` on overflow). [Byte pack method 2](docs/BYTE_PACK.md) adds bounded single-frame Zstd validated before output allocation and auto-selected across `mCMP`, `sMDT`, `cATG` v2, and tabular manifests (`docs/TABULAR_CONVENTION.md`). `cALB` v3 adds `1..=255` plane calibration, bit 9 exact 64-bit integer `valid_min`/`valid_max`, bit 10 bitwise exact float nodata, and `Feature::Planar` `mask_plane` validation. `cATG` v2 adds `metadata_pack` compression, `1..=255` planes, `SparseSigned`/`SparseUnsigned`/`DenseUnsigned`/`DenseSigned`, `""` & `'\0'` strings, and raw-byte labels.
+#### Metadata limits and compression
 
-**Native V4 Planar Images (`Feature::Planar = 38`, `HEADER_PLANAR = 33`, Option A `DATA`).**
-Critical header record `33` (gated by feature `38`) declares a multi-plane image:
-- Outer header `F_SAMPLE`, `F_CHANNELS`, and `F_BITS` MUST be `0` (`Corrupt` otherwise); `coding_byte == 2` (YCoCg) is forbidden; `F_ALPHA` is valid iff an `Alpha` plane exists; outer `uIDX` is forbidden (`Corrupt`); outer `features` MUST declare the union of all features required by any plane.
-- Record payload: `flags: varint` (bit 0 `crop_origin`, bit 1 `chroma_siting`, bit 2 per-plane `coding`; `flags & !0x07 != 0` → `Unsupported`), `plane_count: u8` (`1..=255`), optional `(crop_origin_x, crop_origin_y)` (not both 0), optional `chroma_siting` (`1..=6`), then `plane_count` entries of `(role_kind: u8 [0..=11, Generic=11 + generic_id: varint u16; >11 Unsupported], sample: u8, sig_bits: u8, hx: u8 >= 1, vy: u8 >= 1 [, coding: u8 0=Lossless 1=Lossy])`.
-- Plane geometry uses checked `u64` `zenpixels` formula: `pw = (ox + W).div_ceil(hx) - ox / hx`, `ph = (oy + H).div_ceil(vy) - oy / vy`; requires a `(1, 1)` anchor plane, unique roles, mutually exclusive primary families (`Y/Cb/Cr` vs `R/G/B` vs `Cyan/Magenta/Yellow/Key`), `MC != 0` when `Cb`/`Cr` present, `MC == 0` for `R/G/B` or mono `Y`, and `Cicp::UNSPECIFIED` without `HEADER_PARAMETRIC_CICP` for `CMYK`/`Generic`-only.
-- **Option A `DATA` framing:** `data_flags: u8` (`0x00` all-Intra, `0x01` per-plane 2-bit LSB-first `plane_modes` [`0=Intra, 1=Inter, 2=Skip, 3=Unsupported`], valid ONLY when `inter == true`, unused high bits 0), followed by `plane_lens: [varint; plane_count]` (`0` iff `Skip`), followed by `plane_0 .. plane_{N-1}` standard 1-channel V4 `DATA` payloads (`DirectoryPlacement::None | Front` only; `Tail` inside a sub-plane is `Corrupt`).
-- **Planar inter-frame encoding (`aNIM` / `fRAM` / `FRAME_REFERENCE` / `pSUM`):** Dependent planar `fRAM`s require plane layout equality, grid alignment (`(canvas_ox + x0) % hx_k == 0` if `x0 > 0`, `(canvas_ox + x0 + rw) % hx_k == 0` if `x0 + rw < W`, symmetrically for `y`), and canonical nested `crop_origin` (`if x0 == 0 { canvas_ox } else { 0 }`). Canonical planar `pSUM` and `FRAME_REFERENCE` digests use domain `*b"IMIJ/pSUM/pl/v1\0"` followed by LE canvas dims, crop origin, `plane_count`, `ordinal`, and each plane's descriptor and tight LE sample rows (preserving signaling NaNs and exact storage bits).
+Use the caller's `SecurityProfile` and `MetadataLimits` to bound expanded
+metadata, `sMDT` record counts, `cATG` v2 entries and strings, and `kVAL` v2
+attributes and strings. Return `Error::TooLarge` when a limit is exceeded.
+
+Writers can automatically select [method 2](docs/BYTE_PACK.md#zstandard-frame)
+for `mCMP`, `sMDT`, `cATG` v2 and [tabular manifests](docs/TABULAR_CONVENTION.md).
+Validate the single bounded Zstd frame before allocating output.
+
+| Record | Supported values |
+|---|---|
+| `cALB` v3 | Calibration for 1–255 planes. Bit 9 preserves 64-bit integer `valid_min` and `valid_max` exactly. Bit 10 preserves the bits of a floating-point nodata value. Validate `mask_plane` for `Feature::Planar`. |
+| `cATG` v2 | 1–255 planes, `metadata_pack` compression, `SparseSigned`, `SparseUnsigned`, `DenseUnsigned` and `DenseSigned`. Labels may be raw bytes. Strings may be empty or contain `'\0'`. |
+
+#### Planar images
+
+A planar image describes each plane separately. Declare feature 38
+(`Planar`) and critical header record 33 (`HEADER_PLANAR`).
+
+| Outer field | Required value |
+|---|---|
+| `F_SAMPLE`, `F_CHANNELS`, `F_BITS` | All zero. Reject other values as `Corrupt`. |
+| `coding_byte` | Any otherwise valid coding except 2 (YCoCg). |
+| `F_ALPHA` | Present exactly when an `Alpha` plane exists. |
+| `uIDX` | Forbidden at the outer level. Reject as `Corrupt`. |
+| `features` | Include every feature required by any plane. |
+
+Read record 33 in this order. Return `Unsupported` for flag bits outside `0x07`.
+
+```text
+flags: varint
+plane_count: u8                       1..255
+if flags & 1: crop_origin_x, crop_origin_y
+if flags & 2: chroma_siting           1..6
+repeat plane_count:
+    role_kind: u8                     0..11
+    if role_kind == 11: generic_id    varint fitting u16
+    sample: u8
+    sig_bits: u8
+    hx: u8                            at least 1
+    vy: u8                            at least 1
+    if flags & 4: coding: u8          0 lossless, 1 lossy
+```
+
+An explicit crop origin cannot be (0, 0). Role 11 means Generic.
+Return `Unsupported` for a role above 11. Require unique roles and at
+least one full-resolution plane (`hx = vy = 1`).
+
+Compute the plane dimensions with checked `u64` arithmetic. Here `ox` and
+`oy` are the crop origin, and `W` and `H` are the image dimensions.
+
+```text
+pw = (ox + W).div_ceil(hx) - ox / hx
+ph = (oy + H).div_ceil(vy) - oy / vy
+```
+
+Keep the three primary families separate.
+
+- Y/Cb/Cr requires `MC != 0` when Cb or Cr is present. Mono Y requires `MC == 0`.
+- R/G/B requires `MC == 0`.
+- CMYK or Generic-only images require `Cicp::UNSPECIFIED` and no `HEADER_PARAMETRIC_CICP`.
+
+**Reading planar DATA**
+
+1. Read `data_flags: u8`. Value 0 makes every plane Intra. Value 1
+   requires `inter == true` and introduces two bits per plane, least
+   significant first. Codes 0, 1 and 2 mean Intra, Inter and Skip.
+   Return `Unsupported` for code 3. Unused high bits must be zero.
+2. Read one varint length per plane. A length is zero exactly for Skip.
+3. Read the single-channel DATA payloads in plane order. Each directory
+   placement must be `None` or `Front`. A nested `Tail` is `Corrupt`.
+
+**Dependent frames**
+
+A dependent planar `fRAM` must match the reference plane layout.
+For each plane, check the horizontal edges of the rectangle and apply
+the same checks vertically with `vy`, `y0`, `rh` and `H`.
+
+```text
+if x0 > 0:      (canvas_ox + x0) % hx == 0
+if x0 + rw < W: (canvas_ox + x0 + rw) % hx == 0
+nested_ox = if x0 == 0 { canvas_ox } else { 0 }
+```
+
+For both `pSUM` and `FRAME_REFERENCE`, start the digest with
+`*b"IMIJ/pSUM/pl/v1\0"`. Append little-endian canvas dimensions, crop
+origin, `plane_count` and `ordinal`, then each plane's descriptor and tightly
+packed little-endian sample rows. Preserve all storage bits, including
+signaling NaNs.
 
 ### 1.1 Plane-set composition
 
@@ -287,8 +350,7 @@ records and leaves the file's offsets and integrity scopes intact.
 
 A V4 plane directory contains exactly one record authority: flat record **93**
 (the retained pDAT form), or critical record **99** below. Both use the same
-plane/level, attachment and optional image-view descriptors. Record 99 is
-illegal beneath V2/V3. Mixing the two authorities is Corrupt.
+plane/level, attachment and optional image-view descriptors. Mixing the two authorities is Corrupt.
 
 The paged physical order is:
 
@@ -460,14 +522,14 @@ A standalone lossless/Quick setup contains, in order:
 
 ```
 tile_cols, tile_rows, tile_order, object_integrity    uvarints
-numeric_head                                       V3 numeric head grammar
+numeric_head                                       see shared DATA grammar
 scoped_checks                                      optional suffix, section 6.2
 ```
 
 The four spatial/integrity fields have the same meanings as below. Derive the
 coding-group grid from the numeric head's stripe rows/column width and image
 geometry. Its fixed root models, maps, sample arithmetic, Quick controls and
-remaining numeric head records retain V3 meanings. Standalone research bank
+remaining numeric head records follow the [shared DATA rules](SPEC.md#2-data-chunk). Standalone research bank
 bit 2 is not allocated here. No record-63 model switching is introduced for
 standalone numeric/Quick; its main records remain kind 59 with mandatory
 `unit_id` followed directly by the existing stripe entropy.
@@ -499,13 +561,13 @@ implemented; their qualification is tracked in the implementation coverage.
 #### 2.1.1 Unified Adaptive rANS Models (Feature 33: `adaptive_models`)
 
 In V4 standalone numeric setup (header version 4), the numeric head's presence
-bitfield adds four V4 coder-family bits beyond V3:
+bitfield selects the available coders and shared dictionary.
 
 | Presence bit | Mask | Feature bit | Meaning |
 |---|---|---|---|
 | 5 (`H_ZSTD_GROUPS`) | `0x20` | 34 (`zstd_groups`) | Enables Zstd filter groups (compacted group tag `1`). |
 | 6 (`H_ZSTD_DICT`) | `0x40` | 35 (`zstd_dict`) | Shared Zstd dictionary setup record. |
-| 7 (`H_ADAPTIVE_MODELS`) | `0x80` | 33 (`adaptive_models`) | Replaces V3 root slot models with the V4 `AdaptiveModelTable` below. |
+| 7 (`H_ADAPTIVE_MODELS`) | `0x80` | 33 (`adaptive_models`) | Replaces root slot models with the V4 `AdaptiveModelTable` below. |
 | 8 (`H_FAST_LZ`) | `0x100` | 36 (`fast_lz`) | Enables Fast LZ groups (compacted group tag `2`). |
 
 Presence bit 7 (`H_ADAPTIVE_MODELS`) is invalid in header versions 2 and 3 and
@@ -526,14 +588,14 @@ family is enabled, the tag byte is omitted.
 
 ##### `AdaptiveModelTable` setup grammar
 
-When bit 7 (`H_ADAPTIVE_MODELS`) is set, V3 channel maps, palette (bit 0), and
-optional head records (bit 1) retain their V3 grammar and govern coded slot
+When bit 7 (`H_ADAPTIVE_MODELS`) is set, [channel maps](SPEC.md#21-channel-maps), palette (bit 0), and
+optional head records (bit 1) govern coded slot
 count (`num_slots`), per-slot coded depth, 64-bit hi/lo word splitting, and
 sample-domain inversion (including self-inverse `F16` ordering
-`f16_order(v) = v ^ (((v as i16) >> 15) as u16 & 0x7FFF)`). The V3 root slot
-models are omitted (when bit 0 is set, the V3 `models_len` blob carries only
+`f16_order(v) = v ^ (((v as i16) >> 15) as u16 & 0x7FFF)`). The root slot
+models are omitted (when bit 0 is set, the `models_len` blob carries only
 the palette `Model`; when bit 0 is clear, `models_len` is omitted). Immediately
-after the optional V3 head records, read:
+after the optional head records, read:
 
 ```
 adaptive_table_len   uvarint          (1..=262144; 256 KiB cap)
@@ -684,9 +746,9 @@ with `model_select`:
 
 All slots selected in one group must belong to the same `ctx_model` family
 (`Unsupported` if mixed within one group). When `H_PALETTE` or `H_RECORDS`
-enables V3 special stripes (`decor ∈ {0x80..=0x84}`: palette, bilevel, or
+enables special stripes (`decor ∈ {0x80..=0x84}`: palette, bilevel, or
 template stripes), special stripes must select canonical `model_id == 0` on all
-slots (`Corrupt` otherwise) and follow their V3 stripe grammar starting at
+slots (`Corrupt` otherwise) and follow their stripe grammar starting at
 `decor`.
 
 Otherwise, the group continues with `decor: u8` (`0` = None; `1..=3` on
@@ -747,7 +809,7 @@ The lossy setup contains this sequence:
 | `coverage_len, coverage` | Complete DC coverage declaration, section 5. |
 | `bank_count, bank_ids` | Strictly increasing nonzero immutable bank IDs allowed by definitions in this payload. |
 | `numeric_plane_count, numeric_planes` | Descriptors below, in role order. |
-| `records_len, records` | Sorted V3-style extension records; only meanings not replaced here remain valid. |
+| `records_len, records` | Sorted extension records. Use only the meanings defined for this setup. |
 | `scoped_checks` | Optional final counted integrity suffix, section 6.2. |
 
 The outer setup length is a uvarint byte count. Every inner length must fit
@@ -760,7 +822,7 @@ bank in this declaration; bank 0 means explicitly serialized unseeded tables.
 order: bit 0 matrix:uvarint, bit 1 three nonzero DC multipliers:uvarint,
 bit 2 floor:f32, bit 3 three color scales:f32, bit 4 three channel multipliers:f32.
 Bit 5 selects the sRGB XYB power reconstruction below and carries no value.
-Defaults, bounds, matrix code points and operation order are exactly V3 2.8
+Defaults, bounds, matrix code points and operation order follow [the quantization rules](SPEC.md#28-lossy-quantization-and-matrix-5)
 and [LOSSY.md](docs/LOSSY.md). DC multipliers remain 1..255. Higher presence
 bits are Unsupported. Existing extension records 13, 15 and 17 retain explicit
 tables, reconstruction bias and color-transform meanings. There is no packed
@@ -825,8 +887,7 @@ code = p03 + (p46 * a)
 Round `code` to nearest-even and saturate to 0 through 65535.
 
 Exact blocks and alpha retain their existing reconstruction. Checks over
-decoded pixels use the selected reconstruction. Encoded-domain migration
-from V2/V3 leaves bit 5 clear to retain the original reconstructed pixels.
+decoded pixels use the selected reconstruction.
 
 Plane roles are 0 DC, 1 AC, 2 alpha, 3 exact. Numeric descriptors exist for DC,
 for alpha when the image has alpha, and for exact when selected. Each contains
@@ -852,7 +913,7 @@ the image `delta`. A delta is a field mask followed by fields in bit order:
 
 | Bit | Field | Representation |
 |---|---|---|
-| 0 | Partition | Existing 2×2-parent pattern, 0..7 (V3 2.9.2). |
+| 0 | Partition | [2×2-parent pattern](SPEC.md#292-the-partition-map), 0..7. |
 | 1 | Plane plans | A 12-bit edit mask, then one plan per set bit, parent-major then color-plane order. |
 | 2 | AC multiplier | 0 ordinary numeric AQ, 1..255 an explicit a/64, or 256 followed by four parent codes 0..255. |
 
@@ -862,7 +923,7 @@ Sets contain deltas, never references to other sets. No recursive resolution
 exists. Plane plans are:
 
 - 0: the existing ordinary full-resolution 8×8 path.
-- 1: the existing four-4×4-plane path of V3 2.11.
+- 1: the [four 4×4 transforms](SPEC.md#211-small-transforms-feature-small_transforms).
 - `2 + layout`: the existing channel-layout algorithm and byte code from
   [subblock.rs](imij/src/lossy/subblock.rs). The valid layout bytes are 0..11,
   except 8: full 8×8 is represented only by plan 0. The arithmetic and
@@ -887,17 +948,21 @@ override = position_gap, cell_selection
 
 A selection is 0 inherit, 1 inline delta, or 2 followed by a defined set ID.
 Markers 3 and 4 are single bytes and occur only at the beginning of
-their respective forms. Counts and positions are varints. Sorted positions and gaps follow
-V3 2.15. After resolving the group selection, the range form replaces its
+their respective forms. Counts and positions are varints. Read positions in raster order. Start `next` at zero. For each override,
+compute `position = next + position_gap` using checked arithmetic.
+Reject a position outside the group. Apply the override at that position
+and set `next = position + 1`. For example, gaps 2, 0 and 3 select cells
+2, 3 and 7.
+
+After resolving the group selection, the range form replaces its
 partition field with the decoded partition at each transform cell. Any sparse
 override then applies to that cell's state. Plane plans and AC scales inherit
 from the group and can still be overridden. Every transform cell resolves
-independently. The 16×16 settings positions called
-"tiles" in V3 are **transform cells** here. A spatial tile is the larger disk
+independently. Each **transform cell** covers 16×16 pixels. A spatial tile is the larger disk
 layout unit of section 5.1. These forms are the V4 partition and plane-plan prefixes.
 
 The range form uses the probability model, raster traversal, symbols,
-neighbor classes and range arithmetic of V3 2.9.2. The coder and all contexts
+neighbor classes and range arithmetic of the [partition map](SPEC.md#292-the-partition-map). The coder and all contexts
 start fresh for each AC group. An odd bottom-right singleton cell has
 partition zero and consumes no bits. Every coded symbol must fit its cell's
 available parents before sparse overrides. The range form requires
@@ -976,7 +1041,7 @@ A one-parent group with an ordinary partition and only plane 0 using four
 ## 4. One model definition and one model ID at use
 
 Critical record **63** is a typed model definition, with the same payload
-wherever it appears in DATA. It is a V4 allocation; it is not accepted in V3.
+wherever it appears in DATA.
 Definitions may occur before the first unit or between units. There is no
 separate catalog encoding, first-use selector, local-ANS sentinel or reference
 to a defining record ordinal.
@@ -1000,12 +1065,11 @@ inferred from the plane, not redundantly repeated at each use.
 
 An AC definition is the existing coefficient-table blob. A numeric definition
 contains `present`, channel maps, `models_len, models`, and the optional head
-record list in V3 section 2 order, with **lanes, stripe_rows and group_cols
+record list in [DATA order](SPEC.md#2-data-chunk), with **lanes, stripe_rows and group_cols
 removed**. `present` allows only palette bit 0 and head-record bit 1. Numeric
 maps, predictions, table encodings and the existing nested-plane restrictions
 are unchanged. Geometry, numeric precision and lane count come from setup.
-Model-specific maps remain legal; this preserves the alternative mapped DC
-heads exercised by the V3 prototype. No definition contains other model IDs.
+Each model may have its own maps. No definition contains other model IDs.
 
 For a bank-backed definition, its plane supplies the existing seed role
 (DC, AC or alpha); exact has no bank-backed form in this version. Bank meaning
@@ -1180,7 +1244,7 @@ not silently discarded. A forward-only writer selects tail and spools entries
 to caller-owned scratch. Completed units never wait for the final directory.
 
 A payload has at most one directory. None forbids a directory chunk; tail
-requires one at the actual file end with the V3 locator/chunk validation rules;
+requires one at the actual file end with the locator described below;
 front forbids a trailing directory. Readers never combine competing indexes.
 Front placement preserves sparse access for embedded/DATA-only planes and
 containers whose footer occupies the end. Numeric nested-plane definitions
@@ -1209,8 +1273,7 @@ record_len       uvarint   complete framed length, including integrity trailer
 Both placements append `objects_len:u64` after entries. It counts only the
 framed object stream, excluding setup and placement/reservation. The trailing
 chunk then appends the existing `chunk_len:u64` and `uIDX` end-locator tag;
-front index_body has no locator or padding. This objects_len is deliberately
-not V3's whole-DATA data_len. The actual DATA extent must independently agree
+front index_body has no locator or padding. The actual DATA extent must independently agree
 with its setup/placement plus this object extent.
 Offsets are prefix sums from the first object after setup/placement/reservation.
 Entries cover every object exactly once, including tile markers and ignorable
@@ -1249,8 +1312,7 @@ schedule, then the prefixes/integrity of fetched objects and their dependencies.
 This is **fetched-object validation**, not validation of unread bodies. Prefix
 sums alone do not establish that unread physical prefixes match the directory.
 Full structural validation additionally reconciles every physical prefix; full
-pixel validation decodes all required entropy. APIs expose that scope. No
-V2/V3 hint-validation contract is redefined.
+pixel validation decodes all required entropy. APIs expose that scope.
 
 An ROI can locate `(model, AC, 17)` directly. It reads the definition record,
 not an earlier AC unit prefix or entropy. It also verifies the definition
@@ -1258,7 +1320,7 @@ precedes the dependent unit and checks transient target/lifetime rules.
 Checksum coverage can require additional encoded bytes; that does not make
 the earlier entropy a decode dependency.
 
-Numeric-only lossless DATA retains its V3 head and stripe arithmetic. Its main
+Numeric-only lossless DATA uses the [shared head and stripe arithmetic](SPEC.md#2-data-chunk). Its main
 records use role 0 and stripe-major plane-local unit IDs; its V4 index uses
 this same schema and common placement. Legacy head records 10, 12 and 37
 are invalid; no index control is hidden inside the numeric model head.
@@ -1426,148 +1488,29 @@ be kept compressed and expanded lazily within the same cumulative budget.
 Expiring a transient permits reclamation; it never permits ID reuse. Sparse
 IDs are map keys. Model sharing never authorizes unbounded retained memory.
 
-## 8. Pre-freeze removals and potential post-freeze extensions
+### Decoder checkpoints
 
-Before freeze, the following pre-release representations were removed outright
-(V4 is the sole wire format; `imij::upgrade_image` and `imij_set::upgrade` are
-removed):
+- Verify that each indexed definition starts at an actual record boundary.
+  For a complete structural check, walk all headers and lengths or prove
+  equivalent coverage. A crop alone cannot establish that unread bytes match.
+- Only one transient definition may be pending across all planes.
+- Resolve structural declarations first. Decode DC before resolving adaptive
+  quantization, exact blocks and keep controls. Check their interactions
+  with the partition and plane plans before decoding AC.
 
-- **V2/V3 framing and compatibility adapters:** header versions `!= 4` return
-  `Unsupported`; V3 syntax feature bits `26..=31` remain reserved and required
-  zero in V4.
-- **Pre-freeze Block2D lossless filter** (formerly Zstd kind 8 and Fast-LZ
-  filter ID 18): removed before freeze; active IDs compacted with no gaps
-  (the current registries are §12.2.5 and §12.3.3). Unassigned identifiers
-  are rejected as corrupt.
-- **Native JPEG/component experiment (former feature bit 18):** dropped from
-  the V4 pre-freeze format; bit 18 is unassigned.
+### Uniform AC scaling (encoder guidance)
 
-**Potential post-freeze extension — native component images:** Native component
-images (subsampled YCbCr, independent component grids, and explicit chroma
-siting) are not part of the frozen V4 wire format and may be proposed as a
-post-freeze extension gated by a newly assigned feature bit if adopted later.
-
-The [wire ablation review](docs/WIRE_ABLATION_REVIEW.md) records the current
-tests for lossy record 15 and the spatial tile delimiters.
-
-## 9. PR89 and PR90 scope
-
-Audited heads: PR89 `98013cd7da7954b1a2224d1a5b4c6b2c3aa7d293`, PR90
-`95114ae374c73ca2e5d8b20fca21a9d03b56c691`. Branches and bases are preserved.
-
-**PR89 has no new wire requirement.** Its uniform AC control writes existing
-image-level channel/DC fields with exact compensation checks. V4 retains
-those quantizer values and operation order. The finite-grid callback search,
-public API and metric choice remain encoder work, not a decoder feature.
-The selected uniform helper is already on main; the bounded search module is not.
-For its image-wide factor `a`, multiply each channel multiplier by `a` and
+For an image-wide factor `a`, multiply each channel multiplier by `a` and
 divide its DC multiplier by `a`. Admit the request only when the compensated
 DC codes are exact integers 1..255, all existing step bounds hold, DC step
 bits are unchanged and every AC step equals the original multiplied by `a`
 in the specified f32 order. Refuse unrepresentable compensation; do not clamp
 or round it. V4 stores the resulting ordinary quantizer values, not `a`.
 
-
-**V4 subsumes PR90's wire purpose.** Keep its image quantizer fields, use an
-empty image AC delta, and translate its per-unit byte as follows:
-
-| PR90 byte | Group settings AC field |
-|---|---|
-| 0 (inherit) | Omit the field; ordinary AQ is neutral because PR90 excludes AQ. |
-| 16 (0.25) | Explicit code 16. |
-| 32 (0.5) | Explicit code 32. |
-| 128 (2) | Explicit code 128. |
-
-Apply the multiplier in the existing a/64 operation order relative to the
-already resolved image quantizer. Do not fold it into the image multiplier:
-changing floating-point evaluation order is not an exact migration. PR90's
-factor 4 is not represented by rounding to 255/64; that remains disallowed.
-With a nonneutral image settings delta, byte 0 must inherit that same intended
-state explicitly; importers must not accidentally multiply two scoped settings.
-
-No separate per-group AC record or decoder algorithm is needed. V4 does not
-implement PR90's greedy quality-constrained unit search, establish a quality
-win, or supersede its retained mixed/cross-metric observations. Those are
-separate encoder integration and evaluation questions. Neither PR is closed
-or merged by this specification change.
-
-## 10. Finite implementation acceptance
-
-The specification and structural audit preceded production implementation.
-PR92's completed implementation is qualified against these finite gates:
-
-1. Implement setup/definitions/unit parsing and writing, preserving separate
-   V2/V3 compatibility adapters and their existing positive/negative fixtures.
-2. Require exact coefficients and pixels across whole, row/feed, ROI and
-   1/2/4/8-thread paths for both AC coders, native depths, strides, alpha,
-   merges, small/alternate layouts and exact blocks. Check explicit model IDs,
-   transient expiry, DC spans and malformed/admission cases.
-3. Migrate a bounded witness set from V3 and PR90 with exact sample comparison;
-   deny earlier entropy reads during direct indexed model lookup. Test indexed
-   and unindexed output and unit delivery before the final index arrives.
-4. Check setup/unit/index byte counts on those witnesses. No new population
-   quality or timing campaign is required for unchanged arithmetic. New rate
-   or speed claims require their own measurements.
-
-Implemented runtime includes lossy setup/models, all four unit roles and
-shared pixel reconstruction, ordinary serial/threaded slice and complete-input
-row entry points, numeric/lossy caller-fed rows, and single-image encoded-domain
-migration, recursive containers/planes, ordinary default output, bounded lossy
-and numeric writers, and indexed/unindexed ROI. Current browser HTTP and Atlas
-checks also pass. Full public-consumer regression, the explorer/site package and
-current platform gates are recorded with source identities in the implementation
-coverage, including the unavailable Windows release gate. The
-existing [V3 receipts](docs/archive/WIRE_DEFAULTS.md#qualification-receipts-2026-11-12)
-remain useful evidence for shared algorithms, not evidence of V4 completion.
-
-
-## 11. Executable decoder audit, 2026-11-12
-
-The [complexity scorecard](docs/DECODER_COMPLEXITY_METRICS.md) quantifies the structural
-subset and reviewed joint constraints. It does not assign absent V4 kernels
-zero complexity or infer speed/size from parser counts.
-
-[The unoptimized Python structural decoder and pixel pseudocode](tools/v4-decoder/README.md)
-exercise the proposed control grammar without implementing entropy/transform
-kernels. Synthetic model/entropy bodies are opaque, not valid codec streams.
-Its 15 checks establish structural cases and counterexamples, not V4 pixels.
-
-- **Exact packing was underspecified.** The imported packed-stripe length list
-  needs the exact image's stripe height, removed from the old numeric head.
-  Four blocks packed two per row have height 16: heights 8 and 16 require
-  different numbers of length entries. The exact descriptor must state one
-  packing geometry, or exact storage must become unit-local. That wire choice
-  is now resolved by the exact descriptor's `packed_block_width`/`exact_rows`
-  and tile-local plans above. The historical Python subset still raises
-  `SpecGap`; it is not a decoder for those newer exact-plane declarations.
-  Historical evidence already exists: the 2026-10-11 unit-local study
-  rejected that shared-model prototype on measured size/speed tradeoffs.
-  Its raw tables were rechecked on 2026-11-12; it is not a V4 measurement.
-- **Indexed definitions need a framing proof.** Matching the selected record's
-  apparent type/role/ID/extent does not show that it is an actual DATA record
-  boundary or that another definition is not hidden in an unverified gap.
-  The safe structural reference walks all record headers and lengths, checks
-  model sequencing, then binds the entry to an observed definition boundary.
-  It skips unrelated entropy decoding. A sparse implementation needs an
-  equivalent proof to claim complete physical framing. Section 6 now makes
-  the directory authoritative and distinguishes fetched-object validation
-  from full structural completion; sparse access does not claim unread
-  physical-prefix validity.
-- **Transient adjacency is global.** At most one transient definition can be
-  pending. Two plane-local transients cannot be batched before a group's first
-  main record. The target identity is already supplied by the schedule;
-  removing the repeated target field is a possible, unadopted simplification.
-- **Resolution is staged.** Resolve structural declarations first; after DC
-  decoding resolve effective AQ/exact/keep and validate their merge/plane-plan
-  interactions, then decode/reconstruct AC. Section 7's pre-entropy resolution
-  refers to this pre-AC stage, not a check that can finish before numeric DC.
-
-The audit also stops on nonempty extension lists and side records: the former
-is an implementation limit while its whitelist is inherited across documents;
-the latter needs an explicit V4 placement table now that definitions may occur
-between main units. These limits are not silently treated as successful decode.
-No production codec, wire choice, pixel fixture or performance claim changes
-in this audit. The existing V3 receipts are unchanged.
+For group settings, apply the multiplier in `a/64` order to the resolved
+image quantizer. Folding it into the image multiplier can change rounding.
+An omitted field inherits the image setting. Codes 16, 32 and 128 mean
+0.25, 0.5 and 2 respectively. Never approximate 4 by 255/64.
 
 ## 12. V4 Lossless Filter-Group Coders: Zstd Groups (Tag 1) and Fast-LZ Groups (Tag 2)
 
@@ -1590,7 +1533,7 @@ NaN payloads) with zero float loads, conversions, or canonicalization.
 #### Outer feature declarations and presence bits
 
 In header version 4 lossless payloads (`coding == 0`), the standalone numeric
-head extends the V3 presence `uvarint` ([SPEC §2](SPEC.md#2-data-chunk)) with
+head extends the presence `uvarint` ([SPEC §2](SPEC.md#2-data-chunk)) with
 the following bits for Tags 1 and 2 (bit numbers start at 0):
 
 | Presence bit | Mask | Name | Required outer feature | Meaning |
@@ -1601,8 +1544,7 @@ the following bits for Tags 1 and 2 (bit numbers start at 0):
 
 Presence bit 7 (`0x80`, `H_ADAPTIVE_MODELS`, feature 33) belongs to Tag 0.
 Presence bit 2 (`0x04`) is unallocated in standalone V4 setup; presence bit 9
-(`0x200`) and higher bits are unallocated (`Unsupported`). Setting any of bits
-5–8 in a V2 or V3 header is `Unsupported`. Setting any presence bit above bit 1
+(`0x200`) and higher bits are unallocated (`Unsupported`). Setting any presence bit above bit 1
 in a geometry-free nested numeric definition (section 4, lossy DC/alpha/exact)
 is `Unsupported`.
 
@@ -1649,11 +1591,11 @@ The following setup rules are normative:
      `H_PALETTE` (bit 0) and seed banks are `Corrupt`.
    - When `H_QUICK == 0`: Tag 0 remains enabled alongside Tag 1 and/or Tag 2;
      `lanes ∈ 1..=16`; baseline maps, models, and head records retain their
-     normal V3/section-2.1 grammar and govern Tag 0 groups only. Tag 1 and
+     [numeric setup](#21-numeric-and-quick-setup) and govern Tag 0 groups only. Tag 1 and
      Tag 2 groups always reconstruct native stored samples directly from the
      outer image header's `channels` and `sample` declarations and ignore
      baseline channel maps.
-6. **Setup tail order.** Immediately after the V3 head through its optional
+6. **Setup tail order.** Immediately after the numeric head through its optional
    head records (bit 1), append present setup fields in strict order:
    1. If bit 7 (`H_ADAPTIVE_MODELS`) is set: Tag 0 adaptive model table.
    2. If bit 6 (`H_ZSTD_DICT`) is set: `context_len: uvarint`
@@ -2408,7 +2350,7 @@ unadmitted work:
 | Error class | Trigger conditions |
 |---|---|
 | `Corrupt` | Malformed wire syntax; truncated fields; trailing bytes; noncanonical/overflowing varints; missing declared feature for an enabled presence bit; `H_ZSTD_DICT` without `H_ZSTD_GROUPS`; `H_QUICK_BITS` or incompatible image format with Tag 1 / Tag 2; invalid `lanes`/`stripe_rows`/`group_cols`; invalid `SharedZstdContext` flags/length/magic/dictionary; invalid or disabled group tag (`>= 3`); invalid Tag 1 kind (`>= 16`), subkind, flags, frame header/envelope/block/dict-ID, or trailing frame bytes; invalid Tag 2 filter (`>= 27`, or `13..=14` without `extended`), codec (`>= 2` or bit `0x80`), format mismatch, decompression error, or size mismatch; inter-only Tag 1 kind (`11..=14`) or Tag 2 filter (`23..=26`) when `inter == false`; invalid row modes, row-0 vertical modes, nonzero padding bits, palette index `>= C`, invalid `Span8Skip` row-0 copy/`COPY_UP1`/`COPY_LEFT8`, or invalid `TempSpan8` tail bits / row-0 `COPY_UP1` / exact body length; checksum mismatch. |
-| `Unsupported` | Unknown outer feature bits (`>= 39`) or uncompiled feature (e.g., `extended` samples in baseline build); unknown setup presence bits (`2`, `>= 9`, or `5..=8` in V2/V3); nested numeric definition presence bits `>= 2`; reference-group reconstruction (`inter == true`) on Tag 0 `ClusteredRes`/`Nctx` adaptive models; image outside a requested `CodingProfile`. |
+| `Unsupported` | Unknown outer feature bits (`>= 39`) or uncompiled feature (e.g., `extended` samples in baseline build); unknown setup presence bits (`2` or `>= 9`); nested numeric definition presence bits `>= 2`; reference-group reconstruction (`inter == true`) on Tag 0 `ClusteredRes`/`Nctx` adaptive models; image outside a requested `CodingProfile`. |
 | `TooLarge` | Group geometry outside `group_fits` (`w * h > 524,288`, Tag 1 `h * (w * bpp + 16) > 2,093,056`, or Tag 2 `w * h * bpp + h > 2,093,056`); integer overflow in length calculations; exceeding caller `DecodePolicy` / `Limits` (output, input, working memory, work units, chunks, units) or fallible allocation failure. |
 | `InvalidInput` | Caller-supplied output buffer too small or `stride < w * bpp`. |
 | `Cancelled` | Cooperative cancellation signal tripped during setup, decompression, or per-row filter inversion. |

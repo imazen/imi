@@ -1,6 +1,8 @@
 // Fingerprinted static module graph: an open/cached tab keeps a coherent JS/WASM pair.
 import { existsSync,mkdirSync,readFileSync,readdirSync,writeFileSync } from 'node:fs';
 import { resolve,dirname,posix } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import {openingSpans,startupProfile,nativeWarmup} from '../gigapixel/native-pyramid.js';
 const [web,pkg,manifest,output,tileOrigin,pageOriginArg]=process.argv.slice(2);
@@ -55,6 +57,12 @@ if(dataOrigin){
 }
 // The explorer's codec benchmark catalog names /benchmarks/ files on the data origin.
 const resolvedJson=path=>dataOrigin?Buffer.from(JSON.stringify(absolute(JSON.parse(readFileSync(path,'utf8'))),null,2)+'\n'):readFileSync(path);
+// The fingerprint and both routes must use the same freshly rendered reference.
+const specBuilder=fileURLToPath(new URL('../site/build-spec-page.py',import.meta.url));
+const specPage=execFileSync('uv',['run','--script',specBuilder,'-'],{
+  encoding:'utf8',maxBuffer:8*1024*1024,env:{...process.env,IMI_PAGE_ORIGIN:pageOrigin},
+});
+const siteSource=(name,path)=>name==='imi/spec.html'?specPage:readFileSync(path,'utf8');
 const sitePages=['index.html','why.html','encode.html','benchmarks.html','spec.html','validation.html','style.css','site-origin.js','404.html'];
 const siteText=text=>text.replaceAll('__PAGE_ORIGIN__',pageOrigin).replaceAll('__DATA_ORIGIN__',dataOrigin?dataOrigin.origin:'');
 const assets=[];
@@ -83,7 +91,7 @@ if(threaded){
 assets.push(['image/image.json',manifest]);
 const assetBytes=(name,path)=>name==='gigapixel/wasm-package.js'
  ?Buffer.from(readFileSync(path,'utf8').replace(/nativeOnly = (?:false|true)/,`nativeOnly = ${nativeOnly}`))
- :name==='image/image.json'?manifestBytes:name==='gigapixel/codec-fixtures.json'?resolvedJson(path):name.startsWith('imi/')?Buffer.from(siteText(readFileSync(path,'utf8'))):readFileSync(path);
+ :name==='image/image.json'?manifestBytes:name==='gigapixel/codec-fixtures.json'?resolvedJson(path):name.startsWith('imi/')?Buffer.from(siteText(siteSource(name,path))):readFileSync(path);
 const fingerprint=createHash('sha256');fingerprint.update(`origins ${pageOrigin} ${dataOrigin?.origin??''}`);for(const [name,path] of assets){fingerprint.update(name);fingerprint.update(assetBytes(name,path));}
 const version=fingerprint.digest('hex').slice(0,16),prefix=`bundles/${version}`;
 mkdirSync(output,{recursive:false});const files=[];
@@ -98,7 +106,7 @@ if(archiveBrowser){
   files.push('archive/index.html');
 }
 for(const name of sitePages){
-  const srcText=siteText(readFileSync(resolve(web,'site',name),'utf8')).replaceAll('__BUNDLE_PREFIX__',prefix);
+  const srcText=siteText(siteSource(`imi/${name}`,resolve(web,'site',name))).replaceAll('__BUNDLE_PREFIX__',prefix);
   writeFileSync(resolve(output,'imi',name),srcText);
   writeFileSync(resolve(output,prefix,'imi',name),srcText);
   files.push(`imi/${name}`);
