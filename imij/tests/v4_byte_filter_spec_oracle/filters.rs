@@ -289,8 +289,7 @@ fn raw_len_cap(fid: u8, w: usize, h: usize, ch: usize, sb: usize) -> usize {
     let raw = match fid {
         0..=2 | 5 | 10 | 13 | 19 | 23 | 24 => px,
         3 | 4 | 18 => (ch * h).div_ceil(4) + px,
-        7..=9 => h.div_ceil(2) + px,
-        6 | 11 | 12 | 14..=16 => h.div_ceil(4) + px,
+        6..=9 | 11 | 12 | 14..=16 => h.div_ceil(4) + px,
         17 => 1 + 256 * 3 + w * h,
         20 => {
             let rgb_px = w * h * 3;
@@ -916,10 +915,6 @@ fn inverse_filter(
             let (prefix, modes) = match fid {
                 5 => (0, vec![1; h]),
                 10 => (0, vec![0; h]),
-                7..=9 => {
-                    let l = h.div_ceil(2);
-                    (l, parse_m4(raw.get(..l).ok_or(corrupt("M4"))?, h)?)
-                }
                 _ => {
                     let l = h.div_ceil(4);
                     (l, parse_m2(raw.get(..l).ok_or(corrupt("M2"))?, h, false)?)
@@ -932,6 +927,11 @@ fn inverse_filter(
             let mut out = vec![0; px_bytes];
             let mut prev = vec![0; w * ch * sb];
             for (y, &mode) in modes.iter().enumerate() {
+                // Only code 3 changes from Gradient to MED in the edge table.
+                let mode = match (fid, mode) {
+                    (7..=9, 3) => 4,
+                    _ => mode,
+                };
                 let dst = &mut out[y * w * ch * sb..][..w * ch * sb];
                 if matches!(fid, 8 | 9) {
                     prev = invert_packed_row_u8(mode, ch, &data[y * w * ch..][..w * ch], &prev);

@@ -61,7 +61,7 @@ const BAD_FILTER: Error = Error::Corrupt("V4 Zstd filter group");
 pub enum ZstdFilterProfile {
     /// Raw, packed palette, and the SIMD row filters.
     FastSimd,
-    /// Screen every compatible intra filter, including seven-predictor rows.
+    /// Screen every compatible intra filter, including MED rows.
     Full,
     /// Raw byte stream only (skips 2D spatial predictors on non-image `U8` planes).
     RawBytes,

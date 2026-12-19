@@ -574,6 +574,9 @@ V4_HEADING_DIAGRAMS = {
     "v4-12-3-shared-byte-filters": wire("Filter 17 after decompression",
         (("len", "Colors minus one", "1 byte"), ("meta", "Palette", "3 bytes per color"),
          ("data", "Packed indices", "row-aligned · empty for one color"))),
+    "v4-row-prediction": wire("Filter 8 · four rows in 0xE4",
+        (("pred", "11 · MED", "bits 7–6 · row 3"), ("feat", "10 · Up", "bits 5–4 · row 2"),
+         ("geom", "01 · Sub", "bits 3–2 · row 1"), ("data", "00 · None", "bits 1–0 · row 0"))),
     "v4-decoder-limits": wire("Filter-group admission",
         (("meta", "Declared format", "check Zstd or Fast-LZ method"), ("len", "Filtered byte count", "cap before allocation"),
          ("data", "Expand + invert", "validate exact output"))),
@@ -823,6 +826,7 @@ toc.extend([(1, "Image layout diagram", "v4-overview"),
 # A term goes to a short explanation with a next step. A field name goes
 # straight to its layout. Aliases also participate in the contents search.
 terms = [
+    ("MED", "Median edge detector. It limits the gradient prediction to the range between the bytes immediately above and to the left.", "v4-row-prediction"),
     ("AQ", "Adaptive quantization changes the AC step size for each block according to a code in the DC image.", "imi-2-8-lossy"),
     ("Seed bank|seed banks", "A built-in set of tables that a model can select by ID instead of storing every frequency.", "imi-seed-tables"),
     ("Unit record|unit records", "A framed piece of image data. Its kind says whether it carries DC, alpha, AC, exact blocks or a numeric stripe.", "imi-2-7-unit"),
@@ -879,7 +883,7 @@ fields = {
     "mCMP": "v4-metadata-limits", "LZ4": "pack-lz4", "MinLZ": "pack-minlz",
     "misa77": "pack-misa77", "Zstd Zstandard": "pack-zstandard",
     "fast_lz Fast-LZ": "v4-12-3-shared", "zstd_groups": "v4-12-2-zstd",
-    "Palette": "v4-palette-rows", "SubGreen": "v4-row-prediction", "M2 M4": "v4-row-prediction",
+    "Palette": "v4-palette-rows", "SubGreen": "v4-row-prediction", "M2": "v4-row-prediction",
     "adaptive_models AdaptiveModelTable": "v4-2-1-1-unified",
     "near_lossless": "imi-2-6-near", "H_ZSTD_DICT zstd_dict": "v4-12-2-1-shared",
     "Quick-pixel": "imi-2-13-quick", "sequence_items": "imi-unified-sequence",

@@ -1,4 +1,5 @@
 //! Run with --features lab. Pass a directory of 1024x512 RGB8 rasters and a results path.
+//! Add `rows` to include the second set and compare both hybrid profiles with the direct encoders.
 use imij::{
     Channels, FastLzBackend, FastLzPreset, ImageInfo, ImageRef, ImiEncoderConfig, Metadata,
     SampleType,
@@ -7,7 +8,17 @@ use std::{fs, path::PathBuf, time::Duration};
 fn encode(name: &str, p: &[u8], info: &ImageInfo) -> Vec<u8> {
     let image = ImageRef::packed(p, info);
     let meta = Metadata::default();
-    if name == "zstd" {
+    if matches!(name, "balanced" | "compact") {
+        let config = ImiEncoderConfig::lossless().with_threads(1);
+        let config = if name == "balanced" {
+            config.with_decode_speed(imij::DecodeSpeed::Balanced)
+        } else {
+            config
+                .with_effort(9.0)
+                .with_decode_speed(imij::DecodeSpeed::Compact)
+        };
+        config.encode_samples(image, &meta).unwrap()
+    } else if name == "zstd" {
         imij::lab::encode_lossless_zstd_filter(
             image,
             &meta,
@@ -40,13 +51,15 @@ fn main() {
     let mut args = std::env::args_os().skip(1).map(PathBuf::from);
     let root = args.next().unwrap();
     let results = args.next().unwrap();
-    let full = args.next().is_some_and(|v| v.as_os_str() == "full");
+    let study = args.next();
+    let full = study.as_ref().is_some_and(|v| v.as_os_str() == "full");
+    let rows = study.as_ref().is_some_and(|v| v.as_os_str() == "rows");
     let mut methods = vec!["misa77", "minlz", "zstd"];
     if full {
         methods.extend(["misa77-exact", "minlz-exact"]);
     }
     let info = ImageInfo::new(1024, 512, Channels::Rgb, SampleType::U8);
-    let px: Vec<_> = [
+    let mut names = vec![
         "baby-lossless",
         "city-lossless",
         "grass-lossless",
@@ -55,14 +68,28 @@ fn main() {
         "graph",
         "terminal",
         "windows95",
-    ]
-    .iter()
-    .map(|name| {
-        let p = fs::read(root.join(format!("{name}.rgb"))).unwrap();
-        assert_eq!(p.len(), 1024 * 512 * 3);
-        p
-    })
-    .collect();
+    ];
+    if rows {
+        methods = vec!["misa77-exact", "minlz-exact", "zstd", "balanced", "compact"];
+        names.extend([
+            "bulb-lossless",
+            "dog-lossless",
+            "flowers-lossless",
+            "girl-lossless",
+            "gmessages",
+            "gui",
+            "imac_dark",
+            "imac_g3",
+        ]);
+    }
+    let px: Vec<_> = names
+        .iter()
+        .map(|name| {
+            let p = fs::read(root.join(format!("{name}.rgb"))).unwrap();
+            assert_eq!(p.len(), 1024 * 512 * 3);
+            p
+        })
+        .collect();
     let cases: Vec<_> = methods
         .into_iter()
         .map(|name| {
@@ -90,10 +117,10 @@ fn main() {
                 cfg.min_rounds(15)
                     .max_rounds(15)
                     .auto_rounds(false)
-                    .warmup_time(Duration::from_millis(120));
+                    .warmup_time(Duration::from_millis(if rows { 50 } else { 120 }));
                 cfg.min_iterations = 1;
                 cfg.max_iterations = 1;
-                g.throughput(zenbench::Throughput::Elements(1024 * 512 * 8));
+                g.throughput(zenbench::Throughput::Elements(1024 * 512 * px.len() as u64));
                 for (name, files) in &cases {
                     let files = files.clone();
                     let mut out = vec![0; 1024 * 512 * 3];

@@ -11,9 +11,9 @@ t1_k3_rgb8_sg_sub_planes	Zstd	5	Rgb	U8	35	11	false	false	1213	f6f0802e16f728b635
 t1_k4_rgb8_sg_rowmix_planes	Zstd	6	Rgb	U8	35	11	false	false	1216	f6f0802e16f728b635f6305969a733e0
 t1_k5_rgb8_packed_rowmix_nosg	Zstd	15	Rgb	U8	35	11	false	false	1216	f6f0802e16f728b635f6305969a733e0
 t1_k5_rgb8_packed_rowmix_sg	Zstd	16	Rgb	U8	35	11	false	false	1216	f6f0802e16f728b635f6305969a733e0
-t1_k6_rgb8_sg_rowmix6_planes	Zstd	7	Rgb	U8	35	11	false	false	1219	f6f0802e16f728b635f6305969a733e0
-t1_k7_rgb8_packed_rowmix6_nosg	Zstd	8	Rgb	U8	35	11	false	false	1188	f6f0802e16f728b635f6305969a733e0
-t1_k7_rgb8_packed_rowmix6_sg	Zstd	9	Rgb	U8	35	11	false	false	1188	f6f0802e16f728b635f6305969a733e0
+t1_k6_rgb8_sg_edge_planes	Zstd	7	Rgb	U8	35	11	false	false	1216	f6f0802e16f728b635f6305969a733e0
+t1_k7_rgb8_packed_edge_nosg	Zstd	8	Rgb	U8	35	11	false	false	1216	f6f0802e16f728b635f6305969a733e0
+t1_k7_rgb8_packed_edge_sg	Zstd	9	Rgb	U8	35	11	false	false	1216	f6f0802e16f728b635f6305969a733e0
 t1_k8_s0_gray8_raw	Zstd	0	Gray	U8	35	11	false	false	444	2fcf6b803fba5d043e01ddb42f62f1ce
 t1_k8_s1_gray8_rowmix	Zstd	11	Gray	U8	35	11	false	false	447	2fcf6b803fba5d043e01ddb42f62f1ce
 t1_k9_s0_rgba8_opaque_rgb	Zstd	20	Rgba	U8	35	11	false	false	1218	54400765b9a3609f52fb6d8a2d85fe3d
@@ -89,7 +89,7 @@ t2_f21_pal_rowmix_rgba8_c1	misa77	21	Rgba	U8	19	7	false	false	61	e459dbc21451ae6
 t2_f21_pal_rowmix_rgba8	misa77	21	Rgba	U8	35	11	false	false	504	5103bb06cb9cd5060cf8750e8d52eaef
 t2_f22_span8_rgb8	misa77	22	Rgb	U8	133	13	false	false	1669	6979e0db5ba218f57f4888bfd590b70a
 t2_f22_span8_rgba8	MinLZ	22	Rgba	U8	69	13	false	false	1134	fa469e31400995231b840c08da79c681
-hyb_t1_t2_multigroup	Zstd,misa77,MinLZ	19,6,1,3,7,9,16,22	Rgb	U8	70	48	false	true	10253	e3af53c4a03c9deac51e1c253611c44b
+hyb_t1_t2_multigroup	Zstd,misa77,MinLZ	19,6,1,3,7,9,16,22	Rgb	U8	70	48	false	true	10274	e3af53c4a03c9deac51e1c253611c44b
 hyb_t1_t2_single_tag_used	misa77	1	Rgb	U8	35	16	false	true	1767	1215fe21303812d956b22d43bdb7333d
 hyb_t1_t2_quick_t2_only_geom	misa77	21	Rgba	U8	256	2040	false	false	64	31bf3e4ae219a07f45022590e809261b
 t1_k8_s0_scalar_u8_raw	Zstd	0	Scalar	U8	35	11	false	false	445	7c065e96a56ce5e1c1446ad8c91b3c85

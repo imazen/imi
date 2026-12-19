@@ -33,10 +33,10 @@ In the table below, `CH_1 = {Gray, Scalar}`, `CH_3 = {Rgb, Oklab, Perceptual}`,
 | 3 | Planar prediction | 1, 3 or 4 × 1 byte | `ceil(ch*h/4) + P` |
 | 4 | Planar prediction | 1, 3 or 4 × 2 bytes | `ceil(ch*h/4) + P` |
 | 5 | SubGreen planes with Sub | 3 × 1 byte | `P` |
-| 6 | SubGreen planes with M2 | 3 or 4 × 1 byte | `ceil(h/4) + P` |
-| 7 | SubGreen planes with M4 | 3 × 1 byte | `ceil(h/2) + P` |
-| 8 | Packed M4 | 3 × 1 byte | `ceil(h/2) + P` |
-| 9 | Packed SubGreen with M4 | 3 × 1 byte | `ceil(h/2) + P` |
+| 6 | SubGreen planes with [basic rows](#row-prediction) | 3 or 4 × 1 byte | `ceil(h/4) + P` |
+| 7 | SubGreen planes with [edge rows](#row-prediction) | 3 × 1 byte | `ceil(h/4) + P` |
+| 8 | Packed [edge rows](#row-prediction) | 3 × 1 byte | `ceil(h/4) + P` |
+| 9 | Packed SubGreen with [edge rows](#row-prediction) | 3 × 1 byte | `ceil(h/4) + P` |
 | 10 | Byte planes | All, `sb > 1` | `P` |
 | 11 | Byte planes with M2 | All | `ceil(h/4) + P` |
 | 12 | SubGreen word planes with M2 | 3 or 4 × 2 bytes | `ceil(h/4) + P` |
@@ -61,41 +61,38 @@ per sample, plus one byte for the inner ID.
 
 #### Row prediction
 
-- **`M2` selector prefix:** `ceil(h / 4)` bytes, 2 bits per row `y = 0..h`,
-  LSB-first: `mode(y) = (M2[y >> 2] >> ((y & 3) * 2)) & 3`. If `h & 3 != 0`,
-  unused high bits `(2 * (h & 3))..=7` of the final byte MUST be `0` (`Corrupt`
-  otherwise).
-- **`M4` selector prefix:** `ceil(h / 2)` bytes, 4 bits per row `y = 0..h`,
-  LSB-first: `mode(y) = (M4[y >> 1] >> ((y & 1) * 4)) & 0x0f`. Values `7..=15`
-  are `Corrupt`. If `h & 1 != 0`, bits `4..=7` of the final byte MUST be `0`
-  (`Corrupt` otherwise).
+**M2** packs four row codes into one byte, starting with the low two bits.
+The prefix takes `ceil(h / 4)` bytes. Read row `y` with
+`(M2[y >> 2] >> (2 * (y & 3))) & 3`. Reject nonzero unused high bits
+in the final byte as `Corrupt`.
 
-For standard pixel row filters, a single `mode(y)` governs all planes or byte
-lanes of row `y`. Row `y == 0` allows ONLY modes `0` and `1`; any mode in
-`2..=6` on row `0` is `Corrupt`. Within each component stream, let `W`, `N`,
-and `NW` be the previously reconstructed **coded** (pre-SubGreen-inverse)
-values at `(x - 1, y)`, `(x, y - 1)`, and `(x - 1, y - 1)` respectively, with
-`W = 0` and `NW = 0` at `x = 0`. In packed data with `ch` bytes per pixel,
-`W` is byte `(x - 1) * ch + c` (the previous pixel's matching component).
+For [shared byte planes](#shared-modes-and-byte-planes) and
+[packed rows](#packed-rows-palettes-and-opaque-alpha), the
+[filter ID](#filter-registry) selects the table. One code applies to every
+component in the row. Reject codes 2 and 3 on row zero as `Corrupt`.
+[Palette indices](#palette-rows) have their own table and first-row rule.
 
-| Mode | Name | Forward residual `r` (mod 256) | Inverse `v` (mod 256) | Allowed in |
-|---|---|---|---|---|
-| `0` | `None` | `v` | `r` | `M2`, `M4`, row 0 |
-| `1` | `Sub` | `v - W` | `r + W` (left-to-right prefix sum) | `M2`, `M4`, row 0 |
-| `2` | `Up` | `v - N` | `r + N` | `M2`, `M4`, `y > 0` |
-| `3` | `Grad` | `(v - N) - (W - NW)` | `prefix_sum(r) + N` (`= r + W + N - NW`) | `M2`, `M4`, `y > 0` |
-| `4` | `Paeth` | `v - paeth_u8(W, N, NW)` | `r + paeth_u8(W, N, NW)` | `M4`, `y > 0` |
-| `5` | `MED` | `v - med_u8(W, N, NW)` | `r + med_u8(W, N, NW)` | `M4`, `y > 0` |
-| `6` | `Avg` | `v - avg_u8(W, N)` | `r + avg_u8(W, N)` | `M4`, `y > 0` |
+| Code | Basic rows (6, 11, 12, 15, 16) | Edge rows (7–9) |
+|---|---|---|
+| 0 | None, predict zero | None, predict zero |
+| 1 | Sub, predict `W` | Sub, predict `W` |
+| 2 | Up, predict `N` | Up, predict `N` |
+| 3 | Gradient, predict `W + N − NW` | MED |
 
-Exact helper definitions (in signed/unsigned integer arithmetic without overflow):
+For example, `0xE4` encodes rows `0, 1, 2, 3` in that order. With filter 8
+those rows use None, Sub, Up and MED. With filter 15 the last row uses
+Gradient. A fifth row starts another byte.
 
-- **`paeth_u8(w, n, nw)`:** let `p = i32(w) + i32(n) - i32(nw)`,
-  `pa = |p - i32(w)|`, `pb = |p - i32(n)|`, `pc = |p - i32(nw)|`. Return `w` if
-  `pa <= pb && pa <= pc`; else `n` if `pb <= pc`; else `nw`.
-- **`med_u8(w, n, nw)`:** let `lo = min(w, n)`, `hi = max(w, n)`. Return `lo`
-  if `nw >= hi`; else `hi` if `nw <= lo`; else `(w + n - nw) mod 256`.
-- **`avg_u8(w, n)`:** `((u16(w) + u16(n)) >> 1) as u8` (`floor((w + n) / 2)`).
+Subtract the prediction to encode a byte and add it to decode, modulo 256.
+Use reconstructed bytes **before** undoing SubGreen. For the same component,
+`W` is the byte to the left, `N` is above and `NW` is above left. At the
+left edge set `W = NW = 0`. In packed rows the left neighbor is one pixel
+back, so the distance in bytes is `ch`.
+
+Compute the gradient `g = W + N − NW` as a signed integer without wrapping.
+**MED** (median edge detector) clamps `g` to the inclusive interval from
+`min(W, N)` to `max(W, N)`. For example, if `W = 30`, `N = 50` and `NW = 10`,
+Gradient predicts 70 and MED predicts 50.
 
 **8-bit SubGreen:**
 - *Planar layout* (filters 1, 3 and 5–7): coded
@@ -182,14 +179,14 @@ the mode prefix comes before the entire residual array. Decode the bytes
 using the [row operators](#row-prediction) before undoing SubGreen.
 
 - **5–7** use the planar SubGreen order. Each plane contains `N` bytes.
-  Filter 5 always uses Sub (mode 1) with no prefix. Filters 6 and 7 use M2
-  and M4 respectively.
-- **8–9** use M4 with packed pixels. Filter 8 keeps channel order.
+  Filter 5 always uses Sub (mode 1) with no prefix. Filter 6 uses basic rows
+  and filter 7 uses edge rows.
+- **8–9** use edge rows with packed pixels. Filter 8 keeps channel order.
   Filter 9 applies packed SubGreen.
 - **10–12** store byte planes of `N` bytes. Visit byte positions from most
   to least significant, then channels in order within each position.
   Filter 10 stores the bytes directly. Filters 11 and 12 predict each byte
-  plane using M2. Filter 12 first forms `[G, R−G, B−G, A]` modulo 65536
+  plane using basic rows. Filter 12 first forms `[G, R−G, B−G, A]` modulo 65536
   before splitting into bytes, omitting A for three channels. Reassemble
   the words before adding back G modulo 65536.
 
@@ -233,7 +230,7 @@ using the [row operators](#row-prediction) before undoing SubGreen.
 
 #### Packed rows, palettes and opaque alpha
 
-- **15 and 16** store M2 followed by packed residual bytes. Filter 15 keeps
+- **15 and 16** use [basic rows](#row-prediction) followed by packed residual bytes. Filter 15 keeps
   channel order. Filter 16 applies packed SubGreen.
 
 - **Filter `17` (`PALETTE`):**

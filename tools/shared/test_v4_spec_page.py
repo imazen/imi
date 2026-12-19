@@ -100,6 +100,7 @@ class SpecPage(unittest.TestCase):
                 "Independent byte pack", "Packed page · kind 8",
                 "Lossy defaults and reconstruction bias", "Spatial tile · one stored range",
                 "Branch descriptor · cumulative suffix",
+                "Filter 8 · four rows in 0xE4",
                 "Sequence seek · independent fixed-stride records",
             ):
                 self.assertIn(diagram, page.diagrams)

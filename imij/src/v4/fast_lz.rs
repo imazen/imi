@@ -68,9 +68,9 @@ pub(crate) const FILTER_TEMP_SPAN8_DELTA: u8 = 26;
 
 pub(crate) const SG_SUB: u8 = 5;
 pub(crate) const SG_PLANES: u8 = 6;
-pub(crate) const SG_PLANES_M4: u8 = 7;
-pub(crate) const PACKED_M4: u8 = 8;
-pub(crate) const PACKED_SG_M4: u8 = 9;
+pub(crate) const SG_PLANES_MED: u8 = 7;
+pub(crate) const PACKED_MED: u8 = 8;
+pub(crate) const PACKED_SG_MED: u8 = 9;
 pub(crate) const BYTE_PLANES: u8 = 10;
 pub(crate) const MIX_PLANES: u8 = 11;
 pub(crate) const SG16_PLANES: u8 = 12;

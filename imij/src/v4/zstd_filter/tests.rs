@@ -61,6 +61,34 @@ fn filtered_roundtrip(
 }
 
 #[test]
+fn edge_rows_share_two_bit_codes_and_clamp_gradient() {
+    // 0xe4 selects None, Sub, Up and MED. Row 4 begins the second byte.
+    // At (1,3), W=30, N=50, NW=10. MED predicts 50, Gradient would give 70.
+    let gray = [5, 20, 10, 30, 10, 50, 30, 77, 9, 19];
+    let rgb: Vec<u8> = gray.into_iter().flat_map(|v| [v; 3]).collect();
+    let residuals = [5, 20, 10, 20, 0, 20, 20, 27, 9, 19];
+    for filter in 7..=9 {
+        let mut body = vec![0xe4, 0];
+        match filter {
+            7 => {
+                body.extend(residuals);
+                body.extend([0; 20]);
+            }
+            8 => body.extend(residuals.into_iter().flat_map(|v| [v; 3])),
+            _ => body.extend(residuals.into_iter().flat_map(|v| [0, v, 0])),
+        }
+        filtered_roundtrip(
+            &Candidate { filter, body },
+            Channels::Rgb,
+            SampleType::U8,
+            2,
+            5,
+            &rgb,
+        );
+    }
+}
+
+#[test]
 fn all_active_wire_kinds_match_source_on_every_available_tier() {
     let (w, h) = (67, 35);
     let rgb: Vec<u8> = (0..w * h)

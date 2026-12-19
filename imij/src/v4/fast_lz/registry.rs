@@ -4,7 +4,8 @@
 //! Wide word predictors (13 and 14) require the extended feature.
 
 use super::{
-    BYTE_PLANES, MIX_PLANES, PACKED_M4, PACKED_SG_M4, SG_PLANES, SG_PLANES_M4, SG_SUB, SG16_PLANES,
+    BYTE_PLANES, MIX_PLANES, PACKED_MED, PACKED_SG_MED, SG_PLANES, SG_PLANES_MED, SG_SUB,
+    SG16_PLANES,
 };
 use crate::v4::zstd_filter::rowmix;
 use alloc::vec::Vec;
@@ -236,7 +237,7 @@ fn planar_len(width: usize, rows: usize, channels: Channels, sample: SampleType)
     ))
 }
 
-fn wide_planar_len(
+fn shared_row_len(
     width: usize,
     rows: usize,
     channels: Channels,
@@ -582,9 +583,6 @@ fn inverse_temp_span8_delta_reg(
     )
 }
 
-fn mix4_len(w: usize, h: usize, ch: Channels, st: SampleType) -> Option<usize> {
-    pixel_len(w, h, ch, st)?.checked_add(h.div_ceil(2))
-}
 macro_rules! row_filter {
     ($id:ident, $ch:expr,$sample:expr,$len:ident) => {
         spec!(
@@ -646,13 +644,13 @@ pub(crate) static FILTERS: &[FilterSpec] = &[
         true
     ),
     row_filter!(SG_SUB, CH_3, S_1B, pixel_len),
-    row_filter!(SG_PLANES, CH_3_4, S_1B, wide_planar_len),
-    row_filter!(SG_PLANES_M4, CH_3, S_1B, mix4_len),
-    row_filter!(PACKED_M4, CH_3, S_1B, mix4_len),
-    row_filter!(PACKED_SG_M4, CH_3, S_1B, mix4_len),
+    row_filter!(SG_PLANES, CH_3_4, S_1B, shared_row_len),
+    row_filter!(SG_PLANES_MED, CH_3, S_1B, shared_row_len),
+    row_filter!(PACKED_MED, CH_3, S_1B, shared_row_len),
+    row_filter!(PACKED_SG_MED, CH_3, S_1B, shared_row_len),
     row_filter!(BYTE_PLANES, CH_ALL, S_FAST_LZ & !S_1B, pixel_len),
-    row_filter!(MIX_PLANES, CH_ALL, S_FAST_LZ, wide_planar_len),
-    row_filter!(SG16_PLANES, CH_3_4, S_2B, wide_planar_len),
+    row_filter!(MIX_PLANES, CH_ALL, S_FAST_LZ, shared_row_len),
+    row_filter!(SG16_PLANES, CH_3_4, S_2B, shared_row_len),
     #[cfg(feature = "extended")]
     spec!(
         FILTER_ORDERED_WIDE,
@@ -671,7 +669,7 @@ pub(crate) static FILTERS: &[FilterSpec] = &[
         CH_ALL,
         S_WIDE,
         true,
-        wide_planar_len,
+        shared_row_len,
         super::wide::inverse_planar_wide,
         super::wide::forward_planar_wide
     ),
@@ -1052,7 +1050,7 @@ mod tests {
             for id in 0..=26u8 {
                 let want = match id {
                     FILTER_RAW | FILTER_TEMP_SUB | MIX_PLANES => true,
-                    SG_SUB | SG_PLANES_M4 | PACKED_M4 | PACKED_SG_M4 => ch == 3 && is_1b,
+                    SG_SUB | SG_PLANES_MED | PACKED_MED | PACKED_SG_MED => ch == 3 && is_1b,
                     SG_PLANES => ch >= 3 && is_1b,
                     SG16_PLANES => ch >= 3 && is_2b,
                     BYTE_PLANES => sb > 1,
