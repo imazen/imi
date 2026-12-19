@@ -921,7 +921,7 @@ impl<S: ReadAt> Reader<S> {
         Ok(())
     }
 
-    fn check_public_entry(&mut self, entry: &Entry) -> io::Result<()> {
+    pub(crate) fn check_public_entry(&mut self, entry: &Entry) -> io::Result<()> {
         self.check_entry(entry)?;
         if entry.access_policy().is_some() {
             return Err(crate::policy::denied());
@@ -1230,12 +1230,12 @@ impl DimensionScan {
                 }
                 self.prior_end = add(entry.offset, entry.length)?;
                 self.last = Some(entry.key);
-                if width.0 <= entry.summary.width
-                    && entry.summary.width <= width.1
-                    && height.0 <= entry.summary.height
-                    && entry.summary.height <= height.1
-                    && cicp.is_none_or(|key| key == CicpBounds::key(entry.summary.cicp))
-                    && filename.is_none_or(|name| entry.metadata.filename() == Some(name))
+                if width.0 <= entry.fields.summary.width
+                    && entry.fields.summary.width <= width.1
+                    && height.0 <= entry.fields.summary.height
+                    && entry.fields.summary.height <= height.1
+                    && cicp.is_none_or(|key| key == CicpBounds::key(entry.fields.summary.cicp))
+                    && filename.is_none_or(|name| entry.fields.metadata.filename() == Some(name))
                 {
                     return Ok(Some(entry.bind(&reader.owner)));
                 }
@@ -1477,8 +1477,10 @@ mod structural_tests {
                 length: 0,
                 head: 0,
                 checksum: algorithm.digest(b""),
-                summary: Summary::default(),
-                metadata: crate::EntryMetadata::default(),
+                fields: crate::BlobMetadata {
+                    summary: Summary::default(),
+                    metadata: crate::EntryMetadata::default(),
+                },
             })
             .collect::<Vec<_>>();
         let page = leaf(&entries);
@@ -1522,8 +1524,10 @@ mod structural_tests {
                 head: 0,
                 checksum: HashAlgorithm::Xxh3_64
                     .digest(&bytes[offset as usize..offset as usize + 1]),
-                summary: Summary::default(),
-                metadata,
+                fields: crate::BlobMetadata {
+                    summary: Summary::default(),
+                    metadata,
+                },
             }]);
             nodes.push(Node {
                 max: Some(if wrong_max && i == 0 { 0 } else { i + 1 }),
@@ -1629,8 +1633,10 @@ mod structural_tests {
             length: 1,
             head: 0,
             checksum: HashAlgorithm::Xxh3_64.digest(b"x"),
-            summary,
-            metadata: crate::EntryMetadata::default(),
+            fields: crate::BlobMetadata {
+                summary,
+                metadata: crate::EntryMetadata::default(),
+            },
         }]);
         let node = Node {
             max: Some(1),
@@ -1665,8 +1671,10 @@ mod structural_tests {
             length: 1,
             head: 0,
             checksum: HashAlgorithm::Xxh3_64.digest(b"x"),
-            summary: Summary::default(),
-            metadata,
+            fields: crate::BlobMetadata {
+                summary: Summary::default(),
+                metadata,
+            },
         }]);
         let node = Node {
             max: Some(1),

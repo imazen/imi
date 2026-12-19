@@ -168,13 +168,12 @@ pub struct Entry {
     pub(crate) length: u64,
     pub(crate) head: u64,
     pub(crate) checksum: Digest,
-    pub(crate) summary: Summary,
-    pub(crate) metadata: EntryMetadata,
+    pub(crate) fields: crate::BlobMetadata,
 }
 impl Entry {
     /// The published access profile and split policy, if this entry is governed.
     pub fn access_policy(&self) -> Option<(u64, &str)> {
-        crate::policy::declaration(&self.metadata).expect("validated index metadata")
+        crate::policy::declaration(&self.fields.metadata).expect("validated index metadata")
     }
 
     pub(crate) fn bind(mut self, owner: &Arc<()>) -> Self {
@@ -202,10 +201,10 @@ impl Entry {
         self.checksum
     }
     pub fn metadata(&self) -> &EntryMetadata {
-        &self.metadata
+        &self.fields.metadata
     }
     pub fn summary(&self) -> Summary {
-        self.summary
+        self.fields.summary
     }
 }
 
@@ -237,13 +236,13 @@ impl FilenameBounds {
         u128::from_be_bytes(prefix)
     }
     pub fn from_entries(entries: &[Entry]) -> Option<Self> {
-        let first = Self::key(entries.first()?.metadata.filename());
+        let first = Self::key(entries.first()?.fields.metadata.filename());
         let mut out = Self {
             min: first,
             max: first,
         };
         for entry in &entries[1..] {
-            let key = Self::key(entry.metadata.filename());
+            let key = Self::key(entry.fields.metadata.filename());
             out.min = out.min.min(key);
             out.max = out.max.max(key);
         }
@@ -292,13 +291,13 @@ impl CicpBounds {
         })
     }
     pub fn from_entries(entries: &[Entry]) -> Option<Self> {
-        let first = Self::key(entries.first()?.summary.cicp);
+        let first = Self::key(entries.first()?.fields.summary.cicp);
         let mut out = Self {
             min: first,
             max: first,
         };
         for entry in &entries[1..] {
-            let key = Self::key(entry.summary.cicp);
+            let key = Self::key(entry.fields.summary.cicp);
             out.min = out.min.min(key);
             out.max = out.max.max(key);
         }
@@ -341,13 +340,13 @@ impl Bounds {
     pub fn from_entries(entries: &[Entry]) -> Option<Self> {
         let first = entries.first()?;
         let mut out = Self {
-            width_min: first.summary.width,
-            width_max: first.summary.width,
-            height_min: first.summary.height,
-            height_max: first.summary.height,
+            width_min: first.fields.summary.width,
+            width_max: first.fields.summary.width,
+            height_min: first.fields.summary.height,
+            height_max: first.fields.summary.height,
         };
         for entry in &entries[1..] {
-            out.include(entry.summary.width, entry.summary.height);
+            out.include(entry.fields.summary.width, entry.fields.summary.height);
         }
         Some(out)
     }
@@ -589,11 +588,16 @@ impl Snapshot {
 
 pub(crate) fn leaf(entries: &[Entry]) -> Vec<u8> {
     let extended = entries.iter().any(|e| {
-        e.summary.cicp.is_some() || e.summary.image_count.is_some() || !e.metadata.is_empty()
+        e.fields.summary.cicp.is_some()
+            || e.fields.summary.image_count.is_some()
+            || !e.fields.metadata.is_empty()
     });
-    let governed = entries
-        .iter()
-        .any(|e| e.metadata.attributes().contains_key(crate::policy::PROFILE));
+    let governed = entries.iter().any(|e| {
+        e.fields
+            .metadata
+            .attributes()
+            .contains_key(crate::policy::PROFILE)
+    });
     let kind = if governed {
         crate::policy::LEAF_KIND
     } else if extended {
@@ -614,13 +618,17 @@ pub(crate) fn leaf(entries: &[Entry]) -> Vec<u8> {
         put(&mut cols[2], e.length);
         put(&mut cols[3], e.head);
         cols[4].extend_from_slice(e.checksum.as_bytes());
-        put(&mut cols[5], u64::from(e.summary.width));
-        put(&mut cols[5], u64::from(e.summary.height));
-        cols[5].extend_from_slice(&[e.summary.channels, e.summary.sample, e.summary.coding]);
-        put(&mut cols[5], e.summary.features);
+        put(&mut cols[5], u64::from(e.fields.summary.width));
+        put(&mut cols[5], u64::from(e.fields.summary.height));
+        cols[5].extend_from_slice(&[
+            e.fields.summary.channels,
+            e.fields.summary.sample,
+            e.fields.summary.coding,
+        ]);
+        put(&mut cols[5], e.fields.summary.features);
         if extended {
-            cols[6].push(u8::from(e.summary.cicp.is_some()));
-            if let Some(c) = e.summary.cicp {
+            cols[6].push(u8::from(e.fields.summary.cicp.is_some()));
+            if let Some(c) = e.fields.summary.cicp {
                 cols[6].extend_from_slice(&[
                     c.color_primaries,
                     c.transfer_characteristics,
@@ -628,8 +636,9 @@ pub(crate) fn leaf(entries: &[Entry]) -> Vec<u8> {
                     u8::from(c.full_range),
                 ]);
             }
-            put(&mut cols[6], e.summary.image_count.unwrap_or(0));
-            let metadata = crate::metadata::encode(&e.metadata).expect("writer validated metadata");
+            put(&mut cols[6], e.fields.summary.image_count.unwrap_or(0));
+            let metadata =
+                crate::metadata::encode(&e.fields.metadata).expect("writer validated metadata");
             put(&mut cols[7], metadata.len() as u64);
             cols[7].extend_from_slice(&metadata);
         }
@@ -795,8 +804,7 @@ pub(crate) fn entries(bytes: &[u8], at: u64, algo: HashAlgorithm) -> io::Result<
             length,
             head,
             checksum,
-            summary,
-            metadata,
+            fields: crate::BlobMetadata { summary, metadata },
         });
     }
     for c in cols {
@@ -852,8 +860,10 @@ mod dictionary_tests {
             length: 1,
             head: 0,
             checksum: Digest::from_bytes(HashAlgorithm::Xxh3_128, &[0; 16]).unwrap(),
-            summary: Summary::default(),
-            metadata,
+            fields: crate::BlobMetadata {
+                summary: Summary::default(),
+                metadata,
+            },
         }
     }
     #[test]
