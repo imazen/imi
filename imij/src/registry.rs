@@ -260,7 +260,7 @@ mod tests {
 
     #[test]
     fn specification_matches_the_registry() {
-        let spec = include_str!("../../SPEC.md");
+        let spec = include_str!("../../docs/spec/primitives.md");
         let feature_section = spec
             .split("### 0.1 Features")
             .nth(1)
@@ -278,13 +278,7 @@ mod tests {
             .collect();
         assert_eq!(features, FEATURES, "SPEC feature assignments");
 
-        let section = spec
-            .split("**Record and tag registry.**")
-            .nth(1)
-            .unwrap()
-            .split("### 1.0 Header")
-            .next()
-            .unwrap();
+        let section = spec.split("**Record and tag registry.**").nth(1).unwrap();
         let rows: Vec<_> = section
             .lines()
             .filter_map(|line| {

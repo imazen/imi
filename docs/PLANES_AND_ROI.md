@@ -17,7 +17,7 @@ and the enclosing checksum after converting every image tile. Opaque attachments
 and ignorable directory records are retained. V4 image tiles use the ordinary V4
 reader and may carry their own final `uIDX`; the plane profile still rejects
 metadata, nested plane sets and temporal dependencies. See
-[the V4 composition rule](../SPEC_V4.md#11-plane-set-composition).
+[the V4 composition rule](spec/planes.md#11-plane-set-composition).
 
 `imij::planes` adds independently typed, named planes and independently coded
 levels around the existing native codec. Ordinary `decode` still returns the
@@ -310,7 +310,7 @@ the decoder does not infer registration from level dimensions. One original
 and direct mappings avoid a recursive view graph.
 
 Wire: optional V4-only critical pIDX record 101; see
-[SPEC_V4 section 1.2](../SPEC_V4.md#12-native-image-views). Legacy V2/V3 plane
+[SPEC_V4 section 1.2](spec/planes.md#12-native-image-views). Legacy V2/V3 plane
 readers retain their old grammar and reject this critical record. Select `PlaneSetBuilder::set_record_pages` to replace the flat record array
 with bounded native record pages (V4 only). Both authorities share this view
 discovery contract.
@@ -330,7 +330,7 @@ Each pREC carries its own ordinal, and each pIPG has a mandatory XXH3-128 check
 bound to its ordinal interval and data extent. A selected tile's native header
 must still agree with the descriptors. Full validation checks all pages;
 sparse access checks selected pages/records. Unread data is never reported as
-verified. [The exact grammar](../SPEC_V4.md#13-paged-native-records-and-forward-publication)
+verified. [The exact grammar](spec/planes.md#13-paged-native-records-and-forward-publication)
 uses one offset authority and keeps the existing sLOC layout.
 
 `PlaneSetWriter<W, S>` takes a Write-only destination and caller-owned

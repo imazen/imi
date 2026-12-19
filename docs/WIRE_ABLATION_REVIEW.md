@@ -68,6 +68,45 @@ branch shape should earn its place through a measured benefit on top of
 packing and equivalent selective reads.
 [Branch and packed-page grammar](../imij-set/FORMAT.md#index-pages).
 
+### When a field deserves a column
+
+The [reproducible example](../imij-set/examples/attribute_ranges.rs) writes
+16,384 distinct 16-byte blobs, a single segment, 64 leaves and a packed
+index at commit. Run `cargo run --locked -p imij-set --example attribute_ranges`.
+Sizes include the root and footer and exclude the blobs. A full listing
+checks the dimensions in both encodings for every key.
+
+| Dimensions | Standard columns | Named u64 attributes |
+|---|---:|---:|
+| All 1920 × 1080 | 276,232 B | 269,809 B |
+| Varying width and height | 374,693 B | 403,187 B |
+
+The attribute case leaves the mandatory summary fields at zero. This
+compares two representations available today. It does not measure a
+redesigned archive without those columns. Identical dimensions compress
+well either way. With varied dimensions, the standard fields save 28,494
+bytes and also provide branch pruning. Keep a single metadata API.
+
+### Would per-leaf bounds help a score query?
+
+The same example assigns synthetic ranks to a floating-point attribute.
+Each ordering has the same 819 matches at 95 or higher. We model the
+best case where each leaf's maximum is already available and there is
+no transfer of skipped bytes. The example checks all results against
+a full scan.
+
+| Key order | Leaves required | Stored leaf bytes skipped |
+|---|---:|---:|
+| Increasing ranks | 4 of 64 | 310,104 |
+| Two clusters per page | 8 of 64 | 292,856 |
+| Dispersed ranks | 64 of 64 | 0 |
+
+Two binary64 bounds cost 1,024 raw bytes per attribute across these 64
+children before names, presence flags or compression. Full listings
+skip nothing. Leave arbitrary bounds out of required branch descriptors.
+The figures are a page-selection model. They exclude request latency,
+coalescing, cached tails and append chains.
+
 ## Sequence seek and digest widths
 
 Archive addressability and sequence addressability have different inputs.
@@ -92,4 +131,4 @@ sequence with few wide references. A second dependent range at 80 ms RTT and
 An extra 32 or 96 bytes in one selected row costs about 10 or 31 µs of
 transfer. These are arithmetic controls. A new format would need evidence
 from whole-index reads or a layout that keeps the suffix in the same range.
-[Sequence binding and seek grammar](../imij-set/FORMAT.md#optional-sequence-seek-blob).
+[Sequence binding and seek grammar](../imij-set/extensions.md#optional-sequence-seek-blob).

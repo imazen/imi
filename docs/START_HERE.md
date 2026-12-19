@@ -13,7 +13,7 @@ covers native samples, Cargo features, and the common codec adapter.
 | Write or query typed columns | [imij-table](../imij-table/README.md) and the [tabular convention](TABULAR_CONVENTION.md). Enable Arrow interoperability if needed. |
 | Stream rows, pages, or frames | [Streaming](STREAMING_AND_SETS.md), [frame and page controls](FRAMES_AND_INTRA.md), and [decoder budgets](DECODE_RESOURCE_POLICY.md). |
 | Attach structured or scientific metadata | [Structured data](STRUCTURED_DATA.md) and [scientific metadata](SCIENCE_METADATA.md). |
-| Verify a whole file or implement a reader | [Strict validation](VALIDATION.md), the [V4 wire specification](../SPEC_V4.md), and the [archive format](../imij-set/FORMAT.md). |
+| Verify a whole file or implement a reader | [Strict validation](VALIDATION.md), the [format guide](../SPEC.md), and the [archive format](../imij-set/FORMAT.md). |
 
 For compression choices, see [lossy coding](LOSSY.md), [Quick lossless](QUICK_PIXELS.md),
 and [sample types](SAMPLE_TYPES.md). For release qualification, see

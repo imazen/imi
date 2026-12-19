@@ -1,12 +1,13 @@
 # Structured data across images and archives
 
-This is a design proposal, not a new wire rule or a claim that IMI is already
-an N-dimensional array container. The existing formats have useful pieces:
+The [metadata specification](spec/metadata.md) defines the shared typed
+map, CBOR attributes, attachments and score bindings. The array experiments
+below are proposals.
 
 - V4 writes `kVAL`. Readers also accept the legacy tag `kVMD`.
   `kVAL` and imij-set entry metadata share a flat typed map. It has
   an optional filename and ordered attributes. Values are text, bytes, integer,
-  finite f64 or boolean ([SPEC 1.3](../SPEC.md),
+  finite f64 or boolean ([typed map](spec/metadata.md#typed-map),
   [archive format](../imij-set/FORMAT.md)). The archive can
   filter those entries, but currently scans index leaves.
 - `sMDT` carries a schema name and packed text, JSON or CBOR.
@@ -43,8 +44,8 @@ Legacy image tag `kVMD` uses the same grammar and remains readable.
 | Scoped V4 checks | Default admission is 1,024 descriptors, 128 KiB of parameters and 128 KiB of result widths. |
 
 A valid 9 MiB CBOR byte-string witness exceeded the strict default and passed
-with a 32 MiB metadata budget. See [the normative metadata grammar](../SPEC.md#15-science-records-calb-axes-cord-smdt-catg)
-and [scoped checks](../SPEC_V4.md#62-counted-scoped-checks).
+with a 32 MiB metadata budget. See [the normative metadata grammar](spec/science.md#15-science-records-calb-axes-cord-smdt-catg)
+and [scoped checks](spec/scopes.md#62-counted-scoped-checks).
 
 The two executable results and build logs are retained locally on Zen 3 test system
 under `~/tmp/imi-metadata-audit-20261118.kiOJgb/`. The witness uses an isolated

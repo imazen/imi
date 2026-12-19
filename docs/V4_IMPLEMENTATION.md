@@ -83,7 +83,7 @@ line from snapshot `292560bc`. Native branch coverage, a runtime execution
 matrix across all 288 feature sets, and browser and platform-specific
 coverage remain open.
 
-[Governed scopes](../imij-set/FORMAT.md#governed-held-out-scopes) put
+[Governed scopes](../imij-set/extensions.md#governed-held-out-scopes) put
 held-out images and associated scores in an ordinary nested archive. A
 required leaf kind declares the plaintext profile and the public split
 policy. The Rust reader requires both memory-only attestations,
@@ -2437,7 +2437,7 @@ and current-source browser/ARM release qualification. These remain explicit
 limits, not covered by the base-V4 historical qualification above. The owner
 selected signature-capable framing with crypto verification deferred.
 
-Implemented grammar: [SPEC_V4 section 6.2](../SPEC_V4.md#62-counted-scoped-checks).
+Implemented grammar: [SPEC_V4 section 6.2](spec/scopes.md#62-counted-scoped-checks).
 All three scopes support the two frozen built-ins, XXH3-64 and XXH3-128, including
 both on one group/tile. Opaque future parameters and fixed-width result slots
 are admitted but never verified/authenticated. No suite ID or hash default was

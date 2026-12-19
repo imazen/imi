@@ -184,7 +184,7 @@ batched queries rather than writing another JavaScript archive parser.
 
 ### Pixel integrity is not redundant with encoded integrity
 
-Native [pSUM](../SPEC.md#141-decoded-bitmap-checksum-psum) already supports
+Native [pSUM](spec/integrity.md#141-decoded-bitmap-checksum-psum) already supports
 XXH3-128 reconstructed-pixel checksums, verified by supported complete-image
 decodes. Current tile preparation does not invoke its opt-in finalizer.
 Writing pSUM before archive insertion can replace the external SHA-256 pixel
