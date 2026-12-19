@@ -222,7 +222,9 @@ async function downloadExact(asset) {
     }
     download(JSON.stringify(layout, null, 2), `${asset.name}.pixels.json`, 'application/json');
   }
-  status('');
+  status(exact.iccStatus === 'unavailable'
+    ? 'Saved exact pixels. ICC profile unavailable within the browser range budget.'
+    : '');
 }
 
 function scoreTable(scores) {

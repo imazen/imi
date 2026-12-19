@@ -286,6 +286,48 @@ pub fn decode_indexed_nested(
     Ok(nested.header.info)
 }
 
+/// Like [`decode_indexed_nested`], retaining only this item's authoritative ICC profile.
+/// The profile is bounded before copying or expanding it. Other metadata
+/// remains encoded, including profiles from reference images.
+pub fn decode_indexed_nested_with_icc(
+    file: &[u8],
+    outer: &crate::Header,
+    reference: Option<IndexedReference<'_>>,
+    out: &mut [u8],
+    stride: usize,
+    threads: usize,
+    max_icc_bytes: usize,
+) -> Result<(ImageInfo, Option<Vec<u8>>), Error> {
+    use crate::parse::chunks;
+    let nested = parse_indexed_nested(file, outer)?;
+    let mut icc = None;
+    if nested.header.info.accepts_icc_profile() {
+        let limits = crate::MetadataLimits::default();
+        let max = limits.max_single_chunk_bytes().min(max_icc_bytes as u64);
+        let limits = limits.with_max_single_chunk_bytes(max);
+        for &(tag, body) in &nested.metadata {
+            if tag == chunks::ICCP {
+                if body.len() as u64 > max {
+                    return Err(Error::TooLarge);
+                }
+                let mut bytes = Vec::new();
+                bytes
+                    .try_reserve_exact(body.len())
+                    .map_err(|_| Error::TooLarge)?;
+                bytes.extend_from_slice(body);
+                icc = Some(bytes);
+            } else if tag == chunks::MCMP && body.starts_with(&chunks::ICCP) {
+                icc = Some(crate::metadata_pack::unpack_with_limits(
+                    &body[4..],
+                    limits,
+                )?);
+            }
+        }
+    }
+    reconstruct_indexed_nested(&nested, reference, out, stride, threads)?;
+    Ok((nested.header.info, icc))
+}
+
 /// Decode one indexed item and return its own metadata. A crop uses the
 /// region reader for independent items. Referenced items require full
 /// reconstruction with the supplied reference.

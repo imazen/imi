@@ -178,7 +178,13 @@ impl RangeArchive {
     }
 
     #[wasm_bindgen(js_name = decodeItem)]
-    pub fn decode_item(&mut self, key: u64, ordinal: u64) -> Result<Object, JsError> {
+    pub fn decode_item(
+        &mut self,
+        key: u64,
+        ordinal: u64,
+        include_icc: Option<bool>,
+        raw_layout: Option<bool>,
+    ) -> Result<Object, JsError> {
         let entry = self.entry(key)?;
         let mut limits = imij::Limits::DEFAULT;
         limits.max_bytes = MAX_PAYLOAD as u64;
@@ -194,7 +200,11 @@ impl RangeArchive {
             }
             Err(error) => return Err(js_err(error)),
         };
-        let (info, pixels, icc) = if index.is_some() {
+        let (info, pixels, icc) = if index.is_some() && include_icc == Some(true) {
+            self.reader
+                .decode_indexed_item_verified_with_icc(&entry, ordinal, 16, MAX_PAYLOAD, &limits, 1)
+                .map_err(js_err)?
+        } else if index.is_some() {
             let (info, pixels) = self
                 .reader
                 .decode_indexed_item_verified(&entry, ordinal, 16, MAX_PAYLOAD, &limits, 1)
@@ -225,8 +235,26 @@ impl RangeArchive {
         set(&result, "significantBits", bits);
         set(&result, "byteOrder", "little-endian");
         set(&result, "pixels", Uint8Array::from(pixels.as_slice()));
+        // The display helper defaults to sRGB. Raw samples described by
+        // an ICC profile or parametric CICP must not carry that label.
+        if (include_icc == Some(true) || raw_layout == Some(true))
+            && (info.cicp() == imij::Cicp::UNSPECIFIED || info.parametric_cicp().is_some())
+        {
+            js_sys::Reflect::delete_property(&result, &"colorSpace".into())
+                .map_err(|_| JsError::new("cannot remove preview color space"))?;
+        }
         if let Some(icc) = icc {
             set(&result, "icc", Uint8Array::from(icc.as_slice()));
+        } else if include_icc == Some(true) || raw_layout == Some(true) {
+            if raw_layout == Some(true)
+                && include_icc != Some(true)
+                && index.is_some()
+                && !info.has_specified_cicp()
+            {
+                set(&result, "needsIccLookup", true);
+            } else {
+                set(&result, "iccStatus", "absent");
+            }
         }
         Ok(result)
     }
