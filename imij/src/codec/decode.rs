@@ -122,7 +122,7 @@ impl DecoderConfig for DecodeConfig {
         if cfg!(feature = "extended") {
             super::PIXEL_FORMATS
         } else {
-            // F32 formats and Oklab occupy the tail of the shared list.
+            // Extended samples and Oklab occupy the tail of the shared list.
             super::PIXEL_FORMATS.split_at(super::BASELINE_FORMATS).0
         }
     }
@@ -544,7 +544,13 @@ fn native_sample_layout(
         SampleType::U16 => zenpixels::SampleType::U16,
         SampleType::F16 => zenpixels::SampleType::F16,
         SampleType::F32 => zenpixels::SampleType::F32,
-        _ => return Err(Error::Unsupported("zencodec signed/wide pixel storage")),
+        SampleType::I8 => zenpixels::SampleType::I8,
+        SampleType::I16 => zenpixels::SampleType::I16,
+        SampleType::I32 => zenpixels::SampleType::I32,
+        SampleType::I64 => zenpixels::SampleType::I64,
+        SampleType::U32 => zenpixels::SampleType::U32,
+        SampleType::U64 => zenpixels::SampleType::U64,
+        SampleType::F64 => zenpixels::SampleType::F64,
     };
     if channels.is_native_model()
         && !matches!(
