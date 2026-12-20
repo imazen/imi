@@ -509,7 +509,6 @@ impl<W: Write> Writer<W> {
                 level: level as u8,
                 generation: self.generation,
                 algo: self.algo,
-                footer_len: FOOTER,
             };
             self.write(&snapshot.encode()?)?;
             self.sink.flush()?;
@@ -548,7 +547,6 @@ impl<W: Write> Writer<W> {
             level: level as u8,
             generation: self.generation,
             algo: self.algo,
-            footer_len: FOOTER,
         };
         self.write(&snapshot.encode()?)?;
         self.sink.flush()?;

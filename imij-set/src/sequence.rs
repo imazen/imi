@@ -1,18 +1,16 @@
 //! Optional sequence locations stored as an ordinary archive blob.
 use crate::wire::{NONE, SLOT, add, bad, digest_slot, slot_matches};
-use crate::{Entry, EntryMetadata, EntrySource, Reader, Summary, Value, Writer};
+use crate::{BlobRef, Entry, EntryMetadata, EntrySource, Reader, Summary, Writer};
 use imij::planes::ReadAt;
 use imij::planes::Rect;
 use imij::{Digest, HashAlgorithm, Hasher, ImageInfo, IndexedReference, PixelChecksumStatus};
 use std::io::{self, Write};
 
-/// Version 4 reuses the v3 slot sizes with an explicit fRAM offset and
-/// a four-byte prefix length in formerly reserved bytes.
-const MAGIC: &[u8; 8] = b"IMIJSEQ\x04";
-const MAGIC_V3: &[u8; 8] = b"IMIJSEQ\x03";
-/// Version 5 stores the remaining bytes of wide reference digests before
-/// each record's checksum. The header gives the suffix capacity per record.
-const MAGIC_V5: &[u8; 8] = b"IMIJSEQ\x05";
+/// Unified sequence-index format (`IMIJSEQ\x05`): explicit `fRAM` offset and
+/// four-byte controls prefix length in every row, plus header byte 18 naming
+/// the wide-reference digest suffix width in `{0, 32, 96}` (row stride 96,
+/// 128, or 192 bytes).
+const MAGIC: &[u8; 8] = b"IMIJSEQ\x05";
 /// magic (8), image length (8), index algorithm id + image digest algorithm
 /// id + 6 zero bytes (8), image digest slot (32), image count (8), header
 /// digest slot (32).
@@ -78,32 +76,18 @@ impl SequenceIndexRef {
     }
 
     /// Read the reserved typed index attribute, without fetching the index blob.
+    /// Uses the same compact wire encoding as [`BlobRef`]:
+    /// `[algo:u8][key:u64][length:u64][digest[algo.width()]]`.
     pub fn from_metadata(metadata: &EntryMetadata) -> crate::SetResult<Option<Self>> {
         crate::trace_io(|| {
             let Some(value) = metadata.attributes().get(KEY) else {
                 return Ok(None);
             };
-            let Value::Bytes(bytes) = value else {
-                return Err(bad("sequence index attribute type"));
-            };
-            // The first 18 bytes identify the key, length, and digest algorithm.
-            let Some((&id, stored)) = bytes.get(17..).and_then(|rest| rest.split_first()) else {
-                return Err(bad("sequence index attribute version/length"));
-            };
-            let algo = HashAlgorithm::from_wire(id)
-                .ok_or_else(|| bad("sequence index digest algorithm"))?;
-            let checksum = match bytes[0] {
-                2 => <&[u8; SLOT]>::try_from(stored)
-                    .ok()
-                    .and_then(|slot| Digest::from_slot(algo, slot)),
-                3 if algo.width() > SLOT => Digest::from_bytes(algo, stored),
-                _ => None,
-            }
-            .ok_or_else(|| bad("sequence index digest version/width/padding"))?;
+            let binding = BlobRef::decode(value)?;
             let result = Self {
-                key: word(bytes, 1),
-                length: word(bytes, 9),
-                checksum,
+                key: binding.key,
+                length: binding.length,
+                checksum: binding.checksum,
             };
             if result.length < HEADER + RECORD
                 || ![RECORD, RECORD + 32, RECORD + 96]
@@ -120,19 +104,13 @@ impl SequenceIndexRef {
     /// bounds before changing the caller's value.
     pub fn write_metadata(self, metadata: &mut EntryMetadata) -> crate::SetResult<()> {
         crate::trace_io(|| {
-            let wide = self.checksum.algorithm().width() > SLOT;
-            let mut bytes = vec![if wide { 3 } else { 2 }];
-            for n in [self.key, self.length] {
-                bytes.extend_from_slice(&n.to_le_bytes());
-            }
-            bytes.push(self.checksum.algorithm().wire());
-            if wide {
-                bytes.extend_from_slice(self.checksum.as_bytes());
-            } else {
-                bytes.extend_from_slice(&digest_slot(self.checksum));
-            }
+            let binding = BlobRef {
+                key: self.key,
+                length: self.length,
+                checksum: self.checksum,
+            };
             let mut candidate = metadata.clone();
-            candidate.insert(KEY.into(), Value::Bytes(bytes));
+            candidate.insert(KEY.into(), binding.encode());
             crate::metadata::encode(&candidate)?;
             *metadata = candidate;
             Ok(())
@@ -190,7 +168,6 @@ pub struct SequenceIndex<S> {
     image_length: u64,
     count: u64,
     algo: HashAlgorithm,
-    explicit_controls: bool,
     suffix_len: usize,
 }
 impl<S: ReadAt> SequenceIndex<S> {
@@ -214,14 +191,10 @@ impl<S: ReadAt> SequenceIndex<S> {
             ) else {
                 return Err(bad("sequence index digest algorithm"));
             };
-            let (explicit_controls, suffix_len) = match &bytes[..8] {
-                magic if magic == MAGIC_V3 && bytes[18] == 0 => (false, 0),
-                magic if magic == MAGIC && bytes[18] == 0 => (true, 0),
-                magic if magic == MAGIC_V5 && matches!(bytes[18], 32 | 96) => {
-                    (true, usize::from(bytes[18]))
-                }
-                _ => return Err(bad("sequence index version/reference width")),
-            };
+            if &bytes[..8] != MAGIC || !matches!(bytes[18], 0 | 32 | 96) {
+                return Err(bad("sequence index version/reference width"));
+            }
+            let suffix_len = usize::from(bytes[18]);
             if bytes[19..24] != [0; 5] || !slot_matches(&bytes[64..], algo.digest(&bytes[..64])) {
                 return Err(bad("sequence index header/checksum"));
             }
@@ -245,7 +218,6 @@ impl<S: ReadAt> SequenceIndex<S> {
                 image_length,
                 count,
                 algo,
-                explicit_controls,
                 suffix_len,
             })
         })
@@ -279,17 +251,10 @@ impl<S: ReadAt> SequenceIndex<S> {
                 return Err(bad("sequence index record checksum"));
             }
             let (start, len, reference) = (word(record, 0), word(record, 8), word(record, 16));
-            let controls_len = if self.explicit_controls {
-                if bytes[62..64] != [0; 2] {
-                    return Err(bad("sequence index reserved"));
-                }
-                u64::from(u32::from_le_bytes(record[58..62].try_into().unwrap()))
-            } else {
-                if bytes[58..64] != [0; 6] {
-                    return Err(bad("sequence index reserved"));
-                }
-                0
-            };
+            if bytes[62..64] != [0; 2] {
+                return Err(bad("sequence index reserved"));
+            }
+            let controls_len = u64::from(u32::from_le_bytes(record[58..62].try_into().unwrap()));
             let digest = match bytes[56] {
                 0 => {
                     if record[57] != 0
@@ -327,7 +292,7 @@ impl<S: ReadAt> SequenceIndex<S> {
                 }
                 (None, None)
             } else {
-                if self.explicit_controls && ((index == 0) != (controls_len == 0)) {
+                if (index == 0) != (controls_len == 0) {
                     return Err(bad("sequence index controls extent"));
                 }
                 let nested = add(start, controls_len)?;
@@ -433,20 +398,8 @@ impl<S: ReadAt> Reader<S> {
                     return Err(bad("sequence reference chain limit"));
                 }
                 let location = index.get(i).map_err(crate::SetError::into_io)?;
-                let preceding_end = if i > 1 && location.controls.is_none() {
-                    Some(
-                        index
-                            .get(i - 1)
-                            .map_err(crate::SetError::into_io)?
-                            .encoded
-                            .ok_or_else(|| bad("indexed item follows empty frame"))?
-                            .end,
-                    )
-                } else {
-                    None
-                };
                 next = location.reference_index;
-                chain.push((location, preceding_end));
+                chain.push(location);
             }
             chain
         };
@@ -474,10 +427,7 @@ impl<S: ReadAt> Reader<S> {
         }
         let primary_end = primary.primary_end();
         let mut previous: Option<(u64, ImageInfo, Vec<u8>)> = None;
-        if chain
-            .last()
-            .is_some_and(|(location, _)| location.index == 0)
-        {
+        if chain.last().is_some_and(|location| location.index == 0) {
             let info = primary.info().clone();
             let (row, mut pixels) = bounded_raster(&info, limits)?;
             primary
@@ -490,7 +440,7 @@ impl<S: ReadAt> Reader<S> {
                 .map_err(codec)?;
             previous = Some((0, info, pixels));
         }
-        for (location, preceding_end) in chain.into_iter().rev() {
+        for location in chain.into_iter().rev() {
             if location.index == 0 {
                 continue;
             }
@@ -499,7 +449,8 @@ impl<S: ReadAt> Reader<S> {
                 .ok_or_else(|| bad("empty indexed item needs canvas decoder"))?;
             let controls_start = location
                 .controls
-                .map_or_else(|| preceding_end.unwrap_or(primary_end), |range| range.start);
+                .ok_or_else(|| bad("indexed fRAM controls missing"))?
+                .start;
             if controls_start < primary_end {
                 return Err(bad("indexed fRAM precedes primary end"));
             }
@@ -624,7 +575,7 @@ impl<W: Write> Writer<W> {
             let algo = self.hash_algorithm();
             let image_digest = algo.digest(image);
             let mut header = [0u8; HEADER as usize];
-            header[..8].copy_from_slice(if suffix_len == 0 { MAGIC } else { MAGIC_V5 });
+            header[..8].copy_from_slice(MAGIC);
             header[8..16].copy_from_slice(&(image.len() as u64).to_le_bytes());
             header[16] = algo.wire();
             header[17] = image_digest.algorithm().wire();

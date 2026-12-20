@@ -175,11 +175,12 @@ an ICC-bearing image may need other attributes to describe its color authority.
 Filenames are labels, never paths the library creates on extraction.
 
 An entry permits at most 64 attributes and 16 KiB of encoded metadata. Pages
-remain bounded to 64 KiB and flush early when metadata fills them. Repeated filenames, attribute keys and text values may share a bounded per-leaf
-string dictionary when that makes the complete page smaller. The logical leaf
-and per-entry bounds are unchanged, and blobs remain byte-identical. Larger
-metadata belongs in an ordinary blob with an application reference. Entries
-without the new fields keep the original six-column leaf encoding and bytes.
+remain bounded to 64 KiB and flush early when metadata fills them. Writers that
+opt into packed index pages (`with_packed_index(true)`) compress each direct
+page with the shared MinLZ byte pack (kind 8) when smaller, preserving the
+logical leaf bounds and byte-identical blobs. Larger metadata belongs in an
+ordinary blob with an application reference. Entries without the new fields
+keep the six-column basic leaf encoding and bytes.
 
 `Reader::open` requires a complete final footer. After a torn append, explicitly
 use `Reader::recover` with a scan-byte budget. Recovery finds a footer and valid

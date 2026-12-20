@@ -36,7 +36,7 @@ impl BlobRef {
         self.key
     }
 
-    fn encode(self) -> Value {
+    pub(crate) fn encode(self) -> Value {
         let mut bytes = vec![self.checksum.algorithm().wire()];
         bytes.extend_from_slice(&self.key.to_le_bytes());
         bytes.extend_from_slice(&self.length.to_le_bytes());
@@ -44,7 +44,7 @@ impl BlobRef {
         Value::Bytes(bytes)
     }
 
-    fn decode(value: &Value) -> io::Result<Self> {
+    pub(crate) fn decode(value: &Value) -> io::Result<Self> {
         let Value::Bytes(bytes) = value else {
             return Err(bad("expected blob binding"));
         };

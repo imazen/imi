@@ -69,50 +69,50 @@ interaction, durable storage, and memory-only behavior depend on the host.
 ## Optional sequence seek blob
 
 An image entry may carry the typed bytes attribute `imij.sequence-index`.
-It contains a version (u8), index-entry key and index-blob length (two u64),
-the digest algorithm ID (u8), and the complete index-blob digest. Version 2
-stores digests up to 32 bytes in the padded slot and is 50 bytes total.
-Version 3 stores wider digests at their exact width, for a total of
-`18 + width` bytes. Version 1 is read for migration only. The index
-is an ordinary blob; it uses no special archive page, IMIJ record or feature
-bit. Entries without it keep their existing bytes.
-Replacing the index key with different length/digest makes the old reference
-fail. Compaction copies both entries and the reference unchanged.
+It uses the same compact binary encoding as `BlobRef` (`17 + algo.width()`
+bytes): digest algorithm ID (u8), index-entry key (u64), index-blob length
+(u64), and the complete index-blob digest (`algo.width()` bytes, no padding
+and no separate version tag). Unsupported algorithm IDs fail with
+`ErrorKind::Unsupported`. The index is an ordinary blob; it uses no special
+archive page, IMIJ record or feature bit. Entries without it keep their
+existing bytes. Replacing the index key with different length/digest makes the
+old reference fail. Compaction copies both entries and the reference unchanged.
 
-The 96-byte header contains `IMIJSEQ` and its version byte, image-file
-length (u64), index digest algorithm ID (u8), image digest algorithm ID (u8),
-reference digest suffix capacity (u8), five zero bytes, image digest in a
+The 96-byte header contains `IMIJSEQ\x05`, image-file length (u64), index
+digest algorithm ID (u8), image digest algorithm ID (u8), reference digest
+suffix capacity (u8: `0`, `32`, or `96`), five zero bytes, image digest in a
 32-byte slot, positive image count (u64), and a 32-byte digest slot for the
 preceding 64 bytes. Check the image length and digest slot against the
 expected length and complete digest of the bound image entry.
 
-| Version | First u64 of each row | Suffix capacity | Row bytes |
-|---|---|---:|---:|
-| 3 | Nested image offset | 0 | 96 |
-| 4 | `fRAM` offset | 0 | 96 |
-| 5 | `fRAM` offset | 32 or 96 | 128 or 192 |
+| Suffix capacity (`bytes[18]`) | Reference digest widths covered | Row bytes |
+|---:|---|---:|
+| 0 | Up to 32 bytes (XXH3-64/128, SHA-256, BLAKE3-256) | 96 |
+| 32 | Up to 64 bytes (SHA-512, BLAKE3-512) | 128 |
+| 96 | Up to 128 bytes (BLAKE3-1024) | 192 |
 
 The total blob length is exactly `96 + row_bytes * count` with checked
-arithmetic. Rebuild obsolete versions 1 and 2 before opening.
+arithmetic. Pre-freeze versions 1–4 (`IMIJSEQ\x01`..`\x04`) are retired and
+fail closed; rebuild them with `insert_sequence_index`.
 
 Each record contains:
 
-1. Absolute offset of the `fRAM` tag relative to the outer IMIJ file, or u64::MAX for an empty legacy update (u64). Version 3 stores the nested image offset here.
+1. Absolute offset of the `fRAM` tag relative to the outer IMIJ file, or u64::MAX for an empty legacy update (u64).
 2. Encoded-image length (zero only for an empty update) (u64).
 3. Earlier reference-image ordinal, or u64::MAX for independent reconstruction (u64).
 4. Explicit reference-raster digest in a 32-byte slot, zero when absent (the digest of IMI frame record 111, under its own algorithm).
-5. Present (u8: 1 when field 4 is present), the reference digest's algorithm id (u8), the prefix length from `fRAM` to the nested image (u32), then two zero bytes. Version 3 sets all six bytes after the algorithm ID to zero.
-6. In version 5, the bytes of field 4's digest beyond its first 32 bytes,
-   followed by zero padding up to the header's suffix capacity. The entire
-   suffix is zero when the reference digest is absent or fits in field 4.
+5. Present (u8: 1 when field 4 is present), the reference digest's algorithm id (u8), the prefix length from `fRAM` to the nested image (u32), then two zero bytes.
+6. When `suffix_len > 0`, the bytes of field 4's digest beyond its first 32
+   bytes, followed by zero padding up to the header's suffix capacity. The
+   entire suffix is zero when the reference digest is absent or fits in field 4.
 7. The index algorithm's digest, in a 32-byte slot, of the ordinal as eight
    little-endian bytes followed by all preceding record bytes.
 
-Writers use version 4 when reference digests fit the 32-byte slot and
-version 5 when any reference digest needs a suffix. The primary record covers the entire image file,
-has prefix length zero and is independent. Empty legacy updates also have
-prefix length zero. A nonempty version 4 or 5 nested record has a positive prefix
-length. The nested offset is computed with checked addition. Other
+Writers emit `IMIJSEQ\x05` with the smallest suffix capacity (`0`, `32`, or
+`96`) that covers every reference digest in the sequence. The primary record
+covers the entire image file, has prefix length zero and is independent. Empty
+legacy updates also have prefix length zero. Every nonempty nested record has
+a positive prefix length. The nested offset is computed with checked addition. Other
 nonempty ranges must lie within that file. Empty records require an earlier
 reference and zero length. Reference hashes require a reference; every reference
 ordinal is strictly smaller than the item's ordinal. These conditions reject
@@ -141,10 +141,9 @@ decoded reference. It fails when the caller disables checksum verification
 or a declared cSUM cannot be verified. These checks cover the selected spans
 and rasters. Full archive blob digest verification remains a separate operation.
 The selected nested file immediately follows its own `fRAM` controls. Their
-prefix is capped at 64 KiB by the selective reader. In versions 4 and 5 the absolute
-offset skips ancillary chunks between items. A version 3 index uses the
-previous nested extent's end or the primary end and consequently needs
-adjacent items. The prefix length ends before the nested file. The reader
+prefix is capped at 64 KiB by the selective reader. The explicit `fRAM` offset
+skips ancillary chunks between items in a single record read without fetching
+preceding records. The prefix length ends before the nested file. The reader
 can inspect its pre-DATA metadata separately, without fetching its whole head.
 
 ## Optional flat pyramid catalog (`IMIJPAT\x01`)

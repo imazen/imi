@@ -10,11 +10,6 @@ pub(crate) const PACKED_PAGE: u8 = 8;
 /// Version 2 footer: fixed 32-byte digest slots and the algorithm id.
 pub(crate) const FOOTER: usize = 136;
 pub(crate) const MAGIC: &[u8; 8] = b"IMIJSET\x02";
-/// Version 1 footer: XXH3-64 digests in u64 fields (read only).
-pub(crate) const FOOTER_V1: usize = 80;
-pub(crate) const MAGIC_V1: &[u8; 8] = b"IMIJSET\x01";
-/// The longest footer any version uses: backward scans read this much.
-pub(crate) const FOOTER_MAX: usize = FOOTER;
 pub(crate) const NONE: u64 = u64::MAX;
 
 pub(crate) fn bad(message: &'static str) -> io::Error {
@@ -431,8 +426,6 @@ pub struct Snapshot {
     pub(crate) generation: u64,
     /// The digest algorithm of this generation's pages and blobs.
     pub(crate) algo: HashAlgorithm,
-    /// The footer's own length (80 for version 1, 136 for version 2).
-    pub(crate) footer_len: usize,
 }
 impl Snapshot {
     pub fn end(&self) -> u64 {
@@ -442,9 +435,9 @@ impl Snapshot {
     pub fn algorithm(&self) -> HashAlgorithm {
         self.algo
     }
-    /// This footer's length in bytes.
+    /// This footer's length in bytes (always 136 for version 2).
     pub fn footer_len(&self) -> u64 {
-        self.footer_len as u64
+        FOOTER as u64
     }
     /// The committed bytes before this footer.
     pub(crate) fn before(&self) -> u64 {
@@ -476,82 +469,34 @@ impl Snapshot {
         debug_assert_eq!(out.len(), FOOTER);
         Ok(out)
     }
-    /// The footer version `bytes` starts with, and its length.
-    pub(crate) fn footer_len_of(bytes: &[u8]) -> Option<usize> {
-        if bytes.starts_with(MAGIC) {
-            Some(FOOTER)
-        } else if bytes.starts_with(MAGIC_V1) {
-            Some(FOOTER_V1)
-        } else {
-            None
-        }
-    }
-    /// The footer that ends a `tail` of committed bytes whose last byte is
-    /// at `end - 1`.
-    pub(crate) fn parse_tail(tail: &[u8], end: u64) -> io::Result<Self> {
-        let mut error = bad("archive footer magic/version");
-        for len in [FOOTER, FOOTER_V1] {
-            if tail.len() >= len && Self::footer_len_of(&tail[tail.len() - len..]) == Some(len) {
-                let at = end
-                    .checked_sub(len as u64)
-                    .ok_or_else(|| bad("footer bounds"))?;
-                match Self::parse(&tail[tail.len() - len..], at) {
-                    Ok(snapshot) => return Ok(snapshot),
-                    Err(candidate_error) => error = candidate_error,
-                }
-            }
-        }
-        // A false prefix at end-136 must not hide a valid v1 footer at end-80.
-        Err(error)
-    }
     pub(crate) fn parse(bytes: &[u8], at: u64) -> io::Result<Self> {
-        let footer_len =
-            Self::footer_len_of(bytes).ok_or_else(|| bad("archive footer magic/version"))?;
-        if bytes.len() != footer_len {
+        if bytes.len() != FOOTER || !bytes.starts_with(MAGIC) {
             return Err(bad("archive footer magic/version"));
         }
         let mut c = Cursor(&bytes[8..]);
         let end = c.fixed()?;
         let previous = c.fixed()?;
         let (root_offset, root_len) = (c.fixed()?, c.fixed()?);
-        let (root_hash, entries, level, generation, algo, checked) = if footer_len == FOOTER_V1 {
-            let root_hash = c.digest(HashAlgorithm::Xxh3_64)?.into();
-            let entries = c.fixed()?;
-            let level = c.fixed()?;
-            let generation = c.fixed()?;
-            let hash = c.digest(HashAlgorithm::Xxh3_64)?;
-            let checked = HashAlgorithm::Xxh3_64.digest(&bytes[..72]) == hash;
-            (
-                root_hash,
-                entries,
-                level,
-                generation,
-                HashAlgorithm::Xxh3_64,
-                checked,
-            )
-        } else {
-            let slot: [u8; Digest::MAX_WIDTH] = c.take(Digest::MAX_WIDTH)?.try_into().unwrap();
-            let entries = c.fixed()?;
-            let level = c.fixed()?;
-            let generation = c.fixed()?;
-            let id = c.take(8)?;
-            let Some(algo) = HashAlgorithm::from_wire(id[0]) else {
-                return Err(io::Error::new(
-                    ErrorKind::Unsupported,
-                    format!(
-                        "archive digest algorithm ID {} is not supported by this build",
-                        id[0]
-                    ),
-                ));
-            };
-            if id[1..] != [0; 7] {
-                return Err(bad("archive footer reserved bytes"));
-            }
-            let root_hash = PageHash::from_slot(algo, slot)?;
-            let hash = c.take(SLOT)?;
-            let checked = slot_matches(hash, algo.digest(&bytes[..FOOTER - SLOT]));
-            (root_hash, entries, level, generation, algo, checked)
+        let slot: [u8; Digest::MAX_WIDTH] = c.take(Digest::MAX_WIDTH)?.try_into().unwrap();
+        let entries = c.fixed()?;
+        let level = c.fixed()?;
+        let generation = c.fixed()?;
+        let id = c.take(8)?;
+        let Some(algo) = HashAlgorithm::from_wire(id[0]) else {
+            return Err(io::Error::new(
+                ErrorKind::Unsupported,
+                format!(
+                    "archive digest algorithm ID {} is not supported by this build",
+                    id[0]
+                ),
+            ));
         };
+        if id[1..] != [0; 7] {
+            return Err(bad("archive footer reserved bytes"));
+        }
+        let root_hash = PageHash::from_slot(algo, slot)?;
+        let hash = c.take(SLOT)?;
+        let checked = slot_matches(hash, algo.digest(&bytes[..FOOTER - SLOT]));
         c.end()?;
         let root = Node {
             max: None,
@@ -562,10 +507,10 @@ impl Snapshot {
             cicp_bounds: None,
             filename_bounds: None,
         };
-        if end != add(at, footer_len as u64)?
+        if end != add(at, FOOTER as u64)?
             || level > 15
             || generation == 0
-            || (previous != NONE && (previous >= at || previous < FOOTER_V1 as u64))
+            || (previous != NONE && (previous >= at || previous < FOOTER as u64))
             || root.len < 4
             || root.len > MAX_PAGE as u64
             || add(root.offset, root.len)? > at
@@ -581,7 +526,6 @@ impl Snapshot {
             level: level as u8,
             generation,
             algo,
-            footer_len,
         })
     }
 }
@@ -644,31 +588,13 @@ pub(crate) fn leaf(entries: &[Entry]) -> Vec<u8> {
         }
     }
     let columns = if extended { 8 } else { 6 };
-    // Kind 3 changes only metadata string coding, not blob or summary bytes.
-    let compressed = (extended && !governed)
-        .then(|| crate::dictionary::compress(&cols[7]))
-        .flatten();
-    let mut candidate = out.clone();
-    candidate[0] = 3;
-    if let Some((metadata, table)) = compressed {
-        for col in cols[..7].iter().chain([&metadata, &table]) {
-            put(&mut candidate, col.len() as u64);
-        }
-        for col in cols[..7].iter().chain([&metadata, &table]) {
-            candidate.extend_from_slice(col);
-        }
-    }
     for col in &cols[..columns] {
         put(&mut out, col.len() as u64);
     }
     for col in &cols[..columns] {
         out.extend_from_slice(col);
     }
-    if candidate.len() > 4 && candidate.len() < out.len() {
-        candidate
-    } else {
-        out
-    }
+    out
 }
 pub(crate) fn page_header(bytes: &[u8], level: u8) -> io::Result<(usize, Cursor<'_>)> {
     let mut c = Cursor(bytes);
@@ -678,9 +604,9 @@ pub(crate) fn page_header(bytes: &[u8], level: u8) -> io::Result<(usize, Cursor<
     if bytes.len() > MAX_PAGE
         || got != level
         || if level == 0 {
-            !matches!(kind, 0 | 2 | 3 | crate::policy::LEAF_KIND)
+            !matches!(kind, 0 | 2 | crate::policy::LEAF_KIND)
         } else {
-            kind != 1 && kind != 4 && kind != 5 && kind != 6
+            kind != 6
         }
         || count > if level == 0 { LEAF } else { FANOUT }
         || (level > 0 && count == 0)
@@ -692,19 +618,9 @@ pub(crate) fn page_header(bytes: &[u8], level: u8) -> io::Result<(usize, Cursor<
 pub(crate) fn entries(bytes: &[u8], at: u64, algo: HashAlgorithm) -> io::Result<Vec<Entry>> {
     let (count, mut c) = page_header(bytes, 0)?;
     let extended = bytes[0] >= 2;
-    let dictionary_coded = bytes[0] == 3;
     let governed = bytes[0] == crate::policy::LEAF_KIND;
     let mut has_governed_entry = false;
-    let mut lengths = vec![
-        0;
-        if dictionary_coded {
-            9
-        } else if extended {
-            8
-        } else {
-            6
-        }
-    ];
+    let mut lengths = vec![0; if extended { 8 } else { 6 }];
     for n in &mut lengths {
         *n = usize::try_from(c.var()?).map_err(|_| bad("column size"))?;
     }
@@ -713,19 +629,6 @@ pub(crate) fn entries(bytes: &[u8], at: u64, algo: HashAlgorithm) -> io::Result<
         cols.push(Cursor(c.take(n)?));
     }
     c.end()?;
-    let dictionary = if dictionary_coded {
-        let dictionary = crate::dictionary::table(cols[8].0)?;
-        cols[8].0 = &[];
-        dictionary
-    } else {
-        Vec::new()
-    };
-    // Expanded column bytes retain the original leaf bound: compression never
-    // permits an unbounded expansion or a larger logical writer leaf.
-    let mut expanded = cols[..if extended { 7 } else { 6 }]
-        .iter()
-        .map(|c| c.0.len())
-        .sum::<usize>();
     let mut out = Vec::with_capacity(count);
     let (mut key, mut offset, mut prior_end) = (0, 0, 0);
     for i in 0..count {
@@ -769,20 +672,7 @@ pub(crate) fn entries(bytes: &[u8], at: u64, algo: HashAlgorithm) -> io::Result<
             summary.image_count = (count != 0).then_some(count);
             let len = usize::try_from(cols[7].var()?).map_err(|_| bad("index metadata size"))?;
             let encoded = cols[7].take(len)?;
-            let raw;
-            let bytes = if dictionary_coded {
-                raw = crate::dictionary::expand(encoded, &dictionary)?;
-                raw.as_slice()
-            } else {
-                encoded
-            };
-            expanded = expanded
-                .checked_add(bytes.len())
-                .ok_or_else(|| bad("expanded leaf size"))?;
-            if expanded > MAX_PAGE {
-                return Err(bad("expanded leaf size"));
-            }
-            crate::metadata::decode(bytes)?
+            crate::metadata::decode(encoded)?
         } else {
             EntryMetadata::default()
         };
@@ -825,15 +715,9 @@ pub(crate) fn children(
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
         let mut n = Node::read(&mut c, algo)?;
-        if bytes[0] >= 4 {
-            n.bounds = Some(Bounds::read(&mut c)?);
-        }
-        if bytes[0] >= 5 {
-            n.cicp_bounds = Some(CicpBounds::read(&mut c)?);
-        }
-        if bytes[0] == 6 {
-            n.filename_bounds = Some(FilenameBounds::read(&mut c)?);
-        }
+        n.bounds = Some(Bounds::read(&mut c)?);
+        n.cicp_bounds = Some(CicpBounds::read(&mut c)?);
+        n.filename_bounds = Some(FilenameBounds::read(&mut c)?);
         if n.len < 4
             || n.len > MAX_PAGE as u64
             || add(n.offset, n.len)? > at
@@ -848,7 +732,7 @@ pub(crate) fn children(
 }
 
 #[cfg(test)]
-mod dictionary_tests {
+mod leaf_tests {
     use super::*;
     use crate::Value;
 
@@ -867,7 +751,7 @@ mod dictionary_tests {
         }
     }
     #[test]
-    fn dictionary_leaf_roundtrips_and_basic_leaf_bytes_stay_unchanged() {
+    fn basic_and_metadata_leaves_roundtrip_and_retired_kind_3_fails_closed() {
         let basic = leaf(&[entry(0, EntryMetadata::default())]);
         let mut expected = vec![0, 0, 1, 0, 1, 1, 1, 1, 16, 6, 0, 0, 1, 0];
         expected.extend_from_slice(&[0; 22]);
@@ -877,14 +761,16 @@ mod dictionary_tests {
         meta.insert("codec-name".into(), Value::Text("zenjpeg".into()));
         let original: Vec<_> = (0..256).map(|key| entry(key, meta.clone())).collect();
         let bytes = leaf(&original);
-        assert_eq!(bytes[0], 3);
+        assert_eq!(bytes[0], 2);
         assert!(bytes.len() <= MAX_PAGE);
         assert_eq!(
             entries(&bytes, 256, HashAlgorithm::Xxh3_128).unwrap(),
             original
         );
-        // A single unique value cannot profit from a page dictionary.
-        assert_eq!(leaf(&original[..1])[0], 2);
+        // Retired dictionary leaf kind 3 fails closed.
+        let mut retired = bytes.clone();
+        retired[0] = 3;
+        assert!(entries(&retired, 256, HashAlgorithm::Xxh3_128).is_err());
     }
 
     #[test]
@@ -915,37 +801,5 @@ mod dictionary_tests {
         assert_eq!(page[0], 2);
         page[0] = LEAF_KIND;
         assert!(entries(&page, 1, algo).is_err());
-    }
-    #[test]
-    fn dictionary_pages_cannot_expand_past_a_logical_leaf() {
-        let mut dictionary = Vec::new();
-        put(&mut dictionary, 1);
-        put(&mut dictionary, 4096);
-        dictionary.extend_from_slice(&vec![b'x'; 4096]);
-        let mut columns: [Vec<u8>; 9] = std::array::from_fn(|_| Vec::new());
-        for i in 0..17 {
-            put(&mut columns[0], u64::from(i != 0));
-            put(&mut columns[1], 0);
-            put(&mut columns[2], 0);
-            put(&mut columns[3], 0);
-            columns[4].extend_from_slice(&[0; 16]);
-            columns[5].extend_from_slice(&[0; 6]);
-            columns[6].extend_from_slice(&[0; 2]);
-            columns[7].extend_from_slice(&[3, 1, 1, 0]); // filename reference, no attributes
-        }
-        columns[8] = dictionary;
-        let mut page = vec![3, 0, 17, 0];
-        for column in &columns {
-            put(&mut page, column.len() as u64);
-        }
-        for column in &columns {
-            page.extend_from_slice(column);
-        }
-        assert_eq!(
-            entries(&page, 0, HashAlgorithm::Xxh3_128)
-                .unwrap_err()
-                .to_string(),
-            "expanded leaf size"
-        );
     }
 }

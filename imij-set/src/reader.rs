@@ -146,7 +146,7 @@ impl<S: ReadAt> Reader<S> {
     pub fn open_with_tail(mut source: S, tail_bytes: u64) -> crate::SetResult<Self> {
         crate::trace_io(|| {
             let len = source.len().map_err(source_error)?;
-            if len < FOOTER_V1 as u64 {
+            if len < FOOTER as u64 {
                 return Err(bad("archive has no committed footer"));
             }
             let want = tail_bytes.max(MAX_PAGE as u64);
@@ -159,7 +159,7 @@ impl<S: ReadAt> Reader<S> {
             source
                 .read_exact_at(start, &mut tail)
                 .map_err(source_error)?;
-            let snapshot = Snapshot::parse_tail(&tail, len)?;
+            let snapshot = Snapshot::parse(&tail[tail.len() - FOOTER..], len - FOOTER as u64)?;
             let mut out = Self {
                 source,
                 snapshot,
@@ -184,19 +184,20 @@ impl<S: ReadAt> Reader<S> {
             let len = source.len().map_err(source_error)?;
             let lower = len.saturating_sub(max_scan_bytes);
             let mut end = len;
-            while end >= FOOTER_V1 as u64 && end > lower {
+            while end >= FOOTER as u64 && end > lower {
                 let start = end.saturating_sub(MAX_PAGE as u64).max(lower);
                 let mut bytes = vec![0; (end - start) as usize];
                 source
                     .read_exact_at(start, &mut bytes)
                     .map_err(source_error)?;
-                for i in (0..=bytes.len().saturating_sub(FOOTER_V1)).rev() {
-                    let Some(footer_len) = bytes.get(i..).and_then(Snapshot::footer_len_of) else {
+                if bytes.len() < FOOTER {
+                    break;
+                }
+                for i in (0..=bytes.len() - FOOTER).rev() {
+                    let footer = &bytes[i..i + FOOTER];
+                    if !footer.starts_with(MAGIC) {
                         continue;
-                    };
-                    let Some(footer) = bytes.get(i..i + footer_len) else {
-                        continue;
-                    };
+                    }
                     if let Ok(snapshot) = Snapshot::parse(footer, start + i as u64) {
                         let root = match read_page(
                             &mut source,
@@ -227,7 +228,7 @@ impl<S: ReadAt> Reader<S> {
                 if start == lower {
                     break;
                 }
-                end = add(start, (FOOTER_MAX - 1) as u64)?;
+                end = add(start, (FOOTER - 1) as u64)?;
             }
             Err(bad("no committed footer in recovery budget"))
         })
@@ -308,15 +309,15 @@ impl<S: ReadAt> Reader<S> {
         if current.previous == NONE {
             return Ok(None);
         }
-        // Each generation selects its own footer grammar. A v2 append can
-        // point to an 80-byte v1 footer, including a very small first segment.
-        let length = current.previous.min(FOOTER_MAX as u64) as usize;
-        let at = current.previous - length as u64;
-        let mut bytes = [0; FOOTER_MAX];
+        let at = current
+            .previous
+            .checked_sub(FOOTER as u64)
+            .ok_or_else(|| bad("archive footer bounds/checksum"))?;
+        let mut bytes = [0; FOOTER];
         self.source
-            .read_exact_at(at, &mut bytes[..length])
+            .read_exact_at(at, &mut bytes)
             .map_err(source_error)?;
-        let prev = Snapshot::parse_tail(&bytes[..length], current.previous)?;
+        let prev = Snapshot::parse(&bytes, at)?;
         if prev.generation.checked_add(1) != Some(current.generation) {
             return Err(bad("generation chain"));
         }
@@ -529,7 +530,7 @@ impl<S: ReadAt> Reader<S> {
             }
             if segment.previous != NONE {
                 budget
-                    .read(segment.previous.min(FOOTER_MAX as u64))
+                    .read(FOOTER as u64)
                     .map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
             }
             match self
@@ -1545,7 +1546,7 @@ mod structural_tests {
 
     // Deliberately invalid index structures, with valid hashes at every layer.
     fn archive(wrong_max: bool, overlap: bool, branch_kind: u8) -> Vec<u8> {
-        assert!([1, 4, 5].contains(&branch_kind));
+        assert!([1, 4, 5, 6].contains(&branch_kind));
         let mut bytes = b"ab".to_vec();
         let mut nodes = Vec::new();
         for i in 0..2u64 {
@@ -1591,6 +1592,10 @@ mod structural_tests {
             if branch_kind >= 5 {
                 CicpBounds { min: 0, max: 0 }.write(&mut branch);
             }
+            if branch_kind == 6 {
+                let key = FilenameBounds::key(Some("legacy.imij"));
+                FilenameBounds { min: key, max: key }.write(&mut branch);
+            }
         }
         let root = Node {
             max: None,
@@ -1610,27 +1615,26 @@ mod structural_tests {
             level: 1,
             generation: 1,
             algo: HashAlgorithm::Xxh3_64,
-            footer_len: FOOTER_V1,
         };
         bytes.extend_from_slice(&footer.encode().unwrap());
         bytes
     }
     #[test]
-    fn full_listing_rejects_wrong_child_max_and_cross_leaf_overlap() {
-        let control = archive(false, false, 1);
+    fn full_listing_rejects_wrong_child_max_cross_leaf_overlap_and_retired_branches() {
+        let control = archive(false, false, 6);
         let mut r = Reader::open(SliceReader::new(&control)).unwrap();
         let mut scan = r.listing().unwrap();
         assert_eq!(scan.next(&mut r).unwrap().unwrap().key(), 1);
         assert_eq!(scan.next(&mut r).unwrap().unwrap().key(), 2);
         assert!(scan.next(&mut r).unwrap().is_none());
 
-        let wrong = archive(true, false, 1);
+        let wrong = archive(true, false, 6);
         let mut r = Reader::open(SliceReader::new(&wrong)).unwrap();
         assert_eq!(
             r.listing().err().unwrap().to_string(),
             "index child maximum differs from contents"
         );
-        let wrong = archive(false, true, 1);
+        let wrong = archive(false, true, 6);
         let mut r = Reader::open(SliceReader::new(&wrong)).unwrap();
         let mut scan = r.listing().unwrap();
         assert_eq!(
@@ -1640,20 +1644,11 @@ mod structural_tests {
         assert!(scan.next(&mut r).is_err());
 
         for branch_kind in [1, 4, 5] {
-            let legacy = archive(false, false, branch_kind);
-            let mut r = Reader::open(SliceReader::new(&legacy)).unwrap();
-            let mut query = r.dimension_listing(0..=0, 0..=0).unwrap();
-            assert_eq!(query.next(&mut r).unwrap().unwrap().key(), 1);
-            assert_eq!(query.next(&mut r).unwrap().unwrap().key(), 2);
-            assert!(query.next(&mut r).unwrap().is_none());
-            let mut query = r.cicp_listing(None).unwrap();
-            assert_eq!(query.next(&mut r).unwrap().unwrap().key(), 1);
-            assert_eq!(query.next(&mut r).unwrap().unwrap().key(), 2);
-            assert!(query.next(&mut r).unwrap().is_none());
-            let mut query = r.filename_listing("legacy.imij").unwrap();
-            assert_eq!(query.next(&mut r).unwrap().unwrap().key(), 1);
-            assert_eq!(query.next(&mut r).unwrap().unwrap().key(), 2);
-            assert!(query.next(&mut r).unwrap().is_none());
+            let retired = archive(false, false, branch_kind);
+            assert!(
+                Reader::open(SliceReader::new(&retired)).is_err(),
+                "retired branch kind {branch_kind} must fail closed"
+            );
         }
     }
     #[test]

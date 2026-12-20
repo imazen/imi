@@ -21,7 +21,6 @@
 
 whereat::define_at_crate_info!(path = "imij-set/");
 
-mod dictionary;
 mod fields;
 mod metadata;
 mod policy;

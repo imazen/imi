@@ -75,10 +75,10 @@ The last 136 bytes of a complete generation contain:
 | 1 + 7 | digest algorithm id, then seven zero bytes |
 | 32 | digest slot of the preceding 104 bytes under that algorithm |
 
-The V4 archive runtime contract is the v2 footer with canonical big-endian
-XXH3 digest bytes. Historical archives written with little-endian XXH3 fields
-require the standalone archive migration tooling before use. The v2 contract
-does not guarantee readability of historical v1 footers.
+The V4 archive runtime contract is the v2 footer (`IMIJSET\x02`, 136 bytes)
+with canonical big-endian XXH3 digest bytes. Historical v1 archives (80-byte
+`IMIJSET\x01` footers) are retired and fail closed on open and recovery; use
+the standalone `imij-migrate` tooling to migrate them.
 
 A footer references only earlier bytes. Previous-generation end positions
 strictly decrease and generation numbers decrease by exactly one. A snapshot
@@ -105,18 +105,21 @@ The parent addresses and verifies the stored page bytes. Branches contain
 
 ### Branch child descriptors
 
-Each child starts with maximum key, stored page offset, and stored page
-length (three u64 values), then the digest of those bytes at its full
-algorithm width. The child level is the parent level minus one. The child
-range ends before the parent. Across every child in a page, the kind selects
-the same cumulative suffix:
+Branch pages use kind 6 exclusively. Each child starts with maximum key,
+stored page offset, and stored page length (three u64 values), then the digest
+of those bytes at its full algorithm width, followed by all three pruning
+bounds (80 bytes per child before digest width):
 
-| Kind | Dimension bounds | CICP bounds | Filename bounds | Bytes per child before digest width |
-|---|---|---|---|---|
-| 1 | — | — | — | 24 |
-| 4 | 4 × u32 | — | — | 40 |
-| 5 | 4 × u32 | 2 × u32 | — | 48 |
-| 6 | 4 × u32 | 2 × u32 | 2 × big-endian u128 | 80 |
+| Field | Bytes | Meaning |
+|---|---:|---|
+| Maximum key, offset, length | 24 | 3 × u64 |
+| Child digest | `algo.width()` | Complete digest of stored child bytes |
+| Dimension bounds | 16 | 4 × u32 (`width_min`, `width_max`, `height_min`, `height_max`) |
+| CICP bounds | 8 | 2 × u32 (`min`, `max`) |
+| Filename bounds | 32 | 2 × big-endian u128 (`min`, `max` 16-byte UTF-8 prefix) |
+
+The child level is the parent level minus one. The child range ends before the
+parent. Historical branch kinds 1, 4, and 5 are retired and fail closed.
 
 Dimension bounds store width min/max, then height min/max, including zero
 for opaque/unknown entries. The CICP key is zero when absent, otherwise one
@@ -126,11 +129,10 @@ filename, right-padded with zeros. Absent filenames have key zero. Filenames
 contain no NUL. A leaf comparison uses the complete filename even when
 prefix keys collide.
 
-New writers use kind 6. Readers support all four kinds. A fetched child
-must match the bounds it advertises for its entries or descendants with
-matching declarations. A query may skip a disjoint child based on the
-branch descriptor. A complete listing validates every page. Writers build
-bottom-up with at most 127 pending child descriptors per level.
+A fetched child must match every bound it advertises for its entries or
+descendants. A query may skip a disjoint child based on the branch descriptor.
+A complete listing validates every page. Writers build bottom-up with at most
+127 pending child descriptors per level.
 
 ### Leaf columns
 
@@ -176,8 +178,8 @@ point lookup verifies the pages it traverses.
 ### Packed index pages
 
 A packed page is byte `08` followed by one [byte pack](../docs/BYTE_PACK.md)
-using method 3. Its output is a complete direct page of kind 0..7, including
-its kind, level and count. Packed pages have no other header or trailer.
+using method 3. Its output is a complete direct page of kind 0, 2, 6, or 7,
+including its kind, level and count. Packed pages have no other header or trailer.
 Both stored length and decoded length are at most 65,536 bytes. The stored
 length includes byte `08`. Recursively packed pages are invalid.
 
@@ -202,10 +204,9 @@ Lookup cost grows with segment count; compaction creates one new sorted segment.
 The format does not require a footer after every tiny blob: batch commits amortize
 footer and index overhead.
 
-Dimension queries walk kind 4/5/6 bounds and scan legacy kind 1 branches. Exact
-CICP queries walk kind 5/6 bounds and scan older kind 1/4 branches. Exact filename
-queries walk kind 6 prefix bounds and scan older kind 1/4/5 branches; every
-candidate checks its full UTF-8 filename. A query for absent CICP uses key zero. Results
+Dimension, exact CICP, and exact filename queries all prune disjoint kind 6
+subtrees using their branch bounds; every filename candidate checks its full
+UTF-8 filename at the leaf. A query for absent CICP uses key zero. Results
 are newest-segment first and ascending by key within each segment, not globally
 key-sorted. For older candidate entries, point lookup checks the latest
 generation before returning them; a newer nonmatching replacement hides an old
@@ -231,26 +232,9 @@ it must not emulate append by rewriting a multi-gigabyte object for each entry.
 Shared entropy/image seeds are a separate opt-in dependency design, not an
 implicit interpretation of these entries. See [ARCHIVE_SEEDS](../docs/ARCHIVE_SEEDS.md).
 
-## Per-leaf string dictionaries
+## Retired leaf kind 3
 
-Kind 3 is a metadata leaf with nine columns. Columns 1–7 are unchanged. Column 8
-has the same per-entry length prefixes and typed metadata grammar, except each
-filename, attribute key and text value replaces its string length with an
-unsigned LEB128 token: even `2*n` means `n` following literal UTF-8 bytes; odd
-`2*i+1` references dictionary index `i`. Byte values remain length-prefixed raw
-bytes. Empty metadata remains a zero-length payload.
-
-Column 9 contains an unsigned LEB128 dictionary count, then length-prefixed UTF-8
-strings in strictly increasing byte order. The count is positive, strings are
-nonempty and at most 16 KiB, and references must be in range. No recursive or
-cross-page references exist. The dictionary borrows from the bounded page.
-Expanded metadata is validated by the same shared item-metadata parser, retaining
-all name, value, ordering and per-entry limits. The sum of expanded metadata
-payload bytes and column 1–7 bytes cannot exceed 64 KiB; a small encoded page
-cannot expand into an unbounded leaf. Normal page checksums cover the dictionary.
-
-Writers retain the previous uncompressed leaf budget and choose kind 3 only when
-the entire serialized page is smaller. Repeated strings are candidates; unique
-strings stay literal. Basic leaves are byte-identical to the previous writer.
-Metadata leaves and dictionary leaves can coexist across appends. Older readers
-reject kind 3. This adds no image-format record ID, feature bit or blob dependency.
+Pre-freeze leaf kind 3 (per-leaf string dictionary) is retired and fails closed.
+[Packed index pages](#packed-index-pages) (kind 8, MinLZ) supersede per-leaf
+string dictionaries across all page columns with smaller indexes and faster
+writes, listings, and point lookups.
