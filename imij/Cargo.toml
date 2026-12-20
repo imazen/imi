@@ -284,3 +284,7 @@ required-features = ["inventory"]
 name = "inventory"
 path = "inventory/tests.rs"
 required-features = ["inventory", "encode"]
+
+[[example]]
+name = "science_raster_study"
+required-features = ["encode", "extended", "std"]
