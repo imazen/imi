@@ -179,7 +179,16 @@ impl RangeArchive {
 
     #[wasm_bindgen(js_name = decodeItem)]
     pub fn decode_item(&mut self, key: u64, ordinal: u64) -> Result<Object, JsError> {
-        let (info, pixels, _) = self.read_item(key, ordinal, false)?;
+        let entry = self.entry(key)?;
+        let limits = item_limits();
+        let (info, pixels) = if indexed(&entry)? {
+            self.reader
+                .decode_indexed_item_verified(&entry, ordinal, 16, MAX_PAYLOAD, &limits, 1)
+                .map_err(js_err)?
+        } else {
+            let (info, pixels, _) = self.buffered_item(&entry, ordinal, &limits)?;
+            (info, pixels)
+        };
         let result = Object::new();
         set_info(&result, &info);
         set(&result, "stride", info.row_bytes() as u32);
@@ -205,9 +214,8 @@ impl RangeArchive {
     #[cfg(feature = "archive-png")]
     #[wasm_bindgen(js_name = exportImage)]
     pub fn export_image(&mut self, key: u64, ordinal: u64) -> Result<Object, JsError> {
-        let (info, pixels, icc) = self.read_item(key, ordinal, true)?;
-        let (extension, bytes) =
-            crate::archive_png::encode_image(&info, &pixels, icc).map_err(js_err)?;
+        let image = self.export_raster(key, Some(ordinal))?;
+        let (extension, bytes) = crate::archive_png::encode_image(&image).map_err(js_err)?;
         let result = Object::new();
         set(&result, "extension", extension);
         set(&result, "bytes", Uint8Array::from(bytes.as_slice()));
@@ -218,58 +226,68 @@ impl RangeArchive {
     #[cfg(feature = "archive-png")]
     #[wasm_bindgen(js_name = exportPng)]
     pub fn export_png(&mut self, key: u64, ordinal: Option<u64>) -> Result<Vec<u8>, JsError> {
-        let (info, pixels, icc) = if let Some(ordinal) = ordinal {
-            self.read_item(key, ordinal, true)?
-        } else {
-            let file = self.read_entry(key, MAX_PAYLOAD)?;
-            let mut limits = imij::Limits::DEFAULT;
-            limits.max_bytes = MAX_PAYLOAD as u64;
-            decode_buffered_item(&file, 0, &limits).map_err(js_err)?
-        };
-        crate::archive_png::encode(&info, &pixels, icc).map_err(js_err)
+        let image = self.export_raster(key, ordinal)?;
+        crate::archive_png::encode(&image).map_err(js_err)
+    }
+}
+
+fn item_limits() -> imij::Limits {
+    let mut limits = imij::Limits::DEFAULT;
+    limits.max_bytes = MAX_PAYLOAD as u64;
+    limits
+}
+
+fn indexed(entry: &Entry) -> Result<bool, JsError> {
+    match SequenceIndexRef::from_metadata(entry.metadata()) {
+        Ok(index) => Ok(index.is_some()),
+        Err(_)
+            if matches!(
+                entry.metadata().attributes().get("imij.sequence-index"),
+                Some(Value::Bytes(bytes)) if bytes.len() == 25 && bytes[0] == 1
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(js_err(error)),
     }
 }
 
 impl RangeArchive {
-    fn read_item(
+    fn buffered_item(
+        &mut self,
+        entry: &Entry,
+        ordinal: u64,
+        limits: &imij::Limits,
+    ) -> Result<DecodedItem, JsError> {
+        let file = self
+            .reader
+            .read_entry_bounded(entry, MAX_PAYLOAD)
+            .map_err(js_err)?;
+        decode_buffered_item(&file, ordinal, limits).map_err(js_err)
+    }
+
+    #[cfg(feature = "archive-png")]
+    fn export_raster(
         &mut self,
         key: u64,
-        ordinal: u64,
-        include_icc: bool,
-    ) -> Result<DecodedItem, JsError> {
+        ordinal: Option<u64>,
+    ) -> Result<imij::codec::DecodedRaster, JsError> {
         let entry = self.entry(key)?;
-        let mut limits = imij::Limits::DEFAULT;
-        limits.max_bytes = MAX_PAYLOAD as u64;
-        let index = match SequenceIndexRef::from_metadata(entry.metadata()) {
-            Ok(index) => index,
-            Err(_)
-                if matches!(
-                    entry.metadata().attributes().get("imij.sequence-index"),
-                    Some(Value::Bytes(bytes)) if bytes.len() == 25 && bytes[0] == 1
-                ) =>
-            {
-                None
-            }
-            Err(error) => return Err(js_err(error)),
-        };
-        let item = if index.is_some() && include_icc {
-            self.reader
-                .decode_indexed_item_verified_with_icc(&entry, ordinal, 16, MAX_PAYLOAD, &limits, 1)
-                .map_err(js_err)?
-        } else if index.is_some() {
-            let (info, pixels) = self
+        let limits = item_limits();
+        if let Some(ordinal) = ordinal
+            && indexed(&entry)?
+        {
+            return self
                 .reader
-                .decode_indexed_item_verified(&entry, ordinal, 16, MAX_PAYLOAD, &limits, 1)
-                .map_err(js_err)?;
-            (info, pixels, None)
-        } else {
-            let file = self
-                .reader
-                .read_entry_bounded(&entry, MAX_PAYLOAD)
-                .map_err(js_err)?;
-            decode_buffered_item(&file, ordinal, &limits).map_err(js_err)?
-        };
-        Ok(item)
+                .decode_indexed_raster(&entry, ordinal, 16, MAX_PAYLOAD, &limits, 1)
+                .map_err(js_err);
+        }
+        let (info, pixels, icc) = self.buffered_item(&entry, ordinal.unwrap_or(0), &limits)?;
+        let mut metadata = imij::Metadata::default();
+        if !info.has_specified_cicp() {
+            metadata.set_icc(icc);
+        }
+        imij::codec::DecodedRaster::from_native(info, pixels, metadata).map_err(js_err)
     }
 
     fn entry(&mut self, key: u64) -> Result<Entry, JsError> {

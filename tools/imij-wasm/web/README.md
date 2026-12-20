@@ -364,8 +364,10 @@ page. The equivalent `await client.exact(asset)` returns `bytes` and, for an
 encoded page, its `extension` (`png` or `imi`). A standalone IMI entry also
 offers **Save first image as PNG** through `client.png(asset)`.
 
-The archive worker uses zenpng for full-width 8- and 16-bit gray, RGB and
-straight RGBA with PNG-compatible color signaling. Sample values are preserved,
+Verified archive reads hand a color-aware Zenpixels view to the image encoder.
+The archive worker uses zenpng for full-width 8- and 16-bit gray and RGB,
+including their straight-alpha forms, with PNG-compatible color signaling.
+Sample values are preserved,
 including RGB at zero alpha. Standard CICP goes into `cICP`. An authoritative
 ICC profile goes into `iCCP`. Layouts requiring native IMI, including floating
 point, narrower significant-bit grids and parametric CICP, use the lossless

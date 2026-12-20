@@ -74,6 +74,92 @@ pub struct DecodedMetadata {
     pub metadata: Metadata,
 }
 
+/// An exact decoded raster with its active Zenpixels format and native IMI description.
+#[derive(Debug)]
+pub struct DecodedRaster {
+    pixels: PixelBuf,
+    native: DecodedMetadata,
+}
+
+impl DecodedRaster {
+    /// Wrap tightly packed native-endian samples after reconstruction. The length and
+    /// format are checked. An aligned allocation is adopted without copying it.
+    /// Native metadata keeps descriptors that cannot be expressed in the pixel format.
+    pub fn from_native(
+        image: ImageInfo,
+        pixels: Vec<u8>,
+        metadata: Metadata,
+    ) -> Result<Self, crate::At<Error>> {
+        Self::wrap(image, pixels, metadata).map_err(|error| error.traced())
+    }
+
+    fn wrap(image: ImageInfo, pixels: Vec<u8>, metadata: Metadata) -> Result<Self, Error> {
+        if image.checked_buffer_len() != Some(pixels.len()) {
+            return Err(Error::InvalidInput("native raster length"));
+        }
+        let format = if image.cicp.matrix_coefficients == 0
+            && !image.parametric_cicp().is_some_and(|params| {
+                params.white_point().is_some() || params.hlg_rendering().is_some()
+            }) {
+            match common_info(&image, &metadata) {
+                Ok((_, format)) => Some(format),
+                Err(Error::Unsupported(_)) => None,
+                Err(error) => return Err(error),
+            }
+        } else {
+            None
+        };
+        let format = match format {
+            Some(format) => format,
+            None => {
+                // Keep unsupported native descriptions as untagged data. The
+                // original channel and color declarations remain in `native`.
+                let count = image.channels.count() as u8;
+                let layout = zenpixels::SampleLayout::try_new(
+                    native_sample_type(image.sample),
+                    zenpixels::ChannelOrder::Generic(count),
+                )
+                .map_err(|_| Error::Unsupported("native raster sample layout"))?;
+                PixelFormat::new(layout, ColorSpace::untagged(count, AlphaMode::None))
+                    .map_err(|_| Error::Unsupported("native raster color layout"))?
+            }
+        };
+        let icc = match format.color() {
+            ColorSpace::Icc { profile, .. }
+            | ColorSpace::Cmyk {
+                icc: Some(profile), ..
+            } => Some(Arc::clone(profile)),
+            _ => metadata.icc().map(Arc::from),
+        };
+        let mut pixels = PixelBuf::from_bytes(pixels, image.width, image.height, format)
+            .map_err(|_| Error::TooLarge)?;
+        let cicp = image.cicp();
+        let cicp = image.has_specified_cicp().then_some(zenpixels::Cicp::new(
+            cicp.color_primaries,
+            cicp.transfer_characteristics,
+            cicp.matrix_coefficients,
+            cicp.full_range,
+        ));
+        if let Some(origin) = zenpixels::ColorOrigin::from_icc_cicp(icc, cicp) {
+            pixels = pixels.with_origin(origin);
+        }
+        Ok(Self {
+            pixels,
+            native: DecodedMetadata { image, metadata },
+        })
+    }
+
+    /// Borrow the exact stored samples with their active color interpretation.
+    pub fn pixels(&self) -> zenpixels::PixelView<'_> {
+        self.pixels.as_view()
+    }
+
+    /// Borrow the source IMI description and metadata for exact native output.
+    pub fn native(&self) -> &DecodedMetadata {
+        &self.native
+    }
+}
+
 /// Reusable primary-image and animation settings, with native admission budgets.
 /// Executors use the serial cancellable session and preserve stored orientation.
 #[derive(Clone, Default)]
@@ -521,6 +607,22 @@ impl Decode for ImageDecoder<'_> {
     }
 }
 
+fn native_sample_type(sample: SampleType) -> zenpixels::SampleType {
+    match sample {
+        SampleType::U8 => zenpixels::SampleType::U8,
+        SampleType::U16 => zenpixels::SampleType::U16,
+        SampleType::F16 => zenpixels::SampleType::F16,
+        SampleType::F32 => zenpixels::SampleType::F32,
+        SampleType::I8 => zenpixels::SampleType::I8,
+        SampleType::I16 => zenpixels::SampleType::I16,
+        SampleType::I32 => zenpixels::SampleType::I32,
+        SampleType::I64 => zenpixels::SampleType::I64,
+        SampleType::U32 => zenpixels::SampleType::U32,
+        SampleType::U64 => zenpixels::SampleType::U64,
+        SampleType::F64 => zenpixels::SampleType::F64,
+    }
+}
+
 fn native_sample_layout(
     channels: crate::Channels,
     sample: SampleType,
@@ -537,33 +639,26 @@ fn native_sample_layout(
         crate::Channels::Oklab => zenpixels::ChannelOrder::Oklab,
         crate::Channels::OklabAlpha => zenpixels::ChannelOrder::OklabA,
         crate::Channels::Cmyk => zenpixels::ChannelOrder::Cmyk,
-        _ => return Err(Error::Unsupported("zencodec pixel channel layout")),
-    };
-    let st = match sample {
-        SampleType::U8 => zenpixels::SampleType::U8,
-        SampleType::U16 => zenpixels::SampleType::U16,
-        SampleType::F16 => zenpixels::SampleType::F16,
-        SampleType::F32 => zenpixels::SampleType::F32,
-        SampleType::I8 => zenpixels::SampleType::I8,
-        SampleType::I16 => zenpixels::SampleType::I16,
-        SampleType::I32 => zenpixels::SampleType::I32,
-        SampleType::I64 => zenpixels::SampleType::I64,
-        SampleType::U32 => zenpixels::SampleType::U32,
-        SampleType::U64 => zenpixels::SampleType::U64,
-        SampleType::F64 => zenpixels::SampleType::F64,
+        crate::Channels::Scalar => zenpixels::ChannelOrder::Generic(1),
+        crate::Channels::Perceptual => zenpixels::ChannelOrder::Perceptual3,
+        crate::Channels::PerceptualAlpha => zenpixels::ChannelOrder::Perceptual4,
     };
     if channels.is_native_model()
         && !matches!(
             (channels, sample),
             (
-                crate::Channels::Oklab | crate::Channels::OklabAlpha,
+                crate::Channels::Oklab
+                    | crate::Channels::OklabAlpha
+                    | crate::Channels::Perceptual
+                    | crate::Channels::PerceptualAlpha,
                 SampleType::F32
             ) | (crate::Channels::Cmyk, SampleType::U8)
+                | (crate::Channels::Scalar, _)
         )
     {
         return Err(Error::Unsupported("zencodec native model sample type"));
     }
-    zenpixels::SampleLayout::try_new(st, order)
+    zenpixels::SampleLayout::try_new(native_sample_type(sample), order)
         .map_err(|_| Error::Unsupported("zencodec pixel sample layout"))
 }
 
@@ -604,9 +699,34 @@ fn common_color(
             .then_some(zenpixels::hdr::DiffuseWhite::BT2408)
     });
     let icc_arc = metadata.icc.as_deref().map(Arc::from);
+    let params = native.parametric_cicp();
+    let transfer = params
+        .and_then(crate::ParametricCicp::custom_gamma)
+        .and_then(|gamma| zenpixels::Gamma::new(gamma.exponent()))
+        .map(Transfer::Gamma)
+        .or_else(|| Transfer::from_cicp(cicp.transfer_characteristics))
+        .unwrap_or(Transfer::Unknown);
     let format = match native.channels {
         crate::Channels::Oklab | crate::Channels::OklabAlpha => {
             PixelFormat::new(layout, ColorSpace::oklab(alpha))
+        }
+        crate::Channels::Scalar => {
+            PixelFormat::new(layout, ColorSpace::untagged(1, AlphaMode::None))
+        }
+        crate::Channels::Perceptual | crate::Channels::PerceptualAlpha => {
+            use crate::PerceptualSpace as Native;
+            use zenpixels::PerceptualSpace;
+            let space = match params.and_then(crate::ParametricCicp::perceptual_space) {
+                Some(Native::Oklch) => PerceptualSpace::Oklch,
+                Some(Native::CieLab) => PerceptualSpace::CieLab,
+                Some(Native::CieLch) => PerceptualSpace::CieLch,
+                Some(Native::Jzazbz) => PerceptualSpace::Jzazbz,
+                Some(Native::Jzczhz) => PerceptualSpace::Jzczhz,
+                Some(Native::Hsl) => PerceptualSpace::Hsl,
+                Some(Native::Hsv) => PerceptualSpace::Hsv,
+                None => return Err(Error::Corrupt("missing perceptual color descriptor")),
+            };
+            PixelFormat::new(layout, ColorSpace::perceptual(space, alpha))
         }
         crate::Channels::Cmyk => {
             PixelFormat::new(layout, ColorSpace::cmyk(false, alpha, icc_arc.clone()))
@@ -645,23 +765,23 @@ fn common_color(
                 PixelFormat::new(layout, fallback)
             })
         }
-        crate::Channels::Gray | crate::Channels::GrayAlpha => {
-            let transfer =
-                Transfer::from_cicp(cicp.transfer_characteristics).unwrap_or(Transfer::Unknown);
-            PixelFormat::new(
-                layout,
-                ColorSpace::gray(transfer, range, alpha, diffuse_white),
-            )
-        }
+        crate::Channels::Gray | crate::Channels::GrayAlpha => PixelFormat::new(
+            layout,
+            ColorSpace::gray(transfer, range, alpha, diffuse_white),
+        ),
         _ => {
             let primaries =
                 Primaries::from_cicp(cicp.color_primaries).unwrap_or(Primaries::Unknown);
-            let transfer =
-                Transfer::from_cicp(cicp.transfer_characteristics).unwrap_or(Transfer::Unknown);
-            PixelFormat::new(
-                layout,
-                ColorSpace::rgb(primaries, transfer, range, alpha, diffuse_white),
-            )
+            let color = if let Some(custom) =
+                params.and_then(crate::ParametricCicp::custom_primaries)
+            {
+                let primaries = zenpixels::CustomPrimaries::from_s15fixed16(custom.to_s15fixed16())
+                    .ok_or(Error::Unsupported("parametric RGB primaries"))?;
+                ColorSpace::rgb_custom(primaries, transfer, range, alpha, diffuse_white)
+            } else {
+                ColorSpace::rgb(primaries, transfer, range, alpha, diffuse_white)
+            };
+            PixelFormat::new(layout, color)
         }
     }
     .map_err(|_| Error::Unsupported("pixel format color/layout combination"))?;
@@ -732,4 +852,95 @@ fn common_info(
         info.embedded_metadata.xmp = Some(Arc::from(xmp.as_slice()));
     }
     Ok((info, format))
+}
+
+#[cfg(test)]
+mod raster_tests {
+    use super::*;
+    use crate::{Channels, Cicp, ParametricCicp};
+
+    fn rgb_profile() -> Vec<u8> {
+        let mut icc = alloc::vec![0; 132];
+        icc[..4].copy_from_slice(&132u32.to_be_bytes());
+        icc[12..20].copy_from_slice(b"mntrRGB ");
+        icc[36..40].copy_from_slice(b"acsp");
+        icc
+    }
+
+    #[test]
+    fn typed_raster_binds_authoritative_icc_to_the_samples() {
+        let info = ImageInfo::new(1, 1, Channels::Rgb, SampleType::U8).with_cicp(Cicp::UNSPECIFIED);
+        let pixels = alloc::vec![1, 127, 255];
+        let ptr = pixels.as_ptr();
+        let profile = rgb_profile();
+        let image =
+            DecodedRaster::from_native(info, pixels, Metadata::default().with_icc(profile.clone()))
+                .unwrap();
+        let view = image.pixels();
+        let ColorSpace::Icc {
+            profile: active, ..
+        } = view.format().color()
+        else {
+            panic!("missing active ICC");
+        };
+        assert_eq!(active.as_ref(), &profile);
+        assert_eq!(view.origin().unwrap().icc().unwrap(), active);
+        assert_eq!(view.row(0), &[1, 127, 255]);
+        assert_eq!(view.row(0).as_ptr(), ptr);
+    }
+
+    #[test]
+    fn preserves_native_layout_when_shared_format_cannot_label_it() {
+        let info = ImageInfo::new(1, 1, Channels::GrayAlpha, SampleType::U8)
+            .with_alpha_mode(AlphaMode::Undefined);
+        let raster =
+            DecodedRaster::from_native(info.clone(), alloc::vec![1, 255], Metadata::default())
+                .unwrap();
+        assert_eq!(raster.native().image, info);
+        let pixels = raster.pixels();
+        assert_eq!(
+            pixels.format().layout().order(),
+            zenpixels::ChannelOrder::Generic(2)
+        );
+        assert!(matches!(
+            pixels.format().color(),
+            ColorSpace::Untagged { .. }
+        ));
+        assert_eq!(pixels.row(0), &[1, 255]);
+    }
+
+    #[test]
+    fn typed_raster_distinguishes_science_and_parametric_color() {
+        let info = ImageInfo::new(2, 1, Channels::Scalar, SampleType::F64);
+        let bytes: Vec<_> = [0x8000_0000_0000_0000u64, 0x7ff8_0000_0000_1234]
+            .into_iter()
+            .flat_map(u64::to_ne_bytes)
+            .collect();
+        let image = DecodedRaster::from_native(info, bytes.clone(), Metadata::default()).unwrap();
+        let pixels = image.pixels();
+        assert_eq!(
+            pixels.format().layout().sample(),
+            zenpixels::SampleType::F64
+        );
+        assert!(matches!(
+            pixels.format().color(),
+            ColorSpace::Untagged { .. }
+        ));
+        assert_eq!(pixels.row(0), bytes);
+
+        let gamma = ParametricCicp::from_gamma(crate::Gamma::GAMMA_2_2);
+        let info = ImageInfo::new(1, 1, Channels::Rgb, SampleType::U8)
+            .with_cicp(Cicp::UNSPECIFIED)
+            .with_parametric_cicp(gamma);
+        let image =
+            DecodedRaster::from_native(info, alloc::vec![1, 2, 3], Metadata::default()).unwrap();
+        assert_eq!(image.native().image.parametric_cicp(), Some(&gamma));
+        assert!(matches!(
+            image.pixels().format().color(),
+            ColorSpace::Rgb {
+                transfer: Transfer::Gamma(_),
+                ..
+            }
+        ));
+    }
 }
