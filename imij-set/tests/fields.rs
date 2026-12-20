@@ -206,3 +206,16 @@ fn incompatible_bindings_refuse_before_compaction_output() {
     assert!(compact(&mut r, &mut sink).is_err());
     assert!(sink.is_empty());
 }
+
+#[test]
+fn cbor_errors_report_exact_io_kinds() {
+    let err = BlobMetadata::default()
+        .with_cbor("bad", vec![0x61])
+        .unwrap_err();
+    assert_eq!(err.error().kind(), std::io::ErrorKind::InvalidData);
+
+    let err = BlobMetadata::default()
+        .with_cbor("indef", vec![0xff])
+        .unwrap_err();
+    assert_eq!(err.error().kind(), std::io::ErrorKind::Unsupported);
+}

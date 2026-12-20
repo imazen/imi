@@ -505,9 +505,9 @@ fn encode_group_filtered(
                 let row = &pixels[y * stride..][..width * 6];
                 let base = y * width;
                 for (x, b) in row.as_chunks::<6>().0.iter().enumerate() {
-                    let r = u16::from_le_bytes([b[0], b[1]]);
-                    let g = u16::from_le_bytes([b[2], b[3]]);
-                    let bl = u16::from_le_bytes([b[4], b[5]]);
+                    let r = u16::from_ne_bytes([b[0], b[1]]);
+                    let g = u16::from_ne_bytes([b[2], b[3]]);
+                    let bl = u16::from_ne_bytes([b[4], b[5]]);
                     let rg = r.wrapping_sub(g);
                     let bg = bl.wrapping_sub(g);
                     let dg = g.wrapping_sub(prev_g[x]);
@@ -543,10 +543,10 @@ fn encode_group_filtered(
                 let row = &pixels[y * stride..][..width * 8];
                 let base = y * width;
                 for (x, b) in row.as_chunks::<8>().0.iter().enumerate() {
-                    let r = u16::from_le_bytes([b[0], b[1]]);
-                    let g = u16::from_le_bytes([b[2], b[3]]);
-                    let bl = u16::from_le_bytes([b[4], b[5]]);
-                    let a = u16::from_le_bytes([b[6], b[7]]);
+                    let r = u16::from_ne_bytes([b[0], b[1]]);
+                    let g = u16::from_ne_bytes([b[2], b[3]]);
+                    let bl = u16::from_ne_bytes([b[4], b[5]]);
+                    let a = u16::from_ne_bytes([b[6], b[7]]);
                     let rg = r.wrapping_sub(g);
                     let bg = bl.wrapping_sub(g);
                     let dg = g.wrapping_sub(prev_g[x]);
@@ -577,7 +577,7 @@ fn encode_group_filtered(
                 let row = &pixels[y * stride..][..width * 2];
                 let base = y * width;
                 for (x, b) in row.as_chunks::<2>().0.iter().enumerate() {
-                    let v = u16::from_le_bytes([b[0], b[1]]);
+                    let v = u16::from_ne_bytes([b[0], b[1]]);
                     let d = v.wrapping_sub(prev[x]);
                     prev[x] = v;
                     p_hi[base + x] = (d >> 8) as u8;
@@ -589,7 +589,11 @@ fn encode_group_filtered(
         _ => {
             for y in 0..rows {
                 let row = &pixels[y * stride..][..width * bpp];
-                out[y * width * bpp..(y + 1) * width * bpp].copy_from_slice(row);
+                registry::copy_wire_le_row(
+                    &mut out[y * width * bpp..(y + 1) * width * bpp],
+                    row,
+                    sample.bytes(),
+                );
             }
             FILTER_RAW
         }
@@ -1434,9 +1438,9 @@ fn decode_pgd_rgb16(
             pg[x] = g;
             pr[x] = rg;
             pb[x] = bg;
-            let r = rg.wrapping_add(g).to_le_bytes();
-            let gb = g.to_le_bytes();
-            let b = bg.wrapping_add(g).to_le_bytes();
+            let r = rg.wrapping_add(g).to_ne_bytes();
+            let gb = g.to_ne_bytes();
+            let b = bg.wrapping_add(g).to_ne_bytes();
             dst[0] = r[0];
             dst[1] = r[1];
             dst[2] = gb[0];
@@ -1492,10 +1496,10 @@ fn decode_pgd_rgba16(
             pr[x] = rg;
             pb[x] = bg;
             pa[x] = a;
-            let r = rg.wrapping_add(g).to_le_bytes();
-            let gb = g.to_le_bytes();
-            let b = bg.wrapping_add(g).to_le_bytes();
-            let ab = a.to_le_bytes();
+            let r = rg.wrapping_add(g).to_ne_bytes();
+            let gb = g.to_ne_bytes();
+            let b = bg.wrapping_add(g).to_ne_bytes();
+            let ab = a.to_ne_bytes();
             dst[0] = r[0];
             dst[1] = r[1];
             dst[2] = gb[0];
@@ -1533,7 +1537,7 @@ fn decode_split16_gray(
         for (x, dst) in out_row.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let v = prev[x].wrapping_add(u16::from_le_bytes([lo[x], hi[x]]));
             prev[x] = v;
-            let b = v.to_le_bytes();
+            let b = v.to_ne_bytes();
             dst[0] = b[0];
             dst[1] = b[1];
         }

@@ -1133,47 +1133,51 @@ fn zenzstd_023_l12_to_l19_stress_buffers_have_zero_verify_fallbacks() {
 
 #[test]
 fn wide_planes_match_native_words_at_all_vector_tails() {
-    for width in (1..=129usize).chain([255, 256, 257, 1023, 1024, 1025]) {
-        for pitch in [width, 3 * width + 2] {
-            for (nch, sb, sg) in [(3, 2, false), (3, 2, true), (1, 4, false)] {
-                let n = nch * sb;
-                let src = (0..pitch * n)
-                    .map(|i| (i * 37 + i / 7 + i * i / 31) as u8)
-                    .collect::<Vec<_>>();
-                let mut expected = Vec::new();
-                for x in 0..width {
-                    if nch == 1 {
-                        expected.extend_from_slice(
-                            &u32::from_be_bytes(core::array::from_fn(|c| src[c * pitch + x]))
-                                .to_ne_bytes(),
-                        );
-                    } else {
-                        let v: [u16; 3] = core::array::from_fn(|c| {
-                            u16::from_be_bytes([src[c * pitch + x], src[(c + 3) * pitch + x]])
-                        });
-                        let [g, r, b] = v;
-                        for word in if sg {
-                            [g.wrapping_add(r), g, g.wrapping_add(b)]
+    use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
+    let report = for_each_token_permutation(CompileTimePolicy::Warn, |_| {
+        for width in (1..=129usize).chain([255, 256, 257, 1023, 1024, 1025]) {
+            for pitch in [width, 3 * width + 2] {
+                for (nch, sb, sg) in [(3, 2, false), (3, 2, true), (1, 4, false)] {
+                    let n = nch * sb;
+                    let src = (0..pitch * n)
+                        .map(|i| (i * 37 + i / 7 + i * i / 31) as u8)
+                        .collect::<Vec<_>>();
+                    let mut expected = Vec::new();
+                    for x in 0..width {
+                        if nch == 1 {
+                            expected.extend_from_slice(
+                                &u32::from_be_bytes(core::array::from_fn(|c| src[c * pitch + x]))
+                                    .to_ne_bytes(),
+                            );
                         } else {
-                            v
-                        } {
-                            expected.extend_from_slice(&word.to_ne_bytes());
+                            let v: [u16; 3] = core::array::from_fn(|c| {
+                                u16::from_be_bytes([src[c * pitch + x], src[(c + 3) * pitch + x]])
+                            });
+                            let [g, r, b] = v;
+                            for word in if sg {
+                                [g.wrapping_add(r), g, g.wrapping_add(b)]
+                            } else {
+                                v
+                            } {
+                                expected.extend_from_slice(&word.to_ne_bytes());
+                            }
                         }
                     }
+                    let mut dst = vec![0x7a; width * n + 17];
+                    assert!(super::simd::merge_words(
+                        &src,
+                        width,
+                        pitch,
+                        nch,
+                        sb,
+                        sg,
+                        &mut dst[..width * n]
+                    ));
+                    assert_eq!(&dst[..width * n], expected);
+                    assert_eq!(&dst[width * n..], &[0x7a; 17]);
                 }
-                let mut dst = vec![0x7a; width * n + 17];
-                assert!(super::simd::merge_words(
-                    &src,
-                    width,
-                    pitch,
-                    nch,
-                    sb,
-                    sg,
-                    &mut dst[..width * n]
-                ));
-                assert_eq!(&dst[..width * n], expected);
-                assert_eq!(&dst[width * n..], &[0x7a; 17]);
             }
         }
-    }
+    });
+    assert!(report.permutations_run >= 1);
 }

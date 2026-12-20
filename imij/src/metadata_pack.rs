@@ -121,16 +121,44 @@ impl MinlzPacker {
     }
 }
 
+/// A reusable decoder for independent MinLZ byte records.
+///
+/// Retains SIMD stream scratch across calls so repeated packed-record reads
+/// allocate only the returned output buffer.
+#[derive(Default)]
+pub struct MinlzUnpacker {
+    decoder: minlz::Decoder,
+}
+
+impl MinlzUnpacker {
+    /// Create an empty reusable MinLZ byte-pack decoder.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Expand one complete MinLZ byte pack under `max_len`, reusing internal
+    /// decoder scratch across calls.
+    pub fn unpack(&mut self, bytes: &[u8], max_len: usize) -> Result<Vec<u8>, At<Error>> {
+        unpack_minlz_with(&mut self.decoder, bytes, max_len).map_err(Error::traced)
+    }
+}
+
 /// Expand a complete MinLZ byte pack under the enclosing record's decoded limit.
 ///
 /// The outer and block lengths must agree before output allocation. This
 /// entry point admits the MinLZ method assigned to packed archive pages.
+/// Prefer [`MinlzUnpacker`] when unpacking multiple records.
 pub fn unpack_minlz(bytes: &[u8], max_len: usize) -> Result<Vec<u8>, At<Error>> {
-    unpack_minlz_inner(bytes, max_len).map_err(Error::traced)
+    MinlzUnpacker::default().unpack(bytes, max_len)
 }
 
-fn unpack_minlz_inner(bytes: &[u8], max_len: usize) -> Result<Vec<u8>, Error> {
-    let (method, expected, pos) = unpack_header(bytes, Profile::Minlz)?;
+fn unpack_minlz_with(
+    decoder: &mut minlz::Decoder,
+    bytes: &[u8],
+    max_len: usize,
+) -> Result<Vec<u8>, Error> {
+    let (_, expected, pos) = unpack_header(bytes, Profile::Minlz)?;
     if expected > max_len || expected > minlz::MAX_BLOCK_SIZE {
         return Err(Error::TooLarge);
     }
@@ -138,7 +166,14 @@ fn unpack_minlz_inner(bytes: &[u8], max_len: usize) -> Result<Vec<u8>, Error> {
     if minlz::decoded_len(block).map_err(minlz_error)? != expected {
         return Err(Error::Corrupt("MinLZ byte pack length mismatch"));
     }
-    expand_block(method, expected, block)
+    let mut out = Vec::new();
+    out.try_reserve_exact(expected)
+        .map_err(|_| Error::TooLarge)?;
+    out.resize(expected, 0);
+    if decoder.decode_into(&mut out, block).map_err(minlz_error)? != expected {
+        return Err(Error::Corrupt("MinLZ byte pack output mismatch"));
+    }
+    Ok(out)
 }
 
 fn minlz_error(error: minlz::Error) -> Error {
@@ -480,16 +515,6 @@ fn expand_block(method: u8, expected: usize, block: &[u8]) -> Result<Vec<u8>, Er
                 .map_err(|_| Error::Corrupt("metadata pack zstd decode"))?;
             if outcome.input_consumed() != block.len() || outcome.output_written() != expected {
                 return Err(Error::Corrupt("metadata pack zstd output mismatch"));
-            }
-        }
-        MODE_MINLZ => {
-            out.resize(expected, 0);
-            if minlz::Decoder::new()
-                .decode_into(&mut out, block)
-                .map_err(minlz_error)?
-                != expected
-            {
-                return Err(Error::Corrupt("MinLZ byte pack output mismatch"));
             }
         }
         _ => return Err(Error::Unsupported("metadata pack method")),
@@ -949,5 +974,36 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn minlz_unpacker_reuses_simd_scratch_across_records() {
+        let mut payload = Vec::with_capacity(64 * 1024);
+        for i in 0..2048u32 {
+            payload.extend_from_slice(b"imij-set/page/entry-key-");
+            payload.extend_from_slice(&i.to_le_bytes());
+            payload.extend_from_slice(b":payload-value;");
+        }
+        let mut packer = MinlzPacker::default();
+        let packed = packer.pack(&payload).unwrap().unwrap();
+        assert_eq!(packed[0], MODE_MINLZ, "expected MinLZ record");
+
+        let mut unpacker = MinlzUnpacker::new();
+        let first = unpacker.unpack(&packed, payload.len()).unwrap();
+        assert_eq!(first, payload);
+
+        let stats = allocation_counter::measure(|| {
+            let second = unpacker.unpack(&packed, payload.len()).unwrap();
+            assert_eq!(second, payload);
+        });
+        assert_eq!(
+            stats.count_total, 1,
+            "expected only the single output Vec allocation on warm MinlzUnpacker, got {stats:?}"
+        );
+        assert_eq!(
+            stats.bytes_total as usize,
+            payload.len(),
+            "expected warm MinlzUnpacker to allocate only the output buffer, got {stats:?}"
+        );
     }
 }

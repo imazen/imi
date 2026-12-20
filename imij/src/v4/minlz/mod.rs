@@ -16,6 +16,7 @@ pub(crate) mod pivco;
 mod simd_decode;
 mod simd_exec;
 
+#[cfg(feature = "encode")]
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::fmt;
@@ -312,7 +313,7 @@ pub fn decoded_len(src: &[u8]) -> Result<usize, Error> {
 /// Reusable pure-safe MinLZ v1.1 decoder (zero heap allocations for Classic/Literal blocks;
 /// lazily allocates SIMD stream scratch once on first SIMD block).
 pub struct Decoder {
-    simd: Option<Box<simd_decode::SimdDecoder>>,
+    simd: Vec<simd_decode::SimdDecoder>,
 }
 
 impl Default for Decoder {
@@ -323,7 +324,17 @@ impl Default for Decoder {
 
 impl Decoder {
     pub fn new() -> Self {
-        Self { simd: None }
+        Self { simd: Vec::new() }
+    }
+
+    fn simd_decoder(&mut self) -> Result<&mut simd_decode::SimdDecoder, Error> {
+        if self.simd.is_empty() {
+            self.simd
+                .try_reserve_exact(1)
+                .map_err(|_| Error::TooLarge)?;
+            self.simd.push(simd_decode::SimdDecoder::new());
+        }
+        Ok(&mut self.simd[0])
     }
 
     pub fn active_tier(&self) -> &'static str {
@@ -344,11 +355,15 @@ impl Decoder {
         match hdr {
             Header::Literal(lits) => {
                 dst.clear();
+                dst.try_reserve_exact(lits.len())
+                    .map_err(|_| Error::TooLarge)?;
                 dst.extend_from_slice(lits);
                 Ok(())
             }
             Header::Classic { body, dlen } => {
                 if dst.len() < dlen {
+                    dst.try_reserve_exact(dlen - dst.len())
+                        .map_err(|_| Error::TooLarge)?;
                     dst.resize(dlen, 0);
                 } else {
                     dst.truncate(dlen);
@@ -361,16 +376,16 @@ impl Decoder {
             }
             Header::Simd { block, size } => {
                 if dst.len() < size {
+                    dst.try_reserve_exact(size - dst.len())
+                        .map_err(|_| Error::TooLarge)?;
                     dst.resize(size, 0);
                 } else {
                     dst.truncate(size);
                 }
-                let simd = self
-                    .simd
-                    .get_or_insert_with(|| Box::new(simd_decode::SimdDecoder::new()));
-                if simd.decode(&mut dst[..size], block).is_none() {
+                let simd = self.simd_decoder()?;
+                if let Err(e) = simd.decode(&mut dst[..size], block) {
                     dst.clear();
-                    return Err(Error::Corrupt("invalid SIMD block"));
+                    return Err(e);
                 }
                 Ok(())
             }
@@ -399,11 +414,8 @@ impl Decoder {
                 if dst.len() < size {
                     return Err(Error::Corrupt("output slice too short"));
                 }
-                let simd = self
-                    .simd
-                    .get_or_insert_with(|| Box::new(simd_decode::SimdDecoder::new()));
-                simd.decode(&mut dst[..size], block)
-                    .ok_or(Error::Corrupt("invalid SIMD block"))?;
+                let simd = self.simd_decoder()?;
+                simd.decode(&mut dst[..size], block)?;
                 Ok(size)
             }
         }

@@ -117,6 +117,15 @@ pub struct Reader<S> {
     limits: Limits,
     index_cache: VecDeque<CachedIndex>,
     index_cache_bytes: usize,
+    unpacker: imij::byte_pack::MinlzUnpacker,
+}
+
+fn cached_index_slice(index_cache: &VecDeque<CachedIndex>, node: Node) -> Option<&[u8]> {
+    index_cache.iter().find_map(|range| {
+        let start = usize::try_from(node.offset.checked_sub(range.offset)?).ok()?;
+        let end = start.checked_add(usize::try_from(node.len).ok()?)?;
+        range.bytes.get(start..end)
+    })
 }
 
 // Retain fetched buffers, including merged batches, without copying raw pages.
@@ -161,6 +170,7 @@ impl<S: ReadAt> Reader<S> {
                 limits: Limits::default(),
                 index_cache: VecDeque::new(),
                 index_cache_bytes: 0,
+                unpacker: imij::byte_pack::MinlzUnpacker::new(),
             };
             out.page(&out.snapshot.clone(), out.snapshot.root, out.snapshot.level)?;
             Ok(out)
@@ -170,6 +180,7 @@ impl<S: ReadAt> Reader<S> {
     /// No old bytes are changed. Callers may increase the budget or retain a known snapshot.
     pub fn recover(mut source: S, max_scan_bytes: u64) -> crate::SetResult<Self> {
         crate::trace_io(|| {
+            let mut unpacker = imij::byte_pack::MinlzUnpacker::new();
             let len = source.len().map_err(source_error)?;
             let lower = len.saturating_sub(max_scan_bytes);
             let mut end = len;
@@ -189,6 +200,7 @@ impl<S: ReadAt> Reader<S> {
                     if let Ok(snapshot) = Snapshot::parse(footer, start + i as u64) {
                         let root = match read_page(
                             &mut source,
+                            &mut unpacker,
                             &snapshot,
                             snapshot.root,
                             snapshot.level,
@@ -208,6 +220,7 @@ impl<S: ReadAt> Reader<S> {
                             limits: Limits::default(),
                             index_cache: VecDeque::new(),
                             index_cache_bytes: 0,
+                            unpacker,
                         });
                     }
                 }
@@ -230,11 +243,7 @@ impl<S: ReadAt> Reader<S> {
         self.source
     }
     fn cached_index(&self, node: Node) -> Option<&[u8]> {
-        self.index_cache.iter().find_map(|range| {
-            let start = usize::try_from(node.offset.checked_sub(range.offset)?).ok()?;
-            let end = start.checked_add(usize::try_from(node.len).ok()?)?;
-            range.bytes.get(start..end)
-        })
+        cached_index_slice(&self.index_cache, node)
     }
     fn touch_index(&mut self, node: Node) {
         let Some(i) = self.index_cache.iter().position(|range| {
@@ -275,13 +284,22 @@ impl<S: ReadAt> Reader<S> {
                 level,
                 segment.before(),
                 segment.algo,
+                &mut self.unpacker,
             )
-        } else if let Some(bytes) = self.cached_index(node) {
-            let page = validate_page(bytes, node, level, segment.before(), segment.algo)?;
+        } else if let Some(bytes) = cached_index_slice(&self.index_cache, node) {
+            let page = validate_page(
+                bytes,
+                node,
+                level,
+                segment.before(),
+                segment.algo,
+                &mut self.unpacker,
+            )?;
             self.touch_index(node);
             Ok(page)
         } else {
-            let (bytes, page) = read_page(&mut self.source, segment, node, level)?;
+            let (bytes, page) =
+                read_page(&mut self.source, &mut self.unpacker, segment, node, level)?;
             self.retain_index(node.offset, bytes)?;
             Ok(page)
         }
@@ -628,7 +646,7 @@ impl<S: ReadAt> Reader<S> {
             let bytes = if node.offset >= self.tail_start && end <= tail_end {
                 let o = (node.offset - self.tail_start) as usize;
                 &self.tail[o..o + node.len as usize]
-            } else if let Some(bytes) = self.cached_index(*node) {
+            } else if let Some(bytes) = cached_index_slice(&self.index_cache, *node) {
                 bytes
             } else {
                 let i = runs
@@ -645,7 +663,14 @@ impl<S: ReadAt> Reader<S> {
                 &bufs[i][o..o + node.len as usize]
             };
             // Parse directly from the merged range, without a second raw-page buffer.
-            let page = validate_page(bytes, *node, level, before, segment.algo)?;
+            let page = validate_page(
+                bytes,
+                *node,
+                level,
+                before,
+                segment.algo,
+                &mut self.unpacker,
+            )?;
             visit(*node, page)?;
         }
         // All requested bindings validate before any buffer can be evicted.
@@ -1040,6 +1065,7 @@ fn validate_page(
     level: u8,
     before: u64,
     algo: HashAlgorithm,
+    unpacker: &mut imij::byte_pack::MinlzUnpacker,
 ) -> io::Result<Page> {
     if node.len < 4
         || node.len > MAX_PAGE as u64
@@ -1051,7 +1077,8 @@ fn validate_page(
     }
     let expanded;
     let bytes = if bytes[0] == PACKED_PAGE {
-        expanded = imij::byte_pack::unpack_minlz(&bytes[1..], MAX_PAGE)
+        expanded = unpacker
+            .unpack(&bytes[1..], MAX_PAGE)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         &expanded[..]
     } else {
@@ -1092,6 +1119,7 @@ fn validate_page(
 }
 fn read_page<S: ReadAt>(
     source: &mut S,
+    unpacker: &mut imij::byte_pack::MinlzUnpacker,
     snapshot: &Snapshot,
     node: Node,
     level: u8,
@@ -1104,7 +1132,14 @@ fn read_page<S: ReadAt>(
     source
         .read_exact_at(node.offset, &mut bytes)
         .map_err(source_error)?;
-    let page = validate_page(&bytes, node, level, snapshot.before(), snapshot.algo)?;
+    let page = validate_page(
+        &bytes,
+        node,
+        level,
+        snapshot.before(),
+        snapshot.algo,
+        unpacker,
+    )?;
     Ok((bytes, page))
 }
 
@@ -1467,6 +1502,7 @@ mod structural_tests {
                 level,
                 MAX_PAGE as u64,
                 algorithm,
+                &mut imij::byte_pack::MinlzUnpacker::new(),
             )
         };
         let entries = (0..256)
@@ -1653,7 +1689,8 @@ mod structural_tests {
                 node,
                 0,
                 node.offset + node.len,
-                HashAlgorithm::Xxh3_64
+                HashAlgorithm::Xxh3_64,
+                &mut imij::byte_pack::MinlzUnpacker::new(),
             )
             .unwrap_err()
             .to_string(),
@@ -1691,7 +1728,8 @@ mod structural_tests {
                 node,
                 0,
                 node.offset + node.len,
-                HashAlgorithm::Xxh3_64
+                HashAlgorithm::Xxh3_64,
+                &mut imij::byte_pack::MinlzUnpacker::new(),
             )
             .unwrap_err()
             .to_string(),

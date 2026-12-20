@@ -596,7 +596,7 @@ fn planar_row_u16<const P: usize, const SUBGREEN: bool>(
     planar_row_u16_tail::<P, SUBGREEN>(hi, lo, modes, prev, dst, 0, [0; P], xor_mask);
 }
 
-/// Writes pixel `x` (little-endian) from the reconstructed plane samples `v`.
+/// Writes pixel `x` (native-endian) from the reconstructed plane samples `v`.
 #[inline(always)]
 fn put_px16<const P: usize, const SUBGREEN: bool>(
     dst: &mut [u8],
@@ -607,15 +607,15 @@ fn put_px16<const P: usize, const SUBGREEN: bool>(
     let px = &mut dst[x * 2 * P..(x + 1) * 2 * P];
     if SUBGREEN {
         let g = v[0];
-        px[0..2].copy_from_slice(&v[1 % P].wrapping_add(g).to_le_bytes());
-        px[2..4].copy_from_slice(&g.to_le_bytes());
-        px[4..6].copy_from_slice(&v[2 % P].wrapping_add(g).to_le_bytes());
+        px[0..2].copy_from_slice(&v[1 % P].wrapping_add(g).to_ne_bytes());
+        px[2..4].copy_from_slice(&g.to_ne_bytes());
+        px[4..6].copy_from_slice(&v[2 % P].wrapping_add(g).to_ne_bytes());
         if P == 4 {
-            px[6..8].copy_from_slice(&v[3 % P].to_le_bytes());
+            px[6..8].copy_from_slice(&v[3 % P].to_ne_bytes());
         }
     } else {
         for p in 0..P {
-            px[2 * p..2 * p + 2].copy_from_slice(&(v[p] ^ xor_mask).to_le_bytes());
+            px[2 * p..2 * p + 2].copy_from_slice(&(v[p] ^ xor_mask).to_ne_bytes());
         }
     }
 }
@@ -1231,7 +1231,7 @@ pub(crate) fn encode_group_mode(
         let (hi_block, lo_block) = body.split_at_mut(n * planes);
         for y in 0..rows {
             let row = &pixels[y * stride..][..width * channels * 2];
-            let s = |i: usize| u16::from_le_bytes([row[2 * i], row[2 * i + 1]]);
+            let s = |i: usize| u16::from_ne_bytes([row[2 * i], row[2 * i + 1]]);
             for x in 0..width {
                 if subgreen {
                     let base = x * channels;
@@ -1275,8 +1275,8 @@ mod tests {
     fn inverse_row_u16(hi: &[u8], lo: &[u8], prev: &mut [u16], mode: u8) {
         let mut dst = vec![0u8; prev.len() * 2];
         planar_row_u16::<1, false>([hi], [lo], [mode], prev, &mut dst, 0);
-        let le: Vec<u8> = prev.iter().flat_map(|v| v.to_le_bytes()).collect();
-        assert_eq!(dst, le);
+        let ne: Vec<u8> = prev.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        assert_eq!(dst, ne);
     }
 
     /// One-plane row inverse through the fused kernel.
@@ -1506,7 +1506,7 @@ mod tests {
                         want[3 * w + x],
                     ]
                     .iter()
-                    .flat_map(|v| v.to_le_bytes())
+                    .flat_map(|v| v.to_ne_bytes())
                     .collect();
                     assert_eq!(
                         out[8 * x..8 * x + 8],

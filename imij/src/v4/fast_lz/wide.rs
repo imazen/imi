@@ -28,7 +28,7 @@ trait WideWord: Copy {
     const BYTES: usize;
     const ZERO: Self;
     #[cfg(feature = "encode")]
-    fn read_le(src: &[u8]) -> Self;
+    fn read_ne(src: &[u8]) -> Self;
     #[cfg(feature = "encode")]
     fn le_bytes(self) -> [u8; 8];
     #[cfg(feature = "encode")]
@@ -69,8 +69,8 @@ impl WideWord for u32 {
 
     #[cfg(feature = "encode")]
     #[inline]
-    fn read_le(src: &[u8]) -> Self {
-        Self::from_le_bytes(src[..4].try_into().expect("u32 word"))
+    fn read_ne(src: &[u8]) -> Self {
+        Self::from_ne_bytes(src[..4].try_into().expect("u32 word"))
     }
     #[cfg(feature = "encode")]
     #[inline]
@@ -155,8 +155,8 @@ impl WideWord for u64 {
 
     #[cfg(feature = "encode")]
     #[inline]
-    fn read_le(src: &[u8]) -> Self {
-        Self::from_le_bytes(src[..8].try_into().expect("u64 word"))
+    fn read_ne(src: &[u8]) -> Self {
+        Self::from_ne_bytes(src[..8].try_into().expect("u64 word"))
     }
     #[cfg(feature = "encode")]
     #[inline]
@@ -277,7 +277,7 @@ fn forward_ordered_word<W: WideWord>(
             for c in 0..ch {
                 let index = (y * width + x) * ch + c;
                 let pos = (x * ch + c) * W::BYTES;
-                let ord = W::read_le(&row[pos..]).ordered(sample);
+                let ord = W::read_ne(&row[pos..]).ordered(sample);
                 let pred = if x != 0 {
                     west[c]
                 } else if y != 0 {
@@ -413,7 +413,7 @@ fn forward_planar_word<W: WideWord>(
         for x in 0..width {
             for c in 0..ch {
                 let pos = (x * ch + c) * W::BYTES;
-                cur[c * width + x] = W::read_le(&row[pos..]).ordered(sample);
+                cur[c * width + x] = W::read_ne(&row[pos..]).ordered(sample);
             }
         }
         let rowprev = (y != 0).then_some(prev.as_slice());
@@ -721,14 +721,14 @@ mod tests {
                 } else {
                     v as u32
                 };
-                out.extend_from_slice(&bits.to_le_bytes());
+                out.extend_from_slice(&bits.to_ne_bytes());
             } else {
                 let bits = if matches!(sample, SampleType::F64) && i % 5 == 0 {
                     edge64[(i / 5) & 7]
                 } else {
                     v
                 };
-                out.extend_from_slice(&bits.to_le_bytes());
+                out.extend_from_slice(&bits.to_ne_bytes());
             }
         }
         out
@@ -835,9 +835,9 @@ mod tests {
                     let noise = ((x * 7 + y * 11) & 255) as f64 * 0.000_01;
                     let v = 1000.0 + x as f64 * 0.031_25 + y as f64 * 0.5 + noise;
                     if sample == SampleType::F32 {
-                        px.extend_from_slice(&(v as f32).to_bits().to_le_bytes());
+                        px.extend_from_slice(&(v as f32).to_bits().to_ne_bytes());
                     } else {
-                        px.extend_from_slice(&v.to_bits().to_le_bytes());
+                        px.extend_from_slice(&v.to_bits().to_ne_bytes());
                     }
                 }
             }

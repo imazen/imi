@@ -237,7 +237,7 @@ pub(crate) fn ordered_row32<const CH: usize>(
         col0_prev[c] = v;
         acc[c] = v;
         let u = unordered32(v, sample);
-        dst[c * 4..c * 4 + 4].copy_from_slice(&u.to_le_bytes());
+        dst[c * 4..c * 4 + 4].copy_from_slice(&u.to_ne_bytes());
     }
     if n == CH {
         return;
@@ -268,7 +268,7 @@ pub(crate) fn ordered_row64<const CH: usize>(
         col0_prev[c] = v;
         acc[c] = v;
         let u = unordered64(v, sample);
-        dst[c * 8..c * 8 + 8].copy_from_slice(&u.to_le_bytes());
+        dst[c * 8..c * 8 + 8].copy_from_slice(&u.to_ne_bytes());
     }
     if n == CH {
         return;
@@ -434,7 +434,7 @@ mod tests {
             let v = pred.wrapping_add(unzigzag32(z));
             col0[c] = v;
             acc[c] = v;
-            dst[c * 4..c * 4 + 4].copy_from_slice(&unordered32(v, sample).to_le_bytes());
+            dst[c * 4..c * 4 + 4].copy_from_slice(&unordered32(v, sample).to_ne_bytes());
         }
         let n = p[0].len();
         if n > CH {
@@ -464,7 +464,7 @@ mod tests {
             let v = pred.wrapping_add(unzigzag64(z));
             col0[c] = v;
             acc[c] = v;
-            dst[c * 8..c * 8 + 8].copy_from_slice(&unordered64(v, sample).to_le_bytes());
+            dst[c * 8..c * 8 + 8].copy_from_slice(&unordered64(v, sample).to_ne_bytes());
         }
         let n = p[0].len();
         if n > CH {

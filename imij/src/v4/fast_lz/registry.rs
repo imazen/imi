@@ -95,6 +95,16 @@ pub(crate) type InverseFn = fn(
     check_row: &mut dyn FnMut() -> Result<(), Error>,
 ) -> Result<(), Error>;
 
+/// Which `FilterScratch` buffer family an inverse filter uses.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScratchKind {
+    None,
+    /// Byte-plane ring (`FilterScratch::prev8`), regardless of sample width.
+    Bytes,
+    /// Sample-word ring (`prev8`, `prev16`, `prev32`, or `prev64` matching `sample.bytes()`).
+    SampleWord,
+}
+
 /// One registered reversible byte transform.
 #[derive(Clone, Copy)]
 pub(crate) struct FilterSpec {
@@ -103,8 +113,8 @@ pub(crate) struct FilterSpec {
     pub(crate) id: u8,
     /// Whether this filter requires an inter-frame reference (`inter == true`).
     pub(crate) inter_only: bool,
-    /// Whether the inverse filter uses word-width row scratch in `FilterScratch`.
-    pub(crate) uses_row_scratch: bool,
+    /// Which `FilterScratch` row buffer this inverse filter uses.
+    pub(crate) scratch: ScratchKind,
     /// Exact `Channels` discriminants admitted by this filter, as a bitset.
     pub(crate) channels: u16,
     /// Exact `SampleType` discriminants admitted by this filter, as a bitset.
@@ -165,10 +175,10 @@ impl FilterSpec {
         if raw.len() != exact {
             return Err(BAD_FAST_LZ);
         }
-        scratch.select_word_width(if self.uses_row_scratch {
-            sample.bytes()
-        } else {
-            0
+        scratch.select_word_width(match self.scratch {
+            ScratchKind::None => 0,
+            ScratchKind::Bytes => 1,
+            ScratchKind::SampleWord => sample.bytes(),
         });
         (self.inverse)(
             raw, width, rows, channels, sample, output, stride, scratch, check_row,
@@ -245,6 +255,27 @@ fn shared_row_len(
         .checked_add(super::super::planar_pred::pred_bytes(1, rows))
 }
 
+/// Copies one raster row between native-endian memory and little-endian wire
+/// byte order (`FILTER_RAW`). Zero-cost `copy_from_slice` on little-endian
+/// targets or 1-byte samples.
+#[inline]
+pub(super) fn copy_wire_le_row(dst: &mut [u8], src: &[u8], sample_bytes: usize) {
+    #[cfg(target_endian = "big")]
+    if sample_bytes > 1 {
+        for (d, s) in dst
+            .chunks_exact_mut(sample_bytes)
+            .zip(src.chunks_exact(sample_bytes))
+        {
+            for (db, &sb) in d.iter_mut().zip(s.iter().rev()) {
+                *db = sb;
+            }
+        }
+        return;
+    }
+    let _ = sample_bytes;
+    dst.copy_from_slice(src);
+}
+
 #[cfg(feature = "encode")]
 #[allow(clippy::too_many_arguments)]
 fn forward_raw(
@@ -269,7 +300,11 @@ fn forward_raw(
     }
     out.resize(len, 0);
     for y in 0..rows {
-        out[y * row_bytes..(y + 1) * row_bytes].copy_from_slice(&pixels[y * stride..][..row_bytes]);
+        copy_wire_le_row(
+            &mut out[y * row_bytes..(y + 1) * row_bytes],
+            &pixels[y * stride..][..row_bytes],
+            sample.bytes(),
+        );
     }
     Ok(())
 }
@@ -312,7 +347,11 @@ fn inverse_raw(
     let row_bytes = width * channels.count() * sample.bytes();
     for y in 0..rows {
         check_row()?;
-        output[y * stride..][..row_bytes].copy_from_slice(&raw[y * row_bytes..(y + 1) * row_bytes]);
+        copy_wire_le_row(
+            &mut output[y * stride..][..row_bytes],
+            &raw[y * row_bytes..(y + 1) * row_bytes],
+            sample.bytes(),
+        );
     }
     Ok(())
 }
@@ -455,7 +494,7 @@ macro_rules! spec {
             spec: FilterSpec {
                 id: $id,
                 inter_only: false,
-                uses_row_scratch: $scratch,
+                scratch: $scratch,
                 channels: $ch,
                 samples: $sample,
                 max_bpp: 0,
@@ -475,7 +514,7 @@ macro_rules! spec_fixed {
     ($id:expr, $ch:expr, $sample:expr, $len:ident, $inverse:ident, $planar:expr) => {
         spec!(
             $id,
-            true,
+            ScratchKind::SampleWord,
             $ch,
             $sample,
             $planar,
@@ -591,10 +630,10 @@ fn inverse_temp_span8_delta_reg(
 }
 
 macro_rules! row_filter {
-    ($id:ident, $ch:expr,$sample:expr,$len:ident) => {
+    ($id:ident, $scratch:expr, $ch:expr, $sample:expr, $len:ident) => {
         spec!(
             $id,
-            true,
+            $scratch,
             $ch,
             $sample,
             false,
@@ -610,7 +649,7 @@ macro_rules! row_filter {
 const ENTRIES: &[Entry] = &[
     spec!(
         FILTER_RAW,
-        false,
+        ScratchKind::None,
         CH_ALL,
         S_FAST_LZ,
         false,
@@ -650,18 +689,48 @@ const ENTRIES: &[Entry] = &[
         inverse_planar,
         true
     ),
-    row_filter!(SG_SUB, CH_3, S_1B, pixel_len),
-    row_filter!(SG_PLANES, CH_3_4, S_1B, shared_row_len),
-    row_filter!(SG_PLANES_MED, CH_3, S_1B, shared_row_len),
-    row_filter!(PACKED_MED, CH_3, S_1B, shared_row_len),
-    row_filter!(PACKED_SG_MED, CH_3, S_1B, shared_row_len),
-    row_filter!(BYTE_PLANES, CH_ALL, S_FAST_LZ & !S_1B, pixel_len),
-    row_filter!(MIX_PLANES, CH_ALL, S_FAST_LZ, shared_row_len),
-    row_filter!(SG16_PLANES, CH_3_4, S_2B, shared_row_len),
+    row_filter!(SG_SUB, ScratchKind::Bytes, CH_3, S_1B, pixel_len),
+    row_filter!(SG_PLANES, ScratchKind::Bytes, CH_3_4, S_1B, shared_row_len),
+    row_filter!(
+        SG_PLANES_MED,
+        ScratchKind::Bytes,
+        CH_3,
+        S_1B,
+        shared_row_len
+    ),
+    row_filter!(PACKED_MED, ScratchKind::Bytes, CH_3, S_1B, shared_row_len),
+    row_filter!(
+        PACKED_SG_MED,
+        ScratchKind::Bytes,
+        CH_3,
+        S_1B,
+        shared_row_len
+    ),
+    row_filter!(
+        BYTE_PLANES,
+        ScratchKind::None,
+        CH_ALL,
+        S_FAST_LZ & !S_1B,
+        pixel_len
+    ),
+    row_filter!(
+        MIX_PLANES,
+        ScratchKind::Bytes,
+        CH_ALL,
+        S_FAST_LZ,
+        shared_row_len
+    ),
+    row_filter!(
+        SG16_PLANES,
+        ScratchKind::Bytes,
+        CH_3_4,
+        S_2B,
+        shared_row_len
+    ),
     #[cfg(feature = "extended")]
     spec!(
         FILTER_ORDERED_WIDE,
-        false,
+        ScratchKind::None,
         CH_ALL,
         S_WIDE,
         false,
@@ -672,7 +741,7 @@ const ENTRIES: &[Entry] = &[
     #[cfg(feature = "extended")]
     spec!(
         FILTER_PLANAR_WIDE,
-        true,
+        ScratchKind::SampleWord,
         CH_ALL,
         S_WIDE,
         true,
@@ -684,7 +753,7 @@ const ENTRIES: &[Entry] = &[
         spec: FilterSpec {
             id: FILTER_ROWMIX,
             inter_only: false,
-            uses_row_scratch: true,
+            scratch: ScratchKind::Bytes,
             channels: CH_3_4,
             samples: S_1B,
             max_bpp: 0,
@@ -701,7 +770,7 @@ const ENTRIES: &[Entry] = &[
         spec: FilterSpec {
             id: FILTER_ROWMIX_SG,
             inter_only: false,
-            uses_row_scratch: true,
+            scratch: ScratchKind::Bytes,
             channels: CH_3_4,
             samples: S_1B,
             max_bpp: 0,
@@ -718,7 +787,7 @@ const ENTRIES: &[Entry] = &[
         spec: FilterSpec {
             id: FILTER_PALETTE,
             inter_only: false,
-            uses_row_scratch: false,
+            scratch: ScratchKind::None,
             channels: CH_3,
             samples: S_1B,
             max_bpp: 0,
@@ -733,7 +802,7 @@ const ENTRIES: &[Entry] = &[
     },
     spec!(
         FILTER_PLANAR_PLAIN,
-        true,
+        ScratchKind::SampleWord,
         CH_ALL,
         S_NARROW,
         true,
@@ -743,7 +812,7 @@ const ENTRIES: &[Entry] = &[
     ),
     spec!(
         FILTER_RAW_PLANES,
-        false,
+        ScratchKind::None,
         CH_MULTI,
         S_1B,
         false,
@@ -755,7 +824,7 @@ const ENTRIES: &[Entry] = &[
         spec: FilterSpec {
             id: FILTER_OPAQUE_RGBA_RGB,
             inter_only: false,
-            uses_row_scratch: true,
+            scratch: ScratchKind::Bytes,
             channels: CH_4_ALPHA,
             samples: S_U8,
             max_bpp: 0,
@@ -772,7 +841,7 @@ const ENTRIES: &[Entry] = &[
         spec: FilterSpec {
             id: FILTER_PALETTE_ROWMIX,
             inter_only: false,
-            uses_row_scratch: true,
+            scratch: ScratchKind::Bytes,
             channels: CH_3_4,
             samples: S_1B,
             max_bpp: 0,
@@ -789,7 +858,7 @@ const ENTRIES: &[Entry] = &[
         spec: FilterSpec {
             id: FILTER_SPAN8_SKIP,
             inter_only: false,
-            uses_row_scratch: false,
+            scratch: ScratchKind::None,
             channels: CH_ALL,
             samples: S_FAST_LZ,
             max_bpp: 4,
@@ -806,7 +875,7 @@ const ENTRIES: &[Entry] = &[
         spec: FilterSpec {
             id: FILTER_TEMP_SUB,
             inter_only: true,
-            uses_row_scratch: false,
+            scratch: ScratchKind::None,
             channels: CH_ALL,
             samples: S_FAST_LZ,
             max_bpp: 0,
@@ -823,7 +892,7 @@ const ENTRIES: &[Entry] = &[
         spec: FilterSpec {
             id: FILTER_TEMP_SUB_SG_PLANAR,
             inter_only: true,
-            uses_row_scratch: false,
+            scratch: ScratchKind::None,
             channels: CH_3_4,
             samples: S_1B,
             max_bpp: 0,
@@ -840,7 +909,7 @@ const ENTRIES: &[Entry] = &[
         spec: FilterSpec {
             id: FILTER_TEMP_SPAN8_UP,
             inter_only: true,
-            uses_row_scratch: false,
+            scratch: ScratchKind::None,
             channels: CH_ALL,
             samples: S_FAST_LZ,
             max_bpp: 4,
@@ -857,7 +926,7 @@ const ENTRIES: &[Entry] = &[
         spec: FilterSpec {
             id: FILTER_TEMP_SPAN8_DELTA,
             inter_only: true,
-            uses_row_scratch: false,
+            scratch: ScratchKind::None,
             channels: CH_ALL,
             samples: S_FAST_LZ,
             max_bpp: 4,
@@ -1326,5 +1395,77 @@ mod tests {
             seen,
             [0, 1, 3, 5, 6, 7, 8, 9, 11, 15, 16, 17, 18, 19, 21, 22]
         );
+    }
+
+    #[test]
+    fn scratch_reuses_byte_ring_without_retaining_stale_word_family() {
+        let (w, h) = (512usize, 64usize);
+        let ch = Channels::Rgb;
+        let st = SampleType::U16;
+        let stride = w * ch.count() * st.bytes();
+        let pixels: Vec<u8> = (0..w * h * ch.count())
+            .flat_map(|i| (((i * 131 + i / 17) as u16) ^ 0x1234).to_ne_bytes())
+            .collect();
+
+        let make_body = |id: u8| {
+            let mut body = Vec::new();
+            lookup(id)
+                .unwrap()
+                .forward(&pixels, stride, w, h, ch, st, &mut body, &how_far::NoPulse)
+                .unwrap();
+            body
+        };
+        let b2 = make_body(FILTER_PGD16);
+        let b11 = make_body(MIX_PLANES);
+        let b12 = make_body(SG16_PLANES);
+        let b10 = make_body(BYTE_PLANES);
+
+        let mut scratch = FilterScratch::default();
+        let mut out = vec![0u8; stride * h];
+        let mut run = |id: u8, body: &[u8], scratch: &mut FilterScratch| {
+            out.fill(0);
+            lookup(id)
+                .unwrap()
+                .reconstruct(
+                    body,
+                    w,
+                    h,
+                    ch,
+                    st,
+                    &mut out,
+                    stride,
+                    scratch,
+                    &mut || Ok(()),
+                )
+                .unwrap();
+            assert_eq!(out, pixels);
+        };
+
+        // Start with word-family PGD16 (`prev16`), then switch to byte-family
+        // SG16_PLANES (`prev8`): `prev16` must be freed, never retained alongside `prev8`.
+        run(FILTER_PGD16, &b2, &mut scratch);
+        assert!(scratch.prev16.capacity() > 0);
+        assert_eq!(scratch.prev8.capacity(), 0);
+
+        run(SG16_PLANES, &b12, &mut scratch);
+        assert!(scratch.prev8.capacity() > 0);
+        assert_eq!(scratch.prev16.capacity(), 0);
+
+        // Repeated byte-family calls (`12 -> 12 -> 11 -> 11`) must reuse `prev8`
+        // with zero allocations.
+        let stats = allocation_counter::measure(|| {
+            run(SG16_PLANES, &b12, &mut scratch);
+            run(MIX_PLANES, &b11, &mut scratch);
+            run(MIX_PLANES, &b11, &mut scratch);
+        });
+        assert_eq!(
+            stats.count_total, 0,
+            "byte-family reuse unexpectedly allocated: {stats:?}"
+        );
+
+        // ScratchKind::None (`BYTE_PLANES`) releases both scratch families.
+        run(BYTE_PLANES, &b10, &mut scratch);
+        assert_eq!(scratch.prev8.capacity(), 0);
+        assert_eq!(scratch.prev16.capacity(), 0);
     }
 }

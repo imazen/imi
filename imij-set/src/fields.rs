@@ -51,9 +51,16 @@ impl BlobRef {
         let (head, body) = bytes
             .split_at_checked(17)
             .ok_or_else(|| bad("short blob binding"))?;
-        let checksum = HashAlgorithm::from_wire(head[0])
-            .and_then(|algo| Digest::from_bytes(algo, body))
-            .ok_or_else(|| bad("blob binding digest"))?;
+        let Some(algo) = HashAlgorithm::from_wire(head[0]) else {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                    "blob binding digest algorithm ID {} is not supported by this build",
+                    head[0]
+                ),
+            ));
+        };
+        let checksum = Digest::from_bytes(algo, body).ok_or_else(|| bad("blob binding digest"))?;
         Ok(Self {
             key: u64::from_le_bytes(head[1..9].try_into().unwrap()),
             length: u64::from_le_bytes(head[9..17].try_into().unwrap()),
@@ -93,12 +100,19 @@ fn name(prefix: &str, suffix: &str) -> io::Result<String> {
     Ok(format!("{prefix}{suffix}"))
 }
 
+fn cbor_error(error: imij::Error) -> io::Error {
+    match error {
+        imij::Error::Unsupported(_) => io::Error::new(io::ErrorKind::Unsupported, error),
+        _ => io::Error::new(io::ErrorKind::InvalidData, error),
+    }
+}
+
 fn check_cbor(bytes: &[u8]) -> io::Result<()> {
     if bytes.len() > 16 * 1024 {
         return Err(bad("inline CBOR too large"));
     }
-    let mut reader = CborReader::new(bytes, CborLimits::default()).map_err(io::Error::other)?;
-    while reader.next_event().map_err(io::Error::other)?.is_some() {}
+    let mut reader = CborReader::new(bytes, CborLimits::default()).map_err(cbor_error)?;
+    while reader.next_event().map_err(cbor_error)?.is_some() {}
     Ok(())
 }
 
@@ -319,5 +333,32 @@ impl<S: imij::planes::ReadAt> Reader<S> {
                 })
             })
             .transpose()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blob_ref_decode_reports_unsupported_for_unknown_algorithm_id() {
+        let mut raw = vec![99u8];
+        raw.extend_from_slice(&1u64.to_le_bytes());
+        raw.extend_from_slice(&4u64.to_le_bytes());
+        raw.extend_from_slice(&[0u8; 8]);
+        let err = BlobRef::decode(&Value::Bytes(raw)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+    }
+
+    #[test]
+    fn check_cbor_maps_corrupt_and_unsupported_errors_to_matching_io_kinds() {
+        assert_eq!(
+            check_cbor(&[0x61]).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            check_cbor(&[0xff]).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
     }
 }
