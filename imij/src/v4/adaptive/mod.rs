@@ -515,26 +515,17 @@ impl AdmittedProfile {
             && hdr.thresh_mode == 0
             && !layout.is_near()
             && nctx::supports_format(info.channels, info.sample)
+            && cres_maps_ok
         {
-            let depth = info.sample.word_depth();
-            let nch = info.channels.count();
-            let ident_ok = layout.maps.len() == nch
-                && layout.slot_bits.len() == nch
-                && layout
-                    .maps
-                    .iter()
-                    .all(|m| m.is_identity(depth) && u32::from(m.bits) == depth);
-            if ident_ok {
-                if info.sample == SampleType::U8 && hdr.direct_u8 {
-                    return Some(Self::NorthOnlyU8);
-                }
-                if matches!(info.sample, SampleType::U16 | SampleType::F16)
-                    && !hdr.direct_u8
-                    && hdr.k == 4
-                    && hdr.m == 2
-                {
-                    return Some(Self::NorthOnlyU16);
-                }
+            if info.sample == SampleType::U8 && hdr.direct_u8 {
+                return Some(Self::NorthOnlyU8);
+            }
+            if matches!(info.sample, SampleType::U16 | SampleType::F16)
+                && !hdr.direct_u8
+                && hdr.k == 4
+                && hdr.m == 2
+            {
+                return Some(Self::NorthOnlyU16);
             }
         }
         None
@@ -936,18 +927,23 @@ impl AdaptiveModelTable {
                     check_row,
                 )
             }
-            CtxModel::NorthOnly => nctx::decode_group_after_select(
-                (width, rows),
-                info.channels,
-                info.sample,
-                &mut r,
-                output,
-                stride,
-                core.nctx_scratch(),
-                adaptive_color_allowed,
-                self.allow_const_slot,
-                check_row,
-            ),
+            CtxModel::NorthOnly => {
+                let const_alpha = (info.channels == Channels::Rgba && layout.slot_bits.len() == 3)
+                    .then(|| layout.maps[3].value as u16);
+                nctx::decode_group_after_select(
+                    (width, rows),
+                    info.channels,
+                    info.sample,
+                    const_alpha,
+                    &mut r,
+                    output,
+                    stride,
+                    core.nctx_scratch(),
+                    adaptive_color_allowed,
+                    self.allow_const_slot,
+                    check_row,
+                )
+            }
         }
     }
 }

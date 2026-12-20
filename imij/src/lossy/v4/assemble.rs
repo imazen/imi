@@ -350,9 +350,7 @@ impl<'a> LossyWork<'a> {
         let y = (rect.y() / 8)
             .checked_sub(dc.rect.y())
             .ok_or(Error::Corrupt("V4 DC row origin"))?;
-        let offset = (y as usize)
-            .checked_mul(dc.stride)
-            .ok_or(Error::TooLarge)?;
+        let offset = (y as usize).checked_mul(dc.stride).ok_or(Error::TooLarge)?;
         let mut info = dc.info.clone();
         info.width = rect.width().div_ceil(8);
         info.height = rect.height().div_ceil(8);

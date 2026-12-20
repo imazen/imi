@@ -26,6 +26,43 @@ pub(crate) const REFILL_SHUFFLES: [[u8; 16]; 256] = {
     table
 };
 
+/// Byte swizzle using `i8x16_relaxed_swizzle` on `relaxed-simd` (deterministic
+/// here because every selected lane index in `REFILL_SHUFFLES` is in `0..16`,
+/// and unselected lanes are masked away by `laneselect_wasm`), falling back to
+/// strict `u8x16_swizzle` otherwise.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(always)]
+pub(crate) fn swizzle_wasm(
+    input: core::arch::wasm32::v128,
+    indices: core::arch::wasm32::v128,
+) -> core::arch::wasm32::v128 {
+    #[cfg(target_feature = "relaxed-simd")]
+    {
+        core::arch::wasm32::i8x16_relaxed_swizzle(input, indices)
+    }
+    #[cfg(not(target_feature = "relaxed-simd"))]
+    {
+        core::arch::wasm32::u8x16_swizzle(input, indices)
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(always)]
+pub(crate) fn laneselect_wasm(
+    a: core::arch::wasm32::v128,
+    b: core::arch::wasm32::v128,
+    mask: core::arch::wasm32::v128,
+) -> core::arch::wasm32::v128 {
+    #[cfg(target_feature = "relaxed-simd")]
+    {
+        core::arch::wasm32::i32x4_relaxed_laneselect(a, b, mask)
+    }
+    #[cfg(not(target_feature = "relaxed-simd"))]
+    {
+        core::arch::wasm32::v128_bitselect(a, b, mask)
+    }
+}
+
 /// 8-lane wasm128 rANS renormalization refill from [`Words`] (magetypes `u32x8` API).
 #[inline(always)]
 pub(crate) fn refill_wasm128(
@@ -43,7 +80,7 @@ pub(crate) fn refill_wasm128(
     }
     let input = u8x16::load_t(token, words.chunk(*wp)[..16].try_into().unwrap()).into_repr();
     let indices = u8x16::load_t(token, &REFILL_SHUFFLES[mask as usize & 255]).into_repr();
-    let packed = i8x16_swizzle(input, indices);
+    let packed = swizzle_wasm(input, indices);
     let refill = u32x8::from_repr_t(
         token,
         [
@@ -53,6 +90,37 @@ pub(crate) fn refill_wasm128(
     );
     *wp += mask.count_ones() as usize;
     u32x8::blend(need, value.shl_const::<16>() | refill, value)
+}
+
+/// 8-lane wasm128 rANS renormalization refill on a pair of raw `v128` quarters,
+/// sharing one [`Words::chunk`] load and one byte swizzle across 8 lanes.
+#[archmage::attune(wrap, import_intrinsics)]
+pub(crate) fn refill8_wasm128(
+    _token: archmage::Wasm128Token,
+    lo: core::arch::wasm32::v128,
+    hi: core::arch::wasm32::v128,
+    words: &Words<'_>,
+    wp: &mut usize,
+) -> (core::arch::wasm32::v128, core::arch::wasm32::v128) {
+    use super::core::RANS_L;
+    let lim = u32x4_splat(RANS_L);
+    let need0 = u32x4_lt(lo, lim);
+    let need1 = u32x4_lt(hi, lim);
+    let mask = (i32x4_bitmask(need0) | (i32x4_bitmask(need1) << 4)) as usize;
+    if mask == 0 {
+        return (lo, hi);
+    }
+    let chunk: &[u8; 16] = words.chunk(*wp)[..16].try_into().unwrap();
+    let input = v128_load(chunk);
+    let indices = v128_load(&REFILL_SHUFFLES[mask & 255]);
+    let packed = swizzle_wasm(input, indices);
+    let w0 = u32x4_extend_low_u16x8(packed);
+    let w1 = u32x4_extend_high_u16x8(packed);
+    *wp += mask.count_ones() as usize;
+    (
+        laneselect_wasm(v128_or(i32x4_shl(lo, 16), w0), lo, need0),
+        laneselect_wasm(v128_or(i32x4_shl(hi, 16), w1), hi, need1),
+    )
 }
 
 /// 4-lane wasm128 rANS renormalization refill from [`Words`] reusing the low
@@ -73,9 +141,9 @@ pub(crate) fn refill4_wasm128(
     let chunk: &[u8; 16] = words.chunk(*wp)[..16].try_into().unwrap();
     let input = v128_load(chunk);
     let indices = v128_load(&REFILL_SHUFFLES[mask & 15]);
-    let w = u32x4_extend_low_u16x8(u8x16_swizzle(input, indices));
+    let w = u32x4_extend_low_u16x8(swizzle_wasm(input, indices));
     *wp += mask.count_ones() as usize;
-    v128_bitselect(v128_or(i32x4_shl(state, 16), w), state, need)
+    laneselect_wasm(v128_or(i32x4_shl(state, 16), w), state, need)
 }
 
 /// Scalar counterpart of [`refill_wasm128`] for portable `#[magetypes]` bodies.

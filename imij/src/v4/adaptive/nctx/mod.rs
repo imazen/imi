@@ -16,10 +16,13 @@ mod wire;
 #[cfg(any(test, feature = "__fuzz"))]
 pub(crate) use decode::decode_group;
 pub(crate) use decode::{Scratch, decode_group_after_select};
-#[cfg(feature = "encode")]
-pub(crate) use encode::{build_nctx_head, encode_direct, encode_group};
 #[cfg(all(test, feature = "encode"))]
-pub(crate) use encode::{encode_group_no_const_slot, write_nctx_model_def};
+pub(crate) use encode::encode_group_no_const_slot;
+#[cfg(feature = "encode")]
+pub(crate) use encode::{
+    build_nctx_head, encode_direct, encode_direct_with_checksum, encode_group,
+    encode_group_with_const_slot, write_nctx_model_def,
+};
 
 pub(crate) const CONTEXTS: usize = 4;
 pub(crate) const SCALE_BITS: u32 = 9;

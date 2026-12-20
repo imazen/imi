@@ -1,6 +1,6 @@
 use super::*;
 use crate::rans::core_neon::{
-    M1248_BYTES, gather_quarter_ctx, is_all_zero_u32, ld16_u32, refill4, st16_u32,
+    M1248_BYTES, gather_quarter_ctx, is_all_zero_u32, ld16_u32, no_extra_bits, refill4, st16_u32,
     token_update_all4,
 };
 
@@ -46,36 +46,42 @@ pub(super) fn decode_neon<T: Sample, const K: usize>(
             );
             let dst = &mut row.dst[col];
             let values = if T::WIDE {
-                let normalized = state[ch];
-                let mut out = [zero; 4];
-                let mut next = [zero; 4];
-                let mut need = [zero; 4];
-                for q in 0..4 {
-                    let e = es[q];
-                    let width = vreinterpretq_s32_u32(vshrq_n_u32::<28>(e));
-                    let mask = vsubq_u32(vshlq_u32(vdupq_n_u32(1), width), vdupq_n_u32(1));
-                    let extra = vandq_u32(normalized[q], mask);
-                    let token = vandq_u32(vshrq_n_u32::<20>(e), vdupq_n_u32(63));
-                    let direct = vcltq_u32(token, vdupq_n_u32(16));
-                    let base = vshlq_u32(
-                        vorrq_u32(vandq_u32(token, vdupq_n_u32(3)), vdupq_n_u32(4)),
-                        width,
+                let any_e = vorrq_u32(vorrq_u32(es[0], es[1]), vorrq_u32(es[2], es[3]));
+                if no_extra_bits(t, any_e) {
+                    let mask63 = vdupq_n_u32(63);
+                    es.map(|e| vandq_u32(vshrq_n_u32::<20>(e), mask63))
+                } else {
+                    let normalized = state[ch];
+                    let mut out = [zero; 4];
+                    let mut next = [zero; 4];
+                    let mut need = [zero; 4];
+                    for q in 0..4 {
+                        let e = es[q];
+                        let width = vreinterpretq_s32_u32(vshrq_n_u32::<28>(e));
+                        let mask = vsubq_u32(vshlq_u32(vdupq_n_u32(1), width), vdupq_n_u32(1));
+                        let extra = vandq_u32(normalized[q], mask);
+                        let token = vandq_u32(vshrq_n_u32::<20>(e), vdupq_n_u32(63));
+                        let direct = vcltq_u32(token, vdupq_n_u32(16));
+                        let base = vshlq_u32(
+                            vorrq_u32(vandq_u32(token, vdupq_n_u32(3)), vdupq_n_u32(4)),
+                            width,
+                        );
+                        out[q] = vaddq_u32(extra, vbslq_u32(direct, token, base));
+                        let shifted = vshlq_u32(normalized[q], vnegq_s32(width));
+                        next[q] = shifted;
+                        need[q] = vcltq_u32(shifted, rans_l);
+                    }
+                    refill4(
+                        t,
+                        &next,
+                        &need,
+                        m1248,
+                        &row.coded.words,
+                        &mut wp[ch],
+                        &mut state[ch],
                     );
-                    out[q] = vaddq_u32(extra, vbslq_u32(direct, token, base));
-                    let shifted = vshlq_u32(normalized[q], vnegq_s32(width));
-                    next[q] = shifted;
-                    need[q] = vcltq_u32(shifted, rans_l);
+                    out
                 }
-                refill4(
-                    t,
-                    &next,
-                    &need,
-                    m1248,
-                    &row.coded.words,
-                    &mut wp[ch],
-                    &mut state[ch],
-                );
-                out
             } else {
                 es.map(|e| vshrq_n_u32::<20>(e))
             };
@@ -329,7 +335,7 @@ spatial_select!(
 );
 
 #[attune(wrap, import_intrinsics)]
-pub(super) fn write_rgb16(
+pub(super) fn write_rgb16<const SUB: bool>(
     t: NeonToken,
     [g, r, b]: [&[[u16; LANES]]; 3],
     widths: &[u32; LANES],
@@ -345,8 +351,13 @@ pub(super) fn write_rgb16(
         let mut bb = gg;
         for x in 0..n {
             gg[x] = u16x16::load_t(t, &g[start + x]);
-            rr[x] = u16x16::load_t(t, &r[start + x]) + gg[x];
-            bb[x] = u16x16::load_t(t, &b[start + x]) + gg[x];
+            if SUB {
+                rr[x] = u16x16::load_t(t, &r[start + x]) + gg[x];
+                bb[x] = u16x16::load_t(t, &b[start + x]) + gg[x];
+            } else {
+                rr[x] = u16x16::load_t(t, &r[start + x]);
+                bb[x] = u16x16::load_t(t, &b[start + x]);
+            }
         }
         let gg = crate::recon::out_neon::transpose16(t, &gg);
         let rr = crate::recon::out_neon::transpose16(t, &rr);
