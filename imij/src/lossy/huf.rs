@@ -147,7 +147,7 @@ pub(crate) fn lengths(freq: &[u64]) -> Vec<u8> {
         }
         _ => {}
     }
-    syms.sort_by_key(|&s| (freq[s], s));
+    crate::util_sort::sort_usize_by(&mut syms, &mut |a, b| (freq[a], a).cmp(&(freq[b], b)));
     // Two-queue Huffman over the sorted leaves; parent links give depths.
     let nl = syms.len();
     let mut w: Vec<u64> = syms.iter().map(|&s| freq[s]).collect();
@@ -205,15 +205,18 @@ pub(crate) fn lengths(freq: &[u64]) -> Vec<u8> {
 
 /// Canonical codes, bit-reversed for LSB-first emission.
 fn codes(len: &[u8]) -> Vec<u32> {
-    let mut order: Vec<usize> = (0..len.len()).filter(|&s| len[s] > 0).collect();
-    order.sort_by_key(|&s| (len[s], s));
     let mut code = vec![0u32; len.len()];
+    let max_len = len.iter().copied().max().unwrap_or(0);
     let (mut c, mut prev) = (0u32, 0u8);
-    for &s in &order {
-        c <<= len[s] - prev;
-        prev = len[s];
-        code[s] = c.reverse_bits() >> (32 - len[s] as u32);
-        c += 1;
+    for l in 1..=max_len {
+        for (s, &ls) in len.iter().enumerate() {
+            if ls == l {
+                c <<= l - prev;
+                prev = l;
+                code[s] = c.reverse_bits() >> (32 - l as u32);
+                c += 1;
+            }
+        }
     }
     code
 }

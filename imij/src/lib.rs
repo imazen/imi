@@ -245,6 +245,7 @@ mod seeds;
 pub mod stream_encode;
 mod tokens;
 mod trace;
+mod util_sort;
 mod v1;
 /// Version 4 wire components (container, tiles, directories, profiles, and coders).
 pub mod v4;

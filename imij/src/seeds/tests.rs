@@ -517,7 +517,7 @@ fn slots_without_bank_seeds_stay_explicit() {
 fn check_blob_accepts_bank1() {
     let blob = bank_blob(1).unwrap();
     let words = blob.as_chunks::<4>().0;
-    assert_eq!(check_blob(words, 1), Ok(BANK1_COSTS.len()));
+    assert_eq!(check_blob(words, 1), Ok(bank1_costs().len()));
     assert!(check_blob(words, 2).is_err(), "header id must match");
 }
 
@@ -606,7 +606,7 @@ fn register_bank_rejects_malformed_and_duplicate_ids() {
     );
     assert!(core::ptr::eq(reg.get(u64::from(ID)).unwrap().0, first));
     // Same content as bank 1, same encoder costs.
-    assert_eq!(costs_of, &BANK1_COSTS[..]);
+    assert_eq!(costs_of, bank1_costs());
     // The process registry never saw it.
     assert!(bank(u64::from(ID)).is_none());
 }
@@ -648,7 +648,7 @@ fn cost_fill_and_seed_reads_survive_arbitrary_payloads() {
         }
         let words = b.as_chunks::<4>().0;
         let len = check_blob(words, 1).expect("layout unchanged");
-        assert_eq!(len, BANK1_COSTS.len());
+        assert_eq!(len, bank1_costs().len());
         let mut c = std::vec![costs::ABSENT; len];
         costs::fill(&b, &mut c);
         for &(kind, alpha, s, e) in &seeds {

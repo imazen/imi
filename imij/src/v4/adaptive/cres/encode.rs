@@ -409,7 +409,7 @@ pub(crate) fn encode_parts_rects(
         check_cancel(pulse)?;
         let mut assign = vec![0usize; n_stripes];
         if eff_buckets > 1 && n_stripes >= eff_buckets * 2 {
-            let mut stripe_ent: Vec<(f64, usize)> = (0..n_stripes)
+            let stripe_ent: Vec<(f64, usize)> = (0..n_stripes)
                 .map(|si| {
                     let mut tot = 0u64;
                     let mut weighted = 0u64;
@@ -428,10 +428,13 @@ pub(crate) fn encode_parts_rects(
                     (e, si)
                 })
                 .collect();
-            stripe_ent.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut stripe_ord: Vec<usize> = (0..n_stripes).collect();
+            crate::util_sort::sort_usize_by(&mut stripe_ord, &mut |a, b| {
+                stripe_ent[a].0.total_cmp(&stripe_ent[b].0).then(a.cmp(&b))
+            });
             let chunk = n_stripes.div_ceil(eff_buckets);
-            for (rank, &(_, si)) in stripe_ent.iter().enumerate() {
-                assign[si] = (rank / chunk).min(eff_buckets - 1);
+            for (rank, &idx) in stripe_ord.iter().enumerate() {
+                assign[stripe_ent[idx].1] = (rank / chunk).min(eff_buckets - 1);
             }
             for _ in 0..2 {
                 let mut b_prob = vec![vec![0.0f64; asz]; eff_buckets];

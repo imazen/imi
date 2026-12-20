@@ -70,11 +70,12 @@ pub(crate) fn sort_palette_luminance(
 ) -> (Vec<[u8; 3]>, Vec<u8>) {
     let n = palette.len();
     let mut order: Vec<usize> = (0..n).collect();
-    order.sort_unstable_by_key(|&i| {
+    let key = |i: usize| {
         let [r, g, b] = palette[i];
         let luma = 77u32 * u32::from(r) + 150 * u32::from(g) + 29 * u32::from(b);
         (luma, g, r, b)
-    });
+    };
+    crate::util_sort::sort_usize_by(&mut order, &mut |a, b| key(a).cmp(&key(b)));
     let mut sorted = Vec::with_capacity(n);
     let mut remap = [0u8; 256];
     for (new_idx, &old_idx) in order.iter().enumerate() {
@@ -92,11 +93,12 @@ pub(crate) fn sort_rgba_palette_luminance(
 ) -> (Vec<[u8; 4]>, Vec<u8>) {
     let n = palette.len();
     let mut order: Vec<usize> = (0..n).collect();
-    order.sort_unstable_by_key(|&i| {
+    let key = |i: usize| {
         let [r, g, b, a] = palette[i];
         let luma = 77u32 * u32::from(r) + 150 * u32::from(g) + 29 * u32::from(b);
         (a, luma, g, r, b)
-    });
+    };
+    crate::util_sort::sort_usize_by(&mut order, &mut |a, b| key(a).cmp(&key(b)));
     let mut sorted = Vec::with_capacity(n);
     let mut remap = [0u8; 256];
     for (new_idx, &old_idx) in order.iter().enumerate() {

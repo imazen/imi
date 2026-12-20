@@ -193,7 +193,7 @@ pub(super) fn output_row(
             let code = if let Some((table, lmax)) = xfer {
                 transfer::encode_code(table, *lmax, rgb[c], max[c])
             } else {
-                color::rne_pos((rgb[c] * (max[c] / full)).clamp(0.0, max[c])) as u16
+                color::rne_pos((rgb[c] * (max[c] / full)).max(0.0).min(max[c])) as u16
             };
             let offset = (x * 3 + c) * bps;
             if bps == 1 {

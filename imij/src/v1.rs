@@ -972,7 +972,7 @@ fn stripe_palette(
     let ns = slots.len();
     let sum = |k: u64| (0..ns).map(|s| (k >> (16 * s)) & 0xFFFF).sum::<u64>();
     let mut entries: Vec<u64> = (0..T).filter(|&h| used[h]).map(|h| keys[h]).collect();
-    entries.sort_unstable_by_key(|&k| (sum(k), k));
+    crate::util_sort::sort_u64_by(&mut entries, &mut |a, b| (sum(a), a).cmp(&(sum(b), b)));
     let mut idx_of = vec![0u32; T];
     for (i, &k) in entries.iter().enumerate() {
         let mut h = (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 54) as usize;

@@ -114,9 +114,9 @@ fn interpolate(xs: &[f32], ys: &[f32], x: f32) -> f32 {
     let n = xs.len();
     let rising = xs[0] <= xs[n - 1];
     let x = if rising {
-        x.clamp(xs[0], xs[n - 1])
+        x.max(xs[0]).min(xs[n - 1])
     } else {
-        x.clamp(xs[n - 1], xs[0])
+        x.max(xs[n - 1]).min(xs[0])
     };
     let mut i = 0;
     while i + 2 < n && if rising { xs[i + 1] < x } else { xs[i + 1] > x } {

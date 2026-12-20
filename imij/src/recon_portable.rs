@@ -31,6 +31,8 @@ pub(crate) const PAETH32: u8 = 15;
 
 // First rows predict from the west irrespective of the stripe predictor.
 const FIRST_ROW: u8 = u8::MAX;
+// Sentinel for `const P`: read the predictor from the runtime `pred` argument.
+const DYNAMIC_PRED: u8 = u8::MAX - 1;
 
 /// 16-bit storage reconstruction of one row; `bits` and `near` are each
 /// slot's coded width and near-lossless bound (at most four slots).
@@ -38,6 +40,7 @@ const FIRST_ROW: u8 = u8::MAX;
 #[magetypes(define(u16x16, i16x16, u32x8, i32x8), neon, wasm128, scalar)]
 fn recon_row16_impl<const NS: usize, const P: u8, const NEAR: bool>(
     token: Token,
+    pred: u8,
     bits: &[u32],
     near: &[u32],
     color_slots: usize,
@@ -49,6 +52,8 @@ fn recon_row16_impl<const NS: usize, const P: u8, const NEAR: bool>(
     lw: usize,
     decor: u8,
 ) {
+    let p_eff = if P == DYNAMIC_PRED { pred } else { P };
+    let first_row = p_eff == FIRST_ROW;
     // Share three- and four-slot bounded Wasm rows. The smaller layouts
     // retain their specialized loops to avoid paying for inactive slots.
     let slots = if NEAR && NS == 4 && cfg!(target_arch = "wasm32") {
@@ -130,7 +135,7 @@ fn recon_row16_impl<const NS: usize, const P: u8, const NEAR: bool>(
         incant!(crate::wasm_relaxed::sel_u16x16(token, nw.simd_ge(hi), lo, mid) without token)
     };
     let predict = |w: u16x16, n: u16x16, nw: u16x16, ne: u16x16, mask: u16x16| -> u16x16 {
-        match P {
+        match p_eff {
             predict::P_W => w,
             predict::P_N => n,
             predict::P_AVG_WN => avg(w, n),
@@ -170,7 +175,7 @@ fn recon_row16_impl<const NS: usize, const P: u8, const NEAR: bool>(
         }
     });
     let p_ch: [&[[u16; NL]]; NS] = core::array::from_fn(|s| {
-        if active(s) && P != FIRST_ROW {
+        if active(s) && !first_row {
             &prev[s].as_chunks::<NL>().0[..lw]
         } else {
             &[]
@@ -221,7 +226,7 @@ fn recon_row16_impl<const NS: usize, const P: u8, const NEAR: bool>(
             };
         }
         for s in 0..slots {
-            let v = if P == FIRST_ROW {
+            let v = if first_row {
                 // Predictor W; first column predicts 0.
                 let w = if x > 0 { wv[s] } else { zero };
                 if near_on[s] {
@@ -232,7 +237,7 @@ fn recon_row16_impl<const NS: usize, const P: u8, const NEAR: bool>(
             } else {
                 let n = u16x16::load_t(token, &p_ch[s][x]);
                 let (w, nw) = if x > 0 { (wv[s], nwv[s]) } else { (n, n) };
-                let ne = if P == predict::P_AVG_WNE && x + 1 < lw {
+                let ne = if p_eff == predict::P_AVG_WNE && x + 1 < lw {
                     let ner = u16x16::load_t(token, &p_ch[s][x + 1]);
                     let has = widv.simd_gt(u16x16::splat_t(token, (x + 1) as u16));
                     incant!(crate::wasm_relaxed::sel_u16x16(token, has, ner, n) without token)
@@ -257,32 +262,59 @@ fn recon_row16_impl<const NS: usize, const P: u8, const NEAR: bool>(
 /// slots per call, two 8-lane halves of the 16-lane step layout.
 #[allow(clippy::too_many_arguments)]
 #[magetypes(define(u32x8, i32x8), neon, wasm128, scalar)]
-fn recon_row32_impl<const NS: usize, const P: u8, const NEAR: bool>(
+fn recon_row32_impl<const NS: usize, const NEAR: bool>(
     token: Token,
+    pred: u8,
     bits: &[u32],
     near: &[u32],
     color_slots: usize,
     res: &[&[u32]; NS],
     prev: &[&[u32]; NS],
     cur: &mut [&mut [u32]; NS],
+    slots: usize,
     widths: &[u32; NL],
     lw: usize,
     row: usize,
     decor: u8,
 ) {
+    let slots = if NEAR && NS == 4 && cfg!(target_arch = "wasm32") {
+        slots
+    } else {
+        NS
+    };
     let zero = u32x8::zero_t(token);
     let one = u32x8::splat_t(token, 1);
-    let masks: [u32x8; NS] =
-        core::array::from_fn(|s| u32x8::splat_t(token, crate::mask_of(bits[s])));
-    let near_on: [bool; NS] = core::array::from_fn(|s| NEAR && near[s] != 0);
-    let steps: [u32x8; NS] =
-        core::array::from_fn(|s| u32x8::splat_t(token, (2 * near[s] as u64 + 1) as u32));
+    let active = |s| s < slots;
+    let masks: [u32x8; NS] = core::array::from_fn(|s| {
+        if active(s) {
+            u32x8::splat_t(token, crate::mask_of(bits[s]))
+        } else {
+            zero
+        }
+    });
+    let near_on: [bool; NS] = core::array::from_fn(|s| NEAR && active(s) && near[s] != 0);
+    let steps: [u32x8; NS] = core::array::from_fn(|s| {
+        if active(s) {
+            u32x8::splat_t(token, (2 * near[s] as u64 + 1) as u32)
+        } else {
+            zero
+        }
+    });
     let limits: [u32x8; NS] = core::array::from_fn(|s| {
-        u32x8::splat_t(token, u32::MAX / ((2 * near[s] as u64 + 1) as u32))
+        if active(s) {
+            u32x8::splat_t(token, u32::MAX / ((2 * near[s] as u64 + 1) as u32))
+        } else {
+            zero
+        }
     });
     // Sign bit of each slot's coded value: `q < 0` for the residual.
-    let signs: [u32x8; NS] =
-        core::array::from_fn(|s| u32x8::splat_t(token, 1u32 << (bits[s].max(1) - 1)));
+    let signs: [u32x8; NS] = core::array::from_fn(|s| {
+        if active(s) {
+            u32x8::splat_t(token, 1u32 << (bits[s].max(1) - 1))
+        } else {
+            zero
+        }
+    });
     let cb = bits[0].max(1);
     let ctop = u32x8::splat_t(token, !((1u32 << (cb - 1)) - 1));
     let do_decor = color_slots == 3 && decor != 0 && NS >= 3;
@@ -318,7 +350,7 @@ fn recon_row32_impl<const NS: usize, const P: u8, const NEAR: bool>(
         incant!(crate::wasm_relaxed::sel_u32x8(token, nw.simd_ge(hi), lo, mid) without token)
     };
     let predict = |w: u32x8, n: u32x8, nw: u32x8, ne: u32x8, mask: u32x8| -> u32x8 {
-        match P {
+        match pred {
             predict::P_W => w,
             predict::P_N => n,
             predict::P_AVG_WN => avg(w, n),
@@ -355,8 +387,12 @@ fn recon_row32_impl<const NS: usize, const P: u8, const NEAR: bool>(
         for x in 0..lw {
             let bi = x * NL + 8 * h;
             let mut d: [u32x8; NS] = core::array::from_fn(|s| {
-                let u = u32x8::from_slice_t(token, &res[s][bi..bi + 8]);
-                unzz(u, masks[s])
+                if active(s) {
+                    let u = u32x8::from_slice_t(token, &res[s][bi..bi + 8]);
+                    unzz(u, masks[s])
+                } else {
+                    zero
+                }
             });
             if do_decor {
                 let m = masks[0];
@@ -379,7 +415,7 @@ fn recon_row32_impl<const NS: usize, const P: u8, const NEAR: bool>(
                     }
                 };
             }
-            for s in 0..NS {
+            for s in 0..slots {
                 let v = if row == 0 {
                     let w = if x > 0 { wv[s] } else { zero };
                     if near_on[s] {
@@ -390,7 +426,7 @@ fn recon_row32_impl<const NS: usize, const P: u8, const NEAR: bool>(
                 } else {
                     let n = u32x8::from_slice_t(token, &prev[s][bi..bi + 8]);
                     let (w, nw) = if x > 0 { (wv[s], nwv[s]) } else { (n, n) };
-                    let ne = if P == predict::P_AVG_WNE && x + 1 < lw {
+                    let ne = if pred == predict::P_AVG_WNE && x + 1 < lw {
                         let ner = u32x8::from_slice_t(token, &prev[s][bi + NL..bi + NL + 8]);
                         let has = wid[h].simd_gt(u32x8::splat_t(token, (x + 1) as u32));
                         incant!(crate::wasm_relaxed::sel_u32x8(token, has, ner, n) without token)
@@ -452,9 +488,10 @@ fn go16<const NS: usize, const NEAR: bool>(
         }
     });
     macro_rules! arm {
-        ($p:expr) => {
+        ($p:expr, $rt:expr) => {
             incant!(
                 recon_row16_impl::<NS, $p, NEAR>(
+                    $rt,
                     bits,
                     near,
                     color_slots,
@@ -470,23 +507,29 @@ fn go16<const NS: usize, const NEAR: bool>(
             )
         };
     }
+    if NEAR {
+        let rt = if row == 0 { FIRST_ROW } else { pred };
+        arm!(DYNAMIC_PRED, rt);
+        return;
+    }
     if row == 0 {
-        arm!(FIRST_ROW);
+        arm!(FIRST_ROW, FIRST_ROW);
         return;
     }
     match pred {
-        predict::P_W => arm!(0),
-        predict::P_N => arm!(1),
-        predict::P_AVG_WN => arm!(2),
-        predict::P_MED => arm!(3),
-        predict::P_GRAD => arm!(4),
-        predict::P_PAETH => arm!(5),
-        predict::P_AVG_WNE => arm!(6),
-        _ => arm!(PAETH32),
+        predict::P_W => arm!(0, 0),
+        predict::P_N => arm!(1, 1),
+        predict::P_AVG_WN => arm!(2, 2),
+        predict::P_MED => arm!(3, 3),
+        predict::P_GRAD => arm!(4, 4),
+        predict::P_PAETH => arm!(5, 5),
+        predict::P_AVG_WNE => arm!(6, 6),
+        _ => arm!(PAETH32, PAETH32),
     }
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn go32<const NS: usize, const NEAR: bool>(
     pred: u8,
     bits: &[u32],
@@ -500,41 +543,47 @@ fn go32<const NS: usize, const NEAR: bool>(
     row: usize,
     decor: u8,
 ) {
-    let r: [&[u32]; NS] = core::array::from_fn(|s| res[s].as_slice());
-    let pv: [&[u32]; NS] = core::array::from_fn(|s| prev[s].as_slice());
+    let slots = res.len();
+    let shared = NEAR && NS == 4 && cfg!(target_arch = "wasm32");
+    let r: [&[u32]; NS] = core::array::from_fn(|s| {
+        if shared && s >= slots {
+            &[]
+        } else {
+            res[s].as_slice()
+        }
+    });
+    let pv: [&[u32]; NS] = core::array::from_fn(|s| {
+        if shared && s >= slots {
+            &[]
+        } else {
+            prev[s].as_slice()
+        }
+    });
     let mut it = cur.iter_mut();
-    let mut c: [&mut [u32]; NS] = core::array::from_fn(|_| it.next().unwrap().as_mut_slice());
-    macro_rules! arm {
-        ($p:expr) => {
-            incant!(
-                recon_row32_impl::<NS, $p, NEAR>(
-                    bits,
-                    near,
-                    color_slots,
-                    &r,
-                    &pv,
-                    &mut c,
-                    widths,
-                    lw,
-                    row,
-                    decor
-                ),
-                [neon, wasm128, scalar]
-            )
-        };
-    }
-    match pred {
-        predict::P_W => arm!(0),
-        predict::P_N => arm!(1),
-        predict::P_AVG_WN => arm!(2),
-        predict::P_MED => arm!(3),
-        predict::P_GRAD => arm!(4),
-        predict::P_PAETH => arm!(5),
-        predict::P_AVG_WNE => arm!(6),
-        // Wide storage already uses exact Paeth for P_PAETH. PAETH32 is
-        // only a widening choice in go16, never a valid predictor here.
-        _ => unreachable!("validated spatial predictor"),
-    }
+    let mut c: [&mut [u32]; NS] = core::array::from_fn(|s| {
+        if shared && s >= slots {
+            &mut []
+        } else {
+            it.next().unwrap().as_mut_slice()
+        }
+    });
+    incant!(
+        recon_row32_impl::<NS, NEAR>(
+            pred,
+            bits,
+            near,
+            color_slots,
+            &r,
+            &pv,
+            &mut c,
+            slots,
+            widths,
+            lw,
+            row,
+            decor
+        ),
+        [neon, wasm128, scalar]
+    )
 }
 
 /// Reconstructs one row of `res` into `cur` for 16-bit storage, through the
@@ -670,11 +719,64 @@ pub(crate) fn recon_row32(
         let (r, pv, c) = (&res[s0..s0 + n], &prev[s0..s0 + n], &mut cur[s0..s0 + n]);
         match (n, near_on) {
             (1, false) => go32::<1, false>(pred, b, nr, cs, r, pv, c, widths, lw, row, decor),
+            #[cfg(target_arch = "wasm32")]
+            (2, false) => {
+                for s in 0..2 {
+                    let (r, pv, c) = (&r[s..=s], &pv[s..=s], &mut c[s..=s]);
+                    go32::<1, false>(pred, &b[s..], &nr[s..], 0, r, pv, c, widths, lw, row, 0);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             (2, false) => go32::<2, false>(pred, b, nr, cs, r, pv, c, widths, lw, row, decor),
             (3, false) => go32::<3, false>(pred, b, nr, cs, r, pv, c, widths, lw, row, decor),
+            #[cfg(target_arch = "wasm32")]
+            (_, false) => {
+                let (c0, c1) = c.split_at_mut(3);
+                go32::<3, false>(
+                    pred,
+                    b,
+                    nr,
+                    cs,
+                    &r[..3],
+                    &pv[..3],
+                    c0,
+                    widths,
+                    lw,
+                    row,
+                    decor,
+                );
+                go32::<1, false>(
+                    pred,
+                    &b[3..],
+                    &nr[3..],
+                    0,
+                    &r[3..],
+                    &pv[3..],
+                    c1,
+                    widths,
+                    lw,
+                    row,
+                    0,
+                );
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             (_, false) => go32::<4, false>(pred, b, nr, cs, r, pv, c, widths, lw, row, decor),
+            #[cfg(not(target_arch = "wasm32"))]
             (1, true) => go32::<1, true>(pred, b, nr, cs, r, pv, c, widths, lw, row, decor),
+            #[cfg(target_arch = "wasm32")]
+            (2, true) => {
+                for s in 0..2 {
+                    let (r, pv, c) = (&r[s..=s], &pv[s..=s], &mut c[s..=s]);
+                    if nr[s] == 0 {
+                        go32::<1, false>(pred, &b[s..], &nr[s..], 0, r, pv, c, widths, lw, row, 0);
+                    } else {
+                        go32::<4, true>(pred, &b[s..], &nr[s..], 0, r, pv, c, widths, lw, row, 0);
+                    }
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             (2, true) => go32::<2, true>(pred, b, nr, cs, r, pv, c, widths, lw, row, decor),
+            #[cfg(not(target_arch = "wasm32"))]
             (3, true) => go32::<3, true>(pred, b, nr, cs, r, pv, c, widths, lw, row, decor),
             (_, true) => go32::<4, true>(pred, b, nr, cs, r, pv, c, widths, lw, row, decor),
         }
@@ -951,6 +1053,7 @@ mod tests {
                 core::array::from_fn(|_| it.next().unwrap().as_mut_slice());
             recon_row16_impl_scalar::<3, PAETH32, false>(
                 archmage::ScalarToken,
+                PAETH32,
                 bits,
                 near,
                 3,
@@ -984,7 +1087,7 @@ mod tests {
             let mut c: [&mut [u16]; 3] =
                 core::array::from_fn(|_| it.next().unwrap().as_mut_slice());
             recon_row16_impl_wasm128::<3, PAETH32, false>(
-                t, bits, near, 3, &r, &pv, &mut c, 3, &widths, lw, 3,
+                t, PAETH32, bits, near, 3, &r, &pv, &mut c, 3, &widths, lw, 3,
             );
             check(&got);
         }

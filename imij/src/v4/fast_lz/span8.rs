@@ -345,251 +345,44 @@ pub(crate) fn forward_span8_skip_u8(
 }
 
 #[inline(always)]
-fn fill_solid_span<const CH: usize, const SPAN: usize>(dst: &mut [u8; SPAN], px: [u8; CH]) {
-    let mut pat = [0u8; SPAN];
-    pat.as_chunks_mut::<CH>().0.fill(px);
-    *dst = pat;
-}
-
-#[allow(clippy::too_many_arguments)]
-#[inline(never)]
-fn decode_unaligned_spans<const CH: usize, const SPAN: usize>(
-    ops: &[u8],
-    oi: &mut usize,
-    sx: &mut usize,
-    count: usize,
-    cur_spans: &mut [[u8; SPAN]],
-    prev_spans: &[[u8; SPAN]],
-    solids: &[u8],
-    solid_pos: &mut usize,
-    literals: &[u8],
-    lit_pos: &mut usize,
-) -> Result<(), Error> {
-    let has_prev = !prev_spans.is_empty();
-    let end_sx = *sx + count;
-    while *sx < end_sx {
-        let idx = *oi;
-        let code = (ops[idx >> 2] >> ((idx & 3) * 2)) & 3;
-        *oi = idx + 1;
-        match code {
-            OP_SOLID => {
-                let sp = *solid_pos;
-                let px: [u8; CH] = solids[sp..sp + CH].try_into().map_err(|_| BAD_SPAN8)?;
-                *solid_pos = sp + CH;
-                fill_solid_span::<CH, SPAN>(&mut cur_spans[*sx], px);
-            }
-            OP_COPY_UP1 => {
-                if !has_prev {
-                    return Err(BAD_SPAN8);
-                }
-                cur_spans[*sx] = prev_spans[*sx];
-            }
-            OP_COPY_LEFT8 => {
-                if *sx == 0 {
-                    return Err(BAD_SPAN8);
-                }
-                cur_spans[*sx] = cur_spans[*sx - 1];
-            }
-            _ => {
-                let lp = *lit_pos;
-                cur_spans[*sx].copy_from_slice(&literals[lp..lp + SPAN]);
-                *lit_pos = lp + SPAN;
-            }
-        }
-        *sx += 1;
-    }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn decode_coded_row<const CH: usize, const SPAN: usize>(
-    ops: &[u8],
-    op_idx: &mut usize,
-    solids: &[u8],
-    solid_pos: &mut usize,
-    literals: &[u8],
-    lit_pos: &mut usize,
-    prev_row: &[u8],
-    cur_row: &mut [u8],
-    full_spans: usize,
-    tail_bytes: usize,
-) -> Result<(), Error> {
-    let full_bytes = full_spans * SPAN;
-    let (cur_full, cur_tail) = cur_row.split_at_mut(full_bytes);
-    let cur_spans: &mut [[u8; SPAN]] = cur_full.as_chunks_mut::<SPAN>().0;
-    let has_prev = !prev_row.is_empty();
-    let prev_spans: &[[u8; SPAN]] = if has_prev {
-        prev_row[..full_bytes].as_chunks::<SPAN>().0
+fn fill_solid_px<const CH: usize>(dst: &mut [u8], px: &[u8]) {
+    if CH == 1 {
+        dst.fill(px[0]);
     } else {
-        &[]
-    };
-
-    let mut sx = 0usize;
-    let mut oi = *op_idx;
-
-    // Align `oi` to a 4-op byte boundary (0..=3 leading spans).
-    if sx < full_spans && (oi & 3) != 0 {
-        let lead = (4 - (oi & 3)).min(full_spans - sx);
-        decode_unaligned_spans::<CH, SPAN>(
-            ops, &mut oi, &mut sx, lead, cur_spans, prev_spans, solids, solid_pos, literals,
-            lit_pos,
-        )?;
+        let p: [u8; CH] = px[..CH].try_into().unwrap();
+        dst.as_chunks_mut::<CH>().0.fill(p);
     }
-
-    // Fast byte-aligned interior: 4 spans (32 px) per `ops` byte, coalescing
-    // uniform `0xFF` (LITERAL), `0x55` (COPY_UP1), `0x00` (SOLID), and `0xAA`
-    // (COPY_LEFT8) stretches into bulk slices/fills, and unpacking mixed bytes
-    // directly from a register without reloading `ops`.
-    if (oi & 3) == 0 && full_spans - sx >= 4 {
-        let mut bi = oi >> 2;
-        let end_bi = bi + (full_spans - sx) / 4;
-        while bi < end_bi {
-            let b = ops[bi];
-            if b == 0xFF {
-                let start_bi = bi;
-                bi += 1;
-                while bi < end_bi && ops[bi] == 0xFF {
-                    bi += 1;
-                }
-                let n_spans = (bi - start_bi) * 4;
-                let n_bytes = n_spans * SPAN;
-                let lp = *lit_pos;
-                cur_spans[sx..sx + n_spans]
-                    .as_flattened_mut()
-                    .copy_from_slice(&literals[lp..lp + n_bytes]);
-                *lit_pos = lp + n_bytes;
-                sx += n_spans;
-            } else if b == 0x55 {
-                if !has_prev {
-                    return Err(BAD_SPAN8);
-                }
-                let start_bi = bi;
-                bi += 1;
-                while bi < end_bi && ops[bi] == 0x55 {
-                    bi += 1;
-                }
-                let n_spans = (bi - start_bi) * 4;
-                cur_spans[sx..sx + n_spans].copy_from_slice(&prev_spans[sx..sx + n_spans]);
-                sx += n_spans;
-            } else if b == 0x00 {
-                let start_bi = bi;
-                bi += 1;
-                while bi < end_bi && ops[bi] == 0x00 {
-                    bi += 1;
-                }
-                let n_spans = (bi - start_bi) * 4;
-                let mut sp = *solid_pos;
-                for dst in &mut cur_spans[sx..sx + n_spans] {
-                    let px: [u8; CH] = solids[sp..sp + CH].try_into().map_err(|_| BAD_SPAN8)?;
-                    sp += CH;
-                    fill_solid_span::<CH, SPAN>(dst, px);
-                }
-                *solid_pos = sp;
-                sx += n_spans;
-            } else if b == 0xAA {
-                if sx == 0 {
-                    return Err(BAD_SPAN8);
-                }
-                let start_bi = bi;
-                bi += 1;
-                while bi < end_bi && ops[bi] == 0xAA {
-                    bi += 1;
-                }
-                let n_spans = (bi - start_bi) * 4;
-                let prev_span = cur_spans[sx - 1];
-                cur_spans[sx..sx + n_spans].fill(prev_span);
-                sx += n_spans;
-            } else {
-                bi += 1;
-                let mut rem_b = b;
-                for _ in 0..4 {
-                    match rem_b & 3 {
-                        OP_SOLID => {
-                            let sp = *solid_pos;
-                            let px: [u8; CH] =
-                                solids[sp..sp + CH].try_into().map_err(|_| BAD_SPAN8)?;
-                            *solid_pos = sp + CH;
-                            fill_solid_span::<CH, SPAN>(&mut cur_spans[sx], px);
-                        }
-                        OP_COPY_UP1 => {
-                            if !has_prev {
-                                return Err(BAD_SPAN8);
-                            }
-                            cur_spans[sx] = prev_spans[sx];
-                        }
-                        OP_COPY_LEFT8 => {
-                            if sx == 0 {
-                                return Err(BAD_SPAN8);
-                            }
-                            cur_spans[sx] = cur_spans[sx - 1];
-                        }
-                        _ => {
-                            let lp = *lit_pos;
-                            cur_spans[sx].copy_from_slice(&literals[lp..lp + SPAN]);
-                            *lit_pos = lp + SPAN;
-                        }
-                    }
-                    rem_b >>= 2;
-                    sx += 1;
-                }
-            }
-        }
-        oi = bi << 2;
-    }
-
-    // Remaining 0..=3 full spans before the optional partial edge span.
-    if sx < full_spans {
-        let rem = full_spans - sx;
-        decode_unaligned_spans::<CH, SPAN>(
-            ops, &mut oi, &mut sx, rem, cur_spans, prev_spans, solids, solid_pos, literals, lit_pos,
-        )?;
-    }
-
-    // Optional trailing 1..=7 pixel edge span.
-    if tail_bytes != 0 {
-        let code = (ops[oi >> 2] >> ((oi & 3) * 2)) & 3;
-        oi += 1;
-        match code {
-            OP_SOLID => {
-                let sp = *solid_pos;
-                let px: [u8; CH] = solids[sp..sp + CH].try_into().map_err(|_| BAD_SPAN8)?;
-                *solid_pos = sp + CH;
-                cur_tail[..tail_bytes].as_chunks_mut::<CH>().0.fill(px);
-            }
-            OP_COPY_UP1 => {
-                if !has_prev {
-                    return Err(BAD_SPAN8);
-                }
-                cur_tail[..tail_bytes]
-                    .copy_from_slice(&prev_row[full_bytes..full_bytes + tail_bytes]);
-            }
-            OP_COPY_LEFT8 => {
-                if full_spans == 0 {
-                    return Err(BAD_SPAN8);
-                }
-                cur_tail[..tail_bytes]
-                    .copy_from_slice(&cur_full[full_bytes - SPAN..full_bytes - SPAN + tail_bytes]);
-            }
-            _ => {
-                let lp = *lit_pos;
-                cur_tail[..tail_bytes].copy_from_slice(&literals[lp..lp + tail_bytes]);
-                *lit_pos = lp + tail_bytes;
-            }
-        }
-    }
-
-    *op_idx = oi;
-    Ok(())
 }
 
-fn inverse_span8_ch<const CH: usize, const SPAN: usize>(
+#[inline]
+fn fill_solid_dyn(dst: &mut [u8], px: &[u8], bpp: usize) {
+    match bpp {
+        1 => fill_solid_px::<1>(dst, px),
+        2 => fill_solid_px::<2>(dst, px),
+        3 => fill_solid_px::<3>(dst, px),
+        _ => fill_solid_px::<4>(dst, px),
+    }
+}
+
+pub(crate) fn inverse_span8_skip_u8(
     raw: &[u8],
     width: usize,
     rows: usize,
+    channels: Channels,
+    sample: SampleType,
     output: &mut [u8],
     stride: usize,
+    _scratch: &mut FilterScratch,
     check_row: &mut dyn FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
+    let bpp = channels.count() * sample.bytes();
+    if width == 0
+        || rows == 0
+        || !super::supports_format(channels, sample)
+        || !(1..=4).contains(&bpp)
+    {
+        return Err(BAD_SPAN8);
+    }
     let row_flags_len = rows.div_ceil(8);
     if raw.len() < row_flags_len {
         return Err(BAD_SPAN8);
@@ -616,8 +409,8 @@ fn inverse_span8_ch<const CH: usize, const SPAN: usize>(
 
     let last_sw = width - (sp_cnt - 1) * 8;
     let (solid_cnt, lit_px) = count_span8_ops(ops, coded_rows, sp_cnt, total_ops, last_sw)?;
-    let solids_bytes = solid_cnt.checked_mul(CH).ok_or(Error::TooLarge)?;
-    let lits_bytes = lit_px.checked_mul(CH).ok_or(Error::TooLarge)?;
+    let solids_bytes = solid_cnt.checked_mul(bpp).ok_or(Error::TooLarge)?;
+    let lits_bytes = lit_px.checked_mul(bpp).ok_or(Error::TooLarge)?;
     let expected = ops_end
         .checked_add(solids_bytes)
         .and_then(|n| n.checked_add(lits_bytes))
@@ -628,9 +421,9 @@ fn inverse_span8_ch<const CH: usize, const SPAN: usize>(
 
     let solids = &raw[ops_end..ops_end + solids_bytes];
     let literals = &raw[ops_end + solids_bytes..expected];
-    let row_bytes = width * CH;
+    let row_bytes = width * bpp;
     let full_spans = width / 8;
-    let tail_bytes = (width & 7) * CH;
+    let span_bytes = 8 * bpp;
 
     let mut solid_pos = 0usize;
     let mut lit_pos = 0usize;
@@ -647,52 +440,184 @@ fn inverse_span8_ch<const CH: usize, const SPAN: usize>(
                 &mut cur_all[..row_bytes],
             )
         };
-
         if ((row_flags[y >> 3] >> (y & 7)) & 1) != 0 {
             cur_row.copy_from_slice(prev_row);
             continue;
         }
-        decode_coded_row::<CH, SPAN>(
-            ops,
-            &mut op_idx,
-            solids,
-            &mut solid_pos,
-            literals,
-            &mut lit_pos,
-            prev_row,
-            cur_row,
-            full_spans,
-            tail_bytes,
-        )?;
+        let mut span = 0usize;
+        while span < sp_cnt {
+            // Fast byte-aligned interior: coalesce uniform 4-span runs (`0x00`,
+            // `0x55`, `0xAA`, `0xFF`) across full 8-pixel spans, and unpack
+            // mixed bytes directly from a register.
+            if (op_idx & 3) == 0 && span + 4 <= full_spans {
+                let mut bi = op_idx >> 2;
+                let end_bi = bi + (full_spans - span) / 4;
+                while bi < end_bi {
+                    let b = ops[bi];
+                    if b == 0xFF {
+                        let s0 = bi;
+                        bi += 1;
+                        while bi < end_bi && ops[bi] == 0xFF {
+                            bi += 1;
+                        }
+                        let n = (bi - s0) * 4;
+                        let off = span * span_bytes;
+                        let len = n * span_bytes;
+                        cur_row[off..off + len].copy_from_slice(&literals[lit_pos..lit_pos + len]);
+                        lit_pos += len;
+                        span += n;
+                    } else if b == 0x55 {
+                        if y == 0 {
+                            return Err(BAD_SPAN8);
+                        }
+                        let s0 = bi;
+                        bi += 1;
+                        while bi < end_bi && ops[bi] == 0x55 {
+                            bi += 1;
+                        }
+                        let n = (bi - s0) * 4;
+                        let off = span * span_bytes;
+                        let len = n * span_bytes;
+                        cur_row[off..off + len].copy_from_slice(&prev_row[off..off + len]);
+                        span += n;
+                    } else if b == 0x00 {
+                        let s0 = bi;
+                        bi += 1;
+                        while bi < end_bi && ops[bi] == 0x00 {
+                            bi += 1;
+                        }
+                        let n = (bi - s0) * 4;
+                        let mut off = span * span_bytes;
+                        let mut sp = solid_pos;
+                        match bpp {
+                            1 => {
+                                for &px in &solids[sp..sp + n] {
+                                    cur_row[off..off + 8].fill(px);
+                                    off += 8;
+                                }
+                                sp += n;
+                            }
+                            2 => {
+                                for px in solids[sp..sp + n * 2].as_chunks::<2>().0 {
+                                    cur_row[off..off + 16].as_chunks_mut::<2>().0.fill(*px);
+                                    off += 16;
+                                }
+                                sp += n * 2;
+                            }
+                            3 => {
+                                for px in solids[sp..sp + n * 3].as_chunks::<3>().0 {
+                                    cur_row[off..off + 24].as_chunks_mut::<3>().0.fill(*px);
+                                    off += 24;
+                                }
+                                sp += n * 3;
+                            }
+                            _ => {
+                                for px in solids[sp..sp + n * 4].as_chunks::<4>().0 {
+                                    cur_row[off..off + 32].as_chunks_mut::<4>().0.fill(*px);
+                                    off += 32;
+                                }
+                                sp += n * 4;
+                            }
+                        }
+                        solid_pos = sp;
+                        span += n;
+                    } else if b == 0xAA {
+                        if span == 0 {
+                            return Err(BAD_SPAN8);
+                        }
+                        let s0 = bi;
+                        bi += 1;
+                        while bi < end_bi && ops[bi] == 0xAA {
+                            bi += 1;
+                        }
+                        let n = (bi - s0) * 4;
+                        let off = span * span_bytes;
+                        let mut pat = [0u8; 32];
+                        pat[..span_bytes].copy_from_slice(&cur_row[off - span_bytes..off]);
+                        for dst in cur_row[off..off + n * span_bytes].chunks_exact_mut(span_bytes) {
+                            dst.copy_from_slice(&pat[..span_bytes]);
+                        }
+                        span += n;
+                    } else {
+                        bi += 1;
+                        let mut rem = b;
+                        for _ in 0..4 {
+                            let off = span * span_bytes;
+                            match rem & 3 {
+                                OP_SOLID => {
+                                    fill_solid_dyn(
+                                        &mut cur_row[off..off + span_bytes],
+                                        &solids[solid_pos..solid_pos + bpp],
+                                        bpp,
+                                    );
+                                    solid_pos += bpp;
+                                }
+                                OP_COPY_UP1 => {
+                                    if y == 0 {
+                                        return Err(BAD_SPAN8);
+                                    }
+                                    cur_row[off..off + span_bytes]
+                                        .copy_from_slice(&prev_row[off..off + span_bytes]);
+                                }
+                                OP_COPY_LEFT8 => {
+                                    if span == 0 {
+                                        return Err(BAD_SPAN8);
+                                    }
+                                    cur_row.copy_within(off - span_bytes..off, off);
+                                }
+                                _ => {
+                                    cur_row[off..off + span_bytes]
+                                        .copy_from_slice(&literals[lit_pos..lit_pos + span_bytes]);
+                                    lit_pos += span_bytes;
+                                }
+                            }
+                            rem >>= 2;
+                            span += 1;
+                        }
+                    }
+                }
+                op_idx = bi << 2;
+                continue;
+            }
+            let op = (ops[op_idx >> 2] >> ((op_idx & 3) * 2)) & 3;
+            let start = span * 8;
+            let off = start * bpp;
+            let len = (width - start).min(8) * bpp;
+            match op {
+                OP_SOLID => {
+                    fill_solid_dyn(
+                        &mut cur_row[off..off + len],
+                        &solids[solid_pos..solid_pos + bpp],
+                        bpp,
+                    );
+                    solid_pos += bpp;
+                }
+                OP_COPY_UP1 => {
+                    if y == 0 {
+                        return Err(BAD_SPAN8);
+                    }
+                    cur_row[off..off + len].copy_from_slice(&prev_row[off..off + len]);
+                }
+                OP_COPY_LEFT8 => {
+                    if span == 0 {
+                        return Err(BAD_SPAN8);
+                    }
+                    cur_row.copy_within(off - span_bytes..off - span_bytes + len, off);
+                }
+                _ => {
+                    cur_row[off..off + len].copy_from_slice(&literals[lit_pos..lit_pos + len]);
+                    lit_pos += len;
+                }
+            }
+            span += 1;
+            op_idx += 1;
+        }
     }
 
     if solid_pos != solids.len() || lit_pos != literals.len() || op_idx != total_ops {
         return Err(BAD_SPAN8);
     }
     Ok(())
-}
-
-pub(crate) fn inverse_span8_skip_u8(
-    raw: &[u8],
-    width: usize,
-    rows: usize,
-    channels: Channels,
-    sample: SampleType,
-    output: &mut [u8],
-    stride: usize,
-    _scratch: &mut FilterScratch,
-    check_row: &mut dyn FnMut() -> Result<(), Error>,
-) -> Result<(), Error> {
-    if width == 0 || rows == 0 || !super::supports_format(channels, sample) {
-        return Err(BAD_SPAN8);
-    }
-    match channels.count() * sample.bytes() {
-        1 => inverse_span8_ch::<1, 8>(raw, width, rows, output, stride, check_row),
-        2 => inverse_span8_ch::<2, 16>(raw, width, rows, output, stride, check_row),
-        3 => inverse_span8_ch::<3, 24>(raw, width, rows, output, stride, check_row),
-        4 => inverse_span8_ch::<4, 32>(raw, width, rows, output, stride, check_row),
-        _ => Err(BAD_SPAN8),
-    }
 }
 
 #[cfg(all(test, feature = "encode"))]

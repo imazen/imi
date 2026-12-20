@@ -395,7 +395,7 @@ pub(crate) fn weights_to_freq_into(wt: &[u32], f: &mut [u32], order: &mut Vec<us
     if sum == M as i64 {
         return true;
     }
-    order.sort_by(|&a, &b| wt[b].cmp(&wt[a]).then(a.cmp(&b)));
+    crate::util_sort::sort_usize_by(order, &mut |a, b| wt[b].cmp(&wt[a]).then(a.cmp(&b)));
     let mut i = 0;
     while sum < M as i64 {
         f[order[i % order.len()]] += 1;

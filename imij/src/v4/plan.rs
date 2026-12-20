@@ -323,7 +323,16 @@ impl Plan {
             }
         };
         session.adapter_work(groups.len() as u128 * 64)?;
-        groups.sort_unstable_by_key(Group::id);
+        if !groups.windows(2).all(|w| w[0].id() <= w[1].id()) {
+            let mut perm = Vec::new();
+            perm.try_reserve_exact(groups.len())
+                .map_err(|_| Error::TooLarge)?;
+            perm.extend(0..groups.len());
+            crate::util_sort::sort_usize_by(&mut perm, &mut |a, b| {
+                groups[a].id().cmp(&groups[b].id())
+            });
+            crate::util_sort::apply_permutation(&mut groups, &mut perm);
+        }
         if numeric.is_none()
             && (groups.len() as u64 != layout.group_count()
                 || groups

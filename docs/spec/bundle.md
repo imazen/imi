@@ -27,8 +27,8 @@ normative; their decoding behavior is.
 | `QParams::base`, matrices 0-4 (`imij/src/lossy/mod.rs`; 5 x 3 x 64 f32, matrix then channel, raster order) | 69f0d58b3c9129d9ac3223ef213f7fd2 | the base tables of matrix ids 0-4 (2.8; matrix 5 is 2.8.1) |
 | `imij/src/bits.rs` | 344e0c4d614c84c489899e049dc93b33 | shared LSB-first packing and gamma codes for weights and context-map runs |
 | `imij/src/lossy/coef.rs` | f9b3e12e2b9dc1368dbc8df63a342c32 | run-level tokens, their contexts and the AC table blob (`ac_tables`, 2.8) |
-| `imij/src/lossy/huf.rs` | c2114cb1a36345d78250c43ae26f65db | the split-Huffman layout (LOSSY.md "AC, split-Huffman") |
+| `imij/src/lossy/huf.rs` | b2932a559ad9e60a9901b2edefebc1f3 | the split-Huffman layout (LOSSY.md "AC, split-Huffman") |
 | `imij/src/lossy/subblock.rs` | 5822feb36ac6fd2b145442b514b457c0 | channel-layout transforms, sampling and their constants (head record 27; [Subblocks](../SUBBLOCKS_AND_COMPACT_STREAMS.md)) |
 | `imij/src/lossy/dct.rs` | 85efaf8b02efcec2eda9fde00490e695 | the 8x8 dequantization factors and inverse (its pass is 2.9.5's 8-point pass, columns then rows) |
 | `imij/src/lossy/color.rs` | 63337b4247f35890b4cf68b967081525 | the inverse color conversions (XYB, YCoCg, record 17's matrices) and the output rounding |
-| `imij/src/lossy/transfer.rs` | 6cf6479af95dca4d0acb83e8a2913fba | how the transfer tables are generated and interpolated |
+| `imij/src/lossy/transfer.rs` | bbb9c286f55d2359980e1d105d75c210 | how the transfer tables are generated and interpolated |

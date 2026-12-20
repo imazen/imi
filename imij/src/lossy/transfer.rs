@@ -69,7 +69,7 @@ impl Transfer {
 
     /// Linear light -> code value in [0, 1].
     fn encode(self, l: f64) -> f64 {
-        let l = l.clamp(0.0, self.linear_max());
+        let l = l.max(0.0).min(self.linear_max());
         match self {
             Transfer::Srgb => {
                 if l <= 0.003_130_8 {
@@ -136,14 +136,14 @@ pub(crate) fn encode_code(table: &[f32], lmax: f32, l: f32, max: f32) -> u16 {
     } else {
         v * (max / 65535.0)
     };
-    super::color::rne_pos(v.clamp(0.0, max)) as u16
+    super::color::rne_pos(v.max(0.0).min(max)) as u16
 }
 
 /// Shared normative interpolation before integer quantization. U32 output
 /// scales this directly to its code grid, without rounding through U16.
 #[inline]
 pub(crate) fn unrounded_code(table: &[f32], lmax: f32, l: f32) -> f32 {
-    let b = l.clamp(0.0, lmax).to_bits() as i32;
+    let b = l.max(0.0).min(lmax).to_bits() as i32;
     let i = ((b >> 16) - TABLE_BASE).clamp(0, TABLE_N - 1) as usize;
     let frac = (b & 0xFFFF) as f32 * (1.0 / 65536.0);
     let t0 = table[i];

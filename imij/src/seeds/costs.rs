@@ -270,6 +270,7 @@ const COST16: [u8; M as usize + 1] = {
 
 /// The cost table of blob `b` (`L` = `len(b)`): kinds in directory order,
 /// `width` symbols per seed.
+#[cfg(not(feature = "std"))]
 pub(super) const fn table<const L: usize>(b: &[u8]) -> [u8; L] {
     let mut out = [ABSENT; L];
     fill(b, &mut out);

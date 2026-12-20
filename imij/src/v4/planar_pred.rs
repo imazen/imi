@@ -207,6 +207,7 @@ pub(crate) fn forward_row_u16(
 /// When `SUBGREEN` is false (`P ∈ {1, 2, 3, 4}`), planes are native channels
 /// `[c0, .., c_{P-1}]` and each output byte is XOR'd with `xor_mask` (`0x80`
 /// for signed `I8`, `0` for `U8`).
+#[cfg(any(not(target_arch = "wasm32"), test))]
 fn planar_row_u8<const P: usize, const SUBGREEN: bool>(
     res: [&[u8]; P],
     modes: [u8; P],
@@ -230,6 +231,7 @@ fn planar_row_u8<const P: usize, const SUBGREEN: bool>(
 }
 
 /// Scalar row decode from column `from`, continuing running sums `acc`.
+#[cfg(any(not(target_arch = "wasm32"), test))]
 fn planar_row_u8_tail<const P: usize, const SUBGREEN: bool>(
     res: [&[u8]; P],
     modes: [u8; P],
@@ -471,25 +473,26 @@ fn planar_row_u8_neon<const P: usize, const SUBGREEN: bool>(
 
 #[cfg(target_arch = "wasm32")]
 #[attune(wrap, import_intrinsics)]
-fn planar_row_u8_wasm<const P: usize, const SUBGREEN: bool>(
+fn planar_row_u8_wasm_dyn(
     _t: Wasm128Token,
-    res: [&[u8]; P],
-    modes: [u8; P],
+    planes: usize,
+    subgreen: bool,
+    res: &[&[u8]; 4],
+    modes: [u8; 4],
     prev: &mut [u8],
     dst: &mut [u8],
     xor_mask: u8,
 ) {
-    let width = prev.len() / P;
+    let width = prev.len() / planes;
     let zero = u8x16_splat(0);
     let xm = u8x16_splat(xor_mask);
-    let mut carry = [zero; P];
+    let mut carry = [zero; 4];
     let mut x = 0usize;
     while x + 16 <= width {
-        let mut v = [[0u8; 16]; P];
-        for p in 0..P {
+        let mut v = [[0u8; 16]; 4];
+        for p in 0..planes {
             let mut s = v128_load(<&[u8; 16]>::try_from(&res[p][x..x + 16]).unwrap());
             if has_prefix(modes[p]) {
-                // Shift up by k bytes (zero fill): lanes i < k take from `zero`.
                 s = u8x16_add(
                     s,
                     i8x16_shuffle::<16, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14>(s, zero),
@@ -534,36 +537,123 @@ fn planar_row_u8_wasm<const P: usize, const SUBGREEN: bool>(
                 s = u8x16_add(s, v128_load(&*pv));
             }
             v128_store(pv, s);
-            let out_v = if SUBGREEN { s } else { v128_xor(s, xm) };
+            let out_v = if subgreen { s } else { v128_xor(s, xm) };
             v128_store(&mut v[p], out_v);
         }
-        let px = &mut dst[x * P..(x + 16) * P];
-        if P == 1 {
-            px.copy_from_slice(&v[0]);
-        } else if SUBGREEN {
-            for (i, d) in px.as_chunks_mut::<P>().0.iter_mut().enumerate() {
-                let g = v[0][i];
-                d[0] = v[1 % P][i].wrapping_add(g);
-                d[1 % P] = g;
-                d[2 % P] = v[2 % P][i].wrapping_add(g);
-                if P == 4 {
-                    d[3 % P] = v[3 % P][i];
+        let px = &mut dst[x * planes..(x + 16) * planes];
+        match (planes, subgreen) {
+            (1, _) => px.copy_from_slice(&v[0]),
+            (2, _) => {
+                for (i, d) in px.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                    d[0] = v[0][i];
+                    d[1] = v[1][i];
                 }
             }
-        } else {
-            for (i, d) in px.as_chunks_mut::<P>().0.iter_mut().enumerate() {
-                for p in 0..P {
-                    d[p] = v[p][i];
+            (3, true) => {
+                for (i, d) in px.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                    let g = v[0][i];
+                    d[0] = v[1][i].wrapping_add(g);
+                    d[1] = g;
+                    d[2] = v[2][i].wrapping_add(g);
+                }
+            }
+            (3, false) => {
+                for (i, d) in px.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                    d[0] = v[0][i];
+                    d[1] = v[1][i];
+                    d[2] = v[2][i];
+                }
+            }
+            (4, true) => {
+                for (i, d) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let g = v[0][i];
+                    d[0] = v[1][i].wrapping_add(g);
+                    d[1] = g;
+                    d[2] = v[2][i].wrapping_add(g);
+                    d[3] = v[3][i];
+                }
+            }
+            _ => {
+                for (i, d) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    d[0] = v[0][i];
+                    d[1] = v[1][i];
+                    d[2] = v[2][i];
+                    d[3] = v[3][i];
                 }
             }
         }
         x += 16;
     }
-    let mut acc = [0u8; P];
-    for p in 0..P {
+    let mut acc = [0u8; 4];
+    for p in 0..planes {
         acc[p] = u8x16_extract_lane::<15>(carry[p]);
     }
-    planar_row_u8_tail::<P, SUBGREEN>(res, modes, prev, dst, x, acc, xor_mask);
+    planar_row_u8_tail_dyn(planes, subgreen, res, modes, prev, dst, x, acc, xor_mask);
+}
+
+#[cfg(target_arch = "wasm32")]
+#[allow(clippy::too_many_arguments)]
+fn planar_row_u8_tail_dyn(
+    planes: usize,
+    subgreen: bool,
+    res: &[&[u8]; 4],
+    modes: [u8; 4],
+    prev: &mut [u8],
+    dst: &mut [u8],
+    from: usize,
+    mut acc: [u8; 4],
+    xor_mask: u8,
+) {
+    let width = prev.len() / planes;
+    for x in from..width {
+        let mut v = [0u8; 4];
+        for p in 0..planes {
+            let r = res[p][x];
+            let mut s = if has_prefix(modes[p]) {
+                acc[p] = acc[p].wrapping_add(r);
+                acc[p]
+            } else {
+                r
+            };
+            if has_north(modes[p]) {
+                s = s.wrapping_add(prev[p * width + x]);
+            }
+            prev[p * width + x] = s;
+            v[p] = s;
+        }
+        let d = &mut dst[x * planes..(x + 1) * planes];
+        if subgreen {
+            let g = v[0];
+            d[0] = v[1].wrapping_add(g);
+            d[1] = g;
+            d[2] = v[2].wrapping_add(g);
+            if planes == 4 {
+                d[3] = v[3];
+            }
+        } else {
+            for p in 0..planes {
+                d[p] = v[p] ^ xor_mask;
+            }
+        }
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", test))]
+fn planar_row_u8_wasm<const P: usize, const SUBGREEN: bool>(
+    t: Wasm128Token,
+    res: [&[u8]; P],
+    modes: [u8; P],
+    prev: &mut [u8],
+    dst: &mut [u8],
+    xor_mask: u8,
+) {
+    let mut r = [&[][..]; 4];
+    let mut m = [0u8; 4];
+    for p in 0..P {
+        r[p] = res[p];
+        m[p] = modes[p];
+    }
+    planar_row_u8_wasm_dyn(t, P, SUBGREEN, &r, m, prev, dst, xor_mask);
 }
 
 // =============================================================================
@@ -573,6 +663,7 @@ fn planar_row_u8_wasm<const P: usize, const SUBGREEN: bool>(
 /// Reconstructs one 16-bit row of `P` plane rows in place over `prev`
 /// (`P * width` samples, plane-major) from zigzag high/low residual rows and
 /// writes its little-endian pixels to `dst`.
+#[cfg(any(not(target_arch = "wasm32"), test))]
 fn planar_row_u16<const P: usize, const SUBGREEN: bool>(
     hi: [&[u8]; P],
     lo: [&[u8]; P],
@@ -597,6 +688,7 @@ fn planar_row_u16<const P: usize, const SUBGREEN: bool>(
 }
 
 /// Writes pixel `x` (native-endian) from the reconstructed plane samples `v`.
+#[cfg(any(not(target_arch = "wasm32"), test))]
 #[inline(always)]
 fn put_px16<const P: usize, const SUBGREEN: bool>(
     dst: &mut [u8],
@@ -621,6 +713,7 @@ fn put_px16<const P: usize, const SUBGREEN: bool>(
 }
 
 /// Scalar row decode from column `from`, continuing running sums `acc`.
+#[cfg(any(not(target_arch = "wasm32"), test))]
 fn planar_row_u16_tail<const P: usize, const SUBGREEN: bool>(
     hi: [&[u8]; P],
     lo: [&[u8]; P],
@@ -877,24 +970,87 @@ fn planar_row_u16_neon<const P: usize, const SUBGREEN: bool>(
 }
 
 #[cfg(target_arch = "wasm32")]
+#[inline]
+fn put_px16_dyn(
+    planes: usize,
+    subgreen: bool,
+    dst: &mut [u8],
+    x: usize,
+    v: [u16; 4],
+    xor_mask: u16,
+) {
+    let px = &mut dst[x * 2 * planes..(x + 1) * 2 * planes];
+    if subgreen {
+        let g = v[0];
+        px[0..2].copy_from_slice(&v[1].wrapping_add(g).to_ne_bytes());
+        px[2..4].copy_from_slice(&g.to_ne_bytes());
+        px[4..6].copy_from_slice(&v[2].wrapping_add(g).to_ne_bytes());
+        if planes == 4 {
+            px[6..8].copy_from_slice(&v[3].to_ne_bytes());
+        }
+    } else {
+        for p in 0..planes {
+            px[2 * p..2 * p + 2].copy_from_slice(&(v[p] ^ xor_mask).to_ne_bytes());
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[allow(clippy::too_many_arguments)]
+fn planar_row_u16_tail_dyn(
+    planes: usize,
+    subgreen: bool,
+    hi: &[&[u8]; 4],
+    lo: &[&[u8]; 4],
+    modes: [u8; 4],
+    prev: &mut [u16],
+    dst: &mut [u8],
+    from: usize,
+    mut acc: [u16; 4],
+    xor_mask: u16,
+) {
+    let width = prev.len() / planes;
+    for x in from..width {
+        let mut v = [0u16; 4];
+        for p in 0..planes {
+            let r = unzigzag16(u16::from_be_bytes([hi[p][x], lo[p][x]]));
+            let mut s = if has_prefix(modes[p]) {
+                acc[p] = acc[p].wrapping_add(r);
+                acc[p]
+            } else {
+                r
+            };
+            if has_north(modes[p]) {
+                s = s.wrapping_add(prev[p * width + x]);
+            }
+            prev[p * width + x] = s;
+            v[p] = s;
+        }
+        put_px16_dyn(planes, subgreen, dst, x, v, xor_mask);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
 #[attune(wrap, import_intrinsics)]
-fn planar_row_u16_wasm<const P: usize, const SUBGREEN: bool>(
+fn planar_row_u16_wasm_dyn(
     _t: Wasm128Token,
-    hi: [&[u8]; P],
-    lo: [&[u8]; P],
-    modes: [u8; P],
+    planes: usize,
+    subgreen: bool,
+    hi: &[&[u8]; 4],
+    lo: &[&[u8]; 4],
+    modes: [u8; 4],
     prev: &mut [u16],
     dst: &mut [u8],
     xor_mask: u16,
 ) {
-    let width = prev.len() / P;
+    let width = prev.len() / planes;
     let one = u16x8_splat(1);
     let zero = u16x8_splat(0);
-    let mut carry = [zero; P];
+    let mut carry = [zero; 4];
     let mut x = 0usize;
     while x + 8 <= width {
-        let mut v = [[0u16; 8]; P];
-        for p in 0..P {
+        let mut v = [[0u16; 8]; 4];
+        for p in 0..planes {
             let mut hb = [0u8; 16];
             let mut lb = [0u8; 16];
             hb[..8].copy_from_slice(&hi[p][x..x + 8]);
@@ -919,16 +1075,80 @@ fn planar_row_u16_wasm<const P: usize, const SUBGREEN: bool>(
             v128_store(pv, s);
             v128_store(&mut v[p], s);
         }
-        for i in 0..8 {
-            put_px16::<P, SUBGREEN>(dst, x + i, core::array::from_fn(|p| v[p][i]), xor_mask);
+        let px = &mut dst[x * 2 * planes..(x + 8) * 2 * planes];
+        match (planes, subgreen) {
+            (1, _) => {
+                for (i, d) in px.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                    *d = (v[0][i] ^ xor_mask).to_ne_bytes();
+                }
+            }
+            (2, _) => {
+                for (i, d) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    d[0..2].copy_from_slice(&(v[0][i] ^ xor_mask).to_ne_bytes());
+                    d[2..4].copy_from_slice(&(v[1][i] ^ xor_mask).to_ne_bytes());
+                }
+            }
+            (3, true) => {
+                for (i, d) in px.as_chunks_mut::<6>().0.iter_mut().enumerate() {
+                    let g = v[0][i];
+                    d[0..2].copy_from_slice(&v[1][i].wrapping_add(g).to_ne_bytes());
+                    d[2..4].copy_from_slice(&g.to_ne_bytes());
+                    d[4..6].copy_from_slice(&v[2][i].wrapping_add(g).to_ne_bytes());
+                }
+            }
+            (3, false) => {
+                for (i, d) in px.as_chunks_mut::<6>().0.iter_mut().enumerate() {
+                    d[0..2].copy_from_slice(&(v[0][i] ^ xor_mask).to_ne_bytes());
+                    d[2..4].copy_from_slice(&(v[1][i] ^ xor_mask).to_ne_bytes());
+                    d[4..6].copy_from_slice(&(v[2][i] ^ xor_mask).to_ne_bytes());
+                }
+            }
+            (4, true) => {
+                for (i, d) in px.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+                    let g = v[0][i];
+                    d[0..2].copy_from_slice(&v[1][i].wrapping_add(g).to_ne_bytes());
+                    d[2..4].copy_from_slice(&g.to_ne_bytes());
+                    d[4..6].copy_from_slice(&v[2][i].wrapping_add(g).to_ne_bytes());
+                    d[6..8].copy_from_slice(&v[3][i].to_ne_bytes());
+                }
+            }
+            _ => {
+                for (i, d) in px.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+                    d[0..2].copy_from_slice(&(v[0][i] ^ xor_mask).to_ne_bytes());
+                    d[2..4].copy_from_slice(&(v[1][i] ^ xor_mask).to_ne_bytes());
+                    d[4..6].copy_from_slice(&(v[2][i] ^ xor_mask).to_ne_bytes());
+                    d[6..8].copy_from_slice(&(v[3][i] ^ xor_mask).to_ne_bytes());
+                }
+            }
         }
         x += 8;
     }
-    let mut acc = [0u16; P];
-    for p in 0..P {
+    let mut acc = [0u16; 4];
+    for p in 0..planes {
         acc[p] = u16x8_extract_lane::<7>(carry[p]);
     }
-    planar_row_u16_tail::<P, SUBGREEN>(hi, lo, modes, prev, dst, x, acc, xor_mask);
+    planar_row_u16_tail_dyn(planes, subgreen, hi, lo, modes, prev, dst, x, acc, xor_mask);
+}
+
+#[cfg(all(target_arch = "wasm32", test))]
+fn planar_row_u16_wasm<const P: usize, const SUBGREEN: bool>(
+    t: Wasm128Token,
+    hi: [&[u8]; P],
+    lo: [&[u8]; P],
+    modes: [u8; P],
+    prev: &mut [u16],
+    dst: &mut [u8],
+    xor_mask: u16,
+) {
+    let mut h = [&[][..]; 4];
+    let mut l = [&[][..]; 4];
+    let mut m = [0u8; 4];
+    for p in 0..P {
+        h[p] = hi[p];
+        l[p] = lo[p];
+        m[p] = modes[p];
+    }
+    planar_row_u16_wasm_dyn(t, P, SUBGREEN, &h, &l, m, prev, dst, xor_mask);
 }
 
 // =============================================================================
@@ -1020,6 +1240,22 @@ pub(crate) fn decode_group_mode(
             let row = |p: usize| &body[p * n + y * width..][..width];
             let mode = |p: usize| pred_at(packed, p * rows + y);
             let dst = &mut output[y * stride..][..width * channels];
+            #[cfg(target_arch = "wasm32")]
+            {
+                let mut r = [&[][..]; 4];
+                let mut m = [0u8; 4];
+                for p in 0..planes {
+                    r[p] = row(p);
+                    m[p] = mode(p);
+                }
+                let xm_eff = if subgreen { 0 } else { xm };
+                if let Some(t) = Wasm128Token::summon() {
+                    planar_row_u8_wasm_dyn(t, planes, subgreen, &r, m, prev8, dst, xm_eff);
+                } else {
+                    planar_row_u8_tail_dyn(planes, subgreen, &r, m, prev8, dst, 0, [0; 4], xm_eff);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             match (channels, subgreen) {
                 (1, _) => planar_row_u8::<1, false>([row(0)], [mode(0)], prev8, dst, xm),
                 (2, _) => {
@@ -1073,6 +1309,26 @@ pub(crate) fn decode_group_mode(
             let lo = |p: usize| &lo_block[p * n + y * width..][..width];
             let mode = |p: usize| pred_at(packed, p * rows + y);
             let dst = &mut output[y * stride..][..width * channels * 2];
+            #[cfg(target_arch = "wasm32")]
+            {
+                let mut h = [&[][..]; 4];
+                let mut l = [&[][..]; 4];
+                let mut m = [0u8; 4];
+                for p in 0..planes {
+                    h[p] = hi(p);
+                    l[p] = lo(p);
+                    m[p] = mode(p);
+                }
+                let xm_eff = if subgreen { 0 } else { xm };
+                if let Some(t) = Wasm128Token::summon() {
+                    planar_row_u16_wasm_dyn(t, planes, subgreen, &h, &l, m, prev16, dst, xm_eff);
+                } else {
+                    planar_row_u16_tail_dyn(
+                        planes, subgreen, &h, &l, m, prev16, dst, 0, [0; 4], xm_eff,
+                    );
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             match (channels, subgreen) {
                 (1, _) => planar_row_u16::<1, false>([hi(0)], [lo(0)], [mode(0)], prev16, dst, xm),
                 (2, _) => planar_row_u16::<2, false>(

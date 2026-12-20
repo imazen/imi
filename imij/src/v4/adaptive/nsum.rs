@@ -449,7 +449,7 @@ where
     let n_classes = unit_hists.first().map_or(CLASSES, |h| h.len());
     let mut assign = vec![0usize; n];
     if nb > 1 {
-        let mut order: Vec<(f64, usize)> = unit_hists
+        let order: Vec<(f64, usize)> = unit_hists
             .iter()
             .enumerate()
             .map(|(i, h)| {
@@ -469,9 +469,15 @@ where
                 (mean, i)
             })
             .collect();
-        order.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-        for (rank, &(_, idx)) in order.iter().enumerate() {
-            assign[idx] = (rank * nb) / n;
+        let mut idx_order: Vec<usize> = (0..order.len()).collect();
+        crate::util_sort::sort_usize_by(&mut idx_order, &mut |a, b| {
+            order[a]
+                .0
+                .total_cmp(&order[b].0)
+                .then_with(|| order[a].1.cmp(&order[b].1))
+        });
+        for (rank, &oi) in idx_order.iter().enumerate() {
+            assign[order[oi].1] = (rank * nb) / n;
         }
         // 3 iterations of 16-class smoothed cross-entropy k-means.
         let mut b_hist = vec![vec![vec![0u64; asz]; CLASSES]; nb];
