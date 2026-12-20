@@ -5,7 +5,9 @@
 //! stays within 16 XMM registers in V8 TurboFan with minimal `.wasm` footprint.
 
 use super::*;
-use crate::rans::core_wasm::{REFILL_SHUFFLES, refill4_wasm128};
+use crate::rans::core_wasm::{
+    REFILL_SHUFFLES, laneselect_wasm, refill4_wasm128, refill8_wasm128, swizzle_wasm,
+};
 use archmage::prelude::*;
 
 const HI_BITLEN_SH3: [u8; 16] = [
@@ -90,8 +92,8 @@ fn store_row_wasm(
 
 #[attune(wasm128, import_intrinsics)]
 fn bitlen_clamped7_sh3_u8(_t: Wasm128Token, act_sat: v128) -> v128 {
-    let hi = u8x16_swizzle(v128_load(&HI_BITLEN_SH3), u8x16_shr(act_sat, 4));
-    let lo = u8x16_swizzle(
+    let hi = swizzle_wasm(v128_load(&HI_BITLEN_SH3), u8x16_shr(act_sat, 4));
+    let lo = swizzle_wasm(
         v128_load(&LO_BITLEN_SH3),
         v128_and(act_sat, u8x16_splat(0x0f)),
     );
@@ -193,9 +195,9 @@ fn refill_masked_quarter(
     let chunk: &[u8; 16] = words.chunk(*wp)[..16].try_into().unwrap();
     let input = v128_load(chunk);
     let indices = v128_load(&REFILL_SHUFFLES[mask & 15]);
-    let w = u32x4_extend_low_u16x8(u8x16_swizzle(input, indices));
+    let w = u32x4_extend_low_u16x8(swizzle_wasm(input, indices));
     *wp += mask.count_ones() as usize;
-    v128_bitselect(v128_or(i32x4_shl(state, 16), w), state, need)
+    laneselect_wasm(v128_or(i32x4_shl(state, 16), w), state, need)
 }
 
 #[attune(wasm128, import_intrinsics)]
@@ -209,12 +211,15 @@ fn token_update_all4(
 ) {
     let c1023 = u32x4_splat(1023);
     let one = u32x4_splat(1);
+    let mut nx = [one; 4];
     for g in 0..4 {
         let f = i32x4_add(v128_and(e[g], c1023), one);
         let bias = v128_and(u32x4_shr(e[g], 10), c1023);
-        let nx = i32x4_add(bias, i32x4_mul(f, u32x4_shr(x[g], log_m)));
-        x[g] = refill4_wasm128(t, nx, w, wp);
+        nx[g] = i32x4_add(bias, i32x4_mul(f, u32x4_shr(x[g], log_m)));
     }
+    let (r0, r1) = refill8_wasm128(t, nx[0], nx[1], w, wp);
+    let (r2, r3) = refill8_wasm128(t, nx[2], nx[3], w, wp);
+    *x = [r0, r1, r2, r3];
 }
 
 #[attune(wasm128, import_intrinsics)]

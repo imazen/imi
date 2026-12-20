@@ -11,8 +11,7 @@
 //! Bit-identical to scalar `split_unpack`.
 
 use super::coef::{PK_GROUPS, ZIGZAG};
-use super::rawbits;
-use super::split_tables::{DEP4, VAL1, ZZG};
+use super::split_tables::{unpack_bc_fast, unpack_bc_tail};
 use archmage::prelude::*;
 
 const LANE_U8: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
@@ -71,111 +70,6 @@ const RASTER: RasterPerm = {
         uses_hi,
     }
 };
-
-/// Fast hoisted-64bit unpack for sparse block-channels (`1 <= n <= 3`) when
-/// `mag` and `sgn` have full headroom.
-#[inline(always)]
-fn unpack_bc_sparse(
-    mag: &[u8],
-    sgn: &[u8],
-    n: usize,
-    ws: &[u8; PK_GROUPS],
-    qb: &mut [i32; 64],
-    mut om: u64,
-    mut os: u64,
-) -> (u64, u64) {
-    let sb = (os >> 3) as usize;
-    let mut sbits = (u128::from_le_bytes(sgn[sb..sb + 16].try_into().unwrap()) >> (os & 7)) as u64;
-    let s0 = os;
-    let mut nz_total = 0u64;
-
-    for gi in 0..n {
-        let w = ws[gi] as u32;
-        if w == 0 {
-            continue;
-        }
-        let field = 4 * w;
-        if field > 57 {
-            let (m2, s2) = super::split_group(mag, sgn, gi, w, qb, om, s0 + nz_total);
-            om = m2;
-            os = s2;
-            let sb2 = (os >> 3) as usize;
-            if let Some(b) = sgn.get(sb2..sb2 + 16) {
-                sbits = (u128::from_le_bytes(b.try_into().unwrap()) >> (os & 7)) as u64;
-                nz_total = os - s0;
-            } else {
-                return super::decode::recon::split_unpack_bc_from(
-                    mag,
-                    sgn,
-                    gi + 1,
-                    n,
-                    ws,
-                    qb,
-                    om,
-                    os,
-                );
-            }
-            continue;
-        }
-
-        let mb = (om >> 3) as usize;
-        let win = u64::from_le_bytes(mag[mb..mb + 8].try_into().unwrap()) >> (om & 7);
-        om += field as u64;
-
-        let zz = ZZG[gi];
-        if w == 1 {
-            let nzm = (win as usize) & 15;
-            if nzm != 0 {
-                let nz = nzm.count_ones() as u64;
-                let s = (sbits as usize) & 15;
-                sbits >>= nz;
-                nz_total += nz;
-                let v = VAL1[(nzm << 4) | s];
-                qb[zz[0] as usize & 63] = v[0] as i32;
-                qb[zz[1] as usize & 63] = v[1] as i32;
-                qb[zz[2] as usize & 63] = v[2] as i32;
-                qb[zz[3] as usize & 63] = v[3] as i32;
-            }
-            continue;
-        }
-
-        let mask = (1u64 << w) - 1;
-        let m0 = (win & mask) as u32;
-        let m1 = ((win >> w) & mask) as u32;
-        let m2 = ((win >> (2 * w)) & mask) as u32;
-        let m3 = ((win >> (3 * w)) & mask) as u32;
-        let nzm = (usize::from(m0 != 0))
-            | (usize::from(m1 != 0) << 1)
-            | (usize::from(m2 != 0) << 2)
-            | (usize::from(m3 != 0) << 3);
-        let nz = nzm.count_ones() as u64;
-        let dep = DEP4[(nzm << 4) | ((sbits as usize) & 15)];
-        sbits >>= nz;
-        nz_total += nz;
-
-        qb[zz[0] as usize & 63] = if (dep & 1) != 0 {
-            -(m0 as i32)
-        } else {
-            m0 as i32
-        };
-        qb[zz[1] as usize & 63] = if (dep & 2) != 0 {
-            -(m1 as i32)
-        } else {
-            m1 as i32
-        };
-        qb[zz[2] as usize & 63] = if (dep & 4) != 0 {
-            -(m2 as i32)
-        } else {
-            m2 as i32
-        };
-        qb[zz[3] as usize & 63] = if (dep & 8) != 0 {
-            -(m3 as i32)
-        } else {
-            m3 as i32
-        };
-    }
-    (om, s0 + nz_total)
-}
 
 #[rite(import_intrinsics)]
 fn load_tbl64(_t: NeonToken, src: &[u8]) -> uint8x16x4_t {
@@ -588,7 +482,7 @@ pub(crate) fn unpack_range(
         let qb: &mut [i32; 64] = (&mut q[bc * 64..bc * 64 + 64]).try_into().unwrap();
         if om < mag_safe && os < sgn_safe {
             if n <= 3 {
-                (om, os) = unpack_bc_sparse(mag, sgn, n, ws, qb, om, os);
+                (om, os) = unpack_bc_fast::<false>(mag, sgn, n, ws, qb, om, os);
             } else {
                 (om, os) = unpack_bc_neon(
                     t,
@@ -609,86 +503,7 @@ pub(crate) fn unpack_range(
                 );
             }
         } else {
-            let mut cur_os = os;
-            let sb = (cur_os >> 3) as usize;
-            let sh = (cur_os & 7) as u32;
-            let mut sbits = {
-                let lo = rawbits::window(sgn, sb) >> sh;
-                let hi = if sh == 0 {
-                    0
-                } else {
-                    rawbits::window(sgn, sb + 8) << (64 - sh)
-                };
-                lo | hi
-            };
-            let mut nz_tot = 0u64;
-            for gi in 0..n {
-                let w = ws[gi] as u32;
-                if w == 0 {
-                    continue;
-                }
-                let len = if gi == PK_GROUPS - 1 { 3u32 } else { 4u32 };
-                let field = len * w;
-                if field > 57 {
-                    let (m2, s2) = super::split_group(mag, sgn, gi, w, qb, om, cur_os + nz_tot);
-                    om = m2;
-                    cur_os = s2;
-                    nz_tot = 0;
-                    let sb2 = (cur_os >> 3) as usize;
-                    let sh2 = (cur_os & 7) as u32;
-                    let lo = rawbits::window(sgn, sb2) >> sh2;
-                    let hi = if sh2 == 0 {
-                        0
-                    } else {
-                        rawbits::window(sgn, sb2 + 8) << (64 - sh2)
-                    };
-                    sbits = lo | hi;
-                    continue;
-                }
-                let win = rawbits::window(mag, (om >> 3) as usize) >> (om & 7);
-                om += field as u64;
-                let zz = ZZG[gi];
-                let mask = (1u64 << w) - 1;
-                let m0 = (win & mask) as u32;
-                let m1 = ((win >> w) & mask) as u32;
-                let m2 = ((win >> (2 * w)) & mask) as u32;
-                let m3 = if gi == PK_GROUPS - 1 {
-                    0
-                } else {
-                    ((win >> (3 * w)) & mask) as u32
-                };
-                let nzm = (usize::from(m0 != 0))
-                    | (usize::from(m1 != 0) << 1)
-                    | (usize::from(m2 != 0) << 2)
-                    | (usize::from(m3 != 0) << 3);
-                let nz = nzm.count_ones() as u64;
-                let dep = DEP4[(nzm << 4) | ((sbits as usize) & 15)];
-                sbits >>= nz;
-                nz_tot += nz;
-                qb[zz[0] as usize & 63] = if (dep & 1) != 0 {
-                    -(m0 as i32)
-                } else {
-                    m0 as i32
-                };
-                qb[zz[1] as usize & 63] = if (dep & 2) != 0 {
-                    -(m1 as i32)
-                } else {
-                    m1 as i32
-                };
-                qb[zz[2] as usize & 63] = if (dep & 4) != 0 {
-                    -(m2 as i32)
-                } else {
-                    m2 as i32
-                };
-                if gi < PK_GROUPS - 1 {
-                    qb[zz[3] as usize & 63] = if (dep & 8) != 0 {
-                        -(m3 as i32)
-                    } else {
-                        m3 as i32
-                    };
-                }
-            }
-            os = cur_os + nz_tot;
+            (om, os) = unpack_bc_tail(mag, sgn, n, ws, qb, om, os);
         }
     }
     (om, os)

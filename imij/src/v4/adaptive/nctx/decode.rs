@@ -29,6 +29,7 @@ struct Layout {
     rows: usize,
     channels_enum: Channels,
     channels: usize,
+    const_alpha: Option<u16>,
     stride: usize,
     adaptive_allowed: bool,
     allow_const_slot: bool,
@@ -59,6 +60,7 @@ pub(crate) fn decode_group(
         (width, rows),
         channels,
         sample,
+        None,
         &mut r,
         output,
         stride,
@@ -74,6 +76,7 @@ pub(crate) fn decode_group_after_select(
     (width, rows): (usize, usize),
     channels: Channels,
     sample: SampleType,
+    const_alpha: Option<u16>,
     reader: &mut ByteReader<'_>,
     output: &mut [u8],
     stride: usize,
@@ -102,6 +105,7 @@ pub(crate) fn decode_group_after_select(
         rows,
         channels_enum,
         channels,
+        const_alpha,
         stride,
         adaptive_allowed,
         allow_const_slot,
@@ -126,6 +130,7 @@ fn decode<T: Sample>(
         channels_enum,
         stride,
         channels,
+        const_alpha,
         adaptive_allowed,
         allow_const_slot,
     } = shape;
@@ -157,7 +162,20 @@ fn decode<T: Sample>(
     let mut is_coded = [false; 4];
     let mut inline_tbl_bytes = 0usize;
 
-    for s in 0..channels {
+    let coded_slots = if channels == 4 && const_alpha.is_some() {
+        3
+    } else {
+        channels
+    };
+    if let Some(a) = const_alpha
+        && channels == 4
+    {
+        let val = T::from_u16(a);
+        let plane = &mut planes[3];
+        resize(&mut plane.current, steps, [val; LANES])?;
+        plane.current.fill([val; LANES]);
+    }
+    for s in 0..coded_slots {
         let coded_slot = if allow_const_slot {
             match reader.u8()? {
                 0 => {
@@ -225,8 +243,9 @@ fn decode<T: Sample>(
     for y in 0..rows {
         check_row()?;
         #[cfg(any(
+            target_arch = "x86_64",
             target_arch = "aarch64",
-            all(target_arch = "x86_64", feature = "avx512")
+            all(target_arch = "wasm32", target_feature = "simd128")
         ))]
         let rgb_entropy_decoded =
             if rgb_coded && let [Slot::Coded(a), Slot::Coded(b), Slot::Coded(c), _] = &mut slots {
@@ -243,8 +262,9 @@ fn decode<T: Sample>(
                 false
             };
         #[cfg(not(any(
+            target_arch = "x86_64",
             target_arch = "aarch64",
-            all(target_arch = "x86_64", feature = "avx512")
+            all(target_arch = "wasm32", target_feature = "simd128")
         )))]
         let rgb_entropy_decoded = false;
 
@@ -525,13 +545,14 @@ fn write_row_u16<T: Sample>(planes: &[Plane<T>], decor: u8, widths: &[u32; LANES
     let bps = core::mem::size_of::<T>();
     let n = planes.len();
     if n == 3
-        && decor == SUB_GREEN
+        && (decor == 0 || decor == SUB_GREEN)
         && simd::write_rgb16_row(
             [
                 bytemuck::cast_slice(&planes[0].current),
                 bytemuck::cast_slice(&planes[1].current),
                 bytemuck::cast_slice(&planes[2].current),
             ],
+            decor == SUB_GREEN,
             widths,
             dst,
         )

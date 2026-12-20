@@ -5,73 +5,94 @@ use crate::rans::core_avx512::{gather_dec512, ld32 as ld32_512, refill512};
 use archmage::prelude::*;
 
 #[attune(wrap, import_intrinsics)]
-pub(super) fn decode_avx2<T: Sample>(
+pub(super) fn decode_avx2<T: Sample, const K: usize>(
     t: X64V3Token,
-    coded: &mut Coded<'_>,
-    table: &[u32; TABLE_SIZE],
-    ctx: &[[u16; LANES]],
-    dst: &mut [[T; LANES]],
+    rows: [EntropyRow<'_, '_, T>; K],
 ) -> Result<(), Error> {
-    let mut state = [ld32(t, &coded.states[..8]), ld32(t, &coded.states[8..])];
-    let mut wp = coded.wp;
-    let words = &coded.words;
+    let mut rows = rows;
+    let mut state = rows.each_ref().map(|row| {
+        [
+            ld32(t, &row.coded.states[..8]),
+            ld32(t, &row.coded.states[8..]),
+        ]
+    });
+    let mut wp = rows.each_ref().map(|row| row.coded.wp);
     let zero = _mm256_setzero_si256();
     let one = _mm256_set1_epi32(1);
     let mut invalid = zero;
+    let mut entries = [[zero; 2]; K];
 
-    for (ctx, dst) in ctx.iter().zip(dst) {
-        let co = bytemuck::cast_ref::<_, [[u16; 8]; 2]>(ctx);
-        let mut entries = [zero; 2];
-        let mut symbol = [zero; 2];
-        for half in 0..2 {
-            let index = _mm256_or_si256(
-                _mm256_and_si256(state[half], _mm256_set1_epi32(511)),
-                _mm256_cvtepu16_epi32(_mm_loadu_si128(&co[half])),
-            );
-            let e = gather8::<TABLE_SIZE>(t, table, index);
-            entries[half] = e;
-            invalid = _mm256_or_si256(invalid, e);
-            token_update_all::<9>(t, e, words, &mut wp, &mut state[half]);
-            symbol[half] = _mm256_srli_epi32::<20>(e);
-        }
-        if T::WIDE {
+    for col in 0..rows[0].dst.len() {
+        for (ch, row) in rows.iter().enumerate() {
+            let co = bytemuck::cast_ref::<_, [[u16; 8]; 2]>(&row.ctx[col]);
             for half in 0..2 {
-                let bits = _mm256_srli_epi32::<28>(entries[half]);
-                let mask = _mm256_sub_epi32(_mm256_sllv_epi32(one, bits), one);
-                let extra = _mm256_and_si256(state[half], mask);
-                let shifted = _mm256_srlv_epi32(state[half], bits);
-                let need = _mm256_cmpeq_epi32(_mm256_srli_epi32::<16>(shifted), zero);
-                state[half] = refill(t, shifted, need, words, &mut wp);
-                let token = _mm256_and_si256(symbol[half], _mm256_set1_epi32(63));
-                let base = _mm256_sllv_epi32(
-                    _mm256_or_si256(
-                        _mm256_set1_epi32(4),
-                        _mm256_and_si256(token, _mm256_set1_epi32(3)),
-                    ),
-                    bits,
+                let index = _mm256_or_si256(
+                    _mm256_and_si256(state[ch][half], _mm256_set1_epi32(511)),
+                    _mm256_cvtepu16_epi32(_mm_loadu_si128(&co[half])),
                 );
-                let direct = _mm256_cmpgt_epi32(_mm256_set1_epi32(16), token);
-                symbol[half] = _mm256_add_epi32(extra, _mm256_blendv_epi8(base, token, direct));
+                entries[ch][half] = gather8::<TABLE_SIZE>(t, row.table, index);
             }
         }
-        let narrowed = _mm256_permute4x64_epi64::<0xD8>(_mm256_packus_epi32(symbol[0], symbol[1]));
-        if T::WIDE {
-            _mm256_storeu_si256(bytemuck::cast_mut::<_, [u16; LANES]>(dst), narrowed);
-        } else {
-            let lo = _mm256_castsi256_si128(narrowed);
-            let hi = _mm256_extracti128_si256::<1>(narrowed);
-            _mm_storeu_si128(
-                bytemuck::cast_mut::<_, [u8; LANES]>(dst),
-                _mm_packus_epi16(lo, hi),
-            );
+        for (ch, row) in rows.iter_mut().enumerate() {
+            let mut symbol = [zero; 2];
+            for half in 0..2 {
+                let e = entries[ch][half];
+                invalid = _mm256_or_si256(invalid, e);
+                token_update_all::<9>(t, e, &row.coded.words, &mut wp[ch], &mut state[ch][half]);
+                symbol[half] = _mm256_srli_epi32::<20>(e);
+            }
+            if T::WIDE {
+                let any_extra = _mm256_or_si256(entries[ch][0], entries[ch][1]);
+                if _mm256_testz_si256(any_extra, _mm256_set1_epi32(0xF000_0000u32 as i32)) != 0 {
+                    symbol[0] = _mm256_and_si256(symbol[0], _mm256_set1_epi32(63));
+                    symbol[1] = _mm256_and_si256(symbol[1], _mm256_set1_epi32(63));
+                } else {
+                    for half in 0..2 {
+                        let bits = _mm256_srli_epi32::<28>(entries[ch][half]);
+                        let mask = _mm256_sub_epi32(_mm256_sllv_epi32(one, bits), one);
+                        let extra = _mm256_and_si256(state[ch][half], mask);
+                        let shifted = _mm256_srlv_epi32(state[ch][half], bits);
+                        let need = _mm256_cmpeq_epi32(_mm256_srli_epi32::<16>(shifted), zero);
+                        state[ch][half] = refill(t, shifted, need, &row.coded.words, &mut wp[ch]);
+                        let token = _mm256_and_si256(symbol[half], _mm256_set1_epi32(63));
+                        let base = _mm256_sllv_epi32(
+                            _mm256_or_si256(
+                                _mm256_set1_epi32(4),
+                                _mm256_and_si256(token, _mm256_set1_epi32(3)),
+                            ),
+                            bits,
+                        );
+                        let direct = _mm256_cmpgt_epi32(_mm256_set1_epi32(16), token);
+                        symbol[half] =
+                            _mm256_add_epi32(extra, _mm256_blendv_epi8(base, token, direct));
+                    }
+                }
+            }
+            let dst = &mut row.dst[col];
+            let narrowed =
+                _mm256_permute4x64_epi64::<0xD8>(_mm256_packus_epi32(symbol[0], symbol[1]));
+            if T::WIDE {
+                _mm256_storeu_si256(bytemuck::cast_mut::<_, [u16; LANES]>(dst), narrowed);
+            } else {
+                let lo = _mm256_castsi256_si128(narrowed);
+                let hi = _mm256_extracti128_si256::<1>(narrowed);
+                _mm_storeu_si128(
+                    bytemuck::cast_mut::<_, [u8; LANES]>(dst),
+                    _mm_packus_epi16(lo, hi),
+                );
+            }
         }
     }
-    if _mm256_testz_si256(invalid, _mm256_set1_epi32(MISSING_ENTRY as i32)) == 0 || wp > words.len {
+    if _mm256_testz_si256(invalid, _mm256_set1_epi32(MISSING_ENTRY as i32)) == 0
+        || rows.iter().zip(wp).any(|(r, p)| p > r.coded.words.len)
+    {
         return Err(BAD);
     }
-    st32(t, &mut coded.states[..8], state[0]);
-    st32(t, &mut coded.states[8..], state[1]);
-    coded.wp = wp;
+    for (ch, row) in rows.iter_mut().enumerate() {
+        st32(t, &mut row.coded.states[..8], state[ch][0]);
+        st32(t, &mut row.coded.states[8..], state[ch][1]);
+        row.coded.wp = wp[ch];
+    }
     Ok(())
 }
 
@@ -108,22 +129,31 @@ pub(super) fn decode_avx512<T: Sample, const K: usize>(
             let state = refill512(t, next, need, &row.coded.words, &mut row.coded.wp);
             let dst = &mut row.dst[col];
             if T::WIDE {
-                let bits = _mm512_srli_epi32::<28>(e);
                 let token = _mm512_and_si512(_mm512_srli_epi32::<20>(e), _mm512_set1_epi32(63));
-                let base = _mm512_sllv_epi32(
-                    _mm512_or_si512(
-                        _mm512_set1_epi32(4),
-                        _mm512_and_si512(token, _mm512_set1_epi32(3)),
-                    ),
-                    bits,
-                );
-                let direct = _mm512_cmplt_epu32_mask(token, _mm512_set1_epi32(16));
-                let extra =
-                    _mm512_and_si512(state, _mm512_sub_epi32(_mm512_sllv_epi32(one, bits), one));
-                let shifted = _mm512_srlv_epi32(state, bits);
-                let need2 = _mm512_cmplt_epu32_mask(shifted, lim);
-                states[ch] = refill512(t, shifted, need2, &row.coded.words, &mut row.coded.wp);
-                let value = _mm512_add_epi32(extra, _mm512_mask_mov_epi32(base, direct, token));
+                let value = if _mm512_test_epi32_mask(e, _mm512_set1_epi32(0xF000_0000u32 as i32))
+                    == 0
+                {
+                    states[ch] = state;
+                    token
+                } else {
+                    let bits = _mm512_srli_epi32::<28>(e);
+                    let base = _mm512_sllv_epi32(
+                        _mm512_or_si512(
+                            _mm512_set1_epi32(4),
+                            _mm512_and_si512(token, _mm512_set1_epi32(3)),
+                        ),
+                        bits,
+                    );
+                    let direct = _mm512_cmplt_epu32_mask(token, _mm512_set1_epi32(16));
+                    let extra = _mm512_and_si512(
+                        state,
+                        _mm512_sub_epi32(_mm512_sllv_epi32(one, bits), one),
+                    );
+                    let shifted = _mm512_srlv_epi32(state, bits);
+                    let need2 = _mm512_cmplt_epu32_mask(shifted, lim);
+                    states[ch] = refill512(t, shifted, need2, &row.coded.words, &mut row.coded.wp);
+                    _mm512_add_epi32(extra, _mm512_mask_mov_epi32(base, direct, token))
+                };
                 _mm256_storeu_si256(
                     bytemuck::cast_mut::<_, [u16; LANES]>(dst),
                     _mm512_cvtepi32_epi16(value),
@@ -351,7 +381,7 @@ spatial_select!(
 );
 
 #[attune(wrap, import_intrinsics)]
-pub(super) fn write_rgb16(
+pub(super) fn write_rgb16<const SUB: bool>(
     t: X64V3Token,
     [g, r, b]: [&[[u16; LANES]]; 3],
     widths: &[u32; LANES],
@@ -366,8 +396,13 @@ pub(super) fn write_rgb16(
         let mut bb = gg;
         for x in 0..n {
             gg[x] = _mm256_loadu_si256(&g[start + x]);
-            rr[x] = _mm256_add_epi16(_mm256_loadu_si256(&r[start + x]), gg[x]);
-            bb[x] = _mm256_add_epi16(_mm256_loadu_si256(&b[start + x]), gg[x]);
+            if SUB {
+                rr[x] = _mm256_add_epi16(_mm256_loadu_si256(&r[start + x]), gg[x]);
+                bb[x] = _mm256_add_epi16(_mm256_loadu_si256(&b[start + x]), gg[x]);
+            } else {
+                rr[x] = _mm256_loadu_si256(&r[start + x]);
+                bb[x] = _mm256_loadu_si256(&b[start + x]);
+            }
         }
         let gg = crate::recon::out_avx2::transpose16(t, &gg);
         let rr = crate::recon::out_avx2::transpose16(t, &rr);

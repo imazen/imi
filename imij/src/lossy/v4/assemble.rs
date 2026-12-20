@@ -82,17 +82,155 @@ impl Plane {
     }
 }
 
+#[cfg(feature = "std")]
+pub(crate) struct DeferredPlane<'a> {
+    unit: LossyUnit<'a>,
+    rect: Rect,
+    info: ImageInfo,
+    stride: usize,
+    count: usize,
+    _charge: V4Retained,
+    decoded: std::sync::OnceLock<Result<Arc<Plane>, Error>>,
+}
+
+#[cfg(feature = "std")]
+impl<'a> DeferredPlane<'a> {
+    fn new<C: Fn() -> bool + Sync>(
+        unit: LossyUnit<'a>,
+        rect: Rect,
+        session: &DecodeSession<C>,
+    ) -> Result<Self, Error> {
+        let geometry = unit
+            .setup()
+            .numeric_geometry(u64::from(unit.role()))
+            .ok_or(Error::Corrupt("V4 numeric geometry missing"))?;
+        let scope = session.v4_model_scope();
+        let mut local = geometry.info.clone();
+        local.width = rect.width();
+        local.height = rect.height();
+        let count = local.checked_buffer_len().ok_or(Error::TooLarge)?;
+        let stride = (local.width as usize)
+            .checked_mul(local.bytes_per_pixel())
+            .ok_or(Error::TooLarge)?;
+        session.v4_models().hint(
+            count
+                .checked_add(core::mem::size_of::<Plane>() + 2 * core::mem::size_of::<usize>())
+                .ok_or(Error::TooLarge)?,
+        )?;
+        Ok(Self {
+            unit,
+            rect,
+            info: local,
+            stride,
+            count,
+            _charge: scope.commit()?,
+            decoded: std::sync::OnceLock::new(),
+        })
+    }
+
+    #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
+    pub(crate) fn is_resolved(&self) -> bool {
+        self.decoded.get().is_some()
+    }
+
+    #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
+    pub(crate) fn pre_resolve<C: Fn() -> bool + Sync>(
+        &self,
+        session: &DecodeSession<C>,
+        scratch: &mut crate::v1::NumericScratch,
+    ) -> Result<(), Error> {
+        self.resolve(session, scratch).map(|_| ())
+    }
+
+    fn resolve<C: Fn() -> bool + Sync>(
+        &self,
+        session: &DecodeSession<C>,
+        scratch: &mut crate::v1::NumericScratch,
+    ) -> Result<Arc<Plane>, Error> {
+        self.decoded
+            .get_or_init(|| {
+                let mut pixels = Vec::new();
+                pixels
+                    .try_reserve_exact(self.count)
+                    .map_err(|_| Error::TooLarge)?;
+                pixels.resize(self.count, 0);
+                self.unit.decode_numeric_into_with_scratch(
+                    self.rect,
+                    &mut pixels,
+                    self.stride,
+                    session,
+                    scratch,
+                )?;
+                Ok(Arc::new(Plane {
+                    info: self.info.clone(),
+                    rect: self.rect,
+                    pixels,
+                    stride: self.stride,
+                    _charge: V4Retained::default(),
+                }))
+            })
+            .clone()
+    }
+}
+
+#[derive(Clone)]
+enum Dependency<'a> {
+    Decoded(Arc<Plane>),
+    #[cfg(feature = "std")]
+    Deferred(Arc<DeferredPlane<'a>>),
+    #[cfg(not(feature = "std"))]
+    #[allow(dead_code)]
+    _Marker(core::convert::Infallible, core::marker::PhantomData<&'a ()>),
+}
+
+impl<'a> Dependency<'a> {
+    fn resolve<C: Fn() -> bool + Sync>(
+        &self,
+        #[cfg_attr(not(feature = "std"), allow(unused_variables))] session: &DecodeSession<C>,
+        #[cfg_attr(not(feature = "std"), allow(unused_variables))]
+        scratch: &mut crate::v1::NumericScratch,
+    ) -> Result<Arc<Plane>, Error> {
+        match self {
+            Self::Decoded(plane) => Ok(Arc::clone(plane)),
+            #[cfg(feature = "std")]
+            Self::Deferred(deferred) => deferred.resolve(session, scratch),
+            #[cfg(not(feature = "std"))]
+            Self::_Marker(never, _) => match *never {},
+        }
+    }
+
+    #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
+    fn as_unresolved(&self) -> Option<Arc<DeferredPlane<'a>>> {
+        match self {
+            Self::Decoded(_) => None,
+            Self::Deferred(deferred) if !deferred.is_resolved() => Some(Arc::clone(deferred)),
+            Self::Deferred(_) => None,
+        }
+    }
+}
+
 /// AC work with owned, immutable decoded dependencies. It can remain queued
 /// while the source parses/fetches later tiles. Queued dependency capacity stays
 /// charged until its final owner drops; worker scratch is admitted separately.
 pub struct LossyWork<'a> {
     unit: LossyUnit<'a>,
-    dc: Arc<Plane>,
-    alpha: Option<Arc<Plane>>,
+    dc: Dependency<'a>,
+    alpha: Option<Dependency<'a>>,
     exact: Option<Arc<Plane>>,
 }
 
-impl LossyWork<'_> {
+impl<'a> LossyWork<'a> {
+    #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
+    pub(crate) fn collect_deferred(&self, out: &mut Vec<Arc<DeferredPlane<'a>>>) {
+        for dep in core::iter::once(&self.dc).chain(self.alpha.iter()) {
+            if let Some(d) = dep.as_unresolved() {
+                let ptr = Arc::as_ptr(&d);
+                if !out.iter().any(|existing| Arc::as_ptr(existing) == ptr) {
+                    out.push(d);
+                }
+            }
+        }
+    }
     pub(crate) fn id(&self) -> u64 {
         self.unit.id()
     }
@@ -133,6 +271,43 @@ impl LossyWork<'_> {
         self.decode_with_reference_with_scratch(output, stride, reference, session, &mut scratch)
     }
 
+    pub(crate) fn decode_into_with_decode_scratch<C: Fn() -> bool + Sync>(
+        &self,
+        output: &mut [u8],
+        stride: usize,
+        session: &DecodeSession<C>,
+        ac_scratch: &mut super::LossyAcScratch,
+        numeric_scratch: &mut crate::v1::NumericScratch,
+    ) -> Result<Rect, Error> {
+        self.decode_with_reference_inner(
+            output,
+            stride,
+            None,
+            session,
+            ac_scratch,
+            Some(numeric_scratch),
+        )
+    }
+
+    pub(crate) fn decode_with_reference_with_decode_scratch<C: Fn() -> bool + Sync>(
+        &self,
+        output: &mut [u8],
+        stride: usize,
+        reference: Option<ImageRef<'_>>,
+        session: &DecodeSession<C>,
+        ac_scratch: &mut super::LossyAcScratch,
+        numeric_scratch: &mut crate::v1::NumericScratch,
+    ) -> Result<Rect, Error> {
+        self.decode_with_reference_inner(
+            output,
+            stride,
+            reference,
+            session,
+            ac_scratch,
+            Some(numeric_scratch),
+        )
+    }
+
     pub(crate) fn decode_with_reference_with_scratch<C: Fn() -> bool + Sync>(
         &self,
         output: &mut [u8],
@@ -141,24 +316,48 @@ impl LossyWork<'_> {
         session: &DecodeSession<C>,
         scratch: &mut super::LossyAcScratch,
     ) -> Result<Rect, Error> {
+        self.decode_with_reference_inner(output, stride, reference, session, scratch, None)
+    }
+
+    fn decode_with_reference_inner<C: Fn() -> bool + Sync>(
+        &self,
+        output: &mut [u8],
+        stride: usize,
+        reference: Option<ImageRef<'_>>,
+        session: &DecodeSession<C>,
+        scratch: &mut super::LossyAcScratch,
+        numeric_scratch: Option<&mut crate::v1::NumericScratch>,
+    ) -> Result<Rect, Error> {
+        let mut local_numeric;
+        let num = match numeric_scratch {
+            Some(s) => s,
+            None => {
+                local_numeric = crate::v1::NumericScratch::default();
+                &mut local_numeric
+            }
+        };
+        let dc = self.dc.resolve(session, num)?;
+        let alpha = self
+            .alpha
+            .as_ref()
+            .map(|dep| dep.resolve(session, num))
+            .transpose()?;
         let rect = self.rect()?;
         let (_, expected) = self.unit.setup().dc_for_group(self.unit.id())?;
-        if self.dc.rect != expected {
+        if dc.rect != expected {
             return Err(Error::Corrupt("V4 stale DC dependency"));
         }
         let y = (rect.y() / 8)
-            .checked_sub(self.dc.rect.y())
+            .checked_sub(dc.rect.y())
             .ok_or(Error::Corrupt("V4 DC row origin"))?;
-        let offset = (y as usize)
-            .checked_mul(self.dc.stride)
-            .ok_or(Error::TooLarge)?;
-        let mut info = self.dc.info.clone();
+        let offset = (y as usize).checked_mul(dc.stride).ok_or(Error::TooLarge)?;
+        let mut info = dc.info.clone();
         info.width = rect.width().div_ceil(8);
         info.height = rect.height().div_ceil(8);
         self.unit.decode_into_with_scratch(
             LossyGroupInputs {
-                dc: ImageRef::new(&self.dc.pixels[offset..], self.dc.stride, &info),
-                alpha: self.alpha.as_ref().map(|p| p.view()),
+                dc: ImageRef::new(&dc.pixels[offset..], dc.stride, &info),
+                alpha: alpha.as_ref().map(|p| p.view()),
                 exact: self.exact.as_ref().map(|p| p.view()),
                 reference,
             },
@@ -304,8 +503,8 @@ pub(crate) fn prepare_group<'a, C: Fn() -> bool + Sync>(
     }
     Ok(LossyWork {
         unit: pending.unit,
-        dc,
-        alpha,
+        dc: Dependency::Decoded(dc),
+        alpha: alpha.map(Dependency::Decoded),
         exact: pending.exact.map(Arc::new),
     })
 }
@@ -323,14 +522,16 @@ struct Pending<'a> {
 pub(crate) struct Assembler<'a, 's, C> {
     setup: Arc<LossySetup>,
     tile: Option<SpatialTile>,
-    dc: Vec<Option<Arc<Plane>>>,
+    dc: Vec<Option<Dependency<'a>>>,
     _slots: V4Retained,
-    alpha: Option<Arc<Plane>>,
+    alpha: Option<Dependency<'a>>,
     exact: Option<(u64, Arc<Plane>)>,
     plan: Option<Arc<ExactPlan>>,
     ordinal: u64,
     pending: Option<Pending<'a>>,
     numeric_scratch: crate::v1::NumericScratch,
+    #[cfg_attr(not(feature = "std"), allow(dead_code))]
+    defer_deps: bool,
     session: &'s DecodeSession<C>,
 }
 
@@ -356,14 +557,19 @@ impl AssemblerState {
         Assembler {
             setup: self.setup,
             tile: self.tile,
-            dc: self.dc,
+            dc: self
+                .dc
+                .into_iter()
+                .map(|slot| slot.map(Dependency::Decoded))
+                .collect(),
             _slots: self._slots,
-            alpha: self.alpha,
+            alpha: self.alpha.map(Dependency::Decoded),
             exact: self.exact,
             plan: self.plan,
             ordinal: self.ordinal,
             pending: self.pending,
             numeric_scratch: self.numeric_scratch,
+            defer_deps: false,
             session,
         }
     }
@@ -384,20 +590,41 @@ impl<'a, 's, C: Fn() -> bool + Sync> Assembler<'a, 's, C> {
                 })
             })
             .transpose()?;
+        let mut numeric_scratch = self.numeric_scratch;
+        let dc = self
+            .dc
+            .into_iter()
+            .map(|slot| {
+                slot.map(|dep| dep.resolve(self.session, &mut numeric_scratch))
+                    .transpose()
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let alpha = self
+            .alpha
+            .map(|dep| dep.resolve(self.session, &mut numeric_scratch))
+            .transpose()?;
         Ok(AssemblerState {
             setup: self.setup,
             tile: self.tile,
-            dc: self.dc,
+            dc,
             _slots: self._slots,
-            alpha: self.alpha,
+            alpha,
             exact: self.exact,
             plan: self.plan,
             ordinal: self.ordinal,
             pending,
-            numeric_scratch: self.numeric_scratch,
+            numeric_scratch,
         })
     }
     pub(crate) fn new(setup: Arc<LossySetup>, session: &'s DecodeSession<C>) -> Self {
+        Self::with_deferred(setup, session, false)
+    }
+
+    pub(crate) fn with_deferred(
+        setup: Arc<LossySetup>,
+        session: &'s DecodeSession<C>,
+        defer_deps: bool,
+    ) -> Self {
         Self {
             setup,
             tile: None,
@@ -409,6 +636,7 @@ impl<'a, 's, C: Fn() -> bool + Sync> Assembler<'a, 's, C> {
             ordinal: 0,
             pending: None,
             numeric_scratch: crate::v1::NumericScratch::default(),
+            defer_deps,
             session,
         }
     }
@@ -425,11 +653,12 @@ impl<'a, 's, C: Fn() -> bool + Sync> Assembler<'a, 's, C> {
         .map_err(|_| Error::TooLarge)
     }
 
-    fn exact_count(&self, id: u64) -> Result<u64, Error> {
+    fn exact_count(&mut self, id: u64) -> Result<u64, Error> {
         let dc = self.dc[self.slot(id)?]
             .as_ref()
-            .ok_or(Error::Corrupt("V4 exact control/DC missing"))?;
-        exact_count(&self.setup, id, dc, self.session)
+            .ok_or(Error::Corrupt("V4 exact control/DC missing"))?
+            .resolve(self.session, &mut self.numeric_scratch)?;
+        exact_count(&self.setup, id, &dc, self.session)
     }
 
     fn copy_exact(
@@ -475,11 +704,10 @@ impl<'a, 's, C: Fn() -> bool + Sync> Assembler<'a, 's, C> {
         {
             return Err(Error::Corrupt("incomplete V4 exact dependency"));
         }
-        let dc = Arc::clone(
-            self.dc[self.slot(pending.unit.id())?]
-                .as_ref()
-                .ok_or(Error::Corrupt("V4 DC dependency missing"))?,
-        );
+        let dc = self.dc[self.slot(pending.unit.id())?]
+            .as_ref()
+            .ok_or(Error::Corrupt("V4 DC dependency missing"))?
+            .clone();
         self.ordinal += 1;
         Ok(LossyWork {
             unit: pending.unit,
@@ -516,20 +744,55 @@ impl<'a, 's, C: Fn() -> bool + Sync> Assembler<'a, 's, C> {
                     let slot = self.slot(work.id())?;
                     self.dc[slot] = None;
                     let (_, rect) = self.setup.dc_for_group(work.id())?;
-                    self.dc[slot] = Some(Arc::new(Plane::decode(
+                    #[cfg(feature = "std")]
+                    let dep = if self.defer_deps && self.plan.is_none() {
+                        Dependency::Deferred(Arc::new(DeferredPlane::new(
+                            work,
+                            rect,
+                            self.session,
+                        )?))
+                    } else {
+                        Dependency::Decoded(Arc::new(Plane::decode(
+                            &work,
+                            rect,
+                            self.session,
+                            &mut self.numeric_scratch,
+                        )?))
+                    };
+                    #[cfg(not(feature = "std"))]
+                    let dep = Dependency::Decoded(Arc::new(Plane::decode(
                         &work,
                         rect,
                         self.session,
                         &mut self.numeric_scratch,
                     )?));
+                    self.dc[slot] = Some(dep);
                 }
                 2 => {
-                    self.alpha = Some(Arc::new(Plane::decode(
+                    let rect = self.setup.group_rect(work.id())?;
+                    #[cfg(feature = "std")]
+                    let dep = if self.defer_deps && self.plan.is_none() {
+                        Dependency::Deferred(Arc::new(DeferredPlane::new(
+                            work,
+                            rect,
+                            self.session,
+                        )?))
+                    } else {
+                        Dependency::Decoded(Arc::new(Plane::decode(
+                            &work,
+                            rect,
+                            self.session,
+                            &mut self.numeric_scratch,
+                        )?))
+                    };
+                    #[cfg(not(feature = "std"))]
+                    let dep = Dependency::Decoded(Arc::new(Plane::decode(
                         &work,
-                        self.setup.group_rect(work.id())?,
+                        rect,
                         self.session,
                         &mut self.numeric_scratch,
-                    )?))
+                    )?));
+                    self.alpha = Some(dep);
                 }
                 1 => {
                     let blocks = self

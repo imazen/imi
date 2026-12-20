@@ -417,10 +417,18 @@ impl<'s, C: Fn() -> bool + Sync> LossyGroupDecoder<'s, C> {
     }
 
     pub fn read<'a>(&mut self, input: &'a [u8]) -> Result<LossyEvent<'a>, Error> {
+        self.read_maybe_deferred(input, false)
+    }
+
+    pub(crate) fn read_maybe_deferred<'a>(
+        &mut self,
+        input: &'a [u8],
+        defer_unit_digest: bool,
+    ) -> Result<LossyEvent<'a>, Error> {
         if self.failed {
             return Err(Error::Corrupt("failed V4 lossy object stream"));
         }
-        let result = self.read_inner(input, None);
+        let result = self.read_inner(input, None, defer_unit_digest);
         if result.is_err() {
             self.failed = true;
         }
@@ -435,7 +443,7 @@ impl<'s, C: Fn() -> bool + Sync> LossyGroupDecoder<'s, C> {
         if self.failed {
             return Err(Error::Corrupt("failed V4 lossy object stream"));
         }
-        let result = self.read_inner(input, Some(resolver));
+        let result = self.read_inner(input, Some(resolver), false);
         if result.is_err() {
             self.failed = true;
         }
@@ -446,8 +454,10 @@ impl<'s, C: Fn() -> bool + Sync> LossyGroupDecoder<'s, C> {
         &mut self,
         input: &'a [u8],
         resolver: Option<&mut dyn super::ModelResolver>,
+        defer_unit_digest: bool,
     ) -> Result<LossyEvent<'a>, Error> {
-        match self.frames.read(input)? {
+        let (event, deferred_digest) = self.frames.read_maybe_deferred(input, defer_unit_digest)?;
+        match event {
             TileEvent::Begin { extent, exact_plan } => {
                 let id = extent.tile_id.unwrap();
                 let tile = self.setup.layout.tile(id)?;
@@ -533,7 +543,8 @@ impl<'s, C: Fn() -> bool + Sync> LossyGroupDecoder<'s, C> {
                     super::read_unit(Arc::clone(&self.setup), role, object.body, resolver)?
                 } else {
                     self.models.unit(role, object.body)?
-                };
+                }
+                .with_deferred_digest(deferred_digest);
                 if role == 3 {
                     self.exact_next.as_mut().unwrap().start += 1;
                 } else {

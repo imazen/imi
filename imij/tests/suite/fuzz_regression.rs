@@ -695,10 +695,11 @@ mod tier1_fuzz {
     fn tier1_malformed_headers_and_reserved_tags_fail_closed_under_tight_limits() {
         let meta = Metadata::default();
 
-        // Build real AdaptiveModels, ZstdDict, and multi-coder hybrid streams to mutate surgically.
+        // Build real P_CRES AdaptiveModels, ZstdDict, and multi-coder hybrid streams to mutate surgically.
         let p_info = ImageInfo::new(512, 256, Channels::Rgb, SampleType::U8);
         let p_px = photo_u8(512, 256, 3, false);
         let f_rans = ImiEncoderConfig::lossless()
+            .with_decode_speed(imij::DecodeSpeed::Compact)
             .tune_lossless(|t| t.set_allow_zstd_groups(false))
             .encode_samples(ImageRef::packed(&p_px, &p_info), &meta)
             .unwrap();
@@ -708,6 +709,67 @@ mod tier1_fuzz {
                 .features
                 .contains(Feature::AdaptiveModels)
         );
+        // Also verify default Balanced (NorthOnly P_NCTX_U8) AdaptiveModelTable fails closed on corruption.
+        let f_nctx = ImiEncoderConfig::lossless()
+            .tune_lossless(|t| t.set_allow_zstd_groups(false))
+            .encode_samples(ImageRef::packed(&p_px, &p_info), &meta)
+            .unwrap();
+        assert!(
+            header(&f_nctx)
+                .unwrap()
+                .features
+                .contains(Feature::AdaptiveModels)
+        );
+        {
+            let (_, ps, pe) = find_data_chunk(&f_nctx);
+            let (setup, objects) = split_v4_data(&f_nctx[ps..pe]);
+            let (_, _, mut q) = setup_head_start(&setup);
+            let present = read_varint(&setup, &mut q).unwrap();
+            assert_eq!(present, 1 << 7);
+            q += 1; // lanes u8
+            let _hs = read_varint(&setup, &mut q).unwrap();
+            let _gc = read_varint(&setup, &mut q).unwrap();
+            q += 3 * 4;
+            let tbl_len_pos = q;
+            let tbl_len = read_varint(&setup, &mut q).unwrap() as usize;
+            let tbl_start = q;
+            assert!(tbl_len >= 4 && tbl_start + tbl_len <= setup.len());
+            for (offset, bad_val, desc) in [
+                (0usize, setup[tbl_start] | 0x04, "nctx table_flags bit 2"),
+                (1usize, 0u8, "nctx model_count=0"),
+                (1usize, 17u8, "nctx model_count=17"),
+                (
+                    2usize,
+                    (setup[tbl_start + 2] & !0x07) | 0x03,
+                    "nctx ctx_model=3",
+                ),
+            ] {
+                let mut bad_setup = setup.clone();
+                bad_setup[tbl_start + offset] = bad_val;
+                let mutated =
+                    replace_data_payload(&f_nctx, &assemble_v4_data(&bad_setup, &objects));
+                assert!(
+                    matches!(
+                        decode(&mutated).map_err(|err| err.decompose().0),
+                        Err(Error::Corrupt(_))
+                    ),
+                    "expected Corrupt for {desc}"
+                );
+                replay_all_decode_fuzz_cores(&mutated);
+            }
+            for trunc in 0..tbl_len {
+                let mut bad_setup = setup[..tbl_len_pos].to_vec();
+                push_varint(&mut bad_setup, trunc as u64);
+                bad_setup.extend_from_slice(&setup[tbl_start..tbl_start + trunc]);
+                let mutated =
+                    replace_data_payload(&f_nctx, &assemble_v4_data(&bad_setup, &objects));
+                assert!(
+                    decode(&mutated).is_err(),
+                    "truncated nctx table len={trunc}"
+                );
+                replay_all_decode_fuzz_cores(&mutated);
+            }
+        }
 
         let d_info = ImageInfo::new(256, 256, Channels::Rgb, SampleType::U8);
         let d_px = repeating_stripes_rgb8(256, 256);

@@ -232,15 +232,18 @@ const SMALL_IMAGE: usize = 1 << 16;
 
 /// Predicted decode time of split-Huffman over run-level from the
 /// encoder's counts `[tokens, groups, coded block-channels]`: per-mode
-/// linear models fitted to 1-thread decode times on Zen 4 (7900X), 344
-/// image / quality pairs from 64x64 crops to 35 MP, photos and graphics,
-/// q10-q95; held-out median ratio error 0.035-0.10 (docs/LOSSY.md E17,
-/// imij-cmp/fit_cost.py).
+/// linear models calibrated to post-sparse/half-block SplitHuf decode
+/// timings (Zen 5 AVX-512, Apple M6 NEON, and wasm128relaxed).
+///
+/// The `+0.10 ns/px` and `+7.8 us` intercept delta in `sh` capture
+/// split-Huffman's per-block count decoding and 3-section Huffman setup so
+/// nearly flat images still stay on run-level, while sparse-to-dense photos
+/// reflect the `~12 ns/bc` sparse/half-block unpack cost.
 #[cfg(feature = "encode")]
 fn predicted_huf_ratio(px: f64, st: &[u64; 3]) -> f64 {
     let [tok, grp, bc] = st.map(|v| v as f64);
-    let rl = 36_200.0 + 1.624 * px + 4.183 * tok;
-    let sh = 26_200.0 + 1.749 * px + 0.842 * grp + 41.416 * bc;
+    let rl = 36_200.0 + 1.40 * px + 4.18 * tok;
+    let sh = 44_000.0 + 1.50 * px + 1.25 * grp + 12.0 * bc;
     sh / rl
 }
 

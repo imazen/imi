@@ -46,8 +46,9 @@ pub(super) fn contexts<T: Sample>(north: &[[T; LANES]], dst: &mut [[u16; LANES]]
 }
 
 #[cfg(any(
+    target_arch = "x86_64",
     target_arch = "aarch64",
-    all(target_arch = "x86_64", feature = "avx512")
+    all(target_arch = "wasm32", target_feature = "simd128")
 ))]
 pub(super) struct EntropyRow<'a, 'w, T> {
     pub coded: &'a mut Coded<'w>,
@@ -57,18 +58,38 @@ pub(super) struct EntropyRow<'a, 'w, T> {
 }
 
 #[cfg(any(
+    target_arch = "x86_64",
     target_arch = "aarch64",
-    all(target_arch = "x86_64", feature = "avx512")
+    all(target_arch = "wasm32", target_feature = "simd128")
 ))]
 pub(super) fn decode_rgb<T: Sample>(rows: [EntropyRow<'_, '_, T>; 3]) -> Result<bool, Error> {
     #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
-    if let Some(t) = X64V4Token::summon() {
+    if !crate::v1::force_scalar()
+        && !crate::v1::force_avx2()
+        && let Some(t) = X64V4Token::summon()
+    {
         x86::decode_avx512(t, rows)?;
         return Ok(true);
     }
+    #[cfg(target_arch = "x86_64")]
+    if !crate::v1::force_scalar()
+        && let Some(t) = X64V3Token::summon()
+    {
+        x86::decode_avx2(t, rows)?;
+        return Ok(true);
+    }
     #[cfg(target_arch = "aarch64")]
-    if let Some(t) = NeonToken::summon() {
+    if !crate::v1::force_scalar()
+        && let Some(t) = NeonToken::summon()
+    {
         neon::decode_neon(t, rows)?;
+        return Ok(true);
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    if !crate::v1::force_scalar()
+        && let Some(t) = Wasm128Token::summon()
+    {
+        wasm::decode_wasm(t, rows)?;
         return Ok(true);
     }
     Ok(false)
@@ -83,7 +104,10 @@ pub(super) fn decode_row<T: Sample>(
 ) -> Result<(), Error> {
     let table: &[u32; TABLE_SIZE] = table.try_into().map_err(|_| BAD)?;
     #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
-    if let Some(t) = X64V4Token::summon() {
+    if !crate::v1::force_scalar()
+        && !crate::v1::force_avx2()
+        && let Some(t) = X64V4Token::summon()
+    {
         return x86::decode_avx512(
             t,
             [EntropyRow {
@@ -95,11 +119,23 @@ pub(super) fn decode_row<T: Sample>(
         );
     }
     #[cfg(target_arch = "x86_64")]
-    if let Some(t) = X64V3Token::summon() {
-        return x86::decode_avx2(t, coded, table, ctx, dst);
+    if !crate::v1::force_scalar()
+        && let Some(t) = X64V3Token::summon()
+    {
+        return x86::decode_avx2(
+            t,
+            [EntropyRow {
+                coded,
+                table,
+                ctx,
+                dst,
+            }],
+        );
     }
     #[cfg(target_arch = "aarch64")]
-    if let Some(t) = NeonToken::summon() {
+    if !crate::v1::force_scalar()
+        && let Some(t) = NeonToken::summon()
+    {
         return neon::decode_neon(
             t,
             [EntropyRow {
@@ -111,8 +147,18 @@ pub(super) fn decode_row<T: Sample>(
         );
     }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    if let Some(t) = Wasm128Token::summon() {
-        return wasm::decode_wasm(t, coded, table, ctx, dst);
+    if !crate::v1::force_scalar()
+        && let Some(t) = Wasm128Token::summon()
+    {
+        return wasm::decode_wasm(
+            t,
+            [EntropyRow {
+                coded,
+                table,
+                ctx,
+                dst,
+            }],
+        );
     }
     super::decode::scalar(coded, table, ctx, dst)
 }
@@ -191,19 +237,32 @@ fn lane_masks<T: Sample>(widths: &[u32; LANES]) -> (usize, [T; LANES], [T; LANES
 
 pub(super) fn write_rgb16_row(
     slots: [&[[u16; LANES]]; 3],
+    sub_green: bool,
     widths: &[u32; LANES],
     dst: &mut [u8],
 ) -> bool {
     #[cfg(target_arch = "x86_64")]
-    if let Some(t) = X64V3Token::summon() {
-        x86::write_rgb16(t, slots, widths, dst);
+    if !crate::v1::force_scalar()
+        && let Some(t) = X64V3Token::summon()
+    {
+        if sub_green {
+            x86::write_rgb16::<true>(t, slots, widths, dst);
+        } else {
+            x86::write_rgb16::<false>(t, slots, widths, dst);
+        }
         return true;
     }
     #[cfg(target_arch = "aarch64")]
-    if let Some(t) = NeonToken::summon() {
-        neon::write_rgb16(t, slots, widths, dst);
+    if !crate::v1::force_scalar()
+        && let Some(t) = NeonToken::summon()
+    {
+        if sub_green {
+            neon::write_rgb16::<true>(t, slots, widths, dst);
+        } else {
+            neon::write_rgb16::<false>(t, slots, widths, dst);
+        }
         return true;
     }
-    let _ = (slots, widths, dst);
+    let _ = (slots, sub_green, widths, dst);
     false
 }

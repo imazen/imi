@@ -7,7 +7,9 @@ use alloc::{vec, vec::Vec};
 use how_far::Pulse;
 
 use super::adaptive::cres::{self, CresConfig};
-use super::adaptive::{self, TABLE_FLAG_PER_SLOT_SELECT, nsum, write_model_select};
+use super::adaptive::{
+    self, TABLE_FLAG_ALLOW_CONST_SLOT, TABLE_FLAG_PER_SLOT_SELECT, nctx, nsum, write_model_select,
+};
 use super::baseline_packet;
 use super::zstd_filter::{self, BaselineGroups, MAX_SHARED_BLOB_BYTES, ZstdFilterProfile};
 use crate::adapt_color::DECOR_ADAPT_PIX;
@@ -19,6 +21,13 @@ use crate::{
     Channels, DecodeSpeed, DecoderMemoryLimit, Error, HashAlgorithm, ImageInfo, ImageRef, Metadata,
     SampleType, put_varint,
 };
+
+/// Adaptive rANS candidate family selected for a Tier-1 decode-speed tier.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum RansPlan {
+    Cres(CresConfig),
+    Nctx { adaptive_color: bool },
+}
 
 fn check_cancel(pulse: &dyn Pulse) -> Result<(), Error> {
     pulse.check().map_err(|_| Error::Cancelled)
@@ -33,7 +42,7 @@ fn candidate_decoder_bytes(
     rows: usize,
     columns: usize,
     has_base: bool,
-    rans_cfg: Option<CresConfig>,
+    rans_cfg: Option<RansPlan>,
     has_zstd: bool,
     has_dict: bool,
     threads: usize,
@@ -56,16 +65,24 @@ fn candidate_decoder_bytes(
         let base_est = crate::decoder_memory::lossless_bytes_for(info, cfg, threads);
         shared = shared.checked_add(base_est)?;
     }
-    if let Some(rcfg) = rans_cfg {
-        let model = cres::model_bytes(
-            rcfg.log_m,
-            u128::from(rcfg.nctx),
-            u128::from(rcfg.buckets),
-            info.channels.count() as u128,
-        );
-        let (r_state, _) = cres::execution_cost(gw, gh, bpp).ok()?;
-        shared = shared.checked_add(model)?;
-        worker_state = worker_state.checked_add(r_state)?;
+    match rans_cfg {
+        Some(RansPlan::Cres(rcfg)) => {
+            let model = cres::model_bytes(
+                rcfg.log_m,
+                u128::from(rcfg.nctx),
+                u128::from(rcfg.buckets),
+                info.channels.count() as u128,
+            );
+            let (r_state, _) = cres::execution_cost(gw, gh, bpp).ok()?;
+            shared = shared.checked_add(model)?;
+            worker_state = worker_state.checked_add(r_state)?;
+        }
+        Some(RansPlan::Nctx { .. }) => {
+            let (n_state, _) =
+                nctx::execution_cost(gw, gh, info.channels.count(), info.sample.bytes()).ok()?;
+            worker_state = worker_state.checked_add(n_state)?;
+        }
+        None => {}
     }
     if has_zstd {
         if has_dict {
@@ -92,7 +109,7 @@ fn fits_budget(
     rows: usize,
     columns: usize,
     has_base: bool,
-    rans_cfg: Option<CresConfig>,
+    rans_cfg: Option<RansPlan>,
     has_zstd: bool,
     has_dict: bool,
 ) -> bool {
@@ -122,7 +139,7 @@ pub(crate) fn plan(
     lanes: usize,
     columns: usize,
 ) -> (
-    Option<CresConfig>,
+    Option<RansPlan>,
     Option<(ZstdFilterProfile, i32, bool)>,
     bool,
 ) {
@@ -176,7 +193,7 @@ pub(crate) fn plan(
                 if is_16bit {
                     None
                 } else {
-                    Some(CresConfig::l1_compact())
+                    Some(RansPlan::Cres(CresConfig::l1_compact()))
                 },
                 Some((ZstdFilterProfile::FastSimd, lvl, false)),
             )
@@ -192,10 +209,8 @@ pub(crate) fn plan(
                 15
             };
             (
-                Some(if is_16bit {
-                    CresConfig::balanced_u16()
-                } else {
-                    CresConfig::balanced_for(info.channels)
+                Some(RansPlan::Nctx {
+                    adaptive_color: false,
                 }),
                 Some((ZstdFilterProfile::Full, lvl, true)),
             )
@@ -211,11 +226,11 @@ pub(crate) fn plan(
                 19
             };
             (
-                Some(if is_16bit {
+                Some(RansPlan::Cres(if is_16bit {
                     CresConfig::compact_u16()
                 } else {
                     CresConfig::max_ratio_for(info.channels)
-                }),
+                })),
                 Some((ZstdFilterProfile::Full, lvl, true)),
             )
         }
@@ -237,8 +252,9 @@ pub(crate) fn plan(
 
     let rans_cfg = if rans_eligible { raw_rans } else { None };
     let zstd_cfg = if zstd_eligible { raw_zstd } else { None };
-    let allow_coarse =
-        zstd_cfg.is_some() && cfg.stripe_rows.is_none() && cfg.column_groups.is_none();
+    let allow_coarse = (zstd_cfg.is_some() || matches!(rans_cfg, Some(RansPlan::Nctx { .. })))
+        && cfg.stripe_rows.is_none()
+        && cfg.column_groups.is_none();
     (rans_cfg, zstd_cfg, allow_coarse)
 }
 
@@ -397,7 +413,7 @@ pub(crate) fn select_from_baseline(
     baseline: &BaselineGroups,
     reference: Option<(&[u8], usize)>,
     probe_mode: super::inter_delta::InterProbeMode,
-    rans_cfg: Option<CresConfig>,
+    rans_cfg: Option<RansPlan>,
     zstd_cfg: Option<(ZstdFilterProfile, i32, bool)>,
     allow_coarse: bool,
     threads: usize,
@@ -418,7 +434,7 @@ pub(crate) fn select_from_baseline(
     let check_budget = |rows: usize,
                         cols: usize,
                         has_base: bool,
-                        rc: Option<CresConfig>,
+                        rc: Option<RansPlan>,
                         has_z: bool,
                         dict: bool|
      -> bool {
@@ -439,7 +455,7 @@ pub(crate) fn select_from_baseline(
     let const_alpha = adaptive::extract_const_alpha(info, &baseline.head);
 
     let cres_parts = match rans_cfg {
-        Some(rcfg) => {
+        Some(RansPlan::Cres(rcfg)) => {
             let enc = cres::encode_parts_rects(
                 image,
                 rcfg,
@@ -450,7 +466,44 @@ pub(crate) fn select_from_baseline(
             )?;
             Some((rcfg, enc))
         }
-        None => None,
+        _ => None,
+    };
+
+    let nctx_parts = match rans_cfg {
+        Some(RansPlan::Nctx { adaptive_color }) => {
+            let units: Option<Vec<Vec<u8>>> = if baseline.rects.iter().all(|&(_, _, w, h)| {
+                nctx::execution_cost(
+                    w as u128,
+                    h as u128,
+                    info.channels.count(),
+                    info.sample.bytes(),
+                )
+                .is_ok()
+            }) {
+                Some(
+                    crate::par::par_map(baseline.rects.clone(), threads, |_, (x, y, w, h)| {
+                        check_cancel(pulse)?;
+                        nctx::encode_group_with_const_slot(
+                            &image.pixels[y * image.stride + x * bpp..],
+                            image.stride,
+                            (w, h),
+                            info.channels,
+                            info.sample,
+                            adaptive_color,
+                            true,
+                            const_alpha,
+                            pulse,
+                        )
+                    })
+                    .into_iter()
+                    .collect::<Result<Vec<_>, Error>>()?,
+                )
+            } else {
+                None
+            };
+            units.map(|u| (adaptive_color, u))
+        }
+        _ => None,
     };
 
     let zstd_opts = match zstd_cfg {
@@ -482,13 +535,16 @@ pub(crate) fn select_from_baseline(
         None => None,
     };
 
-    let gain_permille = rans_cfg.map_or(0u16, |c| c.rans_gain_permille);
+    let gain_permille = match rans_cfg {
+        Some(RansPlan::Cres(c)) => c.rans_gain_permille,
+        _ => 0,
+    };
     let gain_scale = 1000u128 - u128::from(gain_permille);
 
     let maybe_attach_dict = |units: &mut [Vec<u8>],
                              ids: &[usize],
                              has_base: bool,
-                             rc: Option<CresConfig>|
+                             rc: Option<RansPlan>|
      -> Result<Option<Vec<u8>>, Error> {
         let Some((_, level, allow_dict)) = zstd_cfg else {
             return Ok(None);
@@ -543,7 +599,7 @@ pub(crate) fn select_from_baseline(
         let z_w = z_indices.len();
         if imi_w > 0
             && rans_wins > 0
-            && check_budget(hs, gcols, true, Some(rcfg), z_w > 0, false)
+            && check_budget(hs, gcols, true, Some(RansPlan::Cres(rcfg)), z_w > 0, false)
             && let Some(ref bu8) = base_u8
         {
             let mut need_nsum = false;
@@ -664,8 +720,12 @@ pub(crate) fn select_from_baseline(
                         }
                     }
                     if build_ok {
-                        let shared_blob =
-                            maybe_attach_dict(&mut units, &z_indices, true, Some(rcfg))?;
+                        let shared_blob = maybe_attach_dict(
+                            &mut units,
+                            &z_indices,
+                            true,
+                            Some(RansPlan::Cres(rcfg)),
+                        )?;
                         let mut present = H_ADAPTIVE_MODELS;
                         if need_pal {
                             present |= H_PALETTE;
@@ -765,7 +825,14 @@ pub(crate) fn select_from_baseline(
                         zstd_wins_best = z_wins;
                     }
                 }
-            } else if check_budget(hs, gcols, false, Some(rcfg), z_wins > 0, false) {
+            } else if check_budget(
+                hs,
+                gcols,
+                false,
+                Some(RansPlan::Cres(rcfg)),
+                z_wins > 0,
+                false,
+            ) {
                 let multi = z_wins > 0;
                 let nb = cres_enc.bucket_count();
                 let per_slot = nb > 1;
@@ -789,7 +856,8 @@ pub(crate) fn select_from_baseline(
                         }
                     }
                 }
-                let shared_blob = maybe_attach_dict(&mut units, &z_indices, false, Some(rcfg))?;
+                let shared_blob =
+                    maybe_attach_dict(&mut units, &z_indices, false, Some(RansPlan::Cres(rcfg)))?;
                 let mut present = H_ADAPTIVE_MODELS;
                 if z_wins > 0 {
                     present |= H_ZSTD_GROUPS;
@@ -827,6 +895,314 @@ pub(crate) fn select_from_baseline(
                     best_has_rans = true;
                     zstd_wins_best = z_wins;
                 }
+            }
+        }
+    }
+
+    // 2b. NorthOnly (`P_NCTX_U8` / `P_NCTX_U16`) + optional `H_ZSTD_GROUPS` /
+    //     `H_ZSTD_DICT` / Baseline hybrid (used by `DecodeSpeed::Balanced`).
+    if let Some((adaptive_color, ref nctx_units)) = nctx_parts {
+        let plan_nctx = RansPlan::Nctx { adaptive_color };
+        let is_u8 = info.sample == SampleType::U8;
+
+        // 2b-i. Hybrid Palette/Bilevel/Template + `P_NCTX_U8` (+ optional Zstd)
+        // when some groups prefer fast special baseline stripes. Slow `P_NSUM_STD`
+        // stripes are intentionally excluded here so `Balanced` stays on fast SIMD
+        // NorthOnly decode rather than mixing in scalar neighbour-sum stripes.
+        if is_u8 && let Some(ref bu8) = base_u8 {
+            let nctx_maps_ok = match info.channels {
+                Channels::Gray => {
+                    bu8.layout.maps.len() == 1
+                        && bu8.layout.slot_bits.len() == 1
+                        && bu8.layout.maps[0].is_identity(8)
+                        && bu8.layout.maps[0].bits == 8
+                }
+                Channels::Rgb => {
+                    bu8.layout.maps.len() == 3
+                        && bu8.layout.slot_bits.len() == 3
+                        && bu8
+                            .layout
+                            .maps
+                            .iter()
+                            .all(|m| m.is_identity(8) && m.bits == 8)
+                }
+                Channels::Rgba => {
+                    bu8.layout.maps.len() == 4
+                        && bu8.layout.maps[..3]
+                            .iter()
+                            .all(|m| m.is_identity(8) && m.bits == 8)
+                        && ((bu8.layout.slot_bits.len() == 4
+                            && bu8.layout.maps[3].is_identity(8)
+                            && bu8.layout.maps[3].bits == 8)
+                            || (bu8.layout.slot_bits.len() == 3
+                                && bu8.layout.maps[3].mode == crate::mapping::MapMode::Const
+                                && bu8.layout.maps[3].bits == 0
+                                && bu8.layout.maps[3].value <= 255))
+                }
+                _ => false,
+            };
+            if !nctx_maps_ok {
+                // Skip hybrid when baseline remaps channels with non-identity maps.
+            } else {
+                const PICK_SPECIAL: u8 = 0;
+                const PICK_NCTX: u8 = 1;
+                const PICK_ZSTD: u8 = 2;
+
+                let mut imi_w = 0usize;
+                let mut nctx_w = 0usize;
+                let mut z_indices = Vec::new();
+                let mut choice = vec![PICK_NCTX; total_groups];
+                for id in 0..total_groups {
+                    check_cancel(pulse)?;
+                    let imi_len = imi_units[id].len();
+                    let nctx_len = nctx_units[id].len();
+                    let zstd_len = zstd_opts
+                        .as_ref()
+                        .and_then(|opts| opts[id].as_ref())
+                        .map_or(usize::MAX, |(_, u)| u.len());
+                    let is_special = imi_units[id]
+                        .first()
+                        .copied()
+                        .is_some_and(|d| d > DECOR_ADAPT_PIX);
+                    let best_non_z = if is_special {
+                        imi_len.min(nctx_len)
+                    } else {
+                        nctx_len
+                    };
+                    if zstd_len <= best_non_z + 1 {
+                        choice[id] = PICK_ZSTD;
+                        z_indices.push(id);
+                    } else if is_special && imi_len < nctx_len {
+                        choice[id] = PICK_SPECIAL;
+                        imi_w += 1;
+                    } else {
+                        choice[id] = PICK_NCTX;
+                        nctx_w += 1;
+                    }
+                }
+                let z_w = z_indices.len();
+                if imi_w > 0
+                    && nctx_w > 0
+                    && check_budget(hs, gcols, true, Some(plan_nctx), z_w > 0, false)
+                {
+                    let mut need_pal = false;
+                    let mut need_records = false;
+                    let mut all_valid_base = true;
+                    for id in 0..total_groups {
+                        if choice[id] != PICK_SPECIAL {
+                            continue;
+                        }
+                        match imi_units[id].first().copied() {
+                            Some(PAL_STRIPE) => need_pal = true,
+                            Some(
+                                crate::bilevel::STRIPE
+                                | crate::bilevel::PAL
+                                | crate::template::STRIPE
+                                | crate::template::SHARED,
+                            ) => need_records = true,
+                            _ => {
+                                all_valid_base = false;
+                                break;
+                            }
+                        }
+                    }
+                    if all_valid_base
+                        && (!need_pal || bu8.pal_model_bytes.is_some())
+                        && (!need_records || bu8.records_bytes.is_some())
+                    {
+                        let mut table_body = Vec::with_capacity(10);
+                        table_body.push(TABLE_FLAG_ALLOW_CONST_SLOT);
+                        table_body.push(1);
+                        nctx::write_nctx_model_def(true, &mut table_body);
+                        let mut adaptive_blob = Vec::with_capacity(table_body.len() + 4);
+                        put_varint(&mut adaptive_blob, table_body.len() as u64);
+                        adaptive_blob.extend_from_slice(&table_body);
+
+                        let multi = z_w > 0;
+                        let mut units = Vec::with_capacity(total_groups);
+                        let mut any_adapt = false;
+                        for id in 0..total_groups {
+                            check_cancel(pulse)?;
+                            match choice[id] {
+                                PICK_SPECIAL => {
+                                    if multi {
+                                        units.push(baseline_packet(&imi_units[id]));
+                                    } else {
+                                        units.push(imi_units[id].clone());
+                                    }
+                                }
+                                PICK_NCTX => {
+                                    if nctx_units[id].first() == Some(&DECOR_ADAPT_PIX) {
+                                        any_adapt = true;
+                                    }
+                                    if multi {
+                                        units.push(baseline_packet(&nctx_units[id]));
+                                    } else {
+                                        units.push(nctx_units[id].clone());
+                                    }
+                                }
+                                _ => {
+                                    let zu = &zstd_opts.as_ref().unwrap()[id].as_ref().unwrap().1;
+                                    units.push(zu.clone());
+                                }
+                            }
+                        }
+                        let shared_blob =
+                            maybe_attach_dict(&mut units, &z_indices, true, Some(plan_nctx))?;
+                        let mut present = H_ADAPTIVE_MODELS;
+                        if need_pal {
+                            present |= H_PALETTE;
+                        }
+                        if need_records {
+                            present |= H_RECORDS;
+                        }
+                        if z_w > 0 {
+                            present |= H_ZSTD_GROUPS;
+                        }
+                        if shared_blob.is_some() {
+                            present |= H_ZSTD_DICT;
+                        }
+                        let head = adaptive::build_adaptive_u8_head(
+                            info,
+                            present,
+                            NL as u8,
+                            hs,
+                            gcols,
+                            bu8.const_alpha,
+                            if need_pal {
+                                bu8.pal_model_bytes.as_deref()
+                            } else {
+                                None
+                            },
+                            if need_records {
+                                bu8.records_bytes.as_deref()
+                            } else {
+                                None
+                            },
+                            &adaptive_blob,
+                            shared_blob.as_deref(),
+                        );
+                        let mut features = crate::v1::head_features(info, &head);
+                        if any_adapt {
+                            features = features.with(crate::Feature::AdaptiveColor);
+                        }
+                        let file = crate::v4::emit::encode_numeric_v4_file(
+                            info, meta, &head, &units, features, previews, checksum, pulse,
+                        )?;
+                        // NorthOnly decodes ~1.5-3.5x faster than NeighbourSumStd;
+                        // accept within +3% of baseline on Balanced.
+                        if (file.len() as u128) * 100 <= (baseline_v4.len() as u128) * 103
+                            && best.as_ref().is_none_or(|cur| file.len() < cur.len())
+                        {
+                            best = Some(file);
+                            best_has_rans = true;
+                            zstd_wins_best = z_w;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2b-ii. Pure `P_NCTX_*` (+ optional `H_ZSTD_GROUPS` + `H_ZSTD_DICT`).
+        let mut z_indices = Vec::new();
+        let mut picks_zstd = vec![false; total_groups];
+        for id in 0..total_groups {
+            check_cancel(pulse)?;
+            if let Some(opts) = &zstd_opts
+                && let Some((_, zu)) = &opts[id]
+                && zu.len() < nctx_units[id].len() + 1
+            {
+                picks_zstd[id] = true;
+                z_indices.push(id);
+            }
+        }
+        let z_wins = z_indices.len();
+        if z_wins < total_groups
+            && check_budget(hs, gcols, false, Some(plan_nctx), z_wins > 0, false)
+        {
+            let multi = z_wins > 0;
+            let mut table_body = Vec::with_capacity(10);
+            table_body.push(TABLE_FLAG_ALLOW_CONST_SLOT);
+            table_body.push(1);
+            nctx::write_nctx_model_def(is_u8, &mut table_body);
+            let mut adaptive_blob = Vec::with_capacity(table_body.len() + 4);
+            put_varint(&mut adaptive_blob, table_body.len() as u64);
+            adaptive_blob.extend_from_slice(&table_body);
+
+            let mut units = Vec::with_capacity(total_groups);
+            let mut any_adapt = false;
+            for id in 0..total_groups {
+                check_cancel(pulse)?;
+                if picks_zstd[id] {
+                    let zu = &zstd_opts.as_ref().unwrap()[id].as_ref().unwrap().1;
+                    units.push(zu.clone());
+                } else {
+                    if nctx_units[id].first() == Some(&DECOR_ADAPT_PIX) {
+                        any_adapt = true;
+                    }
+                    if multi {
+                        units.push(baseline_packet(&nctx_units[id]));
+                    } else {
+                        units.push(nctx_units[id].clone());
+                    }
+                }
+            }
+            let shared_blob = maybe_attach_dict(&mut units, &z_indices, false, Some(plan_nctx))?;
+            let mut present = H_ADAPTIVE_MODELS;
+            if z_wins > 0 {
+                present |= H_ZSTD_GROUPS;
+            }
+            if shared_blob.is_some() {
+                present |= H_ZSTD_DICT;
+            }
+            let head = adaptive::build_adaptive_identity_head(
+                info,
+                present,
+                NL as u8,
+                hs,
+                gcols,
+                const_alpha,
+                None,
+                None,
+                &adaptive_blob,
+                shared_blob.as_deref(),
+            );
+            let mut features = crate::v1::head_features(info, &head);
+            if any_adapt {
+                features = features.with(crate::Feature::AdaptiveColor);
+            }
+            let candidate = crate::v4::emit::encode_numeric_v4_file(
+                info, meta, &head, &units, features, previews, checksum, pulse,
+            )?;
+            // NorthOnly decodes ~1.5-3.5x faster than NeighbourSumStd;
+            // accept within +3% of baseline on Balanced.
+            if (candidate.len() as u128) * 100 <= (baseline_v4.len() as u128) * 103
+                && best.as_ref().is_none_or(|cur| candidate.len() < cur.len())
+            {
+                best = Some(candidate);
+                best_has_rans = true;
+                zstd_wins_best = z_wins;
+            }
+        }
+
+        // 2b-iii. Coarse 128-row pure `P_NCTX` candidate on tall photos when
+        // no Zstd group won (amortizes inline frequency tables over 128 rows).
+        if allow_coarse && z_wins == 0 && hs < 128 && info.height as usize > hs {
+            let mut ncfg = budget_cfg.cloned().unwrap_or_default();
+            ncfg.threads = threads;
+            ncfg.stripe_rows = None;
+            ncfg.column_groups = None;
+            ncfg.rans_nctx_adaptive_color = adaptive_color;
+            if let Ok(coarse_nctx) =
+                nctx::encode_direct_with_checksum(image, meta, &ncfg, previews, checksum, pulse)
+                && (coarse_nctx.len() as u128) * 100 <= (baseline_v4.len() as u128) * 103
+                && best
+                    .as_ref()
+                    .is_none_or(|cur| coarse_nctx.len() < cur.len())
+            {
+                best = Some(coarse_nctx);
+                best_has_rans = true;
+                zstd_wins_best = 0;
             }
         }
     }
@@ -915,10 +1291,17 @@ pub(crate) fn select_from_baseline(
             let candidate = crate::v4::emit::encode_numeric_v4_file(
                 info, meta, &head, &units, features, previews, checksum, pulse,
             )?;
+            let has_slow_nsum = imi_only
+                .iter()
+                .any(|u| u.first().copied().is_some_and(|d| d <= DECOR_ADAPT_PIX));
             if candidate.len() < baseline_v4.len()
                 && best.as_ref().is_none_or(|current| {
                     if best_has_rans {
-                        current.len() as u128 * 1000 > candidate.len() as u128 * gain_scale
+                        if matches!(rans_cfg, Some(RansPlan::Nctx { .. })) && has_slow_nsum {
+                            (candidate.len() as u128) * 103 < (current.len() as u128) * 100
+                        } else {
+                            current.len() as u128 * 1000 > candidate.len() as u128 * gain_scale
+                        }
                     } else {
                         candidate.len() < current.len()
                     }

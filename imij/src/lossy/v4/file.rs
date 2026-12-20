@@ -134,14 +134,30 @@ impl<'a, 's, C: Fn() -> bool + Sync> LossyFile<'a, 's, C> {
 
     pub(crate) fn visit_checked(
         self,
+        visit: impl FnMut(crate::v4::decode::ImageEvent<'a>) -> Result<(), Error>,
+    ) -> Result<(Header, Metadata), Error> {
+        self.visit_checked_inner(false, visit)
+    }
+
+    #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
+    pub(crate) fn visit_checked_parallel(
+        self,
+        visit: impl FnMut(crate::v4::decode::ImageEvent<'a>) -> Result<(), Error>,
+    ) -> Result<(Header, Metadata), Error> {
+        self.visit_checked_inner(true, visit)
+    }
+
+    fn visit_checked_inner(
+        self,
+        defer: bool,
         mut visit: impl FnMut(crate::v4::decode::ImageEvent<'a>) -> Result<(), Error>,
     ) -> Result<(Header, Metadata), Error> {
         let setup = self.decoder.shared_setup();
         let verify_tile = self
             .session
             .v4_pixel_checks(crate::v4::CheckScope::TilePixels);
-        let mut assembler = Assembler::new(setup.clone(), self.session);
-        self.visit_units(|event| {
+        let mut assembler = Assembler::with_deferred(setup.clone(), self.session, defer);
+        self.visit_units_inner(defer, |event| {
             if let super::LossyEvent::End {
                 tile,
                 pixel_results,
@@ -172,7 +188,15 @@ impl<'a, 's, C: Fn() -> bool + Sync> LossyFile<'a, 's, C> {
     }
 
     pub(crate) fn visit_units(
+        self,
+        unit: impl FnMut(super::LossyEvent<'a>) -> Result<(), Error>,
+    ) -> Result<(Header, Metadata), Error> {
+        self.visit_units_inner(false, unit)
+    }
+
+    fn visit_units_inner(
         mut self,
+        defer_unit_digest: bool,
         mut unit: impl FnMut(super::LossyEvent<'a>) -> Result<(), Error>,
     ) -> Result<(Header, Metadata), Error> {
         let metadata = self.file.metadata()?;
@@ -193,7 +217,9 @@ impl<'a, 's, C: Fn() -> bool + Sync> LossyFile<'a, 's, C> {
             } else {
                 &self.objects[at..]
             };
-            let event = self.decoder.read(available)?;
+            let event = self
+                .decoder
+                .read_maybe_deferred(available, defer_unit_digest)?;
             let observed = event.entry();
             if expected.is_some_and(|entry| entry != observed) {
                 return Err(Error::Corrupt("V4 lossy physical/directory mismatch"));

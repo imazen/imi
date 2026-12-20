@@ -70,6 +70,17 @@ pub(crate) fn encode_direct(
     previews: &[Vec<u8>],
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
+    encode_direct_with_checksum(image, meta, cfg, previews, None, pulse)
+}
+
+pub(crate) fn encode_direct_with_checksum(
+    image: ImageRef<'_>,
+    meta: &Metadata,
+    cfg: &EncodeConfig,
+    previews: &[Vec<u8>],
+    checksum: Option<crate::HashAlgorithm>,
+    pulse: &dyn Pulse,
+) -> Result<Vec<u8>, Error> {
     use super::super::super::emit::encode_numeric_v4_file;
 
     let info = image.info;
@@ -147,7 +158,9 @@ pub(crate) fn encode_direct(
     if body.iter().any(|u| u.first() == Some(&DECOR_ADAPT_PIX)) {
         features = features.with(crate::Feature::AdaptiveColor);
     }
-    encode_numeric_v4_file(info, meta, &head, &body, features, previews, None, pulse)
+    encode_numeric_v4_file(
+        info, meta, &head, &body, features, previews, checksum, pulse,
+    )
 }
 
 /// Exact `NorthOnly` group body after `model_select` (and before any coder tag).
@@ -158,6 +171,35 @@ pub(crate) fn encode_group(
     channels: Channels,
     sample: SampleType,
     adaptive_color: bool,
+    pulse: &dyn Pulse,
+) -> Result<Vec<u8>, Error> {
+    encode_group_with_const_slot(
+        src,
+        stride,
+        (width, rows),
+        channels,
+        sample,
+        adaptive_color,
+        true,
+        None,
+        pulse,
+    )
+}
+
+/// Exact `NorthOnly` group body after `model_select` with configurable
+/// `allow_const_slot` (`false` when sharing an `AdaptiveModelTable` with
+/// non-`NorthOnly` profiles such as `P_NSUM_STD`) and optional setup-level
+/// `const_alpha` (`Some(a)` omits the alpha slot for opaque/constant-alpha RGBA).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_group_with_const_slot(
+    src: &[u8],
+    stride: usize,
+    (width, rows): (usize, usize),
+    channels: Channels,
+    sample: SampleType,
+    adaptive_color: bool,
+    allow_const_slot: bool,
+    const_alpha: Option<u16>,
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
     pulse.check().map_err(|_| Error::Cancelled)?;
@@ -176,21 +218,52 @@ pub(crate) fn encode_group(
     {
         return Err(Error::InvalidInput("V4 north-context rANS group extent"));
     }
+    let coded_slots = if n == 4 && const_alpha.is_some() {
+        3
+    } else {
+        n
+    };
     if bps == 1 {
-        let base = encode::<u8, 256>(src, stride, (width, rows), n, None, true, pulse)?;
+        let base = encode::<u8, 256>(
+            src,
+            stride,
+            (width, rows),
+            n,
+            coded_slots,
+            None,
+            allow_const_slot,
+            pulse,
+        )?;
         if !adaptive_color || n < 3 {
             return Ok(base);
         }
         let weights = fit_color(src, stride, width, rows, n, pulse)?;
-        let candidate =
-            encode::<u8, 256>(src, stride, (width, rows), n, Some(&weights), true, pulse)?;
+        let candidate = encode::<u8, 256>(
+            src,
+            stride,
+            (width, rows),
+            n,
+            coded_slots,
+            Some(&weights),
+            allow_const_slot,
+            pulse,
+        )?;
         Ok(if candidate.len() < base.len() {
             candidate
         } else {
             base
         })
     } else {
-        encode::<u16, 64>(src, stride, (width, rows), n, None, true, pulse)
+        encode::<u16, 64>(
+            src,
+            stride,
+            (width, rows),
+            n,
+            coded_slots,
+            None,
+            allow_const_slot,
+            pulse,
+        )
     }
 }
 
@@ -205,17 +278,19 @@ pub(crate) fn encode_group_no_const_slot(
 ) -> Result<Vec<u8>, Error> {
     let n = channels.count();
     if sample.bytes() == 1 {
-        encode::<u8, 256>(src, stride, (width, rows), n, None, false, pulse)
+        encode::<u8, 256>(src, stride, (width, rows), n, n, None, false, pulse)
     } else {
-        encode::<u16, 64>(src, stride, (width, rows), n, None, false, pulse)
+        encode::<u16, 64>(src, stride, (width, rows), n, n, None, false, pulse)
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn encode<T: Sample, const ALPHABET: usize>(
     src: &[u8],
     stride: usize,
     (width, rows): (usize, usize),
     n: usize,
+    coded_slots: usize,
     adapt: Option<&AdaptWeights>,
     allow_const_slot: bool,
     pulse: &dyn Pulse,
@@ -225,7 +300,7 @@ fn encode<T: Sample, const ALPHABET: usize>(
     let bps = core::mem::size_of::<T>();
     let bpp = bps * n;
     let mut planes: [Vec<[T; LANES]>; 4] = core::array::from_fn(|_| Vec::new());
-    for plane in &mut planes[..n] {
+    for plane in &mut planes[..coded_slots] {
         resize(plane, count, [T::default(); LANES])?;
     }
     for y in 0..rows {
@@ -255,7 +330,7 @@ fn encode<T: Sample, const ALPHABET: usize>(
                     };
                     planes[1][offset + x][lane] = r;
                     planes[2][offset + x][lane] = b;
-                    if n == 4 {
+                    if coded_slots == 4 {
                         planes[3][offset + x][lane] = sample(3);
                     }
                 }
@@ -267,7 +342,8 @@ fn encode<T: Sample, const ALPHABET: usize>(
     let mut out = Vec::new();
     let max_bytes = 1
         + adapt.map_or(0, |w| w.byte_len(active))
-        + n * (1 + pred_bytes + 4 * (1 + ALPHABET * 2) + 64 + 5 + count * LANES * (bps * 2));
+        + coded_slots
+            * (1 + pred_bytes + 4 * (1 + ALPHABET * 2) + 64 + 5 + count * LANES * (bps * 2));
     out.try_reserve_exact(max_bytes)
         .map_err(|_| Error::TooLarge)?;
     if let Some(weights) = adapt {
@@ -282,7 +358,7 @@ fn encode<T: Sample, const ALPHABET: usize>(
     let mut contexts = Vec::new();
     let mut words = Vec::new();
 
-    for plane in &planes[..n] {
+    for plane in &planes[..coded_slots] {
         if allow_const_slot {
             let first = plane[0][0];
             let is_const = plane.chunks_exact(steps).all(|row| {
