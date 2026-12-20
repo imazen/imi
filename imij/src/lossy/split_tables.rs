@@ -29,25 +29,6 @@ pub(super) static DEP4: [u8; 256] = {
     t
 };
 
-/// All-ones lanes for the set bits of a 4-bit mask.
-#[cfg(any(
-    target_arch = "x86_64",
-    all(target_arch = "wasm32", target_feature = "simd128")
-))]
-pub(super) static NEGM: [[i32; 4]; 16] = {
-    let mut t = [[0i32; 4]; 16];
-    let mut m = 0;
-    while m < 16 {
-        let mut j = 0;
-        while j < 4 {
-            t[m][j] = if m & (1 << j) != 0 { -1 } else { 0 };
-            j += 1;
-        }
-        m += 1;
-    }
-    t
-};
-
 /// Signed coefficients in `{-1, 0, +1}` for a width-1 group:
 /// `VAL1[(nzm << 4) | s]` maps a 4-bit nonzero mask `nzm` and sign window `s`
 /// directly to the four signed values.
@@ -127,4 +108,232 @@ pub(super) fn split_width1(
         qb[zz[2] as usize & 63] = v[2] as i32;
         (om, os + nz as u64)
     }
+}
+
+/// Fast hoisted-window unpack for one block-channel when `mag` has at least
+/// 128 bytes of headroom from `om >> 3` (`om < mag.len().saturating_sub(128) * 8`)
+/// and `sgn` has at least 16 bytes of headroom from `os >> 3`
+/// (`os < sgn.len().saturating_sub(16) * 8`).
+///
+/// With `HAS_LAST = false`, callers guarantee `n < PK_GROUPS` (eliminating the
+/// group-15 3-coefficient check in the hot sparse path).
+/// Requires `qb` to start zeroed. Bit-identical to `split_unpack_bc`.
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[inline(always)]
+pub(super) fn unpack_bc_fast<const HAS_LAST: bool>(
+    mag: &[u8],
+    sgn: &[u8],
+    n: usize,
+    ws: &[u8; PK_GROUPS],
+    qb: &mut [i32; 64],
+    mut om: u64,
+    os: u64,
+) -> (u64, u64) {
+    let sb = (os >> 3) as usize;
+    let mut sbits = (u128::from_le_bytes(sgn[sb..sb + 16].try_into().unwrap()) >> (os & 7)) as u64;
+    let mut nz_total = 0u64;
+
+    for gi in 0..n {
+        let w = ws[gi] as u32;
+        if w == 0 {
+            continue;
+        }
+        let last = HAS_LAST && gi == PK_GROUPS - 1;
+        let len = if last { 3u32 } else { 4u32 };
+        let field = len * w;
+        if field > 57 {
+            return super::decode::recon::split_unpack_bc_from(
+                mag,
+                sgn,
+                gi,
+                n,
+                ws,
+                qb,
+                om,
+                os + nz_total,
+            );
+        }
+
+        let mb = (om >> 3) as usize;
+        let win = u64::from_le_bytes(mag[mb..mb + 8].try_into().unwrap()) >> (om & 7);
+        om += field as u64;
+
+        let zz = ZZG[gi];
+        if w == 1 {
+            let nzm = (win as usize) & if last { 7 } else { 15 };
+            if nzm != 0 {
+                let nz = nzm.count_ones() as u64;
+                let s = (sbits as usize) & 15;
+                sbits >>= nz;
+                nz_total += nz;
+                let v = VAL1[(nzm << 4) | s];
+                qb[zz[0] as usize & 63] = v[0] as i32;
+                qb[zz[1] as usize & 63] = v[1] as i32;
+                qb[zz[2] as usize & 63] = v[2] as i32;
+                if !last {
+                    qb[zz[3] as usize & 63] = v[3] as i32;
+                }
+            }
+            continue;
+        }
+
+        let mask = (1u64 << w) - 1;
+        let m0 = (win & mask) as u32;
+        let m1 = ((win >> w) & mask) as u32;
+        let m2 = ((win >> (2 * w)) & mask) as u32;
+        let m3 = if last {
+            0
+        } else {
+            ((win >> (3 * w)) & mask) as u32
+        };
+        let nzm = (usize::from(m0 != 0))
+            | (usize::from(m1 != 0) << 1)
+            | (usize::from(m2 != 0) << 2)
+            | (usize::from(m3 != 0) << 3);
+        let nz = nzm.count_ones() as u64;
+        let dep = DEP4[(nzm << 4) | ((sbits as usize) & 15)];
+        sbits >>= nz;
+        nz_total += nz;
+
+        qb[zz[0] as usize & 63] = if (dep & 1) != 0 {
+            -(m0 as i32)
+        } else {
+            m0 as i32
+        };
+        qb[zz[1] as usize & 63] = if (dep & 2) != 0 {
+            -(m1 as i32)
+        } else {
+            m1 as i32
+        };
+        qb[zz[2] as usize & 63] = if (dep & 4) != 0 {
+            -(m2 as i32)
+        } else {
+            m2 as i32
+        };
+        if !last {
+            qb[zz[3] as usize & 63] = if (dep & 8) != 0 {
+                -(m3 as i32)
+            } else {
+                m3 as i32
+            };
+        }
+    }
+    (om, os + nz_total)
+}
+
+/// Tail unpack for one block-channel near the end of `mag` or `sgn` (uses
+/// safe zero-padded `rawbits::window` loads with a hoisted sign window).
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[cold]
+#[inline(never)]
+pub(super) fn unpack_bc_tail(
+    mag: &[u8],
+    sgn: &[u8],
+    n: usize,
+    ws: &[u8; PK_GROUPS],
+    qb: &mut [i32; 64],
+    mut om: u64,
+    os: u64,
+) -> (u64, u64) {
+    let sb = (os >> 3) as usize;
+    let sh = (os & 7) as u32;
+    let mut sbits = {
+        let lo = rawbits::window(sgn, sb) >> sh;
+        let hi = if sh == 0 {
+            0
+        } else {
+            rawbits::window(sgn, sb + 8) << (64 - sh)
+        };
+        lo | hi
+    };
+    let mut nz_total = 0u64;
+    for gi in 0..n {
+        let w = ws[gi] as u32;
+        if w == 0 {
+            continue;
+        }
+        let last = gi == PK_GROUPS - 1;
+        let len = if last { 3u32 } else { 4u32 };
+        let field = len * w;
+        if field > 57 {
+            return super::decode::recon::split_unpack_bc_from(
+                mag,
+                sgn,
+                gi,
+                n,
+                ws,
+                qb,
+                om,
+                os + nz_total,
+            );
+        }
+        let win = rawbits::window(mag, (om >> 3) as usize) >> (om & 7);
+        om += field as u64;
+        let zz = ZZG[gi];
+        if w == 1 {
+            let nzm = (win as usize) & if last { 7 } else { 15 };
+            if nzm != 0 {
+                let nz = nzm.count_ones() as u64;
+                let s = (sbits as usize) & 15;
+                sbits >>= nz;
+                nz_total += nz;
+                let v = VAL1[(nzm << 4) | s];
+                qb[zz[0] as usize & 63] = v[0] as i32;
+                qb[zz[1] as usize & 63] = v[1] as i32;
+                qb[zz[2] as usize & 63] = v[2] as i32;
+                if !last {
+                    qb[zz[3] as usize & 63] = v[3] as i32;
+                }
+            }
+            continue;
+        }
+        let mask = (1u64 << w) - 1;
+        let m0 = (win & mask) as u32;
+        let m1 = ((win >> w) & mask) as u32;
+        let m2 = ((win >> (2 * w)) & mask) as u32;
+        let m3 = if last {
+            0
+        } else {
+            ((win >> (3 * w)) & mask) as u32
+        };
+        let nzm = (usize::from(m0 != 0))
+            | (usize::from(m1 != 0) << 1)
+            | (usize::from(m2 != 0) << 2)
+            | (usize::from(m3 != 0) << 3);
+        let nz = nzm.count_ones() as u64;
+        let dep = DEP4[(nzm << 4) | ((sbits as usize) & 15)];
+        sbits >>= nz;
+        nz_total += nz;
+        qb[zz[0] as usize & 63] = if (dep & 1) != 0 {
+            -(m0 as i32)
+        } else {
+            m0 as i32
+        };
+        qb[zz[1] as usize & 63] = if (dep & 2) != 0 {
+            -(m1 as i32)
+        } else {
+            m1 as i32
+        };
+        qb[zz[2] as usize & 63] = if (dep & 4) != 0 {
+            -(m2 as i32)
+        } else {
+            m2 as i32
+        };
+        if !last {
+            qb[zz[3] as usize & 63] = if (dep & 8) != 0 {
+                -(m3 as i32)
+            } else {
+                m3 as i32
+            };
+        }
+    }
+    (om, os + nz_total)
 }
