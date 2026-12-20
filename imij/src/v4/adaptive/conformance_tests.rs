@@ -90,7 +90,7 @@ fn assert_decodes_across_threads_and_simd(file: &[u8], expected: &[u8]) {
 /// - Single V4 file enabling all three compacted coder tags (`0 = Adaptive`
 ///   mixing all three families, `1 = Zstd`, `2 = FastLz`).
 #[test]
-fn section8_pos_mixed_all_three_adaptive_families_and_compacted_012_tags() {
+fn section8_pos_mixed_all_three_adaptive_families_and_shared_group_selectors() {
     let (w, h) = (96usize, 160usize); // 5 stripes of 32 rows
     let info = ImageInfo::new(w as u32, h as u32, Channels::Rgb, SampleType::U8);
     let rgb = synth_rgb8(w, h, 0x5E08_0001);
@@ -232,12 +232,12 @@ fn section8_pos_mixed_all_three_adaptive_families_and_compacted_012_tags() {
         assert_decodes_across_threads_and_simd(&file, &rgb);
     }
 
-    // 1B. Compacted 3-coder V4 file: tag 0 (Adaptive: P_NSUM + P_CRES + P_NCTX),
-    //     tag 1 (Zstd), tag 2 (FastLz).
+    // 1B. Mixed V4 file: selector 0 (Adaptive: P_NSUM + P_CRES + P_NCTX),
+    //     method 2 (Zstd), method 4 (misa77).
     {
         assert_eq!(crate::v4::GROUP_TAG_BASELINE, 0);
-        assert_eq!(crate::v4::GROUP_TAG_ZSTD, 1);
-        assert_eq!(crate::v4::GROUP_TAG_FAST_LZ, 2);
+        assert_eq!(crate::v4::ZSTD, 2);
+        assert_eq!(crate::v4::MISA, 4);
 
         let (_, z3) = crate::v4::zstd_filter::select_group_candidate_rect(
             &rgb[96 * w * 3..128 * w * 3],
@@ -263,11 +263,11 @@ fn section8_pos_mixed_all_three_adaptive_families_and_compacted_012_tags() {
         )
         .unwrap();
         let units = vec![
-            crate::v4::zstd_filter::prefix_tag(crate::v4::GROUP_TAG_BASELINE, &g_nsum),
-            crate::v4::zstd_filter::prefix_tag(crate::v4::GROUP_TAG_BASELINE, &g_cres),
-            crate::v4::zstd_filter::prefix_tag(crate::v4::GROUP_TAG_BASELINE, &g_nctx),
-            crate::v4::zstd_filter::prefix_tag(crate::v4::GROUP_TAG_ZSTD, &z3),
-            crate::v4::zstd_filter::prefix_tag(crate::v4::GROUP_TAG_FAST_LZ, &f4),
+            crate::v4::baseline_packet(&g_nsum),
+            crate::v4::baseline_packet(&g_cres),
+            crate::v4::baseline_packet(&g_nctx),
+            z3.clone(),
+            f4.clone(),
         ];
         let head = build_adaptive_u8_head(
             &info,
@@ -304,8 +304,8 @@ fn section8_pos_mixed_all_three_adaptive_families_and_compacted_012_tags() {
         #[cfg(feature = "std")]
         assert_decodes_across_threads_and_simd(&file, &rgb);
 
-        // Negative vector 4: old/reserved group tags 3, 4, 255 in a multi-coder file -> Corrupt.
-        for bad_tag in [3u8, 4, 255] {
+        // Negative vector 4: invalid methods, reserved filters or noncanonical baseline in a multi-coder file -> Corrupt.
+        for bad_tag in [1u8, 5, 6, 7, 8, 27 << 3 | 4, 255] {
             let mut bad_units = units.clone();
             bad_units[4][0] = bad_tag;
             let bad_file = crate::v4::emit::encode_numeric_v4_file(
@@ -1107,7 +1107,7 @@ fn section8_pos_u16_f16_cres_and_mixed_all_three_u16_adaptive_families() {
         assert_decodes_across_threads_and_simd(&file, &rgb16);
     }
 
-    // 3B. Compacted 3-coder U16 file: tag 0 (Adaptive), tag 1 (Zstd), tag 2 (FastLz).
+    // 3B. Compacted 3-coder U16 file: tag 0 (Adaptive), method 2 (Zstd), method 4 (misa77).
     {
         let (_, z3) = crate::v4::zstd_filter::select_group_candidate_rect(
             &rgb16[96 * w * 6..128 * w * 6],
@@ -1133,11 +1133,11 @@ fn section8_pos_u16_f16_cres_and_mixed_all_three_u16_adaptive_families() {
         )
         .unwrap();
         let units = vec![
-            crate::v4::zstd_filter::prefix_tag(crate::v4::GROUP_TAG_BASELINE, &g_nsum),
-            crate::v4::zstd_filter::prefix_tag(crate::v4::GROUP_TAG_BASELINE, &g_cres),
-            crate::v4::zstd_filter::prefix_tag(crate::v4::GROUP_TAG_BASELINE, &g_nctx),
-            crate::v4::zstd_filter::prefix_tag(crate::v4::GROUP_TAG_ZSTD, &z3),
-            crate::v4::zstd_filter::prefix_tag(crate::v4::GROUP_TAG_FAST_LZ, &f4),
+            crate::v4::baseline_packet(&g_nsum),
+            crate::v4::baseline_packet(&g_cres),
+            crate::v4::baseline_packet(&g_nctx),
+            z3.clone(),
+            f4.clone(),
         ];
         let head = build_adaptive_identity_head(
             &info,

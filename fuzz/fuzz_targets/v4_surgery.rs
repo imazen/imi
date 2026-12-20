@@ -134,7 +134,15 @@ pub fn recode(file: &[u8], mut f: impl FnMut(u8, &[u8]) -> (u8, Vec<u8>)) -> Vec
         }
         let mut q = 0;
         let id = read_varint(body, &mut q);
-        let (filter, codec, stream) = (body[q], body[q + 1], &body[q + 2..]);
+        let (filter, codec, stream) = (
+            body[q] >> 3,
+            match body[q] & 7 {
+                4 => 0,
+                3 => 1,
+                _ => panic!(),
+            },
+            &body[q + 1..],
+        );
         assert!(matches!(codec, 0 | 1), "unknown fast-LZ codec {codec}");
         let raw_len = if codec == 0 {
             dec.decompress(stream, &mut buf, misa77::Unstoppable)
@@ -146,7 +154,7 @@ pub fn recode(file: &[u8], mut f: impl FnMut(u8, &[u8]) -> (u8, Vec<u8>)) -> Vec
         let (c, s) = f(filter, &buf[..raw_len]);
         let mut nb = Vec::new();
         push_varint(&mut nb, id);
-        nb.extend_from_slice(&[filter, c]);
+        nb.push((filter << 3) | if c == 0 { 4 } else { 3 });
         nb.extend_from_slice(&s);
         *body = nb;
     }
@@ -165,7 +173,7 @@ pub fn force_filter_zero(file: &[u8]) -> Vec<u8> {
         if *kind == 59 {
             let mut q = 0;
             read_varint(body, &mut q);
-            body[q] = 0;
+            body[q] &= 7;
         }
     }
     let payload = assemble(&setup, &objs);

@@ -1,10 +1,9 @@
-// @generated conformance vector manifest for V4 Tag 1 (Zstd) and Tag 2 (Fast-LZ).
+// Embedded V4 byte-filter fixtures. See the TSV manifests for selector details.
 // Every .imi vector is embedded via include_bytes! so tests run identically on native and wasm32-wasip1.
 
 #[allow(dead_code)]
 pub struct PosVector {
     pub name: &'static str,
-    pub tag: &'static str,
     pub width: u32,
     pub height: u32,
     pub channels_code: u8,
@@ -33,7 +32,6 @@ pub struct NegVector {
 #[allow(dead_code)]
 pub struct InterPosVector {
     pub name: &'static str,
-    pub tag: &'static str,
     pub width: u32,
     pub height: u32,
     pub channels_code: u8,
@@ -48,7 +46,6 @@ pub struct InterPosVector {
 pub const POS_VECTORS: &[PosVector] = &[
     PosVector {
         name: "t1_k0_rgb8_raw_planes",
-        tag: "T1",
         width: 35,
         height: 11,
         channels_code: 3,
@@ -60,7 +57,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k1_rgb8_pal_c1",
-        tag: "T1",
         width: 19,
         height: 7,
         channels_code: 3,
@@ -72,7 +68,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k1_rgb8_pal_c2",
-        tag: "T1",
         width: 35,
         height: 9,
         channels_code: 3,
@@ -84,7 +79,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k1_rgb8_pal_c3",
-        tag: "T1",
         width: 35,
         height: 9,
         channels_code: 3,
@@ -96,7 +90,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k1_rgb8_pal_c5",
-        tag: "T1",
         width: 35,
         height: 9,
         channels_code: 3,
@@ -108,7 +101,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k1_rgb8_pal_c256",
-        tag: "T1",
         width: 19,
         height: 15,
         channels_code: 3,
@@ -120,7 +112,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k2_rgb8_pal_rowmix_c1",
-        tag: "T1",
         width: 17,
         height: 7,
         channels_code: 3,
@@ -132,7 +123,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k2_rgb8_pal_rowmix",
-        tag: "T1",
         width: 35,
         height: 11,
         channels_code: 3,
@@ -144,7 +134,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k3_rgb8_sg_sub_planes",
-        tag: "T1",
         width: 35,
         height: 11,
         channels_code: 3,
@@ -156,7 +145,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k4_rgb8_sg_rowmix_planes",
-        tag: "T1",
         width: 35,
         height: 11,
         channels_code: 3,
@@ -168,7 +156,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k5_rgb8_packed_rowmix_nosg",
-        tag: "T1",
         width: 35,
         height: 11,
         channels_code: 3,
@@ -180,7 +167,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k5_rgb8_packed_rowmix_sg",
-        tag: "T1",
         width: 35,
         height: 11,
         channels_code: 3,
@@ -191,8 +177,7 @@ pub const POS_VECTORS: &[PosVector] = &[
         bytes: include_bytes!("../vectors/v4_byte_filters/pos/t1_k5_rgb8_packed_rowmix_sg.imi"),
     },
     PosVector {
-        name: "t1_k6_rgb8_sg_rowmix6_planes",
-        tag: "T1",
+        name: "t1_k6_rgb8_sg_edge_planes",
         width: 35,
         height: 11,
         channels_code: 3,
@@ -200,11 +185,10 @@ pub const POS_VECTORS: &[PosVector] = &[
         extended: false,
         multi_group: false,
         xxh3_128: 0xf6f0802e16f728b635f6305969a733e0_u128,
-        bytes: include_bytes!("../vectors/v4_byte_filters/pos/t1_k6_rgb8_sg_rowmix6_planes.imi"),
+        bytes: include_bytes!("../vectors/v4_byte_filters/pos/t1_k6_rgb8_sg_edge_planes.imi"),
     },
     PosVector {
-        name: "t1_k7_rgb8_packed_rowmix6_nosg",
-        tag: "T1",
+        name: "t1_k7_rgb8_packed_edge_nosg",
         width: 35,
         height: 11,
         channels_code: 3,
@@ -212,11 +196,10 @@ pub const POS_VECTORS: &[PosVector] = &[
         extended: false,
         multi_group: false,
         xxh3_128: 0xf6f0802e16f728b635f6305969a733e0_u128,
-        bytes: include_bytes!("../vectors/v4_byte_filters/pos/t1_k7_rgb8_packed_rowmix6_nosg.imi"),
+        bytes: include_bytes!("../vectors/v4_byte_filters/pos/t1_k7_rgb8_packed_edge_nosg.imi"),
     },
     PosVector {
-        name: "t1_k7_rgb8_packed_rowmix6_sg",
-        tag: "T1",
+        name: "t1_k7_rgb8_packed_edge_sg",
         width: 35,
         height: 11,
         channels_code: 3,
@@ -224,11 +207,10 @@ pub const POS_VECTORS: &[PosVector] = &[
         extended: false,
         multi_group: false,
         xxh3_128: 0xf6f0802e16f728b635f6305969a733e0_u128,
-        bytes: include_bytes!("../vectors/v4_byte_filters/pos/t1_k7_rgb8_packed_rowmix6_sg.imi"),
+        bytes: include_bytes!("../vectors/v4_byte_filters/pos/t1_k7_rgb8_packed_edge_sg.imi"),
     },
     PosVector {
         name: "t1_k8_s0_gray8_raw",
-        tag: "T1",
         width: 35,
         height: 11,
         channels_code: 1,
@@ -240,7 +222,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k8_s1_gray8_rowmix",
-        tag: "T1",
         width: 35,
         height: 11,
         channels_code: 1,
@@ -252,7 +233,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k9_s0_rgba8_opaque_rgb",
-        tag: "T1",
         width: 35,
         height: 11,
         channels_code: 4,
@@ -264,7 +244,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k9_s0_rgba8_opaque_c1",
-        tag: "T1",
         width: 17,
         height: 7,
         channels_code: 4,
@@ -276,7 +255,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k9_s1_rgba8_pal_c1",
-        tag: "T1",
         width: 17,
         height: 7,
         channels_code: 4,
@@ -288,7 +266,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k9_s1_rgba8_pal_rowmix",
-        tag: "T1",
         width: 35,
         height: 11,
         channels_code: 4,
@@ -300,7 +277,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k9_s2_rgba8_4plane_nosg",
-        tag: "T1",
         width: 35,
         height: 11,
         channels_code: 4,
@@ -312,7 +288,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k9_s2_rgba8_4plane_sg",
-        tag: "T1",
         width: 35,
         height: 11,
         channels_code: 4,
@@ -324,7 +299,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k9_s3_rgba8_packed_nosg",
-        tag: "T1",
         width: 35,
         height: 11,
         channels_code: 4,
@@ -336,7 +310,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k9_s3_rgba8_packed_sg",
-        tag: "T1",
         width: 35,
         height: 11,
         channels_code: 4,
@@ -348,7 +321,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k10_gray16",
-        tag: "T1",
         width: 35,
         height: 11,
         channels_code: 1,
@@ -360,7 +332,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k10_rgb16_nosg",
-        tag: "T1",
         width: 35,
         height: 11,
         channels_code: 3,
@@ -372,7 +343,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k10_rgb16_sg",
-        tag: "T1",
         width: 35,
         height: 11,
         channels_code: 3,
@@ -384,7 +354,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k10_rgba16_sg",
-        tag: "T1",
         width: 35,
         height: 11,
         channels_code: 4,
@@ -396,7 +365,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k10_rgba_f16_specials",
-        tag: "T1",
         width: 35,
         height: 11,
         channels_code: 4,
@@ -408,7 +376,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_dict_mixed_frames",
-        tag: "T1",
         width: 35,
         height: 24,
         channels_code: 3,
@@ -420,7 +387,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_zstd_blocks_raw_rle_two",
-        tag: "T1",
         width: 35,
         height: 24,
         channels_code: 3,
@@ -432,7 +398,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f0_raw_rgb8_misa_light",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 3,
@@ -444,7 +409,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f0_raw_gray16_minlz_lit",
-        tag: "T2",
         width: 19,
         height: 9,
         channels_code: 1,
@@ -456,7 +420,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f0_raw_rgba_f32_misa",
-        tag: "T2",
         width: 19,
         height: 7,
         channels_code: 4,
@@ -468,7 +431,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f1_pgd_rgb8_misa_heavy",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 3,
@@ -480,7 +442,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f1_pgd_rgb8_minlz_classic",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 3,
@@ -492,7 +453,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f2_pgd_rgba8_misa",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 4,
@@ -504,7 +464,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f3_vdelta_gray8_misa",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 1,
@@ -516,7 +475,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f4_pgd_rgb16_u16",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 3,
@@ -528,7 +486,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f4_pgd_rgb16_f16",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 3,
@@ -540,7 +497,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f5_pgd_rgba16_u16",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 4,
@@ -552,7 +508,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f6_split16_gray_f16",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 1,
@@ -564,7 +519,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f7_planar_rgb8_misa_entropy",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 3,
@@ -576,7 +530,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f7_planar_rgb8_minlz_simd",
-        tag: "T2",
         width: 128,
         height: 96,
         channels_code: 3,
@@ -588,7 +541,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f8_planar_rgba8",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 4,
@@ -600,7 +552,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f9_planar_gray8",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 1,
@@ -612,7 +563,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f10_planar_rgb16_u16",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 3,
@@ -624,7 +574,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f11_planar_rgba16_f16",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 4,
@@ -636,7 +585,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f12_planar_gray16_u16",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 1,
@@ -648,7 +596,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f13_ordered_u32_gray",
-        tag: "T2",
         width: 35,
         height: 9,
         channels_code: 1,
@@ -660,7 +607,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f13_ordered_i32_grayalpha",
-        tag: "T2",
         width: 19,
         height: 9,
         channels_code: 2,
@@ -672,7 +618,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f13_ordered_f32_rgb",
-        tag: "T2",
         width: 19,
         height: 9,
         channels_code: 3,
@@ -684,7 +629,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f13_ordered_u64_rgba",
-        tag: "T2",
         width: 11,
         height: 7,
         channels_code: 4,
@@ -696,7 +640,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f13_ordered_i64_scalar",
-        tag: "T2",
         width: 19,
         height: 7,
         channels_code: 8,
@@ -708,7 +651,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f13_ordered_f64_gray",
-        tag: "T2",
         width: 19,
         height: 7,
         channels_code: 1,
@@ -720,7 +662,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f14_planar_u32_rgba",
-        tag: "T2",
         width: 19,
         height: 9,
         channels_code: 4,
@@ -732,7 +673,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f14_planar_i32_rgb",
-        tag: "T2",
         width: 19,
         height: 9,
         channels_code: 3,
@@ -744,7 +684,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f14_planar_f32_grayalpha",
-        tag: "T2",
         width: 19,
         height: 9,
         channels_code: 2,
@@ -756,7 +695,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f14_planar_u64_gray",
-        tag: "T2",
         width: 19,
         height: 9,
         channels_code: 1,
@@ -768,7 +706,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f14_planar_i64_rgb",
-        tag: "T2",
         width: 11,
         height: 9,
         channels_code: 3,
@@ -780,7 +717,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f14_planar_f64_rgba",
-        tag: "T2",
         width: 11,
         height: 9,
         channels_code: 4,
@@ -792,7 +728,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f15_rowmix_rgb8",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 3,
@@ -804,7 +739,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f15_rowmix_rgba8",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 4,
@@ -816,7 +750,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f16_rowmix_sg_rgb8",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 3,
@@ -828,7 +761,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f16_rowmix_sg_rgba8",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 4,
@@ -840,7 +772,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f17_pal_rgb8_c1",
-        tag: "T2",
         width: 19,
         height: 7,
         channels_code: 3,
@@ -852,7 +783,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f17_pal_rgb8_c2",
-        tag: "T2",
         width: 35,
         height: 9,
         channels_code: 3,
@@ -864,7 +794,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f17_pal_rgb8_c4",
-        tag: "T2",
         width: 35,
         height: 9,
         channels_code: 3,
@@ -876,7 +805,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f17_pal_rgb8_c16",
-        tag: "T2",
         width: 35,
         height: 9,
         channels_code: 3,
@@ -888,7 +816,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f17_pal_rgb8_c20",
-        tag: "T2",
         width: 35,
         height: 9,
         channels_code: 3,
@@ -900,7 +827,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f18_planar_plain_ga_u8",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 2,
@@ -912,7 +838,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f18_planar_plain_cmyk_u8",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 5,
@@ -924,7 +849,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f18_planar_plain_oklab_u16",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 6,
@@ -936,7 +860,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f18_planar_plain_oklaba_f16",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 7,
@@ -948,7 +871,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f18_planar_plain_scalar_u16",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 8,
@@ -960,7 +882,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f18_planar_plain_rgb_i8",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 3,
@@ -972,7 +893,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f18_planar_plain_rgba_i16",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 4,
@@ -984,7 +904,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f19_raw_planes_ga_u8",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 2,
@@ -996,7 +915,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f19_raw_planes_rgb_u8",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 3,
@@ -1008,7 +926,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f19_raw_planes_cmyk_u8",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 5,
@@ -1020,7 +937,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f19_raw_planes_rgba_i8",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 4,
@@ -1032,7 +948,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f20_opaque_rgba_wrap_planar",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 4,
@@ -1044,7 +959,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f20_opaque_rgba_wrap_pal_c1",
-        tag: "T2",
         width: 19,
         height: 7,
         channels_code: 4,
@@ -1056,7 +970,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f21_pal_rowmix_rgb8_c1",
-        tag: "T2",
         width: 19,
         height: 7,
         channels_code: 3,
@@ -1068,7 +981,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f21_pal_rowmix_rgb8",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 3,
@@ -1080,7 +992,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f21_pal_rowmix_rgba8_c1",
-        tag: "T2",
         width: 19,
         height: 7,
         channels_code: 4,
@@ -1092,7 +1003,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f21_pal_rowmix_rgba8",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 4,
@@ -1104,7 +1014,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f22_span8_rgb8",
-        tag: "T2",
         width: 133,
         height: 13,
         channels_code: 3,
@@ -1116,7 +1025,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f22_span8_rgba8",
-        tag: "T2",
         width: 69,
         height: 13,
         channels_code: 4,
@@ -1128,7 +1036,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "hyb_t1_t2_multigroup",
-        tag: "HYB",
         width: 70,
         height: 48,
         channels_code: 3,
@@ -1140,7 +1047,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "hyb_t1_t2_single_tag_used",
-        tag: "HYB",
         width: 35,
         height: 16,
         channels_code: 3,
@@ -1152,7 +1058,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "hyb_t1_t2_quick_t2_only_geom",
-        tag: "HYB",
         width: 256,
         height: 2040,
         channels_code: 4,
@@ -1164,7 +1069,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k8_s0_scalar_u8_raw",
-        tag: "T1",
         width: 35,
         height: 11,
         channels_code: 8,
@@ -1176,7 +1080,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k8_s1_scalar_u8_rowmix",
-        tag: "T1",
         width: 35,
         height: 11,
         channels_code: 8,
@@ -1188,7 +1091,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k10_scalar_u16",
-        tag: "T1",
         width: 35,
         height: 11,
         channels_code: 8,
@@ -1200,7 +1102,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k15_f0_grayalpha8_raw",
-        tag: "T1",
         width: 35,
         height: 11,
         channels_code: 2,
@@ -1212,7 +1113,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k15_f1_grayalpha8_bplanes",
-        tag: "T1",
         width: 35,
         height: 11,
         channels_code: 2,
@@ -1224,7 +1124,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k15_f2_grayalpha8_rowmix",
-        tag: "T1",
         width: 35,
         height: 11,
         channels_code: 2,
@@ -1236,7 +1135,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k15_f1_rgb_f32_bplanes",
-        tag: "T1",
         width: 19,
         height: 9,
         channels_code: 3,
@@ -1248,7 +1146,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k15_f2_gray_f64_rowmix",
-        tag: "T1",
         width: 19,
         height: 7,
         channels_code: 1,
@@ -1260,7 +1157,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k15_f2_cmyk8_rowmix",
-        tag: "T1",
         width: 35,
         height: 11,
         channels_code: 5,
@@ -1272,7 +1168,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k0_perceptual8_raw_planes",
-        tag: "T1",
         width: 35,
         height: 11,
         channels_code: 9,
@@ -1284,7 +1179,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k10_grayalpha16",
-        tag: "T1",
         width: 35,
         height: 11,
         channels_code: 2,
@@ -1296,7 +1190,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t1_k10_cmyk_i16",
-        tag: "T1",
         width: 35,
         height: 11,
         channels_code: 5,
@@ -1308,7 +1201,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f3_vdelta_scalar8",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 8,
@@ -1320,7 +1212,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f9_planar_scalar8",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 8,
@@ -1332,7 +1223,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f22_span8_gray16",
-        tag: "T2",
         width: 69,
         height: 13,
         channels_code: 1,
@@ -1344,7 +1234,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f22_span8_grayalpha8",
-        tag: "T2",
         width: 69,
         height: 13,
         channels_code: 2,
@@ -1356,7 +1245,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f22_span8_scalar_u32",
-        tag: "T2",
         width: 69,
         height: 13,
         channels_code: 8,
@@ -1368,7 +1256,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f22_span8_scalar_f32",
-        tag: "T2",
         width: 69,
         height: 13,
         channels_code: 8,
@@ -1380,7 +1267,6 @@ pub const POS_VECTORS: &[PosVector] = &[
     },
     PosVector {
         name: "t2_f19_raw_planes_perceptual8",
-        tag: "T2",
         width: 35,
         height: 11,
         channels_code: 9,
@@ -1768,19 +1654,19 @@ pub const NEG_VECTORS: &[NegVector] = &[
         bytes: include_bytes!("../vectors/v4_byte_filters/neg/neg_t1_m2_nonzero_tail.imi"),
     },
     NegVector {
-        name: "neg_t1_m4_row0_paeth",
+        name: "neg_t1_edge_row0_up",
         expect: NegError::Corrupt,
-        bytes: include_bytes!("../vectors/v4_byte_filters/neg/neg_t1_m4_row0_paeth.imi"),
+        bytes: include_bytes!("../vectors/v4_byte_filters/neg/neg_t1_edge_row0_up.imi"),
     },
     NegVector {
-        name: "neg_t1_m4_invalid_mode_7",
+        name: "neg_t1_edge_row0_med",
         expect: NegError::Corrupt,
-        bytes: include_bytes!("../vectors/v4_byte_filters/neg/neg_t1_m4_invalid_mode_7.imi"),
+        bytes: include_bytes!("../vectors/v4_byte_filters/neg/neg_t1_edge_row0_med.imi"),
     },
     NegVector {
-        name: "neg_t1_m4_nonzero_tail",
+        name: "neg_t1_edge_nonzero_tail",
         expect: NegError::Corrupt,
-        bytes: include_bytes!("../vectors/v4_byte_filters/neg/neg_t1_m4_nonzero_tail.imi"),
+        bytes: include_bytes!("../vectors/v4_byte_filters/neg/neg_t1_edge_nonzero_tail.imi"),
     },
     NegVector {
         name: "neg_t1_packed_rowmix_bad_flags_2",
@@ -1944,7 +1830,6 @@ pub const NEG_VECTORS: &[NegVector] = &[
 pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     InterPosVector {
         name: "inter_t1_k11_rgb8_temp_sub",
-        tag: "T1",
         width: 35,
         height: 13,
         channels_code: 3,
@@ -1957,7 +1842,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t1_k11_gray8_temp_sub",
-        tag: "T1",
         width: 35,
         height: 13,
         channels_code: 1,
@@ -1970,7 +1854,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t1_k11_scalar_u8_temp_sub",
-        tag: "T1",
         width: 35,
         height: 13,
         channels_code: 8,
@@ -1983,7 +1866,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t1_k11_rgb16_temp_sub",
-        tag: "T1",
         width: 35,
         height: 13,
         channels_code: 3,
@@ -1996,7 +1878,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t1_k11_scalar_f16_temp_sub",
-        tag: "T1",
         width: 35,
         height: 13,
         channels_code: 8,
@@ -2011,7 +1892,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t1_k12_rgb8_sg_planar",
-        tag: "T1",
         width: 35,
         height: 13,
         channels_code: 3,
@@ -2024,7 +1904,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t1_k12_rgba8_sg_planar",
-        tag: "T1",
         width: 35,
         height: 13,
         channels_code: 4,
@@ -2037,7 +1916,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t1_k13_gray8_span8_up",
-        tag: "T1",
         width: 35,
         height: 13,
         channels_code: 1,
@@ -2050,7 +1928,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t1_k14_gray8_span8_delta",
-        tag: "T1",
         width: 35,
         height: 13,
         channels_code: 1,
@@ -2063,7 +1940,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t1_k13_scalar_u8_span8_up",
-        tag: "T1",
         width: 35,
         height: 13,
         channels_code: 8,
@@ -2076,7 +1952,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t1_k14_scalar_u8_span8_delta",
-        tag: "T1",
         width: 35,
         height: 13,
         channels_code: 8,
@@ -2091,7 +1966,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t1_k13_rgb8_span8_up",
-        tag: "T1",
         width: 35,
         height: 13,
         channels_code: 3,
@@ -2104,7 +1978,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t1_k14_rgb8_span8_delta",
-        tag: "T1",
         width: 35,
         height: 13,
         channels_code: 3,
@@ -2117,7 +1990,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t1_k13_rgba8_span8_up",
-        tag: "T1",
         width: 35,
         height: 13,
         channels_code: 4,
@@ -2130,7 +2002,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t1_k14_rgba8_span8_delta",
-        tag: "T1",
         width: 35,
         height: 13,
         channels_code: 4,
@@ -2143,7 +2014,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t2_f23_rgb8_misa",
-        tag: "T2",
         width: 35,
         height: 13,
         channels_code: 3,
@@ -2156,7 +2026,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t2_f23_scalar_u8_minlz",
-        tag: "T2",
         width: 35,
         height: 13,
         channels_code: 8,
@@ -2169,7 +2038,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t2_f23_rgb16_misa",
-        tag: "T2",
         width: 35,
         height: 13,
         channels_code: 3,
@@ -2182,7 +2050,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t2_f23_rgba_f32_misa",
-        tag: "T2",
         width: 35,
         height: 13,
         channels_code: 4,
@@ -2195,7 +2062,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t2_f24_rgb8_misa",
-        tag: "T2",
         width: 35,
         height: 13,
         channels_code: 3,
@@ -2208,7 +2074,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t2_f24_rgba8_minlz",
-        tag: "T2",
         width: 35,
         height: 13,
         channels_code: 4,
@@ -2221,7 +2086,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t2_f25_gray8_misa",
-        tag: "T2",
         width: 35,
         height: 13,
         channels_code: 1,
@@ -2234,7 +2098,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t2_f26_gray8_misa",
-        tag: "T2",
         width: 35,
         height: 13,
         channels_code: 1,
@@ -2247,7 +2110,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t2_f25_scalar_u8_minlz",
-        tag: "T2",
         width: 35,
         height: 13,
         channels_code: 8,
@@ -2260,7 +2122,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t2_f26_scalar_u8_minlz",
-        tag: "T2",
         width: 35,
         height: 13,
         channels_code: 8,
@@ -2273,7 +2134,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t2_f25_rgb8_misa",
-        tag: "T2",
         width: 35,
         height: 13,
         channels_code: 3,
@@ -2286,7 +2146,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t2_f26_rgb8_misa",
-        tag: "T2",
         width: 35,
         height: 13,
         channels_code: 3,
@@ -2299,7 +2158,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t2_f25_rgba8_minlz",
-        tag: "T2",
         width: 35,
         height: 13,
         channels_code: 4,
@@ -2312,7 +2170,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t2_f26_rgba8_minlz",
-        tag: "T2",
         width: 35,
         height: 13,
         channels_code: 4,
@@ -2325,7 +2182,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t2_f25_all_kept_rows_scalar_u8",
-        tag: "T2",
         width: 19,
         height: 11,
         channels_code: 8,
@@ -2340,7 +2196,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_hyb_t1_t2_multigroup_rgb8",
-        tag: "HYB",
         width: 70,
         height: 48,
         channels_code: 3,
@@ -2353,7 +2208,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t1_k11_grayalpha8_temp_sub",
-        tag: "T1",
         width: 35,
         height: 13,
         channels_code: 2,
@@ -2368,7 +2222,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t1_k11_rgb_f32_temp_sub",
-        tag: "T1",
         width: 19,
         height: 11,
         channels_code: 3,
@@ -2381,7 +2234,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t1_k13_gray16_span8_up",
-        tag: "T1",
         width: 35,
         height: 13,
         channels_code: 1,
@@ -2394,7 +2246,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t1_k14_grayalpha8_span8_delta",
-        tag: "T1",
         width: 35,
         height: 13,
         channels_code: 2,
@@ -2409,7 +2260,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t1_k13_scalar_u32_span8_up",
-        tag: "T1",
         width: 35,
         height: 13,
         channels_code: 8,
@@ -2424,7 +2274,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t2_f25_grayalpha8_span8_up",
-        tag: "T2",
         width: 35,
         height: 13,
         channels_code: 2,
@@ -2439,7 +2288,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t2_f26_gray16_span8_delta",
-        tag: "T2",
         width: 35,
         height: 13,
         channels_code: 1,
@@ -2452,7 +2300,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t2_f25_scalar_f32_span8_up",
-        tag: "T2",
         width: 35,
         height: 13,
         channels_code: 8,
@@ -2467,7 +2314,6 @@ pub const INTER_POS_VECTORS: &[InterPosVector] = &[
     },
     InterPosVector {
         name: "inter_t2_f26_scalar_u32_span8_delta",
-        tag: "T2",
         width: 35,
         height: 13,
         channels_code: 8,

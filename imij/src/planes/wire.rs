@@ -726,7 +726,7 @@ pub(super) fn validate_metadata(
     for p in &dir.planes {
         names.push((p.group, p.name.as_str()));
     }
-    names.sort_unstable();
+    crate::util_sort::sort_slice_by(&mut names, |a, b| a < b);
     if names.windows(2).any(|v| v[0] == v[1]) {
         return Err(Error::Corrupt("duplicate plane name in group"));
     }
@@ -816,7 +816,7 @@ pub(super) fn validate_metadata(
             });
         }
     }
-    backing_planes.sort_unstable();
+    crate::util_sort::sort_slice_by(&mut backing_planes, |a, b| a < b);
     if backing_planes.windows(2).any(|v| v[0] == v[1]) {
         return Err(Error::Corrupt(
             "shared color components require distinct planes",
@@ -829,7 +829,7 @@ pub(super) fn validate_metadata(
     for a in &dir.attachments {
         names.push((a.group, a.name.as_str()));
     }
-    names.sort_unstable();
+    crate::util_sort::sort_slice_by(&mut names, |a, b| a < b);
     if names.windows(2).any(|v| v[0] == v[1]) {
         return Err(Error::Corrupt("duplicate attachment name in group"));
     }

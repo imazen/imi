@@ -71,8 +71,6 @@ def assemble(root, web, base, dist, atlas, output, inputs, codec_source, catalog
     inputs.mkdir()
     for name in ("archive", "gigapixel", "src", "site"):
         shutil.copytree(web / name, inputs / name)
-    subprocess.run(["python3", str(web / "site/build-spec-page.py"),
-                    str(inputs / "site/spec.html")], check=True)
     # Feed the publisher its origin-relative catalog form, just as the existing
     # documentation refresh does. This also retains split-object validation.
     manifest = inputs / "image.json"

@@ -141,7 +141,7 @@ XYB inverse for freshly encoded full-precision sRGB (`Cicp::SRGB`) XYB U8 and
 U16 outputs, including the bounded V4 writer. Previously encoded V4 files and
 V2/V3 migrations leave bit 5 clear and retain their established reconstruction
 and pixel checksums. The
-[wire specification](../SPEC_V4.md#srgb-xyb-power-reconstruction) defines the
+[wire specification](spec/settings.md#srgb-xyb-power-reconstruction) defines the
 exact non-FMA operation order, constants, rounding, and checksum semantics.
 
 - **U8 (`u8_dsqrt_d4`):** degree-4 Estrin polynomial in `t = sqrt(sqrt(a))`,
@@ -303,7 +303,7 @@ neighbors), one lossless stripe per lossy stripe.
   decodes to linear float, no transfer function). F32 implies `samples_32`
   for lossy coding too; the baseline decoder supports it, including its
   32-bit maps and nested signed I32 HDR DC. Named wire profiles remain
-  unchanged ([SPEC 0.2](../SPEC.md#02-profiles)). Gray is coded as R = G = B
+  unchanged ([SPEC 0.2](spec/primitives.md#02-profiles)). Gray is coded as R = G = B
   (chroma quantizes to exact zeros) and decodes from the green sample; alpha
   is a nested lossless gray image of the same sample type (after the DC
   image in the header), stripes aligned to the lossy stripes.
@@ -595,7 +595,8 @@ neighbors), one lossless stripe per lossy stripe.
 
 The one format bump for dequantization parameters (SPEC 2.8: matrix ids 3, 4
 and 5 under the `dequant_presets` feature, id 63 under `explicit_tables`,
-head record 15 under `recon_bias`, record 17 under `color_transform`). A file
+record 17 under `color_transform`; record 15 / `recon_bias` was retired
+pre-freeze). A file
 that uses any of it declares the matching feature, so a decoder without it
 rejects the file at the header with `Unsupported`.
 
@@ -626,23 +627,13 @@ rejects the file at the header with `Unsupported`.
   varint deltas. The encoder rounds its input tables through this coding
   before quantizing, so encoder and decoder use identical steps;
   unrepresentable values (non-finite, <= 0, > 65535) are `InvalidInput`.
-* **Reconstruction bias** (record 15): a header byte (bits 0-1 channel groups:
-  0 one bias for all channels, 1 luma and chroma, 2 one per channel; bit 2 two
-  frequency bands, then a byte k in 2..=63, the high band's first zigzag
-  index; bits 3-7 zero) and per group and band the i8 biases for |q| = 1 and
-  for |q| >= 2, in 1/256 of a step. A nonzero AC coefficient q of channel c
-  at zigzag index z reconstructs at `(q - sign(q) * B) * step`,
-  `B = b[c][z >= k][|q| >= 2] / 256` (positive moves toward zero); DC and
-  zero coefficients are unchanged, so bias 0 reproduces the unbiased pixels
-  exactly and is never written. With superblocks (SPEC 2.9) the bias applies
-  to 8x8 blocks only; merged blocks are dequantized without it. The scalar,
-  portable-SIMD and AVX-512 kernels and the sub-block path all apply it; an
-  encoder computes a fixed bias or a
-  per-image centroid (the mean of `|q| - |c|/step` per channel, band and |q|
-  group, rounded to 1/256). The lab trellis prices its distortion at
-  `v - sign(v) B`. The development sweep and VALIDATE found no bias that
-  qualifies (the best forms were neutral on quality and cost 2.5-3.8% decode
-  time), so the default stays 0.
+* **Reconstruction bias** (record 15, retired pre-freeze): previously allowed
+  a per-channel/band AC bias `B` reconstructing at `(q - sign(q) * B) * step`.
+  The development sweep and VALIDATE found no bias that qualifies (the best
+  forms were neutral on quality and cost 2.5-3.8% decode time), so feature
+  bit 9 and record 15 were retired permanently and fail closed with
+  `Unsupported`, removing the branch from every scalar, portable-SIMD, AVX-512,
+  superblock, and trellis kernel.
 * **Signalled color transform** (record 17): a transform byte 1 identity RGB,
   2 YCbCr BT.601, 3 YCbCr BT.709, 4 YCoCg (today's lifting, bit-exact), 63 an
   explicit decode matrix of 12 f32 (row-major `M | O`, finite and at most
@@ -1438,5 +1429,5 @@ V4 can carry merge partitions and 4×4 plane flags in one self-contained
 AC-group range stream. Eligible groups use it when it is smaller than
 the other settings forms. The stream resets at every AC group boundary,
 so positional ROI reads retain their independent decode boundaries.
-[Wire format](../SPEC_V4.md#31-joint-partition-and-44-range-form) ·
+[Wire format](spec/settings.md#31-joint-partition-and-44-range-form) ·
 [Native decode measurements](archive/V4_V5_DECODER_COSTS.md#joint-settings-native-decode)

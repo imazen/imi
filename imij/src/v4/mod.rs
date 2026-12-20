@@ -38,12 +38,24 @@ pub use fast_lz::{FastLzBackend, FastLzFilterSearch, FastLzPreset};
 pub(crate) mod tier1;
 pub(crate) mod zstd_filter;
 
-/// Multi-coder V4 lossless group tags (`0 = Adaptive rANS`, `1 = Zstd`,
-/// `2 = Fast-LZ`; `3..=255` are `Corrupt`).
-/// Single-coder files omit this 1-byte tag completely.
+/// Packed methods occupy bits 0..2. Pixel filters occupy bits 3..7.
+pub(crate) use crate::metadata_pack::{MODE_MINLZ as MINLZ, MODE_MISA as MISA, MODE_ZSTD as ZSTD};
 pub(crate) const GROUP_TAG_BASELINE: u8 = 0;
-pub(crate) const GROUP_TAG_ZSTD: u8 = 1;
-pub(crate) const GROUP_TAG_FAST_LZ: u8 = 2;
+pub(crate) const METHOD_MASK: u8 = 7;
+#[cfg(feature = "encode")]
+pub(crate) const fn group_header(method: u8, filter: u8) -> u8 {
+    debug_assert!(filter < 32 && matches!(method, MISA | MINLZ | ZSTD));
+    (filter << 3) | method
+}
+
+#[cfg(feature = "encode")]
+pub(crate) fn baseline_packet(body: &[u8]) -> alloc::vec::Vec<u8> {
+    let mut out = alloc::vec::Vec::with_capacity(1 + body.len());
+    out.push(GROUP_TAG_BASELINE);
+    out.extend_from_slice(body);
+    out
+}
+
 pub use checks::{CheckDescriptor, CheckLimits, CheckList, CheckResult, CheckScope, Checks};
 pub(crate) use checks::{OwnedChecks, TilePixelCheck, tile_pixel_rect};
 pub(crate) mod object;

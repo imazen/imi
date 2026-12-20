@@ -163,6 +163,10 @@ pub mod mapping;
 mod mathx;
 mod metadata;
 mod metadata_pack;
+/// Bounded byte packing for independently readable container records.
+pub mod byte_pack {
+    pub use crate::metadata_pack::{MinlzPacker, MinlzUnpacker, unpack_minlz};
+}
 mod near;
 mod owned;
 mod par;
@@ -241,6 +245,7 @@ mod seeds;
 pub mod stream_encode;
 mod tokens;
 mod trace;
+mod util_sort;
 mod v1;
 /// Version 4 wire components (container, tiles, directories, profiles, and coders).
 pub mod v4;
@@ -299,9 +304,6 @@ pub use lossy::LossyLabSwitches;
 #[cfg(feature = "lab")]
 #[doc(hidden)]
 pub use lossy::LossyTrellis;
-#[cfg(feature = "lab")]
-#[doc(hidden)]
-pub use lossy::ReconBias;
 #[cfg(feature = "lab")]
 #[doc(hidden)]
 pub use lossy::SmallLab;

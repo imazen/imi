@@ -29,14 +29,12 @@ fn recon_block_row_impl<const FMA: bool, const SPLIT: bool>(
     bx1: usize,
     dq: &[[f32; 64]; 3],
     aq: &[f32],
-    bias: Option<&[[[f32; 64]; 2]; 3]>,
     planes: &mut [f32],
     pw: usize,
     small: Small<'_>,
     clear_q: bool,
 ) {
     let r2 = f32x8::splat_t(token, AAN_R2);
-    let (m1, p1) = (i32x8::splat_t(token, -1), i32x8::splat_t(token, 1));
     let c1 = f32x8::splat_t(token, AAN_C1);
     let c2 = f32x8::splat_t(token, AAN_C2);
     let c3 = f32x8::splat_t(token, AAN_C3);
@@ -104,9 +102,9 @@ fn recon_block_row_impl<const FMA: bool, const SPLIT: bool>(
             let qb = &mut q[(b * 3 + ch) * 64..][..64];
             let base = ch * 8 * pw + (bx - bx0) * 8;
             if SPLIT && split >> ch & 1 != 0 {
-                // A 4x4 plane (SPEC 2.11): no reconstruction bias. Without
-                // AC its pixels equal the 8x8 flat value (slot 0's factor is
-                // the 8x8 DC factor), so the flat fill below serves both.
+                // A 4x4 plane (SPEC 2.11). Without AC its pixels equal the 8x8
+                // flat value (slot 0's factor is the 8x8 DC factor), so the
+                // flat fill below serves both.
                 let dq4 = &small.dq[ch];
                 if eobs[b * 3 + ch] == 0 {
                     let v = qb[0] as f32 * dq4[0];
@@ -161,41 +159,16 @@ fn recon_block_row_impl<const FMA: bool, const SPLIT: bool>(
                 continue;
             }
             // Rows of the coefficient block: v[row][col] = coef(v=row, u=col).
-            let mut v: [f32x8; 8] = if let Some(bt) = bias {
-                // Lossy 0.4 bias: (q - sign(q) * B) * d, B by |q| = 1 or >= 2.
-                let bt = &bt[ch];
-                core::array::from_fn(|y| {
-                    let qi: &[i32; 8] = qb[y * 8..y * 8 + 8].try_into().unwrap();
-                    let dd: &[f32; 8] = dqc[y * 8..y * 8 + 8].try_into().unwrap();
-                    let dv = if has_aq {
-                        f32x8::load_t(token, dd) * if y == 0 { aqv0 } else { aqv }
-                    } else {
-                        f32x8::load_t(token, dd)
-                    };
-                    let b1: &[f32; 8] = bt[0][y * 8..y * 8 + 8].try_into().unwrap();
-                    let b2: &[f32; 8] = bt[1][y * 8..y * 8 + 8].try_into().unwrap();
-                    let qv = i32x8::load_t(token, qi);
-                    let sg = qv.clamp(m1, p1);
-                    let b = f32x8::blend(
-                        qv.simd_eq(sg).bitcast_to_f32(),
-                        f32x8::load_t(token, b1),
-                        f32x8::load_t(token, b2),
-                    );
-                    let t = f32x8::from_i32x8_t(token, qv) - f32x8::from_i32x8_t(token, sg) * b;
-                    t * dv
-                })
-            } else {
-                core::array::from_fn(|y| {
-                    let qi: &[i32; 8] = qb[y * 8..y * 8 + 8].try_into().unwrap();
-                    let dd: &[f32; 8] = dqc[y * 8..y * 8 + 8].try_into().unwrap();
-                    let dv = if has_aq {
-                        f32x8::load_t(token, dd) * if y == 0 { aqv0 } else { aqv }
-                    } else {
-                        f32x8::load_t(token, dd)
-                    };
-                    f32x8::from_i32x8_t(token, i32x8::load_t(token, qi)) * dv
-                })
-            };
+            let mut v: [f32x8; 8] = core::array::from_fn(|y| {
+                let qi: &[i32; 8] = qb[y * 8..y * 8 + 8].try_into().unwrap();
+                let dd: &[f32; 8] = dqc[y * 8..y * 8 + 8].try_into().unwrap();
+                let dv = if has_aq {
+                    f32x8::load_t(token, dd) * if y == 0 { aqv0 } else { aqv }
+                } else {
+                    f32x8::load_t(token, dd)
+                };
+                f32x8::from_i32x8_t(token, i32x8::load_t(token, qi)) * dv
+            });
             // Keep the scratch invariant: coefficients read are zeroed.
             if clear_q {
                 qb.fill(0);
@@ -245,7 +218,6 @@ pub(crate) fn recon_block_row(
     bx1: usize,
     dq: &[[f32; 64]; 3],
     aq: &[f32],
-    bias: Option<&[[[f32; 64]; 2]; 3]>,
     planes: &mut [f32],
     pw: usize,
     small: Small<'_>,
@@ -255,9 +227,7 @@ pub(crate) fn recon_block_row(
     // gate the entropy kernels on `force_scalar`, so the wrappers here do
     // their own check to keep the scalar reference a real oracle.
     if !small.split.is_empty() {
-        return recon_block_row_split(
-            q, eobs, r, bw, bx0, bx1, dq, aq, bias, planes, pw, small, clear_q,
-        );
+        return recon_block_row_split(q, eobs, r, bw, bx0, bx1, dq, aq, planes, pw, small, clear_q);
     }
     if crate::v1::force_scalar() {
         #[cfg(feature = "lab")]
@@ -272,7 +242,6 @@ pub(crate) fn recon_block_row(
                 bx1,
                 dq,
                 aq,
-                bias,
                 planes,
                 pw,
                 small,
@@ -289,7 +258,6 @@ pub(crate) fn recon_block_row(
             bx1,
             dq,
             aq,
-            bias,
             planes,
             pw,
             small,
@@ -303,25 +271,25 @@ pub(crate) fn recon_block_row(
         #[cfg(feature = "lab")]
         if super::IDCT_FMA.load(core::sync::atomic::Ordering::Relaxed) {
             return super::recon_v4::recon_block_row::<true>(
-                t, q, eobs, r, bw, bx0, bx1, dq, aq, bias, planes, pw, clear_q,
+                t, q, eobs, r, bw, bx0, bx1, dq, aq, planes, pw, clear_q,
             );
         }
         return super::recon_v4::recon_block_row::<false>(
-            t, q, eobs, r, bw, bx0, bx1, dq, aq, bias, planes, pw, clear_q,
+            t, q, eobs, r, bw, bx0, bx1, dq, aq, planes, pw, clear_q,
         );
     }
     #[cfg(feature = "lab")]
     if super::IDCT_FMA.load(core::sync::atomic::Ordering::Relaxed) {
         return incant!(
             recon_block_row_impl::<true, false>(
-                q, eobs, r, bw, bx0, bx1, dq, aq, bias, planes, pw, small, clear_q
+                q, eobs, r, bw, bx0, bx1, dq, aq, planes, pw, small, clear_q
             ),
             [v3, neon, wasm128, scalar]
         );
     }
     incant!(
         recon_block_row_impl::<false, false>(
-            q, eobs, r, bw, bx0, bx1, dq, aq, bias, planes, pw, small, clear_q
+            q, eobs, r, bw, bx0, bx1, dq, aq, planes, pw, small, clear_q
         ),
         [v3, neon, wasm128, scalar]
     )
@@ -340,7 +308,6 @@ fn recon_block_row_split(
     bx1: usize,
     dq: &[[f32; 64]; 3],
     aq: &[f32],
-    bias: Option<&[[[f32; 64]; 2]; 3]>,
     planes: &mut [f32],
     pw: usize,
     small: Small<'_>,
@@ -357,7 +324,6 @@ fn recon_block_row_split(
             bx1,
             dq,
             aq,
-            bias,
             planes,
             pw,
             small,
@@ -369,7 +335,7 @@ fn recon_block_row_split(
     // planes 17.1 against 16.6 (kernel probe, benchmarks/smallxf_2026-10-11).
     incant!(
         recon_block_row_impl::<false, true>(
-            q, eobs, r, bw, bx0, bx1, dq, aq, bias, planes, pw, small, clear_q
+            q, eobs, r, bw, bx0, bx1, dq, aq, planes, pw, small, clear_q
         ),
         [v3, neon, wasm128, scalar]
     )
@@ -389,7 +355,6 @@ pub(crate) fn recon_block_row_tier(
     bx1: usize,
     dq: &[[f32; 64]; 3],
     aq: &[f32],
-    bias: Option<&[[[f32; 64]; 2]; 3]>,
     planes: &mut [f32],
     pw: usize,
     small: Small<'_>,
@@ -405,7 +370,6 @@ pub(crate) fn recon_block_row_tier(
             bx1,
             dq,
             aq,
-            bias,
             planes,
             pw,
             small,
@@ -414,7 +378,7 @@ pub(crate) fn recon_block_row_tier(
     }
     incant!(
         recon_block_row_impl::<false, true>(
-            q, eobs, r, bw, bx0, bx1, dq, aq, bias, planes, pw, small, true
+            q, eobs, r, bw, bx0, bx1, dq, aq, planes, pw, small, true
         ),
         [v3, neon, wasm128, scalar]
     )

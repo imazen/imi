@@ -49,7 +49,6 @@ feature_ids! {
     FEATURE_MIXED_PAGES = 6, "mixed_pages";
     FEATURE_DEQUANT_PRESETS = 7, "dequant_presets";
     FEATURE_EXPLICIT_TABLES = 8, "explicit_tables";
-    FEATURE_RECON_BIAS = 9, "recon_bias";
     FEATURE_COLOR_TRANSFORM = 10, "color_transform";
     FEATURE_OFFSET_MAP = 11, "offset_map";
     FEATURE_SUPERBLOCKS = 12, "superblocks";
@@ -94,7 +93,6 @@ record_ids! {
     HEAD_KEEP = 9, "lossy head", "keep blocks", "critical", "lossy";
     HEAD_DC32 = 11, "lossy head", "i32 DC image", "critical", "samples_32";
     HEAD_EXPLICIT = 13, "lossy head", "explicit quantization tables", "critical", "explicit_tables";
-    HEAD_BIAS = 15, "lossy head", "reconstruction bias", "critical", "recon_bias";
     HEAD_TRANSFORM = 17, "lossy head", "color transform", "critical", "color_transform";
     HEAD_NEAR = 19, "lossless head", "near-lossless bounds", "critical", "near_lossless";
     HEAD_SUPERBLOCKS = 21, "lossy head", "superblocks declaration", "critical", "superblocks";
@@ -190,6 +188,10 @@ const fn same(a: &str, b: &str) -> bool {
 const _: () = {
     let mut i = 0;
     while i < FEATURES.len() {
+        assert!(
+            FEATURES[i].1 != 9 && FEATURES[i].1 != 18,
+            "retired or unassigned feature bit"
+        );
         let mut j = i + 1;
         while j < FEATURES.len() {
             assert!(FEATURES[i].1 != FEATURES[j].1, "duplicate feature bit");
@@ -209,9 +211,13 @@ const _: () = {
             "record parity mismatch"
         );
         assert!(entry.id < 128, "record id needs more than one varint byte");
-        // Version 1's required-profiles and mixed-pages records remain
-        // retired (SPEC 1.0), including in the unified version 3 namespace.
-        assert!(entry.id != 1 && entry.id != 3, "retired record id");
+        // Version 1's required-profiles and mixed-pages records (1, 3) and
+        // pre-freeze lossy reconstruction bias (15) remain retired and may not
+        // be reassigned.
+        assert!(
+            entry.id != 1 && entry.id != 3 && entry.id != 15,
+            "retired record id"
+        );
         let mut j = i + 1;
         while j < RECORDS.len() {
             assert!(!same(entry.name, RECORDS[j].name), "duplicate record name");
@@ -260,7 +266,7 @@ mod tests {
 
     #[test]
     fn specification_matches_the_registry() {
-        let spec = include_str!("../../SPEC.md");
+        let spec = include_str!("../../docs/spec/primitives.md");
         let feature_section = spec
             .split("### 0.1 Features")
             .nth(1)
@@ -278,13 +284,7 @@ mod tests {
             .collect();
         assert_eq!(features, FEATURES, "SPEC feature assignments");
 
-        let section = spec
-            .split("**Record and tag registry.**")
-            .nth(1)
-            .unwrap()
-            .split("### 1.0 Header")
-            .next()
-            .unwrap();
+        let section = spec.split("**Record and tag registry.**").nth(1).unwrap();
         let rows: Vec<_> = section
             .lines()
             .filter_map(|line| {

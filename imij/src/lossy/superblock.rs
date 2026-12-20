@@ -586,7 +586,6 @@ pub(super) fn recon_stripe<const BOUNDED: bool>(
                 if fused_simd {
                     let (ft, fb) = kernel::recon_run(
                         p.dq,
-                        p.bias.as_deref(),
                         t,
                         mode,
                         q,
@@ -800,16 +799,10 @@ pub(super) fn recon8(
     simd: bool,
     small: simd::Small<'_>,
 ) {
-    // The reconstruction bias (Lossy 0.4) applies to these 8x8 blocks, as
-    // on the plain 8x8 path; merged blocks and 4x4 planes reconstruct
-    // without it (SPEC 2.9, 2.11).
-    let bias = p.bias.as_deref();
     if simd && !small.int {
         // The SIMD row kernel places block bx at (bx - a) * 8.
         let pl = &mut planes[x..];
-        return simd::recon_block_row(
-            q, eobs, r, bw, a, b, p.dq, aqr, bias, pl, ps, small, p.clear_q,
-        );
+        return simd::recon_block_row(q, eobs, r, bw, a, b, p.dq, aqr, pl, ps, small, p.clear_q);
     }
     for bx in a..b {
         let blk_i = r * bw + bx;
@@ -840,20 +833,8 @@ pub(super) fn recon8(
                 continue;
             }
             let dqs = aq_dequant(&p.dq[ch], aqr.get(bx).copied());
-            match bias {
-                // Lossy 0.4: (q - sign(q) * B) * step, as `recon_stripe_mode`.
-                Some(bt) => {
-                    for i in 0..64 {
-                        let s = qq[i].clamp(-1, 1);
-                        let b = bt[ch][(qq[i] != s) as usize][i];
-                        blk[i] = (qq[i] as f32 - s as f32 * b) * dqs[i];
-                    }
-                }
-                None => {
-                    for i in 0..64 {
-                        blk[i] = qq[i] as f32 * dqs[i];
-                    }
-                }
+            for i in 0..64 {
+                blk[i] = qq[i] as f32 * dqs[i];
             }
             dct::idct8x8(&mut blk);
             if p.clear_q {

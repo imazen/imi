@@ -13,7 +13,7 @@ use crate::lossy::model_candidates;
 #[cfg(all(feature = "lab", feature = "std"))]
 use crate::lossy::prof;
 use crate::lossy::{
-    Coded, H_BIAS, H_EXPLICIT, H_TRANSFORM, InputKind, LossyChannelLayout, LossyColor, LossyConfig,
+    Coded, H_EXPLICIT, H_TRANSFORM, InputKind, LossyChannelLayout, LossyColor, LossyConfig,
     LossyEntropy, MATRIX_EXPLICIT, MATRIX_LAST_PRESET, MapKind, QParams, StripeCoefs,
     coding_defaults, compact, dc_coverage, envelope, exact, seed_bank,
 };
@@ -216,11 +216,6 @@ fn assemble_v4_file(
         envelope::write_explicit(&mut rec, ctx.qp.explicit.as_ref().expect("explicit tables"));
         put_record(&mut retained, H_EXPLICIT, &rec);
     }
-    if let Some(b) = &ctx.qp.bias {
-        let mut rec = Vec::new();
-        envelope::write_bias(&mut rec, b);
-        put_record(&mut retained, H_BIAS, &rec);
-    }
     if let Some(t) = ctx.qp.transform {
         let mut rec = Vec::new();
         envelope::write_transform(&mut rec, t);
@@ -295,9 +290,6 @@ fn assemble_v4_file(
     }
     if ctx.qp.matrix == MATRIX_EXPLICIT {
         features = features.with(Feature::ExplicitTables);
-    }
-    if ctx.qp.bias.is_some() {
-        features = features.with(Feature::ReconBias);
     }
     if ctx.qp.transform.is_some() {
         features = features.with(Feature::ColorTransform);

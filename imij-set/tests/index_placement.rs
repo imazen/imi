@@ -373,3 +373,140 @@ fn unaddressable_tail_is_rejected_without_reading() {
     }
     assert!(Reader::open_with_tail(Huge, u64::MAX).is_err());
 }
+
+#[test]
+fn packed_pages_keep_listing_lookup_and_filename_pruning() {
+    for placement in [IndexPlacement::Interleaved, IndexPlacement::AtCommit] {
+        let build = |packed| {
+            let mut writer = Writer::new(Vec::new())
+                .with_index_placement(placement)
+                .unwrap()
+                .with_packed_index(packed)
+                .unwrap();
+            for key in 0..1024 {
+                let mut metadata = EntryMetadata::default();
+                let name = if key < 512 { "early.imi" } else { "late.imi" };
+                metadata.set_filename(Some(name.into()));
+                writer
+                    .insert_with_metadata(
+                        key,
+                        128,
+                        0,
+                        Summary::default(),
+                        &metadata,
+                        &mut [key as u8; 128].as_slice(),
+                    )
+                    .unwrap();
+            }
+            writer.finish().unwrap().0
+        };
+        let raw = build(false);
+        let packed = build(true);
+        assert!(packed.len() < raw.len());
+        let footer = &packed[packed.len() - 136..];
+        let root = u64::from_le_bytes(footer[24..32].try_into().unwrap()) as usize;
+        assert_eq!(&packed[root..root + 2], &[8, 3]);
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let open = || {
+            Reader::open(Logged {
+                bytes: &packed,
+                log: log.clone(),
+            })
+            .unwrap()
+        };
+        let mut packed_reader = open();
+        let mut raw_reader = Reader::open(SliceReader::new(&raw)).unwrap();
+        let mut scan = packed_reader.listing().unwrap();
+        for key in 0..1024 {
+            let entry = scan.next(&mut packed_reader).unwrap().unwrap();
+            let raw = raw_reader.get(key).unwrap().unwrap();
+            assert_eq!(content(&entry), content(&raw));
+        }
+        assert!(scan.next(&mut packed_reader).unwrap().is_none());
+        let keys = [0, 255, 511, 1023, 1024];
+        assert_eq!(
+            contents(&packed_reader.get_many(&keys).unwrap()),
+            contents(&raw_reader.get_many(&keys).unwrap())
+        );
+
+        packed_reader = open();
+        log.borrow_mut().clear();
+        let mut filtered = packed_reader.filename_listing("late.imi").unwrap();
+        let found: Vec<_> = std::iter::from_fn(|| filtered.next(&mut packed_reader).unwrap())
+            .map(|e| e.key())
+            .collect();
+        let fetched_bytes = || {
+            log.borrow()
+                .iter()
+                .flatten()
+                .map(|(_, len)| len)
+                .sum::<usize>()
+        };
+        let filtered_bytes = fetched_bytes();
+        packed_reader = open();
+        log.borrow_mut().clear();
+        let mut all = packed_reader.listing().unwrap();
+        while all.next(&mut packed_reader).unwrap().is_some() {}
+        assert_eq!(found, (512..1024).collect::<Vec<_>>());
+        match placement {
+            IndexPlacement::Interleaved => assert!(filtered_bytes < fetched_bytes()),
+            IndexPlacement::AtCommit => {
+                assert_eq!(filtered_bytes, 0);
+                assert_eq!(fetched_bytes(), 0);
+            }
+            _ => unreachable!(),
+        }
+
+        let mut damaged = packed;
+        damaged[root + 2] ^= 1;
+        assert!(Reader::open(SliceReader::new(&damaged)).is_err());
+    }
+}
+
+#[test]
+fn cancellation_checks_inside_a_packed_leaf_level() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CancelAfter(AtomicUsize);
+    impl imij_set::Stop for CancelAfter {
+        fn check(&self) -> Result<(), how_far::StopReason> {
+            if self.0.fetch_add(1, Ordering::Relaxed) >= 4 {
+                Err(how_far::StopReason::Cancelled)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    let mut writer = Writer::new(Vec::new()).with_packed_index(true).unwrap();
+    for key in 0..1024u64 {
+        writer
+            .insert(
+                key,
+                16,
+                0,
+                Summary::default(),
+                &mut [key as u8; 16].as_slice(),
+            )
+            .unwrap();
+    }
+    let bytes = writer.finish().unwrap().0;
+    let footer = &bytes[bytes.len() - 136..];
+    let root = u64::from_le_bytes(footer[24..32].try_into().unwrap()) as usize;
+    assert_eq!(bytes[root], 8, "fixture must use packed index pages");
+
+    let mut reader = Reader::open(SliceReader::new(&bytes)).unwrap();
+    let keys = [0, 256, 512, 768];
+    let found = reader
+        .get_many_with_stop(&keys, &imij_set::Unstoppable)
+        .unwrap();
+    assert!(found.iter().all(Option::is_some), "positive control");
+
+    let stopped = reader
+        .get_many_with_stop(&keys, &CancelAfter(AtomicUsize::new(0)))
+        .unwrap_err();
+    assert!(
+        matches!(stopped.error(), imij_set::SetError::Cancelled),
+        "cancellation must arrive inside the four-page leaf batch: {stopped}"
+    );
+}

@@ -339,7 +339,10 @@ fn gray_alpha_ranges_and_precision_aware_pages_and_animation() {
             assert!(u16::from_ne_bytes([decoded[0], decoded[1]]) <= 2047);
         }
     }
-    let coding = FrameConfig::new(imij::ImiEncoderConfig::default());
+    // Exercise the baseline header layout even when a filtered group would be smaller.
+    let coding = FrameConfig::new(
+        imij::ImiEncoderConfig::default().tune_lossless(|t| t.set_allow_zstd_groups(false)),
+    );
     let mut pages = FrameEncoder::pages(info.clone(), Metadata::default(), coding.clone());
     pages.push_page(&original, info.row_bytes(), &info).unwrap();
     let wrong = info.clone().with_significant_bits(&[10, 1]).unwrap();

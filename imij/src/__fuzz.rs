@@ -101,7 +101,7 @@ impl FastLzGroup {
             return Err(Error::InvalidInput("V4 fast-LZ raster extent"));
         }
         let mut out = Vec::new();
-        (spec.forward)(
+        spec.forward(
             pixels,
             stride,
             width,
@@ -252,3 +252,6 @@ impl RansNctxGroup {
         )
     }
 }
+
+#[cfg(feature = "encode")]
+pub use crate::v4::zstd_filter::study::{FilterSizes, filter_matrix};

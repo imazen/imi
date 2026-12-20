@@ -13,11 +13,19 @@ imij-set list images.imijset
 imij-set verify images.imijset
 ```
 
+Pass `--pack-index` to try independent MinLZ packing on each index page.
+This reduces stored index bytes for compressible pages. Readers need support
+for archive page kind 8. In Rust, call `Writer::with_packed_index(true)`
+before inserting the first entry. The option also works with
+`IndexPlacement::AtCommit` and when appending to an existing archive. See the
+[wire review](../docs/WIRE_ABLATION_REVIEW.md#archive-branches-and-packing)
+for measured index sizes and access checks.
+
 The CLI reads all supported hash algorithms. `list` prints full entry digests.
 `verify` checks the index and each latest entry's encoded bytes. For codec
 validation, run the image validator on the extracted images.
 
-[Governed scopes](FORMAT.md#governed-held-out-scopes) hold a split's images
+[Governed scopes](extensions.md#governed-held-out-scopes) hold a split's images
 and scores in an ordinary nested archive. Use `Writer::insert_governed_scope`
 to package it and `Reader::open_governed_scope` with an application-supplied
 `HeldOutAccess` implementation to open it after approval and auditing.
@@ -101,28 +109,47 @@ success: an error can leave partial output, including earlier completed
 generations. The API flushes output; file sync and atomic publication belong
 to the caller. Its Rust documentation includes a file-to-file example.
 
-Optional `EntryMetadata` stores a UTF-8 filename and a sorted map of typed
-attributes (text, bytes, signed/unsigned integers, finite floats and booleans).
-`Summary` includes dimensions, optional CICP and optional image count. Use
-`insert_with_metadata` or `insert_stream_with_metadata`; ordinary insert calls
-remain valid. `Entry::metadata` exposes the values without opening the blob.
+### Metadata on any blob
+
+Use `BlobMetadata` for dimensions, filenames, scalar attributes, CBOR,
+attachments and full-reference metric scores. Listing reads these fields from
+the index. Attachment bytes are fetched only on request.
 
 ```rust
-use imij_set::{EntryMetadata, Summary, Value, Writer};
-let mut metadata = EntryMetadata::default();
-metadata.set_filename(Some("variants/jpeg-q70.imij".into()));
-metadata.insert("codec".into(), Value::Text("zenjpeg".into()));
-metadata.insert("quality".into(), Value::Unsigned(70));
-let mut summary = Summary::default();
-summary.width = 840;
-summary.height = 940;
-summary.cicp = Some(imij::Cicp::SRGB);
-summary.image_count = Some(1);
+use imij::planes::SliceReader;
+use imij_set::{BlobMetadata, Reader, Value, Writer};
+
 let mut writer = Writer::new(Vec::new());
-writer.insert_with_metadata(42, 3, 0, summary, &metadata, &mut &b"abc"[..])?;
+let reference = writer.insert_blob(1, &BlobMetadata::default(), b"original")?;
+let details = writer.insert_blob(2, &BlobMetadata::default(), b"measurements")?;
+let fields = BlobMetadata::default()
+    .with_dimensions(840, 940)?
+    .with_filename("candidate.imi".into())?
+    .with_attribute("quality", Value::Unsigned(70))?
+    .with_cbor("capture.v1", vec![0xa1, 0x61, b'x', 0x01])?
+    .with_score("ssim2", 91.72, "scorer/v1", reference)?
+    .with_attachment("details", details)?;
+writer.insert_blob(3, &fields, b"candidate")?;
 let (bytes, _) = writer.finish()?;
-# Ok::<(), Box<dyn std::error::Error>>(())
+
+let mut reader = Reader::open(SliceReader::new(&bytes))?;
+let item = reader.get(3)?.unwrap();
+assert_eq!(item.fields().dimensions(), Some((840, 940)));
+assert_eq!(reader.score(&item, "ssim2")?.unwrap().value(), 91.72);
+let table = reader.attachment(&item, "details")?.unwrap();
+assert_eq!(reader.read_entry_bounded(&table, 1024)?, b"measurements");
+# Ok::<(), imij_set::At<imij_set::SetError>>(())
 ```
+
+The example uses stand-in blob bytes and a supplied score. The archive
+does not compute scores or validate image dimensions. `Reader::score`
+checks the indexed reference identity. Verify payload bytes when reading.
+The [metadata rules](../docs/spec/metadata.md) describe the 16 KiB map
+limit and the three attributes used by each score. For a known later
+target, `BlobRef::for_bytes` can bind it before insertion.
+
+`Summary` and `EntryMetadata` remain available for callers that already
+have the compact image columns and the typed map separately.
 
 `Listing::next_matching` accepts a predicate over each latest entry's summary
 and attributes. This scans index pages; typed attributes are not secondary
@@ -148,11 +175,12 @@ an ICC-bearing image may need other attributes to describe its color authority.
 Filenames are labels, never paths the library creates on extraction.
 
 An entry permits at most 64 attributes and 16 KiB of encoded metadata. Pages
-remain bounded to 64 KiB and flush early when metadata fills them. Repeated filenames, attribute keys and text values may share a bounded per-leaf
-string dictionary when that makes the complete page smaller. The logical leaf
-and per-entry bounds are unchanged, and blobs remain byte-identical. Larger
-metadata belongs in an ordinary blob with an application reference. Entries
-without the new fields keep the original six-column leaf encoding and bytes.
+remain bounded to 64 KiB and flush early when metadata fills them. Writers that
+opt into packed index pages (`with_packed_index(true)`) compress each direct
+page with the shared MinLZ byte pack (kind 8) when smaller, preserving the
+logical leaf bounds and byte-identical blobs. Larger metadata belongs in an
+ordinary blob with an application reference. Entries without the new fields
+keep the six-column basic leaf encoding and bytes.
 
 `Reader::open` requires a complete final footer. After a torn append, explicitly
 use `Reader::recover` with a scan-byte budget. Recovery finds a footer and valid
@@ -246,7 +274,7 @@ Partial reads do not verify the enclosing archive entry digest. Index creation
 borrows the complete file and uses native frame admission; it does not decode
 pixels. Reading the index uses constant storage and adds no bytes to images or
 unindexed tiny blobs. See the
-[optional sequence wire layout](FORMAT.md#optional-sequence-seek-blob).
+[optional sequence wire layout](extensions.md#optional-sequence-seek-blob).
 
 Current limits: integer keys, one writer, in-process synchronous I/O. This first
 implementation prunes width/height ranges, exact CICP declarations and exact
@@ -301,7 +329,7 @@ latest-generation entries, renders typed metadata, and downloads a selected
 entry after verifying the archive digest. Listing can resume from a key with
 `Reader::listing_from`.
 
-The optional [IQA catalog profile](FORMAT.md#iqa-browser-catalog-profile)
+The optional [IQA catalog profile](extensions.md#iqa-browser-catalog-profile)
 adds paged reference/distorted pairs, presentation thumbnails and stored human
 or metric scores. Each exact input binds the entry key to its encoded digest.
 The browser client exposes both inputs through `ArchiveClient.fetchPair`.

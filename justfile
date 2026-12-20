@@ -2285,7 +2285,7 @@ site-check:
 
 # Regenerate the spec page from SPEC.md into IMI_SITE (imi/spec.html and spec/).
 site-spec: site-check
-    python3 tools/imij-wasm/web/site/build-spec-page.py {{quote(imi_site / "imi" / "spec.html")}}
+    uv run --script tools/imij-wasm/web/site/build-spec-page.py {{quote(imi_site / "imi" / "spec.html")}}
     cp {{quote(imi_site / "imi" / "spec.html")}} {{quote(imi_site / "spec" / "index.html")}}
 
 # Rebuild the Codestream Atlas into IMI_SITE. PHOTOS as for build-atlas.
@@ -2473,7 +2473,7 @@ check-browser-streaming-feature:
     cargo clippy --locked --manifest-path tools/imij-wasm/web/crate/Cargo.toml --features streaming-evaluation --target wasm32-unknown-unknown -- -D warnings
 
 site-spec-source:
-    python3 tools/imij-wasm/web/site/build-spec-page.py
+    uv run --script tools/imij-wasm/web/site/build-spec-page.py
 
 # Decoder-only compilation diagnostics for the optional encoder boundary.
 check-decode-build:

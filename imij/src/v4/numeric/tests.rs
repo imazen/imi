@@ -502,3 +502,25 @@ fn one_fetched_tile_supplies_numeric_groups_at_one_two_four_eight_workers() {
         );
     }
 }
+
+#[test]
+fn selector_keeps_the_filter_and_dispatches_only_enabled_methods() {
+    for (zstd, fast) in [(false, false), (true, false), (false, true), (true, true)] {
+        assert_eq!(group_method(&[], zstd, fast).is_err(), zstd || fast);
+        for header in 0..=u8::MAX {
+            let bytes = [header, 0xab];
+            let actual = group_method(&bytes, zstd, fast);
+            let expected = if !zstd && !fast {
+                (0, bytes.as_slice())
+            } else if header == 0 {
+                (0, &bytes[1..])
+            } else if (zstd && header % 8 == 2) || (fast && matches!(header % 8, 3 | 4)) {
+                (header % 8, bytes.as_slice())
+            } else {
+                assert!(matches!(actual, Err(Error::Corrupt(_))));
+                continue;
+            };
+            assert_eq!(actual.unwrap(), expected);
+        }
+    }
+}

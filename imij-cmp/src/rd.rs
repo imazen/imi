@@ -581,7 +581,6 @@ const AQ_KEYS: [&str; 32] = [
     "matrix",
     "channel_mul",
     "explicit_matrix",
-    "recon_bias",
     "quant_round",
     "u16",
     "color_transform",
@@ -906,13 +905,6 @@ fn aq_knobs_check(cfg: &Value, mut c: Option<&mut LossyCell>) -> Result<()> {
             c.tuning.lab_mut().switches.explicit_matrix = Some(Box::new(tables));
         }
     }
-    if let Some(v) = cfg.get("recon_bias") {
-        let (bias, centroid) = recon_bias_value(v)?;
-        if let Some(c) = c.as_deref_mut() {
-            c.tuning.lab_mut().switches.recon_bias = bias;
-            c.tuning.lab_mut().switches.recon_bias_centroid = centroid;
-        }
-    }
     if let Some(v) = cfg.get("u16") {
         let on = v.as_bool().ok_or("u16 must be a boolean")?;
         if on && cfg["color"] != "ycocg" {
@@ -1059,58 +1051,6 @@ fn explicit_catalog(name: &str, q: f32) -> Result<[[f32; 64]; 3]> {
         }
         _ => Err(format!("unknown explicit_matrix {name}").into()),
     }
-}
-
-/// `recon_bias`: "centroid", or an object: `k` (2..=63 or 64, default 64),
-/// then either `b` (`[[[q1, q2]; 2]; 3]`, in 1/256 steps, i8) or
-/// `"centroid": true` (the encoder computes the per-image centroid with the
-/// band split `k`).
-fn recon_bias_value(v: &Value) -> Result<(Option<imij::ReconBias>, Option<u8>)> {
-    if v.as_str() == Some("centroid") {
-        return Ok((None, Some(64)));
-    }
-    let o = v
-        .as_object()
-        .ok_or("recon_bias must be an object or \"centroid\"")?;
-    let k = match o.get("k") {
-        None => 64u64,
-        Some(k) => k.as_u64().ok_or("recon_bias k must be an integer")?,
-    };
-    if !(k == 64 || (2..=63).contains(&k)) {
-        return Err("recon_bias k must be 2..=63 or 64".into());
-    }
-    if let Some(c) = o.get("centroid") {
-        if c.as_bool() != Some(true) {
-            return Err("recon_bias centroid must be true".into());
-        }
-        if o.contains_key("b") {
-            return Err("recon_bias centroid excludes b".into());
-        }
-        return Ok((None, Some(k as u8)));
-    }
-    let b = o.get("b").ok_or("recon_bias needs b or centroid")?;
-    let rows = b
-        .as_array()
-        .filter(|a| a.len() == 3)
-        .ok_or("recon_bias b must be 3x2x2")?;
-    let mut out = [[[0i8; 2]; 2]; 3];
-    for (dst, row) in out.iter_mut().zip(rows) {
-        let bands = row
-            .as_array()
-            .filter(|a| a.len() == 2)
-            .ok_or("recon_bias b must be 3x2x2")?;
-        for (dst, band) in dst.iter_mut().zip(bands) {
-            let qs = band
-                .as_array()
-                .filter(|a| a.len() == 2)
-                .ok_or("recon_bias b must be 3x2x2")?;
-            for (d, x) in dst.iter_mut().zip(qs) {
-                *d = i8::try_from(x.as_i64().ok_or("recon_bias b must be integers")?)
-                    .map_err(|_| "recon_bias b out of i8 range")?;
-            }
-        }
-    }
-    Ok((Some(imij::ReconBias { k: k as u8, b: out }), None))
 }
 
 /// A sweep cell's lossy encoder: the public configuration plus the expert
@@ -1480,7 +1420,6 @@ pub(crate) fn validate_config(cfg: &Value) -> Result<()> {
                 "matrix",
                 "channel_mul",
                 "explicit_matrix",
-                "recon_bias",
                 "quant_round",
                 "u16",
                 "color_transform",
@@ -2032,12 +1971,6 @@ mod preset_tests {
             with(&[("explicit_matrix", json!("jpegli_ycbcr_cr_both"))]),
             with(&[("explicit_matrix", json!("jpegli_xyb_on_ycocg"))]),
             with(&[("explicit_matrix", json!("jpegli_dist"))]),
-            with(&[(
-                "recon_bias",
-                json!({"k": 8, "b": [[[16,8],[4,-4]],[[12,6],[3,-3]],[[12,6],[3,-3]]]}),
-            )]),
-            with(&[("recon_bias", json!("centroid"))]),
-            with(&[("recon_bias", json!({"centroid": true, "k": 64}))]),
             with(&[("u16", json!(true))]),
         ] {
             validate_config(&ok).unwrap();
@@ -2048,10 +1981,6 @@ mod preset_tests {
             with(&[("channel_mul", json!([1.0, 0.0, 2.0]))]),
             with(&[("quant_round", json!(0.6))]),
             with(&[("explicit_matrix", json!("nope"))]),
-            with(&[("recon_bias", json!({"k": 1}))]),
-            with(&[("recon_bias", json!({"k": 8}))]),
-            with(&[("recon_bias", json!({"centroid": true, "b": []}))]),
-            with(&[("recon_bias", json!(3))]),
             with(&[("u16", json!(1))]),
         ] {
             assert!(validate_config(&bad).is_err(), "{bad}");
@@ -2073,11 +2002,6 @@ mod preset_tests {
             with(&[("matrix", json!(3))]),
             with(&[("matrix", json!(4))]),
             with(&[("explicit_matrix", json!("jpegli_dist"))]),
-            with(&[(
-                "recon_bias",
-                json!({"k": 64, "b": [[[16,8],[16,8]],[[12,6],[12,6]],[[12,6],[12,6]]]}),
-            )]),
-            with(&[("recon_bias", json!("centroid"))]),
             with(&[("u16", json!(true))]),
         ] {
             let (data, _) = encode_cell(&cfg, &raw, w, h, 1).unwrap();

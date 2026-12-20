@@ -1,46 +1,26 @@
-#!/usr/bin/env python3
-"""Generates tools/imij-wasm/web/site/spec.html from SPEC.md and imij-set/FORMAT.md
+#!/usr/bin/env -S uv run --script
+# /// script
+# dependencies = ["markdown-it-py==4.0.0"]
+# ///
+"""Generates tools/imij-wasm/web/site/spec.html from the image, archive and byte-pack specifications
 with inline nested-rectangle wire diagrams and literate spec-proof badges.
 
 Unified spec: diagrams are injected at the relevant spec sections, not in a
 separate atlas. Wire examples and proof banner stay at the top as quick reference."""
-import html, os, re, sys
+import html, os, posixpath, re, sys
+from markdown_it import MarkdownIt
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[4]
-spec_md = (root / "SPEC.md").read_text(encoding="utf-8")
-v4_md = (root / "SPEC_V4.md").read_text(encoding="utf-8")
-set_md = (root / "imij-set" / "FORMAT.md").read_text(encoding="utf-8")
 # Canonical page origin of the published site (pages are separate from the tile/data origin).
 page_origin = os.environ.get("IMI_PAGE_ORIGIN", "https://imi.imazen.org").rstrip("/")
 out_path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent / "spec.html"
 
-toc = [
-    (2, "Quick Reference", "quick-ref"),
-    (3, "Wire Examples by Image Type", "diag-examples"),
-]
+toc = []
 
 
 def slugify(text):
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
-
-
-def inline_fmt(text):
-    esc = html.escape(text)
-    esc = re.sub(r"`([^`]+)`", r"<code>\1</code>", esc)
-    esc = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", esc)
-    esc = re.sub(
-        r"\[([^\]]+)\]\(([^)]+)\)",
-        lambda m: f'<a href="{html.escape(m.group(2))}">{m.group(1)}</a>',
-        esc,
-    )
-    return esc
-
-
-def source_links(rendered):
-    """Keep repository Markdown/source references usable in the static site."""
-    return re.sub(r'href="((?:SPEC[^"#]*\.md|docs/[^"#]+|imij/[^"#]+|imij-set/[^"#]+|tools/[^"#]+)(?:#[^"]*)?)"',
-                  lambda m: 'href="https://github.com/imazen/imi/blob/main/' + m[1] + '"', rendered)
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -294,7 +274,7 @@ DIAGRAM_CHUNKS = r"""
     <div class="cc-item cc-crit"><code>fRAM</code> <span>Further frame / page</span></div>
     <div class="cc-item cc-anc"><code>cSUM</code> <span><a href="#imi-1-4-file-checksum-csum">File checksum</a> (XXH3-128)</span></div>
     <div class="cc-item cc-anc"><code>pSUM</code> <span><a href="#imi-1-4-1-decoded-bitmap-checksum-psum">Decoded bitmap</a> XXH3-128 digest &mdash; verifies exact pixel decode</span></div>
-    <div class="cc-item cc-anc"><code>cALB</code> <span><a href="#imi-1-5-science-records-calb-axes-cord-smdt-catg">Calibration</a> &amp; units (v3)</span></div>
+    <div class="cc-item cc-anc"><code>cALB</code> <span><a href="#imi-calb-calibration-units-and-missing-data">Calibration</a> &amp; units (v3)</span></div>
     <div class="cc-item cc-anc"><code>cATG</code> <span>Category / label lookup tables (v2)</span></div>
     <div class="cc-item cc-anc"><code>aXES</code> <span>Physical axis scales &amp; units</span></div>
     <div class="cc-item cc-anc"><code>cORD</code> <span>Spatial / spectral coordinates</span></div>
@@ -323,7 +303,7 @@ DIAGRAM_LOSSLESS = r"""
       </div>
     </div>
     <div class="wire-box b-stripe" style="flex:1 1 30%">
-      <div class="wire-label">Tag 0 &middot; rANS / Models</div>
+      <div class="wire-label">Baseline &middot; rANS / Models</div>
       <div class="wire-row" style="flex-wrap:wrap;gap:4px">
         <div class="wire-field b-pred" style="flex:1 1 100%">
           <a class="f-label wire-link" href="#imi-2-1-channel-maps" style="color:#c7d2fe">Baseline / ClusteredRes / Nctx</a>
@@ -336,30 +316,19 @@ DIAGRAM_LOSSLESS = r"""
       </div>
     </div>
     <div class="wire-box b-stripe" style="flex:1 1 30%">
-      <div class="wire-label">Tag 1 &middot; Zstd Filter Group</div>
-      <div class="wire-row" style="flex-wrap:wrap;gap:4px">
-        <div class="wire-field b-pred" style="flex:1 1 100%">
-          <span class="f-label">outer pixel/byte filter</span>
-          <span class="f-size">RowMix, Palette, Planar, Inter</span>
+      <div class="wire-label">Filtered samples &middot; one selector byte</div>
+      <div class="wire-row">
+        <div class="wire-field b-pred" style="flex:5">
+          <a class="f-label wire-link" href="#v4-12-3-shared-byte-filters">Filter ID</a>
+          <span class="f-size">bits 7–3</span>
         </div>
-        <div class="wire-field b-feat" style="flex:1 1 100%">
-          <span class="f-label">single-segment Zstd frame</span>
-          <span class="f-size">optional shared dict (UI/docs)</span>
-        </div>
-      </div>
-    </div>
-    <div class="wire-box b-stripe" style="flex:1 1 30%">
-      <div class="wire-label">Tag 2 &middot; Fast-LZ Group</div>
-      <div class="wire-row" style="flex-wrap:wrap;gap:4px">
-        <div class="wire-field b-pred" style="flex:1 1 100%">
-          <span class="f-label">27 outer SIMD byte filters</span>
-          <span class="f-size">PGD, Planar, Span8, TempSub</span>
-        </div>
-        <div class="wire-field b-data" style="flex:1 1 100%">
-          <span class="f-label">misa77 (0) or MinLZ (1)</span>
-          <span class="f-size">1&ndash;3.5 GP/s pure-safe SIMD</span>
+        <div class="wire-field b-feat" style="flex:3">
+          <a class="f-label wire-link" href="#v4-12-byte-filtered-groups">Method</a>
+          <span class="f-size">bits 2–0</span>
         </div>
       </div>
+      <div class="wire-field b-data"><span class="f-label">Zstd · MinLZ · misa77</span>
+        <span class="f-size">one compressed body</span></div>
     </div>
   </div>
 </div>
@@ -370,24 +339,24 @@ DIAGRAM_LOSSY = r"""
   <div class="wire-label">DATA Chunk &mdash; Lossy</div>
   <div class="wire-row" style="flex-wrap:wrap; gap:6px">
     <div class="wire-box b-head" style="flex:1 1 100%">
-      <div class="wire-label">Lossy Payload Head</div>
+      <a class="wire-label" href="#v4-2-2-lossy-setup">Lossy setup · selected fields</a>
       <div class="wire-row">
         <div class="wire-field b-meta" style="flex:0 0 auto">
-          <span class="f-label">records_len</span>
+          <span class="f-label">tile geometry</span>
         </div>
         <div class="wire-field b-cod" style="flex:0 0 auto">
           <span class="f-label">entropy</span>
         </div>
         <div class="wire-field b-cod" style="flex:0 0 auto">
-          <span class="f-label">matrix</span>
+          <span class="f-label">quantizer</span>
         </div>
         <div class="wire-field b-rec" style="flex:1">
-          <span class="f-label">head records: AQ, exact, bias, transform, ...</span>
+          <span class="f-label">block control, settings, coverage, banks, planes and records</span>
         </div>
       </div>
     </div>
     <div class="wire-box b-dc-nest" style="flex:1 1 45%">
-      <div class="wire-label">DC Units (nested lossless .imi)</div>
+      <div class="wire-label">DC groups</div>
       <div class="wire-row" style="flex-wrap:wrap;gap:4px">
         <div class="wire-field b-pred" style="flex:1 1 100%">
           <span class="f-label">8&times;8 block means &rarr; lossless image</span>
@@ -412,7 +381,7 @@ DIAGRAM_LOSSY = r"""
       <div class="wire-label">Alpha Units (if RGBA/GrayA/OklabA)</div>
       <div class="wire-row">
         <div class="wire-field b-pred" style="flex:1">
-          <span class="f-label">nested lossless alpha image</span>
+          <span class="f-label">lossless alpha groups</span>
         </div>
       </div>
     </div>
@@ -502,157 +471,503 @@ DIAGRAM_IMIJSET = r"""
 </div>
 """
 
+def wire(label, *rows):
+    """Use the spec's wire fields for ordered layouts and validation steps."""
+    out = [f'<figure class="wire-box b-file wire-layout" aria-label="{html.escape(label)}">',
+           f'<figcaption class="wire-label">{html.escape(label)}</figcaption>']
+    for fields in rows:
+        out.append('<div class="wire-row">')
+        for color, field, detail in fields:
+            out.append(f'<div class="wire-field b-{color}"><span class="f-label">'
+                       f'{html.escape(field)}</span><span class="f-size">'
+                       f'{html.escape(detail)}</span></div>')
+        out.append('</div>')
+    out.append('</figure>')
+    return "\n".join(out)
+
+
+PACK_DIAGRAMS = {
+    "pack-bounded-byte-packing": wire("Independent byte pack",
+        (("feat", "Method", "u8"), ("meta", "Seed ID", "u8 · method 1 only"),
+         ("len", "Decoded length", "canonical ULEB128"), ("data", "Byte payload", "rest of record")),
+        (("meta", "0 · Stored", "raw bytes"), ("feat", "1 · LZ4", "seed 1 + block"),
+         ("feat", "2 · Zstd", "one frame"), ("feat", "3 · MinLZ", "one block"))),
+    "pack-lz4-block-with-seed-1": wire("LZ4 sequences",
+        (("meta", "Seed 1", "byte pack method 1"), ("feat", "Token", "literal + match lengths"),
+         ("data", "Literals", "new history"), ("len", "Offset + match extension", "repeat history"),
+         ("data", "Final literals", "zero match nibble"))),
+    "pack-zstandard-frame": wire("Zstandard frame",
+        (("sig", "Magic", "28 b5 2f fd"), ("feat", "Descriptor", "flags"),
+         ("len", "Window / dictionary / size", "see H_ZSTD_DICT for group use"),
+         ("data", "Blocks", "last flag ends the frame"))),
+    "pack-minlz-block": wire("MinLZ v1.1 block",
+        (("sig", "Block marker", "00"), ("len", "Decoded size", "match enclosing record"),
+         ("data", "Block body", "Literal, Classic or SIMD"))),
+    "pack-misa77-stream": wire("misa77 v0.9.0 stream",
+        (("meta", "Header", "8 bytes · includes decoded size"),
+         ("data", "One stream", "Fast-LZ · Light, Heavy or Entropy"))),
+}
+
+V4_HEADING_DIAGRAMS = {
+    "v4-1-version-boundary-and-unchanged-parts": wire("Image interpretation",
+        (("sig", "IMI signature", "container"), ("meta", "Version 4 header", "samples + required features"),
+         ("geom", "V4 DATA", "settings + ordered objects"))),
+    "v4-1-1-plane-set-composition": wire("Plane composition",
+        (("data", "Primary IMI", "native image"), ("data", "pDAT", "independent plane extents"),
+         ("meta", "pIDX", "plane directory"), ("len", "sLOC", "footer locates pIDX"))),
+    "v4-1-2-native-image-views": wire("Native view request",
+        (("meta", "Descriptor", "storage + interpretation"), ("geom", "Requested rectangle + planes", "sample-space geometry"),
+         ("data", "Selected native records", "decode into the requested view"))),
+    "v4-1-3-paged-native-records-and-forward-publication": wire("Paged native plane records",
+        (("data", "Forward plane records", "physical order"), ("meta", "pIPG", "bounded index pages"),
+         ("len", "pIDX + sLOC", "page references + locator"))),
+    "v4-1-4-reconstructed-floating-point-guarantees": wire("Floating-point reconstruction",
+        (("data", "Original samples", "input to the channel map"), ("feat", "Numeric policy", "exact or declared quantization"),
+         ("data", "Reconstructed samples", "verify declared error bound"))),
+    "v4-2-payload-setup": wire("DATA setup",
+        (("feat", "Payload tag", "coding family"), ("meta", "Setup", "geometry, settings, model and check controls"),
+         ("data", "Objects", "selected grammar"))),
+    "v4-2-1-numeric-and-quick-setup": wire("Numeric and Quick",
+        (("geom", "Geometry", "group size and layout"), ("feat", "Numeric or Quick settings", "representation + coding"),
+         ("data", "Independent groups", "ordered samples"))),
+    "v4-2-2-lossy-setup": wire("Lossy setup records and dequantization",
+        (("meta", "Typed setup records", "sorted IDs · 13 explicit tables, 17 color transform"),
+         ("feat", "Record 15 retired", "bit 9 and record 15 fail closed as Unsupported"),
+         ("data", "Dequantize coefficients", "direct q * step before inverse transform"))),
+    "v4-3-one-settings-grammar": wire("Settings resolution",
+        (("meta", "Payload defaults", "base"), ("meta", "Reusable setting", "selected by ID"),
+         ("feat", "Group overrides", "local"), ("feat", "Cell overrides", "local"))),
+    "v4-3-1-joint-partition-and-4-4-range-form": wire("Partition and local range",
+        (("geom", "Partition form", "settings resolve geometry"), ("len", "Cell range", "bounded coordinates"),
+         ("data", "Cell coding", "resolved plane plans"))),
+    "v4-4-one-model-definition-and-one-model-id-at-use": wire("Model definition and use",
+        (("meta", "Define model", "typed ID + lifetime + table"), ("feat", "Select model ID", "at group use"),
+         ("data", "Entropy stream", "uses immutable table"))),
+    "v4-5-one-authority-for-dc-geometry-and-unit-identity": wire("Unit identity and geometry",
+        (("geom", "Setup geometry", "derive legal grid"), ("feat", "Object identity", "select grid position"),
+         ("data", "DC and component groups", "validate role + extent"))),
+    "v4-5-1-spatial-tiles-and-physical-order": wire("Spatial tile · one stored range",
+        (("feat", "65 · Begin", "tile ID + optional exact-block plan"), ("data", "Child objects", "independent decode groups and models"),
+         ("feat", "67 · End", "tile ID + encoded bytes + child count + declared checks"))),
+    "v4-5-2-work-admission": wire("Work admission",
+        (("len", "Stored extent", "checked arithmetic"), ("geom", "Derived output", "admit space + work"),
+         ("data", "Group decode", "cancellation checkpoints"))),
+    "v4-6-one-index-schema-including-model-definitions": wire("V4 directory",
+        (("feat", "Placement", "none / front / tail"), ("meta", "Image directory", "object + tile identities"),
+         ("len", "Offset + extent", "points to physical records"), ("data", "Fetch", "reconcile object framing"))),
+    "v4-6-1-object-and-spatial-tile-integrity": wire("Encoded integrity",
+        (("meta", "Integrity mode", "none / objects / objects and tiles"), ("geom", "Object identity and bytes", "check individual records"),
+         ("data", "Tile extent", "verify tile digest at End when declared"))),
+    "v4-6-2-counted-scoped-checks": wire("Counted scoped checks",
+        (("meta", "Check declarations", "scope + digest algorithm"), ("len", "Counted results", "bounded envelope"),
+         ("data", "Verified content", "encoded bytes or reconstructed sample scope"))),
+    "v4-7-decoder-structure-and-resource-contract": wire("Decoder admission",
+        (("meta", "Parsed setup", "version and DATA feature checks"), ("len", "Bounded object", "admit work + storage"),
+         ("data", "Decode / publish", "verify required checks"))),
+    "v4-12-byte-filtered-groups": wire("One selector byte",
+        (("pred", "Filter ID", "bits 7–3 · 0 to 26"), ("feat", "Method", "bits 2–0 · 2 Zstd / 3 MinLZ / 4 misa77"))),
+    "v4-12-1-setup-and-group-boundaries": wire("Group boundaries",
+        (("geom", "Unit ID", "varint"), ("feat", "Selector", "1 byte"), ("data", "Compressed body", "one frame, block or stream"),
+         ("meta", "Pixel checks", "if declared"))),
+    "v4-12-2-zstd-frames": wire("One Zstd frame",
+        (("feat", "Magic + descriptor", "single segment"), ("meta", "Dictionary ID", "optional"), ("len", "Content size", "filtered bytes"),
+         ("data", "Blocks", "through final block"))),
+    "v4-12-3-shared-byte-filters": wire("Filter 17 after decompression",
+        (("len", "Colors minus one", "1 byte"), ("meta", "Palette", "3 bytes per color"),
+         ("data", "Packed indices", "row-aligned · empty for one color"))),
+    "v4-row-prediction": wire("Filter 8 · four rows in 0xE4",
+        (("pred", "11 · MED", "bits 7–6 · row 3"), ("feat", "10 · Up", "bits 5–4 · row 2"),
+         ("geom", "01 · Sub", "bits 3–2 · row 1"), ("data", "00 · None", "bits 1–0 · row 0"))),
+    "v4-decoder-limits": wire("Filter-group admission",
+        (("meta", "Declared format", "check Zstd or Fast-LZ method"), ("len", "Filtered byte count", "cap before allocation"),
+         ("data", "Expand + invert", "validate exact output"))),
+}
+
+
 # Heading slug → diagram HTML to inject after it
 HEADING_DIAGRAMS = {
+    "imi-typed-map": wire("Typed attributes",
+        (("feat", "Filename flag", "0 or 1"), ("meta", "Optional filename", "varint length + UTF-8"),
+         ("len", "Attribute count", "varint"), ("data", "Key, type and value", "repeat in key order"))),
+    "imi-binding-a-target": wire("Archive attachment or score reference",
+        (("feat", "Digest algorithm", "1 byte"), ("meta", "Target key", "u64"),
+         ("len", "Blob length", "u64"), ("data", "Complete digest", "algorithm width"))),
     "imi-1-container": DIAGRAM_CONTAINER,
     "imi-1-0-header": DIAGRAM_HEADER,
     "imi-1-1-chunks": DIAGRAM_CHUNKS,
     "imi-2-data-chunk": DIAGRAM_LOSSLESS,
-    "imi-2-8-lossy-payload-head": DIAGRAM_LOSSY,
+    "imi-2-8-lossy-quantization-and-matrix-5": DIAGRAM_LOSSY,
     "imi-3-entropy-coding-interleaved-rans": DIAGRAM_RANS,
+    "imi-0-primitives-features-and-profiles": wire("Interpretation before payload",
+        (("meta", "Primitive values", "varints and byte order"), ("feat", "Required features", "capability admission"),
+         ("geom", "Profile", "covered syntax"))),
+    "imi-1-2-gain-map-gmap": wire("Gain-map composition",
+        (("data", "Base raster", "DATA samples"), ("meta", "gMAP parameters", "mapping and display range"),
+         ("data", "Gain-map raster", "associated samples"))),
+    "imi-1-3-frames-and-pages-anim-fram": wire("Frames and pages",
+        (("data", "Primary image", "canvas and first item"), ("meta", "aNIM", "collection kind, including sequence_items"),
+         ("geom", "fRAM", "item controls and earlier reference"), ("data", "Nested image", "next selected item"))),
+    "imi-1-4-file-checksum-csum": wire("Encoded-byte verification",
+        (("meta", "cSUM policy", "algorithm + piece layout"), ("data", "Covered file bytes", "declared spans"),
+         ("feat", "Piece digests", "verify covering pieces"))),
+    "imi-1-4-1-decoded-bitmap-checksum-psum": wire("Reconstructed sample verification",
+        (("meta", "pSUM declaration", "algorithm and raster scope"), ("data", "Canonical raster", "reconstructed samples"),
+         ("feat", "Digest", "compare after reconstruction"))),
+    "imi-1-5-science-records-calb-axes-cord-smdt-catg": wire("Science records and native samples",
+        (("meta", "cALB + aXES + cORD", "calibration, axes and coordinates"),
+         ("meta", "sMDT + cATG", "structured metadata and categories"), ("data", "Native DATA", "stored sample values"))),
+    "imi-2-1-channel-maps": wire("Channel maps",
+        (("data", "Coded values", "per channel map"), ("meta", "Selected map", "interpret stored values"),
+         ("data", "Sample values", "native output"))),
+    "imi-2-2-slots": wire("Slots",
+        (("meta", "Slot roles", "channel representation"), ("data", "Slot payloads", "coded values"))),
+    "imi-2-3-stripes-and-lanes": wire("Stripe lanes",
+        (("geom", "Image rows", "one stripe"), ("geom", "Lane partition", "independent scan regions"),
+         ("data", "Lane samples", "reconstruct in order"))),
+    "imi-2-4-stripe-layout": wire("Stripe layout",
+        (("meta", "Stripe controls", "geometry and model selection"), ("data", "Lane payloads", "bounded coded streams"))),
+    "imi-2-4-1-adaptive-color-stripes-feature-adaptive-color": wire("Adaptive color",
+        (("feat", "Selected transform", "stripe declaration"), ("data", "Coded channels", "invert to image samples"))),
+    "imi-2-5-palette-stripes": wire("Palette stripe",
+        (("meta", "Palette", "sample tuples"), ("data", "Indices", "choose tuples"))),
+    "imi-2-6-near-lossless-images-feature-near-lossless": wire("Near-lossless samples",
+        (("meta", "Error bound", "declared sample-space limit"), ("data", "Bounded reconstruction", "spatial coding"),
+         ("feat", "Required exact components", "preserve exact values"))),
+    "imi-2-7-unit-records-v4-data-framing": wire("Framed DATA unit",
+        (("feat", "Kind", "ULEB128"), ("len", "Body length", "ULEB128"),
+         ("data", "Unit body", "role-specific grammar"), ("meta", "Checks", "as declared"))),
+    "imi-2-9-superblocks-feature-superblocks": wire("Superblock",
+        (("geom", "Superblock geometry", "partition layout"), ("data", "Local blocks", "individual coded components"))),
+    "imi-2-10-bilevel-stripes-feature-bilevel": wire("Bilevel stripe",
+        (("meta", "Bilevel representation", "two values"), ("data", "Bilevel stripe data", "reconstruct positions"))),
+    "imi-2-11-small-transforms-feature-small-transforms": wire("Small transforms",
+        (("geom", "Block partition", "resolve each plane plan"), ("data", "Local coefficients", "inverse transform"))),
+    "imi-2-13-quick-pixel-units": wire("Quick-pixel unit",
+        (("feat", "Unit kind", "select packet grammar"), ("data", "Packets or raw samples", "exact numeric group"))),
+    "imi-2-13-1-exact-bit-smart-quick-units": wire("Bit-smart Quick",
+        (("meta", "Bit layout", "sample depth and packing"), ("data", "Packed samples or packets", "exact Quick-pixel unit"))),
+    "imi-2-14-template-palette-stripes-feature-template-palettes": wire("Template palette",
+        (("meta", "Stripe palette", "exact sample tuples"), ("data", "Template and exception tokens", "reconstruct indices"))),
+    "imi-4-reconstruction": wire("Reconstruction",
+        (("data", "Coded samples", "decoded lane values"), ("geom", "Inverse map and prediction", "arithmetic contract"),
+         ("data", "Native raster", "declared sample representation"))),
+    "imi-unit-index-for-streaming-writers-2026-10-11": wire("uIDX positional access",
+        (("meta", "Image directory", "front or tail"), ("len", "Unit range", "offset + extent"),
+         ("data", "Selected independently framed unit", "validate before use"))),
 }
 
 SET_HEADING_DIAGRAMS = {
     "set-imij-set-version-2-experimental-not-frozen": DIAGRAM_IMIJSET,
+    "set-commit-footer": wire("Archive footer · 136 bytes",
+        (("sig", "IMIJSET 02", "8 B"), ("len", "Commit and previous ends", "16 B"),
+         ("len", "Root offset + stored length", "16 B"), ("meta", "Root digest slot", "32 B")),
+        (("geom", "Entries + level + generation", "24 B"), ("feat", "Algorithm + zero padding", "8 B"),
+         ("meta", "Footer digest slot", "32 B"))),
+    "set-index-pages": wire("Direct page",
+        (("feat", "Kind", "u8 · leaf 0/2/7 or branch 6"), ("geom", "Level", "u8"), ("len", "Count", "u16"),
+         ("data", "Page body", "leaf columns or kind-6 branch descriptors"))),
+    "set-branch-child-descriptors": wire("Branch descriptor · kind 6",
+        (("len", "Max key, offset, length", "24 B"), ("meta", "Complete child digest", "algorithm width"),
+         ("geom", "Width/height bounds", "16 B"), ("geom", "CICP bounds", "8 B"),
+         ("geom", "Filename bounds", "32 B"))),
+    "set-leaf-columns": wire("Leaf columns",
+        (("len", "Column lengths", "6 or 8 ULEB128s"), ("geom", "Keys + offsets + lengths + prefixes", "four columns"),
+         ("meta", "Digests + summaries", "two columns"), ("data", "CICP and metadata", "optional extra columns"))),
+    "set-packed-index-pages": wire("Packed page · kind 8",
+        (("feat", "08", "page kind"), ("feat", "03", "MinLZ pack method"),
+         ("len", "Decoded length", "canonical ULEB128 · ≤ 65,536 B"), ("data", "One MinLZ block", "starts with 00")),
+        (("meta", "Verify stored range and digest", "parent or root footer"),
+         ("data", "Expand direct page", "validate original kind, level and bounds"))),
+    "set-governed-held-out-scopes": wire("Governed scope",
+        (("meta", "Outer archive entry", "scope binding"), ("meta", "Inner directory", "scope images and related data"),
+         ("data", "Scope blob", "independent ranges"))),
+    "set-appending-and-scale": wire("Append chain",
+        (("data", "First segment", "blobs and pages"), ("meta", "Footer", "first committed end"),
+         ("data", "Next segment", "new or replacement keys"), ("meta", "New footer", "points back to prior end"))),
+    "set-optional-sequence-seek-blob": wire("Sequence seek · independent fixed-stride records",
+        (("meta", "Image metadata binding (BlobRef)", "algo (1 B) + key + length (16 B) + complete digest"),
+         ("meta", "IMIJSEQ 05 header", "96 B · image identity + count + suffix width (0/32/96)")),
+        (("geom", "fRAM offset + length + prior ordinal", "24 B"), ("meta", "Reference digest prefix", "32 B"),
+         ("feat", "Flags and fRAM prefix length", "8 B"), ("meta", "Reference digest suffix", "0 / 32 / 96 B"),
+         ("feat", "Ordinal-bound record digest", "32 B"))),
+    "set-optional-flat-pyramid-catalog-imijpat-x01": wire("Flat pyramid catalog",
+        (("sig", "IMIJPAT 01", "catalog identity"), ("geom", "Levels and grid", "spatial keys"),
+         ("data", "Tile entries", "address their encoded blobs"))),
+    "set-container-upgrade-contract": wire("Container upgrade",
+        (("meta", "Read generations", "resolve latest entries"), ("data", "Copy blobs exactly", "retain sidecar bindings"),
+         ("meta", "Rebuild index and footer", "current wire"))),
+    "set-iqa-browser-catalog-profile": wire("Browser catalog",
+        (("meta", "Catalog entries", "names and summaries"), ("len", "Pinned archive ranges", "selected image and score blobs"),
+         ("data", "Native decode", "selected image samples"))),
 }
 
 
-def render_markdown(md_text, prefix="", diagram_map=None):
-    if diagram_map is None:
-        diagram_map = {}
-    lines = md_text.splitlines()
-    in_code = False
-    in_table = False
-    in_list = False
-    para_buf = []
-    out = []
+# Parse each source once. Keep its GitHub fragments and the published page IDs
+# separate so that Markdown links work both in the repository and on this page.
+def highlight(code, _language, _attrs):
+    def paint(match):
+        return f'<span class="syn-{match.lastgroup}">{html.escape(match[0])}</span>'
 
-    def flush_para():
-        nonlocal para_buf
-        if para_buf:
-            out.append(f"<p>{' '.join(para_buf)}</p>")
-            para_buf = []
+    return "".join(paint(m) if m.lastgroup else html.escape(m[0]) for m in re.finditer(
+        r'(?P<comment>//[^\n]*|#[^\n]*)|(?P<string>"[^"\n]*")'
+        r'|(?P<keyword>\b(?:if|else|then|for|in|while|return|repeat|until|let|match|case|mut)\b)'
+        r'|(?P<type>\b(?:[uif](?:8|16|32|64|128)|u?varint|ULEB128|LEB128|bool|bytes)\b)'
+        r'|(?P<number>\b(?:0x[\da-fA-F]+|\d+(?:\.\d+)?)\b)|(?P<op>==|!=|<=|>=|:=|=|->)'
+        r'|[^#"/\w=<>!:\-]+|\w+|.', code))
 
-    for line in lines:
-        if line.startswith("```"):
-            flush_para()
-            if in_list:
-                out.append("</ul>")
-                in_list = False
-            if in_table:
-                out.append("</tbody></table>")
-                in_table = False
-            if not in_code:
-                in_code = True
-                out.append("<pre><code>")
-            else:
-                in_code = False
-                out.append("</code></pre>")
+
+md = MarkdownIt("commonmark", {"html": False, "highlight": highlight}).enable("table")
+# The prefixes keep published deep links stable when a rule changes chapters.
+documents = {
+    "SPEC.md": "guide",
+    "imij-set/FORMAT.md": "set",
+    "docs/spec/metadata.md": "imi",
+    "imij-set/extensions.md": "set",
+    "docs/spec/container.md": "imi",
+    "docs/spec/primitives.md": "imi",
+    "SPEC_V4.md": "v4",
+    "docs/spec/streaming.md": "imi",
+    "docs/spec/planes.md": "v4",
+    "docs/spec/sequences.md": "imi",
+    "docs/spec/science.md": "imi",
+    "docs/spec/bounds.md": "v4",
+    "docs/spec/numeric.md": "v4",
+    "docs/spec/lossless.md": "imi",
+    "docs/spec/special.md": "imi",
+    "docs/spec/filters.md": "v4",
+    "docs/spec/zstd.md": "v4",
+    "docs/spec/byte-filters.md": "v4",
+    "docs/spec/settings.md": "v4",
+    "docs/spec/transforms.md": "imi",
+    "docs/spec/entropy.md": "imi",
+    "docs/BYTE_PACK.md": "pack",
+    "docs/spec/integrity.md": "imi",
+    "docs/spec/scopes.md": "v4",
+    "docs/spec/bundle.md": "imi",
+    "docs/spec/encoder.md": "imi",
+}
+diagrams = HEADING_DIAGRAMS | V4_HEADING_DIAGRAMS | PACK_DIAGRAMS | SET_HEADING_DIAGRAMS
+parsed = {}
+anchors = {}
+titles = {}
+for path, prefix in documents.items():
+    tokens = parsed[path] = md.parse((root / path).read_text(encoding="utf-8"))
+    for i, token in enumerate(tokens):
+        if token.type != "heading_open":
             continue
-        if in_code:
-            out.append(html.escape(line))
-            continue
-
-        m = re.match(r"^(#{1,4})\s+(.*)$", line)
-        if m:
-            flush_para()
-            if in_list:
-                out.append("</ul>")
-                in_list = False
-            if in_table:
-                out.append("</tbody></table>")
-                in_table = False
-            level = len(m.group(1))
-            title = m.group(2).strip()
-            anchor = prefix + slugify(title)
-            if level in (2, 3):
-                toc.append((level, title, anchor))
-            tag = f"h{min(level + 1, 4)}"
-            out.append(f'<{tag} id="{anchor}">{inline_fmt(title)}</{tag}>')
-            if anchor in diagram_map:
-                out.append(diagram_map[anchor])
-            continue
-
-        if line.strip().startswith("|") and line.strip().endswith("|"):
-            flush_para()
-            if in_list:
-                out.append("</ul>")
-                in_list = False
-            cells = [c.strip() for c in line.strip()[1:-1].split("|")]
-            if all(re.match(r"^:?-+:?$", c) for c in cells if c):
-                continue
-            if not in_table:
-                in_table = True
-                out.append(
-                    '<div class="table-wrap"><table><thead><tr>'
-                    + "".join(f"<th>{inline_fmt(c)}</th>" for c in cells)
-                    + "</tr></thead><tbody>"
-                )
-            else:
-                out.append(
-                    "<tr>"
-                    + "".join(f"<td>{inline_fmt(c)}</td>" for c in cells)
-                    + "</tr>"
-                )
-            continue
-        else:
-            if in_table:
-                flush_para()
-                out.append("</tbody></table></div>")
-                in_table = False
-
-        if line.startswith("- ") or line.startswith("* "):
-            flush_para()
-            if not in_list:
-                in_list = True
-                out.append("<ul>")
-            out.append(f"<li>{inline_fmt(line[2:].strip())}</li>")
-            continue
-        else:
-            if in_list and not line.strip():
-                flush_para()
-                out.append("</ul>")
-                in_list = False
-
-        if not line.strip():
-            flush_para()
-            continue
-
-        para_buf.append(inline_fmt(line))
-
-    flush_para()
-    if in_list:
-        out.append("</ul>")
-    if in_table:
-        out.append("</tbody></table></div>")
-    if in_code:
-        out.append("</code></pre>")
-    return "\n".join(out)
+        heading = tokens[i + 1]
+        title = heading.content
+        anchor = prefix + "-" + slugify(title)
+        if anchor in titles:
+            raise ValueError(f"Duplicate heading: {anchor}")
+        fragment = re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-")
+        anchors[path, fragment] = anchor
+        anchors.setdefault((path, ""), anchor)
+        token.attrSet("id", anchor)
+        if heading.children[-1].type == "text":
+            heading.children[-1].content = re.sub(r" \(\d{4}-\d\d-\d\d\)$", "", heading.children[-1].content)
+        titles[anchor] = re.sub(r" \(\d{4}-\d\d-\d\d\)$", "", title.replace("`", ""))
 
 
-v4_html = source_links(render_markdown(v4_md, "v4-"))
-v4_html = re.sub(r'href="#([^"]+)"', r'href="#v4-\1"', v4_html)
-spec_html = source_links(render_markdown(spec_md, "imi-", HEADING_DIAGRAMS).replace('href="docs/VALIDATION.md"', 'href="./validation.html"'))
-set_html = source_links(render_markdown(set_md, "set-", SET_HEADING_DIAGRAMS))
-set_html = re.sub(r'href="#([^"]+)"', r'href="#set-\1"', set_html)
+def destination(start):
+    matches = [key for key in titles if key == start or key.startswith(start + "-")]
+    if len(matches) != 1:
+        raise ValueError(f"Ambiguous or missing heading {start}: {matches}")
+    return matches[0]
+
+
+def source_link(path, url):
+    if url.startswith(("https://", "http://")):
+        return url
+    target, _, fragment = url.partition("#")
+    file = posixpath.normpath(posixpath.join(posixpath.dirname(path), target)) if target else path
+    if file in parsed:
+        return "#" + anchors[file, fragment]
+    return "https://github.com/imazen/imi/blob/main/" + file + ("#" + fragment if fragment else "")
+
+
+def render_markdown(path):
+    tokens = parsed[path]
+    for i, token in enumerate(tokens):
+        if token.type == "inline":
+            for child in token.children:
+                if child.type == "link_open":
+                    child.attrSet("href", source_link(path, child.attrGet("href")))
+        elif token.type == "heading_open":
+            anchor = token.attrGet("id")
+            level = int(token.tag[1])
+            title = titles[anchor]
+            toc.append((level, title, anchor))
+            token.tag = tokens[i + 2].tag = f"h{level + 1}"
+        elif token.type == "heading_close":
+            token.meta["after"] = diagrams.get(anchor, "")
+    return md.renderer.render(tokens, md.options, {})
+
+
+def close_heading(renderer, tokens, idx, options, env):
+    anchor = tokens[idx - 2].attrGet("id")
+    return (f' <a class="permalink" aria-label="Link to this section" href="#{anchor}">#</a>'
+            f'</{tokens[idx].tag}>\n' + tokens[idx].meta["after"])
+
+
+md.add_render_rule("heading_close", close_heading)
+md.add_render_rule("softbreak", lambda *_: " ")
+md.add_render_rule("table_open", lambda *_: '<div class="table-wrap"><table>\n')
+md.add_render_rule("table_close", lambda *_: '</table></div>\n')
+if missing := diagrams.keys() - titles.keys():
+    raise ValueError(f"Diagrams without matching headings: {sorted(missing)}")
+rendered = {path: render_markdown(path) for path in documents}
+toc.extend([(1, "Image layout diagram", "v4-overview"),
+            (1, "Wire examples by image type", "diag-examples")])
+
+
+# A term goes to a short explanation with a next step. A field name goes
+# straight to its layout. Aliases also participate in the contents search.
+terms = [
+    ("MED", "Median edge detector. It limits the gradient prediction to the range between the bytes immediately above and to the left.", "v4-row-prediction"),
+    ("AQ", "Adaptive quantization changes the AC step size for each block according to a code in the DC image.", "imi-2-8-lossy"),
+    ("Seed bank|seed banks", "A built-in set of tables that a model can select by ID instead of storing every frequency.", "imi-seed-tables"),
+    ("Unit record|unit records", "A framed piece of image data. Its kind says whether it carries DC, alpha, AC, exact blocks or a numeric stripe.", "imi-2-7-unit"),
+    ("Plane plan|plane plans", "The transform or sampling layout selected for one color plane of an 8 × 8 parent block.", "v4-3-one"),
+    ("Superblock|superblocks", "A larger transform made by merging adjacent 8 × 8 parent blocks.", "imi-2-9-superblocks"),
+    ("Parent block|parent blocks", "An 8 × 8 block that may take part in a larger transform.", "imi-2-9-superblocks"),
+    ("Channel map|channel maps", "The rule that translates a channel’s stored samples into coded values and back.", "imi-2-1-channel"),
+    ("Gain map|gain maps", "A second image that adjusts the brightness of a base image for a different display range.", "imi-1-2-gain"),
+    ("Near-lossless", "Numeric coding that allows a declared maximum reconstruction error in the sample domain.", "imi-2-6-near"),
+    ("Image directory|front directory|tail directory", "The image index. Its entries locate framed objects and spatial tiles. A writer can store it at the front or the end, or omit it.", "v4-6-one"),
+    ("Spatial tile|spatial tiles", "A rectangle whose groups sit together on disk. One range read can supply several workers.", "v4-5-1-spatial"),
+    ("Group|groups", "A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.", "v4-5-one"),
+    ("Transform cell|transform cells", "A 16 × 16 region where the decoder resolves partition and transform settings.", "v4-3-one"),
+    ("Stripe|stripes", "A band of sample rows coded together. A stripe splits work into lanes.", "imi-2-3-stripes"),
+    ("Lane|lanes", "One of the parallel streams within a stripe.", "imi-2-3-stripes"),
+    ("Slot|slots", "A position for a coded value after channel mapping. A constant channel can use no slot at all.", "imi-2-2-slots"),
+    ("Model|models", "Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.", "v4-4-one"),
+    ("rANS", "Range asymmetric numeral systems. The decoder recovers one symbol at a time from an integer state and a frequency table.", "imi-3-entropy"),
+    ("DC", "The constant component of a transform block. It carries the block’s overall level.", "v4-5-one"),
+    ("AC", "The remaining transform coefficients. They describe how values vary within the block.", "v4-2-2-lossy"),
+    ("DCT", "A discrete cosine transform expresses a block of samples as DC and AC coefficients.", "imi-2-8-lossy"),
+    ("Quantizer|quantizers", "Sets the step size used to turn a transform coefficient into an integer code.", "imi-2-8-lossy"),
+    ("Plane|planes", "A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.", "v4-planar-images"),
+    ("Plane set|plane sets", "A collection of named planes and levels stored alongside a primary image.", "v4-1-1-plane"),
+    ("View|views", "A named way to display an original, reduced image or preview backed by the primary image or a plane level.", "v4-1-2-native"),
+    ("ROI", "Region of interest. A crop reader needs only the groups covering that region and their dependencies.", "v4-6-one"),
+    ("Chunk|chunks", "A part of the outer image file identified by a four-byte tag, such as DATA.", "imi-1-1-chunks"),
+    ("Record|records", "A numbered item with a length and a body. Where it occurs determines how to interpret the number.", "imi-0-primitives"),
+    ("FourCC|FourCCs", "A four-byte identifier. Capitalization matters. For example, fRAM marks a frame.", "imi-1-1-chunks"),
+    ("Varint|varints|uvarint|uvarints|LEB128|ULEB128", "An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.", "imi-0-primitives"),
+    ("CICP", "Coding-independent code points identify color primaries, transfer characteristics, matrix coefficients and range.", "imi-1-0-header"),
+    ("Digest|digests", "A value computed over specified bytes. The reader compares it with the stored value to check those bytes.", "imi-1-4-2-digest"),
+    ("Byte pack|byte packs", "A record containing a method, decoded length and payload. Its enclosing format limits which methods are valid.", "pack-bounded"),
+    ("Archive attachment|archive attachments", "A separately stored blob linked to an entry. The index records its key, length and digest.", "imi-binding-a-target"),
+    ("Blob|blobs", "One sequence of bytes stored under a key in an archive. It can be a complete image.", "set-imij-set"),
+    ("Segment|segments", "The entries, index and footer written together by one archive commit.", "set-appending"),
+    ("Index page|index pages", "One independently addressable part of an archive index. A page can be a branch or a leaf.", "set-index-pages"),
+    ("Branch|branches", "An index page that routes a lookup to a child using each child’s largest key.", "set-branch-child"),
+    ("Leaf|leaves", "An index page that maps keys to blob offsets, lengths, digests and summaries.", "set-leaf-columns"),
+]
+fields = {
+    "iCCP eXIf xMPp mDCv dWHI cLLI pRVW": "imi-1-1-chunks",
+    "HEADER_RESOURCE_HINT": "v4-metadata-resource", "HEADER_PARAMETRIC_CICP parametric_cicp": "v4-parametric",
+    "MODEL_DEFINITION": "v4-4-one", "TILE_BEGIN TILE_END": "v4-5-1-spatial",
+    "UNIT_DC UNIT_ALPHA UNIT_AC UNIT_EXACT UNIT_STRIPE": "imi-2-7-unit",
+    "BlobMetadata": "imi-metadata-and-attachments", "SSIMULACRA2": "imi-named-archive",
+    "CBOR": "imi-smdt", "kVAL kVMD": "imi-image-attributes",
+    "DATA": "imi-2-data", "uIDX": "v4-6-one", "pDAT pIDX sLOC": "imi-named-planes",
+    "pIPG pREC": "v4-1-3-paged", "gMAP": "imi-1-2-gain", "cORg": "imi-1-1-1-historical",
+    "aNIM fRAM": "imi-1-3-frames", "sDEF": "imi-sequence-defaults",
+    "cSUM": "imi-1-4-file", "pSUM": "imi-1-4-1-decoded", "cALB": "imi-calb",
+    "aXES": "imi-axes", "cORD": "imi-cord", "sMDT": "imi-smdt", "cATG": "imi-catg",
+    "IMIJSEQ": "set-optional-sequence", "IMIJSET": "set-commit-footer",
+    "mCMP": "v4-metadata-limits", "LZ4": "pack-lz4", "MinLZ": "pack-minlz",
+    "misa77": "pack-misa77", "Zstd Zstandard": "pack-zstandard",
+    "fast_lz Fast-LZ": "v4-12-3-shared", "zstd_groups": "v4-12-2-zstd",
+    "Palette": "v4-palette-rows", "SubGreen": "v4-row-prediction", "M2": "v4-row-prediction",
+    "adaptive_models AdaptiveModelTable": "v4-2-1-1-unified",
+    "near_lossless": "imi-2-6-near", "H_ZSTD_DICT zstd_dict": "v4-12-2-1-shared",
+    "Quick-pixel": "imi-2-13-quick", "sequence_items": "imi-unified-sequence",
+    "exact_blocks": "imi-exact-blocks", "small_transforms": "imi-2-11-small",
+    "scoped_checks": "v4-6-2-counted", "object_integrity": "v4-6-1-object",
+    "block_control dc_storage": "v4-2-2-lossy", "position_gap": "v4-3-one",
+    "HEADER_PLANAR": "v4-planar-images", "metadata_pack": "pack-bounded",
+}
+targets = {}
+aliases = {}
+toc.append((1, "Glossary", "glossary"))
+glossary = []
+for names, description, rule in sorted(terms, key=lambda term: term[0].lower()):
+    name, *others = names.split("|")
+    anchor = "term-" + slugify(name)
+    rule = destination(rule)
+    glossary.append(f'<div id="{anchor}"><dt>{name}</dt><dd>{html.escape(description)} '
+                    f'<a href="#{rule}">{html.escape(titles[rule])}</a></dd></div>')
+    for word in [name, *others]:
+        targets[word] = (anchor, description)
+        if not word.isupper() and word != "rANS":
+            targets[word.lower()] = targets[word.capitalize()] = (anchor, description)
+    toc.append((3, name, anchor))
+    aliases[anchor] = names
+for words, rule in fields.items():
+    anchor = destination(rule)
+    aliases[anchor] = (aliases.get(anchor, "") + " " + words).strip()
+    for word in words.split():
+        targets[word] = (anchor, titles[anchor])
+for anchor, title in titles.items():
+    if anchor.startswith("v4-") and (number := re.match(r"(\d+(?:\.\d+)*)\.? ", title)):
+        targets["section " + number[1]] = (anchor, title)
+
+pattern = re.compile(r"(?<![\w-])(?:" + "|".join(re.escape(w) for w in sorted(targets, key=len, reverse=True)) + r")(?![\w-])")
+
+
+def link_terms(rendered, prefix=""):
+    """Link the first mention per paragraph, list item, table row or field."""
+    seen = set()
+    section = None
+
+    def link(match):
+        word = match[0]
+        anchor, description = targets[word]
+        if word.startswith("section ") and prefix != "v4":
+            return word
+        if anchor == "term-slot" and (prefix == "set" or re.search(
+                r"(?:digest|checksum|fixed|directory|front|byte|padding) $", match.string[:match.start()], re.I)):
+            return word
+        if anchor == "term-segment" and prefix != "set":
+            return word
+        if anchor == "term-group" and prefix == "set":
+            return word
+        if anchor in seen or anchor == section:
+            return match[0]
+        seen.add(anchor)
+        return f'<a class="term" href="#{anchor}" title="{html.escape(description)}">{match[0]}</a>'
+
+    parts = re.split(r'(<a\b[^>]*>.*?</a>|<pre\b[^>]*>.*?</pre>|<h[2-6]\b[^>]*>.*?</h[2-6]>|<[^>]+>)', rendered, flags=re.S)
+    for i, part in enumerate(parts):
+        if i % 2 == 0:
+            parts[i] = pattern.sub(link, part)
+        elif heading := re.match(r'<h[2-6] id="([^"]+)"', part):
+            section = heading[1]
+        elif re.match(r"<(?:p|li|tr|figcaption)\b|<span class=\"f-label\"", part):
+            seen.clear()
+    return "".join(parts)
 
 V4_WIRE = '''
 <section id="v4-overview" aria-label="V4 wire overview">
-  <h2>V4: independent groups in contiguous spatial tiles</h2>
-  <p>The header declares interpretation and required capabilities. DATA carries
-  immutable setup, then framed objects. A spatial tile stores several independent
-  decode groups together; one byte range can supply multiple worker jobs.</p>
+  <h2>How an image is laid out</h2>
+  <p>Read the <a href="#imi-1-0-header">header</a> to get the dimensions and
+  <a href="#imi-0-1-features">required features</a>. Inside DATA, read the
+  <a href="#v4-2-payload-setup">setup</a> before the first spatial tile.
+  Each tile contains groups of work that can run in parallel.</p>
   <div class="wire-box b-file"><span class="wire-label">V4 file</span>
     <div class="wire-row">
       <div class="wire-field b-sig"><span class="f-label">Signature + header length</span></div>
-      <div class="wire-field b-meta"><span class="f-label">Header: version 4</span><span>profile, interpretation, capabilities, dimensions</span></div>
+      <div class="wire-field b-meta"><span class="f-label">Header: version 4</span><span>sample type, features, dimensions</span></div>
     </div>
     <div class="wire-box"><span class="wire-label">DATA</span>
       <div class="wire-field b-meta"><span class="f-label">Setup + directory placement</span><span>coding geometry, tile layout/order, defaults, banks, integrity policy</span></div>
       <div class="wire-box"><span class="wire-label">Tile in declared disk order</span>
         <div class="wire-row">
           <div class="wire-field b-feat"><span class="f-label">Begin</span><span>identity + optional exact-block plan</span></div>
-          <div class="wire-field b-meta"><span class="f-label">Typed model definitions</span><span>immutable IDs; payload or next-main lifetime</span></div>
+          <div class="wire-field b-meta"><a class="f-label wire-link" href="#v4-4-one-model-definition-and-one-model-id-at-use">Typed model definitions</a><span>immutable IDs; payload or next-main lifetime</span></div>
           <div class="wire-field b-geom"><span class="f-label">DC / alpha / AC / exact groups</span><span>framed identity, resolved models and local entropy</span></div>
           <div class="wire-field b-feat"><span class="f-label">End</span><span>tile completion + optional digest</span></div>
         </div>
@@ -666,15 +981,14 @@ V4_WIRE = '''
       <div class="wire-field b-feat"><span class="f-label">Tail directory, when declared</span><span>final chunk; a front directory is also supported</span></div>
     </div>
   </div>
-  <p>Settings resolve image defaults → selected reusable settings → group changes
-  → cell changes. Short forms inherit defaults; they do not inherit mutable
-  entropy state. Directory offsets are checked against physical object framing.
-  Pixel delivery and final validation remain distinct.</p>
+  <p>For an indexed crop, use the <a href="#v4-6-one-index-schema-including-model-definitions">directory</a>
+  to find the groups and models you need. A successful crop only checks part of
+  the file. See <a href="#v4-6-2-counted-scoped-checks">what each check covers</a>.</p>
 </section>
 '''
 
 toc_html = "\n".join(
-    f'<a href="#{anchor}" style="padding-left:{(lvl - 2) * 12 + 6}px">{html.escape(title)}</a>'
+    f'<a href="#{anchor}" data-terms="{html.escape(aliases.get(anchor, ""))}" class="level-{lvl}">{html.escape(title)}</a>'
     for lvl, title, anchor in toc
 )
 
@@ -685,7 +999,7 @@ WIRE_EXAMPLES_HTML = r"""
     <span class="proof-badge">WIRE CHECKS</span>
     <div>
       <strong>Selected wire rules checked against the implementation</strong>
-      <p>The registry and wire tests check assigned IDs, signature, and header fields. These checks are not a proof of the entire specification. <a href="./validation.html">Strict V4 validation</a> fully decodes every recognized image and verifies every declared checksum; missing checksums remain absent.</p>
+      <p>The registry and wire tests check assigned IDs, signature, and header fields. These checks are not a proof of the entire specification. <a href="../imi/validation.html">Strict V4 validation</a> fully decodes every recognized image and verifies every declared checksum; missing checksums remain absent.</p>
     </div>
   </div>
 
@@ -720,7 +1034,7 @@ WIRE_EXAMPLES_HTML = r"""
       <div class="ex-title">
         <span class="ex-tag ex-lossless">Fast-LZ</span>
         <strong>RGB u8 Fast / Fastest</strong>
-        <span class="ex-subtitle">misa77 or MinLZ + outer SIMD filter</span>
+        <span class="ex-subtitle">Shared filters with misa77 or MinLZ</span>
       </div>
       <div class="ex-wire">
         <div class="wire-box b-mini">
@@ -730,11 +1044,11 @@ WIRE_EXAMPLES_HTML = r"""
             <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
             <div class="wire-field b-feat"><span class="f-label">features</span><span class="f-size">fast_lz (36)</span></div>
             <div class="wire-field b-geom"><span class="f-label">W H</span></div>
-            <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: Tag 2 filter + misa77/MinLZ</span></div>
+            <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: filter + misa77/MinLZ</span></div>
           </div>
         </div>
       </div>
-      <p class="ex-note">Pure-safe multi-GB/s lossless decode via outer SIMD byte filters (PGD/Planar/Span8) + standard <code>misa77</code> or MinLZ v1.1 blocks.</p>
+      <p class="ex-note">For packed rows with filter 15, <code>0x7b</code> selects MinLZ and <code>0x7c</code> selects misa77.</p>
     </div>
 
     <div class="example-card">
@@ -751,11 +1065,11 @@ WIRE_EXAMPLES_HTML = r"""
             <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
             <div class="wire-field b-feat"><span class="f-label">features</span><span class="f-size">33+34+35</span></div>
             <div class="wire-field b-geom"><span class="f-label">W H</span></div>
-            <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: Tag 0 rANS + Tag 1 Zstd</span></div>
+            <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: rANS + Zstd</span></div>
           </div>
         </div>
       </div>
-      <p class="ex-note">Per-group optimal mix of 16-lane adaptive rANS (<code>adaptive_models</code>) and bounded single-segment Zstd filter groups (<code>zstd_groups</code>/<code>zstd_dict</code>).</p>
+      <p class="ex-note">A zero selector starts an rANS stripe. Selector <code>0x7a</code> uses the same packed rows as <code>0x7b</code> with a Zstd frame.</p>
     </div>
 
     <div class="example-card">
@@ -797,7 +1111,7 @@ WIRE_EXAMPLES_HTML = r"""
             <div class="wire-field b-feat"><span class="f-label">present=0x01</span></div>
             <div class="wire-field b-cod"><span class="f-label">coding=2</span><span class="f-size">YCoCg</span></div>
             <div class="wire-field b-geom"><span class="f-label">W H</span></div>
-            <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: <a href="#imi-2-8-lossy-payload-head" class="wire-link" style="color:#bbf7d0">lossy head</a> + DC/AC units</span></div>
+            <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: <a href="#imi-2-8-lossy-quantization-and-matrix-5" class="wire-link" style="color:#bbf7d0">lossy head</a> + DC/AC units</span></div>
           </div>
         </div>
       </div>
@@ -879,6 +1193,16 @@ WIRE_EXAMPLES_HTML = r"""
 </section>
 """
 
+chapters = [
+    f'<article data-source="{path}">{link_terms(rendered[path], prefix)}</article>'
+    for path, prefix in documents.items()
+]
+chapters.extend([
+    f'<article>{link_terms(V4_WIRE)}</article>',
+    f'<article id="shared-spec">{link_terms(WIRE_EXAMPLES_HTML)}</article>',
+    f'<article><h2 id="glossary">Glossary</h2><dl class="glossary">{"".join(glossary)}</dl></article>',
+])
+
 page = f"""<!doctype html>
 <html lang="en">
 <head>
@@ -912,30 +1236,8 @@ page = f"""<!doctype html>
       margin: 0 0 16px;
     }}
 
-    /* Override style.css 80ch cap */
-    html, body {{
-      overflow-x: clip;
-      max-width: 100%;
-    }}
-    .spec-body {{
-      min-width: 0;
-      max-width: 100%;
-    }}
-    .spec-body > * {{
-      max-width: 100%;
-    }}
-    .spec-body p,
-    .spec-body li {{
-      max-width: none;
-    }}
-    .table-wrap {{
-      overflow-x: auto;
-      max-width: 100%;
-    }}
-    .spec-body pre {{
-      overflow-x: auto;
-      max-width: 100%;
-    }}
+
+    .table-wrap {{ overflow-x: auto; }}
 
     /* ─── Proof Banner ─── */
     .proof-banner {{
@@ -992,6 +1294,13 @@ page = f"""<!doctype html>
       gap: 4px;
       padding: 2px;
       align-items: stretch;
+    }}
+    .wire-layout {{ margin: 12px 0 18px; }}
+    .wire-layout .wire-row {{ flex-wrap: wrap; }}
+    .wire-layout .wire-field {{ flex: 1 1 110px; min-width: 0; }}
+    .wire-layout .f-label, .wire-layout .f-size {{
+      white-space: normal;
+      overflow-wrap: anywhere;
     }}
     .wire-field {{
       display: flex;
@@ -1335,65 +1644,174 @@ page = f"""<!doctype html>
       .wire-row {{ flex-wrap: wrap; }}
       .examples-grid {{ grid-template-columns: minmax(0, 1fr); }}
       .grammar-grid {{ grid-template-columns: minmax(0, 1fr); }}
-      .ft-row {{ grid-template-columns: 34px 86px 52px 52px minmax(140px, 1fr); font-size: 12px; min-width: 390px; }}
+      .ft-row {{ grid-template-columns: 2.6em 1.4fr 1fr 1fr; }}
+      .ft-row > span {{ padding: .55em .4em; }}
+      .ft-row .ft-desc {{ grid-column: 2 / -1; padding-top: 0; font-size: 14px; }}
+      .ft-header > :last-child {{ display: none; }}
       .cc-grid {{ grid-template-columns: minmax(0, 1fr); }}
       .spec-body {{ overflow-wrap: anywhere; }}
+    }}
+    .spec-body article > :first-child {{ margin-top: 0; }}
+    .spec-toc a[hidden] {{ display: none; }}
+    .spec-toc a[aria-current] {{ background: var(--panel-alt); color: white; }}
+    @media print {{
+      .spec-body article[hidden] {{ display: block; }}
+      .spec-layout {{ display: block; }}
+      .spec-toc, .paths, .find-term, .topbar {{ display: none !important; }}
+      article + article {{ break-before: page; }}
+      .spec-body pre {{ white-space: pre-wrap; }}
+    }}
+    .find-term {{ display: none; }}
+    .topbar {{ position: static; }}
+    .spec-toc {{ top: 1rem; max-height: calc(100dvh - 2rem); padding: 0 12px 12px; }}
+    .spec-toc input {{ position: sticky; top: 0; scroll-margin-top: 12px; font: 16px var(--sans); padding: .65em; margin: 0 0 .5em; }}
+    .spec-toc a {{ font: 14px/1.4 var(--sans); white-space: normal; overflow-wrap: anywhere; padding: 6px; }}
+    .spec-toc .level-1 {{ color: var(--accent); font-weight: 700; margin-top: .7em; }}
+    .spec-toc .level-2 {{ color: var(--ink); font-weight: 600; }}
+    .spec-toc :is(.level-3,.level-4,.level-5) {{ padding-left: 1rem; }}
+    .spec-body {{ min-width: 0; font: 16px/1.68 var(--sans); overflow-wrap: anywhere; }}
+    .spec-body :is(h2,h3,h4,h5,h6) {{ line-height: 1.3; text-wrap: balance; margin: 2em 0 .7em; }}
+    .spec-body h2 {{ font-size: 1.75rem; }}
+    .spec-body h3 {{ font-size: 1.48rem; }}
+    .spec-body h4 {{ font-size: 1.25rem; }}
+    .spec-body h5, .spec-body h6 {{ font-size: 1.1rem; }}
+    .spec-body [id] {{ scroll-margin-top: 1.5rem; }}
+    .spec-body :target {{ box-shadow: -4px 0 var(--accent); padding-left: .7rem; }}
+    .spec-body :is(p,ul,ol) {{ max-width: 72ch; margin: .95em 0; }}
+    .spec-body :is(ul,ol) {{ padding-left: 1.6em; }}
+    .spec-body li {{ margin: .65em 0; padding-left: .28em; }}
+    .spec-body li :is(p,ul,ol) {{ margin: .4em 0; }}
+    .spec-body li::marker {{ color: var(--accent); font-weight: 600; }}
+    .spec-body table {{ font: 15px/1.55 var(--sans); overflow-wrap: normal; }}
+    .spec-body :is(td,th) {{ vertical-align: top; padding: .78em .9em; }}
+    .spec-body tbody tr:nth-child(even) {{ background: var(--panel-alt); }}
+    .spec-body code {{ font-size: .9em; }}
+    .spec-body :is(p,li,td,dd) code {{ background: #94c3a014; border-radius: .2em; padding: .1em .22em; }}
+    .spec-body pre {{ font: 15px/1.6 var(--mono); border-left: 3px solid #547360; }}
+    .spec-body pre code {{ font-size: inherit; }}
+    .syn-comment {{ color: #aec0b7; font-style: italic; }}
+    .syn-string, .syn-number {{ color: var(--warm); }}
+    .syn-type {{ color: var(--blue); }}
+    .syn-keyword {{ color: #e6b3ff; font-weight: bold; }}
+    .syn-op {{ color: #84e1cb; }}
+    .spec-body a, .paths a {{ text-decoration: underline; text-underline-offset: .19em; }}
+    .spec-body a.term {{ color: #b4d8ef; text-decoration-color: #8fcaff80; }}
+    .spec-body :is(.wire-box,.wire-layout) a.term {{ color: inherit; text-decoration-color: currentColor; }}
+    .spec-body a:hover, .paths a:hover {{ color: white; text-decoration-thickness: 2px; }}
+    .spec-body .permalink {{ font: .8em var(--mono); text-decoration: none; color: var(--muted); }}
+    .paths {{ display: flex; flex-wrap: wrap; gap: .6em 1.5em; font-weight: 600; }}
+    .glossary {{ max-width: 72ch; }}
+    .glossary div {{ border-top: 1px solid var(--line); padding: 1em 0; }}
+    .glossary dt {{ font-weight: bold; color: var(--blue); }}
+    .glossary dd {{ margin: .25em 0 0; }}
+    .glossary dd a {{ display: block; margin-top: .2em; }}
+    #v4-overview h2 {{ margin-top: 0; }}
+    .wire-box :is(.f-label,.f-size,.f-val,.f-hex) {{ white-space: normal; overflow-wrap: anywhere; line-height: 1.4; }}
+    .wire-box .f-label {{ font-size: 13px; }}
+    .wire-box .f-size {{ font-size: 12px; }}
+    .wire-row {{ flex-wrap: wrap; }}
+    @media (max-width: 860px) {{
+      .spec-toc {{ max-height: 190px; }}
+      .find-term {{
+        display: block; position: fixed; bottom: 12px; right: 12px; z-index: 3;
+        padding: .55em 1em; border: 1px solid var(--line); border-radius: 2em;
+        background: var(--panel-alt); box-shadow: 0 3px 15px #0007;
+      }}
+      .topbar {{ gap: 6px; }}
+      .nav {{ flex-wrap: nowrap; width: 100%; overflow-x: auto; white-space: nowrap; }}
+      .container {{ padding-top: 8px; }}
+      .hero {{ padding: 18px 0; }}
     }}
   </style>
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="./index.html"><span class="mark">i</span> IMI <span>FORMAT</span> <small>IMI v4 · archive v2</small></a>
+    <a class="brand" href="../imi/index.html"><span class="mark">i</span> IMI <span>FORMAT</span> <small>IMI v4 · archive v2</small></a>
     <nav class="nav" aria-label="IMI site navigation">
-      <a href="./index.html">IMI Home</a>
-      <a href="./why.html">Why IMI?</a>
-      <a href="./encode.html">Encoder Lab</a>
-      <a href="./benchmarks.html">Benchmarks</a>
+      <a href="../imi/index.html">IMI Home</a>
+      <a href="../imi/why.html">Why IMI?</a>
+      <a href="../imi/encode.html">Encoder Lab</a>
+      <a href="../imi/benchmarks.html">Benchmarks</a>
       <a href="../gigapixel/">Gigapixel Explorer</a>
       <a href="../codestream-atlas/">3D Codestream Atlas</a>
-      <a href="./spec.html" aria-current="page">Format Spec</a>
+      <a href="#reader" aria-current="page">Format Spec</a>
     </nav>
   </header>
 
-  <main class="container">
+  <main id="reader" class="container">
     <section class="hero">
-      <p class="eyebrow">Wire Specification · IMI V4 and Archive V2</p>
-      <h1>IMI (.imi) &amp; IMIJ-Set (.imijset) Wire Specification</h1>
-      <p class="lede">
-        V4 defines the IMI image grammar. Shared container, primitive, arithmetic,
-        and archive grammars follow below. The production reader powers the <a href="../codestream-atlas/">Codestream Atlas</a>.
-        Implementation status and qualification limits appear in the V4 specification.
-      </p>
+      <p class="eyebrow">Format reference · IMI v4 · IMIJ-set v2</p>
+      <h1>IMI images and archives</h1>
+      <p class="lede">An <strong>.imi</strong> image starts with a header.
+        An <strong>.imijset</strong> archive stores many files and puts its index location at the end.
+        Follow a linked term for a definition or the exact field layout.</p>
+      <nav class="paths" aria-label="Start reading">
+        <a href="#guide-reading-imi-images-and-archives">Guide</a>
+        <a href="#v4-overview">Image layout</a>
+        <a href="#set-imij-set-version-2-experimental-not-frozen">Find an archive entry</a>
+        <a href="#diag-examples">See example bytes</a>
+        <a href="#imi-metadata-and-attachments">Blob metadata</a>
+        <a href="#glossary">Glossary</a>
+        <a id="view-mode" href="?view=all">Complete reference</a>
+      </nav>
     </section>
 
     <div class="spec-layout" style="margin-top:24px">
       <aside class="spec-toc" aria-label="Specification table of contents">
-        <input id="toc-filter" type="search" placeholder="Filter sections…" aria-label="Filter sections">
+        <input id="toc-filter" type="search" placeholder="Find a term or section…" aria-label="Find a term or section">
         <div id="toc-links">{toc_html}</div>
       </aside>
       <div class="spec-body">
-        {V4_WIRE}
-        {v4_html}
-        <hr style="border:0;border-top:1px solid var(--line);margin:48px 0">
-        <h2 id="shared-spec">Shared container, primitive, and arithmetic reference</h2>
-        {WIRE_EXAMPLES_HTML}
-        {spec_html}
-        <hr style="border:0;border-top:1px solid var(--line);margin:48px 0">
-        {set_html}
+        {"".join(chapters)}
       </div>
     </div>
+    <a class="find-term" href="#toc-filter">Find a term ↑</a>
   </main>
   <script>
     const input = document.getElementById('toc-filter');
+    document.querySelector('.find-term').addEventListener('click', () => input.select());
     const links = [...document.querySelectorAll('#toc-links a')];
-    input.addEventListener('input', () => {{
+    const chapters = [...document.querySelectorAll('.spec-body > article')];
+    const target = hash => document.getElementById(
+      hash === '#imi-imi-format-shared-container-primitives-and-arithmetic-reference'
+        ? 'imi-image-header-and-chunks' : hash.slice(1));
+    const chapterOf = hash => target(hash)?.closest('article');
+    const full = new URLSearchParams(location.search).get('view') === 'all';
+    const mode = document.getElementById('view-mode');
+    let current = chapters[0];
+    function filter() {{
       const q = input.value.trim().toLowerCase();
-      for (const a of links) a.style.display = (q && !a.textContent.toLowerCase().includes(q)) ? 'none' : '';
-    }});
+      for (const a of links) {{
+        const here = chapterOf(a.hash) === current;
+        const title = a.classList.contains('level-1');
+        a.hidden = q ? !(a.textContent + ' ' + a.dataset.terms).toLowerCase().includes(q)
+                     : !(full || title || here);
+        if ((title && here) || location.hash === a.hash) a.setAttribute('aria-current', 'location');
+        else a.removeAttribute('aria-current');
+      }}
+    }}
+    function showChapter() {{
+      if (location.hash === '#toc-filter') return;
+      current = chapterOf(location.hash) || chapters[0];
+      for (const chapter of chapters) chapter.hidden = !full && chapter !== current;
+      mode.href = (full ? '?view=chapter' : '?view=all') + location.hash;
+      mode.textContent = full ? 'One chapter at a time' : 'Complete reference';
+      filter();
+      const heading = current.querySelector('h2, h3');
+      document.title = full ? 'IMI complete reference' :
+        (heading?.textContent.replace(/#$/, '').trim() || 'Guide') + ' · IMI';
+      target(location.hash)?.scrollIntoView();
+    }}
+    input.addEventListener('input', filter);
+    window.addEventListener('hashchange', showChapter);
+    showChapter();
   </script>
 </body>
 </html>
 """
 
-out_path.write_text(page, encoding="utf-8")
-print(f"Wrote {out_path} ({len(page)} bytes, {len(toc)} TOC entries)")
+if str(out_path) == "-":
+    sys.stdout.buffer.write(page.encode("utf-8"))
+else:
+    out_path.write_text(page, encoding="utf-8")
+    print(f"Wrote {out_path} ({out_path.stat().st_size} bytes, {len(toc)} TOC entries)")

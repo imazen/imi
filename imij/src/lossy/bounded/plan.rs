@@ -163,8 +163,6 @@ pub(super) fn prepare_plan(
         || cfg.lf_pred != 0
         || cfg.trellis.is_some()
         || cfg.lab.explicit_matrix.is_some()
-        || cfg.lab.recon_bias.is_some()
-        || cfg.lab.recon_bias_centroid.is_some()
         || cfg.lab.color_transform.is_some()
         || lab_dc_step(cfg) != [0, 0]
     {
@@ -827,7 +825,6 @@ impl Plan {
                 lambda_map: lmap,
                 lambda_by0,
                 merged_trellis: self.plan.merged_trellis,
-                bias: None,
                 pass_index: k,
             };
             trellis::rewrite_stripe_lambda(

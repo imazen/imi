@@ -1,10 +1,12 @@
-//! Bounded metadata packing for metadata, science records, and tabular manifests.
+//! Bounded byte packing for metadata, directories, and archive index pages.
+//! The shared wire definition is in `docs/BYTE_PACK.md`.
 //!
 //! This is a length-delimited IMI record:
 //! - `0, decoded_len:canonical_ULEB128, raw_bytes` (stored uncompressed).
 //! - `1, seed_id:u8 (=1), decoded_len:canonical_ULEB128, LZ4_block` (seeded LZ4).
 //! - `2, decoded_len:canonical_ULEB128, Zstd_frame` (bounded single-frame Zstd,
 //!   checksum-free, dictionary-free, exact `Frame_Content_Size == decoded_len`).
+//! - `3, decoded_len:canonical_ULEB128, MinLZ_block` (archive packed pages).
 //!
 //! Method 1 fixes the standard LZ4 block grammar and immutable seed below.
 //! The seed precedes output as external history; offsets are 1..=65535.
@@ -34,12 +36,16 @@
 
 use alloc::vec::Vec;
 
-use crate::{ByteReader, Error, MetadataLimits};
+use crate::v4::minlz::{self, encode::Encoder};
+use crate::{At, ByteReader, Error, MetadataLimits};
 
 const SEED_ID: u8 = 1;
 const MODE_RAW: u8 = 0;
 const MODE_LZ4: u8 = 1;
-const MODE_ZSTD: u8 = 2;
+pub(crate) const MODE_ZSTD: u8 = 2;
+pub(crate) const MODE_MINLZ: u8 = 3;
+/// Pixel groups only. Metadata and index profiles reject this method.
+pub(crate) const MODE_MISA: u8 = 4;
 const ZSTD_MAGIC: u32 = 0xfd2f_b528;
 const ZSTD_MAX_BLOCK: usize = 128 * 1024;
 /// Threshold up to which Mode 2 emits a single-segment Zstd frame (well below
@@ -77,6 +83,104 @@ fn put_len(out: &mut Vec<u8>, len: usize) -> Result<(), Error> {
     out.try_reserve(10).map_err(|_| Error::TooLarge)?;
     crate::put_varint(out, len as u64);
     Ok(())
+}
+
+/// A reusable packer for independent MinLZ byte records.
+///
+/// Each record starts with empty match history. The enclosing format selects
+/// this method explicitly and supplies its own record boundaries and limits.
+#[derive(Default)]
+pub struct MinlzPacker {
+    encoder: Encoder,
+}
+
+impl MinlzPacker {
+    /// Pack one record, returning `None` if the complete pack would not shrink.
+    pub fn pack(&mut self, input: &[u8]) -> Result<Option<Vec<u8>>, At<Error>> {
+        self.pack_inner(input).map_err(Error::traced)
+    }
+
+    fn pack_inner(&mut self, input: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        let mut best: Option<Vec<u8>> = None;
+        for level in [
+            minlz::encode::Level::Fastest,
+            minlz::encode::Level::FastestSimd,
+        ] {
+            let mut packed = Vec::new();
+            append(&mut packed, &[MODE_MINLZ])?;
+            put_len(&mut packed, input.len())?;
+            self.encoder
+                .encode_block_tight(&mut packed, input, level, || Ok(()))?;
+            if packed.len() < input.len()
+                && best.as_ref().is_none_or(|prior| packed.len() < prior.len())
+            {
+                best = Some(packed);
+            }
+        }
+        Ok(best)
+    }
+}
+
+/// A reusable decoder for independent MinLZ byte records.
+///
+/// Retains SIMD stream scratch across calls so repeated packed-record reads
+/// allocate only the returned output buffer.
+#[derive(Default)]
+pub struct MinlzUnpacker {
+    decoder: minlz::Decoder,
+}
+
+impl MinlzUnpacker {
+    /// Create an empty reusable MinLZ byte-pack decoder.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Expand one complete MinLZ byte pack under `max_len`, reusing internal
+    /// decoder scratch across calls.
+    pub fn unpack(&mut self, bytes: &[u8], max_len: usize) -> Result<Vec<u8>, At<Error>> {
+        unpack_minlz_with(&mut self.decoder, bytes, max_len).map_err(Error::traced)
+    }
+}
+
+/// Expand a complete MinLZ byte pack under the enclosing record's decoded limit.
+///
+/// The outer and block lengths must agree before output allocation. This
+/// entry point admits the MinLZ method assigned to packed archive pages.
+/// Prefer [`MinlzUnpacker`] when unpacking multiple records.
+pub fn unpack_minlz(bytes: &[u8], max_len: usize) -> Result<Vec<u8>, At<Error>> {
+    MinlzUnpacker::default().unpack(bytes, max_len)
+}
+
+fn unpack_minlz_with(
+    decoder: &mut minlz::Decoder,
+    bytes: &[u8],
+    max_len: usize,
+) -> Result<Vec<u8>, Error> {
+    let (_, expected, pos) = unpack_header(bytes, Profile::Minlz)?;
+    if expected > max_len || expected > minlz::MAX_BLOCK_SIZE {
+        return Err(Error::TooLarge);
+    }
+    let block = &bytes[pos..];
+    if minlz::decoded_len(block).map_err(minlz_error)? != expected {
+        return Err(Error::Corrupt("MinLZ byte pack length mismatch"));
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(expected)
+        .map_err(|_| Error::TooLarge)?;
+    out.resize(expected, 0);
+    if decoder.decode_into(&mut out, block).map_err(minlz_error)? != expected {
+        return Err(Error::Corrupt("MinLZ byte pack output mismatch"));
+    }
+    Ok(out)
+}
+
+fn minlz_error(error: minlz::Error) -> Error {
+    match error {
+        minlz::Error::TooLarge => Error::TooLarge,
+        _ => Error::Corrupt("MinLZ byte pack block"),
+    }
 }
 
 fn take_byte(bytes: &[u8], pos: &mut usize) -> Result<u8, Error> {
@@ -234,15 +338,22 @@ fn validate_zstd_frame(frame: &[u8], expected: usize, max_window: u64) -> Result
     Ok(())
 }
 
-fn unpack_header(bytes: &[u8]) -> Result<(u8, usize, usize), Error> {
+enum Profile {
+    Metadata,
+    Minlz,
+}
+
+fn unpack_header(bytes: &[u8], profile: Profile) -> Result<(u8, usize, usize), Error> {
     let mut pos = 0;
     let method = take_byte(bytes, &mut pos)?;
-    match method {
-        MODE_RAW => {}
-        MODE_LZ4 if take_byte(bytes, &mut pos)? == SEED_ID => {}
-        MODE_LZ4 => return Err(Error::Unsupported("metadata pack dictionary")),
-        MODE_ZSTD => {}
-        _ => return Err(Error::Unsupported("metadata pack method")),
+    match (profile, method) {
+        (Profile::Metadata, MODE_RAW | MODE_ZSTD) | (Profile::Minlz, MODE_MINLZ) => {}
+        (Profile::Metadata, MODE_LZ4) if take_byte(bytes, &mut pos)? == SEED_ID => {}
+        (Profile::Metadata, MODE_LZ4) => {
+            return Err(Error::Unsupported("metadata pack dictionary"));
+        }
+        (Profile::Metadata, _) => return Err(Error::Unsupported("metadata pack method")),
+        (Profile::Minlz, _) => return Err(Error::Unsupported("MinLZ byte pack method")),
     }
     let expected = decoded_len(bytes, &mut pos)?;
     Ok((method, expected, pos))
@@ -258,7 +369,7 @@ pub(crate) fn admit_prefix(
     packed_len: u64,
     limits: Option<crate::MetadataLimits>,
 ) -> Result<usize, Error> {
-    let (method, expected, pos) = unpack_header(bytes)?;
+    let (method, expected, pos) = unpack_header(bytes, Profile::Metadata)?;
     let max_len = limits.map_or(crate::parse::chunks::MAX_PACKED_METADATA as u64, |l| {
         l.max_single_chunk_bytes()
     });
@@ -279,7 +390,7 @@ pub(crate) fn admit_prefix(
 
 /// Declared expansion for admission; grammar validation still occurs in unpack.
 pub(crate) fn unpacked_len(bytes: &[u8]) -> Result<usize, Error> {
-    Ok(unpack_header(bytes)?.1)
+    Ok(unpack_header(bytes, Profile::Metadata)?.1)
 }
 
 /// Validates one complete packed record under a decoded cap without
@@ -302,7 +413,7 @@ fn checked(
     max_len: usize,
     limits: Option<MetadataLimits>,
 ) -> Result<(u8, usize, &[u8]), Error> {
-    let (method, expected, pos) = unpack_header(bytes)?;
+    let (method, expected, pos) = unpack_header(bytes, Profile::Metadata)?;
     if let Some(lim) = limits {
         lim.check_expansion(bytes.len(), expected)?;
     }
@@ -356,7 +467,7 @@ pub(crate) fn expand(bytes: &[u8], max_len: usize) -> Result<Vec<u8>, Error> {
         check(bytes, max_len).is_ok(),
         "expand needs a checked record"
     );
-    let (method, expected, pos) = unpack_header(bytes)?;
+    let (method, expected, pos) = unpack_header(bytes, Profile::Metadata)?;
     if expected > max_len || (method == MODE_LZ4 && expected > usize::MAX - SEED.len()) {
         return Err(Error::TooLarge);
     }
@@ -863,5 +974,36 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn minlz_unpacker_reuses_simd_scratch_across_records() {
+        let mut payload = Vec::with_capacity(64 * 1024);
+        for i in 0..2048u32 {
+            payload.extend_from_slice(b"imij-set/page/entry-key-");
+            payload.extend_from_slice(&i.to_le_bytes());
+            payload.extend_from_slice(b":payload-value;");
+        }
+        let mut packer = MinlzPacker::default();
+        let packed = packer.pack(&payload).unwrap().unwrap();
+        assert_eq!(packed[0], MODE_MINLZ, "expected MinLZ record");
+
+        let mut unpacker = MinlzUnpacker::new();
+        let first = unpacker.unpack(&packed, payload.len()).unwrap();
+        assert_eq!(first, payload);
+
+        let stats = allocation_counter::measure(|| {
+            let second = unpacker.unpack(&packed, payload.len()).unwrap();
+            assert_eq!(second, payload);
+        });
+        assert_eq!(
+            stats.count_total, 1,
+            "expected only the single output Vec allocation on warm MinlzUnpacker, got {stats:?}"
+        );
+        assert_eq!(
+            stats.bytes_total as usize,
+            payload.len(),
+            "expected warm MinlzUnpacker to allocate only the output buffer, got {stats:?}"
+        );
     }
 }

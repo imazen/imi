@@ -127,7 +127,7 @@ future type fails like a future profile. The base build (main at
 The V4 header can declare no NaNs, no infinities, and no subnormals
 independently for each stored F16, F32, or F64 channel. Both signs of zero
 are allowed. Interpret the mask at the original width, before any cast.
-See [the wire record](../SPEC_V4.md#14-reconstructed-floating-point-guarantees).
+See [the wire record](spec/bounds.md#14-reconstructed-floating-point-guarantees).
 
 Use `ImiEncoderConfig::encode_samples_with_float_guarantees` for an exact
 buffered encode or `v4::GroupEncodeSession::new_with_float_guarantees` for

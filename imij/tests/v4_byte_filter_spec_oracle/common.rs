@@ -149,11 +149,7 @@ pub(crate) fn is_2b_sample(st: u8) -> bool {
     }
 }
 
-pub(crate) fn t1_supports_format(ch: u8, st: u8) -> bool {
-    t2_supports_format(ch, st)
-}
-
-pub(crate) fn t2_supports_format(ch: u8, st: u8) -> bool {
+pub(crate) fn supports_format(ch: u8, st: u8) -> bool {
     let ch_ok = matches!(ch, 1..=10);
     let st_ok = if cfg!(feature = "extended") {
         matches!(st, 0..=10)
@@ -163,17 +159,7 @@ pub(crate) fn t2_supports_format(ch: u8, st: u8) -> bool {
     ch_ok && st_ok
 }
 
-pub(crate) fn t1_group_fits(w: usize, h: usize, bpp: usize) -> bool {
-    w != 0
-        && h != 0
-        && w.checked_mul(h).is_some_and(|n| n <= MAX_PIXELS)
-        && w.checked_mul(bpp)
-            .and_then(|n| n.checked_add(16))
-            .and_then(|n| n.checked_mul(h))
-            .is_some_and(|n| n <= MAX_GROUP_RAW)
-}
-
-pub(crate) fn t2_group_fits(w: usize, h: usize, bpp: usize) -> bool {
+pub(crate) fn group_fits(w: usize, h: usize, bpp: usize) -> bool {
     w != 0
         && h != 0
         && w.checked_mul(h).is_some_and(|n| n <= MAX_PIXELS)
@@ -184,21 +170,8 @@ pub(crate) fn t2_group_fits(w: usize, h: usize, bpp: usize) -> bool {
 }
 
 // =========================================================================
-// SPEC_V4.md §12.2.4: Row operators (M2, M4, predictors, palette row-mix)
+// SPEC_V4.md §12.2.4: Row operators (M2, predictors, palette row-mix)
 // =========================================================================
-
-pub(crate) fn paeth_u8(w: u8, n: u8, nw: u8) -> u8 {
-    let (w, n, nw) = (i32::from(w), i32::from(n), i32::from(nw));
-    let p = w + n - nw;
-    let (pa, pb, pc) = ((p - w).abs(), (p - n).abs(), (p - nw).abs());
-    if pa <= pb && pa <= pc {
-        w as u8
-    } else if pb <= pc {
-        n as u8
-    } else {
-        nw as u8
-    }
-}
 
 pub(crate) fn med_u8(w: u8, n: u8, nw: u8) -> u8 {
     let (lo, hi) = (w.min(n), w.max(n));
@@ -209,10 +182,6 @@ pub(crate) fn med_u8(w: u8, n: u8, nw: u8) -> u8 {
     } else {
         w.wrapping_add(n).wrapping_sub(nw)
     }
-}
-
-pub(crate) fn avg_u8(w: u8, n: u8) -> u8 {
-    ((u16::from(w) + u16::from(n)) >> 1) as u8
 }
 
 pub(crate) fn parse_m2(
@@ -241,28 +210,6 @@ pub(crate) fn parse_m2(
     Ok(modes)
 }
 
-pub(crate) fn parse_m4(bytes: &[u8], h: usize) -> Result<Vec<u8>, OracleErr> {
-    let need = h.div_ceil(2);
-    if bytes.len() != need || h == 0 {
-        return Err(corrupt("M4 length mismatch"));
-    }
-    if (h & 1) != 0 && (bytes[need - 1] & 0xf0) != 0 {
-        return Err(corrupt("M4 nonzero high nibble"));
-    }
-    let mut modes = Vec::with_capacity(h);
-    for y in 0..h {
-        let m = (bytes[y >> 1] >> ((y & 1) * 4)) & 0x0f;
-        if m > 6 {
-            return Err(corrupt("M4 invalid mode > 6"));
-        }
-        if y == 0 && m > 1 {
-            return Err(corrupt("M4 row 0 vertical mode"));
-        }
-        modes.push(m);
-    }
-    Ok(modes)
-}
-
 pub(crate) fn invert_plane_row_u8(mode: u8, res: &[u8], prev: &[u8]) -> Vec<u8> {
     let w = res.len();
     let mut out = vec![0u8; w];
@@ -275,9 +222,7 @@ pub(crate) fn invert_plane_row_u8(mode: u8, res: &[u8], prev: &[u8]) -> Vec<u8> 
             1 => wv,
             2 => nv,
             3 => wv.wrapping_add(nv).wrapping_sub(nw),
-            4 => paeth_u8(wv, nv, nw),
-            5 => med_u8(wv, nv, nw),
-            6 => avg_u8(wv, nv),
+            4 => med_u8(wv, nv, nw),
             _ => unreachable!(),
         };
         let v = res[x].wrapping_add(pred);
@@ -300,9 +245,7 @@ pub(crate) fn invert_packed_row_u8(mode: u8, ch: usize, res: &[u8], prev: &[u8])
             1 => wv,
             2 => nv,
             3 => wv.wrapping_add(nv).wrapping_sub(nw),
-            4 => paeth_u8(wv, nv, nw),
-            5 => med_u8(wv, nv, nw),
-            6 => avg_u8(wv, nv),
+            4 => med_u8(wv, nv, nw),
             _ => unreachable!(),
         };
         out[i] = res[i].wrapping_add(pred);

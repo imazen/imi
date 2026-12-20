@@ -1,6 +1,7 @@
 // Pure-safe (`#![forbid(unsafe_code)]`) MinLZ v1.1 SIMD block decoder.
 // Uses `crate::v4::minlz::pivco` for Huffman streams and `simd_exec` for stats & chunk execution.
 
+use super::Error;
 use super::simd_exec::{Tier, exec_exact, ll_stats, load64, off_stats, tok_stats};
 use super::{
     CLASS_LENS, CODE_BYTES, CODE_LENS, CURRENT, DELTA, DELTA_LENS, ESC, LAYOUTS, LITS, LL,
@@ -66,6 +67,18 @@ struct Reader<'a> {
     end: usize,
 }
 
+const BAD_SIMD: Error = Error::Corrupt("invalid SIMD block");
+
+#[inline]
+fn grow_zeroed(buf: &mut Vec<u8>, need: usize) -> Result<(), Error> {
+    if buf.len() < need {
+        buf.try_reserve_exact(need - buf.len())
+            .map_err(|_| Error::TooLarge)?;
+        buf.resize(need, 0);
+    }
+    Ok(())
+}
+
 impl SimdDecoder {
     pub(super) fn new() -> Self {
         Self {
@@ -80,35 +93,32 @@ impl SimdDecoder {
         }
     }
 
-    fn ensure_chunk_bufs(&mut self, limit: usize) {
+    fn ensure_chunk_bufs(&mut self, limit: usize) -> Result<(), Error> {
         let cap = limit + PAD;
         let esc_cap = 2 * limit + PAD;
-        if self.tok.len() < cap {
-            self.tok.resize(cap, 0);
-            self.ll.resize(cap, 0);
-            self.offc.resize(cap, 0);
-        }
-        if self.esc.len() < esc_cap {
-            self.esc.resize(esc_cap, 0);
-        }
+        grow_zeroed(&mut self.tok, cap)?;
+        grow_zeroed(&mut self.ll, cap)?;
+        grow_zeroed(&mut self.offc, cap)?;
+        grow_zeroed(&mut self.esc, esc_cap)?;
+        Ok(())
     }
 
-    pub(super) fn decode(&mut self, dst: &mut [u8], block: &[u8]) -> Option<()> {
+    pub(super) fn decode(&mut self, dst: &mut [u8], block: &[u8]) -> Result<(), Error> {
         if dst.is_empty() || block.is_empty() {
-            return None;
+            return Err(BAD_SIMD);
         }
         let limit = (1024 << (block[0] & 7)).min(MAX_CHUNK);
         let body = &block[1..];
-        let (lz, n) = rvarint(body)?;
+        let (lz, n) = rvarint(body).ok_or(BAD_SIMD)?;
         if lz > (body.len() - n) as u64 {
-            return None;
+            return Err(BAD_SIMD);
         }
         let lz = lz as usize;
         let mut lr = self.literals(&body[lz..body.len() - n], dst.len())?;
         dst[0] = 0;
         let mut st = [0usize, 0, 1, 0];
         if lz > 0 {
-            self.ensure_chunk_bufs(limit);
+            self.ensure_chunk_bufs(limit)?;
             self.ops(dst, body, lz, limit, &mut st, &mut lr)?;
         }
         if !lr.recs.is_empty() {
@@ -117,28 +127,26 @@ impl SimdDecoder {
         }
         let (d, l, n_lits) = (st[0], st[1], self.lits.n);
         if n_lits == 0 || lr.pos != lr.end || d + n_lits - l != dst.len() {
-            return None;
+            return Err(BAD_SIMD);
         }
         self.lits.copy_stored(lr.body, l, n_lits);
         dst[d..].copy_from_slice(&self.lits.buf[l..n_lits]);
-        Some(())
+        Ok(())
     }
 
-    fn literals<'a>(&mut self, sec: &'a [u8], size: usize) -> Option<Reader<'a>> {
+    fn literals<'a>(&mut self, sec: &'a [u8], size: usize) -> Result<Reader<'a>, Error> {
         self.t.have = Default::default();
-        let (t, n) = rvarint(sec)?;
+        let (t, n) = rvarint(sec).ok_or(BAD_SIMD)?;
         if t > (sec.len() - n) as u64 {
-            return None;
+            return Err(BAD_SIMD);
         }
         let end = sec.len() - n - t as usize;
-        if self.lits.buf.len() < size + PAD {
-            self.lits.buf.resize(size + PAD, 0);
-        }
+        grow_zeroed(&mut self.lits.buf, size + PAD)?;
         self.lits.n = 0;
         self.lits.blocks = 0;
         self.lits.run = 0;
         self.lits.stored.clear();
-        Some(Reader {
+        Ok(Reader {
             recs: &sec[end..sec.len() - n],
             body: sec,
             pos: 0,
@@ -154,10 +162,10 @@ impl SimdDecoder {
         limit: usize,
         st: &mut [usize; 4],
         lr: &mut Reader<'_>,
-    ) -> Option<()> {
-        let (t, n) = rvarint(&body[..end])?;
+    ) -> Result<(), Error> {
+        let (t, n) = rvarint(&body[..end]).ok_or(BAD_SIMD)?;
         if t > (end - n) as u64 {
-            return None;
+            return Err(BAD_SIMD);
         }
         let t = t as usize;
         let mut r = Reader {
@@ -171,13 +179,13 @@ impl SimdDecoder {
         while let Some((&flags, recs)) = r.recs.split_first() {
             r.recs = recs;
             if flags & 0xf0 != 0 || i == MAX_CHUNKS {
-                return None;
+                return Err(BAD_SIMD);
             }
             let (n_tok, v) = self.t.stream(&mut r, TOK, 1, limit, &mut self.tok, true)?;
             let tok = v.unwrap_or(&self.tok[..]);
             let (mut out, n_lit, n_off, mut n_esc, ok) = tok_stats(tier, &tok[..n_tok]);
             if !ok || (i == 0 && tok[0] & 2 == 0) {
-                return None;
+                return Err(BAD_SIMD);
             }
 
             let (n_ll, v) = self
@@ -186,7 +194,7 @@ impl SimdDecoder {
             let ll = v.unwrap_or(&self.ll[..]);
             let (sum_ll, n_ll_esc, ok) = ll_stats(tier, &ll[..n_lit]);
             if !ok {
-                return None;
+                return Err(BAD_SIMD);
             }
 
             let (_, v) = self
@@ -195,7 +203,7 @@ impl SimdDecoder {
             let offc = v.unwrap_or(&self.offc[..]);
             let (bits, ok) = off_stats(tier, &offc[..n_off]);
             if !ok {
-                return None;
+                return Err(BAD_SIMD);
             }
 
             n_esc += n_ll_esc;
@@ -206,11 +214,11 @@ impl SimdDecoder {
             let (sum_esc, _, _) = ll_stats(tier, &esc[..n_esc]);
             out += sum_ll + sum_esc;
 
-            let (e, m) = get_uvarint(r.recs)?;
+            let (e, m) = get_uvarint(r.recs).ok_or(BAD_SIMD)?;
             let nb = bits.div_ceil(8);
             if e != (nb as u64) << 3 || nb > r.end - r.pos || st[0] + out > dst.len() || out < n_tok
             {
-                return None;
+                return Err(BAD_SIMD);
             }
             r.recs = &r.recs[m..];
 
@@ -218,9 +226,7 @@ impl SimdDecoder {
             let raw: &[u8] = if raw_body.len() >= nb + PAD {
                 raw_body
             } else {
-                if self.raw_pad.len() < nb + PAD {
-                    self.raw_pad.resize(nb + PAD, 0);
-                }
+                grow_zeroed(&mut self.raw_pad, nb + PAD)?;
                 self.raw_pad[..nb].copy_from_slice(&body[r.pos..r.pos + nb]);
                 self.raw_pad[nb..nb + PAD].fill(0);
                 &self.raw_pad[..nb + PAD]
@@ -251,11 +257,15 @@ impl SimdDecoder {
             c.run(tier, dst, lits, out, st);
             st[1] += at;
             if st[3] != 0 || st[1] > self.lits.n {
-                return None;
+                return Err(BAD_SIMD);
             }
             i += 1;
         }
-        (r.pos == r.end).then_some(())
+        if r.pos == r.end {
+            Ok(())
+        } else {
+            Err(BAD_SIMD)
+        }
     }
 }
 
@@ -267,10 +277,10 @@ impl Lits {
         l: usize,
         need: usize,
         size: usize,
-    ) -> Option<()> {
+    ) -> Result<(), Error> {
         while !r.recs.is_empty() && self.n - l < need {
             if self.blocks == MAX_LIT_BLOCKS {
-                return None;
+                return Err(BAD_SIMD);
             }
             self.blocks += 1;
             let (n, pos) = (self.n, r.pos);
@@ -280,17 +290,20 @@ impl Lits {
                 let open = self.stored.len() > self.run;
                 match self.stored.last_mut() {
                     Some(k) if open && k.off + k.n == pos => k.n += nv,
-                    _ => self.stored.push(LitRun {
-                        at: n,
-                        off: pos,
-                        n: nv,
-                    }),
+                    _ => {
+                        self.stored.try_reserve(1).map_err(|_| Error::TooLarge)?;
+                        self.stored.push(LitRun {
+                            at: n,
+                            off: pos,
+                            n: nv,
+                        });
+                    }
                 }
             }
             self.n += nv;
         }
         self.buf[self.n..self.n + PAD].fill(0);
-        Some(())
+        Ok(())
     }
 
     fn chunk_lits<'s>(&'s mut self, sec: &'s [u8], a: usize, b: usize) -> (&'s [u8], usize) {
@@ -331,10 +344,10 @@ impl Tables {
         hi: usize,
         buf: &mut [u8],
         ensure_pad: bool,
-    ) -> Option<(usize, Option<&'a [u8]>)> {
-        let (e, m) = get_uvarint(r.recs)?;
+    ) -> Result<(usize, Option<&'a [u8]>), Error> {
+        let (e, m) = get_uvarint(r.recs).ok_or(BAD_SIMD)?;
         if e >> 3 > (r.end - r.pos) as u64 {
-            return None;
+            return Err(BAD_SIMD);
         }
         r.recs = &r.recs[m..];
         let (size, mode) = ((e >> 3) as usize, (e & 7) as usize);
@@ -343,39 +356,44 @@ impl Tables {
         match mode {
             STORED => {
                 if size < lo || size > hi {
-                    return None;
+                    return Err(BAD_SIMD);
                 }
                 if ensure_pad && data.len() < size + PAD {
                     buf[..size].copy_from_slice(&data[..size]);
                     buf[size..size + PAD].fill(0);
-                    return Some((size, None));
+                    return Ok((size, None));
                 }
-                return Some((size, Some(data)));
+                return Ok((size, Some(data)));
             }
-            CURRENT if !self.have[k] => return None,
+            CURRENT if !self.have[k] => return Err(BAD_SIMD),
             CURRENT => {}
             CODE_LENS | CLASS_LENS | DELTA_LENS => {
                 if mode == DELTA_LENS && k != LITS {
-                    return None;
+                    return Err(BAD_SIMD);
                 }
-                let t = self.set_table(k, mode, r.recs)?;
+                let t = self.set_table(k, mode, r.recs).ok_or(BAD_SIMD)?;
                 r.recs = &r.recs[t..];
             }
-            _ => return None,
+            _ => return Err(BAD_SIMD),
         }
         let (mut n, mut payload) = (lo, &data[..size]);
         if k == TOK || k == LITS {
             if size < 2 {
-                return None;
+                return Err(BAD_SIMD);
             }
             n = u16::from_le_bytes([payload[0], payload[1]]) as usize;
             payload = &payload[2..];
             if n < lo || n > hi {
-                return None;
+                return Err(BAD_SIMD);
             }
         }
-        self.pv.decode(&mut buf[..n], payload, &self.tab[k]).ok()?;
-        Some((n, None))
+        self.pv
+            .decode(&mut buf[..n], payload, &self.tab[k])
+            .map_err(|e| match e {
+                pivco::Error::Alloc => Error::TooLarge,
+                _ => BAD_SIMD,
+            })?;
+        Ok((n, None))
     }
 
     fn set_table(&mut self, k: usize, mode: usize, b: &[u8]) -> Option<usize> {

@@ -72,12 +72,18 @@ fn image_with_reference_hash(fillers: u8, algorithm: HashAlgorithm) -> Vec<u8> {
     encoder.finish().unwrap()
 }
 fn archive(image: &[u8]) -> (Vec<u8>, SequenceIndexRef) {
-    archive_with_hash(image, HashAlgorithm::DEFAULT)
+    archive_with_hash(image, HashAlgorithm::DEFAULT, false)
 }
 
-fn archive_with_hash(image: &[u8], algorithm: HashAlgorithm) -> (Vec<u8>, SequenceIndexRef) {
+fn archive_with_hash(
+    image: &[u8],
+    algorithm: HashAlgorithm,
+    packed: bool,
+) -> (Vec<u8>, SequenceIndexRef) {
     let mut writer = Writer::new(Vec::new())
         .with_hash_algorithm(algorithm)
+        .unwrap()
+        .with_packed_index(packed)
         .unwrap();
     let reference = writer
         .insert_sequence_index(10, image, &Limits::DEFAULT)
@@ -124,8 +130,16 @@ fn check_wide_sequence(algorithm: HashAlgorithm) {
         .unwrap();
 
     // Wide reference hashes also work with the ordinary archive checksum.
-    for archive_algorithm in [HashAlgorithm::DEFAULT, algorithm] {
-        let (bytes, binding) = archive_with_hash(&image, archive_algorithm);
+    for (archive_algorithm, packed) in [HashAlgorithm::DEFAULT, algorithm]
+        .into_iter()
+        .flat_map(|algorithm| [(algorithm, false), (algorithm, true)])
+    {
+        let (bytes, binding) = archive_with_hash(&image, archive_algorithm, packed);
+        if packed {
+            let footer = &bytes[bytes.len() - 136..];
+            let root = u64::from_le_bytes(footer[24..32].try_into().unwrap()) as usize;
+            assert_eq!(&bytes[root..root + 2], &[8, 3]);
+        }
         let index = extracted(&bytes);
         assert_eq!(&index[..8], b"IMIJSEQ\x05");
         let suffix = algorithm.width() - 32;
@@ -598,34 +612,47 @@ fn indexed_item_uses_explicit_fram_offset_after_ancillary_chunk() {
 }
 
 #[test]
-fn version_three_sequence_index_retains_its_nested_coordinates() {
+fn retired_sequence_index_versions_and_suffix_widths_fail_closed() {
     let image = image();
-    let decoder = FrameDecoder::new(&image).unwrap();
     let (bytes, _) = archive(&image);
-    let mut index = extracted(&bytes);
-    index[7] = 3;
-    repair_header(&mut index);
-    for ordinal in 1..decoder.frame_count() {
-        let start = (ordinal + 1) * 96;
-        let span = decoder.frame_seek_info(ordinal).unwrap().encoded.unwrap();
-        index[start..start + 8].copy_from_slice(&span.start.to_le_bytes());
-        index[start + 58..start + 64].fill(0);
-        repair_record(&mut index, ordinal);
-    }
-    let mut reader = SequenceIndex::open(
-        SliceReader::new(&index),
-        image.len() as u64,
-        imij::HashAlgorithm::DEFAULT.digest(&image),
-    )
-    .unwrap();
-    for ordinal in 0..decoder.frame_count() {
-        let point = reader.get(ordinal as u64).unwrap();
-        assert_eq!(point.controls, None);
-        assert_eq!(
-            point.encoded,
-            decoder.frame_seek_info(ordinal).unwrap().encoded
+    let original = extracted(&bytes);
+    // Unified format always writes IMIJSEQ\x05 (with suffix_len = 0 for <=32 B reference digests).
+    assert_eq!(&original[..8], b"IMIJSEQ\x05");
+    assert_eq!(original[18], 0);
+    let digest = imij::HashAlgorithm::DEFAULT.digest(&image);
+    for retired_version in [3u8, 4] {
+        let mut old = original.clone();
+        old[7] = retired_version;
+        repair_header(&mut old);
+        assert!(
+            SequenceIndex::open(SliceReader::new(&old), image.len() as u64, digest).is_err(),
+            "retired IMIJSEQ version {retired_version} must fail closed"
         );
     }
+    for bad_suffix in [1u8, 16, 64, 128] {
+        let mut bad = original.clone();
+        bad[18] = bad_suffix;
+        repair_header(&mut bad);
+        assert!(
+            SequenceIndex::open(SliceReader::new(&bad), image.len() as u64, digest).is_err(),
+            "unsupported suffix width {bad_suffix} must fail closed"
+        );
+    }
+    // Attribute encoding now matches BlobRef: 1 + 8 + 8 + algo.width() bytes
+    // (33 B for XXH3-128 instead of legacy 50-byte padded v2 form).
+    let mut reader = Reader::open(SliceReader::new(&bytes)).unwrap();
+    let entry = reader.get(20).unwrap().unwrap();
+    let Some(Value::Bytes(raw)) = entry.metadata().attributes().get("imij.sequence-index") else {
+        panic!("missing sequence index attribute");
+    };
+    assert_eq!(raw.len(), 17 + imij::HashAlgorithm::DEFAULT.width());
+    // Unsupported wire digest algorithm ID fails with ErrorKind::Unsupported.
+    let mut unsupported_meta = entry.metadata().clone();
+    let mut bad_algo = raw.clone();
+    bad_algo[0] = 0xfe;
+    unsupported_meta.insert("imij.sequence-index".into(), Value::Bytes(bad_algo));
+    let err = SequenceIndexRef::from_metadata(&unsupported_meta).unwrap_err();
+    assert_eq!(err.error().kind(), std::io::ErrorKind::Unsupported);
 }
 
 #[test]

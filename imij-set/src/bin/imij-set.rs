@@ -15,13 +15,14 @@ Inspect, verify, and package IMIJ-set archives.
 Usage:
   imij-set list ARCHIVE
   imij-set verify ARCHIVE
-  imij-set pack [--hash ALGORITHM] [--] NEW_ARCHIVE INPUT...
+  imij-set pack [--hash ALGORITHM] [--pack-index] [--] NEW_ARCHIVE INPUT...
 
 list writes a TSV inventory of the latest entries and their complete digests.
 verify checks the archive index and every latest entry's encoded bytes.
 Governed scopes require an application with an audit grant.
 pack keeps input bytes unchanged, uses basenames as entry names, and refuses
 to overwrite an existing archive. Default hash: xxh3-128.
+--pack-index enables MinLZ index pages when smaller.
 
 Algorithms: xxh3-64, xxh3-128, blake3-256, blake3-512, blake3-1024,
             sha256, sha512
@@ -44,6 +45,7 @@ enum Command {
     Verify(PathBuf),
     Pack {
         algorithm: HashAlgorithm,
+        pack_index: bool,
         output: PathBuf,
         inputs: Vec<PathBuf>,
     },
@@ -64,33 +66,45 @@ impl Command {
             (Some("verify"), [path]) => Ok(Self::Verify(path.into())),
             (Some("list" | "verify"), _) => Err("supply exactly one archive path".into()),
             (Some("pack"), _) => {
-                let (algorithm, args) = if args.first().is_some_and(|arg| arg == "--hash") {
-                    let Some((name, paths)) = args[1..].split_first() else {
-                        return Err("--hash requires an algorithm name".into());
-                    };
-                    let algorithm = ALGORITHMS
-                        .iter()
-                        .find(|(label, _)| name == *label)
-                        .map(|(_, algorithm)| *algorithm)
-                        .ok_or_else(|| format!("unknown checksum algorithm {:?}", name))?;
-                    (algorithm, paths)
-                } else {
-                    (HashAlgorithm::DEFAULT, args)
-                };
-                let args = match args.split_first() {
-                    Some((flag, paths)) if flag == "--" => paths,
-                    Some((flag, _)) if flag.as_encoded_bytes().starts_with(b"-") => {
-                        return Err(format!("unknown pack option {:?}", flag));
+                let mut args = args;
+                let mut algorithm = None;
+                let mut pack_index = false;
+                while let Some((flag, rest)) = args.split_first() {
+                    match flag.to_str() {
+                        Some("--hash") if algorithm.is_none() => {
+                            let Some((name, rest)) = rest.split_first() else {
+                                return Err("--hash requires an algorithm name".into());
+                            };
+                            let value = ALGORITHMS
+                                .iter()
+                                .find(|(label, _)| name == *label)
+                                .map(|(_, algorithm)| *algorithm)
+                                .ok_or_else(|| format!("unknown checksum algorithm {:?}", name))?;
+                            algorithm = Some(value);
+                            args = rest;
+                        }
+                        Some("--pack-index") if !pack_index => {
+                            pack_index = true;
+                            args = rest;
+                        }
+                        Some("--") => {
+                            args = rest;
+                            break;
+                        }
+                        _ if flag.as_encoded_bytes().starts_with(b"-") => {
+                            return Err(format!("unknown pack option {:?}", flag));
+                        }
+                        _ => break,
                     }
-                    _ => args,
-                };
+                }
                 let Some((output, inputs)) =
                     args.split_first().filter(|(_, inputs)| !inputs.is_empty())
                 else {
                     return Err("pack requires a new archive path and at least one input".into());
                 };
                 Ok(Self::Pack {
-                    algorithm,
+                    algorithm: algorithm.unwrap_or(HashAlgorithm::DEFAULT),
+                    pack_index,
                     output: output.into(),
                     inputs: inputs.iter().map(PathBuf::from).collect(),
                 })
@@ -107,7 +121,12 @@ fn path_error(action: &str, path: &Path, error: io::Error) -> io::Error {
     )
 }
 
-fn pack(algorithm: HashAlgorithm, output: &Path, paths: Vec<PathBuf>) -> io::Result<()> {
+fn pack(
+    algorithm: HashAlgorithm,
+    pack_index: bool,
+    output: &Path,
+    paths: Vec<PathBuf>,
+) -> io::Result<()> {
     let mut names = BTreeSet::new();
     let mut inputs = Vec::with_capacity(paths.len());
     for path in paths {
@@ -133,6 +152,7 @@ fn pack(algorithm: HashAlgorithm, output: &Path, paths: Vec<PathBuf>) -> io::Res
     let file = File::create_new(output).map_err(|error| path_error("create", output, error))?;
     let mut writer = Writer::new(BufWriter::new(file))
         .with_hash_algorithm(algorithm)
+        .and_then(|writer| writer.with_packed_index(pack_index))
         .map_err(imij_set::SetError::into_io)?;
     for (key, (name, path)) in inputs.into_iter().enumerate() {
         let mut input = File::open(&path).map_err(|error| path_error("open", &path, error))?;
@@ -228,9 +248,10 @@ fn main() -> ExitCode {
         Command::Verify(path) => inspect(&path, true, &mut out),
         Command::Pack {
             algorithm,
+            pack_index,
             output,
             inputs,
-        } => pack(algorithm, &output, inputs),
+        } => pack(algorithm, pack_index, &output, inputs),
     };
     match result.and_then(|()| out.flush()) {
         Ok(()) => ExitCode::SUCCESS,

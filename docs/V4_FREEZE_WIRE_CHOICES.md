@@ -46,7 +46,7 @@ HTTP/2 and HTTP/3 performance remain open. [Plane limits](PLANES_AND_ROI.md#boun
 
 ## Digest width and binding
 
-The [counted V4 check lists](../SPEC_V4.md#62-counted-scoped-checks) declare
+The [counted V4 check lists](spec/scopes.md#62-counted-scoped-checks) declare
 each suite and its exact result length once per image. A 32-byte or 128-byte
 result fits the existing grammar and aggregate bounds. Emit 32 byte-for-byte
 unkeyed BLAKE3 output bytes for BLAKE3-256, with empty parameters. Keep XXH3
@@ -94,7 +94,7 @@ verification are separate.
 
 ## FourCC and readable names
 
-The [public chunk registry](../SPEC.md#11-chunks) has 27 tags. They are four
+The [public chunk registry](spec/container.md#11-chunks) has 27 tags. They are four
 ASCII letters. Case carries criticality, public/private convention and copy
 policy. The third position is reserved uppercase for new public tags. The
 production reader accepts existing private spellings with lowercase there.

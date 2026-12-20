@@ -1351,12 +1351,6 @@ fn recon_chunks_agree() {
         let configs = {
             let mut configs = configs;
             let mut c = LossyConfig::new(90.0).with_color(color);
-            c.lab.recon_bias = Some(ReconBias {
-                k: 8,
-                b: [[[16, 8], [4, -4]], [[12, 6], [3, -3]], [[12, 6], [3, -3]]],
-            });
-            configs.push(c);
-            let mut c = LossyConfig::new(90.0).with_color(color);
             let mut t = [[0.0f32; 64]; 3];
             for (ci, tc) in t.iter_mut().enumerate() {
                 for (i, v) in tc.iter_mut().enumerate() {
@@ -1364,9 +1358,6 @@ fn recon_chunks_agree() {
                 }
             }
             c.lab.explicit_matrix = Some(alloc::boxed::Box::new(t));
-            configs.push(c);
-            let mut c = LossyConfig::new(90.0).with_color(color);
-            c.lab.recon_bias_centroid = Some(64);
             configs.push(c);
             configs
         };
@@ -1407,57 +1398,76 @@ fn recon_chunks_agree() {
     }
 }
 
-/// A nonzero reconstruction bias moves the pixels of default-layout (8x8)
-/// files, identically in the SIMD kernels (AVX-512, AVX2, NEON, wasm128 by
-/// host) and the scalar path; a zero bias is the unbiased file. (The format
-/// version 2 port of Lossy 0.4 first applied it on the sub-block path only.)
-#[cfg(feature = "lab")]
+/// Retired pre-freeze feature bit 9 (`recon_bias`) and lossy setup record 15
+/// (`HEAD_BIAS`) fail closed with `Error::Unsupported`.
 #[test]
-fn recon_bias_moves_default_layout_pixels() {
-    let (w, h) = (137u32, 70u32);
+fn retired_recon_bias_feature_and_record_fail_closed() {
+    let (w, h) = (16u32, 16u32);
     let px = test_image(w, h, 77);
     let info = ImageInfo::new(w, h, Channels::Rgb, SampleType::U8);
-    let enc = |c: &LossyConfig| {
-        encode_lossy(&px, info.row_bytes(), &info, &Metadata::default(), c).unwrap()
-    };
-    for color in [LossyColor::Xyb, LossyColor::YCoCg] {
-        for b in [
-            [[[64i8, 64], [64, 64]]; 3],
-            [[[-40, 20], [16, -8]], [[30, 0], [-12, 6]], [[8, 8], [8, 8]]],
-        ] {
-            let base = LossyConfig::new(60.0).with_color(color);
-            let mut biased = base.clone();
-            biased.lab.recon_bias = Some(ReconBias { k: 10, b });
-            let (plain, file) = (enc(&base), enc(&biased));
-            let (p0, s0) = both(&plain);
-            let (p1, s1) = both(&file);
-            let (p0, p1) = (p0.unwrap(), p1.unwrap());
-            assert_eq!(s0.unwrap(), p0, "{color:?}: unbiased, scalar differs");
-            assert_eq!(s1.unwrap(), p1, "{color:?} {b:?}: biased, scalar differs");
-            let moved = p0.iter().zip(&p1).filter(|(a, b)| a != b).count();
-            assert!(
-                moved > p0.len() / 20,
-                "{color:?} {b:?}: {moved} values moved"
-            );
-        }
-    }
+    let mut cfg = LossyConfig::new(60.0)
+        .with_color(LossyColor::YCoCg)
+        .with_color_transform(Some(ColorTransform::YCoCg));
+    cfg.matrix = 0;
+    let file = encode_lossy(&px, info.row_bytes(), &info, &Metadata::default(), &cfg).unwrap();
+    // Sanity: baseline file declares `color_transform` (bit 10) and carries
+    // lossy setup record 17 (`[17, 1, 4]`).
+    let (_, _, _, features) = crate::v1::parse_header_lossy(&file).unwrap();
+    assert!(features.contains(crate::parse::header::Feature::ColorTransform));
+    crate::v1::decode(&file).unwrap();
+
+    // 1. Replace feature bit 10 in the outer header's explicit feature mask
+    //    with retired feature bit 9 (`recon_bias`).
+    let mut r = ByteReader::new(&file[8..]);
+    let hlen = r.var_usize().unwrap();
+    let hstart = 8 + (file.len() - 8 - r.remaining());
+    let explicit_bits = features
+        .without(crate::parse::header::Feature::Lossy)
+        .bits();
+    let mut orig_mask = Vec::new();
+    crate::put_varint(&mut orig_mask, explicit_bits);
+    let mut bad_mask = Vec::new();
+    crate::put_varint(&mut bad_mask, (explicit_bits & !(1 << 10)) | (1 << 9));
+    assert_eq!(orig_mask.len(), bad_mask.len());
+    let mut bad_feature = file.clone();
+    let hslice = &mut bad_feature[hstart..hstart + hlen];
+    let pos = hslice
+        .windows(orig_mask.len())
+        .position(|w| w == orig_mask.as_slice())
+        .expect("explicit feature mask in header");
+    hslice[pos..pos + orig_mask.len()].copy_from_slice(&bad_mask);
+    assert!(
+        matches!(crate::v1::decode(&bad_feature), Err(Error::Unsupported(_))),
+        "retired feature bit 9 must fail with Unsupported"
+    );
+
+    // 2. Replace lossy setup record 17 ([17, 1, 4]) in the DATA setup payload
+    //    with retired critical record 15 ([15, 1, 0]).
+    let mut bad_record = file.clone();
+    let tail = &mut bad_record[hstart + hlen..];
+    let rec_pos = tail
+        .windows(3)
+        .position(|w| w == [17, 1, 4])
+        .expect("record 17 (ColorTransform::YCoCg) in DATA setup");
+    tail[rec_pos..rec_pos + 3].copy_from_slice(&[15, 1, 0]);
+    assert!(
+        matches!(
+            crate::v1::decode(&bad_record),
+            Err(Error::Unsupported("unknown V4 lossy setup record"))
+        ),
+        "retired lossy setup record 15 must fail with Unsupported"
+    );
 }
 
-/// Lossy 0.4 (matrix presets 3/4, explicit tables, fixed and centroid
-/// reconstruction bias): every decode route agrees, scalar equals SIMD, the
-/// files list Lossy 0.4, a zero bias is byte-identical to no bias, and an
-/// unbiased file keeps its old bytes.
+/// Lossy 0.4 (matrix presets 3/4/5, explicit tables): every decode route
+/// agrees, scalar equals SIMD, the files list Lossy 0.4, and Annex K declares
+/// no Lossy 0.4 feature.
 #[test]
 fn lossy_0_4_decodes_on_every_route() {
     let (w, h) = (137u32, 70u32);
     let px = test_image(w, h, 77);
     let info = ImageInfo::new(w, h, Channels::Rgb, SampleType::U8);
     let rb = info.row_bytes();
-    #[cfg(feature = "lab")]
-    let bias = ReconBias {
-        k: 8,
-        b: [[[16, 8], [4, -4]], [[12, 6], [3, -3]], [[12, 6], [3, -3]]],
-    };
     let mut configs: Vec<(alloc::string::String, LossyConfig)> = Vec::new();
     for (name, color) in [("ycocg", LossyColor::YCoCg), ("xyb", LossyColor::Xyb)] {
         for m in [3u8, 4, 5] {
@@ -1477,11 +1487,6 @@ fn lossy_0_4_decodes_on_every_route() {
                 configs.push((alloc::format!("matrix {m} {name}"), c));
             }
         }
-        for (name, color) in [("ycocg", LossyColor::YCoCg), ("xyb", LossyColor::Xyb)] {
-            let mut c = LossyConfig::new(60.0).with_color(color);
-            c.lab.recon_bias = Some(bias);
-            configs.push((alloc::format!("bias {name}"), c));
-        }
         let mut c = LossyConfig::new(60.0).with_color(LossyColor::YCoCg);
         let mut t = [[0.0f32; 64]; 3];
         for (ci, tc) in t.iter_mut().enumerate() {
@@ -1491,20 +1496,6 @@ fn lossy_0_4_decodes_on_every_route() {
         }
         c.lab.explicit_matrix = Some(alloc::boxed::Box::new(t));
         configs.push(("explicit tables".into(), c));
-        for k in [8u8, 64] {
-            let mut c = LossyConfig::new(60.0).with_color(LossyColor::YCoCg);
-            c.lab.recon_bias_centroid = Some(k);
-            configs.push((alloc::format!("centroid k{k}"), c));
-        }
-        // The bias reaches the sub-block reconstruction path too.
-        let mut c = LossyConfig::new(60.0).with_color(LossyColor::YCoCg);
-        c.channel_layouts = [
-            LossyChannelLayout::new(crate::LossyTransform::Dct8, crate::ChannelSampling::Full),
-            LossyChannelLayout::new(crate::LossyTransform::Dct4, crate::ChannelSampling::Full),
-            LossyChannelLayout::new(crate::LossyTransform::Dct4, crate::ChannelSampling::Full),
-        ];
-        c.lab.recon_bias = Some(bias);
-        configs.push(("bias subblocks".into(), c));
     }
     for (name, cfg) in configs {
         let enc = encode_lossy(&px, rb, &info, &Metadata::default(), &cfg).unwrap();
@@ -1512,7 +1503,6 @@ fn lossy_0_4_decodes_on_every_route() {
         assert!(
             declared.allows(crate::parse::header::Feature::DequantPresets)
                 || declared.allows(crate::parse::header::Feature::ExplicitTables)
-                || declared.allows(crate::parse::header::Feature::ReconBias)
                 || declared.allows(crate::parse::header::Feature::ColorTransform),
             "{name}: no Lossy 0.4 feature declared"
         );
@@ -1537,29 +1527,6 @@ fn lossy_0_4_decodes_on_every_route() {
             let src = &full[(9 + y) * rb + 13 * 3..][..40 * 3];
             assert_eq!(&rw[y * 40 * 3..][..40 * 3], src, "{name}: region row {y}");
         }
-    }
-    // A zero bias changes nothing: the same bytes as without the knob.
-    #[cfg(feature = "lab")]
-    {
-        let plain = LossyConfig::new(60.0).with_color(LossyColor::YCoCg);
-        let mut zero = plain.clone();
-        zero.lab.recon_bias = Some(ReconBias {
-            k: 64,
-            b: [[[0; 2]; 2]; 3],
-        });
-        let a = encode_lossy(&px, rb, &info, &Metadata::default(), &plain).unwrap();
-        let b = encode_lossy(&px, rb, &info, &Metadata::default(), &zero).unwrap();
-        assert_eq!(a, b, "a zero bias must not change the file");
-        // A centroid that rounds to zero takes the same path.
-        let mut c = plain.clone();
-        c.lab.recon_bias_centroid = Some(64);
-        let d = encode_lossy(&px, rb, &info, &Metadata::default(), &c).unwrap();
-        assert!(
-            crate::v1::parse_header_lossy(&d)
-                .unwrap()
-                .3
-                .allows(crate::parse::header::Feature::ReconBias)
-        );
     }
     // An Annex K encode declares no Lossy 0.4 feature.
     let mut plain = LossyConfig::new(60.0).with_color(LossyColor::YCoCg);
@@ -1609,7 +1576,6 @@ fn signalled_color_transform_decodes_on_every_route() {
         assert!(
             declared.allows(crate::parse::header::Feature::DequantPresets)
                 || declared.allows(crate::parse::header::Feature::ExplicitTables)
-                || declared.allows(crate::parse::header::Feature::ReconBias)
                 || declared.allows(crate::parse::header::Feature::ColorTransform),
             "{name}: no Lossy 0.4 feature declared"
         );
@@ -1809,9 +1775,8 @@ fn freq_zero_bias_and_adaptive_partitions_roundtrip_all_modes_and_efforts() {
     }
 }
 
-#[cfg(feature = "lab")]
 #[test]
-fn split_huf_trellis_with_recon_bias_and_superblocks_does_not_panic() {
+fn split_huf_trellis_with_superblocks_does_not_panic() {
     let (w, h) = (160u32, 136u32);
     let px = test_image(w, h, 4);
     let info = ImageInfo::new(w, h, Channels::Rgb, SampleType::U8);
@@ -1821,10 +1786,6 @@ fn split_huf_trellis_with_recon_bias_and_superblocks_does_not_panic() {
         .with_freq_zero_bias(true)
         .with_adaptive_partitions(true);
     cfg.decode_speed = Some(crate::DecodeSpeed::Fast);
-    cfg.lab.recon_bias = Some(ReconBias {
-        k: 16,
-        b: [[[16, 8], [24, 12]], [[12, 6], [16, 8]], [[12, 6], [16, 8]]],
-    });
     let encoded = encode_lossy(&px, info.row_bytes(), &info, &Metadata::default(), &cfg).unwrap();
     let (d, s) = both(&encoded);
     assert_eq!(d.unwrap(), s.unwrap());

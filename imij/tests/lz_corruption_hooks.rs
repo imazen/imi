@@ -731,7 +731,7 @@ fn fast_lz_groups_every_format_filter_and_mode() {
     let geoms = [(1usize, 1usize), (2, 3), (9, 9), (67, 5), (33, 1), (1, 9)];
     let mut n = 0;
     for &(ch, st) in &group::FORMATS {
-        for filter in 0..=24u8 {
+        for filter in 0..=31u8 {
             for codec in [0u8, 1, 2, 0x80] {
                 for (k, &(w, rows)) in geoms.iter().enumerate() {
                     let g = group::Geom {
@@ -815,7 +815,7 @@ fn fast_lz_groups_every_format_filter_and_mode() {
                     } else {
                         group::compress_misa77(0, mode, &raw).unwrap()
                     };
-                    let bytes = [&[filter, codec][..], &stream].concat();
+                    let bytes = [&[group::header(filter, codec)][..], &stream].concat();
                     let got = group::decode_all(g, &bytes);
                     let valid = forward_ok && group::filter_valid_for(&g, filter) && codec <= 1;
                     assert_eq!(
@@ -877,10 +877,10 @@ fn fast_lz_zstd_candidate_validation_is_strict() {
     let pixels: Vec<u8> = (0..row_bytes * rows)
         .map(|i| ((i / 3) % 5) as u8 * 31 + (i % 3) as u8)
         .collect();
-    let literal_group = |filter: u8, body: &[u8]| [&[filter, 1, 0, 0][..], body].concat();
+    let literal_group = |filter: u8, body: &[u8]| [&[(filter << 3) | 3, 0, 0][..], body].concat();
     let misa_group = |filter: u8, body: &[u8]| {
         [
-            &[filter, 0][..],
+            &[(filter << 3) | 4][..],
             &group::compress_misa77(0, 0, body).unwrap(),
         ]
         .concat()
@@ -1177,7 +1177,7 @@ fn fast_lz_zstd_candidate_validation_is_strict() {
             .is_err()
         );
         // Wrap every admitted RGB8 inner filter explicitly and verify round-trip + trailing rejection.
-        for inner_id in [0u8, 1, 7, 15, 16, 17, 18, 19, 21, 22] {
+        for inner_id in [0u8, 1, 3, 5, 6, 7, 8, 9, 11, 15, 16, 17, 18, 19, 21, 22] {
             let inner_body = FastLzGroup::forward_filter(
                 inner_id,
                 width,
@@ -1201,7 +1201,7 @@ fn fast_lz_zstd_candidate_validation_is_strict() {
         }
         // Empty, recursive 20, non-RGB8 inner ids (2=PGD RGBA8, 13=wide), and unassigned inner ids refused.
         assert!(group::decode_all(g4, &literal_group(20, &[])).is_err());
-        for bad_inner in [2u8, 3, 4, 8, 13, 14, 20, 23, 24, 255] {
+        for bad_inner in [2u8, 4, 10, 12, 13, 14, 20, 23, 24, 255] {
             assert!(
                 group::decode_all(g4, &literal_group(20, &[bad_inner, 0, 0, 0])).is_err(),
                 "opaque-RGBA accepted bad inner id {bad_inner}"
@@ -1328,12 +1328,12 @@ fn fast_lz_zstd_candidate_validation_is_strict() {
         assert!(group::decode_all(gp, &literal_group(22, &body[..body.len() - 1])).is_err());
     }
 
-    // Reserved codec bit 7 (0x80) and unassigned filter ids are always refused.
-    for codec in [0x80u8, 0x81, 0xff] {
-        assert!(group::decode_all(g, &[15, codec, 0, 0]).is_err());
+    // Reserved or disabled codecs and unassigned filters are refused.
+    for codec in [0u8, 0xc0, 0xff] {
+        assert!(group::decode_all(g, &[codec | 15, 0, 0]).is_err());
     }
-    for bad_filter in [23u8, 24, 25, 26, 27, 30, 255] {
-        assert!(group::decode_all(g, &[bad_filter, 1, 0, 0]).is_err());
+    for bad_filter in [23u8, 24, 25, 26, 27, 28, 255] {
+        assert!(group::decode_all(g, &[(bad_filter << 3) | 3, 0, 0]).is_err());
     }
 }
 
@@ -1385,7 +1385,7 @@ fn fast_lz_group_allocations_stay_within_admission() {
             (0u8, group::compress_misa77(0, 0, &raw).unwrap()),
             (1u8, [&[0u8, 0][..], &raw].concat()),
         ] {
-            let bytes = [&[filter, codec][..], &stream].concat();
+            let bytes = [&[group::header(filter, codec)][..], &stream].concat();
             let mut out = vec![0u8; px_len];
             let mut dec = FastLzGroup::new();
             let mut res = None;
@@ -1449,7 +1449,7 @@ fn fast_lz_group_allocations_stay_within_admission() {
             (0u8, group::compress_misa77(0, 4, &body).unwrap()),
             (1u8, [&[0u8, 0][..], &body].concat()),
         ] {
-            let bytes = [&[filter, codec][..], &stream].concat();
+            let bytes = [&[group::header(filter, codec)][..], &stream].concat();
             let mut out = vec![0u8; rb * rows];
             let mut dec = FastLzGroup::new();
             let mut res = None;
@@ -1481,7 +1481,7 @@ fn fast_lz_group_allocations_stay_within_admission() {
         (Channels::Rgb, SampleType::U8, 256, 256, 17),
         (Channels::Rgb, SampleType::U8, 512, 512, 15),
         (Channels::Rgb, SampleType::U8, 1023, 512, 21),
-        (Channels::Rgba, SampleType::U16, 512, 510, 5),
+        (Channels::Rgba, SampleType::U16, 512, 510, 2),
         (Channels::Rgba, SampleType::F64, 256, 255, 14),
     ];
     let prepared: Vec<_> = growth_steps
@@ -1493,7 +1493,7 @@ fn fast_lz_group_allocations_stay_within_admission() {
                 .map(|i| (((i / bpp) % 13) * 17 + (i % bpp) * 5) as u8)
                 .collect();
             let body = FastLzGroup::forward_filter(filter, w, rows, ch, st, &pixels, rb).unwrap();
-            let bytes = [&[filter, 1u8, 0, 0][..], &body].concat();
+            let bytes = [&[(filter << 3) | 3, 0, 0][..], &body].concat();
             let (admitted, _) =
                 FastLzGroup::execution_cost(w as u64, rows as u64, bpp as u64).unwrap();
             (ch, st, w, rows, rb, pixels, bytes, admitted)
@@ -1545,7 +1545,7 @@ fn fast_lz_minlz_simd_group_allocations_stay_within_admission() {
         }
         simd += 1;
         let (admitted, _) = FastLzGroup::execution_cost(n as u64, 1, 1).unwrap();
-        let bytes = [&[0u8, 1][..], &b].concat();
+        let bytes = [&[3u8][..], &b].concat();
         let mut out = vec![0u8; n];
         let mut dec = FastLzGroup::new();
         let mut res = None;

@@ -112,9 +112,7 @@ fn coefficient_input_rejects_stages_that_need_source_pixels() {
     rdoq = rdoq.tune_lossy(|t| {
         t.lab_mut().rdoq_lambda = 1.0;
     });
-    let mut centroid = cfg.clone();
-    centroid = centroid.tune_lossy(|t| t.lab_mut().switches.recon_bias_centroid = Some(64));
-    for bad in [aq, exact, rdoq, centroid] {
+    for bad in [aq, exact, rdoq] {
         assert!(imij::lab::encode_lossy_quantized(&info, &Metadata::default(), &bad, &q).is_err());
     }
     assert!(

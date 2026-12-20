@@ -558,7 +558,7 @@ fn sequence_encoder_pages_lz_inter_roundtrip_all_tiers_and_formats() {
         let pages = [&p0, &p1, &p2];
 
         for (label, is_fast_lz, enc_cfg) in &configs {
-            // 64-bit inter uses Fast LZ natively; Tag 1/Tag 0 without Fast LZ encodes intra cleanly.
+            // 64-bit inter uses Fast LZ natively; Zstd or baseline coding encodes intra cleanly.
             let _ = is_fast_lz;
             let mut fcfg = FrameConfig::new(enc_cfg.clone());
             fcfg.inter = true;
@@ -730,4 +730,54 @@ fn sequence_encoder_pages_lz_inter_roundtrip_all_tiers_and_formats() {
     );
     canc.push(SequenceItem::new(&base, drb, &dinfo)).unwrap();
     assert_eq!(canc.finish_checked(&AlwaysStop), Err(Error::Cancelled));
+}
+
+#[test]
+fn temporal_runs_stop_at_partial_spans_and_preserve_padding() {
+    // Each coded row has 12 full spans and a three-pixel tail. Its first
+    // opcode moves one slot along the byte with every coded row.
+    let width = 99;
+    let row_bytes = width * 3;
+    let stride = row_bytes + 7;
+    let reference = make_pattern(stride, 4, 1, 12345);
+    let literals = make_pattern(row_bytes, 1, 1, 67890);
+    for use_delta in [false, true] {
+        // Literal row, Up/Delta row, skipped row, then Keep with a Solid tail.
+        let mut body = vec![0b0100];
+        body.extend_from_slice(&[0xff, 0xff, 0xff, 0xab, 0xaa, 0xaa, 0x0a, 0, 0, 0x10]);
+        body.extend_from_slice(&[2, 3, 5]);
+        let mut expected = reference.clone();
+        expected[..row_bytes].copy_from_slice(&literals);
+        let second = &mut expected[stride..stride + row_bytes];
+        if use_delta {
+            body.extend(core::iter::repeat_n(231, row_bytes));
+            for byte in second {
+                *byte = byte.wrapping_add(231);
+            }
+        } else {
+            second.copy_from_slice(&literals);
+        }
+        body.extend_from_slice(&literals);
+        expected[3 * stride + 96 * 3..3 * stride + row_bytes]
+            .copy_from_slice(&[2, 3, 5, 2, 3, 5, 2, 3, 5]);
+        let mut output = reference.clone();
+        let mut checks = 0;
+        inverse_temp_span8(
+            &body,
+            width,
+            4,
+            Channels::Rgb,
+            SampleType::U8,
+            use_delta,
+            &mut output,
+            stride,
+            &mut || {
+                checks += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(checks, 4);
+        assert_eq!(output, expected);
+    }
 }

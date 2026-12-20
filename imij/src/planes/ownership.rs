@@ -12,7 +12,7 @@ pub(super) fn validate(
     mut spans: Vec<OwnerSpan>,
     record_count: usize,
 ) -> Result<(), Error> {
-    spans.sort_unstable_by_key(|s| (s.start, s.end));
+    crate::util_sort::sort_slice_by(&mut spans, |a, b| (a.start, a.end) < (b.start, b.end));
     let mut at = 0;
     let mut cursor = 0;
     while at < spans.len() {

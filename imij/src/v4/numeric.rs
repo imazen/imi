@@ -6,6 +6,23 @@ use crate::decode_resources::DecodeSession;
 use crate::parse::header::Features;
 use crate::{ByteReader, Error, ImageInfo, put_varint};
 
+/// Baseline stripes omit the selector unless a byte method is enabled.
+/// A byte decoder also needs the upper filter bits, so it gets the whole packet.
+fn group_method(bytes: &[u8], zstd: bool, fast_lz: bool) -> Result<(u8, &[u8]), Error> {
+    if !zstd && !fast_lz {
+        return Ok((super::GROUP_TAG_BASELINE, bytes));
+    }
+    let (&header, rest) = bytes
+        .split_first()
+        .ok_or(Error::Corrupt("V4 lossless group tag"))?;
+    match header & super::METHOD_MASK {
+        super::GROUP_TAG_BASELINE if header == 0 => Ok((super::GROUP_TAG_BASELINE, rest)),
+        super::ZSTD if zstd => Ok((super::ZSTD, bytes)),
+        method @ (super::MINLZ | super::MISA) if fast_lz => Ok((method, bytes)),
+        _ => Err(Error::Corrupt("V4 lossless group tag")),
+    }
+}
+
 /// Geometry/interpretation derived from V4 setup, never from a model definition.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -202,16 +219,8 @@ impl NumericModel {
         if p.quick || p.pal.is_none() {
             return Ok(false);
         }
-        let coder_count = 1 + usize::from(p.zstd_groups) + usize::from(p.fast_lz_groups);
-        let (tag, body) = if coder_count == 1 {
-            (super::GROUP_TAG_BASELINE, entropy)
-        } else {
-            let Some((&tag, body)) = entropy.split_first() else {
-                return Err(Error::Corrupt("V4 lossless group tag"));
-            };
-            (tag, body)
-        };
-        if tag != super::GROUP_TAG_BASELINE {
+        let (method, body) = group_method(entropy, p.zstd_groups, p.fast_lz_groups)?;
+        if method != super::GROUP_TAG_BASELINE {
             return Ok(false);
         }
         if let Some(tbl) = p.adaptive_models.as_deref() {
@@ -229,110 +238,59 @@ impl NumericModel {
         let width = u128::from(rect.width());
         let rows = u128::from(rect.height());
         let row = width * p.bpp() as u128;
-        if let Some(ref tbl) = p.adaptive_models
-            && !tbl.has_nsum()
-            && !tbl.has_cres()
-            && tbl.has_nctx()
-            && p.pal.is_none()
-            && p.template.is_none()
-            && p.bilevel.is_none()
-        {
-            let (mut bytes, mut work) = super::adaptive::nctx::execution_cost(
-                width,
-                rows,
-                p.info.channels.count(),
-                p.info.sample.bytes(),
-            )?;
-            if p.zstd_groups
-                && super::zstd_filter::group_fits(
-                    rect.width() as usize,
-                    rect.height() as usize,
-                    p.bpp(),
-                )
-            {
-                let (zb, zw) = super::zstd_filter::execution_cost(width, rows, p.bpp() as u128)?;
-                bytes = bytes.checked_add(zb).ok_or(Error::TooLarge)?;
-                work = work.max(zw);
-            }
-            if p.fast_lz_groups
+        // A worker retains each enabled family's scratch but runs only
+        // one method per group. A baseline stripe may exceed the byte cap.
+        let with_byte_methods = |(mut bytes, mut work): (u128, u128)| {
+            if (p.zstd_groups || p.fast_lz_groups)
                 && super::fast_lz::group_fits(
                     rect.width() as usize,
                     rect.height() as usize,
                     p.bpp(),
                 )
             {
-                let (fb, fw) = super::fast_lz::execution_cost(width, rows, p.bpp() as u128)?;
-                bytes = bytes.checked_add(fb).ok_or(Error::TooLarge)?;
-                work = work.max(fw);
-            }
-            return Ok((bytes, work));
-        }
-        if let Some(ref tbl) = p.adaptive_models
-            && !tbl.has_nsum()
-            && tbl.has_cres()
-            && !tbl.has_nctx()
-            && p.pal.is_none()
-            && p.template.is_none()
-            && p.bilevel.is_none()
-        {
-            let (mut bytes, mut work) =
-                super::adaptive::cres::execution_cost(width, rows, p.bpp() as u128)?;
-            if p.zstd_groups
-                && super::zstd_filter::group_fits(
-                    rect.width() as usize,
-                    rect.height() as usize,
-                    p.bpp(),
-                )
-            {
-                let (zb, zw) = super::zstd_filter::execution_cost(width, rows, p.bpp() as u128)?;
-                bytes = bytes.checked_add(zb).ok_or(Error::TooLarge)?;
-                work = work.max(zw);
-            }
-            if p.fast_lz_groups
-                && super::fast_lz::group_fits(
-                    rect.width() as usize,
-                    rect.height() as usize,
-                    p.bpp(),
-                )
-            {
-                let (fb, fw) = super::fast_lz::execution_cost(width, rows, p.bpp() as u128)?;
-                bytes = bytes.checked_add(fb).ok_or(Error::TooLarge)?;
-                work = work.max(fw);
-            }
-            return Ok((bytes, work));
-        }
-        if p.quick && (p.zstd_groups || p.fast_lz_groups) {
-            let mut bytes = 0u128;
-            let mut work = 0u128;
-            let mut any_fits = false;
-            if p.zstd_groups
-                && super::zstd_filter::group_fits(
-                    rect.width() as usize,
-                    rect.height() as usize,
-                    p.bpp(),
-                )
-            {
-                let (zb, zw) = super::zstd_filter::execution_cost(width, rows, p.bpp() as u128)?;
-                bytes = bytes.checked_add(zb).ok_or(Error::TooLarge)?;
-                work = work.max(zw);
-                any_fits = true;
-            }
-            if p.fast_lz_groups
-                && super::fast_lz::group_fits(
-                    rect.width() as usize,
-                    rect.height() as usize,
-                    p.bpp(),
-                )
-            {
-                let (fb, fw) = super::fast_lz::execution_cost(width, rows, p.bpp() as u128)?;
-                bytes = bytes.checked_add(fb).ok_or(Error::TooLarge)?;
-                work = work.max(fw);
-                any_fits = true;
-            }
-            if !any_fits {
+                let bpp = p.bpp() as u128;
+                if p.zstd_groups {
+                    let (size, cost) = super::zstd_filter::execution_cost(width, rows, bpp)?;
+                    bytes = bytes.checked_add(size).ok_or(Error::TooLarge)?;
+                    work = work.max(cost);
+                }
+                if p.fast_lz_groups {
+                    let (size, cost) = super::fast_lz::execution_cost(width, rows, bpp)?;
+                    bytes = bytes.checked_add(size).ok_or(Error::TooLarge)?;
+                    work = work.max(cost);
+                }
+            } else if p.quick && (p.zstd_groups || p.fast_lz_groups) {
                 return Err(Error::TooLarge);
             }
-            return Ok((bytes, work));
+            Ok((bytes, work))
+        };
+        if p.quick && (p.zstd_groups || p.fast_lz_groups) {
+            return with_byte_methods((0, 0));
+        }
+        if let Some(ref tbl) = p.adaptive_models
+            && !tbl.has_nsum()
+            && p.pal.is_none()
+            && p.template.is_none()
+            && p.bilevel.is_none()
+        {
+            match (tbl.has_cres(), tbl.has_nctx()) {
+                (false, true) => {
+                    return with_byte_methods(super::adaptive::nctx::execution_cost(
+                        width,
+                        rows,
+                        p.info.channels.count(),
+                        p.info.sample.bytes(),
+                    )?);
+                }
+                (true, false) => {
+                    return with_byte_methods(super::adaptive::cres::execution_cost(
+                        width,
+                        rows,
+                        p.bpp() as u128,
+                    )?);
+                }
+                _ => {}
+            }
         }
         if p.quick {
             let work = width * rows * (1 + p.bpp() as u128)
@@ -394,25 +352,7 @@ impl NumericModel {
             total_bytes = total_bytes.checked_add(n_bytes).ok_or(Error::TooLarge)?;
             total_work = total_work.max(n_work);
         }
-        if p.zstd_groups
-            && super::zstd_filter::group_fits(
-                rect.width() as usize,
-                rect.height() as usize,
-                p.bpp(),
-            )
-        {
-            let (z_bytes, z_work) = super::zstd_filter::execution_cost(width, rows, bpp)?;
-            total_bytes = total_bytes.checked_add(z_bytes).ok_or(Error::TooLarge)?;
-            total_work = total_work.max(z_work);
-        }
-        if p.fast_lz_groups
-            && super::fast_lz::group_fits(rect.width() as usize, rect.height() as usize, p.bpp())
-        {
-            let (f_bytes, f_work) = super::fast_lz::execution_cost(width, rows, bpp)?;
-            total_bytes = total_bytes.checked_add(f_bytes).ok_or(Error::TooLarge)?;
-            total_work = total_work.max(f_work);
-        }
-        Ok((total_bytes, total_work))
+        with_byte_methods((total_bytes, total_work))
     }
 
     /// Geometry-derived group count; no allocation depends on this count.
@@ -646,24 +586,14 @@ impl NumericModel {
         }
         let core = numeric_scratch.prepare(shape, scratch, session)?;
         let credit_cap = session.v4_charge_group_work(work - rows as u128, rows as u128)?;
-        let coder_count = usize::from(has_base) + usize::from(zstd) + usize::from(fast_lz);
-        let (tag, body) = if coder_count == 1 {
-            let single_tag = if fast_lz {
-                super::GROUP_TAG_FAST_LZ
-            } else if zstd {
-                super::GROUP_TAG_ZSTD
-            } else {
-                super::GROUP_TAG_BASELINE
-            };
-            (single_tag, entropy)
-        } else {
-            let Some((&tag, body)) = entropy.split_first() else {
+        let (method, body) = match group_method(entropy, zstd, fast_lz) {
+            Ok(group) => group,
+            Err(e) => {
                 session.v4_trim_work_credit(credit_cap);
-                return Err(Error::Corrupt("V4 lossless group tag"));
-            };
-            (tag, body)
+                return Err(e);
+            }
         };
-        let result = match tag {
+        let result = match method {
             super::GROUP_TAG_BASELINE if has_base => {
                 if let Some(tbl) = adaptive_tbl {
                     let has_special =
@@ -717,7 +647,7 @@ impl NumericModel {
                     )
                 }
             }
-            super::GROUP_TAG_ZSTD if zstd => super::zstd_filter::decode_filter_group(
+            super::ZSTD => super::zstd_filter::decode_filter_group(
                 (width, rows),
                 p.info.channels,
                 p.info.sample,
@@ -729,7 +659,7 @@ impl NumericModel {
                 inter,
                 &mut || session.adapter_work(1),
             ),
-            super::GROUP_TAG_FAST_LZ if fast_lz => super::fast_lz::decode_group(
+            super::MISA | super::MINLZ => super::fast_lz::decode_group(
                 (width, rows),
                 p.info.channels,
                 p.info.sample,

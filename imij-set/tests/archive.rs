@@ -827,64 +827,70 @@ fn legacy_footer(mut bytes: Vec<u8>) -> Vec<u8> {
 }
 
 #[test]
-fn mixed_digest_generations_and_legacy_footer_use_their_own_format() {
-    for legacy in [false, true] {
-        let mut writer = Writer::new(Vec::new())
-            .with_hash_algorithm(imij::HashAlgorithm::Xxh3_64)
-            .unwrap();
-        // More than one leaf exercises branch and prefetched-leaf parsing.
-        for key in 0..300 {
-            let mut metadata = imij_set::EntryMetadata::default();
-            metadata.set_filename(Some(format!("{key}.imi")));
-            writer
-                .insert_with_metadata(key, 1, 0, Summary::default(), &metadata, &mut &[7][..])
-                .unwrap();
-        }
-        let (bytes, _) = writer.finish().unwrap();
-        let mut bytes = if legacy { legacy_footer(bytes) } else { bytes };
-        let reader = Reader::open(SliceReader::new(&bytes)).unwrap();
-        let snapshot = reader.snapshot().clone();
-        let start = bytes.len() as u64;
-        let mut writer = Writer::append(&mut bytes, &snapshot, start).unwrap();
+fn mixed_digest_generations_use_their_own_algorithm_and_v1_footer_fails_closed() {
+    let mut writer = Writer::new(Vec::new())
+        .with_hash_algorithm(imij::HashAlgorithm::Xxh3_64)
+        .unwrap();
+    // More than one leaf exercises branch and prefetched-leaf parsing.
+    for key in 0..300 {
+        let mut metadata = imij_set::EntryMetadata::default();
+        metadata.set_filename(Some(format!("{key}.imi")));
         writer
-            .insert(299, 70000, 0, Summary::default(), &mut &[9; 70000][..])
+            .insert_with_metadata(key, 1, 0, Summary::default(), &metadata, &mut &[7][..])
             .unwrap();
-        writer.finish().unwrap();
-        for tail in [136, 1024 * 1024] {
-            let mut reader = Reader::open_with_tail(SliceReader::new(&bytes), tail).unwrap();
-            assert_eq!(
-                reader.get(0).unwrap().unwrap().checksum().algorithm(),
-                imij::HashAlgorithm::Xxh3_64
-            );
-            assert!(reader.get(301).unwrap().is_none());
-            let entries = reader.get_many(&[0, 299, 301]).unwrap();
-            assert_eq!(entries[0].as_ref().unwrap().key(), 0);
-            assert_eq!(
-                entries[1].as_ref().unwrap().checksum().algorithm(),
-                imij::HashAlgorithm::DEFAULT
-            );
-            assert!(entries[2].is_none());
-            let mut list = reader.listing().unwrap();
-            for key in 0..300 {
-                assert_eq!(list.next(&mut reader).unwrap().unwrap().key(), key);
-            }
-            assert!(list.next(&mut reader).unwrap().is_none());
-            let mut filtered = reader.filename_listing("0.imi").unwrap();
-            assert_eq!(filtered.next(&mut reader).unwrap().unwrap().key(), 0);
-            assert!(filtered.next(&mut reader).unwrap().is_none());
-            let mut filtered = reader.dimension_listing(0..=0, 0..=0).unwrap();
-            let mut count = 0;
-            while filtered.next(&mut reader).unwrap().is_some() {
-                count += 1;
-            }
-            assert_eq!(count, 300);
-            let mut filtered = reader.cicp_listing(None).unwrap();
-            let mut count = 0;
-            while filtered.next(&mut reader).unwrap().is_some() {
-                count += 1;
-            }
-            assert_eq!(count, 300);
+    }
+    let (mut bytes, _) = writer.finish().unwrap();
+    let v1 = legacy_footer(bytes.clone());
+    assert!(
+        Reader::open(SliceReader::new(&v1)).is_err(),
+        "retired v1 footer must fail closed on open"
+    );
+    assert!(
+        Reader::recover(SliceReader::new(&v1), 4096).is_err(),
+        "retired v1 footer must fail closed on recover"
+    );
+    let reader = Reader::open(SliceReader::new(&bytes)).unwrap();
+    let snapshot = reader.snapshot().clone();
+    let start = bytes.len() as u64;
+    let mut writer = Writer::append(&mut bytes, &snapshot, start).unwrap();
+    writer
+        .insert(299, 70000, 0, Summary::default(), &mut &[9; 70000][..])
+        .unwrap();
+    writer.finish().unwrap();
+    for tail in [136, 1024 * 1024] {
+        let mut reader = Reader::open_with_tail(SliceReader::new(&bytes), tail).unwrap();
+        assert_eq!(
+            reader.get(0).unwrap().unwrap().checksum().algorithm(),
+            imij::HashAlgorithm::Xxh3_64
+        );
+        assert!(reader.get(301).unwrap().is_none());
+        let entries = reader.get_many(&[0, 299, 301]).unwrap();
+        assert_eq!(entries[0].as_ref().unwrap().key(), 0);
+        assert_eq!(
+            entries[1].as_ref().unwrap().checksum().algorithm(),
+            imij::HashAlgorithm::DEFAULT
+        );
+        assert!(entries[2].is_none());
+        let mut list = reader.listing().unwrap();
+        for key in 0..300 {
+            assert_eq!(list.next(&mut reader).unwrap().unwrap().key(), key);
         }
+        assert!(list.next(&mut reader).unwrap().is_none());
+        let mut filtered = reader.filename_listing("0.imi").unwrap();
+        assert_eq!(filtered.next(&mut reader).unwrap().unwrap().key(), 0);
+        assert!(filtered.next(&mut reader).unwrap().is_none());
+        let mut filtered = reader.dimension_listing(0..=0, 0..=0).unwrap();
+        let mut count = 0;
+        while filtered.next(&mut reader).unwrap().is_some() {
+            count += 1;
+        }
+        assert_eq!(count, 300);
+        let mut filtered = reader.cicp_listing(None).unwrap();
+        let mut count = 0;
+        while filtered.next(&mut reader).unwrap().is_some() {
+            count += 1;
+        }
+        assert_eq!(count, 300);
     }
 }
 
@@ -925,8 +931,7 @@ fn upgrade_preserves_generation_history_metadata_and_digest_identities() {
     writer
         .insert_with_metadata(7, 3, 2, Summary::default(), &meta, &mut &b"old"[..])
         .unwrap();
-    let (bytes, _) = writer.finish().unwrap();
-    let mut bytes = legacy_footer(bytes);
+    let (mut bytes, _) = writer.finish().unwrap();
     let mut source_ends = vec![bytes.len()];
     for algorithm in [imij::HashAlgorithm::DEFAULT, imij::HashAlgorithm::Xxh3_64] {
         let reader = Reader::open(SliceReader::new(&bytes)).unwrap();
@@ -965,14 +970,12 @@ fn upgrade_preserves_generation_history_metadata_and_digest_identities() {
 }
 
 #[test]
-fn upgrade_empty_v1_generation_and_admission_before_writes() {
-    let (bytes, _) = Writer::new(Vec::new())
+fn upgrade_empty_generation_and_admission_before_writes() {
+    let (mut bytes, _) = Writer::new(Vec::new())
         .with_hash_algorithm(imij::HashAlgorithm::Xxh3_64)
         .unwrap()
         .finish()
         .unwrap();
-    let mut bytes = legacy_footer(bytes);
-    assert!(bytes.len() < 136);
     let reader = Reader::open(SliceReader::new(&bytes)).unwrap();
     let snapshot = reader.snapshot().clone();
     drop(reader);
@@ -1167,36 +1170,17 @@ fn upgrade_read_failure_does_not_report_partial_history_as_success() {
 }
 
 #[test]
-fn legacy_footer_is_not_masked_by_a_false_newer_magic_in_prior_bytes() {
+fn retired_v1_footer_with_prior_v2_magic_fails_closed() {
     let (mut bytes, _) = Writer::new(Vec::new())
         .with_hash_algorithm(imij::HashAlgorithm::Xxh3_64)
         .unwrap()
         .finish()
         .unwrap();
     let at = bytes.len() - 136;
-    // Legal unreferenced bytes before a v1 footer can look like a v2 prefix.
     let mut gap = [0u8; 56];
     gap[..8].copy_from_slice(b"IMIJSET\x02");
     bytes.splice(at..at, gap);
-    let mut bytes = legacy_footer(bytes);
-    let reader = Reader::open(SliceReader::new(&bytes)).unwrap();
-    assert_eq!(reader.snapshot().footer_len(), 80);
-    let snapshot = reader.snapshot().clone();
-    drop(reader);
-    let start = bytes.len() as u64;
-    Writer::append(&mut bytes, &snapshot, start)
-        .unwrap()
-        .finish()
-        .unwrap();
-    let mut reader = Reader::open(SliceReader::new(&bytes)).unwrap();
-    assert!(
-        reader
-            .listing()
-            .unwrap()
-            .next(&mut reader)
-            .unwrap()
-            .is_none()
-    );
-    let (_, snapshot) = imij_set::upgrade_container(&mut reader, io::sink()).unwrap();
-    assert_eq!(snapshot.generation(), 2);
+    let bytes = legacy_footer(bytes);
+    assert!(Reader::open(SliceReader::new(&bytes)).is_err());
+    assert!(Reader::recover(SliceReader::new(&bytes), 4096).is_err());
 }

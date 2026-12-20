@@ -57,7 +57,6 @@ fn trellis_cancellation_interrupts_inside_the_first_stripe() {
         &set,
         &[],
         &[],
-        None,
         false,
         &stop,
     );
@@ -97,7 +96,6 @@ fn unit(
             set,
             &lab,
             pw,
-            None,
             &mut cands,
             Some(&cspw),
         );
@@ -459,7 +457,6 @@ fn huf_trellis_matches_exhaustive_search() {
             &hp,
             &set,
             set.powers(),
-            None,
         );
         let got = objective(&sc);
         let scalar_out = (sc.q[bc * 64..][..64].to_vec(), sc.nz[bc]);
@@ -469,18 +466,7 @@ fn huf_trellis_matches_exhaustive_search() {
         // offers a tier (bit-identical is what the byte gate checks).
         #[cfg(target_arch = "x86_64")]
         if let Some(t) = <archmage::X64V3Token as archmage::SimdToken>::summon() {
-            huf_block_channel_v3(
-                t,
-                &mut sc,
-                b,
-                ch,
-                s,
-                &steps[ch],
-                &hp,
-                &set,
-                set.powers(),
-                None,
-            );
+            huf_block_channel_v3(t, &mut sc, b, ch, s, &steps[ch], &hp, &set, set.powers());
             assert_eq!(
                 (sc.q[bc * 64..][..64].to_vec(), sc.nz[bc]),
                 scalar_out,
@@ -489,18 +475,7 @@ fn huf_trellis_matches_exhaustive_search() {
         }
         #[cfg(target_arch = "aarch64")]
         if let Some(t) = <archmage::NeonToken as archmage::SimdToken>::summon() {
-            huf_block_channel_neon(
-                t,
-                &mut sc,
-                b,
-                ch,
-                s,
-                &steps[ch],
-                &hp,
-                &set,
-                set.powers(),
-                None,
-            );
+            huf_block_channel_neon(t, &mut sc, b, ch, s, &steps[ch], &hp, &set, set.powers());
             assert_eq!(
                 (sc.q[bc * 64..][..64].to_vec(), sc.nz[bc]),
                 scalar_out,
@@ -509,18 +484,7 @@ fn huf_trellis_matches_exhaustive_search() {
         }
         #[cfg(target_arch = "wasm32")]
         if let Some(t) = <archmage::Wasm128Token as archmage::SimdToken>::summon() {
-            huf_block_channel_wasm128(
-                t,
-                &mut sc,
-                b,
-                ch,
-                s,
-                &steps[ch],
-                &hp,
-                &set,
-                set.powers(),
-                None,
-            );
+            huf_block_channel_wasm128(t, &mut sc, b, ch, s, &steps[ch], &hp, &set, set.powers());
             assert_eq!(
                 (sc.q[bc * 64..][..64].to_vec(), sc.nz[bc]),
                 scalar_out,
@@ -630,19 +594,19 @@ fn shared_prefix_and_pruning_match_the_plain_search() {
                         ($f:ident, $t:expr) => {
                             match variant {
                                 0 => $f::<false, false>(
-                                    $t, s, &steps[ch], ch, 3, &la, &prices, &set, pw, None, cands,
+                                    $t, s, &steps[ch], ch, 3, &la, &prices, &set, pw, cands,
                                     &mut q, &mut nzm,
                                 ),
                                 1 => $f::<true, false>(
-                                    $t, s, &steps[ch], ch, 3, &la, &prices, &set, pw, None, cands,
+                                    $t, s, &steps[ch], ch, 3, &la, &prices, &set, pw, cands,
                                     &mut q, &mut nzm,
                                 ),
                                 2 => $f::<false, true>(
-                                    $t, s, &steps[ch], ch, 3, &la, &prices, &set, pw, None, cands,
+                                    $t, s, &steps[ch], ch, 3, &la, &prices, &set, pw, cands,
                                     &mut q, &mut nzm,
                                 ),
                                 _ => $f::<true, true>(
-                                    $t, s, &steps[ch], ch, 3, &la, &prices, &set, pw, None, cands,
+                                    $t, s, &steps[ch], ch, 3, &la, &prices, &set, pw, cands,
                                     &mut q, &mut nzm,
                                 ),
                             }
@@ -954,7 +918,6 @@ mod difffuzz {
                 pn,
                 sn,
                 pw,
-                None,
                 cn,
                 qn,
                 nzn,
@@ -970,7 +933,6 @@ mod difffuzz {
                 pn,
                 sn,
                 pw,
-                None,
                 cn,
                 qn,
                 nzn,
@@ -986,7 +948,6 @@ mod difffuzz {
                 pn,
                 sn,
                 pw,
-                None,
                 cn,
                 qn,
                 nzn,
@@ -1001,7 +962,6 @@ mod difffuzz {
                 pn,
                 sn,
                 pw,
-                None,
                 cn,
                 qn,
                 nzn,
@@ -1034,7 +994,6 @@ mod difffuzz {
                 hn,
                 sn,
                 pw,
-                None,
             ),
             #[cfg(target_arch = "aarch64")]
             "neon" => huf_block_channel_neon(
@@ -1047,7 +1006,6 @@ mod difffuzz {
                 hn,
                 sn,
                 pw,
-                None,
             ),
             #[cfg(target_arch = "wasm32")]
             "wasm128" => huf_block_channel_wasm128(
@@ -1060,11 +1018,8 @@ mod difffuzz {
                 hn,
                 sn,
                 pw,
-                None,
             ),
-            _ => {
-                huf_block_channel_scalar(archmage::ScalarToken, s, b, ch, src, st, hn, sn, pw, None)
-            }
+            _ => huf_block_channel_scalar(archmage::ScalarToken, s, b, ch, src, st, hn, sn, pw),
         }
     }
 

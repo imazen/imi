@@ -1,8 +1,22 @@
 use super::*;
+use crate::ByteReader;
 use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
 use how_far::NoPulse;
-use palette::*;
+
 use rowmix::*;
+
+#[test]
+fn med_matches_clamped_gradient_for_all_byte_neighbors() {
+    for w in 0..=u8::MAX {
+        for n in 0..=u8::MAX {
+            for nw in 0..=u8::MAX {
+                let gradient = i16::from(w) + i16::from(n) - i16::from(nw);
+                let expected = gradient.clamp(i16::from(w.min(n)), i16::from(w.max(n)));
+                assert_eq!(i16::from(simd::med_u8(w, n, nw)), expected, "{w} {n} {nw}");
+            }
+        }
+    }
+}
 
 fn filtered_roundtrip(
     candidate: &Candidate,
@@ -29,7 +43,7 @@ fn filtered_roundtrip(
             false,
             &mut || Ok(()),
         )
-        .unwrap_or_else(|error| panic!("filter {:?} on {permutation}: {error}", candidate.header));
+        .unwrap_or_else(|error| panic!("filter {:?} on {permutation}: {error}", candidate.filter));
         for (actual, want) in dst
             .chunks_exact(stride)
             .zip(expected.chunks_exact(row_bytes))
@@ -38,12 +52,40 @@ fn filtered_roundtrip(
                 &actual[..row_bytes],
                 want,
                 "filter {:?} on {permutation}",
-                candidate.header
+                candidate.filter
             );
             assert_eq!(&actual[row_bytes..], &[0xab; 13]);
         }
     });
     assert!(report.permutations_run >= 1);
+}
+
+#[test]
+fn edge_rows_share_two_bit_codes_and_clamp_gradient() {
+    // 0xe4 selects None, Sub, Up and MED. Row 4 begins the second byte.
+    // At (1,3), W=30, N=50, NW=10. MED predicts 50, Gradient would give 70.
+    let gray = [5, 20, 10, 30, 10, 50, 30, 77, 9, 19];
+    let rgb: Vec<u8> = gray.into_iter().flat_map(|v| [v; 3]).collect();
+    let residuals = [5, 20, 10, 20, 0, 20, 20, 27, 9, 19];
+    for filter in 7..=9 {
+        let mut body = vec![0xe4, 0];
+        match filter {
+            7 => {
+                body.extend(residuals);
+                body.extend([0; 20]);
+            }
+            8 => body.extend(residuals.into_iter().flat_map(|v| [v; 3])),
+            _ => body.extend(residuals.into_iter().flat_map(|v| [0, v, 0])),
+        }
+        filtered_roundtrip(
+            &Candidate { filter, body },
+            Channels::Rgb,
+            SampleType::U8,
+            2,
+            5,
+            &rgb,
+        );
+    }
 }
 
 #[test]
@@ -61,29 +103,44 @@ fn all_active_wire_kinds_match_source_on_every_available_tier() {
         .iter()
         .map(|&[r, g, b]| u32::from_le_bytes([r, g, b, 0]))
         .collect();
-    let (r, g, b) = split_rgb_planes(&words);
-    let (sg, dr, db) = split_sg_planes(&words);
-    let (palette, indices) = make_palette_first_seen(&words).unwrap();
-    let rgb_candidates = [
-        build_three_planes_raw(KIND_RAW_PLANES, &r, &g, &b),
-        build_palette_packed(&palette, &indices, w, h),
-        build_palette_row_mix(&palette, &indices, w, h),
-        build_three_planes_sub(KIND_SG_SUB_PLANES, &sg, &dr, &db, w, h),
-        build_three_planes_rowmix(vec![KIND_SG_ROWMIX_PLANES], &sg, &dr, &db, w, h),
-        build_packed_rgb_rowmix(&words, w, h, true),
-        build_three_planes_rowmix6(&sg, &dr, &db, w, h),
-        build_packed_rgb_rowmix6(&words, w, h, true),
-    ];
-    for (kind, candidate) in rgb_candidates.iter().enumerate() {
-        assert_eq!(candidate.header[0], kind as u8);
-        filtered_roundtrip(candidate, Channels::Rgb, SampleType::U8, w, h, &rgb);
-    }
+    let check_all = |channels: Channels, sample: SampleType, px: &[u8]| {
+        for spec in registry::FILTERS
+            .iter()
+            .filter(|s| !s.inter_only && s.admits(channels, sample))
+        {
+            if spec.id == FILTER_OPAQUE_RGBA_RGB
+                && px.as_chunks::<4>().0.iter().any(|p| p[3] != 255)
+            {
+                continue;
+            }
+            let mut body = Vec::new();
+            spec.forward(
+                px,
+                w * channels.count() * sample.bytes(),
+                w,
+                h,
+                channels,
+                sample,
+                &mut body,
+                &NoPulse,
+            )
+            .unwrap();
+            let candidate = Candidate {
+                filter: spec.id,
+                body,
+            };
+            assert_eq!(
+                candidate.emit(1).unwrap()[0],
+                crate::v4::group_header(crate::v4::ZSTD, spec.id)
+            );
+            filtered_roundtrip(&candidate, channels, sample, w, h, px);
+        }
+    };
+    check_all(Channels::Rgb, SampleType::U8, &rgb);
     for sg in [false, true] {
         for candidate in [
             build_packed_rgb_none(&words, w, h, sg),
             build_packed_rgb_up(&words, w, h, sg),
-            build_packed_rgb_rowmix(&words, w, h, sg),
-            build_packed_rgb_rowmix6(&words, w, h, sg),
         ] {
             filtered_roundtrip(&candidate, Channels::Rgb, SampleType::U8, w, h, &rgb);
         }
@@ -95,21 +152,17 @@ fn all_active_wire_kinds_match_source_on_every_available_tier() {
             .collect();
         let indices: Vec<_> = (0..w * h).map(|i| (i % size) as u8).collect();
         let rgb: Vec<_> = indices.iter().flat_map(|&i| palette[i as usize]).collect();
-        let candidate = build_palette_packed(&palette, &indices, w, h);
+        let mut body = Vec::new();
+        write_packed_palette3(&palette, &indices, w, h, &mut body).unwrap();
+        let candidate = Candidate {
+            filter: FILTER_PALETTE,
+            body,
+        };
         filtered_roundtrip(&candidate, Channels::Rgb, SampleType::U8, w, h, &rgb);
     }
 
-    let gray = r;
-    for candidate in [
-        Candidate {
-            header: vec![KIND_GRAY8, GRAY_SUB_RAW],
-            body: gray.clone(),
-        },
-        build_gray8_rowmix(&gray, w, h, w),
-    ] {
-        assert_eq!(candidate.header[0], 8);
-        filtered_roundtrip(&candidate, Channels::Gray, SampleType::U8, w, h, &gray);
-    }
+    let gray: Vec<_> = rgb.as_chunks::<3>().0.iter().map(|p| p[0]).collect();
+    check_all(Channels::Gray, SampleType::U8, &gray);
     let rgba: Vec<_> = rgb
         .as_chunks::<3>()
         .0
@@ -123,51 +176,15 @@ fn all_active_wire_kinds_match_source_on_every_available_tier() {
         .0
         .iter_mut()
         .for_each(|pixel| pixel[3] = 255);
-    let mut opaque_header = vec![KIND_RGBA8, RGBA_SUB_OPAQUE_RGB];
-    opaque_header.extend_from_slice(&rgb_candidates[0].header);
-    let opaque_candidate = Candidate {
-        header: opaque_header,
-        body: rgb_candidates[0].body.clone(),
-    };
-    let (palette, indices) = make_rgba_palette(&rgba, w, h, w * 4).unwrap();
-    let mut header = vec![KIND_RGBA8, RGBA_SUB_PALETTE, (palette.len() - 1) as u8];
-    header.extend(palette.into_iter().flatten());
-    let rgba_palette = Candidate {
-        header,
-        body: build_palette_row_mix_body(&indices, w, h),
-    };
-    for (subkind, candidate, expected) in [
-        (0, opaque_candidate, &opaque),
-        (1, rgba_palette, &rgba),
-        (
-            2,
-            build_four_planes_rowmix(
-                vec![KIND_RGBA8, RGBA_SUB_4PLANE_ROWMIX, 1],
-                &sg,
-                &dr,
-                &db,
-                &gray,
-                w,
-                h,
-            ),
-            &rgba,
-        ),
-        (
-            3,
-            build_packed_bytes_rowmix(vec![KIND_RGBA8, RGBA_SUB_PACKED_ROWMIX, 0], &rgba, w, h, 4),
-            &rgba,
-        ),
-    ] {
-        assert_eq!(&candidate.header[..2], &[9, subkind]);
-        filtered_roundtrip(&candidate, Channels::Rgba, SampleType::U8, w, h, expected);
-    }
+    check_all(Channels::Rgba, SampleType::U8, &rgba);
+    check_all(Channels::Rgba, SampleType::U8, &opaque);
     let wide: Vec<_> = rgba
         .iter()
         .flat_map(|&v| (u16::from(v) * 257).to_ne_bytes())
         .collect();
     for sg in [false, true] {
         let candidate = build_wide16_split(&wide, w, h, w * 8, 4, sg);
-        assert_eq!(candidate.header[0], 10);
+        assert_eq!(candidate.filter, if sg { SG16_PLANES } else { MIX_PLANES });
         filtered_roundtrip(&candidate, Channels::Rgba, SampleType::U16, w, h, &wide);
         filtered_roundtrip(&candidate, Channels::Rgba, SampleType::F16, w, h, &wide);
     }
@@ -181,10 +198,9 @@ fn unassigned_and_removed_wire_kinds_are_rejected_as_corrupt() {
     let mut frame = Vec::new();
     comp.compress(&mut frame, &[0u8; 64]).unwrap();
 
-    // RGB8 rejects kind 8 (now Gray8; previously Block2D) and unassigned kind 11+.
-    for bad_kind in [8u8, 11, 255] {
-        let mut direct = vec![bad_kind];
-        put_varint(&mut direct, 64);
+    // Wrong channel count and unassigned filter IDs fail before reconstruction.
+    for bad_kind in [2u8, 12, 27, 31, 255] {
+        let mut direct = vec![crate::v4::ZSTD | (bad_kind << 3)];
         direct.extend_from_slice(&frame);
         let mut out_rgb = vec![0xA5u8; w * h * 3];
         let err = decode_filter_group(
@@ -206,10 +222,11 @@ fn unassigned_and_removed_wire_kinds_are_rejected_as_corrupt() {
         );
         assert!(out_rgb.iter().all(|&b| b == 0xA5));
 
-        // Opaque-RGBA wrapper referencing inner RGB8 kind 8 or unassigned kind 11+ also fails closed.
-        let mut wrapped = vec![KIND_RGBA8, RGBA_SUB_OPAQUE_RGB, bad_kind];
-        put_varint(&mut wrapped, 64);
-        wrapped.extend_from_slice(&frame);
+        let mut wrapped = vec![crate::v4::group_header(
+            crate::v4::ZSTD,
+            FILTER_OPAQUE_RGBA_RGB,
+        )];
+        comp.compress(&mut wrapped, &[bad_kind; 64]).unwrap();
         let mut out_rgba = vec![0x5Au8; w * h * 4];
         let err = decode_filter_group(
             (w, h),
@@ -231,13 +248,11 @@ fn unassigned_and_removed_wire_kinds_are_rejected_as_corrupt() {
         assert!(out_rgba.iter().all(|&b| b == 0x5A));
     }
 
-    // Inter-only kind 11 (TempSub) is rejected on intra frames (`inter == false`),
-    // and unassigned kind 15 is rejected as well.
     for bad_kind in [
-        KIND_TEMP_SUB,
-        KIND_TEMP_SUB_SG_PLANAR,
-        KIND_TEMP_SPAN8_UP,
-        KIND_TEMP_SPAN8_DELTA,
+        FILTER_TEMP_SUB,
+        FILTER_TEMP_SUB_SG_PLANAR,
+        FILTER_TEMP_SPAN8_UP,
+        FILTER_TEMP_SPAN8_DELTA,
         15u8,
     ] {
         let mut out_gray = vec![0x33u8; w * h];
@@ -245,7 +260,7 @@ fn unassigned_and_removed_wire_kinds_are_rejected_as_corrupt() {
             (w, h),
             Channels::Gray,
             SampleType::U8,
-            &[bad_kind, 0, 0],
+            &[crate::v4::ZSTD | (bad_kind << 3), 0, 0],
             &mut out_gray,
             w,
             &mut scratch,
@@ -317,7 +332,9 @@ fn rgba_f16_512_square_splits_by_bytes_and_keeps_padded_bits() {
     let info = crate::ImageInfo::new(w as u32, h as u32, Channels::Rgba, SampleType::F16);
     let image = ImageRef::new(&padded, stride, &info);
     let meta = Metadata::default();
-    assert_eq!(max_group_rows(w, 8), 509);
+    assert_eq!(max_group_rows(w, 8), 510);
+    assert!(group_fits(w, 510, 8));
+    assert!(!group_fits(w, 511, 8));
     assert!(!group_fits(w, h, 8));
     assert!(group_fits(w, 509, 8));
     for profile in [ZstdFilterProfile::FastSimd, ZstdFilterProfile::Full] {
@@ -343,7 +360,7 @@ fn rgba_f16_512_square_splits_by_bytes_and_keeps_padded_bits() {
                 Ok(())
             })
             .unwrap();
-        assert_eq!(groups, [509, 3]);
+        assert_eq!(groups, [510, 2]);
 
         #[cfg(feature = "std")]
         {
@@ -1005,20 +1022,27 @@ fn generic_split_and_geometry_generalized_tag1_roundtrip_all_formats() {
             assert_eq!(dec_info, info);
             assert_eq!(dec_px, px, "direct Zstd mismatch {ch:?}/{sample:?}");
 
-            // 2. KIND_GENERIC_SPLIT (15) flags = 0, 1, 2 accepted on EVERY CH_ALL x S_FAST_LZ.
-            let cands = rowmix::build_generic_split_candidates(
-                &px,
-                w,
-                h,
-                rb,
-                ch,
-                sample,
-                &how_far::NoPulse,
-            )
-            .unwrap();
+            // 2. Raw, byte planes and mixed planes accepted on EVERY CH_ALL x S_FAST_LZ.
+            let plane_id = match (sample.bytes(), ch.count()) {
+                (1, 1) => FILTER_RAW,
+                (1, _) => FILTER_RAW_PLANES,
+                _ => BYTE_PLANES,
+            };
+            let ids = [FILTER_RAW, plane_id, MIX_PLANES];
+            let cands = ids.map(|id| {
+                let spec = registry::lookup(id).unwrap();
+                assert!(spec.admits(ch, sample));
+                let mut body = Vec::new();
+                spec.forward(&px, rb, w, h, ch, sample, &mut body, &how_far::NoPulse)
+                    .unwrap();
+                Candidate {
+                    filter: spec.id,
+                    body,
+                }
+            });
             assert_eq!(cands.len(), 3);
             for (flag_idx, cand) in cands.iter().enumerate() {
-                assert_eq!(cand.header, [KIND_GENERIC_SPLIT, flag_idx as u8]);
+                assert_eq!(cand.filter, ids[flag_idx]);
                 let pkt = cand.emit(1).unwrap();
                 let stride = rb + 5;
                 let mut out = vec![0x5au8; h * stride];
@@ -1038,9 +1062,7 @@ fn generic_split_and_geometry_generalized_tag1_roundtrip_all_formats() {
                         Ok(())
                     },
                 )
-                .unwrap_or_else(|e| {
-                    panic!("KIND_GENERIC_SPLIT flag={flag_idx} {ch:?}/{sample:?}: {e:?}")
-                });
+                .unwrap_or_else(|e| panic!("split index={flag_idx} {ch:?}/{sample:?}: {e:?}"));
                 assert_eq!(polls, h);
                 for y in 0..h {
                     assert_eq!(&out[y * stride..y * stride + rb], &px[y * rb..(y + 1) * rb]);
@@ -1052,9 +1074,9 @@ fn generic_split_and_geometry_generalized_tag1_roundtrip_all_formats() {
                 }
             }
 
-            // 3. KIND_GENERIC_SPLIT flags >= 3 rejected as Corrupt.
+            // 3. Unassigned filter IDs rejected as Corrupt.
             let mut bad_pkt = cands[0].emit(1).unwrap();
-            bad_pkt[1] = 3;
+            bad_pkt[0] = crate::v4::ZSTD | (27 << 3);
             let mut out = vec![0u8; h * rb];
             assert!(matches!(
                 decode_filter_group(
@@ -1107,4 +1129,55 @@ fn zenzstd_023_l12_to_l19_stress_buffers_have_zero_verify_fallbacks() {
         stats.fallbacks, 0,
         "zenzstd 0.2.3 triggered verify fallback: {stats:?}"
     );
+}
+
+#[test]
+fn wide_planes_match_native_words_at_all_vector_tails() {
+    use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
+    let report = for_each_token_permutation(CompileTimePolicy::Warn, |_| {
+        for width in (1..=129usize).chain([255, 256, 257, 1023, 1024, 1025]) {
+            for pitch in [width, 3 * width + 2] {
+                for (nch, sb, sg) in [(3, 2, false), (3, 2, true), (1, 4, false)] {
+                    let n = nch * sb;
+                    let src = (0..pitch * n)
+                        .map(|i| (i * 37 + i / 7 + i * i / 31) as u8)
+                        .collect::<Vec<_>>();
+                    let mut expected = Vec::new();
+                    for x in 0..width {
+                        if nch == 1 {
+                            expected.extend_from_slice(
+                                &u32::from_be_bytes(core::array::from_fn(|c| src[c * pitch + x]))
+                                    .to_ne_bytes(),
+                            );
+                        } else {
+                            let v: [u16; 3] = core::array::from_fn(|c| {
+                                u16::from_be_bytes([src[c * pitch + x], src[(c + 3) * pitch + x]])
+                            });
+                            let [g, r, b] = v;
+                            for word in if sg {
+                                [g.wrapping_add(r), g, g.wrapping_add(b)]
+                            } else {
+                                v
+                            } {
+                                expected.extend_from_slice(&word.to_ne_bytes());
+                            }
+                        }
+                    }
+                    let mut dst = vec![0x7a; width * n + 17];
+                    assert!(super::simd::merge_words(
+                        &src,
+                        width,
+                        pitch,
+                        nch,
+                        sb,
+                        sg,
+                        &mut dst[..width * n]
+                    ));
+                    assert_eq!(&dst[..width * n], expected);
+                    assert_eq!(&dst[width * n..], &[0x7a; 17]);
+                }
+            }
+        }
+    });
+    assert!(report.permutations_run >= 1);
 }

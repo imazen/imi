@@ -1,41 +1,41 @@
-name	tag	coverage	channels	sample	width	height	extended	multi_group	bytes	frame0_xxh3_128	frame1_xxh3_128
-inter_t1_k11_rgb8_temp_sub	T1	kind 11 TempSub (inter)	Rgb	U8	35	13	false	false	2040	84a68ff6dad112232e60ffff469fe50f	de1a318d24ee816143186a79e6220599
-inter_t1_k11_gray8_temp_sub	T1	kind 11 TempSub (inter)	Gray	U8	35	13	false	false	811	a4a57c72f083dcbd6dc6075edb7d40a6	5b695aa2a9e98e83dce246a7c3b72cc5
-inter_t1_k11_scalar_u8_temp_sub	T1	kind 11 TempSub (inter)	Scalar	U8	35	13	false	false	803	a6ba1ae0b9ab5354f3bc7634cc7107d4	cc03750d69970426e1fef7f9d504e9dc
-inter_t1_k11_rgb16_temp_sub	T1	kind 11 TempSub (inter)	Rgb	U16	35	13	false	false	3873	5f32b481d28d5afb1ba589b084d8dee0	a91d3aedf6b48fdfdd5d0a6ab2058bf8
-inter_t1_k11_scalar_f16_temp_sub	T1	kind 11 TempSub (inter)	Scalar	F16	35	13	false	false	1441	4b8e1bb6461fe9c6a3874364df9f071f	947ee2d20d07a3a28df7595e043ac1f3
-inter_t1_k12_rgb8_sg_planar	T1	kind 12 TempSubSgPlanar (inter)	Rgb	U8	35	13	false	false	2126	6a9c5b84bd5fe4b5b6bd1237c8e1b39b	330be58936b0686af9cce06991532adf
-inter_t1_k12_rgba8_sg_planar	T1	kind 12 TempSubSgPlanar (inter)	Rgba	U8	35	13	false	false	2796	78a67a2fd0c1739e85a26ca1bdc9d1af	ca5e0bc756dbed6af2ef5e11cc7fcd61
-inter_t1_k13_gray8_span8_up	T1	kind 13 TempSpan8Up (inter, bit0=1)	Gray	U8	35	13	false	false	707	011ea47bd95241a10e2ddd0e37a96393	76bae9d7700415673cd68813212540ec
-inter_t1_k14_gray8_span8_delta	T1	kind 14 TempSpan8Delta (inter, y=0 delta)	Gray	U8	35	13	false	false	713	011ea47bd95241a10e2ddd0e37a96393	b4c0e2f78a6f5f415741cbde5828ba0d
-inter_t1_k13_scalar_u8_span8_up	T1	kind 13 TempSpan8Up (inter, bit0=1)	Scalar	U8	35	13	false	false	707	995d1df083e4caf9fd39709b87cc2710	cc5f04d5482dae553533c2155f3eebcf
-inter_t1_k14_scalar_u8_span8_delta	T1	kind 14 TempSpan8Delta (inter, y=0 delta)	Scalar	U8	35	13	false	false	713	995d1df083e4caf9fd39709b87cc2710	638f24ba656e0a5aa41ace3465d76681
-inter_t1_k13_rgb8_span8_up	T1	kind 13 TempSpan8Up (inter, bit0=1)	Rgb	U8	35	13	false	false	1798	654acb54105ee18609aac715bd9a9349	5632cecc69e5dad288f66e99ad737c4c
-inter_t1_k14_rgb8_span8_delta	T1	kind 14 TempSpan8Delta (inter, y=0 delta)	Rgb	U8	35	13	false	false	1744	654acb54105ee18609aac715bd9a9349	007a011df3b49411e1d238c202814de4
-inter_t1_k13_rgba8_span8_up	T1	kind 13 TempSpan8Up (inter, bit0=1)	Rgba	U8	35	13	false	false	2342	1dc534dc4f7e47a69ebe37619006c5c6	bcc506d2c2a2b00787fd4f3c3c34220a
-inter_t1_k14_rgba8_span8_delta	T1	kind 14 TempSpan8Delta (inter, y=0 delta)	Rgba	U8	35	13	false	false	2260	1dc534dc4f7e47a69ebe37619006c5c6	877986146b0a94b4b3a5ed7d4cc88980
-inter_t2_f23_rgb8_misa	T2	filter 23 TempSub (misa77)	Rgb	U8	35	13	false	false	2280	b5f627951bc426822227b19bd78851a1	8cd9038a1544cb895271020851e2252b
-inter_t2_f23_scalar_u8_minlz	T2	filter 23 TempSub (MinLZ)	Scalar	U8	35	13	false	false	810	61ce2898f9fb3e56cad08375fb16b762	53a47ac27d5054d73c821e82099dcede
-inter_t2_f23_rgb16_misa	T2	filter 23 TempSub (misa77)	Rgb	U16	35	13	false	false	4248	983282b9113ffd6689276e1b4ed27a23	b73c560b669bc69d50b8fcfe7d6f2c90
-inter_t2_f23_rgba_f32_misa	T2	filter 23 TempSub (misa77)	Rgba	F32	35	13	true	false	10592	772d7b66bd19d507faaecad74bd99078	bd5abbe5db1b510baa725aeedb477847
-inter_t2_f24_rgb8_misa	T2	filter 24 TempSubSgPlanar (misa77)	Rgb	U8	35	13	false	false	2582	084973bd074833e65094d17f5b0380cc	a5b47820d9a2fb231ea69f9f45dff270
-inter_t2_f24_rgba8_minlz	T2	filter 24 TempSubSgPlanar (MinLZ)	Rgba	U8	35	13	false	false	2960	4ffd3f550573f4942b851607d797b5f7	1111d848e79388d469daad34913f31bb
-inter_t2_f25_gray8_misa	T2	filter 25 TempSpan8Up (misa77, bit0=1)	Gray	U8	35	13	false	false	721	b0a7b5a8a689bfc37122cecfb3faf9d2	a3bf704adbd36ccae38feda6c8661bb9
-inter_t2_f26_gray8_misa	T2	filter 26 TempSpan8Delta (misa77, y=0 delta)	Gray	U8	35	13	false	false	781	b0a7b5a8a689bfc37122cecfb3faf9d2	43fce36fe3aacb27a18bef3afd5d100e
-inter_t2_f25_scalar_u8_minlz	T2	filter 25 TempSpan8Up (MinLZ, bit0=1)	Scalar	U8	35	13	false	false	706	99a43a7928db380fc5574f09ce120680	be30d264e17bc23dbedc03aa80e91979
-inter_t2_f26_scalar_u8_minlz	T2	filter 26 TempSpan8Delta (MinLZ, y=0 delta)	Scalar	U8	35	13	false	false	721	99a43a7928db380fc5574f09ce120680	d3581eebfe3b1195b8707993d2ba6582
-inter_t2_f25_rgb8_misa	T2	filter 25 TempSpan8Up (misa77, bit0=1)	Rgb	U8	35	13	false	false	1824	fb118423bb1e1f0531755b6a2e3f8818	83e60c0fbe7835c9dabe6fe769383df1
-inter_t2_f26_rgb8_misa	T2	filter 26 TempSpan8Delta (misa77, y=0 delta)	Rgb	U8	35	13	false	false	1915	fb118423bb1e1f0531755b6a2e3f8818	918350537a3f30be5779c428f03aea4a
-inter_t2_f25_rgba8_minlz	T2	filter 25 TempSpan8Up (MinLZ, bit0=1)	Rgba	U8	35	13	false	false	2361	b2136d342ca2226edaf950e48d539115	e276d5487f63c6b288933f06a5541617
-inter_t2_f26_rgba8_minlz	T2	filter 26 TempSpan8Delta (MinLZ, y=0 delta)	Rgba	U8	35	13	false	false	2276	b2136d342ca2226edaf950e48d539115	01b541a4d6cce5ed0b0494a3b1d673da
-inter_t2_f25_all_kept_rows_scalar_u8	T2	filter 25 TempSpan8Up all rows kept (coded_rows=0)	Scalar	U8	19	11	false	false	358	e6789f6eb4cbee60fc12d7c241744471	e6789f6eb4cbee60fc12d7c241744471
-inter_hyb_t1_t2_multigroup_rgb8	HYB	Tag 1 k11..14 + Tag 2 f23..26 multi-group (8 groups, 4 tiles)	Rgb	U8	70	48	false	true	14903	4d79c219ae9e5e37deaf36c1eaff6057	f1592d94f9c946610263a13421416f09
-inter_t1_k11_grayalpha8_temp_sub	T1	kind 11 TempSub GrayAlpha U8 (inter)	GrayAlpha	U8	35	13	false	false	1093	636124490d6103bb5bfb9a5929b9495c	92fd1508227d847f746506b270ccd28d
-inter_t1_k11_rgb_f32_temp_sub	T1	kind 11 TempSub Rgb F32 (inter)	Rgb	F32	19	11	true	false	2832	030ae9826f4598956ec3ef2e5c054f85	51a17eb1ae65a30e5da956f64af7c2c6
-inter_t1_k13_gray16_span8_up	T1	kind 13 TempSpan8Up Gray U16 (bpp=2)	Gray	U16	35	13	false	false	1197	86eb4055b8e7d67f65fdf16c26f3d42f	fbcf60b8a78d462f8c644a7fea0401fa
-inter_t1_k14_grayalpha8_span8_delta	T1	kind 14 TempSpan8Delta GrayAlpha U8 (bpp=2)	GrayAlpha	U8	35	13	false	false	1142	19b2131b21f6a57f0cf6bbbde4e06079	a645be3d6184936cb8d3e198728f9669
-inter_t1_k13_scalar_u32_span8_up	T1	kind 13 TempSpan8Up Scalar U32 (bpp=4)	Scalar	U32	35	13	true	false	2090	3bf1f49d5f109699d97c642200c6db22	7b3a7d47234040d2ff36d014ef62e575
-inter_t2_f25_grayalpha8_span8_up	T2	filter 25 TempSpan8Up GrayAlpha U8 (bpp=2)	GrayAlpha	U8	35	13	false	false	1408	8be1f4267fe79e87087cac7c168423bf	de727ee7809e9023fd6efb19e7396797
-inter_t2_f26_gray16_span8_delta	T2	filter 26 TempSpan8Delta Gray U16 (bpp=2)	Gray	U16	35	13	false	false	1349	cc35f2a836d9230d80d011a09f975804	e846e195f1ac36eb3c5d30e0fb1e2644
-inter_t2_f25_scalar_f32_span8_up	T2	filter 25 TempSpan8Up Scalar F32 (bpp=4)	Scalar	F32	35	13	true	false	2380	4bcdfa2e0957a5714026021f6642b3ef	e4865f39aeee70621f7ce92821817817
-inter_t2_f26_scalar_u32_span8_delta	T2	filter 26 TempSpan8Delta Scalar U32 (bpp=4)	Scalar	U32	35	13	true	false	2268	56945f003a13523a433b1ceec2310a69	745e4ec761326c75c26338f5830eb4aa
+name	methods	filter_ids	channels	sample	width	height	extended	multi_group	bytes	frame0_xxh3_128	frame1_xxh3_128
+inter_t1_k11_rgb8_temp_sub	misa77,Zstd	0,23	Rgb	U8	35	13	false	false	2039	84a68ff6dad112232e60ffff469fe50f	de1a318d24ee816143186a79e6220599
+inter_t1_k11_gray8_temp_sub	misa77,Zstd	0,23	Gray	U8	35	13	false	false	810	a4a57c72f083dcbd6dc6075edb7d40a6	5b695aa2a9e98e83dce246a7c3b72cc5
+inter_t1_k11_scalar_u8_temp_sub	misa77,Zstd	0,23	Scalar	U8	35	13	false	false	802	a6ba1ae0b9ab5354f3bc7634cc7107d4	cc03750d69970426e1fef7f9d504e9dc
+inter_t1_k11_rgb16_temp_sub	misa77,Zstd	0,23	Rgb	U16	35	13	false	false	3872	5f32b481d28d5afb1ba589b084d8dee0	a91d3aedf6b48fdfdd5d0a6ab2058bf8
+inter_t1_k11_scalar_f16_temp_sub	misa77,Zstd	0,23	Scalar	F16	35	13	false	false	1440	4b8e1bb6461fe9c6a3874364df9f071f	947ee2d20d07a3a28df7595e043ac1f3
+inter_t1_k12_rgb8_sg_planar	misa77,Zstd	0,24	Rgb	U8	35	13	false	false	2125	6a9c5b84bd5fe4b5b6bd1237c8e1b39b	330be58936b0686af9cce06991532adf
+inter_t1_k12_rgba8_sg_planar	misa77,Zstd	0,24	Rgba	U8	35	13	false	false	2795	78a67a2fd0c1739e85a26ca1bdc9d1af	ca5e0bc756dbed6af2ef5e11cc7fcd61
+inter_t1_k13_gray8_span8_up	misa77,Zstd	0,25	Gray	U8	35	13	false	false	706	011ea47bd95241a10e2ddd0e37a96393	76bae9d7700415673cd68813212540ec
+inter_t1_k14_gray8_span8_delta	misa77,Zstd	0,26	Gray	U8	35	13	false	false	712	011ea47bd95241a10e2ddd0e37a96393	b4c0e2f78a6f5f415741cbde5828ba0d
+inter_t1_k13_scalar_u8_span8_up	misa77,Zstd	0,25	Scalar	U8	35	13	false	false	706	995d1df083e4caf9fd39709b87cc2710	cc5f04d5482dae553533c2155f3eebcf
+inter_t1_k14_scalar_u8_span8_delta	misa77,Zstd	0,26	Scalar	U8	35	13	false	false	712	995d1df083e4caf9fd39709b87cc2710	638f24ba656e0a5aa41ace3465d76681
+inter_t1_k13_rgb8_span8_up	misa77,Zstd	0,25	Rgb	U8	35	13	false	false	1797	654acb54105ee18609aac715bd9a9349	5632cecc69e5dad288f66e99ad737c4c
+inter_t1_k14_rgb8_span8_delta	misa77,Zstd	0,26	Rgb	U8	35	13	false	false	1743	654acb54105ee18609aac715bd9a9349	007a011df3b49411e1d238c202814de4
+inter_t1_k13_rgba8_span8_up	misa77,Zstd	0,25	Rgba	U8	35	13	false	false	2341	1dc534dc4f7e47a69ebe37619006c5c6	bcc506d2c2a2b00787fd4f3c3c34220a
+inter_t1_k14_rgba8_span8_delta	misa77,Zstd	0,26	Rgba	U8	35	13	false	false	2259	1dc534dc4f7e47a69ebe37619006c5c6	877986146b0a94b4b3a5ed7d4cc88980
+inter_t2_f23_rgb8_misa	misa77	0,23	Rgb	U8	35	13	false	false	2278	b5f627951bc426822227b19bd78851a1	8cd9038a1544cb895271020851e2252b
+inter_t2_f23_scalar_u8_minlz	misa77,MinLZ	0,23	Scalar	U8	35	13	false	false	808	61ce2898f9fb3e56cad08375fb16b762	53a47ac27d5054d73c821e82099dcede
+inter_t2_f23_rgb16_misa	misa77	0,23	Rgb	U16	35	13	false	false	4246	983282b9113ffd6689276e1b4ed27a23	b73c560b669bc69d50b8fcfe7d6f2c90
+inter_t2_f23_rgba_f32_misa	misa77	0,23	Rgba	F32	35	13	true	false	10590	772d7b66bd19d507faaecad74bd99078	bd5abbe5db1b510baa725aeedb477847
+inter_t2_f24_rgb8_misa	misa77	0,24	Rgb	U8	35	13	false	false	2580	084973bd074833e65094d17f5b0380cc	a5b47820d9a2fb231ea69f9f45dff270
+inter_t2_f24_rgba8_minlz	misa77,MinLZ	0,24	Rgba	U8	35	13	false	false	2958	4ffd3f550573f4942b851607d797b5f7	1111d848e79388d469daad34913f31bb
+inter_t2_f25_gray8_misa	misa77	0,25	Gray	U8	35	13	false	false	719	b0a7b5a8a689bfc37122cecfb3faf9d2	a3bf704adbd36ccae38feda6c8661bb9
+inter_t2_f26_gray8_misa	misa77	0,26	Gray	U8	35	13	false	false	779	b0a7b5a8a689bfc37122cecfb3faf9d2	43fce36fe3aacb27a18bef3afd5d100e
+inter_t2_f25_scalar_u8_minlz	misa77,MinLZ	0,25	Scalar	U8	35	13	false	false	704	99a43a7928db380fc5574f09ce120680	be30d264e17bc23dbedc03aa80e91979
+inter_t2_f26_scalar_u8_minlz	misa77,MinLZ	0,26	Scalar	U8	35	13	false	false	719	99a43a7928db380fc5574f09ce120680	d3581eebfe3b1195b8707993d2ba6582
+inter_t2_f25_rgb8_misa	misa77	0,25	Rgb	U8	35	13	false	false	1822	fb118423bb1e1f0531755b6a2e3f8818	83e60c0fbe7835c9dabe6fe769383df1
+inter_t2_f26_rgb8_misa	misa77	0,26	Rgb	U8	35	13	false	false	1913	fb118423bb1e1f0531755b6a2e3f8818	918350537a3f30be5779c428f03aea4a
+inter_t2_f25_rgba8_minlz	misa77,MinLZ	0,25	Rgba	U8	35	13	false	false	2359	b2136d342ca2226edaf950e48d539115	e276d5487f63c6b288933f06a5541617
+inter_t2_f26_rgba8_minlz	misa77,MinLZ	0,26	Rgba	U8	35	13	false	false	2274	b2136d342ca2226edaf950e48d539115	01b541a4d6cce5ed0b0494a3b1d673da
+inter_t2_f25_all_kept_rows_scalar_u8	misa77	0,25	Scalar	U8	19	11	false	false	356	e6789f6eb4cbee60fc12d7c241744471	e6789f6eb4cbee60fc12d7c241744471
+inter_hyb_t1_t2_multigroup_rgb8	misa77,Zstd,MinLZ	0,23,25,24,26	Rgb	U8	70	48	false	true	14890	4d79c219ae9e5e37deaf36c1eaff6057	f1592d94f9c946610263a13421416f09
+inter_t1_k11_grayalpha8_temp_sub	Zstd	0,23	GrayAlpha	U8	35	13	false	false	1092	636124490d6103bb5bfb9a5929b9495c	92fd1508227d847f746506b270ccd28d
+inter_t1_k11_rgb_f32_temp_sub	Zstd	0,23	Rgb	F32	19	11	true	false	2831	030ae9826f4598956ec3ef2e5c054f85	51a17eb1ae65a30e5da956f64af7c2c6
+inter_t1_k13_gray16_span8_up	Zstd	0,25	Gray	U16	35	13	false	false	1196	86eb4055b8e7d67f65fdf16c26f3d42f	fbcf60b8a78d462f8c644a7fea0401fa
+inter_t1_k14_grayalpha8_span8_delta	Zstd	0,26	GrayAlpha	U8	35	13	false	false	1141	19b2131b21f6a57f0cf6bbbde4e06079	a645be3d6184936cb8d3e198728f9669
+inter_t1_k13_scalar_u32_span8_up	Zstd	0,25	Scalar	U32	35	13	true	false	2089	3bf1f49d5f109699d97c642200c6db22	7b3a7d47234040d2ff36d014ef62e575
+inter_t2_f25_grayalpha8_span8_up	misa77	0,25	GrayAlpha	U8	35	13	false	false	1406	8be1f4267fe79e87087cac7c168423bf	de727ee7809e9023fd6efb19e7396797
+inter_t2_f26_gray16_span8_delta	misa77	0,26	Gray	U16	35	13	false	false	1347	cc35f2a836d9230d80d011a09f975804	e846e195f1ac36eb3c5d30e0fb1e2644
+inter_t2_f25_scalar_f32_span8_up	misa77	0,25	Scalar	F32	35	13	true	false	2378	4bcdfa2e0957a5714026021f6642b3ef	e4865f39aeee70621f7ce92821817817
+inter_t2_f26_scalar_u32_span8_delta	misa77	0,26	Scalar	U32	35	13	true	false	2266	56945f003a13523a433b1ceec2310a69	745e4ec761326c75c26338f5830eb4aa

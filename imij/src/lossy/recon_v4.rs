@@ -122,13 +122,11 @@ pub(crate) fn recon_block_row<const FMA: bool>(
     bx1: usize,
     dq: &[[f32; 64]; 3],
     aq: &[f32],
-    bias: Option<&[[[f32; 64]; 2]; 3]>,
     planes: &mut [f32],
     pw: usize,
     clear_q: bool,
 ) {
     let plo = _mm512_loadu_si512(&PERM_LO);
-    let (m1, p1) = (_mm512_set1_epi32(-1), _mm512_set1_epi32(1));
     let phi = _mm512_loadu_si512(&PERM_HI);
     let zero_blk = [0i32; 64];
     let (mut da, mut db) = ([0.0f32; 64], [0.0f32; 64]);
@@ -182,21 +180,6 @@ pub(crate) fn recon_block_row<const FMA: bool>(
                     _mm256_loadu_ps(fb),
                 );
                 let x = _mm512_cvtepi32_ps(i);
-                let x = match bias {
-                    // Lossy 0.4 bias: q - sign(q) * B, B by |q| = 1 or >= 2.
-                    Some(bt) => {
-                        let row = |t: &[f32; 64]| -> __m512 {
-                            let h: &[f32; 8] = t[y * 8..y * 8 + 8].try_into().unwrap();
-                            let h = _mm256_loadu_ps(h);
-                            _mm512_insertf32x8::<1>(_mm512_castps256_ps512(h), h)
-                        };
-                        let sg = _mm512_min_epi32(_mm512_max_epi32(i, m1), p1);
-                        let one = _mm512_cmpeq_epi32_mask(i, sg);
-                        let b = _mm512_mask_blend_ps(one, row(&bt[ch][1]), row(&bt[ch][0]));
-                        _mm512_sub_ps(x, _mm512_mul_ps(_mm512_cvtepi32_ps(sg), b))
-                    }
-                    None => x,
-                };
                 _mm512_mul_ps(x, d)
             });
             if clear_q {

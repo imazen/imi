@@ -1,14 +1,10 @@
 // `fast_lz_group` target: one `Feature::FastLz` group payload
-// (`filter u8 · codec u8 · stream`) through `imij::__fuzz::FastLzGroup`,
+// (`filter:5 | method:3 · stream`) through `imij::__fuzz::FastLzGroup`,
 // structure-aware.
 //
 // Input: `w0 w1 · rows · format · filter · codec · flags · nmut · nmut × (pos u24le · op u8) · body`
-// - geometry: width 1..=600, rows 1..=64, format one of all 8 channel layouts ×
-//   11 sample types, a filter id 0..=22 (0 raw, 1..=6 ordered 8/16-bit,
-//   7..=12 planar 8/16-bit, 13..=14 polymorphic wide ordered/planar,
-//   15..=17 polymorphic Zstd survivors, 18 per-plane planar predictor,
-//   19..=20 study candidates raw-planes/opaque-RGBA-RGB, 21 palette-rowmix,
-//   22 span8-skip, 23.. unassigned; biased toward the format's own) and a codec byte
+// - geometry, filter (0..22 intra, 23..26 inter, 27..31 reserved) and
+//   a harness codec index mapped to the wire method
 //   (mostly 0 misa77 / 1 MinLZ, sometimes another);
 // - `flags` bit 0 clear: `body` is the compressed stream itself;
 // - `flags` bit 0 set: `body` is cycled into the exact raw (filtered) group
@@ -122,12 +118,8 @@ pub const FORMATS: [(Channels, SampleType); 88] = [
 /// The ordered/natural filter id the encoder uses for a format.
 pub fn natural_filter(ch: Channels, st: SampleType) -> u8 {
     match (ch, st) {
-        (Channels::Rgb, SampleType::U8) => 1,
-        (Channels::Rgba, SampleType::U8) => 2,
-        (Channels::Gray, SampleType::U8) => 3,
-        (Channels::Rgb, SampleType::U16 | SampleType::F16) => 4,
-        (Channels::Rgba, SampleType::U16 | SampleType::F16) => 5,
-        (Channels::Gray, SampleType::U16 | SampleType::F16) => 6,
+        (Channels::Rgb | Channels::Rgba | Channels::Gray, SampleType::U8) => 1,
+        (Channels::Rgb | Channels::Rgba | Channels::Gray, SampleType::U16 | SampleType::F16) => 2,
         (
             _,
             SampleType::U8 | SampleType::U16 | SampleType::F16 | SampleType::I8 | SampleType::I16,
@@ -148,12 +140,8 @@ pub fn natural_filter(ch: Channels, st: SampleType) -> u8 {
 /// The planar per-row predictor filter id for a format.
 pub fn planar_filter(ch: Channels, st: SampleType) -> u8 {
     match (ch, st) {
-        (Channels::Rgb, SampleType::U8) => 7,
-        (Channels::Rgba, SampleType::U8) => 8,
-        (Channels::Gray, SampleType::U8) => 9,
-        (Channels::Rgb, SampleType::U16 | SampleType::F16) => 10,
-        (Channels::Rgba, SampleType::U16 | SampleType::F16) => 11,
-        (Channels::Gray, SampleType::U16 | SampleType::F16) => 12,
+        (Channels::Rgb | Channels::Rgba | Channels::Gray, SampleType::U8) => 3,
+        (Channels::Rgb | Channels::Rgba | Channels::Gray, SampleType::U16 | SampleType::F16) => 4,
         (
             _,
             SampleType::U8 | SampleType::U16 | SampleType::F16 | SampleType::I8 | SampleType::I16,
@@ -172,17 +160,26 @@ pub fn planar_filter(ch: Channels, st: SampleType) -> u8 {
 }
 
 pub fn is_planar_filter(filter: u8) -> bool {
-    (7..=12).contains(&filter) || filter == 14 || filter == 18
+    (3..=4).contains(&filter) || filter == 14 || filter == 18
 }
 
 /// Predictor-id streams in one planar filter group: one per channel for
-/// 8/16-bit planar filters (`7..=12`, `18`), one shared stream for wide-word.
+/// 8/16-bit planar filters (`3..=4`, `18`), one shared stream for wide-word.
 pub fn predictor_planes(filter: u8, ch: Channels) -> usize {
-    if (7..=12).contains(&filter) || filter == 18 {
+    if (3..=4).contains(&filter) || filter == 18 {
         ch.count()
     } else {
         1
     }
+}
+
+pub fn header(filter: u8, codec: u8) -> u8 {
+    let bits = match codec {
+        0 => 4,
+        1 => 3,
+        _ => 0,
+    };
+    bits | (filter << 3)
 }
 
 /// Whether the decoder admits `filter` for this format.
@@ -199,13 +196,13 @@ pub fn filter_valid(filter: u8, ch: Channels, st: SampleType) -> bool {
             | SampleType::F64
     );
     match filter {
-        0 => true,
-        1 | 7 | 17 => ch.count() == 3 && is_1b,
-        2 | 8 => ch.count() == 4 && is_1b,
-        3 | 9 => ch.count() == 1 && is_1b,
-        4 | 10 => ch.count() == 3 && is_2b,
-        5 | 11 => ch.count() == 4 && is_2b,
-        6 | 12 => ch.count() == 1 && is_2b,
+        0 | 11 => true,
+        1 | 3 => matches!(ch.count(), 1 | 3 | 4) && is_1b,
+        2 | 4 => matches!(ch.count(), 1 | 3 | 4) && is_2b,
+        5 | 7..=9 | 17 => ch.count() == 3 && is_1b,
+        6 => ch.count() >= 3 && is_1b,
+        10 => st.bytes() > 1,
+        12 => ch.count() >= 3 && is_2b,
         13 | 14 => is_wide,
         15 | 16 | 21 => matches!(ch.count(), 3 | 4) && is_1b,
         18 => is_1b || is_2b,
@@ -229,7 +226,9 @@ pub fn raw_group_len(g: &Geom, filter: u8) -> usize {
     let px = g.row_bytes() * g.rows;
     if is_planar_filter(filter) {
         px + (predictor_planes(filter, g.ch) * g.rows).div_ceil(4)
-    } else if matches!(filter, 15 | 16) {
+    } else if matches!(filter, 7..=9) {
+        px + g.rows.div_ceil(2)
+    } else if matches!(filter, 6 | 11 | 12 | 15 | 16) {
         px + g.rows.div_ceil(4)
     } else if filter == 17 {
         g.width * g.rows + 1 + 256 * 3
@@ -402,7 +401,8 @@ pub fn run_with(data: &[u8], compress: Compress<'_>, tiers: bool) {
         2 => natural_filter(ch, st),
         3 | 4 => 0,
         5 => 15 + ((data[4] >> 3) % 8), // 15..=22 polymorphic
-        _ => (data[4] >> 3) % 27,       // 0..=22 assigned, 23..=26 unassigned
+        6 => 5 + (data[4] >> 3) % 8,
+        _ => data[4] >> 3,
     };
     let codec = match data[5] % 8 {
         0..=2 => 0,
@@ -428,7 +428,7 @@ pub fn run_with(data: &[u8], compress: Compress<'_>, tiers: bool) {
         return;
     }
 
-    let mut group = vec![filter, codec];
+    let mut group = vec![header(filter, codec)];
     let mut raw = Vec::new();
     let mut forward_ok = false;
     let encoded = flags & 1 == 1;

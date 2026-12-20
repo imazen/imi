@@ -150,7 +150,7 @@ impl ImageDirectory {
         if views.is_empty() || views.len() > limits.max_views {
             return Err(Error::TooLarge);
         }
-        views.sort_unstable_by_key(|v| v.id);
+        crate::util_sort::sort_slice_by(&mut views, |a, b| a.id < b.id);
         let result = Self { original, views };
         result.validate_ids(limits)?;
         Ok(result)

@@ -29,7 +29,7 @@ The [`imij`](imij/README.md) codec writes experimental V4 `.imi` files.
 - **Bounded I/O.** Accept strided rows and write lossless groups incrementally. The bounded lossy writer uses a seekable source and caller-supplied scratch. [Streaming and bounded encoding](docs/STREAMING_AND_SETS.md)
 - **Sequences.** Store timed frames or mixed-format pages. Frames can use delta coding against an earlier decoded image. [Frames and pages](docs/FRAMES_AND_INTRA.md)
 - **Structured and scientific metadata.** Attach schema-labeled CBOR or JSON to images and sequence items. Record calibration, named axes, and coordinates for scientific samples and slices. [Structured data](docs/STRUCTURED_DATA.md) · [Scientific metadata](docs/SCIENCE_METADATA.md)
-- **Integrity checks.** Verify encoded objects and reconstructed pixels. Readers can select group and tile pixel checks independently. [Validation](docs/VALIDATION.md) · [V4 checks](SPEC_V4.md#62-counted-scoped-checks)
+- **Integrity checks.** Verify encoded objects and reconstructed pixels. Readers can select group and tile pixel checks independently. [Validation](docs/VALIDATION.md) · [V4 checks](docs/spec/scopes.md#62-counted-scoped-checks)
 
 ## Encode and decode in Rust
 
@@ -82,7 +82,7 @@ cargo run --locked --release -p imij --example validate -- image.imi validation.
 
 ## Read further
 
-- [V4 wire specification](SPEC_V4.md)
+- [Image and archive format guide](SPEC.md)
 - [V4 documentation guide](docs/START_HERE.md)
 - [Implementation and validation coverage](docs/V4_IMPLEMENTATION.md)
 - [Compatibility and historical archive](docs/archive/README.md)

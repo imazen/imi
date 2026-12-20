@@ -11,49 +11,19 @@
 ))]
 use archmage::prelude::*;
 
-/// Per-row filter modes for 2-bit and 4-bit row selectors.
+/// Only code 3 depends on the filter. It selects Gradient or MED.
 pub(crate) const ROW_NONE: u8 = 0;
 pub(super) const ROW_SUB: u8 = 1;
 pub(super) const ROW_UP: u8 = 2;
 pub(super) const ROW_GRAD: u8 = 3;
-pub(super) const ROW_PAETH: u8 = 4;
-pub(super) const ROW_MED: u8 = 5;
-pub(super) const ROW_AVG: u8 = 6;
-
-#[inline(always)]
-pub(super) fn paeth_u8(a: u8, b: u8, c: u8) -> u8 {
-    let a = i32::from(a);
-    let b = i32::from(b);
-    let c = i32::from(c);
-    let p = a + b - c;
-    let pa = (p - a).abs();
-    let pb = (p - b).abs();
-    let pc = (p - c).abs();
-    if pa <= pb && pa <= pc {
-        a as u8
-    } else if pb <= pc {
-        b as u8
-    } else {
-        c as u8
-    }
-}
+pub(super) const ROW_MED: u8 = 3;
 
 #[inline(always)]
 pub(super) fn med_u8(a: u8, b: u8, c: u8) -> u8 {
     let lo = a.min(b);
     let hi = a.max(b);
-    if c >= hi {
-        lo
-    } else if c <= lo {
-        hi
-    } else {
-        a.wrapping_add(b).wrapping_sub(c)
-    }
-}
-
-#[inline(always)]
-pub(super) fn avg_u8(a: u8, b: u8) -> u8 {
-    ((u16::from(a) + u16::from(b)) >> 1) as u8
+    // Clipping the upper-left neighbor before subtracting keeps MED branchless.
+    a.wrapping_add(b).wrapping_sub(c.max(lo).min(hi))
 }
 
 /// Per-row filter modes for sorted palette index streams.
@@ -591,11 +561,10 @@ pub(crate) fn packed_rowmix_row(
     }
 }
 
-/// Reconstruct one 3-plane row supporting all 7 predictors (`None/Sub/Up/Grad/Paeth/MED/Avg`).
+/// Reconstruct one 3-plane row with MED for code 3.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn rowmix6_3plane(
+pub(super) fn med_3plane(
     mode: u8,
-    sg: bool,
     s0: &[u8],
     s1: &[u8],
     s2: &[u8],
@@ -604,27 +573,23 @@ pub(super) fn rowmix6_3plane(
     prev2: &mut [u8],
     dst: &mut [u8],
 ) {
-    if mode <= ROW_GRAD {
-        rowmix_3plane(mode, sg, true, s0, s1, s2, prev0, prev1, prev2, dst);
+    if mode != ROW_MED {
+        rowmix_3plane(mode, true, true, s0, s1, s2, prev0, prev1, prev2, dst);
         return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if let Some(t) = X64V3Token::summon() {
+        return med_planes_v3(t, [s0, s1, s2], [prev0, prev1, prev2], dst);
     }
     let (mut w0, mut w1, mut w2) = (0u8, 0u8, 0u8);
     let (mut nw0, mut nw1, mut nw2) = (0u8, 0u8, 0u8);
     for (i, d) in dst.as_chunks_mut::<3>().0.iter_mut().enumerate() {
         let (n0, n1, n2) = (prev0[i], prev1[i], prev2[i]);
-        let (p0, p1, p2) = match mode {
-            ROW_PAETH => (
-                paeth_u8(w0, n0, nw0),
-                paeth_u8(w1, n1, nw1),
-                paeth_u8(w2, n2, nw2),
-            ),
-            ROW_MED => (
-                med_u8(w0, n0, nw0),
-                med_u8(w1, n1, nw1),
-                med_u8(w2, n2, nw2),
-            ),
-            _ => (avg_u8(w0, n0), avg_u8(w1, n1), avg_u8(w2, n2)),
-        };
+        let (p0, p1, p2) = (
+            med_u8(w0, n0, nw0),
+            med_u8(w1, n1, nw1),
+            med_u8(w2, n2, nw2),
+        );
         let v0 = s0[i].wrapping_add(p0);
         let v1 = s1[i].wrapping_add(p1);
         let v2 = s2[i].wrapping_add(p2);
@@ -637,19 +602,15 @@ pub(super) fn rowmix6_3plane(
         prev0[i] = v0;
         prev1[i] = v1;
         prev2[i] = v2;
-        *d = if sg {
-            [v1.wrapping_add(v0), v0, v2.wrapping_add(v0)]
-        } else {
-            [v0, v1, v2]
-        };
+        *d = [v1.wrapping_add(v0), v0, v2.wrapping_add(v0)];
     }
 }
 
-/// Reconstruct one packed RGB (`bpp = 3`) row supporting all 7 predictors (`None..Avg`).
-pub(super) fn packed_rowmix6_rgb(mode: u8, sg: bool, src: &[u8], prev: &mut [u8], dst: &mut [u8]) {
-    if mode <= ROW_GRAD {
-        packed_rowmix_row(mode, 3, sg, src, prev, dst);
-        return;
+/// Reconstruct one packed RGB (`bpp = 3`) row with MED for code 3.
+pub(super) fn packed_med_rgb(sg: bool, src: &[u8], prev: &mut [u8], dst: &mut [u8]) {
+    #[cfg(target_arch = "x86_64")]
+    if let Some(t) = X64V3Token::summon() {
+        return med_rgb_v3(t, sg, src, prev, dst);
     }
     let mut w = [0u8; 3];
     let mut nw = [0u8; 3];
@@ -661,19 +622,11 @@ pub(super) fn packed_rowmix6_rgb(mode: u8, sg: bool, src: &[u8], prev: &mut [u8]
         .zip(dst.as_chunks_mut::<3>().0.iter_mut())
     {
         let n = *p;
-        let pred = match mode {
-            ROW_PAETH => [
-                paeth_u8(w[0], n[0], nw[0]),
-                paeth_u8(w[1], n[1], nw[1]),
-                paeth_u8(w[2], n[2], nw[2]),
-            ],
-            ROW_MED => [
-                med_u8(w[0], n[0], nw[0]),
-                med_u8(w[1], n[1], nw[1]),
-                med_u8(w[2], n[2], nw[2]),
-            ],
-            _ => [avg_u8(w[0], n[0]), avg_u8(w[1], n[1]), avg_u8(w[2], n[2])],
-        };
+        let pred = [
+            med_u8(w[0], n[0], nw[0]),
+            med_u8(w[1], n[1], nw[1]),
+            med_u8(w[2], n[2], nw[2]),
+        ];
         let v = [
             s[0].wrapping_add(pred[0]),
             s[1].wrapping_add(pred[1]),
@@ -718,4 +671,55 @@ pub(crate) fn expand_rgb_to_rgba255_inplace(row: &mut [u8], width: usize) {
         row[d + 2] = b;
         row[d + 3] = 255;
     }
+}
+
+/// Join most-significant-byte-first planes into a native-endian row.
+/// Plane pitch is either a row or the full group. Leave other layouts
+/// untouched for the caller's general loop.
+#[inline(never)]
+pub(super) fn merge_words(
+    data: &[u8],
+    width: usize,
+    pitch: usize,
+    nch: usize,
+    sb: usize,
+    sg: bool,
+    dst: &mut [u8],
+) -> bool {
+    let plane = |n: usize| &data[n * pitch..][..width];
+    if nch == 1 && sb == 4 {
+        let mut p = [plane(0), plane(1), plane(2), plane(3)];
+        if cfg!(target_endian = "little") {
+            p.reverse();
+        }
+        crate::v4::fast_lz::packed::interleave4_u8_row(p[0], p[1], p[2], p[3], dst);
+        return true;
+    }
+    if nch != 3 || sb != 2 {
+        return false;
+    }
+    let p = [plane(0), plane(1), plane(2), plane(3), plane(4), plane(5)];
+    #[cfg(target_arch = "x86_64")]
+    let start = if let Some(t) = X64V3Token::summon() {
+        rgb_words(t, p, sg, dst);
+        width / 16 * 16
+    } else {
+        0
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    let start = 0;
+    for x in start..width {
+        let get = |i: usize| u16::from_be_bytes([p[i][x], p[i + 3][x]]);
+        let (a, b, c) = (get(0), get(1), get(2));
+        let [r, g, b] = if sg {
+            [b.wrapping_add(a), a, c.wrapping_add(a)]
+        } else {
+            [a, b, c]
+        };
+        let row = &mut dst[6 * x..][..6];
+        row[..2].copy_from_slice(&r.to_ne_bytes());
+        row[2..4].copy_from_slice(&g.to_ne_bytes());
+        row[4..].copy_from_slice(&b.to_ne_bytes());
+    }
+    true
 }

@@ -9,6 +9,15 @@ pub use imij::GainMapMetadata
 pub use imij::SizeReport
 pub use imij::encode_huffman
 pub use imij::encode_report
+pub mod imij::byte_pack
+pub struct imij::byte_pack::MinlzPacker
+impl imij::byte_pack::MinlzPacker
+pub fn imij::byte_pack::MinlzPacker::pack(&mut self, &[u8]) -> core::result::Result<core::option::Option<alloc::vec::Vec<u8>>, whereat::at::At<imij::Error>>
+pub struct imij::byte_pack::MinlzUnpacker
+impl imij::byte_pack::MinlzUnpacker
+pub fn imij::byte_pack::MinlzUnpacker::new() -> Self
+pub fn imij::byte_pack::MinlzUnpacker::unpack(&mut self, &[u8], usize) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<imij::Error>>
+pub fn imij::byte_pack::unpack_minlz(&[u8], usize) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<imij::Error>>
 pub mod imij::codec
 #[non_exhaustive] pub enum imij::codec::DecodeError
 pub imij::codec::DecodeError::Codec(imij::Error)
@@ -1656,7 +1665,6 @@ pub imij::Feature::PixelModels = 21
 pub imij::Feature::Planar = 38
 pub imij::Feature::QuickBitSmarts = 23
 pub imij::Feature::QuickPixels = 22
-pub imij::Feature::ReconBias = 9
 pub imij::Feature::Samples32 = 15
 pub imij::Feature::SeedBank1 = 0
 pub imij::Feature::SeedBankIds = 28

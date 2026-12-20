@@ -152,64 +152,6 @@ pub(super) fn read_explicit(p: &mut ByteReader<'_>) -> Result<[[f32; 64]; 3], Er
     Ok(t)
 }
 
-/// groups, 0 one for all channels, 1 luma and chroma, 2 one per channel;
-/// bit 2: two frequency bands, then a byte k in 2..=63, the high band's
-/// first zigzag index; bits 3-7 zero), then per group and band the i8
-/// biases for |q| = 1 and |q| >= 2, in 1/256 of a step.
-#[cfg(feature = "encode")]
-pub(super) fn write_bias(out: &mut Vec<u8>, b: &ReconBias) {
-    let two = b.k < 64 && b.b.iter().any(|c| c[0] != c[1]);
-    let groups = if b.b[0] == b.b[1] && b.b[1] == b.b[2] {
-        0
-    } else if b.b[1] == b.b[2] {
-        1
-    } else {
-        2
-    };
-    out.push(groups | (two as u8) << 2);
-    if two {
-        out.push(b.k);
-    }
-    let chans: &[usize] = [&[0][..], &[0, 1], &[0, 1, 2]][groups as usize];
-    for &c in chans {
-        for band in 0..1 + two as usize {
-            out.extend(b.b[c][band].map(|v| v as u8));
-        }
-    }
-}
-
-pub(super) fn read_bias(p: &mut ByteReader<'_>) -> Result<ReconBias, Error> {
-    let h = p.u8()?;
-    let groups = h & 3;
-    if groups == 3 || h >> 3 != 0 {
-        return Err(Error::Corrupt("reconstruction bias header"));
-    }
-    let two = h & 4 != 0;
-    let k = if two {
-        let k = p.u8()?;
-        if !(2..=63).contains(&k) {
-            return Err(Error::Corrupt("reconstruction bias band"));
-        }
-        k
-    } else {
-        64
-    };
-    let mut b = [[[0i8; 2]; 2]; 3];
-    let chans: &[usize] = [&[0][..], &[0, 1], &[0, 1, 2]][groups as usize];
-    for &c in chans {
-        for band in 0..1 + two as usize {
-            b[c][band] = [p.u8()? as i8, p.u8()? as i8];
-        }
-        if !two {
-            b[c][1] = b[c][0];
-        }
-    }
-    for c in chans.len()..3 {
-        b[c] = b[c - 1];
-    }
-    Ok(ReconBias { k, b })
-}
-
 /// Signalled color transform (Lossy 0.4, head record 17): the transform id,
 /// then an explicit 3x4 f32 decode matrix for id 63.
 #[cfg(feature = "encode")]

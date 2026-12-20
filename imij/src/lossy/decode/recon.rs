@@ -476,7 +476,6 @@ pub(in crate::lossy) fn recon_stripe_split_fused(
                     n_blk,
                     p.dq,
                     aqr_chunk,
-                    p.bias.as_deref(),
                     planes,
                     ps,
                     simd::Small::NONE,
@@ -906,7 +905,6 @@ pub(in crate::lossy) fn recon_stripe_mode<const BOUNDED: bool>(
                     bx1,
                     p.dq,
                     aqr,
-                    p.bias.as_deref(),
                     planes,
                     ps,
                     simd::Small::NONE,
@@ -938,42 +936,16 @@ pub(in crate::lossy) fn recon_stripe_mode<const BOUNDED: bool>(
                         let l = p.layouts[ch].layout(modes.get(b) & (1 << ch) != 0);
                         if l == subblock::Layout::FULL8 {
                             let dqs = aq_dequant(&p.dq[ch], aqr.get(bx).copied());
-                            match &p.bias {
-                                // Lossy 0.4: (q - sign(q) * B) * step.
-                                Some(bt) => {
-                                    for i in 0..64 {
-                                        let s = qq[i].clamp(-1, 1);
-                                        let b = bt[ch][(qq[i] != s) as usize][i];
-                                        blk[i] = (qq[i] as f32 - s as f32 * b) * dqs[i];
-                                    }
-                                }
-                                None => {
-                                    for i in 0..64 {
-                                        blk[i] = qq[i] as f32 * dqs[i];
-                                    }
-                                }
+                            for i in 0..64 {
+                                blk[i] = qq[i] as f32 * dqs[i];
                             }
                             dct::idct8x8(&mut blk);
                         } else {
                             let split = (modes.get(b) & (1 << ch) != 0) as usize;
                             let steps = &p.layout_steps[ch][split];
                             let aq = aqr.get(bx).copied().unwrap_or(1.0);
-                            match &p.bias {
-                                // Lossy 0.4: (q - sign(q) * B) * step.
-                                Some(bt) => {
-                                    for i in 0..64 {
-                                        let s = qq[i].clamp(-1, 1);
-                                        let b = bt[ch][(qq[i] != s) as usize][i];
-                                        blk[i] = (qq[i] as f32 - s as f32 * b)
-                                            * (steps[i] * if i == 0 { 1.0 } else { aq });
-                                    }
-                                }
-                                None => {
-                                    for i in 0..64 {
-                                        blk[i] = qq[i] as f32
-                                            * (steps[i] * if i == 0 { 1.0 } else { aq });
-                                    }
-                                }
+                            for i in 0..64 {
+                                blk[i] = qq[i] as f32 * (steps[i] * if i == 0 { 1.0 } else { aq });
                             }
                             blk = l.inverse(&blk);
                         }

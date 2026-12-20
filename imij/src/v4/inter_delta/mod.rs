@@ -1,19 +1,18 @@
-//! Shared in-place inter-frame temporal-delta transforms for V4 Tag 1 (Zstd)
-//! and Tag 2 (Fast LZ) dependent frames.
+//! Shared in-place inter-frame temporal-delta transforms for dependent V4 frames.
 //!
 //! All four transforms operate directly in place on `output` (which already
 //! holds the previous frame's reference pixels for the group rectangle) with
 //! zero row scratch, zero unsafe code (`#![forbid(unsafe_code)]`), and
 //! `#![no_std]` + `alloc` compatibility:
 //!
-//! 1. `TempSub` (T2 = 23, T1 = 11): byte-wise wrapping temporal subtract across
+//! 1. `TempSub` (filter 23): byte-wise wrapping temporal subtract across
 //!    all admitted `Channels × SampleType` formats.
-//! 2. `TempSubSgPlanar` (T2 = 24, T1 = 12): temporal subtract + planar
+//! 2. `TempSubSgPlanar` (filter 24): temporal subtract + planar
 //!    SubGreen `[dG][dR-dG][dB-dG]([dA])` for `RGB8` / `RGBA8`.
-//! 3. `TempSpan8Up` (T2 = 25, T1 = 13): whole-row and 8-pixel-span temporal
+//! 3. `TempSpan8Up` (filter 25): whole-row and 8-pixel-span temporal
 //!    skip + solid + `COPY_UP1` + literal for `Gray8` / `Scalar U8` / `RGB8` /
 //!    `RGBA8` (`ch ∈ {1, 3, 4}`).
-//! 4. `TempSpan8Delta` (T2 = 26, T1 = 14): whole-row and 8-pixel-span temporal
+//! 4. `TempSpan8Delta` (filter 26): whole-row and 8-pixel-span temporal
 //!    skip + solid + byte-wise `DELTA_PREV` + literal for `Gray8` / `Scalar U8`
 //!    / `RGB8` / `RGBA8` (`ch ∈ {1, 3, 4}`).
 
@@ -45,14 +44,15 @@ pub(super) const OP_SOLID: u8 = 1;
 pub(super) const OP_UP_OR_DELTA: u8 = 2;
 pub(super) const OP_LITERAL: u8 = 3;
 
-/// Whether `(channels, sample)` is admitted by `TempSubSgPlanar` (T2 = 24, T1 = 12):
+/// Whether `(channels, sample)` is admitted by `TempSubSgPlanar` (filter 24):
 /// any 3- or 4-channel 1-byte sample format (`U8`, plus `I8` under `extended`).
+#[cfg(feature = "encode")]
 pub(crate) const fn supports_temp_sub_sg_planar(channels: Channels, sample: SampleType) -> bool {
     matches!(channels.count(), 3 | 4) && super::zstd_filter::is_1b_sample(sample)
 }
 
 /// Whether `(channels, sample)` is admitted by `TempSpan8Up` / `TempSpan8Delta`
-/// (T2 = 25..=26, T1 = 13..=14): any admitted `CH_ALL × S_FAST_LZ` format with
+/// (filters 25 and 26): any admitted `CH_ALL × S_FAST_LZ` format with
 /// `bpp = channels.count() * sample.bytes() ∈ {1, 2, 3, 4}`.
 pub(crate) const fn supports_temp_span8(channels: Channels, sample: SampleType) -> bool {
     let sample_ok = match sample {
@@ -293,7 +293,7 @@ pub(crate) fn probe_inter_frame(
 }
 
 // =============================================================================
-// 1. TempSub (Tag 2 = 23, Tag 1 = 11) — All Channels × SampleType
+// 1. TempSub (filter 23) — All Channels × SampleType
 // =============================================================================
 
 #[cfg(feature = "encode")]
@@ -352,7 +352,7 @@ pub(crate) fn inverse_temp_sub(
 }
 
 // =============================================================================
-// 2. TempSubSgPlanar (Tag 2 = 24, Tag 1 = 12) — RGB8 / RGBA8
+// 2. TempSubSgPlanar (filter 24) — RGB8 / RGBA8
 // =============================================================================
 
 #[cfg(feature = "encode")]

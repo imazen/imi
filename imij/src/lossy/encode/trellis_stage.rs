@@ -123,7 +123,6 @@ pub(super) fn run_trellis_and_rdoq(
     resolved: &ResolvedTrellis,
     trellis_aq: &[f32],
     open_lambda_map: &[f32],
-    trellis_bias: Option<&[[[f32; 64]; 2]; 3]>,
     rdoq_dc: Option<bool>,
     pulse: &dyn Pulse,
 ) -> Result<(Vec<StripeCoefs>, Option<Vec<StripeCoefs>>), Error> {
@@ -187,7 +186,6 @@ pub(super) fn run_trellis_and_rdoq(
             t,
             trellis_aq,
             open_lambda_map,
-            trellis_bias,
             resolved.tier_huf
                 || (cfg.decode_speed.is_none()
                     && cfg.entropy == LossyEntropy::SplitHuf
@@ -215,7 +213,6 @@ pub(super) fn run_trellis_and_rdoq(
                 t,
                 trellis_aq,
                 open_lambda_map,
-                trellis_bias,
                 true,
                 pulse,
             )?;

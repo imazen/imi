@@ -206,7 +206,11 @@ impl Coverage {
                 order.push((span.start, group, i));
             }
         }
-        order.sort_unstable();
+        let mut perm = Vec::new();
+        perm.try_reserve_exact(count).map_err(|_| Error::TooLarge)?;
+        perm.extend(0..count);
+        crate::util_sort::sort_usize_by(&mut perm, &mut |a, b| order[a].cmp(&order[b]));
+        crate::util_sort::apply_permutation(&mut order, &mut perm);
         let mut rectangles = Vec::new();
         rectangles
             .try_reserve_exact(count)

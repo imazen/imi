@@ -19,7 +19,7 @@ indexed-append group writers.
 Existing worker/geometry/checksum settings apply. The switch does not change
 generic effort or the adaptive encoder's defaults.
 
-[Feature 23 and the byte-plane grammar](../SPEC.md#2131-exact-bit-smart-quick-units)
+[Feature 23 and the byte-plane grammar](spec/special.md#2131-exact-bit-smart-quick-units)
 ensure unsupported decoders refuse the header before reconstruction. Plane
 state is independent per unit. Cheap and packet policies retain ordinary
 raw/packet fallback; they add analysis even where it finds no size reduction.

@@ -158,7 +158,7 @@ impl PyramidLevel {
                     keys.push(self.tile_key(tx, ty).map_err(crate::SetError::into_io)?);
                 }
             }
-            keys.sort_unstable();
+            crate::wire::sort_slice_by(&mut keys, |a, b| a < b);
             Ok(keys)
         })
     }
@@ -197,7 +197,7 @@ impl PyramidCatalog {
                 prev_id = Some(level.level_id);
                 bounds.push(level.key_bounds().map_err(crate::SetError::into_io)?);
             }
-            bounds.sort_unstable_by_key(|&(start, _)| start);
+            crate::wire::sort_slice_by(&mut bounds, |a, b| a.0 < b.0);
             for pair in bounds.windows(2) {
                 if pair[0].1 >= pair[1].0 {
                     return Err(bad("overlapping pyramid level key domains"));

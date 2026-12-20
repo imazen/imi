@@ -201,7 +201,9 @@ pub(crate) fn unit_palette(slots: &[&[u32]], w: usize, u: &Unit) -> Option<(Vec<
         }
     }
     let mut order: Vec<usize> = (0..T).filter(|&h| count[h] > 0).collect();
-    order.sort_unstable_by_key(|&h| (core::cmp::Reverse(count[h]), keys[h]));
+    crate::util_sort::sort_usize_by(&mut order, &mut |a, b| {
+        count[b].cmp(&count[a]).then_with(|| keys[a].cmp(&keys[b]))
+    });
     let mut idx_of = vec![0u8; T];
     for (i, &h) in order.iter().enumerate() {
         idx_of[h] = i as u8;
@@ -245,7 +247,14 @@ pub(crate) fn local_entries(entries: &[u64], idx: &mut [u8]) -> Option<Vec<u64>>
     if used.len() > 2 {
         return None;
     }
-    used.sort_unstable_by_key(|&i| (core::cmp::Reverse(count[i]), entries[i]));
+    if used.len() == 2
+        && count[used[1]]
+            .cmp(&count[used[0]])
+            .then_with(|| entries[used[0]].cmp(&entries[used[1]]))
+            == core::cmp::Ordering::Greater
+    {
+        used.swap(0, 1);
+    }
     let mut map = [0u8; 256];
     for (j, &i) in used.iter().enumerate() {
         map[i] = j as u8;
@@ -500,7 +509,9 @@ pub(crate) fn select_shared_palette(
         }
         // Up to 24 largest distinct units as greedy seeds.
         let mut order: Vec<usize> = (0..n).collect();
-        order.sort_unstable_by_key(|&i| (core::cmp::Reverse(lens[i]), i));
+        crate::util_sort::sort_usize_by(&mut order, &mut |a, b| {
+            lens[b].cmp(&lens[a]).then_with(|| a.cmp(&b))
+        });
         let mut seeds: Vec<usize> = Vec::with_capacity(24);
         for i in order {
             if seeds.len() >= 24 {
@@ -651,7 +662,11 @@ pub(crate) fn select_shared_palette(
         }
     }
     let mut rank: Vec<usize> = (0..best_colors.len()).collect();
-    rank.sort_unstable_by_key(|&pos| (core::cmp::Reverse(px_counts[pos]), dict[best_colors[pos]]));
+    crate::util_sort::sort_usize_by(&mut rank, &mut |a, b| {
+        px_counts[b]
+            .cmp(&px_counts[a])
+            .then_with(|| dict[best_colors[a]].cmp(&dict[best_colors[b]]))
+    });
     let shared: Vec<u64> = rank.iter().map(|&pos| dict[best_colors[pos]]).collect();
     let mut cid_to_shared = vec![0u8; num_colors];
     for (si, &pos) in rank.iter().enumerate() {
@@ -725,7 +740,9 @@ pub(crate) fn reorder_by_escapes(
         if let Some(entries) = own.as_mut() {
             let n = *n;
             let mut order: Vec<usize> = (1..n).collect();
-            order.sort_unstable_by_key(|&i| (core::cmp::Reverse(esc[i]), i));
+            crate::util_sort::sort_usize_by(&mut order, &mut |a, b| {
+                esc[b].cmp(&esc[a]).then_with(|| a.cmp(&b))
+            });
             if order.iter().enumerate().any(|(j, &i)| i != j + 1) {
                 let old = entries.clone();
                 let mut remap = [0u8; 256];
@@ -751,7 +768,9 @@ pub(crate) fn reorder_by_escapes(
     {
         let n = sh.len();
         let mut order: Vec<usize> = (1..n).collect();
-        order.sort_unstable_by_key(|&i| (core::cmp::Reverse(shared_esc[i]), i));
+        crate::util_sort::sort_usize_by(&mut order, &mut |a, b| {
+            shared_esc[b].cmp(&shared_esc[a]).then_with(|| a.cmp(&b))
+        });
         if order.iter().enumerate().any(|(j, &i)| i != j + 1) {
             let old = sh.clone();
             let mut remap = [0u8; 256];

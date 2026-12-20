@@ -13,8 +13,7 @@
 //! * **Quantization.** Slot (v, u) takes the 8x8 step of its physical
 //!   frequency: `T[v & 6][u & 6]`, the Haar slots `T[v][u]` ([`steps4`]).
 //!   One step costs the same error energy as in an 8x8 block (orthonormal
-//!   transforms). The AC multiplier (AQ) scales every slot but the DC; the
-//!   reconstruction bias does not apply.
+//!   transforms). The AC multiplier (AQ) scales every slot but the DC.
 //! * **Inverse** ([`inverse_ref`], normative): the Haar butterflies, then a
 //!   4-point pass down every tile column, then along every tile row; each
 //!   pass `e0 = v0 + v2, e1 = v0 - v2, o0 = v1 + v3 T, o1 = v1 T - v3`,
@@ -463,7 +462,7 @@ mod kernel_tests {
     }
 
     /// The block-row kernel (8x8 and 4x4 planes mixed at random, flat and
-    /// dense blocks, AQ, the reconstruction bias on 8x8 planes) equals the
+    /// dense blocks, AQ) equals the
     /// scalar references bit for bit on the dispatched tier, AVX2 (on
     /// AVX-512 hosts) and the scalar instantiation; zeroes the coefficients.
     #[test]
@@ -510,13 +509,6 @@ mod kernel_tests {
                     .map(|_| (32 + xorshift(&mut seed) % 96) as f32 / 64.0)
                     .collect()
             };
-            let bias_t: [[[f32; 64]; 2]; 3] = core::array::from_fn(|_| {
-                [
-                    core::array::from_fn(|i| if i == 0 { 0.0 } else { 0.1 }),
-                    core::array::from_fn(|i| if i == 0 { 0.0 } else { 0.05 }),
-                ]
-            });
-            let bias = (trial % 3 == 0).then_some(&bias_t);
             let pw = bw * 8 + 16;
             // The scalar references.
             let mut want = alloc::vec![0.0f32; NCH * 8 * pw];
@@ -526,13 +518,7 @@ mod kernel_tests {
                     let u = &q[(b * NCH + ch) * 64..][..64];
                     let four = split[b] >> ch & 1 != 0;
                     let d = super::super::aq_dequant(if four { &dq4[ch] } else { &dq8[ch] }, m);
-                    let mut x: [f32; 64] = core::array::from_fn(|i| match bias {
-                        Some(bt) if !four => {
-                            let s = u[i].clamp(-1, 1);
-                            (u[i] as f32 - s as f32 * bt[ch][(u[i] != s) as usize][i]) * d[i]
-                        }
-                        _ => u[i] as f32 * d[i],
-                    });
+                    let mut x: [f32; 64] = core::array::from_fn(|i| u[i] as f32 * d[i]);
                     if eobs[b * NCH + ch] == 0 {
                         x = [u[0] as f32 * d[0]; 64];
                     } else if four {
@@ -556,17 +542,17 @@ mod kernel_tests {
                 let mut got = alloc::vec![f32::NAN; NCH * 8 * pw];
                 match tier {
                     0 => recon_block_row(
-                        &mut qq, &eobs, 0, bw, 0, bw, &dq8, &aq, bias, &mut got, pw, small, true,
+                        &mut qq, &eobs, 0, bw, 0, bw, &dq8, &aq, &mut got, pw, small, true,
                     ),
                     1 => {
                         // AVX2 on AVX-512 hosts (`IMIJ_NO_AVX512` is a process
                         // switch; the scalar instantiation stands in elsewhere).
                         super::super::simd::recon_block_row_tier(
-                            1, &mut qq, &eobs, 0, bw, 0, bw, &dq8, &aq, bias, &mut got, pw, small,
+                            1, &mut qq, &eobs, 0, bw, 0, bw, &dq8, &aq, &mut got, pw, small,
                         )
                     }
                     _ => super::super::simd::recon_block_row_tier(
-                        2, &mut qq, &eobs, 0, bw, 0, bw, &dq8, &aq, bias, &mut got, pw, small,
+                        2, &mut qq, &eobs, 0, bw, 0, bw, &dq8, &aq, &mut got, pw, small,
                     ),
                 }
                 assert!(

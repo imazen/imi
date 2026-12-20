@@ -12,7 +12,6 @@ pub(super) struct Parameters {
     pub scale: [f32; 3],
     pub dq: [[f32; 64]; 3],
     pub steps: [[f32; 64]; 3],
-    pub bias: Option<Box<[[[f32; 64]; 2]; 3]>>,
     pub transform: Option<Box<[[f32; 4]; 3]>>,
     pub xfer16: Option<(Vec<f32>, f32)>,
     pub merged: Option<Box<superblock::Tables>>,
@@ -334,7 +333,6 @@ fn parameters<C: Fn() -> bool + Sync>(
         let mut r = ByteReader::new(bytes);
         let feature = match id {
             H_EXPLICIT => Some(crate::Feature::ExplicitTables),
-            H_BIAS => Some(crate::Feature::ReconBias),
             H_TRANSFORM => Some(crate::Feature::ColorTransform),
             // These meanings were replaced by mandatory V4 setup fields.
             1 | 3 | 9 | 10 | 11 | 12 | 21 | 23 | 27 | 37 | 39 | 41 | 43 | 45 => {
@@ -353,7 +351,6 @@ fn parameters<C: Fn() -> bool + Sync>(
                 }
                 qp.explicit = Some(envelope::read_explicit(&mut r)?);
             }
-            H_BIAS => qp.bias = Some(envelope::read_bias(&mut r)?),
             H_TRANSFORM => qp.transform = Some(envelope::read_transform(&mut r)?),
             _ => return Ok(()),
         }
@@ -400,10 +397,6 @@ fn parameters<C: Fn() -> bool + Sync>(
         scale,
         dq: steps.map(|s| dct::dequant_factors(&s)),
         steps,
-        bias: qp
-            .bias
-            .filter(|b| !b.is_zero())
-            .map(|b| Box::new(b.tables())),
         transform: qp.transform.and_then(|t| t.decode()).map(Box::new),
         xfer16,
         merged: declared

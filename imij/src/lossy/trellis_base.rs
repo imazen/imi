@@ -222,7 +222,7 @@ impl BaseTrellis {
     fn coupled(&self, aq: f32) -> Self {
         let mut adj = aq * self.aq_coupling;
         if self.aq_clamp > 0.0 {
-            adj = adj.clamp(-self.aq_clamp, self.aq_clamp);
+            adj = adj.max(-self.aq_clamp).min(self.aq_clamp);
         }
         Self {
             lambda_log_scale1: (self.lambda_log_scale1 + adj).max(0.0),

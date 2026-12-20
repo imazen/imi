@@ -542,7 +542,7 @@ Keep both the alignment constraint and the byte cost in the candidate decision.
 
 ## Publication and containers
 
-[SPEC1.4](../../SPEC.md#14-file-checksum-csum) permits a streaming checksum table
+[SPEC1.4](../spec/integrity.md#14-file-checksum-csum) permits a streaming checksum table
 after DATA. Current provisional rows and validated completion must remain
 distinct. A per-band hash in the delivery binding can provide an earlier
 transport-integrity boundary; it does not replace native final validation.

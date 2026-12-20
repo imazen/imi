@@ -172,41 +172,6 @@ pub fn generate(dir: &Path) {
             let mut cfg = imij::ImiEncoderConfig::lossy(q).with_decode_speed(DecodeSpeed::Compact);
             cfg = cfg.tune_lossy(|t| t.lab_mut().switches.superblocks = Some(true));
             save(&mut f, format!("sb-exact-z{i}-q{q}"), &info, &page, &cfg, 7);
-            // A reconstruction bias (Lossy 0.4) beside merges: 8x8 blocks
-            // take it, merged blocks do not (SPEC 2.9).
-            for (e, entropy) in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf]
-                .into_iter()
-                .enumerate()
-            {
-                let mut cfg = imij::ImiEncoderConfig::lossy(q)
-                    .tune_lossy(|t| {
-                        t.set_color(if e == 0 {
-                            LossyColor::Xyb
-                        } else {
-                            LossyColor::YCoCg
-                        })
-                    })
-                    .tune_lossy(|t| t.set_entropy(entropy));
-                cfg = cfg.tune_lossy(|t| t.lab_mut().switches.superblocks = Some(true));
-                cfg = cfg.tune_lossy(|t| {
-                    t.lab_mut().switches.recon_bias = Some(imij::ReconBias {
-                        k: 10,
-                        b: [
-                            [[64, 48], [32, 16]],
-                            [[48, 32], [24, 12]],
-                            [[-24, 8], [16, -8]],
-                        ],
-                    })
-                });
-                save(
-                    &mut f,
-                    format!("sb-bias-z{i}-e{e}-q{q}"),
-                    &info,
-                    &px,
-                    &cfg,
-                    7,
-                );
-            }
         }
     }
     eprintln!("superblock fixtures: {total}, merged per shape mask {merged:?}");

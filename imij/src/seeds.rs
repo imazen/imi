@@ -478,9 +478,28 @@ impl KindSeeds {
 
 /// Bank 1 (trained 2026-10-07; benchmarks/entropy_seeds_2026-10-07).
 const BANK1_BYTES: &[u8] = include_bytes!("seeds/bank1.bin");
-// Decodes every seed at compile time: long, by design.
+const BANK1_COSTS_LEN: usize = costs::len(BANK1_BYTES);
+
+#[cfg(not(feature = "std"))]
+// Decodes every seed at compile time when `std::sync::OnceLock` is unavailable.
 #[allow(long_running_const_eval)]
-static BANK1_COSTS: [u8; costs::len(BANK1_BYTES)] = costs::table(BANK1_BYTES);
+static BANK1_COSTS: [u8; BANK1_COSTS_LEN] = costs::table(BANK1_BYTES);
+
+#[cfg(feature = "std")]
+fn bank1_costs() -> &'static [u8] {
+    static BANK1_COSTS: std::sync::OnceLock<alloc::boxed::Box<[u8]>> = std::sync::OnceLock::new();
+    BANK1_COSTS.get_or_init(|| {
+        let mut out = alloc::vec![costs::ABSENT; BANK1_COSTS_LEN];
+        costs::fill(BANK1_BYTES, &mut out);
+        out.into_boxed_slice()
+    })
+}
+
+#[cfg(not(feature = "std"))]
+fn bank1_costs() -> &'static [u8] {
+    &BANK1_COSTS
+}
+
 static BANK1: Bank = Bank {
     id: 1,
     header_id: 1,
@@ -492,7 +511,7 @@ static BANK1: Bank = Bank {
 /// table.
 fn bank_costs(id: u64) -> &'static [u8] {
     match id {
-        1 => &BANK1_COSTS,
+        1 => bank1_costs(),
         #[cfg(all(feature = "lab", feature = "std"))]
         _ => lab_banks::BANKS.get(id).map_or(&[], |b| b.1),
         #[cfg(not(all(feature = "lab", feature = "std")))]

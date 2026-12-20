@@ -94,7 +94,7 @@ pub(super) fn inverse_row32_scalar(
         }
         let u = unordered32(v, sample);
         let off = i * 4;
-        dst[off..off + 4].copy_from_slice(&u.to_le_bytes());
+        dst[off..off + 4].copy_from_slice(&u.to_ne_bytes());
         c += 1;
         if c == ch {
             c = 0;
@@ -138,7 +138,7 @@ pub(super) fn inverse_row64_scalar(
         }
         let u = unordered64(v, sample);
         let off = i * 8;
-        dst[off..off + 8].copy_from_slice(&u.to_le_bytes());
+        dst[off..off + 8].copy_from_slice(&u.to_ne_bytes());
         c += 1;
         if c == ch {
             c = 0;

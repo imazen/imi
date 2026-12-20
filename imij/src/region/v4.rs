@@ -254,7 +254,7 @@ impl<R: ReadAt> Reader<R> {
                 tiles.push((layout.tile_ordinal(id)?, id));
             }
         }
-        tiles.sort_unstable();
+        crate::util_sort::sort_slice_by(&mut tiles, |a, b| a < b);
         Ok((crop, tiles, memory.retain()?))
     }
     pub fn ranges(&mut self, rect: Rect) -> Result<Vec<core::ops::Range<u64>>, Error> {
@@ -280,7 +280,7 @@ impl<R: ReadAt> Reader<R> {
         // unloaded ones conservatively; decode itself fetches selected models.
         let _dependencies = self.file.dependency_ranges(&mut ranges, session)?;
         let _checksums = self.file.checksum_ranges(&mut ranges, session)?;
-        ranges.sort_unstable_by_key(|r| r.start);
+        crate::util_sort::sort_slice_by(&mut ranges, |a, b| a.start < b.start);
         let _merged_memory = session
             .v4_working(ranges.len() as u128 * size_of::<core::ops::Range<u64>>() as u128)?;
         let mut merged: Vec<core::ops::Range<u64>> = Vec::new();

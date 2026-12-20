@@ -389,7 +389,6 @@ pub(crate) fn kernel_bench(
                 blocks,
                 &dq8,
                 &[],
-                None,
                 planes,
                 pw,
                 simd::Small::NONE,
@@ -404,7 +403,6 @@ pub(crate) fn kernel_bench(
                 blocks,
                 &dq8,
                 &[],
-                None,
                 planes,
                 pw,
                 simd::Small {

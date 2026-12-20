@@ -556,7 +556,7 @@ prototype. See the [native decode measurements](#joint-settings-native-decode).
 
 ### Joint settings native decode
 
-The [V4 joint form](../../SPEC_V4.md#31-joint-partition-and-44-range-form)
+The [V4 joint form](../spec/settings.md#31-joint-partition-and-44-range-form)
 is emitted when ordinary image defaults apply, the resolved plans are
 ordinary 8×8 or four 4×4 transforms, numeric AQ is inherited, and the
 complete joint prefix is smaller than the existing sparse or partition-range
