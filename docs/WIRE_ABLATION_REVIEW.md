@@ -18,7 +18,7 @@ runnable witnesses, paired WASM timings, and native 1/2/4/8-thread measurements
 | Sparse wide-digest suffix table for `IMIJSEQ` | **Reject** | One dependent range at 80 ms RTT and 25 Mbit/s costs ~250 KB equivalent transfer latency vs 10–31 µs for an extra 32 or 96 inline row bytes. Keep fixed-stride 96/128/192 B rows. |
 | Factor portable 32-bit + near-lossless 16-bit recon, `SPAN8_SKIP`, `planar_pred`, heapsorts, float clamps, lazy `BANK1_COSTS`, `huf_channel_norm` | **Adopt** | Saves −336.3 KB raw / −40.5 KB Brotli in `core-dec` and −580.4 KB raw / −86.6 KB Brotli in `core-codec` (cumulative through W1b); speeds WASM HDR/RGB/UI decode by 2–16%; removes 49.3 KB raw / 12.9 KB Brotli of `core::slice::sort` from shipped browser `imij-web`. |
 | Dynamic `pred` in lossless 16-bit `recon_portable::go16::<1\|3, false>` on `wasm32` | **Reject** | Saved only −15.6 KB raw / −1.3 KB Brotli (−0.31%) while slowing `d-hdr` by +1.73% (IQR `[+1.04%, +2.20%]`) and `d-rgb` by +1.57% (IQR `[+1.13%, +2.43%]`). Keep lossless `go16` const-specialized over `P`. |
-| `-Zlocation-detail=file` on nightly WASM builds | **Opt-in** | Saves −40.0 KB raw / −8.9 KB Brotli in `core-dec` and −101.2 KB raw / −26.1 KB Brotli in `core-codec` while preserving all 101 `/imij/*.rs` source paths and `whereat` traces, at the cost of dropping line/column numbers (`:0:0`). Exposed as opt-in `IMIJ_WASM_LOCATION_DETAIL=file` in `tools/imij-wasm/web/scripts/build-wasm.sh`. |
+| `-Zlocation-detail=file` on nightly WASM builds | **Reject** | Saved −40.0 KB raw / −8.9 KB Brotli in `core-dec` and −101.2 KB raw / −26.1 KB Brotli in `core-codec` while keeping remapped `/imij/*.rs` paths, but drops line/column numbers (`:0:0`), which are required for `whereat` and panic diagnostics. Not enabled; full `file:line:col` locations are retained. |
 
 ## Image records
 
@@ -134,12 +134,12 @@ and `wasm-opt -O3` (with `--no-inline=*::parsed_into* --no-inline=*::go16*`):
 | Baseline (`8b5444ef`) | `core-dec` | 1,809,650 | 1,659,400 | 148,053 | 611,318 | 473,173 |
 | Factoring (`506d79d8`) | `core-dec` | 1,524,523 | 1,377,626 | 144,727 | 559,583 | 434,500 |
 | + W1–W5 (`ec1ac670`) | `core-dec` | 1,512,972 | 1,366,220 | 144,603 | 557,591 | 432,701 |
-| + `LOC_DETAIL=file` (opt-in) | `core-dec` | 1,472,937 | 1,356,269 | 114,520 | 544,067 | 423,817 |
+| + `LOC_DETAIL=file` (rejected ablation) | `core-dec` | 1,472,937 | 1,356,269 | 114,520 | 544,067 | 423,817 |
 | Baseline (`8b5444ef`) | `core-codec` | 4,158,032 | 3,806,849 | 347,556 | 1,429,527 | 1,088,033 |
 | Factoring (`s1`) | `core-codec` | 3,631,251 | 3,375,985 | 251,635 | 1,326,796 | 1,008,138 |
 | + W1 (`ReconBias`) | `core-codec` | 3,617,195 | 3,361,634 | 251,935 | 1,321,229 | 1,004,349 |
 | + `huf_channel_norm` dedup | `core-codec` | 3,577,603 | 3,322,049 | 251,935 | 1,316,442 | 1,001,463 |
-| + `LOC_DETAIL=file` (opt-in) | `core-codec` | 3,476,431 | 3,300,984 | 171,835 | 1,279,334 | 975,335 |
+| + `LOC_DETAIL=file` (rejected ablation) | `core-codec` | 3,476,431 | 3,300,984 | 171,835 | 1,279,334 | 975,335 |
 | Shipped browser (`imij-web` `full+simd`) | before region/set sort pass | 2,532,928 | 2,340,815 | 185,931 | 965,871 | 697,145 |
 | Shipped browser (`imij-web` `full+simd`) | after `sort_slice_by` pass | 2,483,648 | 2,291,504 | 185,968 | 945,050 | 684,292 |
 
