@@ -38,6 +38,39 @@ fn heapsort_by<T: Copy>(s: &mut [T], cmp: &mut dyn FnMut(T, T) -> Ordering) {
     }
 }
 
+/// In-place `O(n log n)` unstable heapsort over an arbitrary slice using a
+/// plain comparator function pointer (one compact instantiation per `T`, never
+/// multiplied across enclosing generic `ReadAt` or closure types).
+#[inline(never)]
+pub(crate) fn sort_slice_by<T>(s: &mut [T], less: fn(&T, &T) -> bool) {
+    let n = s.len();
+    if n <= 1 {
+        return;
+    }
+    let sift_down = |s: &mut [T], mut root: usize, end: usize| loop {
+        let mut child = root * 2 + 1;
+        if child >= end {
+            break;
+        }
+        if child + 1 < end && less(&s[child], &s[child + 1]) {
+            child += 1;
+        }
+        if less(&s[root], &s[child]) {
+            s.swap(root, child);
+            root = child;
+        } else {
+            break;
+        }
+    };
+    for start in (0..n / 2).rev() {
+        sift_down(s, start, n);
+    }
+    for end in (1..n).rev() {
+        s.swap(0, end);
+        sift_down(s, 0, end);
+    }
+}
+
 /// In-place `O(n log n)` sort over `usize` indices using a dynamic comparator.
 #[inline(never)]
 pub(crate) fn sort_usize_by(s: &mut [usize], cmp: &mut dyn FnMut(usize, usize) -> Ordering) {
@@ -129,6 +162,17 @@ mod tests {
             sort_usize_by(&mut perm, &mut |a, b| items[a].0.cmp(&items[b].0));
             apply_permutation(&mut items, &mut perm);
             assert_eq!(items, want, "perm n={n}");
+
+            let mut slice_got: Vec<(u64, usize)> = keys
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(i, k)| (k, i))
+                .collect();
+            let mut slice_want = slice_got.clone();
+            sort_slice_by(&mut slice_got, |a, b| a < b);
+            slice_want.sort_unstable();
+            assert_eq!(slice_got, slice_want, "sort_slice_by n={n}");
         }
     }
 }

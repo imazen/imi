@@ -606,7 +606,7 @@ impl<S: ReadAt> Reader<S> {
                 want.push((node.offset, end));
             }
         }
-        want.sort_unstable();
+        sort_slice_by(&mut want, |a, b| a < b);
         let mut runs: Vec<(u64, u64)> = reserved(want.len())?;
         for (offset, end) in want {
             match runs.last_mut() {

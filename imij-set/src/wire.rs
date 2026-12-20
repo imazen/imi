@@ -16,6 +16,38 @@ pub(crate) fn bad(message: &'static str) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, message)
 }
 
+/// Compact `O(n log n)` unstable heapsort over an arbitrary slice without
+/// monomorphizing `core::slice::sort` quicksort/smallsort per call site.
+#[inline(never)]
+pub(crate) fn sort_slice_by<T>(s: &mut [T], less: fn(&T, &T) -> bool) {
+    let n = s.len();
+    if n <= 1 {
+        return;
+    }
+    let sift_down = |s: &mut [T], mut root: usize, end: usize| loop {
+        let mut child = root * 2 + 1;
+        if child >= end {
+            break;
+        }
+        if child + 1 < end && less(&s[child], &s[child + 1]) {
+            child += 1;
+        }
+        if less(&s[root], &s[child]) {
+            s.swap(root, child);
+            root = child;
+        } else {
+            break;
+        }
+    };
+    for start in (0..n / 2).rev() {
+        sift_down(s, start, n);
+    }
+    for end in (1..n).rev() {
+        s.swap(0, end);
+        sift_down(s, 0, end);
+    }
+}
+
 pub(crate) const SLOT: usize = Digest::MAX_WIDTH;
 
 pub(crate) fn digest_slot(digest: Digest) -> [u8; SLOT] {

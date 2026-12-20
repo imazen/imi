@@ -98,8 +98,8 @@ class SpecPage(unittest.TestCase):
             self.assertEqual(page.linked_diagrams, page.diagrams)
             for diagram in (
                 "Independent byte pack", "Packed page · kind 8",
-                "Lossy defaults and reconstruction bias", "Spatial tile · one stored range",
-                "Branch descriptor · cumulative suffix",
+                "Lossy setup records and dequantization", "Spatial tile · one stored range",
+                "Branch descriptor · kind 6",
                 "Filter 8 · four rows in 0xE4",
                 "Sequence seek · independent fixed-stride records",
             ):

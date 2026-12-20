@@ -44,6 +44,13 @@ fi
 REPO=$(cd "$WEB/../../.." && pwd)
 SYSROOT=$(rustc +"$NIGHTLY" --print sysroot)
 REMAP="--remap-path-prefix=$REPO=/imij --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$SYSROOT=/rust"
+# Optional file-only Rust locations (keeps all remapped paths and whereat traces,
+# drops line/column numbers; saves ~40 KB raw / ~8.9 KB Brotli in core-dec and
+# ~101 KB raw / ~26.1 KB Brotli in core-codec).
+LOC_DETAIL=""
+if [ "${IMIJ_WASM_LOCATION_DETAIL:-}" = "file" ]; then
+  LOC_DETAIL="-Zlocation-detail=file"
+fi
 
 # The wasm-bindgen CLI must match the crate's pinned wasm-bindgen version exactly.
 want=$(sed -n 's/^wasm-bindgen = "=\([0-9.]*\)"/\1/p' "$CRATE/Cargo.toml")
@@ -67,7 +74,7 @@ for v in "${variants[@]}"; do
   case $v in relaxed|relaxed-threads|polyfill-relaxed|polyfill-anim-relaxed) relaxed=",+relaxed-simd" ;; esac
   case $v in
     simd|relaxed)
-      RUSTFLAGS="-Ctarget-feature=+simd128,+bulk-memory,+nontrapping-fptoint,+sign-ext,+mutable-globals$relaxed $REMAP" \
+      RUSTFLAGS="-Ctarget-feature=+simd128,+bulk-memory,+nontrapping-fptoint,+sign-ext,+mutable-globals$relaxed $LOC_DETAIL $REMAP" \
         nice -n 19 cargo +"$NIGHTLY" build --locked --timings -j "$JOBS" "${extra_features[@]}" --manifest-path "$CRATE/Cargo.toml" \
         --target wasm32-unknown-unknown --profile wasm-release --target-dir "$TARGET_DIR" \
         -Z build-std=panic_abort,std >&2
@@ -79,7 +86,7 @@ for v in "${variants[@]}"; do
       # wasm-bindgen-rayon's own spawner throws "could not be cloned" the moment
       # initThreadPool starts a child worker. The __wasm_init_tls exports are what
       # wasm-bindgen's thread-prep pass looks for in a -Z build-std artifact.
-      RUSTFLAGS="-Ctarget-feature=+simd128,+atomics,+bulk-memory,+mutable-globals,+nontrapping-fptoint,+sign-ext$relaxed -Clink-arg=--max-memory=2147483648 -Clink-arg=--shared-memory -Clink-arg=--import-memory -Clink-arg=--export=__wasm_init_tls -Clink-arg=--export=__tls_size -Clink-arg=--export=__tls_align -Clink-arg=--export=__tls_base $REMAP" \
+      RUSTFLAGS="-Ctarget-feature=+simd128,+atomics,+bulk-memory,+mutable-globals,+nontrapping-fptoint,+sign-ext$relaxed $LOC_DETAIL -Clink-arg=--max-memory=2147483648 -Clink-arg=--shared-memory -Clink-arg=--import-memory -Clink-arg=--export=__wasm_init_tls -Clink-arg=--export=__tls_size -Clink-arg=--export=__tls_align -Clink-arg=--export=__tls_base $REMAP" \
         nice -n 19 cargo +"$NIGHTLY" build --locked --timings -j "$JOBS" "${extra_features[@]}" --manifest-path "$CRATE/Cargo.toml" \
         --features threads --target wasm32-unknown-unknown --profile wasm-release \
         --target-dir "$TARGET_DIR" -Z build-std=panic_abort,std >&2

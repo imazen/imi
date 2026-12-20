@@ -142,7 +142,9 @@ pub(super) fn index<C: Fn() -> bool + Sync>(
         Ok(true)
     })?;
     session.adapter_work(models.len() as u128 * 64)?;
-    models.sort_unstable_by_key(|m| (m.entry.entry.role, m.entry.entry.id));
+    crate::util_sort::sort_slice_by(&mut models, |a, b| {
+        (a.entry.entry.role, a.entry.entry.id) < (b.entry.entry.role, b.entry.entry.id)
+    });
     Ok((models, next_models, memory.retain()?))
 }
 
@@ -481,7 +483,7 @@ impl<R: ReadAt> IndexedFile<R> {
             Ok(())
         })?;
         session.adapter_work(units.len() as u128 * 64)?;
-        units.sort_unstable_by_key(|u| (u.0, u.1));
+        crate::util_sort::sort_slice_by(&mut units, |a, b| (a.0, a.1) < (b.0, b.1));
         Ok(TilePlan {
             units,
             exact,

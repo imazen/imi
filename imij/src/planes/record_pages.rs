@@ -325,7 +325,7 @@ impl RecordPages {
                 .ok_or(Error::Corrupt("plane attachment bound length"))?;
             lengths.push((a.record, raw));
         }
-        lengths.sort_unstable_by_key(|v| v.0);
+        crate::util_sort::sort_slice_by(&mut lengths, |a, b| a.0 < b.0);
         let mut value = Self {
             packed_lengths,
             count,
