@@ -783,7 +783,6 @@ impl LossyUnit<'_> {
             xyb_power: p.parameters.xyb_power,
             inv_scale: p.parameters.scale.map(|s| 1.0 / s),
             dq: &p.parameters.dq,
-            bias: &p.parameters.bias,
             transform: &p.parameters.transform,
             layouts: [LossyChannelLayout::default(); 3],
             layout_steps: &EMPTY_LAYOUT_STEPS,
@@ -1168,12 +1167,7 @@ fn inverse_plane(
     } else if plan == 0 {
         let dq = aq_dequant(&p.parameters.dq[color], Some(aq));
         for i in 0..64 {
-            pixels[i] = if let Some(bias) = &p.parameters.bias {
-                let sign = q[i].clamp(-1, 1);
-                (q[i] as f32 - sign as f32 * bias[color][(q[i] != sign) as usize][i]) * dq[i]
-            } else {
-                q[i] as f32 * dq[i]
-            };
+            pixels[i] = q[i] as f32 * dq[i];
         }
         dct::idct8x8(&mut pixels);
     } else {
@@ -1183,13 +1177,7 @@ fn inverse_plane(
         }
         let steps = layout.steps(&p.parameters.steps[color]);
         for i in 0..64 {
-            let value = if let Some(bias) = &p.parameters.bias {
-                let sign = q[i].clamp(-1, 1);
-                q[i] as f32 - sign as f32 * bias[color][(q[i] != sign) as usize][i]
-            } else {
-                q[i] as f32
-            };
-            pixels[i] = value * (steps[i] * if i == 0 { 1.0 } else { aq });
+            pixels[i] = q[i] as f32 * (steps[i] * if i == 0 { 1.0 } else { aq });
         }
         pixels = layout.inverse(&pixels);
     }

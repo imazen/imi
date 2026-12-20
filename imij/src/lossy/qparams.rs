@@ -1,6 +1,6 @@
 //! Base quantization matrices and header quantization parameters (`QParams`).
 
-use super::{ColorTransform, LossyColor, MATRIX_EXPLICIT, ReconBias, transfer};
+use super::{ColorTransform, LossyColor, MATRIX_EXPLICIT, transfer};
 #[cfg(feature = "encode")]
 use crate::Error;
 
@@ -149,8 +149,6 @@ pub(in crate::lossy) struct QParams {
     pub(in crate::lossy) dc: [u8; 3],
     /// Lossy 0.4: the base tables of matrix [`MATRIX_EXPLICIT`], raster order.
     pub(in crate::lossy) explicit: Option<[[f32; 64]; 3]>,
-    /// Lossy 0.4: the reconstruction bias (`None` = reconstruct at q x step).
-    pub(in crate::lossy) bias: Option<ReconBias>,
     /// Lossy 0.4: a signalled linear color transform (`None` = the color's
     /// default transform: XYB or the YCoCg lifting).
     pub(in crate::lossy) transform: Option<ColorTransform>,
@@ -199,7 +197,6 @@ impl QParams {
             matrix,
             dc: default_dc_step(color),
             explicit: None,
-            bias: None,
             transform: None,
         }
     }

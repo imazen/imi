@@ -981,7 +981,6 @@ fn recon_unmerged_block<T: F32x8Convert>(
     px0: usize,
     dq8: &[[f32; 64]; 3],
     aqr: &[f32],
-    bias: Option<&[[[f32; 64]; 2]; 3]>,
     top: &mut [f32],
     stride: usize,
     small: super::super::simd::Small<'_>,
@@ -995,7 +994,6 @@ fn recon_unmerged_block<T: F32x8Convert>(
     let aqv = vf8::splat_t(token, a);
     let aqv0 = vf8::blend(k.m0, k.one, aqv);
     let off = (bx - px0) * 8;
-    let (m1, p1) = (vi8::splat_t(token, -1), vi8::splat_t(token, 1));
     for ch in 0..3 {
         let qb = &mut q[(b * 3 + ch) * 64..][..64];
         let eob = eobs[b * 3 + ch];
@@ -1047,59 +1045,27 @@ fn recon_unmerged_block<T: F32x8Convert>(
             continue;
         }
         let mut v = [k.z; 8];
-        if let Some(bt) = bias {
-            let bt = &bt[ch];
-            for y in 0..8 {
-                let qi: &[i32; 8] = qb[y * 8..y * 8 + 8].try_into().unwrap();
-                let dd: &[f32; 8] = dqc[y * 8..y * 8 + 8].try_into().unwrap();
-                let dv = if has_aq {
-                    vf8::load_t(token, dd) * if y == 0 { aqv0 } else { aqv }
-                } else {
-                    vf8::load_t(token, dd)
-                };
-                let b1: &[f32; 8] = bt[0][y * 8..y * 8 + 8].try_into().unwrap();
-                let b2: &[f32; 8] = bt[1][y * 8..y * 8 + 8].try_into().unwrap();
-                let qv = vi8::load_t(token, qi);
-                let sg = qv.clamp(m1, p1);
-                let bm = vf8::blend(
-                    qv.simd_eq(sg).bitcast_to_f32(),
-                    vf8::load_t(token, b1),
-                    vf8::load_t(token, b2),
-                );
-                let t = vf8::from_i32x8_t(token, qv) - vf8::from_i32x8_t(token, sg) * bm;
-                v[y] = t * dv;
-            }
-            if clear_q {
-                qb.fill(0);
-            }
-            pass8(k, &mut v);
-            vf8::transpose_8x8(&mut v);
-            pass8(k, &mut v);
-            vf8::transpose_8x8(&mut v);
-            store_tile8(top, ch, stride, off, &v);
-        } else {
-            let (er, ec) = super::unit_extent(t, mode, eob);
-            let er = (er as usize).max(1);
-            let ec = (ec as usize).max(1);
-            let (qrows, _) = qb[..er * 8].as_chunks::<8>();
-            let (drows, _) = dqc[..er * 8].as_chunks::<8>();
-            for y in 0..er {
-                let dv = if has_aq {
-                    vf8::load_t(token, &drows[y]) * if y == 0 { aqv0 } else { aqv }
-                } else {
-                    vf8::load_t(token, &drows[y])
-                };
-                v[y] = vf8::from_i32x8_t(token, vi8::load_t(token, &qrows[y])) * dv;
-            }
-            if clear_q {
-                qb[..er * 8].fill(0);
-            }
-            pass8_nz(k, &mut v, er);
-            vf8::transpose_8x8(&mut v);
-            pass8_nz(k, &mut v, ec);
-            vf8::transpose_8x8(&mut v);
-            store_tile8(top, ch, stride, off, &v);
+        let (er, ec) = super::unit_extent(t, mode, eob);
+        let er = (er as usize).max(1);
+        let ec = (ec as usize).max(1);
+        let (qrows, _) = qb[..er * 8].as_chunks::<8>();
+        let (drows, _) = dqc[..er * 8].as_chunks::<8>();
+        for y in 0..er {
+            let dv = if has_aq {
+                vf8::load_t(token, &drows[y]) * if y == 0 { aqv0 } else { aqv }
+            } else {
+                vf8::load_t(token, &drows[y])
+            };
+            v[y] = vf8::from_i32x8_t(token, vi8::load_t(token, &qrows[y])) * dv;
         }
+        if clear_q {
+            qb[..er * 8].fill(0);
+        }
+        pass8_nz(k, &mut v, er);
+        vf8::transpose_8x8(&mut v);
+        pass8_nz(k, &mut v, ec);
+        vf8::transpose_8x8(&mut v);
+        store_tile8(top, ch, stride, off, &v);
     }
 }
 
@@ -1113,7 +1079,6 @@ fn recon_unmerged_block<T: F32x8Convert>(
 fn recon_run_impl(
     token: Token,
     dq8: &[[f32; 64]; 3],
-    bias: Option<&[[[f32; 64]; 2]; 3]>,
     t: &Tables,
     mode: LossyEntropy,
     q: &mut [i32],
@@ -1140,8 +1105,8 @@ fn recon_run_impl(
     while x < bx1 {
         let Some(sh) = Shape::from_role(rl[x]) else {
             recon_unmerged_block::<Token>(
-                token, &k, &k4, t, mode, q, eobs, r, bw, x, px0, dq8, aqr, bias, top, stride,
-                small, clear_q,
+                token, &k, &k4, t, mode, q, eobs, r, bw, x, px0, dq8, aqr, top, stride, small,
+                clear_q,
             );
             if track_flat {
                 let b = (r * bw + x) * NCH;
@@ -1247,7 +1212,6 @@ fn recon_run_impl(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn recon_run(
     dq8: &[[f32; 64]; 3],
-    bias: Option<&[[[f32; 64]; 2]; 3]>,
     t: &Tables,
     mode: LossyEntropy,
     q: &mut [i32],
@@ -1268,7 +1232,6 @@ pub(crate) fn recon_run(
         return recon_run_impl_scalar(
             ScalarToken,
             dq8,
-            bias,
             t,
             mode,
             q,
@@ -1292,14 +1255,13 @@ pub(crate) fn recon_run(
         && let Some(tok) = archmage::X64V4Token::summon()
     {
         return recon_run_impl_v4(
-            tok, dq8, bias, t, mode, q, eobs, r, bw, bx0, bx1, px0, aqr, rl, top, bot, stride,
-            small, clear_q,
+            tok, dq8, t, mode, q, eobs, r, bw, bx0, bx1, px0, aqr, rl, top, bot, stride, small,
+            clear_q,
         );
     }
     incant!(
         recon_run_impl(
-            dq8, bias, t, mode, q, eobs, r, bw, bx0, bx1, px0, aqr, rl, top, bot, stride, small,
-            clear_q
+            dq8, t, mode, q, eobs, r, bw, bx0, bx1, px0, aqr, rl, top, bot, stride, small, clear_q
         ),
         [v3, neon, wasm128, scalar]
     )

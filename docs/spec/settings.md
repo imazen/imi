@@ -35,8 +35,9 @@ bit 2 floor:f32, bit 3 three color scales:f32, bit 4 three channel multipliers:f
 Bit 5 selects the sRGB XYB power reconstruction below and carries no value.
 Defaults, bounds, matrix code points and operation order follow [the quantization rules](transforms.md#28-lossy-quantization-and-matrix-5)
 and [LOSSY.md](../LOSSY.md). DC multipliers remain 1..255. Higher presence
-bits are Unsupported. Existing extension records 13, 15 and 17 retain explicit
-tables, reconstruction bias and color-transform meanings. There is no packed
+bits are Unsupported. Extension records 13 and 17 retain explicit
+tables and color-transform meanings; record 15 (`recon_bias`) is retired
+pre-freeze and fails closed with `Unsupported`. There is no packed
 seed field, global restart field or AC-table blob in this setup.
 
 #### sRGB XYB power reconstruction

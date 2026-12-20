@@ -84,23 +84,6 @@ fn main() {
             t.lab_mut().seed_bank = 0;
         });
     }
-    if let Ok(b) = std::env::var("YCOCGQ_BIAS") {
-        let parts: Vec<&str> = b.split(':').collect();
-        assert!(parts.len() == 3, "YCOCGQ_BIAS=K:B1:B2 or K:centroid");
-        let k: u8 = parts[0].parse().unwrap();
-        if parts[1] == "centroid" {
-            c = c.tune_lossy(|t| t.lab_mut().switches.recon_bias_centroid = Some(k));
-        } else {
-            let b1: i8 = parts[1].parse().unwrap();
-            let b2: i8 = parts[2].parse().unwrap();
-            c = c.tune_lossy(|t| {
-                t.lab_mut().switches.recon_bias = Some(imij::ReconBias {
-                    k,
-                    b: [[[b1, b2], [b1, b2]]; 3],
-                })
-            });
-        }
-    }
     if let Ok(t) = std::env::var("YCOCGQ_TRANSFORM") {
         c = c.tune_lossy(|tuning| {
             tuning.lab_mut().switches.color_transform = Some(match t.as_str() {

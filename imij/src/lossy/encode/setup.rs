@@ -50,7 +50,6 @@ pub(super) struct FrameSetup {
     pub u8_lin: [f32; 256],
     pub lut16: Vec<f32>,
     pub input_precision: Option<precision::Input>,
-    pub centroid_k: Option<u8>,
 }
 
 /// Validates input geometry, sample precision, and lossy config, resolving
@@ -148,12 +147,6 @@ pub(super) fn prepare_frame<'a>(
     {
         return Err(Error::Unsupported(
             "subblocks with lab LF prediction or RDOQ",
-        ));
-    }
-    #[cfg(feature = "lab")]
-    if cfg.lab.recon_bias_centroid.is_some() && layouts != [LossyChannelLayout::default(); 3] {
-        return Err(Error::Unsupported(
-            "the centroid reconstruction bias needs full 8x8 layouts",
         ));
     }
 
@@ -282,7 +275,6 @@ pub(super) fn prepare_frame<'a>(
             qp.explicit = Some(envelope::round_trip_explicit(**t)?);
             qp.matrix = MATRIX_EXPLICIT;
         }
-        qp.bias = cfg.lab.recon_bias.filter(|b| !b.is_zero());
         if qp.transform.is_none() {
             qp.transform = cfg.lab.color_transform;
         }
@@ -361,13 +353,6 @@ pub(super) fn prepare_frame<'a>(
             .then(|| core::array::from_fn(|c| (1u32 << info.channel_bits(ci[c]).unwrap()) - 1));
     let dering_cap = 2.0 * steps[0][0];
 
-    // LAB: per-image centroid reconstruction bias (Lossy 0.4). The stats
-    // ride along the pass-1 quantization, one accumulator per stripe.
-    #[cfg(feature = "lab")]
-    let centroid_k = cfg.lab.recon_bias_centroid;
-    #[cfg(not(feature = "lab"))]
-    let centroid_k: Option<u8> = None;
-
     let setup = FrameSetup {
         effort,
         plan,
@@ -400,7 +385,6 @@ pub(super) fn prepare_frame<'a>(
         u8_lin,
         lut16,
         input_precision,
-        centroid_k,
     };
     Ok((cfg, setup, previous))
 }
@@ -444,16 +428,6 @@ fn validate_lab_settings(
         && !t.valid()
     {
         return Err(Error::InvalidInput("invalid lab trellis settings"));
-    }
-    if cfg.lab.recon_bias.is_some() && cfg.lab.recon_bias_centroid.is_some() {
-        return Err(Error::InvalidInput(
-            "fixed and centroid reconstruction bias exclude each other",
-        ));
-    }
-    if let Some(k) = cfg.lab.recon_bias_centroid
-        && !(k == 64 || (2..=63).contains(&k))
-    {
-        return Err(Error::InvalidInput("invalid reconstruction bias band"));
     }
     Ok(())
 }

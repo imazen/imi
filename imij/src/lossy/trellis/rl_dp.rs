@@ -298,7 +298,7 @@ pub(super) fn channel(
 ) {
     incant!(
         channel_impl::<true, true>(
-            src, steps, ch, ref_eob, lookahead, prices, set, pw, None, cands, q, nz
+            src, steps, ch, ref_eob, lookahead, prices, set, pw, cands, q, nz
         ),
         [v3, neon, wasm128, scalar]
     )
@@ -322,14 +322,13 @@ pub(super) fn channel_impl<const REUSE: bool, const PRUNE: bool>(
     prices: &Prices,
     set: &LossyTrellis,
     pw: Powers,
-    bias: Option<&[[f32; 64]; 2]>,
     cands: &mut Cands,
     q: &mut [i32],
     nz: &mut u64,
 ) {
     incant!(
         channel_impl_norm::<REUSE, PRUNE>(
-            src, steps, ch, ref_eob, lookahead, prices, set, pw, None, 1.0, bias, cands, q, nz
+            src, steps, ch, ref_eob, lookahead, prices, set, pw, None, 1.0, cands, q, nz
         ) with token,
         [v3, neon, wasm128, scalar]
     )
@@ -349,7 +348,6 @@ fn channel_impl_norm<const REUSE: bool, const PRUNE: bool>(
     pw: Powers,
     norm_override: Option<f64>,
     lambda_mul: f64,
-    bias: Option<&[[f32; 64]; 2]>,
     cands: &mut Cands,
     q: &mut [i32],
     nz: &mut u64,
@@ -384,11 +382,7 @@ fn channel_impl_norm<const REUSE: bool, const PRUNE: bool>(
         let k = pos[i] as usize;
         let top = qn[k];
         let dist = |m: u32| {
-            let b = match bias {
-                Some(t) => t[(m >= 2) as usize][ZIGZAG[k] as usize] as f64,
-                None => 0.0,
-            };
-            let e = m as f64 - b - a[k];
+            let e = m as f64 - a[k];
             w * e * e
         };
         let top_cost = raw_bits(top) as f64 + dist(top);
@@ -638,7 +632,6 @@ pub(in crate::lossy) fn trellis_unit_rl(
             pw,
             norm_override,
             lambda_mul,
-            None,
             cands,
             q,
             nz,
@@ -665,12 +658,11 @@ pub(super) fn block<'a>(
     set: &LossyTrellis,
     lab: &Lab,
     pw: Powers,
-    bias: Option<&[[[f32; 64]; 2]; 3]>,
     cands: &mut Cands,
     cspw: Option<&[(LossyTrellis, Powers); NCH]>,
 ) -> Option<[(u32, [u8; PK_GROUPS]); NCH]> {
     incant!(
-        block_norm(sc, b, src, steps, rates, set, lab, pw, None, 1.0, bias, cands, cspw) with token,
+        block_norm(sc, b, src, steps, rates, set, lab, pw, None, 1.0, cands, cspw) with token,
         [v3, neon, wasm128, scalar]
     )
 }
@@ -689,7 +681,6 @@ pub(super) fn block_norm<'a>(
     pw: Powers,
     norm_override: Option<&[f64; NCH]>,
     lambda_mul: f64,
-    bias: Option<&[[[f32; 64]; 2]; 3]>,
     cands: &mut Cands,
     // Per-channel `for_channel`/`powers`, precomputed when `set` is
     // block-invariant (no AQ coupling).
@@ -753,7 +744,6 @@ pub(super) fn block_norm<'a>(
                         pw,
                         norm_override.map(|n| n[ch]),
                         lambda_mul,
-                        bias.map(|t| &t[ch])
                     ) with token,
                     [v3, neon, wasm128, scalar]
                 );
@@ -802,7 +792,6 @@ pub(super) fn block_norm<'a>(
                 pw,
                 norm_override.map(|n| n[ch]),
                 lambda_mul,
-                bias.map(|t| &t[ch]),
                 cands,
                 &mut sc.q[bc * 64..][..64],
                 &mut sc.nz[bc],
@@ -826,7 +815,6 @@ pub(super) fn dispatch_block_norm<'a>(
     pw: Powers,
     norm_override: Option<&[f64; NCH]>,
     lambda_mul: f64,
-    bias: Option<&[[[f32; 64]; 2]; 3]>,
     cands: &mut Cands,
     cspw: Option<&[(LossyTrellis, Powers); NCH]>,
 ) -> Option<[(u32, [u8; PK_GROUPS]); NCH]> {
@@ -842,7 +830,6 @@ pub(super) fn dispatch_block_norm<'a>(
             pw,
             norm_override,
             lambda_mul,
-            bias,
             cands,
             cspw
         ),

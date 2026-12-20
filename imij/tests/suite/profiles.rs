@@ -181,7 +181,6 @@ fn header_reports_the_declared_features() {
     for f in [
         Feature::DequantPresets,
         Feature::ExplicitTables,
-        Feature::ReconBias,
         Feature::ColorTransform,
         Feature::Superblocks,
         Feature::SmallTransforms,
@@ -192,12 +191,8 @@ fn header_reports_the_declared_features() {
         supported_features().contains(Feature::WideSamples),
         cfg!(feature = "extended")
     );
-    // Assigned bits are contiguous from 0; the first free bit and the top
-    // bit are unknown to this decoder.
-    let free = (0..64)
-        .map(|k| 1u64 << k)
-        .find(|&b| Features::from_bits(b).is_none())
-        .expect("a free feature bit");
-    assert!(Features::from_bits(free - 1).is_some());
+    // Retired bit 9, unassigned bit 18, and the top bit are unknown to this decoder.
+    assert_eq!(Features::from_bits(1 << 9), None);
+    assert_eq!(Features::from_bits(1 << 18), None);
     assert_eq!(Features::from_bits(1 << 63), None);
 }

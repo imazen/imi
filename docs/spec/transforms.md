@@ -163,8 +163,7 @@ DCs. The reference encoder uses superblocks in the Compact tier
 A merged block requires feature 12 (`superblocks`). Reject a merge without
 that feature as `Corrupt`. Both run-level and split-Huffman coding support
 merges. Use the [resolved partition and plane plans](settings.md#3-one-settings-grammar)
-to determine which parents merge. Reconstruction bias (record 15) applies
-only to ordinary 8×8 blocks. Dequantize merged blocks without that bias.
+to determine which parents merge.
 
 #### 2.9.1 Units and transform cells
 
@@ -267,9 +266,7 @@ nearest even, in the order written):
   `(v / 8) pw + u / 8`'s raster slot `8 (v % 8) + u % 8`, except that the quadrant origins `(8 py, 8 px)` of units `p > 0`
   take unit 0's raster slot `8 py + px` (unit `p`'s slot 0 holds its DC).
   Every AC slot of every parent is used exactly once. (`m = 1` leaves `D`
-  as it is.) The reconstruction bias of record 15 does not apply here: a
-  merged block's coefficients are exactly these, while the file's 8x8
-  blocks reconstruct at `(q - sign(q) B) * step` as usual.
+  as it is.)
 
 The reference encoder computes the orthonormal 2D DCT of the merged block
 and quantizes coefficient (v, u) with step `S[v][u]` times the multiplier;
@@ -372,8 +369,7 @@ plane's coefficients travel in the parent's 64-slot unit and DC.
 
 Splitting a plane into four 4×4 transforms requires feature 17
 (`small_transforms`). Reject a split without that feature as `Corrupt`.
-Both entropy coders support splits. Apply reconstruction bias only to
-ordinary 8×8 planes.
+Both entropy coders support splits.
 
 **2.11.1 The joint partition map.** Resolve the
 [plane plan](settings.md#3-one-settings-grammar) for each parent and color
@@ -412,9 +408,7 @@ input scales, 1/2 for even and `cos(pi/8) / sqrt 2` for odd frequencies, and
 the Haar's 1/2.) With an AC multiplier `m` (2.9.3's block multiplier; 1
 without AQ) the factor of every slot but 0 is `F[i] * m`. The dequantized
 coefficient is `X[i] = q[i] * F'[i]`, `q[i]` the quantized value (exact in
-f32) and `F'` the factor after the multiplier. The reconstruction bias of
-record 15 does not apply to 4x4 planes; the file's 8x8 planes reconstruct at
-`(q - sign(q) B) * step` as usual. `F[0]` equals the 8x8 block's DC factor
+f32) and `F'` the factor after the multiplier. `F[0]` equals the 8x8 block's DC factor
 `T[0] * (AAN[0] * AAN[0] * 0.125)`.
 
 **2.11.4 Inverse transform.** On `X[0..64]`:

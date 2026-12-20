@@ -134,7 +134,7 @@ fn encode_lossy_frame_target(
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
     pulse.check().map_err(|_| Error::Cancelled)?;
-    let (cfg, mut setup, previous) = setup::prepare_frame(pixels, stride, info, cfg, previous)?;
+    let (cfg, setup, previous) = setup::prepare_frame(pixels, stride, info, cfg, previous)?;
     let cfg: &LossyConfig = &cfg;
     let (trellis_aq, field_codes) = {
         let filler = setup::RowFiller::new(pixels, stride, &setup);
@@ -154,19 +154,15 @@ fn encode_lossy_frame_target(
         ],
     )
     .complete_with(|stages| {
-        let stripe_parts = stages.run(|pulse| {
+        let stripes = stages.run(|pulse| {
             let filler = setup::RowFiller::new(pixels, stride, &setup);
             pass1::quantize_pass1_stripes(
                 pixels, stride, previous, cfg, &setup, map, &filler, pulse,
             )
         })?;
-        // Reborrow `setup` mutably inside stage 2 for optional lab centroid
-        // reconstruction bias; `filler` is not used while `setup.qp.bias` is updated.
         let (stripes, exact, sb_on, open_lambda_map) = stages.run(|pulse| {
             pulse.check().map_err(|_| Error::Cancelled)?;
-            let (stripes, bias_stats): (Vec<StripeCoefs>, Vec<super::BiasSums>) =
-                stripe_parts.into_iter().unzip();
-            let stripes = pass1::apply_lab_post_pass1(stripes, bias_stats, cfg, &mut setup);
+            let stripes = pass1::apply_lab_post_pass1(stripes, cfg, &setup);
             let (stripes, exact) =
                 pass1::select_exact_blocks(stripes, pixels, stride, info, cfg, &setup)?;
             pulse.check().map_err(|_| Error::Cancelled)?;
@@ -183,7 +179,6 @@ fn encode_lossy_frame_target(
                 &setup.g,
                 setup.pw,
                 setup.xyb,
-                &setup.qp,
                 &setup.steps,
                 setup.round,
                 setup.layouts,
@@ -273,7 +268,6 @@ fn finish_lossy_frame_target(
     let stop = pulse.live();
     let nested = how_far::WithStop::borrowed(&how_far::NoPulse, &stop);
     let xyb = color == LossyColor::Xyb;
-    let trellis_bias = qp.bias.filter(|b| !b.is_zero()).map(|b| b.tables());
     let adaptive_mask = layout::adaptive_mask(&layouts);
     let aq_on = aq_on_cfg(cfg);
     // Column groups: the DC image's groups cover the same blocks.
@@ -462,7 +456,6 @@ fn finish_lossy_frame_target(
         &resolved,
         trellis_aq,
         open_lambda_map,
-        trellis_bias.as_ref(),
         rdoq_dc,
         pulse,
     )?;
@@ -636,10 +629,9 @@ pub(crate) fn encode_lossy_coefs_color(
         || cfg.rdoq_lambda != 0.0
         || cfg.trellis.is_some_and(|t| t.passes > 0)
         || cfg.lab.superblocks == Some(true)
-        || cfg.lab.recon_bias_centroid.is_some()
     {
         return Err(Error::Unsupported(
-            "coefficient input needs AQ, subblock layouts, trellis, RDOQ, LF prediction, exact blocks, superblocks, centroid bias and decoder-memory plans off",
+            "coefficient input needs AQ, subblock layouts, trellis, RDOQ, LF prediction, exact blocks, superblocks and decoder-memory plans off",
         ));
     }
     if info.width == 0 || info.height == 0 || info.checked_buffer_len().is_none() {
@@ -683,7 +675,6 @@ pub(crate) fn encode_lossy_coefs_color(
         qp.explicit = Some(envelope::round_trip_explicit(**t)?);
         qp.matrix = MATRIX_EXPLICIT;
     }
-    qp.bias = cfg.lab.recon_bias.filter(|b| !b.is_zero());
     qp.transform = cfg.lab.color_transform;
     if let Some(t) = qp.transform
         && let ColorTransform::Explicit(m) = t

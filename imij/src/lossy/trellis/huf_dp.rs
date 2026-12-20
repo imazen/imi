@@ -103,12 +103,10 @@ fn width_row<const NV: usize>(
     nf: &[f64; 64],
     a: &[f64; 64],
     za: &[f64; 64],
-    bias: Option<&[[f32; 64]; 2]>,
     gi: usize,
 ) -> [f64; WID_PAD] {
     let lwv = f64x4::splat_t(token, lw);
     let one = f64x4::splat_t(token, 1.0);
-    let two = f64x4::splat_t(token, 2.0);
     let len = coef::pk_len(gi);
     static WV: [f64; WID_PAD] = {
         let mut t = [0f64; WID_PAD];
@@ -138,22 +136,18 @@ fn width_row<const NV: usize>(
         let nv = f64x4::splat_t(token, nf[k]);
         let av = f64x4::splat_t(token, a[k]);
         let z = f64x4::splat_t(token, za[k]);
-        let b1 = f64x4::splat_t(token, bias.map_or(0.0, |t| t[0][ZIGZAG[k] as usize] as f64));
-        let b2 = f64x4::splat_t(token, bias.map_or(0.0, |t| t[1][ZIGZAG[k] as usize] as f64));
         for i in 0..NV {
-            // m = n.clamp(1, cap); nzc = lw * (m - B(m) - a)^2 + 1;
-            // free = min(nzc, z); B(m) = b1 for |m| = 1, b2 above.
+            // m = n.clamp(1, cap); nzc = lw * (m - a)^2 + 1;
+            // free = min(nzc, z).
             let m = nv.max(one).min(capv[i]);
-            let bv = f64x4::blend(m.simd_ge(two), b2, b1);
-            let dm = m - bv - av;
+            let dm = m - av;
             let nzc = lwv * dm * dm + one;
             let free = nzc.min(z);
             acc[i] += free;
             // reached |= (nzc < z) & (m >= lo)
             reached[i] |= nzc.simd_lt(z) & m.simd_ge(lov[i]);
             let high = nv.max(lov[i]).min(capv[i]);
-            let bvh = f64x4::blend(high.simd_ge(two), b2, b1);
-            let dh = high - bvh - av;
+            let dh = high - av;
             let extra = (lwv * dh * dh + one) - free;
             lift[i] = lift[i].min(extra);
         }
@@ -230,7 +224,6 @@ fn vals(
     nf: &[f64; 64],
     a: &[f64; 64],
     za: &[f64; 64],
-    bias: Option<&[[f32; 64]; 2]>,
     gi: usize,
     w: usize,
 ) -> [u32; 4] {
@@ -241,7 +234,6 @@ fn vals(
     let k0 = 1 + 4 * gi;
     let lwv = f64x4::splat_t(token, lw);
     let one = f64x4::splat_t(token, 1.0);
-    let two = f64x4::splat_t(token, 2.0);
     let lo = f64x4::splat_t(token, LO[w]);
     let cap = f64x4::splat_t(token, CAP[w]);
     let lenf = f64x4::splat_t(token, len as f64);
@@ -259,22 +251,10 @@ fn vals(
     let av = load(a);
     let z = load(za);
     let live = f64x4::from_array_t(token, [0.0, 1.0, 2.0, 3.0]).simd_lt(lenf);
-    // m = n.clamp(1, cap); nzc = lw * (m - B(m) - a)^2 + 1;
+    // m = n.clamp(1, cap); nzc = lw * (m - a)^2 + 1;
     // vals = nzc < z ? m : 0
-    let load_bias = |band: usize| {
-        let mut u = [0f64; 4];
-        if let Some(t) = bias {
-            for (dst, &zz) in u[..len].iter_mut().zip(&ZIGZAG[k0..k0 + len]) {
-                *dst = t[band][zz as usize] as f64;
-            }
-        }
-        f64x4::from_array_t(token, u)
-    };
-    let b1v = load_bias(0);
-    let b2v = load_bias(1);
     let m = nv.max(one).min(cap);
-    let bv = f64x4::blend(m.simd_ge(two), b2v, b1v);
-    let dm = m - bv - av;
+    let dm = m - av;
     let nzc = lwv * dm * dm + one;
     let keep = nzc.simd_lt(z) & live;
     let free = nzc.min(z);
@@ -282,8 +262,7 @@ fn vals(
     // reached |= keep & (m >= lo); high = n.clamp(lo, cap)
     let reached = keep & m.simd_ge(lo);
     let high = nv.max(lo).min(cap);
-    let bvh = f64x4::blend(high.simd_ge(two), b2v, b1v);
-    let dh = high - bvh - av;
+    let dh = high - av;
     let extra = f64x4::blend(
         live,
         (lwv * dh * dh + one) - free,
@@ -327,8 +306,8 @@ fn huf_channel_norm(
     lambda_mul: f64,
     count_bits: &[f64; PK_GROUPS + 1],
     wid: &[[f64; WID_PAD]; huf::WID_CTX],
-    ctx: impl Fn(usize, u32) -> (usize, usize),
-    bias: Option<&[[f32; 64]; 2]>,
+    ch: usize,
+    ref_luma: u32,
     q: &mut [i32],
     nz: &mut u64,
 ) -> (u32, [u8; PK_GROUPS]) {
@@ -375,7 +354,10 @@ fn huf_channel_norm(
     let mut memo = [[NO_KEY; 12]; PK_GROUPS];
     let mut choose = |gi: usize, n: u32| -> (f64, usize) {
         let from = usize::from(gi + 1 == n as usize);
-        let (c, d) = ctx(gi, n);
+        let d = (if ch == 0 { n } else { ref_luma })
+            .saturating_sub(gi as u32)
+            .min(5) as usize;
+        let c = (ch * 6 + coef::PK_BAND[gi] as usize) * 6 + d;
         let key = c * 2 + from;
         let s = 2 * d + from;
         let row = &wid[c];
@@ -404,8 +386,7 @@ fn huf_channel_norm(
                 for j in 0..len {
                     let k = 1 + 4 * gi + j;
                     c += za[k];
-                    let b = bias.map_or(0.0, |t| t[0][ZIGZAG[k] as usize] as f64);
-                    let e = 1.0 - b - a[k];
+                    let e = 1.0 - a[k];
                     let extra = lw * e * e + 1.0 - za[k];
                     if extra < lift {
                         lift = extra;
@@ -420,16 +401,16 @@ fn huf_channel_norm(
                 // fill left them.
                 cost[gi] = match ends[gi] {
                     e if e <= 4 => {
-                        incant!(width_row::<1>(lw, &nf, &a, &za, bias, gi) with token, [v3, neon, wasm128, scalar])
+                        incant!(width_row::<1>(lw, &nf, &a, &za, gi) with token, [v3, neon, wasm128, scalar])
                     }
                     e if e <= 8 => {
-                        incant!(width_row::<2>(lw, &nf, &a, &za, bias, gi) with token, [v3, neon, wasm128, scalar])
+                        incant!(width_row::<2>(lw, &nf, &a, &za, gi) with token, [v3, neon, wasm128, scalar])
                     }
                     e if e <= 16 => {
-                        incant!(width_row::<4>(lw, &nf, &a, &za, bias, gi) with token, [v3, neon, wasm128, scalar])
+                        incant!(width_row::<4>(lw, &nf, &a, &za, gi) with token, [v3, neon, wasm128, scalar])
                     }
                     _ => {
-                        incant!(width_row::<6>(lw, &nf, &a, &za, bias, gi) with token, [v3, neon, wasm128, scalar])
+                        incant!(width_row::<6>(lw, &nf, &a, &za, gi) with token, [v3, neon, wasm128, scalar])
                     }
                 };
                 cost[gi][0] = zero[gi];
@@ -543,8 +524,7 @@ fn huf_channel_norm(
     // freq emitter takes these instead of rescanning `q`.
     for gi in 0..n as usize {
         let w = ws[gi] as usize;
-        let vals =
-            incant!(vals(lw, &nf, &a, &za, bias, gi, w) with token, [v3, neon, wasm128, scalar]);
+        let vals = incant!(vals(lw, &nf, &a, &za, gi, w) with token, [v3, neon, wasm128, scalar]);
         for (j, &m) in vals.iter().enumerate().take(coef::pk_len(gi)) {
             let k = 1 + 4 * gi + j;
             let z = ZIGZAG[k] as usize;
@@ -593,10 +573,9 @@ pub(super) fn huf_block_channel(
     hp: &HufPrices,
     set: &LossyTrellis,
     pw: Powers,
-    bias: Option<&[[f32; 64]; 2]>,
 ) -> (u32, [u8; PK_GROUPS]) {
     incant!(
-        huf_block_channel_norm(sc, b, ch, src, steps, hp, set, pw, None, 1.0, bias) with token,
+        huf_block_channel_norm(sc, b, ch, src, steps, hp, set, pw, None, 1.0) with token,
         [v3, neon, wasm128, scalar]
     )
 }
@@ -615,7 +594,6 @@ pub(super) fn huf_block_channel_norm(
     pw: Powers,
     norm_override: Option<f64>,
     lambda_mul: f64,
-    bias: Option<&[[f32; 64]; 2]>,
 ) -> (u32, [u8; PK_GROUPS]) {
     let lum = |sc: &StripeCoefs, b: usize| group_count(sc.nz[b * NCH] & !1);
     let bc = b * NCH + ch;
@@ -676,11 +654,8 @@ pub(super) fn huf_block_channel_norm(
                 lambda_mul,
                 &count_bits,
                 &hp.wid,
-                |gi, n| {
-                    let d = n.saturating_sub(gi as u32).min(5) as usize;
-                    (coef::PK_BAND[gi] as usize * 6 + d, d)
-                },
-                bias,
+                0,
+                0,
                 &mut sc.q[bc * 64..][..64],
                 &mut sc.nz[bc],
             ) with token,
@@ -699,11 +674,8 @@ pub(super) fn huf_block_channel_norm(
                 lambda_mul,
                 &count_bits,
                 &hp.wid,
-                |gi, _| {
-                    let d = l.saturating_sub(gi as u32).min(5) as usize;
-                    ((ch * 6 + coef::PK_BAND[gi] as usize) * 6 + d, d)
-                },
-                bias,
+                ch,
+                l,
                 &mut sc.q[bc * 64..][..64],
                 &mut sc.nz[bc],
             ) with token,
@@ -730,49 +702,26 @@ pub(in crate::lossy) fn trellis_unit_sh(
     let pw = set.powers();
     q[1..].fill(0);
     *nz &= 1;
-    if ch == 0 {
-        let count_bits = hp.luma[huf::class(ref_count)];
-        incant!(
-            huf_channel_norm(
-                src,
-                steps,
-                set,
-                pw,
-                norm_override,
-                lambda_mul,
-                &count_bits,
-                &hp.wid,
-                |gi, n| {
-                    let d = n.saturating_sub(gi as u32).min(5) as usize;
-                    (coef::PK_BAND[gi] as usize * 6 + d, d)
-                },
-                None,
-                q,
-                nz,
-            ),
-            [v3, neon, wasm128, scalar]
-        );
+    let count_bits = if ch == 0 {
+        &hp.luma[huf::class(ref_count)]
     } else {
-        let count_bits = hp.chroma[(ch - 1) * huf::CLASSES + huf::class(ref_count)];
-        incant!(
-            huf_channel_norm(
-                src,
-                steps,
-                set,
-                pw,
-                norm_override,
-                lambda_mul,
-                &count_bits,
-                &hp.wid,
-                |gi, _| {
-                    let d = ref_count.saturating_sub(gi as u32).min(5) as usize;
-                    ((ch * 6 + coef::PK_BAND[gi] as usize) * 6 + d, d)
-                },
-                None,
-                q,
-                nz,
-            ),
-            [v3, neon, wasm128, scalar]
-        );
-    }
+        &hp.chroma[(ch - 1) * huf::CLASSES + huf::class(ref_count)]
+    };
+    incant!(
+        huf_channel_norm(
+            src,
+            steps,
+            set,
+            pw,
+            norm_override,
+            lambda_mul,
+            count_bits,
+            &hp.wid,
+            ch,
+            ref_count,
+            q,
+            nz,
+        ),
+        [v3, neon, wasm128, scalar]
+    );
 }

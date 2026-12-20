@@ -87,7 +87,6 @@ pub mod feature {
     pub const MIXED_PAGES: u64 = 1 << 6;
     pub const DEQUANT_PRESETS: u64 = 1 << 7;
     pub const EXPLICIT_TABLES: u64 = 1 << 8;
-    pub const RECON_BIAS: u64 = 1 << 9;
     pub const COLOR_TRANSFORM: u64 = 1 << 10;
     pub const OFFSET_MAP: u64 = 1 << 11;
     pub const SUPERBLOCKS: u64 = 1 << 12;

@@ -144,8 +144,6 @@ pub enum Feature {
     DequantPresets = crate::registry::FEATURE_DEQUANT_PRESETS as isize,
     /// Explicit lossy quantization tables (matrix id 63).
     ExplicitTables = crate::registry::FEATURE_EXPLICIT_TABLES as isize,
-    /// The lossy reconstruction bias.
-    ReconBias = crate::registry::FEATURE_RECON_BIAS as isize,
     /// A signalled lossy color transform.
     ColorTransform = crate::registry::FEATURE_COLOR_TRANSFORM as isize,
     /// The `Offset` channel map (mode 7).
@@ -216,9 +214,9 @@ pub enum Feature {
     Planar = crate::registry::FEATURE_PLANAR as isize,
 }
 
-/// Number of implemented feature ids; unassigned bits (including dropped bit 18
-/// and higher reservations) are unsupported until their syntax is implemented.
-const FEATURE_COUNT: usize = 38;
+/// Number of implemented feature ids; retired bit 9, unassigned bit 18,
+/// and higher reservations are unsupported until their syntax is implemented.
+const FEATURE_COUNT: usize = 37;
 /// Every assigned feature's bit.
 const FEATURES_ALL: u64 = {
     let mut bits = 0u64;
@@ -242,7 +240,6 @@ impl Feature {
         Feature::MixedPages,
         Feature::DequantPresets,
         Feature::ExplicitTables,
-        Feature::ReconBias,
         Feature::ColorTransform,
         Feature::OffsetMap,
         Feature::Superblocks,
@@ -290,7 +287,6 @@ impl Feature {
             Feature::MixedPages => "mixed_pages",
             Feature::DequantPresets => "dequant_presets",
             Feature::ExplicitTables => "explicit_tables",
-            Feature::ReconBias => "recon_bias",
             Feature::ColorTransform => "color_transform",
             Feature::OffsetMap => "offset_map",
             Feature::Superblocks => "superblocks",
@@ -334,7 +330,6 @@ impl Feature {
             Feature::MixedPages => "feature mixed_pages",
             Feature::DequantPresets => "feature dequant_presets (Lossy 0.4 dequantization)",
             Feature::ExplicitTables => "feature explicit_tables (Lossy 0.4 dequantization)",
-            Feature::ReconBias => "feature recon_bias (Lossy 0.4 dequantization)",
             Feature::ColorTransform => "feature color_transform (Lossy 0.4 color transform)",
             Feature::OffsetMap => "feature offset_map",
             Feature::Superblocks => "feature superblocks (Compact)",
@@ -517,8 +512,8 @@ pub enum Profile {
     /// samples (u64, i64, f64) coded as two 32-bit words.
     Extended = 1,
     /// The lossy payload as specified (0.2 adds seed tables, 0.4 the
-    /// dequantization presets, explicit tables, reconstruction bias and
-    /// color transform). Its nested DC and alpha images use lossless coding,
+    /// dequantization presets, explicit tables and color transform). Its
+    /// nested DC and alpha images use lossless coding,
     /// so `Lossy` needs `Lossless`; `Fast`/`Fastest` encodes stay within
     /// these two.
     Lossy = 2,
@@ -571,7 +566,6 @@ const PROFILE_VERSIONS: [(ProfileVersion, Features); 19] = {
         SeedBank1,
         DequantPresets,
         ExplicitTables,
-        ReconBias,
         ColorTransform,
     ]);
     [
@@ -1266,7 +1260,7 @@ mod tests {
 
     #[test]
     fn feature_ids_and_sets() {
-        let ids: Vec<_> = (0..39usize).filter(|&id| id != 18).collect();
+        let ids: Vec<_> = (0..39usize).filter(|&id| id != 9 && id != 18).collect();
         assert_eq!(Feature::ALL.len(), ids.len());
         for (id, f) in ids.into_iter().zip(Feature::ALL) {
             assert_eq!(f as usize, id);
@@ -1347,27 +1341,29 @@ mod tests {
             Features::from_bits(1 << 38),
             Some(Features::EMPTY.with(Feature::Planar))
         );
+        // Retired bit 9 and unassigned bit 18 are rejected.
+        assert_eq!(Features::from_bits(1 << 9), None);
+        assert_eq!(Features::from_bits(1 << 18), None);
         assert_eq!(Features::from_bits(1 << 39), None);
         assert_eq!(Features::from_bits(u64::MAX), None);
         let f = Features::EMPTY
             .with(Feature::SeedBank1)
-            .with(Feature::ReconBias);
-        assert_eq!(f.bits(), 1 | 1 << 9);
+            .with(Feature::ColorTransform);
+        assert_eq!(f.bits(), 1 | 1 << 10);
         assert_eq!(
             f.iter().map(Feature::name).collect::<Vec<_>>(),
-            ["seed_bank_1", "recon_bias"]
+            ["seed_bank_1", "color_transform"]
         );
         assert!(f.allows(Feature::SeedBank1) && !f.allows(Feature::ExactBlocks));
-        assert!(f.covers(Features::EMPTY.with(Feature::ReconBias)));
+        assert!(f.covers(Features::EMPTY.with(Feature::ColorTransform)));
         assert!(!f.covers(Features::EMPTY.with(Feature::ExactBlocks)));
-        assert_eq!(f.without(Feature::ReconBias).bits(), 1);
+        assert_eq!(f.without(Feature::ColorTransform).bits(), 1);
         assert!(Features::ALL.covers(Features::implemented()));
         // The Lossy 0.4 dequantization features and superblocks (Compact) are
         // implemented.
         for g in [
             Feature::DequantPresets,
             Feature::ExplicitTables,
-            Feature::ReconBias,
             Feature::ColorTransform,
             Feature::Superblocks,
         ] {
@@ -1451,7 +1447,8 @@ mod tests {
             profiles_of(set(
                 Coding::Lossy,
                 SampleType::U8,
-                none.with(Feature::SignedSamples).with(Feature::ReconBias)
+                none.with(Feature::SignedSamples)
+                    .with(Feature::ColorTransform)
             )),
             [version(Profile::Lossless, 2), version(Profile::Lossy, 4)]
         );

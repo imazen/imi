@@ -306,9 +306,6 @@ pub use lossy::LossyLabSwitches;
 pub use lossy::LossyTrellis;
 #[cfg(feature = "lab")]
 #[doc(hidden)]
-pub use lossy::ReconBias;
-#[cfg(feature = "lab")]
-#[doc(hidden)]
 pub use lossy::SmallLab;
 #[cfg(feature = "lab")]
 #[doc(hidden)]

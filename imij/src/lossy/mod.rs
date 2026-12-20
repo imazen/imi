@@ -126,9 +126,7 @@ mod split_tables;
 mod split_wasm;
 mod srgb_table;
 mod transfer;
-#[cfg(feature = "encode")]
-use config::BiasSums;
-pub use config::{ColorTransform, ReconBias};
+pub use config::ColorTransform;
 #[cfg(feature = "lab")]
 pub use config::{LossyAqField, LossyLabSwitches, SmallLab};
 #[cfg(feature = "encode")]
@@ -180,8 +178,6 @@ use how_far::Pulse;
 
 /// Lossy 0.4 explicit quantization tables (feature `explicit_tables`).
 const H_EXPLICIT: u64 = crate::registry::HEAD_EXPLICIT;
-/// Lossy 0.4 reconstruction bias (feature `recon_bias`).
-const H_BIAS: u64 = crate::registry::HEAD_BIAS;
 /// Lossy 0.4 color transform (feature `color_transform`).
 const H_TRANSFORM: u64 = crate::registry::HEAD_TRANSFORM;
 

@@ -623,7 +623,6 @@ pub(super) async fn merge_prices<I: PassIo>(
                     lambda_map: &band_open_lambda,
                     lambda_by0: by0,
                     merged_trellis: p.plan.merged_trellis,
-                    bias: None,
                     pass_index: 0,
                 };
                 trellis::rewrite_stripe_lambda(

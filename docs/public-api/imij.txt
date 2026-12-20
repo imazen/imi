@@ -1665,7 +1665,6 @@ pub imij::Feature::PixelModels = 21
 pub imij::Feature::Planar = 38
 pub imij::Feature::QuickBitSmarts = 23
 pub imij::Feature::QuickPixels = 22
-pub imij::Feature::ReconBias = 9
 pub imij::Feature::Samples32 = 15
 pub imij::Feature::SeedBank1 = 0
 pub imij::Feature::SeedBankIds = 28

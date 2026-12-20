@@ -1,4 +1,4 @@
-//! Lossy encoder configuration, reconstruction bias, color transform, and lab
+//! Lossy encoder configuration, color transform, and lab
 //! experiment switches.
 
 #[cfg(feature = "encode")]
@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 
 #[cfg(feature = "lab")]
 use super::LossyTrellis;
+use super::color;
 #[cfg(feature = "lab")]
 use super::{
     DC_LANES_LAB, DC_NEAREST, DC_STEP_OVERRIDE, DC_STRIPES_LAB, TABLE_K_DEFAULT, TABLE_K_SEARCH,
@@ -13,10 +14,8 @@ use super::{
 };
 #[cfg(feature = "encode")]
 use super::{
-    LossyChannelLayout, LossyColor, LossyEntropy, LossyQuality, NCH, lossy_group_cols,
-    model_candidates,
+    LossyChannelLayout, LossyColor, LossyEntropy, LossyQuality, lossy_group_cols, model_candidates,
 };
-use super::{coef, color};
 #[cfg(feature = "encode")]
 use crate::{Error, ImageInfo};
 
@@ -85,111 +84,6 @@ impl ColorTransform {
     }
 }
 
-/// Reconstruction bias (Lossy 0.4): a nonzero AC coefficient q of channel c
-/// at zigzag index z reconstructs at `(q - sign(q) * B) x step` instead of
-/// `q x step`, with `B = b[c][z >= k][|q| >= 2] / 256` (positive B moves
-/// toward zero). DC and zero coefficients are unchanged.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ReconBias {
-    /// First zigzag index of the high band, 2..=63; 64 = one band.
-    pub k: u8,
-    /// [channel][band][|q| = 1, |q| >= 2], in 1/256 of a step.
-    pub b: [[[i8; 2]; 2]; 3],
-}
-
-impl ReconBias {
-    /// Every bias zero: reconstruction as without a bias.
-    pub(crate) fn is_zero(&self) -> bool {
-        self.b.iter().flatten().flatten().all(|&v| v == 0)
-    }
-
-    /// Per channel, raster order: the bias B for |q| = 1 and for |q| >= 2
-    /// (0 at DC). Exact in f32.
-    pub(crate) fn tables(&self) -> [[[f32; 64]; 2]; 3] {
-        let mut t = [[[0.0f32; 64]; 2]; 3];
-        for (c, tc) in t.iter_mut().enumerate() {
-            for z in 1..64 {
-                let band = (z >= self.k as usize) as usize;
-                let i = coef::ZIGZAG[z] as usize;
-                for m in 0..2 {
-                    tc[m][i] = self.b[c][band][m] as f32 * (1.0 / 256.0);
-                }
-            }
-        }
-        t
-    }
-}
-
-/// LAB: the encoder's running sums for the per-image centroid bias: per
-/// channel, band and |q| group (1, >= 2) the total of `|q| - |c| / step` and
-/// the count.
-#[derive(Clone, Copy, Debug, Default)]
-#[cfg(feature = "encode")]
-pub(super) struct BiasSums {
-    pub(super) sum: [[[f64; 2]; 2]; 3],
-    pub(super) count: [[[u64; 2]; 2]; 3],
-}
-
-#[cfg(feature = "encode")]
-impl BiasSums {
-    /// Adds one block row's quantized coefficients of channel `ch`.
-    /// `coefs`: the row's transform coefficients (`bw * 64`, raster);
-    /// `q`: the stripe's quantized coefficients (`(block * 3 + ch) * 64`);
-    /// `inv_step`: the channel's inverse steps before AQ; `aq`: the row's
-    /// per-block AC multipliers (empty = none); `k_split`: the bias band
-    /// split (64 = one band).
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn add_row(
-        &mut self,
-        coefs: &[f32],
-        q: &[i32],
-        bw: usize,
-        ch: usize,
-        inv_step: &[f32; 64],
-        aq: &[f32],
-        k_split: u8,
-    ) {
-        for bx in 0..bw {
-            let aqm = aq.get(bx).copied().unwrap_or(1.0) as f64;
-            let c = &coefs[bx * 64..][..64];
-            let qr = &q[(bx * NCH + ch) * 64..][..64];
-            for kz in 1..64 {
-                let z = coef::ZIGZAG[kz] as usize;
-                let qv = qr[z];
-                if qv == 0 {
-                    continue;
-                }
-                let a = (c[z] as f64).abs() * (inv_step[z] as f64) / aqm;
-                let band = (kz >= k_split as usize) as usize;
-                let g = (qv.unsigned_abs() >= 2) as usize;
-                self.sum[ch][band][g] += qv.unsigned_abs() as f64 - a;
-                self.count[ch][band][g] += 1;
-            }
-        }
-    }
-
-    /// The per-image centroid bias in 1/256 steps: the mean of
-    /// `|q| - |c| / step` per channel, band and |q| group, rounded and
-    /// clamped to i8; cells without coefficients stay 0.
-    #[cfg(feature = "lab")]
-    pub(super) fn bias(&self, k_split: u8) -> ReconBias {
-        let mut b = [[[0i8; 2]; 2]; 3];
-        for (c, bc) in b.iter_mut().enumerate() {
-            for band in 0..2 {
-                for g in 0..2 {
-                    let n = self.count[c][band][g];
-                    if n > 0 {
-                        bc[band][g] = libm::round((self.sum[c][band][g] / n as f64) * 256.0)
-                            .clamp(-128.0, 127.0) as i8;
-                    }
-                }
-            }
-        }
-        ReconBias { k: k_split, b }
-    }
-}
-
 /// LAB: an AQ map from jpegli's adaptive quantization field
 /// (`LossyConfig::aq_field`): per block the AC step multiplier
 /// `(r / qf)^strength`, `r` the field's geometric mean (`relative`) or
@@ -252,15 +146,6 @@ pub struct LossyLabSwitches {
     /// quantize with identical steps. `None` (default): off; `LossyConfig::
     /// matrix` selects the id. Boxed: the tables are 768 bytes.
     pub explicit_matrix: Option<alloc::boxed::Box<[[f32; 64]; 3]>>,
-    /// Fixed reconstruction bias ([`ReconBias`]); `None` (default): off.
-    /// Excludes [`Self::recon_bias_centroid`].
-    pub recon_bias: Option<ReconBias>,
-    /// Per-image reconstruction bias: `Some(k)` computes, per channel and
-    /// band (split at zigzag index `k`, 64 = one band), the mean of
-    /// `|q| - |c| / step` over the image's nonzero coefficients with
-    /// `|q| = 1` and with `|q| >= 2`, in 1/256 of a step. `None` (default):
-    /// off. Excludes [`Self::recon_bias`].
-    pub recon_bias_centroid: Option<u8>,
     /// Signalled linear color transform (feature `color_transform`, YCoCg
     /// code-value input only): replaces the YCoCg lifting with the given
     /// transform. `None` (default): off. The YCoCg variant writes the
@@ -358,8 +243,6 @@ impl LossyLabSwitches {
             table_k_mode: Some(Self::TABLE_K_PRODUCTION),
             // No process-global fallback: `None` is the production value.
             explicit_matrix: None,
-            recon_bias: None,
-            recon_bias_centroid: None,
             color_transform: None,
             superblocks: None,
             superblock_shapes: None,
@@ -409,8 +292,6 @@ impl LossyLabSwitches {
                 },
             ),
             explicit_matrix: self.explicit_matrix,
-            recon_bias: self.recon_bias,
-            recon_bias_centroid: self.recon_bias_centroid,
             color_transform: self.color_transform,
             superblocks: self.superblocks,
             superblock_shapes: self.superblock_shapes,

@@ -10,7 +10,6 @@ pub(super) struct Reconstruction<'a> {
     pub xyb_power: bool,
     pub inv_scale: [f32; 3],
     pub dq: &'a [[f32; 64]; 3],
-    pub bias: &'a Option<alloc::boxed::Box<[[[f32; 64]; 2]; 3]>>,
     pub transform: &'a Option<alloc::boxed::Box<[[f32; 4]; 3]>>,
     pub layouts: [LossyChannelLayout; 3],
     pub layout_steps: &'a [[[f32; 64]; 2]; 3],

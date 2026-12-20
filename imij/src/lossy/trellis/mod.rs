@@ -395,7 +395,6 @@ pub(in crate::lossy) struct StripeRewrite<'a> {
     pub(in crate::lossy) lambda_map: &'a [f32],
     pub(in crate::lossy) lambda_by0: usize,
     pub(in crate::lossy) merged_trellis: bool,
-    pub(in crate::lossy) bias: Option<&'a [[[f32; 64]; 2]; 3]>,
     pub(in crate::lossy) pass_index: usize,
 }
 
@@ -615,21 +614,6 @@ fn rewrite_unmerged_block(
         });
         &local_steps
     };
-    // 4x4 planes reconstruct without the bias (B = 0).
-    let local_bias;
-    let bias = match args.bias {
-        Some(t) if split != 0 => {
-            local_bias = core::array::from_fn::<_, NCH, _>(|ch| {
-                if split >> ch & 1 != 0 {
-                    [[0.0f32; 64]; 2]
-                } else {
-                    t[ch]
-                }
-            });
-            Some(&local_bias)
-        }
-        b => b,
-    };
     let mut coupled = *args.set;
     let (set, tpw) = args.block_settings(pass, by, bx, &mut coupled);
     let at = |ch: usize| -> &[f32] {
@@ -651,7 +635,6 @@ fn rewrite_unmerged_block(
         tpw,
         None,
         lmul,
-        bias,
         cands,
         pass.cspw.as_ref(),
     );
@@ -756,7 +739,6 @@ pub(in crate::lossy) fn rewrite_stripe_lambda(
                                 tpw,
                                 Some(&merged.norms[mi]),
                                 lmul,
-                                None,
                                 &mut cands,
                                 pass.cspw.as_ref(),
                             );
@@ -836,7 +818,6 @@ pub(in crate::lossy) fn optimize(
     set: &LossyTrellis,
     aq: &[f32],
     open_lambda_map: &[f32],
-    bias: Option<&[[[f32; 64]; 2]; 3]>,
     huf_model: bool,
     stop: &dyn how_far::Stop,
 ) -> Result<Vec<StripeCoefs>, Error> {
@@ -919,7 +900,6 @@ pub(in crate::lossy) fn optimize(
                 lambda_map: lmap_ref,
                 lambda_by0: 0,
                 merged_trellis,
-                bias,
                 pass_index: index as usize,
             };
             rewrite_stripe_lambda(&pass, &mut stripe, &args, freqs.as_mut(), stop)?;

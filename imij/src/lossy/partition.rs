@@ -8,8 +8,8 @@ use super::entropy_encode::{TokenHistogram, split_units};
 #[cfg(feature = "lab")]
 use super::small_lab;
 use super::{
-    Geom, LossyChannelLayout, LossyConfig, LossyEntropy, QParams, RowPlanes, StripeCoefs,
-    adaptive_enabled, adaptive_rdo, lossy_group_cols, small, superblock, trellis,
+    Geom, LossyChannelLayout, LossyConfig, LossyEntropy, RowPlanes, StripeCoefs, adaptive_enabled,
+    adaptive_rdo, lossy_group_cols, small, superblock, trellis,
 };
 use crate::{Error, ImageInfo, SampleType};
 
@@ -168,7 +168,6 @@ pub(super) fn select_partitions(
     g: &Geom,
     pw: usize,
     xyb: bool,
-    qp: &QParams,
     steps: &[[f32; 64]; 3],
     round: f32,
     layouts: [LossyChannelLayout; 3],
@@ -228,7 +227,6 @@ pub(super) fn select_partitions(
             pw,
             gbw,
             xyb,
-            qp,
             steps,
             round,
             small_on,
@@ -275,7 +273,6 @@ fn run_two_pass_pilot(
     pw: usize,
     gbw: usize,
     xyb: bool,
-    qp: &QParams,
     steps: &[[f32; 64]; 3],
     round: f32,
     small_on: bool,
@@ -365,7 +362,6 @@ fn run_two_pass_pilot(
         && (forced || xyb)
     {
         t_set.passes = 1;
-        let pilot_bias = qp.bias.filter(|b| !b.is_zero()).map(|b| b.tables());
         let pilot_pass = pilot_hist.trellis_pass(&t_set, cfg, effort, pilot_huf_model);
         let parts_b = crate::par::par_fold(
             &stripes,
@@ -403,7 +399,6 @@ fn run_two_pass_pilot(
                     lambda_map: open_lambda_map,
                     lambda_by0: 0,
                     merged_trellis: plan.merged_trellis,
-                    bias: pilot_bias.as_ref(),
                     pass_index: 0,
                 };
                 if let Err(e) = trellis::rewrite_stripe_lambda(

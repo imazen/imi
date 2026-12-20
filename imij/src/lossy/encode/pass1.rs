@@ -11,8 +11,8 @@ use crate::lossy::block_lab;
 #[cfg(feature = "lab")]
 use crate::lossy::lf_pred_lab;
 use crate::lossy::{
-    BiasSums, LossyChannelLayout, LossyConfig, NCH, StripeCoefs, aq_on_cfg, dc_row, enc_simd,
-    exact, layout, lossy_group_cols, subblock, transfer,
+    LossyChannelLayout, LossyConfig, NCH, StripeCoefs, aq_on_cfg, dc_row, enc_simd, exact, layout,
+    lossy_group_cols, subblock, transfer,
 };
 use crate::{Error, ImageInfo};
 
@@ -29,7 +29,7 @@ pub(super) fn quantize_pass1_stripes(
     map: Option<&[u8]>,
     filler: &RowFiller<'_>,
     pulse: &dyn Pulse,
-) -> Result<Vec<(StripeCoefs, BiasSums)>, Error> {
+) -> Result<Vec<StripeCoefs>, Error> {
     let pulse = pulse.live();
     let g = &setup.g;
     crate::par::par_map(
@@ -52,7 +52,6 @@ pub(super) fn quantize_pass1_stripes(
             let mut planes = vec![0.0f32; NCH * 8 * setup.pw];
             let mut extremes: Vec<(u64, bool)> = Vec::with_capacity(g.bw);
             let mut coefs = vec![0.0f32; g.bw * 64];
-            let mut bias_stats = BiasSums::default();
             let activity_on = cfg.aq_gamma != 0.0;
             let aq_on = activity_on || map.is_some();
             // Block codes (DC image channel 3): AQ multiplier a / 64, or 0 =
@@ -108,17 +107,6 @@ pub(super) fn quantize_pass1_stripes(
                             qr,
                             nr,
                         );
-                        if let Some(k) = setup.centroid_k {
-                            bias_stats.add_row(
-                                &coefs,
-                                qr,
-                                g.bw,
-                                ch,
-                                &setup.inv_steps[ch],
-                                &aq_row,
-                                k,
-                            );
-                        }
                         if setup.dc_fix {
                             let ext =
                                 (ch == 0 && setup.white_code.is_some()).then_some(&extremes[..]);
@@ -175,50 +163,30 @@ pub(super) fn quantize_pass1_stripes(
                 pulse.advance(1);
                 pulse.check().map_err(|_| Error::Cancelled)?;
             }
-            Ok((
-                StripeCoefs {
-                    by0,
-                    nby,
-                    bw: g.bw,
-                    q,
-                    nz,
-                    aq: aq_codes,
-                    modes,
-                    splits: Vec::new(),
-                },
-                bias_stats,
-            ))
+            Ok(StripeCoefs {
+                by0,
+                nby,
+                bw: g.bw,
+                q,
+                nz,
+                aq: aq_codes,
+                modes,
+                splits: Vec::new(),
+            })
         },
     )
     .into_iter()
     .collect::<Result<Vec<_>, Error>>()
 }
 
-/// Applies optional lab centroid reconstruction bias, masked AC zeroing, and
-/// LF prediction to pass-1 stripes.
+/// Applies optional lab masked AC zeroing and LF prediction to pass-1 stripes.
 pub(super) fn apply_lab_post_pass1(
     #[cfg_attr(not(feature = "lab"), allow(unused_mut))] mut stripes: Vec<StripeCoefs>,
-    bias_stats: Vec<BiasSums>,
     cfg: &LossyConfig,
-    setup: &mut FrameSetup,
+    setup: &FrameSetup,
 ) -> Vec<StripeCoefs> {
     #[cfg(feature = "lab")]
     {
-        if let Some(k) = setup.centroid_k {
-            let b = bias_stats.iter().fold(BiasSums::default(), |mut a, s| {
-                for c in 0..3 {
-                    for band in 0..2 {
-                        for g in 0..2 {
-                            a.sum[c][band][g] += s.sum[c][band][g];
-                            a.count[c][band][g] += s.count[c][band][g];
-                        }
-                    }
-                }
-                a
-            });
-            let b = b.bias(k);
-            setup.qp.bias = (!b.is_zero()).then_some(b);
-        }
         #[cfg(feature = "std")]
         block_lab::zero_masked_ac(&mut stripes);
         if cfg.lf_pred != 0 && !aq_on_cfg(cfg) {
@@ -233,7 +201,7 @@ pub(super) fn apply_lab_post_pass1(
     }
     #[cfg(not(feature = "lab"))]
     {
-        let _ = (&bias_stats, cfg, &setup);
+        let _ = (cfg, setup);
     }
     stripes
 }

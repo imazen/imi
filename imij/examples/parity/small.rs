@@ -224,39 +224,6 @@ pub fn generate(dir: &Path) {
                     a,
                 );
             }
-            for (e, entropy) in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf]
-                .into_iter()
-                .enumerate()
-            {
-                let mut cfg = imij::ImiEncoderConfig::lossy(q)
-                    .tune_lossy(|t| {
-                        t.set_color(if e == 0 {
-                            LossyColor::Xyb
-                        } else {
-                            LossyColor::YCoCg
-                        })
-                    })
-                    .tune_lossy(|t| t.set_entropy(entropy));
-                arm(&mut cfg, 0);
-                cfg = cfg.tune_lossy(|t| {
-                    t.lab_mut().switches.recon_bias = Some(imij::ReconBias {
-                        k: 10,
-                        b: [
-                            [[64, 48], [32, 16]],
-                            [[48, 32], [24, 12]],
-                            [[-24, 8], [16, -8]],
-                        ],
-                    })
-                });
-                save(
-                    &mut f,
-                    format!("st-bias-z{i}-e{e}-q{q}"),
-                    &info,
-                    &px,
-                    &cfg,
-                    0,
-                );
-            }
         }
     }
     eprintln!(
