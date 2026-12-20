@@ -313,7 +313,10 @@ impl<'s, C: Fn() -> bool + Sync> ObjectReader<'s, C> {
         let payload_end = total - digest_bytes;
         let deferred_digest = if digest_bytes != 0 {
             if defer_unit_digest
-                && self.mode == ObjectIntegrity::Objects
+                && matches!(
+                    self.mode,
+                    ObjectIntegrity::Objects | ObjectIntegrity::ObjectsAndTiles
+                )
                 && self.checks.is_none()
                 && unit
             {

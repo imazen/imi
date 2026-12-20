@@ -35,6 +35,7 @@ pub struct LossyUnit<'a> {
     id: u64,
     settings: Cow<'a, [u8]>,
     entropy: Cow<'a, [u8]>,
+    deferred_digest: Option<crate::v4::object::DeferredDigest<'a>>,
     _owned: Option<crate::decode_resources::V4Retained>,
     compact: bool,
 }
@@ -70,6 +71,7 @@ impl StoredLossyUnit {
                 .get(self.entropy.clone())
                 .ok_or(Error::Corrupt("V4 stored entropy span"))?
                 .into(),
+            deferred_digest: None,
             _owned: None,
         })
     }
@@ -153,6 +155,7 @@ pub(crate) fn read_unit<'a>(
         id,
         settings: settings.into(),
         entropy: (&bytes[r.pos..]).into(),
+        deferred_digest: None,
         _owned: None,
         compact,
     })
@@ -216,7 +219,7 @@ pub(crate) struct AcBuffers {
     huf: huf::Scratch,
 }
 
-impl LossyUnit<'_> {
+impl<'a> LossyUnit<'a> {
     #[cfg(all(feature = "lab", feature = "encode"))]
     pub(crate) fn inspect_coefficients<C: Fn() -> bool + Sync>(
         &self,
@@ -377,6 +380,7 @@ impl LossyUnit<'_> {
         self,
         session: &DecodeSession<C>,
     ) -> Result<LossyUnit<'static>, Error> {
+        self.verify_deferred_digest(session)?;
         let scope = session.v4_model_scope();
         let copy = |bytes: Cow<'_, [u8]>| -> Result<Vec<u8>, Error> {
             match bytes {
@@ -404,9 +408,26 @@ impl LossyUnit<'_> {
             id: self.id,
             settings,
             entropy,
+            deferred_digest: None,
             compact: self.compact,
             _owned: self._owned.or(Some(charge)),
         })
+    }
+    pub(crate) fn with_deferred_digest(
+        mut self,
+        digest: Option<crate::v4::object::DeferredDigest<'a>>,
+    ) -> Self {
+        self.deferred_digest = digest;
+        self
+    }
+    pub(crate) fn verify_deferred_digest<C: Fn() -> bool + Sync>(
+        &self,
+        session: &DecodeSession<C>,
+    ) -> Result<(), Error> {
+        if let Some(digest) = &self.deferred_digest {
+            digest.verify(session)?;
+        }
+        Ok(())
     }
     pub(crate) fn store(self, input: &[u8]) -> Result<StoredLossyUnit, Error> {
         Ok(StoredLossyUnit {
@@ -453,6 +474,7 @@ impl LossyUnit<'_> {
         session: &DecodeSession<C>,
         scratch: &mut crate::v1::NumericScratch,
     ) -> Result<(), Error> {
+        self.verify_deferred_digest(session)?;
         let Model::Numeric(model) = &self.model else {
             return Err(Error::InvalidInput("AC unit is not numeric"));
         };
@@ -512,6 +534,7 @@ impl LossyUnit<'_> {
         session: &DecodeSession<C>,
         scratch: &mut LossyAcScratch,
     ) -> Result<Rect, Error> {
+        self.verify_deferred_digest(session)?;
         let (entropy, expected) = self.ac_entropy()?;
         let rect = self.decode_ac(input, output, stride, session, entropy, scratch)?;
         if let Some(checks) = &self.setup.checks {

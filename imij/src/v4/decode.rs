@@ -121,9 +121,13 @@ impl GroupWork<'_> {
             Self::Numeric(work) => {
                 work.decode_into_with_scratch(output, stride, session, &mut scratch.numeric)
             }
-            Self::Lossy(work) => {
-                work.decode_into_with_scratch(output, stride, session, &mut scratch.lossy)
-            }
+            Self::Lossy(work) => work.decode_into_with_decode_scratch(
+                output,
+                stride,
+                session,
+                &mut scratch.lossy,
+                &mut scratch.numeric,
+            ),
         }
         .map(|_| ())
     }
@@ -163,12 +167,13 @@ impl GroupWork<'_> {
                             .ok_or(Error::InvalidInput("V4 reference output extent"))?,
                     );
                 }
-                work.decode_with_reference_with_scratch(
+                work.decode_with_reference_with_decode_scratch(
                     output,
                     stride,
                     Some(crate::ImageRef::packed(&reference, &local)),
                     session,
                     &mut scratch.lossy,
+                    &mut scratch.numeric,
                 )
                 .map(|_| ())
             }
@@ -243,7 +248,7 @@ impl<'a, 's, C: Fn() -> bool + Sync> ImageFile<'a, 's, C> {
     ) -> Result<(Header, Metadata), Error> {
         match self {
             Self::Numeric(file) => file.visit_checked_parallel(&mut callback),
-            Self::Lossy(file) => file.visit_checked(&mut callback),
+            Self::Lossy(file) => file.visit_checked_parallel(&mut callback),
         }
     }
 }
@@ -413,7 +418,7 @@ pub(crate) fn run_file_mode<C: Fn() -> bool + Sync>(
     #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
     let result = if workers > 1 {
         let base_window = group_window(workers, count);
-        let wide_window = workers.saturating_mul(32).min(count);
+        let wide_window = workers.saturating_mul(64).min(count);
         let window = if wide_window > base_window
             && session.v4_available_working() >= (wide_window as u64).saturating_mul(4096)
         {
@@ -902,6 +907,56 @@ pub(crate) fn flush<C: Fn() -> bool + Sync>(
 }
 
 #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
+fn resolve_lossy_dependencies<C: Fn() -> bool + Sync>(
+    pending: &[GroupWork<'_>],
+    session: &DecodeSession<C>,
+    workers: usize,
+) -> Result<(), Error> {
+    let mut deps = Vec::new();
+    for work in pending {
+        if let GroupWork::Lossy(lossy) = work {
+            lossy.collect_deferred(&mut deps);
+        }
+    }
+    if deps.is_empty() {
+        return Ok(());
+    }
+    let dep_workers = workers.min(deps.len());
+    let (policy, reserved) = session.v4_worker_policy(deps.len() as u128 * 256, dep_workers)?;
+    let memory = session.v4_working(u128::from(reserved))?;
+    let cancel = session.v4_cancel();
+    let budget = DecodeSession::<C>::v4_work_budget(policy);
+    let failure = std::sync::Mutex::new(None::<(usize, Error)>);
+    crate::par::scoped_work(
+        dep_workers,
+        true,
+        deps,
+        || {
+            (
+                DecodeSession::v4_worker(policy, || cancel.is_some_and(|c| c()), &budget),
+                crate::v1::NumericScratch::default(),
+            )
+        },
+        |(worker, scratch), index, dep| {
+            if let Err(error) = dep.pre_resolve(worker, scratch) {
+                let mut first = failure
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if first.as_ref().is_none_or(|(earlier, _)| index < *earlier) {
+                    *first = Some((index, error));
+                }
+            }
+        },
+    );
+    session.v4_charge_workers(&budget)?;
+    drop(memory);
+    failure
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .map_or(Ok(()), |(_, error)| Err(error))
+}
+
+#[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
 #[allow(clippy::too_many_arguments)]
 fn flush_mode<C: Fn() -> bool + Sync>(
     pending: &mut Vec<GroupWork<'_>>,
@@ -918,6 +973,7 @@ fn flush_mode<C: Fn() -> bool + Sync>(
         return Ok(());
     }
     let workers = workers.min(pending.len());
+    resolve_lossy_dependencies(pending, session, workers)?;
     if flush_bands(
         pending, output, stride, info, session, progress, crop, workers, inter,
     )? {
