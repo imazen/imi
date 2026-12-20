@@ -242,7 +242,7 @@ pub(crate) fn select_group_candidate_rect_with_mode(
         }
         check_cancel(pulse)?;
         let mut body = Vec::new();
-        match (spec.forward)(
+        match spec.forward(
             pixels, stride, width, height, channels, sample, &mut body, pulse,
         ) {
             Ok(()) => consider(Candidate {

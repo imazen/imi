@@ -236,7 +236,8 @@ pub(crate) fn forward_packed_rowmix_sg_u8(
     }
 }
 
-fn inverse_packed_rowmix<const CH: usize, const SG: bool>(
+#[allow(clippy::too_many_arguments)]
+fn inverse_packed_rowmix(
     raw: &[u8],
     width: usize,
     rows: usize,
@@ -246,32 +247,25 @@ fn inverse_packed_rowmix<const CH: usize, const SG: bool>(
     stride: usize,
     scratch: &mut FilterScratch,
     check_row: &mut dyn FnMut() -> Result<(), Error>,
+    sg: bool,
 ) -> Result<(), Error> {
-    if channels.count() != CH || !zstd_filter::is_1b_sample(sample) {
+    let bpp = channels.count();
+    if !matches!(bpp, 3 | 4) || !zstd_filter::is_1b_sample(sample) {
         return Err(BAD_ZSTD_CANDIDATE);
     }
-    let row_bytes = width * CH;
-    let modes_len = zstd_filter::row_modes2_bytes(rows);
-    if raw.len() != modes_len + row_bytes * rows {
-        return Err(BAD_ZSTD_CANDIDATE);
-    }
-    let (modes, payload) = raw.split_at(modes_len);
-    zstd_filter::validate_row_modes2(modes, rows, false)?;
-    ensure_zeroed(&mut scratch.prev8, row_bytes, 0)?;
-    for y in 0..rows {
-        check_row()?;
-        let base = y * row_bytes;
-        let mode = zstd_filter::row_mode2(modes, y);
-        zstd_filter::simd::packed_rowmix_row(
-            mode,
-            CH,
-            SG,
-            &payload[base..base + row_bytes],
-            &mut scratch.prev8,
-            &mut output[y * stride..][..row_bytes],
-        );
-    }
-    Ok(())
+    zstd_filter::rowmix::inverse_packed_rows(
+        raw,
+        width,
+        rows,
+        bpp,
+        sg,
+        false,
+        output,
+        stride,
+        scratch,
+        check_row,
+        BAD_ZSTD_CANDIDATE,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -286,15 +280,9 @@ pub(crate) fn inverse_packed_rowmix_u8(
     scratch: &mut FilterScratch,
     check_row: &mut dyn FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
-    match channels.count() {
-        3 => inverse_packed_rowmix::<3, false>(
-            raw, width, rows, channels, sample, output, stride, scratch, check_row,
-        ),
-        4 => inverse_packed_rowmix::<4, false>(
-            raw, width, rows, channels, sample, output, stride, scratch, check_row,
-        ),
-        _ => Err(BAD_ZSTD_CANDIDATE),
-    }
+    inverse_packed_rowmix(
+        raw, width, rows, channels, sample, output, stride, scratch, check_row, false,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -309,15 +297,9 @@ pub(crate) fn inverse_packed_rowmix_sg_u8(
     scratch: &mut FilterScratch,
     check_row: &mut dyn FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
-    match channels.count() {
-        3 => inverse_packed_rowmix::<3, true>(
-            raw, width, rows, channels, sample, output, stride, scratch, check_row,
-        ),
-        4 => inverse_packed_rowmix::<4, true>(
-            raw, width, rows, channels, sample, output, stride, scratch, check_row,
-        ),
-        _ => Err(BAD_ZSTD_CANDIDATE),
-    }
+    inverse_packed_rowmix(
+        raw, width, rows, channels, sample, output, stride, scratch, check_row, true,
+    )
 }
 
 #[cfg(feature = "encode")]
@@ -560,7 +542,7 @@ fn interleave2_u8_row(p0: &[u8], p1: &[u8], dst: &mut [u8]) {
     interleave2_u8_scalar(p0, p1, dst);
 }
 
-fn interleave4_u8_row(p0: &[u8], p1: &[u8], p2: &[u8], p3: &[u8], dst: &mut [u8]) {
+pub(crate) fn interleave4_u8_row(p0: &[u8], p1: &[u8], p2: &[u8], p3: &[u8], dst: &mut [u8]) {
     #[cfg(target_arch = "x86_64")]
     if let Some(t) = X64V3Token::summon() {
         interleave4_u8_v3(t, p0, p1, p2, p3, dst);
@@ -798,17 +780,18 @@ pub(crate) fn forward_opaque_rgba_rgb(
         if !spec.admits(Channels::Rgb, SampleType::U8) {
             continue;
         }
-        if (spec.forward)(
-            &rgb,
-            rgb_row,
-            width,
-            rows,
-            Channels::Rgb,
-            SampleType::U8,
-            &mut cand,
-            pulse,
-        )
-        .is_err()
+        if spec
+            .forward(
+                &rgb,
+                rgb_row,
+                width,
+                rows,
+                Channels::Rgb,
+                SampleType::U8,
+                &mut cand,
+                pulse,
+            )
+            .is_err()
         {
             continue;
         }

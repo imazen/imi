@@ -75,7 +75,7 @@ pub(crate) const BYTE_PLANES: u8 = 10;
 pub(crate) const MIX_PLANES: u8 = 11;
 pub(crate) const SG16_PLANES: u8 = 12;
 
-mod packed;
+pub(crate) mod packed;
 pub(crate) mod registry;
 mod span8;
 #[cfg(feature = "extended")]
@@ -1736,7 +1736,7 @@ fn forward_selected_filter(
         let ids = registry::sampled_fast_candidates(channels, sample);
         if ids.is_empty() || rows < 16 || width < 8 {
             filtered.clear();
-            (first.forward)(
+            first.forward(
                 pixels, stride, width, rows, channels, sample, filtered, pulse,
             )?;
             return Ok(first.id);
@@ -1780,7 +1780,7 @@ fn forward_selected_filter(
                     continue;
                 }
             } else {
-                match (spec.forward)(
+                match spec.forward(
                     sample_pixels,
                     stride,
                     sw,
@@ -1865,7 +1865,7 @@ fn forward_selected_filter(
                     return Ok(spec.id);
                 }
             } else {
-                match (spec.forward)(
+                match spec.forward(
                     pixels, stride, width, rows, channels, sample, filtered, pulse,
                 ) {
                     Ok(()) if filtered.len() <= MAX_FAST_LZ_GROUP_RAW_BYTES => return Ok(spec.id),
@@ -1877,7 +1877,7 @@ fn forward_selected_filter(
         for spec in [best_uncond.0, first] {
             pulse.check().map_err(|_| Error::Cancelled)?;
             filtered.clear();
-            match (spec.forward)(
+            match spec.forward(
                 pixels, stride, width, rows, channels, sample, filtered, pulse,
             ) {
                 Ok(()) if filtered.len() <= MAX_FAST_LZ_GROUP_RAW_BYTES => return Ok(spec.id),
@@ -1894,7 +1894,7 @@ fn forward_selected_filter(
 
     let Some(second) = candidates.next() else {
         filtered.clear();
-        (first.forward)(
+        first.forward(
             pixels, stride, width, rows, channels, sample, filtered, pulse,
         )?;
         return Ok(first.id);
@@ -1903,7 +1903,7 @@ fn forward_selected_filter(
     if mode == FilterSelectionMode::SampledAll {
         if rows < 16 || width < 8 {
             filtered.clear();
-            (first.forward)(
+            first.forward(
                 pixels, stride, width, rows, channels, sample, filtered, pulse,
             )?;
             return Ok(first.id);
@@ -1924,7 +1924,7 @@ fn forward_selected_filter(
         for spec in [first, second].into_iter().chain(candidates) {
             pulse.check().map_err(|_| Error::Cancelled)?;
             trial.clear();
-            match (spec.forward)(
+            match spec.forward(
                 sample_pixels,
                 stride,
                 sw,
@@ -1967,7 +1967,7 @@ fn forward_selected_filter(
             tried_len += 1;
             pulse.check().map_err(|_| Error::Cancelled)?;
             filtered.clear();
-            match (spec.forward)(
+            match spec.forward(
                 pixels, stride, width, rows, channels, sample, filtered, pulse,
             ) {
                 Ok(()) if filtered.len() <= MAX_FAST_LZ_GROUP_RAW_BYTES => return Ok(spec.id),
@@ -1984,7 +1984,7 @@ fn forward_selected_filter(
     for spec in [first, second].into_iter().chain(candidates) {
         pulse.check().map_err(|_| Error::Cancelled)?;
         trial.clear();
-        match (spec.forward)(pixels, stride, width, rows, channels, sample, trial, pulse) {
+        match spec.forward(pixels, stride, width, rows, channels, sample, trial, pulse) {
             Ok(()) => {}
             Err(Error::InvalidInput(_)) => continue,
             Err(e) => return Err(e),
@@ -2086,7 +2086,7 @@ fn encode_group_exact(
 
     pulse.check().map_err(|_| Error::Cancelled)?;
     filtered.clear();
-    (first.forward)(
+    first.forward(
         pixels, stride, width, rows, channels, sample, filtered, pulse,
     )?;
     if filtered.len() > MAX_FAST_LZ_GROUP_RAW_BYTES {
@@ -2118,7 +2118,7 @@ fn encode_group_exact(
     for spec in candidates {
         pulse.check().map_err(|_| Error::Cancelled)?;
         filtered.clear();
-        match (spec.forward)(
+        match spec.forward(
             pixels, stride, width, rows, channels, sample, filtered, pulse,
         ) {
             Ok(()) => {}
@@ -3123,17 +3123,18 @@ mod tests {
         fn selected(px: &[u8], w: usize, h: usize) -> (u8, usize, usize, usize, usize) {
             let legacy_spec = registry::lookup(FILTER_PGD8).unwrap();
             let mut legacy = Vec::new();
-            (legacy_spec.forward)(
-                px,
-                w * 3,
-                w,
-                h,
-                Channels::Rgb,
-                SampleType::U8,
-                &mut legacy,
-                &how_far::NoPulse,
-            )
-            .unwrap();
+            legacy_spec
+                .forward(
+                    px,
+                    w * 3,
+                    w,
+                    h,
+                    Channels::Rgb,
+                    SampleType::U8,
+                    &mut legacy,
+                    &how_far::NoPulse,
+                )
+                .unwrap();
             let (mut filtered, mut trial, mut winner, mut probe_buf) =
                 (Vec::new(), Vec::new(), Vec::new(), Vec::new());
             let id = forward_selected_filter(
@@ -3930,28 +3931,30 @@ mod tests {
         let pal_spec = registry::lookup(FILTER_PALETTE).unwrap();
         let mut planar_raw = Vec::new();
         let mut pal_raw = Vec::new();
-        (planar_spec.forward)(
-            &px,
-            w * 3,
-            w,
-            h,
-            Channels::Rgb,
-            SampleType::U8,
-            &mut planar_raw,
-            pulse,
-        )
-        .unwrap();
-        (pal_spec.forward)(
-            &px,
-            w * 3,
-            w,
-            h,
-            Channels::Rgb,
-            SampleType::U8,
-            &mut pal_raw,
-            pulse,
-        )
-        .expect("fixture must have <=256 colors so Palette succeeds");
+        planar_spec
+            .forward(
+                &px,
+                w * 3,
+                w,
+                h,
+                Channels::Rgb,
+                SampleType::U8,
+                &mut planar_raw,
+                pulse,
+            )
+            .unwrap();
+        pal_spec
+            .forward(
+                &px,
+                w * 3,
+                w,
+                h,
+                Channels::Rgb,
+                SampleType::U8,
+                &mut pal_raw,
+                pulse,
+            )
+            .expect("fixture must have <=256 colors so Palette succeeds");
 
         let mut planar_pkt = Vec::new();
         let mut pal_pkt = Vec::new();

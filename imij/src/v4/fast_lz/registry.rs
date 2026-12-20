@@ -96,6 +96,7 @@ pub(crate) type InverseFn = fn(
 ) -> Result<(), Error>;
 
 /// One registered reversible byte transform.
+#[derive(Clone, Copy)]
 pub(crate) struct FilterSpec {
     /// Fast-LZ filter byte.
     #[cfg_attr(not(feature = "encode"), allow(dead_code))]
@@ -119,9 +120,6 @@ pub(crate) struct FilterSpec {
     /// Parses the exact expanded length from a variable-size filter prefix.
     /// `None` means `raw_len` is exact.
     pub(crate) expanded_len: Option<ExpandedLenFn>,
-    /// Forward byte transform.
-    #[cfg(feature = "encode")]
-    pub(crate) forward: ForwardFn,
     /// Inverse byte transform. Input is the exact decompressed group bytes.
     pub(crate) inverse: InverseFn,
 }
@@ -444,20 +442,29 @@ fn inverse_planar_plain(
     )
 }
 
+// Keep one definition per transform, then split it at compile time. A decoder
+// that links the default features can discard the encoder function pointers.
+struct Entry {
+    spec: FilterSpec,
+    #[cfg(feature = "encode")]
+    forward: ForwardFn,
+}
 macro_rules! spec {
     ($id:expr, $scratch:expr, $ch:expr, $sample:expr, $planar:expr, $len:ident, $inverse:expr, $forward:expr) => {
-        FilterSpec {
-            id: $id,
-            inter_only: false,
-            uses_row_scratch: $scratch,
-            channels: $ch,
-            samples: $sample,
-            max_bpp: 0,
-            #[cfg(feature = "encode")]
-            planar: $planar,
-            raw_len: $len,
-            expanded_len: None,
-            inverse: $inverse,
+        Entry {
+            spec: FilterSpec {
+                id: $id,
+                inter_only: false,
+                uses_row_scratch: $scratch,
+                channels: $ch,
+                samples: $sample,
+                max_bpp: 0,
+                #[cfg(feature = "encode")]
+                planar: $planar,
+                raw_len: $len,
+                expanded_len: None,
+                inverse: $inverse,
+            },
             #[cfg(feature = "encode")]
             forward: $forward,
         }
@@ -600,7 +607,7 @@ macro_rules! row_filter {
 
 /// Filter ids `0..=26` are dense and ascending; lookup of every unassigned id
 /// (`>= 27`, and `13..=14` without `extended`) fails closed here.
-pub(crate) static FILTERS: &[FilterSpec] = &[
+const ENTRIES: &[Entry] = &[
     spec!(
         FILTER_RAW,
         false,
@@ -673,48 +680,54 @@ pub(crate) static FILTERS: &[FilterSpec] = &[
         super::wide::inverse_planar_wide,
         super::wide::forward_planar_wide
     ),
-    FilterSpec {
-        id: FILTER_ROWMIX,
-        inter_only: false,
-        uses_row_scratch: true,
-        channels: CH_3_4,
-        samples: S_1B,
-        max_bpp: 0,
-        #[cfg(feature = "encode")]
-        planar: false,
-        raw_len: super::packed::packed_rowmix_len,
-        expanded_len: None,
-        inverse: super::packed::inverse_packed_rowmix_u8,
+    Entry {
+        spec: FilterSpec {
+            id: FILTER_ROWMIX,
+            inter_only: false,
+            uses_row_scratch: true,
+            channels: CH_3_4,
+            samples: S_1B,
+            max_bpp: 0,
+            #[cfg(feature = "encode")]
+            planar: false,
+            raw_len: super::packed::packed_rowmix_len,
+            expanded_len: None,
+            inverse: super::packed::inverse_packed_rowmix_u8,
+        },
         #[cfg(feature = "encode")]
         forward: super::packed::forward_packed_rowmix_u8,
     },
-    FilterSpec {
-        id: FILTER_ROWMIX_SG,
-        inter_only: false,
-        uses_row_scratch: true,
-        channels: CH_3_4,
-        samples: S_1B,
-        max_bpp: 0,
-        #[cfg(feature = "encode")]
-        planar: false,
-        raw_len: super::packed::packed_rowmix_len,
-        expanded_len: None,
-        inverse: super::packed::inverse_packed_rowmix_sg_u8,
+    Entry {
+        spec: FilterSpec {
+            id: FILTER_ROWMIX_SG,
+            inter_only: false,
+            uses_row_scratch: true,
+            channels: CH_3_4,
+            samples: S_1B,
+            max_bpp: 0,
+            #[cfg(feature = "encode")]
+            planar: false,
+            raw_len: super::packed::packed_rowmix_len,
+            expanded_len: None,
+            inverse: super::packed::inverse_packed_rowmix_sg_u8,
+        },
         #[cfg(feature = "encode")]
         forward: super::packed::forward_packed_rowmix_sg_u8,
     },
-    FilterSpec {
-        id: FILTER_PALETTE,
-        inter_only: false,
-        uses_row_scratch: false,
-        channels: CH_3,
-        samples: S_1B,
-        max_bpp: 0,
-        #[cfg(feature = "encode")]
-        planar: false,
-        raw_len: super::packed::packed_palette_len_cap,
-        expanded_len: Some(super::packed::packed_palette_expanded_len),
-        inverse: super::packed::inverse_packed_palette_rgb8,
+    Entry {
+        spec: FilterSpec {
+            id: FILTER_PALETTE,
+            inter_only: false,
+            uses_row_scratch: false,
+            channels: CH_3,
+            samples: S_1B,
+            max_bpp: 0,
+            #[cfg(feature = "encode")]
+            planar: false,
+            raw_len: super::packed::packed_palette_len_cap,
+            expanded_len: Some(super::packed::packed_palette_expanded_len),
+            inverse: super::packed::inverse_packed_palette_rgb8,
+        },
         #[cfg(feature = "encode")]
         forward: super::packed::forward_packed_palette_rgb8,
     },
@@ -738,112 +751,164 @@ pub(crate) static FILTERS: &[FilterSpec] = &[
         super::packed::inverse_raw_planes_u8,
         super::packed::forward_raw_planes_u8
     ),
-    FilterSpec {
-        id: FILTER_OPAQUE_RGBA_RGB,
-        inter_only: false,
-        uses_row_scratch: true,
-        channels: CH_4_ALPHA,
-        samples: S_U8,
-        max_bpp: 0,
-        #[cfg(feature = "encode")]
-        planar: false,
-        raw_len: super::packed::opaque_rgba_rgb_len_cap,
-        expanded_len: Some(super::packed::opaque_rgba_rgb_expanded_len),
-        inverse: super::packed::inverse_opaque_rgba_rgb,
+    Entry {
+        spec: FilterSpec {
+            id: FILTER_OPAQUE_RGBA_RGB,
+            inter_only: false,
+            uses_row_scratch: true,
+            channels: CH_4_ALPHA,
+            samples: S_U8,
+            max_bpp: 0,
+            #[cfg(feature = "encode")]
+            planar: false,
+            raw_len: super::packed::opaque_rgba_rgb_len_cap,
+            expanded_len: Some(super::packed::opaque_rgba_rgb_expanded_len),
+            inverse: super::packed::inverse_opaque_rgba_rgb,
+        },
         #[cfg(feature = "encode")]
         forward: super::packed::forward_opaque_rgba_rgb,
     },
-    FilterSpec {
-        id: FILTER_PALETTE_ROWMIX,
-        inter_only: false,
-        uses_row_scratch: true,
-        channels: CH_3_4,
-        samples: S_1B,
-        max_bpp: 0,
-        #[cfg(feature = "encode")]
-        planar: false,
-        raw_len: super::packed::palette_rowmix_len_cap,
-        expanded_len: Some(super::packed::palette_rowmix_expanded_len),
-        inverse: super::packed::inverse_palette_rowmix_u8,
+    Entry {
+        spec: FilterSpec {
+            id: FILTER_PALETTE_ROWMIX,
+            inter_only: false,
+            uses_row_scratch: true,
+            channels: CH_3_4,
+            samples: S_1B,
+            max_bpp: 0,
+            #[cfg(feature = "encode")]
+            planar: false,
+            raw_len: super::packed::palette_rowmix_len_cap,
+            expanded_len: Some(super::packed::palette_rowmix_expanded_len),
+            inverse: super::packed::inverse_palette_rowmix_u8,
+        },
         #[cfg(feature = "encode")]
         forward: super::packed::forward_palette_rowmix_u8,
     },
-    FilterSpec {
-        id: FILTER_SPAN8_SKIP,
-        inter_only: false,
-        uses_row_scratch: false,
-        channels: CH_ALL,
-        samples: S_FAST_LZ,
-        max_bpp: 4,
-        #[cfg(feature = "encode")]
-        planar: false,
-        raw_len: super::span8::span8_skip_len_cap,
-        expanded_len: Some(super::span8::span8_skip_expanded_len),
-        inverse: super::span8::inverse_span8_skip_u8,
+    Entry {
+        spec: FilterSpec {
+            id: FILTER_SPAN8_SKIP,
+            inter_only: false,
+            uses_row_scratch: false,
+            channels: CH_ALL,
+            samples: S_FAST_LZ,
+            max_bpp: 4,
+            #[cfg(feature = "encode")]
+            planar: false,
+            raw_len: super::span8::span8_skip_len_cap,
+            expanded_len: Some(super::span8::span8_skip_expanded_len),
+            inverse: super::span8::inverse_span8_skip_u8,
+        },
         #[cfg(feature = "encode")]
         forward: super::span8::forward_span8_skip_u8,
     },
-    FilterSpec {
-        id: FILTER_TEMP_SUB,
-        inter_only: true,
-        uses_row_scratch: false,
-        channels: CH_ALL,
-        samples: S_FAST_LZ,
-        max_bpp: 0,
-        #[cfg(feature = "encode")]
-        planar: false,
-        raw_len: pixel_len,
-        expanded_len: None,
-        inverse: inverse_temp_sub_reg,
-        #[cfg(feature = "encode")]
-        forward: forward_inter_unsupported,
-    },
-    FilterSpec {
-        id: FILTER_TEMP_SUB_SG_PLANAR,
-        inter_only: true,
-        uses_row_scratch: false,
-        channels: CH_3_4,
-        samples: S_1B,
-        max_bpp: 0,
-        #[cfg(feature = "encode")]
-        planar: false,
-        raw_len: pixel_len,
-        expanded_len: None,
-        inverse: inverse_temp_sub_sg_planar_reg,
+    Entry {
+        spec: FilterSpec {
+            id: FILTER_TEMP_SUB,
+            inter_only: true,
+            uses_row_scratch: false,
+            channels: CH_ALL,
+            samples: S_FAST_LZ,
+            max_bpp: 0,
+            #[cfg(feature = "encode")]
+            planar: false,
+            raw_len: pixel_len,
+            expanded_len: None,
+            inverse: inverse_temp_sub_reg,
+        },
         #[cfg(feature = "encode")]
         forward: forward_inter_unsupported,
     },
-    FilterSpec {
-        id: FILTER_TEMP_SPAN8_UP,
-        inter_only: true,
-        uses_row_scratch: false,
-        channels: CH_ALL,
-        samples: S_FAST_LZ,
-        max_bpp: 4,
-        #[cfg(feature = "encode")]
-        planar: false,
-        raw_len: super::super::inter_delta::temp_span8_len_cap,
-        expanded_len: Some(temp_span8_up_expanded_len),
-        inverse: inverse_temp_span8_up_reg,
+    Entry {
+        spec: FilterSpec {
+            id: FILTER_TEMP_SUB_SG_PLANAR,
+            inter_only: true,
+            uses_row_scratch: false,
+            channels: CH_3_4,
+            samples: S_1B,
+            max_bpp: 0,
+            #[cfg(feature = "encode")]
+            planar: false,
+            raw_len: pixel_len,
+            expanded_len: None,
+            inverse: inverse_temp_sub_sg_planar_reg,
+        },
         #[cfg(feature = "encode")]
         forward: forward_inter_unsupported,
     },
-    FilterSpec {
-        id: FILTER_TEMP_SPAN8_DELTA,
-        inter_only: true,
-        uses_row_scratch: false,
-        channels: CH_ALL,
-        samples: S_FAST_LZ,
-        max_bpp: 4,
+    Entry {
+        spec: FilterSpec {
+            id: FILTER_TEMP_SPAN8_UP,
+            inter_only: true,
+            uses_row_scratch: false,
+            channels: CH_ALL,
+            samples: S_FAST_LZ,
+            max_bpp: 4,
+            #[cfg(feature = "encode")]
+            planar: false,
+            raw_len: super::super::inter_delta::temp_span8_len_cap,
+            expanded_len: Some(temp_span8_up_expanded_len),
+            inverse: inverse_temp_span8_up_reg,
+        },
         #[cfg(feature = "encode")]
-        planar: false,
-        raw_len: super::super::inter_delta::temp_span8_len_cap,
-        expanded_len: Some(temp_span8_delta_expanded_len),
-        inverse: inverse_temp_span8_delta_reg,
+        forward: forward_inter_unsupported,
+    },
+    Entry {
+        spec: FilterSpec {
+            id: FILTER_TEMP_SPAN8_DELTA,
+            inter_only: true,
+            uses_row_scratch: false,
+            channels: CH_ALL,
+            samples: S_FAST_LZ,
+            max_bpp: 4,
+            #[cfg(feature = "encode")]
+            planar: false,
+            raw_len: super::super::inter_delta::temp_span8_len_cap,
+            expanded_len: Some(temp_span8_delta_expanded_len),
+            inverse: inverse_temp_span8_delta_reg,
+        },
         #[cfg(feature = "encode")]
         forward: forward_inter_unsupported,
     },
 ];
+pub(crate) static FILTERS: &[FilterSpec] = &{
+    let mut out = [ENTRIES[0].spec; ENTRIES.len()];
+    let mut i = 0;
+    while i < out.len() {
+        out[i] = ENTRIES[i].spec;
+        i += 1;
+    }
+    out
+};
+#[cfg(feature = "encode")]
+const FILTER_SLOTS: usize = FILTER_TEMP_SPAN8_DELTA as usize + 1;
+#[cfg(feature = "encode")]
+static FORWARD: [ForwardFn; FILTER_SLOTS] = {
+    let mut out = [forward_inter_unsupported as ForwardFn; FILTER_SLOTS];
+    let mut i = 0;
+    while i < ENTRIES.len() {
+        out[ENTRIES[i].spec.id as usize] = ENTRIES[i].forward;
+        i += 1;
+    }
+    out
+};
+#[cfg(feature = "encode")]
+impl FilterSpec {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn forward(
+        &self,
+        pixels: &[u8],
+        stride: usize,
+        width: usize,
+        rows: usize,
+        channels: Channels,
+        sample: SampleType,
+        out: &mut Vec<u8>,
+        pulse: &dyn Pulse,
+    ) -> Result<(), Error> {
+        FORWARD[self.id as usize](pixels, stride, width, rows, channels, sample, out, pulse)
+    }
+}
 
 #[cfg(feature = "encode")]
 const fn is_screened_candidate(id: u8) -> bool {
@@ -1125,7 +1190,7 @@ mod tests {
                 .filter(|spec| !spec.inter_only && spec.admits(channels, sample))
             {
                 let mut filtered = Vec::new();
-                (spec.forward)(
+                spec.forward(
                     &pixels,
                     row_bytes,
                     width,
@@ -1203,5 +1268,63 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn opaque_rgba_reconstructs_every_admitted_inner_rgb_filter() {
+        let mut seen = Vec::new();
+        for w in [1, 7, 16, 17, 31, 65, 129] {
+            let h = 9;
+            let rgb: Vec<_> = (0..w * h * 3)
+                .map(|i| ((i / 3 % 107 + i % 3 * 37) % 256) as u8)
+                .collect();
+            let rgba: Vec<_> = rgb
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|p| [p[0], p[1], p[2], 255])
+                .collect();
+            let st = SampleType::U8;
+            for spec in FILTERS
+                .iter()
+                .filter(|s| !s.inter_only && s.admits(Channels::Rgb, st))
+            {
+                let mut body = Vec::new();
+                spec.forward(
+                    &rgb,
+                    w * 3,
+                    w,
+                    h,
+                    Channels::Rgb,
+                    st,
+                    &mut body,
+                    &how_far::NoPulse,
+                )
+                .unwrap();
+                body.insert(0, spec.id);
+                let mut out = vec![0xa5; rgba.len() + 47];
+                (lookup(FILTER_OPAQUE_RGBA_RGB).unwrap().inverse)(
+                    &body,
+                    w,
+                    h,
+                    Channels::Rgba,
+                    st,
+                    &mut out,
+                    w * 4,
+                    &mut FilterScratch::default(),
+                    &mut || Ok(()),
+                )
+                .unwrap();
+                assert_eq!(rgba, out[..rgba.len()]);
+                assert_eq!(&out[rgba.len()..], &[0xa5; 47]);
+                if w == 1 {
+                    seen.push(spec.id);
+                }
+            }
+        }
+        assert_eq!(
+            seen,
+            [0, 1, 3, 5, 6, 7, 8, 9, 11, 15, 16, 17, 18, 19, 21, 22]
+        );
     }
 }

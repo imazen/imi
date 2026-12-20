@@ -101,7 +101,7 @@ impl FastLzGroup {
             return Err(Error::InvalidInput("V4 fast-LZ raster extent"));
         }
         let mut out = Vec::new();
-        (spec.forward)(
+        spec.forward(
             pixels,
             stride,
             width,

@@ -77,7 +77,7 @@ pub fn filter_matrix(
                 )
                 .unwrap();
             }
-            _ => match (spec.forward)(pixels, stride, width, rows, ch, st, &mut body, &NoPulse) {
+            _ => match spec.forward(pixels, stride, width, rows, ch, st, &mut body, &NoPulse) {
                 Ok(()) => {}
                 Err(Error::InvalidInput(_)) if matches!(id, 17 | 20 | 21) => continue,
                 Err(e) => panic!("filter {id}: {e:?}"),

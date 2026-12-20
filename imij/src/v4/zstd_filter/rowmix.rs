@@ -1,7 +1,7 @@
 use super::*;
-use simd::{PAL_UP, PAL_XOR_UP, ROW_SUB};
+use simd::{PAL_UP, PAL_XOR_UP, ROW_MED, ROW_SUB};
 #[cfg(feature = "encode")]
-use simd::{ROW_GRAD, ROW_MED, ROW_NONE, ROW_UP, med_u8};
+use simd::{ROW_GRAD, ROW_NONE, ROW_UP, med_u8};
 
 #[cfg(feature = "encode")]
 mod formats;
@@ -571,6 +571,46 @@ pub(crate) fn forward<const ID: u8>(
     Ok(())
 }
 
+/// Shared packed RGB row-predictor reconstruction used by both the MED pair
+/// (filters 8/9) and the Gradient row-mix pair (filters 15/16).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn inverse_packed_rows(
+    data: &[u8],
+    width: usize,
+    height: usize,
+    bpp: usize,
+    sg: bool,
+    med: bool,
+    output: &mut [u8],
+    stride: usize,
+    scratch: &mut registry::FilterScratch,
+    check_row: &mut dyn FnMut() -> Result<(), Error>,
+    bad_filter: Error,
+) -> Result<(), Error> {
+    let row_bytes = width * bpp;
+    let modes_len = row_modes2_bytes(height);
+    if data.len() != modes_len + row_bytes * height {
+        return Err(bad_filter);
+    }
+    let (modes, payload) = data.split_at(modes_len);
+    validate_row_modes2(modes, height, false).map_err(|_| bad_filter)?;
+    registry::ensure_zeroed(&mut scratch.prev8, row_bytes, 0)?;
+    let ring = &mut scratch.prev8[..];
+    for y in 0..height {
+        check_row()?;
+        let base = y * row_bytes;
+        let mode = row_mode2(modes, y);
+        let src = &payload[base..base + row_bytes];
+        let dst = &mut output[y * stride..][..row_bytes];
+        if med && mode == ROW_MED {
+            simd::packed_med_rgb(sg, src, ring, dst);
+        } else {
+            simd::packed_rowmix_row(mode, bpp, sg, src, ring, dst);
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn inverse<const ID: u8>(
     data: &[u8],
@@ -588,12 +628,29 @@ pub(crate) fn inverse<const ID: u8>(
     let bpp = nch * sb;
     let pixels = width * height;
     let row_bytes = width * bpp;
-    let out_row_bytes = row_bytes;
+    if matches!(ID, PACKED_MED | PACKED_SG_MED) {
+        return inverse_packed_rows(
+            data,
+            width,
+            height,
+            bpp,
+            ID == PACKED_SG_MED,
+            true,
+            output,
+            stride,
+            scratch,
+            check_row,
+            BAD_FILTER,
+        );
+    }
     if ID == BYTE_PLANES {
         for y in 0..height {
             check_row()?;
             let off = y * width;
             let dst = &mut output[y * stride..][..row_bytes];
+            if simd::merge_words(&data[off..], width, pixels, nch, sb, false, dst) {
+                continue;
+            }
             for lane in 0..sb {
                 let mem_byte = if cfg!(target_endian = "big") {
                     lane
@@ -692,24 +749,6 @@ pub(crate) fn inverse<const ID: u8>(
             Ok(())
         }
 
-        PACKED_MED | PACKED_SG_MED => {
-            let sg = ID == PACKED_SG_MED;
-            let payload = planes;
-            for y in 0..height {
-                check_row()?;
-                let base = y * out_row_bytes;
-                let mode = row_mode2(modes, y);
-                simd::packed_med_rgb(
-                    mode,
-                    sg,
-                    &payload[base..base + out_row_bytes],
-                    ring,
-                    &mut output[y * stride..][..out_row_bytes],
-                );
-            }
-            Ok(())
-        }
-
         MIX_PLANES if bpp == 1 => {
             for y in 0..height {
                 check_row()?;
@@ -737,6 +776,9 @@ pub(crate) fn inverse<const ID: u8>(
                     simd::rowmix_1plane(mode, src, prev, &mut empty);
                 }
                 let dst = &mut output[y * stride..][..row_bytes];
+                if simd::merge_words(ring, width, width, nch, sb, ID == SG16_PLANES, dst) {
+                    continue;
+                }
                 if ID == SG16_PLANES {
                     let nplanes = bpp;
                     let lo_base = nch * width;

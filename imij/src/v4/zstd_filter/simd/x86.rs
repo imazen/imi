@@ -660,3 +660,114 @@ pub(super) fn expand_rgb_to_rgba255_v3(_t: X64V3Token, row: &mut [u8], width: us
         row[d + 3] = 255;
     }
 }
+
+#[attune(v3, import_intrinsics)]
+fn store_words(_t: X64V3Token, r: __m128i, g: __m128i, b: __m128i, dst: &mut [u8; 48]) {
+    let (d0, rest) = dst.split_at_mut(16);
+    let (d1, d2) = rest.split_at_mut(16);
+    for (part, d) in [d0, d1, d2].into_iter().enumerate() {
+        let tb = &crate::recon::RGB16_SHUF[part];
+        let v = _mm_or_si128(
+            _mm_or_si128(
+                _mm_shuffle_epi8(r, _mm_loadu_si128(&tb[0])),
+                _mm_shuffle_epi8(g, _mm_loadu_si128(&tb[1])),
+            ),
+            _mm_shuffle_epi8(b, _mm_loadu_si128(&tb[2])),
+        );
+        let d: &mut [u8; 16] = d.try_into().unwrap();
+        _mm_storeu_si128(d, v);
+    }
+}
+
+#[attune(wrap, import_intrinsics)]
+pub(super) fn rgb_words(t: X64V3Token, p: [&[u8]; 6], sg: bool, dst: &mut [u8]) {
+    let [a, b, c, d, e, f] = p.map(|r| r.as_chunks::<16>().0);
+    for (i, o) in dst.as_chunks_mut::<96>().0.iter_mut().enumerate() {
+        let h0 = _mm_loadu_si128(&a[i]);
+        let h1 = _mm_loadu_si128(&b[i]);
+        let h2 = _mm_loadu_si128(&c[i]);
+        let l0 = _mm_loadu_si128(&d[i]);
+        let l1 = _mm_loadu_si128(&e[i]);
+        let l2 = _mm_loadu_si128(&f[i]);
+        let v0 = [_mm_unpacklo_epi8(l0, h0), _mm_unpackhi_epi8(l0, h0)];
+        let v1 = [_mm_unpacklo_epi8(l1, h1), _mm_unpackhi_epi8(l1, h1)];
+        let v2 = [_mm_unpacklo_epi8(l2, h2), _mm_unpackhi_epi8(l2, h2)];
+        for (j, out) in o.as_chunks_mut::<48>().0.iter_mut().enumerate() {
+            let (r, g, b) = if sg {
+                (
+                    _mm_add_epi16(v0[j], v1[j]),
+                    v0[j],
+                    _mm_add_epi16(v0[j], v2[j]),
+                )
+            } else {
+                (v0[j], v1[j], v2[j])
+            };
+            store_words(t, r, g, b, out);
+        }
+    }
+}
+
+#[attune(v3, import_intrinsics)]
+fn med_predict(_t: X64V3Token, l: __m128i, u: __m128i, ul: __m128i, s: __m128i) -> __m128i {
+    // MED = left + up - clamp(upper_left, min(left, up), max(left, up)).
+    // The three channels advance together, with wrapping byte arithmetic.
+    let low = _mm_min_epu8(l, u);
+    let high = _mm_max_epu8(l, u);
+    let clip = _mm_min_epu8(high, _mm_max_epu8(low, ul));
+    _mm_add_epi8(_mm_add_epi8(l, u), _mm_sub_epi8(s, clip))
+}
+#[attune(wrap, import_intrinsics)]
+pub(super) fn med_rgb_v3(t: X64V3Token, sg: bool, src: &[u8], prev: &mut [u8], dst: &mut [u8]) {
+    let mut l = _mm_setzero_si128();
+    let mut ul = l;
+    for ((s, p), d) in src
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(prev.as_chunks_mut::<3>().0)
+        .zip(dst.as_chunks_mut::<3>().0)
+    {
+        let u = _mm_cvtsi32_si128(i32::from_le_bytes([p[0], p[1], p[2], 0]));
+        let diff = _mm_cvtsi32_si128(i32::from_le_bytes([s[0], s[1], s[2], 0]));
+        l = med_predict(t, l, u, ul, diff);
+        ul = u;
+        let [a, b, c, _] = _mm_cvtsi128_si32(l).to_le_bytes();
+        *p = [a, b, c];
+        *d = if sg {
+            [a.wrapping_add(b), b, c.wrapping_add(b)]
+        } else {
+            *p
+        };
+    }
+}
+#[attune(wrap, import_intrinsics)]
+pub(super) fn med_planes_v3(
+    t: X64V3Token,
+    [a, b, c]: [&[u8]; 3],
+    [p, q, r]: [&mut [u8]; 3],
+    dst: &mut [u8],
+) {
+    let mut l = _mm_setzero_si128();
+    let mut ul = l;
+    let out = dst.as_chunks_mut::<3>().0;
+    let n = out.len();
+    assert!(
+        a.len() >= n
+            && b.len() >= n
+            && c.len() >= n
+            && p.len() >= n
+            && q.len() >= n
+            && r.len() >= n
+    );
+    for (i, d) in out.iter_mut().enumerate() {
+        let u = _mm_cvtsi32_si128(i32::from_le_bytes([p[i], q[i], r[i], 0]));
+        let diff = _mm_cvtsi32_si128(i32::from_le_bytes([a[i], b[i], c[i], 0]));
+        l = med_predict(t, l, u, ul, diff);
+        ul = u;
+        let [v0, v1, v2, _] = _mm_cvtsi128_si32(l).to_le_bytes();
+        p[i] = v0;
+        q[i] = v1;
+        r[i] = v2;
+        *d = [v1.wrapping_add(v0), v0, v2.wrapping_add(v0)];
+    }
+}

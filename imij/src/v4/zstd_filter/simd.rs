@@ -577,6 +577,10 @@ pub(super) fn med_3plane(
         rowmix_3plane(mode, true, true, s0, s1, s2, prev0, prev1, prev2, dst);
         return;
     }
+    #[cfg(target_arch = "x86_64")]
+    if let Some(t) = X64V3Token::summon() {
+        return med_planes_v3(t, [s0, s1, s2], [prev0, prev1, prev2], dst);
+    }
     let (mut w0, mut w1, mut w2) = (0u8, 0u8, 0u8);
     let (mut nw0, mut nw1, mut nw2) = (0u8, 0u8, 0u8);
     for (i, d) in dst.as_chunks_mut::<3>().0.iter_mut().enumerate() {
@@ -603,10 +607,10 @@ pub(super) fn med_3plane(
 }
 
 /// Reconstruct one packed RGB (`bpp = 3`) row with MED for code 3.
-pub(super) fn packed_med_rgb(mode: u8, sg: bool, src: &[u8], prev: &mut [u8], dst: &mut [u8]) {
-    if mode != ROW_MED {
-        packed_rowmix_row(mode, 3, sg, src, prev, dst);
-        return;
+pub(super) fn packed_med_rgb(sg: bool, src: &[u8], prev: &mut [u8], dst: &mut [u8]) {
+    #[cfg(target_arch = "x86_64")]
+    if let Some(t) = X64V3Token::summon() {
+        return med_rgb_v3(t, sg, src, prev, dst);
     }
     let mut w = [0u8; 3];
     let mut nw = [0u8; 3];
@@ -667,4 +671,55 @@ pub(crate) fn expand_rgb_to_rgba255_inplace(row: &mut [u8], width: usize) {
         row[d + 2] = b;
         row[d + 3] = 255;
     }
+}
+
+/// Join most-significant-byte-first planes into a native-endian row.
+/// Plane pitch is either a row or the full group. Leave other layouts
+/// untouched for the caller's general loop.
+#[inline(never)]
+pub(super) fn merge_words(
+    data: &[u8],
+    width: usize,
+    pitch: usize,
+    nch: usize,
+    sb: usize,
+    sg: bool,
+    dst: &mut [u8],
+) -> bool {
+    let plane = |n: usize| &data[n * pitch..][..width];
+    if nch == 1 && sb == 4 {
+        let mut p = [plane(0), plane(1), plane(2), plane(3)];
+        if cfg!(target_endian = "little") {
+            p.reverse();
+        }
+        crate::v4::fast_lz::packed::interleave4_u8_row(p[0], p[1], p[2], p[3], dst);
+        return true;
+    }
+    if nch != 3 || sb != 2 {
+        return false;
+    }
+    let p = [plane(0), plane(1), plane(2), plane(3), plane(4), plane(5)];
+    #[cfg(target_arch = "x86_64")]
+    let start = if let Some(t) = X64V3Token::summon() {
+        rgb_words(t, p, sg, dst);
+        width / 16 * 16
+    } else {
+        0
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    let start = 0;
+    for x in start..width {
+        let get = |i: usize| u16::from_be_bytes([p[i][x], p[i + 3][x]]);
+        let (a, b, c) = (get(0), get(1), get(2));
+        let [r, g, b] = if sg {
+            [b.wrapping_add(a), a, c.wrapping_add(a)]
+        } else {
+            [a, b, c]
+        };
+        let row = &mut dst[6 * x..][..6];
+        row[..2].copy_from_slice(&r.to_ne_bytes());
+        row[2..4].copy_from_slice(&g.to_ne_bytes());
+        row[4..].copy_from_slice(&b.to_ne_bytes());
+    }
+    true
 }

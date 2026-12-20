@@ -12,11 +12,6 @@ use super::{
 };
 use crate::{Channels, Error, SampleType};
 
-// =============================================================================
-// 3 & 4. TempSpan8Up (T2=25, T1=13) & TempSpan8Delta (T2=26, T1=14)
-//        Supports Gray8 / Scalar U8 / RGB8 / RGBA8 (ch ∈ {1, 3, 4}, U8)
-// =============================================================================
-
 #[inline]
 fn validate_tail_bits(last: u8, used_bits: usize) -> Result<(), Error> {
     if used_bits != 0 && (last & !((1u8 << used_bits) - 1)) != 0 {
@@ -225,247 +220,6 @@ fn fill_solid_ch<const CH: usize>(dst: &mut [u8], px: &[u8]) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn inverse_temp_span8_ch<const CH: usize, const SPAN: usize, const USE_DELTA: bool>(
-    raw: &[u8],
-    width: usize,
-    rows: usize,
-    channels: Channels,
-    sample: SampleType,
-    output: &mut [u8],
-    stride: usize,
-    check_row: &mut dyn FnMut() -> Result<(), Error>,
-) -> Result<(), Error> {
-    let parsed = parse_temp_span8(raw, width, rows, channels, sample, USE_DELTA, true)?;
-    let row_flags = parsed.row_flags;
-    let ops = parsed.ops;
-    let solids = parsed.solids;
-    let deltas = parsed.deltas;
-    let literals = parsed.literals;
-
-    let sp_cnt = width.div_ceil(8);
-    let full_spans = width / 8;
-
-    let mut op_idx = 0usize;
-    let mut s_pos = 0usize;
-    let mut d_pos = 0usize;
-    let mut l_pos = 0usize;
-
-    for y in 0..rows {
-        check_row()?;
-        if (row_flags[y >> 3] >> (y & 7)) & 1 != 0 {
-            continue;
-        }
-        let row_off = y * stride;
-        let mut sx = 0usize;
-
-        // Align `op_idx` to a byte boundary before bulk 4-span fast paths.
-        while sx < full_spans && (op_idx & 3) != 0 {
-            let op = (ops[op_idx >> 2] >> ((op_idx & 3) * 2)) & 3;
-            op_idx += 1;
-            let byte_off = sx * SPAN;
-            match op {
-                OP_KEEP_PREV => {}
-                OP_SOLID => {
-                    fill_solid_ch::<CH>(
-                        &mut output[row_off + byte_off..row_off + byte_off + SPAN],
-                        &solids[s_pos..s_pos + CH],
-                    );
-                    s_pos += CH;
-                }
-                OP_UP_OR_DELTA => {
-                    if USE_DELTA {
-                        add_inplace(
-                            &mut output[row_off + byte_off..row_off + byte_off + SPAN],
-                            &deltas[d_pos..d_pos + SPAN],
-                        );
-                        d_pos += SPAN;
-                    } else {
-                        if y == 0 {
-                            return Err(BAD_INTER);
-                        }
-                        let prev_off = (y - 1) * stride;
-                        output.copy_within(
-                            prev_off + byte_off..prev_off + byte_off + SPAN,
-                            row_off + byte_off,
-                        );
-                    }
-                }
-                _ => {
-                    output[row_off + byte_off..row_off + byte_off + SPAN]
-                        .copy_from_slice(&literals[l_pos..l_pos + SPAN]);
-                    l_pos += SPAN;
-                }
-            }
-            sx += 1;
-        }
-
-        // Bulk 4-span byte fast paths with consecutive-run coalescing.
-        while sx + 4 <= full_spans {
-            let byte = ops[op_idx >> 2];
-            if byte == 0x00 {
-                let mut run = 1usize;
-                let max_run = (full_spans - sx) / 4;
-                let base_b = op_idx >> 2;
-                while run < max_run && ops[base_b + run] == 0x00 {
-                    run += 1;
-                }
-                sx += run * 4;
-                op_idx += run * 4;
-                continue;
-            }
-            if byte == 0xFF {
-                let mut run = 1usize;
-                let max_run = (full_spans - sx) / 4;
-                let base_b = op_idx >> 2;
-                while run < max_run && ops[base_b + run] == 0xFF {
-                    run += 1;
-                }
-                let byte_off = sx * SPAN;
-                let run_bytes = run * 4 * SPAN;
-                output[row_off + byte_off..row_off + byte_off + run_bytes]
-                    .copy_from_slice(&literals[l_pos..l_pos + run_bytes]);
-                l_pos += run_bytes;
-                sx += run * 4;
-                op_idx += run * 4;
-                continue;
-            }
-            if byte == 0xAA {
-                let mut run = 1usize;
-                let max_run = (full_spans - sx) / 4;
-                let base_b = op_idx >> 2;
-                while run < max_run && ops[base_b + run] == 0xAA {
-                    run += 1;
-                }
-                let byte_off = sx * SPAN;
-                let run_bytes = run * 4 * SPAN;
-                if USE_DELTA {
-                    add_inplace(
-                        &mut output[row_off + byte_off..row_off + byte_off + run_bytes],
-                        &deltas[d_pos..d_pos + run_bytes],
-                    );
-                    d_pos += run_bytes;
-                } else {
-                    if y == 0 {
-                        return Err(BAD_INTER);
-                    }
-                    let prev_off = (y - 1) * stride;
-                    output.copy_within(
-                        prev_off + byte_off..prev_off + byte_off + run_bytes,
-                        row_off + byte_off,
-                    );
-                }
-                sx += run * 4;
-                op_idx += run * 4;
-                continue;
-            }
-            if byte == 0x55 {
-                for k in 0..4 {
-                    let byte_off = (sx + k) * SPAN;
-                    fill_solid_ch::<CH>(
-                        &mut output[row_off + byte_off..row_off + byte_off + SPAN],
-                        &solids[s_pos..s_pos + CH],
-                    );
-                    s_pos += CH;
-                }
-                sx += 4;
-                op_idx += 4;
-                continue;
-            }
-
-            // Mixed 4-op byte.
-            for k in 0..4 {
-                let op = (byte >> (k * 2)) & 3;
-                let byte_off = (sx + k) * SPAN;
-                match op {
-                    OP_KEEP_PREV => {}
-                    OP_SOLID => {
-                        fill_solid_ch::<CH>(
-                            &mut output[row_off + byte_off..row_off + byte_off + SPAN],
-                            &solids[s_pos..s_pos + CH],
-                        );
-                        s_pos += CH;
-                    }
-                    OP_UP_OR_DELTA => {
-                        if USE_DELTA {
-                            add_inplace(
-                                &mut output[row_off + byte_off..row_off + byte_off + SPAN],
-                                &deltas[d_pos..d_pos + SPAN],
-                            );
-                            d_pos += SPAN;
-                        } else {
-                            if y == 0 {
-                                return Err(BAD_INTER);
-                            }
-                            let prev_off = (y - 1) * stride;
-                            output.copy_within(
-                                prev_off + byte_off..prev_off + byte_off + SPAN,
-                                row_off + byte_off,
-                            );
-                        }
-                    }
-                    _ => {
-                        output[row_off + byte_off..row_off + byte_off + SPAN]
-                            .copy_from_slice(&literals[l_pos..l_pos + SPAN]);
-                        l_pos += SPAN;
-                    }
-                }
-            }
-            sx += 4;
-            op_idx += 4;
-        }
-
-        // Remaining full spans + optional partial tail span.
-        while sx < sp_cnt {
-            let op = (ops[op_idx >> 2] >> ((op_idx & 3) * 2)) & 3;
-            op_idx += 1;
-            let x = sx * 8;
-            let sw = 8.min(width - x);
-            let byte_off = x * CH;
-            let bytes = sw * CH;
-            match op {
-                OP_KEEP_PREV => {}
-                OP_SOLID => {
-                    fill_solid_ch::<CH>(
-                        &mut output[row_off + byte_off..row_off + byte_off + bytes],
-                        &solids[s_pos..s_pos + CH],
-                    );
-                    s_pos += CH;
-                }
-                OP_UP_OR_DELTA => {
-                    if USE_DELTA {
-                        add_inplace(
-                            &mut output[row_off + byte_off..row_off + byte_off + bytes],
-                            &deltas[d_pos..d_pos + bytes],
-                        );
-                        d_pos += bytes;
-                    } else {
-                        if y == 0 {
-                            return Err(BAD_INTER);
-                        }
-                        let prev_off = (y - 1) * stride;
-                        output.copy_within(
-                            prev_off + byte_off..prev_off + byte_off + bytes,
-                            row_off + byte_off,
-                        );
-                    }
-                }
-                _ => {
-                    output[row_off + byte_off..row_off + byte_off + bytes]
-                        .copy_from_slice(&literals[l_pos..l_pos + bytes]);
-                    l_pos += bytes;
-                }
-            }
-            sx += 1;
-        }
-    }
-
-    if s_pos != solids.len() || d_pos != deltas.len() || l_pos != literals.len() {
-        return Err(BAD_INTER);
-    }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn inverse_temp_span8(
     raw: &[u8],
     width: usize,
@@ -477,37 +231,79 @@ pub(crate) fn inverse_temp_span8(
     stride: usize,
     check_row: &mut dyn FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
-    if !supports_temp_span8(channels, sample) {
+    let bpp = channels.count() * sample.bytes();
+
+    let parsed = parse_temp_span8(raw, width, rows, channels, sample, use_delta, true)?;
+    let (mut solid_pos, mut delta_pos, mut literal_pos, mut op_idx) = (0, 0, 0, 0usize);
+    let span_count = width.div_ceil(8);
+    for y in 0..rows {
+        check_row()?;
+        if parsed.row_flags[y >> 3] & (1 << (y & 7)) != 0 {
+            continue;
+        }
+        let mut span = 0;
+        let base = y * stride;
+        while span < span_count {
+            let ops_byte = parsed.ops[op_idx >> 2];
+            let op = ops_byte >> ((op_idx & 3) * 2) & 3;
+            // Four spans share one opcode byte. Merge complete runs of keep,
+            // up/delta or literal within this row. Solids consume one color
+            // per span, even when the opcodes match.
+            let mut run = 1;
+            if op_idx & 3 == 0 && span + 4 <= width / 8 && matches!(ops_byte, 0 | 0xaa | 0xff) {
+                run = 4;
+                while span + run + 4 <= width / 8 && parsed.ops[(op_idx + run) >> 2] == ops_byte {
+                    run += 4;
+                }
+            }
+            let start = span * 8;
+            let at = base + start * bpp;
+            let len = (width - start).min(run * 8) * bpp;
+            span += run;
+            op_idx += run;
+            match op {
+                OP_KEEP_PREV => {}
+                OP_SOLID => {
+                    let dst = &mut output[at..at + len];
+                    let px = &parsed.solids[solid_pos..solid_pos + bpp];
+                    match bpp {
+                        1 => fill_solid_ch::<1>(dst, px),
+                        2 => fill_solid_ch::<2>(dst, px),
+                        3 => fill_solid_ch::<3>(dst, px),
+                        4 => fill_solid_ch::<4>(dst, px),
+                        _ => return Err(BAD_INTER),
+                    }
+                    solid_pos += bpp;
+                }
+                OP_UP_OR_DELTA if use_delta => {
+                    add_inplace(
+                        &mut output[at..at + len],
+                        &parsed.deltas[delta_pos..delta_pos + len],
+                    );
+                    delta_pos += len;
+                }
+                OP_UP_OR_DELTA => {
+                    // The parser rejects Up in the first row.
+                    output.copy_within(at - stride..at - stride + len, at);
+                }
+                _ => {
+                    output[at..at + len]
+                        .copy_from_slice(&parsed.literals[literal_pos..literal_pos + len]);
+                    literal_pos += len;
+                }
+            }
+        }
+    }
+    if (solid_pos, delta_pos, literal_pos)
+        != (
+            parsed.solids.len(),
+            parsed.deltas.len(),
+            parsed.literals.len(),
+        )
+    {
         return Err(BAD_INTER);
     }
-    let bpp = channels.count() * sample.bytes();
-    match (bpp, use_delta) {
-        (1, false) => inverse_temp_span8_ch::<1, 8, false>(
-            raw, width, rows, channels, sample, output, stride, check_row,
-        ),
-        (1, true) => inverse_temp_span8_ch::<1, 8, true>(
-            raw, width, rows, channels, sample, output, stride, check_row,
-        ),
-        (2, false) => inverse_temp_span8_ch::<2, 16, false>(
-            raw, width, rows, channels, sample, output, stride, check_row,
-        ),
-        (2, true) => inverse_temp_span8_ch::<2, 16, true>(
-            raw, width, rows, channels, sample, output, stride, check_row,
-        ),
-        (3, false) => inverse_temp_span8_ch::<3, 24, false>(
-            raw, width, rows, channels, sample, output, stride, check_row,
-        ),
-        (3, true) => inverse_temp_span8_ch::<3, 24, true>(
-            raw, width, rows, channels, sample, output, stride, check_row,
-        ),
-        (4, false) => inverse_temp_span8_ch::<4, 32, false>(
-            raw, width, rows, channels, sample, output, stride, check_row,
-        ),
-        (4, true) => inverse_temp_span8_ch::<4, 32, true>(
-            raw, width, rows, channels, sample, output, stride, check_row,
-        ),
-        _ => Err(BAD_INTER),
-    }
+    Ok(())
 }
 
 #[cfg(feature = "encode")]
