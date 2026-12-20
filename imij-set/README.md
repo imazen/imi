@@ -338,6 +338,8 @@ sequence locator returns tight little-endian samples with layout, significant
 bits, CICP and alpha interpretation. With a migration-era index binding or
 an unindexed page sequence, the worker can verify and read the complete
 bounded blob before selecting the item. That fallback also carries item ICC
-when present. Current range-indexed item output carries CICP, with item ICC
-export still separate. Pair preparation and browser qualification are in the
+when present. For range-indexed items the download buttons request the selected
+item’s authoritative ICC profile as a separate file. Standard or parametric
+CICP takes precedence. The pair API keeps its pixel-only indexed reads.
+Pair preparation and browser qualification are in the
 [web guide](../tools/imij-wasm/web/README.md#iqa-archive-browser).

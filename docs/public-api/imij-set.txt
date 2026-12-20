@@ -187,6 +187,7 @@ pub fn imij_set::Reader<S>::with_limits(self, imij_set::Limits) -> Self
 impl<S: imij::planes::io::ReadAt> imij_set::Reader<S>
 pub fn imij_set::Reader<S>::decode_indexed_item(&mut self, &imij_set::Entry, u64, usize, usize, &imij::Limits, usize) -> imij_set::SetResult<(imij::ImageInfo, alloc::vec::Vec<u8>)>
 pub fn imij_set::Reader<S>::decode_indexed_item_verified(&mut self, &imij_set::Entry, u64, usize, usize, &imij::Limits, usize) -> imij_set::SetResult<(imij::ImageInfo, alloc::vec::Vec<u8>)>
+pub fn imij_set::Reader<S>::decode_indexed_item_verified_with_icc(&mut self, &imij_set::Entry, u64, usize, usize, &imij::Limits, usize) -> imij_set::SetResult<(imij::ImageInfo, alloc::vec::Vec<u8>, core::option::Option<alloc::vec::Vec<u8>>)>
 #[non_exhaustive] pub struct imij_set::ScopeAccess<'a>
 pub imij_set::ScopeAccess::archive_generation: u64
 pub imij_set::ScopeAccess::entry_digest: imij::hash::Digest

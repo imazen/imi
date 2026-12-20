@@ -176,6 +176,7 @@ impl<R: ReadAt> Reader<R> {
         stats: ReadStats,
         limits: Limits,
         profile: Option<crate::v4::CodingProfile>,
+        mode: crate::v4::read_at::OpenMode<'_>,
     ) -> Result<Self, Error> {
         let session = DecodeSession::new(policy(limits).with_optional_v4_profile(profile));
         let memory = session
@@ -196,7 +197,7 @@ impl<R: ReadAt> Reader<R> {
                 max_tile_bytes: limits.max_bytes,
             },
             &session,
-            false,
+            mode,
         )?;
         Ok(Self {
             file,

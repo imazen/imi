@@ -346,7 +346,7 @@ fn region_bitmap_checksums_crop_limits_and_late_failure_retain_their_scope() {
                     max_tile_bytes: 16 << 20,
                 },
                 &session,
-                false,
+                read_at::OpenMode::Regions,
             )
             .unwrap();
             assert_eq!(
