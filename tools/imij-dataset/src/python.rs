@@ -72,7 +72,7 @@ impl PyDataset {
 #[pymethods]
 impl PyDataset {
     #[new]
-    #[pyo3(signature = (source, *, workers=1, requests=4, max_encoded_bytes=67108864, max_batch_bytes=268435456, cache_dir=None, cache_bytes=1073741824, expected_etag=None))]
+    #[pyo3(signature = (source, *, workers=1, requests=4, max_encoded_bytes=67108864, max_batch_bytes=268435456, cache_dir=None, cache_bytes=1073741824, cache_entries=262144, expected_etag=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -83,6 +83,7 @@ impl PyDataset {
         max_batch_bytes: usize,
         cache_dir: Option<PathBuf>,
         cache_bytes: u64,
+        cache_entries: usize,
         expected_etag: Option<String>,
     ) -> PyResult<Self> {
         py.detach(|| {
@@ -103,7 +104,7 @@ impl PyDataset {
             }
             .map_err(py_error)?;
             let cache = cache_dir
-                .map(|dir| DiskCache::open(dir, cache_bytes, 4096))
+                .map(|dir| DiskCache::open(dir, cache_bytes, cache_entries))
                 .transpose()
                 .map_err(py_error)?;
             let limits = Limits::default();
