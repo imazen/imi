@@ -1,5 +1,5 @@
 import {ArchiveClient} from './client.js';
-import {attribute} from './catalog.js';
+import {attribute, isImi} from './catalog.js';
 
 const byId = id => document.getElementById(id);
 const sizeFormat = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1});
@@ -211,20 +211,24 @@ function download(data, filename, media = 'application/octet-stream') {
 async function downloadExact(asset) {
   status('Fetching exact scoring input…');
   const exact = await archive.exact(asset);
-  if (exact.bytes) {
-    download(exact.bytes, asset.name || `entry-${asset.key}.bin`);
+  const name = asset.name || `entry-${asset.key}`;
+  if (exact.extension) {
+    const filename = name.replace(/\.(?:imij?|png)$/i, '') + '.' + exact.extension;
+    download(exact.bytes, filename, exact.extension === 'png' ? 'image/png' : 'image/imi');
   } else {
-    const {pixels, icc, ...layout} = exact;
-    download(pixels, `${asset.name}.pixels`);
-    if (icc) {
-      layout.iccFile = `${asset.name}.icc`.split('/').at(-1);
-      download(icc, layout.iccFile);
-    }
-    download(JSON.stringify(layout, null, 2), `${asset.name}.pixels.json`, 'application/json');
+    download(exact.bytes, asset.name || `${name}.bin`);
   }
-  status(exact.iccStatus === 'unavailable'
-    ? 'Saved exact pixels. ICC profile unavailable within the browser range budget.'
-    : '');
+  status('');
+}
+
+function pngButton(asset, label) {
+  return button(label, async () => {
+    status('Encoding lossless PNG…');
+    const png = await archive.png(asset);
+    const name = asset.name || `entry-${asset.key}`;
+    download(png, name.replace(/\.imij?$/i, '') + '.png', 'image/png');
+    status('');
+  });
 }
 
 function scoreTable(scores) {
@@ -257,8 +261,14 @@ async function showPair(pair, region, version) {
     const caption = i ? 'Distorted' : 'Reference';
     const slot = node('div', asset.thumbnail ? 'Loading thumbnail…' : 'Thumbnail unavailable', 'preview-image');
     slots.push(slot);
-    figure.append(slot, node('figcaption', `${caption} · ${asset.name}`),
-                  button(`Download ${caption.toLowerCase()}`, () => downloadExact(asset)));
+    const actions = node('div', undefined, 'downloads');
+    const role = caption.toLowerCase();
+    const indexed = asset.ordinal !== undefined;
+    if (!indexed && isImi(asset.mediaType, asset.name)) {
+      actions.append(pngButton(asset, `Save ${role} PNG`));
+    }
+    actions.append(button(`Download ${role}`, () => downloadExact(asset)));
+    figure.append(slot, node('figcaption', `${caption} · ${asset.name}`), actions);
     panel.append(figure);
   }
   region.append(node('h4', 'Stored scores'));
@@ -316,6 +326,9 @@ function showEntry(record, region, version) {
       if (version === selectionVersion) preview.textContent = `Preview unavailable. ${error.message}`;
     }
   }), button('Download entry', () => downloadExact(record)));
+  if (isImi(attribute(record, 'media_type'), attribute(record, 'format') || record.name)) {
+    actions.append(pngButton(record, 'Save first image as PNG'));
+  }
   region.append(dl, actions, preview);
 }
 

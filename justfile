@@ -368,10 +368,10 @@ check-pages:
     just check-nostd
 
 # ---- tools/imij-wasm/web: browser wasm packages and Playwright suites ----
-# Build pkg-simd + pkg-threads + pkg-relaxed + pkg-relaxed-threads into tools/imij-wasm/web/dist
+# Build the general decoder packages and the archive browser into tools/imij-wasm/web/dist
 # (nightly -Z build-std). Heavy: use the slot.
 web-build:
-    tools/imij-wasm/web/scripts/build-wasm.sh simd threads relaxed relaxed-threads
+    tools/imij-wasm/web/scripts/build-wasm.sh simd threads relaxed relaxed-threads archive
 
 # Standalone V4 pyramids, with general image and archive bindings omitted.
 web-build-explorer:

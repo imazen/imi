@@ -178,45 +178,8 @@ impl RangeArchive {
     }
 
     #[wasm_bindgen(js_name = decodeItem)]
-    pub fn decode_item(
-        &mut self,
-        key: u64,
-        ordinal: u64,
-        include_icc: Option<bool>,
-        raw_layout: Option<bool>,
-    ) -> Result<Object, JsError> {
-        let entry = self.entry(key)?;
-        let mut limits = imij::Limits::DEFAULT;
-        limits.max_bytes = MAX_PAYLOAD as u64;
-        let index = match SequenceIndexRef::from_metadata(entry.metadata()) {
-            Ok(index) => index,
-            Err(_)
-                if matches!(
-                    entry.metadata().attributes().get("imij.sequence-index"),
-                    Some(Value::Bytes(bytes)) if bytes.len() == 25 && bytes[0] == 1
-                ) =>
-            {
-                None
-            }
-            Err(error) => return Err(js_err(error)),
-        };
-        let (info, pixels, icc) = if index.is_some() && include_icc == Some(true) {
-            self.reader
-                .decode_indexed_item_verified_with_icc(&entry, ordinal, 16, MAX_PAYLOAD, &limits, 1)
-                .map_err(js_err)?
-        } else if index.is_some() {
-            let (info, pixels) = self
-                .reader
-                .decode_indexed_item_verified(&entry, ordinal, 16, MAX_PAYLOAD, &limits, 1)
-                .map_err(js_err)?;
-            (info, pixels, None)
-        } else {
-            let file = self
-                .reader
-                .read_entry_bounded(&entry, MAX_PAYLOAD)
-                .map_err(js_err)?;
-            decode_buffered_item(&file, ordinal, &limits).map_err(js_err)?
-        };
+    pub fn decode_item(&mut self, key: u64, ordinal: u64) -> Result<Object, JsError> {
+        let (info, pixels, _) = self.read_item(key, ordinal, false)?;
         let result = Object::new();
         set_info(&result, &info);
         set(&result, "stride", info.row_bytes() as u32);
@@ -235,32 +198,80 @@ impl RangeArchive {
         set(&result, "significantBits", bits);
         set(&result, "byteOrder", "little-endian");
         set(&result, "pixels", Uint8Array::from(pixels.as_slice()));
-        // The display helper defaults to sRGB. Raw samples described by
-        // an ICC profile or parametric CICP must not carry that label.
-        if (include_icc == Some(true) || raw_layout == Some(true))
-            && (info.cicp() == imij::Cicp::UNSPECIFIED || info.parametric_cicp().is_some())
-        {
-            js_sys::Reflect::delete_property(&result, &"colorSpace".into())
-                .map_err(|_| JsError::new("cannot remove preview color space"))?;
-        }
-        if let Some(icc) = icc {
-            set(&result, "icc", Uint8Array::from(icc.as_slice()));
-        } else if include_icc == Some(true) || raw_layout == Some(true) {
-            if raw_layout == Some(true)
-                && include_icc != Some(true)
-                && index.is_some()
-                && !info.has_specified_cicp()
-            {
-                set(&result, "needsIccLookup", true);
-            } else {
-                set(&result, "iccStatus", "absent");
-            }
-        }
         Ok(result)
+    }
+
+    /// Save one verified sequence item as a lossless image with its active color metadata.
+    #[cfg(feature = "archive-png")]
+    #[wasm_bindgen(js_name = exportImage)]
+    pub fn export_image(&mut self, key: u64, ordinal: u64) -> Result<Object, JsError> {
+        let (info, pixels, icc) = self.read_item(key, ordinal, true)?;
+        let (extension, bytes) =
+            crate::archive_png::encode_image(&info, &pixels, icc).map_err(js_err)?;
+        let result = Object::new();
+        set(&result, "extension", extension);
+        set(&result, "bytes", Uint8Array::from(bytes.as_slice()));
+        Ok(result)
+    }
+
+    /// Explicit PNG conversion of one item or the first image in a complete entry.
+    #[cfg(feature = "archive-png")]
+    #[wasm_bindgen(js_name = exportPng)]
+    pub fn export_png(&mut self, key: u64, ordinal: Option<u64>) -> Result<Vec<u8>, JsError> {
+        let (info, pixels, icc) = if let Some(ordinal) = ordinal {
+            self.read_item(key, ordinal, true)?
+        } else {
+            let file = self.read_entry(key, MAX_PAYLOAD)?;
+            let mut limits = imij::Limits::DEFAULT;
+            limits.max_bytes = MAX_PAYLOAD as u64;
+            decode_buffered_item(&file, 0, &limits).map_err(js_err)?
+        };
+        crate::archive_png::encode(&info, &pixels, icc).map_err(js_err)
     }
 }
 
 impl RangeArchive {
+    fn read_item(
+        &mut self,
+        key: u64,
+        ordinal: u64,
+        include_icc: bool,
+    ) -> Result<DecodedItem, JsError> {
+        let entry = self.entry(key)?;
+        let mut limits = imij::Limits::DEFAULT;
+        limits.max_bytes = MAX_PAYLOAD as u64;
+        let index = match SequenceIndexRef::from_metadata(entry.metadata()) {
+            Ok(index) => index,
+            Err(_)
+                if matches!(
+                    entry.metadata().attributes().get("imij.sequence-index"),
+                    Some(Value::Bytes(bytes)) if bytes.len() == 25 && bytes[0] == 1
+                ) =>
+            {
+                None
+            }
+            Err(error) => return Err(js_err(error)),
+        };
+        let item = if index.is_some() && include_icc {
+            self.reader
+                .decode_indexed_item_verified_with_icc(&entry, ordinal, 16, MAX_PAYLOAD, &limits, 1)
+                .map_err(js_err)?
+        } else if index.is_some() {
+            let (info, pixels) = self
+                .reader
+                .decode_indexed_item_verified(&entry, ordinal, 16, MAX_PAYLOAD, &limits, 1)
+                .map_err(js_err)?;
+            (info, pixels, None)
+        } else {
+            let file = self
+                .reader
+                .read_entry_bounded(&entry, MAX_PAYLOAD)
+                .map_err(js_err)?;
+            decode_buffered_item(&file, ordinal, &limits).map_err(js_err)?
+        };
+        Ok(item)
+    }
+
     fn entry(&mut self, key: u64) -> Result<Entry, JsError> {
         self.reader
             .get(key)
