@@ -47,6 +47,13 @@ fn every_shared_alpha_mode_preserves_strided_baseline_samples_and_descriptors() 
                         zenpixels::SampleType::U16 => u16::MAX.to_ne_bytes().to_vec(),
                         zenpixels::SampleType::F16 => 0x3c00u16.to_ne_bytes().to_vec(),
                         zenpixels::SampleType::F32 => 1f32.to_ne_bytes().to_vec(),
+                        zenpixels::SampleType::I8 => i8::MAX.to_ne_bytes().to_vec(),
+                        zenpixels::SampleType::I16 => i16::MAX.to_ne_bytes().to_vec(),
+                        zenpixels::SampleType::I32 => i32::MAX.to_ne_bytes().to_vec(),
+                        zenpixels::SampleType::I64 => i64::MAX.to_ne_bytes().to_vec(),
+                        zenpixels::SampleType::U32 => u32::MAX.to_ne_bytes().to_vec(),
+                        zenpixels::SampleType::U64 => u64::MAX.to_ne_bytes().to_vec(),
+                        zenpixels::SampleType::F64 => 1f64.to_ne_bytes().to_vec(),
                         _ => unreachable!(),
                     };
                     for pixel in
