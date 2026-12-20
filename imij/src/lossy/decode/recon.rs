@@ -370,14 +370,22 @@ pub(in crate::lossy) fn recon_stripe_split_fused(
         resize_fallible(q_chunk, q_need, 0)?;
     }
     let q_buf = &mut q_chunk[..q_need];
-    let float_out =
-        matches!(p.info.sample, SampleType::F16 | SampleType::F32) || p.xfer16.is_some();
+    let linear_int = p.color == LossyColor::Xyb
+        && !xyb_power::supports(p.info, p.color)
+        && p.info.cicp.transfer_characteristics == 8
+        && p.info
+            .parametric_cicp()
+            .is_none_or(|p| p.custom_gamma().is_none())
+        && matches!(p.info.sample, SampleType::U8 | SampleType::U16);
+    let float_out = matches!(p.info.sample, SampleType::F16 | SampleType::F32)
+        || p.xfer16.is_some()
+        || linear_int;
     lin.resize(if float_out { pw * 3 } else { 0 }, 0.0);
     let kind = InputKind::of(p.info).unwrap();
     let wide = kind == InputKind::U16;
     let xyb16 = p.xfer16.as_ref();
     let bps = p.info.sample.bytes();
-    let bpp = 3 * bps;
+    let bpp = if p.rgba8 { 4 } else { 3 * bps };
     let mag_bits = mag.len() as u64 * 8;
     let sgn_bits = sgn.len() as u64 * 8;
     let (mut om, mut os) = (0u64, 0u64);
@@ -467,7 +475,7 @@ pub(in crate::lossy) fn recon_stripe_split_fused(
                 &aqr[bx0..bx1]
             };
             if simd {
-                simd::recon_block_row(
+                simd::recon_block_row_with_mode(
                     q_buf,
                     &eobs[bc_start..bc_start + nbc],
                     0,
@@ -480,6 +488,7 @@ pub(in crate::lossy) fn recon_stripe_split_fused(
                     ps,
                     simd::Small::NONE,
                     true,
+                    LossyEntropy::SplitHuf,
                 );
             } else {
                 superblock::recon8(
@@ -848,13 +857,22 @@ pub(in crate::lossy) fn recon_stripe_mode<const BOUNDED: bool>(
     // rows are a multiple of 4 KiB.
     let ps = pw + 16;
     planes.resize(NCH * 8 * ps, 0.0);
-    let float_out =
-        matches!(p.info.sample, SampleType::F16 | SampleType::F32) || p.xfer16.is_some();
+    let linear_int = p.color == LossyColor::Xyb
+        && !xyb_power::supports(p.info, p.color)
+        && p.info.cicp.transfer_characteristics == 8
+        && p.info
+            .parametric_cicp()
+            .is_none_or(|p| p.custom_gamma().is_none())
+        && matches!(p.info.sample, SampleType::U8 | SampleType::U16);
+    let float_out = matches!(p.info.sample, SampleType::F16 | SampleType::F32)
+        || p.xfer16.is_some()
+        || linear_int;
     lin.resize(if float_out { pw * 3 } else { 0 }, 0.0);
     let kind = InputKind::of(p.info).unwrap();
     let wide = kind == InputKind::U16;
     let xyb16 = p.xfer16.as_ref();
     let bps = p.info.sample.bytes();
+    let bpp = if p.rgba8 { 4 } else { 3 * bps };
     for r in 0..by1 - by0 {
         // Per-block AQ step multipliers of this block row (empty: none).
         let aqr = if aq.is_empty() {
@@ -879,7 +897,7 @@ pub(in crate::lossy) fn recon_stripe_mode<const BOUNDED: bool>(
             // Pixel columns x0..x0 + n of this chunk.
             let x0 = bx0 * 8;
             let n = (bx1 * 8).min(g.w) - x0;
-            let rb = n * 3 * bps;
+            let rb = n * bpp;
             let Err(t) = flat_run(
                 p,
                 g,
@@ -896,7 +914,7 @@ pub(in crate::lossy) fn recon_stripe_mode<const BOUNDED: bool>(
                 continue;
             };
             if simd && p.layouts == [LossyChannelLayout::default(); 3] && small.split.is_empty() {
-                simd::recon_block_row(
+                simd::recon_block_row_with_mode(
                     q,
                     eobs,
                     r,
@@ -909,6 +927,7 @@ pub(in crate::lossy) fn recon_stripe_mode<const BOUNDED: bool>(
                     ps,
                     simd::Small::NONE,
                     p.clear_q,
+                    p.mode,
                 );
             } else if p.layouts == [LossyChannelLayout::default(); 3] {
                 // 4x4 planes (small transforms), or the scalar route of 8x8
@@ -960,7 +979,7 @@ pub(in crate::lossy) fn recon_stripe_mode<const BOUNDED: bool>(
             t.add(2);
             let t = prof::start();
             for y in 0..rows {
-                let row = &mut out[y0 - by0 * 8 + y][x0 * 3 * bps..][..rb];
+                let row = &mut out[y0 - by0 * 8 + y][x0 * bpp..][..rb];
                 let pl = |c: usize| &planes[(c * 8 + y) * ps..][..pw];
                 color_chunk_row(p, kind, wide, xyb16, simd, pl(0), pl(1), pl(2), lin, row, n);
             }
@@ -1000,11 +1019,11 @@ pub(in crate::lossy) fn flat_run(
     let y0 = (by0 + r) * 8;
     let rows = 8.min(g.h - y0);
     let bps = p.info.sample.bytes();
+    let bpp = if p.rgba8 { 4 } else { 3 * bps };
     // Pixel columns x0..x0 + n of this chunk.
     let x0 = bx0 * 8;
     let n = (bx1 * 8).min(g.w) - x0;
-    let rb = n * 3 * bps;
-    let bpp = 3 * bps;
+    let rb = n * bpp;
     let ng = n.div_ceil(8);
     let flat = p.layouts == [LossyChannelLayout::default(); 3]
         && ng <= 64
@@ -1195,8 +1214,23 @@ pub(in crate::lossy) fn recon_chunk_blocks() -> usize {
     RECON_CHUNK
 }
 
+/// Expands `width` packed RGB8 pixels in `dst[..width * 3]` backwards in place
+/// into opaque RGBA8 pixels in `dst[..width * 4]`.
+#[inline]
+pub(in crate::lossy) fn expand_rgb8_to_rgba8_in_place(dst: &mut [u8], width: usize) {
+    for i in (0..width).rev() {
+        let r = dst[i * 3];
+        let g = dst[i * 3 + 1];
+        let b = dst[i * 3 + 2];
+        dst[i * 4] = r;
+        dst[i * 4 + 1] = g;
+        dst[i * 4 + 2] = b;
+        dst[i * 4 + 3] = 255;
+    }
+}
+
 /// Color-converts `n` pixels of one plane row (`p0..p2`) into `row`
-/// (RGB of the output sample type).
+/// (RGB of the output sample type, or opaque RGBA8 when `p.rgba8` is set).
 #[allow(clippy::too_many_arguments)]
 pub(in crate::lossy) fn color_chunk_row(
     p: &Reconstruction<'_>,
@@ -1211,57 +1245,117 @@ pub(in crate::lossy) fn color_chunk_row(
     row: &mut [u8],
     n: usize,
 ) {
-    let pl = [p0, p1, p2];
-    if kind == InputKind::U32 {
-        precision::output_row(p.info, p.color, p.inv_scale, pl, xyb16, row, n);
+    if p.rgba8 {
+        debug_assert!(kind == InputKind::U8 && !precision::custom_color(p.info));
+        if p.color == LossyColor::QYbr {
+            qybr::row_rgba8(simd, p.qybr, p0, p1, p2, p.inv_scale, row, n);
+            return;
+        }
+        if xyb_power::supports(p.info, p.color) {
+            xyb_power::row_rgba8(simd, p0, p1, p2, p.inv_scale, row, n);
+            return;
+        }
+        let mut rgb_p = *p;
+        rgb_p.rgba8 = false;
+        color_chunk_row(
+            &rgb_p,
+            kind,
+            wide,
+            xyb16,
+            simd,
+            p0,
+            p1,
+            p2,
+            lin,
+            &mut row[..n * 3],
+            n,
+        );
+        expand_rgb8_to_rgba8_in_place(row, n);
         return;
     }
+    let pl = [p0, p1, p2];
+    if kind == InputKind::U32 {
+        precision::output_row(p.info, p.color, p.qybr, p.inv_scale, pl, xyb16, row, n);
+        return;
+    }
+    let srgb_power = xyb_power::supports(p.info, p.color);
+    let linear_int = p.color == LossyColor::Xyb
+        && !srgb_power
+        && p.info.cicp.transfer_characteristics == 8
+        && p.info
+            .parametric_cicp()
+            .is_none_or(|p| p.custom_gamma().is_none());
     if precision::custom_color(p.info) {
         if simd {
             let ranges = color_index(p.info.channels)
                 .map(|c| crate::mask_of(p.info.channel_bits(c).unwrap() as u32) as f32);
-            if let Some((table, lmax)) = xyb16 {
-                let lin = &mut lin[..n * 3];
-                simd::xyb_row_linear(p0, p1, p2, p.inv_scale, lin, n);
-                simd::encode_range_row(lin, table, *lmax, row, ranges, p.info.sample.bytes());
-            } else {
-                simd::ycocg_range_row(
+            let bps = p.info.sample.bytes();
+            let full = crate::mask_of(p.info.sample.depth()) as f32;
+            if p.color == LossyColor::QYbr {
+                qybr::row_range(
+                    true,
+                    p.qybr,
                     p0,
                     p1,
                     p2,
                     p.inv_scale,
+                    ranges,
+                    full,
+                    bps,
                     row,
                     n,
-                    ranges,
-                    crate::mask_of(p.info.sample.depth()) as f32,
-                    p.info.sample.bytes(),
                 );
+            } else if srgb_power {
+                xyb_power::row_range_srgb_power(true, p0, p1, p2, p.inv_scale, ranges, bps, row, n);
+            } else if linear_int {
+                xyb_power::row_range_linear(true, p0, p1, p2, p.inv_scale, ranges, bps, row, n);
+            } else if let Some((table, lmax)) = xyb16 {
+                let lin = &mut lin[..n * 3];
+                simd::xyb_row_linear(p0, p1, p2, p.inv_scale, lin, n);
+                simd::encode_range_row(lin, table, *lmax, row, ranges, bps);
+            } else {
+                unreachable!("V4 custom-precision XYB requires a known CICP transfer");
             }
         } else {
-            precision::output_row(p.info, p.color, p.inv_scale, pl, xyb16, row, n);
+            precision::output_row(p.info, p.color, p.qybr, p.inv_scale, pl, xyb16, row, n);
         }
         return;
     }
-    if p.xyb_power {
+    if p.color == LossyColor::QYbr {
+        match kind {
+            InputKind::U8 => qybr::row_u8(simd, p.qybr, p0, p1, p2, p.inv_scale, row, n),
+            InputKind::U16 => qybr::row_u16(simd, p.qybr, p0, p1, p2, p.inv_scale, row, n),
+            _ => unreachable!("V4 QYbr full-precision path only admits U8 and U16"),
+        }
+        return;
+    }
+    if srgb_power {
         match kind {
             InputKind::U8 => xyb_power::row_u8(simd, p0, p1, p2, p.inv_scale, row, n),
             InputKind::U16 => xyb_power::row_u16(simd, p0, p1, p2, p.inv_scale, row, n),
-            _ => unreachable!("V4 XYB power transfer only admits U8 and U16"),
+            _ => unreachable!("V4 XYB SrgbPower full-precision path only admits U8 and U16"),
         }
         return;
     }
-    if matches!(kind, InputKind::F16 | InputKind::F32) || xyb16.is_some() {
-        // Linear-light output straight from the XYB inverse.
-        let lin = &mut lin[..n * 3];
-        if simd {
-            simd::xyb_row_linear(p0, p1, p2, p.inv_scale, lin, n);
-        } else {
-            for x in 0..n {
-                let v = [pl[0][x], pl[1][x], pl[2][x]];
-                lin[x * 3..x * 3 + 3].copy_from_slice(&color::inverse_xyb_linear(p.inv_scale, v));
-            }
+    if linear_int && matches!(kind, InputKind::U8 | InputKind::U16) {
+        let max_v = if wide { 65535.0 } else { 255.0 };
+        let bps = if wide { 2 } else { 1 };
+        xyb_power::row_range_linear(simd, p0, p1, p2, p.inv_scale, [max_v; 3], bps, row, n);
+        return;
+    }
+    debug_assert!(matches!(kind, InputKind::F16 | InputKind::F32) || xyb16.is_some());
+    // Linear-light output straight from the XYB inverse.
+    let lin = &mut lin[..n * 3];
+    if simd {
+        simd::xyb_row_linear(p0, p1, p2, p.inv_scale, lin, n);
+    } else {
+        for x in 0..n {
+            let v = [pl[0][x], pl[1][x], pl[2][x]];
+            lin[x * 3..x * 3 + 3].copy_from_slice(&color::inverse_xyb_linear(p.inv_scale, v));
         }
-        if let Some((table, lmax)) = xyb16 {
+    }
+    if let Some((table, lmax)) = xyb16 {
+        if wide {
             if simd {
                 simd::encode16_row(lin, table, *lmax, row);
             } else {
@@ -1269,49 +1363,20 @@ pub(in crate::lossy) fn color_chunk_row(
                     *o = transfer::encode16(table, *lmax, *v).to_ne_bytes();
                 }
             }
-        } else if kind == InputKind::F32 {
-            for (o, v) in row.as_chunks_mut::<4>().0.iter_mut().zip(lin.iter()) {
-                *o = v.to_ne_bytes();
-            }
+        } else if simd {
+            simd::encode_range_row(lin, table, *lmax, row, [255.0; 3], 1);
         } else {
-            for (o, v) in row.as_chunks_mut::<2>().0.iter_mut().zip(lin.iter()) {
-                *o = color::f32_to_f16_rne(*v).to_ne_bytes();
+            for (o, v) in row[..n * 3].iter_mut().zip(lin.iter()) {
+                *o = transfer::encode_code(table, *lmax, *v, 255.0) as u8;
             }
         }
-        return;
-    }
-    if let Some(m) = &p.transform {
-        // Lossy 0.4 signalled linear color transform (U8 only; parse rejects
-        // other sample types and precision declarations).
-        if simd {
-            simd::linear_row(p0, p1, p2, p.inv_scale, m, row, n);
-        } else {
-            for x in 0..n {
-                let v = [pl[0][x], pl[1][x], pl[2][x]];
-                let o = color::inverse_linear_px(m, p.inv_scale, v);
-                row[x * 3..x * 3 + 3].copy_from_slice(&o);
-            }
+    } else if kind == InputKind::F32 {
+        for (o, v) in row.as_chunks_mut::<4>().0.iter_mut().zip(lin.iter()) {
+            *o = v.to_ne_bytes();
         }
-        return;
-    }
-    match (simd, wide) {
-        (true, false) => simd::color_row(p.color, p0, p1, p2, p.inv_scale, row, n),
-        (true, true) => simd::ycocg_row16(p0, p1, p2, p.inv_scale, row, n),
-        (false, false) => {
-            for x in 0..n {
-                let v = [pl[0][x], pl[1][x], pl[2][x]];
-                let o = color::inverse_px(p.color, p.inv_scale, v);
-                row[x * 3..x * 3 + 3].copy_from_slice(&o);
-            }
-        }
-        (false, true) => {
-            for x in 0..n {
-                let v = [pl[0][x], pl[1][x], pl[2][x]];
-                let o = color::inverse_ycocg16(p.inv_scale, v);
-                for c in 0..3 {
-                    row[x * 6 + 2 * c..x * 6 + 2 * c + 2].copy_from_slice(&o[c].to_ne_bytes());
-                }
-            }
+    } else {
+        for (o, v) in row.as_chunks_mut::<2>().0.iter_mut().zip(lin.iter()) {
+            *o = color::f32_to_f16_rne(*v).to_ne_bytes();
         }
     }
 }
@@ -1477,10 +1542,13 @@ pub(crate) fn kernel_choice_str() -> Option<alloc::string::String> {
 
 /// Shared transfer lookup allocation, separate from per-worker row scratch.
 pub(crate) fn decoder_transfer_table_bytes(info: &ImageInfo, color: LossyColor) -> u128 {
-    let uses_table = color == LossyColor::Xyb
-        && transfer::Transfer::from_cicp(info.cicp.transfer_characteristics).is_some()
-        && (matches!(info.sample, SampleType::U16 | SampleType::U32)
-            || (info.sample == SampleType::U8 && precision::custom_color(info)));
+    let uses_table = color.uses_linear_light()
+        && !xyb_power::supports(info, color)
+        && matches!(
+            info.sample,
+            SampleType::U8 | SampleType::U16 | SampleType::U32
+        )
+        && transfer::Transfer::from_info(info).is_some_and(|t| t.uses_table());
     if uses_table {
         (transfer::TABLE_N as u128 + 1) * core::mem::size_of::<f32>() as u128
     } else {

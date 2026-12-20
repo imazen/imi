@@ -1,15 +1,13 @@
 //! Portable SIMD (magetypes f32x8) kernels for lossy reconstruction.
 //!
 //! Each kernel performs exactly the operations of the scalar reference
-//! ([`super::dct::idct8x8`], [`super::color::inverse_px`]) in the same
+//! ([`super::dct::idct8x8`], [`super::color::inverse_xyb_linear`]) in the same
 //! order, lane-wise, so output is bit-identical on every tier. Only
 //! operations with identical semantics on every backend are used: IEEE
 //! add/sub/mul, min/max-based clamps on finite values, round-to-nearest-even
 //! through the +2^23 adder, and truncating conversion of in-range values.
 
-use super::color::{
-    CBRT_BIAS, INV_OPSIN, LossyColor, OPSIN_BIAS, SRGB8_LOG_BASE, SRGB8_LOG_N, SRGB8_LOG8K,
-};
+use super::color::{CBRT_BIAS, INV_OPSIN, OPSIN_BIAS};
 use super::dct::{AAN_C1, AAN_C2, AAN_C3, AAN_R2};
 use archmage::prelude::*;
 
@@ -86,6 +84,22 @@ fn recon_block_row_impl<const FMA: bool, const SPLIT: bool>(
     };
     // Rows without 4x4 planes (SPLIT false) compile without their code.
     let k4 = super::small::Masks::new(token);
+    // On wasm32 (+bulk-memory), `qb.fill(0)` lowers to `memory.fill`, which
+    // V8 TurboFan executes via a C++ runtime call that spills all live XMM
+    // registers on every block-channel. Hoisting an opaque zero vector once
+    // per row emits 16 inline `v128.store`s with zero spills and zero calls.
+    #[cfg(target_arch = "wasm32")]
+    let zero_q = core::hint::black_box(i32x8::zero_t(token));
+    let clear_q64 = |qb: &mut [i32]| {
+        #[cfg(target_arch = "wasm32")]
+        {
+            for chunk in qb.as_chunks_mut::<8>().0 {
+                zero_q.store(chunk);
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        qb.fill(0);
+    };
     for bx in bx0..bx1 {
         let b = r * bw + bx;
         let split = if SPLIT {
@@ -137,7 +151,7 @@ fn recon_block_row_impl<const FMA: bool, const SPLIT: bool>(
                     super::small::haar_of(qb, dq4)
                 };
                 if clear_q {
-                    qb.fill(0);
+                    clear_q64(qb);
                 }
                 let o = super::small::block4(token, &k4, v, haar);
                 for (y, row) in o.iter().enumerate() {
@@ -171,7 +185,7 @@ fn recon_block_row_impl<const FMA: bool, const SPLIT: bool>(
             });
             // Keep the scratch invariant: coefficients read are zeroed.
             if clear_q {
-                qb.fill(0);
+                clear_q64(qb);
             }
             // Columns: one pass across the row vectors.
             pass(&mut v);
@@ -182,6 +196,337 @@ fn recon_block_row_impl<const FMA: bool, const SPLIT: bool>(
             for (y, row) in v.iter().enumerate() {
                 let o: &mut [f32; 8] = (&mut planes[base + y * pw..][..8]).try_into().unwrap();
                 row.store(o);
+            }
+        }
+    }
+}
+
+/// Safe 4-lane (`f32x4`) 8x8 IDCT block-row kernel for `wasm32` (`simd128`):
+/// processes left/right 4-column halves and top/bottom 4-row halves so at most
+/// 8 data `v128`s + 4 hoisted butterfly constants stay live at once (fitting in
+/// x86-64's 16 XMM registers without spilling), and clears `q` via explicit
+/// `v128.store`s rather than `memory.fill`. Bit-identical to scalar `idct8x8`.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[allow(clippy::too_many_arguments)]
+fn recon_block_row_wasm128<const FMA: bool>(
+    token: Wasm128Token,
+    q: &mut [i32],
+    eobs: &[u8],
+    r: usize,
+    bw: usize,
+    bx0: usize,
+    bx1: usize,
+    dq: &[[f32; 64]; 3],
+    aq: &[f32],
+    planes: &mut [f32],
+    pw: usize,
+    clear_q: bool,
+    eob_4x4_max: u8,
+) {
+    use core::arch::wasm32::*;
+    use magetypes::simd::generic::{f32x4, i32x4};
+
+    let r2 = f32x4_splat(core::hint::black_box(AAN_R2));
+    let c1 = f32x4_splat(core::hint::black_box(AAN_C1));
+    let c2 = f32x4_splat(core::hint::black_box(AAN_C2));
+    let c3 = f32x4_splat(core::hint::black_box(AAN_C3));
+    let zero_f = f32x4_splat(0.0);
+    let zero_q = i32x4::from_repr_t(token, i32x4_splat(core::hint::black_box(0)));
+
+    #[inline(always)]
+    fn pass4_4<const FMA: bool>(
+        v0: v128,
+        v1: v128,
+        v2: v128,
+        v3: v128,
+        zero: v128,
+        r2: v128,
+        c1: v128,
+        c2: v128,
+        c3: v128,
+    ) -> [v128; 8] {
+        let tmp12 = if FMA {
+            #[cfg(target_feature = "relaxed-simd")]
+            {
+                f32x4_relaxed_madd(v2, r2, f32x4_neg(v2))
+            }
+            #[cfg(not(target_feature = "relaxed-simd"))]
+            {
+                f32x4_sub(f32x4_mul(v2, r2), v2)
+            }
+        } else {
+            f32x4_sub(f32x4_mul(v2, r2), v2)
+        };
+        let e0 = f32x4_add(v0, v2);
+        let e3 = f32x4_sub(v0, v2);
+        let e1 = f32x4_add(v0, tmp12);
+        let e2 = f32x4_sub(v0, tmp12);
+        let z10 = f32x4_sub(zero, v3);
+        let t7 = f32x4_add(v1, v3);
+        let t11 = f32x4_mul(f32x4_sub(v1, v3), r2);
+        let z5 = f32x4_mul(f32x4_add(z10, v1), c1);
+        let t10 = if FMA {
+            #[cfg(target_feature = "relaxed-simd")]
+            {
+                f32x4_relaxed_nmadd(v1, c2, z5)
+            }
+            #[cfg(not(target_feature = "relaxed-simd"))]
+            {
+                f32x4_sub(z5, f32x4_mul(v1, c2))
+            }
+        } else {
+            f32x4_sub(z5, f32x4_mul(v1, c2))
+        };
+        let t12 = if FMA {
+            #[cfg(target_feature = "relaxed-simd")]
+            {
+                f32x4_relaxed_nmadd(z10, c3, z5)
+            }
+            #[cfg(not(target_feature = "relaxed-simd"))]
+            {
+                f32x4_sub(z5, f32x4_mul(z10, c3))
+            }
+        } else {
+            f32x4_sub(z5, f32x4_mul(z10, c3))
+        };
+        let t6 = f32x4_sub(t12, t7);
+        let t5 = f32x4_sub(t11, t6);
+        let t4 = f32x4_sub(t10, t5);
+        [
+            f32x4_add(e0, t7),
+            f32x4_add(e1, t6),
+            f32x4_add(e2, t5),
+            f32x4_add(e3, t4),
+            f32x4_sub(e3, t4),
+            f32x4_sub(e2, t5),
+            f32x4_sub(e1, t6),
+            f32x4_sub(e0, t7),
+        ]
+    }
+
+    #[inline(always)]
+    fn pass4<const FMA: bool>(v: &mut [v128; 8], r2: v128, c1: v128, c2: v128, c3: v128) {
+        let tmp10 = f32x4_add(v[0], v[4]);
+        let tmp11 = f32x4_sub(v[0], v[4]);
+        let tmp13 = f32x4_add(v[2], v[6]);
+        let tmp12 = if FMA {
+            let d = f32x4_sub(v[2], v[6]);
+            #[cfg(target_feature = "relaxed-simd")]
+            {
+                f32x4_relaxed_madd(d, r2, f32x4_neg(tmp13))
+            }
+            #[cfg(not(target_feature = "relaxed-simd"))]
+            {
+                f32x4_sub(f32x4_mul(d, r2), tmp13)
+            }
+        } else {
+            f32x4_sub(f32x4_mul(f32x4_sub(v[2], v[6]), r2), tmp13)
+        };
+        let e0 = f32x4_add(tmp10, tmp13);
+        let e3 = f32x4_sub(tmp10, tmp13);
+        let e1 = f32x4_add(tmp11, tmp12);
+        let e2 = f32x4_sub(tmp11, tmp12);
+        let z13 = f32x4_add(v[5], v[3]);
+        let z10 = f32x4_sub(v[5], v[3]);
+        let z11 = f32x4_add(v[1], v[7]);
+        let z12 = f32x4_sub(v[1], v[7]);
+        let t7 = f32x4_add(z11, z13);
+        let t11 = f32x4_mul(f32x4_sub(z11, z13), r2);
+        let z5 = f32x4_mul(f32x4_add(z10, z12), c1);
+        let t10 = if FMA {
+            #[cfg(target_feature = "relaxed-simd")]
+            {
+                f32x4_relaxed_nmadd(z12, c2, z5)
+            }
+            #[cfg(not(target_feature = "relaxed-simd"))]
+            {
+                f32x4_sub(z5, f32x4_mul(z12, c2))
+            }
+        } else {
+            f32x4_sub(z5, f32x4_mul(z12, c2))
+        };
+        let t12 = if FMA {
+            #[cfg(target_feature = "relaxed-simd")]
+            {
+                f32x4_relaxed_nmadd(z10, c3, z5)
+            }
+            #[cfg(not(target_feature = "relaxed-simd"))]
+            {
+                f32x4_sub(z5, f32x4_mul(z10, c3))
+            }
+        } else {
+            f32x4_sub(z5, f32x4_mul(z10, c3))
+        };
+        let t6 = f32x4_sub(t12, t7);
+        let t5 = f32x4_sub(t11, t6);
+        let t4 = f32x4_sub(t10, t5);
+        v[0] = f32x4_add(e0, t7);
+        v[7] = f32x4_sub(e0, t7);
+        v[1] = f32x4_add(e1, t6);
+        v[6] = f32x4_sub(e1, t6);
+        v[2] = f32x4_add(e2, t5);
+        v[5] = f32x4_sub(e2, t5);
+        v[3] = f32x4_add(e3, t4);
+        v[4] = f32x4_sub(e3, t4);
+    }
+
+    #[inline(always)]
+    fn transpose4(r: [v128; 4]) -> [v128; 4] {
+        let t0 = i32x4_shuffle::<0, 1, 4, 5>(r[0], r[1]);
+        let t1 = i32x4_shuffle::<2, 3, 6, 7>(r[0], r[1]);
+        let t2 = i32x4_shuffle::<0, 1, 4, 5>(r[2], r[3]);
+        let t3 = i32x4_shuffle::<2, 3, 6, 7>(r[2], r[3]);
+        [
+            i32x4_shuffle::<0, 2, 4, 6>(t0, t2),
+            i32x4_shuffle::<1, 3, 5, 7>(t0, t2),
+            i32x4_shuffle::<0, 2, 4, 6>(t1, t3),
+            i32x4_shuffle::<1, 3, 5, 7>(t1, t3),
+        ]
+    }
+
+    for bx in bx0..bx1 {
+        let b = r * bw + bx;
+        let aq_s = aq.get(bx).copied();
+        let has_aq = matches!(aq_s, Some(s) if s != 1.0);
+        let a = aq_s.unwrap_or(1.0);
+        let aqv = f32x4_splat(a);
+        let aqv0 = f32x4_replace_lane::<0>(aqv, 1.0);
+        for ch in 0..3 {
+            let qb = &mut q[(b * 3 + ch) * 64..][..64];
+            let base = ch * 8 * pw + (bx - bx0) * 8;
+            let dqc = &dq[ch];
+            let eob = eobs[b * 3 + ch];
+            if eob == 0 {
+                let v = qb[0] as f32 * dqc[0];
+                if clear_q {
+                    qb[0] = 0;
+                }
+                let vv = f32x4::splat_t(token, v);
+                for y in 0..8 {
+                    let dst = &mut planes[base + y * pw..][..8];
+                    vv.store((&mut dst[0..4]).try_into().unwrap());
+                    vv.store((&mut dst[4..8]).try_into().unwrap());
+                }
+                continue;
+            }
+            // Sparse top-left 4x4 fast path: all nonzero AC coefficients lie in
+            // rows 0..4 and cols 0..4 (`ZIGZAG[0..=9]`), so right 4 columns and
+            // bottom 4 rows are identically zero.
+            if eob <= eob_4x4_max {
+                let load_l = |y: usize| {
+                    let qi: &[i32; 4] = qb[y * 8..y * 8 + 4].try_into().unwrap();
+                    let dd: &[f32; 4] = dqc[y * 8..y * 8 + 4].try_into().unwrap();
+                    let d = f32x4::load_t(token, dd).into_repr();
+                    let dv = if has_aq {
+                        f32x4_mul(d, if y == 0 { aqv0 } else { aqv })
+                    } else {
+                        d
+                    };
+                    f32x4_mul(
+                        f32x4_convert_i32x4(i32x4::load_t(token, qi).into_repr()),
+                        dv,
+                    )
+                };
+                let col_l = pass4_4::<FMA>(
+                    load_l(0),
+                    load_l(1),
+                    load_l(2),
+                    load_l(3),
+                    zero_f,
+                    r2,
+                    c1,
+                    c2,
+                    c3,
+                );
+                let tl = transpose4([col_l[0], col_l[1], col_l[2], col_l[3]]);
+                let bl = transpose4([col_l[4], col_l[5], col_l[6], col_l[7]]);
+                let top = pass4_4::<FMA>(tl[0], tl[1], tl[2], tl[3], zero_f, r2, c1, c2, c3);
+                let out_tl = transpose4([top[0], top[1], top[2], top[3]]);
+                let out_tr = transpose4([top[4], top[5], top[6], top[7]]);
+                for y in 0..4 {
+                    let dst = &mut planes[base + y * pw..][..8];
+                    f32x4::from_repr_t(token, out_tl[y])
+                        .store((&mut dst[0..4]).try_into().unwrap());
+                    f32x4::from_repr_t(token, out_tr[y])
+                        .store((&mut dst[4..8]).try_into().unwrap());
+                }
+                let bot = pass4_4::<FMA>(bl[0], bl[1], bl[2], bl[3], zero_f, r2, c1, c2, c3);
+                let out_bl = transpose4([bot[0], bot[1], bot[2], bot[3]]);
+                let out_br = transpose4([bot[4], bot[5], bot[6], bot[7]]);
+                for y in 0..4 {
+                    let dst = &mut planes[base + (4 + y) * pw..][..8];
+                    f32x4::from_repr_t(token, out_bl[y])
+                        .store((&mut dst[0..4]).try_into().unwrap());
+                    f32x4::from_repr_t(token, out_br[y])
+                        .store((&mut dst[4..8]).try_into().unwrap());
+                }
+                if clear_q {
+                    for y in 0..4 {
+                        zero_q.store((&mut qb[y * 8..y * 8 + 4]).try_into().unwrap());
+                    }
+                }
+                continue;
+            }
+            // Left 4 columns (u = 0..4)
+            let mut col_l: [v128; 8] = core::array::from_fn(|y| {
+                let qi: &[i32; 4] = qb[y * 8..y * 8 + 4].try_into().unwrap();
+                let dd: &[f32; 4] = dqc[y * 8..y * 8 + 4].try_into().unwrap();
+                let d = f32x4::load_t(token, dd).into_repr();
+                let dv = if has_aq {
+                    f32x4_mul(d, if y == 0 { aqv0 } else { aqv })
+                } else {
+                    d
+                };
+                f32x4_mul(
+                    f32x4_convert_i32x4(i32x4::load_t(token, qi).into_repr()),
+                    dv,
+                )
+            });
+            pass4::<FMA>(&mut col_l, r2, c1, c2, c3);
+            let tl = transpose4([col_l[0], col_l[1], col_l[2], col_l[3]]);
+            let bl = transpose4([col_l[4], col_l[5], col_l[6], col_l[7]]);
+
+            // Right 4 columns (u = 4..8)
+            let mut col_r: [v128; 8] = core::array::from_fn(|y| {
+                let qi: &[i32; 4] = qb[y * 8 + 4..y * 8 + 8].try_into().unwrap();
+                let dd: &[f32; 4] = dqc[y * 8 + 4..y * 8 + 8].try_into().unwrap();
+                let d = f32x4::load_t(token, dd).into_repr();
+                let dv = if has_aq { f32x4_mul(d, aqv) } else { d };
+                f32x4_mul(
+                    f32x4_convert_i32x4(i32x4::load_t(token, qi).into_repr()),
+                    dv,
+                )
+            });
+            pass4::<FMA>(&mut col_r, r2, c1, c2, c3);
+            let tr = transpose4([col_r[0], col_r[1], col_r[2], col_r[3]]);
+            let br = transpose4([col_r[4], col_r[5], col_r[6], col_r[7]]);
+
+            // Top 4 rows (y = 0..4)
+            let mut top = [tl[0], tl[1], tl[2], tl[3], tr[0], tr[1], tr[2], tr[3]];
+            pass4::<FMA>(&mut top, r2, c1, c2, c3);
+            let out_tl = transpose4([top[0], top[1], top[2], top[3]]);
+            let out_tr = transpose4([top[4], top[5], top[6], top[7]]);
+            for y in 0..4 {
+                let dst = &mut planes[base + y * pw..][..8];
+                f32x4::from_repr_t(token, out_tl[y]).store((&mut dst[0..4]).try_into().unwrap());
+                f32x4::from_repr_t(token, out_tr[y]).store((&mut dst[4..8]).try_into().unwrap());
+            }
+
+            // Bottom 4 rows (y = 4..8)
+            let mut bot = [bl[0], bl[1], bl[2], bl[3], br[0], br[1], br[2], br[3]];
+            pass4::<FMA>(&mut bot, r2, c1, c2, c3);
+            let out_bl = transpose4([bot[0], bot[1], bot[2], bot[3]]);
+            let out_br = transpose4([bot[4], bot[5], bot[6], bot[7]]);
+            for y in 0..4 {
+                let dst = &mut planes[base + (4 + y) * pw..][..8];
+                f32x4::from_repr_t(token, out_bl[y]).store((&mut dst[0..4]).try_into().unwrap());
+                f32x4::from_repr_t(token, out_br[y]).store((&mut dst[4..8]).try_into().unwrap());
+            }
+
+            if clear_q {
+                for chunk in qb.as_chunks_mut::<4>().0 {
+                    zero_q.store(chunk);
+                }
             }
         }
     }
@@ -223,6 +568,65 @@ pub(crate) fn recon_block_row(
     small: Small<'_>,
     clear_q: bool,
 ) {
+    recon_block_row_inner(
+        q, eobs, r, bw, bx0, bx1, dq, aq, planes, pw, small, clear_q, 0,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn recon_block_row_with_mode(
+    q: &mut [i32],
+    eobs: &[u8],
+    r: usize,
+    bw: usize,
+    bx0: usize,
+    bx1: usize,
+    dq: &[[f32; 64]; 3],
+    aq: &[f32],
+    planes: &mut [f32],
+    pw: usize,
+    small: Small<'_>,
+    clear_q: bool,
+    mode: super::LossyEntropy,
+) {
+    let eob_4x4_max = match mode {
+        super::LossyEntropy::RunLevel => 9,
+        super::LossyEntropy::SplitHuf => 2,
+    };
+    recon_block_row_inner(
+        q,
+        eobs,
+        r,
+        bw,
+        bx0,
+        bx1,
+        dq,
+        aq,
+        planes,
+        pw,
+        small,
+        clear_q,
+        eob_4x4_max,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recon_block_row_inner(
+    q: &mut [i32],
+    eobs: &[u8],
+    r: usize,
+    bw: usize,
+    bx0: usize,
+    bx1: usize,
+    dq: &[[f32; 64]; 3],
+    aq: &[f32],
+    planes: &mut [f32],
+    pw: usize,
+    small: Small<'_>,
+    clear_q: bool,
+    eob_4x4_max: u8,
+) {
+    let _ = eob_4x4_max;
     // `IMIJ_SCALAR` must reach every decoder path: the callers in `mod` only
     // gate the entropy kernels on `force_scalar`, so the wrappers here do
     // their own check to keep the scalar reference a real oracle.
@@ -276,6 +680,42 @@ pub(crate) fn recon_block_row(
         }
         return super::recon_v4::recon_block_row::<false>(
             t, q, eobs, r, bw, bx0, bx1, dq, aq, planes, pw, clear_q,
+        );
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    if let Some(t) = archmage::Wasm128Token::summon() {
+        #[cfg(feature = "lab")]
+        if super::IDCT_FMA.load(core::sync::atomic::Ordering::Relaxed) {
+            return recon_block_row_wasm128::<true>(
+                t,
+                q,
+                eobs,
+                r,
+                bw,
+                bx0,
+                bx1,
+                dq,
+                aq,
+                planes,
+                pw,
+                clear_q,
+                eob_4x4_max,
+            );
+        }
+        return recon_block_row_wasm128::<false>(
+            t,
+            q,
+            eobs,
+            r,
+            bw,
+            bx0,
+            bx1,
+            dq,
+            aq,
+            planes,
+            pw,
+            clear_q,
+            eob_4x4_max,
         );
     }
     #[cfg(feature = "lab")]
@@ -382,192 +822,6 @@ pub(crate) fn recon_block_row_tier(
         ),
         [v3, neon, wasm128, scalar]
     )
-}
-
-/// Color-converts one row of 8-aligned XYB planes into `w` RGB8 pixels.
-#[magetypes(define(f32x8, i32x8), v3, neon, wasm128, scalar)]
-fn xyb_row_impl(
-    token: Token,
-    p0: &[f32],
-    p1: &[f32],
-    p2: &[f32],
-    inv: [f32; 3],
-    out: &mut [u8],
-    w: usize,
-) {
-    let lut = &SRGB8_LOG8K;
-    let i0 = f32x8::splat_t(token, inv[0]);
-    let i1 = f32x8::splat_t(token, inv[1]);
-    let i2 = f32x8::splat_t(token, inv[2]);
-    let zero = f32x8::zero_t(token);
-    let one = f32x8::splat_t(token, 1.0);
-    let bias = f32x8::splat_t(token, CBRT_BIAS);
-    let lo = f32x8::splat_t(token, -64.0);
-    let hi = f32x8::splat_t(token, 64.0);
-    let ob = f32x8::splat_t(token, OPSIN_BIAS);
-    let base = i32x8::splat_t(token, SRGB8_LOG_BASE);
-    let imin = i32x8::splat_t(token, 0);
-    let imax = i32x8::splat_t(token, SRGB8_LOG_N - 1);
-    let m: [[f32x8; 3]; 3] =
-        core::array::from_fn(|r| core::array::from_fn(|c| f32x8::splat_t(token, INV_OPSIN[r][c])));
-    let conv = |a: &[f32; 8], bb: &[f32; 8], c: &[f32; 8]| -> [[i32; 8]; 3] {
-        let y = f32x8::load_t(token, a) * i0;
-        let xx = f32x8::load_t(token, bb) * i1;
-        let b = f32x8::load_t(token, c) * i2 + y;
-        let l =
-            incant!(crate::wasm_relaxed::clamp_f32x8(token, y + xx + bias, lo, hi) without token);
-        let mm =
-            incant!(crate::wasm_relaxed::clamp_f32x8(token, y - xx + bias, lo, hi) without token);
-        let s = incant!(crate::wasm_relaxed::clamp_f32x8(token, b + bias, lo, hi) without token);
-        let l3 = l * l * l - ob;
-        let m3 = mm * mm * mm - ob;
-        let s3 = s * s * s - ob;
-        core::array::from_fn(|ch| {
-            let lin = m[ch][0] * l3 + m[ch][1] * m3 + m[ch][2] * s3;
-            let bits =
-                incant!(crate::wasm_relaxed::clamp_f32x8(token, lin, zero, one) without token)
-                    .bitcast_to_i32();
-            (bits.shr_arithmetic_const::<14>() - base)
-                .clamp(imin, imax)
-                .to_array()
-        })
-    };
-    let px = |idx: &[[i32; 8]; 3], i: usize| -> [u8; 3] {
-        [
-            lut[idx[0][i] as usize & 8191],
-            lut[idx[1][i] as usize & 8191],
-            lut[idx[2][i] as usize & 8191],
-        ]
-    };
-    rows8(p0, p1, p2, out, w, |a, b, c| conv(a, b, c), px);
-}
-
-/// Color-converts one row of 8-aligned YCoCg planes into `w` RGB8 pixels.
-#[magetypes(define(f32x8, i32x8), v3, neon, wasm128, scalar)]
-fn ycocg_row_impl(
-    token: Token,
-    p0: &[f32],
-    p1: &[f32],
-    p2: &[f32],
-    inv: [f32; 3],
-    out: &mut [u8],
-    w: usize,
-) {
-    let i0 = f32x8::splat_t(token, inv[0]);
-    let i1 = f32x8::splat_t(token, inv[1]);
-    let i2 = f32x8::splat_t(token, inv[2]);
-    let zero = f32x8::zero_t(token);
-    let h = f32x8::splat_t(token, 0.5);
-    let max = f32x8::splat_t(token, 255.0);
-    let big = f32x8::splat_t(token, 8_388_608.0);
-    let q = |v: f32x8| {
-        let c = incant!(crate::wasm_relaxed::clamp_f32x8(token, v, zero, max) without token);
-        incant!(crate::wasm_relaxed::to_i32x8(token, (c + big) - big) without token).to_array()
-    };
-    let conv = |a: &[f32; 8], bb: &[f32; 8], c: &[f32; 8]| -> [[i32; 8]; 3] {
-        let y = f32x8::load_t(token, a) * i0;
-        let co = f32x8::load_t(token, bb) * i1;
-        let cg = f32x8::load_t(token, c) * i2;
-        let t = y - cg * h;
-        let g = cg + t;
-        let b = t - co * h;
-        let r = b + co;
-        [q(r), q(g), q(b)]
-    };
-    let px =
-        |v: &[[i32; 8]; 3], i: usize| -> [u8; 3] { [v[0][i] as u8, v[1][i] as u8, v[2][i] as u8] };
-    rows8(p0, p1, p2, out, w, conv, px);
-}
-
-/// Signalled linear color transform (Lossy 0.4): coded planes -> RGB8,
-/// `rgb_j = M_j0*c0 + M_j1*c1 + M_j2*c2 + O_j` in the scalar order.
-#[magetypes(define(f32x8, i32x8), v3, neon, wasm128, scalar)]
-fn linear_row_impl(
-    token: Token,
-    p0: &[f32],
-    p1: &[f32],
-    p2: &[f32],
-    inv: [f32; 3],
-    m: &[[f32; 4]; 3],
-    out: &mut [u8],
-    w: usize,
-) {
-    let i0 = f32x8::splat_t(token, inv[0]);
-    let i1 = f32x8::splat_t(token, inv[1]);
-    let i2 = f32x8::splat_t(token, inv[2]);
-    let zero = f32x8::zero_t(token);
-    let max = f32x8::splat_t(token, 255.0);
-    let big = f32x8::splat_t(token, 8_388_608.0);
-    let mm: [[f32x8; 4]; 3] =
-        core::array::from_fn(|j| core::array::from_fn(|k| f32x8::splat_t(token, m[j][k])));
-    let q = |v: f32x8| ((v.clamp(zero, max) + big) - big).to_i32x8().to_array();
-    let conv = |a: &[f32; 8], b: &[f32; 8], c: &[f32; 8]| -> [[i32; 8]; 3] {
-        let c0 = f32x8::load_t(token, a) * i0;
-        let c1 = f32x8::load_t(token, b) * i1;
-        let c2 = f32x8::load_t(token, c) * i2;
-        core::array::from_fn(|j| q(mm[j][0] * c0 + mm[j][1] * c1 + mm[j][2] * c2 + mm[j][3]))
-    };
-    let px =
-        |v: &[[i32; 8]; 3], i: usize| -> [u8; 3] { [v[0][i] as u8, v[1][i] as u8, v[2][i] as u8] };
-    rows8(p0, p1, p2, out, w, conv, px);
-}
-
-pub(crate) fn linear_row(
-    p0: &[f32],
-    p1: &[f32],
-    p2: &[f32],
-    inv: [f32; 3],
-    m: &[[f32; 4]; 3],
-    out: &mut [u8],
-    w: usize,
-) {
-    if crate::v1::force_scalar() {
-        return linear_row_impl_scalar(ScalarToken, p0, p1, p2, inv, m, out, w);
-    }
-    incant!(
-        linear_row_impl(p0, p1, p2, inv, m, out, w),
-        [v3, neon, wasm128, scalar]
-    )
-}
-
-/// Runs `conv` over 8-pixel groups of three plane rows and writes `w`
-/// RGB8 pixels; `px(v, i)` gives pixel i of a converted group.
-#[inline(always)]
-fn rows8<V>(
-    p0: &[f32],
-    p1: &[f32],
-    p2: &[f32],
-    out: &mut [u8],
-    w: usize,
-    mut conv: impl FnMut(&[f32; 8], &[f32; 8], &[f32; 8]) -> V,
-    px: impl Fn(&V, usize) -> [u8; 3],
-) {
-    let full = w / 8;
-    let (head, tail) = out[..w * 3].split_at_mut(full * 24);
-    let mut it = p0
-        .as_chunks::<8>()
-        .0
-        .iter()
-        .zip(p1.as_chunks::<8>().0)
-        .zip(p2.as_chunks::<8>().0)
-        .map(|((a, b), c)| (a, b, c));
-    for o in head.as_chunks_mut::<24>().0 {
-        let (a, b, c) = it.next().unwrap();
-        let v = conv(a, b, c);
-        for i in 0..8 {
-            let p = px(&v, i);
-            o[i * 3] = p[0];
-            o[i * 3 + 1] = p[1];
-            o[i * 3 + 2] = p[2];
-        }
-    }
-    if !tail.is_empty() {
-        let (a, b, c) = it.next().unwrap();
-        let v = conv(a, b, c);
-        for (i, o) in tail.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-            *o = px(&v, i);
-        }
-    }
 }
 
 /// XYB planes -> `w` linear RGB pixels (f32, interleaved).
@@ -759,250 +1013,9 @@ pub(crate) fn encode_range_row(
     )
 }
 
-/// YCoCg planes -> `w` native-endian 16-bit RGB pixels.
-#[magetypes(define(f32x8, i32x8), v3, neon, wasm128, scalar)]
-fn ycocg_row16_impl<const CUSTOM: bool>(
-    token: Token,
-    p0: &[f32],
-    p1: &[f32],
-    p2: &[f32],
-    inv: [f32; 3],
-    out: &mut [u8],
-    w: usize,
-    ranges: [f32; 3],
-    full: f32,
-    bps: usize,
-) {
-    let i0 = f32x8::splat_t(token, inv[0]);
-    let i1 = f32x8::splat_t(token, inv[1]);
-    let i2 = f32x8::splat_t(token, inv[2]);
-    let zero = f32x8::zero_t(token);
-    let h = f32x8::splat_t(token, 0.5);
-    let max = f32x8::splat_t(token, 65535.0);
-    let big = f32x8::splat_t(token, 8_388_608.0);
-    let upper = ranges.map(|r| f32x8::splat_t(token, r));
-    let factors = ranges.map(|r| f32x8::splat_t(token, r / full));
-    let q = |v: f32x8, ch: usize| {
-        let (v, hi) = if CUSTOM {
-            (v * factors[ch], upper[ch])
-        } else {
-            (v, max)
-        };
-        let c = incant!(crate::wasm_relaxed::clamp_f32x8(token, v, zero, hi) without token);
-        incant!(crate::wasm_relaxed::to_i32x8(token, (c + big) - big) without token).to_array()
-    };
-    let mut x = 0;
-    let (g0, g1, g2) = (
-        p0.as_chunks::<8>().0,
-        p1.as_chunks::<8>().0,
-        p2.as_chunks::<8>().0,
-    );
-    let out = &mut out[..w * 3 * bps];
-    for ((a, b), c) in g0.iter().zip(g1).zip(g2) {
-        if x >= w {
-            break;
-        }
-        let y = f32x8::load_t(token, a) * i0;
-        let co = f32x8::load_t(token, b) * i1;
-        let cg = f32x8::load_t(token, c) * i2;
-        let t = y - cg * h;
-        let g = cg + t;
-        let bl = t - co * h;
-        let r = bl + co;
-        let v = [q(r, 0), q(g, 1), q(bl, 2)];
-        for i in 0..(w - x).min(8) {
-            for ch in 0..3 {
-                let o = ((x + i) * 3 + ch) * bps;
-                if CUSTOM && bps == 1 {
-                    out[o] = v[ch][i] as u8;
-                } else {
-                    out[o..o + 2].copy_from_slice(&(v[ch][i] as u16).to_ne_bytes());
-                }
-            }
-        }
-        x += 8;
-    }
-}
-
-pub(crate) fn ycocg_row16(
-    p0: &[f32],
-    p1: &[f32],
-    p2: &[f32],
-    inv: [f32; 3],
-    out: &mut [u8],
-    w: usize,
-) {
-    if crate::v1::force_scalar() {
-        return ycocg_row16_impl_scalar::<false>(
-            ScalarToken,
-            p0,
-            p1,
-            p2,
-            inv,
-            out,
-            w,
-            [65535.0; 3],
-            65535.0,
-            2,
-        );
-    }
-    incant!(
-        ycocg_row16_impl::<false>(p0, p1, p2, inv, out, w, [65535.0; 3], 65535.0, 2),
-        [v3, neon, wasm128, scalar]
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn ycocg_range_row(
-    p0: &[f32],
-    p1: &[f32],
-    p2: &[f32],
-    inv: [f32; 3],
-    out: &mut [u8],
-    w: usize,
-    ranges: [f32; 3],
-    full: f32,
-    bps: usize,
-) {
-    if crate::v1::force_scalar() {
-        return ycocg_row16_impl_scalar::<true>(
-            ScalarToken,
-            p0,
-            p1,
-            p2,
-            inv,
-            out,
-            w,
-            ranges,
-            full,
-            bps,
-        );
-    }
-    incant!(
-        ycocg_row16_impl::<true>(p0, p1, p2, inv, out, w, ranges, full, bps),
-        [v3, neon, wasm128, scalar]
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn color_row(
-    color: LossyColor,
-    p0: &[f32],
-    p1: &[f32],
-    p2: &[f32],
-    inv: [f32; 3],
-    out: &mut [u8],
-    w: usize,
-) {
-    if crate::v1::force_scalar() {
-        return match color {
-            LossyColor::Xyb => xyb_row_impl_scalar(ScalarToken, p0, p1, p2, inv, out, w),
-            LossyColor::YCoCg => ycocg_row_impl_scalar(ScalarToken, p0, p1, p2, inv, out, w),
-        };
-    }
-    match color {
-        LossyColor::Xyb => {
-            #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
-            if !crate::v1::force_avx2()
-                && let Some(t) = archmage::X64V4xToken::summon()
-            {
-                let d = super::color_v4x::xyb_row::<false>(t, p0, p1, p2, inv, out, w);
-                if d < w {
-                    let (q0, q1, q2) = (&p0[d..], &p1[d..], &p2[d..]);
-                    let o = &mut out[d * 3..];
-                    incant!(
-                        xyb_row_impl(q0, q1, q2, inv, o, w - d),
-                        [v3, neon, wasm128, scalar]
-                    );
-                }
-                return;
-            }
-            incant!(
-                xyb_row_impl(p0, p1, p2, inv, out, w),
-                [v3, neon, wasm128, scalar]
-            )
-        }
-        LossyColor::YCoCg => {
-            #[cfg(target_arch = "x86_64")]
-            if let Some(t) = archmage::X64V3Token::summon() {
-                let d = super::color_v3::ycocg_row(t, p0, p1, p2, inv, out, w);
-                if d < w {
-                    let (q0, q1, q2) = (&p0[d..], &p1[d..], &p2[d..]);
-                    let o = &mut out[d * 3..];
-                    incant!(
-                        ycocg_row_impl(q0, q1, q2, inv, o, w - d),
-                        [v3, neon, wasm128, scalar]
-                    );
-                }
-                return;
-            }
-            incant!(
-                ycocg_row_impl(p0, p1, p2, inv, out, w),
-                [v3, neon, wasm128, scalar]
-            )
-        }
-    }
-}
-
 // Bit-identity of the relaxed wasm128 arms: each kernel is run with the same
 // adversarial finite plane values through the relaxed build and the scalar
-// reference and must produce identical output bytes. The value set covers
-// every clamp boundary, both zero signs, subnormals, huge finite values and
-// the cube/transfer domain edges, i.e. the full input range the kernels can
-// see from a decode (lossy reconstruction cannot produce NaN/inf, see
-// `wasm_relaxed.rs`).
-#[cfg(all(test, target_arch = "x86_64"))]
-#[test]
-fn ycocg_rgb8_avx2_matches_scalar_for_strided_rows_and_tails() {
-    if archmage::X64V3Token::summon().is_none() {
-        return; // The AVX2 path is unavailable on this CPU.
-    }
-    for width in [
-        1usize, 7, 8, 15, 16, 17, 31, 32, 33, 255, 256, 257, 511, 512, 513,
-    ] {
-        let plane_stride = width.div_ceil(8) * 8 + 8;
-        let stride = width * 3 + 13;
-        let samples = |seed: usize| -> Vec<f32> {
-            (0..3 * plane_stride)
-                .map(|i| ((i * seed + i / 11 * 7) % 2331) as f32 * 0.25 - 230.0)
-                .collect()
-        };
-        let (a, b, c) = (samples(79), samples(241), samples(877));
-        for inv in [[1.0; 3], [0.70710677, 1.25, 0.625]] {
-            let mut avx2 = alloc::vec![0xa7; stride * 3];
-            let mut reference = avx2.clone();
-            for row in 0..3 {
-                let at = row * plane_stride;
-                let (p0, p1, p2) = (
-                    &a[at..][..plane_stride],
-                    &b[at..][..plane_stride],
-                    &c[at..][..plane_stride],
-                );
-                let at = row * stride;
-                color_row(
-                    LossyColor::YCoCg,
-                    p0,
-                    p1,
-                    p2,
-                    inv,
-                    &mut avx2[at..at + stride],
-                    width,
-                );
-                ycocg_row_impl_scalar(
-                    ScalarToken,
-                    p0,
-                    p1,
-                    p2,
-                    inv,
-                    &mut reference[at..at + stride],
-                    width,
-                );
-            }
-            assert_eq!(avx2, reference, "width {width}, inverse scales {inv:?}");
-        }
-    }
-}
-
+// reference and must produce identical output bytes.
 #[cfg(all(
     all(test, feature = "encode"),
     target_arch = "wasm32",
@@ -1070,19 +1083,6 @@ mod relaxed_wasm_tests {
     }
 
     #[test]
-    fn xyb_rgb8_relaxed_matches_scalar() {
-        let t = t();
-        for w in [8, 10, 16, 23] {
-            for (p0, p1, p2) in rows(w) {
-                let (mut a, mut b) = (vec![0u8; w * 3], vec![0u8; w * 3]);
-                xyb_row_impl_wasm128(t, &p0, &p1, &p2, [1.0, 1.0, 1.0], &mut a, w);
-                xyb_row_impl_scalar(ScalarToken, &p0, &p1, &p2, [1.0, 1.0, 1.0], &mut b, w);
-                assert_eq!(a, b, "w {w}");
-            }
-        }
-    }
-
-    #[test]
     fn xyb_linear_relaxed_matches_scalar() {
         let t = t();
         for w in [8, 10, 16, 23] {
@@ -1094,19 +1094,6 @@ mod relaxed_wasm_tests {
                 for (x, y) in a.iter().zip(&b) {
                     assert_eq!(x.to_bits(), y.to_bits(), "w {w}");
                 }
-            }
-        }
-    }
-
-    #[test]
-    fn ycocg_rgb8_relaxed_matches_scalar() {
-        let t = t();
-        for w in [8, 10, 16, 23] {
-            for (p0, p1, p2) in rows(w) {
-                let (mut a, mut b) = (vec![0u8; w * 3], vec![0u8; w * 3]);
-                ycocg_row_impl_wasm128(t, &p0, &p1, &p2, [1.0, 1.0, 1.0], &mut a, w);
-                ycocg_row_impl_scalar(ScalarToken, &p0, &p1, &p2, [1.0, 1.0, 1.0], &mut b, w);
-                assert_eq!(a, b, "w {w}");
             }
         }
     }
@@ -1129,41 +1116,6 @@ mod relaxed_wasm_tests {
                     lmax,
                     &mut b,
                     [65535.0; 3],
-                    2,
-                );
-                assert_eq!(a, b, "w {w}");
-            }
-        }
-    }
-
-    #[test]
-    fn ycocg16_relaxed_matches_scalar() {
-        let t = t();
-        for w in [8, 10, 16, 23] {
-            for (p0, p1, p2) in rows(w) {
-                let (mut a, mut b) = (vec![0u8; w * 3 * 2], vec![0u8; w * 3 * 2]);
-                ycocg_row16_impl_wasm128::<false>(
-                    t,
-                    &p0,
-                    &p1,
-                    &p2,
-                    [1.0, 1.0, 1.0],
-                    &mut a,
-                    w,
-                    [65535.0; 3],
-                    65535.0,
-                    2,
-                );
-                ycocg_row16_impl_scalar::<false>(
-                    ScalarToken,
-                    &p0,
-                    &p1,
-                    &p2,
-                    [1.0, 1.0, 1.0],
-                    &mut b,
-                    w,
-                    [65535.0; 3],
-                    65535.0,
                     2,
                 );
                 assert_eq!(a, b, "w {w}");

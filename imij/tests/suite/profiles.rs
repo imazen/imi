@@ -181,7 +181,6 @@ fn header_reports_the_declared_features() {
     for f in [
         Feature::DequantPresets,
         Feature::ExplicitTables,
-        Feature::ColorTransform,
         Feature::Superblocks,
         Feature::SmallTransforms,
     ] {
@@ -191,8 +190,9 @@ fn header_reports_the_declared_features() {
         supported_features().contains(Feature::WideSamples),
         cfg!(feature = "extended")
     );
-    // Retired bit 9, unassigned bit 18, and the top bit are unknown to this decoder.
+    // Retired bits 9 & 10, unassigned bit 18, and the top bit are unknown to this decoder.
     assert_eq!(Features::from_bits(1 << 9), None);
+    assert_eq!(Features::from_bits(1 << 10), None);
     assert_eq!(Features::from_bits(1 << 18), None);
     assert_eq!(Features::from_bits(1 << 63), None);
 }

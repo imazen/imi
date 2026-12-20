@@ -75,7 +75,7 @@ mod probe {
         ] {
             let info = ImageInfo::new(139, 25, channels, SampleType::U8);
             let raw = input(&info, 2);
-            for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+            for color in [LossyColor::Xyb, LossyColor::QYbr] {
                 for quality in [30.0, 90.0] {
                     for lambda in [0.0, 0.08] {
                         for compact in [false, true] {
@@ -230,7 +230,7 @@ mod probe {
                 }
                 let mut unsupported = cfg.clone();
                 unsupported = unsupported.tune_lossy(|t| {
-                    t.set_color(LossyColor::YCoCg);
+                    t.set_color(LossyColor::QYbr);
                 });
                 need(
                     encode(&raw, &rgb, &unsupported).is_err(),

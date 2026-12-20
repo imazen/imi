@@ -30,8 +30,8 @@ fn grid(path: &str, mut each: impl FnMut(String, Vec<u8>)) {
                 let mut cfgs: Vec<(&str, ImiEncoderConfig, bool)> = vec![
                     ("xyb-rl", base.clone(), false),
                     (
-                        "ycocg-rl",
-                        base.clone().tune_lossy(|t| t.color = LossyColor::YCoCg),
+                        "qybr-rl",
+                        base.clone().tune_lossy(|t| t.color = LossyColor::QYbr),
                         false,
                     ),
                     (
@@ -40,9 +40,9 @@ fn grid(path: &str, mut each: impl FnMut(String, Vec<u8>)) {
                         false,
                     ),
                     (
-                        "ycocg-shuf",
+                        "qybr-shuf",
                         base.clone()
-                            .tune_lossy(|t| t.color = LossyColor::YCoCg)
+                            .tune_lossy(|t| t.color = LossyColor::QYbr)
                             .tune_lossy(|t| t.entropy = LossyEntropy::SplitHuf),
                         false,
                     ),

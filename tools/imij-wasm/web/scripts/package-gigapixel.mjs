@@ -63,7 +63,7 @@ const specPage=execFileSync('uv',['run','--script',specBuilder,'-'],{
   encoding:'utf8',maxBuffer:8*1024*1024,env:{...process.env,IMI_PAGE_ORIGIN:pageOrigin},
 });
 const siteSource=(name,path)=>name==='imi/spec.html'?specPage:readFileSync(path,'utf8');
-const sitePages=['index.html','why.html','encode.html','benchmarks.html','spec.html','validation.html','style.css','site-origin.js','404.html'];
+const sitePages=['index.html','why.html','encode.html','benchmarks.html','qybr.html','qybr-data.json','spec.html','validation.html','style.css','site-origin.js','404.html'];
 const siteText=text=>text.replaceAll('__PAGE_ORIGIN__',pageOrigin).replaceAll('__DATA_ORIGIN__',dataOrigin?dataOrigin.origin:'');
 const assets=[];
 const archiveBrowser=existsSync(resolve(web,'archive/index.html'));

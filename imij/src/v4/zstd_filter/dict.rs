@@ -497,6 +497,17 @@ pub(crate) struct ZstdFilterScratch {
 }
 
 impl ZstdFilterScratch {
+    pub(crate) fn retained_bytes(&self) -> usize {
+        if self.decoder.is_some() || self.dict_decoder.is_some() {
+            // External zstd decompressors retain opaque history state; signal
+            // unbounded so ROI caches evict zstd scratch between requests.
+            return usize::MAX;
+        }
+        self.data
+            .capacity()
+            .saturating_add(self.filter.retained_bytes())
+    }
+
     #[cfg(feature = "encode")]
     pub(super) fn decompress_exact(
         &mut self,

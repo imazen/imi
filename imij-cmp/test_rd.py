@@ -78,19 +78,30 @@ class Artifacts(unittest.TestCase):
         self.assertEqual(rd.pixel_key(trellis), rd.pixel_key({**trellis, "trellis_thorough": False}))
 
     def test_active_effort_trellis_separates_effort_and_stripe_groups(self):
-        # Production XYB, run-level AC, full 8x8 layouts, RDOQ off: the effort trellis runs
-        # from effort 9 and its pixels depend on the exact effort and the stripe geometry.
+        # Production XYB and QYbr, full 8x8 layouts, RDOQ off: the effort trellis runs
+        # from effort 9 across run-level, split-Huffman (unless trellis_rate == "none"),
+        # and decode-speed tiers, and its pixels depend on exact effort and stripe geometry.
         base = dict(quality=40.0, color="xyb", rdoq_lambda=0, entropy="runlevel",
                     stripe_block_rows=8, experiment="encoder-ablation",
                     dc_step=[0, 0], dering=True, dc_nearest=True, effort=7.5)
-        for effort in (9.0, 9.9, 10.0):
-            active = {**base, "effort": effort}
-            self.assertNotEqual(rd.pixel_key(active),
-                                rd.pixel_key({**active, "trellis": "off"}))
-            self.assertNotEqual(rd.pixel_key(active),
-                                rd.pixel_key({**active, "stripe_block_rows": 1}))
-        self.assertNotEqual(rd.pixel_key({**base, "effort": 9.0}),
-                            rd.pixel_key({**base, "effort": 9.9}))
+        for color, tier_speed in (("xyb", "balanced"), ("qybr", "fastest")):
+            for extra in (
+                {"color": color, "entropy": "runlevel"},
+                {"color": color, "entropy": "splithuf"},
+                {"color": color, "entropy": "tier", "decode_speed": tier_speed,
+                 "stripe_block_rows": 0},
+            ):
+                arm = {**base, **extra}
+                for effort in (9.0, 9.9, 10.0):
+                    active = {**arm, "effort": effort}
+                    self.assertNotEqual(rd.pixel_key(arm), rd.pixel_key(active))
+                    self.assertNotEqual(rd.pixel_key(active),
+                                        rd.pixel_key({**active, "trellis": "off"}))
+                    if extra["entropy"] != "tier":
+                        self.assertNotEqual(rd.pixel_key(active),
+                                            rd.pixel_key({**active, "stripe_block_rows": 1}))
+                self.assertNotEqual(rd.pixel_key({**arm, "effort": 9.0}),
+                                    rd.pixel_key({**arm, "effort": 9.9}))
 
     def test_inactive_trellis_keeps_effort_and_stripe_groups_together(self):
         base = dict(quality=40.0, color="xyb", rdoq_lambda=0, entropy="runlevel",
@@ -98,23 +109,30 @@ class Artifacts(unittest.TestCase):
                     dc_step=[0, 0], dering=True, dc_nearest=True, effort=7.5)
         same = rd.pixel_key(base)
         for stripe in (1, 8):
-            # Below effort 9.
+            # Below effort 9 (both XYB and QYbr, across runlevel and splithuf).
             for effort in (0.0, 5.0, 7.5, 8.99):
                 self.assertEqual(same, rd.pixel_key(
                     {**base, "effort": effort, "stripe_block_rows": stripe}))
-            for effort in (0.0, 7.5, 8.99, 9.0, 9.9, 10.0):
-                # Every YCoCg effort.
-                ycocg = {**base, "color": "ycocg"}
-                self.assertEqual(rd.pixel_key(ycocg), rd.pixel_key(
-                    {**ycocg, "effort": effort, "stripe_block_rows": stripe}))
-                # Split-Huffman production coding (the effort trellis prices run-level only).
                 self.assertEqual(same, rd.pixel_key(
                     {**base, "entropy": "splithuf", "effort": effort,
                      "stripe_block_rows": stripe}))
-                # Explicit trellis off.
-                self.assertEqual(same, rd.pixel_key(
-                    {**base, "trellis": "off", "effort": effort,
+                qybr = {**base, "color": "qybr"}
+                self.assertEqual(rd.pixel_key(qybr), rd.pixel_key(
+                    {**qybr, "effort": effort, "stripe_block_rows": stripe}))
+                self.assertEqual(rd.pixel_key(qybr), rd.pixel_key(
+                    {**qybr, "entropy": "splithuf", "effort": effort,
                      "stripe_block_rows": stripe}))
+            for effort in (0.0, 7.5, 8.99, 9.0, 9.9, 10.0):
+                # Split-Huffman with split-Huffman trellis explicitly disabled.
+                for color in ("xyb", "qybr"):
+                    cbase = {**base, "color": color}
+                    self.assertEqual(rd.pixel_key(cbase), rd.pixel_key(
+                        {**cbase, "entropy": "splithuf", "trellis_rate": "none",
+                         "effort": effort, "stripe_block_rows": stripe}))
+                    # Explicit trellis off.
+                    self.assertEqual(rd.pixel_key(cbase), rd.pixel_key(
+                        {**cbase, "trellis": "off", "effort": effort,
+                         "stripe_block_rows": stripe}))
 
     def test_interrupt_prunes_only_cells_with_a_case_record(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -357,7 +357,14 @@ impl Active {
             return Ok(PullProgress::Done);
         }
         if let Some(prepared) = self.prepared.take() {
-            self.session = Some(prepared.start().map_err(codec_error)?);
+            self.session = Some(
+                prepared
+                    .start_checked(|| {
+                        job.check_stop()?;
+                        pulse.check().map_err(|_| Error::Cancelled)
+                    })
+                    .map_err(codec_error)?,
+            );
         }
         let session = self
             .session

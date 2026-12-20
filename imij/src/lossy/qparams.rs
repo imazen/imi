@@ -1,6 +1,6 @@
 //! Base quantization matrices and header quantization parameters (`QParams`).
 
-use super::{ColorTransform, LossyColor, MATRIX_EXPLICIT, transfer};
+use super::{LossyColor, MATRIX_EXPLICIT, transfer};
 #[cfg(feature = "encode")]
 use crate::Error;
 
@@ -149,22 +149,14 @@ pub(in crate::lossy) struct QParams {
     pub(in crate::lossy) dc: [u8; 3],
     /// Lossy 0.4: the base tables of matrix [`MATRIX_EXPLICIT`], raster order.
     pub(in crate::lossy) explicit: Option<[[f32; 64]; 3]>,
-    /// Lossy 0.4: a signalled linear color transform (`None` = the color's
-    /// default transform: XYB or the YCoCg lifting).
-    pub(in crate::lossy) transform: Option<ColorTransform>,
+    /// V4 `QYbr` parameters (quantizer bit 5 when non-default).
+    pub(in crate::lossy) qybr: super::qybr::QYbrParams,
 }
 
 /// Default DC step multipliers (1/64 units): XYB x0.75 on all planes;
-/// YCoCg x0.25 luma, x0.5 chroma (2026-10-06: the base DC steps shifted
-/// flat colours visibly at low quality and cost bytes at equal quality;
-/// XYB chroma x0.5 then cost photos at CVVDP and Butteraugli max, and x0.75
-/// still keeps the shifts away; benchmarks/dc_step_2026-10-06). Files may
-/// override them.
+/// QYbr x0.5 on all planes. Files may override them.
 pub(crate) const fn default_dc_step(color: LossyColor) -> [u8; 3] {
-    match color {
-        LossyColor::Xyb => [48, 48, 48],
-        LossyColor::YCoCg => [16, 32, 32],
-    }
+    color.default_dc_step()
 }
 
 #[cfg(feature = "encode")]
@@ -182,14 +174,7 @@ impl QParams {
         } else {
             (0.0, exp2_neg_quarter(q - 100.0))
         };
-        let mul = match (color, matrix) {
-            // jpegli's own channel balance.
-            (LossyColor::Xyb, 1) => [1.0, 1.0, 1.0],
-            // B - Y slightly coarser: neutral on SSIMULACRA2, -1.5% at equal
-            // zensim (benchmarks/lossy_qmul_2026-10-02.txt).
-            (LossyColor::Xyb, _) => [1.0, 1.0, 1.4],
-            (LossyColor::YCoCg, _) => [1.0, 2.0, 2.0],
-        };
+        let mul = color.default_channel_mul(matrix);
         QParams {
             scale,
             floor,
@@ -197,7 +182,7 @@ impl QParams {
             matrix,
             dc: default_dc_step(color),
             explicit: None,
-            transform: None,
+            qybr: super::qybr::QYbrParams::SRGB,
         }
     }
 
@@ -217,6 +202,11 @@ impl QParams {
     ///    by that distance; the table follows the file's own scale, so it
     ///    costs no head-record bytes where the explicit id 63 would. Annex
     ///    K's DC entry.
+    /// 6 (Lossy 0.4): matrix 5 with chroma base entries (`c > 0`) capped at
+    ///    `7.0` before multiplying by [`JPEGLI_YCBCR_FACTOR`] and applying the
+    ///    nonlinear distance law. Default for 4:4:4 `QYbr`: removes jpegli's
+    ///    4:2:0 bottom-right chroma cliffs (`63..115`) and brings `By` AC steps
+    ///    in line with `Rg`, staying within the 65536 step bound down to q1.
     /// [`MATRIX_EXPLICIT`] (Lossy 0.4): the file's explicit tables.
     pub(in crate::lossy) fn base(&self, c: usize) -> [f32; 64] {
         let ak = |c: usize| -> [f32; 64] {
@@ -248,8 +238,19 @@ impl QParams {
                 }
                 t
             }
-            #[cfg(feature = "lab")]
             6 => {
+                let d = (5.0 * self.scale).max(0.1);
+                let mut t = with_ak_dc(JPEGLI_YCBCR[c].map(|v| {
+                    let capped = if c > 0 { v.min(7.0) } else { v };
+                    capped * JPEGLI_YCBCR_FACTOR
+                }));
+                for (i, v) in t.iter_mut().enumerate().skip(1) {
+                    *v *= jpegli_distance_to_scale(d, i) / d;
+                }
+                t
+            }
+            #[cfg(feature = "lab")]
+            7 => {
                 // LAB (tablemath study): matrix 5 with each chroma plane's
                 // base shape corrected to the measured YCoCg coefficient
                 // spectra. The factor is `(u + v)^beta`, normalized at
@@ -278,19 +279,19 @@ impl QParams {
                 t
             }
             #[cfg(feature = "lab")]
-            7..=9 => {
+            8..=10 => {
                 // LAB (tablemath study): the matrix-5 law with one or both
-                // shape families swapped for Annex K's. 7 = Annex K luma,
-                // 8 = Annex K chroma, 9 = Annex K for both. The chosen
+                // shape families swapped for Annex K's. 8 = Annex K luma,
+                // 9 = Annex K chroma, 10 = Annex K for both. The chosen
                 // shape is anchored at its first AC entry, so only the
                 // frequency shape changes and the channel multipliers keep
                 // their meaning. Study probes that did not qualify; lab-only
                 // and never chosen automatically.
                 let d = (5.0 * self.scale).max(0.1);
                 let ak_shape = if c == 0 {
-                    self.matrix != 8
+                    self.matrix != 9
                 } else {
-                    self.matrix != 7
+                    self.matrix != 8
                 };
                 let chosen: [f32; 64] = if ak_shape {
                     let a = ak(c);

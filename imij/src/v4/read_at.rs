@@ -962,6 +962,9 @@ impl<R: ReadAt> IndexedFile<R> {
     ) -> Result<(), Error> {
         if let Some(expected) = self.pixel_expected {
             self.pixel_status = crate::PixelChecksumStatus::Pending;
+            if !session.verifies_bitmap_checks() {
+                return Ok(());
+            }
             let info = &self.header.info;
             if rect == crate::planes::Rect::new(0, 0, info.width, info.height) {
                 session.admission().pixel_checksum(info)?;

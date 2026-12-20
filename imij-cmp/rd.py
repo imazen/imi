@@ -53,7 +53,7 @@ def save(path, value):
 def configs(qs, distances):
     cells = []
     for q in qs:
-        for color in ("xyb", "ycocg"):
+        for color in ("xyb", "qybr"):
             for entropy in ("runlevel", "splithuf"):
                 for stripe in (1, 8):
                     cells.append(
@@ -133,30 +133,40 @@ def load_config_grid(path):
 
 
 def trellis_active(config, layouts):
-    """Whether the encoder runs an AC trellis for this IMIJ cell, as imij's lossy encoder decides.
+    """Whether the encoder can run an AC trellis for this IMIJ cell, as imij's lossy encoder decides.
 
     An explicit lab `trellis` knob decides on its own ("off" never runs). Without one the
     production effort trellis runs from effort 9 (imij/src/effort.rs TRELLIS_ONE_PASS) for
-    XYB with run-level AC, default 8x8 layouts and RDOQ off; imij-cmp sets no decode-speed
-    tier, so run-level means the configured entropy. The driver requires `effort` and
-    `entropy` on every IMIJ cell.
+    XYB and QYbr with default 8x8 layouts and RDOQ off:
+    - `runlevel`: always active;
+    - `splithuf`: active unless `trellis_rate == "none"` (`trellis::huf_rate` defaults on);
+    - `tier`: active (decode-speed tiers price run-level and/or split-Huffman per image).
+    The driver requires `effort` and `entropy` on every IMIJ cell.
     """
     trellis = config.get("trellis")
     if trellis is not None:
         return trellis != "off"
-    return (
-        float(config["effort"]) >= 9.0
-        and config["color"] == "xyb"
-        and config["entropy"] == "runlevel"
-        and config["rdoq_lambda"] == 0
-        and all((layout["transform"], layout["sampling"]) == ("8", "full") for layout in layouts)
-    )
+    if (
+        float(config["effort"]) < 9.0
+        or config["color"] not in ("xyb", "qybr")
+        or config["rdoq_lambda"] != 0
+        or not all((layout["transform"], layout["sampling"]) == ("8", "full") for layout in layouts)
+    ):
+        return False
+    entropy = config["entropy"]
+    if entropy == "runlevel":
+        return True
+    if entropy == "splithuf":
+        return config.get("trellis_rate") != "none"
+    if entropy == "tier":
+        return True
+    return False
 
 
 def pixel_key(config):
     """Entropy, stripe geometry and compact syntax must preserve these pixels, unless an AC
-    trellis runs: its output depends on the exact effort, stripe geometry and entropy, so those
-    join the key only then."""
+    trellis runs: its output depends on the exact effort, stripe geometry, entropy, tier and
+    trellis rate model, so those join the key only then."""
     layouts = config.get(
         "channel_layouts", [{"transform": "8", "sampling": "full"}] * 3
     )
@@ -179,7 +189,15 @@ def pixel_key(config):
         config.get("trellis_min_quality"),
         config.get("trellis_thorough", False),
         config.get("trellis_aq_coupling", 0),
-        (float(config["effort"]), config["stripe_block_rows"], config["entropy"]) if active else None,
+        (
+            float(config["effort"]),
+            config["stripe_block_rows"],
+            config["entropy"],
+            config.get("decode_speed"),
+            config.get("trellis_rate"),
+        )
+        if active
+        else None,
     )
 
 

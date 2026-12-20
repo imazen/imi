@@ -35,7 +35,7 @@ implicit in this API; callers choosing a smaller range must explicitly convert
 their samples first.
 
 Custom ranges require full-range RGB CICP (matrix 0). Custom color ranges in
-XYB require a supported sRGB, PQ, or HLG transfer; YCoCg works on normalized code values. An alpha-only
+XYB require a supported CICP/parametric transfer; QYbr works on normalized code values. An alpha-only
 declaration retains the existing full-width color path. This does not
 convert primaries, interpret ICC, or infer light units from a bit depth. Existing
 U8/U16/F16/F32 paths retain their previous format and arithmetic. U32 lossy
@@ -72,7 +72,7 @@ mapping, and reducing chroma precision is a separate lossy decision.
 
 The current lossless codec uses reversible modular residual decorrelation, not
 YCoCg-R. Its exactness therefore does not require storing two explicit ninth
-bits. Current lossy YCoCg keeps signed floating-point chroma and fractional
+bits. Lossy QYbr keeps signed floating-point chroma and fractional
 intermediates until quantization; it does not mask chroma to eight bits.
 Quantized coefficients use signed i32 with the existing validated magnitude
 limit. Declaring a source range does not narrow those coefficients.
@@ -105,7 +105,7 @@ remain version 1. Old files retain their original interpretation. See
 ## Implementation and validation
 
 Bit counts are runtime parameters; there are no per-bit-depth kernels. The
-existing portable SIMD transfer and YCoCg kernels share const-generic
+existing portable SIMD transfer, `SrgbPower`, and `QYbr` kernels share const-generic
 full-storage/custom-range implementations. Full-storage branches compile away
 inside those kernels. Custom input transfer tables share storage between
 components with equal precision and remain bounded by three 65,536-entry tables for U8/U16. U32 evaluates the input

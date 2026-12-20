@@ -19,14 +19,21 @@ try {
     }
   });
 
-  // 1. Check /imi/index.html, /imi/why.html, /imi/spec.html (and verify no ".imij)" extension)
-  for (const path of ['/imi/index.html', '/imi/why.html', '/imi/spec.html']) {
+  // 1. Check /imi/index.html, /imi/why.html, /imi/qybr.html, /imi/spec.html (and verify no ".imij)" extension)
+  for (const path of ['/imi/index.html', '/imi/why.html', '/imi/qybr.html', '/imi/spec.html']) {
     await page.goto(`${base}${path}`, { waitUntil: 'networkidle' });
     const text = await page.locator('body').innerText();
     assert(!text.includes('.imij)'), `${path} must use .imijset, not .imij`);
   }
   assert(await page.locator('.wire-box').count() > 0, 'spec.html must render nested wire-box diagrams');
   assert(await page.locator('.wire-field').count() > 0, 'spec.html must render wire-field elements');
+
+  // 1b. Check /imi/qybr.html: paper figures and interactive eval lab tab
+  await page.goto(`${base}/imi/qybr.html`, { waitUntil: 'networkidle' });
+  assert(await page.locator('#cicpWrap svg').count() > 0, 'qybr.html must render CICP figure');
+  assert(await page.locator('#paretoWrap svg').count() > 0, 'qybr.html must render Pareto figure');
+  await page.locator('[data-main-tab="eval"]').click();
+  assert(await page.locator('#evalParetoSvg svg').count() > 0, 'qybr.html eval tab must render Pareto explorer');
 
   // 2. Check /imi/benchmarks.html: real 4K/8K scenes, 8-worker column first, decoded canvas.
   //    The complete functional check is check-benchmarks-page.mjs.

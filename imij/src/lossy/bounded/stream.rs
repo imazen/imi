@@ -624,7 +624,7 @@ pub(super) async fn encode_lossy_stream_io<X: StreamIo>(
     max_index_bytes: u64,
     preparation: Preparation,
 ) -> Result<u64, crate::stream_encode::StreamEncodeError> {
-    let p = plan(info, cfg)?;
+    let p = plan_checked(info, cfg, || x.stop().check().map_err(|_| Error::Cancelled))?;
     let p = match preparation {
         Preparation::Measured => p,
         #[cfg(feature = "lab")]
@@ -902,6 +902,8 @@ pub(super) async fn encode_v4_stream_io<X: StreamIo>(
         exact,
         control: if prep.exact.is_some() {
             2
+        } else if p.aq_on() {
+            1
         } else {
             #[cfg(feature = "lab")]
             {

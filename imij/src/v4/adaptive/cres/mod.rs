@@ -577,6 +577,38 @@ pub(crate) struct CresScratch {
     preds: [Vec<u8>; 4],
 }
 
+impl CresScratch {
+    pub(crate) fn retained_bytes(&self) -> usize {
+        let mut total = self
+            .res_next0
+            .capacity()
+            .saturating_mul(NL)
+            .saturating_add(self.res_next0_16.capacity().saturating_mul(NL * 2));
+        for v in self
+            .res_cur
+            .iter()
+            .chain(&self.res_prev)
+            .chain(&self.pix_cur)
+            .chain(&self.pix_prev)
+        {
+            total = total.saturating_add(v.capacity().saturating_mul(NL));
+        }
+        for v in self
+            .res_cur16
+            .iter()
+            .chain(&self.pix_cur16)
+            .chain(&self.pix_prev16)
+            .chain(&self.undecor16)
+        {
+            total = total.saturating_add(v.capacity().saturating_mul(NL * 2));
+        }
+        for v in &self.preds {
+            total = total.saturating_add(v.capacity());
+        }
+        total
+    }
+}
+
 #[inline(never)]
 fn grow_zeroed<T: Copy>(v: &mut Vec<T>, len: usize, zero: T) -> Result<(), Error> {
     if v.len() < len {

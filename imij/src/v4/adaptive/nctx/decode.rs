@@ -16,11 +16,41 @@ struct Plane<T> {
     current: Vec<[T; LANES]>,
 }
 
+impl<T> Plane<T> {
+    fn retained_bytes(&self) -> usize {
+        let t = core::mem::size_of::<[T; LANES]>();
+        self.table
+            .capacity()
+            .saturating_mul(4)
+            .saturating_add(self.residuals.capacity().saturating_mul(t))
+            .saturating_add(
+                self.contexts
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<[u16; LANES]>()),
+            )
+            .saturating_add(self.north.capacity().saturating_mul(t))
+            .saturating_add(self.current.capacity().saturating_mul(t))
+    }
+}
+
 /// Reused by the numeric driver for groups with the same geometry.
 #[derive(Default)]
 pub(crate) struct Scratch {
     narrow: [Plane<u8>; 4],
     wide: [Plane<u16>; 4],
+}
+
+impl Scratch {
+    pub(crate) fn retained_bytes(&self) -> usize {
+        let mut total = 0usize;
+        for p in &self.narrow {
+            total = total.saturating_add(p.retained_bytes());
+        }
+        for p in &self.wide {
+            total = total.saturating_add(p.retained_bytes());
+        }
+        total
+    }
 }
 
 #[derive(Clone, Copy)]

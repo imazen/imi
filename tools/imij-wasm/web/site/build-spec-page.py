@@ -128,7 +128,7 @@ DIAGRAM_HEADER = r"""
     <span class="ft-name"><code>coding</code></span>
     <span class="ft-type">u8</span>
     <span class="ft-default">0</span>
-    <span class="ft-desc"><strong>0</strong> lossless &middot; <strong>1</strong> lossy XYB &middot; <strong>2</strong> lossy YCoCg</span>
+    <span class="ft-desc"><strong>0</strong> lossless &middot; <strong>1</strong> lossy XYB &middot; <strong>2</strong> lossy QYbr</span>
   </div>
   <div class="ft-row b-pix-row">
     <span class="ft-bit">1</span>
@@ -531,7 +531,7 @@ V4_HEADING_DIAGRAMS = {
         (("geom", "Geometry", "group size and layout"), ("feat", "Numeric or Quick settings", "representation + coding"),
          ("data", "Independent groups", "ordered samples"))),
     "v4-2-2-lossy-setup": wire("Lossy setup records and dequantization",
-        (("meta", "Typed setup records", "sorted IDs · 13 explicit tables, 17 color transform"),
+        (("meta", "Typed setup records", "sorted IDs · 13 explicit tables"),
          ("feat", "Record 15 retired", "bit 9 and record 15 fail closed as Unsupported"),
          ("data", "Dequantize coefficients", "direct q * step before inverse transform"))),
     "v4-3-one-settings-grammar": wire("Settings resolution",
@@ -1099,7 +1099,7 @@ WIRE_EXAMPLES_HTML = r"""
     <div class="example-card">
       <div class="ex-title">
         <span class="ex-tag ex-lossy">Lossy</span>
-        <strong>RGB u8 YCoCg</strong>
+        <strong>RGB u8 QYbr</strong>
         <span class="ex-subtitle">Lossy with nested DC</span>
       </div>
       <div class="ex-wire">
@@ -1109,13 +1109,13 @@ WIRE_EXAMPLES_HTML = r"""
             <div class="wire-field b-len"><span class="f-label">hdr_len</span></div>
             <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
             <div class="wire-field b-feat"><span class="f-label">present=0x01</span></div>
-            <div class="wire-field b-cod"><span class="f-label">coding=2</span><span class="f-size">YCoCg</span></div>
+            <div class="wire-field b-cod"><span class="f-label">coding=2</span><span class="f-size">QYbr</span></div>
             <div class="wire-field b-geom"><span class="f-label">W H</span></div>
             <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: <a href="#imi-2-8-lossy-quantization-and-matrix-5" class="wire-link" style="color:#bbf7d0">lossy head</a> + DC/AC units</span></div>
           </div>
         </div>
       </div>
-      <p class="ex-note">present bit 0 only (coding=YCoCg). <code>lossy</code> feature is implied by coding, not in mask.</p>
+      <p class="ex-note">present bit 0 only (coding=QYbr). <code>lossy</code> feature is implied by coding, not in mask.</p>
     </div>
 
     <div class="example-card">
@@ -1732,6 +1732,7 @@ page = f"""<!doctype html>
       <a href="../imi/why.html">Why IMI?</a>
       <a href="../imi/encode.html">Encoder Lab</a>
       <a href="../imi/benchmarks.html">Benchmarks</a>
+      <a href="../imi/qybr.html">QYbr Paper &amp; Eval</a>
       <a href="../gigapixel/">Gigapixel Explorer</a>
       <a href="../codestream-atlas/">3D Codestream Atlas</a>
       <a href="#reader" aria-current="page">Format Spec</a>

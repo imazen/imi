@@ -21,11 +21,13 @@
 //! right/bottom edge; output is clipped to the header's exact dimensions.
 //!
 //! U32 color is full-range RGB code data, with independently declared 1..32
-//! significant bits. YCoCg uses normalized 0..255 units; XYB uses the declared
-//! sRGB/PQ/HLG transfer to linear light. Conversion never allocates a 2^32
-//! table or truncates through U16. The existing f32 transforms/DCT and bounded
-//! inverse-transfer interpolation are lossy even at maximum quality: U32
-//! storage is not a promise of 32-bit color precision. Alpha remains lossless.
+//! significant bits. QYbr operates in normalized code-value units; XYB uses the
+//! declared CICP transfer (table-free `SrgbPower` for sRGB, direct linear for
+//! `tc = 8`, or the normative transfer table for PQ/HLG/BT.709/Gamma).
+//! Conversion never allocates a 2^32 table or truncates through U16. The
+//! existing f32 transforms/DCT and bounded inverse-transfer interpolation are
+//! lossy even at maximum quality: U32 storage is not a promise of 32-bit color
+//! precision. Alpha remains lossless.
 
 #[cfg(feature = "encode")]
 pub(crate) mod adaptive_rdo;
@@ -40,8 +42,6 @@ mod coding_defaults;
 #[allow(dead_code)]
 pub(crate) mod coef;
 pub(crate) mod color;
-#[cfg(target_arch = "x86_64")]
-mod color_v3;
 #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
 mod color_v4x;
 mod compact;
@@ -64,6 +64,7 @@ mod local_ans;
 mod model_candidates;
 #[cfg(feature = "encode")]
 mod model_refs;
+mod qybr;
 mod reconstruction;
 mod xyb_power;
 use reconstruction::Reconstruction;
@@ -124,9 +125,7 @@ mod split_neon;
 mod split_tables;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 mod split_wasm;
-mod srgb_table;
 mod transfer;
-pub use config::ColorTransform;
 #[cfg(feature = "lab")]
 pub use config::{LossyAqField, LossyLabSwitches, SmallLab};
 #[cfg(feature = "encode")]
@@ -175,15 +174,39 @@ use coef::{NCH, Tables, ZIGZAG, ac_ctx, eob_ctx, rl_value};
 pub use color::LossyColor;
 #[cfg(feature = "encode")]
 use how_far::Pulse;
+pub use qybr::QYbrParams;
 
 /// Lossy 0.4 explicit quantization tables (feature `explicit_tables`).
 const H_EXPLICIT: u64 = crate::registry::HEAD_EXPLICIT;
-/// Lossy 0.4 color transform (feature `color_transform`).
-const H_TRANSFORM: u64 = crate::registry::HEAD_TRANSFORM;
 
 pub(crate) use envelope::MATRIX_EXPLICIT;
 #[cfg(feature = "encode")]
 pub(crate) use envelope::MATRIX_LAST_PRESET;
+
+/// Validate a lossy plane-level encoder config using the exact same sample-aware
+/// color and transfer resolution as whole-image and bounded streaming encoders.
+#[cfg(feature = "encode")]
+pub(crate) fn validate_plane_lossy_config(
+    sample: SampleType,
+    cicp: crate::Cicp,
+    parametric_cicp: Option<crate::ParametricCicp>,
+    cfg: &LossyConfig,
+) -> Result<(), Error> {
+    let mut probe = ImageInfo::new(1, 1, Channels::Rgb, sample).with_cicp(cicp);
+    if let Some(p) = parametric_cicp {
+        probe = probe.with_parametric_cicp(p);
+    }
+    let kind = InputKind::of(&probe).ok_or(Error::Unsupported("lossy plane sample type"))?;
+    let _ = xyb_power::resolve_encoder_color_and_transfer(
+        &probe,
+        kind,
+        cfg.color,
+        cfg.color_explicit,
+        cfg.decode_speed,
+        cfg.qybr_params,
+    )?;
+    Ok(())
+}
 
 /// Entropy-work counts of the quantized image: [run-level tokens, coded
 /// groups (split-Huffman), block-channels with any coded group].
@@ -934,7 +957,7 @@ pub(crate) fn table_k_mode(cfg: &LossyConfig) -> u8 {
 #[cfg(feature = "encode")]
 pub fn lab_base_tables(id: u8) -> Option<[[f32; 64]; 3]> {
     (id <= MATRIX_LAST_PRESET).then(|| {
-        let qp = QParams::from_quality(90.0, LossyColor::YCoCg, id);
+        let qp = QParams::from_quality(90.0, LossyColor::QYbr, id);
         [0, 1, 2].map(|c| qp.base(c))
     })
 }
@@ -994,11 +1017,6 @@ pub(crate) fn lab_ac_table_bytes(file: &[u8]) -> Result<(LossyEntropy, u64), Err
     Err(Error::Unsupported("version"))
 }
 
-#[cfg(feature = "lab")]
-pub(crate) fn linear_rgb_lab(matrix: &[[f32; 4]; 3], values: [f32; 3]) -> [u8; 3] {
-    color::inverse_linear_px(matrix, [1.0; 3], values)
-}
-
 mod decode;
 #[cfg(feature = "lab")]
 pub(crate) use decode::IDCT_FMA;
@@ -1023,6 +1041,17 @@ pub(crate) use decode::set_keep_scratch;
 pub(crate) use decode::{
     aq_dequant, decoder_recon_bytes, decoder_table_bytes, decoder_transfer_table_bytes, prof,
 };
+
+/// Whether CICP + optional `ParametricCicp` defines a known transfer function
+/// usable by integer XYB.
+pub(crate) fn has_cicp_transfer(
+    cicp: crate::Cicp,
+    parametric: Option<&crate::ParametricCicp>,
+) -> bool {
+    transfer::Transfer::from_cicp(cicp.transfer_characteristics).is_some()
+        || (cicp.transfer_characteristics == 2
+            && parametric.and_then(|p| p.custom_gamma()).is_some())
+}
 #[cfg(any(all(test, feature = "encode"), feature = "lab"))]
 pub(crate) use decode::{set_dc_split, set_pairs, set_recon_chunk};
 #[allow(unused_imports)]

@@ -50,7 +50,8 @@ fn paired_command(args: &[String]) -> Result<bool> {
             let quality = args[5].parse()?;
             let color = match args[6].as_str() {
                 "xyb" => imij::LossyColor::Xyb,
-                "ycocg" => imij::LossyColor::YCoCg,
+                "qybr" => imij::LossyColor::QYbr,
+                "ycocg" => return Err("color ycocg is retired".into()),
                 _ => return Err("color must be xyb or ycocg".into()),
             };
             let enabled = match args[7].as_str() {
@@ -119,7 +120,7 @@ fn paired_command(args: &[String]) -> Result<bool> {
             fs::write(&native_path, &encoded[gaborish_lab::HEADER_BYTES..])?;
             let color = match image.color {
                 imij::LossyColor::Xyb => "xyb",
-                imij::LossyColor::YCoCg => "ycocg",
+                imij::LossyColor::QYbr => "qybr",
                 _ => unreachable!("validated lab profile"),
             };
             save(

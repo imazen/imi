@@ -262,7 +262,7 @@ fn lossy_bytes(info: &ImageInfo, cfg: &LossyConfig, threads: usize) -> u128 {
     // arrays. Lowering max_ac_tables does not shrink those allocations.
     let tables = crate::lossy::decoder_table_bytes() + dc_tables + alpha_tables;
     // One transfer table is retained by the parsed image and shared by all
-    // workers; custom U8 code grids need it as well as full/custom U16 XYB.
+    // workers; table-free transfers (`SrgbPower`, `Linear`, `QYbr`) need 0 bytes.
     let shared =
         tables + crate::lossy::decoder_transfer_table_bytes(info, cfg.color) + 32 * s.units();
     let bps = info.sample.bytes() as u128;

@@ -95,6 +95,13 @@ impl DecodeScratch {
         self.numeric.release_charge();
         self.lossy.release_charge();
     }
+
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.lossy
+            .value()
+            .retained_bytes()
+            .saturating_add(self.numeric.value().retained_bytes())
+    }
 }
 
 impl GroupWork<'_> {
@@ -214,11 +221,30 @@ impl<'a, 's, C: Fn() -> bool + Sync> ImageFile<'a, 's, C> {
             Self::Lossy(file) => file.header(),
         }
     }
-    fn pixelsum(&self) -> crate::pixelsum::Table<'a> {
+    pub(crate) fn pixelsum(&self) -> crate::pixelsum::Table<'a> {
         match self {
             Self::Numeric(file) => file.pixelsum(),
             Self::Lossy(file) => file.pixelsum(),
         }
+    }
+    pub(crate) fn can_decode_rgba8_direct(&self, session: &DecodeSession<C>) -> bool {
+        let info = &self.header().info;
+        if info.channels != crate::Channels::Rgb
+            || info.sample != crate::SampleType::U8
+            || info.has_custom_precision()
+            || !matches!(self, Self::Lossy(_))
+            || matches!(self.pixelsum(), crate::pixelsum::Table::Known(..))
+        {
+            return false;
+        }
+        if let Self::Lossy(lf) = self
+            && lf.check_config().is_some()
+            && (session.v4_pixel_checks(crate::v4::CheckScope::GroupPixels)
+                || session.v4_pixel_checks(crate::v4::CheckScope::TilePixels))
+        {
+            return false;
+        }
+        true
     }
     fn layout(&self) -> TileLayout {
         match self {
@@ -322,20 +348,61 @@ pub(crate) fn observed<C: Fn() -> bool + Sync>(
     result
 }
 
-/// Decode an admitted plane tile into private caller scratch.
-/// Verify all tile and raster checks before the plane reader can publish it.
+/// Decode an already-opened plane tile into the caller buffer.
 #[inline(never)]
-pub(crate) fn parsed_into<C: Fn() -> bool + Sync>(
-    data: &[u8],
-    file: crate::container::File<'_>,
+pub(crate) fn decode_file_into<C: Fn() -> bool + Sync>(
+    file: ImageFile<'_, '_, C>,
     output: &mut [u8],
     stride: usize,
     session: &DecodeSession<C>,
     workers: usize,
 ) -> Result<ImageInfo, Error> {
-    let _models = session.v4_model_scope();
-    let file = ImageFile::from_parsed(file, data.len(), session, None)?;
     run_file(file, output, stride, session, None, workers).map(|(header, _)| header.info)
+}
+
+/// Decode an already-opened V4 U8 RGB lossy plane tile directly into opaque
+/// RGBA8 (`stride >= width * 4`). Caller must have verified
+/// [`ImageFile::can_decode_rgba8_direct`].
+#[inline(never)]
+pub(crate) fn decode_file_rgba8_into<C: Fn() -> bool + Sync>(
+    file: ImageFile<'_, '_, C>,
+    output: &mut [u8],
+    stride: usize,
+    session: &DecodeSession<C>,
+) -> Result<ImageInfo, Error> {
+    let info = file.header().info.clone();
+    let row = (info.width as usize)
+        .checked_mul(4)
+        .ok_or(Error::TooLarge)?;
+    let extent = stride
+        .checked_mul(info.height as usize - 1)
+        .and_then(|v| v.checked_add(row))
+        .ok_or(Error::TooLarge)?;
+    if stride < row || output.len() < extent {
+        return Err(Error::InvalidInput("V4 output stride/extent"));
+    }
+    let mut scratch = session.v4_scratch_guard();
+    let (header, _) = file.visit(|event| match event {
+        ImageEvent::Group(GroupWork::Lossy(work)) => {
+            let rect = work.rect()?;
+            let at = (rect.y() as usize)
+                .checked_mul(stride)
+                .and_then(|v| v.checked_add(rect.x() as usize * 4))
+                .ok_or(Error::TooLarge)?;
+            let s = &mut *scratch;
+            work.decode_rgba8_into_with_decode_scratch(
+                &mut output[at..],
+                stride,
+                session,
+                &mut s.lossy,
+                &mut s.numeric,
+            )?;
+            Ok(())
+        }
+        ImageEvent::Group(GroupWork::Numeric(_)) => Err(Error::Corrupt("V4 numeric in lossy file")),
+        ImageEvent::Tile(_) => Ok(()),
+    })?;
+    Ok(header.info)
 }
 
 pub(crate) fn run<C: Fn() -> bool + Sync>(

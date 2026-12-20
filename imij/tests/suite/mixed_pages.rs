@@ -149,7 +149,7 @@ fn document() -> Vec<Page> {
         page(
             gray8,
             Metadata::default(),
-            imij::ImiEncoderConfig::lossy(70.0).tune_lossy(|t| t.set_color(LossyColor::YCoCg)),
+            imij::ImiEncoderConfig::lossy(70.0).tune_lossy(|t| t.set_color(LossyColor::QYbr)),
             6,
         ),
     ]
@@ -660,7 +660,7 @@ fn lossy_page_with_32bit_dc_declares_its_features() {
             }
         })
         .collect();
-    for color in [LossyColor::YCoCg, LossyColor::Xyb] {
+    for color in [LossyColor::QYbr, LossyColor::Xyb] {
         let gray = ImageInfo::new(8, 8, Channels::Gray, SampleType::U8);
         let mut e = FrameEncoder::mixed_pages(FrameConfig::new(lossless()));
         e.push_page(&[7u8; 64], 8, &gray).unwrap();

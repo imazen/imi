@@ -51,7 +51,7 @@ fn named_u32_shared_color_and_scalar_roi_preserve_ranges_and_alpha() {
     let stride = w * 16 + 7;
     for bits in [[17, 24, 32, 1], [32, 31, 25, 32]] {
         let pixels = values(bits, w, h, stride);
-        for color in [LossyColor::YCoCg, LossyColor::Xyb] {
+        for color in [LossyColor::QYbr, LossyColor::Xyb] {
             for cicp in [Cicp::SRGB, Cicp::BT2100_PQ, Cicp::BT2100_HLG] {
                 let mut builder = PlaneSetBuilder::new(&primary()).unwrap();
                 let ids: Vec<_> = bits

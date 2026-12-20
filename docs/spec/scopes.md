@@ -21,7 +21,7 @@ The canonical stored-sample interpretation prefix consists of uvarints in this
 order: width, height, coding (0 numeric/Quick, 1 lossy), channel code, sample
 code, CICP primaries, transfer, matrix, full-range (0/1), alpha interpretation,
 and four effective significant-bit depths in memory-channel order (unused
-slots zero). Then lossy coding alone appends color code 0 XYB or 1 YCoCg.
+slots zero). Then lossy coding alone appends color code 0 XYB or 1 QYbr.
 Append the immutable setup byte length as a uvarint and its bytes. Effective
 depths normalize an absent/full-width declaration to the same storage width.
 The domain-separated setup hash covers that complete prefix and setup. Container

@@ -209,7 +209,7 @@ pub(crate) struct AcBuffers {
     q_chunk: Vec<i32>,
     eobs: Vec<u8>,
     dc: Vec<i32>,
-    scales: Vec<f32>,
+    pub(super) scales: Vec<f32>,
     planes: Vec<f32>,
     linear: Vec<f32>,
     roles: Vec<u8>,
@@ -217,6 +217,25 @@ pub(crate) struct AcBuffers {
     staged: Vec<u8>,
     wid: Vec<u8>,
     huf: huf::Scratch,
+}
+
+impl AcBuffers {
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.q
+            .capacity()
+            .saturating_mul(4)
+            .saturating_add(self.q_chunk.capacity().saturating_mul(4))
+            .saturating_add(self.eobs.capacity())
+            .saturating_add(self.dc.capacity().saturating_mul(4))
+            .saturating_add(self.scales.capacity().saturating_mul(4))
+            .saturating_add(self.planes.capacity().saturating_mul(4))
+            .saturating_add(self.linear.capacity().saturating_mul(4))
+            .saturating_add(self.roles.capacity())
+            .saturating_add(self.small_split.capacity())
+            .saturating_add(self.staged.capacity())
+            .saturating_add(self.wid.capacity())
+            .saturating_add(self.huf.retained_bytes())
+    }
 }
 
 impl<'a> LossyUnit<'a> {
@@ -536,7 +555,7 @@ impl<'a> LossyUnit<'a> {
     ) -> Result<Rect, Error> {
         self.verify_deferred_digest(session)?;
         let (entropy, expected) = self.ac_entropy()?;
-        let rect = self.decode_ac(input, output, stride, session, entropy, scratch)?;
+        let rect = self.decode_ac(input, output, stride, session, entropy, scratch, false)?;
         if let Some(checks) = &self.setup.checks {
             let mut info = self.setup.info.clone();
             info.width = rect.width();
@@ -557,6 +576,23 @@ impl<'a> LossyUnit<'a> {
         Ok(rect)
     }
 
+    pub(crate) fn decode_rgba8_into_with_scratch<C: Fn() -> bool + Sync>(
+        &self,
+        input: LossyGroupInputs<'_>,
+        output: &mut [u8],
+        stride: usize,
+        session: &DecodeSession<C>,
+        scratch: &mut LossyAcScratch,
+    ) -> Result<Rect, Error> {
+        debug_assert!(
+            self.setup.checks.is_none()
+                || !session.v4_pixel_checks(crate::v4::CheckScope::GroupPixels)
+        );
+        self.verify_deferred_digest(session)?;
+        let (entropy, _) = self.ac_entropy()?;
+        self.decode_ac(input, output, stride, session, entropy, scratch, true)
+    }
+
     fn ac_entropy(&self) -> Result<(&[u8], &[u8]), Error> {
         self.setup
             .checks
@@ -566,6 +602,7 @@ impl<'a> LossyUnit<'a> {
             })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn decode_ac<C: Fn() -> bool + Sync>(
         &self,
         input: LossyGroupInputs<'_>,
@@ -574,6 +611,7 @@ impl<'a> LossyUnit<'a> {
         session: &DecodeSession<C>,
         entropy: &[u8],
         ac: &mut LossyAcScratch,
+        rgba8: bool,
     ) -> Result<Rect, Error> {
         let Model::Ac(model) = &self.model else {
             return Err(Error::InvalidInput("numeric unit is not AC"));
@@ -585,13 +623,12 @@ impl<'a> LossyUnit<'a> {
         let blocks = bw.checked_mul(bh).ok_or(Error::TooLarge)?;
         let coefficients = blocks.checked_mul(NCH * 64).ok_or(Error::TooLarge)?;
         let bps = p.info.sample.bytes();
-        let row = extent(
-            width,
-            height,
-            stride,
-            p.info.channels.count() * bps,
-            output.len(),
-        )?;
+        let out_bpp = if rgba8 {
+            4
+        } else {
+            p.info.channels.count() * bps
+        };
+        let row = extent(width, height, stride, out_bpp, output.len())?;
         let mut local = p.info.clone();
         local.width = rect.width();
         local.height = rect.height();
@@ -800,18 +837,24 @@ impl<'a> LossyUnit<'a> {
             }
             fill_dc(&mut ac.q, &ac.dc, bh, bw);
         }
+        let direct_rgba8 = rgba8
+            && !has_subblock
+            && !skips
+            && p.info.channels == Channels::Rgb
+            && p.info.sample == SampleType::U8
+            && !p.info.has_custom_precision();
         let render = Reconstruction {
             info: &p.info,
             color: p.color,
-            xyb_power: p.parameters.xyb_power,
+            qybr: p.parameters.qybr,
             inv_scale: p.parameters.scale.map(|s| 1.0 / s),
             dq: &p.parameters.dq,
-            transform: &p.parameters.transform,
             layouts: [LossyChannelLayout::default(); 3],
             layout_steps: &EMPTY_LAYOUT_STEPS,
             xfer16: &p.parameters.xfer16,
             code0_skips: skips,
             clear_q: !has_subblock,
+            rgba8: direct_rgba8,
             mode: p.coder,
         };
         let merged_tables = if has_merge {
@@ -842,9 +885,11 @@ impl<'a> LossyUnit<'a> {
             simd::Small::NONE
         };
         let rgb_row = width * 3 * bps;
-        // Direct RGB reconstruction writes every pixel and needs no staging copy
-        // for ordinary 8x8, superblock merges, and 4x4 small transforms.
-        let use_staged = has_subblock || skips || p.info.channels != Channels::Rgb;
+        // Direct RGB (or opaque RGBA8) reconstruction writes every pixel and
+        // needs no staging copy for ordinary 8x8, superblock merges, and 4x4
+        // small transforms.
+        let use_staged =
+            has_subblock || skips || p.info.channels != Channels::Rgb || (rgba8 && !direct_rgba8);
         if use_staged {
             if has_subblock {
                 ac.staged.clear();
@@ -853,10 +898,12 @@ impl<'a> LossyUnit<'a> {
                 resize_fallible(&mut ac.staged, rgb_bytes, 0)?;
             }
         }
-        let (rgb, rgb_stride) = if use_staged {
-            (&mut ac.staged[..rgb_bytes], rgb_row)
+        let (rgb, rgb_stride, active_row) = if use_staged {
+            (&mut ac.staged[..rgb_bytes], rgb_row, rgb_row)
+        } else if direct_rgba8 {
+            (&mut *output, stride, width * 4)
         } else {
-            (&mut *output, stride)
+            (&mut *output, stride, rgb_row)
         };
         if !has_subblock {
             let mut rows = Vec::new();
@@ -865,7 +912,7 @@ impl<'a> LossyUnit<'a> {
             rows.extend(
                 rgb.chunks_mut(rgb_stride)
                     .take(height)
-                    .map(|row| &mut row[..rgb_row]),
+                    .map(|row| &mut row[..active_row]),
             );
             if use_split_fused {
                 let (mag, sgn) = split_streams.unwrap();
@@ -944,41 +991,69 @@ impl<'a> LossyUnit<'a> {
             return Ok(rect);
         }
         let rgb = &mut ac.staged[..rgb_bytes];
-        let mut exact_at = 0usize;
-        for by in 0..bh {
-            for bx in 0..bw {
-                if !skips || ac.scales[by * bw + bx] != 0.0 {
-                    continue;
-                }
-                let (source, sx, sy) = if p.control == 2 {
-                    let source = input.exact.unwrap();
-                    let y = exact_at * 8;
+        if exact_count != 0 {
+            let mut exact_at = 0usize;
+            let source = input.exact.unwrap();
+            for by in 0..bh {
+                for bx in 0..bw {
+                    if ac.scales[by * bw + bx] != 0.0 {
+                        continue;
+                    }
+                    let sy = exact_at * 8;
                     exact_at += 1;
-                    (source, 0, y)
-                } else {
-                    (input.reference.unwrap(), bx * 8, by * 8)
-                };
-                let bytes = (8.min(width - bx * 8)) * 3 * bps;
-                for y in 0..8.min(height - by * 8) {
-                    let dst = ((by * 8 + y) * width + bx * 8) * 3 * bps;
-                    rgb[dst..][..bytes].copy_from_slice(
-                        &source.pixels[(sy + y) * source.stride + sx * 3 * bps..][..bytes],
-                    );
+                    let bytes = (8.min(width - bx * 8)) * 3 * bps;
+                    for y in 0..8.min(height - by * 8) {
+                        let dst = ((by * 8 + y) * width + bx * 8) * 3 * bps;
+                        rgb[dst..][..bytes]
+                            .copy_from_slice(&source.pixels[(sy + y) * source.stride..][..bytes]);
+                    }
                 }
             }
         }
         for y in 0..height {
             session.adapter_work(0)?;
-            let alpha = input
-                .alpha
-                .map(|a| &a.pixels[y * a.stride..][..width * bps]);
-            pack_rows(
-                &p.info,
-                width,
-                &rgb[y * width * 3 * bps..][..width * 3 * bps],
-                alpha,
-                &mut [&mut output[y * stride..][..row]],
-            );
+            if rgba8 {
+                let src = &rgb[y * width * 3..][..width * 3];
+                let dst = &mut output[y * stride..][..width * 4];
+                for (d, s) in dst
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(src.as_chunks::<3>().0)
+                {
+                    *d = [s[0], s[1], s[2], 255];
+                }
+            } else {
+                let alpha = input
+                    .alpha
+                    .map(|a| &a.pixels[y * a.stride..][..width * bps]);
+                pack_rows(
+                    &p.info,
+                    width,
+                    &rgb[y * width * 3 * bps..][..width * 3 * bps],
+                    alpha,
+                    &mut [&mut output[y * stride..][..row]],
+                );
+            }
+        }
+        if matches!(p.control, 3 | 4) && ac.scales.contains(&0.0) {
+            let source = input.reference.unwrap();
+            let bpp = p.info.channels.count() * bps;
+            for by in 0..bh {
+                session.adapter_work(0)?;
+                for bx in 0..bw {
+                    if ac.scales[by * bw + bx] != 0.0 {
+                        continue;
+                    }
+                    let bytes = (8.min(width - bx * 8)) * bpp;
+                    for y in 0..8.min(height - by * 8) {
+                        let dy = by * 8 + y;
+                        let dx = bx * 8 * bpp;
+                        output[dy * stride + dx..][..bytes]
+                            .copy_from_slice(&source.pixels[dy * source.stride + dx..][..bytes]);
+                    }
+                }
+            }
         }
         Ok(rect)
     }

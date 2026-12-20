@@ -20,7 +20,7 @@ pub(super) struct Plan {
     pub(super) qp: QParams,
     pub(super) steps: [[f32; 64]; 3],
     pub(super) inv_steps: [[f32; 64]; 3],
-    /// The AC trellis this effort runs (XYB only, as `finish_lossy_frame`).
+    /// The AC trellis this effort runs (as `finish_lossy_frame`).
     pub(super) trellis: Option<trellis::LossyTrellis>,
     /// Centralized lossy effort plan (`effort.rs`).
     pub(super) plan: crate::effort::LossyEffortPlan,
@@ -62,6 +62,16 @@ pub(super) struct Plan {
     pub(super) layouts: [LossyChannelLayout; 3],
     pub(super) layout_steps: [[[f32; 64]; 2]; 3],
     pub(super) adaptive_mask: u8,
+    /// Per-block activity AQ parameters (`aq_gamma == 0.0` disables AQ).
+    pub(super) aq_gamma: f32,
+    pub(super) aq_r0: f32,
+}
+
+impl Plan {
+    #[inline]
+    pub(super) fn aq_on(&self) -> bool {
+        self.aq_gamma != 0.0
+    }
 }
 
 // A validated plan without sample conversion tables. Only materialize() makes
@@ -73,22 +83,41 @@ pub(super) struct NativePreparation {
 }
 
 impl NativePreparation {
-    pub(super) fn materialize(mut self) -> Result<Plan, Error> {
+    #[cfg(test)]
+    pub(super) fn materialize(self) -> Result<Plan, Error> {
+        self.materialize_checked(|| Ok(()))
+    }
+
+    pub(super) fn materialize_checked(
+        mut self,
+        mut check: impl FnMut() -> Result<(), Error>,
+    ) -> Result<Plan, Error> {
         self.plan.lut16 = match self.lut16_transfer {
-            Some(t) => (0..65536)
-                .map(|c| t.decode(c as f64 / 65535.0) as f32)
-                .collect(),
+            Some(t) => xyb_power::build_u16_lut(Some(t), &mut check)?,
             None => Vec::new(),
         };
         if self.precision_input {
-            self.plan.input = Some(precision::Input::new(&self.plan.info, self.plan.color)?);
+            self.plan.input = Some(precision::Input::new_checked(
+                &self.plan.info,
+                self.plan.color,
+                &mut check,
+            )?);
         }
         Ok(self.plan)
     }
 }
 
+#[cfg(all(test, feature = "std", feature = "lab"))]
 pub(super) fn plan(info: &ImageInfo, cfg: &LossyConfig) -> Result<Plan, Error> {
-    prepare_plan(info, cfg)?.materialize()
+    plan_checked(info, cfg, || Ok(()))
+}
+
+pub(super) fn plan_checked(
+    info: &ImageInfo,
+    cfg: &LossyConfig,
+    check: impl FnMut() -> Result<(), Error>,
+) -> Result<Plan, Error> {
+    prepare_plan(info, cfg)?.materialize_checked(check)
 }
 
 pub(super) fn prepare_plan(
@@ -142,20 +171,29 @@ pub(super) fn prepare_plan(
     } else {
         cfg
     };
-    if aq_on_cfg(cfg) {
-        return Err(unsupported("bounded lossy encoding excludes AQ"));
+    if !cfg.aq_gamma.is_finite()
+        || !(0.0..=2.0).contains(&cfg.aq_gamma)
+        || !cfg.aq_r0.is_finite()
+        || (cfg.aq_gamma != 0.0 && cfg.aq_r0 <= 0.0)
+    {
+        return Err(Error::InvalidInput("invalid lossy AQ parameter"));
+    }
+    #[cfg(feature = "lab")]
+    if cfg.aq_map.is_some() || cfg.aq_field.is_some() {
+        return Err(unsupported(
+            "bounded lossy encoding excludes lab AQ maps/fields",
+        ));
     }
     let layouts = cfg.channel_layouts;
     let full_layouts = layouts == [LossyChannelLayout::default(); 3];
     // As `encode_lossy_frame`.
     if cfg.small_transforms
         && (cfg.decode_speed != Some(crate::DecodeSpeed::Compact)
-            || info.sample != SampleType::U8
             || !full_layouts
             || cfg.effort >= 9.0)
     {
         return Err(Error::Unsupported(
-            "small transforms require Compact U8 stills with default layouts, effort below 9 and no trellis",
+            "small transforms require Compact stills with default layouts, effort below 9 and no trellis",
         ));
     }
     #[cfg(feature = "lab")]
@@ -163,7 +201,6 @@ pub(super) fn prepare_plan(
         || cfg.lf_pred != 0
         || cfg.trellis.is_some()
         || cfg.lab.explicit_matrix.is_some()
-        || cfg.lab.color_transform.is_some()
         || lab_dc_step(cfg) != [0, 0]
     {
         return Err(unsupported(
@@ -177,28 +214,20 @@ pub(super) fn prepare_plan(
         ));
     }
     let kind = InputKind::of(info).ok_or(unsupported("lossy pixel format"))?;
-    // As `encode_lossy_frame`: 16-bit input is XYB with a known transfer,
-    // else YCoCg on code values in 1/257 units; float input is XYB.
-    let xfer16 = if kind == InputKind::U16 && cfg.color == LossyColor::Xyb {
-        transfer::Transfer::from_cicp(info.cicp.transfer_characteristics)
+    let (color, qybr_params, xfer16) = xyb_power::resolve_encoder_color_and_transfer(
+        info,
+        kind,
+        cfg.color,
+        cfg.color_explicit,
+        cfg.decode_speed,
+        cfg.qybr_params,
+    )?;
+    let custom_color = precision::custom_color(info);
+    let lut16_transfer = if kind == InputKind::U16 && !custom_color {
+        xfer16
     } else {
         None
     };
-    let custom_color = precision::custom_color(info);
-    if custom_color
-        && cfg.color == LossyColor::Xyb
-        && transfer::Transfer::from_cicp(info.cicp.transfer_characteristics).is_none()
-    {
-        return Err(unsupported("unknown transfer for significant-bit XYB"));
-    }
-    let color = match kind {
-        InputKind::U16 if xfer16.is_some() => LossyColor::Xyb,
-        InputKind::U16 => LossyColor::YCoCg,
-        InputKind::F16 | InputKind::F32 => LossyColor::Xyb,
-        _ => cfg.color,
-    };
-    let wide = kind == InputKind::U16 && color == LossyColor::YCoCg;
-    let lut16_transfer = xfer16.filter(|_| !custom_color);
     // Storage and range rules of declared precision (the pixels are checked
     // band by band as they are read).
     let empty = {
@@ -238,7 +267,7 @@ pub(super) fn prepare_plan(
             && (cfg.decode_speed.is_some()
                 || matches!(cfg.entropy, LossyEntropy::RunLevel | LossyEntropy::SplitHuf)),
     );
-    let trellis = effort_trellis.filter(|_| color == LossyColor::Xyb);
+    let trellis = effort_trellis.filter(|_| color.supports_trellis());
     let merges = (sb_on || small)
         .then(|| partition::build_selector_opts(cfg, effort_plan, sb_on, small, trellis.is_some()));
     if trellis.is_some()
@@ -255,16 +284,17 @@ pub(super) fn prepare_plan(
                 "bounded lossy encoding does not write explicit tables",
             ));
         }
-        _ if color == LossyColor::Xyb => 2,
         _ => {
-            if QParams::from_quality(quantizer_scale, color, 5).valid() {
-                5
+            let preferred = color.preferred_encoder_matrix();
+            if QParams::from_quality(quantizer_scale, color, preferred).valid() {
+                preferred
             } else {
                 0
             }
         }
     };
     let mut qp = QParams::from_quality(quantizer_scale, color, matrix);
+    qp.qybr = qybr_params;
     if let Some(m) = cfg.channel_mul {
         qp.mul = m;
     }
@@ -292,13 +322,9 @@ pub(super) fn prepare_plan(
         ci,
         rb: info.row_bytes(),
         pw: g.bw * 8,
-        xyb: color == LossyColor::Xyb,
+        xyb: color.uses_linear_light(),
         color,
-        scale: if wide {
-            [1.0 / 257.0; 3]
-        } else {
-            color.default_scales()
-        },
+        scale: envelope::defaults(color, kind),
         qp,
         steps,
         inv_steps: steps.map(|st| st.map(|v| 1.0 / v)),
@@ -312,8 +338,18 @@ pub(super) fn prepare_plan(
         white_code: (matches!(kind, InputKind::U8 | InputKind::U16)
             && full8_luma
             && (dering_on || dc_fix))
-            .then(|| core::array::from_fn(|c| (1u32 << info.channel_bits(ci[c]).unwrap()) - 1)),
-        u8_lin: core::array::from_fn(|i| color::SRGB8_TO_LINEAR[i] as f32),
+            .then(|| {
+                core::array::from_fn(|c| crate::mask_of(info.channel_bits(ci[c]).unwrap() as u32))
+            }),
+        u8_lin: if color == LossyColor::Xyb && kind == InputKind::U8 {
+            if let Some(t) = xfer16 {
+                core::array::from_fn(|i| t.decode(i as f64 / 255.0) as f32)
+            } else {
+                core::array::from_fn(|i| color::SRGB8_TO_LINEAR[i] as f32)
+            }
+        } else {
+            core::array::from_fn(|i| color::SRGB8_TO_LINEAR[i] as f32)
+        },
         dc_rows,
         work: {
             let sb = sb as usize;
@@ -331,7 +367,7 @@ pub(super) fn prepare_plan(
         lut16: Vec::new(),
         input: None,
         info: info.clone(),
-        exact: exact::policy(cfg, info, full_layouts),
+        exact: exact::policy(cfg, info, full_layouts && cfg.aq_gamma == 0.0),
         layouts,
         layout_steps: core::array::from_fn(|c| {
             [false, true].map(|split| {
@@ -344,6 +380,8 @@ pub(super) fn prepare_plan(
             })
         }),
         adaptive_mask: layout::adaptive_mask(&layouts),
+        aq_gamma: cfg.aq_gamma,
+        aq_r0: cfg.aq_r0,
         merges,
         alpha: if info.channels.has_alpha() {
             let bits = info.channel_bits(info.channels.count() - 1).unwrap();
@@ -527,16 +565,24 @@ impl Plan {
         }
         let (p0, rest) = planes.split_at_mut(8 * pw);
         let (p1, p2) = rest.split_at_mut(8 * pw);
-        enc_simd::color_rows(
-            self.xyb,
-            self.scale,
-            &color::OPSIN_F32,
-            color::OPSIN_BIAS,
-            color::CBRT_BIAS,
-            p0,
-            p1,
-            p2,
-        );
+        if self.color == LossyColor::QYbr {
+            let full = if self.kind == InputKind::U16 {
+                65535.0
+            } else {
+                255.0
+            };
+            qybr::forward_rows(self.qp.qybr, full, self.scale, p0, p1, p2);
+        } else {
+            enc_simd::color_rows(
+                self.scale,
+                &color::OPSIN_F32,
+                color::OPSIN_BIAS,
+                color::CBRT_BIAS,
+                p0,
+                p1,
+                p2,
+            );
+        }
         if let Some(white_code) = &self.white_code {
             // `block_extremes` clamps rows at its geometry's height: a
             // band-local geometry clamps at the band end, which is the image
@@ -573,7 +619,10 @@ impl Plan {
         aq_code: Option<u8>,
     ) -> StripeCoefs {
         #[cfg(feature = "rayon")]
-        if self.threads > 1 && self.g.bw > 32 && self.layouts == [LossyChannelLayout::default(); 3]
+        if self.threads > 1
+            && !self.aq_on()
+            && self.g.bw > 32
+            && self.layouts == [LossyChannelLayout::default(); 3]
         {
             return self.parallel_stripe(band, y0, s, self.threads, aq_code);
         }
@@ -595,14 +644,28 @@ impl Plan {
                 0
             }
         ];
-        let aq: Vec<f32> = aq_code.map_or_else(Vec::new, |a| vec![a as f32 / 64.0; g.bw]);
+        let activity_on = aq_code.is_none() && self.aq_on();
+        let mut aq_codes = if let Some(a) = aq_code {
+            vec![a; nby * g.bw]
+        } else if activity_on {
+            vec![64u8; nby * g.bw]
+        } else {
+            Vec::new()
+        };
+        let mut aq: Vec<f32> = if let Some(a) = aq_code {
+            vec![a as f32 / 64.0; g.bw]
+        } else if activity_on {
+            vec![1.0f32; g.bw]
+        } else {
+            Vec::new()
+        };
         for r in 0..nby {
             self.fill_block_row(band, y0, by0 + r, &mut planes, &mut extremes);
             let qr = &mut q[r * g.bw * NCH * 64..][..g.bw * NCH * 64];
             let nr = &mut nz[r * g.bw * NCH..][..g.bw * NCH];
             for ch in 0..NCH {
                 let layout = self.layouts[ch];
-                if layout.layout(false) == subblock::Layout::FULL8 {
+                if layout.layout(false) == subblock::Layout::FULL8 || (activity_on && ch == 0) {
                     enc_simd::fdct_row(
                         &planes[ch * 8 * pw..][..8 * pw],
                         pw,
@@ -610,6 +673,18 @@ impl Plan {
                         &self.cm,
                         &mut coefs,
                     );
+                }
+                if activity_on && ch == 0 {
+                    let r0 = self.aq_r0 * self.steps[0][1];
+                    for bx in 0..g.bw {
+                        let c = &coefs[bx * 64..][..64];
+                        let act = c[1..].iter().map(|v| v.abs()).sum::<f32>() / 63.0;
+                        let m = transfer::pow((act / r0).max(1e-6) as f64, self.aq_gamma as f64)
+                            .clamp(0.5, 2.0);
+                        let a = (m * 64.0 + 0.5) as u8;
+                        aq_codes[r * g.bw + bx] = a;
+                        aq[bx] = a as f32 * (1.0 / 64.0);
+                    }
                 }
                 if layout == LossyChannelLayout::default() {
                     enc_simd::quant_row(
@@ -659,7 +734,7 @@ impl Plan {
             bw: g.bw,
             q,
             nz,
-            aq: aq_code.map_or_else(Vec::new, |a| vec![a; nby * g.bw]),
+            aq: aq_codes,
             modes,
             splits: Vec::new(),
         }
@@ -805,7 +880,9 @@ impl Plan {
         };
         // Exact masks use 0 = lossy, 1 = exact; trellis block codes use 64 =
         // ordinary quantization, 0 = keep (as `finish_lossy_frame`).
-        exact_aq_to_selector(units);
+        if self.exact.is_some() {
+            exact_aq_to_selector(units);
+        }
         let last = passes.len().saturating_sub(1);
         for (k, pass) in passes.iter().enumerate() {
             let lmap = if k == 0 || closed_lambda.is_empty() {
@@ -851,7 +928,9 @@ impl Plan {
             )?;
             stream.push_stripe(st)?;
         }
-        exact_aq_to_wire(units);
+        if self.exact.is_some() {
+            exact_aq_to_wire(units);
+        }
         Ok(())
     }
 
@@ -872,7 +951,9 @@ impl Plan {
         let rows = |by: usize, planes: &mut [f32], extremes: &mut Vec<(u64, bool)>| {
             self.fill_block_row(band, y0, by, planes, extremes)
         };
-        exact_aq_to_selector(&mut stripes);
+        if self.exact.is_some() {
+            exact_aq_to_selector(&mut stripes);
+        }
         crate::par::par_map(stripes, threads, |_, sc| {
             sel.stripe_with_lambda(sc, &rows, open_lambda, lambda_by0, stop)
         })
@@ -906,7 +987,9 @@ impl Plan {
             threads,
             stop,
         )?;
-        exact_aq_to_wire(&mut stripes);
+        if self.exact.is_some() {
+            exact_aq_to_wire(&mut stripes);
+        }
         Ok(stripes)
     }
 

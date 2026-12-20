@@ -23,7 +23,7 @@ The [`imij`](imij/README.md) codec writes experimental V4 `.imi` files.
 
 ## What V4 supports
 
-- **Lossless and lossy compression.** Choose lossless, Quick lossless, or lossy coding. Lossy coding offers XYB and YCoCg, two entropy coders, and decode-speed presets. [Quick coding](docs/QUICK_PIXELS.md) · [Lossy coding](docs/LOSSY.md)
+- **Lossless and lossy compression.** Choose lossless, Quick lossless, or lossy coding. Lossy coding offers XYB and QYbr, two entropy coders, and decode-speed presets. [Quick coding](docs/QUICK_PIXELS.md) · [Lossy coding](docs/LOSSY.md)
 - **Sample types and color.** Preserve signed and unsigned integers up to 64 bits and 16-, 32-, and 64-bit floating-point samples. The format carries ICC profiles, CICP signaling, HDR metadata, and explicit alpha modes. [Sample types](docs/SAMPLE_TYPES.md) · [Color handling](docs/PNG_IMPORT.md)
 - **Region reads and pyramids.** Read a crop from a slice or a positional source. Tiles put related groups in contiguous byte ranges and keep group decoding independently schedulable. Native pyramids index original, reduced, and preview views. [Image views and region reads](docs/PLANES_AND_ROI.md#native-original-and-pyramid-views-v4)
 - **Bounded I/O.** Accept strided rows and write lossless groups incrementally. The bounded lossy writer uses a seekable source and caller-supplied scratch. [Streaming and bounded encoding](docs/STREAMING_AND_SETS.md)

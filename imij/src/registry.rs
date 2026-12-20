@@ -49,7 +49,6 @@ feature_ids! {
     FEATURE_MIXED_PAGES = 6, "mixed_pages";
     FEATURE_DEQUANT_PRESETS = 7, "dequant_presets";
     FEATURE_EXPLICIT_TABLES = 8, "explicit_tables";
-    FEATURE_COLOR_TRANSFORM = 10, "color_transform";
     FEATURE_OFFSET_MAP = 11, "offset_map";
     FEATURE_SUPERBLOCKS = 12, "superblocks";
     FEATURE_BILEVEL = 13, "bilevel";
@@ -93,7 +92,6 @@ record_ids! {
     HEAD_KEEP = 9, "lossy head", "keep blocks", "critical", "lossy";
     HEAD_DC32 = 11, "lossy head", "i32 DC image", "critical", "samples_32";
     HEAD_EXPLICIT = 13, "lossy head", "explicit quantization tables", "critical", "explicit_tables";
-    HEAD_TRANSFORM = 17, "lossy head", "color transform", "critical", "color_transform";
     HEAD_NEAR = 19, "lossless head", "near-lossless bounds", "critical", "near_lossless";
     HEAD_SUPERBLOCKS = 21, "lossy head", "superblocks declaration", "critical", "superblocks";
     HEAD_SMALL_TRANSFORMS = 23, "lossy head", "joint superblock and small-transform map", "critical", "small_transforms";
@@ -189,7 +187,7 @@ const _: () = {
     let mut i = 0;
     while i < FEATURES.len() {
         assert!(
-            FEATURES[i].1 != 9 && FEATURES[i].1 != 18,
+            FEATURES[i].1 != 9 && FEATURES[i].1 != 10 && FEATURES[i].1 != 18,
             "retired or unassigned feature bit"
         );
         let mut j = i + 1;
@@ -212,10 +210,10 @@ const _: () = {
         );
         assert!(entry.id < 128, "record id needs more than one varint byte");
         // Version 1's required-profiles and mixed-pages records (1, 3) and
-        // pre-freeze lossy reconstruction bias (15) remain retired and may not
-        // be reassigned.
+        // pre-freeze lossy reconstruction bias (15) and color transform (17)
+        // remain retired and may not be reassigned.
         assert!(
-            entry.id != 1 && entry.id != 3 && entry.id != 15,
+            entry.id != 1 && entry.id != 3 && entry.id != 15 && entry.id != 17,
             "retired record id"
         );
         let mut j = i + 1;

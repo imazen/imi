@@ -116,7 +116,7 @@ fn reader_matches_in_memory_decode() {
                 (
                     75.0,
                     imij::ImiEncoderConfig::lossy(75.0)
-                        .tune_lossy(|t| t.set_color(LossyColor::YCoCg))
+                        .tune_lossy(|t| t.set_color(LossyColor::QYbr))
                         .tune_lossy(|t| t.set_stripe_block_rows(3)),
                 ),
             ] {

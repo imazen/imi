@@ -1838,12 +1838,12 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
                 98.0, 99.0, 100.0,
             ];
             let t = std::time::Instant::now();
-            // IMIJ_E4_COLORS=xyb (or ycocg, none) narrows the imij variants.
+            // IMIJ_E4_COLORS=xyb (or qybr, none) narrows the imij variants.
             let all = [
                 ("imij_xyb", imij::LossyColor::Xyb),
-                ("imij_ycocg", imij::LossyColor::YCoCg),
+                ("imij_qybr", imij::LossyColor::QYbr),
             ];
-            let sel = std::env::var("IMIJ_E4_COLORS").unwrap_or("xyb,ycocg".into());
+            let sel = std::env::var("IMIJ_E4_COLORS").unwrap_or("xyb,qybr".into());
             let colors: Vec<_> = all
                 .into_iter()
                 .filter(|(n, _)| sel.split(',').any(|s| n.ends_with(s)))
@@ -1865,7 +1865,7 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
                 ("xyb", 90.0),
                 ("xyb", 95.0),
                 ("xyb", 99.0),
-                ("ycocg", 95.0),
+                ("qybr", 95.0),
             ] {
                 let mut bytes = 0usize;
                 let mut px = 0usize;
@@ -1874,7 +1874,7 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
                     let enc = match name {
                         "zenjpeg" => lossy::jpeg_encode(img, q),
                         "xyb" => lossy::imij_lossy(img, q, imij::LossyColor::Xyb),
-                        _ => lossy::imij_lossy(img, q, imij::LossyColor::YCoCg),
+                        _ => lossy::imij_lossy(img, q, imij::LossyColor::QYbr),
                     };
                     let best = (0..5)
                         .map(|_| {
@@ -2343,7 +2343,7 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
             println!(
                 "{:<6} {:>10} {:>8} {:>8} {:>8} | {:>9} {:>8} {:>8} {:>8}",
                 "q",
-                "ycocg bpp",
+                "qybr bpp",
                 "ssim2pu",
                 "zensim",
                 "Mpx/s",
@@ -2354,7 +2354,7 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
             );
             for q in [50.0f32, 60.0, 70.0, 80.0, 90.0, 95.0, 100.0, 104.0, 108.0] {
                 let mut line = format!("q{q:<5}");
-                for color in [imij::LossyColor::YCoCg, imij::LossyColor::Xyb] {
+                for color in [imij::LossyColor::QYbr, imij::LossyColor::Xyb] {
                     let (mut bytes, mut s2, mut zs, mut secs) = (0usize, 0.0, 0.0, 0.0);
                     for im in &imgs {
                         let (w, h) = (im.info.width(), im.info.height());
@@ -2488,10 +2488,10 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
                             .filter(|p| p[0] == 0xFF && (0xD0..=0xD7).contains(&p[1]))
                             .count();
                         let js = lossy::ssim2(&reference, img, &lossy::jpeg_decode(&je));
-                        let color = if std::env::var("IMIJ_PAR_COLOR").as_deref() == Ok("ycocg") {
-                            imij::LossyColor::YCoCg
-                        } else {
-                            imij::LossyColor::Xyb
+                        let color = match std::env::var("IMIJ_PAR_COLOR").as_deref() {
+                            Ok("qybr") => imij::LossyColor::QYbr,
+                            Ok("ycocg") => panic!("IMIJ_PAR_COLOR=ycocg is retired"),
+                            _ => imij::LossyColor::Xyb,
                         };
                         let (mut lo, mut hi) = (20.0f32, 104.0f32);
                         for _ in 0..8 {
@@ -2818,7 +2818,7 @@ fn cmd_lossy(manifest: &str, filter: Option<&str>, which: &str) {
                         }
                         for (cn, color) in [
                             ("xyb", imij::LossyColor::Xyb),
-                            ("ycocg", imij::LossyColor::YCoCg),
+                            ("qybr", imij::LossyColor::QYbr),
                         ] {
                             let c =
                                 imij::ImiEncoderConfig::lossy(q).tune_lossy(|t| t.set_color(color));
@@ -3271,10 +3271,10 @@ fn main() {
         Some("lossyenc") => {
             let img = corpus::load_png("x", Path::new(&args[2])).unwrap();
             let q: f32 = args[3].parse().unwrap();
-            let color = if args.get(5).map(|s| s.as_str()) == Some("ycocg") {
-                imij::LossyColor::YCoCg
-            } else {
-                imij::LossyColor::Xyb
+            let color = match args.get(5).map(|s| s.as_str()) {
+                Some("qybr") => imij::LossyColor::QYbr,
+                Some("ycocg") => panic!("lossyenc color ycocg is retired"),
+                _ => imij::LossyColor::Xyb,
             };
             imij::lab::lossy_token_stats();
             let enc = lossy::imij_lossy(&img, q, color);

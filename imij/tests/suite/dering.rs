@@ -41,7 +41,7 @@ fn white_stays_white_at_least_as_often() {
     let (w, h) = (96, 64);
     let info = ImageInfo::new(w as u32, h as u32, Channels::Rgb, SampleType::U8);
     let px = text_on_white(w, h, 3);
-    for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+    for color in [LossyColor::Xyb, LossyColor::QYbr] {
         for q in [10.0, 30.0, 60.0, 90.0] {
             let bad = |on: bool| {
                 let (_, d) = decode(&encode(&px, &info, q, color, on)).unwrap();
@@ -82,7 +82,7 @@ fn every_integer_layout_round_trips() {
             .flat_map(|&v| (v as u16 * 257).to_ne_bytes())
             .collect();
         let info16 = ImageInfo::new(w as u32, h as u32, channels, SampleType::U16);
-        for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+        for color in [LossyColor::Xyb, LossyColor::QYbr] {
             let f = encode(&px16, &info16, 50.0, color, true);
             assert_eq!(decode(&f).unwrap().0, info16);
         }

@@ -117,6 +117,7 @@
       <a href="./why.html">Why IMI?</a>
       <a href="./encode.html" aria-current="page">Encoder Lab</a>
       <a href="./benchmarks.html">Benchmarks</a>
+      <a href="./qybr.html">QYbr Paper &amp; Eval</a>
       <a href="../gigapixel/">Gigapixel Explorer</a>
       <a href="../codestream-atlas/">3D Codestream Atlas</a>
       <a href="./spec.html">Format Spec</a>
@@ -168,7 +169,7 @@
           <div class="field" data-key="quality"><label for="quality">Quality</label><output for="quality" id="quality-out"></output>
             <input type="range" id="quality" min="0" max="100" step="1" value="80"></div>
           <div class="field" data-key="color"><label for="color">Color</label>
-            <select id="color"><option value="xyb">XYB</option><option value="ycocg">YCoCg</option><option value="identity">Original channels</option></select></div>
+            <select id="color"><option value="xyb">XYB</option><option value="qybr">QYbr</option></select></div>
           <div class="field" data-key="entropy"><label for="entropy">Entropy coder</label>
             <select id="entropy"><option value="runlevel">Run-level rANS</option><option value="splithuf">Split Huffman</option></select></div>
         </fieldset>
@@ -177,7 +178,7 @@
           <legend>Decode speed</legend>
           <div class="field" data-key="speed"><label for="speed">Decode speed</label>
             <select id="speed"><option value="">Encoder choice</option><option value="compact">Compact (smallest)</option><option value="balanced">Balanced</option><option value="fast">Fast</option><option value="fastest">Fastest</option></select>
-            <span class="hint" id="speed-hint">A decode speed picks the entropy/LZ tier; Fastest uses YCoCg (lossy) or zero-alloc LZ77 (lossless).</span></div>
+            <span class="hint" id="speed-hint">A decode speed picks the entropy/LZ tier; Fastest uses QYbr (lossy) or zero-alloc LZ77 (lossless).</span></div>
         </fieldset>
 
         <fieldset data-modes="near">
@@ -525,7 +526,7 @@
       if ($('sample').selectedOptions[0]?.disabled) { $('sample').value = ''; s.sample = ''; }
       const speedSet = s.mode === 'lossy' && s.speed !== '';
       setAvail('entropy', !speedSet, 'Set by the decode speed');
-      setAvail('color', !(speedSet && s.speed === 'fastest'), 'Fastest uses YCoCg');
+      setAvail('color', !(speedSet && s.speed === 'fastest'), 'Fastest uses QYbr');
       const gray = s.channels === 'gray' || s.channels === 'ga' || (s.channels === '' && /^Gray/.test(inputFormat));
       setAvail('chroma', !gray, 'Gray images have no color planes');
       setAvail('expand', s.sample !== '' && s.sample !== 'u8', 'Only applies when widening samples');
@@ -545,7 +546,7 @@
       if (sh) {
         sh.textContent = s.mode === 'lossless'
           ? 'Compact/Balanced: rANS+Zstd hybrid; Fast: entropy Fast-LZ (~1+ GP/s); Fastest: zero-alloc LZ77 (~1.5–2.4 GP/s).'
-          : 'A decode speed picks the entropy coder; Fastest also uses YCoCg color.';
+          : 'A decode speed picks the entropy coder; Fastest also uses QYbr color.';
       }
       const start = optStart?.settings;
       document.querySelectorAll('.field[data-key]').forEach(f => f.classList.toggle('changed', !!start && optRunning && String(start[f.dataset.key]) !== String(s[f.dataset.key])));
@@ -957,7 +958,7 @@
           // 2. Coding tools, one at a time from the current best; each change re-searches
           //    quality nearby, since tools move the quality needed for the target.
           const toggles = [
-            s => s.speed ? null : { ...s, color: s.color === 'xyb' ? 'ycocg' : 'xyb' },
+            s => s.speed ? null : { ...s, color: s.color === 'xyb' ? 'qybr' : 'xyb' },
             s => s.speed ? null : { ...s, entropy: s.entropy === 'runlevel' ? 'splithuf' : 'runlevel' },
             s => ({ ...s, zerobias: s.zerobias === 'on' ? 'off' : 'on' }),
             s => ({ ...s, partitions: s.partitions === 'on' ? 'off' : 'on' }),

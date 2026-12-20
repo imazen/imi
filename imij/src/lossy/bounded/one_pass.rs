@@ -9,12 +9,12 @@ pub(super) fn configure(mut p: Plan, cfg: &LossyConfig) -> Result<Plan, Error> {
     if cfg.effort != 0.0
         || p.trellis.is_some()
         || p.exact.is_some()
+        || p.aq_on()
         || p.merges.is_some()
         || p.layouts != [LossyChannelLayout::default(); 3]
-        || cfg.color_transform.is_some()
     {
         return Err(Error::Unsupported(
-            "one-pass experiment requires effort0, fixed 8x8 layouts, no exact blocks/merges/ordinals/explicit color transform",
+            "one-pass experiment requires effort0, fixed 8x8 layouts, and no exact blocks/merges/ordinals",
         ));
     }
     // One native AC stripe per source band; its DC group can be published with
@@ -658,7 +658,7 @@ mod tests {
     fn local_ans_rows_publish_before_the_next_band_with_exact_pixels() {
         let mut saw_local_model = false;
         for bits in [8, 10, 12, 16] {
-            for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+            for color in [LossyColor::Xyb, LossyColor::QYbr] {
                 for rows in [1, 8] {
                     let mut cfg = LossyConfig::new(40.0).with_effort(0.0);
                     cfg.local_ans_contexts = true;
@@ -713,7 +713,7 @@ mod tests {
 
     #[test]
     fn native_profile_preserves_whole_image_pixels_alpha_padding_and_thread_parity() {
-        for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+        for color in [LossyColor::Xyb, LossyColor::QYbr] {
             for entropy in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf] {
                 for bits in [8, 10, 12, 16] {
                     for channels in [
@@ -745,7 +745,7 @@ mod tests {
     #[test]
     fn wide_native_worker_budgets_preserve_serial_wire_and_ordinary_pixels() {
         for entropy in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf] {
-            for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+            for color in [LossyColor::Xyb, LossyColor::QYbr] {
                 for bits in [8, 10, 12, 16] {
                     for (w, h, channels) in [
                         (257, 9, Channels::Rgb),
@@ -860,14 +860,6 @@ mod tests {
         let mut x = Faults::default();
         assert!(matches!(
             run(&unsupported, &mut x, 1 << 20),
-            Err(StreamEncodeError::Codec(Error::Unsupported(_)))
-        ));
-        assert_eq!((x.reads, x.writes), (0, 0));
-        let mut transformed = cfg.clone();
-        transformed.color = LossyColor::YCoCg;
-        transformed.color_transform = Some(ColorTransform::Identity);
-        assert!(matches!(
-            run(&transformed, &mut x, 1 << 20),
             Err(StreamEncodeError::Codec(Error::Unsupported(_)))
         ));
         assert_eq!((x.reads, x.writes), (0, 0));

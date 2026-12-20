@@ -1,0 +1,1691 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>QYbr Color Coding · Paper &amp; Interactive Eval Lab · IMI</title>
+  <link rel="canonical" href="__PAGE_ORIGIN__/imi/qybr">
+  <script src="../imi/site-origin.js"></script>
+  <link rel="stylesheet" href="./style.css">
+  <style>
+    :root {
+      --qybr: #2dd4bf;
+      --qybr-soft: rgba(45, 212, 191, 0.14);
+      --sqxyb: #a78bfa;
+      --xyb: #60a5fa;
+      --bt709: #fbbf24;
+      --ycocg: #f87171;
+      --serif: Georgia, "Iowan Old Style", "Palatino Linotype", "Book Antiqua", serif;
+    }
+    html, body { overflow-x: hidden; }
+    .container { max-width: 1120px; }
+    .subtab-bar {
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+      margin: 0 0 22px; padding-bottom: 14px; border-bottom: 1px solid var(--line);
+    }
+    .subtab-btn {
+      font: 600 13px var(--mono); padding: 8px 14px; border-radius: 7px;
+      border: 1px solid var(--line); background: var(--panel); color: var(--muted);
+      cursor: pointer; transition: border-color .12s, background .12s, color .12s;
+    }
+    .subtab-btn:hover { color: var(--ink); border-color: var(--accent); }
+    .subtab-btn.active {
+      background: var(--accent); color: #142011; border-color: var(--accent);
+    }
+    .main-view { display: none; }
+    .main-view.active { display: block; }
+
+    /* Paper layout & typography */
+    .paper-head { border-bottom: 1px solid var(--line); padding-bottom: 18px; margin-bottom: 22px; }
+    .kicker {
+      font: 600 11px var(--mono); letter-spacing: 1.8px; text-transform: uppercase;
+      color: var(--qybr); margin: 0 0 8px;
+    }
+    .paper-title {
+      font-family: var(--serif); font-size: clamp(24px, 3.8vw, 36px);
+      line-height: 1.18; letter-spacing: -0.4px; margin: 0 0 12px;
+    }
+    .meta-row {
+      display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; color: var(--muted);
+    }
+    .meta-row strong { color: var(--ink); }
+    .abstract {
+      background: var(--panel); border: 1px solid var(--line);
+      border-left: 4px solid var(--qybr); border-radius: 8px;
+      padding: 16px 18px; margin: 20px 0 24px; font-size: 14.5px;
+    }
+    .abstract .label {
+      display: block; font: 700 11px var(--mono); letter-spacing: 1.4px;
+      text-transform: uppercase; color: var(--qybr); margin-bottom: 8px;
+    }
+    .abstract p:last-child { margin-bottom: 0; }
+    .kpi-grid {
+      display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      margin: 16px 0 24px;
+    }
+    .kpi {
+      background: var(--panel); border: 1px solid var(--line); border-radius: 9px;
+      padding: 12px 14px;
+    }
+    .kpi .val { font: 800 20px/1.15 var(--mono); color: var(--ink); }
+    .kpi .val.teal { color: var(--qybr); }
+    .kpi .val.accent { color: var(--accent); }
+    .kpi .sub { font-size: 12px; color: var(--muted); margin-top: 5px; line-height: 1.4; }
+    .toc-box {
+      background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+      padding: 11px 15px; margin-bottom: 24px; font: 500 12.5px var(--mono);
+    }
+    .toc-box a { margin-right: 14px; display: inline-block; padding: 2px 0; }
+    .paper-body h2 {
+      font-family: var(--serif); font-size: clamp(20px, 2.8vw, 25px);
+      margin: 34px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line);
+      letter-spacing: -0.2px;
+    }
+    .paper-body h3 { font-size: 16px; margin: 22px 0 8px; color: var(--accent); }
+    .paper-body p { margin: 0 0 13px; max-width: 82ch; }
+    .paper-body ul { margin: 0 0 16px; padding-left: 20px; max-width: 82ch; }
+    .paper-body li { margin-bottom: 6px; }
+    .eq {
+      background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+      padding: 12px 15px; margin: 14px 0 18px; font: 13px/1.6 var(--mono);
+      overflow-x: auto; max-width: 100%;
+    }
+    .eq.highlight { background: var(--qybr-soft); border-color: rgba(45, 212, 191, 0.45); }
+    .eq-row {
+      display: flex; justify-content: space-between; align-items: baseline;
+      gap: 14px; padding: 2px 0; white-space: nowrap;
+    }
+    .eq-num { color: var(--muted); font-size: 11.5px; flex-shrink: 0; }
+    .callout {
+      background: rgba(143, 202, 255, 0.08); border: 1px solid rgba(143, 202, 255, 0.3);
+      border-radius: 8px; padding: 13px 16px; margin: 16px 0; font-size: 14px;
+    }
+    .callout strong { color: var(--blue); }
+
+    /* Figures & controls */
+    figure {
+      background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+      padding: 15px; margin: 20px 0 24px;
+    }
+    figcaption {
+      font-size: 12.5px; color: var(--muted); margin-top: 11px;
+      border-top: 1px solid var(--line); padding-top: 10px; line-height: 1.5;
+    }
+    figcaption strong { color: var(--ink); }
+    .ctrl-row {
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+      margin-bottom: 12px; font-size: 12.5px;
+    }
+    .pill {
+      font: 600 12px var(--mono); padding: 5px 10px; border-radius: 6px;
+      border: 1px solid var(--line); background: var(--panel-alt); color: var(--ink);
+      cursor: pointer;
+    }
+    .pill:hover { border-color: var(--qybr); }
+    .pill.active { background: var(--qybr); color: #07221f; border-color: var(--qybr); }
+    label.ctrl {
+      display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px;
+      max-width: 100%; font: 500 12px var(--mono); color: var(--muted);
+      background: var(--panel-alt); border: 1px solid var(--line); border-radius: 6px;
+      padding: 5px 9px;
+    }
+    label.ctrl select {
+      font: 500 12px var(--mono); background: var(--bg); color: var(--ink);
+      border: 1px solid var(--line); border-radius: 5px; padding: 4px 7px;
+      max-width: 100%;
+    }
+    .two-col {
+      display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      align-items: start;
+    }
+    .svg-wrap { width: 100%; overflow: hidden; }
+    .svg-wrap svg { width: 100%; height: auto; display: block; }
+    .canvas-box { width: 100%; text-align: center; }
+    .canvas-box canvas {
+      max-width: 100%; height: auto; border-radius: 6px; border: 1px solid var(--line);
+    }
+    .tbl-wrap { width: 100%; overflow-x: auto; margin: 14px 0 20px; border-radius: 8px; }
+    .tbl-wrap table { margin: 0; font: 12.5px/1.45 var(--mono); }
+    th, td { padding: 8px 10px; vertical-align: top; }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    tr.win td { background: var(--qybr-soft); }
+    tr.win td:first-child { box-shadow: inset 3px 0 0 var(--qybr); font-weight: 700; }
+
+    /* Darkening swatches */
+    .swatch-grid {
+      display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    }
+    .swatch-card {
+      border: 1px solid var(--line); border-radius: 8px; padding: 9px;
+      background: var(--panel-alt); font-size: 12px;
+    }
+    .swatch-card .sname { font-weight: 700; margin-bottom: 6px; font-size: 12px; }
+    .swatch-bars { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+    .sbar { border-radius: 4px; overflow: hidden; border: 1px solid rgba(255,255,255,0.12); }
+    .sbar .rgb { height: 28px; }
+    .sbar .ylin { height: 11px; border-top: 1px solid rgba(0,0,0,0.35); }
+    .sbar .lbl {
+      font: 500 10px/1.25 var(--mono); text-align: center; padding: 3px 1px;
+      background: var(--bg); color: var(--ink);
+    }
+
+    /* Eval Lab panels */
+    .eval-subnav { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+    .eval-panel { display: none; }
+    .eval-panel.active { display: block; }
+    .panel-card {
+      background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+      padding: 15px 16px; margin-bottom: 16px;
+    }
+    .panel-card h2 { font-size: 17px; margin: 0 0 6px; }
+    .panel-card .hint { font-size: 12.5px; color: var(--muted); margin: 0 0 12px; }
+    .tip-bar {
+      background: var(--panel-alt); border: 1px solid var(--line); border-radius: 7px;
+      padding: 8px 11px; font: 12px/1.45 var(--mono); margin-top: 10px; min-height: 36px;
+    }
+    .legend { display: flex; flex-wrap: wrap; gap: 8px 14px; margin: 6px 0 10px; font: 12px var(--mono); }
+    .leg-item { display: inline-flex; align-items: center; gap: 5px; }
+    .sw { width: 10px; height: 10px; border-radius: 2px; display: inline-block; flex-shrink: 0; }
+    .cl-grid {
+      display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    }
+    .cl-card {
+      background: var(--panel-alt); border: 1px solid var(--line); border-radius: 8px;
+      padding: 8px; text-align: center;
+    }
+    .cl-card canvas { width: 100%; height: auto; border-radius: 5px; display: block; margin-top: 6px; }
+    .cl-title { font: 700 12px var(--mono); }
+    .cl-stat { font: 500 11px var(--mono); color: var(--muted); margin-top: 2px; }
+    .good { color: var(--qybr); }
+    .warn { color: var(--bt709); }
+    .bad { color: var(--ycocg); }
+    .acc { color: var(--xyb); }
+    footer.page-foot {
+      margin-top: 40px; padding-top: 16px; border-top: 1px solid var(--line);
+      font: 12px/1.5 var(--mono); color: var(--muted);
+    }
+    @media (max-width: 640px) {
+      .topbar { gap: 6px; }
+      .nav { flex-wrap: nowrap; width: 100%; overflow-x: auto; white-space: nowrap; }
+      .container { padding-top: 20px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="./index.html"><span class="mark">i</span> IMI <span>FORMAT</span> <small>IMI v4 · archive v2</small></a>
+    <nav class="nav" aria-label="IMI site navigation">
+      <a href="./index.html">IMI Home</a>
+      <a href="./why.html">Why IMI?</a>
+      <a href="./encode.html">Encoder Lab</a>
+      <a href="./benchmarks.html">Benchmarks</a>
+      <a href="./qybr.html" aria-current="page">QYbr Paper &amp; Eval</a>
+      <a href="../gigapixel/">Gigapixel Explorer</a>
+      <a href="../codestream-atlas/">3D Codestream Atlas</a>
+      <a href="./spec.html">Format Spec</a>
+    </nav>
+  </header>
+
+  <main class="container">
+    <div class="subtab-bar" role="tablist" aria-label="QYbr sections">
+      <button class="subtab-btn active" role="tab" aria-selected="true" data-main-tab="paper">Technical Paper (QYbr)</button>
+      <button class="subtab-btn" role="tab" aria-selected="false" data-main-tab="eval">Interactive Color-Space Eval Lab</button>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- MAIN TAB 1: QYbr TECHNICAL PAPER                                    -->
+    <!-- =================================================================== -->
+    <article class="main-view active paper-body" id="view-paper">
+      <header class="paper-head">
+        <p class="kicker">Color &amp; Codec Engineering Note · IMI V4 Lossy Color</p>
+        <h1 class="paper-title">QYbr: Near-Constant-Luminance Color Coding with a Multiply-and-Add Decoder for Fast SIMD Image Decoding</h1>
+        <div class="meta-row">
+          <span><strong>Author:</strong> Lilith River (Imazen)</span>
+          <span><strong>Scope:</strong> IMI V4 lossy color (<code>QYbr</code>, unconditional <code>SrgbPower</code>; evaluated baselines include <code>SqXyb</code> and retired lossy <code>YCoCg</code>)</span>
+          <span><strong>Parity:</strong> 0/18 mismatches on the 18 benchmark fixtures across AVX-512, AVX2, Apple M6 NEON, Wasm SIMD128 &amp; scalar (plus forced-tier conformance unit tests)</span>
+        </div>
+      </header>
+
+      <section class="abstract">
+        <span class="label">Summary</span>
+        <p>Lossy image codecs usually choose between two kinds of color transform. Simple matrices such as Y&prime;CbCr and YCoCg are very cheap to decode, but when the encoder throws away color detail, saturated colors come back noticeably darker. Perceptual spaces such as JPEG&nbsp;XL&rsquo;s XYB avoid most of that darkening, but decoding them needs cubes, square roots or transfer-curve evaluation for every pixel. Once entropy decoding and the inverse DCT are well vectorized, that color step became 35&ndash;42% of IMI&rsquo;s decode time.</p>
+        <p><code>QYbr</code> is a small, practical middle ground. It is an ordinary luma/opponent-color transform with one addition: before quantization, the encoder adds a small quadratic &ldquo;brightness credit&rdquo; to luma for saturated colors. This approximates the constant-luminance idea used in ITU-R BT.2020 CL mode and in linear-light spaces such as XYB, ICtCp and Oklab. The encoder computes the credit with a single division. That division is chosen so that the decoder can undo it exactly using only multiplies and adds: <strong>15 non-FMA binary32 operations per pixel</strong> (plus 3 plane-unscale multiplies and clamping), with no division, square root, branch or lookup table.</p>
+        <p>On the sRGB cube, <code>QYbr</code> lowers constant-luminance error from 18.3 (BT.709 Y&prime;) and 23.9 (YCoCg) to 2.2 8-bit codes RMSE. The same kernel accepts five parameters for Display&nbsp;P3, BT.2020, HLG, PQ and linear-light inputs. On HDR transfers it improves the error by 4.3&ndash;4.5&times; but does not remove it. Capping matrix&nbsp;5&rsquo;s high-frequency chroma base entries at <code>7.0</code> (promoted as zero-byte V4 preset <strong>matrix&nbsp;6</strong>, <code>QYbr</code>&rsquo;s default) eliminates matrix&nbsp;5&rsquo;s 4:2:0 chroma cliffs. On our one-shot frozen 36-image <code>imazen-26</code> TEST split (standard PCHIP Bjontegaard BD-rate vs shipped XYB matrix&nbsp;2 across SSIMULACRA2, Butteraugli max, Butteraugli 3-norm, Zensim-A and CVVDP), <strong><code>QYbr</code> (matrix&nbsp;6) ranks #1 overall</strong> at <strong>&minus;2.24%</strong> (SplitHuf e7.5) and <strong>&minus;1.53%</strong> (RunLevel e7.5), and achieves <strong>&minus;0.71%</strong> on effort-9.0 trellis (n=14), beating shipped XYB on all 15 mode&times;metric cells and saving 4.1&ndash;4.5&nbsp;pp over same-matrix BT.709 Y&prime;CbCr and YCoCg. What <code>QYbr</code> gives in return is decode speed: at a strictly matched 1.889&nbsp;bpp on a 2.79&nbsp;MP photo, single-threaded decode is <strong>+31% faster on Zen&nbsp;4 AVX-512</strong> (590 vs 449&nbsp;Mpx/s), <strong>+36% on Zen&nbsp;4 AVX2</strong>, <strong>+45% on Apple M6 NEON</strong> (535 vs 370&nbsp;Mpx/s), and <strong>+68% in V8 WebAssembly</strong> (261 vs 156&nbsp;Mpx/s). Combined with direct RGBA8 WASM decode, it accelerates the 123&nbsp;MP <em>Webb Cosmic Cliffs</em> gigapixel pyramid by <strong>+49% (+53% median) in Compact mode</strong> and <strong>+149% (2.49&times;, 392&nbsp;MP/s single-threaded) in SplitHuf mode</strong>.</p>
+      </section>
+
+      <div class="kpi-grid" id="paperKpis">
+        <div class="kpi"><div class="val teal">0 &divide; / 0 &radic;</div><div class="sub">15 non-FMA ops/px (+3 unscale muls), 0 branches, 0 LUT bytes</div></div>
+        <div class="kpi"><div class="val teal">2.18 RMSE</div><div class="sub">sRGB constant-luminance error in U8 codes (BT.709: 18.3, YCoCg: 23.9)</div></div>
+        <div class="kpi"><div class="val accent">590 / 1122</div><div class="sub">Zen&nbsp;4 AVX-512 1T / 2T Mpx/s at equal 1.889&nbsp;bpp (XYB: 449 / 833)</div></div>
+        <div class="kpi"><div class="val accent">261 Mpx/s</div><div class="sub">V8 <code>wasm128relaxed</code> 1T at equal 1.889&nbsp;bpp (XYB: 156 Mpx/s, +68%)</div></div>
+        <div class="kpi"><div class="val teal">392 MP/s</div><div class="sub">123&nbsp;MP Cosmic Cliffs 1T WASM RGBA8 (+149% / 2.49&times; vs 157.3&nbsp;MP/s live XYB)</div></div>
+      </div>
+
+      <div class="toc-box">
+        <strong>Contents:</strong>
+        <a href="#motivation">1. Problem</a>
+        <a href="#math">2. How QYbr works</a>
+        <a href="#darkening">3. Darkening</a>
+        <a href="#cicp">4. Other spaces</a>
+        <a href="#wire">5. Wire Layout</a>
+        <a href="#results">6. Results &amp; Gigapixel</a>
+        <a href="#choosing">7. Which transform?</a>
+        <a href="#limits">8. Limits</a>
+      </div>
+
+      <h2 id="motivation">1. The Problem: Where Brightness Goes When Color Is Quantized</h2>
+      <p>Image files store <em>gamma-encoded</em> values. A red channel value of 128 does not mean half as much light as 255; it means about a fifth as much, because displays raise code values to a power of roughly 2.2. That curve is excellent for allocating bits where the eye is sensitive. However, it means that averaging code values is not the same as averaging light.</p>
+      <p>Conventional luma, <code>Y&prime; = 0.2126&thinsp;R&prime; + 0.7152&thinsp;G&prime; + 0.0722&thinsp;B&prime;</code>, is such a code-value average. For gray it is exact. For a saturated color, the light is concentrated in one channel. Because the display curve is convex, raising the channels to 2.2 and then averaging gives more light than raising the average itself to 2.2. Y&prime; therefore underestimates how bright the color really is. The rest of the brightness is carried by the chroma channels.</p>
+      <p>This is harmless while chroma survives. Lossy codecs, however, quantize chroma more coarsely than luma, especially in fine detail. Then the brightness stored in chroma disappears with it. Pure red <code>(255,&nbsp;0,&nbsp;0)</code> has Y&prime; = 0.2126. With its chroma removed, that decodes to a gray carrying only <strong>17.5%</strong> of the red&rsquo;s actual light. Small red, blue and magenta details become visibly darker. <a href="#fig-darkening">Figure&nbsp;3</a> lets you test this directly.</p>
+      <p>This effect is well known. It is why ITU-R BT.2020 defines a constant-luminance (CL) mode, and part of why perceptual spaces work in linear light first: JPEG&nbsp;XL&rsquo;s XYB (Alakuijala et&nbsp;al.), Dolby&rsquo;s ICtCp and Bj&ouml;rn Ottosson&rsquo;s Oklab. These spaces build on a long line of opponent-color models from vision science. They do more than fix darkening: they also model cone responses and compress each channel in a way that tracks perceived differences. <code>QYbr</code> does neither of those things.</p>
+      <p>The cost is on the decoder. Even with IMI&rsquo;s table-free XYB kernel (<code>u8_dsqrt_d4</code>, with 6 square roots, 3 selects and 3 cubes per pixel), color conversion took <strong>35&ndash;42% of decode time</strong> once Huffman decoding and the IDCT were SIMD-optimized. We wanted most of XYB&rsquo;s protection against darkening at close to the cost of YCoCg.</p>
+
+      <h3>Why this tradeoff only became attractive recently</h3>
+      <p>Earlier systems made reasonable choices for their constraints. Broadcast and video hardware relied on 4:2:0 subsampling, fixed-point pipelines and linear matrices; under those constraints, non-constant-luminance Y&prime;CbCr was a sound engineering choice. BT.2020&rsquo;s CL mode needs transfer-curve evaluation inside the pipeline, and nonlinear luma combines poorly with subsampled chroma at sharp color edges. Perceptual spaces such as XYB, ICtCp and Oklab were designed for fidelity, and for those goals their cost is justified. Two things changed for us: IMI codes full-resolution 4:4:4 chroma by default (so the subsampling artifact does not arise on the default path), and vectorized entropy decoding + IDCT made color conversion a large share of decode time.</p>
+
+      <h2 id="math">2. How QYbr Works</h2>
+      <h3>2.1 The intuition: a brightness credit</h3>
+      <p>If Y&prime; reads too dark for saturated colors, the encoder can add the missing brightness back into luma <em>before</em> quantization. Then luma alone carries most of the true brightness, and losing chroma no longer darkens the result. The decoder subtracts the same credit while chroma is present. When chroma has been quantized away, the decoder subtracts less, so the color fades toward a gray of the right brightness instead of a dark gray.</p>
+      <p>A second-order Taylor expansion of the display curve gives the shape of that credit. Writing each channel as luma plus a deviation, <code>c = s<sub>gam</sub> + &delta;<sub>c</sub></code>, where the deviations average to zero under the luma weights:</p>
+      <div class="eq">
+        <div class="eq-row"><span>Y<sub>lin</sub> &approx; s<sub>gam</sub><sup>&gamma;</sup> + &frac12;&gamma;(&gamma;&minus;1) s<sub>gam</sub><sup>&gamma;&minus;2</sup> &Sigma; w<sub>c</sub> &delta;<sub>c</sub>&sup2;</span><span class="eq-num">(1)</span></div>
+        <div class="eq-row"><span>s<sub>CL</sub> = Y<sub>lin</sub><sup>1/&gamma;</sup> &approx; s<sub>gam</sub> + &frac12;(&gamma;&minus;1) (&Sigma; w<sub>c</sub> &delta;<sub>c</sub>&sup2;) / s<sub>gam</sub></span><span class="eq-num">(2)</span></div>
+      </div>
+      <p>The missing brightness is proportional to squared chroma: large for dark and mid-tone saturated colors, tapering to zero at white. Using opponent axes <code>rg = r &minus; g</code> and <code>by = b &minus; s<sub>gam</sub></code>, the squared chroma is approximated by <code>q = k<sub>0</sub>&middot;rg&sup2; + k<sub>2</sub>&middot;by&sup2;</code> (dropping the small cross term).</p>
+
+      <h3>2.2 The one trick: put the division on the encoder</h3>
+      <p>Equation&nbsp;(2) contains a division, and so does any credit that tapers smoothly toward white. Because the encoder runs once while the decoder runs on every view, we choose a forward formula with one division whose exact algebraic inverse has none:</p>
+      <div class="eq highlight">
+        <div class="eq-row"><span><strong>Encoder:</strong> &nbsp; q = k<sub>0</sub>&middot;rg&sup2; + k<sub>2</sub>&middot;by&sup2;, &nbsp;&nbsp; s<sub>cl</sub> = (s<sub>gam</sub> + q) / (1 + &alpha;&middot;q)</span><span class="eq-num">(3)</span></div>
+        <div class="eq-row"><span><strong>Decoder:</strong> &nbsp; q = k<sub>0</sub>&middot;rg&sup2; + k<sub>2</sub>&middot;by&sup2;, &nbsp;&nbsp; s<sub>gam</sub> = s<sub>cl</sub> &minus; q&middot;(1 &minus; &alpha;&middot;s<sub>cl</sub>)</span><span class="eq-num">(4)</span></div>
+      </div>
+      <p>Multiplying (3) by <code>(1 + &alpha;q)</code> confirms that (4) inverts (3) exactly. Since <code>k<sub>0</sub>, k<sub>2</sub>, &alpha; &ge; 0</code>, <code>q &ge; 0</code> everywhere and the denominator is at least 1. Luma stays strictly monotone at every chromaticity, and <code>(1 &minus; &alpha;s<sub>cl</sub>)</code> tapers the credit toward white without a branch. This is a fitted approximation to (2), not an exact appearance model.</p>
+
+      <h3>2.3 Exact decoder op count</h3>
+      <p>With <code>g<sub>1</sub> = w<sub>r</sub>/(w<sub>r</sub>+w<sub>g</sub>)</code> and <code>g<sub>2</sub> = w<sub>b</sub>/(w<sub>r</sub>+w<sub>g</sub>)</code>, scaled to <code>[0, full]</code> (255 for U8/U32, 65535 for U16):</p>
+      <div class="eq">
+        <div class="eq-row"><span>s<sub>cl</sub>, by, rg = clamp(p<sub>0</sub>&middot;inv<sub>0</sub>), clamp(p<sub>1</sub>&middot;inv<sub>1</sub>), clamp(p<sub>2</sub>&middot;inv<sub>2</sub>)</span><span class="eq-num">3 muls + 3 clamps</span></div>
+        <div class="eq-row"><span>q &nbsp;&nbsp;&nbsp;&nbsp;= (k<sub>0</sub>/full)&middot;(rg&middot;rg) + (k<sub>2</sub>/full)&middot;(by&middot;by)</span><span class="eq-num">5 ops (4 mul, 1 add)</span></div>
+        <div class="eq-row"><span>s<sub>gam</sub> = s<sub>cl</sub> &minus; q&middot;(1 &minus; (&alpha;/full)&middot;s<sub>cl</sub>)</span><span class="eq-num">4 ops (2 mul, 2 sub)</span></div>
+        <div class="eq-row"><span>b = s<sub>gam</sub> + by; &nbsp; g = (s<sub>gam</sub> &minus; g<sub>1</sub>&middot;rg) &minus; g<sub>2</sub>&middot;by; &nbsp; r = g + rg</span><span class="eq-num">6 ops (2 mul, 4 add/sub)</span></div>
+      </div>
+      <p>Counting the core transform gives <strong>15 non-FMA multiplies and adds</strong> (<code>5 + 4 + 6</code>), plus 3 plane-unscale multiplies and 6 clamps. Planes are coded as <code>[Y<sub>cl</sub>, By, Rg]</code> with default U8 scales <code>[1.0, 0.5389094, 0.5]</code> (divided by 257 for U16), matching JPEG&rsquo;s Cb/Cr range so matrix&nbsp;5 applies directly. Without quantization, all 16,777,216 RGB8 triples and all 65,536 U16 gray levels round-trip exactly (and the full U16 cube stays within 1&nbsp;LSB).</p>
+      <p><strong>Why 0-division and non-FMA stay normative.</strong> Isolated 2.79&nbsp;MP strip-kernel benchmarks across Zen&nbsp;4 AVX-512, AVX2, Apple&nbsp;M6 NEON and V8 <code>wasm128relaxed</code> show that adding even one division to the decoder (such as a shadow-lift denominator) slows the inverse kernel by <strong>13&ndash;20%</strong> (~4&ndash;5% whole-decode). Fusing multiplies with FMA speeds the <code>QYbr</code> inverse kernel by <strong>9&ndash;15%</strong> (~2&ndash;3% whole-decode), but creates <strong>33 &plusmn;1-LSB mismatches per 10&nbsp;million fractional lossy samples (0.00033%)</strong> relative to non-FMA builds (SSE2, scalar, baseline Wasm), so the normative decoder keeps separate multiply/add for 0-bit cross-ISA parity. On the non-normative encoder, exact hardware <code>div</code> beats <code>rcp</code>+NR1 by 18&ndash;31% across Zen&nbsp;4 and Apple&nbsp;M6.</p>
+
+      <figure id="fig-pipeline">
+        <div class="svg-wrap" id="pipelineWrap"></div>
+        <figcaption><strong>Figure 1 &mdash; Inverse color pipelines (per pixel, 3 channels, binary32 without FMA).</strong> Whole-image decode speeds shown on the right are from the single coherent production build at strictly matched 1.889&nbsp;bpp on Zen&nbsp;4 AVX-512 (1 thread) and V8 <code>wasm128relaxed</code> (1 thread), matching Table&nbsp;6.2.</figcaption>
+      </figure>
+
+      <h2 id="darkening">3. Darkening, Measured</h2>
+      <p>Figure&nbsp;2 shows luma error across the sRGB chroma plane and equal-luminance saturation sweeps. BT.709 Y&prime; errs by up to 72.9 8-bit codes (RMSE 18.31), and YCoCg by up to 92.4 (RMSE 23.87). <code>QYbr</code> lowers RMSE to 2.18 (p95 4.39, worst case 12.9 codes).</p>
+
+      <figure id="fig-surface">
+        <div class="two-col">
+          <div class="canvas-box">
+            <div style="font:700 12px var(--mono);margin-bottom:6px;color:var(--ink)">Luma error across chroma plane <code>s&#x0302; &minus; s<sub>true</sub></code> (U8 codes)</div>
+            <canvas id="surfCanvas" width="440" height="235"></canvas>
+          </div>
+          <div class="svg-wrap" id="sweepWrap"></div>
+        </div>
+        <figcaption><strong>Figure 2 &mdash; Constant-luminance error over the sRGB cube.</strong> <em>Left:</em> signed luma error over <code>(Rg, By)</code> for BT.709 <code>Y&prime;</code> (blue = too dark, down to &minus;73) vs <code>QYbr Y<sub>cl</sub></code>. <em>Right:</em> equal-luminance sweeps from gray (<code>t=0</code>) to pure primary (<code>t=1</code>); dashed lines mark exact luminance.</figcaption>
+      </figure>
+
+      <figure id="fig-darkening">
+        <div class="ctrl-row">
+          <strong>Try it:</strong>
+          <label for="attenSlider">Chroma removed: <strong id="attenVal">100%</strong></label>
+          <input id="attenSlider" type="range" min="0" max="100" value="100" style="width:160px;max-width:100%;accent-color:var(--qybr)">
+          <button class="pill" data-atten="0">0% (orig)</button>
+          <button class="pill" data-atten="60">60% (low bpp)</button>
+          <button class="pill active" data-atten="100">100% (chroma=0)</button>
+        </div>
+        <div class="swatch-grid" id="darkGrid"></div>
+        <figcaption><strong>Figure 3 &mdash; Darkening when chroma is quantized away.</strong> Each swatch shows the reconstructed color (top), its true linear luminance rendered as gray (bottom strip), and surviving light percentage. At 100% chroma loss, BT.709 keeps <strong>17.5%</strong> of pure red and <strong>8.6%</strong> of pure blue; <code>QYbr</code> keeps <strong>90.3%</strong> of red and <strong>99.7%</strong> of magenta, but only <strong>70.1%</strong> of pure blue (the darkest saturated gamut corner).</figcaption>
+      </figure>
+
+      <h2 id="cicp">4. Other Color Spaces: Five Parameters</h2>
+      <p>The decoder takes only five validated floats: <code>(g<sub>1</sub>, g<sub>2</sub>, k<sub>0</sub>, k<sub>2</sub>, &alpha;)</code> with <code>g<sub>1</sub>, g<sub>2</sub> &isin; [0, 1]</code>, <code>k<sub>0</sub>, k<sub>2</sub> &isin; [0, 4]</code>, <code>&alpha; &isin; [0, 2]</code>. Primaries set <code>(g<sub>1</sub>, g<sub>2</sub>)</code> analytically from the RGB&rarr;XYZ luminance row (covering standard CICP and custom parametric primaries such as Adobe RGB and ProPhoto). Transfer curves set <code>(k<sub>0</sub>, k<sub>2</sub>, &alpha;)</code> by numerical fit: steeper HDR curves need larger credits (HLG <code>0.710, 0.339, 0.70</code>; PQ <code>1.474, 1.178, 0.90</code>), while linear-light input uses <code>(0, 0, 0)</code> and has zero constant-luminance error by construction.</p>
+
+      <figure id="fig-cicp">
+        <div class="svg-wrap" id="cicpWrap"></div>
+        <figcaption><strong>Figure 4 &mdash; Constant-luminance RMSE across six color spaces (33&sup3; = 35,937-color cube, U8-equivalent codes).</strong> Error drops 8.4&ndash;8.9&times; on SDR gamuts and 4.3&ndash;4.5&times; on HLG/PQ (leaving 7&ndash;11 codes RMSE on HDR).</figcaption>
+      </figure>
+
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Color space</th>
+              <th class="num">(g<sub>1</sub>, g<sub>2</sub>)</th>
+              <th class="num">(k<sub>0</sub>, k<sub>2</sub>, &alpha;)</th>
+              <th class="num">Gamma Y&prime;</th>
+              <th class="num">YCoCg</th>
+              <th class="num">QYbr (p95 / max)</th>
+              <th class="num">Wire cost</th>
+            </tr>
+          </thead>
+          <tbody id="cicpTbody"></tbody>
+        </table>
+      </div>
+
+      <h2 id="wire">5. Bitstream Layout</h2>
+      <p>IMI V4 ships exactly two lossy color spaces so color spaces, bit depths (U8/U16/U32, custom 1&ndash;32-bit), CICP gamuts, and container modes compose cleanly with minimal decoder surface. Full-range RGB sRGB XYB unconditionally uses the table-free <code>SrgbPower</code> inverse (0&nbsp;B LUT). The research baseline <code>SqXyb</code> (1-<code>sqrt</code> XYB) and legacy lossy <code>YCoCg</code> were retired pre-freeze after evaluation, while lossless <code>YCoCg-R</code> remains unchanged.</p>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr><th>Wire field</th><th>Value</th><th>Meaning</th><th class="num">Table / extra bytes</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>coding_byte</code></td><td><code>1</code></td><td><code>LossyColor::Xyb</code>: linear-light cube-root opsin (U8/U16/U32/F16/F32; unconditional <code>SrgbPower</code> on sRGB, known CICP transfer required on integers)</td><td class="num">0&nbsp;B (sRGB/Linear) or 22.5&nbsp;KiB</td></tr>
+            <tr class="win"><td><code>coding_byte</code></td><td><code>2</code></td><td><code>LossyColor::QYbr</code>: U8, U16, U32 &amp; custom 1&ndash;32-bit; any CICP primaries/transfer including <code>UNSPECIFIED</code> (defaults to matrix&nbsp;6)</td><td class="num">0 B</td></tr>
+            <tr><td>Base matrix</td><td><code>6</code></td><td><code>dequant_presets</code>: matrix&nbsp;5 with chroma base entries capped at <code>7.0</code> (valid down to q1)</td><td class="num">0 B</td></tr>
+            <tr><td>Quantizer bit 5</td><td><code>1 &lt;&lt; 5</code></td><td>Explicit <code>QYbrParams</code> (5 little-endian <code>f32</code>, validated); valid only for <code>coding = 2</code>, omitted for sRGB default</td><td class="num">+20 B</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout">
+        <strong>Self-describing parameters:</strong> Carrying the five <code>QYbr</code> floats (20 bytes) for non-sRGB images means decoders need no built-in table of primaries or transfer curves and reproduce identical pixels across whole-image, bounded streaming, and tiled plane-set decodes.
+      </div>
+
+      <h2 id="results">6. Results</h2>
+      <h3>6.1 Compression (PCHIP Bjontegaard BD-rate: VALIDATE &amp; Frozen TEST)</h3>
+      <p>Candidate design and chroma-cap sweeps were tuned on TRAIN (n=18); the separate 27-image VALIDATE split of <code>imazen-26</code> (plus n=6 e9.0 and n=48 trellis checks) served as our development validation gate before promoting matrix&nbsp;6 and freezing the implementation. Only after freezing did we run a single one-shot readout on the held-out 36-image frozen <code>imazen-26</code> TEST split across five perceptual metrics: SSIMULACRA2, Butteraugli max, Butteraugli 3-norm, Zensim-A and CVVDP. All BD-rates below use standard <strong>PCHIP cubic Bjontegaard integration</strong> relative to shipped XYB (<code>SrgbPower</code>, matrix&nbsp;2); negative means smaller files at equal quality.</p>
+      <p><strong>Why matrix&nbsp;6 replaced matrix&nbsp;5 as <code>QYbr</code>&rsquo;s default.</strong> Matrix&nbsp;5&rsquo;s <code>JPEGLI_YCBCR</code> chroma tables reach 112&ndash;115 (&gt;36&times; luma) in the bottom-right frequencies, which softened fine colored UI text (<code>UI Mean5 +3.31%</code> on VALIDATE SplitHuf). Sweeping tighter caps on TRAIN (n=18) located the knee at <code>7.0</code> (below 7, Butteraugli max rises sharply). Checking that fixed candidate on VALIDATE (n=27) confirmed that capping chroma base entries at <code>7.0</code> before <code>JPEGLI_YCBCR_FACTOR</code> (<strong>matrix&nbsp;6</strong>, 0 wire bytes) improved SplitHuf Mean5 from <code>&minus;0.35%</code> to <strong><code>&minus;1.24%</code></strong>, dropped <code>UI Mean5</code> from <code>+3.31%</code> to <strong><code>+0.05%</code></strong>, flipped RunLevel Mean5 from <code>+0.21%</code> to <strong><code>&minus;0.24%</code></strong>, and cut worst-case q75 Butteraugli max from <code>3.13</code> to <strong><code>2.81</code></strong> (SH) / <strong><code>2.69</code></strong> (RL). We promoted matrix&nbsp;6, recalibrated quality-scale tables on TRAIN, froze the implementation, and ran one held-out readout on frozen <code>imazen-26</code> TEST.</p>
+
+      <h4>One-Shot Frozen <code>imazen-26</code> TEST Readout (n=36 SH/RL, n=14 e9.0 Trellis)</h4>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Frozen TEST arm (PCHIP vs shipped XYB m2)</th>
+              <th class="num">SplitHuf e7.5 (n=36)</th>
+              <th class="num">RunLevel e7.5 (n=36)</th>
+              <th class="num">RunLevel e9.0 Trellis (n=14)</th>
+              <th class="num">SSIM2 / ZS-A / BA_max / CVVDP (SH n=36)</th>
+            </tr>
+          </thead>
+          <tbody id="frozenTestTbody"></tbody>
+        </table>
+      </div>
+      <p><strong>Reading the frozen TEST table.</strong> <code>QYbr</code> (matrix&nbsp;6) wins <strong>#1 overall</strong> on both SplitHuf e7.5 (<strong>&minus;2.24%</strong>) and RunLevel e7.5 (<strong>&minus;1.53%</strong>), and reaches <strong>&minus;0.71%</strong> on effort-9.0 trellis (essentially tying <code>SqXyb m2</code>&rsquo;s &minus;0.76% while winning Butteraugli max by 0.80&nbsp;pp). Across all 15 mode&times;metric cells, <code>QYbr m6</code> beats shipped XYB everywhere (<code>&minus;0.05%</code> to <code>&minus;2.99%</code>). Compared with matrix&nbsp;5, matrix&nbsp;6 saves an extra 0.43&ndash;0.63&nbsp;pp across all three modes. Against same-family BT.709 Y&prime;CbCr and shipped YCoCg, <code>QYbr</code>&rsquo;s brightness credit saves <strong>4.1&ndash;4.5&nbsp;pp Mean5</strong> and <strong>7.5&ndash;8.5&nbsp;pp Butteraugli max</strong>. Caveat: on single-image worst-case q75 Butteraugli max, matrix&nbsp;2 arms (<code>XYB m2</code> 2.35 / 2.02 / 1.79; <code>SqXyb m2</code> 2.29 / 2.03 / 1.86) remain tighter than matrix&nbsp;5/6 arms (2.49&ndash;3.47 across <code>XYB m5</code>, <code>SqXyb m5</code>, and <code>QYbr m6</code>).</p>
+
+      <h4>Development VALIDATE Readout (n=27 SH/RL, n=6 e9.0, pre-matrix-6)</h4>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Color arm (PCHIP BD-rate vs shipped XYB m2)</th>
+              <th class="num">SplitHuf e7.5 (n=27)</th>
+              <th class="num">RunLevel e7.5 (n=27)</th>
+              <th class="num">RunLevel e9.0 Trellis (n=6)</th>
+              <th class="num">SSIM2 / ZS-A / BA_max (SH n=27)</th>
+            </tr>
+          </thead>
+          <tbody id="rdSummaryTbody"></tbody>
+        </table>
+      </div>
+      <p>A separate 48-image VALIDATE check on <code>QYbr</code> (matrix&nbsp;6) confirmed effort-9/10 AC trellis + lambda AQ + DC RDO saves <strong>&minus;4.01% / &minus;4.12%</strong> SSIMULACRA2, <strong>&minus;1.93% / &minus;2.41%</strong> Butteraugli p3, and <strong>&minus;1.70% / &minus;2.35%</strong> Butteraugli max vs effort&nbsp;7.5 (whereas YCoCg loses 18&ndash;20% Butteraugli max under trellis). On 6 BT.2100 PQ HDR U16 crops, unlocking superblocks + 4&times;4 in Compact saved <code>&minus;11.18%</code> PQ-PSNR / <code>&minus;11.85%</code> 1000-nit HDR BA p3, and U16 <code>QYbr(PQ)</code> (matrix&nbsp;6) beat U16 <code>YCoCg(PQ)</code> by <code>&minus;8.66%</code> HDR BA p3.</p>
+
+      <figure id="fig-pareto">
+        <div class="ctrl-row">
+          <strong>Platform (equal 1.889&nbsp;bpp, production build):</strong>
+          <button class="pill active" data-arch="zen4">Zen 4 AVX-512 (2T)</button>
+          <button class="pill" data-arch="zen4_avx2">Zen 4 AVX2 (2T)</button>
+          <button class="pill" data-arch="m6">Apple M6 NEON (2T)</button>
+          <button class="pill" data-arch="wasm">V8 wasm128relaxed (1T)</button>
+        </div>
+        <div class="svg-wrap" id="paretoWrap"></div>
+        <figcaption><strong>Figure 5 &mdash; Production decode speed vs pre-matrix-6 VALIDATE PCHIP compression (single coherent build).</strong> Horizontal axis: whole-image decode throughput on a 2.79&nbsp;MP photo at matched 1.889&nbsp;bpp (all 5 arms within &plusmn;31&nbsp;bytes of 657,779&nbsp;B). Vertical axis: pre-matrix-6 SplitHuf e7.5 PCHIP five-metric BD-rate on VALIDATE (n=27, up = smaller files; plotting matrix&nbsp;5 for <code>QYbr</code> &mdash; see the Frozen TEST table above for the promoted matrix&nbsp;6 default at &minus;2.24%). Note: BT.709 is not a shipping V4 wire mode, so only shipping arms are plotted here; see the Eval Lab tab for the full 11-candidate lab comparison.</figcaption>
+      </figure>
+
+      <h3>6.2 Unified Production Decode &amp; Encode Speed (Single Coherent Build)</h3>
+      <p>Every measurement below comes from the same production build (no <code>lab</code> feature, <strong>0/18 mismatches on these 18 cross-ISA fixtures</strong> across AVX-512, AVX2, Apple M6 NEON, and V8 <code>wasm128relaxed</code>). U8 fixtures are binary-searched to a matched <strong>1.889&nbsp;bpp</strong> (657,779&nbsp;B &plusmn;31&nbsp;B) to hold compressed input rate constant across color spaces (symbol distributions still differ slightly by color space).</p>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Arm (2.79&nbsp;MP photo)</th>
+              <th class="num">bpp</th>
+              <th class="num">Zen 4 AVX-512 (1T / 2T)</th>
+              <th class="num">Zen 4 AVX2 (1T / 2T)</th>
+              <th class="num">Apple M6 NEON (1T / 2T)</th>
+              <th class="num">V8 wasm128relaxed (1T)</th>
+            </tr>
+          </thead>
+          <tbody id="speedUnifiedTbody"></tbody>
+        </table>
+      </div>
+      <p><strong>Encoder &amp; binary size:</strong> Vectorized <code>qybr::forward_rows</code> encodes at <strong>91.0&nbsp;Mpx/s</strong> (U8) and <strong>76.7&nbsp;Mpx/s</strong> (U16) on 1 thread of Zen&nbsp;4 AVX-512 &mdash; within 2% of YCoCg (92.8 / 78.4) and 11&ndash;26% faster than XYB (81.9 / 61.1). Shipping <code>wasm128relaxed</code> size is <strong>428,673&nbsp;B Brotli</strong> (1,497,737&nbsp;B raw), <strong>6.6&nbsp;KiB smaller</strong> than before this branch after replacing duplicated 8-wide wasm128 superblock kernels with 4-lane sparse kernels.</p>
+
+      <figure id="fig-speed">
+        <div class="two-col">
+          <div class="svg-wrap" id="scaleWrap"></div>
+          <div class="svg-wrap" id="u16Wrap"></div>
+        </div>
+        <figcaption><strong>Figure 6 &mdash; Production thread scaling and high-bit-depth throughput (single build, 2.79&nbsp;MP photo).</strong> <em>Left:</em> 1/2/4/8-thread scaling at strictly matched 1.889&nbsp;bpp on Zen&nbsp;4 AVX-512 (solid) and Apple M6 NEON (dashed). <em>Right:</em> 1-thread U16 and 12-bit custom-precision decode throughput on Zen&nbsp;4 AVX-512, Apple M6 NEON, and V8 <code>wasm128relaxed</code>.</figcaption>
+      </figure>
+
+      <h3>6.3 An independent check: QYbr as an IQA metric front end</h3>
+      <p>A separate <code>zensim</code> investigation (DEV/CV splits only, zero frozen test data touched) tested <code>QYbr</code> as a fast front end for two image-quality architectures. On the 288-feature <code>zensim-b</code> model, replacing cube-root XYB with standard <code>QYbr</code> sped up end-to-end scoring by <strong>1.4&ndash;2.15&times;</strong>; on human ratings it improved <code>TID2013</code> (+0.0058 SRCC; +0.0244 on color) and <code>KonFiG</code> (+0.0124; +0.0430 on color diffusion), stayed flat on <code>KADID-10k</code> overall (&minus;0.0012; &minus;0.0107 on color distortions), and trailed XYB by &minus;0.0050 on 7-fold AIC-2026 OOF (0.9160 vs 0.9210). On a newer hybrid metric (<code>C522-HybridCoarse</code>), keeping 12 coarse flat-region chroma features in XYB while running the full-resolution pyramid in <code>QYbr</code> delivered <strong>1.51&ndash;2.11&times;</strong> speed and matched full XYB on multi-dataset 5-fold CV (0.97094 vs 0.97093; +0.0255 on <code>TID2013-colour</code>). A sign-blended, strictly monotone 8-parameter variant (<code>Asym8-L*</code> / <code>Asym8-500</code>) closed the remaining pure-AIC4 gap (0.97258 vs 0.97247) at 1.71&ndash;2.06&times; speed. This is an architectural check rather than proof of perceptual uniformity, and it confirms both that <code>QYbr</code> preserves useful opponent signal at full resolution and that linear-light chroma still helps on coarse dark/flat patches.</p>
+
+      <h3 id="gigapixel-results">6.4 Real-World Impact: Deep Space Gigapixel Explorer (123&nbsp;MP <em>Webb Cosmic Cliffs</em>)</h3>
+      <p>To measure real browser impact, we benchmarked the Explorer&rsquo;s <code>RangePyramid::decodeRegionRgba</code> path on the live 14,575&times;8,441 (123&nbsp;MP) native V4 <em>Webb Cosmic Cliffs</em> pyramid (12 &times; 1024&times;512 tiles = 6.29&nbsp;MP RGBA8, 1 V8 WASM thread, 5-round TurboFan warmup, minimum of 11 rounds, 0-bit parity verified). Alongside re-encoding the pyramid in <code>QYbr</code>, we optimized the WASM tile decoder itself: reusing <code>DecodeScratch</code> across tiles in <code>PlaneSetReader</code>, adding a direct <code>decode_view_region_rgba</code> path inside WASM (one <code>v128.store</code> per 4 RGBA pixels on eligible unverified tiles, eliminating the intermediate 1.5&nbsp;MiB RGB tile buffer and <code>rgb_to_rgba</code> pass; the JS boundary still copies the final RGBA bytes via <code>Uint8ClampedArray::from</code>), respecting <code>verify=false</code> for per-tile <code>pSUM</code> bitmap checksums (plus avoiding double-parse and vectorizing the RGB8&rarr;RGBA8 fallback when <code>verify=true</code>), hoisting <code>v128.const</code> masks, and routing unmerged superblock 8&times;8s through a 4-lane sparse IDCT.</p>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th><em>Cosmic Cliffs</em> Pyramid &amp; Explorer WASM</th>
+              <th class="num">Size</th>
+              <th class="num">View 1001 SSIM2 / BA_p3</th>
+              <th class="num">1&times;-base (1001)</th>
+              <th class="num">1&times;-HQ (1)</th>
+              <th class="num">&frac12; level (2)</th>
+            </tr>
+          </thead>
+          <tbody id="gigaTbody"></tbody>
+        </table>
+      </div>
+      <figure id="fig-gigapixel">
+        <div class="svg-wrap" id="gigaWrap"></div>
+        <figcaption><strong>Figure 7 &mdash; Single-threaded V8 WASM RGBA8 throughput on 123&nbsp;MP <em>Webb Cosmic Cliffs</em> (5-round warmed, min of 11).</strong> Direct RGBA8 + scratch reuse speeds up the untouched live XYB pyramid by +6.7&ndash;8.6% across all three views when <code>pSUM</code> is unverified (and +2.6&ndash;3.2% even with strict <code>pSUM</code> verification enabled). Re-encoding in <code>QYbr Compact</code> at higher SSIM2 (+1.15) and +2.6% size reaches <strong>234.9&nbsp;MP/s (+49% min / +53% median)</strong>; <code>QYbr SplitHuf</code> at higher SSIM2 (+0.36) and +7.3% size reaches <strong>391.6&nbsp;MP/s (+149% / 2.49&times;)</strong> on 1&times;-base and <strong>341.3&nbsp;MP/s (+170% / 2.70&times;)</strong> on 1&times;-HQ.</figcaption>
+      </figure>
+
+      <h2 id="choosing">7. Which Transform Should You Use?</h2>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr><th>Transform</th><th>Choose it when</th><th>Avoid it when</th></tr>
+          </thead>
+          <tbody>
+            <tr class="win"><td><code>QYbr</code></td><td>Lossy 4:4:4 integer images (U8/U16/U32) where fast decode matters &mdash; especially WebAssembly, gigapixel tiles, or low-power devices &mdash; and saturated detail must not darken. Default for <code>DecodeSpeed::Fastest</code> on unsigned integer input.</td><td>4:2:0 subsampled chroma, floating-point HDR (<code>F16</code>/<code>F32</code>), when every 0.5% of file size counts, or 1px saturated colored text without matrix tuning.</td></tr>
+            <tr><td><code>XYB</code></td><td>Best perceptual modeling, floating-point scene-referred HDR (<code>F16</code>/<code>F32</code>), or reference behavior matching JPEG&nbsp;XL / jpegli. Automatic fallback for float input.</td><td>Color conversion dominates decode time and integer input is sufficient.</td></tr>
+            <tr><td><code>SqXyb</code> <em>(evaluated baseline, not shipped)</em></td><td>Research baseline keeping XYB&rsquo;s linear-light cone model with cheaper 1-<code>sqrt</code> decode (+12&ndash;37% faster than <code>SrgbPower</code>).</td><td>Retired pre-freeze: <code>QYbr</code> + matrix&nbsp;6 already matches or beats it on BD-rate at lower decode cost.</td></tr>
+            <tr><td><code>YCoCg-R</code> <em>(lossless only)</em></td><td>Lossless coding (integer lifting by Malvar &amp; Sullivan remains slightly smaller).</td><td>Lossy <code>YCoCg</code> was retired pre-freeze: it darkened saturated detail most strongly and trailed <code>QYbr</code> by 4.1&ndash;4.5&nbsp;pp Mean5.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="limits">8. Limits, Status and Acknowledgements</h2>
+      <h3>8.1 Known limitations</h3>
+      <ul>
+        <li><strong>Approximation, not an appearance model.</strong> <code>QYbr</code> only addresses luminance lost with chroma. It does not model cone adaptation or perceptual uniformity; residual sRGB RMSE is 2.18 codes (worst case 12.9), and pure blue retains 70.1% of its light when chroma is zeroed.</li>
+        <li><strong>HDR is improved, not solved.</strong> Constant-luminance RMSE falls 4.3&ndash;4.5&times; on PQ and HLG, leaving 7&ndash;11 codes. Floating-point HDR stays on XYB.</li>
+        <li><strong>4:2:0 subsampling is a poor match.</strong> Nonlinear luma can ring at sharp color edges with subsampled chroma; IMI&rsquo;s default lossy path is 4:4:4.</li>
+        <li><strong>Fine colored text &amp; worst-case UI spikes.</strong> Uncapped matrix&nbsp;5 quantized bottom-right chroma at 36&ndash;38&times; luma. Promoting chroma-capped <strong>matrix&nbsp;6</strong> (cap 7.0) eliminated the VALIDATE UI penalty (<code>+3.31% &rarr; +0.05%</code>) and improved frozen TEST UI (<code>+2.85% &rarr; +2.39%</code> SH, <code>+1.05% &rarr; +0.29%</code> RL), though matrix&nbsp;2 (<code>XYB</code> / <code>SqXyb</code>) still keeps tighter single-image worst-case q75 Butteraugli max on crisp UI screenshots.</li>
+        <li><strong>Lossless coding.</strong> An exact integer-reversible variant (<code>QYbr-R</code>, 0/16.7M round-trip errors) compressed at 8.928&nbsp;bpp vs <code>YCoCg-R</code> 8.905&nbsp;bpp &mdash; brightness credit only pays off when chroma is quantized.</li>
+        <li><strong>Evaluation scope.</strong> Candidate parameters and the matrix-6 chroma cap were tuned on TRAIN (n=18), validated on VALIDATE (n=27 / n=6 / n=48) as our pre-freeze gate, and verified in a single one-shot readout on held-out frozen <code>imazen-26</code> TEST (n=36 SH/RL, n=14 e9.0 trellis).</li>
+      </ul>
+
+      <h3>8.2 Shipping integration</h3>
+      <ul>
+        <li><strong>Unified <code>LossyColor</code> descriptor</strong> drives wire IDs, sample admission, default matrices/scales/multipliers, linear-light behavior, and trellis eligibility across encoders, decoders, headers, and memory planners.</li>
+        <li><strong>Matrix&nbsp;6 (<code>dequant_presets</code>, 0&nbsp;B wire)</strong> is <code>QYbr</code>&rsquo;s default matrix, capping chroma base entries at <code>7.0</code> and remaining valid down to q1.</li>
+        <li><strong>Unconditional <code>SrgbPower</code></strong> supports U8, U16, U32 and custom 1&ndash;32-bit significant bits on any full-range RGB primaries with sRGB transfer, with 0&nbsp;B lookup table and 0 extra wire bits.</li>
+        <li><strong>Calibrated <code>QYbr</code> quality-scale tables (matrix&nbsp;6)</strong> (384 TRAIN &rarr; 192 held-out VALIDATE on <code>imazen-26@fd457cfb</code>) achieved MAE: SSIMULACRA2 <strong>2.08</strong> (vs XYB 3.72), BA max <strong>0.063</strong> (vs XYB 0.091), BA p3 <strong>0.032</strong> (vs XYB 0.056), JXL distance <strong>0.044</strong>.</li>
+        <li><strong><code>DecodeSpeed::Fastest</code></strong> defaults to <code>QYbr</code> on unsigned integer samples (and <code>Auto</code> defaults to <code>QYbr</code> on unknown-transfer integers; float input uses XYB). Legacy lossy <code>YCoCg</code>, <code>SRGB8_LOG</code>, <code>ColorTransform</code>, and research baseline <code>SqXyb</code> were retired pre-freeze.</li>
+      </ul>
+
+      <h3>8.3 Acknowledgements</h3>
+      <p>This work builds directly on constant-luminance coding in ITU-R BT.2020; XYB in JPEG&nbsp;XL and jpegli (Jyrki Alakuijala and colleagues); Dolby&rsquo;s ICtCp; Bj&ouml;rn Ottosson&rsquo;s Oklab; YCoCg and YCoCg-R lifting (Henrique Malvar and Gary Sullivan); and opponent-color research in vision science.</p>
+    </article>
+
+    <!-- =================================================================== -->
+    <!-- MAIN TAB 2: INTERACTIVE COLOR-SPACE EVAL LAB                        -->
+    <!-- =================================================================== -->
+    <section class="main-view" id="view-eval">
+      <div class="eval-subnav" role="tablist" aria-label="Eval lab panels">
+        <button class="pill active" data-eval-tab="pareto">1. Speed &times; Quality Pareto</button>
+        <button class="pill" data-eval-tab="validate">2. VALIDATE RD &amp; Outliers</button>
+        <button class="pill" data-eval-tab="cllab">3. Live RGB-Cube CL Lab</button>
+        <button class="pill" data-eval-tab="stress">4. Stress &amp; 10-Gen Drift</button>
+        <button class="pill" data-eval-tab="speed">5. Cross-ISA &amp; Gigapixel</button>
+      </div>
+
+      <!-- EVAL 1: PARETO -->
+      <div class="eval-panel active" id="eval-pareto">
+        <div class="panel-card">
+          <h2>Interactive Speed &times; Multi-Metric Perceptual RD Explorer</h2>
+          <p class="hint">Up = smaller files (negative PCHIP BD-rate vs shipped XYB m2). Right = faster decode (unified production build, strictly equal 1.889&nbsp;bpp). Shipping V4 arms (<code>QYbr</code>, <code>XYB</code>) plus evaluated pre-freeze research baselines (<code>SqXyb</code>, retired lossy <code>YCoCg</code>) are plotted; linear-matrix control BT.709 m5 is in Tab&nbsp;2 (VALIDATE RD &amp; Factorization). Hover or click any dot for all 5 metrics.</p>
+          <div class="ctrl-row">
+            <label class="ctrl">X-Axis:
+              <select id="evalParetoX">
+                <option value="zen4_2t">Zen 4 AVX-512 2T (Mpx/s)</option>
+                <option value="zen4_avx2_2t">Zen 4 AVX2 2T (Mpx/s)</option>
+                <option value="m6_2t">Apple M6 NEON 2T (Mpx/s)</option>
+                <option value="wasm_1t">V8 wasm128relaxed 1T (Mpx/s)</option>
+              </select>
+            </label>
+            <label class="ctrl">Dataset:
+              <select id="evalParetoSet">
+                <option value="splithuf_e75">VALIDATE SplitHuf e7.5 (n=27)</option>
+                <option value="runlevel_e75">VALIDATE RunLevel e7.5 (n=27)</option>
+                <option value="runlevel_e90">VALIDATE RunLevel e9.0 Trellis (n=6)</option>
+                <option value="splithuf_aq05">VALIDATE SplitHuf AQ=0.5 (n=6)</option>
+              </select>
+            </label>
+            <label class="ctrl">Metric:
+              <select id="evalParetoMetric">
+                <option value="0">Mean5 (all 5 metrics)</option>
+                <option value="1">SSIMULACRA2</option>
+                <option value="2">Butteraugli Max</option>
+                <option value="3">Butteraugli 3-norm</option>
+                <option value="4">Zensim-A rev7</option>
+                <option value="5">CVVDP</option>
+              </select>
+            </label>
+          </div>
+          <div class="svg-wrap" id="evalParetoSvg"></div>
+          <div class="tip-bar" id="evalParetoTip">Click or hover a candidate dot to inspect exact 5-metric PCHIP BD-rate and throughput.</div>
+        </div>
+
+        <div class="panel-card">
+          <h2>Phase-1 TRAIN Screening (All 11 Candidate Families, n=18)</h2>
+          <p class="hint">Why earlier candidate families (Octave-LUT, CbrtRGB, PolyOpsin, Oklab) were pruned before VALIDATE.</p>
+          <div class="tbl-wrap" id="trainScreenWrap"></div>
+        </div>
+      </div>
+
+      <!-- EVAL 2: VALIDATE RD & OUTLIERS -->
+      <div class="eval-panel" id="eval-validate">
+        <div class="panel-card">
+          <h2>VALIDATE RD Curves (Untouched n=27, q20..q92)</h2>
+          <div class="ctrl-row">
+            <label class="ctrl">Mode:
+              <select id="rdMode"></select>
+            </label>
+            <label class="ctrl">Scope:
+              <select id="rdScope"></select>
+            </label>
+            <label class="ctrl">Metric:
+              <select id="rdMetric">
+                <option value="2">SSIMULACRA2 (higher better)</option>
+                <option value="3">Butteraugli Max (lower better)</option>
+                <option value="4">Butteraugli 3-norm (lower better)</option>
+                <option value="5">Zensim-A rev7 (higher better)</option>
+                <option value="6">CVVDP (higher better)</option>
+              </select>
+            </label>
+          </div>
+          <div class="legend" id="rdLegend"></div>
+          <div class="svg-wrap" id="rdSvg"></div>
+        </div>
+
+        <div class="two-col">
+          <div class="panel-card">
+            <h2>Per-Image BD-Rate Spread</h2>
+            <div class="ctrl-row">
+              <label class="ctrl">Arm: <select id="outArm"></select></label>
+              <label class="ctrl">Metric:
+                <select id="outMetric">
+                  <option value="0">Mean5</option>
+                  <option value="2">Butteraugli Max</option>
+                  <option value="1">SSIMULACRA2</option>
+                  <option value="4">Zensim-A</option>
+                  <option value="5">CVVDP</option>
+                </select>
+              </label>
+            </div>
+            <div class="svg-wrap" id="outlierSvg"></div>
+          </div>
+
+          <div class="panel-card">
+            <h2>Equal-Matrix Factorization &amp; Bucket Breakdown</h2>
+            <div class="tbl-wrap" id="factTable"></div>
+            <div class="tbl-wrap" id="bucketTable"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- EVAL 3: LIVE RGB-CUBE CL LAB -->
+      <div class="eval-panel" id="eval-cllab">
+        <div class="panel-card">
+          <h2>Live Iso-Luminance RGB Slice Error Lab (Client-Side f32)</h2>
+          <p class="hint">Every pixel on this 2D slice has identical true linear luminance <code>Y<sub>lin</sub></code>. Brighter magma = larger luma error when chroma is quantized.</p>
+          <div class="ctrl-row">
+            <label class="ctrl">Target Luminance (U8): <strong id="clYVal">128</strong>
+              <input id="clY" type="range" min="35" max="235" value="128" style="width:140px;accent-color:var(--qybr)">
+            </label>
+            <label class="ctrl">Primaries:
+              <select id="clPrim">
+                <option value="srgb">sRGB / BT.709</option>
+                <option value="p3">Display P3 (wide gamut)</option>
+              </select>
+            </label>
+          </div>
+          <div class="cl-grid">
+            <div class="cl-card"><div class="cl-title">Iso-Y Gamut Slice</div><div class="cl-stat">Constant true Y<sub>lin</sub></div><canvas id="cvOrig" width="160" height="160"></canvas></div>
+            <div class="cl-card"><div class="cl-title bad">YCoCg Error</div><div class="cl-stat" id="clStatYcocg">&mdash;</div><canvas id="cvYcocg" width="160" height="160"></canvas></div>
+            <div class="cl-card"><div class="cl-title warn">BT.709 Y&prime; Error</div><div class="cl-stat" id="clStatBt709">&mdash;</div><canvas id="cvBt709" width="160" height="160"></canvas></div>
+            <div class="cl-card"><div class="cl-title good">QYbr Error</div><div class="cl-stat" id="clStatQuad">&mdash;</div><canvas id="cvQuad" width="160" height="160"></canvas></div>
+          </div>
+        </div>
+
+        <div class="panel-card">
+          <h2>Isoluminant Red | Cyan Edge Darkening Simulator</h2>
+          <p class="hint">Pure Red and isoluminant Cyan have identical linear luminance (Y<sub>lin</sub> = 0.2126). Drag chroma loss to see dark seams appear in YCoCg / BT.709 while <code>QYbr</code> stays flat.</p>
+          <div class="ctrl-row">
+            <label class="ctrl">Chroma attenuation: <strong id="simAttenVal">80%</strong>
+              <input id="simAtten" type="range" min="0" max="100" value="80" style="width:160px;accent-color:var(--qybr)">
+            </label>
+          </div>
+          <div class="canvas-box"><canvas id="cvSim" width="640" height="232"></canvas></div>
+          <div class="tip-bar" id="simStats"></div>
+        </div>
+      </div>
+
+      <!-- EVAL 4: STRESS & 10-GEN DRIFT -->
+      <div class="eval-panel" id="eval-stress">
+        <div class="panel-card">
+          <h2>Synthetic Adversarial Stress Suite (Matched BPP @ q60 Target)</h2>
+          <div class="tbl-wrap" id="stressTable"></div>
+        </div>
+
+        <div class="panel-card">
+          <h2>10-Generation Re-Encode Stability (Matched q85 BPP)</h2>
+          <div class="ctrl-row">
+            <label class="ctrl">Image: <select id="driftImg"></select></label>
+            <label class="ctrl">Metric:
+              <select id="driftMetric">
+                <option value="1">SSIMULACRA2</option>
+                <option value="2">Butteraugli Max</option>
+                <option value="3">Mean Luma Drift (U8)</option>
+              </select>
+            </label>
+          </div>
+          <div class="legend" id="driftLegend"></div>
+          <div class="svg-wrap" id="driftSvg"></div>
+          <div class="tbl-wrap" id="driftTable"></div>
+        </div>
+      </div>
+
+      <!-- EVAL 5: CROSS-ISA SPEED & GIGAPIXEL -->
+      <div class="eval-panel" id="eval-speed">
+        <div class="panel-card">
+          <h2>U8 Strictly Equal-BPP (1.889&nbsp;bpp) Production Speed Matrix</h2>
+          <p class="hint">All five U8 arms matched to 657,779&nbsp;B (&plusmn;24&nbsp;B, 1.8893&ndash;1.8894&nbsp;bpp) on a 2.79&nbsp;MP photo, 0/5 parity mismatches across every ISA.</p>
+          <div class="tbl-wrap" id="evalU8SpeedTable"></div>
+        </div>
+        <div class="panel-card">
+          <h2>High-Bit-Depth Production Speed Matrix (U16 / U12, 0/18 Parity Fails)</h2>
+          <p class="hint">Single coherent production build measured on AMD Ryzen 9 7900X (Zen&nbsp;4 AVX-512 &amp; AVX2), Apple M6 (NEON), and V8 <code>wasm128relaxed</code>.</p>
+          <div class="tbl-wrap" id="fullSpeedTable"></div>
+        </div>
+        <div class="panel-card">
+          <h2>123&nbsp;MP <em>Webb Cosmic Cliffs</em> Gigapixel WASM Benchmark</h2>
+          <p class="hint">12 &times; 1024&times;512 RGBA8 tiles (6.29&nbsp;MP), 1 V8 WASM thread, 5-round TurboFan warmup, minimum of 11 rounds, 0-bit parity verified.</p>
+          <div class="tbl-wrap" id="evalGigaTable"></div>
+        </div>
+      </div>
+    </section>
+
+    <footer class="page-foot">
+      IMI V4 lossy color research &middot; Pure safe-Rust, <code>no_std</code> with <code>alloc</code> &middot; Data: <code>qybr-data.json</code> &middot; <a href="./benchmarks.html">4K/8K Browser Benchmarks</a> &middot; <a href="../gigapixel/">Gigapixel Explorer</a>
+    </footer>
+  </main>
+
+<script>
+const ARM_META = {
+  quad_opp:        { label: 'QYbr (m5, 0-sqrt)',     color: '#2dd4bf' },
+  xyb_fast_d15_m5: { label: 'SqXyb (m5, 1-sqrt)',    color: '#a78bfa' },
+  xyb_fast_d15_m2: { label: 'SqXyb (m2 drop-in)',    color: '#c4b5fd' },
+  xyb_m5_ctrl:     { label: 'XYB (m5 control)',      color: '#38bdf8' },
+  xyb_prod:        { label: 'XYB shipped (m2)',      color: '#60a5fa' },
+  xyb_sq_pure_m2:  { label: 'XybSqPure (m2)',        color: '#818cf8' },
+  bt709_m5_ctrl:   { label: 'BT.709 YCbCr (m5)',     color: '#fbbf24' },
+  ycocg_prod:      { label: 'YCoCg (m5)',            color: '#f87171' },
+};
+const armLabel = id => (ARM_META[id] && ARM_META[id].label) || id;
+const armColor = id => (ARM_META[id] && ARM_META[id].color) || '#94a3b8';
+
+let D = null;
+
+function srgbEotf(c) { return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
+function srgbOetf(l) {
+  l = Math.max(0, Math.min(1, l));
+  return l <= 0.0031308 ? 12.92 * l : 1.055 * Math.pow(l, 1 / 2.4) - 0.055;
+}
+function fmtPct(v) { return v == null ? '—' : ((v > 0 ? '+' : '') + v.toFixed(2) + '%'); }
+function errColor(v) {
+  const t = Math.max(-1, Math.min(1, v / 55.0));
+  if (t < 0) {
+    const u = -t;
+    return [Math.round(240 * (1 - u) + 37 * u), Math.round(244 * (1 - u) + 99 * u), Math.round(248 * (1 - u) + 235 * u)];
+  }
+  const u = t;
+  return [Math.round(240 * (1 - u) + 239 * u), Math.round(244 * (1 - u) + 68 * u), Math.round(248 * (1 - u) + 68 * u)];
+}
+function magma(t) {
+  t = Math.max(0, Math.min(1, t));
+  const S = [[12,16,20],[62,15,110],[142,38,129],[222,73,104],[251,155,60],[252,253,191]];
+  const s = t * 5, i = Math.min(4, Math.floor(s)), f = s - i;
+  return [S[i][0]+(S[i+1][0]-S[i][0])*f, S[i][1]+(S[i+1][1]-S[i][1])*f, S[i][2]+(S[i+1][2]-S[i][2])*f];
+}
+function svgTag(tag, attrs, body = '') {
+  const a = Object.entries(attrs).map(([k, v]) => `${k}="${v}"`).join(' ');
+  return `<${tag} ${a}>${body}</${tag}>`;
+}
+
+// ---------- PAPER FIGURES ----------
+function drawPipeline() {
+  const u8 = D.prod_speed.u8_arms;
+  const xybZ = u8.u8_xyb_power.zen4_avx512[0], xybW = u8.u8_xyb_power.wasm128_1t;
+  const sqZ = u8.u8_xyb_sqxyb.zen4_avx512[0], sqW = u8.u8_xyb_sqxyb.wasm128_1t;
+  const qZ = u8.u8_qybr_srgb.zen4_avx512[0], qW = u8.u8_qybr_srgb.wasm128_1t;
+  document.getElementById('pipelineWrap').innerHTML = `
+  <svg viewBox="0 0 880 248" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Inverse color pipelines">
+    <rect width="880" height="248" rx="6" fill="#0f1412"/>
+    <text x="16" y="24" font-size="13" font-weight="700" fill="#edf2ea">Inverse color pipelines (per pixel, 3 channels, binary32 without FMA)</text>
+
+    <text x="16" y="64" font-size="12.5" font-weight="700" fill="#60a5fa">XYB (SrgbPower)</text>
+    <text x="16" y="79" font-size="10.5" fill="#9ca89c">V4 bit 5 (u8_dsqrt_d4)</text>
+    <rect x="152" y="45" width="110" height="40" rx="6" fill="#162233" stroke="#3b82f6"/>
+    <text x="207" y="63" text-anchor="middle" font-size="11" font-weight="600" fill="#dbeafe">Unscale + 3&times; cube</text>
+    <text x="207" y="77" text-anchor="middle" font-size="10" fill="#93c5fd">9 ops + 3 clamps</text>
+    <path d="M262 65 L284 65" stroke="#64748b" stroke-width="1.8"/>
+    <rect x="286" y="45" width="112" height="40" rx="6" fill="#162233" stroke="#3b82f6"/>
+    <text x="342" y="63" text-anchor="middle" font-size="11" font-weight="600" fill="#dbeafe">Inv-Opsin 3&times;3</text>
+    <text x="342" y="77" text-anchor="middle" font-size="10" fill="#93c5fd">9 ops + 3 clamps</text>
+    <path d="M398 65 L420 65" stroke="#64748b" stroke-width="1.8"/>
+    <rect x="422" y="45" width="144" height="40" rx="6" fill="#35191c" stroke="#f87171"/>
+    <text x="494" y="63" text-anchor="middle" font-size="11" font-weight="700" fill="#fecaca">6&times; sqrt (s, &radic;s)</text>
+    <text x="494" y="77" text-anchor="middle" font-size="10" fill="#fca5a5">2 serial sqrt chains</text>
+    <path d="M566 65 L588 65" stroke="#64748b" stroke-width="1.8"/>
+    <rect x="590" y="45" width="144" height="40" rx="6" fill="#2e2414" stroke="#fbbf24"/>
+    <text x="662" y="63" text-anchor="middle" font-size="11" font-weight="600" fill="#fef3c7">Estrin d4 + 3&times; sel</text>
+    <text x="662" y="77" text-anchor="middle" font-size="10" fill="#fde68a">24 ops + 3 masks</text>
+    <text x="748" y="62" font-size="11.5" font-weight="700" fill="#60a5fa">${xybZ} Mpx/s (Z4)</text>
+    <text x="748" y="78" font-size="10.5" fill="#9ca89c">${xybW.toFixed(0)} Mpx/s (Wasm)</text>
+
+    <text x="16" y="128" font-size="12.5" font-weight="700" fill="#a78bfa">SqXyb (1-sqrt)</text>
+    <text x="16" y="143" font-size="10.5" fill="#9ca89c">V4 bit 6 (d=0.0015)</text>
+    <rect x="152" y="109" width="110" height="40" rx="6" fill="#231c36" stroke="#8b5cf6"/>
+    <text x="207" y="127" text-anchor="middle" font-size="11" font-weight="600" fill="#ede9fe">Unscale + 3&times; cube</text>
+    <text x="207" y="141" text-anchor="middle" font-size="10" fill="#c4b5fd">9 ops + 3 clamps</text>
+    <path d="M262 129 L284 129" stroke="#64748b" stroke-width="1.8"/>
+    <rect x="286" y="109" width="132" height="40" rx="6" fill="#231c36" stroke="#8b5cf6"/>
+    <text x="352" y="127" text-anchor="middle" font-size="11" font-weight="600" fill="#ede9fe">Folded c&#x2081;&sup2; Opsin</text>
+    <text x="352" y="141" text-anchor="middle" font-size="10" fill="#c4b5fd">10 ops + 3 clamps</text>
+    <path d="M418 129 L440 129" stroke="#64748b" stroke-width="1.8"/>
+    <rect x="442" y="109" width="124" height="40" rx="6" fill="#2b2047" stroke="#a78bfa"/>
+    <text x="504" y="127" text-anchor="middle" font-size="11" font-weight="700" fill="#f5f3ff">3&times; sqrt (parallel)</text>
+    <text x="504" y="141" text-anchor="middle" font-size="10" fill="#ddd6fe">0 branches, 1-deep</text>
+    <path d="M566 129 L588 129" stroke="#64748b" stroke-width="1.8"/>
+    <rect x="590" y="109" width="144" height="40" rx="6" fill="#231c36" stroke="#8b5cf6"/>
+    <text x="662" y="127" text-anchor="middle" font-size="11" font-weight="600" fill="#ede9fe">c&#x2080; + &radic;a + c&#x2082;&middot;a</text>
+    <text x="662" y="141" text-anchor="middle" font-size="10" fill="#c4b5fd">9 ops + 3 clamps</text>
+    <text x="748" y="126" font-size="11.5" font-weight="700" fill="#a78bfa">${sqZ} Mpx/s (Z4)</text>
+    <text x="748" y="142" font-size="10.5" fill="#9ca89c">${sqW.toFixed(0)} Mpx/s (Wasm)</text>
+
+    <rect x="8" y="168" width="864" height="60" rx="8" fill="#102a27" stroke="#2dd4bf" stroke-width="1.5"/>
+    <text x="16" y="194" font-size="13" font-weight="800" fill="#2dd4bf">QYbr (0-sqrt)</text>
+    <text x="16" y="210" font-size="10.5" fill="#99f6e4">coding_byte = 3</text>
+    <rect x="152" y="178" width="126" height="40" rx="6" fill="#133a35" stroke="#2dd4bf"/>
+    <text x="215" y="196" text-anchor="middle" font-size="11" font-weight="700" fill="#ccfbf1">Unscale + clamp</text>
+    <text x="215" y="210" text-anchor="middle" font-size="10" fill="#99f6e4">3 muls + 3 clamps</text>
+    <path d="M278 198 L302 198" stroke="#2dd4bf" stroke-width="2"/>
+    <rect x="304" y="178" width="204" height="40" rx="6" fill="#133a35" stroke="#2dd4bf"/>
+    <text x="406" y="196" text-anchor="middle" font-size="11" font-weight="700" fill="#ccfbf1">Remove brightness credit (9 ops)</text>
+    <text x="406" y="210" text-anchor="middle" font-size="10" fill="#99f6e4">q=k&#x2080;rg&sup2;+k&#x2082;by&sup2;, s_gam=s_cl&minus;q(1&minus;&alpha;s_cl)</text>
+    <path d="M508 198 L532 198" stroke="#2dd4bf" stroke-width="2"/>
+    <rect x="534" y="178" width="200" height="40" rx="6" fill="#133a35" stroke="#2dd4bf"/>
+    <text x="634" y="196" text-anchor="middle" font-size="11" font-weight="700" fill="#ccfbf1">Opponent &rarr; RGB (6 ops)</text>
+    <text x="634" y="210" text-anchor="middle" font-size="10" fill="#99f6e4">b=s+by, g=s&minus;g&#x2081;rg&minus;g&#x2082;by, r=g+rg</text>
+    <text x="748" y="194" font-size="12.5" font-weight="800" fill="#2dd4bf">${qZ} Mpx/s (Z4)</text>
+    <text x="748" y="211" font-size="11" font-weight="700" fill="#99f6e4">${qW.toFixed(0)} Mpx/s (Wasm)</text>
+  </svg>`;
+}
+
+function drawSurface() {
+  const p = D.paper;
+  const cv = document.getElementById('surfCanvas');
+  const ctx = cv.getContext('2d');
+  ctx.fillStyle = '#0f1412';
+  ctx.fillRect(0, 0, cv.width, cv.height);
+  const n = p.surface_n, cell = 4;
+  const panels = [
+    { title: "BT.709 gamma Y' (RMSE 18.31)", idx: 0, ox: 26 },
+    { title: "QYbr Y_cl (RMSE 2.18)", idx: 1, ox: 236 }
+  ];
+  for (const pn of panels) {
+    ctx.fillStyle = '#edf2ea';
+    ctx.font = 'bold 11.5px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(pn.title, pn.ox + (n * cell) / 2, 16);
+    ctx.fillStyle = '#1b2621';
+    ctx.fillRect(pn.ox, 24, n * cell, n * cell);
+    for (let iy = 0; iy < n; iy++) {
+      for (let ix = 0; ix < n; ix++) {
+        const pt = p.surface[n - 1 - iy][ix];
+        if (!pt) continue;
+        const [r, g, b] = errColor(pt[pn.idx]);
+        ctx.fillStyle = `rgb(${r},${g},${b})`;
+        ctx.fillRect(pn.ox + ix * cell, 24 + iy * cell, cell, cell);
+      }
+    }
+    ctx.strokeStyle = '#2e3a31';
+    ctx.strokeRect(pn.ox, 24, n * cell, n * cell);
+    ctx.fillStyle = '#9ca89c';
+    ctx.font = '10px monospace';
+    ctx.fillText('Rg = R - G (-1 .. +1)', pn.ox + (n * cell) / 2, 202);
+  }
+  const bx = 95, by = 212, bw = 250, bh = 10;
+  for (let i = 0; i < bw; i++) {
+    const [r, g, b] = errColor(-55 + (110 * i) / bw);
+    ctx.fillStyle = `rgb(${r},${g},${b})`;
+    ctx.fillRect(bx + i, by, 1, bh);
+  }
+  ctx.strokeStyle = '#475569';
+  ctx.strokeRect(bx, by, bw, bh);
+  ctx.fillStyle = '#9ca89c';
+  ctx.font = '10px monospace';
+  ctx.textAlign = 'right'; ctx.fillText('-55 U8', bx - 6, by + 9);
+  ctx.textAlign = 'center'; ctx.fillText('0', bx + bw / 2, by + 9);
+  ctx.textAlign = 'left'; ctx.fillText('+55 U8', bx + bw + 6, by + 9);
+}
+
+function drawSweeps() {
+  const sw = D.paper.sweeps;
+  const W = 440, H = 235, padL = 40, padR = 14, padT = 26, padB = 34;
+  const pw = W - padL - padR, ph = H - padT - padB;
+  const sx = t => padL + t * pw, sy = y => padT + ph - (y / 255) * ph;
+  let s = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg"><rect width="${W}" height="${H}" rx="6" fill="#0f1412"/>`;
+  s += `<text x="${W/2}" y="16" text-anchor="middle" font-size="11.5" font-weight="700" fill="#edf2ea">Equal-luminance sweeps (dashed = exact)</text>`;
+  for (const gy of [0, 64, 128, 192, 255]) {
+    const y = sy(gy);
+    s += `<line x1="${padL}" y1="${y}" x2="${W-padR}" y2="${y}" stroke="#233028"/>`;
+    s += `<text x="${padL-6}" y="${y+3.5}" text-anchor="end" font-size="10" fill="#9ca89c">${gy}</text>`;
+  }
+  for (const gx of [0, 0.25, 0.5, 0.75, 1.0]) {
+    const x = sx(gx);
+    s += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${padT+ph}" stroke="#1b2621"/>`;
+    s += `<text x="${x}" y="${padT+ph+14}" text-anchor="middle" font-size="10" fill="#9ca89c">${gx}</text>`;
+  }
+  // tuple: [t, true, gamma, ycocg, qybr]
+  for (const k of ['Green (Y=0.715)', 'Magenta (Y=0.285)', 'Red (Y=0.213)']) {
+    const pts = sw[k];
+    if (!pts) continue;
+    const ty = sy(pts[0][1]);
+    s += `<line x1="${padL}" y1="${ty}" x2="${W-padR}" y2="${ty}" stroke="#64748b" stroke-dasharray="4 3" stroke-width="1.2"/>`;
+    s += `<text x="${padL+4}" y="${ty-3}" font-size="9.5" fill="#cbd5e1">${k.split(' ')[0]}</text>`;
+    for (const [idx, col, w] of [[2, '#fbbf24', 1.5], [3, '#f87171', 1.5], [4, '#2dd4bf', 2.4]]) {
+      const d = pts.map((pt, i) => `${i===0?'M':'L'}${sx(pt[0]).toFixed(1)},${sy(pt[idx]).toFixed(1)}`).join(' ');
+      s += `<path d="${d}" fill="none" stroke="${col}" stroke-width="${w}"/>`;
+    }
+  }
+  s += `<text x="${W/2}" y="${H-5}" text-anchor="middle" font-size="10" fill="#9ca89c">Saturation t (0=gray, 1=primary) &middot; <tspan fill="#2dd4bf" font-weight="700">QYbr</tspan> / <tspan fill="#fbbf24">BT.709</tspan> / <tspan fill="#f87171">YCoCg</tspan></text></svg>`;
+  document.getElementById('sweepWrap').innerHTML = s;
+}
+
+function drawDarkening(attenPct) {
+  const f = 1.0 - attenPct / 100.0;
+  const wr = 0.2126, wg = 0.7152, wb = 0.0722;
+  const g1 = 0.22914636, g2 = 0.07781849, k0 = 0.447567, k2 = 0.265320, alpha = 0.9;
+  const grid = document.getElementById('darkGrid');
+  grid.innerHTML = '';
+  for (const item of D.paper.darkening) {
+    const [r8, g8, b8] = item.rgb;
+    const r = r8 / 255, g = g8 / 255, b = b8 / 255;
+    const yOrig = wr * srgbEotf(r) + wg * srgbEotf(g) + wb * srgbEotf(b);
+    const sGam = wr * r + wg * g + wb * b;
+    const rg = r - g, by = b - sGam;
+    const q = k0 * rg * rg + k2 * by * by;
+    const sCl = (sGam + q) / (1 + alpha * q);
+    const rg2 = rg * f, by2 = by * f;
+    const q2 = k0 * rg2 * rg2 + k2 * by2 * by2;
+    const sg2 = sCl - q2 * (1 - alpha * sCl);
+    const bq = Math.max(0, Math.min(1, sg2 + by2));
+    const gq = Math.max(0, Math.min(1, sg2 - g1 * rg2 - g2 * by2));
+    const rq = Math.max(0, Math.min(1, gq + rg2));
+    const ry = Math.max(0, Math.min(1, sGam + (r - sGam) * f));
+    const gy = Math.max(0, Math.min(1, sGam + (g - sGam) * f));
+    const byc = Math.max(0, Math.min(1, sGam + (b - sGam) * f));
+    const co = (r - b) * f, cg = (g - 0.5 * (r + b)) * f;
+    const yco = 0.25 * r + 0.5 * g + 0.25 * b;
+    const tco = yco - 0.5 * cg;
+    const gc = Math.max(0, Math.min(1, tco + cg));
+    const bc = Math.max(0, Math.min(1, tco - 0.5 * co));
+    const rc = Math.max(0, Math.min(1, bc + co));
+    const cols = [
+      { lbl: 'Orig', rgb: [r, g, b] },
+      { lbl: 'QYbr', rgb: [rq, gq, bq] },
+      { lbl: 'YCbCr', rgb: [ry, gy, byc] },
+      { lbl: 'YCoCg', rgb: [rc, gc, bc] },
+    ];
+    let bars = '';
+    for (const c of cols) {
+      const yl = wr * srgbEotf(c.rgb[0]) + wg * srgbEotf(c.rgb[1]) + wb * srgbEotf(c.rgb[2]);
+      const g255 = Math.round(srgbOetf(yl) * 255);
+      const pct = Math.round((100 * yl) / yOrig);
+      const rr = Math.round(c.rgb[0] * 255), gg = Math.round(c.rgb[1] * 255), bb = Math.round(c.rgb[2] * 255);
+      bars += `<div class="sbar"><div class="rgb" style="background:rgb(${rr},${gg},${bb})"></div><div class="ylin" style="background:rgb(${g255},${g255},${g255})"></div><div class="lbl"><strong>${c.lbl}</strong><br>${pct}%</div></div>`;
+    }
+    const card = document.createElement('div');
+    card.className = 'swatch-card';
+    card.innerHTML = `<div class="sname">${item.name}</div><div class="swatch-bars">${bars}</div>`;
+    grid.appendChild(card);
+  }
+}
+
+function drawCicp() {
+  const rows = D.paper.cicp;
+  const W = 860, H = 265, padL = 148, padR = 76, padT = 30, padB = 26;
+  const pw = W - padL - padR, ph = H - padT - padB, maxV = 50.0, rowH = ph / rows.length;
+  let s = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg"><rect width="${W}" height="${H}" rx="6" fill="#0f1412"/>`;
+  s += `<text x="${padL}" y="18" font-size="12" font-weight="700" fill="#edf2ea">Constant-luminance RMSE, 35,937-color cube (U8 codes, lower is better)</text>`;
+  for (const gx of [0, 10, 20, 30, 40, 50]) {
+    const x = padL + (gx / maxV) * pw;
+    s += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${padT+ph}" stroke="#233028"/>`;
+    s += `<text x="${x}" y="${padT+ph+16}" text-anchor="middle" font-size="10.5" fill="#9ca89c">${gx}</text>`;
+  }
+  rows.forEach((row, i) => {
+    const y0 = padT + i * rowH + 4, bh = 8.5;
+    s += `<text x="${padL-10}" y="${y0+17}" text-anchor="end" font-size="11.5" font-weight="600" fill="#edf2ea">${row.name}</text>`;
+    const bars = [
+      { v: row.ycocg_y.rmse, col: '#f87171' },
+      { v: row.gamma_y.rmse, col: '#fbbf24' },
+      { v: row.qybr_y.rmse, col: '#2dd4bf' },
+    ];
+    bars.forEach((b, j) => {
+      const w = Math.max(1.5, (b.v / maxV) * pw), y = y0 + j * (bh + 1.5);
+      s += `<rect x="${padL}" y="${y}" width="${w.toFixed(1)}" height="${bh}" rx="2" fill="${b.col}"/>`;
+      if (j === 2) {
+        const gain = row.gamma_y.rmse > 0 ? `${(row.gamma_y.rmse / row.qybr_y.rmse).toFixed(1)}x` : 'exact';
+        s += `<text x="${padL+w+5}" y="${y+7.5}" font-size="10.5" font-weight="700" fill="#2dd4bf">${b.v.toFixed(2)} (${gain})</text>`;
+      } else if (j === 1 && b.v > 0) {
+        s += `<text x="${padL+w+5}" y="${y+7.5}" font-size="9.5" fill="#fbbf24">${b.v.toFixed(1)}</text>`;
+      }
+    });
+  });
+  s += `</svg>`;
+  document.getElementById('cicpWrap').innerHTML = s;
+  document.getElementById('cicpTbody').innerHTML = rows.map(r => {
+    const p = r.params, def = r.name.startsWith('sRGB');
+    return `<tr class="${def ? 'win' : ''}">
+      <td>${r.name}</td>
+      <td class="num">(${p.g1.toFixed(4)}, ${p.g2.toFixed(4)})</td>
+      <td class="num">(${p.k0.toFixed(3)}, ${p.k2.toFixed(3)}, ${p.alpha.toFixed(2)})</td>
+      <td class="num">${r.gamma_y.rmse.toFixed(2)}</td>
+      <td class="num">${r.ycocg_y.rmse.toFixed(2)}</td>
+      <td class="num"><strong>${r.qybr_y.rmse.toFixed(2)}</strong> (${r.qybr_y.p95.toFixed(1)} / ${r.qybr_y.max.toFixed(1)})</td>
+      <td class="num">${def ? '0 B (default)' : '+20 B (bit 7)'}</td>
+    </tr>`;
+  }).join('');
+}
+
+function drawPaperTables() {
+  const sh = D.validate.splithuf_e75.overall;
+  const rl = D.validate.runlevel_e75.overall;
+  const e9 = D.validate.runlevel_e90.overall;
+  const order = ['xyb_fast_d15_m5', 'xyb_m5_ctrl', 'xyb_fast_d15_m2', 'quad_opp', 'xyb_prod', 'bt709_m5_ctrl', 'ycocg_prod'];
+  document.getElementById('rdSummaryTbody').innerHTML = order.map(id => {
+    const a = sh[id], b = rl[id], c = e9[id];
+    const hl = id === 'quad_opp' ? ' class="win"' : '';
+    return `<tr${hl}>
+      <td><code>${armLabel(id)}</code></td>
+      <td class="num">${fmtPct(a[0])}</td>
+      <td class="num">${fmtPct(b[0])}</td>
+      <td class="num">${fmtPct(c[0])}</td>
+      <td class="num">${fmtPct(a[1])} / ${fmtPct(a[4])} / ${fmtPct(a[2])}</td>
+    </tr>`;
+  }).join('');
+
+  if (D.frozen_test && document.getElementById('frozenTestTbody')) {
+    const fsh = D.frozen_test.splithuf_e75.overall;
+    const frl = D.frozen_test.runlevel_e75.overall;
+    const fe9 = D.frozen_test.runlevel_e90.overall;
+    const fNames = {
+      qybr_m6: 'QYbr (m6, default)',
+      sqxyb_m5: 'SqXyb (m5, 1-sqrt)',
+      qybr_m5: 'QYbr (m5, uncapped)',
+      xyb_m5_ctrl: 'XYB (m5 control)',
+      sqxyb_m2: 'SqXyb (m2 drop-in)',
+      xyb_prod: 'XYB shipped (m2)',
+      ycocg_prod: 'YCoCg (m5)',
+      bt709_m5_ctrl: 'BT.709 YCbCr (m5)',
+    };
+    const fOrder = ['qybr_m6', 'sqxyb_m5', 'qybr_m5', 'xyb_m5_ctrl', 'sqxyb_m2', 'xyb_prod', 'ycocg_prod', 'bt709_m5_ctrl'];
+    const bestSh = Math.min(...fOrder.map(id => fsh[id][0]));
+    const bestRl = Math.min(...fOrder.map(id => frl[id][0]));
+    const bestE9 = Math.min(...fOrder.map(id => fe9[id][0]));
+    const cell = (v, best) => v === best ? `<strong style="color:#2dd4bf">${fmtPct(v)}</strong>` : fmtPct(v);
+    document.getElementById('frozenTestTbody').innerHTML = fOrder.map(id => {
+      const a = fsh[id], b = frl[id], c = fe9[id];
+      const hl = id === 'qybr_m6' ? ' class="win"' : '';
+      return `<tr${hl}>
+        <td><code>${fNames[id] || id}</code></td>
+        <td class="num">${cell(a[0], bestSh)}</td>
+        <td class="num">${cell(b[0], bestRl)}</td>
+        <td class="num">${cell(c[0], bestE9)}</td>
+        <td class="num">${fmtPct(a[1])} / ${fmtPct(a[4])} / ${fmtPct(a[2])} / ${fmtPct(a[5])}</td>
+      </tr>`;
+    }).join('');
+  }
+
+  const u8 = D.prod_speed.u8_arms;
+  const u8Keys = ['u8_xyb_table', 'u8_xyb_power', 'u8_xyb_sqxyb', 'u8_qybr_srgb', 'u8_ycocg'];
+  const rowsHtml = u8Keys.map(k => {
+    const x = u8[k];
+    return `<tr${k === 'u8_qybr_srgb' ? ' class="win"' : ''}>
+      <td>${x.label}</td>
+      <td class="num">${x.bpp.toFixed(3)}</td>
+      <td class="num">${x.zen4_avx512[0]} / ${x.zen4_avx512[1]} Mpx/s</td>
+      <td class="num">${x.zen4_avx2[0]} / ${x.zen4_avx2[1]} Mpx/s</td>
+      <td class="num">${x.m6_neon[0]} / ${x.m6_neon[1]} Mpx/s</td>
+      <td class="num">${x.wasm128_1t.toFixed(1)} Mpx/s (${x.wasm128_ms.toFixed(2)} ms)</td>
+    </tr>`;
+  }).join('');
+  document.getElementById('speedUnifiedTbody').innerHTML = rowsHtml;
+
+  // Gigapixel table & bar chart
+  const gRows = D.prod_speed.gigapixel_webb.rows;
+  const base0 = gRows[0].base_mps;
+  document.getElementById('gigaTbody').innerHTML = gRows.map((r, i) => {
+    const gain = i === 0 ? 'baseline' : `+${((r.base_mps / base0 - 1) * 100).toFixed(0)}%`;
+    return `<tr${i >= 2 ? ' class="win"' : ''}>
+      <td>${r.name}</td>
+      <td class="num">${r.mib.toFixed(2)} MiB</td>
+      <td class="num">${r.ssim2.toFixed(2)} / ${r.ba_p3.toFixed(3)}</td>
+      <td class="num"><strong>${r.base_mps.toFixed(1)} MP/s</strong> (${r.base_ms.toFixed(1)} ms, ${gain})</td>
+      <td class="num">${r.hq_mps.toFixed(1)} MP/s (${r.hq_ms.toFixed(1)} ms)</td>
+      <td class="num">${r.half_mps.toFixed(1)} MP/s (${r.half_ms.toFixed(1)} ms)</td>
+    </tr>`;
+  }).join('');
+
+  const W = 860, H = 205, pL = 245, pR = 95, pT = 28, pB = 26;
+  const pw = W - pL - pR, ph = H - pT - pB, maxM = 430, rH = ph / gRows.length;
+  const cols = ['#60a5fa', '#38bdf8', '#2dd4bf', '#b5d98b'];
+  let sg = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg"><rect width="${W}" height="${H}" rx="6" fill="#0f1412"/>`;
+  sg += `<text x="${pL}" y="18" font-size="12" font-weight="700" fill="#edf2ea">Webb Cosmic Cliffs 1x-base RGBA8 decode (1T V8 WASM, MP/s, higher is faster)</text>`;
+  for (const gx of [0, 100, 200, 300, 400]) {
+    const x = pL + (gx / maxM) * pw;
+    sg += `<line x1="${x}" y1="${pT}" x2="${x}" y2="${pT+ph}" stroke="#233028"/>`;
+    sg += `<text x="${x}" y="${pT+ph+16}" text-anchor="middle" font-size="10.5" fill="#9ca89c">${gx}</text>`;
+  }
+  gRows.forEach((r, i) => {
+    const y = pT + i * rH + 6, bh = rH - 14;
+    const w = (r.base_mps / maxM) * pw;
+    const mult = (r.base_mps / base0).toFixed(2);
+    sg += `<text x="${pL-10}" y="${y+bh/2+4}" text-anchor="end" font-size="11.5" font-weight="${i>=2?700:500}" fill="#edf2ea">${r.name}</text>`;
+    sg += `<rect x="${pL}" y="${y}" width="${w.toFixed(1)}" height="${bh}" rx="4" fill="${cols[i]}"/>`;
+    sg += `<text x="${pL+w+7}" y="${y+bh/2+4}" font-size="11" font-weight="700" fill="${cols[i]}">${r.base_mps.toFixed(1)} MP/s (${mult}&times;)</text>`;
+  });
+  sg += `</svg>`;
+  document.getElementById('gigaWrap').innerHTML = sg;
+}
+
+function drawPaperPareto(archKey) {
+  const u8 = D.prod_speed.u8_arms;
+  const sh = D.validate.splithuf_e75.overall;
+  const xOf = k => archKey === 'zen4' ? u8[k].zen4_avx512[1]
+                 : archKey === 'zen4_avx2' ? u8[k].zen4_avx2[1]
+                 : archKey === 'm6' ? u8[k].m6_neon[1]
+                 : u8[k].wasm128_1t;
+  const titles = {
+    zen4: 'Zen 4 AVX-512 2T (strictly equal 1.889 bpp)',
+    zen4_avx2: 'Zen 4 AVX2 2T (strictly equal 1.889 bpp)',
+    m6: 'Apple M6 NEON 2T (strictly equal 1.889 bpp)',
+    wasm: 'V8 wasm128relaxed 1T (strictly equal 1.889 bpp)',
+  };
+  const pts = [
+    { name: 'QYbr (m5)', x: xOf('u8_qybr_srgb'), y: sh.quad_opp[0], c: '#2dd4bf', r: 9, pareto: true, dx: -14, dy: -14 },
+    { name: 'SqXyb (m5)', x: xOf('u8_xyb_sqxyb'), y: sh.xyb_fast_d15_m5[0], c: '#a78bfa', r: 7.5, pareto: true, dx: 10, dy: 4 },
+    { name: 'SqXyb (m2)', x: xOf('u8_xyb_sqxyb'), y: sh.xyb_fast_d15_m2[0], c: '#c4b5fd', r: 6, pareto: false, dx: 10, dy: 4 },
+    { name: 'XYB (m5 ctrl)', x: xOf('u8_xyb_power'), y: sh.xyb_m5_ctrl[0], c: '#38bdf8', r: 6, pareto: false, dx: 10, dy: -4 },
+    { name: 'XYB shipped (m2)', x: xOf('u8_xyb_power'), y: 0.0, c: '#60a5fa', r: 7, pareto: false, dx: 10, dy: 14 },
+    { name: 'YCoCg (m5)', x: xOf('u8_ycocg'), y: sh.ycocg_prod[0], c: '#f87171', r: 6.5, pareto: true, dx: -10, dy: -12 },
+  ];
+  const W = 860, H = 310, pL = 66, pR = 30, pT = 32, pB = 44;
+  const pw = W - pL - pR, ph = H - pT - pB;
+  const xs = pts.map(p => p.x);
+  const x0 = Math.floor((Math.min(...xs) * 0.88) / 20) * 20;
+  const x1 = Math.ceil((Math.max(...xs) * 1.10) / 20) * 20;
+  const y0 = -2.2, y1 = 6.8;
+  const sx = x => pL + ((x - x0) / (x1 - x0)) * pw;
+  const sy = y => pT + ((y - y0) / (y1 - y0)) * ph;
+  const refX = sx(xOf('u8_xyb_power'));
+
+  let s = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg"><rect width="${W}" height="${H}" rx="6" fill="#0f1412"/>`;
+  s += `<rect x="${refX.toFixed(1)}" y="${pT}" width="${(pL+pw-refX).toFixed(1)}" height="${(sy(0)-pT).toFixed(1)}" fill="rgba(45,212,191,0.08)"/>`;
+  s += `<text x="${pL+pw-8}" y="${pT+15}" text-anchor="end" font-size="11" font-weight="700" fill="#2dd4bf">Faster &amp; smaller than shipped XYB</text>`;
+  s += `<text x="${pL}" y="18" font-size="13" font-weight="700" fill="#edf2ea">${titles[archKey]}</text>`;
+  for (const gy of [-2, -1, 0, 1, 2, 3, 4, 5, 6]) {
+    const y = sy(gy);
+    s += `<line x1="${pL}" y1="${y}" x2="${pL+pw}" y2="${y}" stroke="${gy===0?'#64748b':'#233028'}" stroke-width="${gy===0?1.4:1}" ${gy===0?'stroke-dasharray="5 3"':''}/>`;
+    s += `<text x="${pL-8}" y="${y+3.5}" text-anchor="end" font-size="10.5" fill="#9ca89c">${gy>0?'+':''}${gy}%</text>`;
+  }
+  const step = archKey === 'wasm' ? 25 : 100;
+  for (let gx = Math.ceil(x0 / step) * step; gx <= x1; gx += step) {
+    const x = sx(gx);
+    s += `<line x1="${x}" y1="${pT}" x2="${x}" y2="${pT+ph}" stroke="#1b2621"/>`;
+    s += `<text x="${x}" y="${pT+ph+16}" text-anchor="middle" font-size="10.5" fill="#9ca89c">${gx}</text>`;
+  }
+  const front = pts.filter(p => p.pareto).sort((a, b) => a.x - b.x);
+  s += `<path d="${front.map((p,i)=>`${i===0?'M':'L'}${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(' ')}" fill="none" stroke="#2dd4bf" stroke-width="2" stroke-dasharray="6 4"/>`;
+  for (const p of pts) {
+    const cx = sx(p.x), cy = sy(p.y);
+    const anchor = cx > pL + pw - 160 ? 'end' : 'start';
+    const dx = anchor === 'end' ? -10 : 10;
+    s += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${p.r}" fill="${p.c}" stroke="#0f1412" stroke-width="2"/>`;
+    s += `<text x="${(cx+dx).toFixed(1)}" y="${(cy+p.dy).toFixed(1)}" text-anchor="${anchor}" font-size="11" font-weight="${p.name.startsWith('QYbr')?800:600}" fill="${p.c}">${p.name} (${p.x.toFixed(0)}, ${fmtPct(p.y)})</text>`;
+  }
+  s += `<text x="${pL+pw/2}" y="${H-8}" text-anchor="middle" font-size="11.5" fill="#cbd5e1">Decode Throughput (Mpx/s, higher is faster &rarr;)</text>`;
+  s += `<text x="16" y="${pT+ph/2}" text-anchor="middle" font-size="11.5" fill="#cbd5e1" transform="rotate(-90 16 ${pT+ph/2})">PCHIP Mean5 BD-Rate vs XYB (up = smaller)</text></svg>`;
+  document.getElementById('paretoWrap').innerHTML = s;
+}
+
+function drawPaperSpeedCharts() {
+  const u8 = D.prod_speed.u8_arms;
+  // Left: 1/2/4/8T Scaling at strictly equal 1.889 bpp
+  const W = 430, H = 240, pL = 48, pR = 20, pT = 30, pB = 34;
+  const pw = W - pL - pR, ph = H - pT - pB;
+  const sx = i => pL + (i / 3) * pw;
+  const sy = v => pT + ph - (v / 3.4) * ph;
+  const series = [
+    { name: 'Zen 4 QYbr', c: '#2dd4bf', dash: '', vals: u8.u8_qybr_srgb.zen4_avx512.map(x => x / 1000) },
+    { name: 'M6 QYbr', c: '#5eead4', dash: '5 3', vals: u8.u8_qybr_srgb.m6_neon.map(x => x / 1000) },
+    { name: 'Zen 4 XYB', c: '#60a5fa', dash: '', vals: u8.u8_xyb_power.zen4_avx512.map(x => x / 1000) },
+    { name: 'M6 XYB', c: '#93c5fd', dash: '5 3', vals: u8.u8_xyb_power.m6_neon.map(x => x / 1000) },
+  ];
+  let s = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg"><rect width="${W}" height="${H}" rx="6" fill="#0f1412"/>`;
+  s += `<text x="${W/2}" y="17" text-anchor="middle" font-size="12" font-weight="700" fill="#edf2ea">Multi-Thread Scaling (GPx/s, 1.889 bpp)</text>`;
+  for (const gy of [0, 1, 2, 3]) {
+    const y = sy(gy);
+    s += `<line x1="${pL}" y1="${y}" x2="${pL+pw}" y2="${y}" stroke="#233028"/>`;
+    s += `<text x="${pL-6}" y="${y+3.5}" text-anchor="end" font-size="10" fill="#9ca89c">${gy}.0</text>`;
+  }
+  [1, 2, 4, 8].forEach((t, i) => {
+    s += `<text x="${sx(i)}" y="${pT+ph+15}" text-anchor="middle" font-size="10.5" fill="#cbd5e1">${t}T</text>`;
+  });
+  series.forEach((sr, idx) => {
+    s += `<path d="${sr.vals.map((v,i)=>`${i===0?'M':'L'}${sx(i).toFixed(1)},${sy(v).toFixed(1)}`).join(' ')}" fill="none" stroke="${sr.c}" stroke-width="2.2" ${sr.dash?`stroke-dasharray="${sr.dash}"`:''}/>`;
+    sr.vals.forEach((v, i) => { s += `<circle cx="${sx(i).toFixed(1)}" cy="${sy(v).toFixed(1)}" r="3.4" fill="${sr.c}"/>`; });
+    const ly = sy(sr.vals[3]) + (idx === 1 ? 11 : -6);
+    s += `<text x="${sx(3)-4}" y="${ly.toFixed(1)}" text-anchor="end" font-size="9.5" font-weight="700" fill="${sr.c}">${sr.name}: ${sr.vals[3].toFixed(2)}</text>`;
+  });
+  s += `<text x="${W/2}" y="${H-4}" text-anchor="middle" font-size="10" fill="#9ca89c">Solid = Zen 4 AVX-512, Dashed = Apple M6 NEON</text></svg>`;
+  document.getElementById('scaleWrap').innerHTML = s;
+
+  // Right: U16 & U12 1T throughput comparison (Zen 4 / M6 / Wasm)
+  const items = [
+    { lbl: 'U16 PQ QYbr', z: 571, m: 517, w: 202.8 },
+    { lbl: 'U16 PQ XYB tbl', z: 263, m: 307, w: 107.1 },
+    { lbl: 'U16 sRGB SqXyb', z: 465, m: 405, w: 162.7 },
+    { lbl: 'U12 QYbr', z: 483, m: 480, w: 100.0 },
+    { lbl: 'U12 XYB pow', z: 295, m: 292, w: 69.9 },
+  ];
+  const W2 = 430, H2 = 240, pL2 = 104, pR2 = 44, pT2 = 30, pB2 = 28;
+  const pw2 = W2 - pL2 - pR2, ph2 = H2 - pT2 - pB2, gh = ph2 / items.length, maxV = 620;
+  let s2 = `<svg viewBox="0 0 ${W2} ${H2}" xmlns="http://www.w3.org/2000/svg"><rect width="${W2}" height="${H2}" rx="6" fill="#0f1412"/>`;
+  s2 += `<text x="${W2/2}" y="17" text-anchor="middle" font-size="12" font-weight="700" fill="#edf2ea">High-Depth 1T Decode (Mpx/s)</text>`;
+  items.forEach((it, i) => {
+    const y0 = pT2 + i * gh + 3;
+    s2 += `<text x="${pL2-6}" y="${y0+19}" text-anchor="end" font-size="10" font-weight="600" fill="#edf2ea">${it.lbl}</text>`;
+    [[it.z, '#2dd4bf', 0], [it.m, '#a78bfa', 10], [it.w, '#60a5fa', 20]].forEach(([v, c, dy]) => {
+      const bw = (v / maxV) * pw2;
+      s2 += `<rect x="${pL2}" y="${y0+dy}" width="${bw.toFixed(1)}" height="8" rx="2" fill="${c}"/>`;
+      s2 += `<text x="${pL2+bw+4}" y="${y0+dy+7.5}" font-size="9" fill="${c}">${Math.round(v)}</text>`;
+    });
+  });
+  s2 += `<text x="${W2/2}" y="${H2-5}" text-anchor="middle" font-size="10" fill="#9ca89c"><tspan fill="#2dd4bf">Zen 4</tspan> &middot; <tspan fill="#a78bfa">Apple M6</tspan> &middot; <tspan fill="#60a5fa">V8 Wasm</tspan></text></svg>`;
+  document.getElementById('u16Wrap').innerHTML = s2;
+}
+
+// ---------- EVAL LAB ----------
+function drawEvalPareto() {
+  const xMode = document.getElementById('evalParetoX').value;
+  const setKey = document.getElementById('evalParetoSet').value;
+  const mIdx = +document.getElementById('evalParetoMetric').value;
+  const ds = D.validate[setKey];
+  const u8 = D.prod_speed.u8_arms;
+  const speedOf = arm => {
+    if (arm === 'bt709_m5_ctrl') return null;
+    const k = arm === 'quad_opp' ? 'u8_qybr_srgb'
+            : (arm === 'xyb_fast_d15_m5' || arm === 'xyb_fast_d15_m2' || arm === 'xyb_sq_pure_m2') ? 'u8_xyb_sqxyb'
+            : arm === 'ycocg_prod' ? 'u8_ycocg'
+            : 'u8_xyb_power';
+    const r = u8[k];
+    if (xMode === 'zen4_2t') return r.zen4_avx512[1];
+    if (xMode === 'zen4_avx2_2t') return r.zen4_avx2[1];
+    if (xMode === 'm6_2t') return r.m6_neon[1];
+    return r.wasm128_1t;
+  };
+  const pts = ds.arms.map(arm => ({
+    id: arm, label: armLabel(arm), x: speedOf(arm), y: ds.overall[arm][mIdx],
+    color: armColor(arm), vals: ds.overall[arm]
+  })).filter(p => p.x != null && p.y != null);
+
+  const W = 740, H = 340, pad = { l: 60, r: 28, t: 24, b: 44 };
+  const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+  let xMin = Math.min(...xs), xMax = Math.max(...xs);
+  let yMin = Math.min(...ys, -2.0), yMax = Math.max(...ys, 2.0);
+  const xp = (xMax - xMin) * 0.14 || 20, yp = (yMax - yMin) * 0.14 || 1;
+  xMin = Math.max(0, xMin - xp); xMax += xp; yMin -= yp; yMax += yp;
+  const sx = x => pad.l + ((x - xMin) / (xMax - xMin)) * (W - pad.l - pad.r);
+  const sy = y => pad.t + ((y - yMin) / (yMax - yMin)) * (H - pad.t - pad.b);
+
+  const out = [`<rect width="${W}" height="${H}" rx="6" fill="#0f1412"/>`];
+  for (let i = 0; i <= 5; i++) {
+    const xv = xMin + (i / 5) * (xMax - xMin), yv = yMin + (i / 5) * (yMax - yMin);
+    out.push(svgTag('line', { x1: sx(xv), y1: pad.t, x2: sx(xv), y2: H - pad.b, stroke: '#233028' }));
+    out.push(svgTag('text', { x: sx(xv), y: H - pad.b + 16, fill: '#9ca89c', 'font-size': 11, 'text-anchor': 'middle' }, Math.round(xv)));
+    out.push(svgTag('line', { x1: pad.l, y1: sy(yv), x2: W - pad.r, y2: sy(yv), stroke: '#233028' }));
+    out.push(svgTag('text', { x: pad.l - 8, y: sy(yv) + 4, fill: '#9ca89c', 'font-size': 11, 'text-anchor': 'end' }, (yv >= 0 ? '+' : '') + yv.toFixed(1) + '%'));
+  }
+  if (yMin < 0 && yMax > 0) {
+    out.push(svgTag('line', { x1: pad.l, y1: sy(0), x2: W - pad.r, y2: sy(0), stroke: '#64748b', 'stroke-dasharray': '4 3', 'stroke-width': 1.2 }));
+  }
+  out.push(svgTag('text', { x: W - pad.r - 4, y: pad.t + 14, fill: '#2dd4bf', 'font-size': 10.5, 'text-anchor': 'end' }, '↗ FASTER & SMALLER (BETTER)'));
+  out.push(svgTag('text', { x: (pad.l + W - pad.r) / 2, y: H - 6, fill: '#cbd5e1', 'font-size': 11.5, 'text-anchor': 'middle' }, document.getElementById('evalParetoX').selectedOptions[0].text));
+  out.push(svgTag('text', { x: 15, y: (pad.t + H - pad.b) / 2, fill: '#cbd5e1', 'font-size': 11.5, 'text-anchor': 'middle', transform: `rotate(-90 15 ${(pad.t+H-pad.b)/2})` }, 'PCHIP BD-Rate vs XYB (up = smaller)'));
+
+  pts.forEach((p, idx) => {
+    const cx = sx(p.x), cy = sy(p.y), big = p.id === 'quad_opp' || p.id === 'xyb_prod';
+    out.push(svgTag('circle', { cx: cx.toFixed(1), cy: cy.toFixed(1), r: big ? 8 : 6, fill: p.color, stroke: '#0f1412', 'stroke-width': 2, 'data-idx': idx, style: 'cursor:pointer' }));
+    const anchor = cx > W - 160 ? 'end' : 'start';
+    const dx = anchor === 'end' ? -10 : 10;
+    const dy = (idx % 2 === 0 ? -10 : 15);
+    out.push(svgTag('text', { x: (cx + dx).toFixed(1), y: (cy + dy).toFixed(1), fill: p.color, 'font-size': 10.5, 'font-weight': big ? 700 : 500, 'text-anchor': anchor }, p.label));
+  });
+  const box = document.getElementById('evalParetoSvg');
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${out.join('')}</svg>`;
+  box.querySelectorAll('circle').forEach(c => {
+    const show = () => {
+      const p = pts[+c.dataset.idx], v = p.vals;
+      document.getElementById('evalParetoTip').innerHTML =
+        `<strong style="color:${p.color}">${p.label}</strong> &middot; <strong>${p.x.toFixed(1)} Mpx/s</strong> &middot; Mean5: <strong>${fmtPct(v[0])}</strong> &middot; SSIM2: ${fmtPct(v[1])} &middot; BA_max: ${fmtPct(v[2])} &middot; BA_p3: ${fmtPct(v[3])} &middot; ZensimA: ${fmtPct(v[4])} &middot; CVVDP: ${fmtPct(v[5])}`;
+    };
+    c.addEventListener('mouseenter', show);
+    c.addEventListener('click', show);
+  });
+}
+
+function drawTrainTable() {
+  const sh = D.train_screen.sh || {};
+  const rl = D.train_screen.rl || {};
+  const rows = Object.entries(sh).sort((a, b) => a[1][0] - b[1][0]).map(([arm, v]) => {
+    const rv = rl[arm] || [];
+    return `<tr${arm.includes('quad_opp') ? ' class="win"' : ''}><td><code>${arm}</code></td><td class="num">${fmtPct(v[0])}</td><td class="num">${fmtPct(rv[0])}</td><td class="num">${fmtPct(v[1])}</td><td class="num">${fmtPct(v[2])}</td></tr>`;
+  }).join('');
+  document.getElementById('trainScreenWrap').innerHTML = `<table><thead><tr><th>Phase-1 TRAIN Candidate (n=18)</th><th class="num">SH Mean5</th><th class="num">RL Mean5</th><th class="num">SH SSIM2</th><th class="num">SH BA_max</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+function initValidateEval() {
+  const modeSel = document.getElementById('rdMode');
+  const names = {
+    splithuf_e75: 'SplitHuf e7.5 (Fast, n=27)',
+    runlevel_e75: 'RunLevel e7.5 (Compact, n=27)',
+    runlevel_e90: 'RunLevel e9.0 Trellis (n=6)',
+    splithuf_aq05: 'SplitHuf AQ=0.5 (n=6)',
+  };
+  modeSel.innerHTML = Object.keys(D.validate).map(k => `<option value="${k}">${names[k] || k}</option>`).join('');
+  const refreshMode = () => {
+    const ds = D.validate[modeSel.value];
+    const scopeSel = document.getElementById('rdScope');
+    let opts = `<option value="ALL">All Images (n=${ds.n_imgs})</option>`;
+    for (const [b, cnt] of Object.entries(ds.buckets)) opts += `<option value="${b}">Bucket: ${b} (n=${cnt})</option>`;
+    scopeSel.innerHTML = opts;
+    const outArm = document.getElementById('outArm');
+    const prev = outArm.value;
+    outArm.innerHTML = ds.arms.filter(a => a !== 'xyb_prod').map(a => `<option value="${a}">${armLabel(a)}</option>`).join('');
+    outArm.value = ds.arms.includes(prev) ? prev : 'quad_opp';
+    drawRd(); drawOutliers(); drawFactAndBuckets();
+  };
+  modeSel.addEventListener('change', refreshMode);
+  document.getElementById('rdScope').addEventListener('change', drawRd);
+  document.getElementById('rdMetric').addEventListener('change', drawRd);
+  document.getElementById('outArm').addEventListener('change', drawOutliers);
+  document.getElementById('outMetric').addEventListener('change', drawOutliers);
+  refreshMode();
+}
+
+function drawRd() {
+  const ds = D.validate[document.getElementById('rdMode').value];
+  const scope = document.getElementById('rdScope').value;
+  const mIdx = +document.getElementById('rdMetric').value; // [q, bpp, ssim2, ba_max, ba_p3, zensim, cvvdp]
+  const curves = ds.curves[scope];
+  const showArms = ds.arms.filter(a => a !== 'xyb_sq_pure_m2');
+  document.getElementById('rdLegend').innerHTML = showArms.map(a =>
+    `<span class="leg-item"><span class="sw" style="background:${armColor(a)}"></span>${armLabel(a)}</span>`
+  ).join('');
+  const allPts = showArms.flatMap(a => curves[a] || []);
+  const W = 720, H = 310, pad = { l: 54, r: 22, t: 18, b: 40 };
+  let xMin = Math.min(...allPts.map(p => p[1])), xMax = Math.max(...allPts.map(p => p[1]));
+  let yMin = Math.min(...allPts.map(p => p[mIdx])), yMax = Math.max(...allPts.map(p => p[mIdx]));
+  const xp = (xMax - xMin) * 0.06 || 0.1, yp = (yMax - yMin) * 0.08 || 0.5;
+  xMin = Math.max(0, xMin - xp); xMax += xp; yMin -= yp; yMax += yp;
+  const sx = x => pad.l + ((x - xMin) / (xMax - xMin)) * (W - pad.l - pad.r);
+  const sy = y => H - pad.b - ((y - yMin) / (yMax - yMin)) * (H - pad.t - pad.b);
+  const out = [`<rect width="${W}" height="${H}" rx="6" fill="#0f1412"/>`];
+  for (let i = 0; i <= 5; i++) {
+    const xv = xMin + (i / 5) * (xMax - xMin), yv = yMin + (i / 5) * (yMax - yMin);
+    out.push(svgTag('line', { x1: sx(xv), y1: pad.t, x2: sx(xv), y2: H - pad.b, stroke: '#233028' }));
+    out.push(svgTag('text', { x: sx(xv), y: H - pad.b + 15, fill: '#9ca89c', 'font-size': 11, 'text-anchor': 'middle' }, xv.toFixed(2)));
+    out.push(svgTag('line', { x1: pad.l, y1: sy(yv), x2: W - pad.r, y2: sy(yv), stroke: '#233028' }));
+    out.push(svgTag('text', { x: pad.l - 7, y: sy(yv) + 4, fill: '#9ca89c', 'font-size': 11, 'text-anchor': 'end' }, yv.toFixed(mIdx === 6 ? 2 : 1)));
+  }
+  out.push(svgTag('text', { x: (pad.l + W - pad.r) / 2, y: H - 5, fill: '#cbd5e1', 'font-size': 11, 'text-anchor': 'middle' }, 'Bits per pixel (bpp)'));
+  showArms.forEach(arm => {
+    const pts = (curves[arm] || []).slice().sort((a, b) => a[1] - b[1]);
+    if (pts.length < 2) return;
+    const bold = arm === 'quad_opp' || arm === 'xyb_prod';
+    out.push(svgTag('path', { d: pts.map((p, i) => `${i===0?'M':'L'}${sx(p[1]).toFixed(1)},${sy(p[mIdx]).toFixed(1)}`).join(' '), fill: 'none', stroke: armColor(arm), 'stroke-width': bold ? 2.6 : 1.7, 'stroke-dasharray': arm === 'xyb_prod' ? '5 3' : '' }));
+    pts.forEach(p => out.push(svgTag('circle', { cx: sx(p[1]).toFixed(1), cy: sy(p[mIdx]).toFixed(1), r: bold ? 3.5 : 2.5, fill: armColor(arm) })));
+  });
+  document.getElementById('rdSvg').innerHTML = `<svg viewBox="0 0 ${W} ${H}">${out.join('')}</svg>`;
+}
+
+function drawOutliers() {
+  const ds = D.validate[document.getElementById('rdMode').value];
+  const arm = document.getElementById('outArm').value;
+  const mIdx = +document.getElementById('outMetric').value;
+  const rows = Object.entries(ds.per_image[arm] || {})
+    .map(([img, v]) => ({ img, bkt: ds.img_buckets[img] || '', val: v[mIdx] }))
+    .filter(r => r.val != null).sort((a, b) => a.val - b.val);
+  const W = 500, rowH = 16, pad = { l: 108, r: 46, t: 14, b: 22 };
+  const H = pad.t + pad.b + rows.length * rowH;
+  const maxAbs = Math.max(5, ...rows.map(r => Math.abs(r.val)));
+  const sx = v => pad.l + ((v + maxAbs) / (2 * maxAbs)) * (W - pad.l - pad.r);
+  const x0 = sx(0);
+  const out = [`<rect width="${W}" height="${H}" rx="6" fill="#0f1412"/>`, svgTag('line', { x1: x0, y1: pad.t, x2: x0, y2: H - pad.b, stroke: '#64748b', 'stroke-width': 1.2 })];
+  rows.forEach((r, i) => {
+    const y = pad.t + i * rowH, x = sx(r.val), col = r.val <= 0 ? '#2dd4bf' : '#f87171';
+    out.push(svgTag('text', { x: pad.l - 6, y: y + 11, fill: '#cbd5e1', 'font-size': 10, 'text-anchor': 'end' }, `${r.bkt.slice(0, 5)}:${r.img}`));
+    out.push(svgTag('rect', { x: Math.min(x0, x).toFixed(1), y: y + 2, width: Math.max(1.5, Math.abs(x - x0)).toFixed(1), height: rowH - 4, fill: col, rx: 2 }));
+    out.push(svgTag('text', { x: (r.val >= 0 ? x + 4 : x - 4).toFixed(1), y: y + 11, fill: col, 'font-size': 9.5, 'text-anchor': r.val >= 0 ? 'start' : 'end' }, (r.val >= 0 ? '+' : '') + r.val.toFixed(1) + '%'));
+  });
+  document.getElementById('outlierSvg').innerHTML = `<svg viewBox="0 0 ${W} ${H}">${out.join('')}</svg>`;
+}
+
+function drawFactAndBuckets() {
+  const mode = document.getElementById('rdMode').value;
+  const ds = D.validate[mode];
+  const f = D.factorization[mode] || D.factorization.splithuf_e75;
+  const fmtC = v => v == null ? '—' : `<span class="${v <= 0 ? 'good' : (v > 2 ? 'bad' : 'warn')}">${fmtPct(v)}</span>`;
+  document.getElementById('factTable').innerHTML = `<table><thead><tr><th>Equal Matrix 5 Comparison</th><th class="num">Mean5</th><th class="num">BA_max</th></tr></thead><tbody>
+    <tr><td>QYbr vs XYB (m5)</td><td class="num">${fmtC(f.vs_xyb_m5.mean5)}</td><td class="num">${fmtC(f.vs_xyb_m5.ba_max)}</td></tr>
+    <tr><td>QYbr vs BT.709 (m5)</td><td class="num">${fmtC(f.vs_bt709_m5.mean5)}</td><td class="num">${fmtC(f.vs_bt709_m5.ba_max)}</td></tr>
+  </tbody></table>`;
+  let bRows = '';
+  for (const [bkt, arms] of Object.entries(ds.per_bucket)) {
+    const qv = arms.quad_opp || [], xv = arms.xyb_fast_d15_m2 || [];
+    bRows += `<tr><td>${bkt} (n=${ds.buckets[bkt]})</td><td class="num">${fmtC(qv[0])} (${fmtC(qv[2])})</td><td class="num">${fmtC(xv[0])}</td></tr>`;
+  }
+  document.getElementById('bucketTable').innerHTML = `<table><thead><tr><th>Bucket</th><th class="num">QYbr (BA_max)</th><th class="num">SqXyb m2</th></tr></thead><tbody>${bRows}</tbody></table>`;
+}
+
+function drawCL() {
+  const yTargetU8 = +document.getElementById('clY').value;
+  document.getElementById('clYVal').textContent = yTargetU8;
+  const prim = document.getElementById('clPrim').value;
+  const [wr, wg, wb] = prim === 'p3' ? [0.22897, 0.69174, 0.07929] : [0.2126, 0.7152, 0.0722];
+  const [k0, k2] = prim === 'p3' ? [0.463, 0.288] : [0.447567, 0.265320];
+  const yLinTarget = srgbEotf(yTargetU8 / 255), N = 160;
+  const cvs = ['cvOrig', 'cvYcocg', 'cvBt709', 'cvQuad'].map(id => document.getElementById(id).getContext('2d'));
+  const imgs = cvs.map(ctx => ctx.createImageData(N, N));
+  let sq = [0, 0, 0], mx = [0, 0, 0], cnt = 0;
+  for (let py = 0; py < N; py++) {
+    const lr = py / (N - 1);
+    for (let px = 0; px < N; px++) {
+      const lb = px / (N - 1);
+      const lg = (yLinTarget - wr * lr - wb * lb) / wg;
+      const idx = (py * N + px) * 4;
+      if (lg < 0 || lg > 1) {
+        for (let k = 0; k < 4; k++) { imgs[k].data[idx]=15; imgs[k].data[idx+1]=20; imgs[k].data[idx+2]=18; imgs[k].data[idx+3]=255; }
+        continue;
+      }
+      const r = srgbOetf(lr), g = srgbOetf(lg), b = srgbOetf(lb);
+      const yYcocg = (0.25 * r + 0.5 * g + 0.25 * b) * 255;
+      const sg = wr * r + wg * g + wb * b;
+      const yBt709 = sg * 255;
+      const rg = r - g, by = b - sg;
+      const q = k0 * rg * rg + k2 * by * by;
+      const yQuad = ((sg + q) / (1 + 0.9 * q)) * 255;
+      imgs[0].data[idx]=r*255; imgs[0].data[idx+1]=g*255; imgs[0].data[idx+2]=b*255; imgs[0].data[idx+3]=255;
+      const errs = [Math.abs(yYcocg - yTargetU8), Math.abs(yBt709 - yTargetU8), Math.abs(yQuad - yTargetU8)];
+      for (let k = 0; k < 3; k++) {
+        sq[k] += errs[k] * errs[k];
+        if (errs[k] > mx[k]) mx[k] = errs[k];
+        const mc = magma(errs[k] / 60);
+        imgs[k+1].data[idx]=mc[0]; imgs[k+1].data[idx+1]=mc[1]; imgs[k+1].data[idx+2]=mc[2]; imgs[k+1].data[idx+3]=255;
+      }
+      cnt++;
+    }
+  }
+  cvs.forEach((ctx, i) => ctx.putImageData(imgs[i], 0, 0));
+  const f = i => cnt ? `RMSE ${Math.sqrt(sq[i]/cnt).toFixed(1)} · Max ${mx[i].toFixed(1)} U8` : '—';
+  document.getElementById('clStatYcocg').textContent = f(0);
+  document.getElementById('clStatBt709').textContent = f(1);
+  document.getElementById('clStatQuad').textContent = f(2);
+}
+
+function drawSim() {
+  const atten = +document.getElementById('simAtten').value / 100;
+  document.getElementById('simAttenVal').textContent = Math.round(atten * 100) + '%';
+  const cv = document.getElementById('cvSim'), ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  ctx.fillStyle = '#0f1412'; ctx.fillRect(0, 0, W, H);
+  const rows = [
+    { name: 'True Linear (exact CL)', mode: 'orig' },
+    { name: 'YCoCg (chroma lost)', mode: 'ycocg' },
+    { name: 'BT.709 (chroma lost)', mode: 'bt709' },
+    { name: 'QYbr (0-sqrt CL)', mode: 'quad' },
+  ];
+  const padL = 162, bw = W - padL - 10, rh = 34, yStrip = 10, gap = 8;
+  ctx.fillStyle = '#9ca89c'; ctx.font = '10.5px monospace';
+  ctx.fillText('Pure Red (chroma loss)', padL + 4, 13);
+  ctx.fillText('Red|Cyan Edge (chroma blur)', padL + bw * 0.34, 13);
+  ctx.fillText('Isolum Cyan (chroma loss)', padL + bw * 0.69, 13);
+  const cyanG = srgbOetf(0.2126 / 0.7874), yRef = srgbOetf(0.2126) * 255, maxErrs = {};
+  rows.forEach((row, ri) => {
+    const y0 = 20 + ri * (rh + yStrip + gap);
+    ctx.fillStyle = '#edf2ea'; ctx.font = '11.5px system-ui, sans-serif';
+    ctx.fillText(row.name, 8, y0 + 21);
+    ctx.fillStyle = '#9ca89c'; ctx.font = '9.5px monospace';
+    ctx.fillText('true Y_lin ↓', 8, y0 + rh + 8);
+    let worst = 0;
+    for (let x = 0; x < bw; x++) {
+      const u = x / (bw - 1);
+      if ((u > 0.32 && u < 0.34) || (u > 0.66 && u < 0.68)) continue;
+      let r0, g0, b0, keep;
+      if (u <= 0.32) { r0=1; g0=0; b0=0; keep=1-atten; }
+      else if (u >= 0.68) { r0=0; g0=cyanG; b0=cyanG; keep=1-atten; }
+      else {
+        const d = (u - 0.50) / 0.16, isRed = d < 0;
+        r0 = isRed ? 1 : 0; g0 = isRed ? 0 : cyanG; b0 = g0;
+        const sigma = 0.04 + 0.55 * atten;
+        keep = 1 - atten * Math.exp(-(d * d) / (sigma * sigma));
+      }
+      let r = r0, g = g0, b = b0;
+      if (row.mode === 'orig') {
+        const yL = 0.2126;
+        r = srgbOetf(yL + (srgbEotf(r0) - yL) * keep);
+        g = srgbOetf(yL + (srgbEotf(g0) - yL) * keep);
+        b = srgbOetf(yL + (srgbEotf(b0) - yL) * keep);
+      } else if (row.mode === 'ycocg') {
+        const co = (r0 - b0) * keep, t0 = b0 + 0.5 * (r0 - b0), cg = (g0 - t0) * keep, y = t0 + 0.5 * (g0 - t0), tmp = y - 0.5 * cg;
+        g = y + 0.5 * cg; b = tmp - 0.5 * co; r = tmp + 0.5 * co;
+      } else if (row.mode === 'bt709') {
+        const y = 0.2126 * r0 + 0.7152 * g0 + 0.0722 * b0, cr = (r0 - y) * keep, cb = (b0 - y) * keep;
+        r = y + cr; b = y + cb; g = y - 0.2972595 * cr - 0.10095078 * cb;
+      } else {
+        const sg = 0.2126 * r0 + 0.7152 * g0 + 0.0722 * b0, rg0 = r0 - g0, by0 = b0 - sg;
+        const q0 = 0.447567 * rg0 * rg0 + 0.265320 * by0 * by0, s_cl = (sg + q0) / (1 + 0.9 * q0);
+        const rg = rg0 * keep, by = by0 * keep, q = 0.447567 * rg * rg + 0.265320 * by * by;
+        const s_gam = s_cl - q * (1 - 0.9 * s_cl);
+        b = s_gam + by; g = s_gam - 0.22914636 * rg - 0.07781849 * by; r = g + rg;
+      }
+      r = Math.max(0, Math.min(1, r)); g = Math.max(0, Math.min(1, g)); b = Math.max(0, Math.min(1, b));
+      const yRes = srgbOetf(0.2126 * srgbEotf(r) + 0.7152 * srgbEotf(g) + 0.0722 * srgbEotf(b)) * 255;
+      worst = Math.max(worst, Math.abs(yRes - yRef));
+      ctx.fillStyle = `rgb(${Math.round(r*255)},${Math.round(g*255)},${Math.round(b*255)})`;
+      ctx.fillRect(padL + x, y0, 1, rh);
+      const yg = Math.round(yRes);
+      ctx.fillStyle = `rgb(${yg},${yg},${yg})`;
+      ctx.fillRect(padL + x, y0 + rh + 1, 1, yStrip - 1);
+    }
+    maxErrs[row.mode] = worst;
+  });
+  document.getElementById('simStats').innerHTML =
+    `Max luminance drop (true Y = ${yRef.toFixed(0)} U8) &mdash; YCoCg: <strong class="bad">-${maxErrs.ycocg.toFixed(1)} U8</strong> &middot; BT.709: <strong class="warn">-${maxErrs.bt709.toFixed(1)} U8</strong> &middot; QYbr: <strong class="good">${maxErrs.quad.toFixed(1)} U8</strong>`;
+}
+
+function initStressAndDrift() {
+  const rows = D.stress.map(c => {
+    const x = c.arms.xyb_prod, q = c.arms.quad_opp, y = c.arms.ycocg_prod;
+    return `<tr>
+      <td><strong>${c.title.replace('synth:', '')}</strong><div style="font-size:11px;color:var(--muted)">${c.role.replace('Synthetic: ', '')}</div></td>
+      <td class="num">XYB: BA ${x.ba_max.toFixed(2)} &middot; S2 ${x.ssim2.toFixed(1)}<br>YCoCg: <span class="bad">BA ${y.ba_max.toFixed(2)}</span> &middot; S2 ${y.ssim2.toFixed(1)}</td>
+      <td class="num"><strong class="${q.ba_max <= x.ba_max + 0.2 ? 'good' : 'warn'}">QYbr: BA ${q.ba_max.toFixed(2)}</strong><br>S2 ${q.ssim2.toFixed(1)} &middot; &Delta;Y ${q.luma_rmse_u8.toFixed(2)}</td>
+    </tr>`;
+  }).join('');
+  document.getElementById('stressTable').innerHTML = `<table><thead><tr><th>Synthetic Stress Pattern</th><th class="num">XYB vs YCoCg</th><th class="num">QYbr</th></tr></thead><tbody>${rows}</tbody></table>`;
+
+  const sel = document.getElementById('driftImg');
+  sel.innerHTML = D.drift_10gen.map((d, i) => `<option value="${i}">${d.title}</option>`).join('');
+  sel.addEventListener('change', drawDrift);
+  document.getElementById('driftMetric').addEventListener('change', drawDrift);
+  drawDrift();
+}
+
+function drawDrift() {
+  const d = D.drift_10gen[+document.getElementById('driftImg').value];
+  const mIdx = +document.getElementById('driftMetric').value; // [gen, ssim2, ba_max, drift]
+  const arms = ['xyb_prod', 'quad_opp', 'xyb_fast_d15_m2', 'xyb_sq_pure_m2', 'ycocg_prod'];
+  document.getElementById('driftLegend').innerHTML = arms.map(a => `<span class="leg-item"><span class="sw" style="background:${armColor(a)}"></span>${armLabel(a)}</span>`).join('');
+  const vals = arms.flatMap(a => d.arms[a].map(g => g[mIdx]));
+  let yMin = Math.min(...vals), yMax = Math.max(...vals);
+  const yp = (yMax - yMin) * 0.12 || 0.2; yMin -= yp; yMax += yp;
+  const W = 680, H = 260, pad = { l: 54, r: 18, t: 16, b: 34 };
+  const sx = g => pad.l + ((g - 1) / 9) * (W - pad.l - pad.r);
+  const sy = v => H - pad.b - ((v - yMin) / (yMax - yMin)) * (H - pad.t - pad.b);
+  const out = [`<rect width="${W}" height="${H}" rx="6" fill="#0f1412"/>`];
+  for (let g = 1; g <= 10; g++) {
+    out.push(svgTag('line', { x1: sx(g), y1: pad.t, x2: sx(g), y2: H - pad.b, stroke: '#233028' }));
+    out.push(svgTag('text', { x: sx(g), y: H - pad.b + 15, fill: '#9ca89c', 'font-size': 11, 'text-anchor': 'middle' }, 'G' + g));
+  }
+  for (let i = 0; i <= 4; i++) {
+    const v = yMin + (i / 4) * (yMax - yMin);
+    out.push(svgTag('line', { x1: pad.l, y1: sy(v), x2: W - pad.r, y2: sy(v), stroke: '#233028' }));
+    out.push(svgTag('text', { x: pad.l - 7, y: sy(v) + 4, fill: '#9ca89c', 'font-size': 11, 'text-anchor': 'end' }, v.toFixed(mIdx === 1 ? 1 : 2)));
+  }
+  arms.forEach(a => {
+    const gs = d.arms[a];
+    out.push(svgTag('path', { d: gs.map((g, i) => `${i===0?'M':'L'}${sx(g[0]).toFixed(1)},${sy(g[mIdx]).toFixed(1)}`).join(' '), fill: 'none', stroke: armColor(a), 'stroke-width': (a === 'quad_opp' || a === 'xyb_prod') ? 2.5 : 1.7 }));
+  });
+  document.getElementById('driftSvg').innerHTML = `<svg viewBox="0 0 ${W} ${H}">${out.join('')}</svg>`;
+  document.getElementById('driftTable').innerHTML = `<table><thead><tr><th>Model</th><th class="num">SSIM2 G1&rarr;G10</th><th class="num">Luma Drift G1&rarr;G10</th></tr></thead><tbody>${arms.map(a => {
+    const gs = d.arms[a];
+    return `<tr${a==='quad_opp'?' class="win"':''}><td style="color:${armColor(a)}">${armLabel(a)}</td><td class="num">${gs[0][1].toFixed(1)} &rarr; ${gs[9][1].toFixed(1)}</td><td class="num">${gs[0][3]>=0?'+':''}${gs[0][3].toFixed(2)} &rarr; ${gs[9][3]>=0?'+':''}${gs[9][3].toFixed(2)} U8</td></tr>`;
+  }).join('')}</tbody></table>`;
+}
+
+function drawFullSpeedTable() {
+  const u8 = D.prod_speed.u8_arms;
+  const u8Keys = ['u8_xyb_table', 'u8_xyb_power', 'u8_xyb_sqxyb', 'u8_qybr_srgb', 'u8_ycocg'];
+  document.getElementById('evalU8SpeedTable').innerHTML = `<table><thead><tr>
+    <th>U8 Arm (1.889&nbsp;bpp)</th><th class="num">Zen 4 AVX-512 (1/2/4/8T)</th>
+    <th class="num">Zen 4 AVX2 (1/2/4/8T)</th><th class="num">Apple M6 NEON (1/2/4/8T)</th><th class="num">V8 Wasm 1T</th>
+  </tr></thead><tbody>${u8Keys.map(k => {
+    const x = u8[k];
+    return `<tr${k === 'u8_qybr_srgb' ? ' class="win"' : ''}>
+      <td>${x.label}</td>
+      <td class="num">${x.zen4_avx512.join(' / ')}</td>
+      <td class="num">${x.zen4_avx2.join(' / ')}</td>
+      <td class="num">${x.m6_neon.join(' / ')}</td>
+      <td class="num">${x.wasm128_1t.toFixed(1)} (${x.wasm128_ms.toFixed(2)} ms)</td>
+    </tr>`;
+  }).join('')}</tbody></table>`;
+
+  const rows = D.prod_speed.u16_u12_arms.map(r => `<tr${r.name.includes('QYbr') ? ' class="win"' : ''}>
+    <td>${r.name}</td><td class="num">${r.bpp.toFixed(3)}</td>
+    <td class="num">${r.zen4_1t} / ${r.zen4_2t}</td>
+    <td class="num">${r.m6_1t} / ${r.m6_2t}</td>
+    <td class="num">${r.wasm_1t.toFixed(1)} (${r.wasm_ms.toFixed(2)} ms)</td>
+  </tr>`).join('');
+  document.getElementById('fullSpeedTable').innerHTML = `<table><thead><tr>
+    <th>High-Bit-Depth Arm (2.79&nbsp;MP)</th><th class="num">bpp</th>
+    <th class="num">Zen 4 AVX-512 (1T / 2T)</th><th class="num">Apple M6 NEON (1T / 2T)</th><th class="num">V8 Wasm 1T</th>
+  </tr></thead><tbody>${rows}</tbody></table>`;
+
+  const gRows = D.prod_speed.gigapixel_webb.rows;
+  const base0 = gRows[0].base_mps;
+  document.getElementById('evalGigaTable').innerHTML = `<table><thead><tr>
+    <th>Cosmic Cliffs Pyramid</th><th class="num">Size</th><th class="num">SSIM2 / BA_p3</th>
+    <th class="num">1&times;-base</th><th class="num">1&times;-HQ</th><th class="num">&frac12; level</th>
+  </tr></thead><tbody>${gRows.map((r, i) => {
+    const gain = i === 0 ? 'base' : `+${((r.base_mps / base0 - 1) * 100).toFixed(0)}%`;
+    return `<tr${i >= 2 ? ' class="win"' : ''}>
+      <td>${r.name}</td><td class="num">${r.mib.toFixed(2)} MiB</td>
+      <td class="num">${r.ssim2.toFixed(2)} / ${r.ba_p3.toFixed(3)}</td>
+      <td class="num"><strong>${r.base_mps.toFixed(1)} MP/s</strong> (${r.base_ms.toFixed(1)} ms, ${gain})</td>
+      <td class="num">${r.hq_mps.toFixed(1)} MP/s (${r.hq_ms.toFixed(1)} ms)</td>
+      <td class="num">${r.half_mps.toFixed(1)} MP/s (${r.half_ms.toFixed(1)} ms)</td>
+    </tr>`;
+  }).join('')}</tbody></table>`;
+}
+
+// ---------- TAB NAVIGATION & BOOT ----------
+document.querySelectorAll('[data-main-tab]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const target = btn.dataset.mainTab;
+    document.querySelectorAll('[data-main-tab]').forEach(b => {
+      const on = b.dataset.mainTab === target;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    document.querySelectorAll('.main-view').forEach(v => v.classList.toggle('active', v.id === 'view-' + target));
+  });
+});
+document.querySelectorAll('[data-eval-tab]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const target = btn.dataset.evalTab;
+    document.querySelectorAll('[data-eval-tab]').forEach(b => b.classList.toggle('active', b.dataset.evalTab === target));
+    document.querySelectorAll('.eval-panel').forEach(p => p.classList.toggle('active', p.id === 'eval-' + target));
+  });
+});
+
+fetch('./qybr-data.json')
+  .then(r => r.json())
+  .then(data => {
+    D = data;
+    drawPipeline();
+    drawSurface();
+    drawSweeps();
+    drawDarkening(100);
+    drawCicp();
+    drawPaperTables();
+    drawPaperPareto('zen4');
+    drawPaperSpeedCharts();
+
+    const slider = document.getElementById('attenSlider');
+    const valLbl = document.getElementById('attenVal');
+    const updateAtten = v => {
+      slider.value = v; valLbl.textContent = v + '%';
+      document.querySelectorAll('[data-atten]').forEach(b => b.classList.toggle('active', +b.dataset.atten === +v));
+      drawDarkening(+v);
+    };
+    slider.addEventListener('input', () => updateAtten(slider.value));
+    document.querySelectorAll('[data-atten]').forEach(b => b.addEventListener('click', () => updateAtten(b.dataset.atten)));
+    document.querySelectorAll('[data-arch]').forEach(b => b.addEventListener('click', () => {
+      document.querySelectorAll('[data-arch]').forEach(x => x.classList.remove('active'));
+      b.classList.add('active');
+      drawPaperPareto(b.dataset.arch);
+    }));
+
+    // Eval Lab init
+    ['evalParetoX', 'evalParetoSet', 'evalParetoMetric'].forEach(id => document.getElementById(id).addEventListener('change', drawEvalPareto));
+    document.getElementById('clY').addEventListener('input', drawCL);
+    document.getElementById('clPrim').addEventListener('change', drawCL);
+    document.getElementById('simAtten').addEventListener('input', drawSim);
+    drawEvalPareto();
+    drawTrainTable();
+    initValidateEval();
+    drawCL();
+    drawSim();
+    initStressAndDrift();
+    drawFullSpeedTable();
+  });
+</script>
+</body>
+</html>

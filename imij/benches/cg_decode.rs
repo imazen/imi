@@ -105,13 +105,13 @@ fn input_compact(w: u32, h: u32, q: f32, color: LossyColor) -> Input {
 #[bench::xyb_q85(input(512, 384, Some((85.0, LossyColor::Xyb))))]
 #[bench::xyb_q95(input(512, 384, Some((95.0, LossyColor::Xyb))))]
 #[bench::xyb_q85_shuf(input_ent(512, 384, Some((85.0, LossyColor::Xyb, LossyEntropy::SplitHuf))))]
-#[bench::ycocg_q85(input(512, 384, Some((85.0, LossyColor::YCoCg))))]
+#[bench::ycocg_q85(input(512, 384, Some((85.0, LossyColor::QYbr))))]
 #[bench::lossless(input(512, 384, None))]
 #[bench::xyb_q85_64(input(64, 64, Some((85.0, LossyColor::Xyb))))]
 #[bench::lossless_64(input(64, 64, None))]
 #[bench::sb_xyb_q50(input_compact(512, 384, 50.0, LossyColor::Xyb))]
 #[bench::sb_xyb_q85(input_compact(512, 384, 85.0, LossyColor::Xyb))]
-#[bench::sb_ycocg_q50(input_compact(512, 384, 50.0, LossyColor::YCoCg))]
+#[bench::sb_ycocg_q50(input_compact(512, 384, 50.0, LossyColor::QYbr))]
 fn decode(i: Input) -> Vec<u8> {
     let Input { enc, rb, mut out } = i;
     imij::decode_into_threads(black_box(&enc), &mut out, rb, 1).unwrap();

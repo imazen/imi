@@ -41,9 +41,8 @@ simpler decoders.
 | 4 | `near_lossless` | a lossless payload carries bounds | lossless head record 19 (2.6) |
 | 5 | `float_shift` | a coded channel uses map mode 8 | that map mode (2.1) |
 | 6 | `mixed_pages` | `aNIM` kind 3 | the kind-3 page grammar (1.3) |
-| 7 | `dequant_presets` | the lossy matrix id is 3, 4 or 5 | those matrix ids (2.8) |
+| 7 | `dequant_presets` | the lossy matrix id is 3, 4, 5 or 6 | those matrix ids (2.8) |
 | 8 | `explicit_tables` | the lossy matrix id is 63 | that id and lossy head record 13 |
-| 10 | `color_transform` | the lossy payload has a color transform | lossy head record 17 |
 | 11 | `offset_map` | a coded channel uses map mode 7 | that map mode (32- and 64-bit samples only) |
 | 12 | `superblocks` | the lossy payload uses superblocks | partition settings and merged block reconstruction (2.9) |
 | 13 | `bilevel` | a lossless payload has bilevel stripes | lossless head record 25 and stripe layout bytes 0x81 and 0x82 (2.10) |
@@ -102,17 +101,17 @@ simpler decoders.
   length limit (1.0), so ids never run out. `samples_32` and `lossy` sit in
   a mask only for lossy files above quality 100 and for documents with
   frames or pages.
-* Lossy 0.4: features 7, 8, and 10 are implemented (matrix presets 3, 4 and 5
-  with matrix 5's normative procedure in 2.8.1, explicit tables, and the color
-  transform). Feature bit 9 (`recon_bias`) and lossy head record 15 were
-  retired pre-freeze and fail closed with `Unsupported`. The reference encoder's
-  YCoCg default is matrix 5 with channel multipliers 1, 2, 2 (maintainer
-  decision 2026-10-10; [jpegli](https://github.com/google/jpegli)); Annex K
-  (matrix 0) stays a valid option and XYB keeps matrix 2.
+* Lossy 0.4: features 7 and 8 are implemented (matrix presets 3, 4, 5, and 6
+  with matrix 5's normative procedure in 2.8.1 and matrix 6's chroma cap in
+  2.8.2, plus explicit tables). Feature bits 9 (`recon_bias`) and 10
+  (`color_transform`) and lossy head records 15 and 17 were retired pre-freeze
+  and fail closed with `Unsupported`. `QYbr` defaults to matrix 6 with channel
+  multipliers 1.0, 1.4, 1.4; Annex K (matrix 0) stays a valid option and XYB
+  keeps matrix 2.
 
 * Feature ids 26–31 are reserved (required zero in V4;
-  [SPEC_V4 §1](../../SPEC_V4.md#1-version-boundary-and-unchanged-parts)). Bit 9
-  is retired and bit 18 is unassigned.
+  [SPEC_V4 §1](../../SPEC_V4.md#1-version-boundary-and-unchanged-parts)). Bits 9
+  and 10 are retired and bit 18 is unassigned.
 
 ### 0.2 Profiles
 
@@ -141,7 +140,7 @@ structural inspection and remux support every sample type without `extended`.
 | **Lossy** | 0.1 | `lossy`: the lossy payload (2.8, docs/LOSSY.md) with its nested lossless DC and alpha images (so Lossy needs Lossless), AQ and keep blocks | `lossy` from lossy coding |
 | | 0.2 | + `seed_bank_1` | |
 | | 0.3 | same features as 0.2 | |
-| | 0.4 | + `dequant_presets`, `explicit_tables`, `color_transform` | |
+| | 0.4 | + `dequant_presets`, `explicit_tables` | |
 | | 0.5 | + `local_ans_contexts` | |
 | | 0.6 | + `seed_bank_ids` | |
 | | 0.7 | + `coding_defaults`, `model_references`, `dc_coverage` | |
@@ -170,7 +169,7 @@ is a lossless image whose samples are 16-bit when every quantized DC fits,
 else i32 (`dc_storage = 1`), which needs `samples_32`: a lossy file whose
 sample type does not imply it declares it. Encodes at quality above 100
 (near-lossless steps) can need i32 DC; on 2026-10-07 a 64x64 full-range
-probe needed it at q110 (YCoCg) and q116 (XYB) for u8 and u16 sources, and
+probe needed it at q110–q116 for u8 and u16 sources, and
 never at q100 or below. Every Extended rule reduces to the Lossless rule
 when a channel is at most 16 bits deep (`ctx_shift = 0`, context terms never
 clamp, at most 16 extra bits). A decoder that does not implement `samples_32`
@@ -239,7 +238,7 @@ payload head records, 50-69 unit main and V4 `DATA` records, 70-89 unit side
 records (a main record's side record is its id plus 19), 90-109 plane directory
 entries, 110-127 frame records. Allocate every new record or tag id from this
 registry, in its category's range, without reusing an assigned value. Ids 1,
-3, and 15 remain retired and may not be reassigned.
+3, 15, and 17 remain retired and may not be reassigned.
 Feature bit positions have their own namespace (0.1), unique among themselves.
 The compile-time registry in `imij/src/registry.rs` checks all assignments,
 record parity and the category ranges, and its conformance test compares this
@@ -262,7 +261,6 @@ table and the feature table against `imij/src/registry.rs`. Assignments
 | 9 | lossy head | keep blocks | critical | lossy | HEAD_KEEP |
 | 11 | lossy head | i32 DC image | critical | samples_32 | HEAD_DC32 |
 | 13 | lossy head | explicit quantization tables | critical | explicit_tables | HEAD_EXPLICIT |
-| 17 | lossy head | color transform | critical | color_transform | HEAD_TRANSFORM |
 | 19 | lossless head | near-lossless bounds | critical | near_lossless | HEAD_NEAR |
 | 21 | lossy head | superblocks declaration | critical | superblocks | HEAD_SUPERBLOCKS |
 | 23 | lossy head | joint superblock and small-transform map | critical | small_transforms | HEAD_SMALL_TRANSFORMS |

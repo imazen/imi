@@ -91,7 +91,7 @@ fn encode(args: &[String]) {
     cfg = cfg.tune_lossy(|t| {
         t.set_color(match args[6].as_str() {
             "xyb" => imij::LossyColor::Xyb,
-            "ycocg" => imij::LossyColor::YCoCg,
+            "qybr" => imij::LossyColor::QYbr,
             c => panic!("color {c}: expected xyb|ycocg"),
         });
     });

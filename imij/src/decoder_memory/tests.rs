@@ -4,7 +4,8 @@ use crate::{Channels, SampleType};
 #[test]
 fn transfer_table_is_shared_and_smallest_layout_cannot_evade_its_budget() {
     let cfg = LossyConfig::new(80.0);
-    let full = ImageInfo::new(1, 1, Channels::Rgba, SampleType::U8);
+    let mut full = ImageInfo::new(1, 1, Channels::Rgba, SampleType::U8);
+    full.cicp = crate::Cicp::BT2100_PQ;
     let alpha_only = full.clone().with_significant_bits(&[8, 8, 8, 1]).unwrap();
     let color = full.clone().with_significant_bits(&[7, 8, 8, 8]).unwrap();
     let table = crate::lossy::decoder_transfer_table_bytes(&color, cfg.color);
@@ -12,34 +13,48 @@ fn transfer_table_is_shared_and_smallest_layout_cannot_evade_its_budget() {
     for threads in [1, 4] {
         let baseline = lossy_bytes(&full, &cfg, threads);
         assert_eq!(lossy_bytes(&alpha_only, &cfg, threads), baseline);
-        assert_eq!(lossy_bytes(&color, &cfg, threads), baseline + table);
+        assert_eq!(lossy_bytes(&color, &cfg, threads), baseline);
     }
     let baseline = cfg.estimated_decoder_memory(&full).unwrap();
+    let qybr_cfg = cfg.clone().with_color(crate::LossyColor::QYbr);
+    let qybr_baseline = qybr_cfg.estimated_decoder_memory(&full).unwrap();
+    assert_eq!(baseline, qybr_baseline + table as u64);
+    let limited = cfg
+        .clone()
+        .with_decoder_memory_limit(DecoderMemoryLimit::new(qybr_baseline));
+    assert!(plan_lossy(&full, &limited).is_err());
     let limited = cfg
         .clone()
         .with_decoder_memory_limit(DecoderMemoryLimit::new(baseline));
-    assert!(plan_lossy(&full, &limited).is_ok());
-    assert!(plan_lossy(&color, &limited).is_err());
-    let limited = cfg
-        .clone()
-        .with_decoder_memory_limit(DecoderMemoryLimit::new(baseline + table as u64));
-    assert_eq!(
-        plan_lossy(&color, &limited).unwrap().1,
-        baseline + table as u64
-    );
-    for cicp in [
-        crate::Cicp::SRGB,
-        crate::Cicp::BT2100_PQ,
-        crate::Cicp::BT2100_HLG,
-    ] {
+    assert_eq!(plan_lossy(&color, &limited).unwrap().1, baseline);
+    // Table-backed transfers (PQ, HLG) charge the shared transfer table for
+    // XYB; table-free transfers (sRGB SrgbPower, Linear, and QYbr) charge 0 B.
+    for cicp in [crate::Cicp::BT2100_PQ, crate::Cicp::BT2100_HLG] {
         let mut info = ImageInfo::new(1, 1, Channels::Rgb, SampleType::U16);
         info.cicp = cicp;
-        let ycc = cfg.clone().with_color(crate::LossyColor::YCoCg);
         assert_eq!(
-            lossy_bytes(&info, &cfg, 1) - lossy_bytes(&info, &ycc, 1),
+            lossy_bytes(&info, &cfg, 1) - lossy_bytes(&info, &qybr_cfg, 1),
             table
         );
     }
+    let srgb_u16 = ImageInfo::new(1, 1, Channels::Rgb, SampleType::U16);
+    assert_eq!(
+        crate::lossy::decoder_transfer_table_bytes(&srgb_u16, cfg.color),
+        0
+    );
+    let srgb_custom = ImageInfo::new(1, 1, Channels::Rgba, SampleType::U8)
+        .with_significant_bits(&[7, 8, 8, 8])
+        .unwrap();
+    assert_eq!(
+        crate::lossy::decoder_transfer_table_bytes(&srgb_custom, cfg.color),
+        0
+    );
+    let mut u16_lin = ImageInfo::new(1, 1, Channels::Rgb, SampleType::U16);
+    u16_lin.cicp.transfer_characteristics = 8;
+    assert_eq!(
+        crate::lossy::decoder_transfer_table_bytes(&u16_lin, cfg.color),
+        0
+    );
 }
 
 #[test]

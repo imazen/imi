@@ -699,7 +699,7 @@ pub(crate) mod describe {
         match v {
             0 => "0 = lossless (integer prediction, per-stripe residual decorrelation)".into(),
             1 => "1 = lossy, internal color XYB (Y, X, B-Y f32 planes)".into(),
-            2 => "2 = lossy, internal color YCoCg (float, not YCoCg-R)".into(),
+            2 => "2 = lossy, internal color QYbr (quadratic constant-luminance opponent)".into(),
             _ => format!("{v} = unknown"),
         }
     }
@@ -709,7 +709,7 @@ pub(crate) mod describe {
             0 => "Compact (smallest files)",
             1 => "Balanced",
             2 => "Fast (static Huffman side info)",
-            3 => "Fastest (also skips XYB: YCoCg)",
+            3 => "Fastest (QYbr default on integers, XYB on floats)",
             _ => "unknown tier, read as Fastest",
         };
         format!("{v} = {m}; advisory, the payload is decoded as coded")
@@ -1047,7 +1047,7 @@ const GLOSSARY: &[(&str, &str)] = &[
     (
         "plane",
         "One of the three f32 planes of the lossy internal color space that the DCT works \
-         on: XYB codes Y, X and B-Y; YCoCg codes Y, Co and Cg. In a bit-smart quick unit \
+         on: XYB codes Y, X and B-Y; QYbr codes Y_cl, By and Rg. In a bit-smart quick unit \
          (SPEC 2.13.1), a byte plane instead holds one byte position of every sample.",
     ),
     (

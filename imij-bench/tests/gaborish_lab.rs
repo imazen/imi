@@ -56,7 +56,7 @@ fn off_control_preserves_native_file_and_rgb_exactly() {
     for (w, h) in [(1, 1), (7, 9), (16, 16), (17, 15)] {
         let stride = w * 3 + 5;
         let rgb = fixture(w, h, stride, 0, 0);
-        for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+        for color in [LossyColor::Xyb, LossyColor::QYbr] {
             for q in [0.0, 30.0, 80.0, 116.0] {
                 let native = production(&rgb, stride, w, h, q, color);
                 let wrapper = encode(&rgb, stride, w, h, q, color, false).unwrap();
@@ -76,7 +76,7 @@ fn off_control_preserves_native_file_and_rgb_exactly() {
 fn enabled_pair_changes_both_coded_coefficients_and_decoded_pixels() {
     let (w, h, stride) = (19, 17, 61);
     let rgb = fixture(w, h, stride, 3, 5);
-    for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+    for color in [LossyColor::Xyb, LossyColor::QYbr] {
         let on = encode(&rgb, stride, w, h, 80.0, color, true).unwrap();
         let off = encode(&rgb, stride, w, h, 80.0, color, false).unwrap();
         let native_on = &on[HEADER_BYTES..];
@@ -204,7 +204,7 @@ fn native_geometry_cap_precedes_nested_parse_for_both_modes() {
 fn exported_padded_planes_reproduce_decoder_filter_stage() {
     let (w, h, stride) = (13, 9, 43);
     let rgb = fixture(w, h, stride, 5, 7);
-    for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+    for color in [LossyColor::Xyb, LossyColor::QYbr] {
         let wrapper = encode(&rgb, stride, w, h, 50.0, color, true).unwrap();
         let exported = gaborish_lab::pre_gaborish_planes(&wrapper).unwrap();
         assert_eq!((exported.width, exported.height), (w, h));

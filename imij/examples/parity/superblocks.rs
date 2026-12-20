@@ -108,7 +108,7 @@ pub fn generate(dir: &Path) {
                     let color = if float || k.is_multiple_of(2) {
                         LossyColor::Xyb
                     } else {
-                        LossyColor::YCoCg
+                        LossyColor::QYbr
                     };
                     let entropy = if (k / 2).is_multiple_of(2) {
                         LossyEntropy::RunLevel

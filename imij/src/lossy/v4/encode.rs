@@ -136,7 +136,6 @@ impl Encoder {
                 &input.params,
                 input.color,
                 InputKind::of(input.info).ok_or(Error::Unsupported("lossy sample type"))?,
-                xyb_power::supports(input.info, input.color),
             ),
         );
         number(&mut setup, input.control);

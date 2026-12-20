@@ -44,7 +44,7 @@ Lossless (--lossless): --effort F --decode-speed compact|balanced|fast|fastest
   --rans-nctx on|off --rans-nctx-adaptive-color on|off
   --value-tables on|off --float-shift on|off --raw-bytes-only on|off
   --max-error D[,D,D[,D]]
-Lossy (--lossy): --quality F --effort F --color xyb|ycocg|identity
+Lossy (--lossy): --quality F --effort F --color xyb|qybr
   --entropy runlevel|splithuf
   --decode-speed compact|balanced|fast|fastest  (overrides --entropy)
   --compact-streams on|off --stripe-block-rows N

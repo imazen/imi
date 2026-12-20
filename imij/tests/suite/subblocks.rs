@@ -120,7 +120,7 @@ fn each_channel_can_use_every_transform_and_sampling() {
                         t.set_color(if ti % 2 == 0 {
                             LossyColor::Xyb
                         } else {
-                            LossyColor::YCoCg
+                            LossyColor::QYbr
                         })
                     })
                     .tune_lossy(|t| t.set_entropy(ENTROPY[(channel + ti + si) % ENTROPY.len()]))
@@ -186,7 +186,7 @@ fn mixed_layouts_cross_groups_stripes_channels_and_sample_formats() {
                 .with_effort(0.0)
                 .tune_lossy(|t| {
                     t.set_color(if sample == SampleType::U16 {
-                        LossyColor::YCoCg
+                        LossyColor::QYbr
                     } else {
                         LossyColor::Xyb
                     })
@@ -243,7 +243,7 @@ fn crop_views_and_metadata_do_not_change_pixel_phase() {
 #[test]
 fn full_restart_states_and_default_compaction_keep_pixels() {
     for entropy in ENTROPY {
-        for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+        for color in [LossyColor::Xyb, LossyColor::QYbr] {
             let info = ImageInfo::new(17, 9, Channels::Rgb, SampleType::U8);
             for source in [
                 pixels(&info),
@@ -325,7 +325,7 @@ fn unsampled_small_transforms_retain_high_quality_colored_edges() {
             }
             let cfg = imij::ImiEncoderConfig::lossy(116.0)
                 .with_effort(0.0)
-                .tune_lossy(|t| t.set_color(LossyColor::YCoCg))
+                .tune_lossy(|t| t.set_color(LossyColor::QYbr))
                 .tune_lossy(|t| t.set_channel_layouts([Layout::new(transform, Sampling::Full); 3]));
             let file = cfg
                 .encode_samples(

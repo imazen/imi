@@ -79,7 +79,7 @@ impl<'a, 's, C: Fn() -> bool + Sync> LossyFile<'a, 's, C> {
         })
     }
 
-    #[cfg(feature = "lab")]
+    #[cfg(any(test, feature = "lab"))]
     pub(super) fn inspection_setup(&self) -> &super::LossySetup {
         self.decoder.setup()
     }

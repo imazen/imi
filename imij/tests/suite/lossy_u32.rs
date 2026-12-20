@@ -132,7 +132,7 @@ fn boundaries_unequal_ranges_hdr_cropped_strides_and_all_decode_paths() {
         let pixels = &backing[prefix..];
         for cicp in [Cicp::SRGB, Cicp::BT2100_PQ, Cicp::BT2100_HLG] {
             info.set_cicp(cicp);
-            for color in [LossyColor::YCoCg, LossyColor::Xyb] {
+            for color in [LossyColor::QYbr, LossyColor::Xyb] {
                 let mut cfg =
                     imij::ImiEncoderConfig::lossy(100.0).tune_lossy(|t| t.set_color(color));
                 cfg = cfg.with_effort(0.0);
@@ -168,7 +168,7 @@ fn all_declared_depths_normalize_white_without_claiming_code_exactness() {
             .with_significant_bits(&[bits])
             .unwrap();
         let max = max_code(bits);
-        for color in [LossyColor::YCoCg, LossyColor::Xyb] {
+        for color in [LossyColor::QYbr, LossyColor::Xyb] {
             let mut cfg = imij::ImiEncoderConfig::lossy(116.0).tune_lossy(|t| t.set_color(color));
             cfg = cfg.with_effort(0.0);
             let pixels: Vec<_> = (0..63).flat_map(|_| max.to_ne_bytes()).collect();
@@ -275,17 +275,29 @@ fn invalid_ranges_cicp_and_unknown_xyb_transfer_are_rejected() {
     let mut cicp = unknown.cicp();
     cicp.transfer_characteristics = 2;
     unknown.set_cicp(cicp);
+    // Explicit XYB on unknown-transfer U32 fails loudly; Auto selects QYbr.
     assert!(
         imij::ImiEncoderConfig::lossy(90.0)
+            .tune_lossy(|t| t.set_color(LossyColor::Xyb))
             .encode_samples(
                 imij::ImageRef::new(&pixels, 12, &unknown),
                 &Metadata::default()
             )
             .is_err()
     );
+    let auto_file = imij::ImiEncoderConfig::lossy(90.0)
+        .encode_samples(
+            imij::ImageRef::new(&pixels, 12, &unknown),
+            &Metadata::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        imij::header(&auto_file).unwrap().lossy_color,
+        Some(LossyColor::QYbr)
+    );
     assert!(
         imij::ImiEncoderConfig::lossy(90.0)
-            .tune_lossy(|t| t.set_color(LossyColor::YCoCg))
+            .tune_lossy(|t| t.set_color(LossyColor::QYbr))
             .encode_samples(
                 imij::ImageRef::new(&pixels, 12, &unknown),
                 &Metadata::default()

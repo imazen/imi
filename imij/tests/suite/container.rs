@@ -269,15 +269,9 @@ fn signature_detects_text_mode_damage() {
 
 #[test]
 fn tiers_keep_run_level_where_it_decodes_as_fast() {
-    // A smooth image codes few tokens: Fast keeps run-level (same bytes as
-    // Compact but for the header's tier byte); a busy one switches. Above
-    // the small-image size, where the cost model alone decides.
-    // 16-bit input: Compact merges blocks of 8-bit images from 128 px
-    // (superblocks), which changes its pixels, and never those of 16-bit
-    // input (`tests/superblocks.rs` asserts it), so the two tiers differ
-    // here in the entropy mode alone. Any 16-bit values would do; these are
-    // v x 256 + 128. 8-bit merging: `tests/exact_blocks.rs` (the feature
-    // mask matches the merges) and `tests/superblocks.rs`.
+    // A smooth image codes few tokens: Balanced and Fast both keep run-level
+    // (same bytes except the header's tier byte); a busy one switches Fast to
+    // split-Huffman while decoding bit-identically to run-level.
     let (w, h) = (320u32, 256u32);
     let info = ImageInfo::new(w, h, Channels::Rgb, SampleType::U16);
     let wide = |v: u8| (v as u16 * 256 + 128).to_ne_bytes();
@@ -293,31 +287,35 @@ fn tiers_keep_run_level_where_it_decodes_as_fast() {
             wide(s as u8)
         })
         .collect();
-    let enc = |px: &[u8], speed| {
+    let enc = |px: &[u8], speed: Option<DecodeSpeed>| {
         // Fixed stripes: tiers also pick automatic stripe heights; this
         // test is about the entropy mode alone.
-        imij::ImiEncoderConfig::lossy(60.0)
-            .with_decode_speed(speed)
-            .tune_lossy(|t| t.set_stripe_block_rows(1))
-            .encode_samples(
-                imij::ImageRef::new(px, info.row_bytes(), &info),
-                &Metadata::default(),
-            )
-            .unwrap()
+        let mut cfg =
+            imij::ImiEncoderConfig::lossy(60.0).tune_lossy(|t| t.set_stripe_block_rows(1));
+        if let Some(speed) = speed {
+            cfg = cfg.with_decode_speed(speed);
+        }
+        cfg.encode_samples(
+            imij::ImageRef::new(px, info.row_bytes(), &info),
+            &Metadata::default(),
+        )
+        .unwrap()
     };
-    let (c, f) = (
-        enc(&smooth, DecodeSpeed::Compact),
-        enc(&smooth, DecodeSpeed::Fast),
+    fn data_chunk(f: &[u8]) -> &[u8] {
+        let at = f.windows(4).position(|w| w == b"DATA").unwrap();
+        &f[at..]
+    }
+    let (b_s, f_s) = (
+        enc(&smooth, Some(DecodeSpeed::Balanced)),
+        enc(&smooth, Some(DecodeSpeed::Fast)),
     );
-    assert_eq!(c.len(), f.len());
-    assert_eq!(c.iter().zip(&f).filter(|(a, b)| a != b).count(), 1);
-    assert_eq!(decode(&c).unwrap(), decode(&f).unwrap());
-    let (c, f) = (
-        enc(&busy, DecodeSpeed::Compact),
-        enc(&busy, DecodeSpeed::Fast),
-    );
-    assert_ne!(c.len(), f.len());
-    assert_eq!(decode(&c).unwrap(), decode(&f).unwrap());
+    // Smooth image keeps run-level on both Balanced and Fast: identical DATA
+    // payload (only the header's optional F_SPEED byte differs).
+    assert_eq!(data_chunk(&b_s), data_chunk(&f_s));
+    assert_eq!(decode(&b_s).unwrap(), decode(&f_s).unwrap());
+    let (rl, f) = (enc(&busy, None), enc(&busy, Some(DecodeSpeed::Fast)));
+    assert_ne!(data_chunk(&rl), data_chunk(&f));
+    assert_eq!(decode(&rl).unwrap(), decode(&f).unwrap());
 }
 
 #[test]
@@ -487,10 +485,10 @@ fn remux_reads_every_lossy_head_record() {
     };
     let dc32 = imij::ImiEncoderConfig::lossy(116.0)
         .with_effort(0.0)
-        .tune_lossy(|t| t.set_color(imij::LossyColor::YCoCg));
-    let identity = imij::ImiEncoderConfig::lossy(60.0).tune_lossy(|t| {
-        t.set_color(imij::LossyColor::YCoCg);
-        t.set_color_transform(Some(imij::ColorTransform::Identity));
+        .tune_lossy(|t| t.set_color(imij::LossyColor::QYbr));
+    let qybr_custom = imij::ImiEncoderConfig::lossy(60.0).tune_lossy(|t| {
+        t.set_color(imij::LossyColor::QYbr);
+        t.set_qybr_params(Some(imij::QYbrParams::DISPLAY_P3));
     });
     let remuxed = |f: &[u8]| {
         let r = imij::compress_metadata(f, 1 << 20).unwrap();
@@ -503,7 +501,7 @@ fn remux_reads_every_lossy_head_record() {
         ("exact", exact),
         ("layouts", layouts),
         ("dc32", dc32),
-        ("identity", identity),
+        ("qybr_custom", qybr_custom),
     ] {
         let f = lossy(cfg);
         let r = remuxed(&f);

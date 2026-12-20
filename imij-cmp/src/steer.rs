@@ -136,7 +136,8 @@ impl Spec {
             q0: f("q0", 50.0)?,
             color: match v["color"].as_str().unwrap_or("xyb") {
                 "xyb" => imij::LossyColor::Xyb,
-                "ycocg" => imij::LossyColor::YCoCg,
+                "qybr" => imij::LossyColor::QYbr,
+                "ycocg" => return Err("color ycocg is retired".into()),
                 _ => return Err("invalid color".into()),
             },
             stripe_block_rows: f("stripe_block_rows", 8.0)? as u32,

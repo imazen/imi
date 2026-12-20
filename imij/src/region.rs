@@ -224,6 +224,12 @@ impl<R: ReadAt> RegionReader<R> {
             Backend::V4(r) => &r.file.header().info,
         }
     }
+
+    pub(crate) fn region_decoded_bytes(&self, rect: Rect) -> Result<u64, Error> {
+        match &self.backend {
+            Backend::V4(r) => r.region_decoded_bytes(rect),
+        }
+    }
     /// First byte after primary DATA. A sequence index can use it to locate
     /// the first following `fRAM` control without reading earlier pixels.
     pub fn primary_end(&self) -> u64 {
@@ -388,6 +394,11 @@ impl<R: ReadAt> RegionReader<R> {
     pub(crate) fn set_scoped_pixel_verification(&mut self, verify: bool) {
         match &mut self.backend {
             Backend::V4(reader) => reader.verify_scoped_pixels = verify,
+        }
+    }
+    pub(crate) fn set_bitmap_checksum_verification(&mut self, verify: bool) {
+        match &mut self.backend {
+            Backend::V4(reader) => reader.verify_bitmap_checksum = verify,
         }
     }
     /// [`Self::decode_region`] on up to `threads` threads (units decode

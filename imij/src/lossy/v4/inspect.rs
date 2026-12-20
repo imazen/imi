@@ -259,7 +259,6 @@ pub(crate) fn chroma_lab_parameters(
         || setup.settings.image().partition() != 0
         || setup.settings.image().plane_plans() != [0; 12]
         || setup.parameters.scale != setup.color.default_scales()
-        || setup.parameters.transform.is_some()
     {
         return Err(Error::Unsupported(
             "restoration lab requires default-scale RGB8 run-level",

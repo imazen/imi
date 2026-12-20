@@ -583,7 +583,10 @@ fn load_octet_8<T: F32x8Convert>(
             * (vf8::load_t(token, &rows[y * 2 + px]) * aqv);
     }
     if clear_q {
-        unit[..er * 8].fill(0);
+        let z = vi8::zero_t(token);
+        for chunk in unit[..er * 8].as_chunks_mut::<8>().0 {
+            z.store(chunk);
+        }
         unit[0] = 0;
     }
     col
@@ -613,7 +616,10 @@ fn load_octet_16<T: F32x8Convert>(
                 * (vf8::load_t(token, &rows[y * 2 + px]) * aqv);
         }
         if clear_q {
-            unit[..er0 * 8].fill(0);
+            let z = vi8::zero_t(token);
+            for chunk in unit[..er0 * 8].as_chunks_mut::<8>().0 {
+                z.store(chunk);
+            }
             unit[0] = 0;
         }
     }
@@ -625,7 +631,10 @@ fn load_octet_16<T: F32x8Convert>(
                 * (vf8::load_t(token, &rows[(8 + y) * 2 + px]) * aqv);
         }
         if clear_q {
-            unit[..er1 * 8].fill(0);
+            let z = vi8::zero_t(token);
+            for chunk in unit[..er1 * 8].as_chunks_mut::<8>().0 {
+                z.store(chunk);
+            }
             unit[0] = 0;
         }
     }
@@ -1029,7 +1038,10 @@ fn recon_unmerged_block<T: F32x8Convert>(
                 super::super::small::haar_of(qb, dq4)
             };
             if clear_q {
-                qb.fill(0);
+                let z = vi8::zero_t(token);
+                for chunk in qb.as_chunks_mut::<8>().0 {
+                    z.store(chunk);
+                }
             }
             let o = super::super::small::block4(token, k4, v, haar);
             store_tile8(top, ch, stride, off, &o);
@@ -1059,7 +1071,10 @@ fn recon_unmerged_block<T: F32x8Convert>(
             v[y] = vf8::from_i32x8_t(token, vi8::load_t(token, &qrows[y])) * dv;
         }
         if clear_q {
-            qb[..er * 8].fill(0);
+            let z = vi8::zero_t(token);
+            for chunk in qb[..er * 8].as_chunks_mut::<8>().0 {
+                z.store(chunk);
+            }
         }
         pass8_nz(k, &mut v, er);
         vf8::transpose_8x8(&mut v);
@@ -1074,7 +1089,7 @@ fn recon_unmerged_block<T: F32x8Convert>(
 /// Returns `(flat_top, flat_bot)` bitmasks over columns `0..(bx1 - px0)` (for
 /// panels of at most 32 blocks) marking 8x8 columns whose 64 pixels in `top`
 /// (and `bot` for 16-tall merges) are all equal to their `(0, 0)` sample.
-#[magetypes(define(f32x8, i32x8), v4(cfg(avx512)), v3, neon, wasm128, scalar)]
+#[magetypes(define(f32x8, i32x8), v4(cfg(avx512)), v3, neon, scalar)]
 #[allow(clippy::too_many_arguments)]
 fn recon_run_impl(
     token: Token,
@@ -1209,6 +1224,178 @@ fn recon_run_impl(
     (flat_top, flat_bot)
 }
 
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[allow(clippy::too_many_arguments)]
+fn recon_run_wasm128(
+    token: Wasm128Token,
+    dq8: &[[f32; 64]; 3],
+    t: &Tables,
+    mode: LossyEntropy,
+    q: &mut [i32],
+    eobs: &[u8],
+    r: usize,
+    bw: usize,
+    bx0: usize,
+    bx1: usize,
+    px0: usize,
+    aqr: &[f32],
+    rl: &[u8],
+    top: &mut [f32],
+    bot: &mut [f32],
+    stride: usize,
+    small: super::super::simd::Small<'_>,
+    clear_q: bool,
+) -> (u32, u32) {
+    let mut k: Option<Kc<Wasm128Token>> = None;
+    let mut k4: Option<super::super::small::Masks<Wasm128Token>> = None;
+    let track_flat = bx1 - px0 <= 32;
+    let mut flat_top = 0u32;
+    let mut flat_bot = 0u32;
+    let mut x = bx0;
+    while x < bx1 {
+        let Some(sh) = Shape::from_role(rl[x]) else {
+            // Collect contiguous unmerged 8x8 blocks without 4x4 splits and
+            // dispatch them to the 4-lane `f32x4` wasm128 kernel (with top-left
+            // 4x4 sparse skipping and zero XMM spilling).
+            let b0 = r * bw + x;
+            let split = small.split.get(b0).copied().unwrap_or(0);
+            if split == 0 {
+                let mut e = x + 1;
+                while e < bx1
+                    && Shape::from_role(rl[e]).is_none()
+                    && small.split.get(r * bw + e).copied().unwrap_or(0) == 0
+                {
+                    e += 1;
+                }
+                let pl = &mut top[(x - px0) * 8..];
+                super::super::simd::recon_block_row_with_mode(
+                    q,
+                    eobs,
+                    r,
+                    bw,
+                    x,
+                    e,
+                    dq8,
+                    aqr,
+                    pl,
+                    stride,
+                    super::super::simd::Small::NONE,
+                    clear_q,
+                    mode,
+                );
+                if track_flat {
+                    for bx in x..e {
+                        let b = (r * bw + bx) * NCH;
+                        if eobs[b] == 0 && eobs[b + 1] == 0 && eobs[b + 2] == 0 {
+                            flat_top |= 1u32 << (bx - px0);
+                        }
+                    }
+                }
+                x = e;
+                continue;
+            }
+            let kc = k.get_or_insert_with(|| Kc::new(token));
+            let m4 = k4.get_or_insert_with(|| super::super::small::Masks::new(token));
+            recon_unmerged_block::<Wasm128Token>(
+                token, kc, m4, t, mode, q, eobs, r, bw, x, px0, dq8, aqr, top, stride, small,
+                clear_q,
+            );
+            if track_flat {
+                let b = (r * bw + x) * NCH;
+                if eobs[b] == 0 && eobs[b + 1] == 0 && eobs[b + 2] == 0 {
+                    flat_top |= 1u32 << (x - px0);
+                }
+            }
+            x += 1;
+            continue;
+        };
+        debug_assert_eq!((x - px0) % sh.pw(), 0);
+        if r.is_multiple_of(sh.ph()) {
+            let kc = k.get_or_insert_with(|| Kc::new(token));
+            let a = aqr.get(x).copied().unwrap_or(1.0);
+            let aqv = vf8::splat_t(token, a);
+            let off = (x - px0) * 8;
+            let mut all_flat = track_flat;
+            match sh {
+                Shape::S16x16 => {
+                    for ch in 0..NCH {
+                        let s = make_src_ch::<2, 2>(t, mode, ch, q, eobs, (r, x, bw), a);
+                        all_flat &= s.flat;
+                        group_channel_16x16_wasm128(
+                            token,
+                            kc,
+                            ch,
+                            q,
+                            &s,
+                            &t.dq[ch][0],
+                            aqv,
+                            top,
+                            bot,
+                            stride,
+                            off,
+                            clear_q,
+                        );
+                    }
+                    if all_flat {
+                        let bits = 0b11u32 << (x - px0);
+                        flat_top |= bits;
+                        flat_bot |= bits;
+                    }
+                }
+                Shape::S16x8 => {
+                    for ch in 0..NCH {
+                        let s = make_src_ch::<2, 1>(t, mode, ch, q, eobs, (r, x, bw), a);
+                        all_flat &= s.flat;
+                        group_channel_16x8_wasm128(
+                            token,
+                            kc,
+                            ch,
+                            q,
+                            &s,
+                            &t.dq[ch][1],
+                            aqv,
+                            top,
+                            stride,
+                            off,
+                            clear_q,
+                        );
+                    }
+                    if all_flat {
+                        flat_top |= 0b11u32 << (x - px0);
+                    }
+                }
+                Shape::S8x16 => {
+                    for ch in 0..NCH {
+                        let s = make_src_ch::<1, 2>(t, mode, ch, q, eobs, (r, x, bw), a);
+                        all_flat &= s.flat;
+                        group_channel_8x16_wasm128(
+                            token,
+                            kc,
+                            ch,
+                            q,
+                            &s,
+                            &t.dq[ch][2],
+                            aqv,
+                            top,
+                            bot,
+                            stride,
+                            off,
+                            clear_q,
+                        );
+                    }
+                    if all_flat {
+                        let bits = 1u32 << (x - px0);
+                        flat_top |= bits;
+                        flat_bot |= bits;
+                    }
+                }
+            }
+        }
+        x += sh.pw();
+    }
+    (flat_top, flat_bot)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn recon_run(
     dq8: &[[f32; 64]; 3],
@@ -1259,11 +1446,18 @@ pub(crate) fn recon_run(
             clear_q,
         );
     }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    if let Some(tok) = archmage::Wasm128Token::summon() {
+        return recon_run_wasm128(
+            tok, dq8, t, mode, q, eobs, r, bw, bx0, bx1, px0, aqr, rl, top, bot, stride, small,
+            clear_q,
+        );
+    }
     incant!(
         recon_run_impl(
             dq8, t, mode, q, eobs, r, bw, bx0, bx1, px0, aqr, rl, top, bot, stride, small, clear_q
         ),
-        [v3, neon, wasm128, scalar]
+        [v3, neon, scalar]
     )
 }
 

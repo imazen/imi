@@ -62,10 +62,10 @@ for (const engine of engineList.split(',')) {
     // Manual lossy encode with visible settings.
     await page.fill('#quality', '60');
     await page.dispatchEvent('#quality', 'input');
-    await page.selectOption('#color', 'ycocg');
+    await page.selectOption('#color', 'qybr');
     await page.selectOption('#entropy', 'splithuf');
     const cmd = await page.textContent('#cmd');
-    assert.match(cmd, /--lossy --quality 60 --effort 7\.5 --color ycocg --entropy splithuf/, cmd);
+    assert.match(cmd, /--lossy --quality 60 --effort 7\.5 --color qybr --entropy splithuf/, cmd);
     const manualLocked = await page.evaluate(() => {
       document.getElementById('encode').click();
       return ['quality', 'upload', 'crop', 'reset', 'optimize'].every(id => document.getElementById(id).disabled)

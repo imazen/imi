@@ -561,10 +561,10 @@ pub(in crate::lossy) fn quantizer(
     params: &envelope::Params,
     color: LossyColor,
     kind: InputKind,
-    xyb_power: bool,
 ) -> Vec<u8> {
     let qp = &params.qp;
     let same = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits());
+    let has_qybr_params = color == LossyColor::QYbr && !qp.qybr.is_default_bits();
     let mask = u64::from(qp.matrix != envelope::default_matrix(color))
         | (u64::from(qp.dc != default_dc_step(color)) << 1)
         | (u64::from(qp.floor.to_bits() != 1f32.to_bits()) << 2)
@@ -573,7 +573,7 @@ pub(in crate::lossy) fn quantizer(
             &qp.mul,
             &QParams::from_quality(90.0, color, qp.matrix).mul,
         )) << 4)
-        | (u64::from(xyb_power) * xyb_power::QUANTIZER_BIT);
+        | (u64::from(has_qybr_params) * qybr::QUANTIZER_BIT);
     let mut bytes = Vec::new();
     number(&mut bytes, mask);
     bytes.extend_from_slice(&qp.scale.to_le_bytes());
@@ -595,6 +595,11 @@ pub(in crate::lossy) fn quantizer(
     }
     if mask & 16 != 0 {
         for value in qp.mul {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    if has_qybr_params {
+        for value in qp.qybr.to_array() {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
     }
@@ -629,7 +634,6 @@ pub(in crate::lossy) struct DirectV4Input<'a> {
     pub dc_head: &'a [u8],
     pub dc_stripes: &'a [Vec<u8>],
     pub alpha: Option<(&'a [u8], &'a [Vec<u8>])>,
-    pub fresh_xyb_power: bool,
     pub compact_states: bool,
     pub local_ans: bool,
     pub model_references: bool,
@@ -732,12 +736,7 @@ pub(in crate::lossy) fn assemble_v4_payload(input: DirectV4Input<'_>) -> Result<
     }
     blob(
         &mut setup,
-        &quantizer(
-            &input.params,
-            input.color,
-            input.kind,
-            input.fresh_xyb_power && !input.skip_on && xyb_power::supports(input.info, input.color),
-        ),
+        &quantizer(&input.params, input.color, input.kind),
     );
     let control = if input.exact.is_some() {
         2

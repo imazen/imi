@@ -319,18 +319,15 @@ pub(crate) fn quant_row(
     )
 }
 
-/// Planar rows -> coded planes, in place. `xyb`: inputs are linear light,
-/// outputs scaled XYB (B - Y in the third plane); else YCoCg of the inputs
-/// times `scale`.
+/// Planar linear-RGB rows -> scaled XYB planes (`B - Y` in the third plane),
+/// in place.
 #[magetypes(define(f32x8), v3, neon, wasm128, scalar)]
 fn color_rows_impl(
     token: Token,
-    xyb: bool,
     scale: [f32; 3],
     opsin: &[[f32; 3]; 3],
     bias: f32,
     cbrt_bias: f32,
-    transform: Option<&[[f32; 4]; 3]>,
     p0: &mut [f32],
     p1: &mut [f32],
     p2: &mut [f32],
@@ -344,11 +341,6 @@ fn color_rows_impl(
     let cb = f32x8::splat_t(token, cbrt_bias);
     let m: [[f32x8; 3]; 3] =
         core::array::from_fn(|r| core::array::from_fn(|c| f32x8::splat_t(token, opsin[r][c])));
-    // Lossy 0.4 signalled transform: `coded_j = (A_j0*r + A_j1*g + A_j2*b
-    // + B_j) * scale_j`, the exact scalar order (no FMA).
-    let tm: Option<[[f32x8; 4]; 3]> = transform.map(|t| {
-        core::array::from_fn(|r| core::array::from_fn(|c| f32x8::splat_t(token, t[r][c])))
-    });
     let (p0, _) = p0.as_chunks_mut::<8>();
     let (p1, _) = p1.as_chunks_mut::<8>();
     let (p2, _) = p2.as_chunks_mut::<8>();
@@ -356,69 +348,38 @@ fn color_rows_impl(
         let a = f32x8::load_t(token, p0);
         let b = f32x8::load_t(token, p1);
         let c = f32x8::load_t(token, p2);
-        let (o0, o1, o2) = if let Some(tm) = &tm {
-            let t: [f32x8; 3] =
-                core::array::from_fn(|j| tm[j][0] * a + tm[j][1] * b + tm[j][2] * c + tm[j][3]);
-            (t[0] * s0, t[1] * s1, t[2] * s2)
-        } else if xyb {
-            let l = (m[0][0] * a + m[0][1] * b + m[0][2] * c + ob)
-                .max(zero)
-                .cbrt_midp()
-                - cb;
-            let middle = (m[1][0] * a + m[1][1] * b + m[1][2] * c + ob)
-                .max(zero)
-                .cbrt_midp()
-                - cb;
-            let s = (m[2][0] * a + m[2][1] * b + m[2][2] * c + ob)
-                .max(zero)
-                .cbrt_midp()
-                - cb;
-            let x = (l - middle) * half;
-            let y = (l + middle) * half;
-            (y * s0, x * s1, (s - y) * s2)
-        } else {
-            let co = a - c;
-            let t = c + co * half;
-            let cg = b - t;
-            ((t + cg * half) * s0, co * s1, cg * s2)
-        };
-        o0.store(p0);
-        o1.store(p1);
-        o2.store(p2);
+        let l = (m[0][0] * a + m[0][1] * b + m[0][2] * c + ob)
+            .max(zero)
+            .cbrt_midp()
+            - cb;
+        let middle = (m[1][0] * a + m[1][1] * b + m[1][2] * c + ob)
+            .max(zero)
+            .cbrt_midp()
+            - cb;
+        let s = (m[2][0] * a + m[2][1] * b + m[2][2] * c + ob)
+            .max(zero)
+            .cbrt_midp()
+            - cb;
+        let x = (l - middle) * half;
+        let y = (l + middle) * half;
+        (y * s0).store(p0);
+        (x * s1).store(p1);
+        ((s - y) * s2).store(p2);
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn color_rows(
-    xyb: bool,
     scale: [f32; 3],
     opsin: &[[f32; 3]; 3],
     bias: f32,
     cbrt_bias: f32,
-    p0: &mut [f32],
-    p1: &mut [f32],
-    p2: &mut [f32],
-) {
-    color_rows_transform(xyb, scale, opsin, bias, cbrt_bias, None, p0, p1, p2)
-}
-
-/// [`color_rows`] with a signalled linear color transform (Lossy 0.4): the
-/// forward `[A | B]` of the file's decode matrix, applied to the code-value
-/// inputs in the scalar order before the plane scaling.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn color_rows_transform(
-    xyb: bool,
-    scale: [f32; 3],
-    opsin: &[[f32; 3]; 3],
-    bias: f32,
-    cbrt_bias: f32,
-    transform: Option<&[[f32; 4]; 3]>,
     p0: &mut [f32],
     p1: &mut [f32],
     p2: &mut [f32],
 ) {
     incant!(
-        color_rows_impl(xyb, scale, opsin, bias, cbrt_bias, transform, p0, p1, p2),
+        color_rows_impl(scale, opsin, bias, cbrt_bias, p0, p1, p2),
         [v3, neon, wasm128, scalar]
     )
 }
@@ -667,91 +628,81 @@ mod tests {
                 .zip(b)
                 .all(|(x, y)| x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan()))
         };
-        for xyb in [true, false] {
-            let run_scalar = || {
-                let (mut a, mut b, mut c) = (plane(0), plane(5), plane(11));
-                color_rows_impl_scalar(
-                    archmage::ScalarToken,
-                    xyb,
-                    [1.0, 2.0, 0.5],
-                    &opsin,
-                    super::super::color::OPSIN_BIAS,
-                    super::super::color::CBRT_BIAS,
-                    None,
-                    &mut a,
-                    &mut b,
-                    &mut c,
-                );
-                (a, b, c)
-            };
-            let want = run_scalar();
-            // The extremes overflow: some outputs are not finite.
-            assert!(
-                want.0
-                    .iter()
-                    .chain(&want.1)
-                    .chain(&want.2)
-                    .any(|v| !v.is_finite()),
-                "xyb {xyb}: no overflow exercised"
+        let run_scalar = || {
+            let (mut a, mut b, mut c) = (plane(0), plane(5), plane(11));
+            color_rows_impl_scalar(
+                archmage::ScalarToken,
+                [1.0, 2.0, 0.5],
+                &opsin,
+                super::super::color::OPSIN_BIAS,
+                super::super::color::CBRT_BIAS,
+                &mut a,
+                &mut b,
+                &mut c,
             );
-            #[allow(unused_mut)]
-            let mut got: Vec<(&str, (Vec<f32>, Vec<f32>, Vec<f32>))> = Vec::new();
-            #[cfg(target_arch = "x86_64")]
-            if let Some(t) = <archmage::X64V3Token as archmage::SimdToken>::summon() {
-                let (mut a, mut b, mut c) = (plane(0), plane(5), plane(11));
-                color_rows_impl_v3(
-                    t,
-                    xyb,
-                    [1.0, 2.0, 0.5],
-                    &opsin,
-                    super::super::color::OPSIN_BIAS,
-                    super::super::color::CBRT_BIAS,
-                    None,
-                    &mut a,
-                    &mut b,
-                    &mut c,
-                );
-                got.push(("v3", (a, b, c)));
-            }
-            #[cfg(target_arch = "aarch64")]
-            if let Some(t) = <archmage::NeonToken as archmage::SimdToken>::summon() {
-                let (mut a, mut b, mut c) = (plane(0), plane(5), plane(11));
-                color_rows_impl_neon(
-                    t,
-                    xyb,
-                    [1.0, 2.0, 0.5],
-                    &opsin,
-                    super::super::color::OPSIN_BIAS,
-                    super::super::color::CBRT_BIAS,
-                    None,
-                    &mut a,
-                    &mut b,
-                    &mut c,
-                );
-                got.push(("neon", (a, b, c)));
-            }
-            #[cfg(target_arch = "wasm32")]
-            if let Some(t) = <archmage::Wasm128Token as archmage::SimdToken>::summon() {
-                let (mut a, mut b, mut c) = (plane(0), plane(5), plane(11));
-                color_rows_impl_wasm128(
-                    t,
-                    xyb,
-                    [1.0, 2.0, 0.5],
-                    &opsin,
-                    super::super::color::OPSIN_BIAS,
-                    super::super::color::CBRT_BIAS,
-                    None,
-                    &mut a,
-                    &mut b,
-                    &mut c,
-                );
-                got.push(("wasm128", (a, b, c)));
-            }
-            for (tier, (a, b, c)) in &got {
-                assert!(same(a, &want.0), "{tier} xyb {xyb} plane 0");
-                assert!(same(b, &want.1), "{tier} xyb {xyb} plane 1");
-                assert!(same(c, &want.2), "{tier} xyb {xyb} plane 2");
-            }
+            (a, b, c)
+        };
+        let want = run_scalar();
+        // The extremes overflow: some outputs are not finite.
+        assert!(
+            want.0
+                .iter()
+                .chain(&want.1)
+                .chain(&want.2)
+                .any(|v| !v.is_finite()),
+            "xyb: no overflow exercised"
+        );
+        #[allow(unused_mut)]
+        let mut got: Vec<(&str, (Vec<f32>, Vec<f32>, Vec<f32>))> = Vec::new();
+        #[cfg(target_arch = "x86_64")]
+        if let Some(t) = <archmage::X64V3Token as archmage::SimdToken>::summon() {
+            let (mut a, mut b, mut c) = (plane(0), plane(5), plane(11));
+            color_rows_impl_v3(
+                t,
+                [1.0, 2.0, 0.5],
+                &opsin,
+                super::super::color::OPSIN_BIAS,
+                super::super::color::CBRT_BIAS,
+                &mut a,
+                &mut b,
+                &mut c,
+            );
+            got.push(("v3", (a, b, c)));
+        }
+        #[cfg(target_arch = "aarch64")]
+        if let Some(t) = <archmage::NeonToken as archmage::SimdToken>::summon() {
+            let (mut a, mut b, mut c) = (plane(0), plane(5), plane(11));
+            color_rows_impl_neon(
+                t,
+                [1.0, 2.0, 0.5],
+                &opsin,
+                super::super::color::OPSIN_BIAS,
+                super::super::color::CBRT_BIAS,
+                &mut a,
+                &mut b,
+                &mut c,
+            );
+            got.push(("neon", (a, b, c)));
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(t) = <archmage::Wasm128Token as archmage::SimdToken>::summon() {
+            let (mut a, mut b, mut c) = (plane(0), plane(5), plane(11));
+            color_rows_impl_wasm128(
+                t,
+                [1.0, 2.0, 0.5],
+                &opsin,
+                super::super::color::OPSIN_BIAS,
+                super::super::color::CBRT_BIAS,
+                &mut a,
+                &mut b,
+                &mut c,
+            );
+            got.push(("wasm128", (a, b, c)));
+        }
+        for (tier, (a, b, c)) in &got {
+            assert!(same(a, &want.0), "{tier} xyb plane 0");
+            assert!(same(b, &want.1), "{tier} xyb plane 1");
+            assert!(same(c, &want.2), "{tier} xyb plane 2");
         }
     }
 

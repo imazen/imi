@@ -168,10 +168,10 @@ fn gallery(a: &[String]) {
     let info = ImageInfo::new(w as u32, h as u32, Channels::Rgb, SampleType::U8);
     let mut cfg = imij::ImiEncoderConfig::lossy(q.parse::<f32>().unwrap());
     cfg = cfg.tune_lossy(|tuning| {
-        tuning.set_color(if color == "YCoCg" {
-            LossyColor::YCoCg
-        } else {
-            LossyColor::Xyb
+        tuning.set_color(match color.as_str() {
+            "QYbr" | "qybr" => LossyColor::QYbr,
+            "YCoCg" | "ycocg" => panic!("color YCoCg is retired"),
+            _ => LossyColor::Xyb,
         })
     });
     let mut dec = Vec::new();
@@ -390,7 +390,7 @@ fn colors(a: &[String]) {
         }
         let info = ImageInfo::new(w as u32, h as u32, Channels::Rgb, SampleType::U8);
         let mut rows = String::new();
-        for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+        for color in [LossyColor::Xyb, LossyColor::QYbr] {
             for q in qualities() {
                 let mut cfg = imij::ImiEncoderConfig::lossy(q);
                 cfg = cfg.tune_lossy(|t| { t.set_color(color); });
@@ -529,7 +529,7 @@ fn main() {
             .filter(|&p| px[p * 3..p * 3 + 3] == [255, 255, 255])
             .collect();
         let mut rows = String::new();
-        for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+        for color in [LossyColor::Xyb, LossyColor::QYbr] {
             for q in qualities() {
                 {
                     let mut cfg = imij::ImiEncoderConfig::lossy(q);

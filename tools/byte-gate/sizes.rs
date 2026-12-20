@@ -67,7 +67,7 @@ fn main() {
             ("lossy-q60", 60.0, LossyColor::Xyb, false, &none),
             ("lossy-q90", 90.0, LossyColor::Xyb, false, &none),
             ("lossy-q60-meta", 60.0, LossyColor::Xyb, false, &meta),
-            ("lossy-q60-ycocg", 60.0, LossyColor::YCoCg, false, &none),
+            ("lossy-q60-qybr", 60.0, LossyColor::QYbr, false, &none),
             ("lossy-q60-rgba", 60.0, LossyColor::Xyb, true, &none),
         ] {
             let (px, ch) = if alpha { (&rgba, Channels::Rgba) } else { (&rgb, Channels::Rgb) };

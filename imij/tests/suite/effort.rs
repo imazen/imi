@@ -114,20 +114,35 @@ fn effort_preserves_pixels_and_alpha() {
                 continue;
             }
             for entropy in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf] {
-                // The encoder codes F16/F32 input in XYB whatever the requested
-                // color, so with run-level or split-Huffman AC those cells run
-                // the effort trellis from 9 (its pixel changes: tests/trellis.rs)
-                // and compare against effort 8.99. Every other cell is
-                // YCoCg-coded and decodes identically at every
-                // effort.
-                let trellis = matches!(sample, SampleType::F16 | SampleType::F32)
-                    && matches!(entropy, LossyEntropy::RunLevel | LossyEntropy::SplitHuf);
+                // Float F16/F32 inputs require XYB (explicit QYbr fails loudly);
+                // both XYB and QYbr run the effort trellis from 9 (compare against effort 8.99).
+                let is_float = matches!(sample, SampleType::F16 | SampleType::F32);
+                if is_float {
+                    let bad = imij::ImiEncoderConfig::lossy(85.0)
+                        .tune_lossy(|t| {
+                            t.set_entropy(entropy);
+                            t.set_color(LossyColor::QYbr);
+                        })
+                        .encode_samples(
+                            imij::ImageRef::new(&px, info.row_bytes(), &info),
+                            &Metadata::default(),
+                        );
+                    assert!(matches!(
+                        bad.map_err(|e| e.decompose().0),
+                        Err(imij::Error::Unsupported(_))
+                    ));
+                }
+                let trellis = matches!(entropy, LossyEntropy::RunLevel | LossyEntropy::SplitHuf);
                 let reference_effort = if trellis { 8.99 } else { 10.0 };
                 let mut cfg = imij::ImiEncoderConfig::lossy(85.0)
                     .tune_lossy(|t| t.set_entropy(entropy))
                     .with_effort(reference_effort);
                 cfg = cfg.tune_lossy(|t| {
-                    t.set_color(LossyColor::YCoCg);
+                    t.set_color(if is_float {
+                        LossyColor::Xyb
+                    } else {
+                        LossyColor::QYbr
+                    });
                 });
                 cfg = cfg.with_column_groups(Some(16));
                 let reference = cfg

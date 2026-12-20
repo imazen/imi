@@ -11,7 +11,7 @@ use crate::parse::limits::Admission;
 pub(crate) mod convert;
 #[cfg(all(feature = "encode", feature = "std"))]
 pub(crate) mod encode;
-mod setup;
+pub(super) mod setup;
 pub use setup::LossySetup;
 mod models;
 pub use models::LossyModels;
@@ -43,6 +43,8 @@ pub(crate) use inspect::{dc_image as inspect_dc_image, models as inspect_models}
 mod file;
 pub use file::LossyFile;
 
+#[cfg(all(test, feature = "encode"))]
+mod combinatorial_tests;
 #[cfg(all(test, feature = "lab", feature = "encode"))]
 mod tests;
 
@@ -249,7 +251,7 @@ mod ac_tests {
                 _ => None,
             })
             .tune_lossy(|t| {
-                t.color = LossyColor::YCoCg;
+                t.color = LossyColor::QYbr;
                 t.entropy = coder;
                 t.aq_gamma = 0.0;
                 t.stripe_block_rows = 2;

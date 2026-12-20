@@ -21,7 +21,7 @@ fn all_unsigned_depths_preserve_ranges_and_normalized_white() {
             let info = ImageInfo::new(17, 9, Channels::Rgb, sample)
                 .with_significant_bits(&[bits; 3])
                 .unwrap();
-            for color in [LossyColor::YCoCg, LossyColor::Xyb] {
+            for color in [LossyColor::QYbr, LossyColor::Xyb] {
                 let mut cfg = imij::ImiEncoderConfig::lossy(116.0);
                 cfg = cfg.tune_lossy(|t| {
                     t.set_color(color);
@@ -88,7 +88,7 @@ fn mixed_ranges_hdr_alpha_strides_threads_and_streaming() {
                     }
                 }
             }
-            for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+            for color in [LossyColor::Xyb, LossyColor::QYbr] {
                 let mut cfg = imij::ImiEncoderConfig::lossy(100.0);
                 cfg = cfg.tune_lossy(|t| {
                     t.set_color(color);
@@ -280,8 +280,10 @@ fn forged_float_precision_and_unknown_custom_transfer_are_rejected() {
         cicp.transfer_characteristics = 255;
         info.set_cicp(cicp);
         let pixels = vec![0; info.checked_buffer_len().unwrap()];
+        // Explicit XYB on unknown-transfer custom precision fails loudly; Auto selects QYbr.
         assert!(matches!(
             imij::ImiEncoderConfig::lossy(90.0)
+                .tune_lossy(|t| t.set_color(LossyColor::Xyb))
                 .encode_samples(
                     imij::ImageRef::new(&pixels, info.row_bytes(), &info),
                     &Metadata::default()
@@ -289,9 +291,20 @@ fn forged_float_precision_and_unknown_custom_transfer_are_rejected() {
                 .map_err(|err| err.decompose().0),
             Err(imij::Error::Unsupported(_))
         ));
+        let auto_file = imij::ImiEncoderConfig::lossy(90.0)
+            .encode_samples(
+                imij::ImageRef::new(&pixels, info.row_bytes(), &info),
+                &Metadata::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            imij::header(&auto_file).unwrap().lossy_color,
+            Some(LossyColor::QYbr)
+        );
+        assert_eq!(imij::decode(&auto_file).unwrap().1, pixels);
         let mut cfg = imij::ImiEncoderConfig::lossy(90.0);
         cfg = cfg.tune_lossy(|t| {
-            t.set_color(LossyColor::YCoCg);
+            t.set_color(LossyColor::QYbr);
         });
         let file = cfg
             .encode_samples(
@@ -316,7 +329,7 @@ fn gray_alpha_ranges_and_precision_aware_pages_and_animation() {
                 .flat_map(u16::to_ne_bytes)
         })
         .collect();
-    for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+    for color in [LossyColor::Xyb, LossyColor::QYbr] {
         let mut cfg = imij::ImiEncoderConfig::lossy(100.0);
         cfg = cfg.tune_lossy(|t| {
             t.set_color(color);
@@ -435,7 +448,7 @@ fn lossy_precision_animation_preserves_unchanged_blocks_and_pool_parity() {
                 .collect::<Vec<_>>(),
         );
     }
-    for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+    for color in [LossyColor::Xyb, LossyColor::QYbr] {
         let mut cfg = imij::ImiEncoderConfig::lossy(90.0);
         cfg = cfg.tune_lossy(|t| {
             t.set_color(color);

@@ -138,7 +138,7 @@ fn packed_color_levels_mix_lossless_and_lossy_with_exact_alpha() {
         } else {
             let mut cfg = imij::ImiEncoderConfig::lossy(80.0);
             cfg = cfg.tune_lossy(|t| {
-                t.set_color(LossyColor::YCoCg);
+                t.set_color(LossyColor::QYbr);
             });
             cfg
         };

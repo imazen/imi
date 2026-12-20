@@ -144,10 +144,6 @@ name = "coefgap_encode_20261009"
 required-features = ["encode", "std", "lab"]
 
 [[example]]
-name = "ycocgq_encode_20261009"
-required-features = ["encode", "std", "lab"]
-
-[[example]]
 name = "smallxf_probe_20261011"
 required-features = ["encode", "std", "lab"]
 

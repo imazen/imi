@@ -47,7 +47,7 @@ fn configs(q: f32, effort: f32) -> Vec<(&'static str, ImiEncoderConfig, bool)> {
         ("xyb run-level, no seeds", noseed, true),
         (
             "ycocg run-level",
-            base().tune_lossy(|t| t.set_color(LossyColor::YCoCg)),
+            base().tune_lossy(|t| t.set_color(LossyColor::QYbr)),
             true,
         ),
         (

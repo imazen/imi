@@ -29,9 +29,9 @@ fn table_stats_match_the_written_files() {
         (LossyColor::Xyb, LossyEntropy::RunLevel, Some(0)),
         (LossyColor::Xyb, LossyEntropy::SplitHuf, Some(3)),
         (LossyColor::Xyb, LossyEntropy::SplitHuf, None),
-        (LossyColor::YCoCg, LossyEntropy::RunLevel, None),
-        (LossyColor::YCoCg, LossyEntropy::SplitHuf, Some(3)),
-        (LossyColor::YCoCg, LossyEntropy::SplitHuf, None),
+        (LossyColor::QYbr, LossyEntropy::RunLevel, None),
+        (LossyColor::QYbr, LossyEntropy::SplitHuf, Some(3)),
+        (LossyColor::QYbr, LossyEntropy::SplitHuf, None),
     ] {
         let mut cfg = imij::ImiEncoderConfig::lossy(30.0)
             .tune_lossy(|t| t.set_color(color))

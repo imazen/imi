@@ -173,14 +173,14 @@ fn only_compact_merges_and_not_below_128_px() {
         let file = enc(&px, &info, &compact(20.0));
         assert_eq!(feature_mask(&file) & SUPERBLOCKS != 0, on, "{w}x{h}");
     }
-    // 16-bit input keeps 8x8 blocks.
+    // 16-bit input also merges superblocks in Compact from 128 px.
     let info16 = ImageInfo::new(256, 192, Channels::Rgb, SampleType::U16);
     let px16: Vec<u8> = px
         .iter()
         .flat_map(|&v| (v as u16 * 257).to_ne_bytes())
         .collect();
     let file = enc(&px16, &info16, &compact(30.0));
-    assert_eq!(feature_mask(&file) & SUPERBLOCKS, 0, "16-bit");
+    assert_ne!(feature_mask(&file) & SUPERBLOCKS, 0, "16-bit");
 }
 
 /// Sharp-edged ink lines on paper in the top half from column `ink_x0`
@@ -248,7 +248,10 @@ fn lab_files() -> Vec<(String, Vec<u8>)> {
                 .collect(),
             _ => base,
         };
-        for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+        for color in [LossyColor::Xyb, LossyColor::QYbr] {
+            if matches!(sample, SampleType::F16 | SampleType::F32) && color == LossyColor::QYbr {
+                continue;
+            }
             for entropy in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf] {
                 for (rows, group) in [(2u32, 0u32), (3, 0), (8, 0), (2, 16), (4, 40), (1, 24)] {
                     for q in [5.0f32, 30.0, 90.0] {

@@ -50,7 +50,7 @@ fn checked_file_geometry(file: &[u8]) -> Result<(), Error> {
 
 /// Shared production parameters, including quality clamping (q0 == q1).
 pub fn parameters(quality: f32, color: LossyColor) -> ([f32; 3], [[f32; 64]; 3]) {
-    let matrix = if color == LossyColor::Xyb { 2 } else { 0 };
+    let matrix = if color == LossyColor::Xyb { 2 } else { 6 };
     (
         color.default_scales(),
         QParams::from_quality(quality, color, matrix).steps(),
@@ -88,16 +88,26 @@ pub fn planes(
         }
     }
     let [a, b, c] = &mut p;
-    enc_simd::color_rows(
-        color == LossyColor::Xyb,
-        color.default_scales(),
-        &color::OPSIN_F32,
-        color::OPSIN_BIAS,
-        color::CBRT_BIAS,
-        a,
-        b,
-        c,
-    );
+    if color == LossyColor::QYbr {
+        qybr::forward_rows(
+            qybr::QYbrParams::SRGB,
+            255.0,
+            color.default_scales(),
+            a,
+            b,
+            c,
+        );
+    } else {
+        enc_simd::color_rows(
+            color.default_scales(),
+            &color::OPSIN_F32,
+            color::OPSIN_BIAS,
+            color::CBRT_BIAS,
+            a,
+            b,
+            c,
+        );
+    }
     Ok(p)
 }
 
@@ -111,7 +121,16 @@ pub fn inverse8(q: &[i32], steps: &[f32; 64]) -> [f32; 64] {
 
 /// Canonical inverse color and sRGB8 conversion.
 pub fn inverse_color(color: LossyColor, p: [f32; 3]) -> [u8; 3] {
-    color::inverse_px(color, color.default_scales().map(|v| 1.0 / v), p)
+    let inv = color.default_scales().map(|v| 1.0 / v);
+    match color {
+        LossyColor::Xyb => {
+            let mut dst = [0u8; 3];
+            xyb_power::row_u8(false, &[p[0]; 8], &[p[1]; 8], &[p[2]; 8], inv, &mut dst, 1);
+            dst
+        }
+        LossyColor::QYbr => qybr::inverse_px(qybr::QYbrParams::SRGB, 255.0, inv, p)
+            .map(|c| color::rne_pos(c).min(255.0) as u8),
+    }
 }
 
 /// Entropy-decode a production RGB8 run-level file to exact raster coefficients.
@@ -142,7 +161,8 @@ pub fn pack(
     let cfg = LossyConfig {
         quality,
         color,
-        matrix: if color == LossyColor::Xyb { 2 } else { 0 },
+        color_explicit: true,
+        matrix: if color == LossyColor::Xyb { 2 } else { 6 },
         threads: 6,
         entropy: LossyEntropy::RunLevel,
         column_groups: Some(0),
@@ -154,7 +174,7 @@ pub fn pack(
         ..Default::default()
     };
     let info = ImageInfo::new(width, height, Channels::Rgb, SampleType::U8);
-    encode::encode_lossy_coefs_color(&info, &Metadata::default(), &cfg, q, color)
+    encode::encode_lossy_coefs_color(&info, &Metadata::default(), &cfg, q, color, true)
 }
 
 /// Actual byte accounting: container, fixed parameters/record framing, AC

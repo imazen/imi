@@ -35,7 +35,7 @@ features      bits    bit 2   the feature mask (0.1): bit i = feature id i;
                               written right after present (encoding below)
 then the other present fields in bit order:
 coding        u8      bit 0   0 lossless; 1 lossy, internal color XYB;
-                              2 lossy, internal color YCoCg (open, 0.3)
+                              2 lossy, internal color QYbr (open, 0.3)
 sample        u8      bit 1   0 u8, 1 u16, 2 f16 (IEEE binary16 bit patterns);
                               3 u32, 4 i32, 5 f32 (IEEE binary32);
                               6 i8, 7 i16 (two's complement; signed_samples);
@@ -124,21 +124,22 @@ The *masked* form sets only the bits of fields that differ from their
 defaults; encoders write it, and the header of an 8-bit sRGB RGB lossless
 image is four bytes: `02 00 width height`. Decoders accept any mask,
 including fields written with their default value, and both forms decode to
-the same image description. Examples (masked): lossy YCoCg RGBA 64 x 32 is
-`02 09 02 04 40 20` (present = coding | channels; then coding 2, channels 4,
+the same image description. Examples (masked): lossy QYbr RGBA 64 x 32 is
+`04 09 02 04 40 20` (present = coding | channels; then coding 2, channels 4,
 width, height); a lossy file with seed tables and exact blocks declares
-`features` = 3 in one byte (`02 05 03 01 ...` for XYB RGB).
+`features` = 3 in one byte (`04 05 03 01 ...` for XYB RGB).
 
 **Internal representation.** Lossless coding stores the samples exactly:
 integer prediction with a per-stripe reversible residual decorrelation
 (section 2); the samples themselves are never color-transformed. Lossy coding
 converts to three f32 planes in the named internal color space (XYB: Y, X,
-B - Y; YCoCg: float Y, Co, Cg, not the integer YCoCg-R lifting) before the
+B - Y; QYbr: quadratic constant-luminance opponent Y_cl, By, Rg) before the
 transform, and the decoder converts back to the output format the header
 describes. The header's `coding` is the only statement of the lossy color;
 the payload does not repeat it. Lossy coding takes u8, u16, u32, f16 and f32
 samples; signed integer (i8, i16, i32) and 64-bit samples are lossless only,
-and a lossy file with such a sample type is corrupt.
+and a lossy file with such a sample type is corrupt. `QYbr` operates on
+unsigned integer samples (u8, u16, or u32); float `QYbr` is corrupt on the wire.
 
 **Header extensions.** New fixed fields take new presence bits. Their
 absence preserves the existing defaults. Other extensions use the

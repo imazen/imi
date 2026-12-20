@@ -26,7 +26,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let color_name = color_name.as_str().ok_or("color")?;
             let color = match color_name {
                 "xyb" => imij::LossyColor::Xyb,
-                "ycocg" => imij::LossyColor::YCoCg,
+                "qybr" => imij::LossyColor::QYbr,
+                "ycocg" => return Err("color ycocg is retired".into()),
                 _ => return Err("color".into()),
             };
             let prepared = Prepared::new(&rgb, w * 3, w, h, color)?;

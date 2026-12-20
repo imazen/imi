@@ -227,7 +227,8 @@ impl PlaneDescriptor {
     /// Independent color declaration for this plane/group. Numerical auxiliary
     /// roles do not acquire display color semantics from this field. No sample
     /// conversion or ICC interpretation occurs. Lossy float samples must be
-    /// linear-light (transfer 8); U8 XYB requires sRGB transfer 13.
+    /// linear-light (transfer 8); integer XYB requires a known CICP transfer;
+    /// `QYbr` works on code values.
     pub fn with_cicp(mut self, cicp: Cicp) -> Self {
         self.cicp = cicp;
         self
@@ -504,6 +505,7 @@ pub struct PlaneSetLimits {
     max_decoded_work: u64,
     decode_workers: usize,
     verify_checksum: bool,
+    verify_bitmap_checksum: bool,
     verify_scoped_pixels: bool,
     checksum_round_out: bool,
 }
@@ -527,6 +529,7 @@ impl Default for PlaneSetLimits {
             max_decoded_work: 1 << 30,
             decode_workers: 1,
             verify_checksum: true,
+            verify_bitmap_checksum: true,
             verify_scoped_pixels: true,
             checksum_round_out: true,
         }
@@ -553,6 +556,14 @@ impl PlaneSetLimits {
     #[doc(hidden)]
     pub fn with_scoped_pixel_verification(mut self, verify: bool) -> Self {
         self.verify_scoped_pixels = verify;
+        self
+    }
+
+    /// Verify bitmap pixel checksums (`pSUM`) on decoded plane tiles and
+    /// primary views. Enabled by default; disabling skips the digest check
+    /// while still validating `pSUM` chunk framing and image count.
+    pub fn with_bitmap_checksum_verification(mut self, verify: bool) -> Self {
+        self.verify_bitmap_checksum = verify;
         self
     }
 

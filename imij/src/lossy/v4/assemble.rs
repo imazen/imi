@@ -286,6 +286,26 @@ impl<'a> LossyWork<'a> {
             session,
             ac_scratch,
             Some(numeric_scratch),
+            false,
+        )
+    }
+
+    pub(crate) fn decode_rgba8_into_with_decode_scratch<C: Fn() -> bool + Sync>(
+        &self,
+        output: &mut [u8],
+        stride: usize,
+        session: &DecodeSession<C>,
+        ac_scratch: &mut super::LossyAcScratch,
+        numeric_scratch: &mut crate::v1::NumericScratch,
+    ) -> Result<Rect, Error> {
+        self.decode_with_reference_inner(
+            output,
+            stride,
+            None,
+            session,
+            ac_scratch,
+            Some(numeric_scratch),
+            true,
         )
     }
 
@@ -305,6 +325,7 @@ impl<'a> LossyWork<'a> {
             session,
             ac_scratch,
             Some(numeric_scratch),
+            false,
         )
     }
 
@@ -316,9 +337,10 @@ impl<'a> LossyWork<'a> {
         session: &DecodeSession<C>,
         scratch: &mut super::LossyAcScratch,
     ) -> Result<Rect, Error> {
-        self.decode_with_reference_inner(output, stride, reference, session, scratch, None)
+        self.decode_with_reference_inner(output, stride, reference, session, scratch, None, false)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn decode_with_reference_inner<C: Fn() -> bool + Sync>(
         &self,
         output: &mut [u8],
@@ -327,6 +349,7 @@ impl<'a> LossyWork<'a> {
         session: &DecodeSession<C>,
         scratch: &mut super::LossyAcScratch,
         numeric_scratch: Option<&mut crate::v1::NumericScratch>,
+        rgba8: bool,
     ) -> Result<Rect, Error> {
         let mut local_numeric;
         let num = match numeric_scratch {
@@ -354,18 +377,19 @@ impl<'a> LossyWork<'a> {
         let mut info = dc.info.clone();
         info.width = rect.width().div_ceil(8);
         info.height = rect.height().div_ceil(8);
-        self.unit.decode_into_with_scratch(
-            LossyGroupInputs {
-                dc: ImageRef::new(&dc.pixels[offset..], dc.stride, &info),
-                alpha: alpha.as_ref().map(|p| p.view()),
-                exact: self.exact.as_ref().map(|p| p.view()),
-                reference,
-            },
-            output,
-            stride,
-            session,
-            scratch,
-        )
+        let inputs = LossyGroupInputs {
+            dc: ImageRef::new(&dc.pixels[offset..], dc.stride, &info),
+            alpha: alpha.as_ref().map(|p| p.view()),
+            exact: self.exact.as_ref().map(|p| p.view()),
+            reference,
+        };
+        if rgba8 {
+            self.unit
+                .decode_rgba8_into_with_scratch(inputs, output, stride, session, scratch)
+        } else {
+            self.unit
+                .decode_into_with_scratch(inputs, output, stride, session, scratch)
+        }
     }
 }
 

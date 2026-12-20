@@ -13,9 +13,9 @@ use crate::lossy::model_candidates;
 #[cfg(all(feature = "lab", feature = "std"))]
 use crate::lossy::prof;
 use crate::lossy::{
-    Coded, H_EXPLICIT, H_TRANSFORM, InputKind, LossyChannelLayout, LossyColor, LossyConfig,
-    LossyEntropy, MATRIX_EXPLICIT, MATRIX_LAST_PRESET, MapKind, QParams, StripeCoefs,
-    coding_defaults, compact, dc_coverage, envelope, exact, seed_bank,
+    Coded, H_EXPLICIT, InputKind, LossyChannelLayout, LossyColor, LossyConfig, LossyEntropy,
+    MATRIX_EXPLICIT, MATRIX_LAST_PRESET, MapKind, QParams, StripeCoefs, coding_defaults, compact,
+    dc_coverage, envelope, exact, seed_bank,
 };
 use crate::rans::NL;
 use crate::{Error, ImageInfo, Metadata};
@@ -24,7 +24,6 @@ use crate::{Error, ImageInfo, Metadata};
 #[derive(Clone, Copy)]
 pub(super) enum AssemblyTarget {
     V4 {
-        fresh_xyb_power: bool,
         checksum: Option<crate::HashAlgorithm>,
     },
 }
@@ -187,7 +186,6 @@ fn assemble_v4_file(
     dc_stripes: &[Vec<u8>],
     alpha: Option<(&[u8], &[Vec<u8>])>,
     seed_selection: crate::seeds::Selection,
-    fresh_xyb_power: bool,
     checksum: Option<crate::HashAlgorithm>,
 ) -> Result<Vec<u8>, Error> {
     use crate::parse::header::Feature;
@@ -215,11 +213,6 @@ fn assemble_v4_file(
         let mut rec = Vec::new();
         envelope::write_explicit(&mut rec, ctx.qp.explicit.as_ref().expect("explicit tables"));
         put_record(&mut retained, H_EXPLICIT, &rec);
-    }
-    if let Some(t) = ctx.qp.transform {
-        let mut rec = Vec::new();
-        envelope::write_transform(&mut rec, t);
-        put_record(&mut retained, H_TRANSFORM, &rec);
     }
     #[cfg(all(feature = "lab", test))]
     let tb = if !cfg.model_references
@@ -267,7 +260,6 @@ fn assemble_v4_file(
             dc_head,
             dc_stripes,
             alpha,
-            fresh_xyb_power,
             compact_states,
             local_ans: cfg.local_ans_contexts,
             model_references: cfg.model_references,
@@ -290,9 +282,6 @@ fn assemble_v4_file(
     }
     if ctx.qp.matrix == MATRIX_EXPLICIT {
         features = features.with(Feature::ExplicitTables);
-    }
-    if ctx.qp.transform.is_some() {
-        features = features.with(Feature::ColorTransform);
     }
     if pmaps.any_merge {
         features = features.with(Feature::Superblocks);
@@ -350,10 +339,7 @@ fn assemble_candidate(
     seed_selection: crate::seeds::Selection,
 ) -> Result<Vec<u8>, Error> {
     match target {
-        AssemblyTarget::V4 {
-            fresh_xyb_power,
-            checksum,
-        } => assemble_v4_file(
+        AssemblyTarget::V4 { checksum } => assemble_v4_file(
             ctx,
             entropy,
             uses_alt,
@@ -363,7 +349,6 @@ fn assemble_candidate(
             dc_stripes,
             alpha,
             seed_selection,
-            fresh_xyb_power,
             checksum,
         ),
     }
